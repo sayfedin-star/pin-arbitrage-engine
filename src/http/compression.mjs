@@ -126,12 +126,12 @@ export function negotiateEncoding(acceptEncodingHeader) {
 }
 
 /**
- * Merges a header token (e.g. `Accept-Encoding`) into Fastify reply's `Vary` header
- * without duplicating or clobbering existing tokens (`Cookie`, `Origin`).
+ * Merges one or more comma-separated header tokens (e.g. `Accept-Encoding`, `Origin, Cookie`)
+ * into Fastify reply's `Vary` header without duplicating or clobbering existing tokens.
  */
 export function appendVaryHeader(reply, token) {
-  if (!reply || !token) return;
-  const existing = reply.getHeader('vary');
+  if (!reply || typeof reply.header !== 'function' || !token) return;
+  const existing = typeof reply.getHeader === 'function' ? reply.getHeader('vary') : undefined;
   const existingList = Array.isArray(existing)
     ? existing.flatMap((v) => String(v).split(','))
     : (existing ? String(existing).split(',') : []);
@@ -149,8 +149,23 @@ export function appendVaryHeader(reply, token) {
   }
 
   if (seen.has('*')) return;
-  if (!seen.has(token.toLowerCase())) {
-    normalized.push(token);
+
+  const incomingTokens = Array.isArray(token)
+    ? token.flatMap((v) => String(v).split(','))
+    : String(token).split(',');
+
+  for (const rawToken of incomingTokens) {
+    const cleanToken = rawToken.trim();
+    if (!cleanToken) continue;
+    if (cleanToken === '*') {
+      reply.header('Vary', '*');
+      return;
+    }
+    const lower = cleanToken.toLowerCase();
+    if (!seen.has(lower)) {
+      seen.add(lower);
+      normalized.push(cleanToken);
+    }
   }
 
   if (normalized.length > 0) {

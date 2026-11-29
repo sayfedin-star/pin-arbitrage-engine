@@ -9,6 +9,7 @@
 import crypto from 'node:crypto';
 import { escapeSqlWildcards, chunkArray } from '../utils.mjs';
 import { sanitizeDestinationUrl, canonicalizeArticleUrlForCount, fetchUrlGlobalSaves } from '../core/pinterest/index.mjs';
+import { timingSafeEqualStr, redactSecrets, resolveRuntimeEnvMode } from '../http/security-and-response.mjs';
 
 const BATCH_GLOBAL_SAVES_WINDOW_MS = 60_000;
 const BATCH_GLOBAL_SAVES_MAX_REQUESTS = 20;
@@ -73,8 +74,32 @@ export function verifySameOriginBrowserOrApiRequest(request, env = {}) {
 
   const apiKey = String(getHdr('x-api-key')).trim();
   const authHeader = String(getHdr('Authorization') || getHdr('authorization')).trim();
-  if (apiKey || authHeader.toLowerCase().startsWith('bearer ')) {
-    return { allowed: true };
+  const bearerToken = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : '';
+  const candidateToken = apiKey || bearerToken;
+
+  if (candidateToken) {
+    const isTestOrLocalDev = resolveRuntimeEnvMode(env).isExplicitNonProd;
+    const envSecret = String(
+      env?.API_SECRET_KEY ||
+      env?.ADMIN_KEY ||
+      env?.INTERNAL_INGEST_KEY ||
+      env?.PIN_ARBITRAGE_SECRET ||
+      ''
+    ).trim();
+    const procSecret = (!isTestOrLocalDev && typeof process !== 'undefined')
+      ? String(
+          process.env?.API_SECRET_KEY ||
+          process.env?.ADMIN_KEY ||
+          process.env?.INTERNAL_INGEST_KEY ||
+          process.env?.PIN_ARBITRAGE_SECRET ||
+          ''
+        ).trim()
+      : '';
+    const expectedSecret = envSecret || procSecret;
+    if (expectedSecret && timingSafeEqualStr(candidateToken, expectedSecret)) {
+      return { allowed: true };
+    }
+    return { allowed: false, reason: 'Invalid API credentials.' };
   }
 
   return { allowed: false, reason: 'Same-origin Origin header or valid API credentials required.' };
@@ -88,10 +113,21 @@ export function enforceBatchGlobalSavesRateLimit(
 ) {
   const safeMaxRequests = Math.max(1, Math.floor(Number(maxRequests) || BATCH_GLOBAL_SAVES_MAX_REQUESTS));
   const safeMaxKeys = Math.max(1, Math.floor(Number(maxKeys) || BATCH_GLOBAL_SAVES_MAX_KEYS));
+  // Key strictly on Cloudflare's overwritten `cf-connecting-ip`, falling back to TCP socket remoteAddress.
+  // Never trust `request.ip` while Fastify `trustProxy: true` (spoofable via X-Forwarded-For).
+  let cfIp = '';
+  if (request?.headers) {
+    if (typeof request.headers.get === 'function') {
+      cfIp = request.headers.get('cf-connecting-ip') || '';
+    } else {
+      const rawHdr = request.headers['cf-connecting-ip'] || request.headers['CF-Connecting-IP'] || '';
+      cfIp = Array.isArray(rawHdr) ? (rawHdr[0] || '') : String(rawHdr || '');
+    }
+  }
   const rawIp =
-    request.headers.get('cf-connecting-ip') ||
-    request.headers.get('x-forwarded-for')?.split(',')[0] ||
-    request.headers.get('x-real-ip') ||
+    String(cfIp).trim() ||
+    request?.socket?.remoteAddress ||
+    request?.raw?.socket?.remoteAddress ||
     'unknown';
   const clientKey = String(rawIp).trim() || 'unknown';
 
@@ -166,27 +202,7 @@ export async function handleUrlGlobalSavesRoutes({
       const fetchRes = await fetchUrlGlobalSaves(cleanUrl);
       const count = Number(fetchRes?.count || 0);
       if (fetchRes && fetchRes.ok) {
-        if (sql && count > 0) {
-          const cleanNoSlash = cleanUrl.replace(/\/+$/, '');
-          const cleanWithSlash = `${cleanNoSlash}/`;
-          const escapedNoSlash = escapeSqlWildcards(cleanNoSlash);
-          const escapedWithSlash = escapeSqlWildcards(cleanWithSlash);
-          safeWaitUntil(ctx, async () => {
-            await sql`
-              UPDATE universal_master_pins
-              SET url_global_saves = GREATEST(COALESCE(url_global_saves, 0), ${count}::bigint)
-              WHERE destination_url IS NOT NULL
-                AND destination_url <> ''
-                AND COALESCE(url_global_saves, 0) < ${count}::bigint
-                AND (
-                  (md5(destination_url) = md5(${cleanNoSlash}) AND destination_url = ${cleanNoSlash})
-                  OR (md5(destination_url) = md5(${cleanWithSlash}) AND destination_url = ${cleanWithSlash})
-                  OR LEFT(destination_url, 1024) LIKE ${escapedNoSlash.slice(0, 1000) + '?%'} ESCAPE '\\'
-                  OR LEFT(destination_url, 1024) LIKE ${escapedWithSlash.slice(0, 1000) + '?%'} ESCAPE '\\'
-                );
-            `;
-          }, 'write_back_single_url_global_saves');
-        }
+        // [INVARIANT: READ-ONLY-GET-SAFE] Never persist DB mutations inside GET /api/urls/global-saves
         return jsonResponse({
           ok: true,
           url: cleanUrl,
@@ -202,7 +218,7 @@ export async function handleUrlGlobalSavesRoutes({
         error: fetchRes?.error || 'FETCH_FAILED'
       }, 502);
     } catch (err) {
-      return jsonResponse({ ok: false, url: cleanUrl, count: 0, global_saves: 0, error: err.message }, 500);
+      return jsonResponse({ ok: false, url: cleanUrl, count: 0, global_saves: 0, error: redactSecrets(err?.message || String(err)) }, 500);
     }
   }
 
@@ -222,17 +238,13 @@ export async function handleUrlGlobalSavesRoutes({
     }
     const rateLimit = enforceBatchGlobalSavesRateLimit(request);
     if (rateLimit.limited) {
-      const res = jsonResponse({
+      return jsonResponse({
         ok: false,
         success: false,
         error: 'RATE_LIMITED',
         message: 'Too many batch-global-saves requests. Please retry shortly.',
         retry_after_seconds: rateLimit.retryAfterSec
       }, 429, 0, { 'Retry-After': String(rateLimit.retryAfterSec) });
-      if (res?.headers?.set) {
-        res.headers.set('Retry-After', String(rateLimit.retryAfterSec));
-      }
-      return res;
     }
     let body = {};
     try {

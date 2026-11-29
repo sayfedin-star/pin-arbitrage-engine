@@ -103,6 +103,8 @@ jobs:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
           INSTABOX_MACHINE_ID: ${{ vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u' }}
+          COOKIE_ENCRYPTION_KEY: ${{ secrets.COOKIE_ENCRYPTION_KEY }}
+          COOKIE_ENCRYPTION_KEY_PREV: ${{ secrets.COOKIE_ENCRYPTION_KEY_PREV }}
           NEWBORN_PINTEREST_COOKIE: ${{ secrets.NEWBORN_PINTEREST_COOKIE }}
           PINTEREST_COOKIE: ${{ secrets.PINTEREST_COOKIE }}
           TARGET_MODE: ${{ inputs.mode || 'auto_cycle' }}
@@ -157,6 +159,8 @@ jobs:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
           INSTABOX_MACHINE_ID: ${{ vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u' }}
+          COOKIE_ENCRYPTION_KEY: ${{ secrets.COOKIE_ENCRYPTION_KEY }}
+          COOKIE_ENCRYPTION_KEY_PREV: ${{ secrets.COOKIE_ENCRYPTION_KEY_PREV }}
           NEWBORN_PINTEREST_COOKIE: ${{ secrets.NEWBORN_PINTEREST_COOKIE }}
           PINTEREST_COOKIE: ${{ secrets.PINTEREST_COOKIE }}
           NEWBORN_MODE: ${{ matrix.mode }}
@@ -209,6 +213,8 @@ jobs:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
           INSTABOX_MACHINE_ID: ${{ vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u' }}
+          COOKIE_ENCRYPTION_KEY: ${{ secrets.COOKIE_ENCRYPTION_KEY }}
+          COOKIE_ENCRYPTION_KEY_PREV: ${{ secrets.COOKIE_ENCRYPTION_KEY_PREV }}
           NEWBORN_RUN_ID: ${{ needs.dispatch.outputs.run_id || '' }}
           NEWBORN_CLUSTER_ID: ${{ needs.dispatch.outputs.cluster_id || '' }}
           NEWBORN_EFFECTIVE_MODE: ${{ needs.dispatch.outputs.effective_mode || '' }}

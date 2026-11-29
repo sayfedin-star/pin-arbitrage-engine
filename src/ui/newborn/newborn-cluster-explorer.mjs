@@ -231,7 +231,7 @@ export function getNewbornClusterExplorerHtml() {
                     <span>Accounts Spotted in Typeahead:</span>
                   </span>
                   <template x-for="acc in activeCluster.discovered_accounts.slice(0, 10)" :key="acc.username">
-                    <a :href="acc.profile_url || ('https://www.pinterest.com/' + encodeURIComponent(acc.username) + '/')"
+                    <a :href="safeUrl(acc.profile_url || ('https://www.pinterest.com/' + encodeURIComponent(acc.username) + '/'))"
                        target="_blank"
                        rel="noopener noreferrer"
                        class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-indigo-200/80 dark:border-indigo-900/50 bg-indigo-50/50 dark:bg-indigo-950/20 hover:border-indigo-400 text-[11px] font-semibold text-indigo-700 dark:text-indigo-300 transition-colors">
@@ -337,7 +337,7 @@ export function getNewbornClusterExplorerHtml() {
 
                       <td class="py-2.5 px-3">
                         <div class="flex items-center gap-2 min-w-0">
-                          <a :href="kw.idea_url || ('https://www.pinterest.com/search/pins/?q=' + encodeURIComponent(kw.keyword))"
+                          <a :href="safeUrl(kw.idea_url || ('https://www.pinterest.com/search/pins/?q=' + encodeURIComponent(kw.keyword)))"
                              target="_blank"
                              rel="noopener noreferrer"
                              class="font-semibold text-slate-900 dark:text-[#FAFAFA] hover:text-rose-600 dark:hover:text-rose-400 hover:underline truncate max-w-[260px]"

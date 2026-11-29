@@ -1308,7 +1308,9 @@ export async function resolveNewbornRawCookie(sql, env = {}, { workspaceId = nul
   const resolved = await resolveActivePinterestCookie(sql, { workspaceId: targetWid, env });
   return {
     rawCookie: resolved.rawCookie || '',
-    source: resolved.source || 'none'
+    source: resolved.source || 'none',
+    decryptFailed: Boolean(resolved.decryptFailed),
+    errorCode: resolved.errorCode || null
   };
 }
 
@@ -1317,7 +1319,21 @@ export async function resolveNewbornRawCookie(sql, env = {}, { workspaceId = nul
  * [INVARIANT: ZERO-SECRET-LEAK] Never returns cookie strings, tokens, or prefixes.
  */
 export async function getNewbornCookieStatus(sql, env = {}, { workspaceId = null } = {}) {
-  const { rawCookie, source } = await resolveNewbornRawCookie(sql, env, { workspaceId });
+  const { rawCookie, source, decryptFailed, errorCode } = await resolveNewbornRawCookie(sql, env, { workspaceId });
+  if (decryptFailed) {
+    return {
+      has_cookie: false,
+      is_configured: false,
+      misconfigured: true,
+      status: 'misconfigured',
+      error_code: errorCode || 'SECRET_DECRYPT_FAILED',
+      preview: '',
+      zone_routing_mode: 'misconfigured_cookie_vault',
+      auth_surfaces_unlocked: [],
+      zero_cookie_surfaces: ['growing_trends', 'fresh_boards', 'PinResource/get', 'Pidgets', 'UserResource/get', 'InterestResource/get'],
+      source: 'decrypt_error'
+    };
+  }
   const hasCookie = Boolean(rawCookie && rawCookie.length > 10);
   return {
     has_cookie: hasCookie,
@@ -1335,11 +1351,11 @@ export async function getNewbornCookieStatus(sql, env = {}, { workspaceId = null
 /**
  * Persists Pinterest session cookie into the unified Workspace Settings vault (`workspace_settings.pinterest_cookie_enc`).
  */
-export async function saveNewbornCookie(sql, rawCookie = '', { workspaceId = DEFAULT_WORKSPACE_ID } = {}) {
+export async function saveNewbornCookie(sql, rawCookie = '', { workspaceId = DEFAULT_WORKSPACE_ID, env = null } = {}) {
   const targetWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0
     ? Number(workspaceId)
     : DEFAULT_WORKSPACE_ID;
-  const saved = await saveWorkspaceCookie(sql, targetWid, rawCookie);
+  const saved = await saveWorkspaceCookie(sql, targetWid, rawCookie, { env });
   const hasCookie = Boolean(saved?.has_cookie);
   return {
     has_cookie: hasCookie,

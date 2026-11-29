@@ -483,7 +483,7 @@ export function getPinDetailsBodyHtml(safePinId) {
                            : (tc.source_type === 'serp'
                                ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-200 border-emerald-200 dark:border-emerald-500/40 hover:bg-emerald-100'
                                : 'bg-indigo-50 text-indigo-700 dark:bg-indigo-950/50 dark:text-indigo-200 border-indigo-200 dark:border-indigo-500/40 hover:bg-indigo-100'))">
-                    <span class="w-2 h-2 rounded-full shrink-0" :style="'background-color:' + (tc.folder_color || '#6366f1')"></span>
+                    <span class="w-2 h-2 rounded-full shrink-0" :style="'background-color:' + safeColor(tc.folder_color, '#6366f1')"></span>
                     <span class="truncate max-w-[140px]" x-text="tc.folder_name || ('Campaign #' + tc.folder_id)"></span>
                     <span class="font-mono text-[9px] uppercase opacity-75" x-text="formatCampaignSourceBadge(tc)"></span>
                   </a>
@@ -1697,7 +1697,7 @@ export function getPinDetailsBodyHtml(safePinId) {
                           : 'bg-white dark:bg-[#121215] border-slate-300 dark:border-[#3F3F46]'">
                     <svg x-show="isFolderAssigned(f.id)" class="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
                   </span>
-                  <span class="w-2 h-2 rounded-full shrink-0" :style="'background-color:' + (f.color || '#6366f1')"></span>
+                  <span class="w-2 h-2 rounded-full shrink-0" :style="'background-color:' + safeColor(f.color, '#6366f1')"></span>
                   <a :href="'/folders/' + f.id" class="text-xs font-semibold text-slate-900 dark:text-white hover:text-indigo-600 dark:hover:text-indigo-400 truncate" x-text="f.name || ('Campaign #' + f.id)"></a>
                   <template x-if="getFolderMembership(f.id)">
                     <span class="px-1.5 py-0.5 rounded text-[9px] font-mono uppercase border shrink-0 bg-white/80 dark:bg-[#121215] border-indigo-200 dark:border-indigo-500/40 text-indigo-700 dark:text-indigo-300"

@@ -5,6 +5,7 @@
  * Strictly isolated per active `workspaceId` with `Cache-Control: private, no-store` + `Vary: Cookie`.
  */
 
+import { redactSecrets } from '../http/security-and-response.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
   VALID_WATCHLIST_TYPES,
@@ -24,6 +25,7 @@ export async function handleWatchlistRoutes({
   pathname,
   method,
   request,
+  reply = null,
   searchParams,
   sql,
   workspaceId = DEFAULT_WORKSPACE_ID,
@@ -34,8 +36,12 @@ export async function handleWatchlistRoutes({
 }) {
   if (!isWatchlistRoute(pathname)) return null;
 
+  if (reply && typeof reply.header === 'function') {
+    reply.header('Cache-Control', 'private, no-store, no-cache, must-revalidate');
+  }
+
   if (!sql) {
-    return jsonResponse({ success: false, error: 'Database unavailable' }, 503);
+    return jsonResponse({ success: false, error: 'Database unavailable' }, 503, -1);
   }
 
   const bustRadarCaches = async (pinId = null) => {
@@ -76,9 +82,9 @@ export async function handleWatchlistRoutes({
           valid_entity_types: VALID_WATCHLIST_TYPES,
           valid_creator_tracking_modes: VALID_CREATOR_TRACKING_MODES,
           ...result
-        }, 200);
+        }, 200, -1);
       } catch (err) {
-        return jsonResponse({ success: false, error: err.message }, err.status || 500);
+        return jsonResponse({ success: false, error: redactSecrets(err?.message || String(err)) }, err.status || 500, -1);
       }
     }
 
@@ -89,7 +95,7 @@ export async function handleWatchlistRoutes({
         if (rawFolderId !== null && rawFolderId !== undefined && String(rawFolderId).trim() !== '') {
           const parsedFolder = Number(rawFolderId);
           if (!Number.isInteger(parsedFolder) || parsedFolder <= 0) {
-            return jsonResponse({ success: false, error: 'Valid positive integer folder_id is required' }, 400);
+            return jsonResponse({ success: false, error: 'Valid positive integer folder_id is required' }, 400, -1);
           }
           await assertFolderInWorkspace(sql, parsedFolder, workspaceId);
         }
@@ -102,9 +108,9 @@ export async function handleWatchlistRoutes({
           addedFromFolderId: rawFolderId
         });
         await bustRadarCaches(item?.entity_type === 'pin' ? item.entity_key : null);
-        return jsonResponse({ success: true, item }, 201);
+        return jsonResponse({ success: true, item }, 201, -1);
       } catch (err) {
-        return jsonResponse({ success: false, error: err.message }, err.status || 400);
+        return jsonResponse({ success: false, error: redactSecrets(err?.message || String(err)) }, err.status || 400, -1);
       }
     }
 
@@ -125,9 +131,9 @@ export async function handleWatchlistRoutes({
           notes: body?.notes
         });
         await bustRadarCaches();
-        return jsonResponse({ success: true, item }, 200);
+        return jsonResponse({ success: true, item }, 200, -1);
       } catch (err) {
-        return jsonResponse({ success: false, error: err.message }, err.status || 400);
+        return jsonResponse({ success: false, error: redactSecrets(err?.message || String(err)) }, err.status || 400, -1);
       }
     }
 
@@ -135,9 +141,9 @@ export async function handleWatchlistRoutes({
       try {
         const result = await removeWatchlistItem(sql, { workspaceId, id });
         await bustRadarCaches(result?.deleted?.entity_type === 'pin' ? result.deleted.entity_key : null);
-        return jsonResponse({ success: true, ...result }, 200);
+        return jsonResponse({ success: true, ...result }, 200, -1);
       } catch (err) {
-        return jsonResponse({ success: false, error: err.message }, err.status || 400);
+        return jsonResponse({ success: false, error: redactSecrets(err?.message || String(err)) }, err.status || 400, -1);
       }
     }
 

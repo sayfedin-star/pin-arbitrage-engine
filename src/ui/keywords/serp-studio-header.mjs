@@ -105,7 +105,7 @@ export function renderSerpStudioHeader() {
                   <div @click="toggleCurrentKeywordFolder(f.id)"
                        class="px-2.5 py-2 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800/80 transition flex items-center justify-between cursor-pointer text-xs">
                     <div class="flex items-center space-x-2 min-w-0">
-                      <span class="w-2.5 h-2.5 rounded-full shrink-0" :style="'background-color: ' + (f.color || '#ec4899')"></span>
+                      <span class="w-2.5 h-2.5 rounded-full shrink-0" :style="'background-color: ' + safeColor(f.color, '#ec4899')"></span>
                       <span class="truncate font-semibold text-slate-800 dark:text-slate-200" x-text="f.name"></span>
                     </div>
                     <span x-show="isKeywordInFolder(f.id)" class="inline-flex items-center justify-center text-pink-500"><i data-lucide="check-circle-2" class="w-3.5 h-3.5"></i></span>
@@ -221,7 +221,7 @@ export function renderSerpStudioHeader() {
               <button @click="researchKeywordTag(selectedKeyword.keyword + ' ' + (g.display_label || g.term))"
                       class="px-2.5 py-1 rounded-full text-xs font-semibold bg-slate-100 dark:bg-slate-800 hover:bg-cyan-500/10 hover:text-cyan-500 dark:hover:text-cyan-400 border border-slate-200 dark:border-[#27272A]/80 transition flex items-center space-x-1.5 shrink-0 cursor-pointer group"
                       :title="'Score: ' + Number(g.score || 0).toFixed(1)">
-                <span class="w-2 h-2 rounded-full shrink-0" :style="'background-color: ' + (g.dominant_color || '#06b6d4')"></span>
+                <span class="w-2 h-2 rounded-full shrink-0" :style="'background-color: ' + safeColor(g.dominant_color, '#06b6d4')"></span>
                 <span class="capitalize" x-text="g.display_label || g.term"></span>
               </button>
             </template>

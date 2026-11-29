@@ -403,14 +403,7 @@ export function getNewbornClientAppScript() {
         },
 
         getAuthHeaders(extra = {}) {
-          const headers = { 'Content-Type': 'application/json', ...extra };
-          try {
-            if (typeof window !== 'undefined' && window.localStorage) {
-              const apiKey = window.localStorage.getItem('pae_admin_api_key') || window.localStorage.getItem('pae_api_key');
-              if (apiKey) headers['x-api-key'] = apiKey;
-            }
-          } catch (_) {}
-          return headers;
+          return { 'Content-Type': 'application/json', ...extra };
         },
 
         async apiJson(url, options = {}) {
@@ -2950,12 +2943,69 @@ export function getNewbornClientAppScript() {
           return this.formatCompact(n);
         },
 
+        safeUrl(url) {
+          if (typeof window !== 'undefined' && window.PAEFormatters && typeof window.PAEFormatters.safeUrl === 'function') {
+            return window.PAEFormatters.safeUrl(url);
+          }
+          if (!url || typeof url !== 'string') return '#';
+          const s = url.replace(/[\\u0000-\\u001F\\u007F]/g, '').trim().replace(/'/g, '%27');
+          if (!s || /["<>]/.test(s)) return '#';
+          if (s.startsWith('//') || s.startsWith('/\\\\')) return '#';
+          if (s.startsWith('/')) return s;
+          if (/^https?:\\/\\//i.test(s)) {
+            if (typeof URL === 'function') {
+              try {
+                const parsed = new URL(s);
+                if (parsed.protocol === 'http:' || parsed.protocol === 'https:') return s;
+                return '#';
+              } catch (_) {
+                return '#';
+              }
+            }
+            if (/^https?:\\/\\/[^/\\s"<>]+/i.test(s)) return s;
+          }
+          return '#';
+        },
+
+        safeColor(color, fallback = '#6366f1') {
+          if (typeof window !== 'undefined' && window.PAEFormatters && typeof window.PAEFormatters.safeColor === 'function') {
+            return window.PAEFormatters.safeColor(color, fallback);
+          }
+          const rawFb = typeof fallback === 'string' ? fallback.trim() : '';
+          const fb = /^#[0-9a-fA-F]{6}$/.test(rawFb)
+            ? rawFb
+            : (/^#[0-9a-fA-F]{3}$/.test(rawFb)
+              ? ('#' + rawFb[1] + rawFb[1] + rawFb[2] + rawFb[2] + rawFb[3] + rawFb[3])
+              : '#6366f1');
+          if (!color || typeof color !== 'string') return fb;
+          const s = color.trim();
+          if (/^#[0-9a-fA-F]{6}$/.test(s)) return s;
+          if (/^#[0-9a-fA-F]{3}$/.test(s)) {
+            return '#' + s[1] + s[1] + s[2] + s[2] + s[3] + s[3];
+          }
+          return fb;
+        },
+
         formatBoardUrl(rawUrl) {
-          const str = String(rawUrl || '').trim();
-          if (!str || /^(?:javascript|data|vbscript):/i.test(str)) return '';
-          if (/^https?:\\/\\//i.test(str)) return str;
-          if (str.startsWith('//')) return 'https:' + str;
-          return 'https://www.pinterest.com' + (str.startsWith('/') ? str : ('/' + str));
+          const str = String(rawUrl || '').replace(/[\\u0000-\\u001F\\u007F]/g, '').trim().replace(/'/g, '%27');
+          if (!str || /["<>]/.test(str)) return '';
+          if (str.startsWith('//') || str.startsWith('/\\\\')) return '';
+          if (/^[a-zA-Z][a-zA-Z0-9+-]*:/.test(str) && !/^https?:\\/\\//i.test(str)) return '';
+          if (/^https?:\\/\\//i.test(str)) {
+            if (typeof URL === 'function') {
+              try {
+                const parsed = new URL(str);
+                if (parsed.protocol === 'http:' || parsed.protocol === 'https:') return str;
+              } catch (_) {
+                return '';
+              }
+              return '';
+            }
+            return /^https?:\\/\\/[^/\\s"<>]+/i.test(str) ? str : '';
+          }
+          const cleanPath = str.startsWith('/') ? str : ('/' + str);
+          if (cleanPath.startsWith('//') || cleanPath.startsWith('/\\\\')) return '';
+          return 'https://www.pinterest.com' + cleanPath;
         },
 
         formatShortTimestamp(iso) {

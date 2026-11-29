@@ -724,7 +724,7 @@ export function getFoldersStudioViewHtml({ activeRoom = 'crossover', safeFolderI
                       <!-- Guided Search Capsule Label -->
                       <template x-if="visualHubTab === 'guided'">
                         <div class="flex items-center gap-2 min-w-0">
-                          <span class="w-3 h-3 rounded-full shrink-0 border border-black/10 dark:border-white/20" :style="'background-color: ' + (item.dominant_color || '#f59e0b')"></span>
+                          <span class="w-3 h-3 rounded-full shrink-0 border border-black/10 dark:border-white/20" :style="'background-color: ' + safeColor(item.dominant_color, '#f59e0b')"></span>
                           <span class="text-xs font-bold text-slate-900 dark:text-white truncate" x-text="item.display_label || item.term"></span>
                           <span class="px-1.5 py-0.2 rounded text-[9px] font-mono tabular-nums bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30 font-bold" x-text="'Score ' + (item.composite_score || 0)"></span>
                         </div>
@@ -733,7 +733,7 @@ export function getFoldersStudioViewHtml({ activeRoom = 'crossover', safeFolderI
                       <!-- Dominant Color Swatch Label -->
                       <template x-if="visualHubTab === 'colors'">
                         <div class="flex items-center gap-2.5 min-w-0">
-                          <span class="w-6 h-6 rounded-lg shrink-0 border border-black/15 dark:border-white/20 shadow-inner" :style="'background-color: ' + item.hex"></span>
+                          <span class="w-6 h-6 rounded-lg shrink-0 border border-black/15 dark:border-white/20 shadow-inner" :style="'background-color: ' + safeColor(item.hex, '#888888')"></span>
                           <span class="text-xs font-bold font-mono tabular-nums text-slate-900 dark:text-white" x-text="item.hex"></span>
                         </div>
                       </template>
@@ -947,7 +947,7 @@ export function getFoldersStudioViewHtml({ activeRoom = 'crossover', safeFolderI
               <span class="text-[10px] font-mono uppercase tracking-wider text-slate-500 dark:text-slate-400 block">Theme Color</span>
               <div class="flex items-center gap-2 mt-2">
                 <template x-for="c in colorOptions" :key="c">
-                  <button type="button" @click="folderSettings.color = c" :aria-label="'Select folder color ' + c" :aria-pressed="folderSettings.color === c ? 'true' : 'false'" class="w-6 h-6 rounded-lg border-2 transition-transform cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 focus-visible:ring-offset-1" :class="folderSettings.color === c ? 'scale-110 border-slate-900 dark:border-white shadow' : 'border-transparent'" :style="'background-color: ' + c"></button>
+                  <button type="button" @click="folderSettings.color = c" :aria-label="'Select folder color ' + c" :aria-pressed="folderSettings.color === c ? 'true' : 'false'" class="w-6 h-6 rounded-lg border-2 transition-transform cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 focus-visible:ring-offset-1" :class="folderSettings.color === c ? 'scale-110 border-slate-900 dark:border-white shadow' : 'border-transparent'" :style="'background-color: ' + safeColor(c, '#6366f1')"></button>
                 </template>
               </div>
             </div>

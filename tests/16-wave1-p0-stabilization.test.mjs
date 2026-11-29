@@ -625,7 +625,7 @@ test('Wave 1.8: Auth & same-origin hardening — read-only GET /api/creators/boa
   assert.equal(authBustRes.statusCode, 200);
   assert.equal(creatorsQueryCount, queriesAfterWarm * 2, 'Authenticated ?_t= should bypass cache');
 
-  // 3. public/pae-shell.js restricts x-api-key strictly to same-origin /api/ URLs
+  // 3. public/pae-shell.js NEVER reads localStorage.pae_admin_api_key or injects x-api-key on any URL
   const shellRes = await app.inject({ method: 'GET', url: '/pae-shell.js' });
   assert.equal(shellRes.statusCode, 200);
   const fetchCalls = [];
@@ -653,8 +653,8 @@ test('Wave 1.8: Auth & same-origin hardening — read-only GET /api/creators/boa
   await win.fetch('//evil.com/api/steal');
   await win.fetch('https://pae.example.com/static/api/public');
 
-  assert.equal(fetchCalls[0].key, 'secret-admin-key', 'Relative /api/ path must include x-api-key');
-  assert.equal(fetchCalls[1].key, 'secret-admin-key', 'Same-origin /api/ URL must include x-api-key');
+  assert.equal(fetchCalls[0].key, null, 'Relative /api/ path must NOT inject x-api-key from localStorage');
+  assert.equal(fetchCalls[1].key, null, 'Same-origin /api/ URL must NOT inject x-api-key from localStorage');
   assert.equal(fetchCalls[2].key, null, 'Cross-origin https://evil.com/api/ MUST NOT receive x-api-key');
   assert.equal(fetchCalls[3].key, null, 'Protocol-relative //evil.com/api/ MUST NOT receive x-api-key');
   assert.equal(fetchCalls[4].key, null, 'Non-/api/ path containing /api/ in middle MUST NOT receive x-api-key');

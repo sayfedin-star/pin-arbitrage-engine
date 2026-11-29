@@ -1583,6 +1583,7 @@ test('Wave 6A.6: Fastify /api/newborn/* routes enforce auth fail-closed, Cache-C
     NODE_ENV: 'production',
     ENVIRONMENT: 'production',
     API_SECRET_KEY: 'wave6a-secret-key',
+    COOKIE_ENCRYPTION_KEY: 'a'.repeat(64),
     DATABASE_URL: '',
     SQL_CLIENT: sql
   });
@@ -2480,9 +2481,16 @@ test('Wave 6D.1: Pure Deep-Scroll Re-pin Hunter — Min Re-pins gate, Min Saves 
     await app.close();
   });
 
-  const ideaApiRes = await app.inject({
+  const unauthIdeaApiRes = await app.inject({
     method: 'GET',
     url: '/api/newborn/idea-intelligence?q=Meal+prep+for+the+week'
+  });
+  assert.equal(unauthIdeaApiRes.statusCode, 401, 'Outbound proxy GET /api/newborn/idea-intelligence must require auth in production');
+
+  const ideaApiRes = await app.inject({
+    method: 'GET',
+    url: '/api/newborn/idea-intelligence?q=Meal+prep+for+the+week',
+    headers: { 'x-api-key': 'wave6d-secret-key' }
   });
   assert.equal(ideaApiRes.statusCode, 200);
   assert.equal(ideaApiRes.json().found, true);

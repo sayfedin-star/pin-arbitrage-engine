@@ -1,14 +1,16 @@
 /**
  * Pin Arbitrage Engine — Unified Browser Runtime (/pae-shell.js)
  *
- * Consolidates shared browser primitives across all 7 SSR studios:
- * 1. API Key Request Interceptor (pae_admin_api_key)
- * 2. Safe UI API Client: window.safeApiFetch & window.apiFetch (15s AbortSignal.timeout,
+ * Consolidates shared browser primitives across all SSR studios:
+ * 1. Safe UI API Client: window.safeApiFetch & window.apiFetch (15s AbortSignal.timeout,
  *    fresh signal per retry, 502/503/504 cold-start vs AUTH_NOT_CONFIGURED handling)
- * 3. Shared Formatters & Sanitizers: window.PAE & window.PAEFormatters
+ * 2. Shared Formatters & Sanitizers: window.PAE & window.PAEFormatters
  *    (safeUrl, safeColor, sanitizeCsvCell, formatUniversalAge, formatNumber, escapeHtml, etc.)
- * 4. Pin Image Resolution & Fallback Ladder (resolvePinImageUrl, handlePinImgError)
- * 5. Non-Blocking Bento Toast & Accessible Confirmation Dialog (window.PAE.toast, window.PAE.confirm)
+ * 3. Pin Image Resolution & Fallback Ladder (resolvePinImageUrl, handlePinImgError)
+ * 4. Non-Blocking Bento Toast & Accessible Confirmation Dialog (window.PAE.toast, window.PAE.confirm)
+ *
+ * Security invariant: Browser JS NEVER reads or injects API keys from localStorage;
+ * authentication is enforced exclusively via the HttpOnly edge cookie + Cloudflare Worker.
  */
 (function initPaeShell(globalScope) {
   'use strict';
@@ -16,51 +18,7 @@
   var win = typeof globalScope !== 'undefined' ? globalScope : (typeof window !== 'undefined' ? window : null);
   if (!win) return;
 
-  // 1. Auth Header Interceptor for Admin API Key (localStorage 'pae_admin_api_key')
-  if (!win.__paeAuthInterceptorInstalled && typeof win.fetch === 'function') {
-    win.__paeAuthInterceptorInstalled = true;
-    var origFetch = win.fetch.bind(win);
-    win.fetch = async function paeAuthFetch(input, init) {
-      var urlStr = typeof input === 'string' ? input : (input && input.url ? input.url : '');
-      var isSameOriginApiCall = false;
-      if (urlStr) {
-        var trimmedUrl = String(urlStr).trim();
-        if (trimmedUrl.indexOf('/api/') === 0 && trimmedUrl.indexOf('//') !== 0) {
-          isSameOriginApiCall = true;
-        } else if (
-          typeof URL === 'function' &&
-          typeof win.location === 'object' &&
-          win.location &&
-          win.location.origin &&
-          win.location.origin !== 'null'
-        ) {
-          try {
-            var parsedUrl = new URL(trimmedUrl, win.location.origin);
-            if (parsedUrl.origin === win.location.origin && parsedUrl.pathname.indexOf('/api/') === 0) {
-              isSameOriginApiCall = true;
-            }
-          } catch (_) {
-            isSameOriginApiCall = false;
-          }
-        }
-      }
-      var savedKey = '';
-      try {
-        savedKey = typeof localStorage !== 'undefined' ? (localStorage.getItem('pae_admin_api_key') || '') : '';
-      } catch (_) {}
-      if (isSameOriginApiCall && savedKey) {
-        init = Object.assign({}, init);
-        var headers = new Headers(init.headers || (typeof input === 'object' && input && input.headers ? input.headers : undefined));
-        if (!headers.has('x-api-key') && !headers.has('Authorization')) {
-          headers.set('x-api-key', savedKey);
-        }
-        init.headers = headers;
-      }
-      return origFetch(input, init);
-    };
-  }
-
-  // 2. Shared Formatters & Sanitizers
+  // 1. Shared Formatters & Sanitizers
   function escapeHtml(str) {
     return String(str == null ? '' : str)
       .replace(/&/g, '&amp;')
@@ -72,20 +30,42 @@
 
   function safeUrl(url) {
     if (!url || typeof url !== 'string') return '#';
-    var trimmed = url.replace(/[\u0000-\u001F\u007F]/g, '').trim();
-    if (/^https?:\/\//i.test(trimmed) || (trimmed.indexOf('/') === 0 && trimmed.indexOf('//') !== 0 && trimmed.indexOf('/\\') !== 0)) {
-      return trimmed;
+    var trimmed = url.replace(/[\u0000-\u001F\u007F]/g, '').trim().replace(/'/g, '%27');
+    if (!trimmed || /["<>]/.test(trimmed)) return '#';
+    if (trimmed.indexOf('//') === 0 || trimmed.indexOf('/\\') === 0) return '#';
+    if (trimmed.indexOf('/') === 0) return trimmed;
+    if (/^https?:\/\//i.test(trimmed)) {
+      if (typeof URL === 'function') {
+        try {
+          var parsed = new URL(trimmed);
+          if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+            return trimmed;
+          }
+          return '#';
+        } catch (_) {
+          return '#';
+        }
+      }
+      if (/^https?:\/\/[^/\s"<>]+/i.test(trimmed)) {
+        return trimmed;
+      }
     }
     return '#';
   }
 
   function safeColor(color, fallback) {
-    var fb = fallback || '#cbd5e1';
+    var rawFb = typeof fallback === 'string' ? fallback.trim() : '';
+    var fb = /^#[0-9a-fA-F]{6}$/.test(rawFb)
+      ? rawFb
+      : (/^#[0-9a-fA-F]{3}$/.test(rawFb)
+        ? ('#' + rawFb[1] + rawFb[1] + rawFb[2] + rawFb[2] + rawFb[3] + rawFb[3])
+        : '#cbd5e1');
     if (!color || typeof color !== 'string') return fb;
     var s = color.trim();
-    if (/^#([0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(s)) return s;
-    if (/^[a-zA-Z]{3,20}$/.test(s)) return s;
-    if (/^rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\)$/.test(s)) return s;
+    if (/^#[0-9a-fA-F]{6}$/.test(s)) return s;
+    if (/^#[0-9a-fA-F]{3}$/.test(s)) {
+      return '#' + s[1] + s[1] + s[2] + s[2] + s[3] + s[3];
+    }
     return fb;
   }
 

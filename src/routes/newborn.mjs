@@ -11,6 +11,8 @@
 
 import { CircuitBreakerOpenError } from '../core/pinterest/client.mjs';
 import { dispatchGitHubWorkflow, resolveGitHubAuth } from '../http/github-workflow.mjs';
+import { redactSecrets as defaultRedactSecrets } from '../http/security-and-response.mjs';
+import { normalizeTrendCountry } from '../modules/keywords/trends-service.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
   assertFolderInWorkspace,
@@ -37,8 +39,6 @@ import {
   deleteNewbornRuleProfile,
   resolveEffectiveNewbornSettings,
   getNewbornCookieStatus,
-  saveNewbornCookie,
-  clearNewbornCookie,
   getNewbornOverview,
   listNewbornCandidates,
   getNewbornCandidateDossier,
@@ -79,12 +79,25 @@ export const NEWBORN_CRAWLER_PATHS = new Set([
   '/api/newborn/cluster/hunt'
 ]);
 
-function deepMergePlain(base, extra) {
+const FORBIDDEN_MERGE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+export function deepMergePlain(base, extra) {
   if (!extra || typeof extra !== 'object' || Array.isArray(extra)) return base;
-  const out = (base && typeof base === 'object' && !Array.isArray(base)) ? { ...base } : {};
-  for (const [k, v] of Object.entries(extra)) {
-    if (v && typeof v === 'object' && !Array.isArray(v) && out[k] && typeof out[k] === 'object' && !Array.isArray(out[k])) {
-      out[k] = deepMergePlain(out[k], v);
+  const out = {};
+  if (base && typeof base === 'object' && !Array.isArray(base)) {
+    for (const k of Object.keys(base)) {
+      if (FORBIDDEN_MERGE_KEYS.has(k)) continue;
+      out[k] = base[k];
+    }
+  }
+  for (const k of Object.keys(extra)) {
+    if (FORBIDDEN_MERGE_KEYS.has(k)) continue;
+    const v = extra[k];
+    if (v && typeof v === 'object' && !Array.isArray(v)) {
+      const existing = Object.prototype.hasOwnProperty.call(out, k) && out[k] && typeof out[k] === 'object' && !Array.isArray(out[k])
+        ? out[k]
+        : {};
+      out[k] = deepMergePlain(existing, v);
     } else if (v !== undefined) {
       out[k] = v;
     }
@@ -523,9 +536,14 @@ export async function handleNewbornRoutes({
   }
 
   // 3. /api/newborn/cookie (GET, POST, PUT, DELETE) — strictly redacted, workspace-isolated & no-store
+  // Single Source of Truth: all workspaces (including WS 1) read/write workspace_settings.pinterest_cookie_enc only.
   if (pathname === '/api/newborn/cookie') {
     const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
     const isDefaultWorkspace = numericWid === DEFAULT_WORKSPACE_ID;
+    const safeRedact = typeof redactSecrets === 'function' ? redactSecrets : defaultRedactSecrets;
+    if (reply && typeof reply.header === 'function') {
+      reply.header('Cache-Control', 'private, no-store, no-cache, must-revalidate');
+    }
     if (method === 'GET') {
       const status = await getNewbornCookieStatus(sql, env, { workspaceId: numericWid });
       return jsonResponse({
@@ -541,45 +559,35 @@ export async function handleNewbornRoutes({
         const rawCookie = typeof body?.cookie === 'string'
           ? body.cookie
           : (typeof body?.pinterest_cookie === 'string' ? body.pinterest_cookie : '');
-        if (!isDefaultWorkspace) {
-          const wsStatus = await saveWorkspaceCookie(sql, numericWid, rawCookie);
-          if (typeof invalidateEdgeCache === 'function') {
-            await invalidateEdgeCache(`ws:${numericWid}:`);
-          }
-          return jsonResponse({
-            success: true,
-            workspace_id: numericWid,
-            has_cookie: Boolean(wsStatus.has_cookie),
-            is_configured: Boolean(wsStatus.is_configured),
-            preview: '[CONFIGURED]',
-            zone_routing_mode: 'two_zone_auth_plus_zero_cookie'
-          }, 200, -1);
-        }
-        if (rawCookie.trim().length > 10) {
-          await saveWorkspaceCookie(sql, numericWid, rawCookie).catch(() => null);
-        }
-        const status = await saveNewbornCookie(sql, rawCookie, {
-          alsoUpdateShared: Boolean(body?.also_update_shared)
-        });
+        const wsStatus = await saveWorkspaceCookie(sql, numericWid, rawCookie, { env });
+        const hasCookie = Boolean(wsStatus?.has_cookie);
         if (typeof invalidateEdgeCache === 'function') {
           await invalidateEdgeCache(`ws:${numericWid}:`);
-          await invalidateEdgeCache('newborn');
+          if (isDefaultWorkspace) {
+            await invalidateEdgeCache('newborn');
+          }
         }
         return jsonResponse({
           success: true,
           workspace_id: numericWid,
-          ...status
+          has_cookie: hasCookie,
+          is_configured: hasCookie,
+          preview: hasCookie ? '[CONFIGURED]' : '',
+          zone_routing_mode: hasCookie ? 'two_zone_auth_plus_zero_cookie' : 'guest_zero_cookie_fallback'
         }, 200, -1);
       } catch (err) {
-        return jsonResponse({ success: false, error: err.message }, err.status || 400, -1);
+        return jsonResponse({ success: false, error: safeRedact(err?.message || String(err)) }, err.status || 400, -1);
       }
     }
 
     if (method === 'DELETE') {
-      if (!isDefaultWorkspace) {
+      try {
         await clearWorkspaceCookie(sql, numericWid);
         if (typeof invalidateEdgeCache === 'function') {
           await invalidateEdgeCache(`ws:${numericWid}:`);
+          if (isDefaultWorkspace) {
+            await invalidateEdgeCache('newborn');
+          }
         }
         return jsonResponse({
           success: true,
@@ -589,18 +597,9 @@ export async function handleNewbornRoutes({
           preview: '',
           zone_routing_mode: 'guest_zero_cookie_fallback'
         }, 200, -1);
+      } catch (err) {
+        return jsonResponse({ success: false, error: safeRedact(err?.message || String(err)) }, err.status || 400, -1);
       }
-      await clearWorkspaceCookie(sql, numericWid).catch(() => null);
-      const status = await clearNewbornCookie(sql);
-      if (typeof invalidateEdgeCache === 'function') {
-        await invalidateEdgeCache(`ws:${numericWid}:`);
-        await invalidateEdgeCache('newborn');
-      }
-      return jsonResponse({
-        success: true,
-        workspace_id: numericWid,
-        ...status
-      }, 200, -1);
     }
 
     return methodNotAllowedResponse('GET, POST, PUT, DELETE, OPTIONS');
@@ -662,7 +661,11 @@ export async function handleNewbornRoutes({
         ideas_pivots: []
       }, 200, -1);
     }
-    const country = searchParams.get('country') || 'US';
+    const rawCountry = searchParams.get('country');
+    const country = normalizeTrendCountry(rawCountry, { defaultCountry: 'US' });
+    if (!country) {
+      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Invalid country code. Must be a 2-letter ISO-3166 alpha-2 code (e.g. US).' }, 400, -1);
+    }
     const result = await getNewbornIdeaPageIntelligence(q, {
       country,
       routerOptions: { env, ...(typeof env?.NEWBORN_FETCH_IMPL === 'function' ? { fetchImpl: env.NEWBORN_FETCH_IMPL } : {}) },
@@ -985,7 +988,11 @@ export async function handleNewbornRoutes({
     if (method !== 'GET') {
       return methodNotAllowedResponse('GET, POST, OPTIONS');
     }
-    const country = searchParams.get('country') || null;
+    const rawCountry = searchParams.get('country');
+    const country = rawCountry ? normalizeTrendCountry(rawCountry, { defaultCountry: null }) : null;
+    if (rawCountry && !country) {
+      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Invalid country code. Must be a 2-letter ISO-3166 alpha-2 code (e.g. US).' }, 400, -1);
+    }
     const trendType = searchParams.get('trend_type') || searchParams.get('type') || 'growing';
     const l1Interest = searchParams.get('l1_interest') || searchParams.get('interest') || 'all';
     const moments = searchParams.get('moments') || '';
@@ -1117,11 +1124,16 @@ export async function handleNewbornRoutes({
         const cbBlocked = await checkDirectModeCircuitBreaker();
         if (cbBlocked) return cbBlocked;
 
+        const clusterCountry = normalizeTrendCountry(body?.country, { defaultCountry: 'US' });
+        if (!clusterCountry) {
+          return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Invalid country code. Must be a 2-letter ISO-3166 alpha-2 code (e.g. US).' }, 400, -1);
+        }
+
         const cluster = await buildNewbornKeywordCluster(sql, {
           workspaceId,
           folderId: body?.folder_id ?? null,
           seedKeyword: body?.seed_keyword ?? body?.keyword ?? body?.query,
-          country: body?.country || 'US',
+          country: clusterCountry,
           l1Interest: body?.l1_interest ?? body?.interest ?? 'all',
           includeTerms: body?.include_terms ?? body?.includeTerms ?? [],
           excludeTerms: body?.exclude_terms ?? body?.excludeTerms ?? [],
@@ -1274,8 +1286,13 @@ export async function handleNewbornRoutes({
       }
 
       if (pathname === '/api/newborn/launchpad') {
+        const rawBodyCountry = body?.country;
+        const launchpadCountry = rawBodyCountry ? normalizeTrendCountry(rawBodyCountry, { defaultCountry: null }) : null;
+        if (rawBodyCountry && !launchpadCountry) {
+          return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Invalid country code. Must be a 2-letter ISO-3166 alpha-2 code (e.g. US).' }, 400, -1);
+        }
         const result = await refreshNewbornLaunchpadFeed(sql, {
-          country: body?.country || null,
+          country: launchpadCountry,
           trendType: body?.trend_type || body?.type || 'growing',
           l1Interest: body?.l1_interest || body?.interest || 'all',
           moments: body?.moments || '',

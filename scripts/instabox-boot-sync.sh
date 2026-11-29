@@ -3,16 +3,21 @@
 # scripts/instabox-boot-sync.sh
 #
 # InstaBox VM Boot-Time & Wake-Up Self-Sync Hook (Layer 2 & Layer 3)
-# Ensures that whenever the InstaBox VM wakes up from cold sleep or starts
-# pae-server.service, /data/app is synchronized with origin/main, PostgreSQL 16
-# is provisioned/tuned safely, and pending schema migrations are applied.
+# Security privilege split:
+#   - Privileged Docker/PG16 boot lives ONLY in root-owned (0755 root:root)
+#     `/usr/local/sbin/pae-boot-postgres.sh`, installed once via `--install-hook`
+#     and invoked by systemd as `ExecStartPre=+/usr/local/sbin/pae-boot-postgres.sh`.
+#   - Git sync, `npm ci`, TCP readiness wait, and unconditional idempotent
+#     `node scripts/migrate.mjs` run unprivileged as the `pae-server` service user
+#     via `ExecStartPre=/bin/bash /data/app/scripts/instabox-boot-sync.sh --boot`.
 # ==============================================================================
 
-set -uo pipefail
+set -euo pipefail
 
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH:-}"
 
 APP_DIR="${INSTABOX_APP_DIR:-/data/app}"
+PG_BOOT_HELPER="/usr/local/sbin/pae-boot-postgres.sh"
 MODE="${1:---sync}"
 
 # Strict allowlist validation for MODE before any privileged execution or user switch
@@ -26,66 +31,25 @@ case "${MODE}" in
 esac
 
 enforce_env_permissions() {
-  if [ -f "/data/app/.env" ]; then
-    chmod 600 "/data/app/.env" 2>/dev/null || true
-  fi
-  if [ -f "${APP_DIR}/.env" ]; then
-    chmod 600 "${APP_DIR}/.env" 2>/dev/null || true
-  fi
+  local f
+  for f in "/data/app/.env" "${APP_DIR}/.env"; do
+    if [ -f "${f}" ] && [ ! -L "${f}" ]; then
+      chmod 600 "${f}" 2>/dev/null || true
+    fi
+  done
 }
 
 # ------------------------------------------------------------------------------
-# Preemptive 410-Minute Epoch Reset Safeguard (Approaching 480m Hard Ceiling)
+# Informational Uptime Telemetry (Power transitions are managed externally by
+# CI Stage 0 with active-lease/worker guards or Wake-Shield — never blindly in-VM)
 # ------------------------------------------------------------------------------
 check_and_reset_uptime_epoch() {
   if [ -f "/proc/uptime" ]; then
     local uptime_seconds
     uptime_seconds=$(awk '{print int($1)}' /proc/uptime 2>/dev/null || echo 0)
     local uptime_minutes=$((uptime_seconds / 60))
-    local force_reset=0
-    if [ "${MODE}" = "--reset-epoch" ] || [ "${1:-}" = "--reset-epoch" ]; then
-      force_reset=1
-    fi
-    if [ "${uptime_minutes}" -ge 410 ] || [ "${force_reset}" -eq 1 ]; then
-      echo "[instabox-boot-sync] ⏳ Machine continuous uptime is ${uptime_minutes}m (>= 410m threshold approaching 480m hard ceiling, or forced reset)."
-      if [ "${INSTABOX_ORCHESTRATOR:-0}" = "1" ] || [ -n "${INSTABOX_HOST:-}" ]; then
-        if command -v instabox >/dev/null 2>&1; then
-          echo "[instabox-boot-sync] Running external orchestrator suspend/start cycle..."
-          instabox suspend && sleep 5 && instabox resume || true
-        elif [ -n "${INSTABOX_API_KEY:-}" ] && [ -n "${INSTABOX_MACHINE_ID:-}" ]; then
-          echo "[instabox-boot-sync] Triggering external suspend -> poll -> start via InstaBox OpenAPI..."
-          local suspend_key
-          suspend_key=$(uuidgen 2>/dev/null || date +%s%N)
-          curl -s -X POST "https://api.instabox.sh/v1/machines/${INSTABOX_MACHINE_ID}/suspend" \
-            -H "Authorization: Bearer ${INSTABOX_API_KEY}" \
-            -H "X-API-Key: ${INSTABOX_API_KEY}" \
-            -H "Content-Type: application/json" \
-            -H "Idempotency-Key: ${suspend_key}" \
-            -d '{}' >/dev/null 2>&1 || true
-
-          local poll_retries=30
-          while [ "${poll_retries}" -gt 0 ]; do
-            local status
-            status=$(curl -s -H "Authorization: Bearer ${INSTABOX_API_KEY}" "https://api.instabox.sh/v1/machines/${INSTABOX_MACHINE_ID}" 2>/dev/null | sed -nE 's/.*"(state|status)"[[:space:]]*:[[:space:]]*"([^"]+)".*/\2/p' | head -n1 || echo "")
-            if [ "${status}" = "suspended" ] || [ "${status}" = "stopped" ]; then
-              break
-            fi
-            sleep 2
-            poll_retries=$((poll_retries - 1))
-          done
-
-          local start_key
-          start_key=$(uuidgen 2>/dev/null || date +%s%N)
-          curl -s -X POST "https://api.instabox.sh/v1/machines/${INSTABOX_MACHINE_ID}/start" \
-            -H "Authorization: Bearer ${INSTABOX_API_KEY}" \
-            -H "X-API-Key: ${INSTABOX_API_KEY}" \
-            -H "Content-Type: application/json" \
-            -H "Idempotency-Key: ${start_key}" \
-            -d '{}' >/dev/null 2>&1 || true
-        fi
-      else
-        echo "[instabox-boot-sync] Notice: Running in-VM without external orchestrator; power transitions are managed externally by CI Stage 0 or Wake-Shield."
-      fi
+    if [ "${uptime_minutes}" -ge 410 ]; then
+      echo "[instabox-boot-sync] ⏳ Machine continuous uptime is ${uptime_minutes}m (>= 410m threshold approaching 480m ceiling). External orchestrator (CI Stage 0 with active-lease check) will handle epoch reset when idle."
     else
       echo "[instabox-boot-sync] Continuous uptime is ${uptime_minutes}m (< 410m threshold). No epoch reset needed."
     fi
@@ -95,182 +59,301 @@ check_and_reset_uptime_epoch() {
 }
 
 # ------------------------------------------------------------------------------
-# Mode 1: Install systemd ExecStartPre boot hook on InstaBox VPS
+# Unprivileged PostgreSQL TCP Readiness Wait (up to 60s, no Docker needed)
+# ------------------------------------------------------------------------------
+wait_for_postgres_tcp() {
+  local env_file=""
+  if [ -f "${APP_DIR}/.env" ] && [ ! -L "${APP_DIR}/.env" ]; then
+    env_file="${APP_DIR}/.env"
+  elif [ -f "/data/app/.env" ] && [ ! -L "/data/app/.env" ]; then
+    env_file="/data/app/.env"
+  fi
+
+  node -e '
+    const fs = require("node:fs");
+    const net = require("node:net");
+
+    const envFile = process.argv[1] || "";
+    let dsn = process.env.DATABASE_URL || "";
+    if (!dsn && envFile) {
+      try {
+        const raw = fs.readFileSync(envFile, "utf8");
+        const m = raw.match(/^DATABASE_URL=["'\'']?([^"'\''\r\n]+)/m);
+        if (m) dsn = m[1].trim();
+      } catch (_) {}
+    }
+
+    let host = "127.0.0.1";
+    let port = 5432;
+    if (dsn) {
+      try {
+        const u = new URL(dsn);
+        if (u.hostname) host = u.hostname;
+        if (u.port) {
+          const parsedPort = Number(u.port);
+          if (Number.isInteger(parsedPort) && parsedPort > 0 && parsedPort <= 65535) {
+            port = parsedPort;
+          }
+        }
+      } catch (_) {}
+    }
+
+    const deadlineMs = Date.now() + 60_000;
+    const probeOnce = () => new Promise((resolve) => {
+      const sock = net.connect({ host, port, timeout: 1500 });
+      const finish = (ok) => {
+        sock.removeAllListeners();
+        sock.destroy();
+        resolve(ok);
+      };
+      sock.once("connect", () => finish(true));
+      sock.once("timeout", () => finish(false));
+      sock.once("error", () => finish(false));
+    });
+
+    (async () => {
+      console.log(`[instabox-boot-sync] Waiting up to 60s for PostgreSQL TCP readiness at ${host}:${port}...`);
+      while (Date.now() <= deadlineMs) {
+        if (await probeOnce()) {
+          console.log(`[instabox-boot-sync] ✅ PostgreSQL TCP endpoint ${host}:${port} is accepting connections.`);
+          process.exit(0);
+        }
+        await new Promise((r) => setTimeout(r, 1000));
+      }
+      console.error(`[instabox-boot-sync] ❌ FATAL: PostgreSQL TCP endpoint ${host}:${port} did not accept connections within 60s.`);
+      process.exit(1);
+    })();
+  ' "${env_file}"
+}
+
+# ------------------------------------------------------------------------------
+# Mode 1: Install root-owned PG boot helper + split systemd ExecStartPre hook
 # ------------------------------------------------------------------------------
 if [ "${MODE}" = "--install-hook" ]; then
   enforce_env_permissions
-  chmod +x "${APP_DIR}/scripts/instabox-boot-sync.sh" 2>/dev/null || true
+  if [ -f "${APP_DIR}/scripts/instabox-boot-sync.sh" ] && [ ! -L "${APP_DIR}/scripts/instabox-boot-sync.sh" ]; then
+    chmod +x "${APP_DIR}/scripts/instabox-boot-sync.sh" 2>/dev/null || true
+  fi
+
+  echo "[instabox-boot-sync] Installing root-owned PostgreSQL boot helper at ${PG_BOOT_HELPER}..."
+  sudo tee "${PG_BOOT_HELPER}" >/dev/null <<'PGBOOT_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH:-}"
+APP_DIR="${INSTABOX_APP_DIR:-/data/app}"
+
+for env_candidate in "/data/app/.env" "${APP_DIR}/.env"; do
+  if [ -f "${env_candidate}" ] && [ ! -L "${env_candidate}" ]; then
+    chmod 600 "${env_candidate}" 2>/dev/null || true
+  fi
+done
+
+if ! command -v docker >/dev/null 2>&1 || [ ! -d "/data/postgres" ]; then
+  echo "[pae-boot-postgres] Docker or /data/postgres not present; skipping container boot."
+  exit 0
+fi
+
+mkdir -p /data/tmp
+chmod 1777 /data/tmp 2>/dev/null || true
+
+pg_env_file=""
+cleanup_pg_env() {
+  if [ -n "${pg_env_file}" ] && [ -f "${pg_env_file}" ] && [ ! -L "${pg_env_file}" ]; then
+    rm -f "${pg_env_file}"
+  fi
+}
+trap cleanup_pg_env EXIT INT TERM
+
+needs_recreate=0
+if docker ps -a --format '{{.Names}}' | grep -Eq '^pae-postgres$'; then
+  current_shm=$(docker inspect pae-postgres --format '{{.HostConfig.ShmSize}}' 2>/dev/null || echo 0)
+  has_tmp_mount=$(docker inspect pae-postgres --format '{{range .Mounts}}{{if eq .Destination "/data/tmp"}}found{{end}}{{end}}' 2>/dev/null || echo "")
+
+  if [ "${current_shm}" -lt 1073741824 ] || [ "${has_tmp_mount}" != "found" ]; then
+    echo "[pae-boot-postgres] Upgrading pae-postgres container (shm: ${current_shm}, tmp_mount: ${has_tmp_mount:-none})..."
+    docker exec pae-postgres psql -U postgres -d pin_arbitrage -c "CHECKPOINT;" 2>/dev/null || true
+    docker stop -t 30 pae-postgres 2>/dev/null || true
+    docker rm pae-postgres 2>/dev/null || true
+    needs_recreate=1
+  elif ! docker ps --format '{{.Names}}' | grep -Eq '^pae-postgres$'; then
+    echo "[pae-boot-postgres] Starting stopped pae-postgres container..."
+    if ! docker start pae-postgres; then
+      echo "[pae-boot-postgres] ❌ Failed starting existing pae-postgres container." >&2
+      exit 1
+    fi
+  fi
+else
+  needs_recreate=1
+fi
+
+if [ "${needs_recreate}" -eq 1 ]; then
+  echo "[pae-boot-postgres] Launching pae-postgres with --shm-size=1g, TMPDIR=/data/tmp, and max_connections=250..."
+  pg_pass="${POSTGRES_PASSWORD:-}"
+  if [ -n "${pg_pass}" ] && command -v node >/dev/null 2>&1; then
+    if ! node -e 'if (/[\r\n\0]/.test(process.env.POSTGRES_PASSWORD || "")) process.exit(1);'; then
+      echo "[pae-boot-postgres] ❌ Refusing POSTGRES_PASSWORD containing CR, LF, or NUL characters." >&2
+      exit 1
+    fi
+  fi
+  if [ -z "${pg_pass}" ] && command -v node >/dev/null 2>&1; then
+    env_file=""
+    if [ -f "/data/app/.env" ] && [ ! -L "/data/app/.env" ]; then
+      env_file="/data/app/.env"
+    elif [ -f "${APP_DIR}/.env" ] && [ ! -L "${APP_DIR}/.env" ]; then
+      env_file="${APP_DIR}/.env"
+    fi
+    if [ -n "${env_file}" ]; then
+      if ! pg_pass=$(node -e '
+        const fs = require("fs");
+        try {
+          const m = fs.readFileSync(process.argv[1], "utf8").match(/^DATABASE_URL=["'"'"']?([^"'"'"'\r\n]+)/m);
+          if (m) {
+            const u = new URL(m[1].trim());
+            const decoded = decodeURIComponent(u.password || "");
+            if (/[\r\n\0]/.test(decoded)) {
+              process.exit(2);
+            }
+            process.stdout.write(decoded);
+          }
+        } catch (_) {}
+      ' "${env_file}"); then
+        echo "[pae-boot-postgres] ❌ Refusing DATABASE_URL password containing CR, LF, or NUL characters." >&2
+        exit 1
+      fi
+    fi
+  fi
+  if [ -z "${pg_pass}" ] && [ -f "/data/app/.env" ] && [ ! -L "/data/app/.env" ]; then
+    pg_pass=$(grep -E '^DATABASE_URL=' /data/app/.env | head -n1 | sed -E 's|^DATABASE_URL=["'\'' ]?||; s|["'\'' ]*$||' | sed -nE 's|^postgres(ql)?://[^:]+:([^@]+)@.*|\2|p' || true)
+  fi
+  if [ -z "${pg_pass}" ] && [ -f "${APP_DIR}/.env" ] && [ ! -L "${APP_DIR}/.env" ]; then
+    pg_pass=$(grep -E '^DATABASE_URL=' "${APP_DIR}/.env" | head -n1 | sed -E 's|^DATABASE_URL=["'\'' ]?||; s|["'\'' ]*$||' | sed -nE 's|^postgres(ql)?://[^:]+:([^@]+)@.*|\2|p' || true)
+  fi
+  if [ -z "${pg_pass}" ]; then
+    echo "[pae-boot-postgres] ❌ Refusing to launch pae-postgres without POSTGRES_PASSWORD or DATABASE_URL password." >&2
+    exit 1
+  fi
+
+  case "${pg_pass}" in
+    *$'\r'*|*$'\n'*)
+      echo "[pae-boot-postgres] ❌ Refusing POSTGRES_PASSWORD containing CR or LF characters." >&2
+      exit 1
+      ;;
+  esac
+  if command -v node >/dev/null 2>&1; then
+    if ! PG_PASS_CHECK="${pg_pass}" node -e 'if (/[\r\n\0]/.test(process.env.PG_PASS_CHECK || "")) process.exit(1);'; then
+      echo "[pae-boot-postgres] ❌ Refusing POSTGRES_PASSWORD containing CR, LF, or NUL characters." >&2
+      exit 1
+    fi
+  fi
+
+  umask 077
+  pg_env_file=$(mktemp /data/tmp/pae-pg-env.XXXXXX 2>/dev/null || mktemp /tmp/pae-pg-env.XXXXXX)
+  chmod 600 "${pg_env_file}"
+  printf 'TMPDIR=/data/tmp\nPOSTGRES_DB=pin_arbitrage\nPOSTGRES_PASSWORD=%s\n' "${pg_pass}" > "${pg_env_file}"
+
+  if ! docker run -d \
+    --name pae-postgres \
+    --restart unless-stopped \
+    --shm-size=1g \
+    -v /data/postgres:/var/lib/postgresql/data \
+    -v /data/tmp:/data/tmp \
+    --env-file "${pg_env_file}" \
+    -p 127.0.0.1:5432:5432 \
+    postgres:16-alpine \
+    -c max_connections=250; then
+    echo "[pae-boot-postgres] ❌ Failed launching pae-postgres container." >&2
+    exit 1
+  fi
+  cleanup_pg_env
+fi
+
+# Wait for PostgreSQL readiness — FAIL CLOSED if still unavailable after 30s
+pg_ready=0
+for _ in $(seq 1 30); do
+  if docker exec pae-postgres pg_isready -U postgres -d pin_arbitrage >/dev/null 2>&1; then
+    pg_ready=1
+    break
+  fi
+  sleep 1
+done
+
+if [ "${pg_ready}" -ne 1 ]; then
+  echo "[pae-boot-postgres] ❌ FATAL: pae-postgres did not become ready within 30s." >&2
+  exit 1
+fi
+
+# Apply idempotent PostgreSQL 16 database-level tuning parameters
+docker exec pae-postgres psql -U postgres -d pin_arbitrage \
+  -c "ALTER DATABASE pin_arbitrage SET statement_timeout = '60s';" \
+  -c "ALTER DATABASE pin_arbitrage SET lock_timeout = '15s';" \
+  -c "ALTER DATABASE pin_arbitrage SET idle_in_transaction_session_timeout = '60s';" \
+  -c "ALTER DATABASE pin_arbitrage SET random_page_cost = 1.1;" \
+  -c "ALTER DATABASE pin_arbitrage SET work_mem = '32MB';" >/dev/null 2>&1 || true
+
+verified_shm=$(docker inspect pae-postgres --format '{{.HostConfig.ShmSize}}' 2>/dev/null || echo 0)
+if [ "${verified_shm}" -ge 1073741824 ]; then
+  docker exec pae-postgres psql -U postgres -d pin_arbitrage \
+    -c "ALTER DATABASE pin_arbitrage SET max_parallel_workers_per_gather = 2;" \
+    -c "ALTER SYSTEM RESET max_parallel_workers_per_gather;" \
+    -c "SELECT pg_reload_conf();" >/dev/null 2>&1 || true
+  echo "[pae-boot-postgres] ✅ pae-postgres verified with 1G /dev/shm and PG16 tuning parameters."
+fi
+PGBOOT_EOF
+
+  sudo chown root:root "${PG_BOOT_HELPER}"
+  sudo chmod 0755 "${PG_BOOT_HELPER}"
+
   if command -v systemctl >/dev/null 2>&1; then
-    echo "[instabox-boot-sync] Configuring systemd ExecStartPre boot-sync hook for pae-server.service..."
+    echo "[instabox-boot-sync] Configuring split systemd ExecStartPre hooks for pae-server.service..."
     sudo mkdir -p /etc/systemd/system/pae-server.service.d
     sudo tee /etc/systemd/system/pae-server.service.d/boot-sync.conf >/dev/null <<EOF
 [Service]
-ExecStartPre=+/bin/bash ${APP_DIR}/scripts/instabox-boot-sync.sh --boot
+ExecStartPre=+${PG_BOOT_HELPER}
+ExecStartPre=/bin/bash ${APP_DIR}/scripts/instabox-boot-sync.sh --boot
 EOF
-    sudo systemctl daemon-reload || true
-    echo "[instabox-boot-sync] ✅ systemd boot-sync hook installed."
+    sudo systemctl daemon-reload
+    echo "[instabox-boot-sync] ✅ Split systemd boot-sync hooks installed (root PG helper + unprivileged app sync)."
   fi
   exit 0
 fi
 
 if [ "${MODE}" = "--check-uptime" ] || [ "${MODE}" = "--reset-epoch" ]; then
-  check_and_reset_uptime_epoch "${MODE}"
+  check_and_reset_uptime_epoch
   exit 0
 fi
 
 # ------------------------------------------------------------------------------
-# PostgreSQL 16 Container Provisioning, Secret Protection & Database Tuning
+# Mode 2: Unprivileged Git + Dependencies + TCP Wait + Unconditional Migration
 # ------------------------------------------------------------------------------
-sync_postgres_container() {
-  enforce_env_permissions
-
-  if [ "${PAE_POSTGRES_SYNCED:-0}" = "1" ] && [ "${1:-}" != "--force" ]; then
-    return 0
-  fi
-  if ! command -v docker >/dev/null 2>&1 || [ ! -d "/data/postgres" ]; then
-    return 0
-  fi
-
-  mkdir -p /data/tmp
-  chmod 1777 /data/tmp 2>/dev/null || true
-
-  local needs_recreate=0
-  if docker ps -a --format '{{.Names}}' | grep -Eq '^pae-postgres$'; then
-    local current_shm
-    current_shm=$(docker inspect pae-postgres --format '{{.HostConfig.ShmSize}}' 2>/dev/null || echo 0)
-    local has_tmp_mount
-    has_tmp_mount=$(docker inspect pae-postgres --format '{{range .Mounts}}{{if eq .Destination "/data/tmp"}}found{{end}}{{end}}' 2>/dev/null || echo "")
-
-    if [ "${current_shm}" -lt 1073741824 ] || [ "${has_tmp_mount}" != "found" ]; then
-      echo "[instabox-boot-sync] Upgrading pae-postgres container (shm: ${current_shm}, tmp_mount: ${has_tmp_mount:-none})..."
-      docker exec pae-postgres psql -U postgres -d pin_arbitrage -c "CHECKPOINT;" 2>/dev/null || true
-      docker stop -t 30 pae-postgres 2>/dev/null || true
-      docker rm pae-postgres 2>/dev/null || true
-      needs_recreate=1
-    elif ! docker ps --format '{{.Names}}' | grep -Eq '^pae-postgres$'; then
-      echo "[instabox-boot-sync] Starting stopped pae-postgres container..."
-      docker start pae-postgres
-    fi
-  else
-    needs_recreate=1
-  fi
-
-  if [ "${needs_recreate}" -eq 1 ]; then
-    echo "[instabox-boot-sync] Launching pae-postgres with --shm-size=1g, TMPDIR=/data/tmp, and max_connections=250..."
-    local pg_pass="${POSTGRES_PASSWORD:-}"
-    if [ -z "${pg_pass}" ] && command -v node >/dev/null 2>&1; then
-      local env_file=""
-      if [ -f "/data/app/.env" ]; then
-        env_file="/data/app/.env"
-      elif [ -f "${APP_DIR}/.env" ]; then
-        env_file="${APP_DIR}/.env"
-      fi
-      if [ -n "${env_file}" ]; then
-        pg_pass=$(node -e '
-          const fs = require("fs");
-          try {
-            const m = fs.readFileSync(process.argv[1], "utf8").match(/^DATABASE_URL=["'"'"']?([^"'"'"'\r\n]+)/m);
-            if (m) {
-              const u = new URL(m[1].trim());
-              process.stdout.write(decodeURIComponent(u.password || ""));
-            }
-          } catch (_) {}
-        ' "${env_file}" 2>/dev/null || true)
-      fi
-    fi
-    if [ -z "${pg_pass}" ] && [ -f "/data/app/.env" ]; then
-      pg_pass=$(grep -E '^DATABASE_URL=' /data/app/.env | head -n1 | sed -E 's|^DATABASE_URL=["'\'' ]?||; s|["'\'' ]*$||' | sed -nE 's|^postgres(ql)?://[^:]+:([^@]+)@.*|\2|p' || true)
-    fi
-    if [ -z "${pg_pass}" ] && [ -f "${APP_DIR}/.env" ]; then
-      pg_pass=$(grep -E '^DATABASE_URL=' "${APP_DIR}/.env" | head -n1 | sed -E 's|^DATABASE_URL=["'\'' ]?||; s|["'\'' ]*$||' | sed -nE 's|^postgres(ql)?://[^:]+:([^@]+)@.*|\2|p' || true)
-    fi
-    if [ -z "${pg_pass}" ]; then
-      pg_pass=$(openssl rand -hex 24 2>/dev/null || head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
-      echo "[instabox-boot-sync] Generated ephemeral random PostgreSQL password fallback (no POSTGRES_PASSWORD/.env found)."
-    fi
-
-    # Pass POSTGRES_PASSWORD via temporary 0600 --env-file so credentials never appear in ps aux
-    local pg_env_file
-    pg_env_file=$(mktemp /data/tmp/pae-pg-env.XXXXXX 2>/dev/null || mktemp /tmp/pae-pg-env.XXXXXX)
-    chmod 600 "${pg_env_file}"
-    printf 'TMPDIR=/data/tmp\nPOSTGRES_DB=pin_arbitrage\nPOSTGRES_PASSWORD=%s\n' "${pg_pass}" > "${pg_env_file}"
-
-    docker run -d \
-      --name pae-postgres \
-      --restart unless-stopped \
-      --shm-size=1g \
-      -v /data/postgres:/var/lib/postgresql/data \
-      -v /data/tmp:/data/tmp \
-      --env-file "${pg_env_file}" \
-      -p 127.0.0.1:5432:5432 \
-      postgres:16-alpine \
-      -c max_connections=250
-    local docker_rc=$?
-    rm -f "${pg_env_file}"
-    if [ "${docker_rc}" -ne 0 ]; then
-      echo "[instabox-boot-sync] ❌ Failed starting pae-postgres container (exit ${docker_rc})." >&2
-      return "${docker_rc}"
-    fi
-  fi
-
-  # Wait for PostgreSQL readiness
-  local retries=30
-  while [ "${retries}" -gt 0 ]; do
-    if docker exec pae-postgres pg_isready -U postgres -d pin_arbitrage >/dev/null 2>&1; then
-      break
-    fi
-    sleep 1
-    retries=$((retries - 1))
-  done
-
-  # Apply idempotent PostgreSQL 16 database-level tuning parameters
-  docker exec pae-postgres psql -U postgres -d pin_arbitrage \
-    -c "ALTER DATABASE pin_arbitrage SET statement_timeout = '60s';" \
-    -c "ALTER DATABASE pin_arbitrage SET lock_timeout = '15s';" \
-    -c "ALTER DATABASE pin_arbitrage SET idle_in_transaction_session_timeout = '60s';" \
-    -c "ALTER DATABASE pin_arbitrage SET random_page_cost = 1.1;" \
-    -c "ALTER DATABASE pin_arbitrage SET work_mem = '32MB';" >/dev/null 2>&1 || true
-
-  local verified_shm
-  verified_shm=$(docker inspect pae-postgres --format '{{.HostConfig.ShmSize}}' 2>/dev/null || echo 0)
-  if [ "${verified_shm}" -ge 1073741824 ]; then
-    docker exec pae-postgres psql -U postgres -d pin_arbitrage \
-      -c "ALTER DATABASE pin_arbitrage SET max_parallel_workers_per_gather = 2;" \
-      -c "ALTER SYSTEM RESET max_parallel_workers_per_gather;" \
-      -c "SELECT pg_reload_conf();" >/dev/null 2>&1 || true
-    echo "[instabox-boot-sync] ✅ pae-postgres verified with 1G /dev/shm and PG16 tuning parameters."
-  fi
-  export PAE_POSTGRES_SYNCED=1
-}
-
-# ------------------------------------------------------------------------------
-# Mode 2: Boot / On-Demand Git + Dependencies + Migration Self-Sync
-# ------------------------------------------------------------------------------
-enforce_env_permissions
-
 if [ ! -d "${APP_DIR}/.git" ]; then
   echo "[instabox-boot-sync] Skipping: ${APP_DIR}/.git not found."
   exit 0
 fi
 
-# Ensure PostgreSQL container and /dev/shm are synchronized while running as root
-sync_postgres_container
-export PAE_POSTGRES_SYNCED=1
-
-# Drop privileges using positional arguments only (no su -c shell interpolation)
+# If invoked as root (e.g. legacy systemd drop-in prior to running --install-hook),
+# emit a loud warning if ${PG_BOOT_HELPER} is missing, then drop privileges immediately to APP_OWNER.
 APP_OWNER=$(stat -c '%U' "${APP_DIR}" 2>/dev/null || echo "")
-if [ "$(id -u 2>/dev/null || echo 1)" = "0" ] && [ -n "${APP_OWNER}" ] && [ "${APP_OWNER}" != "root" ]; then
-  if command -v runuser >/dev/null 2>&1; then
-    exec env PAE_POSTGRES_SYNCED=1 INSTABOX_APP_DIR="${APP_DIR}" \
-      runuser -u "${APP_OWNER}" -- /bin/bash "${APP_DIR}/scripts/instabox-boot-sync.sh" "${MODE}"
-  else
-    exec sudo -u "${APP_OWNER}" env PAE_POSTGRES_SYNCED=1 INSTABOX_APP_DIR="${APP_DIR}" \
-      /bin/bash "${APP_DIR}/scripts/instabox-boot-sync.sh" "${MODE}"
+if [ "$(id -u 2>/dev/null || echo 1)" = "0" ]; then
+  if [ ! -x "${PG_BOOT_HELPER}" ]; then
+    echo "[instabox-boot-sync] ⚠️ WARNING: Root PostgreSQL boot helper ${PG_BOOT_HELPER} is not installed/executable yet. Run 'bash ${APP_DIR}/scripts/instabox-boot-sync.sh --install-hook' before the next VM reboot! Continuing with Docker restart policy + TCP readiness wait..." >&2
+  fi
+  if [ -n "${APP_OWNER}" ] && [ "${APP_OWNER}" != "root" ]; then
+    if command -v runuser >/dev/null 2>&1; then
+      exec env INSTABOX_APP_DIR="${APP_DIR}" \
+        runuser -u "${APP_OWNER}" -- /bin/bash "${APP_DIR}/scripts/instabox-boot-sync.sh" "${MODE}"
+    else
+      exec sudo -u "${APP_OWNER}" env INSTABOX_APP_DIR="${APP_DIR}" \
+        /bin/bash "${APP_DIR}/scripts/instabox-boot-sync.sh" "${MODE}"
+    fi
   fi
 fi
 
 enforce_env_permissions
-cd "${APP_DIR}" || exit 0
+cd "${APP_DIR}" || {
+  echo "[instabox-boot-sync] ❌ Failed to cd into ${APP_DIR}." >&2
+  exit 1
+}
 
 check_and_reset_uptime_epoch
 
@@ -285,33 +368,48 @@ if git -c safe.directory="${APP_DIR}" fetch origin main --quiet 2>/dev/null; the
     git -c safe.directory="${APP_DIR}" clean -fd -e .env -e '.env.*' -e '*.env'
     git -c safe.directory="${APP_DIR}" checkout -f -B main origin/main
     git -c safe.directory="${APP_DIR}" reset --hard origin/main
-    chmod +x "${APP_DIR}/scripts/instabox-boot-sync.sh" 2>/dev/null || true
+    if [ -f "${APP_DIR}/scripts/instabox-boot-sync.sh" ] && [ ! -L "${APP_DIR}/scripts/instabox-boot-sync.sh" ]; then
+      chmod +x "${APP_DIR}/scripts/instabox-boot-sync.sh" 2>/dev/null || true
+    fi
     enforce_env_permissions
 
     if [ ! -d "${APP_DIR}/node_modules/fastify" ] || git -c safe.directory="${APP_DIR}" diff --name-only "${OLD_SHA}" "${REMOTE_SHA}" 2>/dev/null | grep -qE '^package(-lock)?\.json$'; then
-      echo "[instabox-boot-sync] 📦 Synchronizing production dependencies..."
-      npm ci --omit=dev --no-audit --no-fund || npm install --omit=dev --no-audit --no-fund || true
+      echo "[instabox-boot-sync] 📦 Synchronizing production dependencies via npm ci..."
+      if ! npm ci --omit=dev --no-audit --no-fund; then
+        echo "[instabox-boot-sync] ❌ npm ci failed; aborting boot sync." >&2
+        exit 1
+      fi
     fi
 
-    sync_postgres_container
-
-    echo "[instabox-boot-sync] 🗄️ Running idempotent database migrations..."
-    if ! node scripts/migrate.mjs; then
-      echo "[instabox-boot-sync] ❌ Database migration failed; aborting sync." >&2
-      exit 1
-    fi
-    echo "[instabox-boot-sync] ✅ Synchronized to ${REMOTE_SHA}."
+    echo "[instabox-boot-sync] ✅ Code synchronized to ${REMOTE_SHA}."
   else
     if [ ! -d "${APP_DIR}/node_modules/fastify" ]; then
-      echo "[instabox-boot-sync] 📦 Installing missing production dependencies..."
-      npm ci --omit=dev --no-audit --no-fund || npm install --omit=dev --no-audit --no-fund || true
+      echo "[instabox-boot-sync] 📦 Installing missing production dependencies via npm ci..."
+      if ! npm ci --omit=dev --no-audit --no-fund; then
+        echo "[instabox-boot-sync] ❌ npm ci failed; aborting boot sync." >&2
+        exit 1
+      fi
     fi
-    sync_postgres_container
     echo "[instabox-boot-sync] ✅ Already at latest commit (${REMOTE_SHA})."
   fi
 else
   echo "[instabox-boot-sync] ⚠️ Could not reach origin/main (offline or transient DNS); proceeding with local HEAD (${OLD_SHA})."
-  sync_postgres_container
+  if [ ! -d "${APP_DIR}/node_modules/fastify" ]; then
+    echo "[instabox-boot-sync] ❌ node_modules/fastify missing while offline; cannot boot." >&2
+    exit 1
+  fi
+fi
+
+# Wait up to 60s for PostgreSQL TCP endpoint readiness before running migrations
+if ! wait_for_postgres_tcp; then
+  exit 1
+fi
+
+# Unconditionally run idempotent schema migrations on every boot (even when SHA unchanged or offline)
+echo "[instabox-boot-sync] 🗄️ Running idempotent database migrations..."
+if ! node scripts/migrate.mjs; then
+  echo "[instabox-boot-sync] ❌ Database migration failed; aborting boot." >&2
+  exit 1
 fi
 
 exit 0

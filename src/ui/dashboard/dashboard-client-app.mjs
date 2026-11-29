@@ -2315,11 +2315,19 @@ ${getDashboardSeedActionMethods()}
             return window.PAEFormatters.safeColor(color, fallback);
           }
           // @deprecated VM fallback when shared-head formatters are absent
-          if (!color) return fallback;
-          const s = String(color).trim();
-          if (/^#([0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(s)) return s;
-          if (/^[a-zA-Z]{3,20}$/.test(s)) return s;
-          return fallback;
+          const rawFb = typeof fallback === 'string' ? fallback.trim() : '';
+          const fb = /^#[0-9a-fA-F]{6}$/.test(rawFb)
+            ? rawFb
+            : (/^#[0-9a-fA-F]{3}$/.test(rawFb)
+              ? ('#' + rawFb[1] + rawFb[1] + rawFb[2] + rawFb[2] + rawFb[3] + rawFb[3])
+              : '#cbd5e1');
+          if (!color || typeof color !== 'string') return fb;
+          const s = color.trim();
+          if (/^#[0-9a-fA-F]{6}$/.test(s)) return s;
+          if (/^#[0-9a-fA-F]{3}$/.test(s)) {
+            return '#' + s[1] + s[1] + s[2] + s[2] + s[3] + s[3];
+          }
+          return fb;
         },
 
         sanitizeCsvCell(val) {

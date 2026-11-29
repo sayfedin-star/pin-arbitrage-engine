@@ -542,11 +542,11 @@ test('Wave 4A.4: /pae-shell.js exposes unified PAE helpers (confirm modal, copyT
   );
   assert.equal(sandbox.resolveHdImageUrl('https://i.pinimg.com/474x/x.jpg'), 'https://i.pinimg.com/1200x/x.jpg');
 
-  // 8. Same-origin /api/ x-api-key guard preserved (never leaks key to external origin)
+  // 8. Browser JS must NEVER read localStorage.pae_admin_api_key or inject x-api-key on any origin
   storage.set('pae_admin_api_key', 'secret-admin-key');
   await sandbox.fetch('/api/overview');
   await sandbox.fetch('https://evil.example/api/overview');
-  assert.equal(fetchAuthLog[0].apiKey, 'secret-admin-key');
+  assert.equal(fetchAuthLog[0].apiKey, null, 'Same-origin /api/ must not inject x-api-key from localStorage');
   assert.equal(fetchAuthLog[1].apiKey, null, 'External origin must never receive x-api-key');
 });
 

@@ -14,15 +14,18 @@
 
 const MAX_FLEET_SHARDS = 20;
 
+const FORBIDDEN_CLONE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 function isPlainObject(val) {
   return Boolean(val) && typeof val === 'object' && !Array.isArray(val);
 }
 
-function deepClonePlain(val) {
+export function deepClonePlain(val) {
   if (Array.isArray(val)) return val.map(deepClonePlain);
   if (isPlainObject(val)) {
     const out = {};
     for (const [k, v] of Object.entries(val)) {
+      if (FORBIDDEN_CLONE_KEYS.has(k)) continue;
       out[k] = deepClonePlain(v);
     }
     return out;

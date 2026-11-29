@@ -312,9 +312,51 @@ test('Wake-Shield neutralizes //evil.com?logout=true open redirects and escapes 
   const env = makeEnv();
   const validCookie = await issueShieldCookieToken(env.SHIELD_PIN);
 
-  // 1. Protocol-relative //evil.com?logout=true open-redirect attempt
+  // 1. Browser GET/HEAD to /logout or ?logout=true renders 200 POST confirmation form with NO Set-Cookie;
+  //    JSON/API GET returns 405; cross-origin POST returns 403; same-origin POST clears cookie & neutralizes //evil.com
+  const browserGetLogoutRes = await wakeShieldWorker.fetch(
+    new Request('https://app.hymum.com//evil.com?logout=true&tab=1', {
+      method: 'GET',
+      headers: { Accept: 'text/html' }
+    }),
+    env,
+    {}
+  );
+  assert.equal(browserGetLogoutRes.status, 200, 'Browser GET ?logout=true must return 200 confirmation page');
+  assert.equal(browserGetLogoutRes.headers.get('Set-Cookie'), null, 'GET logout confirmation must never clear session cookie');
+  assert.match(browserGetLogoutRes.headers.get('Content-Type') || '', /text\/html/i);
+  const confirmHtml = await browserGetLogoutRes.text();
+  assert.match(confirmHtml, /<form[^>]*method="POST"[^>]*action="\/logout"/i);
+  assert.match(confirmHtml, /Sign out/i);
+
+  const jsonGetLogoutRes = await wakeShieldWorker.fetch(
+    new Request('https://app.hymum.com/logout', {
+      method: 'GET',
+      headers: { Accept: 'application/json' }
+    }),
+    env,
+    {}
+  );
+  assert.equal(jsonGetLogoutRes.status, 405, 'JSON GET /logout must be rejected with 405 Method Not Allowed');
+  assert.equal(jsonGetLogoutRes.headers.get('Allow'), 'POST');
+  assert.equal(jsonGetLogoutRes.headers.get('Set-Cookie'), null, '405 logout must never clear session cookie');
+
+  const crossOriginLogoutRes = await wakeShieldWorker.fetch(
+    new Request('https://app.hymum.com/logout', {
+      method: 'POST',
+      headers: { Origin: 'https://evil.example', 'Sec-Fetch-Site': 'cross-site' }
+    }),
+    env,
+    {}
+  );
+  assert.equal(crossOriginLogoutRes.status, 403, 'Cross-origin POST /logout must be rejected with 403');
+  assert.equal(crossOriginLogoutRes.headers.get('Set-Cookie'), null, '403 logout must never clear session cookie');
+
   const logoutRes = await wakeShieldWorker.fetch(
-    new Request('https://app.hymum.com//evil.com?logout=true&tab=1'),
+    new Request('https://app.hymum.com//evil.com?logout=true&tab=1', {
+      method: 'POST',
+      headers: { Origin: 'https://app.hymum.com', 'Sec-Fetch-Site': 'same-origin' }
+    }),
     env,
     {}
   );

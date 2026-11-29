@@ -256,27 +256,62 @@ test('Quota settings propagation, crawlKeywordSERP target=10 displacement, and /
       true
     );
 
-    // 4. Verify /api/urls/global-saves write-back escapes SQL wildcards with ESCAPE '\'
-    const bgTasks = [];
-    const urlSaveMock = makeMockSql();
+    // 4. Verify GET /api/urls/global-saves is strictly read-only (zero DB mutations) and
+    //    POST /api/urls/batch-global-saves write-back escapes SQL wildcards with ESCAPE '\'
+    const getBgTasks = [];
+    const getUrlSaveMock = makeMockSql();
     const urlSaveRes = await handleKeywordsRoutes({
       pathname: '/api/urls/global-saves',
       method: 'GET',
       searchParams: new URLSearchParams({ url: 'https://example.com/100%_recipe_idea' }),
-      sql: urlSaveMock.sql,
+      sql: getUrlSaveMock.sql,
       ctx: {},
-      safeWaitUntil: (_ctx, p) => bgTasks.push(typeof p === 'function' ? p() : p),
+      safeWaitUntil: (_ctx, p) => getBgTasks.push(typeof p === 'function' ? p() : p),
       jsonResponse: (data, status = 200) => ({ status, body: data }),
       methodNotAllowedResponse: () => ({ status: 405 })
     });
     assert.equal(urlSaveRes.status, 200);
     assert.equal(urlSaveRes.body.count, 321);
-    await Promise.all(bgTasks);
+    await Promise.all(getBgTasks);
+    assert.equal(
+      getUrlSaveMock.calls.some((c) => /UPDATE\s+universal_master_pins/i.test(c.query)),
+      false,
+      'GET /api/urls/global-saves must never execute DB UPDATE mutations'
+    );
 
-    const updateCall = urlSaveMock.calls.find((c) => c.query.includes('UPDATE universal_master_pins'));
+    const postBgTasks = [];
+    const batchUrlSaveMock = makeMockSql();
+    const batchSaveRes = await handleKeywordsRoutes({
+      pathname: '/api/urls/batch-global-saves',
+      method: 'POST',
+      request: {
+        url: 'https://app.hymum.com/api/urls/batch-global-saves',
+        socket: { remoteAddress: '127.0.0.1' },
+        headers: new Headers({
+          Origin: 'https://app.hymum.com',
+          'Sec-Fetch-Site': 'same-origin'
+        }),
+        json: async () => ({ urls: ['https://example.com/100%_recipe_idea'] })
+      },
+      searchParams: new URLSearchParams(),
+      env: {},
+      sql: batchUrlSaveMock.sql,
+      ctx: {},
+      safeWaitUntil: (_ctx, p) => postBgTasks.push(typeof p === 'function' ? p() : p),
+      jsonResponse: (data, status = 200) => ({ status, body: data }),
+      methodNotAllowedResponse: () => ({ status: 405 })
+    });
+    assert.equal(batchSaveRes.status, 200);
+    assert.equal(batchSaveRes.body.results['https://example.com/100%_recipe_idea'], 321);
+    await Promise.all(postBgTasks);
+
+    const updateCall = batchUrlSaveMock.calls.find((c) => c.query.includes('UPDATE universal_master_pins'));
     assert.ok(updateCall);
     assert.match(updateCall.query, /LIKE\s+.*ESCAPE\s+'\\'/i);
-    assert.ok(updateCall.values.includes('https://example.com/100\\%\\_recipe\\_idea?%'));
+    assert.ok(
+      updateCall.values.some((v) => Array.isArray(v) && v.includes('https://example.com/100\\%\\_recipe\\_idea')),
+      'Batch write-back must pass SQL-escaped wildcards into unnest'
+    );
   } finally {
     globalThis.fetch = originalFetch;
   }

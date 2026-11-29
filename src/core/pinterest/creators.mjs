@@ -14,6 +14,7 @@ import {
   pinterestFetch
 } from './client.mjs';
 import { normalizeDomain, parseCleanMetric, formatPin } from './pins.mjs';
+import { sanitizeDestinationUrl, sanitizeHttpUrl } from './pin-metrics.mjs';
 
 /**
  * Creator Visual Stream + Parallel RSS pubDate Fusion
@@ -94,8 +95,8 @@ export async function fetchCreatorLatestPinsPidgets(username, options = {}) {
     username: cleanUsername,
     full_name: rawUser.full_name || cleanUsername,
     about: rawUser.about || '',
-    profile_url: rawUser.profile_url || `https://www.pinterest.com/${cleanUsername}/`,
-    image_small_url: rawUser.image_small_url || null,
+    profile_url: sanitizeHttpUrl(rawUser.profile_url || '', { pinterestBase: true }) || `https://www.pinterest.com/${encodeURIComponent(cleanUsername)}/`,
+    image_small_url: sanitizeHttpUrl(rawUser.image_small_url || '') || null,
     pin_count: parseCleanMetric(rawUser.pin_count ?? 0, 0, { preserveCeiling: true, cap: 0 }),
     follower_count: parseCleanMetric(rawUser.follower_count ?? 0, 0, { preserveCeiling: true, cap: 0 })
   };
@@ -104,9 +105,9 @@ export async function fetchCreatorLatestPinsPidgets(username, options = {}) {
   for (const p of rawPins) {
     if (!p || !p.id) continue;
     const pinId = String(p.id);
-    const standardImg = p.images?.['736x']?.url || p.images?.['564x']?.url || p.images?.['236x']?.url || '';
+    const standardImg = sanitizeHttpUrl(p.images?.['736x']?.url || p.images?.['564x']?.url || p.images?.['236x']?.url || '');
     const hdImg = standardImg ? standardImg.replace(/\/(236x|474x|564x|736x)\//, '/1200x/') : '';
-    const link = p.link || '';
+    const link = sanitizeDestinationUrl(p.link || '');
     const domain = p.domain || (link ? normalizeDomain('', link) : '') || '';
 
     const rawSaves = p.aggregated_pin_data?.aggregated_stats?.saves ?? p.aggregated_stats?.saves ?? p.save_count ?? null;
@@ -298,13 +299,13 @@ export async function fetchUserProfileUnauth(username, options = {}) {
           if (state.boards && typeof state.boards === 'object') {
             for (const b of Object.values(state.boards)) {
               if (b && b.id && !String(b.id).startsWith('-')) {
-                const coverImg = b.image_cover_hd_url || b.image_cover_url || b.images?.['736x']?.url || b.images?.['236x']?.url || b.image_thumbnail_url || null;
+                const coverImg = sanitizeHttpUrl(b.image_cover_hd_url || b.image_cover_url || b.images?.['736x']?.url || b.images?.['236x']?.url || b.image_thumbnail_url || '') || null;
                 const rawVase = b.board_vase || [];
                 const boardVase = Array.isArray(rawVase) ? rawVase.map(v => {
                   if (typeof v === 'string') return { text: v.trim(), link: '' };
                   return {
                     text: String(v?.text || '').trim(),
-                    link: v?.link ? (v.link.startsWith('http') ? v.link : `https://www.pinterest.com${v.link}`) : ''
+                    link: sanitizeHttpUrl(v?.link || '', { pinterestBase: true })
                   };
                 }).filter(v => v.text.length > 0) : [];
                 const desc = b.description || '';
@@ -312,7 +313,7 @@ export async function fetchUserProfileUnauth(username, options = {}) {
                 initialBoards.push({
                   board_id: String(b.id),
                   name: b.name || 'Untitled Board',
-                  url: b.url ? (b.url.startsWith('http') ? b.url : `https://www.pinterest.com${b.url}`) : '',
+                  url: sanitizeHttpUrl(b.url || '', { pinterestBase: true }),
                   pin_count: parseCleanMetric(b.pin_count || 0, 0, { preserveCeiling: true, cap: 0 }),
                   follower_count: parseCleanMetric(b.follower_count || 0, 0, { preserveCeiling: true, cap: 0 }),
                   image_cover_url: coverImg,
@@ -346,9 +347,9 @@ export async function fetchUserProfileUnauth(username, options = {}) {
       ok: true,
       username: cleanUser,
       display_name: userData.full_name || cleanUser,
-      avatar_url: userData.image_xlarge_url || userData.image_large_url || userData.image_medium_url || null,
+      avatar_url: sanitizeHttpUrl(userData.image_xlarge_url || userData.image_large_url || userData.image_medium_url || '') || null,
       bio: userData.about || '',
-      website_url: userData.website_url || userData.domain_url || null,
+      website_url: sanitizeDestinationUrl(userData.website_url || userData.domain_url || '') || null,
       monthly_views: monthlyViews,
       profile_views: monthlyViews,
       total_audience: monthlyReach,
@@ -423,9 +424,9 @@ export async function fetchUserResource(username, activeCookie = '', options = {
       ok: true,
       username: cleanUser,
       display_name: data.full_name || cleanUser,
-      avatar_url: data.image_xlarge_url || data.image_large_url || data.image_medium_url || null,
+      avatar_url: sanitizeHttpUrl(data.image_xlarge_url || data.image_large_url || data.image_medium_url || '') || null,
       bio: data.about || '',
-      website_url: data.website_url || data.domain_url || null,
+      website_url: sanitizeDestinationUrl(data.website_url || data.domain_url || '') || null,
       monthly_views: monthlyViews,
       profile_views: monthlyViews,
       total_audience: monthlyReach,
@@ -536,15 +537,18 @@ export async function fetchBoardsResource(username, activeCookie = '', maxPages 
           }
           let boardUrl = '';
           if (item.url) {
-            boardUrl = item.url.startsWith('http') ? item.url : `https://www.pinterest.com${item.url.startsWith('/') ? '' : '/'}${item.url}`;
+            const rawBoardUrl = typeof item.url === 'string' && !item.url.startsWith('http') && !item.url.startsWith('/')
+              ? `/${item.url}`
+              : item.url;
+            boardUrl = sanitizeHttpUrl(rawBoardUrl, { pinterestBase: true });
           }
-          const coverImg = item.image_cover_hd_url || item.image_cover_url || item.images?.['736x']?.url || item.images?.['236x']?.url || item.image_thumbnail_url || null;
+          const coverImg = sanitizeHttpUrl(item.image_cover_hd_url || item.image_cover_url || item.images?.['736x']?.url || item.images?.['236x']?.url || item.image_thumbnail_url || '') || null;
           const rawVase = item.board_vase || [];
           const boardVase = Array.isArray(rawVase) ? rawVase.map(v => {
             if (typeof v === 'string') return { text: v.trim(), link: '' };
             return {
               text: String(v?.text || '').trim(),
-              link: v?.link ? (v.link.startsWith('http') ? v.link : `https://www.pinterest.com${v.link}`) : ''
+              link: sanitizeHttpUrl(v?.link || '', { pinterestBase: true })
             };
           }).filter(v => v.text.length > 0) : [];
           const desc = item.description || '';
@@ -830,13 +834,13 @@ export async function fetchBoardDetailUnauth(username, boardSlugOrName, options 
       return { ok: false, status: 404, error: 'board_not_found_in_ssr' };
     }
 
-    const coverImg = targetBoard.image_cover_hd_url || targetBoard.image_cover_url || targetBoard.images?.['736x']?.url || targetBoard.images?.['236x']?.url || targetBoard.image_thumbnail_url || null;
+    const coverImg = sanitizeHttpUrl(targetBoard.image_cover_hd_url || targetBoard.image_cover_url || targetBoard.images?.['736x']?.url || targetBoard.images?.['236x']?.url || targetBoard.image_thumbnail_url || '') || null;
     const rawVase = targetBoard.board_vase || [];
     const boardVase = Array.isArray(rawVase) ? rawVase.map(v => {
       if (typeof v === 'string') return { text: v.trim(), link: '' };
       return {
         text: String(v?.text || '').trim(),
-        link: v?.link ? (v.link.startsWith('http') ? v.link : `https://www.pinterest.com${v.link}`) : ''
+        link: sanitizeHttpUrl(v?.link || '', { pinterestBase: true })
       };
     }).filter(v => v.text.length > 0) : [];
     const desc = targetBoard.description || '';
@@ -846,7 +850,7 @@ export async function fetchBoardDetailUnauth(username, boardSlugOrName, options 
       board_id: String(targetBoard.id || ''),
       name: targetBoard.name || 'Untitled Board',
       slug: cleanSlug,
-      url: targetBoard.url ? (targetBoard.url.startsWith('http') ? targetBoard.url : `https://www.pinterest.com${targetBoard.url}`) : `https://www.pinterest.com/${cleanUser}/${cleanSlug}/`,
+      url: sanitizeHttpUrl(targetBoard.url || '', { pinterestBase: true }) || `https://www.pinterest.com/${encodeURIComponent(cleanUser)}/${encodeURIComponent(cleanSlug)}/`,
       pin_count: parseCleanMetric(targetBoard.pin_count || 0, 0, { preserveCeiling: true, cap: 0 }),
       follower_count: parseCleanMetric(targetBoard.follower_count || 0, 0, { preserveCeiling: true, cap: 0 }),
       image_cover_url: coverImg,

@@ -2465,19 +2465,23 @@ export function getKeywordsClientAppScript() {
 
         async downloadHdAsset(url, pinId) {
           if (!url) return;
-          const originalUrl = this.resolveLosslessImageUrl(url);
-          const hdUrl = this.resolveHdImageUrl(url);
+          const safeOriginal = this.safeUrl(this.resolveLosslessImageUrl(url));
+          const safeHd = this.safeUrl(this.resolveHdImageUrl(url));
+          const targetUrl = /^https?:\\/\\//i.test(safeOriginal)
+            ? safeOriginal
+            : (/^https?:\\/\\//i.test(safeHd) ? safeHd : '');
+          if (!targetUrl) return;
           try {
             const a = document.createElement('a');
-            a.href = originalUrl;
+            a.href = targetUrl;
             a.download = 'pin_' + (pinId || 'hd') + '_asset.jpg';
             a.target = '_blank';
+            a.rel = 'noopener noreferrer';
             document.body.appendChild(a);
             a.click();
             document.body.removeChild(a);
           } catch (_) {
-            const safeHd = this.safeUrl(hdUrl);
-            if (safeHd && safeHd !== '#') {
+            if (/^https?:\\/\\//i.test(safeHd)) {
               const fallbackLink = document.createElement('a');
               fallbackLink.href = safeHd;
               fallbackLink.target = '_blank';

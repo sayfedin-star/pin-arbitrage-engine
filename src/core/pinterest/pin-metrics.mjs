@@ -116,16 +116,79 @@ export function sanitizeStoredCeilingDelta(metricValue, deltaValue) {
 }
 
 /**
+ * Strict 6-digit hex color validator (`#rrggbb`). Expands 3-digit `#rgb` to `#rrggbb`.
+ * Rejects CSS injection payloads, named colors, `rgb()`, and 4/8-digit hex strings.
+ */
+export function sanitizeHexColor(rawColor, fallback = '#888888') {
+  const safeFallback = (typeof fallback === 'string' && /^#[0-9a-fA-F]{6}$/.test(fallback.trim()))
+    ? fallback.trim()
+    : '#888888';
+  if (!rawColor || typeof rawColor !== 'string') return safeFallback;
+  const s = rawColor.trim();
+  if (/^#[0-9a-fA-F]{6}$/.test(s)) return s;
+  if (/^#[0-9a-fA-F]{3}$/.test(s)) {
+    return `#${s[1]}${s[1]}${s[2]}${s[2]}${s[3]}${s[3]}`;
+  }
+  return safeFallback;
+}
+
+/**
  * Sanitizes destination URLs while preserving tracking parameters.
+ * Strictly rejects `javascript:`, `data:`, `vbscript:`, protocol-relative `//evil.com`,
+ * backslash-prefixed `/\evil.com`, control chars, and HTML attribute breakouts.
  */
 export function sanitizeDestinationUrl(rawUrl) {
   if (!rawUrl || typeof rawUrl !== 'string') return '';
-  let url = rawUrl.trim();
-  if (!url) return '';
-  if (!/^https?:\/\//i.test(url) && !url.startsWith('/')) {
-    url = `https://${url}`;
+  const cleaned = rawUrl.replace(/[\u0000\x00-\x1F\x7F]/g, '').trim().replace(/'/g, '%27');
+  if (!cleaned) return '';
+  if (/["<>]/.test(cleaned)) return '';
+  if (cleaned.startsWith('//') || cleaned.startsWith('/\\')) return '';
+
+  // Single-slash relative paths are safe (never protocol-relative)
+  if (cleaned.startsWith('/')) {
+    return cleaned;
   }
-  return url.replace(/[\u0000\x00-\x1F\x7F]/g, '').trim();
+
+  // Reject any explicit non-HTTP(S) scheme (javascript:, data:, vbscript:, file:, etc.)
+  if (/^[a-zA-Z][a-zA-Z0-9+-]*:/.test(cleaned) && !/^https?:\/\//i.test(cleaned)) {
+    return '';
+  }
+
+  const candidate = /^https?:\/\//i.test(cleaned) ? cleaned : `https://${cleaned}`;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    if (!parsed.hostname) return '';
+    return candidate;
+  } catch (_) {
+    return '';
+  }
+}
+
+/**
+ * Strict HTTP(S) URL sanitizer for external links, avatars, covers, and Pinterest paths.
+ * When `pinterestBase` is true, single-slash relative paths resolve under `https://www.pinterest.com`.
+ */
+export function sanitizeHttpUrl(rawUrl, { allowRelative = false, pinterestBase = false } = {}) {
+  if (!rawUrl || typeof rawUrl !== 'string') return '';
+  const cleaned = rawUrl.replace(/[\u0000\x00-\x1F\x7F]/g, '').trim().replace(/'/g, '%27');
+  if (!cleaned || /["<>]/.test(cleaned)) return '';
+  if (cleaned.startsWith('//') || cleaned.startsWith('/\\')) return '';
+  if (cleaned.startsWith('/')) {
+    if (pinterestBase) return `https://www.pinterest.com${cleaned}`;
+    return allowRelative ? cleaned : '';
+  }
+  if (!/^https?:\/\//i.test(cleaned)) {
+    return '';
+  }
+  try {
+    const parsed = new URL(cleaned);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    if (!parsed.hostname) return '';
+    return cleaned;
+  } catch (_) {
+    return '';
+  }
 }
 
 /**

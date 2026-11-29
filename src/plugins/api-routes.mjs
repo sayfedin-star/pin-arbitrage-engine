@@ -157,18 +157,31 @@ export async function apiRoutesPlugin(app, options = {}) {
             }, 404);
           }
 
-          // 1. Security Authentication Gate for Mutating Methods, Sensitive Endpoints & Side-Effecting GETs
+          // 1. Security Authentication Gate for Mutating Methods, Sensitive Endpoints & Outbound Proxy / Side-Effecting GETs
           const isMutatingMethod = method === 'POST' || method === 'DELETE' || method === 'PUT' || method === 'PATCH';
           const isSensitiveEndpoint = pathname === '/api/cache/invalidate' || pathname.startsWith('/api/crawl/dispatch');
+          const isPinterestOutboundProxyGet = method === 'GET' && (
+            pathname === '/api/keywords/visual-search' ||
+            pathname === '/api/urls/global-saves' ||
+            pathname === '/api/pins/resolve-shortlink' ||
+            /^\/api\/pins\/[^/]+\/annotations-intel$/.test(pathname) ||
+            /^\/api\/boards\/[^/]+\/sections$/.test(pathname) ||
+            /^\/api\/creators\/[^/]+\/latest-pins$/.test(pathname) ||
+            pathname === '/api/keywords/trends' ||
+            pathname === '/api/keywords/trends/popular-pins' ||
+            pathname === '/api/keywords/related-interests' ||
+            pathname === '/api/keywords/typeahead' ||
+            pathname === '/api/discovery/typeahead' ||
+            pathname === '/api/newborn/idea-intelligence'
+          );
+          const isGitHubOutboundProxyGet = method === 'GET' && pathname === '/api/workflow/runs';
           const isSideEffectingGet = method === 'GET' && (
             searchParams.get('auto_create') === 'true' ||
             searchParams.get('refresh') === 'true' ||
             searchParams.get('force') === 'true' ||
             searchParams.get('force_refresh') === 'true' ||
-            pathname === '/api/keywords/visual-search' ||
-            pathname === '/api/urls/global-saves' ||
-            pathname === '/api/pins/resolve-shortlink' ||
-            /^\/api\/pins\/[^/]+\/annotations-intel$/.test(pathname)
+            isPinterestOutboundProxyGet ||
+            isGitHubOutboundProxyGet
           );
 
           if (isMutatingMethod || isSensitiveEndpoint || isSideEffectingGet) {
@@ -186,8 +199,7 @@ export async function apiRoutesPlugin(app, options = {}) {
           }
 
           // 2. Pinterest Rate-Limit Circuit Breaker Gate
-          const isAnnotationsIntelGet = method === 'GET' && /^\/api\/pins\/[^/]+\/annotations-intel$/.test(pathname);
-          const isLiveScrapeGet = isAnnotationsIntelGet || (
+          const isLiveScrapeGet = isPinterestOutboundProxyGet || (
             method === 'GET' && searchParams.get('refresh') === 'true' && (
               pathname === '/api/creators/board-detail' ||
               pathname === '/api/creators/pin-detail' ||
@@ -196,7 +208,8 @@ export async function apiRoutesPlugin(app, options = {}) {
           );
           const isFleetRoutableNewbornPath =
             pathname === '/api/newborn/cluster/hunt' ||
-            pathname === '/api/newborn/discover';
+            pathname === '/api/newborn/discover' ||
+            pathname === '/api/newborn/snowball';
           const isCrawlerEndpoint =
             pathname === '/api/crawl' ||
             pathname.startsWith('/api/crawl/') ||

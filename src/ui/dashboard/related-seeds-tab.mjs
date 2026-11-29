@@ -169,7 +169,7 @@ export function renderRelatedSeedsTab() {
                     <h3 class="font-bold text-sm text-slate-900 dark:text-white line-clamp-2" x-text="seed.label || 'Tracked Cluster Seed'"></h3>
                     <div class="flex items-center space-x-1.5 text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400 mt-1">
                       <span>Pin ID:</span>
-                      <a :href="'https://www.pinterest.com/pin/' + seed.pin_id + '/'" target="_blank" class="font-bold text-rose-600 dark:text-rose-400 hover:underline inline-flex items-center space-x-0.5">
+                      <a :href="safeUrl('https://www.pinterest.com/pin/' + encodeURIComponent(String(seed.pin_id || '')) + '/')" target="_blank" rel="noopener noreferrer" class="font-bold text-rose-600 dark:text-rose-400 hover:underline inline-flex items-center space-x-0.5">
                         <span x-text="seed.pin_id"></span>
                         <i data-lucide="external-link" class="w-3 h-3"></i>
                       </a>
@@ -234,7 +234,7 @@ export function renderRelatedSeedsTab() {
                       <td class="p-3 font-sans">
                         <div class="font-bold text-slate-900 dark:text-white text-xs line-clamp-1" x-text="seed.label || 'Tracked Cluster Seed'"></div>
                         <div class="text-[11px] font-mono tabular-nums text-slate-500 flex items-center space-x-1.5 mt-0.5">
-                          <a :href="'https://www.pinterest.com/pin/' + seed.pin_id + '/'" target="_blank" class="text-rose-600 dark:text-rose-400 hover:underline flex items-center space-x-0.5">
+                          <a :href="safeUrl('https://www.pinterest.com/pin/' + encodeURIComponent(String(seed.pin_id || '')) + '/')" target="_blank" rel="noopener noreferrer" class="text-rose-600 dark:text-rose-400 hover:underline flex items-center space-x-0.5">
                             <span x-text="seed.pin_id"></span>
                             <i data-lucide="external-link" class="w-2.5 h-2.5"></i>
                           </a>
@@ -322,7 +322,7 @@ export function renderRelatedSeedsTab() {
                   <span class="px-2 py-0.5 rounded text-[10px] font-mono tabular-nums font-bold uppercase tracking-wider" :class="activeDossierSeed.is_competitor ? 'bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20' : 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/20'" x-text="activeDossierSeed.is_competitor ? 'Competitor Cluster' : 'Internal Seed'"></span>
                 </div>
                 <div class="text-xs text-slate-500 font-mono tabular-nums mt-1 flex items-center space-x-2">
-                  <span>Pin ID: <a :href="'https://www.pinterest.com/pin/' + activeDossierSeed.pin_id + '/'" target="_blank" class="text-rose-600 dark:text-rose-400 hover:underline font-bold" x-text="activeDossierSeed.pin_id"></a></span>
+                  <span>Pin ID: <a :href="safeUrl('https://www.pinterest.com/pin/' + encodeURIComponent(String(activeDossierSeed.pin_id || '')) + '/')" target="_blank" rel="noopener noreferrer" class="text-rose-600 dark:text-rose-400 hover:underline font-bold" x-text="activeDossierSeed.pin_id"></a></span>
                   <span>•</span>
                   <span>Harvested Candidates: <strong class="text-slate-900 dark:text-white" x-text="dossierCandidates.length">0</strong> nodes</span>
                   <span>•</span>
@@ -379,7 +379,7 @@ export function renderRelatedSeedsTab() {
                 <div class="flex items-center space-x-2 mt-1.5 flex-wrap gap-y-1.5">
                   <template x-for="swatch in (dossierTelemetry.color_centroids || []).slice(0, 5)" :key="swatch.color">
                     <div class="flex items-center space-x-1.5 px-2 py-1 rounded-lg border border-slate-200 dark:border-[#27272A] bg-slate-50 dark:bg-slate-900">
-                      <span class="w-3 h-3 rounded-sm border" :style="'background-color: ' + swatch.color"></span>
+                      <span class="w-3 h-3 rounded-sm border" :style="'background-color: ' + safeColor(swatch.color, '#888888')"></span>
                       <span class="text-[10px] text-slate-700 dark:text-slate-300" x-text="swatch.color"></span>
                       <span class="text-[9px] text-slate-400" x-text="swatch.percentage + '%'"></span>
                     </div>
@@ -461,7 +461,7 @@ export function renderRelatedSeedsTab() {
                     </div>
 
                     <div class="flex items-start space-x-3">
-                      <span class="w-8 h-8 rounded-lg border flex-shrink-0 mt-0.5" :style="'background-color: ' + (recgptPlaybook?.dinner_anchor?.winning_color || '#824d30')"></span>
+                      <span class="w-8 h-8 rounded-lg border flex-shrink-0 mt-0.5" :style="'background-color: ' + safeColor(recgptPlaybook?.dinner_anchor?.winning_color, '#824d30')"></span>
                       <div class="space-y-1">
                         <div class="font-bold text-slate-900 dark:text-white text-xs line-clamp-2" x-text="recgptPlaybook?.dinner_anchor?.title || 'Dinner Anchor'"></div>
                         <div class="text-[10px] font-mono tabular-nums text-slate-400" x-text="recgptPlaybook?.dinner_anchor?.culinary_color_name"></div>
@@ -507,7 +507,7 @@ export function renderRelatedSeedsTab() {
                     </div>
 
                     <div class="flex items-start space-x-3">
-                      <span class="w-8 h-8 rounded-lg border flex-shrink-0 mt-0.5" :style="'background-color: ' + (recgptPlaybook?.navboost_co_visitor?.winning_color || '#d08c47')"></span>
+                      <span class="w-8 h-8 rounded-lg border flex-shrink-0 mt-0.5" :style="'background-color: ' + safeColor(recgptPlaybook?.navboost_co_visitor?.winning_color, '#d08c47')"></span>
                       <div class="space-y-1">
                         <div class="font-bold text-slate-900 dark:text-white text-xs line-clamp-2" x-text="recgptPlaybook?.navboost_co_visitor?.title || 'Navboost Side'"></div>
                         <div class="text-[10px] font-mono tabular-nums text-slate-400" x-text="recgptPlaybook?.navboost_co_visitor?.culinary_color_name"></div>
@@ -553,7 +553,7 @@ export function renderRelatedSeedsTab() {
                     </div>
 
                     <div class="flex items-start space-x-3">
-                      <span class="w-8 h-8 rounded-lg border flex-shrink-0 mt-0.5" :style="'background-color: ' + (recgptPlaybook?.session_finisher?.winning_color || '#b9975f')"></span>
+                      <span class="w-8 h-8 rounded-lg border flex-shrink-0 mt-0.5" :style="'background-color: ' + safeColor(recgptPlaybook?.session_finisher?.winning_color, '#b9975f')"></span>
                       <div class="space-y-1">
                         <div class="font-bold text-slate-900 dark:text-white text-xs line-clamp-2" x-text="recgptPlaybook?.session_finisher?.title || 'Session Finisher'"></div>
                         <div class="text-[10px] font-mono tabular-nums text-slate-400" x-text="recgptPlaybook?.session_finisher?.culinary_color_name"></div>

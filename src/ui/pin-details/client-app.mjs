@@ -978,25 +978,48 @@ export function getPinDetailsClientAppScripts() {
           return '0';
         },
 
-        safeColor(c) {
+        safeColor(c, fallback = '#888888') {
           if (typeof window !== 'undefined' && window.PAEFormatters && typeof window.PAEFormatters.safeColor === 'function') {
-            return window.PAEFormatters.safeColor(c, '#888888');
+            return window.PAEFormatters.safeColor(c, fallback);
           }
           // @deprecated VM fallback when shared-head formatters are absent
-          if (!c) return '#888888';
-          const s = String(c).trim();
-          if (/^#([0-9a-fA-F]{3,8})$/.test(s) || /^[a-zA-Z]{3,20}$/.test(s)) return s;
-          return '#888888';
+          const rawFb = typeof fallback === 'string' ? fallback.trim() : '';
+          const fb = /^#[0-9a-fA-F]{6}$/.test(rawFb)
+            ? rawFb
+            : (/^#[0-9a-fA-F]{3}$/.test(rawFb)
+              ? ('#' + rawFb[1] + rawFb[1] + rawFb[2] + rawFb[2] + rawFb[3] + rawFb[3])
+              : '#888888');
+          if (!c || typeof c !== 'string') return fb;
+          const s = c.trim();
+          if (/^#[0-9a-fA-F]{6}$/.test(s)) return s;
+          if (/^#[0-9a-fA-F]{3}$/.test(s)) {
+            return '#' + s[1] + s[1] + s[2] + s[2] + s[3] + s[3];
+          }
+          return fb;
         },
 
         safeUrl(url) {
-          if (!url) return '';
+          if (!url) return '#';
           if (typeof window !== 'undefined' && window.PAEFormatters && typeof window.PAEFormatters.safeUrl === 'function') {
             return window.PAEFormatters.safeUrl(String(url));
           }
           // @deprecated VM fallback when shared-head formatters are absent
-          const s = String(url).replace(/[\\u0000-\\u001F\\u007F]/g, '').trim();
-          if (/^https?:\\/\\//i.test(s) || (s.startsWith('/') && !s.startsWith('//') && !s.startsWith('/\\\\'))) return s;
+          const s = String(url).replace(/[\\u0000-\\u001F\\u007F]/g, '').trim().replace(/'/g, '%27');
+          if (!s || /["<>]/.test(s)) return '#';
+          if (s.startsWith('//') || s.startsWith('/\\\\')) return '#';
+          if (s.startsWith('/')) return s;
+          if (/^https?:\\/\\//i.test(s)) {
+            if (typeof URL === 'function') {
+              try {
+                const parsed = new URL(s);
+                if (parsed.protocol === 'http:' || parsed.protocol === 'https:') return s;
+                return '#';
+              } catch (_) {
+                return '#';
+              }
+            }
+            if (/^https?:\\/\\/[^/\\s"<>]+/i.test(s)) return s;
+          }
           return '#';
         },
 

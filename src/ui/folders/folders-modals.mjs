@@ -32,7 +32,7 @@ export function getFoldersModalsHtml() {
               <button @click="newFolderColor = c"
                       class="w-7 h-7 rounded-lg border-2 transition-transform"
                       :class="newFolderColor === c ? 'scale-110 border-indigo-600 dark:border-white shadow' : 'border-transparent'"
-                      :style="'background-color: ' + c"></button>
+                      :style="'background-color: ' + safeColor(c, '#6366f1')"></button>
             </template>
           </div>
         </div>

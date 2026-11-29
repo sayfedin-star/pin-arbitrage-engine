@@ -20,6 +20,7 @@ export { normalizeCleanDomain } from './modules/domains/domain-constants.mjs';
  */
 export function normalizePinterestCookie(rawCookie, options = {}) {
   if (!rawCookie || typeof rawCookie !== 'string') return '';
+  if (/[\r\n\0]/.test(rawCookie)) return '';
   let cookie = rawCookie.trim();
   if (
     (cookie.startsWith('"') && cookie.endsWith('"')) ||

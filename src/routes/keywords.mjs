@@ -28,6 +28,7 @@ import {
 } from '../modules/keywords/service.mjs';
 
 import {
+  normalizeTrendCountry,
   fetchPinterestTrends,
   fetchPinterestTrendsPopularPins,
   fetchKeywordRelatedInterests
@@ -713,7 +714,11 @@ export async function handleKeywordsRoutes({
     let body = {};
     try { body = await request.json(); } catch (_) {}
     const term = body.term || body.keyword || body.q || searchParams.get('term') || searchParams.get('q') || '';
-    const country = body.country || searchParams.get('country') || 'US';
+    const rawCountry = body.country ?? searchParams.get('country');
+    const country = normalizeTrendCountry(rawCountry, { defaultCountry: 'US' });
+    if (!country) {
+      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Invalid country code. Must be a 2-letter ISO-3166 alpha-2 code (e.g. US).' }, 400);
+    }
     if (!term) return jsonResponse({ error: 'term is required' }, 400);
 
     const result = await fetchPinterestTrends(term, country, true);
@@ -737,7 +742,11 @@ export async function handleKeywordsRoutes({
   // 18. GET /api/keywords/trends
   if (method === 'GET' && pathname === '/api/keywords/trends') {
     const term = searchParams.get('term') || searchParams.get('q') || searchParams.get('keyword') || '';
-    const country = searchParams.get('country') || 'US';
+    const rawCountry = searchParams.get('country');
+    const country = normalizeTrendCountry(rawCountry, { defaultCountry: 'US' });
+    if (!country) {
+      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Invalid country code. Must be a 2-letter ISO-3166 alpha-2 code (e.g. US).' }, 400);
+    }
     const force = searchParams.get('force') === 'true' || searchParams.get('refresh') === 'true';
     const result = await fetchPinterestTrends(term, country, force);
     if (result && result.success) {
@@ -1035,7 +1044,11 @@ export async function handleKeywordsRoutes({
   // 27. GET /api/keywords/trends/popular-pins
   if (method === 'GET' && pathname === '/api/keywords/trends/popular-pins') {
     const term = searchParams.get('term') || searchParams.get('q') || searchParams.get('keyword') || '';
-    const country = searchParams.get('country') || 'US';
+    const rawCountry = searchParams.get('country');
+    const country = normalizeTrendCountry(rawCountry, { defaultCountry: 'US' });
+    if (!country) {
+      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Invalid country code. Must be a 2-letter ISO-3166 alpha-2 code (e.g. US).' }, 400);
+    }
     const force = searchParams.get('force') === 'true' || searchParams.get('refresh') === 'true';
     if (!term) return jsonResponse({ error: 'term is required' }, 400);
     // [INVARIANT: READ-ONLY-GET-SAFE] Never persist DB mutations inside GET /api/keywords/trends/popular-pins

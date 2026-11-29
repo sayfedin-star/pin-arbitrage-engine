@@ -9,3 +9,17 @@ routes = [
 
 [vars]
 INSTABOX_MACHINE_ID = "m_agq2t32m5xv5joj67rqoze5h4u"
+
+# Edge-wide PIN brute-force rate-limit storage via Durable Object (ShieldRateLimiter).
+[[durable_objects.bindings]]
+name = "SHIELD_RATE_LIMIT_DO"
+class_name = "ShieldRateLimiter"
+
+[[migrations]]
+tag = "v1"
+new_classes = ["ShieldRateLimiter"]
+
+# Optional KV fallback binding:
+# [[kv_namespaces]]
+# binding = "SHIELD_RATE_LIMIT_KV"
+# id = "<kv_namespace_id>"

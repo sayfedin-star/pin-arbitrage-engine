@@ -76,7 +76,11 @@ export function getAppSidebarClientScriptCode() {
             safeFolderColor(color) {
               if (!color || typeof color !== 'string') return '#6366f1';
               var s = color.trim();
-              return /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(s) ? s : '#6366f1';
+              if (/^#[0-9a-fA-F]{6}$/.test(s)) return s;
+              if (/^#[0-9a-fA-F]{3}$/.test(s)) {
+                return '#' + s[1] + s[1] + s[2] + s[2] + s[3] + s[3];
+              }
+              return '#6366f1';
             },
 
             get staticCmdSections() {

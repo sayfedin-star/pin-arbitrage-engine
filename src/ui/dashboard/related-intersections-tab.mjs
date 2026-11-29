@@ -511,7 +511,7 @@ export function renderRelatedIntersectionsTab() {
                   <!-- 6. Color DNA -->
                   <td class="py-3 px-3 whitespace-nowrap min-w-[120px]">
                     <div class="flex items-center space-x-2">
-                      <span class="w-4 h-4 rounded border flex-shrink-0 shadow-sm" :style="'background-color: ' + (item.winning_color || item.dominant_color || '#888888')"></span>
+                      <span class="w-4 h-4 rounded border flex-shrink-0 shadow-sm" :style="'background-color: ' + safeColor(item.winning_color || item.dominant_color, '#888888')"></span>
                       <div class="space-y-0.5 min-w-0">
                         <div class="font-mono tabular-nums text-[10px] font-bold text-slate-800 dark:text-slate-200 uppercase tracking-wide" x-text="item.winning_color || item.dominant_color || '#888888'"></div>
                         <div class="text-[9px] text-slate-500 dark:text-slate-400 font-medium truncate max-w-[110px]" x-text="item.culinary_color_name || 'Culinary Accent'" :title="item.culinary_color_name"></div>

@@ -24,6 +24,52 @@ const HEALTH_PROBE_TIMEOUT_MS = 3500;
 const NAV_INITIAL_TIMEOUT_MS = 5000;
 const ORIGIN_FULL_TIMEOUT_MS = 15000;
 
+const SECURITY_HEADERS = Object.freeze({
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY',
+  'Referrer-Policy': 'strict-origin-when-cross-origin'
+});
+
+const HTML_SECURITY_HEADERS = Object.freeze({
+  ...SECURITY_HEADERS,
+  'Content-Security-Policy': "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; base-uri 'self'; object-src 'none'; form-action 'self'; frame-ancestors 'none';"
+});
+
+function buildNoStoreJsonHeaders(extra = {}) {
+  return {
+    'Content-Type': 'application/json',
+    'Cache-Control': 'no-store, no-cache, must-revalidate',
+    ...SECURITY_HEADERS,
+    ...extra
+  };
+}
+
+function buildNoStoreHtmlHeaders(extra = {}) {
+  return {
+    'Content-Type': 'text/html; charset=utf-8',
+    'Cache-Control': 'no-store, no-cache, must-revalidate',
+    ...HTML_SECURITY_HEADERS,
+    ...extra
+  };
+}
+
+async function cancelBodySafely(res) {
+  try {
+    if (res && res.body && !res.bodyUsed && typeof res.body.cancel === 'function') {
+      await res.body.cancel();
+    }
+  } catch (_) {}
+}
+
+function isSameOriginCsrfValid(request, url) {
+  const reqOrigin = (request.headers.get('Origin') || '').trim();
+  const rawSecFetchSite = request.headers.get('Sec-Fetch-Site');
+  const secFetchSite = rawSecFetchSite !== null ? rawSecFetchSite.trim().toLowerCase() : null;
+  const originMatches = reqOrigin === url.origin;
+  const secFetchAllowed = !secFetchSite || secFetchSite === 'same-origin';
+  return originMatches && secFetchAllowed;
+}
+
 // Isolate-level throttling & brute-force protection stores
 let lastWakeAt = 0;
 let lastWakeResult = null;
@@ -146,10 +192,9 @@ export function serializeSafeJsonForScript(value) {
 }
 
 function getClientIpKey(request) {
+  // Trust only Cloudflare's edge-injected CF-Connecting-IP (never spoofable X-Forwarded-For)
   const cfIp = (request.headers.get('CF-Connecting-IP') || '').trim();
-  if (cfIp) return cfIp;
-  const xff = (request.headers.get('X-Forwarded-For') || '').split(',')[0].trim();
-  return xff || 'unknown';
+  return cfIp || 'unknown';
 }
 
 function prunePinFailureStore(nowMs) {
@@ -168,7 +213,7 @@ function prunePinFailureStore(nowMs) {
   }
 }
 
-function checkPinRateLimit(ipKey, nowMs = Date.now()) {
+function checkIsolatePinRateLimit(ipKey, nowMs = Date.now()) {
   const existing = pinFailureStore.get(ipKey);
   if (!existing || existing.length === 0) {
     return { limited: false, retryAfterSec: 0 };
@@ -187,7 +232,7 @@ function checkPinRateLimit(ipKey, nowMs = Date.now()) {
   return { limited: false, retryAfterSec: 0 };
 }
 
-function recordPinFailure(ipKey, nowMs = Date.now()) {
+function recordIsolatePinFailure(ipKey, nowMs = Date.now()) {
   if (!pinFailureStore.has(ipKey) && pinFailureStore.size >= PIN_RATE_MAP_MAX_SIZE) {
     prunePinFailureStore(nowMs);
     if (pinFailureStore.size >= PIN_RATE_MAP_MAX_SIZE) {
@@ -198,6 +243,122 @@ function recordPinFailure(ipKey, nowMs = Date.now()) {
   const existing = (pinFailureStore.get(ipKey) || []).filter((ts) => nowMs - ts < PIN_FAIL_WINDOW_MS);
   existing.push(nowMs);
   pinFailureStore.set(ipKey, existing);
+}
+
+async function checkPinRateLimit(ipKey, nowMs = Date.now(), env = null) {
+  const doBinding = env?.SHIELD_RATE_LIMIT_DO || env?.RATE_LIMIT_DO;
+  if (doBinding && typeof doBinding.idFromName === 'function' && typeof doBinding.get === 'function') {
+    let doRes;
+    try {
+      const stub = doBinding.get(doBinding.idFromName(ipKey));
+      doRes = await stub.fetch(new Request('https://rate-limit.internal/check', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ipKey, nowMs, windowMs: PIN_FAIL_WINDOW_MS, maxFailures: PIN_MAX_FAILURES })
+      }));
+      if (doRes && doRes.ok) {
+        const payload = await doRes.json().catch(() => null);
+        if (payload && typeof payload.limited === 'boolean') {
+          return {
+            limited: payload.limited,
+            retryAfterSec: Math.max(0, Number(payload.retryAfterSec) || 0)
+          };
+        }
+      }
+    } catch (_) {
+      // Fall back to isolate store
+    } finally {
+      await cancelBodySafely(doRes);
+    }
+  }
+
+  const kvBinding = env?.SHIELD_RATE_LIMIT_KV || env?.RATE_LIMIT_KV;
+  if (kvBinding && typeof kvBinding.get === 'function') {
+    try {
+      const raw = await kvBinding.get(`pin_fail:${ipKey}`);
+      if (raw) {
+        const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+        const timestamps = Array.isArray(parsed) ? parsed.filter((ts) => Number.isFinite(ts) && nowMs - ts < PIN_FAIL_WINDOW_MS) : [];
+        if (timestamps.length >= PIN_MAX_FAILURES) {
+          const oldest = timestamps[0];
+          const retryAfterSec = Math.max(1, Math.ceil((PIN_FAIL_WINDOW_MS - (nowMs - oldest)) / 1000));
+          return { limited: true, retryAfterSec };
+        }
+        return { limited: false, retryAfterSec: 0 };
+      }
+      return { limited: false, retryAfterSec: 0 };
+    } catch (_) {
+      // Fall back to isolate store
+    }
+  }
+
+  return checkIsolatePinRateLimit(ipKey, nowMs);
+}
+
+async function recordPinFailure(ipKey, nowMs = Date.now(), env = null) {
+  const doBinding = env?.SHIELD_RATE_LIMIT_DO || env?.RATE_LIMIT_DO;
+  if (doBinding && typeof doBinding.idFromName === 'function' && typeof doBinding.get === 'function') {
+    let doRes;
+    try {
+      const stub = doBinding.get(doBinding.idFromName(ipKey));
+      doRes = await stub.fetch(new Request('https://rate-limit.internal/record', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ipKey, nowMs, windowMs: PIN_FAIL_WINDOW_MS, maxFailures: PIN_MAX_FAILURES })
+      }));
+      if (doRes && doRes.ok) {
+        return;
+      }
+    } catch (_) {
+      // Fall back to isolate store
+    } finally {
+      await cancelBodySafely(doRes);
+    }
+  }
+
+  const kvBinding = env?.SHIELD_RATE_LIMIT_KV || env?.RATE_LIMIT_KV;
+  if (kvBinding && typeof kvBinding.get === 'function' && typeof kvBinding.put === 'function') {
+    try {
+      const key = `pin_fail:${ipKey}`;
+      const raw = await kvBinding.get(key);
+      const parsed = raw ? (typeof raw === 'string' ? JSON.parse(raw) : raw) : [];
+      const recent = (Array.isArray(parsed) ? parsed : []).filter((ts) => Number.isFinite(ts) && nowMs - ts < PIN_FAIL_WINDOW_MS);
+      recent.push(nowMs);
+      await kvBinding.put(key, JSON.stringify(recent.slice(-PIN_MAX_FAILURES)), {
+        expirationTtl: Math.ceil(PIN_FAIL_WINDOW_MS / 1000)
+      });
+      return;
+    } catch (_) {
+      // Fall back to isolate store
+    }
+  }
+
+  recordIsolatePinFailure(ipKey, nowMs);
+}
+
+async function clearPinFailures(ipKey, env = null) {
+  pinFailureStore.delete(ipKey);
+  const doBinding = env?.SHIELD_RATE_LIMIT_DO || env?.RATE_LIMIT_DO;
+  if (doBinding && typeof doBinding.idFromName === 'function' && typeof doBinding.get === 'function') {
+    let doRes;
+    try {
+      const stub = doBinding.get(doBinding.idFromName(ipKey));
+      doRes = await stub.fetch(new Request('https://rate-limit.internal/reset', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ipKey })
+      }));
+    } catch (_) {
+    } finally {
+      await cancelBodySafely(doRes);
+    }
+  }
+  const kvBinding = env?.SHIELD_RATE_LIMIT_KV || env?.RATE_LIMIT_KV;
+  if (kvBinding && typeof kvBinding.delete === 'function') {
+    try {
+      await kvBinding.delete(`pin_fail:${ipKey}`);
+    } catch (_) {}
+  }
 }
 
 function parseCookie(request, name) {
@@ -253,8 +414,9 @@ async function triggerInstaBoxWake(machineId, apiKey, { force = false } = {}) {
   const idempotencyBucket = Math.floor(now / 20000);
   const idempotencyKey = `wake-${machineId}-${idempotencyBucket}`;
 
+  let res;
   try {
-    const res = await fetch(`https://api.instabox.sh/v1/machines/${machineId}/start`, {
+    res = await fetch(`https://api.instabox.sh/v1/machines/${machineId}/start`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -266,6 +428,7 @@ async function triggerInstaBoxWake(machineId, apiKey, { force = false } = {}) {
     });
 
     const data = await res.json().catch(() => ({}));
+    await cancelBodySafely(res);
     if (res.ok) {
       lastWakeResult = {
         triggered: true,
@@ -296,6 +459,7 @@ async function triggerInstaBoxWake(machineId, apiKey, { force = false } = {}) {
     lastWakeAt = now;
     return lastWakeResult;
   } catch (err) {
+    await cancelBodySafely(res);
     return {
       triggered: false,
       state: 'resuming',
@@ -319,8 +483,9 @@ async function getThrottledInstaBoxMeta(machineId, apiKey, ctx) {
     return lastMetaState;
   }
 
+  let res;
   try {
-    const res = await fetch(`https://api.instabox.sh/v1/machines/${machineId}`, {
+    res = await fetch(`https://api.instabox.sh/v1/machines/${machineId}`, {
       method: 'GET',
       headers: {
         'Authorization': `Bearer ${apiKey}`,
@@ -331,11 +496,15 @@ async function getThrottledInstaBoxMeta(machineId, apiKey, ctx) {
 
     if (res.ok) {
       const machine = await res.json().catch(() => ({}));
-      const state = machine?.state || 'resuming';
+      const rawState = machine?.state || 'resuming';
       const runtimeReady = Boolean(machine?.runtime?.ready);
-      const cooldownUntil = machine?.cooldownUntil || null;
+      const rawCooldownUntil = machine?.cooldownUntil || null;
+      const cooldownMs = rawCooldownUntil ? Date.parse(rawCooldownUntil) : NaN;
+      const isInActiveCooldown = Number.isFinite(cooldownMs) && cooldownMs > now;
+      const cooldownUntil = isInActiveCooldown ? rawCooldownUntil : null;
+      const cooldownRetrySec = isInActiveCooldown ? Math.max(1, Math.ceil((cooldownMs - now) / 1000)) : null;
 
-      if ((state === 'suspended' || state === 'stopped') && !cooldownUntil) {
+      if ((rawState === 'suspended' || rawState === 'stopped') && !isInActiveCooldown) {
         const wakePromise = triggerInstaBoxWake(machineId, apiKey);
         if (ctx && typeof ctx.waitUntil === 'function') {
           ctx.waitUntil(wakePromise);
@@ -343,19 +512,107 @@ async function getThrottledInstaBoxMeta(machineId, apiKey, ctx) {
       }
 
       lastMetaState = {
-        state,
-        phase: runtimeReady ? 'waiting_tunnel' : state,
+        state: isInActiveCooldown ? 'cooldown' : rawState,
+        phase: isInActiveCooldown ? 'machine_cooldown' : (runtimeReady ? 'waiting_tunnel' : rawState),
         runtimeReady,
         cooldownUntil,
-        errorCode: lastWakeResult?.errorCode || null,
-        retryAfterSeconds: lastWakeResult?.retryAfterSeconds || null
+        errorCode: isInActiveCooldown ? 'machine_cooldown' : (lastWakeResult?.errorCode || null),
+        retryAfterSeconds: cooldownRetrySec || lastWakeResult?.retryAfterSeconds || null
       };
       lastMetaCheckAt = now;
       return lastMetaState;
     }
-  } catch (_) {}
+    await cancelBodySafely(res);
+  } catch (_) {
+    await cancelBodySafely(res);
+  }
 
   return lastMetaState || lastWakeResult || null;
+}
+
+/**
+ * Durable Object implementing edge-wide per-IP sliding-window PIN rate limiting.
+ * Supports POST /check, POST /record, and POST /reset matching the worker JSON contract.
+ */
+export class ShieldRateLimiter {
+  constructor(state, env) {
+    this.state = state;
+    this.env = env;
+  }
+
+  async fetch(requestOrUrl, init) {
+    const request = requestOrUrl instanceof Request ? requestOrUrl : new Request(requestOrUrl, init);
+    const url = new URL(request.url);
+    const methodUpper = (request.method || 'GET').toUpperCase();
+    if (methodUpper !== 'POST') {
+      return new Response(JSON.stringify({ error: 'METHOD_NOT_ALLOWED' }), {
+        status: 405,
+        headers: buildNoStoreJsonHeaders({ Allow: 'POST' })
+      });
+    }
+
+    let body = {};
+    try {
+      body = await request.json();
+    } catch (_) {
+      body = {};
+    }
+
+    const ipKey = typeof body?.ipKey === 'string' && body.ipKey.trim() ? body.ipKey.trim() : 'default';
+    const nowMs = Number.isFinite(Number(body?.nowMs)) ? Number(body.nowMs) : Date.now();
+    const windowMs = Math.max(1000, Math.floor(Number(body?.windowMs) || PIN_FAIL_WINDOW_MS));
+    const maxFailures = Math.max(1, Math.floor(Number(body?.maxFailures) || PIN_MAX_FAILURES));
+    const storageKey = `pin_fail:${ipKey}`;
+
+    if (url.pathname === '/reset') {
+      await this.state.storage.delete(storageKey);
+      return new Response(JSON.stringify({ reset: true }), {
+        status: 200,
+        headers: buildNoStoreJsonHeaders()
+      });
+    }
+
+    if (url.pathname === '/check') {
+      const existing = await this.state.storage.get(storageKey);
+      const list = Array.isArray(existing) ? existing : [];
+      const recent = list.filter((ts) => Number.isFinite(ts) && nowMs - ts < windowMs);
+      if (recent.length === 0 && list.length > 0) {
+        await this.state.storage.delete(storageKey);
+      } else if (recent.length !== list.length) {
+        await this.state.storage.put(storageKey, recent);
+      }
+      const limited = recent.length >= maxFailures;
+      const retryAfterSec = limited
+        ? Math.max(1, Math.ceil((windowMs - (nowMs - recent[0])) / 1000))
+        : 0;
+      return new Response(JSON.stringify({ limited, retryAfterSec, count: recent.length }), {
+        status: 200,
+        headers: buildNoStoreJsonHeaders()
+      });
+    }
+
+    if (url.pathname === '/record') {
+      const existing = await this.state.storage.get(storageKey);
+      const list = Array.isArray(existing) ? existing : [];
+      const recent = list.filter((ts) => Number.isFinite(ts) && nowMs - ts < windowMs);
+      recent.push(nowMs);
+      const bounded = recent.slice(-maxFailures);
+      await this.state.storage.put(storageKey, bounded);
+      const limited = bounded.length >= maxFailures;
+      const retryAfterSec = limited
+        ? Math.max(1, Math.ceil((windowMs - (nowMs - bounded[0])) / 1000))
+        : 0;
+      return new Response(JSON.stringify({ recorded: true, limited, retryAfterSec, count: bounded.length }), {
+        status: 200,
+        headers: buildNoStoreJsonHeaders()
+      });
+    }
+
+    return new Response(JSON.stringify({ error: 'NOT_FOUND' }), {
+      status: 404,
+      headers: buildNoStoreJsonHeaders()
+    });
+  }
 }
 
 export default {
@@ -364,12 +621,14 @@ export default {
     const apiKey = env.INSTABOX_API_KEY;
     const nowMs = Date.now();
 
-    // Fail-closed: require explicit SHIELD_PIN or API_SECRET_KEY in Worker environment
+    // Fail-closed: require explicit SHIELD_PIN or API_SECRET_KEY in Worker environment,
+    // and reject misconfigured deployments where SHIELD_PIN === API_SECRET_KEY.
     const validPins = [];
     if (env.SHIELD_PIN) validPins.push(String(env.SHIELD_PIN));
     if (env.API_SECRET_KEY && !validPins.includes(String(env.API_SECRET_KEY))) {
       validPins.push(String(env.API_SECRET_KEY));
     }
+    const headerApiKeys = env.API_SECRET_KEY ? [String(env.API_SECRET_KEY)] : [];
     if (validPins.length === 0) {
       return new Response(JSON.stringify({
         success: false,
@@ -377,10 +636,21 @@ export default {
         message: 'Wake Shield misconfigured: SHIELD_PIN or API_SECRET_KEY is required.'
       }), {
         status: 503,
-        headers: {
-          'Content-Type': 'application/json',
-          'Cache-Control': 'no-store, no-cache, must-revalidate'
-        }
+        headers: buildNoStoreJsonHeaders()
+      });
+    }
+    if (
+      env.SHIELD_PIN &&
+      env.API_SECRET_KEY &&
+      (await timingSafeEqualWebCrypto(String(env.SHIELD_PIN), String(env.API_SECRET_KEY)))
+    ) {
+      return new Response(JSON.stringify({
+        success: false,
+        error: 'AUTH_MISCONFIGURED',
+        message: 'Wake Shield misconfigured: SHIELD_PIN and API_SECRET_KEY must be distinct secrets.'
+      }), {
+        status: 503,
+        headers: buildNoStoreJsonHeaders()
       });
     }
 
@@ -388,15 +658,55 @@ export default {
     const methodUpper = (request.method || 'GET').toUpperCase();
 
     // -------------------------------------------------------------
-    // A. LOGOUT HANDLER (?logout=true or /logout)
+    // A. LOGOUT HANDLER (?logout=true or /logout) — POST + CSRF ONLY
+    //    Browser GET/HEAD returns a 200 confirmation form (no Set-Cookie).
     // -------------------------------------------------------------
     if (url.searchParams.get('logout') === 'true' || url.pathname === '/logout') {
+      if (methodUpper === 'GET' || methodUpper === 'HEAD') {
+        const logoutAccept = (request.headers.get('accept') || '').toLowerCase();
+        const isApiOrJsonLogout = url.pathname.startsWith('/api/') || logoutAccept.includes('application/json');
+        if (!isApiOrJsonLogout) {
+          return new Response(methodUpper === 'HEAD' ? null : renderLogoutConfirmHtml(), {
+            status: 200,
+            headers: buildNoStoreHtmlHeaders()
+          });
+        }
+        return new Response(JSON.stringify({
+          success: false,
+          error: 'METHOD_NOT_ALLOWED',
+          message: 'Logout requires a same-origin POST request.'
+        }), {
+          status: 405,
+          headers: buildNoStoreJsonHeaders({ Allow: 'POST' })
+        });
+      }
+      if (methodUpper !== 'POST') {
+        return new Response(JSON.stringify({
+          success: false,
+          error: 'METHOD_NOT_ALLOWED',
+          message: 'Logout requires a same-origin POST request.'
+        }), {
+          status: 405,
+          headers: buildNoStoreJsonHeaders({ Allow: 'POST' })
+        });
+      }
+      if (!isSameOriginCsrfValid(request, url)) {
+        return new Response(JSON.stringify({
+          success: false,
+          error: 'FORBIDDEN',
+          message: 'Cross-origin logout request rejected by Edge CSRF gate.'
+        }), {
+          status: 403,
+          headers: buildNoStoreJsonHeaders()
+        });
+      }
       const cleanLocation = resolveSafeLogoutLocation(url);
       return new Response(null, {
         status: 302,
         headers: {
           'Location': cleanLocation,
           'Cache-Control': 'no-store, no-cache, must-revalidate',
+          ...SECURITY_HEADERS,
           'Set-Cookie': `${AUTH_COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict; Secure`
         }
       });
@@ -407,7 +717,7 @@ export default {
     // -------------------------------------------------------------
     if (methodUpper === 'POST' && url.pathname === '/api/shield-auth') {
       const ipKey = getClientIpKey(request);
-      const rateCheck = checkPinRateLimit(ipKey, nowMs);
+      const rateCheck = await checkPinRateLimit(ipKey, nowMs, env);
       if (rateCheck.limited) {
         return new Response(JSON.stringify({
           success: false,
@@ -416,11 +726,7 @@ export default {
           retryAfter: rateCheck.retryAfterSec
         }), {
           status: 429,
-          headers: {
-            'Content-Type': 'application/json',
-            'Retry-After': String(rateCheck.retryAfterSec),
-            'Cache-Control': 'no-store, no-cache, must-revalidate'
-          }
+          headers: buildNoStoreJsonHeaders({ 'Retry-After': String(rateCheck.retryAfterSec) })
         });
       }
 
@@ -428,7 +734,7 @@ export default {
         const body = await request.json();
         const pinAttempt = typeof body?.pin === 'string' ? body.pin.trim() : '';
         if (pinAttempt && (await timingSafeIncludes(pinAttempt, validPins))) {
-          pinFailureStore.delete(ipKey);
+          await clearPinFailures(ipKey, env);
           const signingSecret = validPins[0];
           const token = await issueShieldCookieToken(signingSecret, nowMs, COOKIE_MAX_AGE);
           if (apiKey) {
@@ -439,29 +745,21 @@ export default {
           }
           return new Response(JSON.stringify({ success: true }), {
             status: 200,
-            headers: {
-              'Content-Type': 'application/json',
-              'Cache-Control': 'no-store, no-cache, must-revalidate',
+            headers: buildNoStoreJsonHeaders({
               'Set-Cookie': `${AUTH_COOKIE_NAME}=${token}; Path=/; Max-Age=${COOKIE_MAX_AGE}; HttpOnly; SameSite=Strict; Secure`
-            }
+            })
           });
         }
 
-        recordPinFailure(ipKey, nowMs);
+        await recordPinFailure(ipKey, nowMs, env);
         return new Response(JSON.stringify({ success: false, error: 'Invalid access PIN' }), {
           status: 401,
-          headers: {
-            'Content-Type': 'application/json',
-            'Cache-Control': 'no-store, no-cache, must-revalidate'
-          }
+          headers: buildNoStoreJsonHeaders()
         });
       } catch (_) {
         return new Response(JSON.stringify({ success: false, error: 'Malformed request' }), {
           status: 400,
-          headers: {
-            'Content-Type': 'application/json',
-            'Cache-Control': 'no-store, no-cache, must-revalidate'
-          }
+          headers: buildNoStoreJsonHeaders()
         });
       }
     }
@@ -472,14 +770,14 @@ export default {
     let isAuthorized = false;
     let authSource = null;
 
-    // 1. Check HTTP Headers (x-api-key or Authorization Bearer)
+    // 1. Check HTTP Headers (x-api-key or Authorization Bearer) — API_SECRET_KEY ONLY
     const headerApiKey = request.headers.get('x-api-key') || '';
     const authHeader = request.headers.get('Authorization') || '';
     const bearerToken = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : '';
 
     if (
-      (headerApiKey && (await timingSafeIncludes(headerApiKey, validPins))) ||
-      (bearerToken && (await timingSafeIncludes(bearerToken, validPins)))
+      (headerApiKey && (await timingSafeIncludes(headerApiKey, headerApiKeys))) ||
+      (bearerToken && (await timingSafeIncludes(bearerToken, headerApiKeys)))
     ) {
       isAuthorized = true;
       authSource = 'header';
@@ -504,19 +802,13 @@ export default {
           message: 'Cloudflare Edge Access Gate: Valid PIN or API Secret Key required.'
         }), {
           status: 401,
-          headers: {
-            'Content-Type': 'application/json',
-            'Cache-Control': 'no-store, no-cache, must-revalidate'
-          }
+          headers: buildNoStoreJsonHeaders()
         });
       }
 
       return new Response(renderAuthGateHtml(), {
         status: 401,
-        headers: {
-          'Content-Type': 'text/html; charset=utf-8',
-          'Cache-Control': 'no-store, no-cache, must-revalidate'
-        }
+        headers: buildNoStoreHtmlHeaders()
       });
     }
 
@@ -525,31 +817,22 @@ export default {
     // -------------------------------------------------------------
     const isSafeMethod = methodUpper === 'GET' || methodUpper === 'HEAD' || methodUpper === 'OPTIONS';
     if (authSource === 'cookie' && !isSafeMethod) {
-      const reqOrigin = (request.headers.get('Origin') || '').trim();
-      const rawSecFetchSite = request.headers.get('Sec-Fetch-Site');
-      const secFetchSite = rawSecFetchSite !== null ? rawSecFetchSite.trim().toLowerCase() : null;
-      const originMatches = reqOrigin === url.origin;
-      const secFetchAllowed = !secFetchSite || secFetchSite === 'same-origin';
-
-      if (!originMatches || !secFetchAllowed) {
+      if (!isSameOriginCsrfValid(request, url)) {
         return new Response(JSON.stringify({
           success: false,
           error: 'FORBIDDEN',
           message: 'Cross-origin mutating request rejected by Edge CSRF gate.'
         }), {
           status: 403,
-          headers: {
-            'Content-Type': 'application/json',
-            'Cache-Control': 'no-store, no-cache, must-revalidate'
-          }
+          headers: buildNoStoreJsonHeaders()
         });
       }
     }
 
-    // Inject secret API key ONLY after authentication + CSRF verification pass
+    // Unconditionally overwrite x-api-key with API_SECRET_KEY ONLY after auth + CSRF pass
     const originHeaders = new Headers(request.headers);
-    const secretKeyToInject = env.API_SECRET_KEY || env.SHIELD_PIN || '';
-    if (secretKeyToInject && !originHeaders.has('x-api-key')) {
+    const secretKeyToInject = env.API_SECRET_KEY ? String(env.API_SECRET_KEY) : '';
+    if (secretKeyToInject) {
       originHeaders.set('x-api-key', secretKeyToInject);
     }
 
@@ -557,31 +840,33 @@ export default {
     // F. DEDICATED WAKE POLLING ENDPOINT (GET /api/shield-wake-status)
     // -------------------------------------------------------------
     if (url.pathname === '/api/shield-wake-status') {
+      let healthRes;
       try {
         const healthUrl = new URL('/api/health', url.origin);
+        const healthHeaders = { 'accept': 'application/json' };
+        if (secretKeyToInject) {
+          healthHeaders['x-api-key'] = secretKeyToInject;
+        }
         const healthReq = new Request(healthUrl.toString(), {
           method: 'GET',
-          headers: {
-            'x-api-key': secretKeyToInject,
-            'accept': 'application/json'
-          },
+          headers: healthHeaders,
           signal: AbortSignal.timeout(2500)
         });
-        const healthRes = await fetch(healthReq);
-        if (healthRes.ok) {
+        healthRes = await fetch(healthReq);
+        const isReady = healthRes.ok;
+        await cancelBodySafely(healthRes);
+        if (isReady) {
           return new Response(JSON.stringify({
             ready: true,
             state: 'running',
             phase: 'ready'
           }), {
             status: 200,
-            headers: {
-              'Content-Type': 'application/json',
-              'Cache-Control': 'no-store, no-cache, must-revalidate'
-            }
+            headers: buildNoStoreJsonHeaders()
           });
         }
       } catch (_) {
+        await cancelBodySafely(healthRes);
         // Tunnel still waking
       }
 
@@ -600,10 +885,7 @@ export default {
         retryAfterSeconds: meta?.retryAfterSeconds || null
       }), {
         status: 200,
-        headers: {
-          'Content-Type': 'application/json',
-          'Cache-Control': 'no-store, no-cache, must-revalidate'
-        }
+        headers: buildNoStoreJsonHeaders()
       });
     }
 
@@ -646,21 +928,25 @@ export default {
 
     let vpsAwake = false;
     if (!isHealthProbe) {
+      let healthRes;
       try {
         const healthUrl = new URL('/api/health', url.origin);
+        const healthHeaders = { 'accept': 'application/json' };
+        if (secretKeyToInject) {
+          healthHeaders['x-api-key'] = secretKeyToInject;
+        }
         const healthReq = new Request(healthUrl.toString(), {
           method: 'GET',
-          headers: {
-            'x-api-key': secretKeyToInject,
-            'accept': 'application/json'
-          },
+          headers: healthHeaders,
           signal: AbortSignal.timeout(2500)
         });
-        const healthRes = await fetch(healthReq);
+        healthRes = await fetch(healthReq);
         if (healthRes.ok) {
           vpsAwake = true;
         }
+        await cancelBodySafely(healthRes);
       } catch (_) {
+        await cancelBodySafely(healthRes);
         vpsAwake = false;
       }
     }
@@ -672,6 +958,7 @@ export default {
       );
 
       if (canRetrySafeRequest) {
+        await cancelBodySafely(response);
         effectiveTimeoutMs = ORIGIN_FULL_TIMEOUT_MS;
         try {
           const retryRequest = new Request(request, {
@@ -698,22 +985,18 @@ export default {
           message: `Origin request to '${url.pathname}' timed out after ${effectiveTimeoutMs}ms, but VPS instance is awake and healthy.`
         }), {
           status: 504,
-          headers: {
-            'Content-Type': 'application/json',
-            'Cache-Control': 'no-store, no-cache, must-revalidate'
-          }
+          headers: buildNoStoreJsonHeaders()
         });
       }
       return new Response(renderOriginTimeoutHtml(effectiveTimeoutMs), {
         status: 504,
-        headers: {
-          'Content-Type': 'text/html; charset=utf-8',
-          'Cache-Control': 'no-store, no-cache, must-revalidate'
-        }
+        headers: buildNoStoreHtmlHeaders()
       });
     }
 
-    // Machine is asleep -> Trigger wake-up via InstaBox OpenAPI
+    // Machine is asleep -> cancel unread tunnel-down response body before waking
+    await cancelBodySafely(response);
+
     let wakeInfo = lastWakeResult;
     if (apiKey) {
       const isHtmlVisit = !url.pathname.startsWith('/api/') && !acceptHeader.includes('application/json');
@@ -731,30 +1014,26 @@ export default {
 
     if (url.pathname.startsWith('/api/') || acceptHeader.includes('application/json')) {
       const retrySec = wakeInfo?.retryAfterSeconds || 3;
+      const isCooldown = wakeInfo?.errorCode === 'machine_cooldown';
       return new Response(JSON.stringify({
+        success: false,
+        error: isCooldown ? 'MACHINE_COOLDOWN' : 'INSTANCE_WAKING',
         status: wakeInfo?.state || 'resuming',
         phase: wakeInfo?.phase || 'booting',
         errorCode: wakeInfo?.errorCode || null,
-        message: wakeInfo?.errorCode === 'machine_cooldown'
+        message: isCooldown
           ? `PAE instance is in mandatory max-run cooldown. Retry in ${retrySec}s.`
           : 'PAE dedicated instance is waking up from idle state. Retry in 3 seconds.',
         retryAfter: retrySec
       }), {
         status: 503,
-        headers: {
-          'Content-Type': 'application/json',
-          'Retry-After': String(retrySec),
-          'Cache-Control': 'no-store, no-cache, must-revalidate'
-        }
+        headers: buildNoStoreJsonHeaders({ 'Retry-After': String(retrySec) })
       });
     }
 
     return new Response(renderWakingHtml(wakeInfo), {
       status: 200,
-      headers: {
-        'Content-Type': 'text/html; charset=utf-8',
-        'Cache-Control': 'no-store, no-cache, must-revalidate'
-      }
+      headers: buildNoStoreHtmlHeaders()
     });
   }
 };
@@ -1161,11 +1440,17 @@ export function renderWakingHtml(initialWakeInfo = null) {
     let elapsedSec = 0;
     let pollTick = 0;
     let isRedirecting = false;
+    let isCooldown = false;
+    let maxPollSec = 120;
 
     function applyStatusUI(info) {
       if (!info) return;
       if (info.errorCode === 'machine_cooldown') {
-        const waitMin = info.retryAfterSeconds ? Math.ceil(info.retryAfterSeconds / 60) : 5;
+        isCooldown = true;
+        const retrySec = Number(info.retryAfterSeconds);
+        const safeRetrySec = Number.isFinite(retrySec) && retrySec > 0 ? Math.ceil(retrySec) : 300;
+        maxPollSec = Math.max(maxPollSec, safeRetrySec + 60, 360);
+        const waitMin = Math.ceil(safeRetrySec / 60);
         if (titleEl) titleEl.textContent = 'Instance Cooldown Active';
         if (descEl) descEl.textContent = 'InstaBox enforced a brief cooldown after reaching the continuous runtime limit. Will resume automatically once cooldown clears.';
         if (phaseEl) phaseEl.textContent = 'Cooldown (~' + waitMin + ' min)';
@@ -1173,6 +1458,7 @@ export function renderWakingHtml(initialWakeInfo = null) {
         return;
       }
 
+      isCooldown = false;
       if (info.runtimeReady || info.phase === 'waiting_tunnel') {
         if (phaseEl) phaseEl.textContent = 'VM Ready • Connecting Tunnel';
         if (bar) bar.style.width = '85%';
@@ -1199,6 +1485,8 @@ export function renderWakingHtml(initialWakeInfo = null) {
         const data = await res.json();
         if (data.ready) {
           isRedirecting = true;
+          clearInterval(pollTimer);
+          clearInterval(secTimer);
           if (bar) bar.style.width = '100%';
           if (phaseEl) phaseEl.textContent = 'Tunnel Connected • Ready';
           if (statusLine) statusLine.textContent = 'Connected! Launching workspace...';
@@ -1230,15 +1518,75 @@ export function renderWakingHtml(initialWakeInfo = null) {
         clearInterval(secTimer);
         return;
       }
-      if (elapsedSec <= 60) {
+      if (elapsedSec < maxPollSec) {
         pollWakeStatus();
       } else {
         clearInterval(pollTimer);
+        clearInterval(secTimer);
+        if (phaseEl) phaseEl.textContent = isCooldown ? 'Cooldown Poll Paused' : 'Wake Timed Out';
+        if (statusLine) {
+          statusLine.textContent = 'Auto-polling paused after ' + elapsedSec + 's. Click Retry Connection Now to check again.';
+        }
+        if (retryBtn) retryBtn.style.display = 'inline-block';
       }
     }, 2000);
 
     setTimeout(pollWakeStatus, 1500);
   </script>
+</body>
+</html>`;
+}
+
+export function renderLogoutConfirmHtml() {
+  return `<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Sign Out — Pin Arbitrage Engine</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background-color: #09090B;
+      color: #FAFAFA;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 1.5rem;
+    }
+    .card {
+      background: #121215;
+      border: 1px solid #27272A;
+      border-radius: 12px;
+      max-width: 420px;
+      width: 100%;
+      padding: 2rem;
+      text-align: center;
+    }
+    h1 { font-size: 1.25rem; font-weight: 600; margin-bottom: 0.5rem; }
+    p { font-size: 0.875rem; color: #A1A1AA; line-height: 1.55; margin-bottom: 1.5rem; }
+    .btn {
+      display: inline-block;
+      background: #E11D48;
+      color: #FAFAFA;
+      border: none;
+      border-radius: 8px;
+      padding: 0.65rem 1.25rem;
+      font-size: 0.875rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn:hover { background: #BE123C; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Sign Out of Pin Arbitrage Engine</h1>
+    <p>Confirm to clear your edge access session cookie and lock this browser.</p>
+    <form method="POST" action="/logout"><button type="submit" class="btn">Sign out</button></form>
+  </div>
 </body>
 </html>`;
 }

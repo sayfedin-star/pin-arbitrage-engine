@@ -12,7 +12,7 @@ import { renderClientJsScriptTag, serializeSafeJsonForInlineScript } from '../cl
 import { renderSharedDocumentHead, compactHtmlFragment } from '../shared-head.mjs';
 
 export function getKeywordsPageHtml(initialSlug = '', _initialKeyword = '', folderId = '') {
-  const safeFolderId = String(folderId || '').trim();
+  const safeFolderId = String(folderId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '');
 
   return `<!DOCTYPE html>
 <html lang="en">

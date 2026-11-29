@@ -10,6 +10,8 @@
 
 import {
   sanitizeDestinationUrl,
+  sanitizeHttpUrl,
+  sanitizeHexColor,
   normalizeDomain,
   safeString,
   parseCleanMetric
@@ -167,7 +169,9 @@ export function formatPin(pin) {
     if (!isCleanAnnotationName(rawName)) return;
     const cleanName = rawName.trim();
     const lower = cleanName.toLowerCase();
-    const cleanUrl = (typeof rawUrl === 'string' && rawUrl.trim()) ? rawUrl.trim() : null;
+    const cleanUrl = (typeof rawUrl === 'string' && rawUrl.trim())
+      ? (sanitizeHttpUrl(rawUrl, { allowRelative: true }) || null)
+      : null;
     const extractedIdeaId =
       (rawIdeaId !== null && rawIdeaId !== undefined && String(rawIdeaId).trim())
         ? String(rawIdeaId).trim()
@@ -471,28 +475,25 @@ export function formatPin(pin) {
     method = 'unhydrated_stub';
   }
 
-  // Link & Domain
-  let rawLink = String(pin.link || pin.destination_url || pin.url || '').trim();
-  if (rawLink && !/^https?:\/\//i.test(rawLink) && !rawLink.startsWith('/')) {
-    rawLink = `https://${rawLink}`;
-  }
-  const cleanLink = sanitizeDestinationUrl(rawLink);
-  const domain = normalizeDomain(pin.domain, cleanLink || rawLink);
+  // Link & Domain (strictly sanitized — never falls back to raw javascript: or //evil.com links)
+  const rawLinkInput = String(pin.link || pin.destination_url || pin.url || '').trim();
+  const cleanLink = sanitizeDestinationUrl(rawLinkInput);
+  const domain = normalizeDomain(pin.domain, cleanLink);
 
   // [INVARIANT: 48-FIELD-AFFILIATE-PRESERVATION] Preserve affiliate/arbitrage tracking links
-  const utmLink = safeString(
+  const utmLink = sanitizeDestinationUrl(
     pin.utmLink ||
     pin.utm_link ||
-    (/utm_/i.test(rawLink) ? rawLink : '')
+    (/utm_/i.test(cleanLink) ? cleanLink : '')
   );
-  const trackedLink = safeString(
+  const trackedLink = sanitizeDestinationUrl(
     pin.trackedLink ||
     pin.tracked_link ||
-    (rawLink && cleanLink && rawLink !== cleanLink ? rawLink : (rawLink.includes('?') ? rawLink : ''))
+    (cleanLink.includes('?') ? cleanLink : '')
   );
 
   // Images
-  let rawImageUrl =
+  const rawImageUrl =
     pin.images?.orig?.url ||
     pin.images_orig?.url ||
     pin.images?.['736x']?.url ||
@@ -507,13 +508,12 @@ export function formatPin(pin) {
 
   let imageUrl = '';
   if (typeof rawImageUrl === 'string') {
-    imageUrl = rawImageUrl.replace(/[\u0000\x00-\x1F\x7F]/g, '').trim();
-    if (imageUrl.startsWith('//')) {
-      imageUrl = `https:${imageUrl}`;
-    }
+    const trimmedImg = rawImageUrl.replace(/[\u0000\x00-\x1F\x7F]/g, '').trim();
+    const candidateImg = trimmedImg.startsWith('//') ? `https:${trimmedImg}` : trimmedImg;
+    imageUrl = sanitizeHttpUrl(candidateImg);
   }
 
-  const dominantColor = pin.dominant_color || pin.dominantColor || '#888888';
+  const dominantColor = sanitizeHexColor(pin.dominant_color || pin.dominantColor, '#888888');
   const altText = safeString(pin.seoAltText || pin.altText || pin.alt_text || pin.auto_alt_text || '');
   const seoTitle = safeString(pin.seoTitle || pin.seo_title || '');
   const seoDescription = safeString(pin.seoDescription || pin.seo_description || '');
@@ -583,19 +583,19 @@ export function formatPin(pin) {
     alt_text: altText,
     seo_title: seoTitle,
     seo_description: seoDescription,
-    link: safeString(cleanLink || rawLink || pin.link || pin.destination_url || pin.url),
+    link: cleanLink,
     domain,
     board_id: String(pin.board?.entityId || pin.board?.id || pin.board_id || '').trim() || null,
     board_name: safeString(pin.board?.name || pin.board_name),
     creator_username: safeString(pin.pinner?.username || pin.creator?.username || pin.creator_username || pin.origin_pinner?.username || pin.closeupUnifiedAttribution?.username || pin.closeup_attribution?.username || ''),
     creator_name: safeString(pin.pinner?.full_name || pin.pinner?.fullName || pin.creator?.full_name || pin.creator_name || pin.closeupUnifiedAttribution?.fullName || pin.closeup_attribution?.full_name || ''),
-    creator_avatar_url: pin.pinner?.image_url || pin.pinner?.imageMediumUrl || pin.pinner?.imageSmallUrl || pin.creator?.image_url || pin.closeupUnifiedAttribution?.imageMediumUrl || null,
+    creator_avatar_url: sanitizeHttpUrl(pin.pinner?.image_url || pin.pinner?.imageMediumUrl || pin.pinner?.imageSmallUrl || pin.creator?.image_url || pin.closeupUnifiedAttribution?.imageMediumUrl || '') || null,
     creator_followers: creatorFollowers,
     pinner: {
       username: safeString(pin.pinner?.username || pin.creator?.username || pin.creator_username || pin.closeupUnifiedAttribution?.username || ''),
       full_name: safeString(pin.pinner?.full_name || pin.pinner?.fullName || pin.creator?.full_name || pin.closeupUnifiedAttribution?.fullName || ''),
       follower_count: creatorFollowers,
-      image_url: pin.pinner?.image_url || pin.pinner?.imageMediumUrl || pin.creator?.image_url || pin.closeupUnifiedAttribution?.imageMediumUrl || null
+      image_url: sanitizeHttpUrl(pin.pinner?.image_url || pin.pinner?.imageMediumUrl || pin.creator?.image_url || pin.closeupUnifiedAttribution?.imageMediumUrl || '') || null
     },
     created_at: createdAtPinterest,
     created_at_pinterest: createdAtPinterest,
@@ -628,7 +628,7 @@ export function formatPin(pin) {
       username: safeString(pin.originPinner?.username || pin.origin_pinner?.username || ''),
       full_name: safeString(pin.originPinner?.fullName || pin.origin_pinner?.full_name || ''),
       follower_count: parseCleanMetric(pin.originPinner?.followerCount || pin.origin_pinner?.follower_count || 0, 0, { preserveCeiling: true }),
-      image_url: pin.originPinner?.imageMediumUrl || pin.originPinner?.image_medium_url || pin.originPinner?.imageSmallUrl || null,
+      image_url: sanitizeHttpUrl(pin.originPinner?.imageMediumUrl || pin.originPinner?.image_medium_url || pin.originPinner?.imageSmallUrl || '') || null,
       is_verified_merchant: Boolean(pin.originPinner?.isVerifiedMerchant || pin.originPinner?.is_verified_merchant)
     } : null,
     domain_official_user: (pin.linkDomain?.officialUser || pin.link_domain?.official_user) ? {
@@ -640,7 +640,7 @@ export function formatPin(pin) {
     creator_is_verified_merchant: Boolean(pin.pinner?.is_verified_merchant || pin.pinner?.isVerifiedMerchant || pin.creator?.is_verified_merchant || false),
     board_pin_count: parseCleanMetric(pin.board?.pin_count || pin.board?.pinCount || 0),
     board_order_modified_at: pin.board?.board_order_modified_at || pin.board?.boardOrderModifiedAt || null,
-    board_url: pin.board?.url || null,
+    board_url: sanitizeHttpUrl(pin.board?.url || '', { allowRelative: true }) || null,
     image_signature: safeString(pin.imageSignature || pin.image_signature || ''),
     seo_noindex_reason: pin.seoNoindexReason || pin.seo_noindex_reason || null,
     is_go_linkless: Boolean(pin.isGoLinkless || pin.is_go_linkless || false),
@@ -650,28 +650,31 @@ export function formatPin(pin) {
       ? pin.pinJoin.seoBreadcrumbs.map(b => b?.name).filter(Boolean)
       : (Array.isArray(pin.seo_breadcrumbs) ? pin.seo_breadcrumbs : []),
     seo_related_interests: Array.isArray(pin.pinJoin?.seoRelatedInterests)
-      ? pin.pinJoin.seoRelatedInterests.map(i => ({ name: safeString(i.name), url: safeString(i.url) })).filter(i => i.name)
-      : (Array.isArray(pin.seo_related_interests) ? pin.seo_related_interests : []),
-    rich_metadata: pin.rich_metadata || (pin.richMetadata ? {
+      ? pin.pinJoin.seoRelatedInterests.map(i => ({ name: safeString(i.name), url: sanitizeHttpUrl(i.url || '', { allowRelative: true }) })).filter(i => i.name)
+      : (Array.isArray(pin.seo_related_interests) ? pin.seo_related_interests.map(i => (i && typeof i === 'object' ? { ...i, url: sanitizeHttpUrl(i.url || '', { allowRelative: true }) } : i)) : []),
+    rich_metadata: pin.rich_metadata ? {
+      ...pin.rich_metadata,
+      url: sanitizeDestinationUrl(pin.rich_metadata.url || '')
+    } : (pin.richMetadata ? {
       site_name: safeString(pin.richMetadata.siteName || ''),
       title: safeString(pin.richMetadata.title || ''),
       description: safeString(pin.richMetadata.description || ''),
-      url: safeString(pin.richMetadata.url || ''),
+      url: sanitizeDestinationUrl(pin.richMetadata.url || ''),
       article_published_at: pin.article_published_at || pin.richMetadata.article?.datePublished || null,
       type: pin.richMetadata.type || (pin.richMetadata.article ? 'article' : null)
     } : null),
     article_published_at: pin.article_published_at || pin.rich_metadata?.article_published_at || null,
     aggregated_pin_data_id: pin.aggregated_pin_data_id || pin.aggregatedPinData?.entityId || null,
     golden_set_interest: pin.golden_set_interest || null,
-    seo_canonical_url: safeString(pin.pinJoin?.seoCanonicalUrl || pin.seo_canonical_url || ''),
+    seo_canonical_url: sanitizeHttpUrl(pin.pinJoin?.seoCanonicalUrl || pin.seo_canonical_url || '', { allowRelative: true }),
     seo_canonical_domain: safeString(pin.pinJoin?.seoCanonicalDomain || pin.seo_canonical_domain || 'www.pinterest.com'),
     canonical_pin_id: pin.canonical_pin_id || pin.canonical_pin?.entity_id || pin.pinJoin?.canonicalPin?.entityId || (pin.seo_canonical_url ? safeString(pin.seo_canonical_url).replace(/[^0-9]/g, '') : null),
     canonical_pin_url: (pin.pinJoin?.canonicalPin?.entityId || pin.canonical_pin_id || (pin.seo_canonical_url ? safeString(pin.seo_canonical_url).replace(/[^0-9]/g, '') : null))
       ? `https://www.pinterest.com/pin/${pin.pinJoin?.canonicalPin?.entityId || pin.canonical_pin_id || safeString(pin.seo_canonical_url).replace(/[^0-9]/g, '')}/`
-      : (pin.seo_canonical_url ? (pin.seo_canonical_url.startsWith('http') ? pin.seo_canonical_url : `https://www.pinterest.com${pin.seo_canonical_url}`) : null),
+      : (sanitizeHttpUrl(pin.seo_canonical_url || '', { pinterestBase: true }) || null),
     visual_objects: Array.isArray(pin.visualObjects) ? pin.visualObjects : (Array.isArray(pin.visual_objects) ? pin.visual_objects : []),
-    board_cover_url: pin.board?.image_cover_url || pin.board?.imageCoverUrl || pin.board_cover_url || null,
-    board_thumbnail_url: pin.board?.image_thumbnail_url || pin.board?.imageThumbnailUrl || pin.board_thumbnail_url || null,
+    board_cover_url: sanitizeHttpUrl(pin.board?.image_cover_url || pin.board?.imageCoverUrl || pin.board_cover_url || '') || null,
+    board_thumbnail_url: sanitizeHttpUrl(pin.board?.image_thumbnail_url || pin.board?.imageThumbnailUrl || pin.board_thumbnail_url || '') || null,
     top_interest_id: pin.topInterest ?? pin.top_interest ?? null,
     unauth_on_page_title: safeString(pin.unauthOnPageTitle || pin.unauth_on_page_title || ''),
     unauth_on_page_description: safeString(pin.unauthOnPageDescription || pin.unauth_on_page_description || ''),

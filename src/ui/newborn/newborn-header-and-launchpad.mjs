@@ -130,7 +130,7 @@ export function getNewbornHeaderAndLaunchpadHtml({ folderId = '' } = {}) {
               <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-600 text-white text-[10px] font-bold uppercase tracking-wider shrink-0">
                 Idea Page
               </span>
-              <a :href="activeIdeaPage.idea_url"
+              <a :href="safeUrl(activeIdeaPage.idea_url)"
                  target="_blank"
                  rel="noopener noreferrer"
                  class="inline-flex items-center gap-1 text-xs font-semibold text-indigo-700 dark:text-indigo-300 hover:underline truncate max-w-md">
@@ -670,7 +670,7 @@ export function getNewbornHeaderAndLaunchpadHtml({ folderId = '' } = {}) {
                         x-text="'Fleet Shards: ' + Number(activeRun.shards_completed || 0) + '/' + Number(activeRun.shards_total || 1)"></span>
                 </template>
                 <template x-if="activeRun.execution_mode === 'fleet' && activeRun.github_run_url">
-                  <a :href="activeRun.github_run_url"
+                  <a :href="safeUrl(activeRun.github_run_url)"
                      target="_blank"
                      rel="noopener noreferrer"
                      class="inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 hover:underline">

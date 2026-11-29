@@ -143,14 +143,15 @@ test('Wave 5B: GET /pae-shell.js serves cached runtime with ETag/304, executes w
   assert.equal(sandboxWindow.PAE.formatPercent(14.5), '+14.5%');
   assert.equal(sandboxWindow.PAE.escapeHtml('<script>"x"</script>'), '&lt;script&gt;&quot;x&quot;&lt;/script&gt;');
 
-  // Retry recovery on 502 with fresh AbortSignal + automatic x-api-key header injection
+  // Retry recovery on 502 with fresh AbortSignal + zero localStorage API-key injection
   const recovered = await sandboxWindow.apiFetch('/api/cold-start', { retries: 1, retryDelay: 5 });
   assert.equal(recovered.ok, true);
   assert.equal(recovered.status, 200);
   assert.deepEqual((await recovered.json()).items, [1, 2, 3]);
   assert.equal(fetchCalls.length, 2);
   assert.notEqual(fetchCalls[0].init.signal, fetchCalls[1].init.signal, 'Each retry must receive a fresh AbortSignal');
-  assert.equal(fetchCalls[0].init.headers.get('x-api-key'), 'browser-admin-token');
+  const injectedHeaders = new Headers(fetchCalls[0].init?.headers);
+  assert.equal(injectedHeaders.get('x-api-key'), null, 'pae-shell.js must never inject x-api-key from localStorage');
 
   // 503 AUTH_NOT_CONFIGURED must NOT retry and must surface AUTH_NOT_CONFIGURED cleanly
   const beforeAuthCalls = fetchCalls.length;

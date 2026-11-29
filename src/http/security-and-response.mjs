@@ -8,6 +8,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { TtlSingleflightCache } from '../lib/ttl-cache.mjs';
+import { appendVaryHeader } from './compression.mjs';
 
 export { getCulinaryColorName, formatAge } from '../utils.mjs';
 
@@ -31,12 +32,13 @@ export function redactSecrets(str) {
   if (!str || typeof str !== 'string') return '';
   return str
     .replace(/postgres(?:ql)?:\/\/[^\s"'<>]+/gi, '[REDACTED_DATABASE_URL]')
-    .replace(/(Bearer\s+)[A-Za-z0-9_.-]{12,}/gi, '$1[REDACTED_TOKEN]')
+    .replace(/(Bearer\s+)[A-Za-z0-9_.+/=-]{12,}/gi, '$1[REDACTED_TOKEN]')
+    .replace(/\bibk_[A-Za-z0-9_-]{12,}\b/g, '[REDACTED_INSTABOX_KEY]')
     .replace(/(gh[pousr]_[A-Za-z0-9_]{20,})/gi, '[REDACTED_GH_TOKEN]')
     .replace(/(github_pat_[A-Za-z0-9_]{20,})/gi, '[REDACTED_GH_PAT]')
     .replace(/(_pinterest_sess=)(?:"[^"]*"|'[^']*'|[^;\s"']+)/gi, '$1[REDACTED_COOKIE]')
     .replace(/([?&](?:password|token|secret|apiKey|api_key)=)[^&\s"']+/gi, '$1[REDACTED]')
-    .replace(/\b((?:password|passwd|pwd|api_secret_key|instabox_api_key)\s*[=:]\s*)[^\s,;'"&]+/gi, '$1[REDACTED]');
+    .replace(/\b((?:password|passwd|pwd|api_secret_key|admin_key|internal_ingest_key|instabox_api_key|github_token|cookie_encryption_key|cf_access_client_secret|x-api-key)\s*[=:]\s*)[^\s,;'"&]+/gi, '$1[REDACTED]');
 }
 
 // Normalized Path Resolver (Resolves traversal %2e%2e, removes duplicate/trailing slashes)
@@ -247,6 +249,61 @@ export function getCorsHeaders(requestOrigin = null, env = {}) {
   return headers;
 }
 
+/**
+ * Resolves effective runtime environment mode with strict production precedence:
+ * if EITHER `NODE_ENV` or `ENVIRONMENT` is `'production'`, production wins
+ * (`ENVIRONMENT=development` can never override `NODE_ENV=production` or vice versa).
+ * Unset/empty mode is fail-closed (`isProd: true, isExplicitNonProd: false`).
+ */
+export function resolveRuntimeEnvMode(env = null) {
+  const hasEnvNode = Boolean(env && typeof env === 'object' && Object.prototype.hasOwnProperty.call(env, 'NODE_ENV'));
+  const hasEnvEnvironment = Boolean(env && typeof env === 'object' && Object.prototype.hasOwnProperty.call(env, 'ENVIRONMENT'));
+  const hasExplicitEnv = hasEnvNode || hasEnvEnvironment;
+
+  const resolvedNodeEnv = String(
+    hasEnvNode
+      ? (env.NODE_ENV ?? '')
+      : (!hasExplicitEnv && typeof process !== 'undefined' ? (process.env?.NODE_ENV ?? '') : '')
+  ).trim().toLowerCase();
+  const resolvedEnvironment = String(
+    hasEnvEnvironment
+      ? (env.ENVIRONMENT ?? '')
+      : (!hasExplicitEnv && typeof process !== 'undefined' ? (process.env?.ENVIRONMENT ?? '') : '')
+  ).trim().toLowerCase();
+
+  if (resolvedNodeEnv === 'production' || resolvedEnvironment === 'production') {
+    return {
+      mode: 'production',
+      isProd: true,
+      isTest: false,
+      isDev: false,
+      isExplicitNonProd: false,
+      hasExplicitEnv
+    };
+  }
+
+  const isTest = (
+    resolvedNodeEnv === 'test' ||
+    resolvedEnvironment === 'test' ||
+    (!hasExplicitEnv && Boolean(globalThis.__PAE_TEST_MODE__))
+  );
+  const isDev = !isTest && (
+    resolvedNodeEnv === 'development' ||
+    resolvedEnvironment === 'development' ||
+    resolvedNodeEnv === 'dev' ||
+    resolvedEnvironment === 'dev'
+  );
+  const isExplicitNonProd = isTest || isDev;
+  return {
+    mode: isTest ? 'test' : (isDev ? 'development' : ''),
+    isProd: !isExplicitNonProd,
+    isTest,
+    isDev,
+    isExplicitNonProd,
+    hasExplicitEnv
+  };
+}
+
 // [INVARIANT: SEC-01 FAIL-CLOSED PRODUCTION AUTH & URL-KEY DEPRECATION]
 export function verifyApiAuthentication(request, env = {}) {
   // Reject URL query string tokens to prevent leakages in server logs (CWE-598)
@@ -264,20 +321,24 @@ export function verifyApiAuthentication(request, env = {}) {
     }
   } catch (_) {}
 
-  const isExplicitProduction = (
-    env?.ENVIRONMENT === 'production' ||
-    env?.NODE_ENV === 'production' ||
-    (!env?.ENVIRONMENT && !env?.NODE_ENV && typeof process !== 'undefined' && (process.env?.NODE_ENV === 'production' || process.env?.ENVIRONMENT === 'production'))
+  // Fail-closed by default: production takes strict precedence if EITHER NODE_ENV or ENVIRONMENT is 'production';
+  // ONLY explicit 'test' or 'development' (never unset/empty/production) may bypass missing API_SECRET_KEY.
+  const envMode = resolveRuntimeEnvMode(env);
+  const isTestOrLocalDev = envMode.isExplicitNonProd;
+  const envSecretKey = env && (
+    env.API_SECRET_KEY ||
+    env.ADMIN_KEY ||
+    env.INTERNAL_INGEST_KEY ||
+    env.PIN_ARBITRAGE_SECRET
   );
-  const isTestMode = (
-    env?.ENVIRONMENT === 'test' ||
-    env?.NODE_ENV === 'test' ||
-    Boolean(globalThis.__PAE_TEST_MODE__) ||
-    (!isExplicitProduction && typeof process !== 'undefined' && (process.env?.NODE_ENV === 'test' || process.env?.ENVIRONMENT === 'test'))
-  );
-  const isTestOrLocalDev = isTestMode || (!isExplicitProduction && (env?.NODE_ENV === 'development' || env?.ENVIRONMENT === 'development'));
-  const envSecretKey = env && (env.API_SECRET_KEY || env.ADMIN_KEY || env.PIN_ARBITRAGE_SECRET);
-  const processSecretKey = typeof process !== 'undefined' ? (process.env.API_SECRET_KEY || process.env.ADMIN_KEY || process.env.PIN_ARBITRAGE_SECRET) : '';
+  const processSecretKey = typeof process !== 'undefined'
+    ? (
+      process.env.API_SECRET_KEY ||
+      process.env.ADMIN_KEY ||
+      process.env.INTERNAL_INGEST_KEY ||
+      process.env.PIN_ARBITRAGE_SECRET
+    )
+    : '';
   const secretKey = envSecretKey || (isTestOrLocalDev ? '' : processSecretKey) || '';
 
   const getHeader = (name) => {
@@ -378,12 +439,12 @@ export function sendJsonResponse(reply, data, status = 200, cacheSeconds = 0, cu
     reply.header('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
     reply.header('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-api-key');
     if (resolvedOrigin !== '*') {
-      reply.header('Vary', 'Origin, Cookie');
+      appendVaryHeader(reply, 'Origin, Cookie');
     } else {
-      reply.header('Vary', 'Cookie');
+      appendVaryHeader(reply, 'Cookie');
     }
   } else {
-    reply.header('Vary', 'Cookie');
+    appendVaryHeader(reply, 'Cookie');
   }
   reply.header('X-Content-Type-Options', 'nosniff');
   reply.header('X-Frame-Options', 'DENY');
@@ -391,7 +452,11 @@ export function sendJsonResponse(reply, data, status = 200, cacheSeconds = 0, cu
 
   if (customCors) {
     for (const [k, v] of Object.entries(customCors)) {
-      reply.header(k, v);
+      if (k.toLowerCase() === 'vary') {
+        appendVaryHeader(reply, v);
+      } else {
+        reply.header(k, v);
+      }
     }
   }
 
@@ -437,7 +502,7 @@ export function sendMethodNotAllowedResponse(reply, allow, customCors = null) {
     reply.header('Access-Control-Allow-Methods', allow);
     reply.header('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-api-key');
     if (resolvedOrigin !== '*') {
-      reply.header('Vary', 'Origin');
+      appendVaryHeader(reply, 'Origin');
     }
   }
   reply.header('X-Content-Type-Options', 'nosniff');
@@ -446,7 +511,11 @@ export function sendMethodNotAllowedResponse(reply, allow, customCors = null) {
 
   if (customCors) {
     for (const [k, v] of Object.entries(customCors)) {
-      reply.header(k, v);
+      if (k.toLowerCase() === 'vary') {
+        appendVaryHeader(reply, v);
+      } else {
+        reply.header(k, v);
+      }
     }
   }
 
@@ -455,14 +524,22 @@ export function sendMethodNotAllowedResponse(reply, allow, customCors = null) {
 
 export function createBoundJsonResponse(reply, origin = null) {
   return function boundJsonResponse(data, status = 200, cacheSeconds = 0, customCors = null) {
-    const cors = customCors || (origin ? { 'Access-Control-Allow-Origin': origin } : null);
+    let cors = customCors;
+    if (origin) {
+      const hasOriginKey = customCors && Object.keys(customCors).some((k) => k.toLowerCase() === 'access-control-allow-origin');
+      cors = hasOriginKey ? customCors : { 'Access-Control-Allow-Origin': origin, ...(customCors || {}) };
+    }
     return sendJsonResponse(reply, data, status, cacheSeconds, cors);
   };
 }
 
 export function createBoundMethodNotAllowed(reply, origin = null) {
   return function boundMethodNotAllowed(allow, customCors = null) {
-    const cors = customCors || (origin ? { 'Access-Control-Allow-Origin': origin } : null);
+    let cors = customCors;
+    if (origin) {
+      const hasOriginKey = customCors && Object.keys(customCors).some((k) => k.toLowerCase() === 'access-control-allow-origin');
+      cors = hasOriginKey ? customCors : { 'Access-Control-Allow-Origin': origin, ...(customCors || {}) };
+    }
     return sendMethodNotAllowedResponse(reply, allow, cors);
   };
 }

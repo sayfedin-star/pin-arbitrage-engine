@@ -4,6 +4,7 @@
  * V4 Workspaces & Central Workspace Settings Sub-Router (`/api/workspaces` and `/api/workspaces/*`).
  */
 
+import { redactSecrets } from '../http/security-and-response.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
   parsePositiveWorkspaceId,
@@ -16,6 +17,7 @@ import {
   getWorkspaceSettings,
   updateWorkspaceSettings,
   getWorkspaceCookieStatus,
+  resolveWorkspaceRawCookie,
   saveWorkspaceCookie,
   clearWorkspaceCookie,
   resolveActivePinterestCookie
@@ -30,6 +32,7 @@ export async function handleWorkspacesRoutes({
   method,
   request,
   reply,
+  env = {},
   sql,
   workspaceId = DEFAULT_WORKSPACE_ID,
   jsonResponse,
@@ -95,11 +98,14 @@ export async function handleWorkspacesRoutes({
     });
   }
 
-  // 3. GET / PUT / PATCH /api/workspaces/settings — Unified central workspace settings
+  // 3. GET / PUT / PATCH /api/workspaces/settings — Unified central workspace settings (strictly no-store)
   if (pathname === '/api/workspaces/settings') {
+    if (reply && typeof reply.header === 'function') {
+      reply.header('Cache-Control', 'private, no-store, no-cache, must-revalidate');
+    }
     if (method === 'GET') {
       const settings = await getWorkspaceSettings(sql, workspaceId);
-      return jsonResponse({ success: true, workspace_id: workspaceId, settings });
+      return jsonResponse({ success: true, workspace_id: workspaceId, settings }, 200, -1);
     }
     if (method === 'PUT' || method === 'PATCH' || method === 'POST') {
       const body = await request.json().catch(() => ({}));
@@ -107,7 +113,7 @@ export async function handleWorkspacesRoutes({
       if (typeof invalidateEdgeCache === 'function') {
         await invalidateEdgeCache(`ws:${workspaceId}:`);
       }
-      return jsonResponse({ success: true, workspace_id: workspaceId, settings });
+      return jsonResponse({ success: true, workspace_id: workspaceId, settings }, 200, -1);
     }
     return methodNotAllowedResponse('GET, PUT, PATCH, POST, OPTIONS');
   }
@@ -118,13 +124,40 @@ export async function handleWorkspacesRoutes({
   if (pathname === '/api/workspaces/cookie') {
     const isDefaultWorkspace = Number(workspaceId) === DEFAULT_WORKSPACE_ID;
     if (reply && typeof reply.header === 'function') {
-      reply.header('Cache-Control', 'private, no-store, max-age=0');
+      reply.header('Cache-Control', 'private, no-store, no-cache, must-revalidate');
     }
     if (method === 'GET') {
       const wsStatus = await getWorkspaceCookieStatus(sql, workspaceId);
+      const wsResolved = await resolveWorkspaceRawCookie(sql, workspaceId, { env }).catch(() => ({ rawCookie: '', source: 'none', decryptFailed: false }));
+      if (wsResolved.decryptFailed) {
+        return jsonResponse({
+          success: true,
+          workspace_id: workspaceId,
+          has_cookie: false,
+          is_configured: false,
+          misconfigured: true,
+          status: 'misconfigured',
+          error_code: wsResolved.errorCode || 'SECRET_DECRYPT_FAILED',
+          preview: '',
+          zone_routing_mode: 'misconfigured_cookie_vault'
+        }, 200, -1);
+      }
       let hasCookie = Boolean(wsStatus?.has_cookie);
       if (!hasCookie && isDefaultWorkspace) {
-        const resolved = await resolveActivePinterestCookie(sql, { workspaceId }).catch(() => ({ hasCookie: false }));
+        const resolved = await resolveActivePinterestCookie(sql, { workspaceId, env }).catch(() => ({ hasCookie: false, decryptFailed: false }));
+        if (resolved?.decryptFailed) {
+          return jsonResponse({
+            success: true,
+            workspace_id: workspaceId,
+            has_cookie: false,
+            is_configured: false,
+            misconfigured: true,
+            status: 'misconfigured',
+            error_code: resolved.errorCode || 'SECRET_DECRYPT_FAILED',
+            preview: '',
+            zone_routing_mode: 'misconfigured_cookie_vault'
+          }, 200, -1);
+        }
         hasCookie = Boolean(resolved?.hasCookie);
       }
       return jsonResponse({
@@ -140,7 +173,8 @@ export async function handleWorkspacesRoutes({
       try {
         const body = await request.json().catch(() => ({}));
         const rawCookie = String(body?.cookie ?? body?.raw_cookie ?? body?.pinterest_cookie ?? '').trim();
-        const wsStatus = await saveWorkspaceCookie(sql, workspaceId, rawCookie);
+        const wsStatus = await saveWorkspaceCookie(sql, workspaceId, rawCookie, { env });
+        const hasCookie = Boolean(wsStatus?.has_cookie);
         if (typeof invalidateEdgeCache === 'function') {
           await Promise.all([
             `ws:${workspaceId}:`,
@@ -154,13 +188,13 @@ export async function handleWorkspacesRoutes({
         return jsonResponse({
           success: true,
           workspace_id: workspaceId,
-          has_cookie: Boolean(wsStatus.has_cookie),
-          is_configured: Boolean(wsStatus.is_configured),
-          preview: '[CONFIGURED]',
-          zone_routing_mode: 'two_zone_auth_plus_zero_cookie'
+          has_cookie: hasCookie,
+          is_configured: hasCookie,
+          preview: hasCookie ? '[CONFIGURED]' : '',
+          zone_routing_mode: hasCookie ? 'two_zone_auth_plus_zero_cookie' : 'guest_zero_cookie_fallback'
         }, 200, -1);
       } catch (err) {
-        return jsonResponse({ success: false, error: err.message }, err.status || 400, -1);
+        return jsonResponse({ success: false, error: redactSecrets(err?.message || String(err)) }, err.status || 400, -1);
       }
     }
     if (method === 'DELETE') {

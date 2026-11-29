@@ -33,7 +33,8 @@ import {
   getCorsHeaders,
   jsonResponse,
   methodNotAllowedResponse,
-  timingSafeEqualStr,
+  resolveRuntimeEnvMode,
+  verifyApiAuthentication,
   registerDefaultBackgroundQueue
 } from './http/security-and-response.mjs';
 import { registerCompressionHook } from './http/compression.mjs';
@@ -263,27 +264,17 @@ export function createFastifyApp(customEnv = {}) {
       });
   });
 
-  const isProdMode = (
-    customEnv.ENVIRONMENT === 'production' ||
-    customEnv.NODE_ENV === 'production' ||
-    (!customEnv.ENVIRONMENT && !customEnv.NODE_ENV && (process.env?.NODE_ENV === 'production' || process.env?.ENVIRONMENT === 'production'))
-  );
-
-  const isTestMode = (
-    customEnv.ENVIRONMENT === 'test' ||
-    customEnv.NODE_ENV === 'test' ||
+  const isProcessTestRuntime = (
     Boolean(globalThis.__PAE_TEST_MODE__) ||
     (typeof process !== 'undefined' && (process.env?.NODE_ENV === 'test' || process.env?.ENVIRONMENT === 'test'))
   );
+  const envMode = resolveRuntimeEnvMode(customEnv);
 
-  const rawEnvName = String(
-    customEnv.ENVIRONMENT ||
-    customEnv.NODE_ENV ||
-    process.env?.ENVIRONMENT ||
-    process.env?.NODE_ENV ||
-    ''
-  ).trim().toLowerCase();
-  const allowDevIframe = !isProdMode && (rawEnvName === 'development' || rawEnvName === 'dev');
+  // Fail-closed by default: production takes strict precedence if EITHER NODE_ENV or ENVIRONMENT is 'production',
+  // and unset/empty mode is treated as production.
+  const isProdMode = envMode.isProd;
+  const isTestMode = envMode.isTest;
+  const allowDevIframe = !isProdMode && envMode.isDev;
 
   app.addHook('onSend', async (_request, reply, payload) => {
     if (!reply.hasHeader('X-Content-Type-Options')) reply.header('X-Content-Type-Options', 'nosniff');
@@ -296,21 +287,35 @@ export function createFastifyApp(customEnv = {}) {
 
   const resolvedDatabaseUrl = customEnv.DATABASE_URL !== undefined
     ? customEnv.DATABASE_URL
-    : (isTestMode ? '' : (process.env.DATABASE_URL || ''));
+    : ((isTestMode || isProcessTestRuntime) ? '' : (process.env.DATABASE_URL || ''));
   const sqlClient = customEnv.SQL_CLIENT || (resolvedDatabaseUrl ? getServerSqlClient(resolvedDatabaseUrl) : null);
+
+  const resolvedEnvironment = Object.prototype.hasOwnProperty.call(customEnv, 'ENVIRONMENT')
+    ? customEnv.ENVIRONMENT
+    : (process.env.ENVIRONMENT || (isTestMode ? 'test' : ''));
+  const resolvedNodeEnv = Object.prototype.hasOwnProperty.call(customEnv, 'NODE_ENV')
+    ? customEnv.NODE_ENV
+    : (process.env.NODE_ENV || (isTestMode ? 'test' : ''));
 
   const env = {
     ...process.env,
     SQL_CLIENT: sqlClient,
     DATABASE_URL: resolvedDatabaseUrl,
-    ENVIRONMENT: customEnv.ENVIRONMENT || process.env.ENVIRONMENT || (isTestMode ? 'test' : 'development'),
-    NODE_ENV: customEnv.NODE_ENV || process.env.NODE_ENV || (isTestMode ? 'test' : 'development'),
-    ...customEnv
+    ...customEnv,
+    ENVIRONMENT: resolvedEnvironment,
+    NODE_ENV: resolvedNodeEnv
   };
 
-  if (isTestMode && customEnv.API_SECRET_KEY === undefined) {
+  if (
+    (isTestMode || isProcessTestRuntime) &&
+    customEnv.API_SECRET_KEY === undefined &&
+    customEnv.ADMIN_KEY === undefined &&
+    customEnv.INTERNAL_INGEST_KEY === undefined &&
+    customEnv.PIN_ARBITRAGE_SECRET === undefined
+  ) {
     delete env.API_SECRET_KEY;
     delete env.ADMIN_KEY;
+    delete env.INTERNAL_INGEST_KEY;
     delete env.PIN_ARBITRAGE_SECRET;
   }
 
@@ -386,12 +391,13 @@ export function createFastifyApp(customEnv = {}) {
     }
 
     const isHealthy = dbStatus === 'connected' || !env.DATABASE_URL;
+    const poolStats = getPoolStats(currentSql);
     const payload = {
       status: isHealthy ? 'healthy' : 'degraded',
       server: 'node_native_pae_server',
       database: dbStatus,
-      database_pool: getPoolStats(currentSql),
-      pool: getPoolStats(currentSql),
+      database_pool: poolStats,
+      pool: poolStats,
       topology: 'unified_postgres',
       commit: getGitCommitSha(),
       uptime_seconds: Math.floor(process.uptime()),
@@ -412,58 +418,20 @@ export function createFastifyApp(customEnv = {}) {
       .send(payload);
   });
 
-  function verifyInternalAdminAuth(request, reply, unauthorizedMessage, notConfiguredMessage = 'API_SECRET_KEY is not configured on server.') {
-    const isExplicitProd = env.NODE_ENV === 'production' || env.ENVIRONMENT === 'production';
-    const isTestOrDev = !isExplicitProd && (
-      env.NODE_ENV === 'test' ||
-      env.ENVIRONMENT === 'test' ||
-      env.NODE_ENV === 'development' ||
-      env.ENVIRONMENT === 'development' ||
-      Boolean(globalThis.__PAE_TEST_MODE__)
-    );
-    const envSecretKey = env.API_SECRET_KEY || env.ADMIN_KEY || env.INTERNAL_INGEST_KEY || env.PIN_ARBITRAGE_SECRET || '';
-    const processSecretKey = typeof process !== 'undefined'
-      ? (process.env.API_SECRET_KEY || process.env.ADMIN_KEY || process.env.INTERNAL_INGEST_KEY || process.env.PIN_ARBITRAGE_SECRET || '')
-      : '';
-    const secretKey = envSecretKey || (isTestOrDev ? '' : processSecretKey) || '';
-
-    const authHeader = request.headers.authorization || '';
-    const headerKey = request.headers['x-api-key'] || '';
-    let bearerToken = '';
-    if (typeof authHeader === 'string' && authHeader.toLowerCase().startsWith('bearer ')) {
-      bearerToken = authHeader.slice(7).trim();
-    }
-    const token = (typeof headerKey === 'string' ? headerKey.trim() : '') || bearerToken;
-
-    if (!secretKey && !isTestOrDev) {
+  function enforceInternalAdminAuth(request, reply) {
+    const auth = verifyApiAuthentication(request, env);
+    if (!auth.authorized) {
       reply
-        .code(503)
+        .code(auth.status || 401)
         .header('Content-Type', 'application/json')
         .header('Cache-Control', 'no-store, no-cache, must-revalidate, private')
-        .send({
+        .send(auth.payload || {
           success: false,
-          error: 'AUTH_NOT_CONFIGURED',
-          message: notConfiguredMessage
+          error: 'UNAUTHORIZED',
+          message: auth.reason || 'Unauthorized.'
         });
       return false;
     }
-
-    if (secretKey) {
-      const isMatch = token && timingSafeEqualStr(token, secretKey);
-      if (!isMatch) {
-        reply
-          .code(401)
-          .header('Content-Type', 'application/json')
-          .header('Cache-Control', 'no-store, no-cache, must-revalidate, private')
-          .send({
-            success: false,
-            error: 'UNAUTHORIZED',
-            message: unauthorizedMessage
-          });
-        return false;
-      }
-    }
-
     return true;
   }
 
@@ -483,12 +451,7 @@ export function createFastifyApp(customEnv = {}) {
 
   // 2. Native Fastify POST /api/internal/ingest (Zero-copy JSON parsing, Auth & Backpressure)
   app.post('/api/internal/ingest', async (request, reply) => {
-    if (!verifyInternalAdminAuth(
-      request,
-      reply,
-      'Unauthorized: Invalid ingestion authentication token.',
-      'API_SECRET_KEY is not configured on server. Internal ingestion denied.'
-    )) {
+    if (!enforceInternalAdminAuth(request, reply)) {
       return;
     }
 
@@ -496,16 +459,27 @@ export function createFastifyApp(customEnv = {}) {
       return sendQueueSaturatedReply(reply);
     }
 
+    const currentSql = env.SQL_CLIENT || getServerSqlClient(env.DATABASE_URL);
+    if (!currentSql) {
+      return reply
+        .code(503)
+        .header('Content-Type', 'application/json')
+        .header('Cache-Control', 'no-store, no-cache, must-revalidate, private')
+        .header('Retry-After', '3')
+        .send({
+          success: false,
+          queued: false,
+          error: 'DB_UNAVAILABLE',
+          message: 'Database connection unavailable. Internal ingestion rejected.'
+        });
+    }
+
     const payload = request.body || {};
     const items = Array.isArray(payload.pins) ? payload.pins : (Array.isArray(payload.items) ? payload.items : []);
     const creator = payload.creator || payload.account_username || null;
     const ingestType = payload.type || (creator ? 'creator_pins' : 'pins');
 
-    const currentSql = env.SQL_CLIENT || getServerSqlClient(env.DATABASE_URL);
-    if (items.length > 0 && currentSql) {
-      if (taskQueue.isSaturated) {
-        return sendQueueSaturatedReply(reply);
-      }
+    if (items.length > 0) {
       taskQueue.add(async () => {
         try {
           if (creator) {
@@ -539,11 +513,7 @@ export function createFastifyApp(customEnv = {}) {
 
   // 3. Native Fastify GET /api/internal/queue (Protected by internal admin auth)
   app.get('/api/internal/queue', async (request, reply) => {
-    if (!verifyInternalAdminAuth(
-      request,
-      reply,
-      'Unauthorized: Invalid internal queue authentication token.'
-    )) {
+    if (!enforceInternalAdminAuth(request, reply)) {
       return;
     }
 
@@ -561,11 +531,7 @@ export function createFastifyApp(customEnv = {}) {
 
   // 3b. Native Fastify POST /api/internal/self-update (Layer 3 Webhook Self-Sync)
   app.post('/api/internal/self-update', async (request, reply) => {
-    if (!verifyInternalAdminAuth(
-      request,
-      reply,
-      'Unauthorized: Invalid self-update authentication token.'
-    )) {
+    if (!enforceInternalAdminAuth(request, reply)) {
       return;
     }
 
@@ -627,7 +593,7 @@ export function createFastifyApp(customEnv = {}) {
         reply.header(k, v);
       }
       if (dynamicCors['Access-Control-Allow-Origin']) {
-        reply.header('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
+        reply.header('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
         reply.header('Access-Control-Max-Age', '86400');
       }
       return reply.send();

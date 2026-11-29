@@ -149,7 +149,7 @@ export function getNewbornCandidatesAndRookiesHtml({ folderId = '' } = {}) {
                           x-text="formatCompact(item.avg_repins) + ' rp'"></span>
                   </template>
                   <template x-if="annotationVolumeMap[item.annotation.toLowerCase()] && annotationVolumeMap[item.annotation.toLowerCase()].found">
-                    <a :href="annotationVolumeMap[item.annotation.toLowerCase()].idea_url"
+                    <a :href="safeUrl(annotationVolumeMap[item.annotation.toLowerCase()].idea_url)"
                        target="_blank"
                        rel="noopener noreferrer"
                        class="px-1.5 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 text-[10px] font-mono tabular-nums font-semibold hover:underline"
@@ -416,7 +416,7 @@ export function getNewbornCandidatesAndRookiesHtml({ folderId = '' } = {}) {
                               </span>
                             </template>
                             <template x-if="!pin.is_linkless && pin.clean_domain">
-                              <a :href="pin.destination_url || ('https://' + pin.clean_domain)"
+                              <a :href="safeUrl(pin.destination_url || ('https://' + encodeURIComponent(String(pin.clean_domain || '').trim())))"
                                  target="_blank"
                                  rel="noopener noreferrer"
                                  class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-slate-100 dark:bg-[#27272A] text-slate-700 dark:text-[#E4E4E7] hover:text-rose-600 text-[11px] font-medium truncate max-w-[170px]"
@@ -509,7 +509,7 @@ export function getNewbornCandidatesAndRookiesHtml({ folderId = '' } = {}) {
                         </template>
                       </div>
                       <template x-if="pin.discovery_board_name && formatBoardUrl(pin.discovery_board_url || pin.board_url)">
-                        <a :href="formatBoardUrl(pin.discovery_board_url || pin.board_url)"
+                        <a :href="safeUrl(formatBoardUrl(pin.discovery_board_url || pin.board_url))"
                            target="_blank"
                            rel="noopener noreferrer"
                            class="block text-[11px] text-indigo-600 dark:text-indigo-400 hover:underline truncate max-w-[145px] mt-1"

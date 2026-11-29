@@ -11,6 +11,12 @@
  */
 
 import { formatPinterestCookie } from '../../utils.mjs';
+import {
+  assertNoHeaderInjection,
+  buildWorkspaceCookieAad,
+  encryptSecret,
+  decryptSecret
+} from '../../lib/secret-crypto.mjs';
 import { decodeHtmlEntities } from '../newborn/surface-normalizers.mjs';
 import {
   normalizeCandidateForMasterIngest,
@@ -740,13 +746,14 @@ export async function getWorkspaceCookieStatus(sql, workspaceId = DEFAULT_WORKSP
  * Write-only Zone-A Pinterest Session Cookie persistence per workspace.
  * Stores into workspace_settings.pinterest_cookie_enc and NEVER returns raw cookie text.
  */
-export async function saveWorkspaceCookie(sql, workspaceId = DEFAULT_WORKSPACE_ID, rawCookie = '') {
+export async function saveWorkspaceCookie(sql, workspaceId = DEFAULT_WORKSPACE_ID, rawCookie = '', options = {}) {
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   if (typeof rawCookie !== 'string') {
     const err = new Error('A valid Pinterest session cookie string (> 10 characters) is required.');
     err.status = 400;
     throw err;
   }
+  assertNoHeaderInjection(rawCookie);
   const cleanRaw = rawCookie.trim();
   if (cleanRaw.length <= 10) {
     const err = new Error('A valid Pinterest session cookie string (> 10 characters) is required.');
@@ -757,9 +764,16 @@ export async function saveWorkspaceCookie(sql, workspaceId = DEFAULT_WORKSPACE_I
     throw new Error('Database client (sql) is required to save workspace cookie.');
   }
 
+  const aad = buildWorkspaceCookieAad(wid);
+  const storedValue = encryptSecret(cleanRaw, {
+    aad,
+    env: options?.env || null,
+    allowPlaintextFallback: true
+  });
+
   await sql`
     INSERT INTO workspace_settings (workspace_id, pinterest_cookie_enc, updated_at)
-    VALUES (${wid}, ${cleanRaw}, NOW())
+    VALUES (${wid}, ${storedValue}, NOW())
     ON CONFLICT (workspace_id) DO UPDATE SET
       pinterest_cookie_enc = EXCLUDED.pinterest_cookie_enc,
       updated_at = NOW();
@@ -800,10 +814,10 @@ export async function clearWorkspaceCookie(sql, workspaceId = DEFAULT_WORKSPACE_
  * Internal resolver for a specific workspace's stored Pinterest session cookie.
  * [INVARIANT: ZERO-SECRET-LEAK] NEVER return the raw cookie value in any HTTP response or log.
  */
-export async function resolveWorkspaceRawCookie(sql, workspaceId = DEFAULT_WORKSPACE_ID) {
+export async function resolveWorkspaceRawCookie(sql, workspaceId = DEFAULT_WORKSPACE_ID, options = {}) {
   const wid = parsePositiveWorkspaceId(workspaceId);
   if (!wid || !sql || typeof sql !== 'function') {
-    return { rawCookie: '', source: 'none' };
+    return { rawCookie: '', source: 'none', decryptFailed: false };
   }
   try {
     const [row] = await sql`
@@ -813,17 +827,34 @@ export async function resolveWorkspaceRawCookie(sql, workspaceId = DEFAULT_WORKS
       LIMIT 1;
     `;
     const raw = typeof row?.pinterest_cookie_enc === 'string' ? row.pinterest_cookie_enc.trim() : '';
-    if (raw.length > 10) {
-      return { rawCookie: raw, source: `workspace:${wid}:pinterest_cookie_enc` };
+    if (raw.length > 0) {
+      const decrypted = decryptSecret(raw, {
+        aad: buildWorkspaceCookieAad(wid),
+        env: options?.env || null
+      });
+      if (decrypted.length > 10) {
+        return { rawCookie: decrypted, source: `workspace:${wid}:pinterest_cookie_enc`, decryptFailed: false };
+      }
     }
-  } catch (_) {}
-  return { rawCookie: '', source: 'none' };
+  } catch (err) {
+    if (
+      err?.code === 'SECRET_DECRYPT_FAILED' ||
+      err?.code === 'COOKIE_ENCRYPTION_KEY_MISSING' ||
+      err?.code === 'INVALID_ENCRYPTION_KEY' ||
+      err?.code === 'INVALID_SECRET_CHARS'
+    ) {
+      console.error(`[workspaces/service] Failed to decrypt cookie for workspace ${wid}: ${err.code}`);
+      return { rawCookie: '', source: 'decrypt_error', decryptFailed: true, errorCode: err.code };
+    }
+  }
+  return { rawCookie: '', source: 'none', decryptFailed: false };
 }
 
 /**
  * Canonical Single Source of Truth (SSOT) Pinterest Session Cookie resolver across all crawlers, routes, and services.
  * Resolution priority:
  * 1. `workspace_settings.pinterest_cookie_enc` for the requested `workspaceId`.
+ *    Fail-closed on decrypt failure: never fall back to runtime or env cookies when a stored ciphertext cannot be decrypted.
  * 2. Strict Workspace Isolation: For non-default workspaces (`workspaceId !== 1`), NEVER fall back to Workspace 1 or global env cookies.
  * 3. Default Workspace (1) fallback ONLY if DB has no stored cookie: `runtimeCookie` -> `env.PINTEREST_COOKIE` -> `process.env.PINTEREST_COOKIE`.
  *
@@ -834,13 +865,26 @@ export async function resolveActivePinterestCookie(sql, { workspaceId = DEFAULT_
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
 
   // 1. Primary SSOT: workspace_settings.pinterest_cookie_enc
-  const wsResolved = await resolveWorkspaceRawCookie(sql, wid);
+  const wsResolved = await resolveWorkspaceRawCookie(sql, wid, { env });
+  if (wsResolved.decryptFailed) {
+    return {
+      workspaceId: wid,
+      rawCookie: '',
+      formattedCookie: '',
+      hasCookie: false,
+      decryptFailed: true,
+      misconfigured: true,
+      errorCode: wsResolved.errorCode || 'SECRET_DECRYPT_FAILED',
+      source: 'decrypt_error'
+    };
+  }
   if (wsResolved.rawCookie && wsResolved.rawCookie.length > 10) {
     return {
       workspaceId: wid,
       rawCookie: wsResolved.rawCookie,
       formattedCookie: formatPinterestCookie(wsResolved.rawCookie),
       hasCookie: true,
+      decryptFailed: false,
       source: wsResolved.source
     };
   }

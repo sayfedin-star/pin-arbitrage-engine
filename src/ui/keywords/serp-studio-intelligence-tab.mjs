@@ -190,7 +190,7 @@ export function renderSerpStudioIntelligenceTab() {
                     <td class="py-3 px-3 text-center font-mono tabular-nums text-slate-400 font-bold" x-text="((domainPage - 1) * domainPageSize) + idx + 1"></td>
                     <td class="py-3 px-4">
                       <div class="flex items-center space-x-2">
-                        <a :href="'https://' + dom.domain" target="_blank" rel="noopener noreferrer"
+                        <a :href="safeUrl('https://' + encodeURIComponent(String(dom.domain || '').trim()))" target="_blank" rel="noopener noreferrer"
                            class="font-mono tabular-nums font-bold text-slate-900 dark:text-white hover:text-cyan-500 dark:hover:text-cyan-400 transition flex items-center space-x-1.5 group">
                           <span x-text="dom.domain"></span>
                           <i data-lucide="external-link" class="w-3 h-3 text-slate-400 group-hover:text-cyan-400 transition"></i>

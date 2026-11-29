@@ -198,7 +198,7 @@ export function getKeywordDrawersAndModalsHtml() {
                 </div>
                 <template x-if="dossierData?.dominant_color">
                   <div class="absolute bottom-3 right-3 px-2 py-1 rounded-lg bg-black/70 backdrop-blur-xs text-[10px] font-mono text-white flex items-center space-x-1.5">
-                    <span class="w-2.5 h-2.5 rounded-full" :style="'background-color: ' + dossierData.dominant_color"></span>
+                    <span class="w-2.5 h-2.5 rounded-full" :style="'background-color: ' + safeColor(dossierData.dominant_color, '#888888')"></span>
                     <span x-text="dossierData.dominant_color"></span>
                   </div>
                 </template>
@@ -876,7 +876,7 @@ export function getKeywordDrawersAndModalsHtml() {
               <button type="button" @click="newFolder.color = c"
                       class="w-6 h-6 rounded-full transition transform hover:scale-110 flex items-center justify-center cursor-pointer border"
                       :class="newFolder.color === c ? 'ring-2 ring-offset-2 ring-pink-500 dark:ring-offset-[#0c1322] border-white' : 'border-transparent'"
-                      :style="'background-color: ' + c">
+                      :style="'background-color: ' + safeColor(c, '#ec4899')">
                 <span x-show="newFolder.color === c" class="inline-flex items-center justify-center"><i data-lucide="check" class="w-3 h-3 text-white"></i></span>
               </button>
             </template>
