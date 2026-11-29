@@ -6,6 +6,7 @@
  */
 
 import { redactSecrets } from '../http/security-and-response.mjs';
+import { invalidateGlobalPulseCache } from '../modules/pulse/service.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
   VALID_WATCHLIST_TYPES,
@@ -45,12 +46,13 @@ export async function handleWatchlistRoutes({
   }
 
   const bustRadarCaches = async (pinId = null) => {
+    const effectiveWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
     if (typeof invalidateEdgeCache === 'function') {
       const cleanPid = pinId ? String(pinId).trim() : '';
-      const effectiveWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
       await Promise.all([
         Promise.resolve(invalidateEdgeCache('creators')).catch(() => {}),
         Promise.resolve(invalidateEdgeCache('domains:leaderboard')).catch(() => {}),
+        Promise.resolve(invalidateEdgeCache(`ws:${effectiveWid}:search:autocomplete`)).catch(() => {}),
         ...(cleanPid
           ? [
               Promise.resolve(invalidateEdgeCache(`pin:dossier?pin_id=${cleanPid}`)).catch(() => {}),
@@ -61,6 +63,7 @@ export async function handleWatchlistRoutes({
           : [])
       ]);
     }
+    await invalidateGlobalPulseCache(effectiveWid).catch(() => {});
   };
 
   // GET/POST /api/watchlist

@@ -44,6 +44,19 @@ export function getAppSidebarClientScriptCode() {
             _cmdAbort: null,
             _cmdSeq: 0,
             _cmdCache: new Map(),
+            _cmdCacheWorkspaceId: Number((typeof window !== 'undefined' && window.__PAE_ACTIVE_WORKSPACE_ID__) || 1),
+
+            getCmdWorkspaceId() {
+              var wid = Number((typeof window !== 'undefined' && window.__PAE_ACTIVE_WORKSPACE_ID__) || 1);
+              return (isFinite(wid) && wid > 0) ? wid : 1;
+            },
+
+            clearCmdCache() {
+              if (this._cmdCache && typeof this._cmdCache.clear === 'function') {
+                this._cmdCache.clear();
+              }
+              this._cmdCacheWorkspaceId = this.getCmdWorkspaceId();
+            },
 
             get cmdTrimmed() {
               return String(this.cmdQuery || '').trim();
@@ -402,7 +415,11 @@ export function getAppSidebarClientScriptCode() {
                 return;
               }
 
-              var cacheKey = q.toLowerCase();
+              var activeWsId = this.getCmdWorkspaceId();
+              if (this._cmdCacheWorkspaceId !== activeWsId) {
+                this.clearCmdCache();
+              }
+              var cacheKey = activeWsId + ':' + q.toLowerCase();
               var cached = this._cmdCache.get(cacheKey);
               if (cached && (Date.now() - cached.ts) < 30000) {
                 this.cmdLoading = false;
@@ -430,12 +447,14 @@ export function getAppSidebarClientScriptCode() {
               var controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
               this._cmdAbort = controller;
               try {
+                var activeWsId = this.getCmdWorkspaceId();
                 var fetchOpts = { headers: { 'Accept': 'application/json' } };
                 if (controller) fetchOpts.signal = controller.signal;
                 var res = await (window.apiFetch || fetch)('/api/search/autocomplete?q=' + encodeURIComponent(q) + '&limit=5', fetchOpts);
                 if (!res.ok) throw new Error('HTTP ' + res.status);
                 var data = await res.json();
                 if (seq !== this._cmdSeq || this.cmdTrimmed.toLowerCase() !== q.toLowerCase()) return;
+                if (activeWsId !== this.getCmdWorkspaceId()) return;
                 var entities = (data && data.entities) ? data.entities : {
                   keywords: Array.isArray(data?.results) ? data.results.map(function(r) {
                     return { id: r.id || r.keyword, keyword: r.keyword, url: r.url || ('/keywords/' + encodeURIComponent(String(r.keyword || '').toLowerCase().trim().split(' ').filter(Boolean).join('-'))), active_pin_count: r.active_pin_count ?? r.pin_count ?? 0, avg_daily_velocity: r.avg_daily_velocity ?? 0, is_active: r.is_active !== false };
@@ -448,7 +467,7 @@ export function getAppSidebarClientScriptCode() {
                   var firstKey = this._cmdCache.keys().next().value;
                   if (firstKey !== undefined) this._cmdCache.delete(firstKey);
                 }
-                this._cmdCache.set(q.toLowerCase(), { ts: Date.now(), entities: entities });
+                this._cmdCache.set(activeWsId + ':' + q.toLowerCase(), { ts: Date.now(), entities: entities });
                 this.cmdResults = entities;
                 this.cmdHasQueried = true;
                 this.cmdActiveIndex = 0;
@@ -577,6 +596,9 @@ export function getAppSidebarClientScriptCode() {
                 if (data && Array.isArray(data.workspaces) && data.workspaces.length > 0) {
                   this.workspaces = data.workspaces;
                   this.activeWorkspaceId = Number(data.active_workspace_id || data.workspaces[0].id || 1);
+                  if (typeof window !== 'undefined') {
+                    window.__PAE_ACTIVE_WORKSPACE_ID__ = this.activeWorkspaceId;
+                  }
                 }
               } catch (_) {}
             },
@@ -609,7 +631,52 @@ export function getAppSidebarClientScriptCode() {
                 }
                 this.activeWorkspaceId = targetId;
                 this.open = false;
-                window.location.reload();
+                if (typeof window !== 'undefined') {
+                  window.__PAE_ACTIVE_WORKSPACE_ID__ = targetId;
+                }
+                try {
+                  if (typeof sessionStorage !== 'undefined' && sessionStorage) {
+                    sessionStorage.removeItem('pae_pin_breadcrumb_ctx');
+                    if (typeof sessionStorage.length === 'number' && typeof sessionStorage.key === 'function') {
+                      var staleSessionKeys = [];
+                      for (var si = 0; si < sessionStorage.length; si++) {
+                        var sk = sessionStorage.key(si);
+                        if (sk && sk.indexOf('pae_ws_') === 0) staleSessionKeys.push(sk);
+                      }
+                      for (var sj = 0; sj < staleSessionKeys.length; sj++) {
+                        sessionStorage.removeItem(staleSessionKeys[sj]);
+                      }
+                    }
+                  }
+                } catch (_) {}
+                try {
+                  if (typeof localStorage !== 'undefined' && localStorage && typeof localStorage.length === 'number' && typeof localStorage.key === 'function') {
+                    var staleLocalKeys = [];
+                    for (var li = 0; li < localStorage.length; li++) {
+                      var lk = localStorage.key(li);
+                      if (lk && lk.indexOf('pae_ws_') === 0) staleLocalKeys.push(lk);
+                    }
+                    for (var lj = 0; lj < staleLocalKeys.length; lj++) {
+                      localStorage.removeItem(staleLocalKeys[lj]);
+                    }
+                  }
+                } catch (_) {}
+                if (typeof window !== 'undefined' && window.location) {
+                  var rawPath = String(window.location.pathname || '/');
+                  var cleanPath = rawPath.replace(/\\/+$/, '') || '/';
+                  var currentSearch = String(window.location.search || '');
+                  var isAllowedReloadPath = /^\\/(?:|radar|pulse|watchlist|settings|campaigns|folders|keywords|domains|accounts|(?:discover|newborn)(?:\\/.*)?)$/i.test(cleanPath);
+                  var hasEntityQueryParam = /[?&](?:folder_id|run_id|keyword_id|q|keyword|slug|domain|creator|competitor|folder|pin_id|seed_pin_id)=/i.test(currentSearch);
+                  if (!isAllowedReloadPath || hasEntityQueryParam) {
+                    if (typeof window.location.assign === 'function') {
+                      window.location.assign('/radar');
+                    } else {
+                      window.location.href = '/radar';
+                    }
+                  } else if (typeof window.location.reload === 'function') {
+                    window.location.reload();
+                  }
+                }
               } catch (_) {
                 this.errorMsg = 'Network error while switching workspace.';
               }

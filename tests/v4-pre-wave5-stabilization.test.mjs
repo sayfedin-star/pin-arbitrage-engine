@@ -176,17 +176,20 @@ test('P0-2: getNewbornOverview, getNewbornCrossoverReport, and listNewbornDailyA
   const mockSql = (strings, ...values) => {
     const queryText = strings.join(' ? ');
     capturedQueries.push({ queryText, values });
+    if (queryText.includes('COUNT(*)::int AS total_candidates')) {
+      return Promise.resolve([{ total_candidates: 7, golden_pins_count: 3, active_daily_anchors_count: 2 }]);
+    }
+    if (queryText.includes('FROM keyword_folders') && queryText.includes('WHERE id =')) {
+      return Promise.resolve([{ id: 5, workspace_id: 1, name: 'Folder 5' }]);
+    }
     if (queryText.includes('FROM app_settings')) return Promise.resolve([]);
-    if (queryText.includes('FROM newborn_daily_anchors nda')) {
+    if (queryText.includes('FROM campaign_tracked_pins ctp')) {
       return Promise.resolve([{ pin_id: '111111111111', folder_id: 5, is_active: true }]);
     }
     if (queryText.includes('FROM newborn_candidates') && queryText.includes('visual_annotations')) {
       return Promise.resolve([
         { pin_id: '111111111111', repin_count: 100, golden_score: 88, visual_annotations: ['High Protein'] }
       ]);
-    }
-    if (queryText.includes('COUNT(*)::int AS total_candidates')) {
-      return Promise.resolve([{ total_candidates: 7, golden_pins_count: 3, active_daily_anchors_count: 2 }]);
     }
     return Promise.resolve([]);
   };
@@ -200,19 +203,20 @@ test('P0-2: getNewbornOverview, getNewbornCrossoverReport, and listNewbornDailyA
   assert.ok(runQuery.values.includes(5), 'newborn_runs query must bind folderId=5');
 
   const statsQuery = capturedQueries.find((q) => q.queryText.includes('AS total_candidates'));
-  assert.ok(statsQuery && statsQuery.queryText.includes('WHERE folder_id ='), 'newborn_candidates stats must filter by folder_id');
-  assert.ok(statsQuery.queryText.includes('newborn_daily_anchors WHERE is_active = TRUE AND folder_id ='), 'active_daily_anchors_count must filter by folder_id');
+  assert.ok(statsQuery && statsQuery.queryText.includes('folder_id ='), 'newborn_candidates stats must filter by folder_id');
+  assert.ok(statsQuery.queryText.includes('campaign_tracked_pins'), 'active_daily_anchors_count must read unified campaign_tracked_pins');
+  assert.equal(statsQuery.queryText.includes('newborn_daily_anchors'), false, 'Wave 3 retires newborn_daily_anchors');
 
-  const cross = await getNewbornCrossoverReport(mockSql, { folderId: 5, limit: 15 });
+  const cross = await getNewbornCrossoverReport(mockSql, { workspaceId: 1, folderId: 5, limit: 15 });
   assert.equal(cross.folder_id, 5);
   const crossQuery = capturedQueries.find((q) => q.queryText.includes('visual_annotations'));
   assert.ok(crossQuery && crossQuery.queryText.includes('folder_id ='), 'crossover query must filter by folder_id');
   assert.ok(crossQuery.values.includes(5), 'crossover query must bind folderId=5');
 
-  const anchors = await listNewbornDailyAnchors(mockSql, { activeOnly: true, folderId: 5, limit: 50 });
+  const anchors = await listNewbornDailyAnchors(mockSql, { activeOnly: true, workspaceId: 1, folderId: 5, limit: 50 });
   assert.equal(anchors.length, 1);
-  const anchorsQuery = capturedQueries.find((q) => q.queryText.includes('FROM newborn_daily_anchors nda'));
-  assert.ok(anchorsQuery && anchorsQuery.queryText.includes('nda.folder_id ='), 'anchors query must filter by nda.folder_id');
+  const anchorsQuery = capturedQueries.find((q) => q.queryText.includes('FROM campaign_tracked_pins ctp'));
+  assert.ok(anchorsQuery && anchorsQuery.queryText.includes('ctp.folder_id ='), 'anchors query must filter by ctp.folder_id');
   assert.ok(anchorsQuery.values.includes(5), 'anchors query must bind folderId=5');
 });
 
@@ -733,10 +737,10 @@ test('T3 & T4 (WP-2): Newborn cross-workspace folder_id IDOR returns 404, candid
   capturedSql.length = 0;
   const ws2Cands = await handleNewbornRoutes(makeCtx('/api/newborn/candidates', 'limit=10', 2));
   assert.equal(ws2Cands.status, 200);
-  assert.ok(cacheKeysSeen.some((k) => k.startsWith('newborn:candidates:ws2:')), 'Candidates cache key must include workspaceId');
+  assert.ok(cacheKeysSeen.some((k) => k.startsWith('ws:2:newborn:candidates:')), 'Candidates cache key must include ws:2: prefix');
   assert.ok(
-    capturedSql.some((c) => c.q.includes('FROM keyword_folders WHERE workspace_id =') && c.values.includes(2)),
-    'Workspace 2 global /api/newborn/candidates must filter rows to workspace 2 folders'
+    capturedSql.some((c) => c.q.includes('nc.workspace_id =') && c.values.includes(2)),
+    'Workspace 2 global /api/newborn/candidates must filter rows via indexed nc.workspace_id'
   );
 
   // folder_id=5 on Workspace 1 MUST bypass edge cache on /api/newborn/candidates

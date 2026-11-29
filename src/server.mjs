@@ -22,6 +22,7 @@ import Fastify from 'fastify';
 import { createSqlClient, getSqlClient, getPoolStats, drainSqlClient, isTransientPgConnectionError } from './db/client.mjs';
 import { apiRoutesPlugin } from './plugins/api-routes.mjs';
 import { handlePagesRoutes } from './routes/pages.mjs';
+import { parseWorkspaceIdFromRequest } from './modules/workspaces/service.mjs';
 import { newbornBackgroundQueue } from './modules/newborn/service.mjs';
 import {
   HTML_HEADERS,
@@ -599,14 +600,23 @@ export function createFastifyApp(customEnv = {}) {
       return reply.send();
     }
 
-    await requestContextStorage.run(
-      { request, reply, env, ctx: effectiveCtx, customCtx: externalCustomCtx, origin: dynamicCors['Access-Control-Allow-Origin'] },
-      async () => {
-        const url = new URL(fullUrl);
-        const normalizedPath = normalizePath(url.pathname);
-        const pathLower = normalizedPath.toLowerCase();
-        const { searchParams } = url;
+    const url = new URL(fullUrl);
+    const normalizedPath = normalizePath(url.pathname);
+    const pathLower = normalizedPath.toLowerCase();
+    const { searchParams } = url;
+    const pageWorkspaceId = parseWorkspaceIdFromRequest(request, searchParams);
 
+    await requestContextStorage.run(
+      {
+        request,
+        reply,
+        env,
+        ctx: effectiveCtx,
+        customCtx: externalCustomCtx,
+        origin: dynamicCors['Access-Control-Allow-Origin'],
+        workspaceId: pageWorkspaceId
+      },
+      async () => {
         const pageHtmlHeaders = allowDevIframe
           ? {
               ...HTML_HEADERS,

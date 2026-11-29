@@ -19,6 +19,37 @@ import {
 } from './settings.mjs';
 import { decodeHtmlEntities, formatPinterestBoardUrl } from './surface-normalizers.mjs';
 import { buildNewbornCrossoverMatrix } from './intelligence.mjs';
+import { assertFolderInWorkspace } from '../workspaces/service.mjs';
+
+/**
+ * Fail-closed ownership guard verifying that `runId` belongs to `workspaceId`.
+ */
+export async function assertRunInWorkspace(sql, runId, workspaceId = 1) {
+  const rid = Number(runId);
+  const wid = parseOptionalPositiveInt(workspaceId) || 1;
+  if (!Number.isInteger(rid) || rid <= 0) {
+    const err = new Error('Valid numeric run ID is required.');
+    err.status = 400;
+    throw err;
+  }
+  if (!sql || typeof sql !== 'function') {
+    const err = new Error(`Newborn run ${rid} not found in workspace ${wid}.`);
+    err.status = 404;
+    throw err;
+  }
+  const rows = await sql`
+    SELECT id, workspace_id, folder_id
+    FROM newborn_runs
+    WHERE id = ${rid} AND workspace_id = ${wid}
+    LIMIT 1;
+  `;
+  if (!Array.isArray(rows) || rows.length === 0) {
+    const err = new Error(`Newborn run ${rid} not found in workspace ${wid}.`);
+    err.status = 404;
+    throw err;
+  }
+  return rows[0];
+}
 
 function decodeCandidateAnnotations(annotations) {
   if (!Array.isArray(annotations)) return [];
@@ -55,6 +86,9 @@ function normalizeLinkFilter(linkFilter, linklessOnly) {
 export async function getNewbornOverview(sql, env = {}, { workspaceId = 1, folderId = null, includeHighlights = false } = {}) {
   const wid = parseOptionalPositiveInt(workspaceId) || 1;
   const fid = parseOptionalPositiveInt(folderId);
+  if (fid !== null) {
+    await assertFolderInWorkspace(sql, fid, wid);
+  }
   const fetchRecentRuns = async () => {
     return fid !== null
       ? await sql`
@@ -90,133 +124,74 @@ export async function getNewbornOverview(sql, env = {}, { workspaceId = 1, folde
     ? sql`
         SELECT
           COUNT(*)::int AS total_candidates,
-          COUNT(*) FILTER (WHERE stage = 'discovered')::int AS discovered_count,
-          COUNT(*) FILTER (WHERE stage = 'watchlist')::int AS watchlist_count,
-          COUNT(*) FILTER (WHERE stage = 'promoted')::int AS promoted_count,
-          COUNT(*) FILTER (WHERE stage = 'discarded')::int AS discarded_count,
-          COUNT(*) FILTER (WHERE is_golden_pin = TRUE AND stage <> 'discarded')::int AS golden_pins_count,
-          COUNT(*) FILTER (WHERE is_linkless = TRUE AND stage <> 'discarded')::int AS linkless_vacuum_count,
-          COUNT(*) FILTER (WHERE is_rookie_outlier = TRUE AND stage <> 'discarded')::int AS rookie_outliers_count,
-          COALESCE(ROUND(AVG(golden_score) FILTER (WHERE stage <> 'discarded')::numeric, 2), 0)::double precision AS avg_golden_score,
+          COUNT(*) FILTER (WHERE nc.stage = 'discovered')::int AS discovered_count,
+          COUNT(*) FILTER (WHERE nc.stage = 'watchlist')::int AS watchlist_count,
+          COUNT(*) FILTER (WHERE nc.stage = 'promoted')::int AS promoted_count,
+          COUNT(*) FILTER (WHERE nc.stage = 'discarded')::int AS discarded_count,
+          COUNT(*) FILTER (WHERE nc.is_golden_pin = TRUE AND nc.stage <> 'discarded')::int AS golden_pins_count,
+          COUNT(*) FILTER (WHERE nc.is_linkless = TRUE AND nc.stage <> 'discarded')::int AS linkless_vacuum_count,
+          COUNT(*) FILTER (WHERE nc.is_rookie_outlier = TRUE AND nc.stage <> 'discarded')::int AS rookie_outliers_count,
+          COALESCE(ROUND(AVG(nc.golden_score) FILTER (WHERE nc.stage <> 'discarded')::numeric, 2), 0)::double precision AS avg_golden_score,
           0::int AS rookie_accounts_count,
           0::int AS rookie_watchlist_count,
           0::int AS rookie_promoted_count,
-          (SELECT COUNT(*)::int FROM newborn_daily_anchors WHERE is_active = TRUE AND folder_id = ${fid}) AS active_daily_anchors_count,
+          (
+            SELECT COUNT(DISTINCT ctp.pin_id)::int
+            FROM campaign_tracked_pins ctp
+            WHERE ctp.workspace_id = ${wid}
+              AND ctp.folder_id = ${fid}
+              AND ctp.source_type = 'newborn'
+              AND ctp.is_active = TRUE
+          ) AS active_daily_anchors_count,
           (SELECT COUNT(*)::int FROM newborn_rule_profiles WHERE is_active = TRUE AND workspace_id = ${wid}) AS active_profiles_count
-        FROM newborn_candidates
-        WHERE folder_id = ${fid};
+        FROM newborn_candidates nc
+        WHERE nc.workspace_id = ${wid}
+          AND nc.folder_id = ${fid};
       `
-    : (wid !== 1
-        ? sql`
-            SELECT
-              COUNT(*)::int AS total_candidates,
-              COUNT(*) FILTER (WHERE nc.stage = 'discovered')::int AS discovered_count,
-              COUNT(*) FILTER (WHERE nc.stage = 'watchlist')::int AS watchlist_count,
-              COUNT(*) FILTER (WHERE nc.stage = 'promoted')::int AS promoted_count,
-              COUNT(*) FILTER (WHERE nc.stage = 'discarded')::int AS discarded_count,
-              COUNT(*) FILTER (WHERE nc.is_golden_pin = TRUE AND nc.stage <> 'discarded')::int AS golden_pins_count,
-              COUNT(*) FILTER (WHERE nc.is_linkless = TRUE AND nc.stage <> 'discarded')::int AS linkless_vacuum_count,
-              COUNT(*) FILTER (WHERE nc.is_rookie_outlier = TRUE AND nc.stage <> 'discarded')::int AS rookie_outliers_count,
-              COALESCE(ROUND(AVG(nc.golden_score) FILTER (WHERE nc.stage <> 'discarded')::numeric, 2), 0)::double precision AS avg_golden_score,
-              0::int AS rookie_accounts_count,
-              0::int AS rookie_watchlist_count,
-              0::int AS rookie_promoted_count,
-              (
-                SELECT COUNT(*)::int
-                FROM newborn_daily_anchors nda
-                WHERE nda.is_active = TRUE
-                  AND nda.folder_id IN (SELECT id FROM keyword_folders WHERE workspace_id = ${wid})
-              ) AS active_daily_anchors_count,
-              (SELECT COUNT(*)::int FROM newborn_rule_profiles WHERE is_active = TRUE AND workspace_id = ${wid}) AS active_profiles_count
-            FROM newborn_candidates nc
-            WHERE (
-              nc.folder_id IN (SELECT id FROM keyword_folders WHERE workspace_id = ${wid})
-              OR nc.first_run_id IN (SELECT id FROM newborn_runs WHERE workspace_id = ${wid})
-              OR EXISTS (
-                SELECT 1 FROM newborn_run_candidates nrc_ws
-                JOIN newborn_runs nr_ws ON nr_ws.id = nrc_ws.run_id
-                WHERE nrc_ws.pin_id = nc.pin_id AND nr_ws.workspace_id = ${wid}
-              )
-            );
-          `
-        : sql`
-            SELECT
-              COUNT(*)::int AS total_candidates,
-              COUNT(*) FILTER (WHERE nc.stage = 'discovered')::int AS discovered_count,
-              COUNT(*) FILTER (WHERE nc.stage = 'watchlist')::int AS watchlist_count,
-              COUNT(*) FILTER (WHERE nc.stage = 'promoted')::int AS promoted_count,
-              COUNT(*) FILTER (WHERE nc.stage = 'discarded')::int AS discarded_count,
-              COUNT(*) FILTER (WHERE nc.is_golden_pin = TRUE AND nc.stage <> 'discarded')::int AS golden_pins_count,
-              COUNT(*) FILTER (WHERE nc.is_linkless = TRUE AND nc.stage <> 'discarded')::int AS linkless_vacuum_count,
-              COUNT(*) FILTER (WHERE nc.is_rookie_outlier = TRUE AND nc.stage <> 'discarded')::int AS rookie_outliers_count,
-              COALESCE(ROUND(AVG(nc.golden_score) FILTER (WHERE nc.stage <> 'discarded')::numeric, 2), 0)::double precision AS avg_golden_score,
-              0::int AS rookie_accounts_count,
-              0::int AS rookie_watchlist_count,
-              0::int AS rookie_promoted_count,
-              (
-                SELECT COUNT(*)::int
-                FROM newborn_daily_anchors nda
-                WHERE nda.is_active = TRUE
-                  AND (nda.folder_id IS NULL OR nda.folder_id IN (SELECT id FROM keyword_folders WHERE workspace_id = 1))
-              ) AS active_daily_anchors_count,
-              (SELECT COUNT(*)::int FROM newborn_rule_profiles WHERE is_active = TRUE AND workspace_id = 1) AS active_profiles_count
-            FROM newborn_candidates nc
-            WHERE (nc.folder_id IS NULL OR nc.folder_id IN (SELECT id FROM keyword_folders WHERE workspace_id = 1))
-              AND (
-                nc.first_run_id IS NULL
-                OR nc.first_run_id IN (SELECT id FROM newborn_runs WHERE workspace_id = 1)
-                OR EXISTS (
-                  SELECT 1 FROM newborn_run_candidates nrc_w1
-                  JOIN newborn_runs nr_w1 ON nr_w1.id = nrc_w1.run_id
-                  WHERE nrc_w1.pin_id = nc.pin_id AND nr_w1.workspace_id = 1
-                )
-              );
-          `);
+    : sql`
+        SELECT
+          COUNT(*)::int AS total_candidates,
+          COUNT(*) FILTER (WHERE nc.stage = 'discovered')::int AS discovered_count,
+          COUNT(*) FILTER (WHERE nc.stage = 'watchlist')::int AS watchlist_count,
+          COUNT(*) FILTER (WHERE nc.stage = 'promoted')::int AS promoted_count,
+          COUNT(*) FILTER (WHERE nc.stage = 'discarded')::int AS discarded_count,
+          COUNT(*) FILTER (WHERE nc.is_golden_pin = TRUE AND nc.stage <> 'discarded')::int AS golden_pins_count,
+          COUNT(*) FILTER (WHERE nc.is_linkless = TRUE AND nc.stage <> 'discarded')::int AS linkless_vacuum_count,
+          COUNT(*) FILTER (WHERE nc.is_rookie_outlier = TRUE AND nc.stage <> 'discarded')::int AS rookie_outliers_count,
+          COALESCE(ROUND(AVG(nc.golden_score) FILTER (WHERE nc.stage <> 'discarded')::numeric, 2), 0)::double precision AS avg_golden_score,
+          0::int AS rookie_accounts_count,
+          0::int AS rookie_watchlist_count,
+          0::int AS rookie_promoted_count,
+          (
+            SELECT COUNT(*)::int
+            FROM (
+              SELECT ctp.pin_id
+              FROM campaign_tracked_pins ctp
+              WHERE ctp.workspace_id = ${wid}
+                AND ctp.source_type = 'newborn'
+                AND ctp.is_active = TRUE
+              UNION
+              SELECT ww.entity_key AS pin_id
+              FROM workspace_watchlist ww
+              WHERE ww.workspace_id = ${wid}
+                AND ww.entity_type = 'pin'
+            ) active_tracked
+          ) AS active_daily_anchors_count,
+          (SELECT COUNT(*)::int FROM newborn_rule_profiles WHERE is_active = TRUE AND workspace_id = ${wid}) AS active_profiles_count
+        FROM newborn_candidates nc
+        WHERE nc.workspace_id = ${wid};
+      `;
 
   const topCandidatesPromise = includeHighlights
-    ? (fid !== null
-        ? sql`
-            SELECT pin_id, title, board_name, is_golden_pin, is_linkless, golden_score, repin_count, save_count, repin_per_day, visual_annotations
-            FROM newborn_candidates
-            WHERE folder_id = ${fid}
-              AND stage IN ('discovered', 'watchlist', 'promoted')
-            ORDER BY repin_count DESC NULLS LAST, golden_score DESC, first_seen_at DESC
-            LIMIT 100;
-          `
-        : (wid !== 1
-            ? sql`
-                SELECT nc.pin_id, nc.title, nc.board_name, nc.is_golden_pin, nc.is_linkless, nc.golden_score, nc.repin_count, nc.save_count, nc.repin_per_day, nc.visual_annotations
-                FROM newborn_candidates nc
-                WHERE nc.stage IN ('discovered', 'watchlist', 'promoted')
-                  AND (
-                    nc.folder_id IN (SELECT id FROM keyword_folders WHERE workspace_id = ${wid})
-                    OR nc.first_run_id IN (SELECT id FROM newborn_runs WHERE workspace_id = ${wid})
-                    OR EXISTS (
-                      SELECT 1 FROM newborn_run_candidates nrc_ws
-                      JOIN newborn_runs nr_ws ON nr_ws.id = nrc_ws.run_id
-                      WHERE nrc_ws.pin_id = nc.pin_id AND nr_ws.workspace_id = ${wid}
-                    )
-                  )
-                ORDER BY nc.repin_count DESC NULLS LAST, nc.golden_score DESC, nc.first_seen_at DESC
-                LIMIT 100;
-              `
-            : sql`
-                SELECT nc.pin_id, nc.title, nc.board_name, nc.is_golden_pin, nc.is_linkless, nc.golden_score, nc.repin_count, nc.save_count, nc.repin_per_day, nc.visual_annotations
-                FROM newborn_candidates nc
-                WHERE nc.stage IN ('discovered', 'watchlist', 'promoted')
-                  AND (nc.folder_id IS NULL OR nc.folder_id IN (SELECT id FROM keyword_folders WHERE workspace_id = 1))
-                  AND (
-                    nc.first_run_id IS NULL
-                    OR nc.first_run_id IN (SELECT id FROM newborn_runs WHERE workspace_id = 1)
-                    OR EXISTS (
-                      SELECT 1 FROM newborn_run_candidates nrc_w1
-                      JOIN newborn_runs nr_w1 ON nr_w1.id = nrc_w1.run_id
-                      WHERE nrc_w1.pin_id = nc.pin_id AND nr_w1.workspace_id = 1
-                    )
-                  )
-                ORDER BY nc.repin_count DESC NULLS LAST, nc.golden_score DESC, nc.first_seen_at DESC
-                LIMIT 100;
-              `))
+    ? sql`
+        SELECT nc.pin_id, nc.title, nc.board_name, nc.is_golden_pin, nc.is_linkless, nc.golden_score, nc.repin_count, nc.save_count, nc.repin_per_day, nc.visual_annotations
+        FROM newborn_candidates nc
+        WHERE nc.workspace_id = ${wid}
+          AND (${fid}::int IS NULL OR nc.folder_id = ${fid})
+          AND nc.stage IN ('discovered', 'watchlist', 'promoted')
+        ORDER BY nc.repin_count DESC NULLS LAST, nc.golden_score DESC, nc.first_seen_at DESC
+        LIMIT 100;
+      `
     : Promise.resolve([]);
 
   const [settings, cookieStatus, statsRows, recentRuns, topCandidates] = await Promise.all([
@@ -299,28 +274,12 @@ export async function listNewbornCandidates(sql, filters = {}) {
   const limit = Math.min(500, Math.max(1, Number(filters.limit) || 50));
   const offset = Math.max(0, Number(filters.offset) || 0);
 
-  const wsScopeCond = wid === 1
-    ? sql`(
-        (nc.folder_id IS NULL OR nc.folder_id IN (SELECT id FROM keyword_folders WHERE workspace_id = 1))
-        AND (
-          nc.first_run_id IS NULL
-          OR nc.first_run_id IN (SELECT id FROM newborn_runs WHERE workspace_id = 1)
-          OR EXISTS (
-            SELECT 1 FROM newborn_run_candidates nrc_w1
-            JOIN newborn_runs nr_w1 ON nr_w1.id = nrc_w1.run_id
-            WHERE nrc_w1.pin_id = nc.pin_id AND nr_w1.workspace_id = 1
-          )
-        )
-      )`
-    : sql`(
-        nc.folder_id IN (SELECT id FROM keyword_folders WHERE workspace_id = ${wid})
-        OR nc.first_run_id IN (SELECT id FROM newborn_runs WHERE workspace_id = ${wid})
-        OR EXISTS (
-          SELECT 1 FROM newborn_run_candidates nrc_ws
-          JOIN newborn_runs nr_ws ON nr_ws.id = nrc_ws.run_id
-          WHERE nrc_ws.pin_id = nc.pin_id AND nr_ws.workspace_id = ${wid}
-        )
-      )`;
+  if (folderId !== null) {
+    await assertFolderInWorkspace(sql, folderId, wid);
+  }
+  if (runId !== null) {
+    await assertRunInWorkspace(sql, runId, wid);
+  }
 
   const runListQueries = async (includeRunSurfaces, useAnnotationGinFn = true) => {
     const surfaceCond = runId !== null
@@ -345,10 +304,10 @@ export async function listNewbornCandidates(sql, filters = {}) {
           )`;
 
     const whereCond = sql`
-      (${stage}::text IS NULL OR nc.stage = ${stage})
+      nc.workspace_id = ${wid}
+      AND (${stage}::text IS NULL OR nc.stage = ${stage})
       AND (${stage !== null}::boolean = TRUE OR nc.stage <> 'discarded')
       AND (${folderId}::int IS NULL OR nc.folder_id = ${folderId})
-      AND ${wsScopeCond}
       AND (${qualifiedOnly}::boolean = FALSE OR nc.qualified = TRUE)
       AND ${surfaceCond}
       AND (${provenance}::text IS NULL OR nc.upload_provenance = ${provenance})
@@ -377,7 +336,7 @@ export async function listNewbornCandidates(sql, filters = {}) {
     `;
 
     const runJoin = runId !== null
-      ? sql`JOIN newborn_run_candidates nrc ON nrc.pin_id = nc.pin_id AND nrc.run_id = ${runId}`
+      ? sql`JOIN newborn_run_candidates nrc ON nrc.workspace_id = nc.workspace_id AND nrc.pin_id = nc.pin_id AND nrc.run_id = ${runId}`
       : sql``;
     const selectCols = runId !== null
       ? (includeRunSurfaces
@@ -561,7 +520,7 @@ export async function listNewbornCandidates(sql, filters = {}) {
 
 /**
  * Pure read-only dossier for a single Newborn candidate pin, combining staging row
- * and SSOT `pins_daily_metrics` + `newborn_daily_anchors` if promoted.
+ * and SSOT `pins_daily_metrics` + active `campaign_tracked_pins` / `workspace_watchlist` status if promoted.
  */
 export async function getNewbornCandidateDossier(sql, pinId, { workspaceId = 1 } = {}) {
   const cleanId = String(pinId || '').trim();
@@ -569,11 +528,43 @@ export async function getNewbornCandidateDossier(sql, pinId, { workspaceId = 1 }
   const wid = parseOptionalPositiveInt(workspaceId) || 1;
 
   const [candRows, snapRows, anchorRows, ssotMetrics] = await Promise.all([
-    wid !== 1
-      ? sql`SELECT * FROM newborn_candidates WHERE pin_id = ${cleanId} AND (folder_id IN (SELECT id FROM keyword_folders WHERE workspace_id = ${wid}) OR first_run_id IN (SELECT id FROM newborn_runs WHERE workspace_id = ${wid}) OR EXISTS (SELECT 1 FROM newborn_run_candidates nrc_ws JOIN newborn_runs nr_ws ON nr_ws.id = nrc_ws.run_id WHERE nrc_ws.pin_id = newborn_candidates.pin_id AND nr_ws.workspace_id = ${wid})) LIMIT 1;`
-      : sql`SELECT * FROM newborn_candidates WHERE pin_id = ${cleanId} AND (folder_id IS NULL OR folder_id IN (SELECT id FROM keyword_folders WHERE workspace_id = 1)) AND (first_run_id IS NULL OR first_run_id IN (SELECT id FROM newborn_runs WHERE workspace_id = 1) OR EXISTS (SELECT 1 FROM newborn_run_candidates nrc_w1 JOIN newborn_runs nr_w1 ON nr_w1.id = nrc_w1.run_id WHERE nrc_w1.pin_id = newborn_candidates.pin_id AND nr_w1.workspace_id = 1)) LIMIT 1;`,
+    sql`
+      SELECT *
+      FROM newborn_candidates
+      WHERE workspace_id = ${wid}
+        AND pin_id = ${cleanId}
+      LIMIT 1;
+    `,
     Promise.resolve([]),
-    sql`SELECT * FROM newborn_daily_anchors WHERE pin_id = ${cleanId} LIMIT 1;`,
+    sql`
+      SELECT
+        ctp.pin_id,
+        ctp.source_type AS source,
+        ctp.is_active,
+        ctp.folder_id,
+        ctp.seed_query,
+        ''::text AS notes,
+        ctp.added_at AS promoted_at
+      FROM campaign_tracked_pins ctp
+      WHERE ctp.workspace_id = ${wid}
+        AND ctp.pin_id = ${cleanId}
+        AND ctp.source_type = 'newborn'
+        AND ctp.is_active = TRUE
+      UNION ALL
+      SELECT
+        ww.entity_key AS pin_id,
+        'watchlist'::text AS source,
+        TRUE AS is_active,
+        ww.added_from_folder_id AS folder_id,
+        NULL::text AS seed_query,
+        ww.notes,
+        ww.created_at AS promoted_at
+      FROM workspace_watchlist ww
+      WHERE ww.workspace_id = ${wid}
+        AND ww.entity_type = 'pin'
+        AND ww.entity_key = ${cleanId}
+      LIMIT 1;
+    `,
     sql`
       SELECT recorded_date::text AS recorded_date, save_count, repin_count,
              daily_save_velocity, daily_repin_velocity
@@ -619,7 +610,7 @@ export async function getNewbornCandidateDossier(sql, pinId, { workspaceId = 1 }
 /**
  * Updates the staging lifecycle stage (`discovered`, `watchlist`, `discarded`) of one or more candidates.
  * When transitioning to `discarded`, also deactivates workspace-scoped newborn campaign tracking
- * and orphan `newborn_daily_anchors` so `discarded` cannot stay split-brained from active tracking.
+ * and removes standalone pin watchlist entries so `discarded` cannot stay split-brained from active tracking.
  */
 export async function updateNewbornCandidateStage(sql, pinIds, nextStage, { workspaceId = 1 } = {}) {
   const validStages = new Set(['discovered', 'watchlist', 'discarded']);
@@ -640,46 +631,17 @@ export async function updateNewbornCandidateStage(sql, pinIds, nextStage, { work
 
   const runInTx = async (fn) => (typeof sql.begin === 'function' ? sql.begin(fn) : fn(sql));
   const updated = await runInTx(async (tx) => {
-    const rows = wid !== 1
-      ? await tx`
-          UPDATE newborn_candidates SET stage = ${cleanStage},
-            watchlist_added_at = CASE
-              WHEN ${cleanStage} = 'watchlist' THEN COALESCE(watchlist_added_at, NOW())
-              ELSE watchlist_added_at
-            END,
-            updated_at = NOW()
-          WHERE (
-              folder_id IN (SELECT id FROM keyword_folders WHERE workspace_id = ${wid})
-              OR first_run_id IN (SELECT id FROM newborn_runs WHERE workspace_id = ${wid})
-              OR EXISTS (
-                SELECT 1 FROM newborn_run_candidates nrc_ws
-                JOIN newborn_runs nr_ws ON nr_ws.id = nrc_ws.run_id
-                WHERE nrc_ws.pin_id = newborn_candidates.pin_id AND nr_ws.workspace_id = ${wid}
-              )
-            )
-            AND pin_id = ANY(${cleanIds}::text[])
-          RETURNING pin_id, stage;
-        `
-      : await tx`
-          UPDATE newborn_candidates SET stage = ${cleanStage},
-            watchlist_added_at = CASE
-              WHEN ${cleanStage} = 'watchlist' THEN COALESCE(watchlist_added_at, NOW())
-              ELSE watchlist_added_at
-            END,
-            updated_at = NOW()
-          WHERE (folder_id IS NULL OR folder_id IN (SELECT id FROM keyword_folders WHERE workspace_id = 1))
-            AND (
-              first_run_id IS NULL
-              OR first_run_id IN (SELECT id FROM newborn_runs WHERE workspace_id = 1)
-              OR EXISTS (
-                SELECT 1 FROM newborn_run_candidates nrc_w1
-                JOIN newborn_runs nr_w1 ON nr_w1.id = nrc_w1.run_id
-                WHERE nrc_w1.pin_id = newborn_candidates.pin_id AND nr_w1.workspace_id = 1
-              )
-            )
-            AND pin_id = ANY(${cleanIds}::text[])
-          RETURNING pin_id, stage;
-        `;
+    const rows = await tx`
+      UPDATE newborn_candidates SET stage = ${cleanStage},
+        watchlist_added_at = CASE
+          WHEN ${cleanStage} = 'watchlist' THEN COALESCE(watchlist_added_at, NOW())
+          ELSE watchlist_added_at
+        END,
+        updated_at = NOW()
+      WHERE workspace_id = ${wid}
+        AND pin_id = ANY(${cleanIds}::text[])
+      RETURNING pin_id, stage;
+    `;
 
     const updatedIds = (rows || []).map((r) => String(r.pin_id || '')).filter(Boolean);
     if (cleanStage === 'discarded' && updatedIds.length > 0) {
@@ -692,23 +654,16 @@ export async function updateNewbornCandidateStage(sql, pinIds, nextStage, { work
           AND is_active = TRUE;
       `;
       await tx`
-        UPDATE newborn_daily_anchors nda
-        SET is_active = FALSE
-        WHERE nda.pin_id = ANY(${updatedIds}::text[])
-          AND nda.is_active = TRUE
-          AND NOT EXISTS (
-            SELECT 1
-            FROM campaign_tracked_pins ctp
-            WHERE ctp.pin_id = nda.pin_id
-              AND ctp.source_type = 'newborn'
-              AND ctp.is_active = TRUE
-          );
+        DELETE FROM workspace_watchlist
+        WHERE workspace_id = ${wid}
+          AND entity_type = 'pin'
+          AND entity_key = ANY(${updatedIds}::text[]);
       `;
     }
     return rows || [];
   });
 
-  await invalidateEdgeCache('newborn');
+  await invalidateEdgeCache(`ws:${wid}:newborn`, 'newborn');
   return {
     updated: Array.isArray(updated) ? updated.length : 0,
     pin_ids: (updated || []).map((r) => r.pin_id),
@@ -728,37 +683,13 @@ export async function deleteNewbornCandidate(sql, pinIds, { workspaceId = 1 } = 
   )).sort((a, b) => a.localeCompare(b));
   if (cleanIds.length === 0) return { deleted: 0 };
 
-  const res = wid !== 1
-    ? await sql`
-        DELETE FROM newborn_candidates
-        WHERE pin_id = ANY(${cleanIds}::text[])
-          AND (
-            folder_id IN (SELECT id FROM keyword_folders WHERE workspace_id = ${wid})
-            OR first_run_id IN (SELECT id FROM newborn_runs WHERE workspace_id = ${wid})
-            OR EXISTS (
-              SELECT 1 FROM newborn_run_candidates nrc_ws
-              JOIN newborn_runs nr_ws ON nr_ws.id = nrc_ws.run_id
-              WHERE nrc_ws.pin_id = newborn_candidates.pin_id AND nr_ws.workspace_id = ${wid}
-            )
-          )
-        RETURNING pin_id;
-      `
-    : await sql`
-        DELETE FROM newborn_candidates
-        WHERE pin_id = ANY(${cleanIds}::text[])
-          AND (folder_id IS NULL OR folder_id IN (SELECT id FROM keyword_folders WHERE workspace_id = 1))
-          AND (
-            first_run_id IS NULL
-            OR first_run_id IN (SELECT id FROM newborn_runs WHERE workspace_id = 1)
-            OR EXISTS (
-              SELECT 1 FROM newborn_run_candidates nrc_w1
-              JOIN newborn_runs nr_w1 ON nr_w1.id = nrc_w1.run_id
-              WHERE nrc_w1.pin_id = newborn_candidates.pin_id AND nr_w1.workspace_id = 1
-            )
-          )
-        RETURNING pin_id;
-      `;
-  await invalidateEdgeCache('newborn');
+  const res = await sql`
+    DELETE FROM newborn_candidates
+    WHERE workspace_id = ${wid}
+      AND pin_id = ANY(${cleanIds}::text[])
+    RETURNING pin_id;
+  `;
+  await invalidateEdgeCache(`ws:${wid}:newborn`, 'newborn');
   return { deleted: Array.isArray(res) ? res.length : 0 };
 }
 
@@ -771,38 +702,28 @@ export async function listNewbornRookies(sql, filters = {}) {
     ? String(filters.stage).toLowerCase()
     : null;
   const runId = parseOptionalPositiveInt(filters.run_id);
+  if (runId !== null) {
+    await assertRunInWorkspace(sql, runId, wid);
+  }
   const rawSearch = String(filters.search || filters.q || '').trim().toLowerCase();
   const searchPattern = rawSearch ? `%${escapeSqlWildcards(rawSearch)}%` : null;
   const limit = Math.min(200, Math.max(1, Number(filters.limit) || 50));
   const offset = Math.max(0, Number(filters.offset) || 0);
 
   const whereCond = sql`
-    (${stage}::text IS NULL OR nra.stage = ${stage})
+    nra.workspace_id = ${wid}
+    AND (${stage}::text IS NULL OR nra.stage = ${stage})
     AND (${stage !== null}::boolean = TRUE OR nra.stage <> 'discarded')
-    AND (
-      EXISTS (
-        SELECT 1
-        FROM newborn_run_candidates nrc_ws
-        JOIN newborn_runs nr_ws ON nr_ws.id = nrc_ws.run_id
-        JOIN newborn_candidates nc_ws ON nc_ws.pin_id = nrc_ws.pin_id
-        WHERE nr_ws.workspace_id = ${wid}
-          AND LOWER(COALESCE(nc_ws.effective_creator_username, '')) = LOWER(nra.username)
-      )
-      OR EXISTS (
-        SELECT 1
-        FROM newborn_candidates nc_ws2
-        JOIN keyword_folders kf_ws ON kf_ws.id = nc_ws2.folder_id
-        WHERE kf_ws.workspace_id = ${wid}
-          AND LOWER(COALESCE(nc_ws2.effective_creator_username, '')) = LOWER(nra.username)
-      )
-    )
     AND (
       ${runId}::bigint IS NULL
       OR EXISTS (
         SELECT 1
         FROM newborn_run_candidates nrc
-        JOIN newborn_candidates nc ON nc.pin_id = nrc.pin_id
-        WHERE nrc.run_id = ${runId}
+        JOIN newborn_candidates nc
+          ON nc.workspace_id = nrc.workspace_id
+         AND nc.pin_id = nrc.pin_id
+        WHERE nrc.workspace_id = ${wid}
+          AND nrc.run_id = ${runId}
           AND LOWER(COALESCE(nc.effective_creator_username, '')) = LOWER(nra.username)
       )
     )
@@ -868,7 +789,7 @@ export async function listNewbornRuns(sql, { limit = 30, folderId = null, worksp
   return rows || [];
 }
 
-async function pruneOrphanCandidatesAfterRunDelete(tx, targetPinIds = []) {
+async function pruneOrphanCandidatesAfterRunDelete(tx, targetPinIds = [], wid = 1) {
   const cleanIds = Array.from(new Set(
     (Array.isArray(targetPinIds) ? targetPinIds : [])
       .map((id) => String(id || '').trim())
@@ -878,16 +799,20 @@ async function pruneOrphanCandidatesAfterRunDelete(tx, targetPinIds = []) {
 
   const pruned = await tx`
     DELETE FROM newborn_candidates nc
-    WHERE nc.pin_id = ANY(${cleanIds}::text[])
+    WHERE nc.workspace_id = ${wid}
+      AND nc.pin_id = ANY(${cleanIds}::text[])
       AND nc.stage <> 'promoted'
       AND NOT EXISTS (
-        SELECT 1 FROM newborn_run_candidates nrc WHERE nrc.pin_id = nc.pin_id
+        SELECT 1 FROM newborn_run_candidates nrc
+        WHERE nrc.workspace_id = nc.workspace_id AND nrc.pin_id = nc.pin_id
       )
       AND NOT EXISTS (
-        SELECT 1 FROM newborn_daily_anchors nda WHERE nda.pin_id = nc.pin_id
+        SELECT 1 FROM workspace_watchlist ww
+        WHERE ww.workspace_id = nc.workspace_id AND ww.entity_type = 'pin' AND ww.entity_key = nc.pin_id
       )
       AND NOT EXISTS (
-        SELECT 1 FROM campaign_tracked_pins ctp WHERE ctp.pin_id = nc.pin_id AND ctp.is_active = TRUE
+        SELECT 1 FROM campaign_tracked_pins ctp
+        WHERE ctp.workspace_id = nc.workspace_id AND ctp.pin_id = nc.pin_id AND ctp.is_active = TRUE
       )
     RETURNING nc.pin_id;
   `;
@@ -911,9 +836,11 @@ async function deleteRunsInTx(tx, runIds = [], wid = 1) {
 
   // Step 1: Capture target pin_ids BEFORE deleting from newborn_runs (prevents cascade blindspot)
   const linkedRows = await tx`
-    SELECT pin_id FROM newborn_run_candidates WHERE run_id = ANY(${cleanIds}::bigint[])
+    SELECT pin_id FROM newborn_run_candidates
+    WHERE workspace_id = ${wid} AND run_id = ANY(${cleanIds}::bigint[])
     UNION
-    SELECT pin_id FROM newborn_candidates WHERE first_run_id = ANY(${cleanIds}::bigint[]);
+    SELECT pin_id FROM newborn_candidates
+    WHERE workspace_id = ${wid} AND first_run_id = ANY(${cleanIds}::bigint[]);
   `;
   const targetPinIds = (linkedRows || []).map((r) => String(r.pin_id || '')).filter(Boolean);
 
@@ -927,7 +854,7 @@ async function deleteRunsInTx(tx, runIds = [], wid = 1) {
   const deletedRunIds = (deletedRows || []).map((r) => Number(r.id)).filter((n) => Number.isInteger(n) && n > 0);
 
   // Step 3: Clean up unpromoted/untracked orphan candidates
-  const orphansPruned = await pruneOrphanCandidatesAfterRunDelete(tx, targetPinIds);
+  const orphansPruned = await pruneOrphanCandidatesAfterRunDelete(tx, targetPinIds, wid);
   return { deletedRunIds, orphansPruned };
 }
 
@@ -1055,6 +982,9 @@ export async function deleteNewbornRunsBulk(sql, runIds = [], { workspaceId = 1 
 export async function clearFailedAndEmptyNewbornRuns(sql, { workspaceId = 1, folderId = null } = {}) {
   const wid = parseOptionalPositiveInt(workspaceId) || 1;
   const fid = parseOptionalPositiveInt(folderId);
+  if (fid !== null) {
+    await assertFolderInWorkspace(sql, fid, wid);
+  }
   const runInTx = async (fn) => (typeof sql.begin === 'function' ? sql.begin(fn) : fn(sql));
 
   const result = await runInTx(async (tx) => {
@@ -1098,36 +1028,97 @@ export async function clearFailedAndEmptyNewbornRuns(sql, { workspaceId = 1, fol
 }
 
 /**
- * Lists standalone daily velocity crawler anchors (`newborn_daily_anchors`).
+ * Lists active promoted daily velocity tracked pins backed by `campaign_tracked_pins`
+ * (`source_type = 'newborn'`) and standalone `workspace_watchlist` (`entity_type = 'pin'`).
  */
 export async function listNewbornDailyAnchors(sql, { workspaceId = 1, activeOnly = true, folderId = null, limit = 100, offset = 0 } = {}) {
   const wid = parseOptionalPositiveInt(workspaceId) || 1;
   const lim = Math.min(500, Math.max(1, Number(limit) || 100));
   const off = Math.max(0, Number(offset) || 0);
   const numericFolderId = parseOptionalPositiveInt(folderId);
+  if (numericFolderId !== null) {
+    await assertFolderInWorkspace(sql, numericFolderId, wid);
+  }
 
-  const rows = await sql`
-    SELECT
-      nda.*,
-      ump.title,
-      ump.image_url,
-      ump.clean_domain,
-      ump.save_count,
-      ump.repin_count,
-      ump.daily_save_velocity,
-      ump.daily_repin_velocity,
-      ump.last_scraped_at
-    FROM newborn_daily_anchors nda
-    JOIN universal_master_pins ump ON ump.pin_id = nda.pin_id
-    WHERE (${Boolean(activeOnly)}::boolean = FALSE OR nda.is_active = TRUE)
-      AND (${numericFolderId}::int IS NULL OR nda.folder_id = ${numericFolderId})
-      AND (
-        nda.folder_id IN (SELECT id FROM keyword_folders WHERE workspace_id = ${wid})
-        OR (${numericFolderId}::int IS NULL AND ${wid}::int = 1 AND nda.folder_id IS NULL)
-      )
-    ORDER BY nda.promoted_at DESC, nda.pin_id ASC
-    LIMIT ${lim} OFFSET ${off};
-  `;
+  const rows = numericFolderId !== null
+    ? await sql`
+        SELECT
+          ctp.pin_id,
+          ctp.source_type AS source,
+          ctp.is_active,
+          ctp.folder_id,
+          ctp.seed_query,
+          ''::text AS notes,
+          ctp.added_at AS promoted_at,
+          ump.last_scraped_at AS last_crawled_at,
+          ump.title,
+          ump.image_url,
+          ump.clean_domain,
+          ump.save_count,
+          ump.repin_count,
+          ump.daily_save_velocity,
+          ump.daily_repin_velocity,
+          ump.last_scraped_at
+        FROM campaign_tracked_pins ctp
+        JOIN universal_master_pins ump ON ump.pin_id = ctp.pin_id
+        WHERE ctp.workspace_id = ${wid}
+          AND ctp.folder_id = ${numericFolderId}
+          AND ctp.source_type = 'newborn'
+          AND (${Boolean(activeOnly)}::boolean = FALSE OR ctp.is_active = TRUE)
+        ORDER BY ctp.added_at DESC, ctp.pin_id ASC
+        LIMIT ${lim} OFFSET ${off};
+      `
+    : await sql`
+        WITH unified_tracked AS (
+          SELECT
+            ctp.pin_id,
+            ctp.source_type AS source,
+            ctp.is_active,
+            ctp.folder_id,
+            ctp.seed_query,
+            ''::text AS notes,
+            ctp.added_at AS promoted_at
+          FROM campaign_tracked_pins ctp
+          WHERE ctp.workspace_id = ${wid}
+            AND ctp.source_type = 'newborn'
+            AND (${Boolean(activeOnly)}::boolean = FALSE OR ctp.is_active = TRUE)
+          UNION ALL
+          SELECT
+            ww.entity_key AS pin_id,
+            'watchlist'::text AS source,
+            TRUE AS is_active,
+            ww.added_from_folder_id AS folder_id,
+            NULL::text AS seed_query,
+            ww.notes,
+            ww.created_at AS promoted_at
+          FROM workspace_watchlist ww
+          WHERE ww.workspace_id = ${wid}
+            AND ww.entity_type = 'pin'
+            AND NOT EXISTS (
+              SELECT 1
+              FROM campaign_tracked_pins ctp_ex
+              WHERE ctp_ex.workspace_id = ${wid}
+                AND ctp_ex.pin_id = ww.entity_key
+                AND ctp_ex.source_type = 'newborn'
+                AND ctp_ex.is_active = TRUE
+            )
+        )
+        SELECT
+          ut.*,
+          ump.last_scraped_at AS last_crawled_at,
+          ump.title,
+          ump.image_url,
+          ump.clean_domain,
+          ump.save_count,
+          ump.repin_count,
+          ump.daily_save_velocity,
+          ump.daily_repin_velocity,
+          ump.last_scraped_at
+        FROM unified_tracked ut
+        JOIN universal_master_pins ump ON ump.pin_id = ut.pin_id
+        ORDER BY ut.promoted_at DESC, ut.pin_id ASC
+        LIMIT ${lim} OFFSET ${off};
+      `;
   return rows || [];
 }
 
@@ -1158,6 +1149,12 @@ export async function getNewbornCrossoverReport(
     : null;
   const numericRunId = parseOptionalPositiveInt(runId);
   const numericFolderId = parseOptionalPositiveInt(folderId);
+  if (numericFolderId !== null) {
+    await assertFolderInWorkspace(sql, numericFolderId, wid);
+  }
+  if (numericRunId !== null) {
+    await assertRunInWorkspace(sql, numericRunId, wid);
+  }
   const resolvedLinkFilter = normalizeLinkFilter(linkFilter, linklessOnly);
   const cleanSurface = surface ? String(surface).trim().toLowerCase() : null;
   const cleanMethod = creationMethod ? String(creationMethod).trim().toLowerCase() : null;
@@ -1191,9 +1188,12 @@ export async function getNewbornCrossoverReport(
         SELECT nc.pin_id, nc.title, nc.board_name, nc.is_golden_pin, nc.is_linkless,
                nc.golden_score, nc.repin_count, nc.save_count, nc.repin_per_day, nc.save_per_day, nc.visual_annotations
         FROM newborn_run_candidates nrc
-        JOIN newborn_candidates nc ON nc.pin_id = nrc.pin_id
+        JOIN newborn_candidates nc
+          ON nc.workspace_id = nrc.workspace_id
+         AND nc.pin_id = nrc.pin_id
         JOIN newborn_runs nr ON nr.id = nrc.run_id
-        WHERE nrc.run_id = ${numericRunId}
+        WHERE nrc.workspace_id = ${wid}
+          AND nrc.run_id = ${numericRunId}
           AND nr.workspace_id = ${wid}
           AND (${numericFolderId}::int IS NULL OR nc.folder_id = ${numericFolderId})
           AND (${cleanStage}::text IS NULL OR nc.stage = ${cleanStage})
@@ -1203,62 +1203,19 @@ export async function getNewbornCrossoverReport(
         ORDER BY nc.repin_count DESC NULLS LAST, nc.golden_score DESC
         LIMIT 1000;
       `
-    : numericFolderId === null
-      ? (wid !== 1
-          ? await sql`
-              SELECT nc.pin_id, nc.title, nc.board_name, nc.is_golden_pin, nc.is_linkless,
-                     nc.golden_score, nc.repin_count, nc.save_count, nc.repin_per_day, nc.save_per_day, nc.visual_annotations
-              FROM newborn_candidates nc
-              WHERE (
-                  nc.folder_id IN (SELECT id FROM keyword_folders WHERE workspace_id = ${wid})
-                  OR nc.first_run_id IN (SELECT id FROM newborn_runs WHERE workspace_id = ${wid})
-                  OR EXISTS (
-                    SELECT 1 FROM newborn_run_candidates nrc_ws
-                    JOIN newborn_runs nr_ws ON nr_ws.id = nrc_ws.run_id
-                    WHERE nrc_ws.pin_id = nc.pin_id AND nr_ws.workspace_id = ${wid}
-                  )
-                )
-                AND (${cleanStage}::text IS NULL OR nc.stage = ${cleanStage})
-                AND nc.stage <> 'discarded'
-                AND (${Boolean(goldenOnly)}::boolean = FALSE OR nc.is_golden_pin = TRUE)
-                ${extraFilterCond}
-              ORDER BY nc.repin_count DESC NULLS LAST, nc.golden_score DESC
-              LIMIT 1000;
-            `
-          : await sql`
-              SELECT nc.pin_id, nc.title, nc.board_name, nc.is_golden_pin, nc.is_linkless,
-                     nc.golden_score, nc.repin_count, nc.save_count, nc.repin_per_day, nc.save_per_day, nc.visual_annotations
-              FROM newborn_candidates nc
-              WHERE (nc.folder_id IS NULL OR nc.folder_id IN (SELECT id FROM keyword_folders WHERE workspace_id = 1))
-                AND (
-                  nc.first_run_id IS NULL
-                  OR nc.first_run_id IN (SELECT id FROM newborn_runs WHERE workspace_id = 1)
-                  OR EXISTS (
-                    SELECT 1 FROM newborn_run_candidates nrc_w1
-                    JOIN newborn_runs nr_w1 ON nr_w1.id = nrc_w1.run_id
-                    WHERE nrc_w1.pin_id = nc.pin_id AND nr_w1.workspace_id = 1
-                  )
-                )
-                AND (${cleanStage}::text IS NULL OR nc.stage = ${cleanStage})
-                AND nc.stage <> 'discarded'
-                AND (${Boolean(goldenOnly)}::boolean = FALSE OR nc.is_golden_pin = TRUE)
-                ${extraFilterCond}
-              ORDER BY nc.repin_count DESC NULLS LAST, nc.golden_score DESC
-              LIMIT 1000;
-            `)
-      : await sql`
-          SELECT nc.pin_id, nc.title, nc.board_name, nc.is_golden_pin, nc.is_linkless,
-                 nc.golden_score, nc.repin_count, nc.save_count, nc.repin_per_day, nc.save_per_day, nc.visual_annotations
-          FROM newborn_candidates nc
-          WHERE nc.folder_id = ${numericFolderId}
-            AND nc.folder_id IN (SELECT id FROM keyword_folders WHERE workspace_id = ${wid})
-            AND (${cleanStage}::text IS NULL OR nc.stage = ${cleanStage})
-            AND nc.stage <> 'discarded'
-            AND (${Boolean(goldenOnly)}::boolean = FALSE OR nc.is_golden_pin = TRUE)
-            ${extraFilterCond}
-          ORDER BY nc.repin_count DESC NULLS LAST, nc.golden_score DESC
-          LIMIT 1000;
-        `;
+    : await sql`
+        SELECT nc.pin_id, nc.title, nc.board_name, nc.is_golden_pin, nc.is_linkless,
+               nc.golden_score, nc.repin_count, nc.save_count, nc.repin_per_day, nc.save_per_day, nc.visual_annotations
+        FROM newborn_candidates nc
+        WHERE nc.workspace_id = ${wid}
+          AND (${numericFolderId}::int IS NULL OR nc.folder_id = ${numericFolderId})
+          AND (${cleanStage}::text IS NULL OR nc.stage = ${cleanStage})
+          AND nc.stage <> 'discarded'
+          AND (${Boolean(goldenOnly)}::boolean = FALSE OR nc.is_golden_pin = TRUE)
+          ${extraFilterCond}
+        ORDER BY nc.repin_count DESC NULLS LAST, nc.golden_score DESC
+        LIMIT 1000;
+      `;
 
   return {
     run_id: numericRunId,

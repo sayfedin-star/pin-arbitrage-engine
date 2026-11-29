@@ -120,6 +120,8 @@ function createStatefulNewbornSqlMock() {
     candidateSnapshots: new Map(),
     rookies: new Map(),
     anchors: new Map(),
+    campaignTrackedPins: new Map(),
+    workspaceWatchlist: new Map(),
     masterPins: new Map(),
     dailyMetrics: new Map(),
     trackedKeywords: new Map(),
@@ -462,15 +464,17 @@ function createStatefulNewbornSqlMock() {
     }
     if (/FROM newborn_candidates/i.test(q)) {
       let rows = Array.from(state.candidates.values());
-      if (q.includes('WHERE pin_id = ANY(')) {
-        const set = new Set((values[0] || []).map(String));
+      if (q.includes('pin_id = ANY(')) {
+        const idsArr = values.find((v) => Array.isArray(v)) || [];
+        const set = new Set(idsArr.map(String));
         return rows.filter((r) => set.has(String(r.pin_id)));
       }
-      if (q.includes('WHERE pin_id =')) {
-        const found = state.candidates.get(String(values[0]));
+      if (q.includes('pin_id =')) {
+        const pidVal = values.find((v) => typeof v === 'string' && /^\d{6,30}$/.test(v)) ?? values[0];
+        const found = state.candidates.get(String(pidVal));
         return found ? [found] : [];
       }
-      if (q.includes("WHERE stage = 'watchlist'")) {
+      if (q.includes("stage = 'watchlist'")) {
         return rows.filter((r) => r.stage === 'watchlist');
       }
       return rows.sort((a, b) => (b.golden_score || 0) - (a.golden_score || 0));
@@ -542,7 +546,158 @@ function createStatefulNewbornSqlMock() {
       return Array.from(state.dailyMetrics.values()).filter((m) => m.pin_id === pid);
     }
 
-    // newborn_daily_anchors
+    // Unified campaign_tracked_pins & workspace_watchlist (replaces retired newborn_daily_anchors)
+    if (/INSERT INTO campaign_tracked_pins/i.test(q)) {
+      const jsonVal = values.find((v) => typeof v === 'string' && v.trim().startsWith('['));
+      const arrVal = values.find((v) => Array.isArray(v));
+      const rows = jsonVal
+        ? parseJsonArg(jsonVal)
+        : (arrVal
+          ? arrVal.map((pid) => ({
+            folder_id: values.find((v) => typeof v === 'number' && v > 0) ?? 1,
+            workspace_id: 1,
+            pin_id: String(pid),
+            source_type: 'newborn'
+          }))
+          : []);
+      const inserted = [];
+      for (const r of rows) {
+        const pid = String(r.pin_id);
+        const entry = {
+          folder_id: r.folder_id ?? null,
+          workspace_id: r.workspace_id ?? 1,
+          pin_id: pid,
+          source_type: r.source_type || 'newborn',
+          is_active: true,
+          last_crawled_at: null,
+          added_at: new Date().toISOString()
+        };
+        state.campaignTrackedPins.set(`${entry.folder_id}:${pid}`, entry);
+        inserted.push(entry);
+      }
+      return inserted;
+    }
+    if (/INSERT INTO workspace_watchlist/i.test(q)) {
+      const jsonVal = values.find((v) => typeof v === 'string' && v.trim().startsWith('['));
+      const arrVal = values.find((v) => Array.isArray(v));
+      const widVal = Number(values.find((v) => typeof v === 'number' && v > 0) || 1);
+      const rows = jsonVal
+        ? parseJsonArg(jsonVal)
+        : (arrVal
+          ? arrVal.map((pid) => ({ workspace_id: widVal, entity_type: 'pin', entity_key: String(pid) }))
+          : []);
+      const inserted = [];
+      for (const r of rows) {
+        const key = String(r.entity_key || r.pin_id || '');
+        if (!key) continue;
+        const entry = {
+          workspace_id: r.workspace_id ?? widVal,
+          entity_type: r.entity_type || 'pin',
+          entity_key: key,
+          label: r.label || '',
+          updated_at: null,
+          created_at: new Date().toISOString()
+        };
+        state.workspaceWatchlist.set(`${entry.workspace_id}:${entry.entity_type}:${key}`, entry);
+        inserted.push(entry);
+      }
+      return inserted;
+    }
+    if (/UPDATE campaign_tracked_pins/i.test(q) && /last_crawled_at/i.test(q)) {
+      const ids = values.find((v) => Array.isArray(v)) || [];
+      const out = [];
+      for (const pid of ids) {
+        for (const ctp of state.campaignTrackedPins.values()) {
+          if (ctp.pin_id === String(pid) && ctp.is_active) {
+            ctp.last_crawled_at = new Date().toISOString();
+            out.push({ pin_id: ctp.pin_id });
+          }
+        }
+      }
+      return out;
+    }
+    if (/UPDATE workspace_watchlist/i.test(q) && /updated_at/i.test(q)) {
+      const ids = values.find((v) => Array.isArray(v)) || [];
+      const out = [];
+      for (const pid of ids) {
+        for (const w of state.workspaceWatchlist.values()) {
+          if (w.entity_type === 'pin' && w.entity_key === String(pid)) {
+            w.updated_at = new Date().toISOString();
+            out.push({ pin_id: w.entity_key });
+          }
+        }
+      }
+      return out;
+    }
+    if (/COUNT\(DISTINCT\s+entity_key\)::int AS total/i.test(q) && /FROM workspace_watchlist/i.test(q)) {
+      const uniquePins = new Set();
+      for (const w of state.workspaceWatchlist.values()) {
+        if (w.entity_type === 'pin') uniquePins.add(w.entity_key);
+      }
+      return [{ total: uniquePins.size }];
+    }
+    if (/COUNT\(DISTINCT\s+ctp\.pin_id\)::int AS total/i.test(q) && /FROM campaign_tracked_pins/i.test(q)) {
+      const uniquePins = new Set();
+      for (const ctp of state.campaignTrackedPins.values()) {
+        if (ctp.is_active) uniquePins.add(ctp.pin_id);
+      }
+      return [{ total: uniquePins.size }];
+    }
+    if (/COUNT\(\*\)::int AS total/i.test(q) && /campaign_tracked_pins/i.test(q)) {
+      const uniquePins = new Set();
+      for (const ctp of state.campaignTrackedPins.values()) {
+        if (ctp.is_active) uniquePins.add(ctp.pin_id);
+      }
+      for (const w of state.workspaceWatchlist.values()) {
+        if (w.entity_type === 'pin') uniquePins.add(w.entity_key);
+      }
+      return [{ total: uniquePins.size }];
+    }
+    if (/FROM campaign_tracked_pins/i.test(q) && /workspace_watchlist/i.test(q)) {
+      const out = [];
+      const seen = new Set();
+      for (const ctp of state.campaignTrackedPins.values()) {
+        if (!ctp.is_active || seen.has(ctp.pin_id)) continue;
+        seen.add(ctp.pin_id);
+        const mp = state.masterPins.get(ctp.pin_id) || {};
+        out.push({
+          pin_id: ctp.pin_id,
+          folder_id: ctp.folder_id,
+          workspace_id: ctp.workspace_id,
+          is_active: true,
+          save_count: mp.save_count ?? null,
+          repin_count: mp.repin_count ?? null,
+          daily_save_velocity: mp.daily_save_velocity ?? null,
+          title: mp.title || '',
+          domain: mp.clean_domain || '',
+          destination_url: mp.destination_url || '',
+          image_url: mp.image_url || '',
+          is_newborn_anchor: true
+        });
+      }
+      for (const w of state.workspaceWatchlist.values()) {
+        if (w.entity_type !== 'pin' || seen.has(w.entity_key)) continue;
+        seen.add(w.entity_key);
+        const mp = state.masterPins.get(w.entity_key) || {};
+        out.push({
+          pin_id: w.entity_key,
+          folder_id: null,
+          workspace_id: w.workspace_id,
+          is_active: true,
+          save_count: mp.save_count ?? null,
+          repin_count: mp.repin_count ?? null,
+          daily_save_velocity: mp.daily_save_velocity ?? null,
+          title: mp.title || '',
+          domain: mp.clean_domain || '',
+          destination_url: mp.destination_url || '',
+          image_url: mp.image_url || '',
+          is_newborn_anchor: true
+        });
+      }
+      return out;
+    }
+
+    // newborn_daily_anchors (retired in Wave 3)
     if (/INSERT INTO newborn_daily_anchors/i.test(q)) {
       const rows = parseJsonArg(values[0]);
       for (const r of rows) {
@@ -1525,7 +1680,8 @@ test('Wave 6A.5: End-to-end 8-Surface Harvest + Snowball keeps staging isolated,
   assert.equal(sql.state.rookies.size, 0);
   assert.equal(sql.state.candidateSnapshots.size, 0);
   assert.equal(sql.state.masterPins.size, 2);
-  assert.equal(sql.state.anchors.size, 2);
+  assert.equal(sql.state.anchors.size, 0, 'Wave 3 retires newborn_daily_anchors writes');
+  assert.equal(sql.state.campaignTrackedPins.size, 2, 'Folder-scoped promotions must enroll in campaign_tracked_pins');
   assert.equal(sql.state.clusterSeeds.size, 2);
   assert.equal(sql.state.trackedKeywords.size, 1);
   assert.equal(sql.state.folderItems.length, 1);
@@ -1565,15 +1721,15 @@ test('Wave 6A.5: End-to-end 8-Surface Harvest + Snowball keeps staging isolated,
   assert.equal(fleetDispatch.mode, 'keyword_sweep');
   assert.equal(fleetDispatch.taskCount, 20);
   assert.equal(fleetDispatch.matrixTasks[0].enable_serp_harvest, false);
-  assert.equal(fleetDispatch.matrixTasks[0].standalone_anchors_count, 1);
+  assert.equal(fleetDispatch.matrixTasks[0].watchlist_pins_count, 1);
 
+  assert.equal(standaloneSql.state.workspaceWatchlist.has('1:pin:92000000000009'), true);
+  // Wave 3 retired legacy newborn_daily_anchors shims (daily velocity now flows via campaign_tracked_pins + workspace_watchlist)
   const workerAnchors = await fetchStandaloneNewbornAnchorsForWorker(standaloneSql, { workerIndex: 0, workerTotal: 20 });
-  assert.equal(workerAnchors.length, 1);
-  assert.equal(workerAnchors[0].pin_id, '92000000000009');
+  assert.deepEqual(workerAnchors, []);
 
   const stampedCount = await markNewbornAnchorsCrawled(standaloneSql, ['92000000000009']);
-  assert.equal(stampedCount, 1);
-  assert.ok(standaloneSql.state.anchors.get('92000000000009').last_crawled_at);
+  assert.equal(stampedCount, 0);
 });
 
 test('Wave 6A.6: Fastify /api/newborn/* routes enforce auth fail-closed, Cache-Control: no-store, secret redaction, and CRUD workflows', async (t) => {
@@ -2050,7 +2206,8 @@ test('Wave 6C.2: Child Repin root canonicalization, zero cross-topic pollution, 
   assert.equal(masterPin.daily_save_velocity, 0, 'Must preserve Day-1 anti-hydration-spike velocity 0');
   assert.equal(masterPin.is_hydrated, true);
   assert.equal(sql.state.serpPositions.size, 0, 'Must never fabricate null-rank Vault #100 rows in keyword_serp_positions');
-  assert.equal(sql.state.anchors.has('66000000000001'), true, 'Must still enroll daily anchor cleanly');
+  assert.equal(sql.state.anchors.size, 0, 'Wave 3 retires newborn_daily_anchors');
+  assert.equal(sql.state.workspaceWatchlist.has('1:pin:66000000000001'), true, 'Folder-less promotion must enroll in workspace_watchlist cleanly');
 
   // 7. Additive Migration 004 & Workflow InstaBox sleep gate verification
   const mig004 = fs.readFileSync(path.resolve('scripts/migrations/004_newborn_scoping_and_hygiene.sql'), 'utf8');

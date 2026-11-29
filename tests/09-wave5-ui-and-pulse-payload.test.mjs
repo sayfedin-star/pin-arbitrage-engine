@@ -433,6 +433,15 @@ test('Wave 5C Safeguards: /api/creators/* & /api/competitors/* parity, per-creat
     const q = buildTaggedSqlText(strings, values);
     executedSql.push({ q, values });
 
+    if (q.includes('FROM competitor_history_snapshots') && !q.includes('DELETE')) {
+      return [{ id: 881, competitor_id: 7 }];
+    }
+    if (q.includes('FROM workspace_watchlist') || q.includes('FROM folder_competitor_items')) {
+      return [{ id: 7, competitor_id: 7, owned: true, other_workspace_count: 0 }];
+    }
+    if (q.includes('AS owned') && (q.includes('campaign_tracked_pins') || q.includes('keyword_serp_positions') || q.includes('competitor_profiles'))) {
+      return [{ owned: true, other_workspace_count: 0 }];
+    }
     if (q.includes('DELETE FROM competitor_history_snapshots')) {
       return [{ id: values[0] }];
     }

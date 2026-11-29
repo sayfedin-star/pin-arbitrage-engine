@@ -361,16 +361,10 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
       `;
     }
 
-    let standaloneAnchorsCount = 0;
     let campaignTrackedPinsCount = 0;
     let watchlistPinsCount = 0;
     if (isSweepAll) {
-      const [anchorCntRows, trackedCntRows, watchlistCntRows] = await Promise.all([
-        sql`
-          SELECT COUNT(*)::int AS total
-          FROM newborn_daily_anchors
-          WHERE is_active = TRUE;
-        `.catch(() => [{ total: 0 }]),
+      const [trackedCntRows, watchlistCntRows] = await Promise.all([
         sql`
           SELECT COUNT(DISTINCT ctp.pin_id)::int AS total
           FROM campaign_tracked_pins ctp
@@ -423,16 +417,15 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
           WHERE entity_type = 'pin';
         `.catch(() => [{ total: 0 }])
       ]);
-      standaloneAnchorsCount = Number(anchorCntRows?.[0]?.total || 0);
       campaignTrackedPinsCount = Number(trackedCntRows?.[0]?.total || 0);
       watchlistPinsCount = Number(watchlistCntRows?.[0]?.total || 0);
     }
 
-    const totalStandaloneTracked = standaloneAnchorsCount + campaignTrackedPinsCount + watchlistPinsCount;
-    console.log(`[*] Dispatched ${targetRows.length} active keywords (+ ${standaloneAnchorsCount} Newborn daily anchors, ${campaignTrackedPinsCount} Campaign 4-source tracked pins, ${watchlistPinsCount} Watchlist saved pins) across 20 Persistent Fleet Workers.`);
+    const totalStandaloneTracked = campaignTrackedPinsCount + watchlistPinsCount;
+    console.log(`[*] Dispatched ${targetRows.length} active keywords (+ ${campaignTrackedPinsCount} Campaign 4-source tracked pins, ${watchlistPinsCount} Watchlist saved pins) across 20 Persistent Fleet Workers.`);
 
     if (targetRows.length === 0 && totalStandaloneTracked === 0) {
-      console.log('[!] Warning: No active keywords, Newborn anchors, Campaign tracked pins, or Watchlist pins found in database. Emitting empty matrix.');
+      console.log('[!] Warning: No active keywords, Campaign tracked pins, or Watchlist pins found in database. Emitting empty matrix.');
       matrixTasks = [];
     } else {
       const WORKER_COUNT = DEFAULT_FLEET_WORKER_TOTAL;
@@ -446,12 +439,11 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
           target_keyword: '',
           keyword: chunk.length > 0
             ? `${chunk[0].keyword} (+${Math.max(0, chunk.length - 1)} kw)`
-            : (campaignTrackedPinsCount > 0 ? `Campaign Tracked Slice #${w + 1}` : (watchlistPinsCount > 0 ? `Watchlist Pin Slice #${w + 1}` : (standaloneAnchorsCount > 0 ? `Newborn Anchor Slice #${w + 1}` : `Pin Slice Worker #${w + 1}`))),
+            : (campaignTrackedPinsCount > 0 ? `Campaign Tracked Slice #${w + 1}` : (watchlistPinsCount > 0 ? `Watchlist Pin Slice #${w + 1}` : `Pin Slice Worker #${w + 1}`)),
           keyword_id: chunk[0]?.id || targetRows[0]?.id || null,
           keyword_ids: chunk.map(r => r.id).join(','),
           all_keyword_ids: allKeywordIdsCsv,
           keywords_count: chunk.length,
-          standalone_anchors_count: standaloneAnchorsCount,
           campaign_tracked_pins_count: campaignTrackedPinsCount,
           watchlist_pins_count: watchlistPinsCount,
           category: 'Global Pin Swarm',
@@ -470,7 +462,6 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
     summaryDetails = {
       mode: 'Global Two-Phase Distributed Pin Swarm (20 Persistent Workers)',
       keywordsCount: targetRows.length,
-      standaloneAnchorsCount,
       campaignTrackedPinsCount,
       watchlistPinsCount,
       runnersAssigned: matrixTasks.length,
@@ -756,9 +747,15 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
       JOIN keyword_serp_positions ksp
         ON ksp.keyword_id = kfi.keyword_id
        AND ksp.is_displaced = FALSE
+       AND ksp.rank_position IS NOT NULL
+       AND ksp.rank_position >= 1
       JOIN universal_master_pins ump
         ON ump.pin_id = ksp.pin_id
-      WHERE kfi.folder_id = ${folder.id};
+      WHERE kfi.folder_id = ${folder.id}
+        AND NOT EXISTS (
+          SELECT 1 FROM keyword_ignored_pins kip
+          WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+        );
     `;
     const folderVelsByKw = new Map();
     const folderVelocities = [];
@@ -795,23 +792,63 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
         COUNT(DISTINCT ksp.pin_id)::int as pin_count
       FROM keyword_folder_items kfi
       JOIN tracked_keywords tk ON tk.id = kfi.keyword_id
-      LEFT JOIN keyword_serp_positions ksp ON ksp.keyword_id = tk.id AND ksp.is_displaced = FALSE
+      LEFT JOIN keyword_serp_positions ksp
+        ON ksp.keyword_id = tk.id
+       AND ksp.is_displaced = FALSE
+       AND ksp.rank_position IS NOT NULL
+       AND ksp.rank_position >= 1
+       AND NOT EXISTS (
+         SELECT 1 FROM keyword_ignored_pins kip
+         WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+       )
       WHERE kfi.folder_id = ${folder.id}
       GROUP BY tk.id, tk.keyword, tk.category, tk.avg_daily_velocity, tk.last_crawled_at
       ORDER BY tk.avg_daily_velocity DESC NULLS LAST;
     `;
 
     const [folderStats] = await sql`
+      WITH folder_pin_rows AS (
+        SELECT
+          ksp.pin_id,
+          CASE
+            WHEN ksp.is_displaced = FALSE AND ksp.rank_position IS NOT NULL AND ksp.rank_position >= 1 THEN 'active'
+            WHEN ksp.is_displaced = TRUE THEN 'vault'
+            ELSE 'other'
+          END AS item_source
+        FROM keyword_folder_items kfi
+        JOIN keyword_serp_positions ksp ON ksp.keyword_id = kfi.keyword_id
+        WHERE kfi.folder_id = ${folder.id}
+          AND ((ksp.is_displaced = FALSE AND ksp.rank_position IS NOT NULL AND ksp.rank_position >= 1) OR ksp.is_displaced = TRUE)
+          AND NOT EXISTS (
+            SELECT 1 FROM keyword_ignored_pins kip
+            WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+          )
+        UNION ALL
+        SELECT
+          ctp.pin_id,
+          'tracked' AS item_source
+        FROM campaign_tracked_pins ctp
+        WHERE ctp.folder_id = ${folder.id}
+          AND ctp.is_active = TRUE
+      ),
+      per_pin AS (
+        SELECT
+          fpr.pin_id,
+          BOOL_OR(fpr.item_source = 'active') AS has_active,
+          BOOL_OR(fpr.item_source = 'vault') AS has_vault,
+          BOOL_OR(fpr.item_source = 'tracked') AS has_tracked
+        FROM folder_pin_rows fpr
+        GROUP BY fpr.pin_id
+      )
       SELECT
-        COUNT(DISTINCT ksp.pin_id)::int as total_unique_pins,
-        COUNT(DISTINCT ksp.pin_id) FILTER (WHERE ksp.is_displaced = FALSE)::int as active_pins,
-        COUNT(DISTINCT ksp.pin_id) FILTER (WHERE ksp.is_displaced = TRUE)::int as displaced_vault,
-        0::int as dead_pins,
-        COALESCE(SUM(ump.save_count) FILTER (WHERE ksp.is_displaced = FALSE), 0)::bigint as total_catalog_saves
-      FROM keyword_folder_items kfi
-      JOIN keyword_serp_positions ksp ON ksp.keyword_id = kfi.keyword_id
-      LEFT JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
-      WHERE kfi.folder_id = ${folder.id};
+        COUNT(*)::int AS total_unique_pins,
+        COUNT(*) FILTER (WHERE pp.has_active)::int AS active_pins,
+        COUNT(*) FILTER (WHERE NOT pp.has_active AND pp.has_vault)::int AS displaced_vault,
+        COUNT(*) FILTER (WHERE NOT pp.has_active AND NOT pp.has_vault AND pp.has_tracked)::int AS tracked_only_pins,
+        0::int AS dead_pins,
+        COALESCE(SUM(COALESCE(ump.save_count, 0)) FILTER (WHERE pp.has_active OR pp.has_tracked), 0)::bigint AS total_catalog_saves
+      FROM per_pin pp
+      LEFT JOIN universal_master_pins ump ON ump.pin_id = pp.pin_id;
     `;
 
     const robustFolderVels = winsorize(folderVelocities, 0.95);
@@ -822,6 +859,7 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
     const totalUniquePins = Number(folderStats?.total_unique_pins || 0);
     const activePins = Number(folderStats?.active_pins || 0);
     const displacedVault = Number(folderStats?.displaced_vault || 0);
+    const trackedOnlyPins = Number(folderStats?.tracked_only_pins || 0);
     const deadPins = Number(folderStats?.dead_pins || 0);
     const totalCatalogSaves = Number(folderStats?.total_catalog_saves || 0);
 
@@ -832,20 +870,35 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
     `;
 
     const topRising = await sql`
-      WITH deduped_pins AS (
-        SELECT DISTINCT ON (ksp.pin_id)
-          ksp.pin_id, ump.title, ump.image_url, ump.daily_save_velocity, ump.save_count, ump.clean_domain as domain
+      WITH folder_active_pool AS (
+        SELECT ksp.pin_id
         FROM keyword_folder_items kfi
         JOIN keyword_serp_positions ksp ON ksp.keyword_id = kfi.keyword_id
-        JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
         WHERE kfi.folder_id = ${folder.id}
-          AND ump.daily_save_velocity > 0
           AND ksp.is_displaced = FALSE
-        ORDER BY ksp.pin_id, ump.daily_save_velocity DESC
+          AND ksp.rank_position IS NOT NULL
+          AND ksp.rank_position >= 1
+          AND NOT EXISTS (
+            SELECT 1 FROM keyword_ignored_pins kip
+            WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+          )
+        UNION
+        SELECT ctp.pin_id
+        FROM campaign_tracked_pins ctp
+        WHERE ctp.folder_id = ${folder.id}
+          AND ctp.is_active = TRUE
       )
-      SELECT *
-      FROM deduped_pins
-      ORDER BY daily_save_velocity DESC NULLS LAST
+      SELECT
+        fap.pin_id,
+        ump.title,
+        ump.image_url,
+        ump.daily_save_velocity,
+        ump.save_count,
+        ump.clean_domain AS domain
+      FROM folder_active_pool fap
+      JOIN universal_master_pins ump ON ump.pin_id = fap.pin_id
+      WHERE ump.daily_save_velocity > 0
+      ORDER BY ump.daily_save_velocity DESC NULLS LAST
       LIMIT 5;
     `;
 
@@ -863,6 +916,7 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
     mdReport += `| **Total Unique Catalog Pins** | **${totalUniquePins.toLocaleString()} Pins** | 100% deep-inspected across 20 parallel runner slices |\n`;
     mdReport += `| **Active SERP Ranking Pins** | **${activePins.toLocaleString()}** | Live rankers in Pinterest search results |\n`;
     mdReport += `| **Displaced Vault Pins** | **${displacedVault.toLocaleString()}** | Historical pins tracked for ongoing background saves |\n`;
+    mdReport += `| **Tracked-Only Campaign Pins** | **${trackedOnlyPins.toLocaleString()}** | Campaign-tracked pins without SERP rank positions |\n`;
     mdReport += `| **Total Cluster Saves** | **${totalCatalogSaves.toLocaleString()}** | Aggregate viral saves volume accumulated across cluster |\n`;
     mdReport += `| **Net Daily Save Velocity** | **\`+${avgVelocity} saves/day\`** | Daily momentum baseline across ranking creative assets |\n`;
     mdReport += `| **Dead / 404 Removed Pins** | **${deadPins}** | Identified as 404/deleted from Pinterest |\n\n`;

@@ -12,6 +12,21 @@
 import { escapeSqlLike } from './whois-age-service.mjs';
 import { safeWaitUntil, redactSecrets } from '../../http/security-and-response.mjs';
 
+export const ROLLUP_EXCLUDED_SOCIAL_AND_PINTEREST_DOMAINS = Object.freeze([
+  'facebook.com',
+  'm.facebook.com',
+  'web.facebook.com',
+  'instagram.com',
+  'youtube.com',
+  'm.youtube.com',
+  'youtu.be',
+  'tiktok.com',
+  'pinterest.com',
+  'pin.it',
+  'bit.ly',
+  'amzn.to'
+]);
+
 let rollupRefreshInflight = null;
 
 /**
@@ -50,6 +65,7 @@ function execComposedSql(sql, strings, ...values) {
 export function buildDomainAggregationCtes({
   fId = null,
   kId = null,
+  workspaceId = null,
   pillar = 'all',
   searchPattern = null,
   minPins = 1,
@@ -59,6 +75,7 @@ export function buildDomainAggregationCtes({
   referenceTime,
   forRollupRefresh = false
 }) {
+  const wid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : null;
   const includeArchiveAndComp = forRollupRefresh || (fId === null && kId === null);
   const normalizedAllowed = Array.isArray(allowedDomains)
     ? allowedDomains.map((d) => String(d || '').trim().toLowerCase().replace(/^www\./, '')).filter(Boolean)
@@ -84,9 +101,14 @@ export function buildDomainAggregationCtes({
           LOWER(TRIM(REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) AS username,
           COALESCE(NULLIF(REGEXP_REPLACE(LOWER(REGEXP_REPLACE(REGEXP_REPLACE(TRIM(COALESCE(ump.destination_url, '')), '^(https?://)?(www\\.)?[^/]+', ''), '[?#].*$', '')), '/+$', ''), ''), '/') AS url_slug,
           (ksp.pin_id IS NOT NULL) AS is_serp_ranked,
+          FALSE AS is_tracked,
           COALESCE(NULLIF(TRIM(ump.image_signature), ''), ump.pin_id) AS creative_signature
         FROM universal_master_pins ump
         LEFT JOIN keyword_serp_positions ksp ON ksp.pin_id = ump.pin_id
+          AND NOT EXISTS (
+            SELECT 1 FROM keyword_ignored_pins kip
+            WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+          )
       `
     : (includeArchiveAndComp
       ? sqlFrag`
@@ -105,11 +127,16 @@ export function buildDomainAggregationCtes({
           LOWER(TRIM(REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) AS username,
           COALESCE(NULLIF(REGEXP_REPLACE(LOWER(REGEXP_REPLACE(REGEXP_REPLACE(TRIM(COALESCE(ump.destination_url, '')), '^(https?://)?(www\\.)?[^/]+', ''), '[?#].*$', '')), '/+$', ''), ''), '/') AS url_slug,
           (ksp.pin_id IS NOT NULL) AS is_serp_ranked,
+          FALSE AS is_tracked,
           COALESCE(NULLIF(TRIM(ump.image_signature), ''), ump.pin_id) AS creative_signature
         FROM universal_master_pins ump
         LEFT JOIN keyword_serp_positions ksp ON ksp.pin_id = ump.pin_id
           AND (${fId}::int IS NULL OR ksp.keyword_id IN (SELECT keyword_id FROM keyword_folder_items WHERE folder_id = ${fId}))
           AND (${kId}::int IS NULL OR ksp.keyword_id = ${kId})
+          AND NOT EXISTS (
+            SELECT 1 FROM keyword_ignored_pins kip
+            WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+          )
         WHERE (${pillar} IN ('all', 'competitors', 'archive', 'serp', 'displaced'))
       `
       : sqlFrag`
@@ -128,32 +155,41 @@ export function buildDomainAggregationCtes({
           LOWER(TRIM(REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) AS username,
           COALESCE(NULLIF(REGEXP_REPLACE(LOWER(REGEXP_REPLACE(REGEXP_REPLACE(TRIM(COALESCE(ump.destination_url, '')), '^(https?://)?(www\\.)?[^/]+', ''), '[?#].*$', '')), '/+$', ''), ''), '/') AS url_slug,
           scoped_pins.is_serp_ranked,
+          scoped_pins.is_tracked,
           COALESCE(NULLIF(TRIM(ump.image_signature), ''), scoped_pins.pin_id) AS creative_signature
         FROM (
           SELECT
             combined.pin_id,
             MIN(combined.active_rank) AS active_rank,
             BOOL_OR(combined.is_displaced) AND MIN(combined.active_rank) IS NULL AS is_displaced,
-            BOOL_OR(combined.is_serp_ranked) AS is_serp_ranked
+            BOOL_OR(combined.is_serp_ranked) AS is_serp_ranked,
+            BOOL_OR(combined.is_tracked) AS is_tracked
           FROM (
             SELECT
               ksp.pin_id,
               CASE WHEN ksp.is_displaced = FALSE THEN ksp.rank_position ELSE NULL END AS active_rank,
               COALESCE(ksp.is_displaced, FALSE) AS is_displaced,
-              TRUE AS is_serp_ranked
+              TRUE AS is_serp_ranked,
+              FALSE AS is_tracked
             FROM keyword_serp_positions ksp
             WHERE (${fId}::int IS NULL OR ksp.keyword_id IN (SELECT keyword_id FROM keyword_folder_items WHERE folder_id = ${fId}))
               AND (${kId}::int IS NULL OR ksp.keyword_id = ${kId})
+              AND NOT EXISTS (
+                SELECT 1 FROM keyword_ignored_pins kip
+                WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+              )
             UNION ALL
             SELECT
               ctp.pin_id,
               NULL::int AS active_rank,
               FALSE AS is_displaced,
-              FALSE AS is_serp_ranked
+              FALSE AS is_serp_ranked,
+              TRUE AS is_tracked
             FROM campaign_tracked_pins ctp
             WHERE ${fId}::int IS NOT NULL
               AND ${kId}::int IS NULL
               AND ctp.folder_id = ${fId}
+              AND (${wid}::int IS NULL OR ctp.workspace_id = ${wid})
               AND ctp.is_active = TRUE
               AND ${pillar} <> 'displaced'
           ) combined
@@ -167,10 +203,12 @@ export function buildDomainAggregationCtes({
     ? sqlFrag`
         WHERE clean_domain IS NOT NULL
           AND clean_domain <> ''
+          AND NOT (REGEXP_REPLACE(LOWER(clean_domain), '^www\\.', '') = ANY(${ROLLUP_EXCLUDED_SOCIAL_AND_PINTEREST_DOMAINS}::text[]))
       `
     : sqlFrag`
         WHERE clean_domain IS NOT NULL
           AND clean_domain <> ''
+          AND NOT (REGEXP_REPLACE(LOWER(clean_domain), '^www\\.', '') = ANY(${ROLLUP_EXCLUDED_SOCIAL_AND_PINTEREST_DOMAINS}::text[]))
           AND (${searchPattern}::text IS NULL OR LOWER(clean_domain) LIKE LOWER(${searchPattern}) ESCAPE '\\')
           AND (${pillar} <> 'competitors' OR clean_domain IN (
             SELECT CASE
@@ -229,6 +267,7 @@ export function buildDomainAggregationCtes({
         MIN(active_rank) AS best_serp_rank,
         BOOL_OR(is_displaced) AND MIN(active_rank) IS NULL AS is_displaced_only,
         BOOL_OR(is_serp_ranked) AS is_serp_ranked,
+        BOOL_OR(is_tracked) AS is_tracked,
         MAX(saves)::bigint AS saves,
         MAX(repins)::bigint AS repins,
         MAX(velocity)::numeric AS velocity,
@@ -244,31 +283,31 @@ export function buildDomainAggregationCtes({
         dp.clean_domain AS domain,
         -- [INVARIANT: SERP-ONLY-RANKED-PINS-COUNTING]
         COALESCE(
-          NULLIF(COUNT(DISTINCT dp.pin_id) FILTER (WHERE dp.is_serp_ranked = TRUE), 0),
+          NULLIF(COUNT(DISTINCT dp.pin_id) FILTER (WHERE dp.is_serp_ranked = TRUE OR dp.is_tracked = TRUE), 0),
           NULLIF(COUNT(DISTINCT dp.pin_id), 0),
           1
         )::int AS total_pins,
-        COUNT(DISTINCT dp.pin_id) FILTER (WHERE dp.is_serp_ranked = FALSE)::int AS catalog_only_pins,
+        COUNT(DISTINCT dp.pin_id) FILTER (WHERE dp.is_serp_ranked = FALSE AND dp.is_tracked = FALSE)::int AS catalog_only_pins,
         CASE
           WHEN LOWER(dp.clean_domain) = 'uploaded by user' THEN 0
           ELSE GREATEST(
             1,
             COALESCE(
-              NULLIF(COUNT(DISTINCT dp.url_slug) FILTER (WHERE dp.is_serp_ranked = TRUE AND dp.url_slug IS NOT NULL AND dp.url_slug <> '/'), 0),
+              NULLIF(COUNT(DISTINCT dp.url_slug) FILTER (WHERE (dp.is_serp_ranked = TRUE OR dp.is_tracked = TRUE) AND dp.url_slug IS NOT NULL AND dp.url_slug <> '/'), 0),
               COUNT(DISTINCT dp.url_slug) FILTER (WHERE dp.url_slug IS NOT NULL AND dp.url_slug <> '/')
             )
           )::int
         END AS unique_urls,
         ROUND(
           COALESCE(
-            NULLIF(COUNT(DISTINCT dp.creative_signature) FILTER (WHERE dp.is_serp_ranked = TRUE), 0),
+            NULLIF(COUNT(DISTINCT dp.creative_signature) FILTER (WHERE dp.is_serp_ranked = TRUE OR dp.is_tracked = TRUE), 0),
             NULLIF(COUNT(DISTINCT dp.creative_signature), 0),
             1
           )::numeric /
           GREATEST(
             1,
             COALESCE(
-              NULLIF(COUNT(DISTINCT dp.url_slug) FILTER (WHERE dp.is_serp_ranked = TRUE AND dp.url_slug IS NOT NULL AND dp.url_slug <> '/'), 0),
+              NULLIF(COUNT(DISTINCT dp.url_slug) FILTER (WHERE (dp.is_serp_ranked = TRUE OR dp.is_tracked = TRUE) AND dp.url_slug IS NOT NULL AND dp.url_slug <> '/'), 0),
               COUNT(DISTINCT dp.url_slug) FILTER (WHERE dp.url_slug IS NOT NULL AND dp.url_slug <> '/')
             )
           ),
@@ -290,28 +329,28 @@ export function buildDomainAggregationCtes({
           1
         ) AS visibility_score,
         COALESCE(
-          NULLIF(SUM(dp.saves) FILTER (WHERE dp.is_serp_ranked = TRUE), 0),
+          NULLIF(SUM(dp.saves) FILTER (WHERE dp.is_serp_ranked = TRUE OR dp.is_tracked = TRUE), 0),
           SUM(dp.saves),
           0
         )::bigint AS total_saves,
         ROUND(COALESCE(
-          NULLIF(AVG(dp.saves) FILTER (WHERE dp.is_serp_ranked = TRUE), 0),
+          NULLIF(AVG(dp.saves) FILTER (WHERE dp.is_serp_ranked = TRUE OR dp.is_tracked = TRUE), 0),
           AVG(dp.saves),
           0
         ), 1) AS avg_saves,
         COALESCE(
-          NULLIF(SUM(dp.repins) FILTER (WHERE dp.is_serp_ranked = TRUE), 0),
+          NULLIF(SUM(dp.repins) FILTER (WHERE dp.is_serp_ranked = TRUE OR dp.is_tracked = TRUE), 0),
           SUM(dp.repins),
           0
         )::bigint AS total_repins,
         -- [INVARIANT: DUAL-DOMAIN-VELOCITY] Non-diluted active pin aggregate daily velocity
         ROUND(COALESCE(
-          NULLIF(SUM(dp.velocity) FILTER (WHERE dp.is_serp_ranked = TRUE AND dp.velocity > 0), 0),
+          NULLIF(SUM(dp.velocity) FILTER (WHERE (dp.is_serp_ranked = TRUE OR dp.is_tracked = TRUE) AND dp.velocity > 0), 0),
           SUM(dp.velocity) FILTER (WHERE dp.velocity > 0),
           0
         ), 1) AS avg_velocity,
         COALESCE(
-          NULLIF(COUNT(DISTINCT dp.username) FILTER (WHERE dp.is_serp_ranked = TRUE AND dp.username IS NOT NULL AND dp.username <> ''), 0),
+          NULLIF(COUNT(DISTINCT dp.username) FILTER (WHERE (dp.is_serp_ranked = TRUE OR dp.is_tracked = TRUE) AND dp.username IS NOT NULL AND dp.username <> ''), 0),
           COUNT(DISTINCT dp.username) FILTER (WHERE dp.username IS NOT NULL AND dp.username <> '')
         )::int AS accounts_count,
         (
@@ -330,7 +369,7 @@ export function buildDomainAggregationCtes({
             NULL
           ) || COALESCE(
             (ARRAY_AGG(DISTINCT dp.username) FILTER (
-              WHERE dp.is_serp_ranked = TRUE AND dp.username IS NOT NULL AND dp.username <> ''
+              WHERE (dp.is_serp_ranked = TRUE OR dp.is_tracked = TRUE) AND dp.username IS NOT NULL AND dp.username <> ''
                 AND dp.username NOT LIKE 'preview\\_%' ESCAPE '\\'
                 AND NOT (
                   REPLACE(dp.username, '_', '') = SPLIT_PART(REPLACE(dp.clean_domain, '-', ''), '.', 1)
@@ -591,6 +630,7 @@ export async function listDomainsIntelligence(sql, {
   search = '',
   folderId = null,
   keywordId = null,
+  workspaceId = null,
   pillar = 'all',
   preset = 'all',
   adNetwork = 'all',
@@ -619,6 +659,7 @@ export async function listDomainsIntelligence(sql, {
   const aggCtes = buildDomainAggregationCtes({
     fId,
     kId,
+    workspaceId,
     pillar,
     searchPattern,
     minPins: minP,
@@ -762,19 +803,52 @@ export async function refreshDomainIntelligenceRollup(sql) {
 
       const res = await runScoped(120000, (execSql) => execComposedSql(execSql, ['', ' ', ''], aggCtes, upsertTail));
 
-      // Prune stale zero-pin ghost domains absent from universal_master_pins and folder_pinned_domains
-      await runScoped(60000, (execSql) => execSql`
-      DELETE FROM domain_intelligence_rollup dir
-      WHERE NOT EXISTS (
-        SELECT 1 FROM universal_master_pins ump
-        WHERE ump.clean_domain = dir.domain
-           OR (LOWER(dir.domain) = 'uploaded by user' AND LOWER(TRIM(COALESCE(ump.clean_domain, ''))) IN ('', 'uploaded by user', 'uploaded-by-user', 'organic'))
-      )
-      AND NOT EXISTS (
-        SELECT 1 FROM folder_pinned_domains fpd
-        WHERE fpd.domain = dir.domain
-      );
-    `).catch((pruneErr) => {
+      // Prune social/Pinterest/shortener domains and stale zero-pin ghost domains
+      // while protecting domains in folder_pinned_domains and workspace_watchlist.
+      await runScoped(60000, async (execSql) => {
+        try {
+          await execSql`
+            DELETE FROM domain_intelligence_rollup dir
+            WHERE REGEXP_REPLACE(LOWER(dir.domain), '^www\\.', '') = ANY(${ROLLUP_EXCLUDED_SOCIAL_AND_PINTEREST_DOMAINS}::text[])
+               OR (
+                 NOT EXISTS (
+                   SELECT 1 FROM universal_master_pins ump
+                   WHERE ump.clean_domain = dir.domain
+                      OR (LOWER(dir.domain) = 'uploaded by user' AND LOWER(TRIM(COALESCE(ump.clean_domain, ''))) IN ('', 'uploaded by user', 'uploaded-by-user', 'organic'))
+                 )
+                 AND NOT EXISTS (
+                   SELECT 1 FROM folder_pinned_domains fpd
+                   WHERE REGEXP_REPLACE(LOWER(TRIM(fpd.domain)), '^www\\.', '') = REGEXP_REPLACE(LOWER(dir.domain), '^www\\.', '')
+                 )
+                 AND NOT EXISTS (
+                   SELECT 1 FROM workspace_watchlist ww
+                   WHERE ww.entity_type = 'domain'
+                     AND REGEXP_REPLACE(LOWER(TRIM(ww.entity_key)), '^www\\.', '') = REGEXP_REPLACE(LOWER(dir.domain), '^www\\.', '')
+                 )
+               );
+          `;
+        } catch (err) {
+          if (String(err?.code || '') === '42P01') {
+            await execSql`
+              DELETE FROM domain_intelligence_rollup dir
+              WHERE REGEXP_REPLACE(LOWER(dir.domain), '^www\\.', '') = ANY(${ROLLUP_EXCLUDED_SOCIAL_AND_PINTEREST_DOMAINS}::text[])
+                 OR (
+                   NOT EXISTS (
+                     SELECT 1 FROM universal_master_pins ump
+                     WHERE ump.clean_domain = dir.domain
+                        OR (LOWER(dir.domain) = 'uploaded by user' AND LOWER(TRIM(COALESCE(ump.clean_domain, ''))) IN ('', 'uploaded by user', 'uploaded-by-user', 'organic'))
+                   )
+                   AND NOT EXISTS (
+                     SELECT 1 FROM folder_pinned_domains fpd
+                     WHERE REGEXP_REPLACE(LOWER(TRIM(fpd.domain)), '^www\\.', '') = REGEXP_REPLACE(LOWER(dir.domain), '^www\\.', '')
+                   )
+                 );
+            `;
+          } else {
+            throw err;
+          }
+        }
+      }).catch((pruneErr) => {
         console.warn('[refreshDomainIntelligenceRollup] Ghost domain prune warning:', pruneErr?.message || pruneErr);
       });
 
@@ -967,6 +1041,7 @@ export async function listDomainsIntelligenceFast(sql, options = {}) {
               OR r.ad_network = ${adNetwork}
             )
             ${allowedDomainsFilterSql}
+            AND NOT (REGEXP_REPLACE(LOWER(r.domain), '^www\\.', '') = ANY(${ROLLUP_EXCLUDED_SOCIAL_AND_PINTEREST_DOMAINS}::text[]))
         )
       `;
 

@@ -20,12 +20,14 @@ import { invalidateFolderCache } from '../modules/keywords/folders-crossover.mjs
 import { invalidateGlobalPulseCache } from '../modules/pulse/service.mjs';
 import { fetchPinAnnotationsIntel } from '../modules/pins/annotations-intel.mjs';
 import {
+  assertPinInWorkspace,
   recordDeletedSnapshotTombstone,
   reconcilePinMetricsAfterSnapshotDelete,
   deletePinSnapshotByTarget
 } from '../modules/pins/snapshot-service.mjs';
 
 export {
+  assertPinInWorkspace,
   recordDeletedSnapshotTombstone,
   reconcilePinMetricsAfterSnapshotDelete,
   deletePinSnapshotByTarget
@@ -123,6 +125,22 @@ export async function handlePinsRoutes({
         message: 'Pin ID must be a valid identifier (numeric Snowflake, 10-30 digits)'
       }, 400);
     }
+    let snapshotOwnership;
+    try {
+      snapshotOwnership = await assertPinInWorkspace(sql, pinId, effectiveWid);
+    } catch (err) {
+      if (err?.status === 404 || err?.status === 400) {
+        return jsonResponse({ success: false, error: err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST', message: err.message }, err.status);
+      }
+      throw err;
+    }
+    if (Number(snapshotOwnership?.otherWorkspaceCount || 0) > 0) {
+      return jsonResponse({
+        success: false,
+        error: 'PIN_SNAPSHOT_SHARED',
+        message: 'Pin is shared across multiple workspaces; historical snapshots cannot be deleted globally.'
+      }, 409);
+    }
     if (isIntradayParam) {
       try {
         await deletePinSnapshotByTarget({ sql, pinId, rawTarget: rawSnapshotParam, throwOnError: true });
@@ -140,8 +158,8 @@ export async function handlePinsRoutes({
       await invalidateEdgeCache('domains:leaderboard');
       await invalidateEdgeCache('domains:dossier');
       await invalidateEdgeCache('creators');
-      invalidateFolderCache();
-      await invalidateGlobalPulseCache(env, ctx).catch(() => {});
+      invalidateFolderCache(null, effectiveWid);
+      await invalidateGlobalPulseCache(effectiveWid).catch(() => {});
       return jsonResponse({ success: true, deleted_snapshot: rawSnapshotParam, pin_id: pinId });
     }
 
@@ -188,8 +206,8 @@ export async function handlePinsRoutes({
     await invalidateEdgeCache('domains:leaderboard');
     await invalidateEdgeCache('domains:dossier');
     await invalidateEdgeCache('creators');
-    invalidateFolderCache();
-    await invalidateGlobalPulseCache(env, ctx).catch(() => {});
+    invalidateFolderCache(null, effectiveWid);
+    await invalidateGlobalPulseCache(effectiveWid).catch(() => {});
 
     return jsonResponse({
       success: true,
@@ -225,14 +243,22 @@ export async function handlePinsRoutes({
       }, 400);
     }
 
-    // Tombstone in keyword_ignored_pins and delete from keyword_serp_positions
+    // Tombstone in keyword_ignored_pins and delete from keyword_serp_positions (workspace-scoped)
     try {
       await ignoreAndRemoveSerpPin(sql, {
         keywordId: kwId,
         pinId,
-        reason: 'manual_user_deletion'
+        reason: 'manual_user_deletion',
+        workspaceId: effectiveWid
       });
     } catch (err) {
+      if (err?.status === 404 || err?.status === 400 || err?.status === 409) {
+        return jsonResponse({
+          success: false,
+          error: err.code || (err.status === 409 ? 'SERP_TOMBSTONE_SHARED' : (err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST')),
+          message: err.message
+        }, err.status);
+      }
       const safeErr = redactSecrets ? redactSecrets(err?.message || String(err)) : (err?.message || String(err));
       console.error(`[PinsRoute.DELETE serp-positions] Failed deleting position for pin ${pinId}:`, safeErr);
       return jsonResponse({
@@ -248,8 +274,8 @@ export async function handlePinsRoutes({
     await invalidateEdgeCache('folders');
     await invalidateEdgeCache('domains:leaderboard');
     await invalidateEdgeCache('domains:dossier');
-    invalidateFolderCache();
-    await invalidateGlobalPulseCache(env, ctx).catch(() => {});
+    invalidateFolderCache(null, effectiveWid);
+    await invalidateGlobalPulseCache(effectiveWid).catch(() => {});
 
     return jsonResponse({
       success: true,
@@ -269,6 +295,22 @@ export async function handlePinsRoutes({
         error: 'INVALID_PIN_ID',
         message: 'Pin ID must be a valid identifier (alphanumeric, 10-128 chars)'
       }, 400);
+    }
+    let snapshotOwnership;
+    try {
+      snapshotOwnership = await assertPinInWorkspace(sql, pinId, effectiveWid);
+    } catch (err) {
+      if (err?.status === 404 || err?.status === 400) {
+        return jsonResponse({ success: false, error: err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST', message: err.message }, err.status);
+      }
+      throw err;
+    }
+    if (Number(snapshotOwnership?.otherWorkspaceCount || 0) > 0) {
+      return jsonResponse({
+        success: false,
+        error: 'PIN_SNAPSHOT_SHARED',
+        message: 'Pin is shared across multiple workspaces; historical snapshots cannot be deleted globally.'
+      }, 409);
     }
     const rawTarget = decodeURIComponent(String(parts[2] || searchParams.get('snapshot_date') || '').trim());
     let delRes;
@@ -296,8 +338,8 @@ export async function handlePinsRoutes({
     await invalidateEdgeCache('domains:leaderboard');
     await invalidateEdgeCache('domains:dossier');
     await invalidateEdgeCache('creators');
-    invalidateFolderCache();
-    await invalidateGlobalPulseCache(env, ctx).catch(() => {});
+    invalidateFolderCache(null, effectiveWid);
+    await invalidateGlobalPulseCache(effectiveWid).catch(() => {});
 
     return jsonResponse({
       success: true,
@@ -346,6 +388,7 @@ export async function handlePinsRoutes({
         sql,
         pinId,
         scrapedPin: pinResult.pin,
+        workspaceId: effectiveWid,
         env,
         ctx
       });
@@ -358,8 +401,8 @@ export async function handlePinsRoutes({
       await invalidateEdgeCache('domains:leaderboard');
       await invalidateEdgeCache('domains:dossier');
       await invalidateEdgeCache('creators');
-      invalidateFolderCache();
-      await invalidateGlobalPulseCache(env, ctx).catch(() => {});
+      invalidateFolderCache(null, effectiveWid);
+      await invalidateGlobalPulseCache(effectiveWid).catch(() => {});
 
       return jsonResponse({
         success: true,
@@ -396,6 +439,7 @@ export async function handlePinsRoutes({
       const result = await fetchPinAnnotationsIntel({
         sql,
         pinId,
+        workspaceId: effectiveWid,
         force,
         concurrency: 4,
         maxItems: 15,
@@ -423,7 +467,7 @@ export async function handlePinsRoutes({
     }
   }
 
-  // 3. GET/DELETE /api/pins/:pin_id (Universal 4-Pillar Dossier & Complete Pin Purge)
+  // 3. GET/DELETE /api/pins/:pin_id (Universal 4-Pillar Dossier & Workspace-Safe Pin Purge)
   if (parts.length === 1) {
     if (method === 'DELETE') {
       if (!pinId || !isValidPinId(pinId)) {
@@ -433,7 +477,10 @@ export async function handlePinsRoutes({
           message: 'Pin ID must be a valid identifier (alphanumeric, 10-128 chars)'
         }, 400);
       }
-      // Cascade delete across unified PostgreSQL tables atomically
+
+      // Compute ownership inside the delete transaction after FOR UPDATE lock;
+      // cascade delete across workspace-owned rows always, and purge shared global tables ONLY when caller is sole owner.
+      let isSoleOwner = false;
       const runInTx = async (fn) => (typeof sql?.begin === 'function' ? sql.begin(fn) : fn(sql));
       try {
         await runInTx(async (tx) => {
@@ -454,24 +501,51 @@ export async function handlePinsRoutes({
             }
           };
 
-          await tx`DELETE FROM universal_master_pins WHERE pin_id = ${pinId};`;
-          await tx`DELETE FROM pins_daily_metrics WHERE pin_id = ${pinId};`;
-          await tx`DELETE FROM keyword_serp_positions WHERE pin_id = ${pinId};`;
-          await tx`DELETE FROM competitor_board_pins WHERE pin_id = ${pinId};`;
-          await tx`DELETE FROM keyword_ignored_pins WHERE pin_id = ${pinId};`;
-          await tx`DELETE FROM candidate_graph_nodes WHERE candidate_pin_id = ${pinId} OR seed_pin_id = ${pinId};`;
-          await tx`DELETE FROM competitor_seed_pins WHERE pin_id = ${pinId};`;
-          await tx`DELETE FROM cluster_seeds WHERE pin_id = ${pinId};`;
-          await execOptionalDelete('sp_del_ctp', () => tx`DELETE FROM campaign_tracked_pins WHERE pin_id = ${pinId};`);
-          await execOptionalDelete('sp_del_cpgs', () => tx`DELETE FROM campaign_pin_graph_seeds WHERE seed_pin_id = ${pinId};`);
-          await execOptionalDelete('sp_del_ww', () => tx`DELETE FROM workspace_watchlist WHERE entity_type = 'pin' AND entity_key = ${pinId};`);
-          await execOptionalDelete('sp_del_ncs', () => tx`DELETE FROM newborn_candidate_snapshots WHERE pin_id = ${pinId};`);
-          await execOptionalDelete('sp_del_nrc', () => tx`DELETE FROM newborn_run_candidates WHERE pin_id = ${pinId};`);
-          await execOptionalDelete('sp_del_nda', () => tx`DELETE FROM newborn_daily_anchors WHERE pin_id = ${pinId};`);
-          await execOptionalDelete('sp_del_nc', () => tx`DELETE FROM newborn_candidates WHERE pin_id = ${pinId};`);
-          await execOptionalDelete('sp_del_pvsc', () => tx`DELETE FROM pin_visual_search_cache WHERE pin_id = ${pinId};`);
+          await execOptionalDelete('sp_lock_ump', () => tx`SELECT pin_id FROM universal_master_pins WHERE pin_id = ${pinId} FOR UPDATE;`);
+          const ownership = await assertPinInWorkspace(tx, pinId, effectiveWid);
+          isSoleOwner = Number(ownership?.otherWorkspaceCount || 0) === 0;
+
+          // Always unlink caller's workspace-scoped rows
+          await execOptionalDelete('sp_del_ctp', () => tx`DELETE FROM campaign_tracked_pins WHERE pin_id = ${pinId} AND workspace_id = ${effectiveWid};`);
+          await execOptionalDelete('sp_del_cpgs', () => tx`DELETE FROM campaign_pin_graph_seeds WHERE seed_pin_id = ${pinId} AND workspace_id = ${effectiveWid};`);
+          await execOptionalDelete('sp_del_ww', () => tx`DELETE FROM workspace_watchlist WHERE workspace_id = ${effectiveWid} AND entity_type = 'pin' AND entity_key = ${pinId};`);
+          await execOptionalDelete('sp_del_ncs', () => tx`DELETE FROM newborn_candidate_snapshots WHERE workspace_id = ${effectiveWid} AND pin_id = ${pinId};`);
+          await execOptionalDelete('sp_del_nrc', () => tx`DELETE FROM newborn_run_candidates WHERE workspace_id = ${effectiveWid} AND pin_id = ${pinId};`);
+          await execOptionalDelete('sp_del_nc', () => tx`DELETE FROM newborn_candidates WHERE workspace_id = ${effectiveWid} AND pin_id = ${pinId};`);
+          await execOptionalDelete('sp_del_kip', () => tx`
+            DELETE FROM keyword_ignored_pins kip
+            WHERE kip.pin_id = ${pinId}
+              AND EXISTS (
+                SELECT 1
+                FROM keyword_folder_items kfi
+                JOIN keyword_folders kf ON kf.id = kfi.folder_id
+                WHERE kfi.keyword_id = kip.keyword_id
+                  AND kf.workspace_id = ${effectiveWid}
+              )
+              AND NOT EXISTS (
+                SELECT 1
+                FROM keyword_folder_items kfi2
+                JOIN keyword_folders kf2 ON kf2.id = kfi2.folder_id
+                WHERE kfi2.keyword_id = kip.keyword_id
+                  AND kf2.workspace_id <> ${effectiveWid}
+              );
+          `);
+
+          if (isSoleOwner) {
+            await tx`DELETE FROM universal_master_pins WHERE pin_id = ${pinId};`;
+            await tx`DELETE FROM pins_daily_metrics WHERE pin_id = ${pinId};`;
+            await tx`DELETE FROM keyword_serp_positions WHERE pin_id = ${pinId};`;
+            await tx`DELETE FROM competitor_board_pins WHERE pin_id = ${pinId};`;
+            await tx`DELETE FROM candidate_graph_nodes WHERE candidate_pin_id = ${pinId} OR seed_pin_id = ${pinId};`;
+            await tx`DELETE FROM competitor_seed_pins WHERE pin_id = ${pinId};`;
+            await tx`DELETE FROM cluster_seeds WHERE pin_id = ${pinId};`;
+            await execOptionalDelete('sp_del_pvsc', () => tx`DELETE FROM pin_visual_search_cache WHERE pin_id = ${pinId};`);
+          }
         });
       } catch (err) {
+        if (err?.status === 404 || err?.status === 400) {
+          return jsonResponse({ success: false, error: err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST', message: err.message }, err.status);
+        }
         console.error(`[PinsRoute.DELETE pin] atomic cascade delete failed for ${pinId}:`, err?.message || err);
         return jsonResponse({
           success: false,
@@ -491,10 +565,15 @@ export async function handlePinsRoutes({
       await invalidateEdgeCache('creators');
       await invalidateEdgeCache('competitors');
       await invalidateEdgeCache('newborn');
-      invalidateFolderCache();
-      await invalidateGlobalPulseCache(env, ctx).catch(() => {});
+      invalidateFolderCache(null, effectiveWid);
+      await invalidateGlobalPulseCache(effectiveWid).catch(() => {});
 
-      return jsonResponse({ success: true, purged: true, pin_id: pinId });
+      return jsonResponse({
+        success: true,
+        purged: isSoleOwner,
+        unlinked_only: !isSoleOwner,
+        pin_id: pinId
+      });
     }
 
     if (method !== 'GET') {

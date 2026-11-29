@@ -3,11 +3,10 @@
  *
  * Multi-Destination Promotion Services for Newborn Candidates & Rookie Creators:
  * - `normalizeCandidateForMasterIngest`
- * - `promoteNewbornCandidates` (universal_master_pins + pins_daily_metrics + newborn_daily_anchors + optional folder/keyword/seeds)
+ * - `promoteNewbornCandidates` (universal_master_pins + pins_daily_metrics + campaign_tracked_pins / workspace_watchlist + optional keyword/seeds)
  * - `promoteNewbornRookies` (competitor_profiles + competitor_history_snapshots + optional folder link)
  */
 
-import { sanitizeForJsonb } from '../../utils.mjs';
 import {
   invalidateEdgeCache,
   isValidPinId
@@ -18,7 +17,11 @@ import { invalidateFolderCache } from '../keywords/folders-crossover.mjs';
 import { bulkCreateClusterSeedsService } from '../cluster/service.mjs';
 import { invalidateGlobalPulseCache } from '../pulse/service.mjs';
 import { normalizePinterestUsername, isDeadZeroOrOneCreator } from '../creators/competitors-crud.mjs';
-import { assertFolderInWorkspace } from '../workspaces/service.mjs';
+import {
+  DEFAULT_WORKSPACE_ID,
+  assertFolderInWorkspace,
+  parsePositiveWorkspaceId
+} from '../workspaces/service.mjs';
 
 export function normalizeCandidateForMasterIngest(cand) {
   const annotations = Array.isArray(cand.visual_annotations)
@@ -157,12 +160,14 @@ export function normalizeFolderLinkKeyword(raw) {
  */
 export async function ensureFolderKeywordsLinkedTx(tx, {
   folderId,
+  workspaceId = DEFAULT_WORKSPACE_ID,
   keywords = [],
   category = 'Newborn Breakout',
   notes = 'Auto-linked from Discover promotion'
 } = {}) {
   const fid = Number(folderId);
   if (!fid || !Number.isInteger(fid) || fid <= 0) return [];
+  const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
 
   const normalizedTerms = Array.from(new Set(
     (Array.isArray(keywords) ? keywords : [keywords])
@@ -193,7 +198,7 @@ export async function ensureFolderKeywordsLinkedTx(tx, {
     }
 
     if (!kwRow || !kwRow.id) {
-      kwRow = await addKeyword(tx, { keyword: kwTerm, category });
+      kwRow = await addKeyword(tx, { keyword: kwTerm, category, workspaceId: wid });
     }
 
     if (kwRow && kwRow.id) {
@@ -210,66 +215,49 @@ export async function ensureFolderKeywordsLinkedTx(tx, {
 }
 
 /**
- * Shared transaction helper to hydrate Newborn candidates into SSOT (`universal_master_pins` +
- * `pins_daily_metrics`), enroll active `newborn_daily_anchors`, and mark `stage = 'promoted'`.
+ * Shared atomic helper to enroll folder-less standalone Track Daily pins into
+ * `workspace_watchlist (entity_type = 'pin')` inside an active transaction.
  */
-export async function syncNewbornAnchorsAndPromoteTx(tx, candidateRows = [], {
-  folderId = null,
-  source = 'manual',
-  notes = '',
-  appliedDestinations = null
+export async function enrollStandaloneWatchlistPinsTx(tx, {
+  workspaceId = DEFAULT_WORKSPACE_ID,
+  pinIds = [],
+  notes = ''
 } = {}) {
-  if (!Array.isArray(candidateRows) || candidateRows.length === 0) return 0;
-  const anchorRecords = candidateRows.map((c) => ({
-    pin_id: String(c.pin_id),
-    source: String(source || 'manual').slice(0, 32),
-    is_active: true,
-    folder_id: folderId,
-    seed_query: c.seed_query || c.crossover_blueprint?.primary_keyword || null,
-    notes: String(notes || '').slice(0, 500)
-  }));
-  const anchorsJson = JSON.stringify(sanitizeForJsonb(anchorRecords));
-  await tx`
-    INSERT INTO newborn_daily_anchors (
-      pin_id, source, is_active, folder_id, seed_query, notes, promoted_at, updated_at
+  const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
+  const cleanNotes = String(notes || '').trim().slice(0, 500);
+  const sortedIds = Array.from(new Set(
+    (Array.isArray(pinIds) ? pinIds : []).map((id) => String(id || '').trim()).filter(Boolean)
+  )).sort((a, b) => a.localeCompare(b));
+  if (sortedIds.length === 0) return 0;
+
+  const rows = await tx`
+    INSERT INTO workspace_watchlist (
+      workspace_id, entity_type, entity_key, creator_tracking_mode, notes, created_at, updated_at
     )
     SELECT
-      u.pin_id,
-      u.source,
-      u.is_active,
-      u.folder_id,
-      u.seed_query,
-      u.notes,
+      ${wid},
+      'pin',
+      t.pin_id,
+      'metrics_only',
+      ${cleanNotes},
       NOW(),
       NOW()
-    FROM jsonb_to_recordset(${anchorsJson}::jsonb) AS u(
-      pin_id text,
-      source text,
-      is_active boolean,
-      folder_id int,
-      seed_query text,
-      notes text
-    )
-    ORDER BY u.pin_id ASC
-    ON CONFLICT (pin_id) DO UPDATE SET
-      is_active = TRUE,
-      source = EXCLUDED.source,
-      folder_id = COALESCE(EXCLUDED.folder_id, newborn_daily_anchors.folder_id),
-      seed_query = COALESCE(EXCLUDED.seed_query, newborn_daily_anchors.seed_query),
-      notes = CASE WHEN EXCLUDED.notes <> '' THEN EXCLUDED.notes ELSE newborn_daily_anchors.notes END,
-      updated_at = NOW();
+    FROM UNNEST(${sortedIds}::text[]) AS t(pin_id)
+    ORDER BY t.pin_id ASC
+    ON CONFLICT (workspace_id, entity_type, entity_key) DO UPDATE SET
+      notes = CASE WHEN EXCLUDED.notes <> '' THEN EXCLUDED.notes ELSE workspace_watchlist.notes END,
+      updated_at = NOW()
+    RETURNING entity_key;
   `;
-  if (Array.isArray(appliedDestinations)) {
-    // caller tracks destinations_applied
-  }
-  return anchorRecords.length;
+  return Array.isArray(rows) && rows.length > 0 ? rows.length : sortedIds.length;
 }
 
 /**
  * Promotes staged Newborn candidate pins into selected SSOT destinations inside a single
  * atomic PostgreSQL transaction (`sql.begin()`):
- * - `universal_master_pins` + `pins_daily_metrics` + `newborn_daily_anchors` (01:00 UTC Daily Velocity Continuity!)
- * - Optional Campaign Folder (`campaign_tracked_pins` with zero fake `keyword_serp_positions` rows)
+ * - `universal_master_pins` + `pins_daily_metrics`
+ * - Campaign Folder tracking (`campaign_tracked_pins` with `source_type = 'newborn'`, zero fake SERP rows)
+ * - Standalone folder-less tracking (`workspace_watchlist` with `entity_type = 'pin'`)
  * - Optional Tracked Keyword (`tracked_keywords` + `keyword_folder_items` only when explicitly requested)
  * - Optional Discovery Cluster Seeds (`cluster_seeds`)
  *
@@ -281,9 +269,7 @@ export async function promoteNewbornCandidates(sql, options = {}) {
     destinations = {},
     source = 'manual',
     notes = '',
-    workspaceId = null,
-    env = null,
-    ctx = null
+    workspaceId = null
   } = options;
 
   const cleanPinIds = Array.from(new Set(
@@ -298,15 +284,31 @@ export async function promoteNewbornCandidates(sql, options = {}) {
       promoted_count: 0,
       pin_ids: [],
       anchors_created: 0,
+      campaign_tracked_count: 0,
+      watchlist_tracked_count: 0,
       keywords_created: [],
       cluster_seeds_created: 0
     };
   }
 
+  const promoteToDailySsot = destinations.promote_to_daily_ssot !== false;
+  const folderId = destinations.promote_to_campaign_folder_id ?? destinations.folder_id ?? null;
+  const numericFolderId = folderId !== null && folderId !== '' && Number(folderId) > 0 ? Number(folderId) : null;
+  const promoteKeyword = Boolean(destinations.promote_top_annotation_as_keyword || destinations.keyword);
+  const explicitKeyword = typeof destinations.keyword === 'string' ? destinations.keyword.trim().toLowerCase() : '';
+  const promoteClusterSeeds = Boolean(destinations.promote_to_cluster_seeds);
+
+  let resolvedWorkspaceId = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
+  if (numericFolderId !== null) {
+    const folderMeta = await assertFolderInWorkspace(sql, numericFolderId, resolvedWorkspaceId);
+    if (folderMeta?.workspace_id) resolvedWorkspaceId = Number(folderMeta.workspace_id);
+  }
+
   const candidateRows = await sql`
     SELECT *
     FROM newborn_candidates
-    WHERE pin_id = ANY(${cleanPinIds}::text[])
+    WHERE workspace_id = ${resolvedWorkspaceId}
+      AND pin_id = ANY(${cleanPinIds}::text[])
     ORDER BY pin_id ASC;
   `;
 
@@ -320,27 +322,10 @@ export async function promoteNewbornCandidates(sql, options = {}) {
     };
   }
 
-  const promoteToDailySsot = destinations.promote_to_daily_ssot !== false;
-  const folderId = destinations.promote_to_campaign_folder_id ?? destinations.folder_id ?? null;
-  const numericFolderId = folderId !== null && folderId !== '' && Number(folderId) > 0 ? Number(folderId) : null;
-  const promoteKeyword = Boolean(destinations.promote_top_annotation_as_keyword || destinations.keyword);
-  const explicitKeyword = typeof destinations.keyword === 'string' ? destinations.keyword.trim().toLowerCase() : '';
-  const promoteClusterSeeds = Boolean(destinations.promote_to_cluster_seeds);
-
-  let resolvedWorkspaceId = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
-  if (numericFolderId !== null && workspaceId !== null && workspaceId !== undefined) {
-    try {
-      const folderMeta = await assertFolderInWorkspace(sql, numericFolderId, resolvedWorkspaceId);
-      if (folderMeta?.workspace_id) resolvedWorkspaceId = Number(folderMeta.workspace_id);
-    } catch (err) {
-      // Allow legacy tests/schemas without keyword_folders.workspace_id, but propagate genuine 403/404 isolation errors
-      if (err?.status === 403 || err?.status === 404 || err?.status === 400) throw err;
-    }
-  }
-
   const appliedDestinations = [];
   let anchorsCreated = 0;
   let campaignTrackedCreated = 0;
+  let watchlistTrackedCreated = 0;
   const createdKeywords = [];
   let clusterSeedsCreated = 0;
   const promotedIds = candidateRows.map((c) => String(c.pin_id)).sort((a, b) => a.localeCompare(b));
@@ -348,17 +333,11 @@ export async function promoteNewbornCandidates(sql, options = {}) {
   const runInTx = async (fn) => (typeof sql.begin === 'function' ? sql.begin(fn) : fn(sql));
 
   await runInTx(async (tx) => {
-    // 1. Ingest into universal_master_pins + pins_daily_metrics + newborn_daily_anchors
+    // 1. Ingest into universal_master_pins + pins_daily_metrics
     if (promoteToDailySsot || numericFolderId !== null || promoteKeyword) {
       const masterBatch = candidateRows.map(normalizeCandidateForMasterIngest);
       await ingestPinsBatch(tx, masterBatch, { pillar: 'newborn', inTransaction: true });
       appliedDestinations.push('daily_ssot');
-
-      anchorsCreated = await syncNewbornAnchorsAndPromoteTx(tx, candidateRows, {
-        folderId: numericFolderId,
-        source,
-        notes
-      });
     }
 
     // 2A. Auto-link source keywords whenever promoting into a Campaign Folder OR explicitly requested.
@@ -390,6 +369,7 @@ export async function promoteNewbornCandidates(sql, options = {}) {
       if (numericFolderId !== null) {
         const linkedRows = await ensureFolderKeywordsLinkedTx(tx, {
           folderId: numericFolderId,
+          workspaceId: resolvedWorkspaceId,
           keywords: Array.from(unifiedKeywordsToLink),
           category: 'Newborn Breakout',
           notes: 'Promoted from Newborn Studio'
@@ -402,7 +382,7 @@ export async function promoteNewbornCandidates(sql, options = {}) {
         }
       } else {
         for (const kwTerm of unifiedKeywordsToLink) {
-          const kwRow = await addKeyword(tx, { keyword: kwTerm, category: 'Newborn Breakout' });
+          const kwRow = await addKeyword(tx, { keyword: kwTerm, category: 'Newborn Breakout', workspaceId: resolvedWorkspaceId });
           if (kwRow && kwRow.id && !linkedKeywordIds.has(Number(kwRow.id))) {
             linkedKeywordIds.add(Number(kwRow.id));
             createdKeywords.push({ id: Number(kwRow.id), keyword: kwRow.keyword || kwTerm });
@@ -412,7 +392,7 @@ export async function promoteNewbornCandidates(sql, options = {}) {
     }
     if (createdKeywords.length > 0) appliedDestinations.push('tracked_keywords');
 
-    // 2B. Campaign Folder tracking (independent of promoteKeyword; clean schema, zero catch in tx)
+    // 2B. Campaign Folder tracking (`campaign_tracked_pins`) OR standalone folder-less tracking (`workspace_watchlist`)
     if (numericFolderId !== null) {
       const seedQueryByPin = new Map();
       for (const c of candidateRows) {
@@ -427,7 +407,16 @@ export async function promoteNewbornCandidates(sql, options = {}) {
         sourceRef: String(source || 'discover_promote').slice(0, 255),
         seedQueryByPin
       });
+      anchorsCreated = campaignTrackedCreated;
       appliedDestinations.push(`campaign_folder:${numericFolderId}`);
+    } else if (promoteToDailySsot) {
+      watchlistTrackedCreated = await enrollStandaloneWatchlistPinsTx(tx, {
+        workspaceId: resolvedWorkspaceId,
+        pinIds: promotedIds,
+        notes: notes || `Promoted from Discover (${String(source || 'manual').slice(0, 32)})`
+      });
+      anchorsCreated = watchlistTrackedCreated;
+      appliedDestinations.push('workspace_watchlist');
     }
 
     // 3. Optional /discovery Cluster Seeds promotion
@@ -451,22 +440,26 @@ export async function promoteNewbornCandidates(sql, options = {}) {
         promoted_at = COALESCE(promoted_at, NOW()),
         promoted_destinations = ${JSON.stringify(appliedDestinations)}::jsonb,
         updated_at = NOW()
-      WHERE pin_id = ANY(${promotedIds}::text[]);
+      WHERE workspace_id = ${resolvedWorkspaceId}
+        AND pin_id = ANY(${promotedIds}::text[]);
     `;
   });
 
   // 5. Real Cache Invalidations
-  const edgePrefixes = ['newborn', 'pins', 'api:overview'];
+  const edgePrefixes = [`ws:${resolvedWorkspaceId}:newborn`, 'newborn', 'pins', 'api:overview'];
   if (createdKeywords.length > 0) edgePrefixes.push('keywords');
   if (numericFolderId !== null) {
     edgePrefixes.push('folders');
-    invalidateFolderCache(numericFolderId);
+    invalidateFolderCache(numericFolderId, resolvedWorkspaceId);
+  }
+  if (watchlistTrackedCreated > 0) {
+    edgePrefixes.push(`ws:${resolvedWorkspaceId}:watchlist`);
   }
   if (promoteClusterSeeds) {
     edgePrefixes.push('api:seeds');
   }
   await invalidateEdgeCache(...edgePrefixes);
-  await invalidateGlobalPulseCache(env, ctx).catch(() => {});
+  await invalidateGlobalPulseCache(resolvedWorkspaceId, numericFolderId).catch(() => {});
 
   return {
     ok: true,
@@ -475,6 +468,7 @@ export async function promoteNewbornCandidates(sql, options = {}) {
     destinations_applied: appliedDestinations,
     anchors_created: anchorsCreated,
     campaign_tracked_count: campaignTrackedCreated,
+    watchlist_tracked_count: watchlistTrackedCreated,
     keywords_created: createdKeywords,
     cluster_seeds_created: clusterSeedsCreated
   };
@@ -490,9 +484,8 @@ export async function promoteNewbornRookies(sql, options = {}) {
     usernames = [],
     trackingMode = 'pulse_only',
     folderId = null,
-    source = 'manual',
-    env = null,
-    ctx = null
+    workspaceId = DEFAULT_WORKSPACE_ID,
+    source = 'manual'
   } = options;
 
   const cleanUsernames = Array.from(new Set(
@@ -505,10 +498,18 @@ export async function promoteNewbornRookies(sql, options = {}) {
     return { ok: true, promoted_count: 0, competitors: [] };
   }
 
+  let resolvedWorkspaceId = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
+  const numericFolderId = folderId !== null && folderId !== '' && Number(folderId) > 0 ? Number(folderId) : null;
+  if (numericFolderId !== null) {
+    const folderMeta = await assertFolderInWorkspace(sql, numericFolderId, resolvedWorkspaceId);
+    if (folderMeta?.workspace_id) resolvedWorkspaceId = Number(folderMeta.workspace_id);
+  }
+
   const rookieRows = await sql`
     SELECT *
     FROM newborn_rookie_accounts
-    WHERE username = ANY(${cleanUsernames}::text[])
+    WHERE workspace_id = ${resolvedWorkspaceId}
+      AND username = ANY(${cleanUsernames}::text[])
     ORDER BY username ASC;
   `;
 
@@ -534,7 +535,6 @@ export async function promoteNewbornRookies(sql, options = {}) {
   }
 
   const mode = trackingMode === 'full' ? 'full' : 'pulse_only';
-  const numericFolderId = folderId !== null && folderId !== '' && Number(folderId) > 0 ? Number(folderId) : null;
   const promotedCompetitors = [];
   const runInTx = async (fn) => (typeof sql.begin === 'function' ? sql.begin(fn) : fn(sql));
 
@@ -617,19 +617,20 @@ export async function promoteNewbornRookies(sql, options = {}) {
             promoted_competitor_id = ${Number(comp.id)},
             promoted_at = COALESCE(promoted_at, NOW()),
             updated_at = NOW()
-          WHERE username = ${r.username};
+          WHERE workspace_id = ${resolvedWorkspaceId}
+            AND username = ${r.username};
         `;
       }
     }
   });
 
-  const edgePrefixes = ['newborn', 'creators'];
+  const edgePrefixes = [`ws:${resolvedWorkspaceId}:newborn`, 'newborn', 'creators'];
   if (numericFolderId !== null) {
     edgePrefixes.push('folders');
-    invalidateFolderCache(numericFolderId);
+    invalidateFolderCache(numericFolderId, resolvedWorkspaceId);
   }
   await invalidateEdgeCache(...edgePrefixes);
-  await invalidateGlobalPulseCache(env, ctx).catch(() => {});
+  await invalidateGlobalPulseCache(resolvedWorkspaceId, numericFolderId).catch(() => {});
 
   return {
     ok: true,

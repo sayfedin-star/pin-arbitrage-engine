@@ -83,10 +83,11 @@ export async function handleFoldersRoutes({
         invalidateEdgeCache('folders'),
         invalidateEdgeCache('domains:leaderboard'),
         invalidateEdgeCache('domains:dossier'),
+        invalidateEdgeCache(`ws:${workspaceId}:search:autocomplete`),
         ...(includeCreators ? [invalidateEdgeCache('creators')] : [])
       ].map((p) => Promise.resolve(p).catch(() => {})));
     }
-    await invalidateGlobalPulseCache(env, ctx).catch(() => {});
+    await invalidateGlobalPulseCache(workspaceId, fid).catch(() => {});
   };
 
   // 24. Raw Visual Annotations Crossover API
@@ -204,13 +205,13 @@ export async function handleFoldersRoutes({
         if (!itemFolderId) return jsonResponse({ success: false, error: 'folder_id is required' }, 400);
         await assertFolderInWorkspace(sql, itemFolderId, workspaceId);
         if (Array.isArray(body.keyword_ids)) {
-          const result = await batchAddKeywordsToFolder(sql, itemFolderId, body.keyword_ids);
+          const result = await batchAddKeywordsToFolder(sql, itemFolderId, body.keyword_ids, { workspaceId });
           await invalidateFolderCrossCaches(itemFolderId);
           return jsonResponse({ success: true, ...result });
         }
         const keywordId = body.keyword_id || searchParams.get('keyword_id');
         if (!keywordId) return jsonResponse({ error: 'keyword_id or keyword_ids is required' }, 400);
-        const item = await addKeywordToFolder(sql, itemFolderId, keywordId, body.notes || '');
+        const item = await addKeywordToFolder(sql, itemFolderId, keywordId, body.notes || '', { workspaceId });
         await invalidateFolderCrossCaches(itemFolderId);
         return jsonResponse({ success: true, item });
       }
@@ -241,12 +242,12 @@ export async function handleFoldersRoutes({
         if (!itemFolderId) return jsonResponse({ success: false, error: 'folder_id is required' }, 400);
         await assertFolderInWorkspace(sql, itemFolderId, workspaceId);
         if (Array.isArray(keywordIds)) {
-          const result = await batchRemoveKeywordsFromFolder(sql, itemFolderId, keywordIds);
+          const result = await batchRemoveKeywordsFromFolder(sql, itemFolderId, keywordIds, { workspaceId });
           await invalidateFolderCrossCaches(itemFolderId);
           return jsonResponse({ success: true, ...result });
         }
         if (!keywordId) return jsonResponse({ error: 'folder_id and keyword_id (or keyword_ids) are required' }, 400);
-        const deleted = await removeKeywordFromFolder(sql, itemFolderId, keywordId);
+        const deleted = await removeKeywordFromFolder(sql, itemFolderId, keywordId, { workspaceId });
         await invalidateFolderCrossCaches(itemFolderId);
         return jsonResponse({ success: true, deleted });
       }
@@ -434,7 +435,7 @@ export async function handleFoldersRoutes({
 
         let payload;
         if (withDiscovery) {
-          const discoveryData = await listFolderCreatorsWithDiscovery(sql, folderId, { vaultScope });
+          const discoveryData = await listFolderCreatorsWithDiscovery(sql, folderId, { vaultScope, workspaceId });
           payload = {
             success: true,
             folder_id: folderId,
@@ -443,7 +444,7 @@ export async function handleFoldersRoutes({
             totals: discoveryData.totals
           };
         } else {
-          const creators = await listFolderCreators(sql, folderId);
+          const creators = await listFolderCreators(sql, folderId, { workspaceId });
           payload = { success: true, creators, folder_id: folderId, vault_scope: vaultScope };
         }
 
@@ -547,7 +548,7 @@ export async function handleFoldersRoutes({
         const body = await request.json().catch(() => ({}));
         const numericCid = Number(body.competitor_id || body.creator_id || body.id);
         if (Number.isFinite(numericCid) && numericCid > 0) {
-          const linked = await linkCreatorToFolder(sql, folderId, numericCid);
+          const linked = await linkCreatorToFolder(sql, folderId, numericCid, { workspaceId });
           await invalidateFolderCrossCaches(folderId, { includeCreators: true });
           return jsonResponse({ success: true, linked, folder_id: folderId });
         }
@@ -555,7 +556,7 @@ export async function handleFoldersRoutes({
         const cleanUsername = rawUser.replace(/^serp_/, '').trim().toLowerCase().replace(/^@/, '');
         if (cleanUsername) {
           const linkOnly = String(body.action || '').toLowerCase() === 'link';
-          const result = await toggleFolderCreatorTracking(sql, folderId, cleanUsername, { linkOnly });
+          const result = await toggleFolderCreatorTracking(sql, folderId, cleanUsername, { linkOnly, workspaceId });
           await invalidateFolderCrossCaches(folderId, { includeCreators: true });
           return jsonResponse({ success: true, linked: result.is_tracked, folder_id: folderId, ...result });
         }
@@ -600,7 +601,7 @@ export async function handleFoldersRoutes({
         if (!competitorId) {
           return jsonResponse({ success: false, error: 'Valid creator ID or username is required' }, 400);
         }
-        const unlinked = await unlinkCreatorFromFolder(sql, folderId, competitorId);
+        const unlinked = await unlinkCreatorFromFolder(sql, folderId, competitorId, { workspaceId });
         await invalidateFolderCrossCaches(folderId, { includeCreators: true });
         return jsonResponse({ success: true, unlinked, folder_id: folderId });
       }
@@ -615,7 +616,7 @@ export async function handleFoldersRoutes({
 
       // GET /api/folders/:id/domains -> listFolderPinnedDomains(sql, folderId)
       if (method === 'GET' && parts.length === 2) {
-        const domains = await listFolderPinnedDomains(sql, folderId);
+        const domains = await listFolderPinnedDomains(sql, folderId, { workspaceId });
         return jsonResponse({ success: true, domains, pinned_domains: domains, folder_id: folderId });
       }
 
@@ -626,7 +627,7 @@ export async function handleFoldersRoutes({
         if (!domain) {
           return jsonResponse({ success: false, error: 'domain is required' }, 400);
         }
-        const pinned = await pinDomainToFolder(sql, folderId, domain, body.notes || '');
+        const pinned = await pinDomainToFolder(sql, folderId, domain, body.notes || '', { workspaceId });
         await invalidateFolderCrossCaches(folderId);
         return jsonResponse({ success: true, pinned, folder_id: folderId });
       }
@@ -637,7 +638,7 @@ export async function handleFoldersRoutes({
         if (!domain) {
           return jsonResponse({ success: false, error: 'domain is required' }, 400);
         }
-        const unpinned = await unpinDomainFromFolder(sql, folderId, domain);
+        const unpinned = await unpinDomainFromFolder(sql, folderId, domain, { workspaceId });
         await invalidateFolderCrossCaches(folderId);
         return jsonResponse({ success: true, unpinned, folder_id: folderId });
       }
@@ -662,11 +663,11 @@ export async function handleFoldersRoutes({
           }
           const createdIds = [];
           for (const term of cleanTerms) {
-            const row = await addKeyword(sql, { keyword: term });
+            const row = await addKeyword(sql, { keyword: term, workspaceId });
             if (row?.id) createdIds.push(Number(row.id));
           }
           const result = createdIds.length > 0
-            ? await batchAddKeywordsToFolder(sql, folderId, createdIds)
+            ? await batchAddKeywordsToFolder(sql, folderId, createdIds, { workspaceId })
             : { added: 0 };
           await invalidateFolderCrossCaches(folderId);
           return jsonResponse({
@@ -677,13 +678,13 @@ export async function handleFoldersRoutes({
           });
         }
         if (Array.isArray(body.keyword_ids)) {
-          const result = await batchAddKeywordsToFolder(sql, folderId, body.keyword_ids);
+          const result = await batchAddKeywordsToFolder(sql, folderId, body.keyword_ids, { workspaceId });
           await invalidateFolderCrossCaches(folderId);
           return jsonResponse({ success: true, ...result });
         }
         const keywordId = body.keyword_id || searchParams.get('keyword_id');
         if (!keywordId) return jsonResponse({ error: 'keyword_id, keyword_ids, or keywords is required' }, 400);
-        const item = await addKeywordToFolder(sql, folderId, keywordId, body.notes || '');
+        const item = await addKeywordToFolder(sql, folderId, keywordId, body.notes || '', { workspaceId });
         await invalidateFolderCrossCaches(folderId);
         return jsonResponse({ success: true, item });
       }
@@ -695,7 +696,7 @@ export async function handleFoldersRoutes({
           keywordId = keywordId || body.keyword_id;
         } catch (_) {}
         if (!keywordId) return jsonResponse({ error: 'keyword_id is required' }, 400);
-        const deleted = await removeKeywordFromFolder(sql, folderId, keywordId);
+        const deleted = await removeKeywordFromFolder(sql, folderId, keywordId, { workspaceId });
         await invalidateFolderCrossCaches(folderId);
         return jsonResponse({ success: true, deleted });
       }

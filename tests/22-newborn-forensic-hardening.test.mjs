@@ -559,7 +559,7 @@ test('Directive 5: addCampaignTrackedPins auto-promotes newborn pins into SSOT +
   assert.equal(sendRes.promoted_from_newborn, 1);
   assert.ok(executed.some((q) => q.includes('INSERT INTO universal_master_pins')), 'Send to Campaign must promote into universal_master_pins');
   assert.ok(executed.some((q) => q.includes('INSERT INTO pins_daily_metrics')), 'Send to Campaign must record opening pins_daily_metrics');
-  assert.ok(executed.some((q) => q.includes('INSERT INTO newborn_daily_anchors')), 'Send to Campaign must activate newborn_daily_anchors');
+  assert.equal(executed.some((q) => q.includes('newborn_daily_anchors')), false, 'Wave 3 retires newborn_daily_anchors writes');
   assert.ok(executed.some((q) => q.includes('INSERT INTO campaign_tracked_pins')), 'Send to Campaign must insert into campaign_tracked_pins');
 
   // Path B: Track Daily (`promoteNewbornCandidates` with folderId=12)
@@ -672,7 +672,10 @@ test('Directive 1 & Forensic Hardening: Fleet default, uncapped keywords across 
   assert.equal(parsedCli.workspaceId, 3);
 
   // 8) Crossover & Candidates queries accept active filters & workspace scoping
-  const qSql = makeFakeSql(() => []);
+  const qSql = makeFakeSql((entry) => {
+    if (entry.query.includes('FROM newborn_runs')) return [{ id: 99, workspace_id: 2 }];
+    return [];
+  });
   await getNewbornCrossoverReport(qSql, {
     workspaceId: 2,
     linklessOnly: true,
@@ -969,5 +972,6 @@ test('Forensic 019 Regressions: zero null-rank KSP pollution, clean Top-N stale 
   const discRes = await updateNewbornCandidateStage(discSql, ['1100145015261315845'], 'discarded', { workspaceId: 2 });
   assert.equal(discRes.updated, 1);
   assert.ok(discSql.calls.some((c) => c.query.includes('UPDATE campaign_tracked_pins') && c.values.includes(2)));
-  assert.ok(discSql.calls.some((c) => c.query.includes('UPDATE newborn_daily_anchors nda')));
+  assert.equal(discSql.calls.some((c) => c.query.includes('newborn_daily_anchors')), false, 'Wave 3 must not query retired newborn_daily_anchors');
+  assert.ok(discSql.calls.some((c) => c.query.includes('DELETE FROM workspace_watchlist') && c.values.includes(2)));
 });

@@ -13,7 +13,12 @@ import {
 import { normalizeFolderMetadata, invalidateFolderCache } from './folders-crossover.mjs';
 import { ignoreAndRemoveSerpPin } from './displaced-and-tombstones.mjs';
 import { safeWaitUntil } from '../../http/security-and-response.mjs';
-import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId, resolveActivePinterestCookie } from '../workspaces/service.mjs';
+import {
+  DEFAULT_WORKSPACE_ID,
+  assertFolderInWorkspace,
+  parsePositiveWorkspaceId,
+  resolveActivePinterestCookie
+} from '../workspaces/service.mjs';
 
 /**
  * Canonical predicate for alive folder creators (Room 3 & folder rollups).
@@ -276,7 +281,8 @@ export async function listFolders(sql, { projectId = 'default', workspaceId = DE
       UNION
       SELECT LOWER(LTRIM(BTRIM(COALESCE(NULLIF(effective_creator_username, ''), NULLIF(origin_creator_username, ''), pinner_username)), '@')) AS clean_username
       FROM newborn_candidates
-      WHERE COALESCE(NULLIF(effective_creator_username, ''), NULLIF(origin_creator_username, ''), pinner_username) IS NOT NULL
+      WHERE workspace_id = ${wid}
+        AND COALESCE(NULLIF(effective_creator_username, ''), NULLIF(origin_creator_username, ''), pinner_username) IS NOT NULL
         AND (
           (COALESCE(creator_monthly_reach, 0) > 0 OR COALESCE(creator_profile_views, 0) > 0)
           AND NOT (COALESCE(creator_monthly_reach, 0) = 1 AND COALESCE(creator_profile_views, 0) = 1)
@@ -297,8 +303,12 @@ export async function listFolders(sql, { projectId = 'default', workspaceId = DE
       FROM keyword_folder_items kfi
       JOIN keyword_serp_positions ksp ON ksp.keyword_id = kfi.keyword_id
       JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
-      WHERE (ksp.is_displaced = FALSE AND ksp.rank_position IS NOT NULL AND ksp.rank_position >= 1)
-         OR ksp.is_displaced = TRUE
+      WHERE ((ksp.is_displaced = FALSE AND ksp.rank_position IS NOT NULL AND ksp.rank_position >= 1)
+         OR ksp.is_displaced = TRUE)
+        AND NOT EXISTS (
+          SELECT 1 FROM keyword_ignored_pins kip
+          WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+        )
       UNION ALL
       SELECT
         ctp.folder_id,
@@ -310,13 +320,15 @@ export async function listFolders(sql, { projectId = 'default', workspaceId = DE
       FROM campaign_tracked_pins ctp
       JOIN universal_master_pins ump ON ump.pin_id = ctp.pin_id
       WHERE ctp.is_active = TRUE
+        AND ctp.workspace_id = ${wid}
     ),
     pin_status AS (
       SELECT
         folder_id,
         pin_id,
         BOOL_OR(item_source = 'active') AS has_active,
-        BOOL_OR(item_source = 'vault') AS has_vault
+        BOOL_OR(item_source = 'vault') AS has_vault,
+        BOOL_OR(item_source = 'tracked') AS has_tracked
       FROM folder_pins
       GROUP BY folder_id, pin_id
     ),
@@ -325,7 +337,8 @@ export async function listFolders(sql, { projectId = 'default', workspaceId = DE
         folder_id,
         COUNT(*)::int AS unique_pins_count,
         COUNT(*) FILTER (WHERE has_active)::int AS active_pins_count,
-        COUNT(*) FILTER (WHERE NOT has_active AND has_vault)::int AS vault_pins_count
+        COUNT(*) FILTER (WHERE NOT has_active AND has_vault)::int AS vault_pins_count,
+        COUNT(*) FILTER (WHERE NOT has_active AND NOT has_vault AND has_tracked)::int AS tracked_only_pins_count
       FROM pin_status
       GROUP BY folder_id
     ),
@@ -361,6 +374,7 @@ export async function listFolders(sql, { projectId = 'default', workspaceId = DE
         COALESCE(pc.unique_pins_count, 0)::int AS unique_pins_count,
         COALESCE(pc.active_pins_count, 0)::int AS active_pins_count,
         COALESCE(pc.vault_pins_count, 0)::int AS vault_pins_count,
+        COALESCE(pc.tracked_only_pins_count, 0)::int AS tracked_only_pins_count,
         COALESCE(ec.domain_count, 0)::int AS domain_count,
         COALESCE(ec.discovered_creator_count, 0)::int AS discovered_creator_count
       FROM pin_counts pc
@@ -388,6 +402,7 @@ export async function listFolders(sql, { projectId = 'default', workspaceId = DE
       COALESCE(cs.unique_pins_count, 0) AS total_unique_pins,
       COALESCE(cs.active_pins_count, 0) AS active_pins_count,
       COALESCE(cs.vault_pins_count, 0) AS vault_pins_count,
+      COALESCE(cs.tracked_only_pins_count, 0) AS tracked_only_pins_count,
       COALESCE(cs.discovered_creator_count, 0) AS discovered_creator_count,
       COALESCE(
         (
@@ -448,7 +463,8 @@ export async function listFolders(sql, { projectId = 'default', workspaceId = DE
         UNION
         SELECT LOWER(LTRIM(BTRIM(COALESCE(NULLIF(effective_creator_username, ''), NULLIF(origin_creator_username, ''), pinner_username)), '@')) AS clean_username
         FROM newborn_candidates
-        WHERE COALESCE(NULLIF(effective_creator_username, ''), NULLIF(origin_creator_username, ''), pinner_username) IS NOT NULL
+        WHERE workspace_id = ${wid}
+          AND COALESCE(NULLIF(effective_creator_username, ''), NULLIF(origin_creator_username, ''), pinner_username) IS NOT NULL
           AND (
             (COALESCE(creator_monthly_reach, 0) > 0 OR COALESCE(creator_profile_views, 0) > 0)
             AND NOT (COALESCE(creator_monthly_reach, 0) = 1 AND COALESCE(creator_profile_views, 0) = 1)
@@ -469,8 +485,12 @@ export async function listFolders(sql, { projectId = 'default', workspaceId = DE
         FROM keyword_folder_items kfi
         JOIN keyword_serp_positions ksp ON ksp.keyword_id = kfi.keyword_id
         JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
-        WHERE (ksp.is_displaced = FALSE AND ksp.rank_position IS NOT NULL AND ksp.rank_position >= 1)
-           OR ksp.is_displaced = TRUE
+        WHERE ((ksp.is_displaced = FALSE AND ksp.rank_position IS NOT NULL AND ksp.rank_position >= 1)
+           OR ksp.is_displaced = TRUE)
+          AND NOT EXISTS (
+            SELECT 1 FROM keyword_ignored_pins kip
+            WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+          )
         UNION ALL
         SELECT
           ctp.folder_id,
@@ -488,7 +508,8 @@ export async function listFolders(sql, { projectId = 'default', workspaceId = DE
           folder_id,
           pin_id,
           BOOL_OR(item_source = 'active') AS has_active,
-          BOOL_OR(item_source = 'vault') AS has_vault
+          BOOL_OR(item_source = 'vault') AS has_vault,
+          BOOL_OR(item_source = 'tracked') AS has_tracked
         FROM folder_pins
         GROUP BY folder_id, pin_id
       ),
@@ -497,7 +518,8 @@ export async function listFolders(sql, { projectId = 'default', workspaceId = DE
           folder_id,
           COUNT(*)::int AS unique_pins_count,
           COUNT(*) FILTER (WHERE has_active)::int AS active_pins_count,
-          COUNT(*) FILTER (WHERE NOT has_active AND has_vault)::int AS vault_pins_count
+          COUNT(*) FILTER (WHERE NOT has_active AND has_vault)::int AS vault_pins_count,
+          COUNT(*) FILTER (WHERE NOT has_active AND NOT has_vault AND has_tracked)::int AS tracked_only_pins_count
         FROM pin_status
         GROUP BY folder_id
       ),
@@ -531,6 +553,7 @@ export async function listFolders(sql, { projectId = 'default', workspaceId = DE
           COALESCE(pc.unique_pins_count, 0)::int AS unique_pins_count,
           COALESCE(pc.active_pins_count, 0)::int AS active_pins_count,
           COALESCE(pc.vault_pins_count, 0)::int AS vault_pins_count,
+          COALESCE(pc.tracked_only_pins_count, 0)::int AS tracked_only_pins_count,
           COALESCE(ec.domain_count, 0)::int AS domain_count,
           COALESCE(ec.discovered_creator_count, 0)::int AS discovered_creator_count
         FROM pin_counts pc
@@ -555,6 +578,7 @@ export async function listFolders(sql, { projectId = 'default', workspaceId = DE
         COALESCE(cs.unique_pins_count, 0) AS total_unique_pins,
         COALESCE(cs.active_pins_count, 0) AS active_pins_count,
         COALESCE(cs.vault_pins_count, 0) AS vault_pins_count,
+        COALESCE(cs.tracked_only_pins_count, 0) AS tracked_only_pins_count,
         COALESCE(cs.discovered_creator_count, 0) AS discovered_creator_count,
         COALESCE(
           (
@@ -589,6 +613,7 @@ export async function listFolders(sql, { projectId = 'default', workspaceId = DE
     total_unique_pins: Number(r.total_unique_pins || r.pin_count || 0),
     active_pins_count: Number(r.active_pins_count || 0),
     vault_pins_count: Number(r.vault_pins_count || 0),
+    tracked_only_pins_count: Number(r.tracked_only_pins_count || 0),
     discovered_creator_count: Number(r.discovered_creator_count || 0)
   }));
 }
@@ -641,7 +666,8 @@ export async function getFolder(sql, folderId, { workspaceId = DEFAULT_WORKSPACE
         UNION
         SELECT LOWER(LTRIM(BTRIM(COALESCE(NULLIF(effective_creator_username, ''), NULLIF(origin_creator_username, ''), pinner_username)), '@')) AS clean_username
         FROM newborn_candidates
-        WHERE COALESCE(NULLIF(effective_creator_username, ''), NULLIF(origin_creator_username, ''), pinner_username) IS NOT NULL
+        WHERE workspace_id = ${wid}
+          AND COALESCE(NULLIF(effective_creator_username, ''), NULLIF(origin_creator_username, ''), pinner_username) IS NOT NULL
           AND (
             (COALESCE(creator_monthly_reach, 0) > 0 OR COALESCE(creator_profile_views, 0) > 0)
             AND NOT (COALESCE(creator_monthly_reach, 0) = 1 AND COALESCE(creator_profile_views, 0) = 1)
@@ -664,6 +690,10 @@ export async function getFolder(sql, folderId, { workspaceId = DEFAULT_WORKSPACE
         JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
         WHERE kfi.folder_id = ${fid}
           AND ((ksp.is_displaced = FALSE AND ksp.rank_position IS NOT NULL AND ksp.rank_position >= 1) OR ksp.is_displaced = TRUE)
+          AND NOT EXISTS (
+            SELECT 1 FROM keyword_ignored_pins kip
+            WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+          )
         UNION ALL
         SELECT
           ctp.folder_id,
@@ -675,6 +705,7 @@ export async function getFolder(sql, folderId, { workspaceId = DEFAULT_WORKSPACE
         FROM campaign_tracked_pins ctp
         JOIN universal_master_pins ump ON ump.pin_id = ctp.pin_id
         WHERE ctp.folder_id = ${fid}
+          AND ctp.workspace_id = ${wid}
           AND ctp.is_active = TRUE
       ),
       pin_status AS (
@@ -682,7 +713,8 @@ export async function getFolder(sql, folderId, { workspaceId = DEFAULT_WORKSPACE
           folder_id,
           pin_id,
           BOOL_OR(item_source = 'active') AS has_active,
-          BOOL_OR(item_source = 'vault') AS has_vault
+          BOOL_OR(item_source = 'vault') AS has_vault,
+          BOOL_OR(item_source = 'tracked') AS has_tracked
         FROM folder_pins
         GROUP BY folder_id, pin_id
       ),
@@ -691,7 +723,8 @@ export async function getFolder(sql, folderId, { workspaceId = DEFAULT_WORKSPACE
           folder_id,
           COUNT(*)::int AS unique_pins_count,
           COUNT(*) FILTER (WHERE has_active)::int AS active_pins_count,
-          COUNT(*) FILTER (WHERE NOT has_active AND has_vault)::int AS vault_pins_count
+          COUNT(*) FILTER (WHERE NOT has_active AND has_vault)::int AS vault_pins_count,
+          COUNT(*) FILTER (WHERE NOT has_active AND NOT has_vault AND has_tracked)::int AS tracked_only_pins_count
         FROM pin_status
         GROUP BY folder_id
       ),
@@ -727,6 +760,7 @@ export async function getFolder(sql, folderId, { workspaceId = DEFAULT_WORKSPACE
           COALESCE(pc.unique_pins_count, 0)::int AS unique_pins_count,
           COALESCE(pc.active_pins_count, 0)::int AS active_pins_count,
           COALESCE(pc.vault_pins_count, 0)::int AS vault_pins_count,
+          COALESCE(pc.tracked_only_pins_count, 0)::int AS tracked_only_pins_count,
           COALESCE(ec.domain_count, 0)::int AS domain_count,
           COALESCE(ec.discovered_creator_count, 0)::int AS discovered_creator_count
         FROM pin_counts pc
@@ -743,6 +777,7 @@ export async function getFolder(sql, folderId, { workspaceId = DEFAULT_WORKSPACE
         COALESCE(cs.unique_pins_count, 0) AS total_unique_pins,
         COALESCE(cs.active_pins_count, 0) AS active_pins_count,
         COALESCE(cs.vault_pins_count, 0) AS vault_pins_count,
+        COALESCE(cs.tracked_only_pins_count, 0) AS tracked_only_pins_count,
         COALESCE(cs.discovered_creator_count, 0) AS discovered_creator_count
       FROM keyword_folders f
       LEFT JOIN kw_counts kw ON kw.folder_id = f.id
@@ -792,7 +827,8 @@ export async function getFolder(sql, folderId, { workspaceId = DEFAULT_WORKSPACE
         UNION
         SELECT LOWER(LTRIM(BTRIM(COALESCE(NULLIF(effective_creator_username, ''), NULLIF(origin_creator_username, ''), pinner_username)), '@')) AS clean_username
         FROM newborn_candidates
-        WHERE COALESCE(NULLIF(effective_creator_username, ''), NULLIF(origin_creator_username, ''), pinner_username) IS NOT NULL
+        WHERE workspace_id = ${wid}
+          AND COALESCE(NULLIF(effective_creator_username, ''), NULLIF(origin_creator_username, ''), pinner_username) IS NOT NULL
           AND (
             (COALESCE(creator_monthly_reach, 0) > 0 OR COALESCE(creator_profile_views, 0) > 0)
             AND NOT (COALESCE(creator_monthly_reach, 0) = 1 AND COALESCE(creator_profile_views, 0) = 1)
@@ -815,6 +851,10 @@ export async function getFolder(sql, folderId, { workspaceId = DEFAULT_WORKSPACE
         JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
         WHERE kfi.folder_id = ${fid}
           AND ((ksp.is_displaced = FALSE AND ksp.rank_position IS NOT NULL AND ksp.rank_position >= 1) OR ksp.is_displaced = TRUE)
+          AND NOT EXISTS (
+            SELECT 1 FROM keyword_ignored_pins kip
+            WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+          )
         UNION ALL
         SELECT
           ctp.folder_id,
@@ -833,7 +873,8 @@ export async function getFolder(sql, folderId, { workspaceId = DEFAULT_WORKSPACE
           folder_id,
           pin_id,
           BOOL_OR(item_source = 'active') AS has_active,
-          BOOL_OR(item_source = 'vault') AS has_vault
+          BOOL_OR(item_source = 'vault') AS has_vault,
+          BOOL_OR(item_source = 'tracked') AS has_tracked
         FROM folder_pins
         GROUP BY folder_id, pin_id
       ),
@@ -842,7 +883,8 @@ export async function getFolder(sql, folderId, { workspaceId = DEFAULT_WORKSPACE
           folder_id,
           COUNT(*)::int AS unique_pins_count,
           COUNT(*) FILTER (WHERE has_active)::int AS active_pins_count,
-          COUNT(*) FILTER (WHERE NOT has_active AND has_vault)::int AS vault_pins_count
+          COUNT(*) FILTER (WHERE NOT has_active AND has_vault)::int AS vault_pins_count,
+          COUNT(*) FILTER (WHERE NOT has_active AND NOT has_vault AND has_tracked)::int AS tracked_only_pins_count
         FROM pin_status
         GROUP BY folder_id
       ),
@@ -876,6 +918,7 @@ export async function getFolder(sql, folderId, { workspaceId = DEFAULT_WORKSPACE
           COALESCE(pc.unique_pins_count, 0)::int AS unique_pins_count,
           COALESCE(pc.active_pins_count, 0)::int AS active_pins_count,
           COALESCE(pc.vault_pins_count, 0)::int AS vault_pins_count,
+          COALESCE(pc.tracked_only_pins_count, 0)::int AS tracked_only_pins_count,
           COALESCE(ec.domain_count, 0)::int AS domain_count,
           COALESCE(ec.discovered_creator_count, 0)::int AS discovered_creator_count
         FROM pin_counts pc
@@ -892,6 +935,7 @@ export async function getFolder(sql, folderId, { workspaceId = DEFAULT_WORKSPACE
         COALESCE(cs.unique_pins_count, 0) AS total_unique_pins,
         COALESCE(cs.active_pins_count, 0) AS active_pins_count,
         COALESCE(cs.vault_pins_count, 0) AS vault_pins_count,
+        COALESCE(cs.tracked_only_pins_count, 0) AS tracked_only_pins_count,
         COALESCE(cs.discovered_creator_count, 0) AS discovered_creator_count
       FROM keyword_folders f
       LEFT JOIN kw_counts kw ON kw.folder_id = f.id
@@ -962,6 +1006,7 @@ export async function getFolder(sql, folderId, { workspaceId = DEFAULT_WORKSPACE
     total_unique_pins: Number(folder.total_unique_pins || folder.pin_count || 0),
     active_pins_count: Number(folder.active_pins_count || 0),
     vault_pins_count: Number(folder.vault_pins_count || 0),
+    tracked_only_pins_count: Number(folder.tracked_only_pins_count || 0),
     discovered_creator_count: Number(folder.discovered_creator_count || 0),
     item_count: resolvedCount,
     items
@@ -1223,10 +1268,12 @@ export async function deleteFolder(sql, folderId, { workspaceId = DEFAULT_WORKSP
 /**
  * Add keyword to folder
  */
-export async function addKeywordToFolder(sql, folderId, keywordId, notes = '') {
+export async function addKeywordToFolder(sql, folderId, keywordId, notes = '', { workspaceId = null } = {}) {
   const fid = Number(folderId);
   const kid = Number(keywordId);
   if (!fid || !kid) throw new Error('Invalid folderId or keywordId');
+  const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
+  await assertFolderInWorkspace(sql, fid, wid);
 
   const [item] = await sql`
     INSERT INTO keyword_folder_items (
@@ -1248,19 +1295,21 @@ export async function addKeywordToFolder(sql, folderId, keywordId, notes = '') {
   await sql`
     UPDATE keyword_folders 
     SET updated_at = NOW() 
-    WHERE id = ${fid};
+    WHERE id = ${fid} AND workspace_id = ${wid};
   `;
 
-  invalidateFolderCache(fid);
+  invalidateFolderCache(fid, wid);
   return item;
 }
 
 /**
  * Batch add keywords to folder
  */
-export async function batchAddKeywordsToFolder(sql, folderId, keywordIds = []) {
+export async function batchAddKeywordsToFolder(sql, folderId, keywordIds = [], { workspaceId = null } = {}) {
   const fid = Number(folderId);
   if (!fid) throw new Error('Invalid folder ID');
+  const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
+  await assertFolderInWorkspace(sql, fid, wid);
   const validKids = (keywordIds || []).map(Number).filter(Boolean);
   if (!validKids.length) return { added: 0 };
 
@@ -1282,7 +1331,7 @@ export async function batchAddKeywordsToFolder(sql, folderId, keywordIds = []) {
   const buildUpdateQuery = (db) => db`
     UPDATE keyword_folders 
     SET updated_at = NOW() 
-    WHERE id = ${fid};
+    WHERE id = ${fid} AND workspace_id = ${wid};
   `;
 
   // [INVARIANT: ATOMIC-TRANSACTION-BUILDER]
@@ -1306,17 +1355,19 @@ export async function batchAddKeywordsToFolder(sql, folderId, keywordIds = []) {
     await buildUpdateQuery(sql);
   }
 
-  invalidateFolderCache(fid);
+  invalidateFolderCache(fid, wid);
   return { added: (inserted || []).length };
 }
 
 /**
  * Remove keyword from folder
  */
-export async function removeKeywordFromFolder(sql, folderId, keywordId) {
+export async function removeKeywordFromFolder(sql, folderId, keywordId, { workspaceId = null } = {}) {
   const fid = Number(folderId);
   const kid = Number(keywordId);
   if (!fid || !kid) throw new Error('Invalid folderId or keywordId');
+  const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
+  await assertFolderInWorkspace(sql, fid, wid);
 
   const [deleted] = await sql`
     DELETE FROM keyword_folder_items
@@ -1327,20 +1378,22 @@ export async function removeKeywordFromFolder(sql, folderId, keywordId) {
   await sql`
     UPDATE keyword_folders 
     SET updated_at = NOW() 
-    WHERE id = ${fid};
+    WHERE id = ${fid} AND workspace_id = ${wid};
   `;
 
-  invalidateFolderCache(fid);
+  invalidateFolderCache(fid, wid);
   return deleted;
 }
 
 /**
  * Batch remove keywords from folder (preserves global tracked_keywords & SERP history for other folders)
  */
-export async function batchRemoveKeywordsFromFolder(sql, folderId, keywordIds = []) {
+export async function batchRemoveKeywordsFromFolder(sql, folderId, keywordIds = [], { workspaceId = null } = {}) {
   const fid = Number(folderId);
   const cleanIds = [...new Set((Array.isArray(keywordIds) ? keywordIds : []).map(Number).filter(n => Number.isInteger(n) && n > 0))];
   if (!fid || cleanIds.length === 0) return { removed: 0, removed_ids: [] };
+  const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
+  await assertFolderInWorkspace(sql, fid, wid);
 
   const deletedRows = await sql`
     DELETE FROM keyword_folder_items
@@ -1351,10 +1404,10 @@ export async function batchRemoveKeywordsFromFolder(sql, folderId, keywordIds = 
   await sql`
     UPDATE keyword_folders
     SET updated_at = NOW()
-    WHERE id = ${fid};
+    WHERE id = ${fid} AND workspace_id = ${wid};
   `;
 
-  invalidateFolderCache(fid);
+  invalidateFolderCache(fid, wid);
   const removedIds = (deletedRows || []).map(r => Number(r.keyword_id)).filter(Boolean);
   return { removed: removedIds.length, removed_ids: removedIds };
 }
@@ -1363,9 +1416,11 @@ export async function batchRemoveKeywordsFromFolder(sql, folderId, keywordIds = 
  * Pin a domain to a campaign folder
  * // [INVARIANT: FOLDER-PINNED-DOMAINS]
  */
-export async function pinDomainToFolder(sql, folderId, domain, notes = '') {
+export async function pinDomainToFolder(sql, folderId, domain, notes = '', { workspaceId = null } = {}) {
   const fid = Number(folderId);
   if (!fid) throw new Error('Invalid folder ID');
+  const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
+  await assertFolderInWorkspace(sql, fid, wid);
   const cleanDomain = String(domain || '')
     .trim()
     .toLowerCase()
@@ -1396,19 +1451,21 @@ export async function pinDomainToFolder(sql, folderId, domain, notes = '') {
   await sql`
     UPDATE keyword_folders 
     SET updated_at = NOW() 
-    WHERE id = ${fid};
+    WHERE id = ${fid} AND workspace_id = ${wid};
   `;
 
-  invalidateFolderCache(fid);
+  invalidateFolderCache(fid, wid);
   return item;
 }
 
 /**
  * Unpin a domain from a campaign folder
  */
-export async function unpinDomainFromFolder(sql, folderId, domain) {
+export async function unpinDomainFromFolder(sql, folderId, domain, { workspaceId = null } = {}) {
   const fid = Number(folderId);
   if (!fid) throw new Error('Invalid folder ID');
+  const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
+  await assertFolderInWorkspace(sql, fid, wid);
   const cleanDomain = String(domain || '')
     .trim()
     .toLowerCase()
@@ -1427,19 +1484,21 @@ export async function unpinDomainFromFolder(sql, folderId, domain) {
   await sql`
     UPDATE keyword_folders 
     SET updated_at = NOW() 
-    WHERE id = ${fid};
+    WHERE id = ${fid} AND workspace_id = ${wid};
   `;
 
-  invalidateFolderCache(fid);
+  invalidateFolderCache(fid, wid);
   return deleted || { success: true, unpinned: cleanDomain };
 }
 
 /**
  * List all pinned domains for a campaign folder
  */
-export async function listFolderPinnedDomains(sql, folderId) {
+export async function listFolderPinnedDomains(sql, folderId, { workspaceId = null } = {}) {
   const fid = Number(folderId);
   if (!fid) return [];
+  const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
+  await assertFolderInWorkspace(sql, fid, wid);
 
   const rows = await sql`
     SELECT 
@@ -1469,10 +1528,12 @@ export const listPinnedDomains = listFolderPinnedDomains;
  * Link a creator (competitor) to a campaign folder
  * // [INVARIANT: FOLDER-COMPETITOR-ITEMS]
  */
-export async function linkCreatorToFolder(sql, folderId, competitorId) {
+export async function linkCreatorToFolder(sql, folderId, competitorId, { workspaceId = null } = {}) {
   const fid = Number(folderId);
   const cid = Number(competitorId);
   if (!fid || !cid) throw new Error('Invalid folderId or competitorId');
+  const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
+  await assertFolderInWorkspace(sql, fid, wid);
 
   const [item] = await sql`
     INSERT INTO folder_competitor_items (
@@ -1491,20 +1552,22 @@ export async function linkCreatorToFolder(sql, folderId, competitorId) {
   await sql`
     UPDATE keyword_folders 
     SET updated_at = NOW() 
-    WHERE id = ${fid};
+    WHERE id = ${fid} AND workspace_id = ${wid};
   `;
 
-  invalidateFolderCache(fid);
+  invalidateFolderCache(fid, wid);
   return item || { folder_id: fid, competitor_id: cid, already_linked: true };
 }
 
 /**
  * Unlink a creator from a campaign folder
  */
-export async function unlinkCreatorFromFolder(sql, folderId, competitorId) {
+export async function unlinkCreatorFromFolder(sql, folderId, competitorId, { workspaceId = null } = {}) {
   const fid = Number(folderId);
   const cid = Number(competitorId);
   if (!fid || !cid) throw new Error('Invalid folderId or competitorId');
+  const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
+  await assertFolderInWorkspace(sql, fid, wid);
 
   const [deleted] = await sql`
     DELETE FROM folder_competitor_items
@@ -1515,19 +1578,21 @@ export async function unlinkCreatorFromFolder(sql, folderId, competitorId) {
   await sql`
     UPDATE keyword_folders 
     SET updated_at = NOW() 
-    WHERE id = ${fid};
+    WHERE id = ${fid} AND workspace_id = ${wid};
   `;
 
-  invalidateFolderCache(fid);
+  invalidateFolderCache(fid, wid);
   return deleted || { success: true };
 }
 
 /**
  * List all creators linked to a campaign folder
  */
-export async function listFolderCreators(sql, folderId) {
+export async function listFolderCreators(sql, folderId, { workspaceId = null } = {}) {
   const fid = Number(folderId);
   if (!fid) return [];
+  const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
+  await assertFolderInWorkspace(sql, fid, wid);
 
   const rows = await sql`
     SELECT 
@@ -1566,7 +1631,7 @@ export async function listFolderCreators(sql, folderId) {
  * Auto-discover ranking creators in active SERP (WHERE is_displaced = FALSE)
  * and correlate with linked competitors (R3)
  */
-export async function listFolderCreatorsWithDiscovery(sql, folderId, { vaultScope = 'high_signal' } = {}) {
+export async function listFolderCreatorsWithDiscovery(sql, folderId, { vaultScope = 'high_signal', workspaceId = null } = {}) {
   const fid = Number(folderId);
   if (!fid) {
     return {
@@ -1587,6 +1652,8 @@ export async function listFolderCreatorsWithDiscovery(sql, folderId, { vaultScop
       }
     };
   }
+  const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
+  const verifiedFolder = await assertFolderInWorkspace(sql, fid, wid);
 
   // Extract unique alive creators from active SERP (WHERE is_displaced = FALSE), displaced vault pins, and active campaign_tracked_pins
   const rows = await sql`
@@ -1659,7 +1726,8 @@ export async function listFolderCreatorsWithDiscovery(sql, folderId, { vaultScop
         MAX(effective_creator_followers)::int AS follower_count,
         MAX(updated_at) AS last_synced_at
       FROM newborn_candidates
-      WHERE COALESCE(NULLIF(effective_creator_username, ''), NULLIF(origin_creator_username, ''), pinner_username) IS NOT NULL
+      WHERE workspace_id = ${wid}
+        AND COALESCE(NULLIF(effective_creator_username, ''), NULLIF(origin_creator_username, ''), pinner_username) IS NOT NULL
       GROUP BY 1
     )
     SELECT
@@ -1858,10 +1926,7 @@ export async function listFolderCreatorsWithDiscovery(sql, folderId, { vaultScop
   const totalDeltaImpressions24h = allRows.reduce((sum, r) => sum + Number(r.delta_views_24h || 0), 0);
   const totalDeltaPins24h = allRows.reduce((sum, r) => sum + Number(r.delta_pins_24h || 0), 0);
 
-  const [folderMetaRow] = await sql`
-    SELECT metadata FROM keyword_folders WHERE id = ${fid} LIMIT 1;
-  `.catch(() => []);
-  const folderMeta = normalizeFolderMetadata(folderMetaRow?.metadata);
+  const folderMeta = normalizeFolderMetadata(verifiedFolder?.metadata);
   const autoDiscoverCreatorsEnabled = folderMeta.auto_discover_creators !== false;
 
   return {
@@ -1900,9 +1965,11 @@ export async function autoDiscoverFolderCreators(sql, folderId, options = {}) {
 /**
  * Toggle creator tracking between auto-discovered and actively tracked
  */
-export async function toggleFolderCreatorTracking(sql, folderId, competitorIdOrUsername, { linkOnly = false } = {}) {
+export async function toggleFolderCreatorTracking(sql, folderId, competitorIdOrUsername, { linkOnly = false, workspaceId = null } = {}) {
   const fid = Number(folderId);
   if (!fid) throw new Error('Invalid folder ID');
+  const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
+  await assertFolderInWorkspace(sql, fid, wid);
 
   let competitorId = Number(competitorIdOrUsername);
   if (!competitorId && typeof competitorIdOrUsername === 'string') {
@@ -1920,7 +1987,8 @@ export async function toggleFolderCreatorTracking(sql, folderId, competitorIdOrU
             MAX(effective_creator_followers)::int AS follower_count,
             MAX(updated_at) AS last_synced_at
           FROM newborn_candidates
-          WHERE LOWER(LTRIM(BTRIM(COALESCE(NULLIF(effective_creator_username, ''), NULLIF(origin_creator_username, ''), pinner_username)), '@')) = ${cleanUser}
+          WHERE workspace_id = ${wid}
+            AND LOWER(LTRIM(BTRIM(COALESCE(NULLIF(effective_creator_username, ''), NULLIF(origin_creator_username, ''), pinner_username)), '@')) = ${cleanUser}
         )
         INSERT INTO competitor_profiles (
           username, display_name, account_type, is_active,
@@ -1968,10 +2036,10 @@ export async function toggleFolderCreatorTracking(sql, folderId, competitorIdOrU
     if (linkOnly) {
       return { success: true, is_tracked: true, auto_discovered: false, already_linked: true, folder_id: fid, competitor_id: competitorId };
     }
-    await unlinkCreatorFromFolder(sql, fid, competitorId);
+    await unlinkCreatorFromFolder(sql, fid, competitorId, { workspaceId: wid });
     return { success: true, is_tracked: false, auto_discovered: true, folder_id: fid, competitor_id: competitorId };
   } else {
-    await linkCreatorToFolder(sql, fid, competitorId);
+    await linkCreatorToFolder(sql, fid, competitorId, { workspaceId: wid });
     return { success: true, is_tracked: true, auto_discovered: false, folder_id: fid, competitor_id: competitorId };
   }
 }
@@ -1986,12 +2054,8 @@ export async function bulkPulseTrackFolderCreators(sql, folderId, options = {}, 
   const fid = Number(folderId);
   if (!fid) throw new Error('Invalid folder ID');
 
-  const [folder] = await sql`
-    SELECT id, name, workspace_id, metadata FROM keyword_folders WHERE id = ${fid} LIMIT 1;
-  `;
-  if (!folder) throw new Error(`Folder ${fid} not found`);
-
-  const effectiveWid = Number(workspaceId || folder.workspace_id || DEFAULT_WORKSPACE_ID);
+  const effectiveWid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
+  const folder = await assertFolderInWorkspace(sql, fid, effectiveWid);
   const resolvedCookieObj = await resolveActivePinterestCookie(sql, { workspaceId: effectiveWid, env })
     .catch(() => ({ rawCookie: '' }));
   const wsCookie = String(resolvedCookieObj?.rawCookie || '').trim();
@@ -2039,7 +2103,8 @@ export async function bulkPulseTrackFolderCreators(sql, folderId, options = {}, 
           MAX(COALESCE(creator_monthly_reach, 0))::bigint AS monthly_reach,
           MAX(COALESCE(creator_profile_views, 0))::bigint AS profile_views
         FROM newborn_candidates
-        WHERE COALESCE(NULLIF(effective_creator_username, ''), NULLIF(origin_creator_username, ''), pinner_username) IS NOT NULL
+        WHERE workspace_id = ${effectiveWid}
+          AND COALESCE(NULLIF(effective_creator_username, ''), NULLIF(origin_creator_username, ''), pinner_username) IS NOT NULL
         GROUP BY 1
       )
       SELECT fh.username
@@ -2201,7 +2266,7 @@ export async function autoDiscoverFolderCreatorsForKeyword(sql, keywordId) {
   if (!kid) return { discovered: 0 };
 
   const folders = await sql`
-    SELECT f.id, f.name, f.metadata
+    SELECT f.id, f.name, f.metadata, f.workspace_id
     FROM keyword_folder_items kfi
     JOIN keyword_folders f ON f.id = kfi.folder_id
     WHERE kfi.keyword_id = ${kid};
@@ -2223,6 +2288,7 @@ export async function autoDiscoverFolderCreatorsForKeyword(sql, keywordId) {
     }
 
     const fid = folder.id;
+    const folderWid = Number(folder.workspace_id || 1);
     const customLabel = `SERP Auto • ${folder.name || 'Folder ' + fid}`;
 
     // Link ONLY existing alive competitor_profiles OR handles with verified non-dead Newborn telemetry.
@@ -2234,6 +2300,10 @@ export async function autoDiscoverFolderCreatorsForKeyword(sql, keywordId) {
         JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
         WHERE ksp.keyword_id = ${kid}
           AND ksp.is_displaced IS FALSE
+          AND NOT EXISTS (
+            SELECT 1 FROM keyword_ignored_pins kip
+            WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+          )
           AND ump.creator_username IS NOT NULL AND BTRIM(ump.creator_username) <> ''
           AND LOWER(LTRIM(BTRIM(ump.creator_username), '@')) NOT IN ('uploaded by user', 'uploaded by pinner', 'pinterest', 'anonymous')
       ),
@@ -2246,7 +2316,8 @@ export async function autoDiscoverFolderCreatorsForKeyword(sql, keywordId) {
           MAX(nc.effective_creator_followers)::int AS follower_count
         FROM ranked_creators rc
         JOIN newborn_candidates nc
-          ON LOWER(LTRIM(BTRIM(COALESCE(NULLIF(nc.effective_creator_username, ''), NULLIF(nc.origin_creator_username, ''), nc.pinner_username)), '@')) = rc.username
+          ON nc.workspace_id = ${folderWid}
+         AND LOWER(LTRIM(BTRIM(COALESCE(NULLIF(nc.effective_creator_username, ''), NULLIF(nc.origin_creator_username, ''), nc.pinner_username)), '@')) = rc.username
         WHERE NOT EXISTS (
           SELECT 1 FROM competitor_profiles cp_ex
           WHERE LOWER(LTRIM(BTRIM(cp_ex.username), '@')) = rc.username
@@ -2348,8 +2419,15 @@ export async function getPruningCandidates(sql, folderId, options = {}) {
     maxSaves = null,
     maxRepins = null,
     skipRisingVelocity = true,
-    skip_rising_velocity
+    skip_rising_velocity,
+    workspaceId = null,
+    _folderVerified = false
   } = options;
+
+  if (!_folderVerified) {
+    const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
+    await assertFolderInWorkspace(sql, fid, wid);
+  }
 
   const validKids = (Array.isArray(keywordIds) ? keywordIds : String(keywordIds).split(',')).map(Number).filter((n) => Number.isInteger(n) && n > 0);
   const targetScope = String(scope || 'displaced').trim().toLowerCase();
@@ -2475,6 +2553,8 @@ export async function pruneFolderPins(sql, folderId, options = {}, context = {})
   if (!fid || !Number.isInteger(fid) || fid <= 0) {
     throw makeHttpError('Invalid folder ID', 400);
   }
+  const wid = parsePositiveWorkspaceId(context?.workspaceId ?? options?.workspaceId) || DEFAULT_WORKSPACE_ID;
+  await assertFolderInWorkspace(sql, fid, wid);
 
   const {
     dryRun = true,
@@ -2530,7 +2610,9 @@ export async function pruneFolderPins(sql, folderId, options = {}, context = {})
     minPinAgeDays: resolvedMinPinAge,
     maxSaves: resolvedMaxSaves,
     maxRepins: resolvedMaxRepins,
-    skipRisingVelocity: resolvedSkipRising
+    skipRisingVelocity: resolvedSkipRising,
+    workspaceId: wid,
+    _folderVerified: true
   });
 
   if (isDryRun) {
@@ -2590,49 +2672,64 @@ export async function pruneFolderPins(sql, folderId, options = {}, context = {})
   const prunePinIds = uniquePairs.map(p => p.pin_id);
   const uniquePinIds = [...new Set(prunePinIds)];
 
-  // A & B. Tombstone in keyword_ignored_pins and delete from keyword_serp_positions using atomic paired UNNEST tuple deletion
+  // A, B & C. Atomically tombstone in keyword_ignored_pins, delete from keyword_serp_positions,
+  // and remove orphaned search-tracked rows from campaign_tracked_pins inside ONE transaction.
   // [INVARIANT: ATOMIC-UNNEST-TUPLE-DELETION]
   let deletedCount = 0;
   let deletedUniquePinsCount = 0;
-  if (pruneKeywordIds.length > 0) {
-    const removeResult = await ignoreAndRemoveSerpPin(sql, {
-      pairs: uniquePairs,
-      reason: 'folder_smart_pruning'
-    });
-    deletedCount = Number(removeResult?.deletedCount ?? 0);
-    deletedUniquePinsCount = Array.isArray(removeResult?.deletedPinIds)
-      ? removeResult.deletedPinIds.length
-      : (deletedCount > 0 ? Math.min(uniquePinIds.length, deletedCount) : 0);
-  }
-
-  // C. Remove orphaned search-tracked rows from campaign_tracked_pins when no active folder SERP link remains
   let untrackedCampaignPins = 0;
-  if (uniquePinIds.length > 0) {
-    try {
-      const untrackedRows = await sql`
-        DELETE FROM campaign_tracked_pins ctp
-        WHERE ctp.folder_id = ${fid}
-          AND ctp.source_type = 'search'
-          AND ctp.pin_id = ANY(${uniquePinIds}::text[])
-          AND NOT EXISTS (
-            SELECT 1
-            FROM keyword_folder_items kfi
-            JOIN keyword_serp_positions ksp ON ksp.keyword_id = kfi.keyword_id
-            WHERE kfi.folder_id = ${fid}
-              AND ksp.pin_id = ctp.pin_id
-              AND ksp.is_displaced = FALSE
-          )
-        RETURNING ctp.pin_id;
-      `;
-      untrackedCampaignPins = Array.isArray(untrackedRows) ? untrackedRows.length : 0;
-    } catch (err) {
-      const code = String(err?.code || err?.cause?.code || '');
-      if (code !== '42P01') throw err;
+  const runInTx = async (fn) => (typeof sql?.begin === 'function' ? sql.begin(fn) : fn(sql));
+  await runInTx(async (tx) => {
+    if (pruneKeywordIds.length > 0) {
+      const removeResult = await ignoreAndRemoveSerpPin(tx, {
+        pairs: uniquePairs,
+        reason: 'folder_smart_pruning',
+        inTransaction: true
+      });
+      deletedCount = Number(removeResult?.deletedCount ?? 0);
+      deletedUniquePinsCount = Array.isArray(removeResult?.deletedPinIds)
+        ? removeResult.deletedPinIds.length
+        : (deletedCount > 0 ? Math.min(uniquePinIds.length, deletedCount) : 0);
     }
-  }
 
-  // D. Invalidate in-memory crossover cache (workspace-scoped when provided)
-  invalidateFolderCache(fid, context?.workspaceId ?? null);
+    if (uniquePinIds.length > 0) {
+      const canSavepoint = typeof tx?.unsafe === 'function';
+      if (canSavepoint) await tx.unsafe('SAVEPOINT sp_prune_ctp;');
+      try {
+        const untrackedRows = await tx`
+          DELETE FROM campaign_tracked_pins ctp
+          WHERE ctp.folder_id = ${fid}
+            AND ctp.workspace_id = ${wid}
+            AND ctp.source_type = 'search'
+            AND ctp.pin_id = ANY(${uniquePinIds}::text[])
+            AND NOT EXISTS (
+              SELECT 1
+              FROM keyword_folder_items kfi
+              JOIN keyword_serp_positions ksp ON ksp.keyword_id = kfi.keyword_id
+              WHERE kfi.folder_id = ${fid}
+                AND ksp.pin_id = ctp.pin_id
+                AND ksp.is_displaced = FALSE
+                AND ksp.rank_position IS NOT NULL
+                AND ksp.rank_position >= 1
+                AND NOT EXISTS (
+                  SELECT 1 FROM keyword_ignored_pins kip
+                  WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+                )
+            )
+          RETURNING ctp.pin_id;
+        `;
+        if (canSavepoint) await tx.unsafe('RELEASE SAVEPOINT sp_prune_ctp;');
+        untrackedCampaignPins = Array.isArray(untrackedRows) ? untrackedRows.length : 0;
+      } catch (err) {
+        if (canSavepoint) await tx.unsafe('ROLLBACK TO SAVEPOINT sp_prune_ctp;');
+        const code = String(err?.code || err?.cause?.code || '');
+        if (code !== '42P01') throw err;
+      }
+    }
+  });
+
+  // D. Invalidate in-memory crossover cache (workspace-scoped)
+  invalidateFolderCache(fid, wid);
 
   return {
     success: true,

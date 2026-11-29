@@ -253,7 +253,7 @@ export function mergePinIntoMap(pinMap, row, sourceTag, keywordFoldersMap = null
     if (rowRepins > p.repin_count) p.repin_count = rowRepins;
     if (rowVel > p.daily_save_velocity) p.daily_save_velocity = rowVel;
     if (rowDeltaSaves > p.delta_saves_24h) p.delta_saves_24h = rowDeltaSaves;
-    const isPrimaryPin = p.sources.includes('active_serp') || p.sources.includes('vault_surge');
+    const isPrimaryPin = p.sources.includes('active_serp') || p.sources.includes('vault_surge') || p.sources.includes('campaign_tracked');
     const isIncomingSecondary = sourceTag === 'creator_feed' || sourceTag === 'pinarchive_winner';
     if (rowDeltaRepins > p.delta_repins_24h && !(isPrimaryPin && isIncomingSecondary)) {
       p.delta_repins_24h = rowDeltaRepins;

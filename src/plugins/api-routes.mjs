@@ -332,7 +332,9 @@ export async function apiRoutesPlugin(app, options = {}) {
               workspaceId,
               jsonResponse: boundJsonResponse,
               methodNotAllowedResponse: boundMethodNotAllowed,
-              invalidateEdgeCache
+              invalidateEdgeCache,
+              invalidateFolderCache,
+              invalidateGlobalPulseCache
             });
             if (workspacesRes) return workspacesRes;
           }

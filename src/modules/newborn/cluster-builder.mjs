@@ -28,6 +28,7 @@ import {
   harvestGrowingTrendsSurface,
   resolveIdeaPageIntelligence
 } from './surfaces.mjs';
+import { assertFolderInWorkspace } from '../workspaces/service.mjs';
 
 const TREND_TABS = Object.freeze(['growing', 'seasonal', 'monthly', 'yearly']);
 
@@ -541,6 +542,23 @@ export async function buildNewbornKeywordCluster(sql, options = {}) {
     throw err;
   }
 
+  const rawFolderId = options.folderId ?? options.folder_id ?? null;
+  const wid = Number.isInteger(Number(options.workspaceId ?? options.workspace_id)) && Number(options.workspaceId ?? options.workspace_id) > 0
+    ? Number(options.workspaceId ?? options.workspace_id)
+    : 1;
+  let fid = null;
+  if (rawFolderId !== null && rawFolderId !== '') {
+    fid = Number(rawFolderId);
+    if (!Number.isInteger(fid) || fid <= 0) {
+      const err = new Error('Valid positive integer folder_id is required.');
+      err.status = 400;
+      throw err;
+    }
+    if (sql && typeof sql === 'function') {
+      await assertFolderInWorkspace(sql, fid, wid);
+    }
+  }
+
   const country = /^[A-Z]{2}$/.test(String(options.country || '').toUpperCase())
     ? String(options.country).toUpperCase()
     : 'US';
@@ -727,9 +745,6 @@ export async function buildNewbornKeywordCluster(sql, options = {}) {
     failed_volume_count: failedVolumeCount,
     phase1_rate_limited: Boolean(enrichStats?.rateLimited)
   });
-
-  const wid = Number.isInteger(Number(options.workspaceId)) && Number(options.workspaceId) > 0 ? Number(options.workspaceId) : 1;
-  const fid = options.folderId !== null && options.folderId !== undefined && Number(options.folderId) > 0 ? Number(options.folderId) : null;
 
   let effectiveIdeaPage = ideaPageRes || {};
   const enrichedSeedRow = mergedKeywords.find((k) => k.keyword === seedKeyword);

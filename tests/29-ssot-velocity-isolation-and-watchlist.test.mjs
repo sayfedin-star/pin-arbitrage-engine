@@ -180,8 +180,7 @@ test('Anomaly 1B: buildFolderCrossoverMatrix isolates competitor_profiles strict
         q.includes('JOIN keyword_folders'),
         'competitor_profiles enrichment MUST join keyword_folders for workspace scoping'
       );
-      const [folderIdParam, widParam1, widParam2, usernamesParam] = values;
-      const effectiveWid = widParam1 ?? widParam2 ?? null;
+      const [folderIdParam, effectiveWid, usernamesParam] = values;
       const wantedUsers = new Set((usernamesParam || []).map((u) => String(u).toLowerCase()));
       return competitorProfiles.filter((cp) => {
         if (!wantedUsers.has(cp.username.toLowerCase())) return false;

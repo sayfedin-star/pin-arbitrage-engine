@@ -111,9 +111,10 @@ test('Bug 1: removeCampaignTrackedPin detaches promoted newborn_candidates and n
     executed.some((q) => q.text.includes('UPDATE newborn_candidates') && q.text.includes('folder_id = NULL')),
     'should detach newborn_candidates.folder_id'
   );
-  assert.ok(
-    executed.some((q) => q.text.includes('UPDATE newborn_daily_anchors') && q.text.includes('folder_id = NULL')),
-    'should detach newborn_daily_anchors.folder_id'
+  assert.equal(
+    executed.some((q) => q.text.includes('newborn_daily_anchors')),
+    false,
+    'Wave 3 retires newborn_daily_anchors runtime queries'
   );
 });
 

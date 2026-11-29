@@ -732,6 +732,9 @@ test('Wave 6G [8]: Upsert SQL integrity, root_age_verified truthfulness, pages_s
 test('Wave 6G [9]: Queries expose run_surface/filters/shares sort/entity decode, run_id bypasses 10s cache, and Pull Account persists pin metadata', async () => {
   // A. listNewbornCandidates + getNewbornCandidateDossier
   const querySql = makeFakeSql((entry) => {
+    if (entry.query.includes('FROM newborn_runs')) {
+      return [{ id: 24, workspace_id: 1 }];
+    }
     if (entry.query.includes('SELECT COUNT(*)::int AS total')) {
       return [{ total: 1 }];
     }
@@ -750,7 +753,7 @@ test('Wave 6G [9]: Queries expose run_surface/filters/shares sort/entity decode,
         visual_annotations: [{ name: 'Quick &amp; Easy', url: '/ideas/quick-easy/1/' }]
       }];
     }
-    if (entry.query.includes('SELECT * FROM newborn_candidates WHERE pin_id')) {
+    if (entry.query.includes('FROM newborn_candidates') && entry.query.includes('pin_id =') && !entry.query.includes('FROM newborn_candidates nc')) {
       return [{
         pin_id: '860000000000001',
         title: 'Best Pasta &amp; Sauce',
@@ -807,6 +810,7 @@ test('Wave 6G [9]: Queries expose run_surface/filters/shares sort/entity decode,
   let dbHits = 0;
   let cacheHits = 0;
   const routeSql = makeFakeSql((entry) => {
+    if (entry.query.includes('FROM newborn_runs')) return [{ id: 24, workspace_id: 1 }];
     if (entry.query.includes('SELECT COUNT(*)::int AS total')) return [{ total: dbHits }];
     if (entry.query.includes('FROM newborn_candidates nc')) {
       dbHits += 1;
@@ -847,7 +851,7 @@ test('Wave 6G [9]: Queries expose run_surface/filters/shares sort/entity decode,
   // C. fetchNewbornCandidateAccounts hydrates unhydrated row even if username already exists, and persists full metadata
   let pinResourceCalled = false;
   const accSql = makeFakeSql((entry) => {
-    if (entry.query.includes('FROM newborn_candidates') && entry.query.includes('WHERE pin_id = ANY')) {
+    if (entry.query.includes('FROM newborn_candidates') && entry.query.includes('pin_id = ANY')) {
       return [{
         pin_id: '870000000000001',
         effective_creator_username: 'knowncreator',
@@ -919,7 +923,7 @@ test('Wave 6G [9]: Queries expose run_surface/filters/shares sort/entity decode,
 
   // D. Even if UserResource fails (!u branch), newly hydrated pin must still persist recomputed upload_provenance
   const noUserSql = makeFakeSql((entry) => {
-    if (entry.query.includes('FROM newborn_candidates') && entry.query.includes('WHERE pin_id = ANY')) {
+    if (entry.query.includes('FROM newborn_candidates') && entry.query.includes('pin_id = ANY')) {
       return [{
         pin_id: '870000000000002',
         effective_creator_username: 'missingcreator',

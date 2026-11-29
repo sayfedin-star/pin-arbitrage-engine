@@ -269,7 +269,7 @@ test('Phase 1 & 3: buildFolderCrossoverMatrix unifies Super-Pins (Active+Vault >
   assert.equal(result.summary.competitor_audience_gains.matched_creators_count, 25);
 
   // 7. Payload slimming (Phase 3)
-  assert.deepEqual(result.domain_monopoly, [], 'dead domain_monopoly array must be empty');
+  assert.equal(result.domain_monopoly, undefined, 'dead domain_monopoly array must be removed in Wave 3');
   assert.equal(result.summary.monopoly_domain_count, 24, 'commercial domain count must exclude uploaded by user');
   assert.equal('creator_monopoly' in result, false, 'duplicate creator_monopoly must be omitted');
   assert.ok(Array.isArray(result.top_creators) && result.top_creators.length > 0, 'Lock 4 top_creators preserved');
@@ -432,13 +432,13 @@ test('Phase 1 & 3: Migration 013 exists and rapid calculateFolderCrossover refre
 
   // Verify cooldown_cached behavior on rapid force-refresh
   const fid = 99905;
-  invalidateFolderCache(fid);
-  folderForceRefreshCooldown.delete(`refresh:all:${fid}`);
+  invalidateFolderCache(fid, 1);
+  folderForceRefreshCooldown.delete(`refresh:1:${fid}`);
 
   const mockSql = async (strings) => {
     const q = strings.join(' ');
     if (q.includes('FROM keyword_folders')) {
-      return [{ id: fid, name: 'Cooldown Test', description: '', color: '#ec4899', icon: 'folder', created_at: new Date().toISOString() }];
+      return [{ id: fid, workspace_id: 1, name: 'Cooldown Test', description: '', color: '#ec4899', icon: 'folder', created_at: new Date().toISOString() }];
     }
     if (q.includes('FROM keyword_folder_items i') && q.includes('JOIN tracked_keywords')) {
       return [];
@@ -446,15 +446,15 @@ test('Phase 1 & 3: Migration 013 exists and rapid calculateFolderCrossover refre
     return [];
   };
 
-  const first = await calculateFolderCrossover(mockSql, fid, { refresh: true });
+  const first = await calculateFolderCrossover(mockSql, fid, { refresh: true, workspaceId: 1 });
   assert.ok(first && first.folder.id === fid);
   assert.equal(Boolean(first.cooldown_cached), false);
 
-  const second = await calculateFolderCrossover(mockSql, fid, { refresh: true });
+  const second = await calculateFolderCrossover(mockSql, fid, { refresh: true, workspaceId: 1 });
   assert.equal(second.cooldown_cached, true, 'rapid second ?refresh=true must return cooldown_cached: true');
 
-  invalidateFolderCache(fid);
-  folderForceRefreshCooldown.delete(`refresh:all:${fid}`);
+  invalidateFolderCache(fid, 1);
+  folderForceRefreshCooldown.delete(`refresh:1:${fid}`);
 });
 
 test('Audit P0: Migration 014 repairs first_seen_at & drops duplicate idx_pdm_pin_date without modifying Migration 013 checksum', async () => {
@@ -675,8 +675,8 @@ test('Audit P1: Header Refresh calls loadActiveFolder(true) which refreshes meta
 
 test('Audit P1: 42703 first_seen_at fallback paths work in calculateFolderCrossover & getPruningCandidates, and syncCampaignTopNSerpPins handles empty pinIds', async () => {
   const fid = 99908;
-  invalidateFolderCache(fid);
-  folderForceRefreshCooldown.delete(`refresh:all:${fid}`);
+  invalidateFolderCache(fid, 1);
+  folderForceRefreshCooldown.delete(`refresh:1:${fid}`);
 
   let firstSeenErrorThrownInCrossover = false;
   const crossoverFallbackSql = async (strings) => {
@@ -688,7 +688,7 @@ test('Audit P1: 42703 first_seen_at fallback paths work in calculateFolderCrosso
       throw err;
     }
     if (q.includes('FROM keyword_folders')) {
-      return [{ id: fid, name: 'Fallback Test', description: '', color: '#ec4899', icon: 'folder', created_at: new Date().toISOString() }];
+      return [{ id: fid, workspace_id: 1, name: 'Fallback Test', description: '', color: '#ec4899', icon: 'folder', created_at: new Date().toISOString() }];
     }
     if (q.includes('FROM keyword_folder_items i') && q.includes('JOIN tracked_keywords') && !q.includes('keyword_serp_positions')) {
       return [{ keyword_id: 501, keyword: 'protein', slug: 'protein', category: 'Food', status: 'ACTIVE', created_at: new Date().toISOString(), added_at: new Date().toISOString() }];
@@ -696,11 +696,11 @@ test('Audit P1: 42703 first_seen_at fallback paths work in calculateFolderCrosso
     return [];
   };
 
-  const crossRes = await calculateFolderCrossover(crossoverFallbackSql, fid, { refresh: true });
+  const crossRes = await calculateFolderCrossover(crossoverFallbackSql, fid, { refresh: true, workspaceId: 1 });
   assert.equal(firstSeenErrorThrownInCrossover, true, 'must attempt first_seen_at query first');
   assert.ok(crossRes && crossRes.folder.id === fid, 'calculateFolderCrossover must recover via 42703 fallback');
-  invalidateFolderCache(fid);
-  folderForceRefreshCooldown.delete(`refresh:all:${fid}`);
+  invalidateFolderCache(fid, 1);
+  folderForceRefreshCooldown.delete(`refresh:1:${fid}`);
 
   let firstSeenErrorThrownInPruning = false;
   const pruningFallbackSql = async (strings) => {

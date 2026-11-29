@@ -251,6 +251,9 @@ test('Wave 4.9.5: Complete Pin & Creator cascade deletes across tracked, watchli
   const pinQueries = [];
   const pinSql = createMockSql((query) => {
     pinQueries.push(query);
+    if (/AS owned/i.test(query) || /other_workspace_count/i.test(query)) {
+      return [{ owned: true, other_workspace_count: 0 }];
+    }
     if (/DELETE FROM newborn_candidate_snapshots/i.test(query)) {
       const err = new Error('relation "newborn_candidate_snapshots" does not exist');
       err.code = '42P01';
@@ -284,17 +287,20 @@ test('Wave 4.9.5: Complete Pin & Creator cascade deletes across tracked, watchli
     'campaign_pin_graph_seeds',
     'workspace_watchlist',
     'newborn_run_candidates',
-    'newborn_daily_anchors',
     'newborn_candidates',
     'pin_visual_search_cache'
   ]) {
     assert.ok(pinCombined.includes(tbl), `DELETE /api/pins/:pin_id must cascade cleanup ${tbl}`);
   }
+  assert.equal(pinCombined.includes('newborn_daily_anchors'), false, 'Wave 3 retires newborn_daily_anchors runtime queries');
   assert.ok(pinQueries.some((q) => /ROLLBACK TO SAVEPOINT sp_del_ncs/i.test(q)), 'Optional missing tables must rollback cleanly via SAVEPOINT');
 
   const compQueries = [];
   const compSql = createMockSql((query) => {
     compQueries.push(query);
+    if (/AS owned/i.test(query) || /other_workspace_count/i.test(query)) {
+      return [{ owned: true, other_workspace_count: 0 }];
+    }
     if (/SELECT id, username FROM competitor_profiles/i.test(query)) {
       return [{ id: 88, username: 'targetcreator' }];
     }

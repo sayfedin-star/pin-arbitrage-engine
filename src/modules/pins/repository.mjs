@@ -888,6 +888,7 @@ export async function syncPinAcrossAllFourPillars({
   scrapedPin,
   env = null,
   ctx = null,
+  workspaceId = null,
   fetchUniversalPinDossier: injectedFetchUniversalPinDossier = null
 }) {
   // [INVARIANT: ATOMIC-TRANSACTION-BUILDER]
@@ -1390,7 +1391,7 @@ export async function syncPinAcrossAllFourPillars({
       : await executeFourPillarSync(dbSql));
 
   // Fetch fresh universal dossier with edge cache bypassed
-  const refreshedDossier = await fetchUniversalPinDossierFn({ sql: dbSql, pinId: cleanPinId, ctx, env, bypassEdgeCache: true });
+  const refreshedDossier = await fetchUniversalPinDossierFn({ sql: dbSql, pinId: cleanPinId, workspaceId, ctx, env, bypassEdgeCache: true });
 
   return {
     success: true,

@@ -652,13 +652,13 @@ export function getKeywordDrawersAndModalsHtml() {
         <div class="p-3 rounded-2xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-[#27272A] flex items-center justify-between gap-3 text-xs">
           <div>
             <div class="text-slate-800 dark:text-slate-200 font-bold"
-                 x-text="settingsTargetKeyword ? 'Also apply as global default to all keywords' : 'Apply as global default to all existing keywords'"></div>
+                 x-text="settingsTargetKeyword ? 'Also apply to all keywords in this workspace' : 'Apply to all existing keywords in this workspace'"></div>
             <div class="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5"
-                 x-text="settingsApplyGlobal ? 'Updates all tracked keywords immediately & moves excess ranks to Vault' : (settingsTargetKeyword ? 'Applies only to &quot;' + settingsTargetKeyword.keyword + '&quot;' : 'Saves default for future crawls without overwriting existing keywords')"></div>
+                 x-text="settingsApplyGlobal ? 'Updates tracked keywords in this workspace & moves excess ranks to Vault' : (settingsTargetKeyword ? 'Applies only to &quot;' + settingsTargetKeyword.keyword + '&quot;' : 'Saves default for future crawls in this workspace without overwriting existing keywords')"></div>
           </div>
           <label class="relative inline-flex items-center cursor-pointer shrink-0">
-            <input type="checkbox" x-model="settingsApplyGlobal" class="sr-only peer">
-            <div class="w-9 h-5 bg-slate-300 dark:bg-slate-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-emerald-600"></div>
+            <input type="checkbox" x-model="settingsApplyGlobal" aria-label="Apply settings to all existing keywords in this workspace" class="sr-only peer">
+            <div class="w-9 h-5 bg-slate-300 dark:bg-slate-700 peer-focus-visible:outline-none peer-focus-visible:ring-2 peer-focus-visible:ring-emerald-500 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-emerald-600"></div>
           </label>
         </div>
 

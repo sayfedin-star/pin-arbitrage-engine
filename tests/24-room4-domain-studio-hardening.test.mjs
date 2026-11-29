@@ -58,7 +58,11 @@ function makeDomainsRouteCtx(overrides = {}) {
     searchParams: new URLSearchParams(),
     env: { NODE_ENV: 'production', API_SECRET_KEY: 'topsecret-key' },
     ctx: {},
-    sql: async () => [],
+    sql: async (strings) => {
+      const q = strings.join(' ');
+      if (q.includes('FROM workspace_watchlist')) return [{ dom: 'example.com' }];
+      return [];
+    },
     workspaceId: 1,
     jsonResponse,
     methodNotAllowedResponse,
@@ -354,7 +358,11 @@ test('P0-3: Mutating /api/domains/* routes enforce auth, 405, reject organic vau
       cacheKeys.push(k);
       return k;
     },
-    sql: async () => []
+    sql: async (strings) => {
+      const q = strings.join(' ');
+      if (q.includes('FROM workspace_watchlist')) return [{ dom: 'example.com' }];
+      return [];
+    }
   }));
   assert.ok(cacheKeys.some((k) => k.includes('"workspaceId":2')), 'Dossier cache key must isolate by workspaceId');
 });
@@ -922,7 +930,11 @@ test('Blind-Review P0/P1/P2 fixes: cache poisoning guard, stats secret redaction
     safeWaitUntil: (_ctx, _fn, label) => {
       if (label === 'sync_single_domain_rollup') kwSyncScheduled = true;
     },
-    sql: async () => []
+    sql: async (strings) => {
+      const q = strings.join(' ');
+      if (q.includes('FROM workspace_watchlist')) return [{ dom: 'example.com' }];
+      return [];
+    }
   }));
   assert.equal(kwSyncScheduled, false, 'keyword_id-scoped dossier must not dispatch sync_single_domain_rollup');
 
@@ -991,7 +1003,11 @@ test('Blind-Review P0/P1/P2 fixes: cache poisoning guard, stats secret redaction
       dossierCacheKeys.push(k);
       return k;
     },
-    sql: async () => []
+    sql: async (strings) => {
+      const q = strings.join(' ');
+      if (q.includes('FROM workspace_watchlist')) return [{ dom: 'example.com' }];
+      return [];
+    }
   }));
   assert.ok(dossierCacheKeys.some((k) => k.includes('"domain":"example.com"') && !k.includes('NaN') && !k.includes('displacedLimit')));
 

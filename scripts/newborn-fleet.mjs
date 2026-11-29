@@ -253,7 +253,7 @@ export async function runNewbornFleetDispatch({ sql, parsedArgs, env = process.e
   const githubOutputPath = env?.GITHUB_OUTPUT || null;
   const stepSummaryPath = env?.GITHUB_STEP_SUMMARY || null;
 
-  const wid = parsePositiveInt(parsedArgs?.workspaceId ?? env?.WORKSPACE_ID) || 1;
+  let wid = parsePositiveInt(parsedArgs?.workspaceId ?? env?.NEWBORN_WORKSPACE_ID ?? env?.WORKSPACE_ID) || 1;
   const settings = await getNewbornSettings(sql, { workspaceId: wid });
   const schedule = evaluateAutomationSchedule(settings, new Date(nowMs));
 
@@ -262,7 +262,8 @@ export async function runNewbornFleetDispatch({ sql, parsedArgs, env = process.e
     const cntRows = await sql`
       SELECT COUNT(*)::int AS total
       FROM newborn_candidates
-      WHERE stage = 'watchlist';
+      WHERE workspace_id = ${wid}
+        AND stage = 'watchlist';
     `.catch(() => [{ total: 0 }]);
     watchlistCount = Number(cntRows?.[0]?.total || 0);
   }
@@ -284,12 +285,15 @@ export async function runNewbornFleetDispatch({ sql, parsedArgs, env = process.e
     } else {
       const [runRow] = await sql`
         SELECT
-          id, run_type, status, cancel_requested_at, selected_keywords, seed_queries,
+          id, workspace_id, run_type, status, cancel_requested_at, selected_keywords, seed_queries,
           config_snapshot, shards_total, cluster_id, profile_id, folder_id
         FROM newborn_runs
         WHERE id = ${resolvedRunId}
         LIMIT 1;
       `.catch(() => []);
+      if (runRow?.workspace_id) {
+        wid = parsePositiveInt(runRow.workspace_id) || wid;
+      }
 
       if (!runRow) {
         skipReason = 'run_not_found';
@@ -495,12 +499,19 @@ export async function runNewbornFleetDispatch({ sql, parsedArgs, env = process.e
     }
   }
 
+  for (const task of matrixTasks) {
+    if (!task.workspace_id) {
+      task.workspace_id = String(wid);
+    }
+  }
+
   await writeGitHubOutput('effective_mode', requestedMode, githubOutputPath);
   await writeGitHubOutput('task_count', String(matrixTasks.length), githubOutputPath);
   await writeGitHubOutput('matrix_tasks', JSON.stringify(matrixTasks), githubOutputPath);
   await writeGitHubOutput('skip_reason', skipReason, githubOutputPath);
   await writeGitHubOutput('run_id', resolvedRunId ? String(resolvedRunId) : '', githubOutputPath);
   await writeGitHubOutput('cluster_id', resolvedClusterId ? String(resolvedClusterId) : '', githubOutputPath);
+  await writeGitHubOutput('workspace_id', String(wid), githubOutputPath);
 
   if (stepSummaryPath) {
     let md = '## Newborn Breakout Hunter — Stage 0 Fleet Dispatcher\n\n';
@@ -778,8 +789,11 @@ export async function runNewbornFleetConsolidate({ sql, parsedArgs = null, env =
           COUNT(*) FILTER (WHERE rc.qualified_in_run = TRUE)::int AS verified_winners,
           COUNT(*) FILTER (WHERE rc.qualified_in_run = TRUE AND c.is_golden_pin = TRUE)::int AS golden_pins_count
         FROM newborn_run_candidates rc
-        LEFT JOIN newborn_candidates c ON c.pin_id = rc.pin_id
-        WHERE rc.run_id = ${runId};
+        LEFT JOIN newborn_candidates c
+          ON c.workspace_id = rc.workspace_id
+         AND c.pin_id = rc.pin_id
+        WHERE rc.run_id = ${runId}
+          AND rc.workspace_id = ${wid};
       `.catch(() => [{ verified_winners: null, golden_pins_count: null }]);
 
       const verifiedWinners = authCounts?.verified_winners !== null && authCounts?.verified_winners !== undefined

@@ -194,17 +194,18 @@ export async function searchMultiEntityAutocomplete(sql, {
               WHERE ksp.keyword_id = tk.id
                 AND ksp.is_displaced = FALSE
                 AND ksp.rank_position >= 1
+                AND NOT EXISTS (
+                  SELECT 1 FROM keyword_ignored_pins kip
+                  WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+                )
             ) AS active_pin_count
           FROM tracked_keywords tk
           WHERE LOWER(tk.keyword) LIKE ${norm.matchPattern} ESCAPE '\\'
-            AND (
-              ${wid}::int = 1
-              OR EXISTS (
-                SELECT 1
-                FROM keyword_folder_items kfi
-                JOIN keyword_folders kf ON kf.id = kfi.folder_id
-                WHERE kfi.keyword_id = tk.id AND kf.workspace_id = ${wid}
-              )
+            AND EXISTS (
+              SELECT 1
+              FROM keyword_folder_items kfi
+              JOIN keyword_folders kf ON kf.id = kfi.folder_id
+              WHERE kfi.keyword_id = tk.id AND kf.workspace_id = ${wid}
             )
           ORDER BY
             CASE WHEN LOWER(tk.keyword) LIKE ${norm.prefixPattern} ESCAPE '\\' THEN 0 ELSE 1 END,
@@ -233,8 +234,7 @@ export async function searchMultiEntityAutocomplete(sql, {
               OR LOWER(COALESCE(cp.display_name, '')) LIKE ${norm.creatorMatchPattern} ESCAPE '\\'
             )
             AND (
-              ${wid}::int = 1
-              OR EXISTS (
+              EXISTS (
                 SELECT 1
                 FROM folder_competitor_items fci
                 JOIN keyword_folders kf ON kf.id = fci.folder_id
@@ -281,8 +281,7 @@ export async function searchMultiEntityAutocomplete(sql, {
             AND LOWER(r.domain) <> 'uploaded by user'
             AND LOWER(r.domain) LIKE ${norm.matchPattern} ESCAPE '\\'
             AND (
-              ${wid}::int = 1
-              OR EXISTS (
+              EXISTS (
                 SELECT 1
                 FROM workspace_watchlist ww
                 WHERE ww.workspace_id = ${wid}
@@ -295,6 +294,27 @@ export async function searchMultiEntityAutocomplete(sql, {
                 JOIN keyword_folders kf ON kf.id = fpd.folder_id
                 WHERE kf.workspace_id = ${wid}
                   AND REGEXP_REPLACE(LOWER(fpd.domain), '^www\\.', '') = REGEXP_REPLACE(LOWER(r.domain), '^www\\.', '')
+              )
+              OR EXISTS (
+                SELECT 1
+                FROM keyword_folders kf_s
+                JOIN keyword_folder_items kfi_s ON kfi_s.folder_id = kf_s.id
+                JOIN keyword_serp_positions ksp_s ON ksp_s.keyword_id = kfi_s.keyword_id
+                JOIN universal_master_pins ump_s ON ump_s.pin_id = ksp_s.pin_id
+                WHERE kf_s.workspace_id = ${wid}
+                  AND NOT EXISTS (
+                    SELECT 1 FROM keyword_ignored_pins kip_s
+                    WHERE kip_s.keyword_id = ksp_s.keyword_id AND kip_s.pin_id = ksp_s.pin_id
+                  )
+                  AND REGEXP_REPLACE(LOWER(BTRIM(COALESCE(ump_s.clean_domain, ''))), '^www\\.', '') = REGEXP_REPLACE(LOWER(r.domain), '^www\\.', '')
+              )
+              OR EXISTS (
+                SELECT 1
+                FROM campaign_tracked_pins ctp_d
+                JOIN universal_master_pins ump_d ON ump_d.pin_id = ctp_d.pin_id
+                WHERE ctp_d.workspace_id = ${wid}
+                  AND ctp_d.is_active = TRUE
+                  AND REGEXP_REPLACE(LOWER(BTRIM(COALESCE(ump_d.clean_domain, ''))), '^www\\.', '') = REGEXP_REPLACE(LOWER(r.domain), '^www\\.', '')
               )
             )
           ORDER BY

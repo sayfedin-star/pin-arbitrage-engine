@@ -1098,6 +1098,7 @@ export async function getPinDetailWithMetrics(sql, pinId, options = {}) {
   const forceRefresh = options?.forceRefresh === true || options?.refresh === true;
   const env = options?.env || null;
   const ctx = options?.ctx || null;
+  const workspaceId = options?.workspaceId ?? options?.workspace_id ?? null;
 
   // [INVARIANT: READ-ONLY-GET-SAFE] Live enrichment on GET requests is banned; dedicated to POST /api/pins/:id/sync
   if (forceRefresh && options?.allowScrape === true && !options?.isReadOnly) {
@@ -1108,6 +1109,7 @@ export async function getPinDetailWithMetrics(sql, pinId, options = {}) {
           sql,
           pinId: cleanId,
           scrapedPin: pRes.pin,
+          workspaceId,
           env,
           ctx
         });
@@ -1121,6 +1123,7 @@ export async function getPinDetailWithMetrics(sql, pinId, options = {}) {
   const universal = await fetchUniversalPinDossier({
     sql,
     pinId: cleanId,
+    workspaceId,
     ctx,
     env,
     bypassEdgeCache: Boolean(forceRefresh)

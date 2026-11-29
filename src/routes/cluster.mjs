@@ -30,7 +30,8 @@ import {
   getIntersectionsService,
   importRawJsonClusterDataService,
   getDiscoveryTypeaheadService,
-  getCrossPillarArbitrageTargets
+  getCrossPillarArbitrageTargets,
+  assertClusterSeedInWorkspace
 } from '../modules/cluster/service.mjs';
 
 import { getGlobal24hPulseService, synthesizePinBlueprint } from '../modules/pulse/service.mjs';
@@ -91,7 +92,10 @@ export async function handleClusterRoutes({
     const minAudience = Number(searchParams.get('min_audience') || searchParams.get('minAudience') || 0);
 
     try {
-      if (folderId && folderId !== 'all' && /^\d+$/.test(String(folderId))) {
+      if (folderId && folderId !== 'all') {
+        if (!/^\d+$/.test(String(folderId)) || Number(folderId) <= 0) {
+          return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer folder_id is required' }, 400);
+        }
         await assertFolderInWorkspace(sql, Number(folderId), workspaceId);
       }
       const payload = await getGlobal24hPulseService(sql, env, {
@@ -129,7 +133,10 @@ export async function handleClusterRoutes({
     const windowParam = searchParams.get('window') || '24h';
 
     try {
-      if (folderId && folderId !== 'all' && /^\d+$/.test(String(folderId))) {
+      if (folderId && folderId !== 'all') {
+        if (!/^\d+$/.test(String(folderId)) || Number(folderId) <= 0) {
+          return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer folder_id is required' }, 400);
+        }
         await assertFolderInWorkspace(sql, Number(folderId), workspaceId);
       }
       const pulseData = await getGlobal24hPulseService(sql, env, {
@@ -173,7 +180,7 @@ export async function handleClusterRoutes({
     const maxDomainAgeDays = rawMaxAge !== null && Number.isFinite(rawMaxAge) && rawMaxAge >= 0 ? Math.floor(rawMaxAge) : null;
     const seedPinId = searchParams.get('seed_pin_id') ?? searchParams.get('seedPinId') ?? null;
 
-    const options = { limit, offset, minScore, minVelocity, maxDomainAgeDays, seedPinId, searchParams };
+    const options = { limit, offset, minScore, minVelocity, maxDomainAgeDays, seedPinId, searchParams, workspaceId };
     try {
       if (typeof getCrossPillarArbitrageTargets !== 'function') {
         return jsonResponse({ success: true, total: 0, count: 0, limit, offset, targets: [], items: [] }, 200, 30);
@@ -199,9 +206,9 @@ export async function handleClusterRoutes({
 
   // 1. GET /api/overview
   if (method === 'GET' && pathname === '/api/overview') {
-    const cacheKey = buildCanonicalCacheKey('api:overview', {});
+    const cacheKey = buildCanonicalCacheKey('api:overview', { workspace_id: workspaceId });
     const payload = await getCachedOrFetch(cacheKey, async () => {
-      return await getClusterOverviewService(sql);
+      return await getClusterOverviewService(sql, { workspaceId });
     }, 30000, 120000);
 
     return jsonResponse(payload);
@@ -210,6 +217,19 @@ export async function handleClusterRoutes({
   // 2A. POST /api/seeds/bulk [LITERAL MATCH BEFORE BASE]
   if (method === 'POST' && pathname === '/api/seeds/bulk') {
     const body = await request.json().catch(() => ({}));
+    const folderId = Number(body.folder_id);
+    if (!Number.isInteger(folderId) || folderId <= 0) {
+      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid numeric folder_id is required to register cluster seeds.' }, 400);
+    }
+    try {
+      await assertFolderInWorkspace(sql, folderId, workspaceId);
+    } catch (err) {
+      if (err?.status === 404 || err?.status === 400) {
+        return jsonResponse({ success: false, error: err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST', message: err.message }, err.status);
+      }
+      throw err;
+    }
+
     const rawSeeds = [];
     if (Array.isArray(body.seeds)) {
       for (const s of body.seeds) {
@@ -246,7 +266,7 @@ export async function handleClusterRoutes({
       if (s?.pin_id) dedupSeedsMap.set(String(s.pin_id), s);
     }
     const uniqueSeeds = Array.from(dedupSeedsMap.values());
-    const inserted = await bulkCreateClusterSeedsService(sql, uniqueSeeds);
+    const inserted = await bulkCreateClusterSeedsService(sql, uniqueSeeds, { workspaceId, folderId });
 
     await invalidateEdgeCache('api:overview');
     await invalidateEdgeCache('api:seeds');
@@ -268,7 +288,14 @@ export async function handleClusterRoutes({
       return jsonResponse({ error: 'pin_ids array is required' }, 400);
     }
 
-    await bulkDeleteClusterSeedsService(sql, { pinIds, purgeDatabase });
+    try {
+      await bulkDeleteClusterSeedsService(sql, { pinIds, purgeDatabase, workspaceId });
+    } catch (err) {
+      if (err?.status === 404 || err?.status === 400) {
+        return jsonResponse({ success: false, error: err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST', message: err.message }, err.status);
+      }
+      throw err;
+    }
 
     await invalidateEdgeCache('api:overview');
     await invalidateEdgeCache('api:seeds');
@@ -296,6 +323,15 @@ export async function handleClusterRoutes({
       return jsonResponse({ error: 'seed_pin_id is required' }, 400);
     }
 
+    try {
+      await assertClusterSeedInWorkspace(sql, seedPinId, workspaceId);
+    } catch (err) {
+      if (err?.status === 404 || err?.status === 400) {
+        return jsonResponse({ success: false, error: err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST', message: err.message }, err.status);
+      }
+      throw err;
+    }
+
     let parsedBlocks = [];
     if (typeof rawJson === 'string') {
       try {
@@ -311,13 +347,13 @@ export async function handleClusterRoutes({
 
     try {
       const res = await importRawJsonClusterDataService(sql, { seedPinId, parsedBlocks });
-      invalidateEdgeCache('api:overview');
-      invalidateEdgeCache('api:seeds');
-      invalidateEdgeCache('candidates');
-      invalidateEdgeCache('intersections');
-      invalidateEdgeCache('api:recgpt-playbook');
-      invalidateEdgeCache('api:cluster-telemetry');
-      invalidateEdgeCache('api:guided-search');
+      await invalidateEdgeCache('api:overview');
+      await invalidateEdgeCache('api:seeds');
+      await invalidateEdgeCache('candidates');
+      await invalidateEdgeCache('intersections');
+      await invalidateEdgeCache('api:recgpt-playbook');
+      await invalidateEdgeCache('api:cluster-telemetry');
+      await invalidateEdgeCache('api:guided-search');
       return jsonResponse({
         success: true,
         candidates_imported: res.candidates_imported,
@@ -332,9 +368,9 @@ export async function handleClusterRoutes({
   // 2D. Base /api/seeds operations (GET, POST, DELETE)
   if (pathname === '/api/seeds') {
     if (method === 'GET') {
-      const cacheKey = buildCanonicalCacheKey('api:seeds', {});
+      const cacheKey = buildCanonicalCacheKey('api:seeds', { workspace_id: workspaceId });
       const seeds = await getCachedOrFetch(cacheKey, async () => {
-        return await getClusterSeedsService(sql);
+        return await getClusterSeedsService(sql, { workspaceId });
       }, 30000, 120000);
 
       return jsonResponse(seeds);
@@ -345,12 +381,24 @@ export async function handleClusterRoutes({
       const pinId = String(body.pin_id || '').trim();
       const label = String(body.label || 'Manual Tracked Seed').trim();
       const isCompetitor = Boolean(body.is_competitor ?? true);
+      const folderId = Number(body.folder_id);
 
       if (!pinId) {
         return jsonResponse({ error: 'pin_id is required' }, 400);
       }
+      if (!Number.isInteger(folderId) || folderId <= 0) {
+        return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid numeric folder_id is required to register a cluster seed.' }, 400);
+      }
+      try {
+        await assertFolderInWorkspace(sql, folderId, workspaceId);
+      } catch (err) {
+        if (err?.status === 404 || err?.status === 400) {
+          return jsonResponse({ success: false, error: err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST', message: err.message }, err.status);
+        }
+        throw err;
+      }
 
-      const seed = await createClusterSeedService(sql, { pinId, label, isCompetitor });
+      const seed = await createClusterSeedService(sql, { pinId, label, isCompetitor, workspaceId, folderId });
       await invalidateEdgeCache('api:overview');
       await invalidateEdgeCache('api:seeds');
       await invalidateEdgeCache('candidates');
@@ -367,7 +415,14 @@ export async function handleClusterRoutes({
       if (!pinId) {
         return jsonResponse({ error: 'pin_id query parameter is required' }, 400);
       }
-      await deleteClusterSeedService(sql, { pinId, purgeData });
+      try {
+        await deleteClusterSeedService(sql, { pinId, purgeData, workspaceId });
+      } catch (err) {
+        if (err?.status === 404 || err?.status === 400) {
+          return jsonResponse({ success: false, error: err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST', message: err.message }, err.status);
+        }
+        throw err;
+      }
       await invalidateEdgeCache('api:overview');
       await invalidateEdgeCache('api:seeds');
       await invalidateEdgeCache('candidates');
@@ -384,21 +439,31 @@ export async function handleClusterRoutes({
   if (method === 'POST' && pathname === '/api/candidates/delete') {
     const body = await request.json().catch(() => ({}));
     const candIds = Array.isArray(body.candidate_pin_ids) ? body.candidate_pin_ids.map(c => String(c).trim()).filter(Boolean) : [];
-    const seedPinId = body.seed_pin_id ? String(body.seed_pin_id).trim() : null;
+    const seedPinId = body.seed_pin_id ? String(body.seed_pin_id).trim() : '';
 
     if (candIds.length === 0) {
       return jsonResponse({ error: 'candidate_pin_ids array is required' }, 400);
     }
+    if (!seedPinId) {
+      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'seed_pin_id is required to delete candidate graph nodes' }, 400);
+    }
 
-    await deleteCandidatesService(sql, { candIds, seedPinId });
+    try {
+      await deleteCandidatesService(sql, { candIds, seedPinId, workspaceId });
+    } catch (err) {
+      if (err?.status === 404 || err?.status === 400) {
+        return jsonResponse({ success: false, error: err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST', message: err.message }, err.status);
+      }
+      throw err;
+    }
 
-    invalidateEdgeCache('api:overview');
-    invalidateEdgeCache('api:seeds');
-    invalidateEdgeCache('candidates');
-    invalidateEdgeCache('intersections');
-    invalidateEdgeCache('api:recgpt-playbook');
-    invalidateEdgeCache('api:cluster-telemetry');
-    invalidateEdgeCache('api:guided-search');
+    await invalidateEdgeCache('api:overview');
+    await invalidateEdgeCache('api:seeds');
+    await invalidateEdgeCache('candidates');
+    await invalidateEdgeCache('intersections');
+    await invalidateEdgeCache('api:recgpt-playbook');
+    await invalidateEdgeCache('api:cluster-telemetry');
+    await invalidateEdgeCache('api:guided-search');
     return jsonResponse({ success: true, deleted_count: candIds.length });
   }
 
@@ -412,6 +477,7 @@ export async function handleClusterRoutes({
     const scope = (searchParams.get('scope') || 'cluster').toLowerCase() === 'all' ? 'all' : 'cluster';
 
     const cacheKey = buildCanonicalCacheKey('candidates', {
+      workspace_id: workspaceId,
       seed_pin_id: seedPinId,
       limit,
       offset,
@@ -420,11 +486,18 @@ export async function handleClusterRoutes({
       scope
     });
 
-    const enriched = await getCachedOrFetch(cacheKey, async () => {
-      return await getCandidatesService(sql, { seedPinId, limit, offset, query, sort, scope });
-    }, 8000, 30000);
+    try {
+      const enriched = await getCachedOrFetch(cacheKey, async () => {
+        return await getCandidatesService(sql, { seedPinId, limit, offset, query, sort, scope, workspaceId });
+      }, 8000, 30000);
 
-    return jsonResponse(enriched, 200, 8);
+      return jsonResponse(enriched, 200, 8);
+    } catch (err) {
+      if (err?.status === 404 || err?.status === 400) {
+        return jsonResponse({ success: false, error: err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST', message: err.message }, err.status);
+      }
+      throw err;
+    }
   }
 
   // 4. GET /api/workflow/runs (Node.js GitHub API integration)
@@ -478,18 +551,37 @@ export async function handleClusterRoutes({
   // 5. POST /api/workflow/trigger (Node.js GitHub API dispatch)
   if (method === 'POST' && pathname === '/api/workflow/trigger') {
     const body = await request.json().catch(() => ({}));
-    let target = '';
+    let targetIds = [];
     if (Array.isArray(body.seed_pin_ids) && body.seed_pin_ids.length > 0) {
-      target = body.seed_pin_ids.map(s => {
+      targetIds = body.seed_pin_ids.map(s => {
         const m = String(s).match(/\d{10,25}/);
         return m ? m[0] : String(s).trim();
-      }).filter(Boolean).join(',');
+      }).filter(Boolean);
     } else if (body.seed_pin_id) {
-      target = String(body.seed_pin_id).split(',').map(s => {
+      targetIds = String(body.seed_pin_id).split(',').map(s => {
         const m = String(s).match(/\d{10,25}/);
         return m ? m[0] : String(s).trim();
-      }).filter(Boolean).join(',');
+      }).filter(Boolean);
     }
+    targetIds = Array.from(new Set(targetIds));
+    if (targetIds.length === 0) {
+      return jsonResponse({
+        success: false,
+        error: 'BAD_REQUEST',
+        message: 'At least one seed_pin_id is required to trigger the related-pins workflow.'
+      }, 400);
+    }
+    try {
+      for (const sid of targetIds) {
+        await assertClusterSeedInWorkspace(sql, sid, workspaceId);
+      }
+    } catch (err) {
+      if (err?.status === 404 || err?.status === 400) {
+        return jsonResponse({ success: false, error: err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST', message: err.message }, err.status);
+      }
+      throw err;
+    }
+    const target = targetIds.join(',');
     const maxPages = body.max_pages ? String(body.max_pages).trim() : '60';
 
     const dRes = await dispatchGitHubWorkflow(env, {
@@ -518,42 +610,66 @@ export async function handleClusterRoutes({
   if (method === 'GET' && pathname === '/api/recgpt-playbook') {
     const seedPinId = searchParams.get('seed_pin_id');
     const cacheKey = buildCanonicalCacheKey('api:recgpt-playbook', {
+      workspace_id: workspaceId,
       seed_pin_id: seedPinId || 'all'
     });
 
-    const playbookData = await getCachedOrFetch(cacheKey, async () => {
-      return await getRecgptPlaybookService(sql, { seedPinId });
-    }, 20000, 60000);
+    try {
+      const playbookData = await getCachedOrFetch(cacheKey, async () => {
+        return await getRecgptPlaybookService(sql, { seedPinId, workspaceId });
+      }, 20000, 60000);
 
-    return jsonResponse(playbookData, 200, 20);
+      return jsonResponse(playbookData, 200, 20);
+    } catch (err) {
+      if (err?.status === 404 || err?.status === 400) {
+        return jsonResponse({ success: false, error: err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST', message: err.message }, err.status);
+      }
+      throw err;
+    }
   }
 
   // 7. GET /api/cluster-telemetry
   if (method === 'GET' && pathname === '/api/cluster-telemetry') {
     const seedPinIdParam = searchParams.get('seed_pin_id') || '';
     const cacheKey = buildCanonicalCacheKey('api:cluster-telemetry', {
+      workspace_id: workspaceId,
       seed_pin_id: seedPinIdParam
     });
 
-    const telemetryData = await getCachedOrFetch(cacheKey, async () => {
-      return await getClusterTelemetryService(sql, { seedPinIdParam });
-    }, 20000, 60000);
+    try {
+      const telemetryData = await getCachedOrFetch(cacheKey, async () => {
+        return await getClusterTelemetryService(sql, { seedPinIdParam, workspaceId });
+      }, 20000, 60000);
 
-    return jsonResponse(telemetryData, 200, 20);
+      return jsonResponse(telemetryData, 200, 20);
+    } catch (err) {
+      if (err?.status === 404 || err?.status === 400) {
+        return jsonResponse({ success: false, error: err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST', message: err.message }, err.status);
+      }
+      throw err;
+    }
   }
 
   // 8. GET /api/guided-search
   if (method === 'GET' && pathname === '/api/guided-search') {
     const seedPinId = searchParams.get('seed_pin_id');
     const cacheKey = buildCanonicalCacheKey('api:guided-search', {
+      workspace_id: workspaceId,
       seed_pin_id: seedPinId || 'all'
     });
 
-    const rows = await getCachedOrFetch(cacheKey, async () => {
-      return await getGuidedSearchService(sql, { seedPinId });
-    }, 20000, 60000);
+    try {
+      const rows = await getCachedOrFetch(cacheKey, async () => {
+        return await getGuidedSearchService(sql, { seedPinId, workspaceId });
+      }, 20000, 60000);
 
-    return jsonResponse(rows, 200, 20);
+      return jsonResponse(rows, 200, 20);
+    } catch (err) {
+      if (err?.status === 404 || err?.status === 400) {
+        return jsonResponse({ success: false, error: err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST', message: err.message }, err.status);
+      }
+      throw err;
+    }
   }
 
   // 9. GET /api/intersections
@@ -562,13 +678,14 @@ export async function handleClusterRoutes({
     const limit = clampLimit(searchParams.get('limit'), 1000, 1000);
 
     const cacheKey = buildCanonicalCacheKey('intersections', {
+      workspace_id: workspaceId,
       min_overlap: minOverlap,
       limit
     });
 
     try {
       const enrichedRows = await getCachedOrFetch(cacheKey, async () => {
-        return await getIntersectionsService(sql, { minOverlap, limit });
+        return await getIntersectionsService(sql, { minOverlap, limit, workspaceId });
       }, 8000, 30000);
 
       return jsonResponse(Array.isArray(enrichedRows) ? enrichedRows : [], 200, 8);

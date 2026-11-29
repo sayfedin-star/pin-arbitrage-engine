@@ -831,215 +831,18 @@ async function inspectPin(pin, kw, options = {}) {
 }
 
 /**
- * Fetches active standalone Newborn daily crawler anchors (`newborn_daily_anchors`)
- * shard-partitioned across the 20-runner 01:00 UTC velocity fleet so promoted Golden Pins
- * receive daily `pins_daily_metrics` velocity updates even without a SERP keyword or tracked creator.
+ * Retired legacy shim: daily tracking now runs solely through `campaign_tracked_pins`
+ * and `workspace_watchlist` (zero runtime queries to retired anchor storage).
  */
-export async function fetchStandaloneNewbornAnchorsForWorker(targetSql, { workerIndex = 0, workerTotal = 20 } = {}) {
-  if (!targetSql || typeof targetSql !== 'function') return [];
-  const wTotal = Math.max(1, Number(workerTotal) || 20);
-  const wIdx = Math.max(0, Math.min(wTotal - 1, Number(workerIndex) || 0));
-
-  try {
-    if (wTotal === 20) {
-      return await targetSql`
-        SELECT
-          nda.pin_id,
-          NULL::int AS keyword_id,
-          NULL::int AS rank_position,
-          NULL::int AS last_known_rank,
-          ump.creator_username,
-          ump.board_name,
-          ump.description,
-          ump.alt_text,
-          ump.dominant_color,
-          ump.comment_count,
-          ump.share_count,
-          ump.save_count,
-          ump.repin_count,
-          ump.daily_save_velocity,
-          ump.daily_repin_velocity,
-          ump.created_at_pinterest,
-          ump.creation_method,
-          ump.is_hydrated,
-          ump.is_hydrated AS is_deep_hydrated,
-          ump.last_scraped_at,
-          ump.visual_annotations,
-          ump.image_signature,
-          ump.metadata,
-          ump.title,
-          COALESCE(ump.clean_domain, ump.domain, '') AS domain,
-          ump.destination_url,
-          ump.image_url,
-          COALESCE(nda.last_crawled_at, nda.promoted_at) AS crawled_at,
-          nda.updated_at,
-          FALSE AS is_displaced,
-          TRUE AS is_newborn_anchor,
-          CASE
-            WHEN COALESCE(nda.last_crawled_at, nda.promoted_at) IS NOT NULL
-             AND (COALESCE(nda.last_crawled_at, nda.promoted_at) AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date
-            THEN ump.save_count
-            ELSE NULL
-          END AS baseline_day_saves,
-          CASE
-            WHEN COALESCE(nda.last_crawled_at, nda.promoted_at) IS NOT NULL
-             AND (COALESCE(nda.last_crawled_at, nda.promoted_at) AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date
-            THEN (COALESCE(nda.last_crawled_at, nda.promoted_at) AT TIME ZONE 'UTC')::date
-            ELSE NULL
-          END AS baseline_day_date,
-          '[]'::jsonb AS folder_positions
-        FROM newborn_daily_anchors nda
-        JOIN universal_master_pins ump ON ump.pin_id = nda.pin_id
-        WHERE nda.is_active = TRUE
-          AND (ABS(hashtext(nda.pin_id::text)::bigint) % 20) = ${wIdx}
-        ORDER BY nda.pin_id ASC;
-      `;
-    }
-    if (wTotal > 1) {
-      return await targetSql`
-        SELECT
-          nda.pin_id,
-          NULL::int AS keyword_id,
-          NULL::int AS rank_position,
-          NULL::int AS last_known_rank,
-          ump.creator_username,
-          ump.board_name,
-          ump.description,
-          ump.alt_text,
-          ump.dominant_color,
-          ump.comment_count,
-          ump.share_count,
-          ump.save_count,
-          ump.repin_count,
-          ump.daily_save_velocity,
-          ump.daily_repin_velocity,
-          ump.created_at_pinterest,
-          ump.creation_method,
-          ump.is_hydrated,
-          ump.is_hydrated AS is_deep_hydrated,
-          ump.last_scraped_at,
-          ump.visual_annotations,
-          ump.image_signature,
-          ump.metadata,
-          ump.title,
-          COALESCE(ump.clean_domain, ump.domain, '') AS domain,
-          ump.destination_url,
-          ump.image_url,
-          COALESCE(nda.last_crawled_at, nda.promoted_at) AS crawled_at,
-          nda.updated_at,
-          FALSE AS is_displaced,
-          TRUE AS is_newborn_anchor,
-          CASE
-            WHEN COALESCE(nda.last_crawled_at, nda.promoted_at) IS NOT NULL
-             AND (COALESCE(nda.last_crawled_at, nda.promoted_at) AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date
-            THEN ump.save_count
-            ELSE NULL
-          END AS baseline_day_saves,
-          CASE
-            WHEN COALESCE(nda.last_crawled_at, nda.promoted_at) IS NOT NULL
-             AND (COALESCE(nda.last_crawled_at, nda.promoted_at) AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date
-            THEN (COALESCE(nda.last_crawled_at, nda.promoted_at) AT TIME ZONE 'UTC')::date
-            ELSE NULL
-          END AS baseline_day_date,
-          '[]'::jsonb AS folder_positions
-        FROM newborn_daily_anchors nda
-        JOIN universal_master_pins ump ON ump.pin_id = nda.pin_id
-        WHERE nda.is_active = TRUE
-          AND (ABS(hashtext(nda.pin_id::text)::bigint) % ${wTotal}) = ${wIdx}
-        ORDER BY nda.pin_id ASC;
-      `;
-    }
-    return await targetSql`
-      SELECT
-        nda.pin_id,
-        NULL::int AS keyword_id,
-        NULL::int AS rank_position,
-        NULL::int AS last_known_rank,
-        ump.creator_username,
-        ump.board_name,
-        ump.description,
-        ump.alt_text,
-        ump.dominant_color,
-        ump.comment_count,
-        ump.share_count,
-        ump.save_count,
-        ump.repin_count,
-        ump.daily_save_velocity,
-        ump.daily_repin_velocity,
-        ump.created_at_pinterest,
-        ump.creation_method,
-        ump.is_hydrated,
-        ump.is_hydrated AS is_deep_hydrated,
-        ump.last_scraped_at,
-        ump.visual_annotations,
-        ump.image_signature,
-        ump.metadata,
-        ump.title,
-        COALESCE(ump.clean_domain, ump.domain, '') AS domain,
-        ump.destination_url,
-        ump.image_url,
-        COALESCE(nda.last_crawled_at, nda.promoted_at) AS crawled_at,
-        nda.updated_at,
-        FALSE AS is_displaced,
-        TRUE AS is_newborn_anchor,
-        CASE
-          WHEN COALESCE(nda.last_crawled_at, nda.promoted_at) IS NOT NULL
-           AND (COALESCE(nda.last_crawled_at, nda.promoted_at) AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date
-          THEN ump.save_count
-          ELSE NULL
-        END AS baseline_day_saves,
-        CASE
-          WHEN COALESCE(nda.last_crawled_at, nda.promoted_at) IS NOT NULL
-           AND (COALESCE(nda.last_crawled_at, nda.promoted_at) AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date
-          THEN (COALESCE(nda.last_crawled_at, nda.promoted_at) AT TIME ZONE 'UTC')::date
-          ELSE NULL
-        END AS baseline_day_date,
-        '[]'::jsonb AS folder_positions
-      FROM newborn_daily_anchors nda
-      JOIN universal_master_pins ump ON ump.pin_id = nda.pin_id
-      WHERE nda.is_active = TRUE
-      ORDER BY nda.pin_id ASC;
-    `;
-  } catch (err) {
-    if (String(err?.code || '') === '42P01') {
-      return [];
-    }
-    console.error('[keyword-velocity-crawler] fetchStandaloneNewbornAnchorsForWorker SQL error:', err?.message || err);
-    if (classifyFatalSerpSqlError(err)) {
-      throw err;
-    }
-    throw err;
-  }
+export async function fetchStandaloneNewbornAnchorsForWorker() {
+  return [];
 }
 
 /**
- * Stamps `last_crawled_at` on active `newborn_daily_anchors` after daily velocity refresh.
+ * Retired legacy shim: daily crawl timestamps are tracked directly on `universal_master_pins.last_scraped_at`.
  */
-export async function markNewbornAnchorsCrawled(targetSql, pinIds = []) {
-  if (!targetSql || typeof targetSql !== 'function') return 0;
-  const cleanIds = Array.from(new Set((pinIds || []).map((id) => String(id || '').trim()).filter(Boolean)))
-    .sort((a, b) => a.localeCompare(b));
-  if (cleanIds.length === 0) return 0;
-  try {
-    const updated = await targetSql`
-      UPDATE newborn_daily_anchors
-      SET last_crawled_at = NOW(),
-          updated_at = NOW()
-      WHERE pin_id = ANY(${cleanIds}::text[])
-        AND is_active = TRUE
-      RETURNING pin_id;
-    `;
-    return Array.isArray(updated) ? updated.length : 0;
-  } catch (err) {
-    if (String(err?.code || '') === '42P01') {
-      return 0;
-    }
-    console.error('[keyword-velocity-crawler] markNewbornAnchorsCrawled SQL error:', err?.message || err);
-    if (classifyFatalSerpSqlError(err)) {
-      throw err;
-    }
-    throw err;
-  }
+export async function markNewbornAnchorsCrawled() {
+  return 0;
 }
 
 /**
@@ -1944,12 +1747,7 @@ export async function flushBatchToHub(pinsChunk, kw, targetSql = null) {
     `;
   }
 
-  const liveScrapedIds = pinsChunk
-    .filter((p) => p && (p.was_live_scraped !== undefined ? Boolean(p.was_live_scraped) : (!p.from_hydration_cache && !p.scrape_failed)))
-    .map((p) => String(p.pin_id));
-  if (liveScrapedIds.length > 0) {
-    await markNewbornAnchorsCrawled(dbSql, liveScrapedIds);
-  }
+  // Daily crawl timestamps are stored directly on universal_master_pins.last_scraped_at.
 }
 
 /**
@@ -2546,8 +2344,8 @@ async function run() {
     }
 
     allPins.sort((a, b) => {
-      const prioA = Boolean(a.is_campaign_tracked || a.is_newborn_anchor);
-      const prioB = Boolean(b.is_campaign_tracked || b.is_newborn_anchor);
+      const prioA = Boolean(a.is_campaign_tracked || a.is_watchlist_pin);
+      const prioB = Boolean(b.is_campaign_tracked || b.is_watchlist_pin);
       if (prioA !== prioB) return prioA ? -1 : 1;
       const rA = Number(a.rank_position) || Number(a.last_known_rank) || 9999;
       const rB = Number(b.rank_position) || Number(b.last_known_rank) || 9999;
@@ -2869,16 +2667,15 @@ async function run() {
       }
     }
 
-    const [preCheckAnchors, preCheckCampaignTracked, preCheckWatchlistPins] = allFleetKeywordIds.length === 0
+    const [preCheckCampaignTracked, preCheckWatchlistPins] = allFleetKeywordIds.length === 0
       ? await Promise.all([
-          fetchStandaloneNewbornAnchorsForWorker(sql?.noRetry || sql, { workerIndex, workerTotal }),
           fetchCampaignTrackedPinsForWorker(sql?.noRetry || sql, { workerIndex, workerTotal }),
           fetchWatchlistPinsForWorker(sql?.noRetry || sql, { workerIndex, workerTotal })
         ])
-      : [[], [], []];
+      : [[], []];
 
-    if (allFleetKeywordIds.length === 0 && preCheckAnchors.length === 0 && preCheckCampaignTracked.length === 0 && preCheckWatchlistPins.length === 0) {
-      console.log('[!] No active keywords, Newborn daily anchors, Campaign tracked pins, or Watchlist pins in this worker slice. Exiting cleanly.');
+    if (allFleetKeywordIds.length === 0 && preCheckCampaignTracked.length === 0 && preCheckWatchlistPins.length === 0) {
+      console.log('[!] No active keywords, Campaign tracked pins, or Watchlist pins in this worker slice. Exiting cleanly.');
       await closeCrawlerDb(0);
     }
 
@@ -3062,16 +2859,15 @@ async function run() {
         `, phase1bRetryOpts)
       : [];
 
-    // Union standalone Newborn daily crawler anchors + V4 4-source Campaign tracked pins + Watchlist Saved Pins assigned to this shard
-    const [standaloneAnchors, campaignTrackedPins, watchlistPins] = allFleetKeywordIds.length === 0
-      ? [preCheckAnchors, preCheckCampaignTracked, preCheckWatchlistPins]
+    // Union V4 4-source Campaign tracked pins + Watchlist Saved Pins assigned to this shard
+    const [campaignTrackedPins, watchlistPins] = allFleetKeywordIds.length === 0
+      ? [preCheckCampaignTracked, preCheckWatchlistPins]
       : await Promise.all([
-          fetchStandaloneNewbornAnchorsForWorker(phase1bSqlA, { workerIndex, workerTotal }),
           fetchCampaignTrackedPinsForWorker(phase1bSqlA, { workerIndex, workerTotal }),
           fetchWatchlistPinsForWorker(phase1bSqlA, { workerIndex, workerTotal })
         ]);
 
-    const extraTrackedPins = [...standaloneAnchors, ...campaignTrackedPins, ...watchlistPins];
+    const extraTrackedPins = [...campaignTrackedPins, ...watchlistPins];
     if (extraTrackedPins.length > 0) {
       const existingPinMap = new Map(myPins.map((p) => [String(p.pin_id), p]));
       for (const extraPin of extraTrackedPins) {
@@ -3080,7 +2876,7 @@ async function run() {
         const existing = existingPinMap.get(pid);
         if (existing) {
           if (extraPin.is_campaign_tracked) existing.is_campaign_tracked = true;
-          if (extraPin.is_newborn_anchor) existing.is_newborn_anchor = true;
+          if (extraPin.is_watchlist_pin) existing.is_watchlist_pin = true;
         } else {
           existingPinMap.set(pid, extraPin);
           myPins.push(extraPin);
@@ -3089,8 +2885,8 @@ async function run() {
     }
 
     myPins.sort((a, b) => {
-      const prioA = Boolean(a.is_campaign_tracked || a.is_newborn_anchor);
-      const prioB = Boolean(b.is_campaign_tracked || b.is_newborn_anchor);
+      const prioA = Boolean(a.is_campaign_tracked || a.is_watchlist_pin);
+      const prioB = Boolean(b.is_campaign_tracked || b.is_watchlist_pin);
       if (prioA !== prioB) return prioA ? -1 : 1;
       if (a.is_displaced !== b.is_displaced) return a.is_displaced ? 1 : -1;
       const rA = Number(a.rank_position) || Number(a.last_known_rank) || 9999;

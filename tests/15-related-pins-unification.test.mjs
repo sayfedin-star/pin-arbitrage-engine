@@ -414,7 +414,13 @@ test('5. Unified workflow dispatch & run history routes target related-pins-craw
     const sharedRouteHelpers = {
       env,
       ctx: {},
-      sql: async () => [],
+      sql: async (strings) => {
+        const q = Array.isArray(strings) ? strings.join(' ') : String(strings);
+        if (q.includes('FROM campaign_pin_graph_seeds')) {
+          return [{ owned: true, other_workspace_count: 0 }];
+        }
+        return [];
+      },
       jsonResponse: makeJsonResponse,
       methodNotAllowedResponse: (allow) => new Response('Method Not Allowed', { status: 405, headers: { Allow: allow } }),
       clampLimit: (raw, def = 15, max = 30) => Math.min(max, Math.max(1, parseInt(raw, 10) || def)),

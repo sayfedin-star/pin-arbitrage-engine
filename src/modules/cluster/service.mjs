@@ -21,37 +21,121 @@ import {
 
 export { computeCrossPillarConvictionScore };
 
+function parseClusterWorkspaceId(workspaceId) {
+  const n = Number(workspaceId);
+  return Number.isInteger(n) && n > 0 ? n : null;
+}
+
+/**
+ * Verifies that a seed_pin_id belongs to the specified workspace via campaign_pin_graph_seeds.
+ * Throws HTTP 404 when unowned/foreign.
+ */
+export async function assertClusterSeedInWorkspace(targetSql, seedPinId, workspaceId) {
+  const wid = parseClusterWorkspaceId(workspaceId);
+  const cleanSeed = String(seedPinId || '').trim();
+  if (!cleanSeed) {
+    const err = new Error('seed_pin_id is required.');
+    err.status = 400;
+    throw err;
+  }
+  if (wid === null || !targetSql || typeof targetSql !== 'function') {
+    return { owned: true, otherWorkspaceCount: 0 };
+  }
+  let rows;
+  try {
+    rows = await targetSql`
+      SELECT
+        BOOL_OR(workspace_id = ${wid}) AS owned,
+        COUNT(DISTINCT workspace_id) FILTER (WHERE workspace_id <> ${wid})::int AS other_workspace_count
+      FROM campaign_pin_graph_seeds
+      WHERE seed_pin_id = ${cleanSeed};
+    `;
+  } catch (err) {
+    if (String(err?.code || '') === '42P01') {
+      return { owned: true, otherWorkspaceCount: 0 };
+    }
+    throw err;
+  }
+  const row = Array.isArray(rows) ? rows[0] : null;
+  if (!row?.owned) {
+    const err = new Error(`Seed pin ${cleanSeed} not found in current workspace`);
+    err.status = 404;
+    throw err;
+  }
+  return { owned: true, otherWorkspaceCount: Number(row.other_workspace_count || 0) };
+}
+
 /**
  * 1. Fetch Cluster Executive Overview
  * // [INVARIANT: ARCHITECTURAL-METRICS-INTEGRITY]
  * Aggregates seed metrics, candidate node counts, shopping presence, and cluster vulnerability index.
  */
-export async function getClusterOverviewService(targetSql) {
-  const overviewRows = await targetSql`
-    SELECT 
-      (SELECT COUNT(*) FROM cluster_seeds) AS total_seeds,
-      (SELECT COUNT(*) FROM cluster_seeds WHERE last_crawled_at IS NOT NULL) AS indexed_seeds,
-      (SELECT COUNT(*) FROM cluster_seeds WHERE last_crawled_at IS NULL) AS queued_seeds,
-      (
-        SELECT COUNT(*)
-        FROM candidate_graph_nodes cgn
-        INNER JOIN cluster_seeds cs ON cs.pin_id = cgn.seed_pin_id
-      ) AS total_candidates,
-      (
-        SELECT COUNT(*)
-        FROM candidate_graph_nodes cgn
-        INNER JOIN cluster_seeds cs ON cs.pin_id = cgn.seed_pin_id
-        WHERE cgn.is_product = true
-      ) AS total_products,
-      (SELECT COALESCE(ROUND(AVG(commercial_gap_ratio)::numeric, 2), 0) FROM cluster_arbitrage_metrics) AS avg_commercial_gap,
-      (SELECT COUNT(*) FROM (
-          SELECT cgn.candidate_pin_id 
-          FROM candidate_graph_nodes cgn
-          INNER JOIN cluster_seeds cs ON cs.pin_id = cgn.seed_pin_id
-          GROUP BY cgn.candidate_pin_id 
-          HAVING COUNT(DISTINCT cgn.seed_pin_id) >= 2
-      ) sub) AS intersecting_hubs_count;
-  `;
+export async function getClusterOverviewService(targetSql, { workspaceId = null } = {}) {
+  const wid = parseClusterWorkspaceId(workspaceId);
+  const overviewRows = wid !== null
+    ? await targetSql`
+        WITH ws_seeds AS (
+          SELECT DISTINCT cs.pin_id, cs.last_crawled_at
+          FROM cluster_seeds cs
+          WHERE EXISTS (
+            SELECT 1 FROM campaign_pin_graph_seeds cpgs
+            WHERE cpgs.seed_pin_id = cs.pin_id
+              AND cpgs.workspace_id = ${wid}
+          )
+        )
+        SELECT
+          (SELECT COUNT(*) FROM ws_seeds) AS total_seeds,
+          (SELECT COUNT(*) FROM ws_seeds WHERE last_crawled_at IS NOT NULL) AS indexed_seeds,
+          (SELECT COUNT(*) FROM ws_seeds WHERE last_crawled_at IS NULL) AS queued_seeds,
+          (
+            SELECT COUNT(*)
+            FROM candidate_graph_nodes cgn
+            INNER JOIN ws_seeds cs ON cs.pin_id = cgn.seed_pin_id
+          ) AS total_candidates,
+          (
+            SELECT COUNT(*)
+            FROM candidate_graph_nodes cgn
+            INNER JOIN ws_seeds cs ON cs.pin_id = cgn.seed_pin_id
+            WHERE cgn.is_product = true
+          ) AS total_products,
+          (
+            SELECT COALESCE(ROUND(AVG(cam.commercial_gap_ratio)::numeric, 2), 0)
+            FROM cluster_arbitrage_metrics cam
+            INNER JOIN ws_seeds cs ON cs.pin_id = cam.seed_pin_id
+          ) AS avg_commercial_gap,
+          (SELECT COUNT(*) FROM (
+            SELECT cgn.candidate_pin_id
+            FROM candidate_graph_nodes cgn
+            INNER JOIN ws_seeds cs ON cs.pin_id = cgn.seed_pin_id
+            GROUP BY cgn.candidate_pin_id
+            HAVING COUNT(DISTINCT cgn.seed_pin_id) >= 2
+          ) sub) AS intersecting_hubs_count;
+      `
+    : await targetSql`
+        SELECT 
+          (SELECT COUNT(*) FROM cluster_seeds) AS total_seeds,
+          (SELECT COUNT(*) FROM cluster_seeds WHERE last_crawled_at IS NOT NULL) AS indexed_seeds,
+          (SELECT COUNT(*) FROM cluster_seeds WHERE last_crawled_at IS NULL) AS queued_seeds,
+          (
+            SELECT COUNT(*)
+            FROM candidate_graph_nodes cgn
+            INNER JOIN cluster_seeds cs ON cs.pin_id = cgn.seed_pin_id
+          ) AS total_candidates,
+          (
+            SELECT COUNT(*)
+            FROM candidate_graph_nodes cgn
+            INNER JOIN cluster_seeds cs ON cs.pin_id = cgn.seed_pin_id
+            WHERE cgn.is_product = true
+          ) AS total_products,
+          (SELECT COALESCE(ROUND(AVG(commercial_gap_ratio)::numeric, 2), 0) FROM cluster_arbitrage_metrics) AS avg_commercial_gap,
+          (SELECT COUNT(*) FROM (
+              SELECT cgn.candidate_pin_id 
+              FROM candidate_graph_nodes cgn
+              INNER JOIN cluster_seeds cs ON cs.pin_id = cgn.seed_pin_id
+              GROUP BY cgn.candidate_pin_id 
+              HAVING COUNT(DISTINCT cgn.seed_pin_id) >= 2
+          ) sub) AS intersecting_hubs_count;
+      `;
 
   const overview = overviewRows[0] || {};
   const totalCandidates = Number(overview.total_candidates || 0);
@@ -85,7 +169,8 @@ export async function getClusterOverviewService(targetSql) {
 /**
  * 2. Fetch Cluster Seeds with Lateral Metrics & Capsule Counts
  */
-export async function getClusterSeedsService(targetSql) {
+export async function getClusterSeedsService(targetSql, { workspaceId = null } = {}) {
+  const wid = parseClusterWorkspaceId(workspaceId);
   return await targetSql`
     SELECT 
         s.pin_id,
@@ -127,67 +212,180 @@ export async function getClusterSeedsService(targetSql) {
         FROM seed_guided_search_capsules
         WHERE seed_pin_id = s.pin_id
     ) cap_count ON true
+    WHERE (${wid}::int IS NULL OR EXISTS (
+      SELECT 1 FROM campaign_pin_graph_seeds cpgs
+      WHERE cpgs.seed_pin_id = s.pin_id
+        AND cpgs.workspace_id = ${wid}
+    ))
     ORDER BY s.created_at DESC;
   `;
 }
 
 /**
- * 3. Create or Update a Single Cluster Seed
+ * 3. Create or Update a Single Cluster Seed (workspace-scoped via campaign_pin_graph_seeds)
  */
-export async function createClusterSeedService(targetSql, { pinId, label, isCompetitor }) {
-  const result = await targetSql`
-    INSERT INTO cluster_seeds (pin_id, label, is_competitor, created_at)
-    VALUES (${pinId}, ${label}, ${isCompetitor}, NOW())
-    ON CONFLICT (pin_id) DO UPDATE SET
+export async function createClusterSeedService(targetSql, { pinId, label, isCompetitor, workspaceId = null, folderId = null }) {
+  const wid = parseClusterWorkspaceId(workspaceId);
+  const fid = parseClusterWorkspaceId(folderId);
+  const runInTx = async (fn) => (typeof targetSql?.begin === 'function' ? targetSql.begin(fn) : fn(targetSql));
+
+  return await runInTx(async (tx) => {
+    const upserted = await tx`
+      INSERT INTO cluster_seeds (pin_id, label, is_competitor, created_at)
+      VALUES (${pinId}, ${label}, ${isCompetitor}, NOW())
+      ON CONFLICT (pin_id) DO UPDATE SET
         label = EXCLUDED.label,
         is_competitor = EXCLUDED.is_competitor
-    RETURNING pin_id, label, is_competitor, last_crawled_at;
-  `;
-  return result[0];
+      WHERE NOT EXISTS (
+        SELECT 1
+        FROM campaign_pin_graph_seeds cpgs
+        WHERE cpgs.seed_pin_id = cluster_seeds.pin_id
+          AND (${wid}::int IS NOT NULL AND cpgs.workspace_id <> ${wid})
+      )
+      RETURNING pin_id, label, is_competitor, last_crawled_at;
+    `;
+    let row = upserted?.[0] || null;
+    if (!row) {
+      const existing = await tx`
+        SELECT pin_id, label, is_competitor, last_crawled_at
+        FROM cluster_seeds
+        WHERE pin_id = ${pinId}
+        LIMIT 1;
+      `;
+      row = existing?.[0] || { pin_id: pinId, label, is_competitor: isCompetitor, last_crawled_at: null };
+    }
+    if (wid !== null && fid !== null) {
+      await tx`
+        INSERT INTO campaign_pin_graph_seeds (
+          folder_id, workspace_id, seed_pin_id, source_type, status, created_at
+        )
+        VALUES (${fid}, ${wid}, ${pinId}, 'manual', 'queued', NOW())
+        ON CONFLICT (folder_id, seed_pin_id) DO NOTHING;
+      `;
+    }
+    return row;
+  });
 }
 
 /**
  * 4. Bulk Create or Update Cluster Seeds
- * Uses jsonb_to_recordset for atomic bulk ingestion.
+ * Uses jsonb_to_recordset for atomic bulk ingestion and links campaign_pin_graph_seeds.
  */
-export async function bulkCreateClusterSeedsService(targetSql, uniqueSeeds) {
-  return await targetSql`
-    INSERT INTO cluster_seeds (pin_id, label, is_competitor, created_at)
-    SELECT u.pin_id, u.label, u.is_competitor, NOW()
-    FROM jsonb_to_recordset(${JSON.stringify(uniqueSeeds)}::jsonb) AS u(
-      pin_id text,
-      label text,
-      is_competitor boolean
-    )
-    ON CONFLICT (pin_id) DO UPDATE SET
-      label = EXCLUDED.label,
-      is_competitor = EXCLUDED.is_competitor
-    RETURNING pin_id, label, is_competitor, last_crawled_at;
-  `;
+export async function bulkCreateClusterSeedsService(targetSql, uniqueSeeds, { workspaceId = null, folderId = null } = {}) {
+  const wid = parseClusterWorkspaceId(workspaceId);
+  const fid = parseClusterWorkspaceId(folderId);
+  const runInTx = async (fn) => (typeof targetSql?.begin === 'function' ? targetSql.begin(fn) : fn(targetSql));
+
+  return await runInTx(async (tx) => {
+    const upserted = await tx`
+      INSERT INTO cluster_seeds (pin_id, label, is_competitor, created_at)
+      SELECT u.pin_id, u.label, u.is_competitor, NOW()
+      FROM jsonb_to_recordset(${JSON.stringify(uniqueSeeds)}::jsonb) AS u(
+        pin_id text,
+        label text,
+        is_competitor boolean
+      )
+      ON CONFLICT (pin_id) DO UPDATE SET
+        label = EXCLUDED.label,
+        is_competitor = EXCLUDED.is_competitor
+      WHERE NOT EXISTS (
+        SELECT 1
+        FROM campaign_pin_graph_seeds cpgs
+        WHERE cpgs.seed_pin_id = cluster_seeds.pin_id
+          AND (${wid}::int IS NOT NULL AND cpgs.workspace_id <> ${wid})
+      )
+      RETURNING pin_id, label, is_competitor, last_crawled_at;
+    `;
+    const allPinIds = uniqueSeeds.map((s) => String(s.pin_id)).filter(Boolean);
+    if (wid !== null && fid !== null && allPinIds.length > 0) {
+      await tx`
+        INSERT INTO campaign_pin_graph_seeds (
+          folder_id, workspace_id, seed_pin_id, source_type, status, created_at
+        )
+        SELECT ${fid}, ${wid}, p.pin_id, 'manual', 'queued', NOW()
+        FROM UNNEST(${allPinIds}::text[]) AS p(pin_id)
+        ON CONFLICT (folder_id, seed_pin_id) DO NOTHING;
+      `;
+    }
+    if (Array.isArray(upserted) && upserted.length === allPinIds.length) {
+      return upserted;
+    }
+    const existingRows = allPinIds.length > 0
+      ? await tx`
+          SELECT pin_id, label, is_competitor, last_crawled_at
+          FROM cluster_seeds
+          WHERE pin_id = ANY(${allPinIds});
+        `
+      : [];
+    return (Array.isArray(existingRows) && existingRows.length > 0) ? existingRows : (upserted || []);
+  });
 }
 
 /**
- * 5. Bulk Delete Cluster Seeds (with orphan-safe graph edge pruning)
+ * 5. Bulk Delete Cluster Seeds (with workspace-scoped unlink & orphan-safe graph edge pruning)
  */
-export async function bulkDeleteClusterSeedsService(targetSql, { pinIds, purgeDatabase }) {
+export async function bulkDeleteClusterSeedsService(targetSql, { pinIds, purgeDatabase, workspaceId = null }) {
+  const wid = parseClusterWorkspaceId(workspaceId);
+  let purgeableIds = pinIds;
+  if (wid !== null) {
+    const ownedRows = await targetSql`
+      SELECT DISTINCT seed_pin_id
+      FROM campaign_pin_graph_seeds
+      WHERE workspace_id = ${wid}
+        AND seed_pin_id = ANY(${pinIds});
+    `;
+    const ownedIds = (ownedRows || []).map((r) => String(r.seed_pin_id));
+    if (ownedIds.length === 0) {
+      const err = new Error('No matching seeds found in current workspace');
+      err.status = 404;
+      throw err;
+    }
+    await targetSql`
+      DELETE FROM campaign_pin_graph_seeds
+      WHERE workspace_id = ${wid}
+        AND seed_pin_id = ANY(${ownedIds});
+    `;
+    const stillSharedRows = await targetSql`
+      SELECT DISTINCT seed_pin_id
+      FROM campaign_pin_graph_seeds
+      WHERE seed_pin_id = ANY(${ownedIds});
+    `;
+    const sharedSet = new Set((stillSharedRows || []).map((r) => String(r.seed_pin_id)));
+    purgeableIds = ownedIds.filter((id) => !sharedSet.has(id));
+    if (purgeableIds.length === 0) {
+      return [];
+    }
+  }
   if (purgeDatabase) {
     await Promise.all([
-      targetSql`DELETE FROM seed_guided_search_capsules WHERE seed_pin_id = ANY(${pinIds});`,
-      targetSql`DELETE FROM cluster_arbitrage_metrics WHERE seed_pin_id = ANY(${pinIds});`
+      targetSql`DELETE FROM seed_guided_search_capsules WHERE seed_pin_id = ANY(${purgeableIds});`,
+      targetSql`DELETE FROM cluster_arbitrage_metrics WHERE seed_pin_id = ANY(${purgeableIds});`
     ]);
   }
-  const deleted = await targetSql`DELETE FROM cluster_seeds WHERE pin_id = ANY(${pinIds});`;
+  const deleted = await targetSql`DELETE FROM cluster_seeds WHERE pin_id = ANY(${purgeableIds});`;
   if (purgeDatabase) {
     // Only purge candidate_graph_nodes edges not still referenced by competitor_seed_pins
-    await pruneOrphanCandidateGraphNodes(targetSql, pinIds);
+    await pruneOrphanCandidateGraphNodes(targetSql, purgeableIds);
   }
   return deleted;
 }
 
 /**
- * 6. Delete a Single Cluster Seed (with orphan-safe graph edge pruning)
+ * 6. Delete a Single Cluster Seed (with workspace-scoped unlink & orphan-safe graph edge pruning)
  */
-export async function deleteClusterSeedService(targetSql, { pinId, purgeData }) {
+export async function deleteClusterSeedService(targetSql, { pinId, purgeData, workspaceId = null }) {
+  const wid = parseClusterWorkspaceId(workspaceId);
+  if (wid !== null) {
+    const ownership = await assertClusterSeedInWorkspace(targetSql, pinId, wid);
+    await targetSql`
+      DELETE FROM campaign_pin_graph_seeds
+      WHERE workspace_id = ${wid}
+        AND seed_pin_id = ${pinId};
+    `;
+    if (ownership.otherWorkspaceCount > 0) {
+      return [];
+    }
+  }
   if (purgeData) {
     await Promise.all([
       targetSql`DELETE FROM seed_guided_search_capsules WHERE seed_pin_id = ${pinId};`,
@@ -203,22 +401,33 @@ export async function deleteClusterSeedService(targetSql, { pinId, purgeData }) 
 }
 
 /**
- * 7. Delete Candidate Graph Nodes
+ * 7. Delete Candidate Graph Nodes (Strictly requires seedPinId + workspace ownership check)
  */
-export async function deleteCandidatesService(targetSql, { candIds, seedPinId }) {
-  if (seedPinId) {
-    return await targetSql`DELETE FROM candidate_graph_nodes WHERE candidate_pin_id = ANY(${candIds}) AND seed_pin_id = ${seedPinId};`;
+export async function deleteCandidatesService(targetSql, { candIds, seedPinId, workspaceId = null }) {
+  const cleanSeed = String(seedPinId || '').trim();
+  if (!cleanSeed) {
+    const err = new Error('seed_pin_id is required to delete candidate graph nodes.');
+    err.status = 400;
+    throw err;
   }
-  return await targetSql`DELETE FROM candidate_graph_nodes WHERE candidate_pin_id = ANY(${candIds});`;
+  const wid = parseClusterWorkspaceId(workspaceId);
+  if (wid !== null) {
+    await assertClusterSeedInWorkspace(targetSql, cleanSeed, wid);
+  }
+  return await targetSql`DELETE FROM candidate_graph_nodes WHERE candidate_pin_id = ANY(${candIds}) AND seed_pin_id = ${cleanSeed};`;
 }
 
 /**
  * 8. Fetch and Enrich Candidate Graph Nodes
  */
-export async function getCandidatesService(targetSql, { seedPinId, limit, offset, query, sort, scope = 'cluster' }) {
+export async function getCandidatesService(targetSql, { seedPinId, limit, offset, query, sort, scope = 'cluster', workspaceId = null }) {
   let rows;
+  const wid = parseClusterWorkspaceId(workspaceId);
   const cleanQuery = (query && typeof query === 'string' && query.trim()) ? escapeSqlWildcards(query.toLowerCase().trim()) : null;
   const includeAllScopes = scope === 'all';
+  if (seedPinId && wid !== null) {
+    await assertClusterSeedInWorkspace(targetSql, seedPinId, wid);
+  }
   if (seedPinId && cleanQuery) {
     const qPattern = `%${cleanQuery}%`;
     rows = sort === 'velocity' ? await targetSql`
@@ -249,14 +458,16 @@ export async function getCandidatesService(targetSql, { seedPinId, limit, offset
   } else if (cleanQuery && includeAllScopes) {
     const qPattern = `%${cleanQuery}%`;
     rows = sort === 'velocity' ? await targetSql`
-      SELECT * FROM candidate_graph_nodes
-      WHERE LOWER(title) LIKE ${qPattern} ESCAPE '\\' OR LOWER(domain) LIKE ${qPattern} ESCAPE '\\' OR LOWER(COALESCE(ocr_text, '')) LIKE ${qPattern} ESCAPE '\\' OR candidate_pin_id LIKE ${qPattern} ESCAPE '\\'
-      ORDER BY daily_velocity DESC NULLS LAST, saves DESC
+      SELECT * FROM candidate_graph_nodes cgn
+      WHERE (LOWER(cgn.title) LIKE ${qPattern} ESCAPE '\\' OR LOWER(cgn.domain) LIKE ${qPattern} ESCAPE '\\' OR LOWER(COALESCE(cgn.ocr_text, '')) LIKE ${qPattern} ESCAPE '\\' OR cgn.candidate_pin_id LIKE ${qPattern} ESCAPE '\\')
+        AND (${wid}::int IS NULL OR EXISTS (SELECT 1 FROM campaign_pin_graph_seeds cpgs WHERE cpgs.seed_pin_id = cgn.seed_pin_id AND cpgs.workspace_id = ${wid}))
+      ORDER BY cgn.daily_velocity DESC NULLS LAST, cgn.saves DESC
       LIMIT ${limit} OFFSET ${offset};
     ` : await targetSql`
-      SELECT * FROM candidate_graph_nodes
-      WHERE LOWER(title) LIKE ${qPattern} ESCAPE '\\' OR LOWER(domain) LIKE ${qPattern} ESCAPE '\\' OR LOWER(COALESCE(ocr_text, '')) LIKE ${qPattern} ESCAPE '\\' OR candidate_pin_id LIKE ${qPattern} ESCAPE '\\'
-      ORDER BY saves DESC NULLS LAST, daily_velocity DESC
+      SELECT * FROM candidate_graph_nodes cgn
+      WHERE (LOWER(cgn.title) LIKE ${qPattern} ESCAPE '\\' OR LOWER(cgn.domain) LIKE ${qPattern} ESCAPE '\\' OR LOWER(COALESCE(cgn.ocr_text, '')) LIKE ${qPattern} ESCAPE '\\' OR cgn.candidate_pin_id LIKE ${qPattern} ESCAPE '\\')
+        AND (${wid}::int IS NULL OR EXISTS (SELECT 1 FROM campaign_pin_graph_seeds cpgs WHERE cpgs.seed_pin_id = cgn.seed_pin_id AND cpgs.workspace_id = ${wid}))
+      ORDER BY cgn.saves DESC NULLS LAST, cgn.daily_velocity DESC
       LIMIT ${limit} OFFSET ${offset};
     `;
   } else if (cleanQuery) {
@@ -265,25 +476,29 @@ export async function getCandidatesService(targetSql, { seedPinId, limit, offset
       SELECT cgn.*
       FROM candidate_graph_nodes cgn
       INNER JOIN cluster_seeds cs ON cs.pin_id = cgn.seed_pin_id
-      WHERE LOWER(cgn.title) LIKE ${qPattern} ESCAPE '\\' OR LOWER(cgn.domain) LIKE ${qPattern} ESCAPE '\\' OR LOWER(COALESCE(cgn.ocr_text, '')) LIKE ${qPattern} ESCAPE '\\' OR cgn.candidate_pin_id LIKE ${qPattern} ESCAPE '\\'
+      WHERE (LOWER(cgn.title) LIKE ${qPattern} ESCAPE '\\' OR LOWER(cgn.domain) LIKE ${qPattern} ESCAPE '\\' OR LOWER(COALESCE(cgn.ocr_text, '')) LIKE ${qPattern} ESCAPE '\\' OR cgn.candidate_pin_id LIKE ${qPattern} ESCAPE '\\')
+        AND (${wid}::int IS NULL OR EXISTS (SELECT 1 FROM campaign_pin_graph_seeds cpgs WHERE cpgs.seed_pin_id = cgn.seed_pin_id AND cpgs.workspace_id = ${wid}))
       ORDER BY cgn.daily_velocity DESC NULLS LAST, cgn.saves DESC
       LIMIT ${limit} OFFSET ${offset};
     ` : await targetSql`
       SELECT cgn.*
       FROM candidate_graph_nodes cgn
       INNER JOIN cluster_seeds cs ON cs.pin_id = cgn.seed_pin_id
-      WHERE LOWER(cgn.title) LIKE ${qPattern} ESCAPE '\\' OR LOWER(cgn.domain) LIKE ${qPattern} ESCAPE '\\' OR LOWER(COALESCE(cgn.ocr_text, '')) LIKE ${qPattern} ESCAPE '\\' OR cgn.candidate_pin_id LIKE ${qPattern} ESCAPE '\\'
+      WHERE (LOWER(cgn.title) LIKE ${qPattern} ESCAPE '\\' OR LOWER(cgn.domain) LIKE ${qPattern} ESCAPE '\\' OR LOWER(COALESCE(cgn.ocr_text, '')) LIKE ${qPattern} ESCAPE '\\' OR cgn.candidate_pin_id LIKE ${qPattern} ESCAPE '\\')
+        AND (${wid}::int IS NULL OR EXISTS (SELECT 1 FROM campaign_pin_graph_seeds cpgs WHERE cpgs.seed_pin_id = cgn.seed_pin_id AND cpgs.workspace_id = ${wid}))
       ORDER BY cgn.saves DESC NULLS LAST, cgn.daily_velocity DESC
       LIMIT ${limit} OFFSET ${offset};
     `;
   } else if (includeAllScopes) {
     rows = sort === 'velocity' ? await targetSql`
-      SELECT * FROM candidate_graph_nodes
-      ORDER BY daily_velocity DESC NULLS LAST, saves DESC
+      SELECT * FROM candidate_graph_nodes cgn
+      WHERE (${wid}::int IS NULL OR EXISTS (SELECT 1 FROM campaign_pin_graph_seeds cpgs WHERE cpgs.seed_pin_id = cgn.seed_pin_id AND cpgs.workspace_id = ${wid}))
+      ORDER BY cgn.daily_velocity DESC NULLS LAST, cgn.saves DESC
       LIMIT ${limit} OFFSET ${offset};
     ` : await targetSql`
-      SELECT * FROM candidate_graph_nodes
-      ORDER BY saves DESC NULLS LAST, daily_velocity DESC
+      SELECT * FROM candidate_graph_nodes cgn
+      WHERE (${wid}::int IS NULL OR EXISTS (SELECT 1 FROM campaign_pin_graph_seeds cpgs WHERE cpgs.seed_pin_id = cgn.seed_pin_id AND cpgs.workspace_id = ${wid}))
+      ORDER BY cgn.saves DESC NULLS LAST, cgn.daily_velocity DESC
       LIMIT ${limit} OFFSET ${offset};
     `;
   } else {
@@ -291,12 +506,14 @@ export async function getCandidatesService(targetSql, { seedPinId, limit, offset
       SELECT cgn.*
       FROM candidate_graph_nodes cgn
       INNER JOIN cluster_seeds cs ON cs.pin_id = cgn.seed_pin_id
+      WHERE (${wid}::int IS NULL OR EXISTS (SELECT 1 FROM campaign_pin_graph_seeds cpgs WHERE cpgs.seed_pin_id = cgn.seed_pin_id AND cpgs.workspace_id = ${wid}))
       ORDER BY cgn.daily_velocity DESC NULLS LAST, cgn.saves DESC
       LIMIT ${limit} OFFSET ${offset};
     ` : await targetSql`
       SELECT cgn.*
       FROM candidate_graph_nodes cgn
       INNER JOIN cluster_seeds cs ON cs.pin_id = cgn.seed_pin_id
+      WHERE (${wid}::int IS NULL OR EXISTS (SELECT 1 FROM campaign_pin_graph_seeds cpgs WHERE cpgs.seed_pin_id = cgn.seed_pin_id AND cpgs.workspace_id = ${wid}))
       ORDER BY cgn.saves DESC NULLS LAST, cgn.daily_velocity DESC
       LIMIT ${limit} OFFSET ${offset};
     `;
@@ -409,7 +626,11 @@ function selectRecgptPlaybookTriplet(rows = [], { isBakerySeed = false } = {}) {
 /**
  * 9. Fetch RecGPT Playbook Recommendation Triplet (single ROW_NUMBER() window query)
  */
-export async function getRecgptPlaybookService(targetSql, { seedPinId }) {
+export async function getRecgptPlaybookService(targetSql, { seedPinId, workspaceId = null }) {
+  const wid = parseClusterWorkspaceId(workspaceId);
+  if (seedPinId && wid !== null) {
+    await assertClusterSeedInWorkspace(targetSql, seedPinId, wid);
+  }
   const rankedRows = seedPinId
     ? await targetSql`
         WITH ranked AS (
@@ -445,6 +666,10 @@ export async function getRecgptPlaybookService(targetSql, { seedPinId }) {
             ) AS overall_rn
           FROM candidate_graph_nodes cgn
           INNER JOIN cluster_seeds cs ON cs.pin_id = cgn.seed_pin_id
+          WHERE (${wid}::int IS NULL OR EXISTS (
+            SELECT 1 FROM campaign_pin_graph_seeds cpgs
+            WHERE cpgs.seed_pin_id = cgn.seed_pin_id AND cpgs.workspace_id = ${wid}
+          ))
         )
         SELECT *
         FROM ranked
@@ -503,13 +728,21 @@ export async function getRecgptPlaybookService(targetSql, { seedPinId }) {
 /**
  * 10. Fetch Cluster Telemetry & Engine Quotas
  */
-export async function getClusterTelemetryService(targetSql, { seedPinIdParam }) {
+export async function getClusterTelemetryService(targetSql, { seedPinIdParam, workspaceId = null }) {
+  const wid = parseClusterWorkspaceId(workspaceId);
   let seedPinId = seedPinIdParam;
+  if (seedPinId && wid !== null) {
+    await assertClusterSeedInWorkspace(targetSql, seedPinId, wid);
+  }
   if (!seedPinId) {
     const latestSeed = await targetSql`
-      SELECT pin_id FROM cluster_seeds
-      WHERE last_crawled_at IS NOT NULL
-      ORDER BY last_crawled_at DESC
+      SELECT cs.pin_id FROM cluster_seeds cs
+      WHERE cs.last_crawled_at IS NOT NULL
+        AND (${wid}::int IS NULL OR EXISTS (
+          SELECT 1 FROM campaign_pin_graph_seeds cpgs
+          WHERE cpgs.seed_pin_id = cs.pin_id AND cpgs.workspace_id = ${wid}
+        ))
+      ORDER BY cs.last_crawled_at DESC
       LIMIT 1;
     `;
     if (latestSeed.length > 0) {
@@ -585,8 +818,12 @@ export async function getClusterTelemetryService(targetSql, { seedPinIdParam }) 
 /**
  * 11. Fetch Guided Search Capsules
  */
-export async function getGuidedSearchService(targetSql, { seedPinId }) {
+export async function getGuidedSearchService(targetSql, { seedPinId, workspaceId = null }) {
+  const wid = parseClusterWorkspaceId(workspaceId);
   if (seedPinId && seedPinId !== 'all') {
+    if (wid !== null) {
+      await assertClusterSeedInWorkspace(targetSql, seedPinId, wid);
+    }
     return await targetSql`
       SELECT g.*, s.label AS seed_label
       FROM seed_guided_search_capsules g
@@ -599,6 +836,10 @@ export async function getGuidedSearchService(targetSql, { seedPinId }) {
     SELECT g.*, s.label AS seed_label
     FROM seed_guided_search_capsules g
     LEFT JOIN cluster_seeds s ON s.pin_id = g.seed_pin_id
+    WHERE (${wid}::int IS NULL OR EXISTS (
+      SELECT 1 FROM campaign_pin_graph_seeds cpgs
+      WHERE cpgs.seed_pin_id = g.seed_pin_id AND cpgs.workspace_id = ${wid}
+    ))
     ORDER BY g.discovered_at DESC;
   `;
 }
@@ -612,8 +853,16 @@ export async function getGuidedSearchService(targetSql, { seedPinId }) {
 /**
  * 12. Pixie Multi-Hit Intersections Ranking
  */
-export async function getIntersectionsService(targetSql, { minOverlap = 2, limit = 1000 }) {
-  const allSeeds = await targetSql`SELECT pin_id, label, is_competitor FROM cluster_seeds;`.catch(() => []);
+export async function getIntersectionsService(targetSql, { minOverlap = 2, limit = 1000, workspaceId = null }) {
+  const wid = parseClusterWorkspaceId(workspaceId);
+  const allSeeds = await targetSql`
+    SELECT cs.pin_id, cs.label, cs.is_competitor
+    FROM cluster_seeds cs
+    WHERE (${wid}::int IS NULL OR EXISTS (
+      SELECT 1 FROM campaign_pin_graph_seeds cpgs
+      WHERE cpgs.seed_pin_id = cs.pin_id AND cpgs.workspace_id = ${wid}
+    ));
+  `.catch(() => []);
   const seedMap = new Map();
   for (const s of allSeeds) seedMap.set(s.pin_id, s);
 
@@ -641,6 +890,10 @@ export async function getIntersectionsService(targetSql, { minOverlap = 2, limit
         ARRAY_AGG(DISTINCT c.seed_pin_id) AS originating_seeds
     FROM candidate_graph_nodes c
     INNER JOIN cluster_seeds cs ON cs.pin_id = c.seed_pin_id
+    WHERE (${wid}::int IS NULL OR EXISTS (
+      SELECT 1 FROM campaign_pin_graph_seeds cpgs
+      WHERE cpgs.seed_pin_id = c.seed_pin_id AND cpgs.workspace_id = ${wid}
+    ))
     GROUP BY c.candidate_pin_id
     HAVING COUNT(DISTINCT c.seed_pin_id) >= ${minOverlap}
     ORDER BY pixie_multihit_score DESC
@@ -1052,6 +1305,7 @@ export async function getCrossPillarArbitrageTargets(sql, options = {}) {
   const minScore = Math.max(0, Number.isFinite(parsedMinScore) ? parsedMinScore : 0);
   const maxAge = parsedMaxAge !== null && Number.isFinite(parsedMaxAge) && parsedMaxAge >= 0 ? Math.floor(parsedMaxAge) : null;
   const seedId = rawSeedId && String(rawSeedId).trim() !== '' ? String(rawSeedId).trim() : null;
+  const wid = parseClusterWorkspaceId(options.workspaceId ?? options.workspace_id);
 
   try {
     const rows = await sql`
@@ -1092,9 +1346,24 @@ export async function getCrossPillarArbitrageTargets(sql, options = {}) {
         FROM candidate_graph_nodes cgn
         JOIN universal_master_pins ump ON ump.pin_id = cgn.candidate_pin_id
         LEFT JOIN keyword_serp_positions ksp ON ksp.pin_id = cgn.candidate_pin_id
+          AND NOT EXISTS (
+            SELECT 1 FROM keyword_ignored_pins kip
+            WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+          )
+          AND (${wid}::int IS NULL OR EXISTS (
+            SELECT 1
+            FROM keyword_folder_items kfi_ws
+            JOIN keyword_folders kf_ws ON kf_ws.id = kfi_ws.folder_id
+            WHERE kfi_ws.keyword_id = ksp.keyword_id
+              AND kf_ws.workspace_id = ${wid}
+          ))
         LEFT JOIN domain_intelligence_rollup dir ON dir.domain = COALESCE(NULLIF(ump.clean_domain, ''), NULLIF(cgn.domain, ''))
         WHERE cgn.is_product = FALSE
           AND COALESCE(ump.is_product, FALSE) = FALSE
+          AND (${wid}::int IS NULL OR EXISTS (
+            SELECT 1 FROM campaign_pin_graph_seeds cpgs
+            WHERE cpgs.seed_pin_id = cgn.seed_pin_id AND cpgs.workspace_id = ${wid}
+          ))
           AND (${seedId}::text IS NULL OR cgn.seed_pin_id = ${seedId})
           AND COALESCE(ump.daily_save_velocity, cgn.daily_velocity, 0) >= ${minVel}
           AND (${maxAge}::int IS NULL OR (dir.age_days IS NOT NULL AND dir.age_days <= ${maxAge}))

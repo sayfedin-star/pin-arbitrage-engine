@@ -224,40 +224,98 @@ export function normalizePinterestUsername(input) {
 
 
 /**
- * Get aggregated KPIs across all tracked competitor profiles
+ * Get aggregated KPIs across tracked competitor profiles (workspace-scoped when workspaceId is provided).
  */
-export async function getCompetitorsOverview(sql) {
+export async function getCompetitorsOverview(sql, options = {}) {
+  const rawWid = (options && typeof options === 'object') ? (options.workspaceId ?? options.workspace_id) : options;
+  const wid = Number.isInteger(Number(rawWid)) && Number(rawWid) > 0 ? Number(rawWid) : null;
   try {
-    const totalsRes = await sql`
-      SELECT
-        COUNT(*)::int AS total_profiles,
-        COUNT(CASE WHEN is_active = TRUE THEN 1 END)::int AS active_count,
-        COUNT(CASE WHEN is_active = FALSE THEN 1 END)::int AS paused_count,
-        COUNT(CASE WHEN account_type = 'competitor' THEN 1 END)::int AS competitor_count,
-        COUNT(CASE WHEN account_type = 'own' THEN 1 END)::int AS own_count,
-        -- [INVARIANT: PINTEREST-BUSINESS-ANALYTICS-PARITY]
-        -- Align metrics with official Pinterest analytics: monthly_reach -> Total audience, profile_views -> Impressions
-        COALESCE(SUM(monthly_reach), 0)::bigint AS total_audience,
-        COALESCE(SUM(profile_views), 0)::bigint AS total_impressions,
-        COALESCE(SUM(monthly_reach), 0)::bigint AS combined_reach,
-        COALESCE(SUM(total_pins), 0)::bigint AS total_pins_tracked
-      FROM competitor_profiles
-      WHERE COALESCE(account_type, 'competitor') <> 'system';
-    `;
+    const totalsRes = wid !== null
+      ? await sql`
+          SELECT
+            COUNT(*)::int AS total_profiles,
+            COUNT(CASE WHEN cp.is_active = TRUE THEN 1 END)::int AS active_count,
+            COUNT(CASE WHEN cp.is_active = FALSE THEN 1 END)::int AS paused_count,
+            COUNT(CASE WHEN cp.account_type = 'competitor' THEN 1 END)::int AS competitor_count,
+            COUNT(CASE WHEN cp.account_type = 'own' THEN 1 END)::int AS own_count,
+            COALESCE(SUM(cp.monthly_reach), 0)::bigint AS total_audience,
+            COALESCE(SUM(cp.profile_views), 0)::bigint AS total_impressions,
+            COALESCE(SUM(cp.monthly_reach), 0)::bigint AS combined_reach,
+            COALESCE(SUM(cp.total_pins), 0)::bigint AS total_pins_tracked
+          FROM competitor_profiles cp
+          WHERE COALESCE(cp.account_type, 'competitor') <> 'system'
+            AND (
+              EXISTS (
+                SELECT 1
+                FROM folder_competitor_items fci
+                JOIN keyword_folders kf ON kf.id = fci.folder_id
+                WHERE fci.competitor_id = cp.id AND kf.workspace_id = ${wid}
+              )
+              OR EXISTS (
+                SELECT 1
+                FROM workspace_watchlist ww
+                WHERE ww.workspace_id = ${wid}
+                  AND ww.entity_type = 'creator'
+                  AND LOWER(ww.entity_key) = LOWER(cp.username)
+              )
+            );
+        `
+      : await sql`
+          SELECT
+            COUNT(*)::int AS total_profiles,
+            COUNT(CASE WHEN is_active = TRUE THEN 1 END)::int AS active_count,
+            COUNT(CASE WHEN is_active = FALSE THEN 1 END)::int AS paused_count,
+            COUNT(CASE WHEN account_type = 'competitor' THEN 1 END)::int AS competitor_count,
+            COUNT(CASE WHEN account_type = 'own' THEN 1 END)::int AS own_count,
+            -- [INVARIANT: PINTEREST-BUSINESS-ANALYTICS-PARITY]
+            -- Align metrics with official Pinterest analytics: monthly_reach -> Total audience, profile_views -> Impressions
+            COALESCE(SUM(monthly_reach), 0)::bigint AS total_audience,
+            COALESCE(SUM(profile_views), 0)::bigint AS total_impressions,
+            COALESCE(SUM(monthly_reach), 0)::bigint AS combined_reach,
+            COALESCE(SUM(total_pins), 0)::bigint AS total_pins_tracked
+          FROM competitor_profiles
+          WHERE COALESCE(account_type, 'competitor') <> 'system';
+        `;
     const totals = totalsRes?.[0] || {};
 
-    const topProfileRes = await sql`
-      SELECT username, monthly_reach
-      FROM competitor_profiles
-      WHERE monthly_reach > 0
-        AND COALESCE(account_type, 'competitor') <> 'system'
-      ORDER BY monthly_reach DESC
-      LIMIT 1;
-    `;
+    const topProfileRes = wid !== null
+      ? await sql`
+          SELECT cp.username, cp.monthly_reach
+          FROM competitor_profiles cp
+          WHERE cp.monthly_reach > 0
+            AND COALESCE(cp.account_type, 'competitor') <> 'system'
+            AND (
+              EXISTS (
+                SELECT 1
+                FROM folder_competitor_items fci
+                JOIN keyword_folders kf ON kf.id = fci.folder_id
+                WHERE fci.competitor_id = cp.id AND kf.workspace_id = ${wid}
+              )
+              OR EXISTS (
+                SELECT 1
+                FROM workspace_watchlist ww
+                WHERE ww.workspace_id = ${wid}
+                  AND ww.entity_type = 'creator'
+                  AND LOWER(ww.entity_key) = LOWER(cp.username)
+              )
+            )
+          ORDER BY cp.monthly_reach DESC
+          LIMIT 1;
+        `
+      : await sql`
+          SELECT username, monthly_reach
+          FROM competitor_profiles
+          WHERE monthly_reach > 0
+            AND COALESCE(account_type, 'competitor') <> 'system'
+          ORDER BY monthly_reach DESC
+          LIMIT 1;
+        `;
     const topProfile = topProfileRes?.[0] || null;
 
+    const totalProfiles = Number(totals.total_profiles ?? totals.tracked_profiles ?? 0);
     return {
-      tracked_profiles: Number(totals.total_profiles ?? totals.tracked_profiles ?? 0),
+      tracked_profiles: totalProfiles,
+      total_scoped_creators: totalProfiles,
       active_count: totals.active_count || 0,
       paused_count: totals.paused_count || 0,
       competitor_count: totals.competitor_count || 0,
@@ -524,8 +582,10 @@ export async function syncCompetitorProfile(sql, username, cookie = '', options 
     account_type: effectiveAccountType,
     is_synced: true
   })) {
+    const rawSyncWid = options?.workspaceId ?? options?.workspace_id ?? null;
+    const syncWid = Number.isInteger(Number(rawSyncWid)) && Number(rawSyncWid) > 0 ? Number(rawSyncWid) : null;
     if (existingProfile?.id) {
-      await deleteCompetitor(sql, existingProfile.id);
+      await deleteCompetitor(sql, existingProfile.id, syncWid !== null ? { workspaceId: syncWid } : {});
     }
     return {
       pruned: true,
@@ -887,12 +947,100 @@ export async function syncCompetitorProfile(sql, username, cookie = '', options 
 
 
 /**
- * Delete a single snapshot by ID
+ * Verify that a competitor profile belongs to the specified workspace via folder_competitor_items,
+ * workspace_watchlist, or source_folder_id. Returns `{ id, username, otherWorkspaceCount }` or throws 404.
  */
-export async function deleteCompetitorSnapshot(sql, snapshotId) {
+export async function assertCompetitorInWorkspace(sql, idOrUsername, workspaceId) {
+  const wid = Number(workspaceId);
+  if (!Number.isInteger(wid) || wid <= 0) {
+    const err = new Error('Valid positive integer workspaceId is required');
+    err.status = 400;
+    throw err;
+  }
+  const raw = String(idOrUsername ?? '').trim();
+  const isNumeric = /^\d+$/.test(raw);
+  const numId = isNumeric ? parseInt(raw, 10) : NaN;
+  const cleanUser = !isNumeric ? normalizePinterestUsername(raw) : '';
+  if (!numId && !cleanUser) {
+    const err = new Error('Valid creator id or username is required');
+    err.status = 400;
+    throw err;
+  }
+
+  let profile = null;
+  if (!isNaN(numId) && numId > 0) {
+    const [row] = await sql`SELECT id, username, source_folder_id FROM competitor_profiles WHERE id = ${numId} LIMIT 1;`;
+    profile = row || null;
+  } else if (cleanUser) {
+    const [row] = await sql`SELECT id, username, source_folder_id FROM competitor_profiles WHERE LOWER(username) = ${cleanUser} LIMIT 1;`;
+    profile = row || null;
+  }
+
+  const targetId = profile?.id ? Number(profile.id) : (!isNaN(numId) && numId > 0 ? numId : null);
+  const targetUser = cleanUser || (profile?.username ? normalizePinterestUsername(profile.username) : '');
+
+  const rows = await sql`
+    WITH creator_workspaces AS (
+      SELECT DISTINCT kf.workspace_id AS wid
+      FROM folder_competitor_items fci
+      JOIN keyword_folders kf ON kf.id = fci.folder_id
+      WHERE (${targetId}::int IS NOT NULL AND fci.competitor_id = ${targetId})
+      UNION
+      SELECT DISTINCT ww.workspace_id AS wid
+      FROM workspace_watchlist ww
+      WHERE ww.entity_type = 'creator'
+        AND (${targetUser}::text <> '' AND LOWER(ww.entity_key) = ${targetUser})
+      UNION
+      SELECT DISTINCT kf.workspace_id AS wid
+      FROM competitor_profiles cp
+      JOIN keyword_folders kf ON kf.id = cp.source_folder_id
+      WHERE (${targetId}::int IS NOT NULL AND cp.id = ${targetId})
+    )
+    SELECT
+      BOOL_OR(wid = ${wid}) AS owned,
+      COUNT(*) FILTER (WHERE wid <> ${wid})::int AS other_workspace_count
+    FROM creator_workspaces;
+  `;
+
+  const row = Array.isArray(rows) ? rows[0] : null;
+  if (!row?.owned) {
+    const err = new Error(`Creator ${targetUser || targetId} not found in current workspace`);
+    err.status = 404;
+    throw err;
+  }
+
+  return {
+    id: targetId,
+    username: targetUser,
+    otherWorkspaceCount: Number(row.other_workspace_count || 0)
+  };
+}
+
+
+/**
+ * Delete a single snapshot by ID (workspace-scoped when options.workspaceId is provided)
+ */
+export async function deleteCompetitorSnapshot(sql, snapshotId, options = {}) {
   if (!snapshotId) throw new Error('snapshotId is required');
   const numId = parseInt(snapshotId, 10);
+  const rawWid = options?.workspaceId ?? options?.workspace_id ?? null;
+  const wid = Number.isInteger(Number(rawWid)) && Number(rawWid) > 0 ? Number(rawWid) : null;
   if (!isNaN(numId)) {
+    if (wid !== null) {
+      const [snap] = await sql`SELECT id, competitor_id FROM competitor_history_snapshots WHERE id = ${numId} LIMIT 1;`;
+      if (!snap) {
+        const err = new Error('Creator snapshot not found in current workspace');
+        err.status = 404;
+        throw err;
+      }
+      const ownership = await assertCompetitorInWorkspace(sql, snap.competitor_id, wid);
+      if (Number(ownership?.otherWorkspaceCount || 0) > 0) {
+        const err = new Error('Creator is shared across multiple workspaces; historical snapshots cannot be deleted globally.');
+        err.status = 409;
+        err.code = 'CREATOR_SNAPSHOT_SHARED';
+        throw err;
+      }
+    }
     await sql`DELETE FROM competitor_history_snapshots WHERE id = ${numId};`;
   }
   return { success: true };
@@ -900,21 +1048,27 @@ export async function deleteCompetitorSnapshot(sql, snapshotId) {
 
 
 /**
- * Delete a competitor profile and cascade cleanup across all child tables
- * (competitor_board_pins, competitor_boards, competitor_history_snapshots,
- * competitor_seed_pins, folder_competitor_items), orphan-safe pruning
- * unreferenced candidate_graph_nodes edges, plus stray empty-username rows.
+ * Delete a competitor profile (workspace-scoped unlink when options.workspaceId is provided;
+ * cascades global profile purge only when caller is the sole owner or when invoked internally without workspaceId).
  */
-export async function deleteCompetitor(sql, idOrUsername) {
+export async function deleteCompetitor(sql, idOrUsername, options = {}) {
   if (!sql) throw new Error('Database client is required');
   const raw = String(idOrUsername ?? '').trim();
   const isNumeric = /^\d+$/.test(raw);
   const numId = isNumeric ? parseInt(raw, 10) : NaN;
   const cleanUser = !isNumeric ? normalizePinterestUsername(raw) : '';
+  const rawWid = options?.workspaceId ?? options?.workspace_id ?? null;
+  const wid = Number.isInteger(Number(rawWid)) && Number(rawWid) > 0 ? Number(rawWid) : null;
+
+  let ownership = null;
+  if (wid !== null) {
+    ownership = await assertCompetitorInWorkspace(sql, idOrUsername, wid);
+  }
+  const isSoleOwner = wid === null || Number(ownership?.otherWorkspaceCount || 0) === 0;
 
   const runInTx = async (fn) => (typeof sql?.begin === 'function' ? sql.begin(fn) : fn(sql));
-  let targetUsername = cleanUser;
-  let targetId = (!isNaN(numId) && numId > 0) ? numId : null;
+  let targetUsername = ownership?.username || cleanUser;
+  let targetId = ownership?.id || ((!isNaN(numId) && numId > 0) ? numId : null);
 
   await runInTx(async (tx) => {
     let targetProfile = null;
@@ -922,16 +1076,16 @@ export async function deleteCompetitor(sql, idOrUsername) {
       const [row] = await tx`
         SELECT id, username FROM competitor_profiles WHERE id = ${numId} LIMIT 1;
       `;
-      targetProfile = row || { id: numId, username: '' };
+      targetProfile = row || { id: numId, username: targetUsername };
     } else if (cleanUser) {
       const [row] = await tx`
         SELECT id, username FROM competitor_profiles WHERE LOWER(username) = ${cleanUser} LIMIT 1;
       `;
-      targetProfile = row || { id: null, username: cleanUser };
+      targetProfile = row || { id: targetId, username: cleanUser };
     }
 
-    targetId = targetProfile?.id ? Number(targetProfile.id) : (!isNaN(numId) && numId > 0 ? numId : null);
-    targetUsername = cleanUser || (targetProfile?.username ? normalizePinterestUsername(targetProfile.username) : '');
+    targetId = targetProfile?.id ? Number(targetProfile.id) : targetId;
+    targetUsername = cleanUser || (targetProfile?.username ? normalizePinterestUsername(targetProfile.username) : targetUsername);
 
     const execOptionalCleanup = async (spName, fn) => {
       const canSavepoint = typeof tx?.unsafe === 'function';
@@ -950,44 +1104,75 @@ export async function deleteCompetitor(sql, idOrUsername) {
       }
     };
 
-    if (targetId) {
-      await tx`DELETE FROM competitor_board_pins WHERE competitor_id = ${targetId};`;
-      await tx`DELETE FROM competitor_boards WHERE competitor_id = ${targetId};`;
-      await tx`DELETE FROM competitor_history_snapshots WHERE competitor_id = ${targetId};`;
-      const deletedSeeds = await tx`
-        DELETE FROM competitor_seed_pins
-        WHERE competitor_id = ${targetId}
-        RETURNING pin_id;
-      `;
-      if (Array.isArray(deletedSeeds) && deletedSeeds.length > 0) {
-        await pruneOrphanCandidateGraphNodes(tx, deletedSeeds.map(r => r.pin_id));
+    if (wid !== null) {
+      // Unlink strictly caller's workspace associations
+      if (targetId) {
+        await tx`
+          DELETE FROM folder_competitor_items fci
+          USING keyword_folders kf
+          WHERE fci.folder_id = kf.id
+            AND kf.workspace_id = ${wid}
+            AND fci.competitor_id = ${targetId};
+        `;
+        await execOptionalCleanup('sp_rookie_unlink', () => tx`
+          UPDATE newborn_rookie_accounts
+          SET promoted_competitor_id = NULL, updated_at = NOW()
+          WHERE workspace_id = ${wid}
+            AND promoted_competitor_id = ${targetId};
+        `);
       }
-      await tx`DELETE FROM folder_competitor_items WHERE competitor_id = ${targetId};`;
-      await execOptionalCleanup('sp_rookie_unlink', () => tx`
-        UPDATE newborn_rookie_accounts
-        SET promoted_competitor_id = NULL, updated_at = NOW()
-        WHERE promoted_competitor_id = ${targetId};
-      `);
+      if (targetUsername) {
+        await execOptionalCleanup('sp_watchlist_creator_del', () => tx`
+          DELETE FROM workspace_watchlist
+          WHERE workspace_id = ${wid}
+            AND entity_type = 'creator'
+            AND LOWER(entity_key) = ${targetUsername};
+        `);
+      }
     }
 
-    if (targetUsername) {
-      await execOptionalCleanup('sp_watchlist_creator_del', () => tx`
-        DELETE FROM workspace_watchlist
-        WHERE entity_type = 'creator' AND LOWER(entity_key) = ${targetUsername};
-      `);
-      await tx`DELETE FROM competitor_profiles WHERE LOWER(username) = ${targetUsername};`;
-    }
-    if (targetId) {
-      await tx`DELETE FROM competitor_profiles WHERE id = ${targetId};`;
-    }
+    if (isSoleOwner) {
+      if (targetId) {
+        await tx`DELETE FROM competitor_board_pins WHERE competitor_id = ${targetId};`;
+        await tx`DELETE FROM competitor_boards WHERE competitor_id = ${targetId};`;
+        await tx`DELETE FROM competitor_history_snapshots WHERE competitor_id = ${targetId};`;
+        const deletedSeeds = await tx`
+          DELETE FROM competitor_seed_pins
+          WHERE competitor_id = ${targetId}
+          RETURNING pin_id;
+        `;
+        if (Array.isArray(deletedSeeds) && deletedSeeds.length > 0) {
+          await pruneOrphanCandidateGraphNodes(tx, deletedSeeds.map(r => r.pin_id));
+        }
+        await tx`DELETE FROM folder_competitor_items WHERE competitor_id = ${targetId};`;
+        await execOptionalCleanup('sp_rookie_unlink_global', () => tx`
+          UPDATE newborn_rookie_accounts
+          SET promoted_competitor_id = NULL, updated_at = NOW()
+          WHERE promoted_competitor_id = ${targetId};
+        `);
+      }
 
-    // Also purge any stray corrupted rows with empty usernames
-    await tx`DELETE FROM competitor_profiles WHERE username IS NULL OR TRIM(username) = '';`;
+      if (targetUsername) {
+        await execOptionalCleanup('sp_watchlist_creator_del_global', () => tx`
+          DELETE FROM workspace_watchlist
+          WHERE entity_type = 'creator' AND LOWER(entity_key) = ${targetUsername};
+        `);
+        await tx`DELETE FROM competitor_profiles WHERE LOWER(username) = ${targetUsername};`;
+      }
+      if (targetId) {
+        await tx`DELETE FROM competitor_profiles WHERE id = ${targetId};`;
+      }
+
+      // Also purge any stray corrupted rows with empty usernames
+      await tx`DELETE FROM competitor_profiles WHERE username IS NULL OR TRIM(username) = '';`;
+    }
   });
 
   return {
     ok: true,
-    deleted: targetUsername || targetId
+    deleted: targetUsername || targetId,
+    purged: isSoleOwner,
+    unlinked_only: !isSoleOwner
   };
 }
 
@@ -995,7 +1180,12 @@ export async function deleteCompetitor(sql, idOrUsername) {
 /**
  * Update competitor active status (pause / resume)
  */
-export async function updateCompetitorStatus(sql, idOrUsername, isActive) {
+export async function updateCompetitorStatus(sql, idOrUsername, isActive, options = {}) {
+  const rawWid = options?.workspaceId ?? options?.workspace_id ?? null;
+  const wid = Number.isInteger(Number(rawWid)) && Number(rawWid) > 0 ? Number(rawWid) : null;
+  if (wid !== null) {
+    await assertCompetitorInWorkspace(sql, idOrUsername, wid);
+  }
   const numId = parseInt(idOrUsername, 10);
   if (!isNaN(numId)) {
     const [row] = await sql`

@@ -17,6 +17,8 @@ import {
   resolveActivePinterestCookie,
   saveWorkspaceCookie
 } from '../workspaces/service.mjs';
+import { assertKeywordInWorkspace } from './displaced-and-tombstones.mjs';
+export { assertKeywordInWorkspace };
 
 export const DEFAULT_PINTEREST_SESSION_COOKIE = '';
 
@@ -258,65 +260,55 @@ export async function updateAppSettings(sql, newSettings = {}, { workspaceId = D
       const pagesLimit = computePagesForQuota(targetPinCount);
       const inspMode = merged.default_inspection_mode ? String(merged.default_inspection_mode).trim() : null;
 
-      if (wid === DEFAULT_WORKSPACE_ID) {
-        await tx`
-          UPDATE tracked_keywords
-          SET
-            target_pin_count = ${targetPinCount},
-            crawl_pages_limit = ${pagesLimit},
-            inspection_mode = COALESCE(${inspMode}, inspection_mode),
-            updated_at = NOW();
-        `;
+      await tx`
+        UPDATE tracked_keywords tk
+        SET
+          target_pin_count = ${targetPinCount},
+          crawl_pages_limit = ${pagesLimit},
+          inspection_mode = COALESCE(${inspMode}, tk.inspection_mode),
+          updated_at = NOW()
+        WHERE EXISTS (
+          SELECT 1
+          FROM keyword_folder_items kfi
+          JOIN keyword_folders kf ON kf.id = kfi.folder_id
+          WHERE kfi.keyword_id = tk.id
+            AND kf.workspace_id = ${wid}
+        )
+          AND NOT EXISTS (
+            SELECT 1
+            FROM keyword_folder_items kfi2
+            JOIN keyword_folders kf2 ON kf2.id = kfi2.folder_id
+            WHERE kfi2.keyword_id = tk.id
+              AND kf2.workspace_id <> ${wid}
+          );
+      `;
 
-        await tx`
-          UPDATE keyword_serp_positions
-          SET
-            is_displaced = TRUE,
-            last_known_rank = COALESCE(rank_position, last_known_rank),
-            rank_position = NULL,
-            displaced_date = COALESCE(displaced_date, (NOW() AT TIME ZONE 'UTC')::date),
-            updated_at = NOW()
-          WHERE is_displaced = FALSE
-            AND rank_position IS NOT NULL
-            AND rank_position > ${targetPinCount};
-        `;
-      } else {
-        await tx`
-          UPDATE tracked_keywords tk
-          SET
-            target_pin_count = ${targetPinCount},
-            crawl_pages_limit = ${pagesLimit},
-            inspection_mode = COALESCE(${inspMode}, tk.inspection_mode),
-            updated_at = NOW()
-          WHERE EXISTS (
+      await tx`
+        UPDATE keyword_serp_positions ksp
+        SET
+          is_displaced = TRUE,
+          last_known_rank = COALESCE(ksp.rank_position, ksp.last_known_rank),
+          rank_position = NULL,
+          displaced_date = COALESCE(ksp.displaced_date, (NOW() AT TIME ZONE 'UTC')::date),
+          updated_at = NOW()
+        WHERE ksp.is_displaced = FALSE
+          AND ksp.rank_position IS NOT NULL
+          AND ksp.rank_position > ${targetPinCount}
+          AND EXISTS (
             SELECT 1
             FROM keyword_folder_items kfi
             JOIN keyword_folders kf ON kf.id = kfi.folder_id
-            WHERE kfi.keyword_id = tk.id
+            WHERE kfi.keyword_id = ksp.keyword_id
               AND kf.workspace_id = ${wid}
+          )
+          AND NOT EXISTS (
+            SELECT 1
+            FROM keyword_folder_items kfi2
+            JOIN keyword_folders kf2 ON kf2.id = kfi2.folder_id
+            WHERE kfi2.keyword_id = ksp.keyword_id
+              AND kf2.workspace_id <> ${wid}
           );
-        `;
-
-        await tx`
-          UPDATE keyword_serp_positions ksp
-          SET
-            is_displaced = TRUE,
-            last_known_rank = COALESCE(ksp.rank_position, ksp.last_known_rank),
-            rank_position = NULL,
-            displaced_date = COALESCE(ksp.displaced_date, (NOW() AT TIME ZONE 'UTC')::date),
-            updated_at = NOW()
-          WHERE ksp.is_displaced = FALSE
-            AND ksp.rank_position IS NOT NULL
-            AND ksp.rank_position > ${targetPinCount}
-            AND EXISTS (
-              SELECT 1
-              FROM keyword_folder_items kfi
-              JOIN keyword_folders kf ON kf.id = kfi.folder_id
-              WHERE kfi.keyword_id = ksp.keyword_id
-                AND kf.workspace_id = ${wid}
-            );
-        `;
-      }
+      `;
     }
   });
 
@@ -331,9 +323,20 @@ export async function updateAppSettings(sql, newSettings = {}, { workspaceId = D
  * Update individual keyword settings (pages limit, inspection mode, target pin count)
  * and atomically demote active ranks exceeding the updated target_pin_count to the Displaced Vault.
  */
-export async function updateKeywordSettings(sql, keywordId, settings = {}) {
+export async function updateKeywordSettings(sql, keywordId, settings = {}, options = {}) {
   const kid = Number(keywordId);
   if (!kid) throw new Error('Valid keyword ID is required');
+  const rawWorkspaceId = options?.workspaceId ?? settings?.workspaceId ?? settings?.workspace_id ?? null;
+  const wid = parsePositiveWorkspaceId(rawWorkspaceId);
+  if (rawWorkspaceId !== null && rawWorkspaceId !== undefined) {
+    const kwOwn = await assertKeywordInWorkspace(sql, kid, rawWorkspaceId);
+    if (Number(kwOwn?.otherWorkspaceCount || 0) > 0) {
+      const err = new Error(`Keyword ${kid} is shared across multiple workspaces and cannot be modified globally.`);
+      err.status = 409;
+      err.code = 'KEYWORD_SHARED';
+      throw err;
+    }
+  }
   const hasExplicitPins = settings.target_pin_count !== undefined && settings.target_pin_count !== null && settings.target_pin_count !== '';
   const hasExplicitPages = settings.crawl_pages_limit !== undefined && settings.crawl_pages_limit !== null && settings.crawl_pages_limit !== '';
   const pinCount = hasExplicitPins
@@ -347,31 +350,78 @@ export async function updateKeywordSettings(sql, keywordId, settings = {}) {
 
   const runInTx = async (fn) => (typeof sql?.begin === 'function' ? sql.begin(fn) : fn(sql));
   const updated = await runInTx(async (tx) => {
-    const [row] = await tx`
-      UPDATE tracked_keywords
-      SET
-        crawl_pages_limit = COALESCE(${pages}, crawl_pages_limit),
-        inspection_mode = COALESCE(${mode}, inspection_mode),
-        target_pin_count = COALESCE(${pinCount}, target_pin_count),
-        updated_at = NOW()
-      WHERE id = ${kid}
-      RETURNING id, keyword, category, target_pin_count, crawl_pages_limit, inspection_mode;
-    `;
+    const [row] = wid !== null
+      ? await tx`
+          UPDATE tracked_keywords tk
+          SET
+            crawl_pages_limit = COALESCE(${pages}, tk.crawl_pages_limit),
+            inspection_mode = COALESCE(${mode}, tk.inspection_mode),
+            target_pin_count = COALESCE(${pinCount}, tk.target_pin_count),
+            updated_at = NOW()
+          WHERE tk.id = ${kid}
+            AND NOT EXISTS (
+              SELECT 1
+              FROM keyword_folder_items kfi2
+              JOIN keyword_folders kf2 ON kf2.id = kfi2.folder_id
+              WHERE kfi2.keyword_id = tk.id
+                AND kf2.workspace_id <> ${wid}
+            )
+          RETURNING tk.id, tk.keyword, tk.category, tk.target_pin_count, tk.crawl_pages_limit, tk.inspection_mode;
+        `
+      : await tx`
+          UPDATE tracked_keywords
+          SET
+            crawl_pages_limit = COALESCE(${pages}, crawl_pages_limit),
+            inspection_mode = COALESCE(${mode}, inspection_mode),
+            target_pin_count = COALESCE(${pinCount}, target_pin_count),
+            updated_at = NOW()
+          WHERE id = ${kid}
+          RETURNING id, keyword, category, target_pin_count, crawl_pages_limit, inspection_mode;
+        `;
+    if (wid !== null && !row) {
+      const err = new Error(`Keyword ${kid} is shared across multiple workspaces and cannot be modified globally.`);
+      err.status = 409;
+      err.code = 'KEYWORD_SHARED';
+      throw err;
+    }
     const effectiveLimit = row?.target_pin_count != null ? Number(row.target_pin_count) : pinCount;
     if (effectiveLimit && Number.isFinite(effectiveLimit) && effectiveLimit > 0) {
-      await tx`
-        UPDATE keyword_serp_positions
-        SET
-          is_displaced = TRUE,
-          last_known_rank = COALESCE(rank_position, last_known_rank),
-          rank_position = NULL,
-          displaced_date = COALESCE(displaced_date, (NOW() AT TIME ZONE 'UTC')::date),
-          updated_at = NOW()
-        WHERE keyword_id = ${kid}
-          AND is_displaced = FALSE
-          AND rank_position IS NOT NULL
-          AND rank_position > ${effectiveLimit};
-      `;
+      if (wid !== null) {
+        await tx`
+          UPDATE keyword_serp_positions ksp
+          SET
+            is_displaced = TRUE,
+            last_known_rank = COALESCE(ksp.rank_position, ksp.last_known_rank),
+            rank_position = NULL,
+            displaced_date = COALESCE(ksp.displaced_date, (NOW() AT TIME ZONE 'UTC')::date),
+            updated_at = NOW()
+          WHERE ksp.keyword_id = ${kid}
+            AND ksp.is_displaced = FALSE
+            AND ksp.rank_position IS NOT NULL
+            AND ksp.rank_position > ${effectiveLimit}
+            AND NOT EXISTS (
+              SELECT 1
+              FROM keyword_folder_items kfi2
+              JOIN keyword_folders kf2 ON kf2.id = kfi2.folder_id
+              WHERE kfi2.keyword_id = ksp.keyword_id
+                AND kf2.workspace_id <> ${wid}
+            );
+        `;
+      } else {
+        await tx`
+          UPDATE keyword_serp_positions
+          SET
+            is_displaced = TRUE,
+            last_known_rank = COALESCE(rank_position, last_known_rank),
+            rank_position = NULL,
+            displaced_date = COALESCE(displaced_date, (NOW() AT TIME ZONE 'UTC')::date),
+            updated_at = NOW()
+          WHERE keyword_id = ${kid}
+            AND is_displaced = FALSE
+            AND rank_position IS NOT NULL
+            AND rank_position > ${effectiveLimit};
+        `;
+      }
     }
     return row;
   });
@@ -382,17 +432,18 @@ export async function updateKeywordSettings(sql, keywordId, settings = {}) {
 /**
  * Add a new keyword to track with dynamic depth support inheriting global app_settings when omitted.
  */
-export async function addKeyword(sql, { keyword, category = 'General', target_pin_count, crawl_pages_limit, inspection_mode }) {
+export async function addKeyword(sql, { keyword, category = 'General', target_pin_count, crawl_pages_limit, inspection_mode, workspaceId = null, workspace_id = null } = {}, options = {}) {
   const cleanKeyword = keyword.trim().toLowerCase();
   if (!cleanKeyword) throw new Error('Keyword is required.');
 
+  const wid = parsePositiveWorkspaceId(options?.workspaceId ?? workspaceId ?? workspace_id) || DEFAULT_WORKSPACE_ID;
   const hasExplicitPins = target_pin_count !== undefined && target_pin_count !== null && target_pin_count !== '';
   const hasExplicitPages = crawl_pages_limit !== undefined && crawl_pages_limit !== null && crawl_pages_limit !== '';
   const hasExplicitMode = typeof inspection_mode === 'string' && inspection_mode.trim().length > 0;
 
   let appSettings = null;
   if (!hasExplicitPins || !hasExplicitMode) {
-    appSettings = await getAppSettings(sql).catch(() => null);
+    appSettings = await getAppSettings(sql, { workspaceId: wid }).catch(() => null);
   }
 
   const resolvedPins = resolveEffectiveSerpQuota({
@@ -449,33 +500,49 @@ export async function addKeyword(sql, { keyword, category = 'General', target_pi
  * Supports: 'tater-tot-casserole', 'tater%20tot%20casserole', 'tater tot casserole'
  */
 // [INVARIANT: READ-ONLY-GET-SAFE] Default autoCreate to false to protect read-only endpoints
-export async function resolveKeywordBySlug(sql, slug, autoCreate = false) {
+export async function resolveKeywordBySlug(sql, slug, autoCreate = false, options = {}) {
   if (!slug || typeof slug !== 'string') return null;
   const raw = decodeURIComponent(slug).trim();
   if (!raw) return null;
   const normalized = raw.replace(/[-_]+/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
   const cleanSlug = raw.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+  const wid = parsePositiveWorkspaceId(options?.workspaceId ?? options?.workspace_id);
 
   // [OPTIMIZED SARGABLE: Instant Unique Index Seek < 1ms via uq_canonical_tracked_keywords]
-  const [existing] = await sql`
-    SELECT *
-    FROM tracked_keywords
-    WHERE canonical_keyword = ${cleanSlug}
-       OR keyword = ${normalized}
-    ORDER BY created_at DESC
-    LIMIT 1;
-  `;
+  const [existing] = wid !== null
+    ? await sql`
+        SELECT tk.*
+        FROM tracked_keywords tk
+        WHERE (tk.canonical_keyword = ${cleanSlug} OR tk.keyword = ${normalized})
+          AND EXISTS (
+            SELECT 1
+            FROM keyword_folder_items kfi
+            JOIN keyword_folders kf ON kf.id = kfi.folder_id
+            WHERE kfi.keyword_id = tk.id
+              AND kf.workspace_id = ${wid}
+          )
+        ORDER BY tk.created_at DESC
+        LIMIT 1;
+      `
+    : await sql`
+        SELECT *
+        FROM tracked_keywords
+        WHERE canonical_keyword = ${cleanSlug}
+           OR keyword = ${normalized}
+        ORDER BY created_at DESC
+        LIMIT 1;
+      `;
 
   if (existing) return existing;
 
-  // If not found and autoCreate enabled, create new tracked keyword using global appSettings defaults
+  // If not found and autoCreate enabled, create new tracked keyword using workspace appSettings defaults
   if (autoCreate && normalized.length >= 2) {
-    const appSettings = await getAppSettings(sql).catch(() => null);
+    const appSettings = await getAppSettings(sql, { workspaceId: wid || DEFAULT_WORKSPACE_ID }).catch(() => null);
     const defaultPins = resolveEffectiveSerpQuota({ appSettings });
     const defaultPages = computePagesForQuota(defaultPins);
     const defaultMode = appSettings?.default_inspection_mode || 'full_catalog';
 
-    const [created] = await sql`
+    const insertKeywordSql = (tx) => tx`
       INSERT INTO tracked_keywords (
         keyword,
         canonical_keyword,
@@ -506,6 +573,63 @@ export async function resolveKeywordBySlug(sql, slug, autoCreate = false) {
         updated_at = NOW()
       RETURNING *;
     `;
+
+    if (wid !== null) {
+      const rawFolderId = options?.folderId ?? options?.folder_id ?? null;
+      const explicitFolderId = (rawFolderId !== null && rawFolderId !== undefined && String(rawFolderId).trim() !== '')
+        ? Number(rawFolderId)
+        : null;
+      if (explicitFolderId !== null && (!Number.isInteger(explicitFolderId) || explicitFolderId <= 0)) {
+        const err = new Error('Valid numeric folder_id is required.');
+        err.status = 400;
+        throw err;
+      }
+      const runInTx = async (fn) => (typeof sql?.begin === 'function' ? sql.begin(fn) : fn(sql));
+      return await runInTx(async (tx) => {
+        let targetFolderId = null;
+        if (explicitFolderId !== null) {
+          const [ownedFolder] = await tx`
+            SELECT id
+            FROM keyword_folders
+            WHERE id = ${explicitFolderId}
+              AND workspace_id = ${wid}
+            LIMIT 1;
+          `;
+          if (!ownedFolder?.id) {
+            const err = new Error(`Folder ${explicitFolderId} not found in workspace ${wid}.`);
+            err.status = 404;
+            throw err;
+          }
+          targetFolderId = Number(ownedFolder.id);
+        } else {
+          const [defaultFolder] = await tx`
+            SELECT id
+            FROM keyword_folders
+            WHERE workspace_id = ${wid}
+            ORDER BY id ASC
+            LIMIT 1;
+          `;
+          if (!defaultFolder?.id) {
+            const err = new Error('Create a campaign folder in this workspace before auto-creating keywords.');
+            err.status = 400;
+            throw err;
+          }
+          targetFolderId = Number(defaultFolder.id);
+        }
+
+        const [created] = await insertKeywordSql(tx);
+        if (created?.id) {
+          await tx`
+            INSERT INTO keyword_folder_items (folder_id, keyword_id, notes, added_at)
+            VALUES (${targetFolderId}, ${Number(created.id)}, 'Auto-linked on keyword resolve', NOW())
+            ON CONFLICT (folder_id, keyword_id) DO NOTHING;
+          `;
+        }
+        return created || null;
+      });
+    }
+
+    const [created] = await insertKeywordSql(sql);
     return created;
   }
 

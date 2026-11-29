@@ -206,6 +206,9 @@ test('listFolderCreatorsWithDiscovery filters (0,0)/(1,1) ghosts, preserves Newb
     if (queryText.includes('SELECT metadata FROM keyword_folders')) {
       return [{ metadata: {} }];
     }
+    if (queryText.includes('FROM keyword_folders')) {
+      return [{ id: 13, workspace_id: 1, name: 'Cranberry Sauce' }];
+    }
     return [];
   });
 

@@ -11,7 +11,7 @@ import {
 } from '../../domain/pin-intelligence.mjs';
 import { TtlSingleflightCache } from '../../lib/ttl-cache.mjs';
 import { requestContextStorage } from '../../http/security-and-response.mjs';
-import { DEFAULT_WORKSPACE_ID } from '../workspaces/service.mjs';
+import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from '../workspaces/service.mjs';
 import { buildFolderCrossoverMatrix, synthesizeSpokeTitle } from './folders-crossover-builders.mjs';
 export { buildFolderCrossoverMatrix, synthesizeSpokeTitle };
 
@@ -73,15 +73,16 @@ function buildFolderCacheKey(folderId, workspaceId = null) {
  * Invalidate in-memory crossover cache for a folder or all folders
  */
 export function invalidateFolderCache(folderId, workspaceId = null) {
+  const parsedWs = parsePositiveWorkspaceId(workspaceId);
   if (folderId) {
     const fid = Number(folderId);
-    if (workspaceId !== null && workspaceId !== undefined) {
-      const scopedKey = buildFolderCacheKey(fid, workspaceId);
+    if (parsedWs !== null) {
+      const scopedKey = buildFolderCacheKey(fid, parsedWs);
       crossoverCache.delete(scopedKey);
       folderForceRefreshCooldown.delete(scopedKey);
     } else {
-      const storeWs = requestContextStorage?.getStore?.()?.workspaceId;
-      if (storeWs !== undefined && storeWs !== null) {
+      const storeWs = parsePositiveWorkspaceId(requestContextStorage?.getStore?.()?.workspaceId);
+      if (storeWs !== null) {
         const ctxKey = buildFolderCacheKey(fid, storeWs);
         crossoverCache.delete(ctxKey);
         folderForceRefreshCooldown.delete(ctxKey);
@@ -91,6 +92,11 @@ export function invalidateFolderCache(folderId, workspaceId = null) {
       crossoverCache.deleteKeysMatching(matchesFolder);
       folderForceRefreshCooldown.deleteKeysMatching(matchesFolder);
     }
+  } else if (parsedWs !== null) {
+    const wsPrefix = `ws:${parsedWs}:folder:`;
+    const matchesWs = (k) => typeof k === 'string' && k.startsWith(wsPrefix);
+    crossoverCache.deleteKeysMatching(matchesWs);
+    folderForceRefreshCooldown.deleteKeysMatching(matchesWs);
   } else {
     crossoverCache.invalidate();
     folderForceRefreshCooldown.invalidate();
@@ -230,13 +236,14 @@ export function extractTitleKeywords(title = '') {
  * Extracts authentic database rolling-window gains without fake extrapolation.
  */
 export function extractAuthenticRowGains(row, safeNum) {
+  const raw24h = row?.gains_24h ?? row?.delta_saves_24h;
   return {
     gains_5d: safeNum(row.gains_5d, null),
     // [INVARIANT-LOCK: DO NOT REMOVE - ENFORCED BY verify_regression_locks.mjs] Lock 4: Authentic Multi-Window Gains
     gains_7d: safeNum(row.gains_7d, null),
     gains_10d: safeNum(row.gains_10d, null),
     gains_15d: safeNum(row.gains_15d, null),
-    gains_24h: (row.gains_24h != null && Number.isFinite(Number(row.gains_24h))) ? Number(row.gains_24h) : null
+    gains_24h: (raw24h != null && Number.isFinite(Number(raw24h))) ? Number(raw24h) : null
   };
 }
 
@@ -252,9 +259,20 @@ export function extractAuthenticRowGains(row, safeNum) {
  */
 export async function calculateFolderCrossover(sql, folderId, { refresh = false, workspaceId = null } = {}) {
   const fid = Number(folderId);
-  if (!fid) throw new Error('Invalid folder ID');
+  if (!Number.isInteger(fid) || fid <= 0) {
+    const err = new Error('Invalid folder ID');
+    err.status = 400;
+    throw err;
+  }
 
-  const key = buildFolderCacheKey(fid, workspaceId);
+  const parsedWid = parsePositiveWorkspaceId(workspaceId);
+  if (parsedWid === null) {
+    const err = new Error('Valid positive integer workspaceId is required');
+    err.status = 400;
+    throw err;
+  }
+
+  const key = buildFolderCacheKey(fid, parsedWid);
   let effectiveRefresh = Boolean(refresh);
   let cooldownServed = false;
 
@@ -279,7 +297,7 @@ export async function calculateFolderCrossover(sql, folderId, { refresh = false,
   try {
     return await crossoverCache.getOrFetch(
       key,
-      async () => await _executeFolderCrossover(sql, fid, workspaceId),
+      async () => await _executeFolderCrossover(sql, fid, parsedWid),
       {
         ttlMs: CROSSOVER_TTL_MS,
         forceRefresh: effectiveRefresh,
@@ -300,7 +318,7 @@ function isMissingFirstSeenColumnError(err) {
   return code === '42703' && /first_seen_at/i.test(msg);
 }
 
-async function queryAggregatedFolderPins(sql, fid) {
+async function queryAggregatedFolderPins(sql, fid, wid) {
   const runFullWithFirstSeen = () => sql`
     WITH folder_positions AS (
       SELECT
@@ -323,6 +341,10 @@ async function queryAggregatedFolderPins(sql, fid) {
         AND (
           (c.is_displaced IS FALSE AND c.rank_position IS NOT NULL AND c.rank_position >= 1)
           OR c.is_displaced IS TRUE
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM keyword_ignored_pins kip
+          WHERE kip.keyword_id = c.keyword_id AND kip.pin_id = c.pin_id
         )
     ),
     pin_agg AS (
@@ -351,14 +373,16 @@ async function queryAggregatedFolderPins(sql, fid) {
         ctp.pin_id,
         ARRAY_AGG(DISTINCT ctp.source_type ORDER BY ctp.source_type) AS tracked_sources,
         BOOL_OR(ctp.source_type = 'newborn') AS is_newborn_tracked,
-        MAX(COALESCE(NULLIF(TRIM(ctp.seed_query), ''), NULLIF(TRIM(nda.seed_query), ''), NULLIF(TRIM(nc.seed_query), ''))) AS newborn_seed_query,
+        MAX(COALESCE(NULLIF(TRIM(ctp.seed_query), ''), NULLIF(TRIM(nc.seed_query), ''))) FILTER (WHERE ctp.source_type = 'newborn') AS newborn_seed_query,
         MAX(NULLIF(TRIM(ctp.source_ref), '')) FILTER (WHERE ctp.source_type = 'creator') AS creator_source_ref,
         MAX(NULLIF(TRIM(ctp.source_ref), '')) FILTER (WHERE ctp.source_type = 'related') AS related_source_ref,
         MIN(ctp.added_at) AS tracked_added_at
       FROM campaign_tracked_pins ctp
-      LEFT JOIN newborn_daily_anchors nda ON nda.pin_id = ctp.pin_id
-      LEFT JOIN newborn_candidates nc ON nc.pin_id = ctp.pin_id
+      LEFT JOIN newborn_candidates nc
+        ON nc.pin_id = ctp.pin_id
+       AND nc.workspace_id = ctp.workspace_id
       WHERE ctp.folder_id = ${fid}
+        AND ctp.workspace_id = ${wid}
         AND ctp.is_active = TRUE
       GROUP BY ctp.pin_id
     ),
@@ -410,6 +434,7 @@ async function queryAggregatedFolderPins(sql, fid) {
       ump.comment_count,
       ump.daily_save_velocity,
       ump.daily_repin_velocity,
+      ump.delta_saves_24h,
       ump.delta_repins_24h,
       ump.gains_5d,
       ump.gains_7d,
@@ -447,6 +472,10 @@ async function queryAggregatedFolderPins(sql, fid) {
           (c.is_displaced IS FALSE AND c.rank_position IS NOT NULL AND c.rank_position >= 1)
           OR c.is_displaced IS TRUE
         )
+        AND NOT EXISTS (
+          SELECT 1 FROM keyword_ignored_pins kip
+          WHERE kip.keyword_id = c.keyword_id AND kip.pin_id = c.pin_id
+        )
     ),
     pin_agg AS (
       SELECT
@@ -474,14 +503,16 @@ async function queryAggregatedFolderPins(sql, fid) {
         ctp.pin_id,
         ARRAY_AGG(DISTINCT ctp.source_type ORDER BY ctp.source_type) AS tracked_sources,
         BOOL_OR(ctp.source_type = 'newborn') AS is_newborn_tracked,
-        MAX(COALESCE(NULLIF(TRIM(nda.seed_query), ''), NULLIF(TRIM(nc.seed_query), ''))) AS newborn_seed_query,
+        MAX(COALESCE(NULLIF(TRIM(ctp.seed_query), ''), NULLIF(TRIM(nc.seed_query), ''))) FILTER (WHERE ctp.source_type = 'newborn') AS newborn_seed_query,
         MAX(NULLIF(TRIM(ctp.source_ref), '')) FILTER (WHERE ctp.source_type = 'creator') AS creator_source_ref,
         MAX(NULLIF(TRIM(ctp.source_ref), '')) FILTER (WHERE ctp.source_type = 'related') AS related_source_ref,
         MIN(ctp.added_at) AS tracked_added_at
       FROM campaign_tracked_pins ctp
-      LEFT JOIN newborn_daily_anchors nda ON nda.pin_id = ctp.pin_id
-      LEFT JOIN newborn_candidates nc ON nc.pin_id = ctp.pin_id
+      LEFT JOIN newborn_candidates nc
+        ON nc.pin_id = ctp.pin_id
+       AND nc.workspace_id = ctp.workspace_id
       WHERE ctp.folder_id = ${fid}
+        AND ctp.workspace_id = ${wid}
         AND ctp.is_active = TRUE
       GROUP BY ctp.pin_id
     ),
@@ -533,6 +564,7 @@ async function queryAggregatedFolderPins(sql, fid) {
       ump.comment_count,
       ump.daily_save_velocity,
       ump.daily_repin_velocity,
+      ump.delta_saves_24h,
       ump.delta_repins_24h,
       ump.gains_5d,
       ump.gains_7d,
@@ -569,6 +601,10 @@ async function queryAggregatedFolderPins(sql, fid) {
         AND (
           (c.is_displaced IS FALSE AND c.rank_position IS NOT NULL AND c.rank_position >= 1)
           OR c.is_displaced IS TRUE
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM keyword_ignored_pins kip
+          WHERE kip.keyword_id = c.keyword_id AND kip.pin_id = c.pin_id
         )
     ),
     pin_agg AS (
@@ -621,6 +657,7 @@ async function queryAggregatedFolderPins(sql, fid) {
       ump.comment_count,
       ump.daily_save_velocity,
       ump.daily_repin_velocity,
+      ump.delta_saves_24h,
       ump.delta_repins_24h,
       ump.gains_5d,
       ump.gains_7d,
@@ -657,15 +694,18 @@ async function queryAggregatedFolderPins(sql, fid) {
   }
 }
 
-async function _executeFolderCrossover(sql, fid, workspaceId = null) {
-  // 1. Fetch Folder & Member Keywords (enforcing workspace ownership when workspaceId is provided)
-  const cleanWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : null;
+async function _executeFolderCrossover(sql, fid, wid) {
+  // 1. Fetch Folder & Member Keywords (strictly scoped to caller's workspace)
   const [folder] = await sql`
-    SELECT * FROM keyword_folders WHERE id = ${fid} LIMIT 1;
+    SELECT * FROM keyword_folders
+    WHERE id = ${fid}
+      AND workspace_id = ${wid}
+    LIMIT 1;
   `;
-  if (!folder) throw new Error('Folder not found');
-  if (cleanWid !== null && folder.workspace_id != null && Number(folder.workspace_id) !== cleanWid) {
-    throw new Error('Folder not found');
+  if (!folder) {
+    const err = new Error('Folder not found');
+    err.status = 404;
+    throw err;
   }
 
   const folderKeywords = await sql`
@@ -695,7 +735,9 @@ async function _executeFolderCrossover(sql, fid, workspaceId = null) {
       const [cntRow] = await sql`
         SELECT COUNT(*)::int AS cnt
         FROM campaign_tracked_pins
-        WHERE folder_id = ${fid} AND is_active = TRUE;
+        WHERE folder_id = ${fid}
+          AND workspace_id = ${wid}
+          AND is_active = TRUE;
       `;
       activeTrackedPinsCount = Number(cntRow?.cnt || 0);
     } catch (_) {
@@ -710,6 +752,9 @@ async function _executeFolderCrossover(sql, fid, workspaceId = null) {
       summary: {
         total_keywords: 0,
         total_unique_pins: 0,
+        active_pins_count: 0,
+        vault_pins_count: 0,
+        tracked_only_pins_count: 0,
         super_pins_count: 0,
         newborn_pins_count: 0,
         creator_pins_count: 0,
@@ -727,7 +772,6 @@ async function _executeFolderCrossover(sql, fid, workspaceId = null) {
       tag_bridges: [],
       guided_pivots: [],
       dominant_colors: [],
-      domain_monopoly: [],
       top_creators: [],
       seasonality: {
         status: 'insufficient_data',
@@ -745,7 +789,7 @@ async function _executeFolderCrossover(sql, fid, workspaceId = null) {
   // [INVARIANT: TARGETED-JSONB-PROJECTION]
   let repinWindowDegraded = false;
   let [pinRows, capsuleRows, repinWindowRows] = await Promise.all([
-    queryAggregatedFolderPins(sql, fid),
+    queryAggregatedFolderPins(sql, fid, wid),
     keywordIds.length > 0
       ? sql`
           SELECT 
@@ -769,10 +813,15 @@ async function _executeFolderCrossover(sql, fid, workspaceId = null) {
         FROM keyword_folder_items i
         JOIN keyword_serp_positions c ON c.keyword_id = i.keyword_id
         WHERE i.folder_id = ${fid}
+          AND NOT EXISTS (
+            SELECT 1 FROM keyword_ignored_pins kip
+            WHERE kip.keyword_id = c.keyword_id AND kip.pin_id = c.pin_id
+          )
         UNION
         SELECT DISTINCT ctp.pin_id
         FROM campaign_tracked_pins ctp
         WHERE ctp.folder_id = ${fid}
+          AND ctp.workspace_id = ${wid}
           AND ctp.is_active = TRUE
       ),
       pin_metrics AS (
@@ -876,7 +925,7 @@ async function _executeFolderCrossover(sql, fid, workspaceId = null) {
     displacedRows: [],
     capsuleRows,
     repinWindowRows,
-    workspaceId: workspaceId ?? folder?.workspace_id ?? null
+    workspaceId: wid
   });
   if (repinWindowDegraded && matrix && typeof matrix === 'object') {
     matrix.degraded = true;

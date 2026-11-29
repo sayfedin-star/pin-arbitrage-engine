@@ -334,6 +334,8 @@ export function getFoldersClientAppScript() {
           const scopeMap = {
             all: 'all',
             search: 'active_only',
+            tracked: 'tracked_only',
+            tracked_only: 'tracked_only',
             newborn: 'newborn_only',
             creator: 'creator_only',
             related: 'related_only'
@@ -2093,6 +2095,11 @@ export function getFoldersClientAppScript() {
               ? this.crossoverData.all_pins
               : (this.crossoverData?.super_pins || []);
             list = source.filter(p => !p.has_active_rank && p.has_vault_rank);
+          } else if (this.scopeFilter === 'tracked_only') {
+            const source = (this.crossoverData?.all_pins && this.crossoverData.all_pins.length > 0)
+              ? this.crossoverData.all_pins
+              : (this.crossoverData?.super_pins || []);
+            list = source.filter(p => !p.has_active_rank && !p.has_vault_rank && Boolean(p.is_tracked_pin));
           } else if (this.scopeFilter === 'newborn_only') {
             const source = (this.crossoverData?.all_pins && this.crossoverData.all_pins.length > 0)
               ? this.crossoverData.all_pins
@@ -2120,6 +2127,7 @@ export function getFoldersClientAppScript() {
             this.scopeFilter !== 'super_only' &&
             this.scopeFilter !== 'active_only' &&
             this.scopeFilter !== 'vault_only' &&
+            this.scopeFilter !== 'tracked_only' &&
             this.scopeFilter !== 'newborn_only' &&
             this.scopeFilter !== 'creator_only' &&
             this.scopeFilter !== 'related_only'

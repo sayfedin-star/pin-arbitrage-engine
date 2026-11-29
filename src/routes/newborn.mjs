@@ -39,6 +39,7 @@ import {
   deleteNewbornRuleProfile,
   resolveEffectiveNewbornSettings,
   getNewbornCookieStatus,
+  assertRunInWorkspace,
   getNewbornOverview,
   listNewbornCandidates,
   getNewbornCandidateDossier,
@@ -605,12 +606,24 @@ export async function handleNewbornRoutes({
     return methodNotAllowedResponse('GET, POST, PUT, DELETE, OPTIONS');
   }
 
-  // Fail-closed folder ownership guard on all GET /api/newborn/* routes when ?folder_id is supplied
-  if (method === 'GET') {
+  // Fail-closed folder & run ownership guards on GET/DELETE /api/newborn/* routes when ?folder_id or ?run_id is supplied
+  if (method === 'GET' || method === 'DELETE') {
     const rawQueryFolderId = searchParams.get('folder_id');
     if (rawQueryFolderId !== null && rawQueryFolderId !== '') {
       try {
         await assertFolderInWorkspace(sql, rawQueryFolderId, workspaceId);
+      } catch (err) {
+        return jsonResponse({
+          success: false,
+          error: err.status === 400 ? 'BAD_REQUEST' : 'NOT_FOUND',
+          message: err.message
+        }, err.status || 404, -1);
+      }
+    }
+    const rawQueryRunId = searchParams.get('run_id');
+    if (rawQueryRunId !== null && rawQueryRunId !== '') {
+      try {
+        await assertRunInWorkspace(sql, rawQueryRunId, workspaceId);
       } catch (err) {
         return jsonResponse({
           success: false,
@@ -702,7 +715,7 @@ export async function handleNewbornRoutes({
       limit: clampLimit(searchParams.get('limit'), 50, 500),
       offset: Math.max(0, parseInt(searchParams.get('offset') || '0', 10) || 0)
     };
-    const cacheKey = buildCanonicalCacheKey(`newborn:candidates:ws${workspaceId}`, searchParams);
+    const cacheKey = buildCanonicalCacheKey(`ws:${workspaceId}:newborn:candidates`, searchParams);
     const bypassCache = Boolean(
       filters.run_id ||
       filters.folder_id ||
@@ -807,8 +820,10 @@ export async function handleNewbornRoutes({
       limit: clampLimit(searchParams.get('limit'), 50, 200),
       offset: Math.max(0, parseInt(searchParams.get('offset') || '0', 10) || 0)
     };
-    const cacheKey = buildCanonicalCacheKey(`newborn:rookies:ws${workspaceId}`, searchParams);
-    const data = await getCachedOrFetch(cacheKey, () => listNewbornRookies(sql, filters), 10_000);
+    const cacheKey = buildCanonicalCacheKey(`ws:${workspaceId}:newborn:rookies`, searchParams);
+    const data = filters.run_id
+      ? await listNewbornRookies(sql, filters)
+      : await getCachedOrFetch(cacheKey, () => listNewbornRookies(sql, filters), 10_000);
     return jsonResponse({ success: true, ...data }, 200, filters.run_id ? -1 : 10);
   }
 
@@ -842,7 +857,7 @@ export async function handleNewbornRoutes({
       search,
       limit
     };
-    const cacheKey = buildCanonicalCacheKey(`newborn:crossover:ws${workspaceId}`, searchParams);
+    const cacheKey = buildCanonicalCacheKey(`ws:${workspaceId}:newborn:crossover`, searchParams);
     const bypassCache = Boolean(
       runId ||
       folderId ||
@@ -886,6 +901,17 @@ export async function handleNewbornRoutes({
     }
     const body = await request.json().catch(() => ({}));
     const folderId = body?.folder_id ?? searchParams.get('folder_id') ?? null;
+    if (folderId !== null && folderId !== '') {
+      try {
+        await assertFolderInWorkspace(sql, folderId, workspaceId);
+      } catch (err) {
+        return jsonResponse({
+          success: false,
+          error: err.status === 400 ? 'BAD_REQUEST' : 'NOT_FOUND',
+          message: err.message
+        }, err.status || 404, -1);
+      }
+    }
     const res = await clearFailedAndEmptyNewbornRuns(sql, { workspaceId, folderId });
     return jsonResponse({ success: true, ...res }, 200, -1);
   }
@@ -1001,7 +1027,7 @@ export async function handleNewbornRoutes({
     const includeTerms = searchParams.get('include_terms') || searchParams.get('includeTerms') || '';
     const excludeTerms = searchParams.get('exclude_terms') || searchParams.get('excludeTerms') || '';
     const limit = clampLimit(searchParams.get('limit'), 50, 100);
-    const cacheKey = buildCanonicalCacheKey('newborn:launchpad', searchParams);
+    const cacheKey = buildCanonicalCacheKey(`ws:${workspaceId}:newborn:launchpad`, searchParams);
     const feed = await getCachedOrFetch(
       cacheKey,
       () => getNewbornLaunchpadFeed(sql, {
@@ -1027,11 +1053,33 @@ export async function handleNewbornRoutes({
       return methodNotAllowedResponse('POST, OPTIONS');
     }
     const body = await request.json().catch(() => ({}));
+    if (body?.run_id != null && body.run_id !== '') {
+      try {
+        await assertRunInWorkspace(sql, body.run_id, workspaceId);
+      } catch (err) {
+        return jsonResponse({
+          success: false,
+          error: err.status === 400 ? 'BAD_REQUEST' : 'NOT_FOUND',
+          message: err.message
+        }, err.status || 404, -1);
+      }
+    }
+    if (body?.cluster_id != null && body.cluster_id !== '') {
+      const cid = Number(body.cluster_id);
+      if (!Number.isInteger(cid) || cid <= 0) {
+        return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer cluster_id is required.' }, 400, -1);
+      }
+      const clusterRow = await getNewbornKeywordClusterById(sql, cid, { workspaceId });
+      if (!clusterRow) {
+        return jsonResponse({ success: false, error: 'NOT_FOUND', message: `Keyword cluster #${cid} not found in current workspace.` }, 404, -1);
+      }
+    }
     const ghRes = await dispatchGitHubWorkflow(env, {
       workflowFile: 'newborn-hunter.yml',
       allowPat: true,
       inputs: {
         mode: String(body?.mode || 'auto_cycle'),
+        workspace_id: String(workspaceId),
         profile: String(body?.profile || ''),
         query: String(body?.query || ''),
         run_id: body?.run_id != null && body.run_id !== '' ? String(body.run_id) : '',
@@ -1098,9 +1146,8 @@ export async function handleNewbornRoutes({
         '/api/newborn/watchlist/poll',
         '/api/newborn/auto-run'
       ]);
-      const rawBodyFolderId = body?.folder_id != null && body.folder_id !== '' ? Number(body.folder_id) : null;
-      if (folderScopedPaths.has(pathname) && rawBodyFolderId !== null && Number.isFinite(rawBodyFolderId) && rawBodyFolderId > 0) {
-        await assertFolderInWorkspace(sql, rawBodyFolderId, workspaceId);
+      if (folderScopedPaths.has(pathname) && body?.folder_id != null && body.folder_id !== '') {
+        await assertFolderInWorkspace(sql, body.folder_id, workspaceId);
       }
 
       if (pathname === '/api/newborn/candidates/fetch-accounts') {
@@ -1171,7 +1218,7 @@ export async function handleNewbornRoutes({
 
       if (pathname === '/api/newborn/cluster/hunt') {
         const clusterId = body?.cluster_id != null && Number(body.cluster_id) > 0 ? Number(body.cluster_id) : null;
-        if (clusterId !== null && Number(workspaceId) !== DEFAULT_WORKSPACE_ID) {
+        if (clusterId !== null) {
           const clusterRow = await getNewbornKeywordClusterById(sql, clusterId, { workspaceId });
           if (!clusterRow) {
             return jsonResponse({
@@ -1602,6 +1649,7 @@ export async function handleNewbornRoutes({
     const rookiesResult = (Array.isArray(usernames) && usernames.length > 0)
       ? await promoteNewbornRookies(sql, {
           usernames,
+          workspaceId,
           trackingMode: body?.tracking_mode || 'pulse_only',
           folderId: body?.folder_id ?? null,
           source: body?.source || 'manual',

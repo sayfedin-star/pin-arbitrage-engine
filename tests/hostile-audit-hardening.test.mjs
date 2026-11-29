@@ -166,6 +166,12 @@ test('Hostile Audit 4: DELETE pin snapshots, daily-metrics, and serp-positions f
     if (/SELECT metadata FROM universal_master_pins/i.test(q)) {
       return [{ metadata: {} }];
     }
+    if (/AS owned/i.test(q) || (/FROM\s+campaign_tracked_pins/i.test(q) && /workspace_watchlist/i.test(q))) {
+      return [{ owned: true, other_workspace_count: 0 }];
+    }
+    if (/FROM\s+tracked_keywords/i.test(q) || /FROM\s+keyword_folder_items/i.test(q)) {
+      return [{ id: 42, workspace_id: 1, owned: true }];
+    }
     if (/DELETE|UPDATE|INSERT/i.test(q)) {
       throw new Error('SIMULATED_PG_25P02_TIMEOUT');
     }

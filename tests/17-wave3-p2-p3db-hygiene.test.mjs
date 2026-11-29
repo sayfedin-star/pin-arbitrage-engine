@@ -408,7 +408,7 @@ test('Wave 3.4: getRecgptPlaybookService consolidates into 1 ROW_NUMBER() query 
   const updateCalls = [];
   const nbSql = async (strings, ...values) => {
     const q = buildSqlText(strings);
-    if (q.includes('FROM newborn_candidates') && q.includes('WHERE pin_id = ANY')) {
+    if (q.includes('FROM newborn_candidates') && q.includes('pin_id = ANY')) {
       return [
         { pin_id: '80000000000003', effective_creator_username: 'alice', repin_count: 150, save_count: 200, age_days: 5 },
         { pin_id: '80000000000001', effective_creator_username: 'bob', repin_count: 220, save_count: 350, age_days: 4 },

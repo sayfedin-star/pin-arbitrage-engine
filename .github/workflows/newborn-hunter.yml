@@ -39,6 +39,11 @@ on:
         required: false
         type: string
         default: ''
+      workspace_id:
+        description: 'Target workspace ID for tenant-isolated Newborn Fleet execution'
+        required: false
+        type: string
+        default: ''
       force:
         description: 'Force immediate execution regardless of schedule window/cooldown?'
         required: false
@@ -74,6 +79,7 @@ jobs:
       skip_reason: ${{ steps.dispatcher.outputs.skip_reason }}
       run_id: ${{ steps.dispatcher.outputs.run_id }}
       cluster_id: ${{ steps.dispatcher.outputs.cluster_id }}
+      workspace_id: ${{ steps.dispatcher.outputs.workspace_id }}
     steps:
       - name: 1. Checkout repository
         uses: actions/checkout@v4
@@ -113,6 +119,7 @@ jobs:
           NEWBORN_SHARDS: ${{ inputs.shards || '' }}
           NEWBORN_RUN_ID: ${{ inputs.run_id || '' }}
           NEWBORN_CLUSTER_ID: ${{ inputs.cluster_id || '' }}
+          NEWBORN_WORKSPACE_ID: ${{ inputs.workspace_id || '' }}
           NEWBORN_FORCE: ${{ github.event_name == 'workflow_dispatch' && (inputs.force == false && 'false' || 'true') || 'false' }}
         run: node scripts/newborn-fleet.mjs --mode=dispatch
 
@@ -170,6 +177,7 @@ jobs:
           NEWBORN_PIN_IDS: ${{ matrix.pin_ids || '' }}
           NEWBORN_RUN_ID: ${{ matrix.run_id || needs.dispatch.outputs.run_id || '' }}
           NEWBORN_CLUSTER_ID: ${{ matrix.cluster_id || needs.dispatch.outputs.cluster_id || '' }}
+          NEWBORN_WORKSPACE_ID: ${{ matrix.workspace_id || needs.dispatch.outputs.workspace_id || '' }}
           NEWBORN_FORCE: ${{ matrix.force || 'false' }}
           WORKER_INDEX: ${{ matrix.worker_index }}
           WORKER_TOTAL: ${{ matrix.worker_total }}
@@ -217,6 +225,7 @@ jobs:
           COOKIE_ENCRYPTION_KEY_PREV: ${{ secrets.COOKIE_ENCRYPTION_KEY_PREV }}
           NEWBORN_RUN_ID: ${{ needs.dispatch.outputs.run_id || '' }}
           NEWBORN_CLUSTER_ID: ${{ needs.dispatch.outputs.cluster_id || '' }}
+          NEWBORN_WORKSPACE_ID: ${{ needs.dispatch.outputs.workspace_id || '' }}
           NEWBORN_EFFECTIVE_MODE: ${{ needs.dispatch.outputs.effective_mode || '' }}
         run: node scripts/newborn-fleet.mjs --mode=consolidate
 

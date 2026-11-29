@@ -16,9 +16,10 @@ export function getDashboardBoardsAndPinMethods() {
           const cleanUser = (this.activeCreator?.username || (typeof pinOrId === 'object' && (pinOrId?.account_username || pinOrId?.creator_username || pinOrId?.username || pinOrId?.creator)) || '').replace(/^@+/, '').trim().toLowerCase();
           const currentBoard = this.activeBoardName || (typeof pinOrId === 'object' && (pinOrId?.board_name || pinOrId?.board)) || '';
 
-          if (typeof window !== 'undefined' && window.sessionStorage) {
+          if (typeof window !== 'undefined' && typeof sessionStorage !== 'undefined' && sessionStorage) {
             try {
               sessionStorage.setItem('pae_pin_breadcrumb_ctx', JSON.stringify({
+                workspaceId: Number(window.__PAE_ACTIVE_WORKSPACE_ID__ || 1),
                 pinId: pinId,
                 source: cleanUser ? 'creator' : 'direct',
                 creator: cleanUser,

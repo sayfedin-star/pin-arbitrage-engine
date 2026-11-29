@@ -54,6 +54,7 @@ export {
 } from './run-queue.mjs';
 
 export {
+  assertRunInWorkspace,
   getNewbornOverview, listNewbornCandidates, getNewbornCandidateDossier,
   updateNewbornCandidateStage, deleteNewbornCandidate,
   listNewbornRookies, listNewbornRuns, deleteNewbornRun, deleteNewbornRunsBulk, clearFailedAndEmptyNewbornRuns,

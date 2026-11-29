@@ -25,6 +25,28 @@ import {
   pollNewbornWatchlist,
   runNewbornAutoCycle
 } from './orchestrator.mjs';
+import { assertFolderInWorkspace } from '../workspaces/service.mjs';
+
+async function assertClusterInWorkspace(sql, clusterId, wid) {
+  const cid = Number(clusterId);
+  if (!Number.isInteger(cid) || cid <= 0) {
+    const err = new Error('Valid numeric cluster ID is required.');
+    err.status = 400;
+    throw err;
+  }
+  const rows = await sql`
+    SELECT id, workspace_id
+    FROM newborn_keyword_clusters
+    WHERE id = ${cid} AND workspace_id = ${wid}
+    LIMIT 1;
+  `;
+  if (!Array.isArray(rows) || rows.length === 0) {
+    const err = new Error(`Newborn keyword cluster ${cid} not found in workspace ${wid}.`);
+    err.status = 404;
+    throw err;
+  }
+  return rows[0];
+}
 
 export class NewbornRunQueue {
   constructor(concurrency = 2, maxPending = 30) {
@@ -661,6 +683,13 @@ export async function createFleetBackedNewbornRun(sql, options = {}) {
   const numericClusterId = clusterId !== null && clusterId !== undefined && Number(clusterId) > 0 ? Number(clusterId) : null;
   const wid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
 
+  if (numericFolderId !== null) {
+    await assertFolderInWorkspace(sql, numericFolderId, wid);
+  }
+  if (numericClusterId !== null) {
+    await assertClusterInWorkspace(sql, numericClusterId, wid);
+  }
+
   let resolvedProfileId = null;
   if (profileId !== null && profileId !== undefined && profileId !== '') {
     const prof = await getNewbornRuleProfile(sql, profileId, { workspaceId: wid }).catch(() => null);
@@ -725,6 +754,7 @@ export async function createFleetBackedNewbornRun(sql, options = {}) {
     allowPat: true,
     inputs: {
       mode: 'db_run',
+      workspace_id: String(wid),
       run_id: String(runRowId),
       cluster_id: numericClusterId ? String(numericClusterId) : '',
       shards: String(clampedShards),
@@ -822,6 +852,13 @@ export async function enqueueNewbornRun(sql, options = {}) {
   const numericFolderId = folderId !== null && folderId !== undefined && Number(folderId) > 0 ? Number(folderId) : null;
   const numericClusterId = clusterId !== null && clusterId !== undefined && Number(clusterId) > 0 ? Number(clusterId) : null;
   const wid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
+
+  if (numericFolderId !== null) {
+    await assertFolderInWorkspace(sql, numericFolderId, wid);
+  }
+  if (numericClusterId !== null) {
+    await assertClusterInWorkspace(sql, numericClusterId, wid);
+  }
 
   const dedupeKey = buildNewbornDedupeKey(runType, {
     seedQueries: cleanSeeds,

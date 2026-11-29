@@ -324,7 +324,7 @@ async function fetchDomainRollupFastPath(sql, cleanDomain) {
  * 5. P2P Sybil Network (Primary Brand vs Satellite Creators & Cross-Domain Footprint)
  * 6. Reverse-Engineered Visual DNA (Computer Vision Annotations Cloud & Palette)
  */
-export async function getDomainDeepDossier(sql, rawDomain, { folderId = null, keywordId = null, fastPath = true } = {}) {
+export async function getDomainDeepDossier(sql, rawDomain, { folderId = null, keywordId = null, workspaceId = null, fastPath = true } = {}) {
   const isOrganicVault = typeof rawDomain === 'string' && (
     rawDomain.trim().toLowerCase() === 'uploaded by user' || 
     rawDomain.trim().toLowerCase() === 'uploaded-by-user' ||
@@ -335,6 +335,7 @@ export async function getDomainDeepDossier(sql, rawDomain, { folderId = null, ke
 
   const fId = folderId && !isNaN(Number(folderId)) ? Number(folderId) : null;
   const kId = keywordId && !isNaN(Number(keywordId)) ? Number(keywordId) : null;
+  const wid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : null;
 
   let degraded = false;
   // [INVARIANT: DEFENSIVE-QUERY-TIMEOUT-GUARD]
@@ -421,47 +422,126 @@ export async function getDomainDeepDossier(sql, rawDomain, { folderId = null, ke
       JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
       LEFT JOIN tracked_keywords tk ON tk.id = ksp.keyword_id
       WHERE (ump.clean_domain = ${cleanDomain} OR (${isOrganicVault}::boolean AND (ump.clean_domain IS NULL OR LOWER(TRIM(ump.clean_domain)) IN ('', 'uploaded by user', 'uploaded-by-user', 'organic'))))
+        AND NOT EXISTS (
+          SELECT 1 FROM keyword_ignored_pins kip
+          WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+        )
         AND (${fId}::int IS NULL OR ksp.keyword_id IN (SELECT keyword_id FROM keyword_folder_items WHERE folder_id = ${fId}))
         AND (${kId}::int IS NULL OR ksp.keyword_id = ${kId})
+        AND (${wid}::int IS NULL OR ${fId}::int IS NOT NULL OR ${kId}::int IS NOT NULL OR EXISTS (
+          SELECT 1
+          FROM keyword_folder_items kfi_ws
+          JOIN keyword_folders kf_ws ON kf_ws.id = kfi_ws.folder_id
+          WHERE kfi_ws.keyword_id = ksp.keyword_id
+            AND kf_ws.workspace_id = ${wid}
+        ))
       ORDER BY ksp.is_displaced ASC, ksp.rank_position ASC NULLS LAST, ump.save_count DESC NULLS LAST
       LIMIT 5000;
     `.catch(err => guardQueryTimeout(err, 'keyword_serp_positions')),
     (fId === null && kId === null)
-      ? sql`
-          SELECT
-            ump.pin_id,
-            ump.title,
-            ump.destination_url,
-            ump.image_url,
-            COALESCE(ump.creator_username, '') AS creator_username,
-            ump.board_name,
-            ump.save_count::bigint AS saves,
-            ump.repin_count::bigint AS repins,
-            ump.comment_count::int AS comments,
-            ump.share_count::int AS shares,
-            ump.reaction_count::int AS reactions,
-            ump.url_global_saves::bigint AS url_global_saves,
-            ump.daily_save_velocity::numeric AS velocity,
-            ump.daily_repin_velocity::numeric AS repin_velocity,
-            ump.delta_saves_24h::bigint AS delta_saves_24h,
-            ump.delta_repins_24h::bigint AS delta_repins_24h,
-            ump.gains_5d::bigint AS gains_5d,
-            ump.gains_7d::bigint AS gains_7d,
-            ump.gains_10d::bigint AS gains_10d,
-            ump.gains_15d::bigint AS gains_15d,
-            ump.dominant_color,
-            COALESCE(ump.visual_annotations, '[]'::jsonb) AS visual_annotations,
-            ump.created_at_pinterest,
-            ump.first_discovered_at,
-            ump.creation_method,
-            ump.is_video,
-            ump.alt_text,
-            COALESCE(ump.metadata->>'aspect_ratio', '2:3') AS aspect_ratio
-          FROM universal_master_pins ump
-          WHERE (ump.clean_domain = ${cleanDomain} OR (${isOrganicVault}::boolean AND (ump.clean_domain IS NULL OR LOWER(TRIM(ump.clean_domain)) IN ('', 'uploaded by user', 'uploaded-by-user', 'organic'))))
-          ORDER BY ump.save_count DESC NULLS LAST
-          LIMIT 5000;
-        `.catch(err => guardQueryTimeout(err, 'universal_master_pins'))
+      ? (wid !== null
+          ? sql`
+              SELECT
+                ump.pin_id,
+                ump.title,
+                ump.destination_url,
+                ump.image_url,
+                COALESCE(ump.creator_username, '') AS creator_username,
+                ump.board_name,
+                ump.save_count::bigint AS saves,
+                ump.repin_count::bigint AS repins,
+                ump.comment_count::int AS comments,
+                ump.share_count::int AS shares,
+                ump.reaction_count::int AS reactions,
+                ump.url_global_saves::bigint AS url_global_saves,
+                ump.daily_save_velocity::numeric AS velocity,
+                ump.daily_repin_velocity::numeric AS repin_velocity,
+                ump.delta_saves_24h::bigint AS delta_saves_24h,
+                ump.delta_repins_24h::bigint AS delta_repins_24h,
+                ump.gains_5d::bigint AS gains_5d,
+                ump.gains_7d::bigint AS gains_7d,
+                ump.gains_10d::bigint AS gains_10d,
+                ump.gains_15d::bigint AS gains_15d,
+                ump.dominant_color,
+                COALESCE(ump.visual_annotations, '[]'::jsonb) AS visual_annotations,
+                ump.created_at_pinterest,
+                ump.first_discovered_at,
+                ump.creation_method,
+                ump.is_video,
+                ump.alt_text,
+                COALESCE(ump.metadata->>'aspect_ratio', '2:3') AS aspect_ratio
+              FROM universal_master_pins ump
+              WHERE (ump.clean_domain = ${cleanDomain} OR (${isOrganicVault}::boolean AND (ump.clean_domain IS NULL OR LOWER(TRIM(ump.clean_domain)) IN ('', 'uploaded by user', 'uploaded-by-user', 'organic'))))
+                AND (
+                  EXISTS (
+                    SELECT 1 FROM campaign_tracked_pins ctp
+                    WHERE ctp.pin_id = ump.pin_id AND ctp.workspace_id = ${wid} AND ctp.is_active = TRUE
+                  )
+                  OR EXISTS (
+                    SELECT 1 FROM workspace_watchlist ww
+                    WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'pin' AND ww.entity_key = ump.pin_id
+                  )
+                  OR EXISTS (
+                    SELECT 1 FROM newborn_candidates nc
+                    WHERE nc.workspace_id = ${wid} AND nc.pin_id = ump.pin_id
+                  )
+                  OR EXISTS (
+                    SELECT 1
+                    FROM keyword_serp_positions ksp_ws
+                    JOIN keyword_folder_items kfi_ws ON kfi_ws.keyword_id = ksp_ws.keyword_id
+                    JOIN keyword_folders kf_ws ON kf_ws.id = kfi_ws.folder_id
+                    WHERE ksp_ws.pin_id = ump.pin_id AND kf_ws.workspace_id = ${wid}
+                      AND NOT EXISTS (
+                        SELECT 1 FROM keyword_ignored_pins kip_ws
+                        WHERE kip_ws.keyword_id = ksp_ws.keyword_id AND kip_ws.pin_id = ksp_ws.pin_id
+                      )
+                  )
+                  OR EXISTS (
+                    SELECT 1
+                    FROM competitor_board_pins cbp_ws
+                    JOIN folder_competitor_items fci_ws ON fci_ws.competitor_id = cbp_ws.competitor_id
+                    JOIN keyword_folders kf_ws ON kf_ws.id = fci_ws.folder_id
+                    WHERE cbp_ws.pin_id = ump.pin_id AND kf_ws.workspace_id = ${wid}
+                  )
+                )
+              ORDER BY ump.save_count DESC NULLS LAST
+              LIMIT 5000;
+            `.catch(err => guardQueryTimeout(err, 'universal_master_pins'))
+          : sql`
+              SELECT
+                ump.pin_id,
+                ump.title,
+                ump.destination_url,
+                ump.image_url,
+                COALESCE(ump.creator_username, '') AS creator_username,
+                ump.board_name,
+                ump.save_count::bigint AS saves,
+                ump.repin_count::bigint AS repins,
+                ump.comment_count::int AS comments,
+                ump.share_count::int AS shares,
+                ump.reaction_count::int AS reactions,
+                ump.url_global_saves::bigint AS url_global_saves,
+                ump.daily_save_velocity::numeric AS velocity,
+                ump.daily_repin_velocity::numeric AS repin_velocity,
+                ump.delta_saves_24h::bigint AS delta_saves_24h,
+                ump.delta_repins_24h::bigint AS delta_repins_24h,
+                ump.gains_5d::bigint AS gains_5d,
+                ump.gains_7d::bigint AS gains_7d,
+                ump.gains_10d::bigint AS gains_10d,
+                ump.gains_15d::bigint AS gains_15d,
+                ump.dominant_color,
+                COALESCE(ump.visual_annotations, '[]'::jsonb) AS visual_annotations,
+                ump.created_at_pinterest,
+                ump.first_discovered_at,
+                ump.creation_method,
+                ump.is_video,
+                ump.alt_text,
+                COALESCE(ump.metadata->>'aspect_ratio', '2:3') AS aspect_ratio
+              FROM universal_master_pins ump
+              WHERE (ump.clean_domain = ${cleanDomain} OR (${isOrganicVault}::boolean AND (ump.clean_domain IS NULL OR LOWER(TRIM(ump.clean_domain)) IN ('', 'uploaded by user', 'uploaded-by-user', 'organic'))))
+              ORDER BY ump.save_count DESC NULLS LAST
+              LIMIT 5000;
+            `.catch(err => guardQueryTimeout(err, 'universal_master_pins')))
       : (fId !== null && kId === null)
         ? sql`
             SELECT DISTINCT ON (ump.pin_id)
@@ -496,6 +576,7 @@ export async function getDomainDeepDossier(sql, rawDomain, { folderId = null, ke
             FROM campaign_tracked_pins ctp
             JOIN universal_master_pins ump ON ump.pin_id = ctp.pin_id
             WHERE ctp.folder_id = ${fId}
+              AND (${wid}::int IS NULL OR ctp.workspace_id = ${wid})
               AND ctp.is_active = TRUE
               AND (ump.clean_domain = ${cleanDomain} OR (${isOrganicVault}::boolean AND (ump.clean_domain IS NULL OR LOWER(TRIM(ump.clean_domain)) IN ('', 'uploaded by user', 'uploaded-by-user', 'organic'))))
             ORDER BY ump.pin_id, ump.save_count DESC NULLS LAST
@@ -1164,6 +1245,18 @@ export async function getDomainDeepDossier(sql, rawDomain, { folderId = null, ke
           AND ump.clean_domain IS NOT NULL AND ump.clean_domain <> ''
           AND ump.clean_domain <> ${cleanDomain}
           AND (${fId}::int IS NULL OR ksp.keyword_id IN (SELECT keyword_id FROM keyword_folder_items WHERE folder_id = ${fId}))
+          AND (${kId}::int IS NULL OR ksp.keyword_id = ${kId})
+          AND (${wid}::int IS NULL OR EXISTS (
+            SELECT 1
+            FROM keyword_folder_items kfi_ws
+            JOIN keyword_folders kf_ws ON kf_ws.id = kfi_ws.folder_id
+            WHERE kfi_ws.keyword_id = ksp.keyword_id
+              AND kf_ws.workspace_id = ${wid}
+          ))
+          AND NOT EXISTS (
+            SELECT 1 FROM keyword_ignored_pins kip
+            WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+          )
         GROUP BY 1, 2
         ORDER BY 3 DESC
         LIMIT 60;

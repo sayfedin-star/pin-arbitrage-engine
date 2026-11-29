@@ -37,7 +37,9 @@ export async function handleWorkspacesRoutes({
   workspaceId = DEFAULT_WORKSPACE_ID,
   jsonResponse,
   methodNotAllowedResponse,
-  invalidateEdgeCache
+  invalidateEdgeCache,
+  invalidateFolderCache = null,
+  invalidateGlobalPulseCache = null
 }) {
   // 1. GET /api/workspaces — List all workspaces + active workspace_id
   if (pathname === '/api/workspaces') {
@@ -253,8 +255,13 @@ export async function handleWorkspacesRoutes({
         reply.header('Set-Cookie', buildWorkspaceCookieHeader(DEFAULT_WORKSPACE_ID, { secure: isHttps }));
       }
       if (typeof invalidateEdgeCache === 'function') {
-        await invalidateEdgeCache('workspaces');
-        await invalidateEdgeCache(`ws:${targetId}:`);
+        await invalidateEdgeCache();
+      }
+      if (typeof invalidateFolderCache === 'function') {
+        invalidateFolderCache();
+      }
+      if (typeof invalidateGlobalPulseCache === 'function') {
+        await Promise.resolve(invalidateGlobalPulseCache()).catch(() => {});
       }
       return jsonResponse({ success: true, deleted, active_workspace_id: targetId === workspaceId ? DEFAULT_WORKSPACE_ID : workspaceId });
     }

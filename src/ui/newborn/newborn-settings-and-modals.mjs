@@ -11,7 +11,7 @@
  *    - Verified Root Age + UTC Created, Re-pins (+Re-pins/day), Saves, Destination / No Link,
  *      Discovery Source, Pin Annotations, and On-Demand Account Reach (`Total audience` & `Impressions`).
  *    - Strictly ZERO Comments, Reactions, or Shares noise.
- * 3. Track Daily Modal (`z-[75]`): Explicit opt-in enrollment to `newborn_daily_anchors` + Campaign Folder.
+ * 3. Track Daily Modal (`z-[75]`): Explicit opt-in enrollment to Campaign Tracked Pins or Workspace Watchlist.
  * 4. Rule Profile Modal (`z-[75]`): Create / Edit named hunt profiles.
  */
 
@@ -159,7 +159,7 @@ export function getNewbornSettingsAndModalsHtml() {
               <input type="checkbox" x-model="promoteForm.promoteToDailySsot" class="mt-0.5 rounded text-rose-600 focus:ring-rose-500" />
               <div>
                 <div class="font-semibold text-slate-900 dark:text-[#FAFAFA]">Enroll in 01:00 UTC Daily Velocity Tracking</div>
-                <div class="text-[11px] text-slate-500">Registers in <code>universal_master_pins</code> and <code>newborn_daily_anchors</code>.</div>
+                <div class="text-[11px] text-slate-500">Enrolls in daily 01:00 UTC velocity tracking (Campaign Tracked Pins when a folder is selected, or Workspace Watchlist when standalone).</div>
               </div>
             </label>
 

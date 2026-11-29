@@ -27,11 +27,44 @@ export const pulseForceRefreshCooldown = new TtlSingleflightCache({
 // In-flight deduplication map backed by pulseMemoryCache
 export const inflightPulse = pulseMemoryCache.inflight;
 
+function parsePositiveInt(val) {
+  if (typeof val === 'number') {
+    return Number.isInteger(val) && val > 0 ? val : null;
+  }
+  if (typeof val === 'string' && /^\d+$/.test(val.trim())) {
+    const n = Number(val.trim());
+    return Number.isInteger(n) && n > 0 ? n : null;
+  }
+  return null;
+}
+
 /**
- * Invalidate in-memory pulse caches with epoch advancement so pre-invalidation
- * in-flight queries never write stale results back into `pulseMemoryCache`.
+ * Invalidate in-memory pulse caches.
+ * When workspaceId (and optionally folderId) are positive integers, performs
+ * workspace/folder-scoped invalidation without evicting other tenants.
+ * When called with no arguments (or legacy non-numeric env/ctx args), advances the global epoch.
  */
-export async function invalidateGlobalPulseCache(_env = null, _ctx = null) {
+export async function invalidateGlobalPulseCache(workspaceId = null, folderId = null) {
+  const wid = parsePositiveInt(workspaceId);
+  const fid = parsePositiveInt(folderId);
+
+  if (wid !== null && fid !== null) {
+    const folderPrefix = `ws:${wid}:pulse:${fid}:`;
+    const allPrefix = `ws:${wid}:pulse:all:`;
+    const matcher = (k) => typeof k === 'string' && (k.startsWith(folderPrefix) || k.startsWith(allPrefix));
+    pulseMemoryCache.deleteKeysMatching(matcher);
+    pulseForceRefreshCooldown.deleteKeysMatching(matcher);
+    return;
+  }
+
+  if (wid !== null) {
+    const wsPrefix = `ws:${wid}:pulse:`;
+    const matcher = (k) => typeof k === 'string' && k.startsWith(wsPrefix);
+    pulseMemoryCache.deleteKeysMatching(matcher);
+    pulseForceRefreshCooldown.deleteKeysMatching(matcher);
+    return;
+  }
+
   pulseMemoryCache.invalidate();
   pulseForceRefreshCooldown.invalidate();
 }

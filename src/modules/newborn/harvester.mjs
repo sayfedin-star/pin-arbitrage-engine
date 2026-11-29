@@ -19,7 +19,7 @@ import {
   resolveNewbornRawCookie,
   stampAutomationRunTimestamp
 } from './settings.mjs';
-import { getWorkspaceSettings } from '../workspaces/service.mjs';
+import { DEFAULT_WORKSPACE_ID, getWorkspaceSettings, parsePositiveWorkspaceId } from '../workspaces/service.mjs';
 import { isDeadZeroOrOneCreator } from '../creators/competitors-crud.mjs';
 import {
   formatPinterestBoardUrl,
@@ -237,18 +237,19 @@ export function applyWorkspaceExtractionTargetsToSettings(settings, workspaceSet
 export async function upsertStagedCandidatesBatch(
   sql,
   candidates = [],
-  { profileId = null, runId = null, folderId = null, nowMs = Date.now(), isWatchlistPoll = false } = {}
+  { profileId = null, runId = null, folderId = null, workspaceId = DEFAULT_WORKSPACE_ID, nowMs = Date.now(), isWatchlistPoll = false } = {}
 ) {
   if (!sql || typeof sql !== 'function' || !Array.isArray(candidates) || candidates.length === 0) {
     return { upserted: 0, rows: [] };
   }
 
+  const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   const todayDate = toIsoDateUtc(nowMs);
   const nowIso = new Date(nowMs).toISOString();
   const numericRunId = runId !== null && runId !== undefined && Number(runId) > 0 ? Number(runId) : null;
   const numericFolderId = folderId !== null && folderId !== undefined && Number(folderId) > 0 ? Number(folderId) : null;
 
-  // Deduplicate by pin_id before SQL
+  // Deduplicate by (workspace_id, pin_id) before SQL
   const dedupMap = new Map();
   for (const c of candidates) {
     const pid = String(c?.pin_id || '').trim();
@@ -272,7 +273,8 @@ export async function upsertStagedCandidatesBatch(
       promoted_at,
       promoted_destinations
     FROM newborn_candidates
-    WHERE pin_id = ANY(${pinIds}::text[]);
+    WHERE workspace_id = ${wid}
+      AND pin_id = ANY(${pinIds}::text[]);
   `;
 
   const existingMap = new Map();
@@ -320,6 +322,7 @@ export async function upsertStagedCandidatesBatch(
       : (prev?.watchlist_added_at ? new Date(prev.watchlist_added_at).toISOString() : null);
 
     const record = {
+      workspace_id: wid,
       pin_id: pid,
       stage: nextStage,
       first_surface: c.first_surface || 'pin_serp_capsules',
@@ -412,6 +415,7 @@ export async function upsertStagedCandidatesBatch(
   const candidatesJson = JSON.stringify(sanitizeForJsonb(preparedRecords));
   const runCandidatesRecords = numericRunId !== null
     ? preparedRecords.map((r) => ({
+        workspace_id: wid,
         run_id: numericRunId,
         pin_id: r.pin_id,
         seed_query: r.seed_query || null,
@@ -432,7 +436,7 @@ export async function upsertStagedCandidatesBatch(
   await runInTx(async (tx) => {
     const upsertCandidatesFull = async () => tx`
       INSERT INTO newborn_candidates (
-        pin_id, stage, qualified, first_run_id, last_run_id, folder_id,
+        workspace_id, pin_id, stage, qualified, first_run_id, last_run_id, folder_id,
         first_surface, discovered_surfaces, seed_query,
         snowball_parent_pin_id, snowball_hop, title, description, alt_text,
         image_url, image_signature, dominant_color, destination_url, clean_domain, is_linkless,
@@ -453,7 +457,7 @@ export async function upsertStagedCandidatesBatch(
         first_seen_at, last_seen_at, updated_at
       )
       SELECT
-        u.pin_id, u.stage, u.qualified, u.first_run_id, u.last_run_id, u.folder_id,
+        u.workspace_id, u.pin_id, u.stage, u.qualified, u.first_run_id, u.last_run_id, u.folder_id,
         u.first_surface, u.discovered_surfaces, u.seed_query,
         u.snowball_parent_pin_id, u.snowball_hop, u.title, u.description, u.alt_text,
         u.image_url, u.image_signature, u.dominant_color, u.destination_url, u.clean_domain, u.is_linkless,
@@ -475,7 +479,7 @@ export async function upsertStagedCandidatesBatch(
         u.profile_id, u.metadata,
         NOW(), NOW(), NOW()
       FROM jsonb_to_recordset(${candidatesJson}::jsonb) AS u(
-        pin_id text, stage text, qualified boolean, first_run_id bigint, last_run_id bigint, folder_id int,
+        workspace_id int, pin_id text, stage text, qualified boolean, first_run_id bigint, last_run_id bigint, folder_id int,
         first_surface text, discovered_surfaces jsonb, seed_query text,
         snowball_parent_pin_id text, snowball_hop int, title text, description text, alt_text text,
         image_url text, image_signature text, dominant_color text, destination_url text, clean_domain text, is_linkless boolean,
@@ -494,8 +498,8 @@ export async function upsertStagedCandidatesBatch(
         consecutive_qualifying_days int, last_qualified_date text,
         watchlist_added_at text, last_polled_at text, profile_id int, metadata jsonb
       )
-      ORDER BY u.pin_id ASC
-      ON CONFLICT (pin_id) DO UPDATE SET
+      ORDER BY u.workspace_id ASC, u.pin_id ASC
+      ON CONFLICT (workspace_id, pin_id) DO UPDATE SET
         stage = CASE
           WHEN newborn_candidates.stage IN ('promoted', 'discarded') THEN newborn_candidates.stage
           ELSE EXCLUDED.stage
@@ -615,9 +619,10 @@ export async function upsertStagedCandidatesBatch(
     if (runCandidatesJson) {
       await tx`
         INSERT INTO newborn_run_candidates (
-          run_id, pin_id, seed_query, matched_queries, surface, surfaces, qualified_in_run, golden_score_in_run, created_at
+          workspace_id, run_id, pin_id, seed_query, matched_queries, surface, surfaces, qualified_in_run, golden_score_in_run, created_at
         )
         SELECT
+          r.workspace_id,
           r.run_id,
           r.pin_id,
           r.seed_query,
@@ -628,6 +633,7 @@ export async function upsertStagedCandidatesBatch(
           r.golden_score_in_run,
           NOW()
         FROM jsonb_to_recordset(${runCandidatesJson}::jsonb) AS r(
+          workspace_id int,
           run_id bigint,
           pin_id text,
           seed_query text,
@@ -637,7 +643,7 @@ export async function upsertStagedCandidatesBatch(
           qualified_in_run boolean,
           golden_score_in_run double precision
         )
-        ORDER BY r.pin_id ASC
+        ORDER BY r.workspace_id ASC, r.pin_id ASC
         ON CONFLICT (run_id, pin_id) DO UPDATE SET
           seed_query = COALESCE(EXCLUDED.seed_query, newborn_run_candidates.seed_query),
           matched_queries = COALESCE((
@@ -678,11 +684,12 @@ export async function upsertStagedCandidatesBatch(
  * Atomically upserts staged Rookie Accounts into `newborn_rookie_accounts`
  * (strictly isolated from `competitor_profiles` until promoted!).
  */
-export async function upsertStagedRookiesBatch(sql, rookies = [], { nowMs = Date.now(), isWatchlistPoll = false } = {}) {
+export async function upsertStagedRookiesBatch(sql, rookies = [], { workspaceId = DEFAULT_WORKSPACE_ID, nowMs = Date.now(), isWatchlistPoll = false } = {}) {
   if (!sql || typeof sql !== 'function' || !Array.isArray(rookies) || rookies.length === 0) {
     return { upserted: 0, rows: [] };
   }
 
+  const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   const todayDate = toIsoDateUtc(nowMs);
   const nowIso = new Date(nowMs).toISOString();
 
@@ -698,7 +705,8 @@ export async function upsertStagedRookiesBatch(sql, rookies = [], { nowMs = Date
   const existingRows = await sql`
     SELECT username, stage, consecutive_qualifying_days, last_qualified_date
     FROM newborn_rookie_accounts
-    WHERE username = ANY(${usernames}::text[]);
+    WHERE workspace_id = ${wid}
+      AND username = ANY(${usernames}::text[]);
   `;
   const existingMap = new Map();
   for (const er of (existingRows || [])) {
@@ -738,6 +746,7 @@ export async function upsertStagedRookiesBatch(sql, rookies = [], { nowMs = Date
     );
 
     prepared.push({
+      workspace_id: wid,
       username: uname,
       stage: nextStage,
       display_name: r.display_name || uname,
@@ -768,14 +777,14 @@ export async function upsertStagedRookiesBatch(sql, rookies = [], { nowMs = Date
   const payloadJson = JSON.stringify(sanitizeForJsonb(prepared));
   await sql`
     INSERT INTO newborn_rookie_accounts (
-      username, stage, display_name, avatar_url, website_url, clean_domain,
+      workspace_id, username, stage, display_name, avatar_url, website_url, clean_domain,
       follower_count, monthly_reach, profile_views, pin_count, board_count,
       account_created_at, rookie_score, outlier_multiplier, golden_pins_count,
       sample_pin_ids, top_annotations, consecutive_qualifying_days, last_qualified_date,
       last_polled_at, first_seen_at, updated_at
     )
     SELECT
-      u.username, u.stage, u.display_name, u.avatar_url, u.website_url, u.clean_domain,
+      u.workspace_id, u.username, u.stage, u.display_name, u.avatar_url, u.website_url, u.clean_domain,
       u.follower_count, u.monthly_reach, u.profile_views, u.pin_count, u.board_count,
       NULLIF(u.account_created_at, '')::timestamptz,
       u.rookie_score, u.outlier_multiplier, u.golden_pins_count,
@@ -784,14 +793,14 @@ export async function upsertStagedRookiesBatch(sql, rookies = [], { nowMs = Date
       NULLIF(u.last_polled_at, '')::timestamptz,
       NOW(), NOW()
     FROM jsonb_to_recordset(${payloadJson}::jsonb) AS u(
-      username text, stage text, display_name text, avatar_url text, website_url text, clean_domain text,
+      workspace_id int, username text, stage text, display_name text, avatar_url text, website_url text, clean_domain text,
       follower_count int, monthly_reach bigint, profile_views bigint, pin_count int, board_count int,
       account_created_at text, rookie_score double precision, outlier_multiplier double precision, golden_pins_count int,
       sample_pin_ids jsonb, top_annotations jsonb, consecutive_qualifying_days int, last_qualified_date text,
       last_polled_at text
     )
-    ORDER BY u.username ASC
-    ON CONFLICT (username) DO UPDATE SET
+    ORDER BY u.workspace_id ASC, u.username ASC
+    ON CONFLICT (workspace_id, username) DO UPDATE SET
       stage = CASE
         WHEN newborn_rookie_accounts.stage IN ('promoted', 'discarded') THEN newborn_rookie_accounts.stage
         ELSE EXCLUDED.stage
@@ -1378,7 +1387,8 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
             SELECT pin_id, created_at_pinterest, visual_annotations, raw_creation_method, upload_provenance,
                    share_count, comment_count, reaction_count, is_hydrated, is_repin, board_id, board_name, board_url, metadata
             FROM newborn_candidates
-            WHERE pin_id = ANY(${cleanIds}::text[])
+            WHERE workspace_id = ${wid}
+              AND pin_id = ANY(${cleanIds}::text[])
               AND created_at_pinterest IS NOT NULL
               AND is_hydrated = TRUE;
           `.catch(() => []),
@@ -2083,6 +2093,7 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
           profileId: profile?.id ?? null,
           runId: runRowId,
           folderId: numericFolderId,
+          workspaceId: wid,
           nowMs
         });
         persistedCandidates = upRes.rows;

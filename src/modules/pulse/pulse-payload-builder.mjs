@@ -459,7 +459,7 @@ export function buildHiddenGemsTelemetry({
   const vacuumHijackPins = vacuumHijackCandidates.slice(0, 25).map(formatPinSummary);
   const domainlessViralPins = domainlessViralCandidates.slice(0, 100).map(formatPinSummary);
 
-  const uniqueActiveSerpPinsCount = allActivePins.filter(p => p.sources && p.sources.includes('active_serp')).length;
+  const uniqueActiveSerpPinsCount = allActivePins.filter(p => p.sources && (p.sources.includes('active_serp') || p.sources.includes('campaign_tracked'))).length;
   const totalActiveSerpSlots = activeSerpRows[0]?.full_count || uniqueActiveSerpPinsCount;
   const totalActivePinsCount = uniqueActiveSerpPinsCount || totalActiveSerpSlots;
   const creationMethodBreakdown = Array.from(creationMethodMap.values())
@@ -519,7 +519,7 @@ export function buildHiddenGemsTelemetry({
       liveDomainMap.set(dom, dEntry);
     }
     dEntry.total_pins++;
-    if (p.sources && p.sources.includes('active_serp')) dEntry.active_serp_pins++;
+    if (p.sources && (p.sources.includes('active_serp') || p.sources.includes('campaign_tracked'))) dEntry.active_serp_pins++;
     if (p.best_rank != null && p.best_rank <= 10) dEntry.top10_pins++;
     dEntry.total_saves += (p.save_count || 0);
     const pinVel = (windowParam !== '24h' && p.window_saves_gain > 0)

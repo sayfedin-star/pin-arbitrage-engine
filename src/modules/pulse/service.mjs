@@ -39,6 +39,7 @@ import {
 } from './pulse-normalizers.mjs';
 import {
   queryActiveSerp,
+  queryCampaignTrackedPins,
   queryVaultAndVacuum,
   queryViralCreatorPins,
   queryGuidedCapsules,
@@ -80,6 +81,7 @@ export {
   safeNullableNum,
   fastNum,
   queryActiveSerp,
+  queryCampaignTrackedPins,
   queryVaultAndVacuum,
   queryViralCreatorPins,
   queryGuidedCapsules,
@@ -102,7 +104,7 @@ export async function getGlobal24hPulseService(sql, env, options = {}) {
   const testId = options.testId ? String(options.testId).trim() : '';
 
   const parsedFolderId = (folderId && folderId !== 'all') ? Number(folderId) : null;
-  const folderIdNum = Number.isFinite(parsedFolderId) ? parsedFolderId : null;
+  const folderIdNum = (parsedFolderId !== null && Number.isInteger(parsedFolderId) && parsedFolderId > 0) ? parsedFolderId : null;
   const rawWsId = options.workspaceId ?? options.workspace_id ?? requestContextStorage?.getStore?.()?.workspaceId ?? DEFAULT_WORKSPACE_ID;
   const parsedWsId = Number(rawWsId);
   const wid = Number.isInteger(parsedWsId) && parsedWsId > 0 ? parsedWsId : DEFAULT_WORKSPACE_ID;
@@ -126,9 +128,10 @@ export async function getGlobal24hPulseService(sql, env, options = {}) {
   const computePulsePayload = async () => {
     const startEpoch = pulseMemoryCache.epoch;
     let degraded = false;
-    // Phase A: Concurrent Execution of Hub Queries (including viral creator pins and matview KPIs)
+    // Phase A: Concurrent Execution of Hub Queries (including campaign tracked pins, viral creator pins, and scoped KPIs)
     const [
       activeSerpRows,
+      campaignTrackedRows,
       vaultData,
       guidedCapsuleRows,
       creatorBreakoutRows,
@@ -137,10 +140,15 @@ export async function getGlobal24hPulseService(sql, env, options = {}) {
       matviewKpis
     ] = await Promise.all([
       queryActiveSerp(sql, folderIdNum, wid),
+      queryCampaignTrackedPins(sql, folderIdNum, wid).catch((err) => {
+        console.warn('[Pulse.queryCampaignTrackedPins] Query degraded:', err?.message || err);
+        degraded = true;
+        return [];
+      }),
       queryVaultAndVacuum(sql, folderIdNum, env, wid),
       queryGuidedCapsules(sql, folderIdNum, wid),
       queryBreakoutCreators(sql, folderIdNum, wid),
-      queryWinnersAndDomains(sql, wid),
+      queryWinnersAndDomains(sql, wid, folderIdNum),
       queryViralCreatorPins(sql, folderIdNum, wid).catch(() => {
         degraded = true;
         return [];
@@ -161,7 +169,7 @@ export async function getGlobal24hPulseService(sql, env, options = {}) {
       vacuumKwMap.set(Number(v.keyword_id), v);
     }
 
-    // Unified Cross-Table Merge into pinMap (Active SERP + Displaced Vault + Creator Viral)
+    // Unified Cross-Table Merge into pinMap (Active SERP + Campaign Tracked + Displaced Vault + Creator Viral)
     const pinMap = new Map();
     const keywordPinStats = new Map();
     const keywordFoldersMap = new Map();
@@ -170,36 +178,43 @@ export async function getGlobal24hPulseService(sql, env, options = {}) {
       const pid = String(row.pin_id);
       const kid = Number(row.keyword_id);
 
-      if (kid && Array.isArray(row.folders) && row.folders.length > 0 && !keywordFoldersMap.has(kid)) {
+      if (kid > 0 && Array.isArray(row.folders) && row.folders.length > 0 && !keywordFoldersMap.has(kid)) {
         keywordFoldersMap.set(kid, row.folders);
       }
 
-      // Aggregate keyword stats
-      let kwStats = keywordPinStats.get(kid);
-      if (!kwStats) {
-        kwStats = {
-          keyword_id: kid,
-          keyword_text: row.keyword_text || '',
-          active_pins_count: 0,
-          total_velocity: 0,
-          top_pin: null
-        };
-        keywordPinStats.set(kid, kwStats);
-      }
-      kwStats.active_pins_count++;
-      const rowVel = (typeof row.daily_save_velocity === 'number') ? row.daily_save_velocity : fastNum(row.daily_save_velocity);
-      kwStats.total_velocity += rowVel;
-      if (!kwStats.top_pin || rowVel > kwStats.top_pin.daily_save_velocity) {
-        kwStats.top_pin = {
-          pin_id: pid,
-          title: row.title || '',
-          image_url: row.image_url || '',
-          save_count: (typeof row.save_count === 'number') ? row.save_count : fastNum(row.save_count),
-          daily_save_velocity: rowVel
-        };
+      // Aggregate keyword stats (only for authentic SERP keywords)
+      if (kid > 0) {
+        let kwStats = keywordPinStats.get(kid);
+        if (!kwStats) {
+          kwStats = {
+            keyword_id: kid,
+            keyword_text: row.keyword_text || '',
+            active_pins_count: 0,
+            total_velocity: 0,
+            top_pin: null
+          };
+          keywordPinStats.set(kid, kwStats);
+        }
+        kwStats.active_pins_count++;
+        const rowVel = (typeof row.daily_save_velocity === 'number') ? row.daily_save_velocity : fastNum(row.daily_save_velocity);
+        kwStats.total_velocity += rowVel;
+        if (!kwStats.top_pin || rowVel > kwStats.top_pin.daily_save_velocity) {
+          kwStats.top_pin = {
+            pin_id: pid,
+            title: row.title || '',
+            image_url: row.image_url || '',
+            save_count: (typeof row.save_count === 'number') ? row.save_count : fastNum(row.save_count),
+            daily_save_velocity: rowVel
+          };
+        }
       }
 
       mergePinIntoMap(pinMap, row, 'active_serp', keywordFoldersMap);
+    }
+
+    // Merge Active Campaign Tracked Pins (Newborn / Creator / Related / Manual) into unified surge pool
+    for (const tp of (campaignTrackedRows || [])) {
+      mergePinIntoMap(pinMap, tp, 'campaign_tracked', keywordFoldersMap);
     }
 
     // Merge Displaced Vault Surges (top 250) into unified surge pool
@@ -216,11 +231,11 @@ export async function getGlobal24hPulseService(sql, env, options = {}) {
     }
 
     // Merge Top 100 Qualified PinArchive Winners into unified surge pool [Round 16 Gate 5.3]
-    for (const pa of (paWinners || [])) {
-      const pid = String(pa.pin_id);
-      if (!folderIdNum || pinMap.has(pid)) {
-        mergePinIntoMap(pinMap, pa, 'pinarchive_winner', keywordFoldersMap);
-      }
+    const scopedPaWinners = folderIdNum
+      ? (paWinners || []).filter((pa) => pinMap.has(String(pa.pin_id)))
+      : (paWinners || []);
+    for (const pa of scopedPaWinners) {
+      mergePinIntoMap(pinMap, pa, 'pinarchive_winner', keywordFoldersMap);
     }
 
     const candidatePinIds = Array.from(pinMap.keys());
@@ -519,7 +534,7 @@ export async function getGlobal24hPulseService(sql, env, options = {}) {
       breakoutPinsTop250,
       freshRocketPinsTop100,
       vaultSurgePinsFormatted,
-      paWinners,
+      paWinners: scopedPaWinners,
       singleAnnotations,
       pairCrossovers,
       tripletCrossovers,

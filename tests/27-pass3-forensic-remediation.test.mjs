@@ -189,9 +189,14 @@ test('Batch 1.4: addCampaignTrackedPins isolates newborn_daily_anchors & stage=p
   });
 
   assert.equal(
-    newbornSql.calls.some((c) => c.query.includes('INSERT INTO newborn_daily_anchors')),
+    newbornSql.calls.some((c) => c.query.includes('newborn_daily_anchors')),
+    false,
+    'Wave 3 retires newborn_daily_anchors writes'
+  );
+  assert.equal(
+    newbornSql.calls.some((c) => c.query.includes('INSERT INTO campaign_tracked_pins')),
     true,
-    'Newborn-sourced pins MUST register in newborn_daily_anchors'
+    'Newborn-sourced pins MUST enroll in campaign_tracked_pins'
   );
   assert.equal(
     newbornSql.calls.some((c) => c.query.includes("THEN 'promoted'")),
@@ -815,9 +820,14 @@ test('Batch 5.3 (Bugs #4, #5, #6): Room 1 seed_query/repins display, keyword fil
     'Existing universal_master_pins rows must NOT be overwritten by stale newborn_candidates snapshot'
   );
   assert.equal(
-    existingMasterSql.calls.some((c) => c.query.includes('INSERT INTO newborn_daily_anchors')),
+    existingMasterSql.calls.some((c) => c.query.includes('newborn_daily_anchors')),
+    false,
+    'Wave 3 retires newborn_daily_anchors writes'
+  );
+  assert.equal(
+    existingMasterSql.calls.some((c) => c.query.includes('INSERT INTO campaign_tracked_pins')),
     true,
-    'Newborn anchor must still be registered even when pin already exists in universal_master_pins'
+    'Newborn tracking must still register in campaign_tracked_pins even when pin already exists in universal_master_pins'
   );
 
   // Bug #4: listCampaignTrackedPins queries COALESCE seed_query and /folders HTML renders Newborn seed + repins
@@ -842,8 +852,13 @@ test('Batch 5.3 (Bugs #4, #5, #6): Room 1 seed_query/repins display, keyword fil
   assert.equal(tracked.length, 1);
   assert.equal(tracked[0].seed_query, 'high protein');
   assert.ok(
-    listSql.calls.some((c) => c.query.includes('NULLIF(TRIM(ctp.seed_query)') && c.query.includes('LEFT JOIN newborn_daily_anchors')),
-    'listCampaignTrackedPins must select coalesced seed_query from ctp/nda/nc'
+    listSql.calls.some((c) => c.query.includes('NULLIF(TRIM(ctp.seed_query)') && c.query.includes('LEFT JOIN newborn_candidates')),
+    'listCampaignTrackedPins must select coalesced seed_query from ctp/nc'
+  );
+  assert.equal(
+    listSql.calls.some((c) => c.query.includes('newborn_daily_anchors')),
+    false,
+    'listCampaignTrackedPins must not query retired newborn_daily_anchors'
   );
 
   const foldersHtml = getCampaignFoldersPageHtml({ initialFolderId: 5 });

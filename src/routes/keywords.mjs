@@ -6,6 +6,7 @@
  */
 
 import {
+  assertKeywordInWorkspace,
   listKeywords,
   addKeyword,
   resolveKeywordBySlug,
@@ -210,18 +211,19 @@ export async function handleKeywordsRoutes({
   // 2. POST /api/keywords
   if (method === 'POST' && pathname === '/api/keywords') {
     const body = await request.json().catch(() => ({}));
-    const row = await addKeyword(sql, body);
+    const row = await addKeyword(sql, body, { workspaceId });
     if (typeof invalidateEdgeCache === 'function') {
       await Promise.all([
         invalidateEdgeCache('keywords'),
         invalidateEdgeCache('folders'),
         invalidateEdgeCache('domains:leaderboard'),
         invalidateEdgeCache('domains:dossier'),
-        invalidateEdgeCache('creators')
+        invalidateEdgeCache('creators'),
+        invalidateEdgeCache(`ws:${workspaceId}:search:autocomplete`)
       ].map(p => Promise.resolve(p).catch(() => {})));
     }
     invalidateFolderCache(null, workspaceId);
-    invalidateGlobalPulseCache(env, ctx).catch(() => {});
+    invalidateGlobalPulseCache(workspaceId).catch(() => {});
     return jsonResponse({ success: true, keyword: row });
   }
 
@@ -231,8 +233,22 @@ export async function handleKeywordsRoutes({
     if (!slug) return jsonResponse({ error: 'slug or keyword query parameter is required' }, 400);
     // [INVARIANT: READ-ONLY-GET-SAFE] Auto-creation is strictly disabled by default on GET endpoints
     const autoCreate = searchParams.get('auto_create') === 'true';
-    const row = await resolveKeywordBySlug(sql, slug, autoCreate);
-    if (!row) return jsonResponse({ error: 'Keyword not found and could not be resolved' }, 404);
+    const folderId = searchParams.get('folder_id') || null;
+    let row;
+    try {
+      row = await resolveKeywordBySlug(sql, slug, autoCreate, { workspaceId, folderId });
+      if (!row) return jsonResponse({ error: 'Keyword not found and could not be resolved' }, 404);
+      await assertKeywordInWorkspace(sql, row.id, workspaceId);
+    } catch (err) {
+      if (err?.status === 404 || err?.status === 400 || err?.status === 409) {
+        return jsonResponse({
+          success: false,
+          error: err.code || (err.status === 409 ? 'KEYWORD_SHARED' : (err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST')),
+          message: err.message
+        }, err.status);
+      }
+      throw err;
+    }
     return jsonResponse({ success: true, keyword: row });
   }
 
@@ -249,11 +265,23 @@ export async function handleKeywordsRoutes({
     let keywordId = Number(body.keyword_id || body.id);
     const slug = body.slug || body.keyword;
     let resolvedKw = null;
-    if (!keywordId && slug) {
-      resolvedKw = await resolveKeywordBySlug(sql, slug, true);
-      if (resolvedKw) keywordId = resolvedKw.id;
+    try {
+      if (!keywordId && slug) {
+        resolvedKw = await resolveKeywordBySlug(sql, slug, true, { workspaceId, folderId: body.folder_id || null });
+        if (resolvedKw) keywordId = Number(resolvedKw.id);
+      }
+      if (!keywordId) return jsonResponse({ error: 'keyword_id or slug is required' }, 400);
+      await assertKeywordInWorkspace(sql, keywordId, workspaceId);
+    } catch (err) {
+      if (err?.status === 404 || err?.status === 400 || err?.status === 409) {
+        return jsonResponse({
+          success: false,
+          error: err.code || (err.status === 409 ? 'KEYWORD_SHARED' : (err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST')),
+          message: err.message
+        }, err.status);
+      }
+      throw err;
     }
-    if (!keywordId) return jsonResponse({ error: 'keyword_id or slug is required' }, 400);
     const force = Boolean(body.force);
     // [INVARIANT: WORKSPACE-COOKIE-ISOLATION]
     // Resolve Zone A cookie via canonical SSOT resolver (strictly workspace-isolated for WS 2+).
@@ -277,7 +305,7 @@ export async function handleKeywordsRoutes({
     });
 
     if (res?.success) {
-      invalidateGlobalPulseCache(env, ctx).catch(() => {});
+      invalidateGlobalPulseCache(workspaceId).catch(() => {});
       invalidateFolderCache(null, workspaceId);
       if (typeof invalidateEdgeCache === 'function') {
         await Promise.all([
@@ -285,7 +313,8 @@ export async function handleKeywordsRoutes({
           invalidateEdgeCache('folders'),
           invalidateEdgeCache('domains:leaderboard'),
           invalidateEdgeCache('domains:dossier'),
-          invalidateEdgeCache('creators')
+          invalidateEdgeCache('creators'),
+          invalidateEdgeCache(`ws:${workspaceId}:search:autocomplete`)
         ].map(p => Promise.resolve(p).catch(() => {})));
       }
     }
@@ -388,7 +417,19 @@ export async function handleKeywordsRoutes({
     const body = await request.json().catch(() => ({}));
     const keywordId = Number(body.keyword_id);
     if (!keywordId) return jsonResponse({ error: 'keyword_id is required' }, 400);
-    const updated = await updateKeywordSettings(sql, keywordId, body);
+    let updated;
+    try {
+      updated = await updateKeywordSettings(sql, keywordId, body, { workspaceId });
+    } catch (err) {
+      if (err?.status === 404 || err?.status === 400 || err?.status === 409) {
+        return jsonResponse({
+          success: false,
+          error: err.code || (err.status === 409 ? 'KEYWORD_SHARED' : (err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST')),
+          message: err.message
+        }, err.status);
+      }
+      throw err;
+    }
     await Promise.all([
       invalidateEdgeCache('keywords'),
       invalidateEdgeCache('keywords:hub'),
@@ -406,46 +447,121 @@ export async function handleKeywordsRoutes({
     const id = Number(body.id || body.keyword_id);
     const ids = Array.isArray(body.ids) ? body.ids.map(Number).filter(Boolean) : [];
     const isActive = body.is_active !== undefined ? Boolean(body.is_active) : undefined;
+    const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
 
     if (ids.length > 0) {
+      let updatedRows;
       if (isActive !== undefined) {
-        await sql`
-          UPDATE tracked_keywords
+        updatedRows = await sql`
+          UPDATE tracked_keywords tk
           SET is_active = ${isActive}, updated_at = NOW()
-          WHERE id = ANY(${ids});
+          WHERE tk.id = ANY(${ids})
+            AND EXISTS (
+              SELECT 1
+              FROM keyword_folder_items kfi
+              JOIN keyword_folders kf ON kf.id = kfi.folder_id
+              WHERE kfi.keyword_id = tk.id
+                AND kf.workspace_id = ${numericWid}
+            )
+            AND NOT EXISTS (
+              SELECT 1
+              FROM keyword_folder_items kfi2
+              JOIN keyword_folders kf2 ON kf2.id = kfi2.folder_id
+              WHERE kfi2.keyword_id = tk.id
+                AND kf2.workspace_id <> ${numericWid}
+            )
+          RETURNING tk.id;
         `;
       } else {
-        await sql`
-          UPDATE tracked_keywords
-          SET is_active = NOT COALESCE(is_active, TRUE), updated_at = NOW()
-          WHERE id = ANY(${ids});
+        updatedRows = await sql`
+          UPDATE tracked_keywords tk
+          SET is_active = NOT COALESCE(tk.is_active, TRUE), updated_at = NOW()
+          WHERE tk.id = ANY(${ids})
+            AND EXISTS (
+              SELECT 1
+              FROM keyword_folder_items kfi
+              JOIN keyword_folders kf ON kf.id = kfi.folder_id
+              WHERE kfi.keyword_id = tk.id
+                AND kf.workspace_id = ${numericWid}
+            )
+            AND NOT EXISTS (
+              SELECT 1
+              FROM keyword_folder_items kfi2
+              JOIN keyword_folders kf2 ON kf2.id = kfi2.folder_id
+              WHERE kfi2.keyword_id = tk.id
+                AND kf2.workspace_id <> ${numericWid}
+            )
+          RETURNING tk.id;
         `;
       }
       await Promise.all([
         invalidateEdgeCache('keywords'),
-        invalidateEdgeCache('folders')
+        invalidateEdgeCache('folders'),
+        invalidateEdgeCache(`ws:${numericWid}:search:autocomplete`)
       ].map(p => Promise.resolve(p).catch(() => {})));
-      invalidateFolderCache(null, workspaceId);
-      return jsonResponse({ success: true, updated_ids: ids, is_active: isActive });
+      invalidateFolderCache(null, numericWid);
+      invalidateGlobalPulseCache(numericWid).catch(() => {});
+      return jsonResponse({ success: true, updated_ids: (updatedRows || []).map(r => Number(r.id)), is_active: isActive });
     }
 
     if (!id) return jsonResponse({ error: 'id, keyword_id, or ids array is required' }, 400);
+    let kwOwnership;
+    try {
+      kwOwnership = await assertKeywordInWorkspace(sql, id, numericWid);
+    } catch (err) {
+      if (err?.status === 404 || err?.status === 400 || err?.status === 409) {
+        return jsonResponse({
+          success: false,
+          error: err.code || (err.status === 409 ? 'KEYWORD_SHARED' : (err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST')),
+          message: err.message
+        }, err.status);
+      }
+      throw err;
+    }
+    if (Number(kwOwnership?.otherWorkspaceCount || 0) > 0) {
+      return jsonResponse({
+        success: false,
+        error: 'KEYWORD_SHARED',
+        message: 'Keyword is shared across multiple workspaces and cannot be toggled globally.'
+      }, 409);
+    }
 
     let row;
     if (isActive !== undefined) {
       [row] = await sql`
-        UPDATE tracked_keywords
+        UPDATE tracked_keywords tk
         SET is_active = ${isActive}, updated_at = NOW()
-        WHERE id = ${id}
-        RETURNING *;
+        WHERE tk.id = ${id}
+          AND NOT EXISTS (
+            SELECT 1
+            FROM keyword_folder_items kfi2
+            JOIN keyword_folders kf2 ON kf2.id = kfi2.folder_id
+            WHERE kfi2.keyword_id = tk.id
+              AND kf2.workspace_id <> ${numericWid}
+          )
+        RETURNING tk.*;
       `;
     } else {
       [row] = await sql`
-        UPDATE tracked_keywords
-        SET is_active = NOT COALESCE(is_active, TRUE), updated_at = NOW()
-        WHERE id = ${id}
-        RETURNING *;
+        UPDATE tracked_keywords tk
+        SET is_active = NOT COALESCE(tk.is_active, TRUE), updated_at = NOW()
+        WHERE tk.id = ${id}
+          AND NOT EXISTS (
+            SELECT 1
+            FROM keyword_folder_items kfi2
+            JOIN keyword_folders kf2 ON kf2.id = kfi2.folder_id
+            WHERE kfi2.keyword_id = tk.id
+              AND kf2.workspace_id <> ${numericWid}
+          )
+        RETURNING tk.*;
       `;
+    }
+    if (!row) {
+      return jsonResponse({
+        success: false,
+        error: 'KEYWORD_SHARED',
+        message: 'Keyword is shared across multiple workspaces and cannot be toggled globally.'
+      }, 409);
     }
     if (typeof invalidateEdgeCache === 'function') {
       await Promise.all([
@@ -453,15 +569,16 @@ export async function handleKeywordsRoutes({
         invalidateEdgeCache('folders'),
         invalidateEdgeCache('domains:leaderboard'),
         invalidateEdgeCache('domains:dossier'),
-        invalidateEdgeCache('creators')
+        invalidateEdgeCache('creators'),
+        invalidateEdgeCache(`ws:${numericWid}:search:autocomplete`)
       ].map(p => Promise.resolve(p).catch(() => {})));
     }
-    invalidateFolderCache(null, workspaceId);
-    invalidateGlobalPulseCache(env, ctx).catch(() => {});
+    invalidateFolderCache(null, numericWid);
+    invalidateGlobalPulseCache(numericWid).catch(() => {});
     return jsonResponse({ success: true, keyword: row });
   }
 
-  // 9. DELETE /api/keywords
+  // 9. DELETE /api/keywords (Workspace-scoped unlink; hard-delete global keyword only when caller is sole owner)
   if (method === 'DELETE' && pathname === '/api/keywords') {
     let id = searchParams.get('id');
     let keyword = searchParams.get('keyword');
@@ -472,6 +589,7 @@ export async function handleKeywordsRoutes({
       keyword = keyword || body.keyword;
     } catch (_) {}
 
+    const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
     const ids = Array.isArray(body?.ids) ? body.ids.map(Number).filter(n => Number.isInteger(n) && n > 0) : [];
     let targetIds = [];
     if (ids.length > 0) {
@@ -480,7 +598,18 @@ export async function handleKeywordsRoutes({
       targetIds = [Number(id)];
     } else if (keyword) {
       const cleanKeyword = keyword.toLowerCase().trim();
-      const rows = await sql`SELECT id FROM tracked_keywords WHERE LOWER(keyword) = ${cleanKeyword};`;
+      const rows = await sql`
+        SELECT tk.id
+        FROM tracked_keywords tk
+        WHERE LOWER(tk.keyword) = ${cleanKeyword}
+          AND EXISTS (
+            SELECT 1
+            FROM keyword_folder_items kfi
+            JOIN keyword_folders kf ON kf.id = kfi.folder_id
+            WHERE kfi.keyword_id = tk.id
+              AND kf.workspace_id = ${numericWid}
+          );
+      `;
       targetIds = [...new Set(rows.map(r => Number(r.id)).filter(n => Number.isInteger(n) && n > 0))];
     }
 
@@ -488,15 +617,49 @@ export async function handleKeywordsRoutes({
       return jsonResponse({ error: 'id, keyword, or ids array is required to delete tracked keyword' }, 400);
     }
 
+    const ownedRows = await sql`
+      SELECT DISTINCT kfi.keyword_id AS id
+      FROM keyword_folder_items kfi
+      JOIN keyword_folders kf ON kf.id = kfi.folder_id
+      WHERE kfi.keyword_id = ANY(${targetIds})
+        AND kf.workspace_id = ${numericWid};
+    `;
+    const ownedIds = [...new Set((ownedRows || []).map(r => Number(r.id)).filter(n => Number.isInteger(n) && n > 0))];
+    if (ownedIds.length === 0) {
+      return jsonResponse({
+        success: false,
+        error: 'NOT_FOUND',
+        message: 'Keyword not found in current workspace'
+      }, 404);
+    }
+
     const runInTx = async (fn) => (typeof sql?.begin === 'function' ? sql.begin(fn) : fn(sql));
+    let purgedIds = [];
     try {
       await runInTx(async (tx) => {
-        // Delete child SERP/capsule/folder rows and tracked_keywords (backed by ON DELETE CASCADE)
-        await tx`DELETE FROM keyword_serp_positions WHERE keyword_id = ANY(${targetIds});`;
-        await tx`DELETE FROM keyword_ignored_pins WHERE keyword_id = ANY(${targetIds});`;
-        await tx`DELETE FROM keyword_guided_capsules WHERE keyword_id = ANY(${targetIds});`;
-        await tx`DELETE FROM keyword_folder_items WHERE keyword_id = ANY(${targetIds});`;
-        await tx`DELETE FROM tracked_keywords WHERE id = ANY(${targetIds});`;
+        // 1. Unlink keyword(s) strictly from caller's workspace folders
+        await tx`
+          DELETE FROM keyword_folder_items kfi
+          USING keyword_folders kf
+          WHERE kfi.folder_id = kf.id
+            AND kf.workspace_id = ${numericWid}
+            AND kfi.keyword_id = ANY(${ownedIds});
+        `;
+        // 2. Identify keywords still referenced by ANY other workspace
+        const remainingRows = await tx`
+          SELECT DISTINCT keyword_id
+          FROM keyword_folder_items
+          WHERE keyword_id = ANY(${ownedIds});
+        `;
+        const sharedSet = new Set((remainingRows || []).map(r => Number(r.keyword_id)));
+        purgedIds = ownedIds.filter((kid) => !sharedSet.has(kid));
+        // 3. Hard-delete global keyword & child tables ONLY for sole-owner keywords
+        if (purgedIds.length > 0) {
+          await tx`DELETE FROM keyword_serp_positions WHERE keyword_id = ANY(${purgedIds});`;
+          await tx`DELETE FROM keyword_ignored_pins WHERE keyword_id = ANY(${purgedIds});`;
+          await tx`DELETE FROM keyword_guided_capsules WHERE keyword_id = ANY(${purgedIds});`;
+          await tx`DELETE FROM tracked_keywords WHERE id = ANY(${purgedIds});`;
+        }
       });
     } catch (err) {
       console.error('[KeywordsRoute.DELETE] atomic keyword delete failed:', err?.message || err);
@@ -514,13 +677,19 @@ export async function handleKeywordsRoutes({
         invalidateEdgeCache('domains:leaderboard'),
         invalidateEdgeCache('domains:dossier'),
         invalidateEdgeCache('creators'),
-        invalidateEdgeCache('keywords:pin-dossier')
+        invalidateEdgeCache('keywords:pin-dossier'),
+        invalidateEdgeCache(`ws:${numericWid}:search:autocomplete`)
       ].map(p => Promise.resolve(p).catch(() => {})));
     }
-    invalidateFolderCache(null, workspaceId);
-    invalidateGlobalPulseCache(env, ctx).catch(() => {});
+    invalidateFolderCache(null, numericWid);
+    invalidateGlobalPulseCache(numericWid).catch(() => {});
 
-    return jsonResponse({ success: true, deleted_ids: targetIds });
+    return jsonResponse({
+      success: true,
+      deleted_ids: ownedIds,
+      purged_ids: purgedIds,
+      unlinked_only: purgedIds.length === 0
+    });
   }
 
   // 10. DELETE /api/keywords/:keywordId/pins/:pinId (Manual Pin Catalog Deletion Directive)
@@ -540,11 +709,21 @@ export async function handleKeywordsRoutes({
         return jsonResponse({ success: false, error: 'INVALID_PIN_ID', message: 'Valid pinId is required (numeric Snowflake, 10-30 digits)' }, 400);
       }
 
-      const { deletedCount } = await ignoreAndRemoveSerpPin(sql, {
-        keywordId,
-        pinId,
-        reason: 'manual_user_deletion'
-      });
+      let deletedCount = 0;
+      try {
+        const res = await ignoreAndRemoveSerpPin(sql, {
+          keywordId,
+          pinId,
+          reason: 'manual_user_deletion',
+          workspaceId
+        });
+        deletedCount = Number(res?.deletedCount || 0);
+      } catch (err) {
+        if (err?.status === 404 || err?.status === 400) {
+          return jsonResponse({ success: false, error: err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST', message: err.message }, err.status);
+        }
+        throw err;
+      }
 
       if (typeof invalidateEdgeCache === 'function') {
         await Promise.all([
@@ -554,12 +733,12 @@ export async function handleKeywordsRoutes({
           invalidateEdgeCache('domains:dossier'),
           invalidateEdgeCache('creators'),
           invalidateEdgeCache(`pin:dossier?pin_id=${pinId}`),
-          invalidateEdgeCache(buildCanonicalCacheKey('pin:dossier', { pin_id: pinId })),
+          invalidateEdgeCache(buildCanonicalCacheKey('pin:dossier', { pin_id: pinId, workspace_id: workspaceId })),
           invalidateEdgeCache('keywords:pin-dossier')
         ].map(p => Promise.resolve(p).catch(() => {})));
       }
       invalidateFolderCache(null, workspaceId);
-      invalidateGlobalPulseCache(env, ctx).catch(() => {});
+      invalidateGlobalPulseCache(workspaceId).catch(() => {});
 
       return jsonResponse({
         success: true,
@@ -576,16 +755,27 @@ export async function handleKeywordsRoutes({
     let keywordId = Number(searchParams.get('keyword_id'));
     const slug = searchParams.get('slug') || searchParams.get('keyword');
     if (!keywordId && slug) {
-      const resolved = await resolveKeywordBySlug(sql, slug, false);
+      const resolved = await resolveKeywordBySlug(sql, slug, false, { workspaceId });
       if (resolved) keywordId = resolved.id;
     }
     if (!keywordId) return jsonResponse({ error: 'keyword_id is required' }, 400);
-    const cacheKey = buildCanonicalCacheKey('keywords:pins', { keyword_id: keywordId, slug: slug || '' });
-    const result = await getCachedOrFetch(cacheKey, async () => {
-      const pins = await getKeywordPins(sql, keywordId);
-      return { success: true, pins };
-    }, 30000, 120000);
-    return jsonResponse(result, 200, 15);
+    const cacheKey = buildCanonicalCacheKey('keywords:pins', { workspace_id: workspaceId, keyword_id: keywordId, slug: slug || '' });
+    try {
+      const result = await getCachedOrFetch(cacheKey, async () => {
+        const pins = await getKeywordPins(sql, keywordId, { workspaceId });
+        return { success: true, pins };
+      }, 30000, 120000);
+      return jsonResponse(result, 200, 15);
+    } catch (err) {
+      if (err?.status === 404 || err?.status === 400 || err?.status === 409) {
+        return jsonResponse({
+          success: false,
+          error: err.code || (err.status === 409 ? 'KEYWORD_SHARED' : (err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST')),
+          message: err.message
+        }, err.status);
+      }
+      throw err;
+    }
   }
 
   // 12. GET /api/keywords/typeahead
@@ -613,8 +803,8 @@ export async function handleKeywordsRoutes({
 
     try {
       const cacheKey = typeof buildCanonicalCacheKey === 'function'
-        ? buildCanonicalCacheKey('search:autocomplete', { q: norm.lower, limit: lim, types: typesParam || 'all', projectId })
-        : `search:autocomplete:${norm.lower}:${lim}:${typesParam || 'all'}:${projectId}`;
+        ? buildCanonicalCacheKey('search:autocomplete', { workspace_id: workspaceId, q: norm.lower, limit: lim, types: typesParam || 'all', projectId })
+        : `ws:${workspaceId}:search:autocomplete:${norm.lower}:${lim}:${typesParam || 'all'}:${projectId}`;
 
       const fetchAutocomplete = () => searchMultiEntityAutocomplete(sql, {
         query: q,
@@ -660,16 +850,27 @@ export async function handleKeywordsRoutes({
     let keywordId = Number(searchParams.get('keyword_id'));
     const slug = searchParams.get('slug') || searchParams.get('keyword');
     if (!keywordId && slug) {
-      const resolved = await resolveKeywordBySlug(sql, slug, false);
+      const resolved = await resolveKeywordBySlug(sql, slug, false, { workspaceId });
       if (resolved) keywordId = resolved.id;
     }
     if (!keywordId) return jsonResponse({ error: 'keyword_id is required' }, 400);
-    const cacheKey = buildCanonicalCacheKey('keywords:guides', { keyword_id: keywordId, slug: slug || '' });
-    const result = await getCachedOrFetch(cacheKey, async () => {
-      const guides = await getKeywordGuides(sql, keywordId);
-      return { success: true, guides };
-    }, 30000, 120000);
-    return jsonResponse(result, 200, 15);
+    const cacheKey = buildCanonicalCacheKey('keywords:guides', { workspace_id: workspaceId, keyword_id: keywordId, slug: slug || '' });
+    try {
+      const result = await getCachedOrFetch(cacheKey, async () => {
+        const guides = await getKeywordGuides(sql, keywordId, { workspaceId });
+        return { success: true, guides };
+      }, 30000, 120000);
+      return jsonResponse(result, 200, 15);
+    } catch (err) {
+      if (err?.status === 404 || err?.status === 400 || err?.status === 409) {
+        return jsonResponse({
+          success: false,
+          error: err.code || (err.status === 409 ? 'KEYWORD_SHARED' : (err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST')),
+          message: err.message
+        }, err.status);
+      }
+      throw err;
+    }
   }
 
   // 16. GET /api/keywords/serp-compare
@@ -680,33 +881,56 @@ export async function handleKeywordsRoutes({
     if (!keywordId && slug) {
       // [INVARIANT: READ-ONLY-GET-SAFE] Disable auto-creation on GET SERP comparison
       const autoCreate = searchParams.get('auto_create') === 'true';
-      resolved = await resolveKeywordBySlug(sql, slug, autoCreate);
+      resolved = await resolveKeywordBySlug(sql, slug, autoCreate, { workspaceId });
       if (resolved) keywordId = resolved.id;
     }
     if (!keywordId) return jsonResponse({ error: 'keyword_id or valid slug is required' }, 404);
 
     const cacheKey = buildCanonicalCacheKey('keywords:serp-compare', {
+      workspace_id: workspaceId,
       keyword_id: keywordId,
       slug: slug || ''
     });
 
     const forceRefresh = searchParams.get('refresh') === 'true';
-    const result = await getCachedOrFetch(cacheKey, async () => {
-      return await getKeywordSERPComparison(sql, keywordId, resolved, { env, forceRefresh });
-    }, 12000, 45000, { forceRefresh });
+    try {
+      const result = await getCachedOrFetch(cacheKey, async () => {
+        return await getKeywordSERPComparison(sql, keywordId, resolved, { env, forceRefresh, workspaceId });
+      }, 12000, 45000, { forceRefresh });
 
-    return jsonResponse({ success: true, ...result }, 200, 10);
+      return jsonResponse({ success: true, ...result }, 200, 10);
+    } catch (err) {
+      if (err?.status === 404 || err?.status === 400 || err?.status === 409) {
+        return jsonResponse({
+          success: false,
+          error: err.code || (err.status === 409 ? 'KEYWORD_SHARED' : (err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST')),
+          message: err.message
+        }, err.status);
+      }
+      throw err;
+    }
   }
 
   // 17. GET /api/keywords/intelligence
   if (method === 'GET' && pathname === '/api/keywords/intelligence') {
     const keywordId = Number(searchParams.get('keyword_id'));
     if (!keywordId) return jsonResponse({ error: 'keyword_id is required' }, 400);
-    const cacheKey = buildCanonicalCacheKey('keywords:intelligence', { keyword_id: keywordId });
-    const result = await getCachedOrFetch(cacheKey, async () => {
-      return await getKeywordIntelligence(sql, keywordId);
-    }, 30000, 120000);
-    return jsonResponse(result, 200, 15);
+    const cacheKey = buildCanonicalCacheKey('keywords:intelligence', { workspace_id: workspaceId, keyword_id: keywordId });
+    try {
+      const result = await getCachedOrFetch(cacheKey, async () => {
+        return await getKeywordIntelligence(sql, keywordId, { workspaceId });
+      }, 30000, 120000);
+      return jsonResponse(result, 200, 15);
+    } catch (err) {
+      if (err?.status === 404 || err?.status === 400 || err?.status === 409) {
+        return jsonResponse({
+          success: false,
+          error: err.code || (err.status === 409 ? 'KEYWORD_SHARED' : (err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST')),
+          message: err.message
+        }, err.status);
+      }
+      throw err;
+    }
   }
 
   // 17b. POST /api/keywords/trends/refresh
@@ -783,12 +1007,23 @@ export async function handleKeywordsRoutes({
     // Bound displaced pins page size to <= 500 per request
     const limit = Math.min(500, Math.max(1, Number(searchParams.get('limit')) || 500));
     const offset = Math.max(0, parseInt(searchParams.get('offset'), 10) || 0);
-    const cacheKey = buildCanonicalCacheKey('keywords:displaced', { keyword_id: keywordId, status, limit, offset });
+    const cacheKey = buildCanonicalCacheKey('keywords:displaced', { workspace_id: workspaceId, keyword_id: keywordId, status, limit, offset });
     const forceRefresh = searchParams.get('refresh') === 'true';
-    const result = await getCachedOrFetch(cacheKey, async () => {
-      return await getKeywordDisplacedPins(sql, keywordId, { status, limit, offset, env, forceRefresh });
-    }, 30000, 120000, { forceRefresh });
-    return jsonResponse(result, 200, 15);
+    try {
+      const result = await getCachedOrFetch(cacheKey, async () => {
+        return await getKeywordDisplacedPins(sql, keywordId, { status, limit, offset, env, forceRefresh, workspaceId });
+      }, 30000, 120000, { forceRefresh });
+      return jsonResponse(result, 200, 15);
+    } catch (err) {
+      if (err?.status === 404 || err?.status === 400 || err?.status === 409) {
+        return jsonResponse({
+          success: false,
+          error: err.code || (err.status === 409 ? 'KEYWORD_SHARED' : (err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST')),
+          message: err.message
+        }, err.status);
+      }
+      throw err;
+    }
   }
 
   // 20. GET /api/keywords/pins/trajectory
@@ -798,8 +1033,19 @@ export async function handleKeywordsRoutes({
     const keywordId = Number(searchParams.get('keyword_id') || 0) || null;
     const range = searchParams.get('range') || 'all';
     const forceRefresh = searchParams.get('refresh') === 'true';
-    const result = await getPinPerformanceTrajectory(sql, keywordId, pinId, range, { env, forceRefresh });
-    return jsonResponse(result);
+    try {
+      const result = await getPinPerformanceTrajectory(sql, keywordId, pinId, range, { env, forceRefresh, workspaceId });
+      return jsonResponse(result);
+    } catch (err) {
+      if (err?.status === 404 || err?.status === 400 || err?.status === 409) {
+        return jsonResponse({
+          success: false,
+          error: err.code || (err.status === 409 ? 'KEYWORD_SHARED' : (err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST')),
+          message: err.message
+        }, err.status);
+      }
+      throw err;
+    }
   }
 
   // 21. GET /api/keywords/pins/dossier
@@ -808,11 +1054,22 @@ export async function handleKeywordsRoutes({
     if (!pinId) return jsonResponse({ error: 'pin_id is required' }, 400);
     const keywordId = Number(searchParams.get('keyword_id') || 0) || null;
     const forceRefresh = searchParams.get('refresh') === 'true';
-    const cacheKey = buildCanonicalCacheKey('keywords:pin-dossier', { pin_id: pinId, keyword_id: keywordId || '' });
+    const cacheKey = buildCanonicalCacheKey('keywords:pin-dossier', { workspace_id: workspaceId, pin_id: pinId, keyword_id: keywordId || '' });
     if (forceRefresh) await invalidateEdgeCache(cacheKey);
     // [INVARIANT: READ-ONLY-GET-SAFE] Pass isReadOnly: true to prevent unauthenticated scraping storms
-    const result = await getCachedOrFetch(cacheKey, () => getPinDeepDossier(sql, pinId, keywordId, { forceRefresh, env, isReadOnly: true }), 30000, 120000, { forceRefresh });
-    return jsonResponse(result, 200, 15);
+    try {
+      const result = await getCachedOrFetch(cacheKey, () => getPinDeepDossier(sql, pinId, keywordId, { forceRefresh, env, isReadOnly: true, workspaceId }), 30000, 120000, { forceRefresh });
+      return jsonResponse(result, 200, 15);
+    } catch (err) {
+      if (err?.status === 404 || err?.status === 400 || err?.status === 409) {
+        return jsonResponse({
+          success: false,
+          error: err.code || (err.status === 409 ? 'KEYWORD_SHARED' : (err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST')),
+          message: err.message
+        }, err.status);
+      }
+      throw err;
+    }
   }
 
   // 22. GET /api/keywords/related-interests
@@ -953,7 +1210,7 @@ export async function handleKeywordsRoutes({
 
     const category = body.category || 'General';
     const uniqueValidKeywords = [...new Set(validKeywords)];
-    const appSettings = await getAppSettings(sql).catch(() => null);
+    const appSettings = await getAppSettings(sql, { workspaceId }).catch(() => null);
     const defaultPins = resolveEffectiveSerpQuota({
       explicitMaxPins: body.target_pin_count ?? body.max_pins ?? body.max_serp_pins,
       appSettings
@@ -995,7 +1252,7 @@ export async function handleKeywordsRoutes({
     if (folderId && Array.isArray(imported) && imported.length > 0) {
       const importedIds = imported.map(r => Number(r.id)).filter(Boolean);
       if (importedIds.length > 0) {
-        await batchAddKeywordsToFolder(sql, folderId, importedIds);
+        await batchAddKeywordsToFolder(sql, folderId, importedIds, { workspaceId });
       }
     }
     if (typeof invalidateEdgeCache === 'function') {
@@ -1004,12 +1261,13 @@ export async function handleKeywordsRoutes({
         invalidateEdgeCache('folders'),
         invalidateEdgeCache('domains:leaderboard'),
         invalidateEdgeCache('domains:dossier'),
-        invalidateEdgeCache('creators')
+        invalidateEdgeCache('creators'),
+        invalidateEdgeCache(`ws:${workspaceId}:search:autocomplete`)
       ].map(p => Promise.resolve(p).catch(() => {})));
     }
     invalidateFolderCache(null, workspaceId);
-    invalidateGlobalPulseCache(env, ctx).catch(() => {});
-    invalidateFolderCache(folderId, workspaceId);
+    invalidateGlobalPulseCache(workspaceId, folderId).catch(() => {});
+    if (folderId) invalidateFolderCache(folderId, workspaceId);
 
     const safeImported = Array.isArray(imported) ? imported : [];
     return jsonResponse({
@@ -1116,7 +1374,8 @@ function isFolderCrawlingPausedMeta(folderMeta = {}) {
           FROM tracked_keywords tk
           JOIN keyword_folder_items kfi ON kfi.keyword_id = tk.id
           JOIN keyword_folders kf ON kf.id = kfi.folder_id
-          WHERE LOWER(tk.keyword) = ANY(${targetKwList});
+          WHERE LOWER(tk.keyword) = ANY(${targetKwList})
+            AND kf.workspace_id = ${Number(workspaceId) || DEFAULT_WORKSPACE_ID};
         `.catch(() => []);
         if (Array.isArray(linkedRows) && linkedRows.length > 0) {
           const foldersByKw = new Map();

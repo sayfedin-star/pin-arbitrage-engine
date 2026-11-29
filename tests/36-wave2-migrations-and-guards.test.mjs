@@ -570,6 +570,7 @@ test('Wave 2.6: All competitor_profiles SQL metadata || merges guard non-object 
   const spySql = async (strings) => {
     const q = buildQueryText(strings);
     capturedSql.push(q);
+    if (q.includes('FROM keyword_folders')) return [{ id: 13, workspace_id: 1, name: 'Folder 13' }];
     if (q.includes('SELECT id FROM competitor_profiles WHERE LOWER(username)')) return [];
     if (q.includes('SELECT id FROM competitor_profiles')) return [{ id: 189 }];
     if (q.includes('INSERT INTO competitor_profiles')) return [{ id: 189, username: 'demo_user' }];

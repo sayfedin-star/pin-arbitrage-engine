@@ -681,6 +681,9 @@ test('P2-1 & P2-5: DELETE /api/folders/items supports proxy-safe query fallback,
         kwSettingsEvents.push('db_update');
         return [{ id: 9, target_pin_count: 75 }];
       }
+      if (q.includes('FROM tracked_keywords') || q.includes('FROM keyword_folder_items')) {
+        return [{ id: 9, workspace_id: 1, owned: true }];
+      }
       return [];
     },
     workspaceId: 1,

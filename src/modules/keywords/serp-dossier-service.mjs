@@ -24,7 +24,12 @@ import {
   extractPinTitle,
   calculateKeywordIntelligenceSummary
 } from './analytics.mjs';
-import { getKeywordDisplacedPins, computeVacuumOpportunityScore, slimSerpPinMetadata } from './displaced-and-tombstones.mjs';
+import {
+  assertKeywordInWorkspace,
+  getKeywordDisplacedPins,
+  computeVacuumOpportunityScore,
+  slimSerpPinMetadata
+} from './displaced-and-tombstones.mjs';
 export { computeVacuumOpportunityScore };
 
 // Bounded True LRU + Singleflight Cache for Visual Similarity Lens (max 500 entries, 15m TTL)
@@ -59,7 +64,14 @@ export async function listKeywords(sql, { search = '', limit = 1000, offset = 0,
               created_at, updated_at, crawl_pages_limit, inspection_mode, canonical_keyword
             FROM tracked_keywords
             WHERE LOWER(keyword) LIKE ${pattern} ESCAPE '\\'
-              AND (${fId}::int IS NULL OR id IN (SELECT keyword_id FROM keyword_folder_items WHERE folder_id = ${fId}))
+              AND EXISTS (
+                SELECT 1
+                FROM keyword_folder_items kfi_ws
+                JOIN keyword_folders kf_ws ON kf_ws.id = kfi_ws.folder_id
+                WHERE kfi_ws.keyword_id = tracked_keywords.id
+                  AND kf_ws.workspace_id = ${wid}
+                  AND (${fId}::int IS NULL OR kfi_ws.folder_id = ${fId})
+              )
             ORDER BY created_at DESC
             LIMIT ${lim} OFFSET ${off}
           ),
@@ -181,7 +193,14 @@ export async function listKeywords(sql, { search = '', limit = 1000, offset = 0,
             (COALESCE(metadata, '{}'::jsonb) - 'last_dropped_pins' - 'popular_pins') AS metadata,
             created_at, updated_at, crawl_pages_limit, inspection_mode, canonical_keyword
           FROM tracked_keywords
-          WHERE (${fId}::int IS NULL OR id IN (SELECT keyword_id FROM keyword_folder_items WHERE folder_id = ${fId}))
+          WHERE EXISTS (
+            SELECT 1
+            FROM keyword_folder_items kfi_ws
+            JOIN keyword_folders kf_ws ON kf_ws.id = kfi_ws.folder_id
+            WHERE kfi_ws.keyword_id = tracked_keywords.id
+              AND kf_ws.workspace_id = ${wid}
+              AND (${fId}::int IS NULL OR kfi_ws.folder_id = ${fId})
+          )
           ORDER BY created_at DESC
           LIMIT ${lim} OFFSET ${off}
         ),
@@ -296,7 +315,9 @@ export async function listKeywords(sql, { search = '', limit = 1000, offset = 0,
   try {
     return await runListQuery(wid !== null);
   } catch (err) {
-    if (wid !== null && (err?.code === '42703' || String(err?.message || '').includes('workspace_id'))) {
+    const code = err?.code || err?.cause?.code;
+    const msg = String(err?.message || err?.cause?.message || '');
+    if (wid !== null && code === '42703' && /workspace_id/i.test(msg)) {
       return await runListQuery(false);
     }
     throw err;
@@ -547,9 +568,13 @@ export async function fetchVisualSearchLens(sql, pinId, cookie = (typeof process
  * Retrieve pins for a specific keyword ordered by rank
  * Reads directly from active catalog (keyword_serp_positions JOIN universal_master_pins).
  */
-export async function getKeywordPins(sql, keywordId) {
+export async function getKeywordPins(sql, keywordId, options = {}) {
   const kid = Number(keywordId);
   if (!kid) return [];
+  const workspaceId = options?.workspaceId ?? options?.workspace_id ?? null;
+  if (workspaceId !== null && workspaceId !== undefined) {
+    await assertKeywordInWorkspace(sql, kid, workspaceId);
+  }
 
   // Direct Read from Active Catalog (do not swallow DB failures into empty cacheable arrays)
   const activeRows = await sql`
@@ -583,8 +608,12 @@ export async function getKeywordPins(sql, keywordId) {
 /**
  * Retrieve semantic guided capsules for a keyword
  */
-export async function getKeywordGuides(sql, keywordId) {
+export async function getKeywordGuides(sql, keywordId, options = {}) {
   const kid = Number(keywordId);
+  const workspaceId = options?.workspaceId ?? options?.workspace_id ?? null;
+  if (workspaceId !== null && workspaceId !== undefined) {
+    await assertKeywordInWorkspace(sql, kid, workspaceId);
+  }
   try {
     return await sql`
       SELECT id, keyword_id, term, display_label, score, dominant_color, display_order, discovered_at
@@ -613,11 +642,14 @@ export async function getKeywordSERPComparison(sql, keywordId, knownKeyword = nu
 
   let actualKeyword = knownKeyword;
   let opts = options;
-  if (knownKeyword && typeof knownKeyword === 'object' && ('env' in knownKeyword || 'forceRefresh' in knownKeyword)) {
+  if (knownKeyword && typeof knownKeyword === 'object' && ('env' in knownKeyword || 'forceRefresh' in knownKeyword || 'workspaceId' in knownKeyword)) {
     opts = knownKeyword;
     actualKeyword = null;
   }
-  const { env = null } = opts;
+  const { env = null, workspaceId = null } = opts || {};
+  if (workspaceId !== null && workspaceId !== undefined) {
+    await assertKeywordInWorkspace(sql, kid, workspaceId);
+  }
 
   // Parallel fetch: keyword metadata (if not already known), active catalog pins, dropped pins, guided capsules, and true displaced count
   const [keywordRows, activeCatalogPins, displacedResultRaw, guides, displacedCountRow] = await Promise.all([
@@ -650,8 +682,8 @@ export async function getKeywordSERPComparison(sql, keywordId, knownKeyword = nu
         )
       ORDER BY ksp.rank_position ASC;
     `,
-    getKeywordDisplacedPins(sql, kid, { limit: 500, env }),
-    getKeywordGuides(sql, kid),
+    getKeywordDisplacedPins(sql, kid, { limit: 500, env, workspaceId }),
+    getKeywordGuides(sql, kid, { workspaceId }),
     sql`
       SELECT COUNT(*)::int AS total 
       FROM keyword_serp_positions 
@@ -811,16 +843,20 @@ export async function getKeywordSERPComparison(sql, keywordId, knownKeyword = nu
 /**
  * Retrieve standalone Algorithmic Intelligence Summary for a keyword
  */
-export async function getKeywordIntelligence(sql, keywordId) {
+export async function getKeywordIntelligence(sql, keywordId, options = {}) {
   const kid = Number(keywordId);
   if (!kid) throw new Error('Valid keyword ID is required');
+  const workspaceId = options?.workspaceId ?? options?.workspace_id ?? null;
+  if (workspaceId !== null && workspaceId !== undefined) {
+    await assertKeywordInWorkspace(sql, kid, workspaceId);
+  }
 
   const [keyword] = await sql`
     SELECT id, keyword, category, is_active FROM tracked_keywords WHERE id = ${kid};
   `;
   if (!keyword) throw new Error(`Keyword ID ${kid} not found`);
 
-  const pins = await getKeywordPins(sql, kid);
+  const pins = await getKeywordPins(sql, kid, { workspaceId });
   const intelligence = calculateKeywordIntelligenceSummary(pins);
 
   return {
@@ -838,15 +874,19 @@ export async function getKeywordIntelligence(sql, keywordId) {
  * Delegates to fetchPinTrajectory from pins/repository.mjs.
  * Supports range filtering: '7d', '14d', '30d', 'all'
  */
-export async function getPinPerformanceTrajectory(sqlOrParams, keywordId, pinId, range = 'all') {
+export async function getPinPerformanceTrajectory(sqlOrParams, keywordId, pinId, range = 'all', options = {}) {
   let dbSql = null;
   let cleanPin = null;
   let cleanRange = range;
+  let workspaceId = options?.workspaceId ?? options?.workspace_id ?? null;
+  let scopedKeywordId = (typeof keywordId === 'number' || typeof keywordId === 'string') ? Number(keywordId) || null : null;
 
   if (sqlOrParams && typeof sqlOrParams === 'object' && !sqlOrParams.apply && ('pinId' in sqlOrParams || 'sql' in sqlOrParams || 'hubSql' in sqlOrParams)) {
     dbSql = sqlOrParams.sql || sqlOrParams.hubSql || null;
     cleanPin = String(sqlOrParams.pinId || '').trim();
     cleanRange = sqlOrParams.timeframe || sqlOrParams.range || 'all';
+    workspaceId = sqlOrParams.workspaceId ?? sqlOrParams.workspace_id ?? workspaceId;
+    scopedKeywordId = sqlOrParams.keywordId ? Number(sqlOrParams.keywordId) || null : scopedKeywordId;
   } else {
     dbSql = sqlOrParams;
     cleanPin = String(pinId || '').trim();
@@ -854,6 +894,9 @@ export async function getPinPerformanceTrajectory(sqlOrParams, keywordId, pinId,
   }
 
   if (!cleanPin) throw new Error('pin_id is required');
+  if (dbSql && scopedKeywordId && workspaceId !== null && workspaceId !== undefined) {
+    await assertKeywordInWorkspace(dbSql, scopedKeywordId, workspaceId);
+  }
 
   const rawTraj = await fetchPinTrajectory({
     sql: dbSql,
@@ -912,10 +955,13 @@ export async function getPinPerformanceTrajectory(sqlOrParams, keywordId, pinId,
  * Automatically enriches missing Alt Text via on-demand fetchPinFromPinterest.
  */
 export async function getPinDeepDossier(sql, pinId, keywordId = null, options = {}) {
-  const { forceRefresh = false, env = null, ctx = null } = options;
+  const { forceRefresh = false, env = null, ctx = null, workspaceId = null } = options;
   const cleanPin = String(pinId || '').trim();
   if (!cleanPin) throw new Error('pin_id is required');
   const kid = keywordId ? Number(keywordId) : null;
+  if (kid && workspaceId !== null && workspaceId !== undefined) {
+    await assertKeywordInWorkspace(sql, kid, workspaceId);
+  }
 
   // [INVARIANT: READ-ONLY-GET-SAFE] Live scraping and 4-pillar sync are restricted to explicit POST endpoints (POST /api/pins/:id/sync)
   // GET requests with ?refresh=true strictly bypass the edge cache without initiating external Pinterest scraping storms
@@ -940,6 +986,7 @@ export async function getPinDeepDossier(sql, pinId, keywordId = null, options = 
   const universal = await fetchUniversalPinDossier({
     sql,
     pinId: cleanPin,
+    workspaceId,
     ctx,
     env,
     bypassEdgeCache: Boolean(forceRefresh)

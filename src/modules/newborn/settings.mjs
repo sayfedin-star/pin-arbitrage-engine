@@ -14,10 +14,46 @@
 import { sanitizeForJsonb } from '../../utils.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
+  assertFolderInWorkspace,
   resolveActivePinterestCookie,
   saveWorkspaceCookie,
   clearWorkspaceCookie
 } from '../workspaces/service.mjs';
+
+async function assertSettingsDestinationFoldersInWorkspace(sql, {
+  workspaceId = 1,
+  folderId = null,
+  rawFolderId = undefined,
+  automation = null,
+  rawAutomation = null
+} = {}) {
+  const wid = cleanNullablePositiveInt(workspaceId, 1) || 1;
+  const rawCandidates = [
+    rawFolderId,
+    rawAutomation?.pin_promotion_rules?.destinations?.promote_to_campaign_folder_id,
+    rawAutomation?.rookie_promotion_rules?.destination_folder_id
+  ];
+  for (const raw of rawCandidates) {
+    if (raw === undefined || raw === null || raw === '') continue;
+    const n = Number(raw);
+    if (!Number.isInteger(n) || n <= 0) {
+      const err = new Error('Valid positive integer folder_id is required.');
+      err.status = 400;
+      throw err;
+    }
+  }
+  const folderIds = new Set();
+  const addFid = (v) => {
+    const n = cleanNullablePositiveInt(v, null);
+    if (n !== null) folderIds.add(n);
+  };
+  addFid(folderId);
+  addFid(automation?.pin_promotion_rules?.destinations?.promote_to_campaign_folder_id);
+  addFid(automation?.rookie_promotion_rules?.destination_folder_id);
+  for (const fid of folderIds) {
+    await assertFolderInWorkspace(sql, fid, wid);
+  }
+}
 
 export const NEWBORN_SETTINGS_KEY = 'newborn_engine_settings';
 export const NEWBORN_COOKIE_KEY = 'newborn_pinterest_cookie';
@@ -918,6 +954,12 @@ export async function updateNewbornSettings(sql, incomingSettings = {}, { worksp
     DEFAULT_NEWBORN_SETTINGS
   );
 
+  await assertSettingsDestinationFoldersInWorkspace(sql, {
+    workspaceId: wid,
+    automation: normalized.automation,
+    rawAutomation: incomingSettings?.automation || null
+  });
+
   const [saved] = await sql`
     INSERT INTO app_settings (key, value, updated_at)
     VALUES (${settingsKey}, ${JSON.stringify(sanitizeForJsonb(normalized))}::jsonb, NOW())
@@ -944,6 +986,12 @@ export async function patchNewbornSettings(sql, patch = {}, { workspaceId = 1 } 
   const settingsKey = resolveNewbornSettingsKey(wid);
   const current = await getNewbornSettings(sql, { workspaceId: wid });
   const merged = normalizeNewbornSettings(patch, current);
+
+  await assertSettingsDestinationFoldersInWorkspace(sql, {
+    workspaceId: wid,
+    automation: merged.automation,
+    rawAutomation: patch?.automation || null
+  });
 
   const [saved] = await sql`
     INSERT INTO app_settings (key, value, updated_at)
@@ -1136,6 +1184,14 @@ export async function createNewbornRuleProfile(sql, payload = {}, { workspaceId 
   const qualificationConfig = (payload.qualification_config || payload.qualification) ? validatedPreview.qualification : {};
   const automationConfig = (payload.automation_config || payload.automation) ? validatedPreview.automation : {};
 
+  await assertSettingsDestinationFoldersInWorkspace(sql, {
+    workspaceId: wid,
+    folderId,
+    rawFolderId: payload.folder_id,
+    automation: automationConfig,
+    rawAutomation: payload.automation_config || payload.automation || null
+  });
+
   const runInTx = async (fn) => (typeof sql.begin === 'function' ? sql.begin(fn) : fn(sql));
   return await runInTx(async (tx) => {
     if (isDefault) {
@@ -1218,6 +1274,14 @@ export async function updateNewbornRuleProfile(sql, idOrSlug, patch = {}, { work
   const nextAutomation = (patch.automation_config !== undefined || patch.automation !== undefined)
     ? mergedNormalized.automation
     : existing.automation_config;
+
+  await assertSettingsDestinationFoldersInWorkspace(sql, {
+    workspaceId: wid,
+    folderId: nextFolderId,
+    rawFolderId: patch.folder_id,
+    automation: nextAutomation,
+    rawAutomation: patch.automation_config ?? patch.automation ?? null
+  });
 
   const runInTx = async (fn) => (typeof sql.begin === 'function' ? sql.begin(fn) : fn(sql));
   return await runInTx(async (tx) => {

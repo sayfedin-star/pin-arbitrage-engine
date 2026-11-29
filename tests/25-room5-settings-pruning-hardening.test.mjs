@@ -133,6 +133,9 @@ test('P0-1 & P0-2: getPruningCandidates excludes NULL unhydrated saves/repins/ag
   const capturedQueries = [];
   const mockSql = createMockSql((query, values) => {
     capturedQueries.push({ query, values });
+    if (/FROM keyword_folders\b/i.test(query)) {
+      return [{ id: 5, workspace_id: 1, name: 'Test Folder' }];
+    }
     return [
       {
         keyword_id: 11,
@@ -157,8 +160,9 @@ test('P0-1 & P0-2: getPruningCandidates excludes NULL unhydrated saves/repins/ag
   });
 
   assert.equal(rows.length, 1);
-  assert.equal(capturedQueries.length, 1);
-  const { query, values } = capturedQueries[0];
+  const candidateQuery = capturedQueries.find((e) => e.query.includes('FROM keyword_folder_items'));
+  assert.ok(candidateQuery, 'Must execute candidate lookup query after folder ownership verification');
+  const { query, values } = candidateQuery;
 
   assert.match(query, /NOT EXISTS\s*\(\s*SELECT 1 FROM keyword_ignored_pins/i, 'Must exclude already-ignored pins');
   assert.match(query, /ump\.save_count IS NOT NULL AND ump\.save_count <=\s*\?/i, 'Must never treat NULL save_count as 0');
@@ -196,6 +200,9 @@ test('P1-1: pruneFolderPins handles string dry_run="false", cleans campaign_trac
   const executedQueries = [];
   const mockSql = createMockSql((query, values) => {
     executedQueries.push({ query, values });
+    if (/FROM keyword_folders\b/i.test(query)) {
+      return [{ id: 7, workspace_id: 2, name: 'Folder 7' }];
+    }
     if (/FROM keyword_folder_items i/i.test(query)) {
       return [
         { keyword_id: 10, pin_id: '9001', save_count: 1, repin_count: 0, daily_save_velocity: 0 },
@@ -252,7 +259,7 @@ test('P1-1: pruneFolderPins handles string dry_run="false", cleans campaign_trac
     invalidateEdgeCache: async (scope) => { edgeInvalidations.push(scope); }
   });
   assert.equal(res.status, 200);
-  assert.deepEqual(edgeInvalidations.slice().sort(), ['domains:dossier', 'domains:leaderboard', 'folders', 'keywords']);
+  assert.deepEqual(edgeInvalidations.slice().sort(), ['domains:dossier', 'domains:leaderboard', 'folders', 'keywords', 'ws:2:search:autocomplete']);
 });
 
 test('P0-4: Pause & block_fleet flags block dispatch-audit, bulk-pulse-track, creators/dispatch-crawl, autoDiscover & fleet queries', async () => {
@@ -497,6 +504,9 @@ test('P0-5, P0-6, P1-2 & P1-5: Inheritance reset replaces pin_graph_rules, valid
       if (/SELECT metadata FROM keyword_folders/i.test(q)) {
         return [{ metadata: { auto_discover_creators: false } }];
       }
+      if (/FROM keyword_folders\b/i.test(q)) {
+        return [{ id: 5, workspace_id: 1, name: 'Test', metadata: { auto_discover_creators: false } }];
+      }
       return [];
     }),
     5
@@ -656,6 +666,9 @@ test('P0-1, P0-2, P1-1..5 & P2: camelCase pruning, 42703 fallback, pulse cache b
   const camelQueries = [];
   const camelSql = createMockSql((query, values) => {
     camelQueries.push({ query, values });
+    if (/FROM keyword_folders\b/i.test(query)) {
+      return [{ id: 5, workspace_id: 1, name: 'Folder 5' }];
+    }
     if (/FROM keyword_folder_items i/i.test(query)) {
       return [
         { keyword_id: 10, pin_id: '7001' },
@@ -681,7 +694,8 @@ test('P0-1, P0-2, P1-1..5 & P2: camelCase pruning, 42703 fallback, pulse cache b
   assert.equal(camelDry.summary.min_pin_age_days, 14);
   assert.equal(camelDry.summary.min_folder_age_days, 5);
   assert.equal(camelDry.summary.skip_rising_velocity, false, 'String "false" skip_rising_velocity must disable velocity guard');
-  assert.ok(camelQueries[0].values.includes(3) && camelQueries[0].values.includes(7) && camelQueries[0].values.includes(14) && camelQueries[0].values.includes(5));
+  const camelCandQuery = camelQueries.find((e) => e.query.includes('FROM keyword_folder_items'));
+  assert.ok(camelCandQuery && camelCandQuery.values.includes(3) && camelCandQuery.values.includes(7) && camelCandQuery.values.includes(14) && camelCandQuery.values.includes(5));
 
   const camelPruned = await pruneFolderPins(camelSql, 5, {
     dryRun: 'false',
@@ -752,7 +766,7 @@ test('P0-1, P0-2, P1-1..5 & P2: camelCase pruning, 42703 fallback, pulse cache b
   });
   assert.equal(zeroRes.status, 200);
   assert.equal(zeroRes.payload.dry_run, false);
-  assert.deepEqual(zeroEdgeInvalidations.slice().sort(), ['domains:dossier', 'domains:leaderboard', 'folders', 'keywords']);
+  assert.deepEqual(zeroEdgeInvalidations.slice().sort(), ['domains:dossier', 'domains:leaderboard', 'folders', 'keywords', 'ws:2:search:autocomplete']);
   assert.equal(pulseMemoryCache.get('ws:2:pulse:all:24h:0'), undefined, 'pulseMemoryCache must be invalidated after real prune');
 
   pulseMemoryCache.set('ws:2:pulse:all:24h:0', { cached: true });

@@ -52,6 +52,52 @@ export function slimSerpPinMetadata(rawMeta) {
 }
 
 /**
+ * Fail-closed ownership guard verifying that `keywordId` belongs to a folder in `workspaceId`.
+ * Defined in this leaf module to avoid any circular dependency inside `src/modules/keywords/`.
+ */
+export async function assertKeywordInWorkspace(sql, keywordId, workspaceId) {
+  const kid = Number(keywordId);
+  const wid = Number(workspaceId);
+  if (!Number.isInteger(kid) || kid <= 0) {
+    const err = new Error('Valid numeric keyword ID is required.');
+    err.status = 400;
+    throw err;
+  }
+  if (!Number.isInteger(wid) || wid <= 0) {
+    const err = new Error('Valid numeric workspace ID is required.');
+    err.status = 400;
+    throw err;
+  }
+  if (!sql || typeof sql !== 'function') {
+    const err = new Error(`Keyword ${kid} not found in workspace ${wid}.`);
+    err.status = 404;
+    throw err;
+  }
+  const rows = await sql`
+    SELECT
+      BOOL_OR(kf.workspace_id = ${wid}) AS owned,
+      COUNT(DISTINCT kf.workspace_id) FILTER (WHERE kf.workspace_id <> ${wid})::int AS other_workspace_count
+    FROM keyword_folder_items kfi
+    JOIN keyword_folders kf ON kf.id = kfi.folder_id
+    WHERE kfi.keyword_id = ${kid};
+  `;
+  const row = Array.isArray(rows) ? rows[0] : null;
+  const owned = row && 'owned' in row
+    ? Boolean(row.owned)
+    : Boolean(row && (row.keyword_id || row.id));
+  if (!owned) {
+    const err = new Error(`Keyword ${kid} not found in workspace ${wid}.`);
+    err.status = 404;
+    throw err;
+  }
+  return {
+    keyword_id: kid,
+    owned: true,
+    otherWorkspaceCount: Number(row?.other_workspace_count || 0)
+  };
+}
+
+/**
  * Retrieve persistent displaced pins for a keyword from keyword_serp_positions (is_displaced = TRUE)
  * with calculated live deltas and arbitrage vacuum opportunity score.
  */
@@ -59,7 +105,10 @@ export async function getKeywordDisplacedPins(sql, keywordId, options = {}) {
   const kid = Number(keywordId);
   if (!kid) throw new Error('Valid keyword ID is required');
 
-  const { limit = 500, offset = 0, status = 'ALL' } = options;
+  const { limit = 500, offset = 0, status = 'ALL', workspaceId = null } = options;
+  if (workspaceId !== null && workspaceId !== undefined) {
+    await assertKeywordInWorkspace(sql, kid, workspaceId);
+  }
   const cleanStatus = String(status || 'ALL').trim();
   // Currently all non-ignored displaced pins have status 'displaced_active'
   if (cleanStatus && cleanStatus !== 'ALL' && cleanStatus !== 'displaced_active') {
@@ -193,7 +242,9 @@ export async function ignoreAndRemoveSerpPin(sql, {
   pairs = null,
   keywordId = null,
   pinId = null,
-  reason = 'manual_user_deletion'
+  reason = 'manual_user_deletion',
+  workspaceId = null,
+  inTransaction = false
 } = {}) {
   if (!sql) return { deletedCount: 0, deletedPinIds: [], pairs: [] };
 
@@ -222,7 +273,20 @@ export async function ignoreAndRemoveSerpPin(sql, {
     return { deletedCount: 0, deletedPinIds: [], pairs: [] };
   }
 
-  const runInTx = async (fn) => (typeof sql?.begin === 'function' ? sql.begin(fn) : fn(sql));
+  if (workspaceId !== null && workspaceId !== undefined) {
+    const uniqueKids = Array.from(new Set(normalizedPairs.map((p) => p.keyword_id)));
+    for (const targetKid of uniqueKids) {
+      const kwOwn = await assertKeywordInWorkspace(sql, targetKid, workspaceId);
+      if (Number(kwOwn?.otherWorkspaceCount || 0) > 0) {
+        const err = new Error(`Keyword ${targetKid} is shared across multiple workspaces; SERP positions cannot be tombstoned globally.`);
+        err.status = 409;
+        err.code = 'SERP_TOMBSTONE_SHARED';
+        throw err;
+      }
+    }
+  }
+
+  const runInTx = async (fn) => (!inTransaction && typeof sql?.begin === 'function' ? sql.begin(fn) : fn(sql));
 
   if (normalizedPairs.length === 1) {
     const [{ keyword_id: kid, pin_id: pid, ignored_reason: ignReason }] = normalizedPairs;

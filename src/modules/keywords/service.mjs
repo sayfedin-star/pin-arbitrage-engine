@@ -11,6 +11,7 @@
 export { isCommercialOrAdPin } from './ad-filter.mjs';
 
 export {
+  assertKeywordInWorkspace,
   computeVacuumOpportunityScore,
   getKeywordDisplacedPins,
   ignoreAndRemoveSerpPin

@@ -408,6 +408,17 @@ async function loadRawPinDossierRows(sql, cleanPinId, snapshotLimit = 30, worksp
       FROM keyword_serp_positions ksp
       LEFT JOIN tracked_keywords tk ON tk.id = ksp.keyword_id
       WHERE ksp.pin_id = ${cleanPinId}
+        AND NOT EXISTS (
+          SELECT 1 FROM keyword_ignored_pins kip
+          WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+        )
+        AND (${cleanWid}::int IS NULL OR EXISTS (
+          SELECT 1
+          FROM keyword_folder_items kfi
+          JOIN keyword_folders kf ON kf.id = kfi.folder_id
+          WHERE kfi.keyword_id = ksp.keyword_id
+            AND kf.workspace_id = ${cleanWid}
+        ))
       ORDER BY ksp.is_displaced ASC, ksp.rank_position ASC NULLS LAST;
     `.catch((err) => { captureDbErr(err); return []; }),
     sql`
@@ -459,9 +470,27 @@ async function loadRawPinDossierRows(sql, cleanPinId, snapshotLimit = 30, worksp
         ) AS username, 3 AS priority
         FROM public.newborn_candidates
         WHERE pin_id = ${cleanPinId}
+          AND (${cleanWid}::int IS NULL OR workspace_id = ${cleanWid})
       ) pc ON LOWER(LTRIM(BTRIM(cp.username), '@')) = LOWER(LTRIM(BTRIM(pc.username), '@'))
       WHERE pc.username IS NOT NULL AND btrim(pc.username) <> ''
         AND COALESCE(cp.account_type, 'competitor') <> 'system'
+        AND (
+          ${cleanWid}::int IS NULL
+          OR EXISTS (
+            SELECT 1
+            FROM folder_competitor_items fci
+            JOIN keyword_folders kf ON kf.id = fci.folder_id
+            WHERE fci.competitor_id = cp.id
+              AND kf.workspace_id = ${cleanWid}
+          )
+          OR EXISTS (
+            SELECT 1
+            FROM workspace_watchlist ww
+            WHERE ww.workspace_id = ${cleanWid}
+              AND ww.entity_type = 'creator'
+              AND LOWER(ww.entity_key) = LOWER(cp.username)
+          )
+        )
       ORDER BY pc.priority ASC, cp.last_synced_at DESC NULLS LAST, cp.id ASC
       LIMIT 1;
     `.catch((err) => {
@@ -516,26 +545,12 @@ async function loadRawPinDossierRows(sql, cleanPinId, snapshotLimit = 30, worksp
             AND LOWER(BTRIM(kf_fallback.name)) = LOWER(BTRIM(nc.seed_query))
             AND (${cleanWid}::int IS NULL OR COALESCE(kf_fallback.workspace_id, 1) = ${cleanWid})
           WHERE nc.pin_id = ${cleanPinId}
+            AND (${cleanWid}::int IS NULL OR nc.workspace_id = ${cleanWid})
             AND COALESCE(nc.folder_id, kf_fallback.id) IS NOT NULL
             AND (
               nc.stage = 'promoted'
               OR nc.promoted_at IS NOT NULL
-              OR EXISTS (
-                SELECT 1 FROM newborn_daily_anchors nda
-                WHERE nda.pin_id = nc.pin_id AND nda.is_active = TRUE
-              )
             )
-          UNION ALL
-          SELECT
-            nda.folder_id,
-            nda.seed_query,
-            COALESCE(nda.promoted_at, nda.updated_at) AS added_at,
-            nda.notes,
-            1 AS priority
-          FROM newborn_daily_anchors nda
-          WHERE nda.pin_id = ${cleanPinId}
-            AND nda.folder_id IS NOT NULL
-            AND nda.is_active = TRUE
         ) nb
         JOIN keyword_folders kf ON kf.id = nb.folder_id
         WHERE (${cleanWid}::int IS NULL OR COALESCE(kf.workspace_id, 1) = ${cleanWid})
@@ -699,17 +714,17 @@ async function loadRawPinDossierRows(sql, cleanPinId, snapshotLimit = 30, worksp
         nc.crossover_blueprint,
         COALESCE(nc.metadata, '{}'::jsonb) AS metadata,
         nc.save_count AS anchor_baseline_saves,
-        nda.is_active AS anchor_active,
-        nda.last_crawled_at AS anchor_last_crawled_at,
-        nda.notes AS anchor_notes,
+        NULL::boolean AS anchor_active,
+        NULL::timestamptz AS anchor_last_crawled_at,
+        NULL::text AS anchor_notes,
         nkf.name AS folder_name,
         nkf.color AS folder_color
       FROM newborn_candidates nc
-      LEFT JOIN newborn_daily_anchors nda ON nda.pin_id = nc.pin_id
       LEFT JOIN keyword_folders nkf
-        ON nkf.id = COALESCE(nc.folder_id, nda.folder_id)
+        ON nkf.id = nc.folder_id
         AND (${cleanWid}::int IS NULL OR COALESCE(nkf.workspace_id, 1) = ${cleanWid})
       WHERE nc.pin_id = ${cleanPinId}
+        AND (${cleanWid}::int IS NULL OR nc.workspace_id = ${cleanWid})
       ORDER BY nc.promoted_at DESC NULLS LAST, nc.first_seen_at DESC NULLS LAST
       LIMIT 1;
     `.catch((err) => {

@@ -30,21 +30,37 @@ const cleanNum = (val, fallback, min = 0, max = Infinity) => {
   return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
 };
 
+function resolveWorkspaceId(optionsOrWid) {
+  const raw = (optionsOrWid && typeof optionsOrWid === 'object')
+    ? (optionsOrWid.workspaceId ?? optionsOrWid.workspace_id)
+    : optionsOrWid;
+  const parsed = Number(raw);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : 1;
+}
+
+function getCreatorHubSettingsKey(workspaceId = 1) {
+  const wid = resolveWorkspaceId(workspaceId);
+  return wid === 1 ? 'creator_hub_settings' : `creator_hub_settings_ws_${wid}`;
+}
+
 /**
- * Fetch Creator Hub settings from app_settings
+ * Fetch workspace-scoped Creator Hub settings from app_settings
  */
-export async function getCreatorHubSettings(sql) {
-  if (!sql) return { ...DEFAULT_CREATOR_HUB_SETTINGS };
+export async function getCreatorHubSettings(sql, options = {}) {
+  const wid = resolveWorkspaceId(options);
+  if (!sql) return { ...DEFAULT_CREATOR_HUB_SETTINGS, workspace_id: wid };
+  const storageKey = getCreatorHubSettingsKey(wid);
   try {
     const rows = await sql`
       SELECT key, value, updated_at
       FROM app_settings
-      WHERE key = 'creator_hub_settings'
+      WHERE key = ${storageKey}
       LIMIT 1;
     `;
     if (rows && rows.length > 0 && rows[0].value) {
       const v = typeof rows[0].value === 'string' ? JSON.parse(rows[0].value) : rows[0].value;
       return {
+        workspace_id: wid,
         auto_promote_enabled: v.auto_promote_enabled === true,
         auto_promote_delta_24h: cleanNum(v.auto_promote_delta_24h, DEFAULT_CREATOR_HUB_SETTINGS.auto_promote_delta_24h, 0),
         auto_promote_delta_7d: cleanNum(v.auto_promote_delta_7d, DEFAULT_CREATOR_HUB_SETTINGS.auto_promote_delta_7d, 0),
@@ -60,18 +76,21 @@ export async function getCreatorHubSettings(sql) {
   } catch (err) {
     console.warn('[Creator Settings] Error loading settings:', err.message);
   }
-  return { ...DEFAULT_CREATOR_HUB_SETTINGS };
+  return { ...DEFAULT_CREATOR_HUB_SETTINGS, workspace_id: wid };
 }
 
 /**
- * Upsert Creator Hub auto-promote settings into app_settings
+ * Upsert workspace-scoped Creator Hub auto-promote settings into app_settings
  */
-export async function updateCreatorHubSettings(sql, newSettings = {}) {
+export async function updateCreatorHubSettings(sql, newSettings = {}, options = {}) {
   if (!sql) throw new Error('Database client (sql) is required.');
-  const current = await getCreatorHubSettings(sql);
+  const wid = resolveWorkspaceId(options?.workspaceId !== undefined ? options : (newSettings?.workspaceId ?? newSettings?.workspace_id ?? options));
+  const storageKey = getCreatorHubSettingsKey(wid);
+  const current = await getCreatorHubSettings(sql, { workspaceId: wid });
   const qualRules = newSettings.qualification_rules || {};
 
   const merged = {
+    workspace_id: wid,
     auto_promote_enabled: newSettings.auto_promote_enabled !== undefined ? Boolean(newSettings.auto_promote_enabled) : current.auto_promote_enabled,
     auto_promote_delta_24h: newSettings.auto_promote_delta_24h !== undefined ? cleanNum(newSettings.auto_promote_delta_24h, current.auto_promote_delta_24h, 0) : current.auto_promote_delta_24h,
     auto_promote_delta_7d: newSettings.auto_promote_delta_7d !== undefined ? cleanNum(newSettings.auto_promote_delta_7d, current.auto_promote_delta_7d, 0) : current.auto_promote_delta_7d,
@@ -85,7 +104,7 @@ export async function updateCreatorHubSettings(sql, newSettings = {}) {
 
   await sql`
     INSERT INTO app_settings (key, value, updated_at)
-    VALUES ('creator_hub_settings', ${JSON.stringify(merged)}::jsonb, NOW())
+    VALUES (${storageKey}, ${JSON.stringify(merged)}::jsonb, NOW())
     ON CONFLICT (key) DO UPDATE SET
       value = EXCLUDED.value,
       updated_at = NOW();

@@ -58,6 +58,7 @@ export async function runNewbornDiscovery(sql, options = {}) {
       const rRules = settings.automation.rookie_promotion_rules;
       return await promoteNewbornRookies(sql, {
         usernames,
+        workspaceId: options.workspaceId ?? 1,
         trackingMode: rRules.destination_tracking_mode,
         folderId: rRules.destination_folder_id,
         source: 'auto_rule',
@@ -90,45 +91,15 @@ export async function runNewbornSnowball(sql, options = {}) {
       workspaceId: wid
     });
     const cap = settings.discovery.snowball.seed_cap || 10;
-    const rows = wid !== 1
-      ? await sql`
-          SELECT nc.pin_id
-          FROM newborn_candidates nc
-          WHERE nc.stage IN ('discovered', 'watchlist')
-            AND nc.is_golden_pin = TRUE
-            AND (
-              nc.folder_id IN (SELECT id FROM keyword_folders WHERE workspace_id = ${wid})
-              OR nc.first_run_id IN (SELECT id FROM newborn_runs WHERE workspace_id = ${wid})
-              OR EXISTS (
-                SELECT 1 FROM newborn_run_candidates nrc_ws
-                JOIN newborn_runs nr_ws ON nr_ws.id = nrc_ws.run_id
-                WHERE nrc_ws.pin_id = nc.pin_id AND nr_ws.workspace_id = ${wid}
-              )
-            )
-          ORDER BY nc.repin_count DESC NULLS LAST, nc.golden_score DESC, nc.first_seen_at DESC
-          LIMIT ${cap};
-        `
-      : await sql`
-          SELECT nc.pin_id
-          FROM newborn_candidates nc
-          WHERE nc.stage IN ('discovered', 'watchlist')
-            AND nc.is_golden_pin = TRUE
-            AND (
-              nc.folder_id IS NULL
-              OR nc.folder_id IN (SELECT id FROM keyword_folders WHERE workspace_id = 1)
-            )
-            AND (
-              nc.first_run_id IS NULL
-              OR nc.first_run_id IN (SELECT id FROM newborn_runs WHERE workspace_id = 1)
-              OR EXISTS (
-                SELECT 1 FROM newborn_run_candidates nrc_w1
-                JOIN newborn_runs nr_w1 ON nr_w1.id = nrc_w1.run_id
-                WHERE nrc_w1.pin_id = nc.pin_id AND nr_w1.workspace_id = 1
-              )
-            )
-          ORDER BY nc.repin_count DESC NULLS LAST, nc.golden_score DESC, nc.first_seen_at DESC
-          LIMIT ${cap};
-        `;
+    const rows = await sql`
+      SELECT nc.pin_id
+      FROM newborn_candidates nc
+      WHERE nc.workspace_id = ${wid}
+        AND nc.stage IN ('discovered', 'watchlist')
+        AND nc.is_golden_pin = TRUE
+      ORDER BY nc.repin_count DESC NULLS LAST, nc.golden_score DESC, nc.first_seen_at DESC
+      LIMIT ${cap};
+    `;
     seedPinIds = (rows || []).map((r) => String(r.pin_id));
   }
 
@@ -225,36 +196,13 @@ export async function pollNewbornWatchlist(sql, options = {}) {
   try {
     await updateRunProgress('hydrating_pins', 'Loading watchlisted pins & creators...', 15);
 
-    const wsWatchlistScope = wid !== 1
-      ? sql`(
-          nc.folder_id IN (SELECT id FROM keyword_folders WHERE workspace_id = ${wid})
-          OR nc.first_run_id IN (SELECT id FROM newborn_runs WHERE workspace_id = ${wid})
-          OR EXISTS (
-            SELECT 1 FROM newborn_run_candidates nrc_ws
-            JOIN newborn_runs nr_ws ON nr_ws.id = nrc_ws.run_id
-            WHERE nrc_ws.pin_id = nc.pin_id AND nr_ws.workspace_id = ${wid}
-          )
-        )`
-      : sql`(
-          (nc.folder_id IS NULL OR nc.folder_id IN (SELECT id FROM keyword_folders WHERE workspace_id = 1))
-          AND (
-            nc.first_run_id IS NULL
-            OR nc.first_run_id IN (SELECT id FROM newborn_runs WHERE workspace_id = 1)
-            OR EXISTS (
-              SELECT 1 FROM newborn_run_candidates nrc_w1
-              JOIN newborn_runs nr_w1 ON nr_w1.id = nrc_w1.run_id
-              WHERE nrc_w1.pin_id = nc.pin_id AND nr_w1.workspace_id = 1
-            )
-          )
-        )`;
-
     const watchlistPins = wTotal === 20
       ? await sql`
           SELECT nc.*
           FROM newborn_candidates nc
-          WHERE nc.stage = 'watchlist'
+          WHERE nc.workspace_id = ${wid}
+            AND nc.stage = 'watchlist'
             AND (${numericFolderId}::int IS NULL OR nc.folder_id = ${numericFolderId})
-            AND ${wsWatchlistScope}
             AND (ABS(hashtext(nc.pin_id::text)::bigint) % 20) = ${wIdx}
           ORDER BY nc.pin_id ASC;
         `
@@ -262,18 +210,18 @@ export async function pollNewbornWatchlist(sql, options = {}) {
           ? await sql`
               SELECT nc.*
               FROM newborn_candidates nc
-              WHERE nc.stage = 'watchlist'
+              WHERE nc.workspace_id = ${wid}
+                AND nc.stage = 'watchlist'
                 AND (${numericFolderId}::int IS NULL OR nc.folder_id = ${numericFolderId})
-                AND ${wsWatchlistScope}
                 AND (ABS(hashtext(nc.pin_id::text)::bigint) % ${wTotal}) = ${wIdx}
               ORDER BY nc.pin_id ASC;
             `
           : await sql`
               SELECT nc.*
               FROM newborn_candidates nc
-              WHERE nc.stage = 'watchlist'
+              WHERE nc.workspace_id = ${wid}
+                AND nc.stage = 'watchlist'
                 AND (${numericFolderId}::int IS NULL OR nc.folder_id = ${numericFolderId})
-                AND ${wsWatchlistScope}
               ORDER BY nc.pin_id ASC;
             `);
 
@@ -323,6 +271,7 @@ export async function pollNewbornWatchlist(sql, options = {}) {
         profileId: profile?.id ?? null,
         runId: runRowId,
         folderId: numericFolderId,
+        workspaceId: wid,
         nowMs,
         isWatchlistPoll: true
       });

@@ -414,9 +414,10 @@ export function getPinDetailsClientAppScripts() {
               hasUrlContext = true;
             }
 
-            if (hasUrlContext && typeof window !== 'undefined' && window.sessionStorage) {
+            if (hasUrlContext && typeof window !== 'undefined' && typeof sessionStorage !== 'undefined' && sessionStorage) {
               try {
                 sessionStorage.setItem('pae_pin_breadcrumb_ctx', JSON.stringify({
+                  workspaceId: Number(window.__PAE_ACTIVE_WORKSPACE_ID__ || 1),
                   source: this.originSource,
                   pinId: this.pinId,
                   creator: this.originCreator,
@@ -440,14 +441,19 @@ export function getPinDetailsClientAppScripts() {
           }
 
           // Tier 2: sessionStorage ('pae_pin_breadcrumb_ctx')
-          if (!this.originCreator && !this.originKeyword && !this.originFolderId && !this.originDomain && !this.originReturnUrl && typeof window !== 'undefined' && window.sessionStorage) {
+          if (!this.originCreator && !this.originKeyword && !this.originFolderId && !this.originDomain && !this.originReturnUrl && typeof window !== 'undefined' && typeof sessionStorage !== 'undefined' && sessionStorage) {
             try {
               const rawCtx = sessionStorage.getItem('pae_pin_breadcrumb_ctx');
               if (rawCtx) {
                 const saved = JSON.parse(rawCtx);
+                const currentWid = Number(window.__PAE_ACTIVE_WORKSPACE_ID__ || 1);
+                const matchesWorkspace = saved?.workspaceId == null || Number(saved.workspaceId) === currentWid;
                 const isFresh = saved?.ts && (Date.now() - saved.ts < 3600000);
                 const matchesPin = !saved.pinId || saved.pinId === this.pinId;
-                if (isFresh && matchesPin) {
+                if (!matchesWorkspace) {
+                  sessionStorage.removeItem('pae_pin_breadcrumb_ctx');
+                }
+                if (isFresh && matchesPin && matchesWorkspace) {
                   const safeSavedReturn = this.sanitizeReturnUrl(saved.returnUrl);
                   if (saved.source === 'creator' || saved.creator) {
                     this.originSource = 'creator';
@@ -580,9 +586,10 @@ export function getPinDetailsClientAppScripts() {
           }
 
           // Persist hydrated breadcrumb context to sessionStorage so F5 refreshes retain Tier 3 / Tier 4 context
-          if (typeof window !== 'undefined' && window.sessionStorage && (this.originCreator || this.originKeyword || this.originFolderId || this.originDomain || this.originReturnUrl)) {
+          if (typeof window !== 'undefined' && typeof sessionStorage !== 'undefined' && sessionStorage && (this.originCreator || this.originKeyword || this.originFolderId || this.originDomain || this.originReturnUrl)) {
             try {
               sessionStorage.setItem('pae_pin_breadcrumb_ctx', JSON.stringify({
+                workspaceId: Number(window.__PAE_ACTIVE_WORKSPACE_ID__ || 1),
                 source: this.originSource,
                 pinId: this.pinId,
                 creator: this.originCreator,

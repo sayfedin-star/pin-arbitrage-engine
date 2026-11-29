@@ -6,6 +6,7 @@
  */
 
 import { PAE_SHELL_VERSION } from '../routes/pages.mjs';
+import { requestContextStorage } from '../http/security-and-response.mjs';
 
 const DEFAULT_FONTS_HREF = 'https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;600;700&display=swap';
 
@@ -27,8 +28,11 @@ export function renderSharedDocumentHead({
   syncLightClass = false,
   includeChartJs = false,
   extraStyleCss = '',
-  extraHeadHtml = ''
+  extraHeadHtml = '',
+  workspaceId = null
 } = {}) {
+  const rawWid = workspaceId ?? requestContextStorage?.getStore?.()?.workspaceId ?? 1;
+  const activeWid = Number.isInteger(Number(rawWid)) && Number(rawWid) > 0 ? Number(rawWid) : 1;
   const referrerMeta = referrerPolicy
     ? `\n  <meta name="referrer" content="${referrerPolicy}">`
     : '';
@@ -85,6 +89,7 @@ export function renderSharedDocumentHead({
   <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
   <link href="${fontsHref}" rel="stylesheet">${themeScript}
   <script src="https://cdn.tailwindcss.com"></script>${tailwindScriptHtml ? `\n${tailwindScriptHtml}` : ''}${includeChartJs ? '\n  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>' : ''}${sharedStyles}
+  <script>window.__PAE_ACTIVE_WORKSPACE_ID__=${activeWid};</script>
   <script src="/pae-shell.js?v=${PAE_SHELL_VERSION}"></script>${extraHeadHtml ? `\n${extraHeadHtml}` : ''}
   <script defer src="https://cdn.jsdelivr.net/npm/lucide@0.469.0/dist/umd/lucide.min.js"></script>
   <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.8/dist/cdn.min.js"></script>`;

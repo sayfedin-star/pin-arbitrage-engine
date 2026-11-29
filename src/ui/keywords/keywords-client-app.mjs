@@ -173,7 +173,7 @@ export function getKeywordsClientAppScript() {
         settingsExcludeIgnoredPins: true,
         settingsMaxPinAgeDays: 30,
         settingsMinVelocity: 1.5,
-        settingsApplyGlobal: true,
+        settingsApplyGlobal: false,
         settingsLoading: false,
         appSettings: {
           default_crawl_pages: 2,
@@ -2132,7 +2132,7 @@ export function getKeywordsClientAppScript() {
             this.settingsEnableSerpHarvest = this.appSettings.enable_serp_harvest !== undefined ? Boolean(this.appSettings.enable_serp_harvest) : true;
             this.settingsCrawlScope = this.appSettings.default_crawl_scope || 'all_pins';
             this.settingsInspectionMode = this.appSettings.default_inspection_mode || 'full_catalog';
-            this.settingsApplyGlobal = true;
+            this.settingsApplyGlobal = false;
           }
           this.settingsExcludePromoted = this.appSettings.exclude_promoted !== undefined ? Boolean(this.appSettings.exclude_promoted) : true;
           this.settingsExcludeBoardsAndSuggestions = this.appSettings.exclude_boards_and_suggestions !== undefined ? Boolean(this.appSettings.exclude_boards_and_suggestions) : true;
@@ -2983,13 +2983,13 @@ export function getKeywordsClientAppScript() {
                   k._searchCorpus = ((k.keyword || '') + ' ' + (k.category || '') + ' ' + (fList.map(f => f.name || '').join(' '))).toLowerCase();
                 });
               }
-              if (this.folders.length > 0) {
-                if (this.activeFolderId) {
-                  const matched = this.folders.find(f => String(f.id) === String(this.activeFolderId));
-                  if (matched) this.activeFolder = this.activeFolder ? { ...this.activeFolder, ...matched } : matched;
-                } else if (!this.activeFolder) {
-                  this.activeFolder = this.folders[0];
-                }
+              if (this.activeFolderId) {
+                const matched = this.folders.find(f => String(f.id) === String(this.activeFolderId));
+                this.activeFolder = matched
+                  ? (this.activeFolder ? { ...this.activeFolder, ...matched } : matched)
+                  : null;
+              } else {
+                this.activeFolder = null;
               }
             }
           } catch (_) {}

@@ -937,8 +937,8 @@ export async function buildFolderCrossoverMatrix({
   const creatorProfilesMap = new Map();
 
   const effectiveFolderId = Number.isInteger(Number(folder?.id)) && Number(folder.id) > 0 ? Number(folder.id) : null;
-  const rawWid = workspaceId ?? folder?.workspace_id ?? null;
-  const effectiveWorkspaceId = Number.isInteger(Number(rawWid)) && Number(rawWid) > 0 ? Number(rawWid) : null;
+  const rawWid = workspaceId ?? folder?.workspace_id ?? 1;
+  const effectiveWorkspaceId = Number.isInteger(Number(rawWid)) && Number(rawWid) > 0 ? Number(rawWid) : 1;
 
   const [domainRows, creatorRows] = await Promise.all([
     domainNames.length > 0
@@ -971,7 +971,7 @@ export async function buildFolderCrossoverMatrix({
            AND fci.folder_id = ${effectiveFolderId}
           INNER JOIN keyword_folders kf
             ON kf.id = fci.folder_id
-           AND (${effectiveWorkspaceId}::int IS NULL OR kf.workspace_id = ${effectiveWorkspaceId})
+           AND kf.workspace_id = ${effectiveWorkspaceId}
           WHERE LOWER(cp.username) = ANY(${creatorUsernames})
         `.catch((err) => {
           console.warn('[folders-crossover] Optional creator profile enrichment warning:', err?.message || err);
@@ -1299,6 +1299,7 @@ export async function buildFolderCrossoverMatrix({
       active_pins_count: allPins.filter(p => p.has_active_rank).length,
       active_serp_slots_count: activeSerpSlotsCount,
       vault_pins_count: allPins.filter(p => !p.has_active_rank && p.has_vault_rank).length,
+      tracked_only_pins_count: allPins.filter(p => !p.has_active_rank && !p.has_vault_rank && p.is_tracked_pin).length,
       super_pins_count: superPins.length,
       newborn_pins_count: allPins.filter(p => p.is_newborn_tracked).length,
       creator_pins_count: allPins.filter(p => Array.isArray(p.tracked_sources) && p.tracked_sources.includes('creator')).length,
@@ -1343,7 +1344,6 @@ export async function buildFolderCrossoverMatrix({
     tag_bridges: tagBridges,
     guided_pivots: guidedPivots,
     dominant_colors: dominantColors,
-    domain_monopoly: [],
     // [INVARIANT-LOCK: DO NOT REMOVE - ENFORCED BY verify_regression_locks.mjs] Lock 4: Top Creators Rollup Wiring
     top_creators: creatorMonopoly,
     pulse_analytics: pulseAnalyticsPromise ? await pulseAnalyticsPromise : null,

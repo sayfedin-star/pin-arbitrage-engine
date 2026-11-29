@@ -28,6 +28,7 @@ import {
 } from '../modules/domains/dossier-blueprint-service.mjs';
 import { verifyApiAuthentication } from '../http/security-and-response.mjs';
 import { assertFolderInWorkspace } from '../modules/workspaces/service.mjs';
+import { assertKeywordInWorkspace } from '../modules/keywords/service.mjs';
 
 function isOrganicVaultName(rawValue) {
   const s = String(rawValue || '').trim().toLowerCase();
@@ -72,18 +73,32 @@ async function validateFolderScope(sql, rawFolderId, numericWid) {
   return fid;
 }
 
+async function validateKeywordScope(sql, rawKeywordId, numericWid) {
+  if (rawKeywordId === null || rawKeywordId === undefined) return null;
+  const trimmed = String(rawKeywordId).trim();
+  if (!trimmed) return null;
+  const kid = Number(trimmed);
+  if (!Number.isInteger(kid) || kid <= 0) {
+    const err = new Error('Valid numeric keyword_id is required.');
+    err.status = 400;
+    throw err;
+  }
+  await assertKeywordInWorkspace(sql, kid, numericWid);
+  return kid;
+}
+
 function isMissingRelationError(err) {
   const code = String(err?.code || '');
   const msg = String(err?.message || '');
   return code === '42P01' || /relation\s+"?[^"]+"?\s+does\s+not\s+exist/i.test(msg);
 }
 
-async function queryAllowedDomainSet(sql, numericWid) {
+export async function queryAllowedDomainSet(sql, numericWid) {
   const runSafe = async (label, promise) => {
     try {
       return await promise;
     } catch (err) {
-      if (isMissingRelationError(err)) {
+      if (isMissingRelationError(err) || String(err?.code || '') === '42703') {
         return [];
       }
       console.warn(`[domains-route] ${label} query error:`, err?.message || err);
@@ -91,7 +106,7 @@ async function queryAllowedDomainSet(sql, numericWid) {
     }
   };
 
-  const [watchRows, pinnedRows, trackedRows] = await Promise.all([
+  const [watchRows, pinnedRows, trackedRows, serpRows, newbornRows, creatorRows] = await Promise.all([
     runSafe('workspace_watchlist', sql`
       SELECT LOWER(TRIM(entity_key)) AS dom
       FROM workspace_watchlist
@@ -111,13 +126,45 @@ async function queryAllowedDomainSet(sql, numericWid) {
       FROM campaign_tracked_pins ctp
       JOIN universal_master_pins ump ON ump.pin_id = ctp.pin_id
       WHERE ctp.workspace_id = ${numericWid}
+        AND ctp.is_active = TRUE
+        AND ump.clean_domain IS NOT NULL
+        AND ump.clean_domain <> '';
+    `),
+    runSafe('keyword_serp_positions', sql`
+      SELECT DISTINCT LOWER(TRIM(COALESCE(ump.clean_domain, ''))) AS dom
+      FROM keyword_folders kf
+      JOIN keyword_folder_items kfi ON kfi.folder_id = kf.id
+      JOIN keyword_serp_positions ksp ON ksp.keyword_id = kfi.keyword_id
+      JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
+      WHERE kf.workspace_id = ${numericWid}
+        AND NOT EXISTS (
+          SELECT 1 FROM keyword_ignored_pins kip
+          WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+        )
+        AND ump.clean_domain IS NOT NULL
+        AND ump.clean_domain <> '';
+    `),
+    runSafe('newborn_candidates', sql`
+      SELECT DISTINCT LOWER(TRIM(COALESCE(nc.clean_domain, ''))) AS dom
+      FROM newborn_candidates nc
+      WHERE nc.workspace_id = ${numericWid}
+        AND nc.clean_domain IS NOT NULL
+        AND nc.clean_domain <> '';
+    `),
+    runSafe('competitor_board_pins', sql`
+      SELECT DISTINCT LOWER(TRIM(COALESCE(ump.clean_domain, ''))) AS dom
+      FROM keyword_folders kf
+      JOIN folder_competitor_items fci ON fci.folder_id = kf.id
+      JOIN competitor_board_pins cbp ON cbp.competitor_id = fci.competitor_id
+      JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
+      WHERE kf.workspace_id = ${numericWid}
         AND ump.clean_domain IS NOT NULL
         AND ump.clean_domain <> '';
     `)
   ]);
 
   const allowed = new Set();
-  for (const list of [watchRows, pinnedRows, trackedRows]) {
+  for (const list of [watchRows, pinnedRows, trackedRows, serpRows, newbornRows, creatorRows]) {
     for (const r of (list || [])) {
       const d = normalizeDomainKey(r?.dom);
       if (d) allowed.add(d);
@@ -306,13 +353,13 @@ export async function handleDomainsRoutes(routeCtx) {
       const isForceRefresh = searchParams.get('refresh') === 'true' || searchParams.get('force') === 'true';
       const numericWid = Number(workspaceId) || 1;
       const validatedFolderId = await validateFolderScope(sql, searchParams.get('folder_id'), numericWid);
+      const validatedKeywordId = await validateKeywordScope(sql, searchParams.get('keyword_id'), numericWid);
 
       if (isForceRefresh && canMutateInBackground && typeof invalidateEdgeCache === 'function') {
         await Promise.resolve(invalidateEdgeCache('domains:leaderboard'));
       }
 
-      const explicitWsScope = searchParams.get('workspace_scope') === '1' || searchParams.get('workspace_scope') === 'true';
-      const enforceWorkspaceScope = numericWid !== 1 || explicitWsScope;
+      const enforceWorkspaceScope = numericWid > 1;
       const pinnedOnly = searchParams.get('pinned_only') === 'true' || searchParams.get('pinned_only') === '1';
 
       const cacheParams = {
@@ -321,7 +368,7 @@ export async function handleDomainsRoutes(routeCtx) {
         pinnedOnly: pinnedOnly ? 1 : 0,
         search: searchParams.get('search') || '',
         folderId: validatedFolderId ? String(validatedFolderId) : '',
-        keywordId: searchParams.get('keyword_id') || '',
+        keywordId: validatedKeywordId ? String(validatedKeywordId) : '',
         pillar: searchParams.get('pillar') || 'all',
         preset: searchParams.get('preset') || 'all',
         adNetwork: searchParams.get('ad_network') || 'all',
@@ -335,7 +382,7 @@ export async function handleDomainsRoutes(routeCtx) {
         page: Math.max(1, Number(searchParams.get('page') || 1)),
         limit: clampLimit(searchParams.get('limit'), 50, 200)
       };
-      const queryParams = { ...cacheParams, allowBackgroundRefresh: false };
+      const queryParams = { ...cacheParams, workspaceId: numericWid, allowBackgroundRefresh: false };
       const cacheKey = buildCanonicalCacheKey('domains:leaderboard', cacheParams);
       const SIX_HOURS_MS = 21600000;
       const ONE_HOUR_MS = 3600000;
@@ -358,8 +405,8 @@ export async function handleDomainsRoutes(routeCtx) {
           });
         }
 
-        // Case A: Non-default workspace (id !== 1) without explicit folder scope -> strict workspace target isolation
-        if (numericWid !== 1 && !validatedFolderId) {
+        // Case A: Workspace 2+ unscoped by folder/keyword -> push allowedDomains into SQL & recompute overview
+        if (enforceWorkspaceScope && !validatedFolderId && !validatedKeywordId) {
           let allowedDomains = await queryAllowedDomainSet(sql, numericWid);
           if (pinnedDomainSet) {
             allowedDomains = new Set([...allowedDomains].filter((d) => pinnedDomainSet.has(d)));
@@ -482,9 +529,21 @@ export async function handleDomainsRoutes(routeCtx) {
       }
 
       const validatedFolderId = await validateFolderScope(sql, searchParams.get('folder_id'), numericWid);
+      const validatedKeywordId = await validateKeywordScope(sql, searchParams.get('keyword_id'), numericWid);
       const isForceRefresh = searchParams.get('refresh') === 'true' || searchParams.get('force') === 'true';
       const folderId = validatedFolderId ? String(validatedFolderId) : null;
-      const keywordId = searchParams.get('keyword_id') || null;
+      const keywordId = validatedKeywordId ? String(validatedKeywordId) : null;
+
+      if (numericWid > 1 && !validatedFolderId && !validatedKeywordId && !isOrganicVault) {
+        const allowedDomains = await queryAllowedDomainSet(sql, numericWid);
+        if (!allowedDomains.has(normalizeDomainKey(cleanDomain))) {
+          return jsonResponse({
+            success: false,
+            error: 'NOT_FOUND',
+            message: 'Domain not found in current workspace'
+          }, 404);
+        }
+      }
 
       const cacheKey = buildCanonicalCacheKey('domains:dossier', {
         workspaceId: numericWid,
@@ -502,6 +561,7 @@ export async function handleDomainsRoutes(routeCtx) {
         return await getDomainDeepDossier(sql, cleanDomain, {
           folderId,
           keywordId,
+          workspaceId: numericWid,
           env,
           fastPath: true
         });
@@ -535,9 +595,24 @@ export async function handleDomainsRoutes(routeCtx) {
         return jsonResponse({ error: 'Valid domain is required' }, 400);
       }
       const validatedFolderId = await validateFolderScope(sql, searchParams.get('folder_id'), numericWid);
+      const validatedKeywordId = await validateKeywordScope(sql, searchParams.get('keyword_id'), numericWid);
       const folderId = validatedFolderId ? String(validatedFolderId) : null;
-      const keywordId = searchParams.get('keyword_id') || null;
-      const blueprint = await generateDomainArbitrageBlueprint(sql, cleanDomain, { folderId, keywordId });
+      const keywordId = validatedKeywordId ? String(validatedKeywordId) : null;
+      if (numericWid > 1 && !validatedFolderId && !validatedKeywordId && !isOrganicVault) {
+        const allowedDomains = await queryAllowedDomainSet(sql, numericWid);
+        if (!allowedDomains.has(normalizeDomainKey(cleanDomain))) {
+          return jsonResponse({
+            success: false,
+            error: 'NOT_FOUND',
+            message: 'Domain not found in current workspace'
+          }, 404);
+        }
+      }
+      const blueprint = await generateDomainArbitrageBlueprint(sql, cleanDomain, {
+        folderId,
+        keywordId,
+        workspaceId: numericWid
+      });
       return jsonResponse(blueprint, 200, 30);
     } catch (err) {
       return jsonResponse({ success: false, error: redactSecrets(err.message) }, getErrorStatus(err, 400));

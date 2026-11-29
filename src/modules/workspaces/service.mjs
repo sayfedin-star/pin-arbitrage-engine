@@ -21,12 +21,12 @@ import { decodeHtmlEntities } from '../newborn/surface-normalizers.mjs';
 import {
   normalizeCandidateForMasterIngest,
   enrollCampaignTrackedPinsTx,
-  syncNewbornAnchorsAndPromoteTx,
   ensureFolderKeywordsLinkedTx,
   normalizeFolderLinkKeyword
 } from '../newborn/promotions.mjs';
 import { ingestPinsBatch } from '../pins/repository.mjs';
 import { invalidateFolderCache } from '../keywords/folders-crossover.mjs';
+import { invalidateGlobalPulseCache } from '../pulse/pulse-cache.mjs';
 
 export const DEFAULT_WORKSPACE_ID = 1;
 export const WORKSPACE_COOKIE_NAME = 'pae_workspace_id';
@@ -438,6 +438,16 @@ export async function deleteWorkspace(sql, workspaceId, { ownerUserId = null } =
       `;
 
   if (rows?.[0]) {
+    const wsSettingsKeys = [
+      `keyword_crawl_settings_ws_${wid}`,
+      `newborn_engine_settings_ws_${wid}`,
+      `newborn_launchpad_cache_ws_${wid}`,
+      `creator_hub_settings_ws_${wid}`
+    ];
+    await sql`
+      DELETE FROM app_settings
+      WHERE key = ANY(${wsSettingsKeys}::text[]);
+    `.catch(() => {});
     invalidateWorkspaceCache(sql);
     return { ...rows[0], id: Number(rows[0].id) };
   }
@@ -980,15 +990,16 @@ export async function addCampaignTrackedPins(sql, { folderId, workspaceId, pinId
 
   await runInTx(async (tx) => {
     // Unified Campaign Tracking + Daily SSOT Promotion:
-    // 1) If a pin exists in newborn_candidates and is missing from universal_master_pins,
+    // 1) If a pin exists in newborn_candidates for this workspace and is missing from universal_master_pins,
     //    hydrate it into universal_master_pins so Campaigns never show ghost NULL rows.
-    // 2) ONLY when cleanSource === 'newborn', create newborn_daily_anchors and promote
-    //    newborn_candidates.stage -> 'promoted' (never contaminate anchors with 'search' pins!).
+    // 2) ONLY when cleanSource === 'newborn', promote newborn_candidates.stage -> 'promoted'
+    //    and enroll strictly into campaign_tracked_pins (source_type = 'newborn').
     const matchingNewbornCandidates = await tx`
       SELECT nc.*, (ump.pin_id IS NULL) AS missing_in_master
       FROM newborn_candidates nc
       LEFT JOIN universal_master_pins ump ON ump.pin_id = nc.pin_id
-      WHERE nc.pin_id = ANY(${sortedPinIds}::text[])
+      WHERE nc.workspace_id = ${wid}
+        AND nc.pin_id = ANY(${sortedPinIds}::text[])
         AND (ump.pin_id IS NULL OR ${cleanSource} = 'newborn')
       ORDER BY nc.pin_id ASC;
     `;
@@ -1007,12 +1018,6 @@ export async function addCampaignTrackedPins(sql, { folderId, workspaceId, pinId
 
       if (cleanSource === 'newborn') {
         promotedFromNewbornCount = matchingNewbornCandidates.length;
-        await syncNewbornAnchorsAndPromoteTx(tx, matchingNewbornCandidates, {
-          folderId: fid,
-          source: 'campaign_send',
-          notes: cleanRef ? `Sent to Campaign (${cleanRef})` : 'Sent to Campaign from Discover'
-        });
-
         const promotedPinIds = matchingNewbornCandidates.map((c) => String(c.pin_id)).sort((a, b) => a.localeCompare(b));
         await tx`
           UPDATE newborn_candidates
@@ -1021,7 +1026,8 @@ export async function addCampaignTrackedPins(sql, { folderId, workspaceId, pinId
             folder_id = COALESCE(folder_id, ${fid}),
             promoted_at = COALESCE(promoted_at, NOW()),
             updated_at = NOW()
-          WHERE pin_id = ANY(${promotedPinIds}::text[]);
+          WHERE workspace_id = ${wid}
+            AND pin_id = ANY(${promotedPinIds}::text[]);
         `;
       }
     }
@@ -1050,6 +1056,7 @@ export async function addCampaignTrackedPins(sql, { folderId, workspaceId, pinId
     if (seedTermsToLink.length > 0) {
       await ensureFolderKeywordsLinkedTx(tx, {
         folderId: fid,
+        workspaceId: wid,
         keywords: seedTermsToLink,
         category: 'Newborn Breakout',
         notes: 'Auto-linked from Campaign promotion'
@@ -1058,6 +1065,7 @@ export async function addCampaignTrackedPins(sql, { folderId, workspaceId, pinId
   });
 
   invalidateFolderCache(fid, wid);
+  await invalidateGlobalPulseCache(wid, fid).catch(() => {});
 
   return {
     added: addedCount,
@@ -1093,7 +1101,6 @@ export async function listCampaignTrackedPins(sql, { folderId, workspaceId, sour
         ctp.source_ref,
         COALESCE(
           NULLIF(TRIM(ctp.seed_query), ''),
-          NULLIF(TRIM(nda.seed_query), ''),
           NULLIF(TRIM(nc.seed_query), '')
         ) AS seed_query,
         ctp.is_active,
@@ -1118,8 +1125,9 @@ export async function listCampaignTrackedPins(sql, { folderId, workspaceId, sour
         ump.last_scraped_at
       FROM campaign_tracked_pins ctp
       LEFT JOIN universal_master_pins ump ON ump.pin_id = ctp.pin_id
-      LEFT JOIN newborn_daily_anchors nda ON nda.pin_id = ctp.pin_id
-      LEFT JOIN newborn_candidates nc ON nc.pin_id = ctp.pin_id
+      LEFT JOIN newborn_candidates nc
+        ON nc.workspace_id = ctp.workspace_id
+       AND nc.pin_id = ctp.pin_id
       WHERE ctp.folder_id = ${fid}
         AND ctp.workspace_id = ${wid}
         AND ctp.is_active = TRUE
@@ -1331,27 +1339,19 @@ export async function removeCampaignTrackedPin(sql, { folderId, workspaceId, pin
       const nbDetached = await sql`
         UPDATE newborn_candidates
         SET folder_id = NULL, updated_at = NOW()
-        WHERE pin_id = ${cleanPinId} AND folder_id = ${fid}
+        WHERE workspace_id = ${wid}
+          AND pin_id = ${cleanPinId}
+          AND folder_id = ${fid}
         RETURNING pin_id;
       `;
       detachedNewborn += Array.isArray(nbDetached) ? nbDetached.length : 0;
     } catch (err) {
       if (err?.code !== '42P01' && err?.code !== '42703') throw err;
     }
-    try {
-      const anchorDetached = await sql`
-        UPDATE newborn_daily_anchors
-        SET folder_id = NULL, updated_at = NOW()
-        WHERE pin_id = ${cleanPinId} AND folder_id = ${fid}
-        RETURNING pin_id;
-      `;
-      detachedNewborn += Array.isArray(anchorDetached) ? anchorDetached.length : 0;
-    } catch (err) {
-      if (err?.code !== '42P01' && err?.code !== '42703') throw err;
-    }
   }
 
   invalidateFolderCache(fid, wid);
+  await invalidateGlobalPulseCache(wid, fid).catch(() => {});
   const removedCount = (Array.isArray(deleted) ? deleted.length : 0) + (detachedNewborn > 0 && (!Array.isArray(deleted) || deleted.length === 0) ? 1 : 0);
   return { removed: removedCount, pin_id: cleanPinId };
 }
@@ -1584,29 +1584,10 @@ export async function listWatchlist(sql, { workspaceId = DEFAULT_WORKSPACE_ID, e
             1 AS priority
           FROM newborn_candidates nc
           JOIN keyword_folders kf ON kf.id = nc.folder_id
-          WHERE nc.pin_id = ANY(${pinIds}::text[])
+          WHERE nc.workspace_id = ${wid}
+            AND nc.pin_id = ANY(${pinIds}::text[])
             AND nc.folder_id IS NOT NULL
-            AND (
-              nc.stage = 'promoted'
-              OR EXISTS (
-                SELECT 1 FROM newborn_daily_anchors nda
-                WHERE nda.pin_id = nc.pin_id AND nda.is_active = TRUE
-              )
-            )
-            AND COALESCE(kf.workspace_id, 1) = ${wid}
-          UNION ALL
-          SELECT
-            nda.pin_id,
-            kf.id AS folder_id,
-            kf.name AS folder_name,
-            kf.color AS folder_color,
-            'newborn'::text AS source_type,
-            2 AS priority
-          FROM newborn_daily_anchors nda
-          JOIN keyword_folders kf ON kf.id = nda.folder_id
-          WHERE nda.pin_id = ANY(${pinIds}::text[])
-            AND nda.folder_id IS NOT NULL
-            AND nda.is_active = TRUE
+            AND nc.stage = 'promoted'
             AND COALESCE(kf.workspace_id, 1) = ${wid}
           UNION ALL
           SELECT

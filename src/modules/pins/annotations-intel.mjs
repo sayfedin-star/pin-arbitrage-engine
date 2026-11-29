@@ -418,6 +418,7 @@ export async function resolveAnnotationsIntel({
 export async function fetchPinAnnotationsIntel({
   sql,
   pinId,
+  workspaceId = null,
   force = false,
   concurrency = DEFAULT_CONCURRENCY,
   maxItems = MAX_ANNOTATIONS_CAP,
@@ -427,6 +428,8 @@ export async function fetchPinAnnotationsIntel({
   fetchInterestFn = fetchPinterestInterestVolume
 }) {
   const cleanPinId = String(pinId || '').trim();
+  const parsedWid = Number(workspaceId);
+  const cleanWid = Number.isInteger(parsedWid) && parsedWid > 0 ? parsedWid : null;
   const rows = await sql`
     SELECT pin_id, visual_annotations, metadata, priority FROM (
       SELECT
@@ -444,6 +447,7 @@ export async function fetchPinAnnotationsIntel({
         2 AS priority
       FROM newborn_candidates
       WHERE pin_id = ${cleanPinId}
+        AND (${cleanWid}::int IS NULL OR workspace_id = ${cleanWid})
     ) unified_pin_annotations
     ORDER BY priority ASC
     LIMIT 2;

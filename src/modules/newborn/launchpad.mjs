@@ -97,42 +97,17 @@ export async function getNewbornLaunchpadFeed(sql, {
   if (sql && typeof sql === 'function') {
     const [cacheRows, seedRows] = await Promise.all([
       sql`SELECT value, updated_at FROM app_settings WHERE key = ${cacheKey} LIMIT 1;`,
-      wid !== 1
-        ? sql`
-            SELECT seed_query, COUNT(*)::int AS pin_count, MAX(golden_score)::double precision AS max_score
-            FROM newborn_candidates
-            WHERE seed_query IS NOT NULL AND seed_query <> '' AND stage <> 'discarded'
-              AND (
-                folder_id IN (SELECT id FROM keyword_folders WHERE workspace_id = ${wid})
-                OR first_run_id IN (SELECT id FROM newborn_runs WHERE workspace_id = ${wid})
-                OR EXISTS (
-                  SELECT 1 FROM newborn_run_candidates nrc_ws
-                  JOIN newborn_runs nr_ws ON nr_ws.id = nrc_ws.run_id
-                  WHERE nrc_ws.pin_id = newborn_candidates.pin_id AND nr_ws.workspace_id = ${wid}
-                )
-              )
-            GROUP BY seed_query
-            ORDER BY max_score DESC NULLS LAST, pin_count DESC
-            LIMIT 16;
-          `
-        : sql`
-            SELECT seed_query, COUNT(*)::int AS pin_count, MAX(golden_score)::double precision AS max_score
-            FROM newborn_candidates
-            WHERE seed_query IS NOT NULL AND seed_query <> '' AND stage <> 'discarded'
-              AND (folder_id IS NULL OR folder_id IN (SELECT id FROM keyword_folders WHERE workspace_id = 1))
-              AND (
-                first_run_id IS NULL
-                OR first_run_id IN (SELECT id FROM newborn_runs WHERE workspace_id = 1)
-                OR EXISTS (
-                  SELECT 1 FROM newborn_run_candidates nrc_w1
-                  JOIN newborn_runs nr_w1 ON nr_w1.id = nrc_w1.run_id
-                  WHERE nrc_w1.pin_id = newborn_candidates.pin_id AND nr_w1.workspace_id = 1
-                )
-              )
-            GROUP BY seed_query
-            ORDER BY max_score DESC NULLS LAST, pin_count DESC
-            LIMIT 16;
-          `
+      sql`
+        SELECT seed_query, COUNT(*)::int AS pin_count, MAX(golden_score)::double precision AS max_score
+        FROM newborn_candidates
+        WHERE workspace_id = ${wid}
+          AND seed_query IS NOT NULL
+          AND seed_query <> ''
+          AND stage <> 'discarded'
+        GROUP BY seed_query
+        ORDER BY max_score DESC NULLS LAST, pin_count DESC
+        LIMIT 16;
+      `
     ]);
 
     if (cacheRows?.[0]?.value) {
@@ -415,23 +390,13 @@ export async function fetchNewbornCandidateAccounts(sql, pinIds, { routerOptions
     };
   }
 
-  const rows = wid !== 1
-    ? await sql`
-        SELECT *
-        FROM newborn_candidates
-        WHERE pin_id = ANY(${cleanIds}::text[])
-          AND (
-            folder_id IN (SELECT id FROM keyword_folders WHERE workspace_id = ${wid})
-            OR first_run_id IN (SELECT id FROM newborn_runs WHERE workspace_id = ${wid})
-          )
-        ORDER BY pin_id ASC;
-      `
-    : await sql`
-        SELECT *
-        FROM newborn_candidates
-        WHERE pin_id = ANY(${cleanIds}::text[])
-        ORDER BY pin_id ASC;
-      `;
+  const rows = await sql`
+    SELECT *
+    FROM newborn_candidates
+    WHERE workspace_id = ${wid}
+      AND pin_id = ANY(${cleanIds}::text[])
+    ORDER BY pin_id ASC;
+  `;
 
   if (!Array.isArray(rows) || rows.length === 0) {
     return {
@@ -721,7 +686,8 @@ export async function fetchNewbornCandidateAccounts(sql, pinIds, { routerOptions
           is_hydrated boolean,
           visual_annotations jsonb
         )
-        WHERE nc.pin_id = u.pin_id;
+        WHERE nc.workspace_id = ${wid}
+          AND nc.pin_id = u.pin_id;
       `;
     } catch (err) {
       if (String(err?.code || '') !== '42703') throw err;
@@ -796,7 +762,8 @@ export async function fetchNewbornCandidateAccounts(sql, pinIds, { routerOptions
           is_hydrated boolean,
           visual_annotations jsonb
         )
-        WHERE nc.pin_id = u.pin_id;
+        WHERE nc.workspace_id = ${wid}
+          AND nc.pin_id = u.pin_id;
       `;
     }
   }
