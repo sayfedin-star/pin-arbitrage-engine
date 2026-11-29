@@ -15,7 +15,7 @@ export function getDomainsPageHtml(initialDomain = '', folderId = '') {
   const rawLower = rawDomain.toLowerCase();
   const isOrganicVault = rawLower === 'uploaded by user' || rawLower === 'uploaded-by-user' || rawLower === 'organic';
   const safeInitialDomain = isOrganicVault
-    ? 'Uploaded by user'
+    ? 'uploaded by user'
     : rawDomain.replace(/[^a-zA-Z0-9.-]/g, '').toLowerCase();
   const hasInitialDomain = Boolean(safeInitialDomain);
   const rawFolderId = String(folderId || '').trim();

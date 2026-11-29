@@ -361,7 +361,7 @@ test('P0-3: Mutating /api/domains/* routes enforce auth, 405, reject organic vau
 
 test('P0-4: SSR HTML preserves Organic Vault cleanly, escapes XSS payloads, and studio uses safeColor()', () => {
   const organicHtml = getDomainsPageHtml('Uploaded by user');
-  assert.ok(organicHtml.includes("domainsApp('Uploaded by user')"));
+  assert.ok(organicHtml.includes("domainsApp('uploaded by user')"));
 
   const xssHtml = getDomainsPageHtml("bad.com');alert(1);//");
   assert.equal(xssHtml.includes('alert(1)'), false, 'XSS payload must be stripped from domainsApp initial arg');
@@ -768,7 +768,7 @@ test('Blind-Review P0/P1/P2 fixes: cache poisoning guard, stats secret redaction
   // 2. P0-2: /api/domains/ads-status & /api/domains/enrich-status return 500 with redacted errors
   const secretThrowSql = async (strings) => {
     const q = strings.join(' ');
-    if (q.includes('WITH rollup_stats') || q.includes('FROM domain_intelligence_rollup\n      WHERE domain')) {
+    if (q.includes('WITH rollup_stats') || /FROM domain_intelligence_rollup\s+WHERE\s+(?:LOWER\()?domain/i.test(q)) {
       return [];
     }
     throw new Error('postgres://admin:secretpass@db.internal:5432/prod failed');
@@ -890,7 +890,7 @@ test('Blind-Review P0/P1/P2 fixes: cache poisoning guard, stats secret redaction
   await syncSingleDomainRollup(
     async (strings, ...values) => {
       orgSyncCalls.push({ q: strings.join(' '), values });
-      return [{ domain: 'Uploaded by user' }];
+      return [{ domain: 'uploaded by user' }];
     },
     'Uploaded by user',
     {
@@ -900,6 +900,7 @@ test('Blind-Review P0/P1/P2 fixes: cache poisoning guard, stats secret redaction
     }
   );
   const orgInsert = orgSyncCalls.find((c) => c.q.includes('INSERT INTO domain_intelligence_rollup'));
+  assert.equal(orgInsert.values[0], 'uploaded by user', 'Organic Vault rollup domain must canonicalize to lowercase uploaded by user');
   assert.ok(orgInsert.values.includes('organic_unlinked'));
   assert.equal(orgInsert.values[4], 0, 'Organic Vault unique_urls must stay 0');
 

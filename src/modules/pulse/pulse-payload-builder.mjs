@@ -32,10 +32,13 @@ export function formatPinSummary(p) {
     ? p.effective_24h_gain
     : (effectiveSaves24h > effectiveRepins24h ? effectiveSaves24h : effectiveRepins24h);
 
+  const domLower = String(p.domain || '').trim().toLowerCase();
   const isDomainless = Boolean(
-    !p.domain ||
-    p.domain === 'Uploaded by user' ||
-    p.domain.includes('pinterest.') ||
+    !domLower ||
+    domLower === 'uploaded by user' ||
+    domLower === 'uploaded-by-user' ||
+    domLower === 'organic' ||
+    domLower.includes('pinterest.') ||
     !p.destination_url
   );
 
@@ -498,7 +501,7 @@ export function buildHiddenGemsTelemetry({
     const rawDom = String(p.domain || '').trim();
     const rawDomLower = rawDom.toLowerCase();
     const dom = (!rawDomLower || rawDomLower === 'uploaded by user' || rawDomLower === 'uploaded-by-user' || rawDomLower === 'organic')
-      ? 'Uploaded by user'
+      ? 'uploaded by user'
       : rawDomLower;
     let dEntry = liveDomainMap.get(dom);
     if (!dEntry) {

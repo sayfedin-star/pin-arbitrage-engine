@@ -284,7 +284,7 @@ export async function getCompetitorDetail(sql, competitorIdOrUsername, { generat
             dp.clean_domain,
             (
               ${resolvedPrimaryDomain} = ''
-              OR COALESCE(dp.clean_domain, '') IN ('', 'uploaded by user', 'uploaded-by-user', 'organic', ${resolvedPrimaryDomain})
+              OR LOWER(BTRIM(COALESCE(dp.clean_domain, ''))) IN ('', 'uploaded by user', 'uploaded-by-user', 'organic', ${resolvedPrimaryDomain})
               OR COALESCE(dp.clean_domain, '') ILIKE '%pinterest.%'
               OR COALESCE(dp.clean_domain, '') ILIKE '%pin.it%'
             ) AS is_official_domain,
@@ -372,7 +372,7 @@ export async function getCompetitorDetail(sql, competitorIdOrUsername, { generat
             NULLIF(NULLIF(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(LOWER(TRIM(COALESCE(dp.destination_url, ''))), '^https?://(www\\.)?[^/]+', ''), '[?#].*$', ''), '/+$', ''), ''), '/') AS slug
           FROM direct_pins dp
           WHERE (
-              COALESCE(dp.clean_domain, '') IN ('', 'uploaded by user', 'uploaded-by-user', 'organic', ${resolvedPrimaryDomain})
+              LOWER(BTRIM(COALESCE(dp.clean_domain, ''))) IN ('', 'uploaded by user', 'uploaded-by-user', 'organic', ${resolvedPrimaryDomain})
               OR COALESCE(dp.clean_domain, '') ILIKE '%pinterest.%'
               OR COALESCE(dp.clean_domain, '') ILIKE '%pin.it%'
             )
@@ -930,7 +930,7 @@ export async function listCompetitorAccountPins(sql, competitorIdOrUsername, {
     WHERE dp.board_name IS NOT NULL AND TRIM(dp.board_name) <> ''
       AND (
         ${restrictToPrimaryDomain} = FALSE
-        OR COALESCE(dp.clean_domain, '') IN ('', 'uploaded by user', 'uploaded-by-user', 'organic', ${primaryDomain})
+        OR LOWER(BTRIM(COALESCE(dp.clean_domain, ''))) IN ('', 'uploaded by user', 'uploaded-by-user', 'organic', ${primaryDomain})
         OR dp.clean_domain ILIKE '%pinterest.%'
         OR dp.clean_domain ILIKE '%pin.it%'
       )
@@ -1083,7 +1083,7 @@ export async function listCompetitorAccountPins(sql, competitorIdOrUsername, {
     ) ksp ON TRUE
     WHERE (
         ${restrictToPrimaryDomain} = FALSE
-        OR COALESCE(dp.clean_domain, '') IN ('', 'uploaded by user', 'uploaded-by-user', 'organic', ${primaryDomain})
+        OR LOWER(BTRIM(COALESCE(dp.clean_domain, ''))) IN ('', 'uploaded by user', 'uploaded-by-user', 'organic', ${primaryDomain})
         OR dp.clean_domain ILIKE '%pinterest.%'
         OR dp.clean_domain ILIKE '%pin.it%'
       )
@@ -1207,7 +1207,7 @@ export async function listCompetitorAccountPins(sql, competitorIdOrUsername, {
       FROM direct_pins dp
       WHERE (
           ${restrictToPrimaryDomain} = FALSE
-          OR COALESCE(dp.clean_domain, '') IN ('', 'uploaded by user', 'uploaded-by-user', 'organic', ${primaryDomain})
+          OR LOWER(BTRIM(COALESCE(dp.clean_domain, ''))) IN ('', 'uploaded by user', 'uploaded-by-user', 'organic', ${primaryDomain})
           OR dp.clean_domain ILIKE '%pinterest.%'
           OR dp.clean_domain ILIKE '%pin.it%'
         )
@@ -1427,12 +1427,12 @@ export async function listCompetitorAccountPins(sql, competitorIdOrUsername, {
           ${activeScope} = 'all'
           OR (${activeScope} = 'ecosystem' AND (
             ${primaryDomain} = ''
-            OR COALESCE(dp.clean_domain, '') IN ('', 'uploaded by user', 'uploaded-by-user', 'organic', ${primaryDomain})
+            OR LOWER(BTRIM(COALESCE(dp.clean_domain, ''))) IN ('', 'uploaded by user', 'uploaded-by-user', 'organic', ${primaryDomain})
             OR dp.clean_domain ILIKE '%pinterest.%'
             OR dp.clean_domain ILIKE '%pin.it%'
           ))
           OR (${activeScope} = 'external' AND ${primaryDomain} <> '' AND (
-            COALESCE(dp.clean_domain, '') NOT IN ('', 'uploaded by user', 'uploaded-by-user', 'organic', ${primaryDomain})
+            LOWER(BTRIM(COALESCE(dp.clean_domain, ''))) NOT IN ('', 'uploaded by user', 'uploaded-by-user', 'organic', ${primaryDomain})
             AND dp.clean_domain NOT ILIKE '%pinterest.%'
             AND dp.clean_domain NOT ILIKE '%pin.it%'
           ))
@@ -1611,12 +1611,12 @@ export async function listCompetitorAccountPins(sql, competitorIdOrUsername, {
             ${activeScope} IN ('official', 'all')
             OR (${activeScope} IN ('domain_only', 'ecosystem') AND (
               ${primaryDomain} = ''
-              OR COALESCE(dp.clean_domain, '') IN ('', 'uploaded by user', 'uploaded-by-user', 'organic', ${primaryDomain})
+              OR LOWER(BTRIM(COALESCE(dp.clean_domain, ''))) IN ('', 'uploaded by user', 'uploaded-by-user', 'organic', ${primaryDomain})
               OR dp.clean_domain ILIKE '%pinterest.%'
               OR dp.clean_domain ILIKE '%pin.it%'
             ))
             OR (${activeScope} = 'external' AND ${primaryDomain} <> '' AND (
-              COALESCE(dp.clean_domain, '') NOT IN ('', 'uploaded by user', 'uploaded-by-user', 'organic', ${primaryDomain})
+              LOWER(BTRIM(COALESCE(dp.clean_domain, ''))) NOT IN ('', 'uploaded by user', 'uploaded-by-user', 'organic', ${primaryDomain})
               AND dp.clean_domain NOT ILIKE '%pinterest.%'
               AND dp.clean_domain NOT ILIKE '%pin.it%'
             ))
@@ -1729,7 +1729,7 @@ export async function listCompetitorAccountPins(sql, competitorIdOrUsername, {
         ksp.has_active_serp,
         (
           ${primaryDomain} = ''
-          OR COALESCE(dp.clean_domain, '') IN ('', 'uploaded by user', 'uploaded-by-user', 'organic', ${primaryDomain})
+          OR LOWER(BTRIM(COALESCE(dp.clean_domain, ''))) IN ('', 'uploaded by user', 'uploaded-by-user', 'organic', ${primaryDomain})
           OR dp.clean_domain ILIKE '%pinterest.%'
           OR dp.clean_domain ILIKE '%pin.it%'
         ) AS is_official_domain

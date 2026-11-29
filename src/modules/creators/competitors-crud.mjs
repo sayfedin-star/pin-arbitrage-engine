@@ -433,7 +433,7 @@ export async function trackCompetitor(sql, { username, display_name, account_typ
       account_type = EXCLUDED.account_type,
       tracking_mode = COALESCE(NULLIF(${tracking_mode || ''}, ''), competitor_profiles.tracking_mode, EXCLUDED.tracking_mode),
       is_active = EXCLUDED.is_active,
-      metadata = COALESCE(competitor_profiles.metadata, '{}'::jsonb) || EXCLUDED.metadata,
+      metadata = (CASE WHEN jsonb_typeof(competitor_profiles.metadata) = 'object' THEN competitor_profiles.metadata ELSE '{}'::jsonb END) || (CASE WHEN jsonb_typeof(EXCLUDED.metadata) = 'object' THEN EXCLUDED.metadata ELSE '{}'::jsonb END),
       updated_at = NOW()
     RETURNING *;
   `;
@@ -714,7 +714,7 @@ export async function syncCompetitorProfile(sql, username, cookie = '', options 
       tracking_mode = COALESCE(NULLIF(EXCLUDED.tracking_mode, ''), competitor_profiles.tracking_mode),
       custom_label = CASE WHEN competitor_profiles.custom_label IS NULL OR competitor_profiles.custom_label = '' THEN EXCLUDED.custom_label ELSE competitor_profiles.custom_label END,
       source_folder_id = COALESCE(competitor_profiles.source_folder_id, EXCLUDED.source_folder_id),
-      metadata = COALESCE(competitor_profiles.metadata, '{}'::jsonb) || ${JSON.stringify(metaUpdate)}::jsonb,
+      metadata = (CASE WHEN jsonb_typeof(competitor_profiles.metadata) = 'object' THEN competitor_profiles.metadata ELSE '{}'::jsonb END) || ${JSON.stringify(metaUpdate)}::jsonb,
       last_synced_at = NOW(),
       updated_at = NOW()
     RETURNING
@@ -793,7 +793,7 @@ export async function syncCompetitorProfile(sql, username, cookie = '', options 
         follower_count = CASE WHEN EXCLUDED.follower_count > 0 THEN EXCLUDED.follower_count ELSE competitor_history_snapshots.follower_count END,
         total_pins = GREATEST(competitor_history_snapshots.total_pins, EXCLUDED.total_pins),
         total_boards = GREATEST(competitor_history_snapshots.total_boards, EXCLUDED.total_boards),
-        metadata = COALESCE(competitor_history_snapshots.metadata, '{}'::jsonb) || ${JSON.stringify(pinAgg)}::jsonb
+        metadata = (CASE WHEN jsonb_typeof(competitor_history_snapshots.metadata) = 'object' THEN competitor_history_snapshots.metadata ELSE '{}'::jsonb END) || ${JSON.stringify(pinAgg)}::jsonb
       WHERE 
         competitor_history_snapshots.monthly_reach IS DISTINCT FROM EXCLUDED.monthly_reach
         OR competitor_history_snapshots.profile_views IS DISTINCT FROM EXCLUDED.profile_views
@@ -1250,7 +1250,7 @@ export async function saveCompetitorRules(sql, competitorId, newRules = {}) {
   const [updated] = await sql`
     UPDATE competitor_profiles
     SET 
-      metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('qualification_rules', ${JSON.stringify(sanitizedRules)}::jsonb),
+      metadata = (CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END) || jsonb_build_object('qualification_rules', ${JSON.stringify(sanitizedRules)}::jsonb),
       updated_at = NOW()
     WHERE id = ${numericId}
     RETURNING id, username, metadata->'qualification_rules' AS rules;

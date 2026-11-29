@@ -278,7 +278,7 @@ export async function searchMultiEntityAutocomplete(sql, {
             r.age_years
           FROM domain_intelligence_rollup r
           WHERE r.total_pins > 0
-            AND r.domain <> 'Uploaded by user'
+            AND LOWER(r.domain) <> 'uploaded by user'
             AND LOWER(r.domain) LIKE ${norm.matchPattern} ESCAPE '\\'
             AND (
               ${wid}::int = 1

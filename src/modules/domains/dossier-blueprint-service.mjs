@@ -330,7 +330,7 @@ export async function getDomainDeepDossier(sql, rawDomain, { folderId = null, ke
     rawDomain.trim().toLowerCase() === 'uploaded-by-user' ||
     rawDomain.trim().toLowerCase() === 'organic'
   );
-  const cleanDomain = isOrganicVault ? 'Uploaded by user' : normalizeCleanDomain(rawDomain);
+  const cleanDomain = isOrganicVault ? 'uploaded by user' : normalizeCleanDomain(rawDomain);
   if (!cleanDomain) throw new Error('Valid domain is required.');
 
   const fId = folderId && !isNaN(Number(folderId)) ? Number(folderId) : null;
@@ -350,14 +350,14 @@ export async function getDomainDeepDossier(sql, rawDomain, { folderId = null, ke
   };
 
   const organicAgeStub = {
-    domain: 'Uploaded by user',
+    domain: 'uploaded by user',
     age_days: null,
     age_years: null,
     age_status: 'organic_unlinked',
     lookup_status: 'organic_vault'
   };
   const organicAdStub = {
-    domain: 'Uploaded by user',
+    domain: 'uploaded by user',
     current_ad_network: 'unmonetized',
     ad_network: 'unmonetized',
     ad_network_history: [],

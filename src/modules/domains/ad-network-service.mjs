@@ -746,7 +746,7 @@ export async function getDatabaseMonetizationStats(sql) {
         COUNT(*) FILTER (WHERE ad_network = 'failed')::int AS failed_count,
         COUNT(*) FILTER (WHERE ad_switched_at IS NOT NULL)::int AS switched_count
       FROM domain_intelligence_rollup
-      WHERE domain <> 'Uploaded by user'
+      WHERE LOWER(domain) <> 'uploaded by user'
         AND COALESCE(age_status, '') <> 'organic_unlinked';
     `.catch(() => []);
 
@@ -815,7 +815,7 @@ export async function getDatabaseMonetizationStats(sql) {
           COUNT(*) FILTER (WHERE ad_switched_at IS NOT NULL)::int AS switched_count
         FROM domain_intelligence_rollup
         WHERE ad_network IS NOT NULL AND ad_network <> 'unchecked'
-          AND domain <> 'Uploaded by user'
+          AND LOWER(domain) <> 'uploaded by user'
           AND COALESCE(age_status, '') <> 'organic_unlinked'
       )
       SELECT

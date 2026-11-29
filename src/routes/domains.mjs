@@ -476,7 +476,7 @@ export async function handleDomainsRoutes(routeCtx) {
       const numericWid = Number(workspaceId) || 1;
       const rawDomain = domain.trim();
       const isOrganicVault = isOrganicVaultName(rawDomain);
-      const cleanDomain = isOrganicVault ? 'Uploaded by user' : normalizeCleanDomain(rawDomain);
+      const cleanDomain = isOrganicVault ? 'uploaded by user' : normalizeCleanDomain(rawDomain);
       if (!cleanDomain || (!isOrganicVault && !cleanDomain.includes('.'))) {
         return jsonResponse({ error: 'Valid domain is required' }, 400);
       }
@@ -530,7 +530,7 @@ export async function handleDomainsRoutes(routeCtx) {
       const numericWid = Number(workspaceId) || 1;
       const rawDomain = domain.trim();
       const isOrganicVault = isOrganicVaultName(rawDomain);
-      const cleanDomain = isOrganicVault ? 'Uploaded by user' : normalizeCleanDomain(rawDomain);
+      const cleanDomain = isOrganicVault ? 'uploaded by user' : normalizeCleanDomain(rawDomain);
       if (!cleanDomain || (!isOrganicVault && !cleanDomain.includes('.'))) {
         return jsonResponse({ error: 'Valid domain is required' }, 400);
       }

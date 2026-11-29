@@ -353,10 +353,13 @@ export async function getGlobal24hPulseService(sql, env, options = {}) {
         : 1.0;
 
       // True Domainless Viral Pins: true ONLY when no authentic external domain [Fix 2.5 SSOT]
+      const domLower = String(p.domain || '').trim().toLowerCase();
       const isDomainless = Boolean(
-        !p.domain ||
-        p.domain === 'Uploaded by user' ||
-        p.domain.includes('pinterest.') ||
+        !domLower ||
+        domLower === 'uploaded by user' ||
+        domLower === 'uploaded-by-user' ||
+        domLower === 'organic' ||
+        domLower.includes('pinterest.') ||
         !p.destination_url
       );
       p.is_domainless_viral = isDomainless;

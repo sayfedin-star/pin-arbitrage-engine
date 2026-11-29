@@ -455,7 +455,7 @@ export function parsePinCandidate(pin, seedPinId, parentEntity = null, utilityWe
     const domainName = cleanString(pin.domain) || cleanString(pin.link_domain?.id);
     if (boardName) {
       title = `${boardName} Idea`;
-    } else if (domainName && domainName !== 'Uploaded by user') {
+    } else if (domainName && !['uploaded by user', 'uploaded-by-user', 'organic'].includes(domainName.toLowerCase())) {
       title = `Content via ${domainName}`;
     } else if (pin.is_video || pin.story_pin_data) {
       title = `[Video Pin without Title]`;
@@ -467,7 +467,10 @@ export function parsePinCandidate(pin, seedPinId, parentEntity = null, utilityWe
   const creatorLinkMeta = extractCreatorAndLinkMeta(pin);
   const rawDomain = cleanString(pin.domain) || cleanString(pin.link_domain?.id) || cleanString(pin.link);
   const cleanDomain = creatorLinkMeta.clean_domain || normalizeCleanDomain(rawDomain, { strictFqdn: true }) || null;
-  const domain = cleanDomain || rawDomain || 'Uploaded by user';
+  const normalizedRawDomain = rawDomain && !['uploaded by user', 'uploaded-by-user', 'organic'].includes(rawDomain.toLowerCase())
+    ? rawDomain.toLowerCase()
+    : '';
+  const domain = cleanDomain || normalizedRawDomain || 'uploaded by user';
 
   // Pre-classification check: reject non-culinary candidates only if cluster is culinary
   if ((seedClusterType === 'BAKERY_DESSERT' || seedClusterType === 'CULINARY') && !isCulinaryCandidate(title, domain, pin.description || '')) {
@@ -1509,8 +1512,16 @@ export function evaluatePinGraphCandidateRules(candidate, rules = {}) {
 
   if (rules?.linkless_only === true) {
     const dest = String(candidate.destination_url || '').trim();
-    const dom = String(candidate.clean_domain || candidate.domain || '').trim();
-    if (dest.length > 0 || dom.length > 0) return false;
+    const dom = String(candidate.clean_domain || candidate.domain || '').trim().toLowerCase();
+    const isLinklessDomain =
+      !dom ||
+      dom === 'uploaded by user' ||
+      dom === 'uploaded-by-user' ||
+      dom === 'organic' ||
+      dom === 'pinterest.com' ||
+      dom === 'www.pinterest.com' ||
+      dom === 'pin.it';
+    if (dest.length > 0 || !isLinklessDomain) return false;
   }
   return true;
 }

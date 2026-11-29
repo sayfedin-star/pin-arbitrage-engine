@@ -699,7 +699,7 @@ export async function queryKPIs(sql, folderIdNum = null, wid = 1) {
             SELECT
               COUNT(DISTINCT ump.pin_id)::bigint AS active_pins_24h,
               COUNT(DISTINCT CASE
-                WHEN LOWER(BTRIM(COALESCE(ump.clean_domain, ''))) IN ('', 'uploaded by user', 'uploaded-by-user', 'organic') THEN 'Uploaded by user'
+                WHEN LOWER(BTRIM(COALESCE(ump.clean_domain, ''))) IN ('', 'uploaded by user', 'uploaded-by-user', 'organic') THEN 'uploaded by user'
                 ELSE LOWER(BTRIM(ump.clean_domain))
               END)::bigint AS active_domains_24h,
               COUNT(DISTINCT NULLIF(BTRIM(ump.creator_username), ''))::bigint AS active_creators_24h,
@@ -719,7 +719,7 @@ export async function queryKPIs(sql, folderIdNum = null, wid = 1) {
             SELECT
               COUNT(DISTINCT ump.pin_id)::bigint AS active_pins_24h,
               COUNT(DISTINCT CASE
-                WHEN LOWER(BTRIM(COALESCE(ump.clean_domain, ''))) IN ('', 'uploaded by user', 'uploaded-by-user', 'organic') THEN 'Uploaded by user'
+                WHEN LOWER(BTRIM(COALESCE(ump.clean_domain, ''))) IN ('', 'uploaded by user', 'uploaded-by-user', 'organic') THEN 'uploaded by user'
                 ELSE LOWER(BTRIM(ump.clean_domain))
               END)::bigint AS active_domains_24h,
               COUNT(DISTINCT NULLIF(BTRIM(ump.creator_username), ''))::bigint AS active_creators_24h,
@@ -795,7 +795,7 @@ export async function queryKPIs(sql, folderIdNum = null, wid = 1) {
         SELECT
           COUNT(DISTINCT ump.pin_id)::bigint AS active_pins_24h,
           COUNT(DISTINCT CASE
-            WHEN LOWER(BTRIM(COALESCE(ump.clean_domain, ''))) IN ('', 'uploaded by user', 'uploaded-by-user', 'organic') THEN 'Uploaded by user'
+            WHEN LOWER(BTRIM(COALESCE(ump.clean_domain, ''))) IN ('', 'uploaded by user', 'uploaded-by-user', 'organic') THEN 'uploaded by user'
             ELSE LOWER(BTRIM(ump.clean_domain))
           END)::bigint AS active_domains_24h,
           COUNT(DISTINCT NULLIF(BTRIM(ump.creator_username), ''))::bigint AS active_creators_24h,

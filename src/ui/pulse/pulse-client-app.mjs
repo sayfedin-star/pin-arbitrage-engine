@@ -439,7 +439,8 @@ export function getPulseClientAppScript() {
             list = mergeUnique(this.keyword_vacuums_and_bridges.bridge_pins, matchedBridges);
           } else if (rf === 'domainless') {
             var matchedDomainless = list.filter(function(p) {
-              return !p.domain || p.domain === 'Uploaded by user' || p.domain.includes('pinterest.') || !p.destination_url;
+              var domLower = String(p.domain || '').trim().toLowerCase();
+              return !domLower || domLower === 'uploaded by user' || domLower === 'uploaded-by-user' || domLower === 'organic' || domLower.includes('pinterest.') || !p.destination_url;
             });
             list = mergeUnique(this.hidden_gems_telemetry.domainless_viral_pins, matchedDomainless);
           } else if (rf === 'vault') {
@@ -668,7 +669,8 @@ export function getPulseClientAppScript() {
             var p = candidates[i];
             if (p && p.pin_id && !seen.has(p.pin_id)) {
               seen.add(p.pin_id);
-              var isDomainless = Boolean(p.is_domainless_viral || (!p.domain || p.domain === 'Uploaded by user' || p.domain.includes('pinterest.') || !p.destination_url));
+              var domLower = String(p.domain || '').trim().toLowerCase();
+              var isDomainless = Boolean(p.is_domainless_viral || (!domLower || domLower === 'uploaded by user' || domLower === 'uploaded-by-user' || domLower === 'organic' || domLower.includes('pinterest.') || !p.destination_url));
               if (isDomainless) {
                 list.push(p);
               }

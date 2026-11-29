@@ -600,7 +600,7 @@ export async function getDatabaseEnrichmentStats(sql) {
         (COUNT(*) - COUNT(*) FILTER (WHERE age_status IN ('resolved', 'failed') OR age_days IS NOT NULL))::int AS unchecked_domains,
         ROUND((COUNT(*) FILTER (WHERE age_status IN ('resolved', 'failed') OR age_days IS NOT NULL)::numeric / GREATEST(1, COUNT(*))) * 100, 1) AS percent_complete
       FROM domain_intelligence_rollup
-      WHERE domain <> 'Uploaded by user'
+      WHERE LOWER(domain) <> 'uploaded by user'
         AND COALESCE(age_status, '') <> 'organic_unlinked';
     `.catch(() => []);
 

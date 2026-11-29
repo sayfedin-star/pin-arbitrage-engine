@@ -826,7 +826,7 @@ export function getPulseStudioViewsHtml() {
                     
                     <!-- Destination URL status [Bug 5 Fix] -->
                     <div class="text-[10px] text-slate-500 dark:text-slate-400 font-mono" 
-                         x-text="formatNumber(gem.save_count || 0) + ' saves · ' + ((!gem.domain || gem.domain === 'Uploaded by user' || gem.domain.includes('pinterest.') || !gem.destination_url) ? 'Uploaded by user (Ripe for Blog Hijack)' : gem.domain)"></div>
+                         x-text="formatNumber(gem.save_count || 0) + ' saves · ' + ((!gem.domain || ['uploaded by user', 'uploaded-by-user', 'organic'].includes(String(gem.domain).trim().toLowerCase()) || String(gem.domain).toLowerCase().includes('pinterest.') || !gem.destination_url) ? 'Uploaded by user (Ripe for Blog Hijack)' : gem.domain)"></div>
                     
                     <div class="text-[9.5px] font-mono text-rose-600 dark:text-rose-400 font-bold"
                          x-text="formatVelocity(gem.daily_save_velocity || gem.delta_saves_24h || 0) + ' save velocity'"></div>

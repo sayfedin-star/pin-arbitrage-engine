@@ -71,7 +71,7 @@ export function buildDomainAggregationCtes({
     ? sqlFrag`
         SELECT
           CASE
-            WHEN LOWER(TRIM(COALESCE(ump.clean_domain, ''))) IN ('', 'uploaded by user', 'uploaded-by-user', 'organic') THEN 'Uploaded by user'
+            WHEN LOWER(TRIM(COALESCE(ump.clean_domain, ''))) IN ('', 'uploaded by user', 'uploaded-by-user', 'organic') THEN 'uploaded by user'
             ELSE LOWER(TRIM(COALESCE(ump.clean_domain, '')))
           END AS clean_domain,
           ump.pin_id,
@@ -92,7 +92,7 @@ export function buildDomainAggregationCtes({
       ? sqlFrag`
         SELECT
           CASE
-            WHEN LOWER(TRIM(COALESCE(ump.clean_domain, ''))) IN ('', 'uploaded by user', 'uploaded-by-user', 'organic') THEN 'Uploaded by user'
+            WHEN LOWER(TRIM(COALESCE(ump.clean_domain, ''))) IN ('', 'uploaded by user', 'uploaded-by-user', 'organic') THEN 'uploaded by user'
             ELSE LOWER(TRIM(COALESCE(ump.clean_domain, '')))
           END AS clean_domain,
           ump.pin_id,
@@ -115,7 +115,7 @@ export function buildDomainAggregationCtes({
       : sqlFrag`
         SELECT
           CASE
-            WHEN LOWER(TRIM(COALESCE(ump.clean_domain, ''))) IN ('', 'uploaded by user', 'uploaded-by-user', 'organic') THEN 'Uploaded by user'
+            WHEN LOWER(TRIM(COALESCE(ump.clean_domain, ''))) IN ('', 'uploaded by user', 'uploaded-by-user', 'organic') THEN 'uploaded by user'
             ELSE LOWER(TRIM(COALESCE(ump.clean_domain, '')))
           END AS clean_domain,
           scoped_pins.pin_id,
@@ -174,7 +174,7 @@ export function buildDomainAggregationCtes({
           AND (${searchPattern}::text IS NULL OR LOWER(clean_domain) LIKE LOWER(${searchPattern}) ESCAPE '\\')
           AND (${pillar} <> 'competitors' OR clean_domain IN (
             SELECT CASE
-              WHEN LOWER(TRIM(COALESCE(ump.clean_domain, ''))) IN ('', 'uploaded by user', 'uploaded-by-user', 'organic') THEN 'Uploaded by user'
+              WHEN LOWER(TRIM(COALESCE(ump.clean_domain, ''))) IN ('', 'uploaded by user', 'uploaded-by-user', 'organic') THEN 'uploaded by user'
               ELSE LOWER(TRIM(COALESCE(ump.clean_domain, '')))
             END
             FROM competitor_board_pins cbp
@@ -250,7 +250,7 @@ export function buildDomainAggregationCtes({
         )::int AS total_pins,
         COUNT(DISTINCT dp.pin_id) FILTER (WHERE dp.is_serp_ranked = FALSE)::int AS catalog_only_pins,
         CASE
-          WHEN dp.clean_domain = 'Uploaded by user' THEN 0
+          WHEN LOWER(dp.clean_domain) = 'uploaded by user' THEN 0
           ELSE GREATEST(
             1,
             COALESCE(
@@ -368,11 +368,11 @@ export function buildDomainAggregationCtes({
           ELSE dir.age_years
         END AS age_years,
         CASE
-          WHEN da.domain = 'Uploaded by user' THEN 'organic_unlinked'
+          WHEN LOWER(da.domain) = 'uploaded by user' THEN 'organic_unlinked'
           ELSE COALESCE(NULLIF(dir.age_status, 'unchecked'), NULLIF(dir.lookup_status, 'pending'), dir.age_status)
         END AS age_status,
         CASE
-          WHEN da.domain = 'Uploaded by user' THEN 'unmonetized'
+          WHEN LOWER(da.domain) = 'uploaded by user' THEN 'unmonetized'
           ELSE COALESCE(dir.ad_network, 'unchecked')
         END AS ad_network,
         dir.ad_manager_domain,
@@ -768,7 +768,7 @@ export async function refreshDomainIntelligenceRollup(sql) {
       WHERE NOT EXISTS (
         SELECT 1 FROM universal_master_pins ump
         WHERE ump.clean_domain = dir.domain
-           OR (dir.domain = 'Uploaded by user' AND LOWER(TRIM(COALESCE(ump.clean_domain, ''))) IN ('', 'uploaded by user', 'uploaded-by-user', 'organic'))
+           OR (LOWER(dir.domain) = 'uploaded by user' AND LOWER(TRIM(COALESCE(ump.clean_domain, ''))) IN ('', 'uploaded by user', 'uploaded-by-user', 'organic'))
       )
       AND NOT EXISTS (
         SELECT 1 FROM folder_pinned_domains fpd
@@ -803,7 +803,7 @@ export async function syncSingleDomainRollup(sql, cleanDomain, dossierData, opti
   if (options?.folderId || dossierData?.folderId || options?.keywordId || dossierData?.keywordId) return null;
 
   const isOrganicVault = String(cleanDomain).trim().toLowerCase() === 'uploaded by user' || String(cleanDomain).trim().toLowerCase() === 'uploaded-by-user' || String(cleanDomain).trim().toLowerCase() === 'organic';
-  const canonicalDomain = isOrganicVault ? 'Uploaded by user' : cleanDomain;
+  const canonicalDomain = isOrganicVault ? 'uploaded by user' : cleanDomain;
 
   const ageInfo = dossierData.age_info || {};
   const adInfo = dossierData.ad_info || {};

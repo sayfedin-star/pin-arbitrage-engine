@@ -837,7 +837,11 @@ export async function importRawJsonClusterDataService(targetSql, { seedPinId, pa
       const title = (p.title || p.grid_title || p.auto_alt_text || p.description || '').slice(0, 255).trim() || `Pin ${candidatePinId}`;
       const rawDomain = p.domain || p.link_domain?.id || p.link || '';
       const cleanDomain = creatorLinkMeta.clean_domain || normalizeCleanDomain(rawDomain, { strictFqdn: true }) || null;
-      const domain = cleanDomain || p.domain || p.link_domain?.id || 'Uploaded by user';
+      const fallbackDom = String(p.domain || p.link_domain?.id || '').trim();
+      const normalizedFallbackDom = fallbackDom && !['uploaded by user', 'uploaded-by-user', 'organic'].includes(fallbackDom.toLowerCase())
+        ? fallbackDom.toLowerCase()
+        : '';
+      const domain = cleanDomain || normalizedFallbackDom || 'uploaded by user';
       const rawColor = (p.dominant_color && typeof p.dominant_color === 'string') ? p.dominant_color.trim() : '';
       const dominantColor = (rawColor && rawColor.toLowerCase() !== '#888888') ? rawColor : null;
       const saves = Number(p.aggregated_pin_data?.aggregated_stats?.saves ?? p.save_count ?? p.saves ?? 0);

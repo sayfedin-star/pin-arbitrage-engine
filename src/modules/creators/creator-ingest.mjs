@@ -496,7 +496,7 @@ export async function syncCompetitorPins(sql, competitorId, username, { mode = '
 
   await sql`
     UPDATE competitor_profiles
-    SET last_harvest_metadata = COALESCE(competitor_profiles.last_harvest_metadata, '{}'::jsonb) || ${JSON.stringify(harvestMeta)}::jsonb,
+    SET last_harvest_metadata = (CASE WHEN jsonb_typeof(competitor_profiles.last_harvest_metadata) = 'object' THEN competitor_profiles.last_harvest_metadata ELSE '{}'::jsonb END) || ${JSON.stringify(harvestMeta)}::jsonb,
         last_synced_at = NOW(),
         updated_at = NOW()
     WHERE LOWER(username) = ${cleanUsername} OR id = ${isNaN(numericId) ? -1 : numericId};

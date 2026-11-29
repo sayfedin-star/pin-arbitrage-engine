@@ -19,25 +19,6 @@ const __dirname = path.dirname(__filename);
 
 // Auto-load .env in Node runtime (skipped in test mode to prevent live DB side effects)
 const isTestRuntime = process.env.NODE_ENV === 'test' || process.env.ENVIRONMENT === 'test';
-const envPath = path.resolve(process.cwd(), '.env');
-if (!isTestRuntime && fs.existsSync(envPath)) {
-  try {
-    const content = fs.readFileSync(envPath, 'utf8');
-    for (const line of content.split('\n')) {
-      const trimmed = line.trim();
-      if (trimmed && !trimmed.startsWith('#') && trimmed.includes('=')) {
-        const idx = trimmed.indexOf('=');
-        const k = trimmed.slice(0, idx).trim();
-        let v = trimmed.slice(idx + 1).trim();
-        if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) {
-          v = v.slice(1, -1);
-        }
-        if (!process.env[k]) process.env[k] = v;
-      }
-    }
-  } catch (_) {}
-}
-
 if (!isTestRuntime && typeof process.loadEnvFile === 'function') {
   try { process.loadEnvFile(); } catch (_) {}
 }
@@ -331,6 +312,229 @@ export function findAppliedMigration(appliedMap, migration) {
 }
 
 /**
+ * Parses a migration version/filename prefix (e.g. '027a', '027b_concurrent_index_hygiene.sql')
+ * into numeric prefix + lowercase alphabetic suffix for deterministic sorting and cap comparisons.
+ */
+function parseVersionParts(raw) {
+  const token = String(raw || '').trim().split('_')[0].replace(/\.sql$/i, '');
+  const match = token.match(/^(\d+)([a-z]*)$/i);
+  if (!match) return { num: NaN, suffix: '' };
+  return { num: parseInt(match[1], 10), suffix: match[2].toLowerCase() };
+}
+
+/**
+ * Strips SQL comments (and optionally quoted literals / dollar-quoted bodies)
+ * while respecting PostgreSQL lexical rules (nested block comments, E'...' escapes, $tag$...$tag$).
+ */
+function stripSqlCommentsAndLiterals(sqlText, { stripQuotedLiterals = true, stripDollarQuotes = true } = {}) {
+  let out = '';
+  let inSingleQuote = false;
+  let inEscapeString = false;
+  let inDoubleQuote = false;
+  let inDollarQuote = false;
+  let dollarTag = '';
+  let inLineComment = false;
+  let blockCommentDepth = 0;
+
+  const len = sqlText.length;
+  for (let i = 0; i < len; i++) {
+    const char = sqlText[i];
+    const nextChar = i + 1 < len ? sqlText[i + 1] : '';
+
+    if (inLineComment) {
+      if (char === '\n') {
+        inLineComment = false;
+        out += '\n';
+      }
+      continue;
+    }
+
+    if (blockCommentDepth > 0) {
+      if (char === '/' && nextChar === '*') {
+        blockCommentDepth++;
+        i++;
+        continue;
+      }
+      if (char === '*' && nextChar === '/') {
+        blockCommentDepth--;
+        if (blockCommentDepth === 0) out += ' ';
+        i++;
+        continue;
+      }
+      continue;
+    }
+
+    if (inDollarQuote) {
+      if (char === '$' && sqlText.startsWith(dollarTag, i)) {
+        i += dollarTag.length - 1;
+        inDollarQuote = false;
+        dollarTag = '';
+        out += ' ';
+        continue;
+      }
+      if (!stripDollarQuotes) out += char;
+      continue;
+    }
+
+    if (inSingleQuote) {
+      if (inEscapeString && char === '\\' && i + 1 < len) {
+        if (!stripQuotedLiterals) out += char + nextChar;
+        i++;
+        continue;
+      }
+      if (char === "'" && nextChar === "'") {
+        if (!stripQuotedLiterals) out += "''";
+        i++;
+        continue;
+      }
+      if (char === "'") {
+        inSingleQuote = false;
+        inEscapeString = false;
+        out += stripQuotedLiterals ? ' ' : "'";
+        continue;
+      }
+      if (!stripQuotedLiterals) out += char;
+      continue;
+    }
+
+    if (inDoubleQuote) {
+      if (char === '"' && nextChar === '"') {
+        if (!stripQuotedLiterals) out += '""';
+        i++;
+        continue;
+      }
+      if (char === '"') {
+        inDoubleQuote = false;
+        out += stripQuotedLiterals ? ' ' : '"';
+        continue;
+      }
+      if (!stripQuotedLiterals) out += char;
+      continue;
+    }
+
+    if (char === '-' && nextChar === '-') {
+      inLineComment = true;
+      out += ' ';
+      i++;
+      continue;
+    }
+
+    if (char === '/' && nextChar === '*') {
+      blockCommentDepth = 1;
+      i++;
+      continue;
+    }
+
+    if (char === '$') {
+      const match = sqlText.slice(i).match(/^(\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$)/);
+      if (match) {
+        dollarTag = match[1];
+        inDollarQuote = true;
+        i += dollarTag.length - 1;
+        out += ' ';
+        continue;
+      }
+    }
+
+    if (char === "'") {
+      const prev = i > 0 ? sqlText[i - 1] : '';
+      const prev2 = i > 1 ? sqlText[i - 2] : '';
+      inEscapeString = (prev === 'E' || prev === 'e') && !/[A-Za-z0-9_$]/.test(prev2);
+      inSingleQuote = true;
+      out += stripQuotedLiterals ? ' ' : "'";
+      continue;
+    }
+
+    if (char === '"') {
+      inDoubleQuote = true;
+      out += stripQuotedLiterals ? ' ' : '"';
+      continue;
+    }
+
+    out += char;
+  }
+
+  return out;
+}
+
+function isConcurrentlyStatement(stmt) {
+  const clean = stripSqlCommentsAndLiterals(stmt, { stripQuotedLiterals: true, stripDollarQuotes: true });
+  return /\b(?:CREATE\s+(?:UNIQUE\s+)?INDEX|DROP\s+INDEX|REFRESH\s+MATERIALIZED\s+VIEW|REINDEX\s+(?:INDEX|TABLE|SCHEMA|DATABASE|SYSTEM))\s+CONCURRENTLY\b/i.test(clean);
+}
+
+function isDmlStatement(stmt) {
+  const cleanTop = stripSqlCommentsAndLiterals(stmt, { stripQuotedLiterals: true, stripDollarQuotes: true }).trim();
+  if (/^DO\b/i.test(cleanTop)) return true;
+  const cleanWithBodies = stripSqlCommentsAndLiterals(stmt, { stripQuotedLiterals: true, stripDollarQuotes: false });
+  return /\b(?:INSERT\s+INTO|UPDATE\s+(?:ONLY\s+)?[a-zA-Z_"][\s\S]*?\bSET\b|DELETE\s+FROM|MERGE\s+INTO|TRUNCATE\s+(?:TABLE\s+)?[a-zA-Z_"])/i.test(cleanWithBodies);
+}
+
+function isStandaloneTransactionControl(stmt) {
+  const clean = stripSqlCommentsAndLiterals(stmt, { stripQuotedLiterals: false, stripDollarQuotes: true }).trim();
+  return /^(?:BEGIN(?:\s+(?:WORK|TRANSACTION|ISOLATION|READ|DEFERRABLE|NOT\s+DEFERRABLE)[\s\S]*)?|START\s+TRANSACTION\b[\s\S]*|COMMIT(?:\s+(?:WORK|TRANSACTION)[\s\S]*)?)$/i.test(clean);
+}
+
+function hasDeleteSchemaMigrations(stmt) {
+  const clean = stripSqlCommentsAndLiterals(stmt, { stripQuotedLiterals: false, stripDollarQuotes: false });
+  return /\bDELETE\s+FROM\s+(?:public\.)?"?schema_migrations"?\b/i.test(clean);
+}
+
+/**
+ * Static pre-flight guard for new migrations (>= 027).
+ * Rejects CRLF line endings, mixed CONCURRENTLY + DML, embedded BEGIN/COMMIT,
+ * and destructive DELETE FROM schema_migrations statements.
+ */
+export function validateMigrationContent(migration, content, { minStrictVersion = 27 } = {}) {
+  const label = migration?.filename || migration?.version || '<unknown>';
+  const parts = parseVersionParts(migration?.version || migration?.filename || '');
+  const numVersion = Number.isFinite(migration?.numericPrefix)
+    ? migration.numericPrefix
+    : parts.num;
+
+  if (!Number.isFinite(numVersion) || numVersion < minStrictVersion) {
+    return { valid: true, errors: [], skippedStrict: true };
+  }
+
+  const errors = [];
+  const raw = String(content || '');
+
+  if (/\r\n|\r/.test(raw)) {
+    errors.push(`Migration ${label} contains CRLF/CR line endings; LF-only is required for migrations >= 027.`);
+  }
+
+  const statements = splitSqlStatements(raw);
+  let hasConcurrently = false;
+  let hasDml = false;
+
+  for (const stmt of statements) {
+    if (isStandaloneTransactionControl(stmt)) {
+      errors.push(`Migration ${label} contains embedded BEGIN/COMMIT transaction control; migrate.mjs manages transactions automatically.`);
+    }
+    if (hasDeleteSchemaMigrations(stmt)) {
+      errors.push(`Migration ${label} contains forbidden DELETE FROM schema_migrations statement.`);
+    }
+    if (isConcurrentlyStatement(stmt)) {
+      hasConcurrently = true;
+    }
+    if (isDmlStatement(stmt)) {
+      hasDml = true;
+    }
+  }
+
+  if (hasConcurrently && hasDml) {
+    errors.push(`Migration ${label} mixes CONCURRENTLY statements with DML; split transactional DML and pure CONCURRENTLY indexes into separate files.`);
+  }
+
+  if (errors.length > 0) {
+    throw new Error(`Migration pre-flight validation failed for ${label}:\n  - ${errors.join('\n  - ')}`);
+  }
+
+  return { valid: true, errors: [], skippedStrict: false, hasConcurrently, statementsCount: statements.length };
+}
+
+export const MIGRATION_ADVISORY_LOCK_ID = 706165027;
+
+/**
  * Discovers and naturally sorts SQL migration files in the migrations directory,
  * computing exact SHA-256 checksums for each file.
  */
@@ -339,23 +543,24 @@ export function getMigrationFiles(migrationsDir = path.join(__dirname, 'migratio
   const files = fs.readdirSync(migrationsDir)
     .filter(f => f.endsWith('.sql'))
     .sort((a, b) => {
-      const numA = parseInt(a.split('_')[0], 10);
-      const numB = parseInt(b.split('_')[0], 10);
-      if (!isNaN(numA) && !isNaN(numB) && numA !== numB) {
-        return numA - numB;
+      const pa = parseVersionParts(a);
+      const pb = parseVersionParts(b);
+      if (!isNaN(pa.num) && !isNaN(pb.num)) {
+        if (pa.num !== pb.num) return pa.num - pb.num;
+        if (pa.suffix !== pb.suffix) return pa.suffix < pb.suffix ? -1 : 1;
       }
-      return a.localeCompare(b);
+      return a < b ? -1 : (a > b ? 1 : 0);
     });
 
   return files.map(filename => {
     const filepath = path.join(migrationsDir, filename);
     const content = fs.readFileSync(filepath, 'utf8');
     const checksum = calculateChecksum(content);
-    const numPrefix = parseInt(filename.split('_')[0], 10);
-    const numericPrefix = isNaN(numPrefix) ? null : numPrefix;
-    const match = filename.match(/^(\d+)_(.*)\.sql$/i);
+    const parts = parseVersionParts(filename);
+    const numericPrefix = isNaN(parts.num) ? null : parts.num;
+    const match = filename.match(/^(\d+[a-z]*)_(.*)\.sql$/i);
     const stem = filename.replace(/\.sql$/i, '');
-    const version = match ? match[1] : stem;
+    const version = match ? match[1].toLowerCase() : stem;
     const name = match ? match[2] : stem;
     return {
       filename,
@@ -371,6 +576,7 @@ export function getMigrationFiles(migrationsDir = path.join(__dirname, 'migratio
 
 const MIGRATION_CLIENT_OPTIONS = Object.freeze({
   max: 1,
+  max_lifetime: false,
   applicationName: 'pae-migrate',
   connection: {
     statement_timeout: 300000,
@@ -383,6 +589,7 @@ const MIGRATION_CLIENT_OPTIONS = Object.freeze({
  */
 export async function applyMigration(sql, migration, { dryRun = false, maxRetries = 3 } = {}) {
   const content = fs.readFileSync(migration.filepath, 'utf8');
+  validateMigrationContent(migration, content);
   const checksum = calculateChecksum(content);
 
   if (dryRun) {
@@ -391,17 +598,19 @@ export async function applyMigration(sql, migration, { dryRun = false, maxRetrie
   }
 
   const statements = splitSqlStatements(content);
-  const hasConcurrently = statements.some((stmt) => {
-    const clean = stmt.replace(/\/\*[\s\S]*?\*\//g, '').replace(/--.*$/gm, '');
-    return /\b(?:CREATE\s+(?:UNIQUE\s+)?INDEX|REFRESH\s+MATERIALIZED\s+VIEW|DROP\s+INDEX)\s+CONCURRENTLY\b/i.test(clean);
-  });
-  const useTransaction = !hasConcurrently && typeof sql.begin === 'function' && typeof sql.unsafe === 'function';
+  const hasConcurrently = statements.some((stmt) => isConcurrentlyStatement(stmt));
+  const usePoolBegin = !hasConcurrently && typeof sql.begin === 'function' && typeof sql.unsafe === 'function';
+  const useReservedManualTx = !hasConcurrently && !usePoolBegin && typeof sql.release === 'function' && typeof sql.unsafe === 'function';
+  const effectiveMaxRetries = hasConcurrently ? 1 : maxRetries;
   console.log(`  [*] Applying migration ${migration.version}: ${migration.filename} (${statements.length} statements)...`);
 
-  for (let attempt = 1; attempt <= maxRetries; attempt++) {
+  for (let attempt = 1; attempt <= effectiveMaxRetries; attempt++) {
+    let executedNonTxStatements = 0;
+    let enteredTx = false;
     try {
-      if (useTransaction) {
+      if (usePoolBegin) {
         await sql.begin(async (tx) => {
+          enteredTx = true;
           for (const stmt of statements) {
             const cleanToken = stmt
               .replace(/\/\*[\s\S]*?\*\//g, '')
@@ -419,8 +628,34 @@ export async function applyMigration(sql, migration, { dryRun = false, maxRetrie
               applied_at = NOW();
           `;
         });
+      } else if (useReservedManualTx) {
+        await sql.unsafe('BEGIN');
+        enteredTx = true;
+        try {
+          for (const stmt of statements) {
+            const cleanToken = stmt
+              .replace(/\/\*[\s\S]*?\*\//g, '')
+              .replace(/--.*$/gm, '')
+              .trim();
+            if (/^(BEGIN|COMMIT)(\s+TRANSACTION)?$/i.test(cleanToken)) continue;
+            await sql.unsafe(stmt);
+          }
+          await sql`
+            INSERT INTO schema_migrations (version, name, checksum, applied_at)
+            VALUES (${migration.version}, ${migration.name}, ${checksum}, NOW())
+            ON CONFLICT (version) DO UPDATE SET
+              name = EXCLUDED.name,
+              checksum = EXCLUDED.checksum,
+              applied_at = NOW();
+          `;
+          await sql.unsafe('COMMIT');
+        } catch (txErr) {
+          await sql.unsafe('ROLLBACK').catch(() => {});
+          throw txErr;
+        }
       } else {
         for (const stmt of statements) {
+          executedNonTxStatements++;
           if (typeof sql.unsafe === 'function') {
             await sql.unsafe(stmt);
           } else {
@@ -440,10 +675,14 @@ export async function applyMigration(sql, migration, { dryRun = false, maxRetrie
       console.log(`  ✓ [PASS] Migration ${migration.version} successfully applied.`);
       return { success: true, version: migration.version, checksum, statementsCount: statements.length };
     } catch (err) {
-      const isTransient = !err?.__paeEnteredTxCallback && /cold start|timeout|fetch failed|connection reset|ECONNRESET/i.test(err.message);
-      if (attempt < maxRetries && isTransient) {
+      const isTransient = !enteredTx
+        && !err?.__paeEnteredTxCallback
+        && !hasConcurrently
+        && executedNonTxStatements === 0
+        && /cold start|timeout|fetch failed|connection reset|ECONNRESET/i.test(err.message);
+      if (attempt < effectiveMaxRetries && isTransient) {
         const backoffMs = 1000 * Math.pow(2, attempt - 1);
-        console.warn(`  [~] Transient database cold start (Attempt ${attempt}/${maxRetries}). Retrying in ${backoffMs}ms...`);
+        console.warn(`  [~] Transient database cold start (Attempt ${attempt}/${effectiveMaxRetries}). Retrying in ${backoffMs}ms...`);
         await new Promise(r => setTimeout(r, backoffMs));
       } else {
         console.error(`  ❌ [FAIL] Migration ${migration.version} failed:`, err.message);
@@ -464,19 +703,31 @@ export async function runMigrations({
   allowOffline = false,
   upToVersion = null,
   singleFile = null,
-  sqlClient = null
+  sqlClient = null,
+  createClientFn = createSqlClient
 } = {}) {
   if (!dbUrl && !sqlClient) {
     throw new Error('DATABASE_URL is required to run migrations.');
   }
 
+  const ownsSqlClient = !sqlClient;
   let sql = null;
+  let reservedConn = null;
+  let activeSql = null;
+  let lockAcquired = false;
   try {
-    sql = sqlClient || createSqlClient(dbUrl, MIGRATION_CLIENT_OPTIONS);
+    sql = sqlClient || createClientFn(dbUrl, MIGRATION_CLIENT_OPTIONS);
+    activeSql = sql;
 
     let applied;
     try {
-      applied = await getAppliedMigrations(sql);
+      if (typeof sql.reserve === 'function') {
+        reservedConn = await sql.reserve();
+        activeSql = reservedConn;
+      }
+      await activeSql`SELECT pg_advisory_lock(${MIGRATION_ADVISORY_LOCK_ID});`;
+      lockAcquired = true;
+      applied = await getAppliedMigrations(activeSql);
     } catch (connErr) {
       const isOfflineErr =
         /ECONNREFUSED|ENOTFOUND|EHOSTUNREACH/i.test(String(connErr?.message || '')) ||
@@ -521,6 +772,30 @@ export async function runMigrations({
       }
     }
 
+    const targetCap = upToVersion ? parseVersionParts(upToVersion) : null;
+    const cappedFiles = [];
+    for (const mig of targetFiles) {
+      if (targetCap && !isNaN(targetCap.num)) {
+        const migParts = parseVersionParts(mig.version);
+        if (
+          !isNaN(migParts.num) &&
+          (migParts.num > targetCap.num || (migParts.num === targetCap.num && targetCap.suffix && migParts.suffix > targetCap.suffix))
+        ) {
+          break;
+        }
+      }
+      cappedFiles.push(mig);
+    }
+
+    // Static pre-flight guard for all pending target migrations (>= 027) before mutating DB
+    for (const mig of cappedFiles) {
+      const appliedEntry = findAppliedMigration(applied, mig);
+      if (!appliedEntry || force) {
+        const content = fs.readFileSync(mig.filepath, 'utf8');
+        validateMigrationContent(mig, content);
+      }
+    }
+
     const results = {
       applied: 0,
       skipped: 0,
@@ -529,10 +804,12 @@ export async function runMigrations({
     };
 
     for (const mig of targetFiles) {
-      if (upToVersion) {
-        const numMig = mig.numericPrefix ?? parseInt(mig.version, 10);
-        const numTarget = parseInt(upToVersion, 10);
-        if (!isNaN(numMig) && !isNaN(numTarget) && numMig > numTarget) {
+      if (targetCap && !isNaN(targetCap.num)) {
+        const migParts = parseVersionParts(mig.version);
+        if (
+          !isNaN(migParts.num) &&
+          (migParts.num > targetCap.num || (migParts.num === targetCap.num && targetCap.suffix && migParts.suffix > targetCap.suffix))
+        ) {
           console.log(`  [-] Reached target cap ${upToVersion}. Halting migrations.`);
           break;
         }
@@ -554,7 +831,7 @@ export async function runMigrations({
         continue;
       }
 
-      const res = await applyMigration(sql, mig, { dryRun, force });
+      const res = await applyMigration(activeSql, mig, { dryRun, force });
       results.applied++;
       results.details.push({ version: mig.version, status: 'applied', ...res });
     }
@@ -565,7 +842,13 @@ export async function runMigrations({
 
     return results;
   } finally {
-    if (sql && typeof sql.end === 'function') {
+    if (lockAcquired && activeSql) {
+      await activeSql`SELECT pg_advisory_unlock(${MIGRATION_ADVISORY_LOCK_ID});`.catch(() => {});
+    }
+    if (reservedConn && typeof reservedConn.release === 'function') {
+      await Promise.resolve(reservedConn.release()).catch(() => {});
+    }
+    if (ownsSqlClient && sql && typeof sql.end === 'function') {
       await sql.end({ timeout: 2 }).catch(() => {});
     }
   }
@@ -577,15 +860,17 @@ export async function runMigrations({
 export async function listMigrations({
   dbUrl = process.env.DATABASE_URL,
   migrationsDir = path.join(__dirname, 'migrations'),
-  sqlClient = null
+  sqlClient = null,
+  createClientFn = createSqlClient
 } = {}) {
   if (!dbUrl && !sqlClient) {
     throw new Error('DATABASE_URL is required to list migrations.');
   }
 
+  const ownsSqlClient = !sqlClient;
   let sql = null;
   try {
-    sql = sqlClient || createSqlClient(dbUrl, MIGRATION_CLIENT_OPTIONS);
+    sql = sqlClient || createClientFn(dbUrl, MIGRATION_CLIENT_OPTIONS);
     const applied = await getAppliedMigrations(sql);
     const allFiles = getMigrationFiles(migrationsDir);
 
@@ -605,28 +890,39 @@ export async function listMigrations({
     console.log('\n================================================================================\n');
     return { appliedCount: applied.size, totalFiles: allFiles.length };
   } finally {
-    if (sql && typeof sql.end === 'function') {
+    if (ownsSqlClient && sql && typeof sql.end === 'function') {
       await sql.end({ timeout: 2 }).catch(() => {});
     }
   }
 }
 
-// CLI entry point
-if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
-  const args = process.argv.slice(2);
+function extractOptionValue(args, prefix) {
+  const arg = args.find((a) => typeof a === 'string' && a.startsWith(prefix));
+  if (!arg) return null;
+  const idx = arg.indexOf('=');
+  return idx >= 0 ? arg.slice(idx + 1) : null;
+}
+
+/**
+ * Parses CLI flags for scripts/migrate.mjs preserving '=' inside option values
+ * (such as PostgreSQL query parameters like '?sslmode=require&application_name=pae').
+ */
+export function parseCliArgs(argv = process.argv.slice(2), env = process.env) {
+  const args = Array.isArray(argv) ? argv : [];
   const dryRun = args.includes('--dry-run');
   const force = args.includes('--force');
   const allowOffline = args.includes('--allow-offline');
   const isList = args.includes('--list') || args.includes('--status');
+  const upToVersion = extractOptionValue(args, '--up-to=');
+  const singleFile = extractOptionValue(args, '--file=');
+  const urlVal = extractOptionValue(args, '--url=');
+  const dbUrl = urlVal !== null ? urlVal : env.DATABASE_URL;
+  return { dryRun, force, allowOffline, isList, upToVersion, singleFile, dbUrl };
+}
 
-  const upToArg = args.find(a => a.startsWith('--up-to='));
-  const upToVersion = upToArg ? upToArg.split('=')[1] : null;
-
-  const fileArg = args.find(a => a.startsWith('--file='));
-  const singleFile = fileArg ? fileArg.split('=')[1] : null;
-
-  const urlArg = args.find(a => a.startsWith('--url='));
-  const dbUrl = urlArg ? urlArg.split('=')[1] : process.env.DATABASE_URL;
+// CLI entry point
+if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
+  const { dryRun, force, allowOffline, isList, upToVersion, singleFile, dbUrl } = parseCliArgs();
 
   if (isList) {
     listMigrations({ dbUrl })

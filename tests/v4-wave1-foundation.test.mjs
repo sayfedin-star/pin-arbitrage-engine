@@ -348,7 +348,7 @@ test('Zero-Exclusion Domain Policy removes all default domain blacklists and kee
   };
   const fullSqlText = flattenFrag(leaderboardCtes);
 
-  assert.ok(fullSqlText.includes("'Uploaded by user'"), 'Must normalize empty/null/organic domains to Uploaded by user');
+  assert.ok(fullSqlText.includes("'uploaded by user'"), 'Must normalize empty/null/organic domains to canonical lowercase uploaded by user');
   assert.ok(!fullSqlText.includes("WHERE ump.clean_domain IS NOT NULL AND ump.clean_domain <> ''"), 'Must NOT drop NULL/empty linkless pins');
   assert.ok(!fullSqlText.includes("clean_domain LIKE '%.%'"), 'Must NOT filter out non-dot linkless domains');
   assert.ok(!fullSqlText.includes('<> ALL('), 'Must NOT exclude marketplace/social/internal domain lists');
@@ -549,5 +549,5 @@ test('Phase 1.5 MEDIUM-5 regression: Uploaded by user never triggers WHOIS looku
 
   const stats = await getDatabaseEnrichmentStats(spySql);
   assert.equal(stats.unchecked_domains, 0);
-  assert.ok(spySqlQueries[0].includes("domain <> 'Uploaded by user'"), 'Enrichment stats must exclude Uploaded by user');
+  assert.ok(spySqlQueries[0].includes("LOWER(domain) <> 'uploaded by user'"), 'Enrichment stats must exclude uploaded by user case-insensitively');
 });

@@ -1948,7 +1948,7 @@ export async function toggleFolderCreatorTracking(sql, folderId, competitorIdOrU
           total_pins = GREATEST(COALESCE(competitor_profiles.total_pins, 0), EXCLUDED.total_pins),
           follower_count = COALESCE(competitor_profiles.follower_count, EXCLUDED.follower_count),
           last_synced_at = COALESCE(competitor_profiles.last_synced_at, EXCLUDED.last_synced_at),
-          metadata = COALESCE(competitor_profiles.metadata, '{}'::jsonb) || jsonb_build_object('profile_pulse_only', true, 'discovery_source', 'serp_auto', 'discovered_from_folder_id', ${fid}),
+          metadata = (CASE WHEN jsonb_typeof(competitor_profiles.metadata) = 'object' THEN competitor_profiles.metadata ELSE '{}'::jsonb END) || jsonb_build_object('profile_pulse_only', true, 'discovery_source', 'serp_auto', 'discovered_from_folder_id', ${fid}),
           updated_at = NOW()
         RETURNING id;
       `;

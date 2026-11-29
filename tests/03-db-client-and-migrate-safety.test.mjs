@@ -156,7 +156,7 @@ test('withDbRetry and attachTransactionBridge retry transient read drops and pre
   }
 });
 
-test('migrate.mjs getAppliedMigrations fails closed on DB error, counts unique versions, and closes sql.end() in finally', async () => {
+test('migrate.mjs getAppliedMigrations fails closed on DB error, counts unique versions, preserves injected sqlClient, and closes owned clients in finally', async () => {
   // 1. Fail-closed on SQL error
   const brokenSql = async (strings) => {
     const q = strings.join(' ');
@@ -193,16 +193,36 @@ test('migrate.mjs getAppliedMigrations fails closed on DB error, counts unique v
   const files = getMigrationFiles();
   assert.equal(files.find, Array.prototype.find);
 
-  // 3. listMigrations and runMigrations always invoke sql.end() in finally
+  // 3. listMigrations and runMigrations NEVER close externally injected sqlClient,
+  //    but DO close internally created clients via createClientFn in finally
   const tmpMigDir = await mkdtemp(path.join(os.tmpdir(), 'pae-mig-test-'));
   try {
     await writeFile(path.join(tmpMigDir, '001_core_registry.sql'), 'SELECT 1;', 'utf8');
     await listMigrations({ migrationsDir: tmpMigDir, sqlClient: healthyMockSql });
-    assert.equal(endCalls, 1);
+    assert.equal(endCalls, 0, 'listMigrations must NOT close an externally injected sqlClient');
 
     const runRes = await runMigrations({ migrationsDir: tmpMigDir, sqlClient: healthyMockSql, dryRun: true });
     assert.equal(runRes.skipped, 1);
-    assert.equal(endCalls, 2);
+    assert.equal(endCalls, 0, 'runMigrations must NOT close an externally injected sqlClient');
+
+    let ownedEndCalls = 0;
+    const makeOwnedSql = () => {
+      const owned = async (strings) => {
+        const q = strings.join(' ');
+        if (q.includes('FROM schema_migrations')) return mockAppliedRows;
+        return [];
+      };
+      owned.end = async () => {
+        ownedEndCalls++;
+      };
+      return owned;
+    };
+
+    await listMigrations({ dbUrl: 'postgresql://u:p@127.0.0.1:5432/db', migrationsDir: tmpMigDir, createClientFn: makeOwnedSql });
+    assert.equal(ownedEndCalls, 1, 'listMigrations must close internally created sql client');
+
+    await runMigrations({ dbUrl: 'postgresql://u:p@127.0.0.1:5432/db', migrationsDir: tmpMigDir, dryRun: true, createClientFn: makeOwnedSql });
+    assert.equal(ownedEndCalls, 2, 'runMigrations must close internally created sql client');
   } finally {
     await rm(tmpMigDir, { recursive: true, force: true });
   }

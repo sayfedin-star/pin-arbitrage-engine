@@ -764,6 +764,81 @@ function computeNormalized24hVelocity(pin, freshSaves, prevSaves, prevVelocity, 
 }
 
 /**
+ * Atomically merges Phase 1 barrier telemetry into competitor_profiles.metadata
+ * while guarding against non-object/corrupted JSONB values.
+ */
+export async function updateCreatorPhase1Metadata(targetSql, targetId, status, runToken) {
+  return await targetSql`
+    UPDATE competitor_profiles
+    SET metadata = (CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END) || jsonb_build_object('phase1_status', ${status}::text, 'phase1_run_id', ${runToken}::text, 'phase1_time', NOW()::text)
+    WHERE id = ${targetId};
+  `;
+}
+
+/**
+ * Bulk-flushes a sorted chunk of creator profile updates with safe JSONB-object metadata merge guards.
+ */
+export async function flushCreatorProfilesChunk(targetSql, sortedChunk) {
+  const payloadJson = JSON.stringify(sanitizeForJsonb(sortedChunk));
+  return await targetSql`
+    UPDATE competitor_profiles AS cp
+    SET
+      display_name = COALESCE(NULLIF(u.display_name, ''), cp.display_name),
+      avatar_url = COALESCE(NULLIF(u.avatar_url, ''), cp.avatar_url),
+      monthly_reach = CASE
+        WHEN u.monthly_reach = ${PINTEREST_CEILING_VALUE} AND cp.monthly_reach > ${PINTEREST_CEILING_VALUE} THEN cp.monthly_reach
+        WHEN u.monthly_reach > 0 THEN u.monthly_reach
+        ELSE cp.monthly_reach
+      END,
+      delta_reach_24h = u.delta_reach_24h,
+      reach_delta_7d = u.reach_delta_7d,
+      profile_views = CASE
+        WHEN u.profile_views = ${PINTEREST_CEILING_VALUE} AND cp.profile_views > ${PINTEREST_CEILING_VALUE} THEN cp.profile_views
+        WHEN u.profile_views > 0 THEN u.profile_views
+        ELSE cp.profile_views
+      END,
+      delta_views_24h = u.delta_views_24h,
+      views_delta_7d = u.views_delta_7d,
+      total_pins = GREATEST(cp.total_pins, u.total_pins),
+      delta_pins_24h = u.delta_pins_24h,
+      pins_delta_7d = u.pins_delta_7d,
+      total_boards = GREATEST(cp.total_boards, u.total_boards),
+      delta_boards_24h = u.delta_boards_24h,
+      boards_delta_7d = u.boards_delta_7d,
+      follower_count = CASE WHEN u.follower_count > 0 THEN u.follower_count ELSE cp.follower_count END,
+      activity_status = COALESCE(NULLIF(u.activity_status, ''), cp.activity_status),
+      tracking_mode = COALESCE(NULLIF(u.tracking_mode, ''), cp.tracking_mode),
+      custom_label = CASE WHEN cp.custom_label IS NULL OR cp.custom_label = '' THEN COALESCE(u.custom_label, cp.custom_label) ELSE cp.custom_label END,
+      metadata = (CASE WHEN jsonb_typeof(cp.metadata) = 'object' THEN cp.metadata ELSE '{}'::jsonb END) || (CASE WHEN jsonb_typeof(u.meta_update) = 'object' THEN u.meta_update ELSE '{}'::jsonb END),
+      last_synced_at = NOW(),
+      updated_at = NOW()
+    FROM jsonb_to_recordset(${payloadJson}::jsonb) AS u(
+      competitor_id int,
+      display_name text,
+      avatar_url text,
+      monthly_reach bigint,
+      delta_reach_24h bigint,
+      reach_delta_7d bigint,
+      profile_views bigint,
+      delta_views_24h bigint,
+      views_delta_7d bigint,
+      total_pins int,
+      delta_pins_24h int,
+      pins_delta_7d int,
+      total_boards int,
+      delta_boards_24h int,
+      boards_delta_7d int,
+      follower_count int,
+      activity_status text,
+      tracking_mode text,
+      custom_label text,
+      meta_update jsonb
+    )
+    WHERE cp.id = u.competitor_id;
+  `;
+}
+
+/**
  * Main Swarm Worker Engine
  */
 async function run() {
@@ -796,7 +871,7 @@ async function run() {
       }
       targetId = row.id;
       targetAccount = row.username;
-      targetMetadata = row.metadata || {};
+      targetMetadata = (row.metadata && typeof row.metadata === 'object' && !Array.isArray(row.metadata)) ? row.metadata : {};
       targetTrackingMode = row.tracking_mode || 'full';
     } else {
       const [row] = await sql`
@@ -804,7 +879,7 @@ async function run() {
       `;
       if (row) {
         targetAccount = row.username || targetAccount;
-        targetMetadata = row.metadata || {};
+        targetMetadata = (row.metadata && typeof row.metadata === 'object' && !Array.isArray(row.metadata)) ? row.metadata : {};
         targetTrackingMode = row.tracking_mode || 'full';
       }
     }
@@ -830,11 +905,7 @@ async function run() {
     // -------------------------------------------------------------------------
     if (workerIndex === 0) {
       console.log(`\n[*] [Phase 1: Worker 0] Ingesting profile, board list, and feed for @${targetAccount} (token: ${runToken})...`);
-      await sql`
-        UPDATE competitor_profiles
-        SET metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('phase1_status', 'crawling_phase1', 'phase1_run_id', ${runToken}::text, 'phase1_time', NOW()::text)
-        WHERE id = ${targetId};
-      `.catch(() => {});
+      await updateCreatorPhase1Metadata(sql, targetId, 'crawling_phase1', runToken).catch(() => {});
 
       try {
         try {
@@ -864,11 +935,7 @@ async function run() {
         }
       } finally {
         // Failure-Immune Barrier Signal: Always announce boards_ready so Workers 1..19 never stall
-        await sql`
-          UPDATE competitor_profiles
-          SET metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('phase1_status', 'boards_ready', 'phase1_run_id', ${runToken}::text, 'phase1_time', NOW()::text)
-          WHERE id = ${targetId};
-        `.catch(() => {});
+        await updateCreatorPhase1Metadata(sql, targetId, 'boards_ready', runToken).catch(() => {});
         console.log(`[*] [Phase 1: Worker 0] Announced boards_ready for parallel board swarm (token: ${runToken}).`);
       }
     } else {
@@ -1236,62 +1303,7 @@ async function run() {
         const payloadJson = JSON.stringify(sanitizeForJsonb(sortedChunk));
 
         try {
-          await sql`
-            UPDATE competitor_profiles AS cp
-            SET
-              display_name = COALESCE(NULLIF(u.display_name, ''), cp.display_name),
-              avatar_url = COALESCE(NULLIF(u.avatar_url, ''), cp.avatar_url),
-              monthly_reach = CASE
-                WHEN u.monthly_reach = ${PINTEREST_CEILING_VALUE} AND cp.monthly_reach > ${PINTEREST_CEILING_VALUE} THEN cp.monthly_reach
-                WHEN u.monthly_reach > 0 THEN u.monthly_reach
-                ELSE cp.monthly_reach
-              END,
-              delta_reach_24h = u.delta_reach_24h,
-              reach_delta_7d = u.reach_delta_7d,
-              profile_views = CASE
-                WHEN u.profile_views = ${PINTEREST_CEILING_VALUE} AND cp.profile_views > ${PINTEREST_CEILING_VALUE} THEN cp.profile_views
-                WHEN u.profile_views > 0 THEN u.profile_views
-                ELSE cp.profile_views
-              END,
-              delta_views_24h = u.delta_views_24h,
-              views_delta_7d = u.views_delta_7d,
-              total_pins = GREATEST(cp.total_pins, u.total_pins),
-              delta_pins_24h = u.delta_pins_24h,
-              pins_delta_7d = u.pins_delta_7d,
-              total_boards = GREATEST(cp.total_boards, u.total_boards),
-              delta_boards_24h = u.delta_boards_24h,
-              boards_delta_7d = u.boards_delta_7d,
-              follower_count = CASE WHEN u.follower_count > 0 THEN u.follower_count ELSE cp.follower_count END,
-              activity_status = COALESCE(NULLIF(u.activity_status, ''), cp.activity_status),
-              tracking_mode = COALESCE(NULLIF(u.tracking_mode, ''), cp.tracking_mode),
-              custom_label = CASE WHEN cp.custom_label IS NULL OR cp.custom_label = '' THEN COALESCE(u.custom_label, cp.custom_label) ELSE cp.custom_label END,
-              metadata = COALESCE(cp.metadata, '{}'::jsonb) || COALESCE(u.meta_update, '{}'::jsonb),
-              last_synced_at = NOW(),
-              updated_at = NOW()
-            FROM jsonb_to_recordset(${payloadJson}::jsonb) AS u(
-              competitor_id int,
-              display_name text,
-              avatar_url text,
-              monthly_reach bigint,
-              delta_reach_24h bigint,
-              reach_delta_7d bigint,
-              profile_views bigint,
-              delta_views_24h bigint,
-              views_delta_7d bigint,
-              total_pins int,
-              delta_pins_24h int,
-              pins_delta_7d int,
-              total_boards int,
-              delta_boards_24h int,
-              boards_delta_7d int,
-              follower_count int,
-              activity_status text,
-              tracking_mode text,
-              custom_label text,
-              meta_update jsonb
-            )
-            WHERE cp.id = u.competitor_id;
-          `;
+          await flushCreatorProfilesChunk(sql, sortedChunk);
 
           const insertSnapshots = () => sql`
             INSERT INTO competitor_history_snapshots (
@@ -1336,7 +1348,7 @@ async function run() {
               follower_count = CASE WHEN EXCLUDED.follower_count > 0 THEN EXCLUDED.follower_count ELSE competitor_history_snapshots.follower_count END,
               total_pins = GREATEST(competitor_history_snapshots.total_pins, EXCLUDED.total_pins),
               total_boards = GREATEST(competitor_history_snapshots.total_boards, EXCLUDED.total_boards),
-              metadata = COALESCE(competitor_history_snapshots.metadata, '{}'::jsonb) || COALESCE(EXCLUDED.metadata, '{}'::jsonb)
+              metadata = (CASE WHEN jsonb_typeof(competitor_history_snapshots.metadata) = 'object' THEN competitor_history_snapshots.metadata ELSE '{}'::jsonb END) || (CASE WHEN jsonb_typeof(EXCLUDED.metadata) = 'object' THEN EXCLUDED.metadata ELSE '{}'::jsonb END)
             WHERE
               competitor_history_snapshots.monthly_reach IS DISTINCT FROM EXCLUDED.monthly_reach
               OR competitor_history_snapshots.profile_views IS DISTINCT FROM EXCLUDED.profile_views
