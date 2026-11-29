@@ -37,8 +37,6 @@ export function extractCanonicalNumericPinId(raw) {
     raw.canonical_pin_id,
     raw.root_pin_id,
     raw.orig_pin_id,
-    raw.aggregated_pin_data?.id,
-    raw.aggregatedPinData?.id,
     raw.node_id
   ];
   for (const val of candidates) {
@@ -409,7 +407,17 @@ export function formatPin(pin) {
     (Array.isArray(pin.carouselData?.slots) && pin.carouselData.slots.length > 0) ||
     (Array.isArray(pin.carousel_slots) && pin.carousel_slots.length > 0)
   );
-  const isVideoPin = Boolean(pin.is_video || pin.isVideo || pin.video_status || pin.videos);
+  const isVideoPin = Boolean(
+    pin.is_video ||
+    pin.isVideo ||
+    pin.isVideoPin ||
+    pin.video_status ||
+    pin.videos?.video_list ||
+    pin.videos === true ||
+    (Array.isArray(pin.story_pin_data?.pages) && pin.story_pin_data.pages.some((page) =>
+      Array.isArray(page?.blocks) && page.blocks.some((b) => b?.video != null || b?.block_type === 3)
+    ))
+  );
   const isIdeaPin = Boolean(
     pin.story_pin_data ||
     pin.storyPinData ||
@@ -555,6 +563,41 @@ export function formatPin(pin) {
     { preserveCeiling: true }
   );
 
+  // Normalize reactions breakdown object strictly as a plain object and compute scalar reaction_count
+  const rawReactionsSource = (pin.reaction_counts && typeof pin.reaction_counts === 'object' && !Array.isArray(pin.reaction_counts))
+    ? pin.reaction_counts
+    : ((pin.reactions && typeof pin.reactions === 'object' && !Array.isArray(pin.reactions)) ? pin.reactions : {});
+  const normalizedReactions = {};
+  let reactionBreakdownSum = 0;
+  for (const [k, v] of Object.entries(rawReactionsSource)) {
+    const n = parseCleanMetric(v, null);
+    if (n !== null && n >= 0) {
+      normalizedReactions[k] = n;
+      if (k !== 'total') {
+        reactionBreakdownSum += n;
+      }
+    }
+  }
+  const explicitTotalReactions = parseCleanMetric(
+    pin.total_reaction_count ?? pin.reaction_counts?.total ?? null,
+    null
+  );
+  const resolvedReactionCount = explicitTotalReactions !== null
+    ? explicitTotalReactions
+    : reactionBreakdownSum;
+
+  const rawSeoCanonicalUrl = sanitizeHttpUrl(pin.pinJoin?.seoCanonicalUrl || pin.seo_canonical_url || '', { allowRelative: true });
+  const canonicalIdFromSeoUrl = rawSeoCanonicalUrl
+    ? (String(rawSeoCanonicalUrl).match(/\/pin\/(\d{10,30})\b/)?.[1] || null)
+    : null;
+  const resolvedCanonicalPinId = (
+    pin.canonical_pin_id ||
+    pin.canonical_pin?.entity_id ||
+    pin.pinJoin?.canonicalPin?.entityId ||
+    canonicalIdFromSeoUrl ||
+    null
+  );
+
   return {
     pin_id: pinId,
     title: safeString(
@@ -605,7 +648,7 @@ export function formatPin(pin) {
     velocity,
     image_url: imageUrl,
     dominant_color: dominantColor,
-    is_video: Boolean(pin.is_video || pin.isVideo || pin.video_status),
+    is_video: isVideoPin,
     is_carousel: isCarousel,
     is_product: isProduct,
     save_count: saves,
@@ -617,8 +660,8 @@ export function formatPin(pin) {
     comment_count: comments,
     comments,
     share_count: shareCount,
-    reaction_count: parseCleanMetric(pin.total_reaction_count || pin.reaction_counts?.total || 0),
-    reactions: pin.reaction_counts || pin.reactions || {},
+    reaction_count: resolvedReactionCount,
+    reactions: normalizedReactions,
     annotations,
     annotations_with_links: annotationsWithLinks,
     has_linked_annotations: hasLinkedAnnotations,
@@ -635,7 +678,11 @@ export function formatPin(pin) {
       username: safeString(pin.linkDomain?.officialUser?.username || pin.link_domain?.official_user?.username || ''),
       full_name: safeString(pin.linkDomain?.officialUser?.fullName || pin.link_domain?.official_user?.full_name || ''),
       follower_count: parseCleanMetric(pin.linkDomain?.officialUser?.followerCount || pin.link_domain?.official_user?.follower_count || 0, 0, { preserveCeiling: true }),
-      is_verified_merchant: Boolean(pin.linkDomain?.officialUser?.isVerifiedMerchant || pin.link_domain?.official_user?.isVerifiedMerchant)
+      is_verified_merchant: Boolean(
+        pin.linkDomain?.officialUser?.isVerifiedMerchant ||
+        pin.link_domain?.official_user?.is_verified_merchant ||
+        pin.link_domain?.official_user?.isVerifiedMerchant
+      )
     } : null,
     creator_is_verified_merchant: Boolean(pin.pinner?.is_verified_merchant || pin.pinner?.isVerifiedMerchant || pin.creator?.is_verified_merchant || false),
     board_pin_count: parseCleanMetric(pin.board?.pin_count || pin.board?.pinCount || 0),
@@ -666,11 +713,11 @@ export function formatPin(pin) {
     article_published_at: pin.article_published_at || pin.rich_metadata?.article_published_at || null,
     aggregated_pin_data_id: pin.aggregated_pin_data_id || pin.aggregatedPinData?.entityId || null,
     golden_set_interest: pin.golden_set_interest || null,
-    seo_canonical_url: sanitizeHttpUrl(pin.pinJoin?.seoCanonicalUrl || pin.seo_canonical_url || '', { allowRelative: true }),
+    seo_canonical_url: rawSeoCanonicalUrl,
     seo_canonical_domain: safeString(pin.pinJoin?.seoCanonicalDomain || pin.seo_canonical_domain || 'www.pinterest.com'),
-    canonical_pin_id: pin.canonical_pin_id || pin.canonical_pin?.entity_id || pin.pinJoin?.canonicalPin?.entityId || (pin.seo_canonical_url ? safeString(pin.seo_canonical_url).replace(/[^0-9]/g, '') : null),
-    canonical_pin_url: (pin.pinJoin?.canonicalPin?.entityId || pin.canonical_pin_id || (pin.seo_canonical_url ? safeString(pin.seo_canonical_url).replace(/[^0-9]/g, '') : null))
-      ? `https://www.pinterest.com/pin/${pin.pinJoin?.canonicalPin?.entityId || pin.canonical_pin_id || safeString(pin.seo_canonical_url).replace(/[^0-9]/g, '')}/`
+    canonical_pin_id: resolvedCanonicalPinId,
+    canonical_pin_url: resolvedCanonicalPinId
+      ? `https://www.pinterest.com/pin/${resolvedCanonicalPinId}/`
       : (sanitizeHttpUrl(pin.seo_canonical_url || '', { pinterestBase: true }) || null),
     visual_objects: Array.isArray(pin.visualObjects) ? pin.visualObjects : (Array.isArray(pin.visual_objects) ? pin.visual_objects : []),
     board_cover_url: sanitizeHttpUrl(pin.board?.image_cover_url || pin.board?.imageCoverUrl || pin.board_cover_url || '') || null,

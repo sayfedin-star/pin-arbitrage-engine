@@ -22,8 +22,8 @@
  */
 
 import {
-  createSqlClient,
   withDbRetry,
+  runInTx,
   isTransientPgConnectionError,
   isStatementTimeoutError
 } from '../src/db/client.mjs';
@@ -40,18 +40,16 @@ import {
   fetchPinsBatchFromPidgets
 } from '../src/core/pinterest/index.mjs';
 import { ingestPinsBatch } from '../src/modules/pins/repository.mjs';
-import { calculateDailyVelocity, calculateRollingGainsFromSnapshots } from '../src/lib/math.mjs';
+import { calculateRollingGainsFromSnapshots } from '../src/lib/math.mjs';
 import {
   buildRichPinMetadataPayload,
   sanitizeVisualAnnotations
 } from '../src/domain/pin-intelligence.mjs';
+import { activeCampaignFolderFilterSql, shardModSql } from '../src/lib/sql-guards.mjs';
 import { Semaphore } from '../src/utils.mjs';
 
 import {
-  loadDotEnvIfPresent,
-  bootstrapUndiciKeepAliveDispatcher,
-  closeCrawlerDb as closeDbClient,
-  startInstaBoxActivityLease,
+  runFleetLifecycle,
   resolveWorkerPartition
 } from './lib/fleet-runner.mjs';
 
@@ -60,20 +58,18 @@ const isMainModule = Boolean(process.argv[1] && (
   process.argv[1].endsWith('keyword-velocity-crawler')
 ));
 
-if (isMainModule) {
-  await bootstrapUndiciKeepAliveDispatcher(setDefaultDispatcher);
-  loadDotEnvIfPresent();
+let sql = null;
+
+function parseIntEnv(rawVal, fallback, min = null, max = null) {
+  if (rawVal === undefined || rawVal === null || String(rawVal).trim() === '') return fallback;
+  const parsed = Number.parseInt(String(rawVal).trim(), 10);
+  if (!Number.isFinite(parsed)) return fallback;
+  let bounded = parsed;
+  if (min !== null) bounded = Math.max(min, bounded);
+  if (max !== null) bounded = Math.min(max, bounded);
+  return bounded;
 }
 
-const DATABASE_URL = process.env.DATABASE_URL;
-if (!DATABASE_URL && isMainModule) {
-  console.error('[-] FATAL: DATABASE_URL is not set.');
-  process.exit(1);
-}
-
-const sql = (DATABASE_URL && isMainModule)
-  ? createSqlClient(DATABASE_URL, { applicationName: 'pae-keyword-velocity' })
-  : null;
 function classifyFatalSerpSqlError(err) {
   if (isTransientPgConnectionError(err) || isStatementTimeoutError(err)) {
     return false;
@@ -93,36 +89,34 @@ async function stampPhase1ABarrierToken(kid, token, leaseToken) {
   `, { maxRetries: 2, baseDelayMs: 500, maxDelayMs: 2000 });
 }
 
-let lease = null;
-const closeCrawlerDb = (exitCode = 0) => closeDbClient(sql, exitCode, lease);
 const mode = (process.env.MODE || 'keyword_sweep').toLowerCase().trim();
 const { workerIndex, workerTotal } = resolveWorkerPartition();
 
+const hasExplicitAllKeywordIdsEnv = process.env.ALL_KEYWORD_IDS !== undefined;
 const targetKeyword = (process.env.KEYWORD_IDS || process.env.ALL_KEYWORD_IDS)
   ? ''
   : (process.env.TARGET_KEYWORD || '').trim().toLowerCase();
-const keywordIdInput = process.env.KEYWORD_ID ? parseInt(process.env.KEYWORD_ID, 10) : null;
+const keywordIdInput = parseIntEnv(process.env.KEYWORD_ID, null, 1);
 const keywordIdsInput = (process.env.KEYWORD_IDS || '')
   .split(',')
-  .map(s => parseInt(s.trim(), 10))
-  .filter(n => !isNaN(n));
+  .map(s => Number.parseInt(s.trim(), 10))
+  .filter(n => Number.isInteger(n) && n > 0);
 const allKeywordIdsInput = (process.env.ALL_KEYWORD_IDS || '')
   .split(',')
-  .map(s => parseInt(s.trim(), 10))
-  .filter(n => !isNaN(n));
-const folderIdInput = process.env.FOLDER_ID ? parseInt(process.env.FOLDER_ID, 10) : null;
+  .map(s => Number.parseInt(s.trim(), 10))
+  .filter(n => Number.isInteger(n) && n > 0);
+const folderIdInput = parseIntEnv(process.env.FOLDER_ID, null, 1);
+const rawWorkspaceEnv = String(process.env.WORKSPACE_ID || '').trim();
+const workspaceIdInput = (rawWorkspaceEnv && rawWorkspaceEnv.toLowerCase() !== 'all')
+  ? parseIntEnv(rawWorkspaceEnv, null, 1)
+  : null;
 const crawlScope = (process.env.CRAWL_SCOPE || 'all_pins').toLowerCase().trim();
 const cookie = process.env.PINTEREST_COOKIE || null;
 const stepSummaryPath = process.env.GITHUB_STEP_SUMMARY || null;
 const envSerpPins = process.env.MAX_SERP_PINS?.trim() || process.env.MAX_PINS?.trim();
-const explicitMaxSerpPins = (envSerpPins && !isNaN(parseInt(envSerpPins, 10)))
-  ? Math.max(10, Math.min(2000, parseInt(envSerpPins, 10)))
-  : null;
+const explicitMaxSerpPins = parseIntEnv(envSerpPins, null, 10, 2000);
 
-const envCatalogInspect = process.env.MAX_CATALOG_INSPECT?.trim();
-const maxCatalogInspect = (envCatalogInspect !== undefined && envCatalogInspect !== '' && !isNaN(parseInt(envCatalogInspect, 10)))
-  ? Math.max(0, parseInt(envCatalogInspect, 10))
-  : 0;
+const maxCatalogInspect = parseIntEnv(process.env.MAX_CATALOG_INSPECT, 0, 0);
 
 const envHarvest = process.env.ENABLE_SERP_HARVEST?.trim();
 const enableSerpHarvest = (envHarvest !== undefined && envHarvest !== '')
@@ -130,10 +124,10 @@ const enableSerpHarvest = (envHarvest !== undefined && envHarvest !== '')
   : true;
 
 
-const CONCURRENCY = Math.max(1, parseInt(process.env.CONCURRENCY || '12', 10));
-const BATCH_SIZE = Math.max(10, parseInt(process.env.BATCH_SIZE || '250', 10));
-const SLEEP_MS_MIN = Math.max(150, parseInt(process.env.SLEEP_MS_MIN || '300', 10));
-const SLEEP_MS_MAX = Math.max(SLEEP_MS_MIN, parseInt(process.env.SLEEP_MS_MAX || '600', 10));
+const CONCURRENCY = parseIntEnv(process.env.CONCURRENCY, 12, 1, 50);
+const BATCH_SIZE = parseIntEnv(process.env.BATCH_SIZE, 250, 10, 1000);
+const SLEEP_MS_MIN = parseIntEnv(process.env.SLEEP_MS_MIN, 300, 150, 30000);
+const SLEEP_MS_MAX = parseIntEnv(process.env.SLEEP_MS_MAX, 600, SLEEP_MS_MIN, 60000);
 
 let rateLimitCooldownUntil = 0;
 let consecutiveErrors = 0;
@@ -260,9 +254,9 @@ export function evaluateHydrationGuard(pin, currentUtcTimestamp = Date.now(), op
  */
 export function canSatisfyPinFromPidgets(pin, pidgetsPin, currentUtcTimestamp = Date.now()) {
   const pid = String(pin?.pin_id || '').trim();
-  if (!/^\d{10,25}$/.test(pid)) return false;
+  if (!/^\d{10,30}$/.test(pid)) return false;
   if (!pidgetsPin || typeof pidgetsPin !== 'object') return false;
-  if (pidgetsPin.is_missing === true) return false;
+  if (pidgetsPin.is_missing === true || pidgetsPin.is_transient_error === true) return false;
   if (pidgetsPin.has_explicit_saves !== true || pidgetsPin.save_count === null || pidgetsPin.save_count === undefined) {
     return false;
   }
@@ -350,52 +344,7 @@ export function buildPidgetsEnrichedPin(pin, pidgetsPin, kw = null) {
     ? rawPidgetsComments
     : (pin.comment_count != null ? Number(pin.comment_count) : null);
   const authenticShares = pin.share_count != null ? Number(pin.share_count) : null;
-
-  const todayIso = new Date().toISOString().slice(0, 10);
-  const rawBaseDateObj = pin.baseline_day_date ? new Date(pin.baseline_day_date) : null;
-  const rawBaseDateIso = rawBaseDateObj && !isNaN(rawBaseDateObj.getTime()) ? rawBaseDateObj.toISOString().slice(0, 10) : null;
-  const hasExplicitBaseline = (
-    pin.baseline_day_saves != null &&
-    Number(pin.baseline_day_saves) > 0 &&
-    (!rawBaseDateIso || rawBaseDateIso < todayIso)
-  );
-  const baselineSaves = hasExplicitBaseline
-    ? Number(pin.baseline_day_saves)
-    : (pin.save_count != null ? Number(pin.save_count) : null);
-
-  let computedVelocity = (baselineSaves === null)
-    ? null
-    : ((baselineSaves <= 0) ? 0 : (pin.daily_save_velocity != null ? Number(pin.daily_save_velocity) : null));
-
-  if (baselineSaves === null || baselineSaves <= 0 || authenticSaves < baselineSaves) {
-    computedVelocity = 0;
-  } else {
-    const rawDelta = authenticSaves - baselineSaves;
-    const baseDateRaw = (hasExplicitBaseline ? pin.baseline_day_date : null) || pin.last_scraped_at || pin.metadata?.last_scraped_at || null;
-    if (rawDelta > 0 && baseDateRaw) {
-      const parsedBase = new Date(baseDateRaw);
-      const baseIso = !isNaN(parsedBase.getTime()) ? parsedBase.toISOString().slice(0, 10) : null;
-      const calcVel = calculateDailyVelocity({
-        currentSaves: authenticSaves,
-        baselineSaves,
-        currentRepins: authenticRepins,
-        baselineRepins: Number(pin.repin_count || 0),
-        currentDate: new Date(),
-        baselineDate: baseDateRaw,
-        createdAt: pin.created_at_pinterest || null,
-        wasDeepHydrated: true,
-        maxCap: 25000
-      });
-      computedVelocity = (!hasExplicitBaseline && baseIso === todayIso)
-        ? Math.max(Number(pin.daily_save_velocity || 0), calcVel)
-        : calcVel;
-    } else if (rawDelta === 0 && baseDateRaw) {
-      const parsedBase = new Date(baseDateRaw);
-      if (!isNaN(parsedBase.getTime()) && parsedBase.toISOString().slice(0, 10) < todayIso) {
-        computedVelocity = 0;
-      }
-    }
-  }
+  const computedVelocity = null;
 
   const cleanAnnotations = sanitizeVisualAnnotations(pin.visual_annotations ?? meta.visual_annotations, { maxItems: 15 });
   const creator = pidgetsPin.creator_username || pidgetsPin.pinner?.username || pin.creator_username || meta.pinner?.username || '';
@@ -442,11 +391,35 @@ export function buildPidgetsEnrichedPin(pin, pidgetsPin, kw = null) {
   };
 }
 
+export function classifyInspectPinOutcome(res, err = null) {
+  const msg = `${err?.message || ''} ${res?.error || ''} ${err?.name || ''}`.toLowerCase();
+  const isTimeout = msg.includes('timeout') || msg.includes('etimedout') || msg.includes('econnreset') || msg.includes('aborterror');
+  const isRateLimited = Boolean(
+    res?.rate_limited === true ||
+    res?.status === 429 ||
+    res?.code === 429 ||
+    err?.status === 429 ||
+    err?.code === 429
+  );
+  const isTransient = Boolean(
+    res?.is_transient_error === true ||
+    (Number(res?.status) >= 500 && Number(res?.status) <= 599) ||
+    isTimeout
+  );
+  const isConfirmed404 = !isRateLimited && !isTransient && Boolean(
+    res?.confirmed_deleted === true ||
+    res?.status === 404 ||
+    err?.status === 404
+  );
+  return { isRateLimited, isTransient, isConfirmed404 };
+}
+
 /**
  * Deep Closeup Inspection for a single pin entity (Stage 2 fallback, In-Memory Enrichment, Zero DB writes)
  */
 async function inspectPin(pin, kw, options = {}) {
-  if (circuitBroken) return null;
+  const signal = options.signal || null;
+  if (circuitBroken || signal?.aborted) return null;
 
   // Hydration Guard Check: Zero network requests if pin is within 10-minute dedup window
   if (!options.skipGuard) {
@@ -458,11 +431,11 @@ async function inspectPin(pin, kw, options = {}) {
 
   // Active Cooldown Loop & Circuit Breaker Check
   while (Date.now() < rateLimitCooldownUntil) {
-    if (circuitBroken) return null;
+    if (circuitBroken || signal?.aborted) return null;
     const waitTime = Math.min(rateLimitCooldownUntil - Date.now(), 5000);
     await new Promise(r => setTimeout(r, Math.max(200, waitTime)));
   }
-  if (circuitBroken) return null;
+  if (circuitBroken || signal?.aborted) return null;
 
   const meta = (pin.metadata && typeof pin.metadata === 'object') ? pin.metadata : {};
   const wasDeepHydrated = Boolean(
@@ -486,35 +459,35 @@ async function inspectPin(pin, kw, options = {}) {
   let fetchError = null;
   let fetchRes = null;
 
+  const isRateLimitResponse = (res, err) => classifyInspectPinOutcome(res, err).isRateLimited;
+  const isTransientResponse = (res, err) => classifyInspectPinOutcome(res, err).isTransient;
+  const isConfirmed404Response = (res, err) => classifyInspectPinOutcome(res, err).isConfirmed404;
+
   try {
-    fetchRes = await hybridFn(pin.pin_id, { isTelemetryOnly });
-    const isConfirmedDead = fetchRes?.status === 404 || String(fetchRes?.error || '').includes('404');
-    const isRateLimited = fetchRes?.status === 429 || fetchRes?.code === 429 || String(fetchRes?.error || '').includes('429');
-    if (!fetchRes?.ok && !isConfirmedDead && !isRateLimited) {
+    fetchRes = await hybridFn(pin.pin_id, { isTelemetryOnly, ...(signal ? { signal } : {}) });
+    const isRateLimited = isRateLimitResponse(fetchRes, null);
+    const isTransient = isTransientResponse(fetchRes, null);
+    const isConfirmedDead = isConfirmed404Response(fetchRes, null);
+    if (!fetchRes?.ok && !isConfirmedDead && !isRateLimited && !isTransient && !signal?.aborted) {
       const retryJitter = options.skipJitter ? 0 : (500 + Math.floor(Math.random() * 600));
       if (retryJitter > 0) await new Promise(r => setTimeout(r, retryJitter));
-      fetchRes = await htmlFn(pin.pin_id, '');
+      fetchRes = await htmlFn(pin.pin_id, '', signal ? { signal } : undefined);
     }
   } catch (err) {
     fetchError = err;
-    const isConfirmedDead = String(err.message || '').includes('404');
-    const isRateLimited = String(err.message || '').includes('429');
-    if (!isConfirmedDead && !isRateLimited) {
+    const isRateLimited = isRateLimitResponse(null, err);
+    const isConfirmedDead = isConfirmed404Response(null, err);
+    if (!isConfirmedDead && !isRateLimited && !signal?.aborted) {
       const retryJitter = options.skipJitter ? 0 : (500 + Math.floor(Math.random() * 600));
       if (retryJitter > 0) await new Promise(r => setTimeout(r, retryJitter));
       try {
-        fetchRes = await htmlFn(pin.pin_id, '');
+        fetchRes = await htmlFn(pin.pin_id, '', signal ? { signal } : undefined);
         fetchError = null;
       } catch (retryErr) {
         fetchError = retryErr;
       }
     }
   }
-
-  const isTimeoutError = (e, res) => {
-    const msg = `${e?.message || ''} ${res?.error || ''} ${e?.name || ''}`.toLowerCase();
-    return msg.includes('timeout') || msg.includes('etimedout') || msg.includes('econnreset') || msg.includes('aborterror');
-  };
 
   let pinResourceChecked = false;
 
@@ -536,9 +509,9 @@ async function inspectPin(pin, kw, options = {}) {
     const resourceFn = typeof options.fetchPinFromPinResourceFn === 'function'
       ? options.fetchPinFromPinResourceFn
       : (typeof options.fetchPinHybridFn === 'function' ? null : fetchPinFromPinResource);
-    if (!hasLinkedInDetail && !pinResourceChecked && resourceFn && /^\d{10,25}$/.test(String(pin.pin_id || ''))) {
+    if (!hasLinkedInDetail && !pinResourceChecked && resourceFn && /^\d{10,30}$/.test(String(pin.pin_id || '')) && !signal?.aborted) {
       try {
-        const rawResource = await resourceFn(pin.pin_id);
+        const rawResource = await resourceFn(pin.pin_id, signal ? { signal } : undefined);
         const resourcePin = rawResource && typeof rawResource === 'object'
           ? (rawResource.ok === true && rawResource.pin ? rawResource.pin : (rawResource.ok === false ? null : rawResource))
           : null;
@@ -569,23 +542,26 @@ async function inspectPin(pin, kw, options = {}) {
       }
     }
     consecutiveErrors = 0;
-  } else if (fetchRes?.status === 404 || String(fetchRes?.error || '').includes('404') || String(fetchError?.message || '').includes('404')) {
-    isDead = true;
-    fetchError = '404_not_found';
-    consecutiveErrors = 0;
-  } else if (fetchRes?.status === 429 || fetchRes?.code === 429 || String(fetchRes?.error || '').includes('429') || String(fetchError?.message || '').includes('429')) {
+  } else if (isRateLimitResponse(fetchRes, fetchError)) {
     const now = Date.now();
+    const cooldownMs = Number.isFinite(Number(options.rateLimitCooldownMs))
+      ? Math.max(0, Number(options.rateLimitCooldownMs))
+      : 60000;
     const wasAlreadyInCooldown = now < rateLimitCooldownUntil;
-    rateLimitCooldownUntil = Math.max(rateLimitCooldownUntil, now + 60000);
+    rateLimitCooldownUntil = Math.max(rateLimitCooldownUntil, now + cooldownMs);
     if (!wasAlreadyInCooldown) {
       consecutiveErrors++;
       console.warn(`    [429 RATE LIMIT] Pin ${pin.pin_id} received 429. Cooldown initiated for 60s (consecutive error incidents: ${consecutiveErrors}/${CIRCUIT_BREAKER_LIMIT}).`);
     } else {
       console.log(`    [429 RATE LIMIT] Pin ${pin.pin_id} received 429 in-flight during active cooldown; incident coalesced.`);
     }
-  } else if (isTimeoutError(fetchError, fetchRes)) {
+  } else if (isTransientResponse(fetchRes, fetchError)) {
     consecutiveErrors++;
-    console.warn(`    [TIMEOUT/NETWORK] Pin ${pin.pin_id} timed out. (consecutive error incidents: ${consecutiveErrors}/${CIRCUIT_BREAKER_LIMIT}).`);
+    console.warn(`    [TRANSIENT/TIMEOUT] Pin ${pin.pin_id} transient error (${fetchRes?.status || fetchError?.message || 'timeout'}). (consecutive error incidents: ${consecutiveErrors}/${CIRCUIT_BREAKER_LIMIT}).`);
+  } else if (isConfirmed404Response(fetchRes, fetchError)) {
+    isDead = true;
+    fetchError = '404_not_found';
+    consecutiveErrors = 0;
   } else {
     console.warn(`    [!] Pin ${pin.pin_id} fetch warning (non-fatal, isolated):`, fetchRes?.error || fetchError?.message || 'Empty response');
   }
@@ -638,78 +614,8 @@ async function inspectPin(pin, kw, options = {}) {
     ? Number(detail?.shares ?? detail?.share_count)
     : (pin.share_count != null ? Number(pin.share_count) : null);
 
-  // Live Velocity Delta Generation (Immunized against Phase 1A -> Phase 1B same-day zeroing):
-  const todayIso = new Date().toISOString().slice(0, 10);
-  const rawBaseDateObj = pin.baseline_day_date ? new Date(pin.baseline_day_date) : null;
-  const rawBaseDateIso = rawBaseDateObj && !isNaN(rawBaseDateObj.getTime()) ? rawBaseDateObj.toISOString().slice(0, 10) : null;
-  const hasExplicitBaseline = (
-    pin.baseline_day_saves != null &&
-    Number(pin.baseline_day_saves) > 0 &&
-    (!rawBaseDateIso || rawBaseDateIso < todayIso)
-  );
-  const baselineSaves = hasExplicitBaseline
-    ? Number(pin.baseline_day_saves)
-    : (pin.save_count != null ? Number(pin.save_count) : null);
-  let computedVelocity = (baselineSaves === null)
-    ? null
-    : ((baselineSaves <= 0) ? 0 : (pin.daily_save_velocity != null ? Number(pin.daily_save_velocity) : null));
-
-  if (authenticSaves === null) {
-    computedVelocity = null;
-  } else if (baselineSaves === null || baselineSaves <= 0) {
-    // [INVARIANT: ANTI-HYDRATION-SPIKE] Transition from unhydrated/zero saves to positive is a baseline calibration.
-    // If baselineSaves <= 0, do NOT retain dirty pin.daily_save_velocity; set it to 0.
-    computedVelocity = 0;
-  } else if (detail && authenticSaves < baselineSaves) {
-    // Self-healed save_count dropped below a previously poisoned baseline: reset velocity to 0
-    computedVelocity = 0;
-  } else if (detail && !hasExplicitBaseline && baselineSaves === 0) {
-    // First-time hydration from 0-save SERP skeleton: establish Day-1 baseline with 0 velocity (never treat total saves as 24h gain)
-    computedVelocity = 0;
-  } else if (detail && authenticSaves >= baselineSaves) {
-    const rawDelta = authenticSaves - baselineSaves;
-    const baseDateRaw = (hasExplicitBaseline ? pin.baseline_day_date : null) || pin.last_scraped_at || pin.metadata?.last_scraped_at || pin.baseline_day_date || null;
-    if (rawDelta > 0 && baseDateRaw) {
-      const parsedBase = new Date(baseDateRaw);
-      const baseIso = !isNaN(parsedBase.getTime()) ? parsedBase.toISOString().slice(0, 10) : null;
-      if (!hasExplicitBaseline && baseIso === todayIso) {
-        // Intraday crawl where pin was already updated today: take max to preserve today's peak velocity, never compound monotonically
-        computedVelocity = Math.max(Number(pin.daily_save_velocity || 0), calculateDailyVelocity({
-          currentSaves: authenticSaves,
-          baselineSaves,
-          currentRepins: authenticRepins,
-          baselineRepins: Number(pin.repin_count || 0),
-          currentDate: new Date(),
-          baselineDate: baseDateRaw,
-          createdAt: pin.created_at_pinterest || detail?.created_at || detail?.createdAt || null,
-          wasDeepHydrated,
-          maxCap: 25000
-        }));
-      } else {
-        computedVelocity = calculateDailyVelocity({
-          currentSaves: authenticSaves,
-          baselineSaves,
-          currentRepins: authenticRepins,
-          baselineRepins: Number(pin.repin_count || 0),
-          currentDate: new Date(),
-          baselineDate: baseDateRaw,
-          createdAt: pin.created_at_pinterest || detail?.created_at || detail?.createdAt || null,
-          wasDeepHydrated,
-          maxCap: 25000
-        });
-      }
-    } else if (rawDelta === 0 && baseDateRaw) {
-      const parsedBase = new Date(baseDateRaw);
-      const parsedUpdated = pin.last_scraped_at ? new Date(pin.last_scraped_at) : null;
-      const updatedToday = parsedUpdated && !isNaN(parsedUpdated.getTime()) && parsedUpdated.toISOString().slice(0, 10) === todayIso;
-      if (!updatedToday && !isNaN(parsedBase.getTime())) {
-        const baseIso = parsedBase.toISOString().slice(0, 10);
-        if (baseIso < todayIso) {
-          computedVelocity = 0;
-        }
-      }
-    }
-  }
+  // Authentic velocity & rolling gains are computed in flushToUnifiedPostgres from pins_daily_metrics SSOT.
+  const computedVelocity = null;
 
   const description = detail?.description || pin.description || '';
   const altText = detail?.alt_text || detail?.altText || detail?.seo_alt_text || pin.alt_text || '';
@@ -850,205 +756,14 @@ export async function markNewbornAnchorsCrawled() {
  * shard-partitioned across the 20-runner 01:00 UTC Daily Pulse fleet so every tracked campaign pin
  * receives daily `pins_daily_metrics` velocity updates even without a tracked keyword SERP hit.
  */
-export async function fetchCampaignTrackedPinsForWorker(targetSql, { workerIndex = 0, workerTotal = 20, folderId = null } = {}) {
+export async function fetchCampaignTrackedPinsForWorker(targetSql, { workerIndex = 0, workerTotal = 20, folderId = null, workspaceId = null } = {}) {
   if (!targetSql || typeof targetSql !== 'function') return [];
   const wTotal = Math.max(1, Number(workerTotal) || 20);
   const wIdx = Math.max(0, Math.min(wTotal - 1, Number(workerIndex) || 0));
   const cleanFolderId = Number.isInteger(Number(folderId)) && Number(folderId) > 0 ? Number(folderId) : null;
+  const cleanWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : null;
 
   try {
-    if (wTotal === 20) {
-      return await targetSql`
-        SELECT DISTINCT ON (ctp.pin_id)
-          ctp.pin_id,
-          NULL::int AS keyword_id,
-          NULL::int AS rank_position,
-          NULL::int AS last_known_rank,
-          ump.creator_username,
-          ump.board_name,
-          ump.description,
-          ump.alt_text,
-          ump.dominant_color,
-          ump.comment_count,
-          ump.share_count,
-          ump.save_count,
-          ump.repin_count,
-          ump.daily_save_velocity,
-          ump.daily_repin_velocity,
-          ump.created_at_pinterest,
-          ump.creation_method,
-          COALESCE(ump.is_hydrated, FALSE) AS is_hydrated,
-          COALESCE(ump.is_hydrated, FALSE) AS is_deep_hydrated,
-          ump.last_scraped_at,
-          ump.visual_annotations,
-          ump.image_signature,
-          ump.metadata,
-          ump.title,
-          COALESCE(ump.clean_domain, ump.domain, '') AS domain,
-          ump.destination_url,
-          ump.image_url,
-          COALESCE(ump.last_scraped_at, ctp.added_at) AS crawled_at,
-          ctp.added_at AS updated_at,
-          FALSE AS is_displaced,
-          TRUE AS is_campaign_tracked,
-          CASE
-            WHEN ump.last_scraped_at IS NOT NULL
-             AND (ump.last_scraped_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date
-            THEN ump.save_count
-            ELSE NULL
-          END AS baseline_day_saves,
-          CASE
-            WHEN ump.last_scraped_at IS NOT NULL
-             AND (ump.last_scraped_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date
-            THEN (ump.last_scraped_at AT TIME ZONE 'UTC')::date
-            ELSE NULL
-          END AS baseline_day_date,
-          '[]'::jsonb AS folder_positions
-        FROM campaign_tracked_pins ctp
-        JOIN keyword_folders kf ON kf.id = ctp.folder_id
-        LEFT JOIN universal_master_pins ump ON ump.pin_id = ctp.pin_id
-        WHERE ctp.is_active = TRUE
-          AND LOWER(COALESCE(
-            CASE
-              WHEN jsonb_typeof(kf.metadata) = 'object' THEN kf.metadata->>'status'
-              WHEN jsonb_typeof(kf.metadata) = 'string' AND LEFT(BTRIM(kf.metadata #>> '{}'), 1) = '{' THEN ((kf.metadata #>> '{}')::jsonb)->>'status'
-              ELSE NULL
-            END,
-            'active'
-          )) NOT IN ('paused', 'archived')
-          AND LOWER(COALESCE(
-            CASE
-              WHEN jsonb_typeof(kf.metadata) = 'object' THEN kf.metadata->>'pause_crawlers'
-              WHEN jsonb_typeof(kf.metadata) = 'string' AND LEFT(BTRIM(kf.metadata #>> '{}'), 1) = '{' THEN ((kf.metadata #>> '{}')::jsonb)->>'pause_crawlers'
-              ELSE NULL
-            END,
-            'false'
-          )) <> 'true'
-          AND LOWER(COALESCE(
-            CASE
-              WHEN jsonb_typeof(kf.metadata) = 'object' THEN kf.metadata->>'is_crawler_paused'
-              WHEN jsonb_typeof(kf.metadata) = 'string' AND LEFT(BTRIM(kf.metadata #>> '{}'), 1) = '{' THEN ((kf.metadata #>> '{}')::jsonb)->>'is_crawler_paused'
-              ELSE NULL
-            END,
-            'false'
-          )) <> 'true'
-          AND LOWER(COALESCE(
-            CASE
-              WHEN jsonb_typeof(kf.metadata) = 'object' THEN kf.metadata->>'block_fleet'
-              WHEN jsonb_typeof(kf.metadata) = 'string' AND LEFT(BTRIM(kf.metadata #>> '{}'), 1) = '{' THEN ((kf.metadata #>> '{}')::jsonb)->>'block_fleet'
-              ELSE NULL
-            END,
-            'false'
-          )) <> 'true'
-          AND LOWER(COALESCE(
-            CASE
-              WHEN jsonb_typeof(kf.metadata) = 'object' THEN kf.metadata->>'block_gha_fleet'
-              WHEN jsonb_typeof(kf.metadata) = 'string' AND LEFT(BTRIM(kf.metadata #>> '{}'), 1) = '{' THEN ((kf.metadata #>> '{}')::jsonb)->>'block_gha_fleet'
-              ELSE NULL
-            END,
-            'false'
-          )) <> 'true'
-          AND (ABS(hashtext(ctp.pin_id::text)::bigint) % 20) = ${wIdx}
-          AND (${cleanFolderId}::int IS NULL OR ctp.folder_id = ${cleanFolderId})
-        ORDER BY ctp.pin_id ASC, ctp.added_at DESC;
-      `;
-    }
-    if (wTotal > 1) {
-      return await targetSql`
-        SELECT DISTINCT ON (ctp.pin_id)
-          ctp.pin_id,
-          NULL::int AS keyword_id,
-          NULL::int AS rank_position,
-          NULL::int AS last_known_rank,
-          ump.creator_username,
-          ump.board_name,
-          ump.description,
-          ump.alt_text,
-          ump.dominant_color,
-          ump.comment_count,
-          ump.share_count,
-          ump.save_count,
-          ump.repin_count,
-          ump.daily_save_velocity,
-          ump.daily_repin_velocity,
-          ump.created_at_pinterest,
-          ump.creation_method,
-          COALESCE(ump.is_hydrated, FALSE) AS is_hydrated,
-          COALESCE(ump.is_hydrated, FALSE) AS is_deep_hydrated,
-          ump.last_scraped_at,
-          ump.visual_annotations,
-          ump.image_signature,
-          ump.metadata,
-          ump.title,
-          COALESCE(ump.clean_domain, ump.domain, '') AS domain,
-          ump.destination_url,
-          ump.image_url,
-          COALESCE(ump.last_scraped_at, ctp.added_at) AS crawled_at,
-          ctp.added_at AS updated_at,
-          FALSE AS is_displaced,
-          TRUE AS is_campaign_tracked,
-          CASE
-            WHEN ump.last_scraped_at IS NOT NULL
-             AND (ump.last_scraped_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date
-            THEN ump.save_count
-            ELSE NULL
-          END AS baseline_day_saves,
-          CASE
-            WHEN ump.last_scraped_at IS NOT NULL
-             AND (ump.last_scraped_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date
-            THEN (ump.last_scraped_at AT TIME ZONE 'UTC')::date
-            ELSE NULL
-          END AS baseline_day_date,
-          '[]'::jsonb AS folder_positions
-        FROM campaign_tracked_pins ctp
-        JOIN keyword_folders kf ON kf.id = ctp.folder_id
-        LEFT JOIN universal_master_pins ump ON ump.pin_id = ctp.pin_id
-        WHERE ctp.is_active = TRUE
-          AND LOWER(COALESCE(
-            CASE
-              WHEN jsonb_typeof(kf.metadata) = 'object' THEN kf.metadata->>'status'
-              WHEN jsonb_typeof(kf.metadata) = 'string' AND LEFT(BTRIM(kf.metadata #>> '{}'), 1) = '{' THEN ((kf.metadata #>> '{}')::jsonb)->>'status'
-              ELSE NULL
-            END,
-            'active'
-          )) NOT IN ('paused', 'archived')
-          AND LOWER(COALESCE(
-            CASE
-              WHEN jsonb_typeof(kf.metadata) = 'object' THEN kf.metadata->>'pause_crawlers'
-              WHEN jsonb_typeof(kf.metadata) = 'string' AND LEFT(BTRIM(kf.metadata #>> '{}'), 1) = '{' THEN ((kf.metadata #>> '{}')::jsonb)->>'pause_crawlers'
-              ELSE NULL
-            END,
-            'false'
-          )) <> 'true'
-          AND LOWER(COALESCE(
-            CASE
-              WHEN jsonb_typeof(kf.metadata) = 'object' THEN kf.metadata->>'is_crawler_paused'
-              WHEN jsonb_typeof(kf.metadata) = 'string' AND LEFT(BTRIM(kf.metadata #>> '{}'), 1) = '{' THEN ((kf.metadata #>> '{}')::jsonb)->>'is_crawler_paused'
-              ELSE NULL
-            END,
-            'false'
-          )) <> 'true'
-          AND LOWER(COALESCE(
-            CASE
-              WHEN jsonb_typeof(kf.metadata) = 'object' THEN kf.metadata->>'block_fleet'
-              WHEN jsonb_typeof(kf.metadata) = 'string' AND LEFT(BTRIM(kf.metadata #>> '{}'), 1) = '{' THEN ((kf.metadata #>> '{}')::jsonb)->>'block_fleet'
-              ELSE NULL
-            END,
-            'false'
-          )) <> 'true'
-          AND LOWER(COALESCE(
-            CASE
-              WHEN jsonb_typeof(kf.metadata) = 'object' THEN kf.metadata->>'block_gha_fleet'
-              WHEN jsonb_typeof(kf.metadata) = 'string' AND LEFT(BTRIM(kf.metadata #>> '{}'), 1) = '{' THEN ((kf.metadata #>> '{}')::jsonb)->>'block_gha_fleet'
-              ELSE NULL
-            END,
-            'false'
-          )) <> 'true'
-          AND (ABS(hashtext(ctp.pin_id::text)::bigint) % ${wTotal}) = ${wIdx}
-          AND (${cleanFolderId}::int IS NULL OR ctp.folder_id = ${cleanFolderId})
-        ORDER BY ctp.pin_id ASC, ctp.added_at DESC;
-      `;
-    }
     return await targetSql`
       SELECT DISTINCT ON (ctp.pin_id)
         ctp.pin_id,
@@ -1099,47 +814,10 @@ export async function fetchCampaignTrackedPinsForWorker(targetSql, { workerIndex
       JOIN keyword_folders kf ON kf.id = ctp.folder_id
       LEFT JOIN universal_master_pins ump ON ump.pin_id = ctp.pin_id
       WHERE ctp.is_active = TRUE
-        AND LOWER(COALESCE(
-          CASE
-            WHEN jsonb_typeof(kf.metadata) = 'object' THEN kf.metadata->>'status'
-            WHEN jsonb_typeof(kf.metadata) = 'string' AND LEFT(BTRIM(kf.metadata #>> '{}'), 1) = '{' THEN ((kf.metadata #>> '{}')::jsonb)->>'status'
-            ELSE NULL
-          END,
-          'active'
-        )) NOT IN ('paused', 'archived')
-        AND LOWER(COALESCE(
-          CASE
-            WHEN jsonb_typeof(kf.metadata) = 'object' THEN kf.metadata->>'pause_crawlers'
-            WHEN jsonb_typeof(kf.metadata) = 'string' AND LEFT(BTRIM(kf.metadata #>> '{}'), 1) = '{' THEN ((kf.metadata #>> '{}')::jsonb)->>'pause_crawlers'
-            ELSE NULL
-          END,
-          'false'
-        )) <> 'true'
-        AND LOWER(COALESCE(
-          CASE
-            WHEN jsonb_typeof(kf.metadata) = 'object' THEN kf.metadata->>'is_crawler_paused'
-            WHEN jsonb_typeof(kf.metadata) = 'string' AND LEFT(BTRIM(kf.metadata #>> '{}'), 1) = '{' THEN ((kf.metadata #>> '{}')::jsonb)->>'is_crawler_paused'
-            ELSE NULL
-          END,
-          'false'
-        )) <> 'true'
-        AND LOWER(COALESCE(
-          CASE
-            WHEN jsonb_typeof(kf.metadata) = 'object' THEN kf.metadata->>'block_fleet'
-            WHEN jsonb_typeof(kf.metadata) = 'string' AND LEFT(BTRIM(kf.metadata #>> '{}'), 1) = '{' THEN ((kf.metadata #>> '{}')::jsonb)->>'block_fleet'
-            ELSE NULL
-          END,
-          'false'
-        )) <> 'true'
-        AND LOWER(COALESCE(
-          CASE
-            WHEN jsonb_typeof(kf.metadata) = 'object' THEN kf.metadata->>'block_gha_fleet'
-            WHEN jsonb_typeof(kf.metadata) = 'string' AND LEFT(BTRIM(kf.metadata #>> '{}'), 1) = '{' THEN ((kf.metadata #>> '{}')::jsonb)->>'block_gha_fleet'
-            ELSE NULL
-          END,
-          'false'
-        )) <> 'true'
+        AND ${activeCampaignFolderFilterSql(targetSql, 'kf')}
+        AND ${shardModSql(targetSql, 'ctp.pin_id', wIdx, wTotal)}
         AND (${cleanFolderId}::int IS NULL OR ctp.folder_id = ${cleanFolderId})
+        AND (${cleanWid}::int IS NULL OR COALESCE(kf.workspace_id, 1) = ${cleanWid})
       ORDER BY ctp.pin_id ASC, ctp.added_at DESC;
     `;
   } catch (err) {
@@ -1172,46 +850,7 @@ export async function resolveKeywordMaxSerpTopN(targetSql, keywordId, { min = 5,
       FROM keyword_folder_items kfi
       JOIN keyword_folders kf ON kf.id = kfi.folder_id
       WHERE kfi.keyword_id = ${kid}
-        AND LOWER(COALESCE(
-          CASE
-            WHEN jsonb_typeof(kf.metadata) = 'object' THEN kf.metadata->>'status'
-            WHEN jsonb_typeof(kf.metadata) = 'string' AND LEFT(BTRIM(kf.metadata #>> '{}'), 1) = '{' THEN ((kf.metadata #>> '{}')::jsonb)->>'status'
-            ELSE NULL
-          END,
-          'active'
-        )) NOT IN ('paused', 'archived')
-        AND LOWER(COALESCE(
-          CASE
-            WHEN jsonb_typeof(kf.metadata) = 'object' THEN kf.metadata->>'pause_crawlers'
-            WHEN jsonb_typeof(kf.metadata) = 'string' AND LEFT(BTRIM(kf.metadata #>> '{}'), 1) = '{' THEN ((kf.metadata #>> '{}')::jsonb)->>'pause_crawlers'
-            ELSE NULL
-          END,
-          'false'
-        )) <> 'true'
-        AND LOWER(COALESCE(
-          CASE
-            WHEN jsonb_typeof(kf.metadata) = 'object' THEN kf.metadata->>'is_crawler_paused'
-            WHEN jsonb_typeof(kf.metadata) = 'string' AND LEFT(BTRIM(kf.metadata #>> '{}'), 1) = '{' THEN ((kf.metadata #>> '{}')::jsonb)->>'is_crawler_paused'
-            ELSE NULL
-          END,
-          'false'
-        )) <> 'true'
-        AND LOWER(COALESCE(
-          CASE
-            WHEN jsonb_typeof(kf.metadata) = 'object' THEN kf.metadata->>'block_fleet'
-            WHEN jsonb_typeof(kf.metadata) = 'string' AND LEFT(BTRIM(kf.metadata #>> '{}'), 1) = '{' THEN ((kf.metadata #>> '{}')::jsonb)->>'block_fleet'
-            ELSE NULL
-          END,
-          'false'
-        )) <> 'true'
-        AND LOWER(COALESCE(
-          CASE
-            WHEN jsonb_typeof(kf.metadata) = 'object' THEN kf.metadata->>'block_gha_fleet'
-            WHEN jsonb_typeof(kf.metadata) = 'string' AND LEFT(BTRIM(kf.metadata #>> '{}'), 1) = '{' THEN ((kf.metadata #>> '{}')::jsonb)->>'block_gha_fleet'
-            ELSE NULL
-          END,
-          'false'
-        )) <> 'true';
+        AND ${activeCampaignFolderFilterSql(targetSql, 'kf')};
     `;
     const raw = rows?.[0]?.max_top_n;
     if (raw === null || raw === undefined || !Number.isFinite(Number(raw))) {
@@ -1246,46 +885,7 @@ export async function syncKeywordTopNIntoCampaigns(targetSql, keywordId) {
       FROM keyword_folder_items kfi
       JOIN keyword_folders kf ON kf.id = kfi.folder_id
       WHERE kfi.keyword_id = ${kid}
-        AND LOWER(COALESCE(
-          CASE
-            WHEN jsonb_typeof(kf.metadata) = 'object' THEN kf.metadata->>'status'
-            WHEN jsonb_typeof(kf.metadata) = 'string' AND LEFT(BTRIM(kf.metadata #>> '{}'), 1) = '{' THEN ((kf.metadata #>> '{}')::jsonb)->>'status'
-            ELSE NULL
-          END,
-          'active'
-        )) NOT IN ('paused', 'archived')
-        AND LOWER(COALESCE(
-          CASE
-            WHEN jsonb_typeof(kf.metadata) = 'object' THEN kf.metadata->>'pause_crawlers'
-            WHEN jsonb_typeof(kf.metadata) = 'string' AND LEFT(BTRIM(kf.metadata #>> '{}'), 1) = '{' THEN ((kf.metadata #>> '{}')::jsonb)->>'pause_crawlers'
-            ELSE NULL
-          END,
-          'false'
-        )) <> 'true'
-        AND LOWER(COALESCE(
-          CASE
-            WHEN jsonb_typeof(kf.metadata) = 'object' THEN kf.metadata->>'is_crawler_paused'
-            WHEN jsonb_typeof(kf.metadata) = 'string' AND LEFT(BTRIM(kf.metadata #>> '{}'), 1) = '{' THEN ((kf.metadata #>> '{}')::jsonb)->>'is_crawler_paused'
-            ELSE NULL
-          END,
-          'false'
-        )) <> 'true'
-        AND LOWER(COALESCE(
-          CASE
-            WHEN jsonb_typeof(kf.metadata) = 'object' THEN kf.metadata->>'block_fleet'
-            WHEN jsonb_typeof(kf.metadata) = 'string' AND LEFT(BTRIM(kf.metadata #>> '{}'), 1) = '{' THEN ((kf.metadata #>> '{}')::jsonb)->>'block_fleet'
-            ELSE NULL
-          END,
-          'false'
-        )) <> 'true'
-        AND LOWER(COALESCE(
-          CASE
-            WHEN jsonb_typeof(kf.metadata) = 'object' THEN kf.metadata->>'block_gha_fleet'
-            WHEN jsonb_typeof(kf.metadata) = 'string' AND LEFT(BTRIM(kf.metadata #>> '{}'), 1) = '{' THEN ((kf.metadata #>> '{}')::jsonb)->>'block_gha_fleet'
-            ELSE NULL
-          END,
-          'false'
-        )) <> 'true'
+        AND ${activeCampaignFolderFilterSql(targetSql, 'kf')}
       ORDER BY kf.id ASC;
     `;
     if (!Array.isArray(campaigns) || campaigns.length === 0) {
@@ -1301,53 +901,60 @@ export async function syncKeywordTopNIntoCampaigns(targetSql, keywordId) {
       const fid = Number(c.folder_id);
       const wid = Number(c.workspace_id) || 1;
       const topN = Math.min(100, Math.max(5, Math.round(Number(c.serp_top_n || 20))));
-      const inserted = await targetSql`
-        WITH top_pins AS (
-          SELECT ksp.pin_id, ksp.rank_position
-          FROM keyword_serp_positions ksp
-          WHERE ksp.keyword_id = ${kid}
-            AND ksp.is_displaced = FALSE
-            AND ksp.rank_position IS NOT NULL
-            AND ksp.rank_position >= 1
-            AND ksp.pin_id IS NOT NULL
-            AND ksp.pin_id <> ''
-          ORDER BY ksp.rank_position ASC, ksp.pin_id ASC
-          LIMIT ${topN}
-        )
-        INSERT INTO campaign_tracked_pins (folder_id, workspace_id, pin_id, source_type, source_ref, seed_query, is_active, added_at)
-        SELECT ${fid}, ${wid}, tp.pin_id, 'search', ${sourceRef}, ${kwTerm}, TRUE, NOW()
-        FROM top_pins tp
-        WHERE tp.rank_position <= ${topN}
-        ORDER BY tp.pin_id ASC
-        ON CONFLICT (folder_id, pin_id, source_type) DO UPDATE SET
-          is_active = TRUE,
-          source_ref = EXCLUDED.source_ref,
-          seed_query = COALESCE(NULLIF(EXCLUDED.seed_query, ''), campaign_tracked_pins.seed_query)
-        WHERE campaign_tracked_pins.is_active IS DISTINCT FROM TRUE
-           OR campaign_tracked_pins.source_ref IS DISTINCT FROM EXCLUDED.source_ref
-           OR campaign_tracked_pins.seed_query IS DISTINCT FROM EXCLUDED.seed_query
-        RETURNING pin_id;
-      `;
-      await targetSql`
-        UPDATE campaign_tracked_pins ctp
-        SET is_active = FALSE
-        WHERE ctp.folder_id = ${fid}
-          AND ctp.workspace_id = ${wid}
-          AND ctp.source_type = 'search'
-          AND ctp.is_active = TRUE
-          AND NOT EXISTS (
-            SELECT 1
-            FROM keyword_folder_items kfi
-            JOIN keyword_serp_positions ksp
-              ON ksp.keyword_id = kfi.keyword_id
-             AND ksp.pin_id = ctp.pin_id
-            WHERE kfi.folder_id = ${fid}
+      const inserted = await runInTx(targetSql, async (tx) => {
+        if (typeof targetSql.begin === 'function') {
+          await tx`SELECT pg_advisory_xact_lock(hashtext(${`sync_kw_topn_${fid}`}));`;
+        }
+        const rows = await tx`
+          WITH top_pins AS (
+            SELECT ksp.pin_id, ksp.rank_position
+            FROM keyword_serp_positions ksp
+            WHERE ksp.keyword_id = ${kid}
               AND ksp.is_displaced = FALSE
               AND ksp.rank_position IS NOT NULL
               AND ksp.rank_position >= 1
-              AND ksp.rank_position <= ${topN}
-          );
-      `;
+              AND ksp.pin_id IS NOT NULL
+              AND ksp.pin_id <> ''
+            ORDER BY ksp.rank_position ASC, ksp.pin_id ASC
+            LIMIT ${topN}
+          )
+          INSERT INTO campaign_tracked_pins (folder_id, workspace_id, pin_id, source_type, source_ref, seed_query, is_active, added_at)
+          SELECT ${fid}, ${wid}, tp.pin_id, 'search', ${sourceRef}, ${kwTerm}, TRUE, NOW()
+          FROM top_pins tp
+          WHERE tp.rank_position <= ${topN}
+          ORDER BY tp.pin_id ASC
+          ON CONFLICT (folder_id, pin_id, source_type) DO UPDATE SET
+            is_active = TRUE,
+            source_ref = EXCLUDED.source_ref,
+            seed_query = COALESCE(NULLIF(EXCLUDED.seed_query, ''), campaign_tracked_pins.seed_query)
+          WHERE campaign_tracked_pins.is_active IS DISTINCT FROM TRUE
+             OR campaign_tracked_pins.source_ref IS DISTINCT FROM EXCLUDED.source_ref
+             OR campaign_tracked_pins.seed_query IS DISTINCT FROM EXCLUDED.seed_query
+          RETURNING pin_id;
+        `;
+        await tx`
+          UPDATE campaign_tracked_pins ctp
+          SET is_active = FALSE
+          WHERE ctp.folder_id = ${fid}
+            AND ctp.workspace_id = ${wid}
+            AND ctp.source_type = 'search'
+            AND (ctp.source_ref = ${sourceRef} OR ctp.source_ref IS NULL)
+            AND ctp.is_active = TRUE
+            AND NOT EXISTS (
+              SELECT 1
+              FROM keyword_folder_items kfi
+              JOIN keyword_serp_positions ksp
+                ON ksp.keyword_id = kfi.keyword_id
+               AND ksp.pin_id = ctp.pin_id
+              WHERE kfi.folder_id = ${fid}
+                AND ksp.is_displaced = FALSE
+                AND ksp.rank_position IS NOT NULL
+                AND ksp.rank_position >= 1
+                AND ksp.rank_position <= ${topN}
+            );
+        `;
+        return rows;
+      });
       totalSynced += Array.isArray(inserted) ? inserted.length : 0;
     }
     return { campaigns: campaigns.length, synced: totalSynced };
@@ -1362,19 +969,23 @@ export async function syncKeywordTopNIntoCampaigns(targetSql, keywordId) {
 
 /**
  * Resolves the Zone A cookie strictly per workspace for a keyword SERP harvest.
- * Keywords belonging ONLY to Workspace 2+ NEVER fall back to Workspace 1 / global `PINTEREST_COOKIE`.
+ * Keywords belonging ONLY to Workspace 2+ NEVER fall back to Workspace 1 / global `PINTEREST_COOKIE`
+ * (even when linked folders are paused/archived).
  */
 export async function resolveSerpCookieForKeyword(
   targetSql,
   keywordId,
-  { defaultCookie = null, explicitFolderId = null, cookieCache = null } = {}
+  { defaultCookie = null, explicitFolderId = null, explicitWorkspaceId = null, cookieCache = null } = {}
 ) {
   const kid = Number(keywordId);
   const fid = Number(explicitFolderId);
+  const widExplicit = Number.isInteger(Number(explicitWorkspaceId)) && Number(explicitWorkspaceId) > 0
+    ? Number(explicitWorkspaceId)
+    : null;
   const cache = cookieCache instanceof Map ? cookieCache : new Map();
 
-  let workspaceIds = [];
-  if (targetSql && typeof targetSql === 'function') {
+  let workspaceIds = widExplicit !== null ? [widExplicit] : [];
+  if (workspaceIds.length === 0 && targetSql && typeof targetSql === 'function') {
     try {
       if (Number.isInteger(fid) && fid > 0) {
         const rows = await targetSql`
@@ -1390,14 +1001,6 @@ export async function resolveSerpCookieForKeyword(
           FROM keyword_folder_items kfi
           JOIN keyword_folders kf ON kf.id = kfi.folder_id
           WHERE kfi.keyword_id = ${kid}
-            AND LOWER(COALESCE(
-              CASE
-                WHEN jsonb_typeof(kf.metadata) = 'object' THEN kf.metadata->>'status'
-                WHEN jsonb_typeof(kf.metadata) = 'string' AND LEFT(BTRIM(kf.metadata #>> '{}'), 1) = '{' THEN ((kf.metadata #>> '{}')::jsonb)->>'status'
-                ELSE NULL
-              END,
-              'active'
-            )) NOT IN ('paused', 'archived')
           ORDER BY workspace_id ASC;
         `;
         workspaceIds = (rows || []).map((r) => Number(r.workspace_id)).filter((n) => Number.isInteger(n) && n > 0);
@@ -1450,6 +1053,7 @@ export async function runPhase1ASerpHarvestForKeyword(
     leaseToken = null,
     crawlFn = crawlKeywordSERP,
     explicitFolderId = null,
+    explicitWorkspaceId = null,
     cookieCache = null,
     resolveWorkspaceCookie = false
   } = {}
@@ -1462,6 +1066,7 @@ export async function runPhase1ASerpHarvestForKeyword(
     ? await resolveSerpCookieForKeyword(targetSql, keywordId, {
         defaultCookie: cookie,
         explicitFolderId,
+        explicitWorkspaceId,
         cookieCache
       })
     : { cookie, disableGlobalCookieFallback: false };
@@ -1493,122 +1098,13 @@ export async function runPhase1ASerpHarvestForKeyword(
  * V4 Wave 4: Fetches Saved Pins tracked in `workspace_watchlist` (`entity_type = 'pin'`)
  * shard-partitioned across the 20-runner 01:00 UTC Daily Pulse fleet (strictly Zone 1 `_auth=0`).
  */
-export async function fetchWatchlistPinsForWorker(targetSql, { workerIndex = 0, workerTotal = 20 } = {}) {
+export async function fetchWatchlistPinsForWorker(targetSql, { workerIndex = 0, workerTotal = 20, workspaceId = null } = {}) {
   if (!targetSql || typeof targetSql !== 'function') return [];
   const wTotal = Math.max(1, Number(workerTotal) || 20);
   const wIdx = Math.max(0, Math.min(wTotal - 1, Number(workerIndex) || 0));
+  const cleanWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : null;
 
   try {
-    if (wTotal === 20) {
-      return await targetSql`
-        SELECT DISTINCT ON (ww.entity_key)
-          ww.entity_key AS pin_id,
-          NULL::int AS keyword_id,
-          NULL::int AS rank_position,
-          NULL::int AS last_known_rank,
-          ump.creator_username,
-          ump.board_name,
-          ump.description,
-          ump.alt_text,
-          ump.dominant_color,
-          ump.comment_count,
-          ump.share_count,
-          ump.save_count,
-          ump.repin_count,
-          ump.daily_save_velocity,
-          ump.daily_repin_velocity,
-          ump.created_at_pinterest,
-          ump.creation_method,
-          COALESCE(ump.is_hydrated, FALSE) AS is_hydrated,
-          COALESCE(ump.is_hydrated, FALSE) AS is_deep_hydrated,
-          ump.last_scraped_at,
-          ump.visual_annotations,
-          ump.image_signature,
-          ump.metadata,
-          ump.title,
-          COALESCE(ump.clean_domain, ump.domain, '') AS domain,
-          ump.destination_url,
-          ump.image_url,
-          COALESCE(ump.last_scraped_at, ww.created_at) AS crawled_at,
-          ww.updated_at AS updated_at,
-          FALSE AS is_displaced,
-          TRUE AS is_watchlist_pin,
-          CASE
-            WHEN ump.last_scraped_at IS NOT NULL
-             AND (ump.last_scraped_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date
-            THEN ump.save_count
-            ELSE NULL
-          END AS baseline_day_saves,
-          CASE
-            WHEN ump.last_scraped_at IS NOT NULL
-             AND (ump.last_scraped_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date
-            THEN (ump.last_scraped_at AT TIME ZONE 'UTC')::date
-            ELSE NULL
-          END AS baseline_day_date,
-          '[]'::jsonb AS folder_positions
-        FROM workspace_watchlist ww
-        LEFT JOIN universal_master_pins ump ON ump.pin_id = ww.entity_key
-        WHERE ww.entity_type = 'pin'
-          AND ww.entity_key ~ '^[0-9]{10,30}$'
-          AND (ABS(hashtext(ww.entity_key::text)::bigint) % 20) = ${wIdx}
-        ORDER BY ww.entity_key ASC, ww.updated_at DESC;
-      `;
-    }
-    if (wTotal > 1) {
-      return await targetSql`
-        SELECT DISTINCT ON (ww.entity_key)
-          ww.entity_key AS pin_id,
-          NULL::int AS keyword_id,
-          NULL::int AS rank_position,
-          NULL::int AS last_known_rank,
-          ump.creator_username,
-          ump.board_name,
-          ump.description,
-          ump.alt_text,
-          ump.dominant_color,
-          ump.comment_count,
-          ump.share_count,
-          ump.save_count,
-          ump.repin_count,
-          ump.daily_save_velocity,
-          ump.daily_repin_velocity,
-          ump.created_at_pinterest,
-          ump.creation_method,
-          COALESCE(ump.is_hydrated, FALSE) AS is_hydrated,
-          COALESCE(ump.is_hydrated, FALSE) AS is_deep_hydrated,
-          ump.last_scraped_at,
-          ump.visual_annotations,
-          ump.image_signature,
-          ump.metadata,
-          ump.title,
-          COALESCE(ump.clean_domain, ump.domain, '') AS domain,
-          ump.destination_url,
-          ump.image_url,
-          COALESCE(ump.last_scraped_at, ww.created_at) AS crawled_at,
-          ww.updated_at AS updated_at,
-          FALSE AS is_displaced,
-          TRUE AS is_watchlist_pin,
-          CASE
-            WHEN ump.last_scraped_at IS NOT NULL
-             AND (ump.last_scraped_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date
-            THEN ump.save_count
-            ELSE NULL
-          END AS baseline_day_saves,
-          CASE
-            WHEN ump.last_scraped_at IS NOT NULL
-             AND (ump.last_scraped_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date
-            THEN (ump.last_scraped_at AT TIME ZONE 'UTC')::date
-            ELSE NULL
-          END AS baseline_day_date,
-          '[]'::jsonb AS folder_positions
-        FROM workspace_watchlist ww
-        LEFT JOIN universal_master_pins ump ON ump.pin_id = ww.entity_key
-        WHERE ww.entity_type = 'pin'
-          AND ww.entity_key ~ '^[0-9]{10,30}$'
-          AND (ABS(hashtext(ww.entity_key::text)::bigint) % ${wTotal}) = ${wIdx}
-        ORDER BY ww.entity_key ASC, ww.updated_at DESC;
-      `;
-    }
     return await targetSql`
       SELECT DISTINCT ON (ww.entity_key)
         ww.entity_key AS pin_id,
@@ -1659,6 +1155,8 @@ export async function fetchWatchlistPinsForWorker(targetSql, { workerIndex = 0, 
       LEFT JOIN universal_master_pins ump ON ump.pin_id = ww.entity_key
       WHERE ww.entity_type = 'pin'
         AND ww.entity_key ~ '^[0-9]{10,30}$'
+        AND ${shardModSql(targetSql, 'ww.entity_key', wIdx, wTotal)}
+        AND (${cleanWid}::int IS NULL OR COALESCE(ww.workspace_id, 1) = ${cleanWid})
       ORDER BY ww.entity_key ASC, ww.updated_at DESC;
     `;
   } catch (err) {
@@ -1754,7 +1252,7 @@ export async function flushBatchToHub(pinsChunk, kw, targetSql = null) {
  * Flush enriched pin records to Unified PostgreSQL SSOT.
  * Includes LATERAL historical baseline lookup on pins_daily_metrics to guarantee authentic Vault velocity.
  */
-async function flushToUnifiedPostgres(enrichedPins, kw = null) {
+async function flushToUnifiedPostgres(enrichedPins, kw = null, signal = null) {
   if (!enrichedPins || enrichedPins.length === 0) return 0;
 
   const FLUSH_TIMEOUT_MS = 65000;
@@ -1762,8 +1260,8 @@ async function flushToUnifiedPostgres(enrichedPins, kw = null) {
   let timerId;
 
   const syncTask = withDbRetry(async () => {
-    if (timedOut) {
-      throw new Error(`Unified Postgres flush aborted after timeout (${FLUSH_TIMEOUT_MS}ms limit)`);
+    if (timedOut || signal?.aborted) {
+      throw new Error(`Unified Postgres flush aborted (${signal?.aborted ? 'signal aborted' : `${FLUSH_TIMEOUT_MS}ms timeout`})`);
     }
 
     const activeSql = sql?.noRetry || sql;
@@ -1775,6 +1273,9 @@ async function flushToUnifiedPostgres(enrichedPins, kw = null) {
     let snapQueryFailed = false;
     try {
       for (let i = 0; i < pinIds.length; i += 500) {
+        if (timedOut || signal?.aborted) {
+          throw new Error('Unified Postgres flush aborted mid-snapshot lookup');
+        }
         const idChunk = pinIds.slice(i, i + 500);
         const chunkSnaps = await activeSql`
           SELECT pin_id, recorded_date AS snapshot_date, save_count, repin_count, daily_save_velocity, daily_repin_velocity
@@ -1788,7 +1289,7 @@ async function flushToUnifiedPostgres(enrichedPins, kw = null) {
         }
       }
     } catch (snapErr) {
-      if (isTransientPgConnectionError(snapErr) || isStatementTimeoutError(snapErr)) {
+      if (isTransientPgConnectionError(snapErr) || isStatementTimeoutError(snapErr) || timedOut || signal?.aborted) {
         throw snapErr;
       }
       snapQueryFailed = true;
@@ -1883,8 +1384,8 @@ async function flushToUnifiedPostgres(enrichedPins, kw = null) {
       }
     }
 
-    if (timedOut) {
-      throw new Error(`Unified Postgres flush aborted after timeout (${FLUSH_TIMEOUT_MS}ms limit)`);
+    if (timedOut || signal?.aborted) {
+      throw new Error(`Unified Postgres flush aborted (${signal?.aborted ? 'signal aborted' : `${FLUSH_TIMEOUT_MS}ms timeout`})`);
     }
 
     const sanitizePinMeta = (raw) => {
@@ -1901,33 +1402,32 @@ async function flushToUnifiedPostgres(enrichedPins, kw = null) {
 
     for (const sp of sortedPins) {
       const rawMeta = (sp.extra_meta && typeof sp.extra_meta === 'object') ? sp.extra_meta : (sp.metadata || {});
-      sp.metadata = sanitizePinMeta({
-        ...buildRichPinMetadataPayload(sp, rawMeta),
-        ...rawMeta
-      });
+      sp.metadata = sanitizePinMeta(buildRichPinMetadataPayload(sp, rawMeta));
     }
 
-    // [INVARIANT: PIN-REPOSITORY-SSOT-INGESTION]
-    for (let i = 0; i < sortedPins.length; i += 500) {
-      const batchSlice = sortedPins.slice(i, i + 500);
-      if (typeof activeSql.transaction === 'function' && process.env.INGEST_MODE === 'tx') {
-        await activeSql.transaction([
-          (tx) => ingestPinsBatch(tx, batchSlice, { pillar: 'keyword' })
-        ]);
-      } else {
-        await ingestPinsBatch(activeSql, batchSlice, { pillar: 'keyword' });
+    // [INVARIANT: PIN-REPOSITORY-SSOT-INGESTION] Atomic bounded transaction flush
+    await runInTx(activeSql, async (tx) => {
+      if (typeof activeSql.begin === 'function') {
+        await tx`SET LOCAL statement_timeout = '60000';`;
       }
-    }
-
-    if (kw) {
-      const uniqueHubPinsMap = new Map();
-      for (const sp of sortedPins) {
-        if (sp && sp.pin_id && !uniqueHubPinsMap.has(String(sp.pin_id))) {
-          uniqueHubPinsMap.set(String(sp.pin_id), sp);
+      for (let i = 0; i < sortedPins.length; i += 500) {
+        if (timedOut || signal?.aborted) {
+          throw new Error('Unified Postgres flush aborted mid-batch');
         }
+        const batchSlice = sortedPins.slice(i, i + 500);
+        await ingestPinsBatch(tx, batchSlice, { pillar: 'keyword', inTransaction: true });
       }
-      await flushBatchToHub(Array.from(uniqueHubPinsMap.values()), kw, activeSql);
-    }
+
+      if (kw) {
+        const uniqueHubPinsMap = new Map();
+        for (const sp of sortedPins) {
+          if (sp && sp.pin_id && !uniqueHubPinsMap.has(String(sp.pin_id))) {
+            uniqueHubPinsMap.set(String(sp.pin_id), sp);
+          }
+        }
+        await flushBatchToHub(Array.from(uniqueHubPinsMap.values()), kw, tx);
+      }
+    });
   }, { maxRetries: 2, baseDelayMs: 1000, maxDelayMs: 4000 });
 
   const timeoutTask = new Promise((_, reject) => {
@@ -1990,7 +1490,7 @@ function buildUnifiedSyncList(candidatePins, enrichedPins, defaultKeywordId = nu
       destination_url: cp.destination_url || '',
       image_url: cp.image_url || '',
       description: cp.description || '',
-      alt_text: cp.metadata?.alt_text || '',
+      alt_text: cp.alt_text || cp.metadata?.alt_text || '',
       dominant_color: (cp.dominant_color && String(cp.dominant_color).toLowerCase() !== '#888888') ? cp.dominant_color : null,
       visual_annotations: sanitizeVisualAnnotations(cp.visual_annotations, { maxItems: 15 }),
       created_at_pinterest: cp.created_at_pinterest || null,
@@ -2061,15 +1561,19 @@ export async function inspectPinsConcurrently(pins, kw, label = 'Worker', option
   const pidgetsCandidateIds = [];
   for (const { pin, guard } of pinDecisions) {
     const pid = String(pin?.pin_id || '').trim();
-    if (guard.lane === 'pidgets' && /^\d{10,25}$/.test(pid)) {
+    if (guard.lane === 'pidgets' && /^\d{10,30}$/.test(pid)) {
       pidgetsCandidateIds.push(pid);
     }
   }
 
   let pidgetsMap = new Map();
-  if (pidgetsCandidateIds.length > 0) {
+  let pidgetsTransientSkipCount = 0;
+  if (pidgetsCandidateIds.length > 0 && !options.signal?.aborted) {
     try {
-      const batchRes = await batchPidgetsFn(pidgetsCandidateIds, { concurrency: 5 });
+      const batchRes = await batchPidgetsFn(pidgetsCandidateIds, {
+        concurrency: 5,
+        ...(options.signal ? { signal: options.signal } : {})
+      });
       if (batchRes instanceof Map) {
         pidgetsMap = batchRes;
       }
@@ -2081,7 +1585,7 @@ export async function inspectPinsConcurrently(pins, kw, label = 'Worker', option
   console.log(`  [*] ${label}: Inspecting ${total} pins (Stage-1 Pidgets candidates: ${pidgetsCandidateIds.length}, Concurrency: ${CONCURRENCY}, Hub Batch: ${BATCH_SIZE})...`);
 
   const pool = pinDecisions.map(({ pin: p, guard }) => sem.run(async () => {
-    if (circuitBroken) return;
+    if (circuitBroken || options.signal?.aborted) return;
     try {
       if (!guard.shouldFetch && guard.reuseTelemetry) {
         cacheHitCount++;
@@ -2091,9 +1595,14 @@ export async function inspectPinsConcurrently(pins, kw, label = 'Worker', option
 
       if (guard.lane === 'pidgets') {
         const pidgetsPin = pidgetsMap.get(String(p.pin_id));
-        if (canSatisfyPinFromPidgets(p, pidgetsPin)) {
+        if (canSatisfyPinFromPidgets(p, pidgetsPin, nowMs)) {
           pidgetsHitCount++;
           enrichedPins.push(buildPidgetsEnrichedPin(p, pidgetsPin, kw));
+          return;
+        }
+        // Prevent 50x fallback storm when a Pidgets chunk failed due to transient 429/5xx/network error
+        if (pidgetsPin?.is_transient_error === true) {
+          pidgetsTransientSkipCount++;
           return;
         }
       }
@@ -2108,7 +1617,7 @@ export async function inspectPinsConcurrently(pins, kw, label = 'Worker', option
     } finally {
       completedCount++;
       if (completedCount % 50 === 0 || completedCount === total) {
-        console.log(`  [Progress] ${label}: Inspected ${completedCount}/${total} pins (${Math.round((completedCount / total) * 100)}%) [Pidgets: ${pidgetsHitCount} | Deep: ${deepFallbackCount} | Cache: ${cacheHitCount}]...`);
+        console.log(`  [Progress] ${label}: Inspected ${completedCount}/${total} pins (${Math.round((completedCount / total) * 100)}%) [Pidgets: ${pidgetsHitCount} | Deep: ${deepFallbackCount} | Cache: ${cacheHitCount} | PidgetsDeferred: ${pidgetsTransientSkipCount}]...`);
       }
     }
   }));
@@ -2118,13 +1627,15 @@ export async function inspectPinsConcurrently(pins, kw, label = 'Worker', option
   return enrichedPins;
 }
 
-async function run() {
+async function run({ sql: dbSql, signal = null } = {}) {
+  sql = dbSql;
   console.log('===============================================================');
   console.log('🚀 KEYWORD INTELLIGENCE & VELOCITY AUTONOMOUS WORKER');
   console.log('===============================================================');
   console.log(`[Config] Execution Mode:  ${mode.toUpperCase()}`);
   console.log(`[Config] Worker Slot:     ${workerIndex + 1} / ${workerTotal}`);
   console.log(`[Config] Target Keyword:  "${targetKeyword || '<AUTO-RESOLVE>'}"`);
+  console.log(`[Config] Workspace Scope: ${workspaceIdInput ?? 'all'}`);
   console.log(`[Config] Crawl Scope:     ${crawlScope}`);
 
   if (mode === 'folder_pin_partition') {
@@ -2134,15 +1645,17 @@ async function run() {
     const fid = folderIdInput;
     if (!fid) {
       console.error(`[-] FATAL: FOLDER_ID is required for folder_pin_partition.`);
-      await closeCrawlerDb(1);
+      process.exitCode = 1;
+      return;
     }
 
     const [folderRow] = await sql`
-      SELECT id, name, description FROM keyword_folders WHERE id = ${fid} LIMIT 1;
+      SELECT id, name, description, COALESCE(workspace_id, 1)::int AS workspace_id FROM keyword_folders WHERE id = ${fid} LIMIT 1;
     `;
     if (!folderRow) {
       console.error(`[-] FATAL: Folder ${fid} not found in database.`);
-      await closeCrawlerDb(1);
+      process.exitCode = 1;
+      return;
     }
 
     console.log(`[*] Target Folder Identified: "${folderRow.name}" (ID: ${folderRow.id})`);
@@ -2158,7 +1671,7 @@ async function run() {
     );
 
     let phase1aTotalFailureC = false;
-    if (enableSerpHarvest && keywordIdsInput.length > 0) {
+    if (enableSerpHarvest && keywordIdsInput.length > 0 && !signal?.aborted) {
       console.log(`[Phase 1A] Runner ${workerIndex + 1}/${workerTotal}: Ingesting assigned ${keywordIdsInput.length} keywords in parallel (token: ${folderRunToken})...`);
       let fatalSerpDbErr = null;
       let serpSuccessCount = 0;
@@ -2166,6 +1679,7 @@ async function run() {
       const kwSem = new Semaphore(Math.min(4, Math.max(1, keywordIdsInput.length)));
       const modeCCookieCache = new Map();
       await Promise.allSettled(keywordIdsInput.map(kid => kwSem.run(async () => {
+        if (signal?.aborted) return;
         const effectiveToken = crypto.randomUUID();
         try {
           console.log(`  [*] [Phase 1A] Harvesting SERP for Keyword ID ${kid}...`);
@@ -2174,6 +1688,7 @@ async function run() {
             explicitMaxSerpPins,
             leaseToken: effectiveToken,
             explicitFolderId: folderIdInput,
+            explicitWorkspaceId: workspaceIdInput ?? folderRow.workspace_id,
             cookieCache: modeCCookieCache,
             resolveWorkspaceCookie: true
           });
@@ -2215,12 +1730,12 @@ async function run() {
     }
 
     // Logical Token Barrier Sync: Wait for peer runners to complete parallel SERP ingestion (clock-skew immune)
-    if (enableSerpHarvest && workerTotal > 1) {
+    if (enableSerpHarvest && workerTotal > 1 && !signal?.aborted) {
       console.log(`[Phase 1A] Barrier Sync: Waiting for peer runners to complete parallel SERP ingestion (token: ${folderRunToken})...`);
       const barrierStart = Date.now();
       const BARRIER_TIMEOUT_MS = 150000;
       const barrierPollSql = sql?.noRetry || sql;
-      while (Date.now() - barrierStart < BARRIER_TIMEOUT_MS) {
+      while (Date.now() - barrierStart < BARRIER_TIMEOUT_MS && !signal?.aborted) {
         let pendingCount = 0;
         try {
           const [pendingRow] = await withDbRetry(() => barrierPollSql`
@@ -2249,15 +1764,16 @@ async function run() {
       }
     }
 
+    if (signal?.aborted) return;
+
     // Stagger Phase 1B catalog query across the 20 runners to prevent simultaneous thundering-herd I/O spikes
     if (workerTotal > 1 && workerIndex > 0) {
       await sleep(workerIndex * 350);
     }
 
     // -------------------------------------------------------------------------
-    // PHASE 1B: Deterministic crc32(pin_id) % workerTotal Pin-Slice Deep Inspection
+    // PHASE 1B: Deterministic shardModSql Pin-Slice Deep Inspection
     // -------------------------------------------------------------------------
-    // Fetch candidate pins across all folder keywords (use sql.noRetry to avoid stacked retries)
     const phase1bSql = sql?.noRetry || sql;
     const phase1bRetryOpts = { maxRetries: 2, baseDelayMs: 1500, maxDelayMs: 6000, retryOnStatementTimeout: true };
     let allPins = [];
@@ -2280,9 +1796,7 @@ async function run() {
         JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
         WHERE kfi.folder_id = ${fid} AND ksp.pin_id IS NOT NULL AND ksp.pin_id <> ''
           AND (${isOnlyActive}::boolean = FALSE OR ksp.is_displaced = FALSE)
-          AND ${Number(workerTotal) === 20
-            ? sql`(ABS(hashtext(ksp.pin_id::text)::bigint) % 20) = ${workerIndex}`
-            : sql`(ABS(hashtext(ksp.pin_id::text)::bigint) % ${workerTotal}) = ${workerIndex}`}
+          AND ${shardModSql(phase1bSql, 'ksp.pin_id', workerIndex, workerTotal)}
           AND NOT EXISTS (
             SELECT 1 FROM keyword_ignored_pins kip
             WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
@@ -2316,7 +1830,7 @@ async function run() {
     `, phase1bRetryOpts);
 
     const folderTrackedPins = await withDbRetry(
-      () => fetchCampaignTrackedPinsForWorker(phase1bSql, { workerIndex, workerTotal, folderId: fid }),
+      () => fetchCampaignTrackedPinsForWorker(phase1bSql, { workerIndex, workerTotal, folderId: fid, workspaceId: workspaceIdInput }),
       phase1bRetryOpts
     ).catch((err) => {
       console.warn(`  [!] [Mode C] fetchCampaignTrackedPinsForWorker warning for folder ${fid}:`, err?.message || err);
@@ -2354,9 +1868,10 @@ async function run() {
     });
 
     if (maxCatalogInspect > 0) {
-      const perWorkerCap = Math.max(1, Math.ceil(maxCatalogInspect / workerTotal));
+      const priorityCount = allPins.filter((p) => p.is_campaign_tracked || p.is_watchlist_pin).length;
+      const perWorkerCap = Math.max(priorityCount, Math.max(1, Math.ceil(maxCatalogInspect / workerTotal)));
       if (allPins.length > perWorkerCap) {
-        console.log(`  [*] Applying per-worker max_catalog_inspect cap: ${allPins.length} -> ${perWorkerCap} pins (total cap: ${maxCatalogInspect})`);
+        console.log(`  [*] Applying per-worker max_catalog_inspect cap: ${allPins.length} -> ${perWorkerCap} pins (total cap: ${maxCatalogInspect}, priority preserved: ${priorityCount})`);
         allPins = allPins.slice(0, perWorkerCap);
       }
     }
@@ -2368,7 +1883,7 @@ async function run() {
 
     if (myPins.length === 0) {
       console.log(`[Worker ${workerIndex + 1}/${workerTotal}] No pins assigned for slice. Exiting cleanly.`);
-      await closeCrawlerDb(0);
+      return;
     }
 
     const folderKeywordIdSet = new Set([...allKeywordIdsInput, ...keywordIdsInput]);
@@ -2396,12 +1911,14 @@ async function run() {
     const enrichedList = await inspectPinsConcurrently(
       myPins,
       folderContext,
-      `Folder Slice ${workerIndex + 1}/${workerTotal}`
+      `Folder Slice ${workerIndex + 1}/${workerTotal}`,
+      { signal }
     );
 
     const unifiedDbSynced = await flushToUnifiedPostgres(
       buildUnifiedSyncList(myPins, enrichedList),
-      folderContext
+      folderContext,
+      signal
     );
     console.log(`\n✅ Slice ${workerIndex + 1}/${workerTotal} Complete: Inspected ${enrichedList.length} pins | Flushed to Unified PostgreSQL.`);
 
@@ -2427,7 +1944,10 @@ async function run() {
       } catch (_) {}
     }
 
-    await closeCrawlerDb(0);
+    if (circuitBroken || (myPins.length > 0 && enrichedList.length === 0 && !signal?.aborted)) {
+      process.exitCode = 1;
+    }
+    return;
 
   } else if (mode === 'pin_partition') {
     // =========================================================================
@@ -2450,7 +1970,8 @@ async function run() {
     }
     if (!kwRow) {
       console.error(`[-] FATAL: Keyword "${targetKeyword}" not found for pin_partition.`);
-      await closeCrawlerDb(1);
+      process.exitCode = 1;
+      return;
     }
 
     console.log(`[*] Target Keyword Identified: "${kwRow.keyword}" (ID: ${kwRow.id})`);
@@ -2465,7 +1986,7 @@ async function run() {
       `bucket_${Math.floor(Date.now() / 600000)}`
     );
 
-    if (enableSerpHarvest) {
+    if (enableSerpHarvest && !signal?.aborted) {
       if (workerIndex === 0) {
         console.log(`[Phase 1A] Runner 1/${workerTotal} (Lead): Ingesting SERP for "${kwRow.keyword}" (ID: ${kwRow.id})...`);
         const effectiveToken = crypto.randomUUID();
@@ -2476,6 +1997,7 @@ async function run() {
             cookie,
             explicitMaxSerpPins,
             leaseToken: effectiveToken,
+            explicitWorkspaceId: workspaceIdInput,
             cookieCache: modeBCookieCache,
             resolveWorkspaceCookie: true
           });
@@ -2515,7 +2037,7 @@ async function run() {
         const barrierDeadline = Date.now() + BARRIER_TIMEOUT_MS;
         const barrierPollSql = sql?.noRetry || sql;
 
-        while (Date.now() < barrierDeadline) {
+        while (Date.now() < barrierDeadline && !signal?.aborted) {
           let kwCheck = null;
           try {
             const rows = await withDbRetry(() => barrierPollSql`
@@ -2546,15 +2068,16 @@ async function run() {
       }
     }
 
+    if (signal?.aborted) return;
+
     // Stagger Phase 1B catalog query across the 20 runners to prevent simultaneous thundering-herd I/O spikes
     if (workerTotal > 1 && workerIndex > 0) {
       await sleep(workerIndex * 350);
     }
 
     // -------------------------------------------------------------------------
-    // PHASE 1B: Deterministic crc32(pin_id) % workerTotal Pin-Slice Deep Inspection
+    // PHASE 1B: Deterministic shardModSql Pin-Slice Deep Inspection
     // -------------------------------------------------------------------------
-    // Fetch candidate pins according to scope (use sql.noRetry to avoid stacked retries)
     const phase1bSqlB = sql?.noRetry || sql;
     const phase1bRetryOpts = { maxRetries: 2, baseDelayMs: 1500, maxDelayMs: 6000, retryOnStatementTimeout: true };
     let allPins = [];
@@ -2575,9 +2098,7 @@ async function run() {
       JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
       WHERE ksp.keyword_id = ${kwRow.id} AND ksp.pin_id IS NOT NULL AND ksp.pin_id <> ''
         AND (${isOnlyActive}::boolean = FALSE OR ksp.is_displaced = FALSE)
-        AND ${Number(workerTotal) === 20
-          ? sql`(ABS(hashtext(ksp.pin_id::text)::bigint) % 20) = ${workerIndex}`
-          : sql`(ABS(hashtext(ksp.pin_id::text)::bigint) % ${workerTotal}) = ${workerIndex}`}
+        AND ${shardModSql(phase1bSqlB, 'ksp.pin_id', workerIndex, workerTotal)}
         AND NOT EXISTS (
           SELECT 1 FROM keyword_ignored_pins kip
           WHERE kip.keyword_id = ${kwRow.id} AND kip.pin_id = ksp.pin_id
@@ -2610,17 +2131,18 @@ async function run() {
 
     if (myPins.length === 0) {
       console.log(`[Worker ${workerIndex + 1}/${workerTotal}] No pins assigned for slice. Exiting cleanly.`);
-      await closeCrawlerDb(0);
+      return;
     }
 
     const enrichedList = await inspectPinsConcurrently(
       myPins,
       kwRow,
-      `Keyword Slice ${workerIndex + 1}/${workerTotal}`
+      `Keyword Slice ${workerIndex + 1}/${workerTotal}`,
+      { signal }
     );
 
     // Flush to Unified PostgreSQL SSOT
-    const unifiedDbSynced = await flushToUnifiedPostgres(buildUnifiedSyncList(myPins, enrichedList, kwRow.id), kwRow);
+    const unifiedDbSynced = await flushToUnifiedPostgres(buildUnifiedSyncList(myPins, enrichedList, kwRow.id), kwRow, signal);
     console.log(`\n✅ Slice ${workerIndex + 1}/${workerTotal} Complete: Inspected ${enrichedList.length} pins | Flushed to Unified PostgreSQL.`);
 
     const cachedCount = enrichedList.filter(p => p.from_hydration_cache).length;
@@ -2643,9 +2165,12 @@ async function run() {
       } catch (_) {}
     }
 
-    await closeCrawlerDb(0);
+    if (circuitBroken || (myPins.length > 0 && enrichedList.length === 0 && !signal?.aborted)) {
+      process.exitCode = 1;
+    }
+    return;
 
-} else {
+  } else {
     // =========================================================================
     // EXECUTION MODE A: GLOBAL TWO-PHASE DISTRIBUTED PIN-PARTITION FLEET
     // Phase 1A: 20 Runners harvest SERPs in parallel (~5-6 keywords/runner)
@@ -2653,30 +2178,58 @@ async function run() {
     // =========================================================================
 
     let allFleetKeywordIds = allKeywordIdsInput.length > 0 ? allKeywordIdsInput : [];
-    if (allFleetKeywordIds.length === 0) {
+    if (allFleetKeywordIds.length === 0 && !hasExplicitAllKeywordIdsEnv) {
       if (targetKeyword && workerTotal === 1) {
         const rows = await sql`
           SELECT id FROM tracked_keywords WHERE LOWER(keyword) = ${targetKeyword};
         `;
         allFleetKeywordIds = rows.map(r => Number(r.id));
       } else {
-        const rows = await sql`
-          SELECT id FROM tracked_keywords WHERE is_active = TRUE ORDER BY id ASC;
-        `;
+        const rows = workspaceIdInput !== null
+          ? await sql`
+              SELECT tk.id
+              FROM tracked_keywords tk
+              WHERE tk.is_active = TRUE
+                AND EXISTS (
+                  SELECT 1
+                  FROM keyword_folder_items kfi
+                  JOIN keyword_folders kf ON kf.id = kfi.folder_id
+                  WHERE kfi.keyword_id = tk.id
+                    AND COALESCE(kf.workspace_id, 1) = ${workspaceIdInput}
+                    AND ${activeCampaignFolderFilterSql(sql, 'kf')}
+                )
+              ORDER BY tk.id ASC;
+            `
+          : await sql`
+              SELECT tk.id
+              FROM tracked_keywords tk
+              WHERE tk.is_active = TRUE
+                AND (
+                  NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.keyword_id = tk.id)
+                  OR EXISTS (
+                    SELECT 1
+                    FROM keyword_folder_items kfi
+                    JOIN keyword_folders kf ON kf.id = kfi.folder_id
+                    WHERE kfi.keyword_id = tk.id
+                      AND ${activeCampaignFolderFilterSql(sql, 'kf')}
+                  )
+                )
+              ORDER BY tk.id ASC;
+            `;
         allFleetKeywordIds = rows.map(r => Number(r.id));
       }
     }
 
     const [preCheckCampaignTracked, preCheckWatchlistPins] = allFleetKeywordIds.length === 0
       ? await Promise.all([
-          fetchCampaignTrackedPinsForWorker(sql?.noRetry || sql, { workerIndex, workerTotal }),
-          fetchWatchlistPinsForWorker(sql?.noRetry || sql, { workerIndex, workerTotal })
+          fetchCampaignTrackedPinsForWorker(sql?.noRetry || sql, { workerIndex, workerTotal, workspaceId: workspaceIdInput }),
+          fetchWatchlistPinsForWorker(sql?.noRetry || sql, { workerIndex, workerTotal, workspaceId: workspaceIdInput })
         ])
       : [[], []];
 
     if (allFleetKeywordIds.length === 0 && preCheckCampaignTracked.length === 0 && preCheckWatchlistPins.length === 0) {
       console.log('[!] No active keywords, Campaign tracked pins, or Watchlist pins in this worker slice. Exiting cleanly.');
-      await closeCrawlerDb(0);
+      return;
     }
 
     const mySerpKeywordIds = keywordIdsInput.length > 0
@@ -2699,7 +2252,7 @@ async function run() {
     // PHASE 1A: Distributed Parallel SERP Ingestion (Barrier-Safe)
     // -------------------------------------------------------------------------
     let phase1aTotalFailureA = false;
-    if (enableSerpHarvest && mySerpKeywordIds.length > 0) {
+    if (enableSerpHarvest && mySerpKeywordIds.length > 0 && !signal?.aborted) {
       const modeACookieCache = new Map();
       console.log(`[Phase 1A] Worker ${workerIndex + 1}/${workerTotal}: Harvesting SERPs for ${mySerpKeywordIds.length} assigned keywords (token: ${fleetRunToken})...`);
       const serpSem = new Semaphore(2);
@@ -2708,12 +2261,14 @@ async function run() {
       let serpErrorCount = 0;
       await Promise.allSettled(
         mySerpKeywordIds.map((kid) => serpSem.run(async () => {
+          if (signal?.aborted) return;
           const effectiveToken = crypto.randomUUID();
           try {
             const { crawlRes: res, dynamicMaxTopN, syncRes, syncWarning } = await runPhase1ASerpHarvestForKeyword(sql, kid, {
               cookie,
               explicitMaxSerpPins,
               leaseToken: effectiveToken,
+              explicitWorkspaceId: workspaceIdInput,
               cookieCache: modeACookieCache,
               resolveWorkspaceCookie: true
             });
@@ -2754,12 +2309,12 @@ async function run() {
     }
 
     // Failure-Immune Logical Token Barrier Sync across all 20 fleet workers
-    if (enableSerpHarvest && workerTotal > 1 && allFleetKeywordIds.length > 0) {
+    if (enableSerpHarvest && workerTotal > 1 && allFleetKeywordIds.length > 0 && !signal?.aborted) {
       console.log(`[Phase 1A] Barrier Sync: Waiting for peer workers to complete SERP ingestion across ${allFleetKeywordIds.length} keywords (token: ${fleetRunToken})...`);
       const barrierStart = Date.now();
       const BARRIER_TIMEOUT_MS = 150000;
       const barrierPollSql = sql?.noRetry || sql;
-      while (Date.now() - barrierStart < BARRIER_TIMEOUT_MS) {
+      while (Date.now() - barrierStart < BARRIER_TIMEOUT_MS && !signal?.aborted) {
         let pendingCount = 0;
         try {
           const [pendingRow] = await withDbRetry(() => barrierPollSql`
@@ -2786,6 +2341,8 @@ async function run() {
         console.warn(`[Phase 1A] Barrier Sync reached ${BARRIER_TIMEOUT_MS / 1000}s timeout limit. Proceeding to Phase 1B with harvested catalog.`);
       }
     }
+
+    if (signal?.aborted) return;
 
     // Stagger Phase 1B catalog query across the 20 workers to prevent simultaneous thundering-herd I/O spikes
     if (workerTotal > 1 && workerIndex > 0) {
@@ -2816,9 +2373,7 @@ async function run() {
             WHERE ksp.keyword_id = ANY(${allFleetKeywordIds})
               AND ksp.pin_id IS NOT NULL AND ksp.pin_id <> ''
               AND (${crawlScope === 'active_serp'}::boolean = FALSE OR ksp.is_displaced = FALSE)
-              AND ${Number(workerTotal) === 20
-                ? sql`(ABS(hashtext(ksp.pin_id::text)::bigint) % 20) = ${workerIndex}`
-                : sql`(ABS(hashtext(ksp.pin_id::text)::bigint) % ${workerTotal}) = ${workerIndex}`}
+              AND ${shardModSql(phase1bSqlA, 'ksp.pin_id', workerIndex, workerTotal)}
               AND (
                 ksp.is_displaced = FALSE
                 OR COALESCE(ksp.last_known_rank, 999) <= 50
@@ -2863,8 +2418,8 @@ async function run() {
     const [campaignTrackedPins, watchlistPins] = allFleetKeywordIds.length === 0
       ? [preCheckCampaignTracked, preCheckWatchlistPins]
       : await Promise.all([
-          fetchCampaignTrackedPinsForWorker(phase1bSqlA, { workerIndex, workerTotal }),
-          fetchWatchlistPinsForWorker(phase1bSqlA, { workerIndex, workerTotal })
+          fetchCampaignTrackedPinsForWorker(phase1bSqlA, { workerIndex, workerTotal, workspaceId: workspaceIdInput }),
+          fetchWatchlistPinsForWorker(phase1bSqlA, { workerIndex, workerTotal, workspaceId: workspaceIdInput })
         ]);
 
     const extraTrackedPins = [...campaignTrackedPins, ...watchlistPins];
@@ -2896,7 +2451,8 @@ async function run() {
     });
 
     if (maxCatalogInspect > 0) {
-      const perWorkerCap = Math.max(1, Math.ceil(maxCatalogInspect / workerTotal));
+      const priorityCount = myPins.filter((p) => p.is_campaign_tracked || p.is_watchlist_pin).length;
+      const perWorkerCap = Math.max(priorityCount, Math.max(1, Math.ceil(maxCatalogInspect / workerTotal)));
       if (myPins.length > perWorkerCap) {
         myPins = myPins.slice(0, perWorkerCap);
       }
@@ -2906,7 +2462,7 @@ async function run() {
 
     if (myPins.length === 0) {
       console.log(`[Worker ${workerIndex + 1}/${workerTotal}] No pins assigned for slice. Exiting cleanly.`);
-      await closeCrawlerDb(0);
+      return;
     }
 
     const fleetContext = {
@@ -2918,12 +2474,14 @@ async function run() {
     const enrichedList = await inspectPinsConcurrently(
       myPins,
       fleetContext,
-      `Global Swarm Slice ${workerIndex + 1}/${workerTotal}`
+      `Global Swarm Slice ${workerIndex + 1}/${workerTotal}`,
+      { signal }
     );
 
     const unifiedDbSynced = await flushToUnifiedPostgres(
       buildUnifiedSyncList(myPins, enrichedList),
-      fleetContext
+      fleetContext,
+      signal
     );
     console.log(`\n✅ Global Swarm Slice ${workerIndex + 1}/${workerTotal} Complete: Enriched ${enrichedList.length}/${myPins.length} unique pins | Synced to Unified PostgreSQL.`);
 
@@ -2946,26 +2504,19 @@ async function run() {
       } catch (_) {}
     }
 
-    await closeCrawlerDb(0);
+    if (circuitBroken || (myPins.length > 0 && enrichedList.length === 0 && !signal?.aborted)) {
+      process.exitCode = 1;
+    }
   }
 }
 
 if (isMainModule) {
-  lease = startInstaBoxActivityLease('keyword-velocity-crawler');
-  (async () => {
-    try {
-      await run();
-    } catch (err) {
-      console.error('[-] Fatal Worker Error:', err);
-      process.exitCode = 1;
-    } finally {
-      await lease.stop();
-      if (sql && typeof sql.end === 'function') {
-        await sql.end({ timeout: 3 }).catch(() => {});
-      }
-    }
-    if (process.exitCode) {
-      process.exit(process.exitCode);
-    }
-  })();
+  runFleetLifecycle(
+    'keyword-velocity',
+    async ({ sql: dbSql, signal }) => run({ sql: dbSql, signal }),
+    { setDefaultDispatcher }
+  ).catch((err) => {
+    console.error('[-] Fatal Worker Error:', err);
+    process.exitCode = 1;
+  });
 }

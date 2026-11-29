@@ -5,7 +5,12 @@
  * deleted_snapshot_dates tombstones, and bridged velocity reconciliation.
  */
 
-import { detectHydrationJump, isRepinHydrationJump, calculateDailyVelocity } from '../../lib/math.mjs';
+import {
+  detectHydrationJump,
+  isRepinHydrationJump,
+  calculateDailyVelocity,
+  calculateRollingGainsFromSnapshots
+} from '../../lib/math.mjs';
 
 /**
  * Verifies whether a pin belongs to the caller's workspace across all workspace-scoped
@@ -104,37 +109,46 @@ export async function assertPinInWorkspace(sql, pinId, workspaceId) {
   return { owned: true, otherWorkspaceCount };
 }
 
-// Record deleted date in universal_master_pins
+// Record deleted date in universal_master_pins (UPDATE only — never insert ghost UMP rows)
 export async function recordDeletedSnapshotTombstone({ sql, pinId, targetDate }) {
-  if (!sql || !targetDate) return;
+  if (!sql || !pinId || !targetDate) return;
   await sql`
-    INSERT INTO universal_master_pins (pin_id, metadata, updated_at)
-    VALUES (${pinId}, jsonb_build_object('deleted_snapshot_dates', jsonb_build_array(${targetDate})), NOW())
-    ON CONFLICT (pin_id) DO UPDATE
+    UPDATE universal_master_pins
     SET metadata = jsonb_set(
       COALESCE(universal_master_pins.metadata, '{}'::jsonb),
       '{deleted_snapshot_dates}',
       (
         SELECT jsonb_agg(DISTINCT elem)
-        FROM jsonb_array_elements_text(COALESCE(universal_master_pins.metadata->'deleted_snapshot_dates', '[]'::jsonb) || to_jsonb(${targetDate}::text)) AS elem
+        FROM jsonb_array_elements_text(
+          (
+            CASE
+              WHEN jsonb_typeof(universal_master_pins.metadata->'deleted_snapshot_dates') = 'array'
+              THEN universal_master_pins.metadata->'deleted_snapshot_dates'
+              ELSE '[]'::jsonb
+            END
+          ) || to_jsonb(${targetDate}::text)
+        ) AS elem
       )
     ),
-    updated_at = NOW();
+    updated_at = NOW()
+    WHERE pin_id = ${pinId};
   `;
 }
 
 /**
- * Reconciles a pin's bridged daily_save_velocity, daily_repin_velocity, save_count, and repin_count across
- * pins_daily_metrics and universal_master_pins after any snapshot deletion.
+ * Reconciles a pin's bridged daily_save_velocity, daily_repin_velocity, save_count, repin_count,
+ * and rolling window gains (5d..15d) across pins_daily_metrics and universal_master_pins after
+ * any snapshot deletion.
  */
 export async function reconcilePinMetricsAfterSnapshotDelete({ sql, pinId }) {
   if (!sql || !pinId) return;
+  // Fetch 31 rows so if >= 30 rows remain, the 30th row's prior day is visible and chrono[0] is not truncated-zeroed
   const remainingRows = await sql`
     SELECT recorded_date, save_count, repin_count, comment_count, share_count, daily_save_velocity, daily_repin_velocity
     FROM pins_daily_metrics
     WHERE pin_id = ${pinId}
     ORDER BY recorded_date DESC
-    LIMIT 30;
+    LIMIT 31;
   `;
 
   if (!Array.isArray(remainingRows) || remainingRows.length === 0) {
@@ -148,21 +162,31 @@ export async function reconcilePinMetricsAfterSnapshotDelete({ sql, pinId }) {
         daily_repin_velocity = NULL,
         delta_saves_24h = NULL,
         delta_repins_24h = NULL,
+        gains_5d = NULL,
+        gains_7d = NULL,
+        gains_10d = NULL,
+        gains_15d = NULL,
         updated_at = NOW()
       WHERE pin_id = ${pinId};
     `;
     return;
   }
 
+  const hasTruncatedPriorHistory = remainingRows.length > 30;
   // Chronological order (oldest -> newest) to recalculate bridged velocities
   const toDateKey = (val) => (val instanceof Date ? val.toISOString().slice(0, 10) : String(val || '').slice(0, 10));
   const chrono = [...remainingRows].sort((a, b) => toDateKey(a.recorded_date).localeCompare(toDateKey(b.recorded_date)));
   const updateBatch = [];
   for (let i = 0; i < chrono.length; i++) {
     const curr = chrono[i];
-    const currDateStr = curr.recorded_date instanceof Date
-      ? curr.recorded_date.toISOString().slice(0, 10)
-      : String(curr.recorded_date).slice(0, 10);
+    const currDateStr = toDateKey(curr.recorded_date);
+    // Preserve chrono[0]'s existing velocity if the query was truncated at LIMIT 31
+    if (i === 0 && hasTruncatedPriorHistory) {
+      curr.recomputed_save_velocity = curr.daily_save_velocity != null ? Number(curr.daily_save_velocity) : null;
+      curr.recomputed_repin_velocity = curr.daily_repin_velocity != null ? Number(curr.daily_repin_velocity) : null;
+      continue;
+    }
+
     let newSaveVel = null;
     let newRepinVel = null;
     if (i > 0) {
@@ -174,9 +198,7 @@ export async function reconcilePinMetricsAfterSnapshotDelete({ sql, pinId }) {
         }
       }
       if (prev) {
-        const prevDateStr = prev.recorded_date instanceof Date
-          ? prev.recorded_date.toISOString().slice(0, 10)
-          : String(prev.recorded_date).slice(0, 10);
+        const prevDateStr = toDateKey(prev.recorded_date);
         const daysDiff = Math.max(1, Math.round((new Date(currDateStr) - new Date(prevDateStr)) / 86400000));
         const isSaveJump = curr.save_count !== null && detectHydrationJump(prev, curr);
         if (curr.save_count !== null) {
@@ -197,7 +219,7 @@ export async function reconcilePinMetricsAfterSnapshotDelete({ sql, pinId }) {
             newRepinVel = 0;
           } else {
             const repinsDiff = Math.max(0, Number(curr.repin_count) - Number(prev.repin_count));
-            newRepinVel = Math.min(25000, Math.round((repinsDiff / daysDiff) * 10) / 10);
+            newRepinVel = Math.min(25000, Math.round((repinsDiff / daysDiff) * 100) / 100);
           }
         }
       }
@@ -234,15 +256,29 @@ export async function reconcilePinMetricsAfterSnapshotDelete({ sql, pinId }) {
   const latestDeltaSaves = latestSaveVel !== null ? Math.round(latestSaveVel) : null;
   const latestDeltaRepins = latestRepinVel !== null ? Math.round(latestRepinVel) : null;
 
+  const rolling = calculateRollingGainsFromSnapshots(
+    chrono.map((r) => ({
+      recorded_date: toDateKey(r.recorded_date),
+      save_count: r.save_count,
+      repin_count: r.repin_count,
+      daily_save_velocity: r.recomputed_save_velocity
+    }))
+  );
+
   await sql`
     UPDATE universal_master_pins
     SET
+      is_hydrated = CASE WHEN ${latestSaves}::bigint IS NULL THEN FALSE ELSE is_hydrated END,
       save_count = ${latestSaves},
       repin_count = ${latestRepins},
       daily_save_velocity = ${latestSaveVel},
       daily_repin_velocity = ${latestRepinVel},
       delta_saves_24h = ${latestDeltaSaves},
       delta_repins_24h = ${latestDeltaRepins},
+      gains_5d = ${rolling.gains_5d},
+      gains_7d = ${rolling.gains_7d},
+      gains_10d = ${rolling.gains_10d},
+      gains_15d = ${rolling.gains_15d},
       updated_at = NOW()
     WHERE pin_id = ${pinId};
   `;
@@ -261,7 +297,17 @@ export async function deletePinSnapshotByTarget({
   throwOnError = false,
   deleteDailyMetricsRow = null
 }) {
-  const target = decodeURIComponent(String(rawTarget || '').trim());
+  let target = '';
+  try {
+    target = decodeURIComponent(String(rawTarget || '').trim());
+  } catch (_) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'BAD_REQUEST',
+      message: 'Malformed URL-encoded snapshot target'
+    };
+  }
   if (!target) {
     return {
       ok: false,
@@ -299,6 +345,14 @@ export async function deletePinSnapshotByTarget({
       } catch (err) {
         console.error(`[PinsRoute.deleteSnapshot] Intraday delete failed for pin ${pinId}:`, err?.message || err);
         if (throwOnError) throw err;
+        return {
+          ok: false,
+          status: 500,
+          error: err?.message || 'SNAPSHOT_DELETE_FAILED',
+          mode: 'intraday',
+          deletedTarget: target,
+          deletedDate: null
+        };
       }
     }
     return { ok: true, mode: 'intraday', deletedTarget: target, deletedDate: null };
@@ -340,7 +394,7 @@ export async function deletePinSnapshotByTarget({
         if (intraArr.length > 0) {
           intraArr.sort((a, b) => String(b.recorded_at || '').localeCompare(String(a.recorded_at || '')));
           const promoted = intraArr[0];
-          const promotedId = String(promoted.id || '');
+          const promotedId = String(promoted.id || '').trim();
           const parseNullablePromoMetric = (val) => {
             if (val === null || val === undefined || val === '') return null;
             const n = Number(val);
@@ -350,6 +404,8 @@ export async function deletePinSnapshotByTarget({
           const promoRepins = parseNullablePromoMetric(promoted.repin_count);
           const promoComments = parseNullablePromoMetric(promoted.comment_count);
           const promoShares = parseNullablePromoMetric(promoted.share_count);
+          const rawPromoTs = String(promoted.recorded_at || '').trim();
+          const validPromoTs = rawPromoTs && !Number.isNaN(Date.parse(rawPromoTs)) ? new Date(rawPromoTs).toISOString() : null;
           await tx`
             UPDATE pins_daily_metrics
             SET
@@ -357,25 +413,27 @@ export async function deletePinSnapshotByTarget({
               repin_count = ${promoRepins},
               comment_count = ${promoComments},
               share_count = ${promoShares},
-              updated_at = COALESCE(NULLIF(${String(promoted.recorded_at || '')}, '')::timestamptz, NOW())
+              updated_at = COALESCE(${validPromoTs}::timestamptz, NOW())
             WHERE pin_id = ${pinId} AND recorded_date = ${dateCandidate}::date;
           `;
-          await tx`
-            UPDATE universal_master_pins
-            SET metadata = jsonb_set(
-              COALESCE(metadata, '{}'::jsonb),
-              '{intraday_snapshots}',
-              COALESCE((
-                SELECT jsonb_agg(elem)
-                FROM jsonb_array_elements(
-                  CASE WHEN jsonb_typeof(metadata->'intraday_snapshots') = 'array' THEN metadata->'intraday_snapshots' ELSE '[]'::jsonb END
-                ) AS elem
-                WHERE COALESCE(elem->>'id', '') <> ${promotedId}
-              ), '[]'::jsonb)
-            ),
-            updated_at = NOW()
-            WHERE pin_id = ${pinId};
-          `;
+          if (promotedId) {
+            await tx`
+              UPDATE universal_master_pins
+              SET metadata = jsonb_set(
+                COALESCE(metadata, '{}'::jsonb),
+                '{intraday_snapshots}',
+                COALESCE((
+                  SELECT jsonb_agg(elem)
+                  FROM jsonb_array_elements(
+                    CASE WHEN jsonb_typeof(metadata->'intraday_snapshots') = 'array' THEN metadata->'intraday_snapshots' ELSE '[]'::jsonb END
+                  ) AS elem
+                  WHERE COALESCE(elem->>'id', '') <> ${promotedId}
+                ), '[]'::jsonb)
+              ),
+              updated_at = NOW()
+              WHERE pin_id = ${pinId};
+            `;
+          }
           await reconcilePinMetricsAfterSnapshotDelete({ sql: tx, pinId });
         } else {
           if (typeof deleteDailyMetricsRow === 'function') {
@@ -393,6 +451,14 @@ export async function deletePinSnapshotByTarget({
     } catch (err) {
       console.error(`[PinsRoute.deleteSnapshot] Daily delete failed for pin ${pinId}:`, err?.message || err);
       if (throwOnError) throw err;
+      return {
+        ok: false,
+        status: 500,
+        error: err?.message || 'SNAPSHOT_DELETE_FAILED',
+        mode: 'daily',
+        deletedTarget: target,
+        deletedDate: dateCandidate
+      };
     }
   }
 

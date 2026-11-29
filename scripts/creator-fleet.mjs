@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { normalizePinterestUsername, pruneDeadZeroOneCreators } from '../src/modules/creators/competitors-crud.mjs';
 import { normalizeFolderMetadata } from '../src/modules/keywords/folders-crossover.mjs';
 import { PINTEREST_CEILING_VALUE } from '../src/core/pinterest/index.mjs';
+import { activeCreatorFolderFilterSql } from '../src/lib/sql-guards.mjs';
 import {
   runFleetLifecycle,
   writeGitHubOutput,
@@ -55,36 +56,18 @@ function formatDelta(val) {
   return num > 0 ? `+${num.toLocaleString()}` : num.toLocaleString();
 }
 
-async function healCreatorSequencesAndCeilings(sql, { includeSnapshots = false } = {}) {
+function parseOptionalWorkspaceId(rawVal) {
+  const clean = String(rawVal || '').trim();
+  if (!clean || clean.toLowerCase() === 'all') return null;
+  const parsed = Number(clean);
+  if (!Number.isInteger(parsed) || parsed <= 0) {
+    throw new RangeError(`Invalid WORKSPACE_ID "${rawVal}": must be a positive integer or "all".`);
+  }
+  return parsed;
+}
+
+async function healCreatorCeilings(sql, { includeSnapshots = false } = {}) {
   try {
-    await sql`
-      DO $$
-      DECLARE
-        r RECORD;
-      BEGIN
-        FOR r IN
-          SELECT
-            c.relname AS table_name,
-            a.attname AS column_name,
-            pg_get_serial_sequence(format('%I.%I', n.nspname, c.relname), a.attname) AS seq_name
-          FROM pg_class c
-          JOIN pg_namespace n ON n.oid = c.relnamespace
-          JOIN pg_attribute a ON a.attrelid = c.oid
-          WHERE n.nspname = 'public'
-            AND c.relkind = 'r'
-            AND a.attnum > 0
-            AND NOT a.attisdropped
-            AND pg_get_serial_sequence(format('%I.%I', n.nspname, c.relname), a.attname) IS NOT NULL
-        LOOP
-          EXECUTE format(
-            'SELECT setval(%L, GREATEST(COALESCE((SELECT MAX(%I) FROM public.%I), 0) + 1, 1), false)',
-            r.seq_name,
-            r.column_name,
-            r.table_name
-          );
-        END LOOP;
-      END $$;
-    `;
     await sql`
       UPDATE competitor_profiles
       SET
@@ -203,16 +186,26 @@ export async function runCreatorFleetDispatch({ sql, env = process.env }) {
   const rawTargetAccount = String(env.TARGET_ACCOUNT || '').trim();
   const rawCrawlMode = String(env.CRAWL_MODE || '').trim().toLowerCase();
   const rawMaxPages = String(env.MAX_PAGES || '').trim();
+  const workspaceId = parseOptionalWorkspaceId(env.WORKSPACE_ID);
   const personalBoardsOnly = env.PERSONAL_BOARDS_ONLY !== 'false';
   const targetBoards = String(env.TARGET_BOARDS || '').trim();
   const stepSummaryPath = env.GITHUB_STEP_SUMMARY || null;
   const githubOutputPath = env.GITHUB_OUTPUT || null;
 
+  let validatedMaxPages = null;
+  if (rawMaxPages) {
+    const parsedPages = Number(rawMaxPages);
+    if (!Number.isInteger(parsedPages) || parsedPages < 1 || parsedPages > 2000) {
+      throw new RangeError(`Invalid MAX_PAGES "${rawMaxPages}": must be an integer in [1, 2000].`);
+    }
+    validatedMaxPages = parsedPages;
+  }
+
   console.log('================================================================');
   console.log('   🚀 CREATOR INTELLIGENCE FLEET DISPATCHER (20-RUNNER SWARM)');
   console.log('================================================================');
 
-  await healCreatorSequencesAndCeilings(sql, { includeSnapshots: false });
+  await healCreatorCeilings(sql, { includeSnapshots: false });
 
   const isSweepAll = !rawTargetAccount ||
     rawTargetAccount.toLowerCase() === 'all' ||
@@ -222,8 +215,9 @@ export async function runCreatorFleetDispatch({ sql, env = process.env }) {
   const cleanTargetAccount = normalizePinterestUsername(rawTargetAccount);
 
   console.log(`[Config] Target Account:    "${rawTargetAccount ? '@' + cleanTargetAccount : '<ALL ACTIVE CREATORS>'}"`);
+  console.log(`[Config] Workspace Scope:   "${workspaceId ?? 'all'}"`);
   console.log(`[Config] Crawl Mode:        "${rawCrawlMode || (isSweepAll ? 'refresh' : 'sharded_boards')}"`);
-  console.log(`[Config] Max Pages Cap:     "${rawMaxPages || (isSweepAll ? '3' : '1000')}"`);
+  console.log(`[Config] Max Pages Cap:     "${validatedMaxPages ?? (isSweepAll ? '3' : '1000')}"`);
   console.log(`[Config] Personal Only:     ${personalBoardsOnly}`);
   console.log(`[Config] Target Boards:     "${targetBoards || '<ALL BOARDS>'}"`);
 
@@ -234,11 +228,20 @@ export async function runCreatorFleetDispatch({ sql, env = process.env }) {
 
   const rawFolderId = String(env.FOLDER_ID || '').trim();
   if (rawFolderId) {
-    const fid = parseInt(rawFolderId, 10);
+    const fid = Number(rawFolderId);
+    if (!Number.isInteger(fid) || fid <= 0) {
+      throw new RangeError(`Invalid FOLDER_ID "${rawFolderId}": must be a positive integer.`);
+    }
     console.log(`[Config] Folder Scope:      ID ${fid}`);
-    const [folderRow] = await sql`
-      SELECT id, name, metadata FROM keyword_folders WHERE id = ${fid} LIMIT 1;
-    `;
+    const [folderRow] = workspaceId !== null
+      ? await sql`
+          SELECT id, name, metadata FROM keyword_folders
+          WHERE id = ${fid} AND COALESCE(workspace_id, 1) = ${workspaceId}
+          LIMIT 1;
+        `
+      : await sql`
+          SELECT id, name, metadata FROM keyword_folders WHERE id = ${fid} LIMIT 1;
+        `;
     if (folderRow) {
       const folderMeta = normalizeFolderMetadata(folderRow.metadata);
       const isCompetitorPaused = Boolean(
@@ -267,80 +270,96 @@ export async function runCreatorFleetDispatch({ sql, env = process.env }) {
 
     let activeProfiles;
     try {
-      activeProfiles = await sql`
-        SELECT
-          cp.id,
-          cp.username,
-          CASE
-            WHEN EXISTS (
-              SELECT 1 FROM workspace_watchlist ww
-              WHERE ww.entity_type = 'creator'
-                AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(LTRIM(BTRIM(cp.username), '@'))
-                AND ww.creator_tracking_mode = 'metrics_full_catalog'
-            ) THEN 'full'
-            ELSE cp.tracking_mode
-          END AS tracking_mode,
-          cp.last_synced_at
-        FROM competitor_profiles cp
-        WHERE cp.is_active = TRUE
-          AND COALESCE(cp.account_type, 'competitor') <> 'system'
-          AND (
-            EXISTS (
-              SELECT 1 FROM workspace_watchlist ww
-              WHERE ww.entity_type = 'creator'
-                AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(LTRIM(BTRIM(cp.username), '@'))
-            )
-            OR NOT EXISTS (SELECT 1 FROM folder_competitor_items fci WHERE fci.competitor_id = cp.id)
-            OR EXISTS (
-              SELECT 1
-              FROM folder_competitor_items fci
-              JOIN keyword_folders kf ON kf.id = fci.folder_id
-              WHERE fci.competitor_id = cp.id
-                AND LOWER(COALESCE(
-                  CASE
-                    WHEN jsonb_typeof(kf.metadata) = 'object' THEN kf.metadata->>'status'
-                    WHEN jsonb_typeof(kf.metadata) = 'string' AND LEFT(BTRIM(kf.metadata #>> '{}'), 1) = '{' THEN ((kf.metadata #>> '{}')::jsonb)->>'status'
-                    ELSE NULL
-                  END,
-                  'active'
-                )) NOT IN ('paused', 'archived')
-                AND LOWER(COALESCE(
-                  CASE
-                    WHEN jsonb_typeof(kf.metadata) = 'object' THEN kf.metadata->>'pause_competitors'
-                    WHEN jsonb_typeof(kf.metadata) = 'string' AND LEFT(BTRIM(kf.metadata #>> '{}'), 1) = '{' THEN ((kf.metadata #>> '{}')::jsonb)->>'pause_competitors'
-                    ELSE NULL
-                  END,
-                  'false'
-                )) <> 'true'
-                AND LOWER(COALESCE(
-                  CASE
-                    WHEN jsonb_typeof(kf.metadata) = 'object' THEN kf.metadata->>'block_fleet'
-                    WHEN jsonb_typeof(kf.metadata) = 'string' AND LEFT(BTRIM(kf.metadata #>> '{}'), 1) = '{' THEN ((kf.metadata #>> '{}')::jsonb)->>'block_fleet'
-                    ELSE NULL
-                  END,
-                  'false'
-                )) <> 'true'
-                AND LOWER(COALESCE(
-                  CASE
-                    WHEN jsonb_typeof(kf.metadata) = 'object' THEN kf.metadata->>'block_gha_fleet'
-                    WHEN jsonb_typeof(kf.metadata) = 'string' AND LEFT(BTRIM(kf.metadata #>> '{}'), 1) = '{' THEN ((kf.metadata #>> '{}')::jsonb)->>'block_gha_fleet'
-                    ELSE NULL
-                  END,
-                  'false'
-                )) <> 'true'
-            )
-          )
-        ORDER BY
-          (CASE
-            WHEN cp.tracking_mode = 'full' OR EXISTS (
-              SELECT 1 FROM workspace_watchlist ww
-              WHERE ww.entity_type = 'creator'
-                AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(LTRIM(BTRIM(cp.username), '@'))
-                AND ww.creator_tracking_mode = 'metrics_full_catalog'
-            ) THEN 0 ELSE 1 END) ASC,
-          cp.last_synced_at ASC NULLS FIRST,
-          cp.id ASC;
-      `;
+      activeProfiles = workspaceId !== null
+        ? await sql`
+            SELECT
+              cp.id,
+              cp.username,
+              CASE
+                WHEN EXISTS (
+                  SELECT 1 FROM workspace_watchlist ww
+                  WHERE ww.entity_type = 'creator'
+                    AND COALESCE(ww.workspace_id, 1) = ${workspaceId}
+                    AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(LTRIM(BTRIM(cp.username), '@'))
+                    AND ww.creator_tracking_mode = 'metrics_full_catalog'
+                ) THEN 'full'
+                ELSE cp.tracking_mode
+              END AS tracking_mode,
+              cp.last_synced_at
+            FROM competitor_profiles cp
+            WHERE cp.is_active = TRUE
+              AND COALESCE(cp.account_type, 'competitor') <> 'system'
+              AND (
+                EXISTS (
+                  SELECT 1 FROM workspace_watchlist ww
+                  WHERE ww.entity_type = 'creator'
+                    AND COALESCE(ww.workspace_id, 1) = ${workspaceId}
+                    AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(LTRIM(BTRIM(cp.username), '@'))
+                )
+                OR EXISTS (
+                  SELECT 1
+                  FROM folder_competitor_items fci
+                  JOIN keyword_folders kf ON kf.id = fci.folder_id
+                  WHERE fci.competitor_id = cp.id
+                    AND COALESCE(kf.workspace_id, 1) = ${workspaceId}
+                    AND ${activeCreatorFolderFilterSql(sql, 'kf')}
+                )
+              )
+            ORDER BY
+              (CASE
+                WHEN cp.tracking_mode = 'full' OR EXISTS (
+                  SELECT 1 FROM workspace_watchlist ww
+                  WHERE ww.entity_type = 'creator'
+                    AND COALESCE(ww.workspace_id, 1) = ${workspaceId}
+                    AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(LTRIM(BTRIM(cp.username), '@'))
+                    AND ww.creator_tracking_mode = 'metrics_full_catalog'
+                ) THEN 0 ELSE 1 END) ASC,
+              cp.last_synced_at ASC NULLS FIRST,
+              cp.id ASC;
+          `
+        : await sql`
+            SELECT
+              cp.id,
+              cp.username,
+              CASE
+                WHEN EXISTS (
+                  SELECT 1 FROM workspace_watchlist ww
+                  WHERE ww.entity_type = 'creator'
+                    AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(LTRIM(BTRIM(cp.username), '@'))
+                    AND ww.creator_tracking_mode = 'metrics_full_catalog'
+                ) THEN 'full'
+                ELSE cp.tracking_mode
+              END AS tracking_mode,
+              cp.last_synced_at
+            FROM competitor_profiles cp
+            WHERE cp.is_active = TRUE
+              AND COALESCE(cp.account_type, 'competitor') <> 'system'
+              AND (
+                EXISTS (
+                  SELECT 1 FROM workspace_watchlist ww
+                  WHERE ww.entity_type = 'creator'
+                    AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(LTRIM(BTRIM(cp.username), '@'))
+                )
+                OR NOT EXISTS (SELECT 1 FROM folder_competitor_items fci WHERE fci.competitor_id = cp.id)
+                OR EXISTS (
+                  SELECT 1
+                  FROM folder_competitor_items fci
+                  JOIN keyword_folders kf ON kf.id = fci.folder_id
+                  WHERE fci.competitor_id = cp.id
+                    AND ${activeCreatorFolderFilterSql(sql, 'kf')}
+                )
+              )
+            ORDER BY
+              (CASE
+                WHEN cp.tracking_mode = 'full' OR EXISTS (
+                  SELECT 1 FROM workspace_watchlist ww
+                  WHERE ww.entity_type = 'creator'
+                    AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(LTRIM(BTRIM(cp.username), '@'))
+                    AND ww.creator_tracking_mode = 'metrics_full_catalog'
+                ) THEN 0 ELSE 1 END) ASC,
+              cp.last_synced_at ASC NULLS FIRST,
+              cp.id ASC;
+          `;
     } catch (err) {
       if (String(err?.code || '') !== '42P01') throw err;
       activeProfiles = await sql`
@@ -355,38 +374,8 @@ export async function runCreatorFleetDispatch({ sql, env = process.env }) {
               FROM folder_competitor_items fci
               JOIN keyword_folders kf ON kf.id = fci.folder_id
               WHERE fci.competitor_id = cp.id
-                AND LOWER(COALESCE(
-                  CASE
-                    WHEN jsonb_typeof(kf.metadata) = 'object' THEN kf.metadata->>'status'
-                    WHEN jsonb_typeof(kf.metadata) = 'string' AND LEFT(BTRIM(kf.metadata #>> '{}'), 1) = '{' THEN ((kf.metadata #>> '{}')::jsonb)->>'status'
-                    ELSE NULL
-                  END,
-                  'active'
-                )) NOT IN ('paused', 'archived')
-                AND LOWER(COALESCE(
-                  CASE
-                    WHEN jsonb_typeof(kf.metadata) = 'object' THEN kf.metadata->>'pause_competitors'
-                    WHEN jsonb_typeof(kf.metadata) = 'string' AND LEFT(BTRIM(kf.metadata #>> '{}'), 1) = '{' THEN ((kf.metadata #>> '{}')::jsonb)->>'pause_competitors'
-                    ELSE NULL
-                  END,
-                  'false'
-                )) <> 'true'
-                AND LOWER(COALESCE(
-                  CASE
-                    WHEN jsonb_typeof(kf.metadata) = 'object' THEN kf.metadata->>'block_fleet'
-                    WHEN jsonb_typeof(kf.metadata) = 'string' AND LEFT(BTRIM(kf.metadata #>> '{}'), 1) = '{' THEN ((kf.metadata #>> '{}')::jsonb)->>'block_fleet'
-                    ELSE NULL
-                  END,
-                  'false'
-                )) <> 'true'
-                AND LOWER(COALESCE(
-                  CASE
-                    WHEN jsonb_typeof(kf.metadata) = 'object' THEN kf.metadata->>'block_gha_fleet'
-                    WHEN jsonb_typeof(kf.metadata) = 'string' AND LEFT(BTRIM(kf.metadata #>> '{}'), 1) = '{' THEN ((kf.metadata #>> '{}')::jsonb)->>'block_gha_fleet'
-                    ELSE NULL
-                  END,
-                  'false'
-                )) <> 'true'
+                AND (${workspaceId}::int IS NULL OR COALESCE(kf.workspace_id, 1) = ${workspaceId})
+                AND ${activeCreatorFolderFilterSql(sql, 'kf')}
             )
           )
         ORDER BY (CASE WHEN cp.tracking_mode = 'full' THEN 0 ELSE 1 END) ASC, cp.last_synced_at ASC NULLS FIRST, cp.id ASC;
@@ -404,9 +393,7 @@ export async function runCreatorFleetDispatch({ sql, env = process.env }) {
         runnersAssigned: 0
       };
     } else {
-      const maxPages = rawMaxPages && !isNaN(parseInt(rawMaxPages, 10))
-        ? Math.max(1, parseInt(rawMaxPages, 10))
-        : 3;
+      const maxPages = validatedMaxPages ?? 3;
       const crawlMode = rawCrawlMode || 'refresh';
 
       matrixTasks = Array.from({ length: WORKER_COUNT }, (_, w) => {
@@ -446,7 +433,7 @@ export async function runCreatorFleetDispatch({ sql, env = process.env }) {
     let [accRow] = await sql`
       SELECT id, username, display_name, monthly_reach, profile_views, total_pins, is_active
       FROM competitor_profiles
-      WHERE username = ${cleanTargetAccount}
+      WHERE LOWER(LTRIM(BTRIM(username), '@')) = LOWER(${cleanTargetAccount})
       LIMIT 1;
     `;
 
@@ -518,9 +505,7 @@ export async function runCreatorFleetDispatch({ sql, env = process.env }) {
 
     console.log(`  [+] Creator Profile Confirmed: @${accRow.username} (ID: ${accRow.id})`);
 
-    const maxPages = rawMaxPages && !isNaN(parseInt(rawMaxPages, 10))
-      ? Math.max(1, parseInt(rawMaxPages, 10))
-      : 1000;
+    const maxPages = validatedMaxPages ?? 1000;
     const crawlMode = rawCrawlMode || 'sharded_boards';
 
     matrixTasks = Array.from({ length: WORKER_COUNT }, (_, idx) => ({
@@ -598,6 +583,11 @@ export async function runCreatorFleetConsolidate({ sql, env = process.env }) {
     rawTargetAccount.toLowerCase() === 'cron' ||
     rawTargetAccount.toLowerCase() === '*';
   const targetAccount = isSweepAll ? '' : rawTargetAccount.replace(/^@+/, '').toLowerCase();
+  const workspaceId = parseOptionalWorkspaceId(env.WORKSPACE_ID);
+  const stage1Result = String(env.STAGE1_RESULT || 'success').toLowerCase().trim();
+  const fleetStatus = (stage1Result !== 'success' && stage1Result !== '')
+    ? `🟡 **Partial Run (Stage 1 status: ${stage1Result})**`
+    : '🟢 **Completed Successfully**';
   const stepSummaryPath = env.GITHUB_STEP_SUMMARY || null;
 
   console.log('================================================================');
@@ -605,10 +595,12 @@ export async function runCreatorFleetConsolidate({ sql, env = process.env }) {
   console.log('================================================================');
   console.log(`[Config] Execution Mode: ${mode.toUpperCase()}`);
   console.log(`[Config] Target Account: "${targetAccount ? '@' + targetAccount : '<ALL ACTIVE>'}"`);
+  console.log(`[Config] Workspace:      "${workspaceId ?? 'all'}"`);
+  console.log(`[Config] Stage 1 Result: "${stage1Result || 'success'}"`);
 
   let mdReport = '';
 
-  await healCreatorSequencesAndCeilings(sql, { includeSnapshots: true });
+  await healCreatorCeilings(sql, { includeSnapshots: true });
 
   try {
     const pruneRes = await pruneDeadZeroOneCreators(sql);
@@ -622,10 +614,10 @@ export async function runCreatorFleetConsolidate({ sql, env = process.env }) {
   console.log('[*] Compiling Creator Hub performance matrix...');
   const activeProfiles = await sql`
     WITH winners_agg AS (
-      SELECT creator_username AS account_username, COUNT(*)::int AS qualified_winners
+      SELECT LOWER(LTRIM(BTRIM(creator_username), '@')) AS account_username, COUNT(*)::int AS qualified_winners
       FROM universal_master_pins
       WHERE is_hydrated = TRUE AND (COALESCE(save_count, 0) >= 500 OR COALESCE(daily_save_velocity, 0) >= 5)
-      GROUP BY creator_username
+      GROUP BY 1
     ),
     catalog_agg AS (
       SELECT cp.id AS competitor_id, COUNT(cbp.pin_id)::int AS catalog_pins
@@ -649,9 +641,9 @@ export async function runCreatorFleetConsolidate({ sql, env = process.env }) {
       COALESCE(wa.qualified_winners, 0) AS qualified_winners,
       COALESCE(ca.catalog_pins, 0) AS catalog_pins
     FROM competitor_profiles cp
-    LEFT JOIN winners_agg wa ON wa.account_username = cp.username
+    LEFT JOIN winners_agg wa ON wa.account_username = LOWER(LTRIM(BTRIM(cp.username), '@'))
     LEFT JOIN catalog_agg ca ON ca.competitor_id = cp.id
-    WHERE (${targetAccount} = '' OR cp.username = ${targetAccount})
+    WHERE (${targetAccount} = '' OR LOWER(LTRIM(BTRIM(cp.username), '@')) = LOWER(${targetAccount}))
       AND cp.is_active = TRUE
       AND COALESCE(cp.account_type, 'competitor') <> 'system'
     ORDER BY cp.monthly_reach DESC NULLS LAST, cp.id ASC;
@@ -676,7 +668,7 @@ export async function runCreatorFleetConsolidate({ sql, env = process.env }) {
       daily_save_velocity AS velocity,
       updated_at AS last_updated_at
     FROM universal_master_pins
-    WHERE (${targetAccount} = '' OR creator_username = ${targetAccount})
+    WHERE (${targetAccount} = '' OR LOWER(LTRIM(BTRIM(creator_username), '@')) = LOWER(${targetAccount}))
       AND daily_save_velocity > 0
       AND updated_at >= NOW() - INTERVAL '48 hours'
     ORDER BY daily_save_velocity DESC NULLS LAST
@@ -684,7 +676,7 @@ export async function runCreatorFleetConsolidate({ sql, env = process.env }) {
   `;
 
   mdReport += '## 🚀 Creator Hub: 20-Worker Swarm Fleet Telemetry Report\n\n';
-  mdReport += `> **Execution Mode**: \`${mode.toUpperCase()}\` | **Active Creators**: **${totalActiveCreators}** | **Fleet Compute**: \`20 Parallel Azure Runners\` | **Status**: 🟢 **Completed Successfully**\n\n`;
+  mdReport += `> **Execution Mode**: \`${mode.toUpperCase()}\` | **Active Creators**: **${totalActiveCreators}** | **Fleet Compute**: \`20 Parallel Azure Runners\` | **Status**: ${fleetStatus}\n\n`;
   mdReport += '### 📊 Creator Hub Aggregate Overview\n\n';
   mdReport += '| Metric | Aggregate Value | Official Pinterest Business Mapping |\n';
   mdReport += '| :--- | :---: | :--- |\n';
@@ -729,14 +721,14 @@ export async function runCreatorFleetConsolidate({ sql, env = process.env }) {
     console.log('[+] Successfully wrote Creator Consolidation Markdown to $GITHUB_STEP_SUMMARY');
   }
 
-  // Single unified non-blocking VACUUM (ANALYZE) pass on Creator Hub tables (no duplicate back-to-back VACUUM calls)
-  console.log('\n[*] Executing single unified VACUUM (ANALYZE) on Creator Hub tables...');
+  // Lightweight non-blocking ANALYZE pass on Creator Hub tables (replaces blocking VACUUM)
+  console.log('\n[*] Executing lightweight ANALYZE on Creator Hub tables...');
   try {
-    await sql`VACUUM (ANALYZE) competitor_board_pins, competitor_profiles, universal_master_pins;`
-      .catch(err => console.warn('    [!] VACUUM Creator Hub tables warning:', err.message));
-    console.log('[✓] VACUUM (ANALYZE) completed for competitor_board_pins, competitor_profiles, universal_master_pins.');
+    await sql`ANALYZE competitor_profiles, competitor_boards, competitor_board_pins, competitor_history_snapshots, universal_master_pins;`
+      .catch(err => console.warn('    [!] ANALYZE Creator Hub tables warning:', err.message));
+    console.log('[✓] ANALYZE completed for Creator Hub tables.');
   } catch (vErr) {
-    console.warn('[!] VACUUM warning (non-fatal):', vErr.message);
+    console.warn('[!] ANALYZE warning (non-fatal):', vErr.message);
   }
 
   if (env.SKIP_MV_REFRESH !== 'true') {

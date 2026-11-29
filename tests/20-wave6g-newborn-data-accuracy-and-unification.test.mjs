@@ -611,9 +611,9 @@ test('Wave 6G [8]: Upsert SQL integrity, root_age_verified truthfulness, pages_s
   const candInsert = sql.calls.find((c) => c.query.includes('INSERT INTO newborn_candidates'));
   assert.ok(candInsert, 'Expected INSERT INTO newborn_candidates SQL');
   assert.ok(candInsert.query.includes('COALESCE(EXCLUDED.destination_url, newborn_candidates.destination_url) IS NULL'), 'is_linkless must be derived from merged destination_url/clean_domain');
-  assert.ok(candInsert.query.includes('GREATEST(newborn_candidates.save_count, EXCLUDED.save_count)'), 'save_count must use NULL-safe GREATEST');
-  assert.ok(candInsert.query.includes('GREATEST(newborn_candidates.repin_count, EXCLUDED.repin_count)'), 'repin_count must use NULL-safe GREATEST');
-  assert.ok(candInsert.query.includes('GREATEST(newborn_candidates.share_count, EXCLUDED.share_count)'), 'share_count must use NULL-safe GREATEST');
+  assert.ok(candInsert.query.includes('COALESCE(EXCLUDED.save_count, newborn_candidates.save_count)'), 'save_count must use truthful NULL-safe COALESCE');
+  assert.ok(candInsert.query.includes('COALESCE(EXCLUDED.repin_count, newborn_candidates.repin_count)'), 'repin_count must use truthful NULL-safe COALESCE');
+  assert.ok(candInsert.query.includes('COALESCE(EXCLUDED.share_count, newborn_candidates.share_count)'), 'share_count must use truthful NULL-safe COALESCE');
   assert.ok(
     candInsert.query.includes('jsonb_strip_nulls') && candInsert.query.includes("'{root_age_verified}'"),
     'ON CONFLICT metadata merge must preserve monotonic root_age_verified and non-null board counts'

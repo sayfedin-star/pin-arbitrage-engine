@@ -1,0 +1,135 @@
+/**
+ * Canonical SQL Pause-Guard & Shard Pushdown Helpers (SSOT)
+ *
+ * Replaces duplicated inline `CASE WHEN jsonb_typeof(kf.metadata)...` pause filters
+ * and 3-way `wTotal === 20 / > 1 / === 1` hashtext shard blocks across crawlers,
+ * fleet dispatchers, and GitHub workflows.
+ *
+ * Supports both live `postgres.js` clients (returning lazy `Query` fragments spliced
+ * verbatim by `postgres.js` `fragment()`) and test mock SQL functions (returning
+ * `{ __sqlFrag: true, strings, raw, args, toString }`).
+ */
+
+const SAFE_ALIAS_RE = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
+const SAFE_COL_RE = /^[a-zA-Z_][a-zA-Z0-9_.]*$/;
+
+export function assertSafeTableAlias(alias = 'kf') {
+  const clean = String(alias || '').trim();
+  if (!SAFE_ALIAS_RE.test(clean)) {
+    throw new TypeError(`Invalid SQL table alias: ${JSON.stringify(alias)}`);
+  }
+  return clean;
+}
+
+export function assertSafeSqlColumn(colExpr) {
+  const raw = String(colExpr || '').trim().replace(/::text$/i, '').trim();
+  if (!SAFE_COL_RE.test(raw)) {
+    throw new TypeError(`Invalid SQL column expression: ${JSON.stringify(colExpr)}`);
+  }
+  return raw;
+}
+
+function jsonbMetadataFieldExpr(alias, key) {
+  return `CASE
+    WHEN jsonb_typeof(${alias}.metadata) = 'object' THEN ${alias}.metadata->>'${key}'
+    WHEN jsonb_typeof(${alias}.metadata) = 'string' AND LEFT(BTRIM(${alias}.metadata #>> '{}'), 1) = '{' THEN ((${alias}.metadata #>> '{}')::jsonb)->>'${key}'
+    ELSE NULL
+  END`;
+}
+
+/**
+ * Pure SQL predicate string checking all 6 campaign folder pause/block flags:
+ * `status` NOT IN ('paused', 'archived'), `pause_crawlers`, `is_crawler_paused`,
+ * `crawler_paused`, `block_fleet`, `block_gha_fleet`.
+ */
+export function ACTIVE_CAMPAIGN_FOLDER_FILTER_SQL(alias = 'kf') {
+  const a = assertSafeTableAlias(alias);
+  return `(
+    LOWER(COALESCE(${jsonbMetadataFieldExpr(a, 'status')}, 'active')) NOT IN ('paused', 'archived')
+    AND LOWER(COALESCE(${jsonbMetadataFieldExpr(a, 'pause_crawlers')}, 'false')) <> 'true'
+    AND LOWER(COALESCE(${jsonbMetadataFieldExpr(a, 'is_crawler_paused')}, 'false')) <> 'true'
+    AND LOWER(COALESCE(${jsonbMetadataFieldExpr(a, 'crawler_paused')}, 'false')) <> 'true'
+    AND LOWER(COALESCE(${jsonbMetadataFieldExpr(a, 'block_fleet')}, 'false')) <> 'true'
+    AND LOWER(COALESCE(${jsonbMetadataFieldExpr(a, 'block_gha_fleet')}, 'false')) <> 'true'
+  )`;
+}
+
+/**
+ * Pure SQL predicate string checking creator folder pause/block flags:
+ * `status` NOT IN ('paused', 'archived'), `pause_competitors`, `block_fleet`, `block_gha_fleet`.
+ */
+export function ACTIVE_CREATOR_FOLDER_FILTER_SQL(alias = 'kf') {
+  const a = assertSafeTableAlias(alias);
+  return `(
+    LOWER(COALESCE(${jsonbMetadataFieldExpr(a, 'status')}, 'active')) NOT IN ('paused', 'archived')
+    AND LOWER(COALESCE(${jsonbMetadataFieldExpr(a, 'pause_competitors')}, 'false')) <> 'true'
+    AND LOWER(COALESCE(${jsonbMetadataFieldExpr(a, 'block_fleet')}, 'false')) <> 'true'
+    AND LOWER(COALESCE(${jsonbMetadataFieldExpr(a, 'block_gha_fleet')}, 'false')) <> 'true'
+  )`;
+}
+
+function makeRawFragment(sql, rawSql) {
+  if (sql && typeof sql.unsafe === 'function') {
+    return sql.unsafe(rawSql);
+  }
+  return {
+    __sqlFrag: true,
+    strings: [rawSql],
+    raw: [rawSql],
+    args: [],
+    toString: () => rawSql
+  };
+}
+
+export function activeCampaignFolderFilterSql(sql, alias = 'kf') {
+  return makeRawFragment(sql, ACTIVE_CAMPAIGN_FOLDER_FILTER_SQL(alias));
+}
+
+export function activeCreatorFolderFilterSql(sql, alias = 'kf') {
+  return makeRawFragment(sql, ACTIVE_CREATOR_FOLDER_FILTER_SQL(alias));
+}
+
+/**
+ * Generates an index-friendly shard modulo predicate for `colExpr`.
+ * - `wTotal <= 1` -> `TRUE` (zero modulo scan overhead)
+ * - `wTotal === 20` -> literal `% 20` (hits PG16 expression index `(ABS(hashtext(col::text)::bigint) % 20)`)
+ * - other `wTotal > 1` -> parameterized `% ${wTotal} = ${wIdx}`
+ */
+export function shardModSql(sql, colExpr, workerIndex, workerTotal) {
+  const cleanCol = assertSafeSqlColumn(colExpr);
+  const wTotal = Math.max(1, Math.floor(Number(workerTotal) || 1));
+  const wIdx = Math.max(0, Math.floor(Number(workerIndex) || 0));
+
+  if (wTotal <= 1) {
+    return makeRawFragment(sql, 'TRUE');
+  }
+
+  if (wTotal === 20) {
+    if (typeof sql === 'function' && typeof sql.unsafe === 'function') {
+      return sql`((ABS(hashtext(${sql.unsafe(cleanCol)}::text)::bigint) % 20) = ${wIdx})`;
+    }
+    const prefix = `((ABS(hashtext(${cleanCol}::text)::bigint) % 20) = `;
+    const suffix = ')';
+    return {
+      __sqlFrag: true,
+      strings: [prefix, suffix],
+      raw: [prefix, suffix],
+      args: [wIdx],
+      toString: () => `${prefix}${wIdx}${suffix}`
+    };
+  }
+
+  if (typeof sql === 'function' && typeof sql.unsafe === 'function') {
+    return sql`((ABS(hashtext(${sql.unsafe(cleanCol)}::text)::bigint) % ${wTotal}) = ${wIdx})`;
+  }
+  const s0 = `((ABS(hashtext(${cleanCol}::text)::bigint) % `;
+  const s1 = ') = ';
+  const s2 = ')';
+  return {
+    __sqlFrag: true,
+    strings: [s0, s1, s2],
+    raw: [s0, s1, s2],
+    args: [wTotal, wIdx],
+    toString: () => `${s0}${wTotal}${s1}${wIdx}${s2}`
+  };
+}

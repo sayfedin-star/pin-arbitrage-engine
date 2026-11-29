@@ -172,12 +172,13 @@ export function applyWorkspaceExtractionTargetsToSettings(settings, workspaceSet
     ? new Set(explicitOverrides.discovery.enabled_surfaces)
     : null;
 
-  if (targets.search && typeof targets.search === 'object' && !ovSurfaces.pin_serp_capsules) {
-    if (typeof targets.search.enabled === 'boolean' && surfaces.pin_serp_capsules && !ovEnabledList) {
+  if (targets.search && typeof targets.search === 'object' && surfaces.pin_serp_capsules) {
+    const ov = ovSurfaces.pin_serp_capsules;
+    if (typeof targets.search.enabled === 'boolean' && !ovEnabledList && ov?.enabled === undefined) {
       surfaces.pin_serp_capsules.enabled = targets.search.enabled;
     }
     const tp = clamp(targets.search.target_pins, 10, 5000);
-    if (tp !== null && surfaces.pin_serp_capsules) {
+    if (tp !== null && ov?.target_pins === undefined) {
       surfaces.pin_serp_capsules.target_pins = tp;
     }
   }
@@ -185,46 +186,57 @@ export function applyWorkspaceExtractionTargetsToSettings(settings, workspaceSet
   if (targets.boards && typeof targets.boards === 'object') {
     const maxB = clamp(targets.boards.max_boards, 1, 100);
     const perB = clamp(targets.boards.target_pins_per_board, 10, 2000);
-    if (!ovSurfaces.fresh_boards && surfaces.fresh_boards) {
-      if (typeof targets.boards.enabled === 'boolean' && !ovEnabledList) {
+    if (surfaces.fresh_boards) {
+      const ovFb = ovSurfaces.fresh_boards;
+      if (typeof targets.boards.enabled === 'boolean' && !ovEnabledList && ovFb?.enabled === undefined) {
         surfaces.fresh_boards.enabled = targets.boards.enabled;
       }
-      if (maxB !== null) surfaces.fresh_boards.max_boards_to_expand = Math.min(50, maxB);
-      if (perB !== null) surfaces.fresh_boards.target_pins_per_board = perB;
+      if (maxB !== null && ovFb?.max_boards_to_expand === undefined && ovFb?.max_boards === undefined) {
+        surfaces.fresh_boards.max_boards_to_expand = Math.min(50, maxB);
+      }
+      if (perB !== null && ovFb?.target_pins_per_board === undefined) {
+        surfaces.fresh_boards.target_pins_per_board = perB;
+      }
     }
-    if (!ovSurfaces.board_more_ideas && surfaces.board_more_ideas) {
-      if (typeof targets.boards.enabled === 'boolean' && !ovEnabledList) {
+    if (surfaces.board_more_ideas) {
+      const ovBmi = ovSurfaces.board_more_ideas;
+      if (typeof targets.boards.enabled === 'boolean' && !ovEnabledList && ovBmi?.enabled === undefined) {
         surfaces.board_more_ideas.enabled = targets.boards.enabled;
       }
-      if (perB !== null) surfaces.board_more_ideas.target_pins_per_board = perB;
+      if (perB !== null && ovBmi?.target_pins_per_board === undefined) {
+        surfaces.board_more_ideas.target_pins_per_board = perB;
+      }
     }
-    if (!ovSurfaces.board_feed && surfaces.board_feed && perB !== null) {
+    if (surfaces.board_feed && perB !== null && ovSurfaces.board_feed?.target_pins_per_board === undefined) {
       surfaces.board_feed.target_pins_per_board = perB;
     }
   }
 
-  if (targets.idea_page && typeof targets.idea_page === 'object' && !ovSurfaces.ideas_feeds && surfaces.ideas_feeds) {
-    if (typeof targets.idea_page.enabled === 'boolean' && !ovEnabledList) {
+  if (targets.idea_page && typeof targets.idea_page === 'object' && surfaces.ideas_feeds) {
+    const ov = ovSurfaces.ideas_feeds;
+    if (typeof targets.idea_page.enabled === 'boolean' && !ovEnabledList && ov?.enabled === undefined) {
       surfaces.ideas_feeds.enabled = targets.idea_page.enabled;
     }
     const tp = clamp(targets.idea_page.target_pins, 10, 5000);
-    if (tp !== null) surfaces.ideas_feeds.target_pins = tp;
+    if (tp !== null && ov?.target_pins === undefined) surfaces.ideas_feeds.target_pins = tp;
   }
 
-  if (targets.home_feed && typeof targets.home_feed === 'object' && !ovSurfaces.home_feed && surfaces.home_feed) {
-    if (typeof targets.home_feed.enabled === 'boolean' && !ovEnabledList) {
+  if (targets.home_feed && typeof targets.home_feed === 'object' && surfaces.home_feed) {
+    const ov = ovSurfaces.home_feed;
+    if (typeof targets.home_feed.enabled === 'boolean' && !ovEnabledList && ov?.enabled === undefined) {
       surfaces.home_feed.enabled = targets.home_feed.enabled;
     }
     const tp = clamp(targets.home_feed.target_pins, 10, 5000);
-    if (tp !== null) surfaces.home_feed.target_pins = tp;
+    if (tp !== null && ov?.target_pins === undefined) surfaces.home_feed.target_pins = tp;
   }
 
-  if (targets.related_pins && typeof targets.related_pins === 'object' && !ovSurfaces.related_pin_snowball && surfaces.related_pin_snowball) {
-    if (typeof targets.related_pins.enabled === 'boolean' && !ovEnabledList && explicitOverrides?.discovery?.snowball?.enabled === undefined) {
+  if (targets.related_pins && typeof targets.related_pins === 'object' && surfaces.related_pin_snowball) {
+    const ov = ovSurfaces.related_pin_snowball;
+    if (typeof targets.related_pins.enabled === 'boolean' && !ovEnabledList && ov?.enabled === undefined && explicitOverrides?.discovery?.snowball?.enabled === undefined) {
       surfaces.related_pin_snowball.enabled = targets.related_pins.enabled;
     }
     const tp = clamp(targets.related_pins.target_pins, 10, 5000);
-    if (tp !== null) surfaces.related_pin_snowball.target_pins = tp;
+    if (tp !== null && ov?.target_pins === undefined) surfaces.related_pin_snowball.target_pins = tp;
   }
 
   return settings;
@@ -562,22 +574,10 @@ export async function upsertStagedCandidatesBatch(
         is_product = (newborn_candidates.is_product OR EXCLUDED.is_product),
         created_at_pinterest = COALESCE(EXCLUDED.created_at_pinterest, newborn_candidates.created_at_pinterest),
         age_days = COALESCE(EXCLUDED.age_days, newborn_candidates.age_days),
-        save_count = CASE
-          WHEN newborn_candidates.save_count IS NULL THEN EXCLUDED.save_count
-          WHEN EXCLUDED.save_count IS NULL THEN newborn_candidates.save_count
-          ELSE GREATEST(newborn_candidates.save_count, EXCLUDED.save_count)
-        END,
-        repin_count = CASE
-          WHEN newborn_candidates.repin_count IS NULL THEN EXCLUDED.repin_count
-          WHEN EXCLUDED.repin_count IS NULL THEN newborn_candidates.repin_count
-          ELSE GREATEST(newborn_candidates.repin_count, EXCLUDED.repin_count)
-        END,
+        save_count = COALESCE(EXCLUDED.save_count, newborn_candidates.save_count),
+        repin_count = COALESCE(EXCLUDED.repin_count, newborn_candidates.repin_count),
         comment_count = COALESCE(EXCLUDED.comment_count, newborn_candidates.comment_count),
-        share_count = CASE
-          WHEN newborn_candidates.share_count IS NULL THEN EXCLUDED.share_count
-          WHEN EXCLUDED.share_count IS NULL THEN newborn_candidates.share_count
-          ELSE GREATEST(newborn_candidates.share_count, EXCLUDED.share_count)
-        END,
+        share_count = COALESCE(EXCLUDED.share_count, newborn_candidates.share_count),
         reaction_count = COALESCE(EXCLUDED.reaction_count, newborn_candidates.reaction_count),
         is_hydrated = (newborn_candidates.is_hydrated OR EXCLUDED.is_hydrated),
         repin_per_day = COALESCE(EXCLUDED.repin_per_day, newborn_candidates.repin_per_day),
@@ -879,7 +879,7 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
 
   const resolvedCookie = rawCookieOverride !== null && rawCookieOverride !== undefined
     ? { rawCookie: String(rawCookieOverride).trim(), source: 'override' }
-    : await resolveNewbornRawCookie(sql, routerOptions.env || {}, { workspaceId: wid });
+    : await resolveNewbornRawCookie(sql, options.env || routerOptions.env || {}, { workspaceId: wid });
 
   const router = new NewbornCookieRouter({
     rawCookie: resolvedCookie.rawCookie,
@@ -1008,7 +1008,7 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
   let snowballHopsExecuted = 0;
 
   const ingestCandidate = (cand) => {
-    if (!cand || !cand.pin_id) return;
+    if (!cand || !cand.pin_id) return null;
     // Unwrap board/feed repin to its explicit origin_pin_id ONLY when legacy `resolve_root_pin === true`
     if (resolveRootPin && cand.is_repin && cand.origin_pin_id && cand.origin_pin_id !== cand.pin_id && !cand.is_hydrated) {
       const unwrapped = {
@@ -1019,9 +1019,10 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
         is_repin: false
       };
       candidateMap.set(unwrapped.pin_id, mergeCandidatePinRecords(candidateMap.get(unwrapped.pin_id), unwrapped));
-      return;
+      return unwrapped.pin_id;
     }
     candidateMap.set(cand.pin_id, mergeCandidatePinRecords(candidateMap.get(cand.pin_id), cand));
+    return cand.pin_id;
   };
 
   const hasExplicitIntent = hasExplicitSeeds || Boolean(surfacesCfg.home_feed?.enabled);
@@ -1087,6 +1088,19 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
 
         const maxQueriesLimit = Math.max(1, Math.min(100, Number(settings.discovery?.max_queries_per_run) || 25));
         const queriesToRun = Array.from(activeQueryPool).slice(0, maxQueriesLimit);
+        const explicitSurfaceQueries = settingsOverrides?.discovery?.surface_queries || options.surfaceQueries || null;
+        const searchQueriesToRun = Array.isArray(explicitSurfaceQueries?.pin_serp_capsules)
+          ? explicitSurfaceQueries.pin_serp_capsules.filter((q) => queriesToRun.includes(q))
+          : queriesToRun;
+        const boardQueriesToRun = Array.isArray(explicitSurfaceQueries?.fresh_boards)
+          ? explicitSurfaceQueries.fresh_boards.filter((q) => queriesToRun.includes(q))
+          : queriesToRun;
+        const ideasQueriesToRun = Array.isArray(explicitSurfaceQueries?.ideas_feeds)
+          ? explicitSurfaceQueries.ideas_feeds.filter((q) => queriesToRun.includes(q))
+          : queriesToRun;
+        const boardSlicesByQuery = (explicitSurfaceQueries?.board_slices_by_query && typeof explicitSurfaceQueries.board_slices_by_query === 'object')
+          ? explicitSurfaceQueries.board_slices_by_query
+          : null;
         const pathTasks = [];
 
         const runPathGuard = async (fn) => {
@@ -1108,10 +1122,10 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
         };
 
         // Path 1: Search (`BaseSearchResource/get`, `scope: "pins"`, up to 10,000 pins)
-        if (surfacesCfg.pin_serp_capsules?.enabled && queriesToRun.length > 0) {
+        if (surfacesCfg.pin_serp_capsules?.enabled && searchQueriesToRun.length > 0) {
           surfacesExecuted.push('pin_serp_capsules');
           pathTasks.push(runPathGuard(async () => {
-            for (const q of queriesToRun) {
+            for (const q of searchQueriesToRun) {
               if (signal?.aborted || discoveryHalted) break;
               let serpPagesReported = 0;
               const serpRes = await harvestPinSerpWithCapsulesSurface(router, q, {
@@ -1141,16 +1155,16 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
         }
 
         // Path 2: Matching Boards -> Fair multi-query fan-out -> Primary "Find more ideas" (`board_more_ideas`)
-        if ((surfacesCfg.fresh_boards?.enabled && queriesToRun.length > 0) || cleanSeedBoards.length > 0) {
+        if ((surfacesCfg.fresh_boards?.enabled && boardQueriesToRun.length > 0) || cleanSeedBoards.length > 0) {
           pathTasks.push(runPathGuard(async () => {
             const maxBoardsLimit = Math.max(1, Math.min(50, Number(surfacesCfg.fresh_boards?.max_boards_to_expand) || 10));
-            const perQueryBoardCap = queriesToRun.length > 1
-              ? Math.max(2, Math.ceil(maxBoardsLimit / queriesToRun.length))
+            const perQueryBoardCap = boardQueriesToRun.length > 1
+              ? Math.max(2, Math.ceil(maxBoardsLimit / boardQueriesToRun.length))
               : maxBoardsLimit;
-            if (surfacesCfg.fresh_boards?.enabled && queriesToRun.length > 0) {
+            if (surfacesCfg.fresh_boards?.enabled && boardQueriesToRun.length > 0) {
               surfacesExecuted.push('fresh_boards');
               const seenBoardIds = new Set();
-              for (const q of queriesToRun) {
+              for (const q of boardQueriesToRun) {
                 if (signal?.aborted || discoveryHalted) break;
                 const bRes = await harvestFreshBoardsSurface(router, q, {
                   maxPages: surfacesCfg.fresh_boards.max_pages,
@@ -1159,7 +1173,12 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
                   nowMs,
                   signal
                 });
-                for (const b of (bRes.boards || [])) {
+                const qSliceCfg = boardSlicesByQuery?.[q] || null;
+                const qBoardsRaw = Array.isArray(bRes.boards) ? bRes.boards : [];
+                const qBoardsFiltered = (qSliceCfg && qSliceCfg.total > 1 && Array.isArray(qSliceCfg.indices) && qSliceCfg.indices.length > 0)
+                  ? qBoardsRaw.filter((_, idx) => qSliceCfg.indices.includes(idx % qSliceCfg.total))
+                  : qBoardsRaw;
+                for (const b of qBoardsFiltered) {
                   if (!seenBoardIds.has(b.board_id)) {
                     seenBoardIds.add(b.board_id);
                     freshBoardsDiscovered.push(b);
@@ -1173,8 +1192,9 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
             }
 
             const allBoardsToExpand = freshBoardsDiscovered.slice(0, maxBoardsLimit);
+            const alreadyPerQuerySliced = Boolean(boardSlicesByQuery && Object.keys(boardSlicesByQuery).length > 0);
             const rawSliceTotal = Number(settingsOverrides?.discovery?.board_slice_total ?? settings.discovery?.board_slice_total ?? 1);
-            const boardSliceTotal = Number.isInteger(rawSliceTotal) && rawSliceTotal > 1 ? rawSliceTotal : 1;
+            const boardSliceTotal = (!alreadyPerQuerySliced && Number.isInteger(rawSliceTotal) && rawSliceTotal > 1) ? rawSliceTotal : 1;
             const rawSliceIndices = Array.isArray(settingsOverrides?.discovery?.board_slice_indices)
               ? settingsOverrides.discovery.board_slice_indices
               : (Array.isArray(settings.discovery?.board_slice_indices) ? settings.discovery.board_slice_indices : null);
@@ -1282,14 +1302,14 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
         }
 
         // Path 3: Official Idea Page Feed (`/ideas/<slug>/<id>/` via `BestPinsFeedAltResource/get` + SSR fallback)
-        if (surfacesCfg.ideas_feeds?.enabled && queriesToRun.length > 0) {
+        if (surfacesCfg.ideas_feeds?.enabled && ideasQueriesToRun.length > 0) {
           surfacesExecuted.push('ideas_feeds');
           pathTasks.push(runPathGuard(async () => {
             const configuredInterestsCap = Math.max(1, Number(surfacesCfg.ideas_feeds.max_interests_per_run) || 3);
-            const effectiveInterestsCap = queriesToRun.length > 1
-              ? Math.min(queriesToRun.length, Math.max(configuredInterestsCap, Math.min(queriesToRun.length, 10)))
+            const effectiveInterestsCap = ideasQueriesToRun.length > 1
+              ? Math.min(ideasQueriesToRun.length, Math.max(configuredInterestsCap, Math.min(ideasQueriesToRun.length, 10)))
               : configuredInterestsCap;
-            const interestTerms = queriesToRun.slice(0, effectiveInterestsCap);
+            const interestTerms = ideasQueriesToRun.slice(0, effectiveInterestsCap);
             for (let i = 0; i < interestTerms.length; i++) {
               if (signal?.aborted || discoveryHalted) break;
               const term = interestTerms[i];
@@ -1851,12 +1871,15 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
             }
 
             for (const sp of (sbRes.pins || [])) {
-              const existingCand = candidateMap.get(sp.pin_id);
+              const targetKey = (resolveRootPin && sp.is_repin && sp.origin_pin_id && sp.origin_pin_id !== sp.pin_id && !sp.is_hydrated)
+                ? sp.origin_pin_id
+                : sp.pin_id;
+              const existingCand = candidateMap.get(targetKey);
               const needsEnrich = !existingCand || !existingCand.is_hydrated || !existingCand.created_at_pinterest;
-              ingestCandidate(sp);
-              if (needsEnrich && !newSnowballIdSet.has(sp.pin_id)) {
-                newSnowballIdSet.add(sp.pin_id);
-                newSnowballIds.push(sp.pin_id);
+              const storedPinId = ingestCandidate(sp);
+              if (storedPinId && needsEnrich && !newSnowballIdSet.has(storedPinId)) {
+                newSnowballIdSet.add(storedPinId);
+                newSnowballIds.push(storedPinId);
               }
             }
           }
@@ -2193,17 +2216,51 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
             cookie_mode: router.effectiveMode,
             completed_at: new Date().toISOString()
           });
+          const shardKey = String(numericShardIndex);
           await sql`
             UPDATE newborn_runs
             SET
               status = CASE WHEN status = 'queued' THEN 'running' ELSE status END,
-              shards_completed = shards_completed + 1,
-              candidates_discovered = candidates_discovered + ${funnel.scrolled_pins},
-              candidates_qualified = candidates_qualified + ${qualifiedCount},
-              golden_pins_count = golden_pins_count + ${goldenPinsCount},
-              rookie_creators_count = rookie_creators_count + ${persistedRookies.length},
-              auto_watchlisted_count = auto_watchlisted_count + ${autoWatchlistedCount},
-              auto_promoted_count = auto_promoted_count + ${autoPromotedCount},
+              shards_completed = CASE
+                WHEN COALESCE(telemetry->'shards'->${shardKey}->>'status', '') IN ('completed', 'partial_rate_limited', 'cancelled')
+                THEN shards_completed
+                ELSE shards_completed + 1
+              END,
+              shards_failed = CASE
+                WHEN COALESCE(telemetry->'shards'->${shardKey}->>'status', '') = 'failed'
+                THEN GREATEST(0, shards_failed - 1)
+                ELSE shards_failed
+              END,
+              candidates_discovered = CASE
+                WHEN COALESCE(telemetry->'shards'->${shardKey}->>'status', '') IN ('completed', 'partial_rate_limited', 'cancelled')
+                THEN candidates_discovered
+                ELSE candidates_discovered + ${funnel.scrolled_pins}
+              END,
+              candidates_qualified = CASE
+                WHEN COALESCE(telemetry->'shards'->${shardKey}->>'status', '') IN ('completed', 'partial_rate_limited', 'cancelled')
+                THEN candidates_qualified
+                ELSE candidates_qualified + ${qualifiedCount}
+              END,
+              golden_pins_count = CASE
+                WHEN COALESCE(telemetry->'shards'->${shardKey}->>'status', '') IN ('completed', 'partial_rate_limited', 'cancelled')
+                THEN golden_pins_count
+                ELSE golden_pins_count + ${goldenPinsCount}
+              END,
+              rookie_creators_count = CASE
+                WHEN COALESCE(telemetry->'shards'->${shardKey}->>'status', '') IN ('completed', 'partial_rate_limited', 'cancelled')
+                THEN rookie_creators_count
+                ELSE rookie_creators_count + ${persistedRookies.length}
+              END,
+              auto_watchlisted_count = CASE
+                WHEN COALESCE(telemetry->'shards'->${shardKey}->>'status', '') IN ('completed', 'partial_rate_limited', 'cancelled')
+                THEN auto_watchlisted_count
+                ELSE auto_watchlisted_count + ${autoWatchlistedCount}
+              END,
+              auto_promoted_count = CASE
+                WHEN COALESCE(telemetry->'shards'->${shardKey}->>'status', '') IN ('completed', 'partial_rate_limited', 'cancelled')
+                THEN auto_promoted_count
+                ELSE auto_promoted_count + ${autoPromotedCount}
+              END,
               snowball_hops_executed = GREATEST(snowball_hops_executed, ${snowballHopsExecuted}),
               surfaces_used = COALESCE((
                 SELECT jsonb_agg(DISTINCT elem)
@@ -2214,9 +2271,18 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
                 ) merged_run_surfaces
               ), '[]'::jsonb),
               cookie_mode = ${router.effectiveMode},
-              progress_stage = 'running',
+              progress_stage = CASE
+                WHEN cancel_requested_at IS NOT NULL OR status = 'cancelled' THEN 'cancelled'
+                ELSE 'running'
+              END,
               progress_detail = ${`Fleet shard ${numericShardIndex + 1}/${numericShardTotal} finished (${funnel.scrolled_pins} scrolled -> ${qualifiedCount} winners).`},
-              progress_pct = LEAST(95, ROUND(((shards_completed + 1)::numeric / GREATEST(1, shards_total)) * 90)),
+              progress_pct = LEAST(95, ROUND(((
+                CASE
+                  WHEN COALESCE(telemetry->'shards'->${shardKey}->>'status', '') IN ('completed', 'partial_rate_limited', 'cancelled')
+                  THEN shards_completed
+                  ELSE shards_completed + 1
+                END
+              )::numeric / GREATEST(1, shards_total)) * 90)),
               telemetry = jsonb_set(
                 jsonb_set(
                   COALESCE(telemetry, '{}'::jsonb),
@@ -2224,7 +2290,7 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
                   COALESCE(telemetry->'shards', '{}'::jsonb),
                   true
                 ),
-                ARRAY['shards', ${String(numericShardIndex)}],
+                ARRAY['shards', ${shardKey}],
                 ${JSON.stringify(shardSummary)}::jsonb,
                 true
               )
@@ -2337,10 +2403,15 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
           error: safeErrMsg,
           failed_at: new Date().toISOString()
         });
+        const shardKey = String(numericShardIndex);
         await sql`
           UPDATE newborn_runs
           SET
-            shards_failed = shards_failed + 1,
+            shards_failed = CASE
+              WHEN COALESCE(telemetry->'shards'->${shardKey}->>'status', '') = 'failed'
+              THEN shards_failed
+              ELSE shards_failed + 1
+            END,
             telemetry = jsonb_set(
               jsonb_set(
                 COALESCE(telemetry, '{}'::jsonb),
@@ -2348,7 +2419,7 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
                 COALESCE(telemetry->'shards', '{}'::jsonb),
                 true
               ),
-              ARRAY['shards', ${String(numericShardIndex)}],
+              ARRAY['shards', ${shardKey}],
               ${JSON.stringify(failedShardPayload)}::jsonb,
               true
             )

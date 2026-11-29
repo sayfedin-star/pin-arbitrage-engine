@@ -2217,7 +2217,9 @@ test('Wave 6C.2: Child Repin root canonicalization, zero cross-topic pollution, 
   assert.ok(mig004.includes('DROP INDEX IF EXISTS public.idx_nc_stage_golden'));
 
   const workflowYml = fs.readFileSync(path.resolve('.github/workflows/newborn-hunter.yml'), 'utf8');
-  assert.ok(workflowYml.includes("vars.NEWBORN_AUTO_HUNTER_ENABLED == 'true'"));
+  assert.ok(workflowYml.includes('workflow_dispatch:'));
+  assert.equal(workflowYml.includes('NEWBORN_AUTO_HUNTER_ENABLED'), false);
+  assert.equal(workflowYml.includes('PINTEREST_COOKIE'), false);
   assert.ok(workflowYml.includes("!cancelled()"));
   assert.ok(workflowYml.includes("needs.dispatch.outputs.task_count != '0'"));
 });

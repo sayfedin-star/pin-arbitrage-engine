@@ -205,7 +205,9 @@ export async function ingestPinsBatch(sql, pins = [], accountUsernameOrOptions =
           repin_count: repinCount,
           comment_count: parseStrictNonNegMetric(p.comment_count ?? p.comments),
           share_count: parseStrictNonNegMetric(p.share_count ?? p.shares),
-          reaction_count: parseStrictNonNegMetric(p.reaction_count),
+          reaction_count: parseStrictNonNegMetric(
+            p.reaction_count ?? (richMeta.reaction_count > 0 || Object.keys(richMeta.reactions || {}).length > 0 ? richMeta.reaction_count : null)
+          ),
           is_hydrated: isHydrated,
           daily_save_velocity: (saveCount !== null && parseStrictFiniteMetric(p.daily_save_velocity) !== null)
             ? parseStrictFiniteMetric(p.daily_save_velocity)
@@ -246,11 +248,19 @@ export async function ingestPinsBatch(sql, pins = [], accountUsernameOrOptions =
         if (incomingRepins !== null) {
           existing.repin_count = existing.repin_count !== null ? Math.max(Number(existing.repin_count), incomingRepins) : incomingRepins;
         }
-        for (const [k, alt] of [['comment_count', 'comments'], ['share_count', 'shares'], ['reaction_count', 'reactions']]) {
+        for (const [k, alt] of [['comment_count', 'comments'], ['share_count', 'shares']]) {
           const parsedVal = parseStrictNonNegMetric(p[k] ?? p[alt]);
           if (parsedVal !== null) {
             existing[k] = existing[k] != null ? Math.max(Number(existing[k]), parsedVal) : parsedVal;
           }
+        }
+        const incomingReactionCount = parseStrictNonNegMetric(
+          p.reaction_count ?? (richMeta.reaction_count > 0 || Object.keys(richMeta.reactions || {}).length > 0 ? richMeta.reaction_count : null)
+        );
+        if (incomingReactionCount !== null) {
+          existing.reaction_count = existing.reaction_count != null
+            ? Math.max(Number(existing.reaction_count), incomingReactionCount)
+            : incomingReactionCount;
         }
         const incSaveVel = parseStrictFiniteMetric(p.daily_save_velocity);
         const incVel = parseStrictFiniteMetric(p.velocity);
@@ -423,7 +433,6 @@ export async function ingestPinsBatch(sql, pins = [], accountUsernameOrOptions =
           CASE
             WHEN prev.save_count IS NOT NULL AND rb.save_count IS NOT NULL AND rb.save_count > prev.save_count AND (
               prev.save_count <= 0
-              OR (prev.save_count < 100 AND rb.save_count >= 500)
               OR (COALESCE(prev.repin_count, 0) > 0 AND prev.save_count = prev.repin_count AND rb.save_count > COALESCE(NULLIF(rb.repin_count, 0), prev.repin_count) * 1.35)
               OR (COALESCE(prev.repin_count, 0) = 0 AND COALESCE(rb.repin_count, 0) >= 25 AND rb.save_count >= prev.save_count * 2.5)
               OR (prev.save_count > 0 AND rb.save_count >= prev.save_count * 4 AND (rb.save_count - prev.save_count) >= 2500)
@@ -481,6 +490,7 @@ export async function ingestPinsBatch(sql, pins = [], accountUsernameOrOptions =
                   2
                 )::double precision
               )
+            WHEN eb.prev_save_count IS NULL THEN NULL::double precision
             WHEN eb.daily_save_velocity IS NOT NULL THEN LEAST(25000::double precision, GREATEST(0::double precision, eb.daily_save_velocity))
             ELSE NULL::double precision
           END AS effective_save_velocity,
@@ -498,6 +508,7 @@ export async function ingestPinsBatch(sql, pins = [], accountUsernameOrOptions =
                   2
                 )::double precision
               )
+            WHEN eb.prev_save_count IS NULL THEN NULL::double precision
             WHEN eb.daily_repin_velocity IS NOT NULL THEN LEAST(25000::double precision, GREATEST(0::double precision, eb.daily_repin_velocity))
             ELSE NULL::double precision
           END AS effective_repin_velocity,
@@ -514,6 +525,7 @@ export async function ingestPinsBatch(sql, pins = [], accountUsernameOrOptions =
                   / GREATEST(1, (eb.recorded_date - eb.prev_recorded_date))
                 )::bigint
               )
+            WHEN eb.prev_save_count IS NULL THEN NULL::bigint
             WHEN eb.delta_saves_24h IS NOT NULL THEN LEAST(25000::bigint, GREATEST(0::bigint, eb.delta_saves_24h))
             WHEN eb.daily_save_velocity IS NOT NULL THEN LEAST(25000::bigint, ROUND(GREATEST(0::numeric, eb.daily_save_velocity::numeric))::bigint)
             ELSE NULL::bigint
@@ -531,6 +543,7 @@ export async function ingestPinsBatch(sql, pins = [], accountUsernameOrOptions =
                   / GREATEST(1, (eb.recorded_date - eb.prev_recorded_date))
                 )::bigint
               )
+            WHEN eb.prev_save_count IS NULL THEN NULL::bigint
             WHEN eb.delta_repins_24h IS NOT NULL THEN LEAST(25000::bigint, GREATEST(0::bigint, eb.delta_repins_24h::bigint))
             ELSE NULL::bigint
           END AS true_delta_repins_24h
@@ -622,8 +635,27 @@ export async function ingestPinsBatch(sql, pins = [], accountUsernameOrOptions =
           image_signature = COALESCE(NULLIF(EXCLUDED.image_signature, ''), universal_master_pins.image_signature),
           canonical_pin_id = COALESCE(NULLIF(EXCLUDED.canonical_pin_id, ''), universal_master_pins.canonical_pin_id),
           metadata = (
-            (CASE WHEN jsonb_typeof(universal_master_pins.metadata) = 'object' THEN universal_master_pins.metadata ELSE '{}'::jsonb END)
+            (
+              (CASE WHEN jsonb_typeof(universal_master_pins.metadata) = 'object' THEN universal_master_pins.metadata ELSE '{}'::jsonb END)
+              - ARRAY['rich_metadata','story_pin_data','carousel_data','embed_data','native_pin_stats','pin_join_annotations','shopping_data','videos','images','raw_pin']::text[]
+            )
             || COALESCE(EXCLUDED.metadata, '{}'::jsonb)
+            || jsonb_build_object(
+                 'reactions', CASE
+                   WHEN jsonb_typeof(EXCLUDED.metadata->'reactions') = 'object' AND EXCLUDED.metadata->'reactions' <> '{}'::jsonb
+                     THEN EXCLUDED.metadata->'reactions'
+                   WHEN jsonb_typeof(universal_master_pins.metadata->'reactions') = 'object' AND universal_master_pins.metadata->'reactions' <> '{}'::jsonb
+                     THEN universal_master_pins.metadata->'reactions'
+                   ELSE '{}'::jsonb
+                 END,
+                 'reaction_count', GREATEST(
+                   CASE WHEN (universal_master_pins.metadata->>'reaction_count') ~ '^\\d+$' THEN (universal_master_pins.metadata->>'reaction_count')::int ELSE 0 END,
+                   CASE WHEN jsonb_typeof(universal_master_pins.metadata->'reactions') = 'number' THEN (universal_master_pins.metadata->'reactions')::int ELSE 0 END,
+                   CASE WHEN (EXCLUDED.metadata->>'reaction_count') ~ '^\\d+$' THEN (EXCLUDED.metadata->>'reaction_count')::int ELSE 0 END,
+                   COALESCE(universal_master_pins.reaction_count, 0),
+                   COALESCE(EXCLUDED.reaction_count, 0)
+                 )
+               )
             || CASE
                  WHEN COALESCE(NULLIF(universal_master_pins.metadata->>'creation_method', ''), NULLIF(universal_master_pins.metadata->>'method', '')) IS NOT NULL
                   AND LOWER(TRIM(COALESCE(NULLIF(universal_master_pins.metadata->>'creation_method', ''), NULLIF(universal_master_pins.metadata->>'method', '')))) NOT IN ('pinterest_platform', 'unhydrated_stub')
@@ -641,8 +673,8 @@ export async function ingestPinsBatch(sql, pins = [], accountUsernameOrOptions =
                   AND universal_master_pins.last_scraped_at IS NOT NULL
                   AND (universal_master_pins.last_scraped_at AT TIME ZONE 'UTC')::date = (NOW() AT TIME ZONE 'UTC')::date
                   AND (
-                    universal_master_pins.save_count IS DISTINCT FROM EXCLUDED.save_count
-                    OR universal_master_pins.repin_count IS DISTINCT FROM EXCLUDED.repin_count
+                    (EXCLUDED.save_count IS NOT NULL AND universal_master_pins.save_count IS DISTINCT FROM EXCLUDED.save_count)
+                    OR (EXCLUDED.repin_count IS NOT NULL AND universal_master_pins.repin_count IS DISTINCT FROM EXCLUDED.repin_count)
                   )
                  THEN jsonb_build_object(
                    'intraday_snapshots',
@@ -659,7 +691,7 @@ export async function ingestPinsBatch(sql, pins = [], accountUsernameOrOptions =
                            END
                          ) || jsonb_build_array(
                            jsonb_build_object(
-                             'id', 'intra_' || EXTRACT(EPOCH FROM universal_master_pins.last_scraped_at)::bigint::text,
+                             'id', 'intra_' || (FLOOR(EXTRACT(EPOCH FROM universal_master_pins.last_scraped_at) * 1000))::bigint::text || '_' || (FLOOR(EXTRACT(EPOCH FROM clock_timestamp()) * 1000) % 10000)::int::text,
                              'snapshot_date', ((NOW() AT TIME ZONE 'UTC')::date)::text,
                              'recorded_at', to_char(universal_master_pins.last_scraped_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
                              'save_count', COALESCE(universal_master_pins.save_count, 0),
@@ -681,7 +713,13 @@ export async function ingestPinsBatch(sql, pins = [], accountUsernameOrOptions =
                  WHEN ${isLiveSync} = TRUE
                  THEN jsonb_build_object('deleted_snapshot_dates', (
                    SELECT COALESCE(jsonb_agg(elem), '[]'::jsonb)
-                   FROM jsonb_array_elements_text(COALESCE(universal_master_pins.metadata->'deleted_snapshot_dates', '[]'::jsonb)) AS elem
+                   FROM jsonb_array_elements_text(
+                     CASE
+                       WHEN jsonb_typeof(universal_master_pins.metadata->'deleted_snapshot_dates') = 'array'
+                       THEN universal_master_pins.metadata->'deleted_snapshot_dates'
+                       ELSE '[]'::jsonb
+                     END
+                   ) AS elem
                    WHERE elem <> (NOW() AT TIME ZONE 'UTC')::date::text
                  ))
                  ELSE '{}'::jsonb
@@ -729,17 +767,10 @@ export async function ingestPinsBatch(sql, pins = [], accountUsernameOrOptions =
           cb.effective_repin_velocity,
           NOW()
         FROM computed_batch cb
-        WHERE cb.was_live_scraped = TRUE
+        WHERE (cb.was_live_scraped = TRUE AND COALESCE(cb.is_cached_carryover, FALSE) = FALSE)
            OR (
-             COALESCE(cb.is_cached_carryover, FALSE) = FALSE
-             AND NOT EXISTS (
-               SELECT 1 FROM pins_daily_metrics pdm_ex
-               WHERE pdm_ex.pin_id = cb.pin_id
-                 AND pdm_ex.recorded_date = cb.recorded_date
-             )
-           )
-           OR (
-             cb.prev_recorded_date IS NULL
+             cb.save_count IS NOT NULL
+             AND cb.prev_recorded_date IS NULL
              AND NOT EXISTS (
                SELECT 1 FROM pins_daily_metrics pdm_ex
                WHERE pdm_ex.pin_id = cb.pin_id
@@ -1019,14 +1050,6 @@ export async function syncPinAcrossAllFourPillars({
     metaToStore[k] = v;
   }
 
-  // Creative SSOT keys live exclusively in universal_master_pins (skip bloating secondary metadata JSONB)
-  const secondaryMetaToStore = { ...metaToStore };
-  delete secondaryMetaToStore.alt_text;
-  delete secondaryMetaToStore.description;
-  delete secondaryMetaToStore.seo_title;
-  delete secondaryMetaToStore.seo_description;
-  delete secondaryMetaToStore.board_name;
-
   const cleanCreatedAtIso = (() => {
     const rawDate = scrapedPin.created_at_pinterest || scrapedPin.created_at;
     if (!rawDate) return null;
@@ -1076,7 +1099,7 @@ export async function syncPinAcrossAllFourPillars({
     const targetRows = await tx`
       SELECT
         ksp.keyword_id, ksp.rank_position, ksp.is_displaced,
-        ksp.crawled_at, ksp.last_known_rank, ksp.vacuum_opportunity_score,
+        ksp.crawled_at, ksp.updated_at, ksp.last_known_rank, ksp.vacuum_opportunity_score,
         ump.save_count, ump.repin_count,
         ump.daily_save_velocity, ump.delta_repins_24h, ump.daily_repin_velocity,
         ump.last_scraped_at
@@ -1127,29 +1150,29 @@ export async function syncPinAcrossAllFourPillars({
     let baselineSaves = 0;
     let baselineDate = null;
 
-    if (priorDayShardRow && Number.isFinite(Number(priorDayShardRow.save_count)) && Number(priorDayShardRow.save_count) > 0) {
+    if (priorDayShardRow && priorDayShardRow.save_count !== null && priorDayShardRow.save_count !== undefined && Number.isFinite(Number(priorDayShardRow.save_count))) {
       baselineSaves = Number(priorDayShardRow.save_count);
       baselineDate = priorDayShardRow.snapshot_date;
     } else if (targetRows.length > 0) {
       const priorCrawlRow = targetRows.find(r => {
         const cIso = toIsoDateStr(r.crawled_at || r.updated_at || r.last_scraped_at);
-        return cIso && cIso < todayUtcStr && Number.isFinite(Number(r.save_count)) && Number(r.save_count) > 0;
+        return cIso && cIso < todayUtcStr && r.save_count !== null && r.save_count !== undefined && Number.isFinite(Number(r.save_count));
       });
       const r0 = priorCrawlRow || targetRows[0];
       const crawlDateIso = toIsoDateStr(r0.crawled_at || r0.updated_at || r0.last_scraped_at);
 
-      if (crawlDateIso && crawlDateIso < todayUtcStr && Number.isFinite(Number(r0.save_count))) {
+      if (crawlDateIso && crawlDateIso < todayUtcStr && r0.save_count !== null && r0.save_count !== undefined && Number.isFinite(Number(r0.save_count))) {
         baselineSaves = Number(r0.save_count);
         baselineDate = r0.crawled_at || r0.updated_at || r0.last_scraped_at;
       } else {
-        baselineSaves = Number.isFinite(Number(r0.save_count)) ? Number(r0.save_count) : 0;
+        baselineSaves = r0.save_count !== null && r0.save_count !== undefined && Number.isFinite(Number(r0.save_count)) ? Number(r0.save_count) : 0;
         baselineDate = (r0.crawled_at || r0.last_scraped_at || r0.updated_at) ? new Date(r0.crawled_at || r0.last_scraped_at || r0.updated_at) : null;
       }
     } else if (displacedRows.length > 0) {
       const d0 = displacedRows[0];
-      baselineSaves = Number.isFinite(Number(d0.save_count)) ? Number(d0.save_count) : 0;
+      baselineSaves = d0.save_count !== null && d0.save_count !== undefined && Number.isFinite(Number(d0.save_count)) ? Number(d0.save_count) : 0;
       baselineDate = d0.displaced_date || d0.updated_at || d0.last_scraped_at || null;
-    } else if (todayShardRow && Number.isFinite(Number(todayShardRow.save_count))) {
+    } else if (todayShardRow && todayShardRow.save_count !== null && todayShardRow.save_count !== undefined && Number.isFinite(Number(todayShardRow.save_count))) {
       baselineSaves = Number(todayShardRow.save_count);
       baselineDate = todayShardRow.snapshot_date;
     }
@@ -1261,23 +1284,23 @@ export async function syncPinAcrossAllFourPillars({
         UPDATE public.newborn_candidates
         SET
           save_count = CASE
-            WHEN ${newSaves}::bigint IS NOT NULL THEN GREATEST(COALESCE(save_count, 0), ${newSaves}::bigint)
+            WHEN ${newSaves}::bigint IS NOT NULL THEN ${newSaves}::bigint
             ELSE save_count
           END,
           repin_count = CASE
-            WHEN ${newRepins}::bigint IS NOT NULL THEN GREATEST(COALESCE(repin_count, 0), ${newRepins}::bigint)
+            WHEN ${newRepins}::bigint IS NOT NULL THEN ${newRepins}::bigint
             ELSE repin_count
           END,
           comment_count = CASE
-            WHEN ${newComments}::int IS NOT NULL THEN GREATEST(COALESCE(comment_count, 0), ${newComments}::int)
+            WHEN ${newComments}::int IS NOT NULL THEN ${newComments}::int
             ELSE comment_count
           END,
           share_count = CASE
-            WHEN ${newShares}::int IS NOT NULL THEN GREATEST(COALESCE(share_count, 0), ${newShares}::int)
+            WHEN ${newShares}::int IS NOT NULL THEN ${newShares}::int
             ELSE share_count
           END,
           reaction_count = CASE
-            WHEN ${totalReactions}::int > 0 THEN GREATEST(COALESCE(reaction_count, 0), ${totalReactions}::int)
+            WHEN ${totalReactions}::int IS NOT NULL AND ${totalReactions}::int >= 0 THEN ${totalReactions}::int
             ELSE reaction_count
           END,
           visual_annotations = CASE
@@ -1308,77 +1331,6 @@ export async function syncPinAcrossAllFourPillars({
         try { await tx.unsafe('ROLLBACK TO SAVEPOINT sp_sync_newborn_candidate'); } catch (_) {}
       }
       console.warn(`[PinRepository.syncPinAcrossAllFourPillars] Pillar 4 newborn_candidates sync warning for ${cleanPinId}:`, ncSyncErr?.message || ncSyncErr);
-    }
-
-    // Upsert SERP positions (keyword_serp_positions) for each associated active or displaced keyword
-    // [INVARIANT: ATOMIC-BATCH-UPSERT-WITH-MAP-DEDUP]
-    const combinedKeywordRows = [
-      ...targetRows,
-      ...displacedRows
-        .filter(d => !targetRows.some(t => Number(t.keyword_id) === Number(d.keyword_id)))
-        .map(d => ({
-          keyword_id: d.keyword_id,
-          rank_position: null,
-          is_displaced: true,
-          last_known_rank: d.last_known_rank || 100
-        }))
-    ];
-
-    const validPositions = [];
-    for (const row of combinedKeywordRows) {
-      const shardKid = Number(row.keyword_id);
-      if (shardKid > 0) {
-        const isDisp = Boolean(row.is_displaced);
-        const effLastRank = row.rank_position || row.last_known_rank || 100;
-        validPositions.push({
-          pin_id: cleanPinId,
-          keyword_id: shardKid,
-          rank_position: isDisp ? null : row.rank_position,
-          is_displaced: isDisp,
-          last_known_rank: effLastRank
-        });
-      }
-    }
-
-    if (validPositions.length > 0) {
-      const dedupMap = new Map();
-      for (const pos of validPositions) {
-        const existing = dedupMap.get(pos.keyword_id);
-        if (!existing || (pos.rank_position != null && (existing.rank_position == null || pos.rank_position < existing.rank_position))) {
-          dedupMap.set(pos.keyword_id, pos);
-        }
-      }
-      const cleanPositions = Array.from(dedupMap.values()).sort((a, b) => a.keyword_id - b.keyword_id);
-      const positionsPayload = JSON.stringify(cleanPositions);
-
-      await tx`
-        INSERT INTO keyword_serp_positions (
-          keyword_id, pin_id, rank_position, is_displaced, last_known_rank, updated_at
-        )
-        SELECT
-          x.keyword_id,
-          x.pin_id,
-          x.rank_position,
-          x.is_displaced,
-          x.last_known_rank,
-          NOW()
-        FROM jsonb_to_recordset(${positionsPayload}::jsonb) AS x(
-          keyword_id INT,
-          pin_id VARCHAR(64),
-          rank_position INT,
-          is_displaced BOOLEAN,
-          last_known_rank INT
-        )
-        ON CONFLICT (keyword_id, pin_id) DO UPDATE SET
-          rank_position = CASE WHEN EXCLUDED.is_displaced = TRUE THEN NULL ELSE EXCLUDED.rank_position END,
-          is_displaced = COALESCE(EXCLUDED.is_displaced, FALSE),
-          displaced_date = CASE
-            WHEN COALESCE(EXCLUDED.is_displaced, FALSE) = FALSE THEN NULL
-            ELSE COALESCE(keyword_serp_positions.displaced_date, NOW())
-          END,
-          last_known_rank = COALESCE(EXCLUDED.last_known_rank, keyword_serp_positions.last_known_rank),
-          updated_at = NOW();
-      `;
     }
 
     return syncVelocityVal;

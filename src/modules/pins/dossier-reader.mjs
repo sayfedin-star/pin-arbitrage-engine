@@ -728,6 +728,7 @@ async function loadRawPinDossierRows(sql, cleanPinId, snapshotLimit = 30, worksp
       ORDER BY nc.promoted_at DESC NULLS LAST, nc.first_seen_at DESC NULLS LAST
       LIMIT 1;
     `.catch((err) => {
+      captureDbErr(err);
       console.warn(`[dossier-reader] Newborn provenance query warning for pin ${cleanPinId}:`, err?.message || err);
       return [];
     }),
@@ -739,6 +740,7 @@ async function loadRawPinDossierRows(sql, cleanPinId, snapshotLimit = 30, worksp
         AND entity_key = ${cleanPinId}
       LIMIT 1;
     `.catch((err) => {
+      captureDbErr(err);
       console.warn(`[dossier-reader] Watchlist lookup warning for pin ${cleanPinId}:`, err?.message || err);
       return [];
     })
@@ -763,6 +765,7 @@ async function loadRawPinDossierRows(sql, cleanPinId, snapshotLimit = 30, worksp
 function buildUnifiedDossier({ pin, trajectoryRows, serpRows, creatorProfile, trackedCampaignRows = [], newbornContextRow = null, watchlistRow = null, workspaceId = 1, dbError, cleanPinId }) {
   let masterRecord = synthesizeCanonicalMasterRecord({ pin, newbornContextRow, cleanPinId });
 
+  // Do NOT copy current universal_master_pins totals onto SERP position rows (prevents overwriting historical trajectory points)
   const hubSerpRows = serpRows.map((k) => ({
     ...k,
     pin_id: cleanPinId,
@@ -772,13 +775,6 @@ function buildUnifiedDossier({ pin, trajectoryRows, serpRows, creatorProfile, tr
     image_url: masterRecord?.image_url || pin?.image_url || '',
     creator_username: masterRecord?.creator_username || pin?.creator_username || '',
     board_name: masterRecord?.board_name || pin?.board_name || '',
-    save_count: masterRecord?.save_count ?? pin?.save_count ?? null,
-    repin_count: masterRecord?.repin_count ?? pin?.repin_count ?? null,
-    comment_count: masterRecord?.comment_count ?? pin?.comment_count ?? 0,
-    share_count: masterRecord?.share_count ?? pin?.share_count ?? 0,
-    reaction_count: masterRecord?.reaction_count ?? pin?.reaction_count ?? 0,
-    daily_save_velocity: masterRecord?.daily_save_velocity ?? pin?.daily_save_velocity ?? null,
-    daily_repin_velocity: masterRecord?.daily_repin_velocity ?? pin?.daily_repin_velocity ?? null,
     dominant_color: masterRecord?.dominant_color || pin?.dominant_color || null,
     visual_annotations: Array.isArray(masterRecord?.visual_annotations) ? masterRecord.visual_annotations : [],
     creation_method: masterRecord?.creation_method || pin?.creation_method || null,
@@ -789,7 +785,6 @@ function buildUnifiedDossier({ pin, trajectoryRows, serpRows, creatorProfile, tr
     competitor_active: creatorProfile?.is_active ?? null
   }));
 
-  const topHubMeta = normalizeMetadata(hubSerpRows[0]?.metadata);
   const masterMetaObj = normalizeMetadata(masterRecord?.metadata);
 
   const masterTags = normalizeVisualAnnotations(masterRecord?.visual_annotations);
@@ -810,10 +805,6 @@ function buildUnifiedDossier({ pin, trajectoryRows, serpRows, creatorProfile, tr
       for (const tag of normalizeVisualAnnotations(rowItem.visual_annotations)) {
         if (tag && typeof tag === 'string' && tag.trim()) unionSet.add(tag.trim());
       }
-      const rMeta = normalizeMetadata(rowItem.metadata);
-      for (const tag of normalizeVisualAnnotations(rMeta.visual_annotations)) {
-        if (tag && typeof tag === 'string' && tag.trim()) unionSet.add(tag.trim());
-      }
     }
   }
 
@@ -821,28 +812,26 @@ function buildUnifiedDossier({ pin, trajectoryRows, serpRows, creatorProfile, tr
     if (hubSerpRows.length > 0 && (hubSerpRows[0].title || hubSerpRows[0].image_url || Number(hubSerpRows[0].save_count) > 0)) {
       const topRow = hubSerpRows[0];
       const resolvedHubMethod = resolveBestCanonicalMethod([
-        topRow.creation_method,
-        topHubMeta.creation_method,
-        topHubMeta.method
+        topRow.creation_method
       ], { isHydrated: true });
       masterRecord = {
         pin_id: topRow.pin_id,
-        title: topRow.title || topHubMeta.seo_title || '',
-        domain: topRow.domain || topHubMeta.seo_canonical_domain || '',
-        destination_url: topRow.destination_url || topHubMeta.tracked_link || topHubMeta.utm_link || '',
+        title: topRow.title || '',
+        domain: topRow.domain || '',
+        destination_url: topRow.destination_url || '',
         image_url: topRow.image_url,
-        creator_username: topRow.creator_username || topHubMeta.pinner?.username || topHubMeta.domain_official_user?.username || '',
-        board_name: topRow.board_name || topHubMeta.board_name || '',
-        save_count: topRow.save_count,
-        repin_count: topRow.repin_count,
-        daily_save_velocity: topRow.daily_save_velocity,
-        dominant_color: topRow.dominant_color || topHubMeta.dominant_color || '#888888',
-        alt_text: topHubMeta.alt_text || '',
-        description: topHubMeta.description || '',
-        created_at_pinterest: topRow.created_at_pinterest || topHubMeta.created_at_pinterest || null,
+        creator_username: topRow.creator_username || '',
+        board_name: topRow.board_name || '',
+        save_count: topRow.save_count ?? null,
+        repin_count: topRow.repin_count ?? null,
+        daily_save_velocity: topRow.daily_save_velocity ?? null,
+        dominant_color: topRow.dominant_color || '#888888',
+        alt_text: '',
+        description: '',
+        created_at_pinterest: topRow.created_at_pinterest || null,
         creation_method: resolvedHubMethod,
         visual_annotations: Array.from(unionSet),
-        metadata: { ...topHubMeta, creation_method: resolvedHubMethod, method: resolvedHubMethod }
+        metadata: { creation_method: resolvedHubMethod, method: resolvedHubMethod }
       };
     }
   }
@@ -852,29 +841,26 @@ function buildUnifiedDossier({ pin, trajectoryRows, serpRows, creatorProfile, tr
       masterRecord.board_name =
         hubSerpRows.find(r => r?.board_name && String(r.board_name).trim())?.board_name ||
         masterMetaObj.board_name ||
-        topHubMeta.board_name ||
         '';
     }
     if (!masterRecord.alt_text) {
-      masterRecord.alt_text = masterMetaObj.alt_text || topHubMeta.alt_text || '';
+      masterRecord.alt_text = masterMetaObj.alt_text || '';
     }
     if (!masterRecord.description) {
-      masterRecord.description = masterMetaObj.description || topHubMeta.description || '';
+      masterRecord.description = masterMetaObj.description || '';
     }
     if (!masterRecord.created_at_pinterest) {
-      masterRecord.created_at_pinterest = masterMetaObj.created_at_pinterest || hubSerpRows[0]?.created_at_pinterest || topHubMeta.created_at_pinterest || null;
+      masterRecord.created_at_pinterest = masterMetaObj.created_at_pinterest || hubSerpRows[0]?.created_at_pinterest || null;
     }
     const resolvedBestMethod = resolveBestCanonicalMethod([
       masterRecord?.creation_method,
       masterMetaObj.creation_method,
       masterMetaObj.method,
       newbornContextRow?.raw_creation_method,
-      hubSerpRows[0]?.creation_method,
-      topHubMeta.creation_method,
-      topHubMeta.method
+      hubSerpRows[0]?.creation_method
     ], { isHydrated: true, isCarousel: Boolean(masterMetaObj.is_carousel || newbornContextRow?.is_carousel) });
     masterRecord.creation_method = resolvedBestMethod;
-    masterRecord.metadata = { ...topHubMeta, ...masterMetaObj, creation_method: resolvedBestMethod, method: resolvedBestMethod };
+    masterRecord.metadata = { ...masterMetaObj, creation_method: resolvedBestMethod, method: resolvedBestMethod };
   }
 
   const finalVisualAnnotations = Array.from(unionSet)
@@ -892,16 +878,16 @@ function buildUnifiedDossier({ pin, trajectoryRows, serpRows, creatorProfile, tr
     snapshotMap.set(dedupKey, { ...s });
   }
 
-  const deletedSnapshotDates = new Set([
-    ...(Array.isArray(masterRecord?.metadata?.deleted_snapshot_dates) ? masterRecord.metadata.deleted_snapshot_dates : []),
-    ...(Array.isArray(topHubMeta?.deleted_snapshot_dates) ? topHubMeta.deleted_snapshot_dates : [])
-  ]);
+  const deletedSnapshotDates = new Set(
+    Array.isArray(masterRecord?.metadata?.deleted_snapshot_dates) ? masterRecord.metadata.deleted_snapshot_dates : []
+  );
 
   let maxExistingSnapshotDate = '';
   for (const dStr of existingSnapshotDates) {
     if (!maxExistingSnapshotDate || dStr > maxExistingSnapshotDate) maxExistingSnapshotDate = dStr;
   }
 
+  // Only attach SERP rank metadata from hubSerpRows to matching dates without overwriting authentic historical save/repin snapshots
   for (const sc of hubSerpRows) {
     const crawlDate = sc.crawled_at || sc.updated_at;
     const crawlIso = formatUtcDate(crawlDate);
@@ -914,6 +900,9 @@ function buildUnifiedDossier({ pin, trajectoryRows, serpRows, creatorProfile, tr
       const dedupKey = `${crawlIso}_${sc.keyword_id || 'global'}`;
       const crawlIsoStr = repoSafeIsoDate(sc.crawled_at) || repoSafeIsoDate(sc.updated_at) || (crawlIso + 'T00:00:00.000Z');
       const updatedIsoStr = repoSafeIsoDate(sc.updated_at) || crawlIsoStr;
+      const isLatestDate = !maxExistingSnapshotDate || crawlIso >= maxExistingSnapshotDate;
+      const fallbackSaveCount = isLatestDate && masterRecord?.save_count != null ? Number(masterRecord.save_count) : null;
+      const fallbackRepinCount = isLatestDate && masterRecord?.repin_count != null ? Number(masterRecord.repin_count) : null;
       const livePoint = {
         pin_id: cleanPinId,
         keyword_id: sc.keyword_id,
@@ -922,12 +911,14 @@ function buildUnifiedDossier({ pin, trajectoryRows, serpRows, creatorProfile, tr
         rank_position: sc.rank_position ?? sc.last_known_rank ?? null,
         last_known_rank: sc.last_known_rank ?? null,
         is_displaced: Boolean(sc.is_displaced),
-        save_count: Number(sc.save_count || 0),
-        repin_count: Number(sc.repin_count || 0),
-        comment_count: Number(sc.comment_count || 0),
-        share_count: Number(sc.share_count || 0),
-        reaction_count: Number(sc.reaction_count || 0),
-        daily_save_velocity: (sc.daily_save_velocity !== undefined && sc.daily_save_velocity !== null) ? Number(sc.daily_save_velocity) : 0,
+        save_count: sc.save_count != null ? Number(sc.save_count) : fallbackSaveCount,
+        repin_count: sc.repin_count != null ? Number(sc.repin_count) : fallbackRepinCount,
+        comment_count: sc.comment_count != null ? Number(sc.comment_count) : (isLatestDate ? Number(masterRecord?.comment_count || 0) : 0),
+        share_count: sc.share_count != null ? Number(sc.share_count) : (isLatestDate ? Number(masterRecord?.share_count || 0) : 0),
+        reaction_count: sc.reaction_count != null ? Number(sc.reaction_count) : (isLatestDate ? Number(masterRecord?.reaction_count || 0) : 0),
+        daily_save_velocity: (sc.daily_save_velocity !== undefined && sc.daily_save_velocity !== null)
+          ? Number(sc.daily_save_velocity)
+          : (isLatestDate && masterRecord?.daily_save_velocity != null ? Number(masterRecord.daily_save_velocity) : 0),
         created_at: updatedIsoStr,
         crawled_at: crawlIsoStr,
         updated_at: updatedIsoStr,
@@ -938,29 +929,9 @@ function buildUnifiedDossier({ pin, trajectoryRows, serpRows, creatorProfile, tr
         snapshotMap.set(dedupKey, livePoint);
       } else {
         const existing = snapshotMap.get(dedupKey);
-        const existingTs = existing.crawled_at || existing.updated_at || existing.created_at;
-        const incomingTs = livePoint.crawled_at || livePoint.updated_at;
-        const isNewer = !existingTs || (incomingTs && new Date(incomingTs).getTime() >= new Date(existingTs).getTime());
-
-        existing.comment_count = Math.max(Number(existing.comment_count || 0), Number(livePoint.comment_count || 0));
-        existing.share_count = Math.max(Number(existing.share_count || 0), Number(livePoint.share_count || 0));
-        existing.reaction_count = Math.max(Number(existing.reaction_count || 0), Number(livePoint.reaction_count || 0));
-
-        if (isNewer) {
-          if (Number(livePoint.save_count || 0) > 0) existing.save_count = Number(livePoint.save_count);
-          if (Number(livePoint.repin_count || 0) > 0) existing.repin_count = Number(livePoint.repin_count);
-          existing.crawled_at = livePoint.crawled_at;
-          existing.updated_at = livePoint.updated_at;
-          if (livePoint.rank_position != null) existing.rank_position = livePoint.rank_position;
-          if (livePoint.last_known_rank != null) existing.last_known_rank = livePoint.last_known_rank;
-          if (livePoint.is_displaced != null) existing.is_displaced = livePoint.is_displaced;
-          if (livePoint.daily_save_velocity != null && livePoint.daily_save_velocity > 0) {
-            existing.daily_save_velocity = livePoint.daily_save_velocity;
-          }
-        } else {
-          if (!existing.save_count && Number(livePoint.save_count || 0) > 0) existing.save_count = Number(livePoint.save_count);
-          if (!existing.repin_count && Number(livePoint.repin_count || 0) > 0) existing.repin_count = Number(livePoint.repin_count);
-        }
+        if (livePoint.rank_position != null) existing.rank_position = livePoint.rank_position;
+        if (livePoint.last_known_rank != null) existing.last_known_rank = livePoint.last_known_rank;
+        if (livePoint.is_displaced != null) existing.is_displaced = livePoint.is_displaced;
       }
     }
   }
@@ -1032,47 +1003,50 @@ function buildUnifiedDossier({ pin, trajectoryRows, serpRows, creatorProfile, tr
     const rawRankPos = Number(s.rank_position);
     const hasValidPositiveRank = Number.isFinite(rawRankPos) && rawRankPos >= 1;
 
-    let isDisplaced;
-    let rankPosition;
-    let lastKnownRank;
+    const hasSerpContext = Boolean(kid || s.keyword_name || serpMatch);
+    let isDisplaced = false;
+    let rankPosition = null;
+    let lastKnownRank = null;
 
-    if (isToday) {
-      if (s.is_displaced || serpMatch?.is_displaced || !hasValidPositiveRank) {
-        isDisplaced = true;
-        rankPosition = null;
-        lastKnownRank = Number(s.last_known_rank) > 0
-          ? Number(s.last_known_rank)
-          : (Number(serpMatch?.last_known_rank) > 0
-              ? Number(serpMatch.last_known_rank)
-              : (Number(serpMatch?.prev_rank_position) > 0
-                  ? Number(serpMatch.prev_rank_position)
-                  : (Number(serpMatch?.rank_position) > 0 ? Number(serpMatch.rank_position) : 100)));
+    if (hasSerpContext) {
+      if (isToday) {
+        if (s.is_displaced || serpMatch?.is_displaced || !hasValidPositiveRank) {
+          isDisplaced = true;
+          rankPosition = null;
+          lastKnownRank = Number(s.last_known_rank) > 0
+            ? Number(s.last_known_rank)
+            : (Number(serpMatch?.last_known_rank) > 0
+                ? Number(serpMatch.last_known_rank)
+                : (Number(serpMatch?.prev_rank_position) > 0
+                    ? Number(serpMatch.prev_rank_position)
+                    : (Number(serpMatch?.rank_position) > 0 ? Number(serpMatch.rank_position) : null)));
+        } else {
+          isDisplaced = false;
+          rankPosition = rawRankPos;
+          lastKnownRank = Number(s.last_known_rank) > 0 ? Number(s.last_known_rank) : rawRankPos;
+        }
       } else {
-        isDisplaced = false;
-        rankPosition = rawRankPos;
-        lastKnownRank = Number(s.last_known_rank) > 0 ? Number(s.last_known_rank) : rawRankPos;
-      }
-    } else {
-      if (s.is_displaced || !hasValidPositiveRank) {
-        isDisplaced = true;
-        rankPosition = null;
-        lastKnownRank = Number(s.last_known_rank) > 0
-          ? Number(s.last_known_rank)
-          : (kid && Number(serpByKeyword.get(kid)?.last_known_rank) > 0
-              ? Number(serpByKeyword.get(kid).last_known_rank)
-              : (kid && Number(serpByKeyword.get(kid)?.prev_rank_position) > 0
-                  ? Number(serpByKeyword.get(kid).prev_rank_position)
-                  : (kid && Number(serpByKeyword.get(kid)?.rank_position) > 0
-                      ? Number(serpByKeyword.get(kid).rank_position)
-                      : (Number(s.catalog_rank) > 0 ? Number(s.catalog_rank) : 100))));
-      } else {
-        isDisplaced = false;
-        rankPosition = rawRankPos;
-        lastKnownRank = Number(s.last_known_rank) > 0 ? Number(s.last_known_rank) : rawRankPos;
+        if (s.is_displaced || !hasValidPositiveRank) {
+          isDisplaced = Boolean(s.is_displaced);
+          rankPosition = null;
+          lastKnownRank = Number(s.last_known_rank) > 0
+            ? Number(s.last_known_rank)
+            : (kid && Number(serpByKeyword.get(kid)?.last_known_rank) > 0
+                ? Number(serpByKeyword.get(kid).last_known_rank)
+                : (kid && Number(serpByKeyword.get(kid)?.prev_rank_position) > 0
+                    ? Number(serpByKeyword.get(kid).prev_rank_position)
+                    : (kid && Number(serpByKeyword.get(kid)?.rank_position) > 0
+                        ? Number(serpByKeyword.get(kid).rank_position)
+                        : (Number(s.catalog_rank) > 0 ? Number(s.catalog_rank) : null))));
+        } else {
+          isDisplaced = false;
+          rankPosition = rawRankPos;
+          lastKnownRank = Number(s.last_known_rank) > 0 ? Number(s.last_known_rank) : rawRankPos;
+        }
       }
     }
 
-    const catalogRank = s.catalog_rank || (isDisplaced ? (Number(lastKnownRank || 100) + 250) : rankPosition);
+    const catalogRank = s.catalog_rank || (isDisplaced && lastKnownRank ? (Number(lastKnownRank) + 250) : rankPosition);
     const crawlTimestamp = repoSafeIsoDate(s.crawled_at || s.updated_at || s.created_at) || (sDate ? sDate + 'T00:00:00.000Z' : null);
     const updatedTimestamp = repoSafeIsoDate(s.updated_at) || crawlTimestamp;
     return {
@@ -1217,80 +1191,14 @@ function buildUnifiedDossier({ pin, trajectoryRows, serpRows, creatorProfile, tr
     });
   }
 
-  const dailyTrajectory = trajectoryEntries.sort((a, b) => {
+  const rawDailyTrajectory = trajectoryEntries.sort((a, b) => {
     const dCmp = String(b.snapshot_date || '').localeCompare(String(a.snapshot_date || ''));
     if (dCmp !== 0) return dCmp;
     return String(b.recorded_at || b.updated_at || '').localeCompare(String(a.recorded_at || a.updated_at || ''));
   });
-  const chronoDays = [...dailyTrajectory].reverse();
-
-  if (chronoDays[0]) {
-    if (chronoDays[0].is_hydration_jump === undefined) {
-      chronoDays[0].is_hydration_jump = false;
-    }
-    chronoDays[0].is_baseline = true;
-    chronoDays[0].daily_save_velocity = 0;
-    chronoDays[0].window_24h_velocity = 0;
-    chronoDays[0].window_24h_delta = 0;
-  }
-
-  for (let i = 1; i < chronoDays.length; i++) {
-    const prev = chronoDays[i - 1];
-    const curr = chronoDays[i];
-    const prevDayStr = String(prev.snapshot_date || '').slice(0, 10);
-    const currDayStr = String(curr.snapshot_date || '').slice(0, 10);
-    const isSameDayStep = Boolean(currDayStr && prevDayStr && currDayStr === prevDayStr);
-    const prevDate = new Date(prevDayStr);
-    const currDate = new Date(currDayStr);
-    const elapsedDays = Math.max(1, Math.round((currDate - prevDate) / 86400000));
-    const diff = curr.save_count - prev.save_count;
-
-    let priorCalSnap = null;
-    for (let j = i - 1; j >= 0; j--) {
-      const candDayStr = String(chronoDays[j].snapshot_date || '').slice(0, 10);
-      if (candDayStr && candDayStr < currDayStr) {
-        priorCalSnap = chronoDays[j];
-        break;
-      }
-    }
-
-    const isJump = isMultiStageHydrationJump(prev, curr) || (priorCalSnap && isMultiStageHydrationJump(priorCalSnap, curr));
-    if (isJump) {
-      curr.is_hydration_jump = true;
-      curr.velocity_mode = 'hydration_jump';
-      curr.step_save_delta = 0;
-      curr.daily_save_velocity = 0;
-      curr.window_24h_velocity = 0;
-      curr.window_24h_delta = 0;
-      curr.window_elapsed_days = 1;
-    } else {
-      curr.is_hydration_jump = false;
-      curr.velocity_mode = 'normal';
-      curr.step_save_delta = diff;
-      curr.step_elapsed_days = isSameDayStep ? 0 : elapsedDays;
-
-      if (priorCalSnap && Number(priorCalSnap.save_count || 0) > 0) {
-        const calElapsed = Math.max(1, Math.round((currDate - new Date(priorCalSnap.snapshot_date)) / 86400000));
-        const calDiff = Math.max(0, curr.save_count - priorCalSnap.save_count);
-        curr.window_24h_delta = calDiff;
-        curr.window_elapsed_days = calElapsed;
-        curr.window_24h_velocity = Math.round((calDiff / calElapsed) * 10) / 10;
-        if (isSameDayStep) {
-          curr.daily_save_velocity = curr.window_24h_velocity;
-        }
-      } else {
-        curr.window_24h_delta = Math.max(0, diff);
-        curr.window_elapsed_days = elapsedDays;
-        curr.window_24h_velocity = diff <= 0 ? 0 : Math.round((diff / elapsedDays) * 10) / 10;
-      }
-
-      if (isSameDayStep) {
-        curr.daily_save_velocity = priorCalSnap ? curr.window_24h_velocity : 0;
-      } else if (elapsedDays >= 1) {
-        curr.daily_save_velocity = diff <= 0 ? 0 : Math.round((diff / elapsedDays) * 10) / 10;
-      }
-    }
-  }
+  // Single SSOT trajectory sanitization via sanitizeDossierTrajectory (eliminates duplicate loop)
+  const sanitizedTrajHolder = sanitizeDossierTrajectory({ daily_trajectory: rawDailyTrajectory });
+  const dailyTrajectory = Array.isArray(sanitizedTrajHolder?.daily_trajectory) ? sanitizedTrajHolder.daily_trajectory : rawDailyTrajectory;
 
   const rankingKeywordsFromMem = hubSerpRows
     .filter(sc => sc.keyword_id && (sc.keyword_name || kwMap.get(Number(sc.keyword_id))))
@@ -1410,12 +1318,9 @@ function buildUnifiedDossier({ pin, trajectoryRows, serpRows, creatorProfile, tr
   }
 
   if (!canonicalPinId && seoCanonicalUrl) {
-    const urlMatch = String(seoCanonicalUrl).match(/\/pin\/([a-zA-Z0-9_-]+)/);
+    const urlMatch = String(seoCanonicalUrl).match(/\/pin\/(\d{10,30})\b/);
     if (urlMatch) {
       canonicalPinId = urlMatch[1];
-    } else {
-      const m = String(seoCanonicalUrl).match(/[a-zA-Z0-9_-]{10,128}/);
-      if (m) canonicalPinId = m[0];
     }
   }
   if (!canonicalPinUrl && canonicalPinId) {
@@ -1445,9 +1350,7 @@ function buildUnifiedDossier({ pin, trajectoryRows, serpRows, creatorProfile, tr
     newbornContextRow?.raw_creation_method,
     snapMeta.creation_method,
     snapMeta.method,
-    hubSerpRows[0]?.creation_method,
-    topHubMeta.creation_method,
-    topHubMeta.method
+    hubSerpRows[0]?.creation_method
   ], { isHydrated: true, isCarousel: Boolean(snapMeta.is_carousel || newbornContextRow?.is_carousel) });
 
   const hasDestLink = Boolean(
@@ -1461,6 +1364,15 @@ function buildUnifiedDossier({ pin, trajectoryRows, serpRows, creatorProfile, tr
     snapMeta.go_linkless ||
     !hasDestLink
   );
+
+  // Guard metadata.reactions: always expose plain breakdown object on algorithmic_intelligence.reactions,
+  // while still honoring legacy scalar numbers for resolvedReactionCount.
+  const reactionsBreakdownObj = (snapMeta.reactions && typeof snapMeta.reactions === 'object' && !Array.isArray(snapMeta.reactions))
+    ? snapMeta.reactions
+    : {};
+  const legacyScalarReactions = typeof snapMeta.reactions === 'number' && Number.isFinite(snapMeta.reactions)
+    ? Math.max(0, Math.round(snapMeta.reactions))
+    : (Number.isFinite(Number(snapMeta.reaction_count)) ? Math.max(0, Math.round(Number(snapMeta.reaction_count))) : 0);
 
   const algorithmicIntelligence = {
     is_repin: Boolean(masterRecord?.is_repin ?? snapMeta.is_repin ?? false),
@@ -1493,7 +1405,7 @@ function buildUnifiedDossier({ pin, trajectoryRows, serpRows, creatorProfile, tr
     seo_related_interests: (seoRelatedInterests.length > 0 ? seoRelatedInterests : (Array.isArray(snapMeta.seo_related_interests) ? snapMeta.seo_related_interests : [])),
     rich_metadata: snapMeta.rich_metadata || null,
     visual_objects: Array.isArray(snapMeta.visual_objects) ? snapMeta.visual_objects : [],
-    reactions: snapMeta.reactions || {},
+    reactions: reactionsBreakdownObj,
     utm_link: snapMeta.utm_link || masterRecord?.destination_url || '',
     tracked_link: snapMeta.tracked_link || masterRecord?.destination_url || '',
     is_product: Boolean(masterRecord?.is_product || snapMeta.is_product || snapMeta.isProduct || (Array.isArray(snapMeta.shopping_flags) && snapMeta.shopping_flags.includes('is_product'))),
@@ -1536,13 +1448,18 @@ function buildUnifiedDossier({ pin, trajectoryRows, serpRows, creatorProfile, tr
     };
   });
 
-  const reactionsSum = Object.values(snapMeta.reactions || {}).reduce((acc, v) => acc + (Number(v) || 0), 0);
+  const reactionsSum = Object.entries(reactionsBreakdownObj).reduce((acc, [k, v]) => {
+    if (k === 'total') return acc;
+    const n = Number(v);
+    return acc + (Number.isFinite(n) && n > 0 ? Math.round(n) : 0);
+  }, 0);
   const resolvedReactionCount = Math.max(
     0,
     Number(masterRecord?.reaction_count || 0),
     Number(dailyTrajectory[0]?.reaction_count || 0),
     Number(hubSerpRows[0]?.reaction_count || 0),
-    reactionsSum
+    reactionsSum,
+    legacyScalarReactions
   );
 
   const firstSavedAt = masterRecord?.first_saved_at || masterRecord?.first_discovered_at || null;
@@ -1722,8 +1639,7 @@ function buildUnifiedDossier({ pin, trajectoryRows, serpRows, creatorProfile, tr
     }
   }
 
-  sanitizeDossierTrajectory(dossierResult);
-  return dossierResult;
+  return sanitizeDossierTrajectory(dossierResult);
 }
 
 /**
@@ -1795,23 +1711,49 @@ export async function fetchPinTrajectory({ sql = null, hubSql = null, pinId, tim
   const cleanId = String(pinId || '').trim();
   if (!cleanId || !dbSql) return { success: false, trajectory: [], snapshots: [] };
 
+  const parsedDays = (() => {
+    if (timeframe === 'all' || timeframe === null || timeframe === undefined || timeframe === '') return null;
+    const m = String(timeframe).trim().toLowerCase().match(/^(\d+)d?$/);
+    if (!m) return null;
+    const d = parseInt(m[1], 10);
+    return Number.isFinite(d) && d > 0 ? Math.min(3650, d) : null;
+  })();
+
   try {
-    const snapshots = await dbSql`
-      SELECT 
-        recorded_date::text AS snapshot_date,
-        save_count,
-        daily_save_velocity,
-        daily_repin_velocity,
-        reaction_count,
-        repin_count,
-        comment_count,
-        share_count,
-        updated_at,
-        updated_at AS crawled_at
-      FROM pins_daily_metrics
-      WHERE pin_id = ${cleanId}
-      ORDER BY recorded_date ASC;
-    `;
+    const snapshots = parsedDays !== null
+      ? await dbSql`
+          SELECT
+            recorded_date::text AS snapshot_date,
+            save_count,
+            daily_save_velocity,
+            daily_repin_velocity,
+            reaction_count,
+            repin_count,
+            comment_count,
+            share_count,
+            updated_at,
+            updated_at AS crawled_at
+          FROM pins_daily_metrics
+          WHERE pin_id = ${cleanId}
+            AND recorded_date >= CURRENT_DATE - MAKE_INTERVAL(days => ${parsedDays})
+          ORDER BY recorded_date ASC;
+        `
+      : await dbSql`
+          SELECT
+            recorded_date::text AS snapshot_date,
+            save_count,
+            daily_save_velocity,
+            daily_repin_velocity,
+            reaction_count,
+            repin_count,
+            comment_count,
+            share_count,
+            updated_at,
+            updated_at AS crawled_at
+          FROM pins_daily_metrics
+          WHERE pin_id = ${cleanId}
+          ORDER BY recorded_date ASC;
+        `;
 
     const processedSnapshots = (snapshots || []).map(s => ({ ...s }));
     for (let i = 1; i < processedSnapshots.length; i++) {

@@ -11,6 +11,30 @@
  */
 
 const inflightRequests = new Map();
+const seedPinMemoryCache = new Map();
+const MAX_SEED_PIN_CACHE = 500;
+
+function rememberSeedPin(cleanPin, seedPin, ttlDays = 7) {
+  if (!cleanPin || !seedPin || typeof seedPin !== 'object') return;
+  const expiresAt = Date.now() + Math.max(1, Number(ttlDays) || 7) * 86_400_000;
+  seedPinMemoryCache.delete(cleanPin);
+  seedPinMemoryCache.set(cleanPin, { seedPin, expiresAt });
+  while (seedPinMemoryCache.size > MAX_SEED_PIN_CACHE) {
+    const oldest = seedPinMemoryCache.keys().next().value;
+    if (oldest === undefined) break;
+    seedPinMemoryCache.delete(oldest);
+  }
+}
+
+function recallSeedPin(cleanPin) {
+  const entry = seedPinMemoryCache.get(cleanPin);
+  if (!entry) return null;
+  if (Date.now() >= entry.expiresAt) {
+    seedPinMemoryCache.delete(cleanPin);
+    return null;
+  }
+  return entry.seedPin;
+}
 
 export async function getCachedVisualSearchMatches(sql, pinId, _env = null) {
   const cleanPin = String(pinId || '').trim();
@@ -32,6 +56,7 @@ export async function getCachedVisualSearchMatches(sql, pinId, _env = null) {
         cached: true,
         source: 'postgres_hub',
         matches: row.matches,
+        seed_pin: recallSeedPin(cleanPin),
         cached_at: row.created_at,
         expires_at: row.expires_at
       };
@@ -70,9 +95,12 @@ export async function purgeExpiredVisualCache(sql, batchLimit = 500) {
   }
 }
 
-export async function setCachedVisualSearchMatches(sql, pinId, matches, ttlDays = 7, _env = null, _seedPin = null) {
+export async function setCachedVisualSearchMatches(sql, pinId, matches, ttlDays = 7, _env = null, seedPin = null) {
   const cleanPin = String(pinId || '').trim();
   if (!cleanPin || !Array.isArray(matches) || matches.length === 0) return false;
+  if (seedPin && typeof seedPin === 'object') {
+    rememberSeedPin(cleanPin, seedPin, ttlDays);
+  }
 
   // Write to Postgres
   if (!sql) return true;
@@ -141,17 +169,19 @@ export async function getOrFetchVisualSearchMatches(sql, pinId, fetcherFn, env =
     if (oldestKey) inflightRequests.delete(oldestKey);
   }
 
-  const fetchPromise = (async () => {
-    try {
-      const result = await fetcherFn(cleanPin);
+  const fetchPromise = Promise.resolve()
+    .then(() => fetcherFn(cleanPin))
+    .then(async (result) => {
       if (result?.success && Array.isArray(result.matches) && result.matches.length > 0) {
         await setCachedVisualSearchMatches(sql, cleanPin, result.matches, 7, env, result.seed_pin || null);
       }
       return result;
-    } finally {
-      inflightRequests.delete(cleanPin);
-    }
-  })();
+    })
+    .finally(() => {
+      if (inflightRequests.get(cleanPin) === fetchPromise) {
+        inflightRequests.delete(cleanPin);
+      }
+    });
 
   inflightRequests.set(cleanPin, fetchPromise);
   return await fetchPromise;

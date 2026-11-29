@@ -16,6 +16,7 @@ import {
   sleep,
   setDefaultDispatcher
 } from '../src/core/pinterest/index.mjs';
+import { redactSecrets } from '../src/http/security-and-response.mjs';
 import {
   buildZoneARelatedModulesHeaders,
   fetchRelatedModulesWithZoneA
@@ -32,31 +33,27 @@ import {
 
 let sql = null;
 let undiciAgent = null;
+let activeSignal = null;
 
-function getCliArg(flag) {
-  const eq = process.argv.find(a => a.startsWith(`${flag}=`));
-  if (eq) return eq.split('=')[1];
-  const idx = process.argv.indexOf(flag);
-  if (idx !== -1 && idx < process.argv.length - 1) return process.argv[idx + 1];
+function getCliArg(flag, argv = process.argv) {
+  const eq = argv.find(a => a.startsWith(`${flag}=`));
+  if (eq) return eq.slice(flag.length + 1);
+  const idx = argv.indexOf(flag);
+  if (idx !== -1 && idx < argv.length - 1) return argv[idx + 1];
   return '';
 }
 
-// Configuration & CLI args
-const targetAccountArg = process.env.TARGET_ACCOUNT || getCliArg('--account') || '';
-const targetPinIdsArg = process.env.TARGET_PIN_IDS || getCliArg('--pins') || '';
-const maxPages = Math.min(Math.max(1, parseInt(process.env.MAX_PAGES || getCliArg('--pages') || '2', 10)), 10);
-
-const cleanAccount = String(targetAccountArg || '').replace(/^@+/, '').trim().toLowerCase();
-
-let isShuttingDown = false;
-process.on('SIGINT', () => {
-  console.log('\n[!] SIGINT received. Completing active work and exiting gracefully...');
-  isShuttingDown = true;
-});
-process.on('SIGTERM', () => {
-  console.log('\n[!] SIGTERM received. Completing active work and exiting gracefully...');
-  isShuttingDown = true;
-});
+function parseAccountCrawlerRuntimeConfig(env = process.env, argv = process.argv) {
+  const targetAccountArg = env.TARGET_ACCOUNT || getCliArg('--account', argv) || '';
+  const targetPinIdsArg = env.TARGET_PIN_IDS || getCliArg('--pins', argv) || '';
+  const rawPages = parseInt(env.MAX_PAGES || getCliArg('--pages', argv) || '2', 10);
+  const maxPages = Number.isFinite(rawPages) && rawPages > 0 ? Math.min(Math.max(1, rawPages), 10) : 2;
+  const cleanAccount = String(targetAccountArg || '').replace(/^@+/, '').trim().toLowerCase();
+  const rawWs = String(env.WORKSPACE_ID || getCliArg('--workspace', argv) || '').trim().toLowerCase();
+  const parsedWs = /^\d+$/.test(rawWs) ? Number(rawWs) : NaN;
+  const workspaceId = (Number.isSafeInteger(parsedWs) && parsedWs > 0) ? parsedWs : null;
+  return { targetAccountArg, targetPinIdsArg, maxPages, cleanAccount, workspaceId };
+}
 
 export function buildAccountRelatedHeaders(seedPinId, rawCookie = '') {
   return buildZoneARelatedModulesHeaders({ pinId: seedPinId, rawCookie });
@@ -64,21 +61,34 @@ export function buildAccountRelatedHeaders(seedPinId, rawCookie = '') {
 
 export async function crawlSeedPin(competitorId, seedPinId, targetUsername, options = {}) {
   const dbSql = options.sql || sql;
+  const signal = options.signal || null;
+  const defaultMaxPages = parseAccountCrawlerRuntimeConfig(options.env || process.env).maxPages;
   const pageCap = options.maxPages !== undefined
     ? Math.min(Math.max(1, Number(options.maxPages) || 1), 10)
-    : maxPages;
+    : defaultMaxPages;
+  const workspaceId = (Number.isSafeInteger(Number(options.workspaceId)) && Number(options.workspaceId) > 0)
+    ? Number(options.workspaceId)
+    : 1;
   const resolvedCookie = typeof options.rawCookie === 'string'
     ? options.rawCookie
-    : (await resolveNewbornRawCookie(dbSql, options.env || process.env).catch(() => ({ rawCookie: '' })))?.rawCookie || '';
+    : (await resolveNewbornRawCookie(dbSql, options.env || process.env, { workspaceId }).catch((err) => {
+        console.warn(`    [!] Cookie lookup warning for seed ${seedPinId}: ${redactSecrets(err?.message || String(err))}`);
+        return { rawCookie: '' };
+      }))?.rawCookie || '';
 
   console.log(`\n[*] ---> Scraping Related Nodes for Seed Pin: ${seedPinId} (Account: @${targetUsername})...`);
   let totalDiscoveredForSeed = 0;
   let bookmark = null;
 
   for (let page = 1; page <= pageCap; page++) {
+    if (signal?.aborted) {
+      console.log(`    [!] Shutdown signal received before page ${page} for seed ${seedPinId}. Stopping cleanly.`);
+      break;
+    }
     if (page > 1) {
       const delay = options.skipDelay ? 0 : randomJitterMs(200, 400);
       if (delay > 0) await sleep(delay);
+      if (signal?.aborted) break;
     }
 
     const optionsObj = {
@@ -112,13 +122,15 @@ export async function crawlSeedPin(competitorId, seedPinId, targetUsername, opti
         pinId: String(seedPinId),
         sql: dbSql,
         env: options.env || process.env,
+        workspaceId,
         rawCookie: resolvedCookie,
         fetchImpl: options.fetchImpl,
         dispatcher: undiciAgent,
+        signal,
         timeoutMs: 8000
       });
     } catch (err) {
-      console.warn(`    [-] Network timeout / abort on page ${page} for seed ${seedPinId}:`, err.message);
+      console.warn(`    [-] Network timeout / abort on page ${page} for seed ${seedPinId}:`, redactSecrets(err?.message || String(err)));
       break;
     }
 
@@ -211,12 +223,44 @@ async function main() {
   console.log('🚀 Account-Scoped Related Pins & Intersections Crawler Engine');
   console.log('================================================================');
 
+  const signal = activeSignal;
+  const { targetPinIdsArg, maxPages, cleanAccount, workspaceId } = parseAccountCrawlerRuntimeConfig(process.env, process.argv);
+
   if (!cleanAccount) {
-    console.error('[-] FATAL: TARGET_ACCOUNT is required (e.g. TARGET_ACCOUNT=freshmancook)');
+    console.error('[-] FATAL: TARGET_ACCOUNT is required (e.g. TARGET_ACCOUNT=freshmancook or TARGET_ACCOUNT=all)');
     process.exitCode = 1;
     return;
   }
 
+  // Hoist Zone-A cookie lookup once outside the seed loop (scoped to requested workspace)
+  const hoistedCookieRes = await resolveNewbornRawCookie(sql, process.env, { workspaceId: workspaceId || 1 }).catch((err) => {
+    console.warn(`[!] Zone-A cookie resolution warning: ${redactSecrets(err?.message || String(err))}`);
+    return { rawCookie: '' };
+  });
+  const hoistedRawCookie = hoistedCookieRes?.rawCookie || '';
+
+  if (cleanAccount === 'all') {
+    const accounts = await sql`
+      SELECT DISTINCT cp.username
+      FROM competitor_profiles cp
+      INNER JOIN competitor_seed_pins csp ON csp.competitor_id = cp.id
+      WHERE COALESCE(cp.activity_status, 'active') NOT IN ('paused', 'archived')
+      ORDER BY cp.username ASC;
+    `;
+    console.log(`[+] @all mode: discovered ${accounts.length} active creator(s) with registered seeds.`);
+    for (const acc of accounts) {
+      if (signal?.aborted) break;
+      const acctHandle = String(acc.username || '').replace(/^@+/, '').trim().toLowerCase();
+      if (!acctHandle) continue;
+      await processSingleAccount(acctHandle, { targetPinIdsArg: '', maxPages, workspaceId, hoistedRawCookie, signal });
+    }
+    return;
+  }
+
+  await processSingleAccount(cleanAccount, { targetPinIdsArg, maxPages, workspaceId, hoistedRawCookie, signal });
+}
+
+async function processSingleAccount(cleanAccount, { targetPinIdsArg = '', maxPages = 2, workspaceId = null, hoistedRawCookie = '', signal = null } = {}) {
   // 1. Resolve Competitor Profile
   const [comp] = await sql`
     SELECT id, username, display_name 
@@ -248,8 +292,8 @@ async function main() {
   // 2. Identify Target Seed Pins
   let seedIds = [];
   if (targetPinIdsArg) {
-    seedIds = targetPinIdsArg.split(/[\s,]+/).map(s => s.trim().replace(/\D+/g, '')).filter(Boolean);
-    console.log(`[+] Explicit Pin IDs supplied via args (${seedIds.length} seeds):`, seedIds);
+    seedIds = [...new Set(targetPinIdsArg.split(/[\s,]+/).map(s => s.trim().replace(/\D+/g, '')).filter(Boolean))];
+    console.log(`[+] Explicit Pin IDs supplied via args (${seedIds.length} unique seeds):`, seedIds);
   } else {
     // Read from competitor_seed_pins
     const dbSeeds = await sql`
@@ -258,7 +302,7 @@ async function main() {
       WHERE competitor_id = ${competitorId}
       ORDER BY created_at DESC;
     `;
-    seedIds = dbSeeds.map(r => r.pin_id);
+    seedIds = [...new Set(dbSeeds.map(r => String(r.pin_id || '').trim()).filter(Boolean))];
     console.log(`[+] Loaded ${seedIds.length} stored seeds from competitor_seed_pins for #${competitorId}`);
   }
 
@@ -273,16 +317,17 @@ async function main() {
       LIMIT 10;
     `;
     if (topPins.length > 0) {
-      seedIds = topPins.map(p => p.pin_id);
+      seedIds = [...new Set(topPins.map(p => String(p.pin_id || '').trim()).filter(Boolean))];
       console.log(`[*] No explicit seeds found, auto-seeded top ${seedIds.length} winning pins from competitor_board_pins.`);
     } else {
-      console.log('[-] No seed pins found to crawl. Register seeds first via UI or --pins argument.');
+      console.log(`[-] No seed pins found to crawl for @${username}. Register seeds first via UI or --pins argument.`);
       return;
     }
   }
 
   // Atomically ensure all seedIds exist in competitor_seed_pins with metadata (Deadlock-Free Batch Upsert)
   const cleanSeedIds = [...new Set(seedIds)].sort();
+  seedIds = cleanSeedIds;
   if (cleanSeedIds.length > 0) {
     const metaRows = await sql`
       SELECT cbp.pin_id, ump.title, ump.image_url, ump.board_name, ump.save_count
@@ -328,12 +373,8 @@ async function main() {
     `;
   }
 
-  // 3. Harvest each seed (hoist Zone-A cookie lookup once outside the seed loop)
-  const hoistedCookieRes = await resolveNewbornRawCookie(sql, process.env).catch(() => ({ rawCookie: '' }));
-  const hoistedRawCookie = hoistedCookieRes?.rawCookie || '';
-
   for (let i = 0; i < seedIds.length; i++) {
-    if (isShuttingDown) {
+    if (signal?.aborted) {
       console.log('[!] Graceful shutdown initiated. Skipping remaining seeds.');
       break;
     }
@@ -342,9 +383,14 @@ async function main() {
     console.log(`[Seed ${i + 1}/${seedIds.length}] Processing Seed Pin: ${sid}`);
     console.log(`=============================================================`);
     try {
-      await crawlSeedPin(competitorId, sid, username, { rawCookie: hoistedRawCookie });
+      await crawlSeedPin(competitorId, sid, username, {
+        rawCookie: hoistedRawCookie,
+        maxPages,
+        workspaceId: workspaceId || 1,
+        signal
+      });
     } catch (err) {
-      console.error(`[-] Error crawling seed ${sid}:`, err.message);
+      console.error(`[-] Error crawling seed ${sid}:`, redactSecrets(err?.message || String(err)));
     }
   }
 
@@ -412,10 +458,15 @@ const isDirectRun = Boolean(
 if (isDirectRun) {
   runFleetLifecycle(
     'account-related-crawler',
-    async ({ sql: lifecycleSql, dispatcher }) => {
+    async ({ sql: lifecycleSql, dispatcher, signal }) => {
       sql = lifecycleSql;
       undiciAgent = dispatcher;
-      await main();
+      activeSignal = signal;
+      try {
+        await main();
+      } finally {
+        activeSignal = null;
+      }
     },
     { setDefaultDispatcher }
   ).then(() => {
@@ -423,7 +474,7 @@ if (isDirectRun) {
       process.exit(process.exitCode);
     }
   }).catch((err) => {
-    console.error('[-] Fatal error in crawler:', err);
+    console.error('[-] Fatal error in crawler:', redactSecrets(err?.message || String(err)));
     process.exit(1);
   });
 }

@@ -35,6 +35,11 @@ on:
         required: false
         type: string
         default: ''
+      workspace_id:
+        description: 'Target workspace ID scope ("all" or positive integer workspace ID)'
+        required: false
+        type: string
+        default: 'all'
 
 concurrency:
   group: related-pins-${{ inputs.mode || 'seed_deep' }}-${{ inputs.mode == 'account_quick' && (inputs.target_account || 'all') || github.ref }}
@@ -84,6 +89,7 @@ jobs:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
           INSTABOX_MACHINE_ID: ${{ vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u' }}
+          WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
           TARGET_PIN_ID: ${{ inputs.seed_pin_id }}
         run: |
           if [ -n "$TARGET_PIN_ID" ]; then
@@ -93,9 +99,21 @@ jobs:
           fi
           SEED_COUNT=$(node --input-type=module -e "
             import { createSqlClient } from './src/db/client.mjs';
+            import { activeCampaignFolderFilterSql } from './src/lib/sql-guards.mjs';
             const sql = createSqlClient(process.env.DATABASE_URL, { max: 1 });
+            const rawWs = String(process.env.WORKSPACE_ID || '').trim().toLowerCase();
+            const wsId = /^\d+$/.test(rawWs) && Number(rawWs) > 0 ? Number(rawWs) : null;
             try {
-              const rows = await sql\`SELECT COUNT(*)::int AS cnt FROM cluster_seeds\`;
+              let clusterDue = 0;
+              if (wsId === null) {
+                const rows = await sql\`
+                  SELECT COUNT(*)::int AS cnt
+                  FROM cluster_seeds
+                  WHERE (last_crawled_at IS NULL OR last_crawled_at < NOW() - INTERVAL '24 HOURS')
+                    AND (crawl_lease_until IS NULL OR crawl_lease_until < NOW())
+                \`;
+                clusterDue = Number(rows[0]?.cnt || 0);
+              }
               let campaignQueued = 0;
               try {
                 const cRows = await sql\`
@@ -103,58 +121,24 @@ jobs:
                   FROM campaign_pin_graph_seeds cpgs
                   JOIN keyword_folders kf ON kf.id = cpgs.folder_id
                   WHERE cpgs.status = 'queued'
-                    AND LOWER(COALESCE(
-                      CASE WHEN jsonb_typeof(kf.metadata) = 'object' THEN kf.metadata->>'status'
-                           WHEN jsonb_typeof(kf.metadata) = 'string' AND LEFT(BTRIM(kf.metadata #>> '{}'), 1) = '{' THEN ((kf.metadata #>> '{}')::jsonb)->>'status'
-                           ELSE NULL END,
-                      'active'
-                    )) NOT IN ('paused', 'archived')
-                    AND LOWER(COALESCE(
-                      CASE WHEN jsonb_typeof(kf.metadata) = 'object' THEN kf.metadata->>'pause_crawlers'
-                           WHEN jsonb_typeof(kf.metadata) = 'string' AND LEFT(BTRIM(kf.metadata #>> '{}'), 1) = '{' THEN ((kf.metadata #>> '{}')::jsonb)->>'pause_crawlers'
-                           ELSE NULL END,
-                      'false'
-                    )) <> 'true'
-                    AND LOWER(COALESCE(
-                      CASE WHEN jsonb_typeof(kf.metadata) = 'object' THEN kf.metadata->>'is_crawler_paused'
-                           WHEN jsonb_typeof(kf.metadata) = 'string' AND LEFT(BTRIM(kf.metadata #>> '{}'), 1) = '{' THEN ((kf.metadata #>> '{}')::jsonb)->>'is_crawler_paused'
-                           ELSE NULL END,
-                      'false'
-                    )) <> 'true'
-                    AND LOWER(COALESCE(
-                      CASE WHEN jsonb_typeof(kf.metadata) = 'object' THEN kf.metadata->>'crawler_paused'
-                           WHEN jsonb_typeof(kf.metadata) = 'string' AND LEFT(BTRIM(kf.metadata #>> '{}'), 1) = '{' THEN ((kf.metadata #>> '{}')::jsonb)->>'crawler_paused'
-                           ELSE NULL END,
-                      'false'
-                    )) <> 'true'
-                    AND LOWER(COALESCE(
-                      CASE WHEN jsonb_typeof(kf.metadata) = 'object' THEN kf.metadata->>'block_fleet'
-                           WHEN jsonb_typeof(kf.metadata) = 'string' AND LEFT(BTRIM(kf.metadata #>> '{}'), 1) = '{' THEN ((kf.metadata #>> '{}')::jsonb)->>'block_fleet'
-                           ELSE NULL END,
-                      'false'
-                    )) <> 'true'
-                    AND LOWER(COALESCE(
-                      CASE WHEN jsonb_typeof(kf.metadata) = 'object' THEN kf.metadata->>'block_gha_fleet'
-                           WHEN jsonb_typeof(kf.metadata) = 'string' AND LEFT(BTRIM(kf.metadata #>> '{}'), 1) = '{' THEN ((kf.metadata #>> '{}')::jsonb)->>'block_gha_fleet'
-                           ELSE NULL END,
-                      'false'
-                    )) <> 'true'
+                    AND \${activeCampaignFolderFilterSql(sql, 'kf')}
+                    AND (\${wsId}::int IS NULL OR COALESCE(cpgs.workspace_id, kf.workspace_id, 1) = \${wsId}::int)
                 \`;
                 campaignQueued = Number(cRows[0]?.cnt || 0);
               } catch (e) {
                 if (String(e?.code || '') !== '42P01') throw e;
               }
-              console.log(Number(rows[0]?.cnt || 0) + campaignQueued);
+              console.log(clusterDue + campaignQueued);
             } finally {
               await sql.end({ timeout: 2 }).catch(() => {});
             }
             process.exit(0);
           ")
-          echo "Detected $SEED_COUNT total seed(s) across cluster_seeds + queued campaign_pin_graph_seeds."
+          echo "Detected $SEED_COUNT due seed(s) across cluster_seeds (>24h stale) + queued campaign_pin_graph_seeds."
           if [ "${SEED_COUNT:-0}" -gt 0 ]; then
             echo "has_seeds=true" >> "$GITHUB_OUTPUT"
           else
-            echo "No seeds queued in cluster_seeds or campaign_pin_graph_seeds. Skipping 20-runner matrix."
+            echo "No due seeds queued in cluster_seeds or campaign_pin_graph_seeds. Skipping 20-runner matrix."
             echo "has_seeds=false" >> "$GITHUB_OUTPUT"
           fi
 
@@ -207,13 +191,38 @@ jobs:
           INSTABOX_MACHINE_ID: ${{ vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u' }}
           COOKIE_ENCRYPTION_KEY: ${{ secrets.COOKIE_ENCRYPTION_KEY }}
           COOKIE_ENCRYPTION_KEY_PREV: ${{ secrets.COOKIE_ENCRYPTION_KEY_PREV }}
-          NEWBORN_PINTEREST_COOKIE: ${{ secrets.NEWBORN_PINTEREST_COOKIE }}
-          PINTEREST_COOKIE: ${{ secrets.PINTEREST_COOKIE }}
+          WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
           TARGET_PIN_ID: ${{ inputs.seed_pin_id }}
           MAX_PAGES: ${{ inputs.max_pages || '60' }}
           SHARD_NUMBER: ${{ matrix.shard }}
           SHARD_TOTAL: 20
         run: node scripts/cluster-intelligence.mjs
+
+  consolidate-seed-deep:
+    name: Stage 2 - Notify VPS Cache Refresh (seed_deep)
+    needs: [check-seeds, crawl-seed-deep]
+    if: always() && !cancelled() && needs.check-seeds.result == 'success' && needs.check-seeds.outputs.has_seeds == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Notify VPS Server Cache Refresh
+        env:
+          API_SECRET_KEY: ${{ secrets.API_SECRET_KEY }}
+          APP_PUBLIC_URL: ${{ secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
+        run: |
+          if [ -z "$API_SECRET_KEY" ]; then
+            echo "⚠️ API_SECRET_KEY secret is not configured — skipping VPS cache invalidation."
+            exit 0
+          fi
+          HTTP_CODE=$(curl -s -o /tmp/cache-invalidate.out -w "%{http_code}" --max-time 15 \
+            -X POST "${APP_PUBLIC_URL}/api/cache/invalidate" \
+            -H "x-api-key: $API_SECRET_KEY" \
+            -H "Content-Type: application/json" \
+            -d '{"scope":"all_folders","event":"related_pins_complete"}' || echo "000")
+          echo "VPS cache invalidation (${APP_PUBLIC_URL}/api/cache/invalidate) returned HTTP ${HTTP_CODE}."
+          if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
+            echo "⚠️ Non-2xx response from cache invalidate (non-fatal): $(head -c 200 /tmp/cache-invalidate.out 2>/dev/null || true)"
+          fi
 
   crawl-account-quick:
     name: Quick Account Overlap Crawl (@${{ inputs.target_account || 'all' }})
@@ -257,9 +266,28 @@ jobs:
           INSTABOX_MACHINE_ID: ${{ vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u' }}
           COOKIE_ENCRYPTION_KEY: ${{ secrets.COOKIE_ENCRYPTION_KEY }}
           COOKIE_ENCRYPTION_KEY_PREV: ${{ secrets.COOKIE_ENCRYPTION_KEY_PREV }}
-          NEWBORN_PINTEREST_COOKIE: ${{ secrets.NEWBORN_PINTEREST_COOKIE }}
-          PINTEREST_COOKIE: ${{ secrets.PINTEREST_COOKIE }}
+          WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
           TARGET_ACCOUNT: ${{ inputs.target_account }}
           TARGET_PIN_IDS: ${{ inputs.pin_ids }}
           MAX_PAGES: ${{ inputs.max_pages || '2' }}
         run: node scripts/account-related-crawler.mjs
+
+      - name: Notify VPS Server Cache Refresh
+        if: success()
+        env:
+          API_SECRET_KEY: ${{ secrets.API_SECRET_KEY }}
+          APP_PUBLIC_URL: ${{ secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
+        run: |
+          if [ -z "$API_SECRET_KEY" ]; then
+            echo "⚠️ API_SECRET_KEY secret is not configured — skipping VPS cache invalidation."
+            exit 0
+          fi
+          HTTP_CODE=$(curl -s -o /tmp/cache-invalidate.out -w "%{http_code}" --max-time 15 \
+            -X POST "${APP_PUBLIC_URL}/api/cache/invalidate" \
+            -H "x-api-key: $API_SECRET_KEY" \
+            -H "Content-Type: application/json" \
+            -d '{"scope":"all_folders","event":"account_related_complete"}' || echo "000")
+          echo "VPS cache invalidation (${APP_PUBLIC_URL}/api/cache/invalidate) returned HTTP ${HTTP_CODE}."
+          if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
+            echo "⚠️ Non-2xx response from cache invalidate (non-fatal): $(head -c 200 /tmp/cache-invalidate.out 2>/dev/null || true)"
+          fi

@@ -54,6 +54,11 @@ on:
         required: false
         type: boolean
         default: false
+      workspace_id:
+        description: 'Target workspace ID scope ("all" or positive integer workspace ID)'
+        required: false
+        type: string
+        default: 'all'
 
 concurrency:
   group: keyword-intelligence-${{ github.workflow }}-${{ github.ref }}-${{ inputs.target_keyword != '' && format('kw-{0}', inputs.target_keyword) || (inputs.folder_id != '' && format('folder-{0}', inputs.folder_id) || (github.event_name == 'schedule' && 'cron' || 'dispatch-all')) }}
@@ -113,7 +118,7 @@ jobs:
           INSTABOX_MACHINE_ID: ${{ vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u' }}
           COOKIE_ENCRYPTION_KEY: ${{ secrets.COOKIE_ENCRYPTION_KEY }}
           COOKIE_ENCRYPTION_KEY_PREV: ${{ secrets.COOKIE_ENCRYPTION_KEY_PREV }}
-          PINTEREST_COOKIE: ${{ secrets.PINTEREST_COOKIE }}
+          WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
           TARGET_KEYWORD: ${{ inputs.target_keyword }}
           FOLDER_ID: ${{ inputs.folder_id }}
           CRAWL_SCOPE: ${{ inputs.crawl_scope || 'all_pins' }}
@@ -177,7 +182,7 @@ jobs:
           INSTABOX_MACHINE_ID: ${{ vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u' }}
           COOKIE_ENCRYPTION_KEY: ${{ secrets.COOKIE_ENCRYPTION_KEY }}
           COOKIE_ENCRYPTION_KEY_PREV: ${{ secrets.COOKIE_ENCRYPTION_KEY_PREV }}
-          PINTEREST_COOKIE: ${{ secrets.PINTEREST_COOKIE }}
+          WORKSPACE_ID: ${{ matrix.workspace_id || inputs.workspace_id || 'all' }}
           MODE: ${{ matrix.mode }}
           TARGET_KEYWORD: ${{ matrix.target_keyword || '' }}
           KEYWORD_ID: ${{ matrix.keyword_id }}
@@ -240,15 +245,15 @@ jobs:
           INSTABOX_MACHINE_ID: ${{ vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u' }}
           COOKIE_ENCRYPTION_KEY: ${{ secrets.COOKIE_ENCRYPTION_KEY }}
           COOKIE_ENCRYPTION_KEY_PREV: ${{ secrets.COOKIE_ENCRYPTION_KEY_PREV }}
+          WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
           MODE: ${{ needs.dispatch.outputs.mode }}
           TARGET_KEYWORD: ${{ inputs.target_keyword }}
           FOLDER_ID: ${{ inputs.folder_id }}
           STAGE1_RESULT: ${{ needs.crawl-fleet.result }}
-          SKIP_MV_REFRESH: ${{ github.event_name == 'workflow_dispatch' && 'true' || 'false' }}
+          SKIP_MV_REFRESH: 'true'
         run: node scripts/keyword-fleet.mjs --stage=consolidate
 
-      - name: 6. Recompute Domain Intelligence Rollup (Manual Dispatch Only)
-        if: github.event_name == 'workflow_dispatch'
+      - name: 6. Recompute Domain Intelligence Rollup
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}

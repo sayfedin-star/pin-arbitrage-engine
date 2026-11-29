@@ -35,12 +35,33 @@ import { getFoldersClientAppScript } from '../src/ui/folders/folders-client-app.
 import { jsonResponse as realJsonResponse } from '../src/http/security-and-response.mjs';
 import { fetchCampaignTrackedPinsForWorker } from '../scripts/keyword-velocity-crawler.mjs';
 
+function expandMockTemplate(strings, values, flatValues) {
+  if (!Array.isArray(strings)) return String(strings || '');
+  let out = '';
+  for (let i = 0; i < strings.length; i++) {
+    out += strings[i] || '';
+    if (i < values.length) {
+      const v = values[i];
+      if (v && typeof v === 'object' && (v.__sqlFrag === true || Array.isArray(v.strings))) {
+        out += ' ' + expandMockTemplate(v.strings, Array.isArray(v.args) ? v.args : [], flatValues) + ' ';
+      } else {
+        flatValues.push(v);
+        out += '?';
+      }
+    }
+  }
+  return out;
+}
+
 function createMockSql(handler) {
   const calls = [];
   const sql = async (strings, ...values) => {
-    const query = Array.isArray(strings) ? strings.join('?') : String(strings);
-    calls.push({ query, values });
-    return handler(query, values, calls.length - 1);
+    const flatValues = [];
+    const query = Array.isArray(strings)
+      ? expandMockTemplate(strings, values, flatValues)
+      : String(strings);
+    calls.push({ query, values: flatValues });
+    return handler(query, flatValues, calls.length - 1);
   };
   sql.calls = calls;
   return sql;

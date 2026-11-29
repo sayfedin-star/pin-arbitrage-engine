@@ -9,6 +9,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { TtlSingleflightCache } from '../lib/ttl-cache.mjs';
 import { appendVaryHeader } from './compression.mjs';
+import { globalPinterestCircuitBreaker } from '../core/pinterest/client.mjs';
 
 export { getCulinaryColorName, formatAge } from '../utils.mjs';
 
@@ -175,30 +176,29 @@ export function safeWaitUntil(promiseOrCtx, explicitPromiseOrCtx = null, taskNam
   }
 }
 
-// Process-Level Pinterest Rate-Limit Circuit Breaker
-let l0PinterestCircuit = { triggered_at: 0, cooldown_seconds: 0, reason: '' };
-
+// Process-Level Pinterest Rate-Limit Circuit Breaker (unified on globalPinterestCircuitBreaker SSOT)
 export async function checkPinterestCircuitBreaker(_env) {
-  const now = Date.now();
-  const l0Expires = l0PinterestCircuit.triggered_at + (l0PinterestCircuit.cooldown_seconds * 1000);
-  if (l0Expires > now) {
+  const remainingMs = globalPinterestCircuitBreaker.getRemainingCooldownMs();
+  if (globalPinterestCircuitBreaker.state === 'OPEN' && remainingMs > 0) {
+    const snap = globalPinterestCircuitBreaker.getState();
     return {
       active: true,
-      remaining_seconds: Math.max(1, Math.ceil((l0Expires - now) / 1000)),
-      reason: l0PinterestCircuit.reason,
-      triggered_at: l0PinterestCircuit.triggered_at
+      remaining_seconds: Math.max(1, Math.ceil(remainingMs / 1000)),
+      reason: snap.lastTripReason || 'HTTP 429/403 Rate Limit',
+      triggered_at: snap.openedAt || Date.now()
     };
   }
   return null;
 }
 
 export async function tripPinterestCircuitBreaker(_env, reason = 'HTTP 429/403 Rate Limit', cooldownSeconds = 900) {
-  const now = Date.now();
-  l0PinterestCircuit = { triggered_at: now, cooldown_seconds: cooldownSeconds, reason };
+  const secs = Number(cooldownSeconds);
+  const cooldownMs = Number.isFinite(secs) && secs > 0 ? secs * 1000 : 900 * 1000;
+  globalPinterestCircuitBreaker.trip(reason, cooldownMs);
 }
 
 export function resetPinterestCircuitBreaker() {
-  l0PinterestCircuit = { triggered_at: 0, cooldown_seconds: 0, reason: '' };
+  globalPinterestCircuitBreaker.reset();
 }
 
 export function clampLimit(val, fallback = 50, max = 1000) {

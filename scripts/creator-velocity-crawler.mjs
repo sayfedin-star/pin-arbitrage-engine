@@ -26,7 +26,7 @@
  */
 
 // [INVARIANT: UNIFIED-POSTGRES-CLIENT]
-import { createSqlClient, withDbRetry } from '../src/db/client.mjs';
+import { withDbRetry } from '../src/db/client.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -42,7 +42,6 @@ import {
 } from '../src/modules/creators/boards-service.mjs';
 import { syncCompetitorPins } from '../src/modules/creators/creator-ingest.mjs';
 import { syncFullCreatorCatalog } from '../src/modules/creators/creator-harvest-and-archive.mjs';
-import { getCreatorHubSettings } from '../src/modules/creators/creator-analytics.mjs';
 import {
   PINTEREST_CEILING_VALUE,
   normalizeCeilingMetric,
@@ -61,12 +60,10 @@ import { calculateDailyVelocity, isRepinHydrationJump } from '../src/lib/math.mj
 import { shouldSkipFreshPinEnrichment, sanitizeVisualAnnotations } from '../src/domain/pin-intelligence.mjs';
 import { resolveNewbornRawCookie } from '../src/modules/newborn/settings.mjs';
 import { redactSecrets } from '../src/http/security-and-response.mjs';
+import { activeCreatorFolderFilterSql, shardModSql } from '../src/lib/sql-guards.mjs';
 
 import {
-  closeCrawlerDb as closeDbClient,
-  loadDotEnvIfPresent,
-  bootstrapUndiciKeepAliveDispatcher,
-  startInstaBoxActivityLease,
+  runFleetLifecycle,
   resolveWorkerPartition
 } from './lib/fleet-runner.mjs';
 
@@ -77,43 +74,32 @@ const isDirectCrawlerRun = Boolean(
   )
 );
 
-if (isDirectCrawlerRun) {
-  await bootstrapUndiciKeepAliveDispatcher(setDefaultDispatcher);
-  loadDotEnvIfPresent();
-}
-
-const DATABASE_URL = process.env.DATABASE_URL;
-if (isDirectCrawlerRun && !DATABASE_URL) {
-  console.error('[-] FATAL: DATABASE_URL environment variable is missing.');
-  process.exit(1);
-}
-
-const sql = (DATABASE_URL && isDirectCrawlerRun)
-  ? createSqlClient(DATABASE_URL, { applicationName: 'pae-creator-velocity' })
-  : null;
-let lease = null;
-const closeCrawlerDb = (exitCode = 0) => (
-  sql
-    ? closeDbClient(sql, exitCode, lease)
-    : Promise.resolve().then(() => lease?.stop?.())
-);
+let sql = null;
 const mode = (process.env.MODE || 'creator_sweep').toLowerCase().trim();
 const { workerIndex, workerTotal } = resolveWorkerPartition();
 
+const hasExplicitAccountIdsEnv = process.env.ACCOUNT_IDS !== undefined;
+const hasExplicitAllAccountIdsEnv = process.env.ALL_ACCOUNT_IDS !== undefined;
 const targetAccountInput = normalizePinterestUsername(process.env.TARGET_ACCOUNT || '');
 const accountIdInput = process.env.ACCOUNT_ID ? parseInt(process.env.ACCOUNT_ID, 10) : null;
 const accountIdsInput = (process.env.ACCOUNT_IDS || '')
   .split(',')
   .map(s => parseInt(s.trim(), 10))
-  .filter(n => !isNaN(n));
+  .filter(n => Number.isInteger(n) && n > 0);
 const allAccountIdsInput = (process.env.ALL_ACCOUNT_IDS || '')
   .split(',')
   .map(s => parseInt(s.trim(), 10))
-  .filter(n => !isNaN(n));
+  .filter(n => Number.isInteger(n) && n > 0);
+const rawWorkspaceEnv = String(process.env.WORKSPACE_ID || '').trim();
+const workspaceIdInput = (rawWorkspaceEnv && rawWorkspaceEnv.toLowerCase() !== 'all' && Number.isInteger(Number(rawWorkspaceEnv)) && Number(rawWorkspaceEnv) > 0)
+  ? Number(rawWorkspaceEnv)
+  : null;
 
 const crawlMode = (process.env.CRAWL_MODE || 'refresh').toLowerCase().trim();
 const maxPagesInput = process.env.MAX_PAGES ? parseInt(process.env.MAX_PAGES, 10) : (mode === 'creator_sweep' ? 500 : 1000);
-const maxPages = Number.isFinite(maxPagesInput) && maxPagesInput > 0 ? maxPagesInput : (mode === 'creator_sweep' ? 500 : 1000);
+const maxPages = Number.isFinite(maxPagesInput) && maxPagesInput > 0
+  ? Math.min(2000, maxPagesInput)
+  : (mode === 'creator_sweep' ? 500 : 1000);
 const cookie = process.env.PINTEREST_COOKIE || null;
 const personalBoardsOnly = process.env.PERSONAL_BOARDS_ONLY !== 'false';
 const targetBoardsInput = (process.env.TARGET_BOARDS || '').trim();
@@ -129,25 +115,40 @@ const PHASE2_FRESHNESS_HOURS = Number.isFinite(rawPhase2FreshHours) && rawPhase2
  * If ANY workspace tracks a creator as `metrics_full_catalog`, full catalog pull wins;
  * otherwise `metrics_only` keeps the creator on the fast lightweight profile pulse path.
  */
-export async function loadWatchlistCreatorContext(targetSql) {
+export async function loadWatchlistCreatorContext(targetSql, { workspaceId = null } = {}) {
   const modeMap = new Map();
   const workspaceMap = new Map();
   const folderWorkspaceMap = new Map();
   if (!targetSql || typeof targetSql !== 'function') return { modeMap, workspaceMap, folderWorkspaceMap };
+  const cleanWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : null;
   try {
-    const rows = await targetSql`
-      SELECT
-        LOWER(LTRIM(BTRIM(entity_key), '@')) AS username,
-        BOOL_OR(creator_tracking_mode = 'metrics_full_catalog') AS wants_full,
-        COALESCE(
-          MIN(workspace_id) FILTER (WHERE creator_tracking_mode = 'metrics_full_catalog'),
-          MIN(workspace_id)
-        )::int AS primary_workspace_id
-      FROM workspace_watchlist
-      WHERE entity_type = 'creator'
-        AND BTRIM(COALESCE(entity_key, '')) <> ''
-      GROUP BY 1;
-    `;
+    const rows = cleanWid !== null
+      ? await targetSql`
+          SELECT
+            LOWER(LTRIM(BTRIM(entity_key), '@')) AS username,
+            BOOL_OR(creator_tracking_mode = 'metrics_full_catalog') AS wants_full,
+            ${cleanWid}::int AS primary_workspace_id
+          FROM workspace_watchlist
+          WHERE entity_type = 'creator'
+            AND COALESCE(workspace_id, 1) = ${cleanWid}
+            AND BTRIM(COALESCE(entity_key, '')) <> ''
+          GROUP BY 1;
+        `
+      : await targetSql`
+          SELECT
+            LOWER(LTRIM(BTRIM(entity_key), '@')) AS username,
+            BOOL_OR(creator_tracking_mode = 'metrics_full_catalog') AS wants_full,
+            COALESCE(
+              MAX(workspace_id) FILTER (WHERE creator_tracking_mode = 'metrics_full_catalog' AND workspace_id > 1),
+              MIN(workspace_id) FILTER (WHERE creator_tracking_mode = 'metrics_full_catalog'),
+              MAX(workspace_id) FILTER (WHERE workspace_id > 1),
+              MIN(workspace_id)
+            )::int AS primary_workspace_id
+          FROM workspace_watchlist
+          WHERE entity_type = 'creator'
+            AND BTRIM(COALESCE(entity_key, '')) <> ''
+          GROUP BY 1;
+        `;
     for (const r of (rows || [])) {
       const uname = String(r?.username || '').trim().toLowerCase();
       if (!uname) continue;
@@ -163,16 +164,33 @@ export async function loadWatchlistCreatorContext(targetSql) {
     }
   }
   try {
-    const fRows = await targetSql`
-      SELECT
-        LOWER(LTRIM(BTRIM(cp.username), '@')) AS username,
-        MIN(COALESCE(kf.workspace_id, 1))::int AS folder_workspace_id
-      FROM folder_competitor_items fci
-      JOIN competitor_profiles cp ON cp.id = fci.competitor_id
-      JOIN keyword_folders kf ON kf.id = fci.folder_id
-      WHERE BTRIM(COALESCE(cp.username, '')) <> ''
-      GROUP BY 1;
-    `;
+    const fRows = cleanWid !== null
+      ? await targetSql`
+          SELECT
+            LOWER(LTRIM(BTRIM(cp.username), '@')) AS username,
+            ${cleanWid}::int AS folder_workspace_id
+          FROM folder_competitor_items fci
+          JOIN competitor_profiles cp ON cp.id = fci.competitor_id
+          JOIN keyword_folders kf ON kf.id = fci.folder_id
+          WHERE COALESCE(kf.workspace_id, 1) = ${cleanWid}
+            AND BTRIM(COALESCE(cp.username, '')) <> ''
+          GROUP BY 1;
+        `
+      : await targetSql`
+          SELECT
+            LOWER(LTRIM(BTRIM(cp.username), '@')) AS username,
+            COALESCE(
+              MAX(COALESCE(kf.workspace_id, 1)) FILTER (WHERE ${activeCreatorFolderFilterSql(targetSql, 'kf')} AND COALESCE(kf.workspace_id, 1) > 1),
+              MIN(COALESCE(kf.workspace_id, 1)) FILTER (WHERE ${activeCreatorFolderFilterSql(targetSql, 'kf')}),
+              MAX(COALESCE(kf.workspace_id, 1)) FILTER (WHERE COALESCE(kf.workspace_id, 1) > 1),
+              MIN(COALESCE(kf.workspace_id, 1))
+            )::int AS folder_workspace_id
+          FROM folder_competitor_items fci
+          JOIN competitor_profiles cp ON cp.id = fci.competitor_id
+          JOIN keyword_folders kf ON kf.id = fci.folder_id
+          WHERE BTRIM(COALESCE(cp.username, '')) <> ''
+          GROUP BY 1;
+        `;
     for (const r of (fRows || [])) {
       const uname = String(r?.username || '').trim().toLowerCase();
       const wid = Number(r?.folder_workspace_id);
@@ -418,7 +436,7 @@ export async function prehydrateCreatorCatalogWithPidgets(slicePins, options = {
   const pidgetsIds = [];
   for (const p of (Array.isArray(slicePins) ? slicePins : [])) {
     const pid = String(p?.pin_id || '').trim();
-    if (!/^\d{10,25}$/.test(pid)) continue;
+    if (!/^\d{10,30}$/.test(pid)) continue;
     const rawPrevSaves = useUmpFields ? (p.ump_saves ?? p.save_count) : (p.saves ?? p.save_count);
     const prevSaves = rawPrevSaves != null ? Math.max(0, Number(rawPrevSaves)) : null;
     if (useFreshnessGate && !forceRefresh && prevSaves != null) {
@@ -506,7 +524,11 @@ export async function processCreatorCatalogPin(p, options, collectors) {
   }
 
   const pidgetsPin = effectivePidgetsMap ? effectivePidgetsMap.get(String(p.pin_id)) : null;
-  const pidgetsSaves = (pidgetsPin && !pidgetsPin.is_missing && pidgetsPin.has_explicit_saves && pidgetsPin.saves != null)
+  // Prevent 50x PinResource/HTML fallback storm when a Pidgets chunk failed transiently
+  if (pidgetsPin?.is_transient_error === true && !requireDeepFields) {
+    return { refreshed: false, usedPidgets: false, fromCache: false, deferredTransient: true };
+  }
+  const pidgetsSaves = (pidgetsPin && !pidgetsPin.is_missing && !pidgetsPin.is_transient_error && pidgetsPin.has_explicit_saves && pidgetsPin.saves != null)
     ? Math.max(0, Number(pidgetsPin.saves))
     : null;
   const canUsePidgets = Boolean(
@@ -515,6 +537,7 @@ export async function processCreatorCatalogPin(p, options, collectors) {
     p.created_at_pinterest &&
     pidgetsPin &&
     !pidgetsPin.is_missing &&
+    !pidgetsPin.is_transient_error &&
     pidgetsSaves !== null &&
     !(pidgetsSaves === 0 && (prevSaves ?? 0) > 0) &&
     !(prevSaves != null && prevSaves > 0 && pidgetsSaves < prevSaves * 0.8)
@@ -567,14 +590,14 @@ export async function processCreatorCatalogPin(p, options, collectors) {
   const freshSharesNum = Number(fresh.share_count ?? fresh.shares ?? (useUmpFields ? 0 : prevShares));
   const freshShares = Number.isFinite(freshSharesNum) ? Math.max(0, freshSharesNum) : (useUmpFields ? 0 : prevShares);
 
-  const freshRepins = (rawFreshRepins !== null && (rawFreshRepins > 0 || (hasExplicitFreshRepins && (prevRepins === null || prevRepins === 0))))
+  const freshRepins = (rawFreshRepins !== null && (rawFreshRepins > 0 || hasExplicitFreshRepins))
     ? rawFreshRepins
     : prevRepins;
   // [INVARIANT: PINTEREST-SAVES-REPINS-INDEPENDENCE] Never pass freshRepins to freshSaves
-  const freshSaves = (rawFreshSaves !== null && (rawFreshSaves > 0 || (hasExplicitFreshSaves && (prevSaves === null || prevSaves === 0))))
+  const freshSaves = (rawFreshSaves !== null && (rawFreshSaves > 0 || hasExplicitFreshSaves))
     ? rawFreshSaves
     : prevSaves;
-  const freshComments = rawFreshComments > 0 ? rawFreshComments : prevComments;
+  const freshComments = rawFreshComments >= 0 && (fresh.comments != null || fresh.comment_count != null) ? rawFreshComments : prevComments;
 
   const totalReactions = (typeof fresh.reactions === 'object' && fresh.reactions !== null)
     ? Object.values(fresh.reactions).reduce((acc, v) => acc + (Number(v) || 0), 0)
@@ -675,16 +698,18 @@ export async function processCreatorCatalogPin(p, options, collectors) {
       delta_repins: deltaRepins
     });
 
-    metricSnapshots.push({
-      pin_id: String(p.pin_id),
-      saves: freshSaves,
-      repins: safeFreshRepins,
-      comments: freshComments,
-      share_count: freshShares,
-      reaction_count: totalReactions,
-      velocity,
-      repin_velocity: dailyRepinVelocity
-    });
+    if (Array.isArray(metricSnapshots)) {
+      metricSnapshots.push({
+        pin_id: String(p.pin_id),
+        saves: freshSaves,
+        repins: safeFreshRepins,
+        comments: freshComments,
+        share_count: freshShares,
+        reaction_count: totalReactions,
+        velocity,
+        repin_velocity: dailyRepinVelocity
+      });
+    }
 
     masterPinsToSync.push({
       ...baseMasterRecord,
@@ -799,10 +824,10 @@ export async function flushCreatorProfilesChunk(targetSql, sortedChunk) {
       END,
       delta_views_24h = u.delta_views_24h,
       views_delta_7d = u.views_delta_7d,
-      total_pins = GREATEST(cp.total_pins, u.total_pins),
+      total_pins = CASE WHEN u.total_pins IS NOT NULL AND u.total_pins >= 0 THEN u.total_pins ELSE cp.total_pins END,
       delta_pins_24h = u.delta_pins_24h,
       pins_delta_7d = u.pins_delta_7d,
-      total_boards = GREATEST(cp.total_boards, u.total_boards),
+      total_boards = CASE WHEN u.total_boards IS NOT NULL AND u.total_boards >= 0 THEN u.total_boards ELSE cp.total_boards END,
       delta_boards_24h = u.delta_boards_24h,
       boards_delta_7d = u.boards_delta_7d,
       follower_count = CASE WHEN u.follower_count > 0 THEN u.follower_count ELSE cp.follower_count END,
@@ -841,12 +866,14 @@ export async function flushCreatorProfilesChunk(targetSql, sortedChunk) {
 /**
  * Main Swarm Worker Engine
  */
-async function run() {
+async function run({ sql: dbSql, signal = null } = {}) {
+  sql = dbSql;
   console.log('================================================================');
   console.log(`   🐝 CREATOR VELOCITY WORKER #${workerIndex + 1}/${workerTotal}`);
   console.log('================================================================');
   console.log(`[Worker] Mode:           ${mode}`);
   console.log(`[Worker] Target Account: "${targetAccountInput ? '@' + targetAccountInput : '<ALL>'}"`);
+  console.log(`[Worker] Workspace:      ${workspaceIdInput ?? 'all'}`);
   console.log(`[Worker] Worker Slot:    ${workerIndex + 1} of ${workerTotal}`);
   console.log(`[Worker] Max Pages:      ${maxPages}`);
 
@@ -859,16 +886,21 @@ async function run() {
     let targetId = accountIdInput;
     let targetMetadata = {};
     let targetTrackingMode = 'full';
+    let targetRow = null;
 
     if (!targetId) {
       const [row] = await sql`
-        SELECT id, username, metadata, tracking_mode FROM competitor_profiles WHERE username = ${targetAccount} LIMIT 1;
+        SELECT id, username, metadata, tracking_mode
+        FROM competitor_profiles
+        WHERE LOWER(LTRIM(BTRIM(username), '@')) = LOWER(${targetAccount})
+        LIMIT 1;
       `;
       if (!row) {
         console.error(`[-] FATAL: Account @${targetAccount} not found in database.`);
-        await closeCrawlerDb(1);
+        process.exitCode = 1;
         return;
       }
+      targetRow = row;
       targetId = row.id;
       targetAccount = row.username;
       targetMetadata = (row.metadata && typeof row.metadata === 'object' && !Array.isArray(row.metadata)) ? row.metadata : {};
@@ -878,21 +910,33 @@ async function run() {
         SELECT id, username, metadata, tracking_mode FROM competitor_profiles WHERE id = ${targetId} LIMIT 1;
       `;
       if (row) {
+        targetRow = row;
         targetAccount = row.username || targetAccount;
         targetMetadata = (row.metadata && typeof row.metadata === 'object' && !Array.isArray(row.metadata)) ? row.metadata : {};
         targetTrackingMode = row.tracking_mode || 'full';
       }
     }
 
+    const { workspaceMap: singleWlWsMap, folderWorkspaceMap: singleFolderWsMap } = await loadWatchlistCreatorContext(sql, { workspaceId: workspaceIdInput });
+    const lowerTargetAccount = String(targetAccount || '').replace(/^@+/, '').trim().toLowerCase();
+    const resolvedSingleWid = workspaceIdInput ?? singleWlWsMap.get(lowerTargetAccount) ?? singleFolderWsMap.get(lowerTargetAccount) ?? null;
+    const singleSyncConfig = await resolveCreatorSyncCookieAndBounds(sql, process.env, {
+      acc: targetRow || { metadata: targetMetadata },
+      workspaceId: resolvedSingleWid,
+      fallbackCookie: cookie,
+      defaultMaxPages: maxPages
+    });
+    const modeBCookie = singleSyncConfig.cookie || '';
+
     const isPulseOnly = targetTrackingMode === 'pulse_only' || targetMetadata.profile_pulse_only === true;
 
     const accRules = targetMetadata.qualification_rules || {};
     const earlyStop = Number(accRules.early_stop_pages) || 3;
-    const targetPages = crawlMode === 'deep' || crawlMode === 'all'
-      ? (Number(accRules.max_pages) || maxPages || 500)
-      : (crawlMode === 'refresh' ? earlyStop : (maxPages || 500));
+    const targetPages = Math.min(2000, crawlMode === 'deep' || crawlMode === 'all'
+      ? (Number(accRules.max_pages) || singleSyncConfig.maxPages || maxPages || 500)
+      : (crawlMode === 'refresh' ? earlyStop : (singleSyncConfig.maxPages || maxPages || 500)));
 
-    console.log(`\n[*] Target Creator: @${targetAccount} (ID: ${targetId}) [target: ${targetPages} pages, early-stop: ${earlyStop}, pulseOnly: ${isPulseOnly}]`);
+    console.log(`\n[*] Target Creator: @${targetAccount} (ID: ${targetId}, ws=${singleSyncConfig.workspaceId ?? 'global'}, cookie=${singleSyncConfig.cookieSource}) [target: ${targetPages} pages, early-stop: ${earlyStop}, pulseOnly: ${isPulseOnly}]`);
 
     const runToken = String(
       process.env.CRAWL_RUN_ID ||
@@ -909,26 +953,29 @@ async function run() {
 
       try {
         try {
-          await syncCompetitorProfile(sql, targetAccount, cookie, { pulseOnly: isPulseOnly });
+          await syncCompetitorProfile(sql, targetAccount, modeBCookie || null, {
+            pulseOnly: isPulseOnly,
+            disableGlobalCookieFallback: Boolean(singleSyncConfig.workspaceId && singleSyncConfig.workspaceId > 1)
+          });
         } catch (err) {
-          console.warn(`[Phase 1] Profile sync warning:`, err.message);
+          console.warn(`[Phase 1] Profile sync warning:`, redactSecrets(err?.message || String(err)));
         }
 
-        if (!isPulseOnly) {
+        if (!isPulseOnly && !signal?.aborted) {
           try {
-            await syncCompetitorBoards(sql, targetId, targetAccount, cookie);
+            await syncCompetitorBoards(sql, targetId, targetAccount, modeBCookie || null);
           } catch (err) {
-            console.warn(`[Phase 1] Boards sync warning:`, err.message);
+            console.warn(`[Phase 1] Boards sync warning:`, redactSecrets(err?.message || String(err)));
           }
 
           try {
             await syncCompetitorPins(sql, targetId, targetAccount, {
               mode: crawlMode === 'refresh' ? 'refresh' : 'sharded_boards',
               maxPages: targetPages,
-              cookie: cookie
+              cookie: modeBCookie || null
             });
           } catch (err) {
-            console.warn(`[Phase 1] Pins discovery warning:`, err.message);
+            console.warn(`[Phase 1] Pins discovery warning:`, redactSecrets(err?.message || String(err)));
           }
         } else {
           console.log(`[*] [Phase 1: Worker 0] Account @${targetAccount} is pulse_only. Skipping board and pin catalog discovery.`);
@@ -945,7 +992,7 @@ async function run() {
       const BARRIER_TIMEOUT_MS = 180000; // 3 min ceiling
       const isCI = process.env.GITHUB_ACTIONS === 'true';
 
-      while (Date.now() - barrierStart < BARRIER_TIMEOUT_MS) {
+      while (Date.now() - barrierStart < BARRIER_TIMEOUT_MS && !signal?.aborted) {
         const [prof] = await sql`
           SELECT metadata->>'phase1_status' AS status,
                  metadata->>'phase1_run_id' AS run_id
@@ -967,8 +1014,10 @@ async function run() {
       }
     }
 
-    if (isPulseOnly) {
-      console.log(`\n[*] [Phase 2: Worker ${workerIndex + 1}/${workerTotal}] Account @${targetAccount} is in pulse_only mode. Skipping catalog pin scraping.`);
+    if (isPulseOnly || signal?.aborted) {
+      if (isPulseOnly) {
+        console.log(`\n[*] [Phase 2: Worker ${workerIndex + 1}/${workerTotal}] Account @${targetAccount} is in pulse_only mode. Skipping catalog pin scraping.`);
+      }
       return;
     }
 
@@ -993,25 +1042,26 @@ async function run() {
           filteredBoards = filteredBoards.filter(b => targets.some(t => b.name.toLowerCase().includes(t) || b.board_id === t));
         }
 
-        const candidateBoards = filteredBoards.slice(0, 60);
+        const candidateBoards = filteredBoards.slice(0, singleSyncConfig.maxBoards);
         const myBoards = candidateBoards.filter((_, boardIdx) => boardIdx % workerTotal === workerIndex);
         console.log(`[*] [Phase 1B: Worker ${workerIndex + 1}/${workerTotal}] Assigned ${myBoards.length}/${candidateBoards.length} board(s) for parallel board swarm.`);
 
         const BOARD_CONCURRENCY = 4;
         const boardSem = new Semaphore(BOARD_CONCURRENCY);
         await Promise.allSettled(myBoards.map(b => boardSem.run(async () => {
+          if (signal?.aborted) return;
           try {
             await syncCompetitorBoardPins(sql, targetId, targetAccount, b, {
               mode: 'discovery',
-              maxPages: Math.min(20, maxPages),
-              cookie: cookie
+              maxPages: Math.min(20, targetPages),
+              cookie: modeBCookie || null
             });
           } catch (bErr) {
-            console.warn(`[Phase 1B] Board "${b.name}" crawl warning:`, bErr.message);
+            console.warn(`[Phase 1B] Board "${b.name}" crawl warning:`, redactSecrets(bErr?.message || String(bErr)));
           }
         })));
       } catch (bQueryErr) {
-        console.warn(`[Phase 1B] Boards query warning:`, bQueryErr.message);
+        console.warn(`[Phase 1B] Boards query warning:`, redactSecrets(bQueryErr?.message || String(bQueryErr)));
       }
     }
 
@@ -1023,8 +1073,10 @@ async function run() {
       `.catch(() => {});
     }
 
+    if (signal?.aborted) return;
+
     // -------------------------------------------------------------------------
-    // Phase 2: Catalog Slice (ABS(hashtext(pin_id)) % workerTotal === workerIndex)
+    // Phase 2: Catalog Slice (shardModSql)
     // -------------------------------------------------------------------------
     console.log(`\n[*] [Phase 2: Worker ${workerIndex + 1}/${workerTotal}] Fetching catalog slice for @${targetAccount}...`);
 
@@ -1041,9 +1093,7 @@ async function run() {
       JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
       WHERE cbp.competitor_id = ${targetId}
         AND cbp.pin_id IS NOT NULL AND cbp.pin_id <> ''
-        AND ${Number(workerTotal) === 20
-          ? sql`(ABS(hashtext(cbp.pin_id::text)::bigint) % 20) = ${workerIndex}`
-          : sql`(ABS(hashtext(cbp.pin_id::text)::bigint) % ${workerTotal}) = ${workerIndex}`}
+        AND ${shardModSql(sql, 'cbp.pin_id', workerIndex, workerTotal)}
       ORDER BY cbp.pin_id ASC, (CASE WHEN cbp.board_id <> '' THEN 0 ELSE 1 END) ASC;
     `;
 
@@ -1052,10 +1102,9 @@ async function run() {
 
     let refreshedCount = 0;
     const refreshedPins = [];
-    const metricSnapshots = [];
     const masterPinsToSync = [];
 
-    if (myCatalogSlice.length > 0) {
+    if (myCatalogSlice.length > 0 && !signal?.aborted) {
       const pidgetsMap = await prehydrateCreatorCatalogWithPidgets(myCatalogSlice, {
         useFreshnessGate: true,
         useUmpFields: true
@@ -1064,10 +1113,11 @@ async function run() {
       const sem = new Semaphore(CONCURRENCY);
 
       await Promise.allSettled(myCatalogSlice.map(p => sem.run(async () => {
+        if (signal?.aborted) return;
         const res = await processCreatorCatalogPin(
           p,
           { fallbackUsername: targetAccount, competitorId: targetId, useFreshnessGate: true, useUmpFields: true },
-          { refreshedPins, metricSnapshots, masterPinsToSync, pidgetsMap }
+          { refreshedPins, masterPinsToSync, pidgetsMap }
         );
         if (res?.refreshed) refreshedCount++;
         if (!res?.usedPidgets && !res?.fromCache) {
@@ -1088,83 +1138,81 @@ async function run() {
         let md = `### 🐝 Swarm Worker #${workerIndex + 1}/${workerTotal} Summary (@${targetAccount})\n\n`;
         md += `- **Assigned Catalog Slice**: **${myCatalogSlice.length}** pins\n`;
         md += `- **Refreshed via Fast-Path (~90ms)**: **${refreshedCount}** pins\n`;
-        md += `- **Daily Snapshots Committed to PostgreSQL**: **${metricSnapshots.length}**\n\n`;
+        md += `- **Master Pins Synced to PostgreSQL**: **${masterPinsToSync.length}**\n\n`;
         fs.appendFileSync(stepSummaryPath, md, 'utf8');
       } catch (_) {}
     }
 
-    await closeCrawlerDb(0);
+    return;
 
   } else {
     // =========================================================================
     // EXECUTION MODE A: GLOBAL TWO-PHASE CREATOR SWARM (20 Workers)
-    // Phase 1: Creator reach, boards & fresh pin discovery (early-stop: 3 pages)
-    // Barrier Sync: Peer synchronization
-    // Phase 2: Global winning pins slice refresh (crc32(pin_id) % 20 === worker_index)
     // =========================================================================
     let allFleetAccountIds = allAccountIdsInput.length > 0
       ? allAccountIdsInput
       : (accountIdsInput.length > 0 ? accountIdsInput : []);
     let myAccountIds = [];
-    if (allFleetAccountIds.length === 0 && accountIdsInput.length === 0) {
+    if (hasExplicitAccountIdsEnv) {
+      // Explicit ACCOUNT_IDS env var (even if empty string for an empty worker slice!) must never trigger fallback ROW_NUMBER() shift
+      myAccountIds = accountIdsInput;
+    } else if (hasExplicitAllAccountIdsEnv) {
+      myAccountIds = allAccountIdsInput.filter((_, idx) => idx % workerTotal === workerIndex);
+    } else if (allFleetAccountIds.length === 0) {
       let rows;
       try {
-        rows = await sql`
-          WITH ordered_creators AS (
-            SELECT id, (ROW_NUMBER() OVER (ORDER BY last_synced_at ASC NULLS FIRST, id ASC) - 1) AS row_idx
-            FROM competitor_profiles cp
-            WHERE cp.is_active = TRUE
-              AND COALESCE(cp.account_type, 'competitor') <> 'system'
-              AND (
-                EXISTS (
-                  SELECT 1 FROM workspace_watchlist ww
-                  WHERE ww.entity_type = 'creator'
-                    AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(LTRIM(BTRIM(cp.username), '@'))
-                )
-                OR NOT EXISTS (SELECT 1 FROM folder_competitor_items fci WHERE fci.competitor_id = cp.id)
-                OR EXISTS (
-                  SELECT 1
-                  FROM folder_competitor_items fci
-                  JOIN keyword_folders kf ON kf.id = fci.folder_id
-                  WHERE fci.competitor_id = cp.id
-                    AND LOWER(COALESCE(
-                      CASE
-                        WHEN jsonb_typeof(kf.metadata) = 'object' THEN kf.metadata->>'status'
-                        WHEN jsonb_typeof(kf.metadata) = 'string' AND LEFT(BTRIM(kf.metadata #>> '{}'), 1) = '{' THEN ((kf.metadata #>> '{}')::jsonb)->>'status'
-                        ELSE NULL
-                      END,
-                      'active'
-                    )) NOT IN ('paused', 'archived')
-                    AND LOWER(COALESCE(
-                      CASE
-                        WHEN jsonb_typeof(kf.metadata) = 'object' THEN kf.metadata->>'pause_competitors'
-                        WHEN jsonb_typeof(kf.metadata) = 'string' AND LEFT(BTRIM(kf.metadata #>> '{}'), 1) = '{' THEN ((kf.metadata #>> '{}')::jsonb)->>'pause_competitors'
-                        ELSE NULL
-                      END,
-                      'false'
-                    )) <> 'true'
-                    AND LOWER(COALESCE(
-                      CASE
-                        WHEN jsonb_typeof(kf.metadata) = 'object' THEN kf.metadata->>'block_fleet'
-                        WHEN jsonb_typeof(kf.metadata) = 'string' AND LEFT(BTRIM(kf.metadata #>> '{}'), 1) = '{' THEN ((kf.metadata #>> '{}')::jsonb)->>'block_fleet'
-                        ELSE NULL
-                      END,
-                      'false'
-                    )) <> 'true'
-                    AND LOWER(COALESCE(
-                      CASE
-                        WHEN jsonb_typeof(kf.metadata) = 'object' THEN kf.metadata->>'block_gha_fleet'
-                        WHEN jsonb_typeof(kf.metadata) = 'string' AND LEFT(BTRIM(kf.metadata #>> '{}'), 1) = '{' THEN ((kf.metadata #>> '{}')::jsonb)->>'block_gha_fleet'
-                        ELSE NULL
-                      END,
-                      'false'
-                    )) <> 'true'
-                )
+        rows = workspaceIdInput !== null
+          ? await sql`
+              WITH ordered_creators AS (
+                SELECT id, (ROW_NUMBER() OVER (ORDER BY last_synced_at ASC NULLS FIRST, id ASC) - 1) AS row_idx
+                FROM competitor_profiles cp
+                WHERE cp.is_active = TRUE
+                  AND COALESCE(cp.account_type, 'competitor') <> 'system'
+                  AND (
+                    EXISTS (
+                      SELECT 1 FROM workspace_watchlist ww
+                      WHERE ww.entity_type = 'creator'
+                        AND COALESCE(ww.workspace_id, 1) = ${workspaceIdInput}
+                        AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(LTRIM(BTRIM(cp.username), '@'))
+                    )
+                    OR EXISTS (
+                      SELECT 1
+                      FROM folder_competitor_items fci
+                      JOIN keyword_folders kf ON kf.id = fci.folder_id
+                      WHERE fci.competitor_id = cp.id
+                        AND COALESCE(kf.workspace_id, 1) = ${workspaceIdInput}
+                        AND ${activeCreatorFolderFilterSql(sql, 'kf')}
+                    )
+                  )
               )
-          )
-          SELECT id FROM ordered_creators
-          WHERE MOD(row_idx, ${workerTotal}) = ${workerIndex};
-        `;
+              SELECT id FROM ordered_creators
+              WHERE MOD(row_idx, ${workerTotal}) = ${workerIndex};
+            `
+          : await sql`
+              WITH ordered_creators AS (
+                SELECT id, (ROW_NUMBER() OVER (ORDER BY last_synced_at ASC NULLS FIRST, id ASC) - 1) AS row_idx
+                FROM competitor_profiles cp
+                WHERE cp.is_active = TRUE
+                  AND COALESCE(cp.account_type, 'competitor') <> 'system'
+                  AND (
+                    EXISTS (
+                      SELECT 1 FROM workspace_watchlist ww
+                      WHERE ww.entity_type = 'creator'
+                        AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(LTRIM(BTRIM(cp.username), '@'))
+                    )
+                    OR NOT EXISTS (SELECT 1 FROM folder_competitor_items fci WHERE fci.competitor_id = cp.id)
+                    OR EXISTS (
+                      SELECT 1
+                      FROM folder_competitor_items fci
+                      JOIN keyword_folders kf ON kf.id = fci.folder_id
+                      WHERE fci.competitor_id = cp.id
+                        AND ${activeCreatorFolderFilterSql(sql, 'kf')}
+                    )
+                  )
+              )
+              SELECT id FROM ordered_creators
+              WHERE MOD(row_idx, ${workerTotal}) = ${workerIndex};
+            `;
       } catch (err) {
         if (String(err?.code || '') !== '42P01') throw err;
         rows = await sql`
@@ -1181,13 +1229,11 @@ async function run() {
       myAccountIds = rows.map(r => Number(r.id));
       allFleetAccountIds = myAccountIds;
     } else {
-      myAccountIds = process.env.ACCOUNT_IDS !== undefined && accountIdsInput.length > 0
-        ? accountIdsInput
-        : allFleetAccountIds.filter((_, idx) => idx % workerTotal === workerIndex);
+      myAccountIds = allFleetAccountIds.filter((_, idx) => idx % workerTotal === workerIndex);
     }
 
-    if (myAccountIds.length === 0 && accountIdsInput.length === 0) {
-      console.log(`[Phase 1] Worker #${workerIndex + 1}/${workerTotal} has 0 assigned creator accounts; proceeding directly to Phase 2 global master pins slice.`);
+    if (myAccountIds.length === 0) {
+      console.log(`[Phase 1] Worker #${workerIndex + 1}/${workerTotal} has 0 assigned creator accounts; proceeding directly to Phase 2 global creator pins slice.`);
     } else {
       console.log(`[Phase 1] Assigned ${myAccountIds.length} creator accounts to Worker #${workerIndex + 1}/${workerTotal}...`);
     }
@@ -1212,16 +1258,7 @@ async function run() {
     // -------------------------------------------------------------------------
     // PHASE 1: Creator Pulse & Discovery (Assigned Accounts)
     // -------------------------------------------------------------------------
-    // Fetch Creator Hub dynamic auto-promote and qualification settings (once before Phase 1 loop)
-    let creatorHubSettings = null;
-    try {
-      creatorHubSettings = await getCreatorHubSettings(sql);
-      console.log(`[*] Loaded Creator Hub dynamic settings: auto_promote=${creatorHubSettings.auto_promote_enabled}, 24h_thresh=+${creatorHubSettings.auto_promote_delta_24h}, 7d_thresh=+${creatorHubSettings.auto_promote_delta_7d}`);
-    } catch (setErr) {
-      console.warn(`[!] Failed to load dynamic creator hub settings (using fallback defaults):`, setErr.message);
-    }
-
-    const { modeMap: watchlistModeMap, workspaceMap: watchlistWorkspaceMap, folderWorkspaceMap } = await loadWatchlistCreatorContext(sql);
+    const { modeMap: watchlistModeMap, workspaceMap: watchlistWorkspaceMap, folderWorkspaceMap } = await loadWatchlistCreatorContext(sql, { workspaceId: workspaceIdInput });
     let accountsProcessed = 0;
     const pulseAccounts = [];
     const fullAccounts = [];
@@ -1239,9 +1276,9 @@ async function run() {
     }
 
     // -------------------------------------------------------------------------
-    // PHASE 1A: Parallel Semaphore(6) + Batch JSONB Upsert (100/batch) for pulse_only
+    // PHASE 1A: Parallel Semaphore(6) + Serialized Batch JSONB Upsert (100/batch) for pulse_only
     // -------------------------------------------------------------------------
-    if (pulseAccounts.length > 0) {
+    if (pulseAccounts.length > 0 && !signal?.aborted) {
       console.log(`\n[*] [Phase 1A] High-Velocity Batch Pulse for ${pulseAccounts.length} pulse_only account(s) (Semaphore: 6, Batch: 100)...`);
       const pulseIds = pulseAccounts.map(a => Number(a.id)).filter(Boolean);
       const historyMap = new Map();
@@ -1295,6 +1332,7 @@ async function run() {
       const formattedCookie = '';
       const PULSE_BATCH_SIZE = 100;
       let pulseBuffer = [];
+      const pulseFlushSem = new Semaphore(1);
       const deadPruneIds = [];
 
       const flushPulseBatch = async (chunk) => {
@@ -1302,84 +1340,70 @@ async function run() {
         const sortedChunk = [...chunk].sort((a, b) => Number(a.competitor_id) - Number(b.competitor_id));
         const payloadJson = JSON.stringify(sanitizeForJsonb(sortedChunk));
 
-        try {
-          await flushCreatorProfilesChunk(sql, sortedChunk);
-
-          const insertSnapshots = () => sql`
-            INSERT INTO competitor_history_snapshots (
-              competitor_id,
-              monthly_reach,
-              profile_views,
-              follower_count,
-              total_pins,
-              total_boards,
-              recorded_date,
-              metadata
-            )
-            SELECT
-              u.competitor_id,
-              u.monthly_reach,
-              u.profile_views,
-              u.follower_count,
-              u.total_pins,
-              u.total_boards,
-              CURRENT_DATE,
-              COALESCE(u.snap_meta, '{}'::jsonb)
-            FROM jsonb_to_recordset(${payloadJson}::jsonb) AS u(
-              competitor_id int,
-              monthly_reach bigint,
-              profile_views bigint,
-              follower_count int,
-              total_pins int,
-              total_boards int,
-              snap_meta jsonb
-            )
-            ON CONFLICT (competitor_id, recorded_date) DO UPDATE SET
-              monthly_reach = CASE
-                WHEN EXCLUDED.monthly_reach = ${PINTEREST_CEILING_VALUE} AND competitor_history_snapshots.monthly_reach > ${PINTEREST_CEILING_VALUE} THEN competitor_history_snapshots.monthly_reach
-                WHEN EXCLUDED.monthly_reach > 0 THEN EXCLUDED.monthly_reach
-                ELSE competitor_history_snapshots.monthly_reach
-              END,
-              profile_views = CASE
-                WHEN EXCLUDED.profile_views = ${PINTEREST_CEILING_VALUE} AND competitor_history_snapshots.profile_views > ${PINTEREST_CEILING_VALUE} THEN competitor_history_snapshots.profile_views
-                WHEN EXCLUDED.profile_views > 0 THEN EXCLUDED.profile_views
-                ELSE competitor_history_snapshots.profile_views
-              END,
-              follower_count = CASE WHEN EXCLUDED.follower_count > 0 THEN EXCLUDED.follower_count ELSE competitor_history_snapshots.follower_count END,
-              total_pins = GREATEST(competitor_history_snapshots.total_pins, EXCLUDED.total_pins),
-              total_boards = GREATEST(competitor_history_snapshots.total_boards, EXCLUDED.total_boards),
-              metadata = (CASE WHEN jsonb_typeof(competitor_history_snapshots.metadata) = 'object' THEN competitor_history_snapshots.metadata ELSE '{}'::jsonb END) || (CASE WHEN jsonb_typeof(EXCLUDED.metadata) = 'object' THEN EXCLUDED.metadata ELSE '{}'::jsonb END)
-            WHERE
-              competitor_history_snapshots.monthly_reach IS DISTINCT FROM EXCLUDED.monthly_reach
-              OR competitor_history_snapshots.profile_views IS DISTINCT FROM EXCLUDED.profile_views
-              OR competitor_history_snapshots.follower_count IS DISTINCT FROM EXCLUDED.follower_count
-              OR competitor_history_snapshots.total_pins IS DISTINCT FROM EXCLUDED.total_pins
-              OR competitor_history_snapshots.total_boards IS DISTINCT FROM EXCLUDED.total_boards;
-          `;
-
+        await pulseFlushSem.run(async () => {
           try {
-            await insertSnapshots();
-          } catch (snapErr) {
-            if (String(snapErr.message || '').includes('competitor_history_snapshots_pkey')) {
-              await sql`
-                SELECT setval(
-                  pg_get_serial_sequence('competitor_history_snapshots', 'id'),
-                  GREATEST(COALESCE((SELECT MAX(id) FROM competitor_history_snapshots), 0) + 1, 1),
-                  false
-                );
-              `.catch(() => {});
-              await insertSnapshots();
-            } else {
-              throw snapErr;
-            }
+            await flushCreatorProfilesChunk(sql, sortedChunk);
+
+            await sql`
+              INSERT INTO competitor_history_snapshots (
+                competitor_id,
+                monthly_reach,
+                profile_views,
+                follower_count,
+                total_pins,
+                total_boards,
+                recorded_date,
+                metadata
+              )
+              SELECT
+                u.competitor_id,
+                u.monthly_reach,
+                u.profile_views,
+                u.follower_count,
+                u.total_pins,
+                u.total_boards,
+                CURRENT_DATE,
+                COALESCE(u.snap_meta, '{}'::jsonb)
+              FROM jsonb_to_recordset(${payloadJson}::jsonb) AS u(
+                competitor_id int,
+                monthly_reach bigint,
+                profile_views bigint,
+                follower_count int,
+                total_pins int,
+                total_boards int,
+                snap_meta jsonb
+              )
+              ON CONFLICT (competitor_id, recorded_date) DO UPDATE SET
+                monthly_reach = CASE
+                  WHEN EXCLUDED.monthly_reach = ${PINTEREST_CEILING_VALUE} AND competitor_history_snapshots.monthly_reach > ${PINTEREST_CEILING_VALUE} THEN competitor_history_snapshots.monthly_reach
+                  WHEN EXCLUDED.monthly_reach > 0 THEN EXCLUDED.monthly_reach
+                  ELSE competitor_history_snapshots.monthly_reach
+                END,
+                profile_views = CASE
+                  WHEN EXCLUDED.profile_views = ${PINTEREST_CEILING_VALUE} AND competitor_history_snapshots.profile_views > ${PINTEREST_CEILING_VALUE} THEN competitor_history_snapshots.profile_views
+                  WHEN EXCLUDED.profile_views > 0 THEN EXCLUDED.profile_views
+                  ELSE competitor_history_snapshots.profile_views
+                END,
+                follower_count = CASE WHEN EXCLUDED.follower_count > 0 THEN EXCLUDED.follower_count ELSE competitor_history_snapshots.follower_count END,
+                total_pins = EXCLUDED.total_pins,
+                total_boards = EXCLUDED.total_boards,
+                metadata = (CASE WHEN jsonb_typeof(competitor_history_snapshots.metadata) = 'object' THEN competitor_history_snapshots.metadata ELSE '{}'::jsonb END) || (CASE WHEN jsonb_typeof(EXCLUDED.metadata) = 'object' THEN EXCLUDED.metadata ELSE '{}'::jsonb END)
+              WHERE
+                competitor_history_snapshots.monthly_reach IS DISTINCT FROM EXCLUDED.monthly_reach
+                OR competitor_history_snapshots.profile_views IS DISTINCT FROM EXCLUDED.profile_views
+                OR competitor_history_snapshots.follower_count IS DISTINCT FROM EXCLUDED.follower_count
+                OR competitor_history_snapshots.total_pins IS DISTINCT FROM EXCLUDED.total_pins
+                OR competitor_history_snapshots.total_boards IS DISTINCT FROM EXCLUDED.total_boards;
+            `;
+          } catch (flushErr) {
+            console.warn(`[Phase 1A] Batch pulse upsert warning:`, flushErr.message);
           }
-        } catch (flushErr) {
-          console.warn(`[Phase 1A] Batch pulse upsert warning:`, flushErr.message);
-        }
+        });
       };
 
       const pulseSem = new Semaphore(6);
       await Promise.allSettled(pulseAccounts.map((acc) => pulseSem.run(async () => {
+        if (signal?.aborted) return;
         const cleanUser = (acc.username || '').replace(/^@+/, '').trim();
         if (!cleanUser) return;
 
@@ -1389,8 +1413,10 @@ async function run() {
 
           const rawReach = Number(res.monthly_reach ?? res.total_audience ?? 0);
           const rawViews = Number(res.profile_views ?? res.monthly_views ?? 0);
-          const rawPins = Number(res.total_pins ?? res.pin_count ?? 0);
-          const rawBoards = Number(res.total_boards ?? res.board_count ?? 0);
+          const hasRawPins = res.total_pins != null || res.pin_count != null;
+          const rawPins = hasRawPins ? Math.max(0, Number(res.total_pins ?? res.pin_count ?? 0)) : null;
+          const hasRawBoards = res.total_boards != null || res.board_count != null;
+          const rawBoards = hasRawBoards ? Math.max(0, Number(res.total_boards ?? res.board_count ?? 0)) : null;
           const rawFollowers = Number(res.follower_count ?? 0);
           const avatarUrl = res.avatar_url || acc.avatar_url || null;
           const displayName = res.display_name || acc.display_name || cleanUser;
@@ -1421,19 +1447,19 @@ async function run() {
             deadPruneIds.push(Number(acc.id));
             return;
           }
-          const totalPins = rawPins > 0 ? Math.max(rawPins, prevExistingPins) : prevExistingPins;
-          const totalBoards = rawBoards > 0 ? Math.max(rawBoards, prevExistingBoards) : prevExistingBoards;
+          const totalPins = (rawPins !== null && Number.isFinite(rawPins)) ? rawPins : prevExistingPins;
+          const totalBoards = (rawBoards !== null && Number.isFinite(rawBoards)) ? rawBoards : prevExistingBoards;
           const followers = rawFollowers > 0 ? rawFollowers : prevExistingFollowers;
 
           const deltaReach24h = prior24h ? sanitizeCeilingDelta(monthlyReach, priorReach, rawReach) : 0;
           const deltaViews24h = prior24h ? sanitizeCeilingDelta(profileViews, priorViews, rawViews) : 0;
-          const deltaPins24h = (prior24h && totalPins > 0) ? (totalPins - Number(prior24h.total_pins || 0)) : 0;
-          const deltaBoards24h = (prior24h && totalBoards > 0) ? (totalBoards - Number(prior24h.total_boards || 0)) : 0;
+          const deltaPins24h = prior24h ? (totalPins - Number(prior24h.total_pins || 0)) : 0;
+          const deltaBoards24h = prior24h ? (totalBoards - Number(prior24h.total_boards || 0)) : 0;
 
           const reachDelta7d = baseline7d ? sanitizeCeilingDelta(monthlyReach, baselineReach, rawReach) : 0;
           const viewsDelta7d = baseline7d ? sanitizeCeilingDelta(profileViews, baselineViews, rawViews) : 0;
-          const pinsDelta7d = (baseline7d && totalPins > 0) ? (totalPins - Number(baseline7d.total_pins || 0)) : 0;
-          const boardsDelta7d = (baseline7d && totalBoards > 0) ? (totalBoards - Number(baseline7d.total_boards || 0)) : 0;
+          const pinsDelta7d = baseline7d ? (totalPins - Number(baseline7d.total_pins || 0)) : 0;
+          const boardsDelta7d = baseline7d ? (totalBoards - Number(baseline7d.total_boards || 0)) : 0;
 
           const metaUpdate = {};
           if (res.account_created_at) metaUpdate.account_created_at = res.account_created_at;
@@ -1498,8 +1524,7 @@ async function run() {
           });
 
           if (pulseBuffer.length >= PULSE_BATCH_SIZE) {
-            const chunkToFlush = pulseBuffer;
-            pulseBuffer = [];
+            const chunkToFlush = pulseBuffer.splice(0, PULSE_BATCH_SIZE);
             await flushPulseBatch(chunkToFlush);
           }
         } catch (pErr) {
@@ -1514,7 +1539,8 @@ async function run() {
       })));
 
       if (pulseBuffer.length > 0) {
-        await flushPulseBatch(pulseBuffer);
+        const remaining = pulseBuffer.splice(0, pulseBuffer.length);
+        await flushPulseBatch(remaining);
       }
       if (deadPruneIds.length > 0) {
         try {
@@ -1532,9 +1558,10 @@ async function run() {
     // -------------------------------------------------------------------------
     const fullSem = new Semaphore(Math.min(3, Math.max(1, fullAccounts.length)));
     await Promise.allSettled(fullAccounts.map((acc, i) => fullSem.run(async () => {
+      if (signal?.aborted) return;
       const cleanUser = (acc.username || '').replace(/^@+/, '').trim();
       const lowerUser = cleanUser.toLowerCase();
-      const targetWorkspaceId = watchlistWorkspaceMap.get(lowerUser) || folderWorkspaceMap.get(lowerUser) || null;
+      const targetWorkspaceId = workspaceIdInput ?? watchlistWorkspaceMap.get(lowerUser) ?? folderWorkspaceMap.get(lowerUser) ?? null;
       const syncConfig = await resolveCreatorSyncCookieAndBounds(sql, process.env, {
         acc,
         workspaceId: targetWorkspaceId,
@@ -1565,7 +1592,7 @@ async function run() {
       const allowFullSweep = String(process.env.ALLOW_FULL_CATALOG_SWEEP || '').trim().toLowerCase() === 'true';
       const hasAuthCookie = Boolean(syncConfig.cookie && String(syncConfig.cookie).trim().length > 10);
 
-      if ((explicitWatchlistFull || allowFullSweep) && hasAuthCookie) {
+      if ((explicitWatchlistFull || allowFullSweep) && hasAuthCookie && !signal?.aborted) {
         try {
           console.log(`[*] Running syncFullCreatorCatalog for @${cleanUser} (maxPages=${syncConfig.maxPages}, maxBoards=${syncConfig.maxBoards}, maxDurationMs=${syncConfig.maxDurationMs})...`);
           const catalogRes = await syncFullCreatorCatalog(sql, acc.id, cleanUser, {
@@ -1599,10 +1626,12 @@ async function run() {
       accountsProcessed++;
     })));
 
+    if (signal?.aborted) return;
+
     // -------------------------------------------------------------------------
-    // PHASE 2: Global Master Pins Slice Refresh (ABS(hashtext(pin_id)) % workerTotal === workerIndex)
+    // PHASE 2: Tracked Creator Pins Slice Refresh (INNER JOIN — never non-creator SERP pins)
     // -------------------------------------------------------------------------
-    console.log(`\n[*] [Phase 2] Querying all active master pins from universal_master_pins on Central Hub...`);
+    console.log(`\n[*] [Phase 2] Querying active tracked creator pins from universal_master_pins on Central Hub...`);
 
     const phase2ForceRefresh = resolveCreatorForceRefresh();
     const phase2FreshnessClause = buildCreatorPhase2FreshnessClause(sql, {
@@ -1621,11 +1650,11 @@ async function run() {
           p.daily_save_velocity AS velocity, p.updated_at AS last_updated_at, p.created_at_pinterest,
           p.last_scraped_at, p.visual_annotations, p.image_signature, p.is_hydrated, p.creation_method, p.metadata AS ump_metadata
         FROM universal_master_pins p
-        LEFT JOIN competitor_profiles cp ON LOWER(cp.username) = LOWER(p.creator_username)
-        WHERE ${Number(workerTotal) === 20
-          ? sql`(ABS(hashtext(p.pin_id::text)::bigint) % 20) = ${workerIndex}`
-          : sql`(ABS(hashtext(p.pin_id::text)::bigint) % ${workerTotal}) = ${workerIndex}`}
-          AND (cp.id IS NULL OR cp.is_active = TRUE)
+        INNER JOIN competitor_profiles cp
+          ON LOWER(LTRIM(BTRIM(cp.username), '@')) = LOWER(LTRIM(BTRIM(p.creator_username), '@'))
+        WHERE ${shardModSql(sql, 'p.pin_id', workerIndex, workerTotal)}
+          AND cp.is_active = TRUE
+          AND COALESCE(cp.account_type, 'competitor') <> 'system'
           AND (cp.tracking_mode IS NULL OR cp.tracking_mode NOT IN ('pulse_only', 'metrics_only'))
           AND NOT (
             EXISTS (
@@ -1642,50 +1671,20 @@ async function run() {
             )
           )
           AND (
-            cp.id IS NULL
-            OR EXISTS (
+            EXISTS (
               SELECT 1 FROM workspace_watchlist ww
               WHERE ww.entity_type = 'creator'
+                AND (${workspaceIdInput}::int IS NULL OR COALESCE(ww.workspace_id, 1) = ${workspaceIdInput})
                 AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(LTRIM(BTRIM(cp.username), '@'))
             )
-            OR NOT EXISTS (SELECT 1 FROM folder_competitor_items fci WHERE fci.competitor_id = cp.id)
+            OR (${workspaceIdInput}::int IS NULL AND NOT EXISTS (SELECT 1 FROM folder_competitor_items fci WHERE fci.competitor_id = cp.id))
             OR EXISTS (
               SELECT 1
               FROM folder_competitor_items fci
               JOIN keyword_folders kf ON kf.id = fci.folder_id
               WHERE fci.competitor_id = cp.id
-                AND LOWER(COALESCE(
-                  CASE
-                    WHEN jsonb_typeof(kf.metadata) = 'object' THEN kf.metadata->>'status'
-                    WHEN jsonb_typeof(kf.metadata) = 'string' AND LEFT(BTRIM(kf.metadata #>> '{}'), 1) = '{' THEN ((kf.metadata #>> '{}')::jsonb)->>'status'
-                    ELSE NULL
-                  END,
-                  'active'
-                )) NOT IN ('paused', 'archived')
-                AND LOWER(COALESCE(
-                  CASE
-                    WHEN jsonb_typeof(kf.metadata) = 'object' THEN kf.metadata->>'pause_competitors'
-                    WHEN jsonb_typeof(kf.metadata) = 'string' AND LEFT(BTRIM(kf.metadata #>> '{}'), 1) = '{' THEN ((kf.metadata #>> '{}')::jsonb)->>'pause_competitors'
-                    ELSE NULL
-                  END,
-                  'false'
-                )) <> 'true'
-                AND LOWER(COALESCE(
-                  CASE
-                    WHEN jsonb_typeof(kf.metadata) = 'object' THEN kf.metadata->>'block_fleet'
-                    WHEN jsonb_typeof(kf.metadata) = 'string' AND LEFT(BTRIM(kf.metadata #>> '{}'), 1) = '{' THEN ((kf.metadata #>> '{}')::jsonb)->>'block_fleet'
-                    ELSE NULL
-                  END,
-                  'false'
-                )) <> 'true'
-                AND LOWER(COALESCE(
-                  CASE
-                    WHEN jsonb_typeof(kf.metadata) = 'object' THEN kf.metadata->>'block_gha_fleet'
-                    WHEN jsonb_typeof(kf.metadata) = 'string' AND LEFT(BTRIM(kf.metadata #>> '{}'), 1) = '{' THEN ((kf.metadata #>> '{}')::jsonb)->>'block_gha_fleet'
-                    ELSE NULL
-                  END,
-                  'false'
-                )) <> 'true'
+                AND (${workspaceIdInput}::int IS NULL OR COALESCE(kf.workspace_id, 1) = ${workspaceIdInput})
+                AND ${activeCreatorFolderFilterSql(sql, 'kf')}
             )
           )
           AND ${phase2FreshnessClause}
@@ -1702,25 +1701,24 @@ async function run() {
           p.daily_save_velocity AS velocity, p.updated_at AS last_updated_at, p.created_at_pinterest,
           p.last_scraped_at, p.visual_annotations, p.image_signature, p.is_hydrated, p.creation_method, p.metadata AS ump_metadata
         FROM universal_master_pins p
-        LEFT JOIN competitor_profiles cp ON LOWER(cp.username) = LOWER(p.creator_username)
-        WHERE ${Number(workerTotal) === 20
-          ? sql`(ABS(hashtext(p.pin_id::text)::bigint) % 20) = ${workerIndex}`
-          : sql`(ABS(hashtext(p.pin_id::text)::bigint) % ${workerTotal}) = ${workerIndex}`}
-          AND (cp.id IS NULL OR cp.is_active = TRUE)
+        INNER JOIN competitor_profiles cp
+          ON LOWER(LTRIM(BTRIM(cp.username), '@')) = LOWER(LTRIM(BTRIM(p.creator_username), '@'))
+        WHERE ${shardModSql(sql, 'p.pin_id', workerIndex, workerTotal)}
+          AND cp.is_active = TRUE
+          AND COALESCE(cp.account_type, 'competitor') <> 'system'
           AND (cp.tracking_mode IS NULL OR cp.tracking_mode NOT IN ('pulse_only', 'metrics_only'))
           AND ${phase2FreshnessClause}
         ORDER BY p.last_scraped_at ASC NULLS FIRST, p.save_count DESC NULLS LAST
         LIMIT ${PHASE2_MAX_PINS};
       `;
     }
-    console.log(`[*] Worker #${workerIndex + 1}/${workerTotal} assigned ${myWinningSlice.length} global master pins (pidgets >= ${PHASE2_PIDGETS_DEDUP_MINUTES}m / deep >= ${PHASE2_FRESHNESS_HOURS}h${phase2ForceRefresh ? ' [FORCE]' : ''}, limit ${PHASE2_MAX_PINS}).`);
+    console.log(`[*] Worker #${workerIndex + 1}/${workerTotal} assigned ${myWinningSlice.length} tracked creator pins (pidgets >= ${PHASE2_PIDGETS_DEDUP_MINUTES}m / deep >= ${PHASE2_FRESHNESS_HOURS}h${phase2ForceRefresh ? ' [FORCE]' : ''}, limit ${PHASE2_MAX_PINS}).`);
 
     let refreshedWinningCount = 0;
     const refreshedPins = [];
-    const metricSnapshots = [];
     const masterPinsToSync = [];
 
-    if (myWinningSlice.length > 0) {
+    if (myWinningSlice.length > 0 && !signal?.aborted) {
       const pidgetsMap = await prehydrateCreatorCatalogWithPidgets(myWinningSlice, {
         useFreshnessGate: true,
         useUmpFields: false
@@ -1729,15 +1727,18 @@ async function run() {
       const sem = new Semaphore(CONCURRENCY);
 
       await Promise.allSettled(myWinningSlice.map(p => sem.run(async () => {
+        if (signal?.aborted) return;
         let res = null;
         try {
           res = await processCreatorCatalogPin(
             p,
             { useFreshnessGate: true, useUmpFields: false },
-            { refreshedPins, metricSnapshots, masterPinsToSync, pidgetsMap }
+            { refreshedPins, masterPinsToSync, pidgetsMap }
           );
           if (res?.refreshed) refreshedWinningCount++;
-        } catch (_) {}
+        } catch (pinErr) {
+          console.warn(`[Phase 2] Pin ${p.pin_id} refresh warning:`, redactSecrets(pinErr?.message || String(pinErr)));
+        }
         if (!res?.usedPidgets && !res?.fromCache) {
           await sleep(randomJitterMs(150, 300));
         }
@@ -1757,32 +1758,20 @@ async function run() {
         md += `- **Accounts Processed (Phase 1)**: **${accountsProcessed}**\n`;
         md += `- **Winning Pins Slice (Phase 2)**: **${myWinningSlice.length}** pins\n`;
         md += `- **Refreshed via Fast-Path (~90ms)**: **${refreshedWinningCount}** pins\n`;
-        md += `- **Daily Snapshots Committed to PostgreSQL**: **${metricSnapshots.length}**\n`;
         md += `- **Master Pins Synced to Universal Catalog**: **${masterPinsToSync.length}**\n\n`;
         fs.appendFileSync(stepSummaryPath, md, 'utf8');
       } catch (_) {}
     }
-
-    await closeCrawlerDb(0);
   }
 }
 
 if (isDirectCrawlerRun) {
-  lease = startInstaBoxActivityLease('creator-velocity-crawler');
-  (async () => {
-    try {
-      await run();
-    } catch (err) {
-      console.error('[-] Fatal Worker Error:', err);
-      process.exitCode = 1;
-    } finally {
-      await lease.stop();
-      if (sql && typeof sql.end === 'function') {
-        await sql.end({ timeout: 3 }).catch(() => {});
-      }
-    }
-    if (process.exitCode) {
-      process.exit(process.exitCode);
-    }
-  })();
+  runFleetLifecycle(
+    'creator-velocity',
+    async ({ sql: dbSql, signal }) => run({ sql: dbSql, signal }),
+    { setDefaultDispatcher }
+  ).catch((err) => {
+    console.error('[-] Fatal Worker Error:', err);
+    process.exitCode = 1;
+  });
 }

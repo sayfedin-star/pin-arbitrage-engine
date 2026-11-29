@@ -21,6 +21,50 @@ export const CANONICAL_FINGERPRINT = {
   USER_AGENT: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
 };
 
+function normalizeHeadersToPlainObject(input) {
+  const out = {};
+  if (!input) return out;
+  if (typeof Headers !== 'undefined' && input instanceof Headers) {
+    input.forEach((value, key) => {
+      out[key] = value;
+    });
+    return out;
+  }
+  if (Array.isArray(input)) {
+    for (const entry of input) {
+      if (Array.isArray(entry) && entry.length >= 2 && entry[0] != null) {
+        out[String(entry[0])] = String(entry[1] ?? '');
+      }
+    }
+    return out;
+  }
+  if (typeof input === 'object') {
+    for (const [k, v] of Object.entries(input)) {
+      if (v !== undefined) out[k] = v;
+    }
+  }
+  return out;
+}
+
+function stripAndSanitizeCookieHeaders(headersObj, explicitCookie = undefined) {
+  let rawCookie = explicitCookie;
+  for (const key of Object.keys(headersObj)) {
+    if (key.toLowerCase() === 'cookie') {
+      if (rawCookie === undefined || rawCookie === null || rawCookie === '') {
+        rawCookie = headersObj[key];
+      }
+      delete headersObj[key];
+    }
+  }
+  if (rawCookie !== undefined && rawCookie !== null && rawCookie !== '') {
+    const cleanCookie = sanitizeGuestCookie(rawCookie);
+    if (cleanCookie) {
+      headersObj['Cookie'] = cleanCookie;
+    }
+  }
+  return headersObj;
+}
+
 /**
  * Returns standard Pinterest request headers with 100% Client-Hints and fingerprint parity.
  *
@@ -51,19 +95,15 @@ export function getStandardPinterestHeaders(options = {}) {
     headers['Referer'] = options.referer;
   }
 
-  if (options.cookie !== undefined && options.cookie !== null && options.cookie !== '') {
-    const cleanCookie = sanitizeGuestCookie(options.cookie);
-    if (cleanCookie) {
-      headers['Cookie'] = cleanCookie;
-    }
+  // Merge both `extra` and `extraHeaders` BEFORE cookie sanitization so neither can smuggle auth cookies
+  if (options.extra) {
+    Object.assign(headers, normalizeHeadersToPlainObject(options.extra));
+  }
+  if (options.extraHeaders) {
+    Object.assign(headers, normalizeHeadersToPlainObject(options.extraHeaders));
   }
 
-  const customHeaders = options.extraHeaders || options.extra;
-  if (customHeaders && typeof customHeaders === 'object') {
-    Object.assign(headers, customHeaders);
-  }
-
-  return headers;
+  return stripAndSanitizeCookieHeaders(headers, options.cookie);
 }
 
 /**
@@ -162,6 +202,8 @@ export class PinterestCircuitBreaker {
   constructor(options = {}) {
     this.failureThreshold = options.failureThreshold || 5;
     this.resetTimeoutMs = options.resetTimeoutMs || 30000; // 30s cooldown
+    this.activeCooldownMs = null;
+    this.lastTripReason = null;
     this.state = 'CLOSED'; // 'CLOSED' | 'OPEN' | 'HALF_OPEN'
     this.probeInFlight = false;
     this.consecutiveFailures = 0;
@@ -171,10 +213,29 @@ export class PinterestCircuitBreaker {
     this.totalTrips = 0;
   }
 
+  _getEffectiveTimeoutMs() {
+    return (Number.isFinite(this.activeCooldownMs) && this.activeCooldownMs > 0)
+      ? this.activeCooldownMs
+      : this.resetTimeoutMs;
+  }
+
+  trip(reason = 'HTTP 429/403 Rate Limit', cooldownMs = null) {
+    const now = Date.now();
+    this.state = 'OPEN';
+    this.probeInFlight = false;
+    this.openedAt = now;
+    this.lastFailureTime = now;
+    this.activeCooldownMs = (Number.isFinite(Number(cooldownMs)) && Number(cooldownMs) > 0)
+      ? Number(cooldownMs)
+      : this.resetTimeoutMs;
+    this.lastTripReason = String(reason || 'HTTP 429/403 Rate Limit');
+    this.totalTrips += 1;
+  }
+
   canExecute() {
     const now = Date.now();
     if (this.state === 'OPEN') {
-      if (now - this.openedAt >= this.resetTimeoutMs) {
+      if (now - this.openedAt >= this._getEffectiveTimeoutMs()) {
         this.state = 'HALF_OPEN';
         this.probeInFlight = true;
         return true;
@@ -201,31 +262,39 @@ export class PinterestCircuitBreaker {
     this.consecutiveFailures = 0;
     this.state = 'CLOSED';
     this.probeInFlight = false;
+    this.activeCooldownMs = null;
+    this.lastTripReason = null;
     this.lastSuccessTime = Date.now();
   }
 
   recordFailure(status, error = null) {
     this.lastFailureTime = Date.now();
-    const isRateLimitOrForbidden = status === 429 || status === 403;
+    const numericStatus = Number(status) || 0;
+    const isRateLimitOrForbidden = numericStatus === 429 || numericStatus === 403;
+    const isServerOutage = numericStatus >= 500 && numericStatus <= 599;
     const isNetworkAbort = error?.name === 'TimeoutError' || error?.code === 'UND_ERR_CONNECT_TIMEOUT';
 
     if (this.state === 'HALF_OPEN') {
       this.probeInFlight = false;
-      if (isRateLimitOrForbidden || isNetworkAbort || status >= 500 || error) {
+      if (isRateLimitOrForbidden || isServerOutage || isNetworkAbort || error) {
         this.consecutiveFailures += 1;
         this.state = 'OPEN';
         this.openedAt = Date.now();
+        this.activeCooldownMs = this.resetTimeoutMs;
+        this.lastTripReason = numericStatus ? `HTTP ${numericStatus}` : (error?.message || 'Network failure');
         this.totalTrips += 1;
         return;
       }
     }
 
-    if (isRateLimitOrForbidden || isNetworkAbort) {
+    if (isRateLimitOrForbidden || isServerOutage || isNetworkAbort) {
       this.consecutiveFailures += 1;
-      if (this.consecutiveFailures >= this.failureThreshold || this.state === 'HALF_OPEN') {
+      if (this.consecutiveFailures >= this.failureThreshold) {
         this.state = 'OPEN';
         this.probeInFlight = false;
         this.openedAt = Date.now();
+        this.activeCooldownMs = this.resetTimeoutMs;
+        this.lastTripReason = numericStatus ? `HTTP ${numericStatus}` : (error?.message || 'Network failure');
         this.totalTrips += 1;
       }
     }
@@ -236,11 +305,13 @@ export class PinterestCircuitBreaker {
     this.probeInFlight = false;
     this.consecutiveFailures = 0;
     this.openedAt = null;
+    this.activeCooldownMs = null;
+    this.lastTripReason = null;
   }
 
   getRemainingCooldownMs() {
     if (this.state !== 'OPEN' || !this.openedAt) return 0;
-    return Math.max(0, this.resetTimeoutMs - (Date.now() - this.openedAt));
+    return Math.max(0, this._getEffectiveTimeoutMs() - (Date.now() - this.openedAt));
   }
 
   getState() {
@@ -249,6 +320,8 @@ export class PinterestCircuitBreaker {
       probeInFlight: this.probeInFlight,
       consecutiveFailures: this.consecutiveFailures,
       openedAt: this.openedAt,
+      activeCooldownMs: this._getEffectiveTimeoutMs(),
+      lastTripReason: this.lastTripReason,
       lastFailureTime: this.lastFailureTime,
       lastSuccessTime: this.lastSuccessTime,
       totalTrips: this.totalTrips
@@ -287,7 +360,7 @@ export function getDefaultDispatcher() {
  */
 export async function pinterestFetch(url, init = {}) {
   const {
-    timeoutMs = 8000,
+    timeoutMs: rawTimeoutMs = 15000,
     signal: externalSignal,
     circuitBreaker = globalPinterestCircuitBreaker,
     dispatcher = globalDefaultDispatcher,
@@ -295,46 +368,55 @@ export async function pinterestFetch(url, init = {}) {
     ...restInit
   } = init;
 
+  const parsedTimeout = Number(rawTimeoutMs);
+  const effectiveTimeoutMs = Number.isFinite(parsedTimeout) && parsedTimeout > 0
+    ? Math.min(60000, Math.max(500, Math.round(parsedTimeout)))
+    : 15000;
+
   if (externalSignal?.aborted) {
     throw externalSignal.reason || new DOMException('The operation was aborted.', 'AbortError');
   }
 
   // 1. Inspect Circuit Breaker
-  if (!skipCircuitBreaker && circuitBreaker && !circuitBreaker.canExecute()) {
+  const activeBreaker = (!skipCircuitBreaker && circuitBreaker) ? circuitBreaker : null;
+  if (activeBreaker && !activeBreaker.canExecute()) {
     throw new CircuitBreakerOpenError();
   }
 
-  // 2. Invariant Timeout Guard (8000ms SLA)
+  // 2. Composable Timeout + External AbortSignal Guard (zero timer leak)
   let signal = externalSignal;
+  let fallbackTimer = null;
+  let externalAbortListener = null;
 
   if (typeof AbortSignal?.timeout === 'function') {
-    const timeoutSignal = AbortSignal.timeout(timeoutMs);
+    const timeoutSignal = AbortSignal.timeout(effectiveTimeoutMs);
     if (externalSignal && typeof AbortSignal?.any === 'function') {
       signal = AbortSignal.any([externalSignal, timeoutSignal]);
     } else if (!externalSignal) {
       signal = timeoutSignal;
+    } else {
+      const controller = new AbortController();
+      fallbackTimer = setTimeout(() => controller.abort(new DOMException('The operation timed out.', 'TimeoutError')), effectiveTimeoutMs);
+      if (typeof fallbackTimer.unref === 'function') fallbackTimer.unref();
+      externalAbortListener = () => controller.abort(externalSignal.reason);
+      externalSignal.addEventListener('abort', externalAbortListener, { once: true });
+      signal = controller.signal;
     }
   } else {
-    const timeoutController = new AbortController();
-    const timer = setTimeout(() => timeoutController.abort(), timeoutMs);
-    signal = externalSignal || timeoutController.signal;
+    const controller = new AbortController();
+    fallbackTimer = setTimeout(() => controller.abort(new DOMException('The operation timed out.', 'TimeoutError')), effectiveTimeoutMs);
+    if (typeof fallbackTimer.unref === 'function') fallbackTimer.unref();
     if (externalSignal) {
-      externalSignal.addEventListener('abort', () => clearTimeout(timer), { once: true });
+      externalAbortListener = () => controller.abort(externalSignal.reason);
+      externalSignal.addEventListener('abort', externalAbortListener, { once: true });
     }
+    signal = controller.signal;
   }
 
-  // 3. Sanitize Cookie in Headers if present
-  const incomingHeaders = restInit.headers ? { ...restInit.headers } : {};
-  if (incomingHeaders['Cookie'] || incomingHeaders['cookie']) {
-    const raw = incomingHeaders['Cookie'] || incomingHeaders['cookie'];
-    const cleanedCookie = sanitizeGuestCookie(raw);
-    delete incomingHeaders['cookie'];
-    if (cleanedCookie) {
-      incomingHeaders['Cookie'] = cleanedCookie;
-    } else {
-      delete incomingHeaders['Cookie'];
-    }
-  }
+  // 3. Normalize Headers (plain object, Headers instance, or tuple array) & sanitize Cookie
+  const incomingHeaders = stripAndSanitizeCookieHeaders(
+    normalizeHeadersToPlainObject(restInit.headers)
+  );
 
   const fetchOpts = {
     ...restInit,
@@ -343,24 +425,28 @@ export async function pinterestFetch(url, init = {}) {
     ...(dispatcher ? { dispatcher } : {})
   };
 
+  const recordResponseOnBreaker = (response) => {
+    if (!activeBreaker) return;
+    if (response.status === 429 || response.status === 403 || response.status >= 500) {
+      activeBreaker.recordFailure(response.status);
+    } else if (response.ok || response.status === 404) {
+      activeBreaker.recordSuccess();
+    } else {
+      activeBreaker.releaseProbe?.();
+    }
+  };
+
   try {
     const response = await fetch(url, fetchOpts);
-    if (response.status === 429 || response.status === 403 || response.status >= 500) {
-      circuitBreaker?.recordFailure(response.status);
-    } else if (response.ok || response.status === 404) {
-      circuitBreaker?.recordSuccess();
-    } else {
-      circuitBreaker?.releaseProbe?.();
-    }
+    recordResponseOnBreaker(response);
     return response;
   } catch (err) {
     if (externalSignal?.aborted) {
-      circuitBreaker?.releaseProbe?.();
+      activeBreaker?.releaseProbe?.();
       throw err;
     }
-    circuitBreaker?.recordFailure(null, err);
 
-    // Restrict fallback strictly to dispatcher mismatch errors between undici versions
+    // Retry local Undici dispatcher mismatch BEFORE recording failure on the Pinterest circuit breaker
     const isDispatcherMismatch = dispatcher && (
       err?.name === 'InvalidArgumentError' ||
       err?.code === 'UND_ERR_INVALID_ARG' ||
@@ -371,8 +457,28 @@ export async function pinterestFetch(url, init = {}) {
     );
     if (isDispatcherMismatch) {
       globalDefaultDispatcher = null;
-      return await fetch(url, { ...restInit, headers: incomingHeaders, signal });
+      try {
+        const retryResponse = await fetch(url, { ...restInit, headers: incomingHeaders, signal });
+        recordResponseOnBreaker(retryResponse);
+        return retryResponse;
+      } catch (retryErr) {
+        if (externalSignal?.aborted) {
+          activeBreaker?.releaseProbe?.();
+        } else {
+          activeBreaker?.recordFailure(null, retryErr);
+        }
+        throw retryErr;
+      }
     }
+
+    activeBreaker?.recordFailure(null, err);
     throw err;
+  } finally {
+    if (fallbackTimer !== null) {
+      clearTimeout(fallbackTimer);
+    }
+    if (externalSignal && externalAbortListener) {
+      externalSignal.removeEventListener('abort', externalAbortListener);
+    }
   }
 }

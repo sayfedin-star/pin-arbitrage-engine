@@ -4,7 +4,13 @@
  * Extracts 52-week search momentum, seasonal peak estimation, demographics, and related trends.
  */
 
-import { getStandardPinterestHeaders, pinterestFetch } from '../../core/pinterest/index.mjs';
+import crypto from 'node:crypto';
+import {
+  getStandardPinterestHeaders,
+  pinterestFetch,
+  extractCanonicalNumericPinId
+} from '../../core/pinterest/index.mjs';
+import { isCommercialOrAdPin } from './ad-filter.mjs';
 import { Semaphore } from '../../utils.mjs';
 import { TtlSingleflightCache } from '../../lib/ttl-cache.mjs';
 import { tripPinterestCircuitBreaker } from '../../http/security-and-response.mjs';
@@ -375,11 +381,16 @@ export async function fetchPinterestBatchVelocity(seedQuery, terms = [], country
   const safeCountry = resolveSafeTrendCountry(country, 'US');
   const encodedCountry = encodeURIComponent(safeCountry);
   const cleanSeed = String(seedQuery || '').trim().toLowerCase();
-  const normalizedTerms = (Array.isArray(terms) ? terms : [])
-    .map(t => String(t || '').trim().toLowerCase())
-    .filter(Boolean);
+  const normalizedTerms = Array.from(new Set(
+    (Array.isArray(terms) ? terms : [])
+      .map(t => String(t || '').trim().toLowerCase())
+      .filter(Boolean)
+  ));
 
-  const resultMap = new Map();
+  // Short-circuit empty term lists immediately without issuing upstream requests
+  if (normalizedTerms.length === 0) {
+    return new Map();
+  }
 
   const parseItemVelocity = (item) => {
     if (!item || !item.term) return null;
@@ -399,12 +410,15 @@ export async function fetchPinterestBatchVelocity(seedQuery, terms = [], country
     const currVal = counts[len - 1];
     const prevWeekVal = len >= 2 ? counts[len - 2] : null;
     const prevMonthVal = len >= 5 ? counts[len - 5] : null;
-    const prevYearVal = len >= 52 ? counts[0] : (len > 0 ? counts[0] : null);
+    const prevYearVal = len >= 48 ? counts[0] : null;
 
     const calcPct = (curr, past) => {
-      const c = Number.isFinite(Number(curr)) ? Number(curr) : null;
-      const p = Number.isFinite(Number(past)) ? Number(past) : null;
-      if (c === null || p === null) return null;
+      if (curr === null || curr === undefined || curr === '' || past === null || past === undefined || past === '') {
+        return null;
+      }
+      const c = Number(curr);
+      const p = Number(past);
+      if (!Number.isFinite(c) || !Number.isFinite(p)) return null;
       if (p > 0) {
         const pct = Math.round(((c - p) / p) * 100);
         return Math.max(-100, Math.min(999, pct));
@@ -429,25 +443,30 @@ export async function fetchPinterestBatchVelocity(seedQuery, terms = [], country
   };
 
   // 1. Check LRU cache for all terms
+  const cachedResult = new Map();
   const missingTerms = [];
   for (const term of normalizedTerms) {
     const cacheKey = `${term}_${safeCountry}`;
     const cached = velocityCache.get(cacheKey);
     if (cached) {
-      resultMap.set(term, cached);
+      cachedResult.set(term, cached);
     } else {
       missingTerms.push(term);
     }
   }
 
-  // If all terms are cached, return immediately
-  if (missingTerms.length === 0 && normalizedTerms.length > 0) {
-    return resultMap;
+  // If all terms are cached, return a fresh per-caller Map immediately
+  if (missingTerms.length === 0) {
+    return cachedResult;
   }
 
-  // Stampede protection: coalesce in-flight batch requests via velocityCache.runSingleflight
-  const inflightKey = `batch:${cleanSeed}_${safeCountry}_${normalizedTerms.slice(0, 10).sort().join('|')}`;
-  return await velocityCache.runSingleflight(inflightKey, async () => {
+  // Stampede protection: hash ALL sorted normalized terms so callers never collide on truncated slices,
+  // and return a fresh cloned Map per caller so concurrent callers cannot mutate a shared closure.
+  const sortedTermsKey = [...normalizedTerms].sort().join('|');
+  const termsDigest = crypto.createHash('sha256').update(sortedTermsKey).digest('hex').slice(0, 16);
+  const inflightKey = `batch:${cleanSeed}_${safeCountry}_${termsDigest}`;
+  const fetchedEntries = await velocityCache.runSingleflight(inflightKey, async () => {
+    const localMap = new Map(cachedResult);
     const headers = getStandardPinterestHeaders({
       referer: 'https://trends.pinterest.com/',
       extraHeaders: {
@@ -460,7 +479,7 @@ export async function fetchPinterestBatchVelocity(seedQuery, terms = [], country
       let res;
       try {
         const url = `https://trends.pinterest.com/prefix_match/?query=${encodeURIComponent(cleanSeed)}&country=${encodedCountry}`;
-        res = await pinterestFetch(url, { headers, signal: AbortSignal.timeout(6000) });
+        res = await pinterestFetch(url, { headers, timeoutMs: 6000 });
         if (res.ok) {
           const data = await res.json();
           if (Array.isArray(data)) {
@@ -470,7 +489,7 @@ export async function fetchPinterestBatchVelocity(seedQuery, terms = [], country
               if (t && parsed) {
                 velocityCache.set(`${t}_${safeCountry}`, parsed);
                 if (normalizedTerms.includes(t)) {
-                  resultMap.set(t, parsed);
+                  localMap.set(t, parsed);
                 }
               }
             }
@@ -485,14 +504,14 @@ export async function fetchPinterestBatchVelocity(seedQuery, terms = [], country
     }
 
     // 3. For any terms still missing from prefix_match, fetch in parallel (capped at 12, Semaphore(4) concurrency)
-    const stillMissing = normalizedTerms.filter(t => !resultMap.has(t) && t.length <= 40 && !t.includes('|')).slice(0, 12);
+    const stillMissing = normalizedTerms.filter(t => !localMap.has(t) && t.length <= 40 && !t.includes('|')).slice(0, 12);
     if (stillMissing.length > 0) {
       const velocitySem = new Semaphore(PINTEREST_FANOUT_CONCURRENCY);
       const missingFetches = stillMissing.map((mTerm) => velocitySem.run(async () => {
         let mRes;
         try {
           const url = `https://trends.pinterest.com/prefix_match/?query=${encodeURIComponent(mTerm)}&country=${encodedCountry}`;
-          mRes = await pinterestFetch(url, { headers, signal: AbortSignal.timeout(3000) });
+          mRes = await pinterestFetch(url, { headers, timeoutMs: 3000 });
           if (mRes.ok) {
             const data = await mRes.json();
             if (Array.isArray(data) && data.length > 0) {
@@ -500,7 +519,7 @@ export async function fetchPinterestBatchVelocity(seedQuery, terms = [], country
               const parsed = parseItemVelocity(exact);
               if (parsed) {
                 velocityCache.set(`${mTerm}_${safeCountry}`, parsed);
-                resultMap.set(mTerm, parsed);
+                localMap.set(mTerm, parsed);
               }
             }
           }
@@ -514,8 +533,10 @@ export async function fetchPinterestBatchVelocity(seedQuery, terms = [], country
       await Promise.allSettled(missingFetches);
     }
 
-    return resultMap;
+    return Array.from(localMap.entries());
   });
+
+  return new Map(Array.isArray(fetchedEntries) ? fetchedEntries : []);
 }
 
 export async function fetchPinterestTrends(term, country = 'US', force = false) {
@@ -683,11 +704,15 @@ export async function fetchPinterestTrends(term, country = 'US', force = false) 
           Boolean(interestInfo) ||
           Boolean(demographics) ||
           (collageList.status === 'fulfilled' && Array.isArray(collageList.value) && collageList.value.length > 0);
+        const prefixFailed = prefixRes.status === 'rejected' || !prefixRes.value?.ok;
+        const relatedFailed = relatedRes.status === 'rejected' || !relatedRes.value?.ok;
+        const demoFailed = demoRes.status === 'rejected' || !demoRes.value?.ok;
+        const interestFailed = interestData.status === 'rejected' || !interestData.value;
         const allUpstreamErrored =
-          prefixRes.status === 'rejected' &&
-          relatedRes.status === 'rejected' &&
-          demoRes.status === 'rejected' &&
-          interestData.status === 'rejected' &&
+          prefixFailed &&
+          relatedFailed &&
+          demoFailed &&
+          interestFailed &&
           !hasAnyTrendData;
 
         return {
@@ -735,10 +760,8 @@ export async function fetchPinterestTrendsCollage(term, country = 'US') {
   if (!cleanTerm) return [];
   const safeCountry = resolveSafeTrendCountry(country, 'US');
 
-  // Double-submit CSRF token (Zero hardcoded secrets directive)
-  const token = typeof crypto !== 'undefined' && crypto.randomUUID 
-    ? crypto.randomUUID().replace(/-/g, '') 
-    : 'a68e7fb21890c174dc09e3f509aa3115';
+  // Double-submit CSRF token (CSPRNG, zero hardcoded fallback secret)
+  const token = crypto.randomBytes(16).toString('hex');
   const headers = getStandardPinterestHeaders({
     referer: 'https://trends.pinterest.com/',
     extraHeaders: {
@@ -810,9 +833,14 @@ export async function fetchPinterestTrendsPopularPins(sql, term, country = 'US',
     } catch (_) {}
   }
 
-  // 2. Fetch popular pins via BaseSearchResource
+  // 2. Fetch popular pins via BaseSearchResource (safe JSON.stringify + canonical numeric IDs + ad filtering)
   const searchQuery = encodeURIComponent(cleanTerm);
-  const url = `https://www.pinterest.com/resource/BaseSearchResource/get/?source_url=%2Fsearch%2Fpins%2F%3Fq%3D${searchQuery}&data=%7B%22options%22%3A%7B%22query%22%3A%22${searchQuery}%22%2C%22scope%22%3A%22pins%22%2C%22page_size%22%3A12%7D%2C%22context%22%3A%7B%7D%7D`;
+  const sourceUrlParam = encodeURIComponent(`/search/pins/?q=${cleanTerm}`);
+  const dataParam = encodeURIComponent(JSON.stringify({
+    options: { query: cleanTerm, scope: 'pins', page_size: 12 },
+    context: {}
+  }));
+  const url = `https://www.pinterest.com/resource/BaseSearchResource/get/?source_url=${sourceUrlParam}&data=${dataParam}`;
   const headers = getStandardPinterestHeaders({
     referer: `https://www.pinterest.com/search/pins/?q=${searchQuery}`,
     extraHeaders: {
@@ -821,7 +849,7 @@ export async function fetchPinterestTrendsPopularPins(sql, term, country = 'US',
   });
 
   try {
-    const res = await pinterestFetch(url, { headers, signal: AbortSignal.timeout(7000) });
+    const res = await pinterestFetch(url, { headers, timeoutMs: 7000 });
     if (!res.ok) {
       if (res.body) await res.body.cancel().catch(() => {});
       return { success: false, error: `Pinterest returned HTTP ${res.status}` };
@@ -831,8 +859,10 @@ export async function fetchPinterestTrendsPopularPins(sql, term, country = 'US',
 
     const popularPins = [];
     for (const item of rawResults) {
-      if (!item || !item.id || item.type !== 'pin' || item.format === 'Related Interests') continue;
-      const id = String(item.id).trim();
+      if (!item || item.type !== 'pin' || item.format === 'Related Interests') continue;
+      if (isCommercialOrAdPin(item)) continue;
+      const id = extractCanonicalNumericPinId(item);
+      if (!id) continue;
       const img = item.images?.['736x']?.url || item.images?.orig?.url || item.images?.['474x']?.url || item.images?.['236x']?.url || null;
       if (!img) continue;
 

@@ -19,7 +19,7 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import Fastify from 'fastify';
-import { createSqlClient, getSqlClient, getPoolStats, drainSqlClient, isTransientPgConnectionError } from './db/client.mjs';
+import { createSqlClient, getSqlClient, getActiveSqlClient, getPoolStats, drainSqlClient, isTransientPgConnectionError } from './db/client.mjs';
 import { apiRoutesPlugin } from './plugins/api-routes.mjs';
 import { handlePagesRoutes } from './routes/pages.mjs';
 import { parseWorkspaceIdFromRequest } from './modules/workspaces/service.mjs';
@@ -336,7 +336,10 @@ export function createFastifyApp(customEnv = {}) {
     }
     try {
       if (newbornBackgroundQueue && typeof newbornBackgroundQueue.drain === 'function') {
-        await newbornBackgroundQueue.drain(4000);
+        await newbornBackgroundQueue.drain(4000, {
+          abortOnShutdown: true,
+          sql: env.SQL_CLIENT || getActiveSqlClient()
+        });
       }
     } catch (nbErr) {
       console.warn('[server.mjs onClose newborn queue drain warning]:', nbErr?.message || nbErr);

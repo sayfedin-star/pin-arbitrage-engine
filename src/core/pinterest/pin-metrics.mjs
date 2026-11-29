@@ -197,7 +197,7 @@ export function sanitizeHttpUrl(rawUrl, { allowRelative = false, pinterestBase =
  */
 export function normalizeDomain(rawDomain, rawUrl = '') {
   return normalizeCleanDomain(rawDomain, {
-    fallbackUrl: rawUrl && typeof rawUrl === 'string' && !rawUrl.startsWith('http') ? `https://${rawUrl}` : rawUrl,
+    fallbackUrl: rawUrl && typeof rawUrl === 'string' && !/^https?:\/\//i.test(rawUrl) ? `https://${rawUrl}` : rawUrl,
     defaultFallback: 'uploaded by user'
   });
 }
@@ -269,7 +269,9 @@ export function parseCleanMetric(val, fallback = 0, options = {}) {
 
   if (s.endsWith('k')) {
     const num = parseFloat(s.slice(0, -1));
-    return isNaN(num) || !isFinite(num) ? fallback : Math.max(0, Math.round(num * 1000));
+    if (isNaN(num) || !isFinite(num)) return fallback;
+    const computed = Math.max(0, Math.round(num * 1000));
+    return cap ? Math.min(cap, computed) : computed;
   }
 
   const num = Number(s);

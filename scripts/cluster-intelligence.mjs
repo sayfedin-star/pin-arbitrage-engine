@@ -12,10 +12,12 @@
  */
 
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { fileURLToPath } from 'node:url';
 import { createSqlClient, withDbRetry } from '../src/db/client.mjs';
 import {
   CANONICAL_FINGERPRINT,
   sleep,
+  randomJitterMs,
   setDefaultDispatcher,
   fetchPinFromPinResource,
   fetchPinsBatchFromPidgets,
@@ -23,20 +25,25 @@ import {
   globalPinterestCircuitBreaker
 } from '../src/core/pinterest/index.mjs';
 import { redactSecrets } from '../src/http/security-and-response.mjs';
-
+import { formatPinterestCookie, normalizeCleanDomain } from '../src/utils.mjs';
+import { activeCampaignFolderFilterSql, shardModSql } from '../src/lib/sql-guards.mjs';
 import {
-  loadDotEnvIfPresent,
-  bootstrapUndiciKeepAliveDispatcher,
-  startInstaBoxActivityLease
+  buildZoneARelatedModulesHeaders,
+  stripAllCookiesFromHeaders
+} from '../src/modules/newborn/cookie-router.mjs';
+import { resolveNewbornRawCookie } from '../src/modules/newborn/settings.mjs';
+import {
+  extractCreatorAndLinkMeta,
+  upsertCandidateGraphEdges
+} from '../src/modules/related-pins/graph-writer.mjs';
+import {
+  runFleetLifecycle
 } from './lib/fleet-runner.mjs';
 
-const isTestEnv = process.env.NODE_ENV === 'test' || process.env.ENVIRONMENT === 'test';
-const undiciAgent = !isTestEnv ? await bootstrapUndiciKeepAliveDispatcher(setDefaultDispatcher) : null;
-if (!isTestEnv) {
-  loadDotEnvIfPresent();
-}
+export { formatPinterestCookie };
 
-let lease = null;
+const isTestEnv = process.env.NODE_ENV === 'test' || process.env.ENVIRONMENT === 'test';
+let undiciAgent = null;
 let _sql = null;
 function getSql() {
   if (!_sql) {
@@ -102,18 +109,6 @@ function cleanString(val) {
   return '';
 }
 
-import { formatPinterestCookie, normalizeCleanDomain } from '../src/utils.mjs';
-import {
-  buildZoneARelatedModulesHeaders,
-  stripAllCookiesFromHeaders
-} from '../src/modules/newborn/cookie-router.mjs';
-import { resolveNewbornRawCookie } from '../src/modules/newborn/settings.mjs';
-import {
-  extractCreatorAndLinkMeta,
-  upsertCandidateGraphEdges
-} from '../src/modules/related-pins/graph-writer.mjs';
-export { formatPinterestCookie };
-
 export function buildClusterSeedRelatedHeaders(pinId, rawCookie = '') {
   return buildZoneARelatedModulesHeaders({ pinId, rawCookie });
 }
@@ -141,17 +136,27 @@ export async function fetchWithRetry(url, headers, maxRetries = 3, options = {})
   const fetchFn = typeof options.fetchImpl === 'function' ? options.fetchImpl : fetch;
   const breaker = options.circuitBreaker !== undefined ? options.circuitBreaker : globalPinterestCircuitBreaker;
   const sleepFn = typeof options.sleepImpl === 'function' ? options.sleepImpl : sleep;
+  const externalSignal = options.signal || null;
   let activeHeaders = { ...headers };
   let attemptedGuestFallback = false;
 
   for (let attempt = 1; attempt <= maxRetries; attempt++) {
+    if (externalSignal?.aborted) {
+      const abortErr = new Error('Fetch aborted by caller signal');
+      abortErr.name = 'AbortError';
+      throw abortErr;
+    }
     if (breaker && typeof breaker.canExecute === 'function' && !breaker.canExecute()) {
       throw new CircuitBreakerOpenError('Pinterest circuit breaker is OPEN: halting RelatedModulesResource fetch');
     }
     try {
+      const timeoutSignal = AbortSignal.timeout(8000);
+      const signal = externalSignal && typeof AbortSignal.any === 'function'
+        ? AbortSignal.any([externalSignal, timeoutSignal])
+        : (externalSignal || timeoutSignal);
       const response = await fetchFn(url, {
         headers: activeHeaders,
-        signal: AbortSignal.timeout(8000),
+        signal,
         ...(undiciAgent ? { dispatcher: undiciAgent } : {})
       });
 
@@ -193,6 +198,11 @@ export async function fetchWithRetry(url, headers, maxRetries = 3, options = {})
             throw new CircuitBreakerOpenError('Pinterest circuit breaker tripped OPEN after HTTP 403');
           }
         }
+        if (attempt === maxRetries) {
+          throw new Error(`HTTP error 403: ${response.statusText || 'Forbidden'}`);
+        }
+        await sleepFn(3000 * attempt);
+        continue;
       }
 
       if (!response.ok) {
@@ -205,15 +215,19 @@ export async function fetchWithRetry(url, headers, maxRetries = 3, options = {})
         continue;
       }
 
+      const json = await response.json();
       if (breaker && typeof breaker.recordSuccess === 'function') {
         breaker.recordSuccess();
       }
-      return await response.json();
+      return json;
     } catch (err) {
       if (err instanceof CircuitBreakerOpenError || err?.code === 'CIRCUIT_BREAKER_OPEN') {
         throw err;
       }
-      if (/^HTTP error (?:412|401|429):/.test(String(err?.message || ''))) {
+      if (externalSignal?.aborted) {
+        throw err;
+      }
+      if (/^HTTP error (?:403|412|401|429):/.test(String(err?.message || ''))) {
         throw err;
       }
       if (breaker && typeof breaker.recordFailure === 'function') {
@@ -287,7 +301,7 @@ function detectEngineProvenance(
     return 'P2P_SHOPPING_CORPUS';
   }
   // 2. Cold-start Fresh exploration (P2B2P / Fresh Two-Tower)
-  if (ageDays <= 22 && saves < 800) {
+  if (ageDays !== null && ageDays !== undefined && Number.isFinite(ageDays) && ageDays <= 22 && saves < 800) {
     return 'FRESH_COLD_START';
   }
   // 3. High engagement co-visitation (NavBoost: Click/Save log momentum)
@@ -507,7 +521,14 @@ export function parsePinCandidate(pin, seedPinId, parentEntity = null, utilityWe
     Number.isFinite(Number(rawExplicitSaves));
   const saves = hasExplicitSaves ? Math.max(0, Math.round(Number(rawExplicitSaves))) : null;
   const effectiveSaves = saves ?? 0;
-  const repins = Number(pin.repin_count || 0);
+  const rawExplicitRepins = pin.repin_count ?? pin.repins ?? null;
+  const hasExplicitRepins =
+    rawExplicitRepins !== null &&
+    rawExplicitRepins !== undefined &&
+    String(rawExplicitRepins).trim() !== '' &&
+    Number.isFinite(Number(rawExplicitRepins));
+  const repins = hasExplicitRepins ? Math.max(0, Math.round(Number(rawExplicitRepins))) : null;
+  const effectiveRepins = repins ?? 0;
   const hasMedia = Boolean(
     pin.images?.orig?.url ||
     pin.images?.['236x']?.url ||
@@ -516,10 +537,10 @@ export function parsePinCandidate(pin, seedPinId, parentEntity = null, utilityWe
     pin.image_large_url ||
     pin.image_medium_url
   );
-  if (!hasMedia && effectiveSaves === 0 && repins === 0) {
+  if (!hasMedia && effectiveSaves === 0 && effectiveRepins === 0) {
     return null;
   }
-  const rawRate = effectiveSaves > 0 ? ((repins / effectiveSaves) * 100) : 0;
+  const rawRate = effectiveSaves > 0 ? ((effectiveRepins / effectiveSaves) * 100) : 0;
   const saveRate = Number(Math.min(9999999.99, Math.max(0, rawRate)).toFixed(2));
 
   const isProduct = Boolean(
@@ -531,7 +552,7 @@ export function parsePinCandidate(pin, seedPinId, parentEntity = null, utilityWe
 
   const ocrText = cleanString(pin.auto_alt_text);
 
-  // Pin Age & Daily Velocity Math (Conservative fallback to prevent fake explosion)
+  // Pin Age & Daily Velocity Math: never fabricate 180-day age/velocity when creation date is omitted
   let pinCreatedAt = null;
   let hasExplicitDate = false;
   if (pin.created_at) {
@@ -548,17 +569,13 @@ export function parsePinCandidate(pin, seedPinId, parentEntity = null, utilityWe
     }
   }
 
-  let ageDays = 180;
+  let ageDays = null;
+  let dailyVelocity = 0;
   if (hasExplicitDate && pinCreatedAt) {
     ageDays = Math.max(1, Math.floor((Date.now() - new Date(pinCreatedAt).getTime()) / 86400000));
-  } else {
-    // When Pinterest omits creation date, estimate ~6 months to avoid saves/1 velocity spike
-    pinCreatedAt = new Date(Date.now() - (180 * 86400000)).toISOString();
+    const rawVelocity = effectiveSaves > 0 ? Number((effectiveSaves / ageDays).toFixed(2)) : 0;
+    dailyVelocity = Math.min(rawVelocity, 1000.0);
   }
-
-  // Statistical Clamping: limit daily velocity to 1000 saves/day to eliminate artificial bot surges
-  const rawVelocity = effectiveSaves > 0 ? Number((effectiveSaves / ageDays).toFixed(2)) : 0;
-  const dailyVelocity = Math.min(rawVelocity, 1000.0);
 
   // Authentic media and origin properties from raw Pinterest entity
   const imageUrl = cleanString(
@@ -647,7 +664,7 @@ export function parsePinCandidate(pin, seedPinId, parentEntity = null, utilityWe
   let individualProdScore = 0;
   const pClick = 1.0;
   const pLongClick = Math.min(1.0, (saveRate / 100) * 1.2);
-  const pRepin = effectiveSaves > 0 ? Math.min(1.0, repins / effectiveSaves) : 0;
+  const pRepin = effectiveSaves > 0 ? Math.min(1.0, effectiveRepins / effectiveSaves) : 0;
   const pShortClick = isProduct ? 0.10 : (isVideo ? 0.08 : (isStory ? 0.06 : 0.05));
 
   if (utilityWeights && typeof utilityWeights === 'object') {
@@ -883,9 +900,12 @@ function computeHighSaveTokens(candidates) {
  * Fetch authentic individual pin details from Pinterest PinResource
  * Zero speculation: Retrieves authoritative repin_count, reaction_counts, and saves directly
  */
-export async function fetchPinDetails(pinId, _baseHeaders) {
+export async function fetchPinDetails(pinId, _baseHeaders, options = {}) {
   try {
-    const formatted = await fetchPinFromPinResource(pinId, { dispatcher: undiciAgent });
+    const formatted = await fetchPinFromPinResource(pinId, {
+      dispatcher: undiciAgent,
+      ...(options.signal ? { signal: options.signal } : {})
+    });
     if (formatted) {
       const rawRepins = formatted.repin_count ?? formatted.repins ?? null;
       const repinNum = (rawRepins !== null && rawRepins !== undefined && rawRepins !== '') ? Number(rawRepins) : NaN;
@@ -895,14 +915,27 @@ export async function fetchPinDetails(pinId, _baseHeaders) {
       const saveNum = (rawSaves !== null && rawSaves !== undefined && rawSaves !== '') ? Number(rawSaves) : NaN;
       const saves = Number.isFinite(saveNum) ? Math.max(0, saveNum) : null;
 
+      const reactions = (formatted.reactions && typeof formatted.reactions === 'object' && !Array.isArray(formatted.reactions))
+        ? formatted.reactions
+        : ((formatted.reaction_counts && typeof formatted.reaction_counts === 'object' && !Array.isArray(formatted.reaction_counts))
+          ? formatted.reaction_counts
+          : {});
+      const rawReactionCount = formatted.reaction_count;
+      const reactionCount = (rawReactionCount !== null && rawReactionCount !== undefined && Number.isFinite(Number(rawReactionCount)))
+        ? Math.max(0, Math.round(Number(rawReactionCount)))
+        : Object.values(reactions).reduce((acc, v) => acc + (Number.isFinite(Number(v)) ? Math.max(0, Number(v)) : 0), 0);
+
       return {
         id: String(formatted.pin_id || formatted.id),
         repins,
         saves,
-        reactions: formatted.reaction_counts || {}
+        reactions,
+        reaction_count: reactionCount
       };
     }
-  } catch (err) {}
+  } catch (err) {
+    console.warn(`[!] fetchPinDetails(${pinId}) warning: ${redactSecrets(err?.message || String(err))}`);
+  }
   return null;
 }
 
@@ -913,6 +946,8 @@ export async function fetchPinDetails(pinId, _baseHeaders) {
  */
 export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, candidatesOverride = null, options = {}) {
   const dbSql = options.sql || sql;
+  const signal = options.signal || null;
+  const maxFallbackCalls = Math.max(1, Number(options.maxFallbackCalls) || 40);
   const batchPidgetsFn = typeof options.fetchPinsBatchFromPidgets === 'function'
     ? options.fetchPinsBatchFromPidgets
     : fetchPinsBatchFromPidgets;
@@ -927,7 +962,7 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
         (
           SELECT candidate_pin_id, saves, daily_velocity, age_days
           FROM candidate_graph_nodes
-          WHERE seed_pin_id = ${seedPinId} AND (repins = 0 OR repins IS NULL OR saves IS NULL)
+          WHERE seed_pin_id = ${seedPinId} AND (repins IS NULL OR saves IS NULL)
           ORDER BY daily_velocity DESC NULLS LAST
           LIMIT 150
         )
@@ -935,7 +970,7 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
         (
           SELECT candidate_pin_id, saves, daily_velocity, age_days
           FROM candidate_graph_nodes
-          WHERE seed_pin_id = ${seedPinId} AND (repins = 0 OR repins IS NULL OR saves IS NULL)
+          WHERE seed_pin_id = ${seedPinId} AND (repins IS NULL OR saves IS NULL)
           ORDER BY saves DESC NULLS LAST
           LIMIT 150
         );
@@ -944,7 +979,7 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
 
     if (candidatesNeedingEnrichment.length === 0) {
       console.log(`[+] All candidate nodes for seed ${seedPinId} already have authentic metrics.`);
-      return { total: 0, pidgetsHits: 0, fallbackCalls: 0, enriched: 0 };
+      return { total: 0, pidgetsHits: 0, fallbackCalls: 0, enriched: 0, enrichedRows: [] };
     }
 
     console.log(`[*] Auto-enriching ${candidatesNeedingEnrichment.length} candidates (Stage 1: 50x Pidgets batch, Stage 2: selective PinResource)...`);
@@ -957,9 +992,11 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
     let pidgetsMap = new Map();
     try {
       const candidateIds = candidatesNeedingEnrichment.map(c => String(c.candidate_pin_id));
-      const res = await batchPidgetsFn(candidateIds, { dispatcher: undiciAgent });
+      const res = await batchPidgetsFn(candidateIds, { dispatcher: undiciAgent, ...(signal ? { signal } : {}) });
       if (res instanceof Map) pidgetsMap = res;
-    } catch (_) {}
+    } catch (pidgetsErr) {
+      console.warn(`[!] Stage 1 Pidgets pre-pass warning for seed ${seedPinId}: ${redactSecrets(pidgetsErr?.message || String(pidgetsErr))}`);
+    }
 
     const pushEnriched = (candidate, repinsVal, savesVal) => {
       const repins = Number(repinsVal || 0);
@@ -969,9 +1006,11 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
       const saveRate = (currentSaves !== null && currentSaves > 0)
         ? Number(((repins / currentSaves) * 100).toFixed(2))
         : 0.00;
-      const ageDays = Math.max(1, Number(candidate.age_days || 180));
-      const updatedVelocity = (currentSaves !== null && currentSaves > 0)
-        ? Math.min(1000.0, Number((currentSaves / ageDays).toFixed(2)) || Number(candidate.daily_velocity || 0))
+      const explicitAgeDays = (candidate.age_days !== null && candidate.age_days !== undefined && Number.isFinite(Number(candidate.age_days)) && Number(candidate.age_days) > 0)
+        ? Math.max(1, Number(candidate.age_days))
+        : null;
+      const updatedVelocity = (currentSaves !== null && currentSaves > 0 && explicitAgeDays !== null)
+        ? Math.min(1000.0, Number((currentSaves / explicitAgeDays).toFixed(2)) || Number(candidate.daily_velocity || 0))
         : Number(candidate.daily_velocity || 0);
 
       enrichedBatch.push({
@@ -987,37 +1026,43 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
     for (const candidate of candidatesNeedingEnrichment) {
       const cid = String(candidate.candidate_pin_id);
       const p = pidgetsMap.get(cid);
+      if (p?.is_transient_error === true) {
+        // Never cascade transient Pidgets chunk failures into a 50x PinResource storm
+        continue;
+      }
       const hasValidRepins = Boolean(p && !p.is_missing && p.repins !== undefined && p.repins !== null);
       if (hasValidRepins && options.requireDeepFields !== true) {
         pidgetsHits++;
         pushEnriched(candidate, p.repins, p.saves);
-      } else {
+      } else if (fallbackCandidates.length < maxFallbackCalls) {
         fallbackCandidates.push(candidate);
       }
     }
 
-    // Stage 2: Fallback to fetchPinDetails (PinResource) only for missing pins or deep fields
+    // Stage 2: Fallback to fetchPinDetails (PinResource) only for missing pins or deep fields (bounded)
     const concurrency = 4;
     let fallbackCalls = 0;
 
     for (let i = 0; i < fallbackCandidates.length; i += concurrency) {
+      if (signal?.aborted) break;
       const chunk = fallbackCandidates.slice(i, i + concurrency);
 
       await Promise.all(chunk.map(async (candidate) => {
+        if (signal?.aborted) return;
         try {
           fallbackCalls++;
-          const pinData = await fallbackDetailsFn(candidate.candidate_pin_id, baseHeaders);
+          const pinData = await fallbackDetailsFn(candidate.candidate_pin_id, baseHeaders, { signal });
           if (pinData && pinData.repins !== undefined && pinData.repins !== null) {
             pushEnriched(candidate, pinData.repins, pinData.saves);
           }
         } catch (pinErr) {
-          // Individual failure absorbed gracefully
+          console.warn(`[!] Stage 2 fallback error for candidate ${candidate.candidate_pin_id}: ${redactSecrets(pinErr?.message || String(pinErr))}`);
         }
       }));
 
       // Polite inter-chunk jitter delay to respect Pinterest rate limits
-      if (i + concurrency < fallbackCandidates.length) {
-        await sleep(350);
+      if (i + concurrency < fallbackCandidates.length && !signal?.aborted) {
+        await sleep(randomJitterMs(300, 550));
       }
     }
 
@@ -1042,17 +1087,17 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
     }
 
     console.log(`[+] Successfully enriched ${enrichedBatch.length}/${candidatesNeedingEnrichment.length} candidates with authentic Pinterest repin counts.`);
-    return { total: candidatesNeedingEnrichment.length, pidgetsHits, fallbackCalls, enriched: enrichedBatch.length };
+    return { total: candidatesNeedingEnrichment.length, pidgetsHits, fallbackCalls, enriched: enrichedBatch.length, enrichedRows: enrichedBatch };
   } catch (err) {
-    console.warn(`[!] Deep enrichment encountered non-fatal error: ${err.message}`);
-    return { total: 0, pidgetsHits: 0, fallbackCalls: 0, enriched: 0, error: err.message };
+    console.warn(`[!] Deep enrichment encountered non-fatal error: ${redactSecrets(err?.message || String(err))}`);
+    return { total: 0, pidgetsHits: 0, fallbackCalls: 0, enriched: 0, enrichedRows: [], error: err.message };
   }
 }
 
 /**
  * Crawl seed pin candidates graph across up to 12 paginated bookmarks
  */
-async function crawlSeed(seed) {
+async function crawlSeed(seed, { signal = null } = {}) {
   const pinId = String(seed.pin_id);
   console.log(`\n======================================================`);
   console.log(`[*] Harvesting cluster for Seed Pin: ${pinId} (${seed.label || 'No label'})`);
@@ -1080,6 +1125,14 @@ async function crawlSeed(seed) {
   console.log(`[*] RelatedModulesResource Routing (ws=${seedWorkspaceId}): ${usedAuthCookie ? 'Zone-A Authenticated (_auth=1)' : 'Guest Fallback (Zero-Cookie)'}`);
 
   for (let page = 1; page <= maxPages; page++) {
+    if (signal?.aborted) {
+      console.log(`[*] Signal aborted before page ${page} for seed ${pinId}. Stopping pagination cleanly.`);
+      break;
+    }
+    if (page > 1) {
+      await sleep(randomJitterMs(350, 750));
+      if (signal?.aborted) break;
+    }
     console.log(`[*] [Page ${page}/${maxPages}] Requesting RelatedModulesResource...`);
 
     const optionsObj = {
@@ -1109,7 +1162,7 @@ async function crawlSeed(seed) {
 
     let responseData;
     try {
-      responseData = await fetchWithRetry(targetUrl, baseHeaders);
+      responseData = await fetchWithRetry(targetUrl, baseHeaders, 3, { signal });
     } catch (err) {
       console.error(`[-] Failed to fetch page ${page} for seed ${pinId}: ${redactSecrets(err?.message || String(err))}`);
       break;
@@ -1363,21 +1416,58 @@ async function crawlSeed(seed) {
 
     // Phase 2: Automated Deep Metrics Enrichment via PinResource (Strict Zero-Cookie Zone 2)
     console.log(`[*] Initiating automated deep metrics enrichment for candidate nodes...`);
-    await enrichCandidatesWithPinMetrics(pinId, guestHeaders);
+    const enrichRes = await enrichCandidatesWithPinMetrics(pinId, guestHeaders, null, { signal });
+    if (Array.isArray(enrichRes?.enrichedRows) && enrichRes.enrichedRows.length > 0) {
+      const enrichedById = new Map(enrichRes.enrichedRows.map((row) => [String(row.candidate_pin_id), row]));
+      for (const candidate of allCandidates) {
+        const hit = enrichedById.get(String(candidate.candidate_pin_id));
+        if (hit) {
+          candidate.repins = hit.repins;
+          candidate.repin_count = hit.repins;
+          if (hit.saves !== null && hit.saves !== undefined) {
+            candidate.saves = hit.saves;
+            candidate.save_count = hit.saves;
+          }
+          candidate.save_rate = hit.save_rate;
+          candidate.daily_velocity = hit.daily_velocity;
+        }
+      }
+    }
   }
 
-  // Recompute highSaveTokens with authentic post-enrichment saves [NEW-09]
+  // Recompute highSaveTokens and hydrate post-enrichment candidate metrics for rule evaluation [NEW-09]
   let activeHighSaveTokens = highSaveTokens;
   try {
     const freshCandidates = await sql`
-      SELECT title, ocr_text, saves, repins, save_rate, daily_velocity
+      SELECT candidate_pin_id, title, ocr_text, saves, repins, save_rate, daily_velocity, domain, destination_url
       FROM candidate_graph_nodes
       WHERE seed_pin_id = ${pinId}
     `;
     if (freshCandidates && freshCandidates.length > 0) {
       activeHighSaveTokens = computeHighSaveTokens(freshCandidates);
+      const freshById = new Map(freshCandidates.map((row) => [String(row.candidate_pin_id), row]));
+      for (const candidate of allCandidates) {
+        const fresh = freshById.get(String(candidate.candidate_pin_id));
+        if (!fresh) continue;
+        if (fresh.repins !== null && fresh.repins !== undefined) {
+          candidate.repins = Number(fresh.repins);
+          candidate.repin_count = Number(fresh.repins);
+        }
+        if (fresh.saves !== null && fresh.saves !== undefined) {
+          candidate.saves = Number(fresh.saves);
+          candidate.save_count = Number(fresh.saves);
+        }
+        if (fresh.save_rate !== null && fresh.save_rate !== undefined) {
+          candidate.save_rate = Number(fresh.save_rate);
+        }
+        if (fresh.daily_velocity !== null && fresh.daily_velocity !== undefined) {
+          candidate.daily_velocity = Number(fresh.daily_velocity);
+        }
+      }
     }
-  } catch (_) {}
+  } catch (reloadErr) {
+    console.warn(`[!] Post-enrichment candidate reload warning for seed ${pinId}: ${redactSecrets(reloadErr?.message || String(reloadErr))}`);
+  }
 
   // Insert macro cluster metrics snapshot
   console.log(`[*] Recording cluster arbitrage metrics snapshot...`);
@@ -1505,7 +1595,7 @@ export function mergeCampaignPinGraphRules(workspaceRules = {}, folderRules = {}
  * V4 Wave 4: Pure rule evaluator for Pin Graph candidates (`min_repins` + `linkless_only`).
  */
 export function evaluatePinGraphCandidateRules(candidate, rules = {}) {
-  if (!candidate || !candidate.candidate_pin_id && !candidate.pin_id) return false;
+  if (!candidate || (!candidate.candidate_pin_id && !candidate.pin_id)) return false;
   const minRepins = Math.max(0, Number(rules?.min_repins ?? 0) || 0);
   const repins = Number(candidate.repins ?? candidate.repin_count ?? 0) || 0;
   if (minRepins > 0 && repins < minRepins) return false;
@@ -1513,15 +1603,26 @@ export function evaluatePinGraphCandidateRules(candidate, rules = {}) {
   if (rules?.linkless_only === true) {
     const dest = String(candidate.destination_url || '').trim();
     const dom = String(candidate.clean_domain || candidate.domain || '').trim().toLowerCase();
-    const isLinklessDomain =
-      !dom ||
-      dom === 'uploaded by user' ||
-      dom === 'uploaded-by-user' ||
-      dom === 'organic' ||
-      dom === 'pinterest.com' ||
-      dom === 'www.pinterest.com' ||
-      dom === 'pin.it';
-    if (dest.length > 0 || !isLinklessDomain) return false;
+    const isLinklessDomainValue = (val) => (
+      !val ||
+      val === 'uploaded by user' ||
+      val === 'uploaded-by-user' ||
+      val === 'organic' ||
+      val === 'pinterest.com' ||
+      val === 'www.pinterest.com' ||
+      val === 'pin.it'
+    );
+    if (!isLinklessDomainValue(dom)) return false;
+    if (dest.length > 0) {
+      let destHost = '';
+      try {
+        const parsedDest = new URL(/^https?:\/\//i.test(dest) ? dest : `https://${dest}`);
+        destHost = parsedDest.hostname.toLowerCase().replace(/^www\./, '');
+      } catch (_) {
+        destHost = normalizeCleanDomain(dest) || '';
+      }
+      if (!destHost || !isLinklessDomainValue(destHost)) return false;
+    }
   }
   return true;
 }
@@ -1530,12 +1631,15 @@ export function evaluatePinGraphCandidateRules(candidate, rules = {}) {
  * V4 Wave 4: Fetches queued `campaign_pin_graph_seeds` merged with workspace & campaign
  * `pin_graph_rules`, shard-partitioned across the 20-runner matrix (`42P01`/`42703` safe).
  */
-export async function fetchQueuedCampaignPinGraphSeeds(dbSql, { shardIdx = null, shardTotal = 20, limit = 100, pinIds = null } = {}) {
+export async function fetchQueuedCampaignPinGraphSeeds(dbSql, { shardIdx = null, shardTotal = 20, limit = 100, pinIds = null, workspaceId = null } = {}) {
   if (!dbSql || typeof dbSql !== 'function') return [];
   const effectiveShardTot = Math.max(1, Number(shardTotal) || 20);
   const safeLimit = Math.max(1, Math.min(500, Number(limit) || 100));
   const cleanPinIds = Array.isArray(pinIds) && pinIds.length > 0
     ? pinIds.map((id) => String(id || '').trim()).filter(Boolean)
+    : null;
+  const cleanWorkspaceId = (workspaceId !== null && workspaceId !== undefined && Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0)
+    ? Number(workspaceId)
     : null;
   try {
     const rows = await dbSql`
@@ -1553,48 +1657,10 @@ export async function fetchQueuedCampaignPinGraphSeeds(dbSql, { shardIdx = null,
       JOIN keyword_folders kf ON kf.id = cpgs.folder_id
       LEFT JOIN workspace_settings ws ON ws.workspace_id = COALESCE(cpgs.workspace_id, kf.workspace_id, 1)
       WHERE cpgs.status = 'queued'
-        AND LOWER(COALESCE(
-          CASE
-            WHEN jsonb_typeof(kf.metadata) = 'object' THEN kf.metadata->>'status'
-            WHEN jsonb_typeof(kf.metadata) = 'string' AND LEFT(BTRIM(kf.metadata #>> '{}'), 1) = '{' THEN ((kf.metadata #>> '{}')::jsonb)->>'status'
-            ELSE NULL
-          END,
-          'active'
-        )) NOT IN ('paused', 'archived')
-        AND LOWER(COALESCE(
-          CASE
-            WHEN jsonb_typeof(kf.metadata) = 'object' THEN kf.metadata->>'pause_crawlers'
-            WHEN jsonb_typeof(kf.metadata) = 'string' AND LEFT(BTRIM(kf.metadata #>> '{}'), 1) = '{' THEN ((kf.metadata #>> '{}')::jsonb)->>'pause_crawlers'
-            ELSE NULL
-          END,
-          'false'
-        )) <> 'true'
-        AND LOWER(COALESCE(
-          CASE
-            WHEN jsonb_typeof(kf.metadata) = 'object' THEN kf.metadata->>'is_crawler_paused'
-            WHEN jsonb_typeof(kf.metadata) = 'string' AND LEFT(BTRIM(kf.metadata #>> '{}'), 1) = '{' THEN ((kf.metadata #>> '{}')::jsonb)->>'is_crawler_paused'
-            ELSE NULL
-          END,
-          'false'
-        )) <> 'true'
-        AND LOWER(COALESCE(
-          CASE
-            WHEN jsonb_typeof(kf.metadata) = 'object' THEN kf.metadata->>'block_fleet'
-            WHEN jsonb_typeof(kf.metadata) = 'string' AND LEFT(BTRIM(kf.metadata #>> '{}'), 1) = '{' THEN ((kf.metadata #>> '{}')::jsonb)->>'block_fleet'
-            ELSE NULL
-          END,
-          'false'
-        )) <> 'true'
-        AND LOWER(COALESCE(
-          CASE
-            WHEN jsonb_typeof(kf.metadata) = 'object' THEN kf.metadata->>'block_gha_fleet'
-            WHEN jsonb_typeof(kf.metadata) = 'string' AND LEFT(BTRIM(kf.metadata #>> '{}'), 1) = '{' THEN ((kf.metadata #>> '{}')::jsonb)->>'block_gha_fleet'
-            ELSE NULL
-          END,
-          'false'
-        )) <> 'true'
+        AND ${activeCampaignFolderFilterSql(dbSql, 'kf')}
+        AND (${cleanWorkspaceId}::int IS NULL OR COALESCE(cpgs.workspace_id, kf.workspace_id, 1) = ${cleanWorkspaceId}::int)
         AND (${cleanPinIds}::text[] IS NULL OR cpgs.seed_pin_id = ANY(${cleanPinIds}::text[]))
-        AND (${shardIdx}::int IS NULL OR (ABS(hashtext(cpgs.seed_pin_id::text)::bigint) % ${effectiveShardTot}::int) = ${shardIdx}::int)
+        AND (${shardIdx}::int IS NULL OR ${shardModSql(dbSql, 'cpgs.seed_pin_id', shardIdx ?? 0, effectiveShardTot)})
       ORDER BY cpgs.created_at ASC, cpgs.seed_pin_id ASC
       LIMIT ${safeLimit};
     `;
@@ -1715,16 +1781,44 @@ export async function pruneClusterArbitrageMetrics(dbSql, seedPinId, keepLimit =
   `;
 }
 
+function mergePinGraphCrawlDepth(existingRules, incomingRules) {
+  if (!existingRules) return incomingRules || undefined;
+  if (!incomingRules) return existingRules;
+  const maxPagesA = Number(existingRules.max_pages);
+  const maxPagesB = Number(incomingRules.max_pages);
+  const bestMaxPages = Math.max(
+    Number.isFinite(maxPagesA) && maxPagesA > 0 ? maxPagesA : 0,
+    Number.isFinite(maxPagesB) && maxPagesB > 0 ? maxPagesB : 0
+  );
+  return {
+    ...existingRules,
+    ...(bestMaxPages > 0 ? { max_pages: bestMaxPages } : {})
+  };
+}
+
+function parseOptionalWorkspaceIdEnv(raw = process.env.WORKSPACE_ID) {
+  const s = String(raw || '').trim().toLowerCase();
+  if (!s || s === 'all') return null;
+  if (!/^\d+$/.test(s)) return null;
+  const n = Number(s);
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
+}
+
 /**
  * Main Orchestrator
  */
-async function main() {
+async function main({ signal = null } = {}) {
   console.log(`=============================================================`);
   console.log(`  Pinterest Algorithmic Arbitrage Engine (P2P Cluster Core)  `);
   console.log(`=============================================================`);
 
   // Validate database handle early inside lifecycle try/finally
   getSql();
+
+  const workspaceFilterId = parseOptionalWorkspaceIdEnv(process.env.WORKSPACE_ID);
+  if (workspaceFilterId !== null) {
+    console.log(`[*] Workspace filter active: WORKSPACE_ID=${workspaceFilterId}`);
+  }
 
   let targetPinArg = null;
   const seedIdx = process.argv.indexOf('--seed');
@@ -1773,10 +1867,10 @@ async function main() {
         String(targetPinArg)
           .split(',')
           .map(s => {
-            const m = String(s).match(/\d{10,25}/);
+            const m = String(s).match(/\d{10,30}/);
             return m ? m[0] : s.trim();
           })
-          .filter(id => /^\d{10,25}$/.test(id))
+          .filter(id => /^\d{10,30}$/.test(id))
       )]
     : [];
 
@@ -1814,6 +1908,7 @@ async function main() {
     const existingMap = new Map((existing || []).map(s => [String(s.pin_id), s]));
     const matchedCampaignSeeds = await fetchQueuedCampaignPinGraphSeeds(sql, {
       pinIds: rawIds,
+      workspaceId: workspaceFilterId,
       limit: Math.min(500, Math.max(20, rawIds.length * 5))
     }).catch((err) => {
       console.warn(`[!] Warning loading campaign_pin_graph_seeds for TARGET_PIN_ID override:`, redactSecrets(err?.message || String(err)));
@@ -1834,34 +1929,40 @@ async function main() {
         last_crawled_at: null
       };
       const links = campaignLinksByPin.get(String(id)) || [];
-      return links.length > 0
-        ? {
-            ...baseSeed,
-            workspace_id: baseSeed.workspace_id || links[0].workspace_id,
-            pin_graph_rules: baseSeed.pin_graph_rules || links[0].pin_graph_rules,
-            campaign_links: links
-          }
-        : baseSeed;
+      if (links.length === 0) return baseSeed;
+      const mergedRules = links.reduce(
+        (acc, link) => mergePinGraphCrawlDepth(acc, link.pin_graph_rules),
+        baseSeed.pin_graph_rules || null
+      );
+      return {
+        ...baseSeed,
+        workspace_id: baseSeed.workspace_id || workspaceFilterId || links[0].workspace_id,
+        pin_graph_rules: mergedRules,
+        campaign_links: links
+      };
     });
   } else {
     const effectiveShardTot = (shardTot !== null && !isNaN(shardTot) && shardTot > 0) ? shardTot : 20;
     console.log(`[*] Querying seeds needing crawl (last_crawled_at IS NULL or > 24h old)...`);
-    seedsToProcess = await sqlWithRetry(() => sql`
-      SELECT pin_id, label, is_competitor, velocity, last_crawled_at
-      FROM cluster_seeds
-      WHERE (last_crawled_at IS NULL OR last_crawled_at < NOW() - INTERVAL '24 HOURS')
-        AND (crawl_lease_until IS NULL OR crawl_lease_until < NOW())
-        AND (${shardIdx}::int IS NULL OR (ABS(hashtext(pin_id::text)::bigint) % ${effectiveShardTot}::int) = ${shardIdx}::int)
-      ORDER BY last_crawled_at ASC NULLS FIRST, pin_id ASC
-      LIMIT 100;
-    `);
+    if (workspaceFilterId === null) {
+      seedsToProcess = await sqlWithRetry(() => sql`
+        SELECT pin_id, label, is_competitor, velocity, last_crawled_at
+        FROM cluster_seeds
+        WHERE (last_crawled_at IS NULL OR last_crawled_at < NOW() - INTERVAL '24 HOURS')
+          AND (crawl_lease_until IS NULL OR crawl_lease_until < NOW())
+          AND (${shardIdx}::int IS NULL OR ${shardModSql(sql, 'pin_id', shardIdx ?? 0, effectiveShardTot)})
+        ORDER BY last_crawled_at ASC NULLS FIRST, pin_id ASC
+        LIMIT 100;
+      `);
+    }
 
     const campaignSeeds = await fetchQueuedCampaignPinGraphSeeds(sql, {
       shardIdx,
       shardTotal: effectiveShardTot,
+      workspaceId: workspaceFilterId,
       limit: 100
     }).catch((err) => {
-      console.warn(`[!] Warning loading campaign_pin_graph_seeds:`, err?.message || err);
+      console.warn(`[!] Warning loading campaign_pin_graph_seeds:`, redactSecrets(err?.message || String(err)));
       return [];
     });
 
@@ -1872,12 +1973,14 @@ async function main() {
           INSERT INTO cluster_seeds (pin_id, label, is_competitor, velocity)
           VALUES (${cs.pin_id}, ${cs.label}, false, 0)
           ON CONFLICT (pin_id) DO NOTHING;
-        `).catch(() => {});
+        `).catch((insErr) => {
+          console.warn(`[!] Warning registering campaign seed ${cs.pin_id}: ${redactSecrets(insErr?.message || String(insErr))}`);
+        });
         const existingSeed = existingByPin.get(cs.pin_id);
         if (existingSeed) {
           existingSeed.campaign_links = [...(existingSeed.campaign_links || []), cs];
           existingSeed.workspace_id = existingSeed.workspace_id || cs.workspace_id;
-          existingSeed.pin_graph_rules = existingSeed.pin_graph_rules || cs.pin_graph_rules;
+          existingSeed.pin_graph_rules = mergePinGraphCrawlDepth(existingSeed.pin_graph_rules, cs.pin_graph_rules);
         } else {
           const wrapped = { ...cs, campaign_links: [cs] };
           existingByPin.set(cs.pin_id, wrapped);
@@ -1912,17 +2015,13 @@ async function main() {
         SELECT cgn.seed_pin_id 
         FROM candidate_graph_nodes cgn
         INNER JOIN cluster_seeds cs ON cs.pin_id = cgn.seed_pin_id
-        WHERE (cgn.repins = 0 OR cgn.repins IS NULL OR cgn.saves IS NULL)
-          AND (${shardIdx}::int IS NULL OR (ABS(hashtext(cgn.seed_pin_id::text)::bigint) % ${effectiveShardTot}::int) = ${shardIdx}::int)
+        WHERE (cgn.repins IS NULL OR cgn.saves IS NULL)
+          AND (${shardIdx}::int IS NULL OR ${shardModSql(sql, 'cgn.seed_pin_id', shardIdx ?? 0, effectiveShardTot)})
         GROUP BY cgn.seed_pin_id
         ORDER BY COUNT(*) DESC, cgn.seed_pin_id ASC;
       `);
       if (seedsNeedingEnrichment.length > 0) {
         const enrichmentSlice = seedsNeedingEnrichment;
-        if (enrichmentSlice.length === 0) {
-          console.log(`[+] Shard ${shardIdx + 1}/${effectiveShardTot}: No enrichment seeds assigned. Exiting cleanly.`);
-          return;
-        }
         console.log(`[*] Shard ${shardIdx !== null ? (shardIdx + 1) + '/' + effectiveShardTot : '1/1'}: Discovered ${enrichmentSlice.length} seed(s) with pending deep metrics. Auto-enriching...`);
         const baseHeaders = {
           'accept': 'application/json, text/javascript, */*, q=0.01',
@@ -1931,52 +2030,24 @@ async function main() {
           'x-app-version': CANONICAL_FINGERPRINT.APP_VERSION
         };
         for (const row of enrichmentSlice) {
-          await enrichCandidatesWithPinMetrics(row.seed_pin_id, baseHeaders);
+          if (signal?.aborted) break;
+          await enrichCandidatesWithPinMetrics(row.seed_pin_id, baseHeaders, null, { signal });
         }
       }
     } catch (e) {
-      console.warn(`[!] Auto-enrichment sweep error:`, e.message);
+      console.warn(`[!] Auto-enrichment sweep error:`, redactSecrets(e?.message || String(e)));
     }
     return;
   }
 
   console.log(`[+] Found ${seedsToProcess.length} seed(s) queued for crawling.`);
 
-  let currentSeedLeaseContext = null;
-  const cleanupAndExit = async (signal) => {
-    console.log(`\n[!] Received ${signal}. Terminating cluster intelligence gracefully...`);
-    try {
-      if (currentSeedLeaseContext?.leaseToken && currentSeedLeaseContext?.pinId) {
-        await sqlWithRetry(() => sql`
-          UPDATE cluster_seeds
-          SET crawl_lease_token = NULL,
-              crawl_lease_until = NULL
-          WHERE pin_id = ${currentSeedLeaseContext.pinId} AND crawl_lease_token = ${currentSeedLeaseContext.leaseToken};
-        `).catch(() => {});
-        console.log(`[Graceful Shutdown] Released lease for seed pin ID ${currentSeedLeaseContext.pinId}`);
-      }
-    } catch (_) {
-      // Best-effort row lease release
-    } finally {
-      try {
-        if (lease && typeof lease.stop === 'function') {
-          await lease.stop();
-        }
-      } catch (_) {}
-      try {
-        const sqlToClose = _sql;
-        _sql = null;
-        if (sqlToClose && typeof sqlToClose.end === 'function') {
-          await sqlToClose.end({ timeout: 3 });
-        }
-      } catch (_) {}
-    }
-    process.exit(1);
-  };
-  process.once('SIGINT', () => cleanupAndExit('SIGINT'));
-  process.once('SIGTERM', () => cleanupAndExit('SIGTERM'));
-
   for (const seed of seedsToProcess) {
+    if (signal?.aborted) {
+      console.log(`[!] Shutdown signal received — halting remaining seed crawl loop cleanly.`);
+      break;
+    }
+
     // Atomic row lease acquisition with 15-minute expiry & strict Fail-Closed policy [CAP-16]
     let leaseToken = null;
     let heartbeatTimer = null;
@@ -1991,7 +2062,7 @@ async function main() {
       `);
       leaseToken = leaseRow?.crawl_lease_token || null;
     } catch (lErr) {
-      console.warn(`[RowLease] Warning acquiring lease for seed ${seed.pin_id}:`, lErr.message);
+      console.warn(`[RowLease] Warning acquiring lease for seed ${seed.pin_id}:`, redactSecrets(lErr?.message || String(lErr)));
       leaseToken = null;
     }
 
@@ -2000,22 +2071,21 @@ async function main() {
       continue;
     }
 
-    currentSeedLeaseContext = { pinId: seed.pin_id, leaseToken };
     heartbeatTimer = setInterval(async () => {
       try {
         await sqlWithRetry(() => sql`
           UPDATE cluster_seeds
           SET crawl_lease_until = NOW() + INTERVAL '15 minutes'
           WHERE pin_id = ${seed.pin_id} AND crawl_lease_token = ${leaseToken};
-        `).catch(() => {});
+        `);
       } catch (hbErr) {
-        console.warn(`  [Heartbeat] Lease renewal warning for seed ${seed.pin_id}:`, hbErr?.message);
+        console.warn(`  [Heartbeat] Lease renewal warning for seed ${seed.pin_id}:`, redactSecrets(hbErr?.message || String(hbErr)));
       }
     }, 3 * 60 * 1000);
     if (typeof heartbeatTimer.unref === 'function') heartbeatTimer.unref();
 
     try {
-      const crawlRes = await crawlSeed(seed);
+      const crawlRes = await crawlSeed(seed, { signal });
       const campaignLinks = Array.isArray(seed.campaign_links) ? seed.campaign_links : [];
       for (const link of campaignLinks) {
         const nextStatus = (crawlRes && crawlRes.totalCandidates > 0) ? 'crawled' : 'failed';
@@ -2023,7 +2093,9 @@ async function main() {
           folderId: link.folder_id,
           seedPinId: link.pin_id,
           status: nextStatus
-        }).catch(() => {});
+        }).catch((err) => {
+          console.warn(`[!] Warning updating campaign seed status (${link.folder_id}/${link.pin_id}): ${redactSecrets(err?.message || String(err))}`);
+        });
         if (nextStatus === 'crawled') {
           const trackRes = await recordCampaignRelatedPins(sql, {
             folderId: link.folder_id,
@@ -2031,7 +2103,10 @@ async function main() {
             seedPinId: link.pin_id,
             candidates: crawlRes.candidates || [],
             rules: link.pin_graph_rules || {}
-          }).catch(() => ({ tracked: 0 }));
+          }).catch((err) => {
+            console.warn(`[!] Warning recording campaign related pins (${link.folder_id}/${link.pin_id}): ${redactSecrets(err?.message || String(err))}`);
+            return { tracked: 0 };
+          });
           if (trackRes.tracked > 0) {
             console.log(`[+] Auto-tracked ${trackRes.tracked} related pin(s) into Campaign #${link.folder_id} (auto_trigger_enabled=true).`);
           }
@@ -2045,18 +2120,21 @@ async function main() {
           folderId: link.folder_id,
           seedPinId: link.pin_id,
           status: 'failed'
-        }).catch(() => {});
+        }).catch((statusErr) => {
+          console.warn(`[!] Warning marking failed campaign seed (${link.folder_id}/${link.pin_id}): ${redactSecrets(statusErr?.message || String(statusErr))}`);
+        });
       }
     } finally {
       if (heartbeatTimer) clearInterval(heartbeatTimer);
-      currentSeedLeaseContext = null;
       if (leaseToken) {
         await sqlWithRetry(() => sql`
           UPDATE cluster_seeds
           SET crawl_lease_token = NULL,
               crawl_lease_until = NULL
           WHERE pin_id = ${seed.pin_id} AND crawl_lease_token = ${leaseToken};
-        `).catch(() => {});
+        `).catch((relErr) => {
+          console.warn(`[RowLease] Warning releasing lease for seed ${seed.pin_id}: ${redactSecrets(relErr?.message || String(relErr))}`);
+        });
       }
     }
   }
@@ -2065,33 +2143,34 @@ async function main() {
 }
 
 /**
- * Executes cluster-intelligence inside a guaranteed try/finally block that always stops
- * the InstaBox activity lease and closes the SQL pool on every exit path.
+ * Executes cluster-intelligence inside `runFleetLifecycle`, guaranteeing cooperative signal
+ * handling, InstaBox lease stop, Undici dispatcher close, and SQL pool teardown on every exit path.
  */
 export async function runClusterIntelligenceLifecycle(runFn = main, options = {}) {
-  lease = options.lease || startInstaBoxActivityLease('cluster-intelligence');
-  if (options.sqlClient) {
-    _sql = options.sqlClient;
-  }
-  try {
-    return await runFn();
-  } finally {
-    try {
-      if (lease && typeof lease.stop === 'function') {
-        await lease.stop();
+  const hasInjectedHandles = Boolean(options.sqlClient || options.lease);
+  return runFleetLifecycle(
+    'cluster-intelligence',
+    async ({ sql: fleetSql, dispatcher, signal }) => {
+      _sql = fleetSql;
+      undiciAgent = dispatcher || null;
+      try {
+        return await runFn({ sql: fleetSql, signal, dispatcher });
+      } finally {
+        _sql = null;
+        undiciAgent = null;
       }
-    } catch (_) {}
-    try {
-      const sqlToClose = _sql;
-      _sql = null;
-      if (sqlToClose && typeof sqlToClose.end === 'function') {
-        await sqlToClose.end({ timeout: 3 });
-      }
-    } catch (_) {}
-  }
+    },
+    {
+      sqlClient: options.sqlClient || null,
+      sqlOptions: { applicationName: 'pae-cluster-intelligence' },
+      lease: options.lease || null,
+      setDefaultDispatcher: (!isTestEnv && !hasInjectedHandles) ? setDefaultDispatcher : null,
+      loadEnv: !isTestEnv && !hasInjectedHandles,
+      registerSignalHandlers: !hasInjectedHandles
+    }
+  );
 }
 
-import { fileURLToPath } from 'url';
 const isDirectRun = process.argv[1] && (
   fileURLToPath(import.meta.url) === process.argv[1] ||
   process.argv[1].endsWith('cluster-intelligence.mjs')
@@ -2102,7 +2181,7 @@ if (isDirectRun) {
     try {
       await runClusterIntelligenceLifecycle(main);
     } catch (err) {
-      console.error('[-] Fatal orchestrator error:', err);
+      console.error('[-] Fatal orchestrator error:', redactSecrets(err?.message || String(err)));
       process.exitCode = 1;
     }
     if (process.exitCode) {

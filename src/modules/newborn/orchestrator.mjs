@@ -408,6 +408,7 @@ export async function runNewbornAutoCycle(sql, options = {}) {
     folderId = null,
     workspaceId = null,
     existingRunId = null,
+    settingsOverrides = null,
     routerOptions = {},
     signal = null,
     onProgress = null,
@@ -416,7 +417,11 @@ export async function runNewbornAutoCycle(sql, options = {}) {
   } = options;
 
   const wid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
-  const { settings } = await resolveEffectiveNewbornSettings(sql, { profileId, workspaceId: wid });
+  const { settings } = await resolveEffectiveNewbornSettings(sql, {
+    profileId,
+    overrides: settingsOverrides,
+    workspaceId: wid
+  });
   const schedule = evaluateAutomationSchedule(settings, new Date(nowMs));
   const numericRunId = existingRunId !== null && existingRunId !== undefined && Number(existingRunId) > 0
     ? Number(existingRunId)
@@ -460,6 +465,7 @@ export async function runNewbornAutoCycle(sql, options = {}) {
       folderId,
       workspaceId,
       existingRunId: !runDisc ? numericRunId : null,
+      settingsOverrides,
       routerOptions,
       signal,
       onProgress: !runDisc ? onProgress : null,
@@ -477,6 +483,7 @@ export async function runNewbornAutoCycle(sql, options = {}) {
       folderId,
       workspaceId,
       existingRunId: numericRunId,
+      settingsOverrides,
       routerOptions,
       runType: 'auto_cycle',
       signal,

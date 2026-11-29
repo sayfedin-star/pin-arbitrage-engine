@@ -254,6 +254,32 @@ export async function runNewbornFleetDispatch({ sql, parsedArgs, env = process.e
   const stepSummaryPath = env?.GITHUB_STEP_SUMMARY || null;
 
   let wid = parsePositiveInt(parsedArgs?.workspaceId ?? env?.NEWBORN_WORKSPACE_ID ?? env?.WORKSPACE_ID) || 1;
+  const isScheduledEvent = String(env?.GITHUB_EVENT_NAME || '').toLowerCase() === 'schedule';
+  const effectiveForce = parsedArgs.force || (!isScheduledEvent && parsedArgs.targetMode !== 'auto_cycle');
+  const requestedMode = (parsedArgs.targetMode === 'db_run' || parsedArgs.runId) ? 'db_run' : (parsedArgs.targetMode || 'auto_cycle');
+
+  const matrixTasks = [];
+  let skipReason = '';
+  let resolvedRunId = parsedArgs.runId || null;
+  let resolvedClusterId = parsedArgs.clusterId || null;
+  let preloadedRunRow = null;
+
+  // For `db_run`, load `runRow` FIRST so `wid` is resolved from the DB run before querying settings/watchlist
+  if (requestedMode === 'db_run' && resolvedRunId && sql && typeof sql === 'function') {
+    const rows = await sql`
+      SELECT
+        id, workspace_id, run_type, status, cancel_requested_at, selected_keywords, seed_queries,
+        config_snapshot, shards_total, cluster_id, profile_id, folder_id
+      FROM newborn_runs
+      WHERE id = ${resolvedRunId}
+      LIMIT 1;
+    `;
+    preloadedRunRow = rows?.[0] || null;
+    if (preloadedRunRow?.workspace_id) {
+      wid = parsePositiveInt(preloadedRunRow.workspace_id) || wid;
+    }
+  }
+
   const settings = await getNewbornSettings(sql, { workspaceId: wid });
   const schedule = evaluateAutomationSchedule(settings, new Date(nowMs));
 
@@ -268,37 +294,47 @@ export async function runNewbornFleetDispatch({ sql, parsedArgs, env = process.e
     watchlistCount = Number(cntRows?.[0]?.total || 0);
   }
 
-  const isScheduledEvent = String(env?.GITHUB_EVENT_NAME || '').toLowerCase() === 'schedule';
-  const effectiveForce = parsedArgs.force || (!isScheduledEvent && parsedArgs.targetMode !== 'auto_cycle');
-  const requestedMode = (parsedArgs.targetMode === 'db_run' || parsedArgs.runId) ? 'db_run' : (parsedArgs.targetMode || 'auto_cycle');
-
-  const matrixTasks = [];
-  let skipReason = '';
-  let resolvedRunId = parsedArgs.runId || null;
-  let resolvedClusterId = parsedArgs.clusterId || null;
-
   if (requestedMode === 'db_run') {
     if (!resolvedRunId) {
       skipReason = 'missing_run_id';
     } else if (!sql || typeof sql !== 'function') {
       skipReason = 'database_unavailable';
     } else {
-      const [runRow] = await sql`
-        SELECT
-          id, workspace_id, run_type, status, cancel_requested_at, selected_keywords, seed_queries,
-          config_snapshot, shards_total, cluster_id, profile_id, folder_id
-        FROM newborn_runs
-        WHERE id = ${resolvedRunId}
-        LIMIT 1;
-      `.catch(() => []);
-      if (runRow?.workspace_id) {
-        wid = parsePositiveInt(runRow.workspace_id) || wid;
+      const runRow = preloadedRunRow;
+
+      let folderPaused = false;
+      if (runRow?.folder_id) {
+        const [folderRow] = await sql`
+          SELECT id, metadata
+          FROM keyword_folders
+          WHERE id = ${Number(runRow.folder_id)}
+          LIMIT 1;
+        `;
+        if (folderRow?.metadata) {
+          const meta = typeof folderRow.metadata === 'string'
+            ? (() => { try { return JSON.parse(folderRow.metadata); } catch (_) { return {}; } })()
+            : (folderRow.metadata && typeof folderRow.metadata === 'object' ? folderRow.metadata : {});
+          const statusStr = String(meta?.status || '').trim().toLowerCase();
+          if (
+            statusStr === 'paused' ||
+            statusStr === 'archived' ||
+            meta?.pause_crawlers === true ||
+            meta?.is_crawler_paused === true ||
+            meta?.crawler_paused === true ||
+            meta?.block_fleet === true ||
+            meta?.block_gha_fleet === true
+          ) {
+            folderPaused = true;
+          }
+        }
       }
 
       if (!runRow) {
         skipReason = 'run_not_found';
       } else if (runRow.cancel_requested_at || runRow.status === 'cancelled') {
         skipReason = 'run_cancelled';
+      } else if (folderPaused) {
+        skipReason = 'folder_paused_or_blocked';
       } else if (TERMINAL_RUN_STATUSES.has(String(runRow.status || ''))) {
         skipReason = 'run_already_terminal';
       } else {
@@ -341,7 +377,7 @@ export async function runNewbornFleetDispatch({ sql, parsedArgs, env = process.e
             github_run_url = COALESCE(${githubRunUrl}::text, github_run_url)
           WHERE id = ${resolvedRunId}
             AND status IN ('queued', 'running');
-        `.catch(() => {});
+        `;
 
         for (let w = 0; w < effectiveShards; w++) {
           matrixTasks.push({
@@ -545,6 +581,7 @@ export async function runNewbornFleetWorker({
   parsedArgs,
   env = process.env,
   routerOptions = {},
+  signal = null,
   nowMs = Date.now()
 }) {
   const {
@@ -666,6 +703,7 @@ export async function runNewbornFleetWorker({
       seedQueries: assignment.myQueries,
       seedBoards: assignment.myBoards,
       seedPinIds: assignment.myPinIds,
+      surfaceQueries: assignment.surfaceQueries || null,
       existingRunId: runId,
       shardMode: true,
       shardIndex: effectiveIndex,
@@ -676,6 +714,7 @@ export async function runNewbornFleetWorker({
       folderId: runRow.folder_id ?? null,
       clusterId: runRow.cluster_id ?? clusterId ?? null,
       routerOptions: effectiveRouterOpts,
+      signal,
       nowMs,
       env
     });
@@ -688,6 +727,7 @@ export async function runNewbornFleetWorker({
       workerIndex,
       workerTotal,
       routerOptions: effectiveRouterOpts,
+      signal,
       nowMs,
       env
     });
@@ -699,6 +739,7 @@ export async function runNewbornFleetWorker({
       profileId,
       workspaceId,
       routerOptions: effectiveRouterOpts,
+      signal,
       nowMs,
       env
     });
@@ -714,6 +755,7 @@ export async function runNewbornFleetWorker({
       profileId,
       workspaceId,
       routerOptions: effectiveRouterOpts,
+      signal,
       nowMs,
       env
     });
@@ -725,6 +767,7 @@ export async function runNewbornFleetWorker({
     profileId,
     workspaceId,
     routerOptions: effectiveRouterOpts,
+    signal,
     nowMs,
     env
   });
@@ -748,7 +791,7 @@ export async function runNewbornFleetConsolidate({ sql, parsedArgs = null, env =
       FROM newborn_runs
       WHERE id = ${runId}
       LIMIT 1;
-    `.catch(() => []);
+    `;
 
     if (runRow) {
       wid = parsePositiveInt(runRow.workspace_id) || wid;
@@ -794,7 +837,7 @@ export async function runNewbornFleetConsolidate({ sql, parsedArgs = null, env =
          AND c.pin_id = rc.pin_id
         WHERE rc.run_id = ${runId}
           AND rc.workspace_id = ${wid};
-      `.catch(() => [{ verified_winners: null, golden_pins_count: null }]);
+      `;
 
       const verifiedWinners = authCounts?.verified_winners !== null && authCounts?.verified_winners !== undefined
         ? Number(authCounts.verified_winners)
@@ -862,7 +905,7 @@ export async function runNewbornFleetConsolidate({ sql, parsedArgs = null, env =
           telemetry = ${JSON.stringify(mergedTelemetry)}::jsonb,
           completed_at = NOW()
         WHERE id = ${runId};
-      `.catch(() => {});
+      `;
 
       await stampAutomationRunTimestamp(sql, 'discovery', new Date(nowMs).toISOString(), { workspaceId: wid }).catch(() => {});
       await invalidateEdgeCache('newborn').catch(() => {});
@@ -925,7 +968,7 @@ export async function executeNewbornFleetCli(argv = process.argv.slice(2), optio
 
   return await runFleetLifecycle(
     `newborn-fleet-${parsedArgs.mode}`,
-    async ({ sql }) => {
+    async ({ sql, signal }) => {
       if (parsedArgs.mode === 'dispatch') {
         return await runNewbornFleetDispatch({
           sql,
@@ -947,6 +990,7 @@ export async function executeNewbornFleetCli(argv = process.argv.slice(2), optio
         parsedArgs,
         env,
         routerOptions: options.routerOptions || {},
+        signal,
         nowMs: options.nowMs ?? Date.now()
       });
     },
@@ -976,12 +1020,17 @@ const isDirectRun = Boolean(
 if (isDirectRun) {
   executeNewbornFleetCli()
     .then((res) => {
-      console.log('[+] Newborn Fleet task completed cleanly:', redactSecrets(JSON.stringify({
+      const consolidatedStatus = res?.consolidated_run?.status;
+      console.log('[+] Newborn Fleet task completed:', redactSecrets(JSON.stringify({
         ok: res?.ok ?? res?.success ?? true,
         mode: res?.effectiveMode || res?.run_type || 'done',
+        status: consolidatedStatus || res?.status || 'ok',
         taskCount: res?.taskCount,
         skipReason: res?.skipReason
       })));
+      if (consolidatedStatus === 'failed') {
+        process.exitCode = 1;
+      }
     })
     .catch((err) => {
       console.error('[-] Newborn Fleet fatal error:', redactSecrets(err?.message || String(err)));

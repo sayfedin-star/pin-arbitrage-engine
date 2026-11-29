@@ -5,7 +5,7 @@
  * Holds the process-local `activeKeywordCrawls` mutex singleton and implements `crawlKeywordSERP`.
  */
 
-import { formatPinterestCookie, chunkArray } from '../../utils.mjs';
+import { formatPinterestCookie, chunkArray, Semaphore } from '../../utils.mjs';
 import {
   getStandardPinterestHeaders,
   fetchPinFromPinterest,
@@ -19,10 +19,8 @@ import { autoDiscoverFolderCreatorsForKeyword } from './folders-crud.mjs';
 import { calculateDailyVelocity, isRepinHydrationJump } from '../../lib/math.mjs';
 import { sanitizeVisualAnnotations } from '../../domain/pin-intelligence.mjs';
 import { invalidateGlobalPulseCache } from '../pulse/service.mjs';
-import {
-  insertNewPinsBatch,
-  resavePinsMetricsBatch
-} from '../pins/repository.mjs';
+import { safeWaitUntil } from '../../http/security-and-response.mjs';
+import { ingestPinsBatch } from '../pins/repository.mjs';
 import {
   safeNormalizeMetadata,
   winsorize,
@@ -34,8 +32,8 @@ import {
 } from './settings.mjs';
 import { isCommercialOrAdPin } from './ad-filter.mjs';
 
-// In-Memory Mutex for process-local fast-fail (singleton)
-const activeKeywordCrawls = new Set();
+// In-Memory Mutex for process-local fast-fail (token-owned Map prevents force-restart unlock race)
+const activeKeywordCrawls = new Map();
 
 /**
  * Endpoints 2 & 3: v3_search_pins (BaseSearchResource) & v3_guided_search (Guided Capsules)
@@ -84,11 +82,12 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
 
   if (options.force) force = Boolean(options.force);
 
-  // 1. Process-local fast-fail check and lock acquisition
+  // 1. Process-local fast-fail check and token-owned lock acquisition
   if (activeKeywordCrawls.has(kid) && !force) {
     return { success: false, in_progress: true, message: `Crawl already in progress locally for keyword ID ${kid}` };
   }
-  activeKeywordCrawls.add(kid);
+  const localCrawlLockToken = Symbol(`kw_crawl_${kid}`);
+  activeKeywordCrawls.set(kid, localCrawlLockToken);
 
   let leaseAcquired = false;
   let leaseCommittedInTx = false;
@@ -357,6 +356,8 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
         COALESCE(ump.clean_domain, '') AS domain,
         ump.destination_url,
         ump.creator_username,
+        ump.board_name,
+        COALESCE(ump.metadata, '{}'::jsonb) AS metadata,
         COALESCE(ump.visual_annotations, '[]'::jsonb) AS visual_annotations
       FROM keyword_serp_positions ksp
       JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
@@ -427,6 +428,7 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
           FROM pins_daily_metrics
           WHERE pin_id = ANY(${discoveredPids})
             AND recorded_date < (NOW() AT TIME ZONE 'UTC')::date
+            AND save_count IS NOT NULL
           ORDER BY pin_id, recorded_date DESC;
         `,
         sql`
@@ -459,7 +461,6 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
 
     let rank = 1;
     let topPin = null;
-    const pinVelocities = [];
     const todayDate = new Date();
     const crawlNowIso = todayDate.toISOString();
     let climbedCount = 0;
@@ -498,32 +499,34 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
       const destinationUrl = item.link || '';
       const imageUrl = item.images?.['736x']?.url || item.images?.orig?.url || item.images?.['474x']?.url || item.images?.['236x']?.url || null;
 
-      const rawSaves = Math.max(
-        Number(item.aggregated_pin_data?.aggregated_stats?.saves || 0),
-        Number(item.save_count || 0)
-      );
+      const rawSavesCandidate =
+        item.aggregated_pin_data?.aggregated_stats?.saves ??
+        item.save_count ??
+        null;
       const hasExplicitItemSaves = Boolean(
-        rawSaves > 0 && (
-          item.aggregated_pin_data?.aggregated_stats?.saves !== undefined ||
-          item.save_count !== undefined
-        )
+        rawSavesCandidate !== null &&
+        rawSavesCandidate !== undefined &&
+        String(rawSavesCandidate).trim() !== '' &&
+        Number.isFinite(Number(rawSavesCandidate))
       );
+      const rawSaves = hasExplicitItemSaves ? Math.max(0, Number(rawSavesCandidate)) : 0;
 
-      let reactions = 0;
-      if (item.reaction_counts && typeof item.reaction_counts === 'object') {
-        for (const v of Object.values(item.reaction_counts)) {
+      // Preserve plain breakdown object in `metadata.reactions` and scalar total in `reaction_count`
+      const reactionsObj = {};
+      let reactionCount = 0;
+      if (item.reaction_counts && typeof item.reaction_counts === 'object' && !Array.isArray(item.reaction_counts)) {
+        for (const [k, v] of Object.entries(item.reaction_counts)) {
           const num = Number(v);
-          if (!isNaN(num) && num > 0) reactions += num;
+          if (Number.isFinite(num) && num >= 0) {
+            reactionsObj[k] = Math.round(num);
+            if (k !== 'total') reactionCount += Math.round(num);
+          }
         }
       }
-      if (reactions === 0) {
-        reactions = Number(
-          item.reaction_counts?.['1'] ||
-          item.reaction_counts?.['like'] ||
-          item.reaction_counts?.['heart'] ||
-          item.reaction_counts?.['total'] ||
-          0
-        );
+      if (reactionCount === 0 && item.total_reaction_count != null && Number.isFinite(Number(item.total_reaction_count))) {
+        reactionCount = Math.max(0, Math.round(Number(item.total_reaction_count)));
+      } else if (reactionCount === 0 && item.reaction_counts?.total != null && Number.isFinite(Number(item.reaction_counts.total))) {
+        reactionCount = Math.max(0, Math.round(Number(item.reaction_counts.total)));
       }
       // Strictly keep authentic saves separate from reactions so save_count is never polluted by reaction_counts
       const saves = rawSaves;
@@ -586,11 +589,11 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
       // Time-Normalized: Divides delta by pure UTC calendar days via calculateDailyVelocity SSOT
       let velocity = null;
       if (confirmedSaves !== null) {
-        if (baselineMap.has(pinId)) {
+        if (baselineMap.has(pinId) && baseSavesForPin !== null) {
           const baseDateStr = (baseEntryForPin && typeof baseEntryForPin === 'object') ? baseEntryForPin.date : null;
           velocity = calculateDailyVelocity({
             currentSaves: confirmedSaves,
-            baselineSaves: baseSavesForPin != null ? baseSavesForPin : 0,
+            baselineSaves: baseSavesForPin,
             repinCount: confirmedRepins != null ? confirmedRepins : 0,
             currentRepins: confirmedRepins != null ? confirmedRepins : 0,
             baselineRepins: (baseEntryForPin && typeof baseEntryForPin === 'object' && baseEntryForPin.repins != null) ? Number(baseEntryForPin.repins) : 0,
@@ -623,7 +626,6 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
       if (velocity !== null) {
         // Sanity bound to protect against malicious bot-farm spikes
         velocity = Math.min(velocity, 25000);
-        pinVelocities.push(velocity);
       }
 
       // Classify pin format & aspect ratio (PinArchive Parity)
@@ -705,8 +707,14 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
       const repinDaysElapsed = resolvedBaselineDateStr
         ? Math.max(1, Math.round((new Date(crawlNowIso.slice(0, 10) + 'T00:00:00Z').getTime() - new Date(resolvedBaselineDateStr + 'T00:00:00Z').getTime()) / 86400000))
         : 1;
+      const initialRepinJump = (confirmedRepins !== null && baseRepinsForPin !== null)
+        ? isRepinHydrationJump(
+            { save_count: baseSavesForPin ?? 0, repin_count: baseRepinsForPin },
+            { save_count: confirmedSaves ?? 0, repin_count: confirmedRepins }
+          )
+        : false;
       const deltaRepins24h = (confirmedRepins !== null && baseRepinsForPin !== null)
-        ? Math.round(Math.max(0, confirmedRepins - baseRepinsForPin) / repinDaysElapsed)
+        ? (initialRepinJump ? 0 : Math.round(Math.max(0, confirmedRepins - baseRepinsForPin) / repinDaysElapsed))
         : null;
 
       preparedPins.push({
@@ -722,6 +730,7 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
         has_explicit_saves: hasExplicitItemSaves,
         repin_count: confirmedRepins,
         comment_count: confirmedComments,
+        reaction_count: reactionCount,
         daily_save_velocity: velocity,
         daily_repin_velocity: deltaRepins24h,
         delta_repins_24h: deltaRepins24h,
@@ -754,7 +763,8 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
           breakout_score: Math.round((confirmedSaves / Math.max(1, pinAgeDays ?? 7)) * 10),
           pin_age_days: pinAgeDays,
           pinner,
-          reactions,
+          reactions: reactionsObj,
+          reaction_count: reactionCount,
           board_name: boardName,
           alt_text: (item.closeup_unified_description || item.description || '').slice(0, 500),
           is_deep_hydrated: false
@@ -764,18 +774,16 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
       rank++;
     }
 
-    // Pre-index preparedPins by pin_id and index for O(1) lookups across Pidgets chunks & top enrichment
+    // Pre-index preparedPins by pin_id for O(1) lookups across Pidgets chunks & top enrichment
     const preparedPinById = new Map();
-    const preparedPinIndexMap = new Map();
     for (let i = 0; i < preparedPins.length; i++) {
       const pinObj = preparedPins[i];
       if (pinObj?.pin_id) preparedPinById.set(String(pinObj.pin_id), pinObj);
-      preparedPinIndexMap.set(pinObj, i);
     }
 
     // Batch Pidgets SERP Pre-Enrichment (LND-801)
     // Skip when skip_top_enrich is true (Phase 1A fleet harvest), because Phase 1B runs unified 50x Pidgets telemetry
-    // and Phase 1A intentionally omits resavePinsMetricsBatch for existing SERP pins.
+    // and Phase 1A intentionally omits updating existing SERP pins.
     if (!options.skip_top_enrich && typeof fetchPinsBatchFromPidgets === 'function' && preparedPins.length > 0) {
       const allPinIds = preparedPins.map(p => p.pin_id).filter(Boolean);
       for (const chunk of chunkArray(allPinIds, 50)) {
@@ -788,7 +796,7 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
               const p = preparedPinById.get(pidStr);
               if (!p) continue;
               const pData = pidgetsMap.get(pidStr);
-              if (!pData || pData.is_missing) continue;
+              if (!pData || pData.is_missing || pData.is_transient_error) continue;
 
               const pidgetSaves = (pData.saves !== undefined && pData.saves !== null) ? Number(pData.saves) : ((pData.save_count !== undefined && pData.save_count !== null) ? Number(pData.save_count) : null);
               const pidgetRepins = (pData.repins !== undefined && pData.repins !== null) ? Number(pData.repins) : ((pData.repin_count !== undefined && pData.repin_count !== null) ? Number(pData.repin_count) : null);
@@ -810,8 +818,8 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
 
               // Recalculate daily save velocity against baseline using calculateDailyVelocity to prevent hydration jumps (LND-801)
               const baseEntry = baselineMap.get(p.pin_id);
-              if (baseEntry !== undefined && baseEntry !== null) {
-                const baseSavesNum = (typeof baseEntry === 'object') ? Number(baseEntry.saves || 0) : Number(baseEntry || 0);
+              if (baseEntry !== undefined && baseEntry !== null && baseEntry.saves != null) {
+                const baseSavesNum = Number(baseEntry.saves);
                 const baseDateRaw = (typeof baseEntry === 'object' && baseEntry.date) ? new Date(baseEntry.date) : baselineSnapshotDate;
                 const baseRepinsNum = (baseEntry && typeof baseEntry === 'object' && baseEntry.repins != null) ? Number(baseEntry.repins) : Number(p.metadata?.baseline_repins || 0);
                 const newVel = calculateDailyVelocity({
@@ -825,7 +833,7 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
                   maxCap: 25000
                 });
                 p.daily_save_velocity = newVel;
-                if (baseRepinsNum > 0 && p.repin_count >= baseRepinsNum) {
+                if (p.repin_count !== null && p.repin_count !== undefined && baseRepinsNum !== null) {
                   const baseDateStr = baseDateRaw instanceof Date && !isNaN(baseDateRaw) ? baseDateRaw.toISOString().slice(0, 10) : null;
                   const gapDays = baseDateStr ? Math.max(1, Math.round((new Date(new Date().toISOString().slice(0, 10) + 'T00:00:00Z').getTime() - new Date(baseDateStr + 'T00:00:00Z').getTime()) / 86400000)) : 1;
                   const repinJump = isRepinHydrationJump(
@@ -835,10 +843,6 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
                   const computedRepinDelta = repinJump ? 0 : Math.round(Math.max(0, p.repin_count - baseRepinsNum) / gapDays);
                   p.delta_repins_24h = computedRepinDelta;
                   p.daily_repin_velocity = computedRepinDelta;
-                }
-                const pIdxInPrepared = preparedPinIndexMap.get(p);
-                if (pIdxInPrepared !== undefined) {
-                  pinVelocities[pIdxInPrepared] = newVel;
                 }
                 if (p.metadata) {
                   p.metadata.prev_save_count = baseSavesNum;
@@ -856,14 +860,15 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
       }
     }
 
-    // Enrich top 10 ranking pins + up to 10 detected breakout candidates with verified live deep metrics via fetchPinFromPinterest
+    // Enrich top 10 ranking pins + up to 10 detected breakout candidates with verified live deep metrics via fetchPinFromPinterest (bounded concurrency Semaphore(5))
     const skipTopEnrich = Boolean(options.skip_top_enrich);
     const topSlice = skipTopEnrich ? [] : preparedPins.slice(0, 10);
     const topSliceSet = new Set(topSlice);
     const breakoutSlice = skipTopEnrich ? [] : preparedPins.filter(p => p.metadata?.is_breakout_candidate && !topSliceSet.has(p)).slice(0, 10);
     const topToEnrich = [...topSlice, ...breakoutSlice];
     if (topToEnrich.length > 0) {
-      await Promise.allSettled(topToEnrich.map(async (p) => {
+      const enrichSem = new Semaphore(5);
+      await Promise.allSettled(topToEnrich.map((p) => enrichSem.run(async () => {
         try {
           const detail = await fetchPinFromPinterest(p.pin_id, cookie);
           const scraped = detail?.pin || detail;
@@ -885,14 +890,15 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
             const enrichedSharesNum = Number(scraped.shares ?? scraped.share_count ?? 0);
             const enrichedShares = Number.isFinite(enrichedSharesNum) ? Math.max(0, enrichedSharesNum) : 0;
 
-            if (enrichedSaves !== null && (enrichedSaves > 0 || scraped.has_explicit_saves || p.save_count != null)) {
-              p.save_count = p.save_count != null ? Math.max(Number(p.save_count), enrichedSaves) : enrichedSaves;
+            if (enrichedSaves !== null && (enrichedSaves > 0 || scraped.has_explicit_saves)) {
+              p.save_count = enrichedSaves;
+              p.has_explicit_saves = true;
             }
-            if (enrichedRepins !== null && (enrichedRepins > 0 || (hasExplicitEnrichedRepins && (p.repin_count == null || Number(p.repin_count) === 0)))) {
-              p.repin_count = p.repin_count != null ? Math.max(Number(p.repin_count), enrichedRepins) : enrichedRepins;
+            if (enrichedRepins !== null && (enrichedRepins > 0 || hasExplicitEnrichedRepins)) {
+              p.repin_count = enrichedRepins;
             }
             if (enrichedComments !== null) {
-              p.comment_count = p.comment_count != null ? Math.max(Number(p.comment_count), enrichedComments) : enrichedComments;
+              p.comment_count = enrichedComments;
             }
             const scrapedCandidateTitle = String(scraped.title || scraped.seo_title || '').trim();
             if (scrapedCandidateTitle && !isSyntheticPinTitle(scrapedCandidateTitle) && (!p.title || isSyntheticPinTitle(p.title))) {
@@ -956,8 +962,8 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
 
             // Recalculate daily save velocity against baseline using calculateDailyVelocity to prevent hydration jumps (LND-801)
             const baseEntry = baselineMap.get(p.pin_id);
-            if (baseEntry !== undefined && baseEntry !== null) {
-              const baseSavesNum = (typeof baseEntry === 'object') ? Number(baseEntry.saves || 0) : Number(baseEntry || 0);
+            if (baseEntry !== undefined && baseEntry !== null && baseEntry.saves != null) {
+              const baseSavesNum = Number(baseEntry.saves);
               const baseDateRaw = (typeof baseEntry === 'object' && baseEntry.date) ? new Date(baseEntry.date) : baselineSnapshotDate;
               const baseRepinsNum = (baseEntry && typeof baseEntry === 'object' && baseEntry.repins != null) ? Number(baseEntry.repins) : Number(p.metadata?.baseline_repins || 0);
               const newVel = calculateDailyVelocity({
@@ -972,7 +978,7 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
                 maxCap: 25000
               });
               p.daily_save_velocity = newVel;
-              if (baseRepinsNum > 0 && p.repin_count >= baseRepinsNum) {
+              if (p.repin_count !== null && p.repin_count !== undefined && baseRepinsNum !== null) {
                 const baseDateStr = baseDateRaw instanceof Date && !isNaN(baseDateRaw) ? baseDateRaw.toISOString().slice(0, 10) : null;
                 const gapDays = baseDateStr ? Math.max(1, Math.round((new Date(new Date().toISOString().slice(0, 10) + 'T00:00:00Z').getTime() - new Date(baseDateStr + 'T00:00:00Z').getTime()) / 86400000)) : 1;
                 const repinJump = isRepinHydrationJump(
@@ -982,10 +988,6 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
                 const computedRepinDelta = repinJump ? 0 : Math.round(Math.max(0, p.repin_count - baseRepinsNum) / gapDays);
                 p.delta_repins_24h = computedRepinDelta;
                 p.daily_repin_velocity = computedRepinDelta;
-              }
-              const pIdxInPrepared = preparedPinIndexMap.get(p);
-              if (pIdxInPrepared !== undefined) {
-                pinVelocities[pIdxInPrepared] = newVel;
               }
               if (p.metadata) {
                 p.metadata.prev_save_count = (newVel === 0 && (baseSavesNum === 0 || Math.abs(baseSavesNum - Number(p.repin_count || 0)) <= Math.max(50, Number(p.repin_count || 0) * 0.03)))
@@ -1001,7 +1003,7 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
         } catch (_) {
           // Fail-safe: keep BaseSearchResource fallback metrics if enrichment fails
         }
-      }));
+      })));
     }
 
     // PHASE 3: DYNAMIC SERP CIRCUIT BREAKER
@@ -1091,10 +1093,13 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
       };
     }
 
-    // Statistical Winsorization (95th percentile upper clamp) to eliminate bot-farm metric distortion
-    const robustVelocities = winsorize(pinVelocities, 0.95);
+    // Statistical Winsorization (95th percentile upper clamp) computed directly from finalized preparedPins (zero sparse-array NaN risk)
+    const validVelocities = preparedPins
+      .map((p) => Number(p?.daily_save_velocity))
+      .filter((v) => Number.isFinite(v) && v >= 0);
+    const robustVelocities = winsorize(validVelocities, 0.95);
     const robustTotalVelocity = robustVelocities.reduce((acc, v) => acc + v, 0);
-    const avgVelocity = crawledCount > 0 ? Number((robustTotalVelocity / crawledCount).toFixed(2)) : 0;
+    const avgVelocity = robustVelocities.length > 0 ? Number((robustTotalVelocity / robustVelocities.length).toFixed(2)) : 0;
 
     // Track 14-day historical daily average velocity points for trend sparklines
     const baseMetadata = safeNormalizeMetadata(keywordRow.metadata);
@@ -1139,23 +1144,16 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
     const txBatch = [];
 
     if (!isSuspectedIncompleteCrawl && (preparedPins.length > 0 || droppedOutList.length > 0)) {
-      const newSerpPins = [];
-      const existingSerpPins = [];
+      const pinsToIngest = [];
       for (const p of preparedPins) {
         const pid = String(p.pin_id || '');
         if (!pid) continue;
-        const enrichedPin = { ...p, keyword_id: kid, is_displaced: false };
-        if (!immediateMap.has(pid) && !globalSavesMap.has(pid)) {
-          newSerpPins.push(enrichedPin);
-        } else {
-          existingSerpPins.push(enrichedPin);
-        }
+        const isExistingPin = immediateMap.has(pid) || globalSavesMap.has(pid);
+        if (options?.skip_top_enrich && isExistingPin) continue;
+        pinsToIngest.push({ ...p, keyword_id: kid, is_displaced: false });
       }
-      if (newSerpPins.length > 0) {
-        txBatch.push((db) => insertNewPinsBatch(db, newSerpPins, 'keyword', { inTransaction: true, skipSerpUpsert: true }));
-      }
-      if (existingSerpPins.length > 0 && !options?.skip_top_enrich) {
-        txBatch.push((db) => resavePinsMetricsBatch(db, existingSerpPins, { inTransaction: true, skipSerpUpsert: true }));
+      if (pinsToIngest.length > 0) {
+        txBatch.push((db) => ingestPinsBatch(db, pinsToIngest, { pillar: 'keyword', inTransaction: true, skipSerpUpsert: true }));
       }
     }
 
@@ -1237,7 +1235,7 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
             is_displaced = TRUE,
             last_known_rank = COALESCE(keyword_serp_positions.rank_position, keyword_serp_positions.last_known_rank),
             rank_position = NULL,
-            displaced_date = COALESCE(keyword_serp_positions.displaced_date, (NOW() AT TIME ZONE 'UTC')::date),
+            displaced_date = COALESCE(keyword_serp_positions.displaced_date, NOW()),
             vacuum_opportunity_score = (
               SELECT
                 LEAST(100, GREATEST(10, ROUND(
@@ -1247,7 +1245,7 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
                   + LEAST(25, ast.domainless_top10 * 8)
                   -- 3. Stagnation / save competition ratio: up to 20 points
                   + LEAST(20, ROUND(15.0 * (COALESCE(ump.save_count, 0)::numeric / GREATEST(100, ast.median_saves))))
-                )))::smallint
+                )))::double precision
               FROM active_top10_stats ast
               LEFT JOIN universal_master_pins ump ON ump.pin_id = keyword_serp_positions.pin_id
             ),
@@ -1307,7 +1305,7 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
         updated_at = NOW(),
         metadata = ${JSON.stringify(updatedMetadata)}::jsonb
       WHERE id = ${kid}
-        AND (crawl_lease_token = ${effectiveToken}::uuid OR crawl_lease_token IS NULL);
+        AND crawl_lease_token = ${effectiveToken}::uuid;
     `);
 
     // [INVARIANT: ATOMIC-TRANSACTION-BUILDER]
@@ -1336,16 +1334,19 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
     }
     leaseCommittedInTx = true;
 
-    // Auto-discover newly ranked creators into tracking folders if enabled (R3)
-    autoDiscoverFolderCreatorsForKeyword(sql, kid).catch(err => {
-      console.warn(`[crawlKeywordSERP] Auto-discover folder creators warning for keyword ${kid}:`, err?.message);
-    });
+    // Auto-discover newly ranked creators into tracking folders if enabled (R3) via tracked safeWaitUntil
+    safeWaitUntil(
+      ctxObj,
+      () => autoDiscoverFolderCreatorsForKeyword(sql, kid),
+      `autoDiscoverFolderCreators:${kid}`
+    );
 
     // Invalidate Global 24h Pulse Cache upon crawl completion
     invalidateGlobalPulseCache(envObj, ctxObj).catch(() => {});
 
     return {
       success: true,
+      ...(isSuspectedIncompleteCrawl ? { incomplete: true } : {}),
       keyword: keywordRow.keyword,
       crawled_pins: crawledCount,
       top_pin: topPin,
@@ -1361,8 +1362,10 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
       }
     };
   } finally {
-    // Release process-local mutex
-    activeKeywordCrawls.delete(kid);
+    // Release process-local mutex ONLY if we still own it (prevents force-restart unlock race)
+    if (activeKeywordCrawls.get(kid) === localCrawlLockToken) {
+      activeKeywordCrawls.delete(kid);
+    }
 
     // If this node acquired the lease and transaction failed or aborted early, heal scalar crawl_lease_until
     if (leaseAcquired && !leaseCommittedInTx && !skipLeaseRelease) {

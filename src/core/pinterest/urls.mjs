@@ -5,7 +5,7 @@
  * and pin.it Shortlink Redirect Resolver.
  */
 
-import { sanitizeDestinationUrl } from './pins.mjs';
+import { sanitizeDestinationUrl } from './pin-metrics.mjs';
 import { PINTEREST_PAGE_HEADERS, getDefaultDispatcher, pinterestFetch } from './client.mjs';
 
 /**
@@ -66,7 +66,8 @@ export async function fetchUrlGlobalSaves(rawUrl, options = {}) {
         ...PINTEREST_PAGE_HEADERS,
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
       },
-      signal: AbortSignal.timeout(timeoutMs),
+      timeoutMs,
+      signal: options.signal,
       dispatcher
     });
 
@@ -130,7 +131,8 @@ export async function resolvePinterestShortlink(inputUrlOrSlug, options = {}) {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
       },
       redirect: 'manual',
-      signal: AbortSignal.timeout(timeoutMs),
+      timeoutMs,
+      signal: options.signal,
       dispatcher
     });
 
@@ -138,7 +140,7 @@ export async function resolvePinterestShortlink(inputUrlOrSlug, options = {}) {
     if (res.body) await res.body.cancel().catch(() => {});
 
     if (location) {
-      const pinMatch = location.match(/\/pin\/(\d+)\//);
+      const pinMatch = location.match(/\/pin\/(\d{10,30})(?:\/|[?#]|$)/);
       if (pinMatch && pinMatch[1]) {
         return {
           ok: true,

@@ -66,7 +66,8 @@ export function parseDomainEnrichArgs(argv = process.argv.slice(2), env = proces
 export async function runDomainWhoisEnrich(sql, {
   batchSize = 25,
   concurrency = 4,
-  maxTotal = Infinity
+  maxTotal = Infinity,
+  signal = null
 } = {}) {
   console.log('==============================================================');
   console.log('🚀 Universal Domain Intelligence Global Age Verification Engine');
@@ -87,46 +88,35 @@ export async function runDomainWhoisEnrich(sql, {
     return { processed: 0, resolved: 0, failed: 0 };
   }
 
-  let isInterrupted = false;
-  const sigintHandler = () => {
-    console.log('\n[!] Gracefully pausing after current batch completes...');
-    isInterrupted = true;
-  };
-  process.once('SIGINT', sigintHandler);
-
   const startTime = Date.now();
   let totalProcessedThisRun = 0;
   let totalResolvedThisRun = 0;
   let totalFailedThisRun = 0;
 
-  try {
-    while (!isInterrupted && totalProcessedThisRun < maxTotal) {
-      const batchRes = await enrichNextUncheckedBatch(sql, { batchSize, concurrency });
-      if (!batchRes || batchRes.batch_size === 0 || batchRes.is_complete) {
-        break;
-      }
-
-      totalProcessedThisRun += batchRes.enriched;
-      totalResolvedThisRun += batchRes.resolved;
-      totalFailedThisRun += batchRes.failed;
-
-      const currentStats = batchRes.stats || await getDatabaseEnrichmentStats(sql);
-      const elapsedSec = Math.max(1, (Date.now() - startTime) / 1000);
-      const rate = (totalProcessedThisRun / elapsedSec).toFixed(1);
-      const pBar = renderProgressBar(currentStats.checked_domains, currentStats.total_domains);
-
-      process.stdout.write(
-        `\r${pBar} | Run: +${totalProcessedThisRun} (🌱 ${totalResolvedThisRun} / 🔒 ${totalFailedThisRun}) | ${rate} dom/s`
-      );
-
-      if (currentStats.unchecked_domains === 0) {
-        break;
-      }
-
-      await new Promise(r => setTimeout(r, 400));
+  while (!signal?.aborted && totalProcessedThisRun < maxTotal) {
+    const batchRes = await enrichNextUncheckedBatch(sql, { batchSize, concurrency });
+    if (!batchRes || batchRes.batch_size === 0 || batchRes.is_complete) {
+      break;
     }
-  } finally {
-    process.removeListener('SIGINT', sigintHandler);
+
+    totalProcessedThisRun += batchRes.enriched;
+    totalResolvedThisRun += batchRes.resolved;
+    totalFailedThisRun += batchRes.failed;
+
+    const currentStats = batchRes.stats || await getDatabaseEnrichmentStats(sql);
+    const elapsedSec = Math.max(1, (Date.now() - startTime) / 1000);
+    const rate = (totalProcessedThisRun / elapsedSec).toFixed(1);
+    const pBar = renderProgressBar(currentStats.checked_domains, currentStats.total_domains);
+
+    process.stdout.write(
+      `\r${pBar} | Run: +${totalProcessedThisRun} (🌱 ${totalResolvedThisRun} / 🔒 ${totalFailedThisRun}) | ${rate} dom/s`
+    );
+
+    if (currentStats.unchecked_domains === 0 || signal?.aborted) {
+      break;
+    }
+
+    await sleep(400);
   }
 
   console.log('\n--------------------------------------------------------------');
@@ -155,7 +145,8 @@ export async function runDomainWhoisEnrich(sql, {
 export async function runDomainAdsEnrich(sql, {
   concurrency = 3,
   maxTotal = Infinity,
-  forceRefresh = false
+  forceRefresh = false,
+  signal = null
 } = {}) {
   console.log('='.repeat(80));
   console.log('💰 GLOBAL AD NETWORK & MONETIZATION INTELLIGENCE RUNNER');
@@ -174,38 +165,26 @@ export async function runDomainAdsEnrich(sql, {
   console.log('-'.repeat(80));
 
   const candidateRows = await sql`
-    WITH all_candidates AS (
+    WITH pin_visibility AS (
       SELECT
-        ump.clean_domain,
-        SUM(GREATEST(0, (51 - COALESCE(ksp.rank_position, 50))))::bigint AS visibility_score,
-        SUM(COALESCE(ump.save_count, 0))::bigint AS total_saves
-      FROM keyword_serp_positions ksp
-      JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
-      WHERE ump.clean_domain IS NOT NULL AND ump.clean_domain <> ''
-      GROUP BY ump.clean_domain
-
-      UNION ALL
-
-      SELECT
-        ump.clean_domain,
-        0::bigint AS visibility_score,
-        SUM(COALESCE(ump.save_count, 0))::bigint AS total_saves
-      FROM universal_master_pins ump
-      WHERE ump.clean_domain IS NOT NULL AND ump.clean_domain <> ''
-      GROUP BY ump.clean_domain
+        pin_id,
+        SUM(GREATEST(0, (51 - COALESCE(rank_position, 50))))::bigint AS visibility_score
+      FROM keyword_serp_positions
+      GROUP BY pin_id
     ),
     aggregated AS (
       SELECT
-        clean_domain AS domain,
-        SUM(visibility_score)::bigint AS visibility_score,
-        SUM(total_saves)::bigint AS total_saves
-      FROM all_candidates
-      WHERE clean_domain IS NOT NULL
-        AND clean_domain <> ''
-        AND clean_domain LIKE '%.%'
-        AND clean_domain NOT LIKE '% %'
-        AND LENGTH(clean_domain) >= 4
-      GROUP BY clean_domain
+        ump.clean_domain AS domain,
+        COALESCE(SUM(pv.visibility_score), 0)::bigint AS visibility_score,
+        SUM(COALESCE(ump.save_count, 0))::bigint AS total_saves
+      FROM universal_master_pins ump
+      LEFT JOIN pin_visibility pv ON pv.pin_id = ump.pin_id
+      WHERE ump.clean_domain IS NOT NULL
+        AND ump.clean_domain <> ''
+        AND ump.clean_domain LIKE '%.%'
+        AND ump.clean_domain NOT LIKE '% %'
+        AND LENGTH(ump.clean_domain) >= 4
+      GROUP BY ump.clean_domain
     )
     SELECT agg.domain
     FROM aggregated agg
@@ -221,9 +200,11 @@ export async function runDomainAdsEnrich(sql, {
     LIMIT ${Number.isFinite(maxTotal) ? maxTotal : 500};
   `;
 
-  const domainList = candidateRows
-    .map(r => normalizeCleanDomain(r.domain))
-    .filter(Boolean);
+  const domainList = Array.from(new Set(
+    candidateRows
+      .map(r => normalizeCleanDomain(r.domain))
+      .filter(Boolean)
+  ));
 
   const totalToEnrich = domainList.length;
   console.log(`[*] Discovered ${totalToEnrich} candidate domains pending ad network enrichment.`);
@@ -247,12 +228,17 @@ export async function runDomainAdsEnrich(sql, {
   const startTime = Date.now();
 
   for (let i = 0; i < domainList.length; i += concurrency) {
+    if (signal?.aborted) {
+      console.log('[!] Shutdown signal received — pausing ad network enrichment cleanly.');
+      break;
+    }
     const chunk = domainList.slice(i, i + concurrency);
     const chunkResults = await Promise.all(
       chunk.map(async (domain) => {
         try {
           return await fetchAndCacheDomainAdNetwork(sql, domain, { forceRefresh });
-        } catch (_) {
+        } catch (err) {
+          console.warn(`  [!] Ad network check failed for ${domain}: ${err?.message || String(err)}`);
           return { domain, current_ad_network: 'failed' };
         }
       })
@@ -280,7 +266,7 @@ export async function runDomainAdsEnrich(sql, {
     const bar = renderProgressBar(processedCount, totalToEnrich);
     process.stdout.write(`\r[*] Progress: ${bar} | Elapsed: ${elapsedSec}s\n`);
 
-    if (i + concurrency < domainList.length) {
+    if (i + concurrency < domainList.length && !signal?.aborted) {
       await sleep(randomJitterMs(200, 450));
     }
   }
@@ -312,18 +298,32 @@ export async function runDomainRollupRefresh(sql) {
   const startTime = Date.now();
   const res = await refreshDomainIntelligenceRollup(sql);
 
+  let mvRefreshed = false;
   try {
-    console.log('[DomainRollup] Refreshing mv_pulse_24h_summary...');
+    console.log('[DomainRollup] Refreshing mv_pulse_24h_summary (concurrent mode)...');
     await sql`REFRESH MATERIALIZED VIEW CONCURRENTLY public.mv_pulse_24h_summary;`;
-    await sql`VACUUM public.mv_pulse_24h_summary;`;
-    console.log('[DomainRollup] Successfully refreshed and vacuumed mv_pulse_24h_summary.');
-  } catch (_) {
+    mvRefreshed = true;
+    console.log('[DomainRollup] Successfully refreshed mv_pulse_24h_summary.');
+  } catch (err) {
+    const msg = String(err?.message || '');
+    if (/has not been populated|cannot refresh.*concurrently|unique index/i.test(msg)) {
+      try {
+        await sql`REFRESH MATERIALIZED VIEW public.mv_pulse_24h_summary;`;
+        mvRefreshed = true;
+        console.log('[DomainRollup] Refreshed mv_pulse_24h_summary (standard fallback mode).');
+      } catch (fallbackErr) {
+        console.warn('[DomainRollup] Notice: mv_pulse_24h_summary standard refresh skipped:', fallbackErr?.message || String(fallbackErr));
+      }
+    } else {
+      console.warn('[DomainRollup] Notice: mv_pulse_24h_summary refresh skipped:', msg);
+    }
+  }
+
+  if (mvRefreshed) {
     try {
-      await sql`REFRESH MATERIALIZED VIEW public.mv_pulse_24h_summary;`;
-      await sql`VACUUM public.mv_pulse_24h_summary;`;
-      console.log('[DomainRollup] Refreshed and vacuumed mv_pulse_24h_summary (standard mode).');
-    } catch (e) {
-      console.warn('[DomainRollup] Notice: mv_pulse_24h_summary refresh skipped:', e.message);
+      await sql`ANALYZE public.mv_pulse_24h_summary;`;
+    } catch (analyzeErr) {
+      console.warn('[DomainRollup] Notice: ANALYZE mv_pulse_24h_summary skipped:', analyzeErr?.message || String(analyzeErr));
     }
   }
 
@@ -338,26 +338,28 @@ export async function runDomainRollupRefresh(sql) {
 export async function runDomainEnrich(argv = process.argv.slice(2), options = {}) {
   const env = options.env || process.env;
   const parsed = parseDomainEnrichArgs(argv, env);
-  const needsExtendedTimeout = parsed.mode === 'rollup' || parsed.mode === 'all';
+  const needsExtendedTimeout = parsed.mode === 'ads' || parsed.mode === 'rollup' || parsed.mode === 'all';
   const sqlOptions = needsExtendedTimeout
     ? { connection: { statement_timeout: 120000 } }
     : undefined;
 
   return runFleetLifecycle(
     `domain-enrich-${parsed.mode}`,
-    async ({ sql }) => {
+    async ({ sql, signal }) => {
       if (parsed.mode === 'whois') {
         return runDomainWhoisEnrich(sql, {
           batchSize: parsed.whoisBatchSize,
           concurrency: parsed.whoisConcurrency,
-          maxTotal: parsed.maxTotal
+          maxTotal: parsed.maxTotal,
+          signal
         });
       }
       if (parsed.mode === 'ads') {
         return runDomainAdsEnrich(sql, {
           concurrency: parsed.adsConcurrency,
           maxTotal: parsed.maxTotal,
-          forceRefresh: parsed.forceRefresh
+          forceRefresh: parsed.forceRefresh,
+          signal
         });
       }
       if (parsed.mode === 'rollup') {
@@ -367,14 +369,18 @@ export async function runDomainEnrich(argv = process.argv.slice(2), options = {}
       const whois = await runDomainWhoisEnrich(sql, {
         batchSize: parsed.whoisBatchSize,
         concurrency: parsed.whoisConcurrency,
-        maxTotal: parsed.maxTotal
-      });
-      const ads = await runDomainAdsEnrich(sql, {
-        concurrency: parsed.adsConcurrency,
         maxTotal: parsed.maxTotal,
-        forceRefresh: parsed.forceRefresh
+        signal
       });
-      const rollup = await runDomainRollupRefresh(sql);
+      const ads = signal?.aborted
+        ? { processed: 0, detectedCounts: {} }
+        : await runDomainAdsEnrich(sql, {
+            concurrency: parsed.adsConcurrency,
+            maxTotal: parsed.maxTotal,
+            forceRefresh: parsed.forceRefresh,
+            signal
+          });
+      const rollup = signal?.aborted ? { success: true, skipped: true } : await runDomainRollupRefresh(sql);
       return { whois, ads, rollup };
     },
     {

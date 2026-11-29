@@ -204,8 +204,18 @@ const IRREGULAR_LEMMAS = new Map([
   ['dishes', 'dish'],
   ['watches', 'watch'],
   ['boxes', 'box'],
-  ['unches', 'lunch'],
   ['lunches', 'lunch'],
+  ['olives', 'olive'],
+  ['cloves', 'clove'],
+  ['gloves', 'glove'],
+  ['chives', 'chive'],
+  ['doves', 'dove'],
+  ['stoves', 'stove'],
+  ['groves', 'grove'],
+  ['sleeves', 'sleeve'],
+  ['caves', 'cave'],
+  ['waves', 'wave'],
+  ['curves', 'curve'],
   ['brunches', 'brunch'],
   ['sandwiches', 'sandwich'],
   ['peaches', 'peach'],
@@ -272,8 +282,10 @@ export function normalizeWordLemma(word) {
     const stem = clean.slice(0, -3);
     if (stem.endsWith('kni') || stem.endsWith('wi') || stem.endsWith('li')) {
       result = stem + 'fe';
-    } else {
+    } else if (/(?:loa|lea|hal|shel|wol|cal|scar|thie|el|shea|hoo|sel|roo)$/.test(stem)) {
       result = stem + 'f';
+    } else {
+      result = clean.slice(0, -1);
     }
   } else if (clean.endsWith('oes') && clean.length > 4) {
     result = clean.slice(0, -2);
@@ -630,6 +642,7 @@ export function mineAnnotationNGrams(pins = [], { minPairPins = 2, minTripletPin
   const singleMap = new Map();
   const pairMap = new Map();
   const tripletMap = new Map();
+  const parsedPins = [];
 
   for (const pin of (pins || [])) {
     if (!pin) continue;
@@ -642,13 +655,17 @@ export function mineAnnotationNGrams(pins = [], { minPairPins = 2, minTripletPin
       display: formatTagTitleCase(raw)
     })).sort((a, b) => a.key.localeCompare(b.key));
 
-    const vel = Math.max(0, Number(pin.daily_save_velocity ?? pin.velocity ?? pin.gain ?? 0));
-    const saves = Math.max(0, Number(pin.save_count ?? pin.saves ?? 0));
+    const rawVel = Number(pin.daily_save_velocity ?? pin.velocity ?? pin.gain ?? 0);
+    const vel = Number.isFinite(rawVel) ? Math.max(0, rawVel) : 0;
+    const rawSaves = Number(pin.save_count ?? pin.saves ?? 0);
+    const saves = Number.isFinite(rawSaves) ? Math.max(0, rawSaves) : 0;
     const kwList = Array.isArray(pin.keywords)
       ? pin.keywords
       : (pin.keyword ? [pin.keyword] : []);
 
-    // 1-Tag
+    parsedPins.push({ pin, tagObjs, vel, saves, kwList });
+
+    // Pass 1: 1-Tag frequency & velocity aggregation
     for (const t of tagObjs) {
       let entry = singleMap.get(t.key);
       if (!entry) {
@@ -670,8 +687,10 @@ export function mineAnnotationNGrams(pins = [], { minPairPins = 2, minTripletPin
       for (const kw of kwList) if (kw) entry.keywords_set.add(String(kw));
       if (entry.sample_pins.length < 12) entry.sample_pins.push(pin);
     }
+  }
 
-    // 2-Tag Pairs
+  // Pass 2: 2-Tag Pairs & 3-Tag Triplets (rank tags by global velocity/frequency before capping triplets)
+  for (const { pin, tagObjs, vel, saves, kwList } of parsedPins) {
     if (tagObjs.length >= 2) {
       for (let i = 0; i < tagObjs.length; i++) {
         for (let j = i + 1; j < tagObjs.length; j++) {
@@ -701,15 +720,24 @@ export function mineAnnotationNGrams(pins = [], { minPairPins = 2, minTripletPin
       }
     }
 
-    // 3-Tag Triplets
     if (tagObjs.length >= 3) {
-      const cap = Math.min(tagObjs.length, 6);
-      for (let i = 0; i < cap; i++) {
-        for (let j = i + 1; j < cap; j++) {
-          for (let k = j + 1; k < cap; k++) {
-            const t1 = tagObjs[i];
-            const t2 = tagObjs[j];
-            const t3 = tagObjs[k];
+      const topTags = [...tagObjs]
+        .sort((a, b) => {
+          const sa = singleMap.get(a.key);
+          const sb = singleMap.get(b.key);
+          return ((sb?.pin_count || 0) - (sa?.pin_count || 0))
+            || ((sb?.total_velocity || 0) - (sa?.total_velocity || 0))
+            || a.key.localeCompare(b.key);
+        })
+        .slice(0, 6)
+        .sort((a, b) => a.key.localeCompare(b.key));
+
+      for (let i = 0; i < topTags.length; i++) {
+        for (let j = i + 1; j < topTags.length; j++) {
+          for (let k = j + 1; k < topTags.length; k++) {
+            const t1 = topTags[i];
+            const t2 = topTags[j];
+            const t3 = topTags[k];
             const key = `${t1.key}|||${t2.key}|||${t3.key}`;
             let entry = tripletMap.get(key);
             if (!entry) {
@@ -766,18 +794,120 @@ export function mineAnnotationNGrams(pins = [], { minPairPins = 2, minTripletPin
  * @param {object} [existingMeta] - Optional existing metadata object to merge with
  * @returns {object} Sanitized JSON-serializable metadata object
  */
-export function buildRichPinMetadataPayload(pin = {}, existingMeta = {}) {
-  const base = (existingMeta && typeof existingMeta === 'object' && !Array.isArray(existingMeta))
-    ? { ...existingMeta }
-    : {};
-  const incomingMeta = (pin?.metadata && typeof pin.metadata === 'object' && !Array.isArray(pin.metadata))
-    ? pin.metadata
-    : {};
+const BLOATED_METADATA_BLOB_KEYS = [
+  'rich_metadata',
+  'story_pin_data',
+  'carousel_data',
+  'embed_data',
+  'native_pin_stats',
+  'pin_join_annotations',
+  'shopping_data',
+  'videos',
+  'images',
+  'raw_pin'
+];
 
-  const merged = {
-    ...base,
-    ...incomingMeta
-  };
+function isPlainRecord(val) {
+  return Boolean(val && typeof val === 'object' && !Array.isArray(val));
+}
+
+function isEmptyIncomingMetaValue(val) {
+  if (val === undefined || val === null || val === '') return true;
+  if (Array.isArray(val) && val.length === 0) return true;
+  if (isPlainRecord(val) && Object.keys(val).length === 0) return true;
+  return false;
+}
+
+function normalizeReactionBreakdownObject(raw) {
+  if (!isPlainRecord(raw)) return null;
+  const clean = {};
+  let count = 0;
+  for (const [k, v] of Object.entries(raw)) {
+    const n = Number(v);
+    if (Number.isFinite(n) && n >= 0) {
+      clean[String(k)] = Math.round(n);
+      count++;
+    }
+  }
+  return count > 0 ? clean : null;
+}
+
+function sumReactionBreakdown(obj) {
+  if (!isPlainRecord(obj)) return 0;
+  return Object.entries(obj).reduce((acc, [k, v]) => {
+    if (k === 'total') return acc;
+    const n = Number(v);
+    return acc + (Number.isFinite(n) && n > 0 ? Math.round(n) : 0);
+  }, 0);
+}
+
+function slimVisualObjects(list) {
+  if (!Array.isArray(list) || list.length === 0) return null;
+  const out = [];
+  const seen = new Set();
+  for (const item of list) {
+    const label = typeof item === 'string'
+      ? item.trim()
+      : String(item?.label || item?.name || item?.title || '').trim();
+    if (!label) continue;
+    const key = label.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ label: label.slice(0, 80) });
+    if (out.length >= 15) break;
+  }
+  return out.length > 0 ? out : null;
+}
+
+function slimAnnotationsWithLinks(list) {
+  if (!Array.isArray(list) || list.length === 0) return null;
+  const out = [];
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    const name = String(item.name || item.label || '').trim().slice(0, 80);
+    if (!name) continue;
+    const entry = { name };
+    if (item.idea_id) entry.idea_id = String(item.idea_id).slice(0, 64);
+    if (item.url) entry.url = String(item.url).slice(0, 240);
+    out.push(entry);
+    if (out.length >= 15) break;
+  }
+  return out.length > 0 ? out : null;
+}
+
+function slimSeoRelatedInterests(list) {
+  if (!Array.isArray(list) || list.length === 0) return null;
+  const out = [];
+  for (const item of list) {
+    if (typeof item === 'string') {
+      const name = item.trim().slice(0, 80);
+      if (name) out.push({ name });
+    } else if (item && typeof item === 'object') {
+      const name = String(item.name || item.label || '').trim().slice(0, 80);
+      if (!name) continue;
+      const entry = { name };
+      if (item.url) entry.url = String(item.url).slice(0, 240);
+      out.push(entry);
+    }
+    if (out.length >= 15) break;
+  }
+  return out.length > 0 ? out : null;
+}
+
+export function buildRichPinMetadataPayload(pin = {}, existingMeta = {}) {
+  const base = isPlainRecord(existingMeta) ? { ...existingMeta } : {};
+  const incomingMeta = isPlainRecord(pin?.metadata) ? pin.metadata : {};
+
+  // Non-clobbering merge: never allow empty/null incoming values to wipe richer existing keys
+  const merged = { ...base };
+  for (const [k, v] of Object.entries(incomingMeta)) {
+    if (isEmptyIncomingMetaValue(v) && !isEmptyIncomingMetaValue(merged[k])) {
+      continue;
+    }
+    if (v !== undefined) {
+      merged[k] = v;
+    }
+  }
 
   const assignIfDefined = (key, val) => {
     if (val !== undefined && val !== null && val !== '') {
@@ -797,28 +927,60 @@ export function buildRichPinMetadataPayload(pin = {}, existingMeta = {}) {
 
   const resolvedMethod = candidateMethods.find(m => {
     const clean = m.trim().toLowerCase();
-    return clean !== 'pinterest_platform' && clean !== 'unhydrated_stub';
+    return clean !== 'pinterest_platform' && clean !== 'unhydrated_stub' && clean !== 'scraped';
   })
+    || candidateMethods.find(m => {
+      const clean = m.trim().toLowerCase();
+      return clean !== 'unhydrated_stub' && clean !== 'scraped';
+    })
     || candidateMethods.find(m => m.trim().toLowerCase() !== 'unhydrated_stub')
     || candidateMethods[0]
-    || 'Scraped';
+    || 'pinterest_platform';
+
+  const isUnhydratedStub =
+    pin.is_hydrated === false ||
+    String(pin.creation_method || pin.method || '').trim().toLowerCase() === 'unhydrated_stub';
 
   merged.creation_method = resolvedMethod;
   merged.method = resolvedMethod;
-  merged.is_product = Boolean(pin.is_product ?? incomingMeta.is_product ?? base.is_product ?? false);
-  merged.is_video = Boolean(pin.is_video ?? incomingMeta.is_video ?? base.is_video ?? false);
-  const rawReactions = pin.reaction_count ?? pin.reactions ?? incomingMeta.reactions ?? base.reactions ?? 0;
-  let parsedReactions = 0;
-  if (rawReactions && typeof rawReactions === 'object') {
-    parsedReactions = Object.values(rawReactions).reduce((sum, v) => {
-      const n = Number(v);
-      return sum + (Number.isFinite(n) ? n : 0);
-    }, 0);
-  } else {
-    const n = Number(rawReactions);
-    parsedReactions = Number.isFinite(n) ? n : 0;
+  merged.is_product = isUnhydratedStub
+    ? Boolean(base.is_product || incomingMeta.is_product || pin.is_product)
+    : Boolean(pin.is_product ?? incomingMeta.is_product ?? base.is_product ?? false);
+  merged.is_video = isUnhydratedStub
+    ? Boolean(base.is_video || incomingMeta.is_video || pin.is_video)
+    : Boolean(pin.is_video ?? incomingMeta.is_video ?? base.is_video ?? false);
+
+  // Preserve plain breakdown object strictly in `metadata.reactions` (never overwrite with scalar)
+  // and store scalar total in `metadata.reaction_count`.
+  const reactionsObj =
+    normalizeReactionBreakdownObject(pin.reactions) ||
+    normalizeReactionBreakdownObject(pin.reaction_counts) ||
+    normalizeReactionBreakdownObject(incomingMeta.reactions) ||
+    normalizeReactionBreakdownObject(incomingMeta.reaction_counts) ||
+    normalizeReactionBreakdownObject(base.reactions) ||
+    {};
+
+  const candidateReactionTotals = [
+    pin.total_reaction_count,
+    pin.reaction_count,
+    typeof pin.reactions === 'number' ? pin.reactions : null,
+    incomingMeta.reaction_count,
+    typeof incomingMeta.reactions === 'number' ? incomingMeta.reactions : null,
+    sumReactionBreakdown(reactionsObj) || null,
+    base.reaction_count,
+    typeof base.reactions === 'number' ? base.reactions : null
+  ];
+  let resolvedReactionCount = 0;
+  for (const cand of candidateReactionTotals) {
+    if (cand === null || cand === undefined || cand === '') continue;
+    const n = Number(cand);
+    if (Number.isFinite(n) && n >= 0) {
+      resolvedReactionCount = Math.round(n);
+      break;
+    }
   }
-  merged.reactions = Math.max(0, parsedReactions);
+  merged.reactions = reactionsObj;
+  merged.reaction_count = resolvedReactionCount;
 
   // Preserve live velocity & deltas inside metadata as well for backward-compatible JSONB readers
   assignIfDefined('save_count', pin.save_count ?? pin.saves);
@@ -829,7 +991,7 @@ export function buildRichPinMetadataPayload(pin = {}, existingMeta = {}) {
   assignIfDefined('delta_saves_24h', pin.delta_saves_24h);
   assignIfDefined('delta_repins_24h', pin.delta_repins_24h);
 
-  // Preserve the 30+ Pinterest treasure fields extracted in src/core/pinterest/pins.mjs
+  // Preserve slim high-value Pinterest intelligence fields (excluding multi-MB TOAST blobs)
   const treasureKeys = [
     'is_repin',
     'origin_pinner',
@@ -850,11 +1012,8 @@ export function buildRichPinMetadataPayload(pin = {}, existingMeta = {}) {
     'image_signature',
     'image_dimensions',
     'aspect_ratio',
-    'seo_title',
-    'seo_description',
     'seo_canonical_domain',
     'seo_breadcrumbs',
-    'seo_related_interests',
     'seo_noindex_reason',
     'visibility',
     'is_go_linkless',
@@ -863,27 +1022,64 @@ export function buildRichPinMetadataPayload(pin = {}, existingMeta = {}) {
     'is_eligible_for_pdp',
     'category_breadcrumbs',
     'top_interest_id',
-    'pin_join_annotations',
-    'rich_metadata',
-    'visual_objects',
     'canonical_pin_id',
     'tracked_link',
     'utm_link',
-    'embed_data',
-    'native_pin_stats',
-    'story_pin_data',
-    'carousel_data',
     'shopping_flags',
-    'deep_dna_checked_at',
-    'annotations_with_links'
+    'deep_dna_checked_at'
   ];
 
   for (const key of treasureKeys) {
     const val = pin[key] !== undefined ? pin[key] : incomingMeta[key];
     if (val !== undefined && val !== null && val !== '') {
       if (Array.isArray(val) && val.length === 0) continue;
-      if (typeof val === 'object' && !Array.isArray(val) && Object.keys(val).length === 0) continue;
+      if (isPlainRecord(val) && Object.keys(val).length === 0) continue;
       merged[key] = val;
+    }
+  }
+
+  // Cap high-cardinality arrays into slim UI-compatible payloads
+  const slimVisual = slimVisualObjects(pin.visual_objects ?? incomingMeta.visual_objects ?? merged.visual_objects);
+  if (slimVisual) merged.visual_objects = slimVisual;
+  else delete merged.visual_objects;
+
+  const slimAnnLinks = slimAnnotationsWithLinks(pin.annotations_with_links ?? incomingMeta.annotations_with_links ?? merged.annotations_with_links);
+  if (slimAnnLinks) merged.annotations_with_links = slimAnnLinks;
+  else delete merged.annotations_with_links;
+
+  const slimSeoInterests = slimSeoRelatedInterests(pin.seo_related_interests ?? incomingMeta.seo_related_interests ?? merged.seo_related_interests);
+  if (slimSeoInterests) merged.seo_related_interests = slimSeoInterests;
+  else delete merged.seo_related_interests;
+
+  // Strip multi-MB TOAST bloat keys (reclaiming ~51.21 MB on universal_master_pins)
+  for (const blobKey of BLOATED_METADATA_BLOB_KEYS) {
+    delete merged[blobKey];
+  }
+
+  // Omit duplicated scalar text fields when identical to top-level pin columns (and cap kept snippets)
+  const topTitle = typeof pin.title === 'string' ? pin.title.trim() : '';
+  const topDesc = typeof pin.description === 'string' ? pin.description.trim() : '';
+  const topAlt = typeof pin.alt_text === 'string' ? pin.alt_text.trim() : '';
+
+  if (typeof merged.title === 'string' && (!merged.title.trim() || merged.title.trim() === topTitle)) {
+    delete merged.title;
+  }
+  if (typeof merged.description === 'string' && (!merged.description.trim() || merged.description.trim() === topDesc)) {
+    delete merged.description;
+  }
+  if (typeof merged.alt_text === 'string' && (!merged.alt_text.trim() || merged.alt_text.trim() === topAlt)) {
+    delete merged.alt_text;
+  }
+  for (const textKey of ['seo_title', 'seo_description']) {
+    const incomingText = pin[textKey] ?? incomingMeta[textKey] ?? merged[textKey];
+    if (typeof incomingText === 'string') {
+      const trimmed = incomingText.trim();
+      const dupesTop = (textKey === 'seo_title' && trimmed === topTitle) || (textKey === 'seo_description' && trimmed === topDesc);
+      if (!trimmed || dupesTop) {
+        delete merged[textKey];
+      } else {
+        merged[textKey] = trimmed.slice(0, 300);
+      }
     }
   }
 
@@ -954,8 +1150,11 @@ export function isAggregatedClusterPin(pin) {
   const vel = Number(pin.daily_save_velocity ?? pin.delta_saves_24h ?? 0);
   if (!Number.isFinite(vel) || vel < 50) return false;
 
-  const deltaRepins = Math.max(0, Number(pin.delta_repins_24h ?? 0) || 0);
-  if (deltaRepins / vel >= 0.10) return false;
+  const rawDeltaRepins = pin.delta_repins_24h;
+  if (rawDeltaRepins === null || rawDeltaRepins === undefined || rawDeltaRepins === '') return false;
+  const deltaRepinsNum = Number(rawDeltaRepins);
+  if (!Number.isFinite(deltaRepinsNum) || deltaRepinsNum < 0) return false;
+  if (deltaRepinsNum / vel >= 0.10) return false;
 
   const saveCount = Number(pin.save_count ?? pin.saves ?? 0);
   if (!Number.isFinite(saveCount) || saveCount <= 0) return false;

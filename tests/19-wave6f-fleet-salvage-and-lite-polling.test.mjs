@@ -774,7 +774,8 @@ test('Wave 6F [11]: scripts/newborn-fleet.mjs db_run lifecycle and newborn-hunte
   assert.ok(!/^\s*schedule:/m.test(wfContent), 'Wave 4: newborn-hunter.yml must NOT contain a schedule: block');
   assert.ok(wfContent.includes('workflow_dispatch:'));
   assert.ok(wfContent.includes('max-parallel: 20'));
-  assert.ok(wfContent.includes("vars.NEWBORN_AUTO_HUNTER_ENABLED == 'true'"));
+  assert.equal(wfContent.includes('NEWBORN_AUTO_HUNTER_ENABLED'), false);
+  assert.equal(wfContent.includes('PINTEREST_COOKIE'), false);
 
   const parsed = parseNewbornFleetArgs(['--mode=db_run', '--run-id=42', '--cluster-id=9', '--shards=4', '--worker-index=1'], {});
   assert.equal(parsed.mode, 'db_run');
@@ -960,7 +961,8 @@ test('Wave 6F [12]: upsertStagedCandidatesBatch uses atomic JSONB union/GREATEST
   );
   const shardRunUpdate = shardQueries.find((q) => q.includes('UPDATE newborn_runs'));
   assert.ok(shardRunUpdate, 'shardMode=true must atomically update parent run shard counters');
-  assert.ok(shardRunUpdate.includes('shards_completed = shards_completed + 1'));
+  assert.ok(shardRunUpdate.includes('shards_completed = CASE') && shardRunUpdate.includes('ELSE shards_completed + 1'), 'shards_completed must increment idempotently per shard');
+  assert.ok(shardRunUpdate.includes("telemetry->'shards'"));
   assert.ok(shardRunUpdate.includes('jsonb_set'));
   assert.equal(shardRunUpdate.includes('completed_at = NOW()'), false, 'shardMode=true must NEVER set parent completed_at');
 });

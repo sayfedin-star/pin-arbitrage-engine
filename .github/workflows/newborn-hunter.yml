@@ -40,10 +40,10 @@ on:
         type: string
         default: ''
       workspace_id:
-        description: 'Target workspace ID for tenant-isolated Newborn Fleet execution'
+        description: 'Target workspace ID for tenant-isolated Newborn Fleet execution ("all" or positive integer)'
         required: false
         type: string
-        default: ''
+        default: 'all'
       force:
         description: 'Force immediate execution regardless of schedule window/cooldown?'
         required: false
@@ -64,12 +64,10 @@ env:
 jobs:
   # ============================================================================
   # STAGE 0: Schedule Evaluator, 410m Max-Run Guard & Dynamic Shard Dispatcher
-  # Strictly gated on workflow_dispatch OR vars.NEWBORN_AUTO_HUNTER_ENABLED == 'true'
-  # BEFORE setup-instabox-db runs so sleeping InstaBox is NEVER woken unconditionally!
+  # Manual / UI workflow_dispatch trigger ONLY (zero automatic schedule cron).
   # ============================================================================
   dispatch:
     name: Stage 0 - Newborn Schedule & Shard Dispatcher
-    if: github.event_name == 'workflow_dispatch' || vars.NEWBORN_AUTO_HUNTER_ENABLED == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
@@ -111,8 +109,7 @@ jobs:
           INSTABOX_MACHINE_ID: ${{ vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u' }}
           COOKIE_ENCRYPTION_KEY: ${{ secrets.COOKIE_ENCRYPTION_KEY }}
           COOKIE_ENCRYPTION_KEY_PREV: ${{ secrets.COOKIE_ENCRYPTION_KEY_PREV }}
-          NEWBORN_PINTEREST_COOKIE: ${{ secrets.NEWBORN_PINTEREST_COOKIE }}
-          PINTEREST_COOKIE: ${{ secrets.PINTEREST_COOKIE }}
+          WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
           TARGET_MODE: ${{ inputs.mode || 'auto_cycle' }}
           NEWBORN_PROFILE: ${{ inputs.profile || '' }}
           NEWBORN_QUERY: ${{ inputs.query || '' }}
@@ -168,8 +165,7 @@ jobs:
           INSTABOX_MACHINE_ID: ${{ vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u' }}
           COOKIE_ENCRYPTION_KEY: ${{ secrets.COOKIE_ENCRYPTION_KEY }}
           COOKIE_ENCRYPTION_KEY_PREV: ${{ secrets.COOKIE_ENCRYPTION_KEY_PREV }}
-          NEWBORN_PINTEREST_COOKIE: ${{ secrets.NEWBORN_PINTEREST_COOKIE }}
-          PINTEREST_COOKIE: ${{ secrets.PINTEREST_COOKIE }}
+          WORKSPACE_ID: ${{ matrix.workspace_id || needs.dispatch.outputs.workspace_id || inputs.workspace_id || 'all' }}
           NEWBORN_MODE: ${{ matrix.mode }}
           NEWBORN_PROFILE: ${{ matrix.profile || '' }}
           NEWBORN_QUERY: ${{ matrix.query || '' }}
@@ -223,6 +219,7 @@ jobs:
           INSTABOX_MACHINE_ID: ${{ vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u' }}
           COOKIE_ENCRYPTION_KEY: ${{ secrets.COOKIE_ENCRYPTION_KEY }}
           COOKIE_ENCRYPTION_KEY_PREV: ${{ secrets.COOKIE_ENCRYPTION_KEY_PREV }}
+          WORKSPACE_ID: ${{ needs.dispatch.outputs.workspace_id || inputs.workspace_id || 'all' }}
           NEWBORN_RUN_ID: ${{ needs.dispatch.outputs.run_id || '' }}
           NEWBORN_CLUSTER_ID: ${{ needs.dispatch.outputs.cluster_id || '' }}
           NEWBORN_WORKSPACE_ID: ${{ needs.dispatch.outputs.workspace_id || '' }}
@@ -236,7 +233,7 @@ jobs:
           APP_PUBLIC_URL: ${{ secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
         run: |
           if [ -n "$API_SECRET_KEY" ]; then
-            curl -s -X POST "${APP_PUBLIC_URL}/api/cache/invalidate" \
+            curl -s --max-time 15 -X POST "${APP_PUBLIC_URL}/api/cache/invalidate" \
               -H "x-api-key: $API_SECRET_KEY" \
               -H "Content-Type: application/json" \
               -d '{"scope":"newborn","event":"newborn_fleet_complete"}' || true

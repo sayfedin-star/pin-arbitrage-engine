@@ -55,7 +55,7 @@ export async function fetchKeywordTypeahead(term, options = {}) {
     let res;
     try {
       const fetcher = customFetch || pinterestFetch;
-      res = await fetcher(url, { headers, signal: AbortSignal.timeout(8000) });
+      res = await fetcher(url, { headers, timeoutMs: 8000, signal: AbortSignal.timeout(8000) });
       if (!res.ok) {
         return { success: false, term: cleanTerm, suggestions: [], accounts: [], error: `Pinterest Typeahead HTTP ${res.status}` };
       }
@@ -114,13 +114,21 @@ export async function fetchKeywordTypeahead(term, options = {}) {
     }
   };
 
+  const cloneResult = (val, isCached) => ({
+    ...val,
+    suggestions: Array.isArray(val?.suggestions) ? [...val.suggestions] : [],
+    accounts: Array.isArray(val?.accounts) ? val.accounts.map((a) => ({ ...a })) : [],
+    cached: isCached
+  });
+
   if (customFetch || options?.bypassCache) {
     const fresh = await performFetch();
-    return { ...fresh, cached: false };
+    return cloneResult(fresh, false);
   }
 
+  const cacheKey = `${cleanTerm}:${count}`;
   const { value, cached } = await typeaheadCache.getOrFetchWithMeta(
-    cleanTerm,
+    cacheKey,
     performFetch,
     { shouldCache: (val) => Boolean(val?.success) }
   );
@@ -128,5 +136,5 @@ export async function fetchKeywordTypeahead(term, options = {}) {
   if (!value?.success) {
     return value;
   }
-  return { ...value, cached };
+  return cloneResult(value, cached);
 }

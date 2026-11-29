@@ -12,6 +12,7 @@
  *    CLI flag parsing (`parseCliFlags`), and terminal progress bars (`renderProgressBar`)
  */
 
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createSqlClient } from '../../src/db/client.mjs';
@@ -57,37 +58,23 @@ export function loadDotEnvIfPresent(envFilePath = '.env') {
 }
 
 /**
- * Dynamically initializes and registers an Undici keep-alive Agent on
- * `globalThis[Symbol.for('undici.globalDispatcher.1')]` without static edge imports.
+ * Dynamically initializes a scoped Undici keep-alive Agent without mutating
+ * Node's undocumented global dispatcher symbol (`Symbol.for('undici.globalDispatcher.1')`).
  */
 export async function bootstrapUndiciKeepAliveDispatcher(setDefaultDispatcherFn = null) {
   let undiciAgent = null;
   try {
-    await fetch('data:text/plain,ok').catch(() => {});
-    const sym = Symbol.for('undici.globalDispatcher.1');
-    let candidateAgent = null;
-    if (globalThis[sym]?.constructor?.name && globalThis[sym].constructor.name !== 'Dispatcher1Wrapper') {
-      try {
-        candidateAgent = new globalThis[sym].constructor({ keepAliveTimeout: 30000, connections: 50, pipelining: 1 });
-      } catch (_) {}
-    }
-    if (!candidateAgent) {
-      const undiciMod = await import('undici').catch(() => null);
-      const AgentCtor = undiciMod?.Agent || undiciMod?.default?.Agent;
-      if (AgentCtor) {
-        candidateAgent = new AgentCtor({ keepAliveTimeout: 30000, connections: 50, pipelining: 1 });
-      }
-    }
-    if (candidateAgent) {
-      globalThis[sym] = candidateAgent;
-      undiciAgent = candidateAgent;
-      await import('undici').catch(() => {});
-      globalThis[sym] = candidateAgent;
+    const undiciMod = await import('undici').catch(() => null);
+    const AgentCtor = undiciMod?.Agent || undiciMod?.default?.Agent;
+    if (AgentCtor) {
+      undiciAgent = new AgentCtor({ keepAliveTimeout: 30000, connections: 50, pipelining: 1 });
       if (typeof setDefaultDispatcherFn === 'function') {
         setDefaultDispatcherFn(undiciAgent);
       }
     }
-  } catch (_) {}
+  } catch (err) {
+    console.warn('[fleet-runner] Undici keep-alive agent bootstrap warning:', err?.message || err);
+  }
   return undiciAgent;
 }
 
@@ -118,8 +105,14 @@ export function startInstaBoxActivityLease(taskNameOrOptions = 'cli-worker', may
   const machineId = String(opts.machineId ?? process.env.INSTABOX_MACHINE_ID ?? '').trim();
   const apiKey = String(opts.apiKey ?? process.env.INSTABOX_API_KEY ?? '').trim();
   const fetchFn = opts.fetchImpl ?? globalThis.fetch;
-  const intervalMs = Math.max(10, Number(opts.intervalMs ?? DEFAULT_LEASE_RENEW_INTERVAL_MS));
-  const ttlSeconds = Math.max(60, Math.floor(Number(opts.ttlSeconds ?? DEFAULT_LEASE_TTL_SECONDS)));
+  const rawInterval = Number(opts.intervalMs ?? DEFAULT_LEASE_RENEW_INTERVAL_MS);
+  const intervalMs = Number.isFinite(rawInterval) && rawInterval > 0
+    ? Math.max(10, Math.floor(rawInterval))
+    : DEFAULT_LEASE_RENEW_INTERVAL_MS;
+  const rawTtl = Number(opts.ttlSeconds ?? DEFAULT_LEASE_TTL_SECONDS);
+  const ttlSeconds = Number.isFinite(rawTtl) && rawTtl > 0
+    ? Math.max(60, Math.floor(rawTtl))
+    : DEFAULT_LEASE_TTL_SECONDS;
   const pid = opts.pid ?? process.pid;
 
   const sanitizedName = String(rawTaskName || 'cli-worker')
@@ -162,8 +155,16 @@ export function startInstaBoxActivityLease(taskNameOrOptions = 'cli-worker', may
           body: JSON.stringify({ ttlSeconds }),
           signal: AbortSignal.timeout(8000)
         });
-        return Boolean(res?.ok);
-      } catch (_) {
+        if (res?.body && !res.bodyUsed) {
+          await res.body.cancel().catch(() => {});
+        }
+        if (!res?.ok) {
+          console.warn(`[fleet-runner] Activity lease PUT returned HTTP ${res?.status ?? 'unknown'} for ${taskId}`);
+          return false;
+        }
+        return true;
+      } catch (err) {
+        console.warn(`[fleet-runner] Activity lease PUT failed for ${taskId}:`, err?.message || err);
         return false;
       }
     })();
@@ -197,12 +198,20 @@ export function startInstaBoxActivityLease(taskNameOrOptions = 'cli-worker', may
         await inflightRenewal.catch(() => {});
       }
       try {
-        await fetchFn(leaseUrl, {
+        const res = await fetchFn(leaseUrl, {
           method: 'DELETE',
           headers: authHeaders,
           signal: AbortSignal.timeout(8000)
         });
-      } catch (_) {}
+        if (res?.body && !res.bodyUsed) {
+          await res.body.cancel().catch(() => {});
+        }
+        if (res && !res.ok && res.status !== 404) {
+          console.warn(`[fleet-runner] Activity lease DELETE returned HTTP ${res.status} for ${taskId}`);
+        }
+      } catch (err) {
+        console.warn(`[fleet-runner] Activity lease DELETE warning for ${taskId}:`, err?.message || err);
+      }
     }
   };
 }
@@ -337,6 +346,8 @@ export async function runFleetLifecycle(taskName, taskFn, options = {}) {
     return cleanupPromise;
   };
 
+  const abortController = new AbortController();
+  let receivedSignal = null;
   let handleSignal = null;
   if (registerSignalHandlers) {
     handleSignal = (sig) => {
@@ -344,6 +355,15 @@ export async function runFleetLifecycle(taskName, taskFn, options = {}) {
       if (typeof onSignal === 'function') {
         try { onSignal(sig); } catch (_) {}
       }
+      if (!receivedSignal) {
+        // First signal: cooperative abort so in-flight DB batches unwind cleanly before finally closes sql
+        receivedSignal = sig;
+        if (!abortController.signal.aborted) {
+          abortController.abort(new Error(`Fleet worker received ${sig}`));
+        }
+        return;
+      }
+      // Second signal: force teardown and exit
       cleanupResources().finally(() => {
         if (exitOnSignal) {
           process.exit(exitCode);
@@ -369,12 +389,17 @@ export async function runFleetLifecycle(taskName, taskFn, options = {}) {
     }
 
     const worker = resolveWorkerPartition(workerOptions);
-    return await taskFn({
+    const result = await taskFn({
       sql,
       lease,
       dispatcher,
+      signal: abortController.signal,
       ...worker
     });
+    if (receivedSignal && exitOnSignal) {
+      process.exitCode = receivedSignal === 'SIGINT' ? 130 : 143;
+    }
+    return result;
   } finally {
     if (handleSignal) {
       process.off('SIGTERM', handleSignal);
@@ -409,8 +434,8 @@ export async function writeGitHubOutput(key, value, githubOutputPath = process.e
   if (!githubOutputPath) return false;
   try {
     const strVal = String(value ?? '');
-    if (strVal.includes('\n')) {
-      const delimiter = `PAE_EOF_${Date.now()}`;
+    if (strVal.includes('\n') || strVal.includes('\r')) {
+      const delimiter = `PAE_EOF_${crypto.randomBytes(8).toString('hex')}`;
       fs.appendFileSync(githubOutputPath, `${key}<<${delimiter}\n${strVal}\n${delimiter}\n`, 'utf8');
     } else {
       fs.appendFileSync(githubOutputPath, `${key}=${strVal}\n`, 'utf8');
@@ -450,15 +475,30 @@ export function renderProgressBar(current, total, width = 30) {
 }
 
 /**
- * Parses CLI flags (`--key=value`, `--key value`, `--boolean-flag`) into a plain object.
+ * Parses CLI flags (`--key=value`, `--key value`, `--boolean-flag`) into a null-prototype object.
+ * Honors `--` end-of-flags terminator and optional `booleanFlags` allowlist.
  */
-export function parseCliFlags(argv = process.argv.slice(2)) {
-  const flags = {};
+export function parseCliFlags(argv = process.argv.slice(2), options = {}) {
+  const flags = Object.create(null);
   const positionals = [];
   const args = Array.isArray(argv) ? argv : [];
+  const booleanSet = new Set(
+    Array.isArray(options?.booleanFlags) || options?.booleanFlags instanceof Set
+      ? Array.from(options.booleanFlags).map((f) => String(f).replace(/^--/, '').trim())
+      : []
+  );
 
+  let afterDoubleDash = false;
   for (let i = 0; i < args.length; i++) {
     const token = String(args[i] ?? '');
+    if (afterDoubleDash) {
+      positionals.push(token);
+      continue;
+    }
+    if (token === '--') {
+      afterDoubleDash = true;
+      continue;
+    }
     if (!token.startsWith('--')) {
       positionals.push(token);
       continue;
@@ -468,10 +508,16 @@ export function parseCliFlags(argv = process.argv.slice(2)) {
     if (eqIdx !== -1) {
       const k = body.slice(0, eqIdx).trim();
       const v = body.slice(eqIdx + 1).trim();
-      if (k) flags[k] = v;
+      if (k && k !== '__proto__' && k !== 'constructor' && k !== 'prototype') {
+        flags[k] = v;
+      }
     } else {
       const k = body.trim();
-      if (!k) continue;
+      if (!k || k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+      if (booleanSet.has(k)) {
+        flags[k] = true;
+        continue;
+      }
       const next = args[i + 1];
       if (next !== undefined && !String(next).startsWith('--')) {
         flags[k] = String(next).trim();

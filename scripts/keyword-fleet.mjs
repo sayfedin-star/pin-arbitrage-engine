@@ -19,6 +19,8 @@ import {
 } from '../src/modules/keywords/service.mjs';
 import { calculateRollingGainsFromSnapshots } from '../src/lib/math.mjs';
 import { sanitizeVisualAnnotations } from '../src/domain/pin-intelligence.mjs';
+import { activeCampaignFolderFilterSql } from '../src/lib/sql-guards.mjs';
+import { purgeExpiredVisualCache } from '../src/modules/keywords/visual-lens-cache.mjs';
 import {
   runFleetLifecycle,
   writeGitHubOutput,
@@ -46,50 +48,24 @@ export function parseKeywordFleetArgs(argv = process.argv.slice(2), env = proces
   };
 }
 
-async function syncPublicSerialSequences(sql) {
+async function isKeywordBlockedByPausedFolders(sql, kwLower, workspaceId = null) {
   try {
-    await sql`
-      DO $$
-      DECLARE
-        r RECORD;
-      BEGIN
-        FOR r IN
-          SELECT
-            c.relname AS table_name,
-            a.attname AS column_name,
-            pg_get_serial_sequence(format('%I.%I', n.nspname, c.relname), a.attname) AS seq_name
-          FROM pg_class c
-          JOIN pg_namespace n ON n.oid = c.relnamespace
-          JOIN pg_attribute a ON a.attrelid = c.oid
-          WHERE n.nspname = 'public'
-            AND c.relkind = 'r'
-            AND a.attnum > 0
-            AND NOT a.attisdropped
-            AND pg_get_serial_sequence(format('%I.%I', n.nspname, c.relname), a.attname) IS NOT NULL
-        LOOP
-          EXECUTE format(
-            'SELECT setval(%L, GREATEST(COALESCE((SELECT MAX(%I) FROM public.%I), 0) + 1, 1), false)',
-            r.seq_name,
-            r.column_name,
-            r.table_name
-          );
-        END LOOP;
-      END $$;
-    `;
-  } catch (seqErr) {
-    console.warn('[!] Pre-flight sequence sync warning:', seqErr.message);
-  }
-}
-
-async function isKeywordBlockedByPausedFolders(sql, kwLower) {
-  try {
-    const linked = await sql`
-      SELECT kf.metadata
-      FROM tracked_keywords tk
-      JOIN keyword_folder_items kfi ON kfi.keyword_id = tk.id
-      JOIN keyword_folders kf ON kf.id = kfi.folder_id
-      WHERE LOWER(tk.keyword) = ${kwLower};
-    `;
+    const linked = workspaceId !== null
+      ? await sql`
+          SELECT kf.metadata
+          FROM tracked_keywords tk
+          JOIN keyword_folder_items kfi ON kfi.keyword_id = tk.id
+          JOIN keyword_folders kf ON kf.id = kfi.folder_id
+          WHERE LOWER(tk.keyword) = ${kwLower}
+            AND COALESCE(kf.workspace_id, 1) = ${workspaceId};
+        `
+      : await sql`
+          SELECT kf.metadata
+          FROM tracked_keywords tk
+          JOIN keyword_folder_items kfi ON kfi.keyword_id = tk.id
+          JOIN keyword_folders kf ON kf.id = kfi.folder_id
+          WHERE LOWER(tk.keyword) = ${kwLower};
+        `;
     if (!Array.isArray(linked) || linked.length === 0) return false;
     return linked.every((row) => {
       const m = safeNormalizeMetadata(row?.metadata);
@@ -108,20 +84,29 @@ async function isKeywordBlockedByPausedFolders(sql, kwLower) {
   }
 }
 
+function parseOptionalWorkspaceId(rawVal) {
+  const clean = String(rawVal || '').trim();
+  if (!clean || clean.toLowerCase() === 'all') return null;
+  const parsed = Number(clean);
+  if (!Number.isInteger(parsed) || parsed <= 0) {
+    throw new RangeError(`Invalid WORKSPACE_ID "${rawVal}": must be a positive integer or "all".`);
+  }
+  return parsed;
+}
+
 /**
  * Stage 0: Intelligent Dynamic Fleet Dispatcher (20-Runner Matrix)
  */
 export async function runKeywordFleetDispatch({ sql, env = process.env }) {
   const rawTargetKeyword = String(env.TARGET_KEYWORD || '').trim();
   const rawFolderId = String(env.FOLDER_ID || '').trim();
+  const workspaceId = parseOptionalWorkspaceId(env.WORKSPACE_ID);
   const stepSummaryPath = env.GITHUB_STEP_SUMMARY || null;
   const githubOutputPath = env.GITHUB_OUTPUT || null;
 
   console.log('================================================================');
   console.log('   🚀 KEYWORD INTELLIGENCE & VELOCITY FLEET DISPATCHER (20-RUNNER)');
   console.log('================================================================');
-
-  await syncPublicSerialSequences(sql);
 
   const appSettings = await getAppSettings(sql).catch(() => ({}));
   const envHarvest = env.ENABLE_SERP_HARVEST?.trim();
@@ -130,22 +115,36 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
     : true;
 
   const envSerpPins = env.MAX_SERP_PINS?.trim() || env.MAX_PINS?.trim();
-  const explicitEnvSerpPins = (envSerpPins && !isNaN(parseInt(envSerpPins, 10)))
-    ? clampSerpQuota(envSerpPins)
-    : null;
+  let explicitEnvSerpPins = null;
+  if (envSerpPins) {
+    const parsedPins = Number(envSerpPins);
+    if (!Number.isFinite(parsedPins) || parsedPins <= 0) {
+      throw new RangeError(`Invalid MAX_SERP_PINS "${envSerpPins}": must be a positive number.`);
+    }
+    explicitEnvSerpPins = clampSerpQuota(parsedPins);
+  }
   const globalFallbackSerpPins = clampSerpQuota(appSettings.max_serp_pins ?? appSettings.default_max_pins, 50);
   const maxSerpPins = explicitEnvSerpPins ?? globalFallbackSerpPins;
 
   const envCatalogInspect = env.MAX_CATALOG_INSPECT?.trim();
-  const maxCatalogInspect = (envCatalogInspect !== undefined && envCatalogInspect !== '' && !isNaN(parseInt(envCatalogInspect, 10)))
-    ? Math.max(0, parseInt(envCatalogInspect, 10))
-    : (appSettings.max_catalog_inspect !== undefined ? Math.max(0, parseInt(appSettings.max_catalog_inspect, 10)) : 0);
+  let maxCatalogInspect = 0;
+  if (envCatalogInspect !== undefined && envCatalogInspect !== '') {
+    const parsedInspect = Number(envCatalogInspect);
+    if (!Number.isFinite(parsedInspect) || parsedInspect < 0) {
+      throw new RangeError(`Invalid MAX_CATALOG_INSPECT "${envCatalogInspect}": must be a non-negative integer.`);
+    }
+    maxCatalogInspect = Math.floor(parsedInspect);
+  } else if (appSettings.max_catalog_inspect !== undefined) {
+    const parsedSetting = Number(appSettings.max_catalog_inspect);
+    maxCatalogInspect = Number.isFinite(parsedSetting) && parsedSetting >= 0 ? Math.floor(parsedSetting) : 0;
+  }
 
   const envCrawlScope = env.CRAWL_SCOPE?.trim();
   const crawlScope = ((envCrawlScope && envCrawlScope !== '') ? envCrawlScope : (appSettings.default_crawl_scope || 'all_pins')).toLowerCase().trim();
 
   console.log(`[Config] Target Input:       "${rawTargetKeyword || '<EMPTY: ALL ACTIVE KEYWORDS>'}"`);
   console.log(`[Config] Folder ID:          "${rawFolderId || '<NONE>'}"`);
+  console.log(`[Config] Workspace Scope:    "${workspaceId ?? 'all'}"`);
   console.log(`[Config] Crawl Scope:        "${crawlScope}"`);
   console.log(`[Config] SERP Harvest Quota: ${explicitEnvSerpPins !== null ? `${explicitEnvSerpPins} pins (explicit override)` : `Per-Keyword DB target (global fallback: ${globalFallbackSerpPins} pins)`} (${enableSerpHarvest ? 'ENABLED' : 'DISABLED: AUDIT ONLY'})`);
   console.log(`[Config] Catalog Inspect:    ${maxCatalogInspect === 0 ? 'UNLIMITED / ALL PINS' : maxCatalogInspect + ' pins'}`);
@@ -160,12 +159,23 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
   if (rawFolderId) {
     // MODE C: FOLDER CLUSTER PIN-SLICE SHARDING (Up to 20 Parallel Runners)
     mode = 'folder_pin_partition';
-    const fid = parseInt(rawFolderId, 10);
+    const fid = Number(rawFolderId);
+    if (!Number.isInteger(fid) || fid <= 0) {
+      throw new RangeError(`Invalid FOLDER_ID "${rawFolderId}": must be a positive integer.`);
+    }
     console.log(`\n[*] Mode Selected: MODE C (Folder Cluster Pin Partition for Folder ID: ${fid})`);
 
-    const [folderRow] = await sql`
-      SELECT id, name, description, metadata FROM keyword_folders WHERE id = ${fid} LIMIT 1;
-    `;
+    const [folderRow] = workspaceId !== null
+      ? await sql`
+          SELECT id, name, description, metadata, COALESCE(workspace_id, 1)::int AS workspace_id
+          FROM keyword_folders WHERE id = ${fid} AND COALESCE(workspace_id, 1) = ${workspaceId}
+          LIMIT 1;
+        `
+      : await sql`
+          SELECT id, name, description, metadata, COALESCE(workspace_id, 1)::int AS workspace_id
+          FROM keyword_folders WHERE id = ${fid}
+          LIMIT 1;
+        `;
     if (!folderRow) {
       throw new Error(`FATAL: Folder ID ${fid} not found in database.`);
     }
@@ -270,7 +280,7 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
     if (commaKeywords.length > 1) {
       console.log(`[*] Resolving ${commaKeywords.length} explicitly specified keywords...`);
       for (const kwStr of commaKeywords) {
-        if (await isKeywordBlockedByPausedFolders(sql, kwStr)) {
+        if (await isKeywordBlockedByPausedFolders(sql, kwStr, workspaceId)) {
           console.log(`  [!] GUARD: Skipping keyword "${kwStr}" because all linked folders are paused/blocked.`);
           continue;
         }
@@ -304,118 +314,71 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
       }
     } else {
       console.log('[*] Querying all active tracked keywords from Central Metadata Hub...');
-      targetRows = await sql`
-        SELECT tk.id, tk.keyword, tk.category, tk.target_pin_count
-        FROM tracked_keywords tk
-        WHERE tk.is_active = TRUE
-          AND (
-            NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.keyword_id = tk.id)
-            OR EXISTS (
-              SELECT 1
-              FROM keyword_folder_items kfi
-              JOIN keyword_folders kf ON kf.id = kfi.folder_id
-              WHERE kfi.keyword_id = tk.id
-                AND LOWER(COALESCE(
-                  CASE
-                    WHEN jsonb_typeof(kf.metadata) = 'object' THEN kf.metadata->>'status'
-                    WHEN jsonb_typeof(kf.metadata) = 'string' AND LEFT(BTRIM(kf.metadata #>> '{}'), 1) = '{' THEN ((kf.metadata #>> '{}')::jsonb)->>'status'
-                    ELSE NULL
-                  END,
-                  'active'
-                )) NOT IN ('paused', 'archived')
-                AND LOWER(COALESCE(
-                  CASE
-                    WHEN jsonb_typeof(kf.metadata) = 'object' THEN kf.metadata->>'pause_crawlers'
-                    WHEN jsonb_typeof(kf.metadata) = 'string' AND LEFT(BTRIM(kf.metadata #>> '{}'), 1) = '{' THEN ((kf.metadata #>> '{}')::jsonb)->>'pause_crawlers'
-                    ELSE NULL
-                  END,
-                  'false'
-                )) <> 'true'
-                AND LOWER(COALESCE(
-                  CASE
-                    WHEN jsonb_typeof(kf.metadata) = 'object' THEN kf.metadata->>'is_crawler_paused'
-                    WHEN jsonb_typeof(kf.metadata) = 'string' AND LEFT(BTRIM(kf.metadata #>> '{}'), 1) = '{' THEN ((kf.metadata #>> '{}')::jsonb)->>'is_crawler_paused'
-                    ELSE NULL
-                  END,
-                  'false'
-                )) <> 'true'
-                AND LOWER(COALESCE(
-                  CASE
-                    WHEN jsonb_typeof(kf.metadata) = 'object' THEN kf.metadata->>'block_fleet'
-                    WHEN jsonb_typeof(kf.metadata) = 'string' AND LEFT(BTRIM(kf.metadata #>> '{}'), 1) = '{' THEN ((kf.metadata #>> '{}')::jsonb)->>'block_fleet'
-                    ELSE NULL
-                  END,
-                  'false'
-                )) <> 'true'
-                AND LOWER(COALESCE(
-                  CASE
-                    WHEN jsonb_typeof(kf.metadata) = 'object' THEN kf.metadata->>'block_gha_fleet'
-                    WHEN jsonb_typeof(kf.metadata) = 'string' AND LEFT(BTRIM(kf.metadata #>> '{}'), 1) = '{' THEN ((kf.metadata #>> '{}')::jsonb)->>'block_gha_fleet'
-                    ELSE NULL
-                  END,
-                  'false'
-                )) <> 'true'
-            )
-          )
-        ORDER BY tk.last_crawled_at ASC NULLS FIRST, tk.id ASC;
-      `;
+      targetRows = workspaceId !== null
+        ? await sql`
+            SELECT tk.id, tk.keyword, tk.category, tk.target_pin_count
+            FROM tracked_keywords tk
+            WHERE tk.is_active = TRUE
+              AND EXISTS (
+                SELECT 1
+                FROM keyword_folder_items kfi
+                JOIN keyword_folders kf ON kf.id = kfi.folder_id
+                WHERE kfi.keyword_id = tk.id
+                  AND COALESCE(kf.workspace_id, 1) = ${workspaceId}
+                  AND ${activeCampaignFolderFilterSql(sql, 'kf')}
+              )
+            ORDER BY tk.last_crawled_at ASC NULLS FIRST, tk.id ASC;
+          `
+        : await sql`
+            SELECT tk.id, tk.keyword, tk.category, tk.target_pin_count
+            FROM tracked_keywords tk
+            WHERE tk.is_active = TRUE
+              AND (
+                NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.keyword_id = tk.id)
+                OR EXISTS (
+                  SELECT 1
+                  FROM keyword_folder_items kfi
+                  JOIN keyword_folders kf ON kf.id = kfi.folder_id
+                  WHERE kfi.keyword_id = tk.id
+                    AND ${activeCampaignFolderFilterSql(sql, 'kf')}
+                )
+              )
+            ORDER BY tk.last_crawled_at ASC NULLS FIRST, tk.id ASC;
+          `;
     }
 
     let campaignTrackedPinsCount = 0;
     let watchlistPinsCount = 0;
     if (isSweepAll) {
       const [trackedCntRows, watchlistCntRows] = await Promise.all([
-        sql`
-          SELECT COUNT(DISTINCT ctp.pin_id)::int AS total
-          FROM campaign_tracked_pins ctp
-          JOIN keyword_folders kf ON kf.id = ctp.folder_id
-          WHERE ctp.is_active = TRUE
-            AND LOWER(COALESCE(
-              CASE
-                WHEN jsonb_typeof(kf.metadata) = 'object' THEN kf.metadata->>'status'
-                WHEN jsonb_typeof(kf.metadata) = 'string' AND LEFT(BTRIM(kf.metadata #>> '{}'), 1) = '{' THEN ((kf.metadata #>> '{}')::jsonb)->>'status'
-                ELSE NULL
-              END,
-              'active'
-            )) NOT IN ('paused', 'archived')
-            AND LOWER(COALESCE(
-              CASE
-                WHEN jsonb_typeof(kf.metadata) = 'object' THEN kf.metadata->>'pause_crawlers'
-                WHEN jsonb_typeof(kf.metadata) = 'string' AND LEFT(BTRIM(kf.metadata #>> '{}'), 1) = '{' THEN ((kf.metadata #>> '{}')::jsonb)->>'pause_crawlers'
-                ELSE NULL
-              END,
-              'false'
-            )) <> 'true'
-            AND LOWER(COALESCE(
-              CASE
-                WHEN jsonb_typeof(kf.metadata) = 'object' THEN kf.metadata->>'is_crawler_paused'
-                WHEN jsonb_typeof(kf.metadata) = 'string' AND LEFT(BTRIM(kf.metadata #>> '{}'), 1) = '{' THEN ((kf.metadata #>> '{}')::jsonb)->>'is_crawler_paused'
-                ELSE NULL
-              END,
-              'false'
-            )) <> 'true'
-            AND LOWER(COALESCE(
-              CASE
-                WHEN jsonb_typeof(kf.metadata) = 'object' THEN kf.metadata->>'block_fleet'
-                WHEN jsonb_typeof(kf.metadata) = 'string' AND LEFT(BTRIM(kf.metadata #>> '{}'), 1) = '{' THEN ((kf.metadata #>> '{}')::jsonb)->>'block_fleet'
-                ELSE NULL
-              END,
-              'false'
-            )) <> 'true'
-            AND LOWER(COALESCE(
-              CASE
-                WHEN jsonb_typeof(kf.metadata) = 'object' THEN kf.metadata->>'block_gha_fleet'
-                WHEN jsonb_typeof(kf.metadata) = 'string' AND LEFT(BTRIM(kf.metadata #>> '{}'), 1) = '{' THEN ((kf.metadata #>> '{}')::jsonb)->>'block_gha_fleet'
-                ELSE NULL
-              END,
-              'false'
-            )) <> 'true';
-        `.catch(() => [{ total: 0 }]),
-        sql`
-          SELECT COUNT(DISTINCT entity_key)::int AS total
-          FROM workspace_watchlist
-          WHERE entity_type = 'pin';
-        `.catch(() => [{ total: 0 }])
+        (workspaceId !== null
+          ? sql`
+              SELECT COUNT(DISTINCT ctp.pin_id)::int AS total
+              FROM campaign_tracked_pins ctp
+              JOIN keyword_folders kf ON kf.id = ctp.folder_id
+              WHERE ctp.is_active = TRUE
+                AND COALESCE(kf.workspace_id, 1) = ${workspaceId}
+                AND ${activeCampaignFolderFilterSql(sql, 'kf')};
+            `
+          : sql`
+              SELECT COUNT(DISTINCT ctp.pin_id)::int AS total
+              FROM campaign_tracked_pins ctp
+              JOIN keyword_folders kf ON kf.id = ctp.folder_id
+              WHERE ctp.is_active = TRUE
+                AND ${activeCampaignFolderFilterSql(sql, 'kf')};
+            `).catch(() => [{ total: 0 }]),
+        (workspaceId !== null
+          ? sql`
+              SELECT COUNT(DISTINCT entity_key)::int AS total
+              FROM workspace_watchlist
+              WHERE entity_type = 'pin'
+                AND COALESCE(workspace_id, 1) = ${workspaceId};
+            `
+          : sql`
+              SELECT COUNT(DISTINCT entity_key)::int AS total
+              FROM workspace_watchlist
+              WHERE entity_type = 'pin';
+            `).catch(() => [{ total: 0 }])
       ]);
       campaignTrackedPinsCount = Number(trackedCntRows?.[0]?.total || 0);
       watchlistPinsCount = Number(watchlistCntRows?.[0]?.total || 0);
@@ -473,7 +436,7 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
     const singleKeyword = commaKeywords[0];
     console.log(`\n[*] Mode Selected: MODE B (Single-Keyword Pin-Slice Sharding for "${singleKeyword}")`);
 
-    if (await isKeywordBlockedByPausedFolders(sql, singleKeyword)) {
+    if (await isKeywordBlockedByPausedFolders(sql, singleKeyword, workspaceId)) {
       console.log(`\n  [!] GUARD: Keyword "${singleKeyword}" has crawling paused or fleet blocked across all linked folders.`);
       console.log('  [*] Emitting empty task matrix (0 tasks) and terminating cleanly without reactivating keyword.');
       matrixTasks = [];
@@ -588,41 +551,11 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
 /**
  * Recomputes rolling save gains (5d, 7d, 10d, 15d) from pins_daily_metrics
  * using strict span & tolerance gates in calculateRollingGainsFromSnapshots.
+ * Keyset-paginated over universal_master_pins (pageSize = 2000) to keep memory bounded.
  */
-export async function refreshRollingWindowGainsBatch(sql) {
+export async function refreshRollingWindowGainsBatch(sql, { pageSize = 2000 } = {}) {
   const nowUtc = new Date();
-  const [pinRows, snapRows] = await Promise.all([
-    sql`
-      SELECT pin_id, gains_5d, gains_7d, gains_10d, gains_15d, delta_repins_24h, daily_repin_velocity
-      FROM universal_master_pins
-      WHERE is_hydrated = TRUE
-        OR gains_5d IS NOT NULL
-        OR gains_7d IS NOT NULL
-        OR gains_10d IS NOT NULL
-        OR gains_15d IS NOT NULL
-      ORDER BY pin_id ASC;
-    `,
-    sql`
-      SELECT pin_id, recorded_date::text AS recorded_date, save_count, repin_count, daily_save_velocity
-      FROM pins_daily_metrics
-      WHERE recorded_date >= (CURRENT_DATE - INTERVAL '25 days')::date
-        AND save_count IS NOT NULL
-      ORDER BY pin_id ASC, recorded_date DESC;
-    `
-  ]);
-
-  const snapsByPin = new Map();
-  for (const row of snapRows) {
-    const pid = String(row.pin_id || '');
-    if (!pid) continue;
-    let bucket = snapsByPin.get(pid);
-    if (!bucket) {
-      bucket = [];
-      snapsByPin.set(pid, bucket);
-    }
-    bucket.push(row);
-  }
-
+  const safePageSize = Math.max(1, Math.min(10000, Math.floor(Number(pageSize) || 2000)));
   const normalizeIntGain = (val) => {
     if (val === null || val === undefined || val === '') return null;
     const num = Number(val);
@@ -633,81 +566,131 @@ export async function refreshRollingWindowGainsBatch(sql) {
     const num = Number(val);
     return Number.isFinite(num) ? num : null;
   };
-  const changed = [];
 
-  for (const pin of pinRows) {
-    const pid = String(pin.pin_id || '');
-    if (!pid) continue;
-    const snaps = snapsByPin.get(pid) || [];
-    const computed = calculateRollingGainsFromSnapshots(snaps, nowUtc);
-    const next5 = normalizeIntGain(computed.gains_5d);
-    const next7 = normalizeIntGain(computed.gains_7d);
-    const next10 = normalizeIntGain(computed.gains_10d);
-    const next15 = normalizeIntGain(computed.gains_15d);
-    const distinctSnapDates = new Set(snaps.map((s) => String(s.recorded_date || '').slice(0, 10)).filter(Boolean));
-    const hasMultiDaySnaps = distinctSnapDates.size >= 2;
-    const nextDeltaRepins24h = hasMultiDaySnaps
-      ? normalizeIntGain(computed.delta_repins_24h)
-      : null;
-    const nextDailyRepinVel = hasMultiDaySnaps
-      ? normalizeFloatGain(computed.daily_repin_velocity ?? computed.delta_repins_24h)
-      : 0;
+  let lastPinId = '';
+  let totalUpdated = 0;
 
-    if (
-      normalizeIntGain(pin.gains_5d) !== next5 ||
-      normalizeIntGain(pin.gains_7d) !== next7 ||
-      normalizeIntGain(pin.gains_10d) !== next10 ||
-      normalizeIntGain(pin.gains_15d) !== next15 ||
-      normalizeIntGain(pin.delta_repins_24h) !== nextDeltaRepins24h ||
-      normalizeFloatGain(pin.daily_repin_velocity) !== nextDailyRepinVel
-    ) {
-      changed.push({
-        pin_id: pid,
-        gains_5d: next5,
-        gains_7d: next7,
-        gains_10d: next10,
-        gains_15d: next15,
-        delta_repins_24h: nextDeltaRepins24h,
-        daily_repin_velocity: nextDailyRepinVel
-      });
-    }
-  }
-
-  changed.sort((a, b) => a.pin_id.localeCompare(b.pin_id));
-  const CHUNK_SIZE = 500;
-  for (let i = 0; i < changed.length; i += CHUNK_SIZE) {
-    const chunk = changed.slice(i, i + CHUNK_SIZE);
-    await sql`
-      UPDATE universal_master_pins ump
-      SET
-        gains_5d = u.gains_5d,
-        gains_7d = u.gains_7d,
-        gains_10d = u.gains_10d,
-        gains_15d = u.gains_15d,
-        delta_repins_24h = u.delta_repins_24h,
-        daily_repin_velocity = u.daily_repin_velocity
-      FROM jsonb_to_recordset(${JSON.stringify(chunk)}::jsonb) AS u(
-        pin_id text,
-        gains_5d bigint,
-        gains_7d bigint,
-        gains_10d bigint,
-        gains_15d bigint,
-        delta_repins_24h bigint,
-        daily_repin_velocity numeric
-      )
-      WHERE ump.pin_id = u.pin_id
+  while (true) {
+    const pinRows = await sql`
+      SELECT pin_id, gains_5d, gains_7d, gains_10d, gains_15d, delta_repins_24h, daily_repin_velocity
+      FROM universal_master_pins
+      WHERE pin_id > ${lastPinId}
         AND (
-          ump.gains_5d IS DISTINCT FROM u.gains_5d
-          OR ump.gains_7d IS DISTINCT FROM u.gains_7d
-          OR ump.gains_10d IS DISTINCT FROM u.gains_10d
-          OR ump.gains_15d IS DISTINCT FROM u.gains_15d
-          OR ump.delta_repins_24h IS DISTINCT FROM u.delta_repins_24h
-          OR ump.daily_repin_velocity IS DISTINCT FROM u.daily_repin_velocity
-        );
+          is_hydrated = TRUE
+          OR gains_5d IS NOT NULL
+          OR gains_7d IS NOT NULL
+          OR gains_10d IS NOT NULL
+          OR gains_15d IS NOT NULL
+        )
+      ORDER BY pin_id ASC
+      LIMIT ${safePageSize};
     `;
+
+    if (!Array.isArray(pinRows) || pinRows.length === 0) break;
+
+    const pagePinIds = pinRows.map((p) => String(p.pin_id || '')).filter(Boolean);
+    if (pagePinIds.length === 0) break;
+
+    const snapRows = await sql`
+      SELECT pin_id, recorded_date::text AS recorded_date, save_count, repin_count, daily_save_velocity
+      FROM pins_daily_metrics
+      WHERE pin_id = ANY(${pagePinIds}::text[])
+        AND recorded_date >= (CURRENT_DATE - INTERVAL '25 days')::date
+        AND save_count IS NOT NULL
+      ORDER BY pin_id ASC, recorded_date DESC;
+    `;
+
+    const snapsByPin = new Map();
+    for (const row of snapRows) {
+      const pid = String(row.pin_id || '');
+      if (!pid) continue;
+      let bucket = snapsByPin.get(pid);
+      if (!bucket) {
+        bucket = [];
+        snapsByPin.set(pid, bucket);
+      }
+      bucket.push(row);
+    }
+
+    const changed = [];
+    for (const pin of pinRows) {
+      const pid = String(pin.pin_id || '');
+      if (!pid) continue;
+      const snaps = snapsByPin.get(pid) || [];
+      const computed = calculateRollingGainsFromSnapshots(snaps, nowUtc);
+      const next5 = normalizeIntGain(computed.gains_5d);
+      const next7 = normalizeIntGain(computed.gains_7d);
+      const next10 = normalizeIntGain(computed.gains_10d);
+      const next15 = normalizeIntGain(computed.gains_15d);
+      const distinctSnapDates = new Set(snaps.map((s) => String(s.recorded_date || '').slice(0, 10)).filter(Boolean));
+      const hasMultiDaySnaps = distinctSnapDates.size >= 2;
+      const nextDeltaRepins24h = hasMultiDaySnaps
+        ? normalizeIntGain(computed.delta_repins_24h)
+        : null;
+      const nextDailyRepinVel = hasMultiDaySnaps
+        ? normalizeFloatGain(computed.daily_repin_velocity ?? computed.delta_repins_24h)
+        : 0;
+
+      if (
+        normalizeIntGain(pin.gains_5d) !== next5 ||
+        normalizeIntGain(pin.gains_7d) !== next7 ||
+        normalizeIntGain(pin.gains_10d) !== next10 ||
+        normalizeIntGain(pin.gains_15d) !== next15 ||
+        normalizeIntGain(pin.delta_repins_24h) !== nextDeltaRepins24h ||
+        normalizeFloatGain(pin.daily_repin_velocity) !== nextDailyRepinVel
+      ) {
+        changed.push({
+          pin_id: pid,
+          gains_5d: next5,
+          gains_7d: next7,
+          gains_10d: next10,
+          gains_15d: next15,
+          delta_repins_24h: nextDeltaRepins24h,
+          daily_repin_velocity: nextDailyRepinVel
+        });
+      }
+    }
+
+    changed.sort((a, b) => a.pin_id.localeCompare(b.pin_id));
+    const CHUNK_SIZE = 500;
+    for (let i = 0; i < changed.length; i += CHUNK_SIZE) {
+      const chunk = changed.slice(i, i + CHUNK_SIZE);
+      await sql`
+        UPDATE universal_master_pins ump
+        SET
+          gains_5d = u.gains_5d,
+          gains_7d = u.gains_7d,
+          gains_10d = u.gains_10d,
+          gains_15d = u.gains_15d,
+          delta_repins_24h = u.delta_repins_24h,
+          daily_repin_velocity = u.daily_repin_velocity
+        FROM jsonb_to_recordset(${JSON.stringify(chunk)}::jsonb) AS u(
+          pin_id text,
+          gains_5d bigint,
+          gains_7d bigint,
+          gains_10d bigint,
+          gains_15d bigint,
+          delta_repins_24h bigint,
+          daily_repin_velocity numeric
+        )
+        WHERE ump.pin_id = u.pin_id
+          AND (
+            ump.gains_5d IS DISTINCT FROM u.gains_5d
+            OR ump.gains_7d IS DISTINCT FROM u.gains_7d
+            OR ump.gains_10d IS DISTINCT FROM u.gains_10d
+            OR ump.gains_15d IS DISTINCT FROM u.gains_15d
+            OR ump.delta_repins_24h IS DISTINCT FROM u.delta_repins_24h
+            OR ump.daily_repin_velocity IS DISTINCT FROM u.daily_repin_velocity
+          );
+      `;
+    }
+
+    totalUpdated += changed.length;
+    lastPinId = pagePinIds[pagePinIds.length - 1];
+    if (pinRows.length < safePageSize) break;
   }
 
-  return changed.length;
+  return totalUpdated;
 }
 
 /**
@@ -744,18 +727,18 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
     const folderKwPinVels = await sql`
       SELECT kfi.keyword_id, ump.daily_save_velocity
       FROM keyword_folder_items kfi
-      JOIN keyword_serp_positions ksp
+      LEFT JOIN keyword_serp_positions ksp
         ON ksp.keyword_id = kfi.keyword_id
        AND ksp.is_displaced = FALSE
        AND ksp.rank_position IS NOT NULL
        AND ksp.rank_position >= 1
-      JOIN universal_master_pins ump
+       AND NOT EXISTS (
+         SELECT 1 FROM keyword_ignored_pins kip
+         WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+       )
+      LEFT JOIN universal_master_pins ump
         ON ump.pin_id = ksp.pin_id
-      WHERE kfi.folder_id = ${folder.id}
-        AND NOT EXISTS (
-          SELECT 1 FROM keyword_ignored_pins kip
-          WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
-        );
+      WHERE kfi.folder_id = ${folder.id};
     `;
     const folderVelsByKw = new Map();
     const folderVelocities = [];
@@ -764,8 +747,10 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
       if (!folderVelsByKw.has(kid)) folderVelsByKw.set(kid, []);
       if (r.daily_save_velocity !== null && r.daily_save_velocity !== undefined) {
         const vel = Number(r.daily_save_velocity || 0);
-        folderVelsByKw.get(kid).push(vel);
-        folderVelocities.push(vel);
+        if (Number.isFinite(vel)) {
+          folderVelsByKw.get(kid).push(vel);
+          folderVelocities.push(vel);
+        }
       }
     }
     const folderVelUpdates = [];
@@ -776,12 +761,17 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
         : 0;
       folderVelUpdates.push({ id: kid, avg_daily_velocity: kwAvgVel });
     }
+    folderVelUpdates.sort((a, b) => a.id - b.id);
     if (folderVelUpdates.length > 0) {
       await sql`
         UPDATE tracked_keywords tk
         SET avg_daily_velocity = u.avg_daily_velocity,
             updated_at = NOW()
-        FROM jsonb_to_recordset(${JSON.stringify(folderVelUpdates)}::jsonb) AS u(id int, avg_daily_velocity numeric)
+        FROM (
+          SELECT id, avg_daily_velocity
+          FROM jsonb_to_recordset(${JSON.stringify(folderVelUpdates)}::jsonb) AS x(id int, avg_daily_velocity numeric)
+          ORDER BY id ASC
+        ) AS u
         WHERE tk.id = u.id;
       `;
     }
@@ -1084,10 +1074,12 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
     const allActivePinVels = await sql`
       SELECT tk.id AS keyword_id, ump.daily_save_velocity
       FROM tracked_keywords tk
-      JOIN keyword_serp_positions ksp
+      LEFT JOIN keyword_serp_positions ksp
         ON ksp.keyword_id = tk.id
        AND ksp.is_displaced = FALSE
-      JOIN universal_master_pins ump
+       AND ksp.rank_position IS NOT NULL
+       AND ksp.rank_position >= 1
+      LEFT JOIN universal_master_pins ump
         ON ump.pin_id = ksp.pin_id
       WHERE tk.is_active = TRUE;
     `;
@@ -1096,7 +1088,10 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
       const kid = Number(r.keyword_id);
       if (!velsByKw.has(kid)) velsByKw.set(kid, []);
       if (r.daily_save_velocity !== null && r.daily_save_velocity !== undefined) {
-        velsByKw.get(kid).push(Number(r.daily_save_velocity || 0));
+        const vel = Number(r.daily_save_velocity || 0);
+        if (Number.isFinite(vel)) {
+          velsByKw.get(kid).push(vel);
+        }
       }
     }
     const kwVelUpdates = [];
@@ -1107,12 +1102,17 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
         : 0;
       kwVelUpdates.push({ id: kid, avg_daily_velocity: kwAvgVel });
     }
+    kwVelUpdates.sort((a, b) => a.id - b.id);
     if (kwVelUpdates.length > 0) {
       await sql`
         UPDATE tracked_keywords tk
         SET avg_daily_velocity = u.avg_daily_velocity,
             updated_at = NOW()
-        FROM jsonb_to_recordset(${JSON.stringify(kwVelUpdates)}::jsonb) AS u(id int, avg_daily_velocity numeric)
+        FROM (
+          SELECT id, avg_daily_velocity
+          FROM jsonb_to_recordset(${JSON.stringify(kwVelUpdates)}::jsonb) AS x(id int, avg_daily_velocity numeric)
+          ORDER BY id ASC
+        ) AS u
         WHERE tk.id = u.id;
       `;
     }
@@ -1147,19 +1147,50 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
     mdReport += '\n';
   }
 
+  console.log('[*] Consolidating authentic rolling window gains (5d/7d/10d/15d)...');
+  const updatedGainsCount = await refreshRollingWindowGainsBatch(sql);
+  console.log(`  ✓ Rolling Window Gains Consolidated: ${updatedGainsCount} pins updated.`);
+
   try {
-    console.log('[*] Consolidating authentic rolling window gains (5d/7d/10d/15d)...');
-    const updatedGainsCount = await refreshRollingWindowGainsBatch(sql);
-    console.log(`  ✓ Rolling Window Gains Consolidated: ${updatedGainsCount} pins updated.`);
-  } catch (gainsErr) {
-    console.warn('[!] Rolling window gains consolidation warning:', gainsErr.message);
+    const purgedVisual = await purgeExpiredVisualCache(sql, 1000);
+    if (purgedVisual > 0) {
+      console.log(`  ✓ Purged ${purgedVisual} expired visual search cache entries.`);
+    }
+  } catch (visErr) {
+    console.warn('[!] Visual cache purge warning:', visErr.message);
   }
 
   try {
-    await sql`VACUUM (ANALYZE) keyword_serp_positions, pins_daily_metrics, universal_master_pins;`
-      .catch(err => console.warn('  [!] VACUUM keyword tables warning:', err.message));
-  } catch (vacErr) {
-    console.warn('[!] Hub VACUUM non-fatal warning:', vacErr.message);
+    const prunedSnapshots = await sql`
+      DELETE FROM competitor_history_snapshots
+      WHERE recorded_date < (CURRENT_DATE - INTERVAL '90 days')::date
+      RETURNING id;
+    `;
+    if (Array.isArray(prunedSnapshots) && prunedSnapshots.length > 0) {
+      console.log(`  ✓ Pruned ${prunedSnapshots.length} competitor_history_snapshots older than 90 days.`);
+    }
+  } catch (retErr) {
+    console.warn('[!] competitor_history_snapshots retention warning:', retErr.message);
+  }
+
+  try {
+    await sql`
+      ANALYZE
+        universal_master_pins,
+        pins_daily_metrics,
+        keyword_serp_positions,
+        tracked_keywords,
+        campaign_tracked_pins,
+        competitor_profiles,
+        competitor_board_pins,
+        competitor_boards,
+        competitor_history_snapshots,
+        newborn_candidates,
+        newborn_candidate_snapshots,
+        pin_visual_search_cache;
+    `.catch(err => console.warn('  [!] ANALYZE live tables warning:', err.message));
+  } catch (anErr) {
+    console.warn('[!] Hub ANALYZE non-fatal warning:', anErr.message);
   }
 
   if (env.SKIP_MV_REFRESH !== 'true') {

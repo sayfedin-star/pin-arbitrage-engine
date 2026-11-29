@@ -40,6 +40,11 @@ on:
         required: false
         type: string
         default: ''
+      workspace_id:
+        description: 'Target workspace ID scope ("all" or positive integer workspace ID)'
+        required: false
+        type: string
+        default: 'all'
 
 concurrency:
   group: crawler-pipeline-${{ github.workflow }}-${{ github.ref }}-${{ inputs.target_account != '' && format('account-{0}', inputs.target_account) || (github.event_name == 'schedule' && 'cron' || 'dispatch-all') }}
@@ -98,12 +103,12 @@ jobs:
           INSTABOX_MACHINE_ID: ${{ vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u' }}
           COOKIE_ENCRYPTION_KEY: ${{ secrets.COOKIE_ENCRYPTION_KEY }}
           COOKIE_ENCRYPTION_KEY_PREV: ${{ secrets.COOKIE_ENCRYPTION_KEY_PREV }}
-          PINTEREST_COOKIE: ${{ secrets.PINTEREST_COOKIE }}
+          WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
           TARGET_ACCOUNT: ${{ inputs.target_account }}
           FOLDER_ID: ${{ inputs.folder_id || '' }}
           CRAWL_MODE: ${{ inputs.crawl_mode || 'refresh' }}
           MAX_PAGES: ${{ inputs.max_pages || '' }}
-          PERSONAL_BOARDS_ONLY: ${{ inputs.personal_boards_only == false && 'false' || 'true' }}
+          PERSONAL_BOARDS_ONLY: ${{ (github.event_name == 'workflow_dispatch' && inputs.personal_boards_only == false) && 'false' || 'true' }}
           TARGET_BOARDS: ${{ inputs.target_boards }}
         run: node scripts/creator-fleet.mjs --stage=dispatch
 
@@ -161,7 +166,7 @@ jobs:
           INSTABOX_MACHINE_ID: ${{ vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u' }}
           COOKIE_ENCRYPTION_KEY: ${{ secrets.COOKIE_ENCRYPTION_KEY }}
           COOKIE_ENCRYPTION_KEY_PREV: ${{ secrets.COOKIE_ENCRYPTION_KEY_PREV }}
-          PINTEREST_COOKIE: ${{ secrets.PINTEREST_COOKIE }}
+          WORKSPACE_ID: ${{ matrix.workspace_id || inputs.workspace_id || 'all' }}
           MODE: ${{ matrix.mode }}
           TARGET_ACCOUNT: ${{ matrix.target_account || '' }}
           ACCOUNT_ID: ${{ matrix.account_id }}
@@ -216,8 +221,10 @@ jobs:
           INSTABOX_MACHINE_ID: ${{ vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u' }}
           COOKIE_ENCRYPTION_KEY: ${{ secrets.COOKIE_ENCRYPTION_KEY }}
           COOKIE_ENCRYPTION_KEY_PREV: ${{ secrets.COOKIE_ENCRYPTION_KEY_PREV }}
+          WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
           MODE: ${{ needs.dispatch.outputs.mode }}
           TARGET_ACCOUNT: ${{ inputs.target_account }}
+          STAGE1_RESULT: ${{ needs.crawl-fleet.result }}
           SKIP_MV_REFRESH: 'true'
         run: node scripts/creator-fleet.mjs --stage=consolidate
 

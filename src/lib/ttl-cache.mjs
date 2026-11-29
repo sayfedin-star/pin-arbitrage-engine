@@ -362,6 +362,14 @@ export class TtlSingleflightCache {
       return { value: coalesced, cached: false, stale: false };
     }
 
+    if (forceRefresh) {
+      this.epoch += 1;
+      this.keyEpochs.set(k, this.epoch);
+      this._pruneEpochMapsIfNeeded();
+      this.inflight.delete(k);
+      this.swrInflight.delete(k);
+    }
+
     const fetchEpoch = this.epoch;
     const promise = (async () => {
       try {

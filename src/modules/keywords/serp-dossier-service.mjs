@@ -10,10 +10,11 @@ import {
   getStandardPinterestHeaders,
   PINTEREST_PAGE_HEADERS,
   fetchPinFromPinterest,
-  pinterestFetch
+  pinterestFetch,
+  extractCanonicalNumericPinId
 } from '../../core/pinterest/index.mjs';
 import { derivePinTitle } from './folders-crossover.mjs';
-import { isMultiStageHydrationJump } from '../../lib/math.mjs';
+import { isMultiStageHydrationJump, isRepinHydrationJump } from '../../lib/math.mjs';
 import { TtlSingleflightCache } from '../../lib/ttl-cache.mjs';
 import {
   syncPinAcrossAllFourPillars,
@@ -433,7 +434,12 @@ export async function fetchVisualSearchLens(sql, pinId, cookie = (typeof process
       if (cookie && String(cookie).trim()) {
         let vRes;
         try {
-          const visualUrl = `https://www.pinterest.com/resource/VisualLiveSearchResource/get/?source_url=%2Fpin%2F${cleanPin}%2F&data=%7B%22options%22%3A%7B%22pin_id%22%3A%22${cleanPin}%22%7D%2C%22context%22%3A%7B%7D%7D`;
+          const visualSourceUrl = encodeURIComponent(`/pin/${cleanPin}/`);
+          const visualDataParam = encodeURIComponent(JSON.stringify({
+            options: { pin_id: cleanPin },
+            context: {}
+          }));
+          const visualUrl = `https://www.pinterest.com/resource/VisualLiveSearchResource/get/?source_url=${visualSourceUrl}&data=${visualDataParam}`;
           const vHeaders = getStandardPinterestHeaders({
             cookie,
             referer: `https://www.pinterest.com/pin/${cleanPin}/`,
@@ -441,7 +447,7 @@ export async function fetchVisualSearchLens(sql, pinId, cookie = (typeof process
               'x-pinterest-pws-handler': 'www/pin/[id].js'
             }
           });
-          vRes = await pinterestFetch(visualUrl, { headers: vHeaders, signal: AbortSignal.timeout(8000) });
+          vRes = await pinterestFetch(visualUrl, { headers: vHeaders, timeoutMs: 8000 });
           if (vRes.ok) {
             const vData = await vRes.json();
             rawResults = vData?.resource_response?.data?.results || [];
@@ -464,7 +470,12 @@ export async function fetchVisualSearchLens(sql, pinId, cookie = (typeof process
         }
 
         const searchQuery = encodeURIComponent(searchQueryStr);
-        const url = `https://www.pinterest.com/resource/BaseSearchResource/get/?source_url=%2Fsearch%2Fpins%2F%3Fq%3D${searchQuery}&data=%7B%22options%22%3A%7B%22query%22%3A%22${searchQuery}%22%2C%22scope%22%3A%22pins%22%2C%22page_size%22%3A20%7D%2C%22context%22%3A%7B%7D%7D`;
+        const searchSourceUrl = encodeURIComponent(`/search/pins/?q=${searchQueryStr}`);
+        const searchDataParam = encodeURIComponent(JSON.stringify({
+          options: { query: searchQueryStr, scope: 'pins', page_size: 20 },
+          context: {}
+        }));
+        const url = `https://www.pinterest.com/resource/BaseSearchResource/get/?source_url=${searchSourceUrl}&data=${searchDataParam}`;
         const headers = getStandardPinterestHeaders({
           cookie,
           referer: `https://www.pinterest.com/search/pins/?q=${searchQuery}`,
@@ -475,7 +486,7 @@ export async function fetchVisualSearchLens(sql, pinId, cookie = (typeof process
 
         let res;
         try {
-          res = await pinterestFetch(url, { headers, signal: AbortSignal.timeout(8000) });
+          res = await pinterestFetch(url, { headers, timeoutMs: 8000 });
           if (res.ok) {
             const data = await res.json();
             rawResults = data?.resource_response?.data?.results || [];
@@ -494,9 +505,7 @@ export async function fetchVisualSearchLens(sql, pinId, cookie = (typeof process
 
         for (const item of rawResults) {
           if (!item || item.type !== 'pin' || item.format === 'Related Interests') continue;
-          const cleanMatchId = [item?.id, item?.root_pin_id, item?.orig_pin_id, item?.aggregated_pin_data?.id]
-            .map(v => String(v || '').trim())
-            .find(v => /^(?:\d{10,30}|e1_[A-Za-z0-9_-]{15,90})$/.test(v));
+          const cleanMatchId = extractCanonicalNumericPinId(item);
           if (!cleanMatchId || seen.has(cleanMatchId)) continue;
           seen.add(cleanMatchId);
 
@@ -992,6 +1001,11 @@ export async function getPinDeepDossier(sql, pinId, keywordId = null, options = 
     bypassEdgeCache: Boolean(forceRefresh)
   });
 
+  // Propagate authentic NOT_FOUND / DB_UNAVAILABLE errors instead of masking with success: true
+  if (universal?.success === false) {
+    return universal;
+  }
+
   // GUARDRAIL 5: Schema Projection Adapter
   const creative = universal?.creative || {};
   const creatorContext = universal?.pillar_1_creator_context || {};
@@ -1010,12 +1024,19 @@ export async function getPinDeepDossier(sql, pinId, keywordId = null, options = 
   trajectory.snapshots = rawSnaps;
 
   const latest = rawSnaps[0] || traj[0] || {};
-  const prev = rawSnaps[1] || traj[1] || latest;
+  const latestDayStr = String(latest.snapshot_date || '').slice(0, 10);
+  // Diff distinct calendar days (never diff two same-day intraday checkpoints)
+  const prev = rawSnaps.find((s) => {
+    const dStr = String(s?.snapshot_date || '').slice(0, 10);
+    return Boolean(dStr && latestDayStr && dStr < latestDayStr);
+  }) || latest;
 
   const jump24h = isMultiStageHydrationJump(prev, latest);
+  const repinJump24h = jump24h || isRepinHydrationJump(prev, latest);
   const rawSavesDiff = Number(latest.save_count ?? creative.save_count ?? 0) - Number(prev.save_count ?? latest.save_count ?? 0);
   const saves24h = jump24h ? 0 : Math.max(0, rawSavesDiff);
-  const repins24h = Math.max(0, Number(latest.repin_count ?? creative.repin_count ?? 0) - Number(prev.repin_count ?? latest.repin_count ?? 0));
+  const rawRepinsDiff = Number(latest.repin_count ?? creative.repin_count ?? 0) - Number(prev.repin_count ?? latest.repin_count ?? 0);
+  const repins24h = repinJump24h ? 0 : Math.max(0, rawRepinsDiff);
   const shares24h = Math.max(0, Number(latest.share_count ?? creative.share_count ?? 0) - Number(prev.share_count ?? latest.share_count ?? 0));
   const reactions24h = Math.max(0, Number(latest.reaction_count ?? 0) - Number(prev.reaction_count ?? 0));
 

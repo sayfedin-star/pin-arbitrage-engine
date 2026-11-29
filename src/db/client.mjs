@@ -304,7 +304,7 @@ export function isReadOnlyQuery(queryInput, interpolatedValues = []) {
   }
 
   // Reject side-effecting PostgreSQL sequence, advisory-lock, session, admin, or LO functions
-  if (/"?\b(?:nextval|setval|pg_advisory_(?:xact_)?lock(?:_shared)?|pg_try_advisory_(?:xact_)?lock(?:_shared)?|pg_advisory_unlock(?:_shared|_all)?|pg_terminate_backend|pg_cancel_backend|pg_reload_conf|pg_rotate_logfile|lo_create|lo_unlink|lo_import|lo_export)\b"?\s*\(/i.test(cleaned)) {
+  if (/"?\b(?:nextval|setval|set_config|pg_notify|pg_advisory_(?:xact_)?lock(?:_shared)?|pg_try_advisory_(?:xact_)?lock(?:_shared)?|pg_advisory_unlock(?:_shared|_all)?|pg_terminate_backend|pg_cancel_backend|pg_reload_conf|pg_rotate_logfile|lo_create|lo_unlink|lo_import|lo_export)\b"?\s*\(/i.test(cleaned)) {
     return false;
   }
 
@@ -313,8 +313,14 @@ export function isReadOnlyQuery(queryInput, interpolatedValues = []) {
     return false;
   }
 
-  // Reject mutating DDL/DML/procedural statements anywhere outside string literals
-  if (/\b(?:INSERT|UPDATE|DELETE|MERGE|COPY|DO|CALL|DROP|ALTER|TRUNCATE|CREATE|GRANT|REVOKE|VACUUM|LOCK|REINDEX|CLUSTER|REFRESH)\b/i.test(cleaned)) {
+  // Reject mutating DDL/DML verbs anywhere outside string literals
+  if (/\b(?:INSERT|UPDATE|DELETE|MERGE|DROP|ALTER|TRUNCATE|CREATE|REVOKE|VACUUM|REINDEX)\b/i.test(cleaned)) {
+    return false;
+  }
+
+  // Reject procedural / locking / catalog-maintenance statements when used as statement or CTE starters
+  // without falsely rejecting benign column names/aliases (e.g. `cluster`, `refresh`, `lock`, `call`).
+  if (/(?:^|[(;])\s*(?:COPY|DO|CALL|GRANT|LOCK|CLUSTER|REFRESH)\b/i.test(cleaned)) {
     return false;
   }
 
@@ -414,6 +420,7 @@ export function attachTransactionBridge(pgClient, retryOptions = {}) {
   }
 
   const metrics = getOrCreateClientMetrics(pgClient);
+  let wrappedClient = null;
   const origBegin = typeof pgClient.begin === 'function' ? pgClient.begin.bind(pgClient) : null;
   const origUnsafe = typeof pgClient.unsafe === 'function' ? pgClient.unsafe.bind(pgClient) : null;
   const origEnd = typeof pgClient.end === 'function' ? pgClient.end.bind(pgClient) : null;
@@ -421,6 +428,10 @@ export function attachTransactionBridge(pgClient, retryOptions = {}) {
   if (origEnd) {
     pgClient.end = async (...args) => {
       metrics.ended = true;
+      if (sharedClient === pgClient || sharedClient === wrappedClient) {
+        sharedClient = null;
+        sharedDsn = null;
+      }
       return await origEnd(...args);
     };
   }
@@ -512,7 +523,7 @@ export function attachTransactionBridge(pgClient, retryOptions = {}) {
   pgClient.__unifiedTxAttached = true;
   pgClient.__atomicBuilderWrapped = true;
 
-  const wrappedClient = new Proxy(pgClient, {
+  wrappedClient = new Proxy(pgClient, {
     get(target, prop, receiver) {
       if (prop === 'noRetry') return noRetryClient;
       return Reflect.get(target, prop, receiver);
@@ -752,7 +763,7 @@ export function createSqlClient(dsn, options = {}) {
       json: {
         to: 114,
         from: [114, 3802],
-        serialize: (x) => (typeof x === 'string' ? x : JSON.stringify(x)),
+        serialize: (x) => JSON.stringify(x),
         parse: (x) => {
           if (typeof x !== 'string') return x;
           try {
@@ -787,11 +798,12 @@ export function getSqlClient(env = null, options = {}) {
   ).trim();
 
   if (sharedClient) {
-    if (sharedDsn === dsn) {
+    const isEnded = Boolean(CLIENT_POOL_METRICS.get(sharedClient)?.ended);
+    if (!isEnded && sharedDsn === dsn) {
       return sharedClient;
     }
     try {
-      if (typeof sharedClient.end === 'function') {
+      if (!isEnded && typeof sharedClient.end === 'function') {
         sharedClient.end({ timeout: 5 }).catch(() => {});
       }
     } catch (_) {}
@@ -860,6 +872,74 @@ export async function drainSqlClient({ timeout = 5 } = {}) {
       await client.end({ timeout });
     }
   }
+}
+
+/**
+ * Returns the currently initialized shared PostgreSQL client if active and not ended,
+ * without creating a new connection pool.
+ */
+export function getActiveSqlClient() {
+  if (!sharedClient) return null;
+  if (CLIENT_POOL_METRICS.get(sharedClient)?.ended) {
+    sharedClient = null;
+    sharedDsn = null;
+    return null;
+  }
+  return sharedClient;
+}
+
+/**
+ * Executes `fn(tx)` inside a PostgreSQL transaction when `sql.begin` is supported,
+ * otherwise runs `fn(sql)` directly (for lightweight mock SQL functions in unit tests).
+ *
+ * @template T
+ * @param {Function} sql
+ * @param {(tx: Function) => Promise<T>} fn
+ * @returns {Promise<T>}
+ */
+export async function runInTx(sql, fn) {
+  if (typeof fn !== 'function') {
+    throw new TypeError('runInTx requires a callback function');
+  }
+  if (sql && typeof sql.begin === 'function') {
+    return await sql.begin(async (tx) => fn(tx));
+  }
+  return await fn(sql);
+}
+
+/**
+ * Executes `fn(sp)` inside a PostgreSQL SAVEPOINT when supported by `tx`,
+ * rolling back to the savepoint on error without poisoning the outer transaction.
+ *
+ * @template T
+ * @param {Function} tx
+ * @param {string} name - Safe SQL identifier for the savepoint
+ * @param {(sp: Function) => Promise<T>} fn
+ * @returns {Promise<T>}
+ */
+export async function runInSavepoint(tx, name, fn) {
+  if (typeof fn !== 'function') {
+    throw new TypeError('runInSavepoint requires a callback function');
+  }
+  const cleanName = String(name || 'sp_step').trim();
+  if (!/^[a-zA-Z_][a-zA-Z0-9_]{0,62}$/.test(cleanName)) {
+    throw new Error(`Unsafe PostgreSQL savepoint name: ${String(name)}`);
+  }
+  if (tx && typeof tx.savepoint === 'function') {
+    return await tx.savepoint(cleanName, async (sp) => fn(sp));
+  }
+  if (tx && typeof tx.unsafe === 'function') {
+    await tx.unsafe(`SAVEPOINT ${cleanName}`);
+    try {
+      const res = await fn(tx);
+      await tx.unsafe(`RELEASE SAVEPOINT ${cleanName}`);
+      return res;
+    } catch (err) {
+      await tx.unsafe(`ROLLBACK TO SAVEPOINT ${cleanName}`).catch(() => {});
+      throw err;
+    }
+  }
+  return await fn(tx);
 }
 
 

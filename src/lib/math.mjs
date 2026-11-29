@@ -192,9 +192,12 @@ export function calculateDailyVelocity(params) {
   const baseUtcMidnight = Date.UTC(baseD.getUTCFullYear(), baseD.getUTCMonth(), baseD.getUTCDate());
 
   const msDiff = curUtcMidnight - baseUtcMidnight;
+  if (msDiff < 0) {
+    return 0;
+  }
   const daysElapsed = Math.max(1, Math.round(msDiff / 86400000));
 
-  const velocity = Math.round((rawDelta / daysElapsed) * 10) / 10;
+  const velocity = Math.round((rawDelta / daysElapsed) * 100) / 100;
   if (!Number.isFinite(velocity) || velocity <= 0) {
     return 0;
   }
@@ -332,19 +335,24 @@ export function computeCrossPillarConvictionScore(params = {}) {
     };
   }
 
-  const seedOverlap = Math.max(0, Number(params.seed_overlap_count ?? params.seedOverlapCount ?? params.seedOverlap ?? params.overlap ?? 0));
-  const multihit = Math.max(0, Number(params.pixie_multihit_score ?? params.pixieScore ?? params.multihitScore ?? params.multihit ?? 0));
-  const couplingRho = Math.max(0, Number(params.coupling_rho ?? params.couplingRho ?? 0));
-  const velocity = Math.max(0, Number(params.daily_save_velocity ?? params.dailyVelocity ?? params.daily_velocity ?? params.velocity ?? 0));
-  const saves = Math.max(0, Number(params.save_count ?? params.total_saves ?? params.saves ?? 0));
+  const safeNonNeg = (val) => {
+    const n = Number(val);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  };
+  const seedOverlap = safeNonNeg(params.seed_overlap_count ?? params.seedOverlapCount ?? params.seedOverlap ?? params.overlap ?? 0);
+  const multihit = safeNonNeg(params.pixie_multihit_score ?? params.pixieScore ?? params.multihitScore ?? params.multihit ?? 0);
+  const couplingRho = safeNonNeg(params.coupling_rho ?? params.couplingRho ?? 0);
+  const velocity = safeNonNeg(params.daily_save_velocity ?? params.dailyVelocity ?? params.daily_velocity ?? params.velocity ?? 0);
+  const saves = safeNonNeg(params.save_count ?? params.total_saves ?? params.saves ?? 0);
   const serpRank = params.rank_position ?? params.serpRank ?? params.rank ?? null;
-  const serpKeywords = Math.max(0, Number(params.serp_keywords_count ?? params.serpKeywordsCount ?? params.serpCount ?? params.keywords_count ?? 0));
-  const isSerpRanked = Boolean(params.isSerpRanked ?? params.is_serp_ranked ?? ((serpRank != null && Number(serpRank) > 0 && Number(serpRank) <= 50) || serpKeywords > 0));
+  const serpKeywords = safeNonNeg(params.serp_keywords_count ?? params.serpKeywordsCount ?? params.serpCount ?? params.keywords_count ?? 0);
+  const isSerpRanked = Boolean(params.isSerpRanked ?? params.is_serp_ranked ?? ((serpRank != null && Number.isFinite(Number(serpRank)) && Number(serpRank) > 0 && Number(serpRank) <= 50) || serpKeywords > 0));
   const isCompetitor = Boolean(params.is_competitor ?? params.isCompetitor ?? params.competitor_id ?? params.creator_username ?? params.account_username);
   const domain = String(params.domain ?? params.clean_domain ?? '').trim();
   const rawAge = params.domain_age_days ?? params.domainAgeDays;
-  const domainAgeDays = rawAge != null ? Number(rawAge) : null;
-  const arbitrageScore = Math.max(0, Number(params.arbitrage_score ?? params.arbitrageScore ?? 0));
+  const parsedAge = rawAge != null ? Number(rawAge) : NaN;
+  const domainAgeDays = Number.isFinite(parsedAge) ? parsedAge : null;
+  const arbitrageScore = safeNonNeg(params.arbitrage_score ?? params.arbitrageScore ?? 0);
   const isProduct = Boolean(params.is_product ?? params.isProduct);
 
   let pillars = 0;
@@ -405,7 +413,8 @@ export function computeCrossPillarConvictionScore(params = {}) {
  * (or <100 -> >=500) while saves remain relatively flat.
  */
 export function isRepinHydrationJump(prev, curr) {
-  if (!prev || !curr) return false;
+  if (prev === null || prev === undefined || curr === null || curr === undefined) return false;
+  const isObjPair = typeof prev === 'object' && typeof curr === 'object';
   const pRepins = typeof prev === 'number' ? prev : Number(prev.repin_count ?? prev.repins ?? prev.baselineRepins ?? prev.prev_repins ?? 0);
   const cRepins = typeof curr === 'number' ? curr : Number(curr.repin_count ?? curr.repins ?? curr.currentRepins ?? curr.cur_repins ?? 0);
   const pSaves = typeof prev === 'object' ? Number(prev.save_count ?? prev.saves ?? prev.baselineSaves ?? prev.prev_saves ?? 0) : 0;
@@ -416,19 +425,20 @@ export function isRepinHydrationJump(prev, curr) {
   const rawRepinDelta = Math.max(0, cRepins - pRepins);
   if (rawRepinDelta === 0) return false;
 
-  if (isMultiStageHydrationJump(prev, curr)) {
+  // Only delegate save-hydration check for object snapshot pairs (never pass numeric repins as saves)
+  if (isObjPair && isMultiStageHydrationJump(prev, curr)) {
     return true;
   }
 
-  // 1. Unhydrated 0-repin baseline jumping to >= 10 repins
+  // 1. Unhydrated 0-repin baseline jumping to >= 10 repins (e.g. isRepinHydrationJump(0, 50) === true)
   if (pRepins <= 0 && cRepins >= 10) return true;
 
   // 2. Skeleton-to-lifetime repin hydration jump (e.g., 48 -> 2248 while saves move minimally)
-  const rawSaveDelta = Math.max(0, cSaves - pSaves);
-  if (pRepins > 0 && cRepins >= pRepins * 4 && rawRepinDelta >= 200 && rawSaveDelta < rawRepinDelta * 0.15) {
+  const rawSaveDelta = Math.max(0, (Number.isFinite(cSaves) ? cSaves : 0) - (Number.isFinite(pSaves) ? pSaves : 0));
+  if (pRepins > 0 && cRepins >= pRepins * 4 && rawRepinDelta >= 200 && (!isObjPair || rawSaveDelta < rawRepinDelta * 0.15)) {
     return true;
   }
-  if (pRepins > 0 && pRepins < 100 && cRepins >= 500 && rawSaveDelta < rawRepinDelta * 0.25) {
+  if (pRepins > 0 && pRepins < 100 && cRepins >= 500 && (!isObjPair || rawSaveDelta < rawRepinDelta * 0.25)) {
     return true;
   }
 
@@ -467,13 +477,35 @@ export function sanitizeDossierTrajectory(dossier) {
     : (Array.isArray(dossier.trajectory) ? dossier.trajectory : (Array.isArray(dossier.snapshots) ? dossier.snapshots : null));
   if (!Array.isArray(traj) || traj.length === 0) return dossier;
 
-  const chrono = [...traj].sort((a, b) => {
-    const dCmp = String(a.snapshot_date || '').slice(0, 10).localeCompare(String(b.snapshot_date || '').slice(0, 10));
-    if (dCmp !== 0) return dCmp;
-    const tA = String(a.recorded_at || a.updated_at || a.crawled_at || '');
-    const tB = String(b.recorded_at || b.updated_at || b.crawled_at || '');
-    return tA.localeCompare(tB);
-  });
+  const VELOCITY_CAP = 25000;
+  const clampVel = (v) => {
+    if (!Number.isFinite(v) || v <= 0) return 0;
+    return Math.min(VELOCITY_CAP, Math.round(v * 100) / 100);
+  };
+  const safeFiniteNum = (v, fallback = 0) => {
+    if (v === null || v === undefined || v === '') return fallback;
+    const n = Number(v);
+    return Number.isFinite(n) ? n : fallback;
+  };
+
+  // Pure / non-mutating clone of every trajectory entry & nested ranking_keywords
+  const chrono = traj
+    .filter((entry) => entry && typeof entry === 'object')
+    .map((entry) => ({
+      ...entry,
+      ...(Array.isArray(entry.ranking_keywords)
+        ? { ranking_keywords: entry.ranking_keywords.map((kw) => (kw && typeof kw === 'object' ? { ...kw } : kw)) }
+        : {})
+    }))
+    .sort((a, b) => {
+      const dCmp = String(a.snapshot_date || '').slice(0, 10).localeCompare(String(b.snapshot_date || '').slice(0, 10));
+      if (dCmp !== 0) return dCmp;
+      const tA = String(a.recorded_at || a.updated_at || a.crawled_at || '');
+      const tB = String(b.recorded_at || b.updated_at || b.crawled_at || '');
+      return tA.localeCompare(tB);
+    });
+
+  if (chrono.length === 0) return dossier;
 
   if (chrono[0]) {
     if (chrono[0].is_hydration_jump === undefined) {
@@ -493,10 +525,14 @@ export function sanitizeDossierTrajectory(dossier) {
     const currDayStr = String(curr.snapshot_date || '').slice(0, 10);
     const prevDayStr = String(prev.snapshot_date || '').slice(0, 10);
     const isSameDayStep = Boolean(currDayStr && prevDayStr && currDayStr === prevDayStr);
-    const currDate = new Date(currDayStr);
-    const prevDate = new Date(prevDayStr);
-    const elapsed = Math.max(1, Math.round((currDate - prevDate) / 86400000));
-    const diff = Number(curr.save_count || 0) - Number(prev.save_count || 0);
+    const currMs = Date.parse(currDayStr);
+    const prevMs = Date.parse(prevDayStr);
+    const elapsed = (Number.isFinite(currMs) && Number.isFinite(prevMs) && currMs >= prevMs)
+      ? Math.max(1, Math.round((currMs - prevMs) / 86400000))
+      : 1;
+    const currSaves = safeFiniteNum(curr.save_count, 0);
+    const prevSaves = safeFiniteNum(prev.save_count, 0);
+    const diff = currSaves - prevSaves;
 
     let priorCalSnap = null;
     for (let j = i - 1; j >= 0; j--) {
@@ -516,23 +552,27 @@ export function sanitizeDossierTrajectory(dossier) {
       curr.window_24h_velocity = 0;
       curr.window_24h_delta = 0;
     } else {
-      curr.step_save_delta = diff;
-      if (Number(prev.save_count || 0) > 0) {
-        curr.daily_save_velocity = diff <= 0 ? 0 : Math.round((diff / elapsed) * 10) / 10;
+      curr.step_save_delta = Number.isFinite(diff) ? diff : 0;
+      if (prevSaves > 0) {
+        curr.daily_save_velocity = diff <= 0 ? 0 : clampVel(diff / elapsed);
       } else {
         curr.daily_save_velocity = 0;
       }
 
-      if (priorCalSnap && Number(priorCalSnap.save_count || 0) > 0) {
-        const calElapsed = Math.max(1, Math.round((currDate - new Date(String(priorCalSnap.snapshot_date || '').slice(0, 10))) / 86400000));
-        const calDiff = Math.max(0, Number(curr.save_count || 0) - Number(priorCalSnap.save_count || 0));
+      const priorCalSaves = priorCalSnap ? safeFiniteNum(priorCalSnap.save_count, 0) : 0;
+      if (priorCalSnap && priorCalSaves > 0) {
+        const priorCalMs = Date.parse(String(priorCalSnap.snapshot_date || '').slice(0, 10));
+        const calElapsed = (Number.isFinite(currMs) && Number.isFinite(priorCalMs) && currMs >= priorCalMs)
+          ? Math.max(1, Math.round((currMs - priorCalMs) / 86400000))
+          : 1;
+        const calDiff = Math.max(0, currSaves - priorCalSaves);
         curr.window_24h_delta = calDiff;
-        curr.window_24h_velocity = Math.round((calDiff / calElapsed) * 10) / 10;
+        curr.window_24h_velocity = clampVel(calDiff / calElapsed);
         if (isSameDayStep) {
           curr.daily_save_velocity = curr.window_24h_velocity;
         }
       } else {
-        curr.window_24h_delta = Math.max(0, diff);
+        curr.window_24h_delta = Math.max(0, curr.step_save_delta);
         curr.window_24h_velocity = curr.daily_save_velocity;
       }
     }
@@ -541,6 +581,7 @@ export function sanitizeDossierTrajectory(dossier) {
   for (const day of chrono) {
     if (Array.isArray(day.ranking_keywords)) {
       for (const kw of day.ranking_keywords) {
+        if (!kw || typeof kw !== 'object') continue;
         const rawRank = Number(kw.rank_position ?? kw.rank ?? kw.live_serp_rank);
         const hasPos = Number.isFinite(rawRank) && rawRank >= 1;
         if (!hasPos) {
@@ -563,23 +604,33 @@ export function sanitizeDossierTrajectory(dossier) {
   }
 
   const desc = [...chrono].reverse();
-  if (Array.isArray(dossier.daily_trajectory)) dossier.daily_trajectory = desc;
-  if (Array.isArray(dossier.trajectory)) dossier.trajectory = desc;
-  if (Array.isArray(dossier.snapshots)) dossier.snapshots = desc;
+  const out = { ...dossier };
+  if (Array.isArray(dossier.daily_trajectory)) out.daily_trajectory = desc;
+  if (Array.isArray(dossier.trajectory)) out.trajectory = desc;
+  if (Array.isArray(dossier.snapshots)) out.snapshots = desc;
   if (dossier.creative && desc[0]) {
-    dossier.creative.save_count = Number(dossier.creative.save_count || desc[0].save_count || 0);
-    const trajVel = Number(desc[0].window_24h_velocity ?? desc[0].daily_save_velocity ?? 0);
-    const creativeFallbackVel = Number(dossier.creative.daily_save_velocity || 0);
-    const creativeSaves = Number(dossier.creative.save_count || 0);
-    if (dossier.creative._trajectoryStale24h) {
-      dossier.creative.daily_save_velocity = 0;
+    const nextCreative = { ...dossier.creative };
+    const hasCreativeSaves = nextCreative.save_count !== null && nextCreative.save_count !== undefined && Number.isFinite(Number(nextCreative.save_count));
+    const hasDescSaves = desc[0].save_count !== null && desc[0].save_count !== undefined && Number.isFinite(Number(desc[0].save_count));
+    nextCreative.save_count = hasCreativeSaves
+      ? Number(nextCreative.save_count)
+      : (hasDescSaves ? Number(desc[0].save_count) : null);
+
+    const trajVel = safeFiniteNum(desc[0].window_24h_velocity ?? desc[0].daily_save_velocity, 0);
+    const creativeFallbackVel = safeFiniteNum(nextCreative.daily_save_velocity, 0);
+    const creativeSaves = nextCreative.save_count !== null ? nextCreative.save_count : 0;
+    if (nextCreative._trajectoryStale24h) {
+      nextCreative.daily_save_velocity = 0;
     } else if (chrono.length === 1 && trajVel === 0 && creativeFallbackVel > 0 && (creativeSaves <= 0 || creativeFallbackVel < creativeSaves)) {
-      dossier.creative.daily_save_velocity = creativeFallbackVel;
+      nextCreative.daily_save_velocity = clampVel(creativeFallbackVel);
     } else {
-      dossier.creative.daily_save_velocity = Number(desc[0].window_24h_velocity ?? desc[0].daily_save_velocity ?? dossier.creative.daily_save_velocity ?? 0);
+      nextCreative.daily_save_velocity = clampVel(
+        safeFiniteNum(desc[0].window_24h_velocity ?? desc[0].daily_save_velocity ?? nextCreative.daily_save_velocity, 0)
+      );
     }
+    out.creative = nextCreative;
   }
-  return dossier;
+  return out;
 }
 
 const CRC32_TABLE = (() => {
@@ -719,6 +770,7 @@ export function calculateRollingGainsFromSnapshots(snapshots, refDate = null) {
     if (refDate != null && stalenessDays > maxToleranceDays) return null;
 
     let bestSnap = null;
+    let bestIdx = -1;
     let bestSnapDaysAgo = Infinity;
     let minDiff = Infinity;
 
@@ -732,6 +784,7 @@ export function calculateRollingGainsFromSnapshots(snapshots, refDate = null) {
       if (diff < minDiff) {
         minDiff = diff;
         bestSnap = s;
+        bestIdx = i;
         bestSnapDaysAgo = snapDaysAgo;
       }
     }
@@ -743,6 +796,13 @@ export function calculateRollingGainsFromSnapshots(snapshots, refDate = null) {
     const baseSaves = Number(bestSnap.save_count || 0);
     if (baseSaves <= 0 && currentSaves > 0) return null;
     if (isMultiStageHydrationJump(bestSnap, latest)) return 0;
+
+    // Check intermediate-day transitions across the window so a mid-window hydration jump never inflates rolling gains
+    for (let k = bestIdx; k > 0; k--) {
+      if (isMultiStageHydrationJump(sorted[k], sorted[k - 1])) {
+        return 0;
+      }
+    }
 
     return Math.max(0, currentSaves - baseSaves);
   }
@@ -760,15 +820,15 @@ export function calculateRollingGainsFromSnapshots(snapshots, refDate = null) {
 }
 
 /**
- * Deterministic IEEE 802.3 CRC32 unsigned 32-bit hash for worker slice partitioning.
+ * Deterministic IEEE 802.3 CRC32 unsigned 32-bit hash for worker slice partitioning (UTF-8 safe).
  * @param {string} input
  * @returns {number}
  */
 export function crc32(input) {
-  const str = String(input ?? '');
+  const bytes = Buffer.from(String(input ?? ''), 'utf8');
   let crc = 0xffffffff;
-  for (let i = 0; i < str.length; i++) {
-    crc = CRC32_TABLE[(crc ^ str.charCodeAt(i)) & 0xff] ^ (crc >>> 8);
+  for (let i = 0; i < bytes.length; i++) {
+    crc = CRC32_TABLE[(crc ^ bytes[i]) & 0xff] ^ (crc >>> 8);
   }
   return (crc ^ 0xffffffff) >>> 0;
 }

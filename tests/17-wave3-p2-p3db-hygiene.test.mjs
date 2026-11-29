@@ -869,9 +869,10 @@ test('Wave 3.9: Fleet runner awaits inflightRenewal before DELETE, closes dispat
     assert.match(consolidateSection, /skip-wakeup:\s*'true'/, `${name} consolidate must pass skip-wakeup: 'true'`);
     assert.equal(/skip-wakeup:\s*'false'/.test(consolidateSection), false, `${name} consolidate must not pass skip-wakeup: 'false'`);
   }
-  // No duplicate nightly rollup: keyword workflow gates domain-enrich --mode=rollup to workflow_dispatch
+  // Daily Pulse consolidate refreshes rollup directly and skips duplicate MV refresh in keyword-fleet
   const kwConsolidate = kwYml.slice(kwYml.indexOf('consolidate:'));
-  assert.match(kwConsolidate, /if:\s*github\.event_name == 'workflow_dispatch'[\s\S]{0,350}domain-enrich\.mjs --mode=rollup/);
+  assert.match(kwConsolidate, /SKIP_MV_REFRESH:\s*'true'/);
+  assert.match(kwConsolidate, /domain-enrich\.mjs --mode=rollup/);
   assert.match(crYml, /domain-enrich\.mjs --mode=rollup/);
 
   // D. account-related-crawler.mjs comment, top-level imports & hoisted resolveNewbornRawCookie

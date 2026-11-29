@@ -61,10 +61,29 @@ const methodNotAllowedResponse = (allowed = 'GET, OPTIONS') => ({
   payload: { error: 'METHOD_NOT_ALLOWED', allowed }
 });
 
+function expandMockTemplate(strings, values, flatValues) {
+  if (!Array.isArray(strings)) return String(strings || '');
+  let out = '';
+  for (let i = 0; i < strings.length; i++) {
+    out += strings[i] || '';
+    if (i < values.length) {
+      const v = values[i];
+      if (v && typeof v === 'object' && (v.__sqlFrag === true || Array.isArray(v.strings))) {
+        out += ' ' + expandMockTemplate(v.strings, Array.isArray(v.args) ? v.args : [], flatValues) + ' ';
+      } else {
+        flatValues.push(v);
+        out += ' ? ';
+      }
+    }
+  }
+  return out;
+}
+
 function createMockSql(handler) {
   const fn = (strings, ...values) => {
-    const query = Array.isArray(strings) ? strings.join(' ? ') : String(strings);
-    return Promise.resolve(handler(query, values, strings));
+    const flatValues = [];
+    const query = Array.isArray(strings) ? expandMockTemplate(strings, values, flatValues) : String(strings);
+    return Promise.resolve(handler(query, flatValues, strings));
   };
   fn.begin = async (cb) => cb(fn);
   fn.transaction = async (builders) => {

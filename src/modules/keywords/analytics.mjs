@@ -45,10 +45,12 @@ export function safeNormalizeMetadata(raw) {
  */
 export function winsorize(values, upperPercentile = 0.95) {
   if (!Array.isArray(values) || values.length === 0) return [];
-  const sorted = [...values].sort((a, b) => a - b);
+  const finiteValues = values.map(Number).filter((n) => Number.isFinite(n));
+  if (finiteValues.length === 0) return [];
+  const sorted = [...finiteValues].sort((a, b) => a - b);
   const cutoffIndex = Math.floor(sorted.length * upperPercentile);
   const cutoffValue = sorted[Math.min(cutoffIndex, sorted.length - 1)];
-  return values.map(v => Math.min(v, cutoffValue));
+  return finiteValues.map(v => Math.min(v, cutoffValue));
 }
 
 /**
@@ -132,40 +134,48 @@ export function calculateKeywordIntelligenceSummary(pins = []) {
     return (Number.isFinite(rA) && rA > 0 ? rA : 999999) - (Number.isFinite(rB) && rB > 0 ? rB : 999999);
   });
   const top12 = sortedPins.slice(0, 12);
-  const top10 = sortedPins.slice(0, 10);
   const total = sortedPins.length;
 
-  // Criteria 1: New Pins Rank (% of top 12 posted within 90 days)
+  // Normalize metadata once per pin cleanly
+  const normalizedPins = sortedPins.map((p) => ({
+    ...p,
+    _meta: safeNormalizeMetadata(p?.metadata)
+  }));
+  const top12Norm = normalizedPins.slice(0, 12);
+  const top10Norm = normalizedPins.slice(0, 10);
+
+  // Criteria 1: New Pins Rank (% of top 12 posted within 90 days; requires >= 3 evaluated samples)
   let newPinsCount = 0;
   let newPinsEvaluated = 0;
-  for (const p of top12) {
-    const age = p.metadata?.pin_age_days;
-    if (age !== null && age !== undefined && !isNaN(Number(age))) {
+  for (const p of top12Norm) {
+    const age = p._meta?.pin_age_days;
+    if (age !== null && age !== undefined && age !== '' && Number.isFinite(Number(age))) {
       newPinsEvaluated++;
       if (Number(age) <= 90) newPinsCount++;
     }
   }
   const newPinsPct = newPinsEvaluated > 0 ? Math.round((newPinsCount / newPinsEvaluated) * 100) : 0;
-  const newPinsPass = newPinsCount >= 4 || newPinsPct >= 33;
+  const newPinsPass = newPinsEvaluated >= 3 && (newPinsCount >= 4 || newPinsPct >= 33);
 
-  // Criteria 2: Small Accounts Rank (% of top 12 with < 1,000 followers)
+  // Criteria 2: Small Accounts Rank (% of top 12 with < 1,000 followers; requires >= 3 evaluated samples)
   let smallAccountsCount = 0;
   let smallAccountsEvaluated = 0;
-  for (const p of top12) {
-    const followers = p.metadata?.pinner?.follower_count;
-    if (followers !== null && followers !== undefined && !isNaN(Number(followers))) {
+  for (const p of top12Norm) {
+    const followers = p._meta?.pinner?.follower_count;
+    if (followers !== null && followers !== undefined && followers !== '' && Number.isFinite(Number(followers))) {
       smallAccountsEvaluated++;
       if (Number(followers) < 1000) smallAccountsCount++;
     }
   }
   const smallAccountsPct = smallAccountsEvaluated > 0 ? Math.round((smallAccountsCount / smallAccountsEvaluated) * 100) : 0;
-  const smallAccountsPass = smallAccountsCount >= 6 || smallAccountsPct >= 50;
+  const smallAccountsPass = smallAccountsEvaluated >= 3 && (smallAccountsCount >= 6 || smallAccountsPct >= 50);
 
-  // Criteria 3: Saves Don't Decide Rank (Pins in top 10 with < 100 saves >= 2)
+  // Criteria 3: Saves Don't Decide Rank (explicitly hydrated pins in top 10 with < 100 saves >= 2; never coerce null -> 0)
   let lowSaveCount = 0;
-  for (const p of top10) {
-    const saves = Number(p.save_count || 0);
-    if (saves < 100) lowSaveCount++;
+  for (const p of top10Norm) {
+    if (p.save_count === null || p.save_count === undefined || p.save_count === '') continue;
+    const saves = Number(p.save_count);
+    if (Number.isFinite(saves) && saves < 100) lowSaveCount++;
   }
   const lowSavesPass = lowSaveCount >= 2;
 
@@ -216,17 +226,21 @@ export function calculateKeywordIntelligenceSummary(pins = []) {
     }
   ];
 
-  // SERP Benchmarks (Medians across all pins)
-  const savesArr = sortedPins.map(p => Number(p.save_count || 0));
-  const ageArr = sortedPins
-    .map(p => p.metadata?.pin_age_days)
-    .filter(a => a !== null && a !== undefined && !isNaN(Number(a)))
+  // SERP Benchmarks (Medians across explicitly hydrated pins; never coerce unhydrated null save_count -> 0)
+  const savesArr = normalizedPins
+    .filter(p => p.save_count !== null && p.save_count !== undefined && p.save_count !== '' && Number.isFinite(Number(p.save_count)))
+    .map(p => Number(p.save_count));
+  const ageArr = normalizedPins
+    .map(p => p._meta?.pin_age_days)
+    .filter(a => a !== null && a !== undefined && a !== '' && Number.isFinite(Number(a)))
     .map(Number);
-  const followersArr = sortedPins
-    .map(p => p.metadata?.pinner?.follower_count)
-    .filter(f => f !== null && f !== undefined && !isNaN(Number(f)))
+  const followersArr = normalizedPins
+    .map(p => p._meta?.pinner?.follower_count)
+    .filter(f => f !== null && f !== undefined && f !== '' && Number.isFinite(Number(f)))
     .map(Number);
-  const velocityArr = sortedPins.map(p => Number(p.daily_save_velocity || 0));
+  const velocityArr = normalizedPins
+    .filter(p => p.daily_save_velocity !== null && p.daily_save_velocity !== undefined && Number.isFinite(Number(p.daily_save_velocity)))
+    .map(p => Number(p.daily_save_velocity));
 
   const medianSaves = calculateMedian(savesArr);
   const medianAge = ageArr.length > 0 ? calculateMedian(ageArr) : 0;
@@ -238,23 +252,29 @@ export function calculateKeywordIntelligenceSummary(pins = []) {
   let videoCount = 0;
   let ideaCount = 0;
   let productCount = 0;
-  for (const p of sortedPins) {
-    const fmt = p.metadata?.format || 'ORGANIC PIN';
+  for (const p of normalizedPins) {
+    const fmt = p._meta?.format || 'ORGANIC PIN';
     if (fmt === 'VIDEO PIN') videoCount++;
     else if (fmt === 'IDEA PIN') ideaCount++;
     else if (fmt === 'PRODUCT CARD') productCount++;
     else organicCount++;
   }
 
-  // Aspect Ratios Breakdown
+  // Aspect Ratios Breakdown (9:16 -> extra_tall, 2:3 & 3:4 -> standard, >= 0.9 -> square/wide)
   let standardCount = 0;
   let extraTallCount = 0;
   let squareWideCount = 0;
-  for (const p of sortedPins) {
-    const tier = p.metadata?.aspect_ratio_tier || '';
-    if (tier.includes('1:2 Extra Tall') || p.metadata?.aspect_ratio === '1:2') extraTallCount++;
-    else if (tier.includes('2:3 Standard') || p.metadata?.aspect_ratio === '2:3') standardCount++;
-    else squareWideCount++;
+  for (const p of normalizedPins) {
+    const tier = String(p._meta?.aspect_ratio_tier || '');
+    const ratioStr = String(p._meta?.aspect_ratio || '').trim();
+    const numericRatio = Number(p._meta?.image_dimensions?.aspect_ratio ?? (Number.isFinite(Number(p._meta?.aspect_ratio)) ? p._meta.aspect_ratio : NaN));
+    if (tier.includes('1:2 Extra Tall') || tier.includes('9:16') || ratioStr === '1:2' || ratioStr === '9:16' || (Number.isFinite(numericRatio) && numericRatio > 0 && numericRatio < 0.6)) {
+      extraTallCount++;
+    } else if (tier.includes('2:3 Standard') || tier.includes('3:4') || ratioStr === '2:3' || ratioStr === '3:4' || (Number.isFinite(numericRatio) && numericRatio >= 0.6 && numericRatio < 0.9)) {
+      standardCount++;
+    } else {
+      squareWideCount++;
+    }
   }
 
   // Copywriting Patterns
@@ -262,7 +282,7 @@ export function calculateKeywordIntelligenceSummary(pins = []) {
   let totalChars = 0;
   let withNumbers = 0;
   let withDest = 0;
-  for (const p of sortedPins) {
+  for (const p of normalizedPins) {
     const title = String(p.title || '').trim();
     const words = title ? title.split(/\s+/).filter(Boolean).length : 0;
     totalWords += words;
@@ -277,8 +297,8 @@ export function calculateKeywordIntelligenceSummary(pins = []) {
 
   // Semantic Computer Vision Annotations (pin_join tags) via canonical SSOT extractor
   const tagCounts = new Map();
-  for (const p of sortedPins.slice(0, 30)) {
-    const rawAnns = p.metadata?.visual_annotations || p.visual_annotations || [];
+  for (const p of normalizedPins.slice(0, 30)) {
+    const rawAnns = p._meta?.visual_annotations || p.visual_annotations || [];
     const tags = extractCanonicalAnnotations(rawAnns, { limit: 15 });
     for (const cleanTag of tags) {
       tagCounts.set(cleanTag, (tagCounts.get(cleanTag) || 0) + 1);
@@ -298,8 +318,11 @@ export function calculateKeywordIntelligenceSummary(pins = []) {
   const domainMap = new Map();
   let totalSavesAll = 0;
 
-  for (const p of sortedPins) {
-    totalSavesAll += Number(p.save_count || 0);
+  for (const p of normalizedPins) {
+    const explicitSaves = (p.save_count !== null && p.save_count !== undefined && p.save_count !== '' && Number.isFinite(Number(p.save_count)))
+      ? Number(p.save_count)
+      : null;
+    if (explicitSaves !== null) totalSavesAll += explicitSaves;
     const d = normalizeCleanDomain(p.domain || p.destination_url || '', { strictFqdn: true });
     // Filter out unknown / user uploads / organic / empty
     if (!d || d === 'uploaded by user' || d === 'organic') {
@@ -315,7 +338,7 @@ export function calculateKeywordIntelligenceSummary(pins = []) {
     }
     const entry = domainMap.get(d);
     entry.pin_count++;
-    entry.total_saves += Number(p.save_count || 0);
+    entry.total_saves += (explicitSaves ?? 0);
     entry.best_rank = Math.min(entry.best_rank, Number(p.rank_position || 999));
   }
 
@@ -331,7 +354,7 @@ export function calculateKeywordIntelligenceSummary(pins = []) {
   const repeatedDomainsCount = repeatedDomains.length;
   const topDomain = allDomains[0] ? allDomains[0].domain : 'N/A';
   const topDomainShare = allDomains[0] ? allDomains[0].share_pct : 0;
-  const avgSaves = total > 0 ? Math.round(totalSavesAll / total) : 0;
+  const avgSaves = savesArr.length > 0 ? Math.round(totalSavesAll / savesArr.length) : 0;
 
   return {
     avg_saves: avgSaves,

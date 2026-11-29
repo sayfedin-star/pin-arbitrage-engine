@@ -338,6 +338,10 @@ export function resolveShardAssignmentForWorker(plan, workerIndex = 0, workerTot
     }
 
     const querySet = new Set();
+    const searchQuerySet = new Set();
+    const ideasQuerySet = new Set();
+    const boardQuerySet = new Set();
+    const boardSlicesByQuery = {};
     const myBoards = [];
     const myPinIds = [];
     let hasSearch = false;
@@ -351,18 +355,41 @@ export function resolveShardAssignmentForWorker(plan, workerIndex = 0, workerTot
     for (const u of myUnits) {
       if (u.type === 'pin_serp_capsules') {
         hasSearch = true;
-        if (u.keyword) querySet.add(u.keyword);
+        if (u.keyword) {
+          querySet.add(u.keyword);
+          searchQuerySet.add(u.keyword);
+        }
       } else if (u.type === 'ideas_feeds') {
         hasIdeas = true;
-        if (u.keyword) querySet.add(u.keyword);
+        if (u.keyword) {
+          querySet.add(u.keyword);
+          ideasQuerySet.add(u.keyword);
+        }
       } else if (u.type === 'query_boards_slice') {
         hasBoardSlice = true;
-        if (u.keyword) querySet.add(u.keyword);
+        if (u.keyword) {
+          querySet.add(u.keyword);
+          boardQuerySet.add(u.keyword);
+          if (!boardSlicesByQuery[u.keyword]) {
+            boardSlicesByQuery[u.keyword] = { indices: [], total: 1 };
+          }
+          if (Number.isInteger(u.board_slice_index)) {
+            boardSlicesByQuery[u.keyword].indices.push(u.board_slice_index);
+          }
+          if (Number(u.board_slice_total) > boardSlicesByQuery[u.keyword].total) {
+            boardSlicesByQuery[u.keyword].total = Number(u.board_slice_total);
+          }
+        }
         if (Number.isInteger(u.board_slice_index)) boardSliceIndices.push(u.board_slice_index);
         if (Number(u.board_slice_total) > boardSliceTotal) boardSliceTotal = Number(u.board_slice_total);
       } else if (u.type === 'keyword_full') {
         hasFullKeyword = true;
-        if (u.keyword) querySet.add(u.keyword);
+        if (u.keyword) {
+          querySet.add(u.keyword);
+          if (activity.searchEnabled) searchQuerySet.add(u.keyword);
+          if (activity.ideasEnabled) ideasQuerySet.add(u.keyword);
+          if (activity.boardsEnabled) boardQuerySet.add(u.keyword);
+        }
       } else if (u.type === 'seed_board' && u.board) {
         myBoards.push(u.board);
       } else if (u.type === 'home_feed') {
@@ -372,7 +399,17 @@ export function resolveShardAssignmentForWorker(plan, workerIndex = 0, workerTot
       }
     }
 
+    for (const kw of Object.keys(boardSlicesByQuery)) {
+      boardSlicesByQuery[kw].indices = Array.from(new Set(boardSlicesByQuery[kw].indices)).sort((a, b) => a - b);
+    }
+
     const myQueries = Array.from(querySet);
+    const surfaceQueries = {
+      pin_serp_capsules: Array.from(searchQuerySet),
+      ideas_feeds: Array.from(ideasQuerySet),
+      fresh_boards: Array.from(boardQuerySet),
+      board_slices_by_query: boardSlicesByQuery
+    };
     const hasOnlyPinUnits = myPinIds.length > 0 && myQueries.length === 0 && myBoards.length === 0 && !hasHomeFeed;
     const workerOverrides = deepClonePlain(baseOverrides);
     workerOverrides.discovery = isPlainObject(workerOverrides.discovery) ? workerOverrides.discovery : {};
@@ -398,6 +435,7 @@ export function resolveShardAssignmentForWorker(plan, workerIndex = 0, workerTot
       } else if (!hasSearch && !hasIdeas && !hasAnyBoardWork) {
         surf.related_pin_snowball = { ...(isPlainObject(surf.related_pin_snowball) ? surf.related_pin_snowball : {}), enabled: false };
       }
+      workerOverrides.discovery.surface_queries = surfaceQueries;
     }
 
     if (hasBoardSlice && boardSliceTotal > 1) {
@@ -414,6 +452,8 @@ export function resolveShardAssignmentForWorker(plan, workerIndex = 0, workerTot
       myQueries,
       myBoards,
       myPinIds,
+      surfaceQueries,
+      assignedUnits: myUnits,
       workerSettingsOverrides: workerOverrides,
       units: myUnits,
       empty: false

@@ -123,10 +123,46 @@ export function extractRelayCompletedPayloads(rawHtml) {
   return results;
 }
 
+function extractMetaContent(html, attrName, attrValue) {
+  const escapedVal = attrValue.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const tagRegex = new RegExp(`<meta\\b[^>]*\\b${attrName}=["']${escapedVal}["'][^>]*>`, 'i');
+  const tagMatch = html.match(tagRegex);
+  if (!tagMatch) return undefined;
+  const contentMatch = tagMatch[0].match(/\bcontent=["']([^"']*)["']/i);
+  return contentMatch ? contentMatch[1] : undefined;
+}
+
+function mergePinFieldsNonDestructive(target, incoming) {
+  if (!incoming || typeof incoming !== 'object') return;
+  for (const [k, v] of Object.entries(incoming)) {
+    if (v === undefined || v === null) continue;
+    const existing = target[k];
+    const isEmptyIncoming =
+      v === '' ||
+      (Array.isArray(v) && v.length === 0) ||
+      (typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length === 0);
+    if (existing !== undefined && existing !== null && existing !== '' && isEmptyIncoming) {
+      continue;
+    }
+    if (existing === undefined || existing === null || existing === '') {
+      target[k] = v;
+    }
+  }
+}
+
 export function mergeRelayV3Pin(target, v3) {
   const prevTitle = target.title || null;
   const prevDesc = target.description || null;
-  Object.assign(target, v3);
+  const prevAggStats = target.aggregated_pin_data?.aggregated_stats
+    ? { ...target.aggregated_pin_data.aggregated_stats }
+    : null;
+  const prevPinner = target.pinner && typeof target.pinner === 'object' ? { ...target.pinner } : null;
+
+  for (const [k, v] of Object.entries(v3 || {})) {
+    if (v !== undefined && v !== null) {
+      target[k] = v;
+    }
+  }
 
   if (prevTitle && !v3.title) target.title = prevTitle;
   if (prevDesc && !v3.description) target.description = prevDesc;
@@ -193,22 +229,37 @@ export function mergeRelayV3Pin(target, v3) {
       target.aggregated_pin_data_id = String(v3.aggregatedPinData.entityId);
     }
     if (v3.aggregatedPinData.aggregatedStats) {
+      const incomingStats = v3.aggregatedPinData.aggregatedStats;
+      const mergedSaves = incomingStats.saves ?? incomingStats.saveCount ?? prevAggStats?.saves ?? prevAggStats?.save_count ?? null;
+      const mergedDone = incomingStats.doneCount ?? prevAggStats?.done_count ?? null;
       target.aggregated_pin_data = {
+        ...(target.aggregated_pin_data || {}),
         aggregated_stats: {
-          saves: v3.aggregatedPinData.aggregatedStats.saves,
-          save_count: v3.aggregatedPinData.aggregatedStats.saveCount ?? v3.aggregatedPinData.aggregatedStats.saves,
-          done_count: v3.aggregatedPinData.aggregatedStats.doneCount
+          ...(prevAggStats || {}),
+          ...(mergedSaves !== null && mergedSaves !== undefined ? { saves: mergedSaves, save_count: mergedSaves } : {}),
+          ...(mergedDone !== null && mergedDone !== undefined ? { done_count: mergedDone } : {})
         }
       };
     }
   }
 
+  if (prevPinner && !target.pinner) {
+    target.pinner = prevPinner;
+  }
   if (v3.closeupUnifiedAttribution) {
     target.closeupUnifiedAttribution = v3.closeupUnifiedAttribution;
-    if (v3.closeupUnifiedAttribution.followerCount !== undefined) {
-      if (!target.pinner) target.pinner = {};
+    if (!target.pinner) target.pinner = { ...(prevPinner || {}) };
+    if (v3.closeupUnifiedAttribution.followerCount !== undefined && v3.closeupUnifiedAttribution.followerCount !== null) {
       target.pinner.follower_count = v3.closeupUnifiedAttribution.followerCount;
-      target.pinner.username = v3.closeupUnifiedAttribution.username || v3.closeupUnifiedAttribution.name;
+    }
+    // Only assign authentic handle (`username`); never copy display `name` into `username`
+    if (v3.closeupUnifiedAttribution.username) {
+      target.pinner.username = v3.closeupUnifiedAttribution.username;
+    } else if (prevPinner?.username && !target.pinner.username) {
+      target.pinner.username = prevPinner.username;
+    }
+    if (v3.closeupUnifiedAttribution.fullName || v3.closeupUnifiedAttribution.name) {
+      target.pinner.full_name = target.pinner.full_name || v3.closeupUnifiedAttribution.fullName || v3.closeupUnifiedAttribution.name;
     }
   }
 }
@@ -245,7 +296,15 @@ export function extractPinFromHtml(rawHtml, pinId) {
   for (const payload of relayPayloads) {
     try {
       const v3 = payload?.data?.v3GetPinQueryv2?.data;
-      if (v3 && (String(v3.entityId || v3.id || '') === String(pinId) || !pinId || String(v3.id || '').includes(String(pinId)))) {
+      const targetId = String(pinId || '').trim();
+      const v3ExactMatch = Boolean(
+        v3 && (
+          !targetId ||
+          String(v3.entityId || '') === targetId ||
+          String(v3.id || '') === targetId
+        )
+      );
+      if (v3ExactMatch) {
         if (!mergedPin) mergedPin = {};
         mergeRelayV3Pin(mergedPin, v3);
       } else {
@@ -258,7 +317,7 @@ export function extractPinFromHtml(rawHtml, pinId) {
     } catch (_) {}
   }
 
-  // Stage 3: Prefetched Queries
+  // Stage 3: Prefetched Queries (non-destructive merge)
   const prefetchMatch = html.match(/__PWS_RELAY_PREFETCHED_QUERIES__\s*=\s*([\s\S]*?);<\/script>/i);
   if (prefetchMatch) {
     try {
@@ -266,12 +325,12 @@ export function extractPinFromHtml(rawHtml, pinId) {
       const found = findPinInTree(data, pinId);
       if (found) {
         if (!mergedPin) mergedPin = { ...found };
-        else Object.assign(mergedPin, found);
+        else mergePinFieldsNonDestructive(mergedPin, found);
       }
     } catch (_) {}
   }
 
-  // Stage 4: Inline application/json script blocks
+  // Stage 4: Inline application/json script blocks (non-destructive merge)
   const jsonBlocks = html.matchAll(/<script[^>]*type="application\/json"[^>]*>([\s\S]*?)<\/script>/gi);
   for (const block of jsonBlocks) {
     try {
@@ -279,24 +338,25 @@ export function extractPinFromHtml(rawHtml, pinId) {
       const found = findPinInTree(data, pinId);
       if (found) {
         if (!mergedPin) mergedPin = { ...found };
-        else Object.assign(mergedPin, found);
+        else mergePinFieldsNonDestructive(mergedPin, found);
       }
     } catch (_) {}
   }
 
-  // Stage 5: JSON-LD Schema + OpenGraph / pinterest:* Meta Tags
-  const pinSavesMeta = html.match(/<meta[^>]*name=["']pinterest:saves["'][^>]*content=["'](.*?)["']/i)?.[1];
-  const pinRepinsMeta = html.match(/<meta[^>]*name=["']pinterest:repins["'][^>]*content=["'](.*?)["']/i)?.[1];
+  // Stage 5: JSON-LD Schema (all blocks) + Attribute-Order-Agnostic pinterest:* Meta Tags
+  const pinSavesMeta = extractMetaContent(html, 'name', 'pinterest:saves');
+  const pinRepinsMeta = extractMetaContent(html, 'name', 'pinterest:repins');
   let ogSaves = pinSavesMeta !== undefined ? parseCleanMetric(pinSavesMeta, null, { preserveCeiling: true }) : null;
   const ogRepins = pinRepinsMeta !== undefined ? parseCleanMetric(pinRepinsMeta, null, { preserveCeiling: true }) : null;
   let ldReactionCount = null;
 
-  const jsonLdMatch = html.match(/<script[^>]*type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/i);
-  if (jsonLdMatch) {
+  const jsonLdBlocks = html.matchAll(/<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi);
+  for (const jsonLdMatch of jsonLdBlocks) {
     try {
       const ld = JSON.parse(jsonLdMatch[1]);
-      const ldObj = Array.isArray(ld) ? ld[0] : ld;
-      if (ldObj && typeof ldObj === 'object') {
+      const ldItems = Array.isArray(ld) ? ld : [ld];
+      for (const ldObj of ldItems) {
+        if (!ldObj || typeof ldObj !== 'object') continue;
         if (!mergedPin) mergedPin = {};
         if (ldObj.name && !mergedPin.title) mergedPin.title = ldObj.name;
         if (ldObj.headline && !mergedPin.headline) mergedPin.headline = ldObj.headline;
@@ -306,24 +366,30 @@ export function extractPinFromHtml(rawHtml, pinId) {
           if (img) mergedPin.image_url = img;
         }
         if (ldObj.datePublished && !mergedPin.created_at) mergedPin.created_at = ldObj.datePublished;
-        if (ldObj.creator?.name && (!mergedPin.pinner || !mergedPin.pinner.username)) {
-          mergedPin.pinner = {
-            ...(mergedPin.pinner || {}),
-            full_name: ldObj.creator.name,
-            username: ldObj.creator.alternateName || ldObj.creator.name
-          };
+        if (ldObj.creator && typeof ldObj.creator === 'object') {
+          const altHandle = String(ldObj.creator.alternateName || '').replace(/^@/, '').trim();
+          const urlHandleMatch = typeof ldObj.creator.url === 'string'
+            ? ldObj.creator.url.match(/pinterest\.[a-z.]+\/([a-zA-Z0-9_.-]+)\/?$/i)
+            : null;
+          const validHandle = altHandle || (urlHandleMatch ? urlHandleMatch[1] : '');
+          if (ldObj.creator.name || validHandle) {
+            mergedPin.pinner = {
+              ...(mergedPin.pinner || {}),
+              ...(ldObj.creator.name && !mergedPin.pinner?.full_name ? { full_name: ldObj.creator.name } : {}),
+              ...(validHandle && !mergedPin.pinner?.username ? { username: validHandle } : {})
+            };
+          }
         }
         if (Array.isArray(ldObj.interactionStatistic)) {
           for (const stat of ldObj.interactionStatistic) {
             if (!stat || typeof stat !== 'object') continue;
             const rawCount = stat.userInteractionCount;
-            const hasFiniteCount =
-              rawCount !== undefined &&
-              rawCount !== null &&
-              String(rawCount).trim() !== '' &&
-              Number.isFinite(Number(rawCount));
+            const cleanedRawCount = rawCount !== undefined && rawCount !== null
+              ? String(rawCount).replace(/,/g, '').trim()
+              : '';
+            const hasFiniteCount = cleanedRawCount !== '' && Number.isFinite(Number(cleanedRawCount));
             if (!hasFiniteCount) continue;
-            const count = parseCleanMetric(rawCount, null, { preserveCeiling: true });
+            const count = parseCleanMetric(cleanedRawCount, null, { preserveCeiling: true });
             if (count === null) continue;
             const interactionType = String(stat.interactionType || stat.name || '');
             if (interactionType.includes('SaveAction') || interactionType.includes('BookmarkAction')) {
@@ -337,11 +403,11 @@ export function extractPinFromHtml(rawHtml, pinId) {
     } catch (_) {}
   }
 
-  // Stage 6: OpenGraph Meta Tags
+  // Stage 6: Attribute-Order-Agnostic OpenGraph Meta Tags
   if (!mergedPin || !mergedPin.title || !mergedPin.image_url) {
-    const ogTitle = html.match(/<meta[^>]*property=["']og:title["'][^>]*content=["'](.*?)["']/i)?.[1];
-    const ogDesc = html.match(/<meta[^>]*property=["']og:description["'][^>]*content=["'](.*?)["']/i)?.[1];
-    const ogImage = html.match(/<meta[^>]*property=["']og:image["'][^>]*content=["'](.*?)["']/i)?.[1];
+    const ogTitle = extractMetaContent(html, 'property', 'og:title');
+    const ogDesc = extractMetaContent(html, 'property', 'og:description');
+    const ogImage = extractMetaContent(html, 'property', 'og:image');
     if (ogTitle || ogImage) {
       if (!mergedPin) mergedPin = {};
       if (ogTitle && !mergedPin.title) mergedPin.title = ogTitle;
@@ -365,7 +431,7 @@ export function extractPinFromHtml(rawHtml, pinId) {
         formatted.method = 'pinterest_platform';
       }
     }
-    if (ogRepins !== null) {
+    if (ogRepins !== null && (formatted.repins === null || formatted.repins === undefined || formatted.repins === 0)) {
       formatted.repins = ogRepins;
       formatted.repin_count = ogRepins;
       formatted.has_explicit_repins = true;

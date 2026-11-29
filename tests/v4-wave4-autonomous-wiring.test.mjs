@@ -59,13 +59,32 @@ function assertValidKeywordFoldersSql(query) {
   }
 }
 
+function expandMockTemplate(strings, values, flatValues) {
+  if (!Array.isArray(strings)) return String(strings || '');
+  let out = '';
+  for (let i = 0; i < strings.length; i++) {
+    out += strings[i] || '';
+    if (i < values.length) {
+      const v = values[i];
+      if (v && typeof v === 'object' && (v.__sqlFrag === true || Array.isArray(v.strings))) {
+        out += ' ' + expandMockTemplate(v.strings, Array.isArray(v.args) ? v.args : [], flatValues) + ' ';
+      } else {
+        flatValues.push(v);
+        out += ' ';
+      }
+    }
+  }
+  return out;
+}
+
 function createMockSql(handler) {
   const fn = async (strings, ...values) => {
+    const flatValues = [];
     const query = Array.isArray(strings)
-      ? strings.join(' ').replace(/\s+/g, ' ').trim()
+      ? expandMockTemplate(strings, values, flatValues).replace(/\s+/g, ' ').trim()
       : String(strings || '');
     assertValidKeywordFoldersSql(query);
-    return handler(query, values);
+    return handler(query, flatValues);
   };
   return fn;
 }
@@ -269,6 +288,7 @@ test('Wave 4 Pillar 2: fetchWatchlistPinsForWorker shards workspace_watchlist pi
 
 test('Wave 4 Pillar 2: Watchlist creator_tracking_mode overrides metrics_only vs metrics_full_catalog cleanly', async () => {
   const sql = createMockSql((query) => {
+    if (/FROM\s+folder_competitor_items/i.test(query)) return [];
     assert.match(query, /FROM\s+workspace_watchlist/i);
     assert.match(query, /entity_type\s*=\s*'creator'/i);
     return [
@@ -558,10 +578,13 @@ test('Wave 4 Phase 1.5: cluster-intelligence fetchWithRetry enforces PinterestCi
 });
 
 test('Wave 4 Phase 1.5: creator-velocity-crawler enforces strict Workspace 2+ cookie isolation, bounded maxBoards/maxDurationMs, and preserves tracking_mode', async () => {
-  const sqlCtx = createMockSql(() => [
-    { username: 'ws2creator', wants_full: true, primary_workspace_id: 2 },
-    { username: 'ws1creator', wants_full: false, primary_workspace_id: 1 }
-  ]);
+  const sqlCtx = createMockSql((query) => {
+    if (/FROM\s+folder_competitor_items/i.test(query)) return [];
+    return [
+      { username: 'ws2creator', wants_full: true, primary_workspace_id: 2 },
+      { username: 'ws1creator', wants_full: false, primary_workspace_id: 1 }
+    ];
+  });
   const { modeMap, workspaceMap } = await loadWatchlistCreatorContext(sqlCtx);
   assert.equal(modeMap.get('ws2creator'), 'metrics_full_catalog');
   assert.equal(workspaceMap.get('ws2creator'), 2);

@@ -39,8 +39,10 @@ export function normalizePinterestCookie(rawCookie, options = {}) {
   const authPair = `_auth=${authFlag}`;
   const suffix = trailingSemicolon ? ';' : '';
 
+  const isBase64PaddingToken = !cookie.includes(';') && /^[A-Za-z0-9+/_-]{8,}=+$/.test(cookie);
   const isBareToken =
     !cookie.includes('=') ||
+    isBase64PaddingToken ||
     cookie.startsWith('TWc9') ||
     cookie.startsWith('Mg==') ||
     (!cookie.includes(';') && !/^[a-zA-Z0-9_-]+\s*=/.test(cookie));
@@ -101,7 +103,7 @@ export function sanitizeGuestCookie(rawCookie) {
  */
 export class Semaphore {
   constructor(max) {
-    this.max = max;
+    this.max = Math.max(1, Math.floor(Number(max) || 1));
     this.count = 0;
     this.queue = [];
   }
@@ -130,19 +132,28 @@ export class Semaphore {
   }
 }
 
+const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
+function sanitizeJsonbString(str) {
+  return str
+    .replace(/\u0000/g, '')
+    .replace(/\\u0000/g, '')
+    .replace(LONE_SURROGATE_RE, '');
+}
+
 /**
  * Deep Null-Byte & Serialization Sanitizer
- * - Recursively strips PostgreSQL-incompatible null bytes (\u0000) from objects, keys, arrays, and strings.
+ * - Recursively strips PostgreSQL-incompatible null bytes (\u0000) and lone UTF-16 surrogates from objects, keys, arrays, and strings.
  * - Safely converts BigInt to Number (or string if exceeding MAX_SAFE_INTEGER) preventing JSON.stringify TypeError.
  * - Safely converts Date instances to ISO 8601 strings.
- * - Guards against circular/cyclic references using WeakSet.
+ * - Guards against true circular/cyclic references (ancestor stack) without false-positiving shared DAG references.
  */
 export function sanitizeForJsonb(input, seen = new WeakSet()) {
   if (input === null || input === undefined) {
     return input;
   }
   if (typeof input === 'string') {
-    return input.replace(/\u0000/g, '').replace(/\\u0000/g, '');
+    return sanitizeJsonbString(input);
   }
   if (typeof input === 'bigint') {
     return (input <= BigInt(Number.MAX_SAFE_INTEGER) && input >= BigInt(Number.MIN_SAFE_INTEGER))
@@ -160,30 +171,33 @@ export function sanitizeForJsonb(input, seen = new WeakSet()) {
       return '[Circular]';
     }
     seen.add(input);
+    try {
+      if (Array.isArray(input)) {
+        return input.map(item => sanitizeForJsonb(item, seen));
+      }
 
-    if (Array.isArray(input)) {
-      return input.map(item => sanitizeForJsonb(item, seen));
-    }
+      if (input instanceof Set) {
+        return Array.from(input).map(item => sanitizeForJsonb(item, seen));
+      }
 
-    if (input instanceof Set) {
-      return Array.from(input).map(item => sanitizeForJsonb(item, seen));
-    }
+      if (input instanceof Map) {
+        const cleaned = {};
+        for (const [key, value] of input.entries()) {
+          const sanitizedKey = typeof key === 'string' ? sanitizeJsonbString(key) : sanitizeJsonbString(String(key));
+          cleaned[sanitizedKey] = sanitizeForJsonb(value, seen);
+        }
+        return cleaned;
+      }
 
-    if (input instanceof Map) {
       const cleaned = {};
-      for (const [key, value] of input.entries()) {
-        const sanitizedKey = typeof key === 'string' ? key.replace(/\u0000/g, '').replace(/\\u0000/g, '') : String(key);
+      for (const [key, value] of Object.entries(input)) {
+        const sanitizedKey = typeof key === 'string' ? sanitizeJsonbString(key) : key;
         cleaned[sanitizedKey] = sanitizeForJsonb(value, seen);
       }
       return cleaned;
+    } finally {
+      seen.delete(input);
     }
-
-    const cleaned = {};
-    for (const [key, value] of Object.entries(input)) {
-      const sanitizedKey = typeof key === 'string' ? key.replace(/\u0000/g, '').replace(/\\u0000/g, '') : key;
-      cleaned[sanitizedKey] = sanitizeForJsonb(value, seen);
-    }
-    return cleaned;
   }
   return input;
 }
@@ -262,7 +276,7 @@ export function formatEntityAgeFromDays(days) {
   if (days == null || days === '') return '—';
   const numDays = Number(days);
   if (!isFinite(numDays) || numDays < 0) return '—';
-  if (numDays >= 365) {
+  if (Math.round(numDays) >= 365) {
     const years = (numDays / 365).toFixed(1);
     return `${years}y`;
   }
