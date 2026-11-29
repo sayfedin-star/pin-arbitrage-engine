@@ -23,7 +23,6 @@ const VALID_INITIAL_MODES = new Set([
   'hunt',
   'cluster',
   'candidates',
-  'watchlist',
   'history',
   'settings',
   'launchpad',

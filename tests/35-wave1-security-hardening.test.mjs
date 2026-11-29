@@ -602,16 +602,24 @@ test('Wave 1.3: Outbound proxy GET routes enforce auth + CB, country allowlist r
   );
   assert.equal(socketFallbackBlocked.limited, true, 'Socket remoteAddress fallback must ignore spoofed X-Forwarded-For and request.ip');
 
-  // 7. POST /api/newborn/cookie on WS 1 writes encrypted ciphertext to workspace_settings ONLY (never app_settings)
-  const nbCookieRes = await app.inject({
+  // 7. Legacy /api/newborn/cookie is retired (404); canonical POST /api/workspaces/cookie on WS 1 writes encrypted ciphertext to workspace_settings ONLY (never app_settings)
+  const retiredNbCookieRes = await app.inject({
     method: 'POST',
     url: '/api/newborn/cookie',
     headers: { 'x-api-key': 'route-sec-secret' },
     payload: { cookie: '_pinterest_sess=TWc9PSZws1_only_cookie_token_123456; _auth=1' }
   });
-  assert.equal(nbCookieRes.statusCode, 200);
-  assert.match(String(nbCookieRes.headers['cache-control'] || ''), /no-store/i);
-  assert.equal(appSettingsWrites.length, 0, 'WS 1 /api/newborn/cookie must NEVER dual-write to app_settings');
+  assert.equal(retiredNbCookieRes.statusCode, 404);
+
+  const wsCookieRes = await app.inject({
+    method: 'POST',
+    url: '/api/workspaces/cookie',
+    headers: { 'x-api-key': 'route-sec-secret' },
+    payload: { cookie: '_pinterest_sess=TWc9PSZws1_only_cookie_token_123456; _auth=1' }
+  });
+  assert.equal(wsCookieRes.statusCode, 200);
+  assert.match(String(wsCookieRes.headers['cache-control'] || ''), /no-store/i);
+  assert.equal(appSettingsWrites.length, 0, 'WS 1 /api/workspaces/cookie must NEVER dual-write to app_settings');
   assert.equal(workspaceCookieWrites.length, 1);
   assert.equal(isEncryptedSecret(workspaceCookieWrites[0].stored), true);
 

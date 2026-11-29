@@ -12,20 +12,21 @@
 import { escapeSqlLike } from './whois-age-service.mjs';
 import { safeWaitUntil, redactSecrets } from '../../http/security-and-response.mjs';
 
-export const ROLLUP_EXCLUDED_SOCIAL_AND_PINTEREST_DOMAINS = Object.freeze([
-  'facebook.com',
-  'm.facebook.com',
-  'web.facebook.com',
-  'instagram.com',
-  'youtube.com',
-  'm.youtube.com',
-  'youtu.be',
-  'tiktok.com',
-  'pinterest.com',
-  'pin.it',
-  'bit.ly',
-  'amzn.to'
-]);
+export const PINTEREST_INTERNAL_DOMAIN_REGEX = '(^|\\.)(pinterest\\.[a-z.]+|pinimg\\.com|pin\\.it)$';
+
+const PINTEREST_INTERNAL_DOMAIN_RE = /(^|\.)(pinterest\.[a-z.]+|pinimg\.com|pin\.it)$/i;
+
+/**
+ * Product Visibility Policy:
+ * Keep 100% of external websites visible (youtube.com, facebook.com, instagram.com,
+ * tiktok.com, amazon.com, etsy.com, amzn.to, bit.ly, etc.).
+ * Exclude ONLY Pinterest's own internal domains (`pinterest.*`, `pinimg.com`, `pin.it`).
+ */
+export function isPinterestInternalDomain(domain) {
+  const clean = String(domain || '').trim().toLowerCase().replace(/^www\./, '');
+  if (!clean) return false;
+  return PINTEREST_INTERNAL_DOMAIN_RE.test(clean);
+}
 
 let rollupRefreshInflight = null;
 
@@ -203,12 +204,12 @@ export function buildDomainAggregationCtes({
     ? sqlFrag`
         WHERE clean_domain IS NOT NULL
           AND clean_domain <> ''
-          AND NOT (REGEXP_REPLACE(LOWER(clean_domain), '^www\\.', '') = ANY(${ROLLUP_EXCLUDED_SOCIAL_AND_PINTEREST_DOMAINS}::text[]))
+          AND NOT (REGEXP_REPLACE(LOWER(clean_domain), '^www\\.', '') ~* ${PINTEREST_INTERNAL_DOMAIN_REGEX})
       `
     : sqlFrag`
         WHERE clean_domain IS NOT NULL
           AND clean_domain <> ''
-          AND NOT (REGEXP_REPLACE(LOWER(clean_domain), '^www\\.', '') = ANY(${ROLLUP_EXCLUDED_SOCIAL_AND_PINTEREST_DOMAINS}::text[]))
+          AND NOT (REGEXP_REPLACE(LOWER(clean_domain), '^www\\.', '') ~* ${PINTEREST_INTERNAL_DOMAIN_REGEX})
           AND (${searchPattern}::text IS NULL OR LOWER(clean_domain) LIKE LOWER(${searchPattern}) ESCAPE '\\')
           AND (${pillar} <> 'competitors' OR clean_domain IN (
             SELECT CASE
@@ -785,7 +786,8 @@ export async function refreshDomainIntelligenceRollup(sql) {
         domain_intelligence_rollup.domain_created_at IS DISTINCT FROM EXCLUDED.domain_created_at OR
         domain_intelligence_rollup.domain_expires_at IS DISTINCT FROM EXCLUDED.domain_expires_at OR
         domain_intelligence_rollup.decay_rate_pct IS DISTINCT FROM EXCLUDED.decay_rate_pct OR
-        domain_intelligence_rollup.arbitrage_score IS DISTINCT FROM EXCLUDED.arbitrage_score;
+        domain_intelligence_rollup.arbitrage_score IS DISTINCT FROM EXCLUDED.arbitrage_score
+      RETURNING domain;
     `;
 
       // Use a scoped statement_timeout via set_config(..., true) inside sql.begin()
@@ -803,13 +805,13 @@ export async function refreshDomainIntelligenceRollup(sql) {
 
       const res = await runScoped(120000, (execSql) => execComposedSql(execSql, ['', ' ', ''], aggCtes, upsertTail));
 
-      // Prune social/Pinterest/shortener domains and stale zero-pin ghost domains
-      // while protecting domains in folder_pinned_domains and workspace_watchlist.
+      // Prune Pinterest-internal domains (`pinterest.*`, `pinimg.com`, `pin.it`) and stale zero-pin ghost domains
+      // while keeping 100% of external websites and protecting folder_pinned_domains and workspace_watchlist.
       await runScoped(60000, async (execSql) => {
         try {
           await execSql`
             DELETE FROM domain_intelligence_rollup dir
-            WHERE REGEXP_REPLACE(LOWER(dir.domain), '^www\\.', '') = ANY(${ROLLUP_EXCLUDED_SOCIAL_AND_PINTEREST_DOMAINS}::text[])
+            WHERE REGEXP_REPLACE(LOWER(dir.domain), '^www\\.', '') ~* ${PINTEREST_INTERNAL_DOMAIN_REGEX}
                OR (
                  NOT EXISTS (
                    SELECT 1 FROM universal_master_pins ump
@@ -831,7 +833,7 @@ export async function refreshDomainIntelligenceRollup(sql) {
           if (String(err?.code || '') === '42P01') {
             await execSql`
               DELETE FROM domain_intelligence_rollup dir
-              WHERE REGEXP_REPLACE(LOWER(dir.domain), '^www\\.', '') = ANY(${ROLLUP_EXCLUDED_SOCIAL_AND_PINTEREST_DOMAINS}::text[])
+              WHERE REGEXP_REPLACE(LOWER(dir.domain), '^www\\.', '') ~* ${PINTEREST_INTERNAL_DOMAIN_REGEX}
                  OR (
                    NOT EXISTS (
                      SELECT 1 FROM universal_master_pins ump
@@ -878,6 +880,7 @@ export async function syncSingleDomainRollup(sql, cleanDomain, dossierData, opti
 
   const isOrganicVault = String(cleanDomain).trim().toLowerCase() === 'uploaded by user' || String(cleanDomain).trim().toLowerCase() === 'uploaded-by-user' || String(cleanDomain).trim().toLowerCase() === 'organic';
   const canonicalDomain = isOrganicVault ? 'uploaded by user' : cleanDomain;
+  if (!isOrganicVault && isPinterestInternalDomain(canonicalDomain)) return null;
 
   const ageInfo = dossierData.age_info || {};
   const adInfo = dossierData.ad_info || {};
@@ -996,7 +999,12 @@ export async function listDomainsIntelligenceFast(sql, options = {}) {
       const sortBy = options.sortBy || 'visibility';
       const page = Math.max(1, parseInt(options.page, 10) || 1);
       const normalizedAllowed = Array.isArray(options.allowedDomains)
-        ? options.allowedDomains.map((d) => String(d || '').trim().toLowerCase().replace(/^www\./, '')).filter(Boolean)
+        ? Array.from(new Set(
+            options.allowedDomains
+              .map((d) => String(d || '').trim().toLowerCase().replace(/^www\./, ''))
+              .filter(Boolean)
+              .flatMap((d) => [d, `www.${d}`])
+          ))
         : [];
       const maxLim = normalizedAllowed.length > 0 ? Math.min(20000, Math.max(2000, normalizedAllowed.length)) : 2000;
       const limit = Math.max(1, Math.min(parseInt(options.limit, 10) || 50, maxLim));
@@ -1041,7 +1049,7 @@ export async function listDomainsIntelligenceFast(sql, options = {}) {
               OR r.ad_network = ${adNetwork}
             )
             ${allowedDomainsFilterSql}
-            AND NOT (REGEXP_REPLACE(LOWER(r.domain), '^www\\.', '') = ANY(${ROLLUP_EXCLUDED_SOCIAL_AND_PINTEREST_DOMAINS}::text[]))
+            AND NOT (REGEXP_REPLACE(LOWER(r.domain), '^www\\.', '') ~* ${PINTEREST_INTERNAL_DOMAIN_REGEX})
         )
       `;
 

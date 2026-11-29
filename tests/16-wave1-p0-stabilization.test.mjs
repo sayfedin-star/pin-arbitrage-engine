@@ -1124,27 +1124,25 @@ test('Wave 1.13: Newborn polling pauses on document.hidden, enforces mutex & 5-e
   assert.equal(kwToasts.some((toast) => toast.type === 'success'), false, 'toggleCurrentKeywordFolder must NOT toast success on HTTP 403');
   assert.ok(kwToasts.some((toast) => toast.type === 'error'));
 
-  // 5. Pulse fetchPulseData(true) does NOT toast success when payload returns success: false
-  const pulseRes = await app.inject({ method: 'GET', url: '/assets/js/pulse.js' });
-  assert.equal(pulseRes.statusCode, 200);
-  const pulseScript = pulseRes.body;
-  assert.ok(pulseScript.includes('function pulseStudioApp('));
-  const pulseToasts = [];
-  const pulseVm = {
+  // 5. Standalone /assets/js/pulse.js is retired (404); unified /assets/js/radar.js surfaces explicit errorMessage on HTTP 500
+  const retiredPulseRes = await app.inject({ method: 'GET', url: '/assets/js/pulse.js' });
+  assert.equal(retiredPulseRes.statusCode, 404);
+  const radarAssetRes = await app.inject({ method: 'GET', url: '/assets/js/radar.js' });
+  assert.equal(radarAssetRes.statusCode, 200);
+  const radarVm = {
     console,
     URLSearchParams,
     setTimeout: () => 1,
     localStorage: { getItem: () => null },
     window: {
-      apiFetch: async () => new Response(JSON.stringify({ success: false, message: 'Pulse degraded' }), { status: 200 })
+      __PAE_PAGE_DATA__: { initialTab: 'pulse', folderId: '' },
+      apiFetch: async () => new Response(JSON.stringify({ success: false, message: 'Pulse degraded' }), { status: 500 })
     }
   };
-  pulseVm.globalThis = pulseVm;
-  new vm.Script(pulseScript).runInNewContext(pulseVm);
-  const pulseInst = pulseVm.pulseStudioApp('');
-  pulseInst.$nextTick = () => {};
-  pulseInst.showToast = (msg, type) => pulseToasts.push({ msg, type });
-  await pulseInst.fetchPulseData(true);
-  assert.equal(pulseToasts.some((toast) => toast.type === 'success'), false, 'fetchPulseData must NOT toast success when success === false');
-  assert.ok(pulseToasts.some((toast) => toast.type === 'error'));
+  radarVm.globalThis = radarVm;
+  new vm.Script(radarAssetRes.body).runInNewContext(radarVm);
+  const radarInst = radarVm.window.radarApp();
+  radarInst.$nextTick = () => {};
+  await radarInst.loadPulse();
+  assert.match(String(radarInst.errorMessage || ''), /HTTP 500/i, 'Radar loadPulse must surface errorMessage on HTTP 500');
 });

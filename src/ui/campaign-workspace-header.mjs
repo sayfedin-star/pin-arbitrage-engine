@@ -95,13 +95,12 @@ export function renderCampaignWorkspaceHeader({
 
   return `
   <!-- [INVARIANT: CAMPAIGN-WORKSPACE-HEADER-PARITY] Shared Workspace Header -->
-  <!-- // [INVARIANT-LOCK: DO NOT REMOVE - ENFORCED BY verify_regression_locks.mjs] Lock 1: Unclipped Header Wrapper -->
   <div class="bg-white dark:bg-[#121215] border border-slate-200 dark:border-[#27272A] rounded-2xl shadow-xs relative z-30 flex flex-col mb-6">
     <!-- Top Identity Bar -->
     <div class="p-5 rounded-t-2xl border-b border-slate-100 dark:border-[#27272A] flex items-center justify-between flex-wrap gap-4">
       <div class="flex items-center gap-3.5">
-        <!-- Back to All Folders Link -->
-        <a href="/folders" class="p-2 rounded-xl border border-slate-200 dark:border-[#27272A] bg-slate-50 hover:bg-slate-100 dark:bg-[#18181B] dark:hover:bg-[#27272A] text-slate-500 hover:text-slate-900 dark:text-[#A1A1AA] dark:hover:text-[#FAFAFA] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 cursor-pointer" title="Back to All Campaign Folders">
+        <!-- Back to All Campaigns Link -->
+        <a href="/campaigns" class="p-2 rounded-xl border border-slate-200 dark:border-[#27272A] bg-slate-50 hover:bg-slate-100 dark:bg-[#18181B] dark:hover:bg-[#27272A] text-slate-500 hover:text-slate-900 dark:text-[#A1A1AA] dark:hover:text-[#FAFAFA] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 cursor-pointer" title="Back to All Campaigns">
           <i data-lucide="arrow-left" class="w-4 h-4"></i>
         </a>
 
@@ -126,23 +125,23 @@ export function renderCampaignWorkspaceHeader({
               </span>
             </template>
 
-            <!-- Quick Folder Switcher Dropdown [INVARIANT: FOLDER-SWITCHER-DROPDOWN] -->
+            <!-- Quick Campaign Switcher Dropdown [INVARIANT: FOLDER-SWITCHER-DROPDOWN] -->
             <div class="relative inline-block ml-1" x-data="{ folderSwitcherOpen: false }" @click.away="folderSwitcherOpen = false">
               <button @click="folderSwitcherOpen = !folderSwitcherOpen"
                       type="button"
                       class="px-2 py-0.5 rounded-md border border-slate-200 dark:border-[#27272A] bg-slate-100 hover:bg-slate-200 dark:bg-[#18181B] dark:hover:bg-[#27272A] text-[10px] font-mono tabular-nums text-slate-600 dark:text-[#A1A1AA] flex items-center gap-1 transition-colors cursor-pointer"
-                      title="Quick Switch Folder">
-                <span>Switch Folder</span>
+                      title="Quick Switch Campaign">
+                <span>Switch Campaign</span>
                 <i data-lucide="chevron-down" class="w-3 h-3 text-slate-400 transition-transform" :class="folderSwitcherOpen ? 'rotate-180' : ''"></i>
               </button>
               <div x-show="folderSwitcherOpen" x-cloak
                    class="absolute left-0 z-50 mt-1.5 w-60 rounded-xl bg-white dark:bg-[#18181B] border border-slate-200 dark:border-[#27272A] shadow-2xl py-1 text-xs max-h-64 overflow-y-auto">
                 <div class="px-3 py-1.5 text-[10px] font-mono tabular-nums uppercase text-slate-400 border-b border-slate-100 dark:border-[#27272A] flex items-center justify-between">
                   <span>Switch Workspace</span>
-                  <a href="/folders" class="text-rose-600 dark:text-rose-400 hover:underline">All Folders →</a>
+                  <a href="/campaigns" class="text-rose-600 dark:text-rose-400 hover:underline">All Campaigns →</a>
                 </div>
                 <template x-for="f in (typeof foldersList !== 'undefined' && foldersList && foldersList.length ? foldersList : ((typeof folders !== 'undefined' && folders && folders.length) ? folders : ((typeof allFolders !== 'undefined' && allFolders) ? allFolders : [])))" :key="f.id">
-                  <a :href="'/folders/' + f.id + (${isKeywords ? "'/keywords'" : (isCreators ? "'/creators'" : (isDomains ? "'/domains'" : (isNewborn ? "'/newborn'" : (isPulse ? "'/pulse'" : (isSettings ? "'/settings'" : "''")))))})"
+                  <a :href="'/campaigns/' + f.id + (${isKeywords ? "'/keywords'" : (isCreators ? "'/creators'" : (isDomains ? "'/domains'" : (isNewborn ? "'/newborn'" : (isPulse ? "'/pulse'" : (isSettings ? "'/settings'" : "''")))))})"
                      class="px-3 py-1.5 hover:bg-slate-50 dark:hover:bg-[#27272A] flex items-center justify-between text-slate-700 dark:text-[#FAFAFA] transition-colors cursor-pointer"
                      :class="(f.id == '${jsCleanFolderId}') ? 'bg-rose-50/70 dark:bg-rose-950/20 text-rose-600 dark:text-rose-400 font-bold' : ''">
                     <div class="flex items-center gap-2 truncate">
@@ -176,7 +175,7 @@ export function renderCampaignWorkspaceHeader({
         <button type="button"
                 @click="typeof confirmDeleteFolder === 'function' ? confirmDeleteFolder((typeof activeFolderId !== 'undefined' && activeFolderId) ? activeFolderId : '${jsCleanFolderId}') : window.PAE.confirmDeleteFolder((typeof activeFolderId !== 'undefined' && activeFolderId) ? activeFolderId : ((typeof scopedFolderId !== 'undefined' && scopedFolderId) ? scopedFolderId : '${jsCleanFolderId}'), typeof executeDeleteFolder === 'function' ? executeDeleteFolder : null)"
                 class="px-3 py-1.5 rounded-xl border border-rose-200 dark:border-rose-900/40 bg-rose-50/50 dark:bg-rose-950/20 hover:bg-rose-100 dark:hover:bg-rose-900/30 text-xs font-semibold text-rose-600 dark:text-rose-400 transition-colors flex items-center gap-1.5 shadow-xs cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
-                title="Delete Folder">
+                title="Delete Campaign">
           <i data-lucide="trash-2" class="w-3.5 h-3.5 text-rose-500"></i>
           <span>Delete</span>
         </button>
@@ -187,8 +186,8 @@ export function renderCampaignWorkspaceHeader({
     <div class="flex items-center justify-between px-3 bg-slate-50/60 dark:bg-[#09090B]/60 rounded-b-2xl border-t border-slate-100 dark:border-[#27272A] overflow-x-auto">
       <nav class="flex items-center space-x-1 shrink-0">
         <!-- Room 1: Unified Crossover & 24h Pulse Studio -->
-        <a :href="'/folders/' + ((typeof activeFolderId !== 'undefined' && activeFolderId) ? activeFolderId : ((typeof scopedFolderId !== 'undefined' && scopedFolderId) ? scopedFolderId : '${jsCleanFolderId}'))"
-           href="/folders/${cleanFolderId}" class="${crossoverClass}">
+        <a :href="'/campaigns/' + ((typeof activeFolderId !== 'undefined' && activeFolderId) ? activeFolderId : ((typeof scopedFolderId !== 'undefined' && scopedFolderId) ? scopedFolderId : '${jsCleanFolderId}'))"
+           href="/campaigns/${cleanFolderId}" class="${crossoverClass}">
           <i data-lucide="zap" class="w-4 h-4 ${isCrossover ? iconActive : iconInactive}"></i>
           <span>Crossover &amp; 24h Pulse Studio</span>
           <span class="${isCrossover ? badgeActive : badgeInactive}"
@@ -196,8 +195,8 @@ export function renderCampaignWorkspaceHeader({
         </a>
 
         <!-- Room 2: Keywords Fleet -->
-        <a :href="'/folders/' + ((typeof activeFolderId !== 'undefined' && activeFolderId) ? activeFolderId : ((typeof scopedFolderId !== 'undefined' && scopedFolderId) ? scopedFolderId : '${jsCleanFolderId}')) + '/keywords'"
-           href="/folders/${cleanFolderId}/keywords" class="${keywordsClass}">
+        <a :href="'/campaigns/' + ((typeof activeFolderId !== 'undefined' && activeFolderId) ? activeFolderId : ((typeof scopedFolderId !== 'undefined' && scopedFolderId) ? scopedFolderId : '${jsCleanFolderId}')) + '/keywords'"
+           href="/campaigns/${cleanFolderId}/keywords" class="${keywordsClass}">
           <i data-lucide="search" class="w-4 h-4 ${isKeywords ? iconActive : iconInactive}"></i>
           <span>Keywords Fleet</span>
           <span class="${isKeywords ? badgeActive : badgeInactive}"
@@ -205,8 +204,8 @@ export function renderCampaignWorkspaceHeader({
         </a>
 
         <!-- Room 3: Creator Hub -->
-        <a :href="'/folders/' + ((typeof activeFolderId !== 'undefined' && activeFolderId) ? activeFolderId : ((typeof scopedFolderId !== 'undefined' && scopedFolderId) ? scopedFolderId : '${jsCleanFolderId}')) + '/creators'"
-           href="/folders/${cleanFolderId}/creators" class="${creatorsClass}">
+        <a :href="'/campaigns/' + ((typeof activeFolderId !== 'undefined' && activeFolderId) ? activeFolderId : ((typeof scopedFolderId !== 'undefined' && scopedFolderId) ? scopedFolderId : '${jsCleanFolderId}')) + '/creators'"
+           href="/campaigns/${cleanFolderId}/creators" class="${creatorsClass}">
           <i data-lucide="users" class="w-4 h-4 ${isCreators ? iconActive : iconInactive}"></i>
           <span>Creator Hub</span>
           <span class="${isCreators ? badgeActive : badgeInactive}"
@@ -214,8 +213,8 @@ export function renderCampaignWorkspaceHeader({
         </a>
 
         <!-- Room 4: Domain Studio -->
-        <a :href="'/folders/' + ((typeof activeFolderId !== 'undefined' && activeFolderId) ? activeFolderId : ((typeof scopedFolderId !== 'undefined' && scopedFolderId) ? scopedFolderId : '${jsCleanFolderId}')) + '/domains'"
-           href="/folders/${cleanFolderId}/domains"
+        <a :href="'/campaigns/' + ((typeof activeFolderId !== 'undefined' && activeFolderId) ? activeFolderId : ((typeof scopedFolderId !== 'undefined' && scopedFolderId) ? scopedFolderId : '${jsCleanFolderId}')) + '/domains'"
+           href="/campaigns/${cleanFolderId}/domains"
            @click="if (typeof closeDossier === 'function' && typeof isDossierOpen !== 'undefined' && isDossierOpen) { $event.preventDefault(); closeDossier(); }"
            class="${domainsClass}">
           <i data-lucide="globe" class="w-4 h-4 ${isDomains ? iconActive : iconInactive}"></i>
@@ -226,8 +225,8 @@ export function renderCampaignWorkspaceHeader({
 
 
         <!-- Room 5: Settings & Pruning -->
-        <a :href="'/folders/' + ((typeof activeFolderId !== 'undefined' && activeFolderId) ? activeFolderId : ((typeof scopedFolderId !== 'undefined' && scopedFolderId) ? scopedFolderId : '${jsCleanFolderId}')) + '/settings'"
-           href="/folders/${cleanFolderId}/settings" class="${settingsClass}">
+        <a :href="'/campaigns/' + ((typeof activeFolderId !== 'undefined' && activeFolderId) ? activeFolderId : ((typeof scopedFolderId !== 'undefined' && scopedFolderId) ? scopedFolderId : '${jsCleanFolderId}')) + '/settings'"
+           href="/campaigns/${cleanFolderId}/settings" class="${settingsClass}">
           <i data-lucide="sliders" class="w-4 h-4 ${isSettings ? iconActive : iconInactive}"></i>
           <span>Settings &amp; Pruning</span>
         </a>
@@ -236,7 +235,7 @@ export function renderCampaignWorkspaceHeader({
       <!-- Scope Indicator Badge -->
       <div class="hidden lg:flex items-center gap-1.5 text-xs text-slate-400 dark:text-[#71717A] font-mono tabular-nums pr-2">
         <span class="w-2 h-2 rounded-full bg-emerald-500 motion-safe:animate-pulse"></span>
-        <span>Scope: Folder #${cleanFolderId} Active</span>
+        <span>Scope: Campaign #${cleanFolderId} Active</span>
       </div>
     </div>
   </div>

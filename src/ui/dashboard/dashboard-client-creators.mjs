@@ -357,11 +357,11 @@ export function getDashboardCreatorsFleetMethods() {
         async loadFolderCreators(folderId) {
           if (!folderId) return;
           const fid = String(folderId);
-          const reqSeq = ++this._creatorsReqSeq;
           const inflightKey = fid + ':' + (this.vaultScope || 'high_signal');
           if (this._loadingFolderCreatorsKey === inflightKey && this._loadingFolderCreatorsPromise) {
             return this._loadingFolderCreatorsPromise;
           }
+          const reqSeq = ++this._creatorsReqSeq;
           this._loadingFolderCreatorsKey = inflightKey;
           const signal = typeof this._nextAbortSignal === 'function' ? this._nextAbortSignal('competitors') : undefined;
           this._loadingFolderCreatorsPromise = (async () => {

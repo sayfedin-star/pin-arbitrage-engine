@@ -1776,6 +1776,53 @@ export async function updateWatchlistItem(sql, {
     throw err;
   }
 
+  // Keep competitor_profiles.tracking_mode in sync when a creator watchlist item's tracking mode changes.
+  // Downgrading to pulse_only is strictly guarded so another workspace's full-catalog tracking is never disrupted.
+  if (cleanMode && String(updated.entity_type || '').toLowerCase() === 'creator' && updated.entity_key) {
+    const cleanHandle = String(updated.entity_key).replace(/^@+/, '').trim().toLowerCase();
+    const mappedCompetitorMode = cleanMode === 'metrics_full_catalog' ? 'full' : 'pulse_only';
+    const isPulseOnlyMeta = mappedCompetitorMode === 'pulse_only';
+    if (cleanHandle) {
+      const syncPromise = mappedCompetitorMode === 'full'
+        ? sql`
+            UPDATE competitor_profiles
+            SET
+              tracking_mode = ${mappedCompetitorMode},
+              metadata = (CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END) || ${JSON.stringify({ profile_pulse_only: isPulseOnlyMeta })}::jsonb,
+              updated_at = NOW()
+            WHERE LOWER(username) = ${cleanHandle};
+          `
+        : sql`
+            UPDATE competitor_profiles
+            SET
+              tracking_mode = ${mappedCompetitorMode},
+              metadata = (CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END) || ${JSON.stringify({ profile_pulse_only: isPulseOnlyMeta })}::jsonb,
+              updated_at = NOW()
+            WHERE LOWER(username) = ${cleanHandle}
+              AND NOT EXISTS (
+                SELECT 1
+                FROM workspace_watchlist ww2
+                WHERE ww2.entity_type = 'creator'
+                  AND LOWER(LTRIM(BTRIM(ww2.entity_key), '@')) = ${cleanHandle}
+                  AND ww2.workspace_id <> ${wid}
+                  AND ww2.creator_tracking_mode = 'metrics_full_catalog'
+              )
+              AND NOT EXISTS (
+                SELECT 1
+                FROM folder_competitor_items fci
+                JOIN keyword_folders kf ON kf.id = fci.folder_id
+                WHERE fci.competitor_id = competitor_profiles.id
+                  AND kf.workspace_id <> ${wid}
+              );
+          `;
+      await syncPromise.catch((syncErr) => {
+        if (String(syncErr?.code || '') !== '42P01') {
+          console.warn('[updateWatchlistItem] competitor_profiles.tracking_mode sync warning:', syncErr?.message || syncErr);
+        }
+      });
+    }
+  }
+
   return {
     ...updated,
     id: Number(updated.id),

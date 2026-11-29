@@ -66,14 +66,16 @@ export async function upsertCompetitorPins(sql, competitorId, pins, options = {}
     const pinId = extractCanonicalNumericPinId(p);
     if (!pinId) continue;
 
-    const rawSaves = p.save_count != null ? Number(p.save_count) : (p.saves != null ? Number(p.saves) : null);
+    const rawSavesCandidate = p.save_count != null ? Number(p.save_count) : (p.saves != null ? Number(p.saves) : null);
+    const rawSaves = rawSavesCandidate !== null && Number.isFinite(rawSavesCandidate) ? rawSavesCandidate : null;
     const hasExplicitSaves = p.has_explicit_saves !== undefined
       ? Boolean(p.has_explicit_saves)
-      : (rawSaves !== null && rawSaves > 0);
-    const rawRepins = p.repin_count != null ? Number(p.repin_count) : (p.repins != null ? Number(p.repins) : null);
+      : (rawSaves !== null && rawSaves >= 0);
+    const rawRepinsCandidate = p.repin_count != null ? Number(p.repin_count) : (p.repins != null ? Number(p.repins) : null);
+    const rawRepins = rawRepinsCandidate !== null && Number.isFinite(rawRepinsCandidate) ? rawRepinsCandidate : null;
     const hasExplicitRepins = p.has_explicit_repins !== undefined
       ? Boolean(p.has_explicit_repins)
-      : (rawRepins !== null && rawRepins > 0);
+      : (rawRepins !== null && rawRepins >= 0);
 
     const boardName = String(p.board_name || p.board?.name || '').trim();
     const normBoardName = boardName.toLowerCase();
@@ -333,7 +335,8 @@ export async function reEvaluateCompetitorPins(sql, competitorId) {
  */
 export async function syncCompetitorPins(sql, competitorId, username, { mode = 'daily', maxPages = null, cookie = '', fastJitter = false, disableEarlyStop = false } = {}) {
   let cleanUsername = normalizePinterestUsername(username);
-  let numericId = parseInt(competitorId, 10);
+  const rawCompIdStr = String(competitorId ?? '').trim().replace(/^serp_/i, '');
+  let numericId = /^\d+$/.test(rawCompIdStr) ? parseInt(rawCompIdStr, 10) : NaN;
 
   if (cleanUsername) {
     try {
@@ -392,7 +395,7 @@ export async function syncCompetitorPins(sql, competitorId, username, { mode = '
   } else if (mode === 'deep' || mode === 'discovery') {
     pageLimit = numMaxPages ? Math.min(numMaxPages, 2000) : (Number(rules.max_pages) || Number(rules.discovery_max_pages) || 500);
   } else if (numMaxPages) {
-    pageLimit = numMaxPages;
+    pageLimit = Math.min(Math.max(1, numMaxPages), 10);
   }
 
   const formattedCookie = formatPinterestCookie(cookie);
@@ -559,7 +562,9 @@ export async function fastRefreshCompetitorArchivedPins(sql, competitorIdOrUsern
   let pidgetsHits = 0;
   let pinResourceFallbacks = 0;
   const results = [];
-  const maxToRefresh = Math.min(pinsToRefresh.length, Number(options.limit) || 200);
+  const requestedLimit = Number(options.limit);
+  const clampedLimit = Number.isFinite(requestedLimit) && requestedLimit > 0 ? Math.min(requestedLimit, 500) : 200;
+  const maxToRefresh = Math.min(pinsToRefresh.length, clampedLimit);
   const targetPins = pinsToRefresh.slice(0, maxToRefresh);
 
   const batchPidgetsFn = typeof options.fetchPinsBatchFromPidgets === 'function'
@@ -585,7 +590,8 @@ export async function fastRefreshCompetitorArchivedPins(sql, competitorIdOrUsern
       pidgetsPin &&
       !pidgetsPin.is_missing &&
       pidgetsPin.has_explicit_saves &&
-      Number(pidgetsPin.saves) > 0
+      Number.isFinite(Number(pidgetsPin.saves)) &&
+      Number(pidgetsPin.saves) >= 0
     );
     const needsDeepFields = options.requireDeepFields === true || pin.has_annotations === false;
 
@@ -599,12 +605,13 @@ export async function fastRefreshCompetitorArchivedPins(sql, competitorIdOrUsern
         usedFallback = true;
         pinResourceFallbacks++;
         live = await pinResourceFn(pid);
-        if ((!live || !(live.saves > 0)) && hasPidgetsMetrics) {
+        const liveHasValidSaves = Boolean(live && Number.isFinite(Number(live.saves)) && Number(live.saves) >= 0);
+        if (!liveHasValidSaves && hasPidgetsMetrics) {
           live = pidgetsPin;
         }
       }
 
-      if (live && live.saves > 0) {
+      if (live && Number.isFinite(Number(live.saves)) && Number(live.saves) >= 0) {
         // [INVARIANT: FOUR-PILLAR-SYNC-PARITY]
         await syncPinAcrossAllFourPillars({
           sql,
@@ -614,9 +621,23 @@ export async function fastRefreshCompetitorArchivedPins(sql, competitorIdOrUsern
         });
 
         refreshedCount++;
-        results.push({ pin_id: pid, saves: live.saves, repins: live.repins });
+        results.push({ pin_id: pid, saves: Number(live.saves), repins: Number(live.repins || 0) });
       }
-    } catch (_) {}
+    } catch (err) {
+      const status = Number(err?.status || err?.statusCode || 0);
+      if (status === 429 || /\b429\b|rate.?limit/i.test(String(err?.message || ''))) {
+        return {
+          ok: false,
+          rate_limited: true,
+          error: 'Pinterest rate limit reached (HTTP 429) during fast refresh.',
+          refreshed_count: refreshedCount,
+          total_archived: pinsToRefresh.length,
+          pidgets_hits: pidgetsHits,
+          fallback_count: pinResourceFallbacks,
+          pins: results
+        };
+      }
+    }
 
     // Small jitter only between individual PinResource fallback calls to prevent 429 rate limits
     if (usedFallback && i < targetPins.length - 1) {

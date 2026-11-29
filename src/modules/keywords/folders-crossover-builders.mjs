@@ -1344,7 +1344,6 @@ export async function buildFolderCrossoverMatrix({
     tag_bridges: tagBridges,
     guided_pivots: guidedPivots,
     dominant_colors: dominantColors,
-    // [INVARIANT-LOCK: DO NOT REMOVE - ENFORCED BY verify_regression_locks.mjs] Lock 4: Top Creators Rollup Wiring
     top_creators: creatorMonopoly,
     pulse_analytics: pulseAnalyticsPromise ? await pulseAnalyticsPromise : null,
     seasonality: {

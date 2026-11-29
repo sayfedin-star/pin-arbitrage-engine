@@ -16,7 +16,7 @@ const PAE_SHELL_PATH = fileURLToPath(new URL('../../public/pae-shell.js', import
 export const PAE_SHELL_BUF = fs.readFileSync(PAE_SHELL_PATH);
 export const PAE_SHELL_TEXT = PAE_SHELL_BUF.toString('utf8');
 export const PAE_SHELL_HASH = crypto.createHash('sha256').update(PAE_SHELL_BUF).digest('hex');
-export const PAE_SHELL_ETAG = `"${PAE_SHELL_HASH}"`;
+export const PAE_SHELL_ETAG = `W/"${PAE_SHELL_HASH}"`;
 export const PAE_SHELL_VERSION = PAE_SHELL_HASH.slice(0, 12);
 
 precompressStaticBuffer(PAE_SHELL_BUF);
@@ -121,17 +121,12 @@ export async function handlePagesRoutes(routeCtx) {
     }
   }
 
-  // 1. Fast Edge Favicon Interception
-  const isFavicon = pathLower === '/favicon.ico' ||
-    pathLower === '/favicon.png' ||
-    pathLower === '/favicon.svg' ||
-    pathLower.endsWith('/favicon.ico') ||
-    pathLower.endsWith('/favicon.png') ||
-    pathLower.endsWith('/favicon.svg');
+  // 1. Fast Edge Favicon Interception (root-only)
+  const isFavicon = /^\/favicon\.(?:ico|png|svg)$/i.test(pathLower);
 
   if (isFavicon) {
     if (method !== 'GET' && method !== 'HEAD') {
-      return methodNotAllowedResponse('GET, OPTIONS');
+      return methodNotAllowedResponse('GET, HEAD, OPTIONS');
     }
     return sendNative(FAVICON_SVG, 200, {
       'Content-Type': 'image/svg+xml; charset=utf-8',
@@ -140,10 +135,10 @@ export async function handlePagesRoutes(routeCtx) {
     });
   }
 
-  // 2. Fast Edge Robots Policy Interception
-  if (pathLower === '/robots.txt' || pathLower.endsWith('/robots.txt')) {
+  // 2. Fast Edge Robots Policy Interception (root-only)
+  if (pathLower === '/robots.txt') {
     if (method !== 'GET' && method !== 'HEAD') {
-      return methodNotAllowedResponse('GET, OPTIONS');
+      return methodNotAllowedResponse('GET, HEAD, OPTIONS');
     }
     return sendNative('User-agent: *\nDisallow: /api/\n', 200, {
       'Content-Type': 'text/plain; charset=utf-8',
@@ -152,10 +147,14 @@ export async function handlePagesRoutes(routeCtx) {
     });
   }
 
-  // 3. Fast Edge Missing Static Assets Trap
-  if (!pathLower.startsWith('/api/') && STATIC_ASSET_REGEX.test(pathLower)) {
+  // 3. Fast Edge Missing Static Assets Trap (exempt domain & keyword routes whose slugs contain dots like example.com)
+  const isDomainOrKeywordPagePath =
+    pathLower.startsWith('/domains/') ||
+    pathLower.startsWith('/keywords/') ||
+    /^\/(?:campaigns|folders)\/[^/]+\/domains\//i.test(pathLower);
+  if (!pathLower.startsWith('/api/') && !isDomainOrKeywordPagePath && STATIC_ASSET_REGEX.test(pathLower)) {
     if (method !== 'GET' && method !== 'HEAD') {
-      return methodNotAllowedResponse('GET, OPTIONS');
+      return methodNotAllowedResponse('GET, HEAD, OPTIONS');
     }
     return sendNative('Asset Not Found', 404, {
       'Content-Type': 'text/plain; charset=utf-8',
@@ -167,7 +166,7 @@ export async function handlePagesRoutes(routeCtx) {
   // 3B. Fast Edge /fleet Redirect
   if (pathLower === '/fleet' || pathLower === '/fleet/') {
     if (method !== 'GET' && method !== 'HEAD') {
-      return methodNotAllowedResponse('GET, OPTIONS');
+      return methodNotAllowedResponse('GET, HEAD, OPTIONS');
     }
     return sendNative(null, 302, {
       'Location': '/',
@@ -175,10 +174,10 @@ export async function handlePagesRoutes(routeCtx) {
     });
   }
 
-  // 3C. V4 Wave 4: Redirect legacy /creators -> /watchlist?tab=creators (retires 600KB classic dashboard)
+  // 3C. V4 Wave 4: Redirect legacy /creators -> /watchlist?tab=creators
   if (pathLower === '/creators' || pathLower === '/creators/') {
     if (method !== 'GET' && method !== 'HEAD') {
-      return methodNotAllowedResponse('GET, OPTIONS');
+      return methodNotAllowedResponse('GET, HEAD, OPTIONS');
     }
     return sendNative(null, 302, {
       'Location': '/watchlist?tab=creators',
@@ -186,7 +185,7 @@ export async function handlePagesRoutes(routeCtx) {
     });
   }
 
-  // 4A. V4 Canonical Radar Studio (/, /radar, /pulse, /24h)
+  // 4A. V4 Canonical Radar Studio (/, /radar, /pulse, /24h) with optional ?folder_id= scoping
   if (
     pathLower === '/' ||
     pathLower === '/radar' ||
@@ -199,14 +198,15 @@ export async function handlePagesRoutes(routeCtx) {
     pathLower.startsWith('/24h/')
   ) {
     if (method !== 'GET' && method !== 'HEAD') {
-      return methodNotAllowedResponse('GET, OPTIONS');
+      return methodNotAllowedResponse('GET, HEAD, OPTIONS');
     }
     if (method === 'HEAD') {
       return sendNative(null, 200, HTML_HEADERS);
     }
     const tabParam = searchParams?.get?.('tab') || 'pulse';
+    const folderIdParam = searchParams?.get?.('folder_id') || '';
     const { getRadarPageHtml } = await import('../ui/radar/index.mjs');
-    return sendNative(getRadarPageHtml(tabParam), 200, HTML_HEADERS);
+    return sendNative(getRadarPageHtml(tabParam, folderIdParam), 200, HTML_HEADERS);
   }
 
   // 4B. V4 Canonical Discover Studio (/discover, /newborn, /discovery, /keywords/discovery)
@@ -224,7 +224,7 @@ export async function handlePagesRoutes(routeCtx) {
     pathLower.startsWith('/keywords/discovery/')
   ) {
     if (method !== 'GET' && method !== 'HEAD') {
-      return methodNotAllowedResponse('GET, OPTIONS');
+      return methodNotAllowedResponse('GET, HEAD, OPTIONS');
     }
     if (method === 'HEAD') {
       return sendNative(null, 200, HTML_HEADERS);
@@ -238,7 +238,7 @@ export async function handlePagesRoutes(routeCtx) {
   // 4C. V4 Canonical Watchlist Studio (/watchlist)
   if (pathLower === '/watchlist' || pathLower === '/watchlist/') {
     if (method !== 'GET' && method !== 'HEAD') {
-      return methodNotAllowedResponse('GET, OPTIONS');
+      return methodNotAllowedResponse('GET, HEAD, OPTIONS');
     }
     if (method === 'HEAD') {
       return sendNative(null, 200, HTML_HEADERS);
@@ -251,7 +251,7 @@ export async function handlePagesRoutes(routeCtx) {
   // 4D. V4 Canonical Centralized Settings Studio (/settings)
   if (pathLower === '/settings' || pathLower === '/settings/') {
     if (method !== 'GET' && method !== 'HEAD') {
-      return methodNotAllowedResponse('GET, OPTIONS');
+      return methodNotAllowedResponse('GET, HEAD, OPTIONS');
     }
     if (method === 'HEAD') {
       return sendNative(null, 200, HTML_HEADERS);
@@ -263,7 +263,7 @@ export async function handlePagesRoutes(routeCtx) {
   // 5. Level 3: Dedicated Pin Intelligence Page (/pins/:pin_id or /pin/:pin_id)
   if (pathLower.startsWith('/pins/') || pathLower.startsWith('/pin/')) {
     if (method !== 'GET' && method !== 'HEAD') {
-      return methodNotAllowedResponse('GET, OPTIONS');
+      return methodNotAllowedResponse('GET, HEAD, OPTIONS');
     }
     const segments = normalizedPath.split('/').filter(Boolean);
     const rawPinId = segments[1] || '';
@@ -295,7 +295,7 @@ export async function handlePagesRoutes(routeCtx) {
       isValidPinId(cleanLegacyPinId)
     ) {
       if (method !== 'GET' && method !== 'HEAD') {
-        return methodNotAllowedResponse('GET, OPTIONS');
+        return methodNotAllowedResponse('GET, HEAD, OPTIONS');
       }
       const cleanCreator = pageSegments[0].replace(/^@+/, '').trim();
       const targetParams = new URLSearchParams(searchParams);
@@ -319,13 +319,27 @@ export async function handlePagesRoutes(routeCtx) {
     pathLower.startsWith('/folders/')
   ) {
     if (method !== 'GET' && method !== 'HEAD') {
-      return methodNotAllowedResponse('GET, OPTIONS');
+      return methodNotAllowedResponse('GET, HEAD, OPTIONS');
     }
+
+    const segments = normalizedPath.split('/').filter(Boolean);
+    const room = (segments[2] || '').toLowerCase();
+
+    if (segments.length >= 3 && (room === 'pulse' || room === '24h')) {
+      let folderId = segments[1] || '';
+      try { folderId = decodeURIComponent(folderId); } catch (_) {}
+      const cleanFid = String(folderId).replace(/[^a-zA-Z0-9_-]/g, '');
+      const targetUrl = cleanFid ? `/radar?folder_id=${encodeURIComponent(cleanFid)}` : '/radar';
+      return sendNative(null, 302, {
+        'Location': targetUrl,
+        'Cache-Control': 'no-cache, no-store, must-revalidate'
+      });
+    }
+
     if (method === 'HEAD') {
       return sendNative(null, 200, HTML_HEADERS);
     }
 
-    const segments = normalizedPath.split('/').filter(Boolean);
     if (segments.length <= 1) {
       const { getCampaignFoldersPageHtml } = await import('../ui/folders/index.mjs');
       return sendNative(getCampaignFoldersPageHtml(''), 200, HTML_HEADERS);
@@ -333,7 +347,6 @@ export async function handlePagesRoutes(routeCtx) {
 
     let folderId = segments[1] || '';
     try { folderId = decodeURIComponent(folderId); } catch (_) {}
-    const room = (segments[2] || '').toLowerCase();
 
     if (!room) {
       const { getCampaignFoldersPageHtml } = await import('../ui/folders/index.mjs');
@@ -362,11 +375,6 @@ export async function handlePagesRoutes(routeCtx) {
       return sendNative(getCampaignFoldersPageHtml(folderId, 'settings'), 200, HTML_HEADERS);
     }
 
-    if (room === 'pulse' || room === '24h') {
-      const { getPulsePageHtml } = await import('../ui/pulse/index.mjs');
-      return sendNative(getPulsePageHtml(folderId), 200, HTML_HEADERS);
-    }
-
     if (room === 'newborn') {
       const subRoom = (segments[3] || '').toLowerCase();
       const { getNewbornPageHtml } = await import('../ui/newborn/index.mjs');
@@ -380,7 +388,7 @@ export async function handlePagesRoutes(routeCtx) {
   // 7. Level 4B: Dedicated Domain Intelligence & SERP Monopoly Studio (/domains & /domains/:domain)
   if (pathLower === '/domains' || pathLower.startsWith('/domains/')) {
     if (method !== 'GET' && method !== 'HEAD') {
-      return methodNotAllowedResponse('GET, OPTIONS');
+      return methodNotAllowedResponse('GET, HEAD, OPTIONS');
     }
     if (method === 'HEAD') {
       return sendNative(null, 200, HTML_HEADERS);
@@ -395,7 +403,7 @@ export async function handlePagesRoutes(routeCtx) {
   // 8. Level 1A & Level 2: Keywords Dashboard (/keywords) & SERP Radar (/keywords/:slug)
   if (pathLower === '/keywords' || pathLower.startsWith('/keywords/')) {
     if (method !== 'GET' && method !== 'HEAD') {
-      return methodNotAllowedResponse('GET, OPTIONS');
+      return methodNotAllowedResponse('GET, HEAD, OPTIONS');
     }
     const segments = normalizedPath.split('/').filter(Boolean);
     const rawSlug = segments[1] || '';
@@ -418,9 +426,12 @@ export async function handlePagesRoutes(routeCtx) {
         return sendNative(getDomainsPageHtml(domain), 200, HTML_HEADERS);
       }
       if (slugLower === 'pulse' || slugLower === '24h') {
-        if (method === 'HEAD') return sendNative(null, 200, HTML_HEADERS);
-        const { getPulsePageHtml } = await import('../ui/pulse/index.mjs');
-        return sendNative(getPulsePageHtml(''), 200, HTML_HEADERS);
+        const fwdFolderId = String(searchParams?.get?.('folder_id') || '').replace(/[^a-zA-Z0-9_-]/g, '');
+        const targetUrl = fwdFolderId ? `/radar?folder_id=${encodeURIComponent(fwdFolderId)}` : '/radar';
+        return sendNative(null, 302, {
+          'Location': targetUrl,
+          'Cache-Control': 'no-cache, no-store, must-revalidate'
+        });
       }
       if (slugLower === 'newborn') {
         if (method === 'HEAD') return sendNative(null, 200, HTML_HEADERS);
@@ -442,10 +453,23 @@ export async function handlePagesRoutes(routeCtx) {
     return sendNative(getKeywordsPageHtml(slug), 200, HTML_HEADERS);
   }
 
-  // 9. Serve Frontend Dashboard HTML for root or any creator handle route (e.g. /wifesrecipesbyme, /accounts)
+  // 9. Serve Creator Hub HTML ONLY for valid creator handle / board / accounts routes; return 404 for unknown deep paths
   if (!pathLower.startsWith('/api/')) {
     if (method !== 'GET' && method !== 'HEAD') {
-      return methodNotAllowedResponse('GET, OPTIONS');
+      return methodNotAllowedResponse('GET, HEAD, OPTIONS');
+    }
+    const validHandleRe = /^@?[a-z0-9._-]{1,64}$/i;
+    const validBoardRe = /^[a-z0-9._~%-]{1,120}$/i;
+    const isValidCreatorPageRoute =
+      (pageSegments.length === 1 && validHandleRe.test(pageSegments[0])) ||
+      (pageSegments.length === 2 && validHandleRe.test(pageSegments[0]) && validBoardRe.test(pageSegments[1]));
+
+    if (!isValidCreatorPageRoute) {
+      return sendNative('Page Not Found', 404, {
+        'Content-Type': 'text/plain; charset=utf-8',
+        'Cache-Control': 'no-cache, no-store, must-revalidate',
+        'X-Content-Type-Options': 'nosniff'
+      });
     }
     if (method === 'HEAD') {
       return sendNative(null, 200, HTML_HEADERS);

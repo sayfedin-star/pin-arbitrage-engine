@@ -373,7 +373,7 @@ export async function hydrateUserZeroCookie(username, router, { signal = null } 
 
   let data = res.data?.resource_response?.data || res.data?.data || null;
 
-  if ((!data || typeof data !== 'object') && !signal?.aborted) {
+  if ((!data || typeof data !== 'object') && !signal?.aborted && res?.status !== 429) {
     const ssrRes = await router.requestJson(`https://www.pinterest.com/${cleanUser}/`, {
       endpointKey: 'ssr_page_zero_cookie',
       isDocumentHtml: true,

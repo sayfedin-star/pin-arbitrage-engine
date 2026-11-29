@@ -1075,16 +1075,6 @@ export function getFoldersClientAppScript() {
 
         async init() {
           if (typeof window !== 'undefined') {
-            window.addEventListener('keydown', (e) => {
-              if ((e.ctrlKey || e.metaKey) && (e.key === 'b' || e.key === 'B')) {
-                const activeTag = document.activeElement ? document.activeElement.tagName.toLowerCase() : '';
-                if (activeTag !== 'input' && activeTag !== 'textarea') {
-                  e.preventDefault();
-                  this.toggleSidebar();
-                }
-              }
-            });
-
             // [INVARIANT: FOLDER-SCOPED-POPSTATE-PRESERVATION] Synchronize currentRoom with URL on browser Back/Forward (LND-15)
             window.addEventListener('popstate', () => {
               try {

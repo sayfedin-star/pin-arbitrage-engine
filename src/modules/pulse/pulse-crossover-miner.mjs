@@ -179,7 +179,7 @@ export function accumulateTelemetryAndSingleTags(allActivePins, windowParam) {
  * Builds O(1) inverted indices (keyword_id -> pins, tag_norm -> pins) and mines
  * 2-Pair (A+B) and 3-Triplet (A+B+C) annotation crossovers across top 400 surging creatives.
  */
-export function mineNgramCrossoversAndIndices(allActivePins, windowParam, allowZeroGainFallback) {
+export function mineNgramCrossoversAndIndices(allActivePins, windowParam, allowZeroGainFallback, singleTagMap = null) {
   // Build inverted index maps from sorted allActivePins for O(1) matching_pins lookup & deduplicated capsule metrics
   const keywordIdToPinsMap = new Map();
   const tagNormToPinsMap = new Map();
@@ -245,14 +245,26 @@ export function mineNgramCrossoversAndIndices(allActivePins, windowParam, allowZ
   for (const p of candidatePins) {
     const rawTags = p.cleanAnnotations;
     if (!rawTags || rawTags.length < 2) continue;
-    // Sort alphabetically FIRST, then slice to 5 tags so shared tags are never dropped by pre-sort truncation
-    const sortedTags = [...rawTags].sort(tagNormAscComparator).slice(0, 5);
+    // Rank candidate tags by global frequency/velocity FIRST (eliminating A-Z alphabetical bias),
+    // slice to top 5, then sort alphabetically solely for canonical pair/triplet key normalization.
+    const rankedTopTags = (singleTagMap instanceof Map && singleTagMap.size > 0)
+      ? [...rawTags].sort((a, b) => {
+          const sa = singleTagMap.get(a.norm);
+          const sb = singleTagMap.get(b.norm);
+          const countDiff = (sb?.pin_count || 0) - (sa?.pin_count || 0);
+          if (countDiff !== 0) return countDiff;
+          const velDiff = (sb?.total_velocity || 0) - (sa?.total_velocity || 0);
+          if (velDiff !== 0) return velDiff;
+          return tagNormAscComparator(a, b);
+        }).slice(0, 5)
+      : rawTags.slice(0, 5);
+    const sortedTags = rankedTopTags.sort(tagNormAscComparator);
     const K = sortedTags.length;
     if (K < 2) continue;
 
     const pinVel = (windowParam !== '24h' && p.window_saves_gain > 0)
       ? p.window_saves_gain
-      : (p.daily_save_velocity > 0 ? p.daily_save_velocity : p.effective_24h_gain);
+      : (p.effective_24h_gain > 0 ? p.effective_24h_gain : p.daily_save_velocity);
 
     // 2-Pairs (A + B)
     for (let i = 0; i < K - 1; i++) {

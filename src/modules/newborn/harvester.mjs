@@ -133,7 +133,7 @@ function computeNextConsecutiveDays(prevDays, prevDateVal, todayDateStr, qualifi
  * `settings.discovery.surfaces`, respecting any explicit per-run `settingsOverrides`
  * passed by the caller so interactive UI overrides always win.
  */
-export function applyWorkspaceExtractionTargetsToSettings(settings, workspaceSettings = null, explicitOverrides = null) {
+export function applyWorkspaceExtractionTargetsToSettings(settings, workspaceSettings = null, explicitOverrides = null, { hasCustomProfile = false } = {}) {
   if (!settings || typeof settings !== 'object') return settings;
   if (!workspaceSettings || typeof workspaceSettings !== 'object') return settings;
 
@@ -143,11 +143,11 @@ export function applyWorkspaceExtractionTargetsToSettings(settings, workspaceSet
     return Math.min(max, Math.max(min, Math.round(n)));
   };
 
-  // V4 Pre-Wave 5 SSOT: Also honor workspace_settings qualification defaults when not explicitly overridden
+  // V4 Pre-Wave 5 SSOT: Also honor workspace_settings qualification defaults when not explicitly overridden or governed by a custom rule profile
   const qual = settings?.qualification;
   const ovQual = explicitOverrides?.qualification || {};
-  if (qual && typeof qual === 'object') {
-    if (ovQual.max_age_days === undefined && workspaceSettings.max_pin_age_days != null) {
+  if (qual && typeof qual === 'object' && !hasCustomProfile) {
+    if (ovQual.max_age_days === undefined && ovQual.max_pin_age_days === undefined && workspaceSettings.max_pin_age_days != null) {
       const maxAge = clamp(workspaceSettings.max_pin_age_days, 1, 3650);
       if (maxAge !== null) qual.max_age_days = maxAge;
     }
@@ -173,12 +173,12 @@ export function applyWorkspaceExtractionTargetsToSettings(settings, workspaceSet
     : null;
 
   if (targets.search && typeof targets.search === 'object' && surfaces.pin_serp_capsules) {
-    const ov = ovSurfaces.pin_serp_capsules;
-    if (typeof targets.search.enabled === 'boolean' && !ovEnabledList && ov?.enabled === undefined) {
+    const ov = ovSurfaces.pin_serp_capsules || ovSurfaces.search;
+    if (typeof targets.search.enabled === 'boolean' && !ovEnabledList && ov?.enabled === undefined && !hasCustomProfile) {
       surfaces.pin_serp_capsules.enabled = targets.search.enabled;
     }
     const tp = clamp(targets.search.target_pins, 10, 5000);
-    if (tp !== null && ov?.target_pins === undefined) {
+    if (tp !== null && ov?.target_pins === undefined && !hasCustomProfile) {
       surfaces.pin_serp_capsules.target_pins = tp;
     }
   }
@@ -187,56 +187,56 @@ export function applyWorkspaceExtractionTargetsToSettings(settings, workspaceSet
     const maxB = clamp(targets.boards.max_boards, 1, 100);
     const perB = clamp(targets.boards.target_pins_per_board, 10, 2000);
     if (surfaces.fresh_boards) {
-      const ovFb = ovSurfaces.fresh_boards;
-      if (typeof targets.boards.enabled === 'boolean' && !ovEnabledList && ovFb?.enabled === undefined) {
+      const ovFb = ovSurfaces.fresh_boards || ovSurfaces.boards;
+      if (typeof targets.boards.enabled === 'boolean' && !ovEnabledList && ovFb?.enabled === undefined && !hasCustomProfile) {
         surfaces.fresh_boards.enabled = targets.boards.enabled;
       }
-      if (maxB !== null && ovFb?.max_boards_to_expand === undefined && ovFb?.max_boards === undefined) {
+      if (maxB !== null && ovFb?.max_boards_to_expand === undefined && ovFb?.max_boards === undefined && !hasCustomProfile) {
         surfaces.fresh_boards.max_boards_to_expand = Math.min(50, maxB);
       }
-      if (perB !== null && ovFb?.target_pins_per_board === undefined) {
+      if (perB !== null && ovFb?.target_pins_per_board === undefined && !hasCustomProfile) {
         surfaces.fresh_boards.target_pins_per_board = perB;
       }
     }
     if (surfaces.board_more_ideas) {
-      const ovBmi = ovSurfaces.board_more_ideas;
-      if (typeof targets.boards.enabled === 'boolean' && !ovEnabledList && ovBmi?.enabled === undefined) {
+      const ovBmi = ovSurfaces.board_more_ideas || ovSurfaces.boards;
+      if (typeof targets.boards.enabled === 'boolean' && !ovEnabledList && ovBmi?.enabled === undefined && !hasCustomProfile) {
         surfaces.board_more_ideas.enabled = targets.boards.enabled;
       }
-      if (perB !== null && ovBmi?.target_pins_per_board === undefined) {
+      if (perB !== null && ovBmi?.target_pins_per_board === undefined && !hasCustomProfile) {
         surfaces.board_more_ideas.target_pins_per_board = perB;
       }
     }
-    if (surfaces.board_feed && perB !== null && ovSurfaces.board_feed?.target_pins_per_board === undefined) {
+    if (surfaces.board_feed && perB !== null && ovSurfaces.board_feed?.target_pins_per_board === undefined && !hasCustomProfile) {
       surfaces.board_feed.target_pins_per_board = perB;
     }
   }
 
   if (targets.idea_page && typeof targets.idea_page === 'object' && surfaces.ideas_feeds) {
-    const ov = ovSurfaces.ideas_feeds;
-    if (typeof targets.idea_page.enabled === 'boolean' && !ovEnabledList && ov?.enabled === undefined) {
+    const ov = ovSurfaces.ideas_feeds || ovSurfaces.idea_page;
+    if (typeof targets.idea_page.enabled === 'boolean' && !ovEnabledList && ov?.enabled === undefined && !hasCustomProfile) {
       surfaces.ideas_feeds.enabled = targets.idea_page.enabled;
     }
     const tp = clamp(targets.idea_page.target_pins, 10, 5000);
-    if (tp !== null && ov?.target_pins === undefined) surfaces.ideas_feeds.target_pins = tp;
+    if (tp !== null && ov?.target_pins === undefined && !hasCustomProfile) surfaces.ideas_feeds.target_pins = tp;
   }
 
   if (targets.home_feed && typeof targets.home_feed === 'object' && surfaces.home_feed) {
     const ov = ovSurfaces.home_feed;
-    if (typeof targets.home_feed.enabled === 'boolean' && !ovEnabledList && ov?.enabled === undefined) {
+    if (typeof targets.home_feed.enabled === 'boolean' && !ovEnabledList && ov?.enabled === undefined && !hasCustomProfile) {
       surfaces.home_feed.enabled = targets.home_feed.enabled;
     }
     const tp = clamp(targets.home_feed.target_pins, 10, 5000);
-    if (tp !== null && ov?.target_pins === undefined) surfaces.home_feed.target_pins = tp;
+    if (tp !== null && ov?.target_pins === undefined && !hasCustomProfile) surfaces.home_feed.target_pins = tp;
   }
 
   if (targets.related_pins && typeof targets.related_pins === 'object' && surfaces.related_pin_snowball) {
-    const ov = ovSurfaces.related_pin_snowball;
-    if (typeof targets.related_pins.enabled === 'boolean' && !ovEnabledList && ov?.enabled === undefined && explicitOverrides?.discovery?.snowball?.enabled === undefined) {
+    const ov = ovSurfaces.related_pin_snowball || ovSurfaces.related_pins;
+    if (typeof targets.related_pins.enabled === 'boolean' && !ovEnabledList && ov?.enabled === undefined && explicitOverrides?.discovery?.snowball?.enabled === undefined && !hasCustomProfile) {
       surfaces.related_pin_snowball.enabled = targets.related_pins.enabled;
     }
     const tp = clamp(targets.related_pins.target_pins, 10, 5000);
-    if (tp !== null && ov?.target_pins === undefined) surfaces.related_pin_snowball.target_pins = tp;
+    if (tp !== null && ov?.target_pins === undefined && !hasCustomProfile) surfaces.related_pin_snowball.target_pins = tp;
   }
 
   return settings;
@@ -871,7 +871,9 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
   if (sql && typeof sql === 'function') {
     const wsSettings = await getWorkspaceSettings(sql, wid).catch(() => null);
     if (wsSettings && wsSettings.updated_at) {
-      applyWorkspaceExtractionTargetsToSettings(settings, wsSettings, settingsOverrides);
+      applyWorkspaceExtractionTargetsToSettings(settings, wsSettings, settingsOverrides, {
+        hasCustomProfile: Boolean(profile && !profile.is_default)
+      });
     }
   }
 

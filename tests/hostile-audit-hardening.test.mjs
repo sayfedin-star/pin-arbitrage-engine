@@ -13,7 +13,6 @@ import { getFoldersClientAppScript } from '../src/ui/folders/folders-client-app.
 import { getNewbornClientAppScript } from '../src/ui/newborn/newborn-client-app.mjs';
 import { getKeywordsClientAppScript } from '../src/ui/keywords/keywords-client-app.mjs';
 import { getPinDetailsClientAppScripts } from '../src/ui/pin-details/client-app.mjs';
-import { getPulseClientAppScript } from '../src/ui/pulse/pulse-client-app.mjs';
 
 const PAE_SHELL_SCRIPT = fs.readFileSync(new URL('../public/pae-shell.js', import.meta.url), 'utf8');
 
@@ -77,8 +76,7 @@ test('Hostile Audit 2: safeUrl rejects /\\ protocol-relative bypass and control 
     ['dashboard', getDashboardClientAppScript(), 'dashboardApp()'],
     ['folders', getFoldersClientAppScript(), 'foldersApp()'],
     ['keywords', getKeywordsClientAppScript(), 'keywordStudio()'],
-    ['pin-details', getPinDetailsClientAppScripts(), 'pinDetailApp("123")'],
-    ['pulse', getPulseClientAppScript(), 'pulseStudioApp()']
+    ['pin-details', getPinDetailsClientAppScripts(), 'pinDetailApp("123")']
   ];
   for (const [name, script, expr] of clients) {
     const ctx = {

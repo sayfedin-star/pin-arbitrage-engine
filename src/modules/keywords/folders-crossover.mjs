@@ -239,7 +239,6 @@ export function extractAuthenticRowGains(row, safeNum) {
   const raw24h = row?.gains_24h ?? row?.delta_saves_24h;
   return {
     gains_5d: safeNum(row.gains_5d, null),
-    // [INVARIANT-LOCK: DO NOT REMOVE - ENFORCED BY verify_regression_locks.mjs] Lock 4: Authentic Multi-Window Gains
     gains_7d: safeNum(row.gains_7d, null),
     gains_10d: safeNum(row.gains_10d, null),
     gains_15d: safeNum(row.gains_15d, null),

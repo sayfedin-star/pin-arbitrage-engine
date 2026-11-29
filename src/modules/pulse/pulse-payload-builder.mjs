@@ -78,6 +78,9 @@ export function formatPinSummary(p) {
     ...(compactBoard ? { board_name: compactBoard } : {}),
     ...(!isPlaceholderColor(p.dominant_color) ? { dominant_color: p.dominant_color } : {}),
     save_count: p.save_count,
+    ...(p.repin_count > 0 ? { repin_count: p.repin_count } : {}),
+    ...(p.url_global_saves > 0 ? { url_global_saves: p.url_global_saves } : {}),
+    ...(p.url_leverage_ratio && p.url_leverage_ratio !== 1 ? { url_leverage_ratio: p.url_leverage_ratio } : {}),
     daily_save_velocity: dailyVel,
     ...(winGain !== dailyVel ? { window_saves_gain: winGain } : {}),
     ...(p.delta_saves_24h > 0 && p.delta_saves_24h !== dailyVel ? { delta_saves_24h: p.delta_saves_24h } : {}),
@@ -127,6 +130,9 @@ export function formatMatrixPinSummary(p) {
     image_url: p.image_url || '',
     ...(p.domain ? { domain: p.domain } : {}),
     save_count: p.save_count,
+    ...(p.repin_count > 0 ? { repin_count: p.repin_count } : {}),
+    ...(p.url_global_saves > 0 ? { url_global_saves: p.url_global_saves } : {}),
+    ...(p.url_leverage_ratio && p.url_leverage_ratio !== 1 ? { url_leverage_ratio: p.url_leverage_ratio } : {}),
     daily_save_velocity: dailyVel,
     ...(winGain !== dailyVel ? { window_saves_gain: winGain } : {}),
     ...(p.delta_repins_24h > 0 ? { delta_repins_24h: p.delta_repins_24h } : {}),
@@ -249,14 +255,19 @@ export function buildCreatorBreakouts({ creatorBreakoutRows, minAudience, nowMs 
   const creatorBreakouts = creatorBreakoutRows
     .filter(cp => {
       const reach = Number(cp.monthly_reach || 0);
+      const views = Number(cp.profile_views || 0);
+      if (!Number.isFinite(reach) || !Number.isFinite(views) || reach < 0 || views < 0) return false;
       if (minAudience > 0 && reach < minAudience) return false;
       const deltaReach = Number(cp.effective_delta_reach_24h || cp.delta_reach_24h || 0);
       const deltaViews = Number(cp.effective_delta_views_24h || cp.delta_views_24h || 0);
       const driverPins = Array.isArray(cp.driver_pins) ? cp.driver_pins : [];
       const maxPinVel = driverPins.reduce((max, dp) => Math.max(max, Number(dp.daily_save_velocity || dp.delta_saves_24h || 0)), 0);
 
-      // Strictly positive growth: eliminate negative drop accounts and stagnant zero accounts with no active driver pins
-      if (deltaReach < 0 && deltaViews < 0) return false;
+      // Strictly positive growth: reject negative reach/views or stagnant zero accounts without active driver pins
+      if (!Number.isFinite(deltaReach) || !Number.isFinite(deltaViews)) return false;
+      if (deltaReach < 0 || deltaViews < 0) {
+        if (deltaReach <= 0 && deltaViews <= 0) return false;
+      }
       if (deltaReach <= 0 && deltaViews <= 0 && maxPinVel <= 0) return false;
       return true;
     })
@@ -462,12 +473,13 @@ export function buildHiddenGemsTelemetry({
   const uniqueActiveSerpPinsCount = allActivePins.filter(p => p.sources && (p.sources.includes('active_serp') || p.sources.includes('campaign_tracked'))).length;
   const totalActiveSerpSlots = activeSerpRows[0]?.full_count || uniqueActiveSerpPinsCount;
   const totalActivePinsCount = uniqueActiveSerpPinsCount || totalActiveSerpSlots;
+  const allActivePinsLen = Array.isArray(allActivePins) ? allActivePins.length : 0;
   const creationMethodBreakdown = Array.from(creationMethodMap.values())
     .map(cm => ({
       method: cm.method,
       pin_count: cm.pin_count,
       total_velocity: Number(cm.total_velocity.toFixed(2)),
-      pct_of_active_serp: totalActivePinsCount > 0 ? Number(((cm.pin_count / totalActivePinsCount) * 100).toFixed(1)) : 0
+      pct_of_active_serp: allActivePinsLen > 0 ? Number(((cm.pin_count / allActivePinsLen) * 100).toFixed(1)) : 0
     }))
     .sort((a, b) => b.pin_count - a.pin_count);
 
@@ -625,6 +637,7 @@ export function assemblePulsePayload({
     total_active_serp_slots: totalActiveSerpSlots,
     pins_gaining_24h_count: pinsGainingCount,
     total_24h_saves_velocity: Number(totalSavesVelocity.toFixed(2)),
+    total_window_saves_gain: Number(totalSavesVelocity.toFixed(2)),
     total_24h_repins_delta: totalRepinsDelta,
     fresh_rocket_pins_14d_count: freshRocketCount,
     breakout_creators_count: breakoutCreatorsCount,
@@ -774,10 +787,10 @@ export function enforcePulsePayloadByteBudget(payload, maxBytes = PULSE_MAX_PAYL
     () => [payload, 'breakout_pins']
   ];
 
-  for (let round = 0; round < 16 && measureBytes() >= limit; round++) {
+  for (let round = 0; round < 16; round++) {
+    if (measureBytes() < limit) break;
     let trimmedAny = false;
     for (const resolveTarget of trimTargets) {
-      if (measureBytes() < limit) break;
       const [container, key] = resolveTarget();
       if (!container || !Array.isArray(container[key]) || container[key].length === 0) continue;
       const currentLen = container[key].length;

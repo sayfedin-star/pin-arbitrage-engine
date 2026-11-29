@@ -2219,7 +2219,11 @@ export async function bulkPulseTrackFolderCreators(sql, folderId, options = {}, 
 
     for (const username of pulseTargets) {
       try {
-        const syncRes = await syncCompetitorProfile(sql, username, wsCookie, { pulseOnly: true, disableGlobalCookieFallback: true });
+        const syncRes = await syncCompetitorProfile(sql, username, wsCookie, {
+          pulseOnly: true,
+          disableGlobalCookieFallback: true,
+          workspaceId: effectiveWid
+        });
         if (syncRes?.pruned) {
           prunedDeadCount++;
         } else {
@@ -2236,7 +2240,11 @@ export async function bulkPulseTrackFolderCreators(sql, folderId, options = {}, 
         async () => {
           for (const username of backgroundTargets) {
             try {
-              await syncCompetitorProfile(sql, username, wsCookie, { pulseOnly: true, disableGlobalCookieFallback: true });
+              await syncCompetitorProfile(sql, username, wsCookie, {
+                pulseOnly: true,
+                disableGlobalCookieFallback: true,
+                workspaceId: effectiveWid
+              });
             } catch (_) {}
           }
         },
@@ -2684,6 +2692,7 @@ export async function pruneFolderPins(sql, folderId, options = {}, context = {})
       const removeResult = await ignoreAndRemoveSerpPin(tx, {
         pairs: uniquePairs,
         reason: 'folder_smart_pruning',
+        workspaceId: wid,
         inTransaction: true
       });
       deletedCount = Number(removeResult?.deletedCount ?? 0);

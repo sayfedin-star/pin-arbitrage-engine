@@ -318,7 +318,7 @@ ${renderAppSidebar({
                       </tr>
                     </thead>
                     <tbody class="divide-y divide-slate-100 dark:divide-[#27272A] text-xs">
-                      <template x-for="pin in filteredCatalogPins.slice(0, 100)" :key="pin.pin_id">
+                      <template x-for="pin in filteredCatalogPins.slice(0, catalogDisplayLimit)" :key="pin.pin_id">
                         <tr class="hover:bg-slate-50/80 dark:hover:bg-[#18181B]/60">
                           <td class="px-3 py-2.5 max-w-xs">
                             <a :href="'/pin/' + encodeURIComponent(pin.pin_id)" class="font-semibold text-slate-900 dark:text-[#FAFAFA] hover:text-rose-600 line-clamp-1" x-text="decodeTitle(pin.title) || ('Pin #' + pin.pin_id)"></a>
@@ -346,11 +346,21 @@ ${renderAppSidebar({
                               <span class="font-mono text-slate-400 dark:text-[#52525B]">—</span>
                             </template>
                           </td>
-                          <td class="px-3 py-2.5 text-right font-mono tabular-nums text-slate-500 dark:text-[#A1A1AA]" x-text="(pin.age_days ?? 0) + 'd'"></td>
+                          <td class="px-3 py-2.5 text-right font-mono tabular-nums text-slate-500 dark:text-[#A1A1AA]" x-text="formatCatalogAge(pin.age_days)"></td>
                         </tr>
                       </template>
                     </tbody>
                   </table>
+                  <template x-if="filteredCatalogPins.length > catalogDisplayLimit || catalogHasMore">
+                    <div class="px-3 py-2.5 border-t border-slate-200 dark:border-[#27272A] bg-slate-50/60 dark:bg-[#18181B]/40 flex items-center justify-center">
+                      <button
+                        type="button"
+                        @click="loadMoreCatalogPins()"
+                        :disabled="catalogLoadingMore"
+                        class="px-3.5 py-1.5 rounded-xl border border-slate-200 dark:border-[#27272A] bg-white dark:bg-[#121215] hover:border-rose-400 text-xs font-semibold text-slate-700 dark:text-slate-200 transition cursor-pointer disabled:opacity-50"
+                        x-text="catalogLoadingMore ? 'Loading more pins...' : 'Load More Pins'"></button>
+                    </div>
+                  </template>
                 </div>
               </template>
             </div>

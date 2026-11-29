@@ -159,7 +159,7 @@ export async function apiRoutesPlugin(app, options = {}) {
 
           // 1. Security Authentication Gate for Mutating Methods, Sensitive Endpoints & Outbound Proxy / Side-Effecting GETs
           const isMutatingMethod = method === 'POST' || method === 'DELETE' || method === 'PUT' || method === 'PATCH';
-          const isSensitiveEndpoint = pathname === '/api/cache/invalidate' || pathname.startsWith('/api/crawl/dispatch');
+          const isSensitiveEndpoint = pathname === '/api/cache/invalidate';
           const isPinterestOutboundProxyGet = method === 'GET' && (
             pathname === '/api/keywords/visual-search' ||
             pathname === '/api/urls/global-saves' ||
@@ -212,7 +212,6 @@ export async function apiRoutesPlugin(app, options = {}) {
             pathname === '/api/newborn/snowball';
           const isCrawlerEndpoint =
             pathname === '/api/crawl' ||
-            pathname.startsWith('/api/crawl/') ||
             pathname === '/api/keywords/sync' ||
             CREATOR_CRAWLER_PATHS.has(pathname) ||
             (NEWBORN_CRAWLER_PATHS.has(pathname) && !isFleetRoutableNewbornPath) ||
@@ -220,7 +219,7 @@ export async function apiRoutesPlugin(app, options = {}) {
             (pathname.startsWith('/api/pins/') && pathname.endsWith('/sync')) ||
             isLiveScrapeGet;
 
-          if (isCrawlerEndpoint && (isMutatingMethod || pathname.startsWith('/api/crawl/dispatch') || isLiveScrapeGet)) {
+          if (isCrawlerEndpoint && (isMutatingMethod || isLiveScrapeGet)) {
             const cb = await checkPinterestCircuitBreaker(env);
             if (cb?.active) {
               reply.code(429);
@@ -240,30 +239,7 @@ export async function apiRoutesPlugin(app, options = {}) {
             }
           }
 
-          // 3. Scale-to-Zero Lightweight Non-DB Endpoints
-          if (method === 'GET' && pathname === '/api/crawl-status') {
-            return boundJsonResponse({
-              is_crawling: false,
-              mode: 'github_actions_pipeline',
-              message: 'Managed in GitHub Actions'
-            });
-          }
-
-          if (method === 'GET' && pathname === '/api/settings/cookie' && !env?.DATABASE_URL && !env?.SQL_CLIENT && !process.env?.DATABASE_URL) {
-            const cookie = Number(workspaceId) === DEFAULT_WORKSPACE_ID
-              ? (env?.PINTEREST_COOKIE || process.env?.PINTEREST_COOKIE || '')
-              : '';
-            const hasCookie = Boolean(cookie && cookie.trim().length > 10);
-            return boundJsonResponse({
-              workspace_id: workspaceId,
-              has_cookie: hasCookie,
-              is_configured: hasCookie,
-              preview: hasCookie ? '[CONFIGURED]' : '',
-              source: 'node_native_env'
-            }, 200, -1);
-          }
-
-          // 3B. Authenticated Cache Invalidation Endpoint (for GitHub Actions & Internal Pipelines)
+          // 3. Authenticated Cache Invalidation Endpoint (for GitHub Actions & Internal Pipelines)
           if (pathname === '/api/cache/invalidate') {
             if (method !== 'POST') {
               return boundMethodNotAllowed('POST, OPTIONS');
@@ -296,7 +272,6 @@ export async function apiRoutesPlugin(app, options = {}) {
                 pathname === '/api/workspaces' ||
                 pathname === '/api/workspaces/settings' ||
                 pathname === '/api/newborn/settings' ||
-                pathname === '/api/newborn/cookie' ||
                 pathname === '/api/newborn/launchpad' ||
                 pathname === '/api/newborn/idea-intelligence' ||
                 pathname === '/api/newborn/clusters'
@@ -399,7 +374,8 @@ export async function apiRoutesPlugin(app, options = {}) {
               getCachedOrFetch,
               invalidateEdgeCache,
               safeWaitUntil,
-              tripPinterestCircuitBreaker
+              tripPinterestCircuitBreaker,
+              redactSecrets
             });
             if (creatorsRes) return creatorsRes;
           }
@@ -513,6 +489,7 @@ export async function apiRoutesPlugin(app, options = {}) {
             error: status === 400 ? 'BAD_REQUEST'
               : status === 404 ? 'NOT_FOUND'
               : status === 405 ? 'METHOD_NOT_ALLOWED'
+              : status === 409 ? (err?.code || 'CONFLICT')
               : status === 413 ? 'PAYLOAD_TOO_LARGE'
               : status === 503 ? 'SERVICE_UNAVAILABLE'
               : 'INTERNAL_SERVER_ERROR',

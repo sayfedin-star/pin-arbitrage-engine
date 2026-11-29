@@ -55,7 +55,7 @@ export function isDeadZeroOrOneCreator({
  * matching (monthly_reach = 0 AND profile_views = 0) OR (monthly_reach = 1 AND profile_views = 1),
  * cascading all child tables and cleaning matching creator workspace_watchlist rows.
  */
-export async function pruneDeadZeroOneCreators(sql, { competitorIds = null } = {}) {
+export async function pruneDeadZeroOneCreators(sql, { competitorIds = null, requireMultiStrike = true } = {}) {
   if (!sql) return { deleted_count: 0, deleted_ids: [], deleted_usernames: [], deleted_watchlist_count: 0 };
 
   const scopedIds = Array.isArray(competitorIds)
@@ -68,6 +68,7 @@ export async function pruneDeadZeroOneCreators(sql, { competitorIds = null } = {
   const runInTx = async (fn) => (typeof sql?.begin === 'function' ? sql.begin(fn) : fn(sql));
   let deletedRows = [];
   let deletedWatchlistCount = 0;
+  const minStrikes = requireMultiStrike ? 2 : 0;
 
   await runInTx(async (tx) => {
     const doomedRows = scopedIds
@@ -75,7 +76,9 @@ export async function pruneDeadZeroOneCreators(sql, { competitorIds = null } = {
           SELECT id, username
           FROM competitor_profiles
           WHERE id = ANY(${scopedIds}::int[])
+            AND last_synced_at IS NOT NULL
             AND COALESCE(account_type, 'competitor') NOT IN ('own', 'my_account', 'system')
+            AND COALESCE(NULLIF(metadata->>'dead_zero_one_strikes', '')::int, 0) >= ${minStrikes}
             AND (
               (COALESCE(monthly_reach, 0) = 0 AND COALESCE(profile_views, 0) = 0)
               OR (COALESCE(monthly_reach, 0) = 1 AND COALESCE(profile_views, 0) = 1)
@@ -86,6 +89,7 @@ export async function pruneDeadZeroOneCreators(sql, { competitorIds = null } = {
           FROM competitor_profiles
           WHERE last_synced_at IS NOT NULL
             AND COALESCE(account_type, 'competitor') NOT IN ('own', 'my_account', 'system')
+            AND COALESCE(NULLIF(metadata->>'dead_zero_one_strikes', '')::int, 0) >= ${minStrikes}
             AND (
               (COALESCE(monthly_reach, 0) = 0 AND COALESCE(profile_views, 0) = 0)
               OR (COALESCE(monthly_reach, 0) = 1 AND COALESCE(profile_views, 0) = 1)
@@ -460,6 +464,13 @@ export async function trackCompetitor(sql, { username, display_name, account_typ
   const cleanUsername = normalizePinterestUsername(username);
   if (!cleanUsername) throw new Error('Username is required.');
   if (cleanUsername.startsWith('__system_')) throw new Error('Reserved system profile.');
+  const normalizedAccountType = String(account_type || 'competitor').trim().toLowerCase();
+  if (normalizedAccountType === 'system') {
+    const err = new Error('Reserved account_type "system" cannot be created via trackCompetitor.');
+    err.status = 400;
+    throw err;
+  }
+  const safeAccountType = (normalizedAccountType === 'own' || normalizedAccountType === 'my_account') ? normalizedAccountType : 'competitor';
 
   const resolvedTrackingMode = (tracking_mode === 'pulse_only' || tracking_mode === 'full')
     ? tracking_mode
@@ -481,7 +492,7 @@ export async function trackCompetitor(sql, { username, display_name, account_typ
     ) VALUES (
       ${cleanUsername},
       ${display_name || cleanUsername},
-      ${account_type},
+      ${safeAccountType},
       ${resolvedTrackingMode},
       ${is_active !== false},
       ${JSON.stringify(metaPayload)}::jsonb,
@@ -517,9 +528,11 @@ export async function syncCompetitorProfile(sql, username, cookie = '', options 
     SELECT id, account_type, tracking_mode, custom_label, source_folder_id,
            avatar_url, display_name, monthly_reach, profile_views,
            total_pins, total_boards, follower_count,
-           (metadata->>'profile_pulse_only')::boolean AS profile_pulse_only
+           (metadata->>'profile_pulse_only')::boolean AS profile_pulse_only,
+           COALESCE(NULLIF(metadata->>'dead_zero_one_strikes', '')::int, 0) AS dead_zero_one_strikes,
+           metadata
     FROM competitor_profiles
-    WHERE username = ${cleanUsername}
+    WHERE LOWER(username) = ${cleanUsername}
     LIMIT 1;
   `;
 
@@ -574,14 +587,23 @@ export async function syncCompetitorProfile(sql, username, cookie = '', options 
   const totalBoards = rawBoards > 0 ? Math.max(rawBoards, prevExistingBoards) : prevExistingBoards;
   const followers = rawFollowers > 0 ? rawFollowers : prevExistingFollowers;
 
-  // Permanently prune synced competitor accounts whose resolved telemetry is strictly (0, 0) or (1, 1)
+  // Multi-strike dead-creator guard: require 2 consecutive synced (0,0)/(1,1) scrapes before pruning
   const effectiveAccountType = existingProfile?.account_type || options.account_type || 'competitor';
-  if (isDeadZeroOrOneCreator({
+  const isDeadZeroOne = isDeadZeroOrOneCreator({
     monthly_reach: monthlyReach,
     profile_views: profileViews,
     account_type: effectiveAccountType,
     is_synced: true
-  })) {
+  });
+  const prevDeadStrikes = Number(
+    existingProfile?.dead_zero_one_strikes ??
+    existingProfile?.metadata?.dead_zero_one_strikes ??
+    0
+  );
+  const nextDeadStrikes = isDeadZeroOne
+    ? (Number.isFinite(prevDeadStrikes) && prevDeadStrikes > 0 ? prevDeadStrikes + 1 : 1)
+    : 0;
+  if (isDeadZeroOne && (nextDeadStrikes >= 2 || options.forceImmediatePrune === true)) {
     const rawSyncWid = options?.workspaceId ?? options?.workspace_id ?? null;
     const syncWid = Number.isInteger(Number(rawSyncWid)) && Number(rawSyncWid) > 0 ? Number(rawSyncWid) : null;
     if (existingProfile?.id) {
@@ -593,6 +615,7 @@ export async function syncCompetitorProfile(sql, username, cookie = '', options 
       username: cleanUsername,
       monthly_reach: monthlyReach,
       profile_views: profileViews,
+      strikes: nextDeadStrikes,
       reason: 'DEAD_ZERO_OR_ONE_CREATOR'
     };
   }
@@ -657,7 +680,9 @@ export async function syncCompetitorProfile(sql, username, cookie = '', options 
   const pinsDelta7d = (baseline7d && totalPins > 0) ? (totalPins - Number(baseline7d.total_pins || 0)) : 0;
   const boardsDelta7d = (baseline7d && totalBoards > 0) ? (totalBoards - Number(baseline7d.total_boards || 0)) : 0;
 
-  const metaUpdate = {};
+  const metaUpdate = {
+    dead_zero_one_strikes: nextDeadStrikes
+  };
   if (res.account_created_at) metaUpdate.account_created_at = res.account_created_at;
   if (res.last_pin_save_time) metaUpdate.last_pin_save_time = res.last_pin_save_time;
   if (res.pinterest_id) metaUpdate.pinterest_id = res.pinterest_id;
@@ -862,42 +887,30 @@ export async function syncCompetitorProfile(sql, username, cookie = '', options 
         OR competitor_history_snapshots.total_boards IS DISTINCT FROM EXCLUDED.total_boards;
     `;
 
-    // Self-heal any corrupted 0-metric historical snapshots for this competitor (only when we have positive metrics)
-    const healReach = Number(updated.monthly_reach || monthlyReach || 0);
-    const healViews = Number(updated.profile_views || profileViews || 0);
-    const healPins = Number(updated.total_pins || totalPins || 0);
-    const healBoards = Number(updated.total_boards || totalBoards || 0);
-    if (healReach > 0 || healViews > 0 || healPins > 0 || healBoards > 0) {
-      await sql`
-        UPDATE competitor_history_snapshots
-        SET
-          monthly_reach = CASE WHEN monthly_reach = 0 AND ${healReach} > 0 THEN ${healReach} ELSE monthly_reach END,
-          profile_views = CASE WHEN profile_views = 0 AND ${healViews} > 0 THEN ${healViews} ELSE profile_views END,
-          total_pins = CASE WHEN total_pins = 0 AND ${healPins} > 0 THEN ${healPins} ELSE total_pins END,
-          total_boards = CASE WHEN total_boards = 0 AND ${healBoards} > 0 THEN ${healBoards} ELSE total_boards END
-        WHERE competitor_id = ${updated.id}
-          AND (
-            (monthly_reach = 0 AND ${healReach} > 0)
-            OR (profile_views = 0 AND ${healViews} > 0)
-            OR (total_pins = 0 AND ${healPins} > 0)
-            OR (total_boards = 0 AND ${healBoards} > 0)
-          );
-      `.catch(() => {});
-    }
-
     // Atomic batch upsert for initial boards via jsonb_to_recordset (1 single roundtrip instead of N queries)
     // Strictly skipped when pulse_only is active
     if (!isPulseOnly && Array.isArray(res.initial_boards) && res.initial_boards.length > 0) {
       try {
-        const boardsPayload = res.initial_boards.map(b => ({
-          competitor_id: updated.id,
-          board_id: String(b.board_id || ''),
-          name: String(b.name || ''),
-          url: String(b.url || ''),
-          pin_count: Number(b.pin_count || 0),
-          follower_count: Number(b.follower_count || 0),
-          last_pinned_at: b.last_pinned_at ? new Date(b.last_pinned_at).toISOString() : null
-        })).filter(b => b.board_id);
+        const boardDedupMap = new Map();
+        for (const b of res.initial_boards) {
+          const boardId = String(b?.board_id || '').trim();
+          if (!boardId) continue;
+          let parsedLastPinned = null;
+          if (b.last_pinned_at) {
+            const d = new Date(b.last_pinned_at);
+            if (Number.isFinite(d.getTime())) parsedLastPinned = d.toISOString();
+          }
+          boardDedupMap.set(boardId, {
+            competitor_id: updated.id,
+            board_id: boardId,
+            name: String(b.name || ''),
+            url: String(b.url || ''),
+            pin_count: Number(b.pin_count || 0),
+            follower_count: Number(b.follower_count || 0),
+            last_pinned_at: parsedLastPinned
+          });
+        }
+        const boardsPayload = Array.from(boardDedupMap.values()).sort((a, b) => a.board_id.localeCompare(b.board_id));
 
         if (boardsPayload.length > 0) {
           await sql`
@@ -957,7 +970,7 @@ export async function assertCompetitorInWorkspace(sql, idOrUsername, workspaceId
     err.status = 400;
     throw err;
   }
-  const raw = String(idOrUsername ?? '').trim();
+  const raw = String(idOrUsername ?? '').trim().replace(/^serp_/i, '');
   const isNumeric = /^\d+$/.test(raw);
   const numId = isNumeric ? parseInt(raw, 10) : NaN;
   const cleanUser = !isNumeric ? normalizePinterestUsername(raw) : '';
@@ -1053,7 +1066,7 @@ export async function deleteCompetitorSnapshot(sql, snapshotId, options = {}) {
  */
 export async function deleteCompetitor(sql, idOrUsername, options = {}) {
   if (!sql) throw new Error('Database client is required');
-  const raw = String(idOrUsername ?? '').trim();
+  const raw = String(idOrUsername ?? '').trim().replace(/^serp_/i, '');
   const isNumeric = /^\d+$/.test(raw);
   const numId = isNumeric ? parseInt(raw, 10) : NaN;
   const cleanUser = !isNumeric ? normalizePinterestUsername(raw) : '';
@@ -1186,8 +1199,10 @@ export async function updateCompetitorStatus(sql, idOrUsername, isActive, option
   if (wid !== null) {
     await assertCompetitorInWorkspace(sql, idOrUsername, wid);
   }
-  const numId = parseInt(idOrUsername, 10);
-  if (!isNaN(numId)) {
+  const rawStr = String(idOrUsername ?? '').trim().replace(/^serp_/i, '');
+  const isNumericId = /^\d+$/.test(rawStr);
+  const numId = isNumericId ? parseInt(rawStr, 10) : NaN;
+  if (isNumericId && numId > 0) {
     const [row] = await sql`
       UPDATE competitor_profiles
       SET is_active = ${Boolean(isActive)}, updated_at = NOW()
@@ -1196,7 +1211,7 @@ export async function updateCompetitorStatus(sql, idOrUsername, isActive, option
     `;
     return row;
   }
-  const clean = String(idOrUsername).replace(/^@/, '').trim().toLowerCase();
+  const clean = normalizePinterestUsername(rawStr);
   const [row] = await sql`
     UPDATE competitor_profiles
     SET is_active = ${Boolean(isActive)}, updated_at = NOW()
@@ -1551,7 +1566,15 @@ export async function addCompetitorSeeds(sql, competitorId, pinIds = []) {
   if (!numericId || isNaN(numericId)) throw new Error('Valid competitorId is required.');
   if (!Array.isArray(pinIds) || pinIds.length === 0) return { ok: true, added_count: 0 };
 
-  const cleanIds = [...new Set(pinIds.map(p => String(p).trim().replace(/\D+/g, '')).filter(Boolean))];
+  const extractSnowflakePinId = (input) => {
+    const s = String(input ?? '').trim();
+    if (!s) return '';
+    if (/^\d{6,25}$/.test(s)) return s;
+    const urlMatch = s.match(/\/pin\/(\d{6,25})(?:\/|\?|#|$)/i);
+    return urlMatch ? urlMatch[1] : '';
+  };
+
+  const cleanIds = [...new Set(pinIds.map(extractSnowflakePinId).filter(Boolean))];
   if (cleanIds.length === 0) return { ok: true, added_count: 0 };
 
   // Monotonic sorting strictly eliminates PostgreSQL row-level deadlock cycles between concurrent workers
@@ -1786,7 +1809,14 @@ export function qualifyPin(pin, rules = DEFAULT_QUALIFICATION_RULES) {
   const minVelocity = resolved.tier2_min_velocity;
   const maxVelocityAge = resolved.tier2_max_age_days;
   const minRepins = resolved.tier2_min_repins;
-  const pinVelocity = Number(pin.velocity || pin.daily_save_velocity || (!isNaN(ageDays) && ageDays > 0 ? (saves / ageDays) : 0));
+  const explicitVel = pin.velocity != null && pin.velocity !== '' && Number.isFinite(Number(pin.velocity))
+    ? Number(pin.velocity)
+    : (pin.daily_save_velocity != null && pin.daily_save_velocity !== '' && Number.isFinite(Number(pin.daily_save_velocity))
+      ? Number(pin.daily_save_velocity)
+      : null);
+  const pinVelocity = explicitVel !== null
+    ? explicitVel
+    : (!isNaN(ageDays) && ageDays > 0 ? (saves / ageDays) : 0);
   const allowVelocityFallback = Boolean(minSaves <= 100 && minVelocity <= 3.5);
   const matchesVelocity = pinVelocity >= minVelocity || (allowVelocityFallback && saves >= 50 && pinVelocity >= 2.0);
   if (

@@ -287,10 +287,10 @@ export function getKeywordsClientAppScript() {
               createdKeyword = created?.keyword || null;
               const newKwId = createdKeyword?.id;
               if (this.activeFolderId && newKwId) {
-                const linkRes = await (window.safeApiFetch || fetch)(this.getApiUrl('/api/folders/items'), {
+                const linkRes = await (window.safeApiFetch || fetch)(this.getApiUrl('/api/folders/' + encodeURIComponent(this.activeFolderId) + '/items'), {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ folder_id: this.activeFolderId, keyword_id: newKwId })
+                  body: JSON.stringify({ keyword_id: newKwId })
                 }).catch(() => null);
                 if (linkRes && linkRes.ok) {
                   linkedActiveFolder = true;
@@ -1186,18 +1186,6 @@ export function getKeywordsClientAppScript() {
             })();
           }
 
-          if (typeof window !== 'undefined') {
-            window.addEventListener('keydown', (e) => {
-              if ((e.ctrlKey || e.metaKey) && (e.key === 'b' || e.key === 'B')) {
-                const activeTag = document.activeElement ? document.activeElement.tagName.toLowerCase() : '';
-                if (activeTag !== 'input' && activeTag !== 'textarea') {
-                  e.preventDefault();
-                  this.toggleSidebar();
-                }
-              }
-            });
-          }
-
           try {
             const savedCols = localStorage.getItem('keywords_visible_columns');
             if (savedCols) {
@@ -1424,13 +1412,12 @@ export function getKeywordsClientAppScript() {
           if (!confirmed) return;
           try {
             const deleteUrl = this.getApiUrl(
-              '/api/folders/items?folder_id=' + encodeURIComponent(this.activeFolderId) +
-              '&keyword_id=' + encodeURIComponent(kw.id)
+              '/api/folders/' + encodeURIComponent(this.activeFolderId) + '/items?keyword_id=' + encodeURIComponent(kw.id)
             );
             const res = await (window.safeApiFetch || fetch)(deleteUrl, {
               method: 'DELETE',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ folder_id: this.activeFolderId, keyword_id: kw.id })
+              body: JSON.stringify({ keyword_id: kw.id })
             });
             if (!res.ok) {
               const errPayload = await res.json().catch(() => ({}));
@@ -1461,13 +1448,12 @@ export function getKeywordsClientAppScript() {
           this.isBulkLoading = true;
           try {
             const deleteUrl = this.getApiUrl(
-              '/api/folders/items?folder_id=' + encodeURIComponent(this.activeFolderId) +
-              '&keyword_ids=' + encodeURIComponent(this.selectedKeywordIds.join(','))
+              '/api/folders/' + encodeURIComponent(this.activeFolderId) + '/items?keyword_ids=' + encodeURIComponent(this.selectedKeywordIds.join(','))
             );
             const res = await (window.safeApiFetch || fetch)(deleteUrl, {
               method: 'DELETE',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ folder_id: this.activeFolderId, keyword_ids: this.selectedKeywordIds })
+              body: JSON.stringify({ keyword_ids: this.selectedKeywordIds })
             });
             if (!res.ok) {
               const errPayload = await res.json().catch(() => ({}));
@@ -1493,11 +1479,10 @@ export function getKeywordsClientAppScript() {
           if (!this.bulkTargetFolderId || this.selectedKeywordIds.length === 0) return;
           this.isBulkLoading = true;
           try {
-            const res = await (window.safeApiFetch || fetch)(this.getApiUrl('/api/folders/items'), {
+            const res = await (window.safeApiFetch || fetch)(this.getApiUrl('/api/folders/' + encodeURIComponent(this.bulkTargetFolderId) + '/items'), {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
-                folder_id: this.bulkTargetFolderId,
                 keyword_ids: this.selectedKeywordIds
               })
             });
@@ -1602,7 +1587,7 @@ export function getKeywordsClientAppScript() {
           const path = window.location.pathname || '';
           if (path.startsWith('/keywords/')) {
             const raw = path.slice('/keywords/'.length);
-            return decodeURIComponent(raw).trim();
+            try { return decodeURIComponent(raw).trim(); } catch (_) { return String(raw || '').trim(); }
           }
           const urlParams = new URLSearchParams(window.location.search);
           return urlParams.get('q') || urlParams.get('keyword') || urlParams.get('slug') || '';
@@ -1734,10 +1719,10 @@ export function getKeywordsClientAppScript() {
                 this.domainSearch = '';
                 this.rebuildPinCaches();
                 if (allowCreate && this.activeFolderId && resolvedKw.id) {
-                  const linkRes = await (window.safeApiFetch || fetch)(this.getApiUrl('/api/folders/items'), {
+                  const linkRes = await (window.safeApiFetch || fetch)(this.getApiUrl('/api/folders/' + encodeURIComponent(this.activeFolderId) + '/items'), {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ folder_id: this.activeFolderId, keyword_id: resolvedKw.id })
+                    body: JSON.stringify({ keyword_id: resolvedKw.id })
                   }).catch(() => null);
                   if (linkRes && linkRes.ok) {
                     const folderMeta = this.activeFolder
@@ -3048,13 +3033,12 @@ export function getKeywordsClientAppScript() {
           try {
             if (inFolder) {
               const deleteUrl = this.getApiUrl(
-                '/api/folders/items?folder_id=' + encodeURIComponent(folderId) +
-                '&keyword_id=' + encodeURIComponent(this.selectedKeyword.id)
+                '/api/folders/' + encodeURIComponent(folderId) + '/items?keyword_id=' + encodeURIComponent(this.selectedKeyword.id)
               );
               const res = await window.apiFetch(deleteUrl, {
                 method: 'DELETE',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ folder_id: folderId, keyword_id: this.selectedKeyword.id })
+                body: JSON.stringify({ keyword_id: this.selectedKeyword.id })
               });
               if (!res.ok) {
                 const err = await res.json().catch(() => ({}));
@@ -3062,10 +3046,10 @@ export function getKeywordsClientAppScript() {
               }
               this.showToast('Removed from folder', 'info');
             } else {
-              const res = await window.apiFetch(this.getApiUrl('/api/folders/items'), {
+              const res = await window.apiFetch(this.getApiUrl('/api/folders/' + encodeURIComponent(folderId) + '/items'), {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ folder_id: folderId, keyword_id: this.selectedKeyword.id })
+                body: JSON.stringify({ keyword_id: this.selectedKeyword.id })
               });
               if (!res.ok) {
                 const err = await res.json().catch(() => ({}));

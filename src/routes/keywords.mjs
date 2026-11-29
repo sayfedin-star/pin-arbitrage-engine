@@ -719,6 +719,13 @@ export async function handleKeywordsRoutes({
         });
         deletedCount = Number(res?.deletedCount || 0);
       } catch (err) {
+        if (err?.status === 409 || err?.code === 'SERP_TOMBSTONE_SHARED') {
+          return jsonResponse({
+            success: false,
+            error: err?.code || 'SERP_TOMBSTONE_SHARED',
+            message: err.message
+          }, 409);
+        }
         if (err?.status === 404 || err?.status === 400) {
           return jsonResponse({ success: false, error: err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST', message: err.message }, err.status);
         }

@@ -399,23 +399,35 @@ export async function handleFoldersRoutes({
         skip_rising_velocity,
         skipRisingVelocity
       } = body;
-      const result = await pruneFolderPins(sql, folderId, {
-        dry_run,
-        dryRun,
-        keyword_ids,
-        keywordIds,
-        scope,
-        min_folder_age_days,
-        minFolderAgeDays,
-        min_pin_age_days,
-        minPinAgeDays,
-        max_saves,
-        maxSaves,
-        max_repins,
-        maxRepins,
-        skip_rising_velocity,
-        skipRisingVelocity
-      }, { env, ctx, workspaceId });
+      let result;
+      try {
+        result = await pruneFolderPins(sql, folderId, {
+          dry_run,
+          dryRun,
+          keyword_ids,
+          keywordIds,
+          scope,
+          min_folder_age_days,
+          minFolderAgeDays,
+          min_pin_age_days,
+          minPinAgeDays,
+          max_saves,
+          maxSaves,
+          max_repins,
+          maxRepins,
+          skip_rising_velocity,
+          skipRisingVelocity
+        }, { env, ctx, workspaceId });
+      } catch (err) {
+        if (err?.status === 409 || err?.code === 'SERP_TOMBSTONE_SHARED') {
+          return jsonResponse({
+            success: false,
+            error: err?.code || 'SERP_TOMBSTONE_SHARED',
+            message: err.message
+          }, 409);
+        }
+        throw err;
+      }
       if (!result?.dry_run) {
         await invalidateFolderCrossCaches(folderId);
       }
@@ -690,12 +702,34 @@ export async function handleFoldersRoutes({
       }
       if (method === 'DELETE') {
         let keywordId = parts[2] || searchParams.get('keyword_id');
+        let keywordIds = null;
+        const combinedQueryIds = [
+          ...searchParams.getAll('keyword_ids'),
+          ...searchParams.getAll('keyword_ids[]')
+        ];
+        if (combinedQueryIds.length > 0) {
+          const parsedQueryIds = combinedQueryIds
+            .flatMap((v) => String(v || '').split(','))
+            .map((v) => Number(v.trim()))
+            .filter((n) => Number.isInteger(n) && n > 0);
+          if (parsedQueryIds.length > 0) {
+            keywordIds = parsedQueryIds;
+          }
+        }
         let body = {};
         try {
           body = await request.json();
           keywordId = keywordId || body.keyword_id;
+          if (Array.isArray(body.keyword_ids) && (body.keyword_ids.length > 0 || keywordIds === null)) {
+            keywordIds = body.keyword_ids;
+          }
         } catch (_) {}
-        if (!keywordId) return jsonResponse({ error: 'keyword_id is required' }, 400);
+        if (Array.isArray(keywordIds)) {
+          const result = await batchRemoveKeywordsFromFolder(sql, folderId, keywordIds, { workspaceId });
+          await invalidateFolderCrossCaches(folderId);
+          return jsonResponse({ success: true, ...result });
+        }
+        if (!keywordId) return jsonResponse({ error: 'keyword_id or keyword_ids is required' }, 400);
         const deleted = await removeKeywordFromFolder(sql, folderId, keywordId, { workspaceId });
         await invalidateFolderCrossCaches(folderId);
         return jsonResponse({ success: true, deleted });

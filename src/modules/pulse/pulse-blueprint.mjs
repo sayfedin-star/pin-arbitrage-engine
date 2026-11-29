@@ -12,11 +12,14 @@ export function synthesizePinBlueprint(pinId, pulseData) {
   if (!pulseData || typeof pulseData !== 'object') return null;
   const targetId = String(pinId || '').trim();
 
-  // Search pin in breakout_pins, fresh_rocket_pins, vault_surge_pins, or pinarchive_winners
+  // Search pin across all 7 Pulse pin arrays
   const pin = (pulseData.breakout_pins || []).find(p => String(p.pin_id) === targetId)
     || (pulseData.fresh_rocket_pins || []).find(p => String(p.pin_id) === targetId)
     || (pulseData.vault_surge_pins || []).find(p => String(p.pin_id) === targetId)
     || (pulseData.pinarchive_winners || []).find(p => String(p.pin_id) === targetId)
+    || (pulseData.keyword_vacuums_and_bridges?.bridge_pins || []).find(p => String(p.pin_id) === targetId)
+    || (pulseData.hidden_gems_telemetry?.vacuum_hijack_pins || []).find(p => String(p.pin_id) === targetId)
+    || (pulseData.hidden_gems_telemetry?.domainless_viral_pins || []).find(p => String(p.pin_id) === targetId)
     || { pin_id: targetId, title: 'Untitled Pin', dominant_color: '#888888' };
 
   const pinAnnotations = extractCleanAnnotations(pin.visual_annotations || pin.annotations || []);

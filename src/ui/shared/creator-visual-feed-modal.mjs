@@ -43,7 +43,7 @@ export function renderCreatorVisualFeedModal({ variant = 'dashboard' } = {}) {
                      :alt="p.title || 'Pin'"
                      class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                      loading="lazy"
-                     @error="if ($el.src !== (p.image_url || '')) $el.src = (p.image_url || '')">
+                     @error="window.handlePinImgError && window.handlePinImgError($el)">
                 
                 <!-- Live Saves & Repins Overlay -->
                 <div class="absolute bottom-0 inset-x-0 bg-gradient-to-t from-slate-950/90 via-slate-950/40 to-transparent p-2 flex items-center justify-between text-[10px] font-mono tabular-nums text-white">

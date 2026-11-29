@@ -362,7 +362,7 @@ test('Zero-Exclusion Domain Policy removes all default domain blacklists and kee
 });
 
 test('V4 Newborn defaults disable all hidden filters and cap auto_fetch_accounts safely with Semaphore(4)', () => {
-  assert.equal(DEFAULT_NEWBORN_SETTINGS.discovery.hydration.auto_fetch_accounts, true);
+  assert.equal(DEFAULT_NEWBORN_SETTINGS.discovery.hydration.auto_fetch_accounts, false);
   assert.equal(DEFAULT_NEWBORN_SETTINGS.discovery.hydration.max_user_hydrations_per_run, 50);
   assert.equal(DEFAULT_NEWBORN_SETTINGS.qualification.provenance.exclude_products, false);
   assert.equal(DEFAULT_NEWBORN_SETTINGS.qualification.provenance.exclude_videos, false);

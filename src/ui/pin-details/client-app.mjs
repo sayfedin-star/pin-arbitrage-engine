@@ -34,7 +34,6 @@ export function getPinDetailsClientAppScripts() {
         isSilentRefreshing: false,
         dossier: null,
         activeTab: 'ledger',
-        // [INVARIANT-LOCK: DO NOT REMOVE - ENFORCED BY verify_regression_locks.mjs] Lock 2: Pin Dossier Timeframe & SERP Badge
         chartTimeframe: '7d',
         chartMetric: 'saves',
         isDark: (typeof localStorage !== 'undefined') ? (localStorage.getItem('pa_theme') || localStorage.getItem('pin_theme')) === 'dark' : false,
@@ -186,7 +185,7 @@ export function getPinDetailsClientAppScripts() {
             if (!isNaN(t)) {
               const diffDays = Math.max(1, Math.floor((Date.now() - t) / 86400000));
               const amortized = (saves / diffDays).toFixed(2);
-              const ageStr = diffDays >= 365 ? (diffDays / 365).toFixed(1) + 'y' : diffDays + 'd';
+              const ageStr = diffDays >= 365 ? (diffDays / 365.25).toFixed(1) + 'y' : diffDays + 'd';
               return 'Lifetime: ' + amortized + '/d (' + ageStr + ')';
             }
           }
@@ -493,22 +492,21 @@ export function getPinDetailsClientAppScripts() {
           }
 
           // Tier 3: Same-Origin document.referrer Inspection
-          // [INVARIANT-LOCK: DO NOT REMOVE - ENFORCED BY verify_regression_locks.mjs] Lock 5: Folder Context Referrer Check
           if (!this.originCreator && !this.originKeyword && !this.originFolderId && !this.originDomain && !this.originReturnUrl && typeof document !== 'undefined' && document.referrer) {
             try {
               const refUrl = new URL(document.referrer);
               if (typeof window !== 'undefined' && refUrl.origin === window.location.origin) {
-                if (refUrl.pathname.startsWith('/newborn')) {
+                if (refUrl.pathname.startsWith('/newborn') || refUrl.pathname.startsWith('/discover')) {
                   this.originSource = 'newborn';
                   this.originReturnUrl = this.originReturnUrl || (refUrl.pathname + refUrl.search);
                   const qFolderId = refUrl.searchParams.get('id') || refUrl.searchParams.get('folder_id');
                   if (qFolderId) this.originFolderId = qFolderId;
-                } else if (refUrl.pathname.startsWith('/pulse') || refUrl.pathname.startsWith('/24h')) {
+                } else if (refUrl.pathname.startsWith('/pulse') || refUrl.pathname.startsWith('/24h') || refUrl.pathname.startsWith('/radar')) {
                   this.originSource = 'pulse';
                   this.originReturnUrl = this.originReturnUrl || (refUrl.pathname + refUrl.search);
                   const qFolderId = refUrl.searchParams.get('id') || refUrl.searchParams.get('folder_id');
                   if (qFolderId) this.originFolderId = qFolderId;
-                } else if (refUrl.pathname.startsWith('/folders')) {
+                } else if (refUrl.pathname.startsWith('/folders') || refUrl.pathname.startsWith('/campaigns')) {
                   const fSegs = refUrl.pathname.split('/').filter(Boolean);
                   if (fSegs.length >= 3 && fSegs[2] === 'newborn') {
                     this.originSource = 'newborn';
@@ -539,7 +537,10 @@ export function getPinDetailsClientAppScripts() {
                   if (refKid) this.originKeywordId = refKid.trim();
                 } else if (refUrl.pathname !== '/' && !refUrl.pathname.startsWith('/api') && !refUrl.pathname.startsWith('/pin')) {
                   const pathParts = refUrl.pathname.split('/').filter(Boolean);
-                  const RESERVED_ROOT_SLUGS = new Set(['keywords', 'discovery', 'folders', 'domains', 'api', 'pin', 'pulse', '24h', 'accounts', 'clusters', 'newborn']);
+                  const RESERVED_ROOT_SLUGS = new Set([
+                    'keywords', 'discovery', 'discover', 'folders', 'campaigns', 'domains', 'api', 'pin',
+                    'pulse', '24h', 'radar', 'accounts', 'clusters', 'newborn', 'watchlist', 'settings'
+                  ]);
                   const RESERVED_CREATOR_TABS = new Set(['all-pins', 'winning-pins', 'links', 'boards', 'topics', 'related-pins', 'pin']);
 
                   if (pathParts.length === 1 && !RESERVED_ROOT_SLUGS.has(pathParts[0].toLowerCase())) {
@@ -553,7 +554,9 @@ export function getPinDetailsClientAppScripts() {
                       this.originCreator = pathParts[0].replace(/^@+/, '').trim();
                       this.originReturnUrl = this.originReturnUrl || (refUrl.pathname + refUrl.search);
                       if (!RESERVED_CREATOR_TABS.has(secondSlug)) {
-                        this.originBoard = decodeURIComponent(pathParts[1]).replace(/-/g, ' ');
+                        let decodedBoard = pathParts[1];
+                        try { decodedBoard = decodeURIComponent(pathParts[1]); } catch (_) {}
+                        this.originBoard = decodedBoard.replace(/-/g, ' ');
                       }
                     }
                   }
@@ -569,7 +572,6 @@ export function getPinDetailsClientAppScripts() {
           await this.loadDossier();
 
           // Tier 4: Fallback from Pin Dossier Metadata (Only for tracked competitors)
-          // [INVARIANT-LOCK: DO NOT REMOVE - ENFORCED BY verify_regression_locks.mjs] Lock 5: Untracked Creator Shield
           if (!this.originCreator && !this.originKeyword && !this.originFolderId && !this.originDomain && !this.originReturnUrl) {
             const creatorCtx = this.dossier?.pillar_1_creator_context;
             if (creatorCtx?.is_tracked_competitor || creatorCtx?.competitor_tracked) {
@@ -682,6 +684,18 @@ export function getPinDetailsClientAppScripts() {
         },
 
         async loadDossier(forceRefresh = false, silent = false) {
+          if (!this._dossierGate) {
+            this._dossierGate = (typeof window !== 'undefined' && window.PAE && typeof window.PAE.createRequestGate === 'function')
+              ? window.PAE.createRequestGate()
+              : {
+                  _seq: 0,
+                  next() {
+                    const s = ++this._seq;
+                    return { seq: s, signal: undefined, isCurrent: () => s === this._seq };
+                  }
+                };
+          }
+          const req = this._dossierGate.next();
           if (!silent) {
             this.loading = true;
             this.errorMessage = '';
@@ -692,14 +706,19 @@ export function getPinDetailsClientAppScripts() {
             const fetcher = typeof window !== 'undefined' ? (window.safeApiFetch || fetch) : fetch;
             if (!fetcher) return;
             const qs = forceRefresh ? ('?refresh=true&_ts=' + Date.now()) : ('?_ts=' + Date.now());
+            const timeoutSig = (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') ? AbortSignal.timeout(12000) : undefined;
+            const combinedSig = (req.signal && timeoutSig && typeof AbortSignal !== 'undefined' && typeof AbortSignal.any === 'function')
+              ? AbortSignal.any([req.signal, timeoutSig])
+              : (req.signal || timeoutSig);
             const res = await fetcher('/api/pins/' + encodeURIComponent(requestPinId) + qs, {
               cache: 'no-store',
               headers: { 'Cache-Control': 'no-cache', 'Pragma': 'no-cache' },
-              signal: (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') ? AbortSignal.timeout(12000) : undefined
+              signal: combinedSig
             });
-            if (requestPinId !== this.pinId) return;
+            if (!req.isCurrent() || requestPinId !== this.pinId) return;
             if (res.ok) {
               const data = await res.json().catch(() => null);
+              if (!req.isCurrent() || requestPinId !== this.pinId) return;
               if (!data || data.success === false) {
                 this.isDbBusy = Boolean(data?.error === 'DB_UNAVAILABLE');
                 this.errorMessage = data?.message || data?.error || 'Failed to parse pin dossier response.';
@@ -959,7 +978,7 @@ export function getPinDetailsClientAppScripts() {
           if (!crumb) return '';
           if (typeof crumb === 'string') return crumb;
           if (typeof crumb === 'object') {
-            return crumb.name || crumb.title || crumb.label || '';
+            return crumb.name || crumb.title || crumb.label || crumb.value || '';
           }
           return String(crumb);
         },
@@ -1415,7 +1434,6 @@ export function getPinDetailsClientAppScripts() {
           return '0' + suffix;
         },
 
-        // [INVARIANT-LOCK: DO NOT REMOVE - ENFORCED BY verify_regression_locks.mjs] Lock 2: Displaced / Unranked SERP Badge Guard
         isKeywordDisplacedOrUnranked(kw) {
           if (!kw) return true;
           if (kw.is_displaced) return true;
@@ -1686,7 +1704,7 @@ export function getPinDetailsClientAppScripts() {
             if (this.isWatchlisted) {
               let itemId = this.watchlistItemId;
               if (!itemId) {
-                const listRes = await fetcher('/api/watchlist?entity_type=pin', { headers: { Accept: 'application/json' } });
+                const listRes = await fetcher('/api/watchlist?entity_type=pin&limit=500', { headers: { Accept: 'application/json' } });
                 if (!listRes.ok) {
                   const errBody = await listRes.json().catch(() => ({}));
                   this.showToast(errBody?.message || errBody?.error || ('Failed to resolve watchlist entry (HTTP ' + listRes.status + ')'), 'error');

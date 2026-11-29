@@ -28,7 +28,7 @@ import {
   pulseMemoryCache
 } from '../src/modules/pulse/service.mjs';
 import { handleDomainsRoutes, queryAllowedDomainSet } from '../src/routes/domains.mjs';
-import { ROLLUP_EXCLUDED_SOCIAL_AND_PINTEREST_DOMAINS } from '../src/modules/domains/rollup-leaderboard-service.mjs';
+import { PINTEREST_INTERNAL_DOMAIN_REGEX, isPinterestInternalDomain } from '../src/modules/domains/rollup-leaderboard-service.mjs';
 import { getDomainDeepDossier } from '../src/modules/domains/dossier-blueprint-service.mjs';
 import { handleClusterRoutes } from '../src/routes/cluster.mjs';
 import { bulkDeleteClusterSeedsService } from '../src/modules/cluster/service.mjs';
@@ -449,13 +449,14 @@ test('Wave 3.5: Domains SERP coverage, 12 social exclusions, WS1=200 vs WS2=404 
   assert.equal(ws1Allowed.has('ws1-serp-blog.com'), true, 'WS1 must discover SERP domain');
   assert.equal(ws2Allowed.has('ws1-serp-blog.com'), false, 'WS2 must NOT see WS1 SERP domain');
 
-  // Exact 12 social/Pinterest/shortener domains excluded
-  assert.equal(ROLLUP_EXCLUDED_SOCIAL_AND_PINTEREST_DOMAINS.length, 12);
-  for (const socialDom of ['pinterest.com', 'pin.it', 'facebook.com', 'instagram.com', 'youtube.com', 'tiktok.com', 'bit.ly', 'amzn.to']) {
-    assert.ok(ROLLUP_EXCLUDED_SOCIAL_AND_PINTEREST_DOMAINS.includes(socialDom));
+  // Wave 5 Product Override: keep 100% of external websites visible; exclude ONLY Pinterest internal domains
+  assert.ok(PINTEREST_INTERNAL_DOMAIN_REGEX.includes('pinterest'), 'SQL regex must exclude pinterest.*');
+  for (const internalDom of ['pinterest.com', 'www.pinterest.com', 'pinterest.co.uk', 'i.pinimg.com', 'pinimg.com', 'pin.it']) {
+    assert.equal(isPinterestInternalDomain(internalDom), true, `Expected Pinterest internal domain to be excluded: ${internalDom}`);
   }
-  assert.equal(ROLLUP_EXCLUDED_SOCIAL_AND_PINTEREST_DOMAINS.includes('uploaded by user'), false);
-  assert.equal(ROLLUP_EXCLUDED_SOCIAL_AND_PINTEREST_DOMAINS.includes('etsy.com'), false);
+  for (const externalDom of ['youtube.com', 'facebook.com', 'instagram.com', 'tiktok.com', 'amazon.com', 'etsy.com', 'amzn.to', 'bit.ly', 'uploaded by user']) {
+    assert.equal(isPinterestInternalDomain(externalDom), false, `Expected external domain to remain visible: ${externalDom}`);
+  }
 
   const makeDomCtx = (pathname, qs, workspaceId) => ({
     pathname,
@@ -660,7 +661,7 @@ test('Wave 3.6: B1-B6, M1 & M7 enforce WS1=200 vs WS2=404 IDOR isolation, 409 *_
   try {
     const deadSql = makeSqlSpy((q) => {
       if (q.includes('FROM competitor_profiles') && q.includes('WHERE LOWER(username)')) {
-        return [{ id: 77, username: 'ws1_chef', account_type: 'competitor', monthly_reach: 0, profile_views: 0 }];
+        return [{ id: 77, username: 'ws1_chef', account_type: 'competitor', monthly_reach: 0, profile_views: 0, dead_zero_one_strikes: 1 }];
       }
       if (q.includes('SELECT id, username, source_folder_id FROM competitor_profiles')) {
         return [{ id: 77, username: 'ws1_chef', source_folder_id: 13 }];

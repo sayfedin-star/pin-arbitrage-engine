@@ -295,19 +295,12 @@ export async function upsertCandidateGraphEdges(sql, edges, {
           title = COALESCE(NULLIF(EXCLUDED.title, ''), candidate_graph_nodes.title),
           dominant_color = COALESCE(NULLIF(NULLIF(EXCLUDED.dominant_color, ''), '#888888'), candidate_graph_nodes.dominant_color),
           aspect_ratio = COALESCE(EXCLUDED.aspect_ratio, candidate_graph_nodes.aspect_ratio),
-          saves = CASE
-            WHEN EXCLUDED.saves IS NOT NULL AND EXCLUDED.saves > 0 THEN EXCLUDED.saves
-            ELSE COALESCE(candidate_graph_nodes.saves, EXCLUDED.saves)
-          END,
-          repins = CASE
-            WHEN EXCLUDED.repins IS NOT NULL AND EXCLUDED.repins > 0 THEN EXCLUDED.repins
-            ELSE COALESCE(candidate_graph_nodes.repins, EXCLUDED.repins, 0)
-          END,
+          saves = GREATEST(COALESCE(candidate_graph_nodes.saves, 0), COALESCE(EXCLUDED.saves, 0)),
+          repins = GREATEST(COALESCE(candidate_graph_nodes.repins, 0), COALESCE(EXCLUDED.repins, 0)),
           save_rate = CASE
-            WHEN EXCLUDED.repins > 0 AND (CASE WHEN EXCLUDED.saves IS NOT NULL AND EXCLUDED.saves > 0 THEN EXCLUDED.saves ELSE candidate_graph_nodes.saves END) > 0
-              THEN ROUND((EXCLUDED.repins::numeric / (CASE WHEN EXCLUDED.saves IS NOT NULL AND EXCLUDED.saves > 0 THEN EXCLUDED.saves ELSE candidate_graph_nodes.saves END)::numeric) * 100, 2)
-            WHEN candidate_graph_nodes.repins > 0 AND (CASE WHEN EXCLUDED.saves IS NOT NULL AND EXCLUDED.saves > 0 THEN EXCLUDED.saves ELSE candidate_graph_nodes.saves END) > 0
-              THEN ROUND((candidate_graph_nodes.repins::numeric / (CASE WHEN EXCLUDED.saves IS NOT NULL AND EXCLUDED.saves > 0 THEN EXCLUDED.saves ELSE candidate_graph_nodes.saves END)::numeric) * 100, 2)
+            WHEN GREATEST(COALESCE(candidate_graph_nodes.repins, 0), COALESCE(EXCLUDED.repins, 0)) > 0
+              AND GREATEST(COALESCE(candidate_graph_nodes.saves, 0), COALESCE(EXCLUDED.saves, 0)) > 0
+              THEN ROUND((GREATEST(COALESCE(candidate_graph_nodes.repins, 0), COALESCE(EXCLUDED.repins, 0))::numeric / GREATEST(COALESCE(candidate_graph_nodes.saves, 0), COALESCE(EXCLUDED.saves, 0))::numeric) * 100, 2)
             ELSE COALESCE(EXCLUDED.save_rate, candidate_graph_nodes.save_rate)
           END,
           domain = COALESCE(NULLIF(EXCLUDED.domain, ''), candidate_graph_nodes.domain),
@@ -375,14 +368,8 @@ export async function upsertCandidateGraphEdges(sql, edges, {
           title = COALESCE(NULLIF(EXCLUDED.title, ''), candidate_graph_nodes.title),
           image_url = COALESCE(NULLIF(EXCLUDED.image_url, ''), candidate_graph_nodes.image_url),
           dominant_color = COALESCE(NULLIF(NULLIF(EXCLUDED.dominant_color, ''), '#888888'), candidate_graph_nodes.dominant_color),
-          saves = CASE
-            WHEN EXCLUDED.saves IS NOT NULL AND EXCLUDED.saves > 0 THEN EXCLUDED.saves
-            ELSE COALESCE(candidate_graph_nodes.saves, EXCLUDED.saves)
-          END,
-          repins = CASE
-            WHEN EXCLUDED.repins IS NOT NULL AND EXCLUDED.repins > 0 THEN EXCLUDED.repins
-            ELSE COALESCE(candidate_graph_nodes.repins, EXCLUDED.repins, 0)
-          END,
+          saves = GREATEST(COALESCE(candidate_graph_nodes.saves, 0), COALESCE(EXCLUDED.saves, 0)),
+          repins = GREATEST(COALESCE(candidate_graph_nodes.repins, 0), COALESCE(EXCLUDED.repins, 0)),
           domain = COALESCE(NULLIF(EXCLUDED.domain, ''), candidate_graph_nodes.domain),
           destination_url = COALESCE(NULLIF(EXCLUDED.destination_url, ''), candidate_graph_nodes.destination_url),
           is_product = COALESCE(candidate_graph_nodes.is_product, FALSE) OR COALESCE(EXCLUDED.is_product, FALSE),
@@ -398,8 +385,8 @@ export async function upsertCandidateGraphEdges(sql, edges, {
 
 /**
  * Orphan-safe pruning of `candidate_graph_nodes` edges for given seed pin IDs.
- * Only deletes edges whose `seed_pin_id` is absent from BOTH `cluster_seeds`
- * AND `competitor_seed_pins`, preventing cross-queue data loss on shared seeds.
+ * Only deletes edges whose `seed_pin_id` is absent from `cluster_seeds`,
+ * `competitor_seed_pins`, AND `campaign_pin_graph_seeds`, preventing cross-queue data loss on shared seeds.
  */
 export async function pruneOrphanCandidateGraphNodes(sql, seedPinIds) {
   const list = Array.isArray(seedPinIds) ? seedPinIds : [seedPinIds];
@@ -414,6 +401,9 @@ export async function pruneOrphanCandidateGraphNodes(sql, seedPinIds) {
       )
       AND NOT EXISTS (
         SELECT 1 FROM competitor_seed_pins csp WHERE csp.pin_id = cgn.seed_pin_id
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM campaign_pin_graph_seeds cpgs WHERE cpgs.seed_pin_id = cgn.seed_pin_id
       );
   `;
 

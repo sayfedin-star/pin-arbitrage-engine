@@ -122,7 +122,7 @@ test('Wave 6B.1: Newborn SSR Studio DOM tree, Light-Mode default invariant, offi
   assert.equal(folderNewbornLinks.length, 0, 'Redundant 5th header tab must be removed from Campaign Workspace Header');
   assert.ok(folderHtml.includes("newbornStudioApp('42', 'hunt')"));
   assert.ok(settingsHtml.includes("newbornStudioApp('', 'settings')"));
-  assert.ok(folderHtml.includes('href="/folders/42/settings"'), 'Folder header Settings tab must route cleanly to Room 5');
+  assert.ok(folderHtml.includes('href="/campaigns/42/settings"'), 'Folder header Settings tab must route cleanly to Room 5');
 });
 
 test('Wave 6B.2: /newborn & /folders/:id/newborn HTTP routes, offline Launchpad API, smart seed parser & board context hydration', async (t) => {
@@ -675,15 +675,9 @@ test('Wave 6B.3: newbornStudioApp 3-Second Studio VM execution — HTTP 202 + 1.
   assert.ok(bulkDeleteCall);
   assert.deepEqual(bulkDeleteCall.body.run_ids, [101, 103]);
 
-  // 5. Verify Redacted Cookie Vault uses exact `preview` key & wipes raw input immediately
-  studio.cookieInput = 'super_secret_pinterest_sess_token_999';
-  await studio.saveCookie();
-  assert.equal(studio.cookieInput, '', 'Raw cookie input must be wiped immediately after save');
-  assert.equal(studio.cookieStatus.has_cookie, true);
-  assert.equal(studio.cookieStatus.preview, '[CONFIGURED]');
-  assert.equal(JSON.stringify(studio.cookieStatus).includes('super_secret_pinterest_sess_token_999'), false);
-  await studio.clearCookie();
-  assert.equal(studio.cookieStatus.has_cookie, false);
+  // 5. Verify legacy inline cookie vault methods were retired from Discover (centralized in /settings)
+  assert.equal(studio.saveCookie, undefined, 'Legacy saveCookie must be removed from newbornStudioApp');
+  assert.equal(studio.clearCookie, undefined, 'Legacy clearCookie must be removed from newbornStudioApp');
 
   // 6. Verify HTTP 202 Focused Hunt passes explicit 3-Filter + Per-Path deep-scroll overrides -> clean timer stop on completion
   if (studio.workspaceHuntDefaults) {

@@ -2,7 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
-import vm from 'node:vm';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 
 import {
@@ -26,7 +25,6 @@ import { getDomainDeepDossier } from '../src/modules/domains/dossier-blueprint-s
 import { getDomainsPageHtml } from '../src/ui/domains/index.mjs';
 import { formatPinSummary } from '../src/modules/pulse/pulse-payload-builder.mjs';
 import { queryKPIs } from '../src/modules/pulse/pulse-queries.mjs';
-import { getPulseClientAppScript } from '../src/ui/pulse/pulse-client-app.mjs';
 import { getCompetitorDetail } from '../src/modules/creators/creator-analytics.mjs';
 import { trackCompetitor, saveCompetitorRules } from '../src/modules/creators/competitors-crud.mjs';
 import { toggleFolderCreatorTracking } from '../src/modules/keywords/folders-crud.mjs';
@@ -498,34 +496,6 @@ test('Wave 2.5: Organic Vault canonical lowercase "uploaded by user" parity & Ca
   }, 13, 1);
   assert.ok(kpiQueries[0].includes("THEN 'uploaded by user'"));
   assert.equal(kpiQueries[0].includes("'Uploaded by user'"), false);
-
-  const pulseSandbox = {
-    window: { location: { pathname: '/pulse', search: '' }, PAE: {} },
-    document: { addEventListener: () => {} },
-    localStorage: { getItem: () => null, setItem: () => {} },
-    URLSearchParams,
-    console
-  };
-  vm.createContext(pulseSandbox);
-  const pulseJs = getPulseClientAppScript().replace(/^\s*<script[^>]*>/i, '').replace(/<\/script>\s*$/i, '');
-  vm.runInContext(pulseJs, pulseSandbox);
-  const pulseVm = pulseSandbox.pulseStudioApp();
-  pulseVm.breakout_pins = {
-    top_breakouts: [
-      { pin_id: '10000000010', domain: 'uploaded by user', destination_url: 'https://ignored.example/x', save_count: 500, daily_save_velocity: 25 },
-      { pin_id: '10000000011', domain: 'Uploaded by user', destination_url: 'https://ignored.example/y', save_count: 300, daily_save_velocity: 15 },
-      { pin_id: '10000000012', domain: 'realblog.com', destination_url: 'https://realblog.com/post', save_count: 900, daily_save_velocity: 50 }
-    ],
-    fresh_rockets: [],
-    vault_surge_pins: []
-  };
-  pulseVm.hidden_gems_telemetry = { domainless_viral_pins: [], vacuum_hijack_pins: [] };
-  pulseVm.keyword_vacuums_and_bridges = { bridge_pins: [] };
-  pulseVm.radarFilter = 'domainless';
-  const filteredDomainless = pulseVm.getFilteredRadarPins();
-  assert.deepEqual(Array.from(filteredDomainless, (p) => p.pin_id).sort(), ['10000000010', '10000000011']);
-  const domainlessTab = pulseVm.getDomainlessViralPins();
-  assert.deepEqual(Array.from(domainlessTab, (p) => p.pin_id), ['10000000010', '10000000011']);
 
   // 6. creator-analytics.mjs uses case-insensitive LOWER(BTRIM(COALESCE(dp.clean_domain, '')))
   const creatorQueries = [];

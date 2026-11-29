@@ -148,6 +148,10 @@ export function getDashboardBoardsAndPinMethods() {
             document.title = boardName + ' | ' + (targetCreator ? '@' + cleanUser + ' | ' : '') + 'Pinterest Intelligence';
           }
 
+          const boardReq = (this._boardGate && typeof this._boardGate.next === 'function')
+            ? this._boardGate.next()
+            : { signal: undefined, isCurrent: () => true };
+
           try {
             const compId = targetCreator ? (targetCreator.id || cleanUser) : '';
             const p = new URLSearchParams();
@@ -156,14 +160,17 @@ export function getDashboardBoardsAndPinMethods() {
             p.set('board', boardName);
             p.set('limit', 1000);
 
+            const reqOpts = boardReq.signal ? { signal: boardReq.signal } : {};
             const [pinsRes, detailRes] = await Promise.all([
-              window.apiFetch(this.getApiUrl('/api/creators/all-pins?' + p.toString())),
-              cleanUser ? window.apiFetch(this.getApiUrl('/api/creators/board-detail?username=' + encodeURIComponent(cleanUser) + '&board=' + encodeURIComponent(boardName))) : Promise.resolve(null)
+              window.apiFetch(this.getApiUrl('/api/creators/all-pins?' + p.toString()), reqOpts),
+              cleanUser ? window.apiFetch(this.getApiUrl('/api/creators/board-detail?username=' + encodeURIComponent(cleanUser) + '&board=' + encodeURIComponent(boardName)), reqOpts) : Promise.resolve(null)
             ]);
+            if (!boardReq.isCurrent()) return;
 
             let updatedBoard = { ...this.activeBoard };
             if (detailRes && detailRes.ok) {
               const dData = await detailRes.json();
+              if (!boardReq.isCurrent()) return;
               if (dData.board) {
                 updatedBoard = {
                   ...updatedBoard,
@@ -190,6 +197,7 @@ export function getDashboardBoardsAndPinMethods() {
             let freshPins = this.boardPins;
             if (pinsRes && pinsRes.ok) {
               const data = await pinsRes.json();
+              if (!boardReq.isCurrent()) return;
               freshPins = data.pins || [];
               this.boardPins = freshPins;
               this.boardPinsTotal = data.total || this.boardPins.length;
@@ -208,11 +216,15 @@ export function getDashboardBoardsAndPinMethods() {
               });
             }
           } catch (err) {
+            if (err && err.name === 'AbortError') return;
+            if (!boardReq.isCurrent()) return;
             console.error('Failed to load board pins:', err);
             this.showToast('Error loading pins for board: ' + boardName);
           } finally {
-            this.isLoadingBoardPins = false;
-            this.$nextTick(() => { if (typeof window !== 'undefined' && window.lucide) window.lucide.createIcons(); });
+            if (boardReq.isCurrent()) {
+              this.isLoadingBoardPins = false;
+              this.$nextTick(() => { if (typeof window !== 'undefined' && window.lucide) window.lucide.createIcons(); });
+            }
           }
         },
 
@@ -598,7 +610,7 @@ export function getDashboardBoardsAndPinMethods() {
         },
 
         exportCandidatesCSV(items, filename = 'related-pins-candidates.csv') {
-          const data = items || this.filteredExplorerCandidates || this.candidates || [];
+          const data = items || this.candidates || [];
           if (!data || data.length === 0) {
             this.showToast('No candidate data to export.', 'info');
             return;

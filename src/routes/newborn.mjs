@@ -3,22 +3,17 @@
  *
  * Fastify Native API Sub-Router for `/newborn` Studio:
  * - Dynamic Settings & Schedule Control (`/api/newborn/settings`, `/api/newborn/settings/reset`)
- * - Flexible Named Rule Profiles (`/api/newborn/rules`, `/api/newborn/profiles`)
- * - Two-Zone Cookie Configuration (`/api/newborn/cookie` — strictly redacted, Cache-Control: no-store)
- * - Studio Overview, Candidates, Dossiers, Rookie Radar, Crossover, Runs & Daily Anchors
+ * - Flexible Named Rule Profiles (`/api/newborn/rules`)
+ * - Studio Overview, Candidates, Dossiers, Rookie Radar, Crossover & Runs
  * - 8-Surface Discovery, Snowball, Watchlist Polling, Auto-Run & Multi-Destination Promotion
  */
 
 import { CircuitBreakerOpenError } from '../core/pinterest/client.mjs';
 import { dispatchGitHubWorkflow, resolveGitHubAuth } from '../http/github-workflow.mjs';
-import { redactSecrets as defaultRedactSecrets } from '../http/security-and-response.mjs';
 import { normalizeTrendCountry } from '../modules/keywords/trends-service.mjs';
 import {
-  DEFAULT_WORKSPACE_ID,
   assertFolderInWorkspace,
-  getWorkspaceSettings,
-  saveWorkspaceCookie,
-  clearWorkspaceCookie
+  getWorkspaceSettings
 } from '../modules/workspaces/service.mjs';
 import {
   SURFACES_CATALOG,
@@ -437,8 +432,8 @@ export async function handleNewbornRoutes({
     }, 200, -1);
   }
 
-  // 2. /api/newborn/rules & /api/newborn/profiles (GET, POST)
-  if (pathname === '/api/newborn/rules' || pathname === '/api/newborn/profiles') {
+  // 2. /api/newborn/rules (GET, POST)
+  if (pathname === '/api/newborn/rules') {
     if (method === 'GET') {
       const includeInactive = searchParams.get('include_inactive') === 'true';
       const folderId = searchParams.get('folder_id') || null;
@@ -475,10 +470,19 @@ export async function handleNewbornRoutes({
     return methodNotAllowedResponse('GET, POST, OPTIONS');
   }
 
-  // 2B. /api/newborn/rules/:id & /api/newborn/profiles/:id (GET, PUT, PATCH, DELETE)
-  const profileMatch = pathname.match(/^\/api\/newborn\/(?:rules|profiles)\/([^/]+)$/);
+  // 2B. /api/newborn/rules/:id (GET, PUT, PATCH, DELETE)
+  const profileMatch = pathname.match(/^\/api\/newborn\/rules\/([^/]+)$/);
   if (profileMatch) {
-    const idOrSlug = decodeURIComponent(profileMatch[1]);
+    let idOrSlug;
+    try {
+      idOrSlug = decodeURIComponent(profileMatch[1]);
+    } catch (_) {
+      return jsonResponse({
+        success: false,
+        error: 'BAD_REQUEST',
+        message: 'Malformed URI encoding in rule profile identifier.'
+      }, 400, -1);
+    }
 
     if (method === 'GET') {
       const profile = await getNewbornRuleProfile(sql, idOrSlug, { workspaceId });
@@ -534,76 +538,6 @@ export async function handleNewbornRoutes({
     }
 
     return methodNotAllowedResponse('GET, PUT, PATCH, DELETE, OPTIONS');
-  }
-
-  // 3. /api/newborn/cookie (GET, POST, PUT, DELETE) — strictly redacted, workspace-isolated & no-store
-  // Single Source of Truth: all workspaces (including WS 1) read/write workspace_settings.pinterest_cookie_enc only.
-  if (pathname === '/api/newborn/cookie') {
-    const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
-    const isDefaultWorkspace = numericWid === DEFAULT_WORKSPACE_ID;
-    const safeRedact = typeof redactSecrets === 'function' ? redactSecrets : defaultRedactSecrets;
-    if (reply && typeof reply.header === 'function') {
-      reply.header('Cache-Control', 'private, no-store, no-cache, must-revalidate');
-    }
-    if (method === 'GET') {
-      const status = await getNewbornCookieStatus(sql, env, { workspaceId: numericWid });
-      return jsonResponse({
-        success: true,
-        workspace_id: numericWid,
-        ...status
-      }, 200, -1);
-    }
-
-    if (method === 'POST' || method === 'PUT') {
-      try {
-        const body = await request.json().catch(() => ({}));
-        const rawCookie = typeof body?.cookie === 'string'
-          ? body.cookie
-          : (typeof body?.pinterest_cookie === 'string' ? body.pinterest_cookie : '');
-        const wsStatus = await saveWorkspaceCookie(sql, numericWid, rawCookie, { env });
-        const hasCookie = Boolean(wsStatus?.has_cookie);
-        if (typeof invalidateEdgeCache === 'function') {
-          await invalidateEdgeCache(`ws:${numericWid}:`);
-          if (isDefaultWorkspace) {
-            await invalidateEdgeCache('newborn');
-          }
-        }
-        return jsonResponse({
-          success: true,
-          workspace_id: numericWid,
-          has_cookie: hasCookie,
-          is_configured: hasCookie,
-          preview: hasCookie ? '[CONFIGURED]' : '',
-          zone_routing_mode: hasCookie ? 'two_zone_auth_plus_zero_cookie' : 'guest_zero_cookie_fallback'
-        }, 200, -1);
-      } catch (err) {
-        return jsonResponse({ success: false, error: safeRedact(err?.message || String(err)) }, err.status || 400, -1);
-      }
-    }
-
-    if (method === 'DELETE') {
-      try {
-        await clearWorkspaceCookie(sql, numericWid);
-        if (typeof invalidateEdgeCache === 'function') {
-          await invalidateEdgeCache(`ws:${numericWid}:`);
-          if (isDefaultWorkspace) {
-            await invalidateEdgeCache('newborn');
-          }
-        }
-        return jsonResponse({
-          success: true,
-          workspace_id: numericWid,
-          has_cookie: false,
-          is_configured: false,
-          preview: '',
-          zone_routing_mode: 'guest_zero_cookie_fallback'
-        }, 200, -1);
-      } catch (err) {
-        return jsonResponse({ success: false, error: safeRedact(err?.message || String(err)) }, err.status || 400, -1);
-      }
-    }
-
-    return methodNotAllowedResponse('GET, POST, PUT, DELETE, OPTIONS');
   }
 
   // Fail-closed folder & run ownership guards on GET/DELETE /api/newborn/* routes when ?folder_id or ?run_id is supplied

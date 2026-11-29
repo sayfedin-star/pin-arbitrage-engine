@@ -219,6 +219,9 @@ test('P1-1: pruneFolderPins handles string dry_run="false", cleans campaign_trac
   const executedQueries = [];
   const mockSql = createMockSql((query, values) => {
     executedQueries.push({ query, values });
+    if (/BOOL_OR\(kf\.workspace_id/i.test(query)) {
+      return [{ owned: true, other_workspace_count: 0 }];
+    }
     if (/FROM keyword_folders\b/i.test(query)) {
       return [{ id: 7, workspace_id: 2, name: 'Folder 7' }];
     }
@@ -266,6 +269,7 @@ test('P1-1: pruneFolderPins handles string dry_run="false", cleans campaign_trac
     env: {},
     ctx: null,
     sql: createMockSql((query) => {
+      if (/BOOL_OR\(kf\.workspace_id/i.test(query)) return [{ owned: true, other_workspace_count: 0 }];
       if (/FROM keyword_folders/i.test(query)) return [{ id: 7, name: 'Test', workspace_id: 2, metadata: {} }];
       if (/FROM keyword_folder_items i/i.test(query)) return [{ keyword_id: 10, pin_id: '9001' }];
       if (/DELETE FROM keyword_serp_positions/i.test(query)) return [{ keyword_id: 10, pin_id: '9001' }];
@@ -657,7 +661,6 @@ test('P0-2, P0-3, P0-5, P1-3, P1-4 & P2: foldersApp client behavior, popstate, R
   const bytes = Buffer.byteLength(room5Html, 'utf8');
   assert.ok(bytes < 215 * 1024, `Room 5 HTML (${bytes} bytes) must stay strictly < 215 KiB`);
 
-  assert.ok(room5Html.includes('Lock 1: Room 1 &amp; Room 5 Sibling DOM Hierarchy') || room5Html.includes('Lock 1: Room 1 & Room 5 Sibling DOM Hierarchy'));
   assert.ok(room5Html.includes("currentRoom === 'settings'"));
   assert.ok(room5Html.includes('Inherited from Workspace'));
   assert.ok(room5Html.includes('isSerpTopNInherited()'));
@@ -685,6 +688,9 @@ test('P0-1, P0-2, P1-1..5 & P2: camelCase pruning, 42703 fallback, pulse cache b
   const camelQueries = [];
   const camelSql = createMockSql((query, values) => {
     camelQueries.push({ query, values });
+    if (/BOOL_OR\(kf\.workspace_id/i.test(query)) {
+      return [{ owned: true, other_workspace_count: 0 }];
+    }
     if (/FROM keyword_folders\b/i.test(query)) {
       return [{ id: 5, workspace_id: 1, name: 'Folder 5' }];
     }
@@ -773,6 +779,7 @@ test('P0-1, P0-2, P1-1..5 & P2: camelCase pruning, 42703 fallback, pulse cache b
     env: {},
     ctx: null,
     sql: createMockSql((query) => {
+      if (/BOOL_OR\(kf\.workspace_id/i.test(query)) return [{ owned: true, other_workspace_count: 0 }];
       if (/FROM keyword_folders/i.test(query)) return [{ id: 7, name: 'Test', workspace_id: 2, metadata: {} }];
       if (/FROM keyword_folder_items i/i.test(query)) return [{ keyword_id: 10, pin_id: '9001' }];
       if (/DELETE FROM keyword_serp_positions/i.test(query)) return [{ keyword_id: 10, pin_id: '9001' }];

@@ -18,8 +18,7 @@ export function getAppSidebarClientScriptCode() {
         { groupKey: 'exec', groupTitle: 'Core Workspaces', uid: 'static-settings', kind: 'static', title: 'Settings', metric: '/settings', iconGlyph: 'S', iconClass: 'bg-slate-100 dark:bg-[#18181B] text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-[#27272A]', url: '/settings' },
         { groupKey: 'intel', groupTitle: 'Deep Studios', uid: 'static-accounts', kind: 'static', title: 'Creator Hub Ledger', metric: '/accounts', iconGlyph: '@', iconClass: 'bg-purple-500/10 text-purple-600 dark:text-purple-400 border border-purple-500/20', url: '/accounts' },
         { groupKey: 'intel', groupTitle: 'Deep Studios', uid: 'static-keywords', kind: 'static', title: 'Keywords SERP Fleet', metric: '/keywords', iconGlyph: 'K', iconClass: 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20', url: '/keywords' },
-        { groupKey: 'intel', groupTitle: 'Deep Studios', uid: 'static-domains', kind: 'static', title: 'Domain Radar', metric: '/domains', iconGlyph: 'G', iconClass: 'bg-sky-500/10 text-sky-600 dark:text-sky-400 border border-sky-500/20', url: '/domains' },
-        { groupKey: 'intel', groupTitle: 'Deep Studios', uid: 'static-related', kind: 'static', title: 'Related Pins Graph', metric: '/related-pins', iconGlyph: 'P', iconClass: 'bg-slate-100 dark:bg-[#18181B] text-slate-500 border border-slate-200 dark:border-[#27272A]', url: '/related-pins' }
+        { groupKey: 'intel', groupTitle: 'Deep Studios', uid: 'static-domains', kind: 'static', title: 'Domain Radar', metric: '/domains', iconGlyph: 'G', iconClass: 'bg-sky-500/10 text-sky-600 dark:text-sky-400 border border-sky-500/20', url: '/domains' }
       ];
 
       function formatCompactNum(val) {
@@ -577,6 +576,9 @@ export function getAppSidebarClientScriptCode() {
         }
       }
 
+      var _sharedWorkspacesPromise = null;
+      var _sharedWorkspacesData = null;
+
       if (typeof window !== 'undefined' && typeof window.paeWorkspaceSwitcher !== 'function') {
         window.paeWorkspaceSwitcher = function paeWorkspaceSwitcher() {
           return {
@@ -589,10 +591,23 @@ export function getAppSidebarClientScriptCode() {
             workspaces: [{ id: 1, name: 'Default Workspace', slug: 'default', is_default: true, campaign_count: 0 }],
             init: async function() {
               try {
-                var apiFetch = window.safeApiFetch || fetch;
-                var res = await apiFetch('/api/workspaces', { credentials: 'same-origin' });
-                if (!res.ok) return;
-                var data = await res.json();
+                if (!_sharedWorkspacesData) {
+                  if (!_sharedWorkspacesPromise) {
+                    var apiFetch = window.safeApiFetch || fetch;
+                    _sharedWorkspacesPromise = apiFetch('/api/workspaces', { credentials: 'same-origin' })
+                      .then(function(res) { return res && res.ok ? res.json() : null; })
+                      .then(function(payload) {
+                        if (payload && Array.isArray(payload.workspaces) && payload.workspaces.length > 0) {
+                          _sharedWorkspacesData = payload;
+                        }
+                        return _sharedWorkspacesData;
+                      })
+                      .catch(function() { return null; })
+                      .finally(function() { _sharedWorkspacesPromise = null; });
+                  }
+                  await _sharedWorkspacesPromise;
+                }
+                var data = _sharedWorkspacesData;
                 if (data && Array.isArray(data.workspaces) && data.workspaces.length > 0) {
                   this.workspaces = data.workspaces;
                   this.activeWorkspaceId = Number(data.active_workspace_id || data.workspaces[0].id || 1);

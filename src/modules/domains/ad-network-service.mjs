@@ -16,7 +16,9 @@ import { sleep, randomJitterMs } from '../../core/pinterest/index.mjs';
 import { chunkArray } from '../../utils.mjs';
 import { safeExternalFetch, SsrfBlockedError } from '../../lib/net-guard.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
-import { normalizeCleanDomain } from './domain-constants.mjs';
+import { normalizeCleanDomain, PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from './domain-constants.mjs';
+
+const VALID_MANAGER_DOMAIN_RE = /^[a-z0-9.-]{3,120}$/i;
 
 export const KNOWN_AD_NETWORKS = {
   RAPTIVE: 'raptive',
@@ -151,27 +153,30 @@ export function parseAdsTxtContent(rawText) {
   let hasAdSense = false;
 
   for (const line of lines) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    const lower = trimmed.toLowerCase();
+    // Strip inline `#` comments BEFORE matching ad network signatures so commented-out entries never false-positive
+    const uncommented = line.split('#')[0].trim();
+    if (!uncommented) continue;
+    const lower = uncommented.toLowerCase();
 
-    // Check managerdomain= parameter (IAB Tech Lab standard)
+    // Check managerdomain= parameter (IAB Tech Lab standard) with strict domain validation
     if (lower.startsWith('managerdomain=')) {
-      const mDom = lower.split('=')[1]?.trim()?.split(',')[0]?.split('#')[0]?.trim();
-      if (mDom) managerDomainsFound.add(mDom);
+      const mDom = lower.slice('managerdomain='.length).trim().split(',')[0]?.trim();
+      if (mDom && VALID_MANAGER_DOMAIN_RE.test(mDom) && mDom.includes('.')) {
+        managerDomainsFound.add(mDom);
+      }
+      continue;
     }
 
-    // Comments often declare managers: # Mediavine Ads.txt, # Raptive Ads.txt, # Ezoic
     if (lower.includes('journeymv.com') || lower.includes('journey by mediavine')) {
       managerDomainsFound.add('journeymv.com');
     }
-    if (lower.includes('mediavine.com') || lower.includes('mediavine ads.txt')) {
+    if (lower.includes('mediavine.com')) {
       managerDomainsFound.add('mediavine.com');
     }
     if (lower.includes('cafemedia.com') || lower.includes('raptive.com') || lower.includes('adthrive.com')) {
       managerDomainsFound.add('cafemedia.com');
     }
-    if (lower.includes('ezoic.com') || lower.includes('ezoic ads.txt')) {
+    if (lower.includes('ezoic.com')) {
       managerDomainsFound.add('ezoic.com');
     }
     if (lower.includes('thebloggernetwork.com') || lower.includes('monumetric.com')) {
@@ -189,23 +194,21 @@ export function parseAdsTxtContent(rawText) {
     if (lower.includes('snigelweb.com') || lower.includes('snigel.com')) {
       managerDomainsFound.add('snigel.com');
     }
-    if (lower.includes('hbagency.it') || lower.includes('hbagency.com') || lower.includes('hbagency')) {
+    if (lower.includes('hbagency.it') || lower.includes('hbagency.com')) {
       managerDomainsFound.add('hbagency.it');
     }
 
-    if (!trimmed.startsWith('#')) {
-      cleanLines.push(trimmed);
-      const parts = trimmed.split(',').map(p => p.trim());
-      if (parts.length >= 2) {
-        const exchange = parts[0].toLowerCase();
-        const pubId = parts[1];
-        const rel = parts[2]?.toUpperCase();
+    cleanLines.push(uncommented);
+    const parts = uncommented.split(',').map(p => p.trim());
+    if (parts.length >= 2) {
+      const exchange = parts[0].toLowerCase();
+      const pubId = parts[1];
+      const rel = parts[2]?.toUpperCase();
 
-        if (exchange === 'google.com' && pubId.startsWith('pub-')) {
-          hasAdSense = true;
-          if (rel === 'DIRECT') {
-            directPubIds.push(pubId);
-          }
+      if (exchange === 'google.com' && pubId.startsWith('pub-')) {
+        hasAdSense = true;
+        if (rel === 'DIRECT') {
+          directPubIds.push(pubId);
         }
       }
     }
@@ -345,7 +348,7 @@ export function parseAdsTxtContent(rawText) {
 
   // 14. Miscellaneous programmatic setup
   return {
-    network: directPubIds.length > 0 ? KNOWN_AD_NETWORKS.ADSENSE : KNOWN_AD_NETWORKS.AFFILIATE_ONLY,
+    network: KNOWN_AD_NETWORKS.AFFILIATE_ONLY,
     manager_domain: null,
     primary_pub_id: directPubIds[0] || null,
     raw_header_snippet: headerSnippet.slice(0, 255) || 'Programmatic Display'
@@ -511,7 +514,10 @@ export async function fetchAndCacheDomainAdNetwork(sql, rawDomain, { forceRefres
     existing.checked_at &&
     (Date.now() - new Date(existing.checked_at).getTime()) < adCacheTtlMs
   ) {
-    return normalizeMonetizationRecord(existing);
+    return {
+      ...normalizeMonetizationRecord(existing),
+      cached: true
+    };
   }
 
   // [INVARIANT: FAST-PATH-NON-BLOCKING] Uncached domains return immediately with pending status
@@ -602,6 +608,11 @@ export async function fetchAndCacheDomainAdNetwork(sql, rawDomain, { forceRefres
         WHERE pc.cnt > 0
            OR EXISTS (SELECT 1 FROM domain_intelligence_rollup WHERE domain = ${cleanDomain})
            OR EXISTS (SELECT 1 FROM folder_pinned_domains WHERE domain = ${cleanDomain})
+           OR EXISTS (
+             SELECT 1 FROM workspace_watchlist ww
+             WHERE ww.entity_type = 'domain'
+               AND REGEXP_REPLACE(LOWER(TRIM(ww.entity_key)), '^www\\.', '') = ${cleanDomain}
+           )
       )
       INSERT INTO domain_intelligence_rollup (
         domain,
@@ -747,7 +758,8 @@ export async function getDatabaseMonetizationStats(sql) {
         COUNT(*) FILTER (WHERE ad_switched_at IS NOT NULL)::int AS switched_count
       FROM domain_intelligence_rollup
       WHERE LOWER(domain) <> 'uploaded by user'
-        AND COALESCE(age_status, '') <> 'organic_unlinked';
+        AND COALESCE(age_status, '') <> 'organic_unlinked'
+        AND NOT (REGEXP_REPLACE(LOWER(domain), '^www\\.', '') ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX});
     `.catch(() => []);
 
     if (rollupStats && Number(rollupStats.total_domains) > 0) {
@@ -794,6 +806,7 @@ export async function getDatabaseMonetizationStats(sql) {
           AND clean_domain LIKE '%.%'
           AND clean_domain NOT LIKE '% %'
           AND LENGTH(clean_domain) >= 4
+          AND NOT (REGEXP_REPLACE(LOWER(clean_domain), '^www\\.', '') ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
       ),
       dir_agg AS (
         SELECT
@@ -817,6 +830,7 @@ export async function getDatabaseMonetizationStats(sql) {
         WHERE ad_network IS NOT NULL AND ad_network <> 'unchecked'
           AND LOWER(domain) <> 'uploaded by user'
           AND COALESCE(age_status, '') <> 'organic_unlinked'
+          AND NOT (REGEXP_REPLACE(LOWER(domain), '^www\\.', '') ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
       )
       SELECT
         (SELECT COUNT(*)::int FROM filtered_candidates) AS total_domains,
@@ -896,18 +910,28 @@ export async function getDatabaseMonetizationStats(sql) {
 /**
  * Automates background priority batch scanning for unchecked ads.txt domains
  */
-export async function enrichNextUncheckedAdsBatch(sql, { batchSize = 15, concurrency = 2, forceRefresh = false } = {}) {
+export async function enrichNextUncheckedAdsBatch(sql, { batchSize = 15, concurrency = 2, forceRefresh = false, excludeDomains = [] } = {}) {
   const bSize = Math.max(1, Math.min(Number(batchSize) || 15, 50));
   const conc = Math.max(1, Math.min(Number(concurrency) || 2, 4));
+  const normalizedExcludes = Array.isArray(excludeDomains)
+    ? [...new Set(excludeDomains.map((d) => normalizeCleanDomain(d)).filter(Boolean))]
+    : [];
 
   const candidateRows = await sql`
-    WITH all_candidates AS (
+    WITH per_pin_serp AS (
+      SELECT
+        ksp.pin_id,
+        MAX(CASE WHEN ksp.is_displaced = FALSE AND ksp.rank_position IS NOT NULL THEN GREATEST(1, 101 - ksp.rank_position) ELSE 1 END)::bigint AS pin_visibility
+      FROM keyword_serp_positions ksp
+      GROUP BY ksp.pin_id
+    ),
+    all_candidates AS (
       SELECT
         ump.clean_domain,
-        SUM(CASE WHEN ksp.is_displaced = FALSE AND ksp.rank_position IS NOT NULL THEN GREATEST(1, 101 - ksp.rank_position) ELSE 1 END)::bigint AS visibility_score,
+        SUM(COALESCE(pps.pin_visibility, 1))::bigint AS visibility_score,
         SUM(COALESCE(ump.save_count, 0))::bigint AS total_saves
       FROM universal_master_pins ump
-      LEFT JOIN keyword_serp_positions ksp ON ksp.pin_id = ump.pin_id
+      LEFT JOIN per_pin_serp pps ON pps.pin_id = ump.pin_id
       WHERE ump.clean_domain IS NOT NULL AND ump.clean_domain <> ''
       GROUP BY ump.clean_domain
     ),
@@ -922,13 +946,18 @@ export async function enrichNextUncheckedAdsBatch(sql, { batchSize = 15, concurr
         AND clean_domain LIKE '%.%'
         AND clean_domain NOT LIKE '% %'
         AND LENGTH(clean_domain) >= 4
+        AND NOT (REGEXP_REPLACE(LOWER(clean_domain), '^www\\.', '') ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
       GROUP BY clean_domain
     )
     SELECT agg.domain
     FROM aggregated agg
     LEFT JOIN domain_intelligence_rollup dir ON dir.domain = agg.domain
     WHERE (
-      ${forceRefresh} = TRUE
+      ${normalizedExcludes.length === 0} = TRUE
+      OR NOT (REGEXP_REPLACE(LOWER(agg.domain), '^www\\.', '') = ANY(${normalizedExcludes}::text[]))
+    )
+    AND (
+      (${forceRefresh} = TRUE AND (dir.ads_checked_at IS NULL OR dir.ads_checked_at < NOW() - INTERVAL '5 minutes'))
       OR dir.domain IS NULL
       OR dir.ad_network IS NULL
       OR dir.ad_network = 'unchecked'
@@ -949,7 +978,7 @@ export async function enrichNextUncheckedAdsBatch(sql, { batchSize = 15, concurr
       enriched: 0,
       results: [],
       stats,
-      is_complete: true
+      is_complete: stats.unchecked_domains === 0 || candidateRows.length < bSize
     };
   }
 
@@ -981,7 +1010,7 @@ export async function enrichNextUncheckedAdsBatch(sql, { batchSize = 15, concurr
     enriched: results.length,
     results,
     stats,
-    is_complete: stats.unchecked_domains === 0
+    is_complete: stats.unchecked_domains === 0 || candidateRows.length < bSize
   };
 }
 

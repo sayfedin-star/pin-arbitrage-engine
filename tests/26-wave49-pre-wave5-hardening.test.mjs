@@ -38,7 +38,7 @@ import { compactHtmlFragment } from '../src/ui/shared-head.mjs';
 import { getFoldersStudioViewHtml } from '../src/ui/folders/folders-studio-view.mjs';
 import { getPinDetailPageHtml } from '../src/ui/pin-details/index.mjs';
 import { getDomainsPageHtml } from '../src/ui/domains/index.mjs';
-import { getPulsePageHtml } from '../src/ui/pulse/index.mjs';
+import { getRadarPageHtml } from '../src/ui/radar/index.mjs';
 
 const jsonResponse = (payload, status = 200, _ttl = 0, headers = {}) => ({ status, payload, headers });
 const methodNotAllowedResponse = (allowed = 'GET, OPTIONS') => ({
@@ -444,11 +444,11 @@ test('Wave 4.9.9: Frontend SSR budgets, Light-mode /pin/:id contrast, activeNav 
   assert.equal(kwRes.statusCode, 200);
   assert.ok(Buffer.byteLength(kwRes.body, 'utf8') < 370 * 1024, 'Expected /folders/42/keywords < 370 KB');
 
-  // Direct HTML activeNav check for Campaigns in folder-scoped Room 4 & Pulse
+  // Direct HTML activeNav check for Campaigns in folder-scoped Room 4 & unified Radar folder scope
   const domainsFolderHtml = getDomainsPageHtml('', '42');
-  const pulseFolderHtml = getPulsePageHtml('42');
+  const radarFolderHtml = getRadarPageHtml('pulse', '42');
   assert.match(domainsFolderHtml, /href="\/campaigns"\s+data-nav-key="campaigns"[\s\S]*?bg-rose-50\s+text-rose-600/);
-  assert.match(pulseFolderHtml, /href="\/campaigns"\s+data-nav-key="campaigns"[\s\S]*?bg-rose-50\s+text-rose-600/);
+  assert.ok(radarFolderHtml.includes('"folderId":"42"'), 'Unified Radar must embed sanitized folderId in bootstrap');
 
   // Light-mode contrast on /pin/:id dossier labels
   const pinHtml = getPinDetailPageHtml('1234567890');
@@ -497,54 +497,31 @@ test('Wave 4.9.10: Room 1 monopoly_creator_count is untruncated across >20 creat
   assert.equal(matrix.summary.monopoly_creator_count, 25, 'summary.monopoly_creator_count must reflect all 25 unique creators');
 });
 
-test('Wave 4.9.11: compactHtmlFragment strips non-lock comments before and after lock markers in linear time', () => {
+test('Wave 4.9.11: compactHtmlFragment strips HTML comments cleanly in linear time', () => {
   const sample = [
-    '<!-- regular comment before lock -->',
+    '<!-- regular comment before -->',
     '<div>hello</div>',
-    '<!-- INVARIANT-LOCK: KEEP-ME -->',
-    '<!-- another regular comment -->',
-    '<!-- Lock 7: KEEP-ME-TOO -->',
+    '<!-- INVARIANT-LOCK: LEGACY -->',
     '<!-- trailing comment -->'
   ].join('\n');
   const compacted = compactHtmlFragment(sample);
-  assert.ok(!compacted.includes('regular comment before lock'));
-  assert.ok(!compacted.includes('another regular comment'));
+  assert.ok(!compacted.includes('regular comment before'));
+  assert.ok(!compacted.includes('INVARIANT-LOCK'));
   assert.ok(!compacted.includes('trailing comment'));
-  assert.ok(compacted.includes('<!-- INVARIANT-LOCK: KEEP-ME -->'));
-  assert.ok(compacted.includes('<!-- Lock 7: KEEP-ME-TOO -->'));
+  assert.ok(compacted.includes('<div>hello</div>'));
 
   const studioOut = compactHtmlFragment(getFoldersStudioViewHtml({ activeRoom: 'crossover', safeFolderId: '42' }));
   const remainingComments = studioOut.match(/<!--[\s\S]*?-->/g) || [];
-  assert.ok(remainingComments.length > 0, 'Expected lock comments to remain in folders studio view');
-  for (const c of remainingComments) {
-    assert.match(c, /(?:INVARIANT-LOCK|Lock \d+)/, `Non-lock comment leaked after compaction: ${c}`);
-  }
+  assert.equal(remainingComments.length, 0, 'All HTML comments must be stripped after compaction');
 });
 
-test('Wave 4.9.12: Cookie inputs reject non-string objects and POST /api/settings/cookie invalidates sync/async caches safely', async () => {
+test('Wave 4.9.12: Cookie inputs reject non-string objects and legacy /api/settings/cookie is retired (null -> 404)', async () => {
   await assert.rejects(
     () => saveWorkspaceCookie(createMockSql(() => []), 2, { evil: true }),
     (err) => err?.status === 400
   );
 
-  const invalidatedScopes = [];
-  const objRes = await handleClusterRoutes({
-    pathname: '/api/settings/cookie',
-    method: 'POST',
-    request: { json: async () => ({ cookie: { bad: 1 } }) },
-    searchParams: new URLSearchParams(),
-    env: {},
-    ctx: null,
-    sql: createMockSql(() => []),
-    workspaceId: 2,
-    jsonResponse,
-    methodNotAllowedResponse,
-    invalidateEdgeCache: (scope) => { invalidatedScopes.push(scope); }
-  });
-  assert.equal(objRes.status, 400);
-  assert.equal(objRes.payload.error, 'INVALID_COOKIE_TYPE');
-
-  const okRes = await handleClusterRoutes({
+  const retiredRes = await handleClusterRoutes({
     pathname: '/api/settings/cookie',
     method: 'POST',
     request: { json: async () => ({ cookie: '_pinterest_sess=valid_cookie_token_12345' }) },
@@ -555,10 +532,9 @@ test('Wave 4.9.12: Cookie inputs reject non-string objects and POST /api/setting
     workspaceId: 2,
     jsonResponse,
     methodNotAllowedResponse,
-    invalidateEdgeCache: (scope) => { invalidatedScopes.push(scope); }
+    invalidateEdgeCache: () => {}
   });
-  assert.equal(okRes.status, 200);
-  assert.deepEqual(invalidatedScopes.sort(), ['creators', 'keywords', 'settings', 'workspaces']);
+  assert.equal(retiredRes, null, 'Retired /api/settings/cookie must fall through to 404');
 });
 
 test('Wave 4.9.13: Creator dispatch routes forward folder_id and enforce Room 5 pause/block guards', async () => {

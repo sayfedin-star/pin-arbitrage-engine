@@ -1812,24 +1812,20 @@ test('Wave 6A.6: Fastify /api/newborn/* routes enforce auth fail-closed, Cache-C
   assert.equal(getRuleRes.statusCode, 200);
   assert.equal(getRuleRes.json().effective_settings.qualification.max_age_days, 7);
 
-  // 5. Cookie save & status redaction over HTTP (zero secret leakage!)
-  const saveCookieRes = await app.inject({
+  // 5. Legacy /api/newborn/cookie is retired in Wave 5 (404) — cookies live exclusively at /api/workspaces/cookie
+  const retiredCookiePost = await app.inject({
     method: 'POST',
     url: '/api/newborn/cookie',
     headers: authHeaders,
     payload: { cookie: 'TWc9PSZultra_sensitive_session_cookie_token_12345' }
   });
-  assert.equal(saveCookieRes.statusCode, 200);
-  assert.ok(String(saveCookieRes.headers['cache-control']).includes('no-store'));
-  assert.equal(saveCookieRes.body.includes('ultra_sensitive_session_cookie_token'), false);
+  assert.equal(retiredCookiePost.statusCode, 404);
 
-  const getCookieRes = await app.inject({
+  const retiredCookieGet = await app.inject({
     method: 'GET',
     url: '/api/newborn/cookie'
   });
-  assert.equal(getCookieRes.statusCode, 200);
-  assert.equal(getCookieRes.json().has_cookie, true);
-  assert.equal(getCookieRes.body.includes('ultra_sensitive_session_cookie_token'), false);
+  assert.equal(retiredCookieGet.statusCode, 404);
 
   // 6. Overview, Candidates stage PATCH, and Method Not Allowed (405)
   sql.state.candidates.set('61234567890123', {
@@ -2289,7 +2285,7 @@ test('Wave 6D.1: Pure Deep-Scroll Re-pin Hunter — Min Re-pins gate, Min Saves 
   assert.equal(deepScrollSettings.discovery.surfaces.ideas_feeds.target_pins, 2000);
   assert.equal(deepScrollSettings.discovery.surfaces.home_feed.target_pins, 2000);
   assert.equal(deepScrollSettings.discovery.surfaces.related_pin_snowball.target_pins, 1000);
-  assert.equal(deepScrollSettings.discovery.hydration.auto_fetch_accounts, true, 'V4: Auto-fetch accounts must be ON by default (capped at 50)');
+  assert.equal(deepScrollSettings.discovery.hydration.auto_fetch_accounts, false, 'Wave 5: Auto-fetch accounts must be OFF by default');
   assert.equal(deepScrollSettings.automation.auto_track_enabled, false, 'Daily tracking must be OFF by default');
 
   // 3. Mock Pinterest universe verifying Trends latest_available_date, Idea Page Intelligence, Home Feed,

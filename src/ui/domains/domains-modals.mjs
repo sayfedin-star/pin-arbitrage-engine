@@ -168,9 +168,9 @@ export function getDomainsModalsHtml() {
                 <span>Recommended 3-Pin Multiplier Strategy:</span>
               </div>
               <ul class="space-y-1 text-[11px] list-disc list-inside">
-                <li><strong>Pin 1 (Speed & Convenience):</strong> 15-Minute Easy Prep angle targeting time-constrained searchers.</li>
-                <li><strong>Pin 2 (Dietary Modification):</strong> Healthy/Keto/Low-Carb angle capturing specialized dietary intent.</li>
-                <li><strong>Pin 3 (Family & Budget):</strong> Family-friendly crowd-pleaser / bulk meal-prep angle.</li>
+                <li><strong>Pin 1 (Speed &amp; Clarity):</strong> Quick-win, step-by-step angle targeting time-constrained searchers.</li>
+                <li><strong>Pin 2 (Niche / Specialized Intent):</strong> Targeted angle capturing high-intent lifestyle, aesthetic, or vertical modifiers.</li>
+                <li><strong>Pin 3 (Practical &amp; Evergreen):</strong> Budget-friendly, evergreen checklist or multi-use guide angle.</li>
               </ul>
             </div>
           </div>

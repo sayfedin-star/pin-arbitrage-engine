@@ -74,6 +74,23 @@ export function getRadarClientAppScript() {
         if (initialTab !== 'pulse' && initialTab !== 'creators' && initialTab !== 'domains') {
           initialTab = 'pulse';
         }
+        var rawFolderId = String(pageData.folderId || '').trim();
+        var scopedFolderId = /^\\d+$/.test(rawFolderId) ? rawFolderId : '';
+        function makeRequestGate() {
+          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.createRequestGate === 'function') {
+            return window.PAE.createRequestGate();
+          }
+          return {
+            _seq: 0,
+            next: function() {
+              var s = ++this._seq;
+              var selfGate = this;
+              return { seq: s, signal: undefined, isCurrent: function() { return s === selfGate._seq; } };
+            }
+          };
+        }
+        var pulseGate = makeRequestGate();
+        var creatorsGate = makeRequestGate();
 
         return {
           isDark: (typeof document !== 'undefined' && document.documentElement)
@@ -83,6 +100,7 @@ export function getRadarClientAppScript() {
           isSidebarCollapsed: (typeof localStorage !== 'undefined' && (localStorage.getItem('pae_sidebar_collapsed') === 'true' || localStorage.getItem('pa_sidebar_collapsed') === 'true')),
 
           activeTab: initialTab,
+          scopedFolderId: scopedFolderId,
           timeframe: '24h',
           searchQuery: '',
           isLoading: false,
@@ -103,6 +121,17 @@ export function getRadarClientAppScript() {
             if (typeof window !== 'undefined') {
               window.addEventListener('pae:theme-changed', function(ev) {
                 self.isDark = Boolean(ev && ev.detail && ev.detail.isDark);
+              });
+            }
+            if (typeof this.$watch === 'function') {
+              this.$watch('activeTab', function() {
+                if (typeof self.$nextTick === 'function') {
+                  self.$nextTick(function() {
+                    if (typeof lucide !== 'undefined' && typeof lucide.createIcons === 'function') {
+                      lucide.createIcons();
+                    }
+                  });
+                }
               });
             }
             this.loadAll();
@@ -172,6 +201,7 @@ export function getRadarClientAppScript() {
             if (this.timeframe === '7d') return firstFiniteNum([pin.gain_7d, pin.repin_gain_7d, pin.saves_gain_7d, pin.saves_delta_7d], base24);
             if (this.timeframe === '10d') return firstFiniteNum([pin.gain_10d, pin.repin_gain_10d, pin.gain_7d], base24);
             if (this.timeframe === '15d') return firstFiniteNum([pin.gain_15d, pin.repin_gain_15d, pin.gain_7d], base24);
+            if (this.timeframe === '30d') return firstFiniteNum([pin.gain_30d, pin.repin_gain_30d, pin.gain_15d, pin.gain_7d], base24);
             return base24;
           },
 
@@ -204,11 +234,20 @@ export function getRadarClientAppScript() {
           },
 
           async loadPulse() {
+            var req = pulseGate.next();
             try {
               var reqFn = (typeof window !== 'undefined' && typeof window.apiFetch === 'function') ? window.apiFetch : fetch;
-              var res = await reqFn('/api/pulse/24h?window=' + encodeURIComponent(this.timeframe), { credentials: 'same-origin' });
-              if (!res.ok) return;
+              var url = '/api/pulse/24h?window=' + encodeURIComponent(this.timeframe) + (this.scopedFolderId ? ('&folder_id=' + encodeURIComponent(this.scopedFolderId)) : '');
+              var opts = { credentials: 'same-origin' };
+              if (req.signal) opts.signal = req.signal;
+              var res = await reqFn(url, opts);
+              if (!req.isCurrent()) return;
+              if (!res.ok) {
+                this.errorMessage = 'Failed to load Pulse data (HTTP ' + res.status + ').';
+                return;
+              }
               var data = await res.json();
+              if (!req.isCurrent()) return;
               var rows = Array.isArray(data.breakout_pins)
                 ? data.breakout_pins
                 : (Array.isArray(data.pins) ? data.pins : (Array.isArray(data.data) ? data.data : []));
@@ -235,15 +274,28 @@ export function getRadarClientAppScript() {
                   : firstFiniteNum([kpis.total_24h_saves_velocity, kpis.total_saves_velocity, kpis.total_repins_delta, gainSum], 0),
                 hot_pins: firstFiniteNum([kpis.pins_gaining_24h_count, kpis.pins_gaining_count, hotCount], 0)
               };
-            } catch (_) {}
+            } catch (err) {
+              if (err && err.name === 'AbortError') return;
+              if (!req.isCurrent()) return;
+              this.errorMessage = String((err && err.message) || 'Failed to load Pulse data.');
+            }
           },
 
           async loadCreators() {
+            var req = creatorsGate.next();
             try {
               var reqFn = (typeof window !== 'undefined' && typeof window.apiFetch === 'function') ? window.apiFetch : fetch;
-              var res = await reqFn('/api/creators?limit=60&workspace_scope=1', { credentials: 'same-origin' });
-              if (!res.ok) return;
+              var url = '/api/creators?limit=60&workspace_scope=1' + (this.scopedFolderId ? ('&folder_id=' + encodeURIComponent(this.scopedFolderId)) : '');
+              var opts = { credentials: 'same-origin' };
+              if (req.signal) opts.signal = req.signal;
+              var res = await reqFn(url, opts);
+              if (!req.isCurrent()) return;
+              if (!res.ok) {
+                if (!this.errorMessage) this.errorMessage = 'Failed to load Creators data (HTTP ' + res.status + ').';
+                return;
+              }
               var data = await res.json();
+              if (!req.isCurrent()) return;
               var rows = Array.isArray(data.creators) ? data.creators : (Array.isArray(data.competitors) ? data.competitors : (Array.isArray(data.data) ? data.data : []));
               this.creators = rows;
               var ov = data.overview || {};
@@ -259,14 +311,22 @@ export function getRadarClientAppScript() {
                 total_audience: firstFiniteNum([ov.total_audience, ov.combined_reach], 0),
                 avg_monthly_views: avgMonthlyViews
               };
-            } catch (_) {}
+            } catch (err) {
+              if (err && err.name === 'AbortError') return;
+              if (!req.isCurrent()) return;
+              if (!this.errorMessage) this.errorMessage = String((err && err.message) || 'Failed to load Creators data.');
+            }
           },
 
           async loadDomains() {
             try {
               var reqFn = (typeof window !== 'undefined' && typeof window.apiFetch === 'function') ? window.apiFetch : fetch;
-              var res = await reqFn('/api/domains?limit=60&sort=velocity&workspace_scope=1', { credentials: 'same-origin' });
-              if (!res.ok) return;
+              var domUrl = '/api/domains?limit=60&sort=velocity&workspace_scope=1' + (this.scopedFolderId ? ('&folder_id=' + encodeURIComponent(this.scopedFolderId)) : '');
+              var res = await reqFn(domUrl, { credentials: 'same-origin' });
+              if (!res.ok) {
+                if (!this.errorMessage) this.errorMessage = 'Failed to load Domains data (HTTP ' + res.status + ').';
+                return;
+              }
               var data = await res.json();
               var rows = Array.isArray(data.domains) ? data.domains : (Array.isArray(data.data) ? data.data : []);
               this.domains = rows;
@@ -278,14 +338,19 @@ export function getRadarClientAppScript() {
                 total_domains: firstFiniteNum([data.total_domains, data.total_count, data.total, rows.length], 0),
                 total_pins: totalPins
               };
-            } catch (_) {}
+            } catch (err) {
+              if (!this.errorMessage) this.errorMessage = String((err && err.message) || 'Failed to load Domains data.');
+            }
           },
 
           async loadWatchlistIndex() {
             try {
               var reqFn = (typeof window !== 'undefined' && typeof window.apiFetch === 'function') ? window.apiFetch : fetch;
               var res = await reqFn('/api/watchlist?limit=500', { credentials: 'same-origin' });
-              if (!res.ok) return;
+              if (!res.ok) {
+                if (!this.errorMessage) this.errorMessage = 'Failed to load Watchlist state (HTTP ' + res.status + ').';
+                return;
+              }
               var data = await res.json();
               var items = Array.isArray(data.items) ? data.items : [];
               var map = {};
@@ -294,7 +359,9 @@ export function getRadarClientAppScript() {
                 map[String(it.entity_type) + ':' + String(it.entity_key).toLowerCase()] = true;
               }
               this.watchlistKeys = map;
-            } catch (_) {}
+            } catch (err) {
+              if (!this.errorMessage) this.errorMessage = String((err && err.message) || 'Failed to load Watchlist state.');
+            }
           },
 
           isWatched(entityType, entityKey) {

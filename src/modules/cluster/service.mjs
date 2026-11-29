@@ -256,6 +256,11 @@ export async function createClusterSeedService(targetSql, { pinId, label, isComp
     }
     if (wid !== null && fid !== null) {
       await tx`
+        INSERT INTO universal_master_pins (pin_id, first_discovered_pillar, first_seen_at, last_seen_at)
+        VALUES (${pinId}, 'related', NOW(), NOW())
+        ON CONFLICT (pin_id) DO NOTHING;
+      `;
+      await tx`
         INSERT INTO campaign_pin_graph_seeds (
           folder_id, workspace_id, seed_pin_id, source_type, status, created_at
         )
@@ -296,8 +301,16 @@ export async function bulkCreateClusterSeedsService(targetSql, uniqueSeeds, { wo
       )
       RETURNING pin_id, label, is_competitor, last_crawled_at;
     `;
-    const allPinIds = uniqueSeeds.map((s) => String(s.pin_id)).filter(Boolean);
+    const allPinIds = Array.from(
+      new Set((Array.isArray(uniqueSeeds) ? uniqueSeeds : []).map((s) => String(s?.pin_id || '').trim()).filter(Boolean))
+    ).sort();
     if (wid !== null && fid !== null && allPinIds.length > 0) {
+      await tx`
+        INSERT INTO universal_master_pins (pin_id, first_discovered_pillar, first_seen_at, last_seen_at)
+        SELECT p.pin_id, 'related', NOW(), NOW()
+        FROM UNNEST(${allPinIds}::text[]) AS p(pin_id)
+        ON CONFLICT (pin_id) DO NOTHING;
+      `;
       await tx`
         INSERT INTO campaign_pin_graph_seeds (
           folder_id, workspace_id, seed_pin_id, source_type, status, created_at

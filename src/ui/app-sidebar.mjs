@@ -180,8 +180,9 @@ export function renderAppSidebar({
   const iconInactive = 'text-slate-400 dark:text-[#71717A] shrink-0';
 
   const darkExpr = `(typeof isDark !== 'undefined' ? isDark : (typeof darkMode !== 'undefined' ? darkMode : false))`;
-  const loadingSpinAttr = isDashboardSpa ? ` :class="{'animate-spin': isLoading}"` : '';
-  const disabledRefreshAttr = isDashboardSpa ? ` :disabled="isLoading"` : '';
+  const loadingExpr = refreshLoadingExpr || (isDashboardSpa ? 'isLoading' : '');
+  const loadingSpinAttr = loadingExpr ? ` :class="{'animate-spin': ${loadingExpr}}"` : '';
+  const disabledRefreshAttr = loadingExpr ? ` :disabled="${loadingExpr}"` : '';
 
   const NAV_ITEMS = [
     { key: 'radar', href: '/radar', label: 'Radar', icon: 'radar', active: isRadar },
@@ -353,7 +354,7 @@ export function renderAppSidebar({
                 <input
                   type="text"
                   x-model="newWorkspaceName"
-                  placeholder="e.g. Food Site"
+                  placeholder="e.g. Niche Site"
                   aria-label="New Workspace Name"
                   maxlength="80"
                   class="flex-1 min-w-0 px-2 py-1 text-xs rounded-lg bg-slate-50 dark:bg-[#09090B] border border-slate-200 dark:border-[#27272A] text-slate-900 dark:text-[#FAFAFA] focus:outline-none focus:ring-1 focus:ring-rose-500" />
@@ -524,14 +525,12 @@ export function renderAppSidebar({
 
   ${showTopbar ? renderAppTopbar({ activeNav, refreshHandler, isDashboardSpa, refreshLoadingExpr, customHeaderLeftHtml, customHeaderRightHtml }) : ''}
 
-  <!-- Global Command Palette Modal (⌘K / ⌘F) [INVARIANT: GLOBAL-SEARCH-PALETTE] -->
+  <!-- Global Command Palette Modal (⌘K) [INVARIANT: GLOBAL-SEARCH-PALETTE] -->
   <div
     x-data="paeCommandPalette()"
     @pae:open-command-palette.window="openCmd()"
     @keydown.window.cmd.k.prevent="openCmd()"
     @keydown.window.ctrl.k.prevent="openCmd()"
-    @keydown.window.cmd.f.prevent="openCmd()"
-    @keydown.window.ctrl.f.prevent="openCmd()"
     x-show="isCommandOpen"
     x-cloak
     class="fixed inset-0 z-[60] overflow-y-auto p-4 sm:p-6 md:p-16 bg-slate-950/65 backdrop-blur-sm flex items-start justify-center"

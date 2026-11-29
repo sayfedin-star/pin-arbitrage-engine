@@ -10,8 +10,7 @@
  * - /api/cluster-telemetry
  * - /api/guided-search
  * - /api/intersections
- * - /api/crawl, /api/crawl-status
- * - /api/settings/cookie
+ * - /api/crawl
  * - /api/discovery/typeahead
  */
 
@@ -56,8 +55,6 @@ export function isClusterRoute(pathname) {
     pathname === '/api/guided-search' ||
     pathname === '/api/intersections' ||
     pathname === '/api/crawl' ||
-    pathname === '/api/crawl-status' ||
-    pathname === '/api/settings/cookie' ||
     pathname === '/api/discovery/typeahead';
 }
 
@@ -234,7 +231,7 @@ export async function handleClusterRoutes({
     if (Array.isArray(body.seeds)) {
       for (const s of body.seeds) {
         const pid = String(s.pin_id || '').trim();
-        if (pid && /^\d+$/.test(pid)) {
+        if (pid && /^\d{10,30}$/.test(pid)) {
           rawSeeds.push({
             pin_id: pid,
             label: String(s.label || `Tracked Seed ${pid}`).trim(),
@@ -247,7 +244,7 @@ export async function handleClusterRoutes({
       const prefix = String(body.label_prefix || 'Tracked Seed').trim();
       for (const raw of body.pin_ids) {
         const pid = String(raw || '').trim();
-        if (pid && /^\d+$/.test(pid)) {
+        if (pid && /^\d{10,30}$/.test(pid)) {
           rawSeeds.push({
             pin_id: pid,
             label: `${prefix} ${pid}`,
@@ -258,7 +255,7 @@ export async function handleClusterRoutes({
     }
 
     if (rawSeeds.length === 0) {
-      return jsonResponse({ error: 'No valid numeric pin IDs provided in payload' }, 400);
+      return jsonResponse({ error: 'No valid Pinterest pin IDs (10-30 digits) provided in payload' }, 400);
     }
 
     const dedupSeedsMap = new Map();
@@ -383,8 +380,8 @@ export async function handleClusterRoutes({
       const isCompetitor = Boolean(body.is_competitor ?? true);
       const folderId = Number(body.folder_id);
 
-      if (!pinId) {
-        return jsonResponse({ error: 'pin_id is required' }, 400);
+      if (!pinId || !/^\d{10,30}$/.test(pinId)) {
+        return jsonResponse({ error: 'Valid numeric pin_id (10-30 digits) is required' }, 400);
       }
       if (!Number.isInteger(folderId) || folderId <= 0) {
         return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid numeric folder_id is required to register a cluster seed.' }, 400);
@@ -704,66 +701,7 @@ export async function handleClusterRoutes({
     });
   }
 
-  // 11. GET /api/crawl-status
-  if (method === 'GET' && pathname === '/api/crawl-status') {
-    return jsonResponse({
-      is_crawling: false,
-      mode: 'github_actions_pipeline',
-      message: 'Managed in GitHub Actions'
-    });
-  }
-
-  // 12. GET /api/settings/cookie (Workspace-scoped SSOT; never returns raw cookies)
-  if (method === 'GET' && pathname === '/api/settings/cookie') {
-    const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
-    const { resolveActivePinterestCookie } = await import('../modules/workspaces/service.mjs');
-    const resolved = await resolveActivePinterestCookie(sql, { workspaceId: numericWid, env })
-      .catch(() => ({ hasCookie: false, source: 'none' }));
-    const hasCookie = Boolean(resolved?.hasCookie);
-    return jsonResponse({
-      workspace_id: numericWid,
-      has_cookie: hasCookie,
-      is_configured: hasCookie,
-      preview: hasCookie ? '[CONFIGURED]' : '',
-      source: hasCookie ? (resolved.source || 'workspace_settings') : 'none'
-    }, 200, -1);
-  }
-
-  // 13. POST /api/settings/cookie (Workspace-scoped SSOT; persists exclusively to workspace_settings)
-  if (method === 'POST' && pathname === '/api/settings/cookie') {
-    const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
-    const { saveWorkspaceCookie } = await import('../modules/workspaces/service.mjs');
-    const body = await request.json().catch(() => ({}));
-    if (body?.cookie !== undefined && body?.cookie !== null && typeof body.cookie !== 'string') {
-      return jsonResponse({
-        success: false,
-        error: 'INVALID_COOKIE_TYPE',
-        message: 'A valid Pinterest session cookie string (> 10 characters) is required.'
-      }, 400, -1);
-    }
-    const rawCookie = typeof body?.cookie === 'string' ? body.cookie.trim() : '';
-    const wsStatus = await saveWorkspaceCookie(sql, numericWid, rawCookie);
-    if (typeof invalidateEdgeCache === 'function') {
-      await Promise.all([
-        'settings',
-        'workspaces',
-        'keywords',
-        'creators',
-        ...(numericWid === DEFAULT_WORKSPACE_ID ? ['newborn'] : [])
-      ].map((scope) => Promise.resolve(invalidateEdgeCache(scope)).catch(() => {})));
-    }
-    return jsonResponse({
-      success: true,
-      workspace_id: numericWid,
-      has_cookie: Boolean(wsStatus?.has_cookie),
-      is_configured: Boolean(wsStatus?.is_configured),
-      preview: wsStatus?.has_cookie ? '[CONFIGURED]' : '',
-      source: 'workspace_settings',
-      note: `Cookie persisted to workspace ${numericWid} settings.`
-    }, 200, -1);
-  }
-
-  // 14. GET /api/discovery/typeahead
+  // 11. GET /api/discovery/typeahead
   if (pathname === '/api/discovery/typeahead') {
     if (method !== 'GET') {
       return methodNotAllowedResponse('GET, OPTIONS');

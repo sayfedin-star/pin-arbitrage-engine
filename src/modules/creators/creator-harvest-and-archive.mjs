@@ -602,13 +602,27 @@ export async function auditSweepCompetitor(sql, competitorIdOrUsername, options 
 
   const effectiveCookie = typeof options?.cookie === 'string' ? options.cookie : '';
   const disableGlobalCookieFallback = Boolean(options?.disableGlobalCookieFallback);
+  const rawWid = options?.workspaceId ?? options?.workspace_id ?? null;
+  const parsedWid = Number.isInteger(Number(rawWid)) && Number(rawWid) > 0 ? Number(rawWid) : null;
 
   // 1. Scrape fresh unauthenticated profile and record snapshot
   try {
-    const profileRes = await syncCompetitorProfile(sql, cleanUsername, effectiveCookie, { disableGlobalCookieFallback });
-    if (profileRes?.ok) {
+    const profileRes = await syncCompetitorProfile(sql, cleanUsername, effectiveCookie, {
+      disableGlobalCookieFallback,
+      ...(parsedWid !== null ? { workspaceId: parsedWid } : {})
+    });
+    if (profileRes?.pruned) {
+      return {
+        ok: true,
+        pruned: true,
+        deleted: true,
+        username: cleanUsername,
+        profile: profileRes
+      };
+    }
+    if (profileRes && (profileRes.ok || profileRes.id || profileRes.username)) {
       auditReport.profile_updated = true;
-      auditReport.profile = profileRes.profile;
+      auditReport.profile = profileRes.profile || profileRes;
     }
   } catch (err) {
     console.warn(`[auditSweep] syncCompetitorProfile notice:`, err.message);
@@ -682,21 +696,38 @@ export async function quickPulseCreator(sql, idOrUsername, cookie = '', options 
 
   const effectiveCookie = cookie || '';
   const disableGlobalCookieFallback = Boolean(options?.disableGlobalCookieFallback);
+  const rawWid = options?.workspaceId ?? options?.workspace_id ?? null;
+  const parsedWid = Number.isInteger(Number(rawWid)) && Number(rawWid) > 0 ? Number(rawWid) : null;
 
   let activeId = numericId;
-  const profilePromise = syncCompetitorProfile(sql, cleanUsername, effectiveCookie, { disableGlobalCookieFallback });
-  const boardsPromise = activeId ? syncCompetitorBoards(sql, activeId, cleanUsername, effectiveCookie) : Promise.resolve(null);
+  const profilePromise = syncCompetitorProfile(sql, cleanUsername, effectiveCookie, {
+    disableGlobalCookieFallback,
+    ...(parsedWid !== null ? { workspaceId: parsedWid } : {})
+  });
+  const boardsPromise = activeId
+    ? syncCompetitorBoards(sql, activeId, cleanUsername, effectiveCookie, { disableGlobalCookieFallback }).catch(() => null)
+    : Promise.resolve(null);
 
   const [profileRes, initialBoardsRes] = await Promise.all([
     profilePromise,
     boardsPromise
   ]);
 
+  if (profileRes?.pruned) {
+    return {
+      ok: true,
+      pruned: true,
+      deleted: true,
+      username: cleanUsername,
+      profile: profileRes
+    };
+  }
+
   let boardsRes = initialBoardsRes;
   if (!boardsRes) {
     activeId = profileRes?.id || (await resolveNumericCompetitorId(sql, cleanUsername));
     if (activeId) {
-      boardsRes = await syncCompetitorBoards(sql, activeId, cleanUsername, effectiveCookie).catch(() => null);
+      boardsRes = await syncCompetitorBoards(sql, activeId, cleanUsername, effectiveCookie, { disableGlobalCookieFallback }).catch(() => null);
     }
   }
 
@@ -852,6 +883,7 @@ export async function deepHarvestCreator(
   {
     cookie = '',
     disableGlobalCookieFallback = false,
+    workspaceId = null,
     env = null,
     maxPinRefresh = 20,
     maxPages = 500,
@@ -861,7 +893,20 @@ export async function deepHarvestCreator(
     signal = null
   } = {}
 ) {
-  const pulse = await quickPulseCreator(sql, idOrUsername, cookie, { disableGlobalCookieFallback });
+  const pulse = await quickPulseCreator(sql, idOrUsername, cookie, {
+    disableGlobalCookieFallback,
+    ...(workspaceId !== null && workspaceId !== undefined ? { workspaceId } : {})
+  });
+  if (pulse?.pruned) {
+    return {
+      ok: true,
+      mode: 'deep-harvest',
+      pruned: true,
+      deleted: true,
+      username: pulse.username,
+      profile: pulse.profile
+    };
+  }
   const numericId = pulse.creator_id;
   const cleanUsername = pulse.username;
 
@@ -901,7 +946,7 @@ export async function deepHarvestCreator(
         if (!p) break;
         try {
           const live = await fetchPinFromPinResource(p.pin_id);
-          if (live && live.saves > 0) {
+          if (live && live.saves != null && Number.isFinite(Number(live.saves)) && Number(live.saves) >= 0) {
             // [INVARIANT: FOUR-PILLAR-SYNC-PARITY]
             await syncPinAcrossAllFourPillars({
               sql,

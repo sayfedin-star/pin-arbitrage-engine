@@ -1264,7 +1264,6 @@ async function run({ sql: dbSql, signal = null } = {}) {
     const fullAccounts = [];
 
     for (const acc of myAccounts) {
-      // [INVARIANT-LOCK: DO NOT REMOVE - ENFORCED BY verify_regression_locks.mjs] Lock 7: Lightweight Creator Pulse Fast-Path Bypass
       const legacyPulseOnly = acc.tracking_mode === 'pulse_only' || (acc.profile_pulse_only ?? acc.metadata?.profile_pulse_only) === true;
       const effectiveMode = resolveEffectiveCreatorTrackingMode(acc, watchlistModeMap);
       const isPulseOnly = effectiveMode.source === 'workspace_watchlist' ? effectiveMode.isPulseOnly : legacyPulseOnly;

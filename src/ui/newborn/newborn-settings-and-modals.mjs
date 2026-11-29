@@ -307,7 +307,7 @@ export function getNewbornSettingsAndModalsHtml() {
                 <input type="text"
                        required
                        x-model="basketCampaignForm.newName"
-                       placeholder="e.g. Fall Soup Recipes 2026"
+                       placeholder="e.g. Seasonal Home Trends 2026"
                        class="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-[#27272A] bg-slate-50 dark:bg-[#121215] text-slate-900 dark:text-[#FAFAFA] focus:outline-none focus:ring-2 focus:ring-rose-500" />
               </label>
             </template>
@@ -335,7 +335,7 @@ export function getNewbornSettingsAndModalsHtml() {
               <div class="flex items-center gap-1.5 flex-wrap">
                 <template x-for="n in [10, 20, 30, 50]" :key="n">
                   <button type="button"
-                          @click="basketCampaignForm.serpTopN = n"
+                          @click="basketCampaignForm.serpTopN = n; basketCampaignForm.serpTopNModified = true"
                           class="px-3 py-1.5 rounded-lg text-xs font-mono font-semibold border transition cursor-pointer"
                           :class="Number(basketCampaignForm.serpTopN) === n ? 'bg-rose-600 border-rose-600 text-white' : 'bg-slate-50 dark:bg-[#121215] border-slate-200 dark:border-[#27272A] text-slate-700 dark:text-[#E4E4E7]'"
                           x-text="'Top ' + n"></button>
@@ -344,6 +344,7 @@ export function getNewbornSettingsAndModalsHtml() {
                        min="5"
                        max="100"
                        x-model.number="basketCampaignForm.serpTopN"
+                       @input="basketCampaignForm.serpTopNModified = true"
                        aria-label="Custom Top N Daily count"
                        class="w-20 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-[#27272A] bg-slate-50 dark:bg-[#121215] text-xs font-mono tabular-nums" />
               </div>

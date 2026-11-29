@@ -97,6 +97,117 @@
     return Math.round(num).toLocaleString('en-US');
   }
 
+  var HTML_NAMED_ENTITIES = {
+    amp: '&',
+    lt: '<',
+    gt: '>',
+    quot: '"',
+    apos: "'",
+    nbsp: ' '
+  };
+
+  function decodeHtmlEntities(raw) {
+    var str = String(raw == null ? '' : raw);
+    if (!str || str.indexOf('&') === -1) return str;
+    return str.replace(/&(#x[0-9a-f]+|#[0-9]+|[a-z]+);/gi, function(full, body) {
+      var lower = String(body || '').toLowerCase();
+      if (lower.indexOf('#x') === 0) {
+        var hexCode = parseInt(lower.slice(2), 16);
+        if (Number.isFinite(hexCode) && hexCode > 0 && hexCode <= 0x10ffff) {
+          try { return String.fromCodePoint(hexCode); } catch (_) { return full; }
+        }
+        return full;
+      }
+      if (lower.charAt(0) === '#') {
+        var decCode = parseInt(lower.slice(1), 10);
+        if (Number.isFinite(decCode) && decCode > 0 && decCode <= 0x10ffff) {
+          try { return String.fromCodePoint(decCode); } catch (_) { return full; }
+        }
+        return full;
+      }
+      return Object.prototype.hasOwnProperty.call(HTML_NAMED_ENTITIES, lower)
+        ? HTML_NAMED_ENTITIES[lower]
+        : full;
+    });
+  }
+
+  function createRequestGate() {
+    var seq = 0;
+    var activeController = null;
+    return {
+      next: function() {
+        seq += 1;
+        var mySeq = seq;
+        if (activeController && typeof activeController.abort === 'function') {
+          try { activeController.abort(); } catch (_) {}
+        }
+        activeController = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        var sig = activeController ? activeController.signal : undefined;
+        return {
+          seq: mySeq,
+          signal: sig,
+          isCurrent: function() {
+            return mySeq === seq && !(sig && sig.aborted);
+          },
+          abort: function() {
+            if (mySeq === seq && activeController && typeof activeController.abort === 'function') {
+              try { activeController.abort(); } catch (_) {}
+            }
+          }
+        };
+      },
+      abort: function() {
+        seq += 1;
+        if (activeController && typeof activeController.abort === 'function') {
+          try { activeController.abort(); } catch (_) {}
+        }
+        activeController = null;
+      },
+      currentSeq: function() {
+        return seq;
+      }
+    };
+  }
+
+  function createModalStack() {
+    var stack = [];
+    return {
+      push: function(id, onClose) {
+        if (!id) return;
+        stack = stack.filter(function(entry) { return entry.id !== id; });
+        stack.push({ id: id, onClose: typeof onClose === 'function' ? onClose : null });
+      },
+      pop: function(id) {
+        if (!stack.length) return null;
+        if (id) {
+          var idx = -1;
+          for (var i = stack.length - 1; i >= 0; i--) {
+            if (stack[i].id === id) { idx = i; break; }
+          }
+          if (idx === -1) return null;
+          return stack.splice(idx, 1)[0] || null;
+        }
+        return stack.pop() || null;
+      },
+      closeTop: function() {
+        var top = stack.pop();
+        if (top && typeof top.onClose === 'function') {
+          top.onClose();
+        }
+        return top || null;
+      },
+      peek: function() {
+        return stack.length ? stack[stack.length - 1] : null;
+      },
+      size: function() {
+        return stack.length;
+      },
+      clear: function() {
+        stack = [];
+      }
+    };
+  }
+
   function formatUniversalAge(daysOrDate) {
     if (daysOrDate === null || daysOrDate === undefined || daysOrDate === '') return '—';
     var days = null;
@@ -112,7 +223,7 @@
     }
     if (days === null || !Number.isFinite(days)) return '—';
     if (days < 0) days = 0;
-    if (days >= 365) return (days / 365).toFixed(1) + 'y';
+    if (days >= 365) return (days / 365.25).toFixed(1) + 'y';
     return Math.round(days) + 'd';
   }
 
@@ -192,20 +303,84 @@
     delete opts.retryDelay;
 
     function createAttemptSignal() {
-      var timeoutSig;
+      var timerId = null;
+      var cleanupFn = function() {};
+      var timeoutSig = null;
+
       if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
         timeoutSig = AbortSignal.timeout(timeoutMs);
       } else if (typeof AbortController !== 'undefined') {
-        var controller = new AbortController();
-        setTimeout(function() {
-          try { controller.abort(new Error('Request timed out after ' + timeoutMs + 'ms')); } catch (_) {}
+        var timeoutController = new AbortController();
+        timerId = setTimeout(function() {
+          timerId = null;
+          try { timeoutController.abort(new Error('Request timed out after ' + timeoutMs + 'ms')); } catch (_) {}
         }, timeoutMs);
-        timeoutSig = controller.signal;
+        timeoutSig = timeoutController.signal;
+        cleanupFn = function() {
+          if (timerId !== null) {
+            clearTimeout(timerId);
+            timerId = null;
+          }
+        };
       }
-      if (callerSignal && timeoutSig && typeof AbortSignal !== 'undefined' && typeof AbortSignal.any === 'function') {
-        return AbortSignal.any([callerSignal, timeoutSig]);
+
+      if (callerSignal && timeoutSig) {
+        if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.any === 'function') {
+          return { signal: AbortSignal.any([callerSignal, timeoutSig]), cleanup: cleanupFn };
+        }
+        if (typeof AbortController !== 'undefined') {
+          var combined = new AbortController();
+          var onCallerAbort = function() { try { combined.abort(callerSignal.reason); } catch (_) {} };
+          var onTimeoutAbort = function() { try { combined.abort(timeoutSig.reason); } catch (_) {} };
+          if (callerSignal.aborted) {
+            onCallerAbort();
+          } else {
+            callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+          }
+          if (timeoutSig.aborted) {
+            onTimeoutAbort();
+          } else {
+            timeoutSig.addEventListener('abort', onTimeoutAbort, { once: true });
+          }
+          var prevCleanup = cleanupFn;
+          return {
+            signal: combined.signal,
+            cleanup: function() {
+              prevCleanup();
+              try { callerSignal.removeEventListener('abort', onCallerAbort); } catch (_) {}
+              try { timeoutSig.removeEventListener('abort', onTimeoutAbort); } catch (_) {}
+            }
+          };
+        }
       }
-      return callerSignal || timeoutSig;
+      return { signal: callerSignal || timeoutSig, cleanup: cleanupFn };
+    }
+
+    function abortAwareSleep(ms) {
+      return new Promise(function(resolve, reject) {
+        if (callerSignal && callerSignal.aborted) {
+          var abortErr = new Error('The operation was aborted.');
+          abortErr.name = 'AbortError';
+          reject(abortErr);
+          return;
+        }
+        var onAbort = null;
+        var tid = setTimeout(function() {
+          if (callerSignal && onAbort) {
+            try { callerSignal.removeEventListener('abort', onAbort); } catch (_) {}
+          }
+          resolve();
+        }, ms);
+        if (callerSignal) {
+          onAbort = function() {
+            clearTimeout(tid);
+            var abortErr = new Error('The operation was aborted.');
+            abortErr.name = 'AbortError';
+            reject(abortErr);
+          };
+          callerSignal.addEventListener('abort', onAbort, { once: true });
+        }
+      });
     }
 
     var rawRes;
@@ -216,8 +391,8 @@
 
     while (true) {
       var attemptOpts = Object.assign({}, opts);
-      var sig = createAttemptSignal();
-      if (sig) attemptOpts.signal = sig;
+      var attemptSig = createAttemptSignal();
+      if (attemptSig.signal) attemptOpts.signal = attemptSig.signal;
       parsedData = null;
       rawText = '';
       isJson = false;
@@ -225,13 +400,14 @@
       try {
         rawRes = await win.fetch(url, attemptOpts);
       } catch (networkErr) {
+        attemptSig.cleanup();
         if (callerSignal && callerSignal.aborted) {
           throw networkErr;
         }
         var isTimeout = Boolean(networkErr && (networkErr.name === 'TimeoutError' || /timeout|aborted/i.test(String(networkErr.message || ''))));
         if (attempt < maxRetries) {
           attempt++;
-          await new Promise(function(r) { setTimeout(r, retryDelay); });
+          await abortAwareSleep(retryDelay);
           continue;
         }
         if (isTimeout) {
@@ -240,24 +416,28 @@
         throw networkErr;
       }
 
-      var contentType = (rawRes.headers && typeof rawRes.headers.get === 'function' && rawRes.headers.get('content-type')) || '';
-      isJson = contentType.indexOf('application/json') !== -1;
+      try {
+        var contentType = (rawRes.headers && typeof rawRes.headers.get === 'function' && rawRes.headers.get('content-type')) || '';
+        isJson = contentType.indexOf('application/json') !== -1;
 
-      if (isJson) {
-        try {
-          parsedData = await rawRes.json();
-        } catch (jsonErr) {
-          parsedData = {
-            success: false,
-            ok: false,
-            error: 'Failed to parse JSON response: ' + jsonErr.message,
-            status: rawRes.status
-          };
+        if (isJson) {
+          try {
+            parsedData = await rawRes.json();
+          } catch (jsonErr) {
+            parsedData = {
+              success: false,
+              ok: false,
+              error: 'Failed to parse JSON response: ' + jsonErr.message,
+              status: rawRes.status
+            };
+          }
+        } else {
+          try {
+            rawText = await rawRes.text();
+          } catch (_) {}
         }
-      } else {
-        try {
-          rawText = await rawRes.text();
-        } catch (_) {}
+      } finally {
+        attemptSig.cleanup();
       }
 
       var isAuth503 = rawRes.status === 503 && (
@@ -267,7 +447,7 @@
 
       if (!rawRes.ok && !isAuth503 && (rawRes.status === 502 || rawRes.status === 503 || rawRes.status === 504) && attempt < maxRetries) {
         attempt++;
-        await new Promise(function(r) { setTimeout(r, retryDelay); });
+        await abortAwareSleep(retryDelay);
         continue;
       }
       break;
@@ -306,7 +486,7 @@
       }
     }
 
-    return {
+    var wrapper = {
       ok: rawRes.ok,
       status: rawRes.status,
       statusText: rawRes.statusText,
@@ -318,8 +498,9 @@
       raw: rawRes,
       json: async function() { return parsedData; },
       text: async function() { return rawText || (typeof parsedData === 'string' ? parsedData : JSON.stringify(parsedData)); },
-      clone: function() { return typeof rawRes.clone === 'function' ? rawRes.clone() : this; }
+      clone: function() { return Object.assign({}, wrapper); }
     };
+    return wrapper;
   }
 
   // 4. Pin Image Resolution & Fallback Ladder
@@ -342,25 +523,47 @@
     return url.replace(/\/(236x|474x|564x|736x|1200x)\//, '/originals/');
   }
 
+  var PIN_IMG_LADDER_DOWN = ['/1200x/', '/736x/', '/564x/', '/474x/', '/originals/'];
+  var PIN_IMG_LADDER_UP = ['/236x/', '/474x/', '/736x/', '/originals/'];
+
   function handlePinImgError(img) {
     if (!img) return;
-    var currentSrc = img.src || '';
+    var currentSrc = String(img.src || '');
+    if (!img._paeTriedUrls) img._paeTriedUrls = {};
+    if (currentSrc) img._paeTriedUrls[currentSrc] = true;
     img._errStep = (img._errStep || 0) + 1;
-    if (img._errStep > 4 || currentSrc.indexOf('pinimg.com') === -1) {
+    if (img.dataset) img.dataset.paeImgFallbackStep = String(img._errStep);
+
+    if (img._errStep > 5 || currentSrc.indexOf('pinimg.com') === -1 || currentSrc === SVG_PLACEHOLDER) {
       img.onerror = null;
       img.src = SVG_PLACEHOLDER;
       return;
     }
-    if (currentSrc.indexOf('/236x/') !== -1) {
-      img.src = currentSrc.replace('/236x/', '/474x/');
-    } else if (currentSrc.indexOf('/474x/') !== -1) {
-      img.src = currentSrc.replace('/474x/', '/736x/');
-    } else if (currentSrc.indexOf('/736x/') !== -1) {
-      img.src = currentSrc.replace('/736x/', '/originals/');
-    } else {
-      img.onerror = null;
-      img.src = SVG_PLACEHOLDER;
+
+    var ladder = (currentSrc.indexOf('/236x/') !== -1 || currentSrc.indexOf('/474x/') !== -1)
+      ? PIN_IMG_LADDER_UP
+      : PIN_IMG_LADDER_DOWN;
+    var curIdx = -1;
+    for (var i = 0; i < ladder.length; i++) {
+      if (currentSrc.indexOf(ladder[i]) !== -1) {
+        curIdx = i;
+        break;
+      }
     }
+
+    if (curIdx !== -1) {
+      for (var j = curIdx + 1; j < ladder.length; j++) {
+        var candidate = currentSrc.replace(ladder[curIdx], ladder[j]);
+        if (candidate !== currentSrc && !img._paeTriedUrls[candidate]) {
+          img._paeTriedUrls[candidate] = true;
+          img.src = candidate;
+          return;
+        }
+      }
+    }
+
+    img.onerror = null;
+    img.src = SVG_PLACEHOLDER;
   }
 
   // 5. Non-Blocking Toast Helper
@@ -676,7 +879,7 @@
         return false;
       }
       showPaeToast('Campaign folder deleted.', 'success');
-      if (win.location) win.location.href = '/folders';
+      if (win.location) win.location.href = '/campaigns';
       return true;
     } catch (err) {
       showPaeToast('Network error deleting folder: ' + (err && err.message ? err.message : 'Unknown error'), 'error');
@@ -687,6 +890,7 @@
   // 7. Export Globals (window.PAE, window.PAEFormatters, window.safeApiFetch, window.apiFetch)
   var sharedFormatters = {
     escapeHtml: escapeHtml,
+    decodeHtmlEntities: decodeHtmlEntities,
     safeUrl: safeUrl,
     safeColor: safeColor,
     sanitizeCsvCell: sanitizeCsvCell,
@@ -705,14 +909,18 @@
   win.PAE = Object.assign({}, win.PAE || {}, sharedFormatters, {
     apiFetch: safeApiFetch,
     safeApiFetch: safeApiFetch,
+    createRequestGate: createRequestGate,
+    createModalStack: createModalStack,
     resolvePinImageUrl: resolvePinImageUrl,
     resolveHdImageUrl: resolveHdImageUrl,
     resolveLosslessImageUrl: resolveLosslessImageUrl,
     handlePinImgError: handlePinImgError,
     toast: showPaeToast,
+    showToast: showPaeToast,
     confirm: confirmPaeAction,
     confirmDeleteFolder: confirmDeleteFolderAction,
     copyText: copyTextAction,
+    copyToClipboard: copyTextAction,
     downloadCsv: downloadCsvAction,
     toggleTheme: toggleThemeAction,
     toggleSidebar: toggleSidebarAction

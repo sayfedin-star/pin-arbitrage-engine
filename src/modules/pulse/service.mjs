@@ -34,7 +34,8 @@ import {
   isPlaceholderColor,
   safeNullableNum,
   fastNum,
-  activePinSortComparator,
+  makeActivePinSortComparator,
+  SKELETON_REPIN_MIN_THRESHOLD,
   mergePinIntoMap
 } from './pulse-normalizers.mjs';
 import {
@@ -97,9 +98,11 @@ export {
  */
 export async function getGlobal24hPulseService(sql, env, options = {}) {
   const folderId = options.folderId || options.folder_id || 'all';
-  const windowParam = String(options.window || '24h').toLowerCase();
+  const rawWindow = String(options.window || '24h').toLowerCase();
+  const windowParam = ['24h', '5d', '7d', '10d', '15d', '30d'].includes(rawWindow) ? rawWindow : '24h';
   const forceRefresh = Boolean(options.forceRefresh || options.force_refresh);
-  const minAudience = Number(options.minAudience || options.min_audience || 0);
+  const parsedMinAudience = Number(options.minAudience ?? options.min_audience ?? 0);
+  const minAudience = Number.isFinite(parsedMinAudience) && parsedMinAudience > 0 ? parsedMinAudience : 0;
   const bypassCache = Boolean(options.bypassCache || options.skipCache);
   const testId = options.testId ? String(options.testId).trim() : '';
 
@@ -119,10 +122,6 @@ export async function getGlobal24hPulseService(sql, env, options = {}) {
     if (pulseForceRefreshCooldown.has(cacheKey)) {
       effectiveRefresh = false;
     }
-  }
-
-  if (!bypassCache && effectiveRefresh) {
-    pulseForceRefreshCooldown.set(cacheKey, Date.now());
   }
 
   const computePulsePayload = async () => {
@@ -149,7 +148,7 @@ export async function getGlobal24hPulseService(sql, env, options = {}) {
       queryGuidedCapsules(sql, folderIdNum, wid),
       queryBreakoutCreators(sql, folderIdNum, wid),
       queryWinnersAndDomains(sql, wid, folderIdNum),
-      queryViralCreatorPins(sql, folderIdNum, wid).catch(() => {
+      queryViralCreatorPins(sql, folderIdNum, wid, windowParam).catch(() => {
         degraded = true;
         return [];
       }),
@@ -288,7 +287,7 @@ export async function getGlobal24hPulseService(sql, env, options = {}) {
       // [INVARIANT: ANTI-HYDRATION-SPIKE-REPINS]
       // Zero out delta_repins_24h if 0-repin or skeleton-to-lifetime hydration jump is detected
       const isPostMergeSkeletonRepinJump =
-        (p.repin_count >= 20 && p.delta_repins_24h >= p.repin_count && p.daily_save_velocity === 0 && p.delta_saves_24h === 0) ||
+        (p.repin_count >= SKELETON_REPIN_MIN_THRESHOLD && p.delta_repins_24h >= p.repin_count && p.daily_save_velocity === 0 && p.delta_saves_24h === 0) ||
         (
           p.repin_count >= 200 &&
           p.delta_repins_24h >= 150 &&
@@ -322,9 +321,12 @@ export async function getGlobal24hPulseService(sql, env, options = {}) {
       } else if (windowParam === '10d') {
         windowSavesGain = (p.gains_10d > effectiveSaves24h) ? p.gains_10d : effectiveSaves24h;
         effectiveMomentum = (effective24hGain > p.gains_10d) ? effective24hGain : p.gains_10d;
-      } else if (windowParam === '15d') {
-        windowSavesGain = (p.gains_15d > effectiveSaves24h) ? p.gains_15d : effectiveSaves24h;
-        effectiveMomentum = (effective24hGain > p.gains_15d) ? effective24hGain : p.gains_15d;
+      } else if (windowParam === '15d' || windowParam === '30d') {
+        const gainLong = windowParam === '30d'
+          ? Math.max(p.gains_15d || 0, p.gains_30d || 0)
+          : (p.gains_15d || 0);
+        windowSavesGain = (gainLong > effectiveSaves24h) ? gainLong : effectiveSaves24h;
+        effectiveMomentum = (effective24hGain > gainLong) ? effective24hGain : gainLong;
       } else {
         const momFallback = p.daily_save_velocity + (p.delta_repins_24h * 0.5);
         effectiveMomentum = (momFallback > effective24hGain) ? momFallback : effective24hGain;
@@ -419,14 +421,16 @@ export async function getGlobal24hPulseService(sql, env, options = {}) {
       p.folders = folders;
       p.url_leverage_ratio = urlLeverageRatio;
       p.keyword_text = p.keywords[0]?.keyword_text || '';
-      p.is_hydrated = Boolean(p.image_url || (p.title && !isSyntheticGarbageTitle(p.title)));
+      p.is_hydrated = typeof p.db_is_hydrated === 'boolean'
+        ? p.db_is_hydrated
+        : Boolean(p.image_url || (p.title && !isSyntheticGarbageTitle(p.title)));
       p.is_hydrated_int = p.is_hydrated ? 1 : 0;
 
       allActivePins.push(p);
     }
 
-    // Sort All Active Pins by Hydration Status, Unified 24h Gain then Momentum
-    allActivePins.sort(activePinSortComparator);
+    // Sort All Active Pins by Hydration Status and active timeframe window comparator
+    allActivePins.sort(makeActivePinSortComparator(windowParam));
 
     // Phase B: N-Gram Crossover Mining, Inverted Indices & Telemetry Accumulation
     const {
@@ -442,7 +446,7 @@ export async function getGlobal24hPulseService(sql, env, options = {}) {
       tagNormToPinsMap,
       pairTagMap,
       tripletTagMap
-    } = mineNgramCrossoversAndIndices(allActivePins, windowParam, allowZeroGainFallback);
+    } = mineNgramCrossoversAndIndices(allActivePins, windowParam, allowZeroGainFallback, singleTagMap);
 
     // Phase C: Feed Partitioning, Crossover Formatting, Creators, Bridges, Vacuums & Hidden Gems
     const {

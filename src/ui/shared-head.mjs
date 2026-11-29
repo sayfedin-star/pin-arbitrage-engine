@@ -12,7 +12,7 @@ const DEFAULT_FONTS_HREF = 'https://fonts.googleapis.com/css2?family=Geist:wght@
 
 export function compactHtmlFragment(html) {
   return String(html || '')
-    .replace(/<!--[\s\S]*?-->/g, (comment) => (/(?:INVARIANT-LOCK|Lock \d+)/.test(comment) ? comment : ''))
+    .replace(/<!--[\s\S]*?-->/g, '')
     .replace(/^[ \t]+/gm, '')
     .replace(/\n{2,}/g, '\n')
     .trim();

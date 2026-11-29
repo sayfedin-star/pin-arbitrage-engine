@@ -54,9 +54,9 @@ export async function getCompetitorDetail(sql, competitorIdOrUsername, { generat
     }
   }
 
-  // Step 2: Fallback lookup by username
+  // Step 2: Fallback lookup by username (case-insensitive)
   if (!profile && cleanUsername) {
-    const [pByUsername] = await sql`SELECT * FROM competitor_profiles WHERE username = ${cleanUsername} LIMIT 1;`;
+    const [pByUsername] = await sql`SELECT * FROM competitor_profiles WHERE LOWER(username) = ${cleanUsername} LIMIT 1;`;
     if (pByUsername) {
       profile = pByUsername;
       numericId = profile.id;
@@ -124,7 +124,7 @@ export async function getCompetitorDetail(sql, competitorIdOrUsername, { generat
       return rawBoards.map((b, idx) => ({
         id: idx + 1,
         competitor_id: compId,
-        board_id: 'cb-' + (idx + 1),
+        board_id: null,
         name: b.name,
         url: `https://www.pinterest.com/${cleanUsername || profile.username}/${encodeURIComponent(b.name.toLowerCase().replace(/\s+/g, '-'))}/`,
         pin_count: b.pin_count,
@@ -793,10 +793,11 @@ export async function listCompetitorAccountPins(sql, competitorIdOrUsername, {
   scope = 'official'
 } = {}) {
   let cleanUsername = username ? normalizePinterestUsername(username) : null;
-  let numericId = parseInt(competitorIdOrUsername, 10);
+  const rawCompArg = String(competitorIdOrUsername ?? '').trim().replace(/^serp_/i, '');
+  let numericId = /^\d+$/.test(rawCompArg) ? parseInt(rawCompArg, 10) : NaN;
   let primaryDomain = '';
   if (!cleanUsername && (isNaN(numericId) || !numericId)) {
-    cleanUsername = normalizePinterestUsername(competitorIdOrUsername);
+    cleanUsername = normalizePinterestUsername(rawCompArg);
     numericId = null;
   }
 
@@ -1876,7 +1877,9 @@ export async function listCompetitorAccountPins(sql, competitorIdOrUsername, {
       const parsedDate = rawCreatedDate ? new Date(rawCreatedDate) : null;
       const hasValidDate = Boolean(parsedDate && !isNaN(parsedDate.getTime()));
       const ageDays = hasValidDate ? Math.max(1, Math.round((now - parsedDate.getTime()) / 86400000)) : null;
-      const stage = computePinStage(velocity, 0, ageDays);
+      const rawDelta24h = (r.delta_saves_24h !== null && r.delta_saves_24h !== undefined && r.delta_saves_24h !== '') ? Number(r.delta_saves_24h) : NaN;
+      const deltaSaves24hVal = Number.isFinite(rawDelta24h) ? Number(rawDelta24h.toFixed(1)) : null;
+      const stage = computePinStage(velocity, deltaSaves24hVal ?? 0, ageDays);
 
       return {
         ...r,
@@ -1887,10 +1890,7 @@ export async function listCompetitorAccountPins(sql, competitorIdOrUsername, {
         comments: Number(r.comment_count || 0),
         share_count: Number(r.share_count || 0),
         velocity: Number(velocity.toFixed(1)),
-        delta_saves_24h: (() => {
-          const raw = (r.delta_saves_24h !== null && r.delta_saves_24h !== undefined && r.delta_saves_24h !== '') ? Number(r.delta_saves_24h) : NaN;
-          return Number.isFinite(raw) ? Number(raw.toFixed(1)) : null;
-        })(),
+        delta_saves_24h: deltaSaves24hVal,
         delta_repins_24h: Number(r.delta_repins_24h || 0),
         age_days: ageDays,
         stage,
@@ -2121,22 +2121,24 @@ export async function listArchivedPins(sql, {
     const curRepins = Number.isFinite(curRepinsNum) ? Math.max(0, curRepinsNum) : 0;
 
     const deltaSaves = (p.delta_saves_24h !== null && p.delta_saves_24h !== undefined && p.delta_saves_24h !== '' && Number.isFinite(Number(p.delta_saves_24h)))
-      ? Math.max(0, Math.round(Number(p.delta_saves_24h)))
+      ? Math.round(Number(p.delta_saves_24h))
       : null;
     const deltaRepins = p.delta_repins_24h != null && Number.isFinite(Number(p.delta_repins_24h))
-      ? Math.max(0, Math.round(Number(p.delta_repins_24h)))
+      ? Math.round(Number(p.delta_repins_24h))
       : (p.daily_repin_velocity != null && Number.isFinite(Number(p.daily_repin_velocity))
-        ? Math.max(0, Math.round(Number(p.daily_repin_velocity)))
+        ? Math.round(Number(p.daily_repin_velocity))
         : 0);
     const gains5d = p.gains_5d != null && Number.isFinite(Number(p.gains_5d))
-      ? Math.max(0, Math.round(Number(p.gains_5d)))
+      ? Math.round(Number(p.gains_5d))
       : null;
     const gains7d = p.gains_7d != null && Number.isFinite(Number(p.gains_7d))
-      ? Math.max(0, Math.round(Number(p.gains_7d)))
+      ? Math.round(Number(p.gains_7d))
       : null;
 
-    const deltaSaves3d = gains5d ?? deltaSaves;
-    const deltaSaves7d = gains7d ?? gains5d ?? deltaSaves;
+    const deltaSaves3d = p.delta_saves_3d != null && Number.isFinite(Number(p.delta_saves_3d))
+      ? Math.round(Number(p.delta_saves_3d))
+      : null;
+    const deltaSaves7d = gains7d ?? null;
 
     const pinStage = computePinStage(velocity, deltaSaves ?? 0, ageDays);
 

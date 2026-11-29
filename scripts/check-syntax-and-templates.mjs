@@ -22,7 +22,6 @@ import { getKeywordsPageHtml } from '../src/ui/keywords/index.mjs';
 import { getPinDetailPageHtml } from '../src/ui/pin-details/index.mjs';
 import { getCampaignFoldersPageHtml } from '../src/ui/folders/index.mjs';
 import { getDomainsPageHtml } from '../src/ui/domains/index.mjs';
-import { getPulsePageHtml } from '../src/ui/pulse/index.mjs';
 import { getNewbornPageHtml } from '../src/ui/newborn/index.mjs';
 import { getRadarPageHtml } from '../src/ui/radar/index.mjs';
 import { getWatchlistPageHtml } from '../src/ui/watchlist/index.mjs';
@@ -295,11 +294,11 @@ export function runSyntaxAndTemplateChecks(rootDir = process.cwd()) {
     ['campaign-folders-ui', getCampaignFoldersPageHtml()],
     ['campaign-folders-ui (settings)', foldersSettingsHtml],
     ['domains-ui', getDomainsPageHtml('example.com')],
-    ['pulse-ui', getPulsePageHtml()],
     ['newborn-ui', getNewbornPageHtml()],
     ['newborn-ui (folder-scoped)', getNewbornPageHtml('test_folder_123')],
     ['newborn-ui (settings)', getNewbornPageHtml('', 'settings')],
     ['radar-ui', getRadarPageHtml()],
+    ['radar-ui (folder-scoped)', getRadarPageHtml('pulse', 'test_folder_123')],
     ['watchlist-ui', getWatchlistPageHtml()],
     ['settings-ui', getSettingsPageHtml()]
   ];

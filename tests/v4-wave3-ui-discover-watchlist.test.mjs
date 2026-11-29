@@ -821,7 +821,7 @@ test('Phase 1.5b regression: getNewbornOverview, enqueueNewbornRun, runNewbornAu
   assert.ok(queriedWorkspaceCookieIds.includes(2), 'enqueueNewbornRun & runNewbornAutoCycle must resolve cookie for workspace_id = 2');
   assert.equal(appSettingsCookieQueriedDuringWs2Run, false, 'Workspace 2 background runs must NEVER fall back to WS1 global app_settings cookie');
 
-  // 3. Legacy POST/DELETE /api/newborn/cookie from workspaceId = 2 must NOT overwrite or wipe WS1 global cookie
+  // 3. Legacy POST/DELETE /api/newborn/cookie is retired in Wave 5 (returns null/404) and never mutates WS1 global cookie
   const ws2Secret = '_pinterest_sess=WS2_LEGACY_ROUTE_COOKIE_22222222; _auth=1';
   const jsonResponse = (payload, status = 200) => ({ status, payload });
   const postLegacyWs2 = await handleNewbornRoutes({
@@ -838,9 +838,8 @@ test('Phase 1.5b regression: getNewbornOverview, enqueueNewbornRun, runNewbornAu
     methodNotAllowedResponse: () => ({ status: 405 }),
     invalidateEdgeCache: async () => {}
   });
-  assert.equal(postLegacyWs2.status, 200);
-  assert.equal(wsCookies.get(2), ws2Secret);
-  assert.equal(JSON.stringify(appSettings.get('newborn_pinterest_cookie')).includes('WS1_GLOBAL_ONLY_SECRET_1111111111'), true, 'POST /api/newborn/cookie from WS2 must NOT overwrite WS1 global cookie');
+  assert.equal(postLegacyWs2.status, 404, 'Retired /api/newborn/cookie POST must return 404');
+  assert.equal(JSON.stringify(appSettings.get('newborn_pinterest_cookie')).includes('WS1_GLOBAL_ONLY_SECRET_1111111111'), true, 'WS1 global cookie must remain untouched');
 
   const delLegacyWs2 = await handleNewbornRoutes({
     pathname: '/api/newborn/cookie',
@@ -856,9 +855,8 @@ test('Phase 1.5b regression: getNewbornOverview, enqueueNewbornRun, runNewbornAu
     methodNotAllowedResponse: () => ({ status: 405 }),
     invalidateEdgeCache: async () => {}
   });
-  assert.equal(delLegacyWs2.status, 200);
-  assert.equal(wsCookies.has(2), false);
-  assert.equal(appSettings.has('newborn_pinterest_cookie'), true, 'DELETE /api/newborn/cookie from WS2 must NOT wipe WS1 global cookie');
+  assert.equal(delLegacyWs2.status, 404, 'Retired /api/newborn/cookie DELETE must return 404');
+  assert.equal(appSettings.has('newborn_pinterest_cookie'), true, 'WS1 global cookie must remain untouched');
 });
 
 test('Phase 1.5b regression: GET /api/domains?limit=60&workspace_scope=1 returns a workspace-watchlisted domain ranked below #60 globally', async () => {

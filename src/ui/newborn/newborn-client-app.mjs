@@ -33,7 +33,7 @@ export function getNewbornClientAppScript() {
             related_pin_snowball: { enabled: false, max_pages: 8, page_size: 25, target_pins: 200 }
           },
           snowball: { enabled: false, max_hops: 1, seed_cap: 10, min_seed_golden_score: 65 },
-          hydration: { enable_pidgets_pretriage: true, max_pin_hydrations_per_run: 500, max_user_hydrations_per_run: 50, auto_fetch_accounts: true }
+          hydration: { enable_pidgets_pretriage: true, max_pin_hydrations_per_run: 500, max_user_hydrations_per_run: 50, auto_fetch_accounts: false }
         },
         qualification: {
           age_window_preset: '30d',
@@ -160,6 +160,7 @@ export function getNewbornClientAppScript() {
           newName: '',
           existingFolderId: '',
           serpTopN: 30,
+          serpTopNModified: false,
           trackTopNDaily: true,
           runNewbornDeepHunt: false
         },
@@ -657,50 +658,64 @@ export function getNewbornClientAppScript() {
           if (Object.keys(filters).length > 0) out.filters = filters;
 
           const paths = {};
+          const surfaces = {};
           if (
             Boolean(p.search.enabled) !== Boolean(d.huntPaths.search.enabled) ||
             Number(p.search.target_pins) !== Number(d.huntPaths.search.target_pins)
           ) {
-            paths.search = {
+            const searchCfg = {
               enabled: Boolean(p.search.enabled),
               target_pins: Number(p.search.target_pins) || 500
             };
+            paths.search = searchCfg;
+            surfaces.pin_serp_capsules = { ...searchCfg };
           }
           if (
             Boolean(p.boards.enabled) !== Boolean(d.huntPaths.boards.enabled) ||
             Number(p.boards.max_boards) !== Number(d.huntPaths.boards.max_boards) ||
             Number(p.boards.target_pins_per_board) !== Number(d.huntPaths.boards.target_pins_per_board)
           ) {
-            paths.boards = {
+            const boardsCfg = {
               enabled: Boolean(p.boards.enabled),
               max_boards: Number(p.boards.max_boards) || 10,
               target_pins_per_board: Number(p.boards.target_pins_per_board) || 100
             };
+            paths.boards = boardsCfg;
+            surfaces.fresh_boards = { ...boardsCfg };
           }
           if (
             Boolean(p.idea_page.enabled) !== Boolean(d.huntPaths.idea_page.enabled) ||
             Number(p.idea_page.target_pins) !== Number(d.huntPaths.idea_page.target_pins)
           ) {
-            paths.idea_page = {
+            const ideasCfg = {
               enabled: Boolean(p.idea_page.enabled),
               target_pins: Number(p.idea_page.target_pins) || 250
             };
+            paths.idea_page = ideasCfg;
+            surfaces.ideas_feeds = { ...ideasCfg };
           }
           if (
             Boolean(p.home_feed.enabled) !== Boolean(d.huntPaths.home_feed.enabled) ||
             Number(p.home_feed.target_pins) !== Number(d.huntPaths.home_feed.target_pins)
           ) {
-            paths.home_feed = {
+            const homeCfg = {
               enabled: Boolean(p.home_feed.enabled),
               target_pins: Number(p.home_feed.target_pins) || 250
             };
+            paths.home_feed = homeCfg;
+            surfaces.home_feed = { ...homeCfg };
           }
           if (Number(p.related.target_pins) !== Number(d.huntPaths.related.target_pins)) {
-            paths.related = {
+            const relCfg = {
               target_pins: Number(p.related.target_pins) || 200
             };
+            paths.related = relCfg;
+            surfaces.related_pin_snowball = { ...relCfg };
           }
-          if (Object.keys(paths).length > 0) out.paths = paths;
+          if (Object.keys(paths).length > 0) {
+            out.paths = paths;
+            out.surfaces = surfaces;
+          }
           return out;
         },
 
@@ -1401,10 +1416,12 @@ export function getNewbornClientAppScript() {
                 this.toast('Select an existing campaign.', 'warning');
                 return;
               }
-              await this.apiJson('/api/folders/' + encodeURIComponent(targetFolderId), {
-                method: 'PATCH',
-                body: JSON.stringify({ serp_top_n: topN })
-              });
+              if (this.basketCampaignForm.serpTopNModified) {
+                await this.apiJson('/api/folders/' + encodeURIComponent(targetFolderId), {
+                  method: 'PATCH',
+                  body: JSON.stringify({ serp_top_n: topN })
+                });
+              }
             }
 
             // Add all basket keywords to the target campaign (matching POST /api/folders/:id/items { keywords })
@@ -2244,7 +2261,7 @@ export function getNewbornClientAppScript() {
               body: JSON.stringify({
                 seed_pin_ids: cleanIds,
                 target_pins: Number(this.huntPaths.related.target_pins) || 200,
-                execution_mode: this.huntExecutionMode || 'auto',
+                execution_mode: this.executionMode || 'auto',
                 shards: Math.max(1, Math.min(20, Number(this.fleetShards) || 20)),
                 filters: {
                   max_age_days: Math.max(1, Math.min(365, Number(this.huntFilters.maxAgeDays) || 30)),
@@ -2366,6 +2383,9 @@ export function getNewbornClientAppScript() {
           let nextDelayMs = (this.activeRun && this.activeRun.execution_mode === 'fleet') ? 3500 : 1500;
           try {
             const { data } = await this.apiJson('/api/newborn/runs/' + encodeURIComponent(runId) + '?lite=1');
+            if (!this.isPollingRun || this._pollTargetRunId !== runId || Number(this.activeRunId) !== Number(runId)) {
+              return;
+            }
             this._pollConsecutiveFailures = 0;
             this.pollReconnectingNotice = '';
             const run = data?.run;
@@ -2401,6 +2421,7 @@ export function getNewbornClientAppScript() {
               this.stopPollingRun();
               this.showRunCompleteBanner = true;
               await this.loadOverviewAndRuns();
+              if (Number(this.activeRunId) !== Number(mergedRun.id)) return;
 
               this.activeRunId = Number(mergedRun.id);
               await Promise.all([this.loadCandidates(true), this.loadCrossoverForActiveHunt()]);
@@ -2686,34 +2707,6 @@ export function getNewbornClientAppScript() {
             this.toast('Settings reset to defaults', 'success');
           } catch (err) {
             this.toast('Reset failed: ' + err.message, 'error');
-          }
-        },
-
-        async saveCookie() {
-          if (!this.cookieInput.trim()) return;
-          this.isSavingCookie = true;
-          try {
-            const { data } = await this.apiJson('/api/newborn/cookie', {
-              method: 'POST',
-              body: JSON.stringify({ cookie: this.cookieInput.trim() })
-            });
-            this.cookieStatus = data;
-            this.cookieInput = '';
-            this.toast('Pinterest session cookie saved securely', 'success');
-          } catch (err) {
-            this.toast('Cookie save failed: ' + err.message, 'error');
-          } finally {
-            this.isSavingCookie = false;
-          }
-        },
-
-        async clearCookie() {
-          try {
-            const { data } = await this.apiJson('/api/newborn/cookie', { method: 'DELETE' });
-            this.cookieStatus = data;
-            this.toast('Stored cookie cleared', 'info');
-          } catch (err) {
-            this.toast('Clear cookie failed: ' + err.message, 'error');
           }
         },
 

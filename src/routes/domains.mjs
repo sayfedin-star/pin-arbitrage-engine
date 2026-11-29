@@ -575,7 +575,7 @@ export async function handleDomainsRoutes(routeCtx) {
       // [INVARIANT: READ-ONLY-GET-SAFE] GET /api/domains/dossier never dispatches background DB writes or external WHOIS/ads scrapes.
       return jsonResponse(dossier, 200, 30);
     } catch (err) {
-      return jsonResponse({ success: false, error: redactSecrets(err.message) }, getErrorStatus(err, 400));
+      return jsonResponse({ success: false, error: redactSecrets(err.message) }, getErrorStatus(err, 500));
     }
   }
 
@@ -615,7 +615,7 @@ export async function handleDomainsRoutes(routeCtx) {
       });
       return jsonResponse(blueprint, 200, 30);
     } catch (err) {
-      return jsonResponse({ success: false, error: redactSecrets(err.message) }, getErrorStatus(err, 400));
+      return jsonResponse({ success: false, error: redactSecrets(err.message) }, getErrorStatus(err, 500));
     }
   }
 
@@ -744,7 +744,8 @@ export async function handleDomainsRoutes(routeCtx) {
       const batchSize = Math.max(1, Math.min(Number(body.batch_size) || 20, 50));
       const concurrency = Math.max(1, Math.min(Number(body.concurrency) || 3, 5));
       const forceRefresh = Boolean(body.force);
-      const result = await enrichNextUncheckedBatch(sql, { batchSize, concurrency, forceRefresh });
+      const excludeDomains = Array.isArray(body.exclude_domains) ? body.exclude_domains.slice(0, 5000) : [];
+      const result = await enrichNextUncheckedBatch(sql, { batchSize, concurrency, forceRefresh, excludeDomains });
       if (typeof invalidateEdgeCache === 'function') {
         await Promise.resolve(invalidateEdgeCache('domains:leaderboard'));
         await Promise.resolve(invalidateEdgeCache('domains:dossier'));
@@ -767,7 +768,8 @@ export async function handleDomainsRoutes(routeCtx) {
       const batchSize = Math.max(1, Math.min(Number(body.batch_size) || 15, 50));
       const concurrency = Math.max(1, Math.min(Number(body.concurrency) || 2, 4));
       const forceRefresh = Boolean(body.force);
-      const result = await enrichNextUncheckedAdsBatch(sql, { batchSize, concurrency, forceRefresh });
+      const excludeDomains = Array.isArray(body.exclude_domains) ? body.exclude_domains.slice(0, 5000) : [];
+      const result = await enrichNextUncheckedAdsBatch(sql, { batchSize, concurrency, forceRefresh, excludeDomains });
       if (typeof invalidateEdgeCache === 'function') {
         await Promise.resolve(invalidateEdgeCache('domains:leaderboard'));
         await Promise.resolve(invalidateEdgeCache('domains:dossier'));

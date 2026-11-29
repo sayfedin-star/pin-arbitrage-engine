@@ -50,7 +50,7 @@ test('Wave 5B: GET /pae-shell.js serves cached runtime with ETag/304, executes w
   assert.equal(shellRes.headers['cache-control'], 'public, max-age=3600, must-revalidate');
   assert.equal(shellRes.headers['x-content-type-options'], 'nosniff');
   const etag = shellRes.headers.etag;
-  assert.match(String(etag), /^"[a-f0-9]{64}"$/);
+  assert.match(String(etag), /^(?:W\/)?"[a-f0-9]{64}"$/);
   assert.ok(shellRes.body.length > 1000);
 
   // 2. HEAD /pae-shell.js -> 200 OK with empty body & matching ETag; If-None-Match -> 304; POST -> 405

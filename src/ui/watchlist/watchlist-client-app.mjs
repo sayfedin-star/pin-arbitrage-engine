@@ -13,12 +13,33 @@
 
 export function getWatchlistClientAppJs() {
   return `
+const WATCHLIST_HTML_ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
 function decodeHtmlEntitiesClient(str) {
-  if (!str || typeof str !== 'string') return '';
-  if (!str.includes('&')) return str;
-  const el = document.createElement('textarea');
-  el.innerHTML = str;
-  return el.value;
+  if (typeof window !== 'undefined' && window.PAEFormatters && typeof window.PAEFormatters.decodeHtmlEntities === 'function') {
+    return window.PAEFormatters.decodeHtmlEntities(str);
+  }
+  const raw = String(str == null ? '' : str);
+  if (!raw || raw.indexOf('&') === -1) return raw;
+  return raw.replace(/&(#x[0-9a-f]+|#[0-9]+|[a-z]+);/gi, (full, body) => {
+    const lower = String(body || '').toLowerCase();
+    if (lower.startsWith('#x')) {
+      const code = parseInt(lower.slice(2), 16);
+      if (Number.isFinite(code) && code > 0 && code <= 0x10ffff) {
+        try { return String.fromCodePoint(code); } catch (_) { return full; }
+      }
+      return full;
+    }
+    if (lower.startsWith('#')) {
+      const code = parseInt(lower.slice(1), 10);
+      if (Number.isFinite(code) && code > 0 && code <= 0x10ffff) {
+        try { return String.fromCodePoint(code); } catch (_) { return full; }
+      }
+      return full;
+    }
+    return Object.prototype.hasOwnProperty.call(WATCHLIST_HTML_ENTITIES, lower)
+      ? WATCHLIST_HTML_ENTITIES[lower]
+      : full;
+  });
 }
 
 window.watchlistApp = function watchlistApp() {
@@ -30,6 +51,15 @@ window.watchlistApp = function watchlistApp() {
     if (qsTab) rawTab = String(qsTab).trim().toLowerCase();
   } catch (_) {}
   const initTab = tabMap[rawTab] || 'creator';
+  const catalogGate = (typeof window !== 'undefined' && window.PAE && typeof window.PAE.createRequestGate === 'function')
+    ? window.PAE.createRequestGate()
+    : {
+        _seq: 0,
+        next() {
+          const s = ++this._seq;
+          return { seq: s, signal: undefined, isCurrent: () => s === this._seq };
+        }
+      };
 
   return {
     isDark: false,
@@ -41,6 +71,7 @@ window.watchlistApp = function watchlistApp() {
     errorMessage: '',
     toastMsg: '',
     _toastTimer: null,
+    _catalogGate: catalogGate,
 
     items: [],
     counts: { all: 0, creator: 0, domain: 0, pin: 0 },
@@ -70,6 +101,10 @@ window.watchlistApp = function watchlistApp() {
     selectedCreatorName: '',
     catalogPins: [],
     catalogTotal: 0,
+    catalogOffset: 0,
+    catalogDisplayLimit: 100,
+    catalogHasMore: false,
+    catalogLoadingMore: false,
     catalogOfficialTotal: 0,
     catalogCuratorTotal: 0,
     catalogLoading: false,
@@ -581,33 +616,96 @@ window.watchlistApp = function watchlistApp() {
       }
     },
 
+    formatCatalogAge(ageDays) {
+      if (ageDays === null || ageDays === undefined || ageDays === '') return '—';
+      const n = Number(ageDays);
+      if (!Number.isFinite(n)) return '—';
+      if (typeof window !== 'undefined' && window.PAEFormatters && typeof window.PAEFormatters.formatUniversalAge === 'function') {
+        return window.PAEFormatters.formatUniversalAge(n);
+      }
+      const clamped = Math.max(0, n);
+      return clamped >= 365 ? ((clamped / 365.25).toFixed(1) + 'y') : (Math.round(clamped) + 'd');
+    },
+
     async openCreatorCatalog(item) {
       const username = String(item?.entity_key || '').trim();
       if (!username) return;
+      const req = this._catalogGate.next();
       this.selectedCreatorKey = username;
       this.selectedCreatorName = item.display_label || ('@' + username);
       this.catalogLoading = true;
+      this.catalogLoadingMore = false;
       this.catalogError = '';
       this.catalogPins = [];
+      this.catalogOffset = 0;
+      this.catalogDisplayLimit = 100;
+      this.catalogHasMore = false;
       try {
-        const res = await this._reqFetch('/api/creators/all-pins?username=' + encodeURIComponent(username) + '&scope=all&limit=500&sort=saves_desc', {
-          headers: { Accept: 'application/json' }
-        });
+        const opts = { headers: { Accept: 'application/json' } };
+        if (req.signal) opts.signal = req.signal;
+        const res = await this._reqFetch('/api/creators/all-pins?username=' + encodeURIComponent(username) + '&scope=all&limit=500&offset=0&sort=saves_desc', opts);
+        if (!req.isCurrent()) return;
         const data = await res.json().catch(() => ({}));
+        if (!req.isCurrent()) return;
         if (!res.ok) {
           throw new Error(data.error || ('HTTP ' + res.status));
         }
-        this.catalogPins = Array.isArray(data.pins) ? data.pins : [];
-        this.catalogTotal = Number(data.scope_total ?? data.total ?? data.ecosystem_catalog_total ?? this.catalogPins.length);
+        const batch = Array.isArray(data.pins) ? data.pins : [];
+        this.catalogPins = batch;
+        this.catalogOffset = batch.length;
+        this.catalogTotal = Number(data.scope_total ?? data.total ?? data.ecosystem_catalog_total ?? batch.length);
+        this.catalogHasMore = batch.length > 0 && batch.length < this.catalogTotal;
         this.catalogOfficialTotal = Number(data.catalog_total ?? 0);
         this.catalogCuratorTotal = Number(data.curator_pins_total ?? 0);
       } catch (err) {
+        if (err && err.name === 'AbortError') return;
+        if (!req.isCurrent()) return;
         this.catalogError = err.message || 'Failed to load creator catalog pins.';
       } finally {
-        this.catalogLoading = false;
-        this.$nextTick(() => {
-          if (window.lucide && typeof window.lucide.createIcons === 'function') window.lucide.createIcons();
-        });
+        if (req.isCurrent()) {
+          this.catalogLoading = false;
+          this.$nextTick(() => {
+            if (window.lucide && typeof window.lucide.createIcons === 'function') window.lucide.createIcons();
+          });
+        }
+      }
+    },
+
+    async loadMoreCatalogPins() {
+      if (this.filteredCatalogPins.length > this.catalogDisplayLimit) {
+        this.catalogDisplayLimit += 100;
+        return;
+      }
+      if (!this.catalogHasMore || this.catalogLoadingMore || !this.selectedCreatorKey) return;
+      this.catalogLoadingMore = true;
+      try {
+        const res = await this._reqFetch(
+          '/api/creators/all-pins?username=' + encodeURIComponent(this.selectedCreatorKey) + '&scope=all&limit=500&offset=' + encodeURIComponent(String(this.catalogOffset)) + '&sort=saves_desc',
+          { headers: { Accept: 'application/json' } }
+        );
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+        const nextBatch = Array.isArray(data.pins) ? data.pins : [];
+        if (nextBatch.length === 0) {
+          this.catalogHasMore = false;
+          return;
+        }
+        const seen = new Set(this.catalogPins.map((p) => String(p.pin_id)));
+        const merged = [...this.catalogPins];
+        for (const p of nextBatch) {
+          if (!seen.has(String(p.pin_id))) {
+            seen.add(String(p.pin_id));
+            merged.push(p);
+          }
+        }
+        this.catalogPins = merged;
+        this.catalogOffset += nextBatch.length;
+        this.catalogDisplayLimit += 100;
+        this.catalogHasMore = nextBatch.length >= 500 && this.catalogPins.length < this.catalogTotal;
+      } catch (err) {
+        this.showToast(err.message || 'Failed to load more catalog pins');
+      } finally {
+        this.catalogLoadingMore = false;
       }
     },
 
@@ -615,6 +713,9 @@ window.watchlistApp = function watchlistApp() {
       this.selectedCreatorKey = '';
       this.selectedCreatorName = '';
       this.catalogPins = [];
+      this.catalogOffset = 0;
+      this.catalogDisplayLimit = 100;
+      this.catalogHasMore = false;
       this.catalogError = '';
     },
 
@@ -679,13 +780,19 @@ window.watchlistApp = function watchlistApp() {
       const maxAge = Math.max(0, Number(this.pinFilterMaxAgeDays) || 0);
       const q = String(this.pinFilterSearch || '').trim().toLowerCase();
 
+      const parseAge = (val) => {
+        if (val === null || val === undefined || val === '') return null;
+        const n = Number(val);
+        return Number.isFinite(n) ? n : null;
+      };
+
       const out = this.catalogPins.filter((p) => {
         const saves = Number(p.saves ?? p.save_count ?? 0);
         const repins = Number(p.repins ?? p.repin_count ?? 0);
-        const ageDays = Number(p.age_days ?? 0);
+        const ageDays = parseAge(p.age_days);
         if (minSaves > 0 && saves < minSaves) return false;
         if (minRepins > 0 && repins < minRepins) return false;
-        if (maxAge > 0 && ageDays > maxAge) return false;
+        if (maxAge > 0 && (ageDays === null || ageDays > maxAge)) return false;
         if (q) {
           const hay = (
             String(p.title || '') + ' ' +
@@ -701,8 +808,15 @@ window.watchlistApp = function watchlistApp() {
       const sortBy = this.pinSortBy;
       return out.slice().sort((a, b) => {
         if (sortBy === 'repins_desc') return Number(b.repins ?? b.repin_count ?? 0) - Number(a.repins ?? a.repin_count ?? 0);
-        if (sortBy === 'newest') return Number(a.age_days ?? 99999) - Number(b.age_days ?? 99999);
-        if (sortBy === 'velocity_desc') return Number(b.velocity ?? 0) - Number(a.velocity ?? 0);
+        if (sortBy === 'newest') {
+          const ageA = parseAge(a.age_days);
+          const ageB = parseAge(b.age_days);
+          if (ageA === null && ageB === null) return 0;
+          if (ageA === null) return 1;
+          if (ageB === null) return -1;
+          return ageA - ageB;
+        }
+        if (sortBy === 'velocity_desc') return this.catalogPinVelocity(b) - this.catalogPinVelocity(a);
         return Number(b.saves ?? b.save_count ?? 0) - Number(a.saves ?? a.save_count ?? 0);
       });
     }

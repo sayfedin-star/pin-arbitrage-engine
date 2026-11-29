@@ -55,6 +55,26 @@ export const ECOMMERCE_AND_SOCIAL_DOMAINS = [
   'blogger.googleusercontent.com'
 ];
 
+export const PINTEREST_INTERNAL_DOMAIN_SQL_REGEX = '(^|\\.)(pinterest\\.[a-z.]+|pinimg\\.com|pin\\.it)$';
+const PINTEREST_INTERNAL_DOMAIN_JS_REGEX = /(?:^|\.)(?:pinterest\.[a-z.]+|pinimg\.com|pin\.it)$/i;
+
+/**
+ * Returns true ONLY for Pinterest's own internal hosts (`pinterest.*`, `pinimg.com`, `pin.it`).
+ * External websites (YouTube, Amazon, Etsy, Instagram, shorteners, etc.) always return false.
+ */
+export function isPinterestInternalDomain(rawInput) {
+  if (!rawInput) return false;
+  const clean = String(rawInput)
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, '')
+    .replace(/\/.*$/, '')
+    .replace(/:\d+$/, '')
+    .replace(/^www\./, '');
+  if (!clean) return false;
+  return PINTEREST_INTERNAL_DOMAIN_JS_REGEX.test(clean);
+}
+
 /**
  * Preset alias for Domain Intelligence Studio (`strictFqdn: true, excludeInternal: true`).
  */

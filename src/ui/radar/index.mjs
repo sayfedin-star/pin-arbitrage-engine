@@ -9,10 +9,12 @@ import { renderAppSidebar } from '../app-sidebar.mjs';
 import { renderSharedDocumentHead } from '../shared-head.mjs';
 import { renderPageBootstrapScript, renderClientJsScriptTag } from '../client-assets.mjs';
 
-export function getRadarPageHtml(initialTab = 'pulse') {
+export function getRadarPageHtml(initialTab = 'pulse', folderId = '') {
   const safeTab = ['pulse', 'creators', 'domains'].includes(String(initialTab || '').toLowerCase())
     ? String(initialTab).toLowerCase()
     : 'pulse';
+  const rawFolderId = String(folderId || '').trim();
+  const safeFolderId = /^\d+$/.test(rawFolderId) ? rawFolderId : '';
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -103,6 +105,20 @@ ${renderAppSidebar({
         </div>
       </div>
 
+      <!-- Campaign Scope Banner (when navigated via /campaigns/:id/pulse redirect) -->
+      <template x-if="scopedFolderId">
+        <div class="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-indigo-50/80 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-500/30 text-xs">
+          <div class="flex items-center gap-2 text-indigo-800 dark:text-indigo-200 font-medium">
+            <i data-lucide="folder-kanban" class="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0"></i>
+            <span>Scoped to <strong class="font-mono" x-text="'Campaign #' + scopedFolderId"></strong></span>
+          </div>
+          <div class="flex items-center gap-3">
+            <a :href="'/campaigns/' + encodeURIComponent(scopedFolderId)" class="font-semibold text-indigo-700 dark:text-indigo-300 hover:underline">Open Campaign Workspace →</a>
+            <a href="/radar" class="px-2.5 py-1 rounded-lg bg-white dark:bg-[#18181B] border border-indigo-200 dark:border-indigo-500/40 text-indigo-700 dark:text-indigo-300 font-semibold hover:bg-indigo-100/60 dark:hover:bg-indigo-950/60 transition">Clear scope → Global Radar</a>
+          </div>
+        </div>
+      </template>
+
       <!-- KPI Summary Strip -->
       <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <div class="bg-white dark:bg-[#121215] border border-slate-200 dark:border-[#27272A] rounded-2xl p-4 shadow-2xs">
@@ -142,7 +158,7 @@ ${renderAppSidebar({
         <div class="flex flex-wrap items-center gap-2">
           <template x-if="activeTab === 'pulse'">
             <div class="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-[#18181B] border border-slate-200 dark:border-[#27272A]">
-              <template x-for="tf in ['24h', '5d', '7d', '10d', '15d']" :key="tf">
+              <template x-for="tf in ['24h', '5d', '7d', '10d', '15d', '30d']" :key="tf">
                 <button
                   type="button"
                   @click="setTimeframe(tf)"
@@ -208,8 +224,9 @@ ${renderAppSidebar({
                     <td class="px-4 py-3 text-right whitespace-nowrap">
                       <button
                         type="button"
+                        :disabled="isWatched('pin', pin.pin_id)"
                         @click="addToWatchlist('pin', pin.pin_id, decodeTitle(pin.title) || ('Pin #' + pin.pin_id))"
-                        class="px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition cursor-pointer"
+                        class="px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition cursor-pointer disabled:cursor-default disabled:opacity-80"
                         :class="isWatched('pin', pin.pin_id) ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-700/50 text-emerald-700 dark:text-emerald-300' : 'border-slate-200 dark:border-[#27272A] text-slate-600 dark:text-[#A1A1AA] hover:border-rose-400 hover:text-rose-600'"
                         x-text="isWatched('pin', pin.pin_id) ? 'Saved' : '+ Watchlist'"></button>
                     </td>
@@ -260,8 +277,9 @@ ${renderAppSidebar({
                     <td class="px-4 py-3 text-right whitespace-nowrap">
                       <button
                         type="button"
+                        :disabled="isWatched('creator', creator.username)"
                         @click="addToWatchlist('creator', creator.username, creator.display_name || creator.full_name || ('@' + creator.username), 'metrics_only')"
-                        class="px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition cursor-pointer"
+                        class="px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition cursor-pointer disabled:cursor-default disabled:opacity-80"
                         :class="isWatched('creator', creator.username) ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-700/50 text-emerald-700 dark:text-emerald-300' : 'border-slate-200 dark:border-[#27272A] text-slate-600 dark:text-[#A1A1AA] hover:border-rose-400 hover:text-rose-600'"
                         x-text="isWatched('creator', creator.username) ? 'Watched' : '+ Watchlist'"></button>
                     </td>
@@ -304,8 +322,9 @@ ${renderAppSidebar({
                     <td class="px-4 py-3 text-right whitespace-nowrap">
                       <button
                         type="button"
+                        :disabled="isWatched('domain', dom.domain || dom.clean_domain)"
                         @click="addToWatchlist('domain', dom.domain || dom.clean_domain, dom.domain || dom.clean_domain)"
-                        class="px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition cursor-pointer"
+                        class="px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition cursor-pointer disabled:cursor-default disabled:opacity-80"
                         :class="isWatched('domain', dom.domain || dom.clean_domain) ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-700/50 text-emerald-700 dark:text-emerald-300' : 'border-slate-200 dark:border-[#27272A] text-slate-600 dark:text-[#A1A1AA] hover:border-rose-400 hover:text-rose-600'"
                         x-text="isWatched('domain', dom.domain || dom.clean_domain) ? 'Watched' : '+ Watchlist'"></button>
                     </td>
@@ -330,7 +349,7 @@ ${renderAppSidebar({
     </template>
   </main>
 
-${renderPageBootstrapScript({ initialTab: safeTab })}
+${renderPageBootstrapScript({ initialTab: safeTab, folderId: safeFolderId })}
 ${renderClientJsScriptTag('radar')}
 </body>
 </html>`;

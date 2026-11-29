@@ -207,19 +207,19 @@ test('Wave 4A.2: Extracted /assets/js/*.js routes enforce SHA-256 ETag, 304 Not 
     await app.close();
   });
 
-  // 1. Static verifier validates all 11 extracted client JS assets cleanly (legacy discovery bundle retired)
+  // 1. Static verifier validates all 10 extracted client JS assets cleanly (legacy discovery & standalone pulse bundles retired)
   const validatedCount = validateExtractedClientJsAssets();
   assert.equal(validatedCount, CLIENT_JS_ASSET_NAMES.length);
-  assert.equal(CLIENT_JS_ASSET_NAMES.length, 11);
+  assert.equal(CLIENT_JS_ASSET_NAMES.length, 10);
 
-  // 2. Every /assets/js/<name>.js route supports strong ETag, 304 (strong + weak W/), immutable ?v=, HEAD, and 405 POST
+  // 2. Every /assets/js/<name>.js route supports weak ETag, 304 (exact + strong), immutable ?v=, HEAD, and 405 POST
   for (const asset of listClientJsAssets()) {
     const pinnedRes = await app.inject({ method: 'GET', url: asset.url });
     assert.equal(pinnedRes.statusCode, 200, `GET ${asset.url} must return 200`);
     assert.match(String(pinnedRes.headers['content-type']), /^application\/javascript/i);
     assert.equal(pinnedRes.headers['cache-control'], 'public, max-age=31536000, immutable');
     assert.equal(pinnedRes.headers.etag, asset.etag);
-    assert.match(String(pinnedRes.headers.etag), /^"[a-f0-9]{64}"$/);
+    assert.match(String(pinnedRes.headers.etag), /^W\/"[a-f0-9]{64}"$/);
     assert.equal(pinnedRes.headers['x-content-type-options'], 'nosniff');
     assert.equal(pinnedRes.body, asset.code);
 
@@ -228,22 +228,22 @@ test('Wave 4A.2: Extracted /assets/js/*.js routes enforce SHA-256 ETag, 304 Not 
     assert.equal(unpinnedRes.statusCode, 200);
     assert.equal(unpinnedRes.headers['cache-control'], 'public, max-age=3600, must-revalidate');
 
-    // If-None-Match -> 304 (exact ETag and weak W/ ETag)
-    const notModStrong = await app.inject({
+    // If-None-Match -> 304 (weak ETag and strong unwrapped ETag)
+    const notModWeak = await app.inject({
       method: 'GET',
       url: asset.url,
       headers: { 'if-none-match': asset.etag }
     });
-    assert.equal(notModStrong.statusCode, 304);
-    assert.equal(notModStrong.body, '');
-
-    const notModWeak = await app.inject({
-      method: 'GET',
-      url: asset.url,
-      headers: { 'if-none-match': `W/${asset.etag}` }
-    });
     assert.equal(notModWeak.statusCode, 304);
     assert.equal(notModWeak.body, '');
+
+    const notModStrong = await app.inject({
+      method: 'GET',
+      url: asset.url,
+      headers: { 'if-none-match': asset.etag.replace(/^W\//, '') }
+    });
+    assert.equal(notModStrong.statusCode, 304);
+    assert.equal(notModStrong.body, '');
 
     // HEAD -> 200 empty body; POST -> 405
     const headRes = await app.inject({ method: 'HEAD', url: asset.url });
@@ -563,7 +563,7 @@ test('Wave 4A.5: Fetch hygiene, AbortController cancellation, discovery safeUrl 
   // 1. /folders/42/keywords renders Campaign Workspace Header EXACTLY ONCE (not twice), keeps isSettingsModalOpen, and uses fetchKeywords(true) refresh
   const folderKwRes = await app.inject({ method: 'GET', url: '/folders/42/keywords' });
   assert.equal(folderKwRes.statusCode, 200);
-  const workspaceHeaderCount = (folderKwRes.body.match(/Scope: Folder #42 Active/g) || []).length;
+  const workspaceHeaderCount = (folderKwRes.body.match(/Scope: Campaign #42 Active/g) || []).length;
   assert.equal(workspaceHeaderCount, 1, '/folders/:id/keywords must render Campaign Workspace Header exactly ONCE');
   assert.ok(folderKwRes.body.includes('isSettingsModalOpen'), 'keywords-drawers.mjs must preserve isSettingsModalOpen');
 
@@ -575,12 +575,11 @@ test('Wave 4A.5: Fetch hygiene, AbortController cancellation, discovery safeUrl 
   assert.equal(refreshButtons.length, 1);
   assert.match(String(refreshButtons[0].attrs['@click'] || ''), /fetchKeywords\(true\)/);
 
-  // Verify /folders/42/creators, /folders/42/domains, /folders/42/newborn, /folders/42/pulse refresh handlers
+  // Verify /folders/42/creators, /folders/42/domains, /folders/42/newborn, /folders/42 refresh handlers
   const roomRefreshChecks = [
     ['/folders/42/creators', /refreshAll\(\)/],
     ['/folders/42/domains', /refreshDomains\(\)/],
     ['/folders/42/newborn', /refreshWorkspace\(true\)/],
-    ['/folders/42/pulse', /refreshPulse\(true\)/],
     ['/folders/42', /runCrossoverAnalysis\(true\)/]
   ];
   for (const [route, expectedPattern] of roomRefreshChecks) {
@@ -591,6 +590,11 @@ test('Wave 4A.5: Fetch hygiene, AbortController cancellation, discovery safeUrl 
     assert.equal(btns.length, 1, `${route} must render exactly 1 workspace Refresh button`);
     assert.match(String(btns[0].attrs['@click'] || ''), expectedPattern, `${route} Refresh handler mismatch`);
   }
+
+  // Standalone /folders/42/pulse now 302-redirects to unified /radar?folder_id=42
+  const pulseRedirectRes = await app.inject({ method: 'GET', url: '/folders/42/pulse' });
+  assert.equal(pulseRedirectRes.statusCode, 302);
+  assert.equal(pulseRedirectRes.headers.location, '/radar?folder_id=42');
 
   // 2. Pinterest 2026 labels fixed on /accounts (Creator Dashboard) and / (V4 Radar)
   const dashHtmlRes = await app.inject({ method: 'GET', url: '/accounts' });
@@ -673,18 +677,13 @@ test('Wave 4A.5: Fetch hygiene, AbortController cancellation, discovery safeUrl 
   dash.$nextTick = () => {};
   await dash.refreshAll();
 
-  const overviewUrls = dashFetchLog.map((e) => e.url);
-  assert.equal(overviewUrls.some((u) => u.includes('/api/creators?limit=5000')), false, 'Initial overview must NOT eagerly fetch ?limit=5000 creators');
-  assert.equal(overviewUrls.some((u) => u.includes('/api/intersections')), false, 'Initial overview must defer /api/intersections to related_pins tab');
-  assert.equal(overviewUrls.some((u) => u.includes('/api/keywords?limit=1000')), false, 'Initial overview must NOT eagerly fetch ?limit=1000 keywords');
-  assert.ok(overviewUrls.some((u) => u.includes('/api/creators?limit=12')), 'Overview should load lightweight creator preview');
-
-  // Switching to creators_archive fetches full creators list and wires AbortSignal
-  dashFetchLog.length = 0;
-  dash.switchTab('creators_archive');
-  await new Promise((r) => setTimeout(r, 10));
+  const initialUrls = dashFetchLog.map((e) => e.url);
+  assert.equal(initialUrls.some((u) => u.includes('/api/overview')), false, 'Dead V3 /api/overview must never be fetched');
+  assert.equal(initialUrls.some((u) => u.includes('/api/intersections')), false, 'Dead V3 /api/intersections must never be fetched');
+  assert.equal(initialUrls.some((u) => u.includes('/api/keywords?limit=1000')), false, 'Initial Creator Hub load must NOT eagerly fetch ?limit=1000 keywords');
+  assert.equal(initialUrls.some((u) => u.includes('/api/settings/cookie')), false, 'Dead /api/settings/cookie must never be fetched');
   const creatorsEntry = dashFetchLog.find((e) => e.url.includes('/api/creators?limit=5000'));
-  assert.ok(creatorsEntry, 'Activating creators_archive tab must load full creators list');
+  assert.ok(creatorsEntry, 'Creator Hub refreshAll must load creators list');
   assert.ok(creatorsEntry.signal, 'fetchCompetitors must attach AbortSignal');
 
   // Opening creator page on boards tab reuses detail.boards without firing duplicate /api/creators/boards

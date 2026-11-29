@@ -900,25 +900,24 @@ test('P1-2..5, P2-1..5 & P3-1..5: Runtime VM verification of keywordStudio clien
   assert.equal(app.displacedVaultPins.length, 3);
   assert.equal(app.displacedPinsTotal, 3, 'Short final append page must clamp displacedPinsTotal to combined displacedVaultPins.length');
 
-  // P2-4: submitQuickKeyword does NOT duplicate POST /api/folders/items and attaches folder membership
+  // P2-4: submitQuickKeyword does NOT duplicate POST /api/folders/:id/items and attaches folder membership
   fetchCalls.length = 0;
   app.keywords = [];
   app.quickKeywordInput = 'new pasta bake';
   app.quickKeywordCategory = 'Dinner';
   await app.submitQuickKeyword();
-  const folderItemPosts = fetchCalls.filter(c => c.url.startsWith('/api/folders/items') && c.method === 'POST');
-  assert.equal(folderItemPosts.length, 1, 'submitQuickKeyword must send POST /api/folders/items exactly once');
+  const folderItemPosts = fetchCalls.filter(c => c.url === '/api/folders/5/items' && c.method === 'POST');
+  assert.equal(folderItemPosts.length, 1, 'submitQuickKeyword must send POST /api/folders/:id/items exactly once');
   const addedKw = app.keywords.find(k => k.id === 777);
   assert.ok(addedKw, 'Newly created keyword must be added to local keywords list');
   assert.ok(app.filteredDashboardKeywords.some(k => k.id === 777), 'Newly created keyword must carry active folder membership so it remains visible on dashboard');
 
-  // P2-1: Client DELETE calls include proxy-safe query params alongside JSON body
+  // P2-1: Client DELETE calls use canonical /api/folders/:id/items with proxy-safe query params alongside JSON body
   fetchCalls.length = 0;
   app.selectedKeywordIds = [10, 11];
   await app.bulkRemoveFromActiveFolder();
-  const bulkDelCall = fetchCalls.find(c => c.method === 'DELETE' && c.url.startsWith('/api/folders/items'));
-  assert.ok(bulkDelCall, 'Expected DELETE /api/folders/items call');
-  assert.match(bulkDelCall.url, /folder_id=5/);
+  const bulkDelCall = fetchCalls.find(c => c.method === 'DELETE' && c.url.startsWith('/api/folders/5/items'));
+  assert.ok(bulkDelCall, 'Expected DELETE /api/folders/5/items call');
   assert.match(bulkDelCall.url, /keyword_ids=10%2C11|keyword_ids=10,11/);
 
   // P3-3 & P3-5: nightlySyncCountdown matches 01:00 UTC cron and dead getQuotaPercentage is removed

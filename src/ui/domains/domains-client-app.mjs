@@ -144,17 +144,10 @@ export function getDomainsClientAppScript() {
         _loadReqSeq: 0,
 
         init() {
+          const safeDecodeDomain = (raw) => {
+            try { return decodeURIComponent(raw); } catch (_) { return String(raw || ''); }
+          };
           if (typeof window !== 'undefined') {
-            window.addEventListener('keydown', (e) => {
-              if ((e.ctrlKey || e.metaKey) && (e.key === 'b' || e.key === 'B')) {
-                const activeTag = document.activeElement ? document.activeElement.tagName.toLowerCase() : '';
-                if (activeTag !== 'input' && activeTag !== 'textarea') {
-                  e.preventDefault();
-                  this.toggleSidebar();
-                }
-              }
-            });
-
             // Parse URL parameters for deep-linking from Pin Dossier (LND-814)
             if (window.location?.search) {
               try {
@@ -196,6 +189,7 @@ export function getDomainsClientAppScript() {
           this.$watch('dossierSelectedKeyword', () => { this.dossierPinsPage = 1; this.dossierArticlesPage = 1; });
           this.$watch('dossierSearch', () => { this.dossierPinsPage = 1; this.dossierArticlesPage = 1; });
           this.$watch('dossierSort', () => { this.dossierPinsPage = 1; this.dossierArticlesPage = 1; });
+          this.$watch('dossierStatusFilter', () => { this.dossierPinsPage = 1; this.dossierArticlesPage = 1; });
           this.fetchFolders();
           this.loadDomains();
           // Defer heavy database-wide aggregations to background idle so leaderboard query gets 100% database priority
@@ -209,8 +203,8 @@ export function getDomainsClientAppScript() {
           if (typeof window !== 'undefined') {
             window.addEventListener('popstate', (e) => {
               const stateDomain = e.state?.domain;
-              const pathMatch = window.location.pathname.match(/(?:\\/folders\\/[^/]+)?\\/(?:keywords\\/)?domains\\/([^/?#]+)/);
-              const urlDomain = pathMatch ? decodeURIComponent(pathMatch[1]) : '';
+              const pathMatch = window.location.pathname.match(/(?:\\/(?:folders|campaigns)\\/[^/]+)?\\/(?:keywords\\/)?domains\\/([^/?#]+)/);
+              const urlDomain = pathMatch ? safeDecodeDomain(pathMatch[1]) : '';
               const target = stateDomain || urlDomain;
               if (target) {
                 this.openDossier(target, false);
@@ -222,9 +216,9 @@ export function getDomainsClientAppScript() {
             if (this.dossierDomain) {
               this.openDossier(this.dossierDomain, false);
             } else {
-              const pathMatch = window.location.pathname.match(/(?:\\/folders\\/[^/]+)?\\/(?:keywords\\/)?domains\\/([^/?#]+)/);
+              const pathMatch = window.location.pathname.match(/(?:\\/(?:folders|campaigns)\\/[^/]+)?\\/(?:keywords\\/)?domains\\/([^/?#]+)/);
               if (pathMatch && pathMatch[1]) {
-                this.openDossier(decodeURIComponent(pathMatch[1]), false);
+                this.openDossier(safeDecodeDomain(pathMatch[1]), false);
               }
             }
           }
@@ -411,7 +405,7 @@ export function getDomainsClientAppScript() {
             }
             this.domains = rawDomains;
             this.overview = data.overview || this.overview;
-            this.totalDomains = data.total || (data.overview?.total_domains || 0);
+            this.totalDomains = data.total ?? (data.overview?.total_domains ?? 0);
             this.totalPages = data.total_pages || Math.max(1, Math.ceil(this.totalDomains / this.limit));
           } catch (err) {
             if (err.name === 'AbortError') return;
@@ -681,35 +675,58 @@ export function getDomainsClientAppScript() {
         async startGlobalEnrichment() {
           if (this.globalEnriching) return;
           this.globalEnriching = true;
+          const runToken = (this._globalAgeRunToken = (this._globalAgeRunToken || 0) + 1);
+          const attemptedDomains = new Set();
+          const MAX_BATCH_ITERATIONS = 200;
+          let iterations = 0;
+          let zeroProgressStreak = 0;
           this.showToast('Starting automated database verification...', 'info');
 
           try {
             await this.fetchGlobalEnrichStatus();
+            if (!this.globalEnriching || this._globalAgeRunToken !== runToken) return;
             if (this.globalStats.unchecked_domains === 0) {
               this.showToast('All domains in the database are already verified!', 'success');
               this.globalEnriching = false;
               return;
             }
 
-            while (this.globalEnriching) {
+            while (this.globalEnriching && this._globalAgeRunToken === runToken) {
+              if (++iterations > MAX_BATCH_ITERATIONS) {
+                this.globalEnriching = false;
+                this.showToast('Global verification paused after ' + MAX_BATCH_ITERATIONS + ' batches. Click Resume to continue.', 'warning');
+                break;
+              }
+              const prevUnchecked = Number(this.globalStats?.unchecked_domains ?? 0);
               const res = await (window.safeApiFetch || fetch)('/api/domains/enrich-all', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ batch_size: 25, concurrency: 4 })
+                body: JSON.stringify({
+                  batch_size: 25,
+                  concurrency: 4,
+                  exclude_domains: Array.from(attemptedDomains).slice(-2000)
+                })
               });
 
+              if (!this.globalEnriching || this._globalAgeRunToken !== runToken) return;
               if (!res.ok) {
                 throw new Error('HTTP ' + res.status);
               }
 
               const data = await res.json();
+              if (!this.globalEnriching || this._globalAgeRunToken !== runToken) return;
               if (data.stats) {
                 this.globalStats = data.stats;
               }
 
+              let newlyProcessed = 0;
               // Update any currently visible rows on screen in real time
               if (Array.isArray(data.results)) {
                 for (const r of data.results) {
+                  if (r?.domain && !attemptedDomains.has(r.domain)) {
+                    attemptedDomains.add(r.domain);
+                    newlyProcessed++;
+                  }
                   const target = this.domains.find(d => d.domain === r.domain);
                   if (target) {
                     target.age_years = r.age_years;
@@ -721,9 +738,21 @@ export function getDomainsClientAppScript() {
                 }
               }
 
-              if (data.is_complete || (this.globalStats.unchecked_domains === 0)) {
+              const nextUnchecked = Number(this.globalStats?.unchecked_domains ?? 0);
+              if (newlyProcessed === 0 && nextUnchecked >= prevUnchecked) {
+                zeroProgressStreak++;
+              } else {
+                zeroProgressStreak = 0;
+              }
+
+              if (data.is_complete || (nextUnchecked === 0) || zeroProgressStreak >= 2) {
                 this.globalEnriching = false;
-                this.showToast('All domains in database are fully verified!', 'success');
+                this.showToast(
+                  zeroProgressStreak >= 2 && nextUnchecked > 0
+                    ? 'Global verification paused: remaining domains could not be resolved right now.'
+                    : 'All domains in database are fully verified!',
+                  zeroProgressStreak >= 2 && nextUnchecked > 0 ? 'warning' : 'success'
+                );
                 break;
               }
 
@@ -731,12 +760,15 @@ export function getDomainsClientAppScript() {
               await new Promise(r => setTimeout(r, 600));
             }
           } catch (err) {
-            this.globalEnriching = false;
-            this.showToast('Global verification paused: ' + err.message, 'error');
+            if (this._globalAgeRunToken === runToken) {
+              this.globalEnriching = false;
+              this.showToast('Global verification paused: ' + err.message, 'error');
+            }
           }
         },
 
         stopGlobalEnrichment() {
+          this._globalAgeRunToken = (this._globalAgeRunToken || 0) + 1;
           this.globalEnriching = false;
           this.showToast('Global verification paused. You can resume anytime.', 'info');
         },
@@ -801,6 +833,9 @@ export function getDomainsClientAppScript() {
             this.showToast('Select a Campaign Folder to pin target domains', 'warning');
             return;
           }
+          if (!this._pinningDomains) this._pinningDomains = {};
+          if (this._pinningDomains[cleanDomain]) return;
+          this._pinningDomains[cleanDomain] = true;
           const isPinned = this.pinnedDomains.has(cleanDomain);
           const method = isPinned ? 'DELETE' : 'POST';
           const url = isPinned
@@ -833,6 +868,8 @@ export function getDomainsClientAppScript() {
             }
           } catch (err) {
             this.showToast('Failed to update domain pin: ' + err.message, 'error');
+          } finally {
+            delete this._pinningDomains[cleanDomain];
           }
         },
 
@@ -1105,7 +1142,7 @@ export function getDomainsClientAppScript() {
         formatAgeDays(days) {
           if (days == null || !Number.isFinite(Number(days))) return '—';
           const d = Math.max(0, Math.floor(Number(days)));
-          if (d >= 365) return (d / 365).toFixed(1) + 'y';
+          if (d >= 365) return (d / 365.25).toFixed(1) + 'y';
           return d + 'd';
         },
 
@@ -1472,6 +1509,7 @@ export function getDomainsClientAppScript() {
             list = list.filter(acc => {
               return (acc.username && acc.username.toLowerCase().includes(q)) ||
                      (acc.role_label && acc.role_label.toLowerCase().includes(q)) ||
+                     (acc.role && acc.role.toLowerCase().includes(q)) ||
                      (Array.isArray(acc.sister_domains) && acc.sister_domains.some(sd => sd?.domain && sd.domain.toLowerCase().includes(q)));
             });
           }
@@ -1743,35 +1781,58 @@ export function getDomainsClientAppScript() {
         async startGlobalAdsEnrichment() {
           if (this.globalAdsEnriching) return;
           this.globalAdsEnriching = true;
+          const runToken = (this._globalAdsRunToken = (this._globalAdsRunToken || 0) + 1);
+          const attemptedDomains = new Set();
+          const MAX_BATCH_ITERATIONS = 200;
+          let iterations = 0;
+          let zeroProgressStreak = 0;
           this.showToast('Starting automated ads.txt verification...', 'info');
 
           try {
             await this.fetchGlobalAdsStatus();
+            if (!this.globalAdsEnriching || this._globalAdsRunToken !== runToken) return;
             if (this.globalAdsStats.unchecked_domains === 0) {
               this.showToast('All domains in the database already have ads.txt verified!', 'success');
               this.globalAdsEnriching = false;
               return;
             }
 
-            while (this.globalAdsEnriching) {
+            while (this.globalAdsEnriching && this._globalAdsRunToken === runToken) {
+              if (++iterations > MAX_BATCH_ITERATIONS) {
+                this.globalAdsEnriching = false;
+                this.showToast('Global ads verification paused after ' + MAX_BATCH_ITERATIONS + ' batches. Click Resume to continue.', 'warning');
+                break;
+              }
+              const prevUnchecked = Number(this.globalAdsStats?.unchecked_domains ?? 0);
               const res = await (window.safeApiFetch || fetch)('/api/domains/enrich-ads-all', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ batch_size: 15, concurrency: 3 })
+                body: JSON.stringify({
+                  batch_size: 15,
+                  concurrency: 3,
+                  exclude_domains: Array.from(attemptedDomains).slice(-2000)
+                })
               });
 
+              if (!this.globalAdsEnriching || this._globalAdsRunToken !== runToken) return;
               if (!res.ok) {
                 throw new Error('HTTP ' + res.status);
               }
 
               const data = await res.json();
+              if (!this.globalAdsEnriching || this._globalAdsRunToken !== runToken) return;
               if (data.stats) {
                 this.globalAdsStats = data.stats;
               }
 
+              let newlyProcessed = 0;
               // Update any currently visible rows on screen in real time
               if (Array.isArray(data.results)) {
                 for (const r of data.results) {
+                  if (r?.domain && !attemptedDomains.has(r.domain)) {
+                    attemptedDomains.add(r.domain);
+                    newlyProcessed++;
+                  }
                   const target = this.domains.find(d => d.domain === r.domain);
                   if (target) {
                     target.ad_network = r.current_ad_network || r.ad_network;
@@ -1785,9 +1846,21 @@ export function getDomainsClientAppScript() {
                 }
               }
 
-              if (data.is_complete || (this.globalAdsStats.unchecked_domains === 0)) {
+              const nextUnchecked = Number(this.globalAdsStats?.unchecked_domains ?? 0);
+              if (newlyProcessed === 0 && nextUnchecked >= prevUnchecked) {
+                zeroProgressStreak++;
+              } else {
+                zeroProgressStreak = 0;
+              }
+
+              if (data.is_complete || (nextUnchecked === 0) || zeroProgressStreak >= 2) {
                 this.globalAdsEnriching = false;
-                this.showToast('All domains in database have ads.txt monetization verified!', 'success');
+                this.showToast(
+                  zeroProgressStreak >= 2 && nextUnchecked > 0
+                    ? 'Global ads verification paused: remaining domains could not be checked right now.'
+                    : 'All domains in database have ads.txt monetization verified!',
+                  zeroProgressStreak >= 2 && nextUnchecked > 0 ? 'warning' : 'success'
+                );
                 break;
               }
 
@@ -1795,12 +1868,15 @@ export function getDomainsClientAppScript() {
               await new Promise(r => setTimeout(r, 800));
             }
           } catch (err) {
-            this.globalAdsEnriching = false;
-            this.showToast('Global ads verification paused: ' + err.message, 'error');
+            if (this._globalAdsRunToken === runToken) {
+              this.globalAdsEnriching = false;
+              this.showToast('Global ads verification paused: ' + err.message, 'error');
+            }
           }
         },
 
         stopGlobalAdsEnrichment() {
+          this._globalAdsRunToken = (this._globalAdsRunToken || 0) + 1;
           this.globalAdsEnriching = false;
           this.showToast('Global ads verification paused. You can resume anytime.', 'info');
         },

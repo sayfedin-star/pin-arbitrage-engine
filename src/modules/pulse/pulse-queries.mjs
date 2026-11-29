@@ -56,6 +56,7 @@ export async function queryActiveSerp(sql, folderIdNum, workspaceId = 1) {
         LEFT(COALESCE(ump.alt_text, ''), 60) AS alt_text,
         ump.save_count,
         ump.repin_count,
+        ump.is_hydrated,
         COALESCE(ump.daily_save_velocity, 0) AS daily_save_velocity,
         COALESCE(ump.delta_saves_24h, 0) AS delta_saves_24h,
         COALESCE(ump.delta_repins_24h, 0) AS delta_repins_24h,
@@ -133,6 +134,7 @@ export async function queryActiveSerp(sql, folderIdNum, workspaceId = 1) {
         LEFT(COALESCE(ump.alt_text, ''), 60) AS alt_text,
         ump.save_count,
         ump.repin_count,
+        ump.is_hydrated,
         COALESCE(ump.daily_save_velocity, 0) AS daily_save_velocity,
         COALESCE(ump.delta_saves_24h, 0) AS delta_saves_24h,
         COALESCE(ump.delta_repins_24h, 0) AS delta_repins_24h,
@@ -211,6 +213,7 @@ export async function queryCampaignTrackedPins(sql, folderIdNum, workspaceId = 1
         LEFT(COALESCE(ump.alt_text, ''), 60) AS alt_text,
         ump.save_count,
         ump.repin_count,
+        ump.is_hydrated,
         COALESCE(ump.daily_save_velocity, 0) AS daily_save_velocity,
         COALESCE(ump.delta_saves_24h, 0) AS delta_saves_24h,
         COALESCE(ump.delta_repins_24h, 0) AS delta_repins_24h,
@@ -322,6 +325,7 @@ export async function queryVaultAndVacuum(sql, folderIdNum, _env, wid = 1) {
         tv.displaced_date,
         ump.save_count,
         ump.repin_count,
+        ump.is_hydrated,
         COALESCE(ump.daily_save_velocity, 0) AS daily_save_velocity,
         COALESCE(ump.delta_saves_24h, 0) AS delta_saves_24h,
         COALESCE(ump.delta_repins_24h, 0) AS delta_repins_24h,
@@ -357,53 +361,73 @@ export async function queryVaultAndVacuum(sql, folderIdNum, _env, wid = 1) {
 /**
  * Query 6: Top 150 Surging Competitor & Creator Pins (competitor_board_pins + universal_master_pins)
  */
-export async function queryViralCreatorPins(sql, folderIdNum, wid = 1) {
+export async function queryViralCreatorPins(sql, folderIdNum, wid = 1, windowParam = '24h') {
   const safeWid = Number(wid) > 0 ? Number(wid) : 1;
+  const win = String(windowParam || '24h').toLowerCase();
+  const windowOrderExpr = win === '5d'
+    ? sql`COALESCE(ump.gains_5d, ump.daily_save_velocity, 0)`
+    : win === '7d'
+      ? sql`COALESCE(ump.gains_7d, ump.daily_save_velocity, 0)`
+      : win === '10d'
+        ? sql`COALESCE(ump.gains_10d, ump.daily_save_velocity, 0)`
+        : (win === '15d' || win === '30d')
+          ? sql`COALESCE(ump.gains_15d, ump.daily_save_velocity, 0)`
+          : sql`COALESCE(ump.daily_save_velocity, 0)`;
+
   return await sql`
-    SELECT
-      ump.pin_id,
-      COALESCE(NULLIF(ump.title, ''), '') AS title,
-      LEFT(COALESCE(NULLIF(ump.description, ''), ''), 120) AS description,
-      LEFT(COALESCE(NULLIF(ump.alt_text, ''), ''), 120) AS alt_text,
-      COALESCE(NULLIF(ump.image_url, ''), '') AS image_url,
-      COALESCE(NULLIF(ump.destination_url, ''), '') AS destination_url,
-      COALESCE(NULLIF(ump.domain, ''), '') AS domain,
-      COALESCE(NULLIF(ump.board_name, ''), '') AS board_name,
-      cp.username AS creator_username,
-      ump.save_count,
-      ump.repin_count,
-      COALESCE(ump.daily_save_velocity, 0) AS daily_save_velocity,
-      COALESCE(ump.delta_saves_24h, 0) AS delta_saves_24h,
-      COALESCE(ump.delta_repins_24h, 0) AS delta_repins_24h,
-      ump.created_at_pinterest,
-      COALESCE(NULLIF(ump.visual_annotations, '[]'::jsonb), '[]'::jsonb) AS visual_annotations
-    FROM competitor_board_pins cbp
-    JOIN competitor_profiles cp ON cp.id = cbp.competitor_id
-    JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
-    WHERE COALESCE(NULLIF(ump.image_url, ''), '') <> ''
-      AND (
-        (${folderIdNum}::int IS NULL AND (EXISTS (
-          SELECT 1 FROM folder_competitor_items fci_ws
-          JOIN keyword_folders kf_ws ON kf_ws.id = fci_ws.folder_id
-          WHERE fci_ws.competitor_id = cbp.competitor_id AND kf_ws.workspace_id = ${safeWid}
-        ) OR EXISTS (
-          SELECT 1 FROM workspace_watchlist ww_ws
-          WHERE ww_ws.workspace_id = ${safeWid} AND ww_ws.entity_type = 'creator' AND LOWER(ww_ws.entity_key) = LOWER(cp.username)
-        )))
-        OR (cp.source_folder_id = ${folderIdNum}::int AND EXISTS (
-          SELECT 1 FROM keyword_folders kf_src
-          WHERE kf_src.id = cp.source_folder_id AND kf_src.workspace_id = ${safeWid}
-        ))
-        OR EXISTS (
-          SELECT 1 FROM folder_competitor_items fci
-          JOIN keyword_folders kf_scope ON kf_scope.id = fci.folder_id
-          WHERE fci.competitor_id = cbp.competitor_id
-            AND fci.folder_id = ${folderIdNum}::int
-            AND kf_scope.workspace_id = ${safeWid}
+    SELECT * FROM (
+      SELECT DISTINCT ON (ump.pin_id)
+        ump.pin_id,
+        COALESCE(NULLIF(ump.title, ''), '') AS title,
+        LEFT(COALESCE(NULLIF(ump.description, ''), ''), 120) AS description,
+        LEFT(COALESCE(NULLIF(ump.alt_text, ''), ''), 120) AS alt_text,
+        COALESCE(NULLIF(ump.image_url, ''), '') AS image_url,
+        COALESCE(NULLIF(ump.destination_url, ''), '') AS destination_url,
+        COALESCE(NULLIF(ump.domain, ''), '') AS domain,
+        COALESCE(NULLIF(ump.board_name, ''), '') AS board_name,
+        cp.username AS creator_username,
+        ump.save_count,
+        ump.repin_count,
+        ump.is_hydrated,
+        COALESCE(ump.daily_save_velocity, 0) AS daily_save_velocity,
+        COALESCE(ump.delta_saves_24h, 0) AS delta_saves_24h,
+        COALESCE(ump.delta_repins_24h, 0) AS delta_repins_24h,
+        COALESCE(ump.gains_5d, 0) AS gains_5d,
+        COALESCE(ump.gains_7d, 0) AS gains_7d,
+        COALESCE(ump.gains_10d, 0) AS gains_10d,
+        COALESCE(ump.gains_15d, 0) AS gains_15d,
+        ump.created_at_pinterest,
+        COALESCE(NULLIF(ump.visual_annotations, '[]'::jsonb), '[]'::jsonb) AS visual_annotations,
+        ${windowOrderExpr} AS window_sort_gain
+      FROM competitor_board_pins cbp
+      JOIN competitor_profiles cp ON cp.id = cbp.competitor_id
+      JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
+      WHERE COALESCE(NULLIF(ump.image_url, ''), '') <> ''
+        AND (
+          (${folderIdNum}::int IS NULL AND (EXISTS (
+            SELECT 1 FROM folder_competitor_items fci_ws
+            JOIN keyword_folders kf_ws ON kf_ws.id = fci_ws.folder_id
+            WHERE fci_ws.competitor_id = cbp.competitor_id AND kf_ws.workspace_id = ${safeWid}
+          ) OR EXISTS (
+            SELECT 1 FROM workspace_watchlist ww_ws
+            WHERE ww_ws.workspace_id = ${safeWid} AND ww_ws.entity_type = 'creator' AND LOWER(ww_ws.entity_key) = LOWER(cp.username)
+          )))
+          OR (cp.source_folder_id = ${folderIdNum}::int AND EXISTS (
+            SELECT 1 FROM keyword_folders kf_src
+            WHERE kf_src.id = cp.source_folder_id AND kf_src.workspace_id = ${safeWid}
+          ))
+          OR EXISTS (
+            SELECT 1 FROM folder_competitor_items fci
+            JOIN keyword_folders kf_scope ON kf_scope.id = fci.folder_id
+            WHERE fci.competitor_id = cbp.competitor_id
+              AND fci.folder_id = ${folderIdNum}::int
+              AND kf_scope.workspace_id = ${safeWid}
+          )
         )
-      )
-      AND (ump.daily_save_velocity > 0 OR COALESCE(ump.delta_saves_24h, 0) > 0 OR COALESCE(ump.delta_repins_24h, 0) > 0 OR COALESCE(ump.save_count, 0) >= 50)
-    ORDER BY ump.daily_save_velocity DESC NULLS LAST, ump.save_count DESC NULLS LAST
+        AND (ump.daily_save_velocity > 0 OR COALESCE(ump.delta_saves_24h, 0) > 0 OR COALESCE(ump.delta_repins_24h, 0) > 0 OR COALESCE(ump.save_count, 0) >= 50)
+      ORDER BY ump.pin_id, ${windowOrderExpr} DESC NULLS LAST, ump.save_count DESC NULLS LAST
+    ) deduped
+    ORDER BY deduped.window_sort_gain DESC NULLS LAST, deduped.save_count DESC NULLS LAST
     LIMIT 120;
   `;
 }
@@ -840,6 +864,7 @@ export async function queryKPIs(sql, folderIdNum = null, wid = 1) {
         JOIN keyword_folder_items kfi ON kfi.folder_id = kf.id
         JOIN keyword_serp_positions ksp ON ksp.keyword_id = kfi.keyword_id
         WHERE kf.workspace_id = ${safeWid}
+          AND ksp.is_displaced = FALSE
           AND (${safeFid}::int IS NULL OR kfi.folder_id = ${safeFid}::int)
           AND NOT EXISTS (
             SELECT 1 FROM keyword_ignored_pins kip
@@ -862,7 +887,7 @@ export async function queryKPIs(sql, folderIdNum = null, wid = 1) {
         COUNT(DISTINCT NULLIF(BTRIM(ump.creator_username), ''))::bigint AS active_creators_24h,
         COALESCE(ROUND(AVG(ump.daily_save_velocity)::numeric, 2), 0)::numeric(12,2) AS avg_velocity_24h,
         COALESCE(MAX(ump.daily_save_velocity), 0)::numeric(12,2) AS max_velocity_24h,
-        COALESCE(SUM(GREATEST(0, COALESCE(ump.delta_saves_24h, ROUND(ump.daily_save_velocity)::bigint, 0))), 0)::bigint AS total_delta_saves_24h
+        COALESCE(SUM(GREATEST(0, COALESCE(NULLIF(ump.delta_saves_24h, 0), ROUND(ump.daily_save_velocity)::bigint, 0))), 0)::bigint AS total_delta_saves_24h
       FROM scoped_pins sp
       JOIN universal_master_pins ump ON ump.pin_id = sp.pin_id
       WHERE ump.is_hydrated = TRUE
@@ -875,42 +900,40 @@ export async function queryKPIs(sql, folderIdNum = null, wid = 1) {
   } catch (err) {
     const code = String(err?.code || err?.cause?.code || '');
     if (code === '42P01' || /campaign_tracked_pins/i.test(String(err?.message || ''))) {
-      try {
-        const serpRows = await sql`
-          WITH scoped_pins AS (
-            SELECT DISTINCT ksp.pin_id
-            FROM keyword_folders kf
-            JOIN keyword_folder_items kfi ON kfi.folder_id = kf.id
-            JOIN keyword_serp_positions ksp ON ksp.keyword_id = kfi.keyword_id
-            WHERE kf.workspace_id = ${safeWid}
-              AND (${safeFid}::int IS NULL OR kfi.folder_id = ${safeFid}::int)
-              AND NOT EXISTS (
-                SELECT 1 FROM keyword_ignored_pins kip
-                WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
-              )
-          )
-          SELECT
-            COUNT(DISTINCT ump.pin_id)::bigint AS active_pins_24h,
-            COUNT(DISTINCT CASE
-              WHEN LOWER(BTRIM(COALESCE(ump.clean_domain, ''))) IN ('', 'uploaded by user', 'uploaded-by-user', 'organic') THEN 'uploaded by user'
-              ELSE LOWER(BTRIM(ump.clean_domain))
-            END)::bigint AS active_domains_24h,
-            COUNT(DISTINCT NULLIF(BTRIM(ump.creator_username), ''))::bigint AS active_creators_24h,
-            COALESCE(ROUND(AVG(ump.daily_save_velocity)::numeric, 2), 0)::numeric(12,2) AS avg_velocity_24h,
-            COALESCE(MAX(ump.daily_save_velocity), 0)::numeric(12,2) AS max_velocity_24h,
-            COALESCE(SUM(GREATEST(0, COALESCE(ump.delta_saves_24h, ROUND(ump.daily_save_velocity)::bigint, 0))), 0)::bigint AS total_delta_saves_24h
-          FROM scoped_pins sp
-          JOIN universal_master_pins ump ON ump.pin_id = sp.pin_id
-          WHERE ump.is_hydrated = TRUE
-            AND (ump.last_scraped_at >= NOW() - INTERVAL '24 hours' OR ump.updated_at >= NOW() - INTERVAL '24 hours');
-        `;
-        if (serpRows && serpRows.length > 0) {
-          return mapKpiRow(serpRows[0]);
-        }
-      } catch (_) {
-        return null;
+      const serpRows = await sql`
+        WITH scoped_pins AS (
+          SELECT DISTINCT ksp.pin_id
+          FROM keyword_folders kf
+          JOIN keyword_folder_items kfi ON kfi.folder_id = kf.id
+          JOIN keyword_serp_positions ksp ON ksp.keyword_id = kfi.keyword_id
+          WHERE kf.workspace_id = ${safeWid}
+            AND ksp.is_displaced = FALSE
+            AND (${safeFid}::int IS NULL OR kfi.folder_id = ${safeFid}::int)
+            AND NOT EXISTS (
+              SELECT 1 FROM keyword_ignored_pins kip
+              WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+            )
+        )
+        SELECT
+          COUNT(DISTINCT ump.pin_id)::bigint AS active_pins_24h,
+          COUNT(DISTINCT CASE
+            WHEN LOWER(BTRIM(COALESCE(ump.clean_domain, ''))) IN ('', 'uploaded by user', 'uploaded-by-user', 'organic') THEN 'uploaded by user'
+            ELSE LOWER(BTRIM(ump.clean_domain))
+          END)::bigint AS active_domains_24h,
+          COUNT(DISTINCT NULLIF(BTRIM(ump.creator_username), ''))::bigint AS active_creators_24h,
+          COALESCE(ROUND(AVG(ump.daily_save_velocity)::numeric, 2), 0)::numeric(12,2) AS avg_velocity_24h,
+          COALESCE(MAX(ump.daily_save_velocity), 0)::numeric(12,2) AS max_velocity_24h,
+          COALESCE(SUM(GREATEST(0, COALESCE(NULLIF(ump.delta_saves_24h, 0), ROUND(ump.daily_save_velocity)::bigint, 0))), 0)::bigint AS total_delta_saves_24h
+        FROM scoped_pins sp
+        JOIN universal_master_pins ump ON ump.pin_id = sp.pin_id
+        WHERE ump.is_hydrated = TRUE
+          AND (ump.last_scraped_at >= NOW() - INTERVAL '24 hours' OR ump.updated_at >= NOW() - INTERVAL '24 hours');
+      `;
+      if (serpRows && serpRows.length > 0) {
+        return mapKpiRow(serpRows[0]);
       }
+      return null;
     }
-    return null;
+    throw err;
   }
 }

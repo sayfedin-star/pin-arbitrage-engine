@@ -187,7 +187,7 @@ export function getKeywordDrawersAndModalsHtml() {
               <div class="rounded-2xl overflow-hidden border border-slate-200 dark:border-[#27272A] max-h-96 flex items-center justify-center bg-slate-100 dark:bg-slate-900 shadow-sm relative group">
                 <img :src="resolveHdImageUrl(dossierData?.image_hd_url || dossierData?.image_url || activeInspectorPin?.image_url)"
                      class="w-full max-h-96 object-contain"
-                     @error="if ($el.src !== (dossierData?.image_url || activeInspectorPin?.image_url || '')) { $el.src = (dossierData?.image_url || activeInspectorPin?.image_url || ''); }">
+                     @error="window.handlePinImgError && window.handlePinImgError($el)">
                 <div class="absolute top-3 right-3 flex items-center gap-1.5">
                   <button type="button" @click="downloadHdAsset(dossierData?.image_url || activeInspectorPin?.image_url, activeInspectorPin?.pin_id)"
                           class="px-2.5 py-1 rounded-lg bg-slate-950/80 hover:bg-slate-900 text-emerald-400 text-[10px] font-mono font-bold border border-emerald-500/30 backdrop-blur-xs flex items-center gap-1 cursor-pointer transition shadow-sm"

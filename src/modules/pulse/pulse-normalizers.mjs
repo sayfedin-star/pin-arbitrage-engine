@@ -15,14 +15,16 @@ export const fastParseIsoDateMs = (val) => {
   if (val instanceof Date) return val.getTime();
   if (typeof val === 'number') return Number.isFinite(val) ? val : NaN;
   if (typeof val !== 'string') return NaN;
-  if (val.length >= 10 && val.charCodeAt(4) === 45 && val.charCodeAt(7) === 45) {
-    const y = +val.slice(0, 4);
-    const m = (+val.slice(5, 7)) - 1;
-    const d = +val.slice(8, 10);
+  const trimmed = val.trim();
+  // Only use UTC midnight shortcut for strict date-only YYYY-MM-DD strings; preserve full precision for timestamps
+  if (trimmed.length === 10 && trimmed.charCodeAt(4) === 45 && trimmed.charCodeAt(7) === 45) {
+    const y = +trimmed.slice(0, 4);
+    const m = (+trimmed.slice(5, 7)) - 1;
+    const d = +trimmed.slice(8, 10);
     const t = Date.UTC(y, m, d);
     if (!Number.isNaN(t)) return t;
   }
-  return Date.parse(val);
+  return Date.parse(trimmed);
 };
 
 export function getCanonicalCreativeKey(p) {
@@ -54,9 +56,13 @@ export function getCanonicalCreativeKey(p) {
  * - Wrapped objects: { tags: [...] }
  * Deduplicates intra-pin tags, filters labels < 2 chars, and preserves { norm, display } structure.
  */
+const cleanAnnotationsCache = new WeakMap();
+
 export function extractCleanAnnotations(raw) {
   if (!raw) return [];
-  if (Array.isArray(raw) && raw._clean) return raw._clean;
+  if (typeof raw === 'object' && cleanAnnotationsCache.has(raw)) {
+    return cleanAnnotationsCache.get(raw);
+  }
   let arr = raw;
   if (typeof arr === 'string' && arr.trim()) {
     try {
@@ -69,14 +75,17 @@ export function extractCleanAnnotations(raw) {
     arr = arr.tags;
   }
   if (!Array.isArray(arr)) return [];
-  if (arr._clean) return arr._clean;
+  if (cleanAnnotationsCache.has(arr)) return cleanAnnotationsCache.get(arr);
   if (arr.length === 0) return [];
   if (typeof arr[0] === 'object' && arr[0]?.norm && arr[0]?.display) {
-    return arr.filter((entry) => {
+    const filtered = arr.filter((entry) => {
       const disp = String(entry?.display || '').trim();
       const norm = String(entry?.norm || '').trim().toLowerCase();
       return disp.length >= 2 && norm.length >= 2 && !CORRUPTED_OBJECT_STRING_RE.test(disp) && !CORRUPTED_OBJECT_STRING_RE.test(norm) && norm !== 'object object';
     });
+    cleanAnnotationsCache.set(arr, filtered);
+    if (typeof raw === 'object' && raw !== arr) cleanAnnotationsCache.set(raw, filtered);
+    return filtered;
   }
 
   const result = [];
@@ -96,7 +105,8 @@ export function extractCleanAnnotations(raw) {
       result.push({ norm, display: label });
     }
   }
-  try { arr._clean = result; } catch (_) {}
+  cleanAnnotationsCache.set(arr, result);
+  if (typeof raw === 'object' && raw !== arr) cleanAnnotationsCache.set(raw, result);
   return result;
 }
 
@@ -139,6 +149,8 @@ export const fastNum = (v) => {
  */
 export const tagNormAscComparator = (a, b) => (a.norm < b.norm ? -1 : (a.norm > b.norm ? 1 : 0));
 
+export const SKELETON_REPIN_MIN_THRESHOLD = 15;
+
 export const activePinSortComparator = (a, b) => {
   if (b.is_hydrated_int !== a.is_hydrated_int) {
     return b.is_hydrated_int - a.is_hydrated_int;
@@ -154,6 +166,30 @@ export const activePinSortComparator = (a, b) => {
   }
   return b.save_count - a.save_count;
 };
+
+export function makeActivePinSortComparator(windowParam = '24h') {
+  const win = String(windowParam || '24h').toLowerCase();
+  if (win === '24h') {
+    return activePinSortComparator;
+  }
+  return (a, b) => {
+    if (b.is_hydrated_int !== a.is_hydrated_int) {
+      return b.is_hydrated_int - a.is_hydrated_int;
+    }
+    const aWin = Number(a.window_saves_gain ?? a.effective_24h_gain ?? 0);
+    const bWin = Number(b.window_saves_gain ?? b.effective_24h_gain ?? 0);
+    if (bWin !== aWin) {
+      return bWin - aWin;
+    }
+    if (b.effective_24h_gain !== a.effective_24h_gain) {
+      return b.effective_24h_gain - a.effective_24h_gain;
+    }
+    if (b.daily_save_velocity !== a.daily_save_velocity) {
+      return b.daily_save_velocity - a.daily_save_velocity;
+    }
+    return b.save_count - a.save_count;
+  };
+}
 
 export const gainThenCountDescComparator = (a, b) => {
   if (b.total_24h_gain !== a.total_24h_gain) return b.total_24h_gain - a.total_24h_gain;
@@ -210,6 +246,10 @@ export function mergePinIntoMap(pinMap, row, sourceTag, keywordFoldersMap = null
   const rawAnns = row.visual_annotations || row.annotations;
   const rowCleanAnns = (rawAnns && rawAnns.length > 0) ? extractCleanAnnotations(rawAnns) : null;
 
+  const rowHydrated = typeof row.is_hydrated === 'boolean'
+    ? row.is_hydrated
+    : (typeof row.db_is_hydrated === 'boolean' ? row.db_is_hydrated : null);
+
   let p = pinMap.get(pid);
   if (!p) {
     p = {
@@ -240,6 +280,7 @@ export function mergePinIntoMap(pinMap, row, sourceTag, keywordFoldersMap = null
       keywords: [],
       folderList: [],
       sources: [sourceTag],
+      db_is_hydrated: rowHydrated,
       best_rank: safeNullableNum(row.rank_position) ?? safeNullableNum(row.last_known_rank),
       best_prev_rank: safeNullableNum(row.prev_rank_position)
     };
@@ -249,6 +290,9 @@ export function mergePinIntoMap(pinMap, row, sourceTag, keywordFoldersMap = null
       p.sources.push(sourceTag);
     }
     // Ratchet telemetry
+    if (typeof rowHydrated === 'boolean') {
+      p.db_is_hydrated = p.db_is_hydrated === true || rowHydrated === true;
+    }
     if (rowSaves > p.save_count) p.save_count = rowSaves;
     if (rowRepins > p.repin_count) p.repin_count = rowRepins;
     if (rowVel > p.daily_save_velocity) p.daily_save_velocity = rowVel;

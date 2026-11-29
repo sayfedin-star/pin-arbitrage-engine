@@ -27,7 +27,6 @@ import {
 } from '../scripts/keyword-velocity-crawler.mjs';
 import { refreshRollingWindowGainsBatch } from '../scripts/keyword-fleet.mjs';
 import { getPinDetailsBodyHtml } from '../src/ui/pin-details/page-template.mjs';
-import { getPulseStudioViewsHtml } from '../src/ui/pulse/pulse-views.mjs';
 
 test('Pkg 3: sanitizeVisualAnnotations & normalizeAnnotationTag reject [object Object] and extract object names safely', () => {
   assert.equal(normalizeAnnotationTag('[object Object]'), '');
@@ -686,15 +685,6 @@ test('Wave 7.4: isAggregatedClusterPin dual condition, Pulse UI parity, crawler 
     save_count: 5000,
     repin_count: null
   }), false);
-
-  const pulseViewsHtml = getPulseStudioViewsHtml();
-  assert.ok(pulseViewsHtml.includes('isAggregatedClusterPin(pin)'), 'Expected Aggregated Cluster check in Pulse table');
-  assert.ok(pulseViewsHtml.includes('Aggregated Cluster'), 'Expected Aggregated Cluster micro-label in Pulse views');
-
-  // Verify Pulse client-app unifies save_count ?? saves and repin_count ?? repins
-  const pulseClientSrc = fs.readFileSync('src/ui/pulse/pulse-client-app.mjs', 'utf8');
-  assert.match(pulseClientSrc, /pin\.saves/, 'Pulse client isAggregatedClusterPin must fall back to pin.saves');
-  assert.match(pulseClientSrc, /pin\.repins/, 'Pulse client isAggregatedClusterPin must fall back to pin.repins');
 
   // Verify keyword-velocity-crawler Mode A/B/C all select baseline_day_saves & baseline_day_date and guard displaced updated_at
   const kwCrawlerSrc = fs.readFileSync('scripts/keyword-velocity-crawler.mjs', 'utf8');

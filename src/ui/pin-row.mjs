@@ -109,9 +109,9 @@ export function renderPinRowTemplate({
       <!-- Velocity / Window Saves Gain -->
       <td class="py-2.5 px-3 text-right">
         <div class="font-mono tabular-nums font-bold text-xs text-rose-600 dark:text-rose-400"
-             x-text="'+' + (typeof formatNumber === 'function' ? formatNumber(${p}.window_saves_gain ?? ${p}.effective_velocity ?? ${p}.daily_save_velocity ?? ${p}.delta_saves_24h ?? 0) : (${p}.daily_save_velocity || 0)) + '/d'">
+             x-text="(() => { const hasWin = ${p}.window_saves_gain !== undefined && ${p}.window_saves_gain !== null; const raw = Number(hasWin ? ${p}.window_saves_gain : (${p}.effective_velocity ?? ${p}.daily_save_velocity ?? ${p}.delta_saves_24h ?? 0)); const n = Number.isFinite(raw) ? raw : 0; const sign = n > 0 ? '+' : (n < 0 ? '-' : ''); const fmt = typeof formatNumber === 'function' ? formatNumber(Math.abs(n)) : Math.abs(n); return sign + fmt + (hasWin ? '' : '/d'); })()">
         </div>
-        <div class="text-[9px] font-mono text-slate-400 uppercase">Velocity</div>
+        <div class="text-[9px] font-mono text-slate-400 uppercase" x-text="${p}.window_saves_gain !== undefined && ${p}.window_saves_gain !== null ? 'Gain' : 'Velocity'">Velocity</div>
       </td>`) : '';
 
   const ageCell = showAge ? (ageHtml ? ageHtml : `
@@ -128,8 +128,8 @@ export function renderPinRowTemplate({
       <!-- Selection Checkbox -->
       <td ${checkboxTdAttrs} class="py-2.5 px-3 text-center" @click.stop>
         <input type="checkbox" 
-               :checked="isPinSelected ? isPinSelected(${idExpr}) : false" 
-               @click="togglePinSelection ? togglePinSelection(${idExpr}) : null"
+               :checked="typeof isPinSelected === 'function' ? isPinSelected(${idExpr}) : false" 
+               @click="typeof togglePinSelection === 'function' ? togglePinSelection(${idExpr}) : null"
                class="w-3.5 h-3.5 rounded text-rose-600 focus:ring-rose-500 border-slate-300 dark:border-[#27272A] bg-white dark:bg-[#121215]">
       </td>`) : ''}
 
@@ -209,7 +209,7 @@ export function renderPinRowTemplate({
             <div class="flex items-center gap-1 mt-1 flex-wrap" @click.stop>
               <template x-for="(tag, tidx) in (${p}.visual_annotations || ${p}.annotations || []).slice(0, 3)" :key="tidx">
                 <button type="button" 
-                        @click.stop="${onTagClick.replace(/tag\b/g, '(tag.display || tag.norm || tag)')}"
+                        @click.stop="${onTagClick.replace(/\btag\b/g, '(tag.display || tag.norm || tag)')}"
                         class="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-rose-50 dark:bg-[#18181B] dark:hover:bg-rose-950/30 text-[9px] font-mono text-slate-600 hover:text-rose-600 dark:text-slate-400 dark:hover:text-rose-400 border border-slate-200 dark:border-[#27272A] hover:border-rose-500/30 transition cursor-pointer"
                         :title="'Filter by #' + (tag.display || tag.norm || tag)">
                   <span x-text="'#' + (tag.display || tag.norm || tag)"></span>
@@ -246,7 +246,7 @@ export function renderPinRowTemplate({
       ${showRepins ? (repinsHtml ? repinsHtml : `
       <!-- Repins Delta -->
       <td ${repinsTdAttrs} class="py-2.5 px-3 text-right font-mono tabular-nums font-bold text-purple-600 dark:text-purple-400 text-xs" 
-          x-text="'+' + (typeof formatNumber === 'function' ? formatNumber(${p}.delta_repins_24h || 0) : (${p}.delta_repins_24h || 0))"></td>`) : ''}
+          x-text="(Number(${p}.delta_repins_24h || 0) > 0 ? '+' : '') + (typeof formatNumber === 'function' ? formatNumber(Number(${p}.delta_repins_24h || 0)) : Number(${p}.delta_repins_24h || 0))"></td>`) : ''}
 
       ${extraCellsAfterRepins}
       ${velocityPosition === 'afterRepins' ? velocityCell : ''}

@@ -11,7 +11,7 @@ import { sleep, randomJitterMs } from '../../core/pinterest/index.mjs';
 import { escapeSqlWildcards, chunkArray } from '../../utils.mjs';
 import { connectSafeTcpSocket, safeExternalFetch } from '../../lib/net-guard.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
-import { normalizeCleanDomain } from './domain-constants.mjs';
+import { normalizeCleanDomain, PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from './domain-constants.mjs';
 
 export const CRT_SH_MAX_BYTES = 2 * 1024 * 1024; // 2 MB hard cap for crt.sh JSON responses
 
@@ -197,7 +197,7 @@ export async function queryWhoisHttpsRdap(cleanDomain) {
       if (res.body && !res.bodyUsed) await res.body.cancel().catch(() => {});
       return null;
     }
-    const data = await res.json();
+    const data = await readBoundedJsonResponse(res, 512 * 1024);
     if (!data) return null;
 
     let createdAt = null;
@@ -266,6 +266,7 @@ export async function fetchAndCacheDomainAge(sql, rawDomain, { forceRefresh = fa
       if (cached && (cached.lookup_status === 'resolved' || !forceRefresh)) {
         return {
           ...cached,
+          cached: true,
           age_days: cached.age_days != null ? Number(cached.age_days) : null,
           age_years: cached.age_years != null ? Number(cached.age_years) : null
         };
@@ -321,7 +322,7 @@ export async function fetchAndCacheDomainAge(sql, rawDomain, { forceRefresh = fa
         maxRedirects: 5
       });
       if (rdapRes.ok) {
-        const rdap = await rdapRes.json();
+        const rdap = await readBoundedJsonResponse(rdapRes, 512 * 1024);
         const events = Array.isArray(rdap?.events) ? rdap.events : [];
         const regEvent = events.find(e => e.eventAction === 'registration');
         const updEvent = events.find(e => e.eventAction === 'last changed');
@@ -385,7 +386,7 @@ export async function fetchAndCacheDomainAge(sql, rawDomain, { forceRefresh = fa
       });
 
       if (res.ok) {
-        const payload = await res.json();
+        const payload = await readBoundedJsonResponse(res, 512 * 1024);
         const d = payload?.data || payload;
         if (payload?.ok !== false && d?.created) {
           created = d.created;
@@ -479,6 +480,11 @@ export async function fetchAndCacheDomainAge(sql, rawDomain, { forceRefresh = fa
         WHERE pc.cnt > 0
            OR EXISTS (SELECT 1 FROM domain_intelligence_rollup WHERE domain = ${cleanDomain})
            OR EXISTS (SELECT 1 FROM folder_pinned_domains WHERE domain = ${cleanDomain})
+           OR EXISTS (
+             SELECT 1 FROM workspace_watchlist ww
+             WHERE ww.entity_type = 'domain'
+               AND REGEXP_REPLACE(LOWER(TRIM(ww.entity_key)), '^www\\.', '') = ${cleanDomain}
+           )
       )
       INSERT INTO domain_intelligence_rollup (
         domain, total_pins, domain_created_at, updated_at_whois, domain_expires_at,
@@ -601,7 +607,8 @@ export async function getDatabaseEnrichmentStats(sql) {
         ROUND((COUNT(*) FILTER (WHERE age_status IN ('resolved', 'failed') OR age_days IS NOT NULL)::numeric / GREATEST(1, COUNT(*))) * 100, 1) AS percent_complete
       FROM domain_intelligence_rollup
       WHERE LOWER(domain) <> 'uploaded by user'
-        AND COALESCE(age_status, '') <> 'organic_unlinked';
+        AND COALESCE(age_status, '') <> 'organic_unlinked'
+        AND NOT (REGEXP_REPLACE(LOWER(domain), '^www\\.', '') ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX});
     `.catch(() => []);
 
     if (rollupStats && Number(rollupStats.total_domains) > 0) {
@@ -624,6 +631,7 @@ export async function getDatabaseEnrichmentStats(sql) {
           AND ump.clean_domain LIKE '%.%'
           AND ump.clean_domain NOT LIKE '% %'
           AND LENGTH(ump.clean_domain) >= 4
+          AND NOT (REGEXP_REPLACE(LOWER(ump.clean_domain), '^www\\.', '') ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
       )
       SELECT
         COUNT(*)::int AS total_domains,
@@ -661,18 +669,27 @@ export async function getDatabaseEnrichmentStats(sql) {
  * Selects domains ordered by visibility_score DESC and total_saves DESC,
  * resolves them using the multi-tier engine with safe concurrency and jitter.
  */
-export async function enrichNextUncheckedBatch(sql, { batchSize = 20, concurrency = 3, forceRefresh = false } = {}) {
+export async function enrichNextUncheckedBatch(sql, { batchSize = 20, concurrency = 3, forceRefresh = false, excludeDomains = [] } = {}) {
   const lim = Math.max(1, Math.min(Number(batchSize) || 20, 50));
   const conc = Math.max(1, Math.min(Number(concurrency) || 3, 5));
+  const normalizedExcludes = Array.isArray(excludeDomains)
+    ? [...new Set(excludeDomains.map((d) => normalizeCleanDomain(d)).filter(Boolean))]
+    : [];
 
   const candidateRows = await sql`
     WITH all_candidates AS (
       SELECT
         ump.clean_domain,
-        SUM(GREATEST(0, (51 - COALESCE(ksp.rank_position, ksp.last_known_rank, 50))))::bigint AS visibility_score,
+        SUM(COALESCE(pps.pin_visibility, 1))::bigint AS visibility_score,
         SUM(COALESCE(ump.save_count, 0))::bigint AS total_saves
       FROM universal_master_pins ump
-      LEFT JOIN keyword_serp_positions ksp ON ksp.pin_id = ump.pin_id
+      LEFT JOIN (
+        SELECT
+          ksp.pin_id,
+          MAX(GREATEST(0, (51 - COALESCE(ksp.rank_position, ksp.last_known_rank, 50))))::bigint AS pin_visibility
+        FROM keyword_serp_positions ksp
+        GROUP BY ksp.pin_id
+      ) pps ON pps.pin_id = ump.pin_id
       WHERE ump.clean_domain IS NOT NULL AND ump.clean_domain <> ''
       GROUP BY ump.clean_domain
     ),
@@ -687,13 +704,18 @@ export async function enrichNextUncheckedBatch(sql, { batchSize = 20, concurrenc
         AND clean_domain LIKE '%.%'
         AND clean_domain NOT LIKE '% %'
         AND LENGTH(clean_domain) >= 4
+        AND NOT (REGEXP_REPLACE(LOWER(clean_domain), '^www\\.', '') ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
       GROUP BY clean_domain
     )
     SELECT agg.domain
     FROM aggregated agg
     LEFT JOIN domain_intelligence_rollup dir ON dir.domain = agg.domain
     WHERE (
-      ${forceRefresh} = TRUE
+      ${normalizedExcludes.length === 0} = TRUE
+      OR NOT (REGEXP_REPLACE(LOWER(agg.domain), '^www\\.', '') = ANY(${normalizedExcludes}::text[]))
+    )
+    AND (
+      (${forceRefresh} = TRUE AND (dir.whois_checked_at IS NULL OR dir.whois_checked_at < NOW() - INTERVAL '5 minutes'))
       OR dir.domain IS NULL
       OR (
         COALESCE(dir.lookup_status, 'pending') NOT IN ('resolved', 'failed')
@@ -723,7 +745,7 @@ export async function enrichNextUncheckedBatch(sql, { batchSize = 20, concurrenc
       failed: 0,
       results: [],
       stats,
-      is_complete: true
+      is_complete: stats.unchecked_domains === 0 || candidateRows.length < lim
     };
   }
 
@@ -761,6 +783,6 @@ export async function enrichNextUncheckedBatch(sql, { batchSize = 20, concurrenc
     failed,
     results,
     stats,
-    is_complete: stats.unchecked_domains === 0
+    is_complete: stats.unchecked_domains === 0 || candidateRows.length < lim
   };
 }

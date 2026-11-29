@@ -254,15 +254,14 @@ export async function listNewbornCandidates(sql, filters = {}) {
   const rookieOnly = filters.rookie_only === true || filters.rookie_only === 'true';
   const linkFilter = normalizeLinkFilter(filters.link_filter ?? filters.linkFilter, filters.linkless_only ?? filters.linkless);
   const qualifiedOnly = filters.qualified_only === true || filters.qualified_only === 'true';
-  const minGoldenScore = filters.min_golden_score != null && filters.min_golden_score !== ''
-    ? Number(filters.min_golden_score)
-    : null;
-  const minRepins = filters.min_repins != null && filters.min_repins !== ''
-    ? Number(filters.min_repins)
-    : null;
-  const maxAgeDays = filters.max_age_days != null && filters.max_age_days !== ''
-    ? Number(filters.max_age_days)
-    : null;
+  const parseFiniteOrNull = (val) => {
+    if (val == null || val === '') return null;
+    const n = Number(val);
+    return Number.isFinite(n) ? n : null;
+  };
+  const minGoldenScore = parseFiniteOrNull(filters.min_golden_score);
+  const minRepins = parseFiniteOrNull(filters.min_repins);
+  const maxAgeDays = parseFiniteOrNull(filters.max_age_days);
   const cleanAnnotation = filters.annotation
     ? decodeHtmlEntities(String(filters.annotation)).trim().toLowerCase() || null
     : null;

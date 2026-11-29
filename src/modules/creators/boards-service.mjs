@@ -36,7 +36,8 @@ export function generateSyntheticBoardId(competitorId, boardName) {
  */
 export async function getCompetitorBoards(sql, competitorId, { username = '' } = {}) {
   let cleanUser = username ? normalizePinterestUsername(username) : null;
-  let numericId = parseInt(competitorId, 10);
+  const rawCompIdStr = String(competitorId ?? '').trim().replace(/^serp_/i, '');
+  let numericId = /^\d+$/.test(rawCompIdStr) ? parseInt(rawCompIdStr, 10) : NaN;
   if (!cleanUser && isNaN(numericId) && competitorId) {
     cleanUser = normalizePinterestUsername(competitorId);
   }
@@ -179,7 +180,8 @@ export async function syncCompetitorBoards(sql, competitorId, username, cookie =
   const opts = (typeof cookie === 'object' && cookie !== null) ? cookie : (typeof options === 'object' && options !== null ? options : {});
   const effectiveCookie = typeof cookie === 'string' ? cookie : (opts.cookie || '');
   let cleanUsername = normalizePinterestUsername(username);
-  let numericId = parseInt(competitorId, 10);
+  const rawCompIdStr = String(competitorId ?? '').trim().replace(/^serp_/i, '');
+  let numericId = /^\d+$/.test(rawCompIdStr) ? parseInt(rawCompIdStr, 10) : NaN;
 
   if (cleanUsername) {
     try {
@@ -277,8 +279,15 @@ export async function syncCompetitorBoards(sql, competitorId, username, cookie =
     } catch (_) {}
   }
 
+  // Deduplicate and deterministically sort records by board_id before jsonb_to_recordset upsert
+  const dedupedRecordsMap = new Map();
+  for (const rec of records) {
+    if (rec?.board_id) dedupedRecordsMap.set(String(rec.board_id), rec);
+  }
+  const dedupedRecords = Array.from(dedupedRecordsMap.values()).sort((a, b) => String(a.board_id).localeCompare(String(b.board_id)));
+
   let syncedCount = 0;
-  for (const chunk of chunkArray(records, 200)) {
+  for (const chunk of chunkArray(dedupedRecords, 200)) {
     try {
       const inserted = await sql`
         INSERT INTO competitor_boards (
@@ -325,7 +334,7 @@ export async function syncCompetitorBoards(sql, competitorId, username, cookie =
           updated_at = NOW()
         RETURNING id;
       `;
-      syncedCount += inserted.length || chunk.length;
+      syncedCount += Array.isArray(inserted) ? inserted.length : 0;
     } catch (batchErr) {
       console.warn(`[syncCompetitorBoards] Batch insert fallback for chunk:`, batchErr.message);
       for (const b of chunk) {
@@ -500,6 +509,8 @@ export async function getOrSyncBoardDetail(sql, username, boardNameOrSlug, optio
           `.catch(() => {});
         }
 
+        const parsedCreatedAt = scraped.created_at ? new Date(scraped.created_at) : null;
+        const safeBoardCreatedAt = (parsedCreatedAt && Number.isFinite(parsedCreatedAt.getTime())) ? parsedCreatedAt : null;
         await sql`
           INSERT INTO competitor_boards (
             competitor_id, board_id, name, url, pin_count, follower_count,
@@ -512,7 +523,7 @@ export async function getOrSyncBoardDetail(sql, username, boardNameOrSlug, optio
             ${scraped.pin_count || 0},
             ${scraped.follower_count || 0},
             ${JSON.stringify(metaToSave)}::jsonb,
-            COALESCE(${scraped.created_at ? new Date(scraped.created_at) : null}, NOW()),
+            COALESCE(${safeBoardCreatedAt}, NOW()),
             NOW()
           )
           ON CONFLICT (competitor_id, board_id) DO UPDATE SET
@@ -590,7 +601,8 @@ export async function syncCompetitorBoardPins(
   } = {}
 ) {
   let cleanUsername = normalizePinterestUsername(username);
-  let numericId = parseInt(competitorId, 10);
+  const rawCompIdStr = String(competitorId ?? '').trim().replace(/^serp_/i, '');
+  let numericId = /^\d+$/.test(rawCompIdStr) ? parseInt(rawCompIdStr, 10) : NaN;
 
   let compProfile = null;
   if (cleanUsername) {
@@ -758,7 +770,6 @@ export async function syncCompetitorBoardPins(
       await sql`
         UPDATE competitor_boards
         SET pin_count = GREATEST(pin_count, ${totalFetched}),
-            last_pinned_at = NOW(),
             updated_at = NOW()
         WHERE competitor_id = ${numericId} AND board_id = ${boardId};
       `;
@@ -803,7 +814,8 @@ export async function syncAllCompetitorBoardPins(
   } = {}
 ) {
   let cleanUsername = normalizePinterestUsername(username);
-  let numericId = parseInt(competitorId, 10);
+  const rawCompIdStr = String(competitorId ?? '').trim().replace(/^serp_/i, '');
+  let numericId = /^\d+$/.test(rawCompIdStr) ? parseInt(rawCompIdStr, 10) : NaN;
   const errors = [];
   const deadlineMs = Number(maxDurationMs) > 0 ? Date.now() + Number(maxDurationMs) : 0;
   const boardCap = Number(maxBoards) > 0 ? Math.max(1, Math.floor(Number(maxBoards))) : 0;

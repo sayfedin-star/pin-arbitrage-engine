@@ -5,7 +5,11 @@
  * Marketing Angle Classifier & One-Click Arbitrage Attack Blueprint Generator.
  */
 
-import { normalizeCleanDomain } from './domain-constants.mjs';
+import {
+  normalizeCleanDomain,
+  PINTEREST_INTERNAL_DOMAIN_SQL_REGEX,
+  isPinterestInternalDomain
+} from './domain-constants.mjs';
 import { fetchAndCacheDomainAdNetwork, normalizeMonetizationRecord } from './ad-network-service.mjs';
 import { fetchAndCacheDomainAge } from './whois-age-service.mjs';
 
@@ -108,44 +112,44 @@ export function detectMarketingAngle({ title = '', keywords = [], annotations = 
     .filter(Boolean);
   const combined = `${title || ''} ${(Array.isArray(keywords) ? keywords.join(' ') : '')} ${normAnnotations.join(' ')}`.toLowerCase();
 
-  if (/\b(keto|low carb|healthy|diet|clean eating|gluten[- ]free|gf|whole30|paleo|sugar free|macro|calorie|slimming)\b/i.test(combined)) {
+  if (/\b(healthy|wellness|fitness|organic|clean|natural|minimal|mindful|self[- ]care|workout|keto|low carb|gluten[- ]free|holistic)\b/i.test(combined)) {
     return {
-      angle: 'Diet & Keto / Healthy',
-      intent_tag: 'Diet / Low-Carb',
+      angle: 'Health, Wellness & Lifestyle',
+      intent_tag: 'Wellness / Specialized',
       badge_color: 'emerald'
     };
   }
-  if (/\b(easy|quick|minute|min|simple|fast|lazy|instant|speedy|30 min|15 min|20 min|10 min|5 min)\b/i.test(combined)) {
+  if (/\b(easy|quick|minute|min|simple|fast|instant|speedy|beginner|step[- ]by[- ]step|tutorial|hack|5 min|10 min|15 min|20 min|30 min)\b/i.test(combined)) {
     return {
-      angle: 'Quick & Easy / 15-Min',
+      angle: 'Quick & Easy / Fast Guide',
       intent_tag: 'Speed & Simplicity',
       badge_color: 'amber'
     };
   }
-  if (/\b(family|kid|children|budget|cheap|crockpot|slow cooker|casserole|sheet pan|freezer|meal prep|weeknight|bulk|one pot|frugal)\b/i.test(combined)) {
+  if (/\b(family|kid|children|budget|cheap|affordable|frugal|diy|home|organization|storage|small space|weeknight|practical|checklist|planner)\b/i.test(combined)) {
     return {
-      angle: 'Family & Budget Meal',
-      intent_tag: 'Budget & Family',
+      angle: 'Family & Budget / Practical',
+      intent_tag: 'Budget & Practical',
       badge_color: 'sky'
     };
   }
-  if (/\b(melt|cheesy|cheese|garlic|butter|bacon|cream|creamy|smothered|baked|restaurant|crispy|parmesan|steakhouse|sauce|skillet|gourmet)\b/i.test(combined)) {
+  if (/\b(aesthetic|luxury|modern|cozy|minimalist|boho|chic|trend|outfit|decor|makeover|design|inspiration|gourmet|premium|artisan)\b/i.test(combined)) {
     return {
-      angle: 'Gourmet Skillet & Comfort',
-      intent_tag: 'Comfort & Indulgence',
+      angle: 'Premium & Aesthetic / Inspiration',
+      intent_tag: 'Aesthetic & Visual',
       badge_color: 'rose'
     };
   }
-  if (/\b(party|potluck|holiday|anniversary|sunday dinner|crowd|game day|bbq|summer|thanksgiving|christmas|easter)\b/i.test(combined)) {
+  if (/\b(party|holiday|wedding|gift|seasonal|spring|summer|fall|autumn|winter|christmas|halloween|thanksgiving|easter|event|celebration)\b/i.test(combined)) {
     return {
-      angle: 'Entertaining & Crowd Pleaser',
-      intent_tag: 'Entertaining / Party',
+      angle: 'Seasonal & Event / Occasion',
+      intent_tag: 'Seasonal / Occasion',
       badge_color: 'purple'
     };
   }
 
   return {
-    angle: 'Classic & Evergreen Recipe',
+    angle: 'Classic & Evergreen Guide',
     intent_tag: 'Evergreen Classic',
     badge_color: 'slate'
   };
@@ -264,7 +268,7 @@ async function fetchDomainRollupFastPath(sql, cleanDomain) {
     const whoisCheckedAt = row.whois_checked_at || row.updated_at;
     const isFailedFresh = (row.lookup_status === 'failed' || row.age_status === 'failed') &&
       whoisCheckedAt &&
-      (Date.now() - new Date(whoisCheckedAt).getTime()) < 3 * 86400000;
+      (Date.now() - new Date(whoisCheckedAt).getTime()) < 3600000;
     const hasResolvedAge = row.lookup_status === 'resolved' || row.age_status === 'resolved' || isFailedFresh;
 
     const ageInfo = hasResolvedAge
@@ -284,10 +288,11 @@ async function fetchDomainRollupFastPath(sql, cleanDomain) {
 
     const adsCheckedAt = row.ads_checked_at || row.checked_at || null;
     const currentAdNet = row.current_ad_network || row.ad_network || 'unchecked';
+    const adFastPathTtlMs = currentAdNet === 'failed' ? 3600000 : 14 * 86400000;
     const isAdFresh =
       currentAdNet !== 'unchecked' &&
       adsCheckedAt &&
-      (Date.now() - new Date(adsCheckedAt).getTime()) < 14 * 86400000;
+      (Date.now() - new Date(adsCheckedAt).getTime()) < adFastPathTtlMs;
 
     const adInfo = isAdFresh
       ? normalizeMonetizationRecord({
@@ -1019,10 +1024,13 @@ export async function getDomainDeepDossier(sql, rawDomain, { folderId = null, ke
         if (sa.keyword_name) uGroup.keywords_set.add(sa.keyword_name);
       }
 
-      // Detect Marketing Angle for this Pin
+      // Detect Marketing Angle for this Pin using pin-local keywords (not global domain keywords)
+      const pinLocalKeywords = Array.isArray(p.serp_appearances)
+        ? p.serp_appearances.map(sa => sa.keyword_name).filter(Boolean)
+        : [];
       const angleInfo = detectMarketingAngle({
         title: p.title,
-        keywords: Array.from(uGroup.keywords_set),
+        keywords: pinLocalKeywords,
         annotations: p.visual_annotations
       });
       uGroup.angles_targeted.add(angleInfo.angle);
@@ -1244,6 +1252,7 @@ export async function getDomainDeepDossier(sql, rawDomain, { folderId = null, ke
         WHERE lower(TRIM(BOTH FROM replace((COALESCE(ump.creator_username, ''::character varying))::text, '@'::text, ''::text))) = ANY(${cleanUsernames}::text[])
           AND ump.clean_domain IS NOT NULL AND ump.clean_domain <> ''
           AND ump.clean_domain <> ${cleanDomain}
+          AND NOT (REGEXP_REPLACE(LOWER(ump.clean_domain), '^www\\.', '') ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
           AND (${fId}::int IS NULL OR ksp.keyword_id IN (SELECT keyword_id FROM keyword_folder_items WHERE folder_id = ${fId}))
           AND (${kId}::int IS NULL OR ksp.keyword_id = ${kId})
           AND (${wid}::int IS NULL OR EXISTS (
@@ -1268,6 +1277,7 @@ export async function getDomainDeepDossier(sql, rawDomain, { folderId = null, ke
 
   const crossMap = new Map();
   for (const r of crossFootprintRows) {
+    if (isPinterestInternalDomain(r.cross_domain)) continue;
     const u = String(r.username || '').replace(/^@+/, '').trim().toLowerCase();
     if (!crossMap.has(u)) crossMap.set(u, []);
     crossMap.get(u).push({ domain: r.cross_domain, pins_count: r.pins_count });
@@ -1485,7 +1495,7 @@ export async function generateDomainArbitrageBlueprint(sql, rawDomain, options =
       const primaryKeywords = (art.keywords || []).slice(0, 3);
       const angles = (art.angles_targeted && art.angles_targeted.length > 0)
         ? art.angles_targeted
-        : ['Classic Recipe'];
+        : ['High-Intent Solution'];
 
       return {
         priority: idx + 1,
@@ -1498,19 +1508,19 @@ export async function generateDomainArbitrageBlueprint(sql, rawDomain, options =
         target_keywords: primaryKeywords,
         angles_used_by_competitor: angles,
         recommended_counter_angles: [
-          'Quick 15-Min Prep Angle',
-          'Diet/Keto/Low-Carb Modification Angle',
-          'Budget-Friendly Family Meal-Prep Angle'
+          'Quick & Time-Saving Angle',
+          'Step-by-Step Beginner Guide Angle',
+          'Budget-Friendly & High-Impact Angle'
         ]
       };
     });
 
   // 2. High-Converting Title Formula Blueprints
-  const topKw = dossier.visual_dna?.top_title_keywords?.slice(0, 3).map(k => k.word) || ['Chicken', 'Dinner', 'Easy'];
+  const topKw = dossier.visual_dna?.top_title_keywords?.slice(0, 3).map(k => k.word) || ['Guide', 'Ideas', 'Tips'];
   const titleBlueprints = [
-    `The Best ${topKw[0] ? topKw[0].charAt(0).toUpperCase() + topKw[0].slice(1) : 'Recipe'} (Ready In Under 20 Minutes)`,
-    `Ultra-Crispy ${topKw.slice(0, 2).map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ')} That Everyone Will Love`,
-    `5 Easy ${topKw[0] ? topKw[0].charAt(0).toUpperCase() + topKw[0].slice(1) : 'Meal'} Ideas For Weeknight Dinners`
+    `The Best ${topKw[0] ? topKw[0].charAt(0).toUpperCase() + topKw[0].slice(1) : 'Guide'} (Step-by-Step Breakdown)`,
+    `Top ${topKw.slice(0, 2).map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ')} Strategies That Convert`,
+    `5 Proven ${topKw[0] ? topKw[0].charAt(0).toUpperCase() + topKw[0].slice(1) : 'Topic'} Ideas For Fast Results`
   ];
 
   // 3. Visual DNA Tags to Feed Pinterest Computer Vision Algorithm
@@ -1561,9 +1571,9 @@ export async function generateDomainArbitrageBlueprint(sql, rawDomain, options =
   mdLines.push('', `## Recommended Deployment Plan`);
   mdLines.push('1. Write 1 in-depth comprehensive guide covering the top 5 article topics above.');
   mdLines.push('2. Deploy **3 distinct creative pin variations** per article (Multiplier: 3.0x):');
-  mdLines.push('   - Pin 1: Quick & 15-Minute Angle targeting speed-conscious searchers.');
-  mdLines.push('   - Pin 2: Diet/Keto/Low-Carb Modification Angle targeting health searchers.');
-  mdLines.push('   - Pin 3: Family/Budget/One-Pot Angle targeting household cooks.');
+  mdLines.push('   - Pin 1: Quick & Time-Saving Angle targeting speed-conscious searchers.');
+  mdLines.push('   - Pin 2: Step-by-Step Guide Angle targeting detail-oriented searchers.');
+  mdLines.push('   - Pin 3: Budget-Friendly & Practical Angle targeting value-focused searchers.');
   mdLines.push('3. Launch pins using high-contrast images embedding the visual tags above to steal rank within 72 hours.');
 
   return {

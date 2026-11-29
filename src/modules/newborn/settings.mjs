@@ -284,7 +284,7 @@ export const DEFAULT_NEWBORN_SETTINGS = Object.freeze({
     hydration: {
       enable_pidgets_pretriage: true,
       max_pin_hydrations_per_run: 500,
-      auto_fetch_accounts: true,
+      auto_fetch_accounts: false,
       max_user_hydrations_per_run: 50
     }
   },
@@ -538,7 +538,11 @@ export function normalizeNewbornSettings(patch = {}, base = DEFAULT_NEWBORN_SETT
   }
   if (
     normalizedSurfaces.board_more_ideas &&
-    mappedPatchSurfaces.board_more_ideas?.max_pages === undefined
+    mappedPatchSurfaces.board_more_ideas?.max_pages === undefined &&
+    (
+      mappedPatchSurfaces.board_more_ideas?.target_pins_per_board !== undefined ||
+      mappedPatchSurfaces.fresh_boards?.target_pins_per_board !== undefined
+    )
   ) {
     const derivedMoreIdeasPages = Math.max(
       1,
@@ -581,11 +585,12 @@ export function normalizeNewbornSettings(patch = {}, base = DEFAULT_NEWBORN_SETT
     agePreset = '30d';
   }
 
+  const rawPatchMaxAge = patchQual.max_age_days !== undefined ? patchQual.max_age_days : patchQual.max_pin_age_days;
   let maxAgeDays;
-  if (patchQual.age_window_preset !== undefined && AGE_PRESET_TO_DAYS[agePreset] && patchQual.max_age_days === undefined) {
+  if (patchQual.age_window_preset !== undefined && AGE_PRESET_TO_DAYS[agePreset] && rawPatchMaxAge === undefined) {
     maxAgeDays = AGE_PRESET_TO_DAYS[agePreset];
-  } else if (patchQual.max_age_days !== undefined) {
-    maxAgeDays = clampNum(patchQual.max_age_days, baseQual.max_age_days ?? 30, 0.5, 3650);
+  } else if (rawPatchMaxAge !== undefined) {
+    maxAgeDays = clampNum(rawPatchMaxAge, baseQual.max_age_days ?? 30, 0.5, 3650);
     if (patchQual.age_window_preset === undefined) {
       const matchedPreset = Object.entries(AGE_PRESET_TO_DAYS).find(([, days]) => days === maxAgeDays);
       agePreset = matchedPreset ? matchedPreset[0] : 'custom';

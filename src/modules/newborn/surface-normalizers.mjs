@@ -232,7 +232,11 @@ export function parseSmartHuntInput(rawInput = '') {
 
   const ideasUrlMatch = str.match(/(?:pinterest\.[a-z.]+\/ideas\/|^\/?ideas\/)([^/?#]+)/i);
   if (ideasUrlMatch && ideasUrlMatch[1]) {
-    const cleanIdeaTerm = decodeURIComponent(ideasUrlMatch[1])
+    let decodedIdea = ideasUrlMatch[1];
+    try {
+      decodedIdea = decodeURIComponent(ideasUrlMatch[1]);
+    } catch (_) {}
+    const cleanIdeaTerm = decodedIdea
       .replace(/[-_]+/g, ' ')
       .trim()
       .toLowerCase();
@@ -748,8 +752,14 @@ export function mergeCandidatePinRecords(base, incoming) {
   }
 
   const pickMaxNullable = (a, b) => {
-    if (a !== null && a !== undefined && b !== null && b !== undefined) return Math.max(Number(a), Number(b));
-    return (b !== null && b !== undefined) ? Number(b) : ((a !== null && a !== undefined) ? Number(a) : null);
+    const numA = (a !== null && a !== undefined && a !== '') ? Number(a) : NaN;
+    const numB = (b !== null && b !== undefined && b !== '') ? Number(b) : NaN;
+    const validA = Number.isFinite(numA);
+    const validB = Number.isFinite(numB);
+    if (validA && validB) return Math.max(numA, numB);
+    if (validB) return numB;
+    if (validA) return numA;
+    return null;
   };
 
   const pinnerUsername = incoming.pinner_username || base.pinner_username || null;
@@ -793,13 +803,19 @@ export function mergeCandidatePinRecords(base, incoming) {
 
   const incomingVerified = incoming.root_age_verified;
   const baseVerified = base.root_age_verified;
-  const resolvedRootVerified = incomingVerified !== undefined && incomingVerified !== null
-    ? incomingVerified
-    : (baseVerified ?? null);
+  const resolvedRootVerified = baseVerified === true
+    ? true
+    : (incomingVerified !== undefined && incomingVerified !== null
+      ? incomingVerified
+      : (baseVerified ?? null));
 
   let resolvedCreatedAt = incoming.created_at_pinterest || base.created_at_pinterest || null;
   let resolvedAgeDays = incoming.age_days ?? base.age_days ?? null;
-  if (resolvedRootVerified === false) {
+  if (baseVerified === true && base.created_at_pinterest && incomingVerified !== true) {
+    // Preserve root-verified timestamp; never overwrite with weaker unverified estimate
+    resolvedCreatedAt = base.created_at_pinterest;
+    resolvedAgeDays = base.age_days ?? incoming.age_days ?? null;
+  } else if (resolvedRootVerified === false) {
     // Repin clone whose true root creation date could not be verified — NEVER keep fake repin timestamp!
     resolvedCreatedAt = null;
     resolvedAgeDays = null;
@@ -815,6 +831,12 @@ export function mergeCandidatePinRecords(base, incoming) {
     if (base.is_hydrated && !incoming.is_hydrated && b) return b;
     return inc || b || '';
   };
+
+  const baseHop = Number.isFinite(Number(base.snowball_hop)) ? Number(base.snowball_hop) : 0;
+  const incomingHop = Number.isFinite(Number(incoming.snowball_hop)) ? Number(incoming.snowball_hop) : 0;
+  const resolvedSnowballHop = (baseHop > 0 && incomingHop > 0)
+    ? Math.min(baseHop, incomingHop)
+    : Math.max(baseHop, incomingHop);
 
   return {
     ...base,
@@ -834,10 +856,7 @@ export function mergeCandidatePinRecords(base, incoming) {
       ...(incoming.seed_query ? [incoming.seed_query] : [])
     ].map((q) => String(q || '').trim().toLowerCase()).filter(Boolean))),
     snowball_parent_pin_id: base.snowball_parent_pin_id || incoming.snowball_parent_pin_id || null,
-    snowball_hop: Math.min(
-      base.snowball_hop ?? 0,
-      incoming.snowball_hop ?? (base.snowball_hop ?? 0)
-    ),
+    snowball_hop: resolvedSnowballHop,
     title: preferHydratedText(base.title, incoming.title),
     description: preferHydratedText(base.description, incoming.description),
     alt_text: preferHydratedText(base.alt_text, incoming.alt_text),

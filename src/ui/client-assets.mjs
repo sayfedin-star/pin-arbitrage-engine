@@ -15,7 +15,6 @@ import { getFoldersClientAppScript } from './folders/folders-client-app.mjs';
 import { getNewbornClientAppScript } from './newborn/newborn-client-app.mjs';
 import { getDomainsClientAppScript } from './domains/domains-client-app.mjs';
 import { getPinDetailsClientAppScripts } from './pin-details/client-app.mjs';
-import { getPulseClientAppScript } from './pulse/pulse-client-app.mjs';
 import { getRadarClientAppScript } from './radar/radar-client-app.mjs';
 import { getWatchlistClientAppJs } from './watchlist/watchlist-client-app.mjs';
 import { getSettingsClientAppJs } from './settings/settings-client-app.mjs';
@@ -69,7 +68,6 @@ const ASSET_PROVIDERS = new Map([
   ['newborn', () => getNewbornClientAppScript()],
   ['domains', () => getDomainsClientAppScript()],
   ['pin-details', () => getPinDetailsClientAppScripts()],
-  ['pulse', () => getPulseClientAppScript()],
   ['radar', () => getRadarClientAppScript()],
   ['watchlist', () => getWatchlistClientAppJs()],
   ['settings', () => getSettingsClientAppJs()]
@@ -94,7 +92,7 @@ export function getClientJsAsset(name) {
   const code = extractScriptBodies(provider());
   const buf = Buffer.from(code, 'utf8');
   const hash = crypto.createHash('sha256').update(buf).digest('hex');
-  const etag = `"${hash}"`;
+  const etag = `W/"${hash}"`;
   const version = hash.slice(0, 12);
   const url = `/assets/js/${cleanName}.js?v=${version}`;
 

@@ -219,8 +219,9 @@ window.settingsApp = function settingsApp() {
     },
 
     async saveZoneACookie() {
+      if (this.isSavingCookie) return;
       const raw = String(this.cookieInput || '').trim();
-      if (raw.length <= 10 || this.isSavingCookie) {
+      if (raw.length <= 10) {
         this.showToast('Paste a valid Pinterest session cookie string (> 10 chars)');
         return;
       }
@@ -249,6 +250,13 @@ window.settingsApp = function settingsApp() {
 
     async clearZoneACookie() {
       if (this.isSavingCookie) return;
+      if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.confirm === 'function') {
+        const confirmed = await window.PAE.confirm(
+          'Clear the stored Zone-A Pinterest session cookie for this workspace? Authenticated surfaces will fall back to guest mode.',
+          { title: 'Clear Zone-A Session Cookie', confirmLabel: 'Clear Cookie', danger: true }
+        );
+        if (!confirmed) return;
+      }
       this.isSavingCookie = true;
       try {
         const res = await reqFetch('/api/workspaces/cookie', {
@@ -272,6 +280,7 @@ window.settingsApp = function settingsApp() {
 
     openNewRuleForm() {
       this.editingRuleId = null;
+      this.editingQualificationConfig = null;
       this.ruleForm = {
         name: '',
         description: '',
@@ -284,8 +293,11 @@ window.settingsApp = function settingsApp() {
     },
 
     editRuleProfile(profile) {
-      const q = profile.qualification_config || {};
+      const q = (profile && profile.qualification_config && typeof profile.qualification_config === 'object')
+        ? { ...profile.qualification_config }
+        : {};
       this.editingRuleId = profile.id;
+      this.editingQualificationConfig = q;
       this.ruleForm = {
         name: profile.name || '',
         description: profile.description || '',
@@ -306,6 +318,10 @@ window.settingsApp = function settingsApp() {
           ? ('/api/newborn/rules/' + encodeURIComponent(this.editingRuleId))
           : '/api/newborn/rules';
         const method = this.editingRuleId ? 'PUT' : 'POST';
+        const maxAge = Number(this.ruleForm.max_age_days) || 30;
+        const baseConfig = (this.editingRuleId && this.editingQualificationConfig && typeof this.editingQualificationConfig === 'object')
+          ? { ...this.editingQualificationConfig }
+          : {};
         const res = await reqFetch(url, {
           method,
           headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
@@ -314,7 +330,9 @@ window.settingsApp = function settingsApp() {
             description: String(this.ruleForm.description || '').trim(),
             is_default: Boolean(this.ruleForm.is_default),
             qualification_config: {
-              max_pin_age_days: Number(this.ruleForm.max_age_days) || 30,
+              ...baseConfig,
+              max_age_days: maxAge,
+              max_pin_age_days: maxAge,
               min_repin_count: Math.max(0, Number(this.ruleForm.min_repins) || 0),
               min_save_count: Math.max(0, Number(this.ruleForm.min_saves) || 0)
             }
@@ -326,6 +344,7 @@ window.settingsApp = function settingsApp() {
         }
         this.showRuleForm = false;
         this.editingRuleId = null;
+        this.editingQualificationConfig = null;
         await this.loadAll();
         this.showToast('Rule profile saved');
       } catch (err) {
@@ -337,6 +356,16 @@ window.settingsApp = function settingsApp() {
 
     async deleteRuleProfile(profile) {
       if (!profile || !profile.id || profile.is_default) return;
+      if (!this.deletingRuleIds) this.deletingRuleIds = {};
+      if (this.deletingRuleIds[profile.id]) return;
+      if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.confirm === 'function') {
+        const confirmed = await window.PAE.confirm(
+          'Delete rule profile "' + (profile.name || ('#' + profile.id)) + '"?',
+          { title: 'Delete Rule Profile', confirmLabel: 'Delete Profile', danger: true }
+        );
+        if (!confirmed) return;
+      }
+      this.deletingRuleIds[profile.id] = true;
       try {
         const res = await reqFetch('/api/newborn/rules/' + encodeURIComponent(profile.id), {
           method: 'DELETE',
@@ -350,6 +379,8 @@ window.settingsApp = function settingsApp() {
         this.showToast('Rule profile deleted');
       } catch (err) {
         this.showToast(err.message || 'Could not delete rule profile');
+      } finally {
+        this.deletingRuleIds[profile.id] = false;
       }
     }
   };

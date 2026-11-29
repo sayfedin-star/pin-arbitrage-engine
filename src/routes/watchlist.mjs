@@ -133,7 +133,7 @@ export async function handleWatchlistRoutes({
           creatorTrackingMode: body?.creator_tracking_mode,
           notes: body?.notes
         });
-        await bustRadarCaches();
+        await bustRadarCaches(item?.entity_type === 'pin' ? item.entity_key : null);
         return jsonResponse({ success: true, item }, 200, -1);
       } catch (err) {
         return jsonResponse({ success: false, error: redactSecrets(err?.message || String(err)) }, err.status || 400, -1);
@@ -143,7 +143,10 @@ export async function handleWatchlistRoutes({
     if (method === 'DELETE') {
       try {
         const result = await removeWatchlistItem(sql, { workspaceId, id });
-        await bustRadarCaches(result?.deleted?.entity_type === 'pin' ? result.deleted.entity_key : null);
+        const deletedPinKey = result?.entity_type === 'pin'
+          ? result.entity_key
+          : (result?.deleted?.entity_type === 'pin' ? result.deleted.entity_key : null);
+        await bustRadarCaches(deletedPinKey);
         return jsonResponse({ success: true, ...result }, 200, -1);
       } catch (err) {
         return jsonResponse({ success: false, error: redactSecrets(err?.message || String(err)) }, err.status || 400, -1);

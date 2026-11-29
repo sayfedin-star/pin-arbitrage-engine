@@ -623,6 +623,7 @@ export async function buildNewbornKeywordCluster(sql, options = {}) {
     resolveIdeaPageIntelligence(seedKeyword, { router, country }).catch(() => null)
   ]);
 
+  const seedHasRealVolume = Boolean(ideaPageRes?.found && Number(ideaPageRes?.internal_search_count || 0) > 0);
   const rawEntries = [
     {
       keyword: seedKeyword,
@@ -634,7 +635,7 @@ export async function buildNewbornKeywordCluster(sql, options = {}) {
       weekly_change: ideaPageRes?.weekly_change ?? null,
       monthly_change: ideaPageRes?.monthly_change ?? null,
       yearly_change: ideaPageRes?.yearly_change ?? null,
-      volume_enriched: Boolean(ideaPageRes?.found),
+      volume_enriched: seedHasRealVolume,
       volume_rechecked_v2: Boolean(ideaPageRes?.found)
     }
   ];
@@ -916,15 +917,16 @@ export async function enrichClusterRemainingVolumes(sql, clusterId, options = {}
     const neverAttempted = currentKeywords.filter((k) => !k.volume_enriched && !k.volume_error);
     const errored = currentKeywords.filter((k) => !k.volume_enriched && k.volume_error);
     const zeroVolTaxonomy = currentKeywords.filter(
-      (k) => k.volume_enriched && k.has_taxonomy === true && (!k.volume || Number(k.volume) <= 0)
+      (k) => k.volume_enriched && k.has_taxonomy === true && (!k.volume || Number(k.volume) <= 0) && !k.volume_rechecked_v2
     );
     const staleZeroVolUnchecked = currentKeywords.filter(
       (k) => k.volume_enriched && k.has_taxonomy !== true && (!k.volume || Number(k.volume) <= 0) && !k.volume_rechecked_v2
     );
     pending = [...neverAttempted, ...errored, ...zeroVolTaxonomy, ...staleZeroVolUnchecked].slice(0, batchLimit);
     for (const row of pending) {
-      if ((!row.volume || Number(row.volume) <= 0) && (row.has_taxonomy === true || !row.volume_rechecked_v2)) {
+      if ((!row.volume || Number(row.volume) <= 0) && !row.volume_rechecked_v2) {
         row.volume_enriched = false;
+        row.volume_rechecked_v2 = true;
       }
     }
   }

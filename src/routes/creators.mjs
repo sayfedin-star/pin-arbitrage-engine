@@ -57,7 +57,7 @@ import {
 } from '../modules/creators/creator-analytics.mjs';
 import { fetchCreatorLatestPinsPidgets, fetchBoardSectionsResource } from '../core/pinterest/index.mjs';
 import { dispatchGitHubWorkflow, resolveGitHubAuth } from '../http/github-workflow.mjs';
-import { verifyApiAuthentication } from '../http/security-and-response.mjs';
+import { verifyApiAuthentication, redactSecrets as defaultRedactSecrets } from '../http/security-and-response.mjs';
 import { assertPinInWorkspace, deletePinSnapshotByTarget } from '../modules/pins/snapshot-service.mjs';
 import { DEFAULT_WORKSPACE_ID, resolveActivePinterestCookie, assertFolderInWorkspace } from '../modules/workspaces/service.mjs';
 import { invalidateFolderCache, normalizeFolderMetadata } from '../modules/keywords/folders-crossover.mjs';
@@ -112,24 +112,38 @@ export async function handleCreatorsRoutes(routeCtx) {
     getCachedOrFetch,
     invalidateEdgeCache,
     safeWaitUntil,
-    tripPinterestCircuitBreaker
+    tripPinterestCircuitBreaker,
+    redactSecrets: routeRedactSecrets
   } = routeCtx;
+  const redactSecrets = typeof routeRedactSecrets === 'function' ? routeRedactSecrets : defaultRedactSecrets;
 
-  const invalidateCreatorsCache = () => {
+  const safeDecodeUriParam = (raw) => {
+    try {
+      return decodeURIComponent(String(raw ?? ''));
+    } catch (_) {
+      return null;
+    }
+  };
+
+  const invalidateCreatorsCache = async () => {
     const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
     invalidateFolderCache(null, numericWid);
+    const tasks = [];
     if (typeof invalidateEdgeCache === 'function') {
-      invalidateEdgeCache('creators');
-      invalidateEdgeCache('competitors');
-      invalidateEdgeCache('folders');
-      invalidateEdgeCache('pinarchive');
-      invalidateEdgeCache('topics');
-      invalidateEdgeCache('settings');
-      invalidateEdgeCache('domains:leaderboard');
-      invalidateEdgeCache('domains:dossier');
-      invalidateEdgeCache(`ws:${numericWid}:search:autocomplete`);
+      tasks.push(
+        Promise.resolve(invalidateEdgeCache('creators')).catch(() => {}),
+        Promise.resolve(invalidateEdgeCache('competitors')).catch(() => {}),
+        Promise.resolve(invalidateEdgeCache('folders')).catch(() => {}),
+        Promise.resolve(invalidateEdgeCache('pinarchive')).catch(() => {}),
+        Promise.resolve(invalidateEdgeCache('topics')).catch(() => {}),
+        Promise.resolve(invalidateEdgeCache('settings')).catch(() => {}),
+        Promise.resolve(invalidateEdgeCache('domains:leaderboard')).catch(() => {}),
+        Promise.resolve(invalidateEdgeCache('domains:dossier')).catch(() => {}),
+        Promise.resolve(invalidateEdgeCache(`ws:${numericWid}:search:autocomplete`)).catch(() => {})
+      );
     }
-    invalidateGlobalPulseCache(numericWid).catch(() => {});
+    tasks.push(Promise.resolve(invalidateGlobalPulseCache(numericWid)).catch(() => {}));
+    await Promise.all(tasks);
   };
 
   // 0. GET & POST /api/creators/settings
@@ -143,7 +157,7 @@ export async function handleCreatorsRoutes(routeCtx) {
     if (method === 'POST') {
       const body = await request.json().catch(() => ({}));
       const updated = await updateCreatorHubSettings(sql, body, { workspaceId: numericWid });
-      invalidateCreatorsCache();
+      await invalidateCreatorsCache();
       return jsonResponse({ success: true, settings: updated }, 200, -1);
     }
     return (typeof routeCtx.methodNotAllowedResponse === 'function'
@@ -157,7 +171,10 @@ export async function handleCreatorsRoutes(routeCtx) {
     if (method !== 'GET') {
       return (routeCtx.methodNotAllowedResponse ? routeCtx.methodNotAllowedResponse('GET, OPTIONS') : jsonResponse({ error: 'Method Not Allowed' }, 405));
     }
-    const boardId = decodeURIComponent(boardSectionsMatch[1]);
+    const boardId = safeDecodeUriParam(boardSectionsMatch[1]);
+    if (boardId === null) {
+      return jsonResponse({ ok: false, error: 'BAD_REQUEST', message: 'Malformed URI encoding in boardId' }, 400);
+    }
     if (!boardId) {
       return jsonResponse({ ok: false, error: 'BAD_REQUEST', message: 'boardId is required' }, 400);
     }
@@ -172,10 +189,10 @@ export async function handleCreatorsRoutes(routeCtx) {
         board_id: boardId,
         sections: res.sections || [],
         count: (res.sections || []).length,
-        ...(res.error ? { error: res.error } : {})
-      }, res.ok ? 200 : 502, 21600);
+        ...(res.error ? { error: redactSecrets(res.error) } : {})
+      }, res.ok ? 200 : 502, res.ok ? 21600 : 0);
     } catch (err) {
-      return jsonResponse({ ok: false, error: err.message, board_id: boardId, sections: [] }, 500);
+      return jsonResponse({ ok: false, error: redactSecrets(err.message), board_id: boardId, sections: [] }, 500, 0);
     }
   }
 
@@ -185,7 +202,10 @@ export async function handleCreatorsRoutes(routeCtx) {
     if (method !== 'GET') {
       return (routeCtx.methodNotAllowedResponse ? routeCtx.methodNotAllowedResponse('GET, OPTIONS') : jsonResponse({ error: 'Method Not Allowed' }, 405));
     }
-    const username = decodeURIComponent(latestPinsMatch[1]);
+    const username = safeDecodeUriParam(latestPinsMatch[1]);
+    if (username === null) {
+      return jsonResponse({ ok: false, error: 'BAD_REQUEST', message: 'Malformed URI encoding in username' }, 400);
+    }
     if (!username) {
       return jsonResponse({ ok: false, error: 'BAD_REQUEST', message: 'username is required' }, 400);
     }
@@ -196,10 +216,10 @@ export async function handleCreatorsRoutes(routeCtx) {
         user: res.user || { username },
         pins: res.pins || [],
         count: (res.pins || []).length,
-        ...(res.error ? { error: res.error } : {})
+        ...(res.error ? { error: redactSecrets(res.error) } : {})
       }, res.ok ? 200 : 502);
     } catch (err) {
-      return jsonResponse({ ok: false, error: err.message, user: { username }, pins: [] }, 500);
+      return jsonResponse({ ok: false, error: redactSecrets(err.message), user: { username }, pins: [] }, 500);
     }
   }
 
@@ -211,11 +231,23 @@ export async function handleCreatorsRoutes(routeCtx) {
     }
     const targetId = body.id || body.username || searchParams.get('id') || searchParams.get('username');
     if (!targetId) return jsonResponse({ error: 'Creator ID or username is required' }, 400);
-    // [INVARIANT: WORKSPACE-COOKIE-ISOLATION] Reject client-supplied body.cookie; resolve strictly from active workspace.
-    const cookie = await resolveWorkspaceCookieForCreators(sql, workspaceId, env);
+    const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
     try {
-      const result = await quickPulseCreator(sql, targetId, cookie, { disableGlobalCookieFallback: true });
-      invalidateCreatorsCache();
+      await assertCompetitorInWorkspace(sql, targetId, numericWid);
+    } catch (err) {
+      if (err?.status === 404 || err?.status === 400) {
+        return jsonResponse({ success: false, error: err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST', message: err.message }, err.status);
+      }
+      throw err;
+    }
+    // [INVARIANT: WORKSPACE-COOKIE-ISOLATION] Reject client-supplied body.cookie; resolve strictly from active workspace.
+    const cookie = await resolveWorkspaceCookieForCreators(sql, numericWid, env);
+    try {
+      const result = await quickPulseCreator(sql, targetId, cookie, {
+        disableGlobalCookieFallback: true,
+        workspaceId: numericWid
+      });
+      await invalidateCreatorsCache();
       return jsonResponse({ success: true, ...result });
     } catch (err) {
       if (err.message && (err.message.includes('429') || err.message.includes('403')) && typeof tripPinterestCircuitBreaker === 'function') {
@@ -232,8 +264,17 @@ export async function handleCreatorsRoutes(routeCtx) {
     }
     const targetId = body.id || body.username || searchParams.get('id') || searchParams.get('username');
     if (!targetId) return jsonResponse({ error: 'Creator ID or username is required' }, 400);
+    const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
+    try {
+      await assertCompetitorInWorkspace(sql, targetId, numericWid);
+    } catch (err) {
+      if (err?.status === 404 || err?.status === 400) {
+        return jsonResponse({ success: false, error: err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST', message: err.message }, err.status);
+      }
+      throw err;
+    }
     // [INVARIANT: WORKSPACE-COOKIE-ISOLATION] Reject client-supplied body.cookie; resolve strictly from active workspace.
-    const cookie = await resolveWorkspaceCookieForCreators(sql, workspaceId, env);
+    const cookie = await resolveWorkspaceCookieForCreators(sql, numericWid, env);
     const maxBoards = Math.max(1, Math.min(Number(body.max_boards || 12), 25));
     const maxPagesPerBoard = Math.max(1, Math.min(Number(body.max_pages_per_board || 10), 25));
     const maxPages = Math.max(1, Math.min(Number(body.max_pages || 30), 60));
@@ -242,13 +283,14 @@ export async function handleCreatorsRoutes(routeCtx) {
       const result = await deepHarvestCreator(sql, targetId, {
         cookie,
         disableGlobalCookieFallback: true,
+        workspaceId: numericWid,
         env,
         maxBoards,
         maxPagesPerBoard,
         maxPages,
         maxDurationMs
       });
-      invalidateCreatorsCache();
+      await invalidateCreatorsCache();
       return jsonResponse({ success: true, ...result });
     } catch (err) {
       if (err.message && (err.message.includes('429') || err.message.includes('403')) && typeof tripPinterestCircuitBreaker === 'function') {
@@ -283,7 +325,7 @@ export async function handleCreatorsRoutes(routeCtx) {
         disableGlobalCookieFallback: true,
         workspaceId: numericWid
       });
-      invalidateCreatorsCache();
+      await invalidateCreatorsCache();
       if (updated?.pruned) {
         return jsonResponse({
           success: true,
@@ -342,7 +384,7 @@ export async function handleCreatorsRoutes(routeCtx) {
       const cookie = await resolveWorkspaceCookieForCreators(sql, workspaceId, env);
       const result = await syncCompetitorBoards(sql, competitor_id, username, cookie);
       if (!result.ok) return jsonResponse({ success: false, ...result }, 400);
-      invalidateCreatorsCache();
+      await invalidateCreatorsCache();
       return jsonResponse({ success: true, ...result });
     } catch (err) {
       return jsonResponse({ success: false, error: err.message }, 500);
@@ -361,7 +403,7 @@ export async function handleCreatorsRoutes(routeCtx) {
       const cookie = await resolveWorkspaceCookieForCreators(sql, workspaceId, env);
       const result = await syncCompetitorPins(sql, competitor_id, username, { mode, maxPages: max_pages, cookie });
       if (!result.ok) return jsonResponse({ success: false, ...result }, 400);
-      invalidateCreatorsCache();
+      await invalidateCreatorsCache();
       return jsonResponse({ success: true, ...result });
     } catch (err) {
       return jsonResponse({ success: false, error: err.message }, 500);
@@ -394,7 +436,7 @@ export async function handleCreatorsRoutes(routeCtx) {
           }
         }
         if (results.some(r => r.ok)) {
-          invalidateCreatorsCache();
+          await invalidateCreatorsCache();
         }
         return jsonResponse({
           success: true,
@@ -406,7 +448,7 @@ export async function handleCreatorsRoutes(routeCtx) {
       if (!username && !competitor_id) return jsonResponse({ error: 'username or competitor_id is required' }, 400);
       const result = await fastRefreshCompetitorArchivedPins(sql, competitor_id || username, fastRefreshOpts);
       if (!result.ok) return jsonResponse({ success: false, ...result }, 400);
-      invalidateCreatorsCache();
+      await invalidateCreatorsCache();
       return jsonResponse({ success: true, ...result });
     } catch (err) {
       return jsonResponse({ success: false, error: err.message }, 500);
@@ -420,8 +462,9 @@ export async function handleCreatorsRoutes(routeCtx) {
       return jsonResponse(CLIENT_COOKIE_FORBIDDEN_PAYLOAD, 400);
     }
     const { competitor_id, username, competitor_ids } = body;
-    const cookie = await resolveWorkspaceCookieForCreators(sql, workspaceId, env);
-    const sweepOpts = { cookie, disableGlobalCookieFallback: true };
+    const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
+    const cookie = await resolveWorkspaceCookieForCreators(sql, numericWid, env);
+    const sweepOpts = { cookie, disableGlobalCookieFallback: true, workspaceId: numericWid };
     try {
       if (Array.isArray(competitor_ids) && competitor_ids.length > 0) {
         const results = [];
@@ -429,16 +472,26 @@ export async function handleCreatorsRoutes(routeCtx) {
         let totalBoardsSynced = 0;
         for (const cId of competitor_ids) {
           try {
+            await assertCompetitorInWorkspace(sql, cId, numericWid);
             const r = await auditSweepCompetitor(sql, cId, sweepOpts);
             totalPinsAudited += (r.total_pins_inventory || 0);
             totalBoardsSynced += (r.boards_synced || 0);
             results.push({ id: cId, ...r });
           } catch (itemErr) {
-            results.push({ id: cId, ok: false, error: itemErr.message });
+            results.push({ id: cId, ok: false, status: itemErr?.status || 500, error: itemErr.message });
           }
         }
+        if (results.length > 0 && results.every((r) => !r.ok && (r.status === 404 || r.status === 400))) {
+          const allBadReq = results.every((r) => r.status === 400);
+          return jsonResponse({
+            success: false,
+            error: allBadReq ? 'BAD_REQUEST' : 'NOT_FOUND',
+            creators_audited: 0,
+            results
+          }, allBadReq ? 400 : 404);
+        }
         if (results.some(r => r.ok)) {
-          invalidateCreatorsCache();
+          await invalidateCreatorsCache();
         }
         return jsonResponse({
           success: true,
@@ -449,9 +502,17 @@ export async function handleCreatorsRoutes(routeCtx) {
         });
       }
       if (!username && !competitor_id) return jsonResponse({ error: 'username or competitor_id is required' }, 400);
+      try {
+        await assertCompetitorInWorkspace(sql, competitor_id || username, numericWid);
+      } catch (ownErr) {
+        if (ownErr?.status === 404 || ownErr?.status === 400) {
+          return jsonResponse({ success: false, error: ownErr.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST', message: ownErr.message }, ownErr.status);
+        }
+        throw ownErr;
+      }
       const result = await auditSweepCompetitor(sql, competitor_id || username, sweepOpts);
       if (!result.ok) return jsonResponse({ success: false, ...result }, 400);
-      invalidateCreatorsCache();
+      await invalidateCreatorsCache();
       return jsonResponse({ success: true, ...result });
     } catch (err) {
       return jsonResponse({ success: false, error: err.message }, 500);
@@ -488,15 +549,18 @@ export async function handleCreatorsRoutes(routeCtx) {
     const board = body.board || body.board_name || body.slug || searchParams.get('board') || searchParams.get('board_name') || searchParams.get('slug');
     if (!username || !board) return jsonResponse({ error: 'username and board are required' }, 400);
     try {
+      const wsCookie = await resolveWorkspaceCookieForCreators(sql, workspaceId, env);
       const boardData = await getOrSyncBoardDetail(sql, username, board, {
         forceRefresh: true,
         allowScrape: true,
-        readOnly: false
+        readOnly: false,
+        cookie: wsCookie,
+        workspaceId
       });
-      invalidateCreatorsCache();
+      await invalidateCreatorsCache();
       return jsonResponse({ success: true, board: boardData }, 200, 0);
     } catch (err) {
-      return jsonResponse({ success: false, error: err.message }, 500);
+      return jsonResponse({ success: false, error: redactSecrets(err.message) }, 500);
     }
   }
 
@@ -622,11 +686,11 @@ export async function handleCreatorsRoutes(routeCtx) {
     try {
       if (id) {
         const result = await saveCompetitorRules(sql, id, body.rules || body);
-        invalidateCreatorsCache();
+        await invalidateCreatorsCache();
         return jsonResponse({ success: true, ...result });
       }
       const rules = await updateQualificationRules(sql, body);
-      invalidateCreatorsCache();
+      await invalidateCreatorsCache();
       return jsonResponse({ success: true, rules });
     } catch (err) {
       return jsonResponse({ success: false, error: err.message }, 500);
@@ -651,7 +715,7 @@ export async function handleCreatorsRoutes(routeCtx) {
     try {
       if (id) {
         const result = await reEvaluateCompetitorPins(sql, id);
-        invalidateCreatorsCache();
+        await invalidateCreatorsCache();
         return jsonResponse({ success: true, ...result });
       }
       const account = searchParams.get('account') || searchParams.get('username') || body.account_username || null;
@@ -666,7 +730,7 @@ export async function handleCreatorsRoutes(routeCtx) {
       ));
       const rulesPayload = hasRuleOverride ? (body.rules || body) : null;
       const audit = await reEvaluateArchivedPins(sql, rulesPayload, account);
-      invalidateCreatorsCache();
+      await invalidateCreatorsCache();
       return jsonResponse({ success: true, ...audit });
     } catch (err) {
       return jsonResponse({ success: false, error: err.message }, 500);
@@ -706,7 +770,9 @@ export async function handleCreatorsRoutes(routeCtx) {
     }
 
     const dispatchMode = body.crawl_mode || 'discovery';
-    const maxPages = String(body.max_pages || (dispatchMode === 'refresh' ? '10' : dispatchMode === 'discovery' ? '3' : '500'));
+    const defaultMaxPages = dispatchMode === 'refresh' ? 10 : dispatchMode === 'discovery' ? 3 : 500;
+    const rawMaxPages = Number(body.max_pages);
+    const maxPages = String(Number.isFinite(rawMaxPages) && rawMaxPages > 0 ? Math.min(Math.floor(rawMaxPages), 500) : defaultMaxPages);
     const personalOnly = String(body.personal_boards_only !== false);
 
     const results = [];
@@ -766,7 +832,7 @@ export async function handleCreatorsRoutes(routeCtx) {
     if (!id) return jsonResponse({ error: 'competitor_id is required' }, 400);
     try {
       const result = await addCompetitorSeeds(sql, id, body.pin_ids || body.pins || []);
-      invalidateCreatorsCache();
+      await invalidateCreatorsCache();
       return jsonResponse({ success: true, ...result });
     } catch (err) {
       return jsonResponse({ success: false, error: err.message }, 500);
@@ -785,7 +851,7 @@ export async function handleCreatorsRoutes(routeCtx) {
     if (!id || !pinId) return jsonResponse({ error: 'competitor_id and pin_id are required' }, 400);
     try {
       const result = await deleteCompetitorSeed(sql, id, pinId);
-      invalidateCreatorsCache();
+      await invalidateCreatorsCache();
       return jsonResponse({ success: true, ...result });
     } catch (err) {
       return jsonResponse({ success: false, error: err.message }, 500);
@@ -822,7 +888,7 @@ export async function handleCreatorsRoutes(routeCtx) {
     const cookie = await resolveWorkspaceCookieForCreators(sql, workspaceId, env);
     try {
       const result = await harvestSinglePinRelatedLive(sql, id, pinId, { env, rawCookie: cookie });
-      invalidateCreatorsCache();
+      await invalidateCreatorsCache();
       return jsonResponse({ success: true, ...result });
     } catch (err) {
       return jsonResponse({ success: false, error: err.message }, 500);
@@ -896,7 +962,8 @@ export async function handleCreatorsRoutes(routeCtx) {
         }
       }
     }
-    const maxPages = String(body.max_pages || body.max_pages_per_seed || '2').trim() || '2';
+    const rawQuickPages = Number(body.max_pages ?? body.max_pages_per_seed);
+    const maxPages = String(Number.isFinite(rawQuickPages) && rawQuickPages > 0 ? Math.min(Math.floor(rawQuickPages), 20) : 2);
     const dRes = await dispatchGitHubWorkflow(env, {
       workflowFile: 'related-pins-crawler.yml',
       inputs: {
@@ -942,7 +1009,7 @@ export async function handleCreatorsRoutes(routeCtx) {
       }
       throw err;
     }
-    invalidateCreatorsCache();
+    await invalidateCreatorsCache();
     return jsonResponse({ success: true, deleted_snapshot_id: snapshotId });
   }
 
@@ -960,7 +1027,7 @@ export async function handleCreatorsRoutes(routeCtx) {
       }
       throw err;
     }
-    invalidateCreatorsCache();
+    await invalidateCreatorsCache();
     return jsonResponse({ success: true, competitor: row });
   }
 
@@ -972,12 +1039,15 @@ export async function handleCreatorsRoutes(routeCtx) {
     const search = searchParams.get('search') || '';
     const limit = clampLimit(searchParams.get('limit'), 5000, 5000);
     const offset = Math.max(0, parseInt(searchParams.get('offset'), 10) || 0);
+    const rawFolderId = searchParams.get('folder_id');
+    const folderIdNum = rawFolderId && /^\d+$/.test(rawFolderId.trim()) ? parseInt(rawFolderId.trim(), 10) : null;
     const numericWid = Number(workspaceId) || 1;
-    const enforceWorkspaceScope = numericWid > 1;
+    const enforceWorkspaceScope = numericWid > 1 || folderIdNum !== null;
 
     const cacheKey = buildCanonicalCacheKey('creators', {
       workspaceId: numericWid,
       workspace_scope: enforceWorkspaceScope ? 1 : 0,
+      folder_id: folderIdNum || 0,
       account_type,
       search,
       limit,
@@ -999,30 +1069,59 @@ export async function handleCreatorsRoutes(routeCtx) {
           return { overview, competitors, workspace_id: numericWid };
         }
 
-        // Workspace-scoped filter via workspace_watchlist + folder_competitor_items for this workspace
+        // Workspace-scoped (or campaign folder-scoped) filter
         let wsScopeDegraded = false;
-        const [watchRows, folderRows] = await Promise.all([
-          sql`
-            SELECT LOWER(TRIM(entity_key)) AS handle
-            FROM workspace_watchlist
-            WHERE workspace_id = ${numericWid}
-              AND entity_type = 'creator'
-              AND entity_key IS NOT NULL;
-          `.catch(() => {
-            wsScopeDegraded = true;
-            return [];
-          }),
-          sql`
-            SELECT DISTINCT fci.competitor_id, LOWER(TRIM(cp.username)) AS handle
-            FROM folder_competitor_items fci
-            JOIN keyword_folders kf ON kf.id = fci.folder_id
-            JOIN competitor_profiles cp ON cp.id = fci.competitor_id
-            WHERE kf.workspace_id = ${numericWid};
-          `.catch(() => {
-            wsScopeDegraded = true;
-            return [];
-          })
-        ]);
+        let watchRows = [];
+        let folderRows = [];
+        if (folderIdNum !== null) {
+          const [linkedRows, sourceRows] = await Promise.all([
+            sql`
+              SELECT DISTINCT fci.competitor_id, LOWER(TRIM(cp.username)) AS handle
+              FROM folder_competitor_items fci
+              JOIN keyword_folders kf ON kf.id = fci.folder_id
+              JOIN competitor_profiles cp ON cp.id = fci.competitor_id
+              WHERE fci.folder_id = ${folderIdNum}
+                AND kf.workspace_id = ${numericWid};
+            `.catch(() => {
+              wsScopeDegraded = true;
+              return [];
+            }),
+            sql`
+              SELECT DISTINCT cp.id AS competitor_id, LOWER(TRIM(cp.username)) AS handle
+              FROM competitor_profiles cp
+              JOIN keyword_folders kf ON kf.id = cp.source_folder_id
+              WHERE cp.source_folder_id = ${folderIdNum}
+                AND kf.workspace_id = ${numericWid};
+            `.catch(() => {
+              wsScopeDegraded = true;
+              return [];
+            })
+          ]);
+          folderRows = [...(linkedRows || []), ...(sourceRows || [])];
+        } else {
+          [watchRows, folderRows] = await Promise.all([
+            sql`
+              SELECT LOWER(TRIM(entity_key)) AS handle
+              FROM workspace_watchlist
+              WHERE workspace_id = ${numericWid}
+                AND entity_type = 'creator'
+                AND entity_key IS NOT NULL;
+            `.catch(() => {
+              wsScopeDegraded = true;
+              return [];
+            }),
+            sql`
+              SELECT DISTINCT fci.competitor_id, LOWER(TRIM(cp.username)) AS handle
+              FROM folder_competitor_items fci
+              JOIN keyword_folders kf ON kf.id = fci.folder_id
+              JOIN competitor_profiles cp ON cp.id = fci.competitor_id
+              WHERE kf.workspace_id = ${numericWid};
+            `.catch(() => {
+              wsScopeDegraded = true;
+              return [];
+            })
+          ]);
+        }
 
         const allowedHandles = new Set();
         const allowedIds = new Set();
@@ -1034,6 +1133,12 @@ export async function handleCreatorsRoutes(routeCtx) {
           if (r?.competitor_id) allowedIds.add(Number(r.competitor_id));
           const h = String(r?.handle || '').replace(/^@/, '').trim().toLowerCase();
           if (h) allowedHandles.add(h);
+        }
+
+        if (wsScopeDegraded && (numericWid > 1 || folderIdNum !== null)) {
+          const scopeErr = new Error('Workspace creator scope query failed; failing closed to protect tenant isolation.');
+          scopeErr.status = 503;
+          throw scopeErr;
         }
 
         if (allowedIds.size === 0 && allowedHandles.size === 0) {
@@ -1222,7 +1327,7 @@ export async function handleCreatorsRoutes(routeCtx) {
   if (method === 'POST' && pathname === '/api/creators') {
     const body = await request.json().catch(() => ({}));
     const row = await trackCompetitor(sql, body);
-    invalidateCreatorsCache();
+    await invalidateCreatorsCache();
     return jsonResponse({ success: true, competitor: row });
   }
 
@@ -1242,11 +1347,11 @@ export async function handleCreatorsRoutes(routeCtx) {
       if (username) {
         const cleanUser = String(username).replace(/^@/, '').trim().toLowerCase();
         const res = await deleteCompetitor(sql, cleanUser, { workspaceId: numericWid });
-        invalidateCreatorsCache();
+        await invalidateCreatorsCache();
         return jsonResponse({ success: true, deleted_username: cleanUser, purged: Boolean(res?.purged), unlinked_only: Boolean(res?.unlinked_only) });
       } else if (id && !isNaN(Number(id))) {
         const res = await deleteCompetitor(sql, Number(id), { workspaceId: numericWid });
-        invalidateCreatorsCache();
+        await invalidateCreatorsCache();
         return jsonResponse({ success: true, deleted_id: Number(id), purged: Boolean(res?.purged), unlinked_only: Boolean(res?.unlinked_only) });
       }
     } catch (err) {
@@ -1262,8 +1367,8 @@ export async function handleCreatorsRoutes(routeCtx) {
   // UNIFIED CREATOR ARCHIVE, TOPICS, PINS & SNAPSHOT ROUTES
   // =========================================================================
 
-  // 1. Archive Overview (GET /api/creators/archive-overview & /api/creators/pinarchive-overview)
-  if (method === 'GET' && (pathname === '/api/creators/archive-overview' || pathname === '/api/creators/pinarchive-overview')) {
+  // 1. Archive Overview (GET /api/creators/archive-overview)
+  if (method === 'GET' && pathname === '/api/creators/archive-overview') {
     const cacheKey = buildCanonicalCacheKey('pinarchive:overview', { workspace_id: workspaceId });
     try {
       const overview = await getCachedOrFetch(cacheKey, async () => {
@@ -1451,7 +1556,7 @@ export async function handleCreatorsRoutes(routeCtx) {
     if (!delRes.ok) {
       return jsonResponse({ error: delRes.message || 'Valid YYYY-MM-DD snapshot date or intraday checkpoint ID is required' }, delRes.status || 400);
     }
-    invalidateCreatorsCache();
+    await invalidateCreatorsCache();
     if (typeof invalidateEdgeCache === 'function') {
       await invalidateEdgeCache(`pin:dossier?pin_id=${pinId}`);
       if (typeof buildCanonicalCacheKey === 'function') {

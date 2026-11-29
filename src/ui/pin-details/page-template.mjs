@@ -1124,7 +1124,7 @@ export function getPinDetailsBodyHtml(safePinId) {
                     <td class="py-3 px-4 text-right whitespace-nowrap">
                       <button 
                         type="button" 
-                        @click="requestDeleteDay(day.is_intraday_checkpoint ? (day.snapshot_id || day.row_key) : day.snapshot_date)" 
+                        @click="day.is_intraday_checkpoint && day.snapshot_id ? requestDeleteSnapshot(day.snapshot_id) : requestDeleteDay(day.snapshot_date)" 
                         class="p-1.5 rounded-md hover:bg-red-50 dark:hover:bg-red-950/50 text-slate-500 hover:text-red-600 dark:hover:text-red-400 transition cursor-pointer"
                         title="Delete this snapshot row and bridge delta"
                       >

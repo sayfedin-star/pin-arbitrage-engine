@@ -68,7 +68,6 @@ export function evaluateCanonicalHydrationRules(curSaves, prevSaves, curRepins, 
  * @param {number} [maybePrevRepins=0]
  * @returns {boolean} True if the transition represents a multi-stage hydration jump
  */
-// [INVARIANT-LOCK: DO NOT REMOVE - ENFORCED BY verify_regression_locks.mjs] Lock 2: Anti-Hydration Jump Detection
 export function detectHydrationJump(params, maybePrevSaves = 0, maybeCurRepins = 0, maybePrevRepins = 0) {
   let curSaves = 0;
   let prevSaves = 0;
@@ -469,7 +468,6 @@ export function calculateVelocityAcceleration(pinOrCurrentVel, maybeGains7dOrPri
  * Preserves authentic historical save counts and computes clean daily save velocity:
  * MAX(0, (curr_saves - prev_saves) / days_diff)
  */
-// [INVARIANT-LOCK: DO NOT REMOVE - ENFORCED BY verify_regression_locks.mjs] Lock 2: Pin Dossier Trajectory Sanitizer
 export function sanitizeDossierTrajectory(dossier) {
   if (!dossier || typeof dossier !== 'object') return dossier;
   const traj = Array.isArray(dossier.daily_trajectory)

@@ -404,6 +404,7 @@ test('P0-3: Workspace cookie isolation rejects body.cookie, unpacks { rawCookie 
 
     const ws2Sql = (strings) => {
       const q = strings.join(' ');
+      if (/BOOL_OR\(wid\s*=/i.test(q)) return Promise.resolve([{ owned: true, other_workspace_count: 0 }]);
       if (q.includes('FROM workspace_settings')) return Promise.resolve([]);
       if (q.includes('FROM competitor_profiles')) return Promise.resolve([{ id: 10, username: 'target' }]);
       return Promise.resolve([]);
@@ -903,5 +904,8 @@ test('P2 & P3: Room 3 HTML < 430 KiB, omits linked_creators & 5000-row scan, res
   for (const slug of ['watchlist', 'radar', 'campaigns', 'pulse']) {
     assert.ok(appSrc.includes(`'${slug}'`), `RESERVED_SYSTEM_SLUGS must include '${slug}'`);
   }
-  assert.ok(appSrc.includes("cleanPFirst === 'folders' && pSecond && (pThird || '').toLowerCase() === 'creators'"), 'popstate handler must support /folders/:id/creators');
+  assert.ok(
+    appSrc.includes("cleanPFirst === 'folders'") && appSrc.includes("(pThird || '').toLowerCase() === 'creators'"),
+    'popstate handler must support /folders/:id/creators and /campaigns/:id/creators'
+  );
 });

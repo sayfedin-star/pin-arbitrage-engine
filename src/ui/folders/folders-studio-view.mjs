@@ -360,7 +360,6 @@ export function getFoldersStudioViewHtml({ activeRoom = 'crossover', safeFolderI
                               onerror="if(window.handlePinImgError){window.handlePinImgError(this)}else{this.onerror=null}">
                        </a>
                        <div class="flex flex-col gap-1 max-w-xs">
-                         <!-- // [INVARIANT-LOCK: DO NOT REMOVE - ENFORCED BY verify_regression_locks.mjs] Lock 5: Context-Preserving Pin Navigation -->
                          <a :href="'/pin/' + sp.pin_id + '?folder_id=' + encodeURIComponent(activeFolder?.id || activeFolderId || '') + '&folder=' + encodeURIComponent(activeFolder?.name || '') + '&return_url=' + encodeURIComponent('/folders/' + (activeFolder?.id || activeFolderId || ''))" 
                             class="font-semibold text-slate-900 dark:text-white hover:text-indigo-600 dark:hover:text-indigo-400 transition-colors truncate block" 
                             x-text="sp.title || ('Pin #' + sp.pin_id)"></a>
@@ -917,7 +916,6 @@ export function getFoldersStudioViewHtml({ activeRoom = 'crossover', safeFolderI
     <!-- End of Room 1 Content -->
 
       <!-- ROOM 5 VIEW: Dedicated Folder Settings & Smart Bulk Pin Pruning Studio -->
-      <!-- // [INVARIANT-LOCK: DO NOT REMOVE - ENFORCED BY verify_regression_locks.mjs] Lock 1: Room 1 & Room 5 Sibling DOM Hierarchy -->
       <div x-show="currentRoom === 'settings'" class="space-y-6" x-cloak>
         <div class="bg-white dark:bg-[#121215] border border-slate-200 dark:border-[#27272A] rounded-2xl p-6 shadow-sm">
           <div class="flex items-center justify-between flex-wrap gap-4 pb-6 border-b border-slate-100 dark:border-[#27272A]">

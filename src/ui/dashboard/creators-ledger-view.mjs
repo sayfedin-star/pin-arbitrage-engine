@@ -373,7 +373,7 @@ export function renderCreatorsLedgerView({ safeFolderId = '' } = {}) {
                         </button>
                         <!-- Folder Assignment Menu -->
                         <div class="relative inline-block text-left" x-data="{ openFolderMenu: false }">
-                          <button @click.stop="openFolderMenu = !openFolderMenu" class="p-1.5 rounded-lg hover:bg-indigo-100 dark:hover:bg-indigo-950/40 text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 transition cursor-pointer" title="Assign to Campaign Folder">
+                          <button type="button" @click.stop="openFolderMenu = !openFolderMenu" :disabled="!(c.id || c.competitor_id)" class="p-1.5 rounded-lg hover:bg-indigo-100 dark:hover:bg-indigo-950/40 text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 disabled:opacity-40 transition cursor-pointer" title="Assign to Campaign Folder" aria-label="Assign to Campaign Folder">
                             <i data-lucide="folder-plus" class="w-3.5 h-3.5"></i>
                           </button>
                           <template x-if="openFolderMenu">
@@ -382,9 +382,9 @@ export function renderCreatorsLedgerView({ safeFolderId = '' } = {}) {
                                 Assign to Folder
                               </div>
                               <template x-for="f in foldersList" :key="f.id">
-                                <button @click.stop="assignCreatorToFolder(c.id, f.id); openFolderMenu = false" class="w-full text-left px-3 py-1.5 hover:bg-slate-50 dark:hover:bg-slate-800/80 text-slate-700 dark:text-slate-300 flex items-center justify-between transition-colors cursor-pointer">
+                                <button type="button" @click.stop="assignCreatorToFolder(c.id || c.competitor_id, f.id); openFolderMenu = false" class="w-full text-left px-3 py-1.5 hover:bg-slate-50 dark:hover:bg-slate-800/80 text-slate-700 dark:text-slate-300 flex items-center justify-between transition-colors cursor-pointer">
                                   <span class="truncate" x-text="f.name"></span>
-                                  <span class="text-[10px] text-indigo-500 font-mono tabular-nums" x-show="isCreatorInFolder(c.id, f.id)">✓</span>
+                                  <span class="text-[10px] text-indigo-500 font-mono tabular-nums" x-show="isCreatorInFolder(c.id || c.competitor_id, f.id)">✓</span>
                                 </button>
                               </template>
                               <div x-show="!foldersList.length" class="px-3 py-2 text-slate-400 text-[11px]">
@@ -394,7 +394,7 @@ export function renderCreatorsLedgerView({ safeFolderId = '' } = {}) {
                           </template>
                         </div>
                         <!-- Delete Competitor / Remove from Folder -->
-                        <button @click.stop="deleteCompetitor(c)" class="p-1.5 rounded-lg hover:bg-rose-100 dark:hover:bg-rose-950/40 text-slate-400 hover:text-rose-500 transition cursor-pointer" :title="scopedFolderId ? 'Remove creator from this folder' : 'Delete competitor globally'">
+                        <button type="button" @click.stop="deleteCompetitor(c)" class="p-1.5 rounded-lg hover:bg-rose-100 dark:hover:bg-rose-950/40 text-slate-400 hover:text-rose-500 transition cursor-pointer" :title="scopedFolderId ? 'Remove creator from this folder' : 'Delete competitor globally'" :aria-label="scopedFolderId ? 'Remove creator from this folder' : 'Delete competitor globally'">
                           <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
                         </button>
                       </div>

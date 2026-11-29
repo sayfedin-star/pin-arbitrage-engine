@@ -120,7 +120,7 @@ test('Fastify enforces closed default CORS when ALLOWED_ORIGINS is unset and hon
 
   const evilGet = await closedCorsApp.inject({
     method: 'GET',
-    url: '/api/crawl-status',
+    url: '/api/keywords',
     headers: { Origin: 'https://evil.example' }
   });
   assert.equal(evilGet.statusCode, 200);
@@ -136,7 +136,7 @@ test('Fastify enforces closed default CORS when ALLOWED_ORIGINS is unset and hon
 
   const allowedOriginRes = await allowlistApp.inject({
     method: 'GET',
-    url: '/api/crawl-status',
+    url: '/api/keywords',
     headers: { Origin: 'https://app.hymum.com' }
   });
   assert.equal(allowedOriginRes.statusCode, 200);
@@ -145,7 +145,7 @@ test('Fastify enforces closed default CORS when ALLOWED_ORIGINS is unset and hon
 
   const rejectedOriginRes = await allowlistApp.inject({
     method: 'GET',
-    url: '/api/crawl-status',
+    url: '/api/keywords',
     headers: { Origin: 'https://untrusted.example' }
   });
   assert.equal(rejectedOriginRes.headers['access-control-allow-origin'], undefined);

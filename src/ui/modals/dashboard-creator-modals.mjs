@@ -303,7 +303,7 @@ export function renderDashboardCreatorModals() {
 
   <!-- Floating Action Bar for Selected Account Pins (Fixed bottom toolbar) -->
   <div
-    x-show="selectedCreatorPinIds.length > 0 && (activeCreator || isDossierOpen)"
+    x-show="selectedCreatorPinIds.length > 0 && activeCreator"
     x-cloak
     class="fixed bottom-6 left-1/2 -translate-x-1/2 z-40 bg-slate-900/95 dark:bg-[#121215]/95 text-white backdrop-blur-md border border-slate-700/80 dark:border-[#27272A] rounded-2xl px-5 py-3 shadow-2xl flex items-center gap-4 animate-in fade-in slide-in-from-bottom-5"
   >
@@ -385,7 +385,7 @@ export function renderDashboardCreatorModals() {
               </div>
               <div class="flex items-center space-x-3 font-mono tabular-nums text-xs">
                 <span class="px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold" x-text="formatNumber(sec.pin_count || 0) + ' pins'"></span>
-                <a :href="safeUrl(sec.url || ('https://www.pinterest.com' + (sec.slug ? '/' + sec.slug : '')))" target="_blank" rel="noopener noreferrer" class="text-slate-400 hover:text-slate-900 dark:hover:text-white">
+                <a :href="safeUrl(sec.url || ('https://www.pinterest.com/' + encodeURIComponent((activeCreator?.username || '').replace(/^@+/, '')) + '/' + encodeURIComponent(normalizeBoardSlug(activeBoardName || '')) + '/' + encodeURIComponent((sec.slug || '').replace(/^\/+|\/+$/g, '')) + '/'))" target="_blank" rel="noopener noreferrer" aria-label="Open section on Pinterest" class="text-slate-400 hover:text-slate-900 dark:hover:text-white">
                   <i data-lucide="external-link" class="w-3.5 h-3.5"></i>
                 </a>
               </div>
@@ -397,7 +397,7 @@ export function renderDashboardCreatorModals() {
       <!-- Footer -->
       <div class="pt-3 border-t border-slate-200 dark:border-[#27272A] flex justify-between items-center text-xs">
         <span class="text-slate-500 font-mono tabular-nums text-[11px]" x-text="boardSectionsList.length + ' Total Subsections'"></span>
-        <button @click="isBoardSectionsModalOpen = false" class="px-4 py-1.5 rounded-xl text-xs font-semibold bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 transition">Close</button>
+        <button type="button" @click="isBoardSectionsModalOpen = false" class="px-4 py-1.5 rounded-xl text-xs font-semibold bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 transition">Close</button>
       </div>
 
     </div>
