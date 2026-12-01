@@ -693,6 +693,30 @@ function wrapPendingQueryRetry(pending, invokeFn, retryOptions = {}, metrics = n
   return pending;
 }
 
+function serializeJsonParam(x) {
+  if (typeof x !== 'string') {
+    return JSON.stringify(x);
+  }
+  const trimmed = x.trim();
+  if (
+    (trimmed.startsWith('{') && trimmed.endsWith('}')) ||
+    (trimmed.startsWith('[') && trimmed.endsWith(']')) ||
+    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+    trimmed === 'null' ||
+    trimmed === 'true' ||
+    trimmed === 'false' ||
+    /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(trimmed)
+  ) {
+    try {
+      JSON.parse(trimmed);
+      return x;
+    } catch (_) {
+      return JSON.stringify(x);
+    }
+  }
+  return JSON.stringify(x);
+}
+
 /**
  * Creates a clean direct postgres.js client for the Unified Single-Database system.
  *
@@ -763,7 +787,7 @@ export function createSqlClient(dsn, options = {}) {
       json: {
         to: 114,
         from: [114, 3802],
-        serialize: (x) => JSON.stringify(x),
+        serialize: serializeJsonParam,
         parse: (x) => {
           if (typeof x !== 'string') return x;
           try {

@@ -61,6 +61,7 @@ import {
 } from '../src/http/compression.mjs';
 import {
   applyLifetimeJitter,
+  createSqlClient,
   isReadOnlyQuery,
   isTransientPgConnectionError,
   isStatementTimeoutError,
@@ -552,6 +553,30 @@ describe('01. DB Client Helpers, SQL Guards, sanitizeForJsonb & TtlSingleflightC
       assert.ok(ephemeralServer.address()?.port > 0, 'startServer must bind an ephemeral loopback port');
     } finally {
       await ephemeralServer.fastify.close();
+    }
+  });
+
+  it('prevents postgres.js OID 114/3802 double-serialization on pre-stringified JSON while safely serializing objects and plain strings', async () => {
+    const client = createSqlClient('postgres://127.0.0.1:5432/pae_test', { max: 1 });
+    try {
+      for (const oid of [114, 3802]) {
+        const serialize = client.options?.serializers?.[oid];
+        assert.equal(typeof serialize, 'function', `Expected JSON serializer registered for OID ${oid}`);
+
+        const preStringifiedArr = JSON.stringify([{ pin_id: '1' }]);
+        assert.equal(serialize(preStringifiedArr), '[{"pin_id":"1"}]', `OID ${oid} must not double-encode JSON array strings`);
+
+        const preStringifiedObj = JSON.stringify({ reactions: {}, reaction_count: 3 });
+        assert.equal(serialize(preStringifiedObj), '{"reactions":{},"reaction_count":3}', `OID ${oid} must not double-encode JSON object strings`);
+
+        assert.equal(serialize([{ pin_id: '1' }]), '[{"pin_id":"1"}]', `OID ${oid} must serialize native JS arrays`);
+        assert.equal(serialize({ a: 1 }), '{"a":1}', `OID ${oid} must serialize native JS objects`);
+
+        assert.equal(serialize('plain_unquoted_text'), '"plain_unquoted_text"', `OID ${oid} must quote raw plain strings`);
+        assert.equal(serialize('{not_valid_json}'), '"{not_valid_json}"', `OID ${oid} must quote malformed brace strings`);
+      }
+    } finally {
+      await client.end({ timeout: 0 });
     }
   });
 });

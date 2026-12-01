@@ -151,7 +151,10 @@ describe('PG16 Real-Database Integration (Migrations 001..029 & Behavioral Invar
       }
     ], { pillar: 'keyword' });
     const [symRow] = await sql`
-      SELECT save_count, repin_count, comment_count, share_count, reaction_count, is_hydrated
+      SELECT
+        save_count, repin_count, comment_count, share_count, reaction_count, is_hydrated,
+        jsonb_typeof(metadata) AS meta_type,
+        jsonb_typeof(visual_annotations) AS anns_type
       FROM public.universal_master_pins
       WHERE pin_id = '900000000000000001';
     `;
@@ -160,6 +163,8 @@ describe('PG16 Real-Database Integration (Migrations 001..029 & Behavioral Invar
     assert.equal(Number(symRow.comment_count), 12, 'comment_count must preserve GREATEST value');
     assert.equal(Number(symRow.share_count), 7, 'share_count must preserve GREATEST value');
     assert.equal(Number(symRow.reaction_count), 25, 'reaction_count must preserve GREATEST value');
+    assert.equal(symRow.meta_type, 'object', 'JSONB metadata must never be double-encoded into a scalar string');
+    assert.equal(symRow.anns_type, 'array', 'JSONB visual_annotations must never be double-encoded into a scalar string');
 
     // Unhydrated NULL re-ingest must preserve existing positive save_count/repin_count & is_hydrated=true
     await ingestPinsBatch(sql, [
