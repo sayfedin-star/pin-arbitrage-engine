@@ -17,7 +17,7 @@ class_name = "ShieldRateLimiter"
 
 [[migrations]]
 tag = "v1"
-new_classes = ["ShieldRateLimiter"]
+new_sqlite_classes = ["ShieldRateLimiter"]
 
 # Optional KV fallback binding:
 # [[kv_namespaces]]
