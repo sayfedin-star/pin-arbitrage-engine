@@ -18,6 +18,7 @@ import {
   slugifyWorkspaceName,
   invalidateWorkspaceCache,
   saveWorkspaceCookie,
+  clearWorkspaceCookie,
   resolveWorkspaceRawCookie,
   getWorkspaceCookieStatus,
   resolveActivePinterestCookie,
@@ -155,6 +156,174 @@ describe('03. Workspace Context, Strict Cookie Vault & Cache Busting', () => {
     });
     assert.equal(ws2Active.rawCookie, '');
     assert.equal(ws2Active.decryptFailed, true);
+  });
+
+  it('rethrows PG/transport errors on WS1 without env/runtime fallback and enforces missing -> untested -> decrypt_failed -> missing cookie_health transitions', async () => {
+    const dbErr = Object.assign(new Error('PG connection refused'), { code: 'ECONNREFUSED' });
+    const failingSql = createMockSql(() => {
+      throw dbErr;
+    });
+    const envWithFallback = {
+      COOKIE_ENCRYPTION_KEY: TEST_ENCRYPTION_KEY_HEX,
+      PINTEREST_COOKIE: '_pinterest_sess=envFallbackMustNeverRunOnDbError; _auth=1'
+    };
+
+    await assert.rejects(
+      () => resolveWorkspaceRawCookie(failingSql, 1, { env: envWithFallback }),
+      (err) => err === dbErr || err?.code === 'ECONNREFUSED'
+    );
+    await assert.rejects(
+      () => resolveActivePinterestCookie(failingSql, {
+        workspaceId: 1,
+        env: envWithFallback,
+        runtimeCookie: '_pinterest_sess=runtimeFallbackMustNeverRunOnDbError; _auth=1'
+      }),
+      (err) => err === dbErr || err?.code === 'ECONNREFUSED'
+    );
+
+    // Stateful mock for cookie_health transitions: missing -> untested -> decrypt_failed -> missing
+    let wsRow = {
+      pinterest_cookie_enc: null,
+      cookie_health: 'missing',
+      cookie_checked_at: null,
+      cookie_last_error: null,
+      updated_at: null
+    };
+    const stateSql = createMockSql((query, vals) => {
+      if (query.includes('INSERT INTO workspace_settings') && query.includes('pinterest_cookie_enc')) {
+        wsRow = {
+          pinterest_cookie_enc: String(vals[1] || ''),
+          cookie_health: 'untested',
+          cookie_checked_at: null,
+          cookie_last_error: null,
+          updated_at: '2026-12-01T00:00:00Z'
+        };
+        return [wsRow];
+      }
+      if (query.includes('UPDATE workspace_settings') && query.includes('pinterest_cookie_enc = NULL')) {
+        wsRow = {
+          pinterest_cookie_enc: null,
+          cookie_health: 'missing',
+          cookie_checked_at: null,
+          cookie_last_error: null,
+          updated_at: '2026-12-01T00:01:00Z'
+        };
+        return [wsRow];
+      }
+      if (query.includes('AS has_cookie') && query.includes('FROM workspace_settings')) {
+        return [{
+          has_cookie: Boolean(wsRow.pinterest_cookie_enc),
+          cookie_health: wsRow.cookie_health,
+          cookie_checked_at: wsRow.cookie_checked_at,
+          cookie_last_error: wsRow.cookie_last_error,
+          updated_at: wsRow.updated_at
+        }];
+      }
+      if (query.includes('SELECT pinterest_cookie_enc') && query.includes('FROM workspace_settings')) {
+        return [{ pinterest_cookie_enc: wsRow.pinterest_cookie_enc }];
+      }
+      return [];
+    });
+
+    // 1. missing
+    const initStatus = await getWorkspaceCookieStatus(stateSql, 2);
+    assert.equal(initStatus.cookie_health, 'missing');
+    assert.equal(initStatus.has_cookie, false);
+
+    // 2. save -> untested
+    const saved = await saveWorkspaceCookie(stateSql, 2, '_pinterest_sess=freshWs2Cookie_12345; _auth=1', {
+      env: { COOKIE_ENCRYPTION_KEY: TEST_ENCRYPTION_KEY_HEX }
+    });
+    assert.equal(saved.cookie_health, 'untested');
+    assert.equal(saved.cookie_checked_at, null);
+    assert.equal(saved.cookie_last_error, null);
+    const afterSave = await getWorkspaceCookieStatus(stateSql, 2);
+    assert.equal(afterSave.cookie_health, 'untested');
+
+    // 3. decrypt_failed on wrong key via HTTP route
+    const wrongKeyApp = makeTestApp({
+      sql: stateSql,
+      env: { COOKIE_ENCRYPTION_KEY: TEST_PREV_ENCRYPTION_KEY_HEX }
+    });
+    try {
+      const decFailRes = await wrongKeyApp.inject({
+        method: 'GET',
+        url: '/api/workspaces/cookie',
+        headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2' }
+      });
+      assert.equal(decFailRes.statusCode, 200);
+      const decBody = decFailRes.json();
+      assert.equal(decBody.cookie_health, 'decrypt_failed');
+      assert.equal(decBody.misconfigured, true);
+    } finally {
+      await wrongKeyApp.close();
+    }
+
+    // 4. clear -> missing
+    const cleared = await clearWorkspaceCookie(stateSql, 2);
+    assert.equal(cleared.cookie_health, 'missing');
+    assert.equal(cleared.has_cookie, false);
+    const afterClear = await getWorkspaceCookieStatus(stateSql, 2);
+    assert.equal(afterClear.cookie_health, 'missing');
+
+    // 5. Empty DB vault + env.PINTEREST_COOKIE: WS1 surfaces cookie_health='untested' with has_cookie=true; WS2 stays missing
+    const emptyVaultSql = createMockSql((query) => {
+      if (query.includes('AS has_cookie') && query.includes('FROM workspace_settings')) {
+        return [{
+          has_cookie: false,
+          cookie_health: 'missing',
+          cookie_checked_at: null,
+          cookie_last_error: null,
+          updated_at: null
+        }];
+      }
+      if (query.includes('SELECT pinterest_cookie_enc') && query.includes('FROM workspace_settings')) {
+        return [{ pinterest_cookie_enc: null }];
+      }
+      if (query.includes('FROM workspaces')) {
+        if (query.includes('WHERE id =')) {
+          return [{ id: 2, name: 'WS 2', slug: 'ws-2', icon: 'briefcase', is_default: false }];
+        }
+        return [
+          { id: 1, name: 'Default Workspace', slug: 'default', icon: 'briefcase', is_default: true },
+          { id: 2, name: 'WS 2', slug: 'ws-2', icon: 'briefcase', is_default: false }
+        ];
+      }
+      return [];
+    });
+    const envFallbackApp = makeTestApp({
+      sql: emptyVaultSql,
+      env: {
+        COOKIE_ENCRYPTION_KEY: TEST_ENCRYPTION_KEY_HEX,
+        PINTEREST_COOKIE: '_pinterest_sess=ws1EnvFallbackCookie_999; _auth=1'
+      }
+    });
+    try {
+      const ws1Res = await envFallbackApp.inject({
+        method: 'GET',
+        url: '/api/workspaces/cookie',
+        headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1' }
+      });
+      assert.equal(ws1Res.statusCode, 200);
+      const ws1Body = ws1Res.json();
+      assert.equal(ws1Body.has_cookie, true);
+      assert.equal(ws1Body.is_configured, true);
+      assert.equal(ws1Body.cookie_health, 'untested');
+
+      const ws2Res = await envFallbackApp.inject({
+        method: 'GET',
+        url: '/api/workspaces/cookie',
+        headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2' }
+      });
+      assert.equal(ws2Res.statusCode, 200);
+      const ws2Body = ws2Res.json();
+      assert.equal(ws2Body.workspace_id, 2);
+      assert.equal(ws2Body.has_cookie, false);
+      assert.equal(ws2Body.is_configured, false);
+      assert.equal(ws2Body.cookie_health, 'missing');
+    } finally {
+      await envFallbackApp.close();
+    }
   });
 
   it('protects default & last-remaining workspace, deletes exact M1 app_settings keys, and isolates cache keys & SSR workspace head', async () => {

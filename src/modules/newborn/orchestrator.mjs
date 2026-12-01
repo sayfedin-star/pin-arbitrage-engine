@@ -4,7 +4,8 @@
  * Newborn Discovery, Snowball Expansion, Watchlist Polling, and Schedule-Driven Autonomous Cycle Orchestrators.
  */
 
-import { Semaphore, sanitizeForJsonb } from '../../utils.mjs';
+import { Semaphore } from '../../utils.mjs';
+import { jsonbParam } from '../../db/client.mjs';
 import {
   invalidateEdgeCache,
   isValidPinId,
@@ -340,10 +341,10 @@ export async function pollNewbornWatchlist(sql, options = {}) {
           golden_pins_count = ${persistedPins.filter((c) => c.is_golden_pin).length},
           rookie_creators_count = ${persistedRookies.length},
           auto_promoted_count = ${totalAutoPromoted},
-          telemetry = ${JSON.stringify(sanitizeForJsonb({
+          telemetry = ${jsonbParam(sql, {
             router: router.getRedactedTelemetry(),
             promoted_pin_ids: promotedPinsResult.pin_ids || []
-          }))}::jsonb,
+          })},
           completed_at = NOW()
         WHERE id = ${runRowId};
       `.catch(() => {});

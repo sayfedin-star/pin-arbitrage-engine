@@ -479,27 +479,10 @@ export async function handlePinsRoutes({
           await tx`DELETE FROM campaign_tracked_pins WHERE pin_id = ${pinId} AND workspace_id = ${effectiveWid};`;
           await tx`DELETE FROM campaign_pin_graph_seeds WHERE seed_pin_id = ${pinId} AND workspace_id = ${effectiveWid};`;
           await tx`DELETE FROM workspace_watchlist WHERE workspace_id = ${effectiveWid} AND entity_type = 'pin' AND entity_key = ${pinId};`;
-          await tx`DELETE FROM newborn_candidate_snapshots WHERE workspace_id = ${effectiveWid} AND pin_id = ${pinId};`;
           await tx`DELETE FROM newborn_run_candidates WHERE workspace_id = ${effectiveWid} AND pin_id = ${pinId};`;
           await tx`DELETE FROM newborn_candidates WHERE workspace_id = ${effectiveWid} AND pin_id = ${pinId};`;
-          await tx`
-            DELETE FROM keyword_ignored_pins kip
-            WHERE kip.pin_id = ${pinId}
-              AND EXISTS (
-                SELECT 1
-                FROM keyword_folder_items kfi
-                JOIN keyword_folders kf ON kf.id = kfi.folder_id
-                WHERE kfi.keyword_id = kip.keyword_id
-                  AND kf.workspace_id = ${effectiveWid}
-              )
-              AND NOT EXISTS (
-                SELECT 1
-                FROM keyword_folder_items kfi2
-                JOIN keyword_folders kf2 ON kf2.id = kfi2.folder_id
-                WHERE kfi2.keyword_id = kip.keyword_id
-                  AND kf2.workspace_id <> ${effectiveWid}
-              );
-          `;
+          await tx`DELETE FROM keyword_ignored_pins kip WHERE kip.workspace_id = ${effectiveWid} AND kip.pin_id = ${pinId};`;
+          await tx`DELETE FROM competitor_seed_pins WHERE workspace_id = ${effectiveWid} AND pin_id = ${pinId};`;
 
           if (isSoleOwner) {
             await tx`DELETE FROM universal_master_pins WHERE pin_id = ${pinId};`;
@@ -507,7 +490,6 @@ export async function handlePinsRoutes({
             await tx`DELETE FROM keyword_serp_positions WHERE pin_id = ${pinId};`;
             await tx`DELETE FROM competitor_board_pins WHERE pin_id = ${pinId};`;
             await tx`DELETE FROM candidate_graph_nodes WHERE candidate_pin_id = ${pinId} OR seed_pin_id = ${pinId};`;
-            await tx`DELETE FROM competitor_seed_pins WHERE pin_id = ${pinId};`;
             await tx`DELETE FROM cluster_seeds WHERE pin_id = ${pinId};`;
             await tx`DELETE FROM pin_visual_search_cache WHERE pin_id = ${pinId};`;
           }

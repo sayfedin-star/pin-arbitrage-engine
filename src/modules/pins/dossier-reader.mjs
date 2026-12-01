@@ -410,7 +410,7 @@ async function loadRawPinDossierRows(sql, cleanPinId, snapshotLimit = 30, worksp
       WHERE ksp.pin_id = ${cleanPinId}
         AND NOT EXISTS (
           SELECT 1 FROM keyword_ignored_pins kip
-          WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+          WHERE kip.workspace_id = ${effectiveWatchlistWid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
         )
         AND (${cleanWid}::int IS NULL OR EXISTS (
           SELECT 1
@@ -580,7 +580,7 @@ async function loadRawPinDossierRows(sql, cleanPinId, snapshotLimit = 30, worksp
           AND ((ksp.is_displaced = FALSE AND ksp.rank_position IS NOT NULL AND ksp.rank_position >= 1) OR ksp.is_displaced = TRUE)
           AND NOT EXISTS (
             SELECT 1 FROM keyword_ignored_pins kip
-            WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+            WHERE kip.workspace_id = kf.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
           )
           AND (${cleanWid}::int IS NULL OR COALESCE(kf.workspace_id, 1) = ${cleanWid})
         GROUP BY kf.id, kf.workspace_id, kf.name, kf.color

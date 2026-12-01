@@ -14,6 +14,7 @@ import { normalizePinterestUsername } from '../../domain/normalizers.mjs';
 import { syncCompetitorProfile, resolveNumericCompetitorId } from './competitors-crud.mjs';
 import { syncCompetitorPins, reEvaluateCompetitorPins } from './creator-ingest.mjs';
 import { syncCompetitorBoards, syncAllCompetitorBoardPins } from './boards-service.mjs';
+import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
 
 /**
  * Top Destination URLs Intelligence:
@@ -274,6 +275,7 @@ export async function getTopDestinationUrls(sql, competitorId, {
  * Strictly inner joins competitor_seed_pins to prevent ghost/orphaned nodes from contaminating telemetry.
  */
 export async function getCompetitorRelatedIntersections(sql, competitorId, options = {}) {
+  const wid = parsePositiveWorkspaceId(options.workspaceId ?? options.workspace_id) || DEFAULT_WORKSPACE_ID;
   const numericId = await resolveNumericCompetitorId(sql, competitorId);
   if (!numericId || isNaN(numericId)) throw new Error('Valid competitorId is required.');
 
@@ -291,7 +293,7 @@ export async function getCompetitorRelatedIntersections(sql, competitorId, optio
     // 1. Overall stats for this competitor's active seed graph (dynamic is_same_account)
     sql`
       SELECT 
-        (SELECT COUNT(*)::int FROM competitor_seed_pins WHERE competitor_id = ${numericId}) AS total_seeds,
+        (SELECT COUNT(*)::int FROM competitor_seed_pins WHERE workspace_id = ${wid} AND competitor_id = ${numericId}) AS total_seeds,
         COUNT(*)::int AS total_nodes,
         COUNT(DISTINCT cgn.candidate_pin_id)::int AS unique_candidates,
         COUNT(*) FILTER (
@@ -307,7 +309,8 @@ export async function getCompetitorRelatedIntersections(sql, competitorId, optio
       FROM competitor_seed_pins csp
       INNER JOIN competitor_profiles cp ON cp.id = csp.competitor_id
       INNER JOIN candidate_graph_nodes cgn ON cgn.seed_pin_id = csp.pin_id
-      WHERE csp.competitor_id = ${numericId};
+      WHERE csp.workspace_id = ${wid}
+        AND csp.competitor_id = ${numericId};
     `,
     // 2. Fetch intersections matching criteria
     sql`
@@ -332,7 +335,8 @@ export async function getCompetitorRelatedIntersections(sql, competitorId, optio
         FROM competitor_seed_pins csp
         INNER JOIN competitor_profiles cp ON cp.id = csp.competitor_id
         INNER JOIN candidate_graph_nodes cgn ON cgn.seed_pin_id = csp.pin_id
-        WHERE csp.competitor_id = ${numericId}
+        WHERE csp.workspace_id = ${wid}
+          AND csp.competitor_id = ${numericId}
       )
       SELECT 
         se.candidate_pin_id,
@@ -376,7 +380,8 @@ export async function getCompetitorRelatedIntersections(sql, competitorId, optio
         FROM competitor_seed_pins csp
         INNER JOIN competitor_profiles cp ON cp.id = csp.competitor_id
         INNER JOIN candidate_graph_nodes cgn ON cgn.seed_pin_id = csp.pin_id
-        WHERE csp.competitor_id = ${numericId}
+        WHERE csp.workspace_id = ${wid}
+          AND csp.competitor_id = ${numericId}
       )
       SELECT COUNT(*)::int AS total
       FROM (
@@ -433,6 +438,7 @@ export async function getCompetitorRelatedIntersections(sql, competitorId, optio
  * Monotonic sorting eliminates deadlocks.
  */
 export async function harvestSinglePinRelatedLive(sql, competitorId, pinId, options = {}) {
+  const wid = parsePositiveWorkspaceId(options.workspaceId ?? options.workspace_id) || DEFAULT_WORKSPACE_ID;
   const numericId = await resolveNumericCompetitorId(sql, competitorId);
   if (!numericId || isNaN(numericId)) throw new Error('Valid competitorId is required.');
   const cleanPin = String(pinId || '').trim();
@@ -464,9 +470,9 @@ export async function harvestSinglePinRelatedLive(sql, competitorId, pinId, opti
   `;
 
   await sql`
-    INSERT INTO competitor_seed_pins (competitor_id, pin_id, title, image_url, board_name, save_count, last_crawled_at)
-    VALUES (${numericId}, ${cleanPin}, ${seedTitle}, ${seedImg}, ${seedBoard}, ${seedSaves}, NOW())
-    ON CONFLICT (competitor_id, pin_id) DO UPDATE SET 
+    INSERT INTO competitor_seed_pins (workspace_id, competitor_id, pin_id, title, image_url, board_name, save_count, last_crawled_at)
+    VALUES (${wid}, ${numericId}, ${cleanPin}, ${seedTitle}, ${seedImg}, ${seedBoard}, ${seedSaves}, NOW())
+    ON CONFLICT (workspace_id, competitor_id, pin_id) DO UPDATE SET 
       title = CASE WHEN EXCLUDED.title <> '' AND EXCLUDED.title NOT LIKE 'Pin #%' THEN EXCLUDED.title ELSE competitor_seed_pins.title END,
       image_url = COALESCE(EXCLUDED.image_url, competitor_seed_pins.image_url),
       board_name = COALESCE(EXCLUDED.board_name, competitor_seed_pins.board_name),
@@ -775,7 +781,8 @@ export async function syncFullCreatorCatalog(
     cookie = '',
     fastJitter = false,
     syncBoardsFirst = true,
-    personalBoardsOnly = false
+    personalBoardsOnly = false,
+    workspaceId = 1
   } = {}
 ) {
   const cleanUsername = normalizePinterestUsername(username);
@@ -795,7 +802,8 @@ export async function syncFullCreatorCatalog(
       cookie,
       mode: 'full',
       syncBoardsFirst,
-      personalBoardsOnly
+      personalBoardsOnly,
+      workspaceId
     });
     if (Array.isArray(boardsResult?.errors) && boardsResult.errors.length > 0) {
       errors.push(...boardsResult.errors.map((e) => ({
@@ -830,7 +838,8 @@ export async function syncFullCreatorCatalog(
         maxPages,
         cookie,
         fastJitter,
-        disableEarlyStop: true
+        disableEarlyStop: true,
+        workspaceId
       });
       if (createdResult?.ok === false && createdResult.error) {
         errors.push({ stage: 'created_feed_merge', message: redactSecrets(createdResult.error) });
@@ -923,7 +932,8 @@ export async function deepHarvestCreator(
       env,
       cookie,
       fastJitter: true,
-      syncBoardsFirst: false
+      syncBoardsFirst: false,
+      workspaceId: workspaceId ?? 1
     });
   }
 

@@ -6,6 +6,7 @@
  */
 
 import { sanitizeForJsonb } from '../../utils.mjs';
+import { jsonbParam } from '../../db/client.mjs';
 import {
   invalidateEdgeCache,
   isValidPinId,
@@ -745,9 +746,9 @@ export async function createFleetBackedNewbornRun(sql, options = {}) {
       ${resolvedProfileId},
       ${numericFolderId},
       ${numericClusterId},
-      ${JSON.stringify(combinedKeywords)}::jsonb,
-      ${JSON.stringify(combinedKeywords)}::jsonb,
-      ${JSON.stringify(configSnapshot)}::jsonb,
+      ${jsonbParam(sql, combinedKeywords)},
+      ${jsonbParam(sql, combinedKeywords)},
+      ${jsonbParam(sql, configSnapshot)},
       ${clampedShards},
       0,
       0,
@@ -1006,7 +1007,7 @@ export async function enqueueNewbornRun(sql, options = {}) {
         ${resolvedProfileId},
         ${numericFolderId},
         ${numericClusterId},
-        ${JSON.stringify(displaySeedList)}::jsonb,
+        ${jsonbParam(sql, displaySeedList)},
         'pending',
         NOW(),
         ${wid}

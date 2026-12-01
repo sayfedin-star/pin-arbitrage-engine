@@ -8,6 +8,8 @@
  * [INVARIANT: AUTO-PROMOTE-PULSE-BREAKOUT]
  */
 
+import { jsonbParam } from '../../db/client.mjs';
+
 export const DEFAULT_CREATOR_HUB_SETTINGS = {
   auto_promote_enabled: false,
   auto_promote_delta_24h: 25000,
@@ -104,7 +106,7 @@ export async function updateCreatorHubSettings(sql, newSettings = {}, options = 
 
   await sql`
     INSERT INTO app_settings (key, value, updated_at)
-    VALUES (${storageKey}, ${JSON.stringify(merged)}::jsonb, NOW())
+    VALUES (${storageKey}, ${jsonbParam(sql, merged)}, NOW())
     ON CONFLICT (key) DO UPDATE SET
       value = EXCLUDED.value,
       updated_at = NOW();

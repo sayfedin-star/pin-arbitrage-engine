@@ -4,6 +4,7 @@
  */
 
 import postgres from 'postgres';
+import { sanitizeForJsonb } from '../utils.mjs';
 
 let sharedClient = null;
 let sharedDsn = null;
@@ -485,6 +486,7 @@ export function attachTransactionBridge(pgClient, retryOptions = {}) {
       if (prop === 'begin' && noRetryBegin) return noRetryBegin;
       if (prop === 'unsafe' && noRetryUnsafe) return noRetryUnsafe;
       if (prop === 'transaction' && noRetryTransaction) return noRetryTransaction;
+      if (prop === 'json' && typeof target.json === 'function') return target.json.bind(target);
       if (prop === 'noRetry') return noRetryClient;
       return Reflect.get(target, prop, receiver);
     },
@@ -525,6 +527,7 @@ export function attachTransactionBridge(pgClient, retryOptions = {}) {
 
   wrappedClient = new Proxy(pgClient, {
     get(target, prop, receiver) {
+      if (prop === 'json' && typeof target.json === 'function') return target.json.bind(target);
       if (prop === 'noRetry') return noRetryClient;
       return Reflect.get(target, prop, receiver);
     },
@@ -693,28 +696,22 @@ function wrapPendingQueryRetry(pending, invokeFn, retryOptions = {}, metrics = n
   return pending;
 }
 
-function serializeJsonParam(x) {
-  if (typeof x !== 'string') {
-    return JSON.stringify(x);
+/**
+ * Sanitizes a JS value (stripping null bytes & lone surrogates, handling BigInt/Date/cycles)
+ * and binds it as a typed JSONB parameter (`OID 3802`) via `sql.json(clean)` when available,
+ * or falls back to `JSON.stringify(clean)` for minimal mocks without `.json()`.
+ *
+ * @param {Function|null|undefined} sql
+ * @param {unknown} value
+ * @returns {unknown}
+ */
+export function jsonbParam(sql, value) {
+  if (value === null || value === undefined) return null;
+  const clean = sanitizeForJsonb(value);
+  if (sql && typeof sql.json === 'function') {
+    return sql.json(clean);
   }
-  const trimmed = x.trim();
-  if (
-    (trimmed.startsWith('{') && trimmed.endsWith('}')) ||
-    (trimmed.startsWith('[') && trimmed.endsWith(']')) ||
-    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
-    trimmed === 'null' ||
-    trimmed === 'true' ||
-    trimmed === 'false' ||
-    /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(trimmed)
-  ) {
-    try {
-      JSON.parse(trimmed);
-      return x;
-    } catch (_) {
-      return JSON.stringify(x);
-    }
-  }
-  return JSON.stringify(x);
+  return JSON.stringify(clean);
 }
 
 /**
@@ -785,17 +782,10 @@ export function createSqlClient(dsn, options = {}) {
     },
     types: {
       json: {
-        to: 114,
+        to: 3802,
         from: [114, 3802],
-        serialize: serializeJsonParam,
-        parse: (x) => {
-          if (typeof x !== 'string') return x;
-          try {
-            return JSON.parse(x);
-          } catch (_) {
-            return x;
-          }
-        }
+        serialize: (x) => JSON.stringify(x),
+        parse: (x) => (typeof x === 'string' ? JSON.parse(x) : x)
       }
     }
   });

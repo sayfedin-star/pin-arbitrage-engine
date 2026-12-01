@@ -130,8 +130,8 @@ export async function upsertCompetitorPins(sql, competitorId, pins, options = {}
 /**
  * Re-evaluate candidate pins stored in universal_master_pins against active rules
  */
-export async function reEvaluateArchivedPins(sql, rules = null, accountUsername = null) {
-  const activeRules = rules || (await getQualificationRules(sql));
+export async function reEvaluateArchivedPins(sql, rules = null, accountUsername = null, options = {}) {
+  const activeRules = rules || (await getQualificationRules(sql, options));
   const cleanUser = accountUsername ? String(accountUsername).replace(/^@+/, '').trim().toLowerCase() : null;
   
   // If master ingest is disabled, no pins qualify for active ingestion (read-only evaluation)
@@ -211,11 +211,11 @@ export async function reEvaluateArchivedPins(sql, rules = null, accountUsername 
 /**
  * Re-evaluate competitor pins against custom qualification rules.
  */
-export async function reEvaluateCompetitorPins(sql, competitorId) {
+export async function reEvaluateCompetitorPins(sql, competitorId, options = {}) {
   const numericId = await resolveNumericCompetitorId(sql, competitorId);
   if (!numericId || isNaN(numericId)) throw new Error('Valid competitorId is required.');
 
-  const { rules, username } = await getCompetitorRules(sql, numericId);
+  const { rules, username } = await getCompetitorRules(sql, numericId, options);
 
   const resolved = resolveQualificationRules(rules, {
     deriveTiersFromSaves: true,
@@ -313,7 +313,7 @@ export async function reEvaluateCompetitorPins(sql, competitorId) {
  * Harvest winning pins for a competitor into PinArchive using Early-Stop (daily) or Deep Sweep (audit)
  * Evaluates all pins against active Pin Qualification Rules (Tier 1/2/3 OR Criteria).
  */
-export async function syncCompetitorPins(sql, competitorId, username, { mode = 'daily', maxPages = null, cookie = '', fastJitter = false, disableEarlyStop = false } = {}) {
+export async function syncCompetitorPins(sql, competitorId, username, { mode = 'daily', maxPages = null, cookie = '', fastJitter = false, disableEarlyStop = false, workspaceId = 1 } = {}) {
   let cleanUsername = normalizePinterestUsername(username);
   const rawCompIdStr = String(competitorId ?? '').trim().replace(/^serp_/i, '');
   let numericId = /^\d+$/.test(rawCompIdStr) ? parseInt(rawCompIdStr, 10) : NaN;
@@ -335,11 +335,11 @@ export async function syncCompetitorPins(sql, competitorId, username, { mode = '
 
   if (!cleanUsername) throw new Error('Username is required');
 
-  const globalRules = await getQualificationRules(sql);
+  const globalRules = await getQualificationRules(sql, { workspaceId });
   let compRules = null;
   if (numericId && !isNaN(numericId)) {
     try {
-      const cr = await getCompetitorRules(sql, numericId);
+      const cr = await getCompetitorRules(sql, numericId, { workspaceId });
       compRules = cr?.rules;
     } catch (_) {}
   }
@@ -479,8 +479,7 @@ export async function syncCompetitorPins(sql, competitorId, username, { mode = '
 
   await sql`
     UPDATE competitor_profiles
-    SET last_harvest_metadata = (CASE WHEN jsonb_typeof(competitor_profiles.last_harvest_metadata) = 'object' THEN competitor_profiles.last_harvest_metadata ELSE '{}'::jsonb END) || ${JSON.stringify(harvestMeta)}::jsonb,
-        last_synced_at = NOW(),
+    SET last_synced_at = NOW(),
         updated_at = NOW()
     WHERE LOWER(username) = ${cleanUsername} OR id = ${isNaN(numericId) ? -1 : numericId};
   `;

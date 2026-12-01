@@ -26,7 +26,7 @@
  */
 
 // [INVARIANT: UNIFIED-POSTGRES-CLIENT]
-import { withDbRetry } from '../src/db/client.mjs';
+import { withDbRetry, jsonbParam } from '../src/db/client.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -57,7 +57,7 @@ import {
   fetchPinFromPinterest
 } from '../src/core/pinterest/index.mjs';
 import { ingestPinsBatch } from '../src/modules/pins/repository.mjs';
-import { sanitizeForJsonb, Semaphore } from '../src/utils.mjs';
+import { Semaphore } from '../src/utils.mjs';
 import { calculateDailyVelocity, isRepinHydrationJump } from '../src/lib/math.mjs';
 import { shouldSkipFreshPinEnrichment, sanitizeVisualAnnotations } from '../src/domain/pin-intelligence.mjs';
 import { resolveNewbornRawCookie } from '../src/modules/newborn/settings.mjs';
@@ -801,7 +801,6 @@ export async function updateCreatorPhase1Metadata(targetSql, targetId, status, r
  * Bulk-flushes a sorted chunk of creator profile updates with safe JSONB-object metadata merge guards.
  */
 export async function flushCreatorProfilesChunk(targetSql, sortedChunk) {
-  const payloadJson = JSON.stringify(sanitizeForJsonb(sortedChunk));
   return await targetSql`
     UPDATE competitor_profiles AS cp
     SET
@@ -834,7 +833,7 @@ export async function flushCreatorProfilesChunk(targetSql, sortedChunk) {
       metadata = (CASE WHEN jsonb_typeof(cp.metadata) = 'object' THEN cp.metadata ELSE '{}'::jsonb END) || (CASE WHEN jsonb_typeof(u.meta_update) = 'object' THEN u.meta_update ELSE '{}'::jsonb END),
       last_synced_at = NOW(),
       updated_at = NOW()
-    FROM jsonb_to_recordset(${payloadJson}::jsonb) AS u(
+    FROM jsonb_to_recordset(${jsonbParam(targetSql, sortedChunk)}) AS u(
       competitor_id int,
       display_name text,
       avatar_url text,
@@ -1319,7 +1318,6 @@ async function run({ sql: dbSql, signal = null } = {}) {
       const flushPulseBatch = async (chunk) => {
         if (!chunk || chunk.length === 0) return;
         const sortedChunk = [...chunk].sort((a, b) => Number(a.competitor_id) - Number(b.competitor_id));
-        const payloadJson = JSON.stringify(sanitizeForJsonb(sortedChunk));
 
         await pulseFlushSem.run(async () => {
           try {
@@ -1345,7 +1343,7 @@ async function run({ sql: dbSql, signal = null } = {}) {
                 u.total_boards,
                 CURRENT_DATE,
                 COALESCE(u.snap_meta, '{}'::jsonb)
-              FROM jsonb_to_recordset(${payloadJson}::jsonb) AS u(
+              FROM jsonb_to_recordset(${jsonbParam(sql, sortedChunk)}) AS u(
                 competitor_id int,
                 monthly_reach bigint,
                 profile_views bigint,

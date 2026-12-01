@@ -16,6 +16,7 @@ import { normalizeFolderMetadata } from './folders-crossover-helpers.mjs';
 import { invalidateFolderCache } from '../../lib/cache-registry.mjs';
 import { ignoreAndRemoveSerpPin } from './displaced-and-tombstones.mjs';
 import { safeWaitUntil } from '../../http/security-and-response.mjs';
+import { jsonbParam } from '../../db/client.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
   assertFolderInWorkspace,
@@ -310,7 +311,7 @@ export async function listFolders(sql, { projectId = 'default', workspaceId = DE
          OR ksp.is_displaced = TRUE)
         AND NOT EXISTS (
           SELECT 1 FROM keyword_ignored_pins kip
-          WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+          WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
         )
       UNION ALL
       SELECT
@@ -492,7 +493,7 @@ export async function listFolders(sql, { projectId = 'default', workspaceId = DE
            OR ksp.is_displaced = TRUE)
           AND NOT EXISTS (
             SELECT 1 FROM keyword_ignored_pins kip
-            WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+            WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
           )
         UNION ALL
         SELECT
@@ -695,7 +696,7 @@ export async function getFolder(sql, folderId, { workspaceId = DEFAULT_WORKSPACE
           AND ((ksp.is_displaced = FALSE AND ksp.rank_position IS NOT NULL AND ksp.rank_position >= 1) OR ksp.is_displaced = TRUE)
           AND NOT EXISTS (
             SELECT 1 FROM keyword_ignored_pins kip
-            WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+            WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
           )
         UNION ALL
         SELECT
@@ -856,7 +857,7 @@ export async function getFolder(sql, folderId, { workspaceId = DEFAULT_WORKSPACE
           AND ((ksp.is_displaced = FALSE AND ksp.rank_position IS NOT NULL AND ksp.rank_position >= 1) OR ksp.is_displaced = TRUE)
           AND NOT EXISTS (
             SELECT 1 FROM keyword_ignored_pins kip
-            WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+            WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
           )
         UNION ALL
         SELECT
@@ -982,7 +983,7 @@ export async function getFolder(sql, folderId, { workspaceId = DEFAULT_WORKSPACE
         AND ksp.keyword_id IN (SELECT keyword_id FROM keyword_folder_items WHERE folder_id = ${fid})
         AND NOT EXISTS (
           SELECT 1 FROM keyword_ignored_pins kip
-          WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+          WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
         )
       GROUP BY ksp.keyword_id
     ) ksc ON ksc.keyword_id = tk.id
@@ -1074,8 +1075,8 @@ export async function createFolder(sql, {
         ${String(projectId || 'default').trim()},
         ${wid},
         ${cleanSerpTopN},
-        ${JSON.stringify(cleanPinGraphRules)}::jsonb,
-        ${JSON.stringify(cleanMetadata)}::jsonb,
+        ${jsonbParam(sql, cleanPinGraphRules)},
+        ${jsonbParam(sql, cleanMetadata)},
         NOW(),
         NOW()
       )
@@ -1100,7 +1101,7 @@ export async function createFolder(sql, {
         ${cleanColor},
         ${String(icon || 'folder').trim()},
         ${String(projectId || 'default').trim()},
-        ${JSON.stringify(cleanMetadata)}::jsonb,
+        ${jsonbParam(sql, cleanMetadata)},
         NOW(),
         NOW()
       )
@@ -1180,17 +1181,16 @@ export async function updateFolder(sql, folderId, {
         icon = COALESCE(${cleanIcon}, icon),
         serp_top_n = COALESCE(${cleanSerpTopN}, serp_top_n),
         pin_graph_rules = CASE
-          WHEN ${cleanPinGraphRules !== null} THEN ${cleanPinGraphRules !== null ? JSON.stringify(cleanPinGraphRules) : null}::jsonb
+          WHEN ${cleanPinGraphRules !== null} THEN ${jsonbParam(sql, cleanPinGraphRules ?? {})}
           ELSE pin_graph_rules
         END,
         metadata = CASE
           WHEN ${cleanMetadata !== null} THEN (
             CASE
               WHEN jsonb_typeof(metadata) = 'object' THEN metadata
-              WHEN jsonb_typeof(metadata) = 'string' AND LEFT(BTRIM(metadata #>> '{}'), 1) = '{' THEN (metadata #>> '{}')::jsonb
               ELSE '{}'::jsonb
             END
-          ) || ${cleanMetadata !== null ? JSON.stringify(cleanMetadata) : null}::jsonb
+          ) || ${jsonbParam(sql, cleanMetadata ?? {})}
           ELSE metadata
         END,
         updated_at = NOW()
@@ -1212,10 +1212,9 @@ export async function updateFolder(sql, folderId, {
           WHEN ${cleanMetadata !== null} THEN (
             CASE
               WHEN jsonb_typeof(metadata) = 'object' THEN metadata
-              WHEN jsonb_typeof(metadata) = 'string' AND LEFT(BTRIM(metadata #>> '{}'), 1) = '{' THEN (metadata #>> '{}')::jsonb
               ELSE '{}'::jsonb
             END
-          ) || ${cleanMetadata !== null ? JSON.stringify(cleanMetadata) : null}::jsonb
+          ) || ${jsonbParam(sql, cleanMetadata ?? {})}
           ELSE metadata
         END,
         updated_at = NOW()
@@ -1675,7 +1674,7 @@ export async function listFolderCreatorsWithDiscovery(sql, folderId, { vaultScop
       WHERE kfi.folder_id = ${fid}
         AND NOT EXISTS (
           SELECT 1 FROM keyword_ignored_pins kip
-          WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+          WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
         )
         AND ump.creator_username IS NOT NULL AND BTRIM(ump.creator_username) <> ''
         AND LOWER(LTRIM(BTRIM(ump.creator_username), '@')) NOT IN ('uploaded by user', 'uploaded by pinner', 'pinterest', 'anonymous')
@@ -1796,7 +1795,7 @@ export async function listFolderCreatorsWithDiscovery(sql, folderId, { vaultScop
       WHERE kfi.folder_id = ${fid}
         AND NOT EXISTS (
           SELECT 1 FROM keyword_ignored_pins kip
-          WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+          WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
         )
         AND ump.creator_username IS NOT NULL AND BTRIM(ump.creator_username) <> ''
       UNION ALL
@@ -2078,7 +2077,7 @@ export async function bulkPulseTrackFolderCreators(sql, folderId, options = {}, 
           AND ksp.is_displaced IS FALSE
           AND NOT EXISTS (
             SELECT 1 FROM keyword_ignored_pins kip
-            WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+            WHERE kip.workspace_id = ${effectiveWid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
           )
           AND ump.creator_username IS NOT NULL AND BTRIM(ump.creator_username) <> ''
           AND LOWER(LTRIM(BTRIM(ump.creator_username), '@')) NOT IN ('uploaded by user', 'uploaded by pinner', 'pinterest', 'anonymous')
@@ -2304,7 +2303,7 @@ export async function autoDiscoverFolderCreatorsForKeyword(sql, keywordId) {
           AND ksp.is_displaced IS FALSE
           AND NOT EXISTS (
             SELECT 1 FROM keyword_ignored_pins kip
-            WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+            WHERE kip.workspace_id = ${folderWid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
           )
           AND ump.creator_username IS NOT NULL AND BTRIM(ump.creator_username) <> ''
           AND LOWER(LTRIM(BTRIM(ump.creator_username), '@')) NOT IN ('uploaded by user', 'uploaded by pinner', 'pinterest', 'anonymous')
@@ -2426,8 +2425,8 @@ export async function getPruningCandidates(sql, folderId, options = {}) {
     _folderVerified = false
   } = options;
 
+  const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   if (!_folderVerified) {
-    const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
     await assertFolderInWorkspace(sql, fid, wid);
   }
 
@@ -2467,7 +2466,7 @@ export async function getPruningCandidates(sql, folderId, options = {}) {
       AND (${validKids.length === 0} OR i.keyword_id = ANY(${validKids}::int[]))
       AND NOT EXISTS (
         SELECT 1 FROM keyword_ignored_pins kip
-        WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+        WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
       )
       AND (
         (${targetScope} = 'all') OR
@@ -2657,7 +2656,7 @@ export async function pruneFolderPins(sql, folderId, options = {}, context = {})
               AND ksp.rank_position >= 1
               AND NOT EXISTS (
                 SELECT 1 FROM keyword_ignored_pins kip
-                WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+                WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
               )
           )
         RETURNING ctp.pin_id;

@@ -17,6 +17,7 @@ import { buildRichPinMetadataPayload, normalizeCleanDomain, isSyntheticGarbageTi
 import { qualifyPin, normalizeCanonicalCreationMethod, decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { fetchUniversalPinDossier } from './dossier-reader.mjs';
 import { extractCanonicalNumericPinId } from '../../core/pinterest/pin-formatter.mjs';
+import { jsonbParam } from '../../db/client.mjs';
 
 function parseStrictNonNegMetric(raw, explicitFlag) {
   if (raw === null || raw === undefined || raw === '') return null;
@@ -357,9 +358,6 @@ export async function ingestPinsBatch(sql, pins = [], accountUsernameOrOptions =
     return { ok: true, ingested: 0, inserted: 0, updated: 0, added: 0, filtered: filteredCount, total: pins.length };
   }
 
-  const payloadJson = JSON.stringify(rows);
-  const serpPayloadJson = JSON.stringify(serpRows);
-  const compPayloadJson = JSON.stringify(competitorRows);
   const isLiveSync = Boolean(options.isLiveSync);
 
   const executeAtomicBatch = async (tx) => {
@@ -367,7 +365,7 @@ export async function ingestPinsBatch(sql, pins = [], accountUsernameOrOptions =
     const res = rows.length > 0 ? await tx`
       WITH raw_batch AS (
         SELECT *
-        FROM jsonb_to_recordset(${payloadJson}::jsonb) AS u(
+        FROM jsonb_to_recordset(${jsonbParam(tx, rows)}) AS u(
           pin_id text, creator_username text, board_id text, board_name text, board_slug text, title text, domain text, clean_domain text,
           destination_url text, image_url text, description text, alt_text text, dominant_color text,
           visual_annotations jsonb, created_at_pinterest text,
@@ -513,7 +511,7 @@ export async function ingestPinsBatch(sql, pins = [], accountUsernameOrOptions =
           daily_save_velocity, daily_repin_velocity, delta_saves_24h, delta_repins_24h,
           gains_5d, gains_7d, gains_10d, gains_15d,
           is_product, is_video, creation_method, image_signature, canonical_pin_id,
-          first_discovered_pillar, first_discovered_at, first_saved_at, last_resaved_at, last_scraped_at, updated_at, metadata
+          first_discovered_pillar, first_discovered_at, last_scraped_at, updated_at, metadata
         )
         SELECT
           cb.pin_id, cb.creator_username, cb.board_id, cb.board_name, cb.board_slug, cb.title, cb.domain,
@@ -528,7 +526,7 @@ export async function ingestPinsBatch(sql, pins = [], accountUsernameOrOptions =
           cb.true_delta_repins_24h,
           cb.gains_5d, cb.gains_7d, cb.gains_10d, cb.gains_15d,
           cb.is_product, cb.is_video, cb.creation_method, cb.image_signature, cb.canonical_pin_id,
-          cb.first_discovered_pillar, NOW(), NOW(), NOW(),
+          cb.first_discovered_pillar, NOW(),
           CASE WHEN cb.was_live_scraped = TRUE THEN NOW() ELSE NULL END,
           NOW(), cb.metadata
         FROM computed_batch cb
@@ -680,7 +678,6 @@ export async function ingestPinsBatch(sql, pins = [], accountUsernameOrOptions =
                  ))
                  ELSE '{}'::jsonb
                END,
-          last_resaved_at = NOW(),
           last_scraped_at = COALESCE(EXCLUDED.last_scraped_at, universal_master_pins.last_scraped_at),
           updated_at = NOW()
         WHERE
@@ -780,7 +777,7 @@ export async function ingestPinsBatch(sql, pins = [], accountUsernameOrOptions =
             ELSE NOW()
           END,
           NOW()
-        FROM jsonb_to_recordset(${serpPayloadJson}::jsonb) AS u(
+        FROM jsonb_to_recordset(${jsonbParam(tx, serpRows)}) AS u(
           pin_id text, keyword_id int, rank_position int, is_displaced boolean, last_known_rank int, vacuum_opportunity_score double precision,
           was_live_scraped boolean, is_cached_carryover boolean
         )
@@ -830,7 +827,7 @@ export async function ingestPinsBatch(sql, pins = [], accountUsernameOrOptions =
           u.pin_id,
           u.rank_position,
           NOW()
-        FROM jsonb_to_recordset(${compPayloadJson}::jsonb) AS u(
+        FROM jsonb_to_recordset(${jsonbParam(tx, competitorRows)}) AS u(
           pin_id text, competitor_id int, board_id text, rank_position int
         )
         WHERE u.competitor_id IS NOT NULL AND u.competitor_id > 0
@@ -1223,10 +1220,10 @@ export async function syncPinAcrossAllFourPillars({
 
     // Pillar 4 Bidirectional Sync: keep newborn_candidates aligned on Live Deep Sync
     // Uses SAVEPOINT when running inside a real PostgreSQL transaction so missing/stubbed tables never abort Pillars 1-3.
-    const ncVisualPayload = cleanLinkedAnnotations.length > 0
+    const ncVisualArr = cleanLinkedAnnotations.length > 0
       ? cleanLinkedAnnotations
       : syncAnnotations;
-    const ncVisualJson = ncVisualPayload.length > 0 ? JSON.stringify(ncVisualPayload) : null;
+    const hasNcVisual = Array.isArray(ncVisualArr) && ncVisualArr.length > 0;
     const useNcSavepoint = typeof tx?.unsafe === 'function';
     try {
       if (useNcSavepoint) {
@@ -1256,7 +1253,7 @@ export async function syncPinAcrossAllFourPillars({
             ELSE reaction_count
           END,
           visual_annotations = CASE
-            WHEN ${ncVisualJson}::jsonb IS NOT NULL AND jsonb_array_length(${ncVisualJson}::jsonb) > 0 THEN ${ncVisualJson}::jsonb
+            WHEN ${hasNcVisual} THEN ${jsonbParam(tx, hasNcVisual ? ncVisualArr : [])}
             ELSE visual_annotations
           END,
           raw_creation_method = CASE

@@ -130,7 +130,7 @@ export async function queryAllowedDomainSet(sql, numericWid) {
       WHERE kf.workspace_id = ${numericWid}
         AND NOT EXISTS (
           SELECT 1 FROM keyword_ignored_pins kip
-          WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+          WHERE kip.workspace_id = kf.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
         )
         AND ump.clean_domain IS NOT NULL
         AND ump.clean_domain <> '';

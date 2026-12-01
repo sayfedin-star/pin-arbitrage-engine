@@ -126,6 +126,7 @@ export function createMockSql(handler = () => []) {
 
   sql.calls = calls;
   sql.noRetry = sql;
+  sql.json = (v) => JSON.stringify(v);
   sql.options = { max: 5, idle_timeout: 20, max_lifetime: 300, connect_timeout: 15 };
   sql.unsafe = async (queryText, params = []) => {
     const entry = { sql: String(queryText), values: params, unsafe: true };

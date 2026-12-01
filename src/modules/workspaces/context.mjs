@@ -16,6 +16,7 @@ import {
   decryptSecret
 } from '../../lib/secret-crypto.mjs';
 import { invalidateFolderCache, invalidateGlobalPulseCache } from '../../lib/cache-registry.mjs';
+import { jsonbParam } from '../../db/client.mjs';
 
 export const DEFAULT_WORKSPACE_ID = 1;
 export const WORKSPACE_COOKIE_NAME = 'pae_workspace_id';
@@ -52,6 +53,9 @@ export const DEFAULT_WORKSPACE_SETTINGS = Object.freeze({
     linkless_only: false,
     max_pages: 20
   },
+  cookie_health: 'missing',
+  cookie_checked_at: null,
+  cookie_last_error: null,
   rule_profiles: []
 });
 
@@ -542,6 +546,9 @@ export async function getWorkspaceSettings(sql, workspaceId = DEFAULT_WORKSPACE_
       extraction_targets,
       pin_graph_rules,
       (pinterest_cookie_enc IS NOT NULL AND pinterest_cookie_enc <> '') AS has_cookie,
+      cookie_health,
+      cookie_checked_at,
+      cookie_last_error,
       rule_profiles,
       updated_at
     FROM workspace_settings
@@ -554,9 +561,13 @@ export async function getWorkspaceSettings(sql, workspaceId = DEFAULT_WORKSPACE_
       extraction_targets: normalizeExtractionTargets(),
       pin_graph_rules: normalizePinGraphRules(),
       workspace_id: wid,
-      has_cookie: false
+      has_cookie: false,
+      cookie_health: 'missing',
+      cookie_checked_at: null,
+      cookie_last_error: null
     };
   }
+  const hasCookie = Boolean(row.has_cookie);
   return {
     ...DEFAULT_WORKSPACE_SETTINGS,
     ...row,
@@ -567,7 +578,10 @@ export async function getWorkspaceSettings(sql, workspaceId = DEFAULT_WORKSPACE_
     default_serp_top_n: Number(row.default_serp_top_n ?? 20),
     extraction_targets: normalizeExtractionTargets(row.extraction_targets),
     pin_graph_rules: normalizePinGraphRules(row.pin_graph_rules),
-    has_cookie: Boolean(row.has_cookie)
+    has_cookie: hasCookie,
+    cookie_health: row.cookie_health || (hasCookie ? 'untested' : 'missing'),
+    cookie_checked_at: row.cookie_checked_at || null,
+    cookie_last_error: row.cookie_last_error || null
   };
 }
 
@@ -615,9 +629,9 @@ export async function updateWorkspaceSettings(sql, workspaceId, patch = {}) {
       ${minSaveCount},
       ${defaultSerpTopN},
       ${executionMode},
-      ${JSON.stringify(extractionTargets)}::jsonb,
-      ${JSON.stringify(pinGraphRules)}::jsonb,
-      ${JSON.stringify(ruleProfiles)}::jsonb,
+      ${jsonbParam(sql, extractionTargets)},
+      ${jsonbParam(sql, pinGraphRules)},
+      ${jsonbParam(sql, ruleProfiles)},
       NOW()
     )
     ON CONFLICT (workspace_id) DO UPDATE SET
@@ -640,12 +654,20 @@ export async function updateWorkspaceSettings(sql, workspaceId, patch = {}) {
       extraction_targets,
       pin_graph_rules,
       (pinterest_cookie_enc IS NOT NULL AND pinterest_cookie_enc <> '') AS has_cookie,
+      cookie_health,
+      cookie_checked_at,
+      cookie_last_error,
       rule_profiles,
       updated_at;
   `;
 
+  const hasCookie = Boolean(saved?.has_cookie);
   return {
     ...saved,
+    has_cookie: hasCookie,
+    cookie_health: saved?.cookie_health || (hasCookie ? 'untested' : 'missing'),
+    cookie_checked_at: saved?.cookie_checked_at || null,
+    cookie_last_error: saved?.cookie_last_error || null,
     extraction_targets: normalizeExtractionTargets(saved?.extraction_targets, extractionTargets),
     pin_graph_rules: normalizePinGraphRules(saved?.pin_graph_rules, pinGraphRules)
   };
@@ -658,10 +680,23 @@ export async function updateWorkspaceSettings(sql, workspaceId, patch = {}) {
 export async function getWorkspaceCookieStatus(sql, workspaceId = DEFAULT_WORKSPACE_ID) {
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   if (!sql || typeof sql !== 'function') {
-    return { workspace_id: wid, has_cookie: false, is_configured: false, preview: '' };
+    return {
+      workspace_id: wid,
+      has_cookie: false,
+      is_configured: false,
+      preview: '',
+      cookie_health: 'missing',
+      cookie_checked_at: null,
+      cookie_last_error: null
+    };
   }
   const [row] = await sql`
-    SELECT (pinterest_cookie_enc IS NOT NULL AND pinterest_cookie_enc <> '') AS has_cookie, updated_at
+    SELECT
+      (pinterest_cookie_enc IS NOT NULL AND pinterest_cookie_enc <> '') AS has_cookie,
+      cookie_health,
+      cookie_checked_at,
+      cookie_last_error,
+      updated_at
     FROM workspace_settings
     WHERE workspace_id = ${wid}
     LIMIT 1;
@@ -672,6 +707,9 @@ export async function getWorkspaceCookieStatus(sql, workspaceId = DEFAULT_WORKSP
     has_cookie: hasCookie,
     is_configured: hasCookie,
     preview: hasCookie ? '[CONFIGURED]' : '',
+    cookie_health: row?.cookie_health || (hasCookie ? 'untested' : 'missing'),
+    cookie_checked_at: row?.cookie_checked_at || null,
+    cookie_last_error: row?.cookie_last_error || null,
     updated_at: row?.updated_at || null
   };
 }
@@ -706,10 +744,20 @@ export async function saveWorkspaceCookie(sql, workspaceId = DEFAULT_WORKSPACE_I
   });
 
   await sql`
-    INSERT INTO workspace_settings (workspace_id, pinterest_cookie_enc, updated_at)
-    VALUES (${wid}, ${storedValue}, NOW())
+    INSERT INTO workspace_settings (
+      workspace_id,
+      pinterest_cookie_enc,
+      cookie_health,
+      cookie_checked_at,
+      cookie_last_error,
+      updated_at
+    )
+    VALUES (${wid}, ${storedValue}, 'untested', NULL, NULL, NOW())
     ON CONFLICT (workspace_id) DO UPDATE SET
       pinterest_cookie_enc = EXCLUDED.pinterest_cookie_enc,
+      cookie_health = 'untested',
+      cookie_checked_at = NULL,
+      cookie_last_error = NULL,
       updated_at = NOW();
   `;
 
@@ -717,7 +765,10 @@ export async function saveWorkspaceCookie(sql, workspaceId = DEFAULT_WORKSPACE_I
     workspace_id: wid,
     has_cookie: true,
     is_configured: true,
-    preview: '[CONFIGURED]'
+    preview: '[CONFIGURED]',
+    cookie_health: 'untested',
+    cookie_checked_at: null,
+    cookie_last_error: null
   };
 }
 
@@ -732,7 +783,12 @@ export async function clearWorkspaceCookie(sql, workspaceId = DEFAULT_WORKSPACE_
 
   await sql`
     UPDATE workspace_settings
-    SET pinterest_cookie_enc = NULL, updated_at = NOW()
+    SET
+      pinterest_cookie_enc = NULL,
+      cookie_health = 'missing',
+      cookie_checked_at = NULL,
+      cookie_last_error = NULL,
+      updated_at = NOW()
     WHERE workspace_id = ${wid};
   `;
 
@@ -740,7 +796,10 @@ export async function clearWorkspaceCookie(sql, workspaceId = DEFAULT_WORKSPACE_
     workspace_id: wid,
     has_cookie: false,
     is_configured: false,
-    preview: ''
+    preview: '',
+    cookie_health: 'missing',
+    cookie_checked_at: null,
+    cookie_last_error: null
   };
 }
 
@@ -781,6 +840,7 @@ export async function resolveWorkspaceRawCookie(sql, workspaceId = DEFAULT_WORKS
       console.error(`[workspaces/context] Failed to decrypt cookie for workspace ${wid}: ${err.code}`);
       return { rawCookie: '', source: 'decrypt_error', decryptFailed: true, errorCode: err.code };
     }
+    throw err;
   }
   return { rawCookie: '', source: 'none', decryptFailed: false };
 }

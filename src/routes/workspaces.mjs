@@ -130,7 +130,7 @@ export async function handleWorkspacesRoutes({
     }
     if (method === 'GET') {
       const wsStatus = await getWorkspaceCookieStatus(sql, workspaceId);
-      const wsResolved = await resolveWorkspaceRawCookie(sql, workspaceId, { env }).catch(() => ({ rawCookie: '', source: 'none', decryptFailed: false }));
+      const wsResolved = await resolveWorkspaceRawCookie(sql, workspaceId, { env });
       if (wsResolved.decryptFailed) {
         return jsonResponse({
           success: true,
@@ -139,6 +139,9 @@ export async function handleWorkspacesRoutes({
           is_configured: false,
           misconfigured: true,
           status: 'misconfigured',
+          cookie_health: 'decrypt_failed',
+          cookie_checked_at: wsStatus?.cookie_checked_at || null,
+          cookie_last_error: wsResolved.errorCode || wsStatus?.cookie_last_error || 'SECRET_DECRYPT_FAILED',
           error_code: wsResolved.errorCode || 'SECRET_DECRYPT_FAILED',
           preview: '',
           zone_routing_mode: 'misconfigured_cookie_vault'
@@ -146,7 +149,7 @@ export async function handleWorkspacesRoutes({
       }
       let hasCookie = Boolean(wsStatus?.has_cookie);
       if (!hasCookie && isDefaultWorkspace) {
-        const resolved = await resolveActivePinterestCookie(sql, { workspaceId, env }).catch(() => ({ hasCookie: false, decryptFailed: false }));
+        const resolved = await resolveActivePinterestCookie(sql, { workspaceId, env });
         if (resolved?.decryptFailed) {
           return jsonResponse({
             success: true,
@@ -155,6 +158,9 @@ export async function handleWorkspacesRoutes({
             is_configured: false,
             misconfigured: true,
             status: 'misconfigured',
+            cookie_health: 'decrypt_failed',
+            cookie_checked_at: wsStatus?.cookie_checked_at || null,
+            cookie_last_error: resolved.errorCode || wsStatus?.cookie_last_error || 'SECRET_DECRYPT_FAILED',
             error_code: resolved.errorCode || 'SECRET_DECRYPT_FAILED',
             preview: '',
             zone_routing_mode: 'misconfigured_cookie_vault'
@@ -167,6 +173,9 @@ export async function handleWorkspacesRoutes({
         workspace_id: workspaceId,
         has_cookie: hasCookie,
         is_configured: hasCookie,
+        cookie_health: hasCookie ? (wsStatus?.cookie_health && wsStatus.cookie_health !== 'missing' ? wsStatus.cookie_health : 'untested') : 'missing',
+        cookie_checked_at: wsStatus?.cookie_checked_at || null,
+        cookie_last_error: wsStatus?.cookie_last_error || null,
         preview: hasCookie ? '[CONFIGURED]' : '',
         zone_routing_mode: hasCookie ? 'two_zone_auth_plus_zero_cookie' : 'guest_zero_cookie_fallback'
       }, 200, -1);
@@ -192,6 +201,9 @@ export async function handleWorkspacesRoutes({
           workspace_id: workspaceId,
           has_cookie: hasCookie,
           is_configured: hasCookie,
+          cookie_health: wsStatus?.cookie_health || (hasCookie ? 'untested' : 'missing'),
+          cookie_checked_at: wsStatus?.cookie_checked_at || null,
+          cookie_last_error: wsStatus?.cookie_last_error || null,
           preview: hasCookie ? '[CONFIGURED]' : '',
           zone_routing_mode: hasCookie ? 'two_zone_auth_plus_zero_cookie' : 'guest_zero_cookie_fallback'
         }, 200, -1);
@@ -200,7 +212,7 @@ export async function handleWorkspacesRoutes({
       }
     }
     if (method === 'DELETE') {
-      await clearWorkspaceCookie(sql, workspaceId);
+      const wsStatus = await clearWorkspaceCookie(sql, workspaceId);
       if (typeof invalidateEdgeCache === 'function') {
         await Promise.all([
           `ws:${workspaceId}:`,
@@ -216,6 +228,9 @@ export async function handleWorkspacesRoutes({
         workspace_id: workspaceId,
         has_cookie: false,
         is_configured: false,
+        cookie_health: wsStatus?.cookie_health || 'missing',
+        cookie_checked_at: wsStatus?.cookie_checked_at || null,
+        cookie_last_error: wsStatus?.cookie_last_error || null,
         preview: '',
         zone_routing_mode: 'guest_zero_cookie_fallback'
       }, 200, -1);

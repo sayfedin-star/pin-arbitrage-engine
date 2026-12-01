@@ -91,9 +91,23 @@ export function buildDomainAggregationCtes({
           COALESCE(NULLIF(TRIM(ump.image_signature), ''), ump.pin_id) AS creative_signature
         FROM universal_master_pins ump
         LEFT JOIN keyword_serp_positions ksp ON ksp.pin_id = ump.pin_id
-          AND NOT EXISTS (
-            SELECT 1 FROM keyword_ignored_pins kip
-            WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+          AND NOT (
+            EXISTS (
+              SELECT 1 FROM keyword_ignored_pins kip
+              WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+            )
+            AND NOT EXISTS (
+              SELECT 1
+              FROM keyword_folder_items kfi_a
+              JOIN keyword_folders kf_a ON kf_a.id = kfi_a.folder_id
+              WHERE kfi_a.keyword_id = ksp.keyword_id
+                AND NOT EXISTS (
+                  SELECT 1 FROM keyword_ignored_pins kip_a
+                  WHERE kip_a.workspace_id = kf_a.workspace_id
+                    AND kip_a.keyword_id = ksp.keyword_id
+                    AND kip_a.pin_id = ksp.pin_id
+                )
+            )
           )
       `
     : (includeArchiveAndComp
@@ -121,7 +135,7 @@ export function buildDomainAggregationCtes({
           AND (${kId}::int IS NULL OR ksp.keyword_id = ${kId})
           AND NOT EXISTS (
             SELECT 1 FROM keyword_ignored_pins kip
-            WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+            WHERE kip.workspace_id = COALESCE(${wid}::int, 1) AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
           )
         WHERE (${pillar} IN ('all', 'competitors', 'archive', 'serp', 'displaced'))
       `
@@ -162,7 +176,7 @@ export function buildDomainAggregationCtes({
               AND (${kId}::int IS NULL OR ksp.keyword_id = ${kId})
               AND NOT EXISTS (
                 SELECT 1 FROM keyword_ignored_pins kip
-                WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+                WHERE kip.workspace_id = COALESCE(${wid}::int, 1) AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
               )
             UNION ALL
             SELECT

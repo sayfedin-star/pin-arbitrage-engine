@@ -103,7 +103,7 @@ async function queryAggregatedFolderPins(sql, fid, wid) {
         )
         AND NOT EXISTS (
           SELECT 1 FROM keyword_ignored_pins kip
-          WHERE kip.keyword_id = c.keyword_id AND kip.pin_id = c.pin_id
+          WHERE kip.workspace_id = ${wid} AND kip.keyword_id = c.keyword_id AND kip.pin_id = c.pin_id
         )
     ),
     pin_agg AS (
@@ -330,7 +330,7 @@ async function _executeFolderCrossover(sql, fid, wid) {
         WHERE i.folder_id = ${fid}
           AND NOT EXISTS (
             SELECT 1 FROM keyword_ignored_pins kip
-            WHERE kip.keyword_id = c.keyword_id AND kip.pin_id = c.pin_id
+            WHERE kip.workspace_id = ${wid} AND kip.keyword_id = c.keyword_id AND kip.pin_id = c.pin_id
           )
         UNION
         SELECT DISTINCT ctp.pin_id

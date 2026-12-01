@@ -18,7 +18,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setDefaultDispatcher } from '../src/core/pinterest/index.mjs';
 import { invalidateEdgeCache, redactSecrets } from '../src/http/security-and-response.mjs';
-import { sanitizeForJsonb } from '../src/utils.mjs';
+import { jsonbParam } from '../src/db/client.mjs';
 import {
   stampAutomationRunTimestamp,
   getNewbornSettings,
@@ -867,7 +867,7 @@ export async function runNewbornFleetConsolidate({ sql, parsedArgs = null, env =
               ? `Fleet finished partially (${shardsCompleted}/${shardsTotal} shards completed, ${shardsFailed} failed, ${verifiedWinners} winners).`
               : `Fleet completed (${shardsCompleted}/${shardsTotal} shards, ${totalScrolled} scrolled -> ${verifiedWinners} winners, ${goldenCount} golden).`)));
 
-      const mergedTelemetry = sanitizeForJsonb({
+      const mergedTelemetry = {
         ...existingTelemetry,
         stop_reason: stopReason,
         funnel: {
@@ -878,7 +878,7 @@ export async function runNewbornFleetConsolidate({ sql, parsedArgs = null, env =
           verified_winners: verifiedWinners
         },
         consolidated_at: new Date(nowMs).toISOString()
-      });
+      };
 
       await sql`
         UPDATE newborn_runs
@@ -890,8 +890,8 @@ export async function runNewbornFleetConsolidate({ sql, parsedArgs = null, env =
           candidates_discovered = ${totalScrolled},
           candidates_qualified = ${verifiedWinners},
           golden_pins_count = ${goldenCount},
-          surfaces_used = ${JSON.stringify(mergedSurfaces)}::jsonb,
-          telemetry = ${JSON.stringify(mergedTelemetry)}::jsonb,
+          surfaces_used = ${jsonbParam(sql, mergedSurfaces)},
+          telemetry = ${jsonbParam(sql, mergedTelemetry)},
           completed_at = NOW()
         WHERE id = ${runId};
       `;

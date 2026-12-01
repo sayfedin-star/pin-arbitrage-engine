@@ -83,7 +83,7 @@ export async function listKeywords(sql, { search = '', limit = 1000, offset = 0,
               AND ksp.rank_position >= 1
               AND NOT EXISTS (
                 SELECT 1 FROM keyword_ignored_pins kip
-                WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+                WHERE kip.workspace_id = COALESCE(${wid}::int, 1) AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
               )
             GROUP BY ksp.keyword_id
           ),
@@ -94,7 +94,7 @@ export async function listKeywords(sql, { search = '', limit = 1000, offset = 0,
               AND ksp.is_displaced = TRUE
               AND NOT EXISTS (
                 SELECT 1 FROM keyword_ignored_pins kip
-                WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+                WHERE kip.workspace_id = COALESCE(${wid}::int, 1) AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
               )
             GROUP BY ksp.keyword_id
           ),
@@ -144,7 +144,7 @@ export async function listKeywords(sql, { search = '', limit = 1000, offset = 0,
             AND ksp.rank_position >= 1
             AND NOT EXISTS (
               SELECT 1 FROM keyword_ignored_pins kip
-              WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+              WHERE kip.workspace_id = COALESCE(${wid}::int, 1) AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
             )
           GROUP BY ksp.keyword_id
         ),
@@ -155,7 +155,7 @@ export async function listKeywords(sql, { search = '', limit = 1000, offset = 0,
             AND ksp.is_displaced = TRUE
             AND NOT EXISTS (
               SELECT 1 FROM keyword_ignored_pins kip
-              WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+              WHERE kip.workspace_id = COALESCE(${wid}::int, 1) AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
             )
           GROUP BY ksp.keyword_id
         ),
@@ -212,7 +212,7 @@ export async function listKeywords(sql, { search = '', limit = 1000, offset = 0,
             AND ksp.rank_position >= 1
             AND NOT EXISTS (
               SELECT 1 FROM keyword_ignored_pins kip
-              WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+              WHERE kip.workspace_id = COALESCE(${wid}::int, 1) AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
             )
           GROUP BY ksp.keyword_id
         ),
@@ -223,7 +223,7 @@ export async function listKeywords(sql, { search = '', limit = 1000, offset = 0,
             AND ksp.is_displaced = TRUE
             AND NOT EXISTS (
               SELECT 1 FROM keyword_ignored_pins kip
-              WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+              WHERE kip.workspace_id = COALESCE(${wid}::int, 1) AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
             )
           GROUP BY ksp.keyword_id
         ),
@@ -272,7 +272,7 @@ export async function listKeywords(sql, { search = '', limit = 1000, offset = 0,
           AND ksp.rank_position >= 1
           AND NOT EXISTS (
             SELECT 1 FROM keyword_ignored_pins kip
-            WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+            WHERE kip.workspace_id = COALESCE(${wid}::int, 1) AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
           )
         GROUP BY ksp.keyword_id
       ),
@@ -283,7 +283,7 @@ export async function listKeywords(sql, { search = '', limit = 1000, offset = 0,
           AND ksp.is_displaced = TRUE
           AND NOT EXISTS (
             SELECT 1 FROM keyword_ignored_pins kip
-            WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+            WHERE kip.workspace_id = COALESCE(${wid}::int, 1) AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
           )
         GROUP BY ksp.keyword_id
       ),
@@ -573,6 +573,7 @@ export async function getKeywordPins(sql, keywordId, options = {}) {
   if (workspaceId !== null && workspaceId !== undefined) {
     await assertKeywordInWorkspace(sql, kid, workspaceId);
   }
+  const wid = (Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0) ? Number(workspaceId) : 1;
 
   // Direct Read from Active Catalog (do not swallow DB failures into empty cacheable arrays)
   const activeRows = await sql`
@@ -595,7 +596,7 @@ export async function getKeywordPins(sql, keywordId, options = {}) {
       AND ksp.rank_position >= 1
       AND NOT EXISTS (
         SELECT 1 FROM keyword_ignored_pins kip
-        WHERE kip.keyword_id = ${kid} AND kip.pin_id = ksp.pin_id
+        WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ${kid} AND kip.pin_id = ksp.pin_id
       )
     ORDER BY ksp.rank_position ASC;
   `;
@@ -648,6 +649,7 @@ export async function getKeywordSERPComparison(sql, keywordId, knownKeyword = nu
   if (workspaceId !== null && workspaceId !== undefined) {
     await assertKeywordInWorkspace(sql, kid, workspaceId);
   }
+  const wid = (Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0) ? Number(workspaceId) : 1;
 
   // Parallel fetch: keyword metadata (if not already known), active catalog pins, dropped pins, guided capsules, and true displaced count
   const [keywordRows, activeCatalogPins, displacedResultRaw, guides, displacedCountRow] = await Promise.all([
@@ -676,7 +678,7 @@ export async function getKeywordSERPComparison(sql, keywordId, knownKeyword = nu
         AND ksp.rank_position >= 1
         AND NOT EXISTS (
           SELECT 1 FROM keyword_ignored_pins kip
-          WHERE kip.keyword_id = ${kid} AND kip.pin_id = ksp.pin_id
+          WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ${kid} AND kip.pin_id = ksp.pin_id
         )
       ORDER BY ksp.rank_position ASC;
     `,
@@ -689,7 +691,7 @@ export async function getKeywordSERPComparison(sql, keywordId, knownKeyword = nu
         AND is_displaced = TRUE
         AND NOT EXISTS (
           SELECT 1 FROM keyword_ignored_pins kip
-          WHERE kip.keyword_id = ${kid} AND kip.pin_id = keyword_serp_positions.pin_id
+          WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ${kid} AND kip.pin_id = keyword_serp_positions.pin_id
         );
     `
   ]);

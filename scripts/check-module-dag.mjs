@@ -18,6 +18,7 @@
  *        `mkdtemp`/`writeFile`/`rm` temp-dir setup).
  *      - `0` hardcoded `93.184.216.34` or public IPv4 URL/host dials anywhere under `tests/`.
  *      - `0` legacy `newborn_daily_anchors` queries anywhere in runtime `src/` or `scripts/`.
+ *      - `0` raw `${...}::jsonb` / `${...JSON.stringify(...)}::jsonb` parameter casts and `0` legacy `(#>> '{}')::jsonb` unwraps in `src/` or `scripts/`.
  */
 
 import fs from 'node:fs';
@@ -306,6 +307,77 @@ function inspectTestFileAstHygiene(ast, code, { isMockHarness = false } = {}) {
   return { hasFsReadViolation, hasPublicIpViolation };
 }
 
+function containsJsonStringifyCall(node) {
+  if (!node || typeof node !== 'object') return false;
+  if (
+    node.type === 'CallExpression' &&
+    node.callee?.type === 'MemberExpression' &&
+    !node.callee.computed &&
+    node.callee.object?.type === 'Identifier' &&
+    node.callee.object.name === 'JSON' &&
+    node.callee.property?.type === 'Identifier' &&
+    node.callee.property.name === 'stringify'
+  ) {
+    return true;
+  }
+  for (const key of Object.keys(node)) {
+    if (key === 'loc' || key === 'start' || key === 'end') continue;
+    const val = node[key];
+    if (Array.isArray(val)) {
+      for (const child of val) {
+        if (child && typeof child === 'object' && child.type && containsJsonStringifyCall(child)) {
+          return true;
+        }
+      }
+    } else if (val && typeof val === 'object' && val.type && containsJsonStringifyCall(val)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function inspectRuntimeRawJsonbHygiene(ast, code, rel) {
+  const violations = [];
+  const walk = (node) => {
+    if (!node || typeof node !== 'object') return;
+    if (node.type === 'TemplateLiteral' && Array.isArray(node.expressions) && Array.isArray(node.quasis)) {
+      for (let i = 0; i < node.expressions.length; i++) {
+        const nextQuasi = String(node.quasis[i + 1]?.value?.raw || '');
+        const expr = node.expressions[i];
+        const hasDirectCast = /^\s*::\s*jsonb\b/i.test(nextQuasi);
+        const hasStringifyCast = !hasDirectCast && /^\s*['")]*\s*::\s*jsonb\b/i.test(nextQuasi) && containsJsonStringifyCall(expr);
+        if (hasDirectCast || hasStringifyCast) {
+          const line = expr?.loc?.start?.line ?? node.quasis[i + 1]?.loc?.start?.line ?? node.loc?.start?.line ?? 0;
+          violations.push(`${rel}:${line} (interpolated ::jsonb cast — use jsonbParam(sql, val))`);
+        }
+      }
+    }
+    for (const key of Object.keys(node)) {
+      if (key === 'loc' || key === 'start' || key === 'end') continue;
+      const val = node[key];
+      if (Array.isArray(val)) {
+        for (const child of val) {
+          if (child && typeof child === 'object' && child.type) {
+            walk(child);
+          }
+        }
+      } else if (val && typeof val === 'object' && val.type) {
+        walk(val);
+      }
+    }
+  };
+  walk(ast);
+
+  const doubleDecodeRe = /#>>\s*'\{\}'\s*\)?\s*::\s*jsonb\b/gi;
+  let match;
+  while ((match = doubleDecodeRe.exec(String(code || ''))) !== null) {
+    const line = String(code).slice(0, match.index).split('\n').length;
+    violations.push(`${rel}:${line} (legacy (#>> '{}')::jsonb double-encoding unwrap)`);
+  }
+
+  return violations;
+}
+
 function findStronglyConnectedComponents(adj) {
   let index = 0;
   const indices = new Map();
@@ -435,15 +507,22 @@ export function verifyAcyclicModuleDag(rootDir = process.cwd(), { checkDeadExpor
   }
 
   const anchorTableViolations = [];
+  const rawJsonbViolations = [];
+  const scriptsPrefix = path.resolve(absRoot, 'scripts') + path.sep;
   const migrationsPrefix = path.resolve(absRoot, 'scripts', 'migrations') + path.sep;
   const selfPath = path.resolve(absRoot, 'scripts', 'check-module-dag.mjs');
   for (const rf of runtimeFiles) {
     if (rf.startsWith(migrationsPrefix) || rf === selfPath) continue;
-    const txt = fs.readFileSync(rf, 'utf8');
+    const parsed = parsedByFile.get(rf) || parseModuleInfo(rf);
+    const txt = parsed.code;
+    const rel = path.relative(absRoot, rf).replace(/\\/g, '/');
     // Allow read-only schema-drop verification via to_regclass('public.newborn_daily_anchors')
     const stripped = txt.replace(/to_regclass\(\s*\\?['"]public\.newborn_daily_anchors\\?['"]\s*\)/g, '');
     if (/\bnewborn_daily_anchors\b/.test(stripped)) {
-      anchorTableViolations.push(path.relative(absRoot, rf).replace(/\\/g, '/'));
+      anchorTableViolations.push(rel);
+    }
+    if (rf.startsWith(srcPrefix) || rf.startsWith(scriptsPrefix)) {
+      rawJsonbViolations.push(...inspectRuntimeRawJsonbHygiene(parsed.ast, txt, rel));
     }
   }
 
@@ -455,7 +534,8 @@ export function verifyAcyclicModuleDag(rootDir = process.cwd(), { checkDeadExpor
     totalDeadExportCount === 0 &&
     testReadFileSyncViolations.length === 0 &&
     testPublicIpViolations.length === 0 &&
-    anchorTableViolations.length === 0;
+    anchorTableViolations.length === 0 &&
+    rawJsonbViolations.length === 0;
 
   return {
     ok,
@@ -468,7 +548,8 @@ export function verifyAcyclicModuleDag(rootDir = process.cwd(), { checkDeadExpor
     totalDeadExportCount,
     testReadFileSyncViolations,
     testPublicIpViolations,
-    anchorTableViolations
+    anchorTableViolations,
+    rawJsonbViolations
   };
 }
 
@@ -482,7 +563,8 @@ if (isMain) {
     console.log(
       `✅ [DAG & HYGIENE GATE PASSED] ${report.scannedRuntimeFiles} runtime .mjs files, ` +
       `${report.scannedTestFiles} test files, 0 SCCs, 0 non-literal dynamic imports, 0 dead exports in src/, ` +
-      `0 fs-read checks in tests/, 0 public-IP dials in tests/, 0 newborn_daily_anchors refs (${elapsedMs}ms).`
+      `0 fs-read checks in tests/, 0 public-IP dials in tests/, 0 newborn_daily_anchors refs, ` +
+      `0 raw ::jsonb violations (${elapsedMs}ms).`
     );
     process.exit(0);
   }
@@ -517,6 +599,10 @@ if (isMain) {
   if (report.anchorTableViolations.length > 0) {
     console.error(`  - Forbidden legacy newborn_daily_anchors reference (${report.anchorTableViolations.length}):`);
     for (const f of report.anchorTableViolations) console.error(`      ${f}`);
+  }
+  if (report.rawJsonbViolations.length > 0) {
+    console.error(`  - Forbidden raw ::jsonb cast or (#>> '{}')::jsonb unwrap (${report.rawJsonbViolations.length}):`);
+    for (const v of report.rawJsonbViolations) console.error(`      ${v}`);
   }
   process.exit(1);
 }

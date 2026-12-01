@@ -14,6 +14,7 @@ import { isCommercialOrAdPin } from './ad-filter.mjs';
 import { Semaphore } from '../../utils.mjs';
 import { TtlSingleflightCache } from '../../lib/ttl-cache.mjs';
 import { tripPinterestCircuitBreaker } from '../../http/security-and-response.mjs';
+import { jsonbParam } from '../../db/client.mjs';
 
 export const PINTEREST_FANOUT_CONCURRENCY = 4;
 
@@ -888,7 +889,7 @@ export async function fetchPinterestTrendsPopularPins(sql, term, country = 'US',
       try {
         await sql`
           UPDATE tracked_keywords
-          SET popular_pins = ${JSON.stringify(popularPins)}::jsonb, updated_at = NOW()
+          SET popular_pins = ${jsonbParam(sql, popularPins)}, updated_at = NOW()
           WHERE LOWER(keyword) = ${cleanTerm};
         `;
       } catch (_) {}

@@ -401,7 +401,7 @@ export async function handleCreatorsRoutes(routeCtx) {
       const { competitor_id, username, mode, max_pages } = body;
       if (!username && !competitor_id) return jsonResponse({ error: 'username or competitor_id is required' }, 400);
       const cookie = await resolveWorkspaceCookieForCreators(sql, workspaceId, env);
-      const result = await syncCompetitorPins(sql, competitor_id, username, { mode, maxPages: max_pages, cookie });
+      const result = await syncCompetitorPins(sql, competitor_id, username, { mode, maxPages: max_pages, cookie, workspaceId });
       if (!result.ok) return jsonResponse({ success: false, ...result }, 400);
       await invalidateCreatorsCache();
       return jsonResponse({ success: true, ...result });
@@ -644,15 +644,15 @@ export async function handleCreatorsRoutes(routeCtx) {
     }
   }
 
-  // GET /api/creators/rules -> per-creator when id/username provided, else global qualification rules
+  // GET /api/creators/rules -> per-creator when id/username provided, else workspace qualification rules
   if (method === 'GET' && pathname === '/api/creators/rules') {
     const id = searchParams.get('id') || searchParams.get('competitor_id') || searchParams.get('username') || searchParams.get('account');
     try {
       if (id) {
-        const result = await getCompetitorRules(sql, id);
+        const result = await getCompetitorRules(sql, id, { workspaceId, requireWorkspaceMembership: true });
         return jsonResponse({ success: true, ...result });
       }
-      const rules = await getQualificationRules(sql, { throwOnError: true });
+      const rules = await getQualificationRules(sql, { workspaceId, throwOnError: true });
       return jsonResponse({ success: true, rules });
     } catch (err) {
       if (!id) {
@@ -664,11 +664,11 @@ export async function handleCreatorsRoutes(routeCtx) {
           message: 'Creator qualification rules temporarily unavailable while database is waking up. Retry in 3 seconds.'
         }, 503, 0, { 'Retry-After': '3' });
       }
-      return jsonResponse({ success: false, error: err.message }, 500);
+      return jsonResponse({ success: false, error: err.message }, err.status || 500);
     }
   }
 
-  // POST /api/creators/rules -> per-creator when competitor_id provided, else global qualification rules
+  // POST /api/creators/rules -> per-creator when competitor_id provided, else workspace qualification rules
   if (method === 'POST' && pathname === '/api/creators/rules') {
     const body = await request.json().catch(() => ({}));
     const isGlobalPayload = body.scope === 'global' || (
@@ -685,15 +685,15 @@ export async function handleCreatorsRoutes(routeCtx) {
     const id = body.competitor_id || (!isGlobalPayload ? body.id : null);
     try {
       if (id) {
-        const result = await saveCompetitorRules(sql, id, body.rules || body);
+        const result = await saveCompetitorRules(sql, id, body.rules || body, { workspaceId, requireWorkspaceMembership: true });
         await invalidateCreatorsCache();
         return jsonResponse({ success: true, ...result });
       }
-      const rules = await updateQualificationRules(sql, body);
+      const rules = await updateQualificationRules(sql, body, { workspaceId });
       await invalidateCreatorsCache();
       return jsonResponse({ success: true, rules });
     } catch (err) {
-      return jsonResponse({ success: false, error: err.message }, 500);
+      return jsonResponse({ success: false, error: err.message }, err.status || 500);
     }
   }
 
@@ -714,7 +714,7 @@ export async function handleCreatorsRoutes(routeCtx) {
     const id = body.competitor_id || (!isGlobalPayload ? body.id : null);
     try {
       if (id) {
-        const result = await reEvaluateCompetitorPins(sql, id);
+        const result = await reEvaluateCompetitorPins(sql, id, { workspaceId });
         await invalidateCreatorsCache();
         return jsonResponse({ success: true, ...result });
       }
@@ -729,11 +729,11 @@ export async function handleCreatorsRoutes(routeCtx) {
         (body.rules && typeof body.rules === 'object')
       ));
       const rulesPayload = hasRuleOverride ? (body.rules || body) : null;
-      const audit = await reEvaluateArchivedPins(sql, rulesPayload, account);
+      const audit = await reEvaluateArchivedPins(sql, rulesPayload, account, { workspaceId });
       await invalidateCreatorsCache();
       return jsonResponse({ success: true, ...audit });
     } catch (err) {
-      return jsonResponse({ success: false, error: err.message }, 500);
+      return jsonResponse({ success: false, error: err.message }, err.status || 500);
     }
   }
 
@@ -818,7 +818,7 @@ export async function handleCreatorsRoutes(routeCtx) {
     const id = searchParams.get('id') || searchParams.get('competitor_id');
     if (!id) return jsonResponse({ error: 'competitor_id is required' }, 400);
     try {
-      const result = await getCompetitorSeeds(sql, id);
+      const result = await getCompetitorSeeds(sql, id, { workspaceId });
       return jsonResponse({ success: true, ...result });
     } catch (err) {
       return jsonResponse({ success: false, error: err.message }, 500);
@@ -831,7 +831,7 @@ export async function handleCreatorsRoutes(routeCtx) {
     const id = body.competitor_id || body.id;
     if (!id) return jsonResponse({ error: 'competitor_id is required' }, 400);
     try {
-      const result = await addCompetitorSeeds(sql, id, body.pin_ids || body.pins || []);
+      const result = await addCompetitorSeeds(sql, id, body.pin_ids || body.pins || [], { workspaceId });
       await invalidateCreatorsCache();
       return jsonResponse({ success: true, ...result });
     } catch (err) {
@@ -850,7 +850,7 @@ export async function handleCreatorsRoutes(routeCtx) {
     }
     if (!id || !pinId) return jsonResponse({ error: 'competitor_id and pin_id are required' }, 400);
     try {
-      const result = await deleteCompetitorSeed(sql, id, pinId);
+      const result = await deleteCompetitorSeed(sql, id, pinId, { workspaceId });
       await invalidateCreatorsCache();
       return jsonResponse({ success: true, ...result });
     } catch (err) {
@@ -864,6 +864,7 @@ export async function handleCreatorsRoutes(routeCtx) {
     if (!id) return jsonResponse({ error: 'competitor_id is required' }, 400);
     try {
       const result = await getCompetitorRelatedIntersections(sql, id, {
+        workspaceId,
         min_overlap: Number(searchParams.get('min_overlap') || 2),
         page: Number(searchParams.get('page') || 1),
         limit: clampLimit(searchParams.get('limit'), 50, 1000),
@@ -887,7 +888,7 @@ export async function handleCreatorsRoutes(routeCtx) {
     if (!id || !pinId) return jsonResponse({ error: 'competitor_id and pin_id are required' }, 400);
     const cookie = await resolveWorkspaceCookieForCreators(sql, workspaceId, env);
     try {
-      const result = await harvestSinglePinRelatedLive(sql, id, pinId, { env, rawCookie: cookie });
+      const result = await harvestSinglePinRelatedLive(sql, id, pinId, { env, rawCookie: cookie, workspaceId });
       await invalidateCreatorsCache();
       return jsonResponse({ success: true, ...result });
     } catch (err) {

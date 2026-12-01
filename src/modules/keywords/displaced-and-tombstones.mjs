@@ -6,6 +6,8 @@
  * serp-dossier-service.mjs and folders-crud.mjs depend downward cleanly with zero cycles.
  */
 
+import { jsonbParam } from '../../db/client.mjs';
+
 /**
  * Calculates continuous Decay- & Competition-Adjusted SERP Vacuum Opportunity Score (0..100)
  */
@@ -109,6 +111,7 @@ export async function getKeywordDisplacedPins(sql, keywordId, options = {}) {
   if (workspaceId !== null && workspaceId !== undefined) {
     await assertKeywordInWorkspace(sql, kid, workspaceId);
   }
+  const wid = (Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0) ? Number(workspaceId) : 1;
   const cleanStatus = String(status || 'ALL').trim();
   // Currently all non-ignored displaced pins have status 'displaced_active'
   if (cleanStatus && cleanStatus !== 'ALL' && cleanStatus !== 'displaced_active') {
@@ -163,7 +166,7 @@ export async function getKeywordDisplacedPins(sql, keywordId, options = {}) {
         AND ksp.is_displaced = TRUE
         AND NOT EXISTS (
           SELECT 1 FROM keyword_ignored_pins kip
-          WHERE kip.keyword_id = ${kid} AND kip.pin_id = ksp.pin_id
+          WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ${kid} AND kip.pin_id = ksp.pin_id
         )
       ORDER BY ksp.vacuum_opportunity_score DESC NULLS LAST, ksp.last_known_rank ASC NULLS LAST
       LIMIT ${lim} OFFSET ${off};
@@ -175,7 +178,7 @@ export async function getKeywordDisplacedPins(sql, keywordId, options = {}) {
         AND ksp.is_displaced = TRUE
         AND NOT EXISTS (
           SELECT 1 FROM keyword_ignored_pins kip
-          WHERE kip.keyword_id = ${kid} AND kip.pin_id = ksp.pin_id
+          WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ${kid} AND kip.pin_id = ksp.pin_id
         );
     `,
     sql`
@@ -286,15 +289,16 @@ export async function ignoreAndRemoveSerpPin(sql, {
     }
   }
 
+  const wid = (Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0) ? Number(workspaceId) : 1;
   const runInTx = async (fn) => (!inTransaction && typeof sql?.begin === 'function' ? sql.begin(fn) : fn(sql));
 
   if (normalizedPairs.length === 1) {
     const [{ keyword_id: kid, pin_id: pid, ignored_reason: ignReason }] = normalizedPairs;
     const deletedRows = await runInTx(async (tx) => {
       await tx`
-        INSERT INTO keyword_ignored_pins (keyword_id, pin_id, ignored_reason, ignored_at)
-        VALUES (${kid}, ${pid}, ${ignReason}, NOW())
-        ON CONFLICT (keyword_id, pin_id) DO UPDATE SET
+        INSERT INTO keyword_ignored_pins (workspace_id, keyword_id, pin_id, ignored_reason, ignored_at)
+        VALUES (${wid}, ${kid}, ${pid}, ${ignReason}, NOW())
+        ON CONFLICT (workspace_id, keyword_id, pin_id) DO UPDATE SET
           ignored_reason = EXCLUDED.ignored_reason,
           ignored_at = NOW();
       `;
@@ -317,24 +321,23 @@ export async function ignoreAndRemoveSerpPin(sql, {
     };
   }
 
-  const payloadJson = JSON.stringify(normalizedPairs);
   const deletedRows = await runInTx(async (tx) => {
     await tx`
-      INSERT INTO keyword_ignored_pins (keyword_id, pin_id, ignored_reason, ignored_at)
-      SELECT x.keyword_id, x.pin_id, x.ignored_reason, NOW()
-      FROM jsonb_to_recordset(${payloadJson}::jsonb) AS x(
+      INSERT INTO keyword_ignored_pins (workspace_id, keyword_id, pin_id, ignored_reason, ignored_at)
+      SELECT ${wid}, x.keyword_id, x.pin_id, x.ignored_reason, NOW()
+      FROM jsonb_to_recordset(${jsonbParam(tx, normalizedPairs)}) AS x(
         keyword_id int,
         pin_id text,
         ignored_reason text
       )
-      ON CONFLICT (keyword_id, pin_id) DO UPDATE SET
+      ON CONFLICT (workspace_id, keyword_id, pin_id) DO UPDATE SET
         ignored_reason = EXCLUDED.ignored_reason,
         ignored_at = NOW();
     `;
 
     return await tx`
       DELETE FROM keyword_serp_positions ksp
-      USING jsonb_to_recordset(${payloadJson}::jsonb) AS x(
+      USING jsonb_to_recordset(${jsonbParam(tx, normalizedPairs)}) AS x(
         keyword_id int,
         pin_id text,
         ignored_reason text

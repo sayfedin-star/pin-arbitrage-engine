@@ -11,6 +11,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
+import vm from 'node:vm';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 
 import {
@@ -62,6 +63,7 @@ import {
 import {
   applyLifetimeJitter,
   createSqlClient,
+  jsonbParam,
   isReadOnlyQuery,
   isTransientPgConnectionError,
   isStatementTimeoutError,
@@ -93,12 +95,16 @@ import {
   listMigrations,
   calculateChecksum
 } from '../scripts/migrate.mjs';
+import { patchPostgresFiles } from '../scripts/patch-postgres.mjs';
+import { verifyAcyclicModuleDag } from '../scripts/check-module-dag.mjs';
 import {
   TEST_ENCRYPTION_KEY_HEX,
   TEST_PREV_ENCRYPTION_KEY_HEX,
   TEST_API_KEY,
   createMockSql,
-  loadMigrationBytes
+  loadMigrationBytes,
+  readTempFileText,
+  withTempSyntheticRepo
 } from './helpers/mock-harness.mjs';
 
 function buildQueryText(strings) {
@@ -501,6 +507,8 @@ describe('01. DB Client Helpers, SQL Guards, sanitizeForJsonb & TtlSingleflightC
     assert.throws(() => assertSafeSqlColumn('pin_id; --'), TypeError);
     assert.match(ACTIVE_CAMPAIGN_FOLDER_FILTER_SQL('kf'), /pause_crawlers/);
     assert.match(ACTIVE_CREATOR_FOLDER_FILTER_SQL('kf'), /pause_competitors/);
+    assert.equal(ACTIVE_CAMPAIGN_FOLDER_FILTER_SQL('kf').includes("#>> '{}'"), false);
+    assert.equal(ACTIVE_CREATOR_FOLDER_FILTER_SQL('kf').includes("#>> '{}'"), false);
     assert.ok(activeCampaignFolderFilterSql(mockSql, 'kf'));
     assert.ok(activeCreatorFolderFilterSql(mockSql, 'kf'));
     assert.ok(shardModSql(mockSql, 'p.pin_id', 3, 20));
@@ -556,32 +564,272 @@ describe('01. DB Client Helpers, SQL Guards, sanitizeForJsonb & TtlSingleflightC
     }
   });
 
-  it('prevents postgres.js OID 114/3802 double-serialization on pre-stringified JSON while safely serializing objects and plain strings', async () => {
+  it('binds typed OID 3802 JSONB parameters via jsonbParam without string-to-primitive collapse and exposes .json across proxies', async () => {
     const client = createSqlClient('postgres://127.0.0.1:5432/pae_test', { max: 1 });
     try {
+      assert.equal(client.options?.types?.json?.to, 3802);
+      assert.equal(typeof client.json, 'function');
+      assert.equal(typeof client.noRetry.json, 'function');
+
+      // Null and undefined return null directly
+      assert.equal(jsonbParam(client, null), null);
+      assert.equal(jsonbParam(client, undefined), null);
+
+      // Strips \u0000 and lone UTF-16 surrogates, then delegates to sql.json(clean)
+      const sanitizedParam = jsonbParam(client, {
+        title: 'ok\u0000\uD800bad\uDC00end',
+        nested: ['a\u0000b']
+      });
+      assert.equal(sanitizedParam.type, 3802);
+      assert.deepEqual(sanitizedParam.value, { title: 'okbadend', nested: ['ab'] });
+
+      // Preserves exact string literals ("true", "null", "12345", "900000000000000001") without collapse
       for (const oid of [114, 3802]) {
         const serialize = client.options?.serializers?.[oid];
+        const parse = client.options?.parsers?.[oid];
         assert.equal(typeof serialize, 'function', `Expected JSON serializer registered for OID ${oid}`);
+        assert.equal(typeof parse, 'function', `Expected JSON parser registered for OID ${oid}`);
 
-        const preStringifiedArr = JSON.stringify([{ pin_id: '1' }]);
-        assert.equal(serialize(preStringifiedArr), '[{"pin_id":"1"}]', `OID ${oid} must not double-encode JSON array strings`);
+        for (const strVal of ['true', 'null', '12345', '900000000000000001']) {
+          const bound = jsonbParam(client, strVal);
+          assert.equal(bound.type, 3802);
+          assert.equal(bound.value, strVal);
+          const wire = serialize(bound.value);
+          assert.equal(wire, JSON.stringify(strVal), `OID ${oid} must preserve ${strVal} as JSON string`);
+          const decoded = parse(wire);
+          assert.equal(typeof decoded, 'string');
+          assert.equal(decoded, strVal);
+        }
 
-        const preStringifiedObj = JSON.stringify({ reactions: {}, reaction_count: 3 });
-        assert.equal(serialize(preStringifiedObj), '{"reactions":{},"reaction_count":3}', `OID ${oid} must not double-encode JSON object strings`);
-
-        assert.equal(serialize([{ pin_id: '1' }]), '[{"pin_id":"1"}]', `OID ${oid} must serialize native JS arrays`);
-        assert.equal(serialize({ a: 1 }), '{"a":1}', `OID ${oid} must serialize native JS objects`);
-
-        assert.equal(serialize('plain_unquoted_text'), '"plain_unquoted_text"', `OID ${oid} must quote raw plain strings`);
-        assert.equal(serialize('{not_valid_json}'), '"{not_valid_json}"', `OID ${oid} must quote malformed brace strings`);
+        assert.equal(serialize([{ pin_id: '1' }]), '[{"pin_id":"1"}]');
+        assert.equal(serialize({ a: 1 }), '{"a":1}');
+        assert.deepEqual(parse({ alreadyParsed: true }), { alreadyParsed: true });
       }
+
+      // Proxy binding for sql.noRetry.json and custom target.json `this` binding
+      const noRetryParam = jsonbParam(client.noRetry, '900000000000000001');
+      assert.equal(noRetryParam.type, 3802);
+      assert.equal(noRetryParam.value, '900000000000000001');
+
+      const fakeBase = Object.assign(() => Promise.resolve([]), {
+        tag: 'bound-target',
+        json(v) {
+          return { owner: this.tag, value: v };
+        }
+      });
+      const bridged = attachTransactionBridge(fakeBase);
+      assert.deepEqual(bridged.json({ ok: 1 }), { owner: 'bound-target', value: { ok: 1 } });
+      assert.deepEqual(bridged.noRetry.json({ ok: 2 }), { owner: 'bound-target', value: { ok: 2 } });
+
+      // Falls back to JSON.stringify(clean) when sql.json is absent, and uses mock sql.json when present
+      assert.equal(jsonbParam(null, { k: 'v\u00001' }), '{"k":"v1"}');
+      assert.equal(jsonbParam({}, 'true'), '"true"');
+      assert.equal(jsonbParam({}, '900000000000000001'), '"900000000000000001"');
+      assert.equal(jsonbParam(createMockSql(), { k: 'v\u00002' }), '{"k":"v2"}');
     } finally {
       await client.end({ timeout: 0 });
     }
   });
+
+  it('patchPostgresFiles applies all 4 patches idempotently and prevents Bind from mutating parameters[i] on retry', async () => {
+    const syntheticConnectionJs = [
+      'function createHarness({ socket, options, b, Errors, error, idleTimer, lifeTimer, connectTimer, data, connected }) {',
+      '  let chunk = Buffer.from("x")',
+      '  let nextWriteTimer = null',
+      '  let incoming = null',
+      '  let remaining = 0',
+      '  let incomings = null',
+      '  function nextWrite(fn) {',
+      '    const x = socket.write(chunk, fn)',
+      '    nextWriteTimer !== null && clearImmediate(nextWriteTimer)',
+      '    chunk = nextWriteTimer = null',
+      '    return x',
+      '  }',
+      '  async function closed(hadError) {',
+      '    incoming = Buffer.alloc(0)',
+      '    remaining = 0',
+      '    incomings = null',
+      '    clearImmediate(nextWriteTimer)',
+      "    socket.removeListener('data', data)",
+      "    socket.removeListener('connect', connected)",
+      '    idleTimer.cancel()',
+      '    lifeTimer.cancel()',
+      '    connectTimer.cancel()',
+      '',
+      '    socket.removeAllListeners()',
+      '    socket = null',
+      '  }',
+      "  function Bind(parameters, types, statement = '', portal = '') {",
+      '    let prev',
+      '      , type',
+      '',
+      '    b().B().str(portal + b.N).str(statement + b.N).i16(0).i16(parameters.length)',
+      '',
+      '    parameters.forEach((x, i) => {',
+      '      if (x === null)',
+      '        return b.i32(0xFFFFFFFF)',
+      '',
+      '      type = types[i]',
+      '      parameters[i] = x = type in options.serializers',
+      '        ? options.serializers[type](x)',
+      "        : '' + x",
+      '',
+      '      prev = b.i',
+      '      b.inc(4).str(x).i32(b.i - prev - 4, prev)',
+      '    })',
+      '',
+      '    b.i16(0)',
+      '',
+      '    return b.end()',
+      '  }',
+      '  return { nextWrite, closed, Bind }',
+      '}',
+      'createHarness'
+    ].join('\n');
+
+    const syntheticIndexJs = [
+      'async function scope(sql, name, uncaughtError, PostgresError) {',
+      '  try {',
+      '    return await Promise.resolve(1)',
+      '      } catch (e) {',
+      '        await (name',
+      '          ? sql`rollback to ${ sql(name) }`',
+      '          : sql`rollback`',
+      '        )',
+      "        throw e instanceof PostgresError && e.code === '25P02' && uncaughtError || e",
+      '      }',
+      '}'
+    ].join('\n');
+
+    await withTempSyntheticRepo('pae-patch-pg-', {
+      'node_modules/postgres/package.json': JSON.stringify({ name: 'postgres', version: '3.4.9' }),
+      'node_modules/postgres/src/connection.js': syntheticConnectionJs,
+      'node_modules/postgres/src/index.js': syntheticIndexJs
+    }, async (rootDir) => {
+      const first = patchPostgresFiles(rootDir);
+      assert.equal(first.version, '3.4.9');
+      assert.equal(first.nextWrite, 'patched');
+      assert.equal(first.closed, 'patched');
+      assert.equal(first.bindNonMutating, 'patched');
+      assert.equal(first.rollback, 'patched');
+
+      // Execute the patched Bind() twice on the SAME parameters array to simulate prepared-statement retry
+      const patchedConnSrc = await readTempFileText(path.join(rootDir, 'node_modules', 'postgres', 'src', 'connection.js'));
+      const createHarness = vm.runInNewContext(patchedConnSrc, {
+        Buffer,
+        clearImmediate
+      });
+
+      const recordedPayloads = [];
+      let currentStrings = [];
+      const b = () => {
+        currentStrings = [];
+        return b;
+      };
+      b.N = '\0';
+      b.i = 0;
+      b.B = () => b;
+      b.i16 = () => b;
+      b.i32 = () => b;
+      b.inc = () => b;
+      b.str = (s) => {
+        currentStrings.push(s);
+        b.i += String(s).length;
+        return b;
+      };
+      b.end = () => {
+        const snapshot = currentStrings.slice();
+        recordedPayloads.push(snapshot);
+        return snapshot;
+      };
+
+      const errorsSeen = [];
+      const harness = createHarness({
+        socket: null,
+        options: { serializers: { 3802: (v) => JSON.stringify(v) } },
+        b,
+        Errors: { connection: (code) => Object.assign(new Error(code), { code }) },
+        error: (err) => errorsSeen.push(err),
+        idleTimer: { cancel() {} },
+        lifeTimer: { cancel() {} },
+        connectTimer: { cancel() {} },
+        data: () => {},
+        connected: () => {}
+      });
+
+      const params = [{ a: 1 }, 'true', '900000000000000001', null];
+      const types = [3802, 3802, 3802, 3802];
+      const pass1 = harness.Bind(params, types);
+      assert.deepEqual(params, [{ a: 1 }, 'true', '900000000000000001', null], 'Bind must NOT mutate parameters[i] in-place');
+      const pass2 = harness.Bind(params, types);
+      assert.deepEqual(pass1, ['\0', '\0', '{"a":1}', '"true"', '"900000000000000001"']);
+      assert.deepEqual(pass2, pass1, 'Retry Bind() must produce identical single-encoded JSONB wire bytes');
+      assert.equal(recordedPayloads.length, 2);
+
+      // Guarded nextWrite rejects cleanly when socket is null instead of throwing TypeError
+      assert.equal(harness.nextWrite(), false);
+      assert.equal(errorsSeen.length, 1);
+      assert.equal(errorsSeen[0].code, 'CONNECTION_CLOSED');
+
+      // Second patch pass is strictly idempotent across all 4 patches
+      const second = patchPostgresFiles(rootDir);
+      assert.equal(second.nextWrite, 'already_patched');
+      assert.equal(second.closed, 'already_patched');
+      assert.equal(second.bindNonMutating, 'already_patched');
+      assert.equal(second.rollback, 'already_patched');
+    });
+  });
+
+  it('verifyAcyclicModuleDag rejects raw ::jsonb casts and (#>> \'{}\')::jsonb unwraps in src/ and scripts/ while permitting static \'{}\'::jsonb', async () => {
+    await withTempSyntheticRepo('pae-dag-clean-', {
+      'src/clean.mjs': [
+        'export function runClean(sql, val) {',
+        "  return sql`SELECT COALESCE(metadata, '{}'::jsonb), COALESCE(tags, '[]'::jsonb), ${val}`;",
+        '}'
+      ].join('\n'),
+      'scripts/worker.mjs': [
+        "import { runClean } from '../src/clean.mjs';",
+        'export function exec(sql) {',
+        "  const q = sql`SELECT LOWER(elem #>> '{}') FROM jsonb_array_elements('[]'::jsonb) AS elem`;",
+        '  return [runClean(sql, { a: 1 }), q];',
+        '}'
+      ].join('\n')
+    }, async (rootDir) => {
+      const report = verifyAcyclicModuleDag(rootDir);
+      assert.equal(report.ok, true);
+      assert.deepEqual(report.rawJsonbViolations, []);
+    });
+
+    await withTempSyntheticRepo('pae-dag-bad-', {
+      'src/bad.mjs': [
+        'export function badWrite(sql, x) {',
+        '  return sql`INSERT INTO t (meta) VALUES (${JSON.stringify(x)}::jsonb)`;',
+        '}',
+        'export function badRead(sql) {',
+        "  return sql`SELECT ((metadata #>> '{}')::jsonb)->>'status' FROM t`;",
+        '}'
+      ].join('\n'),
+      'scripts/bad-job.mjs': [
+        "import { badWrite, badRead } from '../src/bad.mjs';",
+        'export function run(sql, payload) {',
+        '  const a = sql`SELECT * FROM jsonb_to_recordset(${payload}::jsonb) AS u(id int)`;',
+        "  const b = sql`SELECT (metadata #>> '{}')::jsonb FROM t`;",
+        '  return [badWrite(sql, payload), badRead(sql), a, b];',
+        '}'
+      ].join('\n')
+    }, async (rootDir) => {
+      const report = verifyAcyclicModuleDag(rootDir);
+      assert.equal(report.ok, false);
+      assert.equal(report.rawJsonbViolations.length, 4);
+      assert.ok(report.rawJsonbViolations.some((v) => v.startsWith('src/bad.mjs:2')));
+      assert.ok(report.rawJsonbViolations.some((v) => v.startsWith('src/bad.mjs:5')));
+      assert.ok(report.rawJsonbViolations.some((v) => v.startsWith('scripts/bad-job.mjs:3')));
+      assert.ok(report.rawJsonbViolations.some((v) => v.startsWith('scripts/bad-job.mjs:4')));
+    });
+  });
 });
 
-describe('01. Migration Runner (Advisory Lock, Reserved Session, Non-Replayable CONCURRENTLY & Real 027a..029)', () => {
+describe('01. Migration Runner (Advisory Lock, Reserved Session, Non-Replayable CONCURRENTLY & Clean 001 Baseline)', () => {
   it('acquires pg_advisory_lock, unlocks in finally on success & error, and never closes injected sqlClient', async () => {
     const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'pae-w6-lock-'));
     try {
@@ -724,79 +972,103 @@ describe('01. Migration Runner (Advisory Lock, Reserved Session, Non-Replayable 
     }
   });
 
-  it('parses CLI flags cleanly, rejects unsafe migration DDL, and validates real LF-only 027a..029 migrations', async () => {
+  it('parses CLI flags cleanly, rejects unsafe migration DDL, validates clean LF-only 001_clean_schema.sql, and executes CONCURRENTLY non-transactionally', async () => {
     const parsedCli = parseCliArgs(
       [
         '--url=postgresql://pae:p=ss@db.example.internal:5432/pin_arbitrage?sslmode=require&application_name=pae-migrate',
-        '--up-to=027a',
-        '--file=027a_integrity_and_schema_hardening.sql',
+        '--up-to=001',
+        '--file=001_clean_schema.sql',
         '--dry-run',
         '--allow-offline'
       ],
       { DATABASE_URL: 'postgresql://fallback/db' }
     );
     assert.equal(parsedCli.dbUrl, 'postgresql://pae:p=ss@db.example.internal:5432/pin_arbitrage?sslmode=require&application_name=pae-migrate');
-    assert.equal(parsedCli.upToVersion, '027a');
-    assert.equal(parsedCli.singleFile, '027a_integrity_and_schema_hardening.sql');
+    assert.equal(parsedCli.upToVersion, '001');
+    assert.equal(parsedCli.singleFile, '001_clean_schema.sql');
     assert.equal(parsedCli.dryRun, true);
     assert.equal(parsedCli.allowOffline, true);
 
     assert.equal(splitSqlStatements('SELECT 1; DO $$ BEGIN PERFORM 1; END $$;').length, 2);
     assert.equal(calculateChecksum('SELECT 1;').length, 64);
 
-    assert.throws(() => validateMigrationContent({ version: '030', filename: '030_bad.sql', numericPrefix: 30 }, 'SELECT 1;\r\n'), /CRLF/);
-    assert.throws(() => validateMigrationContent({ version: '030', filename: '030_bad.sql', numericPrefix: 30 }, 'BEGIN;\nSELECT 1;\nCOMMIT;\n'), /BEGIN\/COMMIT/);
-    assert.throws(() => validateMigrationContent({ version: '030', filename: '030_bad.sql', numericPrefix: 30 }, "DELETE FROM public.schema_migrations WHERE version = '001';\n"), /DELETE FROM schema_migrations/i);
-    assert.throws(() => validateMigrationContent({ version: '030', filename: '030_bad.sql', numericPrefix: 30 }, 'CREATE INDEX CONCURRENTLY idx_x ON t(c);\nUPDATE t SET c = 1;\n'), /CONCURRENTLY/);
+    assert.throws(() => validateMigrationContent({ version: '001', filename: '001_bad.sql', numericPrefix: 1 }, 'SELECT 1;\r\n'), /CRLF/);
+    assert.throws(() => validateMigrationContent({ version: '001', filename: '001_bad.sql', numericPrefix: 1 }, 'BEGIN;\nSELECT 1;\nCOMMIT;\n'), /BEGIN\/COMMIT/);
+    assert.throws(() => validateMigrationContent({ version: '001', filename: '001_bad.sql', numericPrefix: 1 }, "DELETE FROM public.schema_migrations WHERE version = '001';\n"), /DELETE FROM schema_migrations/i);
+    assert.throws(() => validateMigrationContent({ version: '001', filename: '001_bad.sql', numericPrefix: 1 }, 'CREATE INDEX CONCURRENTLY idx_x ON t(c);\nUPDATE t SET c = 1;\n'), /CONCURRENTLY/);
 
-    // Validate real on-disk migrations 027a -> 027b -> 028 -> 028b -> 029
+    // Validate real on-disk clean-slate baseline 001_clean_schema.sql
     const files = getMigrationFiles();
-    const versions = files.map((f) => f.version);
-    const idx027a = versions.indexOf('027a');
-    const idx027b = versions.indexOf('027b');
-    const idx028 = versions.indexOf('028');
-    const idx028b = versions.indexOf('028b');
-    const idx029 = versions.indexOf('029');
-    assert.ok(idx027a >= 0 && idx027b === idx027a + 1 && idx028 === idx027b + 1 && idx028b === idx028 + 1 && idx029 === idx028b + 1);
+    assert.equal(files.length, 1, 'Expected strictly 1 clean-slate migration file in scripts/migrations/');
+    const baseline = files[0];
+    assert.equal(baseline.version, '001');
+    assert.equal(baseline.filename, '001_clean_schema.sql');
 
-    for (const idx of [idx027a, idx027b, idx028, idx028b, idx029]) {
-      const mig = files[idx];
-      const rawBytes = await loadMigrationBytes(mig.filename);
-      const crCount = rawBytes.filter((b) => b === 13).length;
-      assert.equal(crCount, 0, `${mig.filename} must be strictly LF-only (0 CR bytes)`);
-      const text = rawBytes.toString('utf8');
-      const res = validateMigrationContent(mig, text);
-      assert.equal(res.valid, true);
-      if (mig.version === '028') assert.ok(text.includes('fk_nc_first_run_workspace'));
-      if (mig.version === '029') assert.ok(text.includes('chk_ws_settings_cookie_enc_v1'));
-    }
+    const rawBytes = await loadMigrationBytes('001_clean_schema.sql');
+    const crCount = rawBytes.filter((b) => b === 13).length;
+    assert.equal(crCount, 0, '001_clean_schema.sql must be strictly LF-only (0 CR bytes)');
+    const text = rawBytes.toString('utf8');
+    assert.ok(text.includes('chk_ws_settings_cookie_enc_v1'), '001_clean_schema.sql must enforce enc:v1 cookie constraint');
+    assert.ok(text.includes('workspace_newborn_pins'), '001_clean_schema.sql must define workspace_newborn_pins');
+    assert.ok(text.includes('keyword_expansions'), '001_clean_schema.sql must define keyword_expansions');
+    assert.ok(text.includes('trends_cache'), '001_clean_schema.sql must define trends_cache');
 
-    // 027a runs transactionally (never adds pin_visual_search_cache FK); 027b runs non-transactionally with 11 CONCURRENTLY statements
-    const tx027aStmts = [];
-    let entered027aTx = false;
-    const mock027a = Object.assign(async () => [], {
-      unsafe: async () => { throw new Error('027a must run inside tx'); },
+    const valRes = validateMigrationContent(baseline, text);
+    assert.equal(valRes.valid, true);
+    assert.equal(valRes.skippedStrict, false, '001_clean_schema.sql must undergo strict >= 001 validation');
+
+    // 001_clean_schema.sql runs transactionally in applyMigration mock
+    const txStmts = [];
+    let enteredTx = false;
+    const mockTxSql = Object.assign(async () => [], {
+      unsafe: async () => { throw new Error('001_clean_schema.sql must run inside tx'); },
       begin: async (cb) => {
-        entered027aTx = true;
-        const tx = Object.assign(async () => [], { unsafe: async (s) => { tx027aStmts.push(s); return []; } });
+        enteredTx = true;
+        const tx = Object.assign(async () => [], { unsafe: async (s) => { txStmts.push(s); return []; } });
         await cb(tx);
       }
     });
-    assert.equal((await applyMigration(mock027a, files[idx027a])).success, true);
-    assert.equal(entered027aTx, true);
-    assert.equal(tx027aStmts.some((s) => /\bFOREIGN\s+KEY\b/i.test(s) && /pin_visual_search_cache/i.test(s)), false);
+    assert.equal((await applyMigration(mockTxSql, baseline)).success, true);
+    assert.equal(enteredTx, true);
+    assert.ok(txStmts.length > 0, '001_clean_schema.sql must execute DDL statements inside tx');
 
-    const nonTx027bStmts = [];
-    let entered027bTx = false;
-    const mock027b = Object.assign(async () => [], {
-      unsafe: async (s) => { nonTx027bStmts.push(s); return []; },
-      begin: async () => { entered027bTx = true; }
-    });
-    assert.equal((await applyMigration(mock027b, files[idx027b])).success, true);
-    assert.equal(entered027bTx, false);
-    assert.equal(nonTx027bStmts.length, 11);
-    for (const stmt of nonTx027bStmts) {
-      assert.match(stmt, /\bCONCURRENTLY\s+IF\s+(?:NOT\s+)?EXISTS\b/i);
+    // Test non-transactional CONCURRENTLY execution via a temp synthetic .sql file in tmpDir
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'pae-conc-nontx-'));
+    try {
+      const concFilename = '002_concurrent_indexes.sql';
+      const concPath = path.join(tmpDir, concFilename);
+      const concSqlText = [
+        'DROP INDEX CONCURRENTLY IF EXISTS public.idx_synthetic_old;',
+        'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_synthetic_new ON public.workspaces (slug);',
+        ''
+      ].join('\n');
+      await writeFile(concPath, concSqlText, 'utf8');
+
+      const concMig = {
+        version: '002',
+        name: 'concurrent_indexes',
+        filename: concFilename,
+        filepath: concPath,
+        numericPrefix: 2
+      };
+      const concVal = validateMigrationContent(concMig, concSqlText);
+      assert.equal(concVal.valid, true);
+      assert.equal(concVal.skippedStrict, false);
+
+      const nonTxStmts = [];
+      let enteredNonTx = false;
+      const mockNonTx = Object.assign(async () => [], {
+        unsafe: async (s) => { nonTxStmts.push(s); return []; },
+        begin: async () => { enteredNonTx = true; }
+      });
+      assert.equal((await applyMigration(mockNonTx, concMig)).success, true);
+      assert.equal(enteredNonTx, false);
+      assert.equal(nonTxStmts.length, 2);
+      for (const stmt of nonTxStmts) {
+        assert.match(stmt, /\bCONCURRENTLY\s+IF\s+(?:NOT\s+)?EXISTS\b/i);
+      }
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
     }
   });
 });

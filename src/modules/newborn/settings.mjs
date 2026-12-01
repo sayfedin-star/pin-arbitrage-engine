@@ -11,7 +11,7 @@
  *    cooldowns, consecutive qualifying days, and multi-destination promotion routing).
  */
 
-import { sanitizeForJsonb } from '../../utils.mjs';
+import { jsonbParam } from '../../db/client.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
   assertFolderInWorkspace,
@@ -964,7 +964,7 @@ export async function updateNewbornSettings(sql, incomingSettings = {}, { worksp
 
   const [saved] = await sql`
     INSERT INTO app_settings (key, value, updated_at)
-    VALUES (${settingsKey}, ${JSON.stringify(sanitizeForJsonb(normalized))}::jsonb, NOW())
+    VALUES (${settingsKey}, ${jsonbParam(sql, normalized)}, NOW())
     ON CONFLICT (key) DO UPDATE SET
       value = EXCLUDED.value,
       updated_at = NOW()
@@ -997,7 +997,7 @@ export async function patchNewbornSettings(sql, patch = {}, { workspaceId = 1 } 
 
   const [saved] = await sql`
     INSERT INTO app_settings (key, value, updated_at)
-    VALUES (${settingsKey}, ${JSON.stringify(sanitizeForJsonb(merged))}::jsonb, NOW())
+    VALUES (${settingsKey}, ${jsonbParam(sql, merged)}, NOW())
     ON CONFLICT (key) DO UPDATE SET
       value = EXCLUDED.value,
       updated_at = NOW()
@@ -1037,7 +1037,7 @@ export async function stampAutomationRunTimestamp(sql, runKind = 'discovery', ti
 
   const [saved] = await sql`
     INSERT INTO app_settings (key, value, updated_at)
-    VALUES (${settingsKey}, ${JSON.stringify(sanitizeForJsonb(initialDoc))}::jsonb, NOW())
+    VALUES (${settingsKey}, ${jsonbParam(sql, initialDoc)}, NOW())
     ON CONFLICT (key) DO UPDATE SET
       value = jsonb_set(
         jsonb_set(
@@ -1211,9 +1211,9 @@ export async function createNewbornRuleProfile(sql, payload = {}, { workspaceId 
         ${isDefault},
         ${isActive},
         ${folderId},
-        ${JSON.stringify(sanitizeForJsonb(surfacesConfig))}::jsonb,
-        ${JSON.stringify(sanitizeForJsonb(qualificationConfig))}::jsonb,
-        ${JSON.stringify(sanitizeForJsonb(automationConfig))}::jsonb,
+        ${jsonbParam(tx, surfacesConfig)},
+        ${jsonbParam(tx, qualificationConfig)},
+        ${jsonbParam(tx, automationConfig)},
         ${wid},
         NOW(),
         NOW()
@@ -1298,9 +1298,9 @@ export async function updateNewbornRuleProfile(sql, idOrSlug, patch = {}, { work
         is_default = ${nextDefault},
         is_active = ${nextActive},
         folder_id = ${nextFolderId},
-        surfaces_config = ${JSON.stringify(sanitizeForJsonb(nextSurfaces))}::jsonb,
-        qualification_config = ${JSON.stringify(sanitizeForJsonb(nextQualification))}::jsonb,
-        automation_config = ${JSON.stringify(sanitizeForJsonb(nextAutomation))}::jsonb,
+        surfaces_config = ${jsonbParam(tx, nextSurfaces)},
+        qualification_config = ${jsonbParam(tx, nextQualification)},
+        automation_config = ${jsonbParam(tx, nextAutomation)},
         updated_at = NOW()
       WHERE id = ${existing.id} AND workspace_id = ${wid}
       RETURNING *;

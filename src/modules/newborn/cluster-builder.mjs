@@ -19,6 +19,7 @@
  */
 
 import { Semaphore, sanitizeForJsonb } from '../../utils.mjs';
+import { jsonbParam } from '../../db/client.mjs';
 import { normalizeWordLemma } from '../../domain/pin-intelligence.mjs';
 import { NewbornCookieRouter } from './cookie-router.mjs';
 import { fetchKeywordTypeahead } from '../keywords/typeahead.mjs';
@@ -796,15 +797,15 @@ export async function buildNewbornKeywordCluster(sql, options = {}) {
         ${seedKeyword},
         ${country},
         ${l1Interest},
-        ${JSON.stringify(effectiveIncludeTerms)}::jsonb,
-        ${JSON.stringify(excludeTerms)}::jsonb,
-        ${JSON.stringify(cleanIdeaPage)}::jsonb,
-        ${JSON.stringify(sanitizeForJsonb(mergedKeywords))}::jsonb,
-        ${JSON.stringify(sanitizeForJsonb(discoveredAccounts))}::jsonb,
+        ${jsonbParam(sql, effectiveIncludeTerms)},
+        ${jsonbParam(sql, excludeTerms)},
+        ${jsonbParam(sql, cleanIdeaPage)},
+        ${jsonbParam(sql, mergedKeywords)},
+        ${jsonbParam(sql, discoveredAccounts)},
         ${mergedKeywords.length},
         ${enrichedCount},
         'ready',
-        ${JSON.stringify(metadata)}::jsonb,
+        ${jsonbParam(sql, metadata)},
         NOW(),
         NOW(),
         ${wid},
@@ -991,11 +992,11 @@ export async function enrichClusterRemainingVolumes(sql, clusterId, options = {}
     await sql`
       UPDATE newborn_keyword_clusters
       SET
-        idea_page = ${JSON.stringify(sanitizeForJsonb(updatedIdeaPage))}::jsonb,
-        keywords = ${JSON.stringify(sanitizeForJsonb(reMerged))}::jsonb,
+        idea_page = ${jsonbParam(sql, updatedIdeaPage)},
+        keywords = ${jsonbParam(sql, reMerged)},
         keyword_count = ${reMerged.length},
         enriched_count = ${enrichedCount},
-        metadata = ${JSON.stringify(updatedMeta)}::jsonb,
+        metadata = ${jsonbParam(sql, updatedMeta)},
         updated_at = NOW()
       WHERE id = ${numericId} AND workspace_id = ${wid};
     `;
@@ -1003,11 +1004,11 @@ export async function enrichClusterRemainingVolumes(sql, clusterId, options = {}
     await sql`
       UPDATE newborn_keyword_clusters
       SET
-        idea_page = ${JSON.stringify(sanitizeForJsonb(updatedIdeaPage))}::jsonb,
-        keywords = ${JSON.stringify(sanitizeForJsonb(reMerged))}::jsonb,
+        idea_page = ${jsonbParam(sql, updatedIdeaPage)},
+        keywords = ${jsonbParam(sql, reMerged)},
         keyword_count = ${reMerged.length},
         enriched_count = ${enrichedCount},
-        metadata = ${JSON.stringify(updatedMeta)}::jsonb,
+        metadata = ${jsonbParam(sql, updatedMeta)},
         updated_at = NOW()
       WHERE id = ${numericId};
     `;

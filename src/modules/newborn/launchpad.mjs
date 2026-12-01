@@ -4,7 +4,8 @@
  * Trends & Zero-Query Launchpad Feed, Idea Page Intelligence, and On-Demand Account Reach Fetcher.
  */
 
-import { Semaphore, sanitizeForJsonb } from '../../utils.mjs';
+import { Semaphore } from '../../utils.mjs';
+import { jsonbParam } from '../../db/client.mjs';
 import {
   invalidateEdgeCache,
   isValidPinId
@@ -278,7 +279,7 @@ export async function refreshNewbornLaunchpadFeed(sql, options = {}) {
 
     await sql`
       INSERT INTO app_settings (key, value, updated_at)
-      VALUES (${cacheKey}, ${JSON.stringify(sanitizeForJsonb(existingCache))}::jsonb, NOW())
+      VALUES (${cacheKey}, ${jsonbParam(sql, existingCache)}, NOW())
       ON CONFLICT (key) DO UPDATE SET
         value = EXCLUDED.value,
         updated_at = NOW();
@@ -602,7 +603,6 @@ export async function fetchNewbornCandidateAccounts(sql, pinIds, { routerOptions
 
   if (updatesToPersist.length > 0) {
     updatesToPersist.sort((a, b) => a.pin_id.localeCompare(b.pin_id));
-    const updatesJson = JSON.stringify(sanitizeForJsonb(updatesToPersist));
     await sql`
       UPDATE newborn_candidates AS nc
       SET
@@ -654,7 +654,7 @@ export async function fetchNewbornCandidateAccounts(sql, pinIds, { routerOptions
           ELSE nc.visual_annotations
         END,
         updated_at = NOW()
-      FROM jsonb_to_recordset(${updatesJson}::jsonb) AS u(
+      FROM jsonb_to_recordset(${jsonbParam(sql, updatesToPersist)}) AS u(
         pin_id text,
         effective_creator_username text,
         effective_creator_followers int,

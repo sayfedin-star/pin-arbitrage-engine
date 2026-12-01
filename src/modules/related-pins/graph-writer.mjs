@@ -9,7 +9,8 @@
  *  - Dynamic `is_same_account` handle normalization/matching
  */
 
-import { sanitizeForJsonb, normalizeCleanDomain, chunkArray } from '../../utils.mjs';
+import { normalizeCleanDomain, chunkArray } from '../../utils.mjs';
+import { jsonbParam } from '../../db/client.mjs';
 
 /**
  * Normalize a Pinterest creator handle for case-insensitive, `@`-stripped comparison.
@@ -217,8 +218,6 @@ export async function upsertCandidateGraphEdges(sql, edges, {
   const chunks = chunkArray(prepared, safeChunkSize);
 
   for (const chunk of chunks) {
-    const payload = JSON.stringify(sanitizeForJsonb(chunk));
-
     if (mode === 'deep') {
       await execQuery(() => sql`
         INSERT INTO candidate_graph_nodes (
@@ -261,7 +260,7 @@ export async function upsertCandidateGraphEdges(sql, edges, {
           NULLIF(x.creator_name, '')
         FROM (
           SELECT *
-          FROM jsonb_to_recordset(${payload}::jsonb) AS raw(
+          FROM jsonb_to_recordset(${jsonbParam(sql, chunk)}) AS raw(
             seed_pin_id varchar,
             candidate_pin_id varchar,
             title text,
@@ -347,7 +346,7 @@ export async function upsertCandidateGraphEdges(sql, edges, {
           NOW()
         FROM (
           SELECT *
-          FROM jsonb_to_recordset(${payload}::jsonb) AS raw(
+          FROM jsonb_to_recordset(${jsonbParam(sql, chunk)}) AS raw(
             seed_pin_id varchar,
             candidate_pin_id varchar,
             title text,

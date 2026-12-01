@@ -266,6 +266,64 @@ describe('08. Domain Visibility Policy, Lowercase Organic Parity & Rollup Leader
       'Sister domains must exclude Pinterest internal domains and retain external domains like youtube.com'
     );
   });
+
+  it('scopes keyword_ignored_pins by workspaceId on listDomainsIntelligence (folder-scoped & unfiltered) and uses all-tracking-workspaces guard on refreshDomainIntelligenceRollup (P1-1)', async () => {
+    const folderScopedSql = createMockSql(() => []);
+    await listDomainsIntelligence(folderScopedSql, { workspaceId: 2, folderId: 7, limit: 25 });
+    const folderAggCall = folderScopedSql.calls.find(
+      (c) => c.sql.includes('FROM keyword_serp_positions ksp') && c.sql.includes('campaign_tracked_pins ctp')
+    );
+    assert.ok(folderAggCall, 'Folder-scoped listDomainsIntelligence must execute scoped_pins aggregation query');
+    const folderKipMatch = folderAggCall.sql.match(/kip\.workspace_id = COALESCE\(\$(\d+)::int, 1\)/);
+    assert.ok(folderKipMatch, 'Folder-scoped listDomainsIntelligence must scope keyword_ignored_pins via kip.workspace_id = COALESCE($N::int, 1)');
+    assert.equal(
+      folderAggCall.values[Number(folderKipMatch[1]) - 1],
+      2,
+      'Folder-scoped listDomainsIntelligence must bind workspaceId=2 to kip.workspace_id'
+    );
+    assert.equal(
+      folderAggCall.sql.includes('kip_a.workspace_id = kf_a.workspace_id'),
+      false,
+      'Folder-scoped query must use direct workspace scoping rather than global all-workspaces guard'
+    );
+
+    const unfilteredSql = createMockSql(() => []);
+    await listDomainsIntelligence(unfilteredSql, { workspaceId: 2, folderId: null, limit: 25 });
+    const unfilteredAggCall = unfilteredSql.calls.find(
+      (c) => c.sql.includes('FROM universal_master_pins ump') && c.sql.includes('LEFT JOIN keyword_serp_positions ksp')
+    );
+    assert.ok(unfilteredAggCall, 'Unfiltered listDomainsIntelligence must execute unfiltered aggregation query');
+    const unfilteredKipMatch = unfilteredAggCall.sql.match(/kip\.workspace_id = COALESCE\(\$(\d+)::int, 1\)/);
+    assert.ok(unfilteredKipMatch, 'Unfiltered listDomainsIntelligence must scope keyword_ignored_pins via kip.workspace_id = COALESCE($N::int, 1)');
+    assert.equal(
+      unfilteredAggCall.values[Number(unfilteredKipMatch[1]) - 1],
+      2,
+      'Unfiltered listDomainsIntelligence must bind workspaceId=2 to kip.workspace_id'
+    );
+
+    const rollupSql = createMockSql((q) => {
+      if (q.includes('INSERT INTO domain_intelligence_rollup')) {
+        return [{ domain: 'example.com' }];
+      }
+      return [];
+    });
+    const refreshed = await refreshDomainIntelligenceRollup(rollupSql);
+    assert.equal(refreshed.success, true);
+    const rollupInsertCall = rollupSql.calls.find((c) => c.sql.includes('INSERT INTO domain_intelligence_rollup'));
+    assert.ok(rollupInsertCall, 'refreshDomainIntelligenceRollup must execute INSERT INTO domain_intelligence_rollup');
+    assert.ok(
+      rollupInsertCall.sql.includes('JOIN keyword_folders kf_a ON kf_a.id = kfi_a.folder_id') &&
+      rollupInsertCall.sql.includes('kip_a.workspace_id = kf_a.workspace_id') &&
+      rollupInsertCall.sql.includes('kip_a.keyword_id = ksp.keyword_id') &&
+      rollupInsertCall.sql.includes('kip_a.pin_id = ksp.pin_id'),
+      'refreshDomainIntelligenceRollup must exclude tombstoned pins only when every tracking workspace tombstoned them'
+    );
+    assert.equal(
+      rollupInsertCall.sql.includes('kip.workspace_id = COALESCE('),
+      false,
+      'Global shared rollup must not bind a single caller workspaceId'
+    );
+  });
 });
 
 describe('08. Ads.txt Parser, Mocked Fetchers, WHOIS/RDAP Enrichment & Niche-Agnostic Angles', () => {

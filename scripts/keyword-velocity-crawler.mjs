@@ -24,6 +24,7 @@
 import {
   withDbRetry,
   runInTx,
+  jsonbParam,
   isTransientPgConnectionError,
   isStatementTimeoutError
 } from '../src/db/client.mjs';
@@ -1145,14 +1146,14 @@ export async function flushBatchToHub(pinsChunk, kw, targetSql = null) {
   const isFolder = Boolean(kw?.folder_id);
   const isGlobalFleet = Boolean(kw?.is_global_fleet && Array.isArray(kw?.all_keyword_ids) && kw.all_keyword_ids.length > 0);
 
-  const payloadJson = JSON.stringify(pinsChunk.map(p => ({
+  const payloadRows = pinsChunk.map(p => ({
     pin_id: String(p.pin_id),
     from_hydration_cache: Boolean(p.from_hydration_cache),
     scrape_failed: Boolean(p.scrape_failed),
     was_live_scraped: p.was_live_scraped !== undefined
       ? Boolean(p.was_live_scraped)
       : (!p.from_hydration_cache && !p.scrape_failed)
-  })));
+  }));
 
   const derivedPinKwIds = [];
   if (isFolder || isGlobalFleet) {
@@ -1188,7 +1189,7 @@ export async function flushBatchToHub(pinsChunk, kw, targetSql = null) {
         END,
         crawled_at = CASE WHEN u.was_live_scraped = TRUE THEN NOW() ELSE ksp.crawled_at END,
         updated_at = NOW()
-      FROM jsonb_to_recordset(${payloadJson}::jsonb) AS u(
+      FROM jsonb_to_recordset(${jsonbParam(dbSql, payloadRows)}) AS u(
         pin_id text,
         from_hydration_cache boolean,
         scrape_failed boolean,
@@ -1767,7 +1768,7 @@ async function run({ sql: dbSql, signal = null } = {}) {
           AND ${shardModSql(phase1bSql, 'ksp.pin_id', workerIndex, workerTotal)}
           AND NOT EXISTS (
             SELECT 1 FROM keyword_ignored_pins kip
-            WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+            WHERE kip.workspace_id = kfi.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
           )
       ),
       aggregated_positions AS (
@@ -2067,9 +2068,28 @@ async function run({ sql: dbSql, signal = null } = {}) {
       WHERE ksp.keyword_id = ${kwRow.id} AND ksp.pin_id IS NOT NULL AND ksp.pin_id <> ''
         AND (${isOnlyActive}::boolean = FALSE OR ksp.is_displaced = FALSE)
         AND ${shardModSql(phase1bSqlB, 'ksp.pin_id', workerIndex, workerTotal)}
-        AND NOT EXISTS (
-          SELECT 1 FROM keyword_ignored_pins kip
-          WHERE kip.keyword_id = ${kwRow.id} AND kip.pin_id = ksp.pin_id
+        AND NOT (
+          EXISTS (
+            SELECT 1 FROM keyword_ignored_pins kip
+            WHERE kip.keyword_id = ksp.keyword_id
+              AND kip.pin_id = ksp.pin_id
+              AND (
+                (${workspaceIdInput}::int IS NULL OR kip.workspace_id = ${workspaceIdInput})
+                OR EXISTS (SELECT 1 FROM keyword_folder_items kfi_any WHERE kfi_any.keyword_id = ksp.keyword_id)
+              )
+          )
+          AND NOT EXISTS (
+            SELECT 1
+            FROM keyword_folder_items kfi_a
+            JOIN keyword_folders kf_a ON kf_a.id = kfi_a.folder_id
+            WHERE kfi_a.keyword_id = ksp.keyword_id
+              AND NOT EXISTS (
+                SELECT 1 FROM keyword_ignored_pins kip_a
+                WHERE kip_a.workspace_id = kf_a.workspace_id
+                  AND kip_a.keyword_id = ksp.keyword_id
+                  AND kip_a.pin_id = ksp.pin_id
+              )
+          )
         )
       ORDER BY ksp.is_displaced ASC, ksp.rank_position ASC NULLS LAST;
     `, phase1bRetryOpts);
@@ -2349,9 +2369,28 @@ async function run({ sql: dbSql, signal = null } = {}) {
                 OR ksp.updated_at >= NOW() - INTERVAL '3 days'
                 OR MOD(EXTRACT(DOY FROM CURRENT_DATE)::int + ksp.keyword_id, 5) = 0
               )
-              AND NOT EXISTS (
-                SELECT 1 FROM keyword_ignored_pins kip
-                WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+              AND NOT (
+                EXISTS (
+                  SELECT 1 FROM keyword_ignored_pins kip
+                  WHERE kip.keyword_id = ksp.keyword_id
+                    AND kip.pin_id = ksp.pin_id
+                    AND (
+                      (${workspaceIdInput}::int IS NULL OR kip.workspace_id = ${workspaceIdInput})
+                      OR EXISTS (SELECT 1 FROM keyword_folder_items kfi_any WHERE kfi_any.keyword_id = ksp.keyword_id)
+                    )
+                )
+                AND NOT EXISTS (
+                  SELECT 1
+                  FROM keyword_folder_items kfi_a
+                  JOIN keyword_folders kf_a ON kf_a.id = kfi_a.folder_id
+                  WHERE kfi_a.keyword_id = ksp.keyword_id
+                    AND NOT EXISTS (
+                      SELECT 1 FROM keyword_ignored_pins kip_a
+                      WHERE kip_a.workspace_id = kf_a.workspace_id
+                        AND kip_a.keyword_id = ksp.keyword_id
+                        AND kip_a.pin_id = ksp.pin_id
+                    )
+                )
               )
           ),
           aggregated_positions AS (

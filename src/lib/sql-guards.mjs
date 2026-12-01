@@ -32,7 +32,6 @@ export function assertSafeSqlColumn(colExpr) {
 function jsonbMetadataFieldExpr(alias, key) {
   return `CASE
     WHEN jsonb_typeof(${alias}.metadata) = 'object' THEN ${alias}.metadata->>'${key}'
-    WHEN jsonb_typeof(${alias}.metadata) = 'string' AND LEFT(BTRIM(${alias}.metadata #>> '{}'), 1) = '{' THEN ((${alias}.metadata #>> '{}')::jsonb)->>'${key}'
     ELSE NULL
   END`;
 }

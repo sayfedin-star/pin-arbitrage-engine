@@ -4,33 +4,43 @@
  * Ephemeral PostgreSQL 16 Real-Database Integration Suite (CI `pg16-integration` job).
  *
  * Verifies end-to-end against a real PG16 engine:
- *   1. Clean empty-DB migration replay `001..029` via `runMigrations({ sqlClient: sql })`
- *      + strictly idempotent 2nd pass (`applied === 0`).
- *   2. Migration `028b`: `public.newborn_daily_anchors` is dropped (`to_regclass IS NULL`).
- *   3. Migration `029`: `chk_ws_settings_cookie_enc_v1` rejects plaintext (SQLSTATE `23514`),
- *      accepts `enc:v1:` AES-256-GCM ciphertexts, and `encryptWorkspaceCookies` rotates
+ *   1. Clean empty-DB migration replay (`001_clean_schema.sql`, `total === 1`) via
+ *      `runMigrations({ sqlClient: sql })`, strictly idempotent 2nd pass (`applied === 0`),
+ *      and idempotent `--force` replay.
+ *   2. Dropped legacy objects (`mv_pulse_24h_summary`, `newborn_candidate_snapshots`,
+ *      `newborn_daily_anchors`, `pae_decode_html_entities`) are absent (`to_regclass IS NULL`)
+ *      and clean-slate tables (`workspace_newborn_pins`, `keyword_expansions`, `trends_cache`)
+ *      plus Default Workspace (`id = 1`) and `workspace_settings` seeds exist.
+ *   3. `chk_ws_settings_cookie_enc_v1` rejects plaintext (SQLSTATE `23514`), accepts
+ *      `enc:v1:` AES-256-GCM ciphertexts, and `encryptWorkspaceCookies` rotates
  *      `COOKIE_ENCRYPTION_KEY_PREV` cleanly.
  *   4. Multi-workspace composite `(folder_id, workspace_id)` FKs reject cross-tenant writes
- *      (`23503`) and cascade-delete all WS2 child rows cleanly.
+ *      (`23503`), `ON DELETE SET NULL (folder_id)` preserves `workspace_newborn_pins` rows on
+ *      folder deletion, `keyword_ignored_pins` isolates WS1 vs WS2 tombstones on the same
+ *      `(keyword_id, pin_id)`, and workspace cascade-delete removes all WS2 tenant rows.
  *   5. `ingestPinsBatch` enforces symmetric positive `save_count`/`repin_count` updates,
  *      non-destructive `NULL` unhydrated preservation, and monotonic `GREATEST` on
  *      `comment_count`/`share_count`/`reaction_count`.
- *   6. `runInTx` + `runInSavepoint` partial rollback isolation and `pg_try_advisory_lock`
+ *   6. `jsonbParam` binds typed OID 3802 JSONB preserving `"true"`, `"null"`, and
+ *      `"900000000000000001"` as exact JSONB strings while stripping `\u0000`.
+ *   7. `resolveWorkspaceRawCookie` and `resolveActivePinterestCookie` rethrow real PG16
+ *      errors without falling back to WS1 `env.PINTEREST_COOKIE` or `runtimeCookie`.
+ *   8. `runInTx` + `runInSavepoint` partial rollback isolation and `pg_try_advisory_lock`
  *      contention across two pooled sessions.
- *   7. Domain rollup (`refreshDomainIntelligenceRollup`) keeps 100% of external sites
- *      (`youtube.com`, `amazon.com`, `etsy.com`, `amzn.to`, `bit.ly`) and excludes ONLY
- *      Pinterest internal hosts (`pinterest.com`, `pinimg.com`, `pin.it`).
+ *   9. Domain rollup (`refreshDomainIntelligenceRollup`) keeps 100% of external sites
+ *      (`youtube.com`, `amazon.com`, `bit.ly`) and excludes ONLY Pinterest internal hosts.
  */
 
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { createSqlClient, runInTx, runInSavepoint } from '../../src/db/client.mjs';
+import { createSqlClient, runInTx, runInSavepoint, jsonbParam } from '../../src/db/client.mjs';
 import { runMigrations } from '../../scripts/migrate.mjs';
 import { encryptWorkspaceCookies } from '../../scripts/encrypt-workspace-cookies.mjs';
 import { encryptSecret, buildWorkspaceCookieAad } from '../../src/lib/secret-crypto.mjs';
 import { ingestPinsBatch } from '../../src/modules/pins/repository.mjs';
 import { refreshDomainIntelligenceRollup } from '../../src/modules/domains/rollup-leaderboard-service.mjs';
+import { resolveWorkspaceRawCookie, resolveActivePinterestCookie } from '../../src/modules/workspaces/context.mjs';
 
 const DATABASE_URL = String(process.env.DATABASE_URL || '').trim();
 const REQUIRE_PG16 = process.env.PAE_REQUIRE_PG16 === '1';
@@ -41,16 +51,21 @@ if (!DATABASE_URL && REQUIRE_PG16) {
   throw new Error('PAE_REQUIRE_PG16=1 is set but DATABASE_URL is empty; refusing to skip PG16 integration suite.');
 }
 
-describe('PG16 Real-Database Integration (Migrations 001..029 & Behavioral Invariants)', { skip: !DATABASE_URL }, () => {
+describe('PG16 Real-Database Integration (001_clean_schema & Behavioral Invariants)', { skip: !DATABASE_URL }, () => {
   let sql;
 
   before(async () => {
     sql = createSqlClient(DATABASE_URL, { max: 4, applicationName: 'pae-pg16-test' });
     const pass1 = await runMigrations({ sqlClient: sql });
-    assert.ok(pass1.total >= 29, `Expected >= 29 discovered migrations, got ${pass1.total}`);
+    assert.equal(pass1.total, 1, `Expected exactly 1 canonical migration, got ${pass1.total}`);
     // Verify 2nd pass on injected sqlClient is strictly idempotent
     const pass2 = await runMigrations({ sqlClient: sql });
     assert.equal(pass2.applied, 0, '2nd migration pass must apply 0 migrations');
+    // Verify --force replay is 100% idempotent on already-migrated schema
+    const passForce = await runMigrations({ sqlClient: sql, force: true });
+    assert.equal(passForce.applied, 1, '--force replay must re-apply 001_clean_schema cleanly');
+    const pass3 = await runMigrations({ sqlClient: sql });
+    assert.equal(pass3.applied, 0, 'Post-force pass must apply 0 migrations');
   });
 
   after(async () => {
@@ -59,9 +74,47 @@ describe('PG16 Real-Database Integration (Migrations 001..029 & Behavioral Invar
     }
   });
 
-  it('dropped newborn_daily_anchors (028b), enforces chk_ws_settings_cookie_enc_v1 (029), and rotates keys cleanly', async () => {
-    const [anchorReg] = await sql`SELECT to_regclass('public.newborn_daily_anchors') AS reg;`;
-    assert.equal(anchorReg.reg, null, 'newborn_daily_anchors must be dropped by 028b');
+  it('omits dropped legacy objects, creates clean tables + WS1 seeds, enforces cookie CHECK, and rotates keys', async () => {
+    const [dropped] = await sql`
+      SELECT
+        to_regclass('public.mv_pulse_24h_summary') AS mv_pulse,
+        to_regclass('public.newborn_candidate_snapshots') AS nb_snaps,
+        to_regclass('public.newborn_daily_anchors') AS nb_anchors,
+        to_regprocedure('public.pae_decode_html_entities(text)') AS html_fn;
+    `;
+    assert.equal(dropped.mv_pulse, null, 'mv_pulse_24h_summary must not exist in clean schema');
+    assert.equal(dropped.nb_snaps, null, 'newborn_candidate_snapshots must not exist in clean schema');
+    assert.equal(dropped.nb_anchors, null, 'newborn_daily_anchors must not exist in clean schema');
+    assert.equal(dropped.html_fn, null, 'pae_decode_html_entities must not exist in clean schema');
+
+    const [created] = await sql`
+      SELECT
+        to_regclass('public.workspace_newborn_pins') AS wnp,
+        to_regclass('public.keyword_expansions') AS ke,
+        to_regclass('public.trends_cache') AS tc;
+    `;
+    assert.ok(created.wnp, 'workspace_newborn_pins must exist');
+    assert.ok(created.ke, 'keyword_expansions must exist');
+    assert.ok(created.tc, 'trends_cache must exist');
+
+    const [ws1] = await sql`
+      SELECT id, name, slug, is_default
+      FROM public.workspaces
+      WHERE id = 1;
+    `;
+    assert.equal(Number(ws1?.id), 1);
+    assert.equal(ws1?.slug, 'default');
+    assert.equal(ws1?.is_default, true);
+
+    const [ws1Settings] = await sql`
+      SELECT workspace_id, cookie_health, default_serp_top_n, execution_mode
+      FROM public.workspace_settings
+      WHERE workspace_id = 1;
+    `;
+    assert.equal(Number(ws1Settings?.workspace_id), 1);
+    assert.equal(ws1Settings?.cookie_health, 'missing');
+    assert.equal(Number(ws1Settings?.default_serp_top_n), 20);
+    assert.equal(ws1Settings?.execution_mode, 'fleet');
 
     await assert.rejects(
       () => sql`
@@ -94,9 +147,16 @@ describe('PG16 Real-Database Integration (Migrations 001..029 & Behavioral Invar
     assert.equal(idempotent.encrypted, 0);
     assert.equal(idempotent.reencrypted, 0);
     assert.equal(idempotent.alreadyEncrypted, 1);
+
+    // Restore WS1 vault state cleanly
+    await sql`
+      UPDATE public.workspace_settings
+      SET pinterest_cookie_enc = NULL, cookie_health = 'missing', cookie_checked_at = NULL, cookie_last_error = NULL
+      WHERE workspace_id = 1;
+    `;
   });
 
-  it('enforces multi-workspace composite FKs, symmetric/GREATEST/NULL ingestPinsBatch, domain policy, and cascade delete', async () => {
+  it('enforces composite FKs, ON DELETE SET NULL on workspace_newborn_pins, WS-scoped tombstones, ingestPinsBatch, domain policy, and cascade delete', async () => {
     const [ws2] = await sql`
       INSERT INTO public.workspaces (name, slug, icon, is_default)
       VALUES ('PG16 Isolation WS', 'pg16-isolation-ws', 'flame', FALSE)
@@ -110,12 +170,17 @@ describe('PG16 Real-Database Integration (Migrations 001..029 & Behavioral Invar
     `;
     const [f1] = await sql`
       INSERT INTO public.keyword_folders (name, workspace_id, project_id)
-      VALUES ('WS1 Campaign', 1, 1)
+      VALUES ('WS1 Campaign', 1, 'default')
       RETURNING id;
     `;
     const [f2] = await sql`
       INSERT INTO public.keyword_folders (name, workspace_id, project_id)
-      VALUES ('WS2 Campaign', ${ws2.id}, 1)
+      VALUES ('WS2 Campaign', ${ws2.id}, 'default')
+      RETURNING id;
+    `;
+    const [f2Temp] = await sql`
+      INSERT INTO public.keyword_folders (name, workspace_id, project_id)
+      VALUES ('WS2 Disposable Folder', ${ws2.id}, 'default')
       RETURNING id;
     `;
 
@@ -185,7 +250,7 @@ describe('PG16 Real-Database Integration (Migrations 001..029 & Behavioral Invar
     assert.equal(Number(nullPreservedRow.repin_count), 35, 'Unhydrated NULL repin_count must preserve existing positive count');
     assert.equal(nullPreservedRow.is_hydrated, true);
 
-    // Cross-workspace composite FK violation (WS2 inserting into WS1's folder_id)
+    // Cross-workspace composite FK violations (WS2 inserting into WS1's folder_id)
     await assert.rejects(
       () => sql`
         INSERT INTO public.campaign_tracked_pins (folder_id, workspace_id, pin_id, source_type)
@@ -193,6 +258,57 @@ describe('PG16 Real-Database Integration (Migrations 001..029 & Behavioral Invar
       `,
       (err) => String(err?.code || '') === '23503'
     );
+    await assert.rejects(
+      () => sql`
+        INSERT INTO public.workspace_newborn_pins (workspace_id, pin_id, stage, folder_id)
+        VALUES (${ws2.id}, '900000000000000001', 'discovered', ${f1.id});
+      `,
+      (err) => String(err?.code || '') === '23503'
+    );
+    await assert.rejects(
+      () => sql`
+        INSERT INTO public.keyword_expansions (workspace_id, folder_id, seed_term, expanded_term, source_type)
+        VALUES (${ws2.id}, ${f1.id}, 'spring decor', 'spring porch decor', 'serp_capsule');
+      `,
+      (err) => String(err?.code || '') === '23503'
+    );
+
+    // Verify PG16 column-specific ON DELETE SET NULL (folder_id) on workspace_newborn_pins
+    await sql`
+      INSERT INTO public.workspace_newborn_pins (workspace_id, pin_id, stage, folder_id, seed_query)
+      VALUES (${ws2.id}, '900000000000000002', 'watchlist', ${f2Temp.id}, 'amazon organizer');
+    `;
+    await sql`DELETE FROM public.keyword_folders WHERE id = ${f2Temp.id};`;
+    const [wnpAfterFolderDelete] = await sql`
+      SELECT workspace_id, pin_id, folder_id, stage
+      FROM public.workspace_newborn_pins
+      WHERE workspace_id = ${ws2.id} AND pin_id = '900000000000000002';
+    `;
+    assert.ok(wnpAfterFolderDelete, 'workspace_newborn_pins row must survive folder deletion');
+    assert.equal(Number(wnpAfterFolderDelete.workspace_id), Number(ws2.id), 'workspace_id must remain intact');
+    assert.equal(wnpAfterFolderDelete.folder_id, null, 'ON DELETE SET NULL (folder_id) must null only folder_id');
+
+    // Verify keyword_ignored_pins allows WS1 and WS2 to ignore the same (keyword_id, pin_id) without conflict
+    const [kw] = await sql`
+      INSERT INTO public.tracked_keywords (keyword)
+      VALUES ('pg16 dual tombstone keyword')
+      ON CONFLICT (keyword) DO UPDATE SET updated_at = NOW()
+      RETURNING id;
+    `;
+    await sql`
+      INSERT INTO public.keyword_ignored_pins (workspace_id, keyword_id, pin_id, ignored_reason)
+      VALUES (1, ${kw.id}, '900000000000000001', 'ws1_ignore');
+    `;
+    await sql`
+      INSERT INTO public.keyword_ignored_pins (workspace_id, keyword_id, pin_id, ignored_reason)
+      VALUES (${ws2.id}, ${kw.id}, '900000000000000001', 'ws2_ignore');
+    `;
+    const [kipDual] = await sql`
+      SELECT COUNT(*)::int AS cnt
+      FROM public.keyword_ignored_pins
+      WHERE keyword_id = ${kw.id} AND pin_id = '900000000000000001';
+    `;
+    assert.equal(kipDual.cnt, 2, 'WS1 and WS2 must be able to ignore the same (keyword_id, pin_id) independently');
 
     // Insert legitimate WS2 child rows so we can verify full cascade deletion
     await sql`
@@ -203,6 +319,10 @@ describe('PG16 Real-Database Integration (Migrations 001..029 & Behavioral Invar
       INSERT INTO public.workspace_watchlist (workspace_id, entity_type, entity_key)
       VALUES (${ws2.id}, 'domain', 'amazon.com')
       ON CONFLICT (workspace_id, entity_type, entity_key) DO NOTHING;
+    `;
+    await sql`
+      INSERT INTO public.keyword_expansions (workspace_id, folder_id, seed_term, expanded_term, source_type)
+      VALUES (${ws2.id}, ${f2.id}, 'spring decor', 'spring living room decor', 'serp_capsule');
     `;
 
     // Domain rollup must retain external sites and exclude Pinterest internal domains
@@ -215,19 +335,126 @@ describe('PG16 Real-Database Integration (Migrations 001..029 & Behavioral Invar
     assert.ok(domains.has('bit.ly'));
     assert.ok(!domains.has('pinterest.com'));
 
-    // Cascade delete WS2 and verify all tenant-owned child rows are removed
+    // Cascade delete WS2 and verify all tenant-owned child rows are removed while WS1 tombstones survive
     await sql`DELETE FROM public.workspaces WHERE id = ${ws2.id};`;
     const [cascadeCounts] = await sql`
       SELECT
         (SELECT COUNT(*)::int FROM public.workspace_settings WHERE workspace_id = ${ws2.id}) AS ws_settings_cnt,
         (SELECT COUNT(*)::int FROM public.keyword_folders WHERE workspace_id = ${ws2.id}) AS folders_cnt,
         (SELECT COUNT(*)::int FROM public.campaign_tracked_pins WHERE workspace_id = ${ws2.id}) AS tracked_cnt,
-        (SELECT COUNT(*)::int FROM public.workspace_watchlist WHERE workspace_id = ${ws2.id}) AS watchlist_cnt;
+        (SELECT COUNT(*)::int FROM public.workspace_watchlist WHERE workspace_id = ${ws2.id}) AS watchlist_cnt,
+        (SELECT COUNT(*)::int FROM public.workspace_newborn_pins WHERE workspace_id = ${ws2.id}) AS wnp_cnt,
+        (SELECT COUNT(*)::int FROM public.keyword_expansions WHERE workspace_id = ${ws2.id}) AS ke_cnt,
+        (SELECT COUNT(*)::int FROM public.keyword_ignored_pins WHERE workspace_id = ${ws2.id}) AS kip_ws2_cnt,
+        (SELECT COUNT(*)::int FROM public.keyword_ignored_pins WHERE workspace_id = 1 AND keyword_id = ${kw.id} AND pin_id = '900000000000000001') AS kip_ws1_cnt;
     `;
     assert.equal(cascadeCounts.ws_settings_cnt, 0);
     assert.equal(cascadeCounts.folders_cnt, 0);
     assert.equal(cascadeCounts.tracked_cnt, 0);
     assert.equal(cascadeCounts.watchlist_cnt, 0);
+    assert.equal(cascadeCounts.wnp_cnt, 0);
+    assert.equal(cascadeCounts.ke_cnt, 0);
+    assert.equal(cascadeCounts.kip_ws2_cnt, 0);
+    assert.equal(cascadeCounts.kip_ws1_cnt, 1, 'WS1 tombstone must remain intact after WS2 cascade delete');
+  });
+
+  it('binds typed OID 3802 JSONB via jsonbParam preserving string scalars and stripping NUL bytes, and rethrows PG errors in cookie resolution', async () => {
+    assert.equal(jsonbParam(sql, null), null);
+    assert.equal(jsonbParam(sql, undefined), null);
+
+    const probeObj = {
+      boolStr: 'true',
+      nullStr: 'null',
+      bigPinId: '900000000000000001',
+      cleaned: 'hello\u0000world'
+    };
+
+    const [probe] = await sql`
+      SELECT
+        obj_val,
+        jsonb_typeof(obj_val) AS obj_type,
+        jsonb_typeof(obj_val->'boolStr') AS bool_str_type,
+        jsonb_typeof(obj_val->'nullStr') AS null_str_type,
+        jsonb_typeof(obj_val->'bigPinId') AS big_pin_type,
+        obj_val->>'boolStr' AS bool_str_val,
+        obj_val->>'nullStr' AS null_str_val,
+        obj_val->>'bigPinId' AS big_pin_val,
+        obj_val->>'cleaned' AS cleaned_val,
+        jsonb_typeof(s_true) AS s_true_type,
+        s_true AS s_true_val,
+        jsonb_typeof(s_null) AS s_null_type,
+        s_null AS s_null_val,
+        jsonb_typeof(s_pin) AS s_pin_type,
+        s_pin AS s_pin_val,
+        s_nul AS s_nul_val
+      FROM (
+        SELECT
+          ${jsonbParam(sql, probeObj)} AS obj_val,
+          ${jsonbParam(sql, 'true')} AS s_true,
+          ${jsonbParam(sql, 'null')} AS s_null,
+          ${jsonbParam(sql, '900000000000000001')} AS s_pin,
+          ${jsonbParam(sql, 'abc\u0000def')} AS s_nul
+      ) AS t;
+    `;
+
+    assert.equal(probe.obj_type, 'object');
+    assert.deepEqual(probe.obj_val, {
+      boolStr: 'true',
+      nullStr: 'null',
+      bigPinId: '900000000000000001',
+      cleaned: 'helloworld'
+    });
+    assert.equal(probe.bool_str_type, 'string');
+    assert.equal(probe.null_str_type, 'string');
+    assert.equal(probe.big_pin_type, 'string');
+    assert.equal(probe.bool_str_val, 'true');
+    assert.equal(probe.null_str_val, 'null');
+    assert.equal(probe.big_pin_val, '900000000000000001');
+    assert.equal(probe.cleaned_val, 'helloworld');
+
+    assert.equal(probe.s_true_type, 'string', 'Scalar "true" must remain a JSONB string');
+    assert.equal(probe.s_true_val, 'true');
+    assert.equal(probe.s_null_type, 'string', 'Scalar "null" must remain a JSONB string');
+    assert.equal(probe.s_null_val, 'null');
+    assert.equal(probe.s_pin_type, 'string', 'Scalar "900000000000000001" must remain a JSONB string');
+    assert.equal(probe.s_pin_val, '900000000000000001');
+    assert.equal(probe.s_nul_val, 'abcdef', 'NUL byte must be stripped before PG16 JSONB bind');
+
+    // Verify resolveWorkspaceRawCookie & resolveActivePinterestCookie rethrow real PG16 errors without WS1 env/runtime fallback
+    await runInTx(sql, async (tx) => {
+      await tx`SET LOCAL search_path = pg_temp;`;
+      let rawThrewInside = false;
+      await assert.rejects(
+        () => runInSavepoint(tx, 'raw_cookie_pg_err', async (spTx) => {
+          try {
+            await resolveWorkspaceRawCookie(spTx, 1);
+          } catch (err) {
+            rawThrewInside = String(err?.code || '') === '42P01';
+            throw err;
+          }
+        }),
+        (err) => String(err?.code || '') === '42P01'
+      );
+      assert.equal(rawThrewInside, true, 'resolveWorkspaceRawCookie must rethrow real PG16 error');
+
+      let activeThrewInside = false;
+      await assert.rejects(
+        () => runInSavepoint(tx, 'active_cookie_pg_err', async (spTx) => {
+          try {
+            await resolveActivePinterestCookie(spTx, {
+              workspaceId: 1,
+              env: { PINTEREST_COOKIE: '_pinterest_sess=forbiddenEnvFallback; _auth=1' },
+              runtimeCookie: '_pinterest_sess=forbiddenRuntimeFallback; _auth=1'
+            });
+          } catch (err) {
+            activeThrewInside = String(err?.code || '') === '42P01';
+            throw err;
+          }
+        }),
+        (err) => String(err?.code || '') === '42P01'
+      );
+      assert.equal(activeThrewInside, true, 'resolveActivePinterestCookie must rethrow PG16 error without WS1 env/runtime fallback');
+    });
   });
 
   it('supports runInTx/runInSavepoint partial rollback and advisory lock contention across sessions', async () => {

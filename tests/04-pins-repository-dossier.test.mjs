@@ -114,6 +114,12 @@ describe('04. Unified Pin Repository (ingestPinsBatch SSOT)', () => {
     assert.match(umpQuery.sql, /comment_count\s*=\s*GREATEST\(/i);
     assert.match(umpQuery.sql, /share_count\s*=\s*GREATEST\(/i);
     assert.match(umpQuery.sql, /reaction_count\s*=\s*GREATEST\(/i);
+    // Dropped legacy columns first_saved_at / last_resaved_at must not appear in ingestPinsBatch SQL
+    assert.equal(
+      /\bfirst_saved_at\b|\blast_resaved_at\b/i.test(umpQuery.sql),
+      false,
+      'ingestPinsBatch must omit dropped first_saved_at and last_resaved_at columns'
+    );
     // Removed legacy <100 & >=500 SQL divergence must stay absent
     assert.equal(
       /prev\.save_count\s*<\s*100\s+AND\s+rb\.save_count\s*>=\s*500/i.test(umpQuery.sql),
@@ -273,8 +279,18 @@ describe('04. Universal Pin Dossier, Workspace Isolation, Shared-Snapshot 409 Gu
     );
     const kipDel = sharedSql.calls.find((c) => c.sql.includes('DELETE FROM keyword_ignored_pins kip'));
     assert.ok(
-      kipDel && kipDel.sql.includes('kf.workspace_id =') && kipDel.sql.includes('kf2.workspace_id <>'),
-      'keyword_ignored_pins delete must be scoped to caller non-shared keywords'
+      kipDel && kipDel.sql.includes('kip.workspace_id =') && kipDel.values.includes(1),
+      'keyword_ignored_pins delete must be scoped by kip.workspace_id ='
+    );
+    const cspDel = sharedSql.calls.find((c) => c.sql.includes('DELETE FROM competitor_seed_pins'));
+    assert.ok(
+      cspDel && cspDel.sql.includes('workspace_id =') && cspDel.values.includes(1),
+      'competitor_seed_pins delete must unlink caller workspace via workspace_id ='
+    );
+    assert.equal(
+      sharedSql.calls.some((c) => c.sql.includes('newborn_candidate_snapshots')),
+      false,
+      'DELETE /api/pins/:id must not query dropped newborn_candidate_snapshots'
     );
 
     // Shared pin snapshot / daily-metrics / creator pin-snapshot all fail closed with 409 PIN_SNAPSHOT_SHARED

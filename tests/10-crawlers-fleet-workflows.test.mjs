@@ -52,6 +52,9 @@ import {
   loadWatchlistCreatorContext
 } from '../scripts/creator-velocity-crawler.mjs';
 import {
+  runAccountRelatedCrawler
+} from '../scripts/account-related-crawler.mjs';
+import {
   fetchQueuedCampaignPinGraphSeeds,
   markCampaignPinGraphSeedStatus,
   recordCampaignRelatedPins,
@@ -367,6 +370,67 @@ describe('10. Crawler Workspace Isolation, 429 Non-Tombstoning & Cluster Pin Gra
     );
     assert.equal(fallbackCount, 1);
     assert.equal(enrichRes.enriched, 1);
+  });
+
+  it('scopes runAccountRelatedCrawler (@all, seed lookup, retention telemetry, and intersections) strictly by workspace_id', async () => {
+    const accSql = createMockSql((q) => {
+      if (q.includes('INNER JOIN competitor_seed_pins csp') && q.includes('SELECT DISTINCT cp.username')) {
+        return [{ username: 'ws2_seed_creator' }];
+      }
+      if (q.includes('SELECT id, username, display_name') && q.includes('FROM competitor_profiles')) {
+        return [{ id: 44, username: 'ws2_seed_creator', display_name: 'WS2 Seed Creator' }];
+      }
+      if (q.includes('SELECT pin_id') && q.includes('FROM competitor_seed_pins')) {
+        return [{ pin_id: '1098245059167667976' }];
+      }
+      if (q.includes('AS total_nodes')) {
+        return [{ total_nodes: 2, unique_candidates: 2, self_nodes: 1, rival_nodes: 1 }];
+      }
+      if (q.includes('AS multi_hit_hubs')) {
+        return [{ multi_hit_hubs: 1 }];
+      }
+      return [];
+    });
+
+    const mockRelatedFetch = async () => new Response(
+      JSON.stringify({ resource_response: { status: 'success', data: [] } }),
+      { status: 200, headers: { 'content-type': 'application/json' } }
+    );
+
+    await runAccountRelatedCrawler(accSql, {
+      env: { TARGET_ACCOUNT: 'all', WORKSPACE_ID: '2', MAX_PAGES: '1' },
+      argv: ['node', 'account-related-crawler.mjs'],
+      fetchImpl: mockRelatedFetch,
+      skipDelay: true
+    });
+
+    const discoveryCall = accSql.calls.find(
+      (c) => c.sql.includes('INNER JOIN competitor_seed_pins csp') && c.sql.includes('SELECT DISTINCT cp.username')
+    );
+    assert.ok(
+      discoveryCall && discoveryCall.sql.includes('csp.workspace_id =') && discoveryCall.values.includes(2),
+      '@all discovery join must scope competitor_seed_pins by csp.workspace_id = 2'
+    );
+
+    const seedLookupCall = accSql.calls.find(
+      (c) => c.sql.includes('SELECT pin_id') && c.sql.includes('FROM competitor_seed_pins')
+    );
+    assert.ok(
+      seedLookupCall && seedLookupCall.sql.includes('workspace_id =') && seedLookupCall.values.includes(2),
+      'seed lookup must scope competitor_seed_pins by workspace_id = 2'
+    );
+
+    const retentionCall = accSql.calls.find((c) => c.sql.includes('AS total_nodes'));
+    assert.ok(
+      retentionCall && retentionCall.sql.includes('csp.workspace_id =') && retentionCall.values.includes(2),
+      'retention telemetry query must scope competitor_seed_pins by csp.workspace_id = 2'
+    );
+
+    const intersectionsCall = accSql.calls.find((c) => c.sql.includes('AS multi_hit_hubs'));
+    assert.ok(
+      intersectionsCall && intersectionsCall.sql.includes('csp.workspace_id =') && intersectionsCall.values.includes(2),
+      'multi-seed intersections query must scope competitor_seed_pins by csp.workspace_id = 2'
+    );
   });
 });
 

@@ -12,17 +12,28 @@ import {
   sanitizeStoredCeilingDelta
 } from '../../core/pinterest/index.mjs';
 import {
-  GLOBAL_QUALIFICATION_RULES_KEY,
   STANDARD_QUALIFICATION_DEFAULTS,
   DEFAULT_QUALIFICATION_RULES,
   normalizePinterestUsername,
   isDeadZeroOrOneCreator,
   resolveQualificationRules
 } from '../../domain/normalizers.mjs';
-import { DEFAULT_WORKSPACE_ID, resolveActivePinterestCookie } from '../workspaces/context.mjs';
+import {
+  DEFAULT_WORKSPACE_ID,
+  parsePositiveWorkspaceId,
+  resolveActivePinterestCookie
+} from '../workspaces/context.mjs';
+import { jsonbParam, runInTx } from '../../db/client.mjs';
 import { pruneOrphanCandidateGraphNodes } from '../related-pins/graph-writer.mjs';
 
 export { sanitizeStoredCeilingDelta };
+
+function resolveCreatorWorkspaceId(optionsOrWid) {
+  const raw = (optionsOrWid && typeof optionsOrWid === 'object')
+    ? (optionsOrWid.workspaceId ?? optionsOrWid.workspace_id)
+    : optionsOrWid;
+  return parsePositiveWorkspaceId(raw) || DEFAULT_WORKSPACE_ID;
+}
 
 /**
  * Atomically and permanently purges synced non-own/non-system competitor profiles
@@ -408,7 +419,7 @@ export async function trackCompetitor(sql, { username, display_name, account_typ
       ${safeAccountType},
       ${resolvedTrackingMode},
       ${is_active !== false},
-      ${JSON.stringify(metaPayload)}::jsonb,
+      ${jsonbParam(sql, metaPayload)},
       NOW()
     )
     ON CONFLICT (username) DO UPDATE SET
@@ -680,7 +691,7 @@ export async function syncCompetitorProfile(sql, username, cookie = '', options 
       ${effectiveSourceFolderId},
       NOW(),
       TRUE,
-      ${JSON.stringify(metaUpdate)}::jsonb,
+      ${jsonbParam(sql, metaUpdate)},
       NOW(),
       NOW()
     )
@@ -712,7 +723,7 @@ export async function syncCompetitorProfile(sql, username, cookie = '', options 
       tracking_mode = COALESCE(NULLIF(EXCLUDED.tracking_mode, ''), competitor_profiles.tracking_mode),
       custom_label = CASE WHEN competitor_profiles.custom_label IS NULL OR competitor_profiles.custom_label = '' THEN EXCLUDED.custom_label ELSE competitor_profiles.custom_label END,
       source_folder_id = COALESCE(competitor_profiles.source_folder_id, EXCLUDED.source_folder_id),
-      metadata = (CASE WHEN jsonb_typeof(competitor_profiles.metadata) = 'object' THEN competitor_profiles.metadata ELSE '{}'::jsonb END) || ${JSON.stringify(metaUpdate)}::jsonb,
+      metadata = (CASE WHEN jsonb_typeof(competitor_profiles.metadata) = 'object' THEN competitor_profiles.metadata ELSE '{}'::jsonb END) || ${jsonbParam(sql, metaUpdate)},
       last_synced_at = NOW(),
       updated_at = NOW()
     RETURNING
@@ -775,7 +786,7 @@ export async function syncCompetitorProfile(sql, username, cookie = '', options 
         ${Number(updated.total_pins || totalPins || 0)},
         ${Number(updated.total_boards || totalBoards || 0)},
         CURRENT_DATE,
-        ${JSON.stringify(pinAgg)}::jsonb
+        ${jsonbParam(sql, pinAgg)}
       )
       ON CONFLICT (competitor_id, recorded_date) DO UPDATE SET
         monthly_reach = CASE 
@@ -791,7 +802,7 @@ export async function syncCompetitorProfile(sql, username, cookie = '', options 
         follower_count = CASE WHEN EXCLUDED.follower_count > 0 THEN EXCLUDED.follower_count ELSE competitor_history_snapshots.follower_count END,
         total_pins = GREATEST(competitor_history_snapshots.total_pins, EXCLUDED.total_pins),
         total_boards = GREATEST(competitor_history_snapshots.total_boards, EXCLUDED.total_boards),
-        metadata = (CASE WHEN jsonb_typeof(competitor_history_snapshots.metadata) = 'object' THEN competitor_history_snapshots.metadata ELSE '{}'::jsonb END) || ${JSON.stringify(pinAgg)}::jsonb
+        metadata = (CASE WHEN jsonb_typeof(competitor_history_snapshots.metadata) = 'object' THEN competitor_history_snapshots.metadata ELSE '{}'::jsonb END) || ${jsonbParam(sql, pinAgg)}
       WHERE 
         competitor_history_snapshots.monthly_reach IS DISTINCT FROM EXCLUDED.monthly_reach
         OR competitor_history_snapshots.profile_views IS DISTINCT FROM EXCLUDED.profile_views
@@ -840,7 +851,7 @@ export async function syncCompetitorProfile(sql, username, cookie = '', options 
               r.follower_count,
               r.last_pinned_at::timestamptz,
               NOW()
-            FROM jsonb_to_recordset(${JSON.stringify(boardsPayload)}::jsonb) AS r(
+            FROM jsonb_to_recordset(${jsonbParam(sql, boardsPayload)}) AS r(
               competitor_id int,
               board_id text,
               name text,
@@ -1118,30 +1129,77 @@ export async function updateCompetitorStatus(sql, idOrUsername, isActive, option
 }
 
 
-export async function getCompetitorRules(sql, competitorId) {
+export async function getCompetitorRules(sql, competitorId, options = {}) {
+  const wid = resolveCreatorWorkspaceId(options);
+  const requireWorkspaceMembership = Boolean(options?.requireWorkspaceMembership);
   const numericId = await resolveNumericCompetitorId(sql, competitorId);
-  if (!numericId || isNaN(numericId)) throw new Error('Valid competitorId is required.');
+  if (!numericId || isNaN(numericId)) {
+    const err = new Error(requireWorkspaceMembership ? 'Competitor not found in workspace.' : 'Valid competitorId is required.');
+    err.status = requireWorkspaceMembership ? 404 : 400;
+    throw err;
+  }
 
-  const [row] = await sql`
-    SELECT id, username, metadata->'qualification_rules' AS rules
+  const [profile] = await sql`
+    SELECT id, username
     FROM competitor_profiles
     WHERE id = ${numericId}
     LIMIT 1;
   `;
 
-  if (!row) throw new Error(`Competitor #${numericId} not found.`);
+  if (!profile) {
+    const err = new Error(`Competitor #${numericId} not found.`);
+    err.status = 404;
+    throw err;
+  }
 
-  const resolved = resolveQualificationRules(row.rules || {}, {
+  const [fciRow] = await sql`
+    SELECT fci.folder_id, fci.qualification_rules AS rules
+    FROM folder_competitor_items fci
+    WHERE fci.workspace_id = ${wid}
+      AND fci.competitor_id = ${numericId}
+    ORDER BY (
+      CASE
+        WHEN jsonb_typeof(fci.qualification_rules) = 'object' AND fci.qualification_rules <> '{}'::jsonb THEN 0
+        ELSE 1
+      END
+    ) ASC, fci.id ASC
+    LIMIT 1;
+  `;
+
+  let wwRow = null;
+  if (!fciRow) {
+    [wwRow] = await sql`
+      SELECT metadata->'qualification_rules' AS rules
+      FROM workspace_watchlist
+      WHERE workspace_id = ${wid}
+        AND entity_type = 'creator'
+        AND LOWER(LTRIM(BTRIM(entity_key), '@')) = LOWER(LTRIM(BTRIM(${profile.username || ''}), '@'))
+      LIMIT 1;
+    `;
+    if (!wwRow && requireWorkspaceMembership) {
+      const err = new Error(`Competitor #${numericId} not found in workspace ${wid}.`);
+      err.status = 404;
+      throw err;
+    }
+  }
+
+  const rawRuleSource = fciRow?.rules ?? wwRow?.rules;
+  const rawRules = typeof rawRuleSource === 'string'
+    ? (() => { try { return JSON.parse(rawRuleSource); } catch (_) { return {}; } })()
+    : (rawRuleSource && typeof rawRuleSource === 'object' ? rawRuleSource : {});
+
+  const resolved = resolveQualificationRules(rawRules, {
     base: STANDARD_QUALIFICATION_DEFAULTS,
     defaultArticlesOnly: true
   });
 
   return {
-    competitor_id: row.id,
-    username: row.username,
+    competitor_id: profile.id,
+    username: profile.username,
+    workspace_id: wid,
     rules: {
       ...STANDARD_QUALIFICATION_DEFAULTS,
-      ...(row.rules || {}),
+      ...rawRules,
       tier1_min_saves: resolved.tier1_min_saves,
       tier2_min_repins: resolved.tier2_min_repins,
       tier2_min_velocity: resolved.tier2_min_velocity,
@@ -1160,12 +1218,20 @@ export async function getCompetitorRules(sql, competitorId) {
 
 
 /**
- * Save custom qualification rules for a specific competitor in competitor_profiles.metadata.
- * Uses PostgreSQL JSONB shallow merge to guarantee non-destructive preservation of other metadata keys.
+ * Save custom qualification rules for a specific competitor in workspace-scoped
+ * `folder_competitor_items.qualification_rules` (or `workspace_watchlist.metadata` for
+ * watchlist-only creators) inside a transaction.
+ * NEVER mutates global `competitor_profiles.metadata`.
  */
-export async function saveCompetitorRules(sql, competitorId, newRules = {}) {
+export async function saveCompetitorRules(sql, competitorId, newRules = {}, options = {}) {
+  const wid = resolveCreatorWorkspaceId(options);
+  const requireWorkspaceMembership = Boolean(options?.requireWorkspaceMembership);
   const numericId = await resolveNumericCompetitorId(sql, competitorId);
-  if (!numericId || isNaN(numericId)) throw new Error('Valid competitorId is required.');
+  if (!numericId || isNaN(numericId)) {
+    const err = new Error(requireWorkspaceMembership ? 'Competitor not found in workspace.' : 'Valid competitorId is required.');
+    err.status = requireWorkspaceMembership ? 404 : 400;
+    throw err;
+  }
 
   const resolved = resolveQualificationRules(newRules, {
     base: STANDARD_QUALIFICATION_DEFAULTS,
@@ -1186,17 +1252,59 @@ export async function saveCompetitorRules(sql, competitorId, newRules = {}) {
     early_stop_pages: resolved.early_stop_pages
   };
 
-  const [updated] = await sql`
-    UPDATE competitor_profiles
-    SET 
-      metadata = (CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END) || jsonb_build_object('qualification_rules', ${JSON.stringify(sanitizedRules)}::jsonb),
-      updated_at = NOW()
-    WHERE id = ${numericId}
-    RETURNING id, username, metadata->'qualification_rules' AS rules;
-  `;
+  return await runInTx(sql, async (tx) => {
+    const [profile] = await tx`
+      SELECT id, username
+      FROM competitor_profiles
+      WHERE id = ${numericId}
+      LIMIT 1;
+    `;
+    if (requireWorkspaceMembership && !profile) {
+      const err = new Error(`Competitor #${numericId} not found.`);
+      err.status = 404;
+      throw err;
+    }
 
-  if (!updated) throw new Error(`Competitor #${numericId} not found.`);
-  return { ok: true, competitor_id: updated.id, username: updated.username, rules: updated.rules };
+    const updatedFolders = await tx`
+      UPDATE folder_competitor_items
+      SET qualification_rules = ${jsonbParam(tx, sanitizedRules)}
+      WHERE workspace_id = ${wid}
+        AND competitor_id = ${numericId}
+      RETURNING folder_id, qualification_rules AS rules;
+    `;
+
+    let updatedWatchlist = [];
+    if (!Array.isArray(updatedFolders) || updatedFolders.length === 0) {
+      updatedWatchlist = await tx`
+        UPDATE workspace_watchlist
+        SET
+          metadata = jsonb_set(
+            CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END,
+            '{qualification_rules}',
+            ${jsonbParam(tx, sanitizedRules)},
+            true
+          ),
+          updated_at = NOW()
+        WHERE workspace_id = ${wid}
+          AND entity_type = 'creator'
+          AND LOWER(LTRIM(BTRIM(entity_key), '@')) = LOWER(LTRIM(BTRIM(${profile?.username || ''}), '@'))
+        RETURNING metadata->'qualification_rules' AS rules;
+      `;
+      if ((!Array.isArray(updatedWatchlist) || updatedWatchlist.length === 0) && requireWorkspaceMembership) {
+        const err = new Error(`Competitor #${numericId} not found in workspace ${wid}.`);
+        err.status = 404;
+        throw err;
+      }
+    }
+
+    return {
+      ok: true,
+      competitor_id: profile?.id ?? numericId,
+      username: profile?.username ?? null,
+      workspace_id: wid,
+      rules: updatedFolders?.[0]?.rules || updatedWatchlist?.[0]?.rules || sanitizedRules
+    };
+  });
 }
 
 
@@ -1261,15 +1369,18 @@ export async function resolveNumericCompetitorId(sql, competitorId) {
 
 
 /**
- * Get registered seed pins for an account along with discovered related candidate counts.
+ * Get registered seed pins for an account along with discovered related candidate counts,
+ * strictly scoped by `workspace_id`.
  */
-export async function getCompetitorSeeds(sql, competitorId) {
+export async function getCompetitorSeeds(sql, competitorId, options = {}) {
+  const wid = resolveCreatorWorkspaceId(options);
   const numericId = await resolveNumericCompetitorId(sql, competitorId);
   if (!numericId || isNaN(numericId)) throw new Error('Valid competitorId is required.');
 
   const rows = await sql`
     SELECT 
       csp.id,
+      csp.workspace_id,
       csp.competitor_id,
       csp.pin_id,
       csp.title,
@@ -1282,8 +1393,19 @@ export async function getCompetitorSeeds(sql, competitorId) {
     FROM competitor_seed_pins csp
     LEFT JOIN candidate_graph_nodes cgn
       ON cgn.seed_pin_id = csp.pin_id
-    WHERE csp.competitor_id = ${numericId}
-    GROUP BY csp.id
+    WHERE csp.workspace_id = ${wid}
+      AND csp.competitor_id = ${numericId}
+    GROUP BY
+      csp.workspace_id,
+      csp.competitor_id,
+      csp.pin_id,
+      csp.id,
+      csp.title,
+      csp.image_url,
+      csp.board_name,
+      csp.save_count,
+      csp.created_at,
+      csp.last_crawled_at
     ORDER BY csp.created_at DESC;
   `;
 
@@ -1293,9 +1415,10 @@ export async function getCompetitorSeeds(sql, competitorId) {
 
 /**
  * Add pin IDs as seeds for a competitor, populating titles and thumbnails from 4-table SSOT if available.
- * Fully atomic, deadlock-free monotonic batch upsert via jsonb_to_recordset.
+ * Fully atomic, deadlock-free monotonic batch upsert via jsonb_to_recordset scoped by `workspace_id`.
  */
-export async function addCompetitorSeeds(sql, competitorId, pinIds = []) {
+export async function addCompetitorSeeds(sql, competitorId, pinIds = [], options = {}) {
+  const wid = resolveCreatorWorkspaceId(options);
   const numericId = await resolveNumericCompetitorId(sql, competitorId);
   if (!numericId || isNaN(numericId)) throw new Error('Valid competitorId is required.');
   if (!Array.isArray(pinIds) || pinIds.length === 0) return { ok: true, added_count: 0 };
@@ -1333,6 +1456,7 @@ export async function addCompetitorSeeds(sql, competitorId, pinIds = []) {
   const seedRecords = cleanIds.map(pid => {
     const meta = metaMap.get(pid);
     return {
+      workspace_id: wid,
       competitor_id: numericId,
       pin_id: pid,
       title: (meta?.title || `Pin #${pid}`).slice(0, 500),
@@ -1345,23 +1469,23 @@ export async function addCompetitorSeeds(sql, competitorId, pinIds = []) {
   await sql`
     INSERT INTO universal_master_pins (pin_id, first_discovered_pillar)
     SELECT x.pin_id, 'creator'
-    FROM jsonb_to_recordset(${JSON.stringify(seedRecords)}::jsonb) AS x(pin_id varchar)
+    FROM jsonb_to_recordset(${jsonbParam(sql, seedRecords)}) AS x(pin_id varchar)
     ON CONFLICT (pin_id) DO NOTHING;
   `;
 
   const inserted = await sql`
-    INSERT INTO competitor_seed_pins (competitor_id, pin_id, title, image_url, board_name, save_count)
+    INSERT INTO competitor_seed_pins (workspace_id, competitor_id, pin_id, title, image_url, board_name, save_count)
     SELECT
-      x.competitor_id, x.pin_id, x.title, x.image_url, x.board_name, x.save_count
-    FROM jsonb_to_recordset(${JSON.stringify(seedRecords)}::jsonb) AS x(
-      competitor_id int, pin_id varchar, title text, image_url text, board_name varchar, save_count bigint
+      x.workspace_id, x.competitor_id, x.pin_id, x.title, x.image_url, x.board_name, x.save_count
+    FROM jsonb_to_recordset(${jsonbParam(sql, seedRecords)}) AS x(
+      workspace_id int, competitor_id int, pin_id varchar, title text, image_url text, board_name varchar, save_count bigint
     )
-    ON CONFLICT (competitor_id, pin_id) DO UPDATE SET
+    ON CONFLICT (workspace_id, competitor_id, pin_id) DO UPDATE SET
       title = CASE WHEN EXCLUDED.title <> '' AND EXCLUDED.title NOT LIKE 'Pin #%' THEN EXCLUDED.title ELSE competitor_seed_pins.title END,
       image_url = COALESCE(EXCLUDED.image_url, competitor_seed_pins.image_url),
       board_name = COALESCE(EXCLUDED.board_name, competitor_seed_pins.board_name),
       save_count = GREATEST(competitor_seed_pins.save_count, EXCLUDED.save_count)
-    RETURNING id;
+    RETURNING pin_id;
   `;
 
   return { ok: true, added_count: inserted.length };
@@ -1369,9 +1493,10 @@ export async function addCompetitorSeeds(sql, competitorId, pinIds = []) {
 
 
 /**
- * Delete a seed pin (or multiple seed pins) and orphan-safely prune associated graph edges.
+ * Delete a seed pin (or multiple seed pins) in `workspace_id` and orphan-safely prune associated graph edges.
  */
-export async function deleteCompetitorSeed(sql, competitorId, pinId) {
+export async function deleteCompetitorSeed(sql, competitorId, pinId, options = {}) {
+  const wid = resolveCreatorWorkspaceId(options);
   const numericId = await resolveNumericCompetitorId(sql, competitorId);
   if (!numericId || isNaN(numericId)) throw new Error('Valid competitorId is required.');
   const pins = Array.isArray(pinId)
@@ -1381,7 +1506,9 @@ export async function deleteCompetitorSeed(sql, competitorId, pinId) {
 
   await sql`
     DELETE FROM competitor_seed_pins 
-    WHERE competitor_id = ${numericId} AND pin_id = ANY(${pins});
+    WHERE workspace_id = ${wid}
+      AND competitor_id = ${numericId}
+      AND pin_id = ANY(${pins});
   `;
   // Only delete candidate_graph_nodes edges if no cluster_seeds or remaining competitor_seed_pins reference them
   await pruneOrphanCandidateGraphNodes(sql, pins);
@@ -1391,14 +1518,15 @@ export async function deleteCompetitorSeed(sql, competitorId, pinId) {
 
 
 /**
- * Get active Global Pin Qualification Rules from app_settings (key = 'pin_qualification_rules')
+ * Get active Pin Qualification Rules from workspace-scoped `workspace_settings.qualification_rules`.
  */
 export async function getQualificationRules(sql, options = {}) {
+  const wid = resolveCreatorWorkspaceId(options);
   try {
     const [row] = await sql`
-      SELECT value AS rules, updated_at
-      FROM app_settings
-      WHERE key = ${GLOBAL_QUALIFICATION_RULES_KEY}
+      SELECT qualification_rules AS rules, updated_at
+      FROM workspace_settings
+      WHERE workspace_id = ${wid}
       LIMIT 1;
     `;
     const parsedRules = typeof row?.rules === 'string'
@@ -1407,7 +1535,8 @@ export async function getQualificationRules(sql, options = {}) {
     if (parsedRules && typeof parsedRules === 'object') {
       const resolved = resolveQualificationRules(parsedRules, { base: DEFAULT_QUALIFICATION_RULES });
       return {
-        id: 1,
+        id: wid,
+        workspace_id: wid,
         tier1_min_saves: resolved.tier1_min_saves,
         tier2_min_repins: resolved.tier2_min_repins,
         tier2_min_velocity: resolved.tier2_min_velocity,
@@ -1427,15 +1556,20 @@ export async function getQualificationRules(sql, options = {}) {
   } catch (err) {
     if (options.throwOnError) throw err;
   }
-  return { ...DEFAULT_QUALIFICATION_RULES, cron_enabled: true };
+  return { ...DEFAULT_QUALIFICATION_RULES, id: wid, workspace_id: wid, cron_enabled: true };
 }
 
 
 /**
- * Update and persist Global Pin Qualification Rules in app_settings (key = 'pin_qualification_rules')
+ * Update and persist Pin Qualification Rules in workspace-scoped `workspace_settings.qualification_rules`.
  */
-export async function updateQualificationRules(sql, rules = {}) {
-  const current = await getQualificationRules(sql);
+export async function updateQualificationRules(sql, rules = {}, options = {}) {
+  const wid = resolveCreatorWorkspaceId(
+    (options && (options.workspaceId !== undefined || options.workspace_id !== undefined))
+      ? options
+      : (rules?.workspaceId ?? rules?.workspace_id ?? options)
+  );
+  const current = await getQualificationRules(sql, { workspaceId: wid });
   const resolved = resolveQualificationRules(rules, {
     base: current,
     minVelocityFloor: 0.1
@@ -1458,16 +1592,16 @@ export async function updateQualificationRules(sql, rules = {}) {
   };
 
   const [updated] = await sql`
-    INSERT INTO app_settings (key, value, updated_at)
+    INSERT INTO workspace_settings (workspace_id, qualification_rules, updated_at)
     VALUES (
-      ${GLOBAL_QUALIFICATION_RULES_KEY},
-      ${JSON.stringify(sanitizedRules)}::jsonb,
+      ${wid},
+      ${jsonbParam(sql, sanitizedRules)},
       NOW()
     )
-    ON CONFLICT (key) DO UPDATE SET
-      value = EXCLUDED.value,
+    ON CONFLICT (workspace_id) DO UPDATE SET
+      qualification_rules = EXCLUDED.qualification_rules,
       updated_at = NOW()
-    RETURNING value AS rules, updated_at;
+    RETURNING qualification_rules AS rules, updated_at;
   `;
 
   const savedObj = typeof updated?.rules === 'string'
@@ -1475,7 +1609,8 @@ export async function updateQualificationRules(sql, rules = {}) {
     : updated?.rules;
 
   return {
-    id: 1,
+    id: wid,
+    workspace_id: wid,
     ...sanitizedRules,
     ...(savedObj && typeof savedObj === 'object' ? savedObj : {}),
     master_ingest_enabled: masterEnabled,

@@ -429,7 +429,7 @@ export async function getDomainDeepDossier(sql, rawDomain, { folderId = null, ke
       WHERE (ump.clean_domain = ${cleanDomain} OR (${isOrganicVault}::boolean AND (ump.clean_domain IS NULL OR LOWER(TRIM(ump.clean_domain)) IN ('', 'uploaded by user', 'uploaded-by-user', 'organic'))))
         AND NOT EXISTS (
           SELECT 1 FROM keyword_ignored_pins kip
-          WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+          WHERE kip.workspace_id = COALESCE(${wid}::int, 1) AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
         )
         AND (${fId}::int IS NULL OR ksp.keyword_id IN (SELECT keyword_id FROM keyword_folder_items WHERE folder_id = ${fId}))
         AND (${kId}::int IS NULL OR ksp.keyword_id = ${kId})
@@ -498,7 +498,7 @@ export async function getDomainDeepDossier(sql, rawDomain, { folderId = null, ke
                     WHERE ksp_ws.pin_id = ump.pin_id AND kf_ws.workspace_id = ${wid}
                       AND NOT EXISTS (
                         SELECT 1 FROM keyword_ignored_pins kip_ws
-                        WHERE kip_ws.keyword_id = ksp_ws.keyword_id AND kip_ws.pin_id = ksp_ws.pin_id
+                        WHERE kip_ws.workspace_id = kf_ws.workspace_id AND kip_ws.keyword_id = ksp_ws.keyword_id AND kip_ws.pin_id = ksp_ws.pin_id
                       )
                   )
                   OR EXISTS (
@@ -1261,7 +1261,7 @@ export async function getDomainDeepDossier(sql, rawDomain, { folderId = null, ke
           ))
           AND NOT EXISTS (
             SELECT 1 FROM keyword_ignored_pins kip
-            WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+            WHERE kip.workspace_id = COALESCE(${wid}::int, 1) AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
           )
         GROUP BY 1, 2
         ORDER BY 3 DESC

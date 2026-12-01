@@ -8,7 +8,7 @@
  * 4. queryGuidedCapsules: Global Guided Search Capsules
  * 5. queryBreakoutCreators: Breakout Creators with Historical Delta Fallbacks & Top 3 Driver Pins
  * 6. queryWinnersAndDomains: PinArchive 24h Winners & Domain Arbitrage Leaders
- * 7. queryKPIs: Executive 24h Pulse KPI Telemetry from mv_pulse_24h_summary with fallback
+ * 7. queryKPIs: Executive 24h Pulse KPI Telemetry (strictly workspace & folder scoped live SQL)
  *
  * // [INVARIANT: CENTRAL-HUB-SKELETAL-COMPACTION]
  * // [INVARIANT: ZERO-HUB-SNAPSHOTS]
@@ -79,7 +79,7 @@ export async function queryActiveSerp(sql, folderIdNum, workspaceId = 1) {
         AND ksp.rank_position >= 1
         AND NOT EXISTS (
           SELECT 1 FROM keyword_ignored_pins kip
-          WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+          WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
         )
         AND (
           (${folderIdNum}::int IS NULL AND EXISTS (
@@ -254,7 +254,7 @@ export async function queryVaultAndVacuum(sql, folderIdNum, _env, wid = 1) {
         AND ksp.displaced_date >= CURRENT_DATE - 7
         AND NOT EXISTS (
           SELECT 1 FROM keyword_ignored_pins kip
-          WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+          WHERE kip.workspace_id = ${safeWid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
         )
         AND (
           (${folderIdNum}::int IS NULL AND EXISTS (
@@ -288,7 +288,7 @@ export async function queryVaultAndVacuum(sql, folderIdNum, _env, wid = 1) {
           AND (ump.last_scraped_at >= NOW() - INTERVAL '48 hours' OR ump.updated_at >= NOW() - INTERVAL '48 hours')
           AND NOT EXISTS (
             SELECT 1 FROM keyword_ignored_pins kip
-            WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+            WHERE kip.workspace_id = ${safeWid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
           )
           AND (
             (${folderIdNum}::int IS NULL AND EXISTS (
@@ -735,7 +735,7 @@ export async function queryWinnersAndDomains(sql, wid = 1, folderIdNum = null) {
             AND (${safeFid}::int IS NULL OR kfi_ws.folder_id = ${safeFid}::int)
             AND NOT EXISTS (
               SELECT 1 FROM keyword_ignored_pins kip
-              WHERE kip.keyword_id = ksp_ws.keyword_id AND kip.pin_id = ksp_ws.pin_id
+              WHERE kip.workspace_id = ${safeWid} AND kip.keyword_id = ksp_ws.keyword_id AND kip.pin_id = ksp_ws.pin_id
             )
         )
         OR EXISTS (
@@ -803,7 +803,7 @@ export async function queryWinnersAndDomains(sql, wid = 1, folderIdNum = null) {
               AND (${safeFid}::int IS NULL OR kfi_s.folder_id = ${safeFid}::int)
               AND NOT EXISTS (
                 SELECT 1 FROM keyword_ignored_pins kip_s
-                WHERE kip_s.keyword_id = ksp_s.keyword_id AND kip_s.pin_id = ksp_s.pin_id
+                WHERE kip_s.workspace_id = kf_s.workspace_id AND kip_s.keyword_id = ksp_s.keyword_id AND kip_s.pin_id = ksp_s.pin_id
               )
               AND REGEXP_REPLACE(LOWER(BTRIM(COALESCE(ump_s.clean_domain, ''))), '^www\\.', '') = dir.domain
           )
@@ -859,7 +859,7 @@ export async function queryKPIs(sql, folderIdNum = null, wid = 1) {
         AND (${safeFid}::int IS NULL OR kfi.folder_id = ${safeFid}::int)
         AND NOT EXISTS (
           SELECT 1 FROM keyword_ignored_pins kip
-          WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+          WHERE kip.workspace_id = kf.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
         )
       UNION
       SELECT DISTINCT ctp.pin_id

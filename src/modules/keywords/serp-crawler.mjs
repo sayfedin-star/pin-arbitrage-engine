@@ -20,6 +20,7 @@ import { calculateDailyVelocity, isRepinHydrationJump } from '../../lib/math.mjs
 import { sanitizeVisualAnnotations } from '../../domain/pin-intelligence.mjs';
 import { invalidateGlobalPulseCache } from '../../lib/cache-registry.mjs';
 import { safeWaitUntil } from '../../http/security-and-response.mjs';
+import { jsonbParam } from '../../db/client.mjs';
 import { ingestPinsBatch } from '../pins/repository.mjs';
 import {
   safeNormalizeMetadata,
@@ -194,9 +195,25 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
 
     // Phase 2 Tombstone Architecture: Pre-fetch Ignored Pins Registry to accurately gate paging quota
     const ignoredPinRows = await sql`
-      SELECT pin_id
-      FROM keyword_ignored_pins
-      WHERE keyword_id = ${kid};
+      SELECT DISTINCT kip.pin_id
+      FROM keyword_ignored_pins kip
+      WHERE kip.keyword_id = ${kid}
+        AND (
+          kip.workspace_id = ${effectiveWorkspaceId}
+          OR EXISTS (SELECT 1 FROM keyword_folder_items kfi_any WHERE kfi_any.keyword_id = ${kid})
+        )
+        AND NOT EXISTS (
+          SELECT 1
+          FROM keyword_folder_items kfi_a
+          JOIN keyword_folders kf_a ON kf_a.id = kfi_a.folder_id
+          WHERE kfi_a.keyword_id = ${kid}
+            AND NOT EXISTS (
+              SELECT 1 FROM keyword_ignored_pins kip_a
+              WHERE kip_a.workspace_id = kf_a.workspace_id
+                AND kip_a.keyword_id = ${kid}
+                AND kip_a.pin_id = kip.pin_id
+            )
+        );
     `;
     const ignoredPinSet = new Set(ignoredPinRows.map(r => String(r.pin_id)));
 
@@ -1168,7 +1185,7 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
           u.rank_position,
           u.crawled_at::timestamptz,
           NOW()
-        FROM jsonb_to_recordset(${JSON.stringify(hubSerpPayload)}::jsonb) AS u(
+        FROM jsonb_to_recordset(${jsonbParam(db, hubSerpPayload)}) AS u(
           pin_id text,
           rank_position int,
           prev_rank_position int,
@@ -1178,9 +1195,28 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
           SELECT 1 FROM universal_master_pins ump
           WHERE ump.pin_id = u.pin_id
         )
-        AND NOT EXISTS (
-          SELECT 1 FROM keyword_ignored_pins kip
-          WHERE kip.keyword_id = ${kid} AND kip.pin_id = u.pin_id
+        AND NOT (
+          EXISTS (
+            SELECT 1 FROM keyword_ignored_pins kip
+            WHERE kip.keyword_id = ${kid}
+              AND kip.pin_id = u.pin_id
+              AND (
+                kip.workspace_id = ${effectiveWorkspaceId}
+                OR EXISTS (SELECT 1 FROM keyword_folder_items kfi_any WHERE kfi_any.keyword_id = ${kid})
+              )
+          )
+          AND NOT EXISTS (
+            SELECT 1
+            FROM keyword_folder_items kfi_a
+            JOIN keyword_folders kf_a ON kf_a.id = kfi_a.folder_id
+            WHERE kfi_a.keyword_id = ${kid}
+              AND NOT EXISTS (
+                SELECT 1 FROM keyword_ignored_pins kip_a
+                WHERE kip_a.workspace_id = kf_a.workspace_id
+                  AND kip_a.keyword_id = ${kid}
+                  AND kip_a.pin_id = u.pin_id
+              )
+          )
         )
         ORDER BY u.pin_id ASC
         ON CONFLICT (keyword_id, pin_id) DO UPDATE SET
@@ -1242,9 +1278,28 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
           WHERE keyword_id = ${kid}
             AND is_displaced = FALSE
             AND NOT (pin_id = ANY(${pinIds}))
-            AND NOT EXISTS (
-              SELECT 1 FROM keyword_ignored_pins kip
-              WHERE kip.keyword_id = ${kid} AND kip.pin_id = keyword_serp_positions.pin_id
+            AND NOT (
+              EXISTS (
+                SELECT 1 FROM keyword_ignored_pins kip
+                WHERE kip.keyword_id = ${kid}
+                  AND kip.pin_id = keyword_serp_positions.pin_id
+                  AND (
+                    kip.workspace_id = ${effectiveWorkspaceId}
+                    OR EXISTS (SELECT 1 FROM keyword_folder_items kfi_any WHERE kfi_any.keyword_id = ${kid})
+                  )
+              )
+              AND NOT EXISTS (
+                SELECT 1
+                FROM keyword_folder_items kfi_a
+                JOIN keyword_folders kf_a ON kf_a.id = kfi_a.folder_id
+                WHERE kfi_a.keyword_id = ${kid}
+                  AND NOT EXISTS (
+                    SELECT 1 FROM keyword_ignored_pins kip_a
+                    WHERE kip_a.workspace_id = kf_a.workspace_id
+                      AND kip_a.keyword_id = ${kid}
+                      AND kip_a.pin_id = keyword_serp_positions.pin_id
+                  )
+              )
             );
         `);
       } else if (pinIds.length > 0) {
@@ -1259,7 +1314,7 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
         )
         SELECT
           u.keyword_id, u.term, u.display_label, u.score, u.dominant_color, u.display_order, NOW()
-        FROM jsonb_to_recordset(${JSON.stringify(preparedGuides)}::jsonb) AS u(
+        FROM jsonb_to_recordset(${jsonbParam(db, preparedGuides)}) AS u(
           keyword_id int,
           term text,
           display_label text,
@@ -1292,7 +1347,7 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
         crawl_lease_token = CASE WHEN ${skipLeaseRelease} THEN crawl_lease_token ELSE NULL END,
         crawl_lease_until = CASE WHEN ${skipLeaseRelease} THEN crawl_lease_until ELSE NULL END,
         updated_at = NOW(),
-        metadata = ${JSON.stringify(updatedMetadata)}::jsonb
+        metadata = ${jsonbParam(db, updatedMetadata)}
       WHERE id = ${kid}
         AND crawl_lease_token = ${effectiveToken}::uuid;
     `);

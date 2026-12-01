@@ -13,7 +13,7 @@
 
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { fileURLToPath } from 'node:url';
-import { createSqlClient, withDbRetry } from '../src/db/client.mjs';
+import { createSqlClient, withDbRetry, jsonbParam } from '../src/db/client.mjs';
 import {
   CANONICAL_FINGERPRINT,
   sleep,
@@ -1078,7 +1078,7 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
           saves = x.saves,
           save_rate = x.save_rate,
           daily_velocity = x.daily_velocity
-        FROM jsonb_to_recordset(${JSON.stringify(enrichedBatch)}::jsonb) AS x(
+        FROM jsonb_to_recordset(${jsonbParam(dbSql, enrichedBatch)}) AS x(
           seed_pin_id text, candidate_pin_id text, repins bigint, saves bigint, save_rate numeric, daily_velocity numeric
         )
         WHERE cgn.seed_pin_id = x.seed_pin_id 
@@ -1496,9 +1496,9 @@ async function crawlSeed(seed, { signal = null } = {}) {
       ${authoritativeCandidateCounts.fresh_candidate_count},
       ${productCount},
       ${commercialGapRatio},
-      ${JSON.stringify(centroids)},
-      ${JSON.stringify(activeHighSaveTokens)},
-      ${utilitySnapshot ? JSON.stringify(utilitySnapshot) : null},
+      ${jsonbParam(sql, centroids)},
+      ${jsonbParam(sql, activeHighSaveTokens)},
+      ${utilitySnapshot ? jsonbParam(sql, utilitySnapshot) : null},
       NOW()
     );
   `;
@@ -1513,14 +1513,14 @@ async function crawlSeed(seed, { signal = null } = {}) {
     const capChunkSize = 50;
     for (let i = 0; i < allCapsules.length; i += capChunkSize) {
       const chunk = allCapsules.slice(i, i + capChunkSize);
-      const capPayload = JSON.stringify(chunk.map((cap) => ({
+      const capRows = chunk.map((cap) => ({
         seed_pin_id: String(cap.seed_pin_id || pinId),
         query_term: String(cap.query_term || ''),
         normalized_query: String(cap.normalized_query || ''),
         image_url: cap.image_url || '',
         search_url: cap.search_url || '',
         node_id: cap.node_id || ''
-      })));
+      }));
 
       await sqlWithRetry(() => sql`
         INSERT INTO seed_guided_search_capsules (
@@ -1530,7 +1530,7 @@ async function crawlSeed(seed, { signal = null } = {}) {
           x.seed_pin_id, x.query_term, x.normalized_query, x.image_url, x.search_url, x.node_id, NOW()
         FROM (
           SELECT *
-          FROM jsonb_to_recordset(${capPayload}::jsonb) AS raw(
+          FROM jsonb_to_recordset(${jsonbParam(sql, capRows)}) AS raw(
             seed_pin_id text,
             query_term text,
             normalized_query text,

@@ -15,16 +15,12 @@ import {
   parsePositiveWorkspaceId,
   resolveActivePinterestCookie
 } from '../workspaces/context.mjs';
+import { jsonbParam } from '../../db/client.mjs';
 import { assertKeywordInWorkspace } from './displaced-and-tombstones.mjs';
 
 const MIN_SERP_QUOTA = 10;
 const MAX_SERP_QUOTA = 2000;
 const DEFAULT_SERP_QUOTA = 50;
-
-function getKeywordSettingsStorageKey(workspaceId = DEFAULT_WORKSPACE_ID) {
-  const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
-  return wid === DEFAULT_WORKSPACE_ID ? 'keyword_crawl_settings' : `keyword_crawl_settings_ws_${wid}`;
-}
 
 /**
  * Clamps a SERP pin target count into [10, 2000], returning fallback if non-finite/non-positive.
@@ -81,7 +77,6 @@ export function resolveEffectiveSerpQuota({
  */
 export async function getAppSettings(sql, { workspaceId = DEFAULT_WORKSPACE_ID, env = null } = {}) {
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
-  const storageKey = getKeywordSettingsStorageKey(wid);
   const defaultSettings = {
     workspace_id: wid,
     enable_serp_harvest: true,
@@ -107,22 +102,21 @@ export async function getAppSettings(sql, { workspaceId = DEFAULT_WORKSPACE_ID, 
   let kwSettings = {};
   if (sql && typeof sql === 'function') {
     try {
-      const rows = wid === DEFAULT_WORKSPACE_ID
-        ? await sql`SELECT key, value, updated_at FROM app_settings WHERE key = ${storageKey};`
-        : await sql`
-            SELECT key, value, updated_at
-            FROM app_settings
-            WHERE key IN (${storageKey}, 'keyword_crawl_settings')
-            ORDER BY CASE WHEN key = ${storageKey} THEN 0 ELSE 1 END ASC;
-          `;
-      for (const r of (rows || [])) {
-        if (r?.value && typeof r.value === 'object') {
-          kwSettings = r.value;
-          break;
-        }
+      const rows = await sql`
+        SELECT keyword_settings, updated_at
+        FROM workspace_settings
+        WHERE workspace_id = ${wid}
+        LIMIT 1;
+      `;
+      const rawVal = rows?.[0]?.keyword_settings ?? rows?.[0]?.value;
+      const parsedVal = typeof rawVal === 'string'
+        ? (() => { try { return JSON.parse(rawVal); } catch (_) { return null; } })()
+        : rawVal;
+      if (parsedVal && typeof parsedVal === 'object') {
+        kwSettings = parsedVal;
       }
     } catch (err) {
-      console.warn('[Settings] Failed reading app_settings from DB:', err.message);
+      console.warn('[Settings] Failed reading workspace_settings.keyword_settings from DB:', err.message);
     }
   }
 
@@ -155,7 +149,6 @@ export async function getAppSettings(sql, { workspaceId = DEFAULT_WORKSPACE_ID, 
  */
 export async function updateAppSettings(sql, newSettings = {}, { workspaceId = DEFAULT_WORKSPACE_ID, env = null } = {}) {
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
-  const storageKey = getKeywordSettingsStorageKey(wid);
   const current = await getAppSettings(sql, { workspaceId: wid, env });
 
   const {
@@ -209,10 +202,10 @@ export async function updateAppSettings(sql, newSettings = {}, { workspaceId = D
   const runInTx = async (fn) => (typeof sql?.begin === 'function' ? sql.begin(fn) : fn(sql));
   await runInTx(async (tx) => {
     await tx`
-      INSERT INTO app_settings (key, value, updated_at)
-      VALUES (${storageKey}, ${JSON.stringify(merged)}::jsonb, NOW())
-      ON CONFLICT (key) DO UPDATE SET
-        value = EXCLUDED.value,
+      INSERT INTO workspace_settings (workspace_id, keyword_settings, updated_at)
+      VALUES (${wid}, ${jsonbParam(tx, merged)}, NOW())
+      ON CONFLICT (workspace_id) DO UPDATE SET
+        keyword_settings = EXCLUDED.keyword_settings,
         updated_at = NOW();
     `;
 

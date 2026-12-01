@@ -11,6 +11,7 @@ import {
   calculateDailyVelocity,
   calculateRollingGainsFromSnapshots
 } from '../../lib/math.mjs';
+import { jsonbParam } from '../../db/client.mjs';
 
 /**
  * Verifies whether a pin belongs to the caller's workspace across all workspace-scoped
@@ -65,10 +66,8 @@ export async function assertPinInWorkspace(sql, pinId, workspaceId) {
       JOIN campaign_pin_graph_seeds cpgs ON cpgs.seed_pin_id = cgn.seed_pin_id
       WHERE cgn.candidate_pin_id = ${cleanPinId}
       UNION
-      SELECT DISTINCT kf.workspace_id AS wid
+      SELECT DISTINCT csp.workspace_id AS wid
       FROM competitor_seed_pins csp
-      JOIN folder_competitor_items fci ON fci.competitor_id = csp.competitor_id
-      JOIN keyword_folders kf ON kf.id = fci.folder_id
       WHERE csp.pin_id = ${cleanPinId}
     )
     SELECT
@@ -218,7 +217,7 @@ export async function reconcilePinMetricsAfterSnapshotDelete({ sql, pinId }) {
       SET
         daily_save_velocity = u.daily_save_velocity,
         daily_repin_velocity = u.daily_repin_velocity
-      FROM jsonb_to_recordset(${JSON.stringify(updateBatch)}::jsonb) AS u(
+      FROM jsonb_to_recordset(${jsonbParam(sql, updateBatch)}) AS u(
         recorded_date date,
         daily_save_velocity numeric,
         daily_repin_velocity numeric

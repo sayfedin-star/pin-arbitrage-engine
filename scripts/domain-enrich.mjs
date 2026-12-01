@@ -6,7 +6,7 @@
  * Unified Global Domain Intelligence CLI Engine:
  *   --mode=whois  -> Multi-tier RDAP / Port-43 WHOIS / CT Log domain age verification
  *   --mode=ads    -> IAB ads.txt & publisher monetization network classification
- *   --mode=rollup -> Recompute domain_intelligence_rollup + refresh mv_pulse_24h_summary
+ *   --mode=rollup -> Recompute domain_intelligence_rollup
  *   --mode=all    -> Execute whois -> ads -> rollup sequentially
  */
 
@@ -291,41 +291,12 @@ export async function runDomainAdsEnrich(sql, {
 }
 
 /**
- * Mode `rollup`: Recompute domain_intelligence_rollup and refresh mv_pulse_24h_summary
+ * Mode `rollup`: Recompute domain_intelligence_rollup
  */
 export async function runDomainRollupRefresh(sql) {
   console.log('[DomainRollup] Starting domain intelligence rollup refresh...');
   const startTime = Date.now();
   const res = await refreshDomainIntelligenceRollup(sql);
-
-  let mvRefreshed = false;
-  try {
-    console.log('[DomainRollup] Refreshing mv_pulse_24h_summary (concurrent mode)...');
-    await sql`REFRESH MATERIALIZED VIEW CONCURRENTLY public.mv_pulse_24h_summary;`;
-    mvRefreshed = true;
-    console.log('[DomainRollup] Successfully refreshed mv_pulse_24h_summary.');
-  } catch (err) {
-    const msg = String(err?.message || '');
-    if (/has not been populated|cannot refresh.*concurrently|unique index/i.test(msg)) {
-      try {
-        await sql`REFRESH MATERIALIZED VIEW public.mv_pulse_24h_summary;`;
-        mvRefreshed = true;
-        console.log('[DomainRollup] Refreshed mv_pulse_24h_summary (standard fallback mode).');
-      } catch (fallbackErr) {
-        console.warn('[DomainRollup] Notice: mv_pulse_24h_summary standard refresh skipped:', fallbackErr?.message || String(fallbackErr));
-      }
-    } else {
-      console.warn('[DomainRollup] Notice: mv_pulse_24h_summary refresh skipped:', msg);
-    }
-  }
-
-  if (mvRefreshed) {
-    try {
-      await sql`ANALYZE public.mv_pulse_24h_summary;`;
-    } catch (analyzeErr) {
-      console.warn('[DomainRollup] Notice: ANALYZE mv_pulse_24h_summary skipped:', analyzeErr?.message || String(analyzeErr));
-    }
-  }
 
   const elapsed = ((Date.now() - startTime) / 1000).toFixed(2);
   if (!res?.success) {

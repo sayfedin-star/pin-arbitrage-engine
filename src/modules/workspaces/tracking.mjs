@@ -24,6 +24,7 @@ import {
   normalizeFolderLinkKeyword
 } from '../keywords/campaign-enrollment.mjs';
 import { ingestPinsBatch } from '../pins/repository.mjs';
+import { jsonbParam } from '../../db/client.mjs';
 
 const VALID_PIN_GRAPH_SEED_STATUSES = Object.freeze(['queued', 'crawled', 'failed']);
 const VALID_PIN_GRAPH_SEED_SOURCES = Object.freeze(['manual', 'trigger', 'newborn', 'search']);
@@ -631,7 +632,7 @@ export async function listWatchlist(sql, { workspaceId = DEFAULT_WORKSPACE_ID, e
           AND COALESCE(kf.workspace_id, 1) = ${wid}
           AND NOT EXISTS (
             SELECT 1 FROM keyword_ignored_pins kip
-            WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+            WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
           )
         GROUP BY ksp.pin_id, kf.id, kf.name, kf.color
       )
@@ -803,7 +804,7 @@ export async function updateWatchlistItem(sql, {
           UPDATE competitor_profiles
           SET
             tracking_mode = ${mappedCompetitorMode},
-            metadata = (CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END) || ${JSON.stringify({ profile_pulse_only: isPulseOnlyMeta })}::jsonb,
+            metadata = (CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END) || ${jsonbParam(sql, { profile_pulse_only: isPulseOnlyMeta })},
             updated_at = NOW()
           WHERE LOWER(username) = ${cleanHandle};
         `;
@@ -812,7 +813,7 @@ export async function updateWatchlistItem(sql, {
           UPDATE competitor_profiles
           SET
             tracking_mode = ${mappedCompetitorMode},
-            metadata = (CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END) || ${JSON.stringify({ profile_pulse_only: isPulseOnlyMeta })}::jsonb,
+            metadata = (CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END) || ${jsonbParam(sql, { profile_pulse_only: isPulseOnlyMeta })},
             updated_at = NOW()
           WHERE LOWER(username) = ${cleanHandle}
             AND NOT EXISTS (

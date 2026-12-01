@@ -170,7 +170,7 @@ export async function searchMultiEntityAutocomplete(sql, {
                 AND ksp.rank_position >= 1
                 AND NOT EXISTS (
                   SELECT 1 FROM keyword_ignored_pins kip
-                  WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+                  WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
                 )
             ) AS active_pin_count
           FROM tracked_keywords tk
@@ -278,7 +278,7 @@ export async function searchMultiEntityAutocomplete(sql, {
                 WHERE kf_s.workspace_id = ${wid}
                   AND NOT EXISTS (
                     SELECT 1 FROM keyword_ignored_pins kip_s
-                    WHERE kip_s.keyword_id = ksp_s.keyword_id AND kip_s.pin_id = ksp_s.pin_id
+                    WHERE kip_s.workspace_id = kf_s.workspace_id AND kip_s.keyword_id = ksp_s.keyword_id AND kip_s.pin_id = ksp_s.pin_id
                   )
                   AND REGEXP_REPLACE(LOWER(BTRIM(COALESCE(ump_s.clean_domain, ''))), '^www\\.', '') = REGEXP_REPLACE(LOWER(r.domain), '^www\\.', '')
               )

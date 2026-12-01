@@ -11,6 +11,7 @@
  */
 
 import { Semaphore, sanitizeForJsonb } from '../../utils.mjs';
+import { jsonbParam } from '../../db/client.mjs';
 import { CircuitBreakerOpenError } from '../../core/pinterest/client.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { NewbornCookieRouter } from './cookie-router.mjs';
@@ -431,7 +432,6 @@ export async function upsertStagedCandidatesBatch(
     preparedRecords.push(record);
   }
 
-  const candidatesJson = JSON.stringify(sanitizeForJsonb(preparedRecords));
   const runCandidatesRecords = numericRunId !== null
     ? preparedRecords.map((r) => ({
         workspace_id: wid,
@@ -447,9 +447,6 @@ export async function upsertStagedCandidatesBatch(
         golden_score_in_run: Number(r.golden_score ?? 0)
       }))
     : [];
-  const runCandidatesJson = runCandidatesRecords.length > 0
-    ? JSON.stringify(sanitizeForJsonb(runCandidatesRecords))
-    : null;
   const runInTx = async (fn) => (typeof sql.begin === 'function' ? sql.begin(fn) : fn(sql));
 
   await runInTx(async (tx) => {
@@ -497,7 +494,7 @@ export async function upsertStagedCandidatesBatch(
         NULLIF(u.last_polled_at, '')::timestamptz,
         u.profile_id, u.metadata,
         NOW(), NOW(), NOW()
-      FROM jsonb_to_recordset(${candidatesJson}::jsonb) AS u(
+      FROM jsonb_to_recordset(${jsonbParam(tx, preparedRecords)}) AS u(
         workspace_id int, pin_id text, stage text, qualified boolean, first_run_id bigint, last_run_id bigint, folder_id int,
         first_surface text, discovered_surfaces jsonb, seed_query text,
         snowball_parent_pin_id text, snowball_hop int, title text, description text, alt_text text,
@@ -623,7 +620,7 @@ export async function upsertStagedCandidatesBatch(
 
     // Per-harvest writes to newborn_candidate_snapshots retired to eliminate dead tuples / bloat.
 
-    if (runCandidatesJson) {
+    if (runCandidatesRecords.length > 0) {
       await tx`
         INSERT INTO newborn_run_candidates (
           workspace_id, run_id, pin_id, seed_query, matched_queries, surface, surfaces, qualified_in_run, golden_score_in_run, created_at
@@ -639,7 +636,7 @@ export async function upsertStagedCandidatesBatch(
           r.qualified_in_run,
           r.golden_score_in_run,
           NOW()
-        FROM jsonb_to_recordset(${runCandidatesJson}::jsonb) AS r(
+        FROM jsonb_to_recordset(${jsonbParam(tx, runCandidatesRecords)}) AS r(
           workspace_id int,
           run_id bigint,
           pin_id text,
@@ -784,7 +781,7 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
           ${numericFolderId},
           ${numericClusterId},
           ${wid},
-          ${JSON.stringify(cleanSeeds)}::jsonb,
+          ${jsonbParam(sql, cleanSeeds)},
           ${router.effectiveMode},
           NOW()
         )
@@ -837,10 +834,10 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
       }
       lastDbProgressWriteMs = nowTick;
       lastDbProgressStage = stage;
-      const liveTelemetryPatch = sanitizeForJsonb({
+      const liveTelemetryPatch = {
         funnel: { ...funnel },
         ...(runIdeaPage ? { idea_page: runIdeaPage } : {})
-      });
+      };
       await sql`
         UPDATE newborn_runs
         SET
@@ -851,7 +848,7 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
           candidates_discovered = COALESCE(${counters?.candidates_discovered ?? funnel.scrolled_pins}::int, candidates_discovered),
           candidates_qualified = COALESCE(${counters?.candidates_qualified ?? null}::int, candidates_qualified),
           golden_pins_count = COALESCE(${counters?.golden_pins_count ?? null}::int, golden_pins_count),
-          telemetry = COALESCE(telemetry, '{}'::jsonb) || ${JSON.stringify(liveTelemetryPatch)}::jsonb
+          telemetry = COALESCE(telemetry, '{}'::jsonb) || ${jsonbParam(sql, liveTelemetryPatch)}
         WHERE id = ${runRowId};
       `.catch(() => {});
     }
@@ -2127,7 +2124,7 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
                 FROM (
                   SELECT jsonb_array_elements(COALESCE(surfaces_used, '[]'::jsonb)) AS elem
                   UNION
-                  SELECT jsonb_array_elements(${JSON.stringify(uniqueSurfacesExecuted)}::jsonb) AS elem
+                  SELECT jsonb_array_elements(${jsonbParam(sql, uniqueSurfacesExecuted)}) AS elem
                 ) merged_run_surfaces
               ), '[]'::jsonb),
               cookie_mode = ${router.effectiveMode},
@@ -2151,7 +2148,7 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
                   true
                 ),
                 ARRAY['shards', ${shardKey}],
-                ${JSON.stringify(shardSummary)}::jsonb,
+                ${jsonbParam(sql, shardSummary)},
                 true
               )
             WHERE id = ${runRowId};
@@ -2168,7 +2165,7 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
               progress_detail = ${finalProgressDetail},
               progress_pct = 100,
               error_message = NULL,
-              surfaces_used = ${JSON.stringify(uniqueSurfacesExecuted)}::jsonb,
+              surfaces_used = ${jsonbParam(sql, uniqueSurfacesExecuted)},
               cookie_mode = ${router.effectiveMode},
               candidates_discovered = ${funnel.scrolled_pins},
               candidates_qualified = ${qualifiedCount},
@@ -2177,7 +2174,7 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
               auto_watchlisted_count = ${autoWatchlistedCount},
               auto_promoted_count = ${autoPromotedCount},
               snowball_hops_executed = ${snowballHopsExecuted},
-              telemetry = ${JSON.stringify(finalTelemetry)}::jsonb,
+              telemetry = ${jsonbParam(sql, finalTelemetry)},
               completed_at = NOW()
             WHERE id = ${runRowId};
           `.catch(() => {});
@@ -2256,13 +2253,13 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
     const safeErrMsg = redactSecrets(err?.message || 'Unknown harvest error').slice(0, 1000);
     if (sql && typeof sql === 'function' && runRowId !== null) {
       if (isShardMode) {
-        const failedShardPayload = sanitizeForJsonb({
+        const failedShardPayload = {
           shard_index: numericShardIndex,
           shard_total: numericShardTotal,
           status: 'failed',
           error: safeErrMsg,
           failed_at: new Date().toISOString()
-        });
+        };
         const shardKey = String(numericShardIndex);
         await sql`
           UPDATE newborn_runs
@@ -2280,7 +2277,7 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
                 true
               ),
               ARRAY['shards', ${shardKey}],
-              ${JSON.stringify(failedShardPayload)}::jsonb,
+              ${jsonbParam(sql, failedShardPayload)},
               true
             )
           WHERE id = ${runRowId};
@@ -2293,13 +2290,13 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
             progress_stage = 'cancelled',
             progress_detail = 'Cancelled by operator.',
             error_message = NULL,
-            surfaces_used = ${JSON.stringify(Array.from(new Set(surfacesExecuted)))}::jsonb,
+            surfaces_used = ${jsonbParam(sql, Array.from(new Set(surfacesExecuted)))},
             cookie_mode = ${router.effectiveMode},
-            telemetry = ${JSON.stringify(sanitizeForJsonb({
+            telemetry = ${jsonbParam(sql, {
               router: router.getRedactedTelemetry(),
               funnel: { ...funnel },
               stop_reason: 'operator_cancelled'
-            }))}::jsonb,
+            })},
             completed_at = NOW()
           WHERE id = ${runRowId};
         `.catch(() => {});
@@ -2311,13 +2308,13 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
             progress_stage = 'failed',
             progress_detail = ${safeErrMsg},
             error_message = ${safeErrMsg},
-            surfaces_used = ${JSON.stringify(Array.from(new Set(surfacesExecuted)))}::jsonb,
+            surfaces_used = ${jsonbParam(sql, Array.from(new Set(surfacesExecuted)))},
             cookie_mode = ${router.effectiveMode},
-            telemetry = ${JSON.stringify(sanitizeForJsonb({
+            telemetry = ${jsonbParam(sql, {
               router: router.getRedactedTelemetry(),
               funnel: { ...funnel },
               error: safeErrMsg
-            }))}::jsonb,
+            })},
             completed_at = NOW()
           WHERE id = ${runRowId};
         `.catch(() => {});

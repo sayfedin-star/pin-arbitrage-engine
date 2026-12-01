@@ -10,7 +10,7 @@
 
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { sanitizeForJsonb } from '../src/utils.mjs';
+import { jsonbParam } from '../src/db/client.mjs';
 import {
   randomJitterMs,
   sleep,
@@ -211,20 +211,25 @@ export async function crawlSeedPin(competitorId, seedPinId, targetUsername, opti
     await dbSql`
       UPDATE competitor_seed_pins 
       SET last_crawled_at = NOW() 
-      WHERE competitor_id = ${competitorId} AND pin_id = ${String(seedPinId)};
+      WHERE workspace_id = ${workspaceId}
+        AND competitor_id = ${competitorId}
+        AND pin_id = ${String(seedPinId)};
     `;
   }
 
   return totalDiscoveredForSeed;
 }
 
-async function main() {
+async function main(envOverride = process.env, argvOverride = process.argv, options = {}) {
   console.log('================================================================');
   console.log('🚀 Account-Scoped Related Pins & Intersections Crawler Engine');
   console.log('================================================================');
 
   const signal = activeSignal;
-  const { targetPinIdsArg, maxPages, cleanAccount, workspaceId } = parseAccountCrawlerRuntimeConfig(process.env, process.argv);
+  const { targetPinIdsArg, maxPages, cleanAccount, workspaceId } = parseAccountCrawlerRuntimeConfig(envOverride, argvOverride);
+  const wid = (Number.isSafeInteger(Number(workspaceId)) && Number(workspaceId) > 0)
+    ? Number(workspaceId)
+    : 1;
 
   if (!cleanAccount) {
     console.error('[-] FATAL: TARGET_ACCOUNT is required (e.g. TARGET_ACCOUNT=freshmancook or TARGET_ACCOUNT=all)');
@@ -233,7 +238,7 @@ async function main() {
   }
 
   // Hoist Zone-A cookie lookup once outside the seed loop (scoped to requested workspace)
-  const hoistedCookieRes = await resolveNewbornRawCookie(sql, process.env, { workspaceId: workspaceId || 1 }).catch((err) => {
+  const hoistedCookieRes = await resolveNewbornRawCookie(sql, envOverride, { workspaceId: wid }).catch((err) => {
     console.warn(`[!] Zone-A cookie resolution warning: ${redactSecrets(err?.message || String(err))}`);
     return { rawCookie: '' };
   });
@@ -243,7 +248,9 @@ async function main() {
     const accounts = await sql`
       SELECT DISTINCT cp.username
       FROM competitor_profiles cp
-      INNER JOIN competitor_seed_pins csp ON csp.competitor_id = cp.id
+      INNER JOIN competitor_seed_pins csp
+        ON csp.competitor_id = cp.id
+       AND csp.workspace_id = ${wid}
       WHERE COALESCE(cp.activity_status, 'active') NOT IN ('paused', 'archived')
       ORDER BY cp.username ASC;
     `;
@@ -252,15 +259,48 @@ async function main() {
       if (signal?.aborted) break;
       const acctHandle = String(acc.username || '').replace(/^@+/, '').trim().toLowerCase();
       if (!acctHandle) continue;
-      await processSingleAccount(acctHandle, { targetPinIdsArg: '', maxPages, workspaceId, hoistedRawCookie, signal });
+      await processSingleAccount(acctHandle, {
+        targetPinIdsArg: '',
+        maxPages,
+        workspaceId: wid,
+        hoistedRawCookie,
+        signal,
+        env: envOverride,
+        fetchImpl: options.fetchImpl,
+        skipDelay: options.skipDelay
+      });
     }
     return;
   }
 
-  await processSingleAccount(cleanAccount, { targetPinIdsArg, maxPages, workspaceId, hoistedRawCookie, signal });
+  await processSingleAccount(cleanAccount, {
+    targetPinIdsArg,
+    maxPages,
+    workspaceId: wid,
+    hoistedRawCookie,
+    signal,
+    env: envOverride,
+    fetchImpl: options.fetchImpl,
+    skipDelay: options.skipDelay
+  });
 }
 
-async function processSingleAccount(cleanAccount, { targetPinIdsArg = '', maxPages = 2, workspaceId = null, hoistedRawCookie = '', signal = null } = {}) {
+async function processSingleAccount(
+  cleanAccount,
+  {
+    targetPinIdsArg = '',
+    maxPages = 2,
+    workspaceId = null,
+    hoistedRawCookie = '',
+    signal = null,
+    env = process.env,
+    fetchImpl = undefined,
+    skipDelay = false
+  } = {}
+) {
+  const wid = (Number.isSafeInteger(Number(workspaceId)) && Number(workspaceId) > 0)
+    ? Number(workspaceId)
+    : 1;
   // 1. Resolve Competitor Profile
   const [comp] = await sql`
     SELECT id, username, display_name 
@@ -299,7 +339,8 @@ async function processSingleAccount(cleanAccount, { targetPinIdsArg = '', maxPag
     const dbSeeds = await sql`
       SELECT pin_id 
       FROM competitor_seed_pins 
-      WHERE competitor_id = ${competitorId}
+      WHERE workspace_id = ${wid}
+        AND competitor_id = ${competitorId}
       ORDER BY created_at DESC;
     `;
     seedIds = [...new Set(dbSeeds.map(r => String(r.pin_id || '').trim()).filter(Boolean))];
@@ -341,6 +382,7 @@ async function processSingleAccount(cleanAccount, { targetPinIdsArg = '', maxPag
     const seedRecords = cleanSeedIds.map(sid => {
       const meta = metaMap.get(sid);
       return {
+        workspace_id: wid,
         competitor_id: competitorId,
         pin_id: sid,
         title: (meta?.title || `Seed ${sid}`).slice(0, 500),
@@ -355,17 +397,17 @@ async function processSingleAccount(cleanAccount, { targetPinIdsArg = '', maxPag
     await sql`
       INSERT INTO universal_master_pins (pin_id, first_discovered_pillar)
       SELECT x.pin_id, 'creator'
-      FROM jsonb_to_recordset(${JSON.stringify(sanitizeForJsonb(seedRecords))}::jsonb) AS x(pin_id varchar)
+      FROM jsonb_to_recordset(${jsonbParam(sql, seedRecords)}) AS x(pin_id varchar)
       ON CONFLICT (pin_id) DO NOTHING;
     `;
 
     await sql`
-      INSERT INTO competitor_seed_pins (competitor_id, pin_id, title, image_url, board_name, save_count)
-      SELECT x.competitor_id, x.pin_id, x.title, x.image_url, x.board_name, x.save_count
-      FROM jsonb_to_recordset(${JSON.stringify(sanitizeForJsonb(seedRecords))}::jsonb) AS x(
-        competitor_id int, pin_id varchar, title text, image_url text, board_name varchar, save_count bigint
+      INSERT INTO competitor_seed_pins (workspace_id, competitor_id, pin_id, title, image_url, board_name, save_count)
+      SELECT x.workspace_id, x.competitor_id, x.pin_id, x.title, x.image_url, x.board_name, x.save_count
+      FROM jsonb_to_recordset(${jsonbParam(sql, seedRecords)}) AS x(
+        workspace_id int, competitor_id int, pin_id varchar, title text, image_url text, board_name varchar, save_count bigint
       )
-      ON CONFLICT (competitor_id, pin_id) DO UPDATE SET
+      ON CONFLICT (workspace_id, competitor_id, pin_id) DO UPDATE SET
         title = CASE WHEN EXCLUDED.title <> '' AND EXCLUDED.title NOT LIKE 'Seed %' THEN EXCLUDED.title ELSE competitor_seed_pins.title END,
         image_url = COALESCE(EXCLUDED.image_url, competitor_seed_pins.image_url),
         board_name = COALESCE(EXCLUDED.board_name, competitor_seed_pins.board_name),
@@ -386,7 +428,10 @@ async function processSingleAccount(cleanAccount, { targetPinIdsArg = '', maxPag
       await crawlSeedPin(competitorId, sid, username, {
         rawCookie: hoistedRawCookie,
         maxPages,
-        workspaceId: workspaceId || 1,
+        workspaceId: wid,
+        env,
+        fetchImpl,
+        skipDelay,
         signal
       });
     } catch (err) {
@@ -416,7 +461,8 @@ async function processSingleAccount(cleanAccount, { targetPinIdsArg = '', maxPag
     FROM competitor_seed_pins csp
     INNER JOIN competitor_profiles cp ON cp.id = csp.competitor_id
     INNER JOIN candidate_graph_nodes cgn ON cgn.seed_pin_id = csp.pin_id
-    WHERE csp.competitor_id = ${competitorId};
+    WHERE csp.workspace_id = ${wid}
+      AND csp.competitor_id = ${competitorId};
   `;
 
   const totalNodes = Number(retentionRow?.total_nodes || 0);
@@ -438,7 +484,8 @@ async function processSingleAccount(cleanAccount, { targetPinIdsArg = '', maxPag
       SELECT cgn.candidate_pin_id
       FROM competitor_seed_pins csp
       INNER JOIN candidate_graph_nodes cgn ON cgn.seed_pin_id = csp.pin_id
-      WHERE csp.competitor_id = ${competitorId}
+      WHERE csp.workspace_id = ${wid}
+        AND csp.competitor_id = ${competitorId}
       GROUP BY cgn.candidate_pin_id
       HAVING COUNT(DISTINCT cgn.seed_pin_id) >= 2
     ) sub;
@@ -446,6 +493,22 @@ async function processSingleAccount(cleanAccount, { targetPinIdsArg = '', maxPag
   const multiHitHubs = Number(intersectionsRow?.multi_hit_hubs || 0);
   console.log(`  🎯 Multi-Seed Intersections (2+ Seeds): ${multiHitHubs} Hubs`);
   console.log('================================================================\n');
+}
+
+export async function runAccountRelatedCrawler(
+  sqlClient,
+  { env = process.env, argv = process.argv, signal = null, fetchImpl = undefined, skipDelay = true } = {}
+) {
+  const prevSql = sql;
+  const prevSignal = activeSignal;
+  sql = sqlClient;
+  activeSignal = signal;
+  try {
+    return await main(env, argv, { fetchImpl, skipDelay });
+  } finally {
+    sql = prevSql;
+    activeSignal = prevSignal;
+  }
 }
 
 const isDirectRun = Boolean(

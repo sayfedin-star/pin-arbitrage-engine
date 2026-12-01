@@ -20,7 +20,10 @@ import {
   addCompetitorSeeds,
   syncCompetitorProfile,
   trackCompetitor,
-  saveCompetitorRules
+  getCompetitorRules,
+  saveCompetitorRules,
+  getQualificationRules,
+  updateQualificationRules
 } from '../src/modules/creators/competitors-crud.mjs';
 import {
   deriveBrandPreviewAlias,
@@ -30,7 +33,8 @@ import {
 import {
   auditSweepCompetitor,
   quickPulseCreator,
-  deepHarvestCreator
+  deepHarvestCreator,
+  syncFullCreatorCatalog
 } from '../src/modules/creators/creator-harvest-and-archive.mjs';
 import {
   DEFAULT_CREATOR_HUB_SETTINGS
@@ -102,19 +106,21 @@ describe('07. Creator Pruning, Analytics Helpers, Qualification & Metadata Merge
     assert.match(selectCall.sql, /system/i);
   });
 
-  it('guards all 5 competitor_profiles SQL metadata || merges with jsonb_typeof(...) = object', async () => {
+  it('guards all 4 competitor_profiles SQL metadata || merges with jsonb_typeof(...) = object and writes competitor rules to folder_competitor_items', async () => {
     const spySql = createMockSql((q) => {
       if (q.includes('FROM keyword_folders')) return [{ id: 13, workspace_id: 1, name: 'Folder 13' }];
       if (q.includes('SELECT id FROM competitor_profiles WHERE LOWER(username)')) return [];
+      if (q.includes('SELECT id, username') && q.includes('FROM competitor_profiles')) return [{ id: 189, username: 'demo_user' }];
       if (q.includes('SELECT id FROM competitor_profiles')) return [{ id: 189 }];
       if (q.includes('INSERT INTO competitor_profiles')) return [{ id: 189, username: 'demo_user' }];
       if (q.includes('UPDATE competitor_profiles')) return [{ id: 189, username: 'demo_user', rules: {} }];
+      if (q.includes('UPDATE folder_competitor_items')) return [{ folder_id: 13, rules: { tier1_min_saves: 150 } }];
       if (q.includes('SELECT id FROM folder_competitor_items')) return [];
       return [];
     });
 
     await trackCompetitor(spySql, { username: 'demo_user', tracking_mode: 'pulse_only' });
-    await saveCompetitorRules(spySql, 189, { tier1_min_saves: 150 });
+    await saveCompetitorRules(spySql, 189, { tier1_min_saves: 150 }, { workspaceId: 1 });
     await updateCreatorPhase1Metadata(spySql, 189, 'boards_ready', 'run_123');
     await flushCreatorProfilesChunk(spySql, [{
       competitor_id: 189,
@@ -141,13 +147,237 @@ describe('07. Creator Pruning, Analytics Helpers, Qualification & Metadata Merge
     await toggleFolderCreatorTracking(spySql, 13, 'demo_user');
 
     const mergeQueries = spySql.calls.map((c) => c.sql).filter((q) => q.includes('competitor_profiles') && q.includes('||'));
-    assert.equal(mergeQueries.length, 5, `Expected 5 competitor_profiles metadata merge queries, got ${mergeQueries.length}`);
+    assert.equal(mergeQueries.length, 4, `Expected 4 competitor_profiles metadata merge queries, got ${mergeQueries.length}`);
+    assert.ok(
+      spySql.calls.some((c) => c.sql.includes('UPDATE folder_competitor_items') && c.sql.includes('qualification_rules')),
+      'saveCompetitorRules must write folder_competitor_items.qualification_rules instead of competitor_profiles.metadata'
+    );
     for (const q of mergeQueries) {
       assert.match(
         q,
         /CASE\s+WHEN\s+jsonb_typeof\((?:(?:competitor_profiles|cp)\.)?metadata\)\s*=\s*'object'\s+THEN\s+(?:(?:competitor_profiles|cp)\.)?metadata\s+ELSE\s+'\{\}'::jsonb\s+END/i
       );
       assert.equal(/COALESCE\((?:(?:competitor_profiles|cp)\.)?metadata,\s*'\{\}'::jsonb\)\s*\|\|/i.test(q), false);
+    }
+  });
+
+  it('scopes getQualificationRules/updateQualificationRules to workspace_settings, enforces 404 on foreign saveCompetitorRules, and scopes addCompetitorSeeds by workspace_id', async () => {
+    const wsQualStore = new Map();
+    const qualSql = createMockSql((q, vals) => {
+      if (q.includes('SELECT qualification_rules AS rules') && q.includes('FROM workspace_settings')) {
+        const wid = Number(vals[0]);
+        return wsQualStore.has(wid) ? [{ rules: wsQualStore.get(wid), updated_at: '2026-12-01T00:00:00Z' }] : [];
+      }
+      if (q.includes('INSERT INTO workspace_settings') && q.includes('qualification_rules')) {
+        const wid = Number(vals[0]);
+        const rulesObj = JSON.parse(String(vals[1] || '{}'));
+        wsQualStore.set(wid, rulesObj);
+        return [{ rules: rulesObj, updated_at: '2026-12-01T00:00:00Z' }];
+      }
+      return [];
+    });
+
+    await updateQualificationRules(qualSql, { tier1_min_saves: 777 }, { workspaceId: 2 });
+    const ws2Rules = await getQualificationRules(qualSql, { workspaceId: 2 });
+    const ws1Rules = await getQualificationRules(qualSql, { workspaceId: 1 });
+    assert.equal(ws2Rules.tier1_min_saves, 777);
+    assert.equal(ws2Rules.workspace_id, 2);
+    assert.notEqual(ws1Rules.tier1_min_saves, 777, 'WS2 qualification rules must never leak into WS1');
+    assert.equal(qualSql.calls.some((c) => c.sql.includes('app_settings')), false);
+
+    // Foreign workspace saveCompetitorRules & getCompetitorRules -> 404 when requireWorkspaceMembership: true
+    const foreignRuleSql = createMockSql((q) => {
+      if (q.includes('SELECT id, username') && q.includes('FROM competitor_profiles')) return [{ id: 91, username: 'ws1_creator' }];
+      if (q.includes('SELECT id FROM competitor_profiles')) return [{ id: 91 }];
+      if (q.includes('UPDATE folder_competitor_items')) return [];
+      if (q.includes('FROM folder_competitor_items')) return [];
+      if (q.includes('FROM workspace_watchlist')) return [];
+      return [];
+    });
+    await assert.rejects(
+      () => saveCompetitorRules(foreignRuleSql, 91, { tier1_min_saves: 250 }, { workspaceId: 2, requireWorkspaceMembership: true }),
+      (err) => err?.status === 404
+    );
+    await assert.rejects(
+      () => getCompetitorRules(foreignRuleSql, 91, { workspaceId: 2, requireWorkspaceMembership: true }),
+      (err) => err?.status === 404
+    );
+    assert.equal(foreignRuleSql.calls.some((c) => c.sql.includes('UPDATE competitor_profiles')), false);
+
+    // addCompetitorSeeds binds workspace_id and uses composite ON CONFLICT (workspace_id, competitor_id, pin_id)
+    let capturedSeedRecords = [];
+    const scopedSeedSql = createMockSql((q, vals) => {
+      if (/FROM competitor_profiles/i.test(q)) return [{ id: 15 }];
+      if (/INSERT INTO competitor_seed_pins/i.test(q)) {
+        capturedSeedRecords = JSON.parse(String(vals[0] || '[]'));
+        return capturedSeedRecords.map((r) => ({ pin_id: r.pin_id }));
+      }
+      return [];
+    });
+    const addRes = await addCompetitorSeeds(scopedSeedSql, 15, ['1098245059167667976'], { workspaceId: 2 });
+    assert.equal(addRes.added_count, 1);
+    assert.equal(capturedSeedRecords[0]?.workspace_id, 2);
+    const seedInsertCall = scopedSeedSql.calls.find((c) => c.sql.includes('INSERT INTO competitor_seed_pins'));
+    assert.ok(seedInsertCall && seedInsertCall.sql.includes('ON CONFLICT (workspace_id, competitor_id, pin_id)'));
+    assert.ok(seedInsertCall.sql.includes('RETURNING pin_id'));
+
+    // Watchlist-only creator: saveCompetitorRules persists into workspace_watchlist.metadata via jsonb_set & getCompetitorRules reads it back
+    const watchlistRulesStore = new Map([['2:wl_only_creator', {}]]);
+    const wlRuleSql = createMockSql((q, vals) => {
+      if (q.includes('SELECT id, username') && q.includes('FROM competitor_profiles')) {
+        return Number(vals[0]) === 95 ? [{ id: 95, username: 'wl_only_creator' }] : [{ id: 96, username: 'untracked_creator' }];
+      }
+      if (q.includes('SELECT id FROM competitor_profiles')) {
+        return [{ id: Number(vals[0]) }];
+      }
+      if (q.includes('UPDATE folder_competitor_items') || q.includes('FROM folder_competitor_items')) {
+        return [];
+      }
+      if (q.includes('UPDATE workspace_watchlist') && q.includes('jsonb_set')) {
+        const rulesObj = JSON.parse(String(vals[0] || '{}'));
+        const wid = Number(vals[1]);
+        const uname = String(vals[2] || '').toLowerCase();
+        const key = `${wid}:${uname}`;
+        if (!watchlistRulesStore.has(key)) return [];
+        watchlistRulesStore.set(key, rulesObj);
+        return [{ rules: rulesObj }];
+      }
+      if (q.includes("metadata->'qualification_rules'") && q.includes('FROM workspace_watchlist')) {
+        const wid = Number(vals[0]);
+        const uname = String(vals[1] || '').toLowerCase();
+        const key = `${wid}:${uname}`;
+        if (!watchlistRulesStore.has(key)) return [];
+        return [{ rules: watchlistRulesStore.get(key) }];
+      }
+      return [];
+    });
+
+    const wlSaved = await saveCompetitorRules(wlRuleSql, 95, { tier1_min_saves: 420 }, { workspaceId: 2, requireWorkspaceMembership: true });
+    assert.equal(wlSaved.ok, true);
+    assert.equal(wlSaved.rules.tier1_min_saves, 420);
+    assert.ok(
+      wlRuleSql.calls.some((c) => c.sql.includes('UPDATE workspace_watchlist') && c.sql.includes('jsonb_set') && c.values.includes(2)),
+      'Watchlist-only saveCompetitorRules must persist into workspace_watchlist.metadata via jsonb_set'
+    );
+    assert.equal(wlRuleSql.calls.some((c) => c.sql.includes('UPDATE competitor_profiles')), false);
+
+    const wlLoaded = await getCompetitorRules(wlRuleSql, 95, { workspaceId: 2, requireWorkspaceMembership: true });
+    assert.equal(wlLoaded.rules.tier1_min_saves, 420);
+    await assert.rejects(
+      () => saveCompetitorRules(wlRuleSql, 96, { tier1_min_saves: 420 }, { workspaceId: 2, requireWorkspaceMembership: true }),
+      (err) => err?.status === 404
+    );
+    await assert.rejects(
+      () => getCompetitorRules(wlRuleSql, 96, { workspaceId: 2, requireWorkspaceMembership: true }),
+      (err) => err?.status === 404
+    );
+
+    // syncFullCreatorCatalog, deepHarvestCreator, and POST /api/creators/sync-pins forward workspaceId: 2 into qualification rule queries
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = async (url) => {
+      const u = String(url || '');
+      if (u.includes('UserResource')) {
+        return new Response(JSON.stringify({
+          resource_response: {
+            status: 'success',
+            data: {
+              username: 'ws2_creator',
+              full_name: 'WS2 Creator',
+              profile_reach: 12000,
+              profile_views: 50000,
+              monthly_views: 50000,
+              follower_count: 800,
+              pin_count: 10,
+              board_count: 1
+            }
+          }
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      return new Response(JSON.stringify({
+        resource_response: { status: 'success', data: [] }
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    };
+    try {
+      const makeForwardSql = () => createMockSql((q) => {
+        if (q.includes('FROM competitor_profiles')) {
+          return [{
+            id: 77,
+            username: 'ws2_creator',
+            is_active: true,
+            account_type: 'competitor',
+            monthly_reach: 12000,
+            profile_views: 50000,
+            total_pins: 10,
+            total_boards: 1,
+            metadata: {}
+          }];
+        }
+        if (q.includes('INSERT INTO competitor_profiles')) {
+          return [{
+            id: 77,
+            username: 'ws2_creator',
+            monthly_reach: 12000,
+            profile_views: 50000,
+            total_pins: 10,
+            total_boards: 1
+          }];
+        }
+        if (q.includes('FROM competitor_boards')) {
+          return [{ board_id: 'b1', name: 'Board 1', url: '/ws2_creator/board-1/', metadata: {} }];
+        }
+        if (q.includes('SELECT qualification_rules AS rules') && q.includes('FROM workspace_settings')) {
+          return [{ rules: { tier1_min_saves: 333, master_ingest_enabled: false }, updated_at: '2026-12-01T00:00:00Z' }];
+        }
+        if (q.includes('FROM folder_competitor_items')) {
+          return [{ folder_id: 11, rules: { tier1_min_saves: 333 } }];
+        }
+        return [];
+      });
+
+      const fullCatSql = makeForwardSql();
+      await syncFullCreatorCatalog(fullCatSql, 77, 'ws2_creator', {
+        workspaceId: 2,
+        syncBoardsFirst: false,
+        maxPages: 1,
+        maxPagesPerBoard: 1
+      });
+      assert.ok(fullCatSql.calls.some((c) => c.sql.includes('FROM workspace_settings') && c.values.includes(2)));
+      assert.ok(fullCatSql.calls.some((c) => c.sql.includes('FROM folder_competitor_items') && c.values.includes(2)));
+
+      const deepSql = makeForwardSql();
+      await deepHarvestCreator(deepSql, 77, {
+        workspaceId: 2,
+        disableGlobalCookieFallback: true,
+        maxPages: 1,
+        maxPagesPerBoard: 1
+      });
+      assert.ok(deepSql.calls.some((c) => c.sql.includes('FROM workspace_settings') && c.values.includes(2)));
+      assert.ok(deepSql.calls.some((c) => c.sql.includes('FROM folder_competitor_items') && c.values.includes(2)));
+
+      const routeSyncSql = makeForwardSql();
+      const routeSyncRes = await handleCreatorsRoutes({
+        pathname: '/api/creators/sync-pins',
+        method: 'POST',
+        request: { headers: new Headers(), json: async () => ({ competitor_id: 77, username: 'ws2_creator', mode: 'daily', max_pages: 1 }) },
+        searchParams: new URLSearchParams(),
+        env: {},
+        ctx: null,
+        sql: routeSyncSql,
+        workspaceId: 2,
+        jsonResponse: makeJsonResponse,
+        methodNotAllowedResponse: makeMethodNotAllowed,
+        clampLimit: (v, d) => Number(v) || d,
+        buildCanonicalCacheKey,
+        getCachedOrFetch: async (_k, fn) => fn(),
+        invalidateEdgeCache: async () => {},
+        safeWaitUntil: () => {},
+        tripPinterestCircuitBreaker: () => {}
+      });
+      assert.ok(routeSyncRes.status === 200 || routeSyncRes.status === 400);
+      assert.ok(routeSyncSql.calls.some((c) => c.sql.includes('FROM workspace_settings') && c.values.includes(2)));
+      assert.ok(routeSyncSql.calls.some((c) => c.sql.includes('FROM folder_competitor_items') && c.values.includes(2)));
+    } finally {
+      globalThis.fetch = origFetch;
     }
   });
 

@@ -11,6 +11,7 @@ import {
   invalidateEdgeCache,
   isValidPinId
 } from '../../http/security-and-response.mjs';
+import { jsonbParam } from '../../db/client.mjs';
 import { ingestPinsBatch } from '../pins/repository.mjs';
 import { addKeyword } from '../keywords/settings.mjs';
 import {
@@ -252,7 +253,7 @@ export async function promoteNewbornCandidates(sql, options = {}) {
         stage = 'promoted',
         folder_id = COALESCE(${numericFolderId}, folder_id),
         promoted_at = COALESCE(promoted_at, NOW()),
-        promoted_destinations = ${JSON.stringify(appliedDestinations)}::jsonb,
+        promoted_destinations = ${jsonbParam(tx, appliedDestinations)},
         updated_at = NOW()
       WHERE workspace_id = ${resolvedWorkspaceId}
         AND pin_id = ANY(${promotedIds}::text[]);

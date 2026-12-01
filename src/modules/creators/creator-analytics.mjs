@@ -789,8 +789,12 @@ export async function listCompetitorAccountPins(sql, competitorIdOrUsername, {
   stage = '',
   high_velocity = false,
   changed_only = false,
-  scope = 'official'
+  scope = 'official',
+  workspaceId = null,
+  workspace_id = null
 } = {}) {
+  const rawWid = workspaceId ?? workspace_id;
+  const wid = Number.isInteger(Number(rawWid)) && Number(rawWid) > 0 ? Number(rawWid) : 1;
   let cleanUsername = username ? normalizePinterestUsername(username) : null;
   const rawCompArg = String(competitorIdOrUsername ?? '').trim().replace(/^serp_/i, '');
   let numericId = /^\d+$/.test(rawCompArg) ? parseInt(rawCompArg, 10) : NaN;
@@ -1076,7 +1080,7 @@ export async function listCompetitorAccountPins(sql, competitorIdOrUsername, {
       WHERE ksp_sub.pin_id = dp.pin_id
         AND NOT EXISTS (
           SELECT 1 FROM keyword_ignored_pins kip
-          WHERE kip.keyword_id = ksp_sub.keyword_id AND kip.pin_id = ksp_sub.pin_id
+          WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp_sub.keyword_id AND kip.pin_id = ksp_sub.pin_id
         )
       ORDER BY ksp_sub.is_displaced ASC, ksp_sub.rank_position ASC NULLS LAST, ksp_sub.last_known_rank ASC NULLS LAST
       LIMIT 1
@@ -1293,7 +1297,7 @@ export async function listCompetitorAccountPins(sql, competitorIdOrUsername, {
       WHERE ksp_sub.pin_id = fp.pin_id
         AND NOT EXISTS (
           SELECT 1 FROM keyword_ignored_pins kip
-          WHERE kip.keyword_id = ksp_sub.keyword_id AND kip.pin_id = ksp_sub.pin_id
+          WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp_sub.keyword_id AND kip.pin_id = ksp_sub.pin_id
         )
       ORDER BY ksp_sub.is_displaced ASC, ksp_sub.rank_position ASC NULLS LAST, ksp_sub.last_known_rank ASC NULLS LAST
       LIMIT 1
@@ -1498,7 +1502,7 @@ export async function listCompetitorAccountPins(sql, competitorIdOrUsername, {
       WHERE ksp_sub.pin_id = ep.pin_id
         AND NOT EXISTS (
           SELECT 1 FROM keyword_ignored_pins kip
-          WHERE kip.keyword_id = ksp_sub.keyword_id AND kip.pin_id = ksp_sub.pin_id
+          WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp_sub.keyword_id AND kip.pin_id = ksp_sub.pin_id
         )
       ORDER BY ksp_sub.is_displaced ASC, ksp_sub.rank_position ASC NULLS LAST, ksp_sub.last_known_rank ASC NULLS LAST
       LIMIT 1
@@ -1656,7 +1660,7 @@ export async function listCompetitorAccountPins(sql, competitorIdOrUsername, {
           AND (ksp_sub.rank_position IS NOT NULL OR ksp_sub.last_known_rank IS NOT NULL)
           AND NOT EXISTS (
             SELECT 1 FROM keyword_ignored_pins kip
-            WHERE kip.keyword_id = ksp_sub.keyword_id AND kip.pin_id = ksp_sub.pin_id
+            WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp_sub.keyword_id AND kip.pin_id = ksp_sub.pin_id
           )
         ORDER BY ksp_sub.is_displaced ASC, ksp_sub.rank_position ASC NULLS LAST
         LIMIT 1
@@ -1743,7 +1747,7 @@ export async function listCompetitorAccountPins(sql, competitorIdOrUsername, {
         WHERE (ksp_sub.rank_position IS NOT NULL OR ksp_sub.last_known_rank IS NOT NULL)
           AND NOT EXISTS (
             SELECT 1 FROM keyword_ignored_pins kip
-            WHERE kip.keyword_id = ksp_sub.keyword_id AND kip.pin_id = ksp_sub.pin_id
+            WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp_sub.keyword_id AND kip.pin_id = ksp_sub.pin_id
           )
         GROUP BY ksp_sub.pin_id
       ) ksp ON ksp.pin_id = dp.pin_id
@@ -1802,7 +1806,7 @@ export async function listCompetitorAccountPins(sql, competitorIdOrUsername, {
             WHERE (ksp_sub.rank_position IS NOT NULL OR ksp_sub.last_known_rank IS NOT NULL)
               AND NOT EXISTS (
                 SELECT 1 FROM keyword_ignored_pins kip
-                WHERE kip.keyword_id = ksp_sub.keyword_id AND kip.pin_id = ksp_sub.pin_id
+                WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp_sub.keyword_id AND kip.pin_id = ksp_sub.pin_id
               )
             GROUP BY ksp_sub.pin_id
           ) ksp ON ksp.pin_id = ump.pin_id

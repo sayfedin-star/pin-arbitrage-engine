@@ -10,6 +10,8 @@
  * - In-flight promise deduplication to coalesce simultaneous requests
  */
 
+import { jsonbParam } from '../../db/client.mjs';
+
 const inflightRequests = new Map();
 const seedPinMemoryCache = new Map();
 const MAX_SEED_PIN_CACHE = 500;
@@ -109,7 +111,7 @@ export async function setCachedVisualSearchMatches(sql, pinId, matches, ttlDays 
       INSERT INTO pin_visual_search_cache (pin_id, matches, created_at, expires_at)
       VALUES (
         ${cleanPin},
-        ${JSON.stringify(matches)}::jsonb,
+        ${jsonbParam(sql, matches)},
         NOW(),
         NOW() + (${ttlDays} || ' days')::interval
       )

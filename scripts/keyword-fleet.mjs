@@ -10,6 +10,7 @@
 
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { jsonbParam } from '../src/db/client.mjs';
 import {
   getAppSettings,
   safeNormalizeMetadata,
@@ -659,7 +660,7 @@ export async function refreshRollingWindowGainsBatch(sql, { pageSize = 2000 } = 
           gains_15d = u.gains_15d,
           delta_repins_24h = u.delta_repins_24h,
           daily_repin_velocity = u.daily_repin_velocity
-        FROM jsonb_to_recordset(${JSON.stringify(chunk)}::jsonb) AS u(
+        FROM jsonb_to_recordset(${jsonbParam(sql, chunk)}) AS u(
           pin_id text,
           gains_5d bigint,
           gains_7d bigint,
@@ -729,7 +730,7 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
        AND ksp.rank_position >= 1
        AND NOT EXISTS (
          SELECT 1 FROM keyword_ignored_pins kip
-         WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+         WHERE kip.workspace_id = kfi.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
        )
       LEFT JOIN universal_master_pins ump
         ON ump.pin_id = ksp.pin_id
@@ -764,7 +765,7 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
             updated_at = NOW()
         FROM (
           SELECT id, avg_daily_velocity
-          FROM jsonb_to_recordset(${JSON.stringify(folderVelUpdates)}::jsonb) AS x(id int, avg_daily_velocity numeric)
+          FROM jsonb_to_recordset(${jsonbParam(sql, folderVelUpdates)}) AS x(id int, avg_daily_velocity numeric)
           ORDER BY id ASC
         ) AS u
         WHERE tk.id = u.id;
@@ -784,7 +785,7 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
        AND ksp.rank_position >= 1
        AND NOT EXISTS (
          SELECT 1 FROM keyword_ignored_pins kip
-         WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+         WHERE kip.workspace_id = kfi.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
        )
       WHERE kfi.folder_id = ${folder.id}
       GROUP BY tk.id, tk.keyword, tk.category, tk.avg_daily_velocity, tk.last_crawled_at
@@ -806,7 +807,7 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
           AND ((ksp.is_displaced = FALSE AND ksp.rank_position IS NOT NULL AND ksp.rank_position >= 1) OR ksp.is_displaced = TRUE)
           AND NOT EXISTS (
             SELECT 1 FROM keyword_ignored_pins kip
-            WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+            WHERE kip.workspace_id = kfi.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
           )
         UNION ALL
         SELECT
@@ -865,7 +866,7 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
           AND ksp.rank_position >= 1
           AND NOT EXISTS (
             SELECT 1 FROM keyword_ignored_pins kip
-            WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+            WHERE kip.workspace_id = kfi.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
           )
         UNION
         SELECT ctp.pin_id
@@ -1105,7 +1106,7 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
             updated_at = NOW()
         FROM (
           SELECT id, avg_daily_velocity
-          FROM jsonb_to_recordset(${JSON.stringify(kwVelUpdates)}::jsonb) AS x(id int, avg_daily_velocity numeric)
+          FROM jsonb_to_recordset(${jsonbParam(sql, kwVelUpdates)}) AS x(id int, avg_daily_velocity numeric)
           ORDER BY id ASC
         ) AS u
         WHERE tk.id = u.id;
@@ -1181,34 +1182,10 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
         competitor_boards,
         competitor_history_snapshots,
         newborn_candidates,
-        newborn_candidate_snapshots,
         pin_visual_search_cache;
     `.catch(err => console.warn('  [!] ANALYZE live tables warning:', err.message));
   } catch (anErr) {
     console.warn('[!] Hub ANALYZE non-fatal warning:', anErr.message);
-  }
-
-  if (env.SKIP_MV_REFRESH !== 'true') {
-    try {
-      console.log('[*] Refreshing Materialized View public.mv_pulse_24h_summary (CONCURRENTLY)...');
-      await sql`REFRESH MATERIALIZED VIEW CONCURRENTLY public.mv_pulse_24h_summary;`;
-      await sql`VACUUM public.mv_pulse_24h_summary;`;
-      console.log('  ✓ mv_pulse_24h_summary refreshed and vacuumed cleanly.');
-    } catch (mvErr) {
-      if (/has not been populated|cannot refresh.*concurrently/i.test(String(mvErr?.message || ''))) {
-        try {
-          await sql`REFRESH MATERIALIZED VIEW public.mv_pulse_24h_summary;`;
-          await sql`VACUUM public.mv_pulse_24h_summary;`;
-          console.log('  ✓ mv_pulse_24h_summary populated via initial non-concurrent refresh.');
-        } catch (fallbackErr) {
-          console.warn('[!] mv_pulse_24h_summary refresh fallback warning:', fallbackErr.message);
-        }
-      } else {
-        console.warn('[!] mv_pulse_24h_summary refresh warning:', mvErr.message);
-      }
-    }
-  } else {
-    console.log('[*] Skipping mv_pulse_24h_summary refresh in consolidator (deferred to domain-enrich --mode=rollup).');
   }
 
   if (appendStepSummary(mdReport, stepSummaryPath)) {

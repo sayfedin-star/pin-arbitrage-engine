@@ -10,6 +10,7 @@
  */
 
 import { escapeSqlWildcards, getCulinaryColorName, formatAge, normalizeCleanDomain, Semaphore } from '../../utils.mjs';
+import { jsonbParam } from '../../db/client.mjs';
 import { computeCrossPillarConvictionScore } from '../../lib/math.mjs';
 import { fetchKeywordTypeahead } from '../keywords/typeahead.mjs';
 import { fetchPinterestBatchVelocity, fetchPinterestInterestVolume } from '../keywords/trends-service.mjs';
@@ -246,7 +247,7 @@ export async function createClusterSeedService(targetSql, { pinId, label, isComp
     }
     if (wid !== null && fid !== null) {
       await tx`
-        INSERT INTO universal_master_pins (pin_id, first_discovered_pillar, first_seen_at, last_seen_at)
+        INSERT INTO universal_master_pins (pin_id, first_discovered_pillar, first_discovered_at, last_scraped_at)
         VALUES (${pinId}, 'related', NOW(), NOW())
         ON CONFLICT (pin_id) DO NOTHING;
       `;
@@ -275,7 +276,7 @@ export async function bulkCreateClusterSeedsService(targetSql, uniqueSeeds, { wo
     const upserted = await tx`
       INSERT INTO cluster_seeds (pin_id, label, is_competitor, created_at)
       SELECT u.pin_id, u.label, u.is_competitor, NOW()
-      FROM jsonb_to_recordset(${JSON.stringify(uniqueSeeds)}::jsonb) AS u(
+      FROM jsonb_to_recordset(${jsonbParam(tx, uniqueSeeds)}) AS u(
         pin_id text,
         label text,
         is_competitor boolean
@@ -296,7 +297,7 @@ export async function bulkCreateClusterSeedsService(targetSql, uniqueSeeds, { wo
     ).sort();
     if (wid !== null && fid !== null && allPinIds.length > 0) {
       await tx`
-        INSERT INTO universal_master_pins (pin_id, first_discovered_pillar, first_seen_at, last_seen_at)
+        INSERT INTO universal_master_pins (pin_id, first_discovered_pillar, first_discovered_at, last_scraped_at)
         SELECT p.pin_id, 'related', NOW(), NOW()
         FROM UNNEST(${allPinIds}::text[]) AS p(pin_id)
         ON CONFLICT (pin_id) DO NOTHING;
@@ -1063,7 +1064,7 @@ export async function importRawJsonClusterDataService(targetSql, { seedPinId, pa
       )
       SELECT
         u.seed_pin_id, u.query_term, u.normalized_query, u.image_url, u.search_url, u.node_id, NOW()
-      FROM jsonb_to_recordset(${JSON.stringify(uniqueCaps)}::jsonb) AS u(
+      FROM jsonb_to_recordset(${jsonbParam(targetSql, uniqueCaps)}) AS u(
         seed_pin_id text,
         query_term text,
         normalized_query text,
@@ -1352,6 +1353,7 @@ export async function getCrossPillarArbitrageTargets(sql, options = {}) {
           AND NOT EXISTS (
             SELECT 1 FROM keyword_ignored_pins kip
             WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+              AND (${wid}::int IS NULL OR kip.workspace_id = ${wid})
           )
           AND (${wid}::int IS NULL OR EXISTS (
             SELECT 1

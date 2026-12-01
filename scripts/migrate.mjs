@@ -480,11 +480,11 @@ function hasDeleteSchemaMigrations(stmt) {
 }
 
 /**
- * Static pre-flight guard for new migrations (>= 027).
+ * Static pre-flight guard for migrations (>= 001).
  * Rejects CRLF line endings, mixed CONCURRENTLY + DML, embedded BEGIN/COMMIT,
  * and destructive DELETE FROM schema_migrations statements.
  */
-export function validateMigrationContent(migration, content, { minStrictVersion = 27 } = {}) {
+export function validateMigrationContent(migration, content, { minStrictVersion = 1 } = {}) {
   const label = migration?.filename || migration?.version || '<unknown>';
   const parts = parseVersionParts(migration?.version || migration?.filename || '');
   const numVersion = Number.isFinite(migration?.numericPrefix)
@@ -499,7 +499,7 @@ export function validateMigrationContent(migration, content, { minStrictVersion 
   const raw = String(content || '');
 
   if (/\r\n|\r/.test(raw)) {
-    errors.push(`Migration ${label} contains CRLF/CR line endings; LF-only is required for migrations >= 027.`);
+    errors.push(`Migration ${label} contains CRLF/CR line endings; LF-only is required for migrations >= 001.`);
   }
 
   const statements = splitSqlStatements(raw);
@@ -787,7 +787,7 @@ export async function runMigrations({
       cappedFiles.push(mig);
     }
 
-    // Static pre-flight guard for all pending target migrations (>= 027) before mutating DB
+    // Static pre-flight guard for all pending target migrations (>= 001) before mutating DB
     for (const mig of cappedFiles) {
       const appliedEntry = findAppliedMigration(applied, mig);
       if (!appliedEntry || force) {

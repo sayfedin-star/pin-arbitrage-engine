@@ -145,8 +145,6 @@ export function isDeadZeroOrOneCreator({
   return (reach === 0 && views === 0) || (reach === 1 && views === 1);
 }
 
-export const GLOBAL_QUALIFICATION_RULES_KEY = 'pin_qualification_rules';
-
 /**
  * Pure numeric rule parser that preserves valid 0 values and guards against NaN.
  */

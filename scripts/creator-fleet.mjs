@@ -701,29 +701,6 @@ export async function runCreatorFleetConsolidate({ sql, env = process.env }) {
     console.warn('[!] ANALYZE warning (non-fatal):', vErr.message);
   }
 
-  if (env.SKIP_MV_REFRESH !== 'true') {
-    try {
-      console.log('[*] Refreshing Materialized View public.mv_pulse_24h_summary (CONCURRENTLY)...');
-      await sql`REFRESH MATERIALIZED VIEW CONCURRENTLY public.mv_pulse_24h_summary;`;
-      await sql`VACUUM public.mv_pulse_24h_summary;`;
-      console.log('[✓] mv_pulse_24h_summary refreshed and vacuumed cleanly.');
-    } catch (mvErr) {
-      if (/has not been populated|cannot refresh.*concurrently/i.test(String(mvErr?.message || ''))) {
-        try {
-          await sql`REFRESH MATERIALIZED VIEW public.mv_pulse_24h_summary;`;
-          await sql`VACUUM public.mv_pulse_24h_summary;`;
-          console.log('[✓] mv_pulse_24h_summary populated via initial non-concurrent refresh.');
-        } catch (fallbackErr) {
-          console.warn('[!] mv_pulse_24h_summary refresh fallback warning:', fallbackErr.message);
-        }
-      } else {
-        console.warn('[!] mv_pulse_24h_summary refresh warning:', mvErr.message);
-      }
-    }
-  } else {
-    console.log('[*] Skipping MV refresh (SKIP_MV_REFRESH=true; deferred to domain-enrich --mode=rollup).');
-  }
-
   console.log('\n================================================================');
   console.log('✅ CREATOR FLEET CONSOLIDATION COMPLETE');
   console.log('================================================================');

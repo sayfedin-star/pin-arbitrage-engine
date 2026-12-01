@@ -631,7 +631,7 @@ export function assemblePulsePayload({
   dominantColorPalette,
   topArbitrageDomains
 }) {
-  // Section 1: Executive KPI Ribbon (incorporates mv_pulse_24h_summary with fallback)
+  // Section 1: Executive KPI Ribbon (workspace-scoped live KPI aggregates with fallback)
   const kpis = {
     total_active_serp_pins: totalActivePinsCount,
     total_active_serp_slots: totalActiveSerpSlots,

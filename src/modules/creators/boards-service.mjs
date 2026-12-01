@@ -11,6 +11,7 @@ import {
   tripPinterestCircuitBreaker
 } from '../../http/security-and-response.mjs';
 import crypto from 'node:crypto';
+import { jsonbParam } from '../../db/client.mjs';
 import { normalizePinterestUsername, qualifyPin } from '../../domain/normalizers.mjs';
 import { resolveLocalCompetitorId, getCompetitorRules, getQualificationRules } from './competitors-crud.mjs';
 import { upsertCompetitorPins } from './creator-ingest.mjs';
@@ -297,7 +298,7 @@ export async function syncCompetitorBoards(sql, competitorId, username, cookie =
           COALESCE(x.metadata, '{}'::jsonb),
           COALESCE(x.created_at, NOW()),
           NOW()
-        FROM jsonb_to_recordset(${typeof sql.json === 'function' ? sql.json(chunk) : JSON.stringify(chunk)}::jsonb) AS x(
+        FROM jsonb_to_recordset(${jsonbParam(sql, chunk)}) AS x(
           board_id VARCHAR(64),
           name VARCHAR(255),
           url TEXT,
@@ -328,7 +329,7 @@ export async function syncCompetitorBoards(sql, competitorId, username, cookie =
               competitor_id, board_id, name, url, pin_count, follower_count, last_pinned_at, metadata, created_at, updated_at
             ) VALUES (
               ${numericId}, ${b.board_id}, ${b.name}, ${b.url}, ${b.pin_count}, ${b.follower_count},
-              ${b.last_pinned_at}, ${JSON.stringify(b.metadata)}::jsonb, COALESCE(${b.created_at}, NOW()), NOW()
+              ${b.last_pinned_at}, ${jsonbParam(sql, b.metadata)}, COALESCE(${b.created_at}, NOW()), NOW()
             )
             ON CONFLICT (competitor_id, board_id) DO UPDATE SET
               name = EXCLUDED.name,
@@ -506,7 +507,7 @@ export async function getOrSyncBoardDetail(sql, username, boardNameOrSlug, optio
             ${scraped.url},
             ${scraped.pin_count || 0},
             ${scraped.follower_count || 0},
-            ${JSON.stringify(metaToSave)}::jsonb,
+            ${jsonbParam(sql, metaToSave)},
             COALESCE(${safeBoardCreatedAt}, NOW()),
             NOW()
           )
@@ -581,6 +582,7 @@ export async function syncCompetitorBoardPins(
     env = null,
     deadlineMs = 0,
     signal = null,
+    workspaceId = 1,
     fetchBoardFeedFn = fetchBoardFeedResource
   } = {}
 ) {
@@ -618,11 +620,11 @@ export async function syncCompetitorBoardPins(
     boardUrl = `/${cleanUsername}/${encodeURIComponent(boardName.toLowerCase().replace(/\s+/g, '-'))}/`;
   }
 
-  const globalRules = await getQualificationRules(sql);
+  const globalRules = await getQualificationRules(sql, { workspaceId });
   let compRules = null;
   if (numericId && !isNaN(numericId)) {
     try {
-      const cr = await getCompetitorRules(sql, numericId);
+      const cr = await getCompetitorRules(sql, numericId, { workspaceId });
       compRules = cr?.rules;
     } catch (_) {}
   }
@@ -794,6 +796,7 @@ export async function syncAllCompetitorBoardPins(
     mode = 'full',
     syncBoardsFirst = true,
     personalBoardsOnly = false,
+    workspaceId = 1,
     fetchBoardFeedFn = fetchBoardFeedResource
   } = {}
 ) {
@@ -945,6 +948,7 @@ export async function syncAllCompetitorBoardPins(
         env,
         deadlineMs,
         signal,
+        workspaceId,
         fetchBoardFeedFn
       });
       if (res?.ok) {

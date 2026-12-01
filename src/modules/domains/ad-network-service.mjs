@@ -16,6 +16,7 @@ import { sleep, randomJitterMs } from '../../core/pinterest/index.mjs';
 import { chunkArray } from '../../utils.mjs';
 import { safeExternalFetch, SsrfBlockedError } from '../../lib/net-guard.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
+import { jsonbParam } from '../../db/client.mjs';
 import { normalizeCleanDomain, PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from './domain-constants.mjs';
 
 const VALID_MANAGER_DOMAIN_RE = /^[a-z0-9.-]{3,120}$/i;
@@ -637,7 +638,7 @@ export async function fetchAndCacheDomainAdNetwork(sql, rawDomain, { forceRefres
         ${primaryPubId},
         ${prevNetwork},
         ${switchedAt},
-        ${JSON.stringify(networkHistory)}::jsonb,
+        ${jsonbParam(sql, networkHistory)},
         ${adsTxtStatus},
         ${headerSnippet},
         NOW(),
