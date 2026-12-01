@@ -8,7 +8,7 @@
  * 4. Cross-Pillar Shared Pin Freshness Gate (18-Hour Deduplication Shield for VPS Crawlers)
  */
 
-export const IGNORED_INTERNAL_DOMAINS = [
+const IGNORED_INTERNAL_DOMAINS = [
   'pinterest.com',
   'www.pinterest.com',
   'pin.it',
@@ -16,7 +16,7 @@ export const IGNORED_INTERNAL_DOMAINS = [
   'localhost'
 ];
 
-export const BLOCKED_TLD_SUFFIXES = [
+const BLOCKED_TLD_SUFFIXES = [
   '.local',
   '.internal',
   '.lan',

@@ -36,18 +36,18 @@ import {
 } from '../modules/keywords/trends-service.mjs';
 
 import { batchAddKeywordsToFolder } from '../modules/keywords/folders-crud.mjs';
+import { normalizeFolderMetadata } from '../modules/keywords/folders-crossover-helpers.mjs';
 import {
   cacheFolderTrends,
   invalidateFolderCache,
-  normalizeFolderMetadata
-} from '../modules/keywords/folders-crossover.mjs';
+  invalidateGlobalPulseCache
+} from '../lib/cache-registry.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
   assertFolderInWorkspace,
   resolveActivePinterestCookie
-} from '../modules/workspaces/service.mjs';
+} from '../modules/workspaces/context.mjs';
 import { dispatchGitHubWorkflow, resolveGitHubAuth } from '../http/github-workflow.mjs';
-import { invalidateGlobalPulseCache } from '../modules/pulse/service.mjs';
 import {
   searchMultiEntityAutocomplete,
   normalizeAutocompleteQuery,
@@ -55,27 +55,11 @@ import {
   AUTOCOMPLETE_MAX_LIMIT
 } from '../modules/search/autocomplete-service.mjs';
 
-import {
-  BATCH_GLOBAL_SAVES_MAX_KEYS,
-  _resetBatchGlobalSavesRateLimit,
-  _getBatchGlobalSavesRateStoreStats,
-  verifySameOriginBrowserOrApiRequest,
-  enforceBatchGlobalSavesRateLimit,
-  handleUrlGlobalSavesRoutes
-} from './urls-global-saves.mjs';
+import { handleUrlGlobalSavesRoutes } from './urls-global-saves.mjs';
 import {
   isFoldersRoute,
   handleFoldersRoutes
 } from './folders.mjs';
-
-// Explicit named re-exports matching the exact original 7-symbol public surface
-export {
-  BATCH_GLOBAL_SAVES_MAX_KEYS,
-  _resetBatchGlobalSavesRateLimit,
-  _getBatchGlobalSavesRateStoreStats,
-  verifySameOriginBrowserOrApiRequest,
-  enforceBatchGlobalSavesRateLimit
-};
 
 /**
  * Fast URI discriminator for Keywords & Folders routes

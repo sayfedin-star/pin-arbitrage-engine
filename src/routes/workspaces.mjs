@@ -21,7 +21,7 @@ import {
   saveWorkspaceCookie,
   clearWorkspaceCookie,
   resolveActivePinterestCookie
-} from '../modules/workspaces/service.mjs';
+} from '../modules/workspaces/context.mjs';
 
 export function isWorkspacesRoute(pathname) {
   return pathname === '/api/workspaces' || pathname.startsWith('/api/workspaces/');

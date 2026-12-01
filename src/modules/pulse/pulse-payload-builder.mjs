@@ -6,8 +6,8 @@
  */
 
 import { isAggregatedClusterPin } from '../../domain/pin-intelligence.mjs';
-import { decodeHtmlEntities } from '../newborn/surface-normalizers.mjs';
-import { PULSE_MAX_PAYLOAD_BYTES } from './pulse-cache.mjs';
+import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
+import { PULSE_MAX_PAYLOAD_BYTES } from '../../lib/cache-registry.mjs';
 import {
   fastParseIsoDateMs,
   getCanonicalCreativeKey,

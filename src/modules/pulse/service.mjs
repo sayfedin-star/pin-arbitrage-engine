@@ -15,24 +15,13 @@
 import { isSyntheticGarbageTitle } from '../../domain/pin-intelligence.mjs';
 import { computeAnscombeInflectionScore } from '../../lib/math.mjs';
 import { requestContextStorage } from '../../http/security-and-response.mjs';
-import { DEFAULT_WORKSPACE_ID } from '../workspaces/service.mjs';
+import { DEFAULT_WORKSPACE_ID } from '../workspaces/context.mjs';
 import {
-  PULSE_MEMORY_CACHE_MAX,
-  PULSE_MEMORY_TTL_MS,
-  PULSE_MAX_PAYLOAD_BYTES,
-  PULSE_FORCE_REFRESH_COOLDOWN_MS,
   pulseMemoryCache,
-  pulseForceRefreshCooldown,
-  inflightPulse,
-  invalidateGlobalPulseCache
-} from './pulse-cache.mjs';
+  pulseForceRefreshCooldown
+} from '../../lib/cache-registry.mjs';
 import {
   fastParseIsoDateMs,
-  getCanonicalCreativeKey,
-  extractCleanAnnotations,
-  safeNum,
-  isPlaceholderColor,
-  safeNullableNum,
   fastNum,
   makeActivePinSortComparator,
   SKELETON_REPIN_MIN_THRESHOLD,
@@ -60,38 +49,8 @@ import {
   buildCreatorBreakouts,
   buildVacuumsAndBridges,
   buildHiddenGemsTelemetry,
-  assemblePulsePayload,
-  enforcePulsePayloadByteBudget
+  assemblePulsePayload
 } from './pulse-payload-builder.mjs';
-import { synthesizePinBlueprint } from './pulse-blueprint.mjs';
-
-// Explicit named re-exports matching the exact original public surface (24 symbols)
-export {
-  PULSE_MEMORY_CACHE_MAX,
-  PULSE_MEMORY_TTL_MS,
-  PULSE_MAX_PAYLOAD_BYTES,
-  PULSE_FORCE_REFRESH_COOLDOWN_MS,
-  pulseMemoryCache,
-  pulseForceRefreshCooldown,
-  inflightPulse,
-  invalidateGlobalPulseCache,
-  getCanonicalCreativeKey,
-  extractCleanAnnotations,
-  safeNum,
-  isPlaceholderColor,
-  safeNullableNum,
-  fastNum,
-  queryActiveSerp,
-  queryCampaignTrackedPins,
-  queryVaultAndVacuum,
-  queryViralCreatorPins,
-  queryGuidedCapsules,
-  queryBreakoutCreators,
-  queryWinnersAndDomains,
-  queryKPIs,
-  enforcePulsePayloadByteBudget,
-  synthesizePinBlueprint
-};
 
 /**
  * Main Service Function: getGlobal24hPulseService
@@ -237,12 +196,6 @@ export async function getGlobal24hPulseService(sql, env, options = {}) {
       mergePinIntoMap(pinMap, pa, 'pinarchive_winner', keywordFoldersMap);
     }
 
-    const candidatePinIds = Array.from(pinMap.keys());
-    const p2pGraphRows = candidatePinIds.length > 0
-      ? await sql`SELECT DISTINCT candidate_pin_id FROM candidate_graph_nodes WHERE candidate_pin_id = ANY(${candidatePinIds}::text[]);`.catch(() => [])
-      : [];
-    const p2pPinSet = new Set((p2pGraphRows || []).map(r => String(r.candidate_pin_id || '')));
-
     // Process Merged Pins & Compute Unified 24h Velocity
     const allActivePins = [];
     const paPinsList = [];
@@ -340,30 +293,11 @@ export async function getGlobal24hPulseService(sql, env, options = {}) {
 
       p.anscombe_z_gain = anscombeScores.anscombe_z_gain;
       p.repin_lead_score = anscombeScores.repin_lead_score;
-
-      // Cross-Pillar Breakout Conviction Score (B_cross)
-      const velForScore = Math.max(0, p.effective_24h_gain > 0 ? p.effective_24h_gain : (p.daily_save_velocity || 0));
-      const sVel = Math.min(100, Math.round(Math.log10(velForScore + 1) * 33.3));
-      let rankWeightSum = 0;
-      if (Array.isArray(p.keywords)) {
-        for (let ki = 0; ki < p.keywords.length; ki++) {
-          const kw = p.keywords[ki];
-          const rPos = Number(kw.rank_position ?? kw.last_known_rank ?? 50);
-          rankWeightSum += Math.max(0.1, 1 - Math.min(50, rPos) / 55);
-        }
-      }
-      const sSerp = Math.min(100, Math.round(rankWeightSum * 35));
       const hasCompetitorBoard = Boolean(
         (p.sources && p.sources.includes('creator_feed')) ||
         (p.board_name && p.board_name.trim().length > 0 && p.creator_username)
       );
-      const sComp = hasCompetitorBoard ? 100 : 0;
-      const hasP2PGraph = p2pPinSet.has(String(p.pin_id));
-      const sP2p = hasP2PGraph ? 100 : 0;
-      const bCross = Math.min(100, Math.round((sVel * 0.40) + (sSerp * 0.30) + (sComp * 0.15) + (sP2p * 0.15)));
-      p.b_cross = bCross;
-      p.breakout_conviction_score = bCross;
-      p.breakout_score = Math.max(bCross, anscombeScores.breakout_score);
+      p.breakout_score = anscombeScores.breakout_score;
 
       const urlLeverageRatio = (p.url_global_saves > 0 && p.save_count > 0)
         ? Math.round((p.url_global_saves / p.save_count) * 100) / 100
@@ -407,10 +341,6 @@ export async function getGlobal24hPulseService(sql, env, options = {}) {
       p.effective_24h_momentum = Math.round(effectiveMomentum * 100) / 100;
       p.acceleration_ratio = accelerationRatio;
       p.is_accelerating = isAccelerating;
-      p.breakout_conviction_score = bCross;
-      p.b_cross = bCross;
-      p.cross_pillar_conviction = bCross;
-      p.p2p_graph_presence = hasP2PGraph;
       p.competitor_board_presence = hasCompetitorBoard;
       p.overlap_count = overlapCount;
       p.folder_overlap_count = folderOverlapCount;
@@ -570,7 +500,6 @@ export async function getGlobal24hPulseService(sql, env, options = {}) {
   }
 
   return await pulseMemoryCache.getOrFetch(cacheKey, computePulsePayload, {
-    ttlMs: PULSE_MEMORY_TTL_MS,
     forceRefresh: effectiveRefresh,
     shouldCache: (val) => Boolean(val && val.success !== false && val.degraded !== true)
   });

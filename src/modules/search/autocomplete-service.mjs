@@ -127,54 +127,28 @@ export async function searchMultiEntityAutocomplete(sql, {
   const runDomains = activeTypes.has('domains') && !norm.raw.startsWith('@');
 
   const queryFolders = async () => {
-    try {
-      return await sql`
-        SELECT
-          kf.id,
-          kf.name,
-          kf.description,
-          kf.color,
-          kf.icon,
-          (
-            SELECT COUNT(*)::int
-            FROM keyword_folder_items kfi
-            WHERE kfi.folder_id = kf.id
-          ) AS keyword_count
-        FROM keyword_folders kf
-        WHERE kf.project_id = ${projectId}
-          AND kf.workspace_id = ${wid}
-          AND LOWER(kf.name) LIKE ${norm.matchPattern} ESCAPE '\\'
-        ORDER BY
-          CASE WHEN LOWER(kf.name) LIKE ${norm.prefixPattern} ESCAPE '\\' THEN 0 ELSE 1 END,
-          kf.updated_at DESC NULLS LAST,
-          kf.name ASC
-        LIMIT ${lim};
-      `;
-    } catch (err) {
-      if (String(err?.code || '') !== '42703') throw err;
-      if (wid !== 1) return [];
-      return await sql`
-        SELECT
-          kf.id,
-          kf.name,
-          kf.description,
-          kf.color,
-          kf.icon,
-          (
-            SELECT COUNT(*)::int
-            FROM keyword_folder_items kfi
-            WHERE kfi.folder_id = kf.id
-          ) AS keyword_count
-        FROM keyword_folders kf
-        WHERE kf.project_id = ${projectId}
-          AND LOWER(kf.name) LIKE ${norm.matchPattern} ESCAPE '\\'
-        ORDER BY
-          CASE WHEN LOWER(kf.name) LIKE ${norm.prefixPattern} ESCAPE '\\' THEN 0 ELSE 1 END,
-          kf.updated_at DESC NULLS LAST,
-          kf.name ASC
-        LIMIT ${lim};
-      `;
-    }
+    return await sql`
+      SELECT
+        kf.id,
+        kf.name,
+        kf.description,
+        kf.color,
+        kf.icon,
+        (
+          SELECT COUNT(*)::int
+          FROM keyword_folder_items kfi
+          WHERE kfi.folder_id = kf.id
+        ) AS keyword_count
+      FROM keyword_folders kf
+      WHERE kf.project_id = ${projectId}
+        AND kf.workspace_id = ${wid}
+        AND LOWER(kf.name) LIKE ${norm.matchPattern} ESCAPE '\\'
+      ORDER BY
+        CASE WHEN LOWER(kf.name) LIKE ${norm.prefixPattern} ESCAPE '\\' THEN 0 ELSE 1 END,
+        kf.updated_at DESC NULLS LAST,
+        kf.name ASC
+      LIMIT ${lim};
+    `;
   };
 
   const [kwRows, cpRows, kfRows, domRows] = await Promise.all([

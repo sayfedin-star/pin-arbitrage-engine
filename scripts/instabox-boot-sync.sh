@@ -7,9 +7,10 @@
 #   - Privileged Docker/PG16 boot lives ONLY in root-owned (0755 root:root)
 #     `/usr/local/sbin/pae-boot-postgres.sh`, installed once via `--install-hook`
 #     and invoked by systemd as `ExecStartPre=+/usr/local/sbin/pae-boot-postgres.sh`.
-#   - Git sync, `npm ci`, TCP readiness wait, and unconditional idempotent
-#     `node scripts/migrate.mjs` run unprivileged as the `pae-server` service user
-#     via `ExecStartPre=/bin/bash /data/app/scripts/instabox-boot-sync.sh --boot`.
+#   - Git sync, `npm ci`, TCP readiness wait, cookie vault backfill, and unconditional
+#     idempotent `node scripts/migrate.mjs` run unprivileged as the `pae-server`
+#     service user (`User=user` / `APP_OWNER` of `/data/app`) via
+#     `ExecStartPre=/bin/bash /data/app/scripts/instabox-boot-sync.sh --boot`.
 # ==============================================================================
 
 set -euo pipefail
@@ -357,6 +358,78 @@ cd "${APP_DIR}" || {
 
 check_and_reset_uptime_epoch
 
+# Pre-flight: validate a strict 32-byte COOKIE_ENCRYPTION_KEY BEFORE git fetch / git reset / migrations
+verify_cookie_encryption_key() {
+  PAE_BOOT_APP_DIR="${APP_DIR}" node -e '
+    const fs = require("node:fs");
+    const path = require("node:path");
+    const stripQuotes = (s) => {
+      let v = String(s || "").trim();
+      if ((v.startsWith("\"") && v.endsWith("\"")) || (v.startsWith("\x27") && v.endsWith("\x27"))) {
+        v = v.slice(1, -1).trim();
+      }
+      return v;
+    };
+    const decode32ByteKey = (rawKey) => {
+      const trimmed = stripQuotes(rawKey);
+      if (!trimmed) return null;
+      if (/^[0-9a-fA-F]{64}$/.test(trimmed)) return Buffer.from(trimmed, "hex");
+      if (/^[A-Za-z0-9+/_-]{42,44}={0,2}$/.test(trimmed)) {
+        const norm = trimmed.replace(/-/g, "+").replace(/_/g, "/");
+        const padded = norm + "=".repeat((4 - (norm.length % 4)) % 4);
+        const decoded = Buffer.from(padded, "base64");
+        if (decoded.length === 32) return decoded;
+      }
+      return null;
+    };
+    const readEnvFile = (filePath) => {
+      try {
+        if (!fs.existsSync(filePath) || fs.lstatSync(filePath).isSymbolicLink()) return {};
+        const out = {};
+        for (const line of fs.readFileSync(filePath, "utf8").split("\n")) {
+          const trimmed = line.trim();
+          if (!trimmed || trimmed.startsWith("#") || !trimmed.includes("=")) continue;
+          const idx = trimmed.indexOf("=");
+          const k = trimmed.slice(0, idx).trim();
+          let v = trimmed.slice(idx + 1).trim();
+          if ((v.startsWith("\"") && v.endsWith("\"")) || (v.startsWith("\x27") && v.endsWith("\x27"))) {
+            v = v.slice(1, -1);
+          }
+          if (k && out[k] === undefined) out[k] = v;
+        }
+        return out;
+      } catch (_) {
+        return {};
+      }
+    };
+    const appDir = process.env.PAE_BOOT_APP_DIR || "/data/app";
+    const candidates = Array.from(new Set([path.join(appDir, ".env"), "/data/app/.env"]));
+    let rawKey = stripQuotes(process.env.COOKIE_ENCRYPTION_KEY || "");
+    let rawPrev = stripQuotes(process.env.COOKIE_ENCRYPTION_KEY_PREV || "");
+    for (const p of candidates) {
+      const parsed = readEnvFile(p);
+      if (!rawKey && parsed.COOKIE_ENCRYPTION_KEY) rawKey = stripQuotes(parsed.COOKIE_ENCRYPTION_KEY);
+      if (!rawPrev && parsed.COOKIE_ENCRYPTION_KEY_PREV) rawPrev = stripQuotes(parsed.COOKIE_ENCRYPTION_KEY_PREV);
+    }
+    if (!rawKey) {
+      console.error("[instabox-boot-sync] ❌ FATAL: COOKIE_ENCRYPTION_KEY is missing (neither set in environment nor in " + appDir + "/.env). Aborting BEFORE git fetch/reset and migrations. Provision a valid 32-byte hex/base64 COOKIE_ENCRYPTION_KEY in " + appDir + "/.env (chmod 600) and retry.");
+      process.exit(1);
+    }
+    if (!decode32ByteKey(rawKey)) {
+      console.error("[instabox-boot-sync] ❌ FATAL: COOKIE_ENCRYPTION_KEY is malformed (must be 64-char hex or 32-byte base64/base64url). Aborting BEFORE git fetch/reset and migrations.");
+      process.exit(1);
+    }
+    if (rawPrev && !decode32ByteKey(rawPrev)) {
+      console.error("[instabox-boot-sync] ❌ FATAL: COOKIE_ENCRYPTION_KEY_PREV is malformed (must be 64-char hex or 32-byte base64/base64url). Aborting BEFORE git fetch/reset and migrations.");
+      process.exit(1);
+    }
+  '
+}
+
+if ! verify_cookie_encryption_key; then
+  exit 1
+fi
+
 OLD_SHA=$(git -c safe.directory="${APP_DIR}" rev-parse HEAD 2>/dev/null || echo "unknown")
 echo "[instabox-boot-sync] Checking origin/main updates (current SHA: ${OLD_SHA})..."
 
@@ -402,6 +475,12 @@ fi
 
 # Wait up to 60s for PostgreSQL TCP endpoint readiness before running migrations
 if ! wait_for_postgres_tcp; then
+  exit 1
+fi
+
+echo "[instabox-boot-sync] 🔐 Running idempotent workspace cookie vault encryption check..."
+if ! node scripts/encrypt-workspace-cookies.mjs --allow-duplicates; then
+  echo "[instabox-boot-sync] ❌ Workspace cookie encryption backfill failed; aborting boot before migrations." >&2
   exit 1
 fi
 

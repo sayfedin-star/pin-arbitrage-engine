@@ -281,7 +281,7 @@ export async function fetchBoardSectionsResource(boardId, usernameOrSourceUrl = 
   }
 }
 
-export async function fetchUserProfileUnauth(username, options = {}) {
+async function fetchUserProfileUnauth(username, options = {}) {
   const cleanUser = String(username || '').replace(/^@/, '').trim().toLowerCase();
   if (!cleanUser) return { ok: false, error: 'invalid_username' };
   const dispatcher = options.dispatcher || getDefaultDispatcher();

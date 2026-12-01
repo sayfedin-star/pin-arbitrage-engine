@@ -8,17 +8,6 @@
 import { CANONICAL_FINGERPRINT } from './client.mjs';
 import { normalizeCleanDomain } from '../../domain/pin-intelligence.mjs';
 
-export const PINTEREST_JSON_API_HEADERS = {
-  'User-Agent': CANONICAL_FINGERPRINT.USER_AGENT,
-  'Accept': 'application/json',
-  'Accept-Language': 'en-US,en;q=0.9',
-  'X-Requested-With': 'XMLHttpRequest',
-  'Referer': 'https://www.pinterest.com/',
-  'Sec-Fetch-Dest': 'empty',
-  'Sec-Fetch-Mode': 'cors',
-  'Sec-Fetch-Site': 'cross-site'
-};
-
 export const PIDGETS_ZERO_COOKIE_HEADERS = {
   'User-Agent': CANONICAL_FINGERPRINT.USER_AGENT,
   'Accept': 'application/json, text/plain, */*',
@@ -50,7 +39,7 @@ export function extractUsernameFromProfileUrl(profileUrl, explicitUsername = '')
   return '';
 }
 
-export const MAX_METRIC_CAP = 10000000; // 10 Million
+const MAX_METRIC_CAP = 10000000; // 10 Million
 export const PINTEREST_CEILING_VALUE = 10000001; // 10M+ unauthenticated ceiling indicator
 
 /**

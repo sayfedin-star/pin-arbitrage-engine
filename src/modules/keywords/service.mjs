@@ -8,11 +8,8 @@
  *   <- service.mjs (pure Barrel)
  */
 
-export { isCommercialOrAdPin } from './ad-filter.mjs';
-
 export {
   assertKeywordInWorkspace,
-  computeVacuumOpportunityScore,
   getKeywordDisplacedPins,
   ignoreAndRemoveSerpPin
 } from './displaced-and-tombstones.mjs';
@@ -32,10 +29,7 @@ export {
 
 export {
   safeNormalizeMetadata,
-  winsorize,
-  extractPinTitle,
-  calculateMedian,
-  calculateKeywordIntelligenceSummary
+  winsorize
 } from './analytics.mjs';
 
 export {
@@ -44,12 +38,6 @@ export {
   updateKeywordSettings,
   addKeyword,
   resolveKeywordBySlug,
-  getEffectivePinterestCookie,
-  savePinterestCookie,
-  DEFAULT_PINTEREST_SESSION_COOKIE,
-  MIN_SERP_QUOTA,
-  MAX_SERP_QUOTA,
-  DEFAULT_SERP_QUOTA,
   clampSerpQuota,
   computePagesForQuota,
   resolveEffectiveSerpQuota

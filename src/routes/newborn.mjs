@@ -14,14 +14,13 @@ import { normalizeTrendCountry } from '../modules/keywords/trends-service.mjs';
 import {
   assertFolderInWorkspace,
   getWorkspaceSettings
-} from '../modules/workspaces/service.mjs';
+} from '../modules/workspaces/context.mjs';
 import {
   SURFACES_CATALOG,
   VALID_UPLOAD_PROVENANCE,
   OFFICIAL_L1_INTERESTS,
   SUPPORTED_TREND_TYPES,
   SUPPORTED_TREND_COUNTRIES,
-  parseSmartHuntInput,
   getNewbornSettings,
   updateNewbornSettings,
   patchNewbornSettings,
@@ -33,7 +32,10 @@ import {
   updateNewbornRuleProfile,
   deleteNewbornRuleProfile,
   resolveEffectiveNewbornSettings,
-  getNewbornCookieStatus,
+  getNewbornCookieStatus
+} from '../modules/newborn/settings.mjs';
+import { parseSmartHuntInput } from '../modules/newborn/surface-normalizers.mjs';
+import {
   assertRunInWorkspace,
   getNewbornOverview,
   listNewbornCandidates,
@@ -45,23 +47,31 @@ import {
   deleteNewbornRun,
   deleteNewbornRunsBulk,
   clearFailedAndEmptyNewbornRuns,
-  getNewbornRunById,
   listNewbornDailyAnchors,
-  getNewbornCrossoverReport,
+  getNewbornCrossoverReport
+} from '../modules/newborn/queries.mjs';
+import {
   getNewbornLaunchpadFeed,
   refreshNewbornLaunchpadFeed,
   getNewbornIdeaPageIntelligence,
+  fetchNewbornCandidateAccounts
+} from '../modules/newborn/launchpad.mjs';
+import {
   buildNewbornKeywordCluster,
   enrichClusterRemainingVolumes,
   listNewbornKeywordClusters,
-  getNewbornKeywordClusterById,
-  fetchNewbornCandidateAccounts,
+  getNewbornKeywordClusterById
+} from '../modules/newborn/cluster-builder.mjs';
+import {
+  getNewbornRunById,
   enqueueNewbornRun,
   cancelNewbornRun,
-  createFleetBackedNewbornRun,
+  createFleetBackedNewbornRun
+} from '../modules/newborn/run-queue.mjs';
+import {
   promoteNewbornCandidates,
   promoteNewbornRookies
-} from '../modules/newborn/service.mjs';
+} from '../modules/newborn/promotions.mjs';
 
 export const NEWBORN_CRAWLER_PATHS = new Set([
   '/api/newborn/discover',

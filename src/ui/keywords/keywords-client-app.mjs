@@ -2,7 +2,7 @@
  * Keywords Client Application Script (Alpine.js keywordStudio)
  */
 export function getKeywordsClientAppScript() {
-  return `  <script>
+  return `
     function keywordStudio() {
       const initialFolderId = (typeof window !== 'undefined' && window.__INITIAL_FOLDER_ID__) ? String(window.__INITIAL_FOLDER_ID__) : '';
       return {
@@ -3101,5 +3101,5 @@ export function getKeywordsClientAppScript() {
         initLucide();
       }
     }
-  </script>`;
+`;
 }

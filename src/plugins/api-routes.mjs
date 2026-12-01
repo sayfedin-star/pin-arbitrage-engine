@@ -15,9 +15,8 @@ import { handleDomainsRoutes } from '../routes/domains.mjs';
 import { isNewbornRoute, handleNewbornRoutes, NEWBORN_CRAWLER_PATHS } from '../routes/newborn.mjs';
 import { isWorkspacesRoute, handleWorkspacesRoutes } from '../routes/workspaces.mjs';
 import { isWatchlistRoute, handleWatchlistRoutes } from '../routes/watchlist.mjs';
-import { parseWorkspaceIdFromRequest, resolveActiveWorkspaceId, DEFAULT_WORKSPACE_ID } from '../modules/workspaces/service.mjs';
-import { invalidateFolderCache } from '../modules/keywords/folders-crossover.mjs';
-import { invalidateGlobalPulseCache } from '../modules/pulse/service.mjs';
+import { parseWorkspaceIdFromRequest, resolveActiveWorkspaceId, DEFAULT_WORKSPACE_ID } from '../modules/workspaces/context.mjs';
+import { invalidateFolderCache, invalidateGlobalPulseCache } from '../lib/cache-registry.mjs';
 import {
   requestContextStorage,
   redactSecrets,
@@ -513,5 +512,3 @@ export async function apiRoutesPlugin(app, options = {}) {
   app.all('/api', dispatchApiRequest);
   app.all('/api/*', dispatchApiRequest);
 }
-
-export default apiRoutesPlugin;

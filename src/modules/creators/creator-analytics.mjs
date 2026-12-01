@@ -6,14 +6,13 @@
 
 import { escapeSqlWildcards } from '../../utils.mjs';
 import { PINTEREST_CEILING_VALUE } from '../../core/pinterest/index.mjs';
-import { normalizePinterestUsername } from './competitors-crud.mjs';
+import { normalizePinterestUsername } from '../../domain/normalizers.mjs';
 export {
   getTopDestinationUrls,
   getCompetitorRelatedIntersections,
   harvestSinglePinRelatedLive,
   auditSweepCompetitor,
   quickPulseCreator,
-  syncFullCreatorCatalog,
   deepHarvestCreator,
   getPinArchiveOverview,
   getTopicClusters,
@@ -2179,6 +2178,5 @@ export async function listArchivedPins(sql, {
 // Modular Creator Hub Settings & Configuration
 export {
   getCreatorHubSettings,
-  updateCreatorHubSettings,
-  DEFAULT_CREATOR_HUB_SETTINGS
+  updateCreatorHubSettings
 } from './settings.mjs';

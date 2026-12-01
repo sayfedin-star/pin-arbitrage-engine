@@ -10,23 +10,8 @@
  */
 
 import { escapeSqlLike } from './whois-age-service.mjs';
+import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from './domain-constants.mjs';
 import { safeWaitUntil, redactSecrets } from '../../http/security-and-response.mjs';
-
-export const PINTEREST_INTERNAL_DOMAIN_REGEX = '(^|\\.)(pinterest\\.[a-z.]+|pinimg\\.com|pin\\.it)$';
-
-const PINTEREST_INTERNAL_DOMAIN_RE = /(^|\.)(pinterest\.[a-z.]+|pinimg\.com|pin\.it)$/i;
-
-/**
- * Product Visibility Policy:
- * Keep 100% of external websites visible (youtube.com, facebook.com, instagram.com,
- * tiktok.com, amazon.com, etsy.com, amzn.to, bit.ly, etc.).
- * Exclude ONLY Pinterest's own internal domains (`pinterest.*`, `pinimg.com`, `pin.it`).
- */
-export function isPinterestInternalDomain(domain) {
-  const clean = String(domain || '').trim().toLowerCase().replace(/^www\./, '');
-  if (!clean) return false;
-  return PINTEREST_INTERNAL_DOMAIN_RE.test(clean);
-}
 
 let rollupRefreshInflight = null;
 
@@ -204,12 +189,12 @@ export function buildDomainAggregationCtes({
     ? sqlFrag`
         WHERE clean_domain IS NOT NULL
           AND clean_domain <> ''
-          AND NOT (REGEXP_REPLACE(LOWER(clean_domain), '^www\\.', '') ~* ${PINTEREST_INTERNAL_DOMAIN_REGEX})
+          AND NOT (REGEXP_REPLACE(LOWER(clean_domain), '^www\\.', '') ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
       `
     : sqlFrag`
         WHERE clean_domain IS NOT NULL
           AND clean_domain <> ''
-          AND NOT (REGEXP_REPLACE(LOWER(clean_domain), '^www\\.', '') ~* ${PINTEREST_INTERNAL_DOMAIN_REGEX})
+          AND NOT (REGEXP_REPLACE(LOWER(clean_domain), '^www\\.', '') ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
           AND (${searchPattern}::text IS NULL OR LOWER(clean_domain) LIKE LOWER(${searchPattern}) ESCAPE '\\')
           AND (${pillar} <> 'competitors' OR clean_domain IN (
             SELECT CASE
@@ -808,48 +793,26 @@ export async function refreshDomainIntelligenceRollup(sql) {
       // Prune Pinterest-internal domains (`pinterest.*`, `pinimg.com`, `pin.it`) and stale zero-pin ghost domains
       // while keeping 100% of external websites and protecting folder_pinned_domains and workspace_watchlist.
       await runScoped(60000, async (execSql) => {
-        try {
-          await execSql`
-            DELETE FROM domain_intelligence_rollup dir
-            WHERE REGEXP_REPLACE(LOWER(dir.domain), '^www\\.', '') ~* ${PINTEREST_INTERNAL_DOMAIN_REGEX}
-               OR (
-                 NOT EXISTS (
-                   SELECT 1 FROM universal_master_pins ump
-                   WHERE ump.clean_domain = dir.domain
-                      OR (LOWER(dir.domain) = 'uploaded by user' AND LOWER(TRIM(COALESCE(ump.clean_domain, ''))) IN ('', 'uploaded by user', 'uploaded-by-user', 'organic'))
-                 )
-                 AND NOT EXISTS (
-                   SELECT 1 FROM folder_pinned_domains fpd
-                   WHERE REGEXP_REPLACE(LOWER(TRIM(fpd.domain)), '^www\\.', '') = REGEXP_REPLACE(LOWER(dir.domain), '^www\\.', '')
-                 )
-                 AND NOT EXISTS (
-                   SELECT 1 FROM workspace_watchlist ww
-                   WHERE ww.entity_type = 'domain'
-                     AND REGEXP_REPLACE(LOWER(TRIM(ww.entity_key)), '^www\\.', '') = REGEXP_REPLACE(LOWER(dir.domain), '^www\\.', '')
-                 )
-               );
-          `;
-        } catch (err) {
-          if (String(err?.code || '') === '42P01') {
-            await execSql`
-              DELETE FROM domain_intelligence_rollup dir
-              WHERE REGEXP_REPLACE(LOWER(dir.domain), '^www\\.', '') ~* ${PINTEREST_INTERNAL_DOMAIN_REGEX}
-                 OR (
-                   NOT EXISTS (
-                     SELECT 1 FROM universal_master_pins ump
-                     WHERE ump.clean_domain = dir.domain
-                        OR (LOWER(dir.domain) = 'uploaded by user' AND LOWER(TRIM(COALESCE(ump.clean_domain, ''))) IN ('', 'uploaded by user', 'uploaded-by-user', 'organic'))
-                   )
-                   AND NOT EXISTS (
-                     SELECT 1 FROM folder_pinned_domains fpd
-                     WHERE REGEXP_REPLACE(LOWER(TRIM(fpd.domain)), '^www\\.', '') = REGEXP_REPLACE(LOWER(dir.domain), '^www\\.', '')
-                   )
-                 );
-            `;
-          } else {
-            throw err;
-          }
-        }
+        await execSql`
+          DELETE FROM domain_intelligence_rollup dir
+          WHERE REGEXP_REPLACE(LOWER(dir.domain), '^www\\.', '') ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX}
+             OR (
+               NOT EXISTS (
+                 SELECT 1 FROM universal_master_pins ump
+                 WHERE ump.clean_domain = dir.domain
+                    OR (LOWER(dir.domain) = 'uploaded by user' AND LOWER(TRIM(COALESCE(ump.clean_domain, ''))) IN ('', 'uploaded by user', 'uploaded-by-user', 'organic'))
+               )
+               AND NOT EXISTS (
+                 SELECT 1 FROM folder_pinned_domains fpd
+                 WHERE REGEXP_REPLACE(LOWER(TRIM(fpd.domain)), '^www\\.', '') = REGEXP_REPLACE(LOWER(dir.domain), '^www\\.', '')
+               )
+               AND NOT EXISTS (
+                 SELECT 1 FROM workspace_watchlist ww
+                 WHERE ww.entity_type = 'domain'
+                   AND REGEXP_REPLACE(LOWER(TRIM(ww.entity_key)), '^www\\.', '') = REGEXP_REPLACE(LOWER(dir.domain), '^www\\.', '')
+               )
+             );
+        `;
       }).catch((pruneErr) => {
         console.warn('[refreshDomainIntelligenceRollup] Ghost domain prune warning:', pruneErr?.message || pruneErr);
       });
@@ -866,114 +829,6 @@ export async function refreshDomainIntelligenceRollup(sql) {
     rollupRefreshInflight = null;
   });
   return rollupRefreshInflight;
-}
-
-/**
- * Synchronizes a single domain's aggregated metrics directly into domain_intelligence_rollup.
- * Designed for micro-sync on dossier request (<5ms) without full table re-aggregation.
- *
- * // [INVARIANT: SINGLE-DOMAIN-SYNC-O1]
- */
-export async function syncSingleDomainRollup(sql, cleanDomain, dossierData, options = {}) {
-  if (!sql || !cleanDomain || !dossierData) return null;
-  if (options?.folderId || dossierData?.folderId || options?.keywordId || dossierData?.keywordId) return null;
-
-  const isOrganicVault = String(cleanDomain).trim().toLowerCase() === 'uploaded by user' || String(cleanDomain).trim().toLowerCase() === 'uploaded-by-user' || String(cleanDomain).trim().toLowerCase() === 'organic';
-  const canonicalDomain = isOrganicVault ? 'uploaded by user' : cleanDomain;
-  if (!isOrganicVault && isPinterestInternalDomain(canonicalDomain)) return null;
-
-  const ageInfo = dossierData.age_info || {};
-  const adInfo = dossierData.ad_info || {};
-  const summary = dossierData.summary || {};
-
-  const totalPins = Math.max(0, Number(summary.total_pins || 0));
-  const totalSaves = Math.max(0, Number(summary.total_saves || 0));
-  const accountsCount = Math.max(0, Number(summary.accounts_count || 0));
-  const uniqueUrls = isOrganicVault ? 0 : Math.max(1, Number(summary.unique_urls || 1));
-  const pinsPerUrl = Number(summary.pins_per_url || 1);
-  const activeSerpPins = Math.max(0, Number(summary.active_serp_pins ?? summary.active_pins_count ?? 0));
-  const displacedPins = Math.max(0, Number(summary.displaced_total_count ?? summary.displaced_pins_count ?? 0));
-  const top3Pins = Math.max(0, Number(summary.top3_pins || 0));
-  const top10Pins = Math.max(0, Number(summary.top10_pins || 0));
-  const rank1150Pins = Math.max(0, Number(summary.rank_11_50_pins || 0));
-  const bestRank = summary.best_rank != null ? Number(summary.best_rank) : null;
-  const avgRank = summary.avg_rank != null ? Number(summary.avg_rank) : null;
-  const visibilityScore = Number(summary.visibility_score || 0);
-  const avgVelocity = Number(summary.avg_velocity || 0);
-
-  const rawAgeStatus = isOrganicVault
-    ? 'organic_unlinked'
-    : (ageInfo.age_status || ageInfo.lookup_status || 'unchecked');
-  const normalizedAgeStatus = rawAgeStatus === 'pending' ? 'unchecked' : rawAgeStatus;
-
-  try {
-    const [existing] = await sql`
-      SELECT domain FROM domain_intelligence_rollup WHERE domain = ${canonicalDomain} LIMIT 1;
-    `;
-    if (!existing) {
-      const [pinCheck] = await sql`
-        SELECT 1 FROM universal_master_pins
-        WHERE (clean_domain = ${canonicalDomain} OR (${isOrganicVault}::boolean AND LOWER(TRIM(COALESCE(clean_domain, ''))) IN ('', 'uploaded by user', 'uploaded-by-user', 'organic')))
-        LIMIT 1;
-      `;
-      if (!pinCheck) {
-        return null;
-      }
-    }
-
-    const [result] = await sql`
-      INSERT INTO domain_intelligence_rollup (
-        domain, total_pins, total_saves, accounts_count, unique_urls, pins_per_url,
-        active_serp_pins, displaced_pins, top3_pins, top10_pins, rank_11_50_pins,
-        best_rank, avg_rank, visibility_score, avg_velocity,
-        ad_network, ad_manager_domain, primary_pub_id, ads_txt_status,
-        age_days, age_years, age_status, domain_created_at, domain_expires_at,
-        refreshed_at
-      ) VALUES (
-        ${canonicalDomain}, ${totalPins}, ${totalSaves}, ${accountsCount}, ${uniqueUrls}, ${pinsPerUrl},
-        ${activeSerpPins}, ${displacedPins}, ${top3Pins}, ${top10Pins}, ${rank1150Pins},
-        ${bestRank}, ${avgRank}, ${visibilityScore}, ${avgVelocity},
-        ${adInfo.current_ad_network || adInfo.ad_network || 'unchecked'},
-        ${adInfo.ad_manager_domain || null},
-        ${adInfo.primary_pub_id || null},
-        ${adInfo.ads_txt_status || 'pending'},
-        ${ageInfo.age_days != null ? Number(ageInfo.age_days) : null},
-        ${ageInfo.age_years != null ? Number(ageInfo.age_years) : null},
-        ${normalizedAgeStatus},
-        ${ageInfo.registered_at ? new Date(ageInfo.registered_at) : null},
-        ${ageInfo.expires_at ? new Date(ageInfo.expires_at) : null},
-        NOW()
-      )
-      ON CONFLICT (domain) DO UPDATE SET
-        ad_network = CASE
-          WHEN EXCLUDED.ad_network <> 'unchecked' AND EXCLUDED.ad_network <> ''
-          THEN EXCLUDED.ad_network
-          ELSE domain_intelligence_rollup.ad_network
-        END,
-        ad_manager_domain = COALESCE(EXCLUDED.ad_manager_domain, domain_intelligence_rollup.ad_manager_domain),
-        primary_pub_id = COALESCE(EXCLUDED.primary_pub_id, domain_intelligence_rollup.primary_pub_id),
-        ads_txt_status = CASE
-          WHEN EXCLUDED.ads_txt_status <> 'pending' AND EXCLUDED.ads_txt_status <> ''
-          THEN EXCLUDED.ads_txt_status
-          ELSE domain_intelligence_rollup.ads_txt_status
-        END,
-        age_days = COALESCE(EXCLUDED.age_days, domain_intelligence_rollup.age_days),
-        age_years = COALESCE(EXCLUDED.age_years, domain_intelligence_rollup.age_years),
-        age_status = CASE
-          WHEN EXCLUDED.age_status NOT IN ('unchecked', 'pending', '')
-          THEN EXCLUDED.age_status
-          ELSE domain_intelligence_rollup.age_status
-        END,
-        domain_created_at = COALESCE(EXCLUDED.domain_created_at, domain_intelligence_rollup.domain_created_at),
-        domain_expires_at = COALESCE(EXCLUDED.domain_expires_at, domain_intelligence_rollup.domain_expires_at),
-        refreshed_at = NOW()
-      RETURNING *;
-    `;
-    return result || null;
-  } catch (err) {
-    console.warn(`[syncSingleDomainRollup] Failed for ${cleanDomain}:`, err.message);
-    return null;
-  }
 }
 
 /**
@@ -1049,7 +904,7 @@ export async function listDomainsIntelligenceFast(sql, options = {}) {
               OR r.ad_network = ${adNetwork}
             )
             ${allowedDomainsFilterSql}
-            AND NOT (REGEXP_REPLACE(LOWER(r.domain), '^www\\.', '') ~* ${PINTEREST_INTERNAL_DOMAIN_REGEX})
+            AND NOT (REGEXP_REPLACE(LOWER(r.domain), '^www\\.', '') ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
         )
       `;
 

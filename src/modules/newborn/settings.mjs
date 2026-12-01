@@ -15,10 +15,8 @@ import { sanitizeForJsonb } from '../../utils.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
   assertFolderInWorkspace,
-  resolveActivePinterestCookie,
-  saveWorkspaceCookie,
-  clearWorkspaceCookie
-} from '../workspaces/service.mjs';
+  resolveActivePinterestCookie
+} from '../workspaces/context.mjs';
 
 async function assertSettingsDestinationFoldersInWorkspace(sql, {
   workspaceId = 1,
@@ -55,8 +53,7 @@ async function assertSettingsDestinationFoldersInWorkspace(sql, {
   }
 }
 
-export const NEWBORN_SETTINGS_KEY = 'newborn_engine_settings';
-export const NEWBORN_COOKIE_KEY = 'newborn_pinterest_cookie';
+const NEWBORN_SETTINGS_KEY = 'newborn_engine_settings';
 
 export const SURFACES_CATALOG = Object.freeze([
   {
@@ -142,7 +139,7 @@ export const SURFACES_CATALOG = Object.freeze([
   }
 ]);
 
-export const CANONICAL_SURFACE_IDS = new Set(SURFACES_CATALOG.map((s) => s.id));
+const CANONICAL_SURFACE_IDS = new Set(SURFACES_CATALOG.map((s) => s.id));
 
 const SURFACE_KEY_ALIASES = new Map([
   ['growing_trends', 'growing_trends'],
@@ -403,7 +400,7 @@ function cleanIsoOrNull(val, fallback = null) {
   return Number.isNaN(d.getTime()) ? fallback : d.toISOString();
 }
 
-export function normalizeSurfaceKey(rawKey) {
+function normalizeSurfaceKey(rawKey) {
   if (!rawKey || typeof rawKey !== 'string') return null;
   const clean = rawKey.trim().toLowerCase().replace(/[\s-]+/g, '_');
   return SURFACE_KEY_ALIASES.get(clean) || (CANONICAL_SURFACE_IDS.has(clean) ? clean : null);
@@ -893,7 +890,7 @@ export function evaluateAutomationSchedule(settings = DEFAULT_NEWBORN_SETTINGS, 
   };
 }
 
-export function resolveNewbornSettingsKey(workspaceId = 1) {
+function resolveNewbornSettingsKey(workspaceId = 1) {
   const wid = cleanNullablePositiveInt(workspaceId, 1) || 1;
   return wid === 1 ? NEWBORN_SETTINGS_KEY : `${NEWBORN_SETTINGS_KEY}_ws_${wid}`;
 }
@@ -1414,40 +1411,5 @@ export async function getNewbornCookieStatus(sql, env = {}, { workspaceId = null
       : [],
     zero_cookie_surfaces: ['growing_trends', 'fresh_boards', 'PinResource/get', 'Pidgets', 'UserResource/get', 'InterestResource/get'],
     source: hasCookie ? source : 'none'
-  };
-}
-
-/**
- * Persists Pinterest session cookie into the unified Workspace Settings vault (`workspace_settings.pinterest_cookie_enc`).
- */
-export async function saveNewbornCookie(sql, rawCookie = '', { workspaceId = DEFAULT_WORKSPACE_ID, env = null } = {}) {
-  const targetWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0
-    ? Number(workspaceId)
-    : DEFAULT_WORKSPACE_ID;
-  const saved = await saveWorkspaceCookie(sql, targetWid, rawCookie, { env });
-  const hasCookie = Boolean(saved?.has_cookie);
-  return {
-    has_cookie: hasCookie,
-    is_configured: hasCookie,
-    preview: hasCookie ? '[CONFIGURED]' : '',
-    zone_routing_mode: hasCookie ? 'two_zone_auth_plus_zero_cookie' : 'guest_zero_cookie_fallback',
-    source: hasCookie ? `workspace:${targetWid}:pinterest_cookie_enc` : 'none'
-  };
-}
-
-/**
- * Clears the Pinterest session cookie from the unified Workspace Settings vault.
- */
-export async function clearNewbornCookie(sql, { workspaceId = DEFAULT_WORKSPACE_ID } = {}) {
-  const targetWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0
-    ? Number(workspaceId)
-    : DEFAULT_WORKSPACE_ID;
-  await clearWorkspaceCookie(sql, targetWid);
-  return {
-    has_cookie: false,
-    is_configured: false,
-    preview: '',
-    zone_routing_mode: 'guest_zero_cookie_fallback',
-    source: 'none'
   };
 }

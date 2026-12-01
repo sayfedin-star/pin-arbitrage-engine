@@ -13,7 +13,7 @@
  */
 
 export function getNewbornClientAppScript() {
-  return `  <script>
+  return `
     function newbornStudioApp(scopedFolderId = '', initialMode = 'hunt') {
       const DEFAULT_SETTINGS_DRAFT = {
         discovery: {
@@ -3022,5 +3022,5 @@ export function getNewbornClientAppScript() {
         }
       };
     }
-  </script>`;
+`;
 }

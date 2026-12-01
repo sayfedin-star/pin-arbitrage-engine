@@ -11,15 +11,13 @@
 
 import { escapeSqlWildcards, getCulinaryColorName, formatAge, normalizeCleanDomain, Semaphore } from '../../utils.mjs';
 import { computeCrossPillarConvictionScore } from '../../lib/math.mjs';
-import { fetchKeywordTypeahead } from '../keywords/service.mjs';
+import { fetchKeywordTypeahead } from '../keywords/typeahead.mjs';
 import { fetchPinterestBatchVelocity, fetchPinterestInterestVolume } from '../keywords/trends-service.mjs';
 import {
   extractCreatorAndLinkMeta,
   upsertCandidateGraphEdges,
   pruneOrphanCandidateGraphNodes
 } from '../related-pins/graph-writer.mjs';
-
-export { computeCrossPillarConvictionScore };
 
 function parseClusterWorkspaceId(workspaceId) {
   const n = Number(workspaceId);
@@ -41,21 +39,13 @@ export async function assertClusterSeedInWorkspace(targetSql, seedPinId, workspa
   if (wid === null || !targetSql || typeof targetSql !== 'function') {
     return { owned: true, otherWorkspaceCount: 0 };
   }
-  let rows;
-  try {
-    rows = await targetSql`
-      SELECT
-        BOOL_OR(workspace_id = ${wid}) AS owned,
-        COUNT(DISTINCT workspace_id) FILTER (WHERE workspace_id <> ${wid})::int AS other_workspace_count
-      FROM campaign_pin_graph_seeds
-      WHERE seed_pin_id = ${cleanSeed};
-    `;
-  } catch (err) {
-    if (String(err?.code || '') === '42P01') {
-      return { owned: true, otherWorkspaceCount: 0 };
-    }
-    throw err;
-  }
+  const rows = await targetSql`
+    SELECT
+      BOOL_OR(workspace_id = ${wid}) AS owned,
+      COUNT(DISTINCT workspace_id) FILTER (WHERE workspace_id <> ${wid})::int AS other_workspace_count
+    FROM campaign_pin_graph_seeds
+    WHERE seed_pin_id = ${cleanSeed};
+  `;
   const row = Array.isArray(rows) ? rows[0] : null;
   if (!row?.owned) {
     const err = new Error(`Seed pin ${cleanSeed} not found in current workspace`);
@@ -1449,40 +1439,4 @@ export async function getCrossPillarArbitrageTargets(sql, options = {}) {
       items: []
     };
   }
-}
-
-/**
- * 15. Cross-Pillar Conviction Leaders Service
- * Ranks convergence leaders across P2P candidate graph, SERP monopoly, and domain arbitrage.
- */
-export async function getCrossPillarConvictionLeadersService(targetSql, options = {}) {
-  const result = await getCrossPillarArbitrageTargets(targetSql, options);
-  if (!result || !result.success) return result;
-  const enriched = (result.items || []).map(item => {
-    const conviction = computeCrossPillarConvictionScore({
-      seedOverlapCount: item.seed_clusters_count,
-      dailyVelocity: item.velocity,
-      saves: item.save_count,
-      pixieScore: item.p2p_transition_score,
-      serpRank: item.best_serp_rank,
-      serpKeywordsCount: item.organic_keywords_count,
-      isSerpRanked: item.organic_keywords_count > 0,
-      isProduct: false,
-      domainAgeDays: item.domain_age_days,
-      arbitrageScore: item.domain_arbitrage_score
-    });
-    return {
-      ...item,
-      conviction_score: conviction.conviction_score,
-      pillar_convergence_count: conviction.pillar_convergence_count,
-      conviction_details: conviction
-    };
-  }).sort((a, b) => b.conviction_score - a.conviction_score);
-
-  return {
-    ...result,
-    items: enriched,
-    targets: enriched,
-    leaders: enriched
-  };
 }

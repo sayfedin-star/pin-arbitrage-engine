@@ -4,7 +4,7 @@
  * across keywords, creators, and cluster routes.
  */
 
-export const DEFAULT_GITHUB_REPOSITORY = 'sayfedin-star/pin-arbitrage-engine';
+const DEFAULT_GITHUB_REPOSITORY = 'sayfedin-star/pin-arbitrage-engine';
 
 /**
  * Resolves GitHub API token and repository from Worker env or Node process.env.

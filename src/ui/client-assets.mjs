@@ -1,9 +1,9 @@
 /**
  * Content-Hashed Static Client JS Asset Registry (src/ui/client-assets.mjs)
  *
- * Extracts heavy client studio scripts and the Command Palette runtime out of
- * SSR HTML documents into immutable, SHA-256 ETag-cached `/assets/js/<name>.js?v=<sha12>`
- * in-memory buffers with pre-compressed Brotli & Gzip representations.
+ * Serves pure client studio scripts and the Command Palette runtime out of
+ * immutable, SHA-256 ETag-cached `/assets/js/<name>.js?v=<sha12>` in-memory buffers
+ * with pre-compressed Brotli & Gzip representations.
  */
 
 import crypto from 'node:crypto';
@@ -40,26 +40,6 @@ export function renderPageBootstrapScript(data = {}) {
   return `  <script>window.__PAE_PAGE_DATA__ = ${safeJson};</script>`;
 }
 
-/**
- * Extracts pure JavaScript source from either a raw JS string or `<script>...</script>` HTML markup.
- */
-export function extractScriptBodies(raw) {
-  const input = String(raw || '');
-  if (!/<script\b/i.test(input)) {
-    return input.trim() + '\n';
-  }
-  const blocks = [];
-  const regex = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi;
-  let match;
-  while ((match = regex.exec(input)) !== null) {
-    const attrs = match[1] || '';
-    if (/\bsrc\s*=/i.test(attrs)) continue;
-    const body = (match[2] || '').trim();
-    if (body) blocks.push(body);
-  }
-  return blocks.join('\n;\n') + '\n';
-}
-
 const ASSET_PROVIDERS = new Map([
   ['command-palette', () => getAppSidebarClientScriptCode()],
   ['dashboard', () => getDashboardClientAppScript()],
@@ -78,7 +58,8 @@ const assetCache = new Map();
 export const CLIENT_JS_ASSET_NAMES = Array.from(ASSET_PROVIDERS.keys());
 
 /**
- * Lazily builds, hashes (SHA-256), pre-compresses (br + gzip), and caches a named client JS asset.
+ * Lazily builds, validates (pure JS without `<script>` wrappers), hashes (SHA-256),
+ * pre-compresses (br + gzip), and caches a named client JS asset.
  */
 export function getClientJsAsset(name) {
   const cleanName = String(name || '').trim().toLowerCase();
@@ -89,7 +70,11 @@ export function getClientJsAsset(name) {
   }
 
   const provider = ASSET_PROVIDERS.get(cleanName);
-  const code = extractScriptBodies(provider());
+  const raw = String(provider() || '').trim();
+  if (/<script\b/i.test(raw) || /<\/script>/i.test(raw)) {
+    throw new Error(`[client-assets] Client JS asset "${cleanName}" must return pure JS without <script> HTML wrappers.`);
+  }
+  const code = `${raw}\n`;
   const buf = Buffer.from(code, 'utf8');
   const hash = crypto.createHash('sha256').update(buf).digest('hex');
   const etag = `W/"${hash}"`;
@@ -120,21 +105,14 @@ export function listClientJsAssets() {
 }
 
 /**
- * Returns the content-hashed URL `/assets/js/<name>.js?v=<sha12>` for a registered bundle.
- */
-export function getClientJsAssetUrl(name) {
-  const asset = getClientJsAsset(name);
-  if (!asset) {
-    throw new Error(`[client-assets] Unknown client JS asset: "${name}"`);
-  }
-  return asset.url;
-}
-
-/**
  * Renders the external `<script src="/assets/js/<name>.js?v=<sha12>"></script>` tag.
  * Intentionally synchronous (non-deferred) so Alpine store factories are defined before
  * `<script defer src="...alpinejs...">` initializes.
  */
 export function renderClientJsScriptTag(name) {
-  return `  <script src="${getClientJsAssetUrl(name)}"></script>`;
+  const asset = getClientJsAsset(name);
+  if (!asset) {
+    throw new Error(`[client-assets] Unknown client JS asset: "${name}"`);
+  }
+  return `  <script src="${asset.url}"></script>`;
 }

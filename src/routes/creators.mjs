@@ -59,9 +59,9 @@ import { fetchCreatorLatestPinsPidgets, fetchBoardSectionsResource } from '../co
 import { dispatchGitHubWorkflow, resolveGitHubAuth } from '../http/github-workflow.mjs';
 import { verifyApiAuthentication, redactSecrets as defaultRedactSecrets } from '../http/security-and-response.mjs';
 import { assertPinInWorkspace, deletePinSnapshotByTarget } from '../modules/pins/snapshot-service.mjs';
-import { DEFAULT_WORKSPACE_ID, resolveActivePinterestCookie, assertFolderInWorkspace } from '../modules/workspaces/service.mjs';
-import { invalidateFolderCache, normalizeFolderMetadata } from '../modules/keywords/folders-crossover.mjs';
-import { invalidateGlobalPulseCache } from '../modules/pulse/service.mjs';
+import { DEFAULT_WORKSPACE_ID, resolveActivePinterestCookie, assertFolderInWorkspace } from '../modules/workspaces/context.mjs';
+import { normalizeFolderMetadata } from '../modules/keywords/folders-crossover-helpers.mjs';
+import { invalidateFolderCache, invalidateGlobalPulseCache } from '../lib/cache-registry.mjs';
 
 const CLIENT_COOKIE_FORBIDDEN_PAYLOAD = {
   ok: false,
@@ -924,20 +924,15 @@ export async function handleCreatorsRoutes(routeCtx) {
     if (scopedFolderId === null || scopedFolderId === undefined || String(scopedFolderId).trim() === '') {
       const cleanLower = username.toLowerCase();
       const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
-      let isOnWatchlist = false;
-      try {
-        const [wwRow] = await sql`
-          SELECT 1
-          FROM workspace_watchlist
-          WHERE workspace_id = ${numericWid}
-            AND entity_type = 'creator'
-            AND LOWER(LTRIM(BTRIM(entity_key), '@')) = ${cleanLower}
-          LIMIT 1;
-        `;
-        isOnWatchlist = Boolean(wwRow);
-      } catch (err) {
-        if (String(err?.code || '') !== '42P01') throw err;
-      }
+      const [wwRow] = await sql`
+        SELECT 1
+        FROM workspace_watchlist
+        WHERE workspace_id = ${numericWid}
+          AND entity_type = 'creator'
+          AND LOWER(LTRIM(BTRIM(entity_key), '@')) = ${cleanLower}
+        LIMIT 1;
+      `;
+      const isOnWatchlist = Boolean(wwRow);
       if (!isOnWatchlist) {
         const linkedFolders = await sql`
           SELECT kf.metadata
@@ -946,10 +941,7 @@ export async function handleCreatorsRoutes(routeCtx) {
           JOIN keyword_folders kf ON kf.id = fci.folder_id
           WHERE kf.workspace_id = ${numericWid}
             AND LOWER(LTRIM(BTRIM(cp.username), '@')) = ${cleanLower};
-        `.catch((err) => {
-          if (String(err?.code || '') === '42P01') return [];
-          throw err;
-        });
+        `;
         if (Array.isArray(linkedFolders) && linkedFolders.length > 0) {
           const allLinkedPaused = linkedFolders.every((row) => isFolderMetaPaused(normalizeFolderMetadata(row?.metadata)));
           if (allLinkedPaused) {

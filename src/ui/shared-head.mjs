@@ -5,7 +5,7 @@
  * and pinned Lucide + Alpine scripts) across all 7 SSR UI studios.
  */
 
-import { PAE_SHELL_VERSION } from '../routes/pages.mjs';
+import { PAE_SHELL_VERSION } from './shell-asset.mjs';
 import { requestContextStorage } from '../http/security-and-response.mjs';
 
 const DEFAULT_FONTS_HREF = 'https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;600;700&display=swap';

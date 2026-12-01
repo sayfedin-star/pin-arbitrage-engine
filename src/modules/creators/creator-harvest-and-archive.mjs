@@ -8,8 +8,10 @@ import { redactSecrets } from '../../http/security-and-response.mjs';
 import { fetchPinFromPinResource, fetchPinFromPinterest, sleep, randomJitterMs } from '../../core/pinterest/index.mjs';
 import { fetchRelatedModulesWithZoneA } from '../newborn/cookie-router.mjs';
 import { extractCreatorAndLinkMeta, upsertCandidateGraphEdges } from '../related-pins/graph-writer.mjs';
-import { syncPinAcrossAllFourPillars, fetchPinTrajectory, fetchUniversalPinDossier } from '../pins/repository.mjs';
-import { normalizePinterestUsername, syncCompetitorProfile, resolveNumericCompetitorId } from './competitors-crud.mjs';
+import { syncPinAcrossAllFourPillars } from '../pins/repository.mjs';
+import { fetchPinTrajectory, fetchUniversalPinDossier } from '../pins/dossier-reader.mjs';
+import { normalizePinterestUsername } from '../../domain/normalizers.mjs';
+import { syncCompetitorProfile, resolveNumericCompetitorId } from './competitors-crud.mjs';
 import { syncCompetitorPins, reEvaluateCompetitorPins } from './creator-ingest.mjs';
 import { syncCompetitorBoards, syncAllCompetitorBoardPins } from './boards-service.mjs';
 

@@ -31,9 +31,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  syncCompetitorProfile,
   normalizePinterestUsername,
-  isDeadZeroOrOneCreator,
+  isDeadZeroOrOneCreator
+} from '../src/domain/normalizers.mjs';
+import {
+  syncCompetitorProfile,
   pruneDeadZeroOneCreators
 } from '../src/modules/creators/competitors-crud.mjs';
 import {
@@ -159,9 +161,7 @@ export async function loadWatchlistCreatorContext(targetSql, { workspaceId = nul
       }
     }
   } catch (err) {
-    if (String(err?.code || '') !== '42P01') {
-      console.warn('[creator-velocity-crawler] workspace_watchlist lookup warning:', redactSecrets(err?.message || String(err)));
-    }
+    console.warn('[creator-velocity-crawler] workspace_watchlist lookup warning:', redactSecrets(err?.message || String(err)));
   }
   try {
     const fRows = cleanWid !== null
@@ -199,10 +199,7 @@ export async function loadWatchlistCreatorContext(targetSql, { workspaceId = nul
       }
     }
   } catch (err) {
-    const code = String(err?.code || '');
-    if (code !== '42P01' && code !== '42703') {
-      console.warn('[creator-velocity-crawler] folder_competitor_items workspace lookup warning:', redactSecrets(err?.message || String(err)));
-    }
+    console.warn('[creator-velocity-crawler] folder_competitor_items workspace lookup warning:', redactSecrets(err?.message || String(err)));
   }
   return { modeMap, workspaceMap, folderWorkspaceMap };
 }
@@ -1159,73 +1156,58 @@ async function run({ sql: dbSql, signal = null } = {}) {
     } else if (hasExplicitAllAccountIdsEnv) {
       myAccountIds = allAccountIdsInput.filter((_, idx) => idx % workerTotal === workerIndex);
     } else if (allFleetAccountIds.length === 0) {
-      let rows;
-      try {
-        rows = workspaceIdInput !== null
-          ? await sql`
-              WITH ordered_creators AS (
-                SELECT id, (ROW_NUMBER() OVER (ORDER BY last_synced_at ASC NULLS FIRST, id ASC) - 1) AS row_idx
-                FROM competitor_profiles cp
-                WHERE cp.is_active = TRUE
-                  AND COALESCE(cp.account_type, 'competitor') <> 'system'
-                  AND (
-                    EXISTS (
-                      SELECT 1 FROM workspace_watchlist ww
-                      WHERE ww.entity_type = 'creator'
-                        AND COALESCE(ww.workspace_id, 1) = ${workspaceIdInput}
-                        AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(LTRIM(BTRIM(cp.username), '@'))
-                    )
-                    OR EXISTS (
-                      SELECT 1
-                      FROM folder_competitor_items fci
-                      JOIN keyword_folders kf ON kf.id = fci.folder_id
-                      WHERE fci.competitor_id = cp.id
-                        AND COALESCE(kf.workspace_id, 1) = ${workspaceIdInput}
-                        AND ${activeCreatorFolderFilterSql(sql, 'kf')}
-                    )
+      const rows = workspaceIdInput !== null
+        ? await sql`
+            WITH ordered_creators AS (
+              SELECT id, (ROW_NUMBER() OVER (ORDER BY last_synced_at ASC NULLS FIRST, id ASC) - 1) AS row_idx
+              FROM competitor_profiles cp
+              WHERE cp.is_active = TRUE
+                AND COALESCE(cp.account_type, 'competitor') <> 'system'
+                AND (
+                  EXISTS (
+                    SELECT 1 FROM workspace_watchlist ww
+                    WHERE ww.entity_type = 'creator'
+                      AND COALESCE(ww.workspace_id, 1) = ${workspaceIdInput}
+                      AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(LTRIM(BTRIM(cp.username), '@'))
                   )
-              )
-              SELECT id FROM ordered_creators
-              WHERE MOD(row_idx, ${workerTotal}) = ${workerIndex};
-            `
-          : await sql`
-              WITH ordered_creators AS (
-                SELECT id, (ROW_NUMBER() OVER (ORDER BY last_synced_at ASC NULLS FIRST, id ASC) - 1) AS row_idx
-                FROM competitor_profiles cp
-                WHERE cp.is_active = TRUE
-                  AND COALESCE(cp.account_type, 'competitor') <> 'system'
-                  AND (
-                    EXISTS (
-                      SELECT 1 FROM workspace_watchlist ww
-                      WHERE ww.entity_type = 'creator'
-                        AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(LTRIM(BTRIM(cp.username), '@'))
-                    )
-                    OR NOT EXISTS (SELECT 1 FROM folder_competitor_items fci WHERE fci.competitor_id = cp.id)
-                    OR EXISTS (
-                      SELECT 1
-                      FROM folder_competitor_items fci
-                      JOIN keyword_folders kf ON kf.id = fci.folder_id
-                      WHERE fci.competitor_id = cp.id
-                        AND ${activeCreatorFolderFilterSql(sql, 'kf')}
-                    )
+                  OR EXISTS (
+                    SELECT 1
+                    FROM folder_competitor_items fci
+                    JOIN keyword_folders kf ON kf.id = fci.folder_id
+                    WHERE fci.competitor_id = cp.id
+                      AND COALESCE(kf.workspace_id, 1) = ${workspaceIdInput}
+                      AND ${activeCreatorFolderFilterSql(sql, 'kf')}
                   )
-              )
-              SELECT id FROM ordered_creators
-              WHERE MOD(row_idx, ${workerTotal}) = ${workerIndex};
-            `;
-      } catch (err) {
-        if (String(err?.code || '') !== '42P01') throw err;
-        rows = await sql`
-          WITH ordered_creators AS (
-            SELECT id, (ROW_NUMBER() OVER (ORDER BY last_synced_at ASC NULLS FIRST, id ASC) - 1) AS row_idx
-            FROM competitor_profiles
-            WHERE is_active = TRUE
-              AND COALESCE(account_type, 'competitor') <> 'system'
-          )
-          SELECT id FROM ordered_creators
-          WHERE MOD(row_idx, ${workerTotal}) = ${workerIndex};
-        `;
-      }
+                )
+            )
+            SELECT id FROM ordered_creators
+            WHERE MOD(row_idx, ${workerTotal}) = ${workerIndex};
+          `
+        : await sql`
+            WITH ordered_creators AS (
+              SELECT id, (ROW_NUMBER() OVER (ORDER BY last_synced_at ASC NULLS FIRST, id ASC) - 1) AS row_idx
+              FROM competitor_profiles cp
+              WHERE cp.is_active = TRUE
+                AND COALESCE(cp.account_type, 'competitor') <> 'system'
+                AND (
+                  EXISTS (
+                    SELECT 1 FROM workspace_watchlist ww
+                    WHERE ww.entity_type = 'creator'
+                      AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(LTRIM(BTRIM(cp.username), '@'))
+                  )
+                  OR NOT EXISTS (SELECT 1 FROM folder_competitor_items fci WHERE fci.competitor_id = cp.id)
+                  OR EXISTS (
+                    SELECT 1
+                    FROM folder_competitor_items fci
+                    JOIN keyword_folders kf ON kf.id = fci.folder_id
+                    WHERE fci.competitor_id = cp.id
+                      AND ${activeCreatorFolderFilterSql(sql, 'kf')}
+                  )
+                )
+            )
+            SELECT id FROM ordered_creators
+            WHERE MOD(row_idx, ${workerTotal}) = ${workerIndex};
+          `;
       myAccountIds = rows.map(r => Number(r.id));
       allFleetAccountIds = myAccountIds;
     } else {
@@ -1640,77 +1622,55 @@ async function run({ sql: dbSql, signal = null } = {}) {
     });
 
     let myWinningSlice;
-    try {
-      myWinningSlice = await sql`
-        SELECT 
-          p.pin_id, p.creator_username AS account_username, p.board_name, p.board_id,
-          cp.id AS competitor_id,
-          p.save_count AS saves, p.repin_count AS repins, p.comment_count AS comments, p.share_count,
-          p.daily_save_velocity AS velocity, p.updated_at AS last_updated_at, p.created_at_pinterest,
-          p.last_scraped_at, p.visual_annotations, p.image_signature, p.is_hydrated, p.creation_method, p.metadata AS ump_metadata
-        FROM universal_master_pins p
-        INNER JOIN competitor_profiles cp
-          ON LOWER(LTRIM(BTRIM(cp.username), '@')) = LOWER(LTRIM(BTRIM(p.creator_username), '@'))
-        WHERE ${shardModSql(sql, 'p.pin_id', workerIndex, workerTotal)}
-          AND cp.is_active = TRUE
-          AND COALESCE(cp.account_type, 'competitor') <> 'system'
-          AND (cp.tracking_mode IS NULL OR cp.tracking_mode NOT IN ('pulse_only', 'metrics_only'))
-          AND NOT (
-            EXISTS (
-              SELECT 1 FROM workspace_watchlist ww
-              WHERE ww.entity_type = 'creator'
-                AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(LTRIM(BTRIM(p.creator_username), '@'))
-                AND ww.creator_tracking_mode = 'metrics_only'
-            )
-            AND NOT EXISTS (
-              SELECT 1 FROM workspace_watchlist ww
-              WHERE ww.entity_type = 'creator'
-                AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(LTRIM(BTRIM(p.creator_username), '@'))
-                AND ww.creator_tracking_mode = 'metrics_full_catalog'
-            )
+    myWinningSlice = await sql`
+      SELECT 
+        p.pin_id, p.creator_username AS account_username, p.board_name, p.board_id,
+        cp.id AS competitor_id,
+        p.save_count AS saves, p.repin_count AS repins, p.comment_count AS comments, p.share_count,
+        p.daily_save_velocity AS velocity, p.updated_at AS last_updated_at, p.created_at_pinterest,
+        p.last_scraped_at, p.visual_annotations, p.image_signature, p.is_hydrated, p.creation_method, p.metadata AS ump_metadata
+      FROM universal_master_pins p
+      INNER JOIN competitor_profiles cp
+        ON LOWER(LTRIM(BTRIM(cp.username), '@')) = LOWER(LTRIM(BTRIM(p.creator_username), '@'))
+      WHERE ${shardModSql(sql, 'p.pin_id', workerIndex, workerTotal)}
+        AND cp.is_active = TRUE
+        AND COALESCE(cp.account_type, 'competitor') <> 'system'
+        AND (cp.tracking_mode IS NULL OR cp.tracking_mode NOT IN ('pulse_only', 'metrics_only'))
+        AND NOT (
+          EXISTS (
+            SELECT 1 FROM workspace_watchlist ww
+            WHERE ww.entity_type = 'creator'
+              AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(LTRIM(BTRIM(p.creator_username), '@'))
+              AND ww.creator_tracking_mode = 'metrics_only'
           )
-          AND (
-            EXISTS (
-              SELECT 1 FROM workspace_watchlist ww
-              WHERE ww.entity_type = 'creator'
-                AND (${workspaceIdInput}::int IS NULL OR COALESCE(ww.workspace_id, 1) = ${workspaceIdInput})
-                AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(LTRIM(BTRIM(cp.username), '@'))
-            )
-            OR (${workspaceIdInput}::int IS NULL AND NOT EXISTS (SELECT 1 FROM folder_competitor_items fci WHERE fci.competitor_id = cp.id))
-            OR EXISTS (
-              SELECT 1
-              FROM folder_competitor_items fci
-              JOIN keyword_folders kf ON kf.id = fci.folder_id
-              WHERE fci.competitor_id = cp.id
-                AND (${workspaceIdInput}::int IS NULL OR COALESCE(kf.workspace_id, 1) = ${workspaceIdInput})
-                AND ${activeCreatorFolderFilterSql(sql, 'kf')}
-            )
+          AND NOT EXISTS (
+            SELECT 1 FROM workspace_watchlist ww
+            WHERE ww.entity_type = 'creator'
+              AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(LTRIM(BTRIM(p.creator_username), '@'))
+              AND ww.creator_tracking_mode = 'metrics_full_catalog'
           )
-          AND ${phase2FreshnessClause}
-        ORDER BY p.last_scraped_at ASC NULLS FIRST, p.save_count DESC NULLS LAST
-        LIMIT ${PHASE2_MAX_PINS};
-      `;
-    } catch (err) {
-      if (String(err?.code || '') !== '42P01') throw err;
-      myWinningSlice = await sql`
-        SELECT 
-          p.pin_id, p.creator_username AS account_username, p.board_name, p.board_id,
-          cp.id AS competitor_id,
-          p.save_count AS saves, p.repin_count AS repins, p.comment_count AS comments, p.share_count,
-          p.daily_save_velocity AS velocity, p.updated_at AS last_updated_at, p.created_at_pinterest,
-          p.last_scraped_at, p.visual_annotations, p.image_signature, p.is_hydrated, p.creation_method, p.metadata AS ump_metadata
-        FROM universal_master_pins p
-        INNER JOIN competitor_profiles cp
-          ON LOWER(LTRIM(BTRIM(cp.username), '@')) = LOWER(LTRIM(BTRIM(p.creator_username), '@'))
-        WHERE ${shardModSql(sql, 'p.pin_id', workerIndex, workerTotal)}
-          AND cp.is_active = TRUE
-          AND COALESCE(cp.account_type, 'competitor') <> 'system'
-          AND (cp.tracking_mode IS NULL OR cp.tracking_mode NOT IN ('pulse_only', 'metrics_only'))
-          AND ${phase2FreshnessClause}
-        ORDER BY p.last_scraped_at ASC NULLS FIRST, p.save_count DESC NULLS LAST
-        LIMIT ${PHASE2_MAX_PINS};
-      `;
-    }
+        )
+        AND (
+          EXISTS (
+            SELECT 1 FROM workspace_watchlist ww
+            WHERE ww.entity_type = 'creator'
+              AND (${workspaceIdInput}::int IS NULL OR COALESCE(ww.workspace_id, 1) = ${workspaceIdInput})
+              AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(LTRIM(BTRIM(cp.username), '@'))
+          )
+          OR (${workspaceIdInput}::int IS NULL AND NOT EXISTS (SELECT 1 FROM folder_competitor_items fci WHERE fci.competitor_id = cp.id))
+          OR EXISTS (
+            SELECT 1
+            FROM folder_competitor_items fci
+            JOIN keyword_folders kf ON kf.id = fci.folder_id
+            WHERE fci.competitor_id = cp.id
+              AND (${workspaceIdInput}::int IS NULL OR COALESCE(kf.workspace_id, 1) = ${workspaceIdInput})
+              AND ${activeCreatorFolderFilterSql(sql, 'kf')}
+          )
+        )
+        AND ${phase2FreshnessClause}
+      ORDER BY p.last_scraped_at ASC NULLS FIRST, p.save_count DESC NULLS LAST
+      LIMIT ${PHASE2_MAX_PINS};
+    `;
     console.log(`[*] Worker #${workerIndex + 1}/${workerTotal} assigned ${myWinningSlice.length} tracked creator pins (pidgets >= ${PHASE2_PIDGETS_DEDUP_MINUTES}m / deep >= ${PHASE2_FRESHNESS_HOURS}h${phase2ForceRefresh ? ' [FORCE]' : ''}, limit ${PHASE2_MAX_PINS}).`);
 
     let refreshedWinningCount = 0;

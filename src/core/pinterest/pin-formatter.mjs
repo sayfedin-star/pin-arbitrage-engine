@@ -17,7 +17,7 @@ import {
   parseCleanMetric
 } from './pin-metrics.mjs';
 
-export const NUMERIC_PIN_ID_REGEX = /^\d{10,30}$/;
+const NUMERIC_PIN_ID_REGEX = /^\d{10,30}$/;
 
 /**
  * Extracts a canonical numeric Pinterest Snowflake Pin ID (`/^\d{10,30}$/`) from a raw pin payload.

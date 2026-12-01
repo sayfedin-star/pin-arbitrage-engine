@@ -1,25 +1,13 @@
 /**
  * UI HTML Pages & Static Shell Sub-Router
  *
- * Serves `/pae-shell.js` from an in-memory buffer with strong SHA-256 ETag and
+ * Serves `/pae-shell.js` from an in-memory buffer with weak SHA-256 ETag (`W/"<sha256>"`) and
  * renders all 8 server-rendered HTML studio views via lazy dynamic imports.
  */
 
-import fs from 'node:fs';
-import crypto from 'node:crypto';
-import { fileURLToPath } from 'node:url';
 import { requestContextStorage } from '../http/security-and-response.mjs';
-import { precompressStaticBuffer } from '../http/compression.mjs';
+import { PAE_SHELL_BUF, PAE_SHELL_ETAG, PAE_SHELL_VERSION } from '../ui/shell-asset.mjs';
 import { getClientJsAsset } from '../ui/client-assets.mjs';
-
-const PAE_SHELL_PATH = fileURLToPath(new URL('../../public/pae-shell.js', import.meta.url));
-export const PAE_SHELL_BUF = fs.readFileSync(PAE_SHELL_PATH);
-export const PAE_SHELL_TEXT = PAE_SHELL_BUF.toString('utf8');
-export const PAE_SHELL_HASH = crypto.createHash('sha256').update(PAE_SHELL_BUF).digest('hex');
-export const PAE_SHELL_ETAG = `W/"${PAE_SHELL_HASH}"`;
-export const PAE_SHELL_VERSION = PAE_SHELL_HASH.slice(0, 12);
-
-precompressStaticBuffer(PAE_SHELL_BUF);
 
 const CLIENT_JS_ASSET_ROUTE_REGEX = /^\/assets\/js\/([a-z0-9-]+)\.js$/;
 

@@ -19,25 +19,32 @@ import {
   resolveNewbornRawCookie,
   stampAutomationRunTimestamp
 } from './settings.mjs';
-import { DEFAULT_WORKSPACE_ID, getWorkspaceSettings, parsePositiveWorkspaceId } from '../workspaces/service.mjs';
-import { isDeadZeroOrOneCreator } from '../creators/competitors-crud.mjs';
+import { DEFAULT_WORKSPACE_ID, getWorkspaceSettings, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
 import {
   formatPinterestBoardUrl,
-  mergeCandidatePinRecords,
+  mergeCandidatePinRecords
+} from './surface-normalizers.mjs';
+import {
   resolveIdeaPageIntelligence,
   harvestGrowingTrendsSurface,
-  harvestZeroQueryPopularSurface,
+  harvestZeroQueryPopularSurface
+} from './surface-trends.mjs';
+import {
   harvestPinSerpWithCapsulesSurface,
   harvestFreshBoardsSurface,
   harvestBoardFeedSurface,
   harvestBoardMoreIdeasSurface,
-  harvestIdeasHubSurface,
+  harvestIdeasHubSurface
+} from './surface-search-boards.mjs';
+import {
   harvestHomeFeedSurface,
-  harvestRelatedPinSnowballSurface,
+  harvestRelatedPinSnowballSurface
+} from './surface-social-snowball.mjs';
+import {
   pretriageCandidatesWithPidgets,
   hydratePinZeroCookie,
   hydrateUserZeroCookie
-} from './surfaces.mjs';
+} from './surface-hydrators.mjs';
 import {
   scoreNewbornCandidate,
   evaluatePinAutoRules,
@@ -678,155 +685,6 @@ export async function upsertStagedCandidatesBatch(
   });
 
   return { upserted: preparedRecords.length, rows: preparedRecords };
-}
-
-/**
- * Atomically upserts staged Rookie Accounts into `newborn_rookie_accounts`
- * (strictly isolated from `competitor_profiles` until promoted!).
- */
-export async function upsertStagedRookiesBatch(sql, rookies = [], { workspaceId = DEFAULT_WORKSPACE_ID, nowMs = Date.now(), isWatchlistPoll = false } = {}) {
-  if (!sql || typeof sql !== 'function' || !Array.isArray(rookies) || rookies.length === 0) {
-    return { upserted: 0, rows: [] };
-  }
-
-  const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
-  const todayDate = toIsoDateUtc(nowMs);
-  const nowIso = new Date(nowMs).toISOString();
-
-  const dedupMap = new Map();
-  for (const r of rookies) {
-    const uname = String(r?.username || '').trim().toLowerCase();
-    if (!uname) continue;
-    dedupMap.set(uname, r);
-  }
-  const usernames = Array.from(dedupMap.keys()).sort((a, b) => a.localeCompare(b));
-  if (usernames.length === 0) return { upserted: 0, rows: [] };
-
-  const existingRows = await sql`
-    SELECT username, stage, consecutive_qualifying_days, last_qualified_date
-    FROM newborn_rookie_accounts
-    WHERE workspace_id = ${wid}
-      AND username = ANY(${usernames}::text[]);
-  `;
-  const existingMap = new Map();
-  for (const er of (existingRows || [])) {
-    existingMap.set(String(er.username).toLowerCase(), er);
-  }
-
-  const prepared = [];
-  let skippedDeadCount = 0;
-  for (const uname of usernames) {
-    const r = dedupMap.get(uname);
-    const hasHydratedTelemetry = r.monthly_reach != null || r.profile_views != null;
-    if (
-      hasHydratedTelemetry &&
-      isDeadZeroOrOneCreator({
-        monthly_reach: r.monthly_reach ?? 0,
-        profile_views: r.profile_views ?? 0,
-        is_synced: true
-      })
-    ) {
-      skippedDeadCount++;
-      continue;
-    }
-    const prev = existingMap.get(uname) || null;
-
-    let nextStage = r.stage || prev?.stage || 'discovered';
-    if (prev?.stage === 'promoted' || prev?.stage === 'discarded') {
-      nextStage = prev.stage;
-    } else if (prev?.stage === 'watchlist' && nextStage === 'discovered') {
-      nextStage = 'watchlist';
-    }
-
-    const consec = computeNextConsecutiveDays(
-      prev?.consecutive_qualifying_days ?? r.consecutive_qualifying_days ?? 0,
-      prev?.last_qualified_date ?? r.last_qualified_date ?? null,
-      todayDate,
-      Boolean(r.is_qualified_rookie)
-    );
-
-    prepared.push({
-      workspace_id: wid,
-      username: uname,
-      stage: nextStage,
-      display_name: r.display_name || uname,
-      avatar_url: r.avatar_url || null,
-      website_url: r.website_url || null,
-      clean_domain: r.clean_domain || null,
-      follower_count: r.follower_count != null ? Math.round(Number(r.follower_count)) : null,
-      monthly_reach: r.monthly_reach != null ? Math.round(Number(r.monthly_reach)) : null,
-      profile_views: r.profile_views != null ? Math.round(Number(r.profile_views)) : null,
-      pin_count: r.pin_count != null ? Math.round(Number(r.pin_count)) : null,
-      board_count: r.board_count != null ? Math.round(Number(r.board_count)) : null,
-      account_created_at: r.account_created_at || null,
-      rookie_score: Number(r.rookie_score ?? 0),
-      outlier_multiplier: r.outlier_multiplier != null ? Number(r.outlier_multiplier) : null,
-      golden_pins_count: Math.round(Number(r.golden_pins_count ?? 0)),
-      sample_pin_ids: Array.isArray(r.sample_pin_ids) ? r.sample_pin_ids : [],
-      top_annotations: Array.isArray(r.top_annotations) ? r.top_annotations : [],
-      consecutive_qualifying_days: consec.consecutive_qualifying_days,
-      last_qualified_date: consec.last_qualified_date,
-      last_polled_at: isWatchlistPoll ? nowIso : null
-    });
-  }
-
-  if (prepared.length === 0) {
-    return { upserted: 0, skipped_dead_count: skippedDeadCount, rows: [] };
-  }
-
-  const payloadJson = JSON.stringify(sanitizeForJsonb(prepared));
-  await sql`
-    INSERT INTO newborn_rookie_accounts (
-      workspace_id, username, stage, display_name, avatar_url, website_url, clean_domain,
-      follower_count, monthly_reach, profile_views, pin_count, board_count,
-      account_created_at, rookie_score, outlier_multiplier, golden_pins_count,
-      sample_pin_ids, top_annotations, consecutive_qualifying_days, last_qualified_date,
-      last_polled_at, first_seen_at, updated_at
-    )
-    SELECT
-      u.workspace_id, u.username, u.stage, u.display_name, u.avatar_url, u.website_url, u.clean_domain,
-      u.follower_count, u.monthly_reach, u.profile_views, u.pin_count, u.board_count,
-      NULLIF(u.account_created_at, '')::timestamptz,
-      u.rookie_score, u.outlier_multiplier, u.golden_pins_count,
-      u.sample_pin_ids, u.top_annotations, u.consecutive_qualifying_days,
-      NULLIF(u.last_qualified_date, '')::date,
-      NULLIF(u.last_polled_at, '')::timestamptz,
-      NOW(), NOW()
-    FROM jsonb_to_recordset(${payloadJson}::jsonb) AS u(
-      workspace_id int, username text, stage text, display_name text, avatar_url text, website_url text, clean_domain text,
-      follower_count int, monthly_reach bigint, profile_views bigint, pin_count int, board_count int,
-      account_created_at text, rookie_score double precision, outlier_multiplier double precision, golden_pins_count int,
-      sample_pin_ids jsonb, top_annotations jsonb, consecutive_qualifying_days int, last_qualified_date text,
-      last_polled_at text
-    )
-    ORDER BY u.workspace_id ASC, u.username ASC
-    ON CONFLICT (workspace_id, username) DO UPDATE SET
-      stage = CASE
-        WHEN newborn_rookie_accounts.stage IN ('promoted', 'discarded') THEN newborn_rookie_accounts.stage
-        ELSE EXCLUDED.stage
-      END,
-      display_name = COALESCE(NULLIF(EXCLUDED.display_name, ''), newborn_rookie_accounts.display_name),
-      avatar_url = COALESCE(EXCLUDED.avatar_url, newborn_rookie_accounts.avatar_url),
-      website_url = COALESCE(EXCLUDED.website_url, newborn_rookie_accounts.website_url),
-      clean_domain = COALESCE(EXCLUDED.clean_domain, newborn_rookie_accounts.clean_domain),
-      follower_count = COALESCE(EXCLUDED.follower_count, newborn_rookie_accounts.follower_count),
-      monthly_reach = COALESCE(EXCLUDED.monthly_reach, newborn_rookie_accounts.monthly_reach),
-      profile_views = COALESCE(EXCLUDED.profile_views, newborn_rookie_accounts.profile_views),
-      pin_count = COALESCE(EXCLUDED.pin_count, newborn_rookie_accounts.pin_count),
-      board_count = COALESCE(EXCLUDED.board_count, newborn_rookie_accounts.board_count),
-      account_created_at = COALESCE(EXCLUDED.account_created_at, newborn_rookie_accounts.account_created_at),
-      rookie_score = EXCLUDED.rookie_score,
-      outlier_multiplier = COALESCE(EXCLUDED.outlier_multiplier, newborn_rookie_accounts.outlier_multiplier),
-      golden_pins_count = GREATEST(newborn_rookie_accounts.golden_pins_count, EXCLUDED.golden_pins_count),
-      sample_pin_ids = CASE WHEN jsonb_array_length(EXCLUDED.sample_pin_ids) > 0 THEN EXCLUDED.sample_pin_ids ELSE newborn_rookie_accounts.sample_pin_ids END,
-      top_annotations = CASE WHEN jsonb_array_length(EXCLUDED.top_annotations) > 0 THEN EXCLUDED.top_annotations ELSE newborn_rookie_accounts.top_annotations END,
-      consecutive_qualifying_days = EXCLUDED.consecutive_qualifying_days,
-      last_qualified_date = COALESCE(EXCLUDED.last_qualified_date, newborn_rookie_accounts.last_qualified_date),
-      last_polled_at = COALESCE(EXCLUDED.last_polled_at, newborn_rookie_accounts.last_polled_at),
-      updated_at = NOW();
-  `;
-
-  return { upserted: prepared.length, rows: prepared };
 }
 
 /**

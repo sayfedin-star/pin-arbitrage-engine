@@ -11,7 +11,8 @@ import {
   tripPinterestCircuitBreaker
 } from '../../http/security-and-response.mjs';
 import crypto from 'node:crypto';
-import { normalizePinterestUsername, resolveLocalCompetitorId, getCompetitorRules, getQualificationRules, qualifyPin } from './competitors-crud.mjs';
+import { normalizePinterestUsername, qualifyPin } from '../../domain/normalizers.mjs';
+import { resolveLocalCompetitorId, getCompetitorRules, getQualificationRules } from './competitors-crud.mjs';
 import { upsertCompetitorPins } from './creator-ingest.mjs';
 
 function isRateLimitOrForbidden(status, errorMsg = '') {
@@ -24,7 +25,7 @@ function isRateLimitOrForbidden(status, errorMsg = '') {
  * Deterministic Synthetic Board ID Generator
  * Generates an immutable, idempotent MD5 hash matching Migration 011 SQL schema standards.
  */
-export function generateSyntheticBoardId(competitorId, boardName) {
+function generateSyntheticBoardId(competitorId, boardName) {
   const norm = String(boardName || 'General').trim().toLowerCase();
   const hash = crypto.createHash('md5').update(`${competitorId}:${norm}`).digest('hex').slice(0, 16);
   return `cb-${hash}`;
@@ -46,70 +47,53 @@ export async function getCompetitorBoards(sql, competitorId, { username = '' } =
   numericId = await resolveLocalCompetitorId(sql, cleanUser || competitorId, { expectedUsername: cleanUser, throwOnError: true });
   if (!numericId || isNaN(numericId)) return [];
 
-  const isSchemaMissingError = (err) => (
-    err?.code === '42P01' ||
-    err?.code === '42703' ||
-    /does not exist/i.test(String(err?.message || ''))
-  );
-
-  let boards = [];
-  try {
-    boards = await sql`
-      WITH deduped AS (
-        SELECT DISTINCT ON (LOWER(TRIM(cb.name)))
-          cb.*
-        FROM competitor_boards cb
-        WHERE cb.competitor_id = ${numericId}
-        ORDER BY 
-          LOWER(TRIM(cb.name)),
-          (CASE WHEN cb.board_id NOT LIKE 'cb-%' THEN 0 ELSE 1 END) ASC,
-          cb.pin_count DESC
-      )
-      SELECT * FROM deduped
-      ORDER BY pin_count DESC;
-    `;
-  } catch (err) {
-    if (!isSchemaMissingError(err)) throw err;
-    console.warn(`[getCompetitorBoards] Boards query error for ID ${numericId}:`, err.message);
-  }
+  const boards = await sql`
+    WITH deduped AS (
+      SELECT DISTINCT ON (LOWER(TRIM(cb.name)))
+        cb.*
+      FROM competitor_boards cb
+      WHERE cb.competitor_id = ${numericId}
+      ORDER BY 
+        LOWER(TRIM(cb.name)),
+        (CASE WHEN cb.board_id NOT LIKE 'cb-%' THEN 0 ELSE 1 END) ASC,
+        cb.pin_count DESC
+    )
+    SELECT * FROM deduped
+    ORDER BY pin_count DESC;
+  `;
 
   // Discover & merge any additional boards from competitor_board_pins
-  try {
-    const rawBoards = await sql`
-      SELECT 
-        COALESCE(NULLIF(TRIM(ump.board_name), ''), 'General') AS name,
-        COUNT(*)::int AS pin_count,
-        0::int AS follower_count,
-        MAX(ump.created_at_pinterest) AS last_pinned_at,
-        MIN(ump.created_at_pinterest) AS created_at
-      FROM competitor_board_pins cbp
-      JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
-      WHERE cbp.competitor_id = ${numericId} AND ump.board_name IS NOT NULL AND TRIM(ump.board_name) <> ''
-      GROUP BY name
-      ORDER BY pin_count DESC;
-    `;
-    const existingNames = new Set(boards.map(b => (b.name || '').trim().toLowerCase()));
-    for (const b of rawBoards) {
-      const norm = (b.name || '').trim().toLowerCase();
-      if (!existingNames.has(norm)) {
-        existingNames.add(norm);
-        boards.push({
-          id: boards.length + 1,
-          competitor_id: numericId,
-          board_id: generateSyntheticBoardId(numericId, b.name),
-          name: b.name,
-          url: `https://www.pinterest.com/${cleanUser || 'pin'}/${encodeURIComponent(b.name.toLowerCase().replace(/\s+/g, '-'))}/`,
-          pin_count: b.pin_count,
-          follower_count: b.follower_count,
-          last_pinned_at: b.last_pinned_at,
-          created_at: b.created_at,
-          metadata: {}
-        });
-      }
+  const rawBoards = await sql`
+    SELECT 
+      COALESCE(NULLIF(TRIM(ump.board_name), ''), 'General') AS name,
+      COUNT(*)::int AS pin_count,
+      0::int AS follower_count,
+      MAX(ump.created_at_pinterest) AS last_pinned_at,
+      MIN(ump.created_at_pinterest) AS created_at
+    FROM competitor_board_pins cbp
+    JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
+    WHERE cbp.competitor_id = ${numericId} AND ump.board_name IS NOT NULL AND TRIM(ump.board_name) <> ''
+    GROUP BY name
+    ORDER BY pin_count DESC;
+  `;
+  const existingNames = new Set(boards.map(b => (b.name || '').trim().toLowerCase()));
+  for (const b of rawBoards) {
+    const norm = (b.name || '').trim().toLowerCase();
+    if (!existingNames.has(norm)) {
+      existingNames.add(norm);
+      boards.push({
+        id: boards.length + 1,
+        competitor_id: numericId,
+        board_id: generateSyntheticBoardId(numericId, b.name),
+        name: b.name,
+        url: `https://www.pinterest.com/${cleanUser || 'pin'}/${encodeURIComponent(b.name.toLowerCase().replace(/\s+/g, '-'))}/`,
+        pin_count: b.pin_count,
+        follower_count: b.follower_count,
+        last_pinned_at: b.last_pinned_at,
+        created_at: b.created_at,
+        metadata: {}
+      });
     }
-  } catch (err) {
-    if (!isSchemaMissingError(err)) throw err;
-    console.warn(`[getCompetitorBoards] Pin board discovery aggregation error for ID ${numericId}:`, err.message);
   }
 
   // Invariant guarantee: strictly one entry per unique normalized board name, prioritizing authentic boards

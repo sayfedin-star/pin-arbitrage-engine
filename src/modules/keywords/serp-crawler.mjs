@@ -13,12 +13,12 @@ import {
   pinterestFetch,
   extractCanonicalNumericPinId
 } from '../../core/pinterest/index.mjs';
-import { DEFAULT_WORKSPACE_ID, resolveActivePinterestCookie } from '../workspaces/service.mjs';
-import { isSyntheticPinTitle, derivePinTitle } from './folders-crossover.mjs';
+import { DEFAULT_WORKSPACE_ID, resolveActivePinterestCookie } from '../workspaces/context.mjs';
+import { isSyntheticPinTitle, derivePinTitle } from './folders-crossover-helpers.mjs';
 import { autoDiscoverFolderCreatorsForKeyword } from './folders-crud.mjs';
 import { calculateDailyVelocity, isRepinHydrationJump } from '../../lib/math.mjs';
 import { sanitizeVisualAnnotations } from '../../domain/pin-intelligence.mjs';
-import { invalidateGlobalPulseCache } from '../pulse/service.mjs';
+import { invalidateGlobalPulseCache } from '../../lib/cache-registry.mjs';
 import { safeWaitUntil } from '../../http/security-and-response.mjs';
 import { ingestPinsBatch } from '../pins/repository.mjs';
 import {
@@ -124,18 +124,7 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
           RETURNING id;
         `;
 
-    let leaseResult;
-    try {
-      leaseResult = await leaseQuery;
-    } catch (lErr) {
-      if (lErr.message && (lErr.message.includes('crawl_lease_until') || lErr.message.includes('column') || lErr.message.includes('does not exist'))) {
-        console.warn(`[crawlKeywordSERP] crawl_lease_until column missing, proceeding without database lease: ${lErr.message}`);
-        leaseResult = [{ id: kid }];
-      } else {
-        console.error(`[crawlKeywordSERP] Database error acquiring lease for keyword ID ${kid}:`, lErr.message);
-        throw lErr;
-      }
-    }
+    const leaseResult = await leaseQuery;
 
     if (leaseResult.length === 0) {
       return { success: false, in_progress: true, message: `Crawl actively locked by another node for keyword ID ${kid}` };

@@ -11,44 +11,18 @@ import {
   sanitizeCeilingDelta,
   sanitizeStoredCeilingDelta
 } from '../../core/pinterest/index.mjs';
-import { DEFAULT_WORKSPACE_ID, resolveActivePinterestCookie } from '../workspaces/service.mjs';
+import {
+  GLOBAL_QUALIFICATION_RULES_KEY,
+  STANDARD_QUALIFICATION_DEFAULTS,
+  DEFAULT_QUALIFICATION_RULES,
+  normalizePinterestUsername,
+  isDeadZeroOrOneCreator,
+  resolveQualificationRules
+} from '../../domain/normalizers.mjs';
+import { DEFAULT_WORKSPACE_ID, resolveActivePinterestCookie } from '../workspaces/context.mjs';
 import { pruneOrphanCandidateGraphNodes } from '../related-pins/graph-writer.mjs';
 
-export const GLOBAL_QUALIFICATION_RULES_KEY = 'pin_qualification_rules';
-export const PROTECTED_CREATOR_ACCOUNT_TYPES = new Set(['own', 'my_account', 'system']);
-export { PINTEREST_CEILING_VALUE, normalizeCeilingMetric, sanitizeCeilingDelta, sanitizeStoredCeilingDelta };
-
-
-/**
- * Pure canonical predicate identifying permanently dead competitor accounts
- * whose synced Pinterest telemetry resolves to (Total Audience = 0, Impressions = 0)
- * OR (Total Audience = 1, Impressions = 1).
- *
- * Strictly preserves:
- *  - Own / my_account / system profiles
- *  - Unsynced profiles awaiting initial telemetry
- *  - Asymmetric profiles with real impressions or audience (e.g. 1/424208, 1/47, 1/0)
- */
-export function isDeadZeroOrOneCreator({
-  monthly_reach = 0,
-  profile_views = 0,
-  account_type = 'competitor',
-  last_synced_at = null,
-  is_synced = undefined
-} = {}) {
-  const normalizedType = String(account_type || 'competitor').trim().toLowerCase();
-  if (PROTECTED_CREATOR_ACCOUNT_TYPES.has(normalizedType)) return false;
-
-  const synced = is_synced !== undefined ? Boolean(is_synced) : Boolean(last_synced_at);
-  if (!synced) return false;
-
-  const reach = Number(monthly_reach ?? 0);
-  const views = Number(profile_views ?? 0);
-  if (!Number.isFinite(reach) || !Number.isFinite(views)) return false;
-
-  return (reach === 0 && views === 0) || (reach === 1 && views === 1);
-}
-
+export { sanitizeStoredCeilingDelta };
 
 /**
  * Atomically and permanently purges synced non-own/non-system competitor profiles
@@ -105,50 +79,29 @@ export async function pruneDeadZeroOneCreators(sql, { competitorIds = null, requ
       doomedRows.map((r) => normalizePinterestUsername(r.username)).filter(Boolean)
     )];
 
-    const execOptionalCleanup = async (spName, fn) => {
-      const canSavepoint = typeof tx?.unsafe === 'function';
-      if (canSavepoint) await tx.unsafe(`SAVEPOINT ${spName};`);
-      try {
-        const res = await fn();
-        if (canSavepoint) await tx.unsafe(`RELEASE SAVEPOINT ${spName};`);
-        return res;
-      } catch (err) {
-        if (canSavepoint) await tx.unsafe(`ROLLBACK TO SAVEPOINT ${spName};`);
-        const code = String(err?.code || '');
-        const msg = String(err?.message || '');
-        if (code === '42P01' || code === '42703' || /does\s+not\s+exist/i.test(msg)) {
-          return [];
-        }
-        throw err;
-      }
-    };
-
     if (idsToDelete.length > 0) {
       const deletedSeeds = await tx`
         DELETE FROM competitor_seed_pins
         WHERE competitor_id = ANY(${idsToDelete}::int[])
         RETURNING pin_id;
-      `.catch((err) => {
-        if (String(err?.code || '') === '42P01') return [];
-        throw err;
-      });
+      `;
       if (Array.isArray(deletedSeeds) && deletedSeeds.length > 0) {
         await pruneOrphanCandidateGraphNodes(tx, deletedSeeds.map((r) => r.pin_id));
       }
 
-      await execOptionalCleanup('sp_prune_dead_rookies', () => tx`
+      await tx`
         UPDATE newborn_rookie_accounts
         SET promoted_competitor_id = NULL, updated_at = NOW()
         WHERE promoted_competitor_id = ANY(${idsToDelete}::int[]);
-      `);
+      `;
 
       if (usernamesToDelete.length > 0) {
-        const wwDeleted = await execOptionalCleanup('sp_prune_dead_watchlist', () => tx`
+        const wwDeleted = await tx`
           DELETE FROM workspace_watchlist
           WHERE entity_type = 'creator'
             AND LOWER(LTRIM(BTRIM(entity_key), '@')) = ANY(${usernamesToDelete}::text[])
           RETURNING id;
-        `);
+        `;
         deletedWatchlistCount = Array.isArray(wwDeleted) ? wwDeleted.length : 0;
       }
 
@@ -184,46 +137,6 @@ export function formatMetric(num, abbrev = false) {
     return String(val);
   }
   return val.toLocaleString();
-}
-
-
-export const RESERVED_PINTEREST_PATHS = new Set([
-  'pin', 'pins', 'search', 'ideas', 'today', 'settings', 'about',
-  'business', 'blog', 'help', 'password', 'login', 'signup',
-  'explore', 'categories', 'news', 'shop', 'topics', 'notifications',
-  'messages', 'edit', 'following', 'followers', 'analytics',
-  'board-idea', 'board-ideas', 'domains', 'folders', 'folder',
-  'campaign-folders', 'discovery', 'board', 'boards', 'feed',
-  'newborn'
-]);
-
-
-/**
- * Normalize Pinterest handle or full URL to clean username
- */
-export function normalizePinterestUsername(input) {
-  if (!input) return '';
-  let str = String(input).trim();
-  try {
-    if (str.startsWith('http://') || str.startsWith('https://')) {
-      const url = new URL(str);
-      if (/(?:^|\.)pinterest\.[a-z.]+$/i.test(url.hostname)) {
-        const parts = url.pathname.split('/').filter(Boolean);
-        if (parts.length > 0) {
-          const candidate = parts[0].replace(/^@+/, '').toLowerCase().trim();
-          if (RESERVED_PINTEREST_PATHS.has(candidate)) return '';
-          if (/^[a-z0-9_.-]{3,64}$/.test(candidate)) return candidate;
-          return '';
-        }
-      }
-    }
-  } catch (_) {}
-
-  str = str.replace(/^(?:https?:\/\/)?(?:[a-z0-9_-]+\.)?pinterest\.[a-z.]+\/+/i, '');
-  const candidate = str.split('?')[0].split('#')[0].split('/')[0].replace(/^@+/, '').trim().toLowerCase();
-  if (RESERVED_PINTEREST_PATHS.has(candidate)) return '';
-  if (/^[a-z0-9_.-]{3,64}$/.test(candidate)) return candidate;
-  return '';
 }
 
 
@@ -1100,23 +1013,6 @@ export async function deleteCompetitor(sql, idOrUsername, options = {}) {
     targetId = targetProfile?.id ? Number(targetProfile.id) : targetId;
     targetUsername = cleanUser || (targetProfile?.username ? normalizePinterestUsername(targetProfile.username) : targetUsername);
 
-    const execOptionalCleanup = async (spName, fn) => {
-      const canSavepoint = typeof tx?.unsafe === 'function';
-      if (canSavepoint) await tx.unsafe(`SAVEPOINT ${spName};`);
-      try {
-        await fn();
-        if (canSavepoint) await tx.unsafe(`RELEASE SAVEPOINT ${spName};`);
-      } catch (err) {
-        if (canSavepoint) await tx.unsafe(`ROLLBACK TO SAVEPOINT ${spName};`);
-        const code = String(err?.code || '');
-        const msg = String(err?.message || '');
-        if (code === '42P01' || code === '42703' || /does\s+not\s+exist/i.test(msg)) {
-          return;
-        }
-        throw err;
-      }
-    };
-
     if (wid !== null) {
       // Unlink strictly caller's workspace associations
       if (targetId) {
@@ -1127,20 +1023,20 @@ export async function deleteCompetitor(sql, idOrUsername, options = {}) {
             AND kf.workspace_id = ${wid}
             AND fci.competitor_id = ${targetId};
         `;
-        await execOptionalCleanup('sp_rookie_unlink', () => tx`
+        await tx`
           UPDATE newborn_rookie_accounts
           SET promoted_competitor_id = NULL, updated_at = NOW()
           WHERE workspace_id = ${wid}
             AND promoted_competitor_id = ${targetId};
-        `);
+        `;
       }
       if (targetUsername) {
-        await execOptionalCleanup('sp_watchlist_creator_del', () => tx`
+        await tx`
           DELETE FROM workspace_watchlist
           WHERE workspace_id = ${wid}
             AND entity_type = 'creator'
             AND LOWER(entity_key) = ${targetUsername};
-        `);
+        `;
       }
     }
 
@@ -1158,18 +1054,18 @@ export async function deleteCompetitor(sql, idOrUsername, options = {}) {
           await pruneOrphanCandidateGraphNodes(tx, deletedSeeds.map(r => r.pin_id));
         }
         await tx`DELETE FROM folder_competitor_items WHERE competitor_id = ${targetId};`;
-        await execOptionalCleanup('sp_rookie_unlink_global', () => tx`
+        await tx`
           UPDATE newborn_rookie_accounts
           SET promoted_competitor_id = NULL, updated_at = NOW()
           WHERE promoted_competitor_id = ${targetId};
-        `);
+        `;
       }
 
       if (targetUsername) {
-        await execOptionalCleanup('sp_watchlist_creator_del_global', () => tx`
+        await tx`
           DELETE FROM workspace_watchlist
           WHERE entity_type = 'creator' AND LOWER(entity_key) = ${targetUsername};
-        `);
+        `;
         await tx`DELETE FROM competitor_profiles WHERE LOWER(username) = ${targetUsername};`;
       }
       if (targetId) {
@@ -1221,168 +1117,6 @@ export async function updateCompetitorStatus(sql, idOrUsername, isActive, option
   return row;
 }
 
-
-/**
- * Pure numeric rule parser that preserves valid 0 values and guards against NaN.
- */
-export function parseRuleNumber(val, fallback, min = 0) {
-  if (val === null || val === undefined || val === '') return fallback;
-  const n = Number(val);
-  return Number.isFinite(n) ? Math.max(min, n) : fallback;
-}
-
-
-/**
- * Get qualification rules for a specific competitor.
- * Returns custom rules stored in competitor_profiles.metadata->'qualification_rules' or system defaults.
- */
-export const STANDARD_QUALIFICATION_DEFAULTS = {
-  tier1_min_saves: 100,
-  tier2_min_repins: 100,
-  tier2_min_velocity: 3.5,
-  tier2_max_age_days: 60,
-  tier2_min_shares: 15,
-  tier3_fresh_days: 14,
-  tier3_max_age_days: 14,
-  tier3_min_saves: 25,
-  articles_only: true,
-  auto_pipeline: true,
-
-  max_pages: 500,
-  early_stop_pages: 3
-};
-
-/**
- * Canonical Single Source of Truth (SSOT) for parsing and normalizing Pin Qualification Rules
- * across global settings, per-competitor overrides, pin qualification, and fleet auto-promotion.
- *
- * @param {object|null|undefined} rawRules
- * @param {object} [options]
- * @param {object} [options.base] - Optional base rule values merged beneath `rawRules`
- * @param {boolean} [options.deriveTiersFromSaves=false] - Derive omitted tier2_min_repins & tier3_min_saves from tier1_min_saves
- * @param {number} [options.minVelocityFloor=0] - Minimum floor for tier2_min_velocity (e.g. 0.1 on persistence)
- * @param {boolean} [options.defaultArticlesOnly=false] - Default articles_only when omitted
- * @returns {object}
- */
-export function resolveQualificationRules(rawRules = {}, options = {}) {
-  const input = (rawRules && typeof rawRules === 'object') ? rawRules : {};
-  const base = (options.base && typeof options.base === 'object') ? options.base : {};
-  const deriveTiersFromSaves = Boolean(options.deriveTiersFromSaves);
-  const minVelocityFloor = Number.isFinite(Number(options.minVelocityFloor)) ? Number(options.minVelocityFloor) : 0;
-
-  const minSaves = parseRuleNumber(
-    input.tier1_min_saves ?? input.min_saves ?? base.tier1_min_saves ?? base.min_saves,
-    STANDARD_QUALIFICATION_DEFAULTS.tier1_min_saves,
-    0
-  );
-
-  const defaultTier2Repins = deriveTiersFromSaves
-    ? Math.max(STANDARD_QUALIFICATION_DEFAULTS.tier2_min_repins, minSaves)
-    : (base.tier2_min_repins ?? STANDARD_QUALIFICATION_DEFAULTS.tier2_min_repins);
-  const tier2Repins = parseRuleNumber(
-    input.tier2_min_repins ?? input.min_repins ?? (deriveTiersFromSaves ? undefined : base.tier2_min_repins),
-    defaultTier2Repins,
-    0
-  );
-
-  const tier2Velocity = parseRuleNumber(
-    input.tier2_min_velocity ?? input.min_velocity ?? base.tier2_min_velocity ?? base.min_velocity,
-    STANDARD_QUALIFICATION_DEFAULTS.tier2_min_velocity,
-    minVelocityFloor
-  );
-
-  const tier2MaxAgeDays = parseRuleNumber(
-    input.tier2_max_age_days ?? base.tier2_max_age_days,
-    STANDARD_QUALIFICATION_DEFAULTS.tier2_max_age_days,
-    1
-  );
-
-  const tier2MinShares = parseRuleNumber(
-    input.tier2_min_shares ?? base.tier2_min_shares,
-    STANDARD_QUALIFICATION_DEFAULTS.tier2_min_shares,
-    0
-  );
-
-  const tier3FreshDays = parseRuleNumber(
-    input.tier3_fresh_days ?? input.tier3_max_age_days ?? base.tier3_fresh_days ?? base.tier3_max_age_days,
-    STANDARD_QUALIFICATION_DEFAULTS.tier3_max_age_days,
-    1
-  );
-
-  const defaultTier3Saves = deriveTiersFromSaves
-    ? Math.min(minSaves, Math.max(25, Math.floor(minSaves / 2)))
-    : (base.tier3_min_saves ?? STANDARD_QUALIFICATION_DEFAULTS.tier3_min_saves);
-  const tier3MinSaves = parseRuleNumber(
-    input.tier3_min_saves ?? input.fresh_min_saves ?? (deriveTiersFromSaves ? undefined : base.tier3_min_saves),
-    defaultTier3Saves,
-    0
-  );
-
-  const rawMasterEnabled = input.master_ingest_enabled !== undefined
-    ? input.master_ingest_enabled
-    : (input.cron_enabled !== undefined
-      ? input.cron_enabled
-      : (base.master_ingest_enabled !== undefined ? base.master_ingest_enabled : true));
-  const masterIngestEnabled = Boolean(rawMasterEnabled);
-
-  const articlesOnly = input.articles_only !== undefined
-    ? Boolean(input.articles_only)
-    : (base.articles_only !== undefined ? Boolean(base.articles_only) : Boolean(options.defaultArticlesOnly));
-  const excludeProductPins = Boolean(input.exclude_product_pins ?? base.exclude_product_pins ?? false);
-
-  const autoPipeline = input.auto_pipeline !== undefined
-    ? Boolean(input.auto_pipeline)
-    : (base.auto_pipeline !== undefined ? Boolean(base.auto_pipeline) : STANDARD_QUALIFICATION_DEFAULTS.auto_pipeline);
-
-  const earlyStopPages = parseRuleNumber(
-    input.early_stop_pages ?? base.early_stop_pages,
-    STANDARD_QUALIFICATION_DEFAULTS.early_stop_pages,
-    1
-  );
-  const maxPages = parseRuleNumber(
-    input.max_pages ?? base.max_pages,
-    STANDARD_QUALIFICATION_DEFAULTS.max_pages,
-    1
-  );
-  const maxBatchPins = parseRuleNumber(
-    input.max_batch_pins ?? base.max_batch_pins,
-    500,
-    10
-  );
-  const discoveryMaxPages = parseRuleNumber(
-    input.discovery_max_pages ?? base.discovery_max_pages,
-    500,
-    1
-  );
-  const refreshMaxPins = parseRuleNumber(
-    input.refresh_max_pins ?? base.refresh_max_pins,
-    0,
-    0
-  );
-  const pausedPolicy = String(input.paused_policy ?? base.paused_policy ?? 'reject');
-
-  return {
-    tier1_min_saves: minSaves,
-    tier2_min_repins: tier2Repins,
-    tier2_min_velocity: tier2Velocity,
-    tier2_max_age_days: tier2MaxAgeDays,
-    tier2_min_shares: tier2MinShares,
-    tier3_fresh_days: tier3FreshDays,
-    tier3_max_age_days: tier3FreshDays,
-    tier3_min_saves: tier3MinSaves,
-    articles_only: articlesOnly,
-    exclude_product_pins: excludeProductPins,
-    auto_pipeline: autoPipeline,
-    master_ingest_enabled: masterIngestEnabled,
-    cron_enabled: masterIngestEnabled,
-    max_pages: maxPages,
-    early_stop_pages: earlyStopPages,
-    max_batch_pins: maxBatchPins,
-    discovery_max_pages: discoveryMaxPages,
-    refresh_max_pins: refreshMaxPins,
-    paused_policy: pausedPolicy
-  };
-}
 
 export async function getCompetitorRules(sql, competitorId) {
   const numericId = await resolveNumericCompetitorId(sql, competitorId);
@@ -1656,23 +1390,6 @@ export async function deleteCompetitorSeed(sql, competitorId, pinId) {
 }
 
 
-export const DEFAULT_QUALIFICATION_RULES = {
-  id: 1,
-  tier1_min_saves: 100,
-  tier2_min_repins: 100,
-  tier2_min_velocity: 3.5,
-  tier2_max_age_days: 60,
-  tier3_max_age_days: 14,
-  tier3_min_saves: 25,
-  master_ingest_enabled: true,
-  early_stop_pages: 3,
-  max_batch_pins: 500,
-  discovery_max_pages: 500,
-  refresh_max_pins: 0,
-  paused_policy: 'reject'
-};
-
-
 /**
  * Get active Global Pin Qualification Rules from app_settings (key = 'pin_qualification_rules')
  */
@@ -1765,80 +1482,4 @@ export async function updateQualificationRules(sql, rules = {}) {
     cron_enabled: masterEnabled,
     updated_at: updated?.updated_at || new Date().toISOString()
   };
-}
-
-
-/**
- * Pure qualification filter function implementing the 3-Tier OR criteria
- */
-export function qualifyPin(pin, rules = DEFAULT_QUALIFICATION_RULES) {
-  if (!rules || rules.master_ingest_enabled === false) {
-    return { qualified: false, matchedTier: null };
-  }
-
-  const resolved = resolveQualificationRules(rules, {
-    deriveTiersFromSaves: true,
-    defaultArticlesOnly: false
-  });
-
-  // Strict product filtering if configured in active rules
-  if ((resolved.articles_only === true || resolved.exclude_product_pins === true) && Boolean(pin.is_product)) {
-    return { qualified: false, matchedTier: null };
-  }
-
-  const saves = Number(pin.saves ?? pin.save_count ?? 0);
-  const repins = Number(pin.repins ?? pin.repin_count ?? 0);
-  let ageDays = (pin.age_days !== undefined && pin.age_days !== null) ? Number(pin.age_days) : NaN;
-  if (isNaN(ageDays)) {
-    const rawDate = pin.created_at_pinterest || pin.created_at;
-    if (rawDate) {
-      const ms = Date.now() - new Date(rawDate).getTime();
-      if (Number.isFinite(ms) && ms >= 0) {
-        ageDays = Math.max(0.1, ms / (1000 * 60 * 60 * 24));
-      }
-    }
-  }
-
-  const minSaves = resolved.tier1_min_saves;
-  // Tier 1: Star Performers (Cumulative Saves)
-  if (saves >= minSaves) {
-    return { qualified: true, matchedTier: 'tier1' };
-  }
-
-  // Tier 2: Sustained Virality & Velocity Breakout (Age <= 60d AND saves/age >= min_velocity, OR repins >= min_repins)
-  const minVelocity = resolved.tier2_min_velocity;
-  const maxVelocityAge = resolved.tier2_max_age_days;
-  const minRepins = resolved.tier2_min_repins;
-  const explicitVel = pin.velocity != null && pin.velocity !== '' && Number.isFinite(Number(pin.velocity))
-    ? Number(pin.velocity)
-    : (pin.daily_save_velocity != null && pin.daily_save_velocity !== '' && Number.isFinite(Number(pin.daily_save_velocity))
-      ? Number(pin.daily_save_velocity)
-      : null);
-  const pinVelocity = explicitVel !== null
-    ? explicitVel
-    : (!isNaN(ageDays) && ageDays > 0 ? (saves / ageDays) : 0);
-  const allowVelocityFallback = Boolean(minSaves <= 100 && minVelocity <= 3.5);
-  const matchesVelocity = pinVelocity >= minVelocity || (allowVelocityFallback && saves >= 50 && pinVelocity >= 2.0);
-  if (
-    repins >= minRepins ||
-    (!isNaN(ageDays) && ageDays > 0 && ageDays <= maxVelocityAge && matchesVelocity)
-  ) {
-    return { qualified: true, matchedTier: 'tier2' };
-  }
-
-  // Tier 3: Fresh High-Velocity Breakouts (Age & Saves)
-  // Pin MUST have a verified non-negative age <= tier3_max_age_days
-  const maxFreshDays = resolved.tier3_max_age_days;
-  const freshMinSaves = resolved.tier3_min_saves;
-  if (!isNaN(ageDays) && ageDays !== null && ageDays >= 0 && ageDays <= maxFreshDays && saves >= freshMinSaves) {
-    return { qualified: true, matchedTier: 'tier3' };
-  }
-
-  return { qualified: false, matchedTier: null };
-}
-
-
-export function isPinQualified(pin, rules) {
-  const res = qualifyPin(pin, rules);
-  return typeof res === 'boolean' ? res : Boolean(res?.qualified);
 }

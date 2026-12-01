@@ -23,7 +23,7 @@ import {
   parseCleanMetric
 } from './pin-metrics.mjs';
 import { formatPin } from './pin-formatter.mjs';
-import { extractPinFromHtml, extractPinData } from './pin-html-extractor.mjs';
+import { extractPinData } from './pin-html-extractor.mjs';
 
 /**
  * Fetch single pin via PinResource/get/?data=... endpoint.
@@ -152,51 +152,6 @@ export async function fetchPinFromPinResource(pinId, dispatcherOrOptions = null,
     };
   }
   return formattedPin;
-}
-
-/**
- * Fallback to Pidgets endpoint
- *
- * @param {string|string[]} pinIds
- * @param {object} [options]
- * @returns {Promise<object[]|object|null>}
- */
-export async function fetchPinFromPidgets(pinIds, options = {}) {
-  const ids = Array.isArray(pinIds) ? pinIds : [pinIds];
-  const cleanIds = ids.map(id => String(id || '').trim()).filter(Boolean);
-  if (cleanIds.length === 0) return Array.isArray(pinIds) ? [] : null;
-
-  const url = `https://widgets.pinterest.com/v3/pidgets/pins/info/?pin_ids=${cleanIds.join(',')}`;
-  const headers = {
-    'User-Agent': PINTEREST_PAGE_HEADERS['User-Agent'],
-    'Accept': 'application/json',
-    'Referer': 'https://widgets.pinterest.com/'
-  };
-
-  try {
-    const res = await pinterestFetch(url, {
-      headers,
-      timeoutMs: options.timeoutMs || 8000,
-      signal: options.signal,
-      circuitBreaker: options.circuitBreaker || globalPidgetsCircuitBreaker,
-      dispatcher: options.dispatcher || getDefaultDispatcher()
-    });
-    if (!res.ok) {
-      if (res.body) await res.body.cancel().catch(() => {});
-      return Array.isArray(pinIds) ? [] : null;
-    }
-
-    const data = await res.json();
-    const rawPins = Array.isArray(data?.data?.pins) ? data.data.pins : (Array.isArray(data?.data) ? data.data : []);
-    const formatted = rawPins.map(p => formatPin(p)).filter(Boolean);
-
-    if (Array.isArray(pinIds)) {
-      return formatted;
-    }
-    return formatted[0] || null;
-  } catch (_) {
-    return Array.isArray(pinIds) ? [] : null;
-  }
 }
 
 /**
@@ -436,107 +391,6 @@ export async function fetchPinsBatchFromPidgets(pinIds = [], options = {}) {
   resultsMap.rateLimited = rateLimitedChunks > 0;
   resultsMap.pins = Array.from(resultsMap.values());
   return resultsMap;
-}
-
-/**
- * Universal Pin Deep Extractor with 3-tier Fallback Hierarchy:
- * Tier 1: SSR __PWS_DATA__ HTML parsing
- * Tier 2: PinResource/get/?data=... closeup fallback (~90ms)
- * Tier 3: Pidgets batch fallback
- *
- * @param {string} pinId
- * @param {object} [options]
- * @returns {Promise<object|null>}
- */
-export async function fetchAndExtractPin(pinId, options = {}) {
-  const cleanId = String(pinId || '').trim();
-  if (!cleanId) return null;
-
-  // Tier 1: Fetch HTML and parse SSR data
-  const pinPageUrl = `https://www.pinterest.com/pin/${cleanId}/`;
-  let pinResult = null;
-
-  try {
-    const htmlRes = await pinterestFetch(pinPageUrl, {
-      headers: PINTEREST_PAGE_HEADERS,
-      timeoutMs: options.timeoutMs || 10000,
-      signal: options.signal,
-      dispatcher: options.dispatcher
-    });
-    if (htmlRes.ok) {
-      const htmlText = await htmlRes.text();
-      pinResult = extractPinFromHtml(htmlText, cleanId);
-    } else if (htmlRes.body) {
-      await htmlRes.body.cancel().catch(() => {});
-    }
-  } catch (_) {}
-
-  // If pin has explicit saves, return immediately
-  if (pinResult && pinResult.has_explicit_saves && pinResult.save_count !== null) {
-    return pinResult;
-  }
-
-  // Tier 2: Fallback to PinResource/get/?data=...
-  try {
-    const resourcePin = await fetchPinFromPinResource(cleanId, options);
-    if (resourcePin) {
-      if (!pinResult) {
-        pinResult = resourcePin;
-      } else {
-        if (resourcePin.has_explicit_saves && resourcePin.save_count !== null) {
-          pinResult.save_count = resourcePin.save_count;
-          pinResult.saves = resourcePin.saves;
-          pinResult.has_explicit_saves = true;
-        }
-        if (resourcePin.has_explicit_repins && resourcePin.repin_count !== null && resourcePin.repin_count !== undefined) {
-          pinResult.has_explicit_repins = true;
-          pinResult.repin_count = resourcePin.repin_count;
-          pinResult.repins = resourcePin.repin_count;
-        } else if (resourcePin.repin_count !== null && resourcePin.repin_count !== undefined) {
-          pinResult.repin_count = resourcePin.repin_count;
-          pinResult.repins = resourcePin.repin_count;
-        }
-        if (resourcePin.comment_count !== null && resourcePin.comment_count !== undefined) {
-          pinResult.comment_count = resourcePin.comment_count;
-          pinResult.comments = resourcePin.comment_count;
-        }
-        if (resourcePin.annotations && resourcePin.annotations.length > 0) {
-          pinResult.annotations = resourcePin.annotations;
-          pinResult.tags = resourcePin.tags;
-        }
-      }
-    }
-  } catch (_) {}
-
-  if (pinResult && pinResult.has_explicit_saves && pinResult.save_count !== null) {
-    return pinResult;
-  }
-
-  // Tier 3: Fallback to Pidgets
-  try {
-    const pidgetsPin = await fetchPinFromPidgets(cleanId, options);
-    if (pidgetsPin) {
-      if (!pinResult) {
-        pinResult = pidgetsPin;
-      } else {
-        if (pidgetsPin.has_explicit_saves && pidgetsPin.save_count !== null) {
-          pinResult.save_count = pidgetsPin.save_count;
-          pinResult.saves = pidgetsPin.saves;
-          pinResult.has_explicit_saves = true;
-        }
-        if (pidgetsPin.has_explicit_repins && pidgetsPin.repin_count !== null && pidgetsPin.repin_count !== undefined) {
-          pinResult.has_explicit_repins = true;
-          pinResult.repin_count = pidgetsPin.repin_count;
-          pinResult.repins = pidgetsPin.repin_count;
-        } else if (pidgetsPin.repin_count !== null && pidgetsPin.repin_count !== undefined) {
-          pinResult.repin_count = pidgetsPin.repin_count;
-          pinResult.repins = pidgetsPin.repin_count;
-        }
-      }
-    }
-  } catch (_) {}
-
-  return pinResult;
 }
 
 export async function fetchPinHybrid(pinId, { isTelemetryOnly = false, cookie = null, dispatcher = null, timeoutMs = 10000, signal = undefined } = {}) {

@@ -2,7 +2,7 @@
  * Campaign Folders Client Application Script (Alpine.js foldersApp)
  */
 export function getFoldersClientAppScript() {
-  return `  <script>
+  return `
     function foldersApp(activeFolderId, initialRoom = 'crossover') {
       return {
         activeFolderId,
@@ -2408,5 +2408,5 @@ export function getFoldersClientAppScript() {
         window.addEventListener('load', initLucide);
       }
     }
-  </script>`;
+`;
 }

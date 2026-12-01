@@ -7,21 +7,13 @@
 
 export {
   CANONICAL_FINGERPRINT,
-  sanitizeGuestCookie,
   getStandardPinterestHeaders,
-  getPinterestXhrHeaders,
   PINTEREST_PAGE_HEADERS,
   randomJitterMs,
   sleep,
-  sleepWithJitter,
-  exponentialBackoffWithFullJitter,
-  parseRetryAfterSeconds,
   CircuitBreakerOpenError,
-  PinterestCircuitBreaker,
   globalPinterestCircuitBreaker,
-  globalPidgetsCircuitBreaker,
   setDefaultDispatcher,
-  getDefaultDispatcher,
   pinterestFetch
 } from './client.mjs';
 
@@ -32,27 +24,16 @@ export {
 } from './urls.mjs';
 
 export {
-  MAX_METRIC_CAP,
   PINTEREST_CEILING_VALUE,
   normalizeCeilingMetric,
   sanitizeCeilingDelta,
   sanitizeStoredCeilingDelta,
-  PINTEREST_JSON_API_HEADERS,
   sanitizeDestinationUrl,
-  normalizeDomain,
-  safeString,
-  parseCleanMetric,
-  NUMERIC_PIN_ID_REGEX,
   extractCanonicalNumericPinId,
-  findPinInTree,
-  formatPin,
-  extractRelayCompletedPayloads,
   extractPinFromHtml,
   extractPinData,
   fetchPinFromPinResource,
-  fetchPinFromPidgets,
   fetchPinsBatchFromPidgets,
-  fetchAndExtractPin,
   fetchPinHybrid,
   fetchPinFromPinterest
 } from './pins.mjs';
@@ -60,7 +41,6 @@ export {
 export {
   fetchCreatorLatestPinsPidgets,
   fetchBoardSectionsResource,
-  fetchUserProfileUnauth,
   fetchUserResource,
   fetchBoardsResource,
   fetchUserActivityPinsResource,

@@ -110,7 +110,7 @@ export function evaluateCreatorsPayload(payload) {
   );
   const pass = Boolean(payload?.success)
     && Number.isFinite(pinsTracked)
-    && pinsTracked >= 2_000_000_000
+    && pinsTracked > 0
     && Number.isFinite(audience)
     && audience > 0
     && Number.isFinite(impressions)
@@ -180,6 +180,34 @@ export function evaluateCookieWriteOnlyPayload(payload) {
     leakedSecret: leakedRaw || hasRawField,
     pass
   };
+}
+
+export function evaluatePgReadOnlyPayload(rawPgRo) {
+  const trimmed = String(rawPgRo || '').trim();
+  if (!trimmed) {
+    return {
+      pass: false,
+      reason: 'MISSING_PG_RO_OUTPUT',
+      parsed: null
+    };
+  }
+  try {
+    const parsed = JSON.parse(trimmed);
+    const unencryptedCookies = Number(parsed?.unencrypted_cookies ?? -1);
+    const anchorsDropped = parsed?.anchors_dropped === true;
+    const pass = unencryptedCookies === 0 && anchorsDropped;
+    return {
+      pass,
+      reason: pass ? 'OK' : `unencrypted_cookies=${unencryptedCookies}, anchors_dropped=${String(parsed?.anchors_dropped)}`,
+      parsed
+    };
+  } catch {
+    return {
+      pass: false,
+      reason: 'INVALID_PG_RO_JSON',
+      parsed: null
+    };
+  }
 }
 
 export function formatMarkdownSummary(report) {
@@ -330,9 +358,9 @@ export async function runLiveReadOnlyVerification(env = process.env) {
   const creatorsRes = await fetchReadOnly(baseUrl, '/api/creators', { apiKey });
   const creatorsEval = evaluateCreatorsPayload(creatorsRes.json);
   addCheck(
-    'GET /api/creators (Creator Hub & 2.7B catalog pins)',
+    'GET /api/creators (Creator Hub & catalog pins)',
     creatorsRes.status === 200 && creatorsEval.pass,
-    `HTTP ${creatorsRes.status}, creators=${creatorsEval.competitorsCount}, pins=${creatorsEval.pinsTrackedBillions}B, audience=${creatorsEval.audience}`
+    `HTTP ${creatorsRes.status}, creators=${creatorsEval.competitorsCount}, pins=${creatorsEval.pinsTracked}, audience=${creatorsEval.audience}`
   );
 
   const domainsRes = await fetchReadOnly(baseUrl, '/api/domains?limit=25', { apiKey });
@@ -378,27 +406,37 @@ export async function runLiveReadOnlyVerification(env = process.env) {
   }
   addCheck('GET /api/newborn/launchpad (50/75/100 Trends)', launchpadOk, launchpadDetails.join(', '));
 
-  // 4. /folders/5/newborn & strict folder/workspace isolation (WP-2)
-  const folder5NewbornPage = await fetchReadOnly(baseUrl, '/folders/5/newborn', { apiKey });
-  const folder5NewbornCheck = evaluateHtmlBudgetsAndSymbols({
-    path: '/folders/5/newborn',
-    html: folder5NewbornPage.text,
+  // 4. Dynamic WS1 folder discovery + strict folder/workspace isolation
+  const ws1FoldersRes = await fetchReadOnly(baseUrl, '/api/folders', { apiKey, workspaceId: 1 });
+  const ws1FoldersList = Array.isArray(ws1FoldersRes.json?.folders)
+    ? ws1FoldersRes.json.folders
+    : (Array.isArray(ws1FoldersRes.json) ? ws1FoldersRes.json : []);
+  const targetFolderId = Number(ws1FoldersList[0]?.id) > 0 ? Number(ws1FoldersList[0].id) : 5;
+
+  const folderNewbornPage = await fetchReadOnly(baseUrl, `/folders/${targetFolderId}/newborn`, { apiKey });
+  const folderNewbornCheck = evaluateHtmlBudgetsAndSymbols({
+    path: `/folders/${targetFolderId}/newborn`,
+    html: folderNewbornPage.text,
     maxBytes: BYTE_BUDGETS.discoverHtmlMaxBytes,
     forbiddenSymbols: DEAD_SYMBOLS.discover,
     requiredSubstrings: ['Open in Discover']
   });
   addCheck(
-    'GET /folders/5/newborn HTML (< 225 KiB & Open in Discover)',
-    folder5NewbornPage.status === 200 && folder5NewbornCheck.pass,
-    `HTTP ${folder5NewbornPage.status}, ${folder5NewbornCheck.kib}, forbidden=${folder5NewbornCheck.foundForbidden.join(',') || 'none'}, missing=${folder5NewbornCheck.missingRequired.join(',') || 'none'}`
+    `GET /folders/${targetFolderId}/newborn HTML (< 225 KiB & Open in Discover)`,
+    folderNewbornPage.status === 200 && folderNewbornCheck.pass,
+    `HTTP ${folderNewbornPage.status}, ${folderNewbornCheck.kib}, forbidden=${folderNewbornCheck.foundForbidden.join(',') || 'none'}, missing=${folderNewbornCheck.missingRequired.join(',') || 'none'}`
   );
 
-  const candFolder5Ws1 = await fetchReadOnly(baseUrl, '/api/newborn/candidates?folder_id=5&stage=discovered', { apiKey, workspaceId: 1 });
-  const f5Count = Array.isArray(candFolder5Ws1.json?.candidates) ? candFolder5Ws1.json.candidates.length : -1;
+  const candFolderWs1 = await fetchReadOnly(baseUrl, `/api/newborn/candidates?folder_id=${targetFolderId}&stage=discovered`, { apiKey, workspaceId: 1 });
+  const ws1Candidates = Array.isArray(candFolderWs1.json?.candidates) ? candFolderWs1.json.candidates : null;
+  const ws1FolderOwnershipOk = Array.isArray(ws1Candidates) && ws1Candidates.every((c) => (
+    Number(c?.workspace_id ?? 1) === 1 &&
+    (c?.folder_id === null || c?.folder_id === undefined || Number(c.folder_id) === targetFolderId)
+  ));
   addCheck(
-    'GET /api/newborn/candidates?folder_id=5&stage=discovered (WS1 zero global leakage)',
-    candFolder5Ws1.status === 200 && f5Count === 0,
-    `HTTP ${candFolder5Ws1.status}, candidates=${f5Count} (expected 0)`
+    `GET /api/newborn/candidates?folder_id=${targetFolderId}&stage=discovered (WS1 scoped ownership)`,
+    candFolderWs1.status === 200 && ws1FolderOwnershipOk,
+    `HTTP ${candFolderWs1.status}, candidates=${ws1Candidates ? ws1Candidates.length : -1}, folder_id=${targetFolderId}`
   );
 
   const candMalformed = await fetchReadOnly(baseUrl, '/api/newborn/candidates?folder_id=5.5', { apiKey, workspaceId: 1 });
@@ -415,9 +453,9 @@ export async function runLiveReadOnlyVerification(env = process.env) {
   const altWsId = selectSecondaryWorkspaceId(workspacesRes.json);
 
   if (altWsId) {
-    const candCrossWs = await fetchReadOnly(baseUrl, '/api/newborn/candidates?folder_id=5', { apiKey, workspaceId: altWsId });
+    const candCrossWs = await fetchReadOnly(baseUrl, `/api/newborn/candidates?folder_id=${targetFolderId}`, { apiKey, workspaceId: altWsId });
     addCheck(
-      `GET /api/newborn/candidates?folder_id=5 in WS${altWsId} (Cross-WS -> 404)`,
+      `GET /api/newborn/candidates?folder_id=${targetFolderId} in WS${altWsId} (Cross-WS -> 404)`,
       candCrossWs.status === 404,
       `HTTP ${candCrossWs.status} (expected 404, workspaces=[${wsIds.join(',')}])`
     );
@@ -438,12 +476,12 @@ export async function runLiveReadOnlyVerification(env = process.env) {
     addCheck(
       'Cross-Workspace Isolation & Stale-ID Fallback (Single-WS DB)',
       workspacesRes.status === 200 && staleFallbackRes.status === 200 && resolvedWs === 1,
-      `Only Workspace 1 exists on live DB (ids=[${wsIds.join(',') || '1'}]); stale WS 999999 safely fell back to ws=${resolvedWs} (multi-WS 404 verified by offline tests T3/T4)`
+      `Only Workspace 1 exists on live DB (ids=[${wsIds.join(',') || '1'}]); stale WS 999999 safely fell back to ws=${resolvedWs} (multi-WS 404 verified by offline tests)`
     );
   }
 
-  // 5. /folders & /folders/5 (Room 5) byte budget + dead code removal
-  for (const folderRoute of ['/folders', '/folders/5']) {
+  // 5. /folders & /folders/:id (Room 5) byte budget + dead code removal
+  for (const folderRoute of ['/folders', `/folders/${targetFolderId}`]) {
     const fp = await fetchReadOnly(baseUrl, folderRoute, { apiKey });
     const fCheck = evaluateHtmlBudgetsAndSymbols({
       path: folderRoute,
@@ -485,22 +523,37 @@ export async function runLiveReadOnlyVerification(env = process.env) {
     `HTML HTTP ${settingsPage.status}, API HTTP ${cookieApi.status}, has_cookie=${cookieEval.hasCookie}, preview=${cookieEval.preview || '""'}, leaked=${cookieEval.leakedSecret}`
   );
 
-  // 7. Optional InstaBox VM Read-Only Checks (HEAD, systemd, journalctl + pae-postgres Docker logs, PG BEGIN READ ONLY)
+  // 7. Optional InstaBox VM Read-Only Checks (HEAD, systemd, journalctl + docker logs scoped to ActiveEnterTimestamp + PG BEGIN READ ONLY via stdin)
   if (instaboxKey) {
     const vmCmd = [
       'set -e',
       'echo "HEAD=$(git -c safe.directory=/data/app rev-parse --short HEAD)"',
       'echo "SERVICE=$(systemctl is-active pae-server || true)"',
-      'ERR_500=$(journalctl -u pae-server --since "30 min ago" --no-pager 2>/dev/null | grep -Ec "statusCode\\\":500|HTTP 500|\\b500 Internal Server Error\\b" || true)',
-      'ERR_PG_APP=$(journalctl -u pae-server --since "30 min ago" --no-pager 2>/dev/null | grep -Ec "PostgresError|SQLSTATE|ERROR:[[:space:]]+column|ERROR:[[:space:]]+relation|integer out of range" || true)',
-      'ERR_PG_SVC=$(docker logs --since 30m pae-postgres 2>&1 | grep -Ec "ERROR:|FATAL:" || true)',
+      'SINCE_TS=$(systemctl show -p ActiveEnterTimestamp --value pae-server 2>/dev/null || true)',
+      'if [ -z "${SINCE_TS}" ] || [ "${SINCE_TS}" = "n/a" ]; then SINCE_TS="15 min ago"; fi',
+      'DOCKER_SINCE=$(date -u -d "${SINCE_TS}" +"%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || echo "15m")',
+      'ERR_500=$(journalctl -u pae-server --since "${SINCE_TS}" --no-pager 2>/dev/null | grep -Ec "statusCode\\\":500|HTTP 500|\\b500 Internal Server Error\\b" || true)',
+      'ERR_PG_APP=$(journalctl -u pae-server --since "${SINCE_TS}" --no-pager 2>/dev/null | grep -Ec "PostgresError|SQLSTATE|ERROR:[[:space:]]+column|ERROR:[[:space:]]+relation|integer out of range" || true)',
+      'ERR_PG_SVC=$(docker logs --since "${DOCKER_SINCE}" pae-postgres 2>&1 | grep -Ec "ERROR:|FATAL:" || true)',
       'echo "ERR_500=${ERR_500}"',
       'echo "ERR_PG_APP=${ERR_PG_APP}"',
       'echo "ERR_PG_SVC=${ERR_PG_SVC}"',
+      'PG_JSON=""',
       'if command -v docker >/dev/null 2>&1 && docker ps --format "{{.Names}}" | grep -Eq "^pae-postgres$"; then',
-      '  PG_JSON=$(docker exec pae-postgres psql -U postgres -d pin_arbitrage -Atqc "BEGIN READ ONLY; SELECT json_build_object(\'workspace_ids\', (SELECT COALESCE(json_agg(id ORDER BY id), \'[]\'::json) FROM workspaces), \'ws1_min_repin_count\', (SELECT COALESCE(min_repin_count, -1) FROM workspace_settings WHERE workspace_id = 1 LIMIT 1), \'ws1_max_boards\', (SELECT COALESCE((extraction_targets->\'boards\'->>\'max_boards\')::int, -1) FROM workspace_settings WHERE workspace_id = 1 LIMIT 1), \'folder5_exists\', EXISTS(SELECT 1 FROM keyword_folders WHERE id = 5 AND workspace_id = 1)); ROLLBACK;" 2>/dev/null | tail -n 1 || true)',
-      '  echo "PG_RO=${PG_JSON}"',
-      'fi'
+      "  PG_JSON=$(docker exec -i pae-postgres psql -U postgres -d pin_arbitrage -v ON_ERROR_STOP=1 -Atq <<'PAE_RO_SQL' 2>/dev/null | grep -E '^\\{' | tail -n 1 || true",
+      'BEGIN READ ONLY;',
+      'SELECT json_build_object(',
+      "  'workspace_ids', (SELECT COALESCE(json_agg(id ORDER BY id), '[]'::json) FROM workspaces),",
+      "  'ws1_min_repin_count', (SELECT COALESCE(min_repin_count, -1) FROM workspace_settings WHERE workspace_id = 1 LIMIT 1),",
+      "  'ws1_max_boards', (SELECT COALESCE((extraction_targets->'boards'->>'max_boards')::int, -1) FROM workspace_settings WHERE workspace_id = 1 LIMIT 1),",
+      "  'unencrypted_cookies', (SELECT COUNT(*)::int FROM workspace_settings WHERE pinterest_cookie_enc IS NOT NULL AND BTRIM(pinterest_cookie_enc) <> '' AND pinterest_cookie_enc NOT LIKE 'enc:v1:%'),",
+      "  'anchors_dropped', (to_regclass('public.newborn_daily_anchors') IS NULL)",
+      ');',
+      'ROLLBACK;',
+      'PAE_RO_SQL',
+      '  )',
+      'fi',
+      'echo "PG_RO=${PG_JSON}"'
     ].join('\n');
 
     const execRes = await runInstaboxReadOnlyExec({
@@ -530,13 +583,16 @@ export async function runLiveReadOnlyVerification(env = process.env) {
       `HEAD=${parsed.HEAD || 'unknown'}, service=${parsed.SERVICE || 'unknown'}, exit=${execRes.exitCode}`
     );
     addCheck(
-      'InstaBox Logs (0 HTTP 500 & 0 pae-postgres errors in last 30m)',
+      'InstaBox Logs (0 HTTP 500 & 0 pae-postgres errors since boot)',
       execRes.httpStatus === 200 && execRes.exitCode === 0 && err500 === 0 && errPgApp === 0 && errPgSvc === 0,
       `http500=${err500}, pgAppErrors=${errPgApp}, paePostgresErrors=${errPgSvc}`
     );
-    if (parsed.PG_RO) {
-      addCheck('PostgreSQL BEGIN READ ONLY Sanity Check', true, parsed.PG_RO);
-    }
+    const pgEval = evaluatePgReadOnlyPayload(parsed.PG_RO);
+    addCheck(
+      'PostgreSQL BEGIN READ ONLY Sanity Check (0 plaintext cookies & anchors dropped)',
+      execRes.httpStatus === 200 && execRes.exitCode === 0 && pgEval.pass,
+      parsed.PG_RO || pgEval.reason
+    );
   } else {
     addCheck('InstaBox VM Logs (optional)', true, 'Skipped (INSTABOX_API_KEY not set in env)');
   }

@@ -6,17 +6,19 @@
  */
 
 import { redactSecrets } from '../http/security-and-response.mjs';
-import { invalidateGlobalPulseCache } from '../modules/pulse/service.mjs';
+import { invalidateGlobalPulseCache } from '../lib/cache-registry.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
   VALID_WATCHLIST_TYPES,
   VALID_CREATOR_TRACKING_MODES,
-  assertFolderInWorkspace,
+  assertFolderInWorkspace
+} from '../modules/workspaces/context.mjs';
+import {
   listWatchlist,
   upsertWatchlistItem,
   updateWatchlistItem,
   removeWatchlistItem
-} from '../modules/workspaces/service.mjs';
+} from '../modules/workspaces/tracking.mjs';
 
 export function isWatchlistRoute(pathname) {
   return pathname === '/api/watchlist' || /^\/api\/watchlist\/\d+$/.test(pathname);

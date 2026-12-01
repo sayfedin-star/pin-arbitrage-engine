@@ -29,18 +29,17 @@ import {
   bulkPulseTrackFolderCreators,
   toggleFolderCreatorTracking
 } from '../modules/keywords/folders-crud.mjs';
-import {
-  calculateFolderCrossover,
-  normalizeFolderMetadata,
-  invalidateFolderCache
-} from '../modules/keywords/folders-crossover.mjs';
+import { calculateFolderCrossover } from '../modules/keywords/folders-crossover.mjs';
+import { normalizeFolderMetadata } from '../modules/keywords/folders-crossover-helpers.mjs';
+import { invalidateFolderCache, invalidateGlobalPulseCache } from '../lib/cache-registry.mjs';
 import { dispatchGitHubWorkflow } from '../http/github-workflow.mjs';
-import { addKeyword } from '../modules/keywords/service.mjs';
-import { invalidateGlobalPulseCache } from '../modules/pulse/service.mjs';
+import { addKeyword } from '../modules/keywords/settings.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
   assertFolderInWorkspace,
-  getWorkspaceSettings,
+  getWorkspaceSettings
+} from '../modules/workspaces/context.mjs';
+import {
   addCampaignTrackedPins,
   getCampaignTrackedPinsSummary,
   syncCampaignTopNSerpPins,
@@ -48,7 +47,7 @@ import {
   listCampaignPinGraphSeeds,
   addCampaignPinGraphSeeds,
   removeCampaignPinGraphSeed
-} from '../modules/workspaces/service.mjs';
+} from '../modules/workspaces/tracking.mjs';
 
 /**
  * Fast URI discriminator for Campaign Folders routes

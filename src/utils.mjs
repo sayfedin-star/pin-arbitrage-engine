@@ -2,7 +2,15 @@
  * Shared Utilities for Cloudflare Workers & Node.js Engine
  */
 
-export { normalizeCleanDomain } from './modules/domains/domain-constants.mjs';
+import { normalizeCleanDomain as canonicalNormalizeCleanDomain } from './domain/pin-intelligence.mjs';
+
+export function normalizeCleanDomain(rawInput, options = {}) {
+  return canonicalNormalizeCleanDomain(rawInput, {
+    strictFqdn: true,
+    excludeInternal: true,
+    ...options
+  });
+}
 
 /**
  * Unified Pinterest Cookie Normalizer (SSOT)

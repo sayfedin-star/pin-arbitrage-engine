@@ -395,5 +395,3 @@ export class TtlSingleflightCache {
     return value;
   }
 }
-
-export default TtlSingleflightCache;

@@ -14,12 +14,9 @@
 
 import { calculateDailyVelocity, isRepinHydrationJump, detectHydrationJump } from '../../lib/math.mjs';
 import { buildRichPinMetadataPayload, normalizeCleanDomain, isSyntheticGarbageTitle, sanitizeVisualAnnotations } from '../../domain/pin-intelligence.mjs';
-import { qualifyPin } from '../creators/competitors-crud.mjs';
-import { getPinDossier, fetchUniversalPinDossier, fetchPinTrajectory } from './dossier-reader.mjs';
-import { normalizeCanonicalCreationMethod, decodeHtmlEntities } from '../newborn/surface-normalizers.mjs';
+import { qualifyPin, normalizeCanonicalCreationMethod, decodeHtmlEntities } from '../../domain/normalizers.mjs';
+import { fetchUniversalPinDossier } from './dossier-reader.mjs';
 import { extractCanonicalNumericPinId } from '../../core/pinterest/pin-formatter.mjs';
-
-export { normalizeCleanDomain, getPinDossier, fetchUniversalPinDossier, fetchPinTrajectory };
 
 function parseStrictNonNegMetric(raw, explicitFlag) {
   if (raw === null || raw === undefined || raw === '') return null;
@@ -54,48 +51,7 @@ function safeParseIsoTimestamp(val) {
 }
 
 /**
- * 1. First-Time Save (`insertNewPinsBatch` - الحفظ لأول مرة)
- * Dedicated strictly to newly discovered pins from SERP or competitor crawls.
- * Executes `INSERT INTO universal_master_pins ... ON CONFLICT (pin_id) DO NOTHING`
- * and records the initial daily snapshot in `pins_daily_metrics`.
- *
- * @param {Function} sql - Unified PostgreSQL client
- * @param {Array<object>} pins - Array of newly discovered pin objects
- * @param {string} [pillar='keyword'] - Discovery pillar identifier
- * @returns {Promise<{ inserted: number }>}
- */
-export async function insertNewPinsBatch(sql, pins = [], pillar = 'keyword', extraOptions = {}) {
-  if (!Array.isArray(pins) || pins.length === 0) {
-    return { inserted: 0 };
-  }
-  const result = await ingestPinsBatch(sql, pins, { ...extraOptions, pillar });
-  return { inserted: result.inserted ?? result.ingested ?? 0 };
-}
-
-/**
- * 2. Re-Save / Refresh Metrics (`resavePinsMetricsBatch` - إعادة الحفظ وتحديث الأرقام)
- * Delegates directly to `ingestPinsBatch` SSOT to compute authentic daily velocity,
- * enforce anti-hydration jump guards, and upsert `universal_master_pins` + `pins_daily_metrics`
- * without mutating `first_discovered_at`.
- *
- * @param {Function} sql - Unified PostgreSQL client
- * @param {Array<object>} pins - Array of refreshed pin metric payloads
- * @param {object} [options={}] - Optional ingest flags (`inTransaction`, `skipSerpUpsert`, etc.)
- * @returns {Promise<{ updated: number }>}
- */
-export async function resavePinsMetricsBatch(sql, pins = [], options = {}) {
-  if (!Array.isArray(pins) || pins.length === 0) {
-    return { updated: 0 };
-  }
-  const result = await ingestPinsBatch(sql, pins, {
-    ...options,
-    pillar: options.pillar || 'keyword'
-  });
-  return { updated: (result.updated ?? 0) + (result.inserted ?? 0) };
-}
-
-/**
- * 3. Atomic Batch Ingest (`ingestPinsBatch` - الاستيعاب الذري الشامل)
+ * 1. Atomic Batch Ingest (`ingestPinsBatch` - الاستيعاب الذري الشامل)
  * Unified CTE ingestion calculating SQL velocity and upserting master pins,
  * daily metrics, SERP positions, and competitor board pins in a single atomic transaction.
  *
@@ -902,12 +858,8 @@ export async function ingestPinsBatch(sql, pins = [], accountUsernameOrOptions =
 /**
  * Merges master pin metadata over SERP hub metadata, giving supreme priority to masterRecord.metadata
  */
-export function mergeMasterAndHubMetadata(topHubMeta, masterMetaObj, resolvedBestMethod) {
-  return { ...topHubMeta, ...masterMetaObj, creation_method: resolvedBestMethod, method: resolvedBestMethod };
-}
-
 /**
- * 5. Four-Pillar Atomic Sync (`syncPinAcrossAllFourPillars`)
+ * 2. Four-Pillar Atomic Sync (`syncPinAcrossAllFourPillars`)
  * Writes master creative + 48 telemetry fields + Day-2 velocity + SERP positions
  * across `universal_master_pins`, `pins_daily_metrics`, and `keyword_serp_positions`,
  * then returns refreshed universal dossier.
@@ -1353,16 +1305,3 @@ export async function syncPinAcrossAllFourPillars({
     dossier: refreshedDossier
   };
 }
-
-export const PinRepository = {
-  insertNewPinsBatch,
-  resavePinsMetricsBatch,
-  ingestPinsBatch,
-  getPinDossier,
-  fetchUniversalPinDossier,
-  fetchPinTrajectory,
-  syncPinAcrossAllFourPillars,
-  normalizeCleanDomain
-};
-
-export default PinRepository;

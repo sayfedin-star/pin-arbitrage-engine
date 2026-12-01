@@ -359,7 +359,7 @@ export function parseAdsTxtContent(rawText) {
  * Fetches ads.txt from target domain using streaming reader with 128KB limit,
  * 6000ms timeout, and socket-level DNS-pinned SSRF protection (`safeExternalFetch`).
  */
-export async function fetchAdsTxt(cleanDomain) {
+export async function fetchAdsTxt(cleanDomain, { fetchImpl = safeExternalFetch } = {}) {
   if (!cleanDomain) return { ok: false, status: 'failed', content: '' };
 
   const targetUrl = `https://${cleanDomain}/ads.txt`;
@@ -371,7 +371,7 @@ export async function fetchAdsTxt(cleanDomain) {
   };
 
   try {
-    const res = await safeExternalFetch(targetUrl, {
+    const res = await fetchImpl(targetUrl, {
       headers,
       timeoutMs: 6000,
       maxRedirects: 5

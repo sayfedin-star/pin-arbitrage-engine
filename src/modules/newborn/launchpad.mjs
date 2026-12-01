@@ -9,7 +9,7 @@ import {
   invalidateEdgeCache,
   isValidPinId
 } from '../../http/security-and-response.mjs';
-import { normalizePinterestUsername } from '../creators/competitors-crud.mjs';
+import { normalizePinterestUsername } from '../../domain/normalizers.mjs';
 import {
   OFFICIAL_L1_INTERESTS,
   SUPPORTED_TREND_TYPES,
@@ -30,8 +30,7 @@ import {
 } from './surface-hydrators.mjs';
 import {
   classifyPinProvenance,
-  scoreNewbornCandidate,
-  scoreRookieCreator
+  scoreNewbornCandidate
 } from './intelligence.mjs';
 
 export const LAUNCHPAD_CACHE_KEY = 'newborn_launchpad_cache';
@@ -604,184 +603,91 @@ export async function fetchNewbornCandidateAccounts(sql, pinIds, { routerOptions
   if (updatesToPersist.length > 0) {
     updatesToPersist.sort((a, b) => a.pin_id.localeCompare(b.pin_id));
     const updatesJson = JSON.stringify(sanitizeForJsonb(updatesToPersist));
-    try {
-      await sql`
-        UPDATE newborn_candidates AS nc
-        SET
-          effective_creator_username = COALESCE(NULLIF(u.effective_creator_username, ''), nc.effective_creator_username),
-          effective_creator_followers = COALESCE(u.effective_creator_followers, nc.effective_creator_followers),
-          creator_monthly_reach = COALESCE(u.creator_monthly_reach, nc.creator_monthly_reach),
-          creator_profile_views = COALESCE(u.creator_profile_views, nc.creator_profile_views),
-          creator_pin_count = COALESCE(u.creator_pin_count, nc.creator_pin_count),
-          is_rookie_outlier = u.is_rookie_outlier,
-          outlier_ratio = u.outlier_ratio,
-          golden_score = COALESCE(u.golden_score, nc.golden_score),
-          is_golden_pin = COALESCE(u.is_golden_pin, nc.is_golden_pin),
-          qualified = COALESCE(u.qualified, nc.qualified),
-          repin_count = CASE
-            WHEN u.repin_count IS NULL THEN nc.repin_count
-            WHEN nc.repin_count IS NULL THEN u.repin_count
-            ELSE GREATEST(nc.repin_count, u.repin_count)
-          END,
-          save_count = CASE
-            WHEN u.save_count IS NULL THEN nc.save_count
-            WHEN nc.save_count IS NULL THEN u.save_count
-            ELSE GREATEST(nc.save_count, u.save_count)
-          END,
-          repin_per_day = COALESCE(u.repin_per_day, nc.repin_per_day),
-          save_per_day = COALESCE(u.save_per_day, nc.save_per_day),
-          created_at_pinterest = COALESCE(NULLIF(u.created_at_pinterest, '')::timestamptz, nc.created_at_pinterest),
-          age_days = COALESCE(u.age_days, nc.age_days),
-          title = COALESCE(NULLIF(u.title, ''), nc.title),
-          pin_board_name = COALESCE(NULLIF(u.pin_board_name, ''), nc.pin_board_name),
-          pin_board_url = COALESCE(NULLIF(u.pin_board_url, ''), nc.pin_board_url),
-          board_name = COALESCE(nc.discovery_board_name, NULLIF(u.board_name, ''), nc.board_name),
-          board_url = COALESCE(nc.discovery_board_url, NULLIF(u.board_url, ''), nc.board_url),
-          share_count = CASE
-            WHEN u.share_count IS NULL THEN nc.share_count
-            WHEN nc.share_count IS NULL THEN u.share_count
-            ELSE GREATEST(nc.share_count, u.share_count)
-          END,
-          raw_creation_method = COALESCE(NULLIF(u.raw_creation_method, ''), nc.raw_creation_method),
-          upload_provenance = CASE
-            WHEN u.upload_provenance IS NOT NULL AND u.upload_provenance <> '' AND u.upload_provenance <> 'UNKNOWN'
-            THEN u.upload_provenance
-            ELSE nc.upload_provenance
-          END,
-          is_repin = (nc.is_repin OR u.is_repin),
-          is_hydrated = (nc.is_hydrated OR u.is_hydrated),
-          visual_annotations = CASE
-            WHEN jsonb_array_length(COALESCE(u.visual_annotations, '[]'::jsonb)) > 0
-            THEN u.visual_annotations
-            ELSE nc.visual_annotations
-          END,
-          updated_at = NOW()
-        FROM jsonb_to_recordset(${updatesJson}::jsonb) AS u(
-          pin_id text,
-          effective_creator_username text,
-          effective_creator_followers int,
-          creator_monthly_reach bigint,
-          creator_profile_views bigint,
-          creator_pin_count int,
-          is_rookie_outlier boolean,
-          outlier_ratio double precision,
-          golden_score double precision,
-          is_golden_pin boolean,
-          qualified boolean,
-          repin_count bigint,
-          save_count bigint,
-          repin_per_day double precision,
-          save_per_day double precision,
-          created_at_pinterest text,
-          age_days double precision,
-          title text,
-          board_name text,
-          board_url text,
-          pin_board_name text,
-          pin_board_url text,
-          share_count int,
-          raw_creation_method text,
-          upload_provenance text,
-          is_repin boolean,
-          is_hydrated boolean,
-          visual_annotations jsonb
-        )
-        WHERE nc.workspace_id = ${wid}
-          AND nc.pin_id = u.pin_id;
-      `;
-    } catch (err) {
-      if (String(err?.code || '') !== '42703') throw err;
-      await sql`
-        UPDATE newborn_candidates AS nc
-        SET
-          effective_creator_username = COALESCE(NULLIF(u.effective_creator_username, ''), nc.effective_creator_username),
-          effective_creator_followers = COALESCE(u.effective_creator_followers, nc.effective_creator_followers),
-          creator_monthly_reach = COALESCE(u.creator_monthly_reach, nc.creator_monthly_reach),
-          creator_profile_views = COALESCE(u.creator_profile_views, nc.creator_profile_views),
-          creator_pin_count = COALESCE(u.creator_pin_count, nc.creator_pin_count),
-          is_rookie_outlier = u.is_rookie_outlier,
-          outlier_ratio = u.outlier_ratio,
-          golden_score = COALESCE(u.golden_score, nc.golden_score),
-          is_golden_pin = COALESCE(u.is_golden_pin, nc.is_golden_pin),
-          qualified = COALESCE(u.qualified, nc.qualified),
-          repin_count = COALESCE(u.repin_count, nc.repin_count),
-          save_count = COALESCE(u.save_count, nc.save_count),
-          repin_per_day = COALESCE(u.repin_per_day, nc.repin_per_day),
-          save_per_day = COALESCE(u.save_per_day, nc.save_per_day),
-          created_at_pinterest = COALESCE(NULLIF(u.created_at_pinterest, '')::timestamptz, nc.created_at_pinterest),
-          age_days = COALESCE(u.age_days, nc.age_days),
-          title = COALESCE(NULLIF(u.title, ''), nc.title),
-          board_name = COALESCE(NULLIF(u.board_name, ''), nc.board_name),
-          board_url = COALESCE(NULLIF(u.board_url, ''), nc.board_url),
-          share_count = CASE
-            WHEN u.share_count IS NULL THEN nc.share_count
-            WHEN nc.share_count IS NULL THEN u.share_count
-            ELSE GREATEST(nc.share_count, u.share_count)
-          END,
-          raw_creation_method = COALESCE(NULLIF(u.raw_creation_method, ''), nc.raw_creation_method),
-          upload_provenance = CASE
-            WHEN u.upload_provenance IS NOT NULL AND u.upload_provenance <> '' AND u.upload_provenance <> 'UNKNOWN'
-            THEN u.upload_provenance
-            ELSE nc.upload_provenance
-          END,
-          is_repin = (nc.is_repin OR u.is_repin),
-          is_hydrated = (nc.is_hydrated OR u.is_hydrated),
-          visual_annotations = CASE
-            WHEN jsonb_array_length(COALESCE(u.visual_annotations, '[]'::jsonb)) > 0
-            THEN u.visual_annotations
-            ELSE nc.visual_annotations
-          END,
-          updated_at = NOW()
-        FROM jsonb_to_recordset(${updatesJson}::jsonb) AS u(
-          pin_id text,
-          effective_creator_username text,
-          effective_creator_followers int,
-          creator_monthly_reach bigint,
-          creator_profile_views bigint,
-          creator_pin_count int,
-          is_rookie_outlier boolean,
-          outlier_ratio double precision,
-          golden_score double precision,
-          is_golden_pin boolean,
-          qualified boolean,
-          repin_count bigint,
-          save_count bigint,
-          repin_per_day double precision,
-          save_per_day double precision,
-          created_at_pinterest text,
-          age_days double precision,
-          title text,
-          board_name text,
-          board_url text,
-          pin_board_name text,
-          pin_board_url text,
-          share_count int,
-          raw_creation_method text,
-          upload_provenance text,
-          is_repin boolean,
-          is_hydrated boolean,
-          visual_annotations jsonb
-        )
-        WHERE nc.workspace_id = ${wid}
-          AND nc.pin_id = u.pin_id;
-      `;
-    }
+    await sql`
+      UPDATE newborn_candidates AS nc
+      SET
+        effective_creator_username = COALESCE(NULLIF(u.effective_creator_username, ''), nc.effective_creator_username),
+        effective_creator_followers = COALESCE(u.effective_creator_followers, nc.effective_creator_followers),
+        creator_monthly_reach = COALESCE(u.creator_monthly_reach, nc.creator_monthly_reach),
+        creator_profile_views = COALESCE(u.creator_profile_views, nc.creator_profile_views),
+        creator_pin_count = COALESCE(u.creator_pin_count, nc.creator_pin_count),
+        is_rookie_outlier = u.is_rookie_outlier,
+        outlier_ratio = u.outlier_ratio,
+        golden_score = COALESCE(u.golden_score, nc.golden_score),
+        is_golden_pin = COALESCE(u.is_golden_pin, nc.is_golden_pin),
+        qualified = COALESCE(u.qualified, nc.qualified),
+        repin_count = CASE
+          WHEN u.repin_count IS NULL THEN nc.repin_count
+          WHEN nc.repin_count IS NULL THEN u.repin_count
+          ELSE GREATEST(nc.repin_count, u.repin_count)
+        END,
+        save_count = CASE
+          WHEN u.save_count IS NULL THEN nc.save_count
+          WHEN nc.save_count IS NULL THEN u.save_count
+          ELSE GREATEST(nc.save_count, u.save_count)
+        END,
+        repin_per_day = COALESCE(u.repin_per_day, nc.repin_per_day),
+        save_per_day = COALESCE(u.save_per_day, nc.save_per_day),
+        created_at_pinterest = COALESCE(NULLIF(u.created_at_pinterest, '')::timestamptz, nc.created_at_pinterest),
+        age_days = COALESCE(u.age_days, nc.age_days),
+        title = COALESCE(NULLIF(u.title, ''), nc.title),
+        pin_board_name = COALESCE(NULLIF(u.pin_board_name, ''), nc.pin_board_name),
+        pin_board_url = COALESCE(NULLIF(u.pin_board_url, ''), nc.pin_board_url),
+        board_name = COALESCE(nc.discovery_board_name, NULLIF(u.board_name, ''), nc.board_name),
+        board_url = COALESCE(nc.discovery_board_url, NULLIF(u.board_url, ''), nc.board_url),
+        share_count = CASE
+          WHEN u.share_count IS NULL THEN nc.share_count
+          WHEN nc.share_count IS NULL THEN u.share_count
+          ELSE GREATEST(nc.share_count, u.share_count)
+        END,
+        raw_creation_method = COALESCE(NULLIF(u.raw_creation_method, ''), nc.raw_creation_method),
+        upload_provenance = CASE
+          WHEN u.upload_provenance IS NOT NULL AND u.upload_provenance <> '' AND u.upload_provenance <> 'UNKNOWN'
+          THEN u.upload_provenance
+          ELSE nc.upload_provenance
+        END,
+        is_repin = (nc.is_repin OR u.is_repin),
+        is_hydrated = (nc.is_hydrated OR u.is_hydrated),
+        visual_annotations = CASE
+          WHEN jsonb_array_length(COALESCE(u.visual_annotations, '[]'::jsonb)) > 0
+          THEN u.visual_annotations
+          ELSE nc.visual_annotations
+        END,
+        updated_at = NOW()
+      FROM jsonb_to_recordset(${updatesJson}::jsonb) AS u(
+        pin_id text,
+        effective_creator_username text,
+        effective_creator_followers int,
+        creator_monthly_reach bigint,
+        creator_profile_views bigint,
+        creator_pin_count int,
+        is_rookie_outlier boolean,
+        outlier_ratio double precision,
+        golden_score double precision,
+        is_golden_pin boolean,
+        qualified boolean,
+        repin_count bigint,
+        save_count bigint,
+        repin_per_day double precision,
+        save_per_day double precision,
+        created_at_pinterest text,
+        age_days double precision,
+        title text,
+        board_name text,
+        board_url text,
+        pin_board_name text,
+        pin_board_url text,
+        share_count int,
+        raw_creation_method text,
+        upload_provenance text,
+        is_repin boolean,
+        is_hydrated boolean,
+        visual_annotations jsonb
+      )
+      WHERE nc.workspace_id = ${wid}
+        AND nc.pin_id = u.pin_id;
+    `;
   }
-
-  const workingRowsByUser = new Map();
-  for (const r of workingRows) {
-    const uname = r?._resolved_username;
-    if (!uname) continue;
-    let list = workingRowsByUser.get(uname);
-    if (!list) {
-      list = [];
-      workingRowsByUser.set(uname, list);
-    }
-    list.push(r);
-  }
-
-  // Per-harvest writes to newborn_rookie_accounts retired; account reach stays inline on candidates.
-  void scoreRookieCreator;
 
   await invalidateEdgeCache('newborn');
 

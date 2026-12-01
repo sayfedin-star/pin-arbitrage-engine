@@ -5,7 +5,6 @@
 
 export function getPinDetailsClientAppScripts() {
   return `
-  <script>
     function pinDetailApp(pinId) {
       return {
         pinId,
@@ -1984,8 +1983,7 @@ export function getPinDetailsClientAppScripts() {
         }
       };
     }
-  </script>
-  <script>
+
     (function() {
       var initLucide = function() {
         if (typeof window !== 'undefined' && window.lucide && typeof window.lucide.createIcons === 'function') {
@@ -2000,6 +1998,5 @@ export function getPinDetailsClientAppScripts() {
         }
       }
     })();
-  </script>
   `;
 }

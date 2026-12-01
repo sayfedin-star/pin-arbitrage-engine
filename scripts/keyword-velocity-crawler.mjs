@@ -30,7 +30,7 @@ import {
 import fs from 'fs';
 import crypto from 'node:crypto';
 import { crawlKeywordSERP } from '../src/modules/keywords/service.mjs';
-import { DEFAULT_WORKSPACE_ID, resolveActivePinterestCookie } from '../src/modules/workspaces/service.mjs';
+import { DEFAULT_WORKSPACE_ID, resolveActivePinterestCookie } from '../src/modules/workspaces/context.mjs';
 import {
   sleep,
   setDefaultDispatcher,
@@ -821,13 +821,7 @@ export async function fetchCampaignTrackedPinsForWorker(targetSql, { workerIndex
       ORDER BY ctp.pin_id ASC, ctp.added_at DESC;
     `;
   } catch (err) {
-    if (String(err?.code || '') === '42P01') {
-      return [];
-    }
     console.error('[keyword-velocity-crawler] fetchCampaignTrackedPinsForWorker SQL error:', err?.message || err);
-    if (classifyFatalSerpSqlError(err)) {
-      throw err;
-    }
     throw err;
   }
 }
@@ -844,26 +838,18 @@ export async function resolveKeywordMaxSerpTopN(targetSql, keywordId, { min = 5,
   if (!targetSql || typeof targetSql !== 'function' || !kid) return null;
   const lo = Math.max(1, Number(min) || 5);
   const hi = Math.max(lo, Number(max) || 100);
-  try {
-    const rows = await targetSql`
-      SELECT MAX(COALESCE(kf.serp_top_n, 20))::int AS max_top_n
-      FROM keyword_folder_items kfi
-      JOIN keyword_folders kf ON kf.id = kfi.folder_id
-      WHERE kfi.keyword_id = ${kid}
-        AND ${activeCampaignFolderFilterSql(targetSql, 'kf')};
-    `;
-    const raw = rows?.[0]?.max_top_n;
-    if (raw === null || raw === undefined || !Number.isFinite(Number(raw))) {
-      return null;
-    }
-    return Math.min(hi, Math.max(lo, Math.round(Number(raw))));
-  } catch (err) {
-    const code = String(err?.code || '');
-    if (code === '42703' || code === '42P01') {
-      return null;
-    }
-    throw err;
+  const rows = await targetSql`
+    SELECT MAX(COALESCE(kf.serp_top_n, 20))::int AS max_top_n
+    FROM keyword_folder_items kfi
+    JOIN keyword_folders kf ON kf.id = kfi.folder_id
+    WHERE kfi.keyword_id = ${kid}
+      AND ${activeCampaignFolderFilterSql(targetSql, 'kf')};
+  `;
+  const raw = rows?.[0]?.max_top_n;
+  if (raw === null || raw === undefined || !Number.isFinite(Number(raw))) {
+    return null;
   }
+  return Math.min(hi, Math.max(lo, Math.round(Number(raw))));
 }
 
 /**
@@ -876,8 +862,7 @@ export async function syncKeywordTopNIntoCampaigns(targetSql, keywordId) {
   if (!targetSql || typeof targetSql !== 'function' || !kid) {
     return { campaigns: 0, synced: 0 };
   }
-  try {
-    const campaigns = await targetSql`
+  const campaigns = await targetSql`
       SELECT
         kf.id AS folder_id,
         COALESCE(kf.workspace_id, 1)::int AS workspace_id,
@@ -957,14 +942,7 @@ export async function syncKeywordTopNIntoCampaigns(targetSql, keywordId) {
       });
       totalSynced += Array.isArray(inserted) ? inserted.length : 0;
     }
-    return { campaigns: campaigns.length, synced: totalSynced };
-  } catch (err) {
-    const code = String(err?.code || '');
-    if (code === '42P01' || code === '42703') {
-      return { campaigns: 0, synced: 0 };
-    }
-    throw err;
-  }
+  return { campaigns: campaigns.length, synced: totalSynced };
 }
 
 /**
@@ -986,30 +964,23 @@ export async function resolveSerpCookieForKeyword(
 
   let workspaceIds = widExplicit !== null ? [widExplicit] : [];
   if (workspaceIds.length === 0 && targetSql && typeof targetSql === 'function') {
-    try {
-      if (Number.isInteger(fid) && fid > 0) {
-        const rows = await targetSql`
-          SELECT COALESCE(workspace_id, 1)::int AS workspace_id
-          FROM keyword_folders
-          WHERE id = ${fid}
-          LIMIT 1;
-        `;
-        workspaceIds = (rows || []).map((r) => Number(r.workspace_id)).filter((n) => Number.isInteger(n) && n > 0);
-      } else if (Number.isInteger(kid) && kid > 0) {
-        const rows = await targetSql`
-          SELECT DISTINCT COALESCE(kf.workspace_id, 1)::int AS workspace_id
-          FROM keyword_folder_items kfi
-          JOIN keyword_folders kf ON kf.id = kfi.folder_id
-          WHERE kfi.keyword_id = ${kid}
-          ORDER BY workspace_id ASC;
-        `;
-        workspaceIds = (rows || []).map((r) => Number(r.workspace_id)).filter((n) => Number.isInteger(n) && n > 0);
-      }
-    } catch (err) {
-      const code = String(err?.code || '');
-      if (code !== '42703' && code !== '42P01') {
-        throw err;
-      }
+    if (Number.isInteger(fid) && fid > 0) {
+      const rows = await targetSql`
+        SELECT COALESCE(workspace_id, 1)::int AS workspace_id
+        FROM keyword_folders
+        WHERE id = ${fid}
+        LIMIT 1;
+      `;
+      workspaceIds = (rows || []).map((r) => Number(r.workspace_id)).filter((n) => Number.isInteger(n) && n > 0);
+    } else if (Number.isInteger(kid) && kid > 0) {
+      const rows = await targetSql`
+        SELECT DISTINCT COALESCE(kf.workspace_id, 1)::int AS workspace_id
+        FROM keyword_folder_items kfi
+        JOIN keyword_folders kf ON kf.id = kfi.folder_id
+        WHERE kfi.keyword_id = ${kid}
+        ORDER BY workspace_id ASC;
+      `;
+      workspaceIds = (rows || []).map((r) => Number(r.workspace_id)).filter((n) => Number.isInteger(n) && n > 0);
     }
   }
 
@@ -1160,9 +1131,6 @@ export async function fetchWatchlistPinsForWorker(targetSql, { workerIndex = 0, 
       ORDER BY ww.entity_key ASC, ww.updated_at DESC;
     `;
   } catch (err) {
-    if (String(err?.code || '') === '42P01') {
-      return [];
-    }
     console.error('[keyword-velocity-crawler] fetchWatchlistPinsForWorker SQL error:', err?.message || err);
     throw err;
   }

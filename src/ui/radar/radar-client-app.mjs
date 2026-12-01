@@ -8,7 +8,6 @@
 
 export function getRadarClientAppScript() {
   return `
-  <script>
     (function() {
       var HTML_NAMED_ENTITIES = {
         amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' '
@@ -429,6 +428,5 @@ export function getRadarClientAppScript() {
         };
       };
     })();
-  </script>
   `;
 }

@@ -183,9 +183,9 @@ export async function queryWhoisSocket(cleanDomain, socketOpts = {}) {
  * HTTPS RDAP Domain Age & Registrar Lookup (`https://rdap.org/domain/<domain>`).
  * Guarded against DNS rebinding and unsafe cross-origin redirects via `safeExternalFetch`.
  */
-export async function queryWhoisHttpsRdap(cleanDomain) {
+export async function queryWhoisHttpsRdap(cleanDomain, { fetchImpl = safeExternalFetch } = {}) {
   try {
-    const res = await safeExternalFetch(`https://rdap.org/domain/${encodeURIComponent(cleanDomain)}`, {
+    const res = await fetchImpl(`https://rdap.org/domain/${encodeURIComponent(cleanDomain)}`, {
       headers: {
         'Accept': 'application/rdap+json, application/json',
         'User-Agent': 'Mozilla/5.0 (compatible; PinArbitrageEngine/1.0)'

@@ -27,8 +27,8 @@ import {
   generateDomainArbitrageBlueprint
 } from '../modules/domains/dossier-blueprint-service.mjs';
 import { verifyApiAuthentication } from '../http/security-and-response.mjs';
-import { assertFolderInWorkspace } from '../modules/workspaces/service.mjs';
-import { assertKeywordInWorkspace } from '../modules/keywords/service.mjs';
+import { assertFolderInWorkspace } from '../modules/workspaces/context.mjs';
+import { assertKeywordInWorkspace } from '../modules/keywords/displaced-and-tombstones.mjs';
 
 function isOrganicVaultName(rawValue) {
   const s = String(rawValue || '').trim().toLowerCase();
@@ -87,20 +87,11 @@ async function validateKeywordScope(sql, rawKeywordId, numericWid) {
   return kid;
 }
 
-function isMissingRelationError(err) {
-  const code = String(err?.code || '');
-  const msg = String(err?.message || '');
-  return code === '42P01' || /relation\s+"?[^"]+"?\s+does\s+not\s+exist/i.test(msg);
-}
-
 export async function queryAllowedDomainSet(sql, numericWid) {
   const runSafe = async (label, promise) => {
     try {
       return await promise;
     } catch (err) {
-      if (isMissingRelationError(err) || String(err?.code || '') === '42703') {
-        return [];
-      }
       console.warn(`[domains-route] ${label} query error:`, err?.message || err);
       throw err;
     }
@@ -196,9 +187,6 @@ async function queryPinnedDomainSet(sql, numericWid, validatedFolderId) {
     }
     return pinned;
   } catch (err) {
-    if (isMissingRelationError(err)) {
-      return new Set();
-    }
     console.warn('[domains-route] queryPinnedDomainSet error:', err?.message || err);
     throw err;
   }

@@ -26,7 +26,7 @@ import { fetchAndCacheDomainAge } from './whois-age-service.mjs';
  * @param {string} params.cleanDomain
  * @returns {Object} Sybil PBN metrics
  */
-export function computeSybilPbnMetrics({ allPins = [], accountsMap = new Map(), urlGroupsMap = new Map(), crossMap = new Map() } = {}) {
+function computeSybilPbnMetrics({ allPins = [], accountsMap = new Map(), urlGroupsMap = new Map(), crossMap = new Map() } = {}) {
   const accounts = accountsMap instanceof Map ? Array.from(accountsMap.values()) : (Array.isArray(accountsMap) ? accountsMap : []);
   const urlGroups = urlGroupsMap instanceof Map ? Array.from(urlGroupsMap.values()) : (Array.isArray(urlGroupsMap) ? urlGroupsMap : []);
   const totalDomainPins = Math.max(1, allPins.length);
@@ -586,10 +586,7 @@ export async function getDomainDeepDossier(sql, rawDomain, { folderId = null, ke
               AND (ump.clean_domain = ${cleanDomain} OR (${isOrganicVault}::boolean AND (ump.clean_domain IS NULL OR LOWER(TRIM(ump.clean_domain)) IN ('', 'uploaded by user', 'uploaded-by-user', 'organic'))))
             ORDER BY ump.pin_id, ump.save_count DESC NULLS LAST
             LIMIT 2000;
-          `.catch(err => {
-            if (String(err?.code || '') === '42P01') return [];
-            return guardQueryTimeout(err, 'campaign_tracked_pins');
-          })
+          `.catch(err => guardQueryTimeout(err, 'campaign_tracked_pins'))
         : Promise.resolve([])
   ]);
 

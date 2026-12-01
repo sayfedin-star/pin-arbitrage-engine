@@ -45,6 +45,19 @@ export async function encryptWorkspaceCookies(
   }
 
   const execute = async (tx) => {
+    const regRows = await tx`SELECT to_regclass('public.workspace_settings') AS reg;`;
+    if (!regRows?.[0]?.reg) {
+      return {
+        total: 0,
+        encrypted: 0,
+        reencrypted: 0,
+        alreadyEncrypted: 0,
+        duplicateWorkspaceGroups: [],
+        dryRun: Boolean(dryRun),
+        skippedMissingTable: true
+      };
+    }
+
     const rows = await tx`
       SELECT workspace_id, pinterest_cookie_enc
       FROM workspace_settings
@@ -71,11 +84,7 @@ export async function encryptWorkspaceCookies(
         const meta = decryptSecretWithMeta(rawVal, { aad, env });
         plaintext = meta.plaintext;
         if (meta.usedPrevKey && reencryptPrevKey) {
-          const rotated = encryptSecret(meta.plaintext, {
-            aad,
-            env,
-            allowPlaintextFallback: false
-          });
+          const rotated = encryptSecret(meta.plaintext, { aad, env });
           if (!dryRun) {
             await tx`
               UPDATE workspace_settings
@@ -89,11 +98,7 @@ export async function encryptWorkspaceCookies(
         }
       } else {
         plaintext = rawVal;
-        const ciphertext = encryptSecret(rawVal, {
-          aad,
-          env,
-          allowPlaintextFallback: false
-        });
+        const ciphertext = encryptSecret(rawVal, { aad, env });
         if (!dryRun) {
           await tx`
             UPDATE workspace_settings

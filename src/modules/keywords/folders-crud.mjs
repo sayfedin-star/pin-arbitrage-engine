@@ -6,11 +6,14 @@
 import {
   normalizePinterestUsername,
   RESERVED_PINTEREST_PATHS,
-  syncCompetitorProfile,
-  sanitizeStoredCeilingDelta,
   PROTECTED_CREATOR_ACCOUNT_TYPES
+} from '../../domain/normalizers.mjs';
+import {
+  syncCompetitorProfile,
+  sanitizeStoredCeilingDelta
 } from '../creators/competitors-crud.mjs';
-import { normalizeFolderMetadata, invalidateFolderCache } from './folders-crossover.mjs';
+import { normalizeFolderMetadata } from './folders-crossover-helpers.mjs';
+import { invalidateFolderCache } from '../../lib/cache-registry.mjs';
 import { ignoreAndRemoveSerpPin } from './displaced-and-tombstones.mjs';
 import { safeWaitUntil } from '../../http/security-and-response.mjs';
 import {
@@ -18,7 +21,7 @@ import {
   assertFolderInWorkspace,
   parsePositiveWorkspaceId,
   resolveActivePinterestCookie
-} from '../workspaces/service.mjs';
+} from '../workspaces/context.mjs';
 
 /**
  * Canonical predicate for alive folder creators (Room 3 & folder rollups).
@@ -1522,7 +1525,6 @@ export async function listFolderPinnedDomains(sql, folderId, { workspaceId = nul
   return rows;
 }
 
-export const listPinnedDomains = listFolderPinnedDomains;
 
 /**
  * Link a creator (competitor) to a campaign folder
@@ -1952,14 +1954,6 @@ export async function listFolderCreatorsWithDiscovery(sql, folderId, { vaultScop
       delta_pins_24h: totalDeltaPins24h
     }
   };
-}
-
-/**
- * Auto-discover creator accounts from folder SERP
- */
-export async function autoDiscoverFolderCreators(sql, folderId, options = {}) {
-  const result = await listFolderCreatorsWithDiscovery(sql, folderId, options);
-  return result.discovered_creators;
 }
 
 /**
@@ -2451,103 +2445,47 @@ export async function getPruningCandidates(sql, folderId, options = {}) {
     true
   );
 
-  const runCandidates = (withFirstSeen) => {
-    if (withFirstSeen) {
-      return sql`
-        SELECT
-          ksp.keyword_id,
-          ksp.pin_id,
-          ump.title,
-          ump.image_url,
-          ump.clean_domain AS domain,
-          ump.save_count,
-          ump.repin_count,
-          ump.daily_save_velocity,
-          ksp.is_displaced,
-          ump.created_at_pinterest,
-          tk.keyword,
-          COALESCE(ksp.first_seen_at, i.added_at) AS folder_added_at
-        FROM keyword_folder_items i
-        JOIN tracked_keywords tk ON tk.id = i.keyword_id
-        JOIN keyword_serp_positions ksp ON ksp.keyword_id = i.keyword_id
-        JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
-        WHERE i.folder_id = ${fid}
-          AND (${validKids.length === 0} OR i.keyword_id = ANY(${validKids}::int[]))
-          AND NOT EXISTS (
-            SELECT 1 FROM keyword_ignored_pins kip
-            WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
-          )
-          AND (
-            (${targetScope} = 'all') OR
-            (${targetScope} = 'displaced' AND ksp.is_displaced = TRUE) OR
-            (${targetScope} = 'active' AND ksp.is_displaced = FALSE)
-          )
-          AND (${resolvedMaxSaves === null} OR (ump.save_count IS NOT NULL AND ump.save_count <= ${resolvedMaxSaves}))
-          AND (${resolvedMaxRepins === null} OR (ump.repin_count IS NOT NULL AND ump.repin_count <= ${resolvedMaxRepins}))
-          AND (
-            ${resolvedMinPinAge === null} OR ${resolvedMinPinAge <= 0} OR
-            (ump.created_at_pinterest IS NOT NULL AND ump.created_at_pinterest <= NOW() - (${resolvedMinPinAge} || ' days')::interval)
-          )
-          AND (
-            ${resolvedMinFolderAge === null} OR ${resolvedMinFolderAge <= 0} OR
-            (COALESCE(ksp.first_seen_at, i.added_at) <= NOW() - (${resolvedMinFolderAge} || ' days')::interval)
-          )
-          AND (${!resolvedSkipRising} OR COALESCE(ump.daily_save_velocity, 0) <= 0);
-      `;
-    }
-    return sql`
-      SELECT
-        ksp.keyword_id,
-        ksp.pin_id,
-        ump.title,
-        ump.image_url,
-        ump.clean_domain AS domain,
-        ump.save_count,
-        ump.repin_count,
-        ump.daily_save_velocity,
-        ksp.is_displaced,
-        ump.created_at_pinterest,
-        tk.keyword,
-        i.added_at AS folder_added_at
-      FROM keyword_folder_items i
-      JOIN tracked_keywords tk ON tk.id = i.keyword_id
-      JOIN keyword_serp_positions ksp ON ksp.keyword_id = i.keyword_id
-      JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
-      WHERE i.folder_id = ${fid}
-        AND (${validKids.length === 0} OR i.keyword_id = ANY(${validKids}::int[]))
-        AND NOT EXISTS (
-          SELECT 1 FROM keyword_ignored_pins kip
-          WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
-        )
-        AND (
-          (${targetScope} = 'all') OR
-          (${targetScope} = 'displaced' AND ksp.is_displaced = TRUE) OR
-          (${targetScope} = 'active' AND ksp.is_displaced = FALSE)
-        )
-        AND (${resolvedMaxSaves === null} OR (ump.save_count IS NOT NULL AND ump.save_count <= ${resolvedMaxSaves}))
-        AND (${resolvedMaxRepins === null} OR (ump.repin_count IS NOT NULL AND ump.repin_count <= ${resolvedMaxRepins}))
-        AND (
-          ${resolvedMinPinAge === null} OR ${resolvedMinPinAge <= 0} OR
-          (ump.created_at_pinterest IS NOT NULL AND ump.created_at_pinterest <= NOW() - (${resolvedMinPinAge} || ' days')::interval)
-        )
-        AND (
-          ${resolvedMinFolderAge === null} OR ${resolvedMinFolderAge <= 0} OR
-          (i.added_at <= NOW() - (${resolvedMinFolderAge} || ' days')::interval)
-        )
-        AND (${!resolvedSkipRising} OR COALESCE(ump.daily_save_velocity, 0) <= 0);
-    `;
-  };
-
-  try {
-    return await runCandidates(true);
-  } catch (err) {
-    const code = err?.code || err?.cause?.code;
-    const msg = String(err?.message || err?.cause?.message || '');
-    if (code === '42703' && /first_seen_at/i.test(msg)) {
-      return await runCandidates(false);
-    }
-    throw err;
-  }
+  return await sql`
+    SELECT
+      ksp.keyword_id,
+      ksp.pin_id,
+      ump.title,
+      ump.image_url,
+      ump.clean_domain AS domain,
+      ump.save_count,
+      ump.repin_count,
+      ump.daily_save_velocity,
+      ksp.is_displaced,
+      ump.created_at_pinterest,
+      tk.keyword,
+      COALESCE(ksp.first_seen_at, i.added_at) AS folder_added_at
+    FROM keyword_folder_items i
+    JOIN tracked_keywords tk ON tk.id = i.keyword_id
+    JOIN keyword_serp_positions ksp ON ksp.keyword_id = i.keyword_id
+    JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
+    WHERE i.folder_id = ${fid}
+      AND (${validKids.length === 0} OR i.keyword_id = ANY(${validKids}::int[]))
+      AND NOT EXISTS (
+        SELECT 1 FROM keyword_ignored_pins kip
+        WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+      )
+      AND (
+        (${targetScope} = 'all') OR
+        (${targetScope} = 'displaced' AND ksp.is_displaced = TRUE) OR
+        (${targetScope} = 'active' AND ksp.is_displaced = FALSE)
+      )
+      AND (${resolvedMaxSaves === null} OR (ump.save_count IS NOT NULL AND ump.save_count <= ${resolvedMaxSaves}))
+      AND (${resolvedMaxRepins === null} OR (ump.repin_count IS NOT NULL AND ump.repin_count <= ${resolvedMaxRepins}))
+      AND (
+        ${resolvedMinPinAge === null} OR ${resolvedMinPinAge <= 0} OR
+        (ump.created_at_pinterest IS NOT NULL AND ump.created_at_pinterest <= NOW() - (${resolvedMinPinAge} || ' days')::interval)
+      )
+      AND (
+        ${resolvedMinFolderAge === null} OR ${resolvedMinFolderAge <= 0} OR
+        (COALESCE(ksp.first_seen_at, i.added_at) <= NOW() - (${resolvedMinFolderAge} || ' days')::interval)
+      )
+      AND (${!resolvedSkipRising} OR COALESCE(ump.daily_save_velocity, 0) <= 0);
+  `;
 }
 
 /**
@@ -2702,38 +2640,29 @@ export async function pruneFolderPins(sql, folderId, options = {}, context = {})
     }
 
     if (uniquePinIds.length > 0) {
-      const canSavepoint = typeof tx?.unsafe === 'function';
-      if (canSavepoint) await tx.unsafe('SAVEPOINT sp_prune_ctp;');
-      try {
-        const untrackedRows = await tx`
-          DELETE FROM campaign_tracked_pins ctp
-          WHERE ctp.folder_id = ${fid}
-            AND ctp.workspace_id = ${wid}
-            AND ctp.source_type = 'search'
-            AND ctp.pin_id = ANY(${uniquePinIds}::text[])
-            AND NOT EXISTS (
-              SELECT 1
-              FROM keyword_folder_items kfi
-              JOIN keyword_serp_positions ksp ON ksp.keyword_id = kfi.keyword_id
-              WHERE kfi.folder_id = ${fid}
-                AND ksp.pin_id = ctp.pin_id
-                AND ksp.is_displaced = FALSE
-                AND ksp.rank_position IS NOT NULL
-                AND ksp.rank_position >= 1
-                AND NOT EXISTS (
-                  SELECT 1 FROM keyword_ignored_pins kip
-                  WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
-                )
-            )
-          RETURNING ctp.pin_id;
-        `;
-        if (canSavepoint) await tx.unsafe('RELEASE SAVEPOINT sp_prune_ctp;');
-        untrackedCampaignPins = Array.isArray(untrackedRows) ? untrackedRows.length : 0;
-      } catch (err) {
-        if (canSavepoint) await tx.unsafe('ROLLBACK TO SAVEPOINT sp_prune_ctp;');
-        const code = String(err?.code || err?.cause?.code || '');
-        if (code !== '42P01') throw err;
-      }
+      const untrackedRows = await tx`
+        DELETE FROM campaign_tracked_pins ctp
+        WHERE ctp.folder_id = ${fid}
+          AND ctp.workspace_id = ${wid}
+          AND ctp.source_type = 'search'
+          AND ctp.pin_id = ANY(${uniquePinIds}::text[])
+          AND NOT EXISTS (
+            SELECT 1
+            FROM keyword_folder_items kfi
+            JOIN keyword_serp_positions ksp ON ksp.keyword_id = kfi.keyword_id
+            WHERE kfi.folder_id = ${fid}
+              AND ksp.pin_id = ctp.pin_id
+              AND ksp.is_displaced = FALSE
+              AND ksp.rank_position IS NOT NULL
+              AND ksp.rank_position >= 1
+              AND NOT EXISTS (
+                SELECT 1 FROM keyword_ignored_pins kip
+                WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+              )
+          )
+        RETURNING ctp.pin_id;
+      `;
+      untrackedCampaignPins = Array.isArray(untrackedRows) ? untrackedRows.length : 0;
     }
   });
 

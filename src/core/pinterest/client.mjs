@@ -12,7 +12,6 @@
 
 import { sanitizeGuestCookie } from '../../utils.mjs';
 
-export { sanitizeGuestCookie };
 
 export const CANONICAL_FINGERPRINT = {
   CHROME_VERSION: '131.0.0.0',
@@ -159,12 +158,6 @@ export function randomJitterMs(min = 2500, max = 4000) {
 
 export function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, Math.max(0, ms)));
-}
-
-export async function sleepWithJitter(min = 2500, max = 4000) {
-  const delay = randomJitterMs(min, max);
-  await sleep(delay);
-  return delay;
 }
 
 export function exponentialBackoffWithFullJitter(attempt = 1, baseMs = 1500, capMs = 15000) {

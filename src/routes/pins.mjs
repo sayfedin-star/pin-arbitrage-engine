@@ -9,29 +9,16 @@
  * - DELETE /api/pins/:pin_id/daily-metrics/:date
  */
 
-import {
-  fetchUniversalPinDossier,
-  syncPinAcrossAllFourPillars
-} from '../modules/pins/repository.mjs';
-
+import { syncPinAcrossAllFourPillars } from '../modules/pins/repository.mjs';
+import { fetchUniversalPinDossier } from '../modules/pins/dossier-reader.mjs';
 import { fetchPinFromPinterest, fetchPinFromPinResource, resolvePinterestShortlink } from '../core/pinterest/index.mjs';
-import { ignoreAndRemoveSerpPin } from '../modules/keywords/service.mjs';
-import { invalidateFolderCache } from '../modules/keywords/folders-crossover.mjs';
-import { invalidateGlobalPulseCache } from '../modules/pulse/service.mjs';
+import { ignoreAndRemoveSerpPin } from '../modules/keywords/displaced-and-tombstones.mjs';
+import { invalidateFolderCache, invalidateGlobalPulseCache } from '../lib/cache-registry.mjs';
 import { fetchPinAnnotationsIntel } from '../modules/pins/annotations-intel.mjs';
 import {
   assertPinInWorkspace,
-  recordDeletedSnapshotTombstone,
-  reconcilePinMetricsAfterSnapshotDelete,
   deletePinSnapshotByTarget
 } from '../modules/pins/snapshot-service.mjs';
-
-export {
-  assertPinInWorkspace,
-  recordDeletedSnapshotTombstone,
-  reconcilePinMetricsAfterSnapshotDelete,
-  deletePinSnapshotByTarget
-};
 
 /**
  * Fast URI discriminator for Pins routes
@@ -484,35 +471,18 @@ export async function handlePinsRoutes({
       const runInTx = async (fn) => (typeof sql?.begin === 'function' ? sql.begin(fn) : fn(sql));
       try {
         await runInTx(async (tx) => {
-          const execOptionalDelete = async (spName, fn) => {
-            const canSavepoint = typeof tx?.unsafe === 'function';
-            if (canSavepoint) await tx.unsafe(`SAVEPOINT ${spName};`);
-            try {
-              await fn();
-              if (canSavepoint) await tx.unsafe(`RELEASE SAVEPOINT ${spName};`);
-            } catch (err) {
-              if (canSavepoint) await tx.unsafe(`ROLLBACK TO SAVEPOINT ${spName};`);
-              const code = String(err?.code || '');
-              const msg = String(err?.message || '');
-              if (code === '42P01' || code === '42703' || /does\s+not\s+exist/i.test(msg)) {
-                return;
-              }
-              throw err;
-            }
-          };
-
-          await execOptionalDelete('sp_lock_ump', () => tx`SELECT pin_id FROM universal_master_pins WHERE pin_id = ${pinId} FOR UPDATE;`);
+          await tx`SELECT pin_id FROM universal_master_pins WHERE pin_id = ${pinId} FOR UPDATE;`;
           const ownership = await assertPinInWorkspace(tx, pinId, effectiveWid);
           isSoleOwner = Number(ownership?.otherWorkspaceCount || 0) === 0;
 
           // Always unlink caller's workspace-scoped rows
-          await execOptionalDelete('sp_del_ctp', () => tx`DELETE FROM campaign_tracked_pins WHERE pin_id = ${pinId} AND workspace_id = ${effectiveWid};`);
-          await execOptionalDelete('sp_del_cpgs', () => tx`DELETE FROM campaign_pin_graph_seeds WHERE seed_pin_id = ${pinId} AND workspace_id = ${effectiveWid};`);
-          await execOptionalDelete('sp_del_ww', () => tx`DELETE FROM workspace_watchlist WHERE workspace_id = ${effectiveWid} AND entity_type = 'pin' AND entity_key = ${pinId};`);
-          await execOptionalDelete('sp_del_ncs', () => tx`DELETE FROM newborn_candidate_snapshots WHERE workspace_id = ${effectiveWid} AND pin_id = ${pinId};`);
-          await execOptionalDelete('sp_del_nrc', () => tx`DELETE FROM newborn_run_candidates WHERE workspace_id = ${effectiveWid} AND pin_id = ${pinId};`);
-          await execOptionalDelete('sp_del_nc', () => tx`DELETE FROM newborn_candidates WHERE workspace_id = ${effectiveWid} AND pin_id = ${pinId};`);
-          await execOptionalDelete('sp_del_kip', () => tx`
+          await tx`DELETE FROM campaign_tracked_pins WHERE pin_id = ${pinId} AND workspace_id = ${effectiveWid};`;
+          await tx`DELETE FROM campaign_pin_graph_seeds WHERE seed_pin_id = ${pinId} AND workspace_id = ${effectiveWid};`;
+          await tx`DELETE FROM workspace_watchlist WHERE workspace_id = ${effectiveWid} AND entity_type = 'pin' AND entity_key = ${pinId};`;
+          await tx`DELETE FROM newborn_candidate_snapshots WHERE workspace_id = ${effectiveWid} AND pin_id = ${pinId};`;
+          await tx`DELETE FROM newborn_run_candidates WHERE workspace_id = ${effectiveWid} AND pin_id = ${pinId};`;
+          await tx`DELETE FROM newborn_candidates WHERE workspace_id = ${effectiveWid} AND pin_id = ${pinId};`;
+          await tx`
             DELETE FROM keyword_ignored_pins kip
             WHERE kip.pin_id = ${pinId}
               AND EXISTS (
@@ -529,7 +499,7 @@ export async function handlePinsRoutes({
                 WHERE kfi2.keyword_id = kip.keyword_id
                   AND kf2.workspace_id <> ${effectiveWid}
               );
-          `);
+          `;
 
           if (isSoleOwner) {
             await tx`DELETE FROM universal_master_pins WHERE pin_id = ${pinId};`;
@@ -539,7 +509,7 @@ export async function handlePinsRoutes({
             await tx`DELETE FROM candidate_graph_nodes WHERE candidate_pin_id = ${pinId} OR seed_pin_id = ${pinId};`;
             await tx`DELETE FROM competitor_seed_pins WHERE pin_id = ${pinId};`;
             await tx`DELETE FROM cluster_seeds WHERE pin_id = ${pinId};`;
-            await execOptionalDelete('sp_del_pvsc', () => tx`DELETE FROM pin_visual_search_cache WHERE pin_id = ${pinId};`);
+            await tx`DELETE FROM pin_visual_search_cache WHERE pin_id = ${pinId};`;
           }
         });
       } catch (err) {

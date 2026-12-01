@@ -1629,7 +1629,7 @@ export function evaluatePinGraphCandidateRules(candidate, rules = {}) {
 
 /**
  * V4 Wave 4: Fetches queued `campaign_pin_graph_seeds` merged with workspace & campaign
- * `pin_graph_rules`, shard-partitioned across the 20-runner matrix (`42P01`/`42703` safe).
+ * `pin_graph_rules`, shard-partitioned across the 20-runner matrix.
  */
 export async function fetchQueuedCampaignPinGraphSeeds(dbSql, { shardIdx = null, shardTotal = 20, limit = 100, pinIds = null, workspaceId = null } = {}) {
   if (!dbSql || typeof dbSql !== 'function') return [];
@@ -1641,47 +1641,39 @@ export async function fetchQueuedCampaignPinGraphSeeds(dbSql, { shardIdx = null,
   const cleanWorkspaceId = (workspaceId !== null && workspaceId !== undefined && Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0)
     ? Number(workspaceId)
     : null;
-  try {
-    const rows = await dbSql`
-      SELECT
-        cpgs.folder_id,
-        COALESCE(cpgs.workspace_id, kf.workspace_id, 1)::int AS workspace_id,
-        cpgs.seed_pin_id AS pin_id,
-        cpgs.source_type,
-        cpgs.status,
-        cpgs.last_crawled_at,
-        kf.name AS folder_name,
-        kf.pin_graph_rules AS folder_pin_graph_rules,
-        ws.pin_graph_rules AS workspace_pin_graph_rules
-      FROM campaign_pin_graph_seeds cpgs
-      JOIN keyword_folders kf ON kf.id = cpgs.folder_id
-      LEFT JOIN workspace_settings ws ON ws.workspace_id = COALESCE(cpgs.workspace_id, kf.workspace_id, 1)
-      WHERE cpgs.status = 'queued'
-        AND ${activeCampaignFolderFilterSql(dbSql, 'kf')}
-        AND (${cleanWorkspaceId}::int IS NULL OR COALESCE(cpgs.workspace_id, kf.workspace_id, 1) = ${cleanWorkspaceId}::int)
-        AND (${cleanPinIds}::text[] IS NULL OR cpgs.seed_pin_id = ANY(${cleanPinIds}::text[]))
-        AND (${shardIdx}::int IS NULL OR ${shardModSql(dbSql, 'cpgs.seed_pin_id', shardIdx ?? 0, effectiveShardTot)})
-      ORDER BY cpgs.created_at ASC, cpgs.seed_pin_id ASC
-      LIMIT ${safeLimit};
-    `;
-    return (rows || []).map((r) => ({
-      folder_id: Number(r.folder_id),
-      workspace_id: Number(r.workspace_id) || 1,
-      pin_id: String(r.pin_id),
-      label: r.folder_name ? `Campaign: ${r.folder_name}` : 'Campaign Pin Graph Seed',
-      source_type: String(r.source_type || 'manual'),
-      status: String(r.status || 'queued'),
-      last_crawled_at: r.last_crawled_at || null,
-      is_campaign_seed: true,
-      pin_graph_rules: mergeCampaignPinGraphRules(r.workspace_pin_graph_rules, r.folder_pin_graph_rules)
-    }));
-  } catch (err) {
-    const code = String(err?.code || '');
-    if (code === '42P01' || code === '42703') {
-      return [];
-    }
-    throw err;
-  }
+  const rows = await dbSql`
+    SELECT
+      cpgs.folder_id,
+      COALESCE(cpgs.workspace_id, kf.workspace_id, 1)::int AS workspace_id,
+      cpgs.seed_pin_id AS pin_id,
+      cpgs.source_type,
+      cpgs.status,
+      cpgs.last_crawled_at,
+      kf.name AS folder_name,
+      kf.pin_graph_rules AS folder_pin_graph_rules,
+      ws.pin_graph_rules AS workspace_pin_graph_rules
+    FROM campaign_pin_graph_seeds cpgs
+    JOIN keyword_folders kf ON kf.id = cpgs.folder_id
+    LEFT JOIN workspace_settings ws ON ws.workspace_id = COALESCE(cpgs.workspace_id, kf.workspace_id, 1)
+    WHERE cpgs.status = 'queued'
+      AND ${activeCampaignFolderFilterSql(dbSql, 'kf')}
+      AND (${cleanWorkspaceId}::int IS NULL OR COALESCE(cpgs.workspace_id, kf.workspace_id, 1) = ${cleanWorkspaceId}::int)
+      AND (${cleanPinIds}::text[] IS NULL OR cpgs.seed_pin_id = ANY(${cleanPinIds}::text[]))
+      AND (${shardIdx}::int IS NULL OR ${shardModSql(dbSql, 'cpgs.seed_pin_id', shardIdx ?? 0, effectiveShardTot)})
+    ORDER BY cpgs.created_at ASC, cpgs.seed_pin_id ASC
+    LIMIT ${safeLimit};
+  `;
+  return (rows || []).map((r) => ({
+    folder_id: Number(r.folder_id),
+    workspace_id: Number(r.workspace_id) || 1,
+    pin_id: String(r.pin_id),
+    label: r.folder_name ? `Campaign: ${r.folder_name}` : 'Campaign Pin Graph Seed',
+    source_type: String(r.source_type || 'manual'),
+    status: String(r.status || 'queued'),
+    last_crawled_at: r.last_crawled_at || null,
+    is_campaign_seed: true,
+    pin_graph_rules: mergeCampaignPinGraphRules(r.workspace_pin_graph_rules, r.folder_pin_graph_rules)
+  }));
 }
 
 /**
@@ -1693,19 +1685,14 @@ export async function markCampaignPinGraphSeedStatus(dbSql, { folderId, seedPinI
   const pid = String(seedPinId || '').trim();
   const safeStatus = ['queued', 'crawled', 'failed'].includes(String(status)) ? String(status) : 'failed';
   if (!dbSql || typeof dbSql !== 'function' || !fid || !pid) return false;
-  try {
-    await dbSql`
-      UPDATE campaign_pin_graph_seeds
-      SET status = ${safeStatus},
-          last_crawled_at = NOW()
-      WHERE folder_id = ${fid}
-        AND seed_pin_id = ${pid};
-    `;
-    return true;
-  } catch (err) {
-    if (String(err?.code || '') === '42P01') return false;
-    throw err;
-  }
+  await dbSql`
+    UPDATE campaign_pin_graph_seeds
+    SET status = ${safeStatus},
+        last_crawled_at = NOW()
+    WHERE folder_id = ${fid}
+      AND seed_pin_id = ${pid};
+  `;
+  return true;
 }
 
 /**
@@ -1742,22 +1729,15 @@ export async function recordCampaignRelatedPins(dbSql, {
   }
 
   const sourceRef = `seed:${seedId}`;
-  try {
-    const inserted = await dbSql`
-      INSERT INTO campaign_tracked_pins (folder_id, workspace_id, pin_id, source_type, source_ref, is_active, added_at)
-      SELECT ${fid}, ${wid}, unnest(${matchingIds}::varchar[]), 'related', ${sourceRef}, TRUE, NOW()
-      ON CONFLICT (folder_id, pin_id, source_type) DO UPDATE SET
-        is_active = TRUE,
-        source_ref = EXCLUDED.source_ref
-      RETURNING pin_id;
-    `;
-    return { tracked: Array.isArray(inserted) ? inserted.length : 0, skippedReason: null };
-  } catch (err) {
-    if (String(err?.code || '') === '42P01') {
-      return { tracked: 0, skippedReason: 'table_missing' };
-    }
-    throw err;
-  }
+  const inserted = await dbSql`
+    INSERT INTO campaign_tracked_pins (folder_id, workspace_id, pin_id, source_type, source_ref, is_active, added_at)
+    SELECT ${fid}, ${wid}, unnest(${matchingIds}::varchar[]), 'related', ${sourceRef}, TRUE, NOW()
+    ON CONFLICT (folder_id, pin_id, source_type) DO UPDATE SET
+      is_active = TRUE,
+      source_ref = EXCLUDED.source_ref
+    RETURNING pin_id;
+  `;
+  return { tracked: Array.isArray(inserted) ? inserted.length : 0, skippedReason: null };
 }
 
 /**

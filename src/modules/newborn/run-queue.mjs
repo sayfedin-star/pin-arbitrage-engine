@@ -10,7 +10,8 @@ import {
   invalidateEdgeCache,
   isValidPinId,
   redactSecrets,
-  tripPinterestCircuitBreaker
+  tripPinterestCircuitBreaker,
+  registerDrainableQueue
 } from '../../http/security-and-response.mjs';
 import {
   dispatchGitHubWorkflow,
@@ -25,7 +26,7 @@ import {
   pollNewbornWatchlist,
   runNewbornAutoCycle
 } from './orchestrator.mjs';
-import { assertFolderInWorkspace } from '../workspaces/service.mjs';
+import { assertFolderInWorkspace } from '../workspaces/context.mjs';
 
 async function assertClusterInWorkspace(sql, clusterId, wid) {
   const cid = Number(clusterId);
@@ -275,6 +276,7 @@ export class NewbornRunQueue {
 }
 
 export const newbornBackgroundQueue = new NewbornRunQueue(2, 30);
+registerDrainableQueue(newbornBackgroundQueue);
 
 function stripCacheInternalFields(entry) {
   if (!entry || typeof entry !== 'object') return null;
@@ -408,64 +410,41 @@ export async function getNewbornRunById(sql, runId, { lite = false, workspaceId 
   }
 
   if (lite) {
-    let rows;
-    try {
-      rows = wid !== null
-        ? await sql`
-            SELECT
-              id, workspace_id, run_type, status, execution_mode,
-              progress_stage, progress_detail, progress_pct, error_message,
-              cookie_mode, candidates_discovered, candidates_qualified,
-              golden_pins_count, rookie_creators_count,
-              shards_total, shards_completed, shards_failed,
-              github_run_id, github_run_url, cancel_requested_at,
-              started_at, completed_at,
-              telemetry->'funnel' AS telemetry_funnel,
-              telemetry->'idea_page' AS telemetry_idea_page,
-              telemetry->>'stop_reason' AS stop_reason,
-              telemetry->'surface_diagnostics' AS surface_diagnostics
-            FROM newborn_runs
-            WHERE id = ${numericId} AND workspace_id = ${wid}
-            LIMIT 1;
-          `
-        : await sql`
-            SELECT
-              id, run_type, status, execution_mode,
-              progress_stage, progress_detail, progress_pct, error_message,
-              cookie_mode, candidates_discovered, candidates_qualified,
-              golden_pins_count, rookie_creators_count,
-              shards_total, shards_completed, shards_failed,
-              github_run_id, github_run_url, cancel_requested_at,
-              started_at, completed_at,
-              telemetry->'funnel' AS telemetry_funnel,
-              telemetry->'idea_page' AS telemetry_idea_page,
-              telemetry->>'stop_reason' AS stop_reason,
-              telemetry->'surface_diagnostics' AS surface_diagnostics
-            FROM newborn_runs
-            WHERE id = ${numericId}
-            LIMIT 1;
-          `;
-    } catch (err) {
-      if (String(err?.code || '') !== '42703') throw err;
-      if (wid !== null && wid !== 1) return null;
-      rows = await sql`
-        SELECT
-          id, run_type, status, execution_mode,
-          progress_stage, progress_detail, progress_pct, error_message,
-          cookie_mode, candidates_discovered, candidates_qualified,
-          golden_pins_count, rookie_creators_count,
-          shards_total, shards_completed, shards_failed,
-          github_run_id, github_run_url, cancel_requested_at,
-          started_at, completed_at,
-          telemetry->'funnel' AS telemetry_funnel,
-          telemetry->'idea_page' AS telemetry_idea_page,
-          telemetry->>'stop_reason' AS stop_reason,
-          telemetry->'surface_diagnostics' AS surface_diagnostics
-        FROM newborn_runs
-        WHERE id = ${numericId}
-        LIMIT 1;
-      `;
-    }
+    const rows = wid !== null
+      ? await sql`
+          SELECT
+            id, workspace_id, run_type, status, execution_mode,
+            progress_stage, progress_detail, progress_pct, error_message,
+            cookie_mode, candidates_discovered, candidates_qualified,
+            golden_pins_count, rookie_creators_count,
+            shards_total, shards_completed, shards_failed,
+            github_run_id, github_run_url, cancel_requested_at,
+            started_at, completed_at,
+            telemetry->'funnel' AS telemetry_funnel,
+            telemetry->'idea_page' AS telemetry_idea_page,
+            telemetry->>'stop_reason' AS stop_reason,
+            telemetry->'surface_diagnostics' AS surface_diagnostics
+          FROM newborn_runs
+          WHERE id = ${numericId} AND workspace_id = ${wid}
+          LIMIT 1;
+        `
+      : await sql`
+          SELECT
+            id, run_type, status, execution_mode,
+            progress_stage, progress_detail, progress_pct, error_message,
+            cookie_mode, candidates_discovered, candidates_qualified,
+            golden_pins_count, rookie_creators_count,
+            shards_total, shards_completed, shards_failed,
+            github_run_id, github_run_url, cancel_requested_at,
+            started_at, completed_at,
+            telemetry->'funnel' AS telemetry_funnel,
+            telemetry->'idea_page' AS telemetry_idea_page,
+            telemetry->>'stop_reason' AS stop_reason,
+            telemetry->'surface_diagnostics' AS surface_diagnostics
+          FROM newborn_runs
+          WHERE id = ${numericId}
+          LIMIT 1;
+        `;
     const row = rows?.[0];
     if (!row) return null;
     const {
@@ -487,31 +466,19 @@ export async function getNewbornRunById(sql, runId, { lite = false, workspaceId 
     };
   }
 
-  let rows;
-  try {
-    rows = wid !== null
-      ? await sql`
-          SELECT *
-          FROM newborn_runs
-          WHERE id = ${numericId} AND workspace_id = ${wid}
-          LIMIT 1;
-        `
-      : await sql`
-          SELECT *
-          FROM newborn_runs
-          WHERE id = ${numericId}
-          LIMIT 1;
-        `;
-  } catch (err) {
-    if (String(err?.code || '') !== '42703') throw err;
-    if (wid !== null && wid !== 1) return null;
-    rows = await sql`
-      SELECT *
-      FROM newborn_runs
-      WHERE id = ${numericId}
-      LIMIT 1;
-    `;
-  }
+  const rows = wid !== null
+    ? await sql`
+        SELECT *
+        FROM newborn_runs
+        WHERE id = ${numericId} AND workspace_id = ${wid}
+        LIMIT 1;
+      `
+    : await sql`
+        SELECT *
+        FROM newborn_runs
+        WHERE id = ${numericId}
+        LIMIT 1;
+      `;
   return rows?.[0] || null;
 }
 
@@ -541,39 +508,20 @@ export async function cancelNewbornRun(sql, runId, { env = null, workspaceId = n
   let dbQueried = false;
   if (sql && typeof sql === 'function') {
     dbQueried = true;
-    try {
-      const rows = wid !== null
-        ? await sql`
-            SELECT id, workspace_id, run_type, status, execution_mode, github_run_id, github_run_url, cancel_requested_at
-            FROM newborn_runs
-            WHERE id = ${numericId} AND workspace_id = ${wid}
-            LIMIT 1;
-          `
-        : await sql`
-            SELECT id, run_type, status, execution_mode, github_run_id, github_run_url, cancel_requested_at
-            FROM newborn_runs
-            WHERE id = ${numericId}
-            LIMIT 1;
-          `;
-      row = rows?.[0] || null;
-    } catch (err) {
-      if (String(err?.code || '') !== '42703') throw err;
-      if (wid !== null && wid !== 1) {
-        return {
-          ok: false,
-          status: 404,
-          error: 'NOT_FOUND',
-          message: `Newborn run #${numericId} not found.`
-        };
-      }
-      const rows = await sql`
-        SELECT id, run_type, status, execution_mode, github_run_id, github_run_url, cancel_requested_at
-        FROM newborn_runs
-        WHERE id = ${numericId}
-        LIMIT 1;
-      `;
-      row = rows?.[0] || null;
-    }
+    const rows = wid !== null
+      ? await sql`
+          SELECT id, workspace_id, run_type, status, execution_mode, github_run_id, github_run_url, cancel_requested_at
+          FROM newborn_runs
+          WHERE id = ${numericId} AND workspace_id = ${wid}
+          LIMIT 1;
+        `
+      : await sql`
+          SELECT id, run_type, status, execution_mode, github_run_id, github_run_url, cancel_requested_at
+          FROM newborn_runs
+          WHERE id = ${numericId}
+          LIMIT 1;
+        `;
+    row = rows?.[0] || null;
   }
   if (!row) {
     const memRow = getInMemoryRunProgress(numericId);
@@ -605,28 +553,18 @@ export async function cancelNewbornRun(sql, runId, { env = null, workspaceId = n
 
   const nowIso = new Date().toISOString();
   if (sql && typeof sql === 'function') {
-    try {
-      if (wid !== null) {
-        await sql`
-          UPDATE newborn_runs
-          SET cancel_requested_at = COALESCE(cancel_requested_at, NOW())
-          WHERE id = ${numericId} AND workspace_id = ${wid};
-        `;
-      } else {
-        await sql`
-          UPDATE newborn_runs
-          SET cancel_requested_at = COALESCE(cancel_requested_at, NOW())
-          WHERE id = ${numericId};
-        `;
-      }
-    } catch (err) {
-      if (String(err?.code || '') === '42703' && (wid === null || wid === 1)) {
-        await sql`
-          UPDATE newborn_runs
-          SET cancel_requested_at = COALESCE(cancel_requested_at, NOW())
-          WHERE id = ${numericId};
-        `.catch(() => {});
-      }
+    if (wid !== null) {
+      await sql`
+        UPDATE newborn_runs
+        SET cancel_requested_at = COALESCE(cancel_requested_at, NOW())
+        WHERE id = ${numericId} AND workspace_id = ${wid};
+      `;
+    } else {
+      await sql`
+        UPDATE newborn_runs
+        SET cancel_requested_at = COALESCE(cancel_requested_at, NOW())
+        WHERE id = ${numericId};
+      `;
     }
   }
 
@@ -650,47 +588,31 @@ export async function cancelNewbornRun(sql, runId, { env = null, workspaceId = n
   const immediateCancel = row.status === 'queued' || row.execution_mode === 'fleet' || !abortedInProcess;
   if (immediateCancel) {
     if (sql && typeof sql === 'function') {
-      try {
-        if (wid !== null) {
-          await sql`
-            UPDATE newborn_runs
-            SET
-              status = 'cancelled',
-              progress_stage = 'cancelled',
-              progress_detail = 'Cancelled by operator.',
-              cancel_requested_at = COALESCE(cancel_requested_at, NOW()),
-              completed_at = COALESCE(completed_at, NOW())
-            WHERE id = ${numericId}
-              AND workspace_id = ${wid}
-              AND status IN ('queued', 'running');
-          `;
-        } else {
-          await sql`
-            UPDATE newborn_runs
-            SET
-              status = 'cancelled',
-              progress_stage = 'cancelled',
-              progress_detail = 'Cancelled by operator.',
-              cancel_requested_at = COALESCE(cancel_requested_at, NOW()),
-              completed_at = COALESCE(completed_at, NOW())
-            WHERE id = ${numericId}
-              AND status IN ('queued', 'running');
-          `;
-        }
-      } catch (err) {
-        if (String(err?.code || '') === '42703' && (wid === null || wid === 1)) {
-          await sql`
-            UPDATE newborn_runs
-            SET
-              status = 'cancelled',
-              progress_stage = 'cancelled',
-              progress_detail = 'Cancelled by operator.',
-              cancel_requested_at = COALESCE(cancel_requested_at, NOW()),
-              completed_at = COALESCE(completed_at, NOW())
-            WHERE id = ${numericId}
-              AND status IN ('queued', 'running');
-          `.catch(() => {});
-        }
+      if (wid !== null) {
+        await sql`
+          UPDATE newborn_runs
+          SET
+            status = 'cancelled',
+            progress_stage = 'cancelled',
+            progress_detail = 'Cancelled by operator.',
+            cancel_requested_at = COALESCE(cancel_requested_at, NOW()),
+            completed_at = COALESCE(completed_at, NOW())
+          WHERE id = ${numericId}
+            AND workspace_id = ${wid}
+            AND status IN ('queued', 'running');
+        `;
+      } else {
+        await sql`
+          UPDATE newborn_runs
+          SET
+            status = 'cancelled',
+            progress_stage = 'cancelled',
+            progress_detail = 'Cancelled by operator.',
+            cancel_requested_at = COALESCE(cancel_requested_at, NOW()),
+            completed_at = COALESCE(completed_at, NOW())
+          WHERE id = ${numericId}
+            AND status IN ('queued', 'running');
+        `;
       }
     }
     if (inMemoryRunProgressCache.has(numericId)) {

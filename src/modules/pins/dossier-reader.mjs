@@ -9,7 +9,7 @@
  */
 
 import { isMultiStageHydrationJump, sanitizeDossierTrajectory } from '../../lib/math.mjs';
-import { normalizeCanonicalCreationMethod, decodeHtmlEntities } from '../newborn/surface-normalizers.mjs';
+import { normalizeCanonicalCreationMethod, decodeHtmlEntities } from '../../domain/normalizers.mjs';
 
 function repoSafeIsoDate(val, fallback = null) {
   if (!val) return fallback;

@@ -1,0 +1,146 @@
+/**
+ * Process-Local Cache & Invalidation Registry (`src/lib/cache-registry.mjs`)
+ *
+ * Layer-1 leaf owning cross-module in-memory caches and workspace-scoped invalidators
+ * for Campaign Folders Crossover and Global 24h Pulse.
+ * Eliminates cross-feature imports solely for cache invalidation.
+ */
+
+import { TtlSingleflightCache } from './ttl-cache.mjs';
+import { requestContextStorage } from '../http/security-and-response.mjs';
+
+const DEFAULT_WS_ID = 1;
+
+function parsePositiveInt(val) {
+  if (typeof val === 'number') {
+    return Number.isInteger(val) && val > 0 ? val : null;
+  }
+  if (typeof val === 'string' && /^\d+$/.test(val.trim())) {
+    const n = Number(val.trim());
+    return Number.isInteger(n) && n > 0 ? n : null;
+  }
+  return null;
+}
+
+// ============================================================================
+// 1. Campaign Folders Crossover & Trends Caches
+// ============================================================================
+
+export const CROSSOVER_TTL_MS = 10 * 60 * 1000;
+const CROSSOVER_CACHE_MAX = 50;
+const FOLDER_TRENDS_CACHE_MAX = 100;
+const FOLDER_FORCE_REFRESH_COOLDOWN_MS = 15 * 1000;
+
+export const crossoverCache = new TtlSingleflightCache({
+  maxEntries: CROSSOVER_CACHE_MAX,
+  defaultTtlMs: CROSSOVER_TTL_MS
+});
+
+export const folderTrendsCache = new TtlSingleflightCache({
+  maxEntries: FOLDER_TRENDS_CACHE_MAX,
+  defaultTtlMs: 60 * 60 * 1000
+});
+
+export const folderForceRefreshCooldown = new TtlSingleflightCache({
+  maxEntries: 200,
+  defaultTtlMs: FOLDER_FORCE_REFRESH_COOLDOWN_MS
+});
+
+export function cacheFolderTrends(term, data) {
+  if (!term || typeof term !== 'string') return;
+  const cleanTerm = term.trim().toLowerCase();
+  if (cleanTerm) {
+    folderTrendsCache.set(cleanTerm, data);
+  }
+}
+
+export function buildFolderCacheKey(folderId, workspaceId = null) {
+  const fid = Number(folderId);
+  const storeWs = requestContextStorage?.getStore?.()?.workspaceId;
+  const parsedWs = parsePositiveInt(workspaceId ?? storeWs) ?? DEFAULT_WS_ID;
+  return `ws:${parsedWs}:folder:${fid}`;
+}
+
+/**
+ * Invalidate in-memory crossover cache for a folder, workspace, or globally.
+ */
+export function invalidateFolderCache(folderId = null, workspaceId = null) {
+  const parsedWs = parsePositiveInt(workspaceId);
+  if (folderId) {
+    const fid = Number(folderId);
+    if (parsedWs !== null) {
+      const scopedKey = buildFolderCacheKey(fid, parsedWs);
+      crossoverCache.delete(scopedKey);
+      folderForceRefreshCooldown.delete(scopedKey);
+    } else {
+      const storeWs = parsePositiveInt(requestContextStorage?.getStore?.()?.workspaceId);
+      if (storeWs !== null) {
+        const ctxKey = buildFolderCacheKey(fid, storeWs);
+        crossoverCache.delete(ctxKey);
+        folderForceRefreshCooldown.delete(ctxKey);
+      }
+      const suffix = `:folder:${fid}`;
+      const matchesFolder = (k) => k === String(fid) || (typeof k === 'string' && k.endsWith(suffix));
+      crossoverCache.deleteKeysMatching(matchesFolder);
+      folderForceRefreshCooldown.deleteKeysMatching(matchesFolder);
+    }
+  } else if (parsedWs !== null) {
+    const wsPrefix = `ws:${parsedWs}:folder:`;
+    const matchesWs = (k) => typeof k === 'string' && k.startsWith(wsPrefix);
+    crossoverCache.deleteKeysMatching(matchesWs);
+    folderForceRefreshCooldown.deleteKeysMatching(matchesWs);
+  } else {
+    crossoverCache.invalidate();
+    folderForceRefreshCooldown.invalidate();
+  }
+  folderTrendsCache.invalidate();
+}
+
+// ============================================================================
+// 2. Global 24h Pulse Caches & Stampede Guards
+// ============================================================================
+
+const PULSE_MEMORY_CACHE_MAX = 25;
+const PULSE_MEMORY_TTL_MS = 120_000;
+const PULSE_FORCE_REFRESH_COOLDOWN_MS = 15_000;
+export const PULSE_MAX_PAYLOAD_BYTES = 900 * 1024; // 900 KB hard wire payload ceiling
+
+export const pulseMemoryCache = new TtlSingleflightCache({
+  maxEntries: PULSE_MEMORY_CACHE_MAX,
+  defaultTtlMs: PULSE_MEMORY_TTL_MS
+});
+
+export const pulseForceRefreshCooldown = new TtlSingleflightCache({
+  maxEntries: 200,
+  defaultTtlMs: PULSE_FORCE_REFRESH_COOLDOWN_MS
+});
+
+/**
+ * Invalidate in-memory pulse caches.
+ * When workspaceId (and optionally folderId) are positive integers, performs
+ * workspace/folder-scoped invalidation without evicting other tenants.
+ */
+export async function invalidateGlobalPulseCache(workspaceId = null, folderId = null) {
+  const wid = parsePositiveInt(workspaceId);
+  const fid = parsePositiveInt(folderId);
+
+  if (wid !== null && fid !== null) {
+    const folderPrefix = `ws:${wid}:pulse:${fid}:`;
+    const allPrefix = `ws:${wid}:pulse:all:`;
+    const matcher = (k) => typeof k === 'string' && (k.startsWith(folderPrefix) || k.startsWith(allPrefix));
+    pulseMemoryCache.deleteKeysMatching(matcher);
+    pulseForceRefreshCooldown.deleteKeysMatching(matcher);
+    return;
+  }
+
+  if (wid !== null) {
+    const wsPrefix = `ws:${wid}:pulse:`;
+    const matcher = (k) => typeof k === 'string' && k.startsWith(wsPrefix);
+    pulseMemoryCache.deleteKeysMatching(matcher);
+    pulseForceRefreshCooldown.deleteKeysMatching(matcher);
+    return;
+  }
+
+  pulseMemoryCache.invalidate();
+  pulseForceRefreshCooldown.invalidate();
+}

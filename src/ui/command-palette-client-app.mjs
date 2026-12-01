@@ -8,7 +8,6 @@
 
 export function getAppSidebarClientScriptCode() {
   return `
-  <script>
     (function() {
       var STATIC_STUDIO_ITEMS = [
         { groupKey: 'exec', groupTitle: 'Core Workspaces', uid: 'static-radar', kind: 'static', title: 'Radar', metric: '/radar', badgeClass: 'text-rose-500 font-semibold', iconGlyph: 'R', iconClass: 'bg-rose-500/10 text-rose-500 border border-rose-500/20', url: '/radar' },
@@ -533,9 +532,7 @@ export function getAppSidebarClientScriptCode() {
         };
       }
     })();
-  </script>
 
-  <script>
     (function() {
       var _iconTimer = null;
       var _iconRaf = null;
@@ -770,6 +767,5 @@ export function getAppSidebarClientScriptCode() {
         document.addEventListener('alpine:initialized', refreshAppSidebarIcons, { once: true });
       }
     })();
-  </script>
 `;
 }

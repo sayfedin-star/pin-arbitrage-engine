@@ -7,9 +7,9 @@ import {
   extractCanonicalAnnotations,
   formatTagTitleCase
 } from '../../domain/pin-intelligence.mjs';
-import { decodeHtmlEntities } from '../newborn/surface-normalizers.mjs';
+import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
+import { folderTrendsCache } from '../../lib/cache-registry.mjs';
 import {
-  folderTrendsCache,
   isSyntheticPinTitle,
   derivePinTitle,
   normalizeTagLemma,
@@ -17,57 +17,7 @@ import {
   cleanExternalDomain,
   isLinklessVacuumDomain,
   extractAuthenticRowGains
-} from './folders-crossover.mjs';
-
-/**
- * High-Converting Pinterest Spoke Angle Synthesizer
- * Formulates natural, click-worthy titles from modifier pivots and target keywords.
- */
-export function synthesizeSpokeTitle(modifier, targetKw) {
-  const kw = formatTagTitleCase(targetKw);
-  const modLower = String(modifier || '').toLowerCase().trim();
-
-  if (modLower.includes('oven')) {
-    return `Crispy Oven-Baked ${kw} (Foolproof Step-by-Step)`;
-  }
-  if (modLower.includes('twice')) {
-    const cleanKw = kw.replace(/^baked\s+/i, '');
-    return `Twice-Baked ${cleanKw} with Melted Cheese & Herbs`;
-  }
-  if (modLower.includes('crock') || modLower.includes('slow cooker')) {
-    return `Slow Cooker ${kw}: Dump & Go Weeknight Comfort`;
-  }
-  if (modLower.includes('soup')) {
-    return `Cozy Creamy ${kw} Soup: 30-Minute Dinner`;
-  }
-  if (modLower.includes('pasta')) {
-    return `Creamy Garlic ${kw} with Al Dente Pasta`;
-  }
-  if (modLower.includes('bite')) {
-    return `Tender Pan-Seared ${kw} Bites: Juicy & Quick`;
-  }
-  if (modLower.includes('bar')) {
-    return `The Ultimate ${kw} Bar: Build-Your-Own Party Board`;
-  }
-  if (modLower.includes('air fryer')) {
-    return `Ultra-Crispy Air Fryer ${kw} in 15 Minutes`;
-  }
-  if (modLower.includes('recipe')) {
-    return `The Best ${kw} Recipe (Better Than Restaurant Quality)`;
-  }
-  if (modLower.includes('loaded')) {
-    return `Loaded ${kw} with Crispy Bacon & Green Onions`;
-  }
-  if (modLower.includes('orzo')) {
-    return `One-Pot Creamy ${kw} Orzo Skillet`;
-  }
-  if (modLower.includes('instant') || modLower.includes('pot')) {
-    return `Instant Pot ${kw}: Fall-Apart Tender in Minutes`;
-  }
-
-  const cleanMod = formatTagTitleCase(modifier);
-  return `${cleanMod} ${kw}: Quick & Easy Step-by-Step`;
-}
+} from './folders-crossover-helpers.mjs';
 
 /**
  * Builds the 6-dimension crossover matrix payload from queried catalog rows.

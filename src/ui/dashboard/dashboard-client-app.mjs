@@ -8,7 +8,7 @@
 import { getDashboardCreatorsFleetMethods, getDashboardCreatorsDossierMethods } from './dashboard-client-creators.mjs';
 import { getDashboardBoardsAndPinMethods } from './dashboard-client-boards.mjs';
 export function getDashboardClientAppScript() {
-  return `  <script>
+  return `
     function dashboardApp(initialFolderId) {
       const _initFolderId = String(
         initialFolderId !== undefined && initialFolderId !== null && initialFolderId !== ''
@@ -1773,5 +1773,5 @@ ${getDashboardBoardsAndPinMethods()}
         }
       }
     })();
-  </script>`;
+`;
 }

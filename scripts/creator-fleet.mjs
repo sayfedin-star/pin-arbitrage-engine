@@ -13,8 +13,9 @@
 
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { normalizePinterestUsername, pruneDeadZeroOneCreators } from '../src/modules/creators/competitors-crud.mjs';
-import { normalizeFolderMetadata } from '../src/modules/keywords/folders-crossover.mjs';
+import { normalizePinterestUsername } from '../src/domain/normalizers.mjs';
+import { pruneDeadZeroOneCreators } from '../src/modules/creators/competitors-crud.mjs';
+import { normalizeFolderMetadata } from '../src/modules/keywords/folders-crossover-helpers.mjs';
 import { PINTEREST_CEILING_VALUE } from '../src/core/pinterest/index.mjs';
 import { activeCreatorFolderFilterSql } from '../src/lib/sql-guards.mjs';
 import {
@@ -268,119 +269,96 @@ export async function runCreatorFleetDispatch({ sql, env = process.env }) {
     console.log('\n[*] Mode Selected: MODE A (Scheduled Sweep across All Active Creators)');
     console.log('[*] Querying all active creator profiles from Central Hub...');
 
-    let activeProfiles;
-    try {
-      activeProfiles = workspaceId !== null
-        ? await sql`
-            SELECT
-              cp.id,
-              cp.username,
-              CASE
-                WHEN EXISTS (
-                  SELECT 1 FROM workspace_watchlist ww
-                  WHERE ww.entity_type = 'creator'
-                    AND COALESCE(ww.workspace_id, 1) = ${workspaceId}
-                    AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(LTRIM(BTRIM(cp.username), '@'))
-                    AND ww.creator_tracking_mode = 'metrics_full_catalog'
-                ) THEN 'full'
-                ELSE cp.tracking_mode
-              END AS tracking_mode,
-              cp.last_synced_at
-            FROM competitor_profiles cp
-            WHERE cp.is_active = TRUE
-              AND COALESCE(cp.account_type, 'competitor') <> 'system'
-              AND (
-                EXISTS (
-                  SELECT 1 FROM workspace_watchlist ww
-                  WHERE ww.entity_type = 'creator'
-                    AND COALESCE(ww.workspace_id, 1) = ${workspaceId}
-                    AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(LTRIM(BTRIM(cp.username), '@'))
-                )
-                OR EXISTS (
-                  SELECT 1
-                  FROM folder_competitor_items fci
-                  JOIN keyword_folders kf ON kf.id = fci.folder_id
-                  WHERE fci.competitor_id = cp.id
-                    AND COALESCE(kf.workspace_id, 1) = ${workspaceId}
-                    AND ${activeCreatorFolderFilterSql(sql, 'kf')}
-                )
+    const activeProfiles = workspaceId !== null
+      ? await sql`
+          SELECT
+            cp.id,
+            cp.username,
+            CASE
+              WHEN EXISTS (
+                SELECT 1 FROM workspace_watchlist ww
+                WHERE ww.entity_type = 'creator'
+                  AND COALESCE(ww.workspace_id, 1) = ${workspaceId}
+                  AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(LTRIM(BTRIM(cp.username), '@'))
+                  AND ww.creator_tracking_mode = 'metrics_full_catalog'
+              ) THEN 'full'
+              ELSE cp.tracking_mode
+            END AS tracking_mode,
+            cp.last_synced_at
+          FROM competitor_profiles cp
+          WHERE cp.is_active = TRUE
+            AND COALESCE(cp.account_type, 'competitor') <> 'system'
+            AND (
+              EXISTS (
+                SELECT 1 FROM workspace_watchlist ww
+                WHERE ww.entity_type = 'creator'
+                  AND COALESCE(ww.workspace_id, 1) = ${workspaceId}
+                  AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(LTRIM(BTRIM(cp.username), '@'))
               )
-            ORDER BY
-              (CASE
-                WHEN cp.tracking_mode = 'full' OR EXISTS (
-                  SELECT 1 FROM workspace_watchlist ww
-                  WHERE ww.entity_type = 'creator'
-                    AND COALESCE(ww.workspace_id, 1) = ${workspaceId}
-                    AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(LTRIM(BTRIM(cp.username), '@'))
-                    AND ww.creator_tracking_mode = 'metrics_full_catalog'
-                ) THEN 0 ELSE 1 END) ASC,
-              cp.last_synced_at ASC NULLS FIRST,
-              cp.id ASC;
-          `
-        : await sql`
-            SELECT
-              cp.id,
-              cp.username,
-              CASE
-                WHEN EXISTS (
-                  SELECT 1 FROM workspace_watchlist ww
-                  WHERE ww.entity_type = 'creator'
-                    AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(LTRIM(BTRIM(cp.username), '@'))
-                    AND ww.creator_tracking_mode = 'metrics_full_catalog'
-                ) THEN 'full'
-                ELSE cp.tracking_mode
-              END AS tracking_mode,
-              cp.last_synced_at
-            FROM competitor_profiles cp
-            WHERE cp.is_active = TRUE
-              AND COALESCE(cp.account_type, 'competitor') <> 'system'
-              AND (
-                EXISTS (
-                  SELECT 1 FROM workspace_watchlist ww
-                  WHERE ww.entity_type = 'creator'
-                    AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(LTRIM(BTRIM(cp.username), '@'))
-                )
-                OR NOT EXISTS (SELECT 1 FROM folder_competitor_items fci WHERE fci.competitor_id = cp.id)
-                OR EXISTS (
-                  SELECT 1
-                  FROM folder_competitor_items fci
-                  JOIN keyword_folders kf ON kf.id = fci.folder_id
-                  WHERE fci.competitor_id = cp.id
-                    AND ${activeCreatorFolderFilterSql(sql, 'kf')}
-                )
+              OR EXISTS (
+                SELECT 1
+                FROM folder_competitor_items fci
+                JOIN keyword_folders kf ON kf.id = fci.folder_id
+                WHERE fci.competitor_id = cp.id
+                  AND COALESCE(kf.workspace_id, 1) = ${workspaceId}
+                  AND ${activeCreatorFolderFilterSql(sql, 'kf')}
               )
-            ORDER BY
-              (CASE
-                WHEN cp.tracking_mode = 'full' OR EXISTS (
-                  SELECT 1 FROM workspace_watchlist ww
-                  WHERE ww.entity_type = 'creator'
-                    AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(LTRIM(BTRIM(cp.username), '@'))
-                    AND ww.creator_tracking_mode = 'metrics_full_catalog'
-                ) THEN 0 ELSE 1 END) ASC,
-              cp.last_synced_at ASC NULLS FIRST,
-              cp.id ASC;
-          `;
-    } catch (err) {
-      if (String(err?.code || '') !== '42P01') throw err;
-      activeProfiles = await sql`
-        SELECT id, username, tracking_mode, last_synced_at
-        FROM competitor_profiles cp
-        WHERE cp.is_active = TRUE
-          AND COALESCE(cp.account_type, 'competitor') <> 'system'
-          AND (
-            NOT EXISTS (SELECT 1 FROM folder_competitor_items fci WHERE fci.competitor_id = cp.id)
-            OR EXISTS (
-              SELECT 1
-              FROM folder_competitor_items fci
-              JOIN keyword_folders kf ON kf.id = fci.folder_id
-              WHERE fci.competitor_id = cp.id
-                AND (${workspaceId}::int IS NULL OR COALESCE(kf.workspace_id, 1) = ${workspaceId})
-                AND ${activeCreatorFolderFilterSql(sql, 'kf')}
             )
-          )
-        ORDER BY (CASE WHEN cp.tracking_mode = 'full' THEN 0 ELSE 1 END) ASC, cp.last_synced_at ASC NULLS FIRST, cp.id ASC;
-      `;
-    }
+          ORDER BY
+            (CASE
+              WHEN cp.tracking_mode = 'full' OR EXISTS (
+                SELECT 1 FROM workspace_watchlist ww
+                WHERE ww.entity_type = 'creator'
+                  AND COALESCE(ww.workspace_id, 1) = ${workspaceId}
+                  AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(LTRIM(BTRIM(cp.username), '@'))
+                  AND ww.creator_tracking_mode = 'metrics_full_catalog'
+              ) THEN 0 ELSE 1 END) ASC,
+            cp.last_synced_at ASC NULLS FIRST,
+            cp.id ASC;
+        `
+      : await sql`
+          SELECT
+            cp.id,
+            cp.username,
+            CASE
+              WHEN EXISTS (
+                SELECT 1 FROM workspace_watchlist ww
+                WHERE ww.entity_type = 'creator'
+                  AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(LTRIM(BTRIM(cp.username), '@'))
+                  AND ww.creator_tracking_mode = 'metrics_full_catalog'
+              ) THEN 'full'
+              ELSE cp.tracking_mode
+            END AS tracking_mode,
+            cp.last_synced_at
+          FROM competitor_profiles cp
+          WHERE cp.is_active = TRUE
+            AND COALESCE(cp.account_type, 'competitor') <> 'system'
+            AND (
+              EXISTS (
+                SELECT 1 FROM workspace_watchlist ww
+                WHERE ww.entity_type = 'creator'
+                  AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(LTRIM(BTRIM(cp.username), '@'))
+              )
+              OR NOT EXISTS (SELECT 1 FROM folder_competitor_items fci WHERE fci.competitor_id = cp.id)
+              OR EXISTS (
+                SELECT 1
+                FROM folder_competitor_items fci
+                JOIN keyword_folders kf ON kf.id = fci.folder_id
+                WHERE fci.competitor_id = cp.id
+                  AND ${activeCreatorFolderFilterSql(sql, 'kf')}
+              )
+            )
+          ORDER BY
+            (CASE
+              WHEN cp.tracking_mode = 'full' OR EXISTS (
+                SELECT 1 FROM workspace_watchlist ww
+                WHERE ww.entity_type = 'creator'
+                  AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(LTRIM(BTRIM(cp.username), '@'))
+                  AND ww.creator_tracking_mode = 'metrics_full_catalog'
+              ) THEN 0 ELSE 1 END) ASC,
+            cp.last_synced_at ASC NULLS FIRST,
+            cp.id ASC;
+        `;
 
     console.log(`[*] Resolved ${activeProfiles.length} active creator profile(s) in Central Hub.`);
 
@@ -438,29 +416,21 @@ export async function runCreatorFleetDispatch({ sql, env = process.env }) {
     `;
 
     if (accRow) {
-      let isOnWatchlist = false;
-      try {
-        const [wwRow] = await sql`
-          SELECT 1
-          FROM workspace_watchlist
-          WHERE entity_type = 'creator'
-            AND LOWER(LTRIM(BTRIM(entity_key), '@')) = ${cleanTargetAccount}
-          LIMIT 1;
-        `;
-        isOnWatchlist = Boolean(wwRow);
-      } catch (err) {
-        if (String(err?.code || '') !== '42P01') throw err;
-      }
+      const [wwRow] = await sql`
+        SELECT 1
+        FROM workspace_watchlist
+        WHERE entity_type = 'creator'
+          AND LOWER(LTRIM(BTRIM(entity_key), '@')) = ${cleanTargetAccount}
+        LIMIT 1;
+      `;
+      const isOnWatchlist = Boolean(wwRow);
       if (!isOnWatchlist) {
         const linkedFolders = await sql`
           SELECT kf.metadata
           FROM folder_competitor_items fci
           JOIN keyword_folders kf ON kf.id = fci.folder_id
           WHERE fci.competitor_id = ${accRow.id};
-        `.catch((err) => {
-          if (String(err?.code || '') === '42P01') return [];
-          throw err;
-        });
+        `;
         if (Array.isArray(linkedFolders) && linkedFolders.length > 0) {
           const allLinkedPaused = linkedFolders.every((row) => {
             const folderMeta = normalizeFolderMetadata(row?.metadata);

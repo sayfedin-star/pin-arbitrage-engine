@@ -11,8 +11,6 @@ import { TtlSingleflightCache } from '../lib/ttl-cache.mjs';
 import { appendVaryHeader } from './compression.mjs';
 import { globalPinterestCircuitBreaker } from '../core/pinterest/client.mjs';
 
-export { getCulinaryColorName, formatAge } from '../utils.mjs';
-
 export const requestContextStorage = new AsyncLocalStorage();
 globalThis.__requestContextStorage = requestContextStorage;
 
@@ -76,37 +74,23 @@ export function timingSafeEqualStr(a, b) {
   return isHashMatch && (a.length === b.length);
 }
 
-export async function raceWithTimeout(taskOrFactory, ms, errorMessage = 'Operation timed out') {
-  let timerId;
-  const taskPromise = Promise.resolve().then(() =>
-    typeof taskOrFactory === 'function' ? taskOrFactory() : taskOrFactory
-  );
-  taskPromise.catch(() => {});
-
-  const timeoutPromise = new Promise((_, reject) => {
-    timerId = setTimeout(() => {
-      const err = new Error(errorMessage);
-      err.name = 'TimeoutError';
-      reject(err);
-    }, ms);
-    if (timerId && typeof timerId.unref === 'function') {
-      timerId.unref();
-    }
-  });
-
-  try {
-    return await Promise.race([taskPromise, timeoutPromise]);
-  } finally {
-    if (timerId !== undefined) {
-      clearTimeout(timerId);
-    }
-  }
-}
-
 let defaultBackgroundQueue = null;
+const drainableBackgroundQueues = new Set();
 
 export function registerDefaultBackgroundQueue(queue) {
   defaultBackgroundQueue = queue;
+}
+
+export function registerDrainableQueue(queue) {
+  if (queue && typeof queue.drain === 'function') {
+    drainableBackgroundQueues.add(queue);
+  }
+}
+
+export async function drainRegisteredQueues(timeoutMs = 4000, options = {}) {
+  for (const queue of drainableBackgroundQueues) {
+    await queue.drain(timeoutMs, options);
+  }
 }
 
 export function safeWaitUntil(promiseOrCtx, explicitPromiseOrCtx = null, taskName = 'bg_task') {
@@ -398,7 +382,7 @@ export function verifyApiAuthentication(request, env = {}) {
   };
 }
 
-export function sendJsonResponse(reply, data, status = 200, cacheSeconds = 0, customCors = null) {
+function sendJsonResponse(reply, data, status = 200, cacheSeconds = 0, customCors = null) {
   let responsePayload = data;
 
   // Enforce uniform JSON error schema for HTTP 4xx and 5xx
@@ -484,7 +468,7 @@ export function jsonResponse(data, status = 200, cacheSeconds = 0, customCors = 
   return sendJsonResponse(effectiveReply, data, status, cacheSeconds, customCors);
 }
 
-export function sendMethodNotAllowedResponse(reply, allow, customCors = null) {
+function sendMethodNotAllowedResponse(reply, allow, customCors = null) {
   const store = requestContextStorage.getStore();
   const resolvedOrigin = customCors?.['Access-Control-Allow-Origin'] ?? store?.origin ?? null;
 
@@ -567,13 +551,11 @@ export const HTML_HEADERS = {
 
 // In-Memory SWR Cache & Single-Flight Request Coalescing (Canonical TtlSingleflightCache)
 const MAX_CACHE_ENTRIES = 512;
-export const edgeCache = new TtlSingleflightCache({
+const edgeCache = new TtlSingleflightCache({
   maxEntries: MAX_CACHE_ENTRIES,
   defaultTtlMs: 15_000,
   defaultStaleMs: 60_000
 });
-export const inflightPromises = edgeCache.inflight;
-export const swrInflightPromises = edgeCache.swrInflight;
 
 const CASE_INSENSITIVE_CACHE_KEYS = new Set([
   'domain',

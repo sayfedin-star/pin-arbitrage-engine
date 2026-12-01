@@ -19,11 +19,10 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import Fastify from 'fastify';
-import { createSqlClient, getSqlClient, getActiveSqlClient, getPoolStats, drainSqlClient, isTransientPgConnectionError } from './db/client.mjs';
+import { getSqlClient, getActiveSqlClient, getPoolStats, drainSqlClient, isTransientPgConnectionError } from './db/client.mjs';
 import { apiRoutesPlugin } from './plugins/api-routes.mjs';
 import { handlePagesRoutes } from './routes/pages.mjs';
-import { parseWorkspaceIdFromRequest } from './modules/workspaces/service.mjs';
-import { newbornBackgroundQueue } from './modules/newborn/service.mjs';
+import { parseWorkspaceIdFromRequest } from './modules/workspaces/context.mjs';
 import {
   HTML_HEADERS,
   RESERVED_KEYWORD_SLUGS,
@@ -36,11 +35,10 @@ import {
   methodNotAllowedResponse,
   resolveRuntimeEnvMode,
   verifyApiAuthentication,
-  registerDefaultBackgroundQueue
+  registerDefaultBackgroundQueue,
+  drainRegisteredQueues
 } from './http/security-and-response.mjs';
 import { registerCompressionHook } from './http/compression.mjs';
-
-export { createSqlClient, getSqlClient, getPoolStats, drainSqlClient };
 
 // Auto-load .env if present via built-in Node 20.12+/22+ API (skipped in test mode to protect live DATABASE_URL)
 const isInitialTestEnv = typeof process !== 'undefined' && (
@@ -55,22 +53,10 @@ if (!isInitialTestEnv && typeof process !== 'undefined' && typeof process.loadEn
   } catch (_) {}
 }
 
-export function getServerSqlClient(dsn) {
+function getServerSqlClient(dsn) {
   const targetDsn = dsn !== undefined ? dsn : (typeof process !== 'undefined' ? process.env?.DATABASE_URL : '') || '';
   if (!targetDsn) return null;
   return getSqlClient({ DATABASE_URL: targetDsn }, { applicationName: 'pae-server' });
-}
-
-export async function dbHealthCheck(client) {
-  const sqlClient = client || getServerSqlClient();
-  if (!sqlClient) return { status: 'disconnected' };
-  const probeSql = sqlClient.noRetry || sqlClient;
-  try {
-    await probeSql`SELECT 1 as alive;`;
-    return { status: 'connected' };
-  } catch (err) {
-    return { status: 'error', error: redactSecrets(err?.message || String(err)) };
-  }
 }
 
 /**
@@ -150,7 +136,7 @@ export class AsyncTaskQueue {
   }
 }
 
-export const serverBackgroundTaskQueue = new AsyncTaskQueue(4, 250);
+const serverBackgroundTaskQueue = new AsyncTaskQueue(4, 250);
 registerDefaultBackgroundQueue(serverBackgroundTaskQueue);
 
 /**
@@ -158,7 +144,7 @@ registerDefaultBackgroundQueue(serverBackgroundTaskQueue);
  */
 let cachedGitCommitSha = null;
 
-export function getGitCommitSha(forceRefresh = false) {
+function getGitCommitSha(forceRefresh = false) {
   if (cachedGitCommitSha && !forceRefresh) return cachedGitCommitSha;
   if (process.env.COMMIT_SHA && !forceRefresh) {
     cachedGitCommitSha = process.env.COMMIT_SHA.trim();
@@ -335,14 +321,12 @@ export function createFastifyApp(customEnv = {}) {
       console.warn('[server.mjs onClose task queue drain warning]:', qErr?.message || qErr);
     }
     try {
-      if (newbornBackgroundQueue && typeof newbornBackgroundQueue.drain === 'function') {
-        await newbornBackgroundQueue.drain(4000, {
-          abortOnShutdown: true,
-          sql: env.SQL_CLIENT || getActiveSqlClient()
-        });
-      }
+      await drainRegisteredQueues(4000, {
+        abortOnShutdown: true,
+        sql: env.SQL_CLIENT || getActiveSqlClient()
+      });
     } catch (nbErr) {
-      console.warn('[server.mjs onClose newborn queue drain warning]:', nbErr?.message || nbErr);
+      console.warn('[server.mjs onClose registered queue drain warning]:', nbErr?.message || nbErr);
     }
     if (env.SQL_CLIENT && typeof env.SQL_CLIENT.end === 'function') {
       try {
@@ -486,11 +470,13 @@ export function createFastifyApp(customEnv = {}) {
     if (items.length > 0) {
       taskQueue.add(async () => {
         try {
+          const { ingestPinsBatch } = await import('./modules/pins/repository.mjs');
           if (creator) {
-            const { ingestPinsBatch } = await import('./modules/creators/creator-ingest.mjs');
-            await ingestPinsBatch(currentSql, items, creator, { filterQualified: Boolean(payload.filterQualified) });
+            await ingestPinsBatch(currentSql, items, creator, {
+              pillar: 'creator_hub',
+              filterQualified: Boolean(payload.filterQualified)
+            });
           } else {
-            const { ingestPinsBatch } = await import('./modules/pins/repository.mjs');
             await ingestPinsBatch(currentSql, items, { pillar: 'internal_ingest' });
           }
         } catch (ingestErr) {
@@ -663,35 +649,12 @@ export function createFastifyApp(customEnv = {}) {
 }
 
 /**
- * Creates an HTTP request listener that forwards requests to Fastify
- */
-export function createRequestListener(customEnvOrFastify = {}) {
-  if (customEnvOrFastify && typeof customEnvOrFastify.routing === 'function') {
-    return (req, res) => customEnvOrFastify.routing(req, res);
-  }
-  const app = createFastifyApp(customEnvOrFastify);
-  const readyPromise = app.ready();
-  return async function requestListener(req, res) {
-    await readyPromise;
-    app.routing(req, res);
-  };
-}
-
-/**
- * Creates Node.js HTTP server instance backed by Fastify
- */
-export function createServer(customEnv = {}) {
-  const app = createFastifyApp(customEnv);
-  return app.server;
-}
-
-/**
  * Registers SIGTERM and SIGINT listeners to gracefully close Fastify and drain PostgreSQL connections.
  *
  * @param {object} app - Fastify instance
  * @param {Function} [sqlClient] - PostgreSQL client instance
  */
-export function registerGracefulShutdown(app, sqlClient = null) {
+function registerGracefulShutdown(app, sqlClient = null) {
   let isShuttingDown = false;
   const shutdown = async (signal) => {
     if (isShuttingDown) return;
@@ -780,17 +743,3 @@ if (isDirectExecution) {
     process.exit(1);
   });
 }
-
-export default {
-  createFastifyApp,
-  createServer,
-  createRequestListener,
-  startServer,
-  registerGracefulShutdown,
-  serverBackgroundTaskQueue,
-  AsyncTaskQueue,
-  getGitCommitSha,
-  dbHealthCheck,
-  getPoolStats,
-  drainSqlClient
-};

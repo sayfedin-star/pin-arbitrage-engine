@@ -49,39 +49,34 @@ export function parseKeywordFleetArgs(argv = process.argv.slice(2), env = proces
 }
 
 async function isKeywordBlockedByPausedFolders(sql, kwLower, workspaceId = null) {
-  try {
-    const linked = workspaceId !== null
-      ? await sql`
-          SELECT kf.metadata
-          FROM tracked_keywords tk
-          JOIN keyword_folder_items kfi ON kfi.keyword_id = tk.id
-          JOIN keyword_folders kf ON kf.id = kfi.folder_id
-          WHERE LOWER(tk.keyword) = ${kwLower}
-            AND COALESCE(kf.workspace_id, 1) = ${workspaceId};
-        `
-      : await sql`
-          SELECT kf.metadata
-          FROM tracked_keywords tk
-          JOIN keyword_folder_items kfi ON kfi.keyword_id = tk.id
-          JOIN keyword_folders kf ON kf.id = kfi.folder_id
-          WHERE LOWER(tk.keyword) = ${kwLower};
-        `;
-    if (!Array.isArray(linked) || linked.length === 0) return false;
-    return linked.every((row) => {
-      const m = safeNormalizeMetadata(row?.metadata);
-      return Boolean(
-        m.pause_crawlers ||
-        m.block_fleet ||
-        m.is_crawler_paused ||
-        m.crawler_paused ||
-        m.block_gha_fleet ||
-        ['paused', 'archived'].includes(String(m.status || '').toLowerCase())
-      );
-    });
-  } catch (err) {
-    if (String(err?.code || '') === '42P01') return false;
-    throw err;
-  }
+  const linked = workspaceId !== null
+    ? await sql`
+        SELECT kf.metadata
+        FROM tracked_keywords tk
+        JOIN keyword_folder_items kfi ON kfi.keyword_id = tk.id
+        JOIN keyword_folders kf ON kf.id = kfi.folder_id
+        WHERE LOWER(tk.keyword) = ${kwLower}
+          AND COALESCE(kf.workspace_id, 1) = ${workspaceId};
+      `
+    : await sql`
+        SELECT kf.metadata
+        FROM tracked_keywords tk
+        JOIN keyword_folder_items kfi ON kfi.keyword_id = tk.id
+        JOIN keyword_folders kf ON kf.id = kfi.folder_id
+        WHERE LOWER(tk.keyword) = ${kwLower};
+      `;
+  if (!Array.isArray(linked) || linked.length === 0) return false;
+  return linked.every((row) => {
+    const m = safeNormalizeMetadata(row?.metadata);
+    return Boolean(
+      m.pause_crawlers ||
+      m.block_fleet ||
+      m.is_crawler_paused ||
+      m.crawler_paused ||
+      m.block_gha_fleet ||
+      ['paused', 'archived'].includes(String(m.status || '').toLowerCase())
+    );
+  });
 }
 
 function parseOptionalWorkspaceId(rawVal) {

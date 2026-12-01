@@ -34,7 +34,7 @@ import {
   globalPidgetsCircuitBreaker,
   getDefaultDispatcher
 } from '../../core/pinterest/client.mjs';
-import { extractRelayCompletedPayloads } from '../../core/pinterest/pins.mjs';
+import { extractRelayCompletedPayloads } from '../../core/pinterest/pin-html-extractor.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { normalizePinterestCookie } from '../../utils.mjs';
 import { resolveNewbornRawCookie } from './settings.mjs';

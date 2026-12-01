@@ -10,21 +10,16 @@
  * // [INVARIANT: ZERO-HUB-SNAPSHOTS]
  */
 
-import { formatPinterestCookie } from '../../utils.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
   parsePositiveWorkspaceId,
-  resolveActivePinterestCookie,
-  saveWorkspaceCookie
-} from '../workspaces/service.mjs';
+  resolveActivePinterestCookie
+} from '../workspaces/context.mjs';
 import { assertKeywordInWorkspace } from './displaced-and-tombstones.mjs';
-export { assertKeywordInWorkspace };
 
-export const DEFAULT_PINTEREST_SESSION_COOKIE = '';
-
-export const MIN_SERP_QUOTA = 10;
-export const MAX_SERP_QUOTA = 2000;
-export const DEFAULT_SERP_QUOTA = 50;
+const MIN_SERP_QUOTA = 10;
+const MAX_SERP_QUOTA = 2000;
+const DEFAULT_SERP_QUOTA = 50;
 
 function getKeywordSettingsStorageKey(workspaceId = DEFAULT_WORKSPACE_ID) {
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
@@ -81,37 +76,6 @@ export function resolveEffectiveSerpQuota({
 }
 
 /**
- * Resolves the effective Pinterest session cookie strictly via the unified Workspace Settings SSOT.
- */
-export async function getEffectivePinterestCookie(sql, runtimeCookie = '', { workspaceId = DEFAULT_WORKSPACE_ID, env = null } = {}) {
-  const resolved = await resolveActivePinterestCookie(sql, {
-    workspaceId,
-    env,
-    runtimeCookie
-  });
-  return resolved.formattedCookie || '';
-}
-
-/**
- * Persists a Pinterest session cookie into the unified Workspace Settings vault without mutating process.env.
- */
-export async function savePinterestCookie(sql, rawCookie = '', { workspaceId = DEFAULT_WORKSPACE_ID } = {}) {
-  const cleanRaw = String(rawCookie || '').trim();
-  const formatted = formatPinterestCookie(cleanRaw);
-  if (sql && typeof sql === 'function') {
-    const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
-    await saveWorkspaceCookie(sql, wid, cleanRaw);
-  }
-  const hasCookie = Boolean(formatted && formatted.length > 10);
-  return {
-    raw: cleanRaw,
-    formatted,
-    has_cookie: hasCookie,
-    preview: hasCookie ? '[CONFIGURED]' : ''
-  };
-}
-
-/**
  * Retrieves workspace-scoped keyword crawl intelligence settings with unified cookie status.
  * [INVARIANT: ZERO-SECRET-LEAK] Never returns raw Pinterest cookies in settings objects.
  */
@@ -130,7 +94,7 @@ export async function getAppSettings(sql, { workspaceId = DEFAULT_WORKSPACE_ID, 
     exclude_promoted: true,
     exclude_boards_and_suggestions: true,
     exclude_ignored_pins: true,
-    pinterest_cookie: DEFAULT_PINTEREST_SESSION_COOKIE,
+    pinterest_cookie: '',
     has_pinterest_cookie: false,
     breakout_rules: {
       max_pin_age_days: 14,

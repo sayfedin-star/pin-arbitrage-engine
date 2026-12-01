@@ -27,8 +27,8 @@ import {
   resolveTrendsLatestAvailableDate,
   harvestGrowingTrendsSurface,
   resolveIdeaPageIntelligence
-} from './surfaces.mjs';
-import { assertFolderInWorkspace } from '../workspaces/service.mjs';
+} from './surface-trends.mjs';
+import { assertFolderInWorkspace } from '../workspaces/context.mjs';
 
 const TREND_TABS = Object.freeze(['growing', 'seasonal', 'monthly', 'yearly']);
 

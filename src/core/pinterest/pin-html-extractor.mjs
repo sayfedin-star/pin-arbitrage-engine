@@ -150,7 +150,7 @@ function mergePinFieldsNonDestructive(target, incoming) {
   }
 }
 
-export function mergeRelayV3Pin(target, v3) {
+function mergeRelayV3Pin(target, v3) {
   const prevTitle = target.title || null;
   const prevDesc = target.description || null;
   const prevAggStats = target.aggregated_pin_data?.aggregated_stats

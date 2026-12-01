@@ -19,22 +19,24 @@ import { fileURLToPath } from 'node:url';
 import { setDefaultDispatcher } from '../src/core/pinterest/index.mjs';
 import { invalidateEdgeCache, redactSecrets } from '../src/http/security-and-response.mjs';
 import { sanitizeForJsonb } from '../src/utils.mjs';
-import { stampAutomationRunTimestamp } from '../src/modules/newborn/settings.mjs';
+import {
+  stampAutomationRunTimestamp,
+  getNewbornSettings,
+  evaluateAutomationSchedule
+} from '../src/modules/newborn/settings.mjs';
+import { parseSmartHuntInput } from '../src/modules/newborn/surface-normalizers.mjs';
+import { getNewbornOverview } from '../src/modules/newborn/queries.mjs';
+import {
+  runNewbornDiscovery,
+  runNewbornSnowball,
+  pollNewbornWatchlist,
+  runNewbornAutoCycle
+} from '../src/modules/newborn/orchestrator.mjs';
 import {
   planNewbornFleetShards,
   resolveShardAssignmentForWorker,
   extractSettingsOverridesFromSnapshot
 } from '../src/modules/newborn/fleet-work-units.mjs';
-import {
-  parseSmartHuntInput,
-  getNewbornSettings,
-  evaluateAutomationSchedule,
-  getNewbornOverview,
-  runNewbornDiscovery,
-  runNewbornSnowball,
-  pollNewbornWatchlist,
-  runNewbornAutoCycle
-} from '../src/modules/newborn/service.mjs';
 import {
   runFleetLifecycle,
   resolveWorkerPartition,
@@ -608,27 +610,14 @@ export async function runNewbornFleetWorker({
       throw new Error('db_run mode requires an active database connection.');
     }
 
-    let runRow = null;
-    try {
-      [runRow] = await sql`
-        SELECT
-          id, run_type, COALESCE(workspace_id, 1)::int AS workspace_id, status, cancel_requested_at, selected_keywords, seed_queries,
-          config_snapshot, cluster_id, folder_id, profile_id, shards_total
-        FROM newborn_runs
-        WHERE id = ${runId}
-        LIMIT 1;
-      `;
-    } catch (err) {
-      if (String(err?.code || '') !== '42703') throw err;
-      [runRow] = await sql`
-        SELECT
-          id, run_type, status, cancel_requested_at, selected_keywords, seed_queries,
-          config_snapshot, cluster_id, folder_id, profile_id, shards_total
-        FROM newborn_runs
-        WHERE id = ${runId}
-        LIMIT 1;
-      `;
-    }
+    const [runRow] = await sql`
+      SELECT
+        id, run_type, COALESCE(workspace_id, 1)::int AS workspace_id, status, cancel_requested_at, selected_keywords, seed_queries,
+        config_snapshot, cluster_id, folder_id, profile_id, shards_total
+      FROM newborn_runs
+      WHERE id = ${runId}
+      LIMIT 1;
+    `;
 
     if (!runRow) {
       return { ok: true, skipped: true, reason: 'run_not_found', run_id: runId };

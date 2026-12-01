@@ -2,7 +2,7 @@
  * Domains Client Application Script (Alpine.js domainsApp)
  */
 export function getDomainsClientAppScript() {
-  return `  <script>
+  return `
     function domainsApp(initialDomain = '', scopedFolderId = '') {
       return {
         scopedFolderId: scopedFolderId || '',
@@ -2045,5 +2045,5 @@ export function getDomainsClientAppScript() {
         initLucide();
       }
     }
-  </script>`;
+`;
 }

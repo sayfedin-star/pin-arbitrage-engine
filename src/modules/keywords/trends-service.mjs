@@ -755,7 +755,7 @@ export async function fetchPinterestTrends(term, country = 'US', force = false) 
  * Fetch official Pinterest Trends popular pins collage images (9 images)
  * Queries https://trends.pinterest.com/term_images/ with 236x resolution
  */
-export async function fetchPinterestTrendsCollage(term, country = 'US') {
+async function fetchPinterestTrendsCollage(term, country = 'US') {
   const cleanTerm = String(term || '').trim().toLowerCase();
   if (!cleanTerm) return [];
   const safeCountry = resolveSafeTrendCountry(country, 'US');

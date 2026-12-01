@@ -13,14 +13,14 @@ import {
   pinterestFetch,
   extractCanonicalNumericPinId
 } from '../../core/pinterest/index.mjs';
-import { derivePinTitle } from './folders-crossover.mjs';
+import { derivePinTitle } from './folders-crossover-helpers.mjs';
 import { isMultiStageHydrationJump, isRepinHydrationJump } from '../../lib/math.mjs';
 import { TtlSingleflightCache } from '../../lib/ttl-cache.mjs';
+import { syncPinAcrossAllFourPillars } from '../pins/repository.mjs';
 import {
-  syncPinAcrossAllFourPillars,
   fetchUniversalPinDossier,
   fetchPinTrajectory
-} from '../pins/repository.mjs';
+} from '../pins/dossier-reader.mjs';
 import {
   extractPinTitle,
   calculateKeywordIntelligenceSummary
@@ -28,10 +28,8 @@ import {
 import {
   assertKeywordInWorkspace,
   getKeywordDisplacedPins,
-  computeVacuumOpportunityScore,
   slimSerpPinMetadata
 } from './displaced-and-tombstones.mjs';
-export { computeVacuumOpportunityScore };
 
 // Bounded True LRU + Singleflight Cache for Visual Similarity Lens (max 500 entries, 15m TTL)
 const VISUAL_CACHE_MAX = 500;
@@ -313,16 +311,7 @@ export async function listKeywords(sql, { search = '', limit = 1000, offset = 0,
     `;
   };
 
-  try {
-    return await runListQuery(wid !== null);
-  } catch (err) {
-    const code = err?.code || err?.cause?.code;
-    const msg = String(err?.message || err?.cause?.message || '');
-    if (wid !== null && code === '42703' && /workspace_id/i.test(msg)) {
-      return await runListQuery(false);
-    }
-    throw err;
-  }
+  return await runListQuery(wid !== null);
 }
 
 /**

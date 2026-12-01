@@ -17,9 +17,10 @@ import {
   evaluateAutomationSchedule,
   getNewbornCookieStatus
 } from './settings.mjs';
-import { decodeHtmlEntities, formatPinterestBoardUrl } from './surface-normalizers.mjs';
+import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
+import { formatPinterestBoardUrl } from './surface-normalizers.mjs';
 import { buildNewbornCrossoverMatrix } from './intelligence.mjs';
-import { assertFolderInWorkspace } from '../workspaces/service.mjs';
+import { assertFolderInWorkspace } from '../workspaces/context.mjs';
 
 /**
  * Fail-closed ownership guard verifying that `runId` belongs to `workspaceId`.
@@ -449,14 +450,7 @@ export async function listNewbornCandidates(sql, filters = {}) {
   } catch (err) {
     const code = String(err?.code || '');
     if (code === '42883' && cleanAnnotation !== null) {
-      try {
-        [rows, countRows] = await runListQueries(true, false);
-      } catch (innerErr) {
-        if (String(innerErr?.code || '') !== '42703' || runId === null) throw innerErr;
-        [rows, countRows] = await runListQueries(false, false);
-      }
-    } else if (code === '42703' && runId !== null) {
-      [rows, countRows] = await runListQueries(false, true);
+      [rows, countRows] = await runListQueries(true, false);
     } else {
       throw err;
     }

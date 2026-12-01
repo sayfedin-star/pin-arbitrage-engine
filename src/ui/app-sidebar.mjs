@@ -695,5 +695,3 @@ export function renderAppSidebar({
 ${renderClientJsScriptTag('command-palette')}
 `;
 }
-
-export { getAppSidebarClientScriptCode } from './command-palette-client-app.mjs';

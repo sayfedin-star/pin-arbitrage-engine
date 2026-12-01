@@ -7,7 +7,7 @@
  */
 
 import { DEFAULT_NEWBORN_SETTINGS, normalizeNewbornSettings } from './settings.mjs';
-import { decodeHtmlEntities } from './surface-normalizers.mjs';
+import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 
 const STOP_WORDS = new Set([
   'the', 'and', 'for', 'with', 'that', 'this', 'from', 'your', 'you', 'are', 'was',

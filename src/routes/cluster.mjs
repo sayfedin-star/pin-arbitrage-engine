@@ -33,8 +33,9 @@ import {
   assertClusterSeedInWorkspace
 } from '../modules/cluster/service.mjs';
 
-import { getGlobal24hPulseService, synthesizePinBlueprint } from '../modules/pulse/service.mjs';
-import { DEFAULT_WORKSPACE_ID, assertFolderInWorkspace } from '../modules/workspaces/service.mjs';
+import { getGlobal24hPulseService } from '../modules/pulse/service.mjs';
+import { synthesizePinBlueprint } from '../modules/pulse/pulse-blueprint.mjs';
+import { DEFAULT_WORKSPACE_ID, assertFolderInWorkspace } from '../modules/workspaces/context.mjs';
 import { dispatchGitHubWorkflow, resolveGitHubAuth } from '../http/github-workflow.mjs';
 
 /**

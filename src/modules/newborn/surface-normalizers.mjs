@@ -13,58 +13,13 @@ import {
   normalizeDomain
 } from '../../core/pinterest/pins.mjs';
 import { isValidPinId, RESERVED_KEYWORD_SLUGS } from '../../http/security-and-response.mjs';
-import { normalizePinterestUsername, RESERVED_PINTEREST_PATHS } from '../creators/competitors-crud.mjs';
-import { isCommercialOrAdPin } from '../keywords/service.mjs';
-
-const HTML_NAMED_ENTITIES = Object.freeze({
-  amp: '&',
-  lt: '<',
-  gt: '>',
-  quot: '"',
-  apos: "'",
-  nbsp: ' ',
-  rsquo: '\u2019',
-  lsquo: '\u2018',
-  rdquo: '\u201D',
-  ldquo: '\u201C',
-  ndash: '\u2013',
-  mdash: '\u2014',
-  hellip: '\u2026',
-  copy: '\u00A9',
-  reg: '\u00AE',
-  trade: '\u2122'
-});
-
-/**
- * Single-pass, safe HTML entity decoder (never double-decodes `&amp;lt;`).
- * Supports decimal/hex numeric entities with strict Unicode scalar bounds and common named entities.
- */
-export function decodeHtmlEntities(value) {
-  if (value === null || value === undefined) return '';
-  const str = typeof value === 'string' ? value : String(value);
-  if (!str.includes('&')) return str;
-  return str.replace(/&(?:#(\d+)|#x([0-9a-fA-F]+)|([a-zA-Z]+));/g, (match, dec, hex, named) => {
-    if (dec !== undefined) {
-      const cp = Number.parseInt(dec, 10);
-      if (Number.isInteger(cp) && cp > 0 && cp <= 0x10FFFF && !(cp >= 0xD800 && cp <= 0xDFFF)) {
-        return String.fromCodePoint(cp);
-      }
-      return match;
-    }
-    if (hex !== undefined) {
-      const cp = Number.parseInt(hex, 16);
-      if (Number.isInteger(cp) && cp > 0 && cp <= 0x10FFFF && !(cp >= 0xD800 && cp <= 0xDFFF)) {
-        return String.fromCodePoint(cp);
-      }
-      return match;
-    }
-    if (named !== undefined) {
-      const mapped = HTML_NAMED_ENTITIES[named.toLowerCase()];
-      if (mapped !== undefined) return mapped;
-    }
-    return match;
-  });
-}
+import {
+  decodeHtmlEntities,
+  normalizeCanonicalCreationMethod,
+  normalizePinterestUsername,
+  RESERVED_PINTEREST_PATHS
+} from '../../domain/normalizers.mjs';
+import { isCommercialOrAdPin } from '../keywords/ad-filter.mjs';
 
 /**
  * Extracts a clean, validated Pinterest username from an explicit username field
@@ -114,14 +69,14 @@ export function formatPinterestBoardUrl(rawUrl = '', ownerUsername = '', boardSl
   return null;
 }
 
-export const BOARD_MATCH_STOP_WORDS = new Set([
+const BOARD_MATCH_STOP_WORDS = new Set([
   'the', 'and', 'for', 'with', 'that', 'this', 'from', 'your', 'you', 'are', 'was',
   'were', 'have', 'has', 'had', 'not', 'but', 'all', 'can', 'out', 'about', 'into',
   'pin', 'pins', 'board', 'boards', 'pinterest', 'ideas', 'idea', 'inspo', 'inspiration',
   'best', 'cute', 'easy', 'simple', 'diy', 'aesthetic', 'my', 'of', 'in', 'on', 'to', 'at'
 ]);
 
-export const BOARD_GENERIC_HEAD_WORDS = new Set([
+const BOARD_GENERIC_HEAD_WORDS = new Set([
   'party', 'parties', 'food', 'foods', 'recipe', 'recipes', 'outfit', 'outfits',
   'decor', 'decoration', 'decorations', 'style', 'design', 'designs', 'home', 'room',
   'nail', 'nails', 'hair', 'hairstyle', 'hairstyles', 'makeup', 'fashion', 'art',
@@ -382,22 +337,6 @@ export function extractPinAnnotationsDetailed(rawPin) {
   }
 
   return Array.from(map.values()).slice(0, 25);
-}
-
-/**
- * Normalizes Pinterest creation methods to canonical slugs, eliminating synthetic
- * `'organic_pin'` and decoupling hydration state (`is_hydrated`) from creation provenance.
- */
-export function normalizeCanonicalCreationMethod(raw, { isHydrated = false } = {}) {
-  const trimmed = safeString(raw || '').trim();
-  const lower = trimmed.toLowerCase();
-  if (!lower || lower === 'organic_pin' || lower === 'unhydrated_stub') {
-    return isHydrated ? 'pinterest_platform' : null;
-  }
-  if (lower === 'pinterest_platform') {
-    return 'pinterest_platform';
-  }
-  return trimmed;
 }
 
 /**

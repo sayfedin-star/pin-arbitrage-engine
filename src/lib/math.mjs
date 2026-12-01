@@ -445,25 +445,6 @@ export function isRepinHydrationJump(prev, curr) {
 }
 
 /**
- * Calculates algorithmic velocity acceleration combining:
- * 1. Anscombe variance-stabilizing transformation for Poisson noise: A(x) = 2 * sqrt(x + 3/8)
- * 2. 6-day prior baseline Laplace smoothing with kappa = 5
- * 3. Repin and comment leading indicator boost
- * 4. Half-life age decay
- *
- * Supports both object call: calculateVelocityAcceleration(pinObject)
- * and positional call: calculateVelocityAcceleration(currentVelocity, gains7dOrPriorVel, options)
- *
- * @param {object|number} pinOrCurrentVel
- * @param {number} [maybeGains7dOrPriorVel=null]
- * @param {object} [maybeOptions={}]
- * @returns {number} Rounded acceleration score
- */
-export function calculateVelocityAcceleration(pinOrCurrentVel, maybeGains7dOrPriorVel = null, maybeOptions = {}) {
-  return _computeVelocityTelemetry(pinOrCurrentVel, maybeGains7dOrPriorVel, maybeOptions).acceleration_score;
-}
-
-/**
  * In-memory trajectory sanitizer for Pin Dossier payloads.
  * Preserves authentic historical save counts and computes clean daily save velocity:
  * MAX(0, (curr_saves - prev_saves) / days_diff)

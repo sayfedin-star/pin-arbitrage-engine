@@ -15,10 +15,12 @@ import { syncPinAcrossAllFourPillars, ingestPinsBatch as repoIngestPinsBatch } f
 import {
   normalizePinterestUsername,
   resolveQualificationRules,
+  isPinQualified
+} from '../../domain/normalizers.mjs';
+import {
   getCompetitorRules,
   resolveNumericCompetitorId,
-  getQualificationRules,
-  isPinQualified
+  getQualificationRules
 } from './competitors-crud.mjs';
 
 function buildFallbackBoardId(competitorId, boardName) {
@@ -124,28 +126,6 @@ export async function upsertCompetitorPins(sql, competitorId, pins, options = {}
   });
   return (res.inserted || 0) + (res.updated || 0) || cleanedPins.length;
 }
-
-/**
- * Ingest a batch of formatted pins into 4-table SSOT.
- * Consolidates into repoIngestPinsBatch in repository.mjs.
- */
-export async function ingestPinsBatch(sql, pins, accountUsername = null, maybeOptions = {}) {
-  let opts = {};
-  let username = null;
-  if (typeof accountUsername === 'object' && accountUsername !== null) {
-    opts = accountUsername;
-    username = opts.accountUsername || opts.creator_username || null;
-  } else {
-    username = accountUsername;
-    opts = maybeOptions || {};
-  }
-  return await repoIngestPinsBatch(sql, pins, {
-    ...opts,
-    creator_username: username,
-    account_username: username
-  });
-}
-
 
 /**
  * Re-evaluate candidate pins stored in universal_master_pins against active rules

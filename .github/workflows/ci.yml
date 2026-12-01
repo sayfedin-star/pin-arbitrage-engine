@@ -28,7 +28,7 @@ env:
 
 jobs:
   verify:
-    name: Code Quality, Static Template Checks & Behavioral Suite
+    name: Static Template, 0-SCC DAG, ESLint & Offline Behavioral Suites
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -46,17 +46,83 @@ jobs:
       - name: 3. Install dependencies
         run: npm ci --prefer-offline --no-audit --no-fund
 
-      - name: 4. Run syntax, template & ESLint checks (offline)
+      - name: 4. Run syntax, template, 0-SCC DAG & ESLint checks (offline)
         env:
           DATABASE_URL: ''
         run: npm run check
 
-      - name: 5. Run behavioral test suites (offline)
+      - name: 5. Run 10 pure-behavioral test suites (offline)
         env:
           DATABASE_URL: ''
         run: npm test
 
-      - name: 6. Automated Deploy to InstaBox VPS (/data/app)
+  pg16-integration:
+    name: Ephemeral PG16 Migration Replay (001..029) & DB Integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: test_pg16_password
+          POSTGRES_DB: pin_arbitrage_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d pin_arbitrage_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - name: 1. Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: 2. Setup Node.js 22 runtime
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - name: 3. Install dependencies
+        run: npm ci --prefer-offline --no-audit --no-fund
+
+      - name: 4. Verify turnkey pre-migration cookie script on empty DB + replay migrations 001..029 (2 passes)
+        env:
+          DATABASE_URL: postgres://postgres:test_pg16_password@127.0.0.1:5432/pin_arbitrage_test
+          COOKIE_ENCRYPTION_KEY: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
+        run: |
+          node scripts/encrypt-workspace-cookies.mjs --allow-duplicates
+          node scripts/migrate.mjs
+          node scripts/migrate.mjs
+
+      - name: 5. Run real PG16 integration suite
+        env:
+          DATABASE_URL: postgres://postgres:test_pg16_password@127.0.0.1:5432/pin_arbitrage_test
+          PAE_REQUIRE_PG16: '1'
+        run: npm run test:pg16
+
+  deploy_and_verify:
+    name: Automated Deploy & Read-Only Live Verification
+    needs: [ verify, pg16-integration ]
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: 1. Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: 2. Setup Node.js 22 runtime
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - name: 3. Automated Deploy to InstaBox VPS (/data/app)
         if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.mode == 'deploy_and_verify')
         env:
           IB_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
@@ -152,10 +218,152 @@ jobs:
             echo "⚠️ Warning: /exec readiness probe did not return 200; proceeding to dispatch deploy command with full error reporting..."
           fi
 
-          DEPLOY_CMD="git -c safe.directory=/data/app fetch origin main && git -c safe.directory=/data/app reset --hard HEAD && git -c safe.directory=/data/app clean -fd -e .env -e '.env.*' -e '*.env' && git -c safe.directory=/data/app checkout -f -B main origin/main && git -c safe.directory=/data/app reset --hard origin/main && (npm ci --omit=dev --no-audit --no-fund || npm install --omit=dev --no-audit --no-fund) && node scripts/migrate.mjs && (bash scripts/instabox-boot-sync.sh --install-hook || true) && sudo systemctl restart pae-server"
-          DEPLOY_PAYLOAD=$(jq -nc --arg cmd "${DEPLOY_CMD}" '{cmd: $cmd, cwd: "/data/app", timeoutSeconds: 300}')
+          read -r -d '' DEPLOY_CMD <<'PAE_DEPLOY_EOF' || true
+          set -euo pipefail
+          if [ ! -f /data/app/.env ] || [ -L /data/app/.env ]; then
+            echo "❌ FATAL: /data/app/.env is missing or a symlink on InstaBox VM — aborting before git reset, service stop, or migrations." >&2
+            exit 1
+          fi
+          node -e '
+            const fs = require("node:fs");
+            const envPath = "/data/app/.env";
+            const stripQuotes = (s) => {
+              let v = String(s || "").trim();
+              if ((v.startsWith("\"") && v.endsWith("\"")) || (v.startsWith("\x27") && v.endsWith("\x27"))) {
+                v = v.slice(1, -1).trim();
+              }
+              return v;
+            };
+            const decode32ByteKey = (rawKey) => {
+              const trimmed = stripQuotes(rawKey);
+              if (!trimmed) return null;
+              if (/^[0-9a-fA-F]{64}$/.test(trimmed)) return Buffer.from(trimmed, "hex");
+              if (/^[A-Za-z0-9+/_-]{42,44}={0,2}$/.test(trimmed)) {
+                const norm = trimmed.replace(/-/g, "+").replace(/_/g, "/");
+                const padded = norm + "=".repeat((4 - (norm.length % 4)) % 4);
+                const decoded = Buffer.from(padded, "base64");
+                if (decoded.length === 32) return decoded;
+              }
+              return null;
+            };
+            const parseEnvMap = (rawText) => {
+              const out = {};
+              for (const line of rawText.split("\n")) {
+                const trimmed = line.trim();
+                if (!trimmed || trimmed.startsWith("#") || !trimmed.includes("=")) continue;
+                const idx = trimmed.indexOf("=");
+                const k = trimmed.slice(0, idx).trim();
+                let v = trimmed.slice(idx + 1).trim();
+                if ((v.startsWith("\"") && v.endsWith("\"")) || (v.startsWith("\x27") && v.endsWith("\x27"))) {
+                  v = v.slice(1, -1);
+                }
+                if (k && out[k] === undefined) out[k] = v;
+              }
+              return out;
+            };
+            const writeEnvAtomic = (rawText, updates) => {
+              const lines = rawText.replace(/\r\n/g, "\n").split("\n");
+              const seen = new Set();
+              const nextLines = [];
+              for (const line of lines) {
+                const trimmed = line.trim();
+                if (trimmed && !trimmed.startsWith("#") && trimmed.includes("=")) {
+                  const k = trimmed.slice(0, trimmed.indexOf("=")).trim();
+                  if (Object.prototype.hasOwnProperty.call(updates, k)) {
+                    if (!seen.has(k)) {
+                      seen.add(k);
+                      nextLines.push(k + "=" + updates[k]);
+                    }
+                    continue;
+                  }
+                }
+                nextLines.push(line);
+              }
+              while (nextLines.length > 0 && nextLines[nextLines.length - 1] === "") nextLines.pop();
+              for (const [k, v] of Object.entries(updates)) {
+                if (!seen.has(k)) nextLines.push(k + "=" + v);
+              }
+              const tmpPath = envPath + ".tmp." + process.pid;
+              fs.writeFileSync(tmpPath, nextLines.join("\n") + "\n", { mode: 0o600 });
+              fs.chmodSync(tmpPath, 0o600);
+              fs.renameSync(tmpPath, envPath);
+            };
+            if (fs.lstatSync(envPath).isSymbolicLink()) {
+              console.error("❌ FATAL: /data/app/.env is a symlink — refusing to proceed.");
+              process.exit(1);
+            }
+            const raw = fs.readFileSync(envPath, "utf8");
+            const fileEnv = parseEnvMap(raw);
+            const rawFileKey = stripQuotes(fileEnv.COOKIE_ENCRYPTION_KEY || "");
+            const rawFilePrev = stripQuotes(fileEnv.COOKIE_ENCRYPTION_KEY_PREV || "");
+            const rawEnvKey = stripQuotes(process.env.COOKIE_ENCRYPTION_KEY || "");
+            const rawEnvPrev = stripQuotes(process.env.COOKIE_ENCRYPTION_KEY_PREV || "");
+            if (rawFilePrev && !decode32ByteKey(rawFilePrev)) {
+              console.error("❌ FATAL: COOKIE_ENCRYPTION_KEY_PREV in /data/app/.env is not a valid 32-byte key — aborting before git reset, service stop, or migrations.");
+              process.exit(1);
+            }
+            const envPrevBuf = rawEnvPrev ? decode32ByteKey(rawEnvPrev) : null;
+            if (rawEnvPrev && !envPrevBuf) {
+              console.error("❌ FATAL: COOKIE_ENCRYPTION_KEY_PREV from CI secret is not a valid 32-byte key — aborting before git reset, service stop, or migrations.");
+              process.exit(1);
+            }
+            if (!rawFileKey) {
+              const envKeyBuf = decode32ByteKey(rawEnvKey);
+              if (!envKeyBuf) {
+                console.error("❌ FATAL: COOKIE_ENCRYPTION_KEY is missing or invalid in both /data/app/.env and CI secrets. Provision a valid 32-byte hex/base64 key before deploying Wave 6. Aborting before git reset, service stop, or migrations.");
+                process.exit(1);
+              }
+              const updates = { COOKIE_ENCRYPTION_KEY: rawEnvKey };
+              if (rawEnvPrev) updates.COOKIE_ENCRYPTION_KEY_PREV = rawEnvPrev;
+              writeEnvAtomic(raw, updates);
+              console.log("✅ Pre-flight seeded valid 32-byte COOKIE_ENCRYPTION_KEY from CI secret into /data/app/.env (0600).");
+            } else {
+              const fileKeyBuf = decode32ByteKey(rawFileKey);
+              if (!fileKeyBuf) {
+                console.error("❌ FATAL: COOKIE_ENCRYPTION_KEY in /data/app/.env is not a valid 32-byte key — aborting before git reset, service stop, or migrations.");
+                process.exit(1);
+              }
+              if (rawEnvKey) {
+                const envKeyBuf = decode32ByteKey(rawEnvKey);
+                if (!envKeyBuf) {
+                  console.error("❌ FATAL: COOKIE_ENCRYPTION_KEY from CI secret is not a valid 32-byte key — aborting before git reset, service stop, or migrations.");
+                  process.exit(1);
+                }
+                if (!fileKeyBuf.equals(envKeyBuf)) {
+                  if (envPrevBuf && envPrevBuf.equals(fileKeyBuf)) {
+                    writeEnvAtomic(raw, {
+                      COOKIE_ENCRYPTION_KEY: rawEnvKey,
+                      COOKIE_ENCRYPTION_KEY_PREV: rawEnvPrev
+                    });
+                    console.log("✅ Pre-flight rotated /data/app/.env COOKIE_ENCRYPTION_KEY (matched COOKIE_ENCRYPTION_KEY_PREV, 0600).");
+                  } else {
+                    console.error("❌ FATAL: COOKIE_ENCRYPTION_KEY in CI secret does not match /data/app/.env and COOKIE_ENCRYPTION_KEY_PREV does not match the existing VM key — aborting before git reset or service stop.");
+                    process.exit(1);
+                  }
+                } else {
+                  console.log("✅ Pre-flight verified: valid 32-byte COOKIE_ENCRYPTION_KEY matches across /data/app/.env and CI.");
+                }
+              } else {
+                console.log("✅ Pre-flight verified: valid 32-byte COOKIE_ENCRYPTION_KEY is present in /data/app/.env.");
+              }
+            }
+          '
+          git -c safe.directory=/data/app fetch origin main
+          echo "Stopping pae-server before code cutover, cookie vault encryption backfill, and migrations..."
+          sudo systemctl stop pae-server || true
+          git -c safe.directory=/data/app reset --hard HEAD
+          git -c safe.directory=/data/app clean -fd -e .env -e '.env.*' -e '*.env'
+          git -c safe.directory=/data/app checkout -f -B main origin/main
+          git -c safe.directory=/data/app reset --hard origin/main
+          (npm ci --omit=dev --no-audit --no-fund || npm install --omit=dev --no-audit --no-fund)
+          node scripts/encrypt-workspace-cookies.mjs --allow-duplicates
+          node scripts/migrate.mjs
+          bash scripts/instabox-boot-sync.sh --install-hook
+          sudo systemctl start pae-server
+          PAE_DEPLOY_EOF
+          DEPLOY_PAYLOAD=$(jq -nc --arg cmd "${DEPLOY_CMD}" --arg key "${COOKIE_ENCRYPTION_KEY:-}" --arg prev "${COOKIE_ENCRYPTION_KEY_PREV:-}" '({cmd: $cmd, cwd: "/data/app", noHistory: true, timeoutSeconds: 300}) + (if (($key | length) > 0 or ($prev | length) > 0) then {env: ((if ($key | length) > 0 then {COOKIE_ENCRYPTION_KEY: $key} else {} end) + (if ($prev | length) > 0 then {COOKIE_ENCRYPTION_KEY_PREV: $prev} else {} end))} else {} end)')
 
-          echo "Executing deployment, boot-hook installation, and migration command in /data/app..."
+          echo "Executing deployment, pre-migration cookie backfill, boot-hook installation, and migration command in /data/app..."
           EXEC_RAW=$(curl -s -w "\n%{http_code}" -X POST "https://api.instabox.sh/v1/machines/${IB_MACHINE_ID}/exec" \
             -H "Authorization: Bearer ${IB_API_KEY}" \
             -H "X-API-Key: ${IB_API_KEY}" \
@@ -225,8 +433,7 @@ jobs:
 
           echo "✅ Production on InstaBox machine ${IB_MACHINE_ID} successfully woken, deployed, boot-hooked, migrated, and verified."
 
-      - name: 7. Post-Deploy Live Read-Only Verification (ZERO MUTATIONS)
-        if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
+      - name: 4. Post-Deploy Live Read-Only Verification (ZERO MUTATIONS, Fail-Closed)
         env:
           API_SECRET_KEY: ${{ secrets.API_SECRET_KEY }}
           COOKIE_ENCRYPTION_KEY: ${{ secrets.COOKIE_ENCRYPTION_KEY }}
@@ -237,7 +444,7 @@ jobs:
           EXPECTED_SHA: ${{ github.event_name == 'push' && github.sha || '' }}
         run: |
           if [ -z "${API_SECRET_KEY}" ]; then
-            echo "⚠️ API_SECRET_KEY secret is not configured — skipping live Read-Only HTTP verification."
-            exit 0
+            echo "❌ API_SECRET_KEY secret is not configured — aborting live Read-Only HTTP verification (fail-closed)."
+            exit 1
           fi
           node scripts/verify-live-readonly.mjs
