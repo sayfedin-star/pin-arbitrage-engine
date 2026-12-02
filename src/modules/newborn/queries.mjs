@@ -560,7 +560,7 @@ export async function getNewbornCandidateDossier(sql, pinId, { workspaceId = 1 }
     `,
     sql`
       SELECT recorded_date::text AS recorded_date, save_count, repin_count,
-             daily_save_velocity, daily_repin_velocity
+             daily_save_velocity, daily_repin_velocity, is_hydrated
       FROM pins_daily_metrics
       WHERE pin_id = ${cleanId}
       ORDER BY recorded_date ASC;

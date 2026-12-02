@@ -20,6 +20,48 @@ import { createSqlClient } from '../../src/db/client.mjs';
 const DEFAULT_LEASE_RENEW_INTERVAL_MS = 240_000; // 4 minutes
 const DEFAULT_LEASE_TTL_SECONDS = 600; // 10 minutes
 export const DEFAULT_FLEET_WORKER_TOTAL = 20;
+const DEFAULT_ORIGIN_POOL_LIMITS = Object.freeze({
+  'https://widgets.pinterest.com': 8,
+  'https://www.pinterest.com': 12,
+  'https://trends.pinterest.com': 4,
+  'https://api.pinterest.com': 4
+});
+
+function normalizeOriginKey(urlOrOrigin) {
+  if (!urlOrOrigin) return '';
+  try {
+    return new URL(String(urlOrOrigin)).origin.toLowerCase();
+  } catch (_) {
+    const raw = String(urlOrOrigin).trim().toLowerCase().replace(/\/+$/, '');
+    if (!raw) return '';
+    if (raw.startsWith('http://') || raw.startsWith('https://')) return raw;
+    return `https://${raw}`;
+  }
+}
+
+function sleepAbortable(ms, signal = null) {
+  const duration = Math.max(0, Number(ms) || 0);
+  if (duration === 0) return Promise.resolve();
+  if (signal?.aborted) {
+    return Promise.reject(signal.reason || new DOMException('The operation was aborted.', 'AbortError'));
+  }
+  return new Promise((resolve, reject) => {
+    let timer = null;
+    const onAbort = () => {
+      if (timer !== null) clearTimeout(timer);
+      reject(signal.reason || new DOMException('The operation was aborted.', 'AbortError'));
+    };
+    timer = setTimeout(() => {
+      if (signal && typeof signal.removeEventListener === 'function') {
+        signal.removeEventListener('abort', onAbort);
+      }
+      resolve();
+    }, duration);
+    if (signal && typeof signal.addEventListener === 'function') {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+  });
+}
 
 /**
  * Loads `.env` variables into `process.env` when present on disk using native `process.loadEnvFile()`.
@@ -58,24 +100,91 @@ export function loadDotEnvIfPresent(envFilePath = '.env') {
 }
 
 /**
- * Dynamically initializes a scoped Undici keep-alive Agent without mutating
+ * Dynamically initializes scoped per-origin Undici keep-alive `Pool` dispatchers
+ * (plus a fallback `Agent` for non-Pinterest origins) without mutating
  * Node's undocumented global dispatcher symbol (`Symbol.for('undici.globalDispatcher.1')`).
  */
 export async function bootstrapUndiciKeepAliveDispatcher(setDefaultDispatcherFn = null) {
-  let undiciAgent = null;
+  let multiOriginDispatcher = null;
   try {
     const undiciMod = await import('undici').catch(() => null);
     const AgentCtor = undiciMod?.Agent || undiciMod?.default?.Agent;
-    if (AgentCtor) {
-      undiciAgent = new AgentCtor({ keepAliveTimeout: 30000, connections: 50, pipelining: 1 });
+    const PoolCtor = undiciMod?.Pool || undiciMod?.default?.Pool;
+    const undiciFetch = undiciMod?.fetch || undiciMod?.default?.fetch;
+    const attachUndiciFetch = (target) => {
+      if (target && typeof undiciFetch === 'function') {
+        Object.defineProperty(target, 'fetch', {
+          value: undiciFetch,
+          enumerable: false,
+          configurable: true
+        });
+      }
+      return target;
+    };
+    if (AgentCtor && PoolCtor) {
+      const pools = new Map();
+      const originLimits = { ...DEFAULT_ORIGIN_POOL_LIMITS };
+      for (const [origin, connections] of Object.entries(originLimits)) {
+        pools.set(origin, attachUndiciFetch(new PoolCtor(origin, {
+          keepAliveTimeout: 30000,
+          connections,
+          pipelining: 1
+        })));
+      }
+      const fallbackAgent = attachUndiciFetch(new AgentCtor({
+        keepAliveTimeout: 30000,
+        connections: 20,
+        pipelining: 1
+      }));
+
+      const getDispatcherForOrigin = (urlOrOrigin) => {
+        const originKey = normalizeOriginKey(urlOrOrigin);
+        return (originKey && pools.get(originKey)) || fallbackAgent;
+      };
+
+      const dispatch = (opts, handler) => {
+        const originInput = opts?.origin || opts?.url || '';
+        const target = getDispatcherForOrigin(originInput);
+        return target.dispatch(opts, handler);
+      };
+
+      const closeAll = async () => {
+        const targets = [...pools.values(), fallbackAgent];
+        await Promise.allSettled(targets.map((d) => (
+          typeof d?.close === 'function' ? d.close() : Promise.resolve()
+        )));
+      };
+
+      const destroyAll = async (err) => {
+        const targets = [...pools.values(), fallbackAgent];
+        await Promise.allSettled(targets.map((d) => (
+          typeof d?.destroy === 'function' ? d.destroy(err) : Promise.resolve()
+        )));
+      };
+
+      multiOriginDispatcher = attachUndiciFetch({
+        pools,
+        originLimits,
+        fallbackAgent,
+        getDispatcherForOrigin,
+        dispatch,
+        close: closeAll,
+        destroy: destroyAll
+      });
+
       if (typeof setDefaultDispatcherFn === 'function') {
-        setDefaultDispatcherFn(undiciAgent);
+        setDefaultDispatcherFn(multiOriginDispatcher);
+      }
+    } else if (AgentCtor) {
+      multiOriginDispatcher = attachUndiciFetch(new AgentCtor({ keepAliveTimeout: 30000, connections: 50, pipelining: 1 }));
+      if (typeof setDefaultDispatcherFn === 'function') {
+        setDefaultDispatcherFn(multiOriginDispatcher);
       }
     }
   } catch (err) {
     console.warn('[fleet-runner] Undici keep-alive agent bootstrap warning:', err?.message || err);
   }
-  return undiciAgent;
+  return multiOriginDispatcher;
 }
 
 /**
@@ -289,6 +398,7 @@ export async function runFleetLifecycle(taskName, taskFn, options = {}) {
     throw new TypeError('runFleetLifecycle requires an async task callback function.');
   }
 
+  const isTestEnv = process.env.NODE_ENV === 'test' || Boolean(process.env.NODE_TEST_CONTEXT);
   const {
     sqlClient = null,
     sqlOptions = undefined,
@@ -297,15 +407,16 @@ export async function runFleetLifecycle(taskName, taskFn, options = {}) {
     leaseOptions = {},
     dispatcher: injectedDispatcher = null,
     setDefaultDispatcher = null,
-    loadEnv = process.env.NODE_ENV !== 'test',
+    loadEnv = !isTestEnv,
     createSqlClientFn = createSqlClient,
     worker: workerOptions = {},
     registerSignalHandlers = true,
-    exitOnSignal = process.env.NODE_ENV !== 'test',
+    exitOnSignal = !isTestEnv,
     onSignal = null
   } = options;
 
-  if (loadEnv) {
+  const shouldLoadEnv = options.loadEnv !== undefined ? Boolean(options.loadEnv) : Boolean(loadEnv);
+  if (shouldLoadEnv) {
     loadDotEnvIfPresent();
   }
 
@@ -339,6 +450,11 @@ export async function runFleetLifecycle(taskName, taskFn, options = {}) {
         try {
           if (dispatcher && typeof dispatcher.close === 'function') {
             await dispatcher.close();
+          }
+        } catch (_) {}
+        try {
+          if (!injectedDispatcher && typeof setDefaultDispatcher === 'function') {
+            setDefaultDispatcher(null);
           }
         } catch (_) {}
       })();
@@ -389,6 +505,17 @@ export async function runFleetLifecycle(taskName, taskFn, options = {}) {
     }
 
     const worker = resolveWorkerPartition(workerOptions);
+    if (
+      process.env.NODE_ENV !== 'test' &&
+      !process.env.NODE_TEST_CONTEXT &&
+      worker.workerTotal > 1 &&
+      !options.skipStartupJitter
+    ) {
+      const jitterMs = Math.max(0, ((worker.workerSlot - 1) * 750) + Math.floor(Math.random() * 1500));
+      if (jitterMs > 0) {
+        await sleepAbortable(jitterMs, abortController.signal);
+      }
+    }
     const result = await taskFn({
       sql,
       lease,
@@ -407,24 +534,6 @@ export async function runFleetLifecycle(taskName, taskFn, options = {}) {
     }
     await cleanupResources();
   }
-}
-
-/**
- * Gracefully releases any active InstaBox activity lease, closes a postgres.js SQL client,
- * and exits the process.
- */
-export async function closeCrawlerDb(sql, exitCode = 0, lease = null) {
-  try {
-    if (lease && typeof lease.stop === 'function') {
-      await lease.stop();
-    }
-  } catch (_) {}
-  try {
-    if (sql && typeof sql.end === 'function') {
-      await sql.end({ timeout: 3 });
-    }
-  } catch (_) {}
-  process.exit(exitCode);
 }
 
 /**

@@ -273,7 +273,7 @@ function mergeRelayV3Pin(target, v3) {
  * 5. JSON-LD schema (<script type="application/ld+json">)
  * 6. OpenGraph / pinterest:* meta tags
  */
-export function extractPinFromHtml(rawHtml, pinId) {
+function extractPinFromHtml(rawHtml, pinId) {
   if (!rawHtml || typeof rawHtml !== 'string') return null;
   const html = rawHtml.length > 4000000 ? rawHtml.slice(0, 4000000) : rawHtml;
 

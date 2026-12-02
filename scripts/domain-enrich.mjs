@@ -30,12 +30,12 @@ import {
   parseCliFlags
 } from './lib/fleet-runner.mjs';
 
-export const VALID_DOMAIN_ENRICH_MODES = Object.freeze(['whois', 'ads', 'rollup', 'all']);
+const VALID_DOMAIN_ENRICH_MODES = Object.freeze(['whois', 'ads', 'rollup', 'all']);
 
 /**
  * Parses and validates `--mode=whois|ads|rollup|all` plus `--batch`, `--concurrency`, `--max`, `--force`.
  */
-export function parseDomainEnrichArgs(argv = process.argv.slice(2), env = process.env) {
+function parseDomainEnrichArgs(argv = process.argv.slice(2), env = process.env) {
   const { flags } = parseCliFlags(argv);
   const rawMode = String(flags.mode ?? env?.ENRICH_MODE ?? '').trim().toLowerCase();
   if (!VALID_DOMAIN_ENRICH_MODES.includes(rawMode)) {
@@ -63,7 +63,7 @@ export function parseDomainEnrichArgs(argv = process.argv.slice(2), env = proces
 /**
  * Mode `whois`: Multi-tier RDAP / Port-43 WHOIS / CT Log domain age verification
  */
-export async function runDomainWhoisEnrich(sql, {
+async function runDomainWhoisEnrich(sql, {
   batchSize = 25,
   concurrency = 4,
   maxTotal = Infinity,
@@ -142,7 +142,7 @@ export async function runDomainWhoisEnrich(sql, {
 /**
  * Mode `ads`: IAB ads.txt & publisher monetization network classification
  */
-export async function runDomainAdsEnrich(sql, {
+async function runDomainAdsEnrich(sql, {
   concurrency = 3,
   maxTotal = Infinity,
   forceRefresh = false,
@@ -293,7 +293,7 @@ export async function runDomainAdsEnrich(sql, {
 /**
  * Mode `rollup`: Recompute domain_intelligence_rollup
  */
-export async function runDomainRollupRefresh(sql) {
+async function runDomainRollupRefresh(sql) {
   console.log('[DomainRollup] Starting domain intelligence rollup refresh...');
   const startTime = Date.now();
   const res = await refreshDomainIntelligenceRollup(sql);
@@ -306,7 +306,7 @@ export async function runDomainRollupRefresh(sql) {
   return res;
 }
 
-export async function runDomainEnrich(argv = process.argv.slice(2), options = {}) {
+async function runDomainEnrich(argv = process.argv.slice(2), options = {}) {
   const env = options.env || process.env;
   const parsed = parseDomainEnrichArgs(argv, env);
   const needsExtendedTimeout = parsed.mode === 'ads' || parsed.mode === 'rollup' || parsed.mode === 'all';

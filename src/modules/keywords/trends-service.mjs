@@ -135,6 +135,7 @@ export async function fetchPinterestInterestVolume(term, options = {}) {
       if (externalSignal?.aborted) return null;
       const encodedSlug = encodeURIComponent(slug);
       const headers = getStandardPinterestHeaders({
+        zone: 'ZERO_COOKIE',
         referer: `https://www.pinterest.com/ideas/${encodedSlug}/`,
         extraHeaders: {
           'x-pinterest-pws-handler': 'www/ideas/[interest_url_name]/[interest_id].js'
@@ -150,6 +151,7 @@ export async function fetchPinterestInterestVolume(term, options = {}) {
       let res;
       try {
         res = await fetchImpl(url, {
+          zone: 'ZERO_COOKIE',
           headers,
           signal: buildCombinedAbortSignal(timeoutMs, externalSignal)
         });
@@ -469,6 +471,7 @@ export async function fetchPinterestBatchVelocity(seedQuery, terms = [], country
   const fetchedEntries = await velocityCache.runSingleflight(inflightKey, async () => {
     const localMap = new Map(cachedResult);
     const headers = getStandardPinterestHeaders({
+      zone: 'ZERO_COOKIE',
       referer: 'https://trends.pinterest.com/',
       extraHeaders: {
         'Accept': 'application/json, text/plain, */*'
@@ -480,7 +483,7 @@ export async function fetchPinterestBatchVelocity(seedQuery, terms = [], country
       let res;
       try {
         const url = `https://trends.pinterest.com/prefix_match/?query=${encodeURIComponent(cleanSeed)}&country=${encodedCountry}`;
-        res = await pinterestFetch(url, { headers, timeoutMs: 6000 });
+        res = await pinterestFetch(url, { zone: 'ZERO_COOKIE', headers, timeoutMs: 6000 });
         if (res.ok) {
           const data = await res.json();
           if (Array.isArray(data)) {
@@ -512,7 +515,7 @@ export async function fetchPinterestBatchVelocity(seedQuery, terms = [], country
         let mRes;
         try {
           const url = `https://trends.pinterest.com/prefix_match/?query=${encodeURIComponent(mTerm)}&country=${encodedCountry}`;
-          mRes = await pinterestFetch(url, { headers, timeoutMs: 3000 });
+          mRes = await pinterestFetch(url, { zone: 'ZERO_COOKIE', headers, timeoutMs: 3000 });
           if (mRes.ok) {
             const data = await mRes.json();
             if (Array.isArray(data) && data.length > 0) {
@@ -557,6 +560,7 @@ export async function fetchPinterestTrends(term, country = 'US', force = false) 
     async () => {
       try {
         const headers = getStandardPinterestHeaders({
+          zone: 'ZERO_COOKIE',
           referer: 'https://trends.pinterest.com/',
           extraHeaders: {
             'Accept': 'application/json, text/plain, */*'
@@ -573,10 +577,10 @@ export async function fetchPinterestTrends(term, country = 'US', force = false) 
         const demoUrl = `https://trends.pinterest.com/demographics/?terms=${encodeURIComponent(cleanTerm)}&country=${encodedCountry}&end_date=${today}&days=365`;
 
         const [prefixRes, relatedRes, interestData, demoRes, collageList] = await Promise.allSettled([
-          pinterestFetch(prefixUrl, { headers, signal: AbortSignal.timeout(7000) }),
-          pinterestFetch(relatedUrl, { headers, signal: AbortSignal.timeout(7000) }),
+          pinterestFetch(prefixUrl, { zone: 'ZERO_COOKIE', headers, signal: AbortSignal.timeout(7000) }),
+          pinterestFetch(relatedUrl, { zone: 'ZERO_COOKIE', headers, signal: AbortSignal.timeout(7000) }),
           fetchPinterestInterestVolume(cleanTerm),
-          pinterestFetch(demoUrl, { headers, signal: AbortSignal.timeout(7000) }),
+          pinterestFetch(demoUrl, { zone: 'ZERO_COOKIE', headers, signal: AbortSignal.timeout(7000) }),
           fetchPinterestTrendsCollage(cleanTerm, safeCountry)
         ]);
 
@@ -761,15 +765,14 @@ async function fetchPinterestTrendsCollage(term, country = 'US') {
   if (!cleanTerm) return [];
   const safeCountry = resolveSafeTrendCountry(country, 'US');
 
-  // Double-submit CSRF token (CSPRNG, zero hardcoded fallback secret)
   const token = crypto.randomBytes(16).toString('hex');
   const headers = getStandardPinterestHeaders({
+    zone: 'ZERO_COOKIE',
     referer: 'https://trends.pinterest.com/',
     extraHeaders: {
       'content-type': 'application/json',
       'x-new-site': 'true',
-      'x-csrftoken': token,
-      'Cookie': `csrftoken=${token}`
+      'x-csrftoken': token
     }
   });
 
@@ -785,6 +788,7 @@ async function fetchPinterestTrendsCollage(term, country = 'US') {
   let res;
   try {
     res = await pinterestFetch('https://trends.pinterest.com/term_images/', {
+      zone: 'ZERO_COOKIE',
       method: 'POST',
       headers,
       body: JSON.stringify(payload),
@@ -810,13 +814,16 @@ async function fetchPinterestTrendsCollage(term, country = 'US') {
  * Fetch Popular Pins associated with a Pinterest Trend / Keyword
  * Queries Pinterest unauthenticated search resource and caches results into tracked_keywords.popular_pins
  */
-export async function fetchPinterestTrendsPopularPins(sql, term, country = 'US', force = false) {
+export async function fetchPinterestTrendsPopularPins(sql, term, country = 'US', force = false, options = {}) {
   const cleanTerm = String(term || '').trim().toLowerCase();
   if (!cleanTerm) return { success: false, error: 'Term is required' };
   const safeCountry = normalizeTrendCountry(country, { defaultCountry: 'US' });
   if (!safeCountry) {
     return { success: false, error: 'Invalid country code. Must be a 2-letter ISO-3166 alpha-2 code (e.g. US).' };
   }
+  const rawCookie = typeof options === 'string'
+    ? options.trim()
+    : String(options?.cookie || options?.rawCookie || '').trim();
 
   // 1. Check if cached in tracked_keywords.popular_pins (unless force refresh requested)
   if (sql && !force) {
@@ -843,16 +850,30 @@ export async function fetchPinterestTrendsPopularPins(sql, term, country = 'US',
   }));
   const url = `https://www.pinterest.com/resource/BaseSearchResource/get/?source_url=${sourceUrlParam}&data=${dataParam}`;
   const headers = getStandardPinterestHeaders({
+    zone: 'AUTH_COOKIE',
+    cookie: rawCookie,
     referer: `https://www.pinterest.com/search/pins/?q=${searchQuery}`,
     extraHeaders: {
       'x-pinterest-pws-handler': 'www/search/pins.js'
     }
   });
 
+  let res;
   try {
-    const res = await pinterestFetch(url, { headers, timeoutMs: 7000 });
+    res = await pinterestFetch(url, { zone: 'AUTH_COOKIE', cookie: rawCookie, headers, timeoutMs: 7000 });
+    if (res.status === 401 || res.status === 412) {
+      if (res.body && !res.bodyUsed) await res.body.cancel().catch(() => {});
+      const guestHeaders = getStandardPinterestHeaders({
+        zone: 'ZERO_COOKIE',
+        referer: `https://www.pinterest.com/search/pins/?q=${searchQuery}`,
+        extraHeaders: {
+          'x-pinterest-pws-handler': 'www/search/pins.js'
+        }
+      });
+      res = await pinterestFetch(url, { zone: 'ZERO_COOKIE', headers: guestHeaders, timeoutMs: 7000 });
+    }
     if (!res.ok) {
-      if (res.body) await res.body.cancel().catch(() => {});
+      if (res.body && !res.bodyUsed) await res.body.cancel().catch(() => {});
       return { success: false, error: `Pinterest returned HTTP ${res.status}` };
     }
     const data = await res.json();

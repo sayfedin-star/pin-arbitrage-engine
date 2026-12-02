@@ -251,7 +251,7 @@ function buildGitHubRunUrl(env = {}) {
 /**
  * Stage 0: Evaluates dynamic settings/schedule and emits deterministic worker matrix tasks.
  */
-export async function runNewbornFleetDispatch({ sql, parsedArgs, env = process.env, nowMs = Date.now() }) {
+async function runNewbornFleetDispatch({ sql, parsedArgs, env = process.env, nowMs = Date.now() }) {
   const githubOutputPath = env?.GITHUB_OUTPUT || null;
   const stepSummaryPath = env?.GITHUB_STEP_SUMMARY || null;
 
@@ -578,7 +578,7 @@ export async function runNewbornFleetDispatch({ sql, parsedArgs, env = process.e
 /**
  * Stage 1: Executes a single sharded or coordinator Newborn fleet worker (`db_run`, `discovery`, `watchlist_poll`, `snowball`, or `auto_cycle`).
  */
-export async function runNewbornFleetWorker({
+async function runNewbornFleetWorker({
   sql,
   parsedArgs,
   env = process.env,
@@ -765,7 +765,7 @@ export async function runNewbornFleetWorker({
 /**
  * Stage 2: Consolidates DB-backed Fleet runs (final status & authoritative counts) + Executive Telemetry Summary.
  */
-export async function runNewbornFleetConsolidate({ sql, parsedArgs = null, env = process.env, nowMs = Date.now() }) {
+async function runNewbornFleetConsolidate({ sql, parsedArgs = null, env = process.env, nowMs = Date.now() }) {
   const stepSummaryPath = env?.GITHUB_STEP_SUMMARY || null;
   const runId = parsedArgs?.runId ?? parsePositiveInt(env?.NEWBORN_RUN_ID ?? env?.RUN_ID);
   let consolidatedRun = null;
@@ -951,7 +951,7 @@ export async function runNewbornFleetConsolidate({ sql, parsedArgs = null, env =
 /**
  * Top-level injectable CLI lifecycle entry point (`runFleetLifecycle` + InstaBox Activity Lease + `sql.end()`).
  */
-export async function executeNewbornFleetCli(argv = process.argv.slice(2), options = {}) {
+async function executeNewbornFleetCli(argv = process.argv.slice(2), options = {}) {
   const env = options.env || process.env;
   const parsedArgs = parseNewbornFleetArgs(argv, env);
 

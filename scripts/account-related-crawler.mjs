@@ -18,7 +18,6 @@ import {
 } from '../src/core/pinterest/index.mjs';
 import { redactSecrets } from '../src/http/security-and-response.mjs';
 import {
-  buildZoneARelatedModulesHeaders,
   fetchRelatedModulesWithZoneA
 } from '../src/modules/newborn/cookie-router.mjs';
 import { resolveNewbornRawCookie } from '../src/modules/newborn/settings.mjs';
@@ -55,11 +54,7 @@ function parseAccountCrawlerRuntimeConfig(env = process.env, argv = process.argv
   return { targetAccountArg, targetPinIdsArg, maxPages, cleanAccount, workspaceId };
 }
 
-export function buildAccountRelatedHeaders(seedPinId, rawCookie = '') {
-  return buildZoneARelatedModulesHeaders({ pinId: seedPinId, rawCookie });
-}
-
-export async function crawlSeedPin(competitorId, seedPinId, targetUsername, options = {}) {
+async function crawlSeedPin(competitorId, seedPinId, targetUsername, options = {}) {
   const dbSql = options.sql || sql;
   const signal = options.signal || null;
   const defaultMaxPages = parseAccountCrawlerRuntimeConfig(options.env || process.env).maxPages;
@@ -125,7 +120,9 @@ export async function crawlSeedPin(competitorId, seedPinId, targetUsername, opti
         workspaceId,
         rawCookie: resolvedCookie,
         fetchImpl: options.fetchImpl,
-        dispatcher: undiciAgent,
+        dispatcher: undiciAgent
+          ? (typeof undiciAgent.getDispatcherForOrigin === 'function' ? undiciAgent.getDispatcherForOrigin(url) : undiciAgent)
+          : undefined,
         signal,
         timeoutMs: 8000
       });

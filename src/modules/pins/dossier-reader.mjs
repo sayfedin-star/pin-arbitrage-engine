@@ -379,6 +379,7 @@ async function loadRawPinDossierRows(sql, cleanPinId, snapshotLimit = 30, worksp
       SELECT
         pin_id,
         recorded_date::text AS snapshot_date,
+        is_hydrated,
         save_count,
         repin_count,
         comment_count,
@@ -1074,6 +1075,7 @@ function buildUnifiedDossier({ pin, trajectoryRows, serpRows, creatorProfile, tr
         snapshot_id: s.id ? String(s.id) : dateKey,
         snapshot_date: dateKey,
         recorded_at: updatedTs || crawlTs,
+        is_hydrated: Boolean(s.is_hydrated),
         save_count: Number(s.save_count) || 0,
         repin_count: Number(s.repin_count) || 0,
         comment_count: Number(s.comment_count) || 0,
@@ -1087,6 +1089,7 @@ function buildUnifiedDossier({ pin, trajectoryRows, serpRows, creatorProfile, tr
       });
     }
     const day = dailyMap.get(dateKey);
+    day.is_hydrated = Boolean(day.is_hydrated || s.is_hydrated);
     const isDayNewer = Boolean(crawlTs && (!day.crawled_at || new Date(crawlTs).getTime() >= new Date(day.crawled_at).getTime()));
     if (isDayNewer) {
       day.crawled_at = crawlTs;
@@ -1197,7 +1200,10 @@ function buildUnifiedDossier({ pin, trajectoryRows, serpRows, creatorProfile, tr
     return String(b.recorded_at || b.updated_at || '').localeCompare(String(a.recorded_at || a.updated_at || ''));
   });
   // Single SSOT trajectory sanitization via sanitizeDossierTrajectory (eliminates duplicate loop)
-  const sanitizedTrajHolder = sanitizeDossierTrajectory({ daily_trajectory: rawDailyTrajectory });
+  const sanitizedTrajHolder = sanitizeDossierTrajectory({
+    daily_trajectory: rawDailyTrajectory,
+    created_at_pinterest: masterRecord?.created_at_pinterest || null
+  });
   const dailyTrajectory = Array.isArray(sanitizedTrajHolder?.daily_trajectory) ? sanitizedTrajHolder.daily_trajectory : rawDailyTrajectory;
 
   const rankingKeywordsFromMem = hubSerpRows
@@ -1724,6 +1730,7 @@ export async function fetchPinTrajectory({ sql = null, hubSql = null, pinId, tim
       ? await dbSql`
           SELECT
             recorded_date::text AS snapshot_date,
+            is_hydrated,
             save_count,
             daily_save_velocity,
             daily_repin_velocity,
@@ -1732,7 +1739,8 @@ export async function fetchPinTrajectory({ sql = null, hubSql = null, pinId, tim
             comment_count,
             share_count,
             updated_at,
-            updated_at AS crawled_at
+            updated_at AS crawled_at,
+            (SELECT ump.created_at_pinterest FROM universal_master_pins ump WHERE ump.pin_id = pins_daily_metrics.pin_id) AS created_at_pinterest
           FROM pins_daily_metrics
           WHERE pin_id = ${cleanId}
             AND recorded_date >= CURRENT_DATE - MAKE_INTERVAL(days => ${parsedDays})
@@ -1741,6 +1749,7 @@ export async function fetchPinTrajectory({ sql = null, hubSql = null, pinId, tim
       : await dbSql`
           SELECT
             recorded_date::text AS snapshot_date,
+            is_hydrated,
             save_count,
             daily_save_velocity,
             daily_repin_velocity,
@@ -1749,17 +1758,31 @@ export async function fetchPinTrajectory({ sql = null, hubSql = null, pinId, tim
             comment_count,
             share_count,
             updated_at,
-            updated_at AS crawled_at
+            updated_at AS crawled_at,
+            (SELECT ump.created_at_pinterest FROM universal_master_pins ump WHERE ump.pin_id = pins_daily_metrics.pin_id) AS created_at_pinterest
           FROM pins_daily_metrics
           WHERE pin_id = ${cleanId}
           ORDER BY recorded_date ASC;
         `;
 
     const processedSnapshots = (snapshots || []).map(s => ({ ...s }));
+    const sharedCreatedAt =
+      processedSnapshots.find((s) => s?.created_at_pinterest || s?.created_at)?.created_at_pinterest ??
+      processedSnapshots.find((s) => s?.created_at)?.created_at ??
+      null;
     for (let i = 1; i < processedSnapshots.length; i++) {
       const prev = processedSnapshots[i - 1];
       const curr = processedSnapshots[i];
-      const isJump = isMultiStageHydrationJump(prev, curr);
+      const currDayMs = Date.parse(String(curr.snapshot_date || '').slice(0, 10));
+      const prevDayMs = Date.parse(String(prev.snapshot_date || '').slice(0, 10));
+      const daysDiff = (Number.isFinite(currDayMs) && Number.isFinite(prevDayMs) && currDayMs >= prevDayMs)
+        ? Math.max(1, Math.round((currDayMs - prevDayMs) / 86400000))
+        : 1;
+      const isJump = isMultiStageHydrationJump(prev, curr, {
+        prevIsHydrated: Boolean(prev.is_hydrated),
+        elapsedDays: daysDiff,
+        pinCreatedAt: curr.created_at_pinterest || prev.created_at_pinterest || sharedCreatedAt
+      });
       if (isJump) {
         curr.is_hydration_jump = true;
         curr.velocity_mode = 'hydration_amortized';

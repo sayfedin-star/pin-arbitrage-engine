@@ -5,10 +5,11 @@
 
 import { escapeSqlWildcards } from '../../utils.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
-import { fetchPinFromPinResource, sleep, randomJitterMs } from '../../core/pinterest/index.mjs';
+import { fetchPinFromPinResource, fetchPinsBatchFromPidgets, sleep, randomJitterMs } from '../../core/pinterest/index.mjs';
 import { fetchRelatedModulesWithZoneA } from '../newborn/cookie-router.mjs';
 import { extractCreatorAndLinkMeta, upsertCandidateGraphEdges } from '../related-pins/graph-writer.mjs';
-import { syncPinAcrossAllFourPillars } from '../pins/repository.mjs';
+import { ingestPinsBatch } from '../pins/repository.mjs';
+import { sanitizeVisualAnnotations } from '../../domain/pin-intelligence.mjs';
 import { normalizePinterestUsername } from '../../domain/normalizers.mjs';
 import { syncCompetitorProfile, resolveNumericCompetitorId } from './competitors-crud.mjs';
 import { syncCompetitorPins, reEvaluateCompetitorPins } from './creator-ingest.mjs';
@@ -936,44 +937,136 @@ export async function deepHarvestCreator(
     });
   }
 
-  // 4-Worker pool live metric refresh on top pins (bounded to max 25 to avoid Pinterest rate-limiting)
+  // 50-pin Pidgets-first live metric refresh + selective PinResource/get deep DNA + single batched ingestPinsBatch
   let refreshedCount = 0;
+  const DEEP_DNA_COOLDOWN_MS = 14 * 86_400_000;
   const skipPinRefresh = catalogSyncRes?.stopped_reason === 'rate_limited' || catalogSyncRes?.stopped_reason === 'circuit_breaker_open';
   const limitPins = Math.max(1, Math.min(Number(maxPinRefresh) || 20, 25));
   const archivedPins = skipPinRefresh ? [] : await sql`
-    SELECT pin_id, title, save_count AS saves, repin_count AS repins, comment_count AS comments
+    SELECT pin_id, title, save_count AS saves, repin_count AS repins, comment_count AS comments,
+           created_at_pinterest, is_hydrated, visual_annotations, metadata
     FROM universal_master_pins
     WHERE creator_username = ${cleanUsername.toLowerCase()}
     ORDER BY save_count DESC NULLS LAST
     LIMIT ${limitPins};
   `;
 
-  if (archivedPins.length > 0) {
-    const CONCURRENCY = 4;
-    let nextIdx = 0;
-    const workers = Array.from({ length: CONCURRENCY }, async () => {
-      while (nextIdx < archivedPins.length) {
-        const p = archivedPins[nextIdx++];
-        if (!p) break;
-        try {
-          const live = await fetchPinFromPinResource(p.pin_id);
-          if (live && live.saves != null && Number.isFinite(Number(live.saves)) && Number(live.saves) >= 0) {
-            // [INVARIANT: FOUR-PILLAR-SYNC-PARITY]
-            await syncPinAcrossAllFourPillars({
-              sql,
-              pinId: p.pin_id,
-              scrapedPin: live,
-              env
-            });
-            refreshedCount++;
-          }
-        } catch (err) {
-          console.warn(`[deepHarvestCreator] PinResource refresh warning for ${p.pin_id}:`, redactSecrets(err.message));
-        }
-        await sleep(randomJitterMs(50, 120));
+  if (archivedPins.length > 0 && !signal?.aborted) {
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const allPinIds = archivedPins.map((p) => String(p.pin_id));
+
+    let pidgetsMap = new Map();
+    try {
+      const batchRes = await fetchPinsBatchFromPidgets(allPinIds, {
+        ...(signal ? { signal } : {})
+      });
+      if (batchRes instanceof Map) pidgetsMap = batchRes;
+    } catch (err) {
+      console.warn(`[deepHarvestCreator] Batch Pidgets pre-pass warning for @${cleanUsername}:`, redactSecrets(err?.message || String(err)));
+    }
+
+    const batchToIngest = [];
+    const pinsNeedingDeep = [];
+    for (const p of archivedPins) {
+      const pid = String(p.pin_id);
+      const pidgetsPin = pidgetsMap.get(pid);
+      const pidgetsSaves = pidgetsPin ? (pidgetsPin.saves ?? pidgetsPin.save_count) : null;
+      const hasPidgetsMetrics = Boolean(
+        pidgetsPin &&
+        !pidgetsPin.is_missing &&
+        !pidgetsPin.is_transient_error &&
+        pidgetsPin.has_explicit_saves &&
+        pidgetsSaves != null &&
+        Number.isFinite(Number(pidgetsSaves)) &&
+        Number(pidgetsSaves) >= 0
+      );
+      const cleanAnns = sanitizeVisualAnnotations(p.visual_annotations, { maxItems: 15 });
+      const meta = p.metadata && typeof p.metadata === 'object' ? p.metadata : {};
+      const checkedMs = meta.deep_dna_checked_at ? Date.parse(String(meta.deep_dna_checked_at)) : NaN;
+      const hasFreshDeepDna = Number.isFinite(checkedMs) && checkedMs > 0 && (nowMs - checkedMs) >= 0 && (nowMs - checkedMs) < DEEP_DNA_COOLDOWN_MS;
+      const needsDeepDna = !p.created_at_pinterest || (cleanAnns.length === 0 && !hasFreshDeepDna);
+
+      if (hasPidgetsMetrics && !needsDeepDna) {
+        batchToIngest.push({
+          ...pidgetsPin,
+          pin_id: pid,
+          competitor_id: numericId || null,
+          creator_username: pidgetsPin.creator_username || cleanUsername.toLowerCase(),
+          created_at_pinterest: p.created_at_pinterest,
+          visual_annotations: cleanAnns,
+          save_count: Number(pidgetsSaves),
+          has_explicit_saves: true,
+          is_hydrated: true,
+          was_live_scraped: true,
+          metadata: meta
+        });
+      } else {
+        pinsNeedingDeep.push({ p, pid, pidgetsPin, pidgetsSaves, hasPidgetsMetrics, meta });
       }
-    });
-    await Promise.all(workers);
+    }
+
+    if (pinsNeedingDeep.length > 0 && !signal?.aborted) {
+      const CONCURRENCY = 4;
+      let nextIdx = 0;
+      const workers = Array.from({ length: Math.min(CONCURRENCY, pinsNeedingDeep.length) }, async () => {
+        while (nextIdx < pinsNeedingDeep.length) {
+          if (signal?.aborted) break;
+          const item = pinsNeedingDeep[nextIdx++];
+          if (!item) break;
+          const { p, pid, pidgetsPin, pidgetsSaves, hasPidgetsMetrics, meta } = item;
+          try {
+            const live = await fetchPinFromPinResource(pid, signal ? { signal } : undefined);
+            const liveSaves = live?.saves ?? live?.save_count;
+            const hasValidLive = Boolean(live && liveSaves != null && Number.isFinite(Number(liveSaves)) && Number(liveSaves) >= 0);
+            if (hasValidLive) {
+              const mergedMeta = {
+                ...meta,
+                ...(live.metadata && typeof live.metadata === 'object' ? live.metadata : {}),
+                deep_dna_checked_at: nowIso
+              };
+              batchToIngest.push({
+                ...live,
+                pin_id: pid,
+                competitor_id: numericId || null,
+                creator_username: live.creator_username || cleanUsername.toLowerCase(),
+                save_count: Number(liveSaves),
+                has_explicit_saves: true,
+                is_hydrated: true,
+                was_live_scraped: true,
+                metadata: mergedMeta
+              });
+            } else if (hasPidgetsMetrics) {
+              batchToIngest.push({
+                ...pidgetsPin,
+                pin_id: pid,
+                competitor_id: numericId || null,
+                creator_username: pidgetsPin.creator_username || cleanUsername.toLowerCase(),
+                created_at_pinterest: p.created_at_pinterest || null,
+                save_count: Number(pidgetsSaves),
+                has_explicit_saves: true,
+                is_hydrated: true,
+                was_live_scraped: true,
+                metadata: live ? { ...meta, deep_dna_checked_at: nowIso } : meta
+              });
+            }
+          } catch (err) {
+            console.warn(`[deepHarvestCreator] PinResource refresh warning for ${pid}:`, redactSecrets(err.message));
+          }
+          await sleep(randomJitterMs(50, 120));
+        }
+      });
+      await Promise.all(workers);
+    }
+
+    if (batchToIngest.length > 0) {
+      await ingestPinsBatch(sql, batchToIngest, {
+        pillar: 'creator_hub',
+        creator_username: cleanUsername.toLowerCase(),
+        ...(numericId ? { competitor_id: numericId } : {})
+      });
+      refreshedCount = batchToIngest.length;
+    }
   }
 
   const qualifiedCount = catalogSyncRes?.qualified_archived ?? catalogSyncRes?.qualified ?? 0;

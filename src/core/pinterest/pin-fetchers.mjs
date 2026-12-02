@@ -1,16 +1,15 @@
 /**
  * src/core/pinterest/pin-fetchers.mjs
  *
- * Strict Guest Scraping, Hybrid PinResource Fallback, and Batch Pidgets Ingestion.
+ * Strict Zero-Cookie Scraping, PinResource-Primary Hybrid Fetcher, and Batch Pidgets Ingestion.
  *
- * // [INVARIANT: STRICT-GUEST-SCRAPING] Unauthenticated guest session headers (NO LOGGED-IN COOKIES)
+ * // [INVARIANT: STRICT-GUEST-SCRAPING] Zero-cookie guest session headers (NO LOGGED-IN COOKIES)
  */
 
 import {
   PINTEREST_PAGE_HEADERS,
   getPinterestXhrHeaders,
   sleep,
-  exponentialBackoffWithFullJitter,
   getDefaultDispatcher,
   globalPidgetsCircuitBreaker,
   pinterestFetch,
@@ -25,8 +24,168 @@ import {
 import { formatPin } from './pin-formatter.mjs';
 import { extractPinData } from './pin-html-extractor.mjs';
 
+function attachPinExplicitFlagsAndStructure(formattedPin, rawPin = null) {
+  if (!formattedPin || typeof formattedPin !== 'object') return formattedPin;
+  formattedPin._has_explicit_saves = Boolean(formattedPin.has_explicit_saves);
+  formattedPin._has_explicit_repins = Boolean(formattedPin.has_explicit_repins);
+
+  if (formattedPin.pinner_username === undefined) {
+    formattedPin.pinner_username = formattedPin.pinner?.username || formattedPin.creator_username || null;
+  }
+  if (formattedPin.origin_creator_username === undefined) {
+    formattedPin.origin_creator_username = formattedPin.origin_pinner?.username || null;
+  }
+  if (formattedPin.is_linkless === undefined) {
+    formattedPin.is_linkless = Boolean(formattedPin.is_go_linkless || !formattedPin.link);
+  }
+  if (rawPin && typeof rawPin === 'object') {
+    const rawRootId = rawPin.root_pin_id || rawPin.origin_pin?.id || rawPin.originPin?.id || null;
+    if (!formattedPin.root_pin_id && rawRootId) {
+      formattedPin.root_pin_id = String(rawRootId).trim() || null;
+    }
+    if (!formattedPin.upload_provenance && rawPin.upload_provenance) {
+      formattedPin.upload_provenance = String(rawPin.upload_provenance);
+    }
+    if (formattedPin.has_ai_disclosure === undefined) {
+      formattedPin.has_ai_disclosure = Boolean(
+        rawPin.has_ai_disclosure ||
+        rawPin.hasAiDisclosure ||
+        rawPin.is_ai_generated ||
+        rawPin.ai_generated ||
+        rawPin.pin_join?.ai_generated ||
+        rawPin.pinJoin?.aiGenerated
+      );
+    }
+  } else if (formattedPin.has_ai_disclosure === undefined) {
+    formattedPin.has_ai_disclosure = false;
+  }
+
+  return formattedPin;
+}
+
+function mergeStage1StructuralWithSsrMetrics(stage1Pin, ssrPin) {
+  if (!stage1Pin) return ssrPin;
+  if (!ssrPin) return stage1Pin;
+
+  const pickSaves = () => {
+    const s1 = stage1Pin.saves ?? stage1Pin.save_count;
+    const s2 = ssrPin.saves ?? ssrPin.save_count;
+    if (s1 !== null && s1 !== undefined && s2 !== null && s2 !== undefined) {
+      return Math.max(Number(s1), Number(s2));
+    }
+    if (s2 !== null && s2 !== undefined) return Number(s2);
+    if (s1 !== null && s1 !== undefined) return Number(s1);
+    return null;
+  };
+
+  const pickRepins = () => {
+    const r1 = stage1Pin.repins ?? stage1Pin.repin_count;
+    const r2 = ssrPin.repins ?? ssrPin.repin_count;
+    if (r1 !== null && r1 !== undefined && r2 !== null && r2 !== undefined) {
+      return Math.max(Number(r1), Number(r2));
+    }
+    if (r2 !== null && r2 !== undefined) return Number(r2);
+    if (r1 !== null && r1 !== undefined) return Number(r1);
+    return null;
+  };
+
+  const mergedSaves = pickSaves();
+  const mergedRepins = pickRepins();
+  const hasExplicitSaves = Boolean(
+    stage1Pin.has_explicit_saves ||
+    stage1Pin._has_explicit_saves ||
+    ssrPin.has_explicit_saves ||
+    ssrPin._has_explicit_saves ||
+    mergedSaves !== null
+  );
+  const hasExplicitRepins = Boolean(
+    stage1Pin.has_explicit_repins ||
+    stage1Pin._has_explicit_repins ||
+    ssrPin.has_explicit_repins ||
+    ssrPin._has_explicit_repins ||
+    mergedRepins !== null
+  );
+
+  const stage1HasLinkedAnns = Boolean(
+    stage1Pin.has_linked_annotations ||
+    (Array.isArray(stage1Pin.annotations_with_links) && stage1Pin.annotations_with_links.length > 0)
+  );
+  const useStage1Annotations = Boolean(
+    Array.isArray(stage1Pin.annotations) &&
+    stage1Pin.annotations.length > 0 &&
+    (stage1HasLinkedAnns || !Array.isArray(ssrPin.annotations) || ssrPin.annotations.length === 0)
+  );
+  const annotations = useStage1Annotations ? stage1Pin.annotations : (ssrPin.annotations || stage1Pin.annotations || []);
+  const annotationsWithLinks = useStage1Annotations
+    ? (stage1Pin.annotations_with_links || [])
+    : (ssrPin.annotations_with_links?.length ? ssrPin.annotations_with_links : (stage1Pin.annotations_with_links || []));
+
+  const genericMethods = new Set(['unhydrated_stub', 'pinterest_platform', 'organic_pin', '']);
+  const stage1Method = String(stage1Pin.creation_method || stage1Pin.method || '');
+  const ssrMethod = String(ssrPin.creation_method || ssrPin.method || '');
+  const creationMethod = !genericMethods.has(stage1Method)
+    ? stage1Method
+    : (!genericMethods.has(ssrMethod) ? ssrMethod : (stage1Method || ssrMethod || 'pinterest_platform'));
+
+  const isLinkless = Boolean(
+    stage1Pin.is_linkless ?? stage1Pin.is_go_linkless ?? ssrPin.is_linkless ?? ssrPin.is_go_linkless ?? false
+  );
+  const mergedIsRepin = Boolean(stage1Pin.is_repin || ssrPin.is_repin);
+  const mergedHasExplicitRepinFlag = Boolean(
+    stage1Pin.has_explicit_repin_flag ||
+    ssrPin.has_explicit_repin_flag ||
+    mergedIsRepin
+  );
+  const mergedRootPinId = stage1Pin.root_pin_id || ssrPin.root_pin_id || null;
+  const mergedRootAgeVerified = mergedIsRepin
+    ? Boolean((stage1Pin.root_age_verified === true || ssrPin.root_age_verified === true) && mergedRootPinId)
+    : Boolean(stage1Pin.root_age_verified === true || ssrPin.root_age_verified === true);
+
+  const merged = {
+    ...stage1Pin,
+    ...ssrPin,
+    annotations,
+    annotations_with_links: annotationsWithLinks,
+    has_linked_annotations: Boolean(stage1HasLinkedAnns || ssrPin.has_linked_annotations || annotationsWithLinks.length > 0),
+    tags: annotations.map((a) => (typeof a === 'string' ? a : a?.name)).filter(Boolean),
+    canonical_pin_id: stage1Pin.canonical_pin_id || ssrPin.canonical_pin_id || null,
+    root_pin_id: mergedRootPinId,
+    root_age_verified: mergedRootAgeVerified,
+    upload_provenance: stage1Pin.upload_provenance || ssrPin.upload_provenance || undefined,
+    creation_method: creationMethod,
+    method: creationMethod,
+    seo_noindex_reason: stage1Pin.seo_noindex_reason ?? ssrPin.seo_noindex_reason ?? null,
+    pinner_username: stage1Pin.pinner_username || stage1Pin.pinner?.username || ssrPin.pinner_username || ssrPin.pinner?.username || null,
+    origin_creator_username: stage1Pin.origin_creator_username || stage1Pin.origin_pinner?.username || ssrPin.origin_creator_username || ssrPin.origin_pinner?.username || null,
+    board_url: stage1Pin.board_url || ssrPin.board_url || null,
+    board_order_modified_at: stage1Pin.board_order_modified_at || ssrPin.board_order_modified_at || null,
+    is_repin: mergedIsRepin,
+    has_explicit_repin_flag: mergedHasExplicitRepinFlag,
+    is_linkless: isLinkless,
+    is_go_linkless: Boolean(stage1Pin.is_go_linkless || ssrPin.is_go_linkless || isLinkless),
+    is_carousel: Boolean(stage1Pin.is_carousel || ssrPin.is_carousel),
+    has_ai_disclosure: Boolean(stage1Pin.has_ai_disclosure || ssrPin.has_ai_disclosure),
+    created_at: stage1Pin.created_at || ssrPin.created_at || null,
+    created_at_pinterest: stage1Pin.created_at_pinterest || ssrPin.created_at_pinterest || null,
+    saves: mergedSaves,
+    save_count: mergedSaves,
+    has_explicit_saves: hasExplicitSaves,
+    _has_explicit_saves: hasExplicitSaves,
+    repins: mergedRepins,
+    repin_count: mergedRepins,
+    has_explicit_repins: hasExplicitRepins,
+    _has_explicit_repins: hasExplicitRepins,
+    comments: Math.max(Number(ssrPin.comments || 0), Number(stage1Pin.comments || 0)),
+    comment_count: Math.max(Number(ssrPin.comment_count || ssrPin.comments || 0), Number(stage1Pin.comment_count || stage1Pin.comments || 0)),
+    share_count: Math.max(Number(ssrPin.share_count || 0), Number(stage1Pin.share_count || 0)),
+    reaction_count: Math.max(Number(ssrPin.reaction_count || 0), Number(stage1Pin.reaction_count || 0))
+  };
+
+  return merged;
+}
+
 /**
- * Fetch single pin via PinResource/get/?data=... endpoint.
+ * Fetch single pin via PinResource/get/?data=... endpoint (strict ZERO_COOKIE).
  * Supports both (pinId, options) and (pinId, dispatcher, returnEnvelope) calling conventions.
  *
  * @param {string} pinId
@@ -49,16 +208,15 @@ export async function fetchPinFromPinResource(pinId, dispatcherOrOptions = null,
       Object.keys(dispatcherOrOptions).length === 0
     )
   );
-  const actualDispatcher = isOptionsObj
-    ? (dispatcherOrOptions.dispatcher || getDefaultDispatcher())
-    : (dispatcherOrOptions || getDefaultDispatcher());
   const timeoutMs = (isOptionsObj && dispatcherOrOptions.timeoutMs) ? dispatcherOrOptions.timeoutMs : 10000;
   const signal = isOptionsObj ? dispatcherOrOptions.signal : undefined;
   const shouldReturnEnvelope = Boolean(returnEnvelope || (isOptionsObj && dispatcherOrOptions.returnEnvelope));
+  const hasExplicitBreaker = Boolean(isOptionsObj && 'circuitBreaker' in dispatcherOrOptions);
+  const explicitBreaker = hasExplicitBreaker ? dispatcherOrOptions.circuitBreaker : undefined;
 
   if (!cleanId) {
     return shouldReturnEnvelope
-      ? { ok: false, status: 400, pin: null, rate_limited: false, is_transient_error: false, confirmed_deleted: false }
+      ? { ok: false, status: 400, pin: null, data: null, rate_limited: false, is_transient_error: false, confirmed_deleted: false }
       : null;
   }
 
@@ -71,10 +229,14 @@ export async function fetchPinFromPinResource(pinId, dispatcherOrOptions = null,
   }));
   const sourceUrl = encodeURIComponent(`/pin/${cleanId}/`);
   const url = `https://www.pinterest.com/resource/PinResource/get/?source_url=${sourceUrl}&data=${dataParam}`;
+  const actualDispatcher = isOptionsObj
+    ? (dispatcherOrOptions.dispatcher || getDefaultDispatcher(url))
+    : (dispatcherOrOptions || getDefaultDispatcher(url));
 
   const headers = getPinterestXhrHeaders('', '', {
     sourceUrl: `/pin/${cleanId}/`,
-    handler: 'www/pin/[id].js'
+    handler: 'www/pin/[id].js',
+    zone: 'ZERO_COOKIE'
   });
 
   let formattedPin = null;
@@ -86,17 +248,18 @@ export async function fetchPinFromPinResource(pinId, dispatcherOrOptions = null,
   try {
     const res = await pinterestFetch(url, {
       headers,
+      zone: 'ZERO_COOKIE',
       timeoutMs,
       signal,
       dispatcher: actualDispatcher,
-      ...(isOptionsObj && dispatcherOrOptions.circuitBreaker ? { circuitBreaker: dispatcherOrOptions.circuitBreaker } : {})
+      ...(hasExplicitBreaker ? { circuitBreaker: explicitBreaker } : {})
     });
     httpStatus = res.status;
     if (res.ok) {
       const body = await res.json();
       const pinData = body?.resource_response?.data;
       if (pinData) {
-        formattedPin = formatPin(pinData);
+        formattedPin = attachPinExplicitFlagsAndStructure(formatPin(pinData), pinData);
       } else {
         const apiHttpStatus = Number(body?.resource_response?.http_status || 0);
         if (apiHttpStatus === 404 || apiHttpStatus === 410) {
@@ -127,6 +290,9 @@ export async function fetchPinFromPinResource(pinId, dispatcherOrOptions = null,
         ok: true,
         status: 200,
         pin: formattedPin,
+        data: formattedPin,
+        fastPath: true,
+        pinResourceChecked: true,
         rate_limited: false,
         is_transient_error: false,
         confirmed_deleted: false
@@ -144,6 +310,7 @@ export async function fetchPinFromPinResource(pinId, dispatcherOrOptions = null,
       ok: false,
       status: isRateLimited && httpStatus === 0 ? 429 : httpStatus,
       pin: null,
+      data: null,
       retryAfter,
       rate_limited: isRateLimited,
       is_transient_error: isTransient,
@@ -155,7 +322,7 @@ export async function fetchPinFromPinResource(pinId, dispatcherOrOptions = null,
 }
 
 /**
- * Batch 50-Pin Pidgets Ingestion Client
+ * Batch 50-Pin Pidgets Ingestion Client (strict ZERO_COOKIE).
  * Slices arbitrary pin IDs into chunks of at most 50 IDs and queries widgets.pinterest.com/v3/pidgets/pins/info/
  * Delivers 50 hydrated pins in a single subrequest (<550ms, 98% subrequest reduction).
  *
@@ -164,11 +331,10 @@ export async function fetchPinFromPinResource(pinId, dispatcherOrOptions = null,
  * @returns {Promise<Map<string, object> & { ok: boolean, failedChunks: number, rateLimited: boolean, pins: Array<object> }>}
  */
 export async function fetchPinsBatchFromPidgets(pinIds = [], options = {}) {
-  const dispatcher = options.dispatcher || getDefaultDispatcher();
   const timeoutMs = options.timeoutMs || 8000;
   const concurrency = Math.max(1, Math.min(8, Number(options.concurrency) || 5));
   const interChunkDelayMs = options.sleepMs !== undefined ? Math.max(0, Number(options.sleepMs) || 0) : 50;
-  const pidgetsBreaker = options.circuitBreaker || globalPidgetsCircuitBreaker;
+  const pidgetsBreaker = options.circuitBreaker !== undefined ? options.circuitBreaker : globalPidgetsCircuitBreaker;
 
   const validIds = Array.from(new Set(
     (Array.isArray(pinIds) ? pinIds : [pinIds])
@@ -244,10 +410,12 @@ export async function fetchPinsBatchFromPidgets(pinIds = [], options = {}) {
       }
 
       const endpoint = `https://widgets.pinterest.com/v3/pidgets/pins/info/?pin_ids=${slice.join(',')}`;
+      const dispatcher = options.dispatcher || getDefaultDispatcher(endpoint);
 
       try {
         const res = await pinterestFetch(endpoint, {
           headers: reqHeaders,
+          zone: 'ZERO_COOKIE',
           timeoutMs,
           signal: options.signal,
           circuitBreaker: pidgetsBreaker,
@@ -393,197 +561,231 @@ export async function fetchPinsBatchFromPidgets(pinIds = [], options = {}) {
   return resultsMap;
 }
 
-export async function fetchPinHybrid(pinId, { isTelemetryOnly = false, cookie = null, dispatcher = null, timeoutMs = 10000, signal = undefined } = {}) {
-  const actualDispatcher = dispatcher || getDefaultDispatcher();
-  const isNumericSnowflake = /^\d{10,30}$/.test(String(pinId || '').trim());
-  if (isTelemetryOnly && isNumericSnowflake) {
-    const fastRes = await fetchPinFromPinResource(pinId, { dispatcher: actualDispatcher, timeoutMs, signal, returnEnvelope: true });
-    if (fastRes && (fastRes.status === 429 || fastRes.rate_limited || fastRes.is_transient_error)) {
-      return fastRes;
-    }
-    if (fastRes && fastRes.confirmed_deleted) {
-      return fastRes;
-    }
-    if (fastRes && fastRes.ok && fastRes.pin) {
-      const p = fastRes.pin;
-      const hasValidSaves = (p.saves || 0) > 0 || Boolean(p.has_explicit_saves);
+/**
+ * PinResource-Primary Hybrid Pin Fetcher (strict ZERO_COOKIE).
+ * 1. Lightweight PinResource/get runs PRIMARY (1 request when explicit metrics exist, or on 404/429/403/5xx).
+ * 2. SSR HTML (`fetchPinFromPinterest`) runs ONCE strictly as fallback when PinResource/get lacks explicit metrics,
+ *    merging Stage 1 structural fields with SSR HTML metrics.
+ */
+export async function fetchPinHybrid(
+  pinId,
+  {
+    isTelemetryOnly: _isTelemetryOnly = false,
+    cookie: _cookie = null,
+    dispatcher = null,
+    timeoutMs = 10000,
+    signal = undefined,
+    circuitBreaker = undefined
+  } = {}
+) {
+  const cleanId = String(pinId || '').trim();
+  if (!cleanId || cleanId.startsWith('-') || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{9,127}$/.test(cleanId)) {
+    return {
+      ok: false,
+      status: 400,
+      pin: null,
+      data: null,
+      confirmed_deleted: false,
+      rate_limited: false,
+      is_transient_error: false,
+      error: 'invalid_pin_id'
+    };
+  }
 
-      if (hasValidSaves) {
-        return fastRes;
-      }
+  const actualDispatcher = dispatcher || getDefaultDispatcher(`https://www.pinterest.com/pin/${cleanId}/`);
+  const breakerOpt = circuitBreaker !== undefined ? { circuitBreaker } : {};
+  const isNumericSnowflake = /^\d{10,30}$/.test(cleanId);
 
-      const ssrRes = await fetchPinFromPinterest(pinId, cookie, { dispatcher: actualDispatcher, timeoutMs, signal });
-      if (ssrRes && ssrRes.ok && ssrRes.pin) {
-        if (p.saves !== null && p.saves !== undefined) {
-          ssrRes.pin.saves = (ssrRes.pin.saves !== null && ssrRes.pin.saves !== undefined)
-            ? Math.max(Number(ssrRes.pin.saves), Number(p.saves))
-            : Number(p.saves);
-          ssrRes.pin.save_count = ssrRes.pin.saves;
-          if (p.has_explicit_saves || Number(p.saves) > 0) ssrRes.pin.has_explicit_saves = true;
-        }
-        if (p.repins !== null && p.repins !== undefined) {
-          ssrRes.pin.repins = (ssrRes.pin.repins !== null && ssrRes.pin.repins !== undefined)
-            ? Math.max(Number(ssrRes.pin.repins), Number(p.repins))
-            : Number(p.repins);
-          ssrRes.pin.repin_count = ssrRes.pin.repins;
-          if (p.has_explicit_repins || Number(p.repins) > 0) ssrRes.pin.has_explicit_repins = true;
-        }
-        return ssrRes;
-      }
-      return fastRes;
+  let stage1Pin = null;
+  if (isNumericSnowflake) {
+    const env = await fetchPinFromPinResource(cleanId, {
+      returnEnvelope: true,
+      dispatcher: actualDispatcher,
+      timeoutMs,
+      signal,
+      ...breakerOpt
+    });
+
+    if (env && (env.status === 404 || env.status === 410 || env.confirmed_deleted)) {
+      const deadStatus = env.status === 410 ? 410 : 404;
+      return {
+        ok: false,
+        status: deadStatus,
+        pin: null,
+        data: null,
+        confirmed_deleted: true,
+        rate_limited: false,
+        is_transient_error: false,
+        error: env.error || `HTTP ${deadStatus}`
+      };
+    }
+
+    if (env && (env.status === 429 || env.rate_limited || env.status === 403 || env.status >= 500)) {
+      const errStatus = env.status || (env.rate_limited ? 429 : 500);
+      return {
+        ok: false,
+        status: errStatus,
+        pin: null,
+        data: null,
+        rate_limited: Boolean(errStatus === 429 || env.rate_limited),
+        is_transient_error: true,
+        confirmed_deleted: false,
+        ...(env.retryAfter !== undefined ? { retryAfter: env.retryAfter } : {}),
+        error: env.error || `HTTP ${errStatus}`
+      };
+    }
+
+    stage1Pin = env?.pin || env?.data || null;
+    if (
+      env?.ok &&
+      stage1Pin &&
+      (stage1Pin.has_explicit_saves || stage1Pin._has_explicit_saves || stage1Pin.has_explicit_repins || stage1Pin._has_explicit_repins)
+    ) {
+      return {
+        ok: true,
+        status: 200,
+        pin: stage1Pin,
+        data: stage1Pin,
+        fastPath: true,
+        pinResourceChecked: true,
+        rate_limited: false,
+        is_transient_error: false,
+        confirmed_deleted: false
+      };
+    }
+
+    if (signal?.aborted) {
+      return {
+        ok: false,
+        status: 0,
+        pin: null,
+        data: null,
+        rate_limited: false,
+        is_transient_error: true,
+        confirmed_deleted: false,
+        error: 'aborted'
+      };
     }
   }
-  return await fetchPinFromPinterest(pinId, cookie, { dispatcher: actualDispatcher, timeoutMs, signal });
+
+  // Fallback ONCE to zero-cookie SSR HTML only when PinResource lacked explicit metrics (or non-numeric pinId)
+  const ssrRes = await fetchPinFromPinterest(cleanId, {
+    dispatcher: actualDispatcher,
+    timeoutMs,
+    signal,
+    ...breakerOpt
+  });
+
+  if (ssrRes?.ok && ssrRes.pin) {
+    const merged = mergeStage1StructuralWithSsrMetrics(stage1Pin, ssrRes.pin);
+    return {
+      ok: true,
+      status: 200,
+      pin: merged,
+      data: merged,
+      fastPath: false,
+      pinResourceChecked: isNumericSnowflake,
+      rate_limited: false,
+      is_transient_error: false,
+      confirmed_deleted: false
+    };
+  }
+
+  if (stage1Pin) {
+    return {
+      ok: true,
+      status: 200,
+      pin: stage1Pin,
+      data: stage1Pin,
+      fastPath: true,
+      pinResourceChecked: true,
+      rate_limited: false,
+      is_transient_error: false,
+      confirmed_deleted: false
+    };
+  }
+
+  return {
+    ...(ssrRes || { ok: false, status: 0, error: 'pin_fetch_failed' }),
+    pin: null,
+    data: null,
+    confirmed_deleted: Boolean(ssrRes?.confirmed_deleted),
+    rate_limited: Boolean(ssrRes?.rate_limited || ssrRes?.status === 429)
+  };
 }
 
-// [INVARIANT: STRICT-GUEST-SCRAPING] Unauthenticated guest session headers (NO LOGGED-IN COOKIES)
+// [INVARIANT: STRICT-GUEST-SCRAPING] Single-request zero-cookie SSR HTML fetcher (zero retry bounce)
 export async function fetchPinFromPinterest(pinId, cookieOrOptions = null, maybeOptions = {}) {
   try {
     const cleanId = String(pinId || '').trim();
     if (!cleanId || cleanId.startsWith('-') || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{9,127}$/.test(cleanId)) {
-      return { ok: false, status: 400, error: 'invalid_pin_id' };
+      return { ok: false, status: 400, pin: null, data: null, confirmed_deleted: false, error: 'invalid_pin_id' };
     }
     const opts = (typeof cookieOrOptions === 'object' && cookieOrOptions !== null)
       ? cookieOrOptions
       : (maybeOptions || {});
-    const dispatcher = opts.dispatcher || getDefaultDispatcher();
+    const url = `https://www.pinterest.com/pin/${cleanId}/`;
+    const dispatcher = opts.dispatcher || getDefaultDispatcher(url);
     const timeoutMs = opts.timeoutMs || 10000;
     const signal = opts.signal;
+    const hasExplicitBreaker = 'circuitBreaker' in opts;
 
-    let cookieStr = (typeof cookieOrOptions === 'string') ? cookieOrOptions : (opts.cookie || '');
-    if (cookieStr) {
-      cookieStr = cookieStr.replace(/(?:^|;\s*)_auth=1(?:;|$)/gi, '; ').trim().replace(/^;\s*|;\s*$/g, '');
-    }
-    const headers = { ...PINTEREST_PAGE_HEADERS };
-    if (cookieStr && opts.allowGuestCookie === true && !cookieStr.includes('_auth=1')) {
-      headers['Cookie'] = cookieStr;
-    }
-
-    const url = `https://www.pinterest.com/pin/${cleanId}/`;
-    let res = null;
-    let lastFetchErr = null;
-    const maxAttempts = 3;
-
-    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-      try {
-        res = await pinterestFetch(url, {
-          headers,
-          redirect: 'follow',
-          timeoutMs,
-          signal,
-          dispatcher
-        });
-        lastFetchErr = null;
-        break;
-      } catch (err) {
-        lastFetchErr = err;
-        const isTimeout = err.name === 'TimeoutError' || err.name === 'AbortError' || err.code === 'ETIMEDOUT' || String(err.message || '').toLowerCase().includes('timeout');
-        if (isTimeout && attempt < maxAttempts && !signal?.aborted) {
-          const delay = exponentialBackoffWithFullJitter(attempt, 1500, 3500);
-          await sleep(delay);
-          continue;
-        }
-        break;
-      }
-    }
-
-    if (!res && lastFetchErr) {
-      const fallbackEnv = await fetchPinFromPinResource(cleanId, { dispatcher, timeoutMs, signal, returnEnvelope: true });
-      if (fallbackEnv?.ok && fallbackEnv.pin) return { ok: true, pin: fallbackEnv.pin, fastPath: true };
-      return {
-        ok: false,
-        status: fallbackEnv?.status || 0,
-        rate_limited: Boolean(fallbackEnv?.rate_limited),
-        is_transient_error: true,
-        error: lastFetchErr.message
-      };
-    }
-
-    if (res.status === 401 || res.status === 403 || res.status === 429 || res.status === 502 || res.status === 503 || res.status === 504) {
-      if (res.body) await res.body.cancel().catch(() => {});
-      let retryDelay = exponentialBackoffWithFullJitter(1, 1500, 3500);
-      if (res.status === 429) {
-        const retrySec = parseRetryAfterSeconds(res.headers.get('retry-after'), 3);
-        if (retrySec > 15) {
-          const fallbackEnv = await fetchPinFromPinResource(cleanId, { dispatcher, timeoutMs, signal, returnEnvelope: true });
-          if (fallbackEnv?.ok && fallbackEnv.pin) return { ok: true, pin: fallbackEnv.pin, fastPath: true };
-          return { ok: false, status: 429, rate_limited: true, is_transient_error: true, retryAfter: retrySec };
-        }
-        retryDelay = Math.min(Math.max(retryDelay, retrySec * 1000), 4000);
-      }
-      await sleep(retryDelay);
-      res = await pinterestFetch(url, { headers, redirect: 'follow', timeoutMs, signal, dispatcher });
-    }
+    const res = await pinterestFetch(url, {
+      headers: { ...PINTEREST_PAGE_HEADERS },
+      zone: 'ZERO_COOKIE',
+      redirect: 'follow',
+      timeoutMs,
+      signal,
+      dispatcher,
+      ...(hasExplicitBreaker ? { circuitBreaker: opts.circuitBreaker } : {})
+    });
 
     if (!res.ok) {
       if (res.body) await res.body.cancel().catch(() => {});
       if (res.status === 404 || res.status === 410) {
-        return { ok: false, status: res.status, confirmed_deleted: true, is_transient_error: false };
+        return {
+          ok: false,
+          status: res.status,
+          pin: null,
+          data: null,
+          confirmed_deleted: true,
+          rate_limited: false,
+          is_transient_error: false,
+          error: `HTTP ${res.status}`
+        };
       }
-      const fallbackEnv = await fetchPinFromPinResource(cleanId, { dispatcher, timeoutMs, signal, returnEnvelope: true });
-      if (fallbackEnv?.ok && fallbackEnv.pin) return { ok: true, pin: fallbackEnv.pin, fastPath: true };
-
-      const resRetryAfter = res.status === 429 ? parseRetryAfterSeconds(res.headers.get('retry-after'), 15) : undefined;
+      const resRetryAfter = res.status === 429 ? parseRetryAfterSeconds(res.headers?.get?.('retry-after'), 15) : undefined;
       return {
         ok: false,
         status: res.status,
+        pin: null,
+        data: null,
+        confirmed_deleted: false,
         rate_limited: res.status === 429,
         is_transient_error: res.status === 429 || res.status === 403 || res.status >= 500,
-        retryAfter: resRetryAfter
+        ...(resRetryAfter !== undefined ? { retryAfter: resRetryAfter } : {}),
+        error: `HTTP ${res.status}`
       };
     }
 
     const html = await res.text();
-    let parsed = extractPinData(html, pinId);
-    let pinResourceAttempted = false;
-
-    const needsPinResourceFallback = !parsed || !parsed.has_explicit_saves;
-    if (needsPinResourceFallback) {
-      pinResourceAttempted = true;
-      const fallbackPin = await fetchPinFromPinResource(cleanId, { dispatcher, timeoutMs, signal });
-      if (fallbackPin && (fallbackPin.has_explicit_saves || fallbackPin.saves > 0 || fallbackPin.repins > 0)) {
-        if (!parsed) {
-          parsed = fallbackPin;
-        } else {
-          const authenticMethod = (fallbackPin?.method && fallbackPin.method !== 'pinterest_platform')
-            ? fallbackPin.method
-            : (parsed.method || fallbackPin?.method || 'pinterest_platform');
-
-          const mergedSaves = (parsed.saves !== null && parsed.saves !== undefined)
-            ? ((fallbackPin.saves !== null && fallbackPin.saves !== undefined) ? Math.max(Number(parsed.saves), Number(fallbackPin.saves)) : Number(parsed.saves))
-            : ((fallbackPin.saves !== null && fallbackPin.saves !== undefined) ? Number(fallbackPin.saves) : null);
-
-          const mergedRepins = (parsed.repins !== null && parsed.repins !== undefined)
-            ? ((fallbackPin.repins !== null && fallbackPin.repins !== undefined) ? Math.max(Number(parsed.repins), Number(fallbackPin.repins)) : Number(parsed.repins))
-            : ((fallbackPin.repins !== null && fallbackPin.repins !== undefined) ? Number(fallbackPin.repins) : null);
-
-          parsed = {
-            ...fallbackPin,
-            ...parsed,
-            method: authenticMethod,
-            creation_method: authenticMethod,
-            canonical_pin_id: parsed.canonical_pin_id || fallbackPin.canonical_pin_id || null,
-            saves: mergedSaves,
-            save_count: mergedSaves,
-            repins: mergedRepins,
-            repin_count: mergedRepins,
-            comments: Math.max(Number(parsed.comments || 0), Number(fallbackPin.comments || 0)),
-            has_explicit_saves: Boolean(parsed.has_explicit_saves || fallbackPin.has_explicit_saves || (fallbackPin.saves !== null && fallbackPin.saves > 0)),
-            has_explicit_repins: Boolean(parsed.has_explicit_repins || fallbackPin.has_explicit_repins || (fallbackPin.repins !== null && fallbackPin.repins > 0))
-          };
-        }
-      }
+    const parsed = attachPinExplicitFlagsAndStructure(extractPinData(html, cleanId));
+    if (parsed) {
+      return { ok: true, status: 200, pin: parsed, data: parsed };
     }
 
-    if (parsed) return { ok: true, pin: parsed };
-
-    if (!pinResourceAttempted) {
-      const fallbackPin = await fetchPinFromPinResource(cleanId, { dispatcher, timeoutMs, signal });
-      if (fallbackPin) return { ok: true, pin: fallbackPin, fastPath: true };
-    }
-
-    return { ok: false, status: 200, error: 'parse_failed' };
+    return { ok: false, status: 200, pin: null, data: null, confirmed_deleted: false, error: 'parse_failed' };
   } catch (err) {
-    return { ok: false, is_transient_error: true, error: err.message };
+    const isBreakerOpen = err?.code === 'CIRCUIT_BREAKER_OPEN';
+    return {
+      ok: false,
+      status: isBreakerOpen ? 429 : (Number(err?.status) || 0),
+      pin: null,
+      data: null,
+      rate_limited: isBreakerOpen,
+      is_transient_error: true,
+      confirmed_deleted: false,
+      error: err.message
+    };
   }
 }

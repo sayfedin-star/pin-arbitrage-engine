@@ -597,6 +597,57 @@ export function formatPin(pin) {
     canonicalIdFromSeoUrl ||
     null
   );
+  const originPinIdRaw = String(pin.origin_pin?.id ?? pin.originPin?.id ?? '').trim();
+  const originPinId = NUMERIC_PIN_ID_REGEX.test(originPinIdRaw) ? originPinIdRaw : null;
+  const pinnerUsername = safeString(
+    pin.pinner?.username ||
+    pin.creator?.username ||
+    pin.creator_username ||
+    pin.closeupUnifiedAttribution?.username ||
+    ''
+  );
+  const originPinnerUsername = safeString(
+    pin.originPinner?.username ||
+    pin.origin_pinner?.username ||
+    pin.origin_creator_username ||
+    ''
+  );
+  const nativeCreatorUsername = safeString(
+    pin.native_creator?.username ||
+    pin.nativeCreator?.username ||
+    ''
+  );
+  const effectiveOriginUsername = originPinnerUsername || nativeCreatorUsername;
+  const hasDistinctOriginPin = Boolean(originPinId && originPinId !== String(pinId));
+  const hasDistinctOriginUser = Boolean(
+    effectiveOriginUsername &&
+    pinnerUsername &&
+    effectiveOriginUsername.toLowerCase() !== pinnerUsername.toLowerCase()
+  );
+  const hasDistinctCanonical = Boolean(resolvedCanonicalPinId && String(resolvedCanonicalPinId) !== String(pinId));
+  const isRepin = Boolean(
+    pin.is_repin === true ||
+    pin.isRepin === true ||
+    hasDistinctOriginPin ||
+    hasDistinctOriginUser
+  );
+  const hasExplicitNonRepin = Boolean(
+    (pin.is_repin === false || pin.isRepin === false) &&
+    !isRepin &&
+    !hasDistinctCanonical
+  );
+  const isOriginalVerifiedPin = Boolean(createdAtPinterest && hasExplicitNonRepin);
+  const resolvedRootPinId = isOriginalVerifiedPin
+    ? String(pinId)
+    : (originPinId || (resolvedCanonicalPinId ? String(resolvedCanonicalPinId) : null));
+  const resolvedRootAgeVerified = isOriginalVerifiedPin
+    ? true
+    : Boolean(pin.root_age_verified === true);
+  const hasExplicitRepinFlag = Boolean(
+    typeof pin.is_repin === 'boolean' ||
+    typeof pin.isRepin === 'boolean' ||
+    isRepin
+  );
 
   return {
     pin_id: pinId,
@@ -666,7 +717,10 @@ export function formatPin(pin) {
     annotations_with_links: annotationsWithLinks,
     has_linked_annotations: hasLinkedAnnotations,
     tags: annotations.map(a => a.name),
-    is_repin: Boolean(pin.is_repin ?? pin.isRepin ?? false),
+    is_repin: isRepin,
+    has_explicit_repin_flag: hasExplicitRepinFlag,
+    root_pin_id: resolvedRootPinId,
+    root_age_verified: resolvedRootAgeVerified,
     origin_pinner: (pin.originPinner || pin.origin_pinner) ? {
       username: safeString(pin.originPinner?.username || pin.origin_pinner?.username || ''),
       full_name: safeString(pin.originPinner?.fullName || pin.origin_pinner?.full_name || ''),

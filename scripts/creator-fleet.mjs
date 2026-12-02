@@ -183,7 +183,7 @@ async function healCreatorCeilings(sql, { includeSnapshots = false } = {}) {
 /**
  * Stage 0: Creator Intelligence Fleet Dispatcher
  */
-export async function runCreatorFleetDispatch({ sql, env = process.env }) {
+async function runCreatorFleetDispatch({ sql, env = process.env }) {
   const rawTargetAccount = String(env.TARGET_ACCOUNT || '').trim();
   const rawCrawlMode = String(env.CRAWL_MODE || '').trim().toLowerCase();
   const rawMaxPages = String(env.MAX_PAGES || '').trim();
@@ -545,7 +545,7 @@ export async function runCreatorFleetDispatch({ sql, env = process.env }) {
 /**
  * Stage 2: Creator Fleet Telemetry & Executive Report Consolidation Engine
  */
-export async function runCreatorFleetConsolidate({ sql, env = process.env }) {
+async function runCreatorFleetConsolidate({ sql, env = process.env }) {
   const mode = String(env.MODE || 'creator_sweep').toLowerCase().trim();
   const rawTargetAccount = String(env.TARGET_ACCOUNT || '').trim();
   const isSweepAll = !rawTargetAccount ||
@@ -707,7 +707,7 @@ export async function runCreatorFleetConsolidate({ sql, env = process.env }) {
   return { mode, totalActiveCreators, totalCatalogPins, totalQualifiedWinners };
 }
 
-export async function runCreatorFleet(argv = process.argv.slice(2), options = {}) {
+async function runCreatorFleet(argv = process.argv.slice(2), options = {}) {
   const env = options.env || process.env;
   const { stage } = parseCreatorFleetArgs(argv, env);
   const sqlOptions = stage === 'consolidate'

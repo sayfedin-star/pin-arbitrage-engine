@@ -19,13 +19,15 @@ import {
   sleep,
   randomJitterMs,
   setDefaultDispatcher,
+  resolveDispatcherAndFetch,
   fetchPinFromPinResource,
   fetchPinsBatchFromPidgets,
   CircuitBreakerOpenError,
-  globalPinterestCircuitBreaker
+  globalPinterestCircuitBreaker,
+  globalPinterestAimdController
 } from '../src/core/pinterest/index.mjs';
 import { redactSecrets } from '../src/http/security-and-response.mjs';
-import { formatPinterestCookie, normalizeCleanDomain } from '../src/utils.mjs';
+import { normalizeCleanDomain } from '../src/utils.mjs';
 import { activeCampaignFolderFilterSql, shardModSql } from '../src/lib/sql-guards.mjs';
 import {
   buildZoneARelatedModulesHeaders,
@@ -39,8 +41,6 @@ import {
 import {
   runFleetLifecycle
 } from './lib/fleet-runner.mjs';
-
-export { formatPinterestCookie };
 
 const isTestEnv = process.env.NODE_ENV === 'test' || process.env.ENVIRONMENT === 'test';
 let undiciAgent = null;
@@ -109,15 +109,11 @@ function cleanString(val) {
   return '';
 }
 
-export function buildClusterSeedRelatedHeaders(pinId, rawCookie = '') {
-  return buildZoneARelatedModulesHeaders({ pinId, rawCookie });
-}
-
 /**
  * Resilient database query wrapper: delegates transient PG connection retries to canonical withDbRetry
  * while forcing inner `sql` calls onto `sql.noRetry` to eliminate 3 × 5 retry amplification storms.
  */
-export async function sqlWithRetry(queryFn, maxRetries = 3, options = {}) {
+async function sqlWithRetry(queryFn, maxRetries = 3, options = {}) {
   const retrySql = options.sqlClient ? (options.sqlClient.noRetry || options.sqlClient) : noRetrySql;
   return retryContextStorage.run({ useNoRetry: true }, () =>
     withDbRetry(() => queryFn(retrySql), {
@@ -133,8 +129,9 @@ export async function sqlWithRetry(queryFn, maxRetries = 3, options = {}) {
  * Fetch with resilience: timeout abort, HTTP 429 backoff, Zone-A 412/401 guest fallback, jitter
  */
 export async function fetchWithRetry(url, headers, maxRetries = 3, options = {}) {
-  const fetchFn = typeof options.fetchImpl === 'function' ? options.fetchImpl : fetch;
+  const explicitFetchImpl = typeof options.fetchImpl === 'function' ? options.fetchImpl : undefined;
   const breaker = options.circuitBreaker !== undefined ? options.circuitBreaker : globalPinterestCircuitBreaker;
+  const aimd = options.aimdController !== undefined ? options.aimdController : globalPinterestAimdController;
   const sleepFn = typeof options.sleepImpl === 'function' ? options.sleepImpl : sleep;
   const externalSignal = options.signal || null;
   let activeHeaders = { ...headers };
@@ -146,93 +143,210 @@ export async function fetchWithRetry(url, headers, maxRetries = 3, options = {})
       abortErr.name = 'AbortError';
       throw abortErr;
     }
-    if (breaker && typeof breaker.canExecute === 'function' && !breaker.canExecute()) {
+    if (breaker && typeof breaker.isOpen === 'function' && breaker.isOpen()) {
       throw new CircuitBreakerOpenError('Pinterest circuit breaker is OPEN: halting RelatedModulesResource fetch');
     }
-    try {
+
+    const executeLiveAttempt = async () => {
+      if (externalSignal?.aborted) {
+        const abortErr = new Error('Fetch aborted by caller signal');
+        abortErr.name = 'AbortError';
+        throw abortErr;
+      }
+      if (breaker && typeof breaker.canExecute === 'function' && !breaker.canExecute()) {
+        throw new CircuitBreakerOpenError('Pinterest circuit breaker is OPEN: halting RelatedModulesResource fetch');
+      }
+      let probeSettled = false;
+      const startedAt = Date.now();
       const timeoutSignal = AbortSignal.timeout(8000);
       const signal = externalSignal && typeof AbortSignal.any === 'function'
         ? AbortSignal.any([externalSignal, timeoutSignal])
         : (externalSignal || timeoutSignal);
-      const response = await fetchFn(url, {
-        headers: activeHeaders,
-        signal,
-        ...(undiciAgent ? { dispatcher: undiciAgent } : {})
+      const explicitDispatcher = options.dispatcher !== undefined ? options.dispatcher : (undiciAgent || undefined);
+      const { fetchFn, effectiveDispatcher } = resolveDispatcherAndFetch(url, {
+        dispatcher: explicitDispatcher,
+        fetchImpl: explicitFetchImpl
       });
 
-      if (response.status === 429) {
-        if (response?.body) await response.body.cancel().catch(() => {});
-        if (breaker && typeof breaker.recordFailure === 'function') {
-          breaker.recordFailure(429);
-          if (typeof breaker.canExecute === 'function' && !breaker.canExecute()) {
-            throw new CircuitBreakerOpenError('Pinterest circuit breaker tripped OPEN after HTTP 429');
+      try {
+        const response = await fetchFn(url, {
+          headers: activeHeaders,
+          signal,
+          ...(effectiveDispatcher ? { dispatcher: effectiveDispatcher } : {})
+        });
+
+        if (response.status === 429 || response.status === 403 || response.status >= 500) {
+          if (response?.body) await response.body.cancel().catch(() => {});
+          const retryAfterHeader = response.headers?.get?.('retry-after') ?? null;
+          probeSettled = true;
+          if (breaker && typeof breaker.recordFailure === 'function') {
+            breaker.recordFailure(response.status, null, retryAfterHeader);
           }
+          if (aimd && typeof aimd.recordFailure === 'function') {
+            aimd.recordFailure(url, response.status);
+          }
+          if (breaker?.state === 'OPEN') {
+            throw new CircuitBreakerOpenError(`Pinterest circuit breaker tripped OPEN after HTTP ${response.status}`);
+          }
+          return { outcome: 'retryable_status', status: response.status, statusText: response.statusText || '' };
         }
-        if (attempt === maxRetries) {
-          throw new Error('HTTP error 429: Rate limited');
+
+        if (response.status === 412 || response.status === 401) {
+          if (response?.body) await response.body.cancel().catch(() => {});
+          probeSettled = true;
+          if (breaker && typeof breaker.releaseProbe === 'function') {
+            breaker.releaseProbe();
+          }
+          return { outcome: 'auth_status', status: response.status, statusText: response.statusText || 'Login required' };
         }
-        console.warn(`[!] HTTP 429 Rate limited (attempt ${attempt}/${maxRetries}). Backing off...`);
-        await sleepFn(Math.min(60000, 15000 * attempt));
-        continue;
+
+        if (response.status === 404 || response.status === 410) {
+          if (response?.body) await response.body.cancel().catch(() => {});
+          probeSettled = true;
+          if (breaker && typeof breaker.recordSuccess === 'function') {
+            breaker.recordSuccess();
+          }
+          const notFoundErr = new Error(`HTTP error ${response.status}: Not Found`);
+          notFoundErr.noRetry = true;
+          notFoundErr.skipCircuitBreaker = true;
+          throw notFoundErr;
+        }
+
+        if (!response.ok) {
+          if (response?.body) await response.body.cancel().catch(() => {});
+          probeSettled = true;
+          if (breaker && typeof breaker.releaseProbe === 'function') {
+            breaker.releaseProbe();
+          }
+          return { outcome: 'other_4xx', status: response.status, statusText: response.statusText || '' };
+        }
+
+        const json = await response.json();
+        probeSettled = true;
+        if (breaker && typeof breaker.recordSuccess === 'function') {
+          breaker.recordSuccess();
+        }
+        if (aimd && typeof aimd.recordSuccess === 'function') {
+          aimd.recordSuccess(url, Math.max(0, Date.now() - startedAt), response.status);
+        }
+        return { outcome: 'ok', json };
+      } catch (innerErr) {
+        if (innerErr instanceof CircuitBreakerOpenError || innerErr?.code === 'CIRCUIT_BREAKER_OPEN') {
+          throw innerErr;
+        }
+        if (externalSignal?.aborted) {
+          probeSettled = true;
+          breaker?.releaseProbe?.();
+          throw innerErr;
+        }
+        if (innerErr?.skipCircuitBreaker) {
+          throw innerErr;
+        }
+        const isTimeout = innerErr?.name === 'TimeoutError' || innerErr?.name === 'AbortError' || timeoutSignal.aborted;
+        if (isTimeout && aimd && typeof aimd.recordFailure === 'function') {
+          aimd.recordFailure(url, 'TIMEOUT');
+        }
+        probeSettled = true;
+        if (breaker && typeof breaker.recordFailure === 'function') {
+          breaker.recordFailure(0, innerErr);
+        }
+        if (breaker?.state === 'OPEN') {
+          throw new CircuitBreakerOpenError('Pinterest circuit breaker tripped OPEN after repeated network failures');
+        }
+        innerErr.skipCircuitBreaker = true;
+        throw innerErr;
+      } finally {
+        if (!probeSettled) {
+          breaker?.releaseProbe?.();
+        }
+      }
+    };
+
+    try {
+      const step = aimd && typeof aimd.run === 'function'
+        ? await aimd.run(url, executeLiveAttempt, externalSignal)
+        : await executeLiveAttempt();
+
+      if (step.outcome === 'ok') {
+        return step.json;
       }
 
-      if (response.status === 412 || response.status === 401) {
-        if (response?.body) await response.body.cancel().catch(() => {});
+      if (step.outcome === 'auth_status') {
         const hadCookie = Boolean(activeHeaders.Cookie || activeHeaders.cookie);
         if (hadCookie && !attemptedGuestFallback) {
           attemptedGuestFallback = true;
           activeHeaders = stripAllCookiesFromHeaders(activeHeaders);
-          console.warn(`[!] HTTP ${response.status} on Zone-A session cookie; retrying once with zero-cookie guest headers...`);
+          console.warn(`[!] HTTP ${step.status} on Zone-A session cookie; retrying once with zero-cookie guest headers...`);
           attempt--;
           continue;
         }
-        throw new Error(`HTTP error ${response.status}: ${response.statusText || 'Login required'}`);
+        const authErr = new Error(`HTTP error ${step.status}: ${step.statusText || 'Login required'}`);
+        authErr.noRetry = true;
+        authErr.skipCircuitBreaker = true;
+        throw authErr;
       }
 
-      if (response.status === 403) {
-        if (response?.body) await response.body.cancel().catch(() => {});
-        console.error(`[-] HTTP 403 Forbidden on attempt ${attempt}: Pinterest blocked request.`);
-        if (breaker && typeof breaker.recordFailure === 'function') {
-          breaker.recordFailure(403);
-          if (typeof breaker.canExecute === 'function' && !breaker.canExecute()) {
-            throw new CircuitBreakerOpenError('Pinterest circuit breaker tripped OPEN after HTTP 403');
+      if (step.outcome === 'retryable_status') {
+        if (step.status === 429) {
+          if (attempt === maxRetries) {
+            const err429 = new Error('HTTP error 429: Rate limited');
+            err429.noRetry = true;
+            err429.skipCircuitBreaker = true;
+            throw err429;
           }
+          console.warn(`[!] HTTP 429 Rate limited (attempt ${attempt}/${maxRetries}). Backing off...`);
+          await sleepFn(Math.min(60000, 15000 * attempt));
+          continue;
         }
+        if (step.status === 403) {
+          console.error(`[-] HTTP 403 Forbidden on attempt ${attempt}: Pinterest blocked request.`);
+          if (attempt === maxRetries) {
+            const err403 = new Error(`HTTP error 403: ${step.statusText || 'Forbidden'}`);
+            err403.noRetry = true;
+            err403.skipCircuitBreaker = true;
+            throw err403;
+          }
+          await sleepFn(3000 * attempt);
+          continue;
+        }
+        console.warn(`[!] HTTP ${step.status} ${step.statusText} on attempt ${attempt}`);
         if (attempt === maxRetries) {
-          throw new Error(`HTTP error 403: ${response.statusText || 'Forbidden'}`);
+          const err5xx = new Error(`HTTP error ${step.status}: ${step.statusText}`);
+          err5xx.noRetry = true;
+          err5xx.skipCircuitBreaker = true;
+          throw err5xx;
         }
         await sleepFn(3000 * attempt);
         continue;
       }
 
-      if (!response.ok) {
-        if (response?.body) await response.body.cancel().catch(() => {});
-        console.warn(`[!] HTTP ${response.status} ${response.statusText} on attempt ${attempt}`);
+      if (step.outcome === 'other_4xx') {
+        console.warn(`[!] HTTP ${step.status} ${step.statusText} on attempt ${attempt}`);
         if (attempt === maxRetries) {
-          throw new Error(`HTTP error ${response.status}: ${response.statusText}`);
+          const err4xx = new Error(`HTTP error ${step.status}: ${step.statusText}`);
+          err4xx.noRetry = true;
+          err4xx.skipCircuitBreaker = true;
+          throw err4xx;
         }
         await sleepFn(3000 * attempt);
         continue;
       }
-
-      const json = await response.json();
-      if (breaker && typeof breaker.recordSuccess === 'function') {
-        breaker.recordSuccess();
-      }
-      return json;
     } catch (err) {
       if (err instanceof CircuitBreakerOpenError || err?.code === 'CIRCUIT_BREAKER_OPEN') {
         throw err;
       }
-      if (externalSignal?.aborted) {
+      if (externalSignal?.aborted || err?.noRetry) {
         throw err;
       }
-      if (/^HTTP error (?:403|412|401|429):/.test(String(err?.message || ''))) {
-        throw err;
-      }
-      if (breaker && typeof breaker.recordFailure === 'function') {
-        breaker.recordFailure(0, err);
-        if (typeof breaker.canExecute === 'function' && !breaker.canExecute()) {
+      if (!err?.skipCircuitBreaker) {
+        const isTimeout = err?.name === 'TimeoutError' || err?.name === 'AbortError';
+        if (isTimeout && aimd && typeof aimd.recordFailure === 'function') {
+          aimd.recordFailure(url, 'TIMEOUT');
+        }
+        if (breaker && typeof breaker.recordFailure === 'function') {
+          breaker.recordFailure(0, err);
+        }
+        if (breaker?.state === 'OPEN') {
           throw new CircuitBreakerOpenError('Pinterest circuit breaker tripped OPEN after repeated network failures');
         }
       }
@@ -327,7 +441,7 @@ function detectEngineProvenance(
  * Pre-Classification Sanitation (Title, Domain, and Description Filter)
  * Strictly filter out non-food candidates BEFORE evaluating OCR or inserting into database
  */
-export function isCulinaryCandidate(title = '', domain = '', description = '') {
+function isCulinaryCandidate(title = '', domain = '', description = '') {
   const combined = `${title || ''} ${domain || ''} ${description || ''}`.toLowerCase();
   
   // Non-culinary blacklist (Furniture, Decor, Apparel, Beauty)
@@ -342,7 +456,7 @@ export function isCulinaryCandidate(title = '', domain = '', description = '') {
  * Context-Aware Sequence Role Classification (RecGPT & MultiBiSage)
  * Dynamically assigns sequence roles based on seed cluster domain (Bakery/Dessert vs Savory Dinner)
  */
-export function classifySequenceRole(title = '', description = '', ocrText = '', clusterType = 'GENERAL') {
+function classifySequenceRole(title = '', description = '', ocrText = '', clusterType = 'GENERAL') {
   const fullText = `${title || ''} ${description || ''} ${ocrText || ''}`.toLowerCase();
 
   const isCommercial = /\b(buy|shop|sale|deal|discount|price|order|coupon|store|etsy|amazon|product)\b/i.test(fullText);
@@ -391,7 +505,7 @@ export function classifySequenceRole(title = '', description = '', ocrText = '',
  * Extract an authentic human-readable title by stripping machine alt-text boilerplate,
  * or extracting the primary phrase from description or board context.
  */
-export function cleanHumanTitle(rawAltText = '', rawDesc = '', boardName = '') {
+function cleanHumanTitle(rawAltText = '', rawDesc = '', boardName = '') {
   let cleaned = '';
 
   // 1. Try extracting and cleaning auto_alt_text
@@ -900,7 +1014,7 @@ function computeHighSaveTokens(candidates) {
  * Fetch authentic individual pin details from Pinterest PinResource
  * Zero speculation: Retrieves authoritative repin_count, reaction_counts, and saves directly
  */
-export async function fetchPinDetails(pinId, _baseHeaders, options = {}) {
+async function fetchPinDetails(pinId, _baseHeaders, options = {}) {
   try {
     const formatted = await fetchPinFromPinResource(pinId, {
       dispatcher: undiciAgent,
@@ -1141,7 +1255,7 @@ async function crawlSeed(seed, { signal = null } = {}) {
       context_pin_ids: [],
       context_near_dup_image_sigs: [],
       homefeed_source_sig: null,
-      page_size: 12,
+      page_size: 24,
       search_query: "",
       source: "deep_linking",
       top_level_source: "deep_linking",
@@ -1558,7 +1672,7 @@ async function crawlSeed(seed, { signal = null } = {}) {
   return { totalCandidates, candidates: allCandidates };
 }
 
-export function resolveSeedCrawlMaxPages(seed, rawEnvMaxPages = process.env.MAX_PAGES) {
+function resolveSeedCrawlMaxPages(seed, rawEnvMaxPages = process.env.MAX_PAGES) {
   const rawMaxPages = parseInt(rawEnvMaxPages, 10);
   const seedRuleMaxPages = Number(seed?.pin_graph_rules?.max_pages);
   return Number.isFinite(seedRuleMaxPages) && seedRuleMaxPages > 0
@@ -1571,7 +1685,7 @@ export function resolveSeedCrawlMaxPages(seed, rawEnvMaxPages = process.env.MAX_
  * overrides (`keyword_folders.pin_graph_rules`), preserving `auto_trigger_enabled = false`
  * as the strict Zero Auto-Promote default.
  */
-export function mergeCampaignPinGraphRules(workspaceRules = {}, folderRules = {}) {
+function mergeCampaignPinGraphRules(workspaceRules = {}, folderRules = {}) {
   const ws = (workspaceRules && typeof workspaceRules === 'object' && !Array.isArray(workspaceRules)) ? workspaceRules : {};
   const fl = (folderRules && typeof folderRules === 'object' && !Array.isArray(folderRules)) ? folderRules : {};
   const clamp = (val, fallback, min, max) => {
@@ -1743,7 +1857,7 @@ export async function recordCampaignRelatedPins(dbSql, {
 /**
  * Bounds cluster_arbitrage_metrics to the newest `keepLimit` snapshots per seed_pin_id.
  */
-export async function pruneClusterArbitrageMetrics(dbSql, seedPinId, keepLimit = 90) {
+async function pruneClusterArbitrageMetrics(dbSql, seedPinId, keepLimit = 90) {
   const limit = Math.max(1, Number(keepLimit) || 90);
   const cleanSeedId = String(seedPinId || '').trim();
   if (!cleanSeedId) return;
@@ -2126,7 +2240,7 @@ async function main({ signal = null } = {}) {
  * Executes cluster-intelligence inside `runFleetLifecycle`, guaranteeing cooperative signal
  * handling, InstaBox lease stop, Undici dispatcher close, and SQL pool teardown on every exit path.
  */
-export async function runClusterIntelligenceLifecycle(runFn = main, options = {}) {
+async function runClusterIntelligenceLifecycle(runFn = main, options = {}) {
   const hasInjectedHandles = Boolean(options.sqlClient || options.lease);
   return runFleetLifecycle(
     'cluster-intelligence',

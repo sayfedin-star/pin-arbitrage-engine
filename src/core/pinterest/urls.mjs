@@ -56,18 +56,19 @@ export async function fetchUrlGlobalSaves(rawUrl, options = {}) {
   if (!cleanUrl) {
     return { ok: false, url: '', count: 0, error: 'invalid_url' };
   }
-  const dispatcher = options.dispatcher || getDefaultDispatcher();
+  const endpoint = `https://api.pinterest.com/v1/urls/count.json?url=${encodeURIComponent(cleanUrl)}`;
+  const dispatcher = options.dispatcher || getDefaultDispatcher(endpoint);
   const timeoutMs = options.timeoutMs || 8000;
 
   try {
-    const endpoint = `https://api.pinterest.com/v1/urls/count.json?url=${encodeURIComponent(cleanUrl)}`;
     const res = await pinterestFetch(endpoint, {
+      zone: 'ZERO_COOKIE',
       headers: {
-        ...PINTEREST_PAGE_HEADERS,
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+        ...PINTEREST_PAGE_HEADERS
       },
       timeoutMs,
       signal: options.signal,
+      ...(options.circuitBreaker !== undefined ? { circuitBreaker: options.circuitBreaker } : {}),
       dispatcher
     });
 
@@ -114,25 +115,26 @@ export async function resolvePinterestShortlink(inputUrlOrSlug, options = {}) {
   }
 
   const slugMatch = raw.match(/pin\.it\/([a-zA-Z0-9_-]+)/i);
-  let cleanSlug = slugMatch ? slugMatch[1] : raw.replace(/^https?:\/\//i, '').replace(/^pin\.it\//i, '').split('/')[0].split('?')[0].trim();
+  const cleanSlug = slugMatch ? slugMatch[1] : raw.replace(/^https?:\/\//i, '').replace(/^pin\.it\//i, '').split('/')[0].split('?')[0].trim();
   if (!cleanSlug) {
     return { ok: false, pin_id: null, resolved_url: '', slug: '', error: 'invalid_shortlink' };
   }
 
-  const dispatcher = options.dispatcher || getDefaultDispatcher();
-  const timeoutMs = options.timeoutMs || 6000;
   const endpoint = `https://api.pinterest.com/url_shortener/${encodeURIComponent(cleanSlug)}/redirect/`;
+  const dispatcher = options.dispatcher || getDefaultDispatcher(endpoint);
+  const timeoutMs = options.timeoutMs || 6000;
 
   try {
     const res = await pinterestFetch(endpoint, {
       method: 'GET',
+      zone: 'ZERO_COOKIE',
       headers: {
-        ...PINTEREST_PAGE_HEADERS,
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+        ...PINTEREST_PAGE_HEADERS
       },
       redirect: 'manual',
       timeoutMs,
       signal: options.signal,
+      ...(options.circuitBreaker !== undefined ? { circuitBreaker: options.circuitBreaker } : {}),
       dispatcher
     });
 

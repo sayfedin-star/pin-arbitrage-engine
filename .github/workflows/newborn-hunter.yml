@@ -223,7 +223,6 @@ jobs:
           NEWBORN_RUN_ID: ${{ needs.dispatch.outputs.run_id || '' }}
           NEWBORN_CLUSTER_ID: ${{ needs.dispatch.outputs.cluster_id || '' }}
           NEWBORN_WORKSPACE_ID: ${{ needs.dispatch.outputs.workspace_id || '' }}
-          NEWBORN_EFFECTIVE_MODE: ${{ needs.dispatch.outputs.effective_mode || '' }}
         run: node scripts/newborn-fleet.mjs --mode=consolidate
 
       - name: 5. Notify Origin Server Cache Invalidation

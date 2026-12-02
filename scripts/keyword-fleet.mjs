@@ -93,7 +93,7 @@ function parseOptionalWorkspaceId(rawVal) {
 /**
  * Stage 0: Intelligent Dynamic Fleet Dispatcher (20-Runner Matrix)
  */
-export async function runKeywordFleetDispatch({ sql, env = process.env }) {
+async function runKeywordFleetDispatch({ sql, env = process.env }) {
   const rawTargetKeyword = String(env.TARGET_KEYWORD || '').trim();
   const rawFolderId = String(env.FOLDER_ID || '').trim();
   const workspaceId = parseOptionalWorkspaceId(env.WORKSPACE_ID);
@@ -549,8 +549,8 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
  * using strict span & tolerance gates in calculateRollingGainsFromSnapshots.
  * Keyset-paginated over universal_master_pins (pageSize = 2000) to keep memory bounded.
  */
-export async function refreshRollingWindowGainsBatch(sql, { pageSize = 2000 } = {}) {
-  const nowUtc = new Date();
+export async function refreshRollingWindowGainsBatch(sql, { pageSize = 2000, nowUtc: injectedNowUtc = null } = {}) {
+  const nowUtc = injectedNowUtc ? new Date(injectedNowUtc) : new Date();
   const safePageSize = Math.max(1, Math.min(10000, Math.floor(Number(pageSize) || 2000)));
   const normalizeIntGain = (val) => {
     if (val === null || val === undefined || val === '') return null;
@@ -568,7 +568,7 @@ export async function refreshRollingWindowGainsBatch(sql, { pageSize = 2000 } = 
 
   while (true) {
     const pinRows = await sql`
-      SELECT pin_id, gains_5d, gains_7d, gains_10d, gains_15d, delta_repins_24h, daily_repin_velocity
+      SELECT pin_id, created_at_pinterest, gains_5d, gains_7d, gains_10d, gains_15d, delta_repins_24h, daily_repin_velocity
       FROM universal_master_pins
       WHERE pin_id > ${lastPinId}
         AND (
@@ -588,7 +588,7 @@ export async function refreshRollingWindowGainsBatch(sql, { pageSize = 2000 } = 
     if (pagePinIds.length === 0) break;
 
     const snapRows = await sql`
-      SELECT pin_id, recorded_date::text AS recorded_date, save_count, repin_count, daily_save_velocity
+      SELECT pin_id, recorded_date::text AS recorded_date, save_count, repin_count, daily_save_velocity, is_hydrated
       FROM pins_daily_metrics
       WHERE pin_id = ANY(${pagePinIds}::text[])
         AND recorded_date >= (CURRENT_DATE - INTERVAL '25 days')::date
@@ -612,7 +612,10 @@ export async function refreshRollingWindowGainsBatch(sql, { pageSize = 2000 } = 
     for (const pin of pinRows) {
       const pid = String(pin.pin_id || '');
       if (!pid) continue;
-      const snaps = snapsByPin.get(pid) || [];
+      const rawSnaps = snapsByPin.get(pid) || [];
+      const snaps = (rawSnaps.length > 0 && !rawSnaps[0].created_at_pinterest)
+        ? [{ ...rawSnaps[0], created_at_pinterest: pin.created_at_pinterest || null }, ...rawSnaps.slice(1)]
+        : rawSnaps;
       const computed = calculateRollingGainsFromSnapshots(snaps, nowUtc);
       const next5 = normalizeIntGain(computed.gains_5d);
       const next7 = normalizeIntGain(computed.gains_7d);
@@ -1198,7 +1201,7 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
   return { mode, skipped: false };
 }
 
-export async function runKeywordFleet(argv = process.argv.slice(2), options = {}) {
+async function runKeywordFleet(argv = process.argv.slice(2), options = {}) {
   const env = options.env || process.env;
   const { stage } = parseKeywordFleetArgs(argv, env);
   const sqlOptions = stage === 'consolidate'

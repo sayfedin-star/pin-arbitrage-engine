@@ -60,6 +60,8 @@ jobs:
     timeout-minutes: 5
     outputs:
       has_seeds: ${{ steps.seed_check.outputs.has_seeds }}
+      shards: ${{ steps.seed_check.outputs.shards }}
+      shard_count: ${{ steps.seed_check.outputs.shard_count }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -93,8 +95,24 @@ jobs:
           TARGET_PIN_ID: ${{ inputs.seed_pin_id }}
         run: |
           if [ -n "$TARGET_PIN_ID" ]; then
-            echo "Target Seed Pin ID specified ($TARGET_PIN_ID). Proceeding with seed_deep crawl."
+            TARGET_COUNT=$(node -e '
+              const ids = new Set(
+                String(process.env.TARGET_PIN_ID || "")
+                  .split(",")
+                  .map((s) => {
+                    const m = String(s).match(/\d{10,30}/);
+                    return m ? m[0] : s.trim();
+                  })
+                  .filter((id) => /^\d{10,30}$/.test(id))
+              );
+              console.log(Math.max(1, ids.size));
+            ')
+            SHARD_COUNT=$(( TARGET_COUNT > 20 ? 20 : TARGET_COUNT ))
+            SHARDS_JSON=$(node -e 'const n = Math.min(20, Math.max(1, Number(process.argv[1]) || 1)); console.log(JSON.stringify(Array.from({ length: n }, (_, i) => i + 1)));' "$SHARD_COUNT")
+            echo "Target Seed Pin ID specified ($TARGET_PIN_ID; count=$TARGET_COUNT). Spawning $SHARD_COUNT dynamic shard(s): $SHARDS_JSON"
             echo "has_seeds=true" >> "$GITHUB_OUTPUT"
+            echo "shard_count=$SHARD_COUNT" >> "$GITHUB_OUTPUT"
+            echo "shards=$SHARDS_JSON" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           SEED_COUNT=$(node --input-type=module -e "
@@ -136,14 +154,21 @@ jobs:
           ")
           echo "Detected $SEED_COUNT due seed(s) across cluster_seeds (>24h stale) + queued campaign_pin_graph_seeds."
           if [ "${SEED_COUNT:-0}" -gt 0 ]; then
+            SHARD_COUNT=$(( SEED_COUNT > 20 ? 20 : SEED_COUNT ))
+            SHARDS_JSON=$(node -e 'const n = Math.min(20, Math.max(1, Number(process.argv[1]) || 1)); console.log(JSON.stringify(Array.from({ length: n }, (_, i) => i + 1)));' "$SHARD_COUNT")
+            echo "Spawning $SHARD_COUNT dynamic shard(s): $SHARDS_JSON"
             echo "has_seeds=true" >> "$GITHUB_OUTPUT"
+            echo "shard_count=$SHARD_COUNT" >> "$GITHUB_OUTPUT"
+            echo "shards=$SHARDS_JSON" >> "$GITHUB_OUTPUT"
           else
-            echo "No due seeds queued in cluster_seeds or campaign_pin_graph_seeds. Skipping 20-runner matrix."
+            echo "No due seeds queued in cluster_seeds or campaign_pin_graph_seeds. Skipping dynamic shard matrix."
             echo "has_seeds=false" >> "$GITHUB_OUTPUT"
+            echo "shard_count=0" >> "$GITHUB_OUTPUT"
+            echo "shards=[]" >> "$GITHUB_OUTPUT"
           fi
 
   crawl-seed-deep:
-    name: Deep Crawl Shard ${{ matrix.shard }}/20
+    name: Deep Crawl Shard ${{ matrix.shard }}/${{ needs.check-seeds.outputs.shard_count }}
     needs: [check-seeds]
     if: needs.check-seeds.outputs.has_seeds == 'true'
     runs-on: ubuntu-latest
@@ -152,7 +177,7 @@ jobs:
       fail-fast: false
       max-parallel: 20
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+        shard: ${{ fromJson(needs.check-seeds.outputs.shards) }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -167,7 +192,7 @@ jobs:
 
       - name: Check Runner Egress IP
         run: |
-          echo "=== GitHub Actions Runner Egress IP (Shard ${{ matrix.shard }}/20) ==="
+          echo "=== GitHub Actions Runner Egress IP (Shard ${{ matrix.shard }}/${{ needs.check-seeds.outputs.shard_count }}) ==="
           curl -s --max-time 5 https://api.ipify.org || echo "ip-diagnostics unavailable (non-fatal)"
           echo ""
           echo "==========================================================================="
@@ -195,7 +220,7 @@ jobs:
           TARGET_PIN_ID: ${{ inputs.seed_pin_id }}
           MAX_PAGES: ${{ inputs.max_pages || '60' }}
           SHARD_NUMBER: ${{ matrix.shard }}
-          SHARD_TOTAL: 20
+          SHARD_TOTAL: ${{ needs.check-seeds.outputs.shard_count }}
         run: node scripts/cluster-intelligence.mjs
 
   consolidate-seed-deep:

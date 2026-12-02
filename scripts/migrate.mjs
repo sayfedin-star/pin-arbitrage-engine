@@ -18,7 +18,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 // Auto-load .env in Node runtime (skipped in test mode to prevent live DB side effects)
-const isTestRuntime = process.env.NODE_ENV === 'test' || process.env.ENVIRONMENT === 'test';
+const isTestRuntime = process.env.NODE_ENV === 'test' || process.env.ENVIRONMENT === 'test' || Boolean(process.env.NODE_TEST_CONTEXT);
 if (!isTestRuntime && typeof process.loadEnvFile === 'function') {
   try { process.loadEnvFile(); } catch (_) {}
 }
@@ -26,7 +26,7 @@ if (!isTestRuntime && typeof process.loadEnvFile === 'function') {
 /**
  * Check if a statement has any executable SQL tokens (ignoring comments and whitespace).
  */
-export function hasExecutableSql(stmt) {
+function hasExecutableSql(stmt) {
   if (!stmt) return false;
   const stripped = stmt
     .replace(/\/\*[\s\S]*?\*\//g, '')
@@ -196,7 +196,7 @@ export function calculateChecksum(content) {
 /**
  * Ensures schema_migrations tracking table exists on the target database.
  */
-export async function ensureSchemaMigrationsTable(sql) {
+async function ensureSchemaMigrationsTable(sql) {
   await sql`
     CREATE TABLE IF NOT EXISTS schema_migrations (
       version VARCHAR(64) PRIMARY KEY,
@@ -212,7 +212,7 @@ export async function ensureSchemaMigrationsTable(sql) {
  * Fails closed (throws) on SQL errors after connection and stores strictly one Map entry per unique version
  * so `applied.size` reflects exact unique applied versions (secondary name index lives on `applied.byName`).
  */
-export async function getAppliedMigrations(sql) {
+async function getAppliedMigrations(sql) {
   await ensureSchemaMigrationsTable(sql);
   const rows = await sql`
     SELECT version, name, checksum, applied_at
@@ -250,7 +250,7 @@ export async function getAppliedMigrations(sql) {
  * preventing pre-squash legacy versions ('001:core_registry', '002:competitor_intelligence')
  * from falsely shadowing squashed canonical migrations ('001:baseline_schema', '002:wave2_hygiene_and_unification').
  */
-export function findAppliedMigration(appliedMap, migration) {
+function findAppliedMigration(appliedMap, migration) {
   if (!appliedMap || appliedMap.size === 0 || !migration) return null;
   const byName = appliedMap.byName instanceof Map ? appliedMap.byName : null;
   const baseName = migration.filename ? migration.filename.replace(/\.sql$/i, '') : null;

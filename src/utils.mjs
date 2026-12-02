@@ -90,23 +90,6 @@ export function formatPinterestCookie(rawCookie) {
 }
 
 /**
- * Sanitizes any cookie string to guarantee unauthenticated guest state (_auth=0).
- * Strips logged-in user tokens (_auth=1) which cause Pinterest to return zeros.
- *
- * @param {string|null|undefined} rawCookie
- * @returns {string}
- */
-export function sanitizeGuestCookie(rawCookie) {
-  // [INVARIANT: STRICT-GUEST-SCRAPING]
-  // Never allow _auth=1 or any logged-in auth flag. Strip all _auth pairs and enforce _auth=0.
-  return normalizePinterestCookie(rawCookie, {
-    authFlag: 0,
-    authPosition: 'prefix',
-    trailingSemicolon: false
-  });
-}
-
-/**
  * Concurrency Limiter Semaphore
  */
 export class Semaphore {

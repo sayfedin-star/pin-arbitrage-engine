@@ -12,6 +12,10 @@ import {
   normalizeDomain,
   findPinInTree
 } from '../../core/pinterest/pins.mjs';
+import {
+  CircuitBreakerOpenError,
+  globalPidgetsCircuitBreaker
+} from '../../core/pinterest/index.mjs';
 import { isValidPinId } from '../../http/security-and-response.mjs';
 import { extractPwsInitialProps } from './cookie-router.mjs';
 import {
@@ -33,25 +37,77 @@ export async function pretriageCandidatesWithPidgets(
 ) {
   const uniqueIds = Array.from(new Set((pinIds || []).map((id) => String(id || '').trim()).filter(isValidPinId)));
   const enrichmentMap = new Map();
+  enrichmentMap.rateLimited = false;
+  enrichmentMap.breakerOpen = false;
+  enrichmentMap.failedBatches = 0;
+  enrichmentMap.lastStatus = null;
+  enrichmentMap.retryAfter = null;
   if (uniqueIds.length === 0) return enrichmentMap;
 
+  const activePidgetsBreaker = router?.pidgetsBreaker || globalPidgetsCircuitBreaker;
   const slices = chunkArray(uniqueIds, 50);
   const sem = new Semaphore(Math.max(1, Math.min(8, Number(concurrency) || 6)));
   let completedBatches = 0;
+  let rateLimited = false;
+  let breakerOpened = false;
+  let failedBatches = 0;
+  let lastStatus = null;
+  let lastRetryAfter = null;
 
   await Promise.all(
     slices.map((slice) => sem.run(async () => {
-      if (signal?.aborted) return;
+      if (signal?.aborted || breakerOpened) return;
+      if (
+        activePidgetsBreaker &&
+        activePidgetsBreaker.state === 'OPEN' &&
+        (activePidgetsBreaker.getRemainingCooldownMs?.() ?? 0) > 0
+      ) {
+        breakerOpened = true;
+        rateLimited = true;
+        return;
+      }
+
       const requestedSliceSet = new Set(slice);
       const url = `https://widgets.pinterest.com/v3/pidgets/pins/info/?pin_ids=${slice.join(',')}`;
-      const res = await router.requestJson(url, {
-        endpointKey: 'pidgets',
-        referer: 'https://www.pinterest.com/',
-        signal
-      });
+      let res;
+      try {
+        res = await router.requestJson(url, {
+          endpointKey: 'pidgets',
+          referer: 'https://www.pinterest.com/',
+          signal
+        });
+      } catch (err) {
+        if (err instanceof CircuitBreakerOpenError || err?.code === 'CIRCUIT_BREAKER_OPEN') {
+          breakerOpened = true;
+          rateLimited = true;
+          failedBatches++;
+          lastStatus = 429;
+          return;
+        }
+        throw err;
+      }
 
       completedBatches++;
-      if (!res.ok || !res.data) {
+      if (!res?.ok || !res?.data) {
+        failedBatches++;
+        const status = Number(res?.status || 0);
+        const retryAfter = res?.retryAfter ?? res?.headers?.get?.('retry-after') ?? null;
+        if (status > 0) lastStatus = status;
+        if (retryAfter !== null && retryAfter !== undefined) lastRetryAfter = retryAfter;
+
+        if (status === 429 || status === 403 || status >= 500) {
+          if (!res?.breakerRecorded) {
+            activePidgetsBreaker?.recordFailure?.(status, null, retryAfter);
+          }
+          if (status === 429) {
+            rateLimited = true;
+          }
+          if (activePidgetsBreaker?.state === 'OPEN') {
+            breakerOpened = true;
+            rateLimited = true;
+          }
+        }
+
         if (typeof onBatchProgress === 'function' && (completedBatches % 5 === 0 || completedBatches === slices.length)) {
           await onBatchProgress({ completedBatches, totalBatches: slices.length, enrichedCount: enrichmentMap.size });
         }
@@ -153,6 +209,11 @@ export async function pretriageCandidatesWithPidgets(
     }))
   );
 
+  enrichmentMap.rateLimited = rateLimited;
+  enrichmentMap.breakerOpen = breakerOpened;
+  enrichmentMap.failedBatches = failedBatches;
+  enrichmentMap.lastStatus = lastStatus;
+  enrichmentMap.retryAfter = lastRetryAfter;
   return enrichmentMap;
 }
 

@@ -1262,18 +1262,57 @@ export function getPinDetailsClientAppScripts() {
           if (!curr) return false;
           if (curr.is_hydration_jump || curr.isHydrationJump) return true;
           if (!prev) return false;
-          const currSaves = Number(curr.save_count || 0);
-          const currRepins = Number(curr.repin_count || 0);
-          const prevSaves = Number(prev.save_count || 0);
-          const prevRepins = Number(prev.repin_count || 0);
 
-          if (prevSaves <= 0 && currSaves > 0) return true;
+          const parseNum = (v) => {
+            if (v === null || v === undefined || v === '') return null;
+            const n = Number(v);
+            return Number.isFinite(n) ? n : null;
+          };
+          const currSaves = parseNum(curr.save_count);
+          if (currSaves === null) return false;
+          const prevSaves = parseNum(prev.save_count);
+          const currRepins = parseNum(curr.repin_count) ?? 0;
+          const prevRepins = parseNum(prev.repin_count) ?? 0;
+
+          // State 1 — Unhydrated Baseline: prev.save_count null/undefined OR prev.is_hydrated === false -> currSaves >= 0
+          if (prevSaves === null || prev.is_hydrated === false) {
+            return currSaves >= 0;
+          }
+          if (currSaves <= prevSaves) return false;
+
+          // State 2 vs State 3 — Zero Baseline: requires prev.is_hydrated === true for organic newborn growth
+          if (prevSaves <= 0 && currSaves > 0) {
+            if (prevSaves < 0 || prev.is_hydrated !== true) return true;
+            const currDayStr = String(curr.snapshot_date || curr.recorded_date || '').slice(0, 10);
+            const prevDayStr = String(prev.snapshot_date || prev.recorded_date || '').slice(0, 10);
+            const currDayMs = Date.parse(currDayStr);
+            const prevDayMs = Date.parse(prevDayStr);
+            const elapsedDays = (Number.isFinite(currDayMs) && Number.isFinite(prevDayMs) && currDayMs >= prevDayMs)
+              ? Math.round((currDayMs - prevDayMs) / 86400000)
+              : 1;
+            if (elapsedDays < 1 || currRepins >= 25) return true;
+
+            let pinAgeDays = null;
+            const createdRaw = curr.created_at_pinterest || prev.created_at_pinterest || this.dossier?.creative?.created_at_pinterest || this.dossier?.creative?.created_at || null;
+            if (createdRaw) {
+              const createdMs = Date.parse(String(createdRaw));
+              if (Number.isFinite(createdMs)) {
+                const refMs = Number.isFinite(currDayMs) && createdMs <= currDayMs ? currDayMs : Date.now();
+                const age = (refMs - createdMs) / 86400000;
+                if (Number.isFinite(age) && age >= 0) pinAgeDays = age;
+              }
+            }
+            const isOrganic = currSaves < 25 || (pinAgeDays !== null && pinAgeDays >= 0 && pinAgeDays <= 14 && currSaves < 50);
+            return !isOrganic;
+          }
 
           // [DEPRECATED LANDMINE: Removed - Authentic Pinterest pins can genuinely have repin_count > save_count]
-          if (prevRepins > 0 && prevSaves === prevRepins && currSaves > currRepins * 1.35) return true;
+          const effCurrRepins = currRepins > 0 ? currRepins : prevRepins;
+          if (prevRepins > 0 && prevSaves === prevRepins && currSaves > effCurrRepins * 1.35) return true;
           if (prevRepins === 0 && currRepins >= 25 && currSaves >= prevSaves * 2.5) return true;
           if (prevSaves > 0 && (currSaves / prevSaves) >= 4.0 && (currSaves - prevSaves) >= 2500) return true;
-          if (prevSaves === 0 && currSaves >= 50) return true;
+          const rawDelta = currSaves - prevSaves;
+          if (rawDelta > 2000 && prevSaves < 500 && (currSaves / Math.max(1, prevSaves)) > 20) return true;
           return false;
         },
 

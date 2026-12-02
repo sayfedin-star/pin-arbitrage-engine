@@ -271,32 +271,87 @@ export async function pinsRoutesPlugin(app) {
       }, 400);
     }
     try {
-      const pinResult = await fetchPinFromPinterest(pinId);
-      if (!pinResult?.ok || !pinResult.pin) {
-        return jsonResponse({
-          success: false,
-          error: 'SCRAPE_FAILED',
-          message: pinResult?.error || 'Failed to fetch live telemetry from Pinterest. Pin may be private or rate limited.',
-          pin_id: pinId
-        }, 502);
-      }
-      if (!pinResult.pin.has_linked_annotations && /^\d{10,25}$/.test(pinId)) {
+      let resolvedPin = null;
+      let resourcePin = null;
+      if (/^\d{10,25}$/.test(pinId)) {
         try {
-          const resourcePin = await fetchPinFromPinResource(pinId);
-          if (resourcePin && Array.isArray(resourcePin.annotations) && resourcePin.annotations.length > 0 && (resourcePin.has_linked_annotations || !Array.isArray(pinResult.pin.annotations) || pinResult.pin.annotations.length === 0)) {
-            pinResult.pin.annotations = resourcePin.annotations;
-            pinResult.pin.tags = resourcePin.tags || resourcePin.annotations.map((a) => a?.name).filter(Boolean);
-            pinResult.pin.annotations_with_links = resourcePin.annotations_with_links || [];
-            pinResult.pin.has_linked_annotations = Boolean(resourcePin.has_linked_annotations);
-          }
+          resourcePin = await fetchPinFromPinResource(pinId);
         } catch (resourceErr) {
-          console.warn(`[pins.sync] PinResource linked-annotations fallback warning for pin ${pinId}:`, resourceErr?.message || resourceErr);
+          console.warn(`[pins.sync] PinResource primary warning for pin ${pinId}:`, resourceErr?.message || resourceErr);
         }
       }
+
+      const hasExplicitResourceMetrics = Boolean(
+        resourcePin && (
+          resourcePin._has_explicit_saves ||
+          resourcePin._has_explicit_repins ||
+          resourcePin.has_explicit_saves ||
+          resourcePin.has_explicit_repins
+        )
+      );
+
+      if (hasExplicitResourceMetrics) {
+        resolvedPin = resourcePin;
+      } else {
+        const pinResult = await fetchPinFromPinterest(pinId);
+        if (pinResult?.ok && pinResult.pin) {
+          resolvedPin = pinResult.pin;
+          if (resourcePin) {
+            if (
+              Array.isArray(resourcePin.annotations) &&
+              resourcePin.annotations.length > 0 &&
+              (resourcePin.has_linked_annotations || !Array.isArray(resolvedPin.annotations) || resolvedPin.annotations.length === 0)
+            ) {
+              resolvedPin.annotations = resourcePin.annotations;
+              resolvedPin.tags = resourcePin.tags || resourcePin.annotations.map((a) => a?.name).filter(Boolean);
+              resolvedPin.annotations_with_links = resourcePin.annotations_with_links || [];
+              resolvedPin.has_linked_annotations = Boolean(resourcePin.has_linked_annotations);
+            }
+            const structuralKeys = [
+              'canonical_pin_id',
+              'root_pin_id',
+              'root_age_verified',
+              'upload_provenance',
+              'creation_method',
+              'seo_noindex_reason',
+              'pinner_username',
+              'origin_creator_username',
+              'origin_pinner',
+              'board_url',
+              'board_order_modified_at',
+              'is_repin',
+              'is_linkless',
+              'is_go_linkless',
+              'is_carousel',
+              'has_ai_disclosure',
+              'created_at_pinterest',
+              'created_at'
+            ];
+            for (const key of structuralKeys) {
+              if (
+                (resolvedPin[key] === undefined || resolvedPin[key] === null || resolvedPin[key] === '' || resolvedPin[key] === false || resolvedPin[key] === 'UNKNOWN') &&
+                resourcePin[key] !== undefined && resourcePin[key] !== null && resourcePin[key] !== ''
+              ) {
+                resolvedPin[key] = resourcePin[key];
+              }
+            }
+          }
+        } else if (resourcePin) {
+          resolvedPin = resourcePin;
+        } else {
+          return jsonResponse({
+            success: false,
+            error: 'SCRAPE_FAILED',
+            message: pinResult?.error || 'Failed to fetch live telemetry from Pinterest. Pin may be private or rate limited.',
+            pin_id: pinId
+          }, 502);
+        }
+      }
+
       const syncResult = await syncPinAcrossAllFourPillars({
         sql,
         pinId,
-        scrapedPin: pinResult.pin,
+        scrapedPin: resolvedPin,
         workspaceId: effectiveWid,
         env,
         ctx
@@ -311,7 +366,7 @@ export async function pinsRoutesPlugin(app) {
         success: true,
         synced: true,
         pin_id: pinId,
-        pin: pinResult.pin,
+        pin: resolvedPin,
         velocity: syncResult.syncVelocity,
         dossier: syncResult.dossier
       }, 200, 0);

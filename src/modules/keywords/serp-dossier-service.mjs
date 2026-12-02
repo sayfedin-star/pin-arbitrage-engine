@@ -430,13 +430,14 @@ export async function fetchVisualSearchLens(sql, pinId, cookie = (typeof process
           }));
           const visualUrl = `https://www.pinterest.com/resource/VisualLiveSearchResource/get/?source_url=${visualSourceUrl}&data=${visualDataParam}`;
           const vHeaders = getStandardPinterestHeaders({
+            zone: 'AUTH_COOKIE',
             cookie,
             referer: `https://www.pinterest.com/pin/${cleanPin}/`,
             extra: {
               'x-pinterest-pws-handler': 'www/pin/[id].js'
             }
           });
-          vRes = await pinterestFetch(visualUrl, { headers: vHeaders, timeoutMs: 8000 });
+          vRes = await pinterestFetch(visualUrl, { zone: 'AUTH_COOKIE', cookie, headers: vHeaders, timeoutMs: 8000 });
           if (vRes.ok) {
             const vData = await vRes.json();
             rawResults = vData?.resource_response?.data?.results || [];
@@ -466,6 +467,7 @@ export async function fetchVisualSearchLens(sql, pinId, cookie = (typeof process
         }));
         const url = `https://www.pinterest.com/resource/BaseSearchResource/get/?source_url=${searchSourceUrl}&data=${searchDataParam}`;
         const headers = getStandardPinterestHeaders({
+          zone: 'AUTH_COOKIE',
           cookie,
           referer: `https://www.pinterest.com/search/pins/?q=${searchQuery}`,
           extra: {
@@ -475,7 +477,18 @@ export async function fetchVisualSearchLens(sql, pinId, cookie = (typeof process
 
         let res;
         try {
-          res = await pinterestFetch(url, { headers, timeoutMs: 8000 });
+          res = await pinterestFetch(url, { zone: 'AUTH_COOKIE', cookie, headers, timeoutMs: 8000 });
+          if (res.status === 401 || res.status === 412) {
+            if (res?.body && !res.bodyUsed) await res.body.cancel().catch(() => {});
+            const guestHeaders = getStandardPinterestHeaders({
+              zone: 'ZERO_COOKIE',
+              referer: `https://www.pinterest.com/search/pins/?q=${searchQuery}`,
+              extra: {
+                'x-pinterest-pws-handler': 'www/search/pins.js'
+              }
+            });
+            res = await pinterestFetch(url, { zone: 'ZERO_COOKIE', headers: guestHeaders, timeoutMs: 8000 });
+          }
           if (res.ok) {
             const data = await res.json();
             rawResults = data?.resource_response?.data?.results || [];
@@ -993,8 +1006,9 @@ export async function getPinDeepDossier(sql, pinId, keywordId = null, options = 
     return Boolean(dStr && latestDayStr && dStr < latestDayStr);
   }) || latest;
 
-  const jump24h = isMultiStageHydrationJump(prev, latest);
-  const repinJump24h = jump24h || isRepinHydrationJump(prev, latest);
+  const jumpOpts24h = { pinCreatedAt: creative.created_at_pinterest || meta.created_at_pinterest || null };
+  const jump24h = isMultiStageHydrationJump(prev, latest, jumpOpts24h);
+  const repinJump24h = jump24h || isRepinHydrationJump(prev, latest, jumpOpts24h);
   const rawSavesDiff = Number(latest.save_count ?? creative.save_count ?? 0) - Number(prev.save_count ?? latest.save_count ?? 0);
   const saves24h = jump24h ? 0 : Math.max(0, rawSavesDiff);
   const rawRepinsDiff = Number(latest.repin_count ?? creative.repin_count ?? 0) - Number(prev.repin_count ?? latest.repin_count ?? 0);

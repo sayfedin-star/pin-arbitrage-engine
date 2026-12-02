@@ -39,7 +39,9 @@ import { registerCompressionHook } from './http/compression.mjs';
 
 // Auto-load .env if present via built-in Node 20.12+/22+ API (skipped in test mode to protect live DATABASE_URL)
 const isInitialTestEnv = typeof process !== 'undefined' && (
-  process.env?.NODE_ENV === 'test' || process.env?.ENVIRONMENT === 'test'
+  process.env?.NODE_ENV === 'test' ||
+  process.env?.ENVIRONMENT === 'test' ||
+  Boolean(process.env?.NODE_TEST_CONTEXT)
 );
 if (!isInitialTestEnv && typeof process !== 'undefined' && typeof process.loadEnvFile === 'function') {
   try {

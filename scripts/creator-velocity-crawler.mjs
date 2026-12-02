@@ -204,18 +204,13 @@ export async function loadWatchlistCreatorContext(targetSql, { workspaceId = nul
   return { modeMap, workspaceMap, folderWorkspaceMap };
 }
 
-export async function loadWatchlistCreatorModes(targetSql) {
-  const { modeMap } = await loadWatchlistCreatorContext(targetSql);
-  return modeMap;
-}
-
 /**
  * V4 Wave 4 (Phase 1.5): Resolves strictly isolated per-workspace cookie + bounded
  * `syncFullCreatorCatalog` caps (`maxBoards`, `maxDurationMs`, `maxPages`, `maxPagesPerBoard`)
  * so Workspace 2+ never inherits Workspace 1/global cookies and high-board creators
  * cannot stall a 20-runner worker indefinitely.
  */
-export async function resolveCreatorSyncCookieAndBounds(
+async function resolveCreatorSyncCookieAndBounds(
   targetSql,
   env = process.env,
   {
@@ -269,7 +264,7 @@ export async function resolveCreatorSyncCookieAndBounds(
  * V4 Wave 4: Resolves effective creator tracking mode, giving `workspace_watchlist.creator_tracking_mode`
  * priority while preserving Lock 7 (`pulse_only` fast-path bypass) for non-watchlisted creators.
  */
-export function resolveEffectiveCreatorTrackingMode(acc, watchlistModeMap = null) {
+function resolveEffectiveCreatorTrackingMode(acc, watchlistModeMap = null) {
   const cleanUser = String(acc?.username || '').replace(/^@+/, '').trim().toLowerCase();
   if (cleanUser && watchlistModeMap instanceof Map && watchlistModeMap.has(cleanUser)) {
     const wlMode = watchlistModeMap.get(cleanUser);
@@ -291,7 +286,7 @@ export function resolveEffectiveCreatorTrackingMode(acc, watchlistModeMap = null
  * [INVARIANT: UNIFIED-MASTER-CATALOG]
  * [INVARIANT: UNIFIED-POSTGRES-SNAPSHOTS]
  */
-export async function syncPinsToMasterCatalog(hubSql, enrichedPins, extraOptions = {}) {
+async function syncPinsToMasterCatalog(hubSql, enrichedPins, extraOptions = {}) {
   if (!Array.isArray(enrichedPins) || enrichedPins.length === 0) return 0;
   const dbSql = hubSql?.noRetry || hubSql;
   const normalizedMap = new Map();
@@ -368,10 +363,18 @@ export async function syncPinsToMasterCatalog(hubSql, enrichedPins, extraOptions
   return totalSynced;
 }
 
-export const CREATOR_PIDGETS_DEDUP_WINDOW_MS = 10 * 60 * 1000; // 10-minute dedup window for Pidgets fast telemetry
-export const PHASE2_PIDGETS_DEDUP_MINUTES = Math.max(1, Math.round(CREATOR_PIDGETS_DEDUP_WINDOW_MS / 60000));
+const CREATOR_PIDGETS_DEDUP_WINDOW_MS = 10 * 60 * 1000; // 10-minute dedup window for Pidgets fast telemetry
+const PHASE2_PIDGETS_DEDUP_MINUTES = Math.max(1, Math.round(CREATOR_PIDGETS_DEDUP_WINDOW_MS / 60000));
+const CREATOR_DEEP_DNA_RECHECK_WINDOW_MS = 14 * 24 * 60 * 60 * 1000; // 14-day cooldown for legitimately annotationless pins
 
-export function resolveCreatorForceRefresh(options = {}) {
+function hasFreshCreatorDeepDnaCheck(meta, nowMs = Date.now()) {
+  const rawTs = meta && typeof meta === 'object' ? meta.deep_dna_checked_at : null;
+  if (!rawTs) return false;
+  const ts = Date.parse(String(rawTs));
+  return Number.isFinite(ts) && ts > 0 && (nowMs - ts) >= 0 && (nowMs - ts) < CREATOR_DEEP_DNA_RECHECK_WINDOW_MS;
+}
+
+function resolveCreatorForceRefresh(options = {}) {
   if (options.forceRefresh !== undefined) return Boolean(options.forceRefresh);
   const envForce = String(process.env.FORCE_REFRESH ?? '').trim().toLowerCase();
   if (envForce === 'false' || envForce === '0') return false;
@@ -388,7 +391,7 @@ export function resolveCreatorForceRefresh(options = {}) {
  * Pidgets dedup window for Pidgets-eligible pins while preserving the 18h deep gate
  * and honoring FORCE_REFRESH=true / --force / workflow_dispatch.
  */
-export function buildCreatorPhase2FreshnessClause(sqlTag, options = {}) {
+function buildCreatorPhase2FreshnessClause(sqlTag, options = {}) {
   const forceRefresh = resolveCreatorForceRefresh(options);
   if (forceRefresh) {
     return sqlTag`TRUE`;
@@ -400,8 +403,13 @@ export function buildCreatorPhase2FreshnessClause(sqlTag, options = {}) {
     OR p.last_scraped_at < NOW() - MAKE_INTERVAL(hours => ${deepFreshnessHours})
     OR (
       p.created_at_pinterest IS NOT NULL
-      AND jsonb_typeof(p.visual_annotations) = 'array'
-      AND jsonb_array_length(p.visual_annotations) > 0
+      AND (
+        (jsonb_typeof(p.visual_annotations) = 'array' AND jsonb_array_length(p.visual_annotations) > 0)
+        OR (
+          COALESCE(p.metadata->>'deep_dna_checked_at', '') ~ '^\\d{4}-\\d{2}-\\d{2}T'
+          AND (p.metadata->>'deep_dna_checked_at')::timestamptz > NOW() - INTERVAL '14 days'
+        )
+      )
       AND p.last_scraped_at < NOW() - MAKE_INTERVAL(mins => ${pidgetsDedupMinutes})
     )
   )`;
@@ -418,9 +426,9 @@ function isWithinCreatorPidgetsDedupWindow(lastScrapedAt, nowMs = Date.now(), wi
 /**
  * Stage-1 50-pin Pidgets pre-pass for Phase 2 catalog slices.
  * Uses the lightweight 10-minute Pidgets dedup window (separated from the 18h deep PinResource gate)
- * and skips pins lacking clean visual_annotations (which still need PinResource/SSR deep extraction).
+ * and skips pins lacking both clean visual_annotations and a fresh 14-day metadata.deep_dna_checked_at.
  */
-export async function prehydrateCreatorCatalogWithPidgets(slicePins, options = {}) {
+async function prehydrateCreatorCatalogWithPidgets(slicePins, options = {}) {
   const {
     useFreshnessGate = true,
     useUmpFields = false,
@@ -441,8 +449,12 @@ export async function prehydrateCreatorCatalogWithPidgets(slicePins, options = {
         continue;
       }
     }
-    const cleanAnnotations = sanitizeVisualAnnotations(p.visual_annotations ?? p.ump_metadata?.visual_annotations, { maxItems: 15 });
-    if (cleanAnnotations.length > 0 && p.created_at_pinterest) {
+    const meta = (p.ump_metadata && typeof p.ump_metadata === 'object')
+      ? p.ump_metadata
+      : (p.metadata && typeof p.metadata === 'object' ? p.metadata : {});
+    const cleanAnnotations = sanitizeVisualAnnotations(p.visual_annotations ?? meta.visual_annotations, { maxItems: 15 });
+    const hasAnnotationsOrFreshCheck = cleanAnnotations.length > 0 || hasFreshCreatorDeepDnaCheck(meta, nowMs);
+    if (hasAnnotationsOrFreshCheck && p.created_at_pinterest) {
       pidgetsIds.push(pid);
     }
   }
@@ -455,8 +467,6 @@ export async function prehydrateCreatorCatalogWithPidgets(slicePins, options = {
     return new Map();
   }
 }
-
-export const prefetchBatchPidgets = prehydrateCreatorCatalogWithPidgets;
 
 /**
  * Shared pin enrichment and metric computation helper for Mode A & Mode B catalog refresh.
@@ -487,8 +497,13 @@ export async function processCreatorCatalogPin(p, options, collectors) {
     ? ((p.prev_velocity != null || p.ump_velocity != null) ? Number(p.prev_velocity ?? p.ump_velocity) : null)
     : (p.velocity != null ? Number(p.velocity) : null);
 
-  const cleanExistingAnnotations = sanitizeVisualAnnotations(p.visual_annotations ?? p.ump_metadata?.visual_annotations, { maxItems: 15 });
+  const meta = (p.ump_metadata && typeof p.ump_metadata === 'object')
+    ? p.ump_metadata
+    : (p.metadata && typeof p.metadata === 'object' ? p.metadata : {});
+  const cleanExistingAnnotations = sanitizeVisualAnnotations(p.visual_annotations ?? meta.visual_annotations, { maxItems: 15 });
   const hasExistingAnnotations = cleanExistingAnnotations.length > 0;
+  const hasFreshDeepDna = hasFreshCreatorDeepDnaCheck(meta, nowMs);
+  const hasAnnotationsOrFreshDeepDna = hasExistingAnnotations || hasFreshDeepDna;
 
   const masterSnapshot = {
     last_scraped_at: p.last_scraped_at,
@@ -498,11 +513,11 @@ export async function processCreatorCatalogPin(p, options, collectors) {
     visual_annotations: cleanExistingAnnotations,
     image_signature: p.image_signature,
     creation_method: p.creation_method,
-    metadata: p.ump_metadata
+    metadata: meta
   };
 
   // Lane 1 dedup guard: skip all network requests within 10-minute Pidgets dedup window (unless forced)
-  if (useFreshnessGate && !forceRefresh && prevSaves != null && !requireDeepFields && hasExistingAnnotations && p.created_at_pinterest) {
+  if (useFreshnessGate && !forceRefresh && prevSaves != null && !requireDeepFields && hasAnnotationsOrFreshDeepDna && p.created_at_pinterest) {
     if (isWithinCreatorPidgetsDedupWindow(p.last_scraped_at, nowMs, dedupWindowMs)) {
       refreshedPins.push({
         pin_id: String(p.pin_id),
@@ -530,7 +545,7 @@ export async function processCreatorCatalogPin(p, options, collectors) {
     : null;
   const canUsePidgets = Boolean(
     !requireDeepFields &&
-    hasExistingAnnotations &&
+    hasAnnotationsOrFreshDeepDna &&
     p.created_at_pinterest &&
     pidgetsPin &&
     !pidgetsPin.is_missing &&
@@ -543,7 +558,12 @@ export async function processCreatorCatalogPin(p, options, collectors) {
   // Lane 2 deep freshness guard: if Pidgets was not used and pin is structurally complete within 18h
   // (and not a Pidgets missing/cliff-drop fallback), preserve cache instead of hammering PinResource/HTML
   if (!canUsePidgets && useFreshnessGate && !forceRefresh && prevSaves != null && !requireDeepFields && !pidgetsPin) {
-    if (shouldSkipFreshPinEnrichment(masterSnapshot, 18, nowMs)) {
+    const isFreshWithin18h = shouldSkipFreshPinEnrichment(masterSnapshot, 18, nowMs) || (
+      hasFreshDeepDna &&
+      Boolean(p.created_at_pinterest) &&
+      isWithinCreatorPidgetsDedupWindow(p.last_scraped_at, nowMs, 18 * 3600 * 1000)
+    );
+    if (isFreshWithin18h) {
       refreshedPins.push({
         pin_id: String(p.pin_id),
         saves: prevSaves,
@@ -570,7 +590,25 @@ export async function processCreatorCatalogPin(p, options, collectors) {
     actuallyUsedPidgets = false;
     const fetchRes = await (typeof fetchPinFromPinterestFn === 'function' ? fetchPinFromPinterestFn(p.pin_id, '') : fetchPinFromPinterest(p.pin_id, '')).catch(() => null);
     if (fetchRes?.ok && fetchRes?.pin) {
-      fresh = fresh ? { ...fresh, ...fetchRes.pin } : fetchRes.pin;
+      if (fresh) {
+        const mergedIsRepin = Boolean(fresh.is_repin === true || fetchRes.pin.is_repin === true);
+        const hasExplicitRepin = Boolean(fresh.has_explicit_repin_flag || fetchRes.pin.has_explicit_repin_flag || mergedIsRepin);
+        const mergedRootPinId = fresh.root_pin_id || fetchRes.pin.root_pin_id || null;
+        const mergedRootAgeVerified = mergedIsRepin
+          ? Boolean((fresh.root_age_verified === true || fetchRes.pin.root_age_verified === true) && mergedRootPinId)
+          : Boolean(fresh.root_age_verified === true || fetchRes.pin.root_age_verified === true);
+        fresh = {
+          ...fresh,
+          ...fetchRes.pin,
+          ...(hasExplicitRepin ? { is_repin: mergedIsRepin, has_explicit_repin_flag: true } : {}),
+          ...(mergedRootPinId ? { root_pin_id: mergedRootPinId } : {}),
+          ...(typeof fresh.root_age_verified === 'boolean' || typeof fetchRes.pin.root_age_verified === 'boolean'
+            ? { root_age_verified: mergedRootAgeVerified }
+            : {})
+        };
+      } else {
+        fresh = fetchRes.pin;
+      }
     }
   }
 
@@ -630,11 +668,25 @@ export async function processCreatorCatalogPin(p, options, collectors) {
     ),
     image_signature: fresh.image_signature || p.image_signature || null,
     creation_method: fresh.creation_method || fresh.method || p.creation_method || null,
-    created_at_pinterest: p.created_at_pinterest || fresh.created_at || null,
+    created_at_pinterest: p.created_at_pinterest || fresh.created_at_pinterest || fresh.created_at || null,
+    ...(typeof fresh.is_repin === 'boolean'
+      ? { is_repin: fresh.is_repin, has_explicit_repin_flag: fresh.has_explicit_repin_flag ?? true }
+      : (typeof p.is_repin === 'boolean'
+        ? { is_repin: p.is_repin, has_explicit_repin_flag: Boolean(p.root_age_verified === true || p.is_repin === true) }
+        : {})),
+    ...(fresh.root_pin_id || p.root_pin_id ? { root_pin_id: fresh.root_pin_id || p.root_pin_id } : {}),
+    ...(typeof fresh.root_age_verified === 'boolean'
+      ? { root_age_verified: fresh.root_age_verified }
+      : (p.root_age_verified === true ? { root_age_verified: true } : {})),
     repins: freshRepins,
     comments: freshComments,
     share_count: freshShares,
-    reactions: fresh.reactions || {}
+    reactions: fresh.reactions || {},
+    metadata: {
+      ...meta,
+      ...(fresh.metadata && typeof fresh.metadata === 'object' ? fresh.metadata : {}),
+      ...(!actuallyUsedPidgets ? { deep_dna_checked_at: new Date(nowMs).toISOString() } : {})
+    }
   };
 
   if (freshSaves === null) {
@@ -657,21 +709,24 @@ export async function processCreatorCatalogPin(p, options, collectors) {
       is_hydrated: false
     });
   } else {
-    const safePrevSaves = prevSaves ?? 0;
+    const prevIsHydrated = Boolean(p.is_hydrated);
+    const pinCreatedAt = p.created_at_pinterest || fresh.created_at_pinterest || fresh.created_at || null;
     const safePrevRepins = prevRepins ?? 0;
     const safeFreshRepins = freshRepins ?? 0;
 
     const { velocity, deltaSaves, isSameDay, elapsedDays } = computeNormalized24hVelocity(
       p,
       freshSaves,
-      safePrevSaves,
+      prevSaves,
       prevVelocity ?? 0,
       safeFreshRepins,
-      safePrevRepins
+      prevRepins,
+      { prevIsHydrated, pinCreatedAt }
     );
     const isRepinJump = isRepinHydrationJump(
-      { save_count: safePrevSaves, repin_count: safePrevRepins },
-      { save_count: freshSaves, repin_count: safeFreshRepins }
+      { save_count: prevSaves, repin_count: prevRepins, is_hydrated: prevIsHydrated },
+      { save_count: freshSaves, repin_count: safeFreshRepins },
+      { prevIsHydrated, elapsedDays: isSameDay ? 0 : Math.max(1, elapsedDays), pinCreatedAt }
     );
     // [INVARIANT: PRIOR-DAY-SSOT-VELOCITY] On same-day intraday crawls, NEVER compute a 2-hour step delta
     // against today's earlier ump.repin_count or freeze stale prev_velocity with Math.max; pass null so
@@ -714,7 +769,7 @@ export async function processCreatorCatalogPin(p, options, collectors) {
       repins: safeFreshRepins,
       velocity,
       daily_save_velocity: velocity,
-      delta_saves_24h: isSameDay ? null : (velocity != null ? Math.round(velocity) : null),
+      delta_saves_24h: (isSameDay || deltaSaves === null) ? null : (velocity != null ? Math.round(velocity) : null),
       daily_repin_velocity: dailyRepinVelocity,
       delta_repins_24h: deltaRepins,
       is_hydrated: true
@@ -729,11 +784,11 @@ export async function processCreatorCatalogPin(p, options, collectors) {
  * [INVARIANT: PRIOR-DAY-SSOT-VELOCITY]
  * [INVARIANT: ANTI-HYDRATION-SPIKE]
  */
-function computeNormalized24hVelocity(pin, freshSaves, prevSaves, prevVelocity, freshRepins = 0, prevRepins = 0) {
-  const deltaSaves = Math.max(0, freshSaves - prevSaves);
+function computeNormalized24hVelocity(pin, freshSaves, prevSaves, prevVelocity, freshRepins = 0, prevRepins = 0, options = {}) {
   const now = new Date();
   const nowUtcMidnight = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
-  const baselineDateVal = pin.last_updated_at || pin.created_at_pinterest;
+  const resolvedCreatedAt = options.pinCreatedAt ?? pin.created_at_pinterest ?? null;
+  const baselineDateVal = pin.last_updated_at || pin.last_scraped_at || resolvedCreatedAt;
   let isSameDay = false;
   let elapsedDays = 1;
 
@@ -743,7 +798,7 @@ function computeNormalized24hVelocity(pin, freshSaves, prevSaves, prevVelocity, 
       const baseUtcMidnight = Date.UTC(baseD.getUTCFullYear(), baseD.getUTCMonth(), baseD.getUTCDate());
       const msDiff = nowUtcMidnight - baseUtcMidnight;
       const days = Math.round(msDiff / 86400000);
-      if (days <= 0 && pin.last_updated_at) {
+      if (days <= 0 && (pin.last_updated_at || pin.last_scraped_at)) {
         isSameDay = true;
       }
       elapsedDays = Math.max(1, days);
@@ -756,25 +811,34 @@ function computeNormalized24hVelocity(pin, freshSaves, prevSaves, prevVelocity, 
     return { velocity: null, deltaSaves: null, isSameDay: true, elapsedDays: 0 };
   }
 
+  const prevIsHydrated = options.prevIsHydrated !== undefined ? Boolean(options.prevIsHydrated) : Boolean(pin.is_hydrated);
+  if (prevSaves === null || prevSaves === undefined || (prevSaves <= 0 && !prevIsHydrated)) {
+    return { velocity: 0, deltaSaves: null, isSameDay: false, elapsedDays };
+  }
+
+  const deltaSaves = Math.max(0, freshSaves - prevSaves);
+
   // [INVARIANT: ANTI-HYDRATION-SPIKE] Delegate to canonical velocity function with 0-baseline protection
-  const baseDateRaw = pin.last_updated_at || pin.created_at_pinterest || null;
-  if (baseDateRaw && (prevSaves > 0 || pin.created_at_pinterest)) {
+  const baseDateRaw = pin.last_updated_at || pin.last_scraped_at || resolvedCreatedAt || null;
+  if (baseDateRaw && (prevSaves > 0 || (prevSaves === 0 && prevIsHydrated))) {
     const computed = calculateDailyVelocity({
       currentSaves: freshSaves,
       baselineSaves: prevSaves,
+      prevIsHydrated,
       currentRepins: freshRepins,
-      baselineRepins: prevRepins,
+      baselineRepins: prevRepins ?? 0,
       currentDate: now,
       baselineDate: baseDateRaw,
-      createdAt: pin.created_at_pinterest || null,
+      createdAt: resolvedCreatedAt,
+      pinCreatedAt: resolvedCreatedAt,
       maxCap: 25000
     });
-    return { velocity: computed, deltaSaves, isSameDay: false, elapsedDays };
+    return { velocity: computed, deltaSaves: (computed === 0 && deltaSaves > 0 && !prevIsHydrated) ? null : deltaSaves, isSameDay: false, elapsedDays };
   }
 
   // Fallback for unhydrated 0-baseline without creation timestamp: suppress velocity to 0 until Day-2 crawl
   let velocity = 0;
-  if (prevSaves > 0) {
+  if (prevSaves > 0 && prevIsHydrated) {
     velocity = Math.round((deltaSaves / elapsedDays) * 10) / 10;
   }
 
@@ -1084,7 +1148,8 @@ async function run({ sql: dbSql, signal = null } = {}) {
              ump.daily_save_velocity AS prev_velocity,
              ump.last_scraped_at, ump.save_count AS ump_saves, ump.repin_count AS ump_repins, ump.comment_count AS ump_comments,
              ump.share_count AS ump_shares, ump.daily_save_velocity AS ump_velocity,
-             ump.visual_annotations, ump.image_signature, ump.is_hydrated, ump.creation_method, ump.metadata AS ump_metadata
+             ump.visual_annotations, ump.image_signature, ump.is_hydrated, ump.creation_method,
+             ump.is_repin, ump.root_pin_id, ump.root_age_verified, ump.metadata AS ump_metadata
       FROM competitor_board_pins cbp
       JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
       WHERE cbp.competitor_id = ${targetId}
@@ -1626,7 +1691,8 @@ async function run({ sql: dbSql, signal = null } = {}) {
         cp.id AS competitor_id,
         p.save_count AS saves, p.repin_count AS repins, p.comment_count AS comments, p.share_count,
         p.daily_save_velocity AS velocity, p.updated_at AS last_updated_at, p.created_at_pinterest,
-        p.last_scraped_at, p.visual_annotations, p.image_signature, p.is_hydrated, p.creation_method, p.metadata AS ump_metadata
+        p.last_scraped_at, p.visual_annotations, p.image_signature, p.is_hydrated, p.creation_method,
+        p.is_repin, p.root_pin_id, p.root_age_verified, p.metadata AS ump_metadata
       FROM universal_master_pins p
       INNER JOIN competitor_profiles cp
         ON LOWER(LTRIM(BTRIM(cp.username), '@')) = LOWER(LTRIM(BTRIM(p.creator_username), '@'))

@@ -3,54 +3,122 @@
  * Single Source of Truth (SSOT) for Pin Arbitrage Engine (PAE)
  */
 
+function parseNullableFiniteNumber(val) {
+  if (val === null || val === undefined || val === '') return null;
+  if (typeof val === 'string' && val.trim() === '') return null;
+  const n = Number(val);
+  return Number.isFinite(n) ? n : null;
+}
+
+function resolvePinAgeDays(pinAgeDays, pinCreatedAt, referenceDate = null) {
+  const direct = parseNullableFiniteNumber(pinAgeDays);
+  if (direct !== null && direct >= 0) return direct;
+  if (!pinCreatedAt) return null;
+  const createdMs = pinCreatedAt instanceof Date ? pinCreatedAt.getTime() : Date.parse(String(pinCreatedAt));
+  if (!Number.isFinite(createdMs)) return null;
+  const refMs = referenceDate
+    ? (referenceDate instanceof Date ? referenceDate.getTime() : Date.parse(String(referenceDate)))
+    : NaN;
+  if (Number.isFinite(refMs) && createdMs <= refMs) {
+    return (refMs - createdMs) / 86400000;
+  }
+  const nowAge = (Date.now() - createdMs) / 86400000;
+  return Number.isFinite(nowAge) && nowAge >= 0 ? nowAge : null;
+}
+
+function computeUtcElapsedDays(currentDate, baselineDate) {
+  if (!currentDate || !baselineDate) return null;
+  const curD = currentDate instanceof Date ? currentDate : new Date(currentDate);
+  const baseD = baselineDate instanceof Date ? baselineDate : new Date(baselineDate);
+  if (isNaN(curD.getTime()) || isNaN(baseD.getTime())) return null;
+  const curUtcMidnight = Date.UTC(curD.getUTCFullYear(), curD.getUTCMonth(), curD.getUTCDate());
+  const baseUtcMidnight = Date.UTC(baseD.getUTCFullYear(), baseD.getUTCMonth(), baseD.getUTCDate());
+  return Math.round((curUtcMidnight - baseUtcMidnight) / 86400000);
+}
+
 /**
- * Evaluates the canonical anti-hydration jump invariants.
+ * Evaluates the canonical 3-State anti-hydration jump invariants.
  * [INVARIANT: ANTI-HYDRATION-SPIKE]
  *
- * Rules:
- * 1. prev.save_count <= 0 && curr.save_count > 0
- * 2. prev.repin_count > 0 && prev.save_count === prev.repin_count && curr.save_count > curr.repin_count * 1.35
+ * 3-State Rules for Zero / Unhydrated Baselines:
+ * - State 1 (Unhydrated Baseline): prev.save_count === null/undefined/'' OR prev.is_hydrated === false -> curSaves >= 0 => TRUE (jump)
+ * - State 2 (Hydrated Zero -> Organic Newborn Growth): prev.save_count === 0 (hydrated) -> curSaves > 0 => FALSE (organic) IFF:
+ *     elapsedDays >= 1 AND curRepins < 25 AND (curSaves < 25 OR (pinAgeDays in [0, 14] AND curSaves < 50))
+ * - State 3 (Delayed Lifetime Counter Spike): prev.save_count === 0 -> curSaves >= 50, OR curSaves >= 25 with age > 14/unknown, OR curRepins >= 25 => TRUE (jump)
+ *
+ * Positive-Baseline Multi-Stage Rules:
+ * 2. prev.repin_count > 0 && prev.save_count === prev.repin_count && curr.save_count > effCurRepins * 1.35
  * 3. prev.repin_count === 0 && curr.repin_count >= 25 && curr.save_count >= prev.save_count * 2.5
  * 4. prev.save_count > 0 && (curr.save_count / prev.save_count) >= 4.0 && (curr.save_count - prev.save_count) >= 2500
  * 5. Legacy: rawDelta > 2000 when prev.save_count < 500 and (prev.save_count <= 0 or curr / prev > 20)
  *
  * Note: `save_count < repin_count` is legitimate on Pinterest (independent counters) and MUST NOT zero-lock velocity.
  *
- * @param {number} curSaves
- * @param {number} prevSaves
- * @param {number} curRepins
- * @param {number} prevRepins
+ * @param {number|string|null} curSaves
+ * @param {number|string|null} prevSaves
+ * @param {number|string|null} [curRepins=0]
+ * @param {number|string|null} [prevRepins=0]
+ * @param {object} [options={}]
  * @returns {boolean} True if transition is a hydration jump
  */
-export function evaluateCanonicalHydrationRules(curSaves, prevSaves, curRepins, prevRepins) {
-  if (!Number.isFinite(curSaves) || !Number.isFinite(prevSaves)) return false;
+export function evaluateCanonicalHydrationRules(curSaves, prevSaves, curRepins = 0, prevRepins = 0, options = {}) {
+  const opts = (options && typeof options === 'object') ? options : {};
+  const curSavesNum = parseNullableFiniteNumber(curSaves);
+  if (curSavesNum === null) return false;
 
-  const rawDelta = Math.max(0, curSaves - prevSaves);
-  if (rawDelta === 0) return false;
+  const prevSavesNum = parseNullableFiniteNumber(prevSaves);
+  const explicitPrevHydrated = opts.prevIsHydrated ?? opts.baselineIsHydrated ?? opts.wasDeepHydrated;
 
-  // 1. prev.save_count <= 0 && curr.save_count > 0
-  if (prevSaves <= 0 && curSaves > 0) {
-    return true;
+  // State 1 — Unhydrated Baseline (prev.save_count === null/undefined/'' OR prev.is_hydrated === false -> curSaves >= 0)
+  if (prevSavesNum === null || explicitPrevHydrated === false) {
+    return curSavesNum >= 0;
   }
 
-  // 2. prev.repin_count > 0 && prev.save_count === prev.repin_count && curr.save_count > curr.repin_count * 1.35
-  const effCurRepins = curRepins > 0 ? curRepins : prevRepins;
-  if (prevRepins > 0 && prevSaves === prevRepins && curSaves > effCurRepins * 1.35) {
+  const curRepinsNum = parseNullableFiniteNumber(curRepins) ?? 0;
+  const prevRepinsNum = parseNullableFiniteNumber(prevRepins) ?? 0;
+
+  const rawDelta = Math.max(0, curSavesNum - prevSavesNum);
+  if (rawDelta === 0) return false;
+
+  // State 2 vs State 3 — Explicitly Hydrated Zero Baseline (prev.save_count <= 0 -> curSaves > 0)
+  if (prevSavesNum <= 0 && curSavesNum > 0) {
+    if (prevSavesNum < 0) return true;
+    if (explicitPrevHydrated !== true) return true;
+    const elapsedDays = parseNullableFiniteNumber(opts.elapsedDays) ?? 1;
+    const pinAgeDays = resolvePinAgeDays(
+      opts.pinAgeDays ?? opts.pin_age_days ?? opts.ageDays ?? opts.age_days,
+      opts.pinCreatedAt ?? opts.created_at_pinterest ?? opts.createdAt ?? opts.created_at,
+      opts.currentDate ?? opts.referenceDate ?? null
+    );
+    const isGenuineNewbornOrganic = (
+      elapsedDays >= 1 &&
+      curRepinsNum < 25 &&
+      (
+        curSavesNum < 25 ||
+        (pinAgeDays !== null && pinAgeDays >= 0 && pinAgeDays <= 14 && curSavesNum < 50)
+      )
+    );
+    return !isGenuineNewbornOrganic;
+  }
+
+  // 2. prev.repin_count > 0 && prev.save_count === prev.repin_count && curr.save_count > effCurRepins * 1.35
+  const effCurRepins = curRepinsNum > 0 ? curRepinsNum : prevRepinsNum;
+  if (prevRepinsNum > 0 && prevSavesNum === prevRepinsNum && curSavesNum > effCurRepins * 1.35) {
     return true;
   }
 
   // 3. prev.repin_count === 0 && curRepins >= 25 && curSaves >= prevSaves * 2.5
-  if (prevRepins === 0 && curRepins >= 25 && curSaves >= prevSaves * 2.5) {
+  if (prevRepinsNum === 0 && curRepinsNum >= 25 && curSavesNum >= prevSavesNum * 2.5) {
     return true;
   }
 
   // 4. prev.save_count > 0 && (curr.save_count / prev.save_count) >= 4.0 && (curr.save_count - prev.save_count) >= 2500
-  if (prevSaves > 0 && (curSaves / prevSaves) >= 4.0 && (curSaves - prevSaves) >= 2500) {
+  if (prevSavesNum > 0 && (curSavesNum / prevSavesNum) >= 4.0 && (curSavesNum - prevSavesNum) >= 2500) {
     return true;
   }
 
   // 5. Legacy: rawDelta > 2000 when prev.save_count < 500 and (prevSaves <= 0 || (curSaves / Math.max(1, prevSaves)) > 20)
-  if (rawDelta > 2000 && prevSaves < 500 && (prevSaves <= 0 || (curSaves / Math.max(1, prevSaves)) > 20)) {
+  if (rawDelta > 2000 && prevSavesNum < 500 && (prevSavesNum <= 0 || (curSavesNum / Math.max(1, prevSavesNum)) > 20)) {
     return true;
   }
 
@@ -62,49 +130,92 @@ export function evaluateCanonicalHydrationRules(curSaves, prevSaves, curRepins, 
  * receive lifetime metric backfills, preventing astronomical velocity spikes.
  * [INVARIANT: ANTI-HYDRATION-SPIKE]
  *
- * @param {object|number} params - Options object, or current saves count
- * @param {number|object} [maybePrevSaves=0]
- * @param {number} [maybeCurRepins=0]
+ * @param {object|number} params - Options object, prev snapshot, or current saves count
+ * @param {number|object|null} [maybePrevSaves=undefined]
+ * @param {number|object} [maybeCurRepins=0]
  * @param {number} [maybePrevRepins=0]
- * @returns {boolean} True if the transition represents a multi-stage hydration jump
+ * @param {object} [maybeOptions={}]
+ * @returns {boolean} True if the transition represents a hydration jump
  */
-export function detectHydrationJump(params, maybePrevSaves = 0, maybeCurRepins = 0, maybePrevRepins = 0) {
-  let curSaves = 0;
-  let prevSaves = 0;
+export function detectHydrationJump(params, maybePrevSaves = undefined, maybeCurRepins = 0, maybePrevRepins = 0, maybeOptions = {}) {
+  let curSaves = null;
+  let prevSaves = null;
   let curRepins = 0;
   let prevRepins = 0;
+  let opts = {};
 
   if (typeof params === 'number') {
     curSaves = params;
-    prevSaves = Number(maybePrevSaves || 0);
-    curRepins = Number(maybeCurRepins || 0);
-    prevRepins = Number(maybePrevRepins || 0);
+    prevSaves = parseNullableFiniteNumber(maybePrevSaves);
+    curRepins = parseNullableFiniteNumber(maybeCurRepins) ?? 0;
+    prevRepins = parseNullableFiniteNumber(maybePrevRepins) ?? 0;
+    opts = (maybeOptions && typeof maybeOptions === 'object') ? maybeOptions : {};
   } else if (params && typeof params === 'object') {
     if (maybePrevSaves && typeof maybePrevSaves === 'object') {
       const prev = params;
       const curr = maybePrevSaves;
-      prevSaves = Number(prev.save_count ?? prev.saves ?? prev.baselineSaves ?? prev.prev_saves ?? 0);
-      curSaves = Number(curr.save_count ?? curr.saves ?? curr.currentSaves ?? curr.cur_saves ?? 0);
-      prevRepins = Number(prev.repin_count ?? prev.repins ?? prev.baselineRepins ?? prev.prev_repins ?? 0);
-      curRepins = Number(curr.repin_count ?? curr.repins ?? curr.currentRepins ?? curr.cur_repins ?? 0);
-    } else if (params.prev || params.curr) {
+      const extraOpts = (maybeCurRepins && typeof maybeCurRepins === 'object') ? maybeCurRepins : {};
+      prevSaves = parseNullableFiniteNumber(prev.save_count ?? prev.saves ?? prev.baselineSaves ?? prev.prev_saves);
+      curSaves = parseNullableFiniteNumber(curr.save_count ?? curr.saves ?? curr.currentSaves ?? curr.cur_saves);
+      prevRepins = parseNullableFiniteNumber(prev.repin_count ?? prev.repins ?? prev.baselineRepins ?? prev.prev_repins) ?? 0;
+      curRepins = parseNullableFiniteNumber(curr.repin_count ?? curr.repins ?? curr.currentRepins ?? curr.cur_repins) ?? 0;
+      const curDate = extraOpts.currentDate ?? curr.snapshot_date ?? curr.recorded_date ?? null;
+      const baseDate = extraOpts.baselineDate ?? prev.snapshot_date ?? prev.recorded_date ?? null;
+      const computedElapsed = extraOpts.elapsedDays !== undefined ? extraOpts.elapsedDays : computeUtcElapsedDays(curDate, baseDate);
+      opts = {
+        prevIsHydrated: extraOpts.prevIsHydrated ?? extraOpts.baselineIsHydrated ?? extraOpts.wasDeepHydrated ?? prev.is_hydrated ?? prev.isHydrated ?? prev.wasDeepHydrated,
+        elapsedDays: computedElapsed !== null ? computedElapsed : undefined,
+        pinAgeDays: extraOpts.pinAgeDays ?? extraOpts.pin_age_days ?? curr.pin_age_days ?? curr.pinAgeDays ?? prev.pin_age_days ?? prev.pinAgeDays,
+        pinCreatedAt: extraOpts.pinCreatedAt ?? extraOpts.created_at_pinterest ?? curr.created_at_pinterest ?? curr.created_at ?? prev.created_at_pinterest ?? prev.created_at,
+        currentDate: curDate ?? undefined
+      };
+    } else if (params.prev !== undefined || params.curr !== undefined) {
       const prev = params.prev;
       const curr = params.curr;
-      prevSaves = typeof prev === 'number' ? prev : Number(prev?.save_count ?? prev?.saves ?? prev?.baselineSaves ?? prev?.prev_saves ?? 0);
-      curSaves = typeof curr === 'number' ? curr : Number(curr?.save_count ?? curr?.saves ?? curr?.currentSaves ?? curr?.cur_saves ?? 0);
-      prevRepins = typeof prev === 'object' ? Number(prev?.repin_count ?? prev?.repins ?? prev?.baselineRepins ?? prev?.prev_repins ?? 0) : 0;
-      curRepins = typeof curr === 'object' ? Number(curr?.repin_count ?? curr?.repins ?? curr?.currentRepins ?? curr?.cur_repins ?? 0) : 0;
+      prevSaves = typeof prev === 'number'
+        ? prev
+        : (prev && typeof prev === 'object' ? parseNullableFiniteNumber(prev.save_count ?? prev.saves ?? prev.baselineSaves ?? prev.prev_saves) : null);
+      curSaves = typeof curr === 'number'
+        ? curr
+        : (curr && typeof curr === 'object' ? parseNullableFiniteNumber(curr.save_count ?? curr.saves ?? curr.currentSaves ?? curr.cur_saves) : null);
+      prevRepins = (prev && typeof prev === 'object')
+        ? (parseNullableFiniteNumber(prev.repin_count ?? prev.repins ?? prev.baselineRepins ?? prev.prev_repins) ?? 0)
+        : 0;
+      curRepins = (curr && typeof curr === 'object')
+        ? (parseNullableFiniteNumber(curr.repin_count ?? curr.repins ?? curr.currentRepins ?? curr.cur_repins) ?? 0)
+        : 0;
+      const curDate = params.currentDate ?? curr?.snapshot_date ?? curr?.recorded_date ?? null;
+      const baseDate = params.baselineDate ?? prev?.snapshot_date ?? prev?.recorded_date ?? null;
+      const computedElapsed = params.elapsedDays !== undefined ? params.elapsedDays : computeUtcElapsedDays(curDate, baseDate);
+      opts = {
+        prevIsHydrated: params.prevIsHydrated ?? params.baselineIsHydrated ?? params.wasDeepHydrated
+          ?? (prev && typeof prev === 'object' ? (prev.is_hydrated ?? prev.isHydrated ?? prev.wasDeepHydrated) : undefined),
+        elapsedDays: computedElapsed !== null ? computedElapsed : undefined,
+        pinAgeDays: params.pinAgeDays ?? params.pin_age_days ?? curr?.pin_age_days ?? curr?.pinAgeDays ?? prev?.pin_age_days ?? prev?.pinAgeDays,
+        pinCreatedAt: params.pinCreatedAt ?? params.created_at_pinterest ?? curr?.created_at_pinterest ?? curr?.created_at ?? prev?.created_at_pinterest ?? prev?.created_at,
+        currentDate: curDate ?? undefined
+      };
     } else {
-      curSaves = Number(params.currentSaves ?? params.save_count ?? params.curr_saves ?? params.currSaves ?? 0);
-      prevSaves = Number(params.baselineSaves ?? params.prev_saves ?? params.prevSaves ?? params.base_saves ?? 0);
-      curRepins = Number(params.currentRepins ?? params.repin_count ?? params.curr_repins ?? params.curRepins ?? 0);
-      prevRepins = Number(params.baselineRepins ?? params.prev_repins ?? params.prevRepins ?? params.base_repins ?? 0);
+      curSaves = parseNullableFiniteNumber(params.currentSaves ?? params.save_count ?? params.curr_saves ?? params.currSaves);
+      prevSaves = parseNullableFiniteNumber(params.baselineSaves ?? params.prev_saves ?? params.prevSaves ?? params.base_saves);
+      curRepins = parseNullableFiniteNumber(params.currentRepins ?? params.repin_count ?? params.curr_repins ?? params.curRepins) ?? 0;
+      prevRepins = parseNullableFiniteNumber(params.baselineRepins ?? params.prev_repins ?? params.prevRepins ?? params.base_repins) ?? 0;
+      const computedElapsed = params.elapsedDays !== undefined
+        ? params.elapsedDays
+        : computeUtcElapsedDays(params.currentDate, params.baselineDate);
+      opts = {
+        prevIsHydrated: params.prevIsHydrated ?? params.baselineIsHydrated ?? params.wasDeepHydrated ?? params.prev_is_hydrated ?? params.baseline_is_hydrated,
+        elapsedDays: computedElapsed !== null ? computedElapsed : undefined,
+        pinAgeDays: params.pinAgeDays ?? params.pin_age_days ?? params.ageDays ?? params.age_days,
+        pinCreatedAt: params.pinCreatedAt ?? params.created_at_pinterest ?? params.createdAt ?? params.created_at,
+        currentDate: params.currentDate ?? undefined
+      };
     }
   } else {
     return false;
   }
 
-  return evaluateCanonicalHydrationRules(curSaves, prevSaves, curRepins, prevRepins);
+  return evaluateCanonicalHydrationRules(curSaves, prevSaves, curRepins, prevRepins, opts);
 }
 
 /**
@@ -114,16 +225,20 @@ export function detectHydrationJump(params, maybePrevSaves = 0, maybeCurRepins =
  *
  * Normalizes elapsed time to pure UTC calendar days (midnight-to-midnight)
  * to prevent intraday hour bias and NaN poisoning.
+ * Enforces 3-State Hydration vs Organic Zero-Save rules (never coercing null baselineSaves to 0).
  *
  * @param {object} params
- * @param {number|string} params.currentSaves - Current confirmed saves count
- * @param {number|string} params.baselineSaves - Previous baseline saves count
- * @param {number|string} [params.currentRepins] - Current confirmed repins count
- * @param {number|string} [params.baselineRepins] - Previous baseline repins count
+ * @param {number|string|null} params.currentSaves - Current confirmed saves count
+ * @param {number|string|null} params.baselineSaves - Previous baseline saves count
+ * @param {number|string|null} [params.currentRepins] - Current confirmed repins count
+ * @param {number|string|null} [params.baselineRepins] - Previous baseline repins count
  * @param {Date|string|number} [params.currentDate] - Current crawl date / timestamp
  * @param {Date|string|number} [params.baselineDate] - Previous baseline snapshot date
- * @param {Date|string|number} [params.createdAt] - Creation timestamp on Pinterest
- * @param {boolean} [params.wasDeepHydrated] - Whether the baseline record was previously deep hydrated
+ * @param {boolean} [params.prevIsHydrated] - Whether the baseline snapshot was explicitly hydrated
+ * @param {boolean} [params.baselineIsHydrated] - Alias for prevIsHydrated
+ * @param {boolean} [params.wasDeepHydrated] - Legacy alias for prevIsHydrated
+ * @param {number|null} [params.pinAgeDays] - Optional known pin age in days
+ * @param {Date|string|null} [params.pinCreatedAt] - Creation timestamp on Pinterest
  * @param {number} [params.maxCap=25000] - Bot-spike sanity cap
  * @returns {number} Daily save velocity (saves/day)
  */
@@ -135,47 +250,36 @@ export function calculateDailyVelocity(params) {
   }
 
   const {
-    currentSaves = 0,
-    baselineSaves = 0,
+    currentSaves,
+    baselineSaves,
     currentRepins = 0,
     baselineRepins = 0,
     currentDate = new Date(),
     baselineDate = null,
     maxCap = 25000,
-    wasDeepHydrated = undefined
+    wasDeepHydrated = undefined,
+    prevIsHydrated = undefined,
+    baselineIsHydrated = undefined,
+    pinAgeDays = undefined,
+    pinCreatedAt = undefined,
+    createdAt = undefined,
+    created_at_pinterest = undefined
   } = params;
 
-  const curSavesNum = Number(currentSaves);
-  const baseSavesNum = Number(baselineSaves);
-  const curRepinsNum = Number(params.currentRepins ?? params.curRepins ?? currentRepins ?? 0);
-  const baseRepinsNum = Number(params.baselineRepins ?? params.prevRepins ?? baselineRepins ?? 0);
+  // CRITICAL: NEVER coerce null/undefined/'' baselineSaves or currentSaves to 0 via Number()
+  const curSavesNum = parseNullableFiniteNumber(currentSaves);
+  const baseSavesNum = parseNullableFiniteNumber(baselineSaves);
+  const curRepinsNum = parseNullableFiniteNumber(params.currentRepins ?? params.curRepins ?? currentRepins) ?? 0;
+  const baseRepinsNum = parseNullableFiniteNumber(params.baselineRepins ?? params.prevRepins ?? baselineRepins) ?? 0;
   const capNum = Number.isFinite(Number(maxCap)) && Number(maxCap) > 0 ? Number(maxCap) : 25000;
 
-  // Anti-NaN guard
-  if (!Number.isFinite(curSavesNum) || !Number.isFinite(baseSavesNum)) {
+  // State 1 & Anti-NaN guard: unhydrated / null current or baseline saves -> velocity 0
+  if (curSavesNum === null || baseSavesNum === null) {
     return 0;
   }
 
   // Without a verified prior snapshot timestamp, daily delta is unmeasurable (0)
   if (!baselineDate) {
-    return 0;
-  }
-
-  const rawDelta = Math.max(0, curSavesNum - baseSavesNum);
-  if (rawDelta === 0) {
-    return 0;
-  }
-
-  // [INVARIANT: ANTI-HYDRATION-SPIKE]
-  // When detectHydrationJump is true, transition represents a multi-stage hydration jump,
-  // not an authentic 24h velocity. Strictly return 0.
-  if (detectHydrationJump({
-    currentSaves: curSavesNum,
-    baselineSaves: baseSavesNum,
-    currentRepins: curRepinsNum,
-    baselineRepins: baseRepinsNum,
-    wasDeepHydrated
-  })) {
     return 0;
   }
 
@@ -194,7 +298,32 @@ export function calculateDailyVelocity(params) {
   if (msDiff < 0) {
     return 0;
   }
-  const daysElapsed = Math.max(1, Math.round(msDiff / 86400000));
+  const rawUtcElapsedDays = Math.round(msDiff / 86400000);
+  const daysElapsed = Math.max(1, rawUtcElapsedDays);
+
+  const rawDelta = Math.max(0, curSavesNum - baseSavesNum);
+  if (rawDelta === 0) {
+    return 0;
+  }
+
+  const resolvedPrevHydrated = prevIsHydrated ?? baselineIsHydrated ?? wasDeepHydrated;
+
+  // [INVARIANT: ANTI-HYDRATION-SPIKE]
+  // When detectHydrationJump is true, transition represents an unhydrated or delayed lifetime spike,
+  // not an authentic 24h velocity. Strictly return 0.
+  if (detectHydrationJump({
+    currentSaves: curSavesNum,
+    baselineSaves: baseSavesNum,
+    currentRepins: curRepinsNum,
+    baselineRepins: baseRepinsNum,
+    prevIsHydrated: resolvedPrevHydrated,
+    elapsedDays: rawUtcElapsedDays,
+    pinAgeDays: pinAgeDays ?? params.pin_age_days ?? params.ageDays ?? params.age_days,
+    pinCreatedAt: pinCreatedAt ?? created_at_pinterest ?? createdAt ?? params.created_at,
+    currentDate: curD
+  })) {
+    return 0;
+  }
 
   const velocity = Math.round((rawDelta / daysElapsed) * 100) / 100;
   if (!Number.isFinite(velocity) || velocity <= 0) {
@@ -408,32 +537,60 @@ export function computeCrossPillarConvictionScore(params = {}) {
 
 /**
  * Hydration jump detector specifically for repin telemetry.
- * Flags 0 -> >= 10 repin jumps and skeleton-to-lifetime jumps where repins spike >= 4x
- * (or <100 -> >=500) while saves remain relatively flat.
+ * - Unhydrated baseline (`prev.repin_count === null` or `prev.is_hydrated === false`) -> `curRepins >= 0` is a jump.
+ * - Hydrated `0` baseline -> allows `curRepins < 25` organic newborn repin growth, flags `>= 25` as a jump.
+ * - Positive baseline -> flags skeleton-to-lifetime jumps where repins spike >= 4x (or <100 -> >=500) while saves stay flat.
  */
-export function isRepinHydrationJump(prev, curr) {
-  if (prev === null || prev === undefined || curr === null || curr === undefined) return false;
-  const isObjPair = typeof prev === 'object' && typeof curr === 'object';
-  const pRepins = typeof prev === 'number' ? prev : Number(prev.repin_count ?? prev.repins ?? prev.baselineRepins ?? prev.prev_repins ?? 0);
-  const cRepins = typeof curr === 'number' ? curr : Number(curr.repin_count ?? curr.repins ?? curr.currentRepins ?? curr.cur_repins ?? 0);
-  const pSaves = typeof prev === 'object' ? Number(prev.save_count ?? prev.saves ?? prev.baselineSaves ?? prev.prev_saves ?? 0) : 0;
-  const cSaves = typeof curr === 'object' ? Number(curr.save_count ?? curr.saves ?? curr.currentSaves ?? curr.cur_saves ?? 0) : 0;
+export function isRepinHydrationJump(prev, curr, options = {}) {
+  if (curr === null || curr === undefined) return false;
+  const opts = (options && typeof options === 'object') ? options : {};
+  const isObjPair = Boolean(prev && typeof prev === 'object' && typeof curr === 'object');
 
-  if (!Number.isFinite(pRepins) || !Number.isFinite(cRepins)) return false;
+  const cRepins = typeof curr === 'number'
+    ? parseNullableFiniteNumber(curr)
+    : parseNullableFiniteNumber(curr.repin_count ?? curr.repins ?? curr.currentRepins ?? curr.cur_repins);
+  if (cRepins === null) return false;
+
+  const pRepins = (prev === null || prev === undefined)
+    ? null
+    : (typeof prev === 'number'
+      ? parseNullableFiniteNumber(prev)
+      : parseNullableFiniteNumber(prev.repin_count ?? prev.repins ?? prev.baselineRepins ?? prev.prev_repins));
+
+  const explicitPrevHydrated = opts.prevIsHydrated ?? opts.baselineIsHydrated ?? opts.wasDeepHydrated
+    ?? (prev && typeof prev === 'object' ? (prev.is_hydrated ?? prev.isHydrated ?? prev.wasDeepHydrated) : undefined);
+
+  const pSavesObj = isObjPair
+    ? parseNullableFiniteNumber(prev.save_count ?? prev.saves ?? prev.baselineSaves ?? prev.prev_saves)
+    : null;
+
+  // State 1: Unhydrated repin baseline (prev.repin_count === null, prev.is_hydrated === false,
+  // or object-pair zero/null baseline without explicit prev.is_hydrated === true)
+  if (
+    pRepins === null ||
+    explicitPrevHydrated === false ||
+    (isObjPair && (pSavesObj === null || pSavesObj <= 0) && pRepins <= 0 && explicitPrevHydrated !== true)
+  ) {
+    return cRepins >= 0;
+  }
+
+  // Only delegate save-hydration check for object snapshot pairs (never pass numeric repins as saves)
+  if (isObjPair && isMultiStageHydrationJump(prev, curr, opts)) {
+    return true;
+  }
 
   const rawRepinDelta = Math.max(0, cRepins - pRepins);
   if (rawRepinDelta === 0) return false;
 
-  // Only delegate save-hydration check for object snapshot pairs (never pass numeric repins as saves)
-  if (isObjPair && isMultiStageHydrationJump(prev, curr)) {
-    return true;
+  // 1. Hydrated 0-repin baseline: allow < 25 organic growth, flag >= 25 as jump
+  if (pRepins <= 0) {
+    return pRepins < 0 || cRepins >= 25;
   }
 
-  // 1. Unhydrated 0-repin baseline jumping to >= 10 repins (e.g. isRepinHydrationJump(0, 50) === true)
-  if (pRepins <= 0 && cRepins >= 10) return true;
-
   // 2. Skeleton-to-lifetime repin hydration jump (e.g., 48 -> 2248 while saves move minimally)
-  const rawSaveDelta = Math.max(0, (Number.isFinite(cSaves) ? cSaves : 0) - (Number.isFinite(pSaves) ? pSaves : 0));
+  const pSaves = pSavesObj ?? 0;
+  const cSaves = typeof curr === 'object' ? (parseNullableFiniteNumber(curr.save_count ?? curr.saves ?? curr.currentSaves ?? curr.cur_saves) ?? 0) : 0;
+  const rawSaveDelta = Math.max(0, cSaves - pSaves);
   if (pRepins > 0 && cRepins >= pRepins * 4 && rawRepinDelta >= 200 && (!isObjPair || rawSaveDelta < rawRepinDelta * 0.15)) {
     return true;
   }
@@ -462,10 +619,22 @@ export function sanitizeDossierTrajectory(dossier) {
     return Math.min(VELOCITY_CAP, Math.round(v * 100) / 100);
   };
   const safeFiniteNum = (v, fallback = 0) => {
-    if (v === null || v === undefined || v === '') return fallback;
-    const n = Number(v);
-    return Number.isFinite(n) ? n : fallback;
+    const n = parseNullableFiniteNumber(v);
+    return n !== null ? n : fallback;
   };
+  const snapDateStr = (entry) => String(entry?.snapshot_date || entry?.recorded_date || '').slice(0, 10);
+  const dossierCreatedAt =
+    dossier.created_at_pinterest ??
+    dossier.creative?.created_at_pinterest ??
+    dossier.created_at ??
+    dossier.creative?.created_at ??
+    null;
+  const dossierPinAgeDays =
+    dossier.pin_age_days ??
+    dossier.creative?.pin_age_days ??
+    dossier.age_days ??
+    dossier.creative?.age_days ??
+    null;
 
   // Pure / non-mutating clone of every trajectory entry & nested ranking_keywords
   const chrono = traj
@@ -477,7 +646,7 @@ export function sanitizeDossierTrajectory(dossier) {
         : {})
     }))
     .sort((a, b) => {
-      const dCmp = String(a.snapshot_date || '').slice(0, 10).localeCompare(String(b.snapshot_date || '').slice(0, 10));
+      const dCmp = snapDateStr(a).localeCompare(snapDateStr(b));
       if (dCmp !== 0) return dCmp;
       const tA = String(a.recorded_at || a.updated_at || a.crawled_at || '');
       const tB = String(b.recorded_at || b.updated_at || b.crawled_at || '');
@@ -485,6 +654,12 @@ export function sanitizeDossierTrajectory(dossier) {
     });
 
   if (chrono.length === 0) return dossier;
+
+  const effectiveDossierCreatedAt =
+    dossierCreatedAt ??
+    chrono.find((x) => x?.created_at_pinterest || x?.created_at)?.created_at_pinterest ??
+    chrono.find((x) => x?.created_at)?.created_at ??
+    null;
 
   if (chrono[0]) {
     if (chrono[0].is_hydration_jump === undefined) {
@@ -501,28 +676,58 @@ export function sanitizeDossierTrajectory(dossier) {
     const curr = chrono[i];
     curr.is_hydration_jump = false;
     curr.velocity_mode = 'normal';
-    const currDayStr = String(curr.snapshot_date || '').slice(0, 10);
-    const prevDayStr = String(prev.snapshot_date || '').slice(0, 10);
+    const currDayStr = snapDateStr(curr);
+    const prevDayStr = snapDateStr(prev);
     const isSameDayStep = Boolean(currDayStr && prevDayStr && currDayStr === prevDayStr);
     const currMs = Date.parse(currDayStr);
     const prevMs = Date.parse(prevDayStr);
-    const elapsed = (Number.isFinite(currMs) && Number.isFinite(prevMs) && currMs >= prevMs)
-      ? Math.max(1, Math.round((currMs - prevMs) / 86400000))
-      : 1;
-    const currSaves = safeFiniteNum(curr.save_count, 0);
-    const prevSaves = safeFiniteNum(prev.save_count, 0);
-    const diff = currSaves - prevSaves;
+    const hasValidDates = Number.isFinite(currMs) && Number.isFinite(prevMs) && currMs >= prevMs;
+    const rawStepElapsed = hasValidDates ? Math.round((currMs - prevMs) / 86400000) : 1;
+    const elapsed = Math.max(1, rawStepElapsed);
+    const currSaves = parseNullableFiniteNumber(curr.save_count);
+    const prevSaves = parseNullableFiniteNumber(prev.save_count);
+    const diff = (currSaves !== null && prevSaves !== null) ? (currSaves - prevSaves) : 0;
 
     let priorCalSnap = null;
     for (let j = i - 1; j >= 0; j--) {
-      const candDayStr = String(chrono[j].snapshot_date || '').slice(0, 10);
+      const candDayStr = snapDateStr(chrono[j]);
       if (candDayStr && candDayStr < currDayStr) {
         priorCalSnap = chrono[j];
         break;
       }
     }
 
-    const isJump = isMultiStageHydrationJump(prev, curr) || (priorCalSnap && isMultiStageHydrationJump(priorCalSnap, curr));
+    const pinCreatedAt = curr.created_at_pinterest ?? prev.created_at_pinterest ?? effectiveDossierCreatedAt;
+    const pinAgeDays = curr.pin_age_days ?? curr.pinAgeDays ?? dossierPinAgeDays;
+    const stepOpts = {
+      prevIsHydrated: prev.is_hydrated,
+      elapsedDays: rawStepElapsed,
+      pinAgeDays,
+      pinCreatedAt,
+      currentDate: currDayStr || undefined
+    };
+
+    let priorCalElapsed = 1;
+    let priorCalJump = false;
+    if (priorCalSnap) {
+      const priorCalMs = Date.parse(snapDateStr(priorCalSnap));
+      priorCalElapsed = (Number.isFinite(currMs) && Number.isFinite(priorCalMs) && currMs >= priorCalMs)
+        ? Math.max(1, Math.round((currMs - priorCalMs) / 86400000))
+        : 1;
+      priorCalJump = isMultiStageHydrationJump(priorCalSnap, curr, {
+        prevIsHydrated: priorCalSnap.is_hydrated,
+        elapsedDays: priorCalElapsed,
+        pinAgeDays,
+        pinCreatedAt: curr.created_at_pinterest ?? priorCalSnap.created_at_pinterest ?? effectiveDossierCreatedAt,
+        currentDate: currDayStr || undefined
+      });
+    }
+
+    const stepJump = (isSameDayStep && priorCalSnap && prevSaves === 0 && !priorCalJump)
+      ? false
+      : isMultiStageHydrationJump(prev, curr, stepOpts);
+    const isJump = stepJump || priorCalJump;
+
     if (isJump) {
       curr.is_hydration_jump = true;
       curr.velocity_mode = 'hydration_jump';
@@ -532,21 +737,25 @@ export function sanitizeDossierTrajectory(dossier) {
       curr.window_24h_delta = 0;
     } else {
       curr.step_save_delta = Number.isFinite(diff) ? diff : 0;
-      if (prevSaves > 0) {
+      const prevAllowsVelocity = prevSaves !== null && (
+        prevSaves > 0 || (prevSaves === 0 && prev.is_hydrated === true && rawStepElapsed >= 1)
+      );
+      if (prevAllowsVelocity && currSaves !== null) {
         curr.daily_save_velocity = diff <= 0 ? 0 : clampVel(diff / elapsed);
       } else {
         curr.daily_save_velocity = 0;
       }
 
-      const priorCalSaves = priorCalSnap ? safeFiniteNum(priorCalSnap.save_count, 0) : 0;
-      if (priorCalSnap && priorCalSaves > 0) {
-        const priorCalMs = Date.parse(String(priorCalSnap.snapshot_date || '').slice(0, 10));
-        const calElapsed = (Number.isFinite(currMs) && Number.isFinite(priorCalMs) && currMs >= priorCalMs)
-          ? Math.max(1, Math.round((currMs - priorCalMs) / 86400000))
-          : 1;
+      const priorCalSaves = priorCalSnap ? parseNullableFiniteNumber(priorCalSnap.save_count) : null;
+      const priorCalAllowsVelocity = Boolean(
+        priorCalSnap &&
+        priorCalSaves !== null &&
+        (priorCalSaves > 0 || (priorCalSaves === 0 && priorCalSnap.is_hydrated === true))
+      );
+      if (priorCalAllowsVelocity && currSaves !== null) {
         const calDiff = Math.max(0, currSaves - priorCalSaves);
         curr.window_24h_delta = calDiff;
-        curr.window_24h_velocity = clampVel(calDiff / calElapsed);
+        curr.window_24h_velocity = clampVel(calDiff / priorCalElapsed);
         if (isSameDayStep) {
           curr.daily_save_velocity = curr.window_24h_velocity;
         }
@@ -612,18 +821,6 @@ export function sanitizeDossierTrajectory(dossier) {
   return out;
 }
 
-const CRC32_TABLE = (() => {
-  const table = new Uint32Array(256);
-  for (let i = 0; i < 256; i++) {
-    let c = i;
-    for (let k = 0; k < 8; k++) {
-      c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
-    }
-    table[i] = c >>> 0;
-  }
-  return table;
-})();
-
 /**
  * Computes authentic rolling save gains (5d, 7d, 10d, 15d) and daily velocity from snapshot history.
  * Enforces strict time-span gates so short-lived pins NEVER clone 1-2 day deltas into 7d/10d/15d windows:
@@ -653,23 +850,37 @@ export function calculateRollingGainsFromSnapshots(snapshots, refDate = null) {
     if (!s) continue;
     const rawDate = s.recorded_date ?? s.snapshot_date;
     if (!rawDate) continue;
-    if (s.save_count === null || s.save_count === undefined) continue;
     const dStr = rawDate instanceof Date
       ? (isNaN(rawDate.getTime()) ? '' : rawDate.toISOString().slice(0, 10))
       : String(rawDate).slice(0, 10);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(dStr)) continue;
-    const savesNum = Number(s.save_count);
-    if (!Number.isFinite(savesNum)) continue;
-    const repinsNum = s.repin_count != null && Number.isFinite(Number(s.repin_count)) ? Number(s.repin_count) : null;
+    const savesNum = (s.save_count !== null && s.save_count !== undefined && s.save_count !== '' && Number.isFinite(Number(s.save_count)))
+      ? Number(s.save_count)
+      : null;
+    const repinsNum = (s.repin_count !== null && s.repin_count !== undefined && s.repin_count !== '' && Number.isFinite(Number(s.repin_count)))
+      ? Number(s.repin_count)
+      : null;
     const prev = byDayMap.get(dStr);
     if (!prev) {
       byDayMap.set(dStr, { ...s, snapshot_date: dStr, save_count: savesNum, repin_count: repinsNum });
     } else {
+      const mergedHydrated = (s.is_hydrated === true || prev.is_hydrated === true)
+        ? true
+        : ((s.is_hydrated === false || prev.is_hydrated === false) ? false : undefined);
+      const mergedCreatedAt = (s.created_at_pinterest || null)
+        ?? (prev.created_at_pinterest || null)
+        ?? (s.created_at || null)
+        ?? (prev.created_at || null);
+      const mergedSaves = savesNum !== null
+        ? (prev.save_count !== null ? Math.max(savesNum, prev.save_count) : savesNum)
+        : prev.save_count;
       byDayMap.set(dStr, {
         ...prev,
         ...s,
         snapshot_date: dStr,
-        save_count: Math.max(savesNum, Number(prev.save_count || 0)),
+        is_hydrated: mergedHydrated,
+        ...(mergedCreatedAt !== null ? { created_at_pinterest: mergedCreatedAt } : {}),
+        save_count: mergedSaves,
         repin_count: repinsNum !== null
           ? (prev.repin_count !== null ? Math.max(repinsNum, prev.repin_count) : repinsNum)
           : prev.repin_count,
@@ -693,9 +904,29 @@ export function calculateRollingGainsFromSnapshots(snapshots, refDate = null) {
   }
 
   const latest = sorted[0];
+  if (latest.save_count === null) {
+    return {
+      daily_save_velocity: null,
+      delta_saves_24h: null,
+      daily_repin_velocity: null,
+      delta_repins_24h: 0,
+      gains_5d: null,
+      gains_7d: null,
+      gains_10d: null,
+      gains_15d: null
+    };
+  }
+
   const oldest = sorted[sorted.length - 1];
   const currentSaves = Number(latest.save_count || 0);
   const currentRepins = latest.repin_count != null ? Number(latest.repin_count) : null;
+
+  const pinCreatedAt =
+    sorted.find((s) => s?.created_at_pinterest || s?.created_at)?.created_at_pinterest ??
+    sorted.find((s) => s?.created_at)?.created_at ??
+    null;
+  const sharedAgeSnap = sorted.find((s) => s?.pin_age_days != null || s?.pinAgeDays != null);
+  const sharedPinAgeDays = sharedAgeSnap ? (sharedAgeSnap.pin_age_days ?? sharedAgeSnap.pinAgeDays) : undefined;
 
   const latestDayMs = Date.parse(`${latest.snapshot_date}T00:00:00Z`);
   const oldestDayMs = Date.parse(`${oldest.snapshot_date}T00:00:00Z`);
@@ -724,18 +955,38 @@ export function calculateRollingGainsFromSnapshots(snapshots, refDate = null) {
     const prevRepins = prior.repin_count != null ? Number(prior.repin_count) : null;
     const priorDayMs = Date.parse(`${prior.snapshot_date}T00:00:00Z`);
     const daysDiff = Math.max(1, Math.round((latestDayMs - priorDayMs) / 86400000));
-    const isJump = isMultiStageHydrationJump(prior, latest);
-    const isRepinJump = isJump || isRepinHydrationJump(prior, latest);
+    const stepOpts = {
+      prevIsHydrated: prior.is_hydrated,
+      elapsedDays: daysDiff,
+      pinAgeDays: latest.pin_age_days ?? latest.pinAgeDays ?? sharedPinAgeDays,
+      pinCreatedAt,
+      currentDate: latest.snapshot_date
+    };
+    const isJump = isMultiStageHydrationJump(prior, latest, stepOpts);
+    const isRepinJump = isJump || isRepinHydrationJump(prior, latest, stepOpts);
 
-    if (prevSaves !== null && prevSaves > 0 && currentSaves >= prevSaves && !isJump) {
+    const isPriorUnhydrated = (
+      prevSaves === null ||
+      prior.is_hydrated === false ||
+      (prevSaves === 0 && prior.is_hydrated !== true)
+    );
+    const prevSavesAllowed = prevSaves !== null && (prevSaves > 0 || (prevSaves === 0 && prior.is_hydrated === true));
+    if (isPriorUnhydrated) {
+      daily_save_velocity = 0;
+      delta_saves_24h = null;
+    } else if (prevSaves > 0 && isJump) {
+      daily_save_velocity = 0;
+      delta_saves_24h = 0;
+    } else if (prevSavesAllowed && currentSaves >= prevSaves && !isJump) {
       delta_saves_24h = Math.min(25000, Math.round((currentSaves - prevSaves) / daysDiff));
       daily_save_velocity = Math.min(25000, Math.round(((currentSaves - prevSaves) / daysDiff) * 100) / 100);
     }
 
+    const prevRepinsAllowed = prevRepins !== null && (prevRepins > 0 || (prevRepins === 0 && prior.is_hydrated === true));
     if (isRepinJump) {
       delta_repins_24h = 0;
       daily_repin_velocity = 0;
-    } else if (prevRepins !== null && prevRepins > 0 && currentRepins !== null && currentRepins >= prevRepins) {
+    } else if (prevRepinsAllowed && currentRepins !== null && currentRepins >= prevRepins) {
       delta_repins_24h = Math.min(25000, Math.round((currentRepins - prevRepins) / daysDiff));
       daily_repin_velocity = Math.min(25000, Math.round(((currentRepins - prevRepins) / daysDiff) * 100) / 100);
     }
@@ -755,7 +1006,6 @@ export function calculateRollingGainsFromSnapshots(snapshots, refDate = null) {
 
     for (let i = 1; i < sorted.length; i++) {
       const s = sorted[i];
-      if (s.save_count == null) continue;
       const sTime = Date.parse(`${s.snapshot_date}T00:00:00Z`);
       if (!Number.isFinite(sTime)) continue;
       const snapDaysAgo = Math.round((anchorDayMs - sTime) / 86400000);
@@ -772,13 +1022,20 @@ export function calculateRollingGainsFromSnapshots(snapshots, refDate = null) {
       return null;
     }
 
-    const baseSaves = Number(bestSnap.save_count || 0);
-    if (baseSaves <= 0 && currentSaves > 0) return null;
-    if (isMultiStageHydrationJump(bestSnap, latest)) return 0;
+    const baseSaves = bestSnap.save_count != null ? Number(bestSnap.save_count) : null;
+    if (bestSnap.save_count == null || baseSaves === null || baseSaves < 0 || (baseSaves === 0 && bestSnap.is_hydrated !== true && currentSaves > 0)) {
+      return null;
+    }
 
-    // Check intermediate-day transitions across the window so a mid-window hydration jump never inflates rolling gains
+    // Check every consecutive transition across the window so genuine multi-day newborn growth
+    // from hydrated 0 yields true gains while any single-step hydration spike returns 0.
     for (let k = bestIdx; k > 0; k--) {
-      if (isMultiStageHydrationJump(sorted[k], sorted[k - 1])) {
+      if (isMultiStageHydrationJump(sorted[k], sorted[k - 1], {
+        prevIsHydrated: sorted[k].is_hydrated,
+        pinCreatedAt,
+        pinAgeDays: sorted[k - 1]?.pin_age_days ?? sorted[k - 1]?.pinAgeDays ?? sharedPinAgeDays,
+        currentDate: sorted[k - 1]?.snapshot_date
+      })) {
         return 0;
       }
     }
@@ -796,18 +1053,4 @@ export function calculateRollingGainsFromSnapshots(snapshots, refDate = null) {
     gains_10d: getGainsForWindow(10),
     gains_15d: getGainsForWindow(15)
   };
-}
-
-/**
- * Deterministic IEEE 802.3 CRC32 unsigned 32-bit hash for worker slice partitioning (UTF-8 safe).
- * @param {string} input
- * @returns {number}
- */
-export function crc32(input) {
-  const bytes = Buffer.from(String(input ?? ''), 'utf8');
-  let crc = 0xffffffff;
-  for (let i = 0; i < bytes.length; i++) {
-    crc = CRC32_TABLE[(crc ^ bytes[i]) & 0xff] ^ (crc >>> 8);
-  }
-  return (crc ^ 0xffffffff) >>> 0;
 }

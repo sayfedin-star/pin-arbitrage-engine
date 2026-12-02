@@ -34,7 +34,7 @@ const VOID_HTML_TAGS = new Set([
   'link', 'meta', 'param', 'source', 'track', 'wbr'
 ]);
 
-export function scanMjsFiles(dir, fileList = []) {
+function scanMjsFiles(dir, fileList = []) {
   if (!fs.existsSync(dir)) return fileList;
   const entries = fs.readdirSync(dir, { withFileTypes: true });
   for (const entry of entries) {
@@ -50,7 +50,7 @@ export function scanMjsFiles(dir, fileList = []) {
   return fileList;
 }
 
-export function verifyAllMjsSyntax(rootDir = process.cwd()) {
+function verifyAllMjsSyntax(rootDir = process.cwd()) {
   const dirs = ['src', 'scripts', 'workers', 'tests'];
   const files = [];
   for (const d of dirs) {
@@ -85,7 +85,7 @@ export function verifyAllMjsSyntax(rootDir = process.cwd()) {
   return files.length;
 }
 
-export function validateInlineScriptsForPage(name, html) {
+function validateInlineScriptsForPage(name, html) {
   const scriptMatches = html.match(/<script\b[\s\S]*?<\/script>/gi) || [];
   let compiledCount = 0;
 
@@ -124,7 +124,7 @@ function stripRawTextElements(html) {
     .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '');
 }
 
-export function parseHtmlElementTree(html) {
+function parseHtmlElementTree(html) {
   const cleanHtml = stripRawTextElements(html);
   const tagRegex = /<!--[\s\S]*?-->|<(\/)?([a-zA-Z0-9-]+)((?:\s+[^"'/>\s]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?)*)\s*(\/)?>/g;
 
@@ -186,7 +186,7 @@ function findNodes(node, predicate, results = []) {
   return results;
 }
 
-export function countTagBalance(html, label) {
+function countTagBalance(html, label) {
   const cleanHtml = stripRawTextElements(html);
   const openMain = (cleanHtml.match(/<main\b/gi) || []).length;
   const closeMain = (cleanHtml.match(/<\/main>/gi) || []).length;
@@ -202,7 +202,7 @@ export function countTagBalance(html, label) {
   return { openMain, closeMain, openDiv, closeDiv };
 }
 
-export function verifyAlpineTemplateXIfSingleRoot(root, label) {
+function verifyAlpineTemplateXIfSingleRoot(root, label) {
   const xIfTemplates = findNodes(root, (n) => n.tag === 'template' && n.attrs && Object.hasOwn(n.attrs, 'x-if'));
   for (const tpl of xIfTemplates) {
     const expr = String(tpl.attrs['x-if'] || '').trim();
@@ -220,7 +220,7 @@ export function verifyAlpineTemplateXIfSingleRoot(root, label) {
   return xIfTemplates.length;
 }
 
-export function validateExtractedClientJsAssets() {
+function validateExtractedClientJsAssets() {
   const assets = listClientJsAssets();
   if (!Array.isArray(assets) || assets.length === 0) {
     throw new Error('FAIL [client-assets]: No extracted client JS assets registered.');
@@ -250,7 +250,7 @@ export function validateExtractedClientJsAssets() {
   return assets.length;
 }
 
-export function verifyReferencedClientAssetTags(name, html) {
+function verifyReferencedClientAssetTags(name, html) {
   const scriptSrcMatches = [...html.matchAll(/<script\b[^>]*\bsrc\s*=\s*["']([^"']+)["'][^>]*>/gi)];
   let verifiedRefs = 0;
   for (const m of scriptSrcMatches) {

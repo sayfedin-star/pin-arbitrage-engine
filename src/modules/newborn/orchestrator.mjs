@@ -146,11 +146,14 @@ export async function pollNewbornWatchlist(sql, options = {}) {
   });
 
   const resolvedCookie = rawCookieOverride !== null && rawCookieOverride !== undefined
-    ? { rawCookie: String(rawCookieOverride).trim() }
+    ? { rawCookie: String(rawCookieOverride).trim(), source: 'override' }
     : await resolveNewbornRawCookie(sql, env || routerOptions.env || {}, { workspaceId: wid });
 
   const router = new NewbornCookieRouter({
     rawCookie: resolvedCookie.rawCookie,
+    sql,
+    workspaceId: wid,
+    cookieSource: resolvedCookie.source || '',
     ...routerOptions
   });
 
@@ -227,9 +230,31 @@ export async function pollNewbornWatchlist(sql, options = {}) {
             `);
 
     const pinIds = (watchlistPins || []).map((p) => String(p.pin_id));
-    const pidgetsMap = pinIds.length > 0 && !signal?.aborted
-      ? await pretriageCandidatesWithPidgets(pinIds, router, { signal })
-      : new Map();
+    const resolveRootPin = Boolean(settings.qualification?.resolve_root_pin === true);
+    const DEEP_DNA_COOLDOWN_MS = 14 * 86_400_000;
+    const hasFreshDeepDnaCheck = (meta) => {
+      const rawTs = meta && typeof meta === 'object' ? meta.deep_dna_checked_at : null;
+      if (!rawTs) return false;
+      const ts = Date.parse(String(rawTs));
+      return Number.isFinite(ts) && ts > 0 && (nowMs - ts) >= 0 && (nowMs - ts) < DEEP_DNA_COOLDOWN_MS;
+    };
+
+    const [pidgetsMap, umpRows] = pinIds.length > 0 && !signal?.aborted
+      ? await Promise.all([
+          pretriageCandidatesWithPidgets(pinIds, router, { signal }),
+          sql`
+            SELECT pin_id, created_at_pinterest, visual_annotations, creation_method, upload_provenance,
+                   root_pin_id, root_age_verified, is_hydrated, metadata
+            FROM universal_master_pins
+            WHERE pin_id = ANY(${pinIds}::text[]);
+          `
+        ])
+      : [new Map(), []];
+
+    const umpByPin = new Map();
+    for (const r of (umpRows || [])) {
+      if (r?.pin_id) umpByPin.set(String(r.pin_id), r);
+    }
 
     await updateRunProgress('hydrating_pins', `Refreshing ${pinIds.length} watchlisted pin${pinIds.length === 1 ? '' : 's'} on Pinterest...`, 40);
 
@@ -238,20 +263,73 @@ export async function pollNewbornWatchlist(sql, options = {}) {
     const refreshedCandidates = await Promise.all(
       (watchlistPins || []).map((row) => pinSem.run(async () => {
         if (signal?.aborted) return null;
+        const pid = String(row.pin_id);
         let merged = { ...row };
-        const pInfo = pidgetsMap.get(String(row.pin_id));
+        const rowMeta = row.metadata && typeof row.metadata === 'object' ? row.metadata : {};
+        const umpRow = umpByPin.get(pid) || null;
+        const umpMeta = umpRow?.metadata && typeof umpRow.metadata === 'object' ? umpRow.metadata : {};
+
+        if (umpRow) {
+          const umpCreatedAt = umpRow.created_at_pinterest ? new Date(umpRow.created_at_pinterest).toISOString() : null;
+          const umpRootVerified = resolveRootPin
+            ? Boolean(umpRow.root_age_verified === true || rowMeta.root_age_verified === true)
+            : (umpCreatedAt ? true : null);
+          merged = mergeCandidatePinRecords(merged, {
+            pin_id: pid,
+            created_at_pinterest: umpCreatedAt || undefined,
+            visual_annotations: Array.isArray(umpRow.visual_annotations) ? umpRow.visual_annotations : [],
+            raw_creation_method: umpRow.creation_method || undefined,
+            upload_provenance: umpRow.upload_provenance || undefined,
+            root_pin_id: umpRow.root_pin_id || undefined,
+            root_age_verified: umpRootVerified === true ? true : undefined,
+            is_hydrated: Boolean(umpRow.is_hydrated)
+          });
+        }
+
+        const pInfo = pidgetsMap.get(pid);
+        const pidgetsRefreshedCounts = Boolean(
+          pInfo && (pInfo.has_explicit_saves || pInfo.has_explicit_repins || pInfo.save_count !== null || pInfo.repin_count !== null)
+        );
         if (pInfo) {
           merged = mergeCandidatePinRecords(merged, pInfo);
         }
 
-        const hyd = await hydratePinZeroCookie(String(row.pin_id), router, {
-          rootPinCache,
-          nowMs,
-          resolveRootPin: Boolean(settings.qualification?.resolve_root_pin === true),
-          signal
-        });
-        if (hyd.ok && hyd.pin) {
-          merged = mergeCandidatePinRecords(merged, hyd.pin);
+        const hasCreatedAt = Boolean(merged.created_at_pinterest || umpRow?.created_at_pinterest || row.created_at_pinterest);
+        const isRootVerified = resolveRootPin
+          ? Boolean(merged.root_age_verified === true || umpRow?.root_age_verified === true || rowMeta.root_age_verified === true)
+          : true;
+        const mergedAnns = Array.isArray(merged.visual_annotations) ? merged.visual_annotations : [];
+        const hasAnnsOrFreshCooldown = mergedAnns.length > 0 || hasFreshDeepDnaCheck(umpMeta) || hasFreshDeepDnaCheck(rowMeta);
+
+        if (pidgetsRefreshedCounts && hasCreatedAt && isRootVerified && hasAnnsOrFreshCooldown) {
+          merged.is_hydrated = true;
+          merged.root_age_verified = true;
+          const deepTs = umpMeta.deep_dna_checked_at || rowMeta.deep_dna_checked_at || null;
+          if (deepTs) {
+            merged.deep_dna_checked_at = deepTs;
+            merged.metadata = {
+              ...(merged.metadata && typeof merged.metadata === 'object' ? merged.metadata : {}),
+              deep_dna_checked_at: deepTs
+            };
+          }
+        } else {
+          const hyd = await hydratePinZeroCookie(pid, router, {
+            rootPinCache,
+            nowMs,
+            resolveRootPin,
+            signal
+          });
+          if (hyd.ok && hyd.pin) {
+            const deepCheckedIso = new Date(nowMs).toISOString();
+            merged = mergeCandidatePinRecords(merged, {
+              ...hyd.pin,
+              deep_dna_checked_at: deepCheckedIso,
+              metadata: {
+                ...(hyd.pin.metadata && typeof hyd.pin.metadata === 'object' ? hyd.pin.metadata : {}),
+                deep_dna_checked_at: deepCheckedIso
+              }
+            });
+          }
         }
 
         const scored = scoreNewbornCandidate(merged, settings, { nowMs });

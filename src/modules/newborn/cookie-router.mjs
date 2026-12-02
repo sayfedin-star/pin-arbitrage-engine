@@ -32,8 +32,11 @@ import {
   CircuitBreakerOpenError,
   globalPinterestCircuitBreaker,
   globalPidgetsCircuitBreaker,
-  getDefaultDispatcher
+  globalTrendsCircuitBreaker,
+  globalPinterestApiCircuitBreaker,
+  resolveDispatcherAndFetch
 } from '../../core/pinterest/client.mjs';
+import { globalPinterestAimdController } from '../../core/pinterest/aimd-controller.mjs';
 import { extractRelayCompletedPayloads } from '../../core/pinterest/pin-html-extractor.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { normalizePinterestCookie } from '../../utils.mjs';
@@ -195,23 +198,113 @@ function buildBaseXhrHeaders({ sourceUrl = '/', handler = 'www/index.js', refere
 }
 
 function buildTimeoutSignal(timeoutMs = 8000, externalSignal = null) {
+  let fallbackTimer = null;
+  let abortListener = null;
+  let signal = externalSignal;
+
   if (typeof AbortSignal?.timeout === 'function') {
     const timeoutSignal = AbortSignal.timeout(timeoutMs);
     if (externalSignal && typeof AbortSignal?.any === 'function') {
-      return AbortSignal.any([externalSignal, timeoutSignal]);
+      signal = AbortSignal.any([externalSignal, timeoutSignal]);
+    } else if (!externalSignal) {
+      signal = timeoutSignal;
+    } else {
+      const controller = new AbortController();
+      fallbackTimer = setTimeout(() => controller.abort(new DOMException('The operation timed out.', 'TimeoutError')), timeoutMs);
+      if (typeof fallbackTimer.unref === 'function') fallbackTimer.unref();
+      abortListener = () => controller.abort(externalSignal.reason);
+      externalSignal.addEventListener('abort', abortListener, { once: true });
+      signal = controller.signal;
     }
-    return externalSignal || timeoutSignal;
+  } else {
+    const controller = new AbortController();
+    fallbackTimer = setTimeout(() => controller.abort(new DOMException('The operation timed out.', 'TimeoutError')), timeoutMs);
+    if (typeof fallbackTimer.unref === 'function') fallbackTimer.unref();
+    if (externalSignal) {
+      abortListener = () => controller.abort(externalSignal.reason);
+      externalSignal.addEventListener('abort', abortListener, { once: true });
+    }
+    signal = controller.signal;
   }
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  if (timer && typeof timer.unref === 'function') timer.unref();
-  return externalSignal || controller.signal;
+
+  return {
+    signal,
+    cleanup() {
+      if (fallbackTimer !== null) clearTimeout(fallbackTimer);
+      if (externalSignal && abortListener) {
+        externalSignal.removeEventListener('abort', abortListener);
+      }
+    }
+  };
+}
+
+function parseValidWorkspaceId(workspaceId) {
+  const n = Number(workspaceId);
+  return (Number.isInteger(n) && n > 0) ? n : null;
+}
+
+function isVaultCookieSource(cookieSource = '') {
+  const src = String(cookieSource || '').trim();
+  return !src || src.startsWith('workspace:');
+}
+
+async function persistVaultCookieExpired(sql, workspaceId, cookieSource, errMsg) {
+  const wid = parseValidWorkspaceId(workspaceId);
+  if (typeof sql !== 'function' || !wid || !isVaultCookieSource(cookieSource)) return;
+  const safeErr = redactSecrets(String(errMsg || 'Session cookie expired')).slice(0, 128);
+  try {
+    await sql`
+      UPDATE workspace_settings
+      SET cookie_health = 'expired',
+          cookie_checked_at = NOW(),
+          cookie_last_error = ${safeErr},
+          updated_at = NOW()
+      WHERE workspace_id = ${wid};
+    `;
+  } catch (dbErr) {
+    console.warn(`[cookie-router] Failed to persist expired cookie_health for workspace ${wid}:`, redactSecrets(dbErr?.message || String(dbErr)));
+  }
+}
+
+async function persistVaultCookieValid(sql, workspaceId, cookieSource) {
+  const wid = parseValidWorkspaceId(workspaceId);
+  if (typeof sql !== 'function' || !wid || !isVaultCookieSource(cookieSource)) return;
+  try {
+    await sql`
+      UPDATE workspace_settings
+      SET cookie_health = 'valid',
+          cookie_checked_at = NOW(),
+          cookie_last_error = NULL,
+          updated_at = NOW()
+      WHERE workspace_id = ${wid}
+        AND cookie_health = 'untested';
+    `;
+  } catch (dbErr) {
+    console.warn(`[cookie-router] Failed to persist valid cookie_health for workspace ${wid}:`, redactSecrets(dbErr?.message || String(dbErr)));
+  }
+}
+
+const relatedModules412Counts = new Map();
+
+function extractRetryAfterHeader(res) {
+  return res?.headers?.get?.('retry-after') ?? null;
+}
+
+function isRouterTimeoutError(err) {
+  return Boolean(
+    err?.name === 'TimeoutError' ||
+    err?.name === 'AbortError' ||
+    err?.code === 'ETIMEDOUT' ||
+    err?.code === 'UND_ERR_CONNECT_TIMEOUT' ||
+    String(err?.message || '').toLowerCase().includes('timeout')
+  );
 }
 
 /**
  * Stateful per-run Two-Zone Cookie Router.
  * Tracks auth session health, enforces strict zero-cookie stripping on Zone 2 endpoints,
- * and gracefully falls back on HTTP 412 / 401 without tripping the IP-ban circuit breaker.
+ * routes across all 4 isolated host circuit breakers, persists vault cookie health,
+ * and gracefully falls back on HTTP 412 / 401 without tripping IP-ban circuit breakers.
  */
 export class NewbornCookieRouter {
   constructor(options = {}) {
@@ -221,15 +314,28 @@ export class NewbornCookieRouter {
     this.authDegraded = false;
     this.degradedReason = null;
     this.consecutive412Count = 0;
+    this.sql = typeof options.sql === 'function' ? options.sql : null;
+    this.workspaceId = parseValidWorkspaceId(options.workspaceId);
+    this.cookieSource = typeof options.cookieSource === 'string' ? options.cookieSource.trim() : '';
+    this._cookieExpiredPersisted = false;
+    this._cookieValidatedPersisted = false;
     this.discoveryBreaker = options.discoveryBreaker !== undefined
       ? options.discoveryBreaker
       : (options.circuitBreaker !== undefined ? options.circuitBreaker : globalPinterestCircuitBreaker);
     this.pidgetsBreaker = options.pidgetsBreaker !== undefined
       ? options.pidgetsBreaker
       : globalPidgetsCircuitBreaker;
+    this.trendsBreaker = options.trendsBreaker !== undefined
+      ? options.trendsBreaker
+      : globalTrendsCircuitBreaker;
+    this.apiBreaker = options.apiBreaker !== undefined
+      ? options.apiBreaker
+      : globalPinterestApiCircuitBreaker;
     this.circuitBreaker = this.discoveryBreaker;
-    this.dispatcher = options.dispatcher !== undefined ? options.dispatcher : getDefaultDispatcher();
-    this.fetchImpl = typeof options.fetchImpl === 'function' ? options.fetchImpl : globalThis.fetch;
+    this.dispatcher = options.dispatcher !== undefined ? options.dispatcher : undefined;
+    this._explicitFetchImpl = typeof options.fetchImpl === 'function' ? options.fetchImpl : undefined;
+    this.fetchImpl = this._explicitFetchImpl || globalThis.fetch;
+    this.aimdController = options.aimdController !== undefined ? options.aimdController : globalPinterestAimdController;
     this.timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : 8000;
     this.telemetry = {
       authZoneRequests: 0,
@@ -242,11 +348,28 @@ export class NewbornCookieRouter {
   }
 
   _selectBreaker(url, endpointRule = null) {
-    if (
-      endpointRule === ENDPOINT_BOUNDARY_RULES.pidgets ||
-      /widgets\.pinterest\.com\/v3\/pidgets/i.test(String(url || ''))
-    ) {
+    if (endpointRule === ENDPOINT_BOUNDARY_RULES.pidgets) {
       return this.pidgetsBreaker;
+    }
+    if (endpointRule === ENDPOINT_BOUNDARY_RULES.trends_api) {
+      return this.trendsBreaker;
+    }
+    try {
+      const host = new URL(String(url || '')).hostname.toLowerCase();
+      if (host === 'widgets.pinterest.com' || host.startsWith('widgets.')) {
+        return this.pidgetsBreaker;
+      }
+      if (host === 'trends.pinterest.com' || host.startsWith('trends.')) {
+        return this.trendsBreaker;
+      }
+      if (host === 'api.pinterest.com' || host.startsWith('api.')) {
+        return this.apiBreaker;
+      }
+    } catch (_) {
+      const raw = String(url || '').toLowerCase();
+      if (raw.includes('widgets.pinterest.com')) return this.pidgetsBreaker;
+      if (raw.includes('trends.pinterest.com')) return this.trendsBreaker;
+      if (raw.includes('api.pinterest.com')) return this.apiBreaker;
     }
     return this.discoveryBreaker;
   }
@@ -278,40 +401,79 @@ export class NewbornCookieRouter {
 
     const activeBreaker = this._selectBreaker(url, endpointRule);
 
-    if (!skipCircuitBreaker && activeBreaker && !activeBreaker.canExecute()) {
+    if (!skipCircuitBreaker && activeBreaker && typeof activeBreaker.isOpen === 'function' && activeBreaker.isOpen()) {
       throw new CircuitBreakerOpenError();
     }
 
-    const signal = buildTimeoutSignal(timeoutMs || this.timeoutMs, externalSignal);
-    const fetchOpts = {
-      method: 'GET',
-      headers,
-      signal,
-      ...(this.dispatcher ? { dispatcher: this.dispatcher } : {})
+    const execNetwork = async () => {
+      if (externalSignal?.aborted) {
+        throw externalSignal.reason || new DOMException('The operation was aborted.', 'AbortError');
+      }
+      if (!skipCircuitBreaker && activeBreaker && !activeBreaker.canExecute()) {
+        throw new CircuitBreakerOpenError();
+      }
+
+      let probeSettled = false;
+      const { signal, cleanup } = buildTimeoutSignal(timeoutMs || this.timeoutMs, externalSignal);
+      const { fetchFn, effectiveDispatcher } = resolveDispatcherAndFetch(url, {
+        dispatcher: this.dispatcher,
+        fetchImpl: this._explicitFetchImpl
+      });
+      const fetchOpts = {
+        method: 'GET',
+        headers,
+        signal,
+        ...(effectiveDispatcher ? { dispatcher: effectiveDispatcher } : {})
+      };
+      const startedAt = Date.now();
+
+      try {
+        const res = await fetchFn(url, fetchOpts);
+        const elapsedMs = Math.max(0, Date.now() - startedAt);
+        const retryAfter = extractRetryAfterHeader(res);
+        probeSettled = true;
+        // CRITICAL: HTTP 412 (Login required) and HTTP 401 (Session expired) are cookie-state signals,
+        // NEVER IP-ban rate limits or AIMD throttles.
+        if (res.status === 412 || res.status === 401) {
+          activeBreaker?.releaseProbe?.();
+        } else if (res.status === 429 || res.status === 403 || res.status >= 500) {
+          activeBreaker?.recordFailure?.(res.status, null, retryAfter);
+          this.aimdController?.recordFailure?.(url, res.status);
+        } else if (res.status >= 200 && res.status < 300) {
+          activeBreaker?.recordSuccess?.();
+          this.aimdController?.recordSuccess?.(url, elapsedMs, res.status);
+        } else if (res.status === 404) {
+          activeBreaker?.recordSuccess?.();
+        } else {
+          activeBreaker?.releaseProbe?.();
+        }
+        return res;
+      } catch (err) {
+        probeSettled = true;
+        if (externalSignal?.aborted) {
+          activeBreaker?.releaseProbe?.();
+          throw err;
+        }
+        if (isRouterTimeoutError(err)) {
+          this.aimdController?.recordFailure?.(url, 'TIMEOUT');
+        }
+        if (err?.name === 'AbortError') {
+          activeBreaker?.releaseProbe?.();
+        } else {
+          activeBreaker?.recordFailure?.(null, err);
+        }
+        throw err;
+      } finally {
+        if (!probeSettled) {
+          activeBreaker?.releaseProbe?.();
+        }
+        cleanup();
+      }
     };
 
-    try {
-      const res = await this.fetchImpl(url, fetchOpts);
-      // CRITICAL: HTTP 412 (Login required) and HTTP 401 (Session expired) are cookie-state signals,
-      // NEVER IP-ban rate limits. Release HALF_OPEN probe cleanly without recording a failure!
-      if (res.status === 412 || res.status === 401) {
-        activeBreaker?.releaseProbe?.();
-      } else if (res.status === 429 || res.status === 403 || res.status >= 500) {
-        activeBreaker?.recordFailure?.(res.status);
-      } else if (res.ok || res.status === 404) {
-        activeBreaker?.recordSuccess?.();
-      } else {
-        activeBreaker?.releaseProbe?.();
-      }
-      return res;
-    } catch (err) {
-      if (err?.name === 'AbortError' || externalSignal?.aborted) {
-        activeBreaker?.releaseProbe?.();
-        throw err;
-      }
-      activeBreaker?.recordFailure?.(null, err);
-      throw err;
-    }
+    return this.aimdController
+      ? await this.aimdController.run(url, execNetwork, externalSignal)
+      : await execNetwork();
   }
 
   /**
@@ -347,6 +509,7 @@ export class NewbornCookieRouter {
       const zeroHeaders = stripAllCookiesFromHeaders(baseHeaders);
       this.telemetry.zeroCookieZoneRequests++;
       const res = await this._executeRawFetch(url, zeroHeaders, { timeoutMs, signal, endpointRule: rule });
+      const retryAfter = extractRetryAfterHeader(res);
       if (!res.ok) {
         if (res.body && !res.bodyUsed) await res.body.cancel().catch(() => {});
         return {
@@ -354,6 +517,8 @@ export class NewbornCookieRouter {
           status: res.status,
           zone: COOKIE_ZONES.ZERO_COOKIE,
           usedAuthCookie: false,
+          retryAfter,
+          breakerRecorded: true,
           data: null,
           error: `HTTP_${res.status}`
         };
@@ -364,6 +529,8 @@ export class NewbornCookieRouter {
         status: res.status,
         zone: COOKIE_ZONES.ZERO_COOKIE,
         usedAuthCookie: false,
+        retryAfter,
+        breakerRecorded: true,
         data
       };
     }
@@ -379,6 +546,8 @@ export class NewbornCookieRouter {
           usedAuthCookie: false,
           skippedAuthOnly: true,
           authRequiredFallback: true,
+          retryAfter: null,
+          breakerRecorded: false,
           data: null,
           error: this.authDegraded ? 'AUTH_SESSION_EXPIRED_412' : 'NO_AUTH_COOKIE_CONFIGURED'
         };
@@ -388,6 +557,7 @@ export class NewbornCookieRouter {
       const guestHeaders = stripAllCookiesFromHeaders(baseHeaders);
       this.telemetry.zeroCookieZoneRequests++;
       const guestRes = await this._executeRawFetch(url, guestHeaders, { timeoutMs, signal, endpointRule: rule });
+      const guestRetryAfter = extractRetryAfterHeader(guestRes);
       if (guestRes.status === 412 || guestRes.status === 401) {
         if (guestRes.body && !guestRes.bodyUsed) await guestRes.body.cancel().catch(() => {});
         this.telemetry.http412Fallbacks++;
@@ -397,6 +567,8 @@ export class NewbornCookieRouter {
           zone: COOKIE_ZONES.ZERO_COOKIE,
           usedAuthCookie: false,
           authRequiredFallback: true,
+          retryAfter: guestRetryAfter,
+          breakerRecorded: true,
           data: null,
           error: `HTTP_${guestRes.status}`
         };
@@ -408,6 +580,8 @@ export class NewbornCookieRouter {
           status: guestRes.status,
           zone: COOKIE_ZONES.ZERO_COOKIE,
           usedAuthCookie: false,
+          retryAfter: guestRetryAfter,
+          breakerRecorded: true,
           data: null,
           error: `HTTP_${guestRes.status}`
         };
@@ -419,6 +593,8 @@ export class NewbornCookieRouter {
         zone: COOKIE_ZONES.ZERO_COOKIE,
         usedAuthCookie: false,
         fallbackFromAuth: true,
+        retryAfter: guestRetryAfter,
+        breakerRecorded: true,
         data: guestData
       };
     }
@@ -430,6 +606,7 @@ export class NewbornCookieRouter {
     };
     this.telemetry.authZoneRequests++;
     const res = await this._executeRawFetch(url, authHeaders, { timeoutMs, signal, endpointRule: rule });
+    const retryAfter = extractRetryAfterHeader(res);
 
     if (res.status === 412 || res.status === 401) {
       if (res.body && !res.bodyUsed) await res.body.cancel().catch(() => {});
@@ -437,6 +614,10 @@ export class NewbornCookieRouter {
         this.authDegraded = true;
         this.degradedReason = 'HTTP_401';
         this.telemetry.http401Fallbacks++;
+        if (!this._cookieExpiredPersisted) {
+          this._cookieExpiredPersisted = true;
+          await persistVaultCookieExpired(this.sql, this.workspaceId, this.cookieSource, 'HTTP 401 session expired');
+        }
       } else {
         this.consecutive412Count = (this.consecutive412Count || 0) + 1;
         this.telemetry.http412Fallbacks++;
@@ -444,6 +625,10 @@ export class NewbornCookieRouter {
         if (this.consecutive412Count >= 3) {
           this.authDegraded = true;
           this.degradedReason = 'HTTP_412';
+          if (!this._cookieExpiredPersisted) {
+            this._cookieExpiredPersisted = true;
+            await persistVaultCookieExpired(this.sql, this.workspaceId, this.cookieSource, 'HTTP 412 login required (3 consecutive)');
+          }
         }
       }
 
@@ -451,6 +636,7 @@ export class NewbornCookieRouter {
         const retryGuestHeaders = stripAllCookiesFromHeaders(baseHeaders);
         this.telemetry.zeroCookieZoneRequests++;
         const retryRes = await this._executeRawFetch(url, retryGuestHeaders, { timeoutMs, signal, endpointRule: rule });
+        const retryGuestRetryAfter = extractRetryAfterHeader(retryRes);
         if (retryRes.ok) {
           this.telemetry.guestRetriesSucceeded++;
           const retryData = isDocumentHtml ? await retryRes.text() : await retryRes.json();
@@ -460,6 +646,8 @@ export class NewbornCookieRouter {
             zone: COOKIE_ZONES.ZERO_COOKIE,
             usedAuthCookie: false,
             fallbackFromAuth: true,
+            retryAfter: retryGuestRetryAfter,
+            breakerRecorded: true,
             data: retryData
           };
         }
@@ -472,6 +660,8 @@ export class NewbornCookieRouter {
         zone: COOKIE_ZONES.AUTH_SESSION,
         usedAuthCookie: true,
         authRequiredFallback: true,
+        retryAfter,
+        breakerRecorded: true,
         data: null,
         error: redactSecrets(`Session cookie rejected with HTTP ${res.status}${this.authDegraded ? '; degraded to guest surfaces.' : ' (transient).'}`)
       };
@@ -484,18 +674,26 @@ export class NewbornCookieRouter {
         status: res.status,
         zone: COOKIE_ZONES.AUTH_SESSION,
         usedAuthCookie: true,
+        retryAfter,
+        breakerRecorded: true,
         data: null,
         error: `HTTP_${res.status}`
       };
     }
 
     this.consecutive412Count = 0;
+    if (!this._cookieValidatedPersisted) {
+      this._cookieValidatedPersisted = true;
+      await persistVaultCookieValid(this.sql, this.workspaceId, this.cookieSource);
+    }
     const data = isDocumentHtml ? await res.text() : await res.json();
     return {
       ok: true,
       status: res.status,
       zone: COOKIE_ZONES.AUTH_SESSION,
       usedAuthCookie: true,
+      retryAfter,
+      breakerRecorded: true,
       data
     };
   }
@@ -638,14 +836,16 @@ export async function fetchRelatedModulesWithZoneA(url, options = {}) {
     env = null,
     workspaceId = null,
     rawCookie = undefined,
-    fetchImpl = globalThis.fetch,
+    cookieSource = '',
+    fetchImpl = undefined,
     dispatcher = undefined,
     timeoutMs = 8000,
     signal: externalSignal = null,
     extraHeaders = {},
     circuitBreaker = undefined,
     breaker = undefined,
-    skipCircuitBreaker = false
+    skipCircuitBreaker = false,
+    aimdController = globalPinterestAimdController
   } = options;
 
   const activeBreaker = circuitBreaker !== undefined
@@ -653,11 +853,15 @@ export async function fetchRelatedModulesWithZoneA(url, options = {}) {
     : (breaker !== undefined ? breaker : globalPinterestCircuitBreaker);
 
   let resolvedCookie = '';
+  let resolvedCookieSource = typeof cookieSource === 'string' ? cookieSource.trim() : '';
   if (typeof rawCookie === 'string') {
     resolvedCookie = rawCookie.trim();
   } else {
-    const resolved = await resolveNewbornRawCookie(sql, env || {}, { workspaceId }).catch(() => ({ rawCookie: '' }));
+    const resolved = await resolveNewbornRawCookie(sql, env || {}, { workspaceId }).catch(() => ({ rawCookie: '', source: '' }));
     resolvedCookie = resolved?.rawCookie || '';
+    if (!resolvedCookieSource && resolved?.source) {
+      resolvedCookieSource = String(resolved.source);
+    }
   }
 
   const { headers, guestHeaders, usedAuthCookie } = buildZoneARelatedModulesHeaders({
@@ -666,47 +870,100 @@ export async function fetchRelatedModulesWithZoneA(url, options = {}) {
     extraHeaders
   });
 
-  const effectiveDispatcher = dispatcher !== undefined ? dispatcher : getDefaultDispatcher();
   const execOnce = async (reqHeaders) => {
     if (externalSignal?.aborted) {
       throw externalSignal.reason || new DOMException('The operation was aborted.', 'AbortError');
     }
-    if (!skipCircuitBreaker && activeBreaker && typeof activeBreaker.canExecute === 'function' && !activeBreaker.canExecute()) {
+    if (!skipCircuitBreaker && activeBreaker && typeof activeBreaker.isOpen === 'function' && activeBreaker.isOpen()) {
       throw new CircuitBreakerOpenError();
     }
-    const signal = buildTimeoutSignal(timeoutMs, externalSignal);
-    try {
-      const res = await fetchImpl(url, {
-        method: 'GET',
-        headers: reqHeaders,
-        signal,
-        ...(effectiveDispatcher ? { dispatcher: effectiveDispatcher } : {})
-      });
-      // CRITICAL: HTTP 412/401 are cookie-auth signals, NEVER IP-ban rate limits.
-      if (res.status === 412 || res.status === 401) {
-        activeBreaker?.releaseProbe?.();
-      } else if (res.status === 429 || res.status === 403 || res.status >= 500) {
-        activeBreaker?.recordFailure?.(res.status);
-      } else if (res.ok || res.status === 404) {
-        activeBreaker?.recordSuccess?.();
-      } else {
-        activeBreaker?.releaseProbe?.();
+
+    const execNetwork = async () => {
+      if (externalSignal?.aborted) {
+        throw externalSignal.reason || new DOMException('The operation was aborted.', 'AbortError');
       }
-      return res;
-    } catch (err) {
-      if (err?.name === 'AbortError' || externalSignal?.aborted) {
-        activeBreaker?.releaseProbe?.();
+      if (!skipCircuitBreaker && activeBreaker && typeof activeBreaker.canExecute === 'function' && !activeBreaker.canExecute()) {
+        throw new CircuitBreakerOpenError();
+      }
+
+      let probeSettled = false;
+      const { signal, cleanup } = buildTimeoutSignal(timeoutMs, externalSignal);
+      const { fetchFn, effectiveDispatcher } = resolveDispatcherAndFetch(url, { dispatcher, fetchImpl });
+      const startedAt = Date.now();
+
+      try {
+        const res = await fetchFn(url, {
+          method: 'GET',
+          headers: reqHeaders,
+          signal,
+          ...(effectiveDispatcher ? { dispatcher: effectiveDispatcher } : {})
+        });
+        const elapsedMs = Math.max(0, Date.now() - startedAt);
+        const retryAfter = extractRetryAfterHeader(res);
+        probeSettled = true;
+        // CRITICAL: HTTP 412/401 are cookie-auth signals, NEVER IP-ban rate limits or AIMD throttles.
+        if (res.status === 412 || res.status === 401) {
+          activeBreaker?.releaseProbe?.();
+        } else if (res.status === 429 || res.status === 403 || res.status >= 500) {
+          activeBreaker?.recordFailure?.(res.status, null, retryAfter);
+          aimdController?.recordFailure?.(url, res.status);
+        } else if (res.status >= 200 && res.status < 300) {
+          activeBreaker?.recordSuccess?.();
+          aimdController?.recordSuccess?.(url, elapsedMs, res.status);
+        } else if (res.status === 404) {
+          activeBreaker?.recordSuccess?.();
+        } else {
+          activeBreaker?.releaseProbe?.();
+        }
+        return res;
+      } catch (err) {
+        probeSettled = true;
+        if (externalSignal?.aborted) {
+          activeBreaker?.releaseProbe?.();
+          throw err;
+        }
+        if (isRouterTimeoutError(err)) {
+          aimdController?.recordFailure?.(url, 'TIMEOUT');
+        }
+        if (err?.name === 'AbortError') {
+          activeBreaker?.releaseProbe?.();
+        } else {
+          activeBreaker?.recordFailure?.(null, err);
+        }
         throw err;
+      } finally {
+        if (!probeSettled) {
+          activeBreaker?.releaseProbe?.();
+        }
+        cleanup();
       }
-      activeBreaker?.recordFailure?.(null, err);
-      throw err;
-    }
+    };
+
+    return aimdController
+      ? await aimdController.run(url, execNetwork, externalSignal)
+      : await execNetwork();
   };
 
+  const wid = parseValidWorkspaceId(workspaceId);
   const firstRes = await execOnce(headers);
+  const firstRetryAfter = extractRetryAfterHeader(firstRes);
+
   if (usedAuthCookie && (firstRes.status === 412 || firstRes.status === 401)) {
     if (firstRes.body && !firstRes.bodyUsed) await firstRes.body.cancel().catch(() => {});
+    if (firstRes.status === 401) {
+      if (wid) relatedModules412Counts.delete(wid);
+      await persistVaultCookieExpired(sql, wid, resolvedCookieSource, 'HTTP 401 session expired');
+    } else if (wid) {
+      const next412 = (relatedModules412Counts.get(wid) || 0) + 1;
+      relatedModules412Counts.set(wid, next412);
+      if (next412 >= 3) {
+        relatedModules412Counts.delete(wid);
+        await persistVaultCookieExpired(sql, wid, resolvedCookieSource, 'HTTP 412 login required (3 consecutive)');
+      }
+    }
+
     const retryRes = await execOnce(guestHeaders);
+    const retryRetryAfter = extractRetryAfterHeader(retryRes);
     if (!retryRes.ok) {
       if (retryRes.body && !retryRes.bodyUsed) await retryRes.body.cancel().catch(() => {});
       return {
@@ -715,6 +972,8 @@ export async function fetchRelatedModulesWithZoneA(url, options = {}) {
         usedAuthCookie: false,
         usedGuestFallback: true,
         authRequired: retryRes.status === 412 || retryRes.status === 401,
+        retryAfter: retryRetryAfter,
+        breakerRecorded: true,
         data: null,
         error: redactSecrets(`RelatedModulesResource HTTP ${retryRes.status} after guest fallback`)
       };
@@ -726,6 +985,8 @@ export async function fetchRelatedModulesWithZoneA(url, options = {}) {
       usedAuthCookie: false,
       usedGuestFallback: true,
       authRequired: false,
+      retryAfter: retryRetryAfter,
+      breakerRecorded: true,
       data: retryData
     };
   }
@@ -738,9 +999,16 @@ export async function fetchRelatedModulesWithZoneA(url, options = {}) {
       usedAuthCookie,
       usedGuestFallback: false,
       authRequired: firstRes.status === 412 || firstRes.status === 401,
+      retryAfter: firstRetryAfter,
+      breakerRecorded: true,
       data: null,
       error: redactSecrets(`RelatedModulesResource HTTP ${firstRes.status}`)
     };
+  }
+
+  if (usedAuthCookie) {
+    if (wid) relatedModules412Counts.delete(wid);
+    await persistVaultCookieValid(sql, wid, resolvedCookieSource);
   }
 
   const data = await firstRes.json();
@@ -750,6 +1018,8 @@ export async function fetchRelatedModulesWithZoneA(url, options = {}) {
     usedAuthCookie,
     usedGuestFallback: false,
     authRequired: false,
+    retryAfter: firstRetryAfter,
+    breakerRecorded: true,
     data
   };
 }

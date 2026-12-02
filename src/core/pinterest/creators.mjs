@@ -32,22 +32,22 @@ export async function fetchCreatorLatestPinsPidgets(username, options = {}) {
     return { ok: false, error: 'invalid_username', pins: [] };
   }
 
-  const dispatcher = options.dispatcher || getDefaultDispatcher();
   const timeoutMs = options.timeoutMs || 8000;
-
   const pidgetsUrl = `https://widgets.pinterest.com/v3/pidgets/users/${encodeURIComponent(cleanUsername)}/pins/`;
   const rssUrl = `https://www.pinterest.com/${encodeURIComponent(cleanUsername)}/feed.rss`;
+  const pidgetsDispatcher = options.dispatcher || getDefaultDispatcher(pidgetsUrl);
+  const rssDispatcher = options.dispatcher || getDefaultDispatcher(rssUrl);
 
   const [pidgetsResult, rssResult] = await Promise.allSettled([
     pinterestFetch(pidgetsUrl, {
+      zone: 'ZERO_COOKIE',
       headers: {
-        ...PINTEREST_PAGE_HEADERS,
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+        ...PINTEREST_PAGE_HEADERS
       },
       timeoutMs,
       signal: options.signal,
-      circuitBreaker: options.circuitBreaker || globalPidgetsCircuitBreaker,
-      dispatcher
+      circuitBreaker: options.circuitBreaker !== undefined ? options.circuitBreaker : globalPidgetsCircuitBreaker,
+      dispatcher: pidgetsDispatcher
     }).then(async r => {
       if (!r.ok) {
         if (r.body && !r.bodyUsed) await r.body.cancel().catch(() => {});
@@ -56,13 +56,13 @@ export async function fetchCreatorLatestPinsPidgets(username, options = {}) {
       return { ok: true, data: await r.json() };
     }),
     pinterestFetch(rssUrl, {
+      zone: 'ZERO_COOKIE',
       headers: {
-        ...PINTEREST_PAGE_HEADERS,
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+        ...PINTEREST_PAGE_HEADERS
       },
       timeoutMs,
       signal: options.signal,
-      dispatcher
+      dispatcher: rssDispatcher
     }).then(async r => {
       if (!r.ok) {
         if (r.body && !r.bodyUsed) await r.body.cancel().catch(() => {});
@@ -213,15 +213,15 @@ export async function fetchBoardSectionsResource(boardId, usernameOrSourceUrl = 
   const url = `https://www.pinterest.com/resource/BoardSectionsResource/get/?source_url=${encodeURIComponent(sourceUrl)}&data=${encodeURIComponent(JSON.stringify(dataPayload))}`;
   const headers = getPinterestXhrHeaders(cleanUser, '', {
     sourceUrl,
-    extraHeaders: {
-      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
-    }
+    zone: 'ZERO_COOKIE'
   });
 
   try {
     const res = await pinterestFetch(url, {
       headers,
-      signal: AbortSignal.timeout(timeoutMs),
+      zone: 'ZERO_COOKIE',
+      timeoutMs,
+      signal: opts.signal,
       dispatcher
     });
 
@@ -291,6 +291,7 @@ async function fetchUserProfileUnauth(username, options = {}) {
     const url = `https://www.pinterest.com/${encodeURIComponent(cleanUser)}/`;
     const res = await pinterestFetch(url, {
       headers: PINTEREST_PAGE_HEADERS,
+      zone: 'ZERO_COOKIE',
       redirect: 'follow',
       timeoutMs,
       signal: options.signal,
@@ -400,7 +401,7 @@ async function fetchUserProfileUnauth(username, options = {}) {
   }
 }
 
-export async function fetchUserResource(username, activeCookie = '', options = {}) {
+export async function fetchUserResource(username, _activeCookie = '', options = {}) {
   const cleanUser = String(username || '').replace(/^@/, '').trim().toLowerCase();
   if (!cleanUser) return { ok: false, error: 'invalid_username' };
   const dispatcher = options.dispatcher || getDefaultDispatcher();
@@ -412,15 +413,15 @@ export async function fetchUserResource(username, activeCookie = '', options = {
     context: {}
   }));
   const url = `https://www.pinterest.com/resource/UserResource/get/?source_url=${sourceUrl}&data=${dataParam}`;
-  const headers = getPinterestXhrHeaders(cleanUser, activeCookie);
+  const headers = getPinterestXhrHeaders(cleanUser, '', { zone: 'ZERO_COOKIE' });
 
   try {
-    let res = await pinterestFetch(url, { headers, timeoutMs, signal: options.signal, dispatcher });
+    let res = await pinterestFetch(url, { headers, zone: 'ZERO_COOKIE', timeoutMs, signal: options.signal, dispatcher });
     if (res.status === 401 || res.status === 403 || res.status === 429) {
       if (res.body) await res.body.cancel().catch(() => {});
       await sleep(exponentialBackoffWithFullJitter(1, 2000, 6000));
-      const anonHeaders = getPinterestXhrHeaders(cleanUser, '');
-      res = await pinterestFetch(url, { headers: anonHeaders, timeoutMs, signal: options.signal, dispatcher });
+      const anonHeaders = getPinterestXhrHeaders(cleanUser, '', { zone: 'ZERO_COOKIE' });
+      res = await pinterestFetch(url, { headers: anonHeaders, zone: 'ZERO_COOKIE', timeoutMs, signal: options.signal, dispatcher });
     }
 
     if (!res.ok) {
@@ -484,7 +485,7 @@ export async function fetchUserResource(username, activeCookie = '', options = {
   }
 }
 
-export async function fetchBoardsResource(username, activeCookie = '', maxPages = 45, options = {}) {
+export async function fetchBoardsResource(username, _activeCookie = '', maxPages = 45, options = {}) {
   const cleanUser = String(username || '').replace(/^@/, '').trim().toLowerCase();
   if (!cleanUser) return { ok: false, error: 'invalid_username', boards: [] };
   const dispatcher = options.dispatcher || getDefaultDispatcher();
@@ -512,15 +513,15 @@ export async function fetchBoardsResource(username, activeCookie = '', maxPages 
 
     const src = `/${cleanUser}/`;
     const url = `https://www.pinterest.com/resource/BoardsResource/get/?source_url=${encodeURIComponent(src)}&data=${encodeURIComponent(JSON.stringify({ options: opts, context: {} }))}&_=${Date.now()}`;
-    const headers = getPinterestXhrHeaders(cleanUser, activeCookie, { sourceUrl: src });
+    const headers = getPinterestXhrHeaders(cleanUser, '', { sourceUrl: src, zone: 'ZERO_COOKIE' });
 
     try {
-      let res = await pinterestFetch(url, { headers, signal: AbortSignal.timeout(8000), dispatcher });
+      let res = await pinterestFetch(url, { headers, zone: 'ZERO_COOKIE', timeoutMs: options.timeoutMs || 8000, signal: options.signal, dispatcher });
       if (res.status === 401 || res.status === 403 || res.status === 429) {
         if (res.body) await res.body.cancel().catch(() => {});
         await sleep(randomJitterMs(2500, 4000));
-        const anonHeaders = getPinterestXhrHeaders(cleanUser, '', { sourceUrl: src });
-        res = await pinterestFetch(url, { headers: anonHeaders, signal: AbortSignal.timeout(8000), dispatcher });
+        const anonHeaders = getPinterestXhrHeaders(cleanUser, '', { sourceUrl: src, zone: 'ZERO_COOKIE' });
+        res = await pinterestFetch(url, { headers: anonHeaders, zone: 'ZERO_COOKIE', timeoutMs: options.timeoutMs || 8000, signal: options.signal, dispatcher });
       }
 
       if (!res.ok) {
@@ -650,7 +651,7 @@ export async function fetchBoardsResource(username, activeCookie = '', maxPages 
   return { ok: true, boards };
 }
 
-export async function fetchUserActivityPinsResource(username, bookmark = null, activeCookie = '', options = {}) {
+export async function fetchUserActivityPinsResource(username, bookmark = null, _activeCookie = '', options = {}) {
   const cleanUser = String(username || '').replace(/^@/, '').trim().toLowerCase();
   if (!cleanUser) return { ok: false, error: 'invalid_username', pins: [], nextBookmark: null };
   const dispatcher = options.dispatcher || getDefaultDispatcher();
@@ -671,15 +672,15 @@ export async function fetchUserActivityPinsResource(username, bookmark = null, a
     src
   )}&data=${encodeURIComponent(JSON.stringify({ options: opts, context: {} }))}&_=${Date.now()}`;
 
-  const headers = getPinterestXhrHeaders(cleanUser, activeCookie, { sourceUrl: src });
+  const headers = getPinterestXhrHeaders(cleanUser, '', { sourceUrl: src, zone: 'ZERO_COOKIE' });
 
   try {
-    let res = await pinterestFetch(url, { headers, signal: AbortSignal.timeout(8000), dispatcher });
+    let res = await pinterestFetch(url, { headers, zone: 'ZERO_COOKIE', timeoutMs: options.timeoutMs || 8000, signal: options.signal, dispatcher });
     if (res.status === 401 || res.status === 403 || res.status === 429) {
       if (res.body) await res.body.cancel().catch(() => {});
       await sleep(randomJitterMs(2500, 4000));
-      const anonHeaders = getPinterestXhrHeaders(cleanUser, '', { sourceUrl: src });
-      res = await pinterestFetch(url, { headers: anonHeaders, signal: AbortSignal.timeout(8000), dispatcher });
+      const anonHeaders = getPinterestXhrHeaders(cleanUser, '', { sourceUrl: src, zone: 'ZERO_COOKIE' });
+      res = await pinterestFetch(url, { headers: anonHeaders, zone: 'ZERO_COOKIE', timeoutMs: options.timeoutMs || 8000, signal: options.signal, dispatcher });
     }
 
     if (!res.ok) {
@@ -743,15 +744,42 @@ export async function fetchBoardFeedResource(boardId, boardUrl, bookmark = null,
     srcUrl
   )}&data=${encodeURIComponent(JSON.stringify({ options: opts, context: {} }))}&_=${Date.now()}`;
 
-  const headers = getPinterestXhrHeaders(username, activeCookie, { sourceUrl: srcUrl });
+  const cleanCookie = typeof activeCookie === 'string' ? activeCookie.trim() : '';
+  const initialZone = cleanCookie ? 'AUTH_COOKIE' : 'ZERO_COOKIE';
+  const headers = getPinterestXhrHeaders(username, cleanCookie, {
+    sourceUrl: srcUrl,
+    zone: initialZone
+  });
+  const timeoutMs = options.timeoutMs || 8000;
+  const breakerOpt = options.circuitBreaker !== undefined ? { circuitBreaker: options.circuitBreaker } : {};
 
   try {
-    let res = await pinterestFetch(url, { headers, signal: AbortSignal.timeout(8000), dispatcher });
-    if (res.status === 401 || res.status === 403 || res.status === 429) {
+    let res = await pinterestFetch(url, {
+      headers,
+      zone: initialZone,
+      cookie: cleanCookie,
+      timeoutMs,
+      signal: options.signal,
+      dispatcher,
+      ...breakerOpt
+    });
+    if (res.status === 401 || res.status === 412 || res.status === 403 || res.status === 429) {
       if (res.body) await res.body.cancel().catch(() => {});
-      await sleep(randomJitterMs(2500, 4000));
-      const anonHeaders = getPinterestXhrHeaders(username, '', { sourceUrl: srcUrl });
-      res = await pinterestFetch(url, { headers: anonHeaders, signal: AbortSignal.timeout(8000), dispatcher });
+      if (res.status === 403 || res.status === 429) {
+        await sleep(randomJitterMs(2500, 4000));
+      }
+      const anonHeaders = getPinterestXhrHeaders(username, '', {
+        sourceUrl: srcUrl,
+        zone: 'ZERO_COOKIE'
+      });
+      res = await pinterestFetch(url, {
+        headers: anonHeaders,
+        zone: 'ZERO_COOKIE',
+        timeoutMs,
+        signal: options.signal,
+        dispatcher,
+        ...breakerOpt
+      });
     }
 
     if (!res.ok) {
@@ -811,6 +839,7 @@ export async function fetchBoardDetailUnauth(username, boardSlugOrName, options 
   try {
     let res = await pinterestFetch(url, {
       headers: PINTEREST_PAGE_HEADERS,
+      zone: 'ZERO_COOKIE',
       redirect: 'follow',
       timeoutMs,
       signal: options.signal,
@@ -822,6 +851,7 @@ export async function fetchBoardDetailUnauth(username, boardSlugOrName, options 
       await sleep(randomJitterMs(2500, 4000));
       res = await pinterestFetch(url, {
         headers: PINTEREST_PAGE_HEADERS,
+        zone: 'ZERO_COOKIE',
         redirect: 'follow',
         timeoutMs,
         signal: options.signal,

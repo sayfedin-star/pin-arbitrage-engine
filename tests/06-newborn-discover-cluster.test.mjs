@@ -35,8 +35,32 @@ import {
   resolveTrendsL1InterestId
 } from '../src/modules/newborn/surface-trends.mjs';
 import {
-  applyWorkspaceExtractionTargetsToSettings
+  applyWorkspaceExtractionTargetsToSettings,
+  executeNewbornHarvestPipeline
 } from '../src/modules/newborn/harvester.mjs';
+import {
+  NewbornCookieRouter
+} from '../src/modules/newborn/cookie-router.mjs';
+import {
+  pretriageCandidatesWithPidgets
+} from '../src/modules/newborn/surface-hydrators.mjs';
+import {
+  AimdConcurrencyController,
+  globalPinterestCircuitBreaker,
+  globalTrendsCircuitBreaker,
+  globalPinterestApiCircuitBreaker,
+  globalPinterestAimdController
+} from '../src/core/pinterest/index.mjs';
+import {
+  normalizeCandidateForMasterIngest
+} from '../src/modules/keywords/campaign-enrollment.mjs';
+import {
+  prepareBatchIngestionPayload
+} from '../src/modules/pins/ingest-normalizer.mjs';
+import {
+  PinterestCircuitBreaker,
+  globalPidgetsCircuitBreaker
+} from '../src/core/pinterest/client.mjs';
 import {
   LAUNCHPAD_CACHE_KEY,
   resolveLaunchpadCacheKey
@@ -88,6 +112,7 @@ import {
 import {
   TEST_API_KEY,
   createMockSql,
+  createMockFetchRouter,
   makeTestApp
 } from './helpers/mock-harness.mjs';
 
@@ -433,5 +458,492 @@ describe('06. Composite-PK Workspace Isolation & V4 Promotions (Zero newborn_dai
       true,
       'Every newborn_candidates query must filter by workspace_id = $param (or ownership CTE BOOL_OR(wid =)) and bind workspaceId=2'
     );
+  });
+});
+
+describe('06. Harvester UMP Cache Hit, Vault Cookie Health & Pidgets 429 Retry-After', () => {
+  it('reuses UMP cache (root_age_verified=true + 14d deep_dna_checked_at) with resolveRootPin=true making 0 redundant PinResource/get calls and refreshing counts via 50-pin Pidgets only', async () => {
+    const nowMs = Date.parse('2026-11-20T12:00:00Z');
+    const freshCreatedAt = new Date(nowMs - (4 * 86_400_000)).toISOString();
+    const freshCheckedAt = new Date(nowMs - (2 * 86_400_000)).toISOString();
+
+    const sql = createMockSql((q) => {
+      if (q.includes('INSERT INTO newborn_runs')) {
+        return [{ id: 501 }];
+      }
+      if (q.includes('FROM universal_master_pins') && q.includes('created_at_pinterest IS NOT NULL')) {
+        return [
+          {
+            pin_id: '91000000000101',
+            created_at_pinterest: freshCreatedAt,
+            visual_annotations: ['Boho Lamp'],
+            creation_method: 'ios_share_extension',
+            upload_provenance: 'SHARE_EXTENSION_IOS',
+            share_count: 10,
+            comment_count: 4,
+            reaction_count: 18,
+            is_hydrated: true,
+            is_repin: false,
+            board_id: '550011223344',
+            board_name: 'Boho Lighting',
+            board_url: 'https://www.pinterest.com/boholamp1/boho-lighting/',
+            root_pin_id: '91000000000101',
+            root_age_verified: true,
+            pinner_username: 'boholamp1',
+            origin_creator_username: 'boholamp1',
+            metadata: {}
+          },
+          {
+            pin_id: '91000000000102',
+            created_at_pinterest: freshCreatedAt,
+            visual_annotations: [],
+            creation_method: 'pinterest_platform',
+            upload_provenance: 'PINNER_WEB',
+            share_count: 5,
+            comment_count: 2,
+            reaction_count: 9,
+            is_hydrated: true,
+            is_repin: false,
+            board_id: '550011223345',
+            board_name: 'Cozy Lamps',
+            board_url: 'https://www.pinterest.com/boholamp2/cozy-lamps/',
+            root_pin_id: '91000000000102',
+            root_age_verified: true,
+            pinner_username: 'boholamp2',
+            origin_creator_username: 'boholamp2',
+            metadata: { deep_dna_checked_at: freshCheckedAt }
+          }
+        ];
+      }
+      return [];
+    });
+
+    const mockFetch = createMockFetchRouter([
+      {
+        match: /InterestResource\/get/i,
+        json: { resource_response: { data: null } }
+      },
+      {
+        match: /BaseSearchResource\/get/i,
+        json: {
+          resource_response: {
+            data: {
+              results: [
+                { id: '91000000000101', title: 'Boho Lamp Annotated', repin_count: 140 },
+                { id: '91000000000102', title: 'Boho Lamp Annotationless', repin_count: 110 }
+              ]
+            }
+          }
+        }
+      },
+      {
+        match: /widgets\.pinterest\.com\/v3\/pidgets\/pins\/info/i,
+        json: {
+          status: 'success',
+          data: [
+            {
+              id: '91000000000101',
+              title: 'Boho Lamp Annotated',
+              repin_count: 165,
+              aggregated_pin_data: { aggregated_stats: { saves: 320 } },
+              pinner: { username: 'boholamp1', profile_url: '/boholamp1/', follower_count: 1200 },
+              images: { '736x': { url: 'https://i.pinimg.com/736x/aa/bb/cc/lamp1.jpg' } }
+            },
+            {
+              id: '91000000000102',
+              title: 'Boho Lamp Annotationless',
+              repin_count: 130,
+              aggregated_pin_data: { aggregated_stats: { saves: 240 } },
+              pinner: { username: 'boholamp2', profile_url: '/boholamp2/', follower_count: 900 },
+              images: { '736x': { url: 'https://i.pinimg.com/736x/aa/bb/cc/lamp2.jpg' } }
+            }
+          ]
+        }
+      }
+    ]);
+
+    try {
+      const result = await executeNewbornHarvestPipeline(sql, {
+        seedQueries: ['boho lamp'],
+        workspaceId: 2,
+        nowMs,
+        rawCookieOverride: '',
+        routerOptions: {
+          fetchImpl: mockFetch,
+          dispatcher: null,
+          discoveryBreaker: new PinterestCircuitBreaker({ failureThreshold: 5, resetTimeoutMs: 60_000 }),
+          pidgetsBreaker: new PinterestCircuitBreaker({ failureThreshold: 5, resetTimeoutMs: 60_000 })
+        },
+        settingsOverrides: {
+          qualification: {
+            resolve_root_pin: true,
+            max_age_days: 30,
+            min_repin_count: 25,
+            min_save_count: 0
+          },
+          discovery: {
+            hydration: {
+              enable_pidgets_pretriage: true,
+              auto_fetch_accounts: false
+            },
+            snowball: { enabled: false, max_hops: 0 },
+            surfaces: {
+              pin_serp_capsules: { enabled: true, max_pages: 1, page_size: 25, target_pins: 10 },
+              fresh_boards: { enabled: false },
+              board_feed: { enabled: false },
+              board_more_ideas: { enabled: false },
+              ideas_feeds: { enabled: false },
+              home_feed: { enabled: false },
+              related_pin_snowball: { enabled: false },
+              growing_trends: { enabled: false },
+              zero_query_popular: { enabled: false }
+            }
+          },
+          automation: { auto_track_enabled: false }
+        }
+      });
+
+      assert.equal(result.ok, true);
+      assert.equal(result.resolve_root_pin, true);
+
+      const pidgetsCalls = mockFetch.requests.filter((r) => /widgets\.pinterest\.com\/v3\/pidgets\/pins\/info/i.test(r.url));
+      const pinResourceCalls = mockFetch.requests.filter((r) => /PinResource\/get/i.test(r.url));
+      assert.equal(pidgetsCalls.length, 1, 'Harvester must refresh cached candidates via 50-pin Pidgets batch');
+      assert.equal(
+        pinResourceCalls.length,
+        0,
+        'UMP cache hit with root_age_verified=true and fresh 14-day deep_dna_checked_at must make 0 redundant PinResource/get calls'
+      );
+      assert.equal(result.funnel.hydrated_pins, 0);
+      assert.equal(result.funnel.db_pre_hydrated, 2);
+
+      const umpLookup = sql.calls.find((c) => c.sql.includes('FROM universal_master_pins') && c.sql.includes('root_age_verified'));
+      assert.ok(umpLookup, 'Harvester must SELECT root_age_verified directly from universal_master_pins');
+
+      const byId = new Map(result.candidates.map((c) => [c.pin_id, c]));
+      assert.equal(byId.get('91000000000101')?.save_count, 320);
+      assert.equal(byId.get('91000000000101')?.repin_count, 165);
+      assert.equal(byId.get('91000000000102')?.save_count, 240);
+      assert.equal(byId.get('91000000000102')?.repin_count, 130);
+    } finally {
+      globalPinterestCircuitBreaker.reset();
+      globalPidgetsCircuitBreaker.reset();
+      globalTrendsCircuitBreaker.reset();
+      globalPinterestApiCircuitBreaker.reset();
+      globalPinterestAimdController.reset();
+    }
+  });
+
+  it('persists workspace_settings cookie_health expired on 401 and 3 consecutive 412s without tripping breaker, transitions untested->valid on 200, and propagates Pidgets 429 + Retry-After', async () => {
+    try {
+      globalPidgetsCircuitBreaker.reset();
+
+      // 1. HTTP 401 -> immediate cookie_health='expired' + cookie_checked_at=NOW() without tripping breaker
+      const sql401 = createMockSql(() => []);
+      const breaker401 = new PinterestCircuitBreaker({ failureThreshold: 1, resetTimeoutMs: 60_000 });
+      const router401 = new NewbornCookieRouter({
+        rawCookie: '_pinterest_sess=vaultTok401; csrftoken=csrf401; _auth=1',
+        sql: sql401,
+        workspaceId: 2,
+        cookieSource: 'workspace:2',
+        discoveryBreaker: breaker401,
+        dispatcher: null,
+        fetchImpl: async () => new Response('Unauthorized', { status: 401 })
+      });
+
+      const res401 = await router401.requestJson('https://www.pinterest.com/resource/RelatedModulesResource/get/?data=%7B%7D', {
+        endpointKey: 'related_modules'
+      });
+      assert.equal(res401.ok, false);
+      assert.equal(res401.status, 401);
+      assert.equal(breaker401.getState().state, 'CLOSED', 'HTTP 401 must NEVER trip IP-ban circuit breaker');
+      assert.equal(breaker401.getState().consecutiveFailures, 0);
+      const expiredUpdate401 = sql401.calls.find(
+        (c) => /UPDATE\s+workspace_settings/i.test(c.sql) &&
+          /cookie_health\s*=\s*'expired'/i.test(c.sql) &&
+          /cookie_checked_at\s*=\s*NOW\(\)/i.test(c.sql) &&
+          c.values.includes(2)
+      );
+      assert.ok(expiredUpdate401, 'HTTP 401 must persist cookie_health = expired + cookie_checked_at = NOW() for workspace 2');
+
+      // 2. 3 consecutive HTTP 412s -> cookie_health='expired' on the 3rd without tripping breaker
+      const sql412 = createMockSql(() => []);
+      const breaker412 = new PinterestCircuitBreaker({ failureThreshold: 1, resetTimeoutMs: 60_000 });
+      const router412 = new NewbornCookieRouter({
+        rawCookie: '_pinterest_sess=vaultTok412; csrftoken=csrf412; _auth=1',
+        sql: sql412,
+        workspaceId: 3,
+        cookieSource: 'workspace:3',
+        discoveryBreaker: breaker412,
+        dispatcher: null,
+        fetchImpl: async () => new Response('Precondition Failed', { status: 412 })
+      });
+
+      const hasExpired412Update = () => sql412.calls.some(
+        (c) => /UPDATE\s+workspace_settings/i.test(c.sql) &&
+          /cookie_health\s*=\s*'expired'/i.test(c.sql) &&
+          /cookie_checked_at\s*=\s*NOW\(\)/i.test(c.sql) &&
+          c.values.includes(3)
+      );
+
+      await router412.requestJson('https://www.pinterest.com/resource/RelatedModulesResource/get/?data=%7B%7D', { endpointKey: 'related_modules' });
+      assert.equal(hasExpired412Update(), false, '1st 412 must not mark cookie expired yet');
+      await router412.requestJson('https://www.pinterest.com/resource/RelatedModulesResource/get/?data=%7B%7D', { endpointKey: 'related_modules' });
+      assert.equal(hasExpired412Update(), false, '2nd 412 must not mark cookie expired yet');
+      await router412.requestJson('https://www.pinterest.com/resource/RelatedModulesResource/get/?data=%7B%7D', { endpointKey: 'related_modules' });
+      assert.equal(hasExpired412Update(), true, '3rd consecutive 412 must persist cookie_health = expired + cookie_checked_at = NOW()');
+      assert.equal(router412.authDegraded, true);
+      assert.equal(breaker412.getState().state, 'CLOSED', '3 consecutive 412s must NEVER trip IP-ban circuit breaker');
+      assert.equal(breaker412.getState().consecutiveFailures, 0);
+
+      // 3. Verified 200 authenticated response -> transitions 'untested' -> 'valid' once per router instance
+      const sqlValid = createMockSql(() => []);
+      const routerValid = new NewbornCookieRouter({
+        rawCookie: '_pinterest_sess=vaultTok200; csrftoken=csrf200; _auth=1',
+        sql: sqlValid,
+        workspaceId: 4,
+        cookieSource: 'workspace:4',
+        discoveryBreaker: new PinterestCircuitBreaker({ failureThreshold: 3, resetTimeoutMs: 60_000 }),
+        dispatcher: null,
+        fetchImpl: async () => new Response(JSON.stringify({ resource_response: { data: [] } }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' }
+        })
+      });
+
+      const okRes1 = await routerValid.requestJson('https://www.pinterest.com/resource/RelatedModulesResource/get/?data=%7B%7D', {
+        endpointKey: 'related_modules'
+      });
+      assert.equal(okRes1.ok, true);
+      const okRes2 = await routerValid.requestJson('https://www.pinterest.com/resource/RelatedModulesResource/get/?data=%7B%7D', {
+        endpointKey: 'related_modules'
+      });
+      assert.equal(okRes2.ok, true);
+
+      const validUpdates = sqlValid.calls.filter(
+        (c) => /UPDATE\s+workspace_settings/i.test(c.sql) &&
+          /cookie_health\s*=\s*'valid'/i.test(c.sql) &&
+          /cookie_checked_at\s*=\s*NOW\(\)/i.test(c.sql) &&
+          /cookie_health\s*=\s*'untested'/i.test(c.sql) &&
+          c.values.includes(4)
+      );
+      assert.equal(validUpdates.length, 1, 'Verified 200 auth response must transition untested->valid exactly once per router instance');
+
+      // 4. pretriageCandidatesWithPidgets propagates 429 + Retry-After to globalPidgetsCircuitBreaker without double-counting
+      const realPidgetsRouter = new NewbornCookieRouter({
+        rawCookie: '',
+        pidgetsBreaker: globalPidgetsCircuitBreaker,
+        dispatcher: null,
+        fetchImpl: async () => new Response('Too Many Requests', {
+          status: 429,
+          headers: { 'retry-after': '60' }
+        })
+      });
+      await pretriageCandidatesWithPidgets(['91000000000201'], realPidgetsRouter, { concurrency: 1 });
+      assert.equal(
+        globalPidgetsCircuitBreaker.getState().consecutiveFailures,
+        1,
+        'Real router + pretriageCandidatesWithPidgets must record 429 once without double-counting'
+      );
+
+      // Drive remaining failures via mocked router (breakerRecorded: false) with Retry-After: '75' to trip globalPidgetsCircuitBreaker
+      const mockUnrecordedRouter = {
+        requestJson: async () => ({
+          ok: false,
+          status: 429,
+          retryAfter: '75',
+          breakerRecorded: false,
+          data: null
+        })
+      };
+      for (let i = 0; i < 5 && globalPidgetsCircuitBreaker.getState().state !== 'OPEN'; i++) {
+        await pretriageCandidatesWithPidgets([`9100000000021${i}`], mockUnrecordedRouter, { concurrency: 1 });
+      }
+      assert.equal(
+        globalPidgetsCircuitBreaker.getState().state,
+        'OPEN',
+        'pretriageCandidatesWithPidgets must propagate 429 to globalPidgetsCircuitBreaker'
+      );
+      assert.ok(
+        globalPidgetsCircuitBreaker.getRemainingCooldownMs() > 50_000,
+        `Retry-After: 75 must extend globalPidgetsCircuitBreaker cooldown past default 30s (got ${globalPidgetsCircuitBreaker.getRemainingCooldownMs()}ms)`
+      );
+    } finally {
+      globalPinterestCircuitBreaker.reset();
+      globalPidgetsCircuitBreaker.reset();
+      globalTrendsCircuitBreaker.reset();
+      globalPinterestApiCircuitBreaker.reset();
+      globalPinterestAimdController.reset();
+    }
+  });
+
+  it('completes normalizeCandidateForMasterIngest -> UMP -> harvester (resolveRootPin=true) round-trip with 0 PinResource/get calls and enforces NewbornCookieRouter live AIMD gating', async () => {
+    const nowMs = Date.parse('2026-11-20T12:00:00Z');
+    const freshCreatedAt = new Date(nowMs - (3 * 86_400_000)).toISOString();
+    const freshCheckedAt = new Date(nowMs - (2 * 86_400_000)).toISOString();
+
+    try {
+      globalPinterestCircuitBreaker.reset();
+      globalPidgetsCircuitBreaker.reset();
+      globalTrendsCircuitBreaker.reset();
+      globalPinterestApiCircuitBreaker.reset();
+      globalPinterestAimdController.reset();
+
+      // 1. Round-trip normalizeCandidateForMasterIngest -> prepareBatchIngestionPayload (UMP row) -> harvester (resolveRootPin=true)
+      const normalized = normalizeCandidateForMasterIngest({
+        pin_id: '91000000000301',
+        title: 'Cozy Knit Mug',
+        is_repin: false,
+        created_at_pinterest: freshCreatedAt,
+        save_count: 180,
+        repin_count: 90,
+        visual_annotations: [],
+        upload_provenance: 'PINNER_WEB',
+        is_linkless: true,
+        pinner_username: 'knitmaker',
+        origin_creator_username: 'knitmaker',
+        board_id: '550099887766',
+        board_name: 'Cozy Mugs',
+        board_url: 'https://www.pinterest.com/knitmaker/cozy-mugs/',
+        metadata: { deep_dna_checked_at: freshCheckedAt }
+      });
+      const prepared = prepareBatchIngestionPayload([normalized], { pillar: 'newborn' });
+      assert.equal(prepared.rows.length, 1);
+      const umpRow = prepared.rows[0];
+      assert.equal(umpRow.root_age_verified, true, 'Original candidate normalized for UMP must persist root_age_verified=true');
+      assert.equal(umpRow.metadata?.deep_dna_checked_at, freshCheckedAt, 'deep_dna_checked_at must survive normalizeCandidateForMasterIngest -> UMP');
+
+      const sql = createMockSql((q) => {
+        if (q.includes('INSERT INTO newborn_runs')) return [{ id: 602 }];
+        if (q.includes('FROM universal_master_pins') && q.includes('created_at_pinterest IS NOT NULL')) {
+          return [umpRow];
+        }
+        return [];
+      });
+
+      const mockFetch = createMockFetchRouter([
+        { match: /InterestResource\/get/i, json: { resource_response: { data: null } } },
+        {
+          match: /BaseSearchResource\/get/i,
+          json: {
+            resource_response: {
+              data: {
+                results: [{ id: '91000000000301', title: 'Cozy Knit Mug', repin_count: 90 }]
+              }
+            }
+          }
+        },
+        {
+          match: /widgets\.pinterest\.com\/v3\/pidgets\/pins\/info/i,
+          json: {
+            status: 'success',
+            data: [
+              {
+                id: '91000000000301',
+                title: 'Cozy Knit Mug',
+                repin_count: 115,
+                aggregated_pin_data: { aggregated_stats: { saves: 250 } },
+                pinner: { username: 'knitmaker', profile_url: '/knitmaker/', follower_count: 850 },
+                images: { '736x': { url: 'https://i.pinimg.com/736x/aa/bb/cc/mug.jpg' } }
+              }
+            ]
+          }
+        }
+      ]);
+
+      const harvestRes = await executeNewbornHarvestPipeline(sql, {
+        seedQueries: ['cozy knit mug'],
+        workspaceId: 2,
+        nowMs,
+        rawCookieOverride: '',
+        routerOptions: {
+          fetchImpl: mockFetch,
+          dispatcher: null,
+          discoveryBreaker: new PinterestCircuitBreaker({ failureThreshold: 5, resetTimeoutMs: 60_000 }),
+          pidgetsBreaker: new PinterestCircuitBreaker({ failureThreshold: 5, resetTimeoutMs: 60_000 })
+        },
+        settingsOverrides: {
+          qualification: {
+            resolve_root_pin: true,
+            max_age_days: 30,
+            min_repin_count: 25,
+            min_save_count: 0
+          },
+          discovery: {
+            hydration: { enable_pidgets_pretriage: true, auto_fetch_accounts: false },
+            snowball: { enabled: false, max_hops: 0 },
+            surfaces: {
+              pin_serp_capsules: { enabled: true, max_pages: 1, page_size: 25, target_pins: 10 },
+              fresh_boards: { enabled: false },
+              board_feed: { enabled: false },
+              board_more_ideas: { enabled: false },
+              ideas_feeds: { enabled: false },
+              home_feed: { enabled: false },
+              related_pin_snowball: { enabled: false },
+              growing_trends: { enabled: false },
+              zero_query_popular: { enabled: false }
+            }
+          },
+          automation: { auto_track_enabled: false }
+        }
+      });
+
+      assert.equal(harvestRes.ok, true);
+      assert.equal(
+        mockFetch.requests.filter((r) => /PinResource\/get/i.test(r.url)).length,
+        0,
+        'Promoted UMP row round-tripped back into harvester (resolveRootPin=true) must make 0 PinResource/get calls'
+      );
+      assert.equal(
+        mockFetch.requests.filter((r) => /widgets\.pinterest\.com\/v3\/pidgets\/pins\/info/i.test(r.url)).length,
+        1
+      );
+      assert.equal(harvestRes.funnel.hydrated_pins, 0);
+      assert.equal(harvestRes.funnel.db_pre_hydrated, 1);
+      const harvestedPin = harvestRes.candidates.find((c) => c.pin_id === '91000000000301');
+      assert.equal(harvestedPin?.save_count, 250);
+      assert.equal(harvestedPin?.repin_count, 115);
+
+      // 2. NewbornCookieRouter live AIMD concurrency gating (peakInFlight <= halved limit)
+      const routerAimd = new AimdConcurrencyController();
+      routerAimd.recordFailure('www.pinterest.com', 429);
+      const limit = routerAimd.getLimit('www.pinterest.com');
+      assert.equal(limit, 2);
+
+      let inFlight = 0;
+      let peakInFlight = 0;
+      const gatedRouter = new NewbornCookieRouter({
+        rawCookie: '',
+        aimdController: routerAimd,
+        discoveryBreaker: new PinterestCircuitBreaker({ failureThreshold: 5, resetTimeoutMs: 60_000 }),
+        dispatcher: null,
+        fetchImpl: async () => {
+          inFlight += 1;
+          peakInFlight = Math.max(peakInFlight, inFlight);
+          await new Promise((r) => setTimeout(r, 25));
+          inFlight -= 1;
+          return new Response(JSON.stringify({ resource_response: { data: { id: '91000000000301' } } }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' }
+          });
+        }
+      });
+
+      const results = await Promise.all(
+        Array.from({ length: 6 }, () => gatedRouter.requestJson(
+          'https://www.pinterest.com/resource/PinResource/get/?data=%7B%7D',
+          { endpointKey: 'pin_resource' }
+        ))
+      );
+      assert.equal(results.every((r) => r.ok === true), true);
+      assert.ok(peakInFlight >= 1 && peakInFlight <= limit, `NewbornCookieRouter peakInFlight (${peakInFlight}) must not exceed AIMD limit (${limit})`);
+      assert.equal(routerAimd.getSnapshot()['www.pinterest.com'].inFlight, 0);
+    } finally {
+      globalPinterestCircuitBreaker.reset();
+      globalPidgetsCircuitBreaker.reset();
+      globalTrendsCircuitBreaker.reset();
+      globalPinterestApiCircuitBreaker.reset();
+      globalPinterestAimdController.reset();
+    }
   });
 });

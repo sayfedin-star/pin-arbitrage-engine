@@ -417,6 +417,9 @@ export async function upsertStagedCandidatesBatch(
         qualified: c.qualified !== false,
         root_pin_id: c.root_pin_id || c.canonical_pin_id || pid,
         root_age_verified: Boolean(c.is_hydrated && c.root_age_verified === true),
+        ...(c.metadata?.deep_dna_checked_at || c.deep_dna_checked_at
+          ? { deep_dna_checked_at: c.metadata?.deep_dna_checked_at || c.deep_dna_checked_at }
+          : {}),
         board_pin_count: c.board_pin_count != null ? Math.round(Number(c.board_pin_count)) : (c.metadata?.board_pin_count ?? null),
         board_follower_count: c.board_follower_count != null ? Math.round(Number(c.board_follower_count)) : (c.metadata?.board_follower_count ?? null)
       }),
@@ -679,6 +682,48 @@ export async function upsertStagedCandidatesBatch(
           golden_score_in_run = GREATEST(COALESCE(newborn_run_candidates.golden_score_in_run, 0), COALESCE(EXCLUDED.golden_score_in_run, 0));
       `;
     }
+
+    // Strictly UPDATE-only sync of verified root_age_verified, root_pin_id, and metadata.deep_dna_checked_at
+    // for already-existing universal_master_pins rows (NEVER inserts unpromoted rows — [INVARIANT: ZERO-POLLUTION-STAGING]).
+    const umpMetadataSyncRows = preparedRecords
+      .filter((r) => r.is_hydrated && (r.metadata?.root_age_verified === true || Boolean(r.metadata?.deep_dna_checked_at)))
+      .map((r) => ({
+        pin_id: r.pin_id,
+        root_pin_id: r.metadata?.root_pin_id || null,
+        root_age_verified: Boolean(r.metadata?.root_age_verified === true),
+        deep_dna_checked_at: r.metadata?.deep_dna_checked_at || null
+      }));
+    if (umpMetadataSyncRows.length > 0) {
+      await tx`
+        UPDATE universal_master_pins AS ump
+        SET
+          root_age_verified = (COALESCE(ump.root_age_verified, FALSE) OR u.root_age_verified),
+          root_pin_id = COALESCE(ump.root_pin_id, NULLIF(u.root_pin_id, '')),
+          metadata = CASE
+            WHEN NULLIF(u.deep_dna_checked_at, '') IS NOT NULL
+            THEN jsonb_set(
+              CASE WHEN jsonb_typeof(ump.metadata) = 'object' THEN ump.metadata ELSE '{}'::jsonb END,
+              '{deep_dna_checked_at}',
+              to_jsonb(u.deep_dna_checked_at),
+              true
+            )
+            ELSE ump.metadata
+          END,
+          updated_at = NOW()
+        FROM jsonb_to_recordset(${jsonbParam(tx, umpMetadataSyncRows)}) AS u(
+          pin_id text,
+          root_pin_id text,
+          root_age_verified boolean,
+          deep_dna_checked_at text
+        )
+        WHERE ump.pin_id = u.pin_id
+          AND (
+            (u.root_age_verified = TRUE AND COALESCE(ump.root_age_verified, FALSE) = FALSE)
+            OR (NULLIF(u.root_pin_id, '') IS NOT NULL AND ump.root_pin_id IS NULL)
+            OR (NULLIF(u.deep_dna_checked_at, '') IS NOT NULL AND (ump.metadata->>'deep_dna_checked_at') IS DISTINCT FROM u.deep_dna_checked_at)
+          );
+      `;
+    }
   });
 
   return { upserted: preparedRecords.length, rows: preparedRecords };
@@ -724,7 +769,10 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
   });
 
   if (sql && typeof sql === 'function') {
-    const wsSettings = await getWorkspaceSettings(sql, wid).catch(() => null);
+    const wsSettings = await getWorkspaceSettings(sql, wid).catch((err) => {
+      console.error('[newborn/harvester] getWorkspaceSettings DB error:', redactSecrets(err?.message || String(err)));
+      throw err;
+    });
     if (wsSettings && wsSettings.updated_at) {
       applyWorkspaceExtractionTargetsToSettings(settings, wsSettings, settingsOverrides, {
         hasCustomProfile: Boolean(profile && !profile.is_default)
@@ -740,6 +788,9 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
 
   const router = new NewbornCookieRouter({
     rawCookie: resolvedCookie.rawCookie,
+    sql,
+    workspaceId: wid,
+    cookieSource: resolvedCookie.source || '',
     ...routerOptions
   });
 
@@ -788,7 +839,10 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
         RETURNING id;
       `;
       runRowId = insertedRun?.id ? Number(insertedRun.id) : null;
-    } catch (_) {}
+    } catch (err) {
+      console.error('[newborn/harvester] Failed to insert newborn_runs row:', redactSecrets(err?.message || String(err)));
+      throw err;
+    }
   }
 
   const funnel = {
@@ -850,7 +904,10 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
           golden_pins_count = COALESCE(${counters?.golden_pins_count ?? null}::int, golden_pins_count),
           telemetry = COALESCE(telemetry, '{}'::jsonb) || ${jsonbParam(sql, liveTelemetryPatch)}
         WHERE id = ${runRowId};
-      `.catch(() => {});
+      `.catch((err) => {
+        console.error('[newborn/harvester] reportProgress DB update error:', redactSecrets(err?.message || String(err)));
+        throw err;
+      });
     }
   };
 
@@ -1251,8 +1308,16 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
     let hydrationRateLimitedGlobal = false;
     let dbPreHydratedCount = 0;
 
+    const DEEP_DNA_COOLDOWN_MS = 14 * 86_400_000;
+    const hasFreshDeepDnaCheck = (rawTs) => {
+      if (!rawTs) return false;
+      const ts = Date.parse(String(rawTs));
+      return Number.isFinite(ts) && ts > 0 && (nowMs - ts) >= 0 && (nowMs - ts) < DEEP_DNA_COOLDOWN_MS;
+    };
+
     // DB Pre-Hydration Helper: reuse already-verified `created_at_pinterest`, `visual_annotations`,
-    // `raw_creation_method`, `upload_provenance`, and `pin_board_name` from DB before hitting Pinterest!
+    // `raw_creation_method`, `upload_provenance`, `root_age_verified`, and `metadata.deep_dna_checked_at`
+    // from DB before hitting Pinterest!
     const preHydrateCandidatesFromDb = async (pinIds = []) => {
       if (!sql || typeof sql !== 'function' || !Array.isArray(pinIds) || pinIds.length === 0) return 0;
       const cleanIds = Array.from(new Set(pinIds.filter((id) => candidateMap.has(id))));
@@ -1268,36 +1333,45 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
               AND pin_id = ANY(${cleanIds}::text[])
               AND created_at_pinterest IS NOT NULL
               AND is_hydrated = TRUE;
-          `.catch(() => []),
+          `,
           sql`
-            SELECT pin_id, created_at_pinterest, visual_annotations, creation_method,
-                   share_count, comment_count, reaction_count, is_hydrated, is_repin, board_id, board_name
+            SELECT pin_id, created_at_pinterest, visual_annotations, creation_method, upload_provenance,
+                   share_count, comment_count, reaction_count, is_hydrated, is_repin, board_id, board_name, board_url,
+                   root_pin_id, root_age_verified, pinner_username, origin_creator_username, metadata
             FROM universal_master_pins
             WHERE pin_id = ANY(${cleanIds}::text[])
               AND created_at_pinterest IS NOT NULL;
-          `.catch(() => [])
+          `
         ]);
 
         const dbByPin = new Map();
         for (const r of (umpRows || [])) {
           if (!r?.pin_id || !r.created_at_pinterest) continue;
+          const umpMeta = r.metadata && typeof r.metadata === 'object' ? r.metadata : {};
           dbByPin.set(String(r.pin_id), {
             created_at_pinterest: new Date(r.created_at_pinterest).toISOString(),
             visual_annotations: Array.isArray(r.visual_annotations) ? r.visual_annotations : [],
             raw_creation_method: r.creation_method || null,
-            upload_provenance: null,
+            upload_provenance: r.upload_provenance || null,
             share_count: r.share_count != null ? Number(r.share_count) : null,
             comment_count: r.comment_count != null ? Number(r.comment_count) : null,
             reaction_count: r.reaction_count != null ? Number(r.reaction_count) : null,
             is_repin: Boolean(r.is_repin),
+            board_id: r.board_id || null,
             pin_board_name: r.board_name || null,
-            root_age_verified: !resolveRootPin
+            pin_board_url: r.board_url || null,
+            root_pin_id: r.root_pin_id || null,
+            pinner_username: r.pinner_username || null,
+            origin_creator_username: r.origin_creator_username || null,
+            root_age_verified: Boolean(r.root_age_verified),
+            deep_dna_checked_at: umpMeta.deep_dna_checked_at || null
           });
         }
         for (const r of (ncRows || [])) {
           if (!r?.pin_id || !r.created_at_pinterest) continue;
           const prev = dbByPin.get(String(r.pin_id));
-          const metaVerified = Boolean(r.metadata && typeof r.metadata === 'object' && r.metadata.root_age_verified === true);
+          const ncMeta = r.metadata && typeof r.metadata === 'object' ? r.metadata : {};
+          const metaVerified = Boolean(ncMeta.root_age_verified === true);
           const ncAnns = Array.isArray(r.visual_annotations) ? r.visual_annotations : [];
           dbByPin.set(String(r.pin_id), {
             created_at_pinterest: new Date(r.created_at_pinterest).toISOString(),
@@ -1308,8 +1382,14 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
             comment_count: r.comment_count != null ? Number(r.comment_count) : (prev?.comment_count ?? null),
             reaction_count: r.reaction_count != null ? Number(r.reaction_count) : (prev?.reaction_count ?? null),
             is_repin: Boolean(r.is_repin || prev?.is_repin),
+            board_id: r.board_id || prev?.board_id || null,
             pin_board_name: r.board_name || prev?.pin_board_name || null,
-            root_age_verified: resolveRootPin ? metaVerified : true
+            pin_board_url: r.board_url || prev?.pin_board_url || null,
+            root_pin_id: ncMeta.root_pin_id || prev?.root_pin_id || null,
+            pinner_username: prev?.pinner_username || null,
+            origin_creator_username: prev?.origin_creator_username || null,
+            root_age_verified: Boolean(metaVerified || prev?.root_age_verified === true),
+            deep_dna_checked_at: ncMeta.deep_dna_checked_at || prev?.deep_dna_checked_at || null
           });
         }
 
@@ -1317,9 +1397,12 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
           const cur = candidateMap.get(pid);
           if (!cur) continue;
           const hasAnns = Array.isArray(cached.visual_annotations) && cached.visual_annotations.length > 0;
+          const hasFreshDeepDna = hasFreshDeepDnaCheck(cached.deep_dna_checked_at);
+          const dnaSatisfied = hasAnns || hasFreshDeepDna;
           if (!cached.created_at_pinterest) continue;
-          if (resolveRootPin && !cached.root_age_verified) continue;
+          if (resolveRootPin && cached.root_age_verified !== true) continue;
 
+          const effectiveRootVerified = resolveRootPin ? (cached.root_age_verified === true) : true;
           const createdMs = Date.parse(cached.created_at_pinterest);
           const ageDays = Number.isFinite(createdMs) ? Math.max(0.05, Math.round(((nowMs - createdMs) / 86_400_000) * 10) / 10) : null;
           ingestCandidate({
@@ -1328,7 +1411,8 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
             discovered_surfaces: [],
             created_at_pinterest: cached.created_at_pinterest,
             age_days: ageDays,
-            root_age_verified: cached.root_age_verified,
+            root_pin_id: cached.root_pin_id || undefined,
+            root_age_verified: effectiveRootVerified,
             visual_annotations: cached.visual_annotations,
             raw_creation_method: cached.raw_creation_method,
             upload_provenance: cached.upload_provenance,
@@ -1336,15 +1420,27 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
             comment_count: cached.comment_count,
             reaction_count: cached.reaction_count,
             is_repin: cached.is_repin,
+            board_id: cached.board_id || undefined,
             pin_board_name: cached.pin_board_name,
-            is_hydrated: hasAnns
+            pin_board_url: cached.pin_board_url || undefined,
+            pinner_username: cached.pinner_username || undefined,
+            origin_creator_username: cached.origin_creator_username || undefined,
+            deep_dna_checked_at: cached.deep_dna_checked_at || undefined,
+            metadata: {
+              ...(cur.metadata && typeof cur.metadata === 'object' ? cur.metadata : {}),
+              ...(cached.deep_dna_checked_at ? { deep_dna_checked_at: cached.deep_dna_checked_at } : {})
+            },
+            is_hydrated: dnaSatisfied
           });
-          if (hasAnns) {
+          if (dnaSatisfied) {
             reused++;
             dbPreHydratedCount++;
           }
         }
-      } catch (_) {}
+      } catch (dbErr) {
+        console.error('[newborn/harvester] preHydrateCandidatesFromDb DB error:', redactSecrets(dbErr?.message || String(dbErr)));
+        throw dbErr;
+      }
       return reused;
     };
 
@@ -1439,13 +1535,22 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
             return false;
           }
           if (hyd.ok && hyd.pin) {
+            const deepCheckedIso = new Date(nowMs).toISOString();
+            const hydratedPinWithDna = {
+              ...hyd.pin,
+              deep_dna_checked_at: deepCheckedIso,
+              metadata: {
+                ...(hyd.pin.metadata && typeof hyd.pin.metadata === 'object' ? hyd.pin.metadata : {}),
+                deep_dna_checked_at: deepCheckedIso
+              }
+            };
             const existingCand = candidateMap.get(cand.pin_id) || cand;
-            if (resolveRootPin && hyd.pin.is_repin && hyd.pin.root_pin_id && hyd.pin.root_pin_id !== cand.pin_id && hyd.pin.root_age_verified === true) {
-              const rootId = hyd.pin.root_pin_id;
+            if (resolveRootPin && hydratedPinWithDna.is_repin && hydratedPinWithDna.root_pin_id && hydratedPinWithDna.root_pin_id !== cand.pin_id && hydratedPinWithDna.root_age_verified === true) {
+              const rootId = hydratedPinWithDna.root_pin_id;
               const mergedRoot = mergeCandidatePinRecords(
                 candidateMap.get(rootId),
                 mergeCandidatePinRecords(existingCand, {
-                  ...hyd.pin,
+                  ...hydratedPinWithDna,
                   pin_id: rootId,
                   root_pin_id: rootId,
                   unwrapped_from_repin_id: cand.pin_id
@@ -1454,13 +1559,14 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
               mergedRoot.pin_id = rootId;
               mergedRoot.root_pin_id = rootId;
               mergedRoot.root_age_verified = true;
+              mergedRoot.deep_dna_checked_at = deepCheckedIso;
               candidateMap.set(rootId, mergedRoot);
               candidateMap.delete(cand.pin_id);
               attemptedHydrationPinIds.add(rootId);
               unwrappedIds.add(rootId);
               funnel.board_repins_unwrapped++;
             } else {
-              ingestCandidate(hyd.pin);
+              ingestCandidate(hydratedPinWithDna);
             }
           }
           hydratedDone++;
@@ -1609,7 +1715,10 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
       const orderedForHydration = matchingPreGate
         .map((c) => candidateMap.get(c.pin_id) || c)
         .filter((c) => {
-          const needsHydration = !c.is_hydrated || !c.created_at_pinterest || c.root_age_verified === null || !Array.isArray(c.visual_annotations) || c.visual_annotations.length === 0;
+          const hasAnnotations = Array.isArray(c.visual_annotations) && c.visual_annotations.length > 0;
+          const hasFreshDeepDna = hasFreshDeepDnaCheck(c.metadata?.deep_dna_checked_at ?? c.deep_dna_checked_at);
+          const rootSatisfied = resolveRootPin ? (c.root_age_verified === true) : (c.root_age_verified !== null);
+          const needsHydration = !c.is_hydrated || !c.created_at_pinterest || !rootSatisfied || (!hasAnnotations && !hasFreshDeepDna);
           if (!needsHydration) return false;
           const knownAge = computeKnownAgeDays(c);
           if (knownAge !== null) {
@@ -1870,9 +1979,12 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
     // WAVE 6G PASS 2 — Guaranteed Winner Hydration:
     // Hydrate any qualified winners that did not yet receive `PinResource/get` in Pass 1 so they carry
     // full `visual_annotations`, `share_count`, `raw_creation_method`, and verified root creation age.
-    const unhydratedWinners = verifiedQualified.filter(
-      (c) => !attemptedHydrationPinIds.has(c.pin_id) && (!c.is_hydrated || !Array.isArray(c.visual_annotations) || c.visual_annotations.length === 0)
-    );
+    const unhydratedWinners = verifiedQualified.filter((c) => {
+      if (attemptedHydrationPinIds.has(c.pin_id)) return false;
+      const hasAnnotations = Array.isArray(c.visual_annotations) && c.visual_annotations.length > 0;
+      const hasFreshDeepDna = hasFreshDeepDnaCheck(c.metadata?.deep_dna_checked_at ?? c.deep_dna_checked_at);
+      return !c.is_hydrated || (!hasAnnotations && !hasFreshDeepDna);
+    });
     if (
       unhydratedWinners.length > 0 &&
       !cancelledTriggered &&
@@ -2152,10 +2264,16 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
                 true
               )
             WHERE id = ${runRowId};
-          `.catch(() => {});
+          `.catch((dbErr) => {
+            console.error('[newborn/harvester] Failed to update shard newborn_runs:', redactSecrets(dbErr?.message || String(dbErr)));
+            throw dbErr;
+          });
         }
       } else {
-        await stampAutomationRunTimestamp(sql, 'discovery', new Date(nowMs).toISOString(), { workspaceId: wid }).catch(() => {});
+        await stampAutomationRunTimestamp(sql, 'discovery', new Date(nowMs).toISOString(), { workspaceId: wid }).catch((dbErr) => {
+          console.error('[newborn/harvester] stampAutomationRunTimestamp DB error:', redactSecrets(dbErr?.message || String(dbErr)));
+          throw dbErr;
+        });
         if (runRowId !== null) {
           await sql`
             UPDATE newborn_runs
@@ -2177,7 +2295,10 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
               telemetry = ${jsonbParam(sql, finalTelemetry)},
               completed_at = NOW()
             WHERE id = ${runRowId};
-          `.catch(() => {});
+          `.catch((dbErr) => {
+            console.error('[newborn/harvester] Failed to finalize newborn_runs:', redactSecrets(dbErr?.message || String(dbErr)));
+            throw dbErr;
+          });
         }
       }
     }
@@ -2281,7 +2402,9 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
               true
             )
           WHERE id = ${runRowId};
-        `.catch(() => {});
+        `.catch((updateErr) => {
+          console.error('[newborn/harvester] Failed to record shard failure state:', redactSecrets(updateErr?.message || String(updateErr)));
+        });
       } else if (isAbortError(err, signal)) {
         await sql`
           UPDATE newborn_runs
@@ -2299,7 +2422,9 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
             })},
             completed_at = NOW()
           WHERE id = ${runRowId};
-        `.catch(() => {});
+        `.catch((updateErr) => {
+          console.error('[newborn/harvester] Failed to record cancelled run state:', redactSecrets(updateErr?.message || String(updateErr)));
+        });
       } else {
         await sql`
           UPDATE newborn_runs
@@ -2317,7 +2442,9 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
             })},
             completed_at = NOW()
           WHERE id = ${runRowId};
-        `.catch(() => {});
+        `.catch((updateErr) => {
+          console.error('[newborn/harvester] Failed to record failed run state:', redactSecrets(updateErr?.message || String(updateErr)));
+        });
       }
     }
     throw err;

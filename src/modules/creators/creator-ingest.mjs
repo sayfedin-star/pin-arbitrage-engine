@@ -11,7 +11,7 @@ import { formatPinterestCookie } from '../../utils.mjs';
 import { extractCanonicalNumericPinId } from '../../core/pinterest/pin-formatter.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { fetchUserActivityPinsResource, fetchPinFromPinResource, fetchPinsBatchFromPidgets, sleep, randomJitterMs } from '../../core/pinterest/index.mjs';
-import { syncPinAcrossAllFourPillars, ingestPinsBatch as repoIngestPinsBatch } from '../pins/repository.mjs';
+import { ingestPinsBatch as repoIngestPinsBatch } from '../pins/repository.mjs';
 import {
   normalizePinterestUsername,
   resolveQualificationRules,
@@ -527,6 +527,9 @@ export async function fastRefreshCompetitorArchivedPins(sql, competitorIdOrUsern
       save_count AS saves,
       repin_count AS repins,
       comment_count AS comments,
+      created_at_pinterest,
+      is_hydrated,
+      metadata,
       (visual_annotations IS NOT NULL AND jsonb_array_length(COALESCE(visual_annotations, '[]'::jsonb)) > 0) AS has_annotations
     FROM universal_master_pins
     WHERE creator_username = ${cleanUsername.toLowerCase()}
@@ -537,10 +540,15 @@ export async function fastRefreshCompetitorArchivedPins(sql, competitorIdOrUsern
     return { ok: true, refreshed_count: 0, total_archived: 0, message: 'No archived pins found for this account.' };
   }
 
+  const DEEP_DNA_COOLDOWN_MS = 14 * 86_400_000;
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+
   let refreshedCount = 0;
   let pidgetsHits = 0;
   let pinResourceFallbacks = 0;
   const results = [];
+  const pinsToPersist = [];
   const requestedLimit = Number(options.limit);
   const clampedLimit = Number.isFinite(requestedLimit) && requestedLimit > 0 ? Math.min(requestedLimit, 500) : 200;
   const maxToRefresh = Math.min(pinsToRefresh.length, clampedLimit);
@@ -560,22 +568,34 @@ export async function fastRefreshCompetitorArchivedPins(sql, competitorIdOrUsern
     if (batchRes instanceof Map) pidgetsMap = batchRes;
   } catch (_) {}
 
-  // Stage 2: Selective fallback to fetchPinFromPinResource only when missing or deep fields (annotations/reactions) are needed
+  // Stage 2: Selective fallback to fetchPinFromPinResource only when missing or deep fields are needed
+  // (respecting 14-day metadata.deep_dna_checked_at cooldown for legitimately annotationless pins)
   for (let i = 0; i < targetPins.length; i++) {
     const pin = targetPins[i];
     const pid = String(pin.pin_id);
     const pidgetsPin = pidgetsMap.get(pid);
+    const pidgetsSaves = pidgetsPin ? (pidgetsPin.saves ?? pidgetsPin.save_count) : null;
     const hasPidgetsMetrics = Boolean(
       pidgetsPin &&
       !pidgetsPin.is_missing &&
+      !pidgetsPin.is_transient_error &&
       pidgetsPin.has_explicit_saves &&
-      Number.isFinite(Number(pidgetsPin.saves)) &&
-      Number(pidgetsPin.saves) >= 0
+      pidgetsSaves != null &&
+      Number.isFinite(Number(pidgetsSaves)) &&
+      Number(pidgetsSaves) >= 0
     );
-    const needsDeepFields = options.requireDeepFields === true || pin.has_annotations === false;
+    const meta = pin.metadata && typeof pin.metadata === 'object' ? pin.metadata : {};
+    const checkedMs = meta.deep_dna_checked_at ? Date.parse(String(meta.deep_dna_checked_at)) : NaN;
+    const hasFreshDeepDna = Number.isFinite(checkedMs) && checkedMs > 0 && (nowMs - checkedMs) >= 0 && (nowMs - checkedMs) < DEEP_DNA_COOLDOWN_MS;
+    const needsDeepFields = Boolean(
+      options.requireDeepFields === true ||
+      !pin.created_at_pinterest ||
+      (pin.has_annotations === false && !hasFreshDeepDna)
+    );
 
     let live = null;
     let usedFallback = false;
+    let stampedDeepCheck = false;
     try {
       if (hasPidgetsMetrics && !needsDeepFields) {
         live = pidgetsPin;
@@ -584,27 +604,49 @@ export async function fastRefreshCompetitorArchivedPins(sql, competitorIdOrUsern
         usedFallback = true;
         pinResourceFallbacks++;
         live = await pinResourceFn(pid);
-        const liveHasValidSaves = Boolean(live && Number.isFinite(Number(live.saves)) && Number(live.saves) >= 0);
+        if (live && typeof live === 'object') {
+          stampedDeepCheck = true;
+        }
+        const liveSaves = live?.saves ?? live?.save_count;
+        const liveHasValidSaves = Boolean(live && liveSaves != null && Number.isFinite(Number(liveSaves)) && Number(liveSaves) >= 0);
         if (!liveHasValidSaves && hasPidgetsMetrics) {
           live = pidgetsPin;
         }
       }
 
-      if (live && Number.isFinite(Number(live.saves)) && Number(live.saves) >= 0) {
-        // [INVARIANT: FOUR-PILLAR-SYNC-PARITY]
-        await syncPinAcrossAllFourPillars({
-          sql,
-          pinId: pid,
-          scrapedPin: live,
-          env: options?.env || null
+      const finalSaves = live?.saves ?? live?.save_count;
+      if (live && finalSaves != null && Number.isFinite(Number(finalSaves)) && Number(finalSaves) >= 0) {
+        const mergedMeta = {
+          ...meta,
+          ...(live.metadata && typeof live.metadata === 'object' ? live.metadata : {}),
+          ...(stampedDeepCheck ? { deep_dna_checked_at: nowIso } : {})
+        };
+        pinsToPersist.push({
+          ...live,
+          pin_id: pid,
+          competitor_id: numericId || null,
+          creator_username: live.creator_username || cleanUsername.toLowerCase(),
+          created_at_pinterest: live.created_at_pinterest || live.created_at || pin.created_at_pinterest || null,
+          save_count: Number(finalSaves),
+          has_explicit_saves: true,
+          is_hydrated: true,
+          was_live_scraped: true,
+          metadata: mergedMeta
         });
 
         refreshedCount++;
-        results.push({ pin_id: pid, saves: Number(live.saves), repins: Number(live.repins || 0) });
+        results.push({ pin_id: pid, saves: Number(finalSaves), repins: Number(live.repins ?? live.repin_count ?? 0) });
       }
     } catch (err) {
       const status = Number(err?.status || err?.statusCode || 0);
       if (status === 429 || /\b429\b|rate.?limit/i.test(String(err?.message || ''))) {
+        if (pinsToPersist.length > 0) {
+          await repoIngestPinsBatch(sql, pinsToPersist, {
+            pillar: 'creator_hub',
+            creator_username: cleanUsername.toLowerCase(),
+            ...(numericId ? { competitor_id: numericId } : {})
+          });
+        }
         return {
           ok: false,
           rate_limited: true,
@@ -622,6 +664,14 @@ export async function fastRefreshCompetitorArchivedPins(sql, competitorIdOrUsern
     if (usedFallback && i < targetPins.length - 1) {
       await sleep(randomJitterMs(150, 300));
     }
+  }
+
+  if (pinsToPersist.length > 0) {
+    await repoIngestPinsBatch(sql, pinsToPersist, {
+      pillar: 'creator_hub',
+      creator_username: cleanUsername.toLowerCase(),
+      ...(numericId ? { competitor_id: numericId } : {})
+    });
   }
 
   return {

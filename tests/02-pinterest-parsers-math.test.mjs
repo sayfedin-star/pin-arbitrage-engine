@@ -13,7 +13,6 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  extractPinFromHtml,
   extractPinData,
   extractCanonicalNumericPinId,
   PINTEREST_CEILING_VALUE,
@@ -21,6 +20,15 @@ import {
   sanitizeCeilingDelta,
   sanitizeStoredCeilingDelta,
   canonicalizeArticleUrlForCount,
+  getStandardPinterestHeaders,
+  formatPinterestAuthCookie,
+  resolvePinterestCircuitBreaker,
+  resolveDispatcherAndFetch,
+  globalPinterestCircuitBreaker,
+  globalTrendsCircuitBreaker,
+  globalPinterestApiCircuitBreaker,
+  AimdConcurrencyController,
+  globalPinterestAimdController,
   pinterestFetch,
   fetchUrlGlobalSaves,
   fetchPinFromPinResource,
@@ -28,7 +36,7 @@ import {
   fetchPinHybrid,
   fetchPinFromPinterest
 } from '../src/core/pinterest/index.mjs';
-import { PinterestCircuitBreaker, globalPinterestCircuitBreaker, globalPidgetsCircuitBreaker } from '../src/core/pinterest/client.mjs';
+import { PinterestCircuitBreaker, globalPidgetsCircuitBreaker } from '../src/core/pinterest/client.mjs';
 import { findPinInTree, formatPin } from '../src/core/pinterest/pins.mjs';
 import {
   parseCleanMetric,
@@ -46,8 +54,7 @@ import {
   calculateRollingGainsFromSnapshots,
   computeCrossPillarConvictionScore,
   evaluateCanonicalHydrationRules,
-  sanitizeDossierTrajectory,
-  crc32
+  sanitizeDossierTrajectory
 } from '../src/lib/math.mjs';
 import {
   normalizeCleanDomain,
@@ -89,7 +96,7 @@ describe('02. Fixture-Backed Pinterest SSR HTML, Relay V3 Parsing & XSS Sanitiza
     const relays = extractRelayCompletedPayloads(htmlFixture);
     assert.ok(Array.isArray(relays));
 
-    const parsedHtml = extractPinFromHtml(htmlFixture, '123456789012345678');
+    const parsedHtml = extractPinData(htmlFixture, '123456789012345678');
     assert.ok(parsedHtml, 'SSR fixture must parse into a pin object');
     assert.match(String(parsedHtml.pin_id), /^\d+$/);
     assert.equal(extractPinData(htmlFixture, '123456789012345678').pin_id, parsedHtml.pin_id);
@@ -125,7 +132,7 @@ describe('02. Fixture-Backed Pinterest SSR HTML, Relay V3 Parsing & XSS Sanitiza
         <script>window.__TARGET__ = {"id":"11111111111111","repin_count":42,"title":"Exact Pin"};</script>
       </head><body></body></html>
     `;
-    const extracted = extractPinFromHtml(customHtml, '11111111111111');
+    const extracted = extractPinData(customHtml, '11111111111111');
     assert.equal(extracted.pin_id, '11111111111111');
     assert.equal(extracted.title, 'Baked Pasta Pin');
 
@@ -178,6 +185,32 @@ describe('02. Fixture-Backed Pinterest SSR HTML, Relay V3 Parsing & XSS Sanitiza
     assert.equal(sanitizedPin.reaction_count, 17);
     assert.equal(sanitizedPin.is_video, true);
     assert.equal(sanitizedPin.creator_is_verified_merchant, true);
+
+    // formatPin shallow grid item (omitted is_repin) MUST NOT infer root_age_verified=true, whereas explicit is_repin:false MUST
+    const shallowGridPin = formatPin({
+      id: '888777666555444',
+      title: 'Shallow Grid Item',
+      created_at: 'Mon, 16 Nov 2026 12:00:00 +0000',
+      pinner: { username: 'gridchef' },
+      repin_count: 18,
+      aggregated_pin_data: { aggregated_stats: { saves: 60 } }
+    });
+    assert.equal(shallowGridPin.root_age_verified, false, 'Shallow grid item with omitted is_repin must set root_age_verified=false');
+    assert.equal(shallowGridPin.root_pin_id, null, 'Shallow grid item with omitted is_repin must keep root_pin_id=null');
+    assert.equal(shallowGridPin.has_explicit_repin_flag, false);
+
+    const explicitOriginalPin = formatPin({
+      id: '888777666555445',
+      title: 'Explicit Original Pin',
+      created_at: 'Mon, 16 Nov 2026 12:00:00 +0000',
+      is_repin: false,
+      pinner: { username: 'gridchef' },
+      repin_count: 18,
+      aggregated_pin_data: { aggregated_stats: { saves: 60 } }
+    });
+    assert.equal(explicitOriginalPin.root_age_verified, true, 'Explicit is_repin=false with created_at must set root_age_verified=true');
+    assert.equal(explicitOriginalPin.root_pin_id, '888777666555445');
+    assert.equal(explicitOriginalPin.has_explicit_repin_flag, true);
 
     assert.equal(decodeHtmlEntities('Mac &amp; Cheese &#39;26'), "Mac & Cheese '26");
     assert.equal(normalizeCanonicalCreationMethod('ios_share_extension'), 'ios_share_extension');
@@ -294,6 +327,522 @@ describe('02. Pinterest Transport, Circuit Breaker & 429 Non-Tombstoning', () =>
     } finally {
       globalPinterestCircuitBreaker.reset();
       globalPidgetsCircuitBreaker.reset();
+      globalTrendsCircuitBreaker.reset();
+      globalPinterestApiCircuitBreaker.reset();
+      globalPinterestAimdController.reset();
+    }
+  });
+
+  it('enforces AUTH_COOKIE (_auth=1 intact, empty omits Cookie, 401/412 never trip breaker) vs ZERO_COOKIE (strips smuggled cookies)', async () => {
+    try {
+      globalPinterestCircuitBreaker.reset();
+      globalPidgetsCircuitBreaker.reset();
+      globalTrendsCircuitBreaker.reset();
+      globalPinterestApiCircuitBreaker.reset();
+      globalPinterestAimdController.reset();
+
+      const authFormatted = formatPinterestAuthCookie('_pinterest_sess=sessionTokenABC; csrftoken=csrfXYZ; _auth=0');
+      assert.match(authFormatted, /_pinterest_sess="?sessionTokenABC"?/);
+      assert.match(authFormatted, /_auth=1/);
+      assert.equal(formatPinterestAuthCookie(''), '');
+      assert.equal(formatPinterestAuthCookie('   '), '');
+
+      // Default ZERO_COOKIE strips ALL Cookie headers even if smuggled in cookie, extra, or extraHeaders
+      const zeroDefaultHeaders = getStandardPinterestHeaders({
+        cookie: '_pinterest_sess=leak1; _auth=1',
+        extra: { Cookie: '_pinterest_sess=leak2; _auth=1' },
+        extraHeaders: { cookie: '_pinterest_sess=leak3; _auth=1', 'X-Trace': 'ok' }
+      });
+      assert.equal(
+        Object.keys(zeroDefaultHeaders).some((k) => k.toLowerCase() === 'cookie'),
+        false,
+        'Default ZERO_COOKIE must strip all smuggled Cookie headers'
+      );
+      assert.equal(zeroDefaultHeaders['X-Trace'], 'ok');
+
+      // Explicit AUTH_COOKIE formats cookie with _auth=1 and omits Cookie cleanly when empty
+      const authHeaders = getStandardPinterestHeaders({
+        zone: 'AUTH_COOKIE',
+        cookie: '_pinterest_sess=liveSess42; csrftoken=csrf42'
+      });
+      assert.match(authHeaders.Cookie, /_pinterest_sess="?liveSess42"?/);
+      assert.match(authHeaders.Cookie, /_auth=1/);
+
+      const emptyAuthHeaders = getStandardPinterestHeaders({
+        zone: 'AUTH_COOKIE',
+        cookie: ''
+      });
+      assert.equal(
+        Object.keys(emptyAuthHeaders).some((k) => k.toLowerCase() === 'cookie'),
+        false,
+        'AUTH_COOKIE with empty cookie must omit Cookie header cleanly'
+      );
+
+      // pinterestFetch transport enforcement + 401/412 never trip breaker or lower AIMD
+      const sentHeadersLog = [];
+      let statusIdx = 0;
+      const responseStatuses = [200, 401, 412, 200];
+      const authBreaker = new PinterestCircuitBreaker({ failureThreshold: 1, resetTimeoutMs: 60_000 });
+      const wwwLimitBefore = globalPinterestAimdController.getLimit('www');
+
+      await withMockedGlobalFetch(async (url, init) => {
+        sentHeadersLog.push({ url: String(url), headers: { ...(init?.headers || {}) } });
+        const code = responseStatuses[statusIdx++] ?? 200;
+        return new Response(JSON.stringify({ code }), { status: code });
+      }, async () => {
+        // 1. Default ZERO_COOKIE strips smuggled header
+        await pinterestFetch('https://www.pinterest.com/resource/PinResource/get/', {
+          headers: { Cookie: '_pinterest_sess=smuggled; _auth=1' },
+          circuitBreaker: authBreaker
+        });
+        // 2. AUTH_COOKIE 401
+        const r401 = await pinterestFetch('https://www.pinterest.com/resource/BaseSearchResource/get/', {
+          zone: 'AUTH_COOKIE',
+          cookie: '_pinterest_sess=authTok1; csrftoken=c1',
+          circuitBreaker: authBreaker
+        });
+        assert.equal(r401.status, 401);
+        // 3. AUTH_COOKIE 412
+        const r412 = await pinterestFetch('https://www.pinterest.com/resource/BaseSearchResource/get/', {
+          zone: 'AUTH_COOKIE',
+          cookie: '_pinterest_sess=authTok1; csrftoken=c1',
+          circuitBreaker: authBreaker
+        });
+        assert.equal(r412.status, 412);
+        // 4. AUTH_COOKIE with empty cookie omits Cookie header
+        await pinterestFetch('https://www.pinterest.com/resource/BaseSearchResource/get/', {
+          zone: 'AUTH_COOKIE',
+          cookie: '',
+          circuitBreaker: authBreaker
+        });
+      });
+
+      assert.equal(
+        Object.keys(sentHeadersLog[0].headers).some((k) => k.toLowerCase() === 'cookie'),
+        false,
+        'pinterestFetch default ZERO_COOKIE must strip smuggled Cookie'
+      );
+      const authSentKey = Object.keys(sentHeadersLog[1].headers).find((k) => k.toLowerCase() === 'cookie');
+      assert.ok(authSentKey, 'AUTH_COOKIE request with session must send Cookie header');
+      assert.match(sentHeadersLog[1].headers[authSentKey], /_auth=1/);
+      assert.match(sentHeadersLog[1].headers[authSentKey], /_pinterest_sess="?authTok1"?/);
+      assert.equal(
+        Object.keys(sentHeadersLog[3].headers).some((k) => k.toLowerCase() === 'cookie'),
+        false,
+        'pinterestFetch AUTH_COOKIE with empty cookie must omit Cookie'
+      );
+      assert.equal(authBreaker.getState().state, 'CLOSED', 'HTTP 401/412 must NEVER trip breaker');
+      assert.equal(authBreaker.getState().consecutiveFailures, 0);
+      assert.equal(globalPinterestAimdController.getLimit('www'), wwwLimitBefore, 'HTTP 401/412 must NEVER decrease AIMD concurrency');
+    } finally {
+      globalPinterestCircuitBreaker.reset();
+      globalPidgetsCircuitBreaker.reset();
+      globalTrendsCircuitBreaker.reset();
+      globalPinterestApiCircuitBreaker.reset();
+      globalPinterestAimdController.reset();
+    }
+  });
+
+  it('isolates 4 host circuit breakers and clamps Retry-After (integer seconds & HTTP-date) to [5s, 180s] with optional jitter extending openUntil', async () => {
+    try {
+      globalPinterestCircuitBreaker.reset();
+      globalPidgetsCircuitBreaker.reset();
+      globalTrendsCircuitBreaker.reset();
+      globalPinterestApiCircuitBreaker.reset();
+      globalPinterestAimdController.reset();
+
+      assert.equal(
+        resolvePinterestCircuitBreaker('https://widgets.pinterest.com/v3/pidgets/pins/info/?pin_ids=1'),
+        globalPidgetsCircuitBreaker
+      );
+      assert.equal(
+        resolvePinterestCircuitBreaker('https://www.pinterest.com/resource/PinResource/get/'),
+        globalPinterestCircuitBreaker
+      );
+      assert.equal(
+        resolvePinterestCircuitBreaker('https://trends.pinterest.com/top_trends_filtered/'),
+        globalTrendsCircuitBreaker
+      );
+      assert.equal(
+        resolvePinterestCircuitBreaker('https://api.pinterest.com/v3/pins/'),
+        globalPinterestApiCircuitBreaker
+      );
+      assert.equal(
+        new Set([
+          globalPidgetsCircuitBreaker,
+          globalPinterestCircuitBreaker,
+          globalTrendsCircuitBreaker,
+          globalPinterestApiCircuitBreaker
+        ]).size,
+        4,
+        'All 4 Pinterest host circuit breakers must be distinct instances'
+      );
+
+      // Trends 429 trips ONLY globalTrendsCircuitBreaker; Pidgets & www stay CLOSED and operational
+      await withMockedGlobalFetch(async (url) => {
+        if (String(url).includes('trends.pinterest.com')) {
+          return new Response('Too Many Requests', { status: 429, headers: { 'retry-after': '45' } });
+        }
+        return new Response('{"ok":true}', { status: 200 });
+      }, async () => {
+        for (let i = 0; i < 6 && globalTrendsCircuitBreaker.getState().state !== 'OPEN'; i++) {
+          const res = await pinterestFetch('https://trends.pinterest.com/top_trends_filtered/');
+          assert.equal(res.status, 429);
+        }
+        assert.equal(globalTrendsCircuitBreaker.getState().state, 'OPEN');
+        assert.equal(globalPidgetsCircuitBreaker.getState().state, 'CLOSED');
+        assert.equal(globalPinterestCircuitBreaker.getState().state, 'CLOSED');
+        assert.equal(globalPinterestApiCircuitBreaker.getState().state, 'CLOSED');
+
+        const pidgetsOk = await pinterestFetch('https://widgets.pinterest.com/v3/pidgets/pins/info/?pin_ids=1');
+        const wwwOk = await pinterestFetch('https://www.pinterest.com/pin/123456789012/');
+        assert.equal(pidgetsOk.status, 200);
+        assert.equal(wwwOk.status, 200);
+      });
+
+      // Retry-After clamping [5_000, 180_000] ms + HTTP-date + monotonic openUntil extension + ±20% jitter
+      const now = 1_760_000_000_000;
+      const detBreaker = new PinterestCircuitBreaker({
+        failureThreshold: 1,
+        baseCooldownMs: 5_000,
+        resetTimeoutMs: 5_000,
+        jitterRatio: 0
+      });
+
+      // Lower clamp: 1s -> 5_000ms
+      detBreaker.recordFailure(429, now, '1');
+      assert.equal(detBreaker.getState().state, 'OPEN');
+      assert.equal(detBreaker.openUntil, now + 5_000);
+
+      // Upper clamp: 600s -> 180_000ms
+      detBreaker.reset();
+      detBreaker.trip('HTTP 429', now, '600');
+      assert.equal(detBreaker.openUntil, now + 180_000);
+
+      // HTTP-date parsing: now + 60s -> now + 60_000ms
+      detBreaker.reset();
+      const httpDate60s = new Date(now + 60_000).toUTCString();
+      detBreaker.trip('HTTP 429', now, httpDate60s);
+      assert.equal(detBreaker.openUntil, now + 60_000);
+
+      // Monotonic openUntil while OPEN: shorter Retry-After never shrinks; longer extends
+      detBreaker.recordFailure(429, now, '10');
+      assert.equal(detBreaker.openUntil, now + 60_000, 'Shorter Retry-After must never shrink openUntil');
+      detBreaker.recordFailure(429, now, '120');
+      assert.equal(detBreaker.openUntil, now + 120_000, 'Longer Retry-After while OPEN must extend openUntil');
+
+      // Explicit jitterRatio: 0.2 with deterministic randomFn (0 -> -20%, 1 -> +20%)
+      const lowJitterBreaker = new PinterestCircuitBreaker({
+        failureThreshold: 1,
+        baseCooldownMs: 5_000,
+        resetTimeoutMs: 5_000,
+        jitterRatio: 0.2,
+        randomFn: () => 0
+      });
+      lowJitterBreaker.trip('HTTP 429', now, '60');
+      assert.equal(lowJitterBreaker.openUntil, now + 48_000);
+
+      const highJitterBreaker = new PinterestCircuitBreaker({
+        failureThreshold: 1,
+        baseCooldownMs: 5_000,
+        resetTimeoutMs: 5_000,
+        jitterRatio: 0.2,
+        randomFn: () => 1
+      });
+      highJitterBreaker.trip('HTTP 429', now, '60');
+      assert.equal(highJitterBreaker.openUntil, now + 72_000);
+    } finally {
+      globalPinterestCircuitBreaker.reset();
+      globalPidgetsCircuitBreaker.reset();
+      globalTrendsCircuitBreaker.reset();
+      globalPinterestApiCircuitBreaker.reset();
+      globalPinterestAimdController.reset();
+    }
+  });
+
+  it('scales AimdConcurrencyController per host (+1 after 20 healthy 2xx with p95<1500ms, halves on 429/503/403/timeout, ignores 401/412/404)', async () => {
+    const aimd = new AimdConcurrencyController();
+    assert.ok(globalPinterestAimdController instanceof AimdConcurrencyController);
+
+    // Host resolution & per-host profiles: widgets 4/1/6, www 4/1/8, trends 2/1/4, api 2/1/4
+    assert.equal(aimd.resolveHost('https://widgets.pinterest.com/v3/pidgets/pins/info/'), 'widgets.pinterest.com');
+    assert.equal(aimd.resolveHost('widgets'), 'widgets.pinterest.com');
+    assert.equal(aimd.resolveHost('https://www.pinterest.com/pin/123/'), 'www.pinterest.com');
+    assert.equal(aimd.resolveHost('https://trends.pinterest.com/top_trends_filtered/'), 'trends.pinterest.com');
+    assert.equal(aimd.resolveHost('https://api.pinterest.com/v3/pins/'), 'api.pinterest.com');
+
+    assert.equal(aimd.getLimit('widgets'), 4);
+    assert.equal(aimd.getLimit('www'), 4);
+    assert.equal(aimd.getLimit('trends'), 2);
+    assert.equal(aimd.getLimit('api'), 2);
+
+    // Additive increase: +1 after 20 consecutive healthy 2xx with p95 < 1500ms, capped at max (widgets max=6)
+    for (let i = 0; i < 19; i++) aimd.recordSuccess('widgets', 220, 200);
+    assert.equal(aimd.getLimit('widgets'), 4, 'Limit must not increase before 20 consecutive 2xx');
+    aimd.recordSuccess('widgets', 220, 200);
+    assert.equal(aimd.getLimit('widgets'), 5);
+    for (let i = 0; i < 20; i++) aimd.recordSuccess('widgets', 250, 200);
+    assert.equal(aimd.getLimit('widgets'), 6);
+    for (let i = 0; i < 20; i++) aimd.recordSuccess('widgets', 250, 200);
+    assert.equal(aimd.getLimit('widgets'), 6, 'widgets concurrency must stay capped at max 6');
+
+    // Slow p95 gate: no +1 when 20-sample p95 >= 1500ms
+    for (let i = 0; i < 18; i++) aimd.recordSuccess('www', 200, 200);
+    aimd.recordSuccess('www', 1600, 200);
+    aimd.recordSuccess('www', 1800, 200);
+    assert.equal(aimd.getLimit('www'), 4, 'p95 >= 1500ms must suppress additive increase');
+
+    // Next 20 fast 2xx -> steps up 4 -> 5
+    for (let i = 0; i < 20; i++) aimd.recordSuccess('www', 300, 200);
+    assert.equal(aimd.getLimit('www'), 5);
+
+    // Multiplicative decrease: Math.max(min, Math.floor(limit * 0.5)) on 429, 503, 403, timeout
+    aimd.recordFailure('www', 429);
+    assert.equal(aimd.getLimit('www'), 2);
+    aimd.recordFailure('www', 503);
+    assert.equal(aimd.getLimit('www'), 1);
+    aimd.recordFailure('www', 403);
+    assert.equal(aimd.getLimit('www'), 1, 'www concurrency must clamp at min 1');
+
+    aimd.recordFailure('widgets', 'TIMEOUT');
+    assert.equal(aimd.getLimit('widgets'), 3);
+
+    // Non-throttle statuses (401, 412, 404) MUST NOT reduce concurrency
+    aimd.recordFailure('trends', 401);
+    aimd.recordFailure('trends', 412);
+    aimd.recordFailure('trends', 404);
+    assert.equal(aimd.getLimit('trends'), 2, '401/412/404 must leave concurrency unchanged');
+
+    // acquire(), run(), getSnapshot(), reset()
+    const release = await aimd.acquire('api');
+    assert.equal(typeof release, 'function');
+    release();
+    const runOut = await aimd.run('api', async () => 'aimd-ok');
+    assert.equal(runOut, 'aimd-ok');
+    const snap = aimd.getSnapshot();
+    assert.ok(snap && snap['widgets.pinterest.com'] && snap['www.pinterest.com'] && snap['trends.pinterest.com'] && snap['api.pinterest.com']);
+    aimd.reset();
+    assert.equal(aimd.getLimit('widgets'), 4);
+    assert.equal(aimd.getLimit('www'), 4);
+    assert.equal(aimd.getLimit('trends'), 2);
+    assert.equal(aimd.getLimit('api'), 2);
+  });
+
+  it('enforces live AIMD concurrency gating on pinterestFetch, abortable acquire(host, signal), resolveDispatcherAndFetch priority, and CircuitBreaker probeTimeoutMs + non-mutating isOpen()', async () => {
+    try {
+      globalPinterestCircuitBreaker.reset();
+      globalPidgetsCircuitBreaker.reset();
+      globalTrendsCircuitBreaker.reset();
+      globalPinterestApiCircuitBreaker.reset();
+      globalPinterestAimdController.reset();
+
+      // 1. resolveDispatcherAndFetch priority rules (custom fetchImpl > mocked globalThis.fetch > dispatcher.fetch)
+      const fakePoolFetch = async () => new Response('pool', { status: 200 });
+      const fakePool = { fetch: fakePoolFetch };
+      const fakeMultiOrigin = {
+        getDispatcherForOrigin: () => fakePool,
+        fetch: fakePoolFetch
+      };
+      const customFetch = async () => new Response('custom', { status: 200 });
+
+      const customRes = resolveDispatcherAndFetch('https://www.pinterest.com/pin/1/', {
+        dispatcher: fakeMultiOrigin,
+        fetchImpl: customFetch
+      });
+      assert.equal(customRes.fetchFn, customFetch);
+      assert.equal(customRes.effectiveDispatcher, fakePool);
+
+      const livePoolRes = resolveDispatcherAndFetch('https://www.pinterest.com/pin/1/', {
+        dispatcher: fakeMultiOrigin
+      });
+      assert.equal(livePoolRes.fetchFn, fakePoolFetch);
+      assert.equal(livePoolRes.effectiveDispatcher, fakePool);
+
+      await withMockedGlobalFetch(async () => new Response('mocked', { status: 200 }), async () => {
+        const mockedRes = resolveDispatcherAndFetch('https://www.pinterest.com/pin/1/', {
+          dispatcher: fakeMultiOrigin
+        });
+        assert.equal(mockedRes.fetchFn, globalThis.fetch);
+        assert.equal(mockedRes.effectiveDispatcher, null, 'Mocked globalThis.fetch must not receive undici Pool dispatcher');
+      });
+
+      // 2. Live AIMD concurrency gating on pinterestFetch (halved limit=2 caps 6 concurrent calls at peakInFlight <= 2)
+      const gatedAimd = new AimdConcurrencyController();
+      gatedAimd.recordFailure('www.pinterest.com', 429);
+      assert.equal(gatedAimd.getLimit('www'), 2);
+
+      let inFlight = 0;
+      let peakInFlight = 0;
+      const gatedBreaker = new PinterestCircuitBreaker({ failureThreshold: 5, resetTimeoutMs: 60_000 });
+      await withMockedGlobalFetch(async () => {
+        inFlight += 1;
+        peakInFlight = Math.max(peakInFlight, inFlight);
+        await new Promise((r) => setTimeout(r, 25));
+        inFlight -= 1;
+        return new Response('{"ok":true}', { status: 200 });
+      }, async () => {
+        const responses = await Promise.all(
+          Array.from({ length: 6 }, (_, i) => pinterestFetch(`https://www.pinterest.com/pin/1000000000${i}/`, {
+            circuitBreaker: gatedBreaker,
+            aimdController: gatedAimd
+          }))
+        );
+        assert.equal(responses.every((r) => r.status === 200), true);
+      });
+      assert.ok(peakInFlight >= 1 && peakInFlight <= 2, `Expected peakInFlight <= 2 under halved AIMD limit, got ${peakInFlight}`);
+      assert.equal(gatedAimd.getSnapshot()['www.pinterest.com'].inFlight, 0, 'AIMD inFlight must drain back to 0');
+
+      // 3. Queued acquire(host, signal) aborts cleanly on AbortController.abort() without leaking inFlight
+      const abortAimd = new AimdConcurrencyController();
+      abortAimd.recordFailure('trends', 429);
+      assert.equal(abortAimd.getLimit('trends'), 1);
+
+      const releaseHeld = await abortAimd.acquire('trends');
+      const abortCtrl = new AbortController();
+      const queuedAcq = abortAimd.acquire('trends', abortCtrl.signal);
+      abortCtrl.abort(new DOMException('Queued acquire cancelled', 'AbortError'));
+      await assert.rejects(queuedAcq, (err) => err?.name === 'AbortError');
+      await assert.rejects(abortAimd.acquire('trends', abortCtrl.signal), (err) => err?.name === 'AbortError');
+      releaseHeld();
+      assert.equal(abortAimd.getSnapshot()['trends.pinterest.com'].inFlight, 0, 'Aborted queued acquire must never leak inFlight');
+      const releaseAfter = await abortAimd.acquire('trends');
+      releaseAfter();
+      assert.equal(abortAimd.getSnapshot()['trends.pinterest.com'].inFlight, 0);
+
+      // 4. CircuitBreaker probeTimeoutMs auto-reclaim recovery + non-mutating isOpen()
+      const t0 = 1_760_000_000_000;
+      const probeBreaker = new PinterestCircuitBreaker({
+        failureThreshold: 1,
+        baseCooldownMs: 10_000,
+        probeTimeoutMs: 5_000,
+        jitterRatio: 0
+      });
+      probeBreaker.trip('HTTP 429', t0);
+      assert.equal(probeBreaker.isOpen(t0 + 4_000), true);
+      assert.equal(probeBreaker.state, 'OPEN');
+      assert.equal(probeBreaker.probeInFlight, false);
+
+      // Past cooldown deadline: isOpen() returns false WITHOUT mutating state or probeInFlight
+      assert.equal(probeBreaker.isOpen(t0 + 10_001), false);
+      assert.equal(probeBreaker.state, 'OPEN', 'isOpen() must remain strictly non-mutating');
+      assert.equal(probeBreaker.probeInFlight, false, 'isOpen() must not acquire probeInFlight');
+
+      // First canExecute() acquires HALF_OPEN probe; second is blocked until probeTimeoutMs elapses, then auto-reclaims
+      assert.equal(probeBreaker.canExecute(t0 + 10_001), true);
+      assert.equal(probeBreaker.state, 'HALF_OPEN');
+      assert.equal(probeBreaker.probeInFlight, true);
+      assert.equal(probeBreaker.canExecute(t0 + 12_000), false, 'Concurrent probe must be rejected before probeTimeoutMs');
+      assert.equal(probeBreaker.canExecute(t0 + 15_001), true, 'Stale probe past probeTimeoutMs must auto-reclaim cleanly');
+      assert.equal(probeBreaker.state, 'HALF_OPEN');
+      assert.equal(probeBreaker.probeInFlight, true);
+      probeBreaker.recordSuccess(t0 + 15_100);
+      assert.equal(probeBreaker.state, 'CLOSED');
+      assert.equal(probeBreaker.probeInFlight, false);
+    } finally {
+      globalPinterestCircuitBreaker.reset();
+      globalPidgetsCircuitBreaker.reset();
+      globalTrendsCircuitBreaker.reset();
+      globalPinterestApiCircuitBreaker.reset();
+      globalPinterestAimdController.reset();
+    }
+  });
+
+  it('executes fetchPinHybrid with PinResource/get PRIMARY (1 request when metrics present, SSR fallback only when missing, 1 request on 429/404)', async () => {
+    const htmlFixture = await loadFixtureText('pin-ssr-page.html');
+    try {
+      globalPinterestCircuitBreaker.reset();
+      globalPidgetsCircuitBreaker.reset();
+      globalTrendsCircuitBreaker.reset();
+      globalPinterestApiCircuitBreaker.reset();
+      globalPinterestAimdController.reset();
+
+      // 1. Explicit metrics in PinResource/get -> 1 request only, SSR HTML skipped
+      const mockPrimary = createMockFetchRouter([
+        {
+          match: /PinResource\/get/i,
+          json: {
+            resource_response: {
+              data: {
+                id: '100000000001',
+                title: 'Fast PinResource Primary',
+                repin_count: 45,
+                created_at: 'Mon, 02 Nov 2026 10:00:00 +0000',
+                aggregated_pin_data: { aggregated_stats: { saves: 320 } },
+                pinner: { username: 'fastchef' }
+              }
+            }
+          }
+        }
+      ]);
+      await withMockedGlobalFetch(mockPrimary, async () => {
+        const res = await fetchPinHybrid('100000000001', {
+          circuitBreaker: new PinterestCircuitBreaker({ failureThreshold: 5, resetTimeoutMs: 60_000 })
+        });
+        assert.equal(res.ok, true);
+        const pin = res.data || res.pin;
+        assert.ok(pin, 'fetchPinHybrid must return normalized pin payload');
+        assert.equal(pin.save_count ?? pin.saves, 320);
+        assert.equal(pin.repin_count ?? pin.repins, 45);
+      });
+      assert.equal(mockPrimary.requests.length, 1, 'Explicit metrics in PinResource/get must complete in 1 request');
+      assert.match(mockPrimary.requests[0].url, /PinResource\/get/i);
+
+      // 2. Missing explicit metrics in PinResource/get -> SSR HTML fallback ONCE merging Stage 1 structural fields
+      const mockFallback = createMockFetchRouter([
+        {
+          match: /PinResource\/get/i,
+          json: {
+            resource_response: {
+              data: {
+                id: '100000000002',
+                title: 'Structural Stage 1',
+                aggregated_pin_data: {},
+                canonical_pin_id: '999888777666555',
+                pinner: { username: 'stage1creator' },
+                pin_join: { visual_annotation: ['Cozy Pasta'] }
+              }
+            }
+          }
+        },
+        {
+          match: /\/pin\/100000000002\/?$/i,
+          contentType: 'text/html; charset=utf-8',
+          text: htmlFixture.replaceAll('70437491132581', '100000000002')
+        }
+      ]);
+      await withMockedGlobalFetch(mockFallback, async () => {
+        const res = await fetchPinHybrid('100000000002', {
+          circuitBreaker: new PinterestCircuitBreaker({ failureThreshold: 5, resetTimeoutMs: 60_000 })
+        });
+        assert.equal(res.ok, true);
+        const pin = res.data || res.pin;
+        assert.ok(pin);
+        assert.equal(pin.save_count ?? pin.saves, 23716, 'SSR HTML fallback must populate missing saves metric');
+      });
+      assert.equal(mockFallback.requests.length, 2, 'Missing metrics must call PinResource/get then SSR HTML once');
+      assert.match(mockFallback.requests[0].url, /PinResource\/get/i);
+      assert.match(mockFallback.requests[1].url, /\/pin\/100000000002\/?$/i);
+
+      // 3. HTTP 429 on PinResource/get -> strictly 1 request, zero retry bounce, zero SSR HTML fallback
+      const mock429 = createMockFetchRouter([
+        { match: /PinResource\/get/i, status: 429, text: 'Too Many Requests' }
+      ]);
+      await withMockedGlobalFetch(mock429, async () => {
+        const res = await fetchPinHybrid('100000000003', {
+          circuitBreaker: new PinterestCircuitBreaker({ failureThreshold: 5, resetTimeoutMs: 60_000 })
+        });
+        assert.equal(res.ok, false);
+        assert.equal(res.status, 429);
+        assert.equal(res.rate_limited, true);
+        assert.equal(res.confirmed_deleted, false);
+      });
+      assert.equal(mock429.requests.length, 1, 'HTTP 429 must terminate after 1 request with zero retry bounce');
+    } finally {
+      globalPinterestCircuitBreaker.reset();
+      globalPidgetsCircuitBreaker.reset();
+      globalTrendsCircuitBreaker.reset();
+      globalPinterestApiCircuitBreaker.reset();
+      globalPinterestAimdController.reset();
     }
   });
 });
@@ -350,7 +899,7 @@ describe('02. Math, Hydration Parity, Pin Intelligence TOAST Pruning & Convictio
     assert.equal(shouldSkipFreshPinEnrichment({ ...freshPin, save_count: null, is_hydrated: false }, 18, nowMs), false);
   });
 
-  it('enforces exact hydration jump boundaries, pure sanitizeDossierTrajectory, rolling gain span gates, and IEEE 802.3 UTF-8 CRC32', () => {
+  it('enforces 3-state hydration vs organic zero-save velocity math, pure sanitizeDossierTrajectory, and rolling gain span gates', () => {
     assert.throws(() => calculateDailyVelocity(150, 100, 2), TypeError);
     assert.equal(
       calculateDailyVelocity({
@@ -371,9 +920,180 @@ describe('02. Math, Hydration Parity, Pin Intelligence TOAST Pruning & Convictio
       0
     );
 
+    // 3-State Hydration vs Organic Zero-Save Velocity Math
+    // State 1: Unhydrated baseline (NULL -> 15 = 0; prev.is_hydrated=false 0 -> 15 = 0)
+    assert.equal(evaluateCanonicalHydrationRules(15, null, 0, 0), true, 'State 1: NULL -> 15 must be flagged as hydration jump');
+    assert.equal(
+      calculateDailyVelocity({
+        currentSaves: 15,
+        baselineSaves: null,
+        currentDate: '2026-11-20T00:00:00Z',
+        baselineDate: '2026-11-19T00:00:00Z'
+      }),
+      0,
+      'State 1: NULL -> 15 velocity must be 0'
+    );
+    assert.equal(
+      evaluateCanonicalHydrationRules(15, 0, 0, 0, { prevIsHydrated: false }),
+      true,
+      'State 1: prev.is_hydrated=false 0 -> 15 must be flagged as hydration jump'
+    );
+    assert.equal(
+      calculateDailyVelocity({
+        currentSaves: 15,
+        baselineSaves: 0,
+        prevIsHydrated: false,
+        currentDate: '2026-11-20T00:00:00Z',
+        baselineDate: '2026-11-19T00:00:00Z'
+      }),
+      0,
+      'State 1: prev.is_hydrated=false 0 -> 15 velocity must be 0'
+    );
+
+    // State 2: Explicitly hydrated zero -> genuine organic newborn growth
+    assert.equal(
+      evaluateCanonicalHydrationRules(12, 0, 4, 0, { prevIsHydrated: true, elapsedDays: 1 }),
+      false,
+      'State 2: hydrated 0 -> 12 must NOT be flagged as hydration jump'
+    );
+    assert.equal(
+      calculateDailyVelocity({
+        currentSaves: 12,
+        baselineSaves: 0,
+        currentRepins: 4,
+        baselineRepins: 0,
+        prevIsHydrated: true,
+        currentDate: '2026-11-20T00:00:00Z',
+        baselineDate: '2026-11-19T00:00:00Z'
+      }),
+      12,
+      'State 2: hydrated 0 -> 12 velocity must equal 12'
+    );
+    assert.equal(
+      evaluateCanonicalHydrationRules(35, 0, 8, 0, { prevIsHydrated: true, elapsedDays: 1, pinAgeDays: 7 }),
+      false,
+      'State 2: hydrated newborn <=14d 0 -> 35 must NOT be flagged as hydration jump'
+    );
+    assert.equal(
+      calculateDailyVelocity({
+        currentSaves: 35,
+        baselineSaves: 0,
+        currentRepins: 8,
+        baselineRepins: 0,
+        prevIsHydrated: true,
+        pinAgeDays: 7,
+        currentDate: '2026-11-20T00:00:00Z',
+        baselineDate: '2026-11-19T00:00:00Z'
+      }),
+      35,
+      'State 2: hydrated newborn <=14d 0 -> 35 velocity must equal 35'
+    );
+
+    // State 3: Delayed lifetime counter spike suppression (0->50, 0->500, age>14d 0->30, curRepins>=25)
+    assert.equal(
+      evaluateCanonicalHydrationRules(50, 0, 8, 0, { prevIsHydrated: true, elapsedDays: 1, pinAgeDays: 7 }),
+      true,
+      'State 3: hydrated 0 -> 50 must be suppressed'
+    );
+    assert.equal(
+      calculateDailyVelocity({
+        currentSaves: 50,
+        baselineSaves: 0,
+        currentRepins: 8,
+        baselineRepins: 0,
+        prevIsHydrated: true,
+        pinAgeDays: 7,
+        currentDate: '2026-11-20T00:00:00Z',
+        baselineDate: '2026-11-19T00:00:00Z'
+      }),
+      0
+    );
+    assert.equal(
+      calculateDailyVelocity({
+        currentSaves: 500,
+        baselineSaves: 0,
+        currentRepins: 10,
+        baselineRepins: 0,
+        prevIsHydrated: true,
+        pinAgeDays: 7,
+        currentDate: '2026-11-20T00:00:00Z',
+        baselineDate: '2026-11-19T00:00:00Z'
+      }),
+      0,
+      'State 3: hydrated 0 -> 500 must be suppressed to 0'
+    );
+    assert.equal(
+      calculateDailyVelocity({
+        currentSaves: 30,
+        baselineSaves: 0,
+        currentRepins: 5,
+        baselineRepins: 0,
+        prevIsHydrated: true,
+        pinAgeDays: 20,
+        currentDate: '2026-11-20T00:00:00Z',
+        baselineDate: '2026-11-19T00:00:00Z'
+      }),
+      0,
+      'State 3: age > 14d 0 -> 30 must be suppressed to 0'
+    );
+    assert.equal(
+      calculateDailyVelocity({
+        currentSaves: 12,
+        baselineSaves: 0,
+        currentRepins: 25,
+        baselineRepins: 0,
+        prevIsHydrated: true,
+        pinAgeDays: 5,
+        currentDate: '2026-11-20T00:00:00Z',
+        baselineDate: '2026-11-19T00:00:00Z'
+      }),
+      0,
+      'State 3: curRepins >= 25 on 0 -> 12 must be suppressed to 0'
+    );
+
     assert.equal(isRepinHydrationJump(0, 50), true, '0 -> 50 repin jump must trigger hydration jump');
     assert.equal(isRepinHydrationJump(0, 5), false, '0 -> 5 organic growth must not trigger hydration jump');
     assert.equal(isMultiStageHydrationJump({ prevSaves: 0, currSaves: 500 }), true);
+
+    // isRepinHydrationJump object-pair State 1 / State 2 / State 3 parity
+    assert.equal(
+      isRepinHydrationJump({ save_count: 0, repin_count: 0 }, { save_count: 0, repin_count: 10 }),
+      true,
+      'State 1: omitted is_hydrated on 0/0 -> 0/10 must flag repin hydration jump'
+    );
+    assert.equal(
+      isRepinHydrationJump({ save_count: 0, repin_count: 0, is_hydrated: false }, { save_count: 12, repin_count: 8 }),
+      true,
+      'State 1: explicit is_hydrated=false on 0/0 -> 12/8 must flag repin hydration jump'
+    );
+    assert.equal(
+      isRepinHydrationJump({ save_count: 0, repin_count: 0, is_hydrated: true }, { save_count: 12, repin_count: 8 }),
+      false,
+      'State 2: hydrated 0/0 -> 12/8 organic growth must NOT flag repin hydration jump'
+    );
+    assert.equal(
+      isRepinHydrationJump(
+        { save_count: 0, repin_count: 0, is_hydrated: true },
+        { save_count: 35, repin_count: 10 },
+        { pinAgeDays: 5, elapsedDays: 1 }
+      ),
+      false,
+      'State 2: hydrated newborn <=14d 0/0 -> 35/10 must NOT flag repin hydration jump'
+    );
+    assert.equal(
+      isRepinHydrationJump({ save_count: 0, repin_count: 0, is_hydrated: true }, { save_count: 12, repin_count: 25 }),
+      true,
+      'State 3: hydrated 0/0 -> repin_count=25 spike must flag repin hydration jump'
+    );
+    assert.equal(
+      isRepinHydrationJump(
+        { save_count: 0, repin_count: 0, is_hydrated: true },
+        { save_count: 50, repin_count: 10 },
+        { pinAgeDays: 5, elapsedDays: 1 }
+      ),
+      true,
+      'State 3: hydrated 0/0 -> save_count=50 spike must flag repin hydration jump'
+    );
 
     assert.equal(evaluateCanonicalHydrationRules(50, 0, 0, 0), true);
     assert.equal(evaluateCanonicalHydrationRules(600, 50, 0, 0), false);
@@ -396,6 +1116,122 @@ describe('02. Math, Hydration Parity, Pin Intelligence TOAST Pruning & Convictio
     assert.equal(withJump.delta_saves_24h, 20);
     assert.equal(withJump.gains_7d, null);
 
+    // Omitted prevIsHydrated on prev=0 must default to State 1 unhydrated (matching SQL COALESCE(prev.is_hydrated, FALSE))
+    assert.equal(
+      evaluateCanonicalHydrationRules(12, 0, 4, 0),
+      true,
+      'Omitted prevIsHydrated on 0 -> 12 must suppress as State 1 unhydrated jump'
+    );
+
+    // calculateRollingGainsFromSnapshots 3-State Regression Assertions
+    // State 1: { save_count: null, is_hydrated: false } -> 15, { save_count: 0, is_hydrated: false } -> 15, and omitted is_hydrated { save_count: 0 } -> 15
+    const rgState1Null = calculateRollingGainsFromSnapshots([
+      { recorded_date: '2026-11-15', save_count: null, is_hydrated: false, repin_count: null },
+      { recorded_date: '2026-11-19', save_count: null, is_hydrated: false, repin_count: null },
+      { recorded_date: '2026-11-20', save_count: 15, is_hydrated: true, repin_count: 3 }
+    ], '2026-11-20');
+    assert.equal(rgState1Null.daily_save_velocity, 0);
+    assert.equal(rgState1Null.delta_saves_24h, null);
+    assert.equal(rgState1Null.gains_5d, null);
+
+    const rgState1ZeroUnhyd = calculateRollingGainsFromSnapshots([
+      { recorded_date: '2026-11-15', save_count: 0, is_hydrated: false, repin_count: 0 },
+      { recorded_date: '2026-11-19', save_count: 0, is_hydrated: false, repin_count: 0 },
+      { recorded_date: '2026-11-20', save_count: 15, is_hydrated: true, repin_count: 3 }
+    ], '2026-11-20');
+    assert.equal(rgState1ZeroUnhyd.daily_save_velocity, 0);
+    assert.equal(rgState1ZeroUnhyd.delta_saves_24h, null);
+    assert.equal(rgState1ZeroUnhyd.gains_5d, null);
+
+    const rgState1ZeroOmitted = calculateRollingGainsFromSnapshots([
+      { recorded_date: '2026-11-15', save_count: 0, repin_count: 0 },
+      { recorded_date: '2026-11-19', save_count: 0, repin_count: 0 },
+      { recorded_date: '2026-11-20', save_count: 15, is_hydrated: true, repin_count: 3 }
+    ], '2026-11-20');
+    assert.equal(rgState1ZeroOmitted.daily_save_velocity, 0);
+    assert.equal(rgState1ZeroOmitted.delta_saves_24h, null);
+    assert.equal(rgState1ZeroOmitted.gains_5d, null);
+
+    // State 2: multi-day organic growth from hydrated 0 (0->2->5->7->10->12 and 0->12->24->36->48->60)
+    const rgOrganic12 = calculateRollingGainsFromSnapshots([
+      { recorded_date: '2026-11-15', save_count: 0, is_hydrated: true, repin_count: 0 },
+      { recorded_date: '2026-11-16', save_count: 2, is_hydrated: true, repin_count: 1 },
+      { recorded_date: '2026-11-17', save_count: 5, is_hydrated: true, repin_count: 2 },
+      { recorded_date: '2026-11-18', save_count: 7, is_hydrated: true, repin_count: 3 },
+      { recorded_date: '2026-11-19', save_count: 10, is_hydrated: true, repin_count: 4 },
+      { recorded_date: '2026-11-20', save_count: 12, is_hydrated: true, repin_count: 5 }
+    ], '2026-11-20');
+    assert.equal(rgOrganic12.gains_5d, 12, 'Multi-day organic growth 0->12 from hydrated 0 must yield gains_5d === 12');
+
+    const rgOrganic60 = calculateRollingGainsFromSnapshots([
+      { recorded_date: '2026-11-15', save_count: 0, is_hydrated: true, repin_count: 0 },
+      { recorded_date: '2026-11-16', save_count: 12, is_hydrated: true, repin_count: 3 },
+      { recorded_date: '2026-11-17', save_count: 24, is_hydrated: true, repin_count: 6 },
+      { recorded_date: '2026-11-18', save_count: 36, is_hydrated: true, repin_count: 9 },
+      { recorded_date: '2026-11-19', save_count: 48, is_hydrated: true, repin_count: 12 },
+      { recorded_date: '2026-11-20', save_count: 60, is_hydrated: true, repin_count: 15 }
+    ], '2026-11-20');
+    assert.equal(rgOrganic60.gains_5d, 60, 'Multi-day organic growth 0->60 from hydrated 0 must yield gains_5d === 60');
+
+    // State 3: single-step spike (0->50 in 1 day with is_hydrated: true over 5-day window) => gains_5d === 0
+    const rgSpike50 = calculateRollingGainsFromSnapshots([
+      { recorded_date: '2026-11-15', save_count: 0, is_hydrated: true, repin_count: 0 },
+      { recorded_date: '2026-11-19', save_count: 0, is_hydrated: true, repin_count: 0 },
+      { recorded_date: '2026-11-20', save_count: 50, is_hydrated: true, repin_count: 5 }
+    ], '2026-11-20');
+    assert.equal(rgSpike50.gains_5d, 0, 'Single-step 0->50 spike over 5-day window must suppress gains_5d to 0');
+    assert.equal(rgSpike50.daily_save_velocity, 0);
+
+    // 3+ snapshot newborn rolling-gains with created_at_pinterest ONLY on latest snapshot (snaps[0]), same-day dedup & >14d age gate
+    const rgNewborn35 = calculateRollingGainsFromSnapshots([
+      { recorded_date: '2026-11-20', save_count: 35, repin_count: 8, is_hydrated: true, created_at_pinterest: '2026-11-14T00:00:00Z' },
+      { recorded_date: '2026-11-16', save_count: 35, repin_count: 6, is_hydrated: true },
+      { recorded_date: '2026-11-15', save_count: 0, repin_count: 0, is_hydrated: true }
+    ], '2026-11-20');
+    assert.equal(
+      rgNewborn35.gains_5d,
+      35,
+      '3-snapshot newborn (<=14d) 0->35->35 with created_at_pinterest only on snaps[0] must yield gains_5d === 35'
+    );
+
+    // Same-day byDayMap dedup: second 2026-11-20 entry with created_at_pinterest: null & is_hydrated: undefined must preserve both
+    const rgNewbornDedup = calculateRollingGainsFromSnapshots([
+      { recorded_date: '2026-11-20', save_count: 35, repin_count: 8, is_hydrated: true, created_at_pinterest: '2026-11-14T00:00:00Z' },
+      { recorded_date: '2026-11-20', save_count: 35, repin_count: 8, is_hydrated: undefined, created_at_pinterest: null },
+      { recorded_date: '2026-11-16', save_count: 35, repin_count: 6, is_hydrated: true },
+      { recorded_date: '2026-11-15', save_count: 0, repin_count: 0, is_hydrated: true }
+    ], '2026-11-20');
+    assert.equal(
+      rgNewbornDedup.gains_5d,
+      35,
+      'Same-day dedup with trailing null created_at_pinterest and undefined is_hydrated must preserve gains_5d === 35'
+    );
+
+    // Same-day byDayMap dedup: when both same-day Day-0 entries omit is_hydrated, must NOT fabricate is_hydrated=true
+    const rgOmittedDay0Dedup = calculateRollingGainsFromSnapshots([
+      { recorded_date: '2026-11-20', save_count: 35, repin_count: 8, is_hydrated: true, created_at_pinterest: '2026-11-14T00:00:00Z' },
+      { recorded_date: '2026-11-16', save_count: 35, repin_count: 6, is_hydrated: true },
+      { recorded_date: '2026-11-15', save_count: 0, repin_count: 0 },
+      { recorded_date: '2026-11-15', save_count: 0, repin_count: 0 }
+    ], '2026-11-20');
+    assert.equal(
+      rgOmittedDay0Dedup.gains_5d,
+      null,
+      'Same-day Day-0 dedup omitting is_hydrated must never fabricate is_hydrated=true (gains_5d === null)'
+    );
+
+    // Age > 14d on identical 0 -> 35 -> 35 history must suppress as State 3 spike (gains_5d === 0)
+    const rgOldPin35 = calculateRollingGainsFromSnapshots([
+      { recorded_date: '2026-11-20', save_count: 35, repin_count: 8, is_hydrated: true, created_at_pinterest: '2026-01-01T00:00:00Z' },
+      { recorded_date: '2026-11-16', save_count: 35, repin_count: 6, is_hydrated: true },
+      { recorded_date: '2026-11-15', save_count: 0, repin_count: 0, is_hydrated: true }
+    ], '2026-11-20');
+    assert.equal(
+      rgOldPin35.gains_5d,
+      0,
+      'Age > 14d pin on 0->35->35 history must suppress State 3 spike (gains_5d === 0)'
+    );
+
     const score = computeCrossPillarConvictionScore({
       save_count: 1200,
       repin_count: 300,
@@ -406,11 +1242,6 @@ describe('02. Math, Hydration Parity, Pin Intelligence TOAST Pruning & Convictio
     });
     assert.ok(score && Number.isFinite(score.conviction_score) && score.conviction_score > 0);
     assert.ok(score.pillar_convergence_count >= 1);
-
-    // Exact IEEE 802.3 CRC32 standard test vector + UTF-8 multi-byte safety
-    assert.equal(crc32('123456789'), 0xcbf43926);
-    assert.notEqual(crc32('café'), crc32('cafe'));
-    assert.notEqual(crc32('🧀'), crc32('🍕'));
 
     assert.equal(normalizeCeilingMetric(PINTEREST_CEILING_VALUE), PINTEREST_CEILING_VALUE);
     assert.equal(sanitizeCeilingDelta(PINTEREST_CEILING_VALUE, PINTEREST_CEILING_VALUE + 500), 0);
@@ -431,6 +1262,36 @@ describe('02. Math, Hydration Parity, Pin Intelligence TOAST Pruning & Convictio
     assert.notEqual(sanitized.daily_trajectory, rawDossier.daily_trajectory);
     const jumpEntry = sanitized.daily_trajectory.find((d) => d.recorded_date === '2026-11-19');
     assert.equal(jumpEntry.daily_save_velocity, 0);
+
+    // Hydrated newborn 0 -> 12 preserved vs unhydrated 0 -> 12 zeroed in sanitizeDossierTrajectory
+    const hydratedOrganic = sanitizeDossierTrajectory({
+      pin_id: '777777777778',
+      created_at_pinterest: '2026-11-15T00:00:00Z',
+      save_count: 12,
+      daily_trajectory: [
+        { recorded_date: '2026-11-18', save_count: 0, repin_count: 0, is_hydrated: true, delta_saves: 0, daily_save_velocity: 0 },
+        { recorded_date: '2026-11-19', save_count: 12, repin_count: 4, is_hydrated: true, delta_saves: 12, daily_save_velocity: 12 }
+      ]
+    });
+    assert.equal(
+      hydratedOrganic.daily_trajectory.find((d) => d.recorded_date === '2026-11-19')?.daily_save_velocity,
+      12,
+      'sanitizeDossierTrajectory must preserve organic velocity when prior day is hydrated 0'
+    );
+    const unhydratedJump = sanitizeDossierTrajectory({
+      pin_id: '777777777779',
+      created_at_pinterest: '2026-11-15T00:00:00Z',
+      save_count: 12,
+      daily_trajectory: [
+        { recorded_date: '2026-11-18', save_count: 0, repin_count: 0, is_hydrated: false, delta_saves: 0, daily_save_velocity: 0 },
+        { recorded_date: '2026-11-19', save_count: 12, repin_count: 4, is_hydrated: true, delta_saves: 12, daily_save_velocity: 12 }
+      ]
+    });
+    assert.equal(
+      unhydratedJump.daily_trajectory.find((d) => d.recorded_date === '2026-11-19')?.daily_save_velocity,
+      0,
+      'sanitizeDossierTrajectory must zero velocity when prior day has is_hydrated=false'
+    );
   });
 });
 

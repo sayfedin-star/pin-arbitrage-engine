@@ -122,7 +122,10 @@ export async function reconcilePinMetricsAfterSnapshotDelete({ sql, pinId }) {
   if (!sql || !pinId) return;
   // Fetch 31 rows so if >= 30 rows remain, the 30th row's prior day is visible and chrono[0] is not truncated-zeroed
   const remainingRows = await sql`
-    SELECT recorded_date, save_count, repin_count, comment_count, share_count, daily_save_velocity, daily_repin_velocity
+    SELECT
+      recorded_date, is_hydrated, save_count, repin_count, comment_count, share_count,
+      daily_save_velocity, daily_repin_velocity,
+      (SELECT ump.created_at_pinterest FROM universal_master_pins ump WHERE ump.pin_id = pins_daily_metrics.pin_id) AS created_at_pinterest
     FROM pins_daily_metrics
     WHERE pin_id = ${pinId}
     ORDER BY recorded_date DESC
@@ -154,6 +157,10 @@ export async function reconcilePinMetricsAfterSnapshotDelete({ sql, pinId }) {
   // Chronological order (oldest -> newest) to recalculate bridged velocities
   const toDateKey = (val) => (val instanceof Date ? val.toISOString().slice(0, 10) : String(val || '').slice(0, 10));
   const chrono = [...remainingRows].sort((a, b) => toDateKey(a.recorded_date).localeCompare(toDateKey(b.recorded_date)));
+  const sharedCreatedAt =
+    chrono.find((r) => r?.created_at_pinterest || r?.created_at)?.created_at_pinterest ??
+    chrono.find((r) => r?.created_at)?.created_at ??
+    null;
   const updateBatch = [];
   for (let i = 0; i < chrono.length; i++) {
     const curr = chrono[i];
@@ -178,7 +185,12 @@ export async function reconcilePinMetricsAfterSnapshotDelete({ sql, pinId }) {
       if (prev) {
         const prevDateStr = toDateKey(prev.recorded_date);
         const daysDiff = Math.max(1, Math.round((new Date(currDateStr) - new Date(prevDateStr)) / 86400000));
-        const isSaveJump = curr.save_count !== null && detectHydrationJump(prev, curr);
+        const jumpOpts = {
+          prevIsHydrated: Boolean(prev.is_hydrated),
+          elapsedDays: daysDiff,
+          pinCreatedAt: curr.created_at_pinterest || prev.created_at_pinterest || sharedCreatedAt
+        };
+        const isSaveJump = curr.save_count !== null && detectHydrationJump(prev, curr, jumpOpts);
         if (curr.save_count !== null) {
           newSaveVel = isSaveJump
             ? 0
@@ -187,13 +199,15 @@ export async function reconcilePinMetricsAfterSnapshotDelete({ sql, pinId }) {
                 baselineSaves: Number(prev.save_count),
                 currentRepins: Number(curr.repin_count ?? 0),
                 baselineRepins: Number(prev.repin_count ?? 0),
+                prevIsHydrated: jumpOpts.prevIsHydrated,
+                pinCreatedAt: jumpOpts.pinCreatedAt,
                 currentDate: currDateStr,
                 baselineDate: prevDateStr,
                 maxCap: 25000
               });
         }
         if (curr.repin_count !== null && prev.repin_count !== null) {
-          if (isSaveJump || isRepinHydrationJump(prev, curr)) {
+          if (isSaveJump || isRepinHydrationJump(prev, curr, jumpOpts)) {
             newRepinVel = 0;
           } else {
             const repinsDiff = Math.max(0, Number(curr.repin_count) - Number(prev.repin_count));
@@ -237,6 +251,8 @@ export async function reconcilePinMetricsAfterSnapshotDelete({ sql, pinId }) {
   const rolling = calculateRollingGainsFromSnapshots(
     chrono.map((r) => ({
       recorded_date: toDateKey(r.recorded_date),
+      is_hydrated: r.is_hydrated === true ? true : (r.is_hydrated === false ? false : undefined),
+      created_at_pinterest: r.created_at_pinterest || sharedCreatedAt || null,
       save_count: r.save_count,
       repin_count: r.repin_count,
       daily_save_velocity: r.recomputed_save_velocity

@@ -13,22 +13,22 @@
 import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
-export const BYTE_BUDGETS = Object.freeze({
+const BYTE_BUDGETS = Object.freeze({
   pulse24hMaxBytes: 900 * 1024, // 900 KiB (921,600 B)
   foldersHtmlMaxBytes: 215 * 1024, // 215 KiB (220,160 B)
   discoverHtmlMaxBytes: 225 * 1024 // 225 KiB (230,400 B)
 });
 
-export const DEAD_SYMBOLS = Object.freeze({
+const DEAD_SYMBOLS = Object.freeze({
   folders: ['isSettingsModalOpen'],
   discover: ['settingsDrawerOpen', 'startRunPolling']
 });
 
-export function byteLengthUtf8(str) {
+function byteLengthUtf8(str) {
   return Buffer.byteLength(String(str ?? ''), 'utf8');
 }
 
-export function formatKiB(bytes) {
+function formatKiB(bytes) {
   return `${(Number(bytes || 0) / 1024).toFixed(2)} KiB`;
 }
 
@@ -57,7 +57,7 @@ export function evaluateHtmlBudgetsAndSymbols({ path: routePath, html, maxBytes,
   };
 }
 
-export function extractPulsePinSamples(payload) {
+function extractPulsePinSamples(payload) {
   if (!payload || typeof payload !== 'object') return [];
   const buckets = [
     payload.breakout_pins,
@@ -79,7 +79,7 @@ export function extractPulsePinSamples(payload) {
   return out;
 }
 
-export function evaluatePulsePayload(payload, rawBytes, windowKey = '24h') {
+function evaluatePulsePayload(payload, rawBytes, windowKey = '24h') {
   const pins = extractPulsePinSamples(payload);
   const withFiniteSaves = pins.filter((p) => Number.isFinite(Number(p.save_count)));
   const withFiniteVelocity = pins.filter(
@@ -210,7 +210,7 @@ export function evaluatePgReadOnlyPayload(rawPgRo) {
   }
 }
 
-export function formatMarkdownSummary(report) {
+function formatMarkdownSummary(report) {
   const lines = [
     `## PAE v4 Live Read-Only Verification (${report.allPassed ? 'PASS' : 'FAIL'})`,
     '',
@@ -291,7 +291,7 @@ async function runInstaboxReadOnlyExec({ instaboxKey, machineId, cmd, timeoutSec
   };
 }
 
-export async function runLiveReadOnlyVerification(env = process.env) {
+async function runLiveReadOnlyVerification(env = process.env) {
   const baseUrl = String(env.APP_PUBLIC_URL || 'https://app.hymum.com').trim();
   const apiKey = String(env.API_SECRET_KEY || '').trim();
   const instaboxKey = String(env.INSTABOX_API_KEY || '').trim();

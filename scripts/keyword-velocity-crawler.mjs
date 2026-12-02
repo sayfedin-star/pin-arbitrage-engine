@@ -130,12 +130,7 @@ const BATCH_SIZE = parseIntEnv(process.env.BATCH_SIZE, 250, 10, 1000);
 const SLEEP_MS_MIN = parseIntEnv(process.env.SLEEP_MS_MIN, 300, 150, 30000);
 const SLEEP_MS_MAX = parseIntEnv(process.env.SLEEP_MS_MAX, 600, SLEEP_MS_MIN, 60000);
 
-let rateLimitCooldownUntil = 0;
-let consecutiveErrors = 0;
-const CIRCUIT_BREAKER_LIMIT = 25;
-let circuitBroken = false;
-
-export const PIDGETS_DEDUP_WINDOW_MS = 10 * 60 * 1000; // 10-minute dedup window for Pidgets fast telemetry
+const PIDGETS_DEDUP_WINDOW_MS = 10 * 60 * 1000; // 10-minute dedup window for Pidgets fast telemetry
 export const DEEP_DNA_RECHECK_WINDOW_MS = 14 * 24 * 60 * 60 * 1000; // 14-day cooldown for pins confirmed annotationless on Pinterest
 
 function resolveForceRefreshFlag(options = {}) {
@@ -175,10 +170,8 @@ export function hasCompleteStructuralDna(pin, currentUtcTimestamp = Date.now()) 
     (currentUtcTimestamp - checkedMs) >= 0 &&
     (currentUtcTimestamp - checkedMs) < DEEP_DNA_RECHECK_WINDOW_MS
   );
-  const imgSig = String(pin?.image_signature || meta.image_signature || '').trim();
   return Boolean(
     pin?.created_at_pinterest &&
-    (imgSig || meta.has_treasures === true) &&
     (hasAnnotations || hasFreshDeepDnaCheck)
   );
 }
@@ -190,7 +183,7 @@ export function hasCompleteStructuralDna(pin, currentUtcTimestamp = Date.now()) 
  *   whenever older than the 10-minute dedup window (or immediately on `--force` / `workflow_dispatch`).
  * - Lane 2 (`deep`): Missing structural DNA, unhydrated stubs, or `--force-deep` route to `fetchPinHybrid`.
  */
-export function evaluateHydrationGuard(pin, currentUtcTimestamp = Date.now(), options = {}) {
+function evaluateHydrationGuard(pin, currentUtcTimestamp = Date.now(), options = {}) {
   const lastScrapedTs = pin?.last_scraped_at || pin?.metadata?.last_scraped_at || null;
   const meta = (pin?.metadata && typeof pin.metadata === 'object') ? pin.metadata : {};
   const currentMethod = String(pin?.creation_method || pin?.method || meta.creation_method || meta.method || '').trim();
@@ -253,7 +246,7 @@ export function evaluateHydrationGuard(pin, currentUtcTimestamp = Date.now(), op
  * Any pin failing ANY condition falls back automatically to Stage 2 (`fetchPinHybrid`)
  * and is NEVER marked `is_deleted` from Pidgets alone.
  */
-export function canSatisfyPinFromPidgets(pin, pidgetsPin, currentUtcTimestamp = Date.now()) {
+function canSatisfyPinFromPidgets(pin, pidgetsPin, currentUtcTimestamp = Date.now()) {
   const pid = String(pin?.pin_id || '').trim();
   if (!/^\d{10,30}$/.test(pid)) return false;
   if (!pidgetsPin || typeof pidgetsPin !== 'object') return false;
@@ -271,7 +264,7 @@ export function canSatisfyPinFromPidgets(pin, pidgetsPin, currentUtcTimestamp = 
   return hasCompleteStructuralDna(pin, currentUtcTimestamp);
 }
 
-export function resolvePinKeywordId(pin, kw = null) {
+function resolvePinKeywordId(pin, kw = null) {
   const direct = Number(pin?.keyword_id);
   if (Number.isInteger(direct) && direct > 0) return direct;
   if (kw?.is_synthetic_context) return null;
@@ -324,7 +317,7 @@ function buildCachedCarryoverRecord(pin, kw, reuseTelemetry) {
  * Builds an enriched pin record directly from a verified Stage-1 Pidgets 50x payload
  * while preserving all immutable structural DNA already stored in `universal_master_pins`.
  */
-export function buildPidgetsEnrichedPin(pin, pidgetsPin, kw = null) {
+function buildPidgetsEnrichedPin(pin, pidgetsPin, kw = null) {
   const meta = (pin.metadata && typeof pin.metadata === 'object') ? pin.metadata : {};
   const authenticSaves = Math.max(0, Number(pidgetsPin.save_count));
   const rawPidgetsRepins = (pidgetsPin.repin_count != null || pidgetsPin.repins != null)
@@ -420,7 +413,7 @@ export function classifyInspectPinOutcome(res, err = null) {
  */
 async function inspectPin(pin, kw, options = {}) {
   const signal = options.signal || null;
-  if (circuitBroken || signal?.aborted) return null;
+  if (signal?.aborted) return null;
 
   // Hydration Guard Check: Zero network requests if pin is within 10-minute dedup window
   if (!options.skipGuard) {
@@ -429,14 +422,6 @@ async function inspectPin(pin, kw, options = {}) {
       return buildCachedCarryoverRecord(pin, kw, guard.reuseTelemetry);
     }
   }
-
-  // Active Cooldown Loop & Circuit Breaker Check
-  while (Date.now() < rateLimitCooldownUntil) {
-    if (circuitBroken || signal?.aborted) return null;
-    const waitTime = Math.min(rateLimitCooldownUntil - Date.now(), 5000);
-    await new Promise(r => setTimeout(r, Math.max(200, waitTime)));
-  }
-  if (circuitBroken || signal?.aborted) return null;
 
   const meta = (pin.metadata && typeof pin.metadata === 'object') ? pin.metadata : {};
   const wasDeepHydrated = Boolean(
@@ -491,9 +476,10 @@ async function inspectPin(pin, kw, options = {}) {
   }
 
   let pinResourceChecked = false;
+  const resolvedHybridPin = fetchRes?.pin || fetchRes?.data || null;
 
-  if (fetchRes?.ok && fetchRes.pin) {
-    detail = fetchRes.pin;
+  if (fetchRes?.ok && resolvedHybridPin) {
+    detail = resolvedHybridPin;
     pinResourceChecked = Boolean(
       fetchRes.fastPath === true ||
       fetchRes.pinResourceChecked === true ||
@@ -542,27 +528,13 @@ async function inspectPin(pin, kw, options = {}) {
         // Fail-safe: leave pinResourceChecked = false so deep_dna_checked_at is NOT stamped for 14 days
       }
     }
-    consecutiveErrors = 0;
   } else if (isRateLimitResponse(fetchRes, fetchError)) {
-    const now = Date.now();
-    const cooldownMs = Number.isFinite(Number(options.rateLimitCooldownMs))
-      ? Math.max(0, Number(options.rateLimitCooldownMs))
-      : 60000;
-    const wasAlreadyInCooldown = now < rateLimitCooldownUntil;
-    rateLimitCooldownUntil = Math.max(rateLimitCooldownUntil, now + cooldownMs);
-    if (!wasAlreadyInCooldown) {
-      consecutiveErrors++;
-      console.warn(`    [429 RATE LIMIT] Pin ${pin.pin_id} received 429. Cooldown initiated for 60s (consecutive error incidents: ${consecutiveErrors}/${CIRCUIT_BREAKER_LIMIT}).`);
-    } else {
-      console.log(`    [429 RATE LIMIT] Pin ${pin.pin_id} received 429 in-flight during active cooldown; incident coalesced.`);
-    }
+    console.warn(`    [429 RATE LIMIT] Pin ${pin.pin_id} received 429; deferring to host circuit breaker.`);
   } else if (isTransientResponse(fetchRes, fetchError)) {
-    consecutiveErrors++;
-    console.warn(`    [TRANSIENT/TIMEOUT] Pin ${pin.pin_id} transient error (${fetchRes?.status || fetchError?.message || 'timeout'}). (consecutive error incidents: ${consecutiveErrors}/${CIRCUIT_BREAKER_LIMIT}).`);
+    console.warn(`    [TRANSIENT/TIMEOUT] Pin ${pin.pin_id} transient error (${fetchRes?.status || fetchError?.message || 'timeout'}).`);
   } else if (isConfirmed404Response(fetchRes, fetchError)) {
     isDead = true;
     fetchError = '404_not_found';
-    consecutiveErrors = 0;
   } else {
     console.warn(`    [!] Pin ${pin.pin_id} fetch warning (non-fatal, isolated):`, fetchRes?.error || fetchError?.message || 'Empty response');
   }
@@ -574,12 +546,6 @@ async function inspectPin(pin, kw, options = {}) {
     const maxJitter = usedFastPath ? SLEEP_MS_MAX : Math.max(1400, SLEEP_MS_MAX);
     const jitter = minJitter + Math.floor(Math.random() * Math.max(1, maxJitter - minJitter));
     await new Promise(r => setTimeout(r, jitter));
-  }
-
-  if (consecutiveErrors >= CIRCUIT_BREAKER_LIMIT) {
-    circuitBroken = true;
-    console.error(`    [CIRCUIT BREAKER] Hit ${CIRCUIT_BREAKER_LIMIT} consecutive errors. Halting inspection.`);
-    return null;
   }
 
   if (!detail && !isDead) {
@@ -664,6 +630,20 @@ async function inspectPin(pin, kw, options = {}) {
 
   const rawBoardCount = detail?.board_pin_count != null ? Number(detail.board_pin_count) : (meta.board_pin_count != null ? Number(meta.board_pin_count) : null);
   const validBoardCount = (rawBoardCount != null && !isNaN(rawBoardCount) && rawBoardCount > 0) ? rawBoardCount : null;
+  const resolvedIsRepin = typeof detail?.is_repin === 'boolean'
+    ? detail.is_repin
+    : (typeof meta.is_repin === 'boolean' ? meta.is_repin : undefined);
+  const resolvedHasExplicitRepinFlag = typeof detail?.has_explicit_repin_flag === 'boolean'
+    ? detail.has_explicit_repin_flag
+    : (typeof detail?.is_repin === 'boolean'
+      ? true
+      : (typeof meta.has_explicit_repin_flag === 'boolean'
+        ? meta.has_explicit_repin_flag
+        : (typeof meta.is_repin === 'boolean' ? Boolean(meta.root_age_verified === true || meta.is_repin === true) : undefined)));
+  const resolvedRootPinId = detail?.root_pin_id || meta.root_pin_id || null;
+  const resolvedRootAgeVerified = typeof detail?.root_age_verified === 'boolean'
+    ? detail.root_age_verified
+    : (typeof meta.root_age_verified === 'boolean' ? meta.root_age_verified : undefined);
 
   const extraMeta = {
     creation_method: method,
@@ -692,7 +672,10 @@ async function inspectPin(pin, kw, options = {}) {
     annotations_with_links: cleanLinkedAnnotations.length > 0 ? cleanLinkedAnnotations : (meta.annotations_with_links || []),
     deep_dna_checked_at: deepDnaCheckedAt,
     golden_set_interest: detail?.golden_set_interest || meta.golden_set_interest || null,
-    is_repin: Boolean(detail?.is_repin ?? meta.is_repin ?? false),
+    ...(typeof resolvedIsRepin === 'boolean' ? { is_repin: resolvedIsRepin } : {}),
+    ...(typeof resolvedHasExplicitRepinFlag === 'boolean' ? { has_explicit_repin_flag: resolvedHasExplicitRepinFlag } : {}),
+    ...(resolvedRootPinId ? { root_pin_id: resolvedRootPinId } : {}),
+    ...(typeof resolvedRootAgeVerified === 'boolean' ? { root_age_verified: resolvedRootAgeVerified } : {}),
     origin_pinner: detail?.origin_pinner || meta.origin_pinner || null,
     pinner: detail?.creator_username ? {
       username: detail.creator_username,
@@ -733,23 +716,12 @@ async function inspectPin(pin, kw, options = {}) {
     was_live_scraped: true,
     is_hydrated: Boolean(detail && (hasExplicitDetailSaves || (detailRepins !== null && detailRepins > 0)) && authenticSaves !== null),
     enrichment_lane: 'deep',
+    ...(typeof resolvedIsRepin === 'boolean' ? { is_repin: resolvedIsRepin } : {}),
+    ...(typeof resolvedHasExplicitRepinFlag === 'boolean' ? { has_explicit_repin_flag: resolvedHasExplicitRepinFlag } : {}),
+    ...(resolvedRootPinId ? { root_pin_id: resolvedRootPinId } : {}),
+    ...(typeof resolvedRootAgeVerified === 'boolean' ? { root_age_verified: resolvedRootAgeVerified } : {}),
     extra_meta: extraMeta
   };
-}
-
-/**
- * Retired legacy shim: daily tracking now runs solely through `campaign_tracked_pins`
- * and `workspace_watchlist` (zero runtime queries to retired anchor storage).
- */
-export async function fetchStandaloneNewbornAnchorsForWorker() {
-  return [];
-}
-
-/**
- * Retired legacy shim: daily crawl timestamps are tracked directly on `universal_master_pins.last_scraped_at`.
- */
-export async function markNewbornAnchorsCrawled() {
-  return 0;
 }
 
 /**
@@ -757,7 +729,7 @@ export async function markNewbornAnchorsCrawled() {
  * shard-partitioned across the 20-runner 01:00 UTC Daily Pulse fleet so every tracked campaign pin
  * receives daily `pins_daily_metrics` velocity updates even without a tracked keyword SERP hit.
  */
-export async function fetchCampaignTrackedPinsForWorker(targetSql, { workerIndex = 0, workerTotal = 20, folderId = null, workspaceId = null } = {}) {
+async function fetchCampaignTrackedPinsForWorker(targetSql, { workerIndex = 0, workerTotal = 20, folderId = null, workspaceId = null } = {}) {
   if (!targetSql || typeof targetSql !== 'function') return [];
   const wTotal = Math.max(1, Number(workerTotal) || 20);
   const wIdx = Math.max(0, Math.min(wTotal - 1, Number(workerIndex) || 0));
@@ -858,7 +830,7 @@ export async function resolveKeywordMaxSerpTopN(targetSql, keywordId, { min = 5,
  * campaign's configured Top `serp_top_n` active SERP pins into `campaign_tracked_pins`
  * (`source_type = 'search'`).
  */
-export async function syncKeywordTopNIntoCampaigns(targetSql, keywordId) {
+async function syncKeywordTopNIntoCampaigns(targetSql, keywordId) {
   const kid = Number(keywordId);
   if (!targetSql || typeof targetSql !== 'function' || !kid) {
     return { campaigns: 0, synced: 0 };
@@ -1016,7 +988,7 @@ export async function resolveSerpCookieForKeyword(
  * Mode C (`folder_pin_partition`) so `MAX(serp_top_n)` and `campaign_tracked_pins`
  * (`source_type = 'search'`) sync apply uniformly regardless of dispatch mode.
  */
-export async function runPhase1ASerpHarvestForKeyword(
+async function runPhase1ASerpHarvestForKeyword(
   targetSql,
   keywordId,
   {
@@ -1070,7 +1042,7 @@ export async function runPhase1ASerpHarvestForKeyword(
  * V4 Wave 4: Fetches Saved Pins tracked in `workspace_watchlist` (`entity_type = 'pin'`)
  * shard-partitioned across the 20-runner 01:00 UTC Daily Pulse fleet (strictly Zone 1 `_auth=0`).
  */
-export async function fetchWatchlistPinsForWorker(targetSql, { workerIndex = 0, workerTotal = 20, workspaceId = null } = {}) {
+async function fetchWatchlistPinsForWorker(targetSql, { workerIndex = 0, workerTotal = 20, workspaceId = null } = {}) {
   if (!targetSql || typeof targetSql !== 'function') return [];
   const wTotal = Math.max(1, Number(workerTotal) || 20);
   const wIdx = Math.max(0, Math.min(wTotal - 1, Number(workerIndex) || 0));
@@ -1141,7 +1113,7 @@ export async function fetchWatchlistPinsForWorker(targetSql, { workerIndex = 0, 
  * Atomic Multi-Recordset Batch Flush to Central Metadata Hub
  * Supports single-keyword, folder cluster, global fleet cross-keyword fan-out, and standalone Newborn anchors.
  */
-export async function flushBatchToHub(pinsChunk, kw, targetSql = null) {
+async function flushBatchToHub(pinsChunk, kw, targetSql = null) {
   if (!pinsChunk || pinsChunk.length === 0) return;
   const isFolder = Boolean(kw?.folder_id);
   const isGlobalFleet = Boolean(kw?.is_global_fleet && Array.isArray(kw?.all_keyword_ids) && kw.all_keyword_ids.length > 0);
@@ -1221,7 +1193,7 @@ export async function flushBatchToHub(pinsChunk, kw, targetSql = null) {
  * Flush enriched pin records to Unified PostgreSQL SSOT.
  * Includes LATERAL historical baseline lookup on pins_daily_metrics to guarantee authentic Vault velocity.
  */
-async function flushToUnifiedPostgres(enrichedPins, kw = null, signal = null) {
+export async function flushToUnifiedPostgres(enrichedPins, kw = null, signal = null, options = {}) {
   if (!enrichedPins || enrichedPins.length === 0) return 0;
 
   const FLUSH_TIMEOUT_MS = 65000;
@@ -1233,7 +1205,8 @@ async function flushToUnifiedPostgres(enrichedPins, kw = null, signal = null) {
       throw new Error(`Unified Postgres flush aborted (${signal?.aborted ? 'signal aborted' : `${FLUSH_TIMEOUT_MS}ms timeout`})`);
     }
 
-    const activeSql = sql?.noRetry || sql;
+    const targetSql = options?.sql || sql;
+    const activeSql = targetSql?.noRetry || targetSql;
     const sortedPins = [...enrichedPins].sort((a, b) => String(a.pin_id).localeCompare(String(b.pin_id)));
 
     // 1. Fetch 16-day historical snapshots for rolling gains computation (satisfies up to 15-day window)
@@ -1247,7 +1220,7 @@ async function flushToUnifiedPostgres(enrichedPins, kw = null, signal = null) {
         }
         const idChunk = pinIds.slice(i, i + 500);
         const chunkSnaps = await activeSql`
-          SELECT pin_id, recorded_date AS snapshot_date, save_count, repin_count, daily_save_velocity, daily_repin_velocity
+          SELECT pin_id, recorded_date AS snapshot_date, save_count, repin_count, daily_save_velocity, daily_repin_velocity, is_hydrated
           FROM pins_daily_metrics
           WHERE pin_id = ANY(${idChunk}::text[])
             AND recorded_date >= CURRENT_DATE - INTERVAL '16 days'
@@ -1275,7 +1248,7 @@ async function flushToUnifiedPostgres(enrichedPins, kw = null, signal = null) {
     }
 
     // 2. Compute authentic rolling deltas in-memory from distinct-date snapshots in pins_daily_metrics
-    const todayUtcIso = new Date().toISOString().slice(0, 10);
+    const todayUtcIso = options?.todayUtcIso || new Date().toISOString().slice(0, 10);
     for (const sp of sortedPins) {
       sp.visual_annotations = sanitizeVisualAnnotations(sp.visual_annotations, { maxItems: 15 });
 
@@ -1310,14 +1283,16 @@ async function flushToUnifiedPostgres(enrichedPins, kw = null, signal = null) {
         const currentSnap = {
           snapshot_date: todayUtcIso,
           save_count: Number(sp.save_count),
-          repin_count: sp.repin_count != null ? Number(sp.repin_count) : 0
+          repin_count: sp.repin_count != null ? Number(sp.repin_count) : 0,
+          is_hydrated: true,
+          created_at_pinterest: sp.created_at_pinterest || null
         };
         const gains = calculateRollingGainsFromSnapshots([currentSnap, ...priorDaySnaps]);
         if (priorDaySnaps.length > 0 && gains.daily_save_velocity != null) {
           sp.daily_save_velocity = Number(gains.daily_save_velocity);
           sp.delta_saves_24h = gains.delta_saves_24h != null
             ? Math.round(Number(gains.delta_saves_24h))
-            : Math.round(Number(gains.daily_save_velocity));
+            : null;
           sp.delta_repins_24h = gains.delta_repins_24h != null
             ? Math.round(Number(gains.delta_repins_24h))
             : null;
@@ -1554,7 +1529,7 @@ export async function inspectPinsConcurrently(pins, kw, label = 'Worker', option
   console.log(`  [*] ${label}: Inspecting ${total} pins (Stage-1 Pidgets candidates: ${pidgetsCandidateIds.length}, Concurrency: ${CONCURRENCY}, Hub Batch: ${BATCH_SIZE})...`);
 
   const pool = pinDecisions.map(({ pin: p, guard }) => sem.run(async () => {
-    if (circuitBroken || options.signal?.aborted) return;
+    if (options.signal?.aborted) return;
     try {
       if (!guard.shouldFetch && guard.reuseTelemetry) {
         cacheHitCount++;
@@ -1913,7 +1888,7 @@ async function run({ sql: dbSql, signal = null } = {}) {
       } catch (_) {}
     }
 
-    if (circuitBroken || (myPins.length > 0 && enrichedList.length === 0 && !signal?.aborted)) {
+    if (myPins.length > 0 && enrichedList.length === 0 && !signal?.aborted) {
       process.exitCode = 1;
     }
     return;
@@ -2153,7 +2128,7 @@ async function run({ sql: dbSql, signal = null } = {}) {
       } catch (_) {}
     }
 
-    if (circuitBroken || (myPins.length > 0 && enrichedList.length === 0 && !signal?.aborted)) {
+    if (myPins.length > 0 && enrichedList.length === 0 && !signal?.aborted) {
       process.exitCode = 1;
     }
     return;
@@ -2511,7 +2486,7 @@ async function run({ sql: dbSql, signal = null } = {}) {
       } catch (_) {}
     }
 
-    if (circuitBroken || (myPins.length > 0 && enrichedList.length === 0 && !signal?.aborted)) {
+    if (myPins.length > 0 && enrichedList.length === 0 && !signal?.aborted) {
       process.exitCode = 1;
     }
   }

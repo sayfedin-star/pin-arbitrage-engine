@@ -5,10 +5,10 @@
  * Holds the process-local `activeKeywordCrawls` mutex singleton and implements `crawlKeywordSERP`.
  */
 
-import { formatPinterestCookie, chunkArray, Semaphore } from '../../utils.mjs';
+import { Semaphore } from '../../utils.mjs';
 import {
   getStandardPinterestHeaders,
-  fetchPinFromPinterest,
+  fetchPinHybrid,
   fetchPinsBatchFromPidgets,
   pinterestFetch,
   extractCanonicalNumericPinId
@@ -71,9 +71,11 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
   } else if (optionsOrCookie && typeof optionsOrCookie === 'object') {
     options = { ...optionsOrCookie };
     if (options.cookie !== undefined) cookie = options.cookie;
+    else if (options.pinterestCookie !== undefined) cookie = options.pinterestCookie;
   } else if (!optionsOrCookie && maybeOptions && typeof maybeOptions === 'object') {
     options = { ...maybeOptions };
     if (options.cookie !== undefined) cookie = options.cookie;
+    else if (options.pinterestCookie !== undefined) cookie = options.pinterestCookie;
   }
 
   // Fallback to runtime environment secrets if not provided directly (never on WS2+ isolated runs)
@@ -180,17 +182,18 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
     const excludeIgnoredPins = options.exclude_ignored_pins ?? appSettings.exclude_ignored_pins ?? true;
 
     const stringCookie = typeof cookie === 'string' ? cookie.trim() : '';
+    let rawCookie = '';
     if (disableGlobalCookieFallback) {
-      cookie = stringCookie ? formatPinterestCookie(stringCookie) : '';
+      rawCookie = stringCookie || (typeof options.pinterestCookie === 'string' ? options.pinterestCookie.trim() : '');
     } else if (stringCookie.length > 10) {
-      cookie = formatPinterestCookie(stringCookie);
+      rawCookie = stringCookie;
     } else {
       const resolvedCookie = await resolveActivePinterestCookie(sql, {
         workspaceId: effectiveWorkspaceId,
         env: options.env || null,
         runtimeCookie: stringCookie
-      }).catch(() => ({ formattedCookie: '' }));
-      cookie = resolvedCookie?.formattedCookie || '';
+      }).catch(() => ({ rawCookie: '' }));
+      rawCookie = resolvedCookie?.rawCookie || (typeof options.pinterestCookie === 'string' ? options.pinterestCookie.trim() : '');
     }
 
     // Phase 2 Tombstone Architecture: Pre-fetch Ignored Pins Registry to accurately gate paging quota
@@ -217,8 +220,17 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
     `;
     const ignoredPinSet = new Set(ignoredPinRows.map(r => String(r.pin_id)));
 
-    const headers = getStandardPinterestHeaders({
-      cookie,
+    let activeZone = 'AUTH_COOKIE';
+    let headers = getStandardPinterestHeaders({
+      zone: 'AUTH_COOKIE',
+      cookie: rawCookie,
+      referer: `https://www.pinterest.com/search/pins/?q=${query}`,
+      extraHeaders: {
+        'x-pinterest-pws-handler': 'www/search/pins.js'
+      }
+    });
+    const guestHeaders = getStandardPinterestHeaders({
+      zone: 'ZERO_COOKIE',
       referer: `https://www.pinterest.com/search/pins/?q=${query}`,
       extraHeaders: {
         'x-pinterest-pws-handler': 'www/search/pins.js'
@@ -265,16 +277,33 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
 
       let res;
       try {
-        res = await pinterestFetch(url, { headers, signal: AbortSignal.timeout(8000) });
-        if (res.status === 401 || res.status === 403 || res.status === 429) {
+        res = await pinterestFetch(url, {
+          zone: activeZone,
+          cookie: activeZone === 'AUTH_COOKIE' ? rawCookie : '',
+          headers,
+          signal: AbortSignal.timeout(8000)
+        });
+        if (res.status === 401 || res.status === 412) {
+          if (res?.body && !res.bodyUsed) await res.body.cancel().catch(() => {});
+          if (activeZone === 'AUTH_COOKIE') {
+            activeZone = 'ZERO_COOKIE';
+            headers = guestHeaders;
+            res = await pinterestFetch(url, {
+              zone: 'ZERO_COOKIE',
+              headers: guestHeaders,
+              signal: AbortSignal.timeout(8000)
+            });
+          }
+        } else if (res.status === 403 || res.status === 429) {
           if (res?.body && !res.bodyUsed) await res.body.cancel().catch(() => {});
           const jitter = 2500 + Math.floor(Math.random() * 1500);
           await new Promise(r => setTimeout(r, jitter));
-          const authHeaders = { ...headers };
-          if (typeof cookie === 'string' && cookie.trim()) {
-            authHeaders['Cookie'] = formatPinterestCookie(cookie);
-          }
-          res = await pinterestFetch(url, { headers: authHeaders, signal: AbortSignal.timeout(8000) });
+          res = await pinterestFetch(url, {
+            zone: activeZone,
+            cookie: activeZone === 'AUTH_COOKIE' ? rawCookie : '',
+            headers,
+            signal: AbortSignal.timeout(8000)
+          });
         }
 
         if (!res.ok) {
@@ -402,7 +431,12 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
         : (s.crawled_at ? String(s.crawled_at).slice(0, 10) : todayIsoDate);
 
       if (snapDateStr && snapDateStr < todayIsoDate && s.save_count != null) {
-        baselineMap.set(pid, { saves: Number(s.save_count), repins: s.repin_count != null ? Number(s.repin_count) : null, date: snapDateStr });
+        baselineMap.set(pid, {
+          saves: Number(s.save_count),
+          repins: s.repin_count != null ? Number(s.repin_count) : null,
+          date: snapDateStr,
+          is_hydrated: Boolean(s.is_deep_hydrated)
+        });
         if (!baselineSnapshotDate) baselineSnapshotDate = new Date(snapDateStr);
       }
     }
@@ -423,6 +457,7 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
     const discoveredPids = Array.from(seenPagingIds);
     const globalSavesMap = new Map();
     const globalRepinsMap = new Map();
+    const masterCacheMap = new Map();
     if (discoveredPids.length > 0) {
       const [priorMetricRows, masterRows] = await Promise.all([
         sql`
@@ -430,7 +465,8 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
             pin_id,
             recorded_date::text AS snapshot_date,
             save_count,
-            repin_count
+            repin_count,
+            is_hydrated
           FROM pins_daily_metrics
           WHERE pin_id = ANY(${discoveredPids})
             AND recorded_date < (NOW() AT TIME ZONE 'UTC')::date
@@ -438,7 +474,7 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
           ORDER BY pin_id, recorded_date DESC;
         `,
         sql`
-          SELECT pin_id, save_count, repin_count
+          SELECT pin_id, save_count, repin_count, created_at_pinterest, is_hydrated, visual_annotations, is_repin, root_pin_id, root_age_verified, metadata
           FROM universal_master_pins
           WHERE pin_id = ANY(${discoveredPids});
         `
@@ -449,6 +485,15 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
         const rep = r.repin_count != null ? Number(r.repin_count) : null;
         if (s !== null && (globalSavesMap.get(pid) === undefined || s > globalSavesMap.get(pid))) globalSavesMap.set(pid, s);
         if (rep !== null && (globalRepinsMap.get(pid) === undefined || rep > globalRepinsMap.get(pid))) globalRepinsMap.set(pid, rep);
+        masterCacheMap.set(pid, {
+          created_at_pinterest: r.created_at_pinterest || null,
+          is_hydrated: Boolean(r.is_hydrated),
+          visual_annotations: Array.isArray(r.visual_annotations) ? r.visual_annotations : [],
+          is_repin: typeof r.is_repin === 'boolean' ? r.is_repin : undefined,
+          root_pin_id: r.root_pin_id || null,
+          root_age_verified: typeof r.root_age_verified === 'boolean' ? r.root_age_verified : undefined,
+          metadata: r.metadata && typeof r.metadata === 'object' ? r.metadata : {}
+        });
       }
       for (const pm of priorMetricRows) {
         const pid = String(pm.pin_id);
@@ -458,6 +503,7 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
             saves: pm.save_count != null ? Number(pm.save_count) : null,
             repins: pm.repin_count != null ? Number(pm.repin_count) : null,
             date: pmDateStr,
+            is_hydrated: Boolean(pm.is_hydrated),
             fromDailyMetrics: true
           });
           if (!baselineSnapshotDate) baselineSnapshotDate = new Date(pmDateStr);
@@ -600,12 +646,14 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
           velocity = calculateDailyVelocity({
             currentSaves: confirmedSaves,
             baselineSaves: baseSavesForPin,
+            prevIsHydrated: Boolean(baseEntryForPin?.is_hydrated),
             repinCount: confirmedRepins != null ? confirmedRepins : 0,
             currentRepins: confirmedRepins != null ? confirmedRepins : 0,
             baselineRepins: (baseEntryForPin && typeof baseEntryForPin === 'object' && baseEntryForPin.repins != null) ? Number(baseEntryForPin.repins) : 0,
             currentDate: todayDate,
             baselineDate: baseDateStr || baselineSnapshotDate,
             createdAt: item.created_at_pinterest || item.created_at || null,
+            pinCreatedAt: item.created_at_pinterest || item.created_at || null,
             maxCap: 25000
           });
         } else if (immediateData && immediateData.saves != null) {
@@ -617,12 +665,14 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
             velocity = calculateDailyVelocity({
               currentSaves: confirmedSaves,
               baselineSaves: immediateData.saves,
+              prevIsHydrated: Boolean(immediateData.is_deep_hydrated),
               repinCount: confirmedRepins != null ? confirmedRepins : 0,
               currentRepins: confirmedRepins != null ? confirmedRepins : 0,
               baselineRepins: Number(immediateData.repins || 0),
               currentDate: todayDate,
               baselineDate: immediateData.snapshotDate,
               createdAt: item.created_at_pinterest || item.created_at || null,
+              pinCreatedAt: item.created_at_pinterest || item.created_at || null,
               maxCap: 25000
             });
           }
@@ -713,10 +763,19 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
       const repinDaysElapsed = resolvedBaselineDateStr
         ? Math.max(1, Math.round((new Date(crawlNowIso.slice(0, 10) + 'T00:00:00Z').getTime() - new Date(resolvedBaselineDateStr + 'T00:00:00Z').getTime()) / 86400000))
         : 1;
-      const initialRepinJump = (confirmedRepins !== null && baseRepinsForPin !== null)
+      const prevIsHydratedForPin = baseEntryForPin
+        ? Boolean(baseEntryForPin.is_hydrated)
+        : Boolean(immediateData?.is_deep_hydrated);
+      const hasGenuinePriorRepinBaseline = Boolean(
+        (baseEntryForPin && baseEntryForPin.repins != null) ||
+        (immediateData && immediateData.repins != null)
+      );
+      const prevSavesForRepinCheck = baseEntryForPin ? baseSavesForPin : immSaves;
+      const initialRepinJump = (confirmedRepins !== null && baseRepinsForPin !== null && hasGenuinePriorRepinBaseline)
         ? isRepinHydrationJump(
-            { save_count: baseSavesForPin ?? 0, repin_count: baseRepinsForPin },
-            { save_count: confirmedSaves ?? 0, repin_count: confirmedRepins }
+            { save_count: prevSavesForRepinCheck, repin_count: baseRepinsForPin, is_hydrated: prevIsHydratedForPin },
+            { save_count: confirmedSaves, repin_count: confirmedRepins },
+            { prevIsHydrated: prevIsHydratedForPin, elapsedDays: repinDaysElapsed, pinCreatedAt: createdAt || null, currentDate: todayDate }
           )
         : false;
       const deltaRepins24h = (confirmedRepins !== null && baseRepinsForPin !== null)
@@ -792,95 +851,144 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
     // and Phase 1A intentionally omits updating existing SERP pins.
     if (!options.skip_top_enrich && typeof fetchPinsBatchFromPidgets === 'function' && preparedPins.length > 0) {
       const allPinIds = preparedPins.map(p => p.pin_id).filter(Boolean);
-      for (const chunk of chunkArray(allPinIds, 50)) {
-        try {
-          const pidgetsMap = await fetchPinsBatchFromPidgets(chunk);
-          if (pidgetsMap) {
-            for (const rawPid of chunk) {
-              const pidStr = String(rawPid);
-              if (!pidgetsMap.has(pidStr)) continue;
-              const p = preparedPinById.get(pidStr);
-              if (!p) continue;
-              const pData = pidgetsMap.get(pidStr);
-              if (!pData || pData.is_missing || pData.is_transient_error) continue;
+      try {
+        const pidgetsMap = await fetchPinsBatchFromPidgets(allPinIds);
+        if (pidgetsMap) {
+          for (const rawPid of allPinIds) {
+            const pidStr = String(rawPid);
+            if (!pidgetsMap.has(pidStr)) continue;
+            const p = preparedPinById.get(pidStr);
+            if (!p) continue;
+            const pData = pidgetsMap.get(pidStr);
+            if (!pData || pData.is_missing || pData.is_transient_error) continue;
 
-              const pidgetSaves = (pData.saves !== undefined && pData.saves !== null) ? Number(pData.saves) : ((pData.save_count !== undefined && pData.save_count !== null) ? Number(pData.save_count) : null);
-              const pidgetRepins = (pData.repins !== undefined && pData.repins !== null) ? Number(pData.repins) : ((pData.repin_count !== undefined && pData.repin_count !== null) ? Number(pData.repin_count) : null);
-              if (pidgetSaves !== null && (pidgetSaves > 0 || pData.has_explicit_saves)) {
-                p.save_count = pidgetSaves;
-                p.has_explicit_saves = true;
-                p.was_live_scraped = true;
-              }
-              if (pidgetRepins !== null) {
-                p.repin_count = pidgetRepins;
-              }
-              if (pData.title && !isSyntheticPinTitle(pData.title) && (!p.title || isSyntheticPinTitle(p.title))) {
-                p.title = pData.title;
-              }
-              if (pData.image_hd_url) {
-                p.image_hd_url = pData.image_hd_url;
-                if (p.metadata) p.metadata.image_hd_url = pData.image_hd_url;
-              }
+            const pidgetSaves = (pData.saves !== undefined && pData.saves !== null) ? Number(pData.saves) : ((pData.save_count !== undefined && pData.save_count !== null) ? Number(pData.save_count) : null);
+            const pidgetRepins = (pData.repins !== undefined && pData.repins !== null) ? Number(pData.repins) : ((pData.repin_count !== undefined && pData.repin_count !== null) ? Number(pData.repin_count) : null);
+            if (pidgetSaves !== null && (pidgetSaves > 0 || pData.has_explicit_saves)) {
+              p.save_count = pidgetSaves;
+              p.has_explicit_saves = true;
+              p.was_live_scraped = true;
+            }
+            if (pidgetRepins !== null) {
+              p.repin_count = pidgetRepins;
+            }
+            if (pData.title && !isSyntheticPinTitle(pData.title) && (!p.title || isSyntheticPinTitle(p.title))) {
+              p.title = pData.title;
+            }
+            if (pData.image_hd_url) {
+              p.image_hd_url = pData.image_hd_url;
+              if (p.metadata) p.metadata.image_hd_url = pData.image_hd_url;
+            }
 
-              // Recalculate daily save velocity against baseline using calculateDailyVelocity to prevent hydration jumps (LND-801)
-              const baseEntry = baselineMap.get(p.pin_id);
-              if (baseEntry !== undefined && baseEntry !== null && baseEntry.saves != null) {
-                const baseSavesNum = Number(baseEntry.saves);
-                const baseDateRaw = (typeof baseEntry === 'object' && baseEntry.date) ? new Date(baseEntry.date) : baselineSnapshotDate;
-                const baseRepinsNum = (baseEntry && typeof baseEntry === 'object' && baseEntry.repins != null) ? Number(baseEntry.repins) : Number(p.metadata?.baseline_repins || 0);
-                const newVel = calculateDailyVelocity({
-                  currentSaves: p.save_count,
-                  baselineSaves: baseSavesNum,
-                  currentRepins: p.repin_count,
-                  baselineRepins: baseRepinsNum,
-                  currentDate: new Date(),
-                  baselineDate: baseDateRaw,
-                  createdAt: p.created_at_pinterest || null,
-                  maxCap: 25000
-                });
-                p.daily_save_velocity = newVel;
-                if (p.repin_count !== null && p.repin_count !== undefined && baseRepinsNum !== null) {
-                  const baseDateStr = baseDateRaw instanceof Date && !isNaN(baseDateRaw) ? baseDateRaw.toISOString().slice(0, 10) : null;
-                  const gapDays = baseDateStr ? Math.max(1, Math.round((new Date(new Date().toISOString().slice(0, 10) + 'T00:00:00Z').getTime() - new Date(baseDateStr + 'T00:00:00Z').getTime()) / 86400000)) : 1;
-                  const repinJump = isRepinHydrationJump(
-                    { save_count: baseSavesNum, repin_count: baseRepinsNum },
-                    { save_count: p.save_count, repin_count: p.repin_count }
-                  );
-                  const computedRepinDelta = repinJump ? 0 : Math.round(Math.max(0, p.repin_count - baseRepinsNum) / gapDays);
-                  p.delta_repins_24h = computedRepinDelta;
-                  p.daily_repin_velocity = computedRepinDelta;
-                }
-                if (p.metadata) {
-                  p.metadata.prev_save_count = baseSavesNum;
-                  if (newVel >= 50) p.metadata.velocity_tier = 'explosive';
-                  else if (newVel >= 10) p.metadata.velocity_tier = 'trending';
-                  else if (newVel > 0) p.metadata.velocity_tier = 'steady';
-                  else p.metadata.velocity_tier = 'stagnant';
-                }
+            // Recalculate daily save velocity against baseline using calculateDailyVelocity to prevent hydration jumps (LND-801)
+            const baseEntry = baselineMap.get(p.pin_id);
+            if (baseEntry !== undefined && baseEntry !== null && baseEntry.saves != null) {
+              const baseSavesNum = Number(baseEntry.saves);
+              const baseDateRaw = (typeof baseEntry === 'object' && baseEntry.date) ? new Date(baseEntry.date) : baselineSnapshotDate;
+              const baseRepinsNum = (baseEntry && typeof baseEntry === 'object' && baseEntry.repins != null) ? Number(baseEntry.repins) : Number(p.metadata?.baseline_repins || 0);
+              const newVel = calculateDailyVelocity({
+                currentSaves: p.save_count,
+                baselineSaves: baseSavesNum,
+                prevIsHydrated: Boolean(baseEntry.is_hydrated),
+                currentRepins: p.repin_count,
+                baselineRepins: baseRepinsNum,
+                currentDate: new Date(),
+                baselineDate: baseDateRaw,
+                createdAt: p.created_at_pinterest || null,
+                pinCreatedAt: p.created_at_pinterest || null,
+                maxCap: 25000
+              });
+              p.daily_save_velocity = newVel;
+              if (p.repin_count !== null && p.repin_count !== undefined && baseRepinsNum !== null) {
+                const baseDateStr = baseDateRaw instanceof Date && !isNaN(baseDateRaw) ? baseDateRaw.toISOString().slice(0, 10) : null;
+                const gapDays = baseDateStr ? Math.max(1, Math.round((new Date(new Date().toISOString().slice(0, 10) + 'T00:00:00Z').getTime() - new Date(baseDateStr + 'T00:00:00Z').getTime()) / 86400000)) : 1;
+                const repinJump = isRepinHydrationJump(
+                  { save_count: baseSavesNum, repin_count: baseRepinsNum, is_hydrated: Boolean(baseEntry.is_hydrated) },
+                  { save_count: p.save_count, repin_count: p.repin_count },
+                  { prevIsHydrated: Boolean(baseEntry.is_hydrated), elapsedDays: gapDays, pinCreatedAt: p.created_at_pinterest || null, currentDate: new Date() }
+                );
+                const computedRepinDelta = repinJump ? 0 : Math.round(Math.max(0, p.repin_count - baseRepinsNum) / gapDays);
+                p.delta_repins_24h = computedRepinDelta;
+                p.daily_repin_velocity = computedRepinDelta;
+              }
+              if (p.metadata) {
+                p.metadata.prev_save_count = baseSavesNum;
+                if (newVel >= 50) p.metadata.velocity_tier = 'explosive';
+                else if (newVel >= 10) p.metadata.velocity_tier = 'trending';
+                else if (newVel > 0) p.metadata.velocity_tier = 'steady';
+                else p.metadata.velocity_tier = 'stagnant';
               }
             }
           }
-        } catch (err) {
-          console.warn('[crawlKeywordSERP] Batch Pidgets pre-enrichment chunk warning:', err?.message || err);
         }
+      } catch (err) {
+        console.warn('[crawlKeywordSERP] Batch Pidgets pre-enrichment warning:', err?.message || err);
       }
     }
 
-    // Enrich top 10 ranking pins + up to 10 detected breakout candidates with verified live deep metrics via fetchPinFromPinterest (bounded concurrency Semaphore(5))
+    // Enrich top 10 ranking pins + up to 10 detected breakout candidates with verified live deep metrics via fetchPinHybrid
+    // (PinResource/get primary before SSR HTML), skipping pins whose UMP cache already has complete deep structural DNA
+    const DEEP_DNA_COOLDOWN_MS = 14 * 86_400_000;
+    const nowEnrichMs = Date.now();
+    const hasFreshCachedDeepDna = (pinId) => {
+      const cached = masterCacheMap.get(String(pinId));
+      if (!cached || !cached.created_at_pinterest || !cached.is_hydrated) return false;
+      const cachedAnns = sanitizeVisualAnnotations(cached.visual_annotations, { maxItems: 15 });
+      if (cachedAnns.length > 0) return true;
+      const rawCheckedAt = cached.metadata?.deep_dna_checked_at || null;
+      const checkedMs = rawCheckedAt ? Date.parse(String(rawCheckedAt)) : NaN;
+      return Number.isFinite(checkedMs) && checkedMs > 0 && (nowEnrichMs - checkedMs) >= 0 && (nowEnrichMs - checkedMs) < DEEP_DNA_COOLDOWN_MS;
+    };
+
     const skipTopEnrich = Boolean(options.skip_top_enrich);
     const topSlice = skipTopEnrich ? [] : preparedPins.slice(0, 10);
     const topSliceSet = new Set(topSlice);
     const breakoutSlice = skipTopEnrich ? [] : preparedPins.filter(p => p.metadata?.is_breakout_candidate && !topSliceSet.has(p)).slice(0, 10);
-    const topToEnrich = [...topSlice, ...breakoutSlice];
+    const topToEnrich = [...topSlice, ...breakoutSlice].filter((p) => {
+      if (!hasFreshCachedDeepDna(p.pin_id)) return true;
+      const cached = masterCacheMap.get(String(p.pin_id));
+      if (cached) {
+        if (!p.created_at_pinterest && cached.created_at_pinterest) {
+          p.created_at_pinterest = cached.created_at_pinterest;
+        }
+        if ((!Array.isArray(p.visual_annotations) || p.visual_annotations.length === 0) && cached.visual_annotations.length > 0) {
+          p.visual_annotations = sanitizeVisualAnnotations(cached.visual_annotations, { maxItems: 15 });
+        }
+        if (typeof cached.is_repin === 'boolean') {
+          p.is_repin = cached.is_repin;
+          p.has_explicit_repin_flag = Boolean(cached.root_age_verified === true || cached.is_repin === true);
+        }
+        if (cached.root_pin_id) {
+          p.root_pin_id = cached.root_pin_id;
+        }
+        if (typeof cached.root_age_verified === 'boolean') {
+          p.root_age_verified = cached.root_age_verified;
+        }
+        if (p.metadata) {
+          p.metadata.is_deep_hydrated = true;
+          if (cached.metadata?.deep_dna_checked_at) {
+            p.metadata.deep_dna_checked_at = cached.metadata.deep_dna_checked_at;
+          }
+          if (typeof cached.is_repin === 'boolean') p.metadata.is_repin = cached.is_repin;
+          if (cached.root_pin_id) p.metadata.root_pin_id = cached.root_pin_id;
+          if (typeof cached.root_age_verified === 'boolean') p.metadata.root_age_verified = cached.root_age_verified;
+        }
+      }
+      return false;
+    });
     if (topToEnrich.length > 0) {
       const enrichSem = new Semaphore(5);
       await Promise.allSettled(topToEnrich.map((p) => enrichSem.run(async () => {
         try {
-          const detail = await fetchPinFromPinterest(p.pin_id, cookie);
-          const scraped = detail?.pin || detail;
-          if (scraped && (scraped.pin_id || scraped.id || scraped.title || scraped.saves !== undefined)) {
+          const detail = await fetchPinHybrid(p.pin_id);
+          if (detail?.ok === false) return;
+          const scraped = detail?.pin || detail?.data || detail;
+          if (scraped && (scraped.pin_id || scraped.id || scraped.title || scraped.saves !== undefined || scraped.save_count !== undefined)) {
             p.crawled_at = new Date().toISOString();
             p.was_live_scraped = true;
+            if (p.metadata) {
+              p.metadata.deep_dna_checked_at = p.crawled_at;
+            }
             const rawEnrichedSaves = scraped.saves ?? scraped.save_count;
             const enrichedSavesNum = rawEnrichedSaves != null ? Number(rawEnrichedSaves) : null;
             const enrichedSaves = (enrichedSavesNum !== null && Number.isFinite(enrichedSavesNum) && enrichedSavesNum >= 0) ? enrichedSavesNum : null;
@@ -925,9 +1033,36 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
             if (Array.isArray(scraped.visual_annotations) && scraped.visual_annotations.length > 0) {
               p.visual_annotations = scraped.visual_annotations;
             }
+            if (typeof scraped.is_repin === 'boolean') {
+              p.is_repin = scraped.is_repin;
+              p.has_explicit_repin_flag = scraped.has_explicit_repin_flag ?? true;
+            }
+            if (scraped.root_pin_id) {
+              p.root_pin_id = scraped.root_pin_id;
+            }
+            if (typeof scraped.root_age_verified === 'boolean') {
+              p.root_age_verified = scraped.root_age_verified;
+            }
+            if (scraped.origin_pinner) {
+              p.origin_pinner = scraped.origin_pinner;
+              const originUser = typeof scraped.origin_pinner === 'string'
+                ? scraped.origin_pinner
+                : (scraped.origin_pinner?.username || '');
+              if (originUser) p.origin_creator_username = originUser;
+            }
             if (p.metadata) {
               p.metadata.is_deep_hydrated = true;
               p.metadata.share_count = enrichedShares;
+              if (typeof scraped.is_repin === 'boolean') p.metadata.is_repin = scraped.is_repin;
+              if (scraped.root_pin_id) p.metadata.root_pin_id = scraped.root_pin_id;
+              if (typeof scraped.root_age_verified === 'boolean') p.metadata.root_age_verified = scraped.root_age_verified;
+              if (scraped.origin_pinner) {
+                p.metadata.origin_pinner = scraped.origin_pinner;
+                const originUser = typeof scraped.origin_pinner === 'string'
+                  ? scraped.origin_pinner
+                  : (scraped.origin_pinner?.username || '');
+                if (originUser) p.metadata.origin_creator_username = originUser;
+              }
               if (scraped.alt_text || scraped.seo_alt_text) {
                 const altStr = scraped.alt_text || scraped.seo_alt_text;
                 p.alt_text = altStr;
@@ -975,12 +1110,14 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
               const newVel = calculateDailyVelocity({
                 currentSaves: p.save_count,
                 baselineSaves: baseSavesNum,
+                prevIsHydrated: Boolean(baseEntry.is_hydrated),
                 currentRepins: p.repin_count,
                 baselineRepins: baseRepinsNum,
                 repinCount: p.repin_count,
                 currentDate: new Date(),
                 baselineDate: baseDateRaw,
                 createdAt: p.created_at_pinterest || null,
+                pinCreatedAt: p.created_at_pinterest || null,
                 maxCap: 25000
               });
               p.daily_save_velocity = newVel;
@@ -988,8 +1125,9 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
                 const baseDateStr = baseDateRaw instanceof Date && !isNaN(baseDateRaw) ? baseDateRaw.toISOString().slice(0, 10) : null;
                 const gapDays = baseDateStr ? Math.max(1, Math.round((new Date(new Date().toISOString().slice(0, 10) + 'T00:00:00Z').getTime() - new Date(baseDateStr + 'T00:00:00Z').getTime()) / 86400000)) : 1;
                 const repinJump = isRepinHydrationJump(
-                  { save_count: baseSavesNum, repin_count: baseRepinsNum },
-                  { save_count: p.save_count, repin_count: p.repin_count }
+                  { save_count: baseSavesNum, repin_count: baseRepinsNum, is_hydrated: Boolean(baseEntry.is_hydrated) },
+                  { save_count: p.save_count, repin_count: p.repin_count },
+                  { prevIsHydrated: Boolean(baseEntry.is_hydrated), elapsedDays: gapDays, pinCreatedAt: p.created_at_pinterest || null, currentDate: new Date() }
                 );
                 const computedRepinDelta = repinJump ? 0 : Math.round(Math.max(0, p.repin_count - baseRepinsNum) / gapDays);
                 p.delta_repins_24h = computedRepinDelta;
