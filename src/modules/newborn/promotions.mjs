@@ -21,7 +21,7 @@ import {
   normalizeFolderLinkKeyword
 } from '../keywords/campaign-enrollment.mjs';
 import { invalidateFolderCache, invalidateGlobalPulseCache } from '../../lib/cache-registry.mjs';
-import { bulkCreateClusterSeedsService } from '../cluster/service.mjs';
+import { bulkCreateClusterSeedsService } from '../related-pins/seed-writer.mjs';
 import { normalizePinterestUsername, isDeadZeroOrOneCreator } from '../../domain/normalizers.mjs';
 import {
   DEFAULT_WORKSPACE_ID,

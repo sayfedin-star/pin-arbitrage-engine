@@ -69,7 +69,6 @@ import {
   getNewbornOverview,
   listNewbornCandidates,
   getNewbornCandidateDossier,
-  listNewbornDailyAnchors,
   updateNewbornCandidateStage
 } from '../src/modules/newborn/queries.mjs';
 import {
@@ -80,23 +79,17 @@ import {
   getFolder,
   listFolderCreatorsWithDiscovery
 } from '../src/modules/keywords/folders-crud.mjs';
-import { handlePinsRoutes } from '../src/routes/pins.mjs';
-import { buildCanonicalCacheKey } from '../src/http/security-and-response.mjs';
 import {
   deepMergePlain,
   buildHuntOverridesFromBody,
   computeEstimatedPinBudget,
   resolveExecutionMode
-} from '../src/routes/newborn.mjs';
-import { createMockSql } from './helpers/mock-harness.mjs';
-
-function makeJsonResponse(payload, status = 200) {
-  return { status, payload };
-}
-
-function makeMethodNotAllowed(allowed = 'GET, OPTIONS') {
-  return { status: 405, payload: { error: 'METHOD_NOT_ALLOWED', allowed } };
-}
+} from '../src/routes/newborn-helpers.mjs';
+import {
+  TEST_API_KEY,
+  createMockSql,
+  makeTestApp
+} from './helpers/mock-harness.mjs';
 
 describe('06. Newborn Settings, Schedule Evaluation, Qualification & Surfaces', () => {
   it('enforces defaults, max_pin_age_days alias, exact automation schedule due/not-due evaluation, extraction targets, and candidate scoring', () => {
@@ -331,6 +324,12 @@ describe('06. Composite-PK Workspace Isolation & V4 Promotions (Zero newborn_dai
     assert.equal(queryVals.some((v) => typeof v === 'number' && Number.isNaN(v)), false, 'NaN must never be bound into SQL');
 
     const sql = createMockSql((q) => {
+      if (q.includes('FROM workspaces w')) {
+        return [
+          { id: 1, name: 'Default Workspace', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: 0 },
+          { id: 2, name: 'Workspace 2', slug: 'ws-2', icon: 'flame', is_default: false, campaign_count: 0 }
+        ];
+      }
       if (q.includes('AS owned') || q.includes('other_workspace_count')) {
         return [{ owned: true, other_workspace_count: 0 }];
       }
@@ -394,12 +393,10 @@ describe('06. Composite-PK Workspace Isolation & V4 Promotions (Zero newborn_dai
     assert.equal(standalonePromo.ok, true);
     assert.ok(sql.calls.some((c) => c.sql.includes('INSERT INTO workspace_watchlist') && c.sql.includes('workspace_id') && c.values.includes(2)));
 
-    // Overview, Dossier, Daily Anchors, Stage transition
+    // Overview, Dossier, Stage transition
     await getNewbornOverview(sql, {}, { workspaceId: 2, folderId: 13 });
     const dossier = await getNewbornCandidateDossier(sql, '91000000000001', { workspaceId: 2 });
     assert.equal(dossier.candidate.pin_id, '91000000000001');
-    const anchors = await listNewbornDailyAnchors(sql, { workspaceId: 2, folderId: 13, activeOnly: true });
-    assert.equal(anchors.length, 1);
     await updateNewbornCandidateStage(sql, ['91000000000001'], 'discarded', { workspaceId: 2 });
 
     // Folders CRUD newborn_candidates reads
@@ -407,24 +404,18 @@ describe('06. Composite-PK Workspace Isolation & V4 Promotions (Zero newborn_dai
     await getFolder(sql, 13, { workspaceId: 2 });
     await listFolderCreatorsWithDiscovery(sql, 13, { workspaceId: 2 });
 
-    // DELETE /api/pins/:id
-    const delRes = await handlePinsRoutes({
-      pathname: '/api/pins/91000000000001',
-      method: 'DELETE',
-      request: {},
-      searchParams: new URLSearchParams(),
-      env: {},
-      ctx: null,
-      sql,
-      workspaceId: 2,
-      isValidPinId: (id) => /^\d{6,30}$/.test(String(id || '')),
-      jsonResponse: makeJsonResponse,
-      methodNotAllowedResponse: makeMethodNotAllowed,
-      invalidateEdgeCache: async () => {},
-      buildCanonicalCacheKey,
-      redactSecrets: (s) => s
-    });
-    assert.equal(delRes.status, 200);
+    // DELETE /api/pins/:id via Fastify inject
+    const app = makeTestApp({ sql });
+    try {
+      const delRes = await app.inject({
+        method: 'DELETE',
+        url: '/api/pins/91000000000001',
+        headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2' }
+      });
+      assert.equal(delRes.statusCode, 200);
+    } finally {
+      await app.close();
+    }
 
     // Zero runtime queries may reference retired newborn_daily_anchors
     const anchorHits = sql.calls.filter((c) => c.sql.toLowerCase().includes('newborn_daily_anchors'));

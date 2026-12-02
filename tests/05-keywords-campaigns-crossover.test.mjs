@@ -6,7 +6,7 @@
  * campaign folders CRUD, pruning & crossover accounting parity, workspace-scoped
  * cache eviction, cluster seed IDORs + Snowflake validation + ascending UNNEST,
  * campaign tracked pins / graph seeds isolation, typeahead & visual lens caching,
- * batch global saves rate limiting (cf-connecting-ip / socket fallback), and
+ * batch global saves rate limiting (trusted request.ip / socket fallback), and
  * multi-entity autocomplete.
  */
 
@@ -60,14 +60,7 @@ import {
   getOrFetchVisualSearchMatches,
   getCachedVisualSearchMatches
 } from '../src/modules/keywords/visual-lens-cache.mjs';
-import { handleKeywordsRoutes } from '../src/routes/keywords.mjs';
-import { handleFoldersRoutes } from '../src/routes/folders.mjs';
-import { handleClusterRoutes } from '../src/routes/cluster.mjs';
-import {
-  createClusterSeedService,
-  bulkCreateClusterSeedsService,
-  bulkDeleteClusterSeedsService
-} from '../src/modules/cluster/service.mjs';
+import { bulkCreateClusterSeedsService } from '../src/modules/related-pins/seed-writer.mjs';
 import {
   listCampaignTrackedPins,
   addCampaignTrackedPins,
@@ -89,16 +82,12 @@ import {
   verifySameOriginBrowserOrApiRequest,
   enforceBatchGlobalSavesRateLimit
 } from '../src/routes/urls-global-saves.mjs';
-import { buildCanonicalCacheKey } from '../src/http/security-and-response.mjs';
-import { createMockSql, withMockedGlobalFetch } from './helpers/mock-harness.mjs';
-
-function makeJsonResponse(payload, status = 200) {
-  return { status, payload };
-}
-
-function makeMethodNotAllowed(allowed = 'GET, OPTIONS') {
-  return { status: 405, payload: { error: 'METHOD_NOT_ALLOWED', allowed } };
-}
+import {
+  TEST_API_KEY,
+  createMockSql,
+  makeTestApp,
+  withMockedGlobalFetch
+} from './helpers/mock-harness.mjs';
 
 describe('05. Keyword Quotas, SERP Analytics, Typeahead & Visual Lens Cache', () => {
   it('computes SERP quotas, median velocity, null-safe opportunity score, country allowlist, and vacuum scores', () => {
@@ -366,35 +355,42 @@ describe('05. Shared-Keyword / SERP-Tombstone 409 Guards & Cluster Seed Tenant I
 
     // POST /api/keywords/sync with WS2 lacking a folder -> 400
     const noFolderSql = createMockSql((q, vals) => {
+      if (q.includes('FROM workspaces w')) {
+        return [
+          { id: 1, name: 'Default Workspace', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: 0 },
+          { id: 2, name: 'Workspace 2', slug: 'ws-2', icon: 'flame', is_default: false, campaign_count: 0 }
+        ];
+      }
       if (q.includes('FROM tracked_keywords tk') && q.includes('kf.workspace_id =')) {
         return Number(vals[vals.length - 1]) === 1 ? [{ id: 101, keyword: 'ws1 soup' }] : [];
       }
       return [];
     });
-    const syncWs2Res = await handleKeywordsRoutes({
-      pathname: '/api/keywords/sync',
-      method: 'POST',
-      request: { headers: new Headers(), json: async () => ({ slug: 'ws1-soup' }) },
-      searchParams: new URLSearchParams(),
-      env: {},
-      ctx: null,
-      sql: noFolderSql,
-      workspaceId: 2,
-      jsonResponse: makeJsonResponse,
-      methodNotAllowedResponse: makeMethodNotAllowed,
-      clampLimit: (v, d) => Number(v) || d,
-      buildCanonicalCacheKey,
-      getCachedOrFetch: async (_k, fn) => fn(),
-      invalidateEdgeCache: async () => {},
-      safeWaitUntil: () => {},
-      isValidPinId: () => true,
-      tripPinterestCircuitBreaker: () => {},
-      redactSecrets: (s) => s
-    });
-    assert.equal(syncWs2Res.status, 400);
+    const noFolderApp = makeTestApp({ sql: noFolderSql });
+    try {
+      const syncWs2Res = await noFolderApp.inject({
+        method: 'POST',
+        url: '/api/keywords/sync',
+        headers: {
+          'x-api-key': TEST_API_KEY,
+          'x-workspace-id': '2',
+          'content-type': 'application/json'
+        },
+        payload: { slug: 'ws1-soup' }
+      });
+      assert.equal(syncWs2Res.statusCode, 400);
+    } finally {
+      await noFolderApp.close();
+    }
 
-    // B2: apply_to_all excludes shared keywords; updateKeywordSettings & /api/keywords/toggle return 409 KEYWORD_SHARED
+    // B2: apply_to_all excludes shared keywords; updateKeywordSettings & /api/keywords/status return 409 KEYWORD_SHARED (while retired /api/keywords/toggle returns 404)
     const b2Sql = createMockSql((q) => {
+      if (q.includes('FROM workspaces w')) {
+        return [
+          { id: 1, name: 'Default Workspace', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: 0 },
+          { id: 2, name: 'Workspace 2', slug: 'ws-2', icon: 'flame', is_default: false, campaign_count: 0 }
+        ];
+      }
       if (q.includes('FROM app_settings') || q.includes('FROM workspace_settings')) return [];
       if (q.includes('other_workspace_count')) return [{ owned: true, other_workspace_count: 1 }];
       if (q.includes('FROM keyword_serp_positions')) return [{ pin_id: '123456789012' }];
@@ -411,56 +407,52 @@ describe('05. Shared-Keyword / SERP-Tombstone 409 Guards & Cluster Seed Tenant I
       (err) => err?.status === 409 && err?.code === 'KEYWORD_SHARED'
     );
 
-    const toggleSharedRes = await handleKeywordsRoutes({
-      pathname: '/api/keywords/toggle',
-      method: 'POST',
-      request: { headers: new Headers(), json: async () => ({ id: 101, is_active: false }) },
-      searchParams: new URLSearchParams(),
-      env: {},
-      ctx: null,
-      sql: b2Sql,
-      workspaceId: 1,
-      jsonResponse: makeJsonResponse,
-      methodNotAllowedResponse: makeMethodNotAllowed,
-      clampLimit: (v, d) => Number(v) || d,
-      buildCanonicalCacheKey,
-      getCachedOrFetch: async (_k, fn) => fn(),
-      invalidateEdgeCache: async () => {},
-      safeWaitUntil: () => {},
-      isValidPinId: () => true,
-      tripPinterestCircuitBreaker: () => {},
-      redactSecrets: (s) => s
-    });
-    assert.equal(toggleSharedRes.status, 409);
-    assert.equal(toggleSharedRes.payload.error, 'KEYWORD_SHARED');
+    const b2App = makeTestApp({ sql: b2Sql });
+    try {
+      const retiredToggleRes = await b2App.inject({
+        method: 'POST',
+        url: '/api/keywords/toggle',
+        headers: {
+          'x-api-key': TEST_API_KEY,
+          'x-workspace-id': '1',
+          'content-type': 'application/json'
+        },
+        payload: { id: 101, is_active: false }
+      });
+      assert.equal(retiredToggleRes.statusCode, 404, 'Retired POST /api/keywords/toggle must return 404');
 
-    // SERP tombstone 409 on direct service, DELETE /api/keywords/:id/pins/:pinId, and POST /api/folders/:id/prune-pins
-    await assert.rejects(
-      () => ignoreAndRemoveSerpPin(b2Sql, { keywordId: 101, pinId: '1098245059167667976', workspaceId: 1 }),
-      (err) => err?.status === 409 && err?.code === 'SERP_TOMBSTONE_SHARED'
-    );
+      const statusSharedRes = await b2App.inject({
+        method: 'POST',
+        url: '/api/keywords/status',
+        headers: {
+          'x-api-key': TEST_API_KEY,
+          'x-workspace-id': '1',
+          'content-type': 'application/json'
+        },
+        payload: { id: 101, is_active: false }
+      });
+      assert.equal(statusSharedRes.statusCode, 409);
+      assert.equal(statusSharedRes.json().error, 'KEYWORD_SHARED');
 
-    const delSerp409 = await handleKeywordsRoutes({
-      pathname: '/api/keywords/44/pins/123456789012',
-      method: 'DELETE',
-      request: { json: async () => ({}) },
-      searchParams: new URLSearchParams(),
-      env: {},
-      ctx: {},
-      sql: b2Sql,
-      workspaceId: 2,
-      jsonResponse: makeJsonResponse,
-      methodNotAllowedResponse: makeMethodNotAllowed,
-      invalidateEdgeCache: async () => {},
-      buildCanonicalCacheKey: () => 'k',
-      getCachedOrFetch: async (_k, fn) => fn(),
-      clampLimit: (v, d) => Number(v) || d,
-      isValidPinId: (id) => /^\d{10,30}$/.test(String(id || '')),
-      safeWaitUntil: () => {},
-      redactSecrets: (s) => s
-    });
-    assert.equal(delSerp409.status, 409);
-    assert.equal(delSerp409.payload.error, 'SERP_TOMBSTONE_SHARED');
+      // SERP tombstone 409 on direct service, DELETE /api/keywords/:id/pins/:pinId, and POST /api/folders/:id/prune-pins
+      await assert.rejects(
+        () => ignoreAndRemoveSerpPin(b2Sql, { keywordId: 101, pinId: '1098245059167667976', workspaceId: 1 }),
+        (err) => err?.status === 409 && err?.code === 'SERP_TOMBSTONE_SHARED'
+      );
+
+      const delSerp409 = await b2App.inject({
+        method: 'DELETE',
+        url: '/api/keywords/44/pins/123456789012',
+        headers: {
+          'x-api-key': TEST_API_KEY,
+          'x-workspace-id': '2'
+        }
+      });
+      assert.equal(delSerp409.statusCode, 409);
+      assert.equal(delSerp409.json().error, 'SERP_TOMBSTONE_SHARED');
+    } finally {
+      await b2App.close();
+    }
 
     // pruneFolderPins forwards workspaceId=3 into assertKeywordInWorkspace
     const kwWorkspaceChecks = [];
@@ -482,26 +474,34 @@ describe('05. Shared-Keyword / SERP-Tombstone 409 Guards & Cluster Seed Tenant I
 
     // POST /api/folders/7/prune-pins surfaces 409 SERP_TOMBSTONE_SHARED
     const sharedFolderPruneSql = createMockSql((q) => {
+      if (q.includes('FROM workspaces w')) {
+        return [
+          { id: 1, name: 'Default Workspace', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: 0 },
+          { id: 2, name: 'Workspace 2', slug: 'ws-2', icon: 'flame', is_default: false, campaign_count: 0 }
+        ];
+      }
       if (/FROM keyword_folders/i.test(q)) return [{ id: 7, name: 'Shared Folder', workspace_id: 2, metadata: {} }];
       if (/FROM keyword_folder_items i/i.test(q)) return [{ keyword_id: 10, pin_id: '900100200300' }];
       if (/BOOL_OR\(kf\.workspace_id/i.test(q)) return [{ owned: true, other_workspace_count: 1 }];
       return [];
     });
-    const folderPruneConflict = await handleFoldersRoutes({
-      pathname: '/api/folders/7/prune-pins',
-      method: 'POST',
-      request: { json: async () => ({ dry_run: false, max_saves: 0 }) },
-      searchParams: new URLSearchParams(),
-      env: {},
-      ctx: null,
-      sql: sharedFolderPruneSql,
-      workspaceId: 2,
-      jsonResponse: makeJsonResponse,
-      methodNotAllowedResponse: makeMethodNotAllowed,
-      invalidateEdgeCache: async () => {}
-    });
-    assert.equal(folderPruneConflict.status, 409);
-    assert.equal(folderPruneConflict.payload.error, 'SERP_TOMBSTONE_SHARED');
+    const folderPruneApp = makeTestApp({ sql: sharedFolderPruneSql });
+    try {
+      const folderPruneConflict = await folderPruneApp.inject({
+        method: 'POST',
+        url: '/api/folders/7/prune-pins',
+        headers: {
+          'x-api-key': TEST_API_KEY,
+          'x-workspace-id': '2',
+          'content-type': 'application/json'
+        },
+        payload: { dry_run: false, max_saves: 0 }
+      });
+      assert.equal(folderPruneConflict.statusCode, 409);
+      assert.equal(folderPruneConflict.json().error, 'SERP_TOMBSTONE_SHARED');
+    } finally {
+      await folderPruneApp.close();
+    }
   });
 
   it('scopes keyword_ignored_pins with all-workspaces tombstone guard in crawlKeywordSERP and kip.workspace_id = kfi.workspace_id across all 4 folder consolidation queries in keyword-fleet (P1-2)', async () => {
@@ -665,101 +665,30 @@ describe('05. Shared-Keyword / SERP-Tombstone 409 Guards & Cluster Seed Tenant I
     }
   });
 
-  it('enforces B4/B5 cluster seed IDORs, fail-closed bulk delete, Snowflake validation, UMP stub ordering, and ascending-sorted UNNEST', async () => {
-    const b4Sql = createMockSql((q, vals) => {
-      if (q.includes('FROM campaign_pin_graph_seeds') && q.includes('BOOL_OR(workspace_id =')) {
-        const wid = Number(vals[0]);
-        return wid === 1
-          ? [{ owned: true, other_workspace_count: 0 }]
-          : [{ owned: false, other_workspace_count: 1 }];
-      }
-      if (q.includes('FROM keyword_folders') && q.includes('WHERE id =')) {
-        const [fid, wid] = vals;
-        return Number(fid) === 13 && Number(wid) === 1 ? [{ id: 13, workspace_id: 1, name: 'WS1 Folder' }] : [];
-      }
-      if (q.includes('INSERT INTO cluster_seeds')) {
-        return [{ pin_id: '555000000001', label: 'WS1 Seed', is_competitor: true, last_crawled_at: null }];
-      }
-      return [];
-    });
-    const makeClusterCtx = (pathname, body, workspaceId) => ({
-      pathname,
-      method: 'POST',
-      request: { headers: new Headers(), json: async () => body },
-      searchParams: new URLSearchParams(),
-      env: {},
-      ctx: null,
-      sql: b4Sql,
-      workspaceId,
-      jsonResponse: makeJsonResponse,
-      methodNotAllowedResponse: makeMethodNotAllowed,
-      clampLimit: (v, d) => Number(v) || d,
-      buildCanonicalCacheKey,
-      getCachedOrFetch: async (_k, fn) => fn(),
-      invalidateEdgeCache: async () => {},
-      safeWaitUntil: () => {},
-      isValidPinId: (id) => /^\d{6,30}$/.test(String(id || ''))
-    });
-
-    assert.equal((await handleClusterRoutes(makeClusterCtx('/api/candidates/delete', { candidate_pin_ids: ['1234567890'] }, 2))).status, 400);
-    assert.equal((await handleClusterRoutes(makeClusterCtx('/api/candidates/delete', { seed_pin_id: '555000000001', candidate_pin_ids: ['1234567890'] }, 2))).status, 404);
-    assert.equal((await handleClusterRoutes(makeClusterCtx('/api/candidates/delete', { seed_pin_id: '555000000001', candidate_pin_ids: ['1234567890'] }, 1))).status, 200);
-    assert.equal((await handleClusterRoutes(makeClusterCtx('/api/seeds/import-raw-json', { seed_pin_id: '555000000001', raw_json: {} }, 2))).status, 404);
-    assert.equal((await handleClusterRoutes(makeClusterCtx('/api/workflow/trigger', {}, 1))).status, 400);
-    assert.equal((await handleClusterRoutes(makeClusterCtx('/api/workflow/trigger', { seed_pin_id: '555000000001' }, 2))).status, 404);
-
-    assert.equal((await handleClusterRoutes(makeClusterCtx('/api/seeds', { pin_id: '555000000001', label: 'A' }, 1))).status, 400);
-    assert.equal((await handleClusterRoutes(makeClusterCtx('/api/seeds', { pin_id: '123', folder_id: 13 }, 1))).status, 400);
-    assert.equal((await handleClusterRoutes(makeClusterCtx('/api/seeds', { pin_id: '555000000001', label: 'A', folder_id: 13 }, 2))).status, 404);
-    const createdSeedRes = await handleClusterRoutes(makeClusterCtx('/api/seeds', { pin_id: '555000000001', label: 'WS1 Seed', folder_id: 13 }, 1));
-    assert.equal(createdSeedRes.status, 201);
-    assert.ok(b4Sql.calls.some((c) => c.sql.includes('INSERT INTO cluster_seeds') && c.sql.includes('WHERE NOT EXISTS') && c.sql.includes('cpgs.workspace_id <>')));
-    assert.ok(b4Sql.calls.some((c) => c.sql.includes('INSERT INTO campaign_pin_graph_seeds') && c.values.includes(13) && c.values.includes(1)));
-    assert.equal((await handleClusterRoutes(makeClusterCtx('/api/seeds/bulk', { pin_ids: ['555000000001'] }, 1))).status, 400);
-    assert.equal((await handleClusterRoutes(makeClusterCtx('/api/seeds/bulk', { pin_ids: ['123', 'abc'], folder_id: 13 }, 1))).status, 400);
-
-    // B5: bulkDeleteClusterSeedsService fails closed on DB error before DELETE FROM cluster_seeds
-    const b5ErrSql = createMockSql((q) => {
-      if (q.includes('SELECT DISTINCT seed_pin_id') && q.includes('WHERE workspace_id =')) {
-        return [{ seed_pin_id: '555000000001' }];
-      }
-      if (q.includes('SELECT DISTINCT seed_pin_id') && !q.includes('WHERE workspace_id =')) {
-        throw new Error('SIMULATED_PG_CONNECTION_DROP');
-      }
-      return [];
-    });
-    await assert.rejects(
-      () => bulkDeleteClusterSeedsService(b5ErrSql, { pinIds: ['555000000001'], purgeDatabase: true, workspaceId: 1 }),
-      /SIMULATED_PG_CONNECTION_DROP/
-    );
-    assert.equal(b5ErrSql.calls.some((c) => c.sql.includes('DELETE FROM cluster_seeds')), false);
-
-    // UMP stub inserted before campaign_pin_graph_seeds + ascending deduplicated UNNEST pin_ids
+  it('enforces bulkCreateClusterSeedsService workspace ownership guard, UMP stub ordering before campaign_pin_graph_seeds, and ascending-sorted deduplicated UNNEST', async () => {
+    // 1. UMP stub inserted before campaign_pin_graph_seeds + ascending deduplicated UNNEST + WHERE NOT EXISTS cross-workspace guard
     const seedOps = [];
     const seedSql = createMockSql((q, vals) => {
-      if (/FROM keyword_folders\b/i.test(q)) return [{ id: 7, workspace_id: 1 }];
+      if (/INSERT INTO cluster_seeds/i.test(q)) {
+        seedOps.push({ table: 'cluster_seeds', sql: q, vals });
+        return [
+          { pin_id: '111111111111', label: 'A', is_competitor: false, last_crawled_at: null },
+          { pin_id: '555555555555', label: 'M', is_competitor: false, last_crawled_at: null },
+          { pin_id: '999999999999', label: 'Z', is_competitor: false, last_crawled_at: null }
+        ];
+      }
       if (/INSERT INTO universal_master_pins/i.test(q)) {
-        seedOps.push({ table: 'universal_master_pins', vals });
-        return [{ pin_id: vals[0] }];
+        seedOps.push({ table: 'universal_master_pins', sql: q, vals });
+        return [];
       }
       if (/INSERT INTO campaign_pin_graph_seeds/i.test(q)) {
-        seedOps.push({ table: 'campaign_pin_graph_seeds', vals });
-        return [{ id: 1, folder_id: 7, seed_pin_id: '987654321012', crawl_depth: 1 }];
+        seedOps.push({ table: 'campaign_pin_graph_seeds', sql: q, vals });
+        return [];
       }
       return [];
     });
-    await createClusterSeedService(seedSql, {
-      pinId: '987654321012',
-      label: 'Seed A',
-      isCompetitor: false,
-      folderId: 7,
-      workspaceId: 1
-    });
-    assert.equal(seedOps[0].table, 'universal_master_pins');
-    assert.equal(seedOps[1].table, 'campaign_pin_graph_seeds');
 
-    seedOps.length = 0;
-    await bulkCreateClusterSeedsService(
+    const created = await bulkCreateClusterSeedsService(
       seedSql,
       [
         { pin_id: '999999999999', label: 'Z', is_competitor: false },
@@ -769,10 +698,44 @@ describe('05. Shared-Keyword / SERP-Tombstone 409 Guards & Cluster Seed Tenant I
       ],
       { folderId: 7, workspaceId: 1 }
     );
-    assert.equal(seedOps[0].table, 'universal_master_pins');
-    assert.equal(seedOps[1].table, 'campaign_pin_graph_seeds');
-    assert.deepEqual(seedOps[0].vals[0], ['111111111111', '555555555555', '999999999999']);
-    assert.deepEqual(seedOps[1].vals[2], ['111111111111', '555555555555', '999999999999']);
+    assert.equal(created.length, 3);
+    assert.equal(seedOps[0].table, 'cluster_seeds');
+    assert.ok(
+      seedOps[0].sql.includes('WHERE NOT EXISTS') && seedOps[0].sql.includes('cpgs.workspace_id <>'),
+      'cluster_seeds upsert must preserve cross-workspace WHERE NOT EXISTS ownership guard'
+    );
+    assert.equal(seedOps[1].table, 'universal_master_pins');
+    assert.ok(
+      seedOps[1].sql.includes('first_discovered_pillar') &&
+      seedOps[1].sql.includes('first_discovered_at') &&
+      seedOps[1].sql.includes('last_scraped_at'),
+      'universal_master_pins stub must use valid columns'
+    );
+    assert.equal(seedOps[2].table, 'campaign_pin_graph_seeds');
+    assert.deepEqual(seedOps[1].vals[0], ['111111111111', '555555555555', '999999999999']);
+    assert.deepEqual(seedOps[2].vals[2], ['111111111111', '555555555555', '999999999999']);
+    assert.equal(seedOps[2].vals[0], 7);
+    assert.equal(seedOps[2].vals[1], 1);
+
+    // 2. When a seed already belongs to another workspace (0 rows returned by guarded upsert), falls back to SELECT existing rows
+    const sharedSeedSql = createMockSql((q) => {
+      if (/INSERT INTO cluster_seeds/i.test(q)) return [];
+      if (/SELECT pin_id, label, is_competitor, last_crawled_at/i.test(q) && /FROM cluster_seeds/i.test(q)) {
+        return [{ pin_id: '555000000001', label: 'WS1 Existing Seed', is_competitor: true, last_crawled_at: null }];
+      }
+      return [];
+    });
+    const sharedOut = await bulkCreateClusterSeedsService(
+      sharedSeedSql,
+      [{ pin_id: '555000000001', label: 'WS2 Attempted Overwrite', is_competitor: false }],
+      { folderId: 13, workspaceId: 2 }
+    );
+    assert.equal(sharedOut.length, 1);
+    assert.equal(sharedOut[0].label, 'WS1 Existing Seed');
+    assert.ok(
+      sharedSeedSql.calls.some((c) => c.sql.includes('INSERT INTO campaign_pin_graph_seeds') && c.values.includes(13) && c.values.includes(2)),
+      'Must still link campaign_pin_graph_seeds for caller workspace/folder'
+    );
   });
 });
 
@@ -798,7 +761,7 @@ describe('05. Multi-Entity Autocomplete & Batch Global Saves Rate Limiter', () =
     assert.equal(out.counts.folders, 1);
   });
 
-  it('rejects forged API keys and buckets batch-global-saves rate limits on cf-connecting-ip / socket.remoteAddress ignoring spoofed X-Forwarded-For', () => {
+  it('rejects forged API keys and buckets batch-global-saves rate limits on trusted request.ip / socket.remoteAddress ignoring spoofed cf-connecting-ip & X-Forwarded-For', () => {
     assert.ok(BATCH_GLOBAL_SAVES_MAX_KEYS >= 20);
     _resetBatchGlobalSavesRateLimit();
 
@@ -814,6 +777,12 @@ describe('05. Multi-Entity Autocomplete & Batch Global Saves Rate Limiter', () =
     );
     assert.equal(validKeyCheck.allowed, true);
 
+    const sessionModeCheck = verifySameOriginBrowserOrApiRequest(
+      { authMode: 'session', url: '/api/urls/batch-global-saves', headers: new Headers() },
+      { NODE_ENV: 'production', API_SECRET_KEY: 'real-secret' }
+    );
+    assert.equal(sessionModeCheck.allowed, true);
+
     const sameOriginOk = verifySameOriginBrowserOrApiRequest(
       {
         headers: {
@@ -828,15 +797,16 @@ describe('05. Multi-Entity Autocomplete & Batch Global Saves Rate Limiter', () =
     );
     assert.equal(sameOriginOk.allowed, true);
 
+    // Trusted request.ip buckets cleanly and ignores spoofed cf-connecting-ip and X-Forwarded-For headers
     const now = 1_700_000_000_000;
     for (let i = 0; i < 3; i++) {
       const res = enforceBatchGlobalSavesRateLimit(
         {
-          ip: `10.0.0.${i}`,
+          ip: '203.0.113.5',
           socket: { remoteAddress: '127.0.0.1' },
           headers: new Headers({
-            'cf-connecting-ip': '203.0.113.5',
-            'x-forwarded-for': `198.51.100.${i}, 192.0.2.${i}`
+            'cf-connecting-ip': `198.51.100.${i + 1}`,
+            'x-forwarded-for': `192.0.2.${i + 1}`
           })
         },
         now + i,
@@ -845,28 +815,30 @@ describe('05. Multi-Entity Autocomplete & Batch Global Saves Rate Limiter', () =
       );
       assert.equal(res.limited, false);
     }
-    const spoofedXff = enforceBatchGlobalSavesRateLimit(
+    const spoofedCfHeader = enforceBatchGlobalSavesRateLimit(
       {
-        ip: '10.0.0.99',
+        ip: '203.0.113.5',
         socket: { remoteAddress: '127.0.0.1' },
         headers: new Headers({
-          'cf-connecting-ip': '203.0.113.5',
-          'x-forwarded-for': '198.51.100.99'
+          'cf-connecting-ip': '198.51.100.99',
+          'x-forwarded-for': '192.0.2.99'
         })
       },
       now + 10,
       3,
       50
     );
-    assert.equal(spoofedXff.limited, true, 'Same cf-connecting-ip with spoofed X-Forwarded-For must share one bucket');
+    assert.equal(spoofedCfHeader.limited, true, 'Same trusted request.ip must share one bucket ignoring spoofed cf-connecting-ip & X-Forwarded-For');
 
-    // Socket remoteAddress fallback ignores spoofed X-Forwarded-For and Fastify request.ip
+    // Socket remoteAddress fallback when request.ip is absent ignores spoofed cf-connecting-ip & X-Forwarded-For
     for (let i = 0; i < 3; i++) {
       enforceBatchGlobalSavesRateLimit(
         {
-          ip: `198.51.100.${i}`,
           socket: { remoteAddress: '192.0.2.42' },
-          headers: new Headers({ 'x-forwarded-for': `198.51.100.${i}` })
+          headers: new Headers({
+            'cf-connecting-ip': `198.51.100.${20 + i}`,
+            'x-forwarded-for': `198.51.100.${20 + i}`
+          })
         },
         now + 20 + i,
         3,
@@ -875,15 +847,17 @@ describe('05. Multi-Entity Autocomplete & Batch Global Saves Rate Limiter', () =
     }
     const socketBlocked = enforceBatchGlobalSavesRateLimit(
       {
-        ip: '198.51.100.250',
         socket: { remoteAddress: '192.0.2.42' },
-        headers: new Headers({ 'x-forwarded-for': '198.51.100.250' })
+        headers: new Headers({
+          'cf-connecting-ip': '198.51.100.250',
+          'x-forwarded-for': '198.51.100.250'
+        })
       },
       now + 30,
       3,
       50
     );
-    assert.equal(socketBlocked.limited, true, 'Socket remoteAddress fallback must ignore spoofed X-Forwarded-For');
+    assert.equal(socketBlocked.limited, true, 'Socket remoteAddress fallback must ignore spoofed cf-connecting-ip & X-Forwarded-For');
     assert.ok(_getBatchGlobalSavesRateStoreStats().size >= 2);
     _resetBatchGlobalSavesRateLimit();
   });

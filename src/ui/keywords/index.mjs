@@ -21,7 +21,6 @@ ${renderSharedDocumentHead({
   title: 'Keyword Intelligence & Velocity | Pinterest SERP Radar Studio',
   referrerPolicy: 'same-origin',
   includeThemeScript: true,
-  defaultTheme: 'light',
   extraStyleCss: '.table-sticky-header th { position: sticky; top: 0; z-index: 20; }',
   tailwindScriptHtml: `  <script>
     tailwind.config = {

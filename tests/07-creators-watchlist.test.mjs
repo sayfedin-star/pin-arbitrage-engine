@@ -8,7 +8,7 @@
  * numeric-prefix handle lookup (`'12tomatoes'`) + lowercase `'uploaded by user'`,
  * `GET /api/creators` WS2+ `503` fail-closed & `?folder_id=42` scoping,
  * `/quick-pulse`/`/deep-harvest`/`/audit-sweep` cross-workspace `404` & `pruned: true`
- * short-circuiting, Fastify `/api/competitors/*` -> `/api/creators/*` rewrite,
+ * short-circuiting, retired `/api/competitors/*` 404 vs canonical `/api/creators/*`,
  * `updateWatchlistItem` cross-workspace downgrade isolation, and `pruneOrphanCandidateGraphNodes`.
  */
 
@@ -48,8 +48,6 @@ import {
   updateCreatorPhase1Metadata,
   flushCreatorProfilesChunk
 } from '../scripts/creator-velocity-crawler.mjs';
-import { handleCreatorsRoutes } from '../src/routes/creators.mjs';
-import { buildCanonicalCacheKey } from '../src/http/security-and-response.mjs';
 import {
   normalizeCreatorHandle,
   isSameCreatorAccount,
@@ -67,14 +65,6 @@ import {
   createMockSql,
   makeTestApp
 } from './helpers/mock-harness.mjs';
-
-function makeJsonResponse(payload, status = 200) {
-  return { status, payload };
-}
-
-function makeMethodNotAllowed(allowed = 'GET, OPTIONS') {
-  return { status: 405, payload: { error: 'METHOD_NOT_ALLOWED', allowed } };
-}
 
 describe('07. Creator Pruning, Analytics Helpers, Qualification & Metadata Merge Guards', () => {
   it('prunes synced 0/0 & 1/1 dead creators with last_synced_at & multi-strike >= 2 while protecting own/system accounts', async () => {
@@ -299,6 +289,12 @@ describe('07. Creator Pruning, Analytics Helpers, Qualification & Metadata Merge
     };
     try {
       const makeForwardSql = () => createMockSql((q) => {
+        if (q.includes('FROM workspaces w')) {
+          return [
+            { id: 1, name: 'Default Workspace', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: 0 },
+            { id: 2, name: 'Workspace 2', slug: 'ws-2', icon: 'flame', is_default: false, campaign_count: 0 }
+          ];
+        }
         if (q.includes('FROM competitor_profiles')) {
           return [{
             id: 77,
@@ -355,27 +351,24 @@ describe('07. Creator Pruning, Analytics Helpers, Qualification & Metadata Merge
       assert.ok(deepSql.calls.some((c) => c.sql.includes('FROM folder_competitor_items') && c.values.includes(2)));
 
       const routeSyncSql = makeForwardSql();
-      const routeSyncRes = await handleCreatorsRoutes({
-        pathname: '/api/creators/sync-pins',
-        method: 'POST',
-        request: { headers: new Headers(), json: async () => ({ competitor_id: 77, username: 'ws2_creator', mode: 'daily', max_pages: 1 }) },
-        searchParams: new URLSearchParams(),
-        env: {},
-        ctx: null,
-        sql: routeSyncSql,
-        workspaceId: 2,
-        jsonResponse: makeJsonResponse,
-        methodNotAllowedResponse: makeMethodNotAllowed,
-        clampLimit: (v, d) => Number(v) || d,
-        buildCanonicalCacheKey,
-        getCachedOrFetch: async (_k, fn) => fn(),
-        invalidateEdgeCache: async () => {},
-        safeWaitUntil: () => {},
-        tripPinterestCircuitBreaker: () => {}
-      });
-      assert.ok(routeSyncRes.status === 200 || routeSyncRes.status === 400);
-      assert.ok(routeSyncSql.calls.some((c) => c.sql.includes('FROM workspace_settings') && c.values.includes(2)));
-      assert.ok(routeSyncSql.calls.some((c) => c.sql.includes('FROM folder_competitor_items') && c.values.includes(2)));
+      const routeSyncApp = makeTestApp({ sql: routeSyncSql });
+      try {
+        const routeSyncRes = await routeSyncApp.inject({
+          method: 'POST',
+          url: '/api/creators/sync-pins',
+          headers: {
+            'x-api-key': TEST_API_KEY,
+            'x-workspace-id': '2',
+            'content-type': 'application/json'
+          },
+          payload: { competitor_id: 77, username: 'ws2_creator', mode: 'daily', max_pages: 1 }
+        });
+        assert.ok(routeSyncRes.statusCode === 200 || routeSyncRes.statusCode === 400);
+        assert.ok(routeSyncSql.calls.some((c) => c.sql.includes('FROM workspace_settings') && c.values.includes(2)));
+        assert.ok(routeSyncSql.calls.some((c) => c.sql.includes('FROM folder_competitor_items') && c.values.includes(2)));
+      } finally {
+        await routeSyncApp.close();
+      }
     } finally {
       globalThis.fetch = origFetch;
     }
@@ -505,6 +498,12 @@ describe('07. Creator Hub Tenant IDOR Isolation, Pruned Short-Circuiting & Watch
 
     try {
       const foreignSql = createMockSql((q, vals) => {
+        if (q.includes('FROM workspaces w')) {
+          return [
+            { id: 1, name: 'Default Workspace', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: 0 },
+            { id: 2, name: 'Workspace 2', slug: 'ws-2', icon: 'flame', is_default: false, campaign_count: 0 }
+          ];
+        }
         if (q.includes('SELECT id, username, source_folder_id FROM competitor_profiles') || /FROM competitor_profiles/i.test(q)) {
           return [{ id: 77, username: 'ws1_only_creator', source_folder_id: 13 }];
         }
@@ -516,28 +515,22 @@ describe('07. Creator Hub Tenant IDOR Isolation, Pruned Short-Circuiting & Watch
         }
         return [];
       });
-      const baseCtx = {
-        method: 'POST',
-        searchParams: new URLSearchParams(),
-        env: {},
-        ctx: null,
-        sql: foreignSql,
-        workspaceId: 2,
-        jsonResponse: makeJsonResponse,
-        methodNotAllowedResponse: makeMethodNotAllowed,
-        clampLimit: (v, d) => Number(v) || d,
-        buildCanonicalCacheKey,
-        getCachedOrFetch: async (_k, fn) => fn(),
-        invalidateEdgeCache: async () => {},
-        safeWaitUntil: () => {},
-        tripPinterestCircuitBreaker: () => {}
-      };
 
-      assert.equal((await handleCreatorsRoutes({ ...baseCtx, pathname: '/api/creators/sync', request: { headers: new Headers(), json: async () => ({ username: 'ws1_only_creator' }) } })).status, 404);
-      assert.equal((await handleCreatorsRoutes({ ...baseCtx, pathname: '/api/creators/quick-pulse', request: { json: async () => ({ id: 77 }) } })).status, 404);
-      assert.equal((await handleCreatorsRoutes({ ...baseCtx, pathname: '/api/creators/deep-harvest', request: { json: async () => ({ id: 77 }) } })).status, 404);
-      assert.equal((await handleCreatorsRoutes({ ...baseCtx, pathname: '/api/creators/audit-sweep', request: { json: async () => ({ competitor_id: 77 }) } })).status, 404);
-      assert.equal((await handleCreatorsRoutes({ ...baseCtx, pathname: '/api/creators/audit-sweep', request: { json: async () => ({ competitor_ids: [77] }) } })).status, 404);
+      const foreignApp = makeTestApp({ sql: foreignSql });
+      try {
+        const ws2Headers = {
+          'x-api-key': TEST_API_KEY,
+          'x-workspace-id': '2',
+          'content-type': 'application/json'
+        };
+        assert.equal((await foreignApp.inject({ method: 'POST', url: '/api/creators/sync', headers: ws2Headers, payload: { username: 'ws1_only_creator' } })).statusCode, 404);
+        assert.equal((await foreignApp.inject({ method: 'POST', url: '/api/creators/quick-pulse', headers: ws2Headers, payload: { id: 77 } })).statusCode, 404);
+        assert.equal((await foreignApp.inject({ method: 'POST', url: '/api/creators/deep-harvest', headers: ws2Headers, payload: { id: 77 } })).statusCode, 404);
+        assert.equal((await foreignApp.inject({ method: 'POST', url: '/api/creators/audit-sweep', headers: ws2Headers, payload: { competitor_id: 77 } })).statusCode, 404);
+        assert.equal((await foreignApp.inject({ method: 'POST', url: '/api/creators/audit-sweep', headers: ws2Headers, payload: { competitor_ids: [77] } })).statusCode, 404);
+      } finally {
+        await foreignApp.close();
+      }
       assert.equal(outboundFetches, 0, 'Zero outbound Pinterest fetches may execute for cross-workspace rejected creators');
 
       // Shared dead (0,0) creator in syncCompetitorProfile, auditSweepCompetitor, quickPulseCreator, deepHarvestCreator, bulkPulseTrackFolderCreators
@@ -597,33 +590,37 @@ describe('07. Creator Hub Tenant IDOR Isolation, Pruned Short-Circuiting & Watch
 
     // GET /api/creators on WS2+ fails closed 503 on scope query error
     const failingWs2Sql = createMockSql((q) => {
+      if (q.includes('FROM workspaces w')) {
+        return [
+          { id: 1, name: 'Default Workspace', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: 0 },
+          { id: 2, name: 'Workspace 2', slug: 'ws-2', icon: 'flame', is_default: false, campaign_count: 0 }
+        ];
+      }
       if (/FROM workspace_watchlist|FROM folder_competitor_items|FROM keyword_folders/i.test(q)) {
         throw new Error('DB_SCOPE_QUERY_FAILED');
       }
       return [];
     });
-    const ws2ErrRes = await handleCreatorsRoutes({
-      pathname: '/api/creators',
-      method: 'GET',
-      request: { headers: {} },
-      searchParams: new URLSearchParams('limit=20'),
-      env: {},
-      ctx: {},
-      sql: failingWs2Sql,
-      workspaceId: 2,
-      jsonResponse: makeJsonResponse,
-      clampLimit: (v, d) => Number(v) || d,
-      buildCanonicalCacheKey: (_n, p) => JSON.stringify(p),
-      getCachedOrFetch: async (_k, fn) => fn(),
-      invalidateEdgeCache: async () => {},
-      safeWaitUntil: () => {},
-      tripPinterestCircuitBreaker: () => {},
-      redactSecrets: (s) => s
-    });
-    assert.equal(ws2ErrRes.status, 503);
+    const failingWs2App = makeTestApp({ sql: failingWs2Sql });
+    try {
+      const ws2ErrRes = await failingWs2App.inject({
+        method: 'GET',
+        url: '/api/creators?limit=20',
+        headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2' }
+      });
+      assert.equal(ws2ErrRes.statusCode, 503);
+    } finally {
+      await failingWs2App.close();
+    }
 
     // GET /api/creators?folder_id=42 scopes strictly to folder 42 in active workspace
     const folderScopedSql = createMockSql((q) => {
+      if (q.includes('FROM workspaces w')) {
+        return [
+          { id: 1, name: 'Default Workspace', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: 0 },
+          { id: 2, name: 'Workspace 2', slug: 'ws-2', icon: 'flame', is_default: false, campaign_count: 0 }
+        ];
+      }
       if (/FROM folder_competitor_items fci/i.test(q)) return [{ competitor_id: 31, handle: 'folder42_creator' }];
       if (/WITH ws_profiles AS/i.test(q)) {
         return [{ total_scoped_creators: 1, active_count: 1, paused_count: 0, competitor_count: 1, own_count: 0, total_audience: 5000, total_impressions: 9000, pins_tracked: 40 }];
@@ -633,27 +630,21 @@ describe('07. Creator Hub Tenant IDOR Isolation, Pruned Short-Circuiting & Watch
       }
       return [];
     });
-    const folderCreatorsRes = await handleCreatorsRoutes({
-      pathname: '/api/creators',
-      method: 'GET',
-      request: { headers: {} },
-      searchParams: new URLSearchParams('limit=60&workspace_scope=1&folder_id=42'),
-      env: {},
-      ctx: {},
-      sql: folderScopedSql,
-      workspaceId: 1,
-      jsonResponse: makeJsonResponse,
-      clampLimit: (v, d) => Number(v) || d,
-      buildCanonicalCacheKey: (_n, p) => JSON.stringify(p),
-      getCachedOrFetch: async (_k, fn) => fn(),
-      invalidateEdgeCache: async () => {},
-      safeWaitUntil: () => {},
-      tripPinterestCircuitBreaker: () => {}
-    });
-    assert.equal(folderCreatorsRes.status, 200);
-    assert.equal(folderCreatorsRes.payload.competitors.length, 1);
-    assert.equal(folderCreatorsRes.payload.competitors[0].username, 'folder42_creator');
-    assert.ok(folderScopedSql.calls.some((c) => /WHERE fci\.folder_id =/i.test(c.sql) && c.values.includes(42)));
+    const folderCreatorsApp = makeTestApp({ sql: folderScopedSql });
+    try {
+      const folderCreatorsRes = await folderCreatorsApp.inject({
+        method: 'GET',
+        url: '/api/creators?limit=60&workspace_scope=1&folder_id=42',
+        headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1' }
+      });
+      assert.equal(folderCreatorsRes.statusCode, 200);
+      const folderCreatorsPayload = folderCreatorsRes.json();
+      assert.equal(folderCreatorsPayload.competitors.length, 1);
+      assert.equal(folderCreatorsPayload.competitors[0].username, 'folder42_creator');
+      assert.ok(folderScopedSql.calls.some((c) => /WHERE fci\.folder_id =/i.test(c.sql) && c.values.includes(42)));
+    } finally {
+      await folderCreatorsApp.close();
+    }
   });
 
   it('syncs tracking_mode=full on upgrade and blocks WS2 metrics_only downgrade when WS1 tracks full catalog or links creator in a folder', async () => {
@@ -699,14 +690,17 @@ describe('07. Creator Hub Tenant IDOR Isolation, Pruned Short-Circuiting & Watch
     assert.equal(state.competitorTrackingMode, 'pulse_only', 'WS2 downgrade succeeds when no other workspace requires full tracking');
   });
 
-  it('rewrites /api/competitors/* to /api/creators/* via Fastify onRequest hook and isolates /api/watchlist', async () => {
+  it('retires /api/competitors/* (404), serves canonical /api/creators/rules (200), and isolates /api/watchlist', async () => {
     assert.equal(normalizeWatchlistEntityKey('creator', ' @TopChef '), 'topchef');
     assert.equal(normalizeWatchlistEntityKey('domain', 'https://www.YouTube.com/watch'), 'youtube.com');
     assert.equal(normalizeWatchlistEntityKey('pin', '123456789012345'), '123456789012345');
 
     const sql = createMockSql((q) => {
       if (q.includes('FROM workspaces')) {
-        return [{ id: 2, name: 'Food Niche', slug: 'food-niche', is_default: false }];
+        return [
+          { id: 1, name: 'Default Workspace', slug: 'default', is_default: true },
+          { id: 2, name: 'Food Niche', slug: 'food-niche', is_default: false }
+        ];
       }
       if (q.includes('FROM workspace_watchlist')) {
         return [{
@@ -730,13 +724,20 @@ describe('07. Creator Hub Tenant IDOR Isolation, Pruned Short-Circuiting & Watch
 
     const app = makeTestApp({ sql });
     try {
-      const legacyCreators = await app.inject({
+      const retiredCompetitors = await app.inject({
         method: 'GET',
         url: '/api/competitors/rules',
         headers: { 'x-api-key': TEST_API_KEY }
       });
-      assert.equal(legacyCreators.statusCode, 200);
-      assert.equal(legacyCreators.json().success, true);
+      assert.equal(retiredCompetitors.statusCode, 404, 'Retired /api/competitors/rules must return 404');
+
+      const canonicalCreators = await app.inject({
+        method: 'GET',
+        url: '/api/creators/rules',
+        headers: { 'x-api-key': TEST_API_KEY }
+      });
+      assert.equal(canonicalCreators.statusCode, 200);
+      assert.equal(canonicalCreators.json().success, true);
 
       const watchlistRes = await app.inject({
         method: 'GET',

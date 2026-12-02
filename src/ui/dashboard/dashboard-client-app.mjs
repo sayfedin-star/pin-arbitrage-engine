@@ -870,7 +870,7 @@ export function getDashboardClientAppScript() {
         get creatorChartData() {
           const snaps = this.filteredCreatorSnapshots;
           if (!snaps || !snaps.length) {
-            return { min: 0, max: 0, latest: 0, points: [], strokePath: '', areaPath: '', dual: false, pointsA: [], pointsB: [], strokePathA: '', strokePathB: '', areaPathA: '' };
+            return { min: 0, max: 0, latest: 0, points: [], strokePath: '', areaPath: '', strokeColor: '#f43f5e', dual: false, pointsA: [], pointsB: [], strokePathA: '', strokePathB: '', areaPathA: '' };
           }
           const width = 800;
           const height = 220;
@@ -878,7 +878,6 @@ export function getDashboardClientAppScript() {
           const cW = width - padL - padR;
           const cH = height - padT - padB;
           const finiteNum = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
-          const escSvg = (t) => String(t ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
           if (this.creatorChartMode === 'dual') {
             const valsReach = snaps.map(s => finiteNum(s.monthly_reach));
@@ -919,8 +918,6 @@ export function getDashboardClientAppScript() {
             const firstReach = ptsReach[0] || { x: padL, y: padT + cH };
             const areaReach = strokeReach ? (strokeReach + ' L ' + lastReach.x + ' ' + (padT + cH) + ' L ' + firstReach.x + ' ' + (padT + cH) + ' Z') : '';
 
-            const svgPointsDualHtml = ptsReach.map(p => '<circle cx="' + p.x + '" cy="' + p.y + '" r="3.5" fill="white" stroke="#f43f5e" stroke-width="2" /><text x="' + p.x + '" y="210" text-anchor="middle" class="text-[10px] fill-slate-400 font-mono">' + escSvg(p.label) + '</text>').join('') + ptsViews.map(p => '<circle cx="' + p.x + '" cy="' + p.y + '" r="3.5" fill="white" stroke="#0ea5e9" stroke-width="2" />').join('');
-
             return {
               dual: true,
               min,
@@ -934,7 +931,7 @@ export function getDashboardClientAppScript() {
               strokePathB: strokeViews,
               areaPath: areaReach,
               areaPathA: areaReach,
-              svgPointsDualHtml
+              strokeColor: '#f43f5e'
             };
           }
 
@@ -982,9 +979,8 @@ export function getDashboardClientAppScript() {
           const areaPath = strokePath ? (strokePath + ' L ' + lastPt.x + ' ' + (padT + cH) + ' L ' + firstPt.x + ' ' + (padT + cH) + ' Z') : '';
 
           const strokeColor = this.creatorChartMode === 'views' ? '#0ea5e9' : (this.creatorChartMode === 'followers' ? '#a855f7' : (this.creatorChartMode === 'pins' ? '#10b981' : '#f43f5e'));
-          const svgPointsHtml = pts.map(p => '<circle cx="' + p.x + '" cy="' + p.y + '" r="4" fill="white" stroke="' + strokeColor + '" stroke-width="2" class="cursor-pointer hover:r-6 transition-all" /><text x="' + p.x + '" y="210" text-anchor="middle" class="text-[10px] fill-slate-400 font-mono">' + escSvg(p.label) + '</text>').join('');
 
-          return { dual: false, min, max, latest, points: pts, strokePath, areaPath, svgPointsHtml };
+          return { dual: false, min, max, latest, points: pts, strokePath, areaPath, strokeColor };
         },
 
         get filteredCreatorBoards() {
@@ -1297,8 +1293,8 @@ export function getDashboardClientAppScript() {
             if (this.activeCreator) this.closeCreatorProfile(false);
             this.currentTab = 'creators_archive';
             if (!this._competitorsFullyLoaded || this.competitors.length === 0) this.fetchCompetitors();
-            if (typeof window !== 'undefined' && window.location.pathname !== '/accounts') {
-              window.history.pushState(null, '', '/accounts');
+            if (typeof window !== 'undefined' && window.location.pathname !== '/creators') {
+              window.history.pushState(null, '', '/creators');
             }
           } else {
             this.currentTab = tab;

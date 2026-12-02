@@ -34,8 +34,7 @@ import {
   stripVerbosePinFields,
   enforcePulsePayloadByteBudget
 } from '../src/modules/pulse/pulse-payload-builder.mjs';
-import { handleClusterRoutes } from '../src/routes/cluster.mjs';
-import { buildCanonicalCacheKey, requestContextStorage } from '../src/http/security-and-response.mjs';
+import { requestContextStorage } from '../src/http/security-and-response.mjs';
 import {
   CLIENT_JS_ASSET_NAMES,
   getClientJsAsset,
@@ -54,6 +53,12 @@ import { getRadarPageHtml } from '../src/ui/radar/index.mjs';
 import { getDashboardHtml } from '../src/ui/dashboard/index.mjs';
 import { getKeywordsPageHtml } from '../src/ui/keywords/index.mjs';
 import { getDomainsPageHtml } from '../src/ui/domains/index.mjs';
+import { getPinDetailPageHtml } from '../src/ui/pin-details/index.mjs';
+import { getCampaignFoldersPageHtml } from '../src/ui/folders/index.mjs';
+import { getNewbornPageHtml } from '../src/ui/newborn/index.mjs';
+import { getWatchlistPageHtml } from '../src/ui/watchlist/index.mjs';
+import { getSettingsPageHtml } from '../src/ui/settings/index.mjs';
+import { getLoginPageHtml } from '../src/ui/login/index.mjs';
 import { runSyntaxAndTemplateChecks } from '../scripts/check-syntax-and-templates.mjs';
 import { verifyAcyclicModuleDag } from '../scripts/check-module-dag.mjs';
 import {
@@ -62,14 +67,6 @@ import {
   makeTestApp,
   withTempSyntheticRepo
 } from './helpers/mock-harness.mjs';
-
-function makeJsonResponse(payload, status = 200) {
-  return { status, payload };
-}
-
-function makeMethodNotAllowed(allowed = 'GET, OPTIONS') {
-  return { status: 405, payload: { error: 'METHOD_NOT_ALLOWED', allowed } };
-}
 
 describe('09. Global 24h Pulse Service, Normalizers, Byte Budget & Pin Blueprint', () => {
   it('surfaces all 25 surging campaign_tracked_pins, marks degraded on tracked error, scopes cache eviction, rejects bad folder_id, and preserves is_hydrated + lowercase organic KPIs', async () => {
@@ -191,26 +188,18 @@ describe('09. Global 24h Pulse Service, Normalizers, Byte Budget & Pin Blueprint
     await invalidateGlobalPulseCache(1, 13);
     await invalidateGlobalPulseCache(2);
 
-    // Non-numeric folder_id rejected with 400
-    const badPulseRes = await handleClusterRoutes({
-      pathname: '/api/pulse/24h',
-      method: 'GET',
-      request: { headers: new Headers() },
-      searchParams: new URLSearchParams('folder_id=abc'),
-      env: {},
-      ctx: null,
-      sql: pulseSql,
-      workspaceId: 1,
-      jsonResponse: makeJsonResponse,
-      methodNotAllowedResponse: makeMethodNotAllowed,
-      clampLimit: (v, d) => Number(v) || d,
-      buildCanonicalCacheKey,
-      getCachedOrFetch: async (_k, fn) => fn(),
-      invalidateEdgeCache: async () => {},
-      safeWaitUntil: () => {},
-      isValidPinId: () => true
-    });
-    assert.equal(badPulseRes.status, 400);
+    // Non-numeric folder_id rejected with 400 via native Fastify pulse route plugin
+    const pulseApp = makeTestApp({ sql: pulseSql });
+    try {
+      const badPulseRes = await pulseApp.inject({
+        method: 'GET',
+        url: '/api/pulse/24h?folder_id=abc',
+        headers: { 'x-api-key': TEST_API_KEY }
+      });
+      assert.equal(badPulseRes.statusCode, 400);
+    } finally {
+      await pulseApp.close();
+    }
 
     const bp = synthesizePinBlueprint('123456789012345', {
       breakout_pins: [{
@@ -239,27 +228,62 @@ describe('09. Real Alpine VM Runtime & DOM-Binding Audits Across PAE Shell and A
       assert.match(renderClientJsScriptTag(asset.name), new RegExp(`/assets/js/${asset.name}\\.js\\?v=[0-9a-f]{12}`));
     }
 
-    // 1. pae-shell.js runtime
+    // 1. pae-shell.js runtime (CSRF auto-attach, 401 -> /login?next=... redirect, dead symbol removal)
     assert.ok(PAE_SHELL_TEXT.length > 100);
     assert.match(PAE_SHELL_HASH, /^[0-9a-f]{64}$/);
     assert.equal(PAE_SHELL_VERSION.length, 12);
+    const recordedFetchCalls = [];
+    let shellNextFetchStatus = 200;
+    let redirectedLoginUrl = null;
+    const shellMetaEl = {
+      content: 'vm-csrf-token-abc123',
+      getAttribute: (name) => (name === 'content' ? 'vm-csrf-token-abc123' : null)
+    };
+    const shellDocument = {
+      addEventListener: () => {},
+      querySelector: (sel) => (sel === 'meta[name="csrf-token"]' ? shellMetaEl : null)
+    };
     const shellWin = {
       URL,
       Headers,
-      location: { origin: 'http://localhost:3000', pathname: '/', search: '' },
+      document: shellDocument,
+      location: {
+        origin: 'http://localhost:3000',
+        pathname: '/campaigns/42/keywords',
+        search: '?sort=vel',
+        href: 'http://localhost:3000/campaigns/42/keywords?sort=vel',
+        assign: (nextUrl) => { redirectedLoginUrl = String(nextUrl); }
+      },
       addEventListener: () => {},
       localStorage: { getItem: () => 'leaked-token-should-never-be-read', setItem: () => {} },
-      fetch: async () => new Response(JSON.stringify({ ok: true, value: 42 }), {
-        status: 200,
-        headers: { 'content-type': 'application/json' }
-      })
+      fetch: async (url, opts = {}) => {
+        const hdrs = {};
+        if (opts?.headers instanceof Headers) {
+          opts.headers.forEach((v, k) => { hdrs[k.toLowerCase()] = v; });
+        } else if (opts?.headers && typeof opts.headers === 'object') {
+          for (const [k, v] of Object.entries(opts.headers)) {
+            hdrs[k.toLowerCase()] = String(v);
+          }
+        }
+        recordedFetchCalls.push({ url: String(url), method: String(opts?.method || 'GET').toUpperCase(), headers: hdrs });
+        if (shellNextFetchStatus === 401) {
+          return new Response(JSON.stringify({ success: false, error: 'UNAUTHORIZED' }), {
+            status: 401,
+            headers: { 'content-type': 'application/json' }
+          });
+        }
+        return new Response(JSON.stringify({ ok: true, value: 42 }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' }
+        });
+      }
     };
     shellWin.window = shellWin;
     shellWin.globalThis = shellWin;
     const shellCtx = {
       window: shellWin,
       globalThis: shellWin,
-      document: { addEventListener: () => {} },
+      document: shellDocument,
       localStorage: shellWin.localStorage,
       URL,
       Headers,
@@ -283,20 +307,18 @@ describe('09. Real Alpine VM Runtime & DOM-Binding Audits Across PAE Shell and A
     assert.equal(shellWin.PAE.safeColor('rgb(1,2,3)', '#6366f1'), '#6366f1');
     assert.equal(shellWin.PAE.safeColor('#12345678', '#6366f1'), '#6366f1');
 
+    // Dead symbols removed from pae-shell.js
+    assert.equal(shellWin.PAE.createModalStack, undefined, 'Dead createModalStack must be deleted');
+    assert.equal(shellWin.PAEFormatters.formatPercent, undefined, 'Dead formatPercent must be deleted');
+    assert.equal(shellWin.PAEFormatters.formatTimeframe, undefined, 'Dead formatTimeframe must be deleted');
+    assert.equal(shellWin.__edgeShieldInstalled, undefined, 'Dead __edgeShieldInstalled must be deleted');
+
     const gate = shellWin.PAE.createRequestGate();
     const r1 = gate.next();
     assert.equal(r1.isCurrent(), true);
     const r2 = gate.next();
     assert.equal(r1.isCurrent(), false);
     assert.equal(r2.isCurrent(), true);
-
-    const stack = shellWin.PAE.createModalStack();
-    const closedOrder = [];
-    stack.push('m1', () => closedOrder.push('m1'));
-    stack.push('m2', () => closedOrder.push('m2'));
-    stack.closeTop();
-    stack.closeTop();
-    assert.deepEqual(closedOrder, ['m2', 'm1']);
 
     const img = { src: 'https://i.pinimg.com/1200x/aa/bb/cc.jpg', dataset: {} };
     const visited = new Set([img.src]);
@@ -308,12 +330,47 @@ describe('09. Real Alpine VM Runtime & DOM-Binding Audits Across PAE Shell and A
     }
     assert.ok(img.src.startsWith('data:image/svg+xml'));
 
+    // safeApiFetch GET does not require CSRF, while POST/PATCH/DELETE auto-attach x-csrf-token from <meta name="csrf-token">
     const safeRes = await shellWin.safeApiFetch('/api/test');
     assert.deepEqual(await safeRes.clone().json(), { ok: true, value: 42 });
+    assert.equal(recordedFetchCalls.at(-1).headers['x-csrf-token'], undefined);
 
-    // SSR head workspace ID injection
-    const headWs2 = await requestContextStorage.run({ workspaceId: 2 }, () => renderSharedDocumentHead({ title: 'Test' }));
+    for (const mutMethod of ['POST', 'PATCH', 'DELETE']) {
+      await shellWin.safeApiFetch('/api/workspaces/settings', {
+        method: mutMethod,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ test: true })
+      });
+      assert.equal(
+        recordedFetchCalls.at(-1).headers['x-csrf-token'],
+        'vm-csrf-token-abc123',
+        `safeApiFetch ${mutMethod} must auto-attach x-csrf-token from <meta name="csrf-token">`
+      );
+    }
+
+    // Explicit caller x-csrf-token is preserved (also supports Headers instances)
+    const explicitHdrs = new Headers({ 'x-csrf-token': 'caller-explicit-csrf' });
+    await shellWin.safeApiFetch('/api/workspaces/switch', { method: 'POST', headers: explicitHdrs });
+    assert.equal(recordedFetchCalls.at(-1).headers['x-csrf-token'], 'caller-explicit-csrf');
+
+    // 401 response redirects browser to /login?next=<encoded pathname + search>
+    shellNextFetchStatus = 401;
+    const unauthRes = await shellWin.safeApiFetch('/api/keywords');
+    assert.equal(unauthRes.status, 401);
+    assert.equal(
+      redirectedLoginUrl,
+      `/login?next=${encodeURIComponent('/campaigns/42/keywords?sort=vel')}`,
+      'safeApiFetch must redirect to /login?next=... on 401'
+    );
+    shellNextFetchStatus = 200;
+
+    // SSR head workspace ID & CSRF meta tag injection
+    const headWs2 = await requestContextStorage.run(
+      { workspaceId: 2, csrfToken: 'head-csrf-token-99' },
+      () => renderSharedDocumentHead({ title: 'Test' })
+    );
     assert.ok(headWs2.includes('<script>window.__PAE_ACTIVE_WORKSPACE_ID__=2;</script>'));
+    assert.ok(headWs2.includes('<meta name="csrf-token" content="head-csrf-token-99">'));
     assert.ok(renderSharedDocumentHead({ title: 'Test' }).includes('<script>window.__PAE_ACTIVE_WORKSPACE_ID__=1;</script>'));
 
     // 2. command-palette (paeWorkspaceSwitcher allowlist + paeCommandPalette workspace-keyed _cmdCache)
@@ -366,14 +423,14 @@ describe('09. Real Alpine VM Runtime & DOM-Binding Audits Across PAE Shell and A
       return { assignedUrl, reloaded, storageMap };
     };
 
-    for (const barePath of ['/', '/radar', '/discover', '/watchlist', '/settings', '/campaigns', '/keywords', '/domains', '/accounts']) {
+    for (const barePath of ['/', '/radar', '/discover', '/watchlist', '/settings', '/campaigns', '/keywords', '/domains', '/creators']) {
       const r = await runSwitchAt(barePath, '');
       assert.equal(r.reloaded, true, `Allowlisted bare path ${barePath} must reload in place`);
       assert.equal(r.assignedUrl, null);
       assert.equal(r.storageMap.has('pae_pin_breadcrumb_ctx'), false);
       assert.equal(r.storageMap.get('unrelated_key'), 'keep');
     }
-    for (const [p, qs] of [['/folders/13', ''], ['/pin/123456789012', ''], ['/keywords', '?q=soup'], ['/domains', '?domain=example.com'], ['/discover', '?folder_id=13']]) {
+    for (const [p, qs] of [['/campaigns/13', ''], ['/folders/13', ''], ['/pin/123456789012', ''], ['/keywords', '?q=soup'], ['/domains', '?domain=example.com'], ['/discover', '?folder_id=13']]) {
       const r = await runSwitchAt(p, qs);
       assert.equal(r.assignedUrl, '/radar', `Entity URL ${p}${qs} must redirect to /radar`);
       assert.equal(r.reloaded, false);
@@ -455,7 +512,7 @@ describe('09. Real Alpine VM Runtime & DOM-Binding Audits Across PAE Shell and A
       assert.equal(dashHtml.includes(deadSym), false);
     }
     const dashWin = {
-      location: { origin: 'http://localhost:3000', pathname: '/accounts', search: '' },
+      location: { origin: 'http://localhost:3000', pathname: '/creators', search: '' },
       addEventListener: () => {},
       history: { pushState: () => {}, replaceState: () => {} },
       navigator: { clipboard: { writeText: async () => {} } }
@@ -681,14 +738,48 @@ describe('09. Real Alpine VM Runtime & DOM-Binding Audits Across PAE Shell and A
     wlApp.pinSortBy = 'velocity_desc';
     assert.deepEqual(Array.from(wlApp.filteredCatalogPins, (p) => p.pin_id), ['p_young', 'p_old', 'p_null_age']);
 
-    // 11. settings
+    // 11. settings (rule profile preservation + honest 5-state cookieHealth + POST /api/workspaces/cookie/test)
     const sentRuleBodies = [];
+    const cookieTestCalls = [];
+    let mockCookieGetPayload = {
+      success: true,
+      has_cookie: false,
+      misconfigured: true,
+      cookie_health: 'decrypt_failed',
+      cookie_checked_at: '2026-12-01T09:00:00Z',
+      cookie_last_error: 'SECRET_DECRYPT_FAILED'
+    };
+    let mockCookieTestPayload = {
+      success: true,
+      workspace_id: 1,
+      has_cookie: true,
+      cookie_health: 'valid',
+      cookie_checked_at: '2026-12-01T12:00:00Z',
+      cookie_last_error: null
+    };
     const setWin = {
       PAE: shellWin.PAE,
       apiFetch: async (url, opts) => {
-        if (String(url).startsWith('/api/newborn/rules/') && opts?.method === 'PUT') {
+        const u = String(url);
+        const m = String(opts?.method || 'GET').toUpperCase();
+        if (u.startsWith('/api/newborn/rules/') && m === 'PUT') {
           sentRuleBodies.push(JSON.parse(opts.body));
           return new Response(JSON.stringify({ success: true }), { status: 200, headers: { 'content-type': 'application/json' } });
+        }
+        if (u === '/api/workspaces/settings' && m === 'GET') {
+          // Deliberately return has_cookie: true from workspace_settings to prove loadAll() NEVER masks decrypt_failed or expired as green!
+          return new Response(JSON.stringify({
+            success: true,
+            workspace_id: 1,
+            settings: { has_cookie: true, max_pin_age_days: 30, min_repin_count: 20 }
+          }), { status: 200, headers: { 'content-type': 'application/json' } });
+        }
+        if (u === '/api/workspaces/cookie' && m === 'GET') {
+          return new Response(JSON.stringify(mockCookieGetPayload), { status: 200, headers: { 'content-type': 'application/json' } });
+        }
+        if (u === '/api/workspaces/cookie/test' && m === 'POST') {
+          cookieTestCalls.push({ url: u, method: m });
+          return new Response(JSON.stringify(mockCookieTestPayload), { status: 200, headers: { 'content-type': 'application/json' } });
         }
         return new Response(JSON.stringify({ success: true, settings: {}, profiles: [] }), { status: 200, headers: { 'content-type': 'application/json' } });
       }
@@ -698,6 +789,52 @@ describe('09. Real Alpine VM Runtime & DOM-Binding Audits Across PAE Shell and A
     vm.runInContext(getClientJsAsset('settings').code, setCtx);
     const setApp = setWin.settingsApp();
     setApp.$nextTick = () => {};
+
+    // Honest 5-state cookieHealth: decrypt_failed never masked as valid/green
+    await setApp.loadAll();
+    assert.equal(setApp.cookieHealth, 'decrypt_failed');
+    assert.equal(setApp.hasCookie, false, 'decrypt_failed must never report hasCookie=true');
+    assert.equal(setApp.cookieLastError, 'SECRET_DECRYPT_FAILED');
+
+    // Honest 5-state cookieHealth: expired never masked as valid/green
+    mockCookieGetPayload = {
+      success: true,
+      has_cookie: false,
+      misconfigured: false,
+      cookie_health: 'expired',
+      cookie_checked_at: '2026-12-01T10:00:00Z',
+      cookie_last_error: 'SESSION_EXPIRED'
+    };
+    await setApp.loadAll();
+    assert.equal(setApp.cookieHealth, 'expired');
+    assert.equal(setApp.hasCookie, false, 'expired must never report hasCookie=true');
+    assert.equal(setApp.cookieLastError, 'SESSION_EXPIRED');
+
+    // testZoneACookie() calls POST /api/workspaces/cookie/test and updates cookieHealth -> valid & expired
+    await setApp.testZoneACookie();
+    assert.equal(cookieTestCalls.length, 1);
+    assert.equal(cookieTestCalls[0].url, '/api/workspaces/cookie/test');
+    assert.equal(cookieTestCalls[0].method, 'POST');
+    assert.equal(setApp.cookieHealth, 'valid');
+    assert.equal(setApp.hasCookie, true);
+    assert.equal(setApp.cookieCheckedAt, '2026-12-01T12:00:00Z');
+    assert.equal(setApp.cookieLastError, null);
+    assert.equal(setApp.isTestingCookie, false);
+
+    mockCookieTestPayload = {
+      success: true,
+      workspace_id: 1,
+      has_cookie: false,
+      cookie_health: 'expired',
+      cookie_checked_at: '2026-12-01T12:05:00Z',
+      cookie_last_error: 'SESSION_EXPIRED'
+    };
+    await setApp.testZoneACookie();
+    assert.equal(cookieTestCalls.length, 2);
+    assert.equal(setApp.cookieHealth, 'expired');
+    assert.equal(setApp.hasCookie, false);
+    assert.equal(setApp.cookieLastError, 'SESSION_EXPIRED');
+
     setApp.editRuleProfile({
       id: 9,
       name: 'Fast Winners',
@@ -714,8 +851,9 @@ describe('09. Real Alpine VM Runtime & DOM-Binding Audits Across PAE Shell and A
     assert.equal(sentRuleBodies[0].qualification_config.custom_flag, 'preserve_me');
   });
 
-  it('serves SSR studios, retired 404s, 302 redirects, weak W/"<sha256>" ETags, 304 conditional GETs, and 405 Allow headers over Fastify', async () => {
+  it('serves authenticated SSR studios with strict CSP, returns 404 for retired SSR/API routes, weak W/"<sha256>" ETags, 304 conditional GETs, and 405 Allow headers over Fastify', async () => {
     const app = makeTestApp();
+    const authHeaders = { 'x-api-key': TEST_API_KEY };
     try {
       for (const [method, url] of [
         ['GET', '/api/crawl-status'],
@@ -725,40 +863,57 @@ describe('09. Real Alpine VM Runtime & DOM-Binding Audits Across PAE Shell and A
         ['POST', '/api/newborn/cookie'],
         ['GET', '/api/newborn/profiles'],
         ['GET', '/api/creators/pinarchive-overview'],
-        ['GET', '/assets/js/pulse.js']
+        ['GET', '/assets/js/pulse.js'],
+        // Retired legacy SSR routes return 404 when authenticated
+        ['GET', '/pulse'],
+        ['GET', '/keywords/discovery'],
+        ['GET', '/folders/42/pulse'],
+        ['GET', '/campaigns/42/pulse'],
+        ['GET', '/accounts'],
+        ['GET', '/newborn'],
+        ['GET', '/admin']
       ]) {
         const res = await app.inject({
           method,
           url,
-          headers: { 'x-api-key': TEST_API_KEY }
+          headers: authHeaders
         });
         assert.equal(res.statusCode, 404, `${method} ${url} must return 404`);
       }
 
-      for (const [src, expectedLoc] of [
-        ['/campaigns/42/pulse', '/radar?folder_id=42'],
-        ['/folders/42/pulse', '/radar?folder_id=42'],
-        ['/campaigns/42/24h', '/radar?folder_id=42'],
-        ['/keywords/pulse', '/radar']
-      ]) {
-        const res = await app.inject({ method: 'GET', url: src });
-        assert.equal(res.statusCode, 302);
-        assert.equal(res.headers.location, expectedLoc);
+      for (const ssrUrl of ['/domains/example.com', '/radar', '/creators']) {
+        const res = await app.inject({ method: 'GET', url: ssrUrl, headers: authHeaders });
+        assert.equal(res.statusCode, 200, `Authenticated GET ${ssrUrl} must return 200`);
+        assert.match(String(res.headers['content-type'] || ''), /text\/html/i);
+        const csp = String(res.headers['content-security-policy'] || '');
+        assert.ok(csp.length > 0, `GET ${ssrUrl} must emit Content-Security-Policy header`);
+        assert.equal(csp.includes('unpkg.com'), false, `CSP on ${ssrUrl} must omit unpkg.com`);
+        assert.match(csp, /connect-src\s+'self'(?:\s*;|$)/, `CSP on ${ssrUrl} must enforce connect-src 'self'`);
+        if (ssrUrl === '/radar') {
+          assert.match(res.body, /\/assets\/js\/radar\.js\?v=/);
+        }
       }
 
-      const domRes = await app.inject({ method: 'GET', url: '/domains/example.com' });
-      assert.equal(domRes.statusCode, 200);
-      assert.match(String(domRes.headers['content-type'] || ''), /text\/html/i);
+      assert.equal((await app.inject({ method: 'GET', url: '/no/such/nested/page/here', headers: authHeaders })).statusCode, 404);
 
-      assert.equal((await app.inject({ method: 'GET', url: '/no/such/nested/page/here' })).statusCode, 404);
-
-      const postRadar = await app.inject({ method: 'POST', url: '/radar' });
+      const postRadar = await app.inject({ method: 'POST', url: '/radar', headers: authHeaders });
       assert.equal(postRadar.statusCode, 405);
       assert.equal(postRadar.headers.allow, 'GET, HEAD, OPTIONS');
 
-      const radarRes = await app.inject({ method: 'GET', url: '/radar', headers: { 'x-api-key': TEST_API_KEY } });
-      assert.equal(radarRes.statusCode, 200);
-      assert.match(radarRes.body, /\/assets\/js\/radar\.js\?v=/);
+      // P1-1: rewriteUrl preserves percent-encoding (%25, %20, %3F) without double-decoding
+      const pctEncodedKw = await app.inject({ method: 'GET', url: '/keywords/50%25%20off', headers: authHeaders });
+      assert.equal(pctEncodedKw.statusCode, 200);
+      assert.ok(
+        pctEncodedKw.body.includes('window.__INITIAL_KEYWORD_SLUG__ = "50% off";'),
+        'GET /keywords/50%25%20off must preserve "50% off" in window.__INITIAL_KEYWORD_SLUG__'
+      );
+
+      const qMarkEncodedKw = await app.inject({ method: 'GET', url: '/keywords/a%3Fb', headers: authHeaders });
+      assert.equal(qMarkEncodedKw.statusCode, 200);
+      assert.ok(
+        qMarkEncodedKw.body.includes('window.__INITIAL_KEYWORD_SLUG__ = "a?b";'),
+        'GET /keywords/a%3Fb must preserve "a?b" in window.__INITIAL_KEYWORD_SLUG__'
+      );
 
       const shellRes = await app.inject({ method: 'GET', url: '/pae-shell.js' });
       assert.equal(shellRes.statusCode, 200);
@@ -782,11 +937,36 @@ describe('09. Real Alpine VM Runtime & DOM-Binding Audits Across PAE Shell and A
     }
   });
 
-  it('passes live static/DAG gates and fails closed on synthetic non-literal dynamic imports, async fs reads, and public IPv4 URLs', async () => {
+  it('passes live static/DAG gates, renders 15 SSR views with 0 occurrences of x-html, and fails closed on synthetic non-literal dynamic imports, async fs reads, and public IPv4 URLs', async () => {
     const staticRes = await runSyntaxAndTemplateChecks(process.cwd());
     assert.ok(staticRes && staticRes.mjsCount >= 160);
     assert.equal(staticRes.clientAssetCount, 10);
-    assert.ok(staticRes.ssrViews >= 10);
+    assert.equal(staticRes.ssrViews, 15, 'Expected strictly 15 SSR views including login page');
+
+    // Assert 0 occurrences of x-html across ALL 15 directly rendered SSR views (zero fs reads)
+    const allSsrViews = [
+      ['dashboard-ui', getDashboardHtml('test_folder_123')],
+      ['keywords-ui', getKeywordsPageHtml()],
+      ['keywords-ui (folder-scoped)', getKeywordsPageHtml('', '', 'test_folder_123')],
+      ['pin-details-ui', getPinDetailPageHtml('1098245059167667976')],
+      ['campaign-folders-ui', getCampaignFoldersPageHtml()],
+      ['campaign-folders-ui (settings)', getCampaignFoldersPageHtml('test_folder_123', 'settings')],
+      ['domains-ui', getDomainsPageHtml('example.com')],
+      ['newborn-ui', getNewbornPageHtml()],
+      ['newborn-ui (folder-scoped)', getNewbornPageHtml('test_folder_123')],
+      ['newborn-ui (settings)', getNewbornPageHtml('', 'settings')],
+      ['radar-ui', getRadarPageHtml()],
+      ['radar-ui (folder-scoped)', getRadarPageHtml('pulse', 'test_folder_123')],
+      ['watchlist-ui', getWatchlistPageHtml()],
+      ['settings-ui', getSettingsPageHtml()],
+      ['login-ui', getLoginPageHtml()]
+    ];
+    assert.equal(allSsrViews.length, 15);
+    for (const [label, html] of allSsrViews) {
+      assert.equal(typeof html, 'string');
+      assert.ok(html.length > 100, `Rendered SSR view ${label} must be non-empty`);
+      assert.equal(/\bx-html\b/i.test(html), false, `SSR view ${label} must contain 0 occurrences of x-html`);
+    }
 
     const dagRes = verifyAcyclicModuleDag(process.cwd());
     assert.equal(dagRes.ok, true);

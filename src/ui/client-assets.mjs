@@ -116,3 +116,6 @@ export function renderClientJsScriptTag(name) {
   }
   return `  <script src="${asset.url}"></script>`;
 }
+
+// Pre-warm all 10 client JS bundles + Brotli/Gzip buffers once at startup (zero cold-request stall)
+listClientJsAssets();

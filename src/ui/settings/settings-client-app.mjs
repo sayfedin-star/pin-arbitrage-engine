@@ -56,11 +56,15 @@ window.settingsApp = function settingsApp() {
       }
     },
 
-    // Write-only Zone-A Cookie state
+    // Write-only Zone-A Cookie state (honest 5-state health: missing | untested | valid | expired | decrypt_failed)
     hasCookie: false,
+    cookieHealth: 'missing',
+    cookieCheckedAt: null,
+    cookieLastError: null,
     cookieZoneMode: 'guest_zero_cookie_fallback',
     cookieInput: '',
     isSavingCookie: false,
+    isTestingCookie: false,
 
     // Named Rule Profiles (/api/newborn/rules)
     ruleProfiles: [],
@@ -178,8 +182,28 @@ window.settingsApp = function settingsApp() {
         };
 
         const cData = await cookieRes.json().catch(() => ({}));
-        this.hasCookie = Boolean(cData.has_cookie || s.has_cookie);
-        this.cookieZoneMode = cData.zone_routing_mode || (this.hasCookie ? 'two_zone_auth_plus_zero_cookie' : 'guest_zero_cookie_fallback');
+        const VALID_HEALTH_STATES = ['missing', 'untested', 'valid', 'expired', 'decrypt_failed'];
+        if (cData.misconfigured || cData.cookie_health === 'decrypt_failed') {
+          this.cookieHealth = 'decrypt_failed';
+          this.hasCookie = false;
+          this.cookieCheckedAt = cData.cookie_checked_at || null;
+          this.cookieLastError = cData.cookie_last_error || cData.error_code || 'SECRET_DECRYPT_FAILED';
+          this.cookieZoneMode = cData.zone_routing_mode || 'misconfigured_cookie_vault';
+        } else {
+          const rawHealth = String(cData.cookie_health || '').trim().toLowerCase();
+          const resolvedHealth = VALID_HEALTH_STATES.includes(rawHealth)
+            ? rawHealth
+            : (cData.has_cookie ? 'untested' : 'missing');
+          this.cookieHealth = resolvedHealth;
+          this.cookieCheckedAt = cData.cookie_checked_at || null;
+          this.cookieLastError = cData.cookie_last_error || null;
+          this.hasCookie = resolvedHealth === 'valid' || (resolvedHealth === 'untested' && Boolean(cData.has_cookie));
+          this.cookieZoneMode = cData.zone_routing_mode || (
+            resolvedHealth === 'valid'
+              ? 'two_zone_auth_plus_zero_cookie'
+              : 'guest_zero_cookie_fallback'
+          );
+        }
 
         if (rulesRes && rulesRes.ok) {
           const rData = await rulesRes.json().catch(() => ({}));
@@ -192,6 +216,17 @@ window.settingsApp = function settingsApp() {
         this.$nextTick(() => {
           if (window.lucide && typeof window.lucide.createIcons === 'function') window.lucide.createIcons();
         });
+      }
+    },
+
+    formatCookieCheckedAt(iso) {
+      if (!iso) return '—';
+      try {
+        const dt = new Date(iso);
+        if (Number.isNaN(dt.getTime())) return String(iso);
+        return dt.toLocaleString();
+      } catch (_) {
+        return String(iso);
       }
     },
 
@@ -238,9 +273,17 @@ window.settingsApp = function settingsApp() {
         }
         // Immediately clear input so raw cookie never lingers in DOM
         this.cookieInput = '';
-        this.hasCookie = Boolean(data.has_cookie);
-        this.cookieZoneMode = data.zone_routing_mode || 'two_zone_auth_plus_zero_cookie';
-        this.showToast('Zone-A Session Cookie saved (write-only)');
+        const VALID_HEALTH_STATES = ['missing', 'untested', 'valid', 'expired', 'decrypt_failed'];
+        const rawHealth = String(data.cookie_health || '').trim().toLowerCase();
+        const nextHealth = VALID_HEALTH_STATES.includes(rawHealth)
+          ? rawHealth
+          : (data.has_cookie ? 'untested' : 'missing');
+        this.cookieHealth = nextHealth;
+        this.cookieCheckedAt = data.cookie_checked_at || null;
+        this.cookieLastError = data.cookie_last_error || null;
+        this.hasCookie = nextHealth === 'valid' || (nextHealth === 'untested' && Boolean(data.has_cookie));
+        this.cookieZoneMode = data.zone_routing_mode || (this.hasCookie ? 'two_zone_auth_plus_zero_cookie' : 'guest_zero_cookie_fallback');
+        this.showToast('Zone-A Session Cookie saved (untested — click Test Cookie to verify)');
       } catch (err) {
         this.showToast(err.message || 'Cookie save failed');
       } finally {
@@ -248,8 +291,51 @@ window.settingsApp = function settingsApp() {
       }
     },
 
+    async testZoneACookie() {
+      if (this.isTestingCookie || this.isSavingCookie) return;
+      this.isTestingCookie = true;
+      try {
+        const res = await reqFetch('/api/workspaces/cookie/test', {
+          method: 'POST',
+          headers: { Accept: 'application/json' }
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data.success === false) {
+          throw new Error(data.error || data.message || ('Cookie probe failed (HTTP ' + res.status + ')'));
+        }
+        const VALID_HEALTH_STATES = ['missing', 'untested', 'valid', 'expired', 'decrypt_failed'];
+        const rawHealth = String(data.cookie_health || '').trim().toLowerCase();
+        const nextHealth = VALID_HEALTH_STATES.includes(rawHealth)
+          ? rawHealth
+          : (data.misconfigured ? 'decrypt_failed' : (data.has_cookie ? 'valid' : 'expired'));
+        this.cookieHealth = nextHealth;
+        this.cookieCheckedAt = data.cookie_checked_at || new Date().toISOString();
+        this.cookieLastError = data.cookie_last_error || null;
+        this.hasCookie = nextHealth === 'valid';
+        this.cookieZoneMode = data.zone_routing_mode || (
+          nextHealth === 'valid'
+            ? 'two_zone_auth_plus_zero_cookie'
+            : (nextHealth === 'decrypt_failed' ? 'misconfigured_cookie_vault' : 'guest_zero_cookie_fallback')
+        );
+        if (nextHealth === 'valid') {
+          this.showToast('Zone-A cookie verified live with Pinterest');
+        } else if (nextHealth === 'decrypt_failed') {
+          this.showToast('Cookie decryption failed — check COOKIE_ENCRYPTION_KEY or re-save cookie');
+        } else if (nextHealth === 'missing') {
+          this.showToast('No Zone-A session cookie configured');
+        } else {
+          this.showToast('Zone-A cookie expired or rejected by Pinterest');
+        }
+      } catch (err) {
+        this.cookieLastError = err.message || 'Cookie probe failed';
+        this.showToast(this.cookieLastError);
+      } finally {
+        this.isTestingCookie = false;
+      }
+    },
+
     async clearZoneACookie() {
-      if (this.isSavingCookie) return;
+      if (this.isSavingCookie || this.isTestingCookie) return;
       if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.confirm === 'function') {
         const confirmed = await window.PAE.confirm(
           'Clear the stored Zone-A Pinterest session cookie for this workspace? Authenticated surfaces will fall back to guest mode.',
@@ -269,6 +355,9 @@ window.settingsApp = function settingsApp() {
         }
         this.cookieInput = '';
         this.hasCookie = false;
+        this.cookieHealth = 'missing';
+        this.cookieCheckedAt = data.cookie_checked_at || null;
+        this.cookieLastError = null;
         this.cookieZoneMode = 'guest_zero_cookie_fallback';
         this.showToast('Zone-A Session Cookie cleared');
       } catch (err) {

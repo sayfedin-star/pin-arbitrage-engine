@@ -10,6 +10,15 @@ import { requestContextStorage } from '../http/security-and-response.mjs';
 
 const DEFAULT_FONTS_HREF = 'https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;600;700&display=swap';
 
+function escapeHtmlAttr(val) {
+  return String(val ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
 export function compactHtmlFragment(html) {
   return String(html || '')
     .replace(/<!--[\s\S]*?-->/g, '')
@@ -24,36 +33,24 @@ export function renderSharedDocumentHead({
   fontsHref = DEFAULT_FONTS_HREF,
   tailwindScriptHtml = '',
   includeThemeScript = true,
-  defaultTheme = 'light',
   syncLightClass = false,
-  includeChartJs = false,
   extraStyleCss = '',
   extraHeadHtml = '',
-  workspaceId = null
+  workspaceId = null,
+  csrfToken = null
 } = {}) {
   const rawWid = workspaceId ?? requestContextStorage?.getStore?.()?.workspaceId ?? 1;
   const activeWid = Number.isInteger(Number(rawWid)) && Number(rawWid) > 0 ? Number(rawWid) : 1;
+  const rawCsrf = csrfToken !== null && csrfToken !== undefined
+    ? String(csrfToken)
+    : String(requestContextStorage?.getStore?.()?.csrfToken || '');
+  const safeCsrf = escapeHtmlAttr(rawCsrf);
   const referrerMeta = referrerPolicy
     ? `\n  <meta name="referrer" content="${referrerPolicy}">`
     : '';
 
   const themeScript = includeThemeScript
-    ? defaultTheme === 'dark'
-      ? `\n  <script>
-    (function() {
-      try {
-        const saved = (typeof localStorage !== 'undefined') ? (localStorage.getItem('pa_theme') || localStorage.getItem('pin_theme')) : null;
-        if (typeof document !== 'undefined' && document.documentElement) {
-          if (saved === 'light') {
-            document.documentElement.classList.remove('dark');${syncLightClass ? "\n            document.documentElement.classList.add('light');" : ''}
-          } else {
-            document.documentElement.classList.add('dark');${syncLightClass ? "\n            document.documentElement.classList.remove('light');" : ''}
-          }
-        }
-      } catch (_) {}
-    })();
-  </script>`
-      : `\n  <script>
+    ? `\n  <script>
     (function() {
       try {
         const saved = (typeof localStorage !== 'undefined') ? (localStorage.getItem('pa_theme') || localStorage.getItem('pin_theme')) : null;
@@ -81,6 +78,7 @@ export function renderSharedDocumentHead({
 
   return `  <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">${referrerMeta}
+  <meta name="csrf-token" content="${safeCsrf}">
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📌</text></svg>">
   <title>${title}</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -88,7 +86,7 @@ export function renderSharedDocumentHead({
   <link rel="preconnect" href="https://cdn.tailwindcss.com" crossorigin>
   <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
   <link href="${fontsHref}" rel="stylesheet">${themeScript}
-  <script src="https://cdn.tailwindcss.com"></script>${tailwindScriptHtml ? `\n${tailwindScriptHtml}` : ''}${includeChartJs ? '\n  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>' : ''}${sharedStyles}
+  <script src="https://cdn.tailwindcss.com"></script>${tailwindScriptHtml ? `\n${tailwindScriptHtml}` : ''}${sharedStyles}
   <script>window.__PAE_ACTIVE_WORKSPACE_ID__=${activeWid};</script>
   <script src="/pae-shell.js?v=${PAE_SHELL_VERSION}"></script>${extraHeadHtml ? `\n${extraHeadHtml}` : ''}
   <script defer src="https://cdn.jsdelivr.net/npm/lucide@0.469.0/dist/umd/lucide.min.js"></script>

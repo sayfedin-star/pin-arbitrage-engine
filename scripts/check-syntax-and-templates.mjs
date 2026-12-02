@@ -26,6 +26,7 @@ import { getNewbornPageHtml } from '../src/ui/newborn/index.mjs';
 import { getRadarPageHtml } from '../src/ui/radar/index.mjs';
 import { getWatchlistPageHtml } from '../src/ui/watchlist/index.mjs';
 import { getSettingsPageHtml } from '../src/ui/settings/index.mjs';
+import { getLoginPageHtml } from '../src/ui/login/index.mjs';
 import { getClientJsAsset, listClientJsAssets } from '../src/ui/client-assets.mjs';
 
 const VOID_HTML_TAGS = new Set([
@@ -300,7 +301,8 @@ export function runSyntaxAndTemplateChecks(rootDir = process.cwd()) {
     ['radar-ui', getRadarPageHtml()],
     ['radar-ui (folder-scoped)', getRadarPageHtml('pulse', 'test_folder_123')],
     ['watchlist-ui', getWatchlistPageHtml()],
-    ['settings-ui', getSettingsPageHtml()]
+    ['settings-ui', getSettingsPageHtml()],
+    ['login-ui', getLoginPageHtml()]
   ];
 
   // 3. Compile inline <script> blocks via vm.Script, verify extracted asset refs & DOM tag balance + <template x-if> single-root nesting

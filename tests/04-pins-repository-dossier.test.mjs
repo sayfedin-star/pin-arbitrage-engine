@@ -35,22 +35,11 @@ import {
   buildIdeasLink,
   resolveAnnotationsIntel
 } from '../src/modules/pins/annotations-intel.mjs';
-import { handlePinsRoutes } from '../src/routes/pins.mjs';
-import { handleCreatorsRoutes } from '../src/routes/creators.mjs';
-import { buildCanonicalCacheKey } from '../src/http/security-and-response.mjs';
 import {
   TEST_API_KEY,
   createMockSql,
   makeTestApp
 } from './helpers/mock-harness.mjs';
-
-function makeJsonResponse(payload, status = 200) {
-  return { status, payload };
-}
-
-function makeMethodNotAllowed(allowed = 'GET, OPTIONS') {
-  return { status: 405, payload: { error: 'METHOD_NOT_ALLOWED', allowed } };
-}
 
 describe('04. Unified Pin Repository (ingestPinsBatch SSOT)', () => {
   it('filters obfuscated e1_* IDs, dedupes numeric Snowflake pins, enforces symmetric positive save_count/repin_count + GREATEST counters, strips 10 TOAST blob keys, and derives scalar reaction_count', async () => {
@@ -229,6 +218,12 @@ describe('04. Universal Pin Dossier, Workspace Isolation, Shared-Snapshot 409 Gu
 
   it('enforces WS2=404 foreign pin delete, WS1 shared unlinked_only with FOR UPDATE tx + scoped keyword_ignored_pins delete, and 409 PIN_SNAPSHOT_SHARED across pin/creator snapshot deletes', async () => {
     const sharedSql = createMockSql((q, vals) => {
+      if (q.includes('FROM workspaces w')) {
+        return [
+          { id: 1, name: 'Default Workspace', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: 0 },
+          { id: 2, name: 'Workspace 2', slug: 'ws-2', icon: 'flame', is_default: false, campaign_count: 0 }
+        ];
+      }
       if (q.includes('WITH pin_workspaces AS')) {
         const wid = Number(vals[vals.length - 1]);
         return wid === 1
@@ -237,88 +232,82 @@ describe('04. Universal Pin Dossier, Workspace Isolation, Shared-Snapshot 409 Gu
       }
       return [];
     });
-    const makePinCtx = (pathname, workspaceId) => ({
-      pathname,
-      method: 'DELETE',
-      request: { headers: new Headers() },
-      searchParams: new URLSearchParams(),
-      env: {},
-      ctx: null,
-      sql: sharedSql,
-      workspaceId,
-      isValidPinId: (id) => /^\d{6,30}$/.test(String(id || '')),
-      jsonResponse: makeJsonResponse,
-      methodNotAllowedResponse: makeMethodNotAllowed,
-      invalidateEdgeCache: async () => {},
-      buildCanonicalCacheKey,
-      redactSecrets: (s) => s
-    });
 
-    // WS2 foreign pin -> 404
-    const ws2Del = await handlePinsRoutes(makePinCtx('/api/pins/1098245059167667976', 2));
-    assert.equal(ws2Del.status, 404);
+    const app = makeTestApp({ sql: sharedSql });
+    try {
+      // WS2 foreign pin -> 404
+      const ws2Del = await app.inject({
+        method: 'DELETE',
+        url: '/api/pins/1098245059167667976',
+        headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2' }
+      });
+      assert.equal(ws2Del.statusCode, 404);
 
-    // WS1 shared pin -> 200 unlinked_only (no UMP delete, FOR UPDATE ran inside tx, kip scoped, CTE covers graph & competitor seeds)
-    const ws1Del = await handlePinsRoutes(makePinCtx('/api/pins/1098245059167667976', 1));
-    assert.equal(ws1Del.status, 200);
-    assert.equal(ws1Del.payload.purged, false);
-    assert.equal(ws1Del.payload.unlinked_only, true);
-    assert.equal(
-      sharedSql.calls.some((c) => c.sql.includes('DELETE FROM universal_master_pins')),
-      false,
-      'Shared pin delete must unlink caller workspace only, never purge universal_master_pins'
-    );
-    const cteCall = sharedSql.calls.find((c) => c.sql.includes('WITH pin_workspaces AS'));
-    assert.ok(
-      cteCall && cteCall.sql.includes('FROM candidate_graph_nodes cgn') && cteCall.sql.includes('FROM competitor_seed_pins csp'),
-      'pin_workspaces CTE must cover candidate_graph_nodes and competitor_seed_pins'
-    );
-    assert.ok(
-      sharedSql.calls.some((c) => c.sql.includes('SELECT pin_id FROM universal_master_pins WHERE pin_id =') && c.sql.includes('FOR UPDATE')),
-      'DELETE /api/pins/:id must acquire FOR UPDATE row lock inside transaction'
-    );
-    const kipDel = sharedSql.calls.find((c) => c.sql.includes('DELETE FROM keyword_ignored_pins kip'));
-    assert.ok(
-      kipDel && kipDel.sql.includes('kip.workspace_id =') && kipDel.values.includes(1),
-      'keyword_ignored_pins delete must be scoped by kip.workspace_id ='
-    );
-    const cspDel = sharedSql.calls.find((c) => c.sql.includes('DELETE FROM competitor_seed_pins'));
-    assert.ok(
-      cspDel && cspDel.sql.includes('workspace_id =') && cspDel.values.includes(1),
-      'competitor_seed_pins delete must unlink caller workspace via workspace_id ='
-    );
-    assert.equal(
-      sharedSql.calls.some((c) => c.sql.includes('newborn_candidate_snapshots')),
-      false,
-      'DELETE /api/pins/:id must not query dropped newborn_candidate_snapshots'
-    );
+      // WS1 shared pin -> 200 unlinked_only (no UMP delete, FOR UPDATE ran inside tx, kip scoped, CTE covers graph & competitor seeds)
+      const ws1Del = await app.inject({
+        method: 'DELETE',
+        url: '/api/pins/1098245059167667976',
+        headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1' }
+      });
+      assert.equal(ws1Del.statusCode, 200);
+      const ws1Payload = ws1Del.json();
+      assert.equal(ws1Payload.purged, false);
+      assert.equal(ws1Payload.unlinked_only, true);
+      assert.equal(
+        sharedSql.calls.some((c) => c.sql.includes('DELETE FROM universal_master_pins')),
+        false,
+        'Shared pin delete must unlink caller workspace only, never purge universal_master_pins'
+      );
+      const cteCall = sharedSql.calls.find((c) => c.sql.includes('WITH pin_workspaces AS'));
+      assert.ok(
+        cteCall && cteCall.sql.includes('FROM candidate_graph_nodes cgn') && cteCall.sql.includes('FROM competitor_seed_pins csp'),
+        'pin_workspaces CTE must cover candidate_graph_nodes and competitor_seed_pins'
+      );
+      assert.ok(
+        sharedSql.calls.some((c) => c.sql.includes('SELECT pin_id FROM universal_master_pins WHERE pin_id =') && c.sql.includes('FOR UPDATE')),
+        'DELETE /api/pins/:id must acquire FOR UPDATE row lock inside transaction'
+      );
+      const kipDel = sharedSql.calls.find((c) => c.sql.includes('DELETE FROM keyword_ignored_pins kip'));
+      assert.ok(
+        kipDel && kipDel.sql.includes('kip.workspace_id =') && kipDel.values.includes(1),
+        'keyword_ignored_pins delete must be scoped by kip.workspace_id ='
+      );
+      const cspDel = sharedSql.calls.find((c) => c.sql.includes('DELETE FROM competitor_seed_pins'));
+      assert.ok(
+        cspDel && cspDel.sql.includes('workspace_id =') && cspDel.values.includes(1),
+        'competitor_seed_pins delete must unlink caller workspace via workspace_id ='
+      );
+      assert.equal(
+        sharedSql.calls.some((c) => c.sql.includes('newborn_candidate_snapshots')),
+        false,
+        'DELETE /api/pins/:id must not query dropped newborn_candidate_snapshots'
+      );
 
-    // Shared pin snapshot / daily-metrics / creator pin-snapshot all fail closed with 409 PIN_SNAPSHOT_SHARED
-    const snap409 = await handlePinsRoutes(makePinCtx('/api/pins/1098245059167667976/snapshots/2026-11-10', 1));
-    assert.equal(snap409.status, 409);
-    const dm409 = await handlePinsRoutes(makePinCtx('/api/pins/1098245059167667976/daily-metrics/2026-11-10', 1));
-    assert.equal(dm409.status, 409);
+      // Shared pin snapshot / daily-metrics / creator pin-snapshot all fail closed with 409 PIN_SNAPSHOT_SHARED
+      const snap409 = await app.inject({
+        method: 'DELETE',
+        url: '/api/pins/1098245059167667976/snapshots/2026-11-10',
+        headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1' }
+      });
+      assert.equal(snap409.statusCode, 409);
 
-    const creatorPinSnap409 = await handleCreatorsRoutes({
-      pathname: '/api/creators/pin-snapshot',
-      method: 'DELETE',
-      request: { headers: new Headers(), json: async () => ({}) },
-      searchParams: new URLSearchParams('id=2026-11-10&pin_id=1098245059167667976'),
-      env: {},
-      ctx: null,
-      sql: sharedSql,
-      workspaceId: 1,
-      jsonResponse: makeJsonResponse,
-      methodNotAllowedResponse: makeMethodNotAllowed,
-      clampLimit: (v, d) => Number(v) || d,
-      buildCanonicalCacheKey,
-      getCachedOrFetch: async (_k, fn) => fn(),
-      invalidateEdgeCache: async () => {},
-      safeWaitUntil: () => {},
-      tripPinterestCircuitBreaker: () => {}
-    });
-    assert.equal(creatorPinSnap409.status, 409);
-    assert.equal(creatorPinSnap409.payload.error, 'PIN_SNAPSHOT_SHARED');
+      const dm409 = await app.inject({
+        method: 'DELETE',
+        url: '/api/pins/1098245059167667976/daily-metrics/2026-11-10',
+        headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1' }
+      });
+      assert.equal(dm409.statusCode, 409);
+
+      const creatorPinSnap409 = await app.inject({
+        method: 'DELETE',
+        url: '/api/creators/pin-snapshot?id=2026-11-10&pin_id=1098245059167667976',
+        headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1' }
+      });
+      assert.equal(creatorPinSnap409.statusCode, 409);
+      assert.equal(creatorPinSnap409.json().error, 'PIN_SNAPSHOT_SHARED');
+    } finally {
+      await app.close();
+    }
   });
 
   it('parses Pinterest idea URLs, annotation slugs, exact UTC feed update dates, and resolves stored annotations intel', async () => {

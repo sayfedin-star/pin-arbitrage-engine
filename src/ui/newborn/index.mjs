@@ -67,8 +67,7 @@ ${renderSharedDocumentHead({
   title: 'Discover — Pin Arbitrage V4',
   referrerPolicy: 'same-origin',
   tailwindScriptHtml,
-  includeThemeScript: true,
-  defaultTheme: 'light'
+  includeThemeScript: true
 })}
 </head>
 <body x-cloak class="bg-[#F8FAFC] dark:bg-[#09090B] text-[#0F172A] dark:text-[#FAFAFA] min-h-screen antialiased flex flex-col font-sans transition-colors duration-150 motion-reduce:transition-none" x-data="newbornStudioApp('${safeFolderId}', '${safeInitialMode}')" @keydown.escape.window="handleEscapeKey()">

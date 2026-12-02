@@ -25,14 +25,14 @@ export function getKeywordsDashboardViewHtml() {
 
           <div class="flex flex-wrap items-center gap-2">
             <!-- Keyword Discovery Hub Link (Level 1B) -->
-            <a href="/keywords/discovery"
+            <a href="/discover"
                class="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-emerald-500/10 hover:bg-emerald-500/20 dark:bg-emerald-950/30 dark:hover:bg-emerald-900/40 border border-emerald-500/20 text-emerald-600 dark:text-emerald-400 transition inline-flex items-center space-x-1.5 shadow-2xs">
               <i data-lucide="compass" class="w-3.5 h-3.5 text-emerald-500"></i>
               <span class="hidden sm:inline">Discovery</span>
             </a>
 
             <!-- 24h Pulse Radar Quick Link -->
-            <a href="/pulse"
+            <a href="/radar"
                class="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-rose-500/10 hover:bg-rose-500/20 dark:bg-rose-950/30 dark:hover:bg-rose-900/40 border border-rose-500/20 text-rose-600 dark:text-rose-400 transition inline-flex items-center space-x-1.5 shadow-2xs"
                title="24h Algorithmic Pulse & Crossover Radar">
               <i data-lucide="activity" class="w-3.5 h-3.5 text-rose-500"></i>
@@ -40,7 +40,7 @@ export function getKeywordsDashboardViewHtml() {
             </a>
 
             <!-- Campaign Folders Fleet Link (Level 4) -->
-            <a href="/folders"
+            <a href="/campaigns"
                class="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-pink-500/10 hover:bg-pink-500/20 dark:bg-pink-950/30 dark:hover:bg-pink-900/40 border border-pink-500/20 text-pink-600 dark:text-pink-400 transition inline-flex items-center space-x-1.5 shadow-2xs">
               <i data-lucide="folder-kanban" class="w-3.5 h-3.5 text-pink-500"></i>
               <span class="hidden sm:inline">Folders</span>
@@ -201,7 +201,7 @@ export function getKeywordsDashboardViewHtml() {
               </div>
               <div class="mt-1.5 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
                 <template x-if="!activeFolderId">
-                  <a href="/folders" class="text-amber-600 dark:text-amber-400 hover:underline font-medium inline-flex items-center gap-1">
+                  <a href="/campaigns" class="text-amber-600 dark:text-amber-400 hover:underline font-medium inline-flex items-center gap-1">
                     <span>Manage folders</span>
                     <i data-lucide="arrow-right" class="w-3 h-3"></i>
                   </a>
@@ -480,7 +480,7 @@ export function getKeywordsDashboardViewHtml() {
                           
                           <!-- Campaign Folders Tags -->
                           <template x-for="f in getKeywordFolders(kw)" :key="f.id">
-                            <button type="button" @click.stop="activeFolderId ? (String(f.id) !== String(activeFolderId) ? (window.location.href = '/folders/' + encodeURIComponent(f.id) + '/keywords') : null) : filterByFolder(f.id)"
+                            <button type="button" @click.stop="activeFolderId ? (String(f.id) !== String(activeFolderId) ? (window.location.href = '/campaigns/' + encodeURIComponent(f.id) + '/keywords') : null) : filterByFolder(f.id)"
                                     class="px-1.5 py-0.5 rounded text-[10px] font-medium font-mono tabular-nums transition inline-flex items-center gap-1 border cursor-pointer hover:opacity-85 shadow-2xs"
                                     :style="'background-color: ' + safeColor(f.color, '#ec4899') + '12; color: ' + safeColor(f.color, '#ec4899') + '; border-color: ' + safeColor(f.color, '#ec4899') + '30;'"
                                     :title="activeFolderId ? (String(f.id) === String(activeFolderId) ? ('Current workspace: ' + f.name) : ('Open workspace: ' + f.name)) : ('Filter by folder: ' + f.name)">
@@ -773,7 +773,7 @@ export function getKeywordsDashboardViewHtml() {
                       
                       <!-- Folder Tags -->
                       <template x-for="f in getKeywordFolders(kw)" :key="f.id">
-                        <button type="button" @click.stop="activeFolderId ? (String(f.id) !== String(activeFolderId) ? (window.location.href = '/folders/' + encodeURIComponent(f.id) + '/keywords') : null) : filterByFolder(f.id)"
+                        <button type="button" @click.stop="activeFolderId ? (String(f.id) !== String(activeFolderId) ? (window.location.href = '/campaigns/' + encodeURIComponent(f.id) + '/keywords') : null) : filterByFolder(f.id)"
                                 class="px-1.5 py-0.5 rounded text-[10px] font-medium font-mono tabular-nums transition inline-flex items-center space-x-1 border cursor-pointer hover:opacity-85 shadow-2xs"
                                 :style="'background-color: ' + safeColor(f.color, '#ec4899') + '12; color: ' + safeColor(f.color, '#ec4899') + '; border-color: ' + safeColor(f.color, '#ec4899') + '30;'"
                                 :title="activeFolderId ? (String(f.id) === String(activeFolderId) ? ('Current workspace: ' + f.name) : ('Open workspace: ' + f.name)) : ('Click to filter keywords in: ' + f.name)">

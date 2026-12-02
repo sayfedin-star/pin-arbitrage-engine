@@ -1245,8 +1245,8 @@ export function getDashboardCreatorsDossierMethods() {
               this.currentTab = 'creators_archive';
               if (typeof window !== 'undefined') {
                 const fallbackPath = this.scopedFolderId
-                  ? ('/folders/' + encodeURIComponent(this.scopedFolderId) + '/creators')
-                  : '/accounts';
+                  ? ('/campaigns/' + encodeURIComponent(this.scopedFolderId) + '/creators')
+                  : '/creators';
                 window.history.replaceState({}, '', fallbackPath);
               }
               this.showToast('Creator profile @' + handle + ' is not tracked.');

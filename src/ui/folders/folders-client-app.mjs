@@ -2267,7 +2267,7 @@ export function getFoldersClientAppScript() {
               this.newFolderDesc = '';
               this.showToast('Campaign folder created!', 'success');
               if (data.folder?.id) {
-                window.location.href = '/folders/' + data.folder.id;
+                window.location.href = '/campaigns/' + data.folder.id;
               } else {
                 await this.loadFolders();
               }
@@ -2294,7 +2294,7 @@ export function getFoldersClientAppScript() {
               this.deleteModalFolderId = null;
               this.showToast('Campaign folder deleted', 'success');
               if (String(this.activeFolderId) === String(id)) {
-                window.location.href = '/folders';
+                window.location.href = '/campaigns';
               }
             } else {
               const errData = await res.json().catch(() => ({}));

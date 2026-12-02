@@ -13,10 +13,7 @@ export {
   harvestSinglePinRelatedLive,
   auditSweepCompetitor,
   quickPulseCreator,
-  deepHarvestCreator,
-  getPinArchiveOverview,
-  getTopicClusters,
-  getPinDetailWithMetrics
+  deepHarvestCreator
 } from './creator-harvest-and-archive.mjs';
 
 /**

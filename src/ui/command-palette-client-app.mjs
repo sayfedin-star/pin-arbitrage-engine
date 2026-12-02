@@ -15,7 +15,7 @@ export function getAppSidebarClientScriptCode() {
         { groupKey: 'exec', groupTitle: 'Core Workspaces', uid: 'static-campaigns', kind: 'static', title: 'Campaigns', metric: '/campaigns', iconGlyph: 'C', iconClass: 'bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border border-indigo-500/20', url: '/campaigns' },
         { groupKey: 'exec', groupTitle: 'Core Workspaces', uid: 'static-watchlist', kind: 'static', title: 'Watchlist', metric: '/watchlist', iconGlyph: 'W', iconClass: 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20', url: '/watchlist' },
         { groupKey: 'exec', groupTitle: 'Core Workspaces', uid: 'static-settings', kind: 'static', title: 'Settings', metric: '/settings', iconGlyph: 'S', iconClass: 'bg-slate-100 dark:bg-[#18181B] text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-[#27272A]', url: '/settings' },
-        { groupKey: 'intel', groupTitle: 'Deep Studios', uid: 'static-accounts', kind: 'static', title: 'Creator Hub Ledger', metric: '/accounts', iconGlyph: '@', iconClass: 'bg-purple-500/10 text-purple-600 dark:text-purple-400 border border-purple-500/20', url: '/accounts' },
+        { groupKey: 'intel', groupTitle: 'Deep Studios', uid: 'static-creators', kind: 'static', title: 'Creator Hub Ledger', metric: '/creators', iconGlyph: '@', iconClass: 'bg-purple-500/10 text-purple-600 dark:text-purple-400 border border-purple-500/20', url: '/creators' },
         { groupKey: 'intel', groupTitle: 'Deep Studios', uid: 'static-keywords', kind: 'static', title: 'Keywords SERP Fleet', metric: '/keywords', iconGlyph: 'K', iconClass: 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20', url: '/keywords' },
         { groupKey: 'intel', groupTitle: 'Deep Studios', uid: 'static-domains', kind: 'static', title: 'Domain Radar', metric: '/domains', iconGlyph: 'G', iconClass: 'bg-sky-500/10 text-sky-600 dark:text-sky-400 border border-sky-500/20', url: '/domains' }
       ];
@@ -277,12 +277,12 @@ export function getAppSidebarClientScriptCode() {
                       uid: 'fb-newborn',
                       idx: idx++,
                       kind: 'action',
-                      title: 'Hunt or Filter Newborn Studio for "' + q + '"',
-                      subtitle: '/newborn?search=' + enc,
-                      metric: 'Newborn',
-                      iconGlyph: 'N',
+                      title: 'Hunt or Filter Discover Studio for "' + q + '"',
+                      subtitle: '/discover?search=' + enc,
+                      metric: 'Discover',
+                      iconGlyph: 'D',
                       iconClass: 'bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/20',
-                      url: '/newborn?search=' + enc
+                      url: '/discover?search=' + enc
                     },
                     {
                       uid: 'fb-keywords',
@@ -300,11 +300,11 @@ export function getAppSidebarClientScriptCode() {
                       idx: idx++,
                       kind: 'action',
                       title: 'Filter Creator Hub for "' + q + '"',
-                      subtitle: '/accounts?search=' + encCreator,
+                      subtitle: '/creators?search=' + encCreator,
                       metric: 'Creators',
                       iconGlyph: '@',
                       iconClass: 'bg-purple-500/10 text-purple-600 dark:text-purple-400 border-purple-500/20',
-                      url: '/accounts?search=' + encCreator
+                      url: '/creators?search=' + encCreator
                     },
                     {
                       uid: 'fb-domains',
@@ -321,12 +321,12 @@ export function getAppSidebarClientScriptCode() {
                       uid: 'fb-folders',
                       idx: idx++,
                       kind: 'action',
-                      title: 'Filter Campaign Folders for "' + q + '"',
-                      subtitle: '/folders?search=' + enc,
-                      metric: 'Folders',
-                      iconGlyph: 'F',
+                      title: 'Filter Campaigns for "' + q + '"',
+                      subtitle: '/campaigns?search=' + enc,
+                      metric: 'Campaigns',
+                      iconGlyph: 'C',
                       iconClass: 'bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border-indigo-500/20',
-                      url: '/folders?search=' + enc
+                      url: '/campaigns?search=' + enc
                     }
                   ]
                 });
@@ -677,7 +677,7 @@ export function getAppSidebarClientScriptCode() {
                   var rawPath = String(window.location.pathname || '/');
                   var cleanPath = rawPath.replace(/\\/+$/, '') || '/';
                   var currentSearch = String(window.location.search || '');
-                  var isAllowedReloadPath = /^\\/(?:|radar|pulse|watchlist|settings|campaigns|folders|keywords|domains|accounts|(?:discover|newborn)(?:\\/.*)?)$/i.test(cleanPath);
+                  var isAllowedReloadPath = /^\\/(?:|radar|watchlist|settings|campaigns|keywords|domains|creators|discover(?:\\/.*)?)$/i.test(cleanPath);
                   var hasEntityQueryParam = /[?&](?:folder_id|run_id|keyword_id|q|keyword|slug|domain|creator|competitor|folder|pin_id|seed_pin_id)=/i.test(currentSearch);
                   if (!isAllowedReloadPath || hasEntityQueryParam) {
                     if (typeof window.location.assign === 'function') {

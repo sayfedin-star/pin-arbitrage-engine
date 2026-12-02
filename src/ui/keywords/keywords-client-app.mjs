@@ -1271,7 +1271,7 @@ export function getKeywordsClientAppScript() {
           }
           this.viewModeLevel = 'dashboard';
           const returnPath = this.activeFolderId
-            ? '/folders/' + encodeURIComponent(this.activeFolderId) + '/keywords'
+            ? '/campaigns/' + encodeURIComponent(this.activeFolderId) + '/keywords'
             : '/keywords';
           window.history.pushState(null, '', returnPath);
           this.$nextTick(() => { if (window.lucide) window.lucide.createIcons(); });
@@ -1742,7 +1742,7 @@ export function getKeywordsClientAppScript() {
                 }
                 if (updateHistory) {
                   const targetPath = this.activeFolderId
-                    ? '/folders/' + encodeURIComponent(this.activeFolderId) + '/keywords?q=' + encodeURIComponent(cleanSlug)
+                    ? '/campaigns/' + encodeURIComponent(this.activeFolderId) + '/keywords?q=' + encodeURIComponent(cleanSlug)
                     : '/keywords/' + encodeURIComponent(cleanSlug);
                   window.history.pushState(null, '', targetPath);
                 }
@@ -1787,7 +1787,7 @@ export function getKeywordsClientAppScript() {
           const cleanSlug = kw.keyword.trim().toLowerCase().replace(/\\s+/g, '-');
           if (updateHistory) {
             const targetPath = this.activeFolderId
-              ? '/folders/' + encodeURIComponent(this.activeFolderId) + '/keywords?q=' + encodeURIComponent(cleanSlug)
+              ? '/campaigns/' + encodeURIComponent(this.activeFolderId) + '/keywords?q=' + encodeURIComponent(cleanSlug)
               : '/keywords/' + encodeURIComponent(cleanSlug);
             window.history.pushState(null, '', targetPath);
           }
@@ -2073,23 +2073,25 @@ export function getKeywordsClientAppScript() {
 
         async fetchSettings() {
           try {
-            const res = await window.apiFetch(this.getApiUrl('/api/settings'));
+            const res = await window.apiFetch(this.getApiUrl('/api/workspaces/settings'));
             if (res.ok) {
               const data = await res.json();
-              if (data.success && data.settings) {
-                this.appSettings = { ...this.appSettings, ...data.settings };
-                this.settingsCrawlPages = Number(data.settings.default_crawl_pages || 2);
-                this.settingsMaxSerpPins = Number(data.settings.max_serp_pins || data.settings.default_max_pins || 50);
+              const kwSettings = data.settings?.keyword_settings || data.settings;
+              if (data.success && kwSettings) {
+                const defaultTopN = Number(data.settings?.default_serp_top_n || 0);
+                this.appSettings = { ...this.appSettings, ...kwSettings };
+                this.settingsCrawlPages = Number(kwSettings.default_crawl_pages || 2);
+                this.settingsMaxSerpPins = Number(kwSettings.max_serp_pins || kwSettings.default_max_pins || defaultTopN || 50);
                 this.settingsMaxPins = this.settingsMaxSerpPins;
-                this.settingsMaxCatalogInspect = data.settings.max_catalog_inspect !== undefined ? Number(data.settings.max_catalog_inspect) : 0;
-                this.settingsEnableSerpHarvest = data.settings.enable_serp_harvest !== undefined ? Boolean(data.settings.enable_serp_harvest) : true;
-                this.settingsCrawlScope = data.settings.default_crawl_scope || 'all_pins';
-                this.settingsInspectionMode = data.settings.default_inspection_mode || 'full_catalog';
-                this.settingsExcludePromoted = data.settings.exclude_promoted !== undefined ? Boolean(data.settings.exclude_promoted) : true;
-                this.settingsExcludeBoardsAndSuggestions = data.settings.exclude_boards_and_suggestions !== undefined ? Boolean(data.settings.exclude_boards_and_suggestions) : true;
-                this.settingsExcludeIgnoredPins = data.settings.exclude_ignored_pins !== undefined ? Boolean(data.settings.exclude_ignored_pins) : true;
-                this.settingsMaxPinAgeDays = Number(data.settings.breakout_max_pin_age_days || data.settings.breakout_rules?.max_pin_age_days || 30);
-                this.settingsMinVelocity = Number(data.settings.breakout_min_velocity || data.settings.breakout_rules?.min_daily_save_velocity || 1.5);
+                this.settingsMaxCatalogInspect = kwSettings.max_catalog_inspect !== undefined ? Number(kwSettings.max_catalog_inspect) : 0;
+                this.settingsEnableSerpHarvest = kwSettings.enable_serp_harvest !== undefined ? Boolean(kwSettings.enable_serp_harvest) : true;
+                this.settingsCrawlScope = kwSettings.default_crawl_scope || 'all_pins';
+                this.settingsInspectionMode = kwSettings.default_inspection_mode || 'full_catalog';
+                this.settingsExcludePromoted = kwSettings.exclude_promoted !== undefined ? Boolean(kwSettings.exclude_promoted) : true;
+                this.settingsExcludeBoardsAndSuggestions = kwSettings.exclude_boards_and_suggestions !== undefined ? Boolean(kwSettings.exclude_boards_and_suggestions) : true;
+                this.settingsExcludeIgnoredPins = kwSettings.exclude_ignored_pins !== undefined ? Boolean(kwSettings.exclude_ignored_pins) : true;
+                this.settingsMaxPinAgeDays = Number(kwSettings.breakout_max_pin_age_days || kwSettings.breakout_rules?.max_pin_age_days || 30);
+                this.settingsMinVelocity = Number(kwSettings.breakout_min_velocity || kwSettings.breakout_rules?.min_daily_save_velocity || 1.5);
               }
             }
           } catch (e) {
@@ -2154,17 +2156,21 @@ export function getKeywordsClientAppScript() {
                 },
                 apply_to_all: Boolean(this.settingsApplyGlobal)
               };
-              const res = await (window.safeApiFetch || fetch)(this.getApiUrl('/api/settings'), {
-                method: 'POST',
+              const res = await (window.safeApiFetch || fetch)(this.getApiUrl('/api/workspaces/settings'), {
+                method: 'PATCH',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(payload)
+                body: JSON.stringify({
+                  keyword_settings: payload,
+                  default_serp_top_n: Math.min(100, Math.max(5, targetQuota))
+                })
               });
               if (!res.ok) {
                 const errPayload = await res.json().catch(() => ({}));
                 throw new Error(errPayload.message || errPayload.error || 'Failed to save global settings');
               }
               const savedJson = await res.json().catch(() => ({}));
-              this.appSettings = { ...this.appSettings, ...(savedJson?.settings || payload) };
+              const savedKwSettings = savedJson?.settings?.keyword_settings || savedJson?.settings || payload;
+              this.appSettings = { ...this.appSettings, ...payload, ...savedKwSettings };
 
               if (this.settingsApplyGlobal) {
                 for (const k of (this.keywords || [])) {

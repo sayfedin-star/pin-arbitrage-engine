@@ -51,9 +51,8 @@ import {
   getDomainDeepDossier,
   generateDomainArbitrageBlueprint
 } from '../src/modules/domains/dossier-blueprint-service.mjs';
-import { handleDomainsRoutes, queryAllowedDomainSet } from '../src/routes/domains.mjs';
-import { buildCanonicalCacheKey } from '../src/http/security-and-response.mjs';
-import { createMockSql } from './helpers/mock-harness.mjs';
+import { queryAllowedDomainSet } from '../src/routes/domains.mjs';
+import { TEST_API_KEY, createMockSql, makeTestApp } from './helpers/mock-harness.mjs';
 
 const EXTERNAL_DOMAINS_MUST_STAY_VISIBLE = [
   'youtube.com',
@@ -83,14 +82,6 @@ function collectFragValues(frag) {
     else vals.push(v);
   }
   return vals;
-}
-
-function makeJsonResponse(payload, status = 200) {
-  return { status, payload };
-}
-
-function makeMethodNotAllowed(allowed = 'GET, OPTIONS') {
-  return { status: 405, payload: { error: 'METHOD_NOT_ALLOWED', allowed } };
 }
 
 describe('08. Domain Visibility Policy, Lowercase Organic Parity & Rollup Leaderboard', () => {
@@ -184,6 +175,12 @@ describe('08. Domain Visibility Policy, Lowercase Organic Parity & Rollup Leader
 
     // WS1=200 vs WS2=404 IDOR checks on /api/domains/dossier & /api/domains?keyword_id=55
     const ws1OnlyDomainSql = createMockSql((q, vals) => {
+      if (q.includes('FROM workspaces w')) {
+        return [
+          { id: 1, name: 'Default Workspace', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: 0 },
+          { id: 2, name: 'Workspace 2', slug: 'ws-2', icon: 'flame', is_default: false, campaign_count: 0 }
+        ];
+      }
       if (q.includes('JOIN keyword_serp_positions') && q.includes('kf.workspace_id =')) {
         return vals.includes(1) ? [{ dom: 'ws1-serp-blog.com' }] : [];
       }
@@ -202,28 +199,38 @@ describe('08. Domain Visibility Policy, Lowercase Organic Parity & Rollup Leader
     assert.equal(ws1Allowed.has('ws1-serp-blog.com'), true);
     assert.equal(ws2Allowed.has('ws1-serp-blog.com'), false);
 
-    const makeDomCtx = (pathname, qs, workspaceId) => ({
-      pathname,
-      method: 'GET',
-      request: { headers: new Headers() },
-      searchParams: new URLSearchParams(qs),
-      env: {},
-      ctx: null,
-      sql: ws1OnlyDomainSql,
-      workspaceId,
-      jsonResponse: makeJsonResponse,
-      methodNotAllowedResponse: makeMethodNotAllowed,
-      clampLimit: (v, d) => Number(v) || d,
-      buildCanonicalCacheKey,
-      getCachedOrFetch: async (_k, fn) => fn(),
-      invalidateEdgeCache: async () => {},
-      redactSecrets: (s) => s
-    });
+    const domApp = makeTestApp({ sql: ws1OnlyDomainSql });
+    try {
+      const ws1DossierRes = await domApp.inject({
+        method: 'GET',
+        url: '/api/domains/dossier?domain=ws1-serp-blog.com',
+        headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1' }
+      });
+      assert.equal(ws1DossierRes.statusCode, 200);
 
-    assert.equal((await handleDomainsRoutes(makeDomCtx('/api/domains/dossier', 'domain=ws1-serp-blog.com', 1))).status, 200);
-    assert.equal((await handleDomainsRoutes(makeDomCtx('/api/domains/dossier', 'domain=ws1-serp-blog.com', 2))).status, 404);
-    assert.equal((await handleDomainsRoutes(makeDomCtx('/api/domains', 'keyword_id=55', 1))).status, 200);
-    assert.equal((await handleDomainsRoutes(makeDomCtx('/api/domains', 'keyword_id=55', 2))).status, 404);
+      const ws2DossierRes = await domApp.inject({
+        method: 'GET',
+        url: '/api/domains/dossier?domain=ws1-serp-blog.com',
+        headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2' }
+      });
+      assert.equal(ws2DossierRes.statusCode, 404);
+
+      const ws1ListRes = await domApp.inject({
+        method: 'GET',
+        url: '/api/domains?keyword_id=55',
+        headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1' }
+      });
+      assert.equal(ws1ListRes.statusCode, 200);
+
+      const ws2ListRes = await domApp.inject({
+        method: 'GET',
+        url: '/api/domains?keyword_id=55',
+        headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2' }
+      });
+      assert.equal(ws2ListRes.statusCode, 404);
+    } finally {
+      await domApp.close();
+    }
 
     // M6: getDomainDeepDossier scoped cross-footprint checks workspace_id, keyword_id, and keyword_ignored_pins
     const footprintSql = createMockSql((q) => {

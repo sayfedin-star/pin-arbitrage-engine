@@ -64,7 +64,7 @@ export function renderSerpStudioHeader() {
               </template>
             </div>
             <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5 truncate">
-              Live SERP Radar • Direct deep-link URL: <code class="text-emerald-500 font-mono tabular-nums text-[11px]" x-text="activeFolderId ? ('/folders/' + activeFolderId + '/keywords?q=' + encodeURIComponent(activeSlug)) : ('/keywords/' + encodeURIComponent(activeSlug))"></code>
+              Live SERP Radar • Direct deep-link URL: <code class="text-emerald-500 font-mono tabular-nums text-[11px]" x-text="activeFolderId ? ('/campaigns/' + activeFolderId + '/keywords?q=' + encodeURIComponent(activeSlug)) : ('/keywords/' + encodeURIComponent(activeSlug))"></code>
             </p>
           </div>
         </div>

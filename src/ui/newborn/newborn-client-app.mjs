@@ -3014,8 +3014,8 @@ export function getNewbornClientAppScript() {
 
         buildPinDetailsHref(pinId) {
           const returnUrl = this.scopedFolderId
-            ? ('/folders/' + encodeURIComponent(this.scopedFolderId) + '/newborn')
-            : '/newborn';
+            ? ('/campaigns/' + encodeURIComponent(this.scopedFolderId) + '/discover')
+            : '/discover';
           const params = new URLSearchParams({ source: 'newborn', return_url: returnUrl });
           if (this.scopedFolderId) params.set('folder_id', this.scopedFolderId);
           return '/pin/' + encodeURIComponent(pinId) + '?' + params.toString();

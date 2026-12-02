@@ -141,7 +141,7 @@ export function renderCampaignWorkspaceHeader({
                   <a href="/campaigns" class="text-rose-600 dark:text-rose-400 hover:underline">All Campaigns →</a>
                 </div>
                 <template x-for="f in (typeof foldersList !== 'undefined' && foldersList && foldersList.length ? foldersList : ((typeof folders !== 'undefined' && folders && folders.length) ? folders : ((typeof allFolders !== 'undefined' && allFolders) ? allFolders : [])))" :key="f.id">
-                  <a :href="'/campaigns/' + f.id + (${isKeywords ? "'/keywords'" : (isCreators ? "'/creators'" : (isDomains ? "'/domains'" : (isNewborn ? "'/newborn'" : (isPulse ? "'/pulse'" : (isSettings ? "'/settings'" : "''")))))})"
+                  <a :href="${isPulse ? "'/radar?folder_id=' + encodeURIComponent(f.id)" : `'/campaigns/' + f.id + (${isKeywords ? "'/keywords'" : (isCreators ? "'/creators'" : (isDomains ? "'/domains'" : (isNewborn ? "'/discover'" : (isSettings ? "'/settings'" : "''"))))})`}"
                      class="px-3 py-1.5 hover:bg-slate-50 dark:hover:bg-[#27272A] flex items-center justify-between text-slate-700 dark:text-[#FAFAFA] transition-colors cursor-pointer"
                      :class="(f.id == '${jsCleanFolderId}') ? 'bg-rose-50/70 dark:bg-rose-950/20 text-rose-600 dark:text-rose-400 font-bold' : ''">
                     <div class="flex items-center gap-2 truncate">

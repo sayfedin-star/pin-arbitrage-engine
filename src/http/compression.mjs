@@ -48,7 +48,7 @@ export function precompressStaticBuffer(rawBuf) {
   }
   const br = zlib.brotliCompressSync(rawBuf, {
     params: {
-      [zlib.constants.BROTLI_PARAM_QUALITY]: 6,
+      [zlib.constants.BROTLI_PARAM_QUALITY]: 5,
       [zlib.constants.BROTLI_PARAM_MODE]: zlib.constants.BROTLI_MODE_TEXT,
       [zlib.constants.BROTLI_PARAM_SIZE_HINT]: rawBuf.length
     }
@@ -216,18 +216,18 @@ export function registerCompressionHook(app, { threshold = COMPRESSION_THRESHOLD
       return payload;
     }
 
-    let rawBuf;
+    let byteLength;
     if (Buffer.isBuffer(payload)) {
-      rawBuf = payload;
+      byteLength = payload.length;
     } else if (typeof payload === 'string') {
-      rawBuf = Buffer.from(payload, 'utf8');
+      byteLength = Buffer.byteLength(payload, 'utf8');
     } else if (payload instanceof Uint8Array) {
-      rawBuf = Buffer.from(payload.buffer, payload.byteOffset, payload.byteLength);
+      byteLength = payload.byteLength;
     } else {
       return payload;
     }
 
-    if (rawBuf.length <= threshold) {
+    if (byteLength <= threshold) {
       return payload;
     }
 
@@ -238,6 +238,12 @@ export function registerCompressionHook(app, { threshold = COMPRESSION_THRESHOLD
     if (!encoding) {
       return payload;
     }
+
+    const rawBuf = Buffer.isBuffer(payload)
+      ? payload
+      : (typeof payload === 'string'
+        ? Buffer.from(payload, 'utf8')
+        : Buffer.from(payload.buffer, payload.byteOffset, payload.byteLength));
 
     // Zero-CPU fast path for pre-compressed static in-memory Buffers
     const staticEntry = precompressedStaticCache.get(rawBuf);

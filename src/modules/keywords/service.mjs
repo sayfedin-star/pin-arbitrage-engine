@@ -1,7 +1,7 @@
 /**
  * Keyword Velocity & SERP Tracker Service
  *
- * Pure Barrel with explicit named re-exports matching the exact original 33-symbol public surface.
+ * Pure Barrel with explicit named re-exports.
  * Strict DAG (zero cycles):
  *   ad-filter.mjs (leaf), displaced-and-tombstones.mjs (leaf), analytics.mjs, settings.mjs, typeahead.mjs
  *   <- serp-dossier-service.mjs, folders-crud.mjs, serp-crawler.mjs
@@ -20,9 +20,7 @@ export {
   listKeywords,
   fetchVisualSearchLens,
   getKeywordPins,
-  getKeywordGuides,
   getKeywordSERPComparison,
-  getKeywordIntelligence,
   getPinPerformanceTrajectory,
   getPinDeepDossier
 } from './serp-dossier-service.mjs';
@@ -34,13 +32,11 @@ export {
 
 export {
   getAppSettings,
-  updateAppSettings,
   updateKeywordSettings,
   addKeyword,
   resolveKeywordBySlug,
   clampSerpQuota,
-  computePagesForQuota,
-  resolveEffectiveSerpQuota
+  computePagesForQuota
 } from './settings.mjs';
 
 export { fetchKeywordTypeahead } from './typeahead.mjs';

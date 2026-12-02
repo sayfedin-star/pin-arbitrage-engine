@@ -155,14 +155,29 @@ export function renderCreatorsProfileOverview() {
                         <path :d="creatorChartData.areaPathA" fill="url(#chartGradientRose)" />
                         <path :d="creatorChartData.strokePathA" fill="none" stroke="#f43f5e" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />
                         <path :d="creatorChartData.strokePathB" fill="none" stroke="#0ea5e9" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />
-                        <g x-html="creatorChartData.svgPointsDualHtml"></g>
+                        <template x-for="(p, idx) in (creatorChartData.pointsA || [])" :key="'dual-a-' + idx">
+                          <svg x="0" y="0" width="800" height="220" viewBox="0 0 800 220" overflow="visible">
+                            <circle :cx="p.x" :cy="p.y" r="3.5" fill="white" stroke="#f43f5e" stroke-width="2" />
+                            <text :x="p.x" y="210" text-anchor="middle" class="text-[10px] fill-slate-400 font-mono" x-text="p.label"></text>
+                          </svg>
+                        </template>
+                        <template x-for="(p, idx) in (creatorChartData.pointsB || [])" :key="'dual-b-' + idx">
+                          <svg x="0" y="0" width="800" height="220" viewBox="0 0 800 220" overflow="visible">
+                            <circle :cx="p.x" :cy="p.y" r="3.5" fill="white" stroke="#0ea5e9" stroke-width="2" />
+                          </svg>
+                        </template>
                       </g>
 
                       <!-- Single Series Mode -->
                       <g x-show="!creatorChartData.dual">
                         <path :d="creatorChartData.areaPath" :fill="creatorChartMode === 'views' ? 'url(#chartGradientSky)' : 'url(#chartGradientRose)'" />
-                        <path :d="creatorChartData.strokePath" fill="none" :stroke="creatorChartMode === 'views' ? '#0ea5e9' : (creatorChartMode === 'followers' ? '#a855f7' : (creatorChartMode === 'pins' ? '#10b981' : '#f43f5e'))" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />
-                        <g x-html="creatorChartData.svgPointsHtml"></g>
+                        <path :d="creatorChartData.strokePath" fill="none" :stroke="creatorChartData.strokeColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />
+                        <template x-for="(p, idx) in (creatorChartData.points || [])" :key="'single-' + idx">
+                          <svg x="0" y="0" width="800" height="220" viewBox="0 0 800 220" overflow="visible">
+                            <circle :cx="p.x" :cy="p.y" r="4" fill="white" :stroke="creatorChartData.strokeColor" stroke-width="2" class="cursor-pointer hover:r-6 transition-all" />
+                            <text :x="p.x" y="210" text-anchor="middle" class="text-[10px] fill-slate-400 font-mono" x-text="p.label"></text>
+                          </svg>
+                        </template>
                       </g>
                     </svg>
                   </div>

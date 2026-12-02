@@ -9,6 +9,7 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
@@ -82,8 +83,14 @@ import {
   shardModSql
 } from '../src/lib/sql-guards.mjs';
 import { TtlSingleflightCache } from '../src/lib/ttl-cache.mjs';
+import {
+  sanitizeRequestHost,
+  isLoopbackIp,
+  hasMalformedRequestTarget,
+  normalizeRawUrlPathForRouter
+} from '../src/lib/validators.mjs';
 import { sanitizeForJsonb, Semaphore, normalizePinterestCookie } from '../src/utils.mjs';
-import { AsyncTaskQueue, createFastifyApp, startServer } from '../src/server.mjs';
+import { AsyncTaskQueue, createFastifyApp, startServer, resolveDefaultListenHost } from '../src/server.mjs';
 import {
   MIGRATION_ADVISORY_LOCK_ID,
   parseCliArgs,
@@ -101,6 +108,7 @@ import {
   TEST_ENCRYPTION_KEY_HEX,
   TEST_PREV_ENCRYPTION_KEY_HEX,
   TEST_API_KEY,
+  TEST_SHIELD_PIN,
   createMockSql,
   loadMigrationBytes,
   readTempFileText,
@@ -240,10 +248,10 @@ describe('01. SSRF Net-Guard (Pinned-IP, Private CIDRs & DNS Rebinding)', () => 
 });
 
 describe('01. Fail-Closed Auth, Redaction, Outbound Proxy CB Gate, Compression & Queue Registry', () => {
-  it('enforces fail-closed auth for unset/mixed NODE_ENV, !SQL_CLIENT 503, ibk_* redaction, Vary merging, and OPTIONS PUT/PATCH', async (t) => {
-    const mkReq = (key = '') => ({
+  it('enforces fail-closed auth for unset/mixed NODE_ENV, key===PIN misconfig, key rotation, query-string rejection, !SQL_CLIENT 503, ibk_* redaction, Vary merging, OPTIONS PUT/PATCH, and retired self-update 404', async (t) => {
+    const mkReq = (key = '', url = '/api/workspaces') => ({
       headers: key ? { 'x-api-key': key } : {},
-      url: '/api/workspaces'
+      url
     });
 
     assert.equal(
@@ -255,19 +263,66 @@ describe('01. Fail-Closed Auth, Redaction, Outbound Proxy CB Gate, Compression &
       false
     );
 
-    // Unset NODE_ENV & ENVIRONMENT MUST fail closed (503 AUTH_NOT_CONFIGURED)
+    // Zero-downtime API_SECRET_KEY_PREV rotation
+    const prevKey = 'pae-prev-rotated-secret-key-987654';
+    assert.equal(
+      verifyApiAuthentication(mkReq(prevKey), {
+        API_SECRET_KEY: TEST_API_KEY,
+        API_SECRET_KEY_PREV: prevKey,
+        NODE_ENV: 'production'
+      }).authorized,
+      true
+    );
+    assert.equal(
+      verifyApiAuthentication(mkReq('not-current-or-prev'), {
+        API_SECRET_KEY: TEST_API_KEY,
+        API_SECRET_KEY_PREV: prevKey,
+        NODE_ENV: 'production'
+      }).authorized,
+      false
+    );
+
+    // ?api_key= and ?key= query params are unconditionally rejected with 401
+    const queryApiKeyAuth = verifyApiAuthentication(
+      mkReq('', `/api/workspaces?api_key=${encodeURIComponent(TEST_API_KEY)}`),
+      { API_SECRET_KEY: TEST_API_KEY, NODE_ENV: 'production' }
+    );
+    assert.equal(queryApiKeyAuth.authorized, false);
+    assert.equal(queryApiKeyAuth.status, 401);
+
+    const queryShortKeyAuth = verifyApiAuthentication(
+      mkReq('', `/api/workspaces?key=${encodeURIComponent(TEST_API_KEY)}`),
+      { API_SECRET_KEY: TEST_API_KEY, NODE_ENV: 'production' }
+    );
+    assert.equal(queryShortKeyAuth.authorized, false);
+    assert.equal(queryShortKeyAuth.status, 401);
+
+    // Unset NODE_ENV & ENVIRONMENT MUST fail closed (503 AUTH_MISCONFIGURED)
     const unsetAuth = verifyApiAuthentication(mkReq(''), { NODE_ENV: '', ENVIRONMENT: '' });
     assert.equal(unsetAuth.authorized, false);
     assert.equal(unsetAuth.status, 503);
-    assert.equal(unsetAuth.payload.error, 'AUTH_NOT_CONFIGURED');
+    assert.equal(unsetAuth.payload.error, 'AUTH_MISCONFIGURED');
+
+    // Prod misconfig when API_SECRET_KEY === SHIELD_PIN -> 503 AUTH_MISCONFIGURED
+    const sameSecretAndPin = verifyApiAuthentication(mkReq(TEST_SHIELD_PIN), {
+      API_SECRET_KEY: TEST_SHIELD_PIN,
+      SHIELD_PIN: TEST_SHIELD_PIN,
+      NODE_ENV: 'production',
+      ENVIRONMENT: 'production'
+    });
+    assert.equal(sameSecretAndPin.authorized, false);
+    assert.equal(sameSecretAndPin.status, 503);
+    assert.equal(sameSecretAndPin.payload.error, 'AUTH_MISCONFIGURED');
 
     // Strict production precedence: ENVIRONMENT=development can NEVER override NODE_ENV=production (or vice versa)
     const mixed1 = verifyApiAuthentication(mkReq(''), { ENVIRONMENT: 'development', NODE_ENV: 'production' });
     const mixed2 = verifyApiAuthentication(mkReq(''), { ENVIRONMENT: 'production', NODE_ENV: 'development' });
     assert.equal(mixed1.authorized, false);
     assert.equal(mixed1.status, 503);
+    assert.equal(mixed1.payload.error, 'AUTH_MISCONFIGURED');
     assert.equal(mixed2.authorized, false);
     assert.equal(mixed2.status, 503);
+    assert.equal(mixed2.payload.error, 'AUTH_MISCONFIGURED');
 
     // Redaction catches Postgres DSNs, _pinterest_sess, ibk_* keys, base64 Bearer, cookie_encryption_key, x-api-key
     const redacted = redactSecrets(
@@ -291,29 +346,75 @@ describe('01. Fail-Closed Auth, Redaction, Outbound Proxy CB Gate, Compression &
     appendVaryHeader(mockReply, 'Accept-Encoding');
     assert.equal(hdrs.get('vary'), 'Origin, Cookie, Accept-Encoding');
 
-    // Server fail-closed checks on unset env, !SQL_CLIENT 503 on /api/internal/ingest, and OPTIONS PUT/PATCH
+    // Server fail-closed checks on unset env, key===PIN misconfig, !SQL_CLIENT 503 on /api/internal/ingest, retired self-update 404, and OPTIONS PUT/PATCH
     const unsetEnvApp = createFastifyApp({ NODE_ENV: '', ENVIRONMENT: '', DATABASE_URL: '' });
     const mixedProdApp = createFastifyApp({ ENVIRONMENT: 'development', NODE_ENV: 'production', DATABASE_URL: '' });
+    const samePinApp = createFastifyApp({
+      NODE_ENV: 'production',
+      ENVIRONMENT: 'production',
+      API_SECRET_KEY: TEST_SHIELD_PIN,
+      SHIELD_PIN: TEST_SHIELD_PIN,
+      DATABASE_URL: ''
+    });
     const noDbAuthApp = createFastifyApp({
       NODE_ENV: 'production',
       ENVIRONMENT: 'production',
       API_SECRET_KEY: 'internal-secret-test',
+      API_SECRET_KEY_PREV: prevKey,
+      SHIELD_PIN: TEST_SHIELD_PIN,
       ALLOWED_ORIGINS: 'https://app.hymum.com',
       DATABASE_URL: ''
     });
     t.after(async () => {
       await unsetEnvApp.close();
       await mixedProdApp.close();
+      await samePinApp.close();
       await noDbAuthApp.close();
     });
 
     const qRes = await unsetEnvApp.inject({ method: 'GET', url: '/api/internal/queue' });
     assert.equal(qRes.statusCode, 503);
-    assert.equal(qRes.json().error, 'AUTH_NOT_CONFIGURED');
+    assert.equal(qRes.json().error, 'AUTH_MISCONFIGURED');
 
     const mixedQueueRes = await mixedProdApp.inject({ method: 'GET', url: '/api/internal/queue' });
     assert.equal(mixedQueueRes.statusCode, 503);
-    assert.equal(mixedQueueRes.json().error, 'AUTH_NOT_CONFIGURED');
+    assert.equal(mixedQueueRes.json().error, 'AUTH_MISCONFIGURED');
+
+    const samePinQueueRes = await samePinApp.inject({
+      method: 'GET',
+      url: '/api/internal/queue',
+      headers: { 'x-api-key': TEST_SHIELD_PIN }
+    });
+    assert.equal(samePinQueueRes.statusCode, 503);
+    assert.equal(samePinQueueRes.json().error, 'AUTH_MISCONFIGURED');
+
+    // API_SECRET_KEY_PREV rotation succeeds over HTTP while ?api_key= and ?key= return 401
+    const prevKeyQueueRes = await noDbAuthApp.inject({
+      method: 'GET',
+      url: '/api/internal/queue',
+      headers: { 'x-api-key': prevKey }
+    });
+    assert.equal(prevKeyQueueRes.statusCode, 200);
+
+    const qsApiKeyRes = await noDbAuthApp.inject({
+      method: 'GET',
+      url: '/api/internal/queue?api_key=internal-secret-test'
+    });
+    assert.equal(qsApiKeyRes.statusCode, 401);
+
+    const qsKeyRes = await noDbAuthApp.inject({
+      method: 'GET',
+      url: '/api/internal/queue?key=internal-secret-test'
+    });
+    assert.equal(qsKeyRes.statusCode, 401);
+
+    // Retired POST /api/internal/self-update returns 404
+    const selfUpdateRes = await noDbAuthApp.inject({
+      method: 'POST',
+      url: '/api/internal/self-update',
+      headers: { 'x-api-key': 'internal-secret-test' }
+    });
+    assert.equal(selfUpdateRes.statusCode, 404);
 
     const ingestNoDbRes = await noDbAuthApp.inject({
       method: 'POST',
@@ -345,13 +446,14 @@ describe('01. Fail-Closed Auth, Redaction, Outbound Proxy CB Gate, Compression &
     assert.equal(cors['Access-Control-Allow-Origin'], 'https://app.hymum.com');
   });
 
-  it('enforces auth + Pinterest circuit-breaker gating across all outbound proxy GET routes & country injection rejection', async (t) => {
+  it('enforces auth + Pinterest circuit-breaker gating across all 7 live outbound proxy GET routes, retires dead proxy routes, and rejects country injection', async (t) => {
     resetPinterestCircuitBreaker();
     const mockSql = createMockSql(() => []);
     const app = createFastifyApp({
       NODE_ENV: 'production',
       ENVIRONMENT: 'production',
       API_SECRET_KEY: 'route-sec-secret',
+      SHIELD_PIN: TEST_SHIELD_PIN,
       COOKIE_ENCRYPTION_KEY: TEST_ENCRYPTION_KEY_HEX,
       DATABASE_URL: '',
       SQL_CLIENT: mockSql
@@ -361,24 +463,22 @@ describe('01. Fail-Closed Auth, Redaction, Outbound Proxy CB Gate, Compression &
       await app.close();
     });
 
-    const nineProxyGets = [
+    const sevenProxyGets = [
       '/api/boards/123456/sections',
       '/api/creators/testuser/latest-pins',
       '/api/keywords/trends?term=pasta',
       '/api/keywords/trends/popular-pins?term=pasta',
       '/api/keywords/related-interests?term=pasta',
       '/api/keywords/typeahead?q=pasta',
-      '/api/discovery/typeahead?q=pasta',
-      '/api/newborn/idea-intelligence?q=pasta',
-      '/api/workflow/runs'
+      '/api/newborn/idea-intelligence?q=pasta'
     ];
-    for (const url of nineProxyGets) {
+    for (const url of sevenProxyGets) {
       const r = await app.inject({ method: 'GET', url });
       assert.equal(r.statusCode, 401, `Unauthenticated GET ${url} must return 401`);
     }
 
     await tripPinterestCircuitBreaker({}, 'Test CB Open', 60);
-    for (const url of nineProxyGets.slice(0, 8)) {
+    for (const url of sevenProxyGets) {
       const r = await app.inject({
         method: 'GET',
         url,
@@ -387,13 +487,17 @@ describe('01. Fail-Closed Auth, Redaction, Outbound Proxy CB Gate, Compression &
       assert.equal(r.statusCode, 429, `Tripped Pinterest CB must block GET ${url} with 429`);
       assert.equal(r.headers['x-circuit-breaker'], 'OPEN');
     }
-    const ghRunsRes = await app.inject({
-      method: 'GET',
-      url: '/api/workflow/runs',
-      headers: { 'x-api-key': 'route-sec-secret' }
-    });
-    assert.notEqual(ghRunsRes.statusCode, 429, '/api/workflow/runs is GitHub API and must NOT be blocked by Pinterest CB');
     resetPinterestCircuitBreaker();
+
+    // Retired proxy endpoints return 404 when authenticated
+    for (const retiredUrl of ['/api/discovery/typeahead?q=pasta', '/api/workflow/runs']) {
+      const r = await app.inject({
+        method: 'GET',
+        url: retiredUrl,
+        headers: { 'x-api-key': 'route-sec-secret' }
+      });
+      assert.equal(r.statusCode, 404, `Retired GET ${retiredUrl} must return 404`);
+    }
 
     const badCountryRes = await app.inject({
       method: 'GET',
@@ -408,6 +512,256 @@ describe('01. Fail-Closed Auth, Redaction, Outbound Proxy CB Gate, Compression &
       headers: { 'x-api-key': 'route-sec-secret' }
     });
     assert.equal(badNewbornCountryRes.statusCode, 400);
+  });
+
+  it('rejects Host header path-confusion (P0-1), allows InstaBox underscore hosts, enforces loopback IP checks, blocks backslash differentials (P0-2), and honors explicit DATABASE_URL="" override (P2-1)', async (t) => {
+    // Item 1: sanitizeRequestHost accepts underscore hostnames (e.g. InstaBox) and rejects injection characters
+    assert.deepEqual(
+      sanitizeRequestHost('m_agq2t32m5xv5joj67rqoze5h4u.instabox.sh'),
+      { valid: true, host: 'm_agq2t32m5xv5joj67rqoze5h4u.instabox.sh', provided: true }
+    );
+    assert.deepEqual(
+      sanitizeRequestHost('m_agq2t32m5xv5joj67rqoze5h4u.instabox.sh:443'),
+      { valid: true, host: 'm_agq2t32m5xv5joj67rqoze5h4u.instabox.sh:443', provided: true }
+    );
+    for (const badHost of [
+      '127.0.0.1/login',
+      '127.0.0.1\\login',
+      '127.0.0.1?x=1',
+      '127.0.0.1#frag',
+      'user@127.0.0.1',
+      'example.com bad',
+      'example.com\x07'
+    ]) {
+      assert.deepEqual(
+        sanitizeRequestHost(badHost),
+        { valid: false, host: null, provided: true },
+        `sanitizeRequestHost must reject malformed Host '${badHost}'`
+      );
+    }
+
+    // Item 3: isLoopbackIp unit assertions
+    assert.equal(isLoopbackIp('127.0.0.1'), true);
+    assert.equal(isLoopbackIp('::1'), true);
+    assert.equal(isLoopbackIp('::ffff:127.0.0.1'), true);
+    assert.equal(isLoopbackIp('10.0.0.42'), false);
+    assert.equal(isLoopbackIp('198.51.100.25'), false);
+    assert.equal(isLoopbackIp(''), false);
+    assert.equal(isLoopbackIp(null), false);
+
+    // P0-2 direct normalizePath assertions for raw & percent-encoded backslashes
+    assert.equal(normalizePath('/domains/sub\\..\\..\\login'), '/login');
+    assert.equal(normalizePath('/domains/sub%5C..%5C..%5Clogin'), '/login');
+
+    const mockSql = createMockSql(() => []);
+    const app = createFastifyApp({
+      NODE_ENV: 'production',
+      ENVIRONMENT: 'production',
+      API_SECRET_KEY: TEST_API_KEY,
+      SHIELD_PIN: TEST_SHIELD_PIN,
+      COOKIE_ENCRYPTION_KEY: TEST_ENCRYPTION_KEY_HEX,
+      DATABASE_URL: '',
+      SQL_CLIENT: mockSql
+    });
+    t.after(async () => {
+      await app.close();
+    });
+
+    // Item 1: InstaBox underscore Host header succeeds on /api/health (200, not 400 INVALID_HOST)
+    const instaboxHealthRes = await app.inject({
+      method: 'GET',
+      url: '/api/health',
+      remoteAddress: '10.0.0.42',
+      headers: { host: 'm_agq2t32m5xv5joj67rqoze5h4u.instabox.sh' }
+    });
+    assert.equal(instaboxHealthRes.statusCode, 200);
+
+    // P0-1 & Item 1: Malformed Host headers attempting path-confusion / special-char injection -> 400 INVALID_HOST
+    for (const [method, url, host] of [
+      ['GET', '/api/workspaces/settings', '127.0.0.1/login?'],
+      ['GET', '/settings', '127.0.0.1/login?'],
+      ['POST', '/api/cache/invalidate', '127.0.0.1/api/auth/logout?'],
+      ['GET', '/api/health', '127.0.0.1\\login'],
+      ['GET', '/api/health', '127.0.0.1?x=1'],
+      ['GET', '/api/health', '127.0.0.1#frag'],
+      ['GET', '/api/health', 'user@127.0.0.1'],
+      ['GET', '/api/health', 'example.com bad']
+    ]) {
+      const res = await app.inject({
+        method,
+        url,
+        remoteAddress: '10.0.0.42',
+        headers: { host }
+      });
+      assert.equal(res.statusCode, 400, `Malformed Host '${host}' on ${method} ${url} must return 400`);
+      assert.equal(res.json().error, 'INVALID_HOST');
+    }
+
+    // P0-2: Backslash (%5C / \) parser-differential traversal -> 400 BAD_REQUEST
+    for (const url of [
+      '/domains/sub.example.co.uk%5C..%5C..%5Clogin',
+      '/api/creators/test%5C..%5C..%5C..%5Cassets%5Cjs/latest-pins'
+    ]) {
+      const res = await app.inject({ method: 'GET', url });
+      assert.equal(res.statusCode, 400, `Backslash traversal GET ${url} must return 400`);
+      assert.equal(res.json().error, 'BAD_REQUEST');
+    }
+
+    // P2-1: Explicit DATABASE_URL: '' must never fall back to process.env.DATABASE_URL
+    const hasPrevDbUrl = Object.prototype.hasOwnProperty.call(process.env, 'DATABASE_URL');
+    const prevDbUrl = process.env.DATABASE_URL;
+    let isolatedDbApp = null;
+    try {
+      process.env.DATABASE_URL = 'postgres://user:pass@127.0.0.1:5432/should_not_connect';
+      isolatedDbApp = createFastifyApp({
+        NODE_ENV: 'production',
+        ENVIRONMENT: 'production',
+        API_SECRET_KEY: TEST_API_KEY,
+        SHIELD_PIN: '918273',
+        DATABASE_URL: ''
+      });
+      const cacheRes = await isolatedDbApp.inject({
+        method: 'POST',
+        url: '/api/cache/invalidate',
+        headers: { 'x-api-key': TEST_API_KEY }
+      });
+      assert.equal(cacheRes.statusCode, 200);
+    } finally {
+      if (isolatedDbApp) await isolatedDbApp.close();
+      if (hasPrevDbUrl) {
+        process.env.DATABASE_URL = prevDbUrl;
+      } else {
+        delete process.env.DATABASE_URL;
+      }
+    }
+  });
+
+  it('closes #%2F and %2F parser differentials via unit, app.inject, and raw TCP HTTP/1.1 regression checks', async (t) => {
+    // 1. Direct unit assertions on hasMalformedRequestTarget & normalizeRawUrlPathForRouter
+    assert.equal(hasMalformedRequestTarget('/api/workspaces#%2F..%2F..%2Flogin'), true);
+    assert.equal(hasMalformedRequestTarget('/api/workspaces?x=1#frag'), true);
+    assert.equal(hasMalformedRequestTarget('/domains/x%2F..%2F..%2Flogin'), true);
+    assert.equal(hasMalformedRequestTarget('/login?next=%2Fradar'), false);
+    assert.equal(hasMalformedRequestTarget('/keywords/50%25%20off'), false);
+    assert.equal(
+      normalizeRawUrlPathForRouter('/domains/x%2F..%2F..%2Flogin'),
+      '/domains/x%2F..%2F..%2Flogin'
+    );
+
+    // 2. Fastify app.inject assertions
+    const app = createFastifyApp({
+      NODE_ENV: 'production',
+      ENVIRONMENT: 'production',
+      API_SECRET_KEY: TEST_API_KEY,
+      SHIELD_PIN: TEST_SHIELD_PIN,
+      COOKIE_ENCRYPTION_KEY: TEST_ENCRYPTION_KEY_HEX,
+      DATABASE_URL: '',
+      SQL_CLIENT: createMockSql(() => [])
+    });
+    t.after(async () => {
+      await app.close();
+    });
+
+    for (const badUrl of [
+      '/domains/x%2F..%2F..%2Flogin',
+      '/api/creators/test%2F..%2F..%2F..%2Fassets%2Fjs/latest-pins'
+    ]) {
+      const res = await app.inject({ method: 'GET', url: badUrl });
+      assert.equal(res.statusCode, 400, `Unauthenticated GET ${badUrl} must return 400`);
+      assert.equal(res.json().error, 'BAD_REQUEST');
+    }
+
+    for (const pubUrl of ['/assets/js/radar.js', '/login', '/pae-shell.js', '/api/health']) {
+      const res = await app.inject({ method: 'GET', url: pubUrl });
+      assert.equal(res.statusCode, 200, `Legitimate unauthenticated GET ${pubUrl} must return 200`);
+    }
+
+    // 3. Raw TCP HTTP/1.1 regression checks over ephemeral loopback server
+    const sendRawHttp = (port, rawRequest) => new Promise((resolve, reject) => {
+      const chunks = [];
+      const socket = net.connect(port, '127.0.0.1', () => {
+        socket.write(rawRequest);
+      });
+      socket.setTimeout(5000, () => {
+        socket.destroy(new Error('Raw TCP HTTP request timed out'));
+      });
+      socket.on('data', (chunk) => chunks.push(chunk));
+      socket.on('error', reject);
+      socket.on('end', () => {
+        const raw = Buffer.concat(chunks).toString('utf8');
+        const sepIdx = raw.indexOf('\r\n\r\n');
+        const head = sepIdx === -1 ? raw : raw.slice(0, sepIdx);
+        const body = sepIdx === -1 ? '' : raw.slice(sepIdx + 4);
+        const statusMatch = head.match(/^HTTP\/1\.[01]\s+(\d{3})\b/);
+        const statusCode = statusMatch ? Number(statusMatch[1]) : 0;
+        let json = null;
+        try {
+          json = JSON.parse(body);
+        } catch (_) {
+          const lines = body.split('\r\n');
+          if (lines.length >= 2) {
+            try {
+              json = JSON.parse(lines[1]);
+            } catch (_) {}
+          }
+        }
+        resolve({ statusCode, head, body, json });
+      });
+    });
+
+    const srv = await startServer(0, '127.0.0.1', {
+      NODE_ENV: 'production',
+      ENVIRONMENT: 'production',
+      INSTABOX_MACHINE_ID: '',
+      API_SECRET_KEY: TEST_API_KEY,
+      SHIELD_PIN: TEST_SHIELD_PIN,
+      DATABASE_URL: '',
+      SQL_CLIENT: createMockSql(() => [])
+    });
+    try {
+      const port = srv.address()?.port;
+      assert.ok(port > 0, 'Ephemeral loopback TCP server must bind a positive port');
+
+      const buildRawGet = (target) => [
+        `GET ${target} HTTP/1.1`,
+        `Host: 127.0.0.1:${port}`,
+        'Accept-Encoding: identity',
+        'Connection: close',
+        '',
+        ''
+      ].join('\r\n');
+
+      for (const badTarget of [
+        '/api/workspaces#%2F..%2F..%2Flogin',
+        '/domains/x%2F..%2F..%2Flogin',
+        '/api/creators/test%2F..%2F..%2F..%2Fassets%2Fjs/latest-pins'
+      ]) {
+        const res = await sendRawHttp(port, buildRawGet(badTarget));
+        assert.equal(res.statusCode, 400, `Raw TCP GET ${badTarget} must return HTTP 400`);
+        assert.equal(res.json?.error, 'BAD_REQUEST', `Raw TCP GET ${badTarget} must return JSON error BAD_REQUEST`);
+      }
+
+      const rawPostBad = [
+        'POST /api/cache/invalidate#%2F..%2F..%2F..%2Fapi%2Fauth%2Flogout HTTP/1.1',
+        `Host: 127.0.0.1:${port}`,
+        'Content-Type: application/json',
+        'Content-Length: 2',
+        'Accept-Encoding: identity',
+        'Connection: close',
+        '',
+        '{}'
+      ].join('\r\n');
+      const postBadRes = await sendRawHttp(port, rawPostBad);
+      assert.equal(postBadRes.statusCode, 400, 'Raw TCP POST /api/cache/invalidate#%2F... must return HTTP 400');
+      assert.equal(postBadRes.json?.error, 'BAD_REQUEST');
+
+      for (const okTarget of ['/assets/js/radar.js', '/login', '/pae-shell.js', '/api/health']) {
+        const res = await sendRawHttp(port, buildRawGet(okTarget));
+        assert.equal(res.statusCode, 200, `Raw TCP GET ${okTarget} must return HTTP 200`);
+      }
+    } finally {
+      await srv.fastify.close();
+    }
   });
 
   it('handles compression negotiation, static precompression, circuit breaker, and AsyncTaskQueue concurrency/drain', async () => {
@@ -547,20 +901,103 @@ describe('01. DB Client Helpers, SQL Guards, sanitizeForJsonb & TtlSingleflightC
     await slowPromise;
     assert.equal(cache.get('k2'), 'fresh-value', 'Stale pre-forceRefresh flight must not clobber fresh entry');
 
-    // startServer fails closed in production without DATABASE_URL and boots/closes cleanly on ephemeral loopback port
+    // Item 2: resolveDefaultListenHost smart InstaBox-now / VPS-later default host selection
+    assert.equal(
+      resolveDefaultListenHost(
+        undefined,
+        { NODE_ENV: 'production', INSTABOX_MACHINE_ID: 'm_agq2t32m5xv5joj67rqoze5h4u' },
+        { procEnv: {}, existsSync: () => false }
+      ),
+      '0.0.0.0'
+    );
+    assert.equal(
+      resolveDefaultListenHost(
+        undefined,
+        {},
+        { procEnv: { NODE_ENV: 'production' }, existsSync: (p) => p === '/data/app/.git' }
+      ),
+      '0.0.0.0'
+    );
+    assert.equal(
+      resolveDefaultListenHost(
+        undefined,
+        { NODE_ENV: 'development', INSTABOX_MACHINE_ID: 'm_agq2t32m5xv5joj67rqoze5h4u' },
+        { procEnv: {}, existsSync: () => true }
+      ),
+      '127.0.0.1'
+    );
+    assert.equal(
+      resolveDefaultListenHost(
+        undefined,
+        { NODE_ENV: 'test', INSTABOX_MACHINE_ID: 'm_agq2t32m5xv5joj67rqoze5h4u' },
+        { procEnv: {}, existsSync: () => true }
+      ),
+      '127.0.0.1'
+    );
+    assert.equal(
+      resolveDefaultListenHost(
+        undefined,
+        { NODE_ENV: 'production', INSTABOX_MACHINE_ID: '' },
+        { procEnv: {}, existsSync: () => false }
+      ),
+      '127.0.0.1'
+    );
+    assert.equal(
+      resolveDefaultListenHost(
+        undefined,
+        { NODE_ENV: 'production', HOST: '127.0.0.1', INSTABOX_MACHINE_ID: 'm_agq2t32m5xv5joj67rqoze5h4u' },
+        { procEnv: {}, existsSync: () => true }
+      ),
+      '127.0.0.1'
+    );
+    assert.equal(
+      resolveDefaultListenHost(
+        '127.0.0.1',
+        { NODE_ENV: 'production', INSTABOX_MACHINE_ID: 'm_agq2t32m5xv5joj67rqoze5h4u' },
+        { procEnv: {}, existsSync: () => true }
+      ),
+      '127.0.0.1'
+    );
+
+    // startServer fails closed in production without DATABASE_URL and defaults host to 127.0.0.1 on VPS vs 0.0.0.0 on InstaBox
     await assert.rejects(
       () => startServer(0, '127.0.0.1', { NODE_ENV: 'production', DATABASE_URL: '' }),
       /DATABASE_URL is not configured/i
     );
-    const ephemeralServer = await startServer(0, '127.0.0.1', {
-      NODE_ENV: 'test',
-      DATABASE_URL: '',
-      SQL_CLIENT: createMockSql(() => [])
-    });
+    const prevHostEnv = process.env.HOST;
+    delete process.env.HOST;
+    let prodDefaultHostServer = null;
+    let instaboxProdHostServer = null;
     try {
-      assert.ok(ephemeralServer.address()?.port > 0, 'startServer must bind an ephemeral loopback port');
+      prodDefaultHostServer = await startServer(0, undefined, {
+        NODE_ENV: 'production',
+        ENVIRONMENT: 'production',
+        INSTABOX_MACHINE_ID: '',
+        API_SECRET_KEY: TEST_API_KEY,
+        SHIELD_PIN: TEST_SHIELD_PIN,
+        DATABASE_URL: '',
+        SQL_CLIENT: createMockSql(() => [])
+      });
+      const prodAddr = prodDefaultHostServer.address();
+      assert.equal(prodAddr?.address, '127.0.0.1', 'startServer must default host to 127.0.0.1 on dedicated VPS in production');
+      assert.ok(prodAddr?.port > 0, 'startServer must bind an ephemeral loopback port');
+
+      instaboxProdHostServer = await startServer(0, undefined, {
+        NODE_ENV: 'production',
+        ENVIRONMENT: 'production',
+        INSTABOX_MACHINE_ID: 'm_agq2t32m5xv5joj67rqoze5h4u',
+        API_SECRET_KEY: TEST_API_KEY,
+        SHIELD_PIN: TEST_SHIELD_PIN,
+        DATABASE_URL: '',
+        SQL_CLIENT: createMockSql(() => [])
+      });
+      const instaboxAddr = instaboxProdHostServer.address();
+      assert.equal(instaboxAddr?.address, '0.0.0.0', 'startServer must bind 0.0.0.0 on InstaBox in production');
+      assert.ok(instaboxAddr?.port > 0, 'startServer must bind an ephemeral InstaBox port');
     } finally {
-      await ephemeralServer.fastify.close();
+      if (prevHostEnv !== undefined) process.env.HOST = prevHostEnv;
+      if (prodDefaultHostServer?.fastify) await prodDefaultHostServer.fastify.close();
+      if (instaboxProdHostServer?.fastify) await instaboxProdHostServer.fastify.close();
     }
   });
 

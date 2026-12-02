@@ -31,14 +31,24 @@ import {
   isEncryptedSecret
 } from '../src/lib/secret-crypto.mjs';
 import { buildCanonicalCacheKey, requestContextStorage } from '../src/http/security-and-response.mjs';
+import {
+  SESSION_COOKIE_NAME,
+  CSRF_HEADER_NAME,
+  CSRF_META_NAME,
+  _resetLoginRateLimiterForTest
+} from '../src/http/auth-gate.mjs';
+import { sanitizeNextRedirectPath } from '../src/lib/validators.mjs';
 import { renderSharedDocumentHead } from '../src/ui/shared-head.mjs';
 import { encryptWorkspaceCookies } from '../scripts/encrypt-workspace-cookies.mjs';
 import {
   TEST_ENCRYPTION_KEY_HEX,
   TEST_PREV_ENCRYPTION_KEY_HEX,
   TEST_API_KEY,
+  TEST_SHIELD_PIN,
   createMockSql,
-  makeTestApp
+  makeTestApp,
+  loginTestSession,
+  withMockedGlobalFetch
 } from './helpers/mock-harness.mjs';
 
 describe('03. Workspace Context, Strict Cookie Vault & Cache Busting', () => {
@@ -493,15 +503,677 @@ describe('03. Workspaces HTTP Routes (/api/workspaces*, Retired /api/newborn/coo
       assert.equal(body.preview, '[CONFIGURED]');
       assert.ok(!cookieRes.body.includes('superSecretCookie999'));
 
-      // /api/workspaces/settings & /api/watchlist emit private no-store
-      const wsSettingsRes = await app.inject({ method: 'GET', url: '/api/workspaces/settings' });
+      // Unauthenticated /api/workspaces/settings & /api/watchlist must fail closed with 401
+      const unauthSettingsRes = await app.inject({ method: 'GET', url: '/api/workspaces/settings' });
+      assert.equal(unauthSettingsRes.statusCode, 401);
+      assert.equal(unauthSettingsRes.json().error, 'UNAUTHORIZED');
+
+      const unauthWatchlistRes = await app.inject({ method: 'GET', url: '/api/watchlist' });
+      assert.equal(unauthWatchlistRes.statusCode, 401);
+      assert.equal(unauthWatchlistRes.json().error, 'UNAUTHORIZED');
+
+      // Authenticated /api/workspaces/settings & /api/watchlist emit private no-store
+      const wsSettingsRes = await app.inject({
+        method: 'GET',
+        url: '/api/workspaces/settings',
+        headers: { 'x-api-key': TEST_API_KEY }
+      });
       assert.equal(wsSettingsRes.statusCode, 200);
       assert.match(String(wsSettingsRes.headers['cache-control'] || ''), /no-store/i);
 
-      const wlRes = await app.inject({ method: 'GET', url: '/api/watchlist' });
+      const wlRes = await app.inject({
+        method: 'GET',
+        url: '/api/watchlist',
+        headers: { 'x-api-key': TEST_API_KEY }
+      });
       assert.equal(wlRes.statusCode, 200);
       assert.match(String(wlRes.headers['cache-control'] || ''), /no-store/i);
     } finally {
+      await app.close();
+    }
+  });
+});
+
+describe('03. Dual Auth Gate, Public Allowlist, Login Lockout, CSRF & Live Cookie Probe', () => {
+  it('serves the exact public allowlist unauthenticated, redacts /api/health unauth vs full diagnostics auth, and redirects unauth SSR with open-redirect sanitization', async () => {
+    assert.equal(SESSION_COOKIE_NAME, 'pae_session');
+    assert.equal(CSRF_HEADER_NAME, 'x-csrf-token');
+    assert.equal(CSRF_META_NAME, 'csrf-token');
+
+    // Direct open-redirect sanitization checks
+    assert.equal(sanitizeNextRedirectPath('//evil.com'), '/');
+    assert.equal(sanitizeNextRedirectPath('/\\evil.com'), '/');
+    assert.equal(sanitizeNextRedirectPath('https://evil.com/phish'), '/');
+    assert.equal(sanitizeNextRedirectPath('javascript:alert(1)'), '/');
+    assert.equal(sanitizeNextRedirectPath('/login'), '/');
+    assert.equal(sanitizeNextRedirectPath('/radar?folder_id=42'), '/radar?folder_id=42');
+
+    const sql = createMockSql((q) => {
+      if (q.includes('SELECT 1')) return [{ alive: 1 }];
+      return [];
+    });
+    const app = makeTestApp({ sql });
+    try {
+      // Exact public allowlist returns 200 unauthenticated
+      for (const pubPath of ['/login', '/pae-shell.js', '/assets/js/radar.js', '/favicon.ico']) {
+        const res = await app.inject({ method: 'GET', url: pubPath });
+        assert.equal(res.statusCode, 200, `Public route GET ${pubPath} must return 200 unauthenticated`);
+      }
+
+      // External unauthenticated GET /api/health returns minimal payload without commit/pool (even with spoofed X-Forwarded-For)
+      const extSpoofHealth = await app.inject({
+        method: 'GET',
+        url: '/api/health',
+        remoteAddress: '10.0.0.42',
+        headers: { 'x-forwarded-for': '127.0.0.1' }
+      });
+      assert.equal(extSpoofHealth.statusCode, 200);
+      const extSpoofBody = extSpoofHealth.json();
+      assert.equal(extSpoofBody.ok, true);
+      assert.equal(extSpoofBody.status, 'healthy');
+      assert.equal(extSpoofBody.commit, undefined, 'External unauthenticated /api/health must omit commit even with spoofed XFF');
+      assert.equal(extSpoofBody.pool, undefined, 'External unauthenticated /api/health must omit pool');
+
+      // Trusted-proxy forwarded external client on /api/health also stays minimal without commit/pool
+      const proxiedExtHealth = await app.inject({
+        method: 'GET',
+        url: '/api/health',
+        remoteAddress: '127.0.0.1',
+        headers: { 'x-forwarded-for': '198.51.100.25' }
+      });
+      assert.equal(proxiedExtHealth.statusCode, 200);
+      const proxiedExtBody = proxiedExtHealth.json();
+      assert.equal(proxiedExtBody.ok, true);
+      assert.equal(proxiedExtBody.status, 'healthy');
+      assert.equal(proxiedExtBody.commit, undefined, 'Trusted-proxy forwarded external /api/health must omit commit');
+      assert.equal(proxiedExtBody.pool, undefined, 'Trusted-proxy forwarded external /api/health must omit pool');
+
+      // Loopback unauthenticated GET /api/health includes commit for local ops probes while omitting pool & background_queue
+      for (const loopbackAddr of ['127.0.0.1', '::1', '::ffff:127.0.0.1']) {
+        const loopbackHealth = await app.inject({
+          method: 'GET',
+          url: '/api/health',
+          remoteAddress: loopbackAddr
+        });
+        assert.equal(loopbackHealth.statusCode, 200);
+        const loopbackBody = loopbackHealth.json();
+        assert.equal(loopbackBody.ok, true);
+        assert.equal(loopbackBody.status, 'healthy');
+        assert.ok(
+          typeof loopbackBody.commit === 'string' && loopbackBody.commit.length > 0,
+          `Loopback (${loopbackAddr}) unauthenticated /api/health must expose commit`
+        );
+        assert.equal(loopbackBody.pool, undefined, `Loopback (${loopbackAddr}) unauthenticated /api/health must omit pool`);
+        assert.equal(loopbackBody.background_queue, undefined, `Loopback (${loopbackAddr}) unauthenticated /api/health must omit background_queue`);
+      }
+
+      // Authenticated GET /api/health returns full diagnostics with commit & pool
+      const apiKeyHealth = await app.inject({
+        method: 'GET',
+        url: '/api/health',
+        headers: { 'x-api-key': TEST_API_KEY }
+      });
+      assert.equal(apiKeyHealth.statusCode, 200);
+      const authBody = apiKeyHealth.json();
+      assert.equal(authBody.ok, true);
+      assert.equal(authBody.status, 'healthy');
+      assert.equal(typeof authBody.commit, 'string');
+      assert.ok(authBody.pool && typeof authBody.pool === 'object');
+
+      // Unauthenticated SSR routes redirect 302 -> /login?next=<safePath>
+      const ssrRadar = await app.inject({ method: 'GET', url: '/radar?folder_id=42' });
+      assert.equal(ssrRadar.statusCode, 302);
+      const radarLoc = new URL(String(ssrRadar.headers.location || ''), 'http://localhost');
+      assert.equal(radarLoc.pathname, '/login');
+      assert.equal(radarLoc.searchParams.get('next'), '/radar?folder_id=42');
+
+      const ssrCreators = await app.inject({ method: 'GET', url: '/creators' });
+      assert.equal(ssrCreators.statusCode, 302);
+      const creatorsLoc = new URL(String(ssrCreators.headers.location || ''), 'http://localhost');
+      assert.equal(creatorsLoc.pathname, '/login');
+      assert.equal(creatorsLoc.searchParams.get('next'), '/creators');
+
+      // Open-redirect targets passed via login next are sanitized to '/'
+      _resetLoginRateLimiterForTest();
+      try {
+        for (const badNext of ['//evil.com', '/\\evil.com', 'https://evil.com']) {
+          const loginPageRes = await app.inject({
+            method: 'GET',
+            url: `/login?next=${encodeURIComponent(badNext)}`
+          });
+          assert.equal(loginPageRes.statusCode, 200);
+          assert.equal(loginPageRes.body.includes(badNext), false, `GET /login must sanitize open redirect ${badNext}`);
+
+          const loginPost = await loginTestSession(app, { pin: TEST_SHIELD_PIN, next: badNext });
+          assert.equal(loginPost.res.statusCode, 200);
+          assert.equal(loginPost.res.json().redirect_to, '/', `POST /api/auth/login must sanitize ${badNext} to '/'`);
+        }
+
+        const safeLoginPost = await loginTestSession(app, { pin: TEST_SHIELD_PIN, next: '/radar?folder_id=42' });
+        assert.equal(safeLoginPost.res.statusCode, 200);
+        assert.equal(safeLoginPost.res.json().redirect_to, '/radar?folder_id=42');
+      } finally {
+        _resetLoginRateLimiterForTest();
+      }
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('enforces PIN_NOT_CONFIGURED (503), HttpOnly SameSite=Strict session cookie, 5-failure 429 lockout ignoring spoofed X-Forwarded-For, and CSRF protection on cookie-authed mutations', async () => {
+    // 1. 503 PIN_NOT_CONFIGURED when SHIELD_PIN is unset
+    const noPinApp = makeTestApp({ env: { SHIELD_PIN: '' } });
+    try {
+      const noPinRes = await noPinApp.inject({
+        method: 'POST',
+        url: '/api/auth/login',
+        headers: { 'content-type': 'application/json' },
+        payload: { pin: TEST_SHIELD_PIN }
+      });
+      assert.equal(noPinRes.statusCode, 503);
+      assert.equal(noPinRes.json().error, 'PIN_NOT_CONFIGURED');
+    } finally {
+      await noPinApp.close();
+    }
+
+    // 2. Login cookie attributes, brute-force lockout & spoofed X-Forwarded-For resistance
+    const sql = createMockSql((q) => {
+      if (q.includes('SELECT 1')) return [{ alive: 1 }];
+      if (q.includes('FROM workspaces w')) {
+        return [
+          { id: 1, name: 'Default Workspace', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: 1 },
+          { id: 2, name: 'Food Niche', slug: 'food-niche', icon: 'flame', is_default: false, campaign_count: 0 }
+        ];
+      }
+      if (q.includes('FROM workspaces') && q.includes('WHERE id =')) {
+        return [{ id: 2, name: 'Food Niche', slug: 'food-niche', icon: 'flame', is_default: false }];
+      }
+      if (q.includes('INSERT INTO workspace_settings') || q.includes('FROM workspace_settings')) {
+        return [{
+          workspace_id: 1,
+          max_pin_age_days: 21,
+          min_repin_count: 20,
+          min_save_count: 0,
+          default_serp_top_n: 20,
+          execution_mode: 'fleet',
+          extraction_targets: {},
+          pin_graph_rules: {},
+          has_cookie: false,
+          cookie_health: 'missing',
+          cookie_checked_at: null,
+          cookie_last_error: null,
+          rule_profiles: [],
+          updated_at: '2026-12-01T00:00:00Z'
+        }];
+      }
+      return [];
+    });
+
+    const app = makeTestApp({ sql });
+    _resetLoginRateLimiterForTest();
+    try {
+      // Wrong PIN attempts 1..5 from untrusted remoteAddress 203.0.113.10 with rotating spoofed X-Forwarded-For -> 401
+      for (let attempt = 1; attempt <= 5; attempt++) {
+        const wrongRes = await app.inject({
+          method: 'POST',
+          url: '/api/auth/login',
+          remoteAddress: '203.0.113.10',
+          headers: {
+            'content-type': 'application/json',
+            'x-forwarded-for': `198.51.100.${attempt}`
+          },
+          payload: { pin: '000000' }
+        });
+        assert.equal(wrongRes.statusCode, 401, `Wrong PIN attempt ${attempt} must return 401`);
+      }
+
+      // 6th attempt from same untrusted remoteAddress with a new spoofed X-Forwarded-For -> 429 + Retry-After: 600
+      const lockedRes = await app.inject({
+        method: 'POST',
+        url: '/api/auth/login',
+        remoteAddress: '203.0.113.10',
+        headers: {
+          'content-type': 'application/json',
+          'x-forwarded-for': '192.0.2.99'
+        },
+        payload: { pin: TEST_SHIELD_PIN }
+      });
+      assert.equal(lockedRes.statusCode, 429, '6th login attempt from untrusted IP must be locked out even with spoofed X-Forwarded-For');
+      assert.equal(String(lockedRes.headers['retry-after'] || ''), '600');
+
+      // Different IP (198.51.100.20) logs in cleanly with valid PIN and gets strict pae_session cookie + CSRF token
+      const session = await loginTestSession(app, {
+        pin: TEST_SHIELD_PIN,
+        remoteAddress: '198.51.100.20'
+      });
+      assert.equal(session.res.statusCode, 200);
+      const loginBody = session.res.json();
+      assert.equal(loginBody.success, true);
+      assert.equal(loginBody.authenticated, true);
+      assert.ok(session.csrfToken.length >= 16);
+      assert.match(session.setCookie, /^pae_session=/);
+      assert.match(session.setCookie, /HttpOnly/i);
+      assert.match(session.setCookie, /SameSite=Strict/i);
+      assert.match(session.setCookie, /Path=\//i);
+      assert.match(session.setCookie, /Max-Age=604800/i);
+
+      // Cookie-authenticated SSR injects matching csrf-token meta tag & /api/health returns full diagnostics
+      const ssrWithCookie = await app.inject({
+        method: 'GET',
+        url: '/radar',
+        headers: { cookie: session.cookie }
+      });
+      assert.equal(ssrWithCookie.statusCode, 200);
+      assert.ok(ssrWithCookie.body.includes(`<meta name="${CSRF_META_NAME}" content="${session.csrfToken}">`));
+
+      const healthWithCookie = await app.inject({
+        method: 'GET',
+        url: '/api/health',
+        headers: { cookie: session.cookie }
+      });
+      assert.equal(healthWithCookie.statusCode, 200);
+      assert.equal(typeof healthWithCookie.json().commit, 'string');
+      assert.ok(healthWithCookie.json().pool && typeof healthWithCookie.json().pool === 'object');
+
+      // Cookie-authenticated mutating requests enforce CSRF header + same-origin Origin / Sec-Fetch-Site
+      const mutations = [
+        { method: 'POST', url: '/api/workspaces/switch', payload: { workspace_id: 2 } },
+        { method: 'PATCH', url: '/api/workspaces/settings', payload: { max_pin_age_days: 21 } },
+        { method: 'POST', url: '/api/auth/logout', payload: {} }
+      ];
+
+      for (const mut of mutations) {
+        const missingCsrf = await app.inject({
+          method: mut.method,
+          url: mut.url,
+          headers: {
+            host: 'app.hymum.com',
+            origin: 'https://app.hymum.com',
+            'content-type': 'application/json',
+            cookie: session.cookie
+          },
+          payload: mut.payload
+        });
+        assert.equal(missingCsrf.statusCode, 403, `${mut.method} ${mut.url} without CSRF token must return 403`);
+        assert.equal(missingCsrf.json().error, 'CSRF_REJECTED');
+
+        const wrongCsrf = await app.inject({
+          method: mut.method,
+          url: mut.url,
+          headers: {
+            host: 'app.hymum.com',
+            origin: 'https://app.hymum.com',
+            'content-type': 'application/json',
+            cookie: session.cookie,
+            [CSRF_HEADER_NAME]: 'forged-invalid-csrf-token'
+          },
+          payload: mut.payload
+        });
+        assert.equal(wrongCsrf.statusCode, 403, `${mut.method} ${mut.url} with wrong CSRF token must return 403`);
+        assert.equal(wrongCsrf.json().error, 'CSRF_REJECTED');
+
+        const badOrigin = await app.inject({
+          method: mut.method,
+          url: mut.url,
+          headers: {
+            host: 'app.hymum.com',
+            origin: 'https://evil.example',
+            'content-type': 'application/json',
+            cookie: session.cookie,
+            [CSRF_HEADER_NAME]: session.csrfToken
+          },
+          payload: mut.payload
+        });
+        assert.equal(badOrigin.statusCode, 403, `${mut.method} ${mut.url} with mismatched Origin must return 403`);
+        assert.equal(badOrigin.json().error, 'CSRF_REJECTED');
+
+        const crossSite = await app.inject({
+          method: mut.method,
+          url: mut.url,
+          headers: {
+            host: 'app.hymum.com',
+            origin: 'https://app.hymum.com',
+            'sec-fetch-site': 'cross-site',
+            'content-type': 'application/json',
+            cookie: session.cookie,
+            [CSRF_HEADER_NAME]: session.csrfToken
+          },
+          payload: mut.payload
+        });
+        assert.equal(crossSite.statusCode, 403, `${mut.method} ${mut.url} with Sec-Fetch-Site: cross-site must return 403`);
+        assert.equal(crossSite.json().error, 'CSRF_REJECTED');
+      }
+
+      // Valid CSRF + matching Origin succeeds on switch, settings patch, and logout
+      const okSwitch = await app.inject({
+        method: 'POST',
+        url: '/api/workspaces/switch',
+        headers: {
+          host: 'app.hymum.com',
+          origin: 'https://app.hymum.com',
+          'sec-fetch-site': 'same-origin',
+          'content-type': 'application/json',
+          cookie: session.cookie,
+          [CSRF_HEADER_NAME]: session.csrfToken
+        },
+        payload: { workspace_id: 2 }
+      });
+      assert.equal(okSwitch.statusCode, 200);
+
+      const okPatch = await app.inject({
+        method: 'PATCH',
+        url: '/api/workspaces/settings',
+        headers: {
+          host: 'app.hymum.com',
+          origin: 'https://app.hymum.com',
+          'sec-fetch-site': 'same-origin',
+          'content-type': 'application/json',
+          cookie: session.cookie,
+          [CSRF_HEADER_NAME]: session.csrfToken
+        },
+        payload: { max_pin_age_days: 21 }
+      });
+      assert.equal(okPatch.statusCode, 200);
+
+      const okLogout = await app.inject({
+        method: 'POST',
+        url: '/api/auth/logout',
+        headers: {
+          host: 'app.hymum.com',
+          origin: 'https://app.hymum.com',
+          'sec-fetch-site': 'same-origin',
+          cookie: session.cookie,
+          [CSRF_HEADER_NAME]: session.csrfToken
+        }
+      });
+      assert.equal(okLogout.statusCode, 200);
+      assert.equal(okLogout.json().success, true);
+      const logoutSetCookie = String(okLogout.headers['set-cookie'] || '');
+      assert.match(logoutSetCookie, /pae_session=/);
+      assert.match(logoutSetCookie, /Max-Age=0/i);
+    } finally {
+      _resetLoginRateLimiterForTest();
+      await app.close();
+    }
+  });
+
+  it('transitions POST /api/workspaces/cookie/test across missing, untested -> valid, valid -> expired, and decrypt_failed with zero network calls and zero cookie leaks', async () => {
+    const rawSecretToken = 'topSecretLiveProbeToken_987654321';
+    let ws2State = {
+      pinterest_cookie_enc: null,
+      cookie_health: 'missing',
+      cookie_checked_at: null,
+      cookie_last_error: null,
+      updated_at: null
+    };
+
+    const sql = createMockSql((q, vals) => {
+      if (q.includes('FROM workspaces w')) {
+        return [
+          { id: 1, name: 'Default Workspace', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: 0 },
+          { id: 2, name: 'Probe Workspace', slug: 'probe-ws', icon: 'flame', is_default: false, campaign_count: 0 }
+        ];
+      }
+      if (q.includes('INSERT INTO workspace_settings') && q.includes('pinterest_cookie_enc')) {
+        ws2State = {
+          pinterest_cookie_enc: String(vals[1] || ''),
+          cookie_health: 'untested',
+          cookie_checked_at: null,
+          cookie_last_error: null,
+          updated_at: '2026-12-01T10:00:00.000Z'
+        };
+        return [ws2State];
+      }
+      if ((q.includes('UPDATE workspace_settings') || q.includes('INSERT INTO workspace_settings')) && q.includes('cookie_health')) {
+        const healthStates = ['missing', 'untested', 'valid', 'expired', 'decrypt_failed'];
+        const nextHealth = vals.find((v) => healthStates.includes(String(v)))
+          || healthStates.find((s) => q.includes(`'${s}'`));
+        if (nextHealth) ws2State.cookie_health = String(nextHealth);
+        ws2State.cookie_checked_at = '2026-12-01T10:05:00.000Z';
+        if (nextHealth === 'valid') {
+          ws2State.cookie_last_error = null;
+        } else if (vals.some((v) => String(v || '').includes('SESSION_EXPIRED'))) {
+          ws2State.cookie_last_error = 'SESSION_EXPIRED';
+        }
+        return [{
+          workspace_id: 2,
+          cookie_health: ws2State.cookie_health,
+          cookie_checked_at: ws2State.cookie_checked_at,
+          cookie_last_error: ws2State.cookie_last_error
+        }];
+      }
+      if (q.includes('AS has_cookie') && q.includes('FROM workspace_settings')) {
+        return [{
+          has_cookie: Boolean(ws2State.pinterest_cookie_enc),
+          cookie_health: ws2State.cookie_health,
+          cookie_checked_at: ws2State.cookie_checked_at,
+          cookie_last_error: ws2State.cookie_last_error,
+          updated_at: ws2State.updated_at
+        }];
+      }
+      if (q.includes('SELECT pinterest_cookie_enc') && q.includes('FROM workspace_settings')) {
+        return [{ pinterest_cookie_enc: ws2State.pinterest_cookie_enc }];
+      }
+      return [];
+    });
+
+    await withMockedGlobalFetch(
+      async () => {
+        throw new Error('Unexpected real network fetch during injected cookie probe test');
+      },
+      async () => {
+        // 1. missing state
+        let probeCalls = 0;
+        const missingApp = makeTestApp({
+          sql,
+          env: {
+            PINTEREST_COOKIE_PROBE_FN: async () => {
+              probeCalls += 1;
+              return { valid: true };
+            }
+          }
+        });
+        try {
+          const missRes = await missingApp.inject({
+            method: 'POST',
+            url: '/api/workspaces/cookie/test',
+            headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2' }
+          });
+          assert.equal(missRes.statusCode, 200);
+          assert.match(String(missRes.headers['cache-control'] || ''), /no-store/i);
+          const missBody = missRes.json();
+          assert.equal(missBody.success, true);
+          assert.equal(missBody.cookie_health, 'missing');
+          assert.equal(missBody.has_cookie, false);
+          assert.ok(missBody.cookie_checked_at);
+          assert.equal(probeCalls, 0, 'Missing cookie must not invoke live probe');
+
+          // Save encrypted cookie -> untested
+          const saveRes = await missingApp.inject({
+            method: 'POST',
+            url: '/api/workspaces/cookie',
+            headers: {
+              'x-api-key': TEST_API_KEY,
+              'x-workspace-id': '2',
+              'content-type': 'application/json'
+            },
+            payload: { cookie: `_pinterest_sess=${rawSecretToken}; _auth=1` }
+          });
+          assert.equal(saveRes.statusCode, 200);
+          assert.equal(saveRes.json().cookie_health, 'untested');
+          assert.equal(saveRes.body.includes(rawSecretToken), false);
+
+          // 2. untested -> valid
+          const validRes = await missingApp.inject({
+            method: 'POST',
+            url: '/api/workspaces/cookie/test',
+            headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2' }
+          });
+          assert.equal(validRes.statusCode, 200);
+          assert.match(String(validRes.headers['cache-control'] || ''), /no-store/i);
+          const validBody = validRes.json();
+          assert.equal(validBody.success, true);
+          assert.equal(validBody.cookie_health, 'valid');
+          assert.equal(validBody.has_cookie, true);
+          assert.ok(validBody.cookie_checked_at);
+          assert.equal(validBody.cookie_last_error, null);
+          assert.equal(probeCalls, 1);
+          assert.equal(validRes.body.includes(rawSecretToken), false, 'Cookie probe response must never leak raw cookie');
+        } finally {
+          await missingApp.close();
+        }
+
+        // 3. valid -> expired
+        const expiredApp = makeTestApp({
+          sql,
+          env: {
+            PINTEREST_COOKIE_PROBE_FN: async () => ({
+              valid: false,
+              status: 412,
+              error: 'SESSION_EXPIRED'
+            })
+          }
+        });
+        try {
+          const expRes = await expiredApp.inject({
+            method: 'POST',
+            url: '/api/workspaces/cookie/test',
+            headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2' }
+          });
+          assert.equal(expRes.statusCode, 200);
+          const expBody = expRes.json();
+          assert.equal(expBody.success, true);
+          assert.equal(expBody.cookie_health, 'expired');
+          assert.equal(expBody.has_cookie, false);
+          assert.ok(expBody.cookie_checked_at);
+          assert.match(String(expBody.cookie_last_error || ''), /SESSION_EXPIRED/);
+          assert.equal(expRes.body.includes(rawSecretToken), false);
+
+          // P3-3: GET /api/workspaces/cookie aligns zone_routing_mode with expired health state
+          const expiredGetRes = await expiredApp.inject({
+            method: 'GET',
+            url: '/api/workspaces/cookie',
+            headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2' }
+          });
+          assert.equal(expiredGetRes.statusCode, 200);
+          const expiredGetBody = expiredGetRes.json();
+          assert.equal(expiredGetBody.cookie_health, 'expired');
+          assert.equal(expiredGetBody.zone_routing_mode, 'guest_zero_cookie_fallback');
+        } finally {
+          await expiredApp.close();
+        }
+
+        // 4. decrypt_failed (wrong COOKIE_ENCRYPTION_KEY)
+        let decryptProbeCalled = false;
+        const badKeyApp = makeTestApp({
+          sql,
+          env: {
+            COOKIE_ENCRYPTION_KEY: TEST_PREV_ENCRYPTION_KEY_HEX,
+            PINTEREST_COOKIE_PROBE_FN: async () => {
+              decryptProbeCalled = true;
+              return { valid: true };
+            }
+          }
+        });
+        try {
+          const decRes = await badKeyApp.inject({
+            method: 'POST',
+            url: '/api/workspaces/cookie/test',
+            headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2' }
+          });
+          assert.equal(decRes.statusCode, 200);
+          const decBody = decRes.json();
+          assert.equal(decBody.success, true);
+          assert.equal(decBody.cookie_health, 'decrypt_failed');
+          assert.equal(decBody.has_cookie, false);
+          assert.equal(decBody.misconfigured, true);
+          assert.ok(decBody.cookie_checked_at);
+          assert.ok(decBody.cookie_last_error);
+          assert.equal(decryptProbeCalled, false, 'decrypt_failed must not invoke live probe');
+          assert.equal(decRes.body.includes(rawSecretToken), false);
+        } finally {
+          await badKeyApp.close();
+        }
+      }
+    );
+  });
+
+  it('rejects explicit invalid x-api-key on SSR routes even with a valid session cookie (P3-1) and returns 405 + Allow on static API sub-paths (P3-2)', async () => {
+    const sql = createMockSql((q) => {
+      if (q.includes('FROM workspaces w')) {
+        return [{ id: 1, name: 'Default Workspace', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: 0 }];
+      }
+      return [];
+    });
+    const app = makeTestApp({ sql });
+    _resetLoginRateLimiterForTest();
+    try {
+      const session = await loginTestSession(app, { pin: TEST_SHIELD_PIN });
+      assert.equal(session.res.statusCode, 200);
+
+      // Sanity: valid session cookie alone renders /settings with 200
+      const okSettings = await app.inject({
+        method: 'GET',
+        url: '/settings',
+        headers: { cookie: session.cookie }
+      });
+      assert.equal(okSettings.statusCode, 200);
+
+      // P3-1: Explicit invalid x-api-key standalone on SSR route -> 401 JSON UNAUTHORIZED (not 302 /login)
+      const invalidKeyOnly = await app.inject({
+        method: 'GET',
+        url: '/settings',
+        headers: { 'x-api-key': 'invalid-explicit-api-key' }
+      });
+      assert.equal(invalidKeyOnly.statusCode, 401);
+      assert.equal(invalidKeyOnly.json().error, 'UNAUTHORIZED');
+
+      // P3-1: Explicit invalid x-api-key combined with a valid pae_session cookie -> 401 JSON UNAUTHORIZED (not 200)
+      const invalidKeyWithCookie = await app.inject({
+        method: 'GET',
+        url: '/settings',
+        headers: {
+          'x-api-key': 'invalid-explicit-api-key',
+          cookie: session.cookie
+        }
+      });
+      assert.equal(invalidKeyWithCookie.statusCode, 401);
+      assert.equal(invalidKeyWithCookie.json().error, 'UNAUTHORIZED');
+
+      // P3-2: Static sub-path 405 + Allow guards
+      const authHeaders = { 'x-api-key': TEST_API_KEY };
+
+      const getSwitch = await app.inject({
+        method: 'GET',
+        url: '/api/workspaces/switch',
+        headers: authHeaders
+      });
+      assert.equal(getSwitch.statusCode, 405);
+      assert.match(String(getSwitch.headers.allow || ''), /\bPOST\b/);
+
+      const delSettings = await app.inject({
+        method: 'DELETE',
+        url: '/api/workspaces/settings',
+        headers: authHeaders
+      });
+      assert.equal(delSettings.statusCode, 405);
+      assert.ok(
+        String(delSettings.headers.allow || '').includes('GET, POST, PUT, PATCH'),
+        `Expected Allow header to include 'GET, POST, PUT, PATCH', got '${delSettings.headers.allow}'`
+      );
+
+      const getFolderItems = await app.inject({
+        method: 'GET',
+        url: '/api/folders/items',
+        headers: authHeaders
+      });
+      assert.equal(getFolderItems.statusCode, 405);
+      assert.ok(
+        String(getFolderItems.headers.allow || '').includes('POST, DELETE'),
+        `Expected Allow header to include 'POST, DELETE', got '${getFolderItems.headers.allow}'`
+      );
+    } finally {
+      _resetLoginRateLimiterForTest();
       await app.close();
     }
   });

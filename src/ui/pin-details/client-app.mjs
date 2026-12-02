@@ -287,13 +287,13 @@ export function getPinDetailsClientAppScripts() {
           const safeReturn = this.sanitizeReturnUrl(this.originReturnUrl);
           if (safeReturn) return safeReturn;
           if (this.originSource === 'newborn') {
-            return this.originFolderId ? ('/folders/' + encodeURIComponent(this.originFolderId) + '/newborn') : '/newborn';
+            return this.originFolderId ? ('/campaigns/' + encodeURIComponent(this.originFolderId) + '/discover') : '/discover';
           }
           if (this.originSource === 'pulse') {
-            return this.originFolderId ? ('/folders/' + encodeURIComponent(this.originFolderId) + '/pulse') : '/pulse';
+            return this.originFolderId ? ('/radar?folder_id=' + encodeURIComponent(this.originFolderId)) : '/radar';
           }
           if (this.originSource === 'folder' && this.originFolderId) {
-            return '/folders/' + encodeURIComponent(this.originFolderId);
+            return '/campaigns/' + encodeURIComponent(this.originFolderId);
           }
           if (this.originSource === 'domain' && this.originDomain) {
             return '/domains/' + encodeURIComponent(this.originDomain);
@@ -471,12 +471,12 @@ export function getPinDetailsClientAppScripts() {
                     this.originSource = 'newborn';
                     this.originFolderId = saved.folderId || null;
                     this.originFolderName = saved.folderName || '';
-                    this.originReturnUrl = this.originReturnUrl || safeSavedReturn || '/newborn';
+                    this.originReturnUrl = this.originReturnUrl || safeSavedReturn || '/discover';
                   } else if (saved.source === 'pulse') {
                     this.originSource = 'pulse';
                     this.originFolderId = saved.folderId || null;
                     this.originFolderName = saved.folderName || '';
-                    this.originReturnUrl = this.originReturnUrl || safeSavedReturn || '/pulse';
+                    this.originReturnUrl = this.originReturnUrl || safeSavedReturn || '/radar';
                   } else if (saved.source === 'keyword' || saved.keyword) {
                     this.originSource = 'keyword';
                     this.originKeyword = saved.keyword || '';
@@ -495,19 +495,19 @@ export function getPinDetailsClientAppScripts() {
             try {
               const refUrl = new URL(document.referrer);
               if (typeof window !== 'undefined' && refUrl.origin === window.location.origin) {
-                if (refUrl.pathname.startsWith('/newborn') || refUrl.pathname.startsWith('/discover')) {
+                if (refUrl.pathname.startsWith('/discover') || refUrl.pathname.startsWith('/newborn')) {
                   this.originSource = 'newborn';
                   this.originReturnUrl = this.originReturnUrl || (refUrl.pathname + refUrl.search);
                   const qFolderId = refUrl.searchParams.get('id') || refUrl.searchParams.get('folder_id');
                   if (qFolderId) this.originFolderId = qFolderId;
-                } else if (refUrl.pathname.startsWith('/pulse') || refUrl.pathname.startsWith('/24h') || refUrl.pathname.startsWith('/radar')) {
+                } else if (refUrl.pathname.startsWith('/radar') || refUrl.pathname.startsWith('/pulse') || refUrl.pathname.startsWith('/24h')) {
                   this.originSource = 'pulse';
                   this.originReturnUrl = this.originReturnUrl || (refUrl.pathname + refUrl.search);
                   const qFolderId = refUrl.searchParams.get('id') || refUrl.searchParams.get('folder_id');
                   if (qFolderId) this.originFolderId = qFolderId;
-                } else if (refUrl.pathname.startsWith('/folders') || refUrl.pathname.startsWith('/campaigns')) {
+                } else if (refUrl.pathname.startsWith('/campaigns') || refUrl.pathname.startsWith('/folders')) {
                   const fSegs = refUrl.pathname.split('/').filter(Boolean);
-                  if (fSegs.length >= 3 && fSegs[2] === 'newborn') {
+                  if (fSegs.length >= 3 && (fSegs[2] === 'discover' || fSegs[2] === 'newborn')) {
                     this.originSource = 'newborn';
                     this.originFolderId = fSegs[1];
                   } else if (fSegs.length >= 3 && fSegs[2] === 'pulse') {

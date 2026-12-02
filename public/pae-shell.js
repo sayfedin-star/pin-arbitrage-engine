@@ -3,14 +3,15 @@
  *
  * Consolidates shared browser primitives across all SSR studios:
  * 1. Safe UI API Client: window.safeApiFetch & window.apiFetch (15s AbortSignal.timeout,
- *    fresh signal per retry, 502/503/504 cold-start vs AUTH_NOT_CONFIGURED handling)
+ *    fresh signal per retry, CSRF x-csrf-token auto-attach on mutations, 401 -> /login redirect,
+ *    502/503/504 cold-start vs AUTH_MISCONFIGURED / AUTH_NOT_CONFIGURED handling)
  * 2. Shared Formatters & Sanitizers: window.PAE & window.PAEFormatters
  *    (safeUrl, safeColor, sanitizeCsvCell, formatUniversalAge, formatNumber, escapeHtml, etc.)
  * 3. Pin Image Resolution & Fallback Ladder (resolvePinImageUrl, handlePinImgError)
  * 4. Non-Blocking Bento Toast & Accessible Confirmation Dialog (window.PAE.toast, window.PAE.confirm)
  *
  * Security invariant: Browser JS NEVER reads or injects API keys from localStorage;
- * authentication is enforced exclusively via the HttpOnly edge cookie + Cloudflare Worker.
+ * authentication is enforced via HttpOnly session cookie (pae_session) + CSRF meta token.
  */
 (function initPaeShell(globalScope) {
   'use strict';
@@ -169,45 +170,6 @@
     };
   }
 
-  function createModalStack() {
-    var stack = [];
-    return {
-      push: function(id, onClose) {
-        if (!id) return;
-        stack = stack.filter(function(entry) { return entry.id !== id; });
-        stack.push({ id: id, onClose: typeof onClose === 'function' ? onClose : null });
-      },
-      pop: function(id) {
-        if (!stack.length) return null;
-        if (id) {
-          var idx = -1;
-          for (var i = stack.length - 1; i >= 0; i--) {
-            if (stack[i].id === id) { idx = i; break; }
-          }
-          if (idx === -1) return null;
-          return stack.splice(idx, 1)[0] || null;
-        }
-        return stack.pop() || null;
-      },
-      closeTop: function() {
-        var top = stack.pop();
-        if (top && typeof top.onClose === 'function') {
-          top.onClose();
-        }
-        return top || null;
-      },
-      peek: function() {
-        return stack.length ? stack[stack.length - 1] : null;
-      },
-      size: function() {
-        return stack.length;
-      },
-      clear: function() {
-        stack = [];
-      }
-    };
-  }
-
   function formatUniversalAge(daysOrDate) {
     if (daysOrDate === null || daysOrDate === undefined || daysOrDate === '') return '—';
     var days = null;
@@ -236,15 +198,6 @@
     return (num > 0 ? ('+' + fmt) : String(fmt)) + sfx;
   }
 
-  function formatPercent(val, decimals) {
-    var dec = decimals !== undefined ? decimals : 1;
-    if (val === null || val === undefined || val === '') return '0%';
-    var num = Number(val);
-    if (!Number.isFinite(num)) return '0%';
-    var fmt = num.toFixed(dec).replace(/\.0+$/, '');
-    return num > 0 ? ('+' + fmt + '%') : (fmt + '%');
-  }
-
   function formatPinMethod(pinOrMethod) {
     var m = '';
     if (typeof pinOrMethod === 'string') {
@@ -271,15 +224,6 @@
     return 'bg-slate-100 dark:bg-[#18181B] text-slate-600 dark:text-slate-400 border-slate-200 dark:border-[#27272A]';
   }
 
-  function formatTimeframe(tf) {
-    var t = String(tf || '').trim().toLowerCase();
-    if (t === '24h') return '24 Hours';
-    if (t === '5d') return '5 Days';
-    if (t === '7d') return '7 Days';
-    if (t === '15d') return '15 Days';
-    return tf || '24h';
-  }
-
   function formatDate(date) {
     if (!date) return '—';
     try {
@@ -291,7 +235,78 @@
     }
   }
 
-  // 3. Safe UI API Client (15s timeout, fresh signal per retry, 502/503/504 & AUTH_NOT_CONFIGURED handling)
+  // 3. Safe UI API Client (15s timeout, CSRF auto-attach, fresh signal per retry, 401 redirect, 502/503/504 & AUTH_MISCONFIGURED handling)
+  var CSRF_MUTATING_METHODS = { POST: true, PUT: true, PATCH: true, DELETE: true };
+
+  function readCsrfMetaToken() {
+    var doc = (win && win.document) || (typeof document !== 'undefined' ? document : null);
+    if (!doc || typeof doc.querySelector !== 'function') return '';
+    try {
+      var meta = doc.querySelector('meta[name="csrf-token"]');
+      if (!meta) return '';
+      var val = typeof meta.getAttribute === 'function' ? meta.getAttribute('content') : meta.content;
+      return String(val || '').trim();
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function attachCsrfHeaderIfMissing(opts, token) {
+    if (!token) return;
+    var existing = opts.headers;
+    if (existing && typeof existing.has === 'function' && typeof existing.set === 'function') {
+      var clonedHeaders = typeof Headers === 'function' ? new Headers(existing) : existing;
+      if (!clonedHeaders.has('x-csrf-token')) {
+        clonedHeaders.set('x-csrf-token', token);
+      }
+      opts.headers = clonedHeaders;
+      return;
+    }
+    if (Array.isArray(existing)) {
+      var hasCsrfPair = false;
+      var copiedPairs = [];
+      for (var i = 0; i < existing.length; i++) {
+        var pair = existing[i];
+        copiedPairs.push(pair);
+        if (Array.isArray(pair) && String(pair[0] || '').toLowerCase() === 'x-csrf-token' && pair[1] !== undefined) {
+          hasCsrfPair = true;
+        }
+      }
+      if (!hasCsrfPair) {
+        copiedPairs.push(['x-csrf-token', token]);
+      }
+      opts.headers = copiedPairs;
+      return;
+    }
+    var plainHeaders = Object.assign({}, existing || {});
+    var hasExplicitCsrf = false;
+    var keys = Object.keys(plainHeaders);
+    for (var k = 0; k < keys.length; k++) {
+      if (keys[k].toLowerCase() === 'x-csrf-token' && plainHeaders[keys[k]] !== undefined) {
+        hasExplicitCsrf = true;
+        break;
+      }
+    }
+    if (!hasExplicitCsrf) {
+      plainHeaders['x-csrf-token'] = token;
+    }
+    opts.headers = plainHeaders;
+  }
+
+  function isAuthConfig503(status, data, text) {
+    if (status !== 503) return false;
+    var code = data && (data.error || data.code);
+    if (code === 'AUTH_NOT_CONFIGURED' || code === 'AUTH_MISCONFIGURED') return true;
+    if (text && (
+      text.indexOf('API_SECRET_KEY is not configured') !== -1 ||
+      text.indexOf('AUTH_NOT_CONFIGURED') !== -1 ||
+      text.indexOf('AUTH_MISCONFIGURED') !== -1
+    )) {
+      return true;
+    }
+    return false;
+  }
+
   async function safeApiFetch(url, options) {
     var opts = options ? Object.assign({}, options) : {};
     var timeoutMs = opts.timeout || 15000;
@@ -301,6 +316,14 @@
     delete opts.timeout;
     delete opts.retries;
     delete opts.retryDelay;
+
+    var method = String(opts.method || 'GET').trim().toUpperCase();
+    if (CSRF_MUTATING_METHODS[method]) {
+      var csrfToken = readCsrfMetaToken();
+      if (csrfToken) {
+        attachCsrfHeaderIfMissing(opts, csrfToken);
+      }
+    }
 
     function createAttemptSignal() {
       var timerId = null;
@@ -440,10 +463,7 @@
         attemptSig.cleanup();
       }
 
-      var isAuth503 = rawRes.status === 503 && (
-        (parsedData && (parsedData.error === 'AUTH_NOT_CONFIGURED' || parsedData.code === 'AUTH_NOT_CONFIGURED')) ||
-        (rawText && (rawText.indexOf('API_SECRET_KEY is not configured') !== -1 || rawText.indexOf('AUTH_NOT_CONFIGURED') !== -1))
-      );
+      var isAuth503 = isAuthConfig503(rawRes.status, parsedData, rawText);
 
       if (!rawRes.ok && !isAuth503 && (rawRes.status === 502 || rawRes.status === 503 || rawRes.status === 504) && attempt < maxRetries) {
         attempt++;
@@ -453,10 +473,11 @@
       break;
     }
 
-    var isAuthNotConfigured = rawRes.status === 503 && (
-      (parsedData && (parsedData.error === 'AUTH_NOT_CONFIGURED' || parsedData.code === 'AUTH_NOT_CONFIGURED')) ||
-      (rawText && (rawText.indexOf('API_SECRET_KEY is not configured') !== -1 || rawText.indexOf('AUTH_NOT_CONFIGURED') !== -1))
-    );
+    var isAuthNotConfigured = isAuthConfig503(rawRes.status, parsedData, rawText);
+    var auth503Code = (
+      (parsedData && (parsedData.error === 'AUTH_MISCONFIGURED' || parsedData.code === 'AUTH_MISCONFIGURED')) ||
+      (rawText && rawText.indexOf('AUTH_MISCONFIGURED') !== -1)
+    ) ? 'AUTH_MISCONFIGURED' : 'AUTH_NOT_CONFIGURED';
     var isColdStartOrGateway = !isAuthNotConfigured && (rawRes.status === 502 || rawRes.status === 503 || rawRes.status === 504);
 
     if (!parsedData) {
@@ -464,12 +485,12 @@
         success: rawRes.ok,
         ok: rawRes.ok,
         error: isAuthNotConfigured
-          ? 'AUTH_NOT_CONFIGURED'
+          ? auth503Code
           : (isColdStartOrGateway
             ? ('Upstream database or gateway cold start (HTTP ' + rawRes.status + '). Please retry in a few seconds.')
             : (rawRes.ok ? null : (rawText || ('HTTP ' + rawRes.status + ': ' + (rawRes.statusText || 'Error'))))),
         message: isAuthNotConfigured
-          ? 'API_SECRET_KEY is not configured on server (HTTP 503). Please set API_SECRET_KEY in server environment variables.'
+          ? 'Server authentication is misconfigured (HTTP 503). Check API_SECRET_KEY and SHIELD_PIN in server environment variables.'
           : (isColdStartOrGateway
             ? ('Upstream database or gateway cold start (HTTP ' + rawRes.status + '). Please retry in a few seconds.')
             : rawText),
@@ -478,12 +499,23 @@
       };
     } else if (!rawRes.ok) {
       if (isAuthNotConfigured) {
-        parsedData.error = 'AUTH_NOT_CONFIGURED';
-        parsedData.message = parsedData.message || 'API_SECRET_KEY is not configured on server (HTTP 503). Please set API_SECRET_KEY in server environment variables.';
+        parsedData.error = parsedData.error || auth503Code;
+        parsedData.message = parsedData.message || 'Server authentication is misconfigured (HTTP 503). Check API_SECRET_KEY and SHIELD_PIN in server environment variables.';
       } else if (rawRes.status === 401) {
         parsedData.error = parsedData.error || 'UNAUTHORIZED';
-        parsedData.message = parsedData.message || 'Invalid or missing API key (HTTP 401).';
+        parsedData.message = parsedData.message || 'Authentication required (HTTP 401).';
       }
+    }
+
+    if (rawRes.status === 401 && win.location && typeof win.location.pathname === 'string' && win.location.pathname !== '/login') {
+      var loginRedirectUrl = '/login?next=' + encodeURIComponent(win.location.pathname + (win.location.search || ''));
+      try {
+        if (typeof win.location.assign === 'function') {
+          win.location.assign(loginRedirectUrl);
+        } else {
+          win.location.href = loginRedirectUrl;
+        }
+      } catch (_) {}
     }
 
     var wrapper = {
@@ -898,10 +930,8 @@
     formatUniversalAge: formatUniversalAge,
     formatAge: formatUniversalAge,
     formatVelocity: formatVelocity,
-    formatPercent: formatPercent,
     formatPinMethod: formatPinMethod,
     getPinMethodBadgeClass: getPinMethodBadgeClass,
-    formatTimeframe: formatTimeframe,
     formatDate: formatDate
   };
 
@@ -910,7 +940,6 @@
     apiFetch: safeApiFetch,
     safeApiFetch: safeApiFetch,
     createRequestGate: createRequestGate,
-    createModalStack: createModalStack,
     resolvePinImageUrl: resolvePinImageUrl,
     resolveHdImageUrl: resolveHdImageUrl,
     resolveLosslessImageUrl: resolveLosslessImageUrl,
@@ -944,13 +973,10 @@
   if (!win.formatUniversalAge) win.formatUniversalAge = formatUniversalAge;
   if (!win.formatAge) win.formatAge = formatUniversalAge;
   if (!win.formatVelocity) win.formatVelocity = formatVelocity;
-  if (!win.formatPercent) win.formatPercent = formatPercent;
   if (!win.formatPinMethod) win.formatPinMethod = formatPinMethod;
   if (!win.getPinMethodBadgeClass) win.getPinMethodBadgeClass = getPinMethodBadgeClass;
-  if (!win.formatTimeframe) win.formatTimeframe = formatTimeframe;
   if (!win.formatDate) win.formatDate = formatDate;
 
-  win.__edgeShieldInstalled = true;
   win.__paeShellInstalled = true;
 
   // 8. x-cloak Failsafe (ensures body becomes visible even if CDN Alpine.js is delayed)

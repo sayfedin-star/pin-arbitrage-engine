@@ -25,7 +25,6 @@ ${renderSharedDocumentHead({
   title: `Universal Pin Dossier #${escapedPinId} | Pinterest Arbitrage Intelligence`,
   referrerPolicy: 'same-origin',
   includeThemeScript: true,
-  defaultTheme: 'light',
   syncLightClass: true,
   tailwindScriptHtml: `  <script>
     tailwind.config = {

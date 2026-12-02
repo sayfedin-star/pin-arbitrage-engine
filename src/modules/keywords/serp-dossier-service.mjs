@@ -607,7 +607,7 @@ export async function getKeywordPins(sql, keywordId, options = {}) {
 /**
  * Retrieve semantic guided capsules for a keyword
  */
-export async function getKeywordGuides(sql, keywordId, options = {}) {
+async function getKeywordGuides(sql, keywordId, options = {}) {
   const kid = Number(keywordId);
   const workspaceId = options?.workspaceId ?? options?.workspace_id ?? null;
   if (workspaceId !== null && workspaceId !== undefined) {
@@ -837,35 +837,6 @@ export async function getKeywordSERPComparison(sql, keywordId, knownKeyword = nu
       new_entries: newEntries,
       dropped_out: totalDisplacedCount
     }
-  };
-}
-
-/**
- * Retrieve standalone Algorithmic Intelligence Summary for a keyword
- */
-export async function getKeywordIntelligence(sql, keywordId, options = {}) {
-  const kid = Number(keywordId);
-  if (!kid) throw new Error('Valid keyword ID is required');
-  const workspaceId = options?.workspaceId ?? options?.workspace_id ?? null;
-  if (workspaceId !== null && workspaceId !== undefined) {
-    await assertKeywordInWorkspace(sql, kid, workspaceId);
-  }
-
-  const [keyword] = await sql`
-    SELECT id, keyword, category, is_active FROM tracked_keywords WHERE id = ${kid};
-  `;
-  if (!keyword) throw new Error(`Keyword ID ${kid} not found`);
-
-  const pins = await getKeywordPins(sql, kid, { workspaceId });
-  const intelligence = calculateKeywordIntelligenceSummary(pins);
-
-  return {
-    success: true,
-    keyword_id: kid,
-    keyword: keyword.keyword,
-    category: keyword.category,
-    pins_analyzed: pins.length,
-    ...intelligence
   };
 }
 

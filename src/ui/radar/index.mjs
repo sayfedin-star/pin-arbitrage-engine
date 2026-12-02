@@ -170,7 +170,7 @@ ${renderAppSidebar({
           </template>
 
           <template x-if="activeTab === 'creators'">
-            <a href="/accounts" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-[#27272A] text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#18181B] transition">
+            <a href="/creators" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-[#27272A] text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#18181B] transition">
               <span>Full Creator Ledger</span>
               <i data-lucide="arrow-up-right" class="w-3.5 h-3.5"></i>
             </a>

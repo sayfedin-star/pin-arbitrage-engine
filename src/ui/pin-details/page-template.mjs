@@ -21,7 +21,7 @@ export function getPinDetailsBodyHtml(safePinId) {
         <template x-if="isCreatorContext()">
           <div class="flex items-center gap-1.5 truncate">
             <span class="text-slate-400 dark:text-slate-600">/</span>
-            <a href="/accounts" class="text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white" title="Creator Archive">Creator Hub</a>
+            <a href="/creators" class="text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white" title="Creator Archive">Creator Hub</a>
             <span class="text-slate-400 dark:text-slate-600">/</span>
             <a :href="'/' + encodeURIComponent(originCreator)" class="text-rose-600 dark:text-rose-400 hover:underline font-medium truncate" x-text="'@' + originCreator"></a>
             <template x-if="originBoard">
@@ -35,11 +35,11 @@ export function getPinDetailsBodyHtml(safePinId) {
         <template x-if="!isCreatorContext() && originSource === 'folder'">
           <div class="flex items-center gap-1.5 truncate">
             <span class="text-slate-400 dark:text-slate-600">/</span>
-            <a href="/folders" class="text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white">Campaign Folders</a>
+            <a href="/campaigns" class="text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white">Campaign Folders</a>
             <template x-if="originFolderId">
               <span class="flex items-center gap-1.5 truncate">
                 <span class="text-slate-400 dark:text-slate-600">/</span>
-                <a :href="'/folders/' + encodeURIComponent(originFolderId)" class="text-indigo-600 dark:text-indigo-400 hover:underline truncate" x-text="originFolderName || ('Folder #' + originFolderId)"></a>
+                <a :href="'/campaigns/' + encodeURIComponent(originFolderId)" class="text-indigo-600 dark:text-indigo-400 hover:underline truncate" x-text="originFolderName || ('Folder #' + originFolderId)"></a>
               </span>
             </template>
           </div>
@@ -59,11 +59,11 @@ export function getPinDetailsBodyHtml(safePinId) {
         <template x-if="!isCreatorContext() && originSource === 'pulse'">
           <div class="flex items-center gap-1.5 truncate">
             <span class="text-slate-400 dark:text-slate-600">/</span>
-            <a :href="sanitizeReturnUrl(originReturnUrl) || '/pulse'" class="text-rose-600 dark:text-rose-400 hover:underline font-medium truncate">24h Pulse Studio</a>
+            <a :href="sanitizeReturnUrl(originReturnUrl) || '/radar'" class="text-rose-600 dark:text-rose-400 hover:underline font-medium truncate">24h Pulse Studio</a>
             <template x-if="originFolderId">
               <span class="flex items-center gap-1.5 truncate">
                 <span class="text-slate-400 dark:text-slate-600">/</span>
-                <a :href="'/folders/' + encodeURIComponent(originFolderId) + '/pulse'" class="text-indigo-600 dark:text-indigo-400 hover:underline truncate" x-text="originFolderName || ('Folder #' + originFolderId)"></a>
+                <a :href="'/radar?folder_id=' + encodeURIComponent(originFolderId)" class="text-indigo-600 dark:text-indigo-400 hover:underline truncate" x-text="originFolderName || ('Folder #' + originFolderId)"></a>
               </span>
             </template>
           </div>
@@ -71,11 +71,11 @@ export function getPinDetailsBodyHtml(safePinId) {
         <template x-if="!isCreatorContext() && originSource === 'newborn'">
           <div class="flex items-center gap-1.5 truncate">
             <span class="text-slate-400 dark:text-slate-600">/</span>
-            <a :href="sanitizeReturnUrl(originReturnUrl) || '/newborn'" class="text-rose-600 dark:text-rose-500 hover:underline font-medium truncate">Newborn Hunter</a>
+            <a :href="sanitizeReturnUrl(originReturnUrl) || '/discover'" class="text-rose-600 dark:text-rose-500 hover:underline font-medium truncate">Newborn Hunter</a>
             <template x-if="originFolderId">
               <span class="flex items-center gap-1.5 truncate">
                 <span class="text-slate-400 dark:text-slate-600">/</span>
-                <a :href="'/folders/' + encodeURIComponent(originFolderId) + '/newborn'" class="text-indigo-600 dark:text-indigo-500 hover:underline truncate" x-text="originFolderName || ('Folder #' + originFolderId)"></a>
+                <a :href="'/campaigns/' + encodeURIComponent(originFolderId) + '/discover'" class="text-indigo-600 dark:text-indigo-500 hover:underline truncate" x-text="originFolderName || ('Folder #' + originFolderId)"></a>
               </span>
             </template>
           </div>
@@ -87,7 +87,7 @@ export function getPinDetailsBodyHtml(safePinId) {
             <template x-if="originFolderId || originFolderName">
               <span class="flex items-center gap-1.5 truncate">
                 <span class="text-slate-400 dark:text-slate-600">/</span>
-                <a :href="'/folders?id=' + encodeURIComponent(originFolderId || '')" class="text-indigo-600 dark:text-indigo-400 hover:underline truncate" x-text="originFolderName || ('Folder #' + originFolderId)"></a>
+                <a :href="originFolderId ? ('/campaigns/' + encodeURIComponent(originFolderId)) : '/campaigns'" class="text-indigo-600 dark:text-indigo-400 hover:underline truncate" x-text="originFolderName || ('Folder #' + originFolderId)"></a>
               </span>
             </template>
             <template x-if="originKeyword">
@@ -474,7 +474,7 @@ export function getPinDetailsBodyHtml(safePinId) {
             <template x-if="uniqueTrackedCampaigns.length > 0">
               <div class="flex flex-wrap gap-1.5">
                 <template x-for="tc in uniqueTrackedCampaigns" :key="tc.folder_id + '-' + (tc.source_type || 'tracked')">
-                  <a :href="'/folders/' + tc.folder_id"
+                  <a :href="'/campaigns/' + tc.folder_id"
                      class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition shadow-2xs"
                      :class="tc.source_type === 'newborn'
                        ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-950/50 dark:text-indigo-200 border-indigo-200 dark:border-indigo-500/40 hover:bg-indigo-100 dark:hover:bg-indigo-950/70'
@@ -505,7 +505,7 @@ export function getPinDetailsBodyHtml(safePinId) {
         <div class="pt-2 space-y-1">
           <div class="text-[10px] font-bold uppercase tracking-wider text-slate-500">Related Pins Semantic Radar</div>
           <a 
-            :href="'/newborn?search=' + encodeURIComponent(pinId)" 
+            :href="'/discover?search=' + encodeURIComponent(pinId)" 
             class="w-full py-2 px-3 rounded-xl border border-slate-200 dark:border-[#27272A] bg-slate-50 dark:bg-[#18181B] hover:bg-slate-100 dark:hover:bg-[#27272A] text-slate-700 dark:text-slate-200 text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer shadow-2xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500"
           >
             <span>Launch Related Radar</span>
@@ -1698,7 +1698,7 @@ export function getPinDetailsBodyHtml(safePinId) {
                     <svg x-show="isFolderAssigned(f.id)" class="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
                   </span>
                   <span class="w-2 h-2 rounded-full shrink-0" :style="'background-color:' + safeColor(f.color, '#6366f1')"></span>
-                  <a :href="'/folders/' + f.id" class="text-xs font-semibold text-slate-900 dark:text-white hover:text-indigo-600 dark:hover:text-indigo-400 truncate" x-text="f.name || ('Campaign #' + f.id)"></a>
+                  <a :href="'/campaigns/' + f.id" class="text-xs font-semibold text-slate-900 dark:text-white hover:text-indigo-600 dark:hover:text-indigo-400 truncate" x-text="f.name || ('Campaign #' + f.id)"></a>
                   <template x-if="getFolderMembership(f.id)">
                     <span class="px-1.5 py-0.5 rounded text-[9px] font-mono uppercase border shrink-0 bg-white/80 dark:bg-[#121215] border-indigo-200 dark:border-indigo-500/40 text-indigo-700 dark:text-indigo-300"
                           x-text="formatCampaignSourceBadge(getFolderMembership(f.id))"></span>
@@ -1714,7 +1714,7 @@ export function getPinDetailsBodyHtml(safePinId) {
                     </button>
                   </template>
                   <template x-if="isFolderAssigned(f.id) && getFolderMembership(f.id)?.can_remove === false">
-                    <a :href="'/folders/' + f.id"
+                    <a :href="'/campaigns/' + f.id"
                        class="px-2 py-1 rounded-lg text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 hover:bg-indigo-100 dark:hover:bg-indigo-950/40 border border-indigo-200/80 dark:border-indigo-900/50 transition">
                       Open ↗
                     </a>

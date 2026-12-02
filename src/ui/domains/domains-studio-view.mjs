@@ -698,7 +698,7 @@ export function getDomainsStudioViewHtml({ hasInitialDomain = false } = {}) {
                                         </td>
                                         <td class="py-2.5 px-3 font-mono tabular-nums text-[11px]">
                                           <template x-if="p.creator_username">
-                                            <a :href="safeUrl('/accounts?creator=' + encodeURIComponent(p.creator_username.replace(/^@+/, '')))"
+                                            <a :href="safeUrl('/creators?creator=' + encodeURIComponent(p.creator_username.replace(/^@+/, '')))"
                                                target="_blank" rel="noopener noreferrer"
                                                class="text-purple-600 dark:text-purple-400 hover:underline truncate max-w-[120px] block"
                                                x-text="'@' + p.creator_username"></a>
@@ -904,7 +904,7 @@ export function getDomainsStudioViewHtml({ hasInitialDomain = false } = {}) {
                           domainHtml: `
                           <td class="py-3 px-3 font-mono tabular-nums text-xs">
                             <template x-if="p.creator_username">
-                              <a :href="safeUrl('/accounts?creator=' + encodeURIComponent(p.creator_username.replace(/^@+/, '')))"
+                              <a :href="safeUrl('/creators?creator=' + encodeURIComponent(p.creator_username.replace(/^@+/, '')))"
                                  target="_blank"
                                  rel="noopener noreferrer"
                                  class="text-purple-600 dark:text-purple-400 hover:underline truncate max-w-[140px] block"
@@ -1271,7 +1271,7 @@ export function getDomainsStudioViewHtml({ hasInitialDomain = false } = {}) {
                         <div class="font-bold text-emerald-600 dark:text-emerald-400 text-sm" x-text="formatNumber(acc.total_saves)"></div>
                         <div class="text-[10px] text-slate-400">total saves</div>
                       </div>
-                      <a :href="safeUrl('/accounts?action=track&creator=' + encodeURIComponent(acc.username))"
+                      <a :href="safeUrl('/creators?action=track&creator=' + encodeURIComponent(acc.username))"
                          target="_blank"
                          rel="noopener noreferrer"
                          class="px-3 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-500 text-white text-xs font-semibold shadow-sm transition font-mono tabular-nums">

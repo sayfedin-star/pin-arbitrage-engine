@@ -399,8 +399,8 @@ export function getDashboardBoardsAndPinMethods() {
           this.selectedCreatorPinIds = [];
           if (updateHistory && typeof window !== 'undefined') {
             const target = this.scopedFolderId
-              ? ('/folders/' + encodeURIComponent(this.scopedFolderId) + '/creators')
-              : ((this.currentTab === 'creators_archive') ? '/accounts' : '/');
+              ? ('/campaigns/' + encodeURIComponent(this.scopedFolderId) + '/creators')
+              : ((this.currentTab === 'creators_archive') ? '/creators' : '/');
             if (window.location.pathname !== target) {
               window.history.pushState({}, '', target);
             }

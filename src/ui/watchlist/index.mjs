@@ -493,7 +493,7 @@ ${renderAppSidebar({
                     <td class="px-4 py-3">
                       <div class="flex flex-wrap items-center gap-1.5">
                         <template x-for="c in (item.campaigns || [])" :key="c.folder_id">
-                          <a :href="'/folders/' + c.folder_id"
+                          <a :href="'/campaigns/' + c.folder_id"
                              class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-200 border border-indigo-200/80 dark:border-indigo-500/40 hover:bg-indigo-100 dark:hover:bg-indigo-950/70 transition">
                             <span class="w-1.5 h-1.5 rounded-full shrink-0" :style="'background-color:' + safeColor(c.folder_color, '#6366f1')"></span>
                             <span class="truncate max-w-[120px]" x-text="c.folder_name || ('Campaign #' + c.folder_id)"></span>
@@ -626,7 +626,7 @@ ${renderAppSidebar({
                        : 'border-slate-200 dark:border-[#27272A] bg-slate-50 dark:bg-[#18181B]'">
                   <div class="flex items-center gap-2 min-w-0">
                     <span class="w-2 h-2 rounded-full shrink-0" :style="'background-color:' + safeColor(f.color, '#6366f1')"></span>
-                    <a :href="'/folders/' + f.id" class="text-xs font-semibold text-slate-900 dark:text-[#FAFAFA] hover:text-indigo-600 truncate" x-text="f.name || ('Campaign #' + f.id)"></a>
+                    <a :href="'/campaigns/' + f.id" class="text-xs font-semibold text-slate-900 dark:text-[#FAFAFA] hover:text-indigo-600 truncate" x-text="f.name || ('Campaign #' + f.id)"></a>
                   </div>
                   <div class="shrink-0">
                     <template x-if="isSavedPinInFolder(pinCampaignTarget, f.id)">

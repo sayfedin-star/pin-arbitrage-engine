@@ -97,17 +97,17 @@ export function getFoldersHubViewHtml() {
 
             <!-- Action Footer with Room Shortcuts -->
             <div class="pt-3 border-t border-slate-100 dark:border-[#27272A]/80 flex items-center justify-between">
-              <a :href="'/folders/' + f.id" class="px-3 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-600/10 dark:hover:bg-indigo-600/20 text-indigo-600 dark:text-indigo-400 text-xs font-semibold border border-indigo-200 dark:border-indigo-500/20 transition-colors flex items-center gap-1">
+              <a :href="'/campaigns/' + f.id" class="px-3 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-600/10 dark:hover:bg-indigo-600/20 text-indigo-600 dark:text-indigo-400 text-xs font-semibold border border-indigo-200 dark:border-indigo-500/20 transition-colors flex items-center gap-1">
                 <span>Open Workspace →</span>
               </a>
               <div class="flex items-center gap-1">
-                <a :href="'/folders/' + f.id + '/keywords'" class="p-1.5 rounded text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 transition" title="Keywords Fleet Room">
+                <a :href="'/campaigns/' + f.id + '/keywords'" class="p-1.5 rounded text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 transition" title="Keywords Fleet Room">
                   <i data-lucide="search" class="w-3.5 h-3.5"></i>
                 </a>
-                <a :href="'/folders/' + f.id + '/creators'" class="p-1.5 rounded text-slate-400 hover:text-purple-600 dark:hover:text-purple-400 transition" title="Creator Hub Room">
+                <a :href="'/campaigns/' + f.id + '/creators'" class="p-1.5 rounded text-slate-400 hover:text-purple-600 dark:hover:text-purple-400 transition" title="Creator Hub Room">
                   <i data-lucide="users" class="w-3.5 h-3.5"></i>
                 </a>
-                <a :href="'/folders/' + f.id + '/domains'" class="p-1.5 rounded text-slate-400 hover:text-sky-600 dark:hover:text-sky-400 transition" title="Domain Studio Room">
+                <a :href="'/campaigns/' + f.id + '/domains'" class="p-1.5 rounded text-slate-400 hover:text-sky-600 dark:hover:text-sky-400 transition" title="Domain Studio Room">
                   <i data-lucide="globe" class="w-3.5 h-3.5"></i>
                 </a>
                 <button @click="confirmDeleteFolder(f.id)" class="text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 text-xs transition-colors p-1.5 cursor-pointer" title="Delete Folder">

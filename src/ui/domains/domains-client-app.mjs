@@ -776,7 +776,7 @@ export function getDomainsClientAppScript() {
         // [INVARIANT: FOLDER-SCOPED-POPSTATE-PRESERVATION]
         getBaseStudioPath() {
           if (this.scopedFolderId) {
-            return '/folders/' + encodeURIComponent(this.scopedFolderId) + '/domains';
+            return '/campaigns/' + encodeURIComponent(this.scopedFolderId) + '/domains';
           }
           return '/domains';
         },
@@ -1168,7 +1168,7 @@ export function getDomainsClientAppScript() {
         getPinInspectUrl(pinId) {
           const dom = encodeURIComponent(this.dossierDomain || '');
           const fid = this.activeFolderId ? encodeURIComponent(this.activeFolderId) : '';
-          const ret = encodeURIComponent(fid ? ('/folders/' + fid + '/domains/' + dom) : ('/domains/' + dom));
+          const ret = encodeURIComponent(fid ? ('/campaigns/' + fid + '/domains/' + dom) : ('/domains/' + dom));
           return this.safeUrl('/pin/' + encodeURIComponent(String(pinId || '')) + '?domain=' + dom + (fid ? '&folder_id=' + fid : '') + '&return_url=' + ret);
         },
 
