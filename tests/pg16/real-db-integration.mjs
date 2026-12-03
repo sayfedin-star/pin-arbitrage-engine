@@ -74,28 +74,70 @@ describe('PG16 Real-Database Integration (001_clean_schema & Behavioral Invarian
     }
   });
 
-  it('omits dropped legacy objects, creates clean tables + WS1 seeds, enforces cookie CHECK, and rotates keys', async () => {
+  it('omits dropped legacy & transitional objects, creates all 33 canonical tables + WS1 seeds, enforces constraints, and rotates keys', async () => {
     const [dropped] = await sql`
       SELECT
         to_regclass('public.mv_pulse_24h_summary') AS mv_pulse,
         to_regclass('public.newborn_candidate_snapshots') AS nb_snaps,
         to_regclass('public.newborn_daily_anchors') AS nb_anchors,
-        to_regprocedure('public.pae_decode_html_entities(text)') AS html_fn;
+        to_regprocedure('public.pae_decode_html_entities(text)') AS html_fn,
+        to_regprocedure('public.pa_topic_clusters_page(integer, text, integer, integer, text)') AS topic_fn,
+        to_regclass('public.app_settings') AS app_settings_tbl,
+        to_regclass('public.newborn_candidates') AS nb_cand_tbl,
+        to_regclass('public.newborn_rookie_accounts') AS nb_rookie_tbl,
+        to_regclass('public.keyword_guided_capsules') AS kw_caps_tbl,
+        to_regclass('public.seed_guided_search_capsules') AS seed_caps_tbl;
     `;
     assert.equal(dropped.mv_pulse, null, 'mv_pulse_24h_summary must not exist in clean schema');
     assert.equal(dropped.nb_snaps, null, 'newborn_candidate_snapshots must not exist in clean schema');
     assert.equal(dropped.nb_anchors, null, 'newborn_daily_anchors must not exist in clean schema');
     assert.equal(dropped.html_fn, null, 'pae_decode_html_entities must not exist in clean schema');
+    assert.equal(dropped.topic_fn, null, 'pa_topic_clusters_page must not exist in clean schema');
+    assert.equal(dropped.app_settings_tbl, null, 'app_settings must not exist in clean schema');
+    assert.equal(dropped.nb_cand_tbl, null, 'newborn_candidates must not exist in clean schema');
+    assert.equal(dropped.nb_rookie_tbl, null, 'newborn_rookie_accounts must not exist in clean schema');
+    assert.equal(dropped.kw_caps_tbl, null, 'keyword_guided_capsules must not exist in clean schema');
+    assert.equal(dropped.seed_caps_tbl, null, 'seed_guided_search_capsules must not exist in clean schema');
 
     const [created] = await sql`
       SELECT
         to_regclass('public.workspace_newborn_pins') AS wnp,
+        to_regclass('public.workspace_creator_tracked_pins') AS wctp,
         to_regclass('public.keyword_expansions') AS ke,
-        to_regclass('public.trends_cache') AS tc;
+        to_regclass('public.trends_cache') AS tc,
+        to_regclass('public.idx_ww_creator_sweep_due') AS idx_ww_sweep,
+        to_regclass('public.idx_wnp_ws_folder_stage') AS idx_wnp_fs,
+        to_regclass('public.idx_ump_visual_annotations_tags_gin') AS idx_ump_va;
     `;
     assert.ok(created.wnp, 'workspace_newborn_pins must exist');
+    assert.ok(created.wctp, 'workspace_creator_tracked_pins must exist');
     assert.ok(created.ke, 'keyword_expansions must exist');
     assert.ok(created.tc, 'trends_cache must exist');
+    assert.ok(created.idx_ww_sweep, 'idx_ww_creator_sweep_due must exist');
+    assert.ok(created.idx_wnp_fs, 'idx_wnp_ws_folder_stage must exist');
+    assert.ok(created.idx_ump_va, 'idx_ump_visual_annotations_tags_gin must exist');
+
+    const droppedCols = await sql`
+      SELECT table_name, column_name
+      FROM information_schema.columns
+      WHERE table_schema = 'public'
+        AND (
+          (table_name = 'competitor_profiles' AND column_name = 'account_type')
+          OR (table_name = 'folder_competitor_items' AND column_name = 'qualification_rules')
+          OR (table_name = 'workspace_settings' AND column_name IN ('qualification_rules', 'creator_settings', 'keyword_settings'))
+          OR (table_name = 'workspace_watchlist' AND column_name = 'creator_tracking_mode')
+        );
+    `;
+    assert.equal(droppedCols.length, 0, 'Retired columns must not exist in canonical schema');
+
+    const [cgnAgeCol] = await sql`
+      SELECT column_default
+      FROM information_schema.columns
+      WHERE table_schema = 'public'
+        AND table_name = 'candidate_graph_nodes'
+        AND column_name = 'age_days';
+    `;
+    assert.equal(cgnAgeCol?.column_default ?? null, null, 'candidate_graph_nodes.age_days must default to NULL (never 180)');
 
     const [ws1] = await sql`
       SELECT id, name, slug, is_default
@@ -107,14 +149,39 @@ describe('PG16 Real-Database Integration (001_clean_schema & Behavioral Invarian
     assert.equal(ws1?.is_default, true);
 
     const [ws1Settings] = await sql`
-      SELECT workspace_id, cookie_health, default_serp_top_n, execution_mode
+      SELECT
+        workspace_id,
+        cookie_health,
+        min_repin_count,
+        min_save_count,
+        default_serp_top_n,
+        watchlist_sweep_interval_days,
+        execution_mode,
+        extraction_targets,
+        pin_graph_rules
       FROM public.workspace_settings
       WHERE workspace_id = 1;
     `;
     assert.equal(Number(ws1Settings?.workspace_id), 1);
     assert.equal(ws1Settings?.cookie_health, 'missing');
+    assert.equal(Number(ws1Settings?.min_repin_count), 20);
+    assert.equal(Number(ws1Settings?.min_save_count), 0);
     assert.equal(Number(ws1Settings?.default_serp_top_n), 20);
+    assert.equal(Number(ws1Settings?.watchlist_sweep_interval_days), 7);
     assert.equal(ws1Settings?.execution_mode, 'fleet');
+    assert.equal(ws1Settings?.extraction_targets?.related_pins?.enabled, true);
+    assert.equal(ws1Settings?.extraction_targets?.home_feed?.enabled, false);
+    assert.equal(Number(ws1Settings?.pin_graph_rules?.seed_dedup_days), 14);
+
+    // CHECK constraint rejects invalid watchlist_sweep_interval_days
+    await assert.rejects(
+      () => sql`
+        UPDATE public.workspace_settings
+        SET watchlist_sweep_interval_days = 10
+        WHERE workspace_id = 1;
+      `,
+      (err) => String(err?.code || '') === '23514'
+    );
 
     await assert.rejects(
       () => sql`
@@ -181,8 +248,12 @@ describe('PG16 Real-Database Integration (001_clean_schema & Behavioral Invarian
     const [f2Temp] = await sql`
       INSERT INTO public.keyword_folders (name, workspace_id, project_id)
       VALUES ('WS2 Disposable Folder', ${ws2.id}, 'default')
-      RETURNING id;
+      RETURNING id, serp_top_n, serp_crawl_enabled, newborn_crawl_enabled, velocity_tracking_enabled;
     `;
+    assert.equal(f2Temp.serp_top_n, null, 'keyword_folders.serp_top_n must default to NULL');
+    assert.equal(f2Temp.serp_crawl_enabled, true);
+    assert.equal(f2Temp.newborn_crawl_enabled, true);
+    assert.equal(f2Temp.velocity_tracking_enabled, true);
 
     // Initial hydrated ingest
     await ingestPinsBatch(sql, [
@@ -273,12 +344,49 @@ describe('PG16 Real-Database Integration (001_clean_schema & Behavioral Invarian
       (err) => String(err?.code || '') === '23503'
     );
 
-    // Verify PG16 column-specific ON DELETE SET NULL (folder_id) on workspace_newborn_pins
+    // campaign_tracked_pins rejects retired source_type='creator' (23514)
+    await assert.rejects(
+      () => sql`
+        INSERT INTO public.campaign_tracked_pins (folder_id, workspace_id, pin_id, source_type)
+        VALUES (${f2.id}, ${ws2.id}, '900000000000000001', 'creator');
+      `,
+      (err) => String(err?.code || '') === '23514'
+    );
+
+    // workspace_watchlist enforces sweep_mode CHECK ('metrics_only' | 'full_sweep')
+    await assert.rejects(
+      () => sql`
+        INSERT INTO public.workspace_watchlist (workspace_id, entity_type, entity_key, sweep_mode)
+        VALUES (${ws2.id}, 'creator', 'bad_mode_creator', 'metrics_full_catalog');
+      `,
+      (err) => String(err?.code || '') === '23514'
+    );
+
+    // Verify PG16 column-specific ON DELETE SET NULL (folder_id / source_folder_id) on workspace_newborn_pins & workspace_creator_tracked_pins
+    const [comp] = await sql`
+      INSERT INTO public.competitor_profiles (username, display_name)
+      VALUES ('pg16_studio_creator', 'PG16 Studio Creator')
+      ON CONFLICT (username) DO UPDATE SET updated_at = NOW()
+      RETURNING id;
+    `;
+    await sql`
+      INSERT INTO public.workspace_creator_tracked_pins (
+        workspace_id, competitor_id, pin_id, enrollment_source, source_folder_id
+      )
+      VALUES (${ws2.id}, ${comp.id}, '900000000000000002', 'auto_serp', ${f2Temp.id});
+    `;
     await sql`
       INSERT INTO public.workspace_newborn_pins (workspace_id, pin_id, stage, folder_id, seed_query)
       VALUES (${ws2.id}, '900000000000000002', 'watchlist', ${f2Temp.id}, 'amazon organizer');
     `;
     await sql`DELETE FROM public.keyword_folders WHERE id = ${f2Temp.id};`;
+    const [wctpAfterFolderDelete] = await sql`
+      SELECT workspace_id, competitor_id, pin_id, source_folder_id
+      FROM public.workspace_creator_tracked_pins
+      WHERE workspace_id = ${ws2.id} AND competitor_id = ${comp.id} AND pin_id = '900000000000000002';
+    `;
+    assert.ok(wctpAfterFolderDelete, 'workspace_creator_tracked_pins row must survive folder deletion');
+    assert.equal(wctpAfterFolderDelete.source_folder_id, null, 'ON DELETE SET NULL (source_folder_id) must null only source_folder_id');
     const [wnpAfterFolderDelete] = await sql`
       SELECT workspace_id, pin_id, folder_id, stage
       FROM public.workspace_newborn_pins
@@ -297,7 +405,8 @@ describe('PG16 Real-Database Integration (001_clean_schema & Behavioral Invarian
     `;
     await sql`
       INSERT INTO public.keyword_ignored_pins (workspace_id, keyword_id, pin_id, ignored_reason)
-      VALUES (1, ${kw.id}, '900000000000000001', 'ws1_ignore');
+      VALUES (1, ${kw.id}, '900000000000000001', 'ws1_ignore')
+      ON CONFLICT (workspace_id, keyword_id, pin_id) DO NOTHING;
     `;
     await sql`
       INSERT INTO public.keyword_ignored_pins (workspace_id, keyword_id, pin_id, ignored_reason)
@@ -344,6 +453,7 @@ describe('PG16 Real-Database Integration (001_clean_schema & Behavioral Invarian
         (SELECT COUNT(*)::int FROM public.campaign_tracked_pins WHERE workspace_id = ${ws2.id}) AS tracked_cnt,
         (SELECT COUNT(*)::int FROM public.workspace_watchlist WHERE workspace_id = ${ws2.id}) AS watchlist_cnt,
         (SELECT COUNT(*)::int FROM public.workspace_newborn_pins WHERE workspace_id = ${ws2.id}) AS wnp_cnt,
+        (SELECT COUNT(*)::int FROM public.workspace_creator_tracked_pins WHERE workspace_id = ${ws2.id}) AS wctp_cnt,
         (SELECT COUNT(*)::int FROM public.keyword_expansions WHERE workspace_id = ${ws2.id}) AS ke_cnt,
         (SELECT COUNT(*)::int FROM public.keyword_ignored_pins WHERE workspace_id = ${ws2.id}) AS kip_ws2_cnt,
         (SELECT COUNT(*)::int FROM public.keyword_ignored_pins WHERE workspace_id = 1 AND keyword_id = ${kw.id} AND pin_id = '900000000000000001') AS kip_ws1_cnt;
@@ -353,6 +463,7 @@ describe('PG16 Real-Database Integration (001_clean_schema & Behavioral Invarian
     assert.equal(cascadeCounts.tracked_cnt, 0);
     assert.equal(cascadeCounts.watchlist_cnt, 0);
     assert.equal(cascadeCounts.wnp_cnt, 0);
+    assert.equal(cascadeCounts.wctp_cnt, 0);
     assert.equal(cascadeCounts.ke_cnt, 0);
     assert.equal(cascadeCounts.kip_ws2_cnt, 0);
     assert.equal(cascadeCounts.kip_ws1_cnt, 1, 'WS1 tombstone must remain intact after WS2 cascade delete');

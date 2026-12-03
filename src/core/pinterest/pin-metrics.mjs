@@ -6,7 +6,10 @@
  */
 
 import { CANONICAL_FINGERPRINT } from './client.mjs';
+import { toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { normalizeCleanDomain } from '../../domain/pin-intelligence.mjs';
+
+const safeNum = (v) => (typeof v === 'number' ? v : (typeof v === 'string' && v.trim() !== '' ? Number(v) : NaN));
 
 export const PIDGETS_ZERO_COOKIE_HEADERS = {
   'User-Agent': CANONICAL_FINGERPRINT.USER_AGENT,
@@ -20,11 +23,11 @@ const RESERVED_PINTEREST_PROFILE_SLUGS = new Set([
 ]);
 
 export function extractUsernameFromProfileUrl(profileUrl, explicitUsername = '') {
-  const cleanExplicit = String(explicitUsername || '').replace(/^@+/, '').trim().toLowerCase();
+  const cleanExplicit = toSafePrimitiveString(explicitUsername).replace(/^@+/, '').trim().toLowerCase();
   if (cleanExplicit && !RESERVED_PINTEREST_PROFILE_SLUGS.has(cleanExplicit)) {
     return cleanExplicit;
   }
-  const rawUrl = String(profileUrl || '').trim();
+  const rawUrl = toSafePrimitiveString(profileUrl).trim();
   if (!rawUrl) return '';
   try {
     const pathname = rawUrl.startsWith('http://') || rawUrl.startsWith('https://')
@@ -51,12 +54,12 @@ export const PINTEREST_CEILING_VALUE = 10000001; // 10M+ unauthenticated ceiling
  * @returns {number}
  */
 export function normalizeCeilingMetric(rawValue, ...baselines) {
-  const raw = Number(rawValue || 0);
+  const raw = safeNum(rawValue || 0);
   const validRaw = Number.isFinite(raw) ? raw : 0;
   let resolved = validRaw > 0 ? validRaw : 0;
 
   for (const b of baselines) {
-    const prev = Number(b || 0);
+    const prev = safeNum(b || 0);
     if (!Number.isFinite(prev) || prev <= 0) continue;
     if (resolved <= 0) {
       resolved = prev;
@@ -77,9 +80,9 @@ export function normalizeCeilingMetric(rawValue, ...baselines) {
  * @returns {number}
  */
 export function sanitizeCeilingDelta(currentValue, baselineValue, rawValue = currentValue) {
-  const curr = Number(currentValue || 0);
-  const base = Number(baselineValue || 0);
-  const raw = Number(rawValue ?? curr);
+  const curr = safeNum(currentValue || 0);
+  const base = safeNum(baselineValue || 0);
+  const raw = safeNum(rawValue ?? curr);
   if (!Number.isFinite(curr) || !Number.isFinite(base) || curr <= 0 || base <= 0) return 0;
   if (raw === PINTEREST_CEILING_VALUE || (base === PINTEREST_CEILING_VALUE && curr > PINTEREST_CEILING_VALUE)) {
     return 0;
@@ -95,8 +98,8 @@ export function sanitizeCeilingDelta(currentValue, baselineValue, rawValue = cur
  * @returns {number}
  */
 export function sanitizeStoredCeilingDelta(metricValue, deltaValue) {
-  const metric = Number(metricValue || 0);
-  const delta = Number(deltaValue || 0);
+  const metric = safeNum(metricValue || 0);
+  const delta = safeNum(deltaValue || 0);
   if (!Number.isFinite(metric) || !Number.isFinite(delta)) return 0;
   if (metric > PINTEREST_CEILING_VALUE && (metric - delta) === PINTEREST_CEILING_VALUE) {
     return 0;
@@ -121,64 +124,7 @@ export function sanitizeHexColor(rawColor, fallback = '#888888') {
   return safeFallback;
 }
 
-/**
- * Sanitizes destination URLs while preserving tracking parameters.
- * Strictly rejects `javascript:`, `data:`, `vbscript:`, protocol-relative `//evil.com`,
- * backslash-prefixed `/\evil.com`, control chars, and HTML attribute breakouts.
- */
-export function sanitizeDestinationUrl(rawUrl) {
-  if (!rawUrl || typeof rawUrl !== 'string') return '';
-  const cleaned = rawUrl.replace(/[\u0000\x00-\x1F\x7F]/g, '').trim().replace(/'/g, '%27');
-  if (!cleaned) return '';
-  if (/["<>]/.test(cleaned)) return '';
-  if (cleaned.startsWith('//') || cleaned.startsWith('/\\')) return '';
-
-  // Single-slash relative paths are safe (never protocol-relative)
-  if (cleaned.startsWith('/')) {
-    return cleaned;
-  }
-
-  // Reject any explicit non-HTTP(S) scheme (javascript:, data:, vbscript:, file:, etc.)
-  if (/^[a-zA-Z][a-zA-Z0-9+-]*:/.test(cleaned) && !/^https?:\/\//i.test(cleaned)) {
-    return '';
-  }
-
-  const candidate = /^https?:\/\//i.test(cleaned) ? cleaned : `https://${cleaned}`;
-  try {
-    const parsed = new URL(candidate);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
-    if (!parsed.hostname) return '';
-    return candidate;
-  } catch (_) {
-    return '';
-  }
-}
-
-/**
- * Strict HTTP(S) URL sanitizer for external links, avatars, covers, and Pinterest paths.
- * When `pinterestBase` is true, single-slash relative paths resolve under `https://www.pinterest.com`.
- */
-export function sanitizeHttpUrl(rawUrl, { allowRelative = false, pinterestBase = false } = {}) {
-  if (!rawUrl || typeof rawUrl !== 'string') return '';
-  const cleaned = rawUrl.replace(/[\u0000\x00-\x1F\x7F]/g, '').trim().replace(/'/g, '%27');
-  if (!cleaned || /["<>]/.test(cleaned)) return '';
-  if (cleaned.startsWith('//') || cleaned.startsWith('/\\')) return '';
-  if (cleaned.startsWith('/')) {
-    if (pinterestBase) return `https://www.pinterest.com${cleaned}`;
-    return allowRelative ? cleaned : '';
-  }
-  if (!/^https?:\/\//i.test(cleaned)) {
-    return '';
-  }
-  try {
-    const parsed = new URL(cleaned);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
-    if (!parsed.hostname) return '';
-    return cleaned;
-  } catch (_) {
-    return '';
-  }
-}
+export { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 
 /**
  * Normalizes domains into clean root domains without www.
@@ -237,7 +183,7 @@ export function parseCleanMetric(val, fallback = 0, options = {}) {
     return fallback;
   }
 
-  let s = String(val).replace(/,/g, '').trim().toLowerCase();
+  let s = toSafePrimitiveString(val).replace(/,/g, '').trim().toLowerCase();
   if (!s || s === 'nan' || s === 'infinity' || s === '-infinity') return fallback;
 
   // Handle 10M+ ceiling notation

@@ -175,6 +175,7 @@ export function sanitizeForJsonb(input, seen = new WeakSet()) {
         const cleaned = {};
         for (const [key, value] of input.entries()) {
           const sanitizedKey = typeof key === 'string' ? sanitizeJsonbString(key) : sanitizeJsonbString(String(key));
+          if (sanitizedKey === '__proto__' || sanitizedKey === 'constructor' || sanitizedKey === 'prototype') continue;
           cleaned[sanitizedKey] = sanitizeForJsonb(value, seen);
         }
         return cleaned;
@@ -183,6 +184,7 @@ export function sanitizeForJsonb(input, seen = new WeakSet()) {
       const cleaned = {};
       for (const [key, value] of Object.entries(input)) {
         const sanitizedKey = typeof key === 'string' ? sanitizeJsonbString(key) : key;
+        if (sanitizedKey === '__proto__' || sanitizedKey === 'constructor' || sanitizedKey === 'prototype') continue;
         cleaned[sanitizedKey] = sanitizeForJsonb(value, seen);
       }
       return cleaned;

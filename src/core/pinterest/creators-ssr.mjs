@@ -1,0 +1,259 @@
+/**
+ * src/core/pinterest/creators-ssr.mjs
+ *
+ * Strict Zero-Cookie Unauthenticated Profile & Board HTML SSR Extractors
+ * (Zero Inline 429/403 Retries, Universal L0 decodeHtmlEntities).
+ */
+
+import {
+  PINTEREST_PAGE_HEADERS,
+  getDefaultDispatcher,
+  pinterestFetch
+} from './client.mjs';
+import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
+import { parseCleanMetric, sanitizeDestinationUrl, sanitizeHttpUrl } from './pin-metrics.mjs';
+import { normalizeBoardVase } from './creators-pidgets.mjs';
+
+function parseSsrIsoTimestamp(rawVal) {
+  if (!rawVal) return null;
+  const d = new Date(rawVal);
+  return Number.isFinite(d.getTime()) ? d.toISOString() : null;
+}
+
+/**
+ * Unauthenticated Profile HTML SSR Extractor (strict ZERO_COOKIE).
+ */
+export async function fetchUserProfileUnauth(username, options = {}) {
+  const cleanUser = String(username || '').replace(/^@/, '').trim().toLowerCase();
+  if (!cleanUser) return { ok: false, error: 'invalid_username' };
+  const dispatcher = options.dispatcher || getDefaultDispatcher();
+  const timeoutMs = options.timeoutMs || 10000;
+  const decodeText = options.rawText !== true;
+  const breakerOpt = options.circuitBreaker !== undefined ? { circuitBreaker: options.circuitBreaker } : {};
+
+  try {
+    const url = `https://www.pinterest.com/${encodeURIComponent(cleanUser)}/`;
+    const res = await pinterestFetch(url, {
+      headers: PINTEREST_PAGE_HEADERS,
+      zone: 'ZERO_COOKIE',
+      redirect: 'follow',
+      timeoutMs,
+      signal: options.signal,
+      dispatcher,
+      ...breakerOpt
+    });
+
+    if (!res.ok) {
+      if (res.body && !res.bodyUsed) await res.body.cancel().catch(() => {});
+      return { ok: false, status: res.status, rate_limited: res.status === 429 };
+    }
+    const html = await res.text();
+
+    let userData = null;
+    const initialBoards = [];
+
+    const scriptRegex = /<script\b[^>]*>([\s\S]*?)<\/script>/gi;
+    let match;
+    while ((match = scriptRegex.exec(html)) !== null) {
+      const scriptContent = match[1];
+      if (scriptContent.includes('initialReduxState')) {
+        try {
+          const parsed = JSON.parse(scriptContent);
+          const state = parsed.initialReduxState || {};
+          const users = state.users || {};
+          for (const [k, u] of Object.entries(users)) {
+            if (u && (u.username?.toLowerCase() === cleanUser || (k && k !== '' && !userData))) {
+              userData = u;
+            }
+          }
+          if (state.boards && typeof state.boards === 'object') {
+            for (const b of Object.values(state.boards)) {
+              if (b && b.id && !String(b.id).startsWith('-')) {
+                const coverImg = sanitizeHttpUrl(
+                  decodeHtmlEntities(
+                    b.image_cover_hd_url || b.image_cover_url || b.images?.['736x']?.url || b.images?.['236x']?.url || b.image_thumbnail_url || ''
+                  )
+                ) || null;
+                const boardVase = normalizeBoardVase(b.board_vase || [], { decodeText });
+                const desc = decodeText ? decodeHtmlEntities(b.description || '') : String(b.description || '');
+                const boardCreatedAt = parseSsrIsoTimestamp(b.created_at);
+                const sectionCount = parseCleanMetric(b.section_count || 0);
+
+                initialBoards.push({
+                  board_id: String(b.id),
+                  name: decodeText ? decodeHtmlEntities(b.name || 'Untitled Board') : String(b.name || 'Untitled Board'),
+                  url: sanitizeHttpUrl(decodeHtmlEntities(b.url || ''), { pinterestBase: true }),
+                  pin_count: parseCleanMetric(b.pin_count || 0, 0, { preserveCeiling: true, cap: 0 }),
+                  follower_count: parseCleanMetric(b.follower_count || 0, 0, { preserveCeiling: true, cap: 0 }),
+                  board_created_at: boardCreatedAt,
+                  created_at: boardCreatedAt,
+                  section_count: sectionCount,
+                  image_cover_url: coverImg,
+                  board_vase: boardVase,
+                  description: desc,
+                  metadata: {
+                    image_cover_url: coverImg,
+                    board_vase: boardVase,
+                    description: desc,
+                    section_count: sectionCount
+                  }
+                });
+              }
+            }
+          }
+        } catch (_) {}
+      }
+    }
+
+    if (!userData) {
+      return { ok: false, error: 'user_not_found', status: 404 };
+    }
+
+    const monthlyViews = parseCleanMetric(userData.profile_views ?? userData.monthly_views ?? 0, 0, { preserveCeiling: true, cap: 0 });
+    const monthlyReach = parseCleanMetric(userData.profile_reach ?? userData.monthly_reach ?? userData.reach ?? 0, 0, { preserveCeiling: true, cap: 0 });
+    const followerCount = parseCleanMetric(userData.follower_count ?? 0, 0, { preserveCeiling: true, cap: 0 });
+    const followingCount = parseCleanMetric(userData.following_count ?? 0, 0, { preserveCeiling: true, cap: 0 });
+    const pinCount = parseCleanMetric(userData.pin_count ?? userData.total_pins ?? 0, 0, { preserveCeiling: true, cap: 0 });
+    const boardCount = parseCleanMetric(userData.board_count ?? userData.total_boards ?? initialBoards.length, 0, { preserveCeiling: true, cap: 0 });
+
+    return {
+      ok: true,
+      username: cleanUser,
+      display_name: decodeHtmlEntities(userData.full_name || cleanUser),
+      avatar_url: sanitizeHttpUrl(decodeHtmlEntities(userData.image_xlarge_url || userData.image_large_url || userData.image_medium_url || '')) || null,
+      bio: decodeHtmlEntities(userData.about || ''),
+      website_url: sanitizeDestinationUrl(decodeHtmlEntities(userData.website_url || userData.domain_url || '')) || null,
+      monthly_views: monthlyViews,
+      profile_views: monthlyViews,
+      total_audience: monthlyReach,
+      monthly_reach: monthlyReach,
+      follower_count: followerCount,
+      following_count: followingCount,
+      pin_count: pinCount,
+      total_pins: pinCount,
+      board_count: boardCount,
+      total_boards: boardCount,
+      account_created_at: userData.created_at || null,
+      last_pin_save_time: userData.last_pin_save_time || null,
+      pinterest_id: userData.id ? String(userData.id) : null,
+      group_board_count: userData.group_board_count !== undefined ? parseCleanMetric(userData.group_board_count, 0) : undefined,
+      domain_verified: userData.domain_verified !== undefined ? Boolean(userData.domain_verified) : undefined,
+      is_verified_merchant: userData.is_verified_merchant !== undefined ? Boolean(userData.is_verified_merchant) : undefined,
+      has_catalog: userData.has_catalog !== undefined ? Boolean(userData.has_catalog) : undefined,
+      video_pin_count: userData.video_pin_count !== undefined ? parseCleanMetric(userData.video_pin_count, 0) : undefined,
+      story_pin_count: userData.story_pin_count !== undefined ? parseCleanMetric(userData.story_pin_count, 0) : undefined,
+      initial_boards: initialBoards
+    };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+}
+
+/**
+ * Unauthenticated Board Page SSR Detail Extractor (strict ZERO_COOKIE, zero inline retries).
+ */
+export async function fetchBoardDetailUnauth(username, boardSlugOrName, options = {}) {
+  const cleanUser = String(username || '').replace(/^@/, '').trim().toLowerCase();
+  if (!cleanUser) return { ok: false, error: 'invalid_username' };
+  const dispatcher = options.dispatcher || getDefaultDispatcher();
+  const decodeText = options.rawText !== true;
+  const breakerOpt = options.circuitBreaker !== undefined ? { circuitBreaker: options.circuitBreaker } : {};
+
+  let rawBoard = String(boardSlugOrName || '').trim();
+  if (rawBoard.startsWith('http')) {
+    try {
+      const u = new URL(rawBoard);
+      const parts = u.pathname.split('/').filter(Boolean);
+      rawBoard = parts[1] || parts[0] || '';
+    } catch (_) {}
+  }
+  const cleanSlug = rawBoard
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s-]+/gu, '')
+    .trim()
+    .replace(/\s+/g, '-')
+    .replace(/-+/g, '-');
+
+  if (!cleanSlug) return { ok: false, error: 'invalid_board_name' };
+
+  const timeoutMs = options.timeoutMs || 10000;
+  const url = `https://www.pinterest.com/${encodeURIComponent(cleanUser)}/${encodeURIComponent(cleanSlug)}/`;
+  try {
+    const res = await pinterestFetch(url, {
+      headers: PINTEREST_PAGE_HEADERS,
+      zone: 'ZERO_COOKIE',
+      redirect: 'follow',
+      timeoutMs,
+      signal: options.signal,
+      dispatcher,
+      ...breakerOpt
+    });
+
+    if (!res.ok) {
+      if (res.body && !res.bodyUsed) await res.body.cancel().catch(() => {});
+      return { ok: false, status: res.status, rate_limited: res.status === 429, error: `HTTP ${res.status}` };
+    }
+    const html = await res.text();
+
+    let targetBoard = null;
+    const scriptRegex = /<script\b[^>]*>([\s\S]*?)<\/script>/gi;
+    let match;
+    while ((match = scriptRegex.exec(html)) !== null) {
+      const content = match[1];
+      if (content.includes('initialReduxState') && (content.includes('boards') || content.includes('board_vase'))) {
+        try {
+          const parsed = JSON.parse(content);
+          const boards = parsed?.initialReduxState?.boards || {};
+          for (const [id, b] of Object.entries(boards)) {
+            if (b && (b.id || b.name)) {
+              const bSlug = String(b.url || b.name || '').toLowerCase().replace(/[^\w\s-]/g, '').trim().replace(/\s+/g, '-');
+              if ((bSlug && (bSlug.includes(cleanSlug) || cleanSlug.includes(bSlug))) || String(id) === cleanSlug) {
+                targetBoard = b;
+                break;
+              }
+            }
+          }
+          if (targetBoard) break;
+        } catch (_) {}
+      }
+    }
+
+    if (!targetBoard) {
+      return { ok: false, status: 404, error: 'board_not_found_in_ssr' };
+    }
+
+    const coverImg = sanitizeHttpUrl(
+      decodeHtmlEntities(
+        targetBoard.image_cover_hd_url || targetBoard.image_cover_url || targetBoard.images?.['736x']?.url || targetBoard.images?.['236x']?.url || targetBoard.image_thumbnail_url || ''
+      )
+    ) || null;
+    const boardVase = normalizeBoardVase(targetBoard.board_vase || [], { decodeText });
+    const desc = decodeText ? decodeHtmlEntities(targetBoard.description || '') : String(targetBoard.description || '');
+    const boardCreatedAt = parseSsrIsoTimestamp(targetBoard.created_at);
+    const sectionCount = parseCleanMetric(targetBoard.section_count || 0);
+
+    return {
+      ok: true,
+      board_id: String(targetBoard.id || ''),
+      name: decodeText ? decodeHtmlEntities(targetBoard.name || 'Untitled Board') : String(targetBoard.name || 'Untitled Board'),
+      slug: cleanSlug,
+      url: sanitizeHttpUrl(decodeHtmlEntities(targetBoard.url || ''), { pinterestBase: true }) || `https://www.pinterest.com/${encodeURIComponent(cleanUser)}/${encodeURIComponent(cleanSlug)}/`,
+      pin_count: parseCleanMetric(targetBoard.pin_count || 0, 0, { preserveCeiling: true, cap: 0 }),
+      follower_count: parseCleanMetric(targetBoard.follower_count || 0, 0, { preserveCeiling: true, cap: 0 }),
+      board_created_at: boardCreatedAt,
+      created_at: boardCreatedAt,
+      section_count: sectionCount,
+      image_cover_url: coverImg,
+      board_vase: boardVase,
+      description: desc,
+      metadata: {
+        image_cover_url: coverImg,
+        board_vase: boardVase,
+        description: desc,
+        section_count: sectionCount
+      }
+    };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+}

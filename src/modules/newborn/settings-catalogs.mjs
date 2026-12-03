@@ -1,0 +1,191 @@
+/**
+ * src/modules/newborn/settings-catalogs.mjs
+ *
+ * Static Catalogs, Surface Aliases, and Validation Constants for Newborn Studio (`< 500 LOC`).
+ */
+
+export const SURFACES_CATALOG = Object.freeze([
+  {
+    id: 'growing_trends',
+    label: 'Growing Trends (90d Forecast)',
+    endpoint: 'trends.pinterest.com/top_trends_filtered/ + /metrics/?predicted_days=90',
+    cookie_zone: 'zero_cookie',
+    guest_fallback_supported: true,
+    default_enabled: true,
+    default_max_pages: 1
+  },
+  {
+    id: 'zero_query_popular',
+    label: 'Zero-Query Popular / Ideas for You',
+    endpoint: 'SearchTabResource/get',
+    cookie_zone: 'auth_session',
+    guest_fallback_supported: true,
+    default_enabled: true,
+    default_max_pages: 1
+  },
+  {
+    id: 'pin_serp_capsules',
+    label: 'Pin SERP + Guided Capsules',
+    endpoint: 'BaseSearchResource/get (scope: "pins")',
+    cookie_zone: 'auth_session',
+    guest_fallback_supported: true,
+    default_enabled: true,
+    default_max_pages: 2
+  },
+  {
+    id: 'fresh_boards',
+    label: 'Fresh Boards Search',
+    endpoint: 'BaseSearchResource/get (scope: "boards")',
+    cookie_zone: 'zero_cookie',
+    guest_fallback_supported: true,
+    default_enabled: true,
+    default_max_pages: 1
+  },
+  {
+    id: 'board_feed',
+    label: 'Fresh Board Pin Feeds (Legacy)',
+    endpoint: 'BoardFeedResource/get + widgets.pinterest.com/v3/pidgets/boards/',
+    cookie_zone: 'zero_cookie',
+    guest_fallback_supported: true,
+    default_enabled: false,
+    default_max_pages: 2
+  },
+  {
+    id: 'board_more_ideas',
+    label: 'Board "Find more ideas"',
+    endpoint: 'BoardContentRecommendationResource/get (with page-1 BoardFeedResource fallback)',
+    cookie_zone: 'auth_session',
+    guest_fallback_supported: false,
+    default_enabled: true,
+    default_max_pages: 4
+  },
+  {
+    id: 'ideas_feeds',
+    label: 'Idea Page Feed (/ideas/)',
+    endpoint: 'InterestResource/get (is_interest) -> BestPinsFeedAltResource/get + __PWS_INITIAL_PROPS__',
+    cookie_zone: 'auth_session',
+    guest_fallback_supported: true,
+    default_enabled: true,
+    default_max_pages: 5
+  },
+  {
+    id: 'home_feed',
+    label: 'Authenticated Home Feed',
+    endpoint: 'UserHomefeedResource/get',
+    cookie_zone: 'auth_session',
+    guest_fallback_supported: false,
+    default_enabled: false,
+    default_max_pages: 5
+  },
+  {
+    id: 'related_pin_snowball',
+    label: 'Related Pins Deep Scroll',
+    endpoint: 'RelatedModulesResource/get',
+    cookie_zone: 'auth_session',
+    guest_fallback_supported: false,
+    default_enabled: true,
+    default_max_pages: 10
+  }
+]);
+
+export const CANONICAL_SURFACE_IDS = new Set(SURFACES_CATALOG.map((s) => s.id));
+
+export const SURFACE_KEY_ALIASES = new Map([
+  ['growing_trends', 'growing_trends'],
+  ['trends', 'growing_trends'],
+  ['zero_query_popular', 'zero_query_popular'],
+  ['zero_query_ideas', 'zero_query_popular'],
+  ['ideas_for_you', 'zero_query_popular'],
+  ['pin_serp_capsules', 'pin_serp_capsules'],
+  ['pin_serp', 'pin_serp_capsules'],
+  ['serp_pins', 'pin_serp_capsules'],
+  ['search', 'pin_serp_capsules'],
+  ['fresh_boards', 'fresh_boards'],
+  ['boards_search', 'fresh_boards'],
+  ['boards', 'fresh_boards'],
+  ['board_feed', 'board_feed'],
+  ['board_pins', 'board_feed'],
+  ['board_more_ideas', 'board_more_ideas'],
+  ['find_more_ideas', 'board_more_ideas'],
+  ['more_ideas', 'board_more_ideas'],
+  ['ideas_feeds', 'ideas_feeds'],
+  ['ideas', 'ideas_feeds'],
+  ['idea_page', 'ideas_feeds'],
+  ['ideas_hub', 'ideas_feeds'],
+  ['home_feed', 'home_feed'],
+  ['homefeed', 'home_feed'],
+  ['home', 'home_feed'],
+  ['user_homefeed', 'home_feed'],
+  ['related_pin_snowball', 'related_pin_snowball'],
+  ['related_snowball', 'related_pin_snowball'],
+  ['related_pins', 'related_pin_snowball'],
+  ['related', 'related_pin_snowball'],
+  ['snowball', 'related_pin_snowball']
+]);
+
+export const VALID_UPLOAD_PROVENANCE = Object.freeze([
+  'SHARE_EXTENSION_IOS',
+  'SHARE_EXTENSION_ANDROID',
+  'UPLOADED',
+  'ORGANIC_PIN',
+  'CAROUSEL',
+  'VIDEO',
+  'IDEA_PIN',
+  'BOOKMARKLET',
+  'UNKNOWN'
+]);
+
+export const OFFICIAL_L1_INTERESTS = Object.freeze([
+  { id: 'animals', slug: 'animals', label: 'Animals' },
+  { id: 'architecture', slug: 'architecture', label: 'Architecture' },
+  { id: 'art', slug: 'art', label: 'Art' },
+  { id: 'beauty', slug: 'beauty', label: 'Beauty' },
+  { id: 'design', slug: 'design', label: 'Design' },
+  { id: 'diy-and-crafts', slug: 'diy-and-crafts', label: 'DIY & Crafts' },
+  { id: 'education', slug: 'education', label: 'Education' },
+  { id: 'entertainment', slug: 'entertainment', label: 'Entertainment' },
+  { id: 'event-planning', slug: 'event-planning', label: 'Event Planning' },
+  { id: 'finance', slug: 'finance', label: 'Finance' },
+  { id: 'food-and-drink', slug: 'food-and-drink', label: 'Food & Drink' },
+  { id: 'gardening', slug: 'gardening', label: 'Gardening' },
+  { id: 'health', slug: 'health', label: 'Health' },
+  { id: 'home-decor', slug: 'home-decor', label: 'Home Decor' },
+  { id: 'mens-fashion', slug: 'mens-fashion', label: "Men's Fashion" },
+  { id: 'parenting', slug: 'parenting', label: 'Parenting' },
+  { id: 'quotes', slug: 'quotes', label: 'Quotes' },
+  { id: 'sport', slug: 'sport', label: 'Sports' },
+  { id: 'travel', slug: 'travel', label: 'Travel' },
+  { id: 'vehicles', slug: 'vehicles', label: 'Vehicles' },
+  { id: 'weddings', slug: 'weddings', label: 'Weddings' },
+  { id: 'womens-fashion', slug: 'womens-fashion', label: "Women's Fashion" }
+]);
+
+export const SUPPORTED_TREND_TYPES = Object.freeze(['growing', 'seasonal', 'monthly', 'yearly']);
+
+export const SUPPORTED_TREND_COUNTRIES = Object.freeze([
+  { code: 'US', label: 'United States (US)' },
+  { code: 'GB', label: 'United Kingdom (GB)' },
+  { code: 'CA', label: 'Canada (CA)' },
+  { code: 'AU', label: 'Australia (AU)' },
+  { code: 'DE', label: 'Germany (DE)' },
+  { code: 'FR', label: 'France (FR)' },
+  { code: 'ES', label: 'Spain (ES)' },
+  { code: 'IT', label: 'Italy (IT)' },
+  { code: 'BR', label: 'Brazil (BR)' },
+  { code: 'MX', label: 'Mexico (MX)' },
+  { code: 'JP', label: 'Japan (JP)' },
+  { code: 'IN', label: 'India (IN)' }
+]);
+
+export const VALID_L1_INTEREST_SLUGS = new Set(OFFICIAL_L1_INTERESTS.map((i) => i.slug));
+export const VALID_PROVENANCE_SET = new Set(VALID_UPLOAD_PROVENANCE);
+export const AGE_PRESET_TO_DAYS = Object.freeze({ '7d': 7, '14d': 14, '30d': 30, '60d': 60, '90d': 90 });
+export const CADENCE_TO_MINUTES = Object.freeze({ hourly: 60, every_3h: 180, every_6h: 360, every_12h: 720, daily: 1440 });
+export const VALID_AI_POLICIES = new Set(['exclude', 'include', 'only']);
+export const VALID_LINKLESS_MODES = new Set(['off', 'boost', 'only']);
+export const SURFACE_TARGET_PIN_CAPS = Object.freeze({
+  pin_serp_capsules: { min: 25, max: 10000 },
+  ideas_feeds: { min: 25, max: 5000 },
+  home_feed: { min: 25, max: 5000 },
+  related_pin_snowball: { min: 25, max: 2000 }
+});

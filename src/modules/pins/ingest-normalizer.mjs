@@ -9,14 +9,19 @@
 import {
   buildRichPinMetadataPayload,
   normalizeCleanDomain,
-  isSyntheticGarbageTitle,
   sanitizeVisualAnnotations
 } from '../../domain/pin-intelligence.mjs';
-import { qualifyPin, decodeHtmlEntities } from '../../domain/normalizers.mjs';
+import { qualifyPin, decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
+import { sanitizeDestinationUrl } from '../../domain/wire-sanitizer.mjs';
 import { extractCanonicalNumericPinId } from '../../core/pinterest/pin-formatter.mjs';
+import {
+  mergeDuplicateMasterRow,
+  mergeSerpPositionRow,
+  mergeCompetitorBoardRow
+} from './ingest-dedup-helpers.mjs';
 
 function parseStrictNonNegMetric(raw, explicitFlag) {
-  if (raw === null || raw === undefined || raw === '') return null;
+  if (raw === null || raw === undefined || raw === '' || (typeof raw !== 'number' && typeof raw !== 'string')) return null;
   if (typeof raw === 'string' && raw.trim() === '') return null;
   const num = Number(raw);
   if (!Number.isFinite(num)) return null;
@@ -25,7 +30,7 @@ function parseStrictNonNegMetric(raw, explicitFlag) {
 }
 
 function parseStrictFiniteMetric(raw, { nonNegative = false } = {}) {
-  if (raw === null || raw === undefined || raw === '') return null;
+  if (raw === null || raw === undefined || raw === '' || (typeof raw !== 'number' && typeof raw !== 'string')) return null;
   if (typeof raw === 'string' && raw.trim() === '') return null;
   const num = Number(raw);
   if (!Number.isFinite(num)) return null;
@@ -33,7 +38,7 @@ function parseStrictFiniteMetric(raw, { nonNegative = false } = {}) {
 }
 
 function parseStrictBigIntMetric(raw, { nonNegative = false } = {}) {
-  if (raw === null || raw === undefined || raw === '') return null;
+  if (raw === null || raw === undefined || raw === '' || (typeof raw !== 'number' && typeof raw !== 'string')) return null;
   if (typeof raw === 'string' && raw.trim() === '') return null;
   const num = Number(raw);
   if (!Number.isFinite(num)) return null;
@@ -42,21 +47,19 @@ function parseStrictBigIntMetric(raw, { nonNegative = false } = {}) {
 }
 
 export function safeParseIsoTimestamp(val) {
-  if (!val) return null;
+  if (!val || (typeof val !== 'string' && typeof val !== 'number' && !(val instanceof Date))) return null;
   const dt = new Date(val);
   return Number.isNaN(dt.getTime()) ? null : dt.toISOString();
 }
 
 function cleanHandle(raw, maxLen = 128) {
-  if (raw === null || raw === undefined) return null;
-  const s = String(raw).replace(/^@/, '').trim().toLowerCase();
+  const s = toSafePrimitiveString(raw).replace(/^@/, '').trim().toLowerCase();
   if (!s) return null;
   return maxLen > 0 ? s.slice(0, maxLen) : s;
 }
 
 function cleanNullableText(raw, maxLen = 0) {
-  if (raw === null || raw === undefined) return null;
-  const s = String(raw).trim();
+  const s = toSafePrimitiveString(raw).trim();
   if (!s) return null;
   return maxLen > 0 ? s.slice(0, maxLen) : s;
 }
@@ -64,7 +67,10 @@ function cleanNullableText(raw, maxLen = 0) {
 function resolveUsernameFromObjOrStr(val) {
   if (!val) return null;
   if (typeof val === 'string') return val;
-  if (typeof val === 'object') return val.username ?? val.handle ?? null;
+  if (typeof val === 'object') {
+    const candidate = val.username ?? val.handle ?? null;
+    return typeof candidate === 'string' ? candidate : null;
+  }
   return null;
 }
 
@@ -75,7 +81,7 @@ export function extractCanonicalUmpFields(p = {}, richMeta = {}, extraCtx = {}) 
   const meta = (p?.metadata && typeof p.metadata === 'object' && !Array.isArray(p.metadata)) ? p.metadata : {};
   const rm = (richMeta && typeof richMeta === 'object' && !Array.isArray(richMeta)) ? richMeta : {};
 
-  const rawMethod = String(p.creation_method || p.method || meta.creation_method || rm.creation_method || '').trim().toLowerCase();
+  const rawMethod = toSafePrimitiveString(p.creation_method || p.method || meta.creation_method || rm.creation_method).trim().toLowerCase();
   const isCarousel = Boolean(
     p.is_carousel ?? p.isCarousel ?? meta.is_carousel ?? rm.is_carousel ?? (rawMethod === 'carousel')
   );
@@ -190,130 +196,16 @@ function extractVisualAnnotations(p) {
   return sanitizeVisualAnnotations(p.visual_style_tags, { maxItems: 15 });
 }
 
-function mergeDuplicateMasterRow(existing, p, { pid, destUrl, cleanDomain, domainRaw, cleanAccount, boardId, boardName, boardSlug }) {
-  const richMeta = buildRichPinMetadataPayload(p, existing.metadata || {});
-  const createdAtIso = safeParseIsoTimestamp(p.created_at_pinterest || p.created_at) || existing.created_at_pinterest;
-  const canon = extractCanonicalUmpFields(p, richMeta, { pinId: pid, createdAtIso, existingIsRepin: existing.is_repin });
-  const effExplicitSaves = p.has_explicit_saves !== undefined ? p.has_explicit_saves : (p.is_hydrated === false ? false : undefined);
-  const effExplicitRepins = p.has_explicit_repins !== undefined ? p.has_explicit_repins : (p.is_hydrated === false ? false : undefined);
-  const incomingSaves = parseStrictNonNegMetric(p.save_count ?? p.saves, effExplicitSaves);
-  const isUnhydratedSaves = incomingSaves === null;
-  const incomingRepins = parseStrictNonNegMetric(p.repin_count ?? p.repins, effExplicitRepins);
-  const incomingCachedCarryover = Boolean(p.from_hydration_cache === true || p.scrape_failed === true || p.fromCache === true);
-  const incomingWasLive = p.was_live_scraped !== undefined
-    ? Boolean(p.was_live_scraped)
-    : Boolean(!incomingCachedCarryover && !isUnhydratedSaves);
-
-  if (incomingSaves !== null) {
-    existing.save_count = existing.save_count !== null ? Math.max(Number(existing.save_count), incomingSaves) : incomingSaves;
-  }
-  if (incomingRepins !== null) {
-    existing.repin_count = existing.repin_count !== null ? Math.max(Number(existing.repin_count), incomingRepins) : incomingRepins;
-  }
-  for (const [k, alt] of [['comment_count', 'comments'], ['share_count', 'shares']]) {
-    const parsedVal = parseStrictNonNegMetric(p[k] ?? p[alt]);
-    if (parsedVal !== null) {
-      existing[k] = existing[k] != null ? Math.max(Number(existing[k]), parsedVal) : parsedVal;
-    }
-  }
-  const incomingReactionCount = resolveReactionCount(p, richMeta);
-  if (incomingReactionCount !== null) {
-    existing.reaction_count = existing.reaction_count != null
-      ? Math.max(Number(existing.reaction_count), incomingReactionCount)
-      : incomingReactionCount;
-  }
-
-  const incSaveVel = parseStrictFiniteMetric(p.daily_save_velocity);
-  const incVel = parseStrictFiniteMetric(p.velocity);
-  if (incSaveVel !== null) {
-    existing.daily_save_velocity = existing.daily_save_velocity != null ? Math.max(Number(existing.daily_save_velocity), incSaveVel) : incSaveVel;
-  } else if (existing.save_count !== null && incVel !== null && incVel > 0) {
-    existing.daily_save_velocity = existing.daily_save_velocity != null ? Math.max(Number(existing.daily_save_velocity), incVel) : incVel;
-  }
-  const incRepinVel = parseStrictFiniteMetric(p.daily_repin_velocity);
-  if (incRepinVel !== null) {
-    existing.daily_repin_velocity = existing.daily_repin_velocity != null ? Math.max(Number(existing.daily_repin_velocity), incRepinVel) : incRepinVel;
-  }
-  for (const dk of ['delta_saves_24h', 'delta_repins_24h', 'gains_5d', 'gains_7d', 'gains_10d', 'gains_15d']) {
-    const parsedDk = parseStrictBigIntMetric(p[dk], {
-      nonNegative: dk === 'delta_saves_24h' || dk === 'delta_repins_24h'
-    });
-    if (parsedDk !== null) {
-      existing[dk] = existing[dk] != null ? Math.max(Number(existing[dk]), parsedDk) : parsedDk;
-    }
-  }
-
-  existing.is_hydrated = Boolean(existing.is_hydrated || !isUnhydratedSaves || p.is_hydrated === true);
-  existing.was_live_scraped = Boolean(existing.was_live_scraped || incomingWasLive);
-  existing.is_cached_carryover = Boolean(existing.is_cached_carryover && incomingCachedCarryover && !existing.was_live_scraped);
-
-  const candidateTitle = decodeHtmlEntities(String(p.title || '')).trim();
-  if ((!existing.title || isSyntheticGarbageTitle(existing.title, pid)) && candidateTitle && !isSyntheticGarbageTitle(candidateTitle, pid)) {
-    existing.title = candidateTitle;
-  } else if (!existing.title && candidateTitle) {
-    existing.title = candidateTitle;
-  }
-  if (!existing.description && p.description) existing.description = decodeHtmlEntities(String(p.description)).trim();
-  if (!existing.alt_text && p.alt_text) existing.alt_text = decodeHtmlEntities(String(p.alt_text)).trim();
-  const incImage = String(p.image_url || p.imageUrl || '').trim();
-  if (!existing.image_url && incImage) existing.image_url = incImage;
-  if (!existing.destination_url && destUrl) existing.destination_url = destUrl;
-  if (!existing.domain && (cleanDomain || domainRaw)) existing.domain = cleanDomain || domainRaw;
-  if (!existing.clean_domain && cleanDomain) existing.clean_domain = cleanDomain;
-  if (!existing.creator_username && (p.creator_username || p.account_username || cleanAccount)) {
-    existing.creator_username = cleanHandle(p.creator_username || p.account_username || cleanAccount);
-  }
-  if (!existing.board_id && boardId) existing.board_id = boardId;
-  if (!existing.board_name && boardName) existing.board_name = boardName;
-  if (!existing.board_slug && boardSlug) existing.board_slug = boardSlug;
-  const incColor = String(p.dominant_color || p.dominantColor || '').trim();
-  if ((!existing.dominant_color || existing.dominant_color === '#888888') && incColor) {
-    existing.dominant_color = incColor;
-  }
-  const incAnnotations = extractVisualAnnotations(p);
-  if (incAnnotations.length > 0) {
-    existing.visual_annotations = sanitizeVisualAnnotations(
-      [...(Array.isArray(existing.visual_annotations) ? existing.visual_annotations : []), ...incAnnotations],
-      { maxItems: 15 }
-    );
-  }
-  if (!existing.created_at_pinterest && (p.created_at_pinterest || p.created_at)) {
-    existing.created_at_pinterest = safeParseIsoTimestamp(p.created_at_pinterest || p.created_at);
-  }
-  if (!existing.image_signature && richMeta.image_signature) existing.image_signature = String(richMeta.image_signature);
-
-  // Monotonic merge of all 13 canonical UMP columns (never upgrade an unverified repin to root_age_verified=true)
-  existing.is_repin = Boolean(existing.is_repin || canon.is_repin);
-  if (existing.is_repin && existing.root_pin_id === pid) {
-    existing.root_pin_id = canon.root_pin_id && canon.root_pin_id !== pid ? canon.root_pin_id : null;
-  }
-  existing.root_age_verified = existing.is_repin
-    ? Boolean((existing.root_age_verified && existing.root_pin_id && existing.root_pin_id !== pid) || canon.root_age_verified)
-    : Boolean(existing.root_age_verified || canon.root_age_verified);
-  for (const boolCol of ['is_linkless', 'is_carousel', 'has_ai_disclosure']) {
-    existing[boolCol] = Boolean(existing[boolCol] || canon[boolCol]);
-  }
-  if ((!existing.upload_provenance || existing.upload_provenance === 'UNKNOWN') && canon.upload_provenance && canon.upload_provenance !== 'UNKNOWN') {
-    existing.upload_provenance = canon.upload_provenance;
-  }
-  for (const textCol of ['seo_noindex_reason', 'canonical_pin_id', 'root_pin_id', 'board_url', 'board_order_modified_at', 'pinner_username', 'origin_creator_username']) {
-    if (!existing[textCol] && canon[textCol]) {
-      existing[textCol] = canon[textCol];
-    }
-  }
-
-  const incomingMethod = p.creation_method || p.method;
-  if (
-    (!existing.creation_method || existing.creation_method === 'pinterest_platform' || existing.creation_method === 'unhydrated_stub') &&
-    incomingMethod &&
-    String(incomingMethod).trim().toLowerCase() !== 'unhydrated_stub'
-  ) {
-    existing.creation_method = String(incomingMethod);
-  }
-  existing.is_product = Boolean(existing.is_product || p.is_product || richMeta.is_product);
-  existing.is_video = Boolean(existing.is_video || p.is_video || richMeta.is_video);
-  existing.metadata = richMeta;
-}
+const DEDUP_HELPERS = {
+  safeParseIsoTimestamp,
+  extractCanonicalUmpFields,
+  parseStrictNonNegMetric,
+  parseStrictFiniteMetric,
+  parseStrictBigIntMetric,
+  resolveReactionCount,
+  cleanHandle,
+  extractVisualAnnotations
+};
 
 /**
  * Prepares deduplicated, deterministically sorted ingestion payloads for
@@ -325,13 +217,23 @@ export function prepareBatchIngestionPayload(pins = [], accountUsernameOrOptions
   if (typeof accountUsernameOrOptions === 'string') {
     accountUsername = accountUsernameOrOptions;
     options = maybeOptions || {};
+  } else if (maybeOptions && typeof maybeOptions === 'object' && Object.keys(maybeOptions).length > 0) {
+    options = maybeOptions;
+    accountUsername = typeof options.accountUsername === 'string'
+      ? options.accountUsername
+      : (typeof options.creator_username === 'string' ? options.creator_username : null);
   } else if (accountUsernameOrOptions && typeof accountUsernameOrOptions === 'object') {
     options = accountUsernameOrOptions;
     accountUsername = options.accountUsername || options.creator_username || null;
   }
 
   const cleanAccount = cleanHandle(accountUsername);
-  const pillar = String(options.pillar || (options.competitor_id ? 'creator' : 'keyword'));
+  const pillar = toSafePrimitiveString(options.pillar || (options.competitor_id ? 'creator' : 'keyword')).trim() || 'keyword';
+  const parsePosInt = (v) => {
+    if (typeof v !== 'number' && typeof v !== 'string') return null;
+    const n = Number(v);
+    return Number.isInteger(n) && n > 0 ? n : null;
+  };
 
   let filteredCount = 0;
   const masterPinDedupMap = new Map();
@@ -339,6 +241,7 @@ export function prepareBatchIngestionPayload(pins = [], accountUsernameOrOptions
   const competitorBoardDedupMap = new Map();
 
   for (const p of pins) {
+    if (!p || typeof p !== 'object' || Array.isArray(p)) continue;
     // [INVARIANT: STRICT-NUMERIC-SNOWFLAKE-PIN-ID] Reject obfuscated e1_* or non-numeric pin IDs at the DB gateway
     const pid = extractCanonicalNumericPinId(p);
     if (!pid) continue;
@@ -353,18 +256,19 @@ export function prepareBatchIngestionPayload(pins = [], accountUsernameOrOptions
     }
     if (!passesMasterQualification) continue;
 
-    const domainRaw = String(p.domain || p.link_domain || '').trim();
-    const destUrl = String(p.destination_url || p.link || '').trim();
-    let cleanDomain = normalizeCleanDomain(domainRaw || destUrl);
+    const domainRaw = toSafePrimitiveString(p.domain || p.link_domain).trim();
+    const rawDestUrl = toSafePrimitiveString(p.destination_url || p.link).trim();
+    const destUrl = rawDestUrl ? (sanitizeDestinationUrl(rawDestUrl) || null) : null;
+    let cleanDomain = normalizeCleanDomain(domainRaw || destUrl || '');
     if (!cleanDomain && destUrl) {
       try { cleanDomain = normalizeCleanDomain(new URL(destUrl).hostname); } catch (_) {}
     }
 
-    const boardId = String(p.board_id || options.board_id || '').trim() || null;
-    const boardName = decodeHtmlEntities(String(p.board_name || p.boardName || '')).trim() || null;
-    const boardSlug = String(p.board_slug || '').trim() || (boardName ? boardName.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '') : null);
-    const competitorId = p.competitor_id != null ? Number(p.competitor_id) : (options.competitor_id != null ? Number(options.competitor_id) : null);
-    const kwId = p.keyword_id != null ? Number(p.keyword_id) : null;
+    const boardId = toSafePrimitiveString(p.board_id || options.board_id).trim() || null;
+    const boardName = decodeHtmlEntities(toSafePrimitiveString(p.board_name || p.boardName)).trim() || null;
+    const boardSlug = toSafePrimitiveString(p.board_slug).trim() || (boardName ? boardName.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '') : null);
+    const competitorId = parsePosInt(p.competitor_id) ?? parsePosInt(options.competitor_id);
+    const kwId = parsePosInt(p.keyword_id);
 
     if (!masterPinDedupMap.has(pid)) {
       const richMeta = buildRichPinMetadataPayload(p);
@@ -382,7 +286,7 @@ export function prepareBatchIngestionPayload(pins = [], accountUsernameOrOptions
       const wasLiveScraped = p.was_live_scraped !== undefined
         ? Boolean(p.was_live_scraped)
         : Boolean(!isCachedCarryover && !isUnhydratedSaves);
-      const rawColor = String(p.dominant_color || p.dominantColor || '').trim();
+      const rawColor = toSafePrimitiveString(p.dominant_color || p.dominantColor).trim();
 
       masterPinDedupMap.set(pid, {
         pin_id: pid,
@@ -390,13 +294,13 @@ export function prepareBatchIngestionPayload(pins = [], accountUsernameOrOptions
         board_id: boardId,
         board_name: boardName,
         board_slug: boardSlug,
-        title: decodeHtmlEntities(String(p.title || '')).trim(),
+        title: decodeHtmlEntities(toSafePrimitiveString(p.title)).trim(),
         domain: cleanDomain || domainRaw || null,
         clean_domain: cleanDomain || null,
         destination_url: destUrl || null,
-        image_url: String(p.image_url || p.imageUrl || '').trim(),
-        description: decodeHtmlEntities(String(p.description || '')).trim(),
-        alt_text: decodeHtmlEntities(String(p.alt_text || '')).trim(),
+        image_url: toSafePrimitiveString(p.image_url || p.imageUrl).trim(),
+        description: decodeHtmlEntities(toSafePrimitiveString(p.description)).trim(),
+        alt_text: decodeHtmlEntities(toSafePrimitiveString(p.alt_text)).trim(),
         dominant_color: (!rawColor || rawColor.toLowerCase() === '#888888') ? null : rawColor,
         visual_annotations: extractVisualAnnotations(p),
         created_at_pinterest: safeParseIsoTimestamp(p.created_at_pinterest || p.created_at),
@@ -418,8 +322,8 @@ export function prepareBatchIngestionPayload(pins = [], accountUsernameOrOptions
         gains_15d: parseStrictBigIntMetric(p.gains_15d),
         is_product: Boolean(p.is_product || richMeta.is_product),
         is_video: Boolean(p.is_video || richMeta.is_video),
-        creation_method: String(p.creation_method || richMeta.creation_method || 'pinterest_platform'),
-        image_signature: richMeta.image_signature ? String(richMeta.image_signature) : null,
+        creation_method: toSafePrimitiveString(p.creation_method || richMeta.creation_method).trim() || 'pinterest_platform',
+        image_signature: toSafePrimitiveString(richMeta.image_signature).trim() || null,
         ...canon,
         first_discovered_pillar: pillar,
         was_live_scraped: wasLiveScraped,
@@ -429,58 +333,11 @@ export function prepareBatchIngestionPayload(pins = [], accountUsernameOrOptions
     } else {
       mergeDuplicateMasterRow(masterPinDedupMap.get(pid), p, {
         pid, destUrl, cleanDomain, domainRaw, cleanAccount, boardId, boardName, boardSlug
-      });
+      }, DEDUP_HELPERS);
     }
 
-    const incomingRank = p.rank_position != null && Number.isFinite(Number(p.rank_position)) && Number(p.rank_position) >= 1
-      ? Math.round(Number(p.rank_position))
-      : null;
-    const incomingLastKnown = p.last_known_rank != null && Number.isFinite(Number(p.last_known_rank)) && Number(p.last_known_rank) >= 1
-      ? Math.round(Number(p.last_known_rank))
-      : null;
-    const incomingDisplaced = Boolean(p.is_displaced);
-
-    if (kwId && kwId > 0 && (incomingRank !== null || incomingLastKnown !== null || incomingDisplaced)) {
-      const serpKey = `${kwId}:${pid}`;
-      const existingSerp = serpPositionDedupMap.get(serpKey);
-      const serpIsCached = Boolean(p.from_hydration_cache === true || p.scrape_failed === true || p.fromCache === true);
-      const serpWasLive = p.was_live_scraped !== undefined ? Boolean(p.was_live_scraped) : !serpIsCached;
-      if (!existingSerp) {
-        serpPositionDedupMap.set(serpKey, {
-          pin_id: pid,
-          keyword_id: kwId,
-          rank_position: incomingRank,
-          is_displaced: incomingDisplaced,
-          last_known_rank: incomingLastKnown,
-          catalog_rank: p.catalog_rank != null ? Number(p.catalog_rank) : incomingRank,
-          vacuum_opportunity_score: p.vacuum_opportunity_score != null ? Number(p.vacuum_opportunity_score) : null,
-          was_live_scraped: serpWasLive,
-          is_cached_carryover: serpIsCached && !serpWasLive
-        });
-      } else {
-        existingSerp.was_live_scraped = Boolean(existingSerp.was_live_scraped || serpWasLive);
-        existingSerp.is_cached_carryover = Boolean(existingSerp.is_cached_carryover && serpIsCached && !existingSerp.was_live_scraped);
-        if (incomingRank != null && (existingSerp.rank_position == null || incomingRank < existingSerp.rank_position)) {
-          existingSerp.rank_position = incomingRank;
-          if (p.catalog_rank != null) existingSerp.catalog_rank = Number(p.catalog_rank);
-          if (p.is_displaced != null) existingSerp.is_displaced = incomingDisplaced;
-          if (incomingLastKnown != null) existingSerp.last_known_rank = incomingLastKnown;
-          if (p.vacuum_opportunity_score != null) existingSerp.vacuum_opportunity_score = Number(p.vacuum_opportunity_score);
-        }
-      }
-    }
-
-    if (competitorId && competitorId > 0) {
-      const cKey = `${competitorId}:${boardId || ''}:${pid}`;
-      if (!competitorBoardDedupMap.has(cKey)) {
-        competitorBoardDedupMap.set(cKey, {
-          pin_id: pid,
-          competitor_id: competitorId,
-          board_id: boardId,
-          rank_position: p.rank_position != null ? Number(p.rank_position) : null
-        });
-      }
-    }
+    mergeSerpPositionRow(serpPositionDedupMap, p, { pid, kwId });
+    mergeCompetitorBoardRow(competitorBoardDedupMap, p, { pid, competitorId, boardId });
   }
 
   return {

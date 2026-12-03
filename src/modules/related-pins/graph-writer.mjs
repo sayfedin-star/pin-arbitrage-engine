@@ -11,6 +11,9 @@
 
 import { normalizeCleanDomain, chunkArray } from '../../utils.mjs';
 import { jsonbParam } from '../../db/client.mjs';
+import { toSafePrimitiveString } from '../../domain/normalizers.mjs';
+import { decodeWireTextOnce, isWireDecoded, markWireDecoded } from '../../domain/wire-sanitizer.mjs';
+import { sanitizeDestinationUrl } from '../../core/pinterest/pins.mjs';
 
 /**
  * Normalize a Pinterest creator handle for case-insensitive, `@`-stripped comparison.
@@ -20,9 +23,9 @@ export function normalizeCreatorHandle(username) {
 }
 
 /**
- * Dynamic JavaScript parity check for `is_same_account` matching SQL logic:
+ * Dynamic JavaScript parity check for `is_same_account` matching `idx_ump_creator_clean` SQL logic:
  *   BTRIM(COALESCE(creator_username, '')) <> ''
- *   AND LOWER(LTRIM(BTRIM(creator_username), '@')) = LOWER(LTRIM(BTRIM(target_username), '@'))
+ *   AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(creator_username, ''), '@', ''))) = LOWER(TRIM(BOTH FROM REPLACE(COALESCE(target_username, ''), '@', '')))
  */
 export function isSameCreatorAccount(creatorUsername, targetUsername) {
   const cleanCreator = normalizeCreatorHandle(creatorUsername);
@@ -33,7 +36,7 @@ export function isSameCreatorAccount(creatorUsername, targetUsername) {
 /**
  * Extract creator attribution, destination URL, and cleaned domain from a raw Pinterest pin payload.
  */
-export function extractCreatorAndLinkMeta(rawPin) {
+export function extractCreatorAndLinkMeta(rawPin, { rawText = false } = {}) {
   const pin = rawPin && typeof rawPin === 'object' ? rawPin : {};
   const rawCreator =
     pin.pinner?.username ||
@@ -41,7 +44,7 @@ export function extractCreatorAndLinkMeta(rawPin) {
     pin.native_creator?.username ||
     pin.creator_username ||
     '';
-  const creatorUsername = String(rawCreator).trim().replace(/^@+/, '').trim().slice(0, 100);
+  const creatorUsername = toSafePrimitiveString(rawCreator).trim().replace(/^@+/, '').trim().slice(0, 100);
 
   const rawCreatorName =
     pin.pinner?.full_name ||
@@ -49,22 +52,24 @@ export function extractCreatorAndLinkMeta(rawPin) {
     pin.native_creator?.full_name ||
     pin.creator_name ||
     '';
-  const creatorName = String(rawCreatorName).trim().slice(0, 255);
+  const skipDecode = rawText === true || isWireDecoded(pin);
+  const creatorName = decodeWireTextOnce(rawCreatorName, skipDecode).trim().slice(0, 255);
 
-  const destinationUrl = String(pin.link || pin.destination_url || '').trim();
+  const destinationUrl = sanitizeDestinationUrl(toSafePrimitiveString(pin.link || pin.destination_url || '').trim()) || '';
 
   const rawDomainVal = pin.domain || pin.link_domain?.id || pin.link_domain || '';
   const rawDomain = typeof rawDomainVal === 'string' ? rawDomainVal.trim() : '';
   const cleanDomain = normalizeCleanDomain(rawDomain || destinationUrl, { strictFqdn: true }) || null;
   const domain = (cleanDomain || rawDomain || '').slice(0, 255);
 
-  return {
+  const out = {
     creator_username: creatorUsername,
     creator_name: creatorName,
     destination_url: destinationUrl,
     clean_domain: cleanDomain,
     domain
   };
+  return rawText === true ? out : markWireDecoded(out);
 }
 
 function parseNullableInt(val) {
@@ -83,7 +88,7 @@ function parseNullableNumber(val) {
  * Normalize a raw candidate graph edge into a canonical `candidate_graph_nodes` payload record.
  * Preserves `saves = null` when explicit saves are omitted (unhydrated state invariant).
  */
-export function normalizeCandidateGraphEdge(edge, { defaultSeedPinId = '' } = {}) {
+export function normalizeCandidateGraphEdge(edge, { defaultSeedPinId = '', rawText = false } = {}) {
   if (!edge || typeof edge !== 'object') return null;
 
   const seedPinId = String(edge.seed_pin_id || defaultSeedPinId || '').trim();
@@ -94,20 +99,23 @@ export function normalizeCandidateGraphEdge(edge, { defaultSeedPinId = '' } = {}
   const dominantColor = (rawColor && rawColor.toLowerCase() !== '#888888') ? rawColor.slice(0, 32) : null;
 
   const rawDomain = typeof edge.domain === 'string' ? edge.domain.trim() : '';
-  const destinationUrl = typeof edge.destination_url === 'string' ? edge.destination_url.trim() : '';
+  const destinationUrl = typeof edge.destination_url === 'string'
+    ? (sanitizeDestinationUrl(edge.destination_url.trim()) || '')
+    : '';
   const cleanDomain = edge.clean_domain || normalizeCleanDomain(rawDomain || destinationUrl, { strictFqdn: true }) || null;
   const domain = (cleanDomain || rawDomain || '').slice(0, 255);
 
-  const creatorUsername = String(edge.creator_username || '').trim().replace(/^@+/, '').trim().slice(0, 100);
-  const creatorName = String(edge.creator_name || '').trim().slice(0, 255);
+  const skipDecode = rawText === true || isWireDecoded(edge);
+  const creatorUsername = toSafePrimitiveString(edge.creator_username).trim().replace(/^@+/, '').trim().slice(0, 100);
+  const creatorName = decodeWireTextOnce(edge.creator_name || '', skipDecode).trim().slice(0, 255);
 
   const saves = parseNullableInt(edge.saves);
   const repins = parseNullableInt(edge.repins);
 
-  return {
+  const normalized = {
     seed_pin_id: seedPinId.slice(0, 64),
     candidate_pin_id: candidatePinId.slice(0, 64),
-    title: typeof edge.title === 'string' ? edge.title.trim().slice(0, 500) : '',
+    title: typeof edge.title === 'string' ? decodeWireTextOnce(edge.title, skipDecode).trim().slice(0, 500) : '',
     image_url: typeof edge.image_url === 'string' ? edge.image_url.trim() : '',
     dominant_color: dominantColor,
     aspect_ratio: parseNullableNumber(edge.aspect_ratio),
@@ -117,7 +125,7 @@ export function normalizeCandidateGraphEdge(edge, { defaultSeedPinId = '' } = {}
     domain,
     destination_url: destinationUrl,
     is_product: Boolean(edge.is_product),
-    ocr_text: typeof edge.ocr_text === 'string' ? edge.ocr_text.trim() : '',
+    ocr_text: typeof edge.ocr_text === 'string' ? decodeWireTextOnce(edge.ocr_text, skipDecode).trim() : '',
     pin_created_at: edge.pin_created_at ? String(edge.pin_created_at).trim() : null,
     age_days: parseNullableNumber(edge.age_days),
     daily_velocity: parseNullableNumber(edge.daily_velocity),
@@ -138,6 +146,7 @@ export function normalizeCandidateGraphEdge(edge, { defaultSeedPinId = '' } = {}
     creator_username: creatorUsername,
     creator_name: creatorName
   };
+  return rawText === true ? normalized : markWireDecoded(normalized);
 }
 
 /**
@@ -208,9 +217,10 @@ export async function upsertCandidateGraphEdges(sql, edges, {
   mode = 'quick',
   chunkSize = 50,
   defaultSeedPinId = '',
-  queryWrapper = null
+  queryWrapper = null,
+  rawText = true
 } = {}) {
-  const prepared = deduplicateAndSortCandidateEdges(edges, { defaultSeedPinId });
+  const prepared = deduplicateAndSortCandidateEdges(edges, { defaultSeedPinId, rawText });
   if (prepared.length === 0) return { upsertedCount: 0, batches: 0 };
 
   const execQuery = typeof queryWrapper === 'function' ? queryWrapper : (fn) => fn();
@@ -237,7 +247,7 @@ export async function upsertCandidateGraphEdges(sql, edges, {
           COALESCE(NULLIF(x.dominant_color, ''), '#888888'),
           COALESCE(x.aspect_ratio, 0.56),
           x.saves,
-          COALESCE(x.repins, 0),
+          x.repins,
           COALESCE(x.save_rate, 0),
           x.domain,
           NULLIF(x.destination_url, ''),
@@ -245,7 +255,7 @@ export async function upsertCandidateGraphEdges(sql, edges, {
           x.ocr_text,
           NOW(),
           NULLIF(TRIM(COALESCE(x.pin_created_at, '')), '')::timestamptz,
-          COALESCE(x.age_days, 180),
+          x.age_days,
           COALESCE(x.daily_velocity, 0),
           COALESCE(NULLIF(x.provenance_engine, ''), 'P2P_TWO_TOWER'),
           COALESCE(x.individual_prod_score, 0),
@@ -294,8 +304,14 @@ export async function upsertCandidateGraphEdges(sql, edges, {
           title = COALESCE(NULLIF(EXCLUDED.title, ''), candidate_graph_nodes.title),
           dominant_color = COALESCE(NULLIF(NULLIF(EXCLUDED.dominant_color, ''), '#888888'), candidate_graph_nodes.dominant_color),
           aspect_ratio = COALESCE(EXCLUDED.aspect_ratio, candidate_graph_nodes.aspect_ratio),
-          saves = GREATEST(COALESCE(candidate_graph_nodes.saves, 0), COALESCE(EXCLUDED.saves, 0)),
-          repins = GREATEST(COALESCE(candidate_graph_nodes.repins, 0), COALESCE(EXCLUDED.repins, 0)),
+          saves = CASE
+            WHEN candidate_graph_nodes.saves IS NULL AND EXCLUDED.saves IS NULL THEN NULL
+            ELSE GREATEST(COALESCE(candidate_graph_nodes.saves, 0), COALESCE(EXCLUDED.saves, 0))
+          END,
+          repins = CASE
+            WHEN candidate_graph_nodes.repins IS NULL AND EXCLUDED.repins IS NULL THEN NULL
+            ELSE GREATEST(COALESCE(candidate_graph_nodes.repins, 0), COALESCE(EXCLUDED.repins, 0))
+          END,
           save_rate = CASE
             WHEN GREATEST(COALESCE(candidate_graph_nodes.repins, 0), COALESCE(EXCLUDED.repins, 0)) > 0
               AND GREATEST(COALESCE(candidate_graph_nodes.saves, 0), COALESCE(EXCLUDED.saves, 0)) > 0
@@ -336,7 +352,7 @@ export async function upsertCandidateGraphEdges(sql, edges, {
           x.image_url,
           COALESCE(NULLIF(x.dominant_color, ''), '#888888'),
           x.saves,
-          COALESCE(x.repins, 0),
+          x.repins,
           x.domain,
           NULLIF(x.destination_url, ''),
           COALESCE(x.is_product, FALSE),
@@ -367,8 +383,14 @@ export async function upsertCandidateGraphEdges(sql, edges, {
           title = COALESCE(NULLIF(EXCLUDED.title, ''), candidate_graph_nodes.title),
           image_url = COALESCE(NULLIF(EXCLUDED.image_url, ''), candidate_graph_nodes.image_url),
           dominant_color = COALESCE(NULLIF(NULLIF(EXCLUDED.dominant_color, ''), '#888888'), candidate_graph_nodes.dominant_color),
-          saves = GREATEST(COALESCE(candidate_graph_nodes.saves, 0), COALESCE(EXCLUDED.saves, 0)),
-          repins = GREATEST(COALESCE(candidate_graph_nodes.repins, 0), COALESCE(EXCLUDED.repins, 0)),
+          saves = CASE
+            WHEN candidate_graph_nodes.saves IS NULL AND EXCLUDED.saves IS NULL THEN NULL
+            ELSE GREATEST(COALESCE(candidate_graph_nodes.saves, 0), COALESCE(EXCLUDED.saves, 0))
+          END,
+          repins = CASE
+            WHEN candidate_graph_nodes.repins IS NULL AND EXCLUDED.repins IS NULL THEN NULL
+            ELSE GREATEST(COALESCE(candidate_graph_nodes.repins, 0), COALESCE(EXCLUDED.repins, 0))
+          END,
           domain = COALESCE(NULLIF(EXCLUDED.domain, ''), candidate_graph_nodes.domain),
           destination_url = COALESCE(NULLIF(EXCLUDED.destination_url, ''), candidate_graph_nodes.destination_url),
           is_product = COALESCE(candidate_graph_nodes.is_product, FALSE) OR COALESCE(EXCLUDED.is_product, FALSE),

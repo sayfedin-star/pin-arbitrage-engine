@@ -1,0 +1,175 @@
+/**
+ * Workspace Settings Constants & Pure Normalizers (`src/modules/workspaces/settings-helpers.mjs`)
+ *
+ * Layer-3 leaf holding canonical workspace constants, default settings,
+ * watchlist sweep mode/interval normalizers, and Pin Graph rules/status builders.
+ */
+
+export const DEFAULT_WORKSPACE_ID = 1;
+export const WORKSPACE_COOKIE_NAME = 'pae_workspace_id';
+export const VALID_TRACKING_SOURCES = Object.freeze(['search', 'newborn', 'related']);
+export const VALID_WATCHLIST_TYPES = Object.freeze(['creator', 'domain', 'pin']);
+export const VALID_WATCHLIST_SWEEP_MODES = Object.freeze(['metrics_only', 'full_sweep']);
+export const VALID_CREATOR_TRACKING_MODES = VALID_WATCHLIST_SWEEP_MODES;
+export const VALID_WATCHLIST_SWEEP_INTERVALS = Object.freeze([7, 14, 21, 30]);
+
+export const DEFAULT_WORKSPACE_SETTINGS = Object.freeze({
+  workspace_id: DEFAULT_WORKSPACE_ID,
+  max_pin_age_days: 30,
+  min_repin_count: 20,
+  min_save_count: 0,
+  default_serp_top_n: 20,
+  watchlist_sweep_interval_days: 7,
+  execution_mode: 'fleet',
+  extraction_targets: {
+    search: { enabled: true, target_pins: 500 },
+    boards: { enabled: true, max_boards: 10, target_pins_per_board: 100 },
+    idea_page: { enabled: true, target_pins: 250 },
+    home_feed: { enabled: false, target_pins: 250 },
+    related_pins: { enabled: true, target_pins: 300 }
+  },
+  pin_graph_rules: {
+    auto_trigger_enabled: false,
+    min_saves: 100,
+    min_repins: 200,
+    max_pin_age_days: 30,
+    match_mode: 'any',
+    linkless_only: false,
+    max_pages: 20,
+    seed_dedup_days: 14
+  },
+  cookie_health: 'missing',
+  cookie_checked_at: null,
+  cookie_last_error: null,
+  rule_profiles: []
+});
+
+function clampInt(value, fallback, min, max) {
+  if (value === undefined || value === null || value === '') return fallback;
+  const n = Math.round(Number(value));
+  return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
+}
+
+/**
+ * Parses a positive integer workspace ID or returns null.
+ */
+export function parsePositiveWorkspaceId(raw) {
+  if (typeof raw === 'number') {
+    return Number.isSafeInteger(raw) && raw > 0 ? raw : null;
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!/^[1-9]\d{0,14}$/.test(trimmed)) return null;
+    const n = Number(trimmed);
+    return Number.isSafeInteger(n) && n > 0 ? n : null;
+  }
+  return null;
+}
+
+/**
+ * Normalizes a watchlist sweep mode (mapping legacy `metrics_full_catalog` -> `full_sweep`).
+ * Throws a 400 Error on invalid non-empty strings.
+ */
+export function normalizeWatchlistSweepMode(raw) {
+  if (raw === undefined || raw === null) return 'metrics_only';
+  if (typeof raw !== 'string') {
+    throw Object.assign(new Error(`Invalid sweep_mode. Allowed values: ${VALID_WATCHLIST_SWEEP_MODES.join(', ')}`), { status: 400, statusCode: 400 });
+  }
+  const clean = raw.trim().toLowerCase();
+  if (!clean) return 'metrics_only';
+  if (clean === 'metrics_full_catalog' || clean === 'full_sweep') return 'full_sweep';
+  if (clean === 'metrics_only') return 'metrics_only';
+  throw Object.assign(new Error(`Invalid sweep_mode '${clean}'. Allowed values: ${VALID_WATCHLIST_SWEEP_MODES.join(', ')}`), { status: 400, statusCode: 400 });
+}
+
+/**
+ * Clamps/validates `watchlist_sweep_interval_days` against `[7, 14, 21, 30]` (default `7`).
+ */
+export function normalizeWatchlistSweepInterval(raw, fallback = 7) {
+  const safeFallback = VALID_WATCHLIST_SWEEP_INTERVALS.includes(Number(fallback)) ? Number(fallback) : 7;
+  if (raw === undefined || raw === null || raw === '') return safeFallback;
+  const n = Math.round(Number(raw));
+  if (!Number.isFinite(n)) return safeFallback;
+  if (VALID_WATCHLIST_SWEEP_INTERVALS.includes(n)) return n;
+  let closest = VALID_WATCHLIST_SWEEP_INTERVALS[0];
+  let bestDist = Math.abs(n - closest);
+  for (const candidate of VALID_WATCHLIST_SWEEP_INTERVALS) {
+    const dist = Math.abs(n - candidate);
+    if (dist < bestDist) {
+      bestDist = dist;
+      closest = candidate;
+    }
+  }
+  return closest;
+}
+
+export function normalizeExtractionTargets(raw = {}, base = DEFAULT_WORKSPACE_SETTINGS.extraction_targets) {
+  const src = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
+  const fallback = (base && typeof base === 'object') ? base : DEFAULT_WORKSPACE_SETTINGS.extraction_targets;
+  const normBool = (v, fb) => (typeof v === 'boolean' ? v : fb);
+
+  const mkTarget = (key, defaultObj, minPins, maxPins) => {
+    const baseSub = (fallback[key] && typeof fallback[key] === 'object') ? fallback[key] : defaultObj;
+    const patchSub = (src[key] && typeof src[key] === 'object') ? src[key] : {};
+    return {
+      enabled: normBool(patchSub.enabled, normBool(baseSub.enabled, defaultObj.enabled)),
+      target_pins: clampInt(patchSub.target_pins, baseSub.target_pins ?? defaultObj.target_pins, minPins, maxPins)
+    };
+  };
+
+  const baseBoards = (fallback.boards && typeof fallback.boards === 'object')
+    ? fallback.boards
+    : DEFAULT_WORKSPACE_SETTINGS.extraction_targets.boards;
+  const patchBoards = (src.boards && typeof src.boards === 'object') ? src.boards : {};
+
+  return {
+    search: mkTarget('search', DEFAULT_WORKSPACE_SETTINGS.extraction_targets.search, 10, 5000),
+    boards: {
+      enabled: normBool(patchBoards.enabled, normBool(baseBoards.enabled, true)),
+      max_boards: clampInt(patchBoards.max_boards, baseBoards.max_boards ?? 10, 1, 100),
+      target_pins_per_board: clampInt(patchBoards.target_pins_per_board, baseBoards.target_pins_per_board ?? 100, 10, 2000)
+    },
+    idea_page: mkTarget('idea_page', DEFAULT_WORKSPACE_SETTINGS.extraction_targets.idea_page, 10, 5000),
+    home_feed: mkTarget('home_feed', DEFAULT_WORKSPACE_SETTINGS.extraction_targets.home_feed, 10, 5000),
+    related_pins: mkTarget('related_pins', DEFAULT_WORKSPACE_SETTINGS.extraction_targets.related_pins, 10, 5000)
+  };
+}
+
+export function normalizePinGraphRules(raw = {}, base = DEFAULT_WORKSPACE_SETTINGS.pin_graph_rules) {
+  const src = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
+  const fallback = (base && typeof base === 'object') ? base : DEFAULT_WORKSPACE_SETTINGS.pin_graph_rules;
+  const autoTrigger = typeof src.auto_trigger_enabled === 'boolean'
+    ? src.auto_trigger_enabled
+    : (typeof fallback.auto_trigger_enabled === 'boolean' ? fallback.auto_trigger_enabled : false);
+  const linklessOnly = typeof src.linkless_only === 'boolean'
+    ? src.linkless_only
+    : (typeof fallback.linkless_only === 'boolean' ? fallback.linkless_only : false);
+  const rawMatchMode = String(src.match_mode ?? fallback.match_mode ?? 'any').trim().toLowerCase();
+  const matchMode = rawMatchMode === 'all' ? 'all' : 'any';
+
+  return {
+    auto_trigger_enabled: autoTrigger,
+    min_saves: clampInt(src.min_saves, fallback.min_saves ?? 100, 0, 10_000_000),
+    min_repins: clampInt(src.min_repins, fallback.min_repins ?? 200, 0, 10_000_000),
+    max_pin_age_days: clampInt(src.max_pin_age_days, fallback.max_pin_age_days ?? 30, 1, 3650),
+    match_mode: matchMode,
+    linkless_only: linklessOnly,
+    max_pages: clampInt(src.max_pages, fallback.max_pages ?? 20, 1, 200),
+    seed_dedup_days: clampInt(src.seed_dedup_days, fallback.seed_dedup_days ?? 14, 1, 365)
+  };
+}
+
+export function buildRelatedPinsStatus(rules, { enabledOverride } = {}) {
+  const r = normalizePinGraphRules(rules);
+  return {
+    enabled: Boolean(enabledOverride ?? r.auto_trigger_enabled),
+    auto_trigger_enabled: Boolean(r.auto_trigger_enabled),
+    min_saves: r.min_saves,
+    min_repins: r.min_repins,
+    max_pin_age_days: r.max_pin_age_days,
+    match_mode: r.match_mode,
+    linkless_only: Boolean(r.linkless_only),
+    max_pages: r.max_pages,
+    seed_dedup_days: r.seed_dedup_days
+  };
+}

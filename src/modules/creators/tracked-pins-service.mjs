@@ -1,0 +1,275 @@
+/**
+ * src/modules/creators/tracked-pins-service.mjs
+ *
+ * Layer 2 — Account Studio Tracked Pins service backing:
+ * - GET /api/creators/tracked-pins
+ * - POST /api/creators/tracked-pins/bulk (`mode: 'ids'` AND `mode: 'filter'`)
+ * - DELETE /api/creators/tracked-pins
+ */
+
+import { runInTx } from '../../db/client.mjs';
+import { escapeSqlWildcards } from '../../utils.mjs';
+import { normalizePinterestUsername, toSafePrimitiveString } from '../../domain/normalizers.mjs';
+import { resolveLocalCompetitorId } from './competitors-crud.mjs';
+import {
+  enrollCreatorTrackedPinsByIds,
+  removeCreatorTrackedPins,
+  listCreatorTrackedPins
+} from './tracked-pins-repo.mjs';
+
+const VALID_ENROLLMENT_SOURCES = new Set(['manual_filter', 'auto_serp', 'auto_newborn']);
+
+function parseOptionalNumber(raw, { min = -Infinity, max = Infinity, integer = false } = {}) {
+  if (raw === null || raw === undefined || raw === '') return null;
+  if (typeof raw !== 'number' && typeof raw !== 'string') return null;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return null;
+  const val = integer ? Math.floor(n) : n;
+  return Math.min(max, Math.max(min, val));
+}
+
+function parseWorkspaceId(raw) {
+  const n = (typeof raw === 'number' || typeof raw === 'string') ? Number(raw) : NaN;
+  return Number.isInteger(n) && n > 0 ? n : 1;
+}
+
+function normalizeLinkState(raw) {
+  const clean = toSafePrimitiveString(raw || 'all').trim().toLowerCase();
+  if (clean === 'linked' || clean === 'linkless') return clean;
+  return 'all';
+}
+
+async function resolveCreatorTarget(sql, { competitorId = null, username = '' } = {}) {
+  const rawCid = toSafePrimitiveString(competitorId).trim();
+  const hasNumericId = /^\d+$/.test(rawCid);
+  const cleanUser = normalizePinterestUsername(toSafePrimitiveString(username) || (!hasNumericId ? rawCid : ''));
+  const lookupArg = hasNumericId ? parseInt(rawCid, 10) : cleanUser;
+  const resolvedId = await resolveLocalCompetitorId(sql, lookupArg, {
+    expectedUsername: cleanUser
+  });
+  if (!resolvedId) {
+    return { competitorId: null, username: '' };
+  }
+  const [row] = await sql`SELECT username FROM public.competitor_profiles WHERE id = ${resolvedId} LIMIT 1;`;
+  const resolvedUser = normalizePinterestUsername(row?.username || cleanUser);
+  return { competitorId: Number(resolvedId), username: resolvedUser };
+}
+
+/**
+ * Lists active tracked pins for a creator (or whole workspace when no creator filter is passed).
+ */
+export async function getTrackedPinsForCreator(
+  sql,
+  { workspaceId = 1, competitorId = null, username = '', limit = 100, offset = 0 } = {}
+) {
+  const wid = parseWorkspaceId(workspaceId);
+  let targetCompId = null;
+  if (competitorId !== null && competitorId !== undefined && toSafePrimitiveString(competitorId).trim() !== '' || toSafePrimitiveString(username).trim() !== '') {
+    const resolved = await resolveCreatorTarget(sql, { competitorId, username });
+    if (!resolved.competitorId) {
+      return { items: [], total: 0, limit: Number(limit) || 100, offset: Number(offset) || 0 };
+    }
+    targetCompId = resolved.competitorId;
+  }
+  return await listCreatorTrackedPins(sql, {
+    workspaceId: wid,
+    competitorId: targetCompId,
+    limit,
+    offset
+  });
+}
+
+/**
+ * Bulk-enrolls creator pins into `public.workspace_creator_tracked_pins` via either:
+ * - `mode: 'ids'` (explicit pin_id list sorted `ORDER BY pin_id ASC`)
+ * - `mode: 'filter'` (single server-side `INSERT ... SELECT ... ORDER BY pin_id ASC ON CONFLICT DO UPDATE`)
+ */
+export async function bulkEnrollTrackedPins(
+  sql,
+  {
+    workspaceId = 1,
+    competitorId = null,
+    username = '',
+    mode = 'ids',
+    pinIds = [],
+    filters = {},
+    enrollmentSource = 'manual_filter',
+    sourceFolderId = null
+  } = {}
+) {
+  if (!sql) throw new Error('Database client (sql) is required.');
+  const wid = parseWorkspaceId(workspaceId);
+  if (mode !== undefined && mode !== null && typeof mode !== 'string') {
+    const err = new Error('mode must be "ids" or "filter".');
+    err.status = 400;
+    throw err;
+  }
+  const cleanMode = toSafePrimitiveString(mode || 'ids').trim().toLowerCase();
+  if (cleanMode !== 'ids' && cleanMode !== 'filter') {
+    const err = new Error('mode must be "ids" or "filter".');
+    err.status = 400;
+    throw err;
+  }
+
+  const target = await resolveCreatorTarget(sql, { competitorId, username });
+  if (!target.competitorId) {
+    const err = new Error('Valid competitorId or username is required.');
+    err.status = 404;
+    throw err;
+  }
+
+  const cleanSource = toSafePrimitiveString(enrollmentSource).trim().toLowerCase();
+  const source = VALID_ENROLLMENT_SOURCES.has(cleanSource) ? cleanSource : 'manual_filter';
+  const folderId = parseOptionalNumber(sourceFolderId, { min: 1, integer: true });
+
+  if (cleanMode === 'ids') {
+    if (Array.isArray(pinIds) && pinIds.some((p) => typeof p !== 'string' && typeof p !== 'number')) {
+      const err = new Error('Valid pin_ids are required.');
+      err.status = 400;
+      throw err;
+    }
+    const res = await enrollCreatorTrackedPinsByIds(sql, {
+      workspaceId: wid,
+      competitorId: target.competitorId,
+      pinIds,
+      enrollmentSource: source,
+      sourceFolderId: folderId
+    });
+    return {
+      mode: 'ids',
+      competitor_id: target.competitorId,
+      enrolled_count: res.enrolled_count,
+      pin_ids: res.pin_ids
+    };
+  }
+
+  // Server-side `mode: 'filter'` single INSERT ... SELECT ... ORDER BY pin_id ASC ON CONFLICT DO UPDATE
+  const f = (filters && typeof filters === 'object') ? filters : {};
+  const minAgeDays = parseOptionalNumber(f.min_age_days, { min: 0, max: 36500, integer: true });
+  const maxAgeDays = parseOptionalNumber(f.max_age_days, { min: 0, max: 36500, integer: true });
+  const minSaves = parseOptionalNumber(f.min_saves, { min: 0, integer: true });
+  const maxSaves = parseOptionalNumber(f.max_saves, { min: 0, integer: true });
+  const minRepins = parseOptionalNumber(f.min_repins, { min: 0, integer: true });
+  const maxRepins = parseOptionalNumber(f.max_repins, { min: 0, integer: true });
+  const minVelocity24h = parseOptionalNumber(f.min_velocity_24h, { min: 0 });
+  const boardId = toSafePrimitiveString(f.board_id).trim() || null;
+  const linkState = normalizeLinkState(f.link_state);
+  const rawQuery = toSafePrimitiveString(f.q ?? f.search).trim();
+  const searchPattern = rawQuery ? `%${escapeSqlWildcards(rawQuery.toLowerCase())}%` : null;
+  const normCreator = target.username;
+
+  const rows = await runInTx(sql, async (tx) => tx`
+    WITH matched_pins AS (
+      SELECT DISTINCT ump.pin_id
+      FROM public.universal_master_pins ump
+      LEFT JOIN public.competitor_board_pins cbp
+        ON cbp.pin_id = ump.pin_id
+       AND cbp.competitor_id = ${target.competitorId}
+      WHERE ump.pin_id ~ '^[0-9]{10,30}$'
+        AND (
+          cbp.competitor_id = ${target.competitorId}
+          OR (
+            ${normCreator}::text <> ''
+            AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ${normCreator}
+          )
+        )
+        AND (${minAgeDays}::int IS NULL OR (ump.created_at_pinterest IS NOT NULL AND ump.created_at_pinterest <= NOW() - make_interval(days => ${minAgeDays}::int)))
+        AND (${maxAgeDays}::int IS NULL OR (ump.created_at_pinterest IS NOT NULL AND ump.created_at_pinterest >= NOW() - make_interval(days => ${maxAgeDays}::int)))
+        AND (${minSaves}::bigint IS NULL OR COALESCE(ump.save_count, 0) >= ${minSaves}::bigint)
+        AND (${maxSaves}::bigint IS NULL OR COALESCE(ump.save_count, 0) <= ${maxSaves}::bigint)
+        AND (${minRepins}::bigint IS NULL OR COALESCE(ump.repin_count, 0) >= ${minRepins}::bigint)
+        AND (${maxRepins}::bigint IS NULL OR COALESCE(ump.repin_count, 0) <= ${maxRepins}::bigint)
+        AND (${minVelocity24h}::double precision IS NULL OR COALESCE(ump.delta_saves_24h, ump.daily_save_velocity, 0) >= ${minVelocity24h}::double precision)
+        AND (${boardId}::text IS NULL OR cbp.board_id = ${boardId} OR ump.board_id = ${boardId})
+        AND (
+          ${linkState} = 'all'
+          OR (${linkState} = 'linked' AND COALESCE(ump.is_linkless, FALSE) = FALSE AND COALESCE(ump.destination_url, '') <> '')
+          OR (${linkState} = 'linkless' AND (COALESCE(ump.is_linkless, FALSE) = TRUE OR COALESCE(ump.destination_url, '') = ''))
+        )
+        AND (
+          ${searchPattern}::text IS NULL
+          OR LOWER(COALESCE(ump.title, '')) LIKE ${searchPattern} ESCAPE '\\'
+          OR LOWER(COALESCE(ump.description, '')) LIKE ${searchPattern} ESCAPE '\\'
+          OR LOWER(COALESCE(ump.board_name, '')) LIKE ${searchPattern} ESCAPE '\\'
+          OR LOWER(COALESCE(ump.clean_domain, '')) LIKE ${searchPattern} ESCAPE '\\'
+        )
+    )
+    INSERT INTO public.workspace_creator_tracked_pins (
+      workspace_id,
+      competitor_id,
+      pin_id,
+      enrollment_source,
+      source_folder_id,
+      is_active,
+      enrolled_at,
+      updated_at
+    )
+    SELECT
+      ${wid}::integer,
+      ${target.competitorId}::integer,
+      mp.pin_id,
+      ${source}::varchar(24),
+      ${folderId}::integer,
+      TRUE,
+      NOW(),
+      NOW()
+    FROM matched_pins mp
+    JOIN public.competitor_profiles cp ON cp.id = ${target.competitorId}::integer
+    WHERE (
+      EXISTS (SELECT 1 FROM public.workspace_watchlist ww WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username))
+      OR EXISTS (SELECT 1 FROM public.folder_competitor_items fci JOIN public.keyword_folders kf ON kf.id = fci.folder_id WHERE fci.competitor_id = cp.id AND kf.workspace_id = ${wid})
+      OR EXISTS (SELECT 1 FROM public.keyword_folders kf_src WHERE kf_src.id = cp.source_folder_id AND kf_src.workspace_id = ${wid})
+      OR EXISTS (SELECT 1 FROM public.workspace_creator_tracked_pins wctp_own WHERE wctp_own.workspace_id = ${wid} AND wctp_own.competitor_id = cp.id)
+      OR (${wid}::integer = 1
+        AND NOT EXISTS (SELECT 1 FROM public.workspace_watchlist ww_o WHERE ww_o.workspace_id <> 1 AND ww_o.entity_type = 'creator' AND LOWER(ww_o.entity_key) = LOWER(cp.username))
+        AND NOT EXISTS (SELECT 1 FROM public.folder_competitor_items fci_o JOIN public.keyword_folders kf_o ON kf_o.id = fci_o.folder_id WHERE fci_o.competitor_id = cp.id AND kf_o.workspace_id <> 1)
+        AND NOT EXISTS (SELECT 1 FROM public.keyword_folders kf_so WHERE kf_so.id = cp.source_folder_id AND kf_so.workspace_id <> 1)
+        AND NOT EXISTS (SELECT 1 FROM public.workspace_creator_tracked_pins wctp_o WHERE wctp_o.workspace_id <> 1 AND wctp_o.competitor_id = cp.id))
+    )
+    ORDER BY mp.pin_id ASC
+    ON CONFLICT (workspace_id, competitor_id, pin_id) DO UPDATE SET
+      is_active = TRUE,
+      enrollment_source = EXCLUDED.enrollment_source,
+      source_folder_id = COALESCE(
+        EXCLUDED.source_folder_id,
+        public.workspace_creator_tracked_pins.source_folder_id
+      ),
+      updated_at = NOW()
+    RETURNING pin_id;
+  `);
+
+  const enrolledIds = Array.isArray(rows)
+    ? rows.map((r) => String(r.pin_id || '')).filter(Boolean).sort()
+    : [];
+
+  return {
+    mode: 'filter',
+    competitor_id: target.competitorId,
+    enrolled_count: enrolledIds.length,
+    pin_ids: enrolledIds
+  };
+}
+
+/**
+ * Deletes tracked pins for a creator or explicit pin IDs in the workspace.
+ */
+export async function deleteTrackedPinsForCreator(
+  sql,
+  { workspaceId = 1, competitorId = null, username = '', pinIds = [], allForCompetitor = false } = {}
+) {
+  const wid = parseWorkspaceId(workspaceId);
+  let targetCompId = null;
+  if ((competitorId !== null && competitorId !== undefined && toSafePrimitiveString(competitorId).trim() !== '') || toSafePrimitiveString(username).trim() !== '') {
+    const resolved = await resolveCreatorTarget(sql, { competitorId, username });
+    targetCompId = resolved.competitorId;
+    if (allForCompetitor && !targetCompId) {
+      return { removed_count: 0 };
+    }
+  }
+  return await removeCreatorTrackedPins(sql, {
+    workspaceId: wid,
+    competitorId: targetCompId,
+    pinIds,
+    allForCompetitor
+  });
+}

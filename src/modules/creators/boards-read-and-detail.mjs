@@ -1,0 +1,304 @@
+/**
+ * src/modules/creators/boards-read-and-detail.mjs
+ *
+ * Layer 3 helper for reading creator boards with weekly intelligence sorting
+ * and atomic per-board totals/gains recomputation.
+ */
+
+import crypto from 'node:crypto';
+import { decodeHtmlEntities, normalizePinterestUsername, toSafePrimitiveString } from '../../domain/normalizers.mjs';
+import { sanitizeHttpUrl, decodeWireBoardVase } from '../../domain/wire-sanitizer.mjs';
+import { resolveLocalCompetitorId } from './competitors-crud.mjs';
+
+const VALID_BOARD_SORTS = new Set(['growing_7d', 'saves_desc', 'repins_desc', 'age_asc', 'pins_desc']);
+
+const sanitizeBoardUrl = (raw) => sanitizeHttpUrl(toSafePrimitiveString(raw), { allowRelative: true }) || null;
+const sanitizeBoardCoverUrl = (raw) => sanitizeHttpUrl(toSafePrimitiveString(raw), { allowRelative: false }) || null;
+
+export function generateSyntheticBoardId(competitorId, boardName) {
+  const norm = String(boardName || 'General').trim().toLowerCase();
+  const hash = crypto.createHash('md5').update(`${competitorId}:${norm}`).digest('hex').slice(0, 16);
+  return `cb-${hash}`;
+}
+
+export function extractBoardSlug(boardUrl = '', boardName = '') {
+  const rawUrl = String(boardUrl || '').trim();
+  if (rawUrl) {
+    try {
+      const pathname = rawUrl.startsWith('http') ? new URL(rawUrl).pathname : rawUrl;
+      const parts = pathname.split('/').filter(Boolean);
+      if (parts.length >= 2) return decodeURIComponent(parts[1]).trim();
+    } catch (_) {}
+  }
+  return String(boardName || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+function computeBoardAgeDays(boardCreatedAt) {
+  if (!boardCreatedAt) return null;
+  const ms = boardCreatedAt instanceof Date ? boardCreatedAt.getTime() : Date.parse(toSafePrimitiveString(boardCreatedAt));
+  if (!Number.isFinite(ms)) return null;
+  return Math.max(0, Math.floor((Date.now() - ms) / 86_400_000));
+}
+
+/**
+ * Atomically recomputes and stores per-board `total_saves`, `total_repins`,
+ * `saves_gain_last_sweep`, `repins_gain_last_sweep`, `pins_gain_last_sweep`,
+ * and `last_swept_at = NOW()` on `competitor_boards`.
+ */
+export async function recomputeBoardTotalsAndGains(sql, competitorId, boardId) {
+  const numericId = Number(competitorId);
+  const cleanBoardId = String(boardId || '').trim();
+  if (!sql || !Number.isInteger(numericId) || numericId <= 0 || !cleanBoardId) {
+    return null;
+  }
+
+  const [updated] = await sql`
+    WITH agg AS (
+      SELECT
+        COUNT(*)::int AS live_pin_count,
+        COALESCE(SUM(COALESCE(ump.save_count, 0)), 0)::bigint AS new_total_saves,
+        COALESCE(SUM(COALESCE(ump.repin_count, 0)), 0)::bigint AS new_total_repins
+      FROM public.competitor_board_pins cbp
+      JOIN public.universal_master_pins ump ON ump.pin_id = cbp.pin_id
+      WHERE cbp.competitor_id = ${numericId}
+        AND cbp.board_id = ${cleanBoardId}
+    )
+    UPDATE public.competitor_boards cb
+    SET
+      pin_count = GREATEST(COALESCE(cb.pin_count, 0), agg.live_pin_count),
+      total_saves = agg.new_total_saves,
+      total_repins = agg.new_total_repins,
+      saves_gain_last_sweep = CASE
+        WHEN cb.last_swept_at IS NOT NULL THEN agg.new_total_saves - COALESCE(cb.total_saves, 0)
+        ELSE 0
+      END,
+      repins_gain_last_sweep = CASE
+        WHEN cb.last_swept_at IS NOT NULL THEN agg.new_total_repins - COALESCE(cb.total_repins, 0)
+        ELSE 0
+      END,
+      pins_gain_last_sweep = CASE
+        WHEN cb.last_swept_at IS NOT NULL THEN GREATEST(COALESCE(cb.pin_count, 0), agg.live_pin_count) - COALESCE(cb.pin_count, 0)
+        ELSE 0
+      END,
+      last_swept_at = NOW(),
+      updated_at = NOW()
+    FROM agg
+    WHERE cb.competitor_id = ${numericId}
+      AND cb.board_id = ${cleanBoardId}
+    RETURNING
+      cb.board_id, cb.pin_count, cb.total_saves, cb.total_repins,
+      cb.saves_gain_last_sweep, cb.repins_gain_last_sweep, cb.pins_gain_last_sweep, cb.last_swept_at;
+  `;
+
+  if (!updated) return null;
+  return {
+    board_id: updated.board_id, pin_count: Number(updated.pin_count || 0),
+    total_saves: Number(updated.total_saves || 0), total_repins: Number(updated.total_repins || 0),
+    saves_gain_last_sweep: Number(updated.saves_gain_last_sweep || 0),
+    repins_gain_last_sweep: Number(updated.repins_gain_last_sweep || 0),
+    pins_gain_last_sweep: Number(updated.pins_gain_last_sweep || 0),
+    last_swept_at: updated.last_swept_at || null
+  };
+}
+
+function sortBoardList(boards, sortMode) {
+  const mode = VALID_BOARD_SORTS.has(sortMode) ? sortMode : 'pins_desc';
+  return [...boards].sort((a, b) => {
+    if (mode === 'growing_7d') {
+      const diff = (b.saves_gain_last_sweep || 0) - (a.saves_gain_last_sweep || 0);
+      if (diff !== 0) return diff;
+      const repDiff = (b.repins_gain_last_sweep || 0) - (a.repins_gain_last_sweep || 0);
+      if (repDiff !== 0) return repDiff;
+      return (b.total_saves || 0) - (a.total_saves || 0);
+    }
+    if (mode === 'saves_desc') {
+      const diff = (b.total_saves || 0) - (a.total_saves || 0);
+      return diff !== 0 ? diff : ((b.pin_count || 0) - (a.pin_count || 0));
+    }
+    if (mode === 'repins_desc') {
+      const diff = (b.total_repins || 0) - (a.total_repins || 0);
+      return diff !== 0 ? diff : ((b.total_saves || 0) - (a.total_saves || 0));
+    }
+    if (mode === 'age_asc') {
+      const aAge = a.board_age_days === null || a.board_age_days === undefined ? Number.MAX_SAFE_INTEGER : a.board_age_days;
+      const bAge = b.board_age_days === null || b.board_age_days === undefined ? Number.MAX_SAFE_INTEGER : b.board_age_days;
+      return aAge !== bAge ? aAge - bAge : ((b.total_saves || 0) - (a.total_saves || 0));
+    }
+    const diff = (b.pin_count || 0) - (a.pin_count || 0);
+    return diff !== 0 ? diff : ((b.total_saves || 0) - (a.total_saves || 0));
+  });
+}
+
+/**
+ * Get all boards for a creator with weekly board intelligence metrics and sorting.
+ * Supports `sort` in `('growing_7d', 'saves_desc', 'repins_desc', 'age_asc', 'pins_desc')`.
+ */
+export async function getCompetitorBoards(sql, competitorId, { username = '', sort = 'pins_desc' } = {}) {
+  let cleanUser = username ? normalizePinterestUsername(username) : null;
+  const rawCompIdStr = String(competitorId ?? '').trim().replace(/^serp_/i, '');
+  const hasExplicitNumericId = /^\d+$/.test(rawCompIdStr);
+  let numericId = hasExplicitNumericId ? parseInt(rawCompIdStr, 10) : NaN;
+  if (!cleanUser && !hasExplicitNumericId && competitorId) {
+    cleanUser = normalizePinterestUsername(competitorId);
+  }
+
+  const lookupTarget = hasExplicitNumericId ? numericId : cleanUser;
+  numericId = await resolveLocalCompetitorId(sql, lookupTarget, { expectedUsername: cleanUser || '', throwOnError: true });
+  if (!numericId || isNaN(numericId)) return [];
+  if (!cleanUser) {
+    try {
+      const [row] = await sql`SELECT username FROM competitor_profiles WHERE id = ${numericId} LIMIT 1;`;
+      if (row?.username) cleanUser = normalizePinterestUsername(row.username);
+    } catch (_) {}
+  }
+
+  const [storedBoards, rawBoards, board24hRows] = await Promise.all([
+    sql`
+      WITH deduped AS (
+        SELECT DISTINCT ON (LOWER(TRIM(cb.name))) cb.*
+        FROM competitor_boards cb
+        WHERE cb.competitor_id = ${numericId}
+        ORDER BY LOWER(TRIM(cb.name)), (CASE WHEN cb.board_id NOT LIKE 'cb-%' THEN 0 ELSE 1 END) ASC, cb.pin_count DESC
+      )
+      SELECT * FROM deduped
+      ORDER BY pin_count DESC;
+    `,
+    sql`
+      SELECT
+        COALESCE(NULLIF(TRIM(ump.board_name), ''), 'General') AS name,
+        COUNT(*)::int AS pin_count,
+        0::int AS follower_count,
+        COALESCE(SUM(COALESCE(ump.save_count, 0)), 0)::bigint AS total_saves,
+        COALESCE(SUM(COALESCE(ump.repin_count, 0)), 0)::bigint AS total_repins,
+        COALESCE(SUM(COALESCE(ump.delta_saves_24h, ump.daily_save_velocity, 0)), 0)::double precision AS gain_24h,
+        MAX(ump.created_at_pinterest) AS last_pinned_at,
+        MIN(ump.created_at_pinterest) AS board_created_at
+      FROM competitor_board_pins cbp
+      JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
+      WHERE cbp.competitor_id = ${numericId} AND ump.board_name IS NOT NULL AND TRIM(ump.board_name) <> ''
+      GROUP BY name
+      ORDER BY pin_count DESC;
+    `,
+    sql`
+      SELECT
+        cbp.board_id,
+        COALESCE(SUM(COALESCE(ump.delta_saves_24h, ump.daily_save_velocity, 0)), 0)::double precision AS gain_24h
+      FROM competitor_board_pins cbp
+      JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
+      WHERE cbp.competitor_id = ${numericId}
+      GROUP BY cbp.board_id;
+    `
+  ]);
+
+  const gain24hByBoardId = new Map();
+  for (const r of (Array.isArray(board24hRows) ? board24hRows : [])) {
+    if (r?.board_id) gain24hByBoardId.set(String(r.board_id), Math.round(Number(r.gain_24h || 0)));
+  }
+
+  let boards = Array.isArray(storedBoards) ? [...storedBoards] : [];
+  const existingNames = new Set(boards.map((b) => decodeHtmlEntities(b.name || '').trim().toLowerCase()));
+  for (const b of (Array.isArray(rawBoards) ? rawBoards : [])) {
+    const rawName = String(b.name || '').trim();
+    const decodedName = decodeHtmlEntities(rawName).trim();
+    const norm = decodedName.toLowerCase();
+    if (norm && !existingNames.has(norm)) {
+      existingNames.add(norm);
+      boards.push({
+        id: boards.length + 1,
+        competitor_id: numericId,
+        board_id: generateSyntheticBoardId(numericId, decodedName),
+        name: rawName,
+        url: `https://www.pinterest.com/${cleanUser || 'pin'}/${encodeURIComponent(decodedName.toLowerCase().replace(/\s+/g, '-'))}/`,
+        pin_count: Number(b.pin_count || 0),
+        follower_count: Number(b.follower_count || 0),
+        section_count: 0,
+        total_saves: Number(b.total_saves || 0),
+        total_repins: Number(b.total_repins || 0),
+        saves_gain_last_sweep: 0,
+        repins_gain_last_sweep: 0,
+        pins_gain_last_sweep: 0,
+        gain_24h: Math.round(Number(b.gain_24h || 0)),
+        last_pinned_at: b.last_pinned_at || null,
+        board_created_at: b.board_created_at || null,
+        created_at: b.board_created_at || null,
+        last_swept_at: null,
+        metadata: {}
+      });
+    }
+  }
+
+  const uniqueBoardMap = new Map();
+  for (const b of boards) {
+    const decodedName = decodeHtmlEntities(toSafePrimitiveString(b.name)).trim();
+    const norm = decodedName.toLowerCase();
+    if (!norm) continue;
+    const existing = uniqueBoardMap.get(norm);
+    if (!existing) {
+      uniqueBoardMap.set(norm, { ...b, name: decodedName });
+    } else {
+      const isCurAuthentic = !toSafePrimitiveString(b.board_id).startsWith('cb-');
+      const isExistingAuthentic = !toSafePrimitiveString(existing.board_id).startsWith('cb-');
+      if ((isCurAuthentic && !isExistingAuthentic) || (isCurAuthentic === isExistingAuthentic && (b.pin_count || 0) > (existing.pin_count || 0))) {
+        uniqueBoardMap.set(norm, { ...b, name: decodedName });
+      }
+    }
+  }
+
+  boards = Array.from(uniqueBoardMap.values()).map((b) => {
+    const meta = (typeof b.metadata === 'object' && b.metadata !== null) ? b.metadata : {};
+    const boardCreatedAt = b.board_created_at || null;
+    const gain24h = b.gain_24h !== undefined ? Math.round(Number(b.gain_24h || 0)) : (gain24hByBoardId.get(toSafePrimitiveString(b.board_id)) ?? 0);
+    return {
+      id: b.id, competitor_id: b.competitor_id, board_id: b.board_id,
+      name: b.name || '',
+      url: sanitizeBoardUrl(b.url),
+      board_created_at: boardCreatedAt,
+      board_age_days: computeBoardAgeDays(boardCreatedAt),
+      created_at: b.created_at || boardCreatedAt, updated_at: b.updated_at || null,
+      last_pinned_at: b.last_pinned_at || null,
+      pin_count: Number(b.pin_count || 0), follower_count: Number(b.follower_count || 0),
+      section_count: Number(b.section_count ?? meta.section_count ?? 0),
+      total_saves: Number(b.total_saves || 0), total_repins: Number(b.total_repins || 0),
+      saves_gain_last_sweep: Number(b.saves_gain_last_sweep || 0),
+      repins_gain_last_sweep: Number(b.repins_gain_last_sweep || 0),
+      pins_gain_last_sweep: Number(b.pins_gain_last_sweep || 0),
+      last_swept_at: b.last_swept_at || null,
+      gain_24h: gain24h, '24h_gain': gain24h,
+      image_cover_url: sanitizeBoardCoverUrl(b.image_cover_url) || sanitizeBoardCoverUrl(meta.image_cover_url),
+      board_vase: decodeWireBoardVase(Array.isArray(b.board_vase) && b.board_vase.length > 0 ? b.board_vase : meta.board_vase),
+      description: decodeHtmlEntities(toSafePrimitiveString(b.description) || toSafePrimitiveString(meta.description))
+    };
+  });
+
+  const boardsNeedingCover = boards.filter((b) => !b.image_cover_url && b.name);
+  if (boardsNeedingCover.length > 0 && cleanUser) {
+    try {
+      const pinCovers = await sql`
+        SELECT DISTINCT ON (LOWER(TRIM(board_name)))
+          LOWER(TRIM(board_name)) AS b_name,
+          image_url
+        FROM universal_master_pins
+        WHERE LOWER(TRIM(BOTH FROM REPLACE(COALESCE(creator_username, ''), '@', ''))) = ${cleanUser}
+          AND image_url IS NOT NULL AND image_url <> ''
+        ORDER BY LOWER(TRIM(board_name)), save_count DESC NULLS LAST;
+      `;
+      const coverMap = new Map();
+      for (const row of (Array.isArray(pinCovers) ? pinCovers : [])) {
+        const safeImg = sanitizeBoardCoverUrl(row.image_url);
+        if (safeImg) coverMap.set(decodeHtmlEntities(row.b_name || '').trim().toLowerCase(), safeImg);
+      }
+      for (const b of boards) {
+        if (!b.image_cover_url && b.name) {
+          const c = coverMap.get(b.name.trim().toLowerCase());
+          if (c) b.image_cover_url = c;
+        }
+      }
+    } catch (_) {}
+  }
+
+  return sortBoardList(boards, sort);
+}

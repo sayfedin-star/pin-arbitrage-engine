@@ -165,6 +165,33 @@ export function resetPinterestCircuitBreaker() {
   globalPinterestCircuitBreaker.reset();
 }
 
+export function sendPinterestCircuitBreakerResponse(cb, reply = null) {
+  const remaining = Math.max(1, Number(cb?.remaining_seconds) || 60);
+  return jsonResponse({
+    success: false,
+    error: 'PINTEREST_RATE_LIMITED',
+    message: `Pinterest rate-limit circuit breaker is active. Operations cooling down for ${remaining}s.`,
+    retry_after: remaining,
+    reason: cb?.reason || 'HTTP 429/403 Rate Limit'
+  }, 429, 0, {
+    'Retry-After': String(remaining),
+    'X-Circuit-Breaker': 'OPEN'
+  }, reply);
+}
+
+/**
+ * Fastify v5-safe direct-mode circuit breaker guard.
+ * Sends HTTP 429 (`X-Circuit-Breaker: OPEN`, `Retry-After`) and returns a primitive
+ * boolean (`true` when blocked, `false` when clear) so `await` NEVER assimilates
+ * `FastifyReply.prototype.then` into `undefined`.
+ */
+export async function guardDirectModeCircuitBreaker(env, reply = null) {
+  const cb = await checkPinterestCircuitBreaker(env);
+  if (!cb?.active) return false;
+  sendPinterestCircuitBreakerResponse(cb, reply);
+  return true;
+}
+
 export function getCorsHeaders(requestOrigin = null, env = {}) {
   const allowedOriginsStr = String((env && env.ALLOWED_ORIGINS) || '').trim();
   let matchedOrigin = null;
@@ -373,7 +400,7 @@ const CASE_INSENSITIVE_CACHE_KEYS = new Set([
   'status',
   'stage',
   'types',
-  'account_type',
+  'sweep_mode',
   'topic'
 ]);
 

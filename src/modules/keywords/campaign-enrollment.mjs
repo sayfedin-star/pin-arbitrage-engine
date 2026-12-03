@@ -6,8 +6,10 @@
  * Shared by both `src/modules/workspaces/tracking.mjs` and `src/modules/newborn/promotions.mjs`.
  */
 
+import { toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
 import { addKeyword } from './settings.mjs';
+import { preserveUngroupedWs1Keyword } from './keyword-registration.mjs';
 
 export function normalizeCandidateForMasterIngest(cand) {
   const annotations = Array.isArray(cand.visual_annotations)
@@ -122,10 +124,11 @@ export async function enrollCampaignTrackedPinsTx(tx, {
 } = {}) {
   const fid = Number(folderId);
   const wid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
-  const cleanSource = String(sourceType || 'newborn').trim().toLowerCase();
-  const cleanRef = String(sourceRef || '').trim().slice(0, 255);
-  const sortedIds = Array.from(new Set((Array.isArray(pinIds) ? pinIds : []).map((id) => String(id || '').trim()).filter(Boolean)))
-    .sort((a, b) => a.localeCompare(b));
+  const cleanSource = toSafePrimitiveString(sourceType || 'newborn').trim().toLowerCase() || 'newborn';
+  const cleanRef = toSafePrimitiveString(sourceRef).trim().slice(0, 255);
+  const sortedIds = Array.from(new Set(
+    (Array.isArray(pinIds) ? pinIds : []).filter((id) => typeof id === 'string' || typeof id === 'number').map((id) => String(id).trim()).filter(Boolean)
+  )).sort((a, b) => a.localeCompare(b));
   if (!fid || sortedIds.length === 0) return 0;
 
   const seedQueries = sortedIds.map((pid) => (seedQueryByPin && seedQueryByPin.get(pid)) || defaultSeedQuery || null);
@@ -227,9 +230,12 @@ export async function ensureFolderKeywordsLinkedTx(tx, {
 
     if (kwRow && kwRow.id) {
       const kwId = Number(kwRow.id);
+      if (wid > DEFAULT_WORKSPACE_ID && existingRows?.[0]?.id) {
+        await preserveUngroupedWs1Keyword(tx, kwId, { checkUnlinkedFirst: true });
+      }
       await tx`
-        INSERT INTO keyword_folder_items (folder_id, keyword_id, notes, added_at)
-        VALUES (${fid}, ${kwId}, ${String(notes || 'Auto-linked from Discover promotion').slice(0, 255)}, NOW())
+        INSERT INTO keyword_folder_items (folder_id, workspace_id, keyword_id, notes, added_at)
+        VALUES (${fid}, ${wid}, ${kwId}, ${String(notes || 'Auto-linked from Discover promotion').slice(0, 255)}, NOW())
         ON CONFLICT (folder_id, keyword_id) DO NOTHING;
       `;
       linked.push({ id: kwId, keyword: kwRow.keyword || kwTerm });

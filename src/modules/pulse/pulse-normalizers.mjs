@@ -5,10 +5,18 @@
  * Pure leaf module within src/modules/pulse/ (depends only on domain/pin-intelligence.mjs).
  */
 
+import { toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import {
   isSyntheticGarbageTitle,
   CORRUPTED_OBJECT_STRING_RE
 } from '../../domain/pin-intelligence.mjs';
+import {
+  decodeWireTextOnce,
+  isWireDecoded,
+  markWireDecoded,
+  sanitizeDestinationUrl,
+  sanitizeHttpUrl
+} from '../../domain/wire-sanitizer.mjs';
 
 export const fastParseIsoDateMs = (val) => {
   if (!val) return NaN;
@@ -77,12 +85,19 @@ export function extractCleanAnnotations(raw) {
   if (!Array.isArray(arr)) return [];
   if (cleanAnnotationsCache.has(arr)) return cleanAnnotationsCache.get(arr);
   if (arr.length === 0) return [];
+  const arrDecoded = isWireDecoded(raw) || isWireDecoded(arr);
   if (typeof arr[0] === 'object' && arr[0]?.norm && arr[0]?.display) {
-    const filtered = arr.filter((entry) => {
-      const disp = String(entry?.display || '').trim();
-      const norm = String(entry?.norm || '').trim().toLowerCase();
-      return disp.length >= 2 && norm.length >= 2 && !CORRUPTED_OBJECT_STRING_RE.test(disp) && !CORRUPTED_OBJECT_STRING_RE.test(norm) && norm !== 'object object';
-    });
+    const filtered = [];
+    for (let i = 0; i < arr.length; i++) {
+      const entry = arr[i];
+      const itemDec = arrDecoded || isWireDecoded(entry);
+      const disp = decodeWireTextOnce(toSafePrimitiveString(entry?.display), itemDec).trim();
+      const norm = decodeWireTextOnce(toSafePrimitiveString(entry?.norm), itemDec).trim().toLowerCase();
+      if (disp.length >= 2 && norm.length >= 2 && !CORRUPTED_OBJECT_STRING_RE.test(disp) && !CORRUPTED_OBJECT_STRING_RE.test(norm) && norm !== 'object object') {
+        filtered.push(markWireDecoded({ norm, display: disp }));
+      }
+    }
+    markWireDecoded(filtered);
     cleanAnnotationsCache.set(arr, filtered);
     if (typeof raw === 'object' && raw !== arr) cleanAnnotationsCache.set(raw, filtered);
     return filtered;
@@ -91,9 +106,10 @@ export function extractCleanAnnotations(raw) {
   const result = [];
   for (let i = 0; i < arr.length; i++) {
     const item = arr[i];
-    const label = typeof item === 'string'
-      ? item.trim()
-      : String(item?.display || item?.name || item?.tag || item?.label || item?.display_label || item?.term || item?.norm || '').trim();
+    const rawLabel = typeof item === 'string'
+      ? item
+      : toSafePrimitiveString(item?.display || item?.name || item?.tag || item?.label || item?.display_label || item?.term || item?.norm || '');
+    const label = decodeWireTextOnce(rawLabel, arrDecoded || isWireDecoded(item)).trim();
     if (!label || label.length < 2 || CORRUPTED_OBJECT_STRING_RE.test(label)) continue;
     const norm = label.toLowerCase().replace(/\s+/g, ' ');
     if (!norm || norm.length < 2 || norm === 'object object') continue;
@@ -102,9 +118,10 @@ export function extractCleanAnnotations(raw) {
       if (result[j].norm === norm) { duplicate = true; break; }
     }
     if (!duplicate) {
-      result.push({ norm, display: label });
+      result.push(markWireDecoded({ norm, display: label }));
     }
   }
+  markWireDecoded(result);
   cleanAnnotationsCache.set(arr, result);
   if (typeof raw === 'object' && raw !== arr) cleanAnnotationsCache.set(raw, result);
   return result;
@@ -250,16 +267,24 @@ export function mergePinIntoMap(pinMap, row, sourceTag, keywordFoldersMap = null
     ? row.is_hydrated
     : (typeof row.db_is_hydrated === 'boolean' ? row.db_is_hydrated : null);
 
+  const alreadyDecoded = isWireDecoded(row);
+  const cleanTitle = decodeWireTextOnce(row.title || '', alreadyDecoded);
+  const cleanDestUrl = alreadyDecoded ? toSafePrimitiveString(row.destination_url || row.link || '') : (sanitizeDestinationUrl(toSafePrimitiveString(row.destination_url || row.link || '')) || '');
+  const cleanImgUrl = alreadyDecoded ? toSafePrimitiveString(row.image_url || '') : (sanitizeHttpUrl(toSafePrimitiveString(row.image_url || ''), { allowRelative: false }) || '');
+  const cleanBoardName = decodeWireTextOnce(row.board_name || '', alreadyDecoded);
+  const cleanDesc = decodeWireTextOnce(row.description || '', alreadyDecoded);
+  const cleanAlt = decodeWireTextOnce(row.alt_text || '', alreadyDecoded);
+
   let p = pinMap.get(pid);
   if (!p) {
-    p = {
+    p = markWireDecoded({
       pin_id: pid,
-      title: row.title || '',
+      title: cleanTitle,
       domain: row.domain || '',
-      destination_url: row.destination_url || row.link || '',
-      image_url: row.image_url || '',
+      destination_url: cleanDestUrl,
+      image_url: cleanImgUrl,
       creator_username: row.creator_username || row.account_username || '',
-      board_name: row.board_name || '',
+      board_name: cleanBoardName,
       dominant_color: row.dominant_color || '#888888',
       save_count: rowSaves,
       repin_count: rowRepins,
@@ -271,8 +296,8 @@ export function mergePinIntoMap(pinMap, row, sourceTag, keywordFoldersMap = null
       gains_10d: rowGains10d,
       gains_15d: rowGains15d,
       url_global_saves: rowUrlGlobalSaves,
-      description: row.description || '',
-      alt_text: row.alt_text || '',
+      description: cleanDesc,
+      alt_text: cleanAlt,
       cleanAnnotations: rowCleanAnns || [],
       created_at_pinterest: row.created_at_pinterest || null,
       creation_method: row.creation_method || 'pinterest_platform',
@@ -283,7 +308,7 @@ export function mergePinIntoMap(pinMap, row, sourceTag, keywordFoldersMap = null
       db_is_hydrated: rowHydrated,
       best_rank: safeNullableNum(row.rank_position) ?? safeNullableNum(row.last_known_rank),
       best_prev_rank: safeNullableNum(row.prev_rank_position)
-    };
+    });
     pinMap.set(pid, p);
   } else {
     if (!p.sources.includes(sourceTag)) {
@@ -309,21 +334,21 @@ export function mergePinIntoMap(pinMap, row, sourceTag, keywordFoldersMap = null
     if (rowUrlGlobalSaves > p.url_global_saves) p.url_global_saves = rowUrlGlobalSaves;
 
     // Prefer longest, non-empty, non-synthetic title
-    if ((!p.title || isSyntheticGarbageTitle(p.title)) && row.title && !isSyntheticGarbageTitle(row.title)) {
-      p.title = row.title;
-    } else if (row.title && !isSyntheticGarbageTitle(row.title) && row.title.length > (p.title || '').length) {
-      p.title = row.title;
+    if ((!p.title || isSyntheticGarbageTitle(p.title)) && cleanTitle && !isSyntheticGarbageTitle(cleanTitle)) {
+      p.title = cleanTitle;
+    } else if (cleanTitle && !isSyntheticGarbageTitle(cleanTitle) && cleanTitle.length > (p.title || '').length) {
+      p.title = cleanTitle;
     }
 
-    if (!p.image_url && row.image_url) p.image_url = row.image_url;
+    if (!p.image_url && cleanImgUrl) p.image_url = cleanImgUrl;
     if (!p.domain && row.domain) p.domain = row.domain;
-    if (!p.destination_url && row.destination_url) p.destination_url = row.destination_url;
+    if (!p.destination_url && cleanDestUrl) p.destination_url = cleanDestUrl;
     if (!p.creator_username && row.creator_username) p.creator_username = row.creator_username;
-    if (!p.board_name && row.board_name) p.board_name = row.board_name;
-    if (!p.description && row.description) p.description = row.description;
-    else if (row.description && row.description.length > (p.description || '').length) p.description = row.description;
-    if (!p.alt_text && row.alt_text) p.alt_text = row.alt_text;
-    else if (row.alt_text && row.alt_text.length > (p.alt_text || '').length) p.alt_text = row.alt_text;
+    if (!p.board_name && cleanBoardName) p.board_name = cleanBoardName;
+    if (!p.description && cleanDesc) p.description = cleanDesc;
+    else if (cleanDesc && cleanDesc.length > (p.description || '').length) p.description = cleanDesc;
+    if (!p.alt_text && cleanAlt) p.alt_text = cleanAlt;
+    else if (cleanAlt && cleanAlt.length > (p.alt_text || '').length) p.alt_text = cleanAlt;
 
     if (p.dominant_color === '#888888' && row.dominant_color && row.dominant_color !== '#888888') {
       p.dominant_color = row.dominant_color;
@@ -365,7 +390,9 @@ export function mergePinIntoMap(pinMap, row, sourceTag, keywordFoldersMap = null
           if (p.folderList[fi].folder_id === fid) { seenFolder = true; break; }
         }
         if (!seenFolder) {
-          p.folderList.push(f);
+          p.folderList.push(f && typeof f === 'object'
+            ? markWireDecoded({ ...f, folder_name: decodeWireTextOnce(f.folder_name || '', alreadyDecoded || isWireDecoded(f)) })
+            : f);
         }
       }
     }
@@ -381,16 +408,18 @@ export function mergePinIntoMap(pinMap, row, sourceTag, keywordFoldersMap = null
     }
     const rp = safeNullableNum(row.rank_position) ?? safeNullableNum(row.last_known_rank);
     const prp = safeNullableNum(row.prev_rank_position);
-    const folderName = (fList && fList.length > 0) ? (fList[0]?.folder_name || '') : '';
+    const rawFolderName = (fList && fList.length > 0) ? (fList[0]?.folder_name || '') : '';
+    const folderName = decodeWireTextOnce(rawFolderName, alreadyDecoded || isWireDecoded(fList?.[0]));
+    const cleanKwText = decodeWireTextOnce(row.keyword_text || '', alreadyDecoded);
     if (!existingKw) {
-      p.keywords.push({
+      p.keywords.push(markWireDecoded({
         keyword_id: kid,
-        keyword_text: row.keyword_text || '',
+        keyword_text: cleanKwText,
         keyword_category: row.keyword_category || 'General',
         rank_position: rp,
         prev_rank_position: prp,
         folder_name: folderName
-      });
+      }));
     } else if (!existingKw.folder_name && folderName) {
       existingKw.folder_name = folderName;
     }

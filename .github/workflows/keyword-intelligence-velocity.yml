@@ -188,6 +188,7 @@ jobs:
           KEYWORD_ID: ${{ matrix.keyword_id }}
           KEYWORD_IDS: ${{ matrix.keyword_ids || '' }}
           ALL_KEYWORD_IDS: ${{ matrix.all_keyword_ids || '' }}
+          ALL_SERP_KEYWORD_IDS: ${{ matrix.all_serp_keyword_ids || '' }}
           FOLDER_ID: ${{ matrix.folder_id }}
           WORKER_INDEX: ${{ matrix.worker_index }}
           WORKER_TOTAL: ${{ matrix.worker_total }}

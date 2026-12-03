@@ -17,8 +17,10 @@ import { CANONICAL_FINGERPRINT } from '../core/pinterest/client.mjs';
 import { formatAuthSessionCookie } from '../modules/newborn/cookie-router.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
+  VALID_WATCHLIST_SWEEP_INTERVALS,
   parsePositiveWorkspaceId,
   buildWorkspaceCookieHeader,
+  buildRelatedPinsStatus,
   listWorkspaces,
   getWorkspaceById,
   createWorkspace,
@@ -173,15 +175,26 @@ export async function workspacesRoutesPlugin(app) {
     const numericWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0
       ? Number(workspaceId)
       : DEFAULT_WORKSPACE_ID;
+    const relatedPinsStatus = rawSettings?.related_pins_status || buildRelatedPinsStatus(rawSettings?.pin_graph_rules);
+    const sweepIntervalDays = Number(rawSettings?.watchlist_sweep_interval_days ?? 7);
     const settings = rawSettings && typeof rawSettings === 'object'
       ? {
         ...rawSettings,
         workspace_id: Number.isInteger(Number(rawSettings.workspace_id)) && Number(rawSettings.workspace_id) > 0
           ? Number(rawSettings.workspace_id)
-          : numericWid
+          : numericWid,
+        watchlist_sweep_interval_days: sweepIntervalDays,
+        related_pins_status: relatedPinsStatus
       }
       : rawSettings;
-    return jsonResponse({ success: true, workspace_id: numericWid, settings }, 200, -1);
+    return jsonResponse({
+      success: true,
+      workspace_id: numericWid,
+      watchlist_sweep_interval_days: sweepIntervalDays,
+      related_pins_status: relatedPinsStatus,
+      valid_watchlist_sweep_intervals: VALID_WATCHLIST_SWEEP_INTERVALS,
+      settings
+    }, 200, -1);
   });
 
   // 3B. PUT / PATCH / POST /api/workspaces/settings
@@ -189,9 +202,30 @@ export async function workspacesRoutesPlugin(app) {
     const { sql, workspaceId } = request.paeApi;
     reply.header('Cache-Control', 'private, no-store, no-cache, must-revalidate');
     const body = await request.json().catch(() => ({}));
-    const settings = await updateWorkspaceSettings(sql, workspaceId, body);
+    if (body.default_serp_top_n !== undefined && body.default_serp_top_n !== null && body.default_serp_top_n !== '') {
+      if (!parsePositiveWorkspaceId(body.default_serp_top_n)) {
+        return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer default_serp_top_n is required.' }, 400, -1);
+      }
+    }
+    const rawSaved = await updateWorkspaceSettings(sql, workspaceId, body);
+    const relatedPinsStatus = rawSaved?.related_pins_status || buildRelatedPinsStatus(rawSaved?.pin_graph_rules);
+    const sweepIntervalDays = Number(rawSaved?.watchlist_sweep_interval_days ?? 7);
+    const settings = rawSaved && typeof rawSaved === 'object'
+      ? {
+        ...rawSaved,
+        watchlist_sweep_interval_days: sweepIntervalDays,
+        related_pins_status: relatedPinsStatus
+      }
+      : rawSaved;
     await invalidateEdgeCache(`ws:${workspaceId}:`);
-    return jsonResponse({ success: true, workspace_id: workspaceId, settings }, 200, -1);
+    return jsonResponse({
+      success: true,
+      workspace_id: workspaceId,
+      watchlist_sweep_interval_days: sweepIntervalDays,
+      related_pins_status: relatedPinsStatus,
+      valid_watchlist_sweep_intervals: VALID_WATCHLIST_SWEEP_INTERVALS,
+      settings
+    }, 200, -1);
   }
   app.put('/api/workspaces/settings', handleSettingsWrite);
   app.patch('/api/workspaces/settings', handleSettingsWrite);
@@ -267,7 +301,9 @@ export async function workspacesRoutesPlugin(app) {
     reply.header('Cache-Control', 'private, no-store, no-cache, must-revalidate');
     try {
       const body = await request.json().catch(() => ({}));
-      const rawCookie = String(body?.cookie ?? body?.raw_cookie ?? body?.pinterest_cookie ?? '').trim();
+      const rawCookieVal = body?.cookie ?? body?.raw_cookie ?? body?.pinterest_cookie;
+      if (rawCookieVal !== undefined && rawCookieVal !== null && typeof rawCookieVal !== 'string') return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'cookie must be a string.' }, 400);
+      const rawCookie = String(rawCookieVal ?? '').trim();
       const wsStatus = await saveWorkspaceCookie(sql, workspaceId, rawCookie, { env });
       const hasCookie = Boolean(wsStatus?.has_cookie);
       await Promise.all([
@@ -390,33 +426,31 @@ export async function workspacesRoutesPlugin(app) {
     settings: 'GET, POST, PUT, PATCH',
     cookie: 'GET, POST, PUT, DELETE'
   };
+  const resolveWorkspacePathId = (rawParam) => {
+    const rawId = String(rawParam || '');
+    const staticAllow = STATIC_WORKSPACE_SUBPATH_ALLOW[rawId.toLowerCase()];
+    if (staticAllow) return { response: methodNotAllowedResponse(staticAllow) };
+    const id = parsePositiveWorkspaceId(rawId);
+    if (!id) return { response: jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer workspace id is required.' }, 400) };
+    return { id };
+  };
 
   app.get('/api/workspaces/:id', async (request) => {
     const { sql } = request.paeApi;
-    const rawId = String(request.params?.id || '');
-    const staticAllow = STATIC_WORKSPACE_SUBPATH_ALLOW[rawId.toLowerCase()];
-    if (staticAllow) return methodNotAllowedResponse(staticAllow);
-    if (!/^\d+$/.test(rawId)) {
-      return jsonResponse({ success: false, error: 'NOT_FOUND', message: `Endpoint '/api/workspaces/${rawId}' not found on pin-arbitrage-engine API.` }, 404);
-    }
-    const targetId = Number(rawId);
-    const ws = await getWorkspaceById(sql, targetId);
-    if (!ws) return jsonResponse({ success: false, error: 'NOT_FOUND', message: `Workspace ${targetId} not found.` }, 404);
+    const resolved = resolveWorkspacePathId(request.params?.id);
+    if (resolved.response) return resolved.response;
+    const ws = await getWorkspaceById(sql, resolved.id);
+    if (!ws) return jsonResponse({ success: false, error: 'NOT_FOUND', message: `Workspace ${resolved.id} not found.` }, 404);
     return jsonResponse({ success: true, workspace: ws });
   });
 
   async function handleWorkspaceUpdate(request) {
     const { sql } = request.paeApi;
-    const rawId = String(request.params?.id || '');
-    const staticAllow = STATIC_WORKSPACE_SUBPATH_ALLOW[rawId.toLowerCase()];
-    if (staticAllow) return methodNotAllowedResponse(staticAllow);
-    if (!/^\d+$/.test(rawId)) {
-      return jsonResponse({ success: false, error: 'NOT_FOUND', message: `Endpoint '/api/workspaces/${rawId}' not found on pin-arbitrage-engine API.` }, 404);
-    }
-    const targetId = Number(rawId);
+    const resolved = resolveWorkspacePathId(request.params?.id);
+    if (resolved.response) return resolved.response;
     const body = await request.json().catch(() => ({}));
-    const updated = await updateWorkspace(sql, targetId, { name: body.name, icon: body.icon });
-    if (!updated) return jsonResponse({ success: false, error: 'NOT_FOUND', message: `Workspace ${targetId} not found.` }, 404);
+    const updated = await updateWorkspace(sql, resolved.id, { name: body.name, icon: body.icon });
+    if (!updated) return jsonResponse({ success: false, error: 'NOT_FOUND', message: `Workspace ${resolved.id} not found.` }, 404);
     await invalidateEdgeCache('workspaces');
     return jsonResponse({ success: true, workspace: updated });
   }
@@ -425,13 +459,9 @@ export async function workspacesRoutesPlugin(app) {
 
   app.delete('/api/workspaces/:id', async (request, reply) => {
     const { sql, workspaceId } = request.paeApi;
-    const rawId = String(request.params?.id || '');
-    const staticAllow = STATIC_WORKSPACE_SUBPATH_ALLOW[rawId.toLowerCase()];
-    if (staticAllow) return methodNotAllowedResponse(staticAllow);
-    if (!/^\d+$/.test(rawId)) {
-      return jsonResponse({ success: false, error: 'NOT_FOUND', message: `Endpoint '/api/workspaces/${rawId}' not found on pin-arbitrage-engine API.` }, 404);
-    }
-    const targetId = Number(rawId);
+    const resolved = resolveWorkspacePathId(request.params?.id);
+    if (resolved.response) return resolved.response;
+    const targetId = resolved.id;
     const deleted = await deleteWorkspace(sql, targetId);
     if (!deleted) return jsonResponse({ success: false, error: 'NOT_FOUND', message: `Workspace ${targetId} not found.` }, 404);
     if (targetId === workspaceId) {

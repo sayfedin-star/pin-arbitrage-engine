@@ -12,28 +12,30 @@ import {
   listKeywords,
   addKeyword,
   resolveKeywordBySlug,
-  crawlKeywordSERP,
-  updateKeywordSettings,
-  ignoreAndRemoveSerpPin
+  crawlKeywordSERP
 } from '../modules/keywords/service.mjs';
+import { runModularKeywordIntake } from '../modules/keywords/intake-orchestrator.mjs';
 import { invalidateFolderCache, invalidateGlobalPulseCache } from '../lib/cache-registry.mjs';
+import { isCampaignFolderMetadataPaused } from '../lib/sql-guards.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
   assertFolderInWorkspace,
   resolveActivePinterestCookie
 } from '../modules/workspaces/context.mjs';
-import { dispatchGitHubWorkflow, resolveGitHubAuth } from '../http/github-workflow.mjs';
+import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.mjs';
+import { dispatchGitHubWorkflow, resolveGitHubAuth, validateWorkflowChoiceInputs } from '../http/github-workflow.mjs';
 import {
   jsonResponse,
   clampLimit,
-  isValidPinId,
+  checkPinterestCircuitBreaker,
+  sendPinterestCircuitBreakerResponse,
   buildCanonicalCacheKey,
   getCachedOrFetch,
   invalidateEdgeCache,
   safeWaitUntil,
-  tripPinterestCircuitBreaker,
-  redactSecrets
+  tripPinterestCircuitBreaker
 } from '../http/security-and-response.mjs';
+import { registerKeywordMutationSubroutes } from './keywords-mutation-routes.mjs';
 
 async function invalidateKeywordMutationCaches(workspaceId, extraKeys = []) {
   await Promise.all([
@@ -44,7 +46,20 @@ async function invalidateKeywordMutationCaches(workspaceId, extraKeys = []) {
   invalidateGlobalPulseCache(workspaceId).catch(() => {});
 }
 
-function handleKeywordScopedErr(err) {
+function handleKeywordScopedErr(err, reply = null) {
+  if (err?.status === 429 && err?.code === 'PINTEREST_RATE_LIMITED') {
+    return sendPinterestCircuitBreakerResponse({
+      remaining_seconds: err.retryAfter,
+      reason: err.reason
+    }, reply);
+  }
+  if (err?.status === 503) {
+    return jsonResponse({
+      success: false,
+      error: err.code || 'GITHUB_TOKEN_MISSING',
+      message: err.message
+    }, 503);
+  }
   if (err?.status === 404 || err?.status === 400 || err?.status === 409) {
     return jsonResponse({
       success: false,
@@ -67,9 +82,8 @@ export async function keywordsCrudRoutesPlugin(app) {
 
     let folderId = null;
     if (rawFolderId !== null && String(rawFolderId).trim() !== '') {
-      const trimmedFolder = String(rawFolderId).trim();
-      const parsedFolder = Number(trimmedFolder);
-      if (!/^\d+$/.test(trimmedFolder) || !Number.isSafeInteger(parsedFolder) || parsedFolder <= 0) {
+      const parsedFolder = parseStrictPositiveInt(rawFolderId);
+      if (!parsedFolder) {
         return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer folder_id is required' }, 400);
       }
       folderId = parsedFolder;
@@ -111,13 +125,24 @@ export async function keywordsCrudRoutesPlugin(app) {
   app.post('/api/keywords', async (request) => {
     const { sql, workspaceId } = request.paeApi;
     const body = await request.json().catch(() => ({}));
-    const row = await addKeyword(sql, body, { workspaceId });
-    await invalidateKeywordMutationCaches(workspaceId);
+    const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
+    let row;
+    try {
+      row = await addKeyword(sql, body, {
+        workspaceId: numericWid,
+        folderId: body?.folder_id ?? body?.folderId ?? null,
+        requireWorkspaceOwnership: numericWid > DEFAULT_WORKSPACE_ID,
+        autoLinkDefaultFolder: true
+      });
+    } catch (err) {
+      return handleKeywordScopedErr(err);
+    }
+    await invalidateKeywordMutationCaches(numericWid);
     return jsonResponse({ success: true, keyword: row });
   });
 
-  // 3. POST /api/keywords/sync
-  app.post('/api/keywords/sync', async (request) => {
+  // 2B. POST /api/keywords/intake (Modular Keyword Intake + 4-Source Expansion + Optional SERP/Newborn/Related Pins)
+  app.post('/api/keywords/intake', async (request, reply) => {
     const { sql, workspaceId, env, ctx } = request.paeApi;
     const body = await request.json().catch(() => ({}));
     if (body && typeof body === 'object' && !Array.isArray(body) && Object.prototype.hasOwnProperty.call(body, 'cookie')) {
@@ -126,51 +151,267 @@ export async function keywordsCrudRoutesPlugin(app) {
         message: 'Raw cookies cannot be passed in request payloads. Configure cookies in Workspace Settings.'
       }, 400);
     }
-    let keywordId = Number(body.keyword_id || body.id);
+    try {
+      const result = await runModularKeywordIntake(sql, { ...body, workspaceId, env, ctx });
+      await invalidateKeywordMutationCaches(workspaceId);
+      return jsonResponse(result);
+    } catch (err) {
+      return handleKeywordScopedErr(err, reply);
+    }
+  });
+
+  // 3. POST /api/keywords/sync
+  app.post('/api/keywords/sync', async (request, reply) => {
+    const { sql, workspaceId, env, ctx } = request.paeApi;
+    const body = await request.json().catch(() => ({}));
+    if (body && typeof body === 'object' && !Array.isArray(body) && Object.prototype.hasOwnProperty.call(body, 'cookie')) {
+      return jsonResponse({
+        success: false, error: 'CLIENT_COOKIE_FORBIDDEN',
+        message: 'Raw cookies cannot be passed in request payloads. Configure cookies in Workspace Settings.'
+      }, 400);
+    }
+
+    // Pre-flight 1: validate crawl_scope before any DB write or keyword auto-creation
+    const primStr = (v) => (typeof v === 'string' || typeof v === 'number' ? String(v) : '');
+    if (body.crawl_scope !== undefined && body.crawl_scope !== null && (typeof body.crawl_scope !== 'string' || !body.crawl_scope.trim())) {
+      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Invalid crawl_scope.' }, 400);
+    }
+    const crawlScope = (body.crawl_scope ? body.crawl_scope.trim() : '') || 'all_pins';
+    const scopeCheck = validateWorkflowChoiceInputs('keyword-intelligence-velocity.yml', { crawl_scope: crawlScope });
+    if (!scopeCheck.ok) {
+      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: scopeCheck.message }, 400);
+    }
+
+    // Pre-flight 2: validate non-empty keyword_id / id
+    const rawKeywordId = body.keyword_id !== undefined ? body.keyword_id : body.id;
+    let keywordId = null;
+    if (rawKeywordId !== undefined && rawKeywordId !== null && rawKeywordId !== '') {
+      keywordId = parseStrictPositiveInt(rawKeywordId);
+      if (!keywordId) {
+        return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer keyword_id is required' }, 400);
+      }
+    }
+
+    // Pre-flight 3: validate non-empty folder_id / folderId & enforce ownership
+    const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
+    const rawFolderId = body.folder_id !== undefined ? body.folder_id : body.folderId;
+    let explicitFolderId = null;
+    let folderRow = null;
+    if (rawFolderId !== undefined && rawFolderId !== null && rawFolderId !== '') {
+      explicitFolderId = parseStrictPositiveInt(rawFolderId);
+      if (!explicitFolderId) {
+        return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer folder_id is required' }, 400);
+      }
+      try {
+        folderRow = await assertFolderInWorkspace(sql, explicitFolderId, numericWid);
+      } catch (err) {
+        return handleKeywordScopedErr(err);
+      }
+    }
+
+    // Pre-flight 4: enforce explicit campaign folder pause/disabled gates BEFORE resolveKeywordBySlug auto-creation
+    if (folderRow && !body.force && folderRow.serp_crawl_enabled === false) {
+      return jsonResponse({
+        success: false,
+        error: 'CAMPAIGN_SERP_CRAWL_DISABLED',
+        message: 'SERP crawling is disabled for this campaign folder.'
+      }, 409);
+    }
+    if (folderRow && !body.force && isCampaignFolderMetadataPaused(folderRow.metadata)) {
+      return jsonResponse({
+        success: false,
+        error: 'FOLDER_CRAWLING_PAUSED',
+        message: 'Crawling is paused or fleet ingestion is blocked for this campaign folder.'
+      }, 409);
+    }
+
+    // Pre-flight 5: resolve existing keyword (read-only first) and assert ownership / pause / fleet auth BEFORE any auto-create
+    const rawExec = body?.execution_mode ?? body?.executionMode;
+    if (rawExec !== undefined && rawExec !== null && typeof rawExec !== 'string') {
+      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'execution_mode must be a string.' }, 400);
+    }
+    const execMode = (rawExec || 'fleet').trim().toLowerCase();
     const slug = body.slug || body.keyword;
     let resolvedKw = null;
     try {
-      if (!keywordId && slug) {
-        resolvedKw = await resolveKeywordBySlug(sql, slug, true, { workspaceId, folderId: body.folder_id || null });
+      if (keywordId) {
+        await assertKeywordInWorkspace(sql, keywordId, numericWid);
+      } else if (slug) {
+        resolvedKw = await resolveKeywordBySlug(sql, slug, false, { workspaceId: numericWid, folderId: explicitFolderId });
+        if (!resolvedKw) {
+          if (!folderRow) {
+            const [defaultFolder] = await sql`
+              SELECT id, serp_crawl_enabled, metadata
+              FROM keyword_folders
+              WHERE workspace_id = ${numericWid}
+              ORDER BY id ASC
+              LIMIT 1;
+            `;
+            if (!defaultFolder && numericWid > DEFAULT_WORKSPACE_ID) {
+              return jsonResponse({
+                success: false,
+                error: 'BAD_REQUEST',
+                message: 'Create a campaign folder in this workspace (or pass folder_id) before syncing a new keyword.'
+              }, 400);
+            }
+            if (defaultFolder && !body.force && defaultFolder.serp_crawl_enabled === false) {
+              return jsonResponse({
+                success: false,
+                error: 'CAMPAIGN_SERP_CRAWL_DISABLED',
+                message: 'SERP crawling is disabled for this campaign folder.'
+              }, 409);
+            }
+            if (defaultFolder && !body.force && isCampaignFolderMetadataPaused(defaultFolder.metadata)) {
+              return jsonResponse({
+                success: false,
+                error: 'FOLDER_CRAWLING_PAUSED',
+                message: 'Crawling is paused or fleet ingestion is blocked for this campaign folder.'
+              }, 409);
+            }
+          }
+          if (execMode !== 'direct' && !resolveGitHubAuth(env, { allowPat: true }).token) {
+            return jsonResponse({
+              success: false,
+              error: 'GITHUB_TOKEN_MISSING',
+              message: 'Fleet execution mode requires GITHUB_TOKEN or GITHUB_PAT to be configured on the server.'
+            }, 503);
+          }
+          resolvedKw = await resolveKeywordBySlug(sql, slug, true, { workspaceId: numericWid, folderId: explicitFolderId });
+        }
         if (resolvedKw) keywordId = Number(resolvedKw.id);
+        if (!keywordId) return jsonResponse({ error: 'keyword_id or slug is required' }, 400);
+        await assertKeywordInWorkspace(sql, keywordId, numericWid);
+      } else {
+        return jsonResponse({ error: 'keyword_id or slug is required' }, 400);
       }
-      if (!keywordId) return jsonResponse({ error: 'keyword_id or slug is required' }, 400);
-      await assertKeywordInWorkspace(sql, keywordId, workspaceId);
     } catch (err) {
       return handleKeywordScopedErr(err);
     }
+    if (!folderRow && !body.force) {
+      const linkedFolders = await sql`
+        SELECT kf.id, kf.serp_crawl_enabled, kf.metadata
+        FROM keyword_folder_items kfi
+        JOIN keyword_folders kf ON kf.id = kfi.folder_id
+        WHERE kfi.keyword_id = ${keywordId}
+          AND kf.workspace_id = ${numericWid};
+      `;
+      if (Array.isArray(linkedFolders) && linkedFolders.length > 0) {
+        const hasRunnable = linkedFolders.some((f) => f && f.serp_crawl_enabled !== false && !isCampaignFolderMetadataPaused(f.metadata));
+        if (!hasRunnable) {
+          const allDisabled = linkedFolders.every((f) => f && f.serp_crawl_enabled === false);
+          return jsonResponse({
+            success: false,
+            error: allDisabled ? 'CAMPAIGN_SERP_CRAWL_DISABLED' : 'FOLDER_CRAWLING_PAUSED',
+            message: allDisabled
+              ? 'SERP crawling is disabled for all campaign folders linked to this keyword.'
+              : 'Crawling is paused or fleet ingestion is blocked for all campaign folders linked to this keyword.'
+          }, 409);
+        }
+      }
+    }
 
-    const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
+    if (execMode !== 'direct') {
+      const { token } = resolveGitHubAuth(env, { allowPat: true });
+      if (!token) {
+        return jsonResponse({
+          success: false,
+          error: 'GITHUB_TOKEN_MISSING',
+          message: 'Fleet execution mode requires GITHUB_TOKEN or GITHUB_PAT to be configured on the server.'
+        }, 503);
+      }
+      if (!resolvedKw) {
+        const kwRows = await sql`SELECT id, keyword, target_pin_count FROM tracked_keywords WHERE id = ${keywordId} LIMIT 1;`;
+        resolvedKw = kwRows?.[0] || null;
+      }
+      const targetKw = primStr(body.target_keyword || body.keyword || resolvedKw?.keyword || slug).trim();
+      const rawDispatchMax = body.max_serp_pins ?? body.max_pins ?? folderRow?.serp_top_n ?? resolvedKw?.target_pin_count ?? '';
+      const dRes = await dispatchGitHubWorkflow(env, {
+        workflowFile: 'keyword-intelligence-velocity.yml',
+        allowPat: true,
+        timeoutMs: 10000,
+        inputs: {
+          target_keyword: targetKw,
+          ...(folderRow ? { folder_id: String(folderRow.id) } : {}),
+          workspace_id: String(numericWid),
+          crawl_scope: crawlScope,
+          max_pins: primStr(rawDispatchMax).trim(),
+          enable_serp_harvest: 'true'
+        }
+      });
+      if (!dRes?.ok) {
+        return jsonResponse({
+          success: false,
+          error: dRes?.error || 'DISPATCH_FAILED',
+          message: dRes?.error || 'Failed to dispatch keyword-intelligence-velocity.yml'
+        }, dRes?.status || 502);
+      }
+      await invalidateKeywordMutationCaches(workspaceId);
+      return jsonResponse({
+        success: true,
+        accepted: true,
+        queued: true,
+        dispatched: true,
+        execution_mode: 'fleet',
+        keyword_id: keywordId,
+        keyword: targetKw
+      }, 202);
+    }
+
+    const cb = await checkPinterestCircuitBreaker(env);
+    if (cb?.active) {
+      if (reply && typeof reply.header === 'function') {
+        reply.header('Retry-After', String(cb.remaining_seconds));
+        reply.header('X-Circuit-Breaker', 'OPEN');
+      }
+      return jsonResponse({
+        success: false,
+        error: 'PINTEREST_RATE_LIMITED',
+        message: `Pinterest rate-limit circuit breaker is active. Operations cooling down for ${cb.remaining_seconds}s.`,
+        retry_after: cb.remaining_seconds,
+        reason: cb.reason
+      }, 429, 0);
+    }
+
     const activeCookie = await resolveActivePinterestCookie(sql, { workspaceId: numericWid, env }).catch(() => ({ rawCookie: '' }));
     const hasExplicitPages = body.crawl_pages !== undefined || body.max_pages !== undefined;
-    const crawlPages = hasExplicitPages ? Math.max(1, Math.min(40, Number(body.crawl_pages || body.max_pages) || 2)) : undefined;
+    const rawPagesVal = body.crawl_pages ?? body.max_pages;
+    const crawlPages = hasExplicitPages ? Math.max(1, Math.min(40, ((typeof rawPagesVal === 'number' || typeof rawPagesVal === 'string') && Number(rawPagesVal)) || 2)) : undefined;
     const maxPins = body.max_pins ?? body.max_serp_pins;
 
     const res = await crawlKeywordSERP(sql, keywordId, {
       cookie: activeCookie?.rawCookie || null,
       workspaceId: numericWid,
+      folderId: folderRow ? Number(folderRow.id) : null,
+      folder_serp_top_n: folderRow?.serp_top_n ?? null,
+      folder_pin_graph_rules: folderRow?.pin_graph_rules || {},
+      pin_graph_rules: body.pin_graph_rules || {},
+      enable_related_pins: Boolean(body.enable_related_pins),
+      capsule_mode: body.capsule_mode === 'raw_capsule' ? 'raw_capsule' : 'smart_compound',
       disableGlobalCookieFallback: numericWid !== DEFAULT_WORKSPACE_ID,
       force: Boolean(body.force),
       ...(crawlPages !== undefined ? { crawl_pages: crawlPages } : {}),
       ...(maxPins !== undefined && maxPins !== null && maxPins !== '' ? { max_pins: maxPins } : {}),
       skip_top_enrich: true,
-      env
+      env,
+      ctx
     });
 
     if (res?.success) await invalidateKeywordMutationCaches(workspaceId);
 
-    const { token } = resolveGitHubAuth(env);
+    const { token } = resolveGitHubAuth(env, { allowPat: true });
     if (body.dispatch_workflow === true && token && res?.success) {
       const targetKw = res.keyword || body.target_keyword || body.keyword || resolvedKw?.keyword || '';
       const rawDispatchMax = body.max_serp_pins || body.max_pins || resolvedKw?.target_pin_count || '';
       safeWaitUntil(ctx, () => dispatchGitHubWorkflow(env, {
         workflowFile: 'keyword-intelligence-velocity.yml',
+        allowPat: true,
         timeoutMs: 10000,
         inputs: {
           target_keyword: targetKw,
-          crawl_scope: String(body.crawl_scope || 'all_pins'),
-          max_pins: rawDispatchMax ? String(rawDispatchMax) : '',
-          enable_serp_harvest: body.enable_serp_harvest !== undefined ? String(body.enable_serp_harvest) : 'false'
+          workspace_id: String(numericWid),
+          crawl_scope: crawlScope,
+          max_pins: primStr(rawDispatchMax).trim(),
+          enable_serp_harvest: body.enable_serp_harvest !== undefined ? (primStr(body.enable_serp_harvest) || String(Boolean(body.enable_serp_harvest))) : 'false'
         }
       }), 'github_workflow_dispatch');
     }
@@ -194,189 +435,5 @@ export async function keywordsCrudRoutesPlugin(app) {
     });
   });
 
-  // 4. POST /api/keywords/settings
-  app.post('/api/keywords/settings', async (request) => {
-    const { sql, workspaceId } = request.paeApi;
-    const body = await request.json().catch(() => ({}));
-    const keywordId = Number(body.keyword_id);
-    if (!keywordId) return jsonResponse({ error: 'keyword_id is required' }, 400);
-    let updated;
-    try {
-      updated = await updateKeywordSettings(sql, keywordId, body, { workspaceId });
-    } catch (err) {
-      return handleKeywordScopedErr(err);
-    }
-    await Promise.all(['keywords', 'keywords:hub', 'keywords:pins', 'keywords:serp-compare', 'folders'].map((k) => Promise.resolve(invalidateEdgeCache(k)).catch(() => {})));
-    invalidateFolderCache(null, workspaceId);
-    return jsonResponse({ success: true, keyword: updated });
-  });
-
-  // 5. POST /api/keywords/status
-  app.post('/api/keywords/status', async (request) => {
-    const { sql, workspaceId } = request.paeApi;
-    const body = await request.json().catch(() => ({}));
-    const id = Number(body.id || body.keyword_id);
-    const ids = Array.isArray(body.ids) ? body.ids.map(Number).filter(Boolean) : [];
-    const isActive = body.is_active !== undefined ? Boolean(body.is_active) : undefined;
-    const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
-
-    if (ids.length > 0) {
-      const updatedRows = isActive !== undefined
-        ? await sql`
-            UPDATE tracked_keywords tk SET is_active = ${isActive}, updated_at = NOW()
-            WHERE tk.id = ANY(${ids})
-              AND EXISTS (SELECT 1 FROM keyword_folder_items kfi JOIN keyword_folders kf ON kf.id = kfi.folder_id WHERE kfi.keyword_id = tk.id AND kf.workspace_id = ${numericWid})
-              AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi2 JOIN keyword_folders kf2 ON kf2.id = kfi2.folder_id WHERE kfi2.keyword_id = tk.id AND kf2.workspace_id <> ${numericWid})
-            RETURNING tk.id;
-          `
-        : await sql`
-            UPDATE tracked_keywords tk SET is_active = NOT COALESCE(tk.is_active, TRUE), updated_at = NOW()
-            WHERE tk.id = ANY(${ids})
-              AND EXISTS (SELECT 1 FROM keyword_folder_items kfi JOIN keyword_folders kf ON kf.id = kfi.folder_id WHERE kfi.keyword_id = tk.id AND kf.workspace_id = ${numericWid})
-              AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi2 JOIN keyword_folders kf2 ON kf2.id = kfi2.folder_id WHERE kfi2.keyword_id = tk.id AND kf2.workspace_id <> ${numericWid})
-            RETURNING tk.id;
-          `;
-      await Promise.all(['keywords', 'folders', `ws:${numericWid}:search:autocomplete`].map((k) => Promise.resolve(invalidateEdgeCache(k)).catch(() => {})));
-      invalidateFolderCache(null, numericWid);
-      invalidateGlobalPulseCache(numericWid).catch(() => {});
-      return jsonResponse({ success: true, updated_ids: (updatedRows || []).map((r) => Number(r.id)), is_active: isActive });
-    }
-
-    if (!id) return jsonResponse({ error: 'id, keyword_id, or ids array is required' }, 400);
-    let kwOwnership;
-    try {
-      kwOwnership = await assertKeywordInWorkspace(sql, id, numericWid);
-    } catch (err) {
-      return handleKeywordScopedErr(err);
-    }
-    if (Number(kwOwnership?.otherWorkspaceCount || 0) > 0) {
-      return jsonResponse({ success: false, error: 'KEYWORD_SHARED', message: 'Keyword is shared across multiple workspaces and cannot be toggled globally.' }, 409);
-    }
-
-    const [row] = isActive !== undefined
-      ? await sql`
-          UPDATE tracked_keywords tk SET is_active = ${isActive}, updated_at = NOW()
-          WHERE tk.id = ${id}
-            AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi2 JOIN keyword_folders kf2 ON kf2.id = kfi2.folder_id WHERE kfi2.keyword_id = tk.id AND kf2.workspace_id <> ${numericWid})
-          RETURNING tk.*;
-        `
-      : await sql`
-          UPDATE tracked_keywords tk SET is_active = NOT COALESCE(tk.is_active, TRUE), updated_at = NOW()
-          WHERE tk.id = ${id}
-            AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi2 JOIN keyword_folders kf2 ON kf2.id = kfi2.folder_id WHERE kfi2.keyword_id = tk.id AND kf2.workspace_id <> ${numericWid})
-          RETURNING tk.*;
-        `;
-    if (!row) {
-      return jsonResponse({ success: false, error: 'KEYWORD_SHARED', message: 'Keyword is shared across multiple workspaces and cannot be toggled globally.' }, 409);
-    }
-    await invalidateKeywordMutationCaches(numericWid);
-    return jsonResponse({ success: true, keyword: row });
-  });
-
-  // 6. DELETE /api/keywords
-  app.delete('/api/keywords', async (request) => {
-    const { sql, workspaceId, searchParams } = request.paeApi;
-    let id = searchParams.get('id');
-    let keyword = searchParams.get('keyword');
-    let body = {};
-    try {
-      body = await request.json();
-      id = id || body.id || body.keyword_id;
-      keyword = keyword || body.keyword;
-    } catch (_) {}
-
-    const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
-    const ids = Array.isArray(body?.ids) ? body.ids.map(Number).filter((n) => Number.isInteger(n) && n > 0) : [];
-    let targetIds = [];
-    if (ids.length > 0) {
-      targetIds = [...new Set(ids)];
-    } else if (id && Number.isInteger(Number(id)) && Number(id) > 0) {
-      targetIds = [Number(id)];
-    } else if (keyword) {
-      const cleanKeyword = keyword.toLowerCase().trim();
-      const rows = await sql`
-        SELECT tk.id FROM tracked_keywords tk
-        WHERE LOWER(tk.keyword) = ${cleanKeyword}
-          AND EXISTS (SELECT 1 FROM keyword_folder_items kfi JOIN keyword_folders kf ON kf.id = kfi.folder_id WHERE kfi.keyword_id = tk.id AND kf.workspace_id = ${numericWid});
-      `;
-      targetIds = [...new Set(rows.map((r) => Number(r.id)).filter((n) => Number.isInteger(n) && n > 0))];
-    }
-
-    if (targetIds.length === 0) {
-      return jsonResponse({ error: 'id, keyword, or ids array is required to delete tracked keyword' }, 400);
-    }
-
-    const ownedRows = await sql`
-      SELECT DISTINCT kfi.keyword_id AS id
-      FROM keyword_folder_items kfi JOIN keyword_folders kf ON kf.id = kfi.folder_id
-      WHERE kfi.keyword_id = ANY(${targetIds}) AND kf.workspace_id = ${numericWid};
-    `;
-    const ownedIds = [...new Set((ownedRows || []).map((r) => Number(r.id)).filter((n) => Number.isInteger(n) && n > 0))];
-    if (ownedIds.length === 0) {
-      return jsonResponse({ success: false, error: 'NOT_FOUND', message: 'Keyword not found in current workspace' }, 404);
-    }
-
-    const runInTx = async (fn) => (typeof sql?.begin === 'function' ? sql.begin(fn) : fn(sql));
-    let purgedIds = [];
-    try {
-      await runInTx(async (tx) => {
-        await tx`
-          DELETE FROM keyword_folder_items kfi USING keyword_folders kf
-          WHERE kfi.folder_id = kf.id AND kf.workspace_id = ${numericWid} AND kfi.keyword_id = ANY(${ownedIds});
-        `;
-        const remainingRows = await tx`SELECT DISTINCT keyword_id FROM keyword_folder_items WHERE keyword_id = ANY(${ownedIds});`;
-        const sharedSet = new Set((remainingRows || []).map((r) => Number(r.keyword_id)));
-        purgedIds = ownedIds.filter((kid) => !sharedSet.has(kid));
-        if (purgedIds.length > 0) {
-          await tx`DELETE FROM keyword_serp_positions WHERE keyword_id = ANY(${purgedIds});`;
-          await tx`DELETE FROM keyword_ignored_pins WHERE keyword_id = ANY(${purgedIds});`;
-          await tx`DELETE FROM keyword_guided_capsules WHERE keyword_id = ANY(${purgedIds});`;
-          await tx`DELETE FROM tracked_keywords WHERE id = ANY(${purgedIds});`;
-        }
-      });
-    } catch (err) {
-      console.error('[KeywordsRoute.DELETE] atomic keyword delete failed:', err?.message || err);
-      return jsonResponse({ success: false, error: 'KEYWORD_DELETE_FAILED', message: redactSecrets(err?.message || String(err)) }, 500);
-    }
-
-    await invalidateKeywordMutationCaches(numericWid, ['keywords:pin-dossier']);
-    return jsonResponse({ success: true, deleted_ids: ownedIds, purged_ids: purgedIds, unlinked_only: purgedIds.length === 0 });
-  });
-
-  // 7. DELETE /api/keywords/:keywordId/pins/:pinId
-  app.delete('/api/keywords/:keywordId/pins/:pinId', async (request) => {
-    const { sql, workspaceId } = request.paeApi;
-    const keywordId = Number(request.params?.keywordId);
-    const pinId = String(request.params?.pinId || '');
-    if (!keywordId || isNaN(keywordId)) {
-      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid numeric keywordId is required' }, 400);
-    }
-    if (!pinId || !isValidPinId(pinId)) {
-      return jsonResponse({ success: false, error: 'INVALID_PIN_ID', message: 'Valid pinId is required (numeric Snowflake, 10-30 digits)' }, 400);
-    }
-
-    let deletedCount = 0;
-    try {
-      const res = await ignoreAndRemoveSerpPin(sql, { keywordId, pinId, reason: 'manual_user_deletion', workspaceId });
-      deletedCount = Number(res?.deletedCount || 0);
-    } catch (err) {
-      if (err?.status === 409 || err?.code === 'SERP_TOMBSTONE_SHARED') {
-        return jsonResponse({ success: false, error: err?.code || 'SERP_TOMBSTONE_SHARED', message: err.message }, 409);
-      }
-      if (err?.status === 404 || err?.status === 400) {
-        return jsonResponse({ success: false, error: err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST', message: err.message }, err.status);
-      }
-      throw err;
-    }
-
-    await invalidateKeywordMutationCaches(workspaceId, [
-      `pin:dossier?pin_id=${pinId}`,
-      buildCanonicalCacheKey('pin:dossier', { pin_id: pinId, workspace_id: workspaceId }),
-      'keywords:pin-dossier'
-    ]);
-    return jsonResponse({
-      success: true, deleted: deletedCount > 0, keyword_id: keywordId, pin_id: pinId,
-      message: `Pin ${pinId} manually removed and tombstoned for keyword #${keywordId}.`
-    }, 200);
-  });
+  registerKeywordMutationSubroutes(app, { invalidateKeywordMutationCaches, handleKeywordScopedErr });
 }

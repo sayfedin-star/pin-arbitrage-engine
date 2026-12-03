@@ -4,14 +4,13 @@
  * Layer L3 Four-Pillar Atomic Sync (`syncPinAcrossAllFourPillars`).
  * Writes master creative + all 13 canonical UMP columns + 48 telemetry fields +
  * 3-state Day-2 velocity across `universal_master_pins`, `pins_daily_metrics`,
- * `keyword_serp_positions`, and `newborn_candidates`, then returns refreshed dossier.
+ * and `keyword_serp_positions`, then returns refreshed dossier.
  */
 
 import { calculateDailyVelocity, isRepinHydrationJump, detectHydrationJump } from '../../lib/math.mjs';
 import { sanitizeVisualAnnotations } from '../../domain/pin-intelligence.mjs';
 import { normalizeCanonicalCreationMethod } from '../../domain/normalizers.mjs';
 import { fetchUniversalPinDossier } from './dossier-reader.mjs';
-import { jsonbParam } from '../../db/client.mjs';
 import { ingestPinsBatch } from './batch-writer.mjs';
 import { extractCanonicalUmpFields, safeParseIsoTimestamp } from './ingest-normalizer.mjs';
 
@@ -377,42 +376,6 @@ export async function syncPinAcrossAllFourPillars({
       pillar: 'live_sync',
       isLiveSync: true
     });
-
-    // Pillar 4 Bidirectional Sync: keep newborn_candidates aligned on Live Deep Sync
-    const ncVisualArr = cleanLinkedAnnotations.length > 0 ? cleanLinkedAnnotations : syncAnnotations;
-    const hasNcVisual = Array.isArray(ncVisualArr) && ncVisualArr.length > 0;
-    const useNcSavepoint = typeof tx?.unsafe === 'function';
-    try {
-      if (useNcSavepoint) await tx.unsafe('SAVEPOINT sp_sync_newborn_candidate');
-      await tx`
-        UPDATE public.newborn_candidates
-        SET
-          save_count = CASE WHEN ${newSaves}::bigint IS NOT NULL THEN ${newSaves}::bigint ELSE save_count END,
-          repin_count = CASE WHEN ${newRepins}::bigint IS NOT NULL THEN ${newRepins}::bigint ELSE repin_count END,
-          comment_count = CASE WHEN ${newComments}::int IS NOT NULL THEN ${newComments}::int ELSE comment_count END,
-          share_count = CASE WHEN ${newShares}::int IS NOT NULL THEN ${newShares}::int ELSE share_count END,
-          reaction_count = CASE WHEN ${totalReactions}::int IS NOT NULL AND ${totalReactions}::int >= 0 THEN ${totalReactions}::int ELSE reaction_count END,
-          visual_annotations = CASE WHEN ${hasNcVisual} THEN ${jsonbParam(tx, hasNcVisual ? ncVisualArr : [])} ELSE visual_annotations END,
-          raw_creation_method = CASE
-            WHEN NULLIF(btrim(${canonicalSyncMethod}), '') IS NOT NULL
-              AND (raw_creation_method IS NULL OR btrim(raw_creation_method) = ''
-                OR LOWER(btrim(raw_creation_method)) IN ('organic_pin', 'unhydrated_stub', 'pinterest_platform')
-                OR LOWER(btrim(${canonicalSyncMethod})) NOT IN ('pinterest_platform', 'unhydrated_stub'))
-            THEN ${canonicalSyncMethod}
-            ELSE raw_creation_method
-          END,
-          created_at_pinterest = COALESCE(${cleanCreatedAtIso}::timestamptz, created_at_pinterest),
-          is_hydrated = CASE WHEN ${hasExplicitScrapedSaves || newSaves !== null}::boolean THEN TRUE ELSE is_hydrated END,
-          updated_at = NOW()
-        WHERE pin_id = ${cleanPinId};
-      `;
-      if (useNcSavepoint) await tx.unsafe('RELEASE SAVEPOINT sp_sync_newborn_candidate');
-    } catch (ncSyncErr) {
-      if (useNcSavepoint) {
-        try { await tx.unsafe('ROLLBACK TO SAVEPOINT sp_sync_newborn_candidate'); } catch (_) {}
-      }
-      console.warn(`[PinRepository.syncPinAcrossAllFourPillars] Pillar 4 newborn_candidates sync warning for ${cleanPinId}:`, ncSyncErr?.message || ncSyncErr);
-    }
 
     return syncVelocityVal;
   };

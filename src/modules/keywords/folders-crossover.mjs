@@ -10,6 +10,7 @@ import {
   buildFolderCacheKey
 } from '../../lib/cache-registry.mjs';
 import { parsePositiveWorkspaceId } from '../workspaces/context.mjs';
+import { formatFolderRow } from './folders-read.mjs';
 import { buildFolderCrossoverMatrix } from './folders-crossover-builders.mjs';
 
 /**
@@ -132,14 +133,14 @@ async function queryAggregatedFolderPins(sql, fid, wid) {
         ctp.pin_id,
         ARRAY_AGG(DISTINCT ctp.source_type ORDER BY ctp.source_type) AS tracked_sources,
         BOOL_OR(ctp.source_type = 'newborn') AS is_newborn_tracked,
-        MAX(COALESCE(NULLIF(TRIM(ctp.seed_query), ''), NULLIF(TRIM(nc.seed_query), ''))) FILTER (WHERE ctp.source_type = 'newborn') AS newborn_seed_query,
-        MAX(NULLIF(TRIM(ctp.source_ref), '')) FILTER (WHERE ctp.source_type = 'creator') AS creator_source_ref,
+        MAX(COALESCE(NULLIF(TRIM(ctp.seed_query), ''), NULLIF(TRIM(wnp.seed_query), ''))) FILTER (WHERE ctp.source_type = 'newborn') AS newborn_seed_query,
+        NULL::text AS creator_source_ref,
         MAX(NULLIF(TRIM(ctp.source_ref), '')) FILTER (WHERE ctp.source_type = 'related') AS related_source_ref,
         MIN(ctp.added_at) AS tracked_added_at
       FROM campaign_tracked_pins ctp
-      LEFT JOIN newborn_candidates nc
-        ON nc.pin_id = ctp.pin_id
-       AND nc.workspace_id = ctp.workspace_id
+      LEFT JOIN workspace_newborn_pins wnp
+        ON wnp.pin_id = ctp.pin_id
+       AND wnp.workspace_id = ctp.workspace_id
       WHERE ctp.folder_id = ${fid}
         AND ctp.workspace_id = ${wid}
         AND ctp.is_active = TRUE
@@ -222,6 +223,7 @@ async function _executeFolderCrossover(sql, fid, wid) {
     err.status = 404;
     throw err;
   }
+  const safeFolder = formatFolderRow(folder, wid);
 
   const folderKeywords = await sql`
     SELECT 
@@ -263,7 +265,7 @@ async function _executeFolderCrossover(sql, fid, wid) {
   if (totalKeywords === 0 && activeTrackedPinsCount === 0) {
     return {
       _crossover_schema_v: 7,
-      folder,
+      folder: safeFolder,
       summary: {
         total_keywords: 0,
         total_unique_pins: 0,
@@ -307,19 +309,21 @@ async function _executeFolderCrossover(sql, fid, wid) {
     queryAggregatedFolderPins(sql, fid, wid),
     keywordIds.length > 0
       ? sql`
-          SELECT 
-            c.id,
-            c.keyword_id,
-            c.term,
-            c.display_label,
-            c.score,
-            c.dominant_color,
-            c.display_order,
-            tk.keyword as keyword_text
-          FROM keyword_guided_capsules c
-          JOIN tracked_keywords tk ON tk.id = c.keyword_id
-          WHERE c.keyword_id = ANY(${keywordIds})
-          ORDER BY c.score DESC, c.display_order ASC;
+          SELECT
+            ke.id,
+            ke.seed_keyword_id AS keyword_id,
+            ke.expanded_term AS term,
+            COALESCE(NULLIF(ke.display_label, ''), ke.expanded_term) AS display_label,
+            COALESCE(ke.expansion_score, 0) AS score,
+            ke.dominant_color,
+            COALESCE(NULLIF(ke.metadata->>'display_order', '')::int, 10) AS display_order,
+            COALESCE(tk.keyword, ke.seed_term) AS keyword_text
+          FROM keyword_expansions ke
+          LEFT JOIN tracked_keywords tk ON tk.id = ke.seed_keyword_id
+          WHERE ke.workspace_id = ${wid}
+            AND ke.source_type IN ('serp_capsule', 'pin_graph_capsule')
+            AND (ke.folder_id = ${fid} OR ke.seed_keyword_id = ANY(${keywordIds}))
+          ORDER BY ke.expansion_score DESC, COALESCE(NULLIF(ke.metadata->>'display_order', '')::int, 10) ASC;
         `
       : Promise.resolve([]),
     sql`
@@ -433,7 +437,7 @@ async function _executeFolderCrossover(sql, fid, wid) {
 
   const matrix = await buildFolderCrossoverMatrix({
     sql,
-    folder,
+    folder: safeFolder,
     folderKeywords,
     totalKeywords,
     pinRows,

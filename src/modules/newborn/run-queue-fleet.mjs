@@ -1,0 +1,376 @@
+/**
+ * src/modules/newborn/run-queue-fleet.mjs
+ *
+ * Run Status Polling (`getNewbornRunById`), Cooperative Cancellation (`cancelNewbornRun`),
+ * and GitHub Actions Fleet Dispatch (`createFleetBackedNewbornRun`) (`< 500 LOC`).
+ */
+
+import { sanitizeForJsonb } from '../../utils.mjs';
+import { jsonbParam } from '../../db/client.mjs';
+import { isNewbornFolderPaused } from '../../lib/sql-guards.mjs';
+import { invalidateEdgeCache, redactSecrets } from '../../http/security-and-response.mjs';
+import { dispatchGitHubWorkflow, cancelGitHubWorkflowRun } from '../../http/github-workflow.mjs';
+import {
+  assertFolderInWorkspace,
+  buildRelatedPinsStatus,
+  getWorkspaceSettings
+} from '../workspaces/context.mjs';
+import { getNewbornRuleProfile } from './settings.mjs';
+import { planNewbornFleetShards } from './fleet-work-units.mjs';
+import {
+  ACTIVE_RUN_STATUSES,
+  TERMINAL_RUN_STATUSES,
+  inMemoryRunProgressCache,
+  activeRunAbortControllers,
+  setInMemoryRunProgress,
+  getInMemoryRunProgress,
+  assertClusterInWorkspace
+} from './run-queue-state.mjs';
+
+/**
+ * Fetches a single Newborn run by ID for `GET /api/newborn/runs/:id` live progress polling.
+ */
+export async function getNewbornRunById(sql, runId, { lite = false, workspaceId = null } = {}) {
+  const numericId = Number(runId);
+  if (!Number.isInteger(numericId) || numericId <= 0) return null;
+  const wid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : null;
+
+  const cached = getInMemoryRunProgress(numericId);
+  if (cached) {
+    if (wid !== null && Number(cached.workspace_id || 1) !== wid) return null;
+    if (cached.execution_mode !== 'fleet' && (lite || ACTIVE_RUN_STATUSES.has(cached.status))) {
+      return cached;
+    }
+  }
+
+  if (!sql || typeof sql !== 'function') return cached || null;
+
+  if (lite) {
+    const rows = await sql`
+      SELECT
+        id, workspace_id, run_type, status, execution_mode,
+        progress_stage, progress_detail, progress_pct, error_message,
+        cookie_mode, candidates_discovered, candidates_qualified, golden_pins_count,
+        shards_total, shards_completed, shards_failed,
+        github_run_id, github_run_url, cancel_requested_at, started_at, completed_at,
+        telemetry->'funnel' AS telemetry_funnel,
+        telemetry->'idea_page' AS telemetry_idea_page,
+        telemetry->>'stop_reason' AS stop_reason,
+        telemetry->'surface_diagnostics' AS surface_diagnostics
+      FROM newborn_runs
+      WHERE id = ${numericId}
+        AND (${wid}::int IS NULL OR workspace_id = ${wid}::int)
+      LIMIT 1;
+    `;
+    const row = rows?.[0];
+    if (!row) return null;
+    const {
+      telemetry_funnel: tf,
+      telemetry_idea_page: tip,
+      stop_reason: sr,
+      surface_diagnostics: sd,
+      ...rest
+    } = row;
+    return {
+      ...rest,
+      stop_reason: sr || null,
+      telemetry: {
+        ...(tf ? { funnel: tf } : {}),
+        ...(tip ? { idea_page: tip } : {}),
+        ...(sr ? { stop_reason: sr } : {}),
+        ...(sd ? { surface_diagnostics: sd } : {})
+      }
+    };
+  }
+
+  const rows = await sql`
+    SELECT * FROM newborn_runs
+    WHERE id = ${numericId}
+      AND (${wid}::int IS NULL OR workspace_id = ${wid}::int)
+    LIMIT 1;
+  `;
+  return rows?.[0] || null;
+}
+
+/**
+ * Cooperatively cancels an active Direct or Fleet Newborn run.
+ */
+export async function cancelNewbornRun(sql, runId, { env = null, workspaceId = null } = {}) {
+  const numericId = Number(runId);
+  if (!Number.isInteger(numericId) || numericId <= 0) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'BAD_REQUEST',
+      message: `Invalid run ID "${runId}". Expected a positive integer.`
+    };
+  }
+
+  const wid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : null;
+  let row = null;
+  let dbQueried = false;
+  if (sql && typeof sql === 'function') {
+    dbQueried = true;
+    const rows = await sql`
+      SELECT id, workspace_id, run_type, status, execution_mode, github_run_id, github_run_url, cancel_requested_at
+      FROM newborn_runs
+      WHERE id = ${numericId}
+        AND (${wid}::int IS NULL OR workspace_id = ${wid}::int)
+      LIMIT 1;
+    `;
+    row = rows?.[0] || null;
+  }
+  if (!row) {
+    const memRow = getInMemoryRunProgress(numericId);
+    if (memRow && (wid === null || Number(memRow.workspace_id || 1) === wid)) {
+      if (!dbQueried || wid === null || Number(memRow.workspace_id || 1) === wid) row = memRow;
+    }
+  }
+  if (!row) {
+    return { ok: false, status: 404, error: 'NOT_FOUND', message: `Newborn run #${numericId} not found.` };
+  }
+
+  if (TERMINAL_RUN_STATUSES.has(row.status)) {
+    return {
+      ok: true,
+      cancelled: false,
+      already_terminal: true,
+      run_id: numericId,
+      status: row.status,
+      execution_mode: row.execution_mode || 'direct'
+    };
+  }
+
+  const nowIso = new Date().toISOString();
+  if (sql && typeof sql === 'function') {
+    await sql`
+      UPDATE newborn_runs
+      SET cancel_requested_at = COALESCE(cancel_requested_at, NOW())
+      WHERE id = ${numericId}
+        AND (${wid}::int IS NULL OR workspace_id = ${wid}::int);
+    `;
+  }
+
+  const controller = activeRunAbortControllers.get(numericId);
+  let abortedInProcess = false;
+  if (controller) {
+    abortedInProcess = true;
+    try { controller.abort(new DOMException('Operator cancelled', 'AbortError')); } catch (_) {}
+  }
+
+  let githubCancelResult = null;
+  if (row.execution_mode === 'fleet' && row.github_run_id) {
+    githubCancelResult = await cancelGitHubWorkflowRun(env, { runId: row.github_run_id, allowPat: true })
+      .catch((err) => ({ ok: false, error: redactSecrets(err?.message || 'GitHub cancel failed') }));
+  }
+
+  const immediateCancel = row.status === 'queued' || row.execution_mode === 'fleet' || !abortedInProcess;
+  if (immediateCancel) {
+    if (sql && typeof sql === 'function') {
+      await sql`
+        UPDATE newborn_runs
+        SET status = 'cancelled', progress_stage = 'cancelled', progress_detail = 'Cancelled by operator.',
+            cancel_requested_at = COALESCE(cancel_requested_at, NOW()), completed_at = COALESCE(completed_at, NOW())
+        WHERE id = ${numericId}
+          AND (${wid}::int IS NULL OR workspace_id = ${wid}::int)
+          AND status IN ('queued', 'running');
+      `;
+    }
+    if (inMemoryRunProgressCache.has(numericId)) {
+      setInMemoryRunProgress(numericId, {
+        status: 'cancelled',
+        progress_stage: 'cancelled',
+        progress_detail: 'Cancelled by operator.',
+        cancel_requested_at: nowIso,
+        completed_at: nowIso,
+        telemetry: { stop_reason: 'operator_cancelled' }
+      });
+    }
+  } else if (inMemoryRunProgressCache.has(numericId)) {
+    setInMemoryRunProgress(numericId, {
+      cancel_requested_at: nowIso,
+      progress_detail: 'Cancellation requested — saving verified winners and stopping…'
+    });
+  }
+
+  await invalidateEdgeCache('newborn').catch(() => {});
+
+  return {
+    ok: true,
+    cancelled: true,
+    run_id: numericId,
+    status: immediateCancel ? 'cancelled' : 'running',
+    execution_mode: row.execution_mode || 'direct',
+    cancel_requested_at: nowIso,
+    aborted_in_process: abortedInProcess,
+    github_cancelled: Boolean(githubCancelResult?.ok),
+    ...(githubCancelResult && !githubCancelResult.ok ? { github_cancel_error: redactSecrets(githubCancelResult.error || '') } : {})
+  };
+}
+
+/**
+ * Creates a Fleet-backed `newborn_runs` row (`status = 'queued'`, `execution_mode = 'fleet'`)
+ * and dispatches `newborn-hunter.yml` in `db_run` mode across 1..20 GitHub Actions runners.
+ */
+export async function createFleetBackedNewbornRun(sql, options = {}) {
+  if (!sql || typeof sql !== 'function') {
+    const err = new Error('Database client is required to launch a Fleet Newborn run.');
+    err.status = 503;
+    throw err;
+  }
+
+  const {
+    runType = 'discovery', seedQueries = [], seedBoards = [], seedPinIds = [], selectedKeywords = [],
+    profileId = null, folderId = null, workspaceId = 1, clusterId = null,
+    settingsOverrides = null, shards = 4, env = null
+  } = options;
+
+  const combinedKeywords = Array.from(new Set(
+    [...(Array.isArray(selectedKeywords) ? selectedKeywords : []), ...(Array.isArray(seedQueries) ? seedQueries : [seedQueries])]
+      .map((q) => String(q || '').trim().toLowerCase())
+      .filter(Boolean)
+  ));
+  const normalizedBoards = Array.isArray(seedBoards) ? seedBoards.filter(Boolean).slice(0, 50) : [];
+  const normalizedPinIds = Array.isArray(seedPinIds)
+    ? Array.from(new Set(seedPinIds.map((p) => String(p || '').trim()).filter(Boolean))).slice(0, 50)
+    : [];
+
+  const rawShards = Math.max(1, Math.min(20, Math.round(Number(shards) || 4)));
+  const shardPlan = planNewbornFleetShards({
+    runType,
+    keywords: combinedKeywords,
+    seedBoards: normalizedBoards,
+    seedPinIds: normalizedPinIds,
+    settingsOverrides,
+    requestedShards: rawShards,
+    maxShards: 20
+  });
+  const clampedShards = shardPlan.effectiveShards;
+
+  const numericFolderId = folderId !== null && folderId !== undefined && Number(folderId) > 0 ? Number(folderId) : null;
+  const numericClusterId = clusterId !== null && clusterId !== undefined && Number(clusterId) > 0 ? Number(clusterId) : null;
+  const wid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
+
+  const clusterRow = numericClusterId !== null ? await assertClusterInWorkspace(sql, numericClusterId, wid) : null;
+  const effectiveFolderId = numericFolderId ?? (Number(clusterRow?.folder_id) > 0 ? Number(clusterRow.folder_id) : null);
+  if (effectiveFolderId !== null) {
+    const folderRow = await assertFolderInWorkspace(sql, effectiveFolderId, wid);
+    if (isNewbornFolderPaused(folderRow)) {
+      const isToggleDisabled = folderRow?.newborn_crawl_enabled === false;
+      const err = new Error(
+        isToggleDisabled
+          ? `Newborn discovery crawling is disabled for campaign folder ${effectiveFolderId}.`
+          : `Campaign folder ${effectiveFolderId} is paused or fleet crawling is blocked.`
+      );
+      err.status = 409;
+      err.code = isToggleDisabled ? 'CAMPAIGN_NEWBORN_CRAWL_DISABLED' : 'FOLDER_CRAWLING_PAUSED';
+      throw err;
+    }
+  }
+
+  let resolvedProfileId = null;
+  if (profileId !== null && profileId !== undefined && (typeof profileId !== 'string' || profileId.trim() !== '')) {
+    if (typeof profileId !== 'string' && typeof profileId !== 'number') {
+      const err = new Error('Valid positive integer profile_id or slug is required.');
+      err.status = 400;
+      throw err;
+    }
+    const str = String(profileId).trim();
+    if (/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(str) && !/^[1-9]\d{0,14}$/.test(str)) {
+      const err = new Error('Valid positive integer profile_id is required.');
+      err.status = 400;
+      throw err;
+    }
+    const profileRow = await getNewbornRuleProfile(sql, str, { workspaceId: wid });
+    if (!profileRow) {
+      const err = new Error(`Rule profile "${str}" not found in workspace ${wid}.`);
+      err.status = 404;
+      throw err;
+    }
+    resolvedProfileId = profileRow.id;
+  }
+  const wsSettings = await getWorkspaceSettings(sql, wid).catch(() => null);
+
+  const baseSnapshot = settingsOverrides && typeof settingsOverrides === 'object' ? { ...settingsOverrides } : {};
+  if (normalizedBoards.length > 0) baseSnapshot.seed_boards = normalizedBoards;
+  if (normalizedPinIds.length > 0) baseSnapshot.seed_pin_ids = normalizedPinIds;
+  baseSnapshot.shard_plan = {
+    strategy: shardPlan.strategy,
+    effective_shards: shardPlan.effectiveShards,
+    requested_shards: shardPlan.requestedShards,
+    work_units_total: shardPlan.units.length
+  };
+  const configSnapshot = sanitizeForJsonb(baseSnapshot);
+
+  const rows = await sql`
+    INSERT INTO newborn_runs (
+      run_type, status, execution_mode, progress_stage, progress_detail, progress_pct,
+      profile_id, folder_id, cluster_id, seed_queries, selected_keywords, config_snapshot,
+      shards_total, shards_completed, shards_failed, cookie_mode, telemetry, started_at, workspace_id
+    )
+    VALUES (
+      ${runType}, 'queued', 'fleet', 'queued',
+      ${`Queued — dispatching ${clampedShards} GitHub Actions Fleet runner${clampedShards === 1 ? '' : 's'}…`},
+      2, ${resolvedProfileId}, ${effectiveFolderId}, ${numericClusterId},
+      ${jsonbParam(sql, combinedKeywords)}, ${jsonbParam(sql, combinedKeywords)}, ${jsonbParam(sql, configSnapshot)},
+      ${clampedShards}, 0, 0, 'pending', '{"shards":{},"funnel":{}}'::jsonb, NOW(), ${wid}
+    )
+    RETURNING *;
+  `;
+  const createdRow = rows?.[0];
+  const runRowId = Number(createdRow.id);
+
+  if (numericClusterId !== null) {
+    await sql`
+      UPDATE newborn_keyword_clusters SET last_run_id = ${runRowId}, updated_at = NOW()
+      WHERE id = ${numericClusterId} AND workspace_id = ${wid};
+    `.catch(() => {});
+  }
+
+  const ghRes = await dispatchGitHubWorkflow(env, {
+    workflowFile: 'newborn-hunter.yml',
+    allowPat: true,
+    inputs: {
+      mode: 'db_run',
+      workspace_id: String(wid),
+      run_id: String(runRowId),
+      cluster_id: numericClusterId ? String(numericClusterId) : '',
+      shards: String(clampedShards),
+      force: 'true'
+    }
+  });
+
+  if (!ghRes.ok) {
+    const safeErr = redactSecrets(ghRes.error || 'Failed to dispatch newborn-hunter.yml workflow.').slice(0, 1000);
+    await sql`
+      UPDATE newborn_runs
+      SET status = 'failed', progress_stage = 'failed', progress_detail = ${safeErr}, error_message = ${safeErr}, completed_at = NOW()
+      WHERE id = ${runRowId};
+    `.catch(() => {});
+
+    return {
+      ok: false,
+      status: ghRes.missingToken ? 503 : (ghRes.status || 502),
+      missingToken: Boolean(ghRes.missingToken),
+      error: ghRes.missingToken ? 'GITHUB_TOKEN_MISSING' : 'DISPATCH_FAILED',
+      message: safeErr,
+      run_id: runRowId
+    };
+  }
+
+  await invalidateEdgeCache('newborn').catch(() => {});
+
+  return {
+    ok: true,
+    queued: true,
+    deduplicated: false,
+    execution_mode: 'fleet',
+    run_id: runRowId,
+    cluster_id: numericClusterId,
+    shards_total: clampedShards,
+    workflow: 'newborn-hunter.yml',
+    repo: ghRes.githubRepo,
+    related_pins_status: buildRelatedPinsStatus(wsSettings?.pin_graph_rules),
+    run: createdRow
+  };
+}

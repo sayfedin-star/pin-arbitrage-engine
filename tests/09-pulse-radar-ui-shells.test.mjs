@@ -31,9 +31,15 @@ import {
 import { queryActiveSerp, queryKPIs } from '../src/modules/pulse/pulse-queries.mjs';
 import {
   formatPinSummary,
+  formatMatrixPinSummary,
+  buildCreatorBreakouts,
+  buildVacuumsAndBridges,
+  assemblePulsePayload,
   stripVerbosePinFields,
   enforcePulsePayloadByteBudget
 } from '../src/modules/pulse/pulse-payload-builder.mjs';
+import { listWatchlist } from '../src/modules/workspaces/watchlist-service.mjs';
+import { searchMultiEntityAutocomplete } from '../src/modules/search/autocomplete-service.mjs';
 import { requestContextStorage } from '../src/http/security-and-response.mjs';
 import {
   CLIENT_JS_ASSET_NAMES,
@@ -210,6 +216,281 @@ describe('09. Global 24h Pulse Service, Normalizers, Byte Budget & Pin Blueprint
       }]
     });
     assert.ok(bp && bp.pin_id === '123456789012345');
+  });
+
+  it('sanitizes javascript: and entity-encoded &#106;avascript: URLs across Pulse, Watchlist, and Autocomplete while preserving valid https://i.pinimg.com URLs', async () => {
+    const validImg = 'https://i.pinimg.com/736x/aa/bb/cc/safe-pin.jpg';
+    const validAvatar = 'https://i.pinimg.com/280x280_RS/aa/bb/creator.jpg';
+    const rawJs = 'javascript:alert(1)';
+    const entityJs = '&#106;avascript:alert(2)';
+
+    // 1. Direct Pulse formatters & creator breakouts
+    assert.equal(formatPinSummary({ pin_id: '900000000001', image_url: rawJs, save_count: 10 }).image_url, '');
+    assert.equal(formatPinSummary({ pin_id: '900000000002', image_url: entityJs, save_count: 10 }).image_url, '');
+    assert.equal(formatPinSummary({ pin_id: '900000000003', image_url: validImg, save_count: 10 }).image_url, validImg);
+
+    assert.equal(formatMatrixPinSummary({ pin_id: '900000000004', image_url: rawJs, save_count: 10 }).image_url, '');
+    assert.equal(formatMatrixPinSummary({ pin_id: '900000000005', image_url: entityJs, save_count: 10 }).image_url, '');
+    assert.equal(formatMatrixPinSummary({ pin_id: '900000000006', image_url: validImg, save_count: 10 }).image_url, validImg);
+
+    const { creatorBreakouts } = buildCreatorBreakouts({
+      creatorBreakoutRows: [
+        {
+          id: 1,
+          username: 'poison_creator',
+          display_name: 'Poison Creator',
+          avatar_url: entityJs,
+          website_url: rawJs,
+          monthly_reach: 120000,
+          profile_views: 50000,
+          total_pins: 80,
+          delta_reach_24h: 1500,
+          driver_pins: [
+            { pin_id: '900000000010', image_url: rawJs, destination_url: entityJs, save_count: 200, daily_save_velocity: 40 },
+            { pin_id: '900000000011', image_url: validImg, destination_url: 'https://example.com/ok', save_count: 150, daily_save_velocity: 30 }
+          ]
+        },
+        {
+          id: 2,
+          username: 'safe_creator',
+          display_name: 'Safe Creator',
+          avatar_url: validAvatar,
+          website_url: 'https://example.com',
+          monthly_reach: 100000,
+          profile_views: 40000,
+          total_pins: 50,
+          delta_reach_24h: 1200,
+          driver_pins: []
+        }
+      ],
+      minAudience: 0,
+      nowMs: Date.now()
+    });
+    const poisonCreator = creatorBreakouts.find((c) => c.username === 'poison_creator');
+    const safeCreator = creatorBreakouts.find((c) => c.username === 'safe_creator');
+    assert.equal(poisonCreator.avatar_url, '');
+    assert.equal(poisonCreator.website_url, '');
+    assert.equal(poisonCreator.driver_pins[0].image_url, '');
+    assert.equal(poisonCreator.driver_pins[0].destination_url, '');
+    assert.equal(poisonCreator.driver_pins[1].image_url, validImg);
+    assert.equal(safeCreator.avatar_url, validAvatar);
+
+    // Direct assemblePulsePayload sanitizer check on raw pinarchive_winners rows
+    const assembled = assemblePulsePayload({
+      folderId: 19,
+      windowParam: '24h',
+      minAudience: 0,
+      totalActivePinsCount: 0,
+      totalActiveSerpSlots: 0,
+      pinsGainingCount: 0,
+      totalSavesVelocity: 0,
+      totalRepinsDelta: 0,
+      freshRocketCount: 0,
+      breakoutCreatorsCount: 0,
+      bridgePinsCount: 0,
+      sharedCapsulesCount: 0,
+      totalVacuumTop10_24h: 0,
+      domainlessViralTotalCount: 0,
+      vaultSurgeTotalCount: 0,
+      liveDomainCount: 0,
+      matviewKpis: null,
+      breakoutPinsTop250: [],
+      freshRocketPinsTop100: [],
+      vaultSurgePinsFormatted: [],
+      paWinners: [
+        { pin_id: '920000000001', account_username: 'pa_user', title: 'PA Poison', link: rawJs, image_url: entityJs, saves: 300, velocity: 50 },
+        { pin_id: '920000000002', account_username: 'pa_user', title: 'PA Safe', link: 'https://example.com/pa', image_url: validImg, saves: 250, velocity: 40 }
+      ],
+      singleAnnotations: [],
+      pairCrossovers: [],
+      tripletCrossovers: [],
+      guidedCapsuleCrossovers: [],
+      creatorBreakouts: [],
+      bridgePins: [],
+      keywordVacuumOpportunities: [],
+      winningBoards: [],
+      vacuumHijackPins: [],
+      domainlessViralPins: [],
+      creationMethodBreakdown: [],
+      dominantColorPalette: [],
+      topArbitrageDomains: []
+    });
+    assert.equal(assembled.pinarchive_winners[0].image_url, '');
+    assert.equal(assembled.pinarchive_winners[0].link, '');
+    assert.equal(assembled.pinarchive_winners[1].image_url, validImg);
+
+    // Direct buildVacuumsAndBridges top_pin image_url & destination_url sanitization
+    const vacuumRes = buildVacuumsAndBridges({
+      allActivePins: [],
+      vacuumKwMap: new Map([
+        [7, { keyword_id: 7, keyword_text: 'boho lamp', displaced_24h_count: 2, displaced_top10_24h_count: 2, displaced_top10_7d_count: 3 }],
+        [8, { keyword_id: 8, keyword_text: 'rattan lamp', displaced_24h_count: 1, displaced_top10_24h_count: 1, displaced_top10_7d_count: 1 }]
+      ]),
+      keywordPinStats: new Map([
+        [7, {
+          active_pins_count: 5,
+          total_velocity: 100,
+          top_pin: { pin_id: '950000000001', title: 'Top &amp; Bad', image_url: entityJs, destination_url: rawJs, save_count: 200, daily_save_velocity: 40 }
+        }],
+        [8, {
+          active_pins_count: 3,
+          total_velocity: 60,
+          top_pin: { pin_id: '950000000002', title: 'Top Safe', image_url: validImg, destination_url: 'https://example.com/ok', save_count: 150, daily_save_velocity: 30 }
+        }]
+      ])
+    });
+    const badVac = vacuumRes.keywordVacuumOpportunities.find((v) => v.keyword_id === 7);
+    const okVac = vacuumRes.keywordVacuumOpportunities.find((v) => v.keyword_id === 8);
+    assert.equal(badVac.top_pin.title, 'Top & Bad');
+    assert.equal(badVac.top_pin.image_url, '');
+    assert.equal(badVac.top_pin.destination_url, '');
+    assert.equal(okVac.top_pin.image_url, validImg);
+    assert.equal(okVac.top_pin.destination_url, 'https://example.com/ok');
+
+    // 2. End-to-end GET /api/pulse/24h route (queryActiveSerp + pinarchive_winners + creator_breakouts)
+    const xssPulseSql = createMockSql((q) => {
+      if (/FROM keyword_folders/i.test(q) && /WHERE id =/i.test(q)) {
+        return [{ id: 19, workspace_id: 1, name: 'XSS Sanitize Campaign' }];
+      }
+      if (/FROM keyword_serp_positions ksp/i.test(q) && /COUNT\(\*\) OVER\(\)/i.test(q)) {
+        return [
+          {
+            full_count: 2,
+            keyword_id: 7,
+            keyword_text: 'boho lamp',
+            pin_id: '910000000001',
+            rank_position: 1,
+            title: 'Poison SERP Pin',
+            domain: 'example.com',
+            destination_url: entityJs,
+            image_url: entityJs,
+            save_count: 500,
+            repin_count: 100,
+            is_hydrated: true,
+            daily_save_velocity: 80,
+            delta_saves_24h: 80
+          },
+          {
+            full_count: 2,
+            keyword_id: 7,
+            keyword_text: 'boho lamp',
+            pin_id: '910000000002',
+            rank_position: 2,
+            title: 'Safe SERP Pin',
+            domain: 'example.com',
+            destination_url: 'https://example.com/safe',
+            image_url: validImg,
+            save_count: 450,
+            repin_count: 90,
+            is_hydrated: true,
+            daily_save_velocity: 70,
+            delta_saves_24h: 70
+          }
+        ];
+      }
+      if (/AS account_username/i.test(q)) {
+        return [
+          { pin_id: '910000000001', account_username: 'pa_user', title: 'PA Poison', link: rawJs, image_url: entityJs, saves: 300, velocity: 50 },
+          { pin_id: '910000000002', account_username: 'pa_user', title: 'PA Safe', link: 'https://example.com/pa', image_url: validImg, saves: 250, velocity: 40 }
+        ];
+      }
+      if (/FROM competitor_profiles/i.test(q)) {
+        return [
+          {
+            id: 41,
+            username: 'wire_creator',
+            display_name: 'Wire Creator',
+            avatar_url: rawJs,
+            website_url: entityJs,
+            monthly_reach: 90000,
+            profile_views: 30000,
+            total_pins: 40,
+            effective_delta_reach_24h: 1200,
+            driver_pins: [
+              { pin_id: '930000000001', image_url: entityJs, save_count: 100, daily_save_velocity: 25 },
+              { pin_id: '930000000002', image_url: validImg, save_count: 90, daily_save_velocity: 20 }
+            ]
+          }
+        ];
+      }
+      return [];
+    });
+    await invalidateGlobalPulseCache(1, 19);
+    const xssApp = makeTestApp({ sql: xssPulseSql });
+    try {
+      const res = await xssApp.inject({
+        method: 'GET',
+        url: '/api/pulse/24h?folder_id=19&refresh=true',
+        headers: { 'x-api-key': TEST_API_KEY }
+      });
+      assert.equal(res.statusCode, 200);
+      const body = res.json();
+      const poisonSerp = body.breakout_pins.find((p) => p.pin_id === '910000000001');
+      const safeSerp = body.breakout_pins.find((p) => p.pin_id === '910000000002');
+      assert.equal(poisonSerp.image_url, '');
+      assert.equal(safeSerp.image_url, validImg);
+      assert.equal(body.pinarchive_winners[0].image_url, '');
+      assert.equal(body.pinarchive_winners[0].link, '');
+      assert.equal(body.pinarchive_winners[1].image_url, validImg);
+      assert.equal(body.creator_breakouts[0].avatar_url, '');
+      assert.equal(body.creator_breakouts[0].driver_pins.length, 1);
+      assert.equal(body.creator_breakouts[0].driver_pins[0].image_url, validImg);
+      assert.equal(/javascript:/i.test(JSON.stringify(body)), false, 'Pulse wire payload must contain 0 javascript: URLs');
+    } finally {
+      await invalidateGlobalPulseCache(1, 19);
+      await xssApp.close();
+    }
+
+    // 3. Watchlist sanitizer (creator_avatar_url & pin_image_url)
+    const watchlistSql = createMockSql((q) => {
+      if (/FROM workspace_watchlist w/i.test(q)) {
+        return [
+          {
+            id: 1, workspace_id: 1, entity_type: 'creator', entity_key: 'bad_creator',
+            sweep_mode: 'metrics_only', is_paused: false,
+            creator_display_name: 'Bad Creator', creator_avatar_url: entityJs, pin_image_url: null
+          },
+          {
+            id: 2, workspace_id: 1, entity_type: 'creator', entity_key: 'good_creator',
+            sweep_mode: 'metrics_only', is_paused: false,
+            creator_display_name: 'Good Creator', creator_avatar_url: validAvatar, pin_image_url: null
+          },
+          {
+            id: 3, workspace_id: 1, entity_type: 'pin', entity_key: '940000000001',
+            sweep_mode: 'metrics_only', is_paused: false,
+            pin_title: 'Bad Pin', creator_avatar_url: null, pin_image_url: rawJs
+          },
+          {
+            id: 4, workspace_id: 1, entity_type: 'pin', entity_key: '940000000002',
+            sweep_mode: 'metrics_only', is_paused: false,
+            pin_title: 'Good Pin', creator_avatar_url: null, pin_image_url: validImg
+          }
+        ];
+      }
+      if (/GROUP BY entity_type/i.test(q)) {
+        return [{ entity_type: 'creator', cnt: 2 }, { entity_type: 'pin', cnt: 2 }];
+      }
+      return [];
+    });
+    const wl = await listWatchlist(watchlistSql, { workspaceId: 1 });
+    assert.equal(wl.items[0].creator_avatar_url, null);
+    assert.equal(wl.items[1].creator_avatar_url, validAvatar);
+    assert.equal(wl.items[2].pin_image_url, null);
+    assert.equal(wl.items[3].pin_image_url, validImg);
+
+    // 4. Autocomplete sanitizer (creators avatar_url)
+    const autoSql = createMockSql((q) => {
+      if (/FROM competitor_profiles cp/i.test(q)) {
+        return [
+          { id: 10, username: 'xss_ac', display_name: 'XSS AC', avatar_url: entityJs, monthly_reach: 5000, follower_count: 100, total_pins: 20 },
+          { id: 11, username: 'ok_ac', display_name: 'OK AC', avatar_url: validAvatar, monthly_reach: 4000, follower_count: 90, total_pins: 15 }
+        ];
+      }
+      return [];
+    });
+    const ac = await searchMultiEntityAutocomplete(autoSql, { query: 'ac', types: 'creators', workspaceId: 1 });
+    assert.equal(ac.entities.creators[0].avatar_url, '');
+    assert.equal(ac.entities.creators[1].avatar_url, validAvatar);
   });
 });
 

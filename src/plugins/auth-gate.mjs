@@ -30,6 +30,7 @@ import {
   isPublicUnauthenticatedRoute
 } from '../http/auth-gate.mjs';
 import { HTML_HEADERS, requestContextStorage, getCorsHeaders } from '../http/security-and-response.mjs';
+import { sanitizeParsedJsonBody } from '../http/json-body-sanitizer.mjs';
 import { parseWorkspaceIdFromRequest } from '../modules/workspaces/context.mjs';
 import { getLoginPageHtml } from '../ui/login/index.mjs';
 
@@ -61,7 +62,10 @@ const PUBLIC_GET_ROUTE_PATTERNS = new Set([
   '/login',
   '/api/health',
   '/pae-shell.js',
+  '/robots.txt',
   '/favicon.ico',
+  '/favicon.svg',
+  '/favicon.png',
   '/assets/js/:assetFile'
 ]);
 
@@ -87,13 +91,31 @@ function attachRequestShims(request, fullUrl) {
   }
   if (typeof request.json !== 'function') {
     request.json = async () => {
-      if (request.body === undefined || request.body === null) return {};
-      if (typeof request.body === 'string') return request.body ? JSON.parse(request.body) : {};
-      if (Buffer.isBuffer(request.body)) {
-        const text = request.body.toString('utf8');
-        return text ? JSON.parse(text) : {};
+      if (request._paeJsonParsed) return request.body;
+      if (request.body === undefined) return {};
+      const assertPlainObj = (val) => {
+        if (!val || typeof val !== 'object' || Array.isArray(val)) {
+          const err = new Error('Request body must be a JSON object.');
+          err.status = 400;
+          err.statusCode = 400;
+          throw err;
+        }
+        return sanitizeParsedJsonBody(val);
+      };
+      const ct = String(request.headers?.['content-type'] || '').toLowerCase();
+      if (ct.includes('application/json') || ct.includes('+json')) {
+        return assertPlainObj(request.body);
       }
-      return request.body;
+      if (request.body === null) return assertPlainObj(null);
+      if (typeof request.body === 'string') {
+        const trimmed = request.body.trim();
+        return trimmed ? assertPlainObj(JSON.parse(trimmed)) : {};
+      }
+      if (Buffer.isBuffer(request.body)) {
+        const trimmed = request.body.toString('utf8').trim();
+        return trimmed ? assertPlainObj(JSON.parse(trimmed)) : {};
+      }
+      return assertPlainObj(request.body);
     };
   }
   if (typeof request.text !== 'function') {
@@ -264,6 +286,52 @@ export async function authGatePlugin(app, options = {}) {
     return reply.send('');
   });
 
+  // 2B. Root preHandler sanitizing mutating bodies outside apiRoutesPlugin (e.g. /api/internal/ingest, /api/auth/login)
+  app.addHook('preHandler', async (request, reply) => {
+    const method = (request.method || 'GET').toUpperCase();
+    if (method !== 'POST' && method !== 'PUT' && method !== 'PATCH' && method !== 'DELETE') return;
+    const matchedUrl = request.routeOptions?.url || '';
+    if (matchedUrl === '/api/internal/ingest') {
+      const dynamicCors = getCorsHeaders(request.headers?.origin || null, env);
+      let candidate = request.body;
+      if (candidate !== undefined) {
+        const ct = String(request.headers?.['content-type'] || '').toLowerCase();
+        if (!ct.includes('application/json') && !ct.includes('+json')) {
+          if (Buffer.isBuffer(candidate)) candidate = candidate.toString('utf8');
+          if (typeof candidate === 'string') {
+            const trimmed = candidate.trim();
+            if (!trimmed) candidate = {};
+            else {
+              try { candidate = JSON.parse(trimmed); } catch (_) {
+                return sendAuthJson(reply, 400, { success: false, error: 'BAD_REQUEST', message: 'Request body must be a JSON object.' }, dynamicCors);
+              }
+            }
+          }
+        }
+        if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) {
+          return sendAuthJson(reply, 400, { success: false, error: 'BAD_REQUEST', message: 'Request body must be a JSON object.' }, dynamicCors);
+        }
+        const cleanBody = sanitizeParsedJsonBody(candidate);
+        for (const strKey of ['type', 'creator', 'account_username']) {
+          if (cleanBody[strKey] !== undefined && cleanBody[strKey] !== null && typeof cleanBody[strKey] !== 'string') {
+            return sendAuthJson(reply, 400, { success: false, error: 'BAD_REQUEST', message: `${strKey} must be a string.` }, dynamicCors);
+          }
+        }
+        for (const arrKey of ['pins', 'items']) {
+          if (cleanBody[arrKey] !== undefined && cleanBody[arrKey] !== null && !Array.isArray(cleanBody[arrKey])) {
+            return sendAuthJson(reply, 400, { success: false, error: 'BAD_REQUEST', message: `${arrKey} must be an array.` }, dynamicCors);
+          }
+        }
+        request.body = cleanBody;
+        request._paeJsonParsed = true;
+      }
+      return;
+    }
+    if (matchedUrl === '/api/auth/login' && request.body && typeof request.body === 'object' && !Array.isArray(request.body) && !request._paeJsonParsed) {
+      request.body = sanitizeParsedJsonBody(request.body);
+    }
+  });
+
   // 3. Native Auth Routes
   app.get('/login', async (request, reply) => {
     for (const [k, v] of Object.entries(loginHtmlHeaders)) reply.header(k, v);
@@ -286,6 +354,31 @@ export async function authGatePlugin(app, options = {}) {
       return sendAuthJson(reply, 503, { success: false, error: 'AUTH_MISCONFIGURED', message: authConfig.misconfiguredReason }, dynamicCors);
     }
 
+    const ct = String(request.headers?.['content-type'] || '').toLowerCase();
+    const isJsonContentType = ct.includes('application/json') || ct.includes('+json');
+    if (!isJsonContentType) {
+      return sendAuthJson(reply, 400, {
+        success: false,
+        error: 'BAD_REQUEST',
+        message: 'Login request must use Content-Type: application/json with a JSON object body.'
+      }, dynamicCors);
+    }
+    if (!request.body || typeof request.body !== 'object' || Array.isArray(request.body)) {
+      return sendAuthJson(reply, 400, {
+        success: false,
+        error: 'BAD_REQUEST',
+        message: 'Request body must be a JSON object.'
+      }, dynamicCors);
+    }
+    const body = request.body;
+    if (body.pin !== undefined && typeof body.pin !== 'string') {
+      return sendAuthJson(reply, 400, {
+        success: false,
+        error: 'BAD_REQUEST',
+        message: 'PIN must be a string.'
+      }, dynamicCors);
+    }
+
     const clientIp = getTrustedClientIp(request);
     const rateStatus = checkLoginRateLimit(clientIp);
     if (rateStatus.limited) {
@@ -298,7 +391,6 @@ export async function authGatePlugin(app, options = {}) {
       }, dynamicCors, { 'Retry-After': String(retryAfterSec) });
     }
 
-    const body = (request.body && typeof request.body === 'object') ? request.body : {};
     const candidatePin = typeof body.pin === 'string' ? body.pin.trim() : '';
     if (!candidatePin || !timingSafeEqualStr(candidatePin, authConfig.shieldPin)) {
       const failures = recordLoginFailure(clientIp);

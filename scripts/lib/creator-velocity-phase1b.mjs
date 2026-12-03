@@ -1,0 +1,152 @@
+/**
+ * scripts/lib/creator-velocity-phase1b.mjs
+ *
+ * Phase 1B: Watchlisted `full_sweep` execution (Incremental 7d Fast-Sync +
+ * weekly Board totals/gains refresh). Runs 100% zero-cookie without any auth
+ * cookie gate, stamping `last_swept_at` & `next_sweep_at` using
+ * `workspace_settings.watchlist_sweep_interval_days`.
+ */
+
+import { syncCompetitorProfile } from '../../src/modules/creators/competitors-crud.mjs';
+import { syncFullCreatorCatalog } from '../../src/modules/creators/creator-harvest-and-archive.mjs';
+import { Semaphore } from '../../src/utils.mjs';
+import { redactSecrets } from '../../src/http/security-and-response.mjs';
+import {
+  INCREMENTAL_SWEEP_CUTOFF_DAYS,
+  resolveCreatorSyncBounds,
+  stampWatchlistCreatorSweep
+} from './creator-velocity-context.mjs';
+
+/**
+ * Runs Phase 1B zero-cookie Full Sweep ONLY for eligible watchlisted creators:
+ *   - `ww.sweep_mode = 'full_sweep'`
+ *   - `COALESCE(ww.is_paused, FALSE) = FALSE`
+ *   - `(ww.last_swept_at IS NULL OR NOW() >= ww.next_sweep_at)`
+ */
+export async function runPhase1BWatchlistFullSweep(
+  targetSql,
+  accounts = [],
+  watchlistContext = {},
+  {
+    workspaceId = null,
+    maxPages = 500,
+    personalBoardsOnly = true,
+    excludeIds = null,
+    skipProfileCheck = true,
+    incrementalDays = INCREMENTAL_SWEEP_CUTOFF_DAYS,
+    nowMs = Date.now(),
+    env = process.env,
+    signal = null,
+    syncCompetitorProfileFn = syncCompetitorProfile,
+    syncFullCreatorCatalogFn = syncFullCreatorCatalog,
+    stampWatchlistCreatorSweepFn = stampWatchlistCreatorSweep
+  } = {}
+) {
+  const dueMap = watchlistContext?.fullSweepDueMap instanceof Map ? watchlistContext.fullSweepDueMap : new Map();
+  const excludedSet = excludeIds instanceof Set ? excludeIds : new Set(Array.isArray(excludeIds) ? excludeIds : []);
+  const syncBounds = resolveCreatorSyncBounds(env, { defaultMaxPages: maxPages });
+  const cutoffIso = new Date(nowMs - (Math.max(1, Number(incrementalDays) || INCREMENTAL_SWEEP_CUTOFF_DAYS) * 86_400_000)).toISOString();
+
+  const dueAccounts = [];
+  for (const acc of (Array.isArray(accounts) ? accounts : [])) {
+    if (!acc || excludedSet.has(Number(acc.id))) continue;
+    const cleanUser = String(acc.username || '').replace(/^@+/, '').trim();
+    const lowerUser = cleanUser.toLowerCase();
+    if (!lowerUser) continue;
+    const dueEntries = dueMap.get(lowerUser);
+    if (Array.isArray(dueEntries) && dueEntries.length > 0) {
+      dueAccounts.push({ acc, cleanUser, lowerUser, dueEntries });
+    }
+  }
+
+  if (dueAccounts.length === 0 || signal?.aborted) {
+    return { eligibleCount: 0, sweptCount: 0, stampedCount: 0, skippedCount: Math.max(0, (accounts?.length || 0)), errors: [] };
+  }
+
+  console.log(`\n[*] [Phase 1B] Executing Zero-Cookie Full Sweep for ${dueAccounts.length} due watchlisted creator(s) (incremental=${incrementalDays}d)...`);
+  let sweptCount = 0;
+  let stampedCount = 0;
+  const errors = [];
+
+  const fullSem = new Semaphore(Math.min(3, Math.max(1, dueAccounts.length)));
+  await Promise.allSettled(dueAccounts.map(({ acc, cleanUser, dueEntries }, idx) => fullSem.run(async () => {
+    if (signal?.aborted) return;
+    const primaryWorkspaceId = workspaceId ?? dueEntries[0]?.workspace_id ?? 1;
+
+    console.log(`[Phase 1B: ${idx + 1}/${dueAccounts.length}] Zero-Cookie Full Sweep: @${cleanUser} (ID: ${acc.id}, ws=${primaryWorkspaceId}, dueWorkspaces=${dueEntries.length})`);
+
+    if (!skipProfileCheck) {
+      try {
+        const syncRes = await syncCompetitorProfileFn(targetSql, cleanUser, '', {
+          pulseOnly: false,
+          disableGlobalCookieFallback: true
+        });
+        if (syncRes?.pruned) {
+          console.log(`[*] [Phase 1B] Permanently pruned dead (${syncRes.monthly_reach}/${syncRes.profile_views}) creator @${cleanUser}; skipping full sweep.`);
+          return;
+        }
+      } catch (pErr) {
+        console.warn(`[!] [Phase 1B] Profile check warning for @${cleanUser}:`, redactSecrets(pErr?.message || String(pErr)));
+      }
+    }
+
+    if (signal?.aborted) return;
+
+    try {
+      const catalogRes = await syncFullCreatorCatalogFn(targetSql, acc.id, cleanUser, {
+        maxPages: syncBounds.maxPages,
+        maxPagesPerBoard: syncBounds.maxPagesPerBoard,
+        maxBoards: syncBounds.maxBoards,
+        maxDurationMs: syncBounds.maxDurationMs,
+        cookie: '',
+        syncBoardsFirst: true,
+        personalBoardsOnly,
+        workspaceId: primaryWorkspaceId,
+        incremental: true,
+        fastJitter: true,
+        incrementalDays,
+        stopBeforeTimestamp: cutoffIso,
+        signal
+      });
+
+      const blockedStop = ['aborted', 'rate_limited', 'circuit_breaker_open'].includes(catalogRes?.stopped_reason);
+      if (catalogRes?.ok !== false && !blockedStop) {
+        sweptCount++;
+        const stamped = await stampWatchlistCreatorSweepFn(targetSql, {
+          username: cleanUser,
+          workspaceId
+        });
+        stampedCount += Array.isArray(stamped) ? stamped.length : 0;
+      }
+
+      console.log(
+        `[✓] [Phase 1B] @${cleanUser} full sweep: boards=${catalogRes?.boards_crawled || 0}/${catalogRes?.boards_found || 0}, ` +
+        `board_pins=${catalogRes?.board_pins_ingested || 0}, created_pins=${catalogRes?.created_pins_ingested || 0}, ` +
+        `errors=${catalogRes?.errors?.length || 0}`
+      );
+      if (Array.isArray(catalogRes?.errors) && catalogRes.errors.length > 0) {
+        errors.push(...catalogRes.errors.map((e) => redactSecrets(typeof e === 'string' ? e : (e?.message || JSON.stringify(e)))));
+      }
+    } catch (catErr) {
+      const safeErr = redactSecrets(catErr?.message || String(catErr));
+      console.warn(`[!] [Phase 1B] Full sweep error for @${cleanUser}:`, safeErr);
+      errors.push(safeErr);
+    }
+
+    await targetSql`
+      UPDATE competitor_profiles
+      SET updated_at = NOW()
+      WHERE id = ${acc.id};
+    `.catch((err) => {
+      console.warn(`[!] [Phase 1B] Failed updating timestamp for @${cleanUser}:`, redactSecrets(err?.message || String(err)));
+    });
+  })));
+
+  return {
+    eligibleCount: dueAccounts.length,
+    sweptCount,
+    stampedCount,
+    skippedCount: Math.max(0, (accounts?.length || 0) - dueAccounts.length),
+    errors
+  };
+}

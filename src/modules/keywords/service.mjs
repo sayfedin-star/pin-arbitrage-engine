@@ -31,7 +31,6 @@ export {
 } from './analytics.mjs';
 
 export {
-  getAppSettings,
   updateKeywordSettings,
   addKeyword,
   resolveKeywordBySlug,

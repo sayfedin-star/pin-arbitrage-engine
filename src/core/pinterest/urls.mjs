@@ -5,7 +5,7 @@
  * and pin.it Shortlink Redirect Resolver.
  */
 
-import { sanitizeDestinationUrl } from './pin-metrics.mjs';
+import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { PINTEREST_PAGE_HEADERS, getDefaultDispatcher, pinterestFetch } from './client.mjs';
 
 /**
@@ -13,14 +13,11 @@ import { PINTEREST_PAGE_HEADERS, getDefaultDispatcher, pinterestFetch } from './
  * Guarantees clean string-indexed key matching on Pinterest, defusing the 100% UTM Poisoning Trap.
  */
 export function canonicalizeArticleUrlForCount(rawUrl) {
-  const sanitized = sanitizeDestinationUrl(rawUrl);
+  if (!rawUrl || typeof rawUrl !== 'string') return '';
+  const sanitized = sanitizeDestinationUrl(rawUrl) || null;
   if (!sanitized) return '';
   try {
-    const decoded = sanitized
-      .replace(/&amp;/gi, '&')
-      .replace(/&#x26;/gi, '&')
-      .replace(/&#38;/gi, '&');
-    const parsed = new URL(decoded);
+    const parsed = new URL(sanitized);
     parsed.hash = '';
     parsed.hostname = parsed.hostname.toLowerCase();
 
@@ -142,16 +139,17 @@ export async function resolvePinterestShortlink(inputUrlOrSlug, options = {}) {
     if (res.body) await res.body.cancel().catch(() => {});
 
     if (location) {
+      const safeResolvedUrl = sanitizeHttpUrl(location);
       const pinMatch = location.match(/\/pin\/(\d{10,30})(?:\/|[?#]|$)/);
       if (pinMatch && pinMatch[1]) {
         return {
           ok: true,
           pin_id: pinMatch[1],
-          resolved_url: location,
+          resolved_url: safeResolvedUrl || `https://www.pinterest.com/pin/${pinMatch[1]}/`,
           slug: cleanSlug
         };
       }
-      return { ok: true, pin_id: null, resolved_url: location, slug: cleanSlug };
+      return { ok: true, pin_id: null, resolved_url: safeResolvedUrl || '', slug: cleanSlug };
     }
     return { ok: false, pin_id: null, resolved_url: '', slug: cleanSlug, error: 'no_redirect_location' };
   } catch (err) {

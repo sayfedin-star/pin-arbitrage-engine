@@ -78,8 +78,14 @@ import {
   assertSafeSqlColumn,
   ACTIVE_CAMPAIGN_FOLDER_FILTER_SQL,
   ACTIVE_CREATOR_FOLDER_FILTER_SQL,
+  ACTIVE_SERP_CAMPAIGN_FILTER_SQL,
+  ACTIVE_NEWBORN_CAMPAIGN_FILTER_SQL,
+  ACTIVE_VELOCITY_CAMPAIGN_FILTER_SQL,
   activeCampaignFolderFilterSql,
   activeCreatorFolderFilterSql,
+  activeSerpCampaignFilterSql,
+  activeNewbornCampaignFilterSql,
+  activeVelocityCampaignFilterSql,
   shardModSql
 } from '../src/lib/sql-guards.mjs';
 import { TtlSingleflightCache } from '../src/lib/ttl-cache.mjs';
@@ -91,6 +97,16 @@ import {
 } from '../src/lib/validators.mjs';
 import { sanitizeForJsonb, Semaphore, normalizePinterestCookie } from '../src/utils.mjs';
 import { AsyncTaskQueue, createFastifyApp, startServer, resolveDefaultListenHost } from '../src/server.mjs';
+import {
+  VALID_WORKFLOW_CHOICES,
+  validateWorkflowChoiceInputs,
+  dispatchGitHubWorkflow
+} from '../src/http/github-workflow.mjs';
+import {
+  queryViralCreatorPins,
+  queryBreakoutCreators,
+  queryWinnersAndDomains
+} from '../src/modules/pulse/pulse-queries-creators.mjs';
 import {
   MIGRATION_ADVISORY_LOCK_ID,
   parseCliArgs,
@@ -110,9 +126,11 @@ import {
   TEST_API_KEY,
   TEST_SHIELD_PIN,
   createMockSql,
+  makeTestApp,
   loadMigrationBytes,
   readTempFileText,
-  withTempSyntheticRepo
+  withTempSyntheticRepo,
+  withMockedGlobalFetch
 } from './helpers/mock-harness.mjs';
 
 function buildQueryText(strings) {
@@ -440,6 +458,8 @@ describe('01. Fail-Closed Auth, Redaction, Outbound Proxy CB Gate, Compression &
     assert.equal(isValidPinId('e1_obfuscated_id'), false);
     assert.equal(clampLimit('5000', 50, 200), 200);
     assert.equal(buildCanonicalCacheKey('pulse', { b: 2, a: 1 }), 'pulse?a=1&b=2');
+    assert.equal(buildCanonicalCacheKey('watchlist', { sweep_mode: 'FULL_SWEEP' }), 'watchlist?sweep_mode=full_sweep');
+    assert.equal(buildCanonicalCacheKey('creators', { account_type: 'Brand' }), 'creators?account_type=Brand');
     assert.equal(resolveRuntimeEnvMode({ NODE_ENV: 'production' }).isProd, true);
 
     const cors = getCorsHeaders('https://app.hymum.com', { ALLOWED_ORIGINS: 'https://app.hymum.com' });
@@ -863,8 +883,20 @@ describe('01. DB Client Helpers, SQL Guards, sanitizeForJsonb & TtlSingleflightC
     assert.match(ACTIVE_CREATOR_FOLDER_FILTER_SQL('kf'), /pause_competitors/);
     assert.equal(ACTIVE_CAMPAIGN_FOLDER_FILTER_SQL('kf').includes("#>> '{}'"), false);
     assert.equal(ACTIVE_CREATOR_FOLDER_FILTER_SQL('kf').includes("#>> '{}'"), false);
+    assert.match(ACTIVE_SERP_CAMPAIGN_FILTER_SQL('kf'), /COALESCE\(kf\.serp_crawl_enabled, TRUE\) = TRUE/);
+    assert.match(ACTIVE_NEWBORN_CAMPAIGN_FILTER_SQL('kf'), /COALESCE\(kf\.newborn_crawl_enabled, TRUE\) = TRUE/);
+    assert.match(ACTIVE_VELOCITY_CAMPAIGN_FILTER_SQL('kf'), /COALESCE\(kf\.velocity_tracking_enabled, TRUE\) = TRUE/);
+    assert.throws(() => ACTIVE_SERP_CAMPAIGN_FILTER_SQL('kf; DROP TABLE x'), TypeError);
+    assert.throws(() => ACTIVE_NEWBORN_CAMPAIGN_FILTER_SQL('kf; DROP TABLE x'), TypeError);
+    assert.throws(() => ACTIVE_VELOCITY_CAMPAIGN_FILTER_SQL('kf; DROP TABLE x'), TypeError);
     assert.ok(activeCampaignFolderFilterSql(mockSql, 'kf'));
     assert.ok(activeCreatorFolderFilterSql(mockSql, 'kf'));
+    assert.ok(activeSerpCampaignFilterSql(mockSql, 'f'));
+    assert.ok(activeNewbornCampaignFilterSql(mockSql, 'f'));
+    assert.ok(activeVelocityCampaignFilterSql(mockSql, 'f'));
+    assert.match(String(activeSerpCampaignFilterSql(null, 'f')), /COALESCE\(f\.serp_crawl_enabled, TRUE\) = TRUE/);
+    assert.match(String(activeNewbornCampaignFilterSql(null, 'f')), /COALESCE\(f\.newborn_crawl_enabled, TRUE\) = TRUE/);
+    assert.match(String(activeVelocityCampaignFilterSql(null, 'f')), /COALESCE\(f\.velocity_tracking_enabled, TRUE\) = TRUE/);
     assert.ok(shardModSql(mockSql, 'p.pin_id', 3, 20));
     assert.ok(shardModSql(mockSql, 'p.pin_id', 0, 1));
 
@@ -1217,7 +1249,7 @@ describe('01. DB Client Helpers, SQL Guards, sanitizeForJsonb & TtlSingleflightC
     });
   });
 
-  it('verifyAcyclicModuleDag rejects raw ::jsonb casts and (#>> \'{}\')::jsonb unwraps in src/ and scripts/ while permitting static \'{}\'::jsonb', async () => {
+  it('verifyAcyclicModuleDag rejects raw ::jsonb casts, (#>> \'{}\')::jsonb unwraps, and dead exports across src/ and scripts/ while permitting static \'{}\'::jsonb', async () => {
     await withTempSyntheticRepo('pae-dag-clean-', {
       'src/clean.mjs': [
         'export function runClean(sql, val) {',
@@ -1230,11 +1262,22 @@ describe('01. DB Client Helpers, SQL Guards, sanitizeForJsonb & TtlSingleflightC
         "  const q = sql`SELECT LOWER(elem #>> '{}') FROM jsonb_array_elements('[]'::jsonb) AS elem`;",
         '  return [runClean(sql, { a: 1 }), q];',
         '}'
-      ].join('\n')
+      ].join('\n'),
+      'tests/worker.test.mjs': "import { exec } from '../scripts/worker.mjs';\nvoid exec;\n"
     }, async (rootDir) => {
       const report = verifyAcyclicModuleDag(rootDir);
       assert.equal(report.ok, true);
       assert.deepEqual(report.rawJsonbViolations, []);
+      assert.equal(report.totalDeadExportCount, 0);
+    });
+
+    await withTempSyntheticRepo('pae-dag-script-dead-', {
+      'scripts/dead-script.mjs': 'export function unusedScriptExport() { return 1; }\n'
+    }, async (rootDir) => {
+      const report = verifyAcyclicModuleDag(rootDir);
+      assert.equal(report.ok, false);
+      assert.equal(report.totalDeadExportCount, 1);
+      assert.ok(report.deadExports.some((e) => e.file === 'scripts/dead-script.mjs' && e.exports.includes('unusedScriptExport')));
     });
 
     await withTempSyntheticRepo('pae-dag-bad-', {
@@ -1447,14 +1490,30 @@ describe('01. Migration Runner (Advisory Lock, Reserved Session, Non-Replayable 
     const text = rawBytes.toString('utf8');
     assert.ok(text.includes('chk_ws_settings_cookie_enc_v1'), '001_clean_schema.sql must enforce enc:v1 cookie constraint');
     assert.ok(text.includes('workspace_newborn_pins'), '001_clean_schema.sql must define workspace_newborn_pins');
+    assert.ok(text.includes('workspace_creator_tracked_pins'), '001_clean_schema.sql must define workspace_creator_tracked_pins');
     assert.ok(text.includes('keyword_expansions'), '001_clean_schema.sql must define keyword_expansions');
     assert.ok(text.includes('trends_cache'), '001_clean_schema.sql must define trends_cache');
+    assert.ok(text.includes('watchlist_sweep_interval_days'), '001_clean_schema.sql must define watchlist_sweep_interval_days');
+    assert.ok(text.includes('idx_ww_creator_sweep_due'), '001_clean_schema.sql must define idx_ww_creator_sweep_due');
+    assert.ok(text.includes('idx_ump_visual_annotations_tags_gin'), '001_clean_schema.sql must define idx_ump_visual_annotations_tags_gin');
+    assert.equal(text.includes('age_days NUMERIC DEFAULT 180'), false, 'candidate_graph_nodes.age_days must not default to 180');
+    assert.ok(text.includes('ALTER TABLE public.candidate_graph_nodes ALTER COLUMN age_days DROP DEFAULT'), '001_clean_schema.sql must drop legacy age_days default');
+    for (const retiredObj of [
+      'pa_topic_clusters_page',
+      'app_settings',
+      'newborn_candidates',
+      'newborn_rookie_accounts',
+      'keyword_guided_capsules',
+      'seed_guided_search_capsules'
+    ]) {
+      assert.equal(text.includes(retiredObj), false, `001_clean_schema.sql must contain zero references to retired object '${retiredObj}'`);
+    }
 
     const valRes = validateMigrationContent(baseline, text);
     assert.equal(valRes.valid, true);
     assert.equal(valRes.skippedStrict, false, '001_clean_schema.sql must undergo strict >= 001 validation');
 
-    // 001_clean_schema.sql runs transactionally in applyMigration mock
+    // 001_clean_schema.sql runs transactionally in applyMigration mock including Phase 4A retirement cleanup
     const txStmts = [];
     let enteredTx = false;
     const mockTxSql = Object.assign(async () => [], {
@@ -1468,6 +1527,14 @@ describe('01. Migration Runner (Advisory Lock, Reserved Session, Non-Replayable 
     assert.equal((await applyMigration(mockTxSql, baseline)).success, true);
     assert.equal(enteredTx, true);
     assert.ok(txStmts.length > 0, '001_clean_schema.sql must execute DDL statements inside tx');
+    assert.ok(
+      txStmts.some((s) => /DROP TABLE IF EXISTS public\.app_settings/i.test(s)),
+      'applyMigration for 001_clean_schema.sql must execute idempotent retirement table drop'
+    );
+    assert.ok(
+      txStmts.some((s) => /DROP FUNCTION IF EXISTS public\.pa_topic_clusters_page/i.test(s)),
+      'applyMigration for 001_clean_schema.sql must execute idempotent retirement function drop'
+    );
 
     // Test non-transactional CONCURRENTLY execution via a temp synthetic .sql file in tmpDir
     const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'pae-conc-nontx-'));
@@ -1507,5 +1574,216 @@ describe('01. Migration Runner (Advisory Lock, Reserved Session, Non-Replayable 
     } finally {
       await rm(tmpDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('01. Phase 4A.3 Workflow Choice Guard, Watchlist/Folder Fleet Parity & Pulse Boundary Sanitizer', () => {
+  it('validates workflow_dispatch choice enums across all 4 workflows and rejects invalid choices with 400 BAD_REQUEST before token check or HTTP fetch', async () => {
+    assert.deepEqual(VALID_WORKFLOW_CHOICES['crawler-pipeline.yml'].crawl_mode, ['sharded_boards', 'discovery', 'refresh']);
+    assert.deepEqual(VALID_WORKFLOW_CHOICES['keyword-intelligence-velocity.yml'].crawl_scope, ['all_pins', 'active_serp']);
+    assert.deepEqual(VALID_WORKFLOW_CHOICES['newborn-hunter.yml'].mode, ['auto_cycle', 'discovery', 'watchlist_poll', 'snowball', 'db_run']);
+    assert.deepEqual(VALID_WORKFLOW_CHOICES['related-pins-crawler.yml'].mode, ['seed_deep', 'account_quick']);
+
+    // Valid choices & unknown workflows pass
+    assert.deepEqual(validateWorkflowChoiceInputs('crawler-pipeline.yml', { crawl_mode: 'sharded_boards' }), { ok: true });
+    assert.deepEqual(validateWorkflowChoiceInputs('.github/workflows/keyword-intelligence-velocity.yml', { crawl_scope: 'active_serp' }), { ok: true });
+    assert.deepEqual(validateWorkflowChoiceInputs('newborn-hunter.yml', { mode: 'db_run' }), { ok: true });
+    assert.deepEqual(validateWorkflowChoiceInputs('related-pins-crawler.yml', { mode: 'account_quick' }), { ok: true });
+    assert.deepEqual(validateWorkflowChoiceInputs('custom-unknown.yml', { mode: 'anything' }), { ok: true });
+    assert.deepEqual(validateWorkflowChoiceInputs('crawler-pipeline.yml', {}), { ok: true });
+
+    // Invalid choices across all 4 workflows fail with 400 BAD_REQUEST and 0 HTTP calls even without GITHUB_TOKEN
+    let fetchCalls = 0;
+    const invalidCases = [
+      ['crawler-pipeline.yml', { crawl_mode: 'bogus_mode' }, 'crawl_mode'],
+      ['keyword-intelligence-velocity.yml', { crawl_scope: 'displaced_only' }, 'crawl_scope'],
+      ['newborn-hunter.yml', { mode: 'instant_scrape' }, 'mode'],
+      ['related-pins-crawler.yml', { mode: 'full_graph' }, 'mode']
+    ];
+    await withMockedGlobalFetch(
+      async () => {
+        fetchCalls++;
+        return new Response(null, { status: 204 });
+      },
+      async () => {
+        for (const [wf, inputs, field] of invalidCases) {
+          const check = validateWorkflowChoiceInputs(wf, inputs);
+          assert.equal(check.ok, false);
+          assert.equal(check.status, 400);
+          assert.equal(check.code, 'BAD_REQUEST');
+          assert.equal(check.error, 'BAD_REQUEST');
+          assert.match(check.message, new RegExp(`Invalid ${field}`));
+
+          const dispatched = await dispatchGitHubWorkflow(
+            { GITHUB_TOKEN: '', GITHUB_PAT: '' },
+            { workflowFile: wf, inputs }
+          );
+          assert.equal(dispatched.ok, false);
+          assert.equal(dispatched.status, 400);
+          assert.equal(dispatched.code, 'BAD_REQUEST');
+          assert.equal(dispatched.missingToken, false);
+          assert.equal(dispatched.hasToken, false);
+          assert.match(dispatched.error, new RegExp(`Invalid ${field}`));
+        }
+      }
+    );
+    assert.equal(fetchCalls, 0, 'Invalid workflow choices must never invoke fetch');
+  });
+
+  it('supports GITHUB_PAT parity on /api/watchlist and seals /api/folders/:id/creators/bulk-pulse-track under Zero-VPS-Egress', async () => {
+    const fetchLog = [];
+    const dbWrites = [];
+    const sql = createMockSql((q, vals) => {
+      if (q.includes('FROM workspaces w')) {
+        return [{ id: 1, name: 'Default Workspace', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: 1 }];
+      }
+      if (q.includes('FROM keyword_folders')) {
+        return [{ id: 12, name: 'Campaign 12', workspace_id: 1, serp_top_n: 20, metadata: { status: 'active' } }];
+      }
+      if (q.includes('INSERT INTO workspace_watchlist')) {
+        return [{
+          id: 91,
+          workspace_id: 1,
+          entity_type: vals[1],
+          entity_key: vals[2],
+          sweep_mode: vals[3],
+          is_paused: Boolean(vals[4]),
+          notes: ''
+        }];
+      }
+      if (q.includes('INSERT INTO competitor_profiles')) {
+        dbWrites.push({ table: 'competitor_profiles', vals });
+        return [{ id: 404, username: 'pat_creator' }];
+      }
+      if (q.includes('INSERT INTO folder_competitor_items')) {
+        dbWrites.push({ table: 'folder_competitor_items', vals });
+        return [{ competitor_id: 404 }];
+      }
+      return [];
+    });
+
+    await withMockedGlobalFetch(
+      async (url, init) => {
+        fetchLog.push({ url: String(url), body: JSON.parse(String(init?.body || '{}')) });
+        return new Response(null, { status: 204 });
+      },
+      async () => {
+        // 1. Missing token -> bulk-pulse-track with sync_now: true fails closed 503 with 0 DB writes & 0 HTTP calls
+        const noTokApp = makeTestApp({ sql, env: { GITHUB_TOKEN: '', GITHUB_PAT: '' } });
+        try {
+          const r503 = await noTokApp.inject({
+            method: 'POST',
+            url: '/api/folders/12/creators/bulk-pulse-track',
+            headers: { 'x-api-key': TEST_API_KEY, 'content-type': 'application/json' },
+            payload: { usernames: ['pat_creator'], sync_now: true }
+          });
+          assert.equal(r503.statusCode, 503);
+          assert.equal(r503.json().error, 'GITHUB_TOKEN_MISSING');
+          assert.equal(dbWrites.length, 0, '503 GITHUB_TOKEN_MISSING must perform 0 DB writes');
+          assert.equal(fetchLog.length, 0, '503 GITHUB_TOKEN_MISSING must perform 0 HTTP calls');
+        } finally {
+          await noTokApp.close();
+        }
+
+        // 2. GITHUB_PAT only -> both watchlist full_sweep and folder bulk-pulse-track dispatch crawler-pipeline.yml with 0 Pinterest HTTP calls
+        const patApp = makeTestApp({
+          sql,
+          env: { GITHUB_TOKEN: '', GITHUB_PAT: 'ghp_pat_only_987654', GITHUB_REPOSITORY: 'org/repo' }
+        });
+        try {
+          const wlRes = await patApp.inject({
+            method: 'POST',
+            url: '/api/watchlist',
+            headers: { 'x-api-key': TEST_API_KEY, 'content-type': 'application/json' },
+            payload: { entity_type: 'creator', entity_key: '@pat_creator', sweep_mode: 'full_sweep' }
+          });
+          assert.equal(wlRes.statusCode, 201);
+          assert.equal(wlRes.json().fleet_dispatched, true);
+
+          const bulkRes = await patApp.inject({
+            method: 'POST',
+            url: '/api/folders/12/creators/bulk-pulse-track',
+            headers: { 'x-api-key': TEST_API_KEY, 'content-type': 'application/json' },
+            payload: { usernames: ['pat_creator'], sync_now: true }
+          });
+          assert.equal(bulkRes.statusCode, 200);
+          const bulkBody = bulkRes.json();
+          assert.equal(bulkBody.fleet_dispatched, true);
+          assert.equal(bulkBody.execution_mode, 'fleet');
+          assert.equal(fetchLog.length, 2);
+          assert.ok(fetchLog.every((c) => c.url.includes('api.github.com') && c.url.includes('crawler-pipeline.yml')));
+          assert.deepEqual(fetchLog[1].body.inputs, {
+            crawl_mode: 'refresh',
+            folder_id: '12',
+            workspace_id: '1'
+          });
+        } finally {
+          await patApp.close();
+        }
+      }
+    );
+  });
+
+  it('sanitizes URLs and decodes HTML entities at pulse-queries-creators.mjs return boundaries', async () => {
+    const viralSql = createMockSql(() => [{
+      pin_id: '1000000001',
+      title: 'Damn Delicious&#174; &amp; Fresh',
+      description: 'Best &quot;Pasta&quot;',
+      alt_text: 'Alt &apos;Text&apos;',
+      board_name: 'Quick &amp; Easy',
+      destination_url: '&#106;avascript:alert(1)',
+      image_url: 'https://i.pinimg.com/736x/ab.jpg'
+    }]);
+    const viralRows = await queryViralCreatorPins(viralSql, null, 1, '24h');
+    assert.equal(viralRows[0].title, 'Damn Delicious® & Fresh');
+    assert.equal(viralRows[0].description, 'Best "Pasta"');
+    assert.equal(viralRows[0].alt_text, "Alt 'Text'");
+    assert.equal(viralRows[0].board_name, 'Quick & Easy');
+    assert.equal(viralRows[0].destination_url, '');
+    assert.equal(viralRows[0].image_url, 'https://i.pinimg.com/736x/ab.jpg');
+
+    const breakoutSql = createMockSql(() => [{
+      id: 7,
+      username: 'chef',
+      display_name: 'Chef &amp; Co&#174;',
+      bio: 'Recipes &amp; Tips',
+      website_url: '&#x6a;avascript:alert(2)',
+      avatar_url: 'https://i.pinimg.com/avatars/chef.jpg',
+      driver_pins: [{
+        pin_id: '1000000002',
+        title: 'Soup &amp; Bread',
+        board_name: 'Fall &amp; Winter',
+        destination_url: 'https://chef.example.com/soup?a=1&amp;b=2',
+        image_url: 'javascript:evil()'
+      }]
+    }]);
+    const breakoutRows = await queryBreakoutCreators(breakoutSql, null, 1);
+    assert.equal(breakoutRows[0].display_name, 'Chef & Co®');
+    assert.equal(breakoutRows[0].bio, 'Recipes & Tips');
+    assert.equal(breakoutRows[0].website_url, '');
+    assert.equal(breakoutRows[0].driver_pins[0].title, 'Soup & Bread');
+    assert.equal(breakoutRows[0].driver_pins[0].board_name, 'Fall & Winter');
+    assert.equal(breakoutRows[0].driver_pins[0].destination_url, 'https://chef.example.com/soup?a=1&b=2');
+    assert.equal(breakoutRows[0].driver_pins[0].image_url, '');
+
+    const winnersSql = createMockSql((q) => {
+      if (q.includes('FROM universal_master_pins')) {
+        return [{
+          pin_id: '1000000003',
+          title: 'Cake &amp; Pie',
+          description: 'Sweet &amp; Simple',
+          board_name: 'Desserts &amp; More',
+          link: '&#106;avascript:alert(3)',
+          image_url: 'https://i.pinimg.com/736x/cd.jpg'
+        }];
+      }
+      return [];
+    });
+    const { paWinners } = await queryWinnersAndDomains(winnersSql, 1, null);
+    assert.equal(paWinners[0].title, 'Cake & Pie');
+    assert.equal(paWinners[0].description, 'Sweet & Simple');
+    assert.equal(paWinners[0].board_name, 'Desserts & More');
+    assert.equal(paWinners[0].link, '');
+    assert.equal(paWinners[0].image_url, 'https://i.pinimg.com/736x/cd.jpg');
   });
 });

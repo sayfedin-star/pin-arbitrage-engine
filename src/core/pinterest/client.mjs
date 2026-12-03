@@ -6,280 +6,57 @@
  * Maintains zero static dependency on `undici` so edge bundles remain lightweight.
  *
  * Two-Zone Cookie Hygiene:
- * - ZERO_COOKIE (default): strips ALL Cookie headers completely (never sends _auth=0 or csrftoken).
+ * - ZERO_COOKIE (default): strips ALL Cookie and X-CSRFToken headers completely.
  * - AUTH_COOKIE (Zone-A opt-in): preserves `_auth=1` session tokens via `formatPinterestAuthCookie`,
  *   omits Cookie cleanly when empty, and never trips IP-ban breakers or AIMD on HTTP 401/412.
  */
 
-import { normalizePinterestCookie } from '../../utils.mjs';
 import {
   CircuitBreaker,
   CircuitBreakerOpenError,
   globalPinterestCircuitBreaker
 } from '../../lib/circuit-breaker.mjs';
 import { globalPinterestAimdController } from './aimd-controller.mjs';
+import {
+  globalPidgetsCircuitBreaker,
+  globalTrendsCircuitBreaker,
+  globalPinterestApiCircuitBreaker,
+  resolvePinterestCircuitBreaker,
+  formatPinterestAuthCookie,
+  CANONICAL_FINGERPRINT,
+  PINTEREST_PAGE_HEADERS,
+  getStandardPinterestHeaders,
+  getPinterestXhrHeaders,
+  randomJitterMs,
+  sleep,
+  exponentialBackoffWithFullJitter,
+  parseRetryAfterSeconds,
+  resolveEffectiveZoneForUrl,
+  normalizeHeadersToPlainObject,
+  mergeHeadersCaseInsensitive,
+  enforceCookieZoneHeaders
+} from './client-transport.mjs';
 
-const PINTEREST_ORIGIN = 'https://www.pinterest.com';
 const INITIAL_GLOBAL_FETCH = globalThis.fetch;
 
 export {
   CircuitBreaker as PinterestCircuitBreaker,
   CircuitBreakerOpenError,
-  globalPinterestCircuitBreaker
+  globalPinterestCircuitBreaker,
+  globalPidgetsCircuitBreaker,
+  globalTrendsCircuitBreaker,
+  globalPinterestApiCircuitBreaker,
+  resolvePinterestCircuitBreaker,
+  formatPinterestAuthCookie,
+  CANONICAL_FINGERPRINT,
+  PINTEREST_PAGE_HEADERS,
+  getStandardPinterestHeaders,
+  getPinterestXhrHeaders,
+  randomJitterMs,
+  sleep,
+  exponentialBackoffWithFullJitter,
+  parseRetryAfterSeconds
 };
-
-export const globalPidgetsCircuitBreaker = new CircuitBreaker({
-  name: 'pinterest-pidgets',
-  failureThreshold: 3,
-  baseCooldownMs: 30_000,
-  maxCooldownMs: 300_000
-});
-
-export const globalTrendsCircuitBreaker = new CircuitBreaker({
-  name: 'pinterest-trends',
-  failureThreshold: 3,
-  baseCooldownMs: 30_000,
-  maxCooldownMs: 300_000
-});
-
-export const globalPinterestApiCircuitBreaker = new CircuitBreaker({
-  name: 'pinterest-api',
-  failureThreshold: 3,
-  baseCooldownMs: 30_000,
-  maxCooldownMs: 300_000
-});
-
-/**
- * Routes any Pinterest URL to its isolated per-host CircuitBreaker singleton.
- */
-export function resolvePinterestCircuitBreaker(url) {
-  try {
-    const hostname = new URL(String(url || '')).hostname.toLowerCase();
-    if (hostname === 'widgets.pinterest.com' || hostname.startsWith('widgets.')) {
-      return globalPidgetsCircuitBreaker;
-    }
-    if (hostname === 'trends.pinterest.com' || hostname.startsWith('trends.')) {
-      return globalTrendsCircuitBreaker;
-    }
-    if (hostname === 'api.pinterest.com' || hostname.startsWith('api.')) {
-      return globalPinterestApiCircuitBreaker;
-    }
-  } catch (_) {
-    const raw = String(url || '').toLowerCase();
-    if (raw.includes('widgets.pinterest.com')) return globalPidgetsCircuitBreaker;
-    if (raw.includes('trends.pinterest.com')) return globalTrendsCircuitBreaker;
-    if (raw.includes('api.pinterest.com')) return globalPinterestApiCircuitBreaker;
-  }
-  return globalPinterestCircuitBreaker;
-}
-
-/**
- * Formats a raw session token or cookie string for Zone-A AUTH_COOKIE endpoints (`_auth=1`).
- * Returns '' if empty/whitespace or no session tokens remain.
- */
-export function formatPinterestAuthCookie(rawCookie) {
-  if (!rawCookie || typeof rawCookie !== 'string') return '';
-  const trimmed = rawCookie.trim();
-  if (!trimmed) return '';
-  const normalized = normalizePinterestCookie(trimmed, { authFlag: 1 });
-  if (!normalized || !normalized.includes('_auth=1')) return '';
-  return normalized;
-}
-
-export const CANONICAL_FINGERPRINT = {
-  CHROME_VERSION: '131.0.0.0',
-  CHROME_MAJOR: '131',
-  APP_VERSION: '9302641',
-  USER_AGENT: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
-};
-
-function normalizeZone(rawZone) {
-  const upper = String(rawZone || 'ZERO_COOKIE').trim().toUpperCase();
-  return (upper === 'AUTH_COOKIE' || upper === 'AUTH_SESSION') ? 'AUTH_COOKIE' : 'ZERO_COOKIE';
-}
-
-function normalizeHeadersToPlainObject(input) {
-  const out = {};
-  if (!input) return out;
-  if (typeof Headers !== 'undefined' && input instanceof Headers) {
-    input.forEach((value, key) => {
-      out[key] = value;
-    });
-    return out;
-  }
-  if (Array.isArray(input)) {
-    for (const entry of input) {
-      if (Array.isArray(entry) && entry.length >= 2 && entry[0] != null) {
-        out[String(entry[0])] = String(entry[1] ?? '');
-      }
-    }
-    return out;
-  }
-  if (typeof input === 'object') {
-    for (const [k, v] of Object.entries(input)) {
-      if (v !== undefined) out[k] = v;
-    }
-  }
-  return out;
-}
-
-function mergeHeadersCaseInsensitive(target, incoming) {
-  const normalized = normalizeHeadersToPlainObject(incoming);
-  for (const [k, v] of Object.entries(normalized)) {
-    const lower = k.toLowerCase();
-    for (const existingKey of Object.keys(target)) {
-      if (existingKey.toLowerCase() === lower && existingKey !== k) {
-        delete target[existingKey];
-      }
-    }
-    target[k] = v;
-  }
-  return target;
-}
-
-function enforceCookieZoneHeaders(headersObj, { zone = 'ZERO_COOKIE', cookie = '' } = {}) {
-  const effectiveZone = normalizeZone(zone);
-  let rawCookie = (typeof cookie === 'string' && cookie.trim()) ? cookie.trim() : '';
-
-  for (const key of Object.keys(headersObj)) {
-    if (key.toLowerCase() === 'cookie') {
-      if (!rawCookie && typeof headersObj[key] === 'string' && headersObj[key].trim()) {
-        rawCookie = headersObj[key].trim();
-      }
-      delete headersObj[key];
-    }
-  }
-
-  if (effectiveZone === 'AUTH_COOKIE') {
-    const authCookie = formatPinterestAuthCookie(rawCookie);
-    if (authCookie) {
-      headersObj['Cookie'] = authCookie;
-    }
-  }
-
-  return headersObj;
-}
-
-/**
- * Returns standard Pinterest request headers with Client-Hints, fingerprint parity,
- * and strict two-zone cookie hygiene.
- *
- * @param {object} [options]
- * @param {string} [options.cookie='']
- * @param {string} [options.referer='https://www.pinterest.com/']
- * @param {'ZERO_COOKIE'|'AUTH_COOKIE'} [options.zone='ZERO_COOKIE']
- * @param {object} [options.extra]
- * @param {object} [options.extraHeaders]
- * @returns {Record<string, string>}
- */
-export function getStandardPinterestHeaders({
-  cookie = '',
-  referer = `${PINTEREST_ORIGIN}/`,
-  zone = 'ZERO_COOKIE',
-  extra = {},
-  extraHeaders = {}
-} = {}) {
-  const headers = {
-    'User-Agent': CANONICAL_FINGERPRINT.USER_AGENT,
-    'X-App-Version': CANONICAL_FINGERPRINT.APP_VERSION,
-    'Accept': 'application/json, text/javascript, */*, q=0.01',
-    'Accept-Language': 'en-US,en;q=0.9',
-    'X-Requested-With': 'XMLHttpRequest',
-    'Sec-Ch-Ua': `"Google Chrome";v="${CANONICAL_FINGERPRINT.CHROME_MAJOR}", "Chromium";v="${CANONICAL_FINGERPRINT.CHROME_MAJOR}", "Not_A Brand";v="24"`,
-    'Sec-Ch-Ua-Mobile': '?0',
-    'Sec-Ch-Ua-Platform': '"Windows"',
-    'Sec-Fetch-Dest': 'empty',
-    'Sec-Fetch-Mode': 'cors',
-    'Sec-Fetch-Site': 'same-origin',
-    'priority': 'u=0, i'
-  };
-
-  if (referer && typeof referer === 'string') {
-    headers['Referer'] = referer;
-  }
-
-  // Merge extra + extraHeaders FIRST so neither can smuggle cookies into ZERO_COOKIE
-  if (extra) {
-    mergeHeadersCaseInsensitive(headers, extra);
-  }
-  if (extraHeaders) {
-    mergeHeadersCaseInsensitive(headers, extraHeaders);
-  }
-
-  return enforceCookieZoneHeaders(headers, { zone, cookie });
-}
-
-/**
- * Page document navigation headers for full HTML fetches.
- */
-export const PINTEREST_PAGE_HEADERS = {
-  'User-Agent': CANONICAL_FINGERPRINT.USER_AGENT,
-  'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8',
-  'Accept-Language': 'en-US,en;q=0.9',
-  'Sec-Ch-Ua': `"Google Chrome";v="${CANONICAL_FINGERPRINT.CHROME_MAJOR}", "Chromium";v="${CANONICAL_FINGERPRINT.CHROME_MAJOR}", "Not_A Brand";v="24"`,
-  'Sec-Ch-Ua-Mobile': '?0',
-  'Sec-Ch-Ua-Platform': '"Windows"',
-  'Sec-Fetch-Dest': 'document',
-  'Sec-Fetch-Mode': 'navigate',
-  'Sec-Fetch-Site': 'none',
-  'Sec-Fetch-User': '?1',
-  'priority': 'u=0, i',
-  'upgrade-insecure-requests': '1',
-  'Cache-Control': 'no-cache'
-};
-
-/**
- * Returns Pinterest XHR headers for internal resource endpoints.
- */
-export function getPinterestXhrHeaders(username = '', activeCookie = '', options = {}) {
-  const cleanUser = String(username || '').replace(/^@/, '').trim();
-  const src = options.sourceUrl || (cleanUser ? `/${cleanUser}/_created/` : '/');
-  const handler = options.handler || (cleanUser ? `www/${cleanUser}/_created.js` : 'www/index.js');
-
-  return getStandardPinterestHeaders({
-    cookie: activeCookie,
-    zone: options.zone || 'ZERO_COOKIE',
-    referer: `${PINTEREST_ORIGIN}${src}`,
-    extraHeaders: {
-      'X-Pinterest-AppState': 'active',
-      'X-Pinterest-PWS-Handler': handler,
-      'X-Pinterest-Source-Url': src,
-      ...(options.extraHeaders || {})
-    }
-  });
-}
-
-/**
- * Rate-Limiting Jitter Utilities
- * Fail-safe standards require 2500ms - 4000ms delay to absorb anti-bot gates cleanly.
- */
-export function randomJitterMs(min = 2500, max = 4000) {
-  const low = Math.min(min, max);
-  const high = Math.max(min, max);
-  return low + Math.floor(Math.random() * (high - low + 1));
-}
-
-export function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, Math.max(0, ms)));
-}
-
-export function exponentialBackoffWithFullJitter(attempt = 1, baseMs = 1500, capMs = 15000) {
-  const exponent = Math.min(6, Math.max(0, attempt - 1));
-  const temp = Math.min(capMs, baseMs * (2 ** exponent));
-  return Math.floor(Math.random() * temp);
-}
-
-export function parseRetryAfterSeconds(headerValue, defaultSec = 3) {
-  if (!headerValue) return defaultSec;
-  const num = parseInt(headerValue, 10);
-  if (!isNaN(num) && num > 0) return num;
-  const parsedDate = Date.parse(headerValue);
-  if (!isNaN(parsedDate)) {
-    const diff = Math.ceil((parsedDate - Date.now()) / 1000);
-    return diff > 0 ? diff : defaultSec;
-  }
-  return defaultSec;
-}
 
 let globalDefaultDispatcher = null;
 
@@ -348,7 +125,8 @@ function isTimeoutError(err) {
 
 /**
  * Resilient zone-enforced fetcher for Pinterest endpoints.
- * Enforces ZERO_COOKIE / AUTH_COOKIE rules, gates live concurrency via per-host AIMD,
+ * Enforces ZERO_COOKIE / AUTH_COOKIE rules (including strict ZERO_COOKIE stripping of
+ * Cookie and X-CSRFToken on public resources), gates live concurrency via per-host AIMD,
  * auto-routes per-host CircuitBreakers with RAII HALF_OPEN probe cleanup,
  * propagates Retry-After headers, and pairs per-origin Undici pools with their matching fetch.
  *
@@ -370,7 +148,7 @@ export async function pinterestFetch(url, options = {}) {
     ...restInit
   } = options;
 
-  const effectiveZone = normalizeZone(zone);
+  const effectiveZone = resolveEffectiveZoneForUrl(url, zone);
   const parsedTimeout = Number(rawTimeoutMs);
   const effectiveTimeoutMs = Number.isFinite(parsedTimeout) && parsedTimeout > 0
     ? Math.min(60000, Math.max(500, Math.round(parsedTimeout)))
@@ -393,7 +171,7 @@ export async function pinterestFetch(url, options = {}) {
 
   // 2. Normalize Headers & strictly enforce ZERO_COOKIE / AUTH_COOKIE zone rules
   const outgoingHeaders = enforceCookieZoneHeaders(
-    mergeHeadersCaseInsensitive({}, incomingHeaders),
+    mergeHeadersCaseInsensitive({}, normalizeHeadersToPlainObject(incomingHeaders)),
     { zone: effectiveZone, cookie }
   );
 

@@ -1,0 +1,267 @@
+/**
+ * src/modules/newborn/harvester-finalize.mjs
+ *
+ * Harvester Persistence, Auto-Enroll, Auto-Seed, Run Telemetry Finalization,
+ * and Error Recovery Handlers (`< 500 LOC`).
+ */
+
+import { sanitizeForJsonb } from '../../utils.mjs';
+import { jsonbParam } from '../../db/client.mjs';
+import { redactSecrets } from '../../http/security-and-response.mjs';
+import { stampAutomationRunTimestamp } from './settings.mjs';
+import { buildRelatedPinsStatus } from '../workspaces/context.mjs';
+import { autoSeedQualifyingPinsForGraph, mergeCampaignPinGraphRules } from '../related-pins/rule-evaluator.mjs';
+import { autoEnrollCreatorTrackedPinsBatch } from '../creators/tracked-pins-repo.mjs';
+import { evaluatePinAutoRules, buildNewbornCrossoverMatrix } from './intelligence.mjs';
+import { upsertStagedCandidatesBatch } from './harvester-db.mjs';
+import { isAbortError } from './harvester-surfaces.mjs';
+
+/**
+ * Persists verified candidates (UMP-first -> `workspace_newborn_pins` -> `newborn_run_candidates`),
+ * auto-enrolls tracked creator pins, auto-seeds qualifying Related Pins graph entries,
+ * runs auto-promotions, and updates `newborn_runs` telemetry/status.
+ */
+export async function finalizeHarvestPipeline(ctx) {
+  const {
+    sql, router, settings, profile, wsSettings, folderPinGraphRules, wid, runRowId,
+    numericFolderId, numericClusterId, runType, snowballOnly, enableRelatedPins, nowMs,
+    signal, isShardMode, numericShardIndex, numericShardTotal, cleanSeeds, resolveRootPin,
+    maxAge, minRepinsGate, minSavesGate, funnel, state, surfacesExecuted, surfaceDiagnostics,
+    discoveredTrends, freshBoardsDiscovered, verifiedQualified, discardedInMemoryCount,
+    autoWatchlistedCount, onProgress, onAutoPromotePins
+  } = ctx;
+
+  let persistedCandidates = verifiedQualified;
+  let creatorTrackedEnrolledCount = 0;
+  const mergedGraphRules = mergeCampaignPinGraphRules(wsSettings?.pin_graph_rules || {}, folderPinGraphRules);
+  let relatedPinsAutoSeed = {
+    triggered: false,
+    qualified_count: 0,
+    seeded_count: 0,
+    reused_seeds_count: 0,
+    linked_reused_pins_count: 0,
+    related_pins_status: buildRelatedPinsStatus(mergedGraphRules, {
+      enabledOverride: Boolean(enableRelatedPins || mergedGraphRules.auto_trigger_enabled)
+    })
+  };
+
+  if (sql && typeof sql === 'function' && persistedCandidates.length > 0) {
+    const upRes = await upsertStagedCandidatesBatch(sql, persistedCandidates, {
+      profileId: profile?.id ?? null,
+      runId: runRowId,
+      folderId: numericFolderId,
+      workspaceId: wid,
+      nowMs
+    });
+    persistedCandidates = upRes.rows;
+
+    const enrollRes = await autoEnrollCreatorTrackedPinsBatch(sql, {
+      workspaceId: wid,
+      items: persistedCandidates,
+      enrollmentSource: 'auto_newborn',
+      sourceFolderId: numericFolderId
+    }).catch(() => ({ enrolled_count: 0 }));
+    creatorTrackedEnrolledCount = Number(enrollRes?.enrolled_count || 0);
+
+    relatedPinsAutoSeed = await autoSeedQualifyingPinsForGraph(sql, {
+      workspaceId: wid,
+      folderId: numericFolderId,
+      pins: persistedCandidates,
+      workspaceRules: wsSettings?.pin_graph_rules || {},
+      folderRules: folderPinGraphRules,
+      forceTrigger: Boolean(enableRelatedPins),
+      sourceType: 'newborn',
+      nowMs
+    }).catch(() => relatedPinsAutoSeed);
+  }
+
+  let autoPromotedCount = 0;
+  if (settings.automation.auto_track_enabled && !state.cancelledTriggered) {
+    const promotablePinIds = persistedCandidates
+      .filter((c) => c.stage !== 'promoted' && c.stage !== 'discarded')
+      .filter((c) => evaluatePinAutoRules(c, settings).meets_promotion)
+      .map((c) => c.pin_id);
+    if (promotablePinIds.length > 0 && typeof onAutoPromotePins === 'function') {
+      const promoRes = await onAutoPromotePins(promotablePinIds, settings);
+      autoPromotedCount += Number(promoRes?.promoted_count || 0);
+    }
+  }
+
+  const qualifiedCount = persistedCandidates.length;
+  const goldenPinsCount = persistedCandidates.filter((c) => c.is_golden_pin).length;
+  const crossoverMatrix = buildNewbornCrossoverMatrix(persistedCandidates, { limit: 30 });
+  const routerTelemetry = router.getRedactedTelemetry();
+  const finalStatus = (state.cancelledTriggered || signal?.aborted) ? 'cancelled' : (state.salvageTriggered ? 'partial_rate_limited' : 'completed');
+  const resolvedStopReason = finalStatus === 'cancelled' ? 'operator_cancelled' : (finalStatus === 'partial_rate_limited' ? (state.stopReason || 'rate_limited_discovery') : null);
+  const salvagedPinsCount = finalStatus === 'partial_rate_limited' ? funnel.scrolled_pins : 0;
+
+  let finalProgressDetail = `Scrolled ${funnel.scrolled_pins} pins -> ${funnel.matched_repins} matched Re-pins -> ${qualifiedCount} verified Golden Pin${qualifiedCount === 1 ? '' : 's'}.`;
+  if (finalStatus === 'cancelled') {
+    finalProgressDetail = `Cancelled by operator — saved ${qualifiedCount} verified Golden Pin${qualifiedCount === 1 ? '' : 's'} from ${funnel.scrolled_pins} scrolled.`;
+  } else if (finalStatus === 'partial_rate_limited') {
+    finalProgressDetail = `Rate-limited during discovery — salvaged ${funnel.scrolled_pins} scrolled -> ${funnel.matched_repins} matched Re-pins -> ${qualifiedCount} verified Golden Pin${qualifiedCount === 1 ? '' : 's'}.`;
+  } else if (snowballOnly && funnel.scrolled_pins === 0 && surfaceDiagnostics.related_pin_snowball) {
+    const sd = surfaceDiagnostics.related_pin_snowball;
+    const reasonText = sd.skipped_auth_only ? 'Auth cookie required (HTTP 412)' : (sd.error || (sd.last_http_status ? `HTTP ${sd.last_http_status}` : 'no related pins returned'));
+    finalProgressDetail = `Related Pins returned 0 pins (${reasonText}).`;
+  }
+
+  const finalTelemetry = sanitizeForJsonb({
+    router: routerTelemetry,
+    funnel: { ...funnel, verified_winners: qualifiedCount },
+    idea_page: state.runIdeaPage,
+    cluster_id: numericClusterId,
+    fresh_boards_found: freshBoardsDiscovered.length,
+    growing_trends_found: discoveredTrends.length,
+    total_scanned_count: funnel.scrolled_pins,
+    discarded_in_memory_count: discardedInMemoryCount,
+    stop_reason: resolvedStopReason,
+    salvaged_pins_count: salvagedPinsCount,
+    creator_tracked_enrolled_count: creatorTrackedEnrolledCount,
+    related_pins_status: relatedPinsAutoSeed.related_pins_status,
+    ...(Object.keys(surfaceDiagnostics).length > 0 ? { surface_diagnostics: surfaceDiagnostics } : {}),
+    applied_filters: { max_age_days: maxAge, min_repin_count: minRepinsGate, min_save_count: minSavesGate, resolve_root_pin: resolveRootPin }
+  });
+
+  const uniqueSurfacesExecuted = Array.from(new Set(surfacesExecuted));
+  if (sql && typeof sql === 'function') {
+    if (isShardMode && runRowId !== null) {
+      const shardKey = String(numericShardIndex);
+      const shardSummary = sanitizeForJsonb({
+        shard_index: numericShardIndex, shard_total: numericShardTotal, status: finalStatus, stop_reason: resolvedStopReason,
+        keywords_count: cleanSeeds.length, scrolled_pins: funnel.scrolled_pins, matched_repins: funnel.matched_repins,
+        hydrated_pins: funnel.hydrated_pins, verified_winners: qualifiedCount, golden_pins_count: goldenPinsCount,
+        surfaces_used: uniqueSurfacesExecuted, cookie_mode: router.effectiveMode, completed_at: new Date().toISOString()
+      });
+      await sql`
+        UPDATE newborn_runs
+        SET
+          status = CASE WHEN status = 'queued' THEN 'running' ELSE status END,
+          shards_completed = CASE WHEN COALESCE(telemetry->'shards'->${shardKey}->>'status', '') IN ('completed', 'partial_rate_limited', 'cancelled') THEN shards_completed ELSE shards_completed + 1 END,
+          shards_failed = CASE WHEN COALESCE(telemetry->'shards'->${shardKey}->>'status', '') = 'failed' THEN GREATEST(0, shards_failed - 1) ELSE shards_failed END,
+          candidates_discovered = CASE WHEN COALESCE(telemetry->'shards'->${shardKey}->>'status', '') IN ('completed', 'partial_rate_limited', 'cancelled') THEN candidates_discovered ELSE candidates_discovered + ${funnel.scrolled_pins} END,
+          candidates_qualified = CASE WHEN COALESCE(telemetry->'shards'->${shardKey}->>'status', '') IN ('completed', 'partial_rate_limited', 'cancelled') THEN candidates_qualified ELSE candidates_qualified + ${qualifiedCount} END,
+          golden_pins_count = CASE WHEN COALESCE(telemetry->'shards'->${shardKey}->>'status', '') IN ('completed', 'partial_rate_limited', 'cancelled') THEN golden_pins_count ELSE golden_pins_count + ${goldenPinsCount} END,
+          auto_watchlisted_count = CASE WHEN COALESCE(telemetry->'shards'->${shardKey}->>'status', '') IN ('completed', 'partial_rate_limited', 'cancelled') THEN auto_watchlisted_count ELSE auto_watchlisted_count + ${autoWatchlistedCount} END,
+          auto_promoted_count = CASE WHEN COALESCE(telemetry->'shards'->${shardKey}->>'status', '') IN ('completed', 'partial_rate_limited', 'cancelled') THEN auto_promoted_count ELSE auto_promoted_count + ${autoPromotedCount} END,
+          snowball_hops_executed = GREATEST(snowball_hops_executed, ${state.snowballHopsExecuted}),
+          surfaces_used = COALESCE((SELECT jsonb_agg(DISTINCT elem) FROM (SELECT jsonb_array_elements(COALESCE(surfaces_used, '[]'::jsonb)) AS elem UNION SELECT jsonb_array_elements(${jsonbParam(sql, uniqueSurfacesExecuted)}) AS elem) ms), '[]'::jsonb),
+          cookie_mode = ${router.effectiveMode},
+          progress_stage = CASE WHEN cancel_requested_at IS NOT NULL OR status = 'cancelled' THEN 'cancelled' ELSE 'running' END,
+          progress_detail = ${`Fleet shard ${numericShardIndex + 1}/${numericShardTotal} finished (${funnel.scrolled_pins} scrolled -> ${qualifiedCount} winners).`},
+          progress_pct = LEAST(95, ROUND(((CASE WHEN COALESCE(telemetry->'shards'->${shardKey}->>'status', '') IN ('completed', 'partial_rate_limited', 'cancelled') THEN shards_completed ELSE shards_completed + 1 END)::numeric / GREATEST(1, shards_total)) * 90)),
+          telemetry = jsonb_set(jsonb_set(COALESCE(telemetry, '{}'::jsonb), '{shards}', COALESCE(telemetry->'shards', '{}'::jsonb), true), ARRAY['shards', ${shardKey}], ${jsonbParam(sql, shardSummary)}, true)
+        WHERE id = ${runRowId};
+      `.catch((dbErr) => {
+        console.error('[newborn/harvester] Failed to update shard newborn_runs:', redactSecrets(dbErr?.message || String(dbErr)));
+        throw dbErr;
+      });
+    } else if (!isShardMode) {
+      await stampAutomationRunTimestamp(sql, 'discovery', new Date(nowMs).toISOString(), { workspaceId: wid }).catch((dbErr) => {
+        console.error('[newborn/harvester] stampAutomationRunTimestamp DB error:', redactSecrets(dbErr?.message || String(dbErr)));
+        throw dbErr;
+      });
+      if (runRowId !== null) {
+        await sql`
+          UPDATE newborn_runs
+          SET
+            status = ${finalStatus}, progress_stage = ${finalStatus}, progress_detail = ${finalProgressDetail},
+            progress_pct = 100, error_message = NULL, surfaces_used = ${jsonbParam(sql, uniqueSurfacesExecuted)},
+            cookie_mode = ${router.effectiveMode}, candidates_discovered = ${funnel.scrolled_pins},
+            candidates_qualified = ${qualifiedCount}, golden_pins_count = ${goldenPinsCount},
+            auto_watchlisted_count = ${autoWatchlistedCount}, auto_promoted_count = ${autoPromotedCount},
+            snowball_hops_executed = ${state.snowballHopsExecuted}, telemetry = ${jsonbParam(sql, finalTelemetry)}, completed_at = NOW()
+          WHERE id = ${runRowId};
+        `.catch((dbErr) => {
+          console.error('[newborn/harvester] Failed to finalize newborn_runs:', redactSecrets(dbErr?.message || String(dbErr)));
+          throw dbErr;
+        });
+      }
+    }
+  }
+
+  if (typeof onProgress === 'function' && !isShardMode) {
+    try {
+      onProgress({
+        stage: finalStatus, status: finalStatus, detail: finalProgressDetail, pct: 100,
+        counters: { scrolled_pins: funnel.scrolled_pins, matched_repins: funnel.matched_repins, hydrated_pins: funnel.hydrated_pins, verified_winners: qualifiedCount, candidates_discovered: funnel.scrolled_pins, candidates_qualified: qualifiedCount, golden_pins_count: goldenPinsCount },
+        funnel: { ...funnel, verified_winners: qualifiedCount }, idea_page: state.runIdeaPage, cookie_mode: router.effectiveMode,
+        stop_reason: resolvedStopReason, salvaged_pins_count: salvagedPinsCount, surface_diagnostics: surfaceDiagnostics
+      });
+    } catch (_) {}
+  }
+
+  return {
+    ok: true,
+    status: finalStatus,
+    stop_reason: resolvedStopReason,
+    salvaged_pins_count: salvagedPinsCount,
+    surface_diagnostics: surfaceDiagnostics,
+    run_id: runRowId,
+    cluster_id: numericClusterId,
+    run_type: runType,
+    shard_mode: isShardMode,
+    shard_index: numericShardIndex,
+    shard_total: numericShardTotal,
+    resolve_root_pin: resolveRootPin,
+    profile: profile ? { id: profile.id, slug: profile.slug, name: profile.name } : null,
+    cookie_mode: router.effectiveMode,
+    surfaces_executed: uniqueSurfacesExecuted,
+    snowball_hops_executed: state.snowballHopsExecuted,
+    idea_page: state.runIdeaPage,
+    related_pins_status: relatedPinsAutoSeed.related_pins_status,
+    related_pins_auto_seed: relatedPinsAutoSeed,
+    funnel: { ...funnel, db_pre_hydrated: state.dbPreHydratedCount, verified_winners: qualifiedCount },
+    stats: {
+      scrolled_pins: funnel.scrolled_pins,
+      matched_repins: funnel.matched_repins,
+      db_pre_hydrated: state.dbPreHydratedCount,
+      candidates_scanned: funnel.scrolled_pins,
+      candidates_discarded_in_memory: discardedInMemoryCount,
+      candidates_discovered: funnel.scrolled_pins,
+      candidates_qualified: qualifiedCount,
+      golden_pins_count: goldenPinsCount,
+      fresh_boards_count: freshBoardsDiscovered.length,
+      auto_watchlisted_count: autoWatchlistedCount,
+      auto_promoted_count: autoPromotedCount,
+      creator_tracked_enrolled_count: creatorTrackedEnrolledCount
+    },
+    router_telemetry: routerTelemetry,
+    trends: discoveredTrends,
+    fresh_boards: freshBoardsDiscovered,
+    candidates: persistedCandidates,
+    crossover_matrix: crossoverMatrix
+  };
+}
+
+export async function recordHarvestPipelineFailure(err, { sql, runRowId, isShardMode, numericShardIndex, numericShardTotal, signal, surfacesExecuted, router, funnel }) {
+  const safeErrMsg = redactSecrets(err?.message || 'Unknown harvest error').slice(0, 1000);
+  if (!sql || typeof sql !== 'function' || runRowId === null) return;
+  if (isShardMode) {
+    const shardKey = String(numericShardIndex);
+    const failedShardPayload = { shard_index: numericShardIndex, shard_total: numericShardTotal, status: 'failed', error: safeErrMsg, failed_at: new Date().toISOString() };
+    await sql`
+      UPDATE newborn_runs
+      SET
+        shards_failed = CASE WHEN COALESCE(telemetry->'shards'->${shardKey}->>'status', '') = 'failed' THEN shards_failed ELSE shards_failed + 1 END,
+        telemetry = jsonb_set(jsonb_set(COALESCE(telemetry, '{}'::jsonb), '{shards}', COALESCE(telemetry->'shards', '{}'::jsonb), true), ARRAY['shards', ${shardKey}], ${jsonbParam(sql, failedShardPayload)}, true)
+      WHERE id = ${runRowId};
+    `.catch(() => {});
+  } else if (isAbortError(err, signal)) {
+    await sql`
+      UPDATE newborn_runs
+      SET status = 'cancelled', progress_stage = 'cancelled', progress_detail = 'Cancelled by operator.', error_message = NULL,
+          surfaces_used = ${jsonbParam(sql, Array.from(new Set(surfacesExecuted)))}, cookie_mode = ${router.effectiveMode},
+          telemetry = ${jsonbParam(sql, { router: router.getRedactedTelemetry(), funnel: { ...funnel }, stop_reason: 'operator_cancelled' })}, completed_at = NOW()
+      WHERE id = ${runRowId};
+    `.catch(() => {});
+  } else {
+    await sql`
+      UPDATE newborn_runs
+      SET status = 'failed', progress_stage = 'failed', progress_detail = ${safeErrMsg}, error_message = ${safeErrMsg},
+          surfaces_used = ${jsonbParam(sql, Array.from(new Set(surfacesExecuted)))}, cookie_mode = ${router.effectiveMode},
+          telemetry = ${jsonbParam(sql, { router: router.getRedactedTelemetry(), funnel: { ...funnel }, error: safeErrMsg })}, completed_at = NOW()
+      WHERE id = ${runRowId};
+    `.catch(() => {});
+  }
+}

@@ -7,6 +7,7 @@
 
 import { getGlobal24hPulseService } from '../modules/pulse/service.mjs';
 import { assertFolderInWorkspace } from '../modules/workspaces/context.mjs';
+import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.mjs';
 import { jsonResponse, redactSecrets } from '../http/security-and-response.mjs';
 
 export async function pulseRoutesPlugin(app) {
@@ -22,14 +23,15 @@ export async function pulseRoutesPlugin(app) {
 
     try {
       if (folderId && folderId !== 'all') {
-        if (!/^\d+$/.test(String(folderId)) || Number(folderId) <= 0) {
+        const parsedFid = parseStrictPositiveInt(folderId);
+        if (!parsedFid) {
           return jsonResponse({
             success: false,
             error: 'BAD_REQUEST',
             message: 'Valid positive integer folder_id is required'
           }, 400);
         }
-        await assertFolderInWorkspace(sql, Number(folderId), workspaceId);
+        await assertFolderInWorkspace(sql, parsedFid, workspaceId);
       }
 
       const payload = await getGlobal24hPulseService(sql, env, {

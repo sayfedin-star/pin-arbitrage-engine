@@ -5,7 +5,7 @@
  * - Explicit Product Visibility Policy: 100% of external websites
  *   (`youtube.com`, `facebook.com`, `instagram.com`, `tiktok.com`,
  *   `amazon.com`, `etsy.com`, `amzn.to`, `bit.ly`, etc.) MUST remain visible.
- *   ONLY Pinterest's own internal hosts (`pinterest.*`, `pinimg.com`, `pin.it`)
+ *   ONLY Pinterest's own internal hosts (`pinterest.*`, `pinimg.*`, `pin.it`)
  *   are excluded.
  * - Rollup leaderboard, CTE lowercase `'uploaded by user'` parity, `syncSingleDomainRollup`,
  *   `WS1=200 vs WS2=404` IDOR isolation on `/api/domains/dossier` & `/api/domains?keyword_id`,
@@ -51,6 +51,8 @@ import {
   getDomainDeepDossier,
   generateDomainArbitrageBlueprint
 } from '../src/modules/domains/dossier-blueprint-service.mjs';
+import { decodeSafeDomainUrl } from '../src/modules/domains/dossier-blueprint-analytics.mjs';
+import { consolidateDomainPins } from '../src/modules/domains/dossier-blueprint-aggregators.mjs';
 import { queryAllowedDomainSet } from '../src/routes/domains.mjs';
 import { TEST_API_KEY, createMockSql, makeTestApp } from './helpers/mock-harness.mjs';
 
@@ -199,6 +201,25 @@ describe('08. Domain Visibility Policy, Lowercase Organic Parity & Rollup Leader
     assert.equal(ws1Allowed.has('ws1-serp-blog.com'), true);
     assert.equal(ws2Allowed.has('ws1-serp-blog.com'), false);
 
+    // queryAllowedDomainSet covers workspace_newborn_pins + workspace_creator_tracked_pins and never queries newborn_candidates
+    const overlayDomainSql = createMockSql((q, vals) => {
+      if (q.includes('FROM workspace_newborn_pins wnp') && vals.includes(2)) {
+        return [{ dom: 'newborn-find.com' }];
+      }
+      if (q.includes('FROM workspace_creator_tracked_pins wctp') && vals.includes(2)) {
+        return [{ dom: 'creator-tracked.etsy.com' }];
+      }
+      return [];
+    });
+    const ws2OverlayAllowed = await queryAllowedDomainSet(overlayDomainSql, 2);
+    assert.equal(ws2OverlayAllowed.has('newborn-find.com'), true);
+    assert.equal(ws2OverlayAllowed.has('creator-tracked.etsy.com'), true);
+    assert.equal(
+      overlayDomainSql.calls.some((c) => /\bnewborn_candidates\b/i.test(c.sql)),
+      false,
+      'queryAllowedDomainSet must NEVER reference dropped newborn_candidates'
+    );
+
     const domApp = makeTestApp({ sql: ws1OnlyDomainSql });
     try {
       const ws1DossierRes = await domApp.inject({
@@ -232,29 +253,50 @@ describe('08. Domain Visibility Policy, Lowercase Organic Parity & Rollup Leader
       await domApp.close();
     }
 
-    // M6: getDomainDeepDossier scoped cross-footprint checks workspace_id, keyword_id, and keyword_ignored_pins
+    // M6: getDomainDeepDossier scoped cross-footprint checks workspace_id, keyword_id, keyword_ignored_pins, and excludes pinimg.*
     const footprintSql = createMockSql((q) => {
       if (q.includes('FROM keyword_serp_positions ksp') && q.includes('ump.clean_domain AS cross_domain')) {
         return [
           { username: 'chef_ws1', cross_domain: 'pinterest.com', pins_count: 10 },
+          { username: 'chef_ws1', cross_domain: 'pinterest.fr', pins_count: 6 },
+          { username: 'chef_ws1', cross_domain: 's-media-cache-ak0.pinimg.co.uk', pins_count: 7 },
           { username: 'chef_ws1', cross_domain: 'pin.it', pins_count: 5 },
-          { username: 'chef_ws1', cross_domain: 'youtube.com', pins_count: 8 }
+          { username: 'chef_ws1', cross_domain: 'youtube.com', pins_count: 8 },
+          { username: 'chef_ws1', cross_domain: 'amzn.to', pins_count: 4 }
         ];
       }
       if (q.includes('FROM keyword_serp_positions ksp') && q.includes('LEFT JOIN tracked_keywords tk')) {
         return [{
           pin_id: '77700000000001',
-          title: 'Test Pin',
+          title: 'Quick &amp; Easy Pasta',
+          description: 'Chef&#39;s &ldquo;Special&rdquo;',
+          alt_text: 'Creamy &amp; Fresh',
+          board_name: 'Dinner &amp; Bowls',
           clean_domain: 'ws1-serp-blog.com',
-          destination_url: 'https://ws1-serp-blog.com/post',
+          destination_url: 'https://ws1-serp-blog.com/pasta-bowl?utm=1&amp;ref=pin',
           creator_username: 'chef_ws1',
-          save_count: 200,
-          repin_count: 50,
-          daily_save_velocity: 10,
+          creator_display_name: 'Chef &amp; Kitchen',
+          visual_annotations: ['Mac &amp; Cheese', { name: 'Garlic &amp; Herb' }],
+          saves: 200,
+          repins: 50,
+          velocity: 10,
           rank_position: 3,
           is_displaced: false,
           keyword_id: 55,
-          keyword: 'soup'
+          keyword_name: 'soup &amp; pasta'
+        }, {
+          pin_id: '77700000000002',
+          title: 'Unsafe Link Probe',
+          clean_domain: 'ws1-serp-blog.com',
+          destination_url: '&#106;avascript:alert(1)',
+          creator_username: 'chef_ws1',
+          saves: 50,
+          repins: 10,
+          velocity: 2,
+          rank_position: 7,
+          is_displaced: false,
+          keyword_id: 55,
+          keyword_name: 'soup &amp; pasta'
         }];
       }
       return [];
@@ -266,12 +308,43 @@ describe('08. Domain Visibility Policy, Lowercase Organic Parity & Rollup Leader
     assert.ok(crossCall.sql.includes('ksp.keyword_id =') && crossCall.values.includes(55));
     assert.ok(crossCall.sql.includes('keyword_ignored_pins'));
     assert.match(crossCall.sql, /REGEXP_REPLACE\(LOWER\(ump\.clean_domain\)/i);
+    assert.ok(crossCall.values.includes(PINTEREST_INTERNAL_DOMAIN_SQL_REGEX));
     const chefAcc = (scopedDossier.accounts || []).find((a) => a.username === 'chef_ws1');
     assert.deepEqual(
       (chefAcc?.sister_domains || []).map((s) => s.domain),
-      ['youtube.com'],
-      'Sister domains must exclude Pinterest internal domains and retain external domains like youtube.com'
+      ['youtube.com', 'amzn.to'],
+      'Sister domains must exclude Pinterest internal domains (including pinimg.co.uk & pinterest.fr) and retain external domains'
     );
+    assert.equal(scopedDossier.summary.sister_domains_count, 2);
+
+    // L0 decodeHtmlEntities + post-decode sanitizeDestinationUrl in Domain Dossier & Blueprint
+    const decodedPin = scopedDossier.ranked_pins.find((p) => p.pin_id === '77700000000001');
+    assert.equal(decodedPin.title, 'Quick & Easy Pasta');
+    assert.equal(decodedPin.description, 'Chef\'s \u201CSpecial\u201D');
+    assert.equal(decodedPin.alt_text, 'Creamy & Fresh');
+    assert.equal(decodedPin.board_name, 'Dinner & Bowls');
+    assert.equal(decodedPin.creator_display_name, 'Chef & Kitchen');
+    assert.equal(decodedPin.destination_url, 'https://ws1-serp-blog.com/pasta-bowl?utm=1&ref=pin');
+    assert.deepEqual(decodedPin.visual_annotations, ['Mac & Cheese', 'Garlic & Herb']);
+    assert.equal(decodedPin.serp_appearances[0].keyword_name, 'soup & pasta');
+    const unsafePin = scopedDossier.ranked_pins.find((p) => p.pin_id === '77700000000002');
+    assert.equal(unsafePin.destination_url, '', 'Encoded javascript: destination_url must be sanitized to empty after decodeHtmlEntities');
+
+    // Workspace-scoped getDomainDeepDossier master query uses workspace_newborn_pins + workspace_creator_tracked_pins (0 newborn_candidates)
+    const wsMasterSql = createMockSql(() => []);
+    await getDomainDeepDossier(wsMasterSql, 'ws1-serp-blog.com', { workspaceId: 2, fastPath: true });
+    const umpCall = wsMasterSql.calls.find((c) => c.sql.includes('FROM universal_master_pins ump'));
+    assert.ok(umpCall, 'Must query universal_master_pins when folderId/keywordId are null');
+    assert.ok(umpCall.sql.includes('FROM workspace_newborn_pins wnp'), 'Must scope via workspace_newborn_pins');
+    assert.ok(umpCall.sql.includes('FROM workspace_creator_tracked_pins wctp'), 'Must scope via workspace_creator_tracked_pins');
+    assert.equal(/\bnewborn_candidates\b/i.test(umpCall.sql), false, 'Must NEVER reference dropped newborn_candidates');
+
+    const decodedBp = await generateDomainArbitrageBlueprint(footprintSql, 'ws1-serp-blog.com', { workspaceId: 2, keywordId: 55, fastPath: true });
+    assert.equal(decodedBp.top_articles[0].sample_url, 'https://ws1-serp-blog.com/pasta-bowl?utm=1&ref=pin');
+    assert.deepEqual(decodedBp.top_articles[0].target_keywords, ['soup & pasta']);
+    assert.deepEqual(decodedBp.visual_tags_checklist.map((t) => t.tag), ['Mac & Cheese', 'Garlic & Herb']);
+    assert.ok(decodedBp.markdown_blueprint.includes('Mac & Cheese'));
+    assert.equal(decodedBp.markdown_blueprint.includes('&amp;'), false);
   });
 
   it('scopes keyword_ignored_pins by workspaceId on listDomainsIntelligence (folder-scoped & unfiltered) and uses all-tracking-workspaces guard on refreshDomainIntelligenceRollup (P1-1)', async () => {
@@ -335,11 +408,24 @@ describe('08. Domain Visibility Policy, Lowercase Organic Parity & Rollup Leader
 
 describe('08. Ads.txt Parser, Mocked Fetchers, WHOIS/RDAP Enrichment & Niche-Agnostic Angles', () => {
   it('strips # comments in parseAdsTxtContent, validates managerdomain=, and executes mocked fetchAdsTxt, queryWhoisHttpsRdap & SSRF-guarded queryWhoisSocket', async () => {
-    for (const internalDom of ['pinterest.com', 'www.pinterest.com', 'co.uk.pinterest.com', 'i.pinimg.com', 'pin.it']) {
-      assert.equal(isPinterestInternalDomain(internalDom), true);
+    const sqlInternalRe = new RegExp(PINTEREST_INTERNAL_DOMAIN_SQL_REGEX, 'i');
+    for (const internalDom of [
+      'pinterest.com',
+      'www.pinterest.com',
+      'pinterest.fr',
+      'co.uk.pinterest.com',
+      'i.pinimg.com',
+      's-media-cache-ak0.pinimg.co.uk',
+      'cdn.pinimg.fr',
+      'pin.it'
+    ]) {
+      assert.equal(isPinterestInternalDomain(internalDom), true, `Expected internal domain ${internalDom} excluded`);
+      const stripped = internalDom.toLowerCase().replace(/^www\./, '');
+      assert.equal(sqlInternalRe.test(stripped), true, `Expected SQL regex to exclude ${internalDom}`);
     }
     for (const externalDom of [...EXTERNAL_DOMAINS_MUST_STAY_VISIBLE, 'uploaded by user']) {
-      assert.equal(isPinterestInternalDomain(externalDom), false);
+      assert.equal(isPinterestInternalDomain(externalDom), false, `Expected external domain ${externalDom} preserved`);
+      assert.equal(sqlInternalRe.test(externalDom.toLowerCase()), false, `Expected SQL regex to preserve ${externalDom}`);
     }
     assert.equal(normalizeCleanDomain('https://amzn.to/3xyz'), 'amzn.to');
     assert.equal(normalizeCleanDomain('https://bit.ly/3xyz'), 'bit.ly');
@@ -507,5 +593,76 @@ describe('08. Ads.txt Parser, Mocked Fetchers, WHOIS/RDAP Enrichment & Niche-Agn
 
     const bp = await generateDomainArbitrageBlueprint(createMockSql(() => []), 'etsy.com', { workspaceId: 1 });
     assert.ok(bp && bp.domain === 'etsy.com');
+  });
+
+  it('Phase 4A.6 P2-4: sanitizes image_url and destination_url across Domain Dossier ranked_pins, catalog_pins, and money_urls while preserving valid CDN URLs', () => {
+    const validImg = 'https://i.pinimg.com/736x/aa/bb/domain-safe.jpg';
+    const validDest = 'https://example.com/article?a=1&b=2';
+
+    assert.equal(decodeSafeDomainUrl('javascript:alert(1)'), '');
+    assert.equal(decodeSafeDomainUrl('&#106;avascript:alert(1)'), '');
+    assert.equal(decodeSafeDomainUrl('java&#x09;script:alert(1)'), '');
+    assert.equal(decodeSafeDomainUrl('//evil.example.com/xss.jpg'), '');
+    assert.equal(decodeSafeDomainUrl(validImg), validImg);
+
+    const { pinsMap, catalogOnlyVisualPins } = consolidateDomainPins({
+      serpPins: [
+        {
+          pin_id: '701000000001',
+          keyword_id: 10,
+          keyword_name: 'boho decor',
+          rank_position: 1,
+          title: 'Poison SERP Pin',
+          image_url: '&#106;avascript:alert(1)',
+          destination_url: 'java&#x09;script:alert(2)',
+          saves: 500
+        },
+        {
+          pin_id: '701000000002',
+          keyword_id: 10,
+          keyword_name: 'boho decor',
+          rank_position: 2,
+          title: 'Safe SERP Pin',
+          image_url: validImg,
+          destination_url: 'https://example.com/article?a=1&amp;b=2',
+          saves: 400
+        }
+      ],
+      umpPins: [
+        // Attempt to overwrite empty image_url on existing SERP pin with poisoned image_url
+        {
+          pin_id: '701000000001',
+          title: 'Poison Master Merge',
+          image_url: 'java&#x09;script:alert(3)',
+          destination_url: 'javascript:alert(4)',
+          saves: 500
+        },
+        // Catalog-only pin with poisoned image_url should be sanitized (and filtered out of visual pins)
+        {
+          pin_id: '701000000003',
+          title: 'Poison Catalog Pin',
+          image_url: 'javascript:alert(5)',
+          destination_url: '&#106;avascript:alert(6)',
+          saves: 300
+        },
+        // Catalog-only pin with valid CDN image_url should stay visible
+        {
+          pin_id: '701000000004',
+          title: 'Safe Catalog Pin',
+          image_url: validImg,
+          destination_url: validDest,
+          saves: 250
+        }
+      ]
+    });
+
+    assert.equal(pinsMap.get('701000000001').image_url, '');
+    assert.equal(pinsMap.get('701000000001').destination_url, '');
+    assert.equal(pinsMap.get('701000000002').image_url, validImg);
+    assert.equal(pinsMap.get('701000000002').destination_url, validDest);
+    assert.equal(catalogOnlyVisualPins.length, 1);
+    assert.equal(catalogOnlyVisualPins[0].pin_id, '701000000004');
+    assert.equal(catalogOnlyVisualPins[0].image_url, validImg);
+    assert.equal(/javascript:|&#106;/i.test(JSON.stringify([...pinsMap.values(), ...catalogOnlyVisualPins])), false);
   });
 });

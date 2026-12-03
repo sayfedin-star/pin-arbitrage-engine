@@ -8,13 +8,15 @@
 
 import crypto from 'node:crypto';
 import { escapeSqlWildcards, chunkArray } from '../utils.mjs';
+import { sanitizeRequestHost } from '../lib/validators.mjs';
 import { sanitizeDestinationUrl, canonicalizeArticleUrlForCount, fetchUrlGlobalSaves } from '../core/pinterest/index.mjs';
 import {
   jsonResponse,
   safeWaitUntil,
   timingSafeEqualStr,
   redactSecrets,
-  resolveRuntimeEnvMode
+  resolveRuntimeEnvMode,
+  guardDirectModeCircuitBreaker
 } from '../http/security-and-response.mjs';
 
 const BATCH_GLOBAL_SAVES_WINDOW_MS = 60_000;
@@ -58,15 +60,35 @@ export function verifySameOriginBrowserOrApiRequest(request, env = {}) {
 
   if (originHeader) {
     try {
-      const rawReqUrl = request.fullUrl || request.url || '';
-      const reqOrigin = new URL(rawReqUrl, 'http://localhost').origin.toLowerCase();
-      const callerOrigin = new URL(originHeader).origin.toLowerCase();
+      const parsedOrigin = new URL(originHeader);
+      if (parsedOrigin.protocol !== 'http:' && parsedOrigin.protocol !== 'https:') {
+        return { allowed: false, reason: 'Invalid Origin scheme.' };
+      }
+      const originHost = parsedOrigin.host.toLowerCase();
+      const callerOrigin = parsedOrigin.origin.toLowerCase();
+      const rawHostHeader = String(getHdr('host')).trim();
+      const reqProto = request?.protocol === 'https' ? 'https:' : 'http:';
+      let normalizedReqHost = '';
+      if (rawHostHeader) {
+        const hostCheck = sanitizeRequestHost(rawHostHeader);
+        if (!hostCheck.valid) {
+          return { allowed: false, reason: 'Malformed Host header.' };
+        }
+        normalizedReqHost = hostCheck.host.toLowerCase().replace(reqProto === 'https:' ? /:443$/ : /:80$/, '');
+      } else {
+        const rawReqUrl = request.fullUrl || request.url || '';
+        normalizedReqHost = new URL(rawReqUrl, 'http://localhost').host.toLowerCase();
+      }
       const allowedList = String(env?.ALLOWED_ORIGINS || '')
         .split(',')
         .map(s => s.trim().toLowerCase())
         .filter(s => Boolean(s) && s !== '*');
-      if (callerOrigin !== reqOrigin && !allowedList.includes(callerOrigin)) {
-        return { allowed: false, reason: `Origin mismatch (${callerOrigin} !== ${reqOrigin}).` };
+      const hostMatches = Boolean(normalizedReqHost) && (
+        originHost === normalizedReqHost ||
+        (Boolean(rawHostHeader) && originHost === rawHostHeader.toLowerCase())
+      );
+      if (!hostMatches && !allowedList.includes(callerOrigin)) {
+        return { allowed: false, reason: `Origin mismatch (${callerOrigin} !== ${normalizedReqHost || 'unknown'}).` };
       }
       return { allowed: true };
     } catch (_) {
@@ -254,8 +276,9 @@ export async function urlGlobalSavesRoutesPlugin(app) {
     const canonicalToRawMap = new Map();
     const cleanUrls = [];
     for (const rawItem of rawList) {
-      const sanitized = sanitizeDestinationUrl(rawItem);
-      const canonical = canonicalizeArticleUrlForCount(rawItem) || sanitized;
+      const rawStr = typeof rawItem === 'string' ? rawItem : '';
+      const sanitized = sanitizeDestinationUrl(rawStr);
+      const canonical = canonicalizeArticleUrlForCount(rawStr) || sanitized;
       if (!canonical) continue;
       if (!canonicalToRawMap.has(canonical)) {
         if (cleanUrls.length >= 15) continue;
@@ -329,6 +352,7 @@ export async function urlGlobalSavesRoutesPlugin(app) {
 
     const writeBackEntries = [];
     if (uncached.length > 0) {
+      if (await guardDirectModeCircuitBreaker(env, reply)) return;
       const URL_FETCH_CONCURRENCY = 8;
       const fetchResults = [];
       for (const chunk of chunkArray(uncached, URL_FETCH_CONCURRENCY)) {

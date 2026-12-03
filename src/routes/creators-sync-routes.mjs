@@ -2,96 +2,118 @@
  * src/routes/creators-sync-routes.mjs
  *
  * Native Fastify Route Plugin for Creator Live Sync, Harvest & Workflow Dispatch:
- * - POST /api/creators/quick-pulse, /deep-harvest, /sync, /sync-boards, /sync-pins
- * - POST /api/creators/fast-refresh, /audit-sweep, /dispatch-crawl
+ * - POST /api/creators/full-sweep (202 Accepted queued via safeWaitUntil)
+ * - POST /api/creators/quick-pulse, /deep-harvest (supports async: true -> 202), /sync, /sync-boards, /sync-pins
+ * - POST /api/creators/fast-refresh, /audit-sweep (supports async: true -> 202), /dispatch-crawl
  * - POST /api/creators/related-pins/harvest-live, /related-pins/dispatch-workflow
  */
 
-import { syncCompetitorProfile, assertCompetitorInWorkspace } from '../modules/creators/competitors-crud.mjs';
+import { syncCompetitorProfile } from '../modules/creators/competitors-crud.mjs';
 import { syncCompetitorPins, fastRefreshCompetitorArchivedPins } from '../modules/creators/creator-ingest.mjs';
 import { syncCompetitorBoards } from '../modules/creators/boards-service.mjs';
 import {
   harvestSinglePinRelatedLive,
   auditSweepCompetitor,
   quickPulseCreator,
-  deepHarvestCreator
+  deepHarvestCreator,
+  runFullSweepCreator
 } from '../modules/creators/creator-analytics.mjs';
-import { dispatchGitHubWorkflow, resolveGitHubAuth } from '../http/github-workflow.mjs';
-import { DEFAULT_WORKSPACE_ID, resolveActivePinterestCookie, assertFolderInWorkspace } from '../modules/workspaces/context.mjs';
-import { normalizeFolderMetadata } from '../modules/keywords/folders-crossover-helpers.mjs';
-import { invalidateFolderCache, invalidateGlobalPulseCache } from '../lib/cache-registry.mjs';
+import { DEFAULT_WORKSPACE_ID } from '../modules/workspaces/context.mjs';
 import {
   jsonResponse,
-  invalidateEdgeCache,
   safeWaitUntil,
   tripPinterestCircuitBreaker
 } from '../http/security-and-response.mjs';
+import {
+  CLIENT_COOKIE_FORBIDDEN_PAYLOAD,
+  hasForbiddenClientCookie,
+  resolveWorkspaceCookieForCreators,
+  invalidateCreatorsCache,
+  checkCreatorOwnership,
+  dispatchCreatorFleetSweep,
+  dispatchCreatorFleetSweepBatch,
+  dispatchCreatorRelatedSweep,
+  guardDirectModeCircuitBreaker,
+  handleDispatchCreatorCrawl,
+  handleDispatchRelatedWorkflow,
+  resolveCreatorBatchOrSingleTargets,
+  resolveCreatorTarget,
+  resolveExplicitNonEmptyString
+} from './creators-route-helpers.mjs';
 
-const CLIENT_COOKIE_FORBIDDEN_PAYLOAD = {
-  ok: false,
-  error: 'CLIENT_COOKIE_FORBIDDEN',
-  message: 'Client-supplied cookies are rejected; workspace cookies are resolved server-side.'
-};
-
-function hasForbiddenClientCookie(body) {
-  return Boolean(body && body.cookie !== undefined && String(body.cookie).trim() !== '');
-}
-
-async function resolveWorkspaceCookieForCreators(sql, workspaceId, env) {
-  const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
-  const resolved = await resolveActivePinterestCookie(sql, { workspaceId: numericWid, env })
-    .catch(() => ({ rawCookie: '' }));
-  return resolved?.rawCookie || '';
-}
-
-async function invalidateCreatorsCache(workspaceId) {
-  const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
-  invalidateFolderCache(null, numericWid);
-  await Promise.all([
-    'creators', 'folders', 'pinarchive', 'topics', 'settings',
-    'domains:leaderboard', 'domains:dossier', `ws:${numericWid}:search:autocomplete`
-  ].map((k) => Promise.resolve(invalidateEdgeCache(k)).catch(() => {})));
-  await Promise.resolve(invalidateGlobalPulseCache(numericWid)).catch(() => {});
-}
-
-async function checkCreatorOwnership(sql, targetId, numericWid) {
-  try {
-    await assertCompetitorInWorkspace(sql, targetId, numericWid);
-    return { ok: true };
-  } catch (err) {
-    if (err?.status === 404 || err?.status === 400) {
-      return {
-        ok: false,
-        status: err.status,
-        payload: { success: false, error: err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST', message: err.message }
-      };
-    }
-    throw err;
-  }
-}
-
-function isFolderPausedForCreators(meta = {}) {
-  return Boolean(
-    meta.pause_competitors || meta.pause_crawlers || meta.is_crawler_paused ||
-    meta.crawler_paused || meta.block_fleet || meta.block_gha_fleet ||
-    ['paused', 'archived'].includes(String(meta.status || '').toLowerCase())
-  );
-}
+const safeOptNum = (v, fb) => ((typeof v === 'number' || typeof v === 'string') && v !== '' && Number.isFinite(Number(v)) ? Number(v) : fb);
 
 export async function creatorsSyncRoutesPlugin(app) {
-  // 1. POST /api/creators/quick-pulse
-  app.post('/api/creators/quick-pulse', async (request) => {
+  // 0. POST /api/creators/full-sweep (Zero-VPS-Egress: fleet dispatch by default; `execution_mode: 'direct'` for direct background sweep)
+  app.post('/api/creators/full-sweep', async (request, reply) => {
     const { sql, workspaceId, env, ctx, searchParams } = request.paeApi;
     const body = await request.json().catch(() => ({}));
     if (hasForbiddenClientCookie(body)) return jsonResponse(CLIENT_COOKIE_FORBIDDEN_PAYLOAD, 400);
-    const targetId = body.id || body.username || searchParams.get('id') || searchParams.get('username');
-    if (!targetId) return jsonResponse({ error: 'Creator ID or username is required' }, 400);
+    const resolved = resolveCreatorTarget(body, searchParams);
+    if (!resolved.ok) return jsonResponse(resolved.payload, resolved.status);
+    const targetId = resolved.target;
+    if (targetId === '') return jsonResponse({ error: 'Creator ID or username is required' }, 400);
     const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
-    const own = await checkCreatorOwnership(sql, targetId, numericWid);
+    const own = await checkCreatorOwnership(sql, resolved, numericWid);
     if (!own.ok) return jsonResponse(own.payload, own.status);
+
+    if (body.execution_mode !== 'direct') {
+      return dispatchCreatorFleetSweep(env, { owned: own.owned, fallbackTarget: own.owned?.username || targetId, numericWid, modeLabel: 'full-sweep' });
+    }
+    if (await guardDirectModeCircuitBreaker(env, reply)) return;
+
+    const sweepOpts = {
+      workspaceId: numericWid,
+      env,
+      incrementalDays: Math.max(1, Math.min(safeOptNum(body.incremental_days, 7), 90)),
+      maxBoards: Math.max(1, Math.min(safeOptNum(body.max_boards, 25), 100)),
+      maxPagesPerBoard: Math.max(1, Math.min(safeOptNum(body.max_pages_per_board, 10), 50)),
+      maxPages: Math.max(1, Math.min(safeOptNum(body.max_pages, 40), 200)),
+      maxDurationMs: Math.max(10_000, Math.min(safeOptNum(body.max_duration_ms, 90_000), 180_000))
+    };
+
+    safeWaitUntil(ctx, async () => {
+      try {
+        await runFullSweepCreator(sql, own.owned?.id || targetId, sweepOpts);
+        await invalidateCreatorsCache(numericWid);
+      } catch (err) {
+        if (err?.message && (err.message.includes('429') || err.message.includes('403'))) {
+          await tripPinterestCircuitBreaker(env, `Rate limit in full-sweep: ${err.message}`, 900).catch(() => {});
+        }
+      }
+    }, 'creatorFullSweep');
+
+    return jsonResponse({
+      success: true,
+      accepted: true,
+      queued: true,
+      execution_mode: 'direct',
+      mode: 'full-sweep',
+      workspace_id: numericWid,
+      target: own.owned?.username || targetId,
+      message: 'Creator full sweep queued in background.'
+    }, 202, 0);
+  });
+
+  // 1. POST /api/creators/quick-pulse (Zero-VPS-Egress: fleet dispatch by default; `execution_mode: 'direct'` for direct tests)
+  app.post('/api/creators/quick-pulse', async (request, reply) => {
+    const { sql, workspaceId, env, ctx, searchParams } = request.paeApi;
+    const body = await request.json().catch(() => ({}));
+    if (hasForbiddenClientCookie(body)) return jsonResponse(CLIENT_COOKIE_FORBIDDEN_PAYLOAD, 400);
+    const resolved = resolveCreatorTarget(body, searchParams);
+    if (!resolved.ok) return jsonResponse(resolved.payload, resolved.status);
+    const targetId = resolved.target;
+    if (targetId === '') return jsonResponse({ error: 'Creator ID or username is required' }, 400);
+    const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
+    const own = await checkCreatorOwnership(sql, resolved, numericWid);
+    if (!own.ok) return jsonResponse(own.payload, own.status);
+    if (body?.execution_mode !== 'direct') {
+      return dispatchCreatorFleetSweep(env, { owned: own.owned, fallbackTarget: own.owned?.username || targetId, numericWid, modeLabel: 'quick-pulse' });
+    }
+    if (await guardDirectModeCircuitBreaker(env, reply)) return;
     const cookie = await resolveWorkspaceCookieForCreators(sql, numericWid, env);
     try {
-      const result = await quickPulseCreator(sql, targetId, cookie, { disableGlobalCookieFallback: true, workspaceId: numericWid });
+      const result = await quickPulseCreator(sql, own.owned?.id || targetId, cookie, { disableGlobalCookieFallback: true, workspaceId: numericWid });
       await invalidateCreatorsCache(numericWid);
       return jsonResponse({ success: true, ...result });
     } catch (err) {
@@ -102,28 +124,55 @@ export async function creatorsSyncRoutesPlugin(app) {
     }
   });
 
-  // 2. POST /api/creators/deep-harvest
-  app.post('/api/creators/deep-harvest', async (request) => {
+  // 2. POST /api/creators/deep-harvest (Zero-VPS-Egress fleet dispatch by default; `execution_mode: 'direct'` supports `async: true`)
+  app.post('/api/creators/deep-harvest', async (request, reply) => {
     const { sql, workspaceId, env, ctx, searchParams } = request.paeApi;
     const body = await request.json().catch(() => ({}));
     if (hasForbiddenClientCookie(body)) return jsonResponse(CLIENT_COOKIE_FORBIDDEN_PAYLOAD, 400);
-    const targetId = body.id || body.username || searchParams.get('id') || searchParams.get('username');
-    if (!targetId) return jsonResponse({ error: 'Creator ID or username is required' }, 400);
+    const resolved = resolveCreatorTarget(body, searchParams);
+    if (!resolved.ok) return jsonResponse(resolved.payload, resolved.status);
+    const targetId = resolved.target;
+    if (targetId === '') return jsonResponse({ error: 'Creator ID or username is required' }, 400);
     const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
-    const own = await checkCreatorOwnership(sql, targetId, numericWid);
+    const own = await checkCreatorOwnership(sql, resolved, numericWid);
     if (!own.ok) return jsonResponse(own.payload, own.status);
+    if (body?.execution_mode !== 'direct') {
+      return dispatchCreatorFleetSweep(env, { owned: own.owned, fallbackTarget: own.owned?.username || targetId, numericWid, modeLabel: 'deep-harvest' });
+    }
+    if (await guardDirectModeCircuitBreaker(env, reply)) return;
     const cookie = await resolveWorkspaceCookieForCreators(sql, numericWid, env);
+
+    const isAsync = body.async === true || searchParams.get('async') === 'true';
+    const harvestOpts = {
+      cookie,
+      disableGlobalCookieFallback: true,
+      workspaceId: numericWid,
+      env,
+      maxBoards: Math.max(1, Math.min(safeOptNum(body.max_boards, 12), 25)),
+      maxPagesPerBoard: Math.max(1, Math.min(safeOptNum(body.max_pages_per_board, 10), 25)),
+      maxPages: Math.max(1, Math.min(safeOptNum(body.max_pages, 30), 60)),
+      maxDurationMs: isAsync
+        ? Math.max(10_000, Math.min(safeOptNum(body.max_duration_ms, 60_000), 120_000))
+        : Math.max(3_000, Math.min(safeOptNum(body.max_duration_ms, 12_000), 14_500))
+    };
+
+    const resolvedTarget = own.owned?.id || targetId;
+    if (isAsync) {
+      safeWaitUntil(ctx, async () => {
+        try {
+          await deepHarvestCreator(sql, resolvedTarget, harvestOpts);
+          await invalidateCreatorsCache(numericWid);
+        } catch (err) {
+          if (err?.message && (err.message.includes('429') || err.message.includes('403'))) {
+            await tripPinterestCircuitBreaker(env, `Rate limit in deep-harvest: ${err.message}`, 900).catch(() => {});
+          }
+        }
+      }, 'creatorDeepHarvest');
+      return jsonResponse({ success: true, accepted: true, queued: true, execution_mode: 'direct', mode: 'deep-harvest', target: own.owned?.username || targetId }, 202, 0);
+    }
+
     try {
-      const result = await deepHarvestCreator(sql, targetId, {
-        cookie,
-        disableGlobalCookieFallback: true,
-        workspaceId: numericWid,
-        env,
-        maxBoards: Math.max(1, Math.min(Number(body.max_boards || 12), 25)),
-        maxPagesPerBoard: Math.max(1, Math.min(Number(body.max_pages_per_board || 10), 25)),
-        maxPages: Math.max(1, Math.min(Number(body.max_pages || 30), 60)),
-        maxDurationMs: Math.max(5_000, Math.min(Number(body.max_duration_ms || 45_000), 90_000))
-      });
+      const result = await deepHarvestCreator(sql, resolvedTarget, harvestOpts);
       await invalidateCreatorsCache(numericWid);
       return jsonResponse({ success: true, ...result });
     } catch (err) {
@@ -134,19 +183,25 @@ export async function creatorsSyncRoutesPlugin(app) {
     }
   });
 
-  // 3. POST /api/creators/sync
-  app.post('/api/creators/sync', async (request) => {
-    const { sql, workspaceId, env, ctx } = request.paeApi;
+  // 3. POST /api/creators/sync (Zero-VPS-Egress: fleet dispatch by default; `execution_mode: 'direct'` for direct tests)
+  app.post('/api/creators/sync', async (request, reply) => {
+    const { sql, workspaceId, env, ctx, searchParams } = request.paeApi;
     const body = await request.json().catch(() => ({}));
     if (hasForbiddenClientCookie(body)) return jsonResponse(CLIENT_COOKIE_FORBIDDEN_PAYLOAD, 400);
-    const username = body.username;
-    if (!username) return jsonResponse({ error: 'username is required' }, 400);
+    const resolved = resolveCreatorTarget(body, searchParams);
+    if (!resolved.ok) return jsonResponse(resolved.payload, resolved.status);
+    const targetRef = resolved.target;
+    if (targetRef === '') return jsonResponse({ error: 'username is required' }, 400);
     const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
-    const own = await checkCreatorOwnership(sql, username, numericWid);
+    const own = await checkCreatorOwnership(sql, resolved, numericWid);
     if (!own.ok) return jsonResponse(own.payload, own.status);
+    if (body?.execution_mode !== 'direct') {
+      return dispatchCreatorFleetSweep(env, { owned: own.owned, fallbackTarget: own.owned?.username || targetRef, numericWid, modeLabel: 'sync' });
+    }
+    if (await guardDirectModeCircuitBreaker(env, reply)) return;
     const cookie = await resolveWorkspaceCookieForCreators(sql, numericWid, env);
     try {
-      const updated = await syncCompetitorProfile(sql, username, cookie, { disableGlobalCookieFallback: true, workspaceId: numericWid });
+      const updated = await syncCompetitorProfile(sql, own.owned?.username || targetRef, cookie, { disableGlobalCookieFallback: true, workspaceId: numericWid });
       await invalidateCreatorsCache(numericWid);
       if (updated?.pruned) {
         return jsonResponse({
@@ -168,107 +223,157 @@ export async function creatorsSyncRoutesPlugin(app) {
     }
   });
 
-  // 4. POST /api/creators/sync-boards
-  app.post('/api/creators/sync-boards', async (request) => {
-    const { sql, workspaceId, env } = request.paeApi;
+  // 4. POST /api/creators/sync-boards (tenant-guarded + Zero-VPS-Egress fleet dispatch by default)
+  app.post('/api/creators/sync-boards', async (request, reply) => {
+    const { sql, workspaceId, env, searchParams } = request.paeApi;
     try {
       const body = await request.json().catch(() => ({}));
       if (hasForbiddenClientCookie(body)) return jsonResponse(CLIENT_COOKIE_FORBIDDEN_PAYLOAD, 400);
-      const { competitor_id, username } = body;
-      if (!competitor_id && !username) return jsonResponse({ error: 'competitor_id or username is required' }, 400);
-      const cookie = await resolveWorkspaceCookieForCreators(sql, workspaceId, env);
-      const result = await syncCompetitorBoards(sql, competitor_id, username, cookie);
+      const resolved = resolveCreatorTarget(body, searchParams);
+      if (!resolved.ok) return jsonResponse(resolved.payload, resolved.status);
+      const targetId = resolved.target;
+      if (targetId === '') return jsonResponse({ error: 'competitor_id or username is required' }, 400);
+      const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
+      const own = await checkCreatorOwnership(sql, resolved, numericWid);
+      if (!own.ok) return jsonResponse(own.payload, own.status);
+      const resolvedUsername = own.owned?.username || resolved.username || '';
+      if (body.execution_mode !== 'direct') {
+        return dispatchCreatorFleetSweep(env, { owned: own.owned, fallbackTarget: resolvedUsername || targetId, numericWid, modeLabel: 'sync-boards' });
+      }
+      if (await guardDirectModeCircuitBreaker(env, reply)) return;
+      const resolvedId = own.owned?.id || resolved.competitorId || null;
+      const result = await syncCompetitorBoards(sql, resolvedId, resolvedUsername, '');
       if (!result.ok) return jsonResponse({ success: false, ...result }, 400);
-      await invalidateCreatorsCache(workspaceId);
+      await invalidateCreatorsCache(numericWid);
       return jsonResponse({ success: true, ...result });
     } catch (err) {
       return jsonResponse({ success: false, error: err.message }, 500);
     }
   });
 
-  // 5. POST /api/creators/sync-pins
-  app.post('/api/creators/sync-pins', async (request) => {
-    const { sql, workspaceId, env } = request.paeApi;
+  // 5. POST /api/creators/sync-pins (tenant-guarded + Zero-VPS-Egress fleet dispatch by default)
+  app.post('/api/creators/sync-pins', async (request, reply) => {
+    const { sql, workspaceId, env, searchParams } = request.paeApi;
     try {
       const body = await request.json().catch(() => ({}));
       if (hasForbiddenClientCookie(body)) return jsonResponse(CLIENT_COOKIE_FORBIDDEN_PAYLOAD, 400);
-      const { competitor_id, username, mode, max_pages } = body;
-      if (!username && !competitor_id) return jsonResponse({ error: 'username or competitor_id is required' }, 400);
-      const cookie = await resolveWorkspaceCookieForCreators(sql, workspaceId, env);
-      const result = await syncCompetitorPins(sql, competitor_id, username, { mode, maxPages: max_pages, cookie, workspaceId });
+      const { mode, max_pages, incremental, incremental_days } = body;
+      const resolved = resolveCreatorTarget(body, searchParams);
+      if (!resolved.ok) return jsonResponse(resolved.payload, resolved.status);
+      const targetId = resolved.target;
+      if (targetId === '') return jsonResponse({ error: 'username or competitor_id is required' }, 400);
+      const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
+      const own = await checkCreatorOwnership(sql, resolved, numericWid);
+      if (!own.ok) return jsonResponse(own.payload, own.status);
+      const resolvedUsername = own.owned?.username || resolved.username || '';
+      if (body.execution_mode !== 'direct') {
+        return dispatchCreatorFleetSweep(env, { owned: own.owned, fallbackTarget: resolvedUsername || targetId, numericWid, modeLabel: 'sync-pins' });
+      }
+      if (await guardDirectModeCircuitBreaker(env, reply)) return;
+      const resolvedId = own.owned?.id || resolved.competitorId || null;
+      const result = await syncCompetitorPins(sql, resolvedId, resolvedUsername, {
+        mode,
+        maxPages: max_pages,
+        incremental: Boolean(incremental),
+        ...(incremental_days !== undefined ? { incrementalDays: safeOptNum(incremental_days, 7) } : {})
+      });
       if (!result.ok) return jsonResponse({ success: false, ...result }, 400);
-      await invalidateCreatorsCache(workspaceId);
+      await invalidateCreatorsCache(numericWid);
       return jsonResponse({ success: true, ...result });
     } catch (err) {
       return jsonResponse({ success: false, error: err.message }, 500);
     }
   });
 
-  // 6. POST /api/creators/fast-refresh
-  app.post('/api/creators/fast-refresh', async (request) => {
-    const { sql, workspaceId, env } = request.paeApi;
+  // 6. POST /api/creators/fast-refresh (upfront batch ownership validation + Zero-VPS-Egress fleet dispatch by default)
+  app.post('/api/creators/fast-refresh', async (request, reply) => {
+    const { sql, workspaceId, env, searchParams } = request.paeApi;
     const body = await request.json().catch(() => ({}));
     if (hasForbiddenClientCookie(body)) return jsonResponse(CLIENT_COOKIE_FORBIDDEN_PAYLOAD, 400);
-    const { competitor_id, username, competitor_ids } = body;
+    const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
     const fastRefreshOpts = {
       ...(body.limit !== undefined ? { limit: body.limit } : {}),
       ...(body.requireDeepFields !== undefined ? { requireDeepFields: Boolean(body.requireDeepFields) } : {}),
       env
     };
     try {
-      if (Array.isArray(competitor_ids) && competitor_ids.length > 0) {
+      const resolvedTargets = await resolveCreatorBatchOrSingleTargets(sql, body, searchParams, numericWid);
+      if (!resolvedTargets.ok) return resolvedTargets.response;
+      if (resolvedTargets.isBatch) {
+        const { ownedTargets } = resolvedTargets;
+        if (body?.execution_mode !== 'direct') {
+          return dispatchCreatorFleetSweepBatch(env, { ownedTargets, numericWid, modeLabel: 'fast-refresh' });
+        }
+        if (await guardDirectModeCircuitBreaker(env, reply)) return;
         const results = [];
         let totalRefreshed = 0;
-        for (const cId of competitor_ids) {
+        for (const item of ownedTargets) {
           try {
-            const r = await fastRefreshCompetitorArchivedPins(sql, cId, fastRefreshOpts);
+            const r = await fastRefreshCompetitorArchivedPins(sql, item.owned?.id || item.rawId, fastRefreshOpts);
             totalRefreshed += (r.refreshed_count || 0);
-            results.push({ id: cId, ...r });
+            results.push({ id: item.rawId, ...r });
           } catch (itemErr) {
-            results.push({ id: cId, ok: false, error: itemErr.message });
+            results.push({ id: item.rawId, ok: false, error: itemErr.message });
           }
         }
-        if (results.some((r) => r.ok)) await invalidateCreatorsCache(workspaceId);
+        if (results.some((r) => r.ok)) await invalidateCreatorsCache(numericWid);
         return jsonResponse({ success: true, creators_refreshed: results.filter((r) => r.ok).length, total_refreshed: totalRefreshed, results });
       }
-      if (!username && !competitor_id) return jsonResponse({ error: 'username or competitor_id is required' }, 400);
-      const result = await fastRefreshCompetitorArchivedPins(sql, competitor_id || username, fastRefreshOpts);
+      const singleTarget = resolvedTargets.singleResolved.target;
+      const own = { owned: resolvedTargets.owned };
+      if (body?.execution_mode !== 'direct') {
+        return dispatchCreatorFleetSweep(env, { owned: own.owned, fallbackTarget: own.owned?.username || singleTarget, numericWid, modeLabel: 'fast-refresh' });
+      }
+      if (await guardDirectModeCircuitBreaker(env, reply)) return;
+      const result = await fastRefreshCompetitorArchivedPins(sql, own.owned?.id || singleTarget, fastRefreshOpts);
       if (!result.ok) return jsonResponse({ success: false, ...result }, 400);
-      await invalidateCreatorsCache(workspaceId);
+      await invalidateCreatorsCache(numericWid);
       return jsonResponse({ success: true, ...result });
     } catch (err) {
       return jsonResponse({ success: false, error: err.message }, 500);
     }
   });
 
-  // 7. POST /api/creators/audit-sweep
-  app.post('/api/creators/audit-sweep', async (request) => {
-    const { sql, workspaceId, env } = request.paeApi;
+  // 7. POST /api/creators/audit-sweep (upfront batch ownership validation + Zero-VPS-Egress fleet dispatch by default)
+  app.post('/api/creators/audit-sweep', async (request, reply) => {
+    const { sql, workspaceId, env, ctx, searchParams } = request.paeApi;
     const body = await request.json().catch(() => ({}));
     if (hasForbiddenClientCookie(body)) return jsonResponse(CLIENT_COOKIE_FORBIDDEN_PAYLOAD, 400);
-    const { competitor_id, username, competitor_ids } = body;
     const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
-    const cookie = await resolveWorkspaceCookieForCreators(sql, numericWid, env);
-    const sweepOpts = { cookie, disableGlobalCookieFallback: true, workspaceId: numericWid };
+    const isAsync = body.async === true || searchParams.get('async') === 'true';
+
     try {
-      if (Array.isArray(competitor_ids) && competitor_ids.length > 0) {
+      const resolvedTargets = await resolveCreatorBatchOrSingleTargets(sql, body, searchParams, numericWid);
+      if (!resolvedTargets.ok) return resolvedTargets.response;
+      if (resolvedTargets.isBatch) {
+        const { ownedTargets } = resolvedTargets;
+        if (body?.execution_mode !== 'direct') {
+          return dispatchCreatorFleetSweepBatch(env, { ownedTargets, numericWid, modeLabel: 'audit-sweep' });
+        }
+        if (await guardDirectModeCircuitBreaker(env, reply)) return;
+        const cookie = await resolveWorkspaceCookieForCreators(sql, numericWid, env);
+        const sweepOpts = { cookie, disableGlobalCookieFallback: true, workspaceId: numericWid };
+        if (isAsync) {
+          safeWaitUntil(ctx, async () => {
+            for (const item of ownedTargets) {
+              await auditSweepCompetitor(sql, item.owned?.id || item.rawId, sweepOpts).catch(() => {});
+            }
+            await invalidateCreatorsCache(numericWid);
+          }, 'creatorAuditSweepBatch');
+          return jsonResponse({ success: true, accepted: true, queued: true, execution_mode: 'direct', mode: 'audit-sweep', count: ownedTargets.length }, 202, 0);
+        }
         const results = [];
         let totalPinsAudited = 0;
         let totalBoardsSynced = 0;
-        for (const cId of competitor_ids) {
+        for (const item of ownedTargets) {
           try {
-            await assertCompetitorInWorkspace(sql, cId, numericWid);
-            const r = await auditSweepCompetitor(sql, cId, sweepOpts);
+            const r = await auditSweepCompetitor(sql, item.owned?.id || item.rawId, sweepOpts);
             totalPinsAudited += (r.total_pins_inventory || 0);
             totalBoardsSynced += (r.boards_synced || 0);
-            results.push({ id: cId, ...r });
+            results.push({ id: item.rawId, ...r });
           } catch (itemErr) {
-            results.push({ id: cId, ok: false, status: itemErr?.status || 500, error: itemErr.message });
+            results.push({ id: item.rawId, ok: false, status: itemErr?.status || 500, error: itemErr.message });
           }
-        }
-        if (results.length > 0 && results.every((r) => !r.ok && (r.status === 404 || r.status === 400))) {
-          const allBadReq = results.every((r) => r.status === 400);
-          return jsonResponse({ success: false, error: allBadReq ? 'BAD_REQUEST' : 'NOT_FOUND', creators_audited: 0, results }, allBadReq ? 400 : 404);
         }
         if (results.some((r) => r.ok)) await invalidateCreatorsCache(numericWid);
         return jsonResponse({
@@ -279,10 +384,23 @@ export async function creatorsSyncRoutesPlugin(app) {
           results
         });
       }
-      if (!username && !competitor_id) return jsonResponse({ error: 'username or competitor_id is required' }, 400);
-      const own = await checkCreatorOwnership(sql, competitor_id || username, numericWid);
-      if (!own.ok) return jsonResponse(own.payload, own.status);
-      const result = await auditSweepCompetitor(sql, competitor_id || username, sweepOpts);
+      const singleTarget = resolvedTargets.singleResolved.target;
+      const own = { owned: resolvedTargets.owned };
+      if (body?.execution_mode !== 'direct') {
+        return dispatchCreatorFleetSweep(env, { owned: own.owned, fallbackTarget: own.owned?.username || singleTarget, numericWid, modeLabel: 'audit-sweep' });
+      }
+      if (await guardDirectModeCircuitBreaker(env, reply)) return;
+      const cookie = await resolveWorkspaceCookieForCreators(sql, numericWid, env);
+      const sweepOpts = { cookie, disableGlobalCookieFallback: true, workspaceId: numericWid };
+      const resolvedSingle = own.owned?.id || singleTarget;
+      if (isAsync) {
+        safeWaitUntil(ctx, async () => {
+          await auditSweepCompetitor(sql, resolvedSingle, sweepOpts).catch(() => {});
+          await invalidateCreatorsCache(numericWid);
+        }, 'creatorAuditSweep');
+        return jsonResponse({ success: true, accepted: true, queued: true, execution_mode: 'direct', mode: 'audit-sweep', target: own.owned?.username || singleTarget }, 202, 0);
+      }
+      const result = await auditSweepCompetitor(sql, resolvedSingle, sweepOpts);
       if (!result.ok) return jsonResponse({ success: false, ...result }, 400);
       await invalidateCreatorsCache(numericWid);
       return jsonResponse({ success: true, ...result });
@@ -292,70 +410,32 @@ export async function creatorsSyncRoutesPlugin(app) {
   });
 
   // 8. POST /api/creators/dispatch-crawl
-  app.post('/api/creators/dispatch-crawl', async (request) => {
+  app.post('/api/creators/dispatch-crawl', handleDispatchCreatorCrawl);
+
+  // 9. POST /api/creators/related-pins/harvest-live (Zero-VPS-Egress: fleet dispatch by default; `execution_mode: 'direct'` for direct tests)
+  app.post('/api/creators/related-pins/harvest-live', async (request, reply) => {
     const { sql, workspaceId, env, searchParams } = request.paeApi;
     const body = await request.json().catch(() => ({}));
-    const scopedFolderId = body.folder_id ?? searchParams?.get?.('folder_id') ?? null;
-    if (scopedFolderId !== null && scopedFolderId !== undefined && String(scopedFolderId).trim() !== '') {
-      const folderRow = await assertFolderInWorkspace(sql, scopedFolderId, workspaceId);
-      const folderMeta = normalizeFolderMetadata(folderRow?.metadata);
-      if (folderMeta.pause_competitors || folderMeta.block_fleet || folderMeta.block_gha_fleet || ['paused', 'archived'].includes(String(folderMeta.status || '').toLowerCase())) {
-        return jsonResponse({ success: false, error: 'FOLDER_COMPETITORS_PAUSED', message: 'Competitor crawling is paused or fleet ingestion is blocked for this campaign.' }, 409);
-      }
-    }
-    const rawUsernames = Array.isArray(body.usernames) ? body.usernames : [body.username || body.target_account || ''];
-    const usernames = rawUsernames.map((u) => String(u || '').replace(/^@+/, '').trim()).filter(Boolean);
-    if (!usernames.length) return jsonResponse({ error: 'username or target_account is required' }, 400);
-    const { token: ghToken } = resolveGitHubAuth(env);
-    if (!ghToken) {
-      return jsonResponse({ success: false, error: 'GITHUB_TOKEN secret is not configured in server environment. Please configure GITHUB_TOKEN to enable automatic GitHub Actions dispatching.' }, 400);
-    }
-
-    const dispatchMode = body.crawl_mode || 'discovery';
-    const defaultMaxPages = dispatchMode === 'refresh' ? 10 : dispatchMode === 'discovery' ? 3 : 500;
-    const rawMaxPages = Number(body.max_pages);
-    const maxPages = String(Number.isFinite(rawMaxPages) && rawMaxPages > 0 ? Math.min(Math.floor(rawMaxPages), 500) : defaultMaxPages);
-    const personalOnly = String(body.personal_boards_only !== false);
-
-    const results = [];
-    for (const targetUser of usernames) {
-      const dRes = await dispatchGitHubWorkflow(env, {
-        workflowFile: 'crawler-pipeline.yml',
-        inputs: {
-          target_account: targetUser,
-          folder_id: scopedFolderId !== null && scopedFolderId !== undefined ? String(scopedFolderId).trim() : '',
-          target_boards: String(body.target_boards || body.boards || '').trim(),
-          crawl_mode: dispatchMode,
-          max_pages: maxPages,
-          personal_boards_only: personalOnly
-        }
-      });
-      results.push(dRes.ok ? { username: targetUser, ok: true } : { username: targetUser, ok: false, error: dRes.error });
-    }
-    const successCount = results.filter((r) => r.ok).length;
-    const modeLabel = dispatchMode === 'refresh'
-      ? 'Winning Pins Refresh'
-      : dispatchMode === 'discovery' ? `Recent Pins Discovery (${maxPages} pages)` : `Full Catalog & Boards (${maxPages} pages)`;
-    return jsonResponse({
-      success: successCount > 0, dispatched_count: successCount, total: usernames.length,
-      crawl_mode: dispatchMode, max_pages: maxPages,
-      message: `${modeLabel} dispatched successfully on GitHub Actions for ${successCount} creator(s)!`,
-      results
-    }, successCount > 0 ? 200 : 500);
-  });
-
-  // 9. POST /api/creators/related-pins/harvest-live
-  app.post('/api/creators/related-pins/harvest-live', async (request) => {
-    const { sql, workspaceId, env } = request.paeApi;
-    const body = await request.json().catch(() => ({}));
     if (hasForbiddenClientCookie(body)) return jsonResponse(CLIENT_COOKIE_FORBIDDEN_PAYLOAD, 400);
-    const id = body.competitor_id || body.id;
-    const pinId = body.pin_id;
-    if (!id || !pinId) return jsonResponse({ error: 'competitor_id and pin_id are required' }, 400);
-    const cookie = await resolveWorkspaceCookieForCreators(sql, workspaceId, env);
+    const resolved = resolveCreatorTarget(body, searchParams);
+    if (!resolved.ok) return jsonResponse(resolved.payload, resolved.status);
+    const id = resolved.target;
+    if (id === '') return jsonResponse({ error: 'competitor_id and pin_id are required' }, 400);
+    const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
+    const own = await checkCreatorOwnership(sql, resolved, numericWid);
+    if (!own.ok) return jsonResponse(own.payload, own.status);
+    const pinRes = resolveExplicitNonEmptyString(body, searchParams, ['pin_id'], 'pin_id');
+    if (!pinRes.ok) return jsonResponse(pinRes.payload, pinRes.status);
+    if (!pinRes.present) return jsonResponse({ error: 'competitor_id and pin_id are required' }, 400);
+    const pinId = pinRes.value;
+    if (body?.execution_mode !== 'direct') {
+      return dispatchCreatorRelatedSweep(env, { owned: own.owned, fallbackTarget: own.owned?.username || id, pinId, numericWid });
+    }
+    if (await guardDirectModeCircuitBreaker(env, reply)) return;
+    const cookie = await resolveWorkspaceCookieForCreators(sql, numericWid, env);
     try {
-      const result = await harvestSinglePinRelatedLive(sql, id, pinId, { env, rawCookie: cookie, workspaceId });
-      await invalidateCreatorsCache(workspaceId);
+      const result = await harvestSinglePinRelatedLive(sql, own.owned?.id || id, pinId, { env, rawCookie: cookie, workspaceId: numericWid });
+      await invalidateCreatorsCache(numericWid);
       return jsonResponse({ success: true, ...result });
     } catch (err) {
       return jsonResponse({ success: false, error: err.message }, 500);
@@ -363,60 +443,5 @@ export async function creatorsSyncRoutesPlugin(app) {
   });
 
   // 10. POST /api/creators/related-pins/dispatch-workflow
-  app.post('/api/creators/related-pins/dispatch-workflow', async (request) => {
-    const { sql, workspaceId, env, searchParams } = request.paeApi;
-    const body = await request.json().catch(() => ({}));
-    const scopedFolderId = body.folder_id ?? searchParams?.get?.('folder_id') ?? null;
-    if (scopedFolderId !== null && scopedFolderId !== undefined && String(scopedFolderId).trim() !== '') {
-      const folderRow = await assertFolderInWorkspace(sql, scopedFolderId, workspaceId);
-      if (isFolderPausedForCreators(normalizeFolderMetadata(folderRow?.metadata))) {
-        return jsonResponse({ success: false, error: 'FOLDER_COMPETITORS_PAUSED', message: 'Competitor crawling is paused or fleet ingestion is blocked for this campaign.' }, 409);
-      }
-    }
-    const username = (body.username || body.target_account || '').replace(/^@+/, '').trim();
-    if (!username) return jsonResponse({ error: 'username is required' }, 400);
-    if (scopedFolderId === null || scopedFolderId === undefined || String(scopedFolderId).trim() === '') {
-      const cleanLower = username.toLowerCase();
-      const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
-      const [wwRow] = await sql`
-        SELECT 1 FROM workspace_watchlist
-        WHERE workspace_id = ${numericWid} AND entity_type = 'creator'
-          AND LOWER(LTRIM(BTRIM(entity_key), '@')) = ${cleanLower}
-        LIMIT 1;
-      `;
-      if (!wwRow) {
-        const linkedFolders = await sql`
-          SELECT kf.metadata FROM folder_competitor_items fci
-          JOIN competitor_profiles cp ON cp.id = fci.competitor_id
-          JOIN keyword_folders kf ON kf.id = fci.folder_id
-          WHERE kf.workspace_id = ${numericWid} AND LOWER(LTRIM(BTRIM(cp.username), '@')) = ${cleanLower};
-        `;
-        if (Array.isArray(linkedFolders) && linkedFolders.length > 0 && linkedFolders.every((row) => isFolderPausedForCreators(normalizeFolderMetadata(row?.metadata)))) {
-          return jsonResponse({
-            success: false, error: 'FOLDER_COMPETITORS_PAUSED',
-            message: 'Competitor crawling is paused or fleet ingestion is blocked across all campaigns linked to this creator.'
-          }, 409);
-        }
-      }
-    }
-    const rawQuickPages = Number(body.max_pages ?? body.max_pages_per_seed);
-    const maxPages = String(Number.isFinite(rawQuickPages) && rawQuickPages > 0 ? Math.min(Math.floor(rawQuickPages), 20) : 2);
-    const dRes = await dispatchGitHubWorkflow(env, {
-      workflowFile: 'related-pins-crawler.yml',
-      inputs: {
-        mode: 'account_quick',
-        target_account: username,
-        pin_ids: String(body.pin_ids || body.pins || '').trim(),
-        max_pages: maxPages
-      }
-    });
-    if (dRes.ok) {
-      return jsonResponse({
-        success: true, workflow: 'related-pins-crawler.yml', mode: 'account_quick',
-        target_account: username, max_pages: maxPages,
-        message: `Related Pins Crawler (account_quick) dispatched successfully on GitHub Actions for @${username}!`
-      });
-    }
-    return jsonResponse({ success: false, error: dRes.error }, dRes.status);
-  });
+  app.post('/api/creators/related-pins/dispatch-workflow', handleDispatchRelatedWorkflow);
 }

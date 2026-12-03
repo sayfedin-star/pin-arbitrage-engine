@@ -12,10 +12,13 @@ import {
   resolveCanonicalPinTitle,
   normalizeCleanDomain
 } from '../../domain/pin-intelligence.mjs';
+import { sanitizeWireMetadata } from '../../domain/wire-sanitizer.mjs';
 
 export function normalizeFolderMetadata(raw) {
   if (!raw) return {};
-  if (typeof raw === 'object' && !Array.isArray(raw)) return raw;
+  if (typeof raw === 'object' && !Array.isArray(raw) && !(raw instanceof Date)) {
+    return sanitizeWireMetadata(raw, { fallback: {} });
+  }
   if (typeof raw === 'string') {
     const trimmed = raw.trim();
     if (!trimmed || trimmed === '""' || trimmed === "''") return {};
@@ -24,7 +27,9 @@ export function normalizeFolderMetadata(raw) {
       if (typeof parsed === 'string') {
         try { parsed = JSON.parse(parsed); } catch (_) {}
       }
-      return (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) ? parsed : {};
+      return (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed))
+        ? sanitizeWireMetadata(parsed, { fallback: {} })
+        : {};
     } catch (_) {
       return {};
     }

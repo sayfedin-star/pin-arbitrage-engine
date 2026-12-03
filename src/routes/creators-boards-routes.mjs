@@ -2,7 +2,7 @@
  * src/routes/creators-boards-routes.mjs
  *
  * Native Fastify Route Plugin for Creator Boards, Board Details, Board Sections & Latest Pins:
- * - GET /api/creators/boards
+ * - GET /api/creators/boards (supports `sort`: growing_7d | saves_desc | repins_desc | age_asc | pins_desc)
  * - GET / POST /api/creators/board-detail
  * - POST /api/creators/board-detail/sync
  * - GET /api/boards/:boardId/sections
@@ -11,60 +11,55 @@
 
 import { getCompetitorBoards, getOrSyncBoardDetail } from '../modules/creators/boards-service.mjs';
 import { fetchCreatorLatestPinsPidgets, fetchBoardSectionsResource } from '../core/pinterest/index.mjs';
-import { DEFAULT_WORKSPACE_ID, resolveActivePinterestCookie } from '../modules/workspaces/context.mjs';
-import { invalidateFolderCache, invalidateGlobalPulseCache } from '../lib/cache-registry.mjs';
+import { sanitizeWireMetadata } from '../domain/wire-sanitizer.mjs';
+import { DEFAULT_WORKSPACE_ID } from '../modules/workspaces/context.mjs';
 import {
   jsonResponse,
   buildCanonicalCacheKey,
   getCachedOrFetch,
-  invalidateEdgeCache,
   redactSecrets
 } from '../http/security-and-response.mjs';
+import {
+  CLIENT_COOKIE_FORBIDDEN_PAYLOAD,
+  hasForbiddenClientCookie,
+  resolveWorkspaceCookieForCreators,
+  invalidateCreatorsCache,
+  checkCreatorOwnership,
+  dispatchCreatorFleetSweep,
+  guardDirectModeCircuitBreaker,
+  resolveCreatorTarget,
+  resolveExplicitNonEmptyString
+} from './creators-route-helpers.mjs';
 
-const CLIENT_COOKIE_FORBIDDEN_PAYLOAD = {
-  ok: false,
-  error: 'CLIENT_COOKIE_FORBIDDEN',
-  message: 'Client-supplied cookies are rejected; workspace cookies are resolved server-side.'
-};
-
-function hasForbiddenClientCookie(body) {
-  return Boolean(body && body.cookie !== undefined && String(body.cookie).trim() !== '');
-}
-
-async function invalidateCreatorsCache(workspaceId) {
-  const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
-  invalidateFolderCache(null, numericWid);
-  await Promise.all([
-    Promise.resolve(invalidateEdgeCache('creators')).catch(() => {}),
-    Promise.resolve(invalidateEdgeCache('folders')).catch(() => {}),
-    Promise.resolve(invalidateEdgeCache('pinarchive')).catch(() => {}),
-    Promise.resolve(invalidateEdgeCache('topics')).catch(() => {}),
-    Promise.resolve(invalidateEdgeCache('settings')).catch(() => {}),
-    Promise.resolve(invalidateEdgeCache('domains:leaderboard')).catch(() => {}),
-    Promise.resolve(invalidateEdgeCache('domains:dossier')).catch(() => {}),
-    Promise.resolve(invalidateEdgeCache(`ws:${numericWid}:search:autocomplete`)).catch(() => {}),
-    Promise.resolve(invalidateGlobalPulseCache(numericWid)).catch(() => {})
-  ]);
-}
+const VALID_BOARD_SORTS = new Set(['growing_7d', 'saves_desc', 'repins_desc', 'age_asc', 'pins_desc']);
 
 export async function creatorsBoardsRoutesPlugin(app) {
-  // 1. GET /api/creators/boards
+  // 1. GET /api/creators/boards (tenant-guarded)
   app.get('/api/creators/boards', async (request) => {
     const { sql, workspaceId, searchParams } = request.paeApi;
-    const username = searchParams.get('username') || searchParams.get('account');
-    const competitorId = searchParams.get('competitor_id') || searchParams.get('id');
-    const idOrUser = username || competitorId;
-    if (!idOrUser) return jsonResponse({ error: 'competitor_id or username is required' }, 400);
+    const resolved = resolveCreatorTarget(null, searchParams);
+    if (!resolved.ok) return jsonResponse(resolved.payload, resolved.status);
+    const idOrUser = resolved.target;
+    if (idOrUser === '') return jsonResponse({ error: 'competitor_id or username is required' }, 400);
+    const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
+    const own = await checkCreatorOwnership(sql, resolved, numericWid, { allowDefaultUnowned: true });
+    if (!own.ok) return jsonResponse(own.payload, own.status);
+    const canonicalTarget = own.owned?.id || idOrUser;
+    const canonicalUser = own.owned?.username || '';
+
+    const rawSort = String(searchParams.get('sort') || 'pins_desc').trim().toLowerCase();
+    const sort = VALID_BOARD_SORTS.has(rawSort) ? rawSort : 'pins_desc';
 
     const cacheKey = buildCanonicalCacheKey('creators:boards', {
-      workspace_id: workspaceId,
-      idOrUser,
-      username: username || ''
+      workspace_id: numericWid,
+      idOrUser: canonicalTarget,
+      username: canonicalUser,
+      sort
     });
     try {
       const boardsData = await getCachedOrFetch(cacheKey, async () => {
-        const boards = await getCompetitorBoards(sql, idOrUser, { username });
-        return { success: true, boards };
+        const boards = await getCompetitorBoards(sql, canonicalTarget, { username: canonicalUser, sort });
+        return { success: true, sort, boards };
       }, 30000, 60000);
       return jsonResponse(boardsData, 200, 30);
     } catch (err) {
@@ -78,14 +73,22 @@ export async function creatorsBoardsRoutesPlugin(app) {
     }
   });
 
-  // 2. GET /api/creators/board-detail ([INVARIANT: READ-ONLY-GET-SAFE])
+  // 2. GET /api/creators/board-detail ([INVARIANT: READ-ONLY-GET-SAFE], tenant-guarded)
   app.get('/api/creators/board-detail', async (request) => {
-    const { sql, searchParams } = request.paeApi;
-    const username = searchParams.get('username') || searchParams.get('account') || searchParams.get('id');
-    const board = searchParams.get('board') || searchParams.get('board_name') || searchParams.get('slug') || searchParams.get('board_slug');
-    if (!username || !board) return jsonResponse({ error: 'username and board are required' }, 400);
+    const { sql, workspaceId, searchParams } = request.paeApi;
+    const resolved = resolveCreatorTarget(null, searchParams);
+    if (!resolved.ok) return jsonResponse(resolved.payload, resolved.status);
+    const username = resolved.target;
+    if (username === '') return jsonResponse({ error: 'username and board are required' }, 400);
+    const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
+    const own = await checkCreatorOwnership(sql, resolved, numericWid, { allowDefaultUnowned: true });
+    if (!own.ok) return jsonResponse(own.payload, own.status);
+    const boardRes = resolveExplicitNonEmptyString(null, searchParams, ['board', 'board_name', 'slug', 'board_slug'], 'board');
+    if (!boardRes.ok) return jsonResponse(boardRes.payload, boardRes.status);
+    if (!boardRes.present) return jsonResponse({ error: 'username and board are required' }, 400);
+    const board = boardRes.value;
     try {
-      const boardData = await getOrSyncBoardDetail(sql, username, board, {
+      const boardData = await getOrSyncBoardDetail(sql, own.owned?.username || username, board, {
         forceRefresh: false,
         allowScrape: false,
         readOnly: true
@@ -96,26 +99,41 @@ export async function creatorsBoardsRoutesPlugin(app) {
     }
   });
 
-  // 3. POST /api/creators/board-detail & POST /api/creators/board-detail/sync
-  async function handleBoardDetailSync(request) {
+  // 3. POST /api/creators/board-detail & POST /api/creators/board-detail/sync (tenant-guarded + Zero-VPS-Egress fleet dispatch)
+  async function handleBoardDetailSync(request, reply) {
     const { sql, workspaceId, env, searchParams } = request.paeApi;
     let body = {};
     try { body = await request.json(); } catch (_) {}
     if (hasForbiddenClientCookie(body)) return jsonResponse(CLIENT_COOKIE_FORBIDDEN_PAYLOAD, 400);
-    const username = body.username || body.account || body.id || searchParams.get('username') || searchParams.get('account') || searchParams.get('id');
-    const board = body.board || body.board_name || body.slug || searchParams.get('board') || searchParams.get('board_name') || searchParams.get('slug');
-    if (!username || !board) return jsonResponse({ error: 'username and board are required' }, 400);
+    const resolved = resolveCreatorTarget(body, searchParams);
+    if (!resolved.ok) return jsonResponse(resolved.payload, resolved.status);
+    const username = resolved.target;
+    if (username === '') return jsonResponse({ error: 'username and board are required' }, 400);
+    const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
+    const own = await checkCreatorOwnership(sql, resolved, numericWid);
+    if (!own.ok) return jsonResponse(own.payload, own.status);
+    const boardRes = resolveExplicitNonEmptyString(body, searchParams, ['board', 'board_name', 'slug', 'board_slug'], 'board');
+    if (!boardRes.ok) return jsonResponse(boardRes.payload, boardRes.status);
+    if (!boardRes.present) return jsonResponse({ error: 'username and board are required' }, 400);
+    const board = boardRes.value;
+    if (body?.execution_mode !== 'direct') {
+      return dispatchCreatorFleetSweep(env, {
+        owned: own.owned,
+        fallbackTarget: own.owned?.username || username,
+        targetBoards: String(board),
+        numericWid,
+        modeLabel: 'board-detail'
+      });
+    }
+    if (await guardDirectModeCircuitBreaker(env, reply)) return;
     try {
-      const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
-      const resolved = await resolveActivePinterestCookie(sql, { workspaceId: numericWid, env })
-        .catch(() => ({ rawCookie: '' }));
-      const wsCookie = resolved?.rawCookie || '';
-      const boardData = await getOrSyncBoardDetail(sql, username, board, {
+      const wsCookie = await resolveWorkspaceCookieForCreators(sql, numericWid, env);
+      const boardData = await getOrSyncBoardDetail(sql, own.owned?.username || username, board, {
         forceRefresh: true,
         allowScrape: true,
         readOnly: false,
         cookie: wsCookie,
-        workspaceId
+        workspaceId: numericWid
       });
       await invalidateCreatorsCache(numericWid);
       return jsonResponse({ success: true, board: boardData }, 200, 0);
@@ -137,11 +155,14 @@ export async function creatorsBoardsRoutesPlugin(app) {
       const username = searchParams.get('username') || '';
       const boardSlug = searchParams.get('slug') || searchParams.get('board') || '';
       const res = await fetchBoardSectionsResource(boardId, username, boardSlug);
+      const safeSections = Array.isArray(res.sections)
+        ? sanitizeWireMetadata(res.sections, { parseJson: false })
+        : [];
       return jsonResponse({
         ok: res.ok,
         board_id: boardId,
-        sections: res.sections || [],
-        count: (res.sections || []).length,
+        sections: safeSections,
+        count: safeSections.length,
         ...(res.error ? { error: redactSecrets(res.error) } : {})
       }, res.ok ? 200 : 502, res.ok ? 21600 : 0);
     } catch (err) {
@@ -157,11 +178,17 @@ export async function creatorsBoardsRoutesPlugin(app) {
     }
     try {
       const res = await fetchCreatorLatestPinsPidgets(username);
+      const safeUser = res.user && typeof res.user === 'object'
+        ? sanitizeWireMetadata(res.user, { parseJson: false })
+        : { username };
+      const safePins = Array.isArray(res.pins)
+        ? sanitizeWireMetadata(res.pins, { parseJson: false })
+        : [];
       return jsonResponse({
         ok: res.ok,
-        user: res.user || { username },
-        pins: res.pins || [],
-        count: (res.pins || []).length,
+        user: safeUser,
+        pins: safePins,
+        count: safePins.length,
         ...(res.error ? { error: redactSecrets(res.error) } : {})
       }, res.ok ? 200 : 502);
     } catch (err) {

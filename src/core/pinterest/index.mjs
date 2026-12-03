@@ -55,5 +55,8 @@ export {
   fetchBoardsResource,
   fetchUserActivityPinsResource,
   fetchBoardFeedResource,
-  fetchBoardDetailUnauth
+  fetchBoardDetailUnauth,
+  fetchBoardPinsPidgets,
+  fetchBoardRssPubDates,
+  fetchSectionPinsPidgets
 } from './creators.mjs';

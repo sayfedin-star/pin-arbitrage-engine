@@ -436,7 +436,10 @@ export function isPublicUnauthenticatedRoute(method, pathname) {
       pathLower === '/login' ||
       pathLower === '/api/health' ||
       pathLower === '/pae-shell.js' ||
+      pathLower === '/robots.txt' ||
       pathLower === '/favicon.ico' ||
+      pathLower === '/favicon.svg' ||
+      pathLower === '/favicon.png' ||
       pathLower.startsWith('/assets/js/')
     );
   }

@@ -1,0 +1,288 @@
+/**
+ * src/modules/keywords/folders-pruning.mjs
+ *
+ * Extracted Campaign Folder domain-pinning, keyword-membership lookup,
+ * and Smart Pin Pruning service (`< 500 LOC`).
+ */
+
+import { invalidateFolderCache } from '../../lib/cache-registry.mjs';
+import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
+import { ignoreAndRemoveSerpPin, sanitizeKeywordWireUrl } from './displaced-and-tombstones.mjs';
+import {
+  DEFAULT_WORKSPACE_ID,
+  assertFolderInWorkspace,
+  parsePositiveWorkspaceId
+} from '../workspaces/context.mjs';
+import {
+  makeHttpError,
+  parseOptionalNonNegativeInt,
+  parseOptionalBoolean
+} from './folders-crud-helpers.mjs';
+
+export async function pinDomainToFolder(sql, folderId, domain, notes = '', { workspaceId = null } = {}) {
+  const fid = Number(folderId);
+  if (!fid) throw makeHttpError('Invalid folder ID', 400);
+  const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
+  await assertFolderInWorkspace(sql, fid, wid);
+  if (typeof domain !== 'string') throw makeHttpError('Valid domain is required', 400);
+  if (notes !== null && notes !== undefined && typeof notes !== 'string') throw makeHttpError('notes must be a string', 400);
+  const cleanDomain = domain
+    .trim().toLowerCase()
+    .replace(/^https?:\/\//i, '').replace(/^www\./i, '')
+    .split('/')[0].split('?')[0];
+  if (!cleanDomain) throw makeHttpError('Valid domain is required', 400);
+
+  const [item] = await sql`
+    INSERT INTO folder_pinned_domains (folder_id, workspace_id, domain, notes, pinned_at)
+    VALUES (${fid}, ${wid}, ${cleanDomain}, ${String(notes || '').trim()}, NOW())
+    ON CONFLICT (folder_id, domain) DO UPDATE SET
+      notes = EXCLUDED.notes,
+      pinned_at = NOW()
+    RETURNING *;
+  `;
+
+  await sql`UPDATE keyword_folders SET updated_at = NOW() WHERE id = ${fid} AND workspace_id = ${wid};`;
+  invalidateFolderCache(fid, wid);
+  return item && typeof item === 'object'
+    ? { ...item, notes: item.notes != null ? decodeHtmlEntities(item.notes) : item.notes }
+    : item;
+}
+
+export async function unpinDomainFromFolder(sql, folderId, domain, { workspaceId = null } = {}) {
+  const fid = Number(folderId);
+  if (!fid) throw makeHttpError('Invalid folder ID', 400);
+  const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
+  await assertFolderInWorkspace(sql, fid, wid);
+  if (typeof domain !== 'string') throw makeHttpError('Valid domain is required', 400);
+  const cleanDomain = domain
+    .trim().toLowerCase()
+    .replace(/^https?:\/\//i, '').replace(/^www\./i, '')
+    .split('/')[0].split('?')[0];
+  if (!cleanDomain) throw makeHttpError('Valid domain is required', 400);
+
+  const [deleted] = await sql`
+    DELETE FROM folder_pinned_domains
+    WHERE folder_id = ${fid} AND workspace_id = ${wid} AND domain = ${cleanDomain}
+    RETURNING id, domain;
+  `;
+
+  await sql`UPDATE keyword_folders SET updated_at = NOW() WHERE id = ${fid} AND workspace_id = ${wid};`;
+  invalidateFolderCache(fid, wid);
+  return deleted || { success: true, unpinned: cleanDomain };
+}
+
+export async function listFolderPinnedDomains(sql, folderId, { workspaceId = null } = {}) {
+  const fid = Number(folderId);
+  if (!fid) return [];
+  const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
+  await assertFolderInWorkspace(sql, fid, wid);
+
+  const rows = await sql`
+    SELECT
+      fpd.id, fpd.folder_id, fpd.domain, fpd.notes, fpd.pinned_at,
+      r.total_pins, r.total_saves, r.avg_velocity, r.ad_network, r.age_years, r.age_status
+    FROM folder_pinned_domains fpd
+    LEFT JOIN domain_intelligence_rollup r ON r.domain = fpd.domain
+    WHERE fpd.folder_id = ${fid} AND fpd.workspace_id = ${wid}
+    ORDER BY fpd.pinned_at DESC;
+  `;
+  return (Array.isArray(rows) ? rows : []).map((row) => (
+    row && typeof row === 'object'
+      ? { ...row, notes: row.notes != null ? decodeHtmlEntities(row.notes) : row.notes }
+      : row
+  ));
+}
+
+export async function getPruningCandidates(sql, folderId, options = {}) {
+  const fid = Number(folderId);
+  if (!fid || !Number.isInteger(fid) || fid <= 0) throw makeHttpError('Invalid folder ID', 400);
+
+  const {
+    keywordIds = [], scope = 'displaced', minFolderAgeDays = null, minPinAgeDays = null,
+    maxSaves = null, maxRepins = null, skipRisingVelocity = true, skip_rising_velocity,
+    workspaceId = null, _folderVerified = false
+  } = options;
+
+  const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
+  if (!_folderVerified) await assertFolderInWorkspace(sql, fid, wid);
+
+  const rawKidArr = Array.isArray(keywordIds)
+    ? keywordIds
+    : (typeof keywordIds === 'string' || typeof keywordIds === 'number' ? String(keywordIds).split(',') : []);
+  const validKids = rawKidArr.filter((v) => typeof v === 'number' || typeof v === 'string').map(Number).filter((n) => Number.isInteger(n) && n > 0);
+  if (scope !== undefined && scope !== null && typeof scope !== 'string') {
+    throw makeHttpError('Invalid pruning scope. Allowed values: displaced, active, all', 400);
+  }
+  const targetScope = String(scope || 'displaced').trim().toLowerCase();
+  if (!['displaced', 'all', 'active'].includes(targetScope)) {
+    throw makeHttpError('Invalid pruning scope. Allowed values: displaced, active, all', 400);
+  }
+  const resolvedMinFolderAge = parseOptionalNonNegativeInt(minFolderAgeDays, 'min_folder_age_days');
+  const resolvedMinPinAge = parseOptionalNonNegativeInt(minPinAgeDays, 'min_pin_age_days');
+  const resolvedMaxSaves = parseOptionalNonNegativeInt(maxSaves, 'max_saves');
+  const resolvedMaxRepins = parseOptionalNonNegativeInt(maxRepins, 'max_repins');
+  const resolvedSkipRising = parseOptionalBoolean(skip_rising_velocity !== undefined ? skip_rising_velocity : skipRisingVelocity, true);
+
+  return await sql`
+    SELECT
+      ksp.keyword_id, ksp.pin_id, ump.title, ump.image_url, ump.clean_domain AS domain,
+      ump.save_count, ump.repin_count, ump.daily_save_velocity, ksp.is_displaced,
+      ump.created_at_pinterest, tk.keyword, COALESCE(ksp.first_seen_at, i.added_at) AS folder_added_at
+    FROM keyword_folder_items i
+    JOIN tracked_keywords tk ON tk.id = i.keyword_id
+    JOIN keyword_serp_positions ksp ON ksp.keyword_id = i.keyword_id
+    JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
+    WHERE i.folder_id = ${fid}
+      AND (${validKids.length === 0} OR i.keyword_id = ANY(${validKids}::int[]))
+      AND NOT EXISTS (
+        SELECT 1 FROM keyword_ignored_pins kip
+        WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+      )
+      AND (
+        (${targetScope} = 'all') OR
+        (${targetScope} = 'displaced' AND ksp.is_displaced = TRUE) OR
+        (${targetScope} = 'active' AND ksp.is_displaced = FALSE)
+      )
+      AND (${resolvedMaxSaves === null} OR (ump.save_count IS NOT NULL AND ump.save_count <= ${resolvedMaxSaves}))
+      AND (${resolvedMaxRepins === null} OR (ump.repin_count IS NOT NULL AND ump.repin_count <= ${resolvedMaxRepins}))
+      AND (${resolvedMinPinAge === null} OR ${resolvedMinPinAge <= 0} OR (ump.created_at_pinterest IS NOT NULL AND ump.created_at_pinterest <= NOW() - (${resolvedMinPinAge} || ' days')::interval))
+      AND (${resolvedMinFolderAge === null} OR ${resolvedMinFolderAge <= 0} OR (COALESCE(ksp.first_seen_at, i.added_at) <= NOW() - (${resolvedMinFolderAge} || ' days')::interval))
+      AND (${!resolvedSkipRising} OR COALESCE(ump.daily_save_velocity, 0) <= 0);
+  `;
+}
+
+export async function pruneFolderPins(sql, folderId, options = {}, context = {}) {
+  const fid = Number(folderId);
+  if (!fid || !Number.isInteger(fid) || fid <= 0) throw makeHttpError('Invalid folder ID', 400);
+  const wid = parsePositiveWorkspaceId(context?.workspaceId ?? options?.workspaceId) || DEFAULT_WORKSPACE_ID;
+  await assertFolderInWorkspace(sql, fid, wid);
+
+  const isDryRun = parseOptionalBoolean(options.dry_run !== undefined ? options.dry_run : (options.dryRun ?? true), true);
+  const rawKids = (options.keyword_ids !== undefined ? options.keyword_ids : options.keywordIds) || [];
+  const rawKidArr = Array.isArray(rawKids)
+    ? rawKids
+    : (typeof rawKids === 'string' || typeof rawKids === 'number' ? String(rawKids).split(',') : []);
+  const validKids = rawKidArr.filter((v) => typeof v === 'number' || typeof v === 'string').map(Number).filter((n) => Number.isInteger(n) && n > 0);
+  if (options.scope !== undefined && options.scope !== null && typeof options.scope !== 'string') {
+    throw makeHttpError('Invalid pruning scope. Allowed values: displaced, active, all', 400);
+  }
+  const targetScope = String(options.scope || 'displaced').trim().toLowerCase();
+  if (!['displaced', 'all', 'active'].includes(targetScope)) {
+    throw makeHttpError('Invalid pruning scope. Allowed values: displaced, active, all', 400);
+  }
+  const resolvedMinFolderAge = parseOptionalNonNegativeInt(options.min_folder_age_days ?? options.minFolderAgeDays, 'min_folder_age_days');
+  const resolvedMinPinAge = parseOptionalNonNegativeInt(options.min_pin_age_days ?? options.minPinAgeDays, 'min_pin_age_days');
+  const resolvedMaxSaves = parseOptionalNonNegativeInt(options.max_saves ?? options.maxSaves, 'max_saves');
+  const resolvedMaxRepins = parseOptionalNonNegativeInt(options.max_repins ?? options.maxRepins, 'max_repins');
+  const resolvedSkipRising = parseOptionalBoolean(
+    options.skip_rising_velocity !== undefined ? options.skip_rising_velocity : (options.skipRisingVelocity ?? true),
+    true
+  );
+
+  const candidates = await getPruningCandidates(sql, fid, {
+    keywordIds: validKids, scope: targetScope, minFolderAgeDays: resolvedMinFolderAge,
+    minPinAgeDays: resolvedMinPinAge, maxSaves: resolvedMaxSaves, maxRepins: resolvedMaxRepins,
+    skipRisingVelocity: resolvedSkipRising, workspaceId: wid, _folderVerified: true
+  });
+
+  if (isDryRun) {
+    return {
+      success: true, dry_run: true, dryRun: true,
+      matched_count: candidates.length, candidates_count: candidates.length,
+      sample_pins: candidates.slice(0, 30).map((pin) => ({
+        ...pin,
+        title: pin?.title != null ? decodeHtmlEntities(String(pin.title)) : pin?.title,
+        image_url: pin?.image_url ? (sanitizeKeywordWireUrl(String(pin.image_url)) || '') : pin?.image_url
+      })),
+      summary: {
+        scope: targetScope, keyword_ids: validKids, keywordIds: validKids,
+        min_folder_age_days: resolvedMinFolderAge, minFolderAgeDays: resolvedMinFolderAge,
+        min_pin_age_days: resolvedMinPinAge, minPinAgeDays: resolvedMinPinAge,
+        max_saves: resolvedMaxSaves, maxSaves: resolvedMaxSaves,
+        max_repins: resolvedMaxRepins, maxRepins: resolvedMaxRepins,
+        skip_rising_velocity: resolvedSkipRising
+      }
+    };
+  }
+
+  if (candidates.length === 0) {
+    return {
+      success: true, dry_run: false, dryRun: false, matched_count: 0,
+      candidates_count: 0, pruned_count: 0, pruned_pins: 0, untracked_campaign_pins: 0
+    };
+  }
+
+  const uniquePairs = [];
+  const seenPair = new Set();
+  for (const c of candidates) {
+    const kid = Number(c.keyword_id);
+    const pid = String(c.pin_id || '').trim();
+    if (kid && pid && !seenPair.has(`${kid}:${pid}`)) {
+      seenPair.add(`${kid}:${pid}`);
+      uniquePairs.push({ keyword_id: kid, pin_id: pid });
+    }
+  }
+  const uniquePinIds = [...new Set(uniquePairs.map((p) => p.pin_id))];
+
+  let deletedCount = 0;
+  let deletedUniquePinsCount = 0;
+  let untrackedCampaignPins = 0;
+  const runInTx = async (fn) => (typeof sql?.begin === 'function' ? sql.begin(fn) : fn(sql));
+  await runInTx(async (tx) => {
+    if (uniquePairs.length > 0) {
+      const removeResult = await ignoreAndRemoveSerpPin(tx, {
+        pairs: uniquePairs, reason: 'folder_smart_pruning', workspaceId: wid, inTransaction: true
+      });
+      deletedCount = Number(removeResult?.deletedCount ?? 0);
+      deletedUniquePinsCount = Array.isArray(removeResult?.deletedPinIds)
+        ? removeResult.deletedPinIds.length
+        : (deletedCount > 0 ? Math.min(uniquePinIds.length, deletedCount) : 0);
+    }
+
+    if (uniquePinIds.length > 0) {
+      const untrackedRows = await tx`
+        DELETE FROM campaign_tracked_pins ctp
+        WHERE ctp.folder_id = ${fid} AND ctp.workspace_id = ${wid}
+          AND ctp.source_type = 'search' AND ctp.pin_id = ANY(${uniquePinIds}::text[])
+          AND NOT EXISTS (
+            SELECT 1 FROM keyword_folder_items kfi
+            JOIN keyword_serp_positions ksp ON ksp.keyword_id = kfi.keyword_id
+            WHERE kfi.folder_id = ${fid} AND ksp.pin_id = ctp.pin_id
+              AND ksp.is_displaced = FALSE AND ksp.rank_position IS NOT NULL AND ksp.rank_position >= 1
+              AND NOT EXISTS (
+                SELECT 1 FROM keyword_ignored_pins kip
+                WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+              )
+          )
+        RETURNING ctp.pin_id;
+      `;
+      untrackedCampaignPins = Array.isArray(untrackedRows) ? untrackedRows.length : 0;
+    }
+  });
+
+  invalidateFolderCache(fid, wid);
+  return {
+    success: true, dry_run: false, dryRun: false,
+    matched_count: uniquePairs.length, candidates_count: uniquePairs.length,
+    pruned_count: deletedCount, pruned_pins: deletedUniquePinsCount,
+    untracked_campaign_pins: untrackedCampaignPins
+  };
+}
+
+export async function getFoldersForKeyword(sql, keywordId, { workspaceId = DEFAULT_WORKSPACE_ID } = {}) {
+  const kid = Number(keywordId);
+  if (!kid) return [];
+  const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
+
+  const rows = await sql`
+    SELECT f.id, f.name, f.color, f.icon, f.workspace_id, i.added_at
+    FROM keyword_folder_items i
+    JOIN keyword_folders f ON f.id = i.folder_id
+    WHERE i.keyword_id = ${kid} AND f.workspace_id = ${wid}
+    ORDER BY f.name ASC;
+  `;
+  return (Array.isArray(rows) ? rows : []).map((row) => ({
+    ...row,
+    name: row?.name != null ? decodeHtmlEntities(String(row.name)) : row?.name
+  }));
+}

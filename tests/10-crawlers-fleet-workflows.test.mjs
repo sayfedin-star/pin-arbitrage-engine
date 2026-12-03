@@ -38,8 +38,12 @@ import {
 } from '../scripts/keyword-fleet.mjs';
 import {
   VALID_CREATOR_FLEET_STAGES,
-  parseCreatorFleetArgs
+  parseCreatorFleetArgs,
+  runCreatorFleetDispatch,
+  runCreatorFleetConsolidate
 } from '../scripts/creator-fleet.mjs';
+import { matchesTargetBoard } from '../scripts/lib/creator-fleet-helpers.mjs';
+import { runSingleAccountSwarm } from '../scripts/lib/creator-velocity-phase2.mjs';
 import {
   VALID_NEWBORN_FLEET_MODES,
   parseNewbornFleetArgs
@@ -54,8 +58,16 @@ import {
   flushToUnifiedPostgres
 } from '../scripts/keyword-velocity-crawler.mjs';
 import {
+  isWatchlistFullSweepDue,
   loadWatchlistCreatorContext,
-  processCreatorCatalogPin
+  stampWatchlistCreatorSweep,
+  prehydrateCreatorCatalogWithPidgets,
+  processCreatorCatalogPin,
+  purgeDeadCreatorsImmediate,
+  runPhase1ABatchPulse,
+  runPhase1BWatchlistFullSweep,
+  fetchTrackedCreatorPinsForWorker,
+  runPhase2TrackedPinsHydration
 } from '../scripts/creator-velocity-crawler.mjs';
 import {
   crawlKeywordSERP
@@ -172,8 +184,8 @@ describe('10. Fleet Runner Lifecycle, Keyset Pagination & CLI Dispatch Parsers',
       executedPages.push({ q, values });
       if (/SELECT pin_id[\s\S]*FROM universal_master_pins/i.test(q)) {
         const cursor = values[0];
-        if (cursor === '') return [{ pin_id: '1001' }, { pin_id: '1002' }];
-        if (cursor === '1002') return [{ pin_id: '1003' }];
+        if (cursor === '') return [{ pin_id: '1001', gains_5d: 10 }, { pin_id: '1002', gains_5d: 10 }];
+        if (cursor === '1002') return [{ pin_id: '1003', gains_5d: 10 }];
         return [];
       }
       return [];
@@ -381,7 +393,7 @@ describe('10. Crawler Workspace Isolation, 429 Non-Tombstoning & Cluster Pin Gra
     process.env.COOKIE_ENCRYPTION_KEY = TEST_ENCRYPTION_KEY_HEX;
     try {
       const sql = createMockSql((q, vals) => {
-        if (q.includes('MAX(COALESCE(kf.serp_top_n, 20))')) return [{ max_top_n: 35 }];
+        if (q.includes('AS max_top_n')) return [{ max_top_n: 35 }];
         if (q.includes('SELECT DISTINCT COALESCE(kf.workspace_id, 1)')) return [{ workspace_id: 2 }];
         if (q.includes('pinterest_cookie_enc') && q.includes('FROM workspace_settings')) {
           return Number(vals[0]) === 2 ? [{ pinterest_cookie_enc: encryptedWs2 }] : [];
@@ -537,7 +549,18 @@ describe('10. Crawler Workspace Isolation, 429 Non-Tombstoning & Cluster Pin Gra
 
   it('loads creator watchlist context, enforces cluster-intelligence 403 single-cancel, undated age, linkless_only recall, and Stage 2 fallback caps', async () => {
     const sql = createMockSql((q) => {
-      if (q.includes('FROM workspace_watchlist')) return [{ username: 'topchef', wants_full: true, primary_workspace_id: 2 }];
+      if (q.includes('workspace_watchlist')) {
+        return [{
+          username: 'topchef',
+          workspace_id: 2,
+          sweep_mode: 'full_sweep',
+          is_paused: false,
+          last_swept_at: null,
+          next_sweep_at: null,
+          watchlist_sweep_interval_days: 14,
+          is_full_sweep_due: true
+        }];
+      }
       if (q.includes('FROM folder_competitor_items')) return [{ username: 'topchef', folder_workspace_id: 2 }];
       if (q.includes('FROM campaign_pin_graph_seeds cpgs')) {
         return [{
@@ -556,8 +579,10 @@ describe('10. Crawler Workspace Isolation, 429 Non-Tombstoning & Cluster Pin Gra
     });
 
     const ctx = await loadWatchlistCreatorContext(sql);
-    assert.equal(ctx.modeMap.get('topchef'), 'metrics_full_catalog');
+    assert.equal(ctx.modeMap.get('topchef'), 'full_sweep');
     assert.equal(ctx.workspaceMap.get('topchef'), 2);
+    assert.equal(ctx.fullSweepDueMap.get('topchef')?.length, 1);
+    assert.equal(ctx.fullSweepDueMap.get('topchef')?.[0]?.watchlist_sweep_interval_days, 14);
 
     const queued = await fetchQueuedCampaignPinGraphSeeds(sql, { workspaceId: 2 });
     assert.equal(queued.length, 1);
@@ -1262,6 +1287,384 @@ describe('10. Crawler Workspace Isolation, 429 Non-Tombstoning & Cluster Pin Gra
       intersectionsCall && intersectionsCall.sql.includes('csp.workspace_id =') && intersectionsCall.values.includes(2),
       'multi-seed intersections query must scope competitor_seed_pins by csp.workspace_id = 2'
     );
+
+    // Auto-registration of a brand-new creator must NOT reference dropped account_type column
+    const autoRegSql = createMockSql((q) => {
+      if (q.includes('INSERT INTO competitor_profiles')) return [{ id: 99, username: 'fresh_new_creator' }];
+      return [];
+    });
+    await runAccountRelatedCrawler(autoRegSql, {
+      env: { TARGET_ACCOUNT: 'fresh_new_creator', WORKSPACE_ID: '1', MAX_PAGES: '1' },
+      argv: ['node', 'account-related-crawler.mjs'],
+      fetchImpl: mockRelatedFetch,
+      skipDelay: true
+    });
+    const insertCompCall = autoRegSql.calls.find((c) => c.sql.includes('INSERT INTO competitor_profiles'));
+    assert.ok(insertCompCall, 'auto-registration must insert into competitor_profiles');
+    assert.equal(insertCompCall.sql.includes('account_type'), false, 'INSERT into competitor_profiles must omit dropped account_type column');
+  });
+
+  it('enforces immediate 0/0 & 1/1 dead-account purge in creator-fleet dispatch/consolidate and Phase 1A pulse without multi-strike or account_type exemptions', async () => {
+    // 1. creator-fleet dispatch & consolidate invoke pruneDeadZeroOneCreators with requireMultiStrike: false and count workspace_creator_tracked_pins
+    const pruneInvocations = [];
+    const mockPruneFn = async (_sql, opts) => {
+      pruneInvocations.push(opts);
+      return { deleted_count: 2, deleted_ids: [11, 12], deleted_usernames: ['deadzero', 'deadone'], deleted_watchlist_count: 1 };
+    };
+
+    const fleetSql = createMockSql((q) => {
+      if (q.includes('FROM public.workspace_creator_tracked_pins')) {
+        return [{ active_tracked_pins: 42 }];
+      }
+      if (q.includes('AS full_sweep_due_creators')) {
+        return [{ active_watchlist_creators: 5, paused_watchlist_creators: 1, full_sweep_due_creators: 2 }];
+      }
+      if (q.includes('AS sweep_mode') && q.includes('FROM competitor_profiles cp')) {
+        return [
+          { id: 101, username: 'activechef', sweep_mode: 'full_sweep', last_synced_at: null }
+        ];
+      }
+      if (q.includes('WITH winners_agg AS')) {
+        return [{
+          id: 101,
+          username: 'activechef',
+          display_name: 'Active Chef',
+          tracking_mode: 'full',
+          impressions: 250000,
+          views_delta_7d: 12000,
+          total_audience: 85000,
+          reach_delta_7d: 5000,
+          total_pins: 320,
+          total_boards: 12,
+          follower_count: 9100,
+          last_synced_at: '2026-12-01T00:00:00Z',
+          qualified_winners: 14,
+          catalog_pins: 310
+        }];
+      }
+      return [];
+    });
+
+    const dispatchRes = await runCreatorFleetDispatch({
+      sql: fleetSql,
+      env: { WORKSPACE_ID: 'all', TARGET_ACCOUNT: 'all' },
+      pruneDeadZeroOneCreatorsFn: mockPruneFn
+    });
+    assert.equal(dispatchRes.mode, 'creator_sweep');
+    assert.equal(dispatchRes.taskCount, 20);
+    assert.equal(dispatchRes.activeTrackedPinsCount, 42);
+    assert.equal(dispatchRes.fullSweepDueCreators, 2);
+    assert.equal(dispatchRes.matrixTasks[0]?.tracked_pins_total, 42);
+    assert.deepEqual(pruneInvocations[0], { requireMultiStrike: false });
+
+    const consolidateRes = await runCreatorFleetConsolidate({
+      sql: fleetSql,
+      env: { WORKSPACE_ID: 'all', TARGET_ACCOUNT: 'all', MODE: 'creator_sweep' },
+      pruneDeadZeroOneCreatorsFn: mockPruneFn
+    });
+    assert.equal(consolidateRes.prunedCount, 2);
+    assert.equal(consolidateRes.activeTrackedPinsCount, 42);
+    assert.deepEqual(pruneInvocations[1], { requireMultiStrike: false });
+
+    // Verify ZERO references to dropped columns and P2-2 idx_ump_creator_clean alignment across fleet SQL queries
+    for (const call of fleetSql.calls) {
+      assert.equal(/\baccount_type\b/i.test(call.sql), false, `creator-fleet SQL must never reference dropped account_type: ${call.sql}`);
+      assert.equal(/\bcreator_tracking_mode\b/i.test(call.sql), false, `creator-fleet SQL must never reference dropped creator_tracking_mode: ${call.sql}`);
+      assert.equal(/LTRIM\(BTRIM\(creator_username\)/i.test(call.sql), false, 'creator-fleet SQL must use REPLACE(COALESCE(creator_username, ...)) matching idx_ump_creator_clean');
+    }
+    assert.ok(
+      fleetSql.calls.some((c) => c.sql.includes("LOWER(TRIM(BOTH FROM REPLACE(COALESCE(creator_username, ''), '@', '')))")),
+      'creator-fleet consolidate queries must align with idx_ump_creator_clean'
+    );
+
+    // 2. Phase 1A immediate 0/0 & 1/1 purge in same pass (even if DB previously held non-zero reach), preserving asymmetric (1, 424208) and healthy creators
+    const flushedChunks = [];
+    const phase1aSql = createMockSql((q) => {
+      if (q.includes('SELECT id, username') && q.includes('FROM public.competitor_profiles')) {
+        return [{ id: 202, username: 'decayed_one_one' }];
+      }
+      if (q.includes('DELETE FROM public.competitor_seed_pins')) {
+        return [];
+      }
+      if (q.includes('DELETE FROM public.workspace_watchlist')) {
+        return [{ id: 77 }];
+      }
+      if (q.includes('DELETE FROM public.competitor_profiles')) {
+        return [{ id: 202, username: 'decayed_one_one' }];
+      }
+      return [];
+    });
+
+    const userFetchCalls = [];
+    const phase1aRes = await runPhase1ABatchPulse(
+      phase1aSql,
+      [
+        { id: 201, username: 'dead_zero_zero', monthly_reach: 0, profile_views: 0 },
+        { id: 202, username: 'decayed_one_one', monthly_reach: 45000, profile_views: 90000 },
+        { id: 203, username: 'asymmetric_real', monthly_reach: 1, profile_views: 424208 },
+        { id: 204, username: 'healthy_creator', monthly_reach: 10000, profile_views: 25000 }
+      ],
+      {
+        skipJitter: true,
+        fetchUserResourceFn: async (username, passedCookie) => {
+          userFetchCalls.push({ username, passedCookie });
+          if (username === 'dead_zero_zero') return { ok: true, monthly_reach: 0, profile_views: 0 };
+          if (username === 'decayed_one_one') return { ok: true, monthly_reach: 1, profile_views: 1 };
+          if (username === 'asymmetric_real') return { ok: true, monthly_reach: 1, profile_views: 424208, total_pins: 80, total_boards: 4 };
+          return { ok: true, monthly_reach: 12000, profile_views: 30000, total_pins: 120, total_boards: 8 };
+        },
+        flushProfilesFn: async (_sql, chunk) => {
+          flushedChunks.push(chunk);
+        },
+        // Simulate pruneDeadZeroOneCreators deleting only ID 201 (already 0/0 in DB), leaving 202 for immediate same-pass fallback delete
+        pruneDeadZeroOneCreatorsFn: async (_sql, opts) => {
+          assert.equal(opts.requireMultiStrike, false);
+          assert.deepEqual(opts.competitorIds, [201, 202]);
+          return { deleted_count: 1, deleted_ids: [201], deleted_usernames: ['dead_zero_zero'], deleted_watchlist_count: 1 };
+        }
+      }
+    );
+
+    // Every UserResource call must be strictly zero-cookie
+    assert.equal(userFetchCalls.every((c) => c.passedCookie === ''), true);
+    // Dead 0/0 and 1/1 must NEVER be flushed to competitor_profiles / snapshots
+    const flushedIds = flushedChunks.flat().map((r) => r.competitor_id).sort((a, b) => a - b);
+    assert.deepEqual(flushedIds, [203, 204], 'Only asymmetric (1/424208) and healthy creators may be flushed; 0/0 and 1/1 must be excluded');
+    assert.equal(phase1aRes.deadIds.has(201), true);
+    assert.equal(phase1aRes.deadIds.has(202), true);
+    assert.equal(phase1aRes.prunedCount, 2, 'Both 0/0 and live-decayed 1/1 creators must be deleted immediately in the same pass');
+    assert.ok(
+      phase1aSql.calls.some((c) => c.sql.includes('DELETE FROM public.workspace_watchlist') && c.values.some((v) => Array.isArray(v) && v.includes('decayed_one_one'))),
+      'Immediate same-pass purge must cascade delete matching workspace_watchlist creator entry'
+    );
+    assert.ok(
+      phase1aSql.calls.some((c) => c.sql.includes('DELETE FROM public.competitor_profiles')),
+      'Immediate same-pass purge must delete decayed 1/1 profile directly from competitor_profiles without multi-strike or last_synced_at gates'
+    );
+
+    // Direct purgeDeadCreatorsImmediate check with empty input
+    const emptyPurge = await purgeDeadCreatorsImmediate(phase1aSql, []);
+    assert.equal(emptyPurge.deleted_count, 0);
+  });
+
+  it('runs Phase 1B zero-cookie Full Sweep ONLY for eligible unpaused due watchlisted creators and stamps last_swept_at & next_sweep_at', async () => {
+    const nowMs = Date.parse('2026-12-02T12:00:00Z');
+    const pastIso = '2026-12-01T00:00:00Z';
+    const futureIso = '2026-12-10T00:00:00Z';
+
+    // Pure eligibility predicate verification
+    assert.equal(isWatchlistFullSweepDue({ sweep_mode: 'full_sweep', is_paused: false, last_swept_at: null, next_sweep_at: null }, nowMs), true);
+    assert.equal(isWatchlistFullSweepDue({ sweep_mode: 'full_sweep', is_paused: false, last_swept_at: pastIso, next_sweep_at: pastIso }, nowMs), true);
+    assert.equal(isWatchlistFullSweepDue({ sweep_mode: 'full_sweep', is_paused: false, last_swept_at: pastIso, next_sweep_at: futureIso }, nowMs), false);
+    assert.equal(isWatchlistFullSweepDue({ sweep_mode: 'full_sweep', is_paused: true, last_swept_at: null, next_sweep_at: null }, nowMs), false);
+    assert.equal(isWatchlistFullSweepDue({ sweep_mode: 'metrics_only', is_paused: false, last_swept_at: null, next_sweep_at: null }, nowMs), false);
+
+    const wlSql = createMockSql((q) => {
+      if (q.includes('UPDATE public.workspace_watchlist ww')) {
+        return [{ id: 1, workspace_id: 1, entity_key: 'stamped', last_swept_at: new Date(nowMs).toISOString(), next_sweep_at: futureIso, sweep_interval_days: 7 }];
+      }
+      if (q.includes('FROM public.workspace_watchlist ww') && q.includes('SELECT')) {
+        return [
+          { username: 'due_first_time', workspace_id: 1, sweep_mode: 'full_sweep', is_paused: false, last_swept_at: null, next_sweep_at: null, watchlist_sweep_interval_days: 7 },
+          { username: 'due_overdue', workspace_id: 2, sweep_mode: 'full_sweep', is_paused: false, last_swept_at: '2026-11-10T00:00:00Z', next_sweep_at: pastIso, watchlist_sweep_interval_days: 14 },
+          { username: 'not_yet_due', workspace_id: 1, sweep_mode: 'full_sweep', is_paused: false, last_swept_at: '2026-12-01T00:00:00Z', next_sweep_at: futureIso, watchlist_sweep_interval_days: 7 },
+          { username: 'paused_full', workspace_id: 1, sweep_mode: 'full_sweep', is_paused: true, last_swept_at: null, next_sweep_at: null, watchlist_sweep_interval_days: 7 },
+          { username: 'metrics_only_creator', workspace_id: 1, sweep_mode: 'metrics_only', is_paused: false, last_swept_at: null, next_sweep_at: null, watchlist_sweep_interval_days: 7 },
+          { username: 'rate_limited_due', workspace_id: 1, sweep_mode: 'full_sweep', is_paused: false, last_swept_at: null, next_sweep_at: null, watchlist_sweep_interval_days: 21 }
+        ];
+      }
+      return [];
+    });
+
+    const ctx = await loadWatchlistCreatorContext(wlSql, { nowMs });
+    assert.equal(ctx.fullSweepDueMap.has('due_first_time'), true);
+    assert.equal(ctx.fullSweepDueMap.has('due_overdue'), true);
+    assert.equal(ctx.fullSweepDueMap.has('rate_limited_due'), true);
+    assert.equal(ctx.fullSweepDueMap.has('not_yet_due'), false);
+    assert.equal(ctx.fullSweepDueMap.has('paused_full'), false);
+    assert.equal(ctx.fullSweepDueMap.has('metrics_only_creator'), false);
+
+    const catalogCalls = [];
+    const stampedUsers = [];
+    const phase1bRes = await runPhase1BWatchlistFullSweep(
+      wlSql,
+      [
+        { id: 301, username: 'due_first_time' },
+        { id: 302, username: 'due_overdue' },
+        { id: 303, username: 'not_yet_due' },
+        { id: 304, username: 'paused_full' },
+        { id: 305, username: 'metrics_only_creator' },
+        { id: 306, username: 'folder_only_creator' },
+        { id: 307, username: 'rate_limited_due' }
+      ],
+      ctx,
+      {
+        env: {}, // ZERO PINTEREST_COOKIE — proves zero hasAuthCookie gate!
+        nowMs,
+        syncFullCreatorCatalogFn: async (_sql, compId, username, opts) => {
+          catalogCalls.push({ compId, username, opts });
+          if (username === 'rate_limited_due') {
+            return { ok: false, stopped_reason: 'rate_limited', boards_crawled: 0, boards_found: 1, board_pins_ingested: 0, created_pins_ingested: 0, errors: ['429'] };
+          }
+          return { ok: true, boards_crawled: 4, boards_found: 4, board_pins_ingested: 120, created_pins_ingested: 40, errors: [] };
+        },
+        stampWatchlistCreatorSweepFn: async (sqlArg, stampOpts) => {
+          stampedUsers.push(stampOpts.username);
+          return stampWatchlistCreatorSweep(sqlArg, stampOpts);
+        }
+      }
+    );
+
+    assert.equal(phase1bRes.eligibleCount, 3);
+    assert.equal(phase1bRes.sweptCount, 2);
+    assert.equal(phase1bRes.stampedCount, 2);
+    assert.deepEqual(
+      catalogCalls.map((c) => c.username).sort(),
+      ['due_first_time', 'due_overdue', 'rate_limited_due'],
+      'Phase 1B must run ONLY for unpaused full_sweep due watchlisted creators'
+    );
+    for (const c of catalogCalls) {
+      assert.equal(c.opts.cookie, '', 'Phase 1B must execute zero-cookie without any hasAuthCookie gate');
+      assert.equal(c.opts.syncBoardsFirst, true, 'Phase 1B must refresh boards first');
+      assert.equal(c.opts.incremental, true, 'Phase 1B must pass incremental: true (P3-2)');
+      assert.equal(c.opts.fastJitter, true, 'Phase 1B must pass fastJitter: true (P3-2)');
+      assert.equal(c.opts.incrementalDays, 7, 'Phase 1B must pass 7d incremental fast-sync cutoff');
+      assert.ok(c.opts.stopBeforeTimestamp, 'Phase 1B must compute ISO stopBeforeTimestamp for 7d cutoff');
+    }
+    assert.deepEqual(stampedUsers.sort(), ['due_first_time', 'due_overdue'], 'Rate-limited creator must NOT be stamped so it retries next sweep');
+
+    const stampSqlCall = wlSql.calls.find((c) => c.sql.includes('UPDATE public.workspace_watchlist ww'));
+    assert.ok(stampSqlCall, 'stampWatchlistCreatorSweep must execute UPDATE on workspace_watchlist');
+    assert.ok(stampSqlCall.sql.includes('watchlist_sweep_interval_days'), 'Stamp SQL must read workspace_settings.watchlist_sweep_interval_days');
+    assert.ok(stampSqlCall.sql.includes('last_swept_at = NOW()'), 'Stamp SQL must set last_swept_at = NOW()');
+    assert.ok(stampSqlCall.sql.includes('next_sweep_at = NOW() + make_interval'), 'Stamp SQL must compute next_sweep_at via make_interval');
+  });
+
+  it('shards Phase 2 workspace_creator_tracked_pins via idx_wctp_active_mod20, skips paused watchlisted creators, and hydrates in 50-pin Pidgets batches', async () => {
+    const nowMs = Date.parse('2026-12-02T12:00:00Z');
+    const yesterdayIso = new Date(nowMs - 86_400_000).toISOString();
+    const threeDaysAgoIso = new Date(nowMs - (3 * 86_400_000)).toISOString();
+
+    // Generate 115 active tracked pins to prove exact [50, 50, 15] Pidgets batching
+    const trackedRows = Array.from({ length: 115 }, (_, idx) => ({
+      pin_id: String(98000000000000 + idx + 1),
+      competitor_id: 501,
+      workspace_id: 1,
+      account_username: 'tracked_creator',
+      board_name: 'Recipes',
+      board_id: 'b-1',
+      saves: idx === 0 ? 0 : 20,
+      repins: idx === 0 ? 0 : 5,
+      comments: 0,
+      share_count: 0,
+      velocity: 0,
+      last_updated_at: yesterdayIso,
+      created_at_pinterest: threeDaysAgoIso,
+      last_scraped_at: yesterdayIso,
+      visual_annotations: ['Dinner Recipes'],
+      image_signature: null,
+      is_hydrated: idx !== 1, // pin 0 hydrated organic 0->15; pin 1 unhydrated 0->15
+      creation_method: 'pinterest_platform',
+      is_repin: false,
+      root_pin_id: null,
+      root_age_verified: false,
+      ump_metadata: {}
+    }));
+    trackedRows[1].saves = 0;
+    trackedRows[1].repins = 0;
+
+    const phase2Sql = createMockSql((q) => {
+      if (q.includes('FROM public.workspace_creator_tracked_pins wctp')) {
+        return trackedRows;
+      }
+      return [];
+    });
+
+    // 1. Verify SQL sharding predicate & paused-creator exclusion directly
+    const fetched = await fetchTrackedCreatorPinsForWorker(phase2Sql, {
+      workerIndex: 4,
+      workerTotal: 20,
+      workspaceId: 2,
+      limit: 250,
+      forceRefresh: true
+    });
+    assert.equal(fetched.length, 115);
+
+    const shardQuery = phase2Sql.calls.find((c) => c.sql.includes('FROM public.workspace_creator_tracked_pins wctp'));
+    assert.ok(shardQuery, 'Phase 2 must query public.workspace_creator_tracked_pins');
+    assert.ok(shardQuery.sql.includes('wctp.is_active = TRUE'), 'Phase 2 must filter active tracked pins');
+    assert.ok(
+      phase2Sql.calls.some((c) => c.unsafe && c.sql === 'wctp.pin_id') || shardQuery.sql.includes('wctp.pin_id::text'),
+      'Phase 2 must pass wctp.pin_id into shardModSql'
+    );
+    assert.match(
+      shardQuery.sql,
+      /\(\(ABS\(hashtext\(.+?::text\)::bigint\) % 20\) = \$\d+\)/,
+      'Phase 2 must use shardModSql mod-20 expression matching idx_wctp_active_mod20'
+    );
+    assert.ok(shardQuery.values.includes(4), 'Phase 2 shard query must bind workerIndex = 4');
+    assert.ok(
+      shardQuery.sql.includes('NOT EXISTS') &&
+      shardQuery.sql.includes('FROM public.workspace_watchlist ww') &&
+      shardQuery.sql.includes('ww.workspace_id = wctp.workspace_id') &&
+      shardQuery.sql.includes('COALESCE(ww.is_paused, FALSE) = TRUE'),
+      'Phase 2 must exclude tracked pins belonging to paused watchlisted creators for that workspace'
+    );
+    assert.equal(/\baccount_type\b/i.test(shardQuery.sql), false);
+    assert.equal(/\bcreator_tracking_mode\b/i.test(shardQuery.sql), false);
+
+    // 2. Verify 50-pin Pidgets batching, velocity calculation, and ingestPinsBatch persistence
+    const pidgetsBatchSizes = [];
+    const ingestedPayloads = [];
+    const phase2Res = await runPhase2TrackedPinsHydration(phase2Sql, {
+      workerIndex: 4,
+      workerTotal: 20,
+      workspaceId: 1,
+      forceRefresh: true,
+      nowMs,
+      skipJitter: true,
+      batchPidgetsFn: async (batchIds) => {
+        pidgetsBatchSizes.push(batchIds.length);
+        const map = new Map();
+        for (const id of batchIds) {
+          map.set(id, {
+            pin_id: id,
+            saves: id === '98000000000001' || id === '98000000000002' ? 15 : 30,
+            repins: 10,
+            has_explicit_saves: true,
+            has_explicit_repins: true
+          });
+        }
+        return map;
+      },
+      ingestPinsBatchFn: async (_sql, chunk, opts) => {
+        ingestedPayloads.push({ chunk, opts });
+        return { inserted: chunk.length, updated: 0 };
+      }
+    });
+
+    assert.deepEqual(pidgetsBatchSizes, [50, 50, 15], 'Phase 2 must chunk 115 tracked pins into exact 50-pin Pidgets batches');
+    assert.equal(phase2Res.sliceCount, 115);
+    assert.equal(phase2Res.refreshedCount, 115);
+    assert.equal(phase2Res.pidgetsHitCount, 115);
+    assert.equal(phase2Res.syncedCount, 115);
+
+    const syncedById = new Map(ingestedPayloads.flatMap((p) => p.chunk).map((r) => [r.pin_id, r]));
+    assert.equal(syncedById.get('98000000000001')?.daily_save_velocity, 15, 'Hydrated organic 0->15 tracked pin must compute velocity === 15 via calculateDailyVelocity');
+    assert.equal(syncedById.get('98000000000002')?.daily_save_velocity, 0, 'Unhydrated 0->15 tracked pin must suppress initial backfill jump to 0');
+    assert.equal(syncedById.get('98000000000003')?.daily_save_velocity, 10, 'Steady 20->30 tracked pin over 1d must compute velocity === 10');
+
+    // Direct prehydrateCreatorCatalogWithPidgets dedup & 50-pin check
+    const seenBatches = [];
+    await prehydrateCreatorCatalogWithPidgets(trackedRows.slice(0, 60), {
+      useFreshnessGate: false,
+      includeAllValidPins: true,
+      batchPidgetsFn: async (ids) => {
+        seenBatches.push(ids.length);
+        return new Map();
+      }
+    });
+    assert.deepEqual(seenBatches, [50, 10]);
   });
 });
 
@@ -1562,5 +1965,154 @@ describe('10. Cloudflare Wake-Shield Worker, ShieldRateLimiter DO & Live Verifie
       forbiddenSymbols: ['settingsDrawerOpen'],
       requiredSubstrings: ['Workspace Defaults']
     }).pass, true);
+  });
+
+  it('enforces Phase 4A.3 P2-3 matchesTargetBoard null-safe slug matching, runSingleAccountSwarm board-scoped sync & Phase 2 filtering, and P1-3 creator-fleet workspace_id matrix tasks', async () => {
+    // 1. matchesTargetBoard: exact, substring, hyphenated & -> and AND &-stripped slugs, full https:// URLs, board_id, and null-safety
+    assert.equal(matchesTargetBoard({ board_id: 'b_1', name: 'Health & Wellness Recipes', url: '' }, ['health-and-wellness-recipes']), true);
+    assert.equal(matchesTargetBoard({ board_id: 'b_1b', name: 'Dinner & Easy Recipes', url: null }, ['dinner-and-easy-recipes']), true);
+    assert.equal(matchesTargetBoard({ board_id: 'b_1c', name: 'Dinner & Easy Recipes', url: null }, ['dinner-easy-recipes']), true);
+    assert.equal(matchesTargetBoard({ board_id: 'b_1d', name: 'Dinner & Easy Recipes', url: null, username: 'chef' }, ['https://www.pinterest.com/chef/dinner-easy-recipes/?utm=1#top']), true);
+    assert.equal(matchesTargetBoard({ board_id: 'b_1e', name: 'Dinner & Easy Recipes', url: null, username: 'chef' }, ['https://www.pinterest.com/chef/dinner-and-easy-recipes/']), true);
+    assert.equal(matchesTargetBoard({ board_id: 'b_1f', name: 'Dinner & Easy Recipes', url: null, username: 'chef' }, ['www.pinterest.com/chef/dinner-easy-recipes/']), true);
+    assert.equal(matchesTargetBoard({ board_id: 'b_2', name: 'Quick Dinner Ideas', url: '' }, ['dinner']), true);
+    assert.equal(matchesTargetBoard({ board_id: 'b_3', name: null, url: '/chef/healthy-dinner-ideas/' }, ['healthy-dinner-ideas']), true);
+    assert.equal(matchesTargetBoard({ board_id: 'b_4', name: null, url: 'https://www.pinterest.com/chef/pasta-night/' }, ['/chef/pasta-night/']), true);
+    assert.equal(matchesTargetBoard({ board_id: '987654321', name: null, url: null }, ['987654321']), true);
+    assert.equal(matchesTargetBoard({ board_id: 'b_5', name: null, url: null }, ['desserts']), false);
+    assert.equal(matchesTargetBoard({ board_id: 'b_6', name: 'Salads', url: '/chef/salads/' }, ['desserts']), false);
+    assert.equal(matchesTargetBoard({ board_id: 'b_7', name: 'Salads', url: '/chef/salads/' }, ['https://www.pinterest.com/chef/desserts/']), false);
+    // Phase 4A.5 P2-1 precision checks: cross-owner, non-Pinterest host, profile URL / bare owner, prefix collision, & regional subdomains
+    assert.equal(matchesTargetBoard({ board_id: 'b_8', name: 'Dinner Recipes', url: '/chef/dinner-recipes/' }, ['https://www.pinterest.com/otherchef/dinner-recipes/']), false, 'Cross-owner URL must not match');
+    assert.equal(matchesTargetBoard({ board_id: 'b_8b', name: 'Dinner Recipes', url: null, username: 'chef' }, ['https://www.pinterest.com/otherchef/dinner-recipes/']), false, 'Cross-owner URL must respect board.username');
+    assert.equal(matchesTargetBoard({ board_id: 'b_9', name: 'Dinner Recipes', url: '/chef/dinner-recipes/' }, ['https://evil.example.com/chef/dinner-recipes/']), false, 'Non-Pinterest URL must not match');
+    assert.equal(matchesTargetBoard({ board_id: 'b_10', name: 'Breakfast Ideas', url: '/chef/breakfast-ideas/' }, ['https://www.pinterest.com/chef/']), false, 'Profile-only URL must not match owner boards');
+    assert.equal(matchesTargetBoard({ board_id: 'b_11', name: 'Breakfast Ideas', url: '/chef/breakfast-ideas/' }, ['chef']), false, 'Bare owner handle must not match boardPath owner prefix');
+    assert.equal(matchesTargetBoard({ board_id: 'b_12', name: 'Dinner Easy Recipes', url: '/chef/dinner-easy-recipes/' }, ['/chef/dinner/']), false, 'Multi-segment token must not prefix-match another board');
+    assert.equal(matchesTargetBoard({ board_id: 'b_13', name: 'Dinner Recipes', url: '/chef/dinner-recipes/' }, ['uk.pinterest.com/chef/dinner-recipes']), true, 'Schemeless regional Pinterest subdomain must match');
+    assert.equal(matchesTargetBoard({ board_id: 'b_14', name: 'Mac & Cheese', url: null, username: 'chef' }, ['https://www.pinterest.com/chef/mac-and-cheese/']), true, 'Multi-segment URL must match &-slug board when board.url is null and board.username matches');
+    assert.equal(matchesTargetBoard({ board_id: 'b_14b', name: 'Mac & Cheese', url: null, username: '' }, ['https://www.pinterest.com/chef/mac-and-cheese/']), false, 'Multi-segment URL must not match ownerless board when url and username are empty');
+    // Phase 4A.6 P2-2 & P3-2: NFKD diacritic folding, leading-slash profile path rejection, protocol-relative & backslash host checks
+    assert.equal(matchesTargetBoard({ board_id: 'b_15', name: 'Café Décor', url: null }, ['cafe-decor']), true, 'NFKD diacritics must fold to ASCII slug');
+    assert.equal(matchesTargetBoard({ board_id: 'b_16', name: 'Chef Picks', url: '/chef/chef-picks/' }, ['/chef/']), false, 'Leading-slash single-segment profile path must not substring-match board names');
+    assert.equal(matchesTargetBoard({ board_id: 'b_17', name: 'Dinner Recipes', url: null }, ['//evil.example.com/chef/dinner-recipes/']), false, 'Protocol-relative non-Pinterest host must not match when board.url is null');
+    assert.equal(matchesTargetBoard({ board_id: 'b_18', name: 'Dinner Recipes', url: '/chef/dinner-recipes/' }, ['//evil.example.com/chef/dinner-recipes/']), false, 'Protocol-relative non-Pinterest host must not match');
+    assert.equal(matchesTargetBoard({ board_id: 'b_19', name: 'Dinner Recipes', url: '/chef/dinner-recipes/' }, ['https://pinterest.co.evil.io/chef/dinner-recipes/']), false, 'Lookalike pinterest.co.evil.io host must not match');
+    assert.equal(matchesTargetBoard({ board_id: 'b_20', name: 'Dinner', url: '/chef/dinner/' }, ['https://www.pinterest.com/chef\\evil/dinner/']), false, 'Backslash-bearing URL token must not match');
+    assert.equal(matchesTargetBoard({ board_id: 'b_21', name: 'Dinner Recipes', url: '/chef/dinner-recipes/' }, ['//www.pinterest.com/chef/dinner-recipes/']), true, 'Protocol-relative Pinterest host must match');
+
+    // 2. runSingleAccountSwarm with targetBoardsInput: skips full-account syncCompetitorPins, handles b.name === null without TypeError, and scopes Phase 2 by matchedBoardIds
+    let fullPinSyncCalls = 0;
+    const crawledBoardIds = [];
+    const swarmSql = createMockSql((q) => {
+      if (q.includes('FROM competitor_profiles') && q.includes('LIMIT 1')) {
+        return [{ id: 42, username: 'slug_chef', metadata: {}, tracking_mode: 'full' }];
+      }
+      if (q.includes('FROM competitor_boards')) {
+        return [
+          { board_id: 'brd_slug', name: null, url: '/slug_chef/healthy-dinners/', metadata: {} },
+          { board_id: 'brd_amp', name: 'Health & Fitness', url: '/slug_chef/hf/', metadata: {} },
+          { board_id: 'brd_other', name: 'Unrelated Desserts', url: '/slug_chef/desserts/', metadata: {} }
+        ];
+      }
+      if (q.includes('FROM competitor_board_pins cbp')) {
+        return [];
+      }
+      return [];
+    });
+
+    await runSingleAccountSwarm(
+      swarmSql,
+      {
+        targetAccountInput: 'slug_chef',
+        accountIdInput: 42,
+        workspaceIdInput: 2,
+        crawlMode: 'sharded_boards',
+        targetBoardsInput: 'healthy-dinners, health-and-fitness',
+        workerIndex: 0,
+        workerTotal: 1,
+        env: {}
+      },
+      {
+        syncCompetitorProfileFn: async () => ({ id: 42, username: 'slug_chef' }),
+        syncCompetitorBoardsFn: async () => ({ ok: true }),
+        syncCompetitorPinsFn: async () => { fullPinSyncCalls += 1; return { ok: true }; },
+        syncCompetitorBoardPinsFn: async (_sql, _id, _u, board) => { crawledBoardIds.push(board.board_id); return { ok: true }; }
+      }
+    );
+
+    assert.equal(fullPinSyncCalls, 0, 'runSingleAccountSwarm must skip full-account syncCompetitorPins when target_boards is set');
+    assert.deepEqual(crawledBoardIds, ['brd_slug', 'brd_amp'], 'runSingleAccountSwarm must crawl only matched boards safely including b.name === null');
+    const phase2Call = swarmSql.calls.find((c) => c.sql.includes('FROM competitor_board_pins cbp'));
+    assert.ok(phase2Call && phase2Call.sql.includes('cbp.board_id = ANY('), 'Phase 2 catalog slice must scope cbp.board_id = ANY(matchedBoardIds)');
+    assert.deepEqual(phase2Call.values.find((v) => Array.isArray(v)), ['brd_slug', 'brd_amp']);
+
+    // 3. runSingleAccountSwarm with targetBoardsInput matching 0 boards: skips Phase 2 query completely
+    const zeroMatchSql = createMockSql((q) => {
+      if (q.includes('FROM competitor_profiles') && q.includes('LIMIT 1')) {
+        return [{ id: 42, username: 'slug_chef', metadata: {}, tracking_mode: 'full' }];
+      }
+      if (q.includes('FROM competitor_boards')) {
+        return [{ board_id: 'brd_only', name: 'Salads', url: '/slug_chef/salads/', metadata: {} }];
+      }
+      return [];
+    });
+    let zeroMatchBoardCrawls = 0;
+    await runSingleAccountSwarm(
+      zeroMatchSql,
+      {
+        targetAccountInput: 'slug_chef',
+        accountIdInput: 42,
+        workspaceIdInput: 2,
+        targetBoardsInput: 'nonexistent-board-slug',
+        workerIndex: 0,
+        workerTotal: 1,
+        env: {}
+      },
+      {
+        syncCompetitorProfileFn: async () => ({ id: 42, username: 'slug_chef' }),
+        syncCompetitorBoardsFn: async () => ({ ok: true }),
+        syncCompetitorPinsFn: async () => { fullPinSyncCalls += 1; return { ok: true }; },
+        syncCompetitorBoardPinsFn: async () => { zeroMatchBoardCrawls += 1; return { ok: true }; }
+      }
+    );
+    assert.equal(fullPinSyncCalls, 0);
+    assert.equal(zeroMatchBoardCrawls, 0);
+    assert.equal(zeroMatchSql.calls.some((c) => c.sql.includes('FROM competitor_board_pins cbp')), false, 'Phase 2 must be skipped when 0 boards match target_boards');
+
+    // 4. creator-fleet.mjs matrixTasks propagate workspace_id in both Mode A and Mode B
+    const fleetMockSql = createMockSql((q) => {
+      if (q.includes('FROM competitor_profiles') && q.includes('ORDER BY')) {
+        return [{ id: 10, username: 'fleet_ws_creator', monthly_reach: 50000, is_active: true }];
+      }
+      if (q.includes('FROM competitor_profiles') && q.includes('LIMIT 1')) {
+        return [{ id: 10, username: 'fleet_ws_creator', display_name: 'Fleet Creator', monthly_reach: 50000, profile_views: 100000, total_pins: 20, is_active: true }];
+      }
+      return [];
+    });
+
+    const modeAWs2 = await runCreatorFleetDispatch({
+      sql: fleetMockSql,
+      env: { TARGET_ACCOUNT: 'all', WORKSPACE_ID: '2' },
+      pruneDeadZeroOneCreatorsFn: async () => ({ deleted_count: 0 })
+    });
+    assert.equal(modeAWs2.taskCount, 20);
+    assert.ok(modeAWs2.matrixTasks.every((t) => t.workspace_id === '2'), 'Mode A matrixTasks must carry workspace_id="2"');
+
+    const modeAAll = await runCreatorFleetDispatch({
+      sql: fleetMockSql,
+      env: { TARGET_ACCOUNT: 'all' },
+      pruneDeadZeroOneCreatorsFn: async () => ({ deleted_count: 0 })
+    });
+    assert.equal(modeAAll.taskCount, 20);
+    assert.ok(modeAAll.matrixTasks.every((t) => t.workspace_id === 'all'), 'Mode A matrixTasks must default workspace_id="all"');
+
+    const modeBWs3 = await runCreatorFleetDispatch({
+      sql: fleetMockSql,
+      env: { TARGET_ACCOUNT: 'fleet_ws_creator', WORKSPACE_ID: '3' },
+      pruneDeadZeroOneCreatorsFn: async () => ({ deleted_count: 0 })
+    });
+    assert.equal(modeBWs3.taskCount, 20);
+    assert.ok(modeBWs3.matrixTasks.every((t) => t.workspace_id === '3'), 'Mode B matrixTasks must carry workspace_id="3"');
   });
 });

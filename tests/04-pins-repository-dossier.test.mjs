@@ -23,13 +23,19 @@ import {
   normalizeCandidateForMasterIngest
 } from '../src/modules/keywords/campaign-enrollment.mjs';
 import {
-  formatPin
+  formatPin,
+  sanitizeDestinationUrl
 } from '../src/core/pinterest/pins.mjs';
 import {
   fetchUniversalPinDossier,
   synthesizeCanonicalMasterRecord,
   getPinDossier
 } from '../src/modules/pins/dossier-reader.mjs';
+import {
+  decodeSafeOptionalUrl,
+  sanitizeWireUrlOrRelativePath,
+  sanitizeDossierSnapMeta
+} from '../src/modules/pins/dossier-normalizers.mjs';
 import {
   assertPinInWorkspace,
   recordDeletedSnapshotTombstone,
@@ -43,7 +49,8 @@ import {
   extractStoredPinAnnotations,
   formatFeedUpdateTime,
   buildIdeasLink,
-  resolveAnnotationsIntel
+  resolveAnnotationsIntel,
+  fetchPinAnnotationsIntel
 } from '../src/modules/pins/annotations-intel.mjs';
 import {
   globalPinterestCircuitBreaker,
@@ -475,35 +482,103 @@ describe('04. Unified Pin Repository (ingestPinsBatch SSOT)', () => {
       'syncPinAcrossAllFourPillars with omitted is_repin must keep root_age_verified=false'
     );
     assert.equal(syncPersistedRow.root_pin_id, null);
+    assert.equal(
+      syncSql.calls.some((c) => /\bnewborn_candidates\b/i.test(c.sql)),
+      false,
+      'syncPinAcrossAllFourPillars must NEVER write to dropped newborn_candidates table'
+    );
   });
 });
 
 describe('04. Universal Pin Dossier, Workspace Isolation, Shared-Snapshot 409 Guards & Annotations Intel', () => {
-  it('synthesizes canonical master records, enforces pin workspace ownership, and deletes snapshots with tombstones', async () => {
+  it('synthesizes canonical master records with L0 HTML decoding + post-decode URL sanitization, enforces workspace ownership via workspace_newborn_pins + workspace_creator_tracked_pins, and deletes snapshots with tombstones', async () => {
     const record = synthesizeCanonicalMasterRecord({
       cleanPinId: '444555666777888',
       pin: {
         pin_id: '444555666777888',
         title: 'Pasta &amp; Garlic',
+        description: 'Chef&#39;s &ldquo;Secret&rdquo; Sauce',
+        alt_text: 'Quick &amp; Easy Dinner',
+        board_name: 'Dinner &amp; Sides',
+        destination_url: 'https://amazon.com/dp/B01?a=1&amp;b=2',
+        visual_annotations: ['Mac &amp; Cheese', { name: 'Garlic &amp; Herb' }],
         save_count: 250,
         repin_count: 45,
         clean_domain: 'amazon.com'
       }
     });
     assert.equal(record.pin_id, '444555666777888');
-    assert.equal(record.title, 'Pasta &amp; Garlic');
+    assert.equal(record.title, 'Pasta & Garlic');
+    assert.equal(record.description, 'Chef\'s \u201CSecret\u201D Sauce');
+    assert.equal(record.alt_text, 'Quick & Easy Dinner');
+    assert.equal(record.board_name, 'Dinner & Sides');
+    assert.equal(record.destination_url, 'https://amazon.com/dp/B01?a=1&b=2');
+    assert.deepEqual(record.visual_annotations, ['Mac & Cheese', 'Garlic & Herb']);
+
+    // Encoded javascript: URI must be rejected AFTER decodeHtmlEntities
+    const unsafeRecord = synthesizeCanonicalMasterRecord({
+      cleanPinId: '444555666777889',
+      pin: {
+        pin_id: '444555666777889',
+        title: 'XSS Probe',
+        destination_url: '&#106;avascript:alert(1)'
+      }
+    });
+    assert.equal(unsafeRecord.destination_url, '');
 
     const sqlOwned = createMockSql((q) => {
       if (q.includes('WITH pin_workspaces')) return [{ owned: true, other_workspace_count: 0 }];
-      if (q.includes('FROM universal_master_pins')) {
+      if (q.includes('FROM universal_master_pins') && q.includes('first_discovered_pillar')) {
         return [{
           pin_id: '444555666777888',
-          title: 'Pasta & Garlic',
+          title: 'Pasta &amp; Garlic',
+          description: 'Rich &amp; Creamy',
+          alt_text: 'Fresh &amp; Hot',
+          board_name: 'Recipes &amp; More',
+          destination_url: 'https://amazon.com/dp/B01?tag=pae&amp;ref=1',
+          creator_username: 'chef_demo',
           save_count: 250,
           repin_count: 45,
           clean_domain: 'amazon.com',
-          visual_annotations: ['garlic pasta'],
-          metadata: {}
+          domain: 'amazon.com',
+          visual_annotations: ['Garlic &amp; Pasta'],
+          metadata: { utm_link: '&#106;avascript:alert(1)' }
+        }];
+      }
+      if (q.includes('FROM competitor_profiles cp')) {
+        return [{
+          id: 77,
+          username: 'chef_demo',
+          display_name: 'Chef &amp; Co.',
+          is_active: true,
+          monthly_reach: 120000
+        }];
+      }
+      if (q.includes('FROM workspace_newborn_pins wnp') && q.includes('discovery_surface')) {
+        return [{
+          pin_id: '444555666777888',
+          stage: 'watchlist',
+          qualified: true,
+          seed_query: 'garlic pasta',
+          discovery_surface: 'pin_serp_capsules',
+          discovered_surfaces: ['pin_serp_capsules'],
+          golden_score: 84.5,
+          is_golden_pin: true
+        }];
+      }
+      if (q.includes('FROM workspace_creator_tracked_pins wctp')) {
+        return [{
+          workspace_id: 1,
+          competitor_id: 77,
+          pin_id: '444555666777888',
+          enrollment_source: 'auto_serp',
+          source_folder_id: 9,
+          source_folder_name: 'Pasta &amp; Bowls',
+          creator_username: 'chef_demo',
+          creator_display_name: 'Chef &amp; Co.',
+          is_active: true,
+          enrolled_at: '2026-11-18T00:00:00.000Z',
+          updated_at: '2026-11-18T00:00:00.000Z'
         }];
       }
       return [];
@@ -512,10 +587,36 @@ describe('04. Universal Pin Dossier, Workspace Isolation, Shared-Snapshot 409 Gu
     const ownership = await assertPinInWorkspace(sqlOwned, '444555666777888', 1);
     assert.equal(ownership.owned, true);
     assert.equal(ownership.otherWorkspaceCount, 0);
+    const ownedCte = sqlOwned.calls.find((c) => c.sql.includes('WITH pin_workspaces'));
+    assert.ok(ownedCte.sql.includes('FROM workspace_newborn_pins wnp'), 'assertPinInWorkspace must check workspace_newborn_pins');
+    assert.ok(ownedCte.sql.includes('FROM workspace_creator_tracked_pins wctp'), 'assertPinInWorkspace must check workspace_creator_tracked_pins');
+    assert.equal(/\bnewborn_candidates\b/i.test(ownedCte.sql), false, 'assertPinInWorkspace must NEVER reference dropped newborn_candidates');
 
     const dossier = await fetchUniversalPinDossier({ sql: sqlOwned, pinId: '444555666777888', workspaceId: 1 });
     assert.ok(dossier);
     assert.equal(dossier.pin_id, '444555666777888');
+    assert.equal(dossier.creative.title, 'Pasta & Garlic');
+    assert.equal(dossier.creative.description, 'Rich & Creamy');
+    assert.equal(dossier.creative.alt_text, 'Fresh & Hot');
+    assert.equal(dossier.creative.destination_url, 'https://amazon.com/dp/B01?tag=pae&ref=1');
+    assert.equal(dossier.creative.utm_link, 'https://amazon.com/dp/B01?tag=pae&ref=1');
+    assert.deepEqual(dossier.creative.visual_annotations, ['Garlic & Pasta']);
+    assert.equal(dossier.pillar_1_creator_context.board_name, 'Recipes & More');
+    assert.equal(dossier.pillar_1_creator_context.creator_display_name, 'Chef & Co.');
+    assert.equal(dossier.pillar_1_creator_context.competitor_profile.display_name, 'Chef & Co.');
+    assert.equal('account_type' in dossier.pillar_1_creator_context.competitor_profile, false, 'competitor_profile must omit dropped account_type');
+    assert.equal(dossier.is_creator_tracked, true);
+    assert.equal(dossier.pillar_1_creator_context.is_creator_tracked_pin, true);
+    assert.equal(dossier.creator_tracked_pins.length, 1);
+    assert.equal(dossier.creator_tracked_pins[0].source_folder_name, 'Pasta & Bowls');
+    assert.equal(dossier.newborn_context.stage, 'watchlist');
+    assert.equal(dossier.newborn_context.is_golden_pin, true);
+    assert.equal(
+      sqlOwned.calls.some((c) => /\bnewborn_candidates\b|\baccount_type\b/i.test(c.sql)),
+      false,
+      'dossier-reader SQL must NEVER reference newborn_candidates or account_type'
+    );
+
     const aliasDossier = await getPinDossier(sqlOwned, '444555666777888', { workspaceId: 1 });
     assert.equal(aliasDossier.pin_id, '444555666777888');
 
@@ -596,10 +697,20 @@ describe('04. Universal Pin Dossier, Workspace Isolation, Shared-Snapshot 409 Gu
         cspDel && cspDel.sql.includes('workspace_id =') && cspDel.values.includes(1),
         'competitor_seed_pins delete must unlink caller workspace via workspace_id ='
       );
+      const wnpDel = sharedSql.calls.find((c) => c.sql.includes('DELETE FROM workspace_newborn_pins'));
+      assert.ok(
+        wnpDel && wnpDel.sql.includes('workspace_id =') && wnpDel.values.includes(1),
+        'DELETE /api/pins/:id must unlink workspace_newborn_pins scoped by workspace_id'
+      );
+      const wctpDel = sharedSql.calls.find((c) => c.sql.includes('DELETE FROM workspace_creator_tracked_pins'));
+      assert.ok(
+        wctpDel && wctpDel.sql.includes('workspace_id =') && wctpDel.values.includes(1),
+        'DELETE /api/pins/:id must unlink workspace_creator_tracked_pins scoped by workspace_id'
+      );
       assert.equal(
-        sharedSql.calls.some((c) => c.sql.includes('newborn_candidate_snapshots')),
+        sharedSql.calls.some((c) => /\bnewborn_candidates\b|\bnewborn_candidate_snapshots\b/i.test(c.sql)),
         false,
-        'DELETE /api/pins/:id must not query dropped newborn_candidate_snapshots'
+        'DELETE /api/pins/:id must NEVER query dropped newborn_candidates or newborn_candidate_snapshots'
       );
 
       // Shared pin snapshot / daily-metrics / creator pin-snapshot all fail closed with 409 PIN_SNAPSHOT_SHARED
@@ -664,6 +775,39 @@ describe('04. Universal Pin Dossier, Workspace Isolation, Shared-Snapshot 409 Gu
     assert.ok(intel && Array.isArray(intel.annotations));
     assert.equal(intel.resolved_count, 1);
     assert.equal(intel.total_search_volume, 15000);
+
+    // fetchPinAnnotationsIntel reads universal_master_pins + workspace_newborn_pins (0 newborn_candidates) and decodes HTML entities
+    const annSql = createMockSql(() => [{
+      pin_id: '888777666555444',
+      visual_annotations: ['Boho &amp; Modern Living'],
+      metadata: {},
+      newborn_metadata: {
+        annotations_with_links: [
+          { name: 'Cozy &amp; Warm', url: 'https://www.pinterest.com/ideas/cozy-warm/987654321/' }
+        ]
+      }
+    }]);
+    const fetchedIntel = await fetchPinAnnotationsIntel({
+      sql: annSql,
+      pinId: '888777666555444',
+      workspaceId: 2,
+      fetchInterestFn: async (term) => ({
+        success: true,
+        id: '987654321',
+        url_name: slugifyAnnotationTerm(term),
+        internal_search_count: 4200,
+        seo_breadcrumbs: ['Home Decor']
+      })
+    });
+    assert.equal(fetchedIntel.found, true);
+    assert.deepEqual(
+      fetchedIntel.payload.annotations.map((a) => a.annotation),
+      ['Boho & Modern Living', 'Cozy & Warm']
+    );
+    assert.ok(
+      annSql.calls[0].sql.includes('workspace_newborn_pins') && !/\bnewborn_candidates\b/i.test(annSql.calls[0].sql),
+      'fetchPinAnnotationsIntel must query workspace_newborn_pins and never newborn_candidates'
+    );
   });
 
   it('accepts POST /api/internal/ingest with valid API key and rejects unauthorized calls', async () => {
@@ -697,6 +841,9 @@ describe('04. Universal Pin Dossier, Workspace Isolation, Shared-Snapshot 409 Gu
   it('calls PinResource/get PRIMARY on POST /api/pins/:pin_id/sync and skips SSR HTML when explicit metrics exist (falling back to HTML only when metrics are missing)', async () => {
     const htmlFixture = await loadFixtureText('pin-ssr-page.html');
     const makeSyncSql = (pinId) => createMockSql((q) => {
+      if (q.includes('WITH pin_workspaces AS')) {
+        return [{ owned: true, other_workspace_count: 0 }];
+      }
       if (q.includes('INSERT INTO universal_master_pins')) {
         return [{ pin_id: pinId, is_inserted: false }];
       }
@@ -809,6 +956,65 @@ describe('04. Universal Pin Dossier, Workspace Isolation, Shared-Snapshot 409 Gu
       } finally {
         await appFallback.close();
       }
+
+      // Phase 4A.1 P0-2 & P2-2: ingest-normalizer URL sanitization, urls-global-saves decode-first, and idx_ump_creator_clean alignment
+      const xssIngestSql = createMockSql(() => []);
+      await ingestPinsBatch(xssIngestSql, [
+        {
+          pin_id: '555666777888991',
+          title: 'Safe Entity URL',
+          destination_url: 'https://example.com/recipe?a=1&amp;b=2',
+          save_count: 10
+        },
+        {
+          pin_id: '555666777888992',
+          title: 'Encoded XSS URL',
+          destination_url: '&#106;avascript:alert(1)',
+          save_count: 10
+        }
+      ], { pillar: 'creator' });
+      const xssUmpCall = xssIngestSql.calls.find((c) => c.sql.includes('INSERT INTO universal_master_pins'));
+      const xssRows = JSON.parse(String(xssUmpCall.values[0]));
+      const safeRow = xssRows.find((r) => r.pin_id === '555666777888991');
+      const badRow = xssRows.find((r) => r.pin_id === '555666777888992');
+      assert.equal(safeRow.destination_url, 'https://example.com/recipe?a=1&b=2');
+      assert.equal(badRow.destination_url, null, 'Encoded javascript: URI must be rejected as null by ingest-normalizer');
+
+      // urls-global-saves GET & POST decode HTML entities BEFORE sanitizeDestinationUrl
+      const urlSavesApp = makeTestApp({ sql: createMockSql(() => []) });
+      try {
+        const badGet = await urlSavesApp.inject({
+          method: 'GET',
+          url: '/api/urls/global-saves?url=' + encodeURIComponent('&#106;avascript:alert(1)'),
+          headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1' }
+        });
+        assert.equal(badGet.statusCode, 400, 'GET /api/urls/global-saves must reject entity-encoded javascript: URI');
+
+        const badBatch = await urlSavesApp.inject({
+          method: 'POST',
+          url: '/api/urls/batch-global-saves',
+          headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1', 'content-type': 'application/json' },
+          payload: { urls: ['&#106;avascript:alert(1)'] }
+        });
+        assert.equal(badBatch.statusCode, 200);
+        assert.equal(badBatch.json().total, 0, 'POST /api/urls/batch-global-saves must drop entity-encoded javascript: URIs');
+      } finally {
+        await urlSavesApp.close();
+      }
+
+      // P2-2: dossier-queries.mjs creator lookup uses REPLACE(COALESCE(creator_username, ''), '@', '')
+      const dossierSql = createMockSql((q) => {
+        if (q.includes('FROM universal_master_pins') && q.includes('first_discovered_pillar')) {
+          return [{ pin_id: '555666777888991', title: 'Test', creator_username: '@chef_clean', save_count: 10 }];
+        }
+        return [];
+      });
+      await fetchUniversalPinDossier({ sql: dossierSql, pinId: '555666777888991', workspaceId: 1 });
+      const creatorJoinCall = dossierSql.calls.find((c) => c.sql.includes('FROM competitor_profiles cp'));
+      assert.ok(
+        creatorJoinCall?.sql.includes("TRIM(BOTH FROM REPLACE(COALESCE(creator_username, ''), '@', ''))"),
+        'dossier-queries.mjs must use idx_ump_creator_clean expression'
+      );
     } finally {
       globalPinterestCircuitBreaker.reset();
       globalPidgetsCircuitBreaker.reset();
@@ -816,5 +1022,239 @@ describe('04. Universal Pin Dossier, Workspace Isolation, Shared-Snapshot 409 Gu
       globalPinterestApiCircuitBreaker.reset();
       globalPinterestAimdController.reset();
     }
+  });
+
+  it('Phase 4A.5 P2-2: sanitizes javascript:, &#106;avascript:, and control-char schemes across GET /api/pins/:pin_id while preserving valid https://i.pinimg.com and relative /chef/board/ URLs', async () => {
+    const validImg = 'https://i.pinimg.com/736x/aa/bb/cc/safe-pin.jpg';
+    const validAvatar = 'https://i.pinimg.com/280x280_RS/aa/bb/chef.jpg';
+    const validBoard = '/chef/board/';
+    const validIdea = '/ideas/safe-tag/9876543/';
+
+    // Direct helper coverage
+    assert.equal(decodeSafeOptionalUrl('javascript:alert(1)'), null);
+    assert.equal(decodeSafeOptionalUrl('&#106;avascript:alert(1)'), null);
+    assert.equal(decodeSafeOptionalUrl('java&#x09;script:alert(1)'), null);
+    assert.equal(decodeSafeOptionalUrl(validImg), validImg);
+    assert.equal(sanitizeWireUrlOrRelativePath('java&#x09;script:alert(1)'), null);
+    assert.equal(sanitizeWireUrlOrRelativePath('data:text/html,<script>1</script>'), null);
+    assert.equal(sanitizeWireUrlOrRelativePath('vbscript:msgbox(1)'), null);
+    assert.equal(sanitizeWireUrlOrRelativePath('/\\evil.com/x'), null);
+    assert.equal(sanitizeWireUrlOrRelativePath('//i.pinimg.com/736x/proto.jpg'), 'https://i.pinimg.com/736x/proto.jpg');
+    assert.equal(sanitizeWireUrlOrRelativePath(validBoard), validBoard);
+    assert.equal(sanitizeWireUrlOrRelativePath(validIdea), validIdea);
+
+    const cleanedMeta = sanitizeDossierSnapMeta({
+      pinner: { username: 'chef', full_name: 'Chef &amp; Co', image_small_url: 'javascript:alert(1)', profile_url: '/chef/' },
+      board_url: '&#106;avascript:alert(2)',
+      board_cover_url: validImg
+    });
+    assert.equal(cleanedMeta.pinner.full_name, 'Chef & Co');
+    assert.equal(cleanedMeta.pinner.image_small_url, undefined);
+    assert.equal(cleanedMeta.pinner.profile_url, '/chef/');
+    assert.equal(cleanedMeta.board_url, undefined);
+    assert.equal(cleanedMeta.board_cover_url, validImg);
+
+    // End-to-end GET /api/pins/:pin_id with poisoned wire columns + metadata
+    const xssDossierSql = createMockSql((q) => {
+      if (q.includes('WITH pin_workspaces AS')) return [{ owned: true, other_workspace_count: 0 }];
+      if (q.includes('FROM universal_master_pins') && q.includes('first_discovered_pillar')) {
+        return [{
+          pin_id: '777888999000111',
+          title: 'Poisoned &amp; Pin',
+          image_url: '&#106;avascript:alert(1)',
+          destination_url: 'java&#x09;script:alert(2)',
+          creator_username: 'chef',
+          board_name: 'Chef &amp; Board',
+          save_count: 120,
+          repin_count: 30,
+          visual_annotations: ['Boho &amp; Chic', 'Safe Tag'],
+          metadata: {
+            pinner: {
+              username: 'chef',
+              full_name: 'Chef &amp; Co',
+              image_small_url: 'javascript:alert(3)',
+              avatar_url: '&#106;avascript:alert(4)',
+              profile_url: 'javascript:alert(5)'
+            },
+            origin_pinner: { image_large_url: 'data:text/html,xss' },
+            board_url: '&#106;avascript:alert(6)',
+            board_cover_url: 'javascript:alert(7)',
+            board_thumbnail_url: 'java&#x09;script:alert(8)',
+            canonical_pin_url: 'javascript:alert(9)',
+            seo_canonical_url: '&#106;avascript:alert(10)',
+            video_url: 'javascript:alert(11)',
+            utm_link: 'javascript:alert(12)',
+            tracked_link: '&#106;avascript:alert(13)',
+            annotations_with_links: [
+              { name: 'Boho &amp; Chic', url: 'javascript:alert(14)', idea_id: '12345' },
+              { name: 'Safe Tag', url: validIdea, idea_id: '9876543' }
+            ]
+          }
+        }];
+      }
+      if (q.includes('FROM competitor_profiles cp')) {
+        return [{
+          id: 91,
+          username: 'chef',
+          display_name: 'Chef &amp; Co',
+          avatar_url: '&#106;avascript:alert(15)',
+          is_active: true,
+          metadata: { website_url: 'javascript:alert(16)', image_url: validImg }
+        }];
+      }
+      if (q.includes('FROM keyword_serp_positions')) {
+        return [{
+          keyword_id: 5,
+          keyword_name: 'boho decor',
+          rank_position: 3,
+          crawled_at: '2026-11-28T10:00:00Z',
+          metadata: { pinner: { image_small_url: 'javascript:alert(17)' } }
+        }];
+      }
+      if (q.includes('FROM pins_daily_metrics')) {
+        return [{
+          snapshot_date: '2026-11-28',
+          save_count: 120,
+          repin_count: 30,
+          metadata: { image_url: 'javascript:alert(18)' }
+        }];
+      }
+      return [];
+    });
+
+    const xssApp = makeTestApp({ sql: xssDossierSql });
+    try {
+      const res = await xssApp.inject({
+        method: 'GET',
+        url: '/api/pins/777888999000111',
+        headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1' }
+      });
+      assert.equal(res.statusCode, 200);
+      const body = res.json();
+      const wire = JSON.stringify(body);
+      assert.equal(/javascript:|&#106;|vbscript:|data:text\/html/i.test(wire), false, 'Pin dossier wire JSON must contain 0 dangerous URL schemes');
+      assert.equal(body.creative.image_url, '');
+      assert.equal(body.creative.destination_url, '');
+      assert.equal(body.creative.metadata.pinner.image_small_url, undefined);
+      assert.equal(body.algorithmic_intelligence.board_metrics.board_url, null);
+      assert.equal(body.algorithmic_intelligence.board_metrics.cover_url, null);
+      assert.equal(body.algorithmic_intelligence.board_metrics.thumbnail_url, null);
+      assert.equal(body.pillar_1_creator_context.competitor_profile.avatar_url, null);
+      assert.equal(body.pillar_1_creator_context.competitor_profile.metadata.image_url, validImg);
+      const bohoAnn = body.creative.visual_annotations_detailed.find((a) => a.name === 'Boho & Chic');
+      const safeAnn = body.creative.visual_annotations_detailed.find((a) => a.name === 'Safe Tag');
+      assert.equal(bohoAnn.url, undefined);
+      assert.equal(safeAnn.url, validIdea);
+    } finally {
+      await xssApp.close();
+    }
+
+    // Safe URLs remain intact end-to-end
+    const safeDossierSql = createMockSql((q) => {
+      if (q.includes('WITH pin_workspaces AS')) return [{ owned: true, other_workspace_count: 0 }];
+      if (q.includes('FROM universal_master_pins') && q.includes('first_discovered_pillar')) {
+        return [{
+          pin_id: '777888999000222',
+          title: 'Safe Pin',
+          image_url: validImg,
+          destination_url: 'https://example.com/recipe',
+          creator_username: 'chef',
+          board_name: 'Board',
+          save_count: 50,
+          metadata: {
+            pinner: { username: 'chef', image_small_url: validAvatar, profile_url: '/chef/' },
+            board_url: validBoard,
+            board_cover_url: validImg,
+            board_thumbnail_url: validImg
+          }
+        }];
+      }
+      if (q.includes('FROM competitor_profiles cp')) {
+        return [{ id: 92, username: 'chef', display_name: 'Chef', avatar_url: validAvatar, is_active: true }];
+      }
+      return [];
+    });
+    const safeApp = makeTestApp({ sql: safeDossierSql });
+    try {
+      const res = await safeApp.inject({
+        method: 'GET',
+        url: '/api/pins/777888999000222',
+        headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1' }
+      });
+      assert.equal(res.statusCode, 200);
+      const body = res.json();
+      assert.equal(body.creative.image_url, validImg);
+      assert.equal(body.creative.metadata.pinner.image_small_url, validAvatar);
+      assert.equal(body.algorithmic_intelligence.board_metrics.board_url, validBoard);
+      assert.equal(body.algorithmic_intelligence.board_metrics.cover_url, validImg);
+      assert.equal(body.pillar_1_creator_context.board_url, validBoard);
+      assert.equal(body.pillar_1_creator_context.competitor_profile.avatar_url, validAvatar);
+    } finally {
+      await safeApp.close();
+    }
+
+    // Phase 4A.6 + 4A.8 P2-8: destination_url rejects /relative paths while sanitizeWireUrlOrRelativePath preserves safe /chef/board/
+    assert.equal(sanitizeDestinationUrl('/chef/board/'), '');
+    assert.equal(sanitizeWireUrlOrRelativePath('/chef/board/'), '/chef/board/');
+    assert.equal(sanitizeDestinationUrl('/chef\\evil.com'), '');
+    assert.equal(sanitizeDestinationUrl('foo.bar:payload'), '');
+    assert.equal(sanitizeDestinationUrl('//i.pinimg.com/736x/ok.jpg'), 'https://i.pinimg.com/736x/ok.jpg');
+    assert.equal(sanitizeDestinationUrl('//evil.example.com/xss'), '');
+    assert.equal(sanitizeDestinationUrl('//pinterest.co.evil.io/x'), '');
+    assert.equal(sanitizeWireUrlOrRelativePath('//i.pinimg.com/736x/ok.jpg'), 'https://i.pinimg.com/736x/ok.jpg');
+    assert.equal(sanitizeWireUrlOrRelativePath('//evil.example.com/xss'), null);
+    assert.equal(sanitizeWireUrlOrRelativePath('//pinterest.co.evil.io/xss'), null);
+
+    const formattedOkImg = formatPin({ id: '777888999000333', image_url: '//i.pinimg.com/736x/ok.jpg' });
+    const formattedBadImg = formatPin({ id: '777888999000334', image_url: '//evil.example.com/xss.jpg' });
+    const formattedSpoofImg = formatPin({ id: '777888999000335', image_url: '//pinterest.co.evil.io/xss.jpg' });
+    assert.equal(formattedOkImg.image_url, 'https://i.pinimg.com/736x/ok.jpg');
+    assert.equal(formattedBadImg.image_url, '');
+    assert.equal(formattedSpoofImg.image_url, '');
+
+    const metaWithCheckpoints = sanitizeDossierSnapMeta({
+      discovery_board_url: '//evil.example.com/board',
+      pin_board_url: '/chef/dinner/',
+      idea_url: 'javascript:alert(1)',
+      thumbnail_url: '&#106;avascript:alert(1)',
+      custom_href: 'vbscript:msgbox(1)',
+      intraday_checkpoints: [
+        { recorded_at: '2026-11-28T10:00:00Z', metadata: { image_url: '&#106;avascript:alert(1)', thumbnail_url: '&#x6a;avascript:alert(1)', board_url: '/chef/ok/' } }
+      ]
+    });
+    assert.equal(metaWithCheckpoints.discovery_board_url, undefined);
+    assert.equal(metaWithCheckpoints.pin_board_url, '/chef/dinner/');
+    assert.equal(metaWithCheckpoints.idea_url, undefined);
+    assert.equal(metaWithCheckpoints.thumbnail_url, undefined);
+    assert.equal(metaWithCheckpoints.custom_href, undefined);
+    assert.equal(metaWithCheckpoints.intraday_checkpoints[0].metadata.image_url, undefined);
+    assert.equal(metaWithCheckpoints.intraday_checkpoints[0].metadata.thumbnail_url, undefined);
+    assert.equal(metaWithCheckpoints.intraday_checkpoints[0].metadata.board_url, '/chef/ok/');
+
+    const badIdeaLink = buildIdeasLink({ fallbackUrl: '&#106;avascript:alert(1)', term: 'boho decor' });
+    assert.equal(/javascript:/i.test(badIdeaLink), false);
+    assert.match(badIdeaLink, /^https:\/\/www\.pinterest\.com\/ideas\/boho-decor\//);
+    const badSlashIdea = buildIdeasLink({ fallbackUrl: '/ideas/boho\\evil/', term: 'boho' });
+    assert.equal(badSlashIdea.includes('\\'), false);
+
+    // WS1 ungrouped keyword serp_positions & source_folder_id creator branches in dossier-queries & snapshot-service
+    const ws1DossierSql = createMockSql((q) => {
+      if (q.includes('WITH pin_workspaces AS')) return [{ owned: true, other_workspace_count: 0 }];
+      if (q.includes('FROM universal_master_pins') && q.includes('first_discovered_pillar')) {
+        return [{ pin_id: '777888999000444', title: 'WS1 Ungrouped Pin', save_count: 10 }];
+      }
+      return [];
+    });
+    await assertPinInWorkspace(ws1DossierSql, '777888999000444', 1);
+    const pinWsCte = ws1DossierSql.calls.find((c) => c.sql.includes('WITH pin_workspaces AS'))?.sql || '';
+    assert.match(pinWsCte, /SELECT 1 AS wid FROM keyword_serp_positions ksp_ug/i);
+    assert.match(pinWsCte, /cp_s\.source_folder_id/i);
+    assert.match(pinWsCte, /workspace_watchlist ww_c/i);
+
+    await fetchUniversalPinDossier({ sql: ws1DossierSql, pinId: '777888999000444', workspaceId: 1 });
+    const serpQuery = ws1DossierSql.calls.find((c) => c.sql.includes('FROM keyword_serp_positions ksp') && c.sql.includes('vacuum_opportunity_score'))?.sql || '';
+    const cpQuery = ws1DossierSql.calls.find((c) => c.sql.includes('FROM competitor_profiles cp'))?.sql || '';
+    assert.match(serpQuery, /NOT EXISTS \(\s*SELECT 1 FROM keyword_folder_items kfi_any WHERE kfi_any\.keyword_id = ksp\.keyword_id/i);
+    assert.match(cpQuery, /kf_src\.id = cp\.source_folder_id/i);
   });
 });

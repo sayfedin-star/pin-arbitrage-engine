@@ -14,6 +14,8 @@ import {
 } from '../modules/workspaces/context.mjs';
 import { invalidateFolderCache, invalidateGlobalPulseCache } from '../lib/cache-registry.mjs';
 import { normalizeRawUrlPathForRouter } from '../lib/validators.mjs';
+import { sanitizeParsedJsonBody } from '../http/json-body-sanitizer.mjs';
+import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.mjs';
 import {
   requestContextStorage,
   checkPinterestCircuitBreaker,
@@ -41,22 +43,13 @@ import { keywordsCrudRoutesPlugin } from '../routes/keywords-crud-routes.mjs';
 import { keywordsSerpRoutesPlugin } from '../routes/keywords-serp-routes.mjs';
 import { keywordsExpansionRoutesPlugin } from '../routes/keywords-expansion-routes.mjs';
 
-const CREATOR_CRAWLER_PATHS = new Set([
-  '/api/creators/dispatch-crawl',
-  '/api/creators/sync',
-  '/api/creators/sync-boards',
-  '/api/creators/sync-pins',
-  '/api/creators/fast-refresh',
-  '/api/creators/audit-sweep',
-  '/api/creators/quick-pulse',
-  '/api/creators/deep-harvest',
-  '/api/creators/related-pins/harvest-live'
-]);
-
 const FLEET_ROUTABLE_NEWBORN_PATHS = new Set([
   '/api/newborn/cluster/hunt',
+  '/api/newborn/cluster/build',
+  '/api/newborn/cluster/enrich',
   '/api/newborn/discover',
-  '/api/newborn/snowball'
+  '/api/newborn/snowball',
+  '/api/newborn/auto-run'
 ]);
 
 function isPinterestOutboundProxyGet(method, pathname) {
@@ -120,26 +113,40 @@ export async function apiRoutesPlugin(app, options = {}) {
       : process.env?.DATABASE_URL;
     const sql = env?.SQL_CLIENT || (effectiveDsn ? getSqlClient(env) : null);
 
-    // 2. Pinterest Rate-Limit Circuit Breaker Gate
+    // 2. Pinterest Rate-Limit Circuit Breaker Gate (direct-egress proxy/crawler endpoints only; fleet-routable & validated direct routes gate internally)
     const isMutatingMethod = method === 'POST' || method === 'DELETE' || method === 'PUT' || method === 'PATCH';
+    if (isMutatingMethod && request.body !== undefined && !request._paeJsonParsed) {
+      const ct = String(request.headers?.['content-type'] || '').toLowerCase();
+      const isJsonCt = ct.includes('application/json') || ct.includes('+json');
+      let candidate = request.body;
+      if (!isJsonCt) {
+        if (Buffer.isBuffer(candidate)) candidate = candidate.toString('utf8');
+        if (typeof candidate === 'string') {
+          const trimmed = candidate.trim();
+          if (!trimmed) {
+            candidate = {};
+          } else {
+            try {
+              candidate = JSON.parse(trimmed);
+            } catch (_) {
+              return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Request body must be a JSON object.' }, 400, -1);
+            }
+          }
+        }
+      }
+      if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) {
+        return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Request body must be a JSON object.' }, 400, -1);
+      }
+      request.body = sanitizeParsedJsonBody(candidate);
+      request._paeJsonParsed = true;
+    }
     const isProxyGet = isPinterestOutboundProxyGet(method, pathname);
-    const isLiveScrapeGet = isProxyGet || (
-      method === 'GET' && searchParams.get('refresh') === 'true' && (
-        pathname === '/api/creators/board-detail' ||
-        pathname.startsWith('/api/pins/')
-      )
-    );
     const isCrawlerEndpoint =
-      pathname === '/api/keywords/sync' ||
-      pathname === '/api/keywords/trends' ||
-      pathname === '/api/keywords/trends/refresh' ||
-      CREATOR_CRAWLER_PATHS.has(pathname) ||
       (NEWBORN_CRAWLER_PATHS.has(pathname) && !FLEET_ROUTABLE_NEWBORN_PATHS.has(pathname)) ||
       /^\/api\/newborn\/candidates\/[^/]+\/fetch-account$/.test(pathname) ||
-      (pathname.startsWith('/api/pins/') && pathname.endsWith('/sync')) ||
-      isLiveScrapeGet;
+      isProxyGet;
 
-    if (isCrawlerEndpoint && (isMutatingMethod || isLiveScrapeGet)) {
+    if (isCrawlerEndpoint && (isMutatingMethod || isProxyGet)) {
       const cb = await checkPinterestCircuitBreaker(env);
       if (cb?.active) {
         const requestOrigin = request.headers?.origin || request.headers?.Origin || null;
@@ -192,16 +199,33 @@ export async function apiRoutesPlugin(app, options = {}) {
 
   // Authenticated Cache Invalidation Endpoint
   app.post('/api/cache/invalidate', async (request) => {
-    const { env: routeEnv, ctx: routeCtx } = request.paeApi;
+    const { workspaceId, searchParams } = request.paeApi;
     const body = await request.json().catch(() => ({}));
-    invalidateFolderCache();
-    await invalidateEdgeCache();
-    await invalidateGlobalPulseCache(routeEnv, routeCtx).catch(() => {});
+    if (body?.scope !== undefined && body?.scope !== null && typeof body.scope !== 'string') {
+      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'scope must be a string.' }, 400, -1);
+    }
+    if (body?.event !== undefined && body?.event !== null && typeof body.event !== 'string') {
+      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'event must be a string.' }, 400, -1);
+    }
+    const isGlobal = body?.scope === 'global';
+    const rawFid = body?.folder_id ?? body?.folderId ?? searchParams?.get('folder_id') ?? null;
+    let folderId = null;
+    if (rawFid !== null && rawFid !== undefined && rawFid !== '') {
+      folderId = parseStrictPositiveInt(rawFid);
+      if (!folderId) {
+        return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer folder_id is required.' }, 400, -1);
+      }
+    }
+    invalidateFolderCache(isGlobal ? null : folderId, isGlobal ? null : workspaceId);
+    await invalidateEdgeCache(isGlobal ? undefined : `ws:${workspaceId}:`);
+    await invalidateGlobalPulseCache(isGlobal ? null : workspaceId, isGlobal ? null : folderId).catch(() => {});
     return jsonResponse({
       success: true,
       invalidated: true,
       epoch: String(Date.now()),
       scope: body?.scope || 'all',
+      workspace_id: workspaceId,
+      ...(folderId ? { folder_id: folderId } : {}),
       event: body?.event || 'manual'
     });
   });

@@ -4,7 +4,7 @@
  * Pure behavioral suite for multi-workspace CRUD, tenant switching,
  * strict `enc:v1:` cookie vault enforcement (zero plaintext fallback),
  * `UNENCRYPTED_SECRET_REJECTED` & wrong-key decrypt fail-closed handling,
- * default/last-workspace deletion guards + exact M1 `app_settings` key cleanup,
+ * default/last-workspace deletion guards, Phase 4A settings/watchlist/tracking contracts,
  * server-side `window.__PAE_ACTIVE_WORKSPACE_ID__` head rendering,
  * and `scripts/encrypt-workspace-cookies.mjs` transactional backfill.
  */
@@ -15,15 +15,46 @@ import assert from 'node:assert/strict';
 import {
   WORKSPACE_COOKIE_NAME,
   DEFAULT_WORKSPACE_SETTINGS,
+  VALID_TRACKING_SOURCES,
+  VALID_WATCHLIST_TYPES,
+  VALID_WATCHLIST_SWEEP_MODES,
+  VALID_CREATOR_TRACKING_MODES,
+  VALID_WATCHLIST_SWEEP_INTERVALS,
   slugifyWorkspaceName,
   invalidateWorkspaceCache,
+  normalizeWatchlistSweepMode,
+  normalizePinGraphRules,
+  buildRelatedPinsStatus,
+  assertFolderInWorkspace,
   saveWorkspaceCookie,
   clearWorkspaceCookie,
   resolveWorkspaceRawCookie,
   getWorkspaceCookieStatus,
   resolveActivePinterestCookie,
+  createWorkspace,
   deleteWorkspace
 } from '../src/modules/workspaces/context.mjs';
+import {
+  addCampaignTrackedPins,
+  listCampaignTrackedPins,
+  getCampaignTrackedPinsSummary,
+  syncCampaignTopNSerpPins,
+  removeCampaignTrackedPin,
+  addCampaignPinGraphSeeds,
+  normalizeWatchlistEntityKey,
+  listWatchlist,
+  upsertWatchlistItem,
+  updateWatchlistItem,
+  removeWatchlistItemByEntity
+} from '../src/modules/workspaces/tracking.mjs';
+import {
+  crossoverCache,
+  pulseMemoryCache
+} from '../src/lib/cache-registry.mjs';
+import {
+  tripPinterestCircuitBreaker,
+  resetPinterestCircuitBreaker
+} from '../src/http/security-and-response.mjs';
 import { getNewbornCookieStatus } from '../src/modules/newborn/settings.mjs';
 import {
   encryptSecret,
@@ -336,7 +367,7 @@ describe('03. Workspace Context, Strict Cookie Vault & Cache Busting', () => {
     }
   });
 
-  it('protects default & last-remaining workspace, deletes exact M1 app_settings keys, and isolates cache keys & SSR workspace head', async () => {
+  it('protects default & last-remaining workspace without touching retired tables and isolates cache keys & SSR workspace head', async () => {
     const defaultOnlySql = createMockSql((query) => {
       if (query.includes('FROM workspaces') && query.includes('WHERE id =')) {
         return [{ id: 1, name: 'Default', slug: 'default', icon: 'briefcase', is_default: true }];
@@ -382,18 +413,9 @@ describe('03. Workspace Context, Strict Cookie Vault & Cache Busting', () => {
     assert.equal(deleted.id, 3);
     assert.equal(deleted.slug, 'test-ws');
 
-    // M1: exact canonical app_settings key array deleted, dead keys omitted
-    const appSettingsDel = multiWsSql.calls.find((c) => c.sql.includes('DELETE FROM app_settings'));
-    assert.ok(appSettingsDel, 'deleteWorkspace must clean workspace-scoped app_settings rows');
-    const deletedKeys = appSettingsDel.values.find((v) => Array.isArray(v)) || [];
-    assert.deepEqual(deletedKeys, [
-      'keyword_crawl_settings_ws_3',
-      'newborn_engine_settings_ws_3',
-      'newborn_launchpad_cache_ws_3',
-      'creator_hub_settings_ws_3'
-    ]);
-    assert.equal(deletedKeys.includes('newborn_settings_ws_3'), false);
-    assert.equal(deletedKeys.includes('pin_qualification_rules_ws_3'), false);
+    // Phase 4A: deleteWorkspace must never touch retired transitional tables
+    const retiredSqlCall = multiWsSql.calls.find((c) => /DELETE FROM app_settings/i.test(c.sql));
+    assert.equal(retiredSqlCall, undefined, 'deleteWorkspace must not query retired settings table');
     invalidateWorkspaceCache(multiWsSql);
 
     // M5: Server-side window.__PAE_ACTIVE_WORKSPACE_ID__ head rendering
@@ -412,19 +434,14 @@ describe('03. Workspace Context, Strict Cookie Vault & Cache Busting', () => {
 });
 
 describe('03. Workspaces HTTP Routes (/api/workspaces*, Retired /api/newborn/cookie & no-store)', () => {
-  it('lists, switches (HttpOnly SameSite=Lax cookie), retires /api/newborn/cookie (404), avoids app_settings dual-write, and emits no-store', async () => {
+  it('lists, switches (HttpOnly SameSite=Lax cookie), retires /api/newborn/cookie (404), writes encrypted cookie only to workspace_settings, and emits no-store', async () => {
     const encryptedWs1 = encryptSecret('_pinterest_sess=superSecretCookie999; _auth=1', {
       aad: buildWorkspaceCookieAad(1),
       env: { COOKIE_ENCRYPTION_KEY: TEST_ENCRYPTION_KEY_HEX }
     });
-    const appSettingsWrites = [];
     const workspaceCookieWrites = [];
 
     const sql = createMockSql((query, vals) => {
-      if (/INSERT INTO app_settings/i.test(query)) {
-        appSettingsWrites.push(vals);
-        return [];
-      }
       if (/INSERT INTO workspace_settings/i.test(query) && /pinterest_cookie_enc/i.test(query)) {
         workspaceCookieWrites.push({ wid: Number(vals[0]), stored: vals[1] });
         return [{ workspace_id: vals[0], pinterest_cookie_enc: vals[1] }];
@@ -478,7 +495,7 @@ describe('03. Workspaces HTTP Routes (/api/workspaces*, Retired /api/newborn/coo
       });
       assert.equal(retiredNbCookie.statusCode, 404);
 
-      // Canonical POST /api/workspaces/cookie writes encrypted ciphertext ONLY to workspace_settings (zero app_settings dual-write)
+      // Canonical POST /api/workspaces/cookie writes encrypted ciphertext ONLY to workspace_settings
       const saveCookieRes = await app.inject({
         method: 'POST',
         url: '/api/workspaces/cookie',
@@ -487,7 +504,6 @@ describe('03. Workspaces HTTP Routes (/api/workspaces*, Retired /api/newborn/coo
       });
       assert.equal(saveCookieRes.statusCode, 200);
       assert.match(String(saveCookieRes.headers['cache-control'] || ''), /no-store/i);
-      assert.equal(appSettingsWrites.length, 0);
       assert.equal(workspaceCookieWrites.length, 1);
       assert.equal(isEncryptedSecret(workspaceCookieWrites[0].stored), true);
 
@@ -1224,5 +1240,736 @@ describe('03. Transactional Cookie Encryption Backfill Script', () => {
     assert.equal(JSON.stringify(summary).includes('sharedToken'), false, 'Summary must never leak raw cookie tokens');
     assert.equal(updates.length, 3);
     assert.ok(updates.every((u) => isEncryptedSecret(u.enc)));
+  });
+});
+
+describe('03. Phase 4A Settings, Watchlist Sweep Modes, Campaign Tracking & Scoped Cache Invalidation', () => {
+  it('enforces Phase 4A constants, sweep mode normalization, pin_graph_rules, related_pins_status, and assertFolderInWorkspace contract', async () => {
+    assert.deepEqual(VALID_TRACKING_SOURCES, ['search', 'newborn', 'related']);
+    assert.deepEqual(VALID_WATCHLIST_TYPES, ['creator', 'domain', 'pin']);
+    assert.deepEqual(VALID_WATCHLIST_SWEEP_MODES, ['metrics_only', 'full_sweep']);
+    assert.equal(VALID_CREATOR_TRACKING_MODES, VALID_WATCHLIST_SWEEP_MODES);
+    assert.deepEqual(VALID_WATCHLIST_SWEEP_INTERVALS, [7, 14, 21, 30]);
+
+    assert.equal(DEFAULT_WORKSPACE_SETTINGS.watchlist_sweep_interval_days, 7);
+    assert.equal(DEFAULT_WORKSPACE_SETTINGS.min_repin_count, 20);
+    assert.equal(DEFAULT_WORKSPACE_SETTINGS.min_save_count, 0);
+    assert.equal(DEFAULT_WORKSPACE_SETTINGS.extraction_targets.related_pins.enabled, true);
+    assert.equal(DEFAULT_WORKSPACE_SETTINGS.extraction_targets.home_feed.enabled, false);
+    assert.deepEqual(DEFAULT_WORKSPACE_SETTINGS.pin_graph_rules, {
+      auto_trigger_enabled: false,
+      min_saves: 100,
+      min_repins: 200,
+      max_pin_age_days: 30,
+      match_mode: 'any',
+      linkless_only: false,
+      max_pages: 20,
+      seed_dedup_days: 14
+    });
+
+    assert.equal(normalizeWatchlistSweepMode(undefined), 'metrics_only');
+    assert.equal(normalizeWatchlistSweepMode(''), 'metrics_only');
+    assert.equal(normalizeWatchlistSweepMode('metrics_only'), 'metrics_only');
+    assert.equal(normalizeWatchlistSweepMode('full_sweep'), 'full_sweep');
+    assert.equal(normalizeWatchlistSweepMode('metrics_full_catalog'), 'full_sweep');
+    assert.throws(
+      () => normalizeWatchlistSweepMode('bogus_mode'),
+      (err) => err.status === 400
+    );
+
+    const rules = normalizePinGraphRules({ auto_trigger_enabled: true, match_mode: 'ALL', min_saves: 250, seed_dedup_days: 21 });
+    assert.equal(rules.auto_trigger_enabled, true);
+    assert.equal(rules.match_mode, 'all');
+    assert.equal(rules.min_saves, 250);
+    assert.equal(rules.seed_dedup_days, 21);
+
+    const statusDefault = buildRelatedPinsStatus(rules);
+    assert.equal(statusDefault.enabled, true);
+    assert.equal(statusDefault.auto_trigger_enabled, true);
+    assert.equal(statusDefault.seed_dedup_days, 21);
+
+    const statusDisabled = buildRelatedPinsStatus(rules, { enabledOverride: false });
+    assert.equal(statusDisabled.enabled, false);
+    assert.equal(statusDisabled.auto_trigger_enabled, true);
+
+    const folderSql = createMockSql((q) => {
+      if (q.includes('FROM keyword_folders')) {
+        return [{
+          id: 12,
+          name: 'Autumn Decor',
+          workspace_id: 2,
+          serp_top_n: null,
+          serp_crawl_enabled: true,
+          newborn_crawl_enabled: false,
+          velocity_tracking_enabled: true,
+          pin_graph_rules: { auto_trigger_enabled: true },
+          metadata: { status: 'active' }
+        }];
+      }
+      return [];
+    });
+    const folder = await assertFolderInWorkspace(folderSql, 12, 2);
+    assert.deepEqual(folder, {
+      id: 12,
+      name: 'Autumn Decor',
+      workspace_id: 2,
+      serp_top_n: null,
+      serp_crawl_enabled: true,
+      newborn_crawl_enabled: false,
+      velocity_tracking_enabled: true,
+      pin_graph_rules: { auto_trigger_enabled: true },
+      metadata: { status: 'active' }
+    });
+  });
+
+  it('persists watchlist_sweep_interval_days & related_pins_status on /api/workspaces/settings and migrates campaign tracking off newborn_candidates', async () => {
+    let savedInterval = 7;
+    let savedPinGraphRules = { ...DEFAULT_WORKSPACE_SETTINGS.pin_graph_rules };
+    const sql = createMockSql((q, vals) => {
+      if (q.includes('FROM workspaces w')) {
+        return [{ id: 1, name: 'Default Workspace', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: 1 }];
+      }
+      if (q.includes('INSERT INTO workspace_settings')) {
+        savedInterval = Number(vals[5]);
+        savedPinGraphRules = typeof vals[8] === 'string' ? JSON.parse(vals[8]) : (vals[8]?.value ?? vals[8]);
+        return [{
+          workspace_id: 1,
+          max_pin_age_days: vals[1],
+          min_repin_count: vals[2],
+          min_save_count: vals[3],
+          default_serp_top_n: vals[4],
+          watchlist_sweep_interval_days: savedInterval,
+          execution_mode: vals[6],
+          extraction_targets: DEFAULT_WORKSPACE_SETTINGS.extraction_targets,
+          pin_graph_rules: savedPinGraphRules,
+          has_cookie: false,
+          cookie_health: 'missing',
+          cookie_checked_at: null,
+          cookie_last_error: null,
+          rule_profiles: [],
+          updated_at: '2026-12-02T00:00:00.000Z'
+        }];
+      }
+      if (q.includes('FROM workspace_settings')) {
+        return [{
+          workspace_id: 1,
+          max_pin_age_days: 30,
+          min_repin_count: 20,
+          min_save_count: 0,
+          default_serp_top_n: 35,
+          watchlist_sweep_interval_days: savedInterval,
+          execution_mode: 'fleet',
+          extraction_targets: DEFAULT_WORKSPACE_SETTINGS.extraction_targets,
+          pin_graph_rules: savedPinGraphRules,
+          has_cookie: false,
+          cookie_health: 'missing',
+          cookie_checked_at: null,
+          cookie_last_error: null,
+          rule_profiles: [],
+          updated_at: '2026-12-02T00:00:00.000Z'
+        }];
+      }
+      if (q.includes('FROM keyword_folders')) {
+        return [{ id: 5, name: 'Recipes', workspace_id: 1, serp_top_n: null, serp_crawl_enabled: true, newborn_crawl_enabled: true, velocity_tracking_enabled: true, pin_graph_rules: {}, metadata: {} }];
+      }
+      if (q.includes('FROM workspace_newborn_pins')) {
+        return [{ pin_id: '123456789012', seed_query: 'easy pasta', missing_in_master: false }];
+      }
+      if (q.includes('FROM campaign_tracked_pins') && q.includes('GROUP BY source_type')) {
+        return [{ source_type: 'search', cnt: 3 }, { source_type: 'newborn', cnt: 2 }];
+      }
+      if (q.includes('FROM campaign_tracked_pins ctp')) {
+        return [{
+          folder_id: 5,
+          workspace_id: 1,
+          pin_id: '123456789012',
+          source_type: 'newborn',
+          title: 'Mac &amp; Cheese',
+          board_name: 'Quick &amp; Easy',
+          destination_url: 'https://recipes.example.com/mac?a=1&amp;b=2',
+          seed_query: 'easy pasta'
+        }, {
+          folder_id: 5,
+          workspace_id: 1,
+          pin_id: '123456789013',
+          source_type: 'newborn',
+          title: 'Unsafe Link Pin',
+          board_name: 'Test Board',
+          destination_url: 'javascript:alert(1)',
+          seed_query: 'easy pasta'
+        }];
+      }
+      if (q.includes('FROM keyword_folder_items kfi')) {
+        return [{ pin_id: '123456789012' }];
+      }
+      if (q.includes('DELETE FROM campaign_tracked_pins')) {
+        return [{ pin_id: '123456789012', source_type: 'newborn' }];
+      }
+      if (q.includes('UPDATE workspace_newborn_pins')) {
+        return [{ pin_id: '123456789012' }];
+      }
+      return [];
+    });
+
+    const app = makeTestApp({ sql });
+    try {
+      const patchRes = await app.inject({
+        method: 'PATCH',
+        url: '/api/workspaces/settings',
+        headers: { 'x-api-key': TEST_API_KEY, 'content-type': 'application/json' },
+        payload: {
+          watchlist_sweep_interval_days: 15,
+          pin_graph_rules: { auto_trigger_enabled: true, min_saves: 150, match_mode: 'all' }
+        }
+      });
+      assert.equal(patchRes.statusCode, 200);
+      const patchBody = patchRes.json();
+      assert.equal(patchBody.watchlist_sweep_interval_days, 14, '15 must clamp to nearest valid interval 14');
+      assert.equal(patchBody.settings.watchlist_sweep_interval_days, 14);
+      assert.equal(patchBody.related_pins_status.enabled, true);
+      assert.equal(patchBody.settings.related_pins_status.match_mode, 'all');
+
+      const getRes = await app.inject({
+        method: 'GET',
+        url: '/api/workspaces/settings',
+        headers: { 'x-api-key': TEST_API_KEY }
+      });
+      assert.equal(getRes.statusCode, 200);
+      const getBody = getRes.json();
+      assert.equal(getBody.watchlist_sweep_interval_days, 14);
+      assert.equal(getBody.related_pins_status.min_saves, 150);
+      assert.equal(getBody.settings.related_pins_status.enabled, true);
+    } finally {
+      await app.close();
+    }
+
+    // Reject retired source_type = 'creator'
+    await assert.rejects(
+      () => addCampaignTrackedPins(sql, { folderId: 5, workspaceId: 1, pinIds: ['123456789012'], sourceType: 'creator' }),
+      (err) => err.status === 400
+    );
+
+    const addRes = await addCampaignTrackedPins(sql, { folderId: 5, workspaceId: 1, pinIds: ['123456789012'], sourceType: 'newborn' });
+    assert.equal(addRes.promoted_from_newborn, 1);
+
+    const listed = await listCampaignTrackedPins(sql, { folderId: 5, workspaceId: 1 });
+    assert.equal(listed[0].title, 'Mac & Cheese');
+    assert.equal(listed[0].board_name, 'Quick & Easy');
+    assert.equal(listed[0].destination_url, 'https://recipes.example.com/mac?a=1&b=2');
+    assert.equal(listed[1].destination_url, null, 'javascript: destination_url must be sanitized to null');
+
+    // Reject 6-9 digit Pin IDs (strict 10..30 digits)
+    const shortPinRes = await addCampaignTrackedPins(sql, { folderId: 5, workspaceId: 1, pinIds: ['123456789'], sourceType: 'newborn' });
+    assert.equal(shortPinRes.added, 0);
+
+    // Summary & sync inherit workspace_settings.default_serp_top_n (35) when folder.serp_top_n is NULL, and omit 'creator'
+    const summary = await getCampaignTrackedPinsSummary(sql, { folderId: 5, workspaceId: 1 });
+    assert.equal(summary.serp_top_n, 35);
+    assert.deepEqual(summary.source_counts, { all: 5, search: 3, newborn: 2, related: 0 });
+    assert.equal('creator' in summary.source_counts, false);
+
+    const syncRes = await syncCampaignTopNSerpPins(sql, { folderId: 5, workspaceId: 1 });
+    assert.equal(syncRes.top_n, 35);
+
+    const remRes = await removeCampaignTrackedPin(sql, { folderId: 5, workspaceId: 1, pinId: '123456789012', sourceType: 'newborn' });
+    assert.equal(remRes.removed, 1);
+
+    // Zero queries against retired newborn_candidates table
+    assert.equal(
+      sql.calls.some((c) => /\bnewborn_candidates\b/i.test(c.sql)),
+      false,
+      'Campaign tracking must use workspace_newborn_pins, never retired newborn_candidates'
+    );
+  });
+
+  it('supports watchlist sweep_mode/is_paused/entity-delete, decodes HTML creator names, omits cross-tenant competitor_profiles updates, and scopes /api/cache/invalidate', async () => {
+    let watchlistRow = {
+      id: 41,
+      workspace_id: 1,
+      entity_type: 'creator',
+      entity_key: 'chef_baker',
+      sweep_mode: 'full_sweep',
+      is_paused: false,
+      last_swept_at: null,
+      next_sweep_at: null,
+      notes: 'top creator',
+      added_from_folder_id: null,
+      created_at: '2026-12-02T00:00:00.000Z',
+      updated_at: '2026-12-02T00:00:00.000Z'
+    };
+
+    const sql = createMockSql((q, vals) => {
+      if (q.includes('FROM workspaces w')) {
+        return [
+          { id: 1, name: 'Default Workspace', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: 0 },
+          { id: 2, name: 'WS 2', slug: 'ws-2', icon: 'flame', is_default: false, campaign_count: 0 }
+        ];
+      }
+      if (q.includes('INSERT INTO workspace_watchlist')) {
+        watchlistRow = {
+          ...watchlistRow,
+          entity_type: vals[1],
+          entity_key: vals[2],
+          sweep_mode: vals[3],
+          is_paused: Boolean(vals[4]),
+          notes: vals[5]
+        };
+        return [watchlistRow];
+      }
+      if (q.includes('UPDATE workspace_watchlist')) {
+        watchlistRow = {
+          ...watchlistRow,
+          sweep_mode: vals[0] || watchlistRow.sweep_mode,
+          is_paused: vals[1] !== null && vals[1] !== undefined ? Boolean(vals[1]) : watchlistRow.is_paused,
+          notes: vals[2] !== null && vals[2] !== undefined ? vals[2] : watchlistRow.notes
+        };
+        return [watchlistRow];
+      }
+      if (q.includes('DELETE FROM workspace_watchlist') && q.includes('entity_type')) {
+        const match = watchlistRow && watchlistRow.entity_type === vals[1] && watchlistRow.entity_key === vals[2];
+        if (!match) return [];
+        const deleted = { id: watchlistRow.id, entity_type: watchlistRow.entity_type, entity_key: watchlistRow.entity_key };
+        watchlistRow = null;
+        return [deleted];
+      }
+      if (q.includes('FROM workspace_watchlist w')) {
+        return watchlistRow
+          ? [{
+              ...watchlistRow,
+              creator_display_name: 'Chef &amp; Baker&#39;s Kitchen',
+              pin_title: null
+            }]
+          : [];
+      }
+      if (q.includes('FROM workspace_watchlist') && q.includes('GROUP BY entity_type')) {
+        return watchlistRow ? [{ entity_type: watchlistRow.entity_type, cnt: 1 }] : [];
+      }
+      if (q.includes('WITH creator_workspaces')) return [{ owned: true, other_workspace_count: 0 }];
+      if (q.includes('FROM competitor_profiles')) return [{ id: 1, username: 'chef_baker', source_folder_id: null }];
+      return [];
+    });
+
+    assert.equal(normalizeWatchlistEntityKey('creator', '@Chef_Baker'), 'chef_baker');
+    assert.equal(normalizeWatchlistEntityKey('pin', '1234567890'), '1234567890');
+    assert.equal(normalizeWatchlistEntityKey('pin', 'https://www.pinterest.com/pin/123456789012345678/?x=1'), '123456789012345678');
+    assert.equal(normalizeWatchlistEntityKey('pin', '123456789'), '');
+    assert.equal(normalizeWatchlistEntityKey('pin', '1234567890123456789012345678901'), '');
+    const created = await upsertWatchlistItem(sql, {
+      workspaceId: 1,
+      entityType: 'creator',
+      entityKey: '@Chef_Baker',
+      creatorTrackingMode: 'metrics_full_catalog',
+      isPaused: false
+    });
+    assert.equal(created.sweep_mode, 'full_sweep');
+    assert.equal(created.creator_tracking_mode, 'metrics_full_catalog');
+    assert.equal(created.is_paused, false);
+
+    const listedFull = await listWatchlist(sql, { workspaceId: 1 });
+    assert.equal(listedFull.items[0].sweep_mode, 'full_sweep');
+    assert.equal(listedFull.items[0].creator_tracking_mode, 'metrics_full_catalog');
+
+    const updated = await updateWatchlistItem(sql, {
+      workspaceId: 1,
+      id: 41,
+      sweepMode: 'metrics_only',
+      isPaused: true
+    });
+    assert.equal(updated.sweep_mode, 'metrics_only');
+    assert.equal(updated.creator_tracking_mode, 'metrics_only');
+    assert.equal(updated.is_paused, true);
+    assert.equal(updated.is_active, false);
+    assert.equal(
+      sql.calls.some((c) => /UPDATE\s+competitor_profiles/i.test(c.sql)),
+      false,
+      'updateWatchlistItem must never mutate global competitor_profiles across tenants'
+    );
+
+    const listedDirect = await listWatchlist(sql, { workspaceId: 1 });
+    assert.equal(listedDirect.items[0].creator_display_name, "Chef & Baker's Kitchen");
+    assert.equal(listedDirect.items[0].display_label, "Chef & Baker's Kitchen");
+
+    const app = makeTestApp({ sql });
+    try {
+      const getWl = await app.inject({
+        method: 'GET',
+        url: '/api/watchlist',
+        headers: { 'x-api-key': TEST_API_KEY }
+      });
+      assert.equal(getWl.statusCode, 200);
+      const wlBody = getWl.json();
+      assert.deepEqual(wlBody.valid_sweep_modes, ['metrics_only', 'full_sweep']);
+      assert.equal(wlBody.items[0].sweep_mode, 'metrics_only');
+      assert.equal(wlBody.items[0].is_paused, true);
+      assert.equal(wlBody.items[0].last_swept_at, null);
+      assert.equal(wlBody.items[0].next_sweep_at, null);
+
+      // Idempotent DELETE /api/watchlist by query params
+      const del1 = await app.inject({
+        method: 'DELETE',
+        url: '/api/watchlist?entity_type=creator&entity_key=@Chef_Baker',
+        headers: { 'x-api-key': TEST_API_KEY }
+      });
+      assert.equal(del1.statusCode, 200);
+      assert.equal(del1.json().removed, true);
+      assert.equal(del1.json().entity_key, 'chef_baker');
+
+      // Second DELETE is idempotent 200 with removed: false
+      const del2 = await app.inject({
+        method: 'DELETE',
+        url: '/api/watchlist',
+        headers: { 'x-api-key': TEST_API_KEY, 'content-type': 'application/json' },
+        payload: { entity_type: 'creator', entity_key: 'chef_baker' }
+      });
+      assert.equal(del2.statusCode, 200);
+      assert.equal(del2.json().removed, false);
+
+      // Direct helper check
+      const delHelper = await removeWatchlistItemByEntity(sql, { workspaceId: 1, entityType: 'domain', entityKey: 'https://www.Example.com/page' });
+      assert.equal(delHelper.removed, false);
+      assert.equal(delHelper.entity_key, 'example.com');
+
+      // POST /api/cache/invalidate scopes to active workspaceId unless scope === 'global'
+      crossoverCache.set('ws:1:folder:10', { ok: 1 });
+      crossoverCache.set('ws:2:folder:20', { ok: 2 });
+      pulseMemoryCache.set('ws:1:pulse:all:default', { ok: 1 });
+      pulseMemoryCache.set('ws:2:pulse:all:default', { ok: 2 });
+
+      const wsInv = await app.inject({
+        method: 'POST',
+        url: '/api/cache/invalidate',
+        headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1', 'content-type': 'application/json' },
+        payload: { scope: 'workspace' }
+      });
+      assert.equal(wsInv.statusCode, 200);
+      assert.equal(crossoverCache.get('ws:1:folder:10'), undefined);
+      assert.deepEqual(crossoverCache.get('ws:2:folder:20'), { ok: 2 });
+      assert.equal(pulseMemoryCache.get('ws:1:pulse:all:default'), undefined);
+      assert.deepEqual(pulseMemoryCache.get('ws:2:pulse:all:default'), { ok: 2 });
+
+      const globalInv = await app.inject({
+        method: 'POST',
+        url: '/api/cache/invalidate',
+        headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1', 'content-type': 'application/json' },
+        payload: { scope: 'global' }
+      });
+      assert.equal(globalInv.statusCode, 200);
+      assert.equal(crossoverCache.get('ws:2:folder:20'), undefined);
+      assert.equal(pulseMemoryCache.get('ws:2:pulse:all:default'), undefined);
+
+      // Zero-VPS-Egress CB scoping: fleet-default /api/creators/full-sweep is NOT blocked by local Pinterest CB,
+      // while direct mode (after 400/404 validation) returns 429 + X-Circuit-Breaker: OPEN
+      await tripPinterestCircuitBreaker({}, 'Test CB Open', 60);
+      try {
+        const fleetNoCbRes = await app.inject({
+          method: 'POST',
+          url: '/api/creators/full-sweep',
+          headers: { 'x-api-key': TEST_API_KEY, 'content-type': 'application/json' },
+          payload: {}
+        });
+        assert.equal(fleetNoCbRes.statusCode, 400);
+        const sweepCbRes = await app.inject({
+          method: 'POST',
+          url: '/api/creators/full-sweep',
+          headers: { 'x-api-key': TEST_API_KEY, 'content-type': 'application/json' },
+          payload: { username: 'chef_baker', execution_mode: 'direct' }
+        });
+        assert.equal(sweepCbRes.statusCode, 429);
+        assert.equal(sweepCbRes.headers['x-circuit-breaker'], 'OPEN');
+      } finally {
+        resetPinterestCircuitBreaker();
+      }
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('wraps createWorkspace & addCampaignPinGraphSeeds in runInTx, supports legacy breakout_max_pin_age_days + fleet fallback, and dispatches GitHub workflow for full_sweep watchlisted creators', async () => {
+    // 1. createWorkspace runs INSERT INTO workspaces + INSERT INTO workspace_settings inside sql.begin
+    let beganWorkspaceTx = false;
+    const txQueries = [];
+    const wsTxSql = createMockSql((q) => {
+      if (q.includes('INSERT INTO workspaces')) {
+        return [{ id: 9, name: 'Tx Studio', slug: 'tx-studio-abcd', icon: 'flame', is_default: false, owner_user_id: null }];
+      }
+      return [];
+    });
+    wsTxSql.begin = async (cb) => {
+      beganWorkspaceTx = true;
+      const tx = async (strings, ...vals) => {
+        const q = strings.join('?').replace(/\s+/g, ' ').trim();
+        txQueries.push(q);
+        return wsTxSql(strings, ...vals);
+      };
+      tx.json = wsTxSql.json;
+      return await cb(tx);
+    };
+    const newWs = await createWorkspace(wsTxSql, { name: 'Tx Studio', icon: 'flame' });
+    assert.equal(beganWorkspaceTx, true, 'createWorkspace must execute inside runInTx/sql.begin');
+    assert.equal(newWs.id, 9);
+    assert.ok(txQueries.some((q) => q.includes('INSERT INTO workspaces')));
+    assert.ok(txQueries.some((q) => q.includes('INSERT INTO workspace_settings')));
+
+    // 2. addCampaignPinGraphSeeds enforces 10..30 digits, sorts ascending, and pre-inserts UMP stubs before seeds in runInTx
+    let beganSeedTx = false;
+    const seedOps = [];
+    const seedSql = createMockSql((q) => {
+      if (q.includes('FROM keyword_folders')) {
+        return [{ id: 7, name: 'Seeds', workspace_id: 1, serp_top_n: null }];
+      }
+      return [];
+    });
+    seedSql.begin = async (cb) => {
+      beganSeedTx = true;
+      const tx = async (strings, ...vals) => {
+        const q = strings.join('?').replace(/\s+/g, ' ').trim();
+        seedOps.push({ q, vals });
+        if (q.includes('INSERT INTO campaign_pin_graph_seeds')) {
+          return [{ seed_pin_id: '1000000001', source_type: 'manual', status: 'queued' }, { seed_pin_id: '2000000002', source_type: 'manual', status: 'queued' }];
+        }
+        return [];
+      };
+      return await cb(tx);
+    };
+    const seedRes = await addCampaignPinGraphSeeds(seedSql, {
+      folderId: 7,
+      workspaceId: 1,
+      pinIds: ['2000000002', '123456789', '1000000001', '9999999999999999999999999999999']
+    });
+    assert.equal(beganSeedTx, true, 'addCampaignPinGraphSeeds must execute inside runInTx');
+    assert.equal(seedRes.added, 2);
+    assert.equal(seedOps.length, 2);
+    assert.ok(seedOps[0].q.includes('INSERT INTO universal_master_pins'), 'UMP stub pre-insert must execute first');
+    assert.deepEqual(seedOps[0].vals[0], ['1000000001', '2000000002'], 'UMP stub pin IDs must be strictly 10..30 digits and sorted ASC');
+    assert.ok(seedOps[1].q.includes('INSERT INTO campaign_pin_graph_seeds'), 'campaign_pin_graph_seeds insert must execute second');
+
+    // 2B. P1-4: addCampaignTrackedPins runs inside runInTx and pre-inserts sorted UMP stubs before enrollCampaignTrackedPinsTx for unseen external/watchlist pins
+    let beganTrackTx = false;
+    const trackOps = [];
+    const trackSql = createMockSql((q) => {
+      if (q.includes('FROM keyword_folders')) {
+        return [{ id: 8, name: 'External Pins', workspace_id: 1, serp_top_n: null }];
+      }
+      return [];
+    });
+    trackSql.begin = async (cb) => {
+      beganTrackTx = true;
+      const tx = async (strings, ...vals) => {
+        const q = strings.join('?').replace(/\s+/g, ' ').trim();
+        trackOps.push({ q, vals });
+        if (q.includes('INSERT INTO campaign_tracked_pins')) {
+          return [{ pin_id: '1000000001' }, { pin_id: '3000000003' }];
+        }
+        return [];
+      };
+      return await cb(tx);
+    };
+    const extTrackRes = await addCampaignTrackedPins(trackSql, {
+      folderId: 8,
+      workspaceId: 1,
+      pinIds: ['3000000003', '1000000001'],
+      sourceType: 'related',
+      sourceRef: 'watchlist'
+    });
+    assert.equal(beganTrackTx, true, 'addCampaignTrackedPins must execute inside canonical runInTx');
+    assert.equal(extTrackRes.added, 2);
+    const umpStubIdx = trackOps.findIndex((o) => o.q.includes('INSERT INTO universal_master_pins'));
+    const ctpInsertIdx = trackOps.findIndex((o) => o.q.includes('INSERT INTO campaign_tracked_pins'));
+    assert.ok(umpStubIdx >= 0 && ctpInsertIdx > umpStubIdx, 'UMP stub pre-insert must run before campaign_tracked_pins insert');
+    assert.equal(trackOps[umpStubIdx].vals[0], 'related');
+    assert.deepEqual(trackOps[umpStubIdx].vals[1], ['1000000001', '3000000003']);
+
+    // Verify search source maps stubPillar to 'keyword'
+    trackOps.length = 0;
+    await addCampaignTrackedPins(trackSql, {
+      folderId: 8,
+      workspaceId: 1,
+      pinIds: ['2000000002'],
+      sourceType: 'search',
+      sourceRef: 'manual'
+    });
+    const searchStubOp = trackOps.find((o) => o.q.includes('INSERT INTO universal_master_pins'));
+    assert.ok(searchStubOp);
+    assert.equal(searchStubOp.vals[0], 'keyword');
+    assert.deepEqual(searchStubOp.vals[1], ['2000000002']);
+
+    // 3. updateWorkspaceSettings falls back to keyword_settings.breakout_max_pin_age_days and keeps execution_mode='fleet'
+    let capturedMaxAge = null;
+    let capturedExecMode = null;
+    const settingsSql = createMockSql((q, vals) => {
+      if (q.includes('FROM workspaces w')) {
+        return [{ id: 1, name: 'Default Workspace', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: 0 }];
+      }
+      if (q.includes('INSERT INTO workspace_settings')) {
+        capturedMaxAge = Number(vals[1]);
+        capturedExecMode = String(vals[6]);
+        return [{
+          workspace_id: 1,
+          max_pin_age_days: capturedMaxAge,
+          min_repin_count: 20,
+          min_save_count: 0,
+          default_serp_top_n: 20,
+          watchlist_sweep_interval_days: 7,
+          execution_mode: capturedExecMode,
+          extraction_targets: DEFAULT_WORKSPACE_SETTINGS.extraction_targets,
+          pin_graph_rules: DEFAULT_WORKSPACE_SETTINGS.pin_graph_rules,
+          has_cookie: false,
+          cookie_health: 'missing',
+          cookie_checked_at: null,
+          cookie_last_error: null,
+          rule_profiles: [],
+          updated_at: '2026-12-02T00:00:00.000Z'
+        }];
+      }
+      if (q.includes('FROM workspace_settings')) {
+        return [{
+          workspace_id: 1,
+          max_pin_age_days: 30,
+          min_repin_count: 20,
+          min_save_count: 0,
+          default_serp_top_n: 20,
+          watchlist_sweep_interval_days: 7,
+          execution_mode: '',
+          extraction_targets: DEFAULT_WORKSPACE_SETTINGS.extraction_targets,
+          pin_graph_rules: DEFAULT_WORKSPACE_SETTINGS.pin_graph_rules,
+          has_cookie: false,
+          cookie_health: 'missing',
+          cookie_checked_at: null,
+          cookie_last_error: null,
+          rule_profiles: [],
+          updated_at: '2026-12-02T00:00:00.000Z'
+        }];
+      }
+      return [];
+    });
+    const settingsApp = makeTestApp({ sql: settingsSql });
+    try {
+      const legacyPatch = await settingsApp.inject({
+        method: 'PATCH',
+        url: '/api/workspaces/settings',
+        headers: { 'x-api-key': TEST_API_KEY, 'content-type': 'application/json' },
+        payload: { keyword_settings: { breakout_max_pin_age_days: 45 }, execution_mode: 'invalid_mode' }
+      });
+      assert.equal(legacyPatch.statusCode, 200);
+      assert.equal(capturedMaxAge, 45);
+      assert.equal(capturedExecMode, 'fleet');
+      assert.equal(legacyPatch.json().settings.execution_mode, 'fleet');
+    } finally {
+      await settingsApp.close();
+    }
+
+    // 4. POST /api/watchlist & PATCH /api/watchlist/:id zero-VPS-egress GitHub dispatch
+    const stubInserts = [];
+    const dispatchCalls = [];
+    const wlSql = createMockSql((q, vals) => {
+      if (q.includes('FROM workspaces w')) {
+        return [{ id: 1, name: 'Default Workspace', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: 0 }];
+      }
+      if (q.includes('INSERT INTO workspace_watchlist')) {
+        return [{
+          id: 55,
+          workspace_id: 1,
+          entity_type: vals[1],
+          entity_key: vals[2],
+          sweep_mode: vals[3],
+          is_paused: Boolean(vals[4]),
+          notes: vals[5],
+          created_at: '2026-12-02T00:00:00.000Z',
+          updated_at: '2026-12-02T00:00:00.000Z'
+        }];
+      }
+      if (q.includes('UPDATE workspace_watchlist')) {
+        return [{
+          id: 55,
+          workspace_id: 1,
+          entity_type: 'creator',
+          entity_key: 'full_sweep_creator',
+          sweep_mode: vals[0] || 'full_sweep',
+          is_paused: Boolean(vals[1]),
+          notes: '',
+          created_at: '2026-12-02T00:00:00.000Z',
+          updated_at: '2026-12-02T00:00:00.000Z'
+        }];
+      }
+      if (q.includes('INSERT INTO competitor_profiles')) {
+        stubInserts.push(vals);
+        return [];
+      }
+      return [];
+    });
+
+    await withMockedGlobalFetch(
+      async (url, init) => {
+        dispatchCalls.push({ url: String(url), body: JSON.parse(String(init?.body || '{}')) });
+        return new Response(null, { status: 204 });
+      },
+      async () => {
+        // Without GITHUB_TOKEN -> skips dispatch cleanly
+        const noTokenApp = makeTestApp({ sql: wlSql, env: { GITHUB_TOKEN: '' } });
+        try {
+          const rNoTok = await noTokenApp.inject({
+            method: 'POST',
+            url: '/api/watchlist',
+            headers: { 'x-api-key': TEST_API_KEY, 'content-type': 'application/json' },
+            payload: { entity_type: 'creator', entity_key: '@full_sweep_creator', sweep_mode: 'full_sweep' }
+          });
+          assert.equal(rNoTok.statusCode, 201);
+          assert.equal(rNoTok.json().fleet_dispatched, false);
+          assert.equal(dispatchCalls.length, 0);
+          assert.equal(stubInserts.length, 0);
+        } finally {
+          await noTokenApp.close();
+        }
+
+        // With GITHUB_TOKEN -> upserts stub competitor_profiles row + dispatches crawler-pipeline.yml (0 Pinterest HTTP calls)
+        const withTokenApp = makeTestApp({
+          sql: wlSql,
+          env: { GITHUB_TOKEN: 'ghp_test_token_123456', GITHUB_REPOSITORY: 'org/repo' }
+        });
+        try {
+          const rPost = await withTokenApp.inject({
+            method: 'POST',
+            url: '/api/watchlist',
+            headers: { 'x-api-key': TEST_API_KEY, 'content-type': 'application/json' },
+            payload: { entity_type: 'creator', entity_key: '@full_sweep_creator', sweep_mode: 'full_sweep' }
+          });
+          assert.equal(rPost.statusCode, 201);
+          assert.equal(rPost.json().fleet_dispatched, true);
+          assert.equal(stubInserts.length, 1);
+          assert.equal(dispatchCalls.length, 1);
+          assert.match(dispatchCalls[0].url, /\/actions\/workflows\/crawler-pipeline\.yml\/dispatches$/);
+          assert.deepEqual(dispatchCalls[0].body.inputs, {
+            target_account: 'full_sweep_creator',
+            crawl_mode: 'sharded_boards',
+            workspace_id: '1'
+          });
+
+          const rPatch = await withTokenApp.inject({
+            method: 'PATCH',
+            url: '/api/watchlist/55',
+            headers: { 'x-api-key': TEST_API_KEY, 'content-type': 'application/json' },
+            payload: { creator_tracking_mode: 'metrics_full_catalog', is_paused: false }
+          });
+          assert.equal(rPatch.statusCode, 200);
+          assert.equal(rPatch.json().fleet_dispatched, true);
+          assert.equal(rPatch.json().item.sweep_mode, 'full_sweep');
+          assert.equal(rPatch.json().item.creator_tracking_mode, 'metrics_full_catalog');
+          assert.equal(dispatchCalls.length, 2);
+
+          // Paused creator must NOT dispatch GitHub workflow
+          const rPaused = await withTokenApp.inject({
+            method: 'PATCH',
+            url: '/api/watchlist/55',
+            headers: { 'x-api-key': TEST_API_KEY, 'content-type': 'application/json' },
+            payload: { sweep_mode: 'full_sweep', is_paused: true }
+          });
+          assert.equal(rPaused.statusCode, 200);
+          assert.equal(rPaused.json().fleet_dispatched, false);
+          assert.equal(dispatchCalls.length, 2);
+        } finally {
+          await withTokenApp.close();
+        }
+      }
+    );
   });
 });

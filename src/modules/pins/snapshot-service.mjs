@@ -15,8 +15,9 @@ import { jsonbParam } from '../../db/client.mjs';
 
 /**
  * Verifies whether a pin belongs to the caller's workspace across all workspace-scoped
- * pin membership tables (campaign_tracked_pins, workspace_watchlist, newborn_candidates,
- * SERP keyword_folders, competitor_board_pins folders, campaign_pin_graph_seeds).
+ * pin membership tables (campaign_tracked_pins, workspace_watchlist, workspace_newborn_pins,
+ * workspace_creator_tracked_pins, SERP keyword_folders, competitor_board_pins folders,
+ * campaign_pin_graph_seeds, competitor_seed_pins).
  * Returns `{ owned: true, otherWorkspaceCount }` or throws HTTP 404 when foreign/unowned.
  */
 export async function assertPinInWorkspace(sql, pinId, workspaceId) {
@@ -41,9 +42,14 @@ export async function assertPinInWorkspace(sql, pinId, workspaceId) {
       FROM workspace_watchlist ww
       WHERE ww.entity_type = 'pin' AND ww.entity_key = ${cleanPinId}
       UNION
-      SELECT DISTINCT nc.workspace_id AS wid
-      FROM newborn_candidates nc
-      WHERE nc.pin_id = ${cleanPinId}
+      SELECT DISTINCT wnp.workspace_id AS wid
+      FROM workspace_newborn_pins wnp
+      WHERE wnp.pin_id = ${cleanPinId}
+      UNION
+      SELECT DISTINCT wctp.workspace_id AS wid
+      FROM workspace_creator_tracked_pins wctp
+      WHERE wctp.pin_id = ${cleanPinId}
+        AND wctp.is_active = TRUE
       UNION
       SELECT DISTINCT kf.workspace_id AS wid
       FROM keyword_serp_positions ksp
@@ -51,11 +57,25 @@ export async function assertPinInWorkspace(sql, pinId, workspaceId) {
       JOIN keyword_folders kf ON kf.id = kfi.folder_id
       WHERE ksp.pin_id = ${cleanPinId}
       UNION
+      SELECT 1 AS wid FROM keyword_serp_positions ksp_ug
+      WHERE ksp_ug.pin_id = ${cleanPinId}
+        AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi_any WHERE kfi_any.keyword_id = ksp_ug.keyword_id)
+      UNION
       SELECT DISTINCT kf.workspace_id AS wid
       FROM competitor_board_pins cbp
       JOIN folder_competitor_items fci ON fci.competitor_id = cbp.competitor_id
       JOIN keyword_folders kf ON kf.id = fci.folder_id
       WHERE cbp.pin_id = ${cleanPinId}
+      UNION
+      SELECT DISTINCT kf_src.workspace_id AS wid
+      FROM competitor_board_pins cbp_s JOIN competitor_profiles cp_s ON cp_s.id = cbp_s.competitor_id
+      JOIN keyword_folders kf_src ON kf_src.id = cp_s.source_folder_id
+      WHERE cbp_s.pin_id = ${cleanPinId}
+      UNION
+      SELECT DISTINCT ww_c.workspace_id AS wid
+      FROM competitor_board_pins cbp_w JOIN competitor_profiles cp_w ON cp_w.id = cbp_w.competitor_id
+      JOIN workspace_watchlist ww_c ON ww_c.entity_type = 'creator' AND LOWER(ww_c.entity_key) = LOWER(cp_w.username)
+      WHERE cbp_w.pin_id = ${cleanPinId}
       UNION
       SELECT DISTINCT cpgs.workspace_id AS wid
       FROM campaign_pin_graph_seeds cpgs
