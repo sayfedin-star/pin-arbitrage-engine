@@ -337,6 +337,12 @@ export async function getFolder(sql, folderId, { workspaceId = DEFAULT_WORKSPACE
         COALESCE(ec.discovered_creator_count, 0)::int AS discovered_creator_count
       FROM pin_counts pc
       FULL OUTER JOIN entity_counts ec ON ec.folder_id = pc.folder_id
+    ),
+    inbox_counts AS (
+      SELECT folder_id, COUNT(*)::int AS newborn_inbox_count
+      FROM workspace_newborn_pins
+      WHERE workspace_id = ${wid} AND folder_id = ${fid} AND stage = 'discovered'
+      GROUP BY folder_id
     )
     SELECT
       f.*,
@@ -351,13 +357,15 @@ export async function getFolder(sql, folderId, { workspaceId = DEFAULT_WORKSPACE
       COALESCE(cs.active_pins_count, 0) AS active_pins_count,
       COALESCE(cs.vault_pins_count, 0) AS vault_pins_count,
       COALESCE(cs.tracked_only_pins_count, 0) AS tracked_only_pins_count,
-      COALESCE(cs.discovered_creator_count, 0) AS discovered_creator_count
+      COALESCE(cs.discovered_creator_count, 0) AS discovered_creator_count,
+      COALESCE(ic.newborn_inbox_count, 0)::int AS newborn_inbox_count
     FROM keyword_folders f
     LEFT JOIN workspace_settings ws ON ws.workspace_id = f.workspace_id
     LEFT JOIN kw_counts kw ON kw.folder_id = f.id
     LEFT JOIN creator_counts cr ON cr.folder_id = f.id
     LEFT JOIN pinned_counts pd ON pd.folder_id = f.id
     LEFT JOIN combined_summary cs ON cs.folder_id = f.id
+    LEFT JOIN inbox_counts ic ON ic.folder_id = f.id
     WHERE f.id = ${fid} AND f.workspace_id = ${wid}
     LIMIT 1;
   `;
@@ -411,6 +419,7 @@ export async function getFolder(sql, folderId, { workspaceId = DEFAULT_WORKSPACE
     vault_pins_count: Number(folder.vault_pins_count || 0),
     tracked_only_pins_count: Number(folder.tracked_only_pins_count || 0),
     discovered_creator_count: Number(folder.discovered_creator_count || 0),
+    newborn_inbox_count: Number(folder.newborn_inbox_count || 0),
     item_count: resolvedCount,
     items: safeItems
   };

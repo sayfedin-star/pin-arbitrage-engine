@@ -1,0 +1,313 @@
+/**
+ * Pin Arbitrage Engine — Shared Formatters, L0-Parity Entity Decoder & Pin Image Ladder
+ * (`public/shell/pae-sanitize.js`)
+ *
+ * Standalone browser script concatenated into `/pae-shell.js` by `src/ui/shell-asset.mjs`.
+ */
+(function initPaeSanitize(globalScope) {
+  'use strict';
+
+  var win = typeof globalScope !== 'undefined' ? globalScope : (typeof window !== 'undefined' ? window : null);
+  if (!win) return;
+
+  var HTML_NAMED_ENTITIES = {
+    amp: '&',
+    lt: '<',
+    gt: '>',
+    quot: '"',
+    apos: "'",
+    nbsp: ' ',
+    rsquo: '\u2019',
+    lsquo: '\u2018',
+    rdquo: '\u201D',
+    ldquo: '\u201C',
+    ndash: '\u2013',
+    mdash: '\u2014',
+    hellip: '\u2026',
+    copy: '\u00A9',
+    reg: '\u00AE',
+    trade: '\u2122'
+  };
+
+  function toSafePrimitiveString(value) {
+    if (typeof value === 'string') return value;
+    if (typeof value === 'number' || typeof value === 'boolean' || typeof value === 'bigint') return String(value);
+    return '';
+  }
+
+  function escapeHtml(str) {
+    return toSafePrimitiveString(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  // Single-pass HTML entity decoder in strict parity with src/domain/normalizers.mjs (L0).
+  function decodeHtmlEntities(raw) {
+    var str = toSafePrimitiveString(raw);
+    if (!str || str.indexOf('&') === -1) return str;
+    return str.replace(/&(?:#(\d+)|#x([0-9a-fA-F]+)|([a-zA-Z]+));/g, function(match, dec, hex, named) {
+      if (dec !== undefined) {
+        var cpDec = parseInt(dec, 10);
+        if (Number.isInteger(cpDec) && cpDec > 0 && cpDec <= 0x10FFFF && !(cpDec >= 0xD800 && cpDec <= 0xDFFF)) {
+          try { return String.fromCodePoint(cpDec); } catch (_) { return match; }
+        }
+        return match;
+      }
+      if (hex !== undefined) {
+        var cpHex = parseInt(hex, 16);
+        if (Number.isInteger(cpHex) && cpHex > 0 && cpHex <= 0x10FFFF && !(cpHex >= 0xD800 && cpHex <= 0xDFFF)) {
+          try { return String.fromCodePoint(cpHex); } catch (_) { return match; }
+        }
+        return match;
+      }
+      if (named !== undefined) {
+        var lower = named.toLowerCase();
+        if (Object.prototype.hasOwnProperty.call(HTML_NAMED_ENTITIES, lower)) {
+          return HTML_NAMED_ENTITIES[lower];
+        }
+      }
+      return match;
+    });
+  }
+
+  function safeUrl(url) {
+    if (!url || typeof url !== 'string') return '#';
+    var trimmed = url.replace(/[\u0000-\u001F\u007F]/g, '').trim().replace(/'/g, '%27');
+    if (!trimmed || /["<>]/.test(trimmed)) return '#';
+    if (trimmed.indexOf('//') === 0 || trimmed.indexOf('/\\') === 0) return '#';
+    if (trimmed.indexOf('/') === 0) return trimmed;
+    if (/^https?:\/\//i.test(trimmed)) {
+      if (typeof URL === 'function') {
+        try {
+          var parsed = new URL(trimmed);
+          if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+            return trimmed;
+          }
+          return '#';
+        } catch (_) {
+          return '#';
+        }
+      }
+      if (/^https?:\/\/[^/\s"<>]+/i.test(trimmed)) {
+        return trimmed;
+      }
+    }
+    return '#';
+  }
+
+  function safeColor(color, fallback) {
+    var rawFb = typeof fallback === 'string' ? fallback.trim() : '';
+    var fb = /^#[0-9a-fA-F]{6}$/.test(rawFb)
+      ? rawFb
+      : (/^#[0-9a-fA-F]{3}$/.test(rawFb)
+        ? ('#' + rawFb[1] + rawFb[1] + rawFb[2] + rawFb[2] + rawFb[3] + rawFb[3])
+        : '#cbd5e1');
+    if (!color || typeof color !== 'string') return fb;
+    var s = color.trim();
+    if (/^#[0-9a-fA-F]{6}$/.test(s)) return s;
+    if (/^#[0-9a-fA-F]{3}$/.test(s)) {
+      return '#' + s[1] + s[1] + s[2] + s[2] + s[3] + s[3];
+    }
+    return fb;
+  }
+
+  function sanitizeCsvCell(val) {
+    var str = String(val == null ? '' : val);
+    var code = str.charCodeAt(0);
+    if (code === 61 || code === 43 || code === 45 || code === 64 || code === 9 || code === 10 || code === 13) {
+      str = "'" + str;
+    }
+    return '"' + str.replace(/"/g, '""') + '"';
+  }
+
+  function formatNumber(val, options) {
+    if (val === null || val === undefined || val === '') return '—';
+    if (typeof val === 'object' && val !== null) {
+      val = val.saves != null ? val.saves : (val.count != null ? val.count : (val.value != null ? val.value : (val.number != null ? val.number : null)));
+      if (val === null || val === undefined) return '—';
+    }
+    var num = Number(val);
+    if (!Number.isFinite(num)) return '—';
+    if (options && options.compact) {
+      var abs = Math.abs(num);
+      var sign = num < 0 ? '-' : '';
+      var dec = options.decimals !== undefined ? options.decimals : 1;
+      if (abs >= 1000000000) return sign + (abs / 1000000000).toFixed(dec).replace(/\.0+$/, '') + 'B';
+      if (abs >= 1000000) return sign + (abs / 1000000).toFixed(dec).replace(/\.0+$/, '') + 'M';
+      if (abs >= 1000) return sign + (abs / 1000).toFixed(dec).replace(/\.0+$/, '') + 'K';
+      return sign + Math.round(abs).toLocaleString('en-US');
+    }
+    return Math.round(num).toLocaleString('en-US');
+  }
+
+  function formatUniversalAge(daysOrDate) {
+    if (daysOrDate === null || daysOrDate === undefined || daysOrDate === '') return '—';
+    var days = null;
+    if (typeof daysOrDate === 'number') {
+      days = daysOrDate;
+    } else if (typeof daysOrDate === 'string' && /^-?\d+(\.\d+)?$/.test(daysOrDate.trim())) {
+      days = Number(daysOrDate);
+    } else {
+      var t = new Date(daysOrDate).getTime();
+      if (!Number.isNaN(t)) {
+        days = Math.max(0, Math.floor((Date.now() - t) / 86400000));
+      }
+    }
+    if (days === null || !Number.isFinite(days)) return '—';
+    if (days < 0) days = 0;
+    if (days >= 365) return (days / 365.25).toFixed(1) + 'y';
+    return Math.round(days) + 'd';
+  }
+
+  function formatVelocity(vel, suffix) {
+    var sfx = suffix || '/d';
+    if (vel === null || vel === undefined || vel === '') return '—';
+    var num = Number(vel);
+    if (!Number.isFinite(num)) return '—';
+    if (num === 0) return '0' + sfx;
+    var fmt = Number.isInteger(num) ? num : num.toFixed(1);
+    return (num > 0 ? ('+' + fmt) : String(fmt)) + sfx;
+  }
+
+  function formatPinMethod(pinOrMethod) {
+    var m = '';
+    if (typeof pinOrMethod === 'string') {
+      m = pinOrMethod;
+    } else if (pinOrMethod && typeof pinOrMethod === 'object') {
+      m = pinOrMethod.creation_method ||
+        (pinOrMethod.metadata && (pinOrMethod.metadata.creation_method || pinOrMethod.metadata.method)) ||
+        (pinOrMethod.is_video ? 'video' : (pinOrMethod.is_product ? 'product' : 'standard'));
+    }
+    m = String(m || '').toLowerCase().trim();
+    if (m.indexOf('carousel') !== -1) return 'Carousel';
+    if (m.indexOf('video') !== -1) return 'Video';
+    if (m.indexOf('idea') !== -1 || m.indexOf('story') !== -1) return 'Idea';
+    if (m.indexOf('product') !== -1 || m.indexOf('shopping') !== -1) return 'Product';
+    return 'Standard';
+  }
+
+  function getPinMethodBadgeClass() {
+    return 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700';
+  }
+
+  function formatDate(date) {
+    if (!date) return '—';
+    try {
+      var d = new Date(date);
+      if (Number.isNaN(d.getTime())) return String(date).slice(0, 10);
+      return d.toISOString().slice(0, 10);
+    } catch (_) {
+      return String(date).slice(0, 10);
+    }
+  }
+
+  var SVG_PLACEHOLDER = 'data:image/svg+xml;utf8,<svg xmlns=%22http://www.w3.org/2000/svg%22 width=%2260%22 height=%2290%22 viewBox=%220 0 60 90%22><rect width=%2260%22 height=%2290%22 rx=%224%22 fill=%22%231e293b%22/><text x=%2250%25%22 y=%2250%25%22 dominant-baseline=%22middle%22 text-anchor=%22middle%22 fill=%22%2394a3b8%22 font-family=%22monospace%22 font-size=%2210%22>PIN</text></svg>';
+  var PIN_IMG_LADDER_DOWN = ['/1200x/', '/736x/', '/564x/', '/474x/', '/originals/'];
+  var PIN_IMG_LADDER_UP = ['/236x/', '/474x/', '/736x/', '/originals/'];
+
+  function resolvePinImageUrl(url, tier) {
+    var targetTier = tier || '236x';
+    if (!url || typeof url !== 'string') return SVG_PLACEHOLDER;
+    var safe = safeUrl(url);
+    if (!safe || safe === '#') return SVG_PLACEHOLDER;
+    if (safe.indexOf('pinimg.com') === -1) return safe;
+    return safe.replace(/\/(236x|474x|564x|736x|1200x|originals)\//, '/' + targetTier + '/');
+  }
+
+  function resolveHdImageUrl(url) {
+    if (!url || typeof url !== 'string') return '';
+    var safe = safeUrl(url);
+    if (!safe || safe === '#') return '';
+    return safe.replace(/\/(236x|474x|564x|736x)\//, '/1200x/');
+  }
+
+  function resolveLosslessImageUrl(url) {
+    if (!url || typeof url !== 'string') return '';
+    var safe = safeUrl(url);
+    if (!safe || safe === '#') return '';
+    return safe.replace(/\/(236x|474x|564x|736x|1200x)\//, '/originals/');
+  }
+
+  function handlePinImgError(img) {
+    if (!img) return;
+    var currentSrc = String(img.src || '');
+    if (!img._paeTriedUrls) img._paeTriedUrls = {};
+    if (currentSrc) img._paeTriedUrls[currentSrc] = true;
+    img._errStep = (img._errStep || 0) + 1;
+    if (img.dataset) img.dataset.paeImgFallbackStep = String(img._errStep);
+
+    if (img._errStep > 5 || currentSrc.indexOf('pinimg.com') === -1 || currentSrc === SVG_PLACEHOLDER) {
+      img.onerror = null;
+      img.src = SVG_PLACEHOLDER;
+      return;
+    }
+
+    var ladder = (currentSrc.indexOf('/236x/') !== -1 || currentSrc.indexOf('/474x/') !== -1)
+      ? PIN_IMG_LADDER_UP
+      : PIN_IMG_LADDER_DOWN;
+    var curIdx = -1;
+    for (var i = 0; i < ladder.length; i++) {
+      if (currentSrc.indexOf(ladder[i]) !== -1) {
+        curIdx = i;
+        break;
+      }
+    }
+
+    if (curIdx !== -1) {
+      for (var j = curIdx + 1; j < ladder.length; j++) {
+        var candidate = currentSrc.replace(ladder[curIdx], ladder[j]);
+        if (candidate !== currentSrc && !img._paeTriedUrls[candidate]) {
+          img._paeTriedUrls[candidate] = true;
+          img.src = candidate;
+          return;
+        }
+      }
+    }
+
+    img.onerror = null;
+    img.src = SVG_PLACEHOLDER;
+  }
+
+  var sharedFormatters = {
+    escapeHtml: escapeHtml,
+    decodeHtmlEntities: decodeHtmlEntities,
+    safeUrl: safeUrl,
+    safeColor: safeColor,
+    sanitizeCsvCell: sanitizeCsvCell,
+    formatNumber: formatNumber,
+    formatUniversalAge: formatUniversalAge,
+    formatAge: formatUniversalAge,
+    formatVelocity: formatVelocity,
+    formatPinMethod: formatPinMethod,
+    getPinMethodBadgeClass: getPinMethodBadgeClass,
+    formatDate: formatDate
+  };
+
+  win.PAEFormatters = Object.assign({}, win.PAEFormatters || {}, sharedFormatters);
+  win.PAE = Object.assign({}, win.PAE || {}, sharedFormatters, {
+    resolvePinImageUrl: resolvePinImageUrl,
+    resolveHdImageUrl: resolveHdImageUrl,
+    resolveLosslessImageUrl: resolveLosslessImageUrl,
+    handlePinImgError: handlePinImgError
+  });
+
+  if (!win.paeSafeUrl) win.paeSafeUrl = safeUrl;
+  if (!win.safeUrl) win.safeUrl = safeUrl;
+  if (!win.escapeHtml) win.escapeHtml = escapeHtml;
+  if (!win.safeColor) win.safeColor = safeColor;
+  if (!win.sanitizeCsvCell) win.sanitizeCsvCell = sanitizeCsvCell;
+  if (!win.formatNumber) win.formatNumber = formatNumber;
+  if (!win.formatUniversalAge) win.formatUniversalAge = formatUniversalAge;
+  if (!win.formatAge) win.formatAge = formatUniversalAge;
+  if (!win.formatVelocity) win.formatVelocity = formatVelocity;
+  if (!win.formatPinMethod) win.formatPinMethod = formatPinMethod;
+  if (!win.getPinMethodBadgeClass) win.getPinMethodBadgeClass = getPinMethodBadgeClass;
+  if (!win.formatDate) win.formatDate = formatDate;
+  if (!win.resolvePinImageUrl) win.resolvePinImageUrl = resolvePinImageUrl;
+  if (!win.resolveHdImageUrl) win.resolveHdImageUrl = resolveHdImageUrl;
+  if (!win.resolveLosslessImageUrl) win.resolveLosslessImageUrl = resolveLosslessImageUrl;
+  if (!win.handlePinImgError) win.handlePinImgError = handlePinImgError;
+})(typeof globalThis !== 'undefined' ? globalThis : (typeof window !== 'undefined' ? window : this));

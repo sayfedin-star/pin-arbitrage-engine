@@ -16,7 +16,7 @@ import { PAE_SHELL_BUF, PAE_SHELL_ETAG, PAE_SHELL_VERSION } from '../ui/shell-as
 import { getClientJsAsset } from '../ui/client-assets.mjs';
 
 const CLIENT_JS_FILE_RE = /^([a-z0-9-]+)\.js$/i;
-const FAVICON_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><text y=".9em" font-size="90">📌</text></svg>';
+const FAVICON_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#0f172a"/><circle cx="16" cy="13" r="4.5" fill="none" stroke="#ffffff" stroke-width="2.2"/><path d="M16 17.5V25M12 21h8" stroke="#94a3b8" stroke-width="2" stroke-linecap="round"/></svg>';
 const STATIC_ASSET_REGEX = /\.(?:ico|png|jpe?g|gif|svg|webp|css|js|map|woff2?|ttf|xml|txt|json)$/i;
 const VALID_HANDLE_RE = /^@?[a-z0-9._-]{1,64}$/i;
 const VALID_BOARD_RE = /^[a-z0-9._~%-]{1,120}$/i;
@@ -205,7 +205,7 @@ export async function pagesRoutesPlugin(app, options = {}) {
     const cleanPinId = String(request.params?.pin_id || '').trim();
     if (!cleanPinId || !isValidPinId(cleanPinId)) {
       return jsonResponse(
-        { success: false, error: 'INVALID_PIN_ID', message: 'Pin ID is required (numeric Snowflake, 10-30 digits)' },
+        { success: false, error: 'INVALID_PIN_ID', message: 'Pin ID is required (numeric ID, 10-30 digits)' },
         400,
         0,
         null,
@@ -285,6 +285,12 @@ export async function pagesRoutesPlugin(app, options = {}) {
       return sendHtmlPage(request, reply, async () => {
         const { getDomainsPageHtml } = await import('../ui/domains/index.mjs');
         return getDomainsPageHtml('', folderId);
+      });
+    }
+    if (room === 'inbox') {
+      return sendHtmlPage(request, reply, async () => {
+        const { getCampaignFoldersPageHtml } = await import('../ui/folders/index.mjs');
+        return getCampaignFoldersPageHtml(folderId, 'inbox');
       });
     }
     if (room === 'settings') {

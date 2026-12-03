@@ -98,6 +98,23 @@ function resolveEnabledOverride(raw) {
   return null;
 }
 
+function buildIntakeSurfaceOverrides(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const isOn = (v, def = true) => (v === undefined ? def : (typeof v === 'object' && v !== null ? v.enabled !== false : v !== false));
+  const boardsOn = isOn(raw.boards, true);
+  const relRaw = raw.related_pins !== undefined ? raw.related_pins : raw.related;
+  const homeRaw = raw.home_feed;
+  const homeOn = typeof homeRaw === 'object' && homeRaw !== null ? homeRaw.enabled === true : homeRaw === true;
+  return {
+    pin_serp_capsules: { enabled: isOn(raw.search, true) },
+    ideas_feeds: { enabled: isOn(raw.idea_page, true) },
+    fresh_boards: { enabled: boardsOn },
+    board_more_ideas: { enabled: boardsOn },
+    related_pin_snowball: { enabled: isOn(relRaw, true) },
+    home_feed: { enabled: homeOn }
+  };
+}
+
 /**
  * Executes modular keyword intake for a workspace / campaign folder.
  */
@@ -406,6 +423,12 @@ export async function runModularKeywordIntake(sql, options = {}) {
   }
 
   let newbornRun = null;
+  const intakeSurfaces = buildIntakeSurfaceOverrides(options.surfaces || options.paths);
+  const newbornOverrides = {
+    pin_graph_rules: mergedPinGraphRules,
+    enable_related_pins: Boolean(relatedPinsStatus.enabled),
+    ...(intakeSurfaces ? { discovery: { surfaces: intakeSurfaces } } : {})
+  };
   if (runNewborn && registeredKeywords.length > 0) {
     if (folderRow && isNewbornFolderPaused(folderRow) && !options.force) {
       const nbReason = folderRow.newborn_crawl_enabled === false ? 'CAMPAIGN_NEWBORN_CRAWL_DISABLED' : 'FOLDER_CRAWLING_PAUSED';
@@ -417,10 +440,7 @@ export async function runModularKeywordIntake(sql, options = {}) {
           seedQueries: cleanKeywords,
           folderId,
           workspaceId: wid,
-          settingsOverrides: {
-            pin_graph_rules: mergedPinGraphRules,
-            enable_related_pins: Boolean(relatedPinsStatus.enabled)
-          },
+          settingsOverrides: newbornOverrides,
           env: options.env || null
         });
       } catch (err) {
@@ -434,6 +454,7 @@ export async function runModularKeywordIntake(sql, options = {}) {
           seedQueries: cleanKeywords,
           enableRelatedPins: Boolean(relatedPinsStatus.enabled),
           pinGraphRules: mergedPinGraphRules,
+          settingsOverrides: newbornOverrides,
           env: options.env || null,
           ctx: options.ctx || null
         });

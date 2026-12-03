@@ -1,0 +1,254 @@
+/**
+ * tests/helpers/ui-shells-studios-vm-tests.mjs
+ *
+ * Extracted VM runtime behavioral tests for `keywords`, `folders`, `newborn`,
+ * `domains`, `pin-details`, `watchlist`, and `settings` client bundles.
+ * Zero filesystem reads (`node:fs` strictly absent).
+ */
+
+import assert from 'node:assert/strict';
+import vm from 'node:vm';
+
+import { getClientJsAsset } from '../../src/ui/client-assets.mjs';
+import { getKeywordsPageHtml } from '../../src/ui/keywords/index.mjs';
+import { getDomainsPageHtml } from '../../src/ui/domains/index.mjs';
+
+export async function runRemainingStudiosVmTests(shellWin) {
+  // 5. keywords
+  const kwHtml = getKeywordsPageHtml('', '', '42"><script>alert(1)</script>');
+  assert.equal(kwHtml.includes('<script>alert(1)</script>'), false);
+  const createdAnchors = [];
+  const mockKwFetch = async (url) => {
+    if (String(url).includes('/api/folders')) return { ok: true, json: async () => ({ folders: [{ id: 13, name: 'Folder 13' }] }) };
+    return { ok: true, json: async () => ({ keywords: [], settings: { max_serp_pins: 50 } }) };
+  };
+  const kwCtx = vm.createContext({
+    URL,
+    localStorage: { getItem: () => null },
+    window: {
+      location: { pathname: '/keywords', search: '?folder_id=999', href: 'https://app.hymum.com/keywords?folder_id=999' },
+      history: { replaceState: () => {}, pushState: () => {} },
+      apiFetch: mockKwFetch,
+      safeApiFetch: mockKwFetch,
+      PAE: shellWin.PAE,
+      PAEFormatters: shellWin.PAEFormatters,
+      addEventListener: () => {}
+    },
+    document: {
+      addEventListener: () => {},
+      querySelector: () => null,
+      createElement: () => {
+        const el = { href: '', rel: '', target: '', download: '', click: () => {} };
+        createdAnchors.push(el);
+        return el;
+      },
+      body: { appendChild: () => {}, removeChild: () => {} }
+    },
+    URLSearchParams,
+    setTimeout,
+    clearTimeout,
+    console
+  });
+  kwCtx.window.window = kwCtx.window;
+  new vm.Script(getClientJsAsset('keywords').code).runInContext(kwCtx);
+  const kwApp = kwCtx.keywordStudio();
+  assert.equal(kwApp.settingsApplyGlobal, false);
+  kwApp.activeFolderId = 999;
+  await kwApp.fetchFolders();
+  assert.equal(kwApp.activeFolder, null);
+  await kwApp.downloadHdAsset('javascript:alert(1)', '12345');
+  assert.equal(createdAnchors.length, 0);
+  await kwApp.downloadHdAsset('https://i.pinimg.com/736x/aa/bb/cc.jpg', '12345');
+  assert.equal(createdAnchors.length, 1);
+  assert.equal(createdAnchors[0].href, 'https://i.pinimg.com/originals/aa/bb/cc.jpg');
+  assert.equal(createdAnchors[0].rel, 'noopener noreferrer');
+
+  // 6. folders
+  const fldCtx = vm.createContext({
+    window: { location: { pathname: '/folders/13', search: '', href: 'https://app.hymum.com/folders/13' }, history: { replaceState: () => {}, pushState: () => {} }, addEventListener: () => {} },
+    document: { addEventListener: () => {}, querySelector: () => null },
+    URLSearchParams,
+    setTimeout,
+    clearTimeout,
+    console
+  });
+  fldCtx.window.window = fldCtx.window;
+  new vm.Script(getClientJsAsset('folders').code).runInContext(fldCtx);
+  const fldApp = fldCtx.foldersApp('13', 'overview');
+  fldApp.crossoverData = {
+    all_pins: [
+      { pin_id: '1001', has_active_rank: true, has_vault_rank: false, is_tracked_pin: true, save_count: 500, repin_count: 100 },
+      { pin_id: '1002', has_active_rank: false, has_vault_rank: true, is_tracked_pin: false, save_count: 300, repin_count: 50 },
+      { pin_id: '1003', has_active_rank: false, has_vault_rank: false, is_tracked_pin: true, save_count: 800, repin_count: 240 }
+    ]
+  };
+  fldApp.scopeFilter = 'tracked_only';
+  assert.deepEqual(fldApp.filteredPinsList().map((p) => p.pin_id), ['1003']);
+
+  // 7. newborn
+  const nbSandbox = {
+    URL,
+    window: { localStorage: { getItem: () => 'secret-admin-key-from-storage' }, PAEFormatters: shellWin.PAEFormatters }
+  };
+  nbSandbox.globalThis = nbSandbox;
+  new vm.Script(getClientJsAsset('newborn').code).runInNewContext(nbSandbox);
+  const nbApp = nbSandbox.newbornStudioApp();
+  assert.equal(nbApp.getAuthHeaders()['x-api-key'], undefined);
+  assert.equal(nbApp.formatBoardUrl('javascript:alert(1)'), '');
+  assert.equal(nbApp.formatBoardUrl('//evil.com/board'), '');
+  assert.equal(nbApp.formatBoardUrl("/chef's-kitchen/dinner's-ready/"), 'https://www.pinterest.com/chef%27s-kitchen/dinner%27s-ready/');
+  assert.equal(nbApp.safeColor('red;url(x)', '#6366f1'), '#6366f1');
+
+  // 8. domains
+  assert.ok(getDomainsPageHtml('Uploaded by user').includes("domainsApp('uploaded by user')"));
+  const domWin = { location: { origin: 'http://localhost:3000', pathname: '/domains', search: '' }, addEventListener: () => {}, PAE: shellWin.PAE, PAEFormatters: shellWin.PAEFormatters };
+  const domCtx = { window: domWin, globalThis: domWin, document: { addEventListener: () => {} }, localStorage: { getItem: () => null, setItem: () => {} }, AbortController, URLSearchParams };
+  vm.createContext(domCtx);
+  vm.runInContext(getClientJsAsset('domains').code, domCtx);
+  const domApp = vm.runInContext('domainsApp()', domCtx);
+  domApp.dossierData = {
+    accounts: [
+      { username: 'a1', role: 'primary_publisher', role_label: 'Official', sister_domains: [] },
+      { username: 'a2', role: 'curator', role_label: 'Community', sister_domains: [] }
+    ]
+  };
+  domApp.dossierSearch = 'primary_publisher';
+  assert.deepEqual(Array.from(domApp.filteredDossierAccounts(), (a) => a.username), ['a1']);
+
+  // 9. pin-details
+  const pinDetStorage = new Map();
+  const pinDetCtx = vm.createContext({
+    window: { location: { pathname: '/pin/123456789012345', search: '' }, PAE: shellWin.PAE, PAEFormatters: shellWin.PAEFormatters },
+    localStorage: { getItem: (k) => pinDetStorage.get(k) ?? null, setItem: (k, v) => pinDetStorage.set(k, String(v)) },
+    URLSearchParams
+  });
+  pinDetCtx.window.window = pinDetCtx.window;
+  new vm.Script(getClientJsAsset('pin-details').code).runInContext(pinDetCtx);
+  const pinDetApp = pinDetCtx.pinDetailApp('123456789012345');
+  assert.equal(pinDetApp.pinId, '123456789012345');
+  assert.equal(pinDetApp.isSidebarCollapsed, false);
+  pinDetApp.toggleSidebar();
+  assert.equal(pinDetApp.isSidebarCollapsed, true);
+  assert.equal(pinDetStorage.get('pae_sidebar_collapsed'), 'true');
+
+  // 10. watchlist
+  const wlWin = { location: { origin: 'http://localhost:3000', pathname: '/watchlist', search: '' }, PAE: shellWin.PAE, PAEFormatters: shellWin.PAEFormatters };
+  const wlCtx = { window: wlWin, globalThis: wlWin, document: { documentElement: { classList: { contains: () => false } } }, localStorage: { getItem: () => null }, URLSearchParams };
+  vm.createContext(wlCtx);
+  vm.runInContext(getClientJsAsset('watchlist').code, wlCtx);
+  const wlApp = wlWin.watchlistApp();
+  assert.equal(wlApp.formatCatalogAge(null), '—');
+  wlApp.catalogPins = [
+    { pin_id: 'p_null_age', saves: 100, delta_saves_24h: 5, age_days: null },
+    { pin_id: 'p_young', saves: 100, delta_saves_24h: 50, age_days: 3 },
+    { pin_id: 'p_old', saves: 100, delta_saves_24h: 20, age_days: 40 }
+  ];
+  wlApp.pinSortBy = 'newest';
+  assert.deepEqual(Array.from(wlApp.filteredCatalogPins, (p) => p.pin_id), ['p_young', 'p_old', 'p_null_age']);
+  wlApp.pinSortBy = 'velocity_desc';
+  assert.deepEqual(Array.from(wlApp.filteredCatalogPins, (p) => p.pin_id), ['p_young', 'p_old', 'p_null_age']);
+
+  // 11. settings (5-state cookieHealth + POST /api/workspaces/cookie/test + rule profile preservation)
+  const sentRuleBodies = [];
+  const cookieTestCalls = [];
+  let mockCookieGetPayload = {
+    success: true,
+    has_cookie: false,
+    misconfigured: true,
+    cookie_health: 'decrypt_failed',
+    cookie_checked_at: '2026-12-01T09:00:00Z',
+    cookie_last_error: 'SECRET_DECRYPT_FAILED'
+  };
+  let mockCookieTestPayload = {
+    success: true,
+    workspace_id: 1,
+    has_cookie: true,
+    cookie_health: 'valid',
+    cookie_checked_at: '2026-12-01T12:00:00Z',
+    cookie_last_error: null
+  };
+  const setWin = {
+    PAE: shellWin.PAE,
+    apiFetch: async (url, opts) => {
+      const u = String(url);
+      const m = String(opts?.method || 'GET').toUpperCase();
+      if (u.startsWith('/api/newborn/rules/') && m === 'PUT') {
+        sentRuleBodies.push(JSON.parse(opts.body));
+        return new Response(JSON.stringify({ success: true }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (u === '/api/workspaces/settings' && m === 'GET') {
+        return new Response(JSON.stringify({
+          success: true,
+          workspace_id: 1,
+          settings: { has_cookie: true, max_pin_age_days: 30, min_repin_count: 20 }
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (u === '/api/workspaces/cookie' && m === 'GET') {
+        return new Response(JSON.stringify(mockCookieGetPayload), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (u === '/api/workspaces/cookie/test' && m === 'POST') {
+        cookieTestCalls.push({ url: u, method: m });
+        return new Response(JSON.stringify(mockCookieTestPayload), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      return new Response(JSON.stringify({ success: true, settings: {}, profiles: [] }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+  };
+  const setCtx = { window: setWin, globalThis: setWin, document: { documentElement: { classList: { contains: () => false } } }, localStorage: { getItem: () => null }, setTimeout, clearTimeout };
+  vm.createContext(setCtx);
+  vm.runInContext(getClientJsAsset('settings').code, setCtx);
+  const setApp = setWin.settingsApp();
+  setApp.$nextTick = () => {};
+
+  await setApp.loadAll();
+  assert.equal(setApp.cookieHealth, 'decrypt_failed');
+  assert.equal(setApp.hasCookie, false);
+  assert.equal(setApp.cookieLastError, 'SECRET_DECRYPT_FAILED');
+
+  mockCookieGetPayload = {
+    success: true,
+    has_cookie: false,
+    misconfigured: false,
+    cookie_health: 'expired',
+    cookie_checked_at: '2026-12-01T10:00:00Z',
+    cookie_last_error: 'SESSION_EXPIRED'
+  };
+  await setApp.loadAll();
+  assert.equal(setApp.cookieHealth, 'expired');
+  assert.equal(setApp.hasCookie, false);
+  assert.equal(setApp.cookieLastError, 'SESSION_EXPIRED');
+
+  await setApp.testZoneACookie();
+  assert.equal(cookieTestCalls.length, 1);
+  assert.equal(setApp.cookieHealth, 'valid');
+  assert.equal(setApp.hasCookie, true);
+  assert.equal(setApp.isTestingCookie, false);
+
+  mockCookieTestPayload = {
+    success: true,
+    workspace_id: 1,
+    has_cookie: false,
+    cookie_health: 'expired',
+    cookie_checked_at: '2026-12-01T12:05:00Z',
+    cookie_last_error: 'SESSION_EXPIRED'
+  };
+  await setApp.testZoneACookie();
+  assert.equal(cookieTestCalls.length, 2);
+  assert.equal(setApp.cookieHealth, 'expired');
+  assert.equal(setApp.hasCookie, false);
+
+  setApp.editRuleProfile({
+    id: 9,
+    name: 'Fast Winners',
+    description: 'desc',
+    is_default: false,
+    qualification_config: { max_age_days: 14, age_window_preset: '14d', min_repin_count: 25, resolve_root_pin: true, custom_flag: 'preserve_me' }
+  });
+  setApp.ruleForm.max_age_days = 21;
+  await setApp.submitRuleProfile();
+  assert.equal(sentRuleBodies.length, 1);
+  assert.equal(sentRuleBodies[0].qualification_config.max_age_days, 21);
+  assert.equal(sentRuleBodies[0].qualification_config.max_pin_age_days, 21);
+  assert.equal(sentRuleBodies[0].qualification_config.age_window_preset, undefined, 'Editing max_age_days must drop stale age_window_preset');
+  assert.equal(sentRuleBodies[0].qualification_config.resolve_root_pin, true);
+  assert.equal(sentRuleBodies[0].qualification_config.custom_flag, 'preserve_me');
+}

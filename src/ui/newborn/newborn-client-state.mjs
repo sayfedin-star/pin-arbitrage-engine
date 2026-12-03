@@ -1,0 +1,387 @@
+/**
+ * src/ui/newborn/newborn-client-state.mjs
+ *
+ * Initial state, lifecycle, workspace `/settings` SSOT synchronization,
+ * and 1-click `Related Auto-Trigger` toggle for Discovery Studio.
+ */
+
+export function getNewbornClientStateJs() {
+  return `
+        scopedFolderId: scopedFolderId || '',
+        activeFolder: null,
+        isSidebarCollapsed: false,
+        isMobileMenuOpen: false,
+        isDark: false,
+        activeView: resolveTab(initialMode, Boolean(scopedFolderId)),
+        isLoading: false,
+
+        // Unified Omnibar & Workspace SSOT
+        huntInput: '',
+        selectedCountry: 'US',
+        supportedCountries: [
+          { code: 'US', label: 'United States (US)' },
+          { code: 'GB', label: 'United Kingdom (GB)' },
+          { code: 'CA', label: 'Canada (CA)' },
+          { code: 'AU', label: 'Australia (AU)' },
+          { code: 'DE', label: 'Germany (DE)' },
+          { code: 'FR', label: 'France (FR)' }
+        ],
+        l1InterestsCatalog: [],
+        isSubmittingHunt: false,
+        ideaPageInfo: null,
+        isLookingUpIdeaPage: false,
+        _ideaLookupSeq: 0,
+
+        workspaceSettings: null,
+        cookieStatus: { has_cookie: true },
+        relatedAutoTriggerEnabled: false,
+        isTogglingRelatedAutoTrigger: false,
+        capsuleMode: 'smart_compound',
+
+        // Surface selection dock (hydrated from /api/workspaces/settings extraction_targets)
+        huntPaths: {
+          search: { enabled: true, target_pins: 500 },
+          boards: { enabled: true, max_boards: 10, target_pins_per_board: 100 },
+          idea_page: { enabled: true, target_pins: 250 },
+          related: { enabled: true, target_pins: 300 },
+          home_feed: { enabled: false, target_pins: 250 }
+        },
+
+        // Tab 1: Trends Explorer
+        trendsQuery: '',
+        trendsResult: null,
+        isLoadingTrends: false,
+        trendsFeedType: 'growing',
+        trendsFeedInterest: 'all',
+        trendsFeedItems: [],
+        isRefreshingTrendsFeed: false,
+
+        // Tab 2: 4-Source Cluster Builder & Basket
+        clusterForm: {
+          seed_keyword: '',
+          l1_interest: 'all',
+          exclude_terms: ''
+        },
+        activeCluster: null,
+        recentClusters: [],
+        selectedClusterKeywords: [],
+        clusterFilters: {
+          q: '',
+          source: 'all',
+          taxonomyOnly: false,
+          minVolume: 0,
+          sort: 'score'
+        },
+        isBuildingCluster: false,
+        isEnrichingCluster: false,
+        enrichStopRequested: false,
+        enrichProgressDone: 0,
+        enrichProgressTotal: 0,
+        isLaunchingClusterHunt: false,
+        clusterBasket: [],
+        basketCampaignModalOpen: false,
+        isSubmittingBasketCampaign: false,
+        basketCampaignForm: {
+          mode: 'new',
+          newName: '',
+          existingFolderId: '',
+          serpTopN: 20,
+          trackTopNDaily: true
+        },
+
+        // Tab 3: Golden Pins Results & Modals
+        overview: null,
+        candidates: [],
+        candidatesTotal: 0,
+        candidatesPageSize: 100,
+        candidatesOffset: 0,
+        isExportingCsv: false,
+        selectedPinIds: [],
+        filters: {
+          linkFilter: 'all',
+          linklessOnly: false,
+          surface: '',
+          repinFilter: '',
+          annotation: '',
+          search: '',
+          sort: 'repins'
+        },
+        expandedPinAnnotations: {},
+        pullingAccountPins: {},
+        isPullingBulkAccounts: false,
+        dossierOpen: false,
+        dossierData: null,
+        isLoadingDossier: false,
+        promoteModalOpen: false,
+        promotePinIds: [],
+        isPromoting: false,
+        promoteForm: {
+          promoteToDailySsot: true,
+          promoteKeyword: false,
+          folderId: ''
+        },
+        foldersList: [],
+        targetCampaignFolderId: '',
+        isSendingToCampaign: false,
+        quickCampaignModalOpen: false,
+        quickCampaignTarget: 'target',
+        quickCampaignName: '',
+        isCreatingQuickCampaign: false,
+
+        // Tab 4: Past Hunts & Live 202 Polling
+        activeRunId: null,
+        activeRun: null,
+        isPollingRun: false,
+        showRunCompleteBanner: false,
+        pollTimerId: null,
+        _pollInFlight: false,
+        _pollTargetRunId: null,
+        cancellingRun: false,
+        runs: [],
+        selectedRunIds: [],
+        isBulkDeletingRuns: false,
+        deletingRunId: null,
+        isClearingRuns: false,
+        runDetailsModalOpen: false,
+        runDetailsData: null,
+        isLoadingRunDetails: false,
+
+        _abortControllers: {},
+        _nextAbortSignal(slot) {
+          if (typeof AbortController === 'undefined') return undefined;
+          const prev = this._abortControllers[slot];
+          if (prev) { try { prev.abort(); } catch (_) {} }
+          const next = new AbortController();
+          this._abortControllers[slot] = next;
+          return next.signal;
+        },
+
+        get activeIdeaPage() {
+          if (this.ideaPageInfo && this.ideaPageInfo.found) return this.ideaPageInfo;
+          if (this.activeCluster?.idea_page?.found) return this.activeCluster.idea_page;
+          if (this.activeRun?.telemetry?.idea_page?.found) return this.activeRun.telemetry.idea_page;
+          return null;
+        },
+
+        async init() {
+          this.isDark = typeof document !== 'undefined' && document.documentElement
+            ? document.documentElement.classList.contains('dark')
+            : false;
+          try {
+            if (typeof localStorage !== 'undefined') {
+              this.isSidebarCollapsed = localStorage.getItem('pae_sidebar_collapsed') === 'true';
+              const savedCapsule = localStorage.getItem('pae_default_capsule_mode');
+              if (savedCapsule === 'raw_capsule' || savedCapsule === 'smart_compound') {
+                this.capsuleMode = savedCapsule;
+              }
+            }
+          } catch (_) {}
+
+          if (typeof window !== 'undefined' && window.location && window.location.search) {
+            try {
+              const qp = new URLSearchParams(window.location.search);
+              const qFolder = qp.get('folder_id');
+              if (qFolder && !this.scopedFolderId) this.scopedFolderId = qFolder;
+              const qSeed = qp.get('q') || qp.get('seed');
+              if (qSeed) {
+                this.huntInput = qSeed;
+                this.trendsQuery = qSeed;
+                this.clusterForm.seed_keyword = qSeed;
+              }
+            } catch (_) {}
+          }
+
+          await Promise.all([
+            this.loadSettingsAndCatalogs(),
+            this.loadFoldersList(),
+            this.loadOverviewAndRuns(),
+            this.loadCandidates(true)
+          ]);
+
+          if (this.activeView === 'trends') {
+            await this.loadTrendsFeed();
+          } else if (this.activeView === 'cluster') {
+            await this.loadRecentClusters();
+          }
+
+          const running = (this.runs || []).find((r) => this.isRunActiveStatus(r.status));
+          if (running) {
+            this.activeRunId = Number(running.id);
+            this.activeRun = running;
+            this.startPollingRun(this.activeRunId);
+          }
+          this.refreshIcons();
+        },
+
+        toggleSidebar() {
+          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.toggleSidebar === 'function') {
+            this.isSidebarCollapsed = window.PAE.toggleSidebar();
+            return;
+          }
+          this.isSidebarCollapsed = !this.isSidebarCollapsed;
+        },
+
+        toggleTheme() {
+          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.toggleTheme === 'function') {
+            this.isDark = window.PAE.toggleTheme();
+            return;
+          }
+          this.isDark = !this.isDark;
+        },
+
+        refreshIcons() {
+          if (typeof this.$nextTick === 'function') {
+            this.$nextTick(() => {
+              if (typeof window !== 'undefined' && window.lucide && typeof window.lucide.createIcons === 'function') {
+                window.lucide.createIcons();
+              }
+            });
+          }
+        },
+
+        toast(message, type = 'info') {
+          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.toast === 'function') {
+            window.PAE.toast(String(message || ''), type);
+          }
+        },
+
+        async confirmAction(opts) {
+          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.confirm === 'function') {
+            return await window.PAE.confirm(opts);
+          }
+          return true;
+        },
+
+        async apiJson(url, options = {}) {
+          const fetcher = (typeof window !== 'undefined' && typeof window.apiFetch === 'function')
+            ? window.apiFetch
+            : fetch;
+          const headers = this.getAuthHeaders({ Accept: 'application/json', ...(options.headers || {}) });
+          if (options.body && !headers['Content-Type']) headers['Content-Type'] = 'application/json';
+          const res = await fetcher(url, { ...options, headers });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            throw new Error(data?.message || data?.error || ('HTTP ' + res.status));
+          }
+          return { res, data };
+        },
+
+        handleEscapeKey() {
+          if (this.quickCampaignModalOpen) { this.closeQuickCampaignModal(); return; }
+          if (this.basketCampaignModalOpen) { this.basketCampaignModalOpen = false; return; }
+          if (this.promoteModalOpen) { this.promoteModalOpen = false; return; }
+          if (this.runDetailsModalOpen) { this.runDetailsModalOpen = false; return; }
+          if (this.dossierOpen) { this.dossierOpen = false; }
+        },
+
+        setCapsuleMode(mode) {
+          this.capsuleMode = mode === 'raw_capsule' ? 'raw_capsule' : 'smart_compound';
+        },
+
+        async loadSettingsAndCatalogs() {
+          try {
+            const [wsRes, nbRes] = await Promise.all([
+              this.apiJson('/api/workspaces/settings').catch(() => null),
+              this.apiJson('/api/newborn/settings').catch(() => null)
+            ]);
+            const ws = wsRes?.data?.settings || null;
+            if (ws) {
+              this.workspaceSettings = ws;
+              this.relatedAutoTriggerEnabled = Boolean(ws.pin_graph_rules?.auto_trigger_enabled);
+              this.basketCampaignForm.serpTopN = Number(ws.default_serp_top_n ?? 20);
+              const et = ws.extraction_targets || {};
+              this.huntPaths = {
+                search: { enabled: et.search?.enabled !== false, target_pins: Number(et.search?.target_pins ?? 500) },
+                boards: {
+                  enabled: et.boards?.enabled !== false,
+                  max_boards: Number(et.boards?.max_boards ?? 10),
+                  target_pins_per_board: Number(et.boards?.target_pins_per_board ?? 100)
+                },
+                idea_page: { enabled: et.idea_page?.enabled !== false, target_pins: Number(et.idea_page?.target_pins ?? 250) },
+                related: { enabled: et.related_pins?.enabled !== false, target_pins: Number(et.related_pins?.target_pins ?? 300) },
+                home_feed: { enabled: Boolean(et.home_feed?.enabled), target_pins: Number(et.home_feed?.target_pins ?? 250) }
+              };
+            }
+            const nbData = nbRes?.data || null;
+            if (nbData) {
+              if (nbData.cookie_status) this.cookieStatus = nbData.cookie_status;
+              if (Array.isArray(nbData.l1_interests_catalog) && nbData.l1_interests_catalog.length > 0) {
+                this.l1InterestsCatalog = nbData.l1_interests_catalog;
+              }
+              if (Array.isArray(nbData.supported_countries) && nbData.supported_countries.length > 0) {
+                this.supportedCountries = nbData.supported_countries;
+              }
+            }
+          } catch (_) {}
+        },
+
+        settingsDefaultsReadout() {
+          const ws = this.workspaceSettings || {};
+          const age = ws.max_pin_age_days ?? 30;
+          const repins = ws.min_repin_count ?? 20;
+          const saves = ws.min_save_count ?? 0;
+          const mode = String(ws.execution_mode || 'fleet').toUpperCase();
+          const topN = ws.default_serp_top_n ?? 20;
+          return 'Age <= ' + age + 'd · Min Re-pins ' + repins + ' · Min Saves ' + saves + ' · Top ' + topN + ' · ' + mode;
+        },
+
+        async toggleRelatedAutoTrigger(checked) {
+          const nextVal = Boolean(checked);
+          const prevVal = this.relatedAutoTriggerEnabled;
+          this.relatedAutoTriggerEnabled = nextVal;
+          this.isTogglingRelatedAutoTrigger = true;
+          try {
+            const currentRules = (this.workspaceSettings && this.workspaceSettings.pin_graph_rules) || {};
+            const { data } = await this.apiJson('/api/workspaces/settings', {
+              method: 'PATCH',
+              body: JSON.stringify({
+                pin_graph_rules: { ...currentRules, auto_trigger_enabled: nextVal }
+              })
+            });
+            if (data?.settings) this.workspaceSettings = data.settings;
+            this.toast('Related Auto-Trigger ' + (nextVal ? 'enabled' : 'disabled'), 'success');
+          } catch (err) {
+            this.relatedAutoTriggerEnabled = prevVal;
+            this.toast('Could not update Related Auto-Trigger: ' + err.message, 'error');
+          } finally {
+            this.isTogglingRelatedAutoTrigger = false;
+          }
+        },
+
+        onCountryChanged() {
+          if (this.huntInput && this.huntInput.trim().length >= 2) {
+            this.lookupIdeaPage(this.huntInput);
+          }
+          if (this.activeView === 'trends') {
+            this.loadTrendsFeed();
+          }
+        },
+
+        async switchView(view) {
+          this.activeView = resolveTab(view, Boolean(this.scopedFolderId));
+          if (this.activeView === 'trends' && this.trendsFeedItems.length === 0) {
+            await this.loadTrendsFeed();
+          } else if (this.activeView === 'cluster' && this.recentClusters.length === 0) {
+            await this.loadRecentClusters();
+          } else if (this.activeView === 'results') {
+            await this.loadCandidates(false);
+          } else if (this.activeView === 'history') {
+            await this.loadOverviewAndRuns();
+          }
+          this.refreshIcons();
+        },
+
+        async refreshWorkspace() {
+          await Promise.all([
+            this.loadSettingsAndCatalogs(),
+            this.loadOverviewAndRuns(),
+            this.loadCandidates(false)
+          ]);
+          this.refreshIcons();
+        },
+
+        async onOmnibarSubmit() {
+          await this.runFocusedHunt(this.huntInput);
+        },
+  `;
+}

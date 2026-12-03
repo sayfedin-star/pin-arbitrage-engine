@@ -1,14 +1,16 @@
 /**
- * Shared SSR Document Head Builder (src/ui/shared-head.mjs)
- * Centralizes common HTML <head> boilerplate (meta tags, 📌 SVG favicon, Google Fonts,
- * FOUC-free theme initialization script, Tailwind CDN, cached `/pae-shell.js` shared runtime,
- * and pinned Lucide + Alpine scripts) across all 7 SSR UI studios.
+ * Shared SSR Document Head Builder (`src/ui/shared-head.mjs`)
+ * Centralizes common HTML <head> boilerplate (meta tags, monochrome Slate geometric SVG favicon,
+ * Google Fonts Geist + JetBrains Mono, FOUC-free theme initialization script, Tailwind CDN,
+ * reduced-motion rules, cached `/pae-shell.js` runtime, and pinned Lucide + Alpine scripts).
  */
 
 import { PAE_SHELL_VERSION } from './shell-asset.mjs';
 import { requestContextStorage } from '../http/security-and-response.mjs';
 
 const DEFAULT_FONTS_HREF = 'https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;600;700&display=swap';
+const MONOCHROME_SLATE_FAVICON_URI =
+  "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230f172a'/%3E%3Ccircle cx='16' cy='13' r='4.5' fill='none' stroke='%23ffffff' stroke-width='2.2'/%3E%3Cpath d='M16 17.5V25M12 21h8' stroke='%2394a3b8' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E";
 
 function escapeHtmlAttr(val) {
   return String(val ?? '')
@@ -70,16 +72,24 @@ export function renderSharedDocumentHead({
     [x-cloak] { display: none !important; }
     ::-webkit-scrollbar { width: 6px; height: 6px; }
     ::-webkit-scrollbar-track { background: transparent; }
-    ::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.28); border-radius: 9999px; }
-    .dark ::-webkit-scrollbar-thumb { background: #27272A; }
-    ::-webkit-scrollbar-thumb:hover { background: rgba(148, 163, 184, 0.45); }
-    .dark ::-webkit-scrollbar-thumb:hover { background: #3f3f46; }${extraStyleCss ? `\n    ${extraStyleCss.trim()}` : ''}
+    ::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.32); border-radius: 9999px; }
+    .dark ::-webkit-scrollbar-thumb { background: rgba(71, 85, 105, 0.55); }
+    ::-webkit-scrollbar-thumb:hover { background: rgba(100, 116, 139, 0.52); }
+    .dark ::-webkit-scrollbar-thumb:hover { background: rgba(100, 116, 139, 0.78); }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+        scroll-behavior: auto !important;
+      }
+    }${extraStyleCss ? `\n    ${extraStyleCss.trim()}` : ''}
   </style>`;
 
   return `  <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">${referrerMeta}
   <meta name="csrf-token" content="${safeCsrf}">
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📌</text></svg>">
+  <link rel="icon" type="image/svg+xml" href="${MONOCHROME_SLATE_FAVICON_URI}">
   <title>${title}</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>

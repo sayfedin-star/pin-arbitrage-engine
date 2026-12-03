@@ -1,0 +1,289 @@
+/**
+ * Campaign Folders Client Mixin — 3-Switch Room 5 Settings & Smart Bulk Pruning (< 260 LOC)
+ */
+export function getFoldersClientSettingsMembers() {
+  return `
+        settingsLoading: false,
+        workspaceSettingsDefaults: {
+          default_serp_top_n: 20,
+          pin_graph_rules: {
+            auto_trigger_enabled: false,
+            min_saves: 0,
+            min_repins: 200,
+            max_pin_age_days: 30,
+            match_mode: 'any',
+            linkless_only: false,
+            max_pages: 20,
+            seed_dedup_days: 14
+          }
+        },
+        folderSettings: {
+          name: '',
+          description: '',
+          color: '#475569',
+          serp_crawl_enabled: true,
+          newborn_crawl_enabled: true,
+          velocity_tracking_enabled: true,
+          serp_top_n: 20,
+          pin_graph_rules: {
+            auto_trigger_enabled: false,
+            min_saves: 0,
+            min_repins: 200,
+            max_pin_age_days: 30,
+            match_mode: 'any',
+            linkless_only: false,
+            max_pages: 20,
+            seed_dedup_days: 14
+          }
+        },
+        serpTopNInherited: true,
+        pinGraphInherited: true,
+        _savedSettingsSnapshot: '',
+        pruningLoading: false,
+        prunePreviewResult: null,
+        pruneForm: {
+          scope: 'displaced',
+          min_pin_age_days: 30,
+          min_folder_age_days: '',
+          max_saves: 5,
+          max_repins: '',
+          skip_rising_velocity: true,
+          keyword_ids: []
+        },
+
+        _normalizePinGraphRules(raw, fallback) {
+          const src = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
+          const fb = (fallback && typeof fallback === 'object') ? fallback : {};
+          const numOr = (v, f, min, max) => {
+            const n = Number(v);
+            if (v === '' || v === null || v === undefined || !Number.isFinite(n)) return f;
+            return Math.min(max, Math.max(min, Math.round(n)));
+          };
+          const mm = String(src.match_mode || fb.match_mode || 'any').toLowerCase();
+          return {
+            auto_trigger_enabled: src.auto_trigger_enabled !== undefined ? Boolean(src.auto_trigger_enabled) : Boolean(fb.auto_trigger_enabled),
+            min_saves: numOr(src.min_saves, Number(fb.min_saves ?? 0), 0, 1000000),
+            min_repins: numOr(src.min_repins, Number(fb.min_repins ?? 200), 0, 1000000),
+            max_pin_age_days: numOr(src.max_pin_age_days, Number(fb.max_pin_age_days ?? 30), 1, 3650),
+            match_mode: mm === 'all' ? 'all' : 'any',
+            linkless_only: src.linkless_only !== undefined ? Boolean(src.linkless_only) : Boolean(fb.linkless_only),
+            max_pages: numOr(src.max_pages, Number(fb.max_pages ?? 20), 1, 200),
+            seed_dedup_days: numOr(src.seed_dedup_days, Number(fb.seed_dedup_days ?? 14), 0, 365)
+          };
+        },
+
+        async fetchWorkspaceSettingsDefaults() {
+          try {
+            const res = await (window.safeApiFetch || fetch)('/api/workspaces/settings');
+            if (!res.ok) return;
+            const data = await res.json().catch(() => ({}));
+            const ws = data?.settings || {};
+            const wsTopN = Math.min(100, Math.max(5, Number(ws.default_serp_top_n || 20)));
+            const wsPgr = (ws.pin_graph_rules && typeof ws.pin_graph_rules === 'object') ? ws.pin_graph_rules : {};
+            this.workspaceSettingsDefaults = {
+              default_serp_top_n: wsTopN,
+              pin_graph_rules: this._normalizePinGraphRules(wsPgr, this.workspaceSettingsDefaults.pin_graph_rules)
+            };
+          } catch (_) {}
+        },
+
+        getEffectiveSerpTopN() {
+          const wsTopN = Number(this.workspaceSettingsDefaults?.default_serp_top_n || 20);
+          if (this.serpTopNInherited) return wsTopN;
+          const explicit = Number(this.folderSettings?.serp_top_n || this.activeFolder?.effective_serp_top_n || wsTopN);
+          return Math.min(100, Math.max(5, Number.isFinite(explicit) ? explicit : wsTopN));
+        },
+
+        isSerpTopNInherited() {
+          const wsTopN = Number(this.workspaceSettingsDefaults?.default_serp_top_n || 20);
+          return Boolean(this.serpTopNInherited) && Number(this.folderSettings?.serp_top_n ?? wsTopN) === wsTopN;
+        },
+
+        resetSerpTopNToWorkspace() {
+          this.folderSettings.serp_top_n = Number(this.workspaceSettingsDefaults?.default_serp_top_n || 20);
+          this.serpTopNInherited = true;
+        },
+
+        isPinGraphInherited() {
+          return Boolean(this.pinGraphInherited);
+        },
+
+        resetPinGraphToWorkspace() {
+          const ws = this.workspaceSettingsDefaults?.pin_graph_rules || {};
+          this.folderSettings.pin_graph_rules = this._normalizePinGraphRules(ws, ws);
+          this.pinGraphInherited = true;
+        },
+
+        _computeSettingsSnapshot() {
+          return JSON.stringify({
+            name: String(this.folderSettings?.name || '').trim(),
+            description: String(this.folderSettings?.description || '').trim(),
+            color: String(this.folderSettings?.color || '#475569').trim(),
+            serp_crawl_enabled: Boolean(this.folderSettings?.serp_crawl_enabled),
+            newborn_crawl_enabled: Boolean(this.folderSettings?.newborn_crawl_enabled),
+            velocity_tracking_enabled: Boolean(this.folderSettings?.velocity_tracking_enabled),
+            serp_top_n: Number(this.folderSettings?.serp_top_n || 20),
+            serpTopNInherited: Boolean(this.serpTopNInherited),
+            pinGraphInherited: Boolean(this.pinGraphInherited)
+          });
+        },
+
+        hasUnsavedSettingsChanges() {
+          if (!this._savedSettingsSnapshot || !this.activeFolder) return false;
+          return this._computeSettingsSnapshot() !== this._savedSettingsSnapshot;
+        },
+
+        syncFolderSettingsFromActive() {
+          if (!this.activeFolder) return;
+          const wsTopN = Number(this.workspaceSettingsDefaults?.default_serp_top_n || 20);
+          const wsPgr = this.workspaceSettingsDefaults?.pin_graph_rules || {};
+          const rawPgr = this.activeFolder.pin_graph_rules;
+          const pgr = (rawPgr && typeof rawPgr === 'object' && !Array.isArray(rawPgr)) ? rawPgr : {};
+          const hasExplicitTopN = this.activeFolder.serp_top_n !== null && this.activeFolder.serp_top_n !== undefined && this.activeFolder.serp_top_n !== '';
+          const effectiveTopN = Math.min(100, Math.max(5, Number(hasExplicitTopN ? this.activeFolder.serp_top_n : (this.activeFolder.effective_serp_top_n ?? wsTopN))));
+
+          this.folderSettings = {
+            name: this.activeFolder.name || '',
+            description: this.activeFolder.description || '',
+            color: this.activeFolder.color || '#475569',
+            serp_crawl_enabled: this.activeFolder.serp_crawl_enabled !== false,
+            newborn_crawl_enabled: this.activeFolder.newborn_crawl_enabled !== false,
+            velocity_tracking_enabled: this.activeFolder.velocity_tracking_enabled !== false,
+            serp_top_n: effectiveTopN,
+            pin_graph_rules: this._normalizePinGraphRules(pgr, wsPgr)
+          };
+
+          this.serpTopNInherited = !hasExplicitTopN;
+          this.pinGraphInherited = Object.keys(pgr).length === 0;
+          this._savedSettingsSnapshot = this._computeSettingsSnapshot();
+        },
+
+        async saveFolderSettings(andLaunchAudit = false) {
+          if (!this.activeFolderId || !this.activeFolder || this.settingsLoading) return;
+          this.settingsLoading = true;
+          try {
+            const topNInherited = this.isSerpTopNInherited();
+            const pgrInherited = this.isPinGraphInherited();
+            const payload = {
+              name: (this.folderSettings.name || '').trim() || (this.activeFolder?.name || ''),
+              description: (this.folderSettings.description || '').trim(),
+              color: this.folderSettings.color || '#475569',
+              serp_crawl_enabled: Boolean(this.folderSettings.serp_crawl_enabled),
+              newborn_crawl_enabled: Boolean(this.folderSettings.newborn_crawl_enabled),
+              velocity_tracking_enabled: Boolean(this.folderSettings.velocity_tracking_enabled),
+              serp_top_n: topNInherited ? null : Math.min(100, Math.max(5, Number(this.folderSettings.serp_top_n || 20))),
+              reset_serp_top_n: topNInherited,
+              ...(pgrInherited ? { reset_pin_graph_rules: true } : { pin_graph_rules: this.folderSettings.pin_graph_rules })
+            };
+
+            const res = await (window.safeApiFetch || fetch)('/api/folders/' + this.activeFolderId, {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(payload)
+            });
+
+            if (res.ok) {
+              const data = await res.json().catch(() => ({}));
+              if (data.folder) {
+                this.activeFolder = { ...this.activeFolder, ...data.folder };
+                const fIdx = this.foldersList.findIndex((f) => String(f.id) === String(this.activeFolderId));
+                if (fIdx !== -1) this.foldersList[fIdx] = { ...this.foldersList[fIdx], ...data.folder };
+                this.syncFolderSettingsFromActive();
+              } else {
+                this._savedSettingsSnapshot = this._computeSettingsSnapshot();
+              }
+              this.showToast('Campaign settings saved', 'success');
+              if (andLaunchAudit) await this.dispatchFolderDeepAudit();
+            } else {
+              const errData = await res.json().catch(() => ({}));
+              this.showToast(errData.message || errData.error || 'Failed to save settings', 'error');
+            }
+          } catch (err) {
+            this.showToast('Error saving settings: ' + err.message, 'error');
+          } finally {
+            this.settingsLoading = false;
+          }
+        },
+
+        invalidatePrunePreview() {
+          this.prunePreviewResult = null;
+        },
+
+        togglePruneKeywordId(id) {
+          const kid = Number(id);
+          if (!kid) return;
+          const cur = Array.isArray(this.pruneForm.keyword_ids) ? this.pruneForm.keyword_ids.map(Number) : [];
+          this.pruneForm.keyword_ids = cur.includes(kid) ? cur.filter((x) => x !== kid) : [...cur, kid];
+          this.invalidatePrunePreview();
+        },
+
+        buildPrunePayload(dryRun = true) {
+          const parseOptInt = (v) => (v === '' || v === null || v === undefined ? null : (Number.isFinite(Number(v)) ? Math.round(Number(v)) : v));
+          const selectedIds = Array.isArray(this.pruneForm.keyword_ids) ? this.pruneForm.keyword_ids.map(Number).filter(Boolean) : [];
+          return {
+            dry_run: Boolean(dryRun),
+            ...(selectedIds.length > 0 ? { keyword_ids: selectedIds } : {}),
+            scope: this.pruneForm.scope || 'displaced',
+            min_pin_age_days: parseOptInt(this.pruneForm.min_pin_age_days),
+            min_folder_age_days: parseOptInt(this.pruneForm.min_folder_age_days),
+            max_saves: parseOptInt(this.pruneForm.max_saves),
+            max_repins: parseOptInt(this.pruneForm.max_repins),
+            skip_rising_velocity: Boolean(this.pruneForm.skip_rising_velocity)
+          };
+        },
+
+        async runPrunePreview() {
+          if (!this.activeFolderId) return;
+          this.pruningLoading = true;
+          try {
+            const res = await (window.safeApiFetch || fetch)('/api/folders/' + this.activeFolderId + '/prune-pins', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(this.buildPrunePayload(true))
+            });
+            const data = await res.json().catch(() => ({}));
+            if (res.ok) {
+              const count = data.candidates_count ?? data.matched_count ?? 0;
+              this.prunePreviewResult = { ...data, candidates_count: count, matched_count: count };
+              this.showToast('Dry run: ' + count + ' candidate pin(s) matched', 'info');
+            } else {
+              this.showToast(data.message || data.error || 'Prune preview failed', 'error');
+            }
+          } catch (e) {
+            this.showToast('Network error during prune preview: ' + e.message, 'error');
+          } finally {
+            this.pruningLoading = false;
+            this._refreshIcons();
+          }
+        },
+
+        async executePrune() {
+          if (!this.activeFolderId) return;
+          const count = Number(this.prunePreviewResult?.candidates_count ?? this.prunePreviewResult?.matched_count ?? 0);
+          const confirmFn = typeof window !== 'undefined' ? window.PAE?.confirm : null;
+          const confirmed = typeof confirmFn === 'function'
+            ? await confirmFn('Prune ' + count + ' matching pin(s) from this campaign?', { title: 'Prune Candidate Pins', confirmLabel: 'Prune ' + count + ' Pins', danger: true })
+            : false;
+          if (!confirmed) return;
+          this.pruningLoading = true;
+          try {
+            const res = await (window.safeApiFetch || fetch)('/api/folders/' + this.activeFolderId + '/prune-pins', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(this.buildPrunePayload(false))
+            });
+            const data = await res.json().catch(() => ({}));
+            if (res.ok) {
+              this.showToast('Pruned ' + (data.pruned_count || 0) + ' pin(s)', 'success');
+              this.prunePreviewResult = null;
+              await this.loadActiveFolder(true);
+            } else {
+              this.showToast(data.message || data.error || 'Pruning failed', 'error');
+            }
+          } catch (e) {
+            this.showToast('Network error during prune: ' + e.message, 'error');
+          } finally {
+            this.pruningLoading = false;
+          }
+        }`;
+}

@@ -1,0 +1,325 @@
+/**
+ * src/ui/newborn/newborn-client-results.mjs
+ *
+ * Tab 3 (Golden Pins Results) data loading, filtering, sorting, CSV export,
+ * Pin Preview Dossier, Promotions (`POST /api/newborn/promote`), and Campaign Folders.
+ */
+
+export function getNewbornClientResultsJs() {
+  return `
+        _buildCandidatesQuery(limitOverride = null, offsetOverride = null) {
+          const params = new URLSearchParams({
+            limit: String(limitOverride != null ? limitOverride : this.candidatesPageSize),
+            offset: String(offsetOverride != null ? offsetOverride : this.candidatesOffset),
+            sort: this.filters.sort || 'repins'
+          });
+          if (this.scopedFolderId) params.set('folder_id', this.scopedFolderId);
+          if (this.activeRunId) params.set('run_id', String(this.activeRunId));
+          if (this.filters.linkFilter && this.filters.linkFilter !== 'all') params.set('link_filter', this.filters.linkFilter);
+          if (this.filters.surface) params.set('surface', this.filters.surface);
+          if (this.filters.repinFilter) params.set('repin_filter', this.filters.repinFilter);
+          if (this.filters.annotation) params.set('annotation', this.filters.annotation);
+          if (this.filters.search && this.filters.search.trim()) params.set('search', this.filters.search.trim());
+          return params;
+        },
+
+        async loadCandidates(resetPage = false) {
+          if (resetPage === true) this.candidatesOffset = 0;
+          this.isLoading = true;
+          const signal = this._nextAbortSignal('candidates');
+          try {
+            const params = this._buildCandidatesQuery();
+            const { data } = await this.apiJson('/api/newborn/candidates?' + params.toString(), { signal });
+            this.candidates = Array.isArray(data?.candidates) ? data.candidates : [];
+            this.candidatesTotal = Number(data?.total ?? this.candidates.length);
+          } catch (err) {
+            if (err && err.name !== 'AbortError') {
+              this.toast('Failed to load Golden Pins: ' + err.message, 'error');
+            }
+          } finally {
+            if (!signal || !signal.aborted) {
+              this.isLoading = false;
+              this.refreshIcons();
+            }
+          }
+        },
+
+        onCandidateFilterChange() {
+          this.selectedPinIds = [];
+          this.loadCandidates(true);
+        },
+
+        setLinkFilter(mode) {
+          const clean = (mode === 'linkless' || mode === 'linked') ? mode : 'all';
+          if (this.filters.linkFilter === clean) return;
+          this.filters.linkFilter = clean;
+          this.filters.linklessOnly = clean === 'linkless';
+          this.onCandidateFilterChange();
+        },
+
+        toggleColumnSort(col) {
+          if (col === 'age') {
+            this.filters.sort = this.filters.sort === 'fresh' ? 'age_desc' : 'fresh';
+          } else if (col === 'repins') {
+            this.filters.sort = this.filters.sort === 'repins' ? 'repins_asc' : 'repins';
+          }
+          this.loadCandidates(true);
+        },
+
+        selectAnnotationFilter(tag) {
+          const clean = String(tag || '').trim();
+          this.filters.annotation = (this.filters.annotation && this.filters.annotation.toLowerCase() === clean.toLowerCase()) ? '' : clean;
+          this.onCandidateFilterChange();
+        },
+
+        candidatesRangeStart() {
+          return this.candidatesTotal === 0 ? 0 : (this.candidatesOffset + 1);
+        },
+
+        candidatesRangeEnd() {
+          return Math.min(this.candidatesTotal, this.candidatesOffset + this.candidates.length);
+        },
+
+        hasPrevCandidatesPage() {
+          return this.candidatesOffset > 0;
+        },
+
+        hasNextCandidatesPage() {
+          return (this.candidatesOffset + this.candidatesPageSize) < this.candidatesTotal;
+        },
+
+        prevCandidatesPage() {
+          if (!this.hasPrevCandidatesPage()) return;
+          this.candidatesOffset = Math.max(0, this.candidatesOffset - this.candidatesPageSize);
+          this.loadCandidates(false);
+        },
+
+        nextCandidatesPage() {
+          if (!this.hasNextCandidatesPage()) return;
+          this.candidatesOffset += this.candidatesPageSize;
+          this.loadCandidates(false);
+        },
+
+        changeCandidatesPageSize() {
+          this.loadCandidates(true);
+        },
+
+        togglePinSelection(pinId) {
+          if (this.selectedPinIds.includes(pinId)) {
+            this.selectedPinIds = this.selectedPinIds.filter((id) => id !== pinId);
+          } else {
+            this.selectedPinIds = [...this.selectedPinIds, pinId];
+          }
+        },
+
+        toggleSelectAllPins(checked) {
+          this.selectedPinIds = checked ? this.candidates.map((p) => p.pin_id) : [];
+        },
+
+        togglePinAnnotations(pinId) {
+          this.expandedPinAnnotations = {
+            ...this.expandedPinAnnotations,
+            [pinId]: !this.expandedPinAnnotations[pinId]
+          };
+        },
+
+        isPinAnnotationsExpanded(pinId) {
+          return Boolean(this.expandedPinAnnotations[pinId]);
+        },
+
+        getVisiblePinAnnotationNames(pin, max = 3) {
+          const all = this.extractPinAnnotationNames(pin);
+          return this.isPinAnnotationsExpanded(pin.pin_id) ? all : all.slice(0, max);
+        },
+
+        getHiddenPinAnnotationCount(pin, max = 3) {
+          return Math.max(0, this.extractPinAnnotationNames(pin).length - max);
+        },
+
+        async openDossier(pinId) {
+          if (!pinId) return;
+          this.dossierOpen = true;
+          this.isLoadingDossier = true;
+          this.dossierData = null;
+          try {
+            const { data } = await this.apiJson('/api/newborn/candidates/' + encodeURIComponent(pinId));
+            this.dossierData = data;
+          } catch (err) {
+            this.toast('Failed to load pin preview: ' + err.message, 'error');
+          } finally {
+            this.isLoadingDossier = false;
+            this.refreshIcons();
+          }
+        },
+
+        async pullAccountReach(pinIds = [], refreshDossier = false) {
+          const ids = Array.from(new Set((Array.isArray(pinIds) ? pinIds : [pinIds]).filter(Boolean)));
+          if (ids.length === 0) return;
+          if (ids.length > 1) this.isPullingBulkAccounts = true;
+          ids.forEach((id) => { this.pullingAccountPins[id] = true; });
+          try {
+            await this.apiJson('/api/newborn/candidates/fetch-accounts', {
+              method: 'POST',
+              body: JSON.stringify({ pin_ids: ids })
+            });
+            await this.loadCandidates(false);
+            if (refreshDossier && ids.length === 1) await this.openDossier(ids[0]);
+            this.toast('Pulled creator account telemetry', 'success');
+          } catch (err) {
+            this.toast('Account pull failed: ' + err.message, 'error');
+          } finally {
+            ids.forEach((id) => { delete this.pullingAccountPins[id]; });
+            this.isPullingBulkAccounts = false;
+          }
+        },
+
+        openPromoteModal(pinIds) {
+          const ids = Array.from(new Set((Array.isArray(pinIds) ? pinIds : [pinIds]).filter(Boolean)));
+          if (ids.length === 0) return;
+          this.promotePinIds = ids;
+          this.promoteForm.folderId = this.scopedFolderId || this.targetCampaignFolderId || '';
+          this.promoteModalOpen = true;
+          this.refreshIcons();
+        },
+
+        async submitPromotePins() {
+          if (this.promotePinIds.length === 0 || this.isPromoting) return;
+          this.isPromoting = true;
+          try {
+            const folderId = this.promoteForm.folderId && this.promoteForm.folderId !== '__create_new__'
+              ? Number(this.promoteForm.folderId)
+              : null;
+            await this.apiJson('/api/newborn/promote', {
+              method: 'POST',
+              body: JSON.stringify({
+                pin_ids: this.promotePinIds,
+                ...(folderId ? { folder_id: folderId } : {}),
+                promote_to_daily_ssot: Boolean(this.promoteForm.promoteToDailySsot),
+                promote_top_annotation_as_keyword: Boolean(this.promoteForm.promoteKeyword)
+              })
+            });
+            this.promoteModalOpen = false;
+            this.selectedPinIds = [];
+            await this.loadCandidates(false);
+            this.toast('Enrolled ' + this.promotePinIds.length + ' pin(s) in daily tracking', 'success');
+          } catch (err) {
+            this.toast('Promote failed: ' + err.message, 'error');
+          } finally {
+            this.isPromoting = false;
+          }
+        },
+
+        async stagePins(pinIds, nextStage) {
+          const ids = Array.from(new Set((Array.isArray(pinIds) ? pinIds : [pinIds]).filter(Boolean)));
+          if (ids.length === 0) return;
+          try {
+            await this.apiJson('/api/newborn/candidates/stage', {
+              method: 'POST',
+              body: JSON.stringify({ pin_ids: ids, stage: nextStage })
+            });
+            this.selectedPinIds = [];
+            await this.loadCandidates(false);
+            this.toast('Updated ' + ids.length + ' pin(s)', 'success');
+          } catch (err) {
+            this.toast('Update failed: ' + err.message, 'error');
+          }
+        },
+
+        async loadFoldersList() {
+          try {
+            const { data } = await this.apiJson('/api/folders');
+            this.foldersList = Array.isArray(data?.folders) ? data.folders : [];
+            if (this.scopedFolderId) {
+              this.activeFolder = this.foldersList.find((f) => String(f.id) === String(this.scopedFolderId)) || null;
+            }
+            if (!this.targetCampaignFolderId && this.foldersList.length > 0) {
+              this.targetCampaignFolderId = String(this.foldersList[0].id);
+            }
+          } catch (_) {}
+        },
+
+        handleCampaignDropdownChange(target, value) {
+          if (value !== '__create_new__') return;
+          this.quickCampaignTarget = target;
+          this.quickCampaignName = '';
+          this.quickCampaignModalOpen = true;
+          this.refreshIcons();
+        },
+
+        closeQuickCampaignModal() {
+          this.quickCampaignModalOpen = false;
+          if (this.targetCampaignFolderId === '__create_new__') this.targetCampaignFolderId = '';
+          if (this.promoteForm.folderId === '__create_new__') this.promoteForm.folderId = '';
+        },
+
+        async submitQuickCreateCampaign() {
+          const name = String(this.quickCampaignName || '').trim();
+          if (!name || this.isCreatingQuickCampaign) return;
+          this.isCreatingQuickCampaign = true;
+          try {
+            const { data } = await this.apiJson('/api/folders', {
+              method: 'POST',
+              body: JSON.stringify({ name })
+            });
+            const newId = String(data?.folder?.id || data?.id || '');
+            await this.loadFoldersList();
+            if (newId) {
+              if (this.quickCampaignTarget === 'promote') this.promoteForm.folderId = newId;
+              else this.targetCampaignFolderId = newId;
+            }
+            this.quickCampaignModalOpen = false;
+            this.toast('Campaign "' + name + '" created', 'success');
+          } catch (err) {
+            this.toast('Create campaign failed: ' + err.message, 'error');
+          } finally {
+            this.isCreatingQuickCampaign = false;
+          }
+        },
+
+        async sendSelectedNewbornPinsToCampaign() {
+          const folderId = Number(this.targetCampaignFolderId);
+          if (!Number.isInteger(folderId) || folderId <= 0 || this.selectedPinIds.length === 0) return;
+          this.isSendingToCampaign = true;
+          try {
+            await this.apiJson('/api/newborn/promote', {
+              method: 'POST',
+              body: JSON.stringify({
+                pin_ids: this.selectedPinIds,
+                folder_id: folderId,
+                promote_to_daily_ssot: true
+              })
+            });
+            this.selectedPinIds = [];
+            await this.loadCandidates(false);
+            this.toast('Sent selected pins to Campaign', 'success');
+          } catch (err) {
+            this.toast('Failed to send pins: ' + err.message, 'error');
+          } finally {
+            this.isSendingToCampaign = false;
+          }
+        },
+
+        async exportAllCsv() {
+          if (this.candidates.length === 0 || this.isExportingCsv) return;
+          this.isExportingCsv = true;
+          try {
+            const rows = this.candidates.map((p) => ({
+              pin_id: p.pin_id,
+              title: this.decodeText(p.title || ''),
+              domain: p.is_linkless ? 'No Link' : (p.clean_domain || ''),
+              age_days: p.age_days ?? '',
+              repin_count: p.repin_count ?? '',
+              repin_per_day: p.repin_per_day ?? '',
+              save_count: p.save_count ?? '',
+              pin_url: 'https://www.pinterest.com/pin/' + p.pin_id + '/'
+            }));
+            if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.downloadCsv === 'function') {
+              window.PAE.downloadCsv('discovery-golden-pins.csv', rows);
+              this.toast('Exported ' + rows.length + ' pins to CSV', 'success');
+            }
+          } finally {
+            this.isExportingCsv = false;
+          }
+        },
+  `;
+}

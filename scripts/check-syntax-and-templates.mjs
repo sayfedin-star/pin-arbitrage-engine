@@ -28,6 +28,7 @@ import { getWatchlistPageHtml } from '../src/ui/watchlist/index.mjs';
 import { getSettingsPageHtml } from '../src/ui/settings/index.mjs';
 import { getLoginPageHtml } from '../src/ui/login/index.mjs';
 import { getClientJsAsset, listClientJsAssets } from '../src/ui/client-assets.mjs';
+import { PAE_SHELL_TEXT } from '../src/ui/shell-asset.mjs';
 
 const VOID_HTML_TAGS = new Set([
   'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input',
@@ -220,31 +221,61 @@ function verifyAlpineTemplateXIfSingleRoot(root, label) {
   return xIfTemplates.length;
 }
 
+function validateClassicScript(code, filename) {
+  try {
+    new vm.Script(code, { filename });
+    acorn.parse(code, {
+      ecmaVersion: 'latest',
+      sourceType: 'script',
+      locations: true
+    });
+  } catch (err) {
+    const lines = String(code || '').split('\n');
+    const lineNum = err?.loc?.line || Number(String(err.stack || '').match(/:(\d+)\n/)?.[1] || 0);
+    if (lineNum > 0) {
+      for (let l = Math.max(0, lineNum - 3); l <= Math.min(lines.length - 1, lineNum + 3); l++) {
+        console.error(`    ${l + 1}: ${lines[l]}`);
+      }
+    }
+    throw new Error(`[${filename}] Client JS syntax error: ${err.message}`);
+  }
+}
+
+function validateShellAssets(rootDir) {
+  let checkedCount = 0;
+  const paeShellPath = path.join(rootDir, 'public', 'pae-shell.js');
+  if (fs.existsSync(paeShellPath)) {
+    validateClassicScript(fs.readFileSync(paeShellPath, 'utf8'), 'public/pae-shell.js');
+    checkedCount++;
+  }
+  const shellDir = path.join(rootDir, 'public', 'shell');
+  if (fs.existsSync(shellDir)) {
+    const shellFiles = fs.readdirSync(shellDir, { withFileTypes: true })
+      .filter((entry) => entry.isFile() && entry.name.endsWith('.js'))
+      .map((entry) => entry.name)
+      .sort();
+    for (const fileName of shellFiles) {
+      const fullPath = path.join(shellDir, fileName);
+      validateClassicScript(fs.readFileSync(fullPath, 'utf8'), `public/shell/${fileName}`);
+      checkedCount++;
+    }
+  }
+  if (typeof PAE_SHELL_TEXT !== 'string' || PAE_SHELL_TEXT.trim().length === 0) {
+    throw new Error('FAIL [shell-asset]: Concatenated PAE_SHELL_TEXT is empty.');
+  }
+  validateClassicScript(PAE_SHELL_TEXT, 'PAE_SHELL_TEXT (concatenated)');
+  checkedCount++;
+  return checkedCount;
+}
+
 function validateExtractedClientJsAssets() {
   const assets = listClientJsAssets();
-  if (!Array.isArray(assets) || assets.length === 0) {
-    throw new Error('FAIL [client-assets]: No extracted client JS assets registered.');
+  if (!Array.isArray(assets) || assets.length !== 10) {
+    throw new Error(`FAIL [client-assets]: Expected strictly 10 extracted client JS assets (got ${Array.isArray(assets) ? assets.length : 0}).`);
   }
 
   for (const asset of assets) {
-    const filename = `assets/js/${asset.name}.js`;
-    try {
-      new vm.Script(asset.code, { filename });
-      acorn.parse(asset.code, {
-        ecmaVersion: 'latest',
-        sourceType: 'script',
-        locations: true
-      });
-    } catch (err) {
-      const lines = asset.code.split('\n');
-      const lineNum = err?.loc?.line || Number(String(err.stack || '').match(/:(\d+)\n/)?.[1] || 0);
-      if (lineNum > 0) {
-        for (let l = Math.max(0, lineNum - 3); l <= Math.min(lines.length - 1, lineNum + 3); l++) {
-          console.error(`    ${l + 1}: ${lines[l]}`);
-        }
-      }
-      throw new Error(`[${filename}] Extracted client JS syntax error: ${err.message}`);
-    }
+    validateClassicScript(asset.code, `assets/js/${asset.name}.js`);
   }
 
   return assets.length;
@@ -271,28 +302,60 @@ function verifyReferencedClientAssetTags(name, html) {
   return verifiedRefs;
 }
 
+function verifyCampaignFoldersHierarchy(html, label) {
+  const foldersRoot = parseHtmlElementTree(html);
+  const room5 = findNodes(foldersRoot, (n) => n.attrs?.['x-show'] === "currentRoom === 'settings'")[0];
+  const room1 = findNodes(foldersRoot, (n) => n.attrs?.['x-show'] === "currentRoom !== 'settings'")[0];
+  const viewA = findNodes(foldersRoot, (n) => n.attrs?.['x-show'] === 'activeFolderId')[0];
+  const viewB = findNodes(foldersRoot, (n) => n.attrs?.['x-show'] === '!activeFolderId')[0];
+
+  if (!room5 || !room1 || !viewA || !viewB) {
+    throw new Error(`FAIL [${label}]: Missing Room 1, Room 5, VIEW A, or VIEW B container.`);
+  }
+
+  const room5Ancestors = [];
+  let curr = room5.parent;
+  while (curr && curr.tag !== 'ROOT') {
+    room5Ancestors.push(curr);
+    curr = curr.parent;
+  }
+  const room5XShowAncestors = room5Ancestors.filter((a) => a.attrs && a.attrs['x-show']);
+  if (room5XShowAncestors.length !== 1 || room5XShowAncestors[0].attrs['x-show'] !== 'activeFolderId') {
+    throw new Error(
+      `FAIL [${label}]: Room 5 x-show ancestors are [${room5XShowAncestors.map((a) => a.attrs['x-show']).join(', ')}]; expected ['activeFolderId'].`
+    );
+  }
+  if (room5Ancestors.includes(room1)) {
+    throw new Error(`FAIL [${label}]: Room 5 must not be nested inside Room 1.`);
+  }
+  if (room1.parent !== viewA || room5.parent !== viewA) {
+    throw new Error(`FAIL [${label}]: Room 1 and Room 5 must be direct children of VIEW A.`);
+  }
+  if (viewA.parent !== viewB.parent) {
+    throw new Error(`FAIL [${label}]: VIEW A and VIEW B must share the same parent container.`);
+  }
+}
+
 export function runSyntaxAndTemplateChecks(rootDir = process.cwd()) {
   const startTime = performance.now();
 
-  // 1. Parse 100% of .mjs files across src/, scripts/, workers/, and tests/, plus public/pae-shell.js
+  // 1. Parse 100% of .mjs files across src/, scripts/, workers/, and tests/, plus shell JS files & concatenated PAE_SHELL_TEXT
   const mjsCount = verifyAllMjsSyntax(rootDir);
-  const paeShellPath = path.join(rootDir, 'public', 'pae-shell.js');
-  if (fs.existsSync(paeShellPath)) {
-    const shellCode = fs.readFileSync(paeShellPath, 'utf8');
-    new vm.Script(shellCode, { filename: 'pae-shell.js' });
-  }
+  const shellAssetCount = validateShellAssets(rootDir);
 
-  // 1B. Validate syntax of all extracted content-hashed client JS assets via vm.Script + Acorn
+  // 1B. Validate syntax of all 10 extracted content-hashed client JS assets via vm.Script + Acorn
   const clientAssetCount = validateExtractedClientJsAssets();
 
-  // 2. Render all 8 SSR UI pages (including folder-scoped variants) with zero DB/network
+  // 2. Render all 10 SSR UI page renderers (16 variants including folder-scoped, settings & inbox views) with zero DB/network
   const foldersSettingsHtml = getCampaignFoldersPageHtml('test_folder_123', 'settings');
+  const foldersInboxHtml = getCampaignFoldersPageHtml('test_folder_123', 'inbox');
   const ssrPages = [
     ['dashboard-ui', getDashboardHtml('test_folder_123')],
     ['keywords-ui', getKeywordsPageHtml()],
     ['keywords-ui (folder-scoped)', getKeywordsPageHtml('', '', 'test_folder_123')],
     ['pin-details-ui', getPinDetailPageHtml('1098245059167667976')],
     ['campaign-folders-ui', getCampaignFoldersPageHtml()],
+    ['campaign-folders-ui (inbox)', foldersInboxHtml],
     ['campaign-folders-ui (settings)', foldersSettingsHtml],
     ['domains-ui', getDomainsPageHtml('example.com')],
     ['newborn-ui', getNewbornPageHtml()],
@@ -317,44 +380,15 @@ export function runSyntaxAndTemplateChecks(rootDir = process.cwd()) {
     totalXIfTemplates += verifyAlpineTemplateXIfSingleRoot(tree, label);
   }
 
-  // 4. Verify Campaign Folders Room 1 / Room 5 / VIEW A / VIEW B sibling & ancestor hierarchy
-  const foldersRoot = parseHtmlElementTree(foldersSettingsHtml);
-  const room5 = findNodes(foldersRoot, (n) => n.attrs?.['x-show'] === "currentRoom === 'settings'")[0];
-  const room1 = findNodes(foldersRoot, (n) => n.attrs?.['x-show'] === "currentRoom !== 'settings'")[0];
-  const viewA = findNodes(foldersRoot, (n) => n.attrs?.['x-show'] === 'activeFolderId')[0];
-  const viewB = findNodes(foldersRoot, (n) => n.attrs?.['x-show'] === '!activeFolderId')[0];
-
-  if (!room5 || !room1 || !viewA || !viewB) {
-    throw new Error('FAIL [campaign-folders-ui]: Missing Room 1, Room 5, VIEW A, or VIEW B container.');
-  }
-
-  const room5Ancestors = [];
-  let curr = room5.parent;
-  while (curr && curr.tag !== 'ROOT') {
-    room5Ancestors.push(curr);
-    curr = curr.parent;
-  }
-  const room5XShowAncestors = room5Ancestors.filter((a) => a.attrs && a.attrs['x-show']);
-  if (room5XShowAncestors.length !== 1 || room5XShowAncestors[0].attrs['x-show'] !== 'activeFolderId') {
-    throw new Error(
-      `FAIL [campaign-folders-ui]: Room 5 x-show ancestors are [${room5XShowAncestors.map((a) => a.attrs['x-show']).join(', ')}]; expected ['activeFolderId'].`
-    );
-  }
-  if (room5Ancestors.includes(room1)) {
-    throw new Error('FAIL [campaign-folders-ui]: Room 5 must not be nested inside Room 1.');
-  }
-  if (room1.parent !== viewA || room5.parent !== viewA) {
-    throw new Error('FAIL [campaign-folders-ui]: Room 1 and Room 5 must be direct children of VIEW A.');
-  }
-  if (viewA.parent !== viewB.parent) {
-    throw new Error('FAIL [campaign-folders-ui]: VIEW A and VIEW B must share the same parent container.');
-  }
+  // 4. Verify Campaign Folders Room 1 / Room 5 / VIEW A / VIEW B sibling & ancestor hierarchy (both settings & inbox views)
+  verifyCampaignFoldersHierarchy(foldersSettingsHtml, 'campaign-folders-ui (settings)');
+  verifyCampaignFoldersHierarchy(foldersInboxHtml, 'campaign-folders-ui (inbox)');
 
   const durationMs = (performance.now() - startTime).toFixed(1);
   console.log(
-    `✅ [STATIC CHECK PASSED] ${mjsCount} .mjs files, ${clientAssetCount} extracted JS assets (${totalAssetRefs} SSR refs), ${totalInlineScripts} inline <script> blocks, ${ssrPages.length} SSR DOM trees, and ${totalXIfTemplates} <template x-if> roots verified in ${durationMs}ms.`
+    `✅ [STATIC CHECK PASSED] ${mjsCount} .mjs files, ${shellAssetCount} shell JS units, ${clientAssetCount} extracted JS assets (${totalAssetRefs} SSR refs), ${totalInlineScripts} inline <script> blocks, ${ssrPages.length} SSR DOM trees, and ${totalXIfTemplates} <template x-if> roots verified in ${durationMs}ms.`
   );
-  return { mjsCount, clientAssetCount, totalAssetRefs, totalInlineScripts, ssrViews: ssrPages.length, totalXIfTemplates };
+  return { mjsCount, shellAssetCount, clientAssetCount, totalAssetRefs, totalInlineScripts, ssrViews: ssrPages.length, totalXIfTemplates };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

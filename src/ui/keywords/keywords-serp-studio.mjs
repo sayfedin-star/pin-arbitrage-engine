@@ -1,6 +1,5 @@
 /**
- * Level 2: SERP Radar Studio View
- * (4-Card KPI Analytics Ribbon, SERP Matrix, Pinterest Trends, PinClicks Intelligence & Bulk Action Bar)
+ * SERP Studio View & Floating Bulk Action Bar
  */
 import { renderSerpStudioHeader } from './serp-studio-header.mjs';
 import { renderSerpStudioMatrixTab } from './serp-studio-matrix-tab.mjs';
@@ -8,16 +7,14 @@ import { renderSerpStudioTrendsTab } from './serp-studio-trends-tab.mjs';
 import { renderSerpStudioIntelligenceTab } from './serp-studio-intelligence-tab.mjs';
 
 export function getKeywordsSerpStudioViewHtml() {
-  return `    <!-- ========================================================================= -->
-    <!-- LEVEL 2: SERP RADAR STUDIO (viewModeLevel === 'serp_studio')             -->
-    <!-- ========================================================================= -->
+  return `    <!-- SERP STUDIO VIEW (viewModeLevel === 'serp_studio') -->
     <div x-show="viewModeLevel === 'serp_studio'" x-cloak class="space-y-6">
 
 ${renderSerpStudioHeader()}
 
-    <!-- ZONE 3: FULL-WIDTH TABBED WORKSPACE -->
-    <section class="rounded-3xl bg-white dark:bg-[#121215] border border-slate-200/80 dark:border-[#27272A] shadow-xs overflow-hidden">
-      
+    <!-- FULL-WIDTH TABBED WORKSPACE -->
+    <section class="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs overflow-hidden">
+
 ${renderSerpStudioMatrixTab()}
 
 ${renderSerpStudioTrendsTab()}
@@ -28,73 +25,71 @@ ${renderSerpStudioIntelligenceTab()}
 
     </div>
 
-
-
-  <!-- ELEVATED FLOATING BULK ACTION BAR (LEVEL 1A DASHBOARD) -->
+  <!-- ELEVATED FLOATING BULK ACTION BAR (DASHBOARD) -->
   <div x-show="viewModeLevel === 'dashboard' && selectedKeywordIds.length > 0" x-cloak
-       x-transition:enter="transition ease-out duration-300"
-       x-transition:enter-start="opacity-0 translate-y-8"
+       x-transition:enter="transition ease-out duration-200"
+       x-transition:enter-start="opacity-0 translate-y-6"
        x-transition:enter-end="opacity-100 translate-y-0"
-       x-transition:leave="transition ease-in duration-200"
+       x-transition:leave="transition ease-in duration-150"
        x-transition:leave-start="opacity-100 translate-y-0"
-       x-transition:leave-end="opacity-0 translate-y-8"
-       class="fixed bottom-6 inset-x-0 mx-auto w-fit z-50 bg-slate-900/95 dark:bg-[#121215]/95 border border-slate-700 shadow-2xl backdrop-blur-xl px-4 sm:px-6 py-3 rounded-2xl flex flex-wrap items-center gap-2 sm:gap-3 text-xs">
+       x-transition:leave-end="opacity-0 translate-y-6"
+       class="fixed bottom-6 inset-x-0 mx-auto w-fit z-50 bg-slate-900 dark:bg-slate-950 border border-slate-700 dark:border-slate-800 shadow-2xl px-4 sm:px-5 py-2.5 rounded-2xl flex flex-wrap items-center gap-2 text-xs text-slate-100">
     <div class="flex items-center space-x-2">
-      <span class="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse"></span>
-      <span class="px-2.5 py-1 rounded-xl bg-emerald-500/20 text-emerald-400 font-mono tabular-nums font-bold" x-text="selectedKeywordIds.length + ' Keywords Selected'"></span>
+      <span class="px-2.5 py-1 rounded-lg bg-slate-800 text-slate-100 font-mono tabular-nums font-semibold" x-text="selectedKeywordIds.length + ' selected'"></span>
     </div>
 
     <div class="h-4 w-px bg-slate-700 hidden sm:block"></div>
 
-    <button @click="bulkSyncKeywords()" :disabled="isBulkLoading"
-            class="px-3.5 py-1.5 rounded-xl font-bold bg-emerald-600 hover:bg-emerald-500 text-white transition flex items-center space-x-1.5 cursor-pointer disabled:opacity-50">
-      <i data-lucide="zap" class="w-3.5 h-3.5" :class="isBulkLoading ? 'animate-spin' : ''"></i>
-      <span>Fast Refresh Now</span>
+    <button type="button" @click="bulkSyncKeywords()" :disabled="isBulkLoading"
+            class="px-3 py-1.5 rounded-xl font-semibold bg-white text-slate-900 hover:bg-slate-100 transition flex items-center space-x-1.5 cursor-pointer disabled:opacity-50">
+      <i data-lucide="refresh-cw" class="w-3.5 h-3.5" :class="isBulkLoading ? 'animate-spin' : ''"></i>
+      <span>Sync via Fleet</span>
     </button>
 
-    <button @click="openBulkFolderModal()" :disabled="isBulkLoading"
-            class="px-3.5 py-1.5 rounded-xl font-bold bg-pink-500/20 hover:bg-pink-500/30 text-pink-400 border border-pink-500/40 transition flex items-center space-x-1.5 cursor-pointer disabled:opacity-50">
+    <button type="button" @click="openBulkFolderModal()" :disabled="isBulkLoading"
+            class="px-3 py-1.5 rounded-xl font-medium bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 transition flex items-center space-x-1.5 cursor-pointer disabled:opacity-50">
       <i data-lucide="folder-plus" class="w-3.5 h-3.5"></i>
-      <span>Add to Campaign Folder</span>
+      <span>Add to Campaign</span>
     </button>
 
-    <button @click="bulkToggleKeywordStatus(false)" :disabled="isBulkLoading"
-            class="px-3.5 py-1.5 rounded-xl font-bold bg-amber-500/20 hover:bg-amber-500/30 text-amber-400 border border-amber-500/40 transition flex items-center space-x-1.5 cursor-pointer disabled:opacity-50">
+    <button type="button" @click="bulkToggleKeywordStatus(false)" :disabled="isBulkLoading"
+            class="px-3 py-1.5 rounded-xl font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition flex items-center space-x-1.5 cursor-pointer disabled:opacity-50">
       <i data-lucide="pause-circle" class="w-3.5 h-3.5"></i>
-      <span>Pause Tracking</span>
+      <span>Pause</span>
     </button>
 
-    <button @click="bulkToggleKeywordStatus(true)" :disabled="isBulkLoading"
-            class="px-3.5 py-1.5 rounded-xl font-bold bg-blue-500/20 hover:bg-blue-500/30 text-blue-400 border border-blue-500/40 transition flex items-center space-x-1.5 cursor-pointer disabled:opacity-50">
+    <button type="button" @click="bulkToggleKeywordStatus(true)" :disabled="isBulkLoading"
+            class="px-3 py-1.5 rounded-xl font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition flex items-center space-x-1.5 cursor-pointer disabled:opacity-50">
       <i data-lucide="play-circle" class="w-3.5 h-3.5"></i>
-      <span>Resume Tracking</span>
+      <span>Resume</span>
     </button>
 
     <template x-if="activeFolderId">
       <div class="flex items-center gap-2">
-        <button @click="bulkRemoveFromActiveFolder()" :disabled="isBulkLoading"
-                class="px-3.5 py-1.5 rounded-xl font-bold bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 transition flex items-center space-x-1.5 cursor-pointer disabled:opacity-50"
-                title="Remove selected keywords from this folder (keeps global SERP history)">
+        <button type="button" @click="bulkRemoveFromActiveFolder()" :disabled="isBulkLoading"
+                class="px-3 py-1.5 rounded-xl font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition flex items-center space-x-1.5 cursor-pointer disabled:opacity-50"
+                title="Remove selected keywords from this campaign (keeps global history)">
           <i data-lucide="folder-minus" class="w-3.5 h-3.5"></i>
-          <span>Remove from Folder</span>
+          <span>Remove</span>
         </button>
-        <button @click="bulkDeleteKeywords()" :disabled="isBulkLoading"
-                class="px-3 py-1.5 rounded-xl font-bold bg-rose-500/15 hover:bg-rose-500/25 text-rose-400 border border-rose-500/30 transition flex items-center space-x-1.5 cursor-pointer disabled:opacity-50"
-                title="Permanently delete selected keywords globally across all folders">
+        <button type="button" @click="bulkDeleteKeywords()" :disabled="isBulkLoading"
+                class="px-3 py-1.5 rounded-xl font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition flex items-center space-x-1.5 cursor-pointer disabled:opacity-50"
+                title="Permanently delete selected keywords across all campaigns">
           <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
-          <span>Delete Globally</span>
+          <span>Delete</span>
         </button>
       </div>
     </template>
     <template x-if="!activeFolderId">
-      <button @click="bulkDeleteKeywords()" :disabled="isBulkLoading"
-              class="px-3.5 py-1.5 rounded-xl font-bold bg-rose-500/20 hover:bg-rose-500/30 text-rose-400 border border-rose-500/40 transition flex items-center space-x-1.5 cursor-pointer disabled:opacity-50">
+      <button type="button" @click="bulkDeleteKeywords()" :disabled="isBulkLoading"
+              class="px-3 py-1.5 rounded-xl font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition flex items-center space-x-1.5 cursor-pointer disabled:opacity-50">
         <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
-        <span>Delete Selected</span>
+        <span>Delete</span>
       </button>
     </template>
 
-    <button @click="clearSelectedKeywords()" class="p-1.5 rounded-xl hover:bg-slate-800 text-slate-400 hover:text-white transition cursor-pointer" title="Clear Selection">
+    <button type="button" @click="clearSelectedKeywords()" aria-label="Clear selection"
+            class="p-1.5 rounded-xl hover:bg-slate-800 text-slate-400 hover:text-white transition cursor-pointer" title="Clear Selection">
       <i data-lucide="x" class="w-4 h-4"></i>
     </button>
   </div>

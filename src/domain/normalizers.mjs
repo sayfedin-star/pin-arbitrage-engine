@@ -9,7 +9,7 @@
  * - 3-tier Pin Qualification Rules SSOT (`resolveQualificationRules`, `qualifyPin`, `isPinQualified`)
  */
 
-const HTML_NAMED_ENTITIES = Object.freeze({
+const HTML_NAMED_ENTITIES = Object.freeze(Object.assign(Object.create(null), {
   amp: '&',
   lt: '<',
   gt: '>',
@@ -26,7 +26,7 @@ const HTML_NAMED_ENTITIES = Object.freeze({
   copy: '\u00A9',
   reg: '\u00AE',
   trade: '\u2122'
-});
+}));
 
 /**
  * Safe primitive-to-string coercion that never throws TypeError on hostile objects
