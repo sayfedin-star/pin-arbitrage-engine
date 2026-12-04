@@ -6,6 +6,29 @@
  * serp-dossier-service.mjs and folders-crud.mjs depend downward cleanly with zero cycles.
  */
 
+import { jsonbParam } from '../../db/client.mjs';
+import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
+import {
+  decodeWireTextOnce,
+  isWireDecoded,
+  markWireDecoded,
+  sanitizeHttpUrl,
+  sanitizeWireAnnotations,
+  sanitizeWireMetadata
+} from '../../domain/wire-sanitizer.mjs';
+
+export function sanitizeKeywordWireUrl(raw, { allowRelative = false } = {}) {
+  return sanitizeHttpUrl(raw, { allowRelative });
+}
+
+export function sanitizeVisualAnnotationsWire(raw) {
+  return Array.isArray(raw) ? sanitizeWireAnnotations(raw) : raw;
+}
+
+export function sanitizeKeywordMetadataUrls(raw, depth = 0) {
+  return sanitizeWireMetadata(raw, {}, depth);
+}
+
 /**
  * Calculates continuous Decay- & Competition-Adjusted SERP Vacuum Opportunity Score (0..100)
  */
@@ -24,6 +47,7 @@ export function computeVacuumOpportunityScore({ lastKnownRank = 30, domainlessTo
  */
 export function slimSerpPinMetadata(rawMeta) {
   if (!rawMeta || typeof rawMeta !== 'object' || Array.isArray(rawMeta)) return {};
+  const metaDecoded = isWireDecoded(rawMeta);
   const slim = {};
   const scalarKeys = [
     'pin_age_days', 'format', 'aspect_ratio', 'aspect_ratio_tier',
@@ -33,22 +57,26 @@ export function slimSerpPinMetadata(rawMeta) {
   ];
   for (const k of scalarKeys) {
     if (rawMeta[k] !== undefined && rawMeta[k] !== null && rawMeta[k] !== '') {
-      slim[k] = rawMeta[k];
+      slim[k] = k === 'board_name' ? decodeWireTextOnce(rawMeta[k], metaDecoded) : rawMeta[k];
     }
   }
   if (rawMeta.deltas && typeof rawMeta.deltas === 'object' && !Array.isArray(rawMeta.deltas)) {
-    slim.deltas = rawMeta.deltas;
+    slim.deltas = sanitizeWireMetadata(rawMeta.deltas, { parseJson: false });
   }
   if (rawMeta.pinner && typeof rawMeta.pinner === 'object') {
     const p = rawMeta.pinner;
+    const pinnerDecoded = metaDecoded || isWireDecoded(p);
     const slimPinner = {};
     if (p.username) slimPinner.username = p.username;
-    if (p.full_name) slimPinner.full_name = p.full_name;
+    if (p.full_name) slimPinner.full_name = decodeWireTextOnce(p.full_name, pinnerDecoded);
     if (p.follower_count !== undefined && p.follower_count !== null) slimPinner.follower_count = p.follower_count;
-    if (p.image_small_url) slimPinner.image_small_url = p.image_small_url;
-    if (Object.keys(slimPinner).length > 0) slim.pinner = slimPinner;
+    if (p.image_small_url) {
+      const safeAvatar = sanitizeKeywordWireUrl(toSafePrimitiveString(p.image_small_url));
+      if (safeAvatar) slimPinner.image_small_url = safeAvatar;
+    }
+    if (Object.keys(slimPinner).length > 0) slim.pinner = markWireDecoded(slimPinner);
   }
-  return slim;
+  return markWireDecoded(slim);
 }
 
 /**
@@ -85,6 +113,21 @@ export async function assertKeywordInWorkspace(sql, keywordId, workspaceId) {
   const owned = row && 'owned' in row
     ? Boolean(row.owned)
     : Boolean(row && (row.keyword_id || row.id));
+  if (!owned && wid === 1 && Number(row?.other_workspace_count || 0) === 0) {
+    const ungroupedRows = await sql`
+      SELECT tk.id FROM tracked_keywords tk
+      WHERE tk.id = ${kid} AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi_any WHERE kfi_any.keyword_id = tk.id)
+      LIMIT 1;
+    `;
+    const ungrouped = Array.isArray(ungroupedRows) ? ungroupedRows[0] : null;
+    if (ungrouped && Number(ungrouped.id) === kid) {
+      return {
+        keyword_id: kid,
+        owned: true,
+        otherWorkspaceCount: 0
+      };
+    }
+  }
   if (!owned) {
     const err = new Error(`Keyword ${kid} not found in workspace ${wid}.`);
     err.status = 404;
@@ -109,6 +152,7 @@ export async function getKeywordDisplacedPins(sql, keywordId, options = {}) {
   if (workspaceId !== null && workspaceId !== undefined) {
     await assertKeywordInWorkspace(sql, kid, workspaceId);
   }
+  const wid = (Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0) ? Number(workspaceId) : 1;
   const cleanStatus = String(status || 'ALL').trim();
   // Currently all non-ignored displaced pins have status 'displaced_active'
   if (cleanStatus && cleanStatus !== 'ALL' && cleanStatus !== 'displaced_active') {
@@ -163,7 +207,7 @@ export async function getKeywordDisplacedPins(sql, keywordId, options = {}) {
         AND ksp.is_displaced = TRUE
         AND NOT EXISTS (
           SELECT 1 FROM keyword_ignored_pins kip
-          WHERE kip.keyword_id = ${kid} AND kip.pin_id = ksp.pin_id
+          WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ${kid} AND kip.pin_id = ksp.pin_id
         )
       ORDER BY ksp.vacuum_opportunity_score DESC NULLS LAST, ksp.last_known_rank ASC NULLS LAST
       LIMIT ${lim} OFFSET ${off};
@@ -175,7 +219,7 @@ export async function getKeywordDisplacedPins(sql, keywordId, options = {}) {
         AND ksp.is_displaced = TRUE
         AND NOT EXISTS (
           SELECT 1 FROM keyword_ignored_pins kip
-          WHERE kip.keyword_id = ${kid} AND kip.pin_id = ksp.pin_id
+          WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ${kid} AND kip.pin_id = ksp.pin_id
         );
     `,
     sql`
@@ -210,10 +254,18 @@ export async function getKeywordDisplacedPins(sql, keywordId, options = {}) {
     pin.current_repins = pin.repin_count;
     pin.current_comments = pin.comment_count;
     pin.current_shares = pin.share_count;
-    pin.board_name = pin.board_name || pin.metadata?.board_name || null;
+    pin.destination_url = sanitizeKeywordWireUrl(toSafePrimitiveString(pin.destination_url));
+    pin.image_url = sanitizeKeywordWireUrl(toSafePrimitiveString(pin.image_url));
+    if (Array.isArray(pin.annotations)) pin.annotations = sanitizeVisualAnnotationsWire(pin.annotations);
+    if (pin.title != null) pin.title = decodeHtmlEntities(pin.title);
+    if (pin.description != null) pin.description = decodeHtmlEntities(pin.description);
+    if (pin.seo_alt_text != null) pin.seo_alt_text = decodeHtmlEntities(pin.seo_alt_text);
+    const rawBoardName = pin.board_name || pin.metadata?.board_name || null;
+    pin.board_name = rawBoardName != null ? decodeHtmlEntities(rawBoardName) : null;
     pin.creation_method = pin.creation_method || pin.metadata?.creation_method || pin.metadata?.method || null;
     pin.created_at_pinterest = pin.created_at_pinterest || pin.metadata?.created_at_pinterest || pin.metadata?.created_at || null;
     pin.metadata = slimSerpPinMetadata(pin.metadata);
+    markWireDecoded(pin);
 
     if (!pin.vacuum_opportunity_score || pin.vacuum_opportunity_score === 0) {
       pin.vacuum_opportunity_score = computeVacuumOpportunityScore({
@@ -286,15 +338,16 @@ export async function ignoreAndRemoveSerpPin(sql, {
     }
   }
 
+  const wid = (Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0) ? Number(workspaceId) : 1;
   const runInTx = async (fn) => (!inTransaction && typeof sql?.begin === 'function' ? sql.begin(fn) : fn(sql));
 
   if (normalizedPairs.length === 1) {
     const [{ keyword_id: kid, pin_id: pid, ignored_reason: ignReason }] = normalizedPairs;
     const deletedRows = await runInTx(async (tx) => {
       await tx`
-        INSERT INTO keyword_ignored_pins (keyword_id, pin_id, ignored_reason, ignored_at)
-        VALUES (${kid}, ${pid}, ${ignReason}, NOW())
-        ON CONFLICT (keyword_id, pin_id) DO UPDATE SET
+        INSERT INTO keyword_ignored_pins (workspace_id, keyword_id, pin_id, ignored_reason, ignored_at)
+        VALUES (${wid}, ${kid}, ${pid}, ${ignReason}, NOW())
+        ON CONFLICT (workspace_id, keyword_id, pin_id) DO UPDATE SET
           ignored_reason = EXCLUDED.ignored_reason,
           ignored_at = NOW();
       `;
@@ -317,24 +370,23 @@ export async function ignoreAndRemoveSerpPin(sql, {
     };
   }
 
-  const payloadJson = JSON.stringify(normalizedPairs);
   const deletedRows = await runInTx(async (tx) => {
     await tx`
-      INSERT INTO keyword_ignored_pins (keyword_id, pin_id, ignored_reason, ignored_at)
-      SELECT x.keyword_id, x.pin_id, x.ignored_reason, NOW()
-      FROM jsonb_to_recordset(${payloadJson}::jsonb) AS x(
+      INSERT INTO keyword_ignored_pins (workspace_id, keyword_id, pin_id, ignored_reason, ignored_at)
+      SELECT ${wid}, x.keyword_id, x.pin_id, x.ignored_reason, NOW()
+      FROM jsonb_to_recordset(${jsonbParam(tx, normalizedPairs)}) AS x(
         keyword_id int,
         pin_id text,
         ignored_reason text
       )
-      ON CONFLICT (keyword_id, pin_id) DO UPDATE SET
+      ON CONFLICT (workspace_id, keyword_id, pin_id) DO UPDATE SET
         ignored_reason = EXCLUDED.ignored_reason,
         ignored_at = NOW();
     `;
 
     return await tx`
       DELETE FROM keyword_serp_positions ksp
-      USING jsonb_to_recordset(${payloadJson}::jsonb) AS x(
+      USING jsonb_to_recordset(${jsonbParam(tx, normalizedPairs)}) AS x(
         keyword_id int,
         pin_id text,
         ignored_reason text

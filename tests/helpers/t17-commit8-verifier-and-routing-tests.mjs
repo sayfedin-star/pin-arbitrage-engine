@@ -1,0 +1,397 @@
+/**
+ * tests/helpers/t17-commit8-verifier-and-routing-tests.mjs
+ *
+ * Behavioral regression tests for Commit #8:
+ *   - P0-2 / P0-3: Live Read-Only Verifier (`runLiveReadOnlyVerification`) via real `app.inject()`
+ *     on BOTH a 100% empty fresh V5 database AND a populated multi-workspace V5 database,
+ *     plus empty-DB Stage 0 fleet dispatch for `keyword-fleet` and `creator-fleet`.
+ *   - P0-4: Direct `/@handle`, `/creators/:username`, `/:username/:boardSlug`, and `'serp_<handle>'`
+ *     UI client routing end-to-end against real Fastify `/api/creators/*` routes -> 0 `400 BAD_REQUEST`.
+ *
+ * Zero filesystem reads (`node:fs` strictly absent).
+ */
+
+import assert from 'node:assert/strict';
+
+import {
+  runLiveReadOnlyVerification,
+  evaluateCreatorsPayload,
+  evaluateDomainsPayload
+} from '../../scripts/verify-live-readonly.mjs';
+import { invalidateEdgeCache } from '../../src/http/security-and-response.mjs';
+import { runCreatorFleetDispatch } from '../../scripts/creator-fleet.mjs';
+import { runKeywordFleetDispatch } from '../../scripts/lib/keyword-fleet-dispatch.mjs';
+import { PAE_SHELL_TEXT } from '../../src/ui/shell-asset.mjs';
+import { getClientJsAsset } from '../../src/ui/client-assets.mjs';
+import {
+  TEST_API_KEY,
+  TEST_ENCRYPTION_KEY_HEX,
+  createMockSql,
+  makeTestApp
+} from './mock-harness.mjs';
+import { instantiateStudioWithShell } from './ui-shell-alpine-audit.mjs';
+
+function makeInjectFetch(app, { defaultApiKey = '', record = null } = {}) {
+  return async (urlInput, init = {}) => {
+    const rawUrl = String(urlInput || '');
+    const parsed = new URL(rawUrl, 'http://127.0.0.1:3000');
+    const pathWithQuery = parsed.pathname + parsed.search;
+    const method = String(init.method || 'GET').toUpperCase();
+    const headers = {};
+    if (init.headers && typeof init.headers === 'object') {
+      for (const [k, v] of Object.entries(init.headers)) {
+        if (v !== undefined && v !== null) headers[k.toLowerCase()] = String(v);
+      }
+    }
+    if (defaultApiKey && !headers['x-api-key']) {
+      headers['x-api-key'] = defaultApiKey;
+    }
+    const injectOpts = { method, url: pathWithQuery, headers };
+    if (init.body !== undefined && init.body !== null) {
+      injectOpts.payload = typeof init.body === 'string' ? init.body : JSON.stringify(init.body);
+    }
+    const res = await app.inject(injectOpts);
+    if (record) {
+      record.push({
+        method,
+        url: pathWithQuery,
+        status: res.statusCode,
+        body: init.body ? (typeof init.body === 'string' ? init.body : JSON.stringify(init.body)) : null
+      });
+    }
+    const resHeaders = new Headers();
+    for (const [k, v] of Object.entries(res.headers || {})) {
+      if (v === undefined) continue;
+      if (Array.isArray(v)) {
+        for (const item of v) resHeaders.append(k, String(item));
+      } else {
+        resHeaders.set(k, String(v));
+      }
+    }
+    return {
+      ok: res.statusCode >= 200 && res.statusCode < 300,
+      status: res.statusCode,
+      headers: resHeaders,
+      text: async () => res.body,
+      json: async () => res.json()
+    };
+  };
+}
+
+function makeEmptyV5DbSql() {
+  return createMockSql((q) => {
+    if (/^\s*SELECT\s+1\b/i.test(q)) return [{ alive: 1 }];
+    if (q.includes('FROM workspaces w')) {
+      return [{ id: 1, name: 'Default Workspace', slug: 'default', icon: 'briefcase', is_default: true, folders_count: 0, watchlist_count: 0 }];
+    }
+    if (q.includes('FROM workspaces') && q.includes('WHERE id =')) {
+      return [];
+    }
+    if (q.includes('FROM workspace_settings')) {
+      return [{
+        workspace_id: 1,
+        min_repin_count: 5,
+        default_serp_top_n: 20,
+        default_country: 'US',
+        watchlist_sweep_interval_days: 7,
+        extraction_targets: { boards: { max_boards: 10, enabled: true } },
+        pin_graph_rules: { min_repins: 200, max_pages: 20, auto_trigger_enabled: true },
+        has_cookie: false,
+        cookie_health: 'missing',
+        cookie_checked_at: null,
+        cookie_last_error: null,
+        pinterest_cookie_enc: null
+      }];
+    }
+    if (q.includes('COUNT(*)') || q.includes('AS total')) {
+      return [{ total: 0, total_domains: 0, cnt: 0, count: 0, tracked_profiles: 0, pins_tracked: 0, combined_reach: 0, total_impressions: 0 }];
+    }
+    return [];
+  });
+}
+
+function makePopulatedV5DbSql() {
+  return createMockSql((q, vals) => {
+    if (/^\s*SELECT\s+1\b/i.test(q)) return [{ alive: 1 }];
+    if (q.includes('FROM workspaces w')) {
+      return [
+        { id: 1, name: 'Default Workspace', slug: 'default', icon: 'briefcase', is_default: true, folders_count: 1, watchlist_count: 1 },
+        { id: 2, name: 'Second Workspace', slug: 'second-ws', icon: 'flame', is_default: false, folders_count: 0, watchlist_count: 0 }
+      ];
+    }
+    if (q.includes('FROM workspaces') && q.includes('WHERE id =')) {
+      const wid = Number(vals[0]);
+      if (wid === 1) return [{ id: 1, name: 'Default Workspace', slug: 'default', is_default: true }];
+      if (wid === 2) return [{ id: 2, name: 'Second Workspace', slug: 'second-ws', is_default: false }];
+      return [];
+    }
+    if (q.includes('FROM workspace_settings')) {
+      return [{
+        workspace_id: 1,
+        min_repin_count: 5,
+        default_serp_top_n: 20,
+        default_country: 'US',
+        watchlist_sweep_interval_days: 7,
+        extraction_targets: { boards: { max_boards: 10, enabled: true } },
+        pin_graph_rules: { min_repins: 200, max_pages: 20, auto_trigger_enabled: true },
+        has_cookie: false,
+        cookie_health: 'missing',
+        cookie_checked_at: null,
+        cookie_last_error: null,
+        pinterest_cookie_enc: null
+      }];
+    }
+    if (q.includes('FROM keyword_folders') && q.includes('WHERE id =')) {
+      const fid = Number(vals[0]);
+      const wid = Number(vals[1] ?? 1);
+      if (fid === 7 && wid === 1) return [{ id: 7, workspace_id: 1, name: 'Q4 Protein Meals', metadata: {} }];
+      return [];
+    }
+    if (q.includes('FROM keyword_folders')) {
+      return [{ id: 7, workspace_id: 1, name: 'Q4 Protein Meals', description: '', color: '#334155', metadata: {}, keyword_count: 2 }];
+    }
+    if (q.includes('FROM workspace_newborn_pins')) {
+      const wid = Number(vals.find((v) => v === 1 || v === 2) || 1);
+      if (wid === 2) return [];
+      return [{
+        workspace_id: 1,
+        folder_id: 7,
+        pin_id: '1098245059167667976',
+        stage: 'discovered',
+        save_count: 180,
+        repin_count: 40,
+        daily_save_velocity: 12.5,
+        title: 'High Protein Dinner Bowl',
+        domain: 'proteinchef.example'
+      }];
+    }
+    if (q.includes('FROM competitor_profiles')) {
+      if (q.includes('COUNT(') && !q.includes('username')) {
+        return [{ total: 1, tracked_profiles: 1, pins_tracked: 420, combined_reach: 150000, total_impressions: 320000 }];
+      }
+      return [{
+        id: 42,
+        username: 'chef_monroe',
+        display_name: 'Chef Monroe',
+        monthly_reach: 150000,
+        profile_views: 320000,
+        total_pins: 420,
+        total_boards: 8,
+        follower_count: 14000,
+        is_active: true
+      }];
+    }
+    if (q.includes('domain_intelligence_rollup')) {
+      return [{
+        domain: 'proteinchef.example',
+        clean_domain: 'proteinchef.example',
+        pin_count: 14,
+        total_saves: 4500,
+        avg_velocity: 18.4,
+        velocity_24h: 18.4,
+        total_saves_24h: 110,
+        delta_saves_24h: 110
+      }];
+    }
+    if (q.includes('COUNT(*)') || q.includes('AS total')) {
+      return [{ total: 1, total_domains: 1, cnt: 1, count: 1 }];
+    }
+    return [];
+  });
+}
+
+export async function runLiveVerifierEmptyAndPopulatedTests() {
+  // 1. Pure evaluator empty-DB & fail-closed checks
+  assert.equal(evaluateCreatorsPayload({
+    success: true,
+    overview: { pins_tracked: 0, combined_reach: 0, total_impressions: 0 },
+    competitors: []
+  }).pass, true, 'Empty fresh V5 DB creators payload must pass');
+  assert.equal(evaluateCreatorsPayload({ success: false, overview: {}, competitors: [] }).pass, false);
+  assert.equal(evaluateCreatorsPayload({ success: true, overview: {}, competitors: null }).pass, false);
+  assert.equal(evaluateCreatorsPayload({ success: true, overview: { pins_tracked: Number.NaN }, competitors: [] }).pass, false);
+
+  assert.equal(evaluateDomainsPayload({ success: true, domains: [] }).pass, true, 'Empty fresh V5 DB domains payload must pass');
+  assert.equal(evaluateDomainsPayload({ success: true, domains: [{ domain: 'new.example', avg_velocity: null }] }).pass, true, 'Honest NULL domain velocity must pass');
+  assert.equal(evaluateDomainsPayload({ success: false, domains: [] }).pass, false);
+  assert.equal(evaluateDomainsPayload({ success: true, domains: null }).pass, false);
+
+  // 2. Live verifier against 100% EMPTY fresh V5 DB via app.inject()
+  await invalidateEdgeCache();
+  const emptyApp = makeTestApp({ sql: makeEmptyV5DbSql() });
+  try {
+    const emptyReport = await runLiveReadOnlyVerification(
+      { APP_PUBLIC_URL: 'http://127.0.0.1:3000', API_SECRET_KEY: TEST_API_KEY },
+      { fetchImpl: makeInjectFetch(emptyApp) }
+    );
+    const failedEmpty = emptyReport.checks.filter((c) => !c.pass);
+    assert.equal(emptyReport.allPassed, true, `Empty V5 DB verifier failed checks: ${JSON.stringify(failedEmpty)}`);
+    assert.ok(emptyReport.checks.some((c) => c.name.includes('/vendor/*') && c.pass));
+    assert.ok(emptyReport.checks.some((c) => c.name.includes('GET /campaigns HTML') && c.pass));
+    assert.ok(emptyReport.checks.some((c) => c.name.includes('GET /creators HTML') && c.pass));
+    assert.ok(emptyReport.checks.some((c) => c.name.includes('Empty Fresh DB WS1') && c.pass));
+  } finally {
+    await emptyApp.close();
+  }
+
+  // 3. Live verifier against POPULATED multi-workspace V5 DB via app.inject()
+  await invalidateEdgeCache();
+  const popApp = makeTestApp({ sql: makePopulatedV5DbSql() });
+  try {
+    const popReport = await runLiveReadOnlyVerification(
+      { APP_PUBLIC_URL: 'http://127.0.0.1:3000', API_SECRET_KEY: TEST_API_KEY },
+      { fetchImpl: makeInjectFetch(popApp) }
+    );
+    const failedPop = popReport.checks.filter((c) => !c.pass);
+    assert.equal(popReport.allPassed, true, `Populated V5 DB verifier failed checks: ${JSON.stringify(failedPop)}`);
+    assert.ok(popReport.checks.some((c) => c.name.includes('GET /campaigns/7 HTML') && c.pass));
+    assert.ok(popReport.checks.some((c) => c.name.includes('GET /campaigns/7/discover HTML') && c.pass));
+    assert.ok(popReport.checks.some((c) => c.name.includes('Cross-WS -> 404') && c.pass));
+  } finally {
+    await popApp.close();
+  }
+
+  // 4. Empty fresh V5 DB Stage 0 fleet dispatch exits cleanly with taskCount=0 & matrixTasks=[]
+  const emptyDispatchSql = createMockSql((q) => {
+    if (q.includes('COUNT(')) return [{ active_tracked_pins: 0, active_watchlist_creators: 0, paused_watchlist_creators: 0, full_sweep_due_creators: 0, cnt: 0, wl_pins: 0, nb_pins: 0 }];
+    return [];
+  });
+  const emptyCreatorDispatch = await runCreatorFleetDispatch({
+    sql: emptyDispatchSql,
+    env: { TARGET_ACCOUNT: 'all', WORKSPACE_ID: 'all' },
+    pruneDeadZeroOneCreatorsFn: async () => ({ deleted_count: 0 })
+  });
+  assert.equal(emptyCreatorDispatch.taskCount, 0);
+  assert.deepEqual(emptyCreatorDispatch.matrixTasks, []);
+
+  const emptyKeywordDispatch = await runKeywordFleetDispatch({
+    sql: emptyDispatchSql,
+    env: { TARGET_KEYWORD: 'all', WORKSPACE_ID: 'all', COOKIE_ENCRYPTION_KEY: TEST_ENCRYPTION_KEY_HEX }
+  });
+  assert.equal(emptyKeywordDispatch.taskCount, 0);
+  assert.deepEqual(emptyKeywordDispatch.matrixTasks, []);
+}
+
+export async function runCreatorTargetRoutingRegressionTests() {
+  const creatorRow = {
+    id: 42,
+    username: 'chef_monroe',
+    display_name: 'Chef Monroe',
+    monthly_reach: 150000,
+    profile_views: 320000,
+    total_pins: 420,
+    total_boards: 2,
+    follower_count: 14000,
+    is_active: true,
+    website_url: 'https://proteinchef.example',
+    website_domain: 'proteinchef.example',
+    metadata: {}
+  };
+  const boardRow = {
+    board_id: 'brd_9001',
+    competitor_id: 42,
+    name: 'Quick Dinners',
+    url: '/chef_monroe/quick-dinners/',
+    pin_count: 120,
+    follower_count: 500,
+    metadata: {}
+  };
+
+  const sql = createMockSql((q) => {
+    if (q.includes('FROM workspaces') && q.includes('WHERE id =')) {
+      return [{ id: 1, name: 'Default Workspace', slug: 'default', is_default: true }];
+    }
+    if (q.includes('FROM competitor_profiles')) {
+      return [creatorRow];
+    }
+    if (q.includes('FROM competitor_boards')) {
+      return [boardRow];
+    }
+    if (q.includes('FROM workspace_creator_tracked_pins')) {
+      return [{ pin_id: '1098245059167667976', competitor_id: 42, workspace_id: 1, is_active: true, enrolled_count: 1 }];
+    }
+    if (q.includes('FROM competitor_board_pins') || q.includes('FROM universal_master_pins')) {
+      return [{
+        pin_id: '1098245059167667976',
+        title: 'Quick Protein Bowl',
+        save_count: 420,
+        repin_count: 85,
+        domain: 'proteinchef.example',
+        clean_slug: '/quick-protein-bowl',
+        board_name: 'Quick Dinners',
+        total_saves: 420,
+        pin_count: 3,
+        total_count: 1
+      }];
+    }
+    if (q.includes('FROM keyword_folders') && q.includes('WHERE id =')) {
+      return [{ id: 7, workspace_id: 1, name: 'Q4 Meals', metadata: {} }];
+    }
+    if (q.includes('COUNT(')) return [{ total: 1, count: 1 }];
+    return [];
+  });
+
+  const app = makeTestApp({ sql });
+  const recorded = [];
+  const bridgedFetch = makeInjectFetch(app, { defaultApiKey: TEST_API_KEY, record: recorded });
+  const cmdCode = getClientJsAsset('command-palette').code;
+  const dashCode = getClientJsAsset('dashboard').code;
+
+  try {
+    // 1. Direct /@chef_monroe navigation -> GET /api/creators/detail + tabs with ZERO 400 errors
+    const rigDirect = instantiateStudioWithShell({
+      shellCode: PAE_SHELL_TEXT,
+      cmdCode,
+      studioCode: dashCode,
+      factoryExpr: 'dashboardApp()',
+      pathname: '/@chef_monroe',
+      fetchImpl: bridgedFetch
+    });
+    rigDirect.win.scrollTo = () => {};
+    const d1 = rigDirect.appInstance;
+    assert.equal(d1.getNumericCreatorId({ id: 'serp_chef_monroe' }), null);
+    assert.equal(d1.getNumericCreatorId({ id: 'chef_monroe' }), null);
+    assert.equal(d1.getNumericCreatorId({ id: 0 }), null);
+    assert.equal(d1.getNumericCreatorId({ id: '42' }), 42);
+    assert.equal(d1.getNumericCreatorId({ competitor_id: 42, id: 'serp_chef_monroe' }), 42);
+
+    await d1.openCreatorByHandle('chef_monroe', 'overview', false);
+    await d1.fetchCreatorTopUrls();
+    await d1.toggleUrlPinsPreview({ clean_slug: '/quick-protein-bowl', domain: 'proteinchef.example' });
+    await d1.fetchCreatorBoards(d1.activeCreator, true);
+
+    // 2. /creators/chef_monroe/boards & /@chef_monroe/quick-dinners board deep-link
+    await d1.openCreatorByHandle('chef_monroe', 'boards', false);
+    await d1.openBoardPage({ name: 'Quick Dinners' }, { username: 'chef_monroe' }, false);
+
+    // 3. Synthetic SERP creator `{ id: 'serp_chef_monroe', username: 'chef_monroe' }` across all creator endpoints
+    const serpCreator = { id: 'serp_chef_monroe', username: 'chef_monroe', display_name: 'Chef Monroe' };
+    d1.activeCreator = { ...serpCreator };
+    await d1.fetchCreatorTopUrls();
+    d1.expandedUrlSlug = '';
+    await d1.toggleUrlPinsPreview({ clean_slug: '/quick-protein-bowl', domain: 'proteinchef.example' });
+    await d1.fetchCreatorBoards(serpCreator, true);
+    await d1.fetchCreatorAllPins();
+    await d1.fetchCreatorTrackedPins();
+    await d1.syncCompetitorBoardsAction(serpCreator);
+    await d1.syncActiveCreatorNow();
+    d1.selectedCreatorPinIds = ['1098245059167667976'];
+    await d1.bulkTrackCreatorPins();
+    await d1.toggleSingleTrackedPin({ pin_id: '1098245059167667976', is_tracked: false });
+    await d1.removeTrackedPins(['1098245059167667976']);
+    await d1.assignCreatorToFolder('serp_chef_monroe', 7);
+
+    const creatorCalls = recorded.filter((r) => r.url.startsWith('/api/creators/'));
+    assert.ok(creatorCalls.length >= 10, `Expected >= 10 creator API calls, saw ${creatorCalls.length}`);
+    const bad400s = recorded.filter((r) => r.status === 400);
+    assert.deepEqual(bad400s, [], `Creator routing must produce ZERO 400 BAD_REQUEST responses, got: ${JSON.stringify(bad400s)}`);
+    for (const call of creatorCalls) {
+      assert.equal(/[?&](?:id|competitor_id)=(?:serp_|chef_monroe)/i.test(call.url), false, `Non-numeric creator id leaked in URL: ${call.url}`);
+      if (call.body) {
+        assert.equal(/"(?:id|competitor_id)"\s*:\s*"(?:serp_|chef_monroe)/i.test(call.body), false, `Non-numeric creator id leaked in body: ${call.body}`);
+      }
+    }
+  } finally {
+    await app.close();
+  }
+}

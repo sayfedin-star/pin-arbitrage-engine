@@ -45,17 +45,68 @@ export async function encryptWorkspaceCookies(
   }
 
   const execute = async (tx) => {
-    const regRows = await tx`SELECT to_regclass('public.workspace_settings') AS reg;`;
-    if (!regRows?.[0]?.reg) {
-      return {
-        total: 0,
-        encrypted: 0,
-        reencrypted: 0,
-        alreadyEncrypted: 0,
-        duplicateWorkspaceGroups: [],
-        dryRun: Boolean(dryRun),
-        skippedMissingTable: true
-      };
+    const metaRows = await tx`
+      SELECT
+        to_regclass('public.workspace_settings') AS reg,
+        to_regclass('public.schema_migrations') AS sm_reg,
+        EXISTS (
+          SELECT 1
+          FROM information_schema.columns
+          WHERE table_schema = 'public'
+            AND table_name = 'workspace_settings'
+            AND column_name = 'workspace_id'
+        ) AS has_workspace_col,
+        EXISTS (
+          SELECT 1
+          FROM information_schema.columns
+          WHERE table_schema = 'public'
+            AND table_name = 'workspace_settings'
+            AND column_name = 'pinterest_cookie_enc'
+        ) AS has_cookie_col,
+        EXISTS (
+          SELECT 1
+          FROM information_schema.columns
+          WHERE table_schema = 'public'
+            AND table_name = 'workspace_settings'
+            AND column_name = 'updated_at'
+        ) AS has_updated_at_col;
+    `;
+    const meta = metaRows?.[0] || null;
+    const makeSkipResult = (flagKey) => ({
+      total: 0,
+      encrypted: 0,
+      reencrypted: 0,
+      alreadyEncrypted: 0,
+      duplicateWorkspaceGroups: [],
+      dryRun: Boolean(dryRun),
+      [flagKey]: true
+    });
+    if (!meta?.reg) {
+      return makeSkipResult('skippedMissingTable');
+    }
+    if (
+      meta.has_workspace_col === false ||
+      meta.has_cookie_col === false ||
+      meta.has_updated_at_col === false
+    ) {
+      return makeSkipResult('skippedMissingColumns');
+    }
+    if (meta.sm_reg) {
+      const smRows = await tx`
+        SELECT
+          EXISTS (
+            SELECT 1 FROM public.schema_migrations
+            WHERE version = '001' AND name = 'clean_schema'
+          ) AS has_v5,
+          EXISTS (
+            SELECT 1 FROM public.schema_migrations
+            WHERE NOT (version = '001' AND name = 'clean_schema')
+          ) AS has_legacy_v4;
+      `;
+      const sm = smRows?.[0] || null;
+      if (sm?.has_legacy_v4 === true || sm?.has_v5 === false) {
+        return makeSkipResult('skippedLegacySchema');
+      }
     }
 
     const rows = await tx`

@@ -1,524 +1,99 @@
 /**
  * tests/07-creators-watchlist.test.mjs
  *
- * Pure behavioral suite for Creator Hub CRUD & IDOR isolation, dead 0/0 & 1/1
- * multi-strike pruning (`last_synced_at IS NOT NULL`, `own`/`system` guards,
- * workspace-scoped shared creator unlinking), `jsonb_typeof` metadata merge guards,
- * `qualifyPin` explicit 0 velocity, `getCompetitorDetail` negative deltas &
- * numeric-prefix handle lookup (`'12tomatoes'`) + lowercase `'uploaded by user'`,
- * `GET /api/creators` WS2+ `503` fail-closed & `?folder_id=42` scoping,
- * `/quick-pulse`/`/deep-harvest`/`/audit-sweep` cross-workspace `404` & `pruned: true`
- * short-circuiting, Fastify `/api/competitors/*` -> `/api/creators/*` rewrite,
- * `updateWatchlistItem` cross-workspace downgrade isolation, and `pruneOrphanCandidateGraphNodes`.
+ * Pure behavioral test entrypoint (< 100 LOC) orchestrating:
+ * - Immediate Zero-Tolerance 0/0 & 1/1 Dead-Account Purge & Ingest Gate
+ * - 250x Incremental 7d Fast-Sync, Weekly Board Intelligence & Account Studio Tracked Pins
+ * - Top Destination URLs (+ drilldown & post-LIMIT LATERAL ranked_keywords)
+ * - Non-blocking 202 Accepted Full Sweep, retired legacy routes (404), and tenant IDOR isolation
+ * - Phase 4A.1–4A.6 tenant isolation, WS1 preservation, and wire-JSON URL sanitization sweeps
  */
 
 import { describe, it } from 'node:test';
-import assert from 'node:assert/strict';
 
 import {
-  pruneDeadZeroOneCreators,
-  addCompetitorSeeds,
-  syncCompetitorProfile,
-  trackCompetitor,
-  saveCompetitorRules
-} from '../src/modules/creators/competitors-crud.mjs';
+  runDeadCreatorPurgeTests,
+  runIngestGateTests,
+  runMetadataAndEntityGuardsTests,
+  runSeedsAndHelpersTests
+} from './helpers/creators-core-purge-tests.mjs';
 import {
-  deriveBrandPreviewAlias,
-  computePinStage,
-  getCompetitorDetail
-} from '../src/modules/creators/creator-analytics.mjs';
+  runIncrementalPullAndBoardsTests,
+  runTrackedPinsAndTopUrlsTests
+} from './helpers/creators-incremental-boards-tests.mjs';
 import {
-  auditSweepCompetitor,
-  quickPulseCreator,
-  deepHarvestCreator
-} from '../src/modules/creators/creator-harvest-and-archive.mjs';
+  runRoutesIdorAndRetirementsTests,
+  runWatchlistSweepModeTests
+} from './helpers/creators-routes-idor-tests.mjs';
+import { runPhase4A1GuardsTests } from './helpers/creators-phase4a1-tests.mjs';
+import { runPhase4A2GuardsTests } from './helpers/creators-phase4a2-tests.mjs';
+import { runPhase4A3GuardsTests } from './helpers/creators-phase4a3-tests.mjs';
+import { runPhase4A4GuardsTests } from './helpers/creators-phase4a4-tests.mjs';
 import {
-  DEFAULT_CREATOR_HUB_SETTINGS
-} from '../src/modules/creators/settings.mjs';
-import { qualifyPin } from '../src/domain/normalizers.mjs';
-import {
-  toggleFolderCreatorTracking,
-  bulkPulseTrackFolderCreators
-} from '../src/modules/keywords/folders-crud.mjs';
-import {
-  updateCreatorPhase1Metadata,
-  flushCreatorProfilesChunk
-} from '../scripts/creator-velocity-crawler.mjs';
-import { handleCreatorsRoutes } from '../src/routes/creators.mjs';
-import { buildCanonicalCacheKey } from '../src/http/security-and-response.mjs';
-import {
-  normalizeCreatorHandle,
-  isSameCreatorAccount,
-  normalizeCandidateGraphEdge,
-  deduplicateAndSortCandidateEdges,
-  pruneOrphanCandidateGraphNodes
-} from '../src/modules/related-pins/graph-writer.mjs';
-import {
-  normalizeWatchlistEntityKey,
-  listWatchlist,
-  updateWatchlistItem
-} from '../src/modules/workspaces/tracking.mjs';
-import {
-  TEST_API_KEY,
-  createMockSql,
-  makeTestApp
-} from './helpers/mock-harness.mjs';
+  runPhase4A5GuardsTests,
+  runPhase4A6BulkAndAutoDiscoverTests
+} from './helpers/creators-phase4a5-and-bulk-tests.mjs';
+import { runPhase4A6WireSweepTests } from './helpers/creators-phase4a6-wire-tests.mjs';
 
-function makeJsonResponse(payload, status = 200) {
-  return { status, payload };
-}
-
-function makeMethodNotAllowed(allowed = 'GET, OPTIONS') {
-  return { status: 405, payload: { error: 'METHOD_NOT_ALLOWED', allowed } };
-}
-
-describe('07. Creator Pruning, Analytics Helpers, Qualification & Metadata Merge Guards', () => {
-  it('prunes synced 0/0 & 1/1 dead creators with last_synced_at & multi-strike >= 2 while protecting own/system accounts', async () => {
-    const sql = createMockSql((q) => {
-      if (q.includes('FROM competitor_profiles') && q.includes('monthly_reach')) {
-        return [{ id: 88, username: 'dead_zero_bot' }];
-      }
-      if (q.includes('DELETE FROM competitor_seed_pins')) {
-        return [{ pin_id: '111111111111111' }];
-      }
-      if (q.includes('DELETE FROM workspace_watchlist')) {
-        return [{ id: 9 }];
-      }
-      if (q.includes('DELETE FROM competitor_profiles')) {
-        return [{ id: 88, username: 'dead_zero_bot' }];
-      }
-      return [];
-    });
-
-    const res = await pruneDeadZeroOneCreators(sql, { requireMultiStrike: true });
-    assert.equal(res.deleted_count, 1);
-    assert.deepEqual(res.deleted_usernames, ['dead_zero_bot']);
-    assert.equal(res.deleted_watchlist_count, 1);
-
-    const selectCall = sql.calls.find((c) => c.sql.includes('FROM competitor_profiles'));
-    assert.match(selectCall.sql, /last_synced_at IS NOT NULL/i);
-    assert.match(selectCall.sql, /dead_zero_one_strikes/i);
-    assert.match(selectCall.sql, /own/i);
-    assert.match(selectCall.sql, /system/i);
+describe('07. Immediate 0/0 & 1/1 Purge, Ingest Gate, Metadata Guards & Core Helpers', () => {
+  it('prunes 0/0 & 1/1 dead creators unconditionally when scoped by competitorIds, protects unsynced UI-added creators on unscoped sweeps, and cascades workspace_creator_tracked_pins', async () => {
+    await runDeadCreatorPurgeTests();
   });
 
-  it('guards all 5 competitor_profiles SQL metadata || merges with jsonb_typeof(...) = object', async () => {
-    const spySql = createMockSql((q) => {
-      if (q.includes('FROM keyword_folders')) return [{ id: 13, workspace_id: 1, name: 'Folder 13' }];
-      if (q.includes('SELECT id FROM competitor_profiles WHERE LOWER(username)')) return [];
-      if (q.includes('SELECT id FROM competitor_profiles')) return [{ id: 189 }];
-      if (q.includes('INSERT INTO competitor_profiles')) return [{ id: 189, username: 'demo_user' }];
-      if (q.includes('UPDATE competitor_profiles')) return [{ id: 189, username: 'demo_user', rules: {} }];
-      if (q.includes('SELECT id FROM folder_competitor_items')) return [];
-      return [];
-    });
-
-    await trackCompetitor(spySql, { username: 'demo_user', tracking_mode: 'pulse_only' });
-    await saveCompetitorRules(spySql, 189, { tier1_min_saves: 150 });
-    await updateCreatorPhase1Metadata(spySql, 189, 'boards_ready', 'run_123');
-    await flushCreatorProfilesChunk(spySql, [{
-      competitor_id: 189,
-      display_name: 'Demo',
-      avatar_url: null,
-      monthly_reach: 50000,
-      delta_reach_24h: 100,
-      reach_delta_7d: 500,
-      profile_views: 60000,
-      delta_views_24h: 120,
-      views_delta_7d: 600,
-      total_pins: 20,
-      delta_pins_24h: 1,
-      pins_delta_7d: 2,
-      total_boards: 3,
-      delta_boards_24h: 0,
-      boards_delta_7d: 0,
-      follower_count: 500,
-      activity_status: 'active',
-      tracking_mode: 'full',
-      custom_label: '',
-      meta_update: { last_mode: 'A' }
-    }]);
-    await toggleFolderCreatorTracking(spySql, 13, 'demo_user');
-
-    const mergeQueries = spySql.calls.map((c) => c.sql).filter((q) => q.includes('competitor_profiles') && q.includes('||'));
-    assert.equal(mergeQueries.length, 5, `Expected 5 competitor_profiles metadata merge queries, got ${mergeQueries.length}`);
-    for (const q of mergeQueries) {
-      assert.match(
-        q,
-        /CASE\s+WHEN\s+jsonb_typeof\((?:(?:competitor_profiles|cp)\.)?metadata\)\s*=\s*'object'\s+THEN\s+(?:(?:competitor_profiles|cp)\.)?metadata\s+ELSE\s+'\{\}'::jsonb\s+END/i
-      );
-      assert.equal(/COALESCE\((?:(?:competitor_profiles|cp)\.)?metadata,\s*'\{\}'::jsonb\)\s*\|\|/i.test(q), false);
-    }
+  it('enforces immediate 0/0 & 1/1 Ingest Gate in syncCompetitorProfile, trackCompetitor, and syncCompetitorPins (zero INSERT on dead telemetry)', async () => {
+    await runIngestGateTests();
   });
 
-  it('computes exact brand preview aliases, pin lifecycle stages, Snowflake seeds, explicit 0 velocity qualification, negative deltas, numeric-prefix handle lookup, and lowercase organic queries', async () => {
-    assert.ok(DEFAULT_CREATOR_HUB_SETTINGS && typeof DEFAULT_CREATOR_HUB_SETTINGS === 'object');
-    assert.equal(deriveBrandPreviewAlias('https://www.foodstudio.com/recipes'), 'preview_foodstudio_com');
-    assert.equal(deriveBrandPreviewAlias('spiceupbites.com'), 'preview_spiceupbites_com');
-    assert.equal(deriveBrandPreviewAlias('invalid'), '');
+  it('guards competitor_profiles metadata || merges with jsonb_typeof(...) = object and decodes HTML entities on profile fields', async () => {
+    await runMetadataAndEntityGuardsTests();
+  });
 
-    assert.equal(computePinStage(0.2, 0, 30), 'DORMANT');
-    assert.equal(computePinStage(1.0, -5, 30), 'COOLING');
-    assert.equal(computePinStage(25, 10, 10), 'NEW');
-    assert.equal(computePinStage(25, 10, 30), 'GROWING');
-    assert.equal(computePinStage(5, 2, 30), 'MATURE');
-
-    assert.equal(normalizeCreatorHandle('  @Creator_One '), 'creator_one');
-    assert.equal(isSameCreatorAccount('@Creator_One', 'creator_one'), true);
-
-    // addCompetitorSeeds extracts 6-25 digit Snowflakes and rejects short numbers
-    const insertedSeedPins = [];
-    const seedSql = createMockSql((q, vals) => {
-      if (/FROM competitor_profiles/i.test(q)) return [{ id: 15 }];
-      if (/INSERT INTO competitor_seed_pins/i.test(q)) {
-        const records = JSON.parse(String(vals[0] || '[]'));
-        for (const r of records) insertedSeedPins.push(r.pin_id);
-        return records.map((r) => ({ pin_id: r.pin_id }));
-      }
-      return [];
-    });
-    await addCompetitorSeeds(seedSql, 15, [
-      'https://www.pinterest.com/pin/1098245059167667976/',
-      '12345',
-      '998877665544332211'
-    ]);
-    assert.deepEqual(insertedSeedPins, ['1098245059167667976', '998877665544332211']);
-
-    // qualifyPin preserves explicit 0 velocity instead of falling back to saves/age
-    const twentyDaysAgo = new Date(Date.now() - 20 * 86400_000).toISOString();
-    const qZeroVel = qualifyPin(
-      { save_count: 80, daily_save_velocity: 0, created_at_pinterest: twentyDaysAgo },
-      { min_saves: 100, min_velocity: 3.5 }
-    );
-    assert.equal(qZeroVel.qualified, false, 'Explicit 0 velocity must not fall back to saves/age');
-    const qOmittedVel = qualifyPin(
-      { save_count: 80, created_at_pinterest: twentyDaysAgo },
-      { min_saves: 100, min_velocity: 3.5 }
-    );
-    assert.equal(qOmittedVel.qualified, true, 'Omitted velocity should derive saves/age = 4.0 >= 3.5');
-
-    // getCompetitorDetail preserves negative deltas, handles numeric-prefix username '12tomatoes', and uses lowercase 'uploaded by user'
-    const detailSql = createMockSql((q) => {
-      if (/FROM competitor_profiles/i.test(q)) {
-        return [{
-          id: 21,
-          username: '12tomatoes',
-          website_url: 'https://12tomatoes.com',
-          monthly_reach: 1000,
-          profile_views: 2000,
-          total_pins: 50
-        }];
-      }
-      if (/FROM competitor_history_snapshots/i.test(q)) {
-        return [
-          { id: 1, recorded_date: '2026-04-14', monthly_reach: 1500, profile_views: 2500, total_pins: 50, created_at: '2026-04-14T01:00:00Z' },
-          { id: 2, recorded_date: '2026-04-15', monthly_reach: 1000, profile_views: 2000, total_pins: 50, created_at: '2026-04-15T01:00:00Z' }
-        ];
-      }
-      return [];
-    });
-    const detail = await getCompetitorDetail(detailSql, '12tomatoes');
-    assert.equal(detail.deltas.reach.change, -500, 'Negative 24h reach delta must be preserved');
-    assert.equal(detail.deltas.views.change, -500, 'Negative 24h views delta must be preserved');
-    assert.equal(
-      detailSql.calls.some((c) => /FROM competitor_profiles WHERE id =/i.test(c.sql)),
-      false,
-      "Numeric-prefix handle '12tomatoes' must NOT be parsed via parseInt as numeric ID 12"
-    );
-    assert.ok(
-      detailSql.calls.some((c) => /WHERE LOWER\(username\) =/i.test(c.sql) && c.values.includes('12tomatoes'))
-    );
-    assert.ok(
-      detailSql.calls.some((c) => c.sql.includes("LOWER(BTRIM(COALESCE(dp.clean_domain, ''))) IN ('', 'uploaded by user'")),
-      'creator-analytics.mjs must evaluate organic domains case-insensitively'
-    );
-
-    // Candidate graph writer edge normalization, dedupe, and orphan pruning protecting campaign_pin_graph_seeds
-    const e1 = normalizeCandidateGraphEdge({
-      seed_pin_id: '111111111111111',
-      candidate_pin_id: '222222222222222',
-      save_count: 300,
-      domain: 'https://www.etsy.com/listing/123'
-    });
-    assert.equal(e1.candidate_pin_id, '222222222222222');
-
-    const deduped = deduplicateAndSortCandidateEdges([
-      { seed_pin_id: '111111111111111', candidate_pin_id: '333333333333333', save_count: 50 },
-      { seed_pin_id: '111111111111111', candidate_pin_id: '222222222222222', save_count: 100 },
-      { seed_pin_id: '111111111111111', candidate_pin_id: '222222222222222', save_count: 150 }
-    ]);
-    assert.equal(deduped.length, 2);
-    assert.equal(deduped[0].candidate_pin_id, '222222222222222');
-
-    const pruneGraphSql = createMockSql(() => []);
-    await pruneOrphanCandidateGraphNodes(pruneGraphSql, ['999000111222']);
-    assert.ok(
-      pruneGraphSql.calls.some((c) => /campaign_pin_graph_seeds/i.test(c.sql)),
-      'pruneOrphanCandidateGraphNodes must protect active campaign_pin_graph_seeds'
-    );
+  it('scopes addCompetitorSeeds by workspace_id, computes brand preview aliases, pin lifecycle stages, explicit 0 velocity, and decoded detail deltas', async () => {
+    await runSeedsAndHelpersTests();
   });
 });
 
-describe('07. Creator Hub Tenant IDOR Isolation, Pruned Short-Circuiting & Watchlist Downgrade Guard', () => {
-  it('enforces WS2=404 across /sync, /quick-pulse, /deep-harvest, /audit-sweep with 0 outbound fetches, unlinks shared dead creators without global delete, fails closed 503 on WS2+ list error, and scopes ?folder_id=42', async () => {
-    let outboundFetches = 0;
-    const origFetch = globalThis.fetch;
-    globalThis.fetch = async () => {
-      outboundFetches += 1;
-      return new Response(JSON.stringify({
-        resource_response: {
-          status: 'success',
-          data: { username: 'dead_shared', full_name: 'Dead Shared', profile_reach: 0, profile_views: 0, monthly_views: 0, follower_count: 0, pin_count: 0, board_count: 0 }
-        }
-      }), { status: 200, headers: { 'content-type': 'application/json' } });
-    };
-
-    try {
-      const foreignSql = createMockSql((q, vals) => {
-        if (q.includes('SELECT id, username, source_folder_id FROM competitor_profiles') || /FROM competitor_profiles/i.test(q)) {
-          return [{ id: 77, username: 'ws1_only_creator', source_folder_id: 13 }];
-        }
-        if (/WITH creator_workspaces AS|BOOL_OR\(wid\s*=/i.test(q)) {
-          const wid = Number(vals[vals.length - 1]);
-          return wid === 1
-            ? [{ owned: true, other_workspace_count: 1 }]
-            : [{ owned: false, other_workspace_count: 1 }];
-        }
-        return [];
-      });
-      const baseCtx = {
-        method: 'POST',
-        searchParams: new URLSearchParams(),
-        env: {},
-        ctx: null,
-        sql: foreignSql,
-        workspaceId: 2,
-        jsonResponse: makeJsonResponse,
-        methodNotAllowedResponse: makeMethodNotAllowed,
-        clampLimit: (v, d) => Number(v) || d,
-        buildCanonicalCacheKey,
-        getCachedOrFetch: async (_k, fn) => fn(),
-        invalidateEdgeCache: async () => {},
-        safeWaitUntil: () => {},
-        tripPinterestCircuitBreaker: () => {}
-      };
-
-      assert.equal((await handleCreatorsRoutes({ ...baseCtx, pathname: '/api/creators/sync', request: { headers: new Headers(), json: async () => ({ username: 'ws1_only_creator' }) } })).status, 404);
-      assert.equal((await handleCreatorsRoutes({ ...baseCtx, pathname: '/api/creators/quick-pulse', request: { json: async () => ({ id: 77 }) } })).status, 404);
-      assert.equal((await handleCreatorsRoutes({ ...baseCtx, pathname: '/api/creators/deep-harvest', request: { json: async () => ({ id: 77 }) } })).status, 404);
-      assert.equal((await handleCreatorsRoutes({ ...baseCtx, pathname: '/api/creators/audit-sweep', request: { json: async () => ({ competitor_id: 77 }) } })).status, 404);
-      assert.equal((await handleCreatorsRoutes({ ...baseCtx, pathname: '/api/creators/audit-sweep', request: { json: async () => ({ competitor_ids: [77] }) } })).status, 404);
-      assert.equal(outboundFetches, 0, 'Zero outbound Pinterest fetches may execute for cross-workspace rejected creators');
-
-      // Shared dead (0,0) creator in syncCompetitorProfile, auditSweepCompetitor, quickPulseCreator, deepHarvestCreator, bulkPulseTrackFolderCreators
-      const makeDeadSharedSql = () => createMockSql((q) => {
-        if (/BOOL_OR\(wid\s*=|WITH creator_workspaces AS/i.test(q)) return [{ owned: true, other_workspace_count: 1 }];
-        if (/FROM competitor_profiles/i.test(q)) {
-          return [{
-            id: 88,
-            username: 'dead_shared',
-            account_type: 'competitor',
-            monthly_reach: 0,
-            profile_views: 0,
-            total_pins: 0,
-            total_boards: 0,
-            follower_count: 0,
-            dead_zero_one_strikes: 1,
-            metadata: { dead_zero_one_strikes: 1 }
-          }];
-        }
-        if (/FROM keyword_folders/i.test(q)) return [{ id: 5, name: 'F5', workspace_id: 2, metadata: {} }];
-        if (/INSERT INTO competitor_profiles/i.test(q)) return [{ id: 88, username: 'dead_shared' }];
-        return [];
-      });
-
-      const syncSql = makeDeadSharedSql();
-      const syncPruned = await syncCompetitorProfile(syncSql, 'dead_shared', '', { workspaceId: 1, disableGlobalCookieFallback: true });
-      assert.equal(syncPruned.pruned, true);
-      assert.equal(syncSql.calls.some((c) => c.sql.includes('DELETE FROM competitor_profiles')), false);
-
-      const sweepSql = makeDeadSharedSql();
-      const sweepRes = await auditSweepCompetitor(sweepSql, 88, { cookie: '', disableGlobalCookieFallback: true, workspaceId: 2 });
-      assert.equal(sweepRes.ok, true);
-      assert.equal(sweepRes.pruned, true);
-      assert.equal(sweepRes.deleted, true);
-      assert.equal(sweepSql.calls.some((c) => /FROM competitor_boards|FROM competitor_board_pins/i.test(c.sql)), false);
-      assert.equal(sweepSql.calls.some((c) => /DELETE FROM competitor_profiles/i.test(c.sql)), false);
-
-      const qpSql = makeDeadSharedSql();
-      const qpRes = await quickPulseCreator(qpSql, 88, '', { disableGlobalCookieFallback: true, workspaceId: 2 });
-      assert.equal(qpRes.pruned, true);
-      assert.equal(qpRes.deleted, true);
-      assert.equal(qpSql.calls.some((c) => /DELETE FROM competitor_profiles/i.test(c.sql)), false);
-
-      const dhSql = makeDeadSharedSql();
-      const dhRes = await deepHarvestCreator(dhSql, 88, { cookie: '', disableGlobalCookieFallback: true, workspaceId: 2 });
-      assert.equal(dhRes.pruned, true);
-      assert.equal(dhRes.deleted, true);
-      assert.equal(dhSql.calls.some((c) => /FROM universal_master_pins/i.test(c.sql)), false);
-
-      const bulkSql = makeDeadSharedSql();
-      const bulkRes = await bulkPulseTrackFolderCreators(bulkSql, 5, { usernames: ['dead_shared'], sync_now: true }, { workspaceId: 2 });
-      assert.equal(bulkRes.pruned_dead_count, 1);
-      assert.equal(bulkSql.calls.some((c) => /DELETE FROM competitor_profiles/i.test(c.sql)), false);
-    } finally {
-      globalThis.fetch = origFetch;
-    }
-
-    // GET /api/creators on WS2+ fails closed 503 on scope query error
-    const failingWs2Sql = createMockSql((q) => {
-      if (/FROM workspace_watchlist|FROM folder_competitor_items|FROM keyword_folders/i.test(q)) {
-        throw new Error('DB_SCOPE_QUERY_FAILED');
-      }
-      return [];
-    });
-    const ws2ErrRes = await handleCreatorsRoutes({
-      pathname: '/api/creators',
-      method: 'GET',
-      request: { headers: {} },
-      searchParams: new URLSearchParams('limit=20'),
-      env: {},
-      ctx: {},
-      sql: failingWs2Sql,
-      workspaceId: 2,
-      jsonResponse: makeJsonResponse,
-      clampLimit: (v, d) => Number(v) || d,
-      buildCanonicalCacheKey: (_n, p) => JSON.stringify(p),
-      getCachedOrFetch: async (_k, fn) => fn(),
-      invalidateEdgeCache: async () => {},
-      safeWaitUntil: () => {},
-      tripPinterestCircuitBreaker: () => {},
-      redactSecrets: (s) => s
-    });
-    assert.equal(ws2ErrRes.status, 503);
-
-    // GET /api/creators?folder_id=42 scopes strictly to folder 42 in active workspace
-    const folderScopedSql = createMockSql((q) => {
-      if (/FROM folder_competitor_items fci/i.test(q)) return [{ competitor_id: 31, handle: 'folder42_creator' }];
-      if (/WITH ws_profiles AS/i.test(q)) {
-        return [{ total_scoped_creators: 1, active_count: 1, paused_count: 0, competitor_count: 1, own_count: 0, total_audience: 5000, total_impressions: 9000, pins_tracked: 40 }];
-      }
-      if (/FROM competitor_profiles/i.test(q) && /ORDER BY monthly_reach DESC/i.test(q)) {
-        return [{ id: 31, username: 'folder42_creator', monthly_reach: 5000, profile_views: 9000, total_pins: 40 }];
-      }
-      return [];
-    });
-    const folderCreatorsRes = await handleCreatorsRoutes({
-      pathname: '/api/creators',
-      method: 'GET',
-      request: { headers: {} },
-      searchParams: new URLSearchParams('limit=60&workspace_scope=1&folder_id=42'),
-      env: {},
-      ctx: {},
-      sql: folderScopedSql,
-      workspaceId: 1,
-      jsonResponse: makeJsonResponse,
-      clampLimit: (v, d) => Number(v) || d,
-      buildCanonicalCacheKey: (_n, p) => JSON.stringify(p),
-      getCachedOrFetch: async (_k, fn) => fn(),
-      invalidateEdgeCache: async () => {},
-      safeWaitUntil: () => {},
-      tripPinterestCircuitBreaker: () => {}
-    });
-    assert.equal(folderCreatorsRes.status, 200);
-    assert.equal(folderCreatorsRes.payload.competitors.length, 1);
-    assert.equal(folderCreatorsRes.payload.competitors[0].username, 'folder42_creator');
-    assert.ok(folderScopedSql.calls.some((c) => /WHERE fci\.folder_id =/i.test(c.sql) && c.values.includes(42)));
+describe('07. 250x Incremental Creator Pull, Weekly Board Intelligence & Account Studio Tracked Pins', () => {
+  it('stops /_created/ paging early during Incremental 7d Fast-Sync and orchestrates Semaphore(8) zero-cookie board Pidgets + RSS + atomic gains', async () => {
+    await runIncrementalPullAndBoardsTests();
   });
 
-  it('syncs tracking_mode=full on upgrade and blocks WS2 metrics_only downgrade when WS1 tracks full catalog or links creator in a folder', async () => {
-    // Upgrade syncs competitor_profiles.tracking_mode -> 'full'
-    const upgradeSql = createMockSql((q) => {
-      if (/UPDATE workspace_watchlist/i.test(q)) {
-        return [{ id: 8, workspace_id: 1, entity_type: 'creator', entity_key: 'alice_creator', creator_tracking_mode: 'metrics_full_catalog' }];
-      }
-      if (/UPDATE competitor_profiles/i.test(q)) return [{ id: 1 }];
-      return [];
-    });
-    await updateWatchlistItem(upgradeSql, { workspaceId: 1, id: 8, creatorTrackingMode: 'metrics_full_catalog' });
-    const upQuery = upgradeSql.calls.find((c) => /UPDATE competitor_profiles/i.test(c.sql));
-    assert.ok(upQuery);
-    assert.equal(upQuery.values[0], 'full');
+  it('enrolls, queries, bulk-enrolls (ids + server-side filter), and removes workspace_creator_tracked_pins + upgrades top-urls & top-urls/pins', async () => {
+    await runTrackedPinsAndTopUrlsTests();
+  });
+});
 
-    // Cross-workspace downgrade guard
-    const state = { ws1WatchlistFull: true, ws1FolderLinked: false, competitorTrackingMode: 'full' };
-    const downgradeSql = createMockSql((q, vals) => {
-      if (/UPDATE workspace_watchlist/i.test(q)) {
-        return [{ id: 12, workspace_id: 2, entity_type: 'creator', entity_key: 'alice', creator_tracking_mode: 'metrics_only' }];
-      }
-      if (/UPDATE competitor_profiles/i.test(q)) {
-        const guardsWatchlist = /NOT EXISTS\s*\([\s\S]*FROM workspace_watchlist\s+ww2[\s\S]*ww2\.workspace_id\s*<>[\s\S]*ww2\.creator_tracking_mode\s*=\s*'metrics_full_catalog'/i.test(q);
-        const guardsFolders = /NOT EXISTS\s*\([\s\S]*FROM folder_competitor_items\s+fci[\s\S]*JOIN keyword_folders\s+kf[\s\S]*kf\.workspace_id\s*<>/i.test(q);
-        const blockedByOtherWs = (guardsWatchlist && state.ws1WatchlistFull) || (guardsFolders && state.ws1FolderLinked);
-        if (!blockedByOtherWs) state.competitorTrackingMode = vals[0];
-        return blockedByOtherWs ? [] : [{ id: 1 }];
-      }
-      return [];
-    });
-
-    await updateWatchlistItem(downgradeSql, { workspaceId: 2, id: 12, creatorTrackingMode: 'metrics_only' });
-    assert.equal(state.competitorTrackingMode, 'full', 'WS2 downgrade blocked while WS1 uses metrics_full_catalog');
-
-    state.ws1WatchlistFull = false;
-    state.ws1FolderLinked = true;
-    await updateWatchlistItem(downgradeSql, { workspaceId: 2, id: 12, creatorTrackingMode: 'metrics_only' });
-    assert.equal(state.competitorTrackingMode, 'full', 'WS2 downgrade blocked while WS1 links creator in a campaign folder');
-
-    state.ws1FolderLinked = false;
-    await updateWatchlistItem(downgradeSql, { workspaceId: 2, id: 12, creatorTrackingMode: 'metrics_only' });
-    assert.equal(state.competitorTrackingMode, 'pulse_only', 'WS2 downgrade succeeds when no other workspace requires full tracking');
+describe('07. Retired Routes, 202 Full Sweep, Tenant IDOR Isolation & Clean Watchlist Sweep Mode', () => {
+  it('enforces WS2=404 across sync/full-sweep/tracked-pins routes with 0 outbound fetches, returns 202 on full-sweep, and retires legacy creator endpoints (404)', async () => {
+    await runRoutesIdorAndRetirementsTests({ rulesShimRetired: true });
   });
 
-  it('rewrites /api/competitors/* to /api/creators/* via Fastify onRequest hook and isolates /api/watchlist', async () => {
-    assert.equal(normalizeWatchlistEntityKey('creator', ' @TopChef '), 'topchef');
-    assert.equal(normalizeWatchlistEntityKey('domain', 'https://www.YouTube.com/watch'), 'youtube.com');
-    assert.equal(normalizeWatchlistEntityKey('pin', '123456789012345'), '123456789012345');
+  it('uses workspace-scoped sweep_mode on workspace_watchlist with zero cross-tenant competitor_profiles mutation', async () => {
+    await runWatchlistSweepModeTests();
+  });
 
-    const sql = createMockSql((q) => {
-      if (q.includes('FROM workspaces')) {
-        return [{ id: 2, name: 'Food Niche', slug: 'food-niche', is_default: false }];
-      }
-      if (q.includes('FROM workspace_watchlist')) {
-        return [{
-          id: 1,
-          workspace_id: 2,
-          entity_type: 'creator',
-          entity_key: 'topchef',
-          creator_tracking_mode: 'metrics_only',
-          notes: ''
-        }];
-      }
-      if (q.includes('FROM competitor_profiles')) {
-        return [{ id: 1, username: 'topchef', monthly_reach: 120000, profile_views: 500000, total_pins: 300, is_active: true }];
-      }
-      return [];
-    });
+  it('enforces Phase 4A.1 P0-1 repo tenant scope, P0-2 URL sanitization, P1-1 asymmetric INSERT binding, P1-4 board rate-limit/semaphore guards, P2-7 error propagation & tx, and P3-3 Snowflake seed regex', async () => {
+    await runPhase4A1GuardsTests();
+  });
 
-    const wl = await listWatchlist(sql, { workspaceId: 2, entityType: 'creator' });
-    assert.equal(wl.items.length, 1);
-    assert.equal(wl.items[0].entity_key, 'topchef');
+  it('enforces Phase 4A.2 P0-1 POST /api/creators whitelist, P1-2 Zero-VPS-Egress on all sibling sync routes, P1-3 complete ownership + redacted 404 + WS1<->WS2 isolation + batch pre-validation, P2-1 website_domain sanitization, and P2-4 Stage 2 feed_error guard', async () => {
+    await runPhase4A2GuardsTests();
+  });
 
-    const app = makeTestApp({ sql });
-    try {
-      const legacyCreators = await app.inject({
-        method: 'GET',
-        url: '/api/competitors/rules',
-        headers: { 'x-api-key': TEST_API_KEY }
-      });
-      assert.equal(legacyCreators.statusCode, 200);
-      assert.equal(legacyCreators.json().success, true);
+  it('enforces Phase 4A.3 P1-1 ON CONFLICT guard & 409 CREATOR_SHARED, P1-2 bidirectional pins/hub/tracked-pins isolation & alias parity, and P1-3/P2-3 workflow workspace_id, allowPat, and crawl_mode validation', async () => {
+    await runPhase4A3GuardsTests();
+  });
 
-      const watchlistRes = await app.inject({
-        method: 'GET',
-        url: '/api/watchlist?entity_type=creator',
-        headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2' }
-      });
-      assert.equal(watchlistRes.statusCode, 200);
-      assert.equal(watchlistRes.json().workspace_id, 2);
-      assert.match(String(watchlistRes.headers['cache-control'] || ''), /private/i);
-      assert.match(String(watchlistRes.headers['cache-control'] || ''), /no-store/i);
-    } finally {
-      await app.close();
-    }
+  it('enforces Phase 4A.4 P1-1 exact handle & unconditional scopeWid on GET /api/creators/pins, P1-2 atomic POST /api/creators workspace enrollment, and P2-4 creator/board wire URL XSS sanitizers', async () => {
+    await runPhase4A4GuardsTests();
+  });
+
+  it('enforces Phase 4A.5 P2-3 WS1 folder-linked creator protection on GET /api/creators/pins, P2-4(A) stale source_folder_id cleanup, and P2-4(B) unowned default WS1 preservation on wid>1 co-enrollment', async () => {
+    await runPhase4A5GuardsTests();
+  });
+
+  it('enforces Phase 4A.6 P2-1 bulk-remove source_folder_id cleanup & autoDiscover WS1 preservation, plus P2-4/P2-5/P3-3 wire-JSON URL sanitization across all 9 creator/workspace serializers', async () => {
+    await runPhase4A6BulkAndAutoDiscoverTests();
+    await runPhase4A6WireSweepTests();
   });
 });

@@ -90,23 +90,6 @@ export function formatPinterestCookie(rawCookie) {
 }
 
 /**
- * Sanitizes any cookie string to guarantee unauthenticated guest state (_auth=0).
- * Strips logged-in user tokens (_auth=1) which cause Pinterest to return zeros.
- *
- * @param {string|null|undefined} rawCookie
- * @returns {string}
- */
-export function sanitizeGuestCookie(rawCookie) {
-  // [INVARIANT: STRICT-GUEST-SCRAPING]
-  // Never allow _auth=1 or any logged-in auth flag. Strip all _auth pairs and enforce _auth=0.
-  return normalizePinterestCookie(rawCookie, {
-    authFlag: 0,
-    authPosition: 'prefix',
-    trailingSemicolon: false
-  });
-}
-
-/**
  * Concurrency Limiter Semaphore
  */
 export class Semaphore {
@@ -192,6 +175,7 @@ export function sanitizeForJsonb(input, seen = new WeakSet()) {
         const cleaned = {};
         for (const [key, value] of input.entries()) {
           const sanitizedKey = typeof key === 'string' ? sanitizeJsonbString(key) : sanitizeJsonbString(String(key));
+          if (sanitizedKey === '__proto__' || sanitizedKey === 'constructor' || sanitizedKey === 'prototype') continue;
           cleaned[sanitizedKey] = sanitizeForJsonb(value, seen);
         }
         return cleaned;
@@ -200,6 +184,7 @@ export function sanitizeForJsonb(input, seen = new WeakSet()) {
       const cleaned = {};
       for (const [key, value] of Object.entries(input)) {
         const sanitizedKey = typeof key === 'string' ? sanitizeJsonbString(key) : key;
+        if (sanitizedKey === '__proto__' || sanitizedKey === 'constructor' || sanitizedKey === 'prototype') continue;
         cleaned[sanitizedKey] = sanitizeForJsonb(value, seen);
       }
       return cleaned;
@@ -232,46 +217,6 @@ export function escapeSqlWildcards(input) {
   return input.replace(/[\\%_]/g, '\\$&');
 }
 
-/**
- * Culinary Color Name Mapper
- */
-export function getCulinaryColorName(hex) {
-  if (!hex || typeof hex !== 'string') return 'Culinary Accent';
-  const cleanHex = hex.replace('#', '').toLowerCase();
-  if (cleanHex.length < 6) return 'Culinary Accent';
-
-  const r = parseInt(cleanHex.substring(0, 2), 16);
-  const g = parseInt(cleanHex.substring(2, 4), 16);
-  const b = parseInt(cleanHex.substring(4, 6), 16);
-
-  const max = Math.max(r, g, b) / 255;
-  const min = Math.min(r, g, b) / 255;
-  const delta = max - min;
-  const l = (max + min) / 2;
-  let h = 0;
-
-  if (delta !== 0) {
-    if (max === r / 255) h = ((g / 255 - b / 255) / delta) % 6;
-    else if (max === g / 255) h = (b / 255 - r / 255) / delta + 2;
-    else h = (r / 255 - g / 255) / delta + 4;
-    h = Math.round(h * 60);
-    if (h < 0) h += 360;
-  }
-
-  // Refined Culinary & Dessert/Bakery Boundaries
-  if (l >= 0.82) return 'Whipped Vanilla / Glaze Cream';
-  if (l <= 0.18) return 'Charred Espresso / Dark Truffle';
-  if (h >= 345 || h <= 10) return 'Cranberry Glaze / Red Reduction';
-  if (h > 10 && h <= 30 && l < 0.38) return 'Toasted Cinnamon / Dutch Cocoa';
-  if (h > 10 && h <= 32 && l >= 0.38 && l < 0.55) return 'Roasted Pumpkin / Warm Amber';
-  if (h > 32 && h <= 55 && l >= 0.40) return 'Golden Brioche / Honey Glaze';
-  if (h > 10 && h <= 45 && l < 0.45) return 'Caramelized Pecan / Spice Crumble';
-  if (h > 55 && h <= 165) return 'Fresh Herb / Sage Infusion';
-  if (h > 165 && h <= 260) return 'Nordic Sea Salt / Steel Cookware';
-  
-  return 'Artisan Blend / Culinary Accent';
-}
-
 // [INVARIANT: STRICT-TIME-FORMATTING-SSOT]
 /**
  * Format entity age from numeric days
@@ -289,12 +234,5 @@ export function formatEntityAgeFromDays(days) {
     return `${years}y`;
   }
   return `${Math.round(numDays)}d`;
-}
-
-/**
- * Human-readable age formatter (delegates to canonical formatEntityAgeFromDays)
- */
-export function formatAge(days) {
-  return formatEntityAgeFromDays(days);
 }
 

@@ -1,0 +1,472 @@
+/**
+ * Campaign Folders Client Mixin — Window Telemetry, Pin Table Filtering & Tracked Seeds (< 380 LOC)
+ */
+export function getFoldersClientPinsMembers() {
+  return `
+        selectedTimeWindow: '24h',
+        trackedPinsSummary: {
+          items: [],
+          total: 0,
+          serp_top_n: 20,
+          source_counts: { all: 0, search: 0, newborn: 0, related: 0 }
+        },
+        trackedPinsSourceFilter: 'all',
+        trackedPinsExpanded: false,
+        trackedPinsLoading: false,
+        syncingTopN: false,
+        selectedStudioPinIds: [],
+        pinGraphSeeds: [],
+        pinGraphExpanded: false,
+        manualPinGraphSeedInput: '',
+        queueingPinGraphSeeds: false,
+        scopeFilter: 'all',
+        sortBy: 'velocity_desc',
+        currentPage: 1,
+        pageSize: 10,
+        searchQuery: '',
+        entityFilter: { type: null, value: null },
+        activeMatrixFilter: null,
+        expandedPinRanks: {},
+        onlyBreakoutBabyDomains: false,
+        onlyVacuumPins: false,
+        onlyFreshRockets: false,
+        onlySurging24h: false,
+        _pinsCacheKey: '',
+        _cachedFilteredPins: null,
+
+        isLinklessVacuumDomain(domainStr) {
+          const d = String(domainStr || '').trim().toLowerCase();
+          return !d || d === 'uploaded by user' || d === 'uploaded-by-user' || d === 'organic';
+        },
+
+        getSelectedWindowLabel() {
+          const map = { '24h': '24h Velocity', '5d': '5d Gains', '7d': '7d Gains', '10d': '10d Gains', '15d': '15d Gains', 'all': 'All-Time Saves' };
+          return map[this.selectedTimeWindow] || 'Daily Velocity';
+        },
+
+        getPinWindowGain(sp) {
+          if (!sp) return null;
+          const win = this.selectedTimeWindow;
+          const toSigned = (v) => (v === null || v === undefined || (typeof v === 'string' && v.trim() === '') || !Number.isFinite(Number(v)) ? null : Math.round(Number(v)));
+          if (win === '24h') return toSigned(sp.effective_velocity ?? sp.delta_saves_24h ?? sp.daily_save_velocity);
+          if (win === '5d') return toSigned(sp.gains_5d);
+          if (win === '7d') return toSigned(sp.gains_7d);
+          if (win === '10d') return toSigned(sp.gains_10d);
+          if (win === '15d') return toSigned(sp.gains_15d);
+          const allVal = toSigned(sp.save_count);
+          return allVal !== null ? Math.max(0, allVal) : null;
+        },
+
+        getPinWindowRepins(sp) {
+          if (!sp) return null;
+          const win = this.selectedTimeWindow;
+          const toSigned = (v) => (v === null || v === undefined || (typeof v === 'string' && v.trim() === '') || !Number.isFinite(Number(v)) ? null : Math.round(Number(v)));
+          if (win === 'all') {
+            const v = toSigned(sp.repin_count);
+            return v !== null ? Math.max(0, v) : null;
+          }
+          if (win === '24h') return toSigned(sp.delta_repins_24h ?? sp.daily_repin_velocity);
+          if (win === '5d') return toSigned(sp.repins_gains_5d);
+          if (win === '7d') return toSigned(sp.repins_gains_7d);
+          if (win === '10d') return toSigned(sp.repins_gains_10d);
+          if (win === '15d') return toSigned(sp.repins_gains_15d);
+          return null;
+        },
+
+        formatVelocityPill(val) {
+          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.formatVelocity === 'function') {
+            return window.PAE.formatVelocity(val);
+          }
+          if (val === null || val === undefined || (typeof val === 'string' && val.trim() === '')) return '—';
+          const n = Number(val);
+          if (!Number.isFinite(n)) return '—';
+          const absRounded = Math.round(Math.abs(n));
+          if (absRounded === 0) return '0/d';
+          return (n > 0 ? '+' : '-') + this.formatNumber(absRounded) + '/d';
+        },
+
+        formatPinWindowPrimary(sp) {
+          const gain = this.getPinWindowGain(sp);
+          if (gain === null) return '—';
+          if (this.selectedTimeWindow === '24h') return (gain > 0 ? '+' : '') + this.formatNumber(gain) + '/d';
+          if (this.selectedTimeWindow === 'all') return this.formatNumber(gain) + ' saves';
+          return (gain > 0 ? '+' : '') + this.formatNumber(gain) + ' (' + this.selectedTimeWindow + ')';
+        },
+
+        get clusterWindowSavesGains() {
+          const win = this.selectedTimeWindow;
+          const summaryWin = this.crossoverData?.summary?.multi_window_gains?.[win];
+          if (summaryWin && summaryWin.saves !== undefined && summaryWin.saves !== null && Number.isFinite(Number(summaryWin.saves))) {
+            if (win !== '24h' && win !== 'all' && summaryWin.saves_coverage === 0) return null;
+            const rounded = Math.round(Number(summaryWin.saves));
+            return win === 'all' ? Math.max(0, rounded) : rounded;
+          }
+          const pins = this.crossoverData?.all_pins || this.crossoverData?.super_pins || [];
+          if (!pins.length) return null;
+          let sum = 0;
+          let covered = 0;
+          for (const p of pins) {
+            const g = this.getPinWindowGain(p);
+            if (g !== null) { sum += g; covered++; }
+          }
+          return covered === 0 ? null : sum;
+        },
+
+        get clusterWindowRepinsGains() {
+          const win = this.selectedTimeWindow;
+          const summaryWin = this.crossoverData?.summary?.multi_window_gains?.[win];
+          if (summaryWin && summaryWin.repins !== undefined && summaryWin.repins !== null && Number.isFinite(Number(summaryWin.repins))) {
+            if (win !== '24h' && win !== 'all' && summaryWin.repins_coverage === 0) return null;
+            const rounded = Math.round(Number(summaryWin.repins));
+            return win === 'all' ? Math.max(0, rounded) : rounded;
+          }
+          const pins = this.crossoverData?.all_pins || this.crossoverData?.super_pins || [];
+          if (!pins.length) return null;
+          let sum = 0;
+          let covered = 0;
+          for (const p of pins) {
+            const r = this.getPinWindowRepins(p);
+            if (r !== null) { sum += r; covered++; }
+          }
+          return covered === 0 ? null : sum;
+        },
+
+        get clusterAvgVelocity() {
+          const pins = this.crossoverData?.all_pins || this.crossoverData?.super_pins || [];
+          const valid = pins.filter((p) => p.daily_save_velocity !== null && p.daily_save_velocity !== undefined && p.daily_save_velocity !== '' && Number.isFinite(Number(p.daily_save_velocity)));
+          if (!valid.length) return null;
+          const totalVel = valid.reduce((sum, p) => sum + Number(p.daily_save_velocity), 0);
+          return (totalVel / valid.length).toFixed(1);
+        },
+
+        get clusterCompetitorAudienceGains() {
+          const win = this.selectedTimeWindow;
+          if (win === '5d' || win === '10d' || win === '15d') return null;
+          const fullRollup = this.crossoverData?.summary?.competitor_audience_gains;
+          if (fullRollup && fullRollup[win] !== undefined && fullRollup[win] !== null && Number.isFinite(Number(fullRollup[win]))) {
+            return Math.max(0, Math.round(Number(fullRollup[win])));
+          }
+          const creators = this.crossoverData?.top_creators || [];
+          if (!creators.length) return null;
+          return creators.reduce((sum, c) => {
+            const val = win === '24h' ? Number(c.delta_reach_24h ?? c.delta_monthly_reach ?? 0) : (win === '7d' ? Number(c.reach_delta_7d ?? 0) : Number(c.monthly_reach ?? c.delta_audience_30d ?? 0));
+            return sum + Math.max(0, Number.isFinite(val) ? val : 0);
+          }, 0);
+        },
+
+        toggleSelectStudioPin(pinId) {
+          const pid = String(pinId || '').trim();
+          if (!pid) return;
+          this.selectedStudioPinIds = this.selectedStudioPinIds.includes(pid)
+            ? this.selectedStudioPinIds.filter((id) => id !== pid)
+            : [...this.selectedStudioPinIds, pid];
+        },
+
+        clearStudioPinSelection() {
+          this.selectedStudioPinIds = [];
+        },
+
+        async loadTrackedPinsSummary(sourceType = null) {
+          if (!this.activeFolderId) return;
+          const activeSource = sourceType !== null ? sourceType : this.trackedPinsSourceFilter;
+          this.trackedPinsSourceFilter = activeSource || 'all';
+          this.trackedPinsLoading = true;
+          try {
+            const qs = this.trackedPinsSourceFilter && this.trackedPinsSourceFilter !== 'all'
+              ? ('?source_type=' + encodeURIComponent(this.trackedPinsSourceFilter))
+              : '';
+            const res = await (window.safeApiFetch || fetch)('/api/folders/' + this.activeFolderId + '/tracked-pins' + qs);
+            if (res.ok) {
+              const data = await res.json().catch(() => ({}));
+              this.trackedPinsSummary = {
+                items: Array.isArray(data.items) ? data.items : (Array.isArray(data.tracked_pins) ? data.tracked_pins : []),
+                total: Number(data.total || 0),
+                serp_top_n: Number(data.serp_top_n || this.activeFolder?.serp_top_n || 20),
+                source_counts: data.source_counts || { all: 0, search: 0, newborn: 0, related: 0 }
+              };
+            }
+          } catch (_) {} finally {
+            this.trackedPinsLoading = false;
+            this._refreshIcons();
+          }
+        },
+
+        async syncTopNSerpPins() {
+          if (!this.activeFolderId || this.syncingTopN) return;
+          this.syncingTopN = true;
+          try {
+            const topN = this.getEffectiveSerpTopN();
+            const res = await (window.safeApiFetch || fetch)('/api/folders/' + this.activeFolderId + '/tracked-pins/sync-top-n', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ top_n: topN })
+            });
+            const data = await res.json().catch(() => ({}));
+            if (res.ok && data.success) {
+              this.showToast('Synced ' + (data.synced || 0) + ' Top-' + (data.top_n || topN) + ' SERP pins into daily tracking', 'success');
+              await this.loadTrackedPinsSummary(this.trackedPinsSourceFilter);
+              await this.loadActiveFolder(true);
+            } else {
+              this.showToast(data.error || 'Failed to sync Top-N SERP pins', 'error');
+            }
+          } catch (err) {
+            this.showToast('Sync failed: ' + err.message, 'error');
+          } finally {
+            this.syncingTopN = false;
+          }
+        },
+
+        async removeTrackedPin(pinId, sourceType = null) {
+          if (!this.activeFolderId || !pinId) return;
+          const targetId = String(pinId);
+          try {
+            const qs = sourceType ? ('?source_type=' + encodeURIComponent(sourceType)) : '';
+            const res = await (window.safeApiFetch || fetch)('/api/folders/' + this.activeFolderId + '/tracked-pins/' + encodeURIComponent(targetId) + qs, { method: 'DELETE' });
+            if (res.ok) {
+              if (this.crossoverData && Array.isArray(this.crossoverData.all_pins)) {
+                this.crossoverData.all_pins = this.crossoverData.all_pins.filter((p) => String(p.pin_id) !== targetId || (Array.isArray(p.rankings) && p.rankings.length > 0));
+                this._pinsCacheKey = '';
+              }
+              this.showToast('Removed Pin #' + targetId + ' from daily tracking', 'info');
+              await this.loadTrackedPinsSummary(this.trackedPinsSourceFilter);
+            }
+          } catch (err) {
+            this.showToast('Failed to remove tracked pin: ' + err.message, 'error');
+          }
+        },
+
+        applyTrackedSourceScope(srcKey = 'all') {
+          const clean = String(srcKey || 'all').trim().toLowerCase();
+          this.loadTrackedPinsSummary(clean);
+          const scopeMap = { all: 'all', search: 'active_only', tracked: 'tracked_only', tracked_only: 'tracked_only', newborn: 'newborn_only', related: 'related_only' };
+          this.scopeFilter = scopeMap[clean] || 'all';
+          this.currentPage = 1;
+        },
+
+        async loadPinGraphSeeds() {
+          if (!this.activeFolderId) return;
+          try {
+            const res = await (window.safeApiFetch || fetch)('/api/folders/' + this.activeFolderId + '/pin-graph-seeds');
+            if (res.ok) {
+              const data = await res.json().catch(() => ({}));
+              this.pinGraphSeeds = Array.isArray(data.seeds) ? data.seeds : [];
+            }
+          } catch (_) {}
+        },
+
+        async queueSelectedForRelatedPins(pinIdsOverride = null) {
+          if (!this.activeFolderId || this.queueingPinGraphSeeds) return;
+          const pinIds = Array.isArray(pinIdsOverride) && pinIdsOverride.length ? pinIdsOverride : this.selectedStudioPinIds;
+          if (!pinIds.length) {
+            this.showToast('Select at least one pin first', 'warning');
+            return;
+          }
+          this.queueingPinGraphSeeds = true;
+          try {
+            const res = await (window.safeApiFetch || fetch)('/api/folders/' + this.activeFolderId + '/pin-graph-seeds', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ pin_ids: pinIds, depth: 1 })
+            });
+            const data = await res.json().catch(() => ({}));
+            if (res.ok && data.success) {
+              this.showToast('Queued ' + (data.added || pinIds.length) + ' seed pin(s) for Related Pins', 'success');
+              this.selectedStudioPinIds = [];
+              await this.loadPinGraphSeeds();
+            } else {
+              this.showToast(data.error || 'Failed to queue Related Pins seeds', 'error');
+            }
+          } catch (err) {
+            this.showToast('Network error: ' + err.message, 'error');
+          } finally {
+            this.queueingPinGraphSeeds = false;
+          }
+        },
+
+        async queueManualPinGraphSeeds() {
+          const raw = String(this.manualPinGraphSeedInput || '').trim();
+          if (!raw) {
+            this.showToast('Paste at least one Pin ID or URL', 'warning');
+            return;
+          }
+          const ids = Array.from(new Set(raw.split(/[\\s,]+/).map((p) => (String(p).match(/\\d{10,30}/) || [''])[0]).filter(Boolean)));
+          if (!ids.length) {
+            this.showToast('No valid Pin IDs found', 'warning');
+            return;
+          }
+          await this.queueSelectedForRelatedPins(ids);
+          this.manualPinGraphSeedInput = '';
+        },
+
+        async removePinGraphSeed(pinId) {
+          if (!this.activeFolderId || !pinId) return;
+          try {
+            const res = await (window.safeApiFetch || fetch)('/api/folders/' + this.activeFolderId + '/pin-graph-seeds/' + encodeURIComponent(pinId), { method: 'DELETE' });
+            if (res.ok) {
+              this.showToast('Removed seed Pin #' + pinId, 'info');
+              await this.loadPinGraphSeeds();
+            }
+          } catch (err) {
+            this.showToast('Network error: ' + err.message, 'error');
+          }
+        },
+
+        async sendCreatorToWatchlist(username, displayLabel = '') {
+          const clean = String(username || '').replace(/^@+/, '').trim();
+          if (!clean) return;
+          try {
+            const res = await (window.safeApiFetch || fetch)('/api/watchlist', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ entity_type: 'creator', entity_key: clean, notes: String(displayLabel || clean).trim(), sweep_mode: 'metrics_only', ...(this.activeFolderId ? { added_from_folder_id: Number(this.activeFolderId) } : {}) })
+            });
+            const data = await res.json().catch(() => ({}));
+            if (res.ok && data.success) {
+              this.showToast('Added @' + clean + ' to Watchlist', 'success');
+            } else {
+              this.showToast(data.error || 'Failed to add creator to Watchlist', 'error');
+            }
+          } catch (err) {
+            this.showToast('Watchlist error: ' + err.message, 'error');
+          }
+        },
+
+        setEntityFilter(type, value) {
+          if (!value) return;
+          this.entityFilter = { type, value };
+          this.currentPage = 1;
+          this.showToast('Filtered pins by ' + type + ': ' + value, 'info');
+          this.scrollToSection('pins-table-section');
+        },
+
+        clearEntityFilter() {
+          this.entityFilter = { type: null, value: null };
+          this.currentPage = 1;
+        },
+
+        toggleSort(col) {
+          if (col === 'saves') this.sortBy = this.sortBy === 'saves_desc' ? 'saves_asc' : 'saves_desc';
+          else if (col === 'velocity') this.sortBy = this.sortBy === 'velocity_desc' ? 'saves_desc' : 'velocity_desc';
+          else if (col === 'pin_age') this.sortBy = this.sortBy === 'pin_age_asc' ? 'pin_age_desc' : 'pin_age_asc';
+          else if (col === 'folder_age') this.sortBy = this.sortBy === 'folder_age_desc' ? 'folder_age_asc' : 'folder_age_desc';
+          this.currentPage = 1;
+        },
+
+        filteredPinsList() {
+          const allCount = (this.crossoverData?.all_pins?.length || 0);
+          const superCount = (this.crossoverData?.super_pins?.length || 0);
+          const matrixKey = this.activeMatrixFilter ? (this.activeMatrixFilter.type + ':' + this.activeMatrixFilter.label) : '';
+          const currentKey = this.scopeFilter + '|' + this.sortBy + '|' + this.selectedTimeWindow + '|' + this.searchQuery + '|' + matrixKey + '|' + (this.entityFilter.type || '') + ':' + (this.entityFilter.value || '') + '|' + (this.onlyBreakoutBabyDomains ? '1' : '0') + '|' + (this.onlyVacuumPins ? '1' : '0') + '|' + (this.onlyFreshRockets ? '1' : '0') + '|' + (this.onlySurging24h ? '1' : '0') + '|' + allCount + ':' + superCount;
+          if (this._pinsCacheKey === currentKey && this._cachedFilteredPins) return this._cachedFilteredPins;
+
+          const source = (this.crossoverData?.all_pins && this.crossoverData.all_pins.length > 0)
+            ? this.crossoverData.all_pins
+            : (this.crossoverData?.super_pins || []);
+          let list = source;
+          if (this.scopeFilter === 'super_only') list = source.filter((p) => p.is_super_pin || (p.overlap_count || 0) >= 2);
+          else if (this.scopeFilter === 'active_only') list = source.filter((p) => p.has_active_rank);
+          else if (this.scopeFilter === 'vault_only') list = source.filter((p) => !p.has_active_rank && p.has_vault_rank);
+          else if (this.scopeFilter === 'tracked_only') list = source.filter((p) => !p.has_active_rank && !p.has_vault_rank && Boolean(p.is_tracked_pin));
+          else if (this.scopeFilter === 'newborn_only') list = source.filter((p) => Boolean(p.is_newborn_tracked));
+          else if (this.scopeFilter === 'related_only') list = source.filter((p) => Array.isArray(p.tracked_sources) && p.tracked_sources.includes('related'));
+          else if (this.scopeFilter !== 'all') {
+            const kw = this.scopeFilter.toLowerCase().trim();
+            list = source.filter((p) => (p.rankings || []).some((r) => (r.keyword || '').toLowerCase().trim() === kw) || (p.newborn_seed_query || '').toLowerCase().trim() === kw);
+          }
+
+          if (this.entityFilter.type === 'domain') {
+            const d = (this.entityFilter.value || '').toLowerCase().trim();
+            list = list.filter((p) => (p.domain || '').toLowerCase().includes(d));
+          } else if (this.entityFilter.type === 'creator') {
+            const c = (this.entityFilter.value || '').toLowerCase().trim();
+            list = list.filter((p) => (p.creator_username || 'anonymous').toLowerCase() === c);
+          }
+
+          if (this.activeMatrixFilter && this.activeMatrixFilter.item) {
+            list = list.filter((p) => this.pinMatchesMatrixItem(p, this.activeMatrixFilter.item, this.activeMatrixFilter.type));
+          }
+
+          if (this.searchQuery.trim()) {
+            const q = this.searchQuery.toLowerCase().trim();
+            list = list.filter((p) =>
+              String(p.pin_id || '').toLowerCase().includes(q) ||
+              (p.title || '').toLowerCase().includes(q) ||
+              (p.domain || '').toLowerCase().includes(q) ||
+              (p.creator_username || '').toLowerCase().includes(q) ||
+              (p.visual_annotations || []).some((va) => String(typeof va === 'object' && va !== null ? (va.name || va.tag || '') : (va || '')).toLowerCase().includes(q))
+            );
+          }
+
+          if (this.onlyBreakoutBabyDomains) {
+            list = list.filter((p) => typeof p.is_breakout_baby_domain === 'boolean' ? p.is_breakout_baby_domain : (Number(p.domain_age_days || 0) > 0 && Number(p.domain_age_days) <= 730 && p.gains_7d != null && Number(p.gains_7d) >= 15));
+          }
+          if (this.onlyVacuumPins) {
+            list = list.filter((p) => typeof p.is_vacuum_pin === 'boolean' ? p.is_vacuum_pin : Boolean(p.image_url && this.isLinklessVacuumDomain(p.domain) && Number(p.save_count || 0) >= 100));
+          }
+          if (this.onlyFreshRockets) {
+            list = list.filter((p) => p.pin_age_days != null && Number(p.pin_age_days) <= 14 && (Number(p.effective_velocity ?? p.daily_save_velocity ?? 0) > 0 || Number(p.delta_repins_24h || 0) > 0));
+          }
+          if (this.onlySurging24h) {
+            list = list.filter((p) => Number(p.effective_velocity ?? p.daily_save_velocity ?? 0) > 0 || Number(p.delta_repins_24h || 0) > 0);
+          }
+
+          const cmpDescNullable = (aVal, bVal) => {
+            const aNull = aVal === null || aVal === undefined;
+            const bNull = bVal === null || bVal === undefined;
+            if (aNull && bNull) return 0;
+            if (aNull) return 1;
+            if (bNull) return -1;
+            return bVal - aVal;
+          };
+          if (this.sortBy === 'velocity_desc') list = list.slice().sort((a, b) => cmpDescNullable(this.getPinWindowGain(a), this.getPinWindowGain(b)) || (b.save_count || 0) - (a.save_count || 0));
+          else if (this.sortBy === 'repins_24h_desc') list = list.slice().sort((a, b) => cmpDescNullable(this.getPinWindowRepins(a), this.getPinWindowRepins(b)));
+          else if (this.sortBy === 'saves_desc') list = list.slice().sort((a, b) => (b.save_count || 0) - (a.save_count || 0));
+          else if (this.sortBy === 'saves_asc') list = list.slice().sort((a, b) => (a.save_count || 0) - (b.save_count || 0));
+          else if (this.sortBy === 'pin_age_asc') list = list.slice().sort((a, b) => (a.pin_age_days != null ? Number(a.pin_age_days) : Infinity) - (b.pin_age_days != null ? Number(b.pin_age_days) : Infinity));
+          else if (this.sortBy === 'pin_age_desc') list = list.slice().sort((a, b) => (b.pin_age_days != null ? Number(b.pin_age_days) : -Infinity) - (a.pin_age_days != null ? Number(a.pin_age_days) : -Infinity));
+          else if (this.sortBy === 'folder_age_desc') list = list.slice().sort((a, b) => (b.folder_age_days ?? -1) - (a.folder_age_days ?? -1));
+          else if (this.sortBy === 'rank_asc') list = list.slice().sort((a, b) => (a.min_rank || 999) - (b.min_rank || 999));
+          else if (this.sortBy === 'overlap_desc') list = list.slice().sort((a, b) => (b.overlap_count || 0) - (a.overlap_count || 0));
+          else if (this.sortBy === 'title_asc') list = list.slice().sort((a, b) => (a.title || '').localeCompare(b.title || ''));
+
+          this._pinsCacheKey = currentKey;
+          this._cachedFilteredPins = list;
+          return list;
+        },
+
+        totalPages() {
+          const total = this.filteredPinsList().length;
+          const ps = Math.max(1, parseInt(this.pageSize, 10) || 10);
+          return Math.max(1, Math.ceil(total / ps));
+        },
+
+        paginatedPins() {
+          const list = this.filteredPinsList();
+          const ps = Math.max(1, parseInt(this.pageSize, 10) || 10);
+          const maxPage = Math.max(1, Math.ceil(list.length / ps));
+          let page = parseInt(this.currentPage, 10);
+          if (!page || isNaN(page) || page < 1) page = 1;
+          if (page > maxPage) page = maxPage;
+          return list.slice((page - 1) * ps, page * ps);
+        },
+
+        copyPinBlueprint(sp) {
+          if (!sp) return;
+          const title = this.decodeText(sp.title || ('Pin #' + sp.pin_id)).trim();
+          const tags = (sp.visual_annotations || []).map((v) => typeof v === 'object' && v !== null ? (v.name || v.tag || '') : String(v || '')).filter(Boolean).slice(0, 8);
+          const kws = (sp.rankings || []).map((r) => r.keyword + ' (#' + r.rank_position + ')').slice(0, 5);
+          const vel = sp.effective_velocity ?? sp.daily_save_velocity;
+          const blueprint = [
+            'PIN BLUEPRINT',
+            'Pin: ' + title + ' (#' + sp.pin_id + ')',
+            'Saves: ' + this.formatNumber(sp.save_count) + ' | Velocity: ' + this.formatVelocityPill(vel),
+            'Keywords: ' + (kws.join(', ') || 'Campaign Discovery'),
+            'Visual Tags: ' + (tags.join(', ') || 'None')
+          ].join('\\n');
+          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.copyText === 'function') {
+            window.PAE.copyText(blueprint, { toast: true, successMessage: 'Copied blueprint for Pin #' + sp.pin_id });
+          } else if (typeof navigator !== 'undefined' && navigator.clipboard) {
+            navigator.clipboard.writeText(blueprint).then(() => this.showToast('Copied blueprint for Pin #' + sp.pin_id, 'success')).catch(() => {});
+          }
+        }`;
+}

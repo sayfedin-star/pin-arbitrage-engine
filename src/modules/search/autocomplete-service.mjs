@@ -10,6 +10,8 @@
  */
 
 import { escapeSqlWildcards } from '../../utils.mjs';
+import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
+import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { RESERVED_KEYWORD_SLUGS } from '../../http/security-and-response.mjs';
 
 export const AUTOCOMPLETE_MIN_CHARS = 2;
@@ -68,9 +70,9 @@ export function resolveKeywordUrl(row) {
  */
 export function resolveCreatorUrl(username) {
   const clean = String(username || '').replace(/^@+/, '').trim();
-  if (!clean) return '/accounts';
+  if (!clean) return '/creators';
   if (RESERVED_KEYWORD_SLUGS.has(clean.toLowerCase())) {
-    return `/accounts?creator=${encodeURIComponent(clean)}`;
+    return `/creators/@${encodeURIComponent(clean)}`;
   }
   return `/${encodeURIComponent(clean)}`;
 }
@@ -85,8 +87,8 @@ export function parseRequestedTypes(rawTypes) {
   const parsed = new Set(
     rawTypes
       .split(',')
-      .map(s => s.trim().toLowerCase())
-      .filter(s => VALID_ENTITY_TYPES.has(s))
+      .map((s) => s.trim().toLowerCase())
+      .filter((s) => VALID_ENTITY_TYPES.has(s))
   );
   return parsed.size > 0 ? parsed : new Set(VALID_ENTITY_TYPES);
 }
@@ -170,7 +172,7 @@ export async function searchMultiEntityAutocomplete(sql, {
                 AND ksp.rank_position >= 1
                 AND NOT EXISTS (
                   SELECT 1 FROM keyword_ignored_pins kip
-                  WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+                  WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
                 )
             ) AS active_pin_count
           FROM tracked_keywords tk
@@ -199,11 +201,9 @@ export async function searchMultiEntityAutocomplete(sql, {
             cp.avatar_url,
             cp.monthly_reach,
             cp.follower_count,
-            cp.total_pins,
-            cp.account_type
+            cp.total_pins
           FROM competitor_profiles cp
-          WHERE COALESCE(cp.account_type, 'competitor') <> 'system'
-            AND (
+          WHERE (
               LOWER(cp.username) LIKE ${norm.creatorMatchPattern} ESCAPE '\\'
               OR LOWER(COALESCE(cp.display_name, '')) LIKE ${norm.creatorMatchPattern} ESCAPE '\\'
             )
@@ -278,7 +278,7 @@ export async function searchMultiEntityAutocomplete(sql, {
                 WHERE kf_s.workspace_id = ${wid}
                   AND NOT EXISTS (
                     SELECT 1 FROM keyword_ignored_pins kip_s
-                    WHERE kip_s.keyword_id = ksp_s.keyword_id AND kip_s.pin_id = ksp_s.pin_id
+                    WHERE kip_s.workspace_id = kf_s.workspace_id AND kip_s.keyword_id = ksp_s.keyword_id AND kip_s.pin_id = ksp_s.pin_id
                   )
                   AND REGEXP_REPLACE(LOWER(BTRIM(COALESCE(ump_s.clean_domain, ''))), '^www\\.', '') = REGEXP_REPLACE(LOWER(r.domain), '^www\\.', '')
               )
@@ -301,62 +301,63 @@ export async function searchMultiEntityAutocomplete(sql, {
       : Promise.resolve([])
   ]);
 
-  const keywords = (kwRows || []).map(r => {
-    const url = resolveKeywordUrl(r);
+  const keywords = (kwRows || []).map((r) => {
+    const decodedKeyword = decodeHtmlEntities(r.keyword || '');
+    const decodedCanonical = r.canonical_keyword ? decodeHtmlEntities(r.canonical_keyword) : '';
+    const url = resolveKeywordUrl({ ...r, keyword: decodedKeyword, canonical_keyword: decodedCanonical || r.canonical_keyword });
     const activePins = Number(r.active_pin_count || 0);
     return {
       type: 'keyword',
       id: Number(r.id),
-      label: r.keyword,
-      keyword: r.keyword,
-      slug: r.canonical_keyword || String(r.keyword || '').trim().toLowerCase().replace(/\s+/g, '-'),
-      category: r.category || 'General',
+      label: decodedKeyword,
+      keyword: decodedKeyword,
+      slug: decodedCanonical || String(decodedKeyword || '').trim().toLowerCase().replace(/\s+/g, '-'),
+      category: decodeHtmlEntities(r.category || 'General'),
       is_active: r.is_active !== false,
       active_pin_count: activePins,
       target_pin_count: Number(r.target_pin_count || 0),
-      avg_daily_velocity: Number(r.avg_daily_velocity || 0),
+      avg_daily_velocity: (r.avg_daily_velocity !== null && r.avg_daily_velocity !== undefined && String(r.avg_daily_velocity).trim() !== '' && Number.isFinite(Number(r.avg_daily_velocity))) ? Number(r.avg_daily_velocity) : null,
       url
     };
   });
 
-  const creators = (cpRows || []).map(r => ({
+  const creators = (cpRows || []).map((r) => ({
     type: 'creator',
     id: Number(r.id),
     username: r.username,
-    display_name: r.display_name || r.username,
-    avatar_url: r.avatar_url || '',
+    display_name: decodeHtmlEntities(r.display_name || r.username || ''),
+    avatar_url: sanitizeHttpUrl(String(r.avatar_url || ''), { allowRelative: false }) || '',
     monthly_reach: Number(r.monthly_reach || 0),
     follower_count: Number(r.follower_count || 0),
     total_pins: Number(r.total_pins || 0),
-    account_type: r.account_type || 'competitor',
     url: resolveCreatorUrl(r.username)
   }));
 
-  const folders = (kfRows || []).map(r => ({
+  const folders = (kfRows || []).map((r) => ({
     type: 'folder',
     id: Number(r.id),
-    name: r.name,
-    description: r.description || '',
-    color: r.color || '#6366f1',
+    name: decodeHtmlEntities(r.name || ''),
+    description: decodeHtmlEntities(r.description || ''),
+    color: r.color || '#64748b',
     icon: r.icon || 'folder',
     keyword_count: Number(r.keyword_count || 0),
-    url: `/folders/${encodeURIComponent(String(r.id))}`
+    url: `/campaigns/${encodeURIComponent(String(r.id))}`
   }));
 
-  const domains = (domRows || []).map(r => ({
+  const domains = (domRows || []).map((r) => ({
     type: 'domain',
     domain: r.domain,
     total_pins: Number(r.total_pins || 0),
     active_serp_pins: Number(r.active_serp_pins || 0),
     total_saves: Number(r.total_saves || 0),
-    avg_velocity: Number(r.avg_velocity || 0),
+    avg_velocity: (r.avg_velocity !== null && r.avg_velocity !== undefined && String(r.avg_velocity).trim() !== '' && Number.isFinite(Number(r.avg_velocity))) ? Number(r.avg_velocity) : null,
     ad_network: r.ad_network || 'unchecked',
     age_years: r.age_years != null ? Number(r.age_years) : null,
     url: `/domains/${encodeURIComponent(String(r.domain))}`
   }));
 
   // Preserve backward compatibility for legacy /api/keywords/autocomplete consumers
-  const results = keywords.map(k => ({
+  const results = keywords.map((k) => ({
     id: k.id,
     keyword: k.keyword,
     slug: k.slug,

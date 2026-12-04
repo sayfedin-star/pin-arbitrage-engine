@@ -1,45 +1,15 @@
 /**
  * src/ui/radar/radar-client-app.mjs
  *
- * Client Alpine controller for the unified Workspace Radar page (/radar, /, /pulse).
- * Combines 24h Pulse + Creator Hub + Domain Radar strictly scoped to the active Workspace.
- * Leaf module (zero imports) to preserve the strictly acyclic src/ui/ module graph.
+ * Calm Slate Monochrome Alpine.js client controller for Workspace Radar (`/radar`).
+ * Leaf module (zero imports) — routes text decoding & toasts through `window.PAE`.
  */
 
 export function getRadarClientAppScript() {
   return `
     (function() {
-      var HTML_NAMED_ENTITIES = {
-        amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' '
-      };
-
-      function decodeHtmlEntities(raw) {
-        var str = String(raw || '');
-        if (!str || str.indexOf('&') === -1) return str;
-        return str.replace(/&(#x[0-9a-f]+|#[0-9]+|[a-z]+);/gi, function(full, body) {
-          var lower = String(body || '').toLowerCase();
-          if (lower.startsWith('#x')) {
-            var hexCode = parseInt(lower.slice(2), 16);
-            if (isFinite(hexCode) && hexCode > 0 && hexCode <= 0x10ffff) {
-              try { return String.fromCodePoint(hexCode); } catch (_) { return full; }
-            }
-            return full;
-          }
-          if (lower.startsWith('#')) {
-            var decCode = parseInt(lower.slice(1), 10);
-            if (isFinite(decCode) && decCode > 0 && decCode <= 0x10ffff) {
-              try { return String.fromCodePoint(decCode); } catch (_) { return full; }
-            }
-            return full;
-          }
-          return Object.prototype.hasOwnProperty.call(HTML_NAMED_ENTITIES, lower)
-            ? HTML_NAMED_ENTITIES[lower]
-            : full;
-        });
-      }
-
       function toFiniteNum(val, fallback) {
-        if (val === null || val === undefined || val === '') return fallback;
+        if (val === null || val === undefined || (typeof val === 'string' && val.trim() === '')) return fallback;
         var n = Number(val);
         return isFinite(n) ? n : fallback;
       }
@@ -53,7 +23,9 @@ export function getRadarClientAppScript() {
       }
 
       function formatCompact(val) {
-        var n = toFiniteNum(val, 0);
+        if (val === null || val === undefined || (typeof val === 'string' && val.trim() === '')) return '—';
+        var n = Number(val);
+        if (!isFinite(n)) return '—';
         var abs = Math.abs(n);
         if (abs >= 1000000000) return (n / 1000000000).toFixed(1).replace(/[.]0$/, '') + 'B';
         if (abs >= 1000000) return (n / 1000000).toFixed(1).replace(/[.]0$/, '') + 'M';
@@ -62,9 +34,13 @@ export function getRadarClientAppScript() {
       }
 
       function safeImgUrl(url) {
+        if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.safeImageUrl === 'function') {
+          return window.PAE.safeImageUrl(url);
+        }
         if (!url || typeof url !== 'string') return '';
-        var s = url.trim();
-        return /^https?:[/][/]/i.test(s) ? s : '';
+        var s = url.replace(/[\\u0000-\\u001F\\u007F]/g, '').trim();
+        if (!/^https?:[/][/]/i.test(s)) return '';
+        try { var u = new URL(s); return (u.protocol === 'http:' || u.protocol === 'https:') ? s : ''; } catch (_) { return ''; }
       }
 
       window.radarApp = function() {
@@ -75,6 +51,7 @@ export function getRadarClientAppScript() {
         }
         var rawFolderId = String(pageData.folderId || '').trim();
         var scopedFolderId = /^\\d+$/.test(rawFolderId) ? rawFolderId : '';
+
         function makeRequestGate() {
           if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.createRequestGate === 'function') {
             return window.PAE.createRequestGate();
@@ -104,8 +81,6 @@ export function getRadarClientAppScript() {
           searchQuery: '',
           isLoading: false,
           errorMessage: '',
-          toastMsg: '',
-          toastTimer: null,
 
           pulsePins: [],
           pulseSummary: { total_pins: 0, total_gain: 0, hot_pins: 0 },
@@ -114,8 +89,11 @@ export function getRadarClientAppScript() {
           domains: [],
           domainsSummary: { total_domains: 0, total_pins: 0 },
           watchlistKeys: {},
+          _hasInitialized: false,
 
           init() {
+            if (this._hasInitialized) return;
+            this._hasInitialized = true;
             var self = this;
             if (typeof window !== 'undefined') {
               window.addEventListener('pae:theme-changed', function(ev) {
@@ -157,15 +135,17 @@ export function getRadarClientAppScript() {
             try { localStorage.setItem('pae_sidebar_collapsed', String(this.isSidebarCollapsed)); } catch (_) {}
           },
 
-          showToast(msg) {
-            var self = this;
-            this.toastMsg = String(msg || '');
-            if (this.toastTimer) clearTimeout(this.toastTimer);
-            this.toastTimer = setTimeout(function() { self.toastMsg = ''; }, 3200);
+          showToast(msg, type) {
+            if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.toast === 'function') {
+              window.PAE.toast(String(msg || ''), type || 'info');
+            }
           },
 
           decodeTitle(str) {
-            return decodeHtmlEntities(str || '');
+            if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.decodeHtmlEntities === 'function') {
+              return window.PAE.decodeHtmlEntities(str || '');
+            }
+            return String(str == null ? '' : str);
           },
 
           fmtNum(n) {
@@ -173,25 +153,34 @@ export function getRadarClientAppScript() {
           },
 
           fmtSigned(n) {
-            var v = toFiniteNum(n, 0);
-            return (v >= 0 ? '+' : '') + formatCompact(v);
+            if (n === null || n === undefined || (typeof n === 'string' && n.trim() === '')) return '—';
+            var v = Number(n);
+            if (!isFinite(v)) return '—';
+            var absRounded = Math.round(Math.abs(v));
+            if (absRounded === 0) return '0';
+            return (v > 0 ? '+' : '-') + formatCompact(absRounded);
           },
 
           safeImg(url) {
             return safeImgUrl(url);
           },
 
+          isOrganicDomain(dom) {
+            var d = String(dom || '').trim().toLowerCase();
+            return !d || d === 'uploaded by user' || d === 'uploaded-by-user' || d === 'organic' || /\\s/.test(d);
+          },
+
           pinGain(pin) {
-            if (!pin) return 0;
+            if (!pin) return null;
             var base24 = firstFiniteNum([
-              pin.repins_delta_24h,
-              pin.saves_delta_24h,
+              pin.effective_24h_gain,
+              pin.delta_saves_24h,
+              pin.delta_repins_24h,
               pin.daily_save_velocity,
-              pin.effective_24h_momentum,
               pin.gain_24h,
               pin.repin_gain_24h,
               pin.saves_gain_24h
-            ], 0);
+            ], null);
             if (this.timeframe !== '24h') {
               var winGain = toFiniteNum(pin.window_saves_gain, NaN);
               if (isFinite(winGain)) return winGain;
@@ -202,6 +191,11 @@ export function getRadarClientAppScript() {
             if (this.timeframe === '15d') return firstFiniteNum([pin.gain_15d, pin.repin_gain_15d, pin.gain_7d], base24);
             if (this.timeframe === '30d') return firstFiniteNum([pin.gain_30d, pin.repin_gain_30d, pin.gain_15d, pin.gain_7d], base24);
             return base24;
+          },
+
+          domainGain(dom) {
+            if (!dom) return null;
+            return firstFiniteNum([dom.avg_velocity, dom.gain_24h, dom.saves_gain_24h], null);
           },
 
           setTimeframe(tf) {
@@ -252,12 +246,17 @@ export function getRadarClientAppScript() {
                 : (Array.isArray(data.pins) ? data.pins : (Array.isArray(data.data) ? data.data : []));
               this.pulsePins = rows.slice(0, 60);
               var gainSum = 0;
+              var gainCovered = 0;
               var hotCount = 0;
               for (var i = 0; i < this.pulsePins.length; i++) {
                 var g = this.pinGain(this.pulsePins[i]);
-                gainSum += g;
-                if (g >= 10) hotCount++;
+                if (g !== null) {
+                  gainSum += g;
+                  gainCovered++;
+                  if (g >= 10) hotCount++;
+                }
               }
+              var fallbackGainSum = gainCovered > 0 ? gainSum : null;
               var kpis = data.kpis || {};
               this.pulseSummary = {
                 total_pins: firstFiniteNum([
@@ -269,8 +268,8 @@ export function getRadarClientAppScript() {
                   rows.length
                 ], 0),
                 total_gain: this.timeframe !== '24h'
-                  ? firstFiniteNum([kpis.total_window_saves_gain, gainSum], 0)
-                  : firstFiniteNum([kpis.total_24h_saves_velocity, kpis.total_saves_velocity, kpis.total_repins_delta, gainSum], 0),
+                  ? firstFiniteNum([kpis.total_window_saves_gain, fallbackGainSum], null)
+                  : firstFiniteNum([kpis.total_24h_saves_velocity, kpis.total_saves_velocity, kpis.total_repins_delta, fallbackGainSum], null),
                 hot_pins: firstFiniteNum([kpis.pins_gaining_24h_count, kpis.pins_gaining_count, hotCount], 0)
               };
             } catch (err) {
@@ -367,14 +366,42 @@ export function getRadarClientAppScript() {
             return Boolean(this.watchlistKeys[String(entityType) + ':' + String(entityKey || '').toLowerCase()]);
           },
 
-          async addToWatchlist(entityType, entityKey, displayName, trackingMode) {
+          async toggleWatchlist(entityType, entityKey, displayName, sweepMode) {
+            if (!entityKey) return;
+            if (entityType === 'domain' && this.isOrganicDomain(entityKey)) return;
+            var key = String(entityType) + ':' + String(entityKey).toLowerCase();
+            var reqFn = (typeof window !== 'undefined' && typeof window.apiFetch === 'function') ? window.apiFetch : fetch;
+            if (this.watchlistKeys[key]) {
+              try {
+                var delRes = await reqFn(
+                  '/api/watchlist?entity_type=' + encodeURIComponent(entityType) + '&entity_key=' + encodeURIComponent(String(entityKey)),
+                  { method: 'DELETE', credentials: 'same-origin', headers: { Accept: 'application/json' } }
+                );
+                if (delRes.ok) {
+                  var nextMap = Object.assign({}, this.watchlistKeys);
+                  delete nextMap[key];
+                  this.watchlistKeys = nextMap;
+                  this.showToast('Removed from Watchlist', 'info');
+                } else {
+                  var delErr = await delRes.json().catch(function() { return {}; });
+                  this.showToast(delErr.message || delErr.error || 'Could not remove from Watchlist', 'error');
+                }
+              } catch (_) {
+                this.showToast('Network error updating Watchlist', 'error');
+              }
+              return;
+            }
+            await this.addToWatchlist(entityType, entityKey, displayName, sweepMode);
+          },
+
+          async addToWatchlist(entityType, entityKey, displayName, sweepMode) {
             if (!entityKey) return;
             try {
               var reqFn = (typeof window !== 'undefined' && typeof window.apiFetch === 'function') ? window.apiFetch : fetch;
               var payload = {
                 entity_type: entityType,
                 entity_key: String(entityKey),
-                creator_tracking_mode: trackingMode || 'metrics_only'
+                sweep_mode: sweepMode === 'full_sweep' ? 'full_sweep' : 'metrics_only'
               };
               if (displayName && String(displayName).trim() && String(displayName).trim() !== String(entityKey).trim()) {
                 payload.notes = String(displayName).trim();
@@ -382,20 +409,20 @@ export function getRadarClientAppScript() {
               var res = await reqFn('/api/watchlist', {
                 method: 'POST',
                 credentials: 'same-origin',
-                headers: { 'Content-Type': 'application/json' },
+                headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
                 body: JSON.stringify(payload)
               });
               if (res.ok) {
                 this.watchlistKeys = Object.assign({}, this.watchlistKeys, {
                   [String(entityType) + ':' + String(entityKey).toLowerCase()]: true
                 });
-                this.showToast('Added to Workspace Watchlist');
+                this.showToast('Added to Workspace Watchlist', 'success');
               } else {
                 var err = await res.json().catch(function() { return {}; });
-                this.showToast(err.message || err.error || 'Could not add to Watchlist');
+                this.showToast(err.message || err.error || 'Could not add to Watchlist', 'error');
               }
             } catch (_) {
-              this.showToast('Network error adding to Watchlist');
+              this.showToast('Network error adding to Watchlist', 'error');
             }
           },
 

@@ -7,15 +7,26 @@
 
 export {
   CANONICAL_FINGERPRINT,
+  formatPinterestAuthCookie,
   getStandardPinterestHeaders,
   PINTEREST_PAGE_HEADERS,
   randomJitterMs,
   sleep,
   CircuitBreakerOpenError,
   globalPinterestCircuitBreaker,
+  globalPidgetsCircuitBreaker,
+  globalTrendsCircuitBreaker,
+  globalPinterestApiCircuitBreaker,
+  resolvePinterestCircuitBreaker,
+  resolveDispatcherAndFetch,
   setDefaultDispatcher,
   pinterestFetch
 } from './client.mjs';
+
+export {
+  AimdConcurrencyController,
+  globalPinterestAimdController
+} from './aimd-controller.mjs';
 
 export {
   canonicalizeArticleUrlForCount,
@@ -30,7 +41,6 @@ export {
   sanitizeStoredCeilingDelta,
   sanitizeDestinationUrl,
   extractCanonicalNumericPinId,
-  extractPinFromHtml,
   extractPinData,
   fetchPinFromPinResource,
   fetchPinsBatchFromPidgets,
@@ -45,5 +55,8 @@ export {
   fetchBoardsResource,
   fetchUserActivityPinsResource,
   fetchBoardFeedResource,
-  fetchBoardDetailUnauth
+  fetchBoardDetailUnauth,
+  fetchBoardPinsPidgets,
+  fetchBoardRssPubDates,
+  fetchSectionPinsPidgets
 } from './creators.mjs';

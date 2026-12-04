@@ -1,0 +1,227 @@
+/**
+ * src/modules/creators/boards-detail.mjs
+ *
+ * Layer 3 helper for single-board detail read & live unauth detail sync (`getOrSyncBoardDetail`).
+ */
+
+import { escapeSqlWildcards } from '../../utils.mjs';
+import { fetchBoardDetailUnauth } from '../../core/pinterest/index.mjs';
+import { jsonbParam, runInTx } from '../../db/client.mjs';
+import { decodeHtmlEntities, normalizePinterestUsername, toSafePrimitiveString } from '../../domain/normalizers.mjs';
+import { sanitizeHttpUrl, decodeWireBoardVase } from '../../domain/wire-sanitizer.mjs';
+
+const sanitizeBoardUrl = (raw) => sanitizeHttpUrl(toSafePrimitiveString(raw), { allowRelative: true }) || null;
+const sanitizeBoardCoverUrl = (raw) => sanitizeHttpUrl(toSafePrimitiveString(raw), { allowRelative: false }) || null;
+
+function computeBoardAgeDays(boardCreatedAt) {
+  if (!boardCreatedAt) return null;
+  const ms = boardCreatedAt instanceof Date ? boardCreatedAt.getTime() : Date.parse(toSafePrimitiveString(boardCreatedAt));
+  if (!Number.isFinite(ms)) return null;
+  return Math.max(0, Math.floor((Date.now() - ms) / 86_400_000));
+}
+
+/**
+ * Retrieve board details with authentic algorithmic board_vase (Related Interests).
+ */
+export async function getOrSyncBoardDetail(sql, username, boardNameOrSlug, options = {}) {
+  const cleanUsername = normalizePinterestUsername(username);
+  if (!cleanUsername) throw new Error('username is required');
+  const rawBoard = String(boardNameOrSlug || '').trim();
+  if (!rawBoard) throw new Error('board is required');
+  const decodedBoardArg = decodeHtmlEntities(rawBoard).trim();
+
+  const forceRefresh = options?.forceRefresh === true || options?.refresh === true;
+  const readOnly = options?.readOnly === true;
+  const allowScrape = !readOnly && (options?.allowScrape === true || forceRefresh);
+
+  let competitorId = null;
+  try {
+    const [c] = await sql`SELECT id, username FROM competitor_profiles WHERE LOWER(username) = ${cleanUsername} LIMIT 1;`;
+    if (c?.id) competitorId = c.id;
+  } catch (_) {}
+
+  let existingBoard = null;
+  if (competitorId) {
+    try {
+      const rows = await sql`
+        SELECT * FROM competitor_boards
+        WHERE competitor_id = ${competitorId}
+          AND (
+            LOWER(TRIM(name)) = ${rawBoard.toLowerCase()} OR
+            REPLACE(LOWER(TRIM(name)), ' ', '-') = REPLACE(${rawBoard.toLowerCase()}, ' ', '-') OR
+            REPLACE(LOWER(TRIM(name)), '-', ' ') = REPLACE(${rawBoard.toLowerCase()}, '-', ' ') OR
+            LOWER(REGEXP_REPLACE(REGEXP_REPLACE(TRIM(name), '[^[:alnum:]]+', '-', 'g'), '^-|-$', '', 'g')) = LOWER(REGEXP_REPLACE(REGEXP_REPLACE(${rawBoard}, '[^[:alnum:]]+', '-', 'g'), '^-|-$', '', 'g')) OR
+            url ILIKE ${'%' + escapeSqlWildcards(encodeURIComponent(rawBoard.toLowerCase().replace(/\s+/g, '-'))) + '%'} ESCAPE '\\' OR
+            url ILIKE ${'%' + escapeSqlWildcards(rawBoard.toLowerCase().replace(/\s+/g, '-')) + '%'} ESCAPE '\\'
+          )
+        ORDER BY (CASE WHEN board_id NOT LIKE 'cb-%' THEN 0 ELSE 1 END) ASC, pin_count DESC
+        LIMIT 1;
+      `;
+      existingBoard = rows[0] || null;
+    } catch (_) {}
+  }
+
+  const existingMeta = (typeof existingBoard?.metadata === 'object' && existingBoard?.metadata !== null) ? existingBoard.metadata : {};
+  const existingVase = decodeWireBoardVase(
+    Array.isArray(existingBoard?.board_vase) && existingBoard.board_vase.length > 0 ? existingBoard.board_vase : existingMeta.board_vase
+  );
+
+  const formatExisting = () => ({
+    board_id: existingBoard.board_id,
+    name: decodeHtmlEntities(toSafePrimitiveString(existingBoard.name) || rawBoard),
+    url: sanitizeBoardUrl(existingBoard.url),
+    pin_count: Number(existingBoard.pin_count || 0),
+    follower_count: Number(existingBoard.follower_count || 0),
+    section_count: Number(existingBoard.section_count ?? existingMeta.section_count ?? 0),
+    total_saves: Number(existingBoard.total_saves || 0),
+    total_repins: Number(existingBoard.total_repins || 0),
+    saves_gain_last_sweep: Number(existingBoard.saves_gain_last_sweep || 0),
+    repins_gain_last_sweep: Number(existingBoard.repins_gain_last_sweep || 0),
+    pins_gain_last_sweep: Number(existingBoard.pins_gain_last_sweep || 0),
+    last_swept_at: existingBoard.last_swept_at || null,
+    image_cover_url: sanitizeBoardCoverUrl(existingBoard.image_cover_url) || sanitizeBoardCoverUrl(existingMeta.image_cover_url),
+    description: decodeHtmlEntities(toSafePrimitiveString(existingBoard.description) || toSafePrimitiveString(existingMeta.description)),
+    board_vase: existingVase,
+    last_pinned_at: existingBoard.last_pinned_at || null,
+    board_created_at: existingBoard.board_created_at || null,
+    board_age_days: computeBoardAgeDays(existingBoard.board_created_at || null),
+    created_at: existingBoard.created_at || null
+  });
+
+  if (existingBoard && existingVase.length > 0 && !forceRefresh) return formatExisting();
+  if (!allowScrape) {
+    if (existingBoard) return formatExisting();
+    return {
+      board_id: null,
+      name: decodedBoardArg,
+      url: `https://www.pinterest.com/${cleanUsername}/${encodeURIComponent(decodedBoardArg.toLowerCase().replace(/\s+/g, '-'))}/`,
+      pin_count: 0,
+      follower_count: 0,
+      section_count: 0,
+      image_cover_url: null,
+      description: '',
+      board_vase: []
+    };
+  }
+
+  let scraped = null;
+  try {
+    const sRes = await fetchBoardDetailUnauth(cleanUsername, rawBoard, { rawText: true });
+    if (sRes?.ok) {
+      const candidate = sRes.board || sRes;
+      if (candidate && (candidate.board_id || candidate.name)) scraped = candidate;
+    }
+  } catch (err) {
+    console.warn(`[getOrSyncBoardDetail] Anonymous board scrape failed for ${cleanUsername}/${rawBoard}:`, err.message);
+  }
+
+  if (scraped) {
+    const rawScrapedName = String(scraped.name || rawBoard);
+    const rawScrapedDesc = String(scraped.description ?? existingMeta.description ?? '');
+    const rawVaseToSave = decodeWireBoardVase(scraped.board_vase || [], 0, { decodeText: false });
+    const decodedName = decodeHtmlEntities(rawScrapedName);
+    const decodedDesc = decodeHtmlEntities(rawScrapedDesc);
+    const decodedVase = decodeWireBoardVase(rawVaseToSave);
+    const safeScrapedUrl = sanitizeBoardUrl(scraped.url);
+    const safeCoverUrl = sanitizeBoardCoverUrl(scraped.image_cover_url) || sanitizeBoardCoverUrl(existingMeta.image_cover_url);
+    const sectionCount = Number(scraped.section_count ?? existingBoard?.section_count ?? existingMeta.section_count ?? 0) || 0;
+    const metaToSave = {
+      ...(existingMeta || {}),
+      image_cover_url: safeCoverUrl,
+      board_vase: rawVaseToSave,
+      description: rawScrapedDesc,
+      section_count: sectionCount
+    };
+
+    const parsedCreatedAt = (scraped.board_created_at || scraped.created_at) ? new Date(scraped.board_created_at || scraped.created_at) : null;
+    const safeBoardCreatedAt = (parsedCreatedAt && Number.isFinite(parsedCreatedAt.getTime()))
+      ? parsedCreatedAt.toISOString()
+      : (existingBoard?.board_created_at || null);
+
+    if (competitorId && scraped.board_id) {
+      try {
+        await runInTx(sql, async (tx) => {
+          if (!String(scraped.board_id).startsWith('cb-')) {
+            await tx`
+              DELETE FROM competitor_boards
+              WHERE competitor_id = ${competitorId}
+                AND board_id LIKE 'cb-%'
+                AND (
+                  LOWER(TRIM(name)) = ${rawBoard.toLowerCase()} OR
+                  LOWER(TRIM(name)) = LOWER(TRIM(${rawScrapedName})) OR
+                  LOWER(TRIM(name)) = LOWER(TRIM(${decodedName})) OR
+                  LOWER(REGEXP_REPLACE(REGEXP_REPLACE(TRIM(name), '[^[:alnum:]]+', '-', 'g'), '^-|-$', '', 'g')) = LOWER(REGEXP_REPLACE(REGEXP_REPLACE(${rawBoard}, '[^[:alnum:]]+', '-', 'g'), '^-|-$', '', 'g'))
+                );
+            `;
+          }
+
+          await tx`
+            INSERT INTO competitor_boards (
+              competitor_id, board_id, name, url, pin_count, follower_count,
+              section_count, board_created_at, metadata, created_at, updated_at
+            ) VALUES (
+              ${competitorId},
+              ${scraped.board_id},
+              ${rawScrapedName},
+              ${safeScrapedUrl},
+              ${scraped.pin_count || 0},
+              ${scraped.follower_count || 0},
+              ${sectionCount},
+              ${safeBoardCreatedAt}::timestamptz,
+              ${jsonbParam(tx, metaToSave)},
+              COALESCE(${safeBoardCreatedAt}::timestamptz, NOW()),
+              NOW()
+            )
+            ON CONFLICT (competitor_id, board_id) DO UPDATE SET
+              name = EXCLUDED.name,
+              url = EXCLUDED.url,
+              pin_count = GREATEST(competitor_boards.pin_count, EXCLUDED.pin_count),
+              follower_count = EXCLUDED.follower_count,
+              section_count = GREATEST(competitor_boards.section_count, EXCLUDED.section_count),
+              board_created_at = COALESCE(EXCLUDED.board_created_at, competitor_boards.board_created_at),
+              metadata = EXCLUDED.metadata,
+              updated_at = NOW();
+          `;
+        });
+      } catch (saveErr) {
+        console.warn('[getOrSyncBoardDetail] Failed to persist board to DB:', saveErr.message);
+      }
+    }
+
+    return {
+      board_id: scraped.board_id,
+      name: decodedName,
+      url: safeScrapedUrl,
+      pin_count: Number(scraped.pin_count || 0),
+      follower_count: Number(scraped.follower_count || 0),
+      section_count: sectionCount,
+      total_saves: Number(existingBoard?.total_saves || 0),
+      total_repins: Number(existingBoard?.total_repins || 0),
+      saves_gain_last_sweep: Number(existingBoard?.saves_gain_last_sweep || 0),
+      repins_gain_last_sweep: Number(existingBoard?.repins_gain_last_sweep || 0),
+      pins_gain_last_sweep: Number(existingBoard?.pins_gain_last_sweep || 0),
+      last_swept_at: existingBoard?.last_swept_at || null,
+      image_cover_url: safeCoverUrl,
+      description: decodedDesc,
+      board_vase: decodedVase,
+      board_order_modified_at: scraped.board_order_modified_at || null,
+      board_created_at: safeBoardCreatedAt,
+      board_age_days: computeBoardAgeDays(safeBoardCreatedAt),
+      created_at: safeBoardCreatedAt
+    };
+  }
+
+  if (existingBoard) return formatExisting();
+
+  return {
+    board_id: null,
+    name: decodedBoardArg,
+    url: `https://www.pinterest.com/${cleanUsername}/${encodeURIComponent(decodedBoardArg.toLowerCase().replace(/\s+/g, '-'))}/`,
+    pin_count: 0,
+    follower_count: 0,
+    section_count: 0,
+    image_cover_url: null,
+    description: '',
+    board_vase: []
+  };
+}

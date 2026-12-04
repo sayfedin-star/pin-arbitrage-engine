@@ -1,5 +1,5 @@
 /**
- * Creator Hub & Account Intelligence UI (src/ui/dashboard/index.mjs)
+ * Creator Hub & Account Studio UI (src/ui/dashboard/index.mjs)
  */
 
 import { getDashboardModalsHtml } from '../dashboard-modals.mjs';
@@ -16,7 +16,7 @@ export function getDashboardHtml(folderId = '') {
 <html lang="en">
 <head>
 ${renderSharedDocumentHead({
-  title: 'Creators — Pin Arbitrage V4',
+  title: 'Creators — Pin Arbitrage Engine',
   tailwindScriptHtml: `  <script>
     tailwind.config = {
       darkMode: 'class',
@@ -24,30 +24,20 @@ ${renderSharedDocumentHead({
         extend: {
           fontFamily: {
             sans: ['Geist', 'system-ui', '-apple-system', 'sans-serif'],
-            mono: ['JetBrains Mono', 'monospace'],
-          },
-          colors: {
-            brand: {
-              rose: '#E11D48',
-              50: '#fff1f2',
-              500: '#f43f5e',
-              600: '#e11d48',
-              700: '#be123c',
-              900: '#881337',
-            }
+            mono: ['JetBrains Mono', 'monospace']
           }
         }
       }
-    }
+    };
   </script>`
 })}
 </head>
-<body x-cloak class="bg-[#F8FAFC] text-[#0F172A] dark:bg-[#09090B] dark:text-zinc-100 min-h-screen font-sans selection:bg-rose-500 selection:text-white antialiased transition-colors duration-200" x-data="dashboardApp('${safeFolderId}')" x-init="initDashboard()">
+<body x-cloak class="bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 min-h-screen font-sans selection:bg-slate-900 selection:text-white dark:selection:bg-slate-100 dark:selection:text-slate-900 antialiased transition-colors duration-200" x-data="dashboardApp('${safeFolderId}')" x-init="initDashboard()">
 
-  ${renderAppSidebar({ activeNav: safeFolderId ? 'campaigns' : 'radar', isDashboardSpa: true, refreshHandler: 'refreshAll()' })}
+  ${renderAppSidebar({ activeNav: safeFolderId ? 'campaigns' : 'creators', isDashboardSpa: true, refreshHandler: 'refreshAll()' })}
 
   <!-- Main Content Area (Offset for Desktop Sidebar) -->
-  <main class="flex-1 min-h-screen p-4 sm:p-6 lg:p-8 space-y-6 max-w-full overflow-x-hidden transition-all duration-300 ease-in-out" :class="isSidebarCollapsed ? 'md:!ml-20' : 'md:ml-64 lg:ml-72'">
+  <main id="main-content" class="flex-1 min-h-screen p-4 sm:p-6 lg:p-8 space-y-6 max-w-full overflow-x-hidden transition-all duration-300 ease-in-out" :class="isSidebarCollapsed ? 'md:!ml-20' : 'md:ml-64 lg:ml-72'">
 
     ${compactHtmlFragment(getDashboardBoardViewHtml())}
 
@@ -60,19 +50,6 @@ ${renderSharedDocumentHead({
   </main>
 
   ${compactHtmlFragment(getDashboardModalsHtml())}
-
-  <!-- Toast Notification -->
-  <div x-show="toastMessage"
-       x-cloak
-       role="status"
-       aria-live="polite"
-       :class="toastType === 'error' ? 'bg-rose-950 text-rose-100 border border-rose-500/40 dark:bg-rose-900 dark:text-white' : (toastType === 'warning' || toastType === 'info' ? 'bg-amber-950 text-amber-100 border border-amber-500/40 dark:bg-amber-900 dark:text-white' : 'bg-slate-900 text-white dark:bg-white dark:text-slate-900 border border-slate-700/60 dark:border-slate-200')"
-       class="fixed bottom-6 right-6 z-50 px-4 py-2.5 rounded-xl shadow-2xl font-mono tabular-nums text-xs flex items-center space-x-2 max-w-md animate-in fade-in slide-in-from-bottom-5">
-    <span x-show="toastType === 'error'" class="inline-flex items-center justify-center shrink-0"><i data-lucide="alert-circle" class="w-4 h-4 text-rose-400"></i></span>
-    <span x-show="toastType === 'warning' || toastType === 'info'" class="inline-flex items-center justify-center shrink-0"><i data-lucide="info" class="w-4 h-4 text-amber-400"></i></span>
-    <span x-show="toastType !== 'error' && toastType !== 'warning' && toastType !== 'info'" class="inline-flex items-center justify-center shrink-0"><i data-lucide="check-circle" class="w-4 h-4 text-emerald-500"></i></span>
-    <span x-text="toastMessage" class="leading-snug"></span>
-  </div>
 
 ${renderPageBootstrapScript({ folderId: safeFolderId })}
 ${renderClientJsScriptTag('dashboard')}

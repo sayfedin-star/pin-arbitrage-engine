@@ -1,102 +1,80 @@
 /**
- * Universal Pin Intelligence & Multi-Tier Routing Sub-Router
- * 
- * Handles:
- * - GET /api/pins/:pin_id (Universal 4-Pillar Dossier - Single Unified PostgreSQL)
- * - POST /api/pins/:pin_id/sync (Live Pinterest Deep Sync with 48 Algorithmic Fields)
- * - DELETE /api/pins/:pin_id/snapshots/:snapshot_id (Cascade delete across base tables)
+ * src/routes/pins.mjs
+ *
+ * Universal Pin Intelligence & Multi-Tier Routing Native Fastify Route Plugin:
+ * - GET /api/pins/resolve-shortlink
+ * - DELETE /api/pins/:pin_id/snapshots/:snapshot_id
  * - DELETE /api/pins/:pin_id/serp-positions
- * - DELETE /api/pins/:pin_id/daily-metrics/:date
+ * - DELETE /api/pins/:pin_id/daily-metrics/:date (and /api/pins/:pin_id/daily-metrics)
+ * - POST /api/pins/:pin_id/sync
+ * - GET /api/pins/:pin_id/annotations-intel
+ * - GET / DELETE /api/pins/:pin_id
  */
 
 import { syncPinAcrossAllFourPillars } from '../modules/pins/repository.mjs';
 import { fetchUniversalPinDossier } from '../modules/pins/dossier-reader.mjs';
-import { fetchPinFromPinterest, fetchPinFromPinResource, resolvePinterestShortlink } from '../core/pinterest/index.mjs';
+import { resolvePinterestShortlink } from '../core/pinterest/index.mjs';
+import { sanitizeHttpUrl } from '../domain/wire-sanitizer.mjs';
+import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.mjs';
 import { ignoreAndRemoveSerpPin } from '../modules/keywords/displaced-and-tombstones.mjs';
-import { invalidateFolderCache, invalidateGlobalPulseCache } from '../lib/cache-registry.mjs';
 import { fetchPinAnnotationsIntel } from '../modules/pins/annotations-intel.mjs';
 import {
   assertPinInWorkspace,
   deletePinSnapshotByTarget
 } from '../modules/pins/snapshot-service.mjs';
-
-/**
- * Fast URI discriminator for Pins routes
- */
-export function isPinsRoute(pathname) {
-  return pathname.startsWith('/api/pins/');
-}
-
-/**
- * Main pins routes handler
- */
-export async function handlePinsRoutes({
-  pathname,
-  method,
-  request,
-  searchParams,
-  env,
-  ctx,
-  sql,
-  workspaceId = null,
+import {
   jsonResponse,
   methodNotAllowedResponse,
+  checkPinterestCircuitBreaker,
   buildCanonicalCacheKey,
   invalidateEdgeCache,
   isValidPinId,
   redactSecrets
-}) {
-  const parts = pathname.slice('/api/pins/'.length).split('/').filter(Boolean);
-  const pinId = parts[0];
-  const effectiveWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
-  const invalidatePinDossierCaches = async (targetPinId) => {
-    if (!targetPinId || typeof invalidateEdgeCache !== 'function') return;
-    await invalidateEdgeCache(`pin:dossier?pin_id=${targetPinId}`);
-    if (typeof buildCanonicalCacheKey === 'function') {
-      await invalidateEdgeCache(buildCanonicalCacheKey('pin:dossier', { pin_id: targetPinId }));
-      await invalidateEdgeCache(buildCanonicalCacheKey('pin:dossier', { pin_id: targetPinId, workspace_id: effectiveWid }));
-    }
-  };
+} from '../http/security-and-response.mjs';
+import {
+  invalidatePinMutationCaches,
+  resolveLivePinForSync,
+  deletePinAtomicallyInWorkspace
+} from './pins-helpers.mjs';
 
+export async function pinsRoutesPlugin(app) {
   // 0. GET /api/pins/resolve-shortlink?url=...
-  if (pinId === 'resolve-shortlink') {
-    if (method !== 'GET') {
-      return methodNotAllowedResponse('GET, OPTIONS');
-    }
+  app.get('/api/pins/resolve-shortlink', async (request) => {
+    const { searchParams } = request.paeApi;
     const rawUrl = searchParams.get('url') || searchParams.get('shortlink') || searchParams.get('slug') || '';
     if (!rawUrl) {
       return jsonResponse({ ok: false, error: 'BAD_REQUEST', message: 'Missing url query parameter' }, 400);
     }
     try {
       const res = await resolvePinterestShortlink(rawUrl);
+      const safeResolvedUrl = sanitizeHttpUrl(res?.resolved_url || '');
       if (res && res.ok && res.pin_id) {
         return jsonResponse({
           ok: true,
           pin_id: res.pin_id,
-          resolved_url: res.resolved_url
+          resolved_url: safeResolvedUrl || `https://www.pinterest.com/pin/${res.pin_id}/`
         }, 200, 2592000);
       }
       return jsonResponse({
         ok: false,
         pin_id: null,
-        resolved_url: res?.resolved_url || '',
+        resolved_url: safeResolvedUrl || '',
         error: res?.error || 'SHORTLINK_RESOLUTION_FAILED',
         message: 'Unable to resolve Pinterest shortlink'
       }, 404);
     } catch (err) {
       return jsonResponse({ ok: false, pin_id: null, error: err.message }, 500);
     }
-  }
+  });
 
   // 1. DELETE /api/pins/:pin_id/snapshots/:snapshot_id
-  if (parts[1] === 'snapshots') {
-    if (method !== 'DELETE') {
-      return methodNotAllowedResponse('DELETE, OPTIONS');
-    }
-    const rawSnapshotParam = decodeURIComponent(String(parts[2] || '').trim());
+  app.delete('/api/pins/:pin_id/snapshots/:snapshot_id', async (request) => {
+    const { sql, workspaceId, searchParams } = request.paeApi;
+    const pinId = String(request.params?.pin_id || '');
+    const effectiveWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
+    const rawSnapshotParam = String(request.params?.snapshot_id || '').trim();
     const isDateParam = /^\d{4}-\d{2}-\d{2}$/.test(rawSnapshotParam);
     const isIntradayParam = rawSnapshotParam.startsWith('intra_') || rawSnapshotParam.startsWith('intraday_');
-    // [INVARIANT: 60-BIT-SNOWFLAKE-SAFE] Never cast 60-bit view IDs via Number() (exceeds 53-bit MAX_SAFE_INTEGER)
     const isNumericSnapshotId = /^[1-9]\d{0,19}$/.test(rawSnapshotParam);
     if (!isDateParam && !isNumericSnapshotId && !isIntradayParam) {
       return jsonResponse({
@@ -128,31 +106,19 @@ export async function handlePinsRoutes({
         message: 'Pin is shared across multiple workspaces; historical snapshots cannot be deleted globally.'
       }, 409);
     }
+
     if (isIntradayParam) {
       try {
         await deletePinSnapshotByTarget({ sql, pinId, rawTarget: rawSnapshotParam, throwOnError: true });
       } catch (err) {
-        const safeErr = redactSecrets ? redactSecrets(err?.message || String(err)) : (err?.message || String(err));
-        return jsonResponse({
-          success: false,
-          error: 'SNAPSHOT_DELETE_FAILED',
-          message: safeErr
-        }, 500);
+        return jsonResponse({ success: false, error: 'SNAPSHOT_DELETE_FAILED', message: redactSecrets(err?.message || String(err)) }, 500);
       }
-      await invalidatePinDossierCaches(pinId);
-      await invalidateEdgeCache('keywords:pin-dossier');
-      await invalidateEdgeCache('keywords');
-      await invalidateEdgeCache('domains:leaderboard');
-      await invalidateEdgeCache('domains:dossier');
-      await invalidateEdgeCache('creators');
-      invalidateFolderCache(null, effectiveWid);
-      await invalidateGlobalPulseCache(effectiveWid).catch(() => {});
+      await invalidatePinMutationCaches(pinId, effectiveWid, ['keywords:pin-dossier', 'keywords', 'domains:leaderboard', 'domains:dossier', 'creators']);
       return jsonResponse({ success: true, deleted_snapshot: rawSnapshotParam, pin_id: pinId });
     }
 
     const queryDate = searchParams?.get('date');
     const targetDate = isDateParam ? rawSnapshotParam : (queryDate && /^\d{4}-\d{2}-\d{2}$/.test(queryDate) ? queryDate : null);
-
     if (!targetDate) {
       return jsonResponse({
         success: false,
@@ -176,38 +142,21 @@ export async function handlePinsRoutes({
         }
       });
     } catch (err) {
-      const safeErr = redactSecrets ? redactSecrets(err?.message || String(err)) : (err?.message || String(err));
-      return jsonResponse({
-        success: false,
-        error: 'SNAPSHOT_DELETE_FAILED',
-        message: safeErr
-      }, 500);
+      return jsonResponse({ success: false, error: 'SNAPSHOT_DELETE_FAILED', message: redactSecrets(err?.message || String(err)) }, 500);
     }
     if (!delRes.ok) {
       return jsonResponse({ success: false, error: delRes.error, message: delRes.message }, delRes.status || 400);
     }
 
-    await invalidatePinDossierCaches(pinId);
-    await invalidateEdgeCache('keywords:pin-dossier');
-    await invalidateEdgeCache('keywords');
-    await invalidateEdgeCache('domains:leaderboard');
-    await invalidateEdgeCache('domains:dossier');
-    await invalidateEdgeCache('creators');
-    invalidateFolderCache(null, effectiveWid);
-    await invalidateGlobalPulseCache(effectiveWid).catch(() => {});
+    await invalidatePinMutationCaches(pinId, effectiveWid, ['keywords:pin-dossier', 'keywords', 'domains:leaderboard', 'domains:dossier', 'creators']);
+    return jsonResponse({ success: true, deleted_snapshot: rawSnapshotParam, pin_id: pinId });
+  });
 
-    return jsonResponse({
-      success: true,
-      deleted_snapshot: rawSnapshotParam,
-      pin_id: pinId
-    });
-  }
-
-  // 1A. DELETE /api/pins/:pin_id/serp-positions (Delete specific SERP position for a keyword)
-  if (parts[1] === 'serp-positions') {
-    if (method !== 'DELETE') {
-      return methodNotAllowedResponse('DELETE, OPTIONS');
-    }
+  // 1A. DELETE /api/pins/:pin_id/serp-positions
+  app.delete('/api/pins/:pin_id/serp-positions', async (request) => {
+    const { sql, workspaceId, searchParams } = request.paeApi;
+    const pinId = String(request.params?.pin_id || '');
+    const effectiveWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
     if (!pinId || !isValidPinId(pinId)) {
       return jsonResponse({
         success: false,
@@ -220,17 +169,14 @@ export async function handlePinsRoutes({
     if (request.headers.get('content-type')?.includes('application/json')) {
       try { body = await request.json(); } catch (_) {}
     }
-    const kwId = Number(body.keyword_id || searchParams.get('keyword_id'));
-
-    if (!kwId || isNaN(kwId)) {
-      return jsonResponse({
-        success: false,
-        error: 'BAD_REQUEST',
-        message: 'Valid numeric keyword_id is required'
-      }, 400);
+    const rawKwId = (body?.keyword_id !== undefined && body?.keyword_id !== null && body?.keyword_id !== '')
+      ? body.keyword_id
+      : searchParams.get('keyword_id');
+    const kwId = parseStrictPositiveInt(rawKwId);
+    if (kwId === null) {
+      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer keyword_id is required' }, 400);
     }
 
-    // Tombstone in keyword_ignored_pins and delete from keyword_serp_positions (workspace-scoped)
     try {
       await ignoreAndRemoveSerpPin(sql, {
         keywordId: kwId,
@@ -246,36 +192,20 @@ export async function handlePinsRoutes({
           message: err.message
         }, err.status);
       }
-      const safeErr = redactSecrets ? redactSecrets(err?.message || String(err)) : (err?.message || String(err));
+      const safeErr = redactSecrets(err?.message || String(err));
       console.error(`[PinsRoute.DELETE serp-positions] Failed deleting position for pin ${pinId}:`, safeErr);
-      return jsonResponse({
-        success: false,
-        error: 'SERP_POSITION_DELETE_FAILED',
-        message: safeErr
-      }, 500);
+      return jsonResponse({ success: false, error: 'SERP_POSITION_DELETE_FAILED', message: safeErr }, 500);
     }
 
-    await invalidatePinDossierCaches(pinId);
-    await invalidateEdgeCache('keywords:pin-dossier');
-    await invalidateEdgeCache('keywords');
-    await invalidateEdgeCache('folders');
-    await invalidateEdgeCache('domains:leaderboard');
-    await invalidateEdgeCache('domains:dossier');
-    invalidateFolderCache(null, effectiveWid);
-    await invalidateGlobalPulseCache(effectiveWid).catch(() => {});
+    await invalidatePinMutationCaches(pinId, effectiveWid, ['keywords:pin-dossier', 'keywords', 'folders', 'domains:leaderboard', 'domains:dossier']);
+    return jsonResponse({ success: true, pin_id: pinId, keyword_id: kwId });
+  });
 
-    return jsonResponse({
-      success: true,
-      pin_id: pinId,
-      keyword_id: kwId
-    });
-  }
-
-  // 1B. DELETE /api/pins/:pin_id/daily-metrics/:date (Delete entire day's metrics or specific intraday checkpoint)
-  if (parts[1] === 'daily-metrics') {
-    if (method !== 'DELETE') {
-      return methodNotAllowedResponse('DELETE, OPTIONS');
-    }
+  // 1B. DELETE /api/pins/:pin_id/daily-metrics/:date & /api/pins/:pin_id/daily-metrics
+  async function handleDeleteDailyMetrics(request) {
+    const { sql, workspaceId, searchParams } = request.paeApi;
+    const pinId = String(request.params?.pin_id || '');
+    const effectiveWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
     if (!pinId || !isValidPinId(pinId)) {
       return jsonResponse({
         success: false,
@@ -299,17 +229,12 @@ export async function handlePinsRoutes({
         message: 'Pin is shared across multiple workspaces; historical snapshots cannot be deleted globally.'
       }, 409);
     }
-    const rawTarget = decodeURIComponent(String(parts[2] || searchParams.get('snapshot_date') || '').trim());
+    const rawTarget = String(request.params?.date || searchParams.get('snapshot_date') || '').trim();
     let delRes;
     try {
       delRes = await deletePinSnapshotByTarget({ sql, pinId, rawTarget, throwOnError: true });
     } catch (err) {
-      const safeErr = redactSecrets ? redactSecrets(err?.message || String(err)) : (err?.message || String(err));
-      return jsonResponse({
-        success: false,
-        error: 'SNAPSHOT_DELETE_FAILED',
-        message: safeErr
-      }, 500);
+      return jsonResponse({ success: false, error: 'SNAPSHOT_DELETE_FAILED', message: redactSecrets(err?.message || String(err)) }, 500);
     }
     if (!delRes.ok) {
       return jsonResponse({
@@ -319,27 +244,17 @@ export async function handlePinsRoutes({
       }, 400);
     }
 
-    await invalidatePinDossierCaches(pinId);
-    await invalidateEdgeCache('keywords:pin-dossier');
-    await invalidateEdgeCache('keywords');
-    await invalidateEdgeCache('domains:leaderboard');
-    await invalidateEdgeCache('domains:dossier');
-    await invalidateEdgeCache('creators');
-    invalidateFolderCache(null, effectiveWid);
-    await invalidateGlobalPulseCache(effectiveWid).catch(() => {});
-
-    return jsonResponse({
-      success: true,
-      pin_id: pinId,
-      snapshot_date: rawTarget
-    });
+    await invalidatePinMutationCaches(pinId, effectiveWid, ['keywords:pin-dossier', 'keywords', 'domains:leaderboard', 'domains:dossier', 'creators']);
+    return jsonResponse({ success: true, pin_id: pinId, snapshot_date: rawTarget });
   }
+  app.delete('/api/pins/:pin_id/daily-metrics/:date', handleDeleteDailyMetrics);
+  app.delete('/api/pins/:pin_id/daily-metrics', handleDeleteDailyMetrics);
 
-  // 2. POST /api/pins/:pin_id/sync (Live Pinterest Deep Sync with 48 Algorithmic Fields)
-  if (parts[1] === 'sync') {
-    if (method !== 'POST') {
-      return methodNotAllowedResponse('POST, OPTIONS');
-    }
+  // 2. POST /api/pins/:pin_id/sync
+  app.post('/api/pins/:pin_id/sync', async (request, reply) => {
+    const { sql, workspaceId, env, ctx } = request.paeApi;
+    const pinId = String(request.params?.pin_id || '');
+    const effectiveWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
     if (!pinId || !isValidPinId(pinId)) {
       return jsonResponse({
         success: false,
@@ -348,72 +263,68 @@ export async function handlePinsRoutes({
       }, 400);
     }
     try {
-      const pinResult = await fetchPinFromPinterest(pinId);
-      if (!pinResult?.ok || !pinResult.pin) {
+      await assertPinInWorkspace(sql, pinId, effectiveWid);
+    } catch (ownErr) {
+      if (ownErr?.status === 404 || ownErr?.status === 400) {
+        return jsonResponse({ success: false, error: ownErr.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST', message: ownErr.message }, ownErr.status);
+      }
+      throw ownErr;
+    }
+    const cb = await checkPinterestCircuitBreaker(env);
+    if (cb?.active) {
+      if (reply && typeof reply.header === 'function') {
+        reply.header('Retry-After', String(cb.remaining_seconds));
+        reply.header('X-Circuit-Breaker', 'OPEN');
+      }
+      return jsonResponse({ success: false, error: 'PINTEREST_RATE_LIMITED', message: `Pinterest rate-limit circuit breaker is active. Operations cooling down for ${cb.remaining_seconds}s.`, retry_after: cb.remaining_seconds, reason: cb.reason }, 429);
+    }
+    try {
+      const liveOutcome = await resolveLivePinForSync(pinId);
+      if (!liveOutcome.ok || !liveOutcome.pin) {
         return jsonResponse({
           success: false,
           error: 'SCRAPE_FAILED',
-          message: pinResult?.error || 'Failed to fetch live telemetry from Pinterest. Pin may be private or rate limited.',
+          message: liveOutcome.error,
           pin_id: pinId
         }, 502);
       }
-      // If SSR HTML omitted pin_join.annotations_with_links, pull detailed PinResource (~90ms) so Live Deep Sync captures linked /ideas/ annotations
-      if (!pinResult.pin.has_linked_annotations && /^\d{10,25}$/.test(pinId)) {
-        try {
-          const resourcePin = await fetchPinFromPinResource(pinId);
-          if (resourcePin && Array.isArray(resourcePin.annotations) && resourcePin.annotations.length > 0 && (resourcePin.has_linked_annotations || !Array.isArray(pinResult.pin.annotations) || pinResult.pin.annotations.length === 0)) {
-            pinResult.pin.annotations = resourcePin.annotations;
-            pinResult.pin.tags = resourcePin.tags || resourcePin.annotations.map(a => a?.name).filter(Boolean);
-            pinResult.pin.annotations_with_links = resourcePin.annotations_with_links || [];
-            pinResult.pin.has_linked_annotations = Boolean(resourcePin.has_linked_annotations);
-          }
-        } catch (resourceErr) {
-          console.warn(`[pins.sync] PinResource linked-annotations fallback warning for pin ${pinId}:`, resourceErr?.message || resourceErr);
-        }
-      }
+
       const syncResult = await syncPinAcrossAllFourPillars({
         sql,
         pinId,
-        scrapedPin: pinResult.pin,
+        scrapedPin: liveOutcome.pin,
         workspaceId: effectiveWid,
         env,
         ctx
       });
 
-      // [INVARIANT: POST-SYNC-EVICTION] Invalidate L0/L1 AFTER database commits succeed
-      await invalidatePinDossierCaches(pinId);
-      await invalidateEdgeCache(`pin:trajectory?pin_id=${pinId}`);
-      await invalidateEdgeCache('keywords:pin-dossier');
-      await invalidateEdgeCache('keywords');
-      await invalidateEdgeCache('domains:leaderboard');
-      await invalidateEdgeCache('domains:dossier');
-      await invalidateEdgeCache('creators');
-      invalidateFolderCache(null, effectiveWid);
-      await invalidateGlobalPulseCache(effectiveWid).catch(() => {});
+      await invalidatePinMutationCaches(pinId, effectiveWid, [
+        `pin:trajectory?pin_id=${pinId}`,
+        'keywords:pin-dossier',
+        'keywords',
+        'domains:leaderboard',
+        'domains:dossier',
+        'creators'
+      ]);
 
       return jsonResponse({
         success: true,
         synced: true,
         pin_id: pinId,
-        pin: pinResult.pin,
+        pin: liveOutcome.pin,
         velocity: syncResult.syncVelocity,
         dossier: syncResult.dossier
       }, 200, 0);
     } catch (err) {
-      return jsonResponse({
-        success: false,
-        error: 'SYNC_ERROR',
-        message: redactSecrets ? redactSecrets(err.message) : err.message,
-        pin_id: pinId
-      }, 500);
+      return jsonResponse({ success: false, error: 'SYNC_ERROR', message: redactSecrets(err.message), pin_id: pinId }, 500);
     }
-  }
+  });
 
-  // 2B. GET /api/pins/:pin_id/annotations-intel (Lazy-Loaded On-Demand Annotations Volume & Taxonomy)
-  if (parts[1] === 'annotations-intel' && parts.length === 2) {
-    if (method !== 'GET') {
-      return methodNotAllowedResponse('GET, OPTIONS');
-    }
+  // 2B. GET /api/pins/:pin_id/annotations-intel
+  app.get('/api/pins/:pin_id/annotations-intel', async (request) => {
+    const { sql, workspaceId, env, searchParams } = request.paeApi;
+    const pinId = String(request.params?.pin_id || '');
+    const effectiveWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
     if (!pinId || !isValidPinId(pinId)) {
       return jsonResponse({
         success: false,
@@ -436,119 +347,60 @@ export async function handlePinsRoutes({
         ...(typeof env?.FETCH_INTEREST_VOLUME === 'function' ? { fetchInterestFn: env.FETCH_INTEREST_VOLUME } : {})
       });
       if (!result.found) {
-        return jsonResponse({
-          success: false,
-          error: 'NOT_FOUND',
-          message: `Pin not found for pin_id: ${pinId}`,
-          pin_id: pinId
-        }, 404, 0);
+        return jsonResponse({ success: false, error: 'NOT_FOUND', message: `Pin not found for pin_id: ${pinId}`, pin_id: pinId }, 404, 0);
       }
       return jsonResponse(result.payload, 200, 0);
     } catch (err) {
+      return jsonResponse({ success: false, error: 'ANNOTATIONS_INTEL_ERROR', message: redactSecrets(err.message), pin_id: pinId }, 500, 0);
+    }
+  });
+
+  // 3A. DELETE /api/pins/:pin_id
+  app.delete('/api/pins/:pin_id', async (request) => {
+    const { sql, workspaceId } = request.paeApi;
+    const pinId = String(request.params?.pin_id || '');
+    if (pinId === 'resolve-shortlink') {
+      return methodNotAllowedResponse('GET, OPTIONS');
+    }
+    const effectiveWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
+    if (!pinId || !isValidPinId(pinId)) {
       return jsonResponse({
         success: false,
-        error: 'ANNOTATIONS_INTEL_ERROR',
-        message: redactSecrets ? redactSecrets(err.message) : err.message,
-        pin_id: pinId
-      }, 500, 0);
+        error: 'INVALID_PIN_ID',
+        message: 'Pin ID must be a valid identifier (alphanumeric, 10-128 chars)'
+      }, 400);
     }
-  }
 
-  // 3. GET/DELETE /api/pins/:pin_id (Universal 4-Pillar Dossier & Workspace-Safe Pin Purge)
-  if (parts.length === 1) {
-    if (method === 'DELETE') {
-      if (!pinId || !isValidPinId(pinId)) {
-        return jsonResponse({
-          success: false,
-          error: 'INVALID_PIN_ID',
-          message: 'Pin ID must be a valid identifier (alphanumeric, 10-128 chars)'
-        }, 400);
+    let isSoleOwner = false;
+    try {
+      const delOutcome = await deletePinAtomicallyInWorkspace(sql, pinId, effectiveWid);
+      isSoleOwner = delOutcome.isSoleOwner;
+    } catch (err) {
+      if (err?.status === 404 || err?.status === 400) {
+        return jsonResponse({ success: false, error: err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST', message: err.message }, err.status);
       }
-
-      // Compute ownership inside the delete transaction after FOR UPDATE lock;
-      // cascade delete across workspace-owned rows always, and purge shared global tables ONLY when caller is sole owner.
-      let isSoleOwner = false;
-      const runInTx = async (fn) => (typeof sql?.begin === 'function' ? sql.begin(fn) : fn(sql));
-      try {
-        await runInTx(async (tx) => {
-          await tx`SELECT pin_id FROM universal_master_pins WHERE pin_id = ${pinId} FOR UPDATE;`;
-          const ownership = await assertPinInWorkspace(tx, pinId, effectiveWid);
-          isSoleOwner = Number(ownership?.otherWorkspaceCount || 0) === 0;
-
-          // Always unlink caller's workspace-scoped rows
-          await tx`DELETE FROM campaign_tracked_pins WHERE pin_id = ${pinId} AND workspace_id = ${effectiveWid};`;
-          await tx`DELETE FROM campaign_pin_graph_seeds WHERE seed_pin_id = ${pinId} AND workspace_id = ${effectiveWid};`;
-          await tx`DELETE FROM workspace_watchlist WHERE workspace_id = ${effectiveWid} AND entity_type = 'pin' AND entity_key = ${pinId};`;
-          await tx`DELETE FROM newborn_candidate_snapshots WHERE workspace_id = ${effectiveWid} AND pin_id = ${pinId};`;
-          await tx`DELETE FROM newborn_run_candidates WHERE workspace_id = ${effectiveWid} AND pin_id = ${pinId};`;
-          await tx`DELETE FROM newborn_candidates WHERE workspace_id = ${effectiveWid} AND pin_id = ${pinId};`;
-          await tx`
-            DELETE FROM keyword_ignored_pins kip
-            WHERE kip.pin_id = ${pinId}
-              AND EXISTS (
-                SELECT 1
-                FROM keyword_folder_items kfi
-                JOIN keyword_folders kf ON kf.id = kfi.folder_id
-                WHERE kfi.keyword_id = kip.keyword_id
-                  AND kf.workspace_id = ${effectiveWid}
-              )
-              AND NOT EXISTS (
-                SELECT 1
-                FROM keyword_folder_items kfi2
-                JOIN keyword_folders kf2 ON kf2.id = kfi2.folder_id
-                WHERE kfi2.keyword_id = kip.keyword_id
-                  AND kf2.workspace_id <> ${effectiveWid}
-              );
-          `;
-
-          if (isSoleOwner) {
-            await tx`DELETE FROM universal_master_pins WHERE pin_id = ${pinId};`;
-            await tx`DELETE FROM pins_daily_metrics WHERE pin_id = ${pinId};`;
-            await tx`DELETE FROM keyword_serp_positions WHERE pin_id = ${pinId};`;
-            await tx`DELETE FROM competitor_board_pins WHERE pin_id = ${pinId};`;
-            await tx`DELETE FROM candidate_graph_nodes WHERE candidate_pin_id = ${pinId} OR seed_pin_id = ${pinId};`;
-            await tx`DELETE FROM competitor_seed_pins WHERE pin_id = ${pinId};`;
-            await tx`DELETE FROM cluster_seeds WHERE pin_id = ${pinId};`;
-            await tx`DELETE FROM pin_visual_search_cache WHERE pin_id = ${pinId};`;
-          }
-        });
-      } catch (err) {
-        if (err?.status === 404 || err?.status === 400) {
-          return jsonResponse({ success: false, error: err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST', message: err.message }, err.status);
-        }
-        console.error(`[PinsRoute.DELETE pin] atomic cascade delete failed for ${pinId}:`, err?.message || err);
-        return jsonResponse({
-          success: false,
-          error: 'PIN_DELETE_FAILED',
-          message: redactSecrets ? redactSecrets(err?.message || String(err)) : (err?.message || String(err))
-        }, 500);
-      }
-
-      // Invalidate Edge Caches synchronously
-      await invalidatePinDossierCaches(pinId);
-      await invalidateEdgeCache(`pin:trajectory?pin_id=${pinId}`);
-      await invalidateEdgeCache('keywords:pin-dossier');
-      await invalidateEdgeCache('keywords');
-      await invalidateEdgeCache('folders');
-      await invalidateEdgeCache('domains:leaderboard');
-      await invalidateEdgeCache('domains:dossier');
-      await invalidateEdgeCache('creators');
-      await invalidateEdgeCache('competitors');
-      await invalidateEdgeCache('newborn');
-      invalidateFolderCache(null, effectiveWid);
-      await invalidateGlobalPulseCache(effectiveWid).catch(() => {});
-
-      return jsonResponse({
-        success: true,
-        purged: isSoleOwner,
-        unlinked_only: !isSoleOwner,
-        pin_id: pinId
-      });
+      console.error(`[PinsRoute.DELETE pin] atomic cascade delete failed for ${pinId}:`, err?.message || err);
+      return jsonResponse({ success: false, error: 'PIN_DELETE_FAILED', message: redactSecrets(err?.message || String(err)) }, 500);
     }
 
-    if (method !== 'GET') {
-      return methodNotAllowedResponse('GET, DELETE, OPTIONS');
-    }
+    await invalidatePinMutationCaches(pinId, effectiveWid, [
+      `pin:trajectory?pin_id=${pinId}`,
+      'keywords:pin-dossier',
+      'keywords',
+      'folders',
+      'domains:leaderboard',
+      'domains:dossier',
+      'creators',
+      'newborn'
+    ]);
+
+    return jsonResponse({ success: true, purged: isSoleOwner, unlinked_only: !isSoleOwner, pin_id: pinId });
+  });
+
+  // 3B. GET /api/pins/:pin_id
+  app.get('/api/pins/:pin_id', async (request) => {
+    const { sql, workspaceId, env, ctx, searchParams } = request.paeApi;
+    const pinId = String(request.params?.pin_id || '');
     if (!pinId || !isValidPinId(pinId)) {
       return jsonResponse({
         success: false,
@@ -563,17 +415,11 @@ export async function handlePinsRoutes({
         await invalidateEdgeCache(dossierCacheKey);
       }
 
-      // [INVARIANT: DIRECT-POSTGRES-READ] Always fetch live PostgreSQL data directly (pure read-only SSOT)
       const dossier = await fetchUniversalPinDossier({ sql, pinId, ctx, env, workspaceId, bypassEdgeCache: true });
       if (dossier && !dossier.first_saved_at && dossier.creative) {
         dossier.first_saved_at = dossier.creative.first_saved_at || dossier.creative.first_discovered_at || null;
         dossier.last_resaved_at = dossier.creative.last_resaved_at || dossier.creative.updated_at || null;
       }
-
-      // [INVARIANT: SCALE-TO-ZERO & NO-BACKGROUND-HOVER-SCRAPE & NO-UNAUTH-CACHE-MUTATION]
-      // Background live Pinterest scrape and unauthenticated cache invalidation on 404/miss are strictly prohibited on GET.
-      // Because GET bypasses edge cache (bypassEdgeCache: true), 404s never poison the edge cache.
-      // Live scraping & DB writes are isolated to explicit authenticated POST /api/pins/:id/sync or ?refresh=true.
 
       if (!dossier || !dossier.pin_id || !dossier.success) {
         const isUnavailable = dossier?.error === 'DB_UNAVAILABLE' || dossier?.circuit_broken || dossier?.is_degraded;
@@ -585,14 +431,7 @@ export async function handlePinsRoutes({
       }
       return jsonResponse(dossier, 200, 0);
     } catch (err) {
-      return jsonResponse({
-        success: false,
-        error: 'INTERNAL_ERROR',
-        message: redactSecrets ? redactSecrets(err.message) : err.message,
-        pin_id: pinId
-      }, 500);
+      return jsonResponse({ success: false, error: 'INTERNAL_ERROR', message: redactSecrets(err.message), pin_id: pinId }, 500);
     }
-  }
-
-  return null;
+  });
 }

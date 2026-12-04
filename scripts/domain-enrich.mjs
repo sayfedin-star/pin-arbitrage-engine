@@ -6,7 +6,7 @@
  * Unified Global Domain Intelligence CLI Engine:
  *   --mode=whois  -> Multi-tier RDAP / Port-43 WHOIS / CT Log domain age verification
  *   --mode=ads    -> IAB ads.txt & publisher monetization network classification
- *   --mode=rollup -> Recompute domain_intelligence_rollup + refresh mv_pulse_24h_summary
+ *   --mode=rollup -> Recompute domain_intelligence_rollup
  *   --mode=all    -> Execute whois -> ads -> rollup sequentially
  */
 
@@ -24,18 +24,20 @@ import {
 import { normalizeCleanDomain } from '../src/modules/domains/domain-constants.mjs';
 import { refreshDomainIntelligenceRollup } from '../src/modules/domains/rollup-leaderboard-service.mjs';
 import { sleep, randomJitterMs } from '../src/core/pinterest/index.mjs';
+import { redactSecrets } from '../src/http/security-and-response.mjs';
 import {
   runFleetLifecycle,
   renderProgressBar,
   parseCliFlags
 } from './lib/fleet-runner.mjs';
+import { redactDomain, redactText } from './lib/ci-redaction.mjs';
 
-export const VALID_DOMAIN_ENRICH_MODES = Object.freeze(['whois', 'ads', 'rollup', 'all']);
+const VALID_DOMAIN_ENRICH_MODES = Object.freeze(['whois', 'ads', 'rollup', 'all']);
 
 /**
  * Parses and validates `--mode=whois|ads|rollup|all` plus `--batch`, `--concurrency`, `--max`, `--force`.
  */
-export function parseDomainEnrichArgs(argv = process.argv.slice(2), env = process.env) {
+function parseDomainEnrichArgs(argv = process.argv.slice(2), env = process.env) {
   const { flags } = parseCliFlags(argv);
   const rawMode = String(flags.mode ?? env?.ENRICH_MODE ?? '').trim().toLowerCase();
   if (!VALID_DOMAIN_ENRICH_MODES.includes(rawMode)) {
@@ -63,7 +65,7 @@ export function parseDomainEnrichArgs(argv = process.argv.slice(2), env = proces
 /**
  * Mode `whois`: Multi-tier RDAP / Port-43 WHOIS / CT Log domain age verification
  */
-export async function runDomainWhoisEnrich(sql, {
+async function runDomainWhoisEnrich(sql, {
   batchSize = 25,
   concurrency = 4,
   maxTotal = Infinity,
@@ -142,7 +144,7 @@ export async function runDomainWhoisEnrich(sql, {
 /**
  * Mode `ads`: IAB ads.txt & publisher monetization network classification
  */
-export async function runDomainAdsEnrich(sql, {
+async function runDomainAdsEnrich(sql, {
   concurrency = 3,
   maxTotal = Infinity,
   forceRefresh = false,
@@ -238,7 +240,7 @@ export async function runDomainAdsEnrich(sql, {
         try {
           return await fetchAndCacheDomainAdNetwork(sql, domain, { forceRefresh });
         } catch (err) {
-          console.warn(`  [!] Ad network check failed for ${domain}: ${err?.message || String(err)}`);
+          console.warn(`  [!] Ad network check failed for ${redactDomain(domain)}: ${redactText(err?.message || String(err), { domains: [domain] })}`);
           return { domain, current_ad_network: 'failed' };
         }
       })
@@ -259,7 +261,7 @@ export async function runDomainAdsEnrich(sql, {
 
       const conf = AD_NETWORK_DISPLAY_CONFIG[net] || AD_NETWORK_DISPLAY_CONFIG.failed;
       const switchNotice = r.previous_ad_network ? ` (🔄 Ex-${r.previous_ad_network})` : '';
-      console.log(`  [${processedCount}/${totalToEnrich}] ${r.domain.padEnd(28)} ➔ ${conf.badge}${switchNotice}`);
+      console.log(`  [${processedCount}/${totalToEnrich}] ${redactDomain(r.domain).padEnd(28)} ➔ ${conf.badge}${switchNotice}`);
     }
 
     const elapsedSec = ((Date.now() - startTime) / 1000).toFixed(1);
@@ -291,41 +293,12 @@ export async function runDomainAdsEnrich(sql, {
 }
 
 /**
- * Mode `rollup`: Recompute domain_intelligence_rollup and refresh mv_pulse_24h_summary
+ * Mode `rollup`: Recompute domain_intelligence_rollup
  */
-export async function runDomainRollupRefresh(sql) {
+async function runDomainRollupRefresh(sql) {
   console.log('[DomainRollup] Starting domain intelligence rollup refresh...');
   const startTime = Date.now();
   const res = await refreshDomainIntelligenceRollup(sql);
-
-  let mvRefreshed = false;
-  try {
-    console.log('[DomainRollup] Refreshing mv_pulse_24h_summary (concurrent mode)...');
-    await sql`REFRESH MATERIALIZED VIEW CONCURRENTLY public.mv_pulse_24h_summary;`;
-    mvRefreshed = true;
-    console.log('[DomainRollup] Successfully refreshed mv_pulse_24h_summary.');
-  } catch (err) {
-    const msg = String(err?.message || '');
-    if (/has not been populated|cannot refresh.*concurrently|unique index/i.test(msg)) {
-      try {
-        await sql`REFRESH MATERIALIZED VIEW public.mv_pulse_24h_summary;`;
-        mvRefreshed = true;
-        console.log('[DomainRollup] Refreshed mv_pulse_24h_summary (standard fallback mode).');
-      } catch (fallbackErr) {
-        console.warn('[DomainRollup] Notice: mv_pulse_24h_summary standard refresh skipped:', fallbackErr?.message || String(fallbackErr));
-      }
-    } else {
-      console.warn('[DomainRollup] Notice: mv_pulse_24h_summary refresh skipped:', msg);
-    }
-  }
-
-  if (mvRefreshed) {
-    try {
-      await sql`ANALYZE public.mv_pulse_24h_summary;`;
-    } catch (analyzeErr) {
-      console.warn('[DomainRollup] Notice: ANALYZE mv_pulse_24h_summary skipped:', analyzeErr?.message || String(analyzeErr));
-    }
-  }
 
   const elapsed = ((Date.now() - startTime) / 1000).toFixed(2);
   if (!res?.success) {
@@ -335,7 +308,7 @@ export async function runDomainRollupRefresh(sql) {
   return res;
 }
 
-export async function runDomainEnrich(argv = process.argv.slice(2), options = {}) {
+async function runDomainEnrich(argv = process.argv.slice(2), options = {}) {
   const env = options.env || process.env;
   const parsed = parseDomainEnrichArgs(argv, env);
   const needsExtendedTimeout = parsed.mode === 'ads' || parsed.mode === 'rollup' || parsed.mode === 'all';
@@ -393,7 +366,7 @@ export async function runDomainEnrich(argv = process.argv.slice(2), options = {}
 const isMainModule = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMainModule) {
   runDomainEnrich().catch((err) => {
-    console.error('[-] Fatal Domain Enrich Error:', err?.message || err);
+    console.error('[-] Fatal Domain Enrich Error:', redactSecrets(redactText(err?.message || String(err))));
     process.exit(1);
   });
 }

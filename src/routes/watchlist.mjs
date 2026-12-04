@@ -1,162 +1,233 @@
 /**
  * src/routes/watchlist.mjs
  *
- * V4 Unified Workspace Watchlist API (`/api/watchlist` & `/api/watchlist/:id`).
+ * V5 Unified Workspace Watchlist Native Fastify Route Plugin (`/api/watchlist` & `/api/watchlist/:id`).
  * Strictly isolated per active `workspaceId` with `Cache-Control: private, no-store` + `Vary: Cookie`.
  */
 
-import { redactSecrets } from '../http/security-and-response.mjs';
-import { invalidateGlobalPulseCache } from '../lib/cache-registry.mjs';
 import {
-  DEFAULT_WORKSPACE_ID,
+  redactSecrets,
+  jsonResponse,
+  buildCanonicalCacheKey,
+  invalidateEdgeCache
+} from '../http/security-and-response.mjs';
+import { dispatchGitHubWorkflow, resolveGitHubAuth } from '../http/github-workflow.mjs';
+import { invalidateFolderCache, invalidateGlobalPulseCache } from '../lib/cache-registry.mjs';
+import {
   VALID_WATCHLIST_TYPES,
+  VALID_WATCHLIST_SWEEP_MODES,
   VALID_CREATOR_TRACKING_MODES,
   assertFolderInWorkspace
 } from '../modules/workspaces/context.mjs';
+import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.mjs';
 import {
   listWatchlist,
   upsertWatchlistItem,
   updateWatchlistItem,
-  removeWatchlistItem
+  removeWatchlistItem,
+  removeWatchlistItemByEntity
 } from '../modules/workspaces/tracking.mjs';
+import { WATCHLIST_GET_200_SCHEMA } from './schemas/hot-responses.mjs';
 
-export function isWatchlistRoute(pathname) {
-  return pathname === '/api/watchlist' || /^\/api\/watchlist\/\d+$/.test(pathname);
+async function bustRadarCaches(workspaceId, pinId = null) {
+  const effectiveWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
+  const cleanPid = pinId ? String(pinId).trim() : '';
+  invalidateFolderCache(null, effectiveWid);
+  await Promise.all([
+    Promise.resolve(invalidateEdgeCache(`ws:${effectiveWid}:`)).catch(() => {}),
+    Promise.resolve(invalidateEdgeCache('creators')).catch(() => {}),
+    Promise.resolve(invalidateEdgeCache('domains:leaderboard')).catch(() => {}),
+    Promise.resolve(invalidateEdgeCache('domains:dossier')).catch(() => {}),
+    Promise.resolve(invalidateEdgeCache('keywords')).catch(() => {}),
+    Promise.resolve(invalidateEdgeCache('newborn')).catch(() => {}),
+    Promise.resolve(invalidateEdgeCache(`ws:${effectiveWid}:search:autocomplete`)).catch(() => {}),
+    ...(cleanPid
+      ? [
+          Promise.resolve(invalidateEdgeCache(`pin:dossier?pin_id=${cleanPid}`)).catch(() => {}),
+          Promise.resolve(invalidateEdgeCache(buildCanonicalCacheKey('pin:dossier', { pin_id: cleanPid, workspace_id: effectiveWid }))).catch(() => {})
+        ]
+      : [])
+  ]);
+  await invalidateGlobalPulseCache(effectiveWid).catch(() => {});
 }
 
-export async function handleWatchlistRoutes({
-  pathname,
-  method,
-  request,
-  reply = null,
-  searchParams,
-  sql,
-  workspaceId = DEFAULT_WORKSPACE_ID,
-  jsonResponse,
-  methodNotAllowedResponse,
-  buildCanonicalCacheKey = null,
-  invalidateEdgeCache = null
-}) {
-  if (!isWatchlistRoute(pathname)) return null;
+async function maybeDispatchCreatorFullSweepFleet(sql, env, workspaceId, item) {
+  if (
+    !item ||
+    String(item.entity_type || '').toLowerCase() !== 'creator' ||
+    item.sweep_mode !== 'full_sweep' ||
+    item.is_paused
+  ) {
+    return false;
+  }
+  const ghAuth = resolveGitHubAuth(env, { allowPat: true });
+  if (!ghAuth?.token) {
+    return false;
+  }
+  await sql`
+    INSERT INTO competitor_profiles (username, display_name, tracking_mode, is_active, updated_at)
+    VALUES (${item.entity_key}, ${item.entity_key}, 'full', TRUE, NOW())
+    ON CONFLICT (username) DO NOTHING;
+  `;
+  const dRes = await dispatchGitHubWorkflow(env, {
+    workflowFile: 'crawler-pipeline.yml',
+    allowPat: true,
+    inputs: {
+      target_account: item.entity_key,
+      crawl_mode: 'sharded_boards',
+      workspace_id: String(workspaceId)
+    }
+  }).catch(() => ({ ok: false }));
+  return Boolean(dRes?.ok);
+}
 
-  if (reply && typeof reply.header === 'function') {
+export async function watchlistRoutesPlugin(app) {
+  // 1. GET /api/watchlist
+  app.get('/api/watchlist', {
+    schema: { response: { 200: WATCHLIST_GET_200_SCHEMA } }
+  }, async (request, reply) => {
+    const { sql, workspaceId, searchParams } = request.paeApi;
     reply.header('Cache-Control', 'private, no-store, no-cache, must-revalidate');
-  }
-
-  if (!sql) {
-    return jsonResponse({ success: false, error: 'Database unavailable' }, 503, -1);
-  }
-
-  const bustRadarCaches = async (pinId = null) => {
-    const effectiveWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
-    if (typeof invalidateEdgeCache === 'function') {
-      const cleanPid = pinId ? String(pinId).trim() : '';
-      await Promise.all([
-        Promise.resolve(invalidateEdgeCache('creators')).catch(() => {}),
-        Promise.resolve(invalidateEdgeCache('domains:leaderboard')).catch(() => {}),
-        Promise.resolve(invalidateEdgeCache(`ws:${effectiveWid}:search:autocomplete`)).catch(() => {}),
-        ...(cleanPid
-          ? [
-              Promise.resolve(invalidateEdgeCache(`pin:dossier?pin_id=${cleanPid}`)).catch(() => {}),
-              typeof buildCanonicalCacheKey === 'function'
-                ? Promise.resolve(invalidateEdgeCache(buildCanonicalCacheKey('pin:dossier', { pin_id: cleanPid, workspace_id: effectiveWid }))).catch(() => {})
-                : Promise.resolve()
-            ]
-          : [])
-      ]);
+    if (!sql) {
+      return jsonResponse({ success: false, error: 'Database unavailable' }, 503, -1);
     }
-    await invalidateGlobalPulseCache(effectiveWid).catch(() => {});
-  };
-
-  // GET/POST /api/watchlist
-  if (pathname === '/api/watchlist') {
-    if (method === 'GET') {
-      try {
-        const entityType = searchParams?.get('entity_type') || null;
-        const limit = Number(searchParams?.get('limit') || 250);
-        const offset = Number(searchParams?.get('offset') || 0);
-        const result = await listWatchlist(sql, {
-          workspaceId,
-          entityType,
-          limit,
-          offset
-        });
-        return jsonResponse({
-          success: true,
-          workspace_id: workspaceId,
-          valid_entity_types: VALID_WATCHLIST_TYPES,
-          valid_creator_tracking_modes: VALID_CREATOR_TRACKING_MODES,
-          ...result
-        }, 200, -1);
-      } catch (err) {
-        return jsonResponse({ success: false, error: redactSecrets(err?.message || String(err)) }, err.status || 500, -1);
-      }
+    try {
+      const entityType = searchParams?.get('entity_type') || null;
+      const limit = Number(searchParams?.get('limit') || 250);
+      const offset = Number(searchParams?.get('offset') || 0);
+      const result = await listWatchlist(sql, { workspaceId, entityType, limit, offset });
+      return jsonResponse({
+        success: true,
+        workspace_id: workspaceId,
+        valid_entity_types: VALID_WATCHLIST_TYPES,
+        valid_sweep_modes: VALID_WATCHLIST_SWEEP_MODES,
+        valid_creator_tracking_modes: VALID_CREATOR_TRACKING_MODES,
+        ...result
+      }, 200, -1);
+    } catch (err) {
+      return jsonResponse({ success: false, error: redactSecrets(err?.message || String(err)) }, err.status || 500, -1);
     }
+  });
 
-    if (method === 'POST') {
-      try {
-        const body = await request.json().catch(() => ({}));
-        const rawFolderId = body?.added_from_folder_id ?? body?.folder_id ?? null;
-        if (rawFolderId !== null && rawFolderId !== undefined && String(rawFolderId).trim() !== '') {
-          const parsedFolder = Number(rawFolderId);
-          if (!Number.isInteger(parsedFolder) || parsedFolder <= 0) {
-            return jsonResponse({ success: false, error: 'Valid positive integer folder_id is required' }, 400, -1);
-          }
-          await assertFolderInWorkspace(sql, parsedFolder, workspaceId);
+  // 2. POST /api/watchlist
+  app.post('/api/watchlist', async (request, reply) => {
+    const { sql, workspaceId, env } = request.paeApi;
+    reply.header('Cache-Control', 'private, no-store, no-cache, must-revalidate');
+    if (!sql) {
+      return jsonResponse({ success: false, error: 'Database unavailable' }, 503, -1);
+    }
+    try {
+      const body = await request.json().catch(() => ({}));
+      const rawFolderId = body?.added_from_folder_id ?? body?.folder_id ?? null;
+      if (rawFolderId !== null && rawFolderId !== undefined && (typeof rawFolderId !== 'string' || rawFolderId.trim() !== '')) {
+        const parsedFolder = parseStrictPositiveInt(rawFolderId);
+        if (!parsedFolder) {
+          return jsonResponse({ success: false, error: 'Valid positive integer folder_id is required' }, 400, -1);
         }
-        const item = await upsertWatchlistItem(sql, {
-          workspaceId,
-          entityType: body?.entity_type,
-          entityKey: body?.entity_key ?? body?.username ?? body?.domain ?? body?.pin_id,
-          creatorTrackingMode: body?.creator_tracking_mode ?? 'metrics_only',
-          notes: body?.notes ?? '',
-          addedFromFolderId: rawFolderId
-        });
-        await bustRadarCaches(item?.entity_type === 'pin' ? item.entity_key : null);
-        return jsonResponse({ success: true, item }, 201, -1);
-      } catch (err) {
-        return jsonResponse({ success: false, error: redactSecrets(err?.message || String(err)) }, err.status || 400, -1);
+        await assertFolderInWorkspace(sql, parsedFolder, workspaceId);
       }
+      const item = await upsertWatchlistItem(sql, {
+        workspaceId,
+        entityType: body?.entity_type,
+        entityKey: body?.entity_key ?? body?.username ?? body?.domain ?? body?.pin_id,
+        sweepMode: body?.sweep_mode,
+        creatorTrackingMode: body?.creator_tracking_mode,
+        isPaused: body?.is_paused,
+        notes: body?.notes !== undefined ? body.notes : (body?.display_label ?? ''),
+        addedFromFolderId: rawFolderId
+      });
+      const fleetDispatched = await maybeDispatchCreatorFullSweepFleet(sql, env, workspaceId, item);
+      await bustRadarCaches(workspaceId, item?.entity_type === 'pin' ? item.entity_key : null);
+      return jsonResponse({ success: true, item, fleet_dispatched: fleetDispatched }, 201, -1);
+    } catch (err) {
+      return jsonResponse({ success: false, error: redactSecrets(err?.message || String(err)) }, err.status || 400, -1);
     }
+  });
 
-    return methodNotAllowedResponse('GET, POST, OPTIONS');
-  }
-
-  // PATCH/DELETE /api/watchlist/:id
-  const idMatch = pathname.match(/^\/api\/watchlist\/(\d+)$/);
-  if (idMatch) {
-    const id = Number(idMatch[1]);
-    if (method === 'PATCH') {
-      try {
-        const body = await request.json().catch(() => ({}));
-        const item = await updateWatchlistItem(sql, {
-          workspaceId,
-          id,
-          creatorTrackingMode: body?.creator_tracking_mode,
-          notes: body?.notes
-        });
-        await bustRadarCaches(item?.entity_type === 'pin' ? item.entity_key : null);
-        return jsonResponse({ success: true, item }, 200, -1);
-      } catch (err) {
-        return jsonResponse({ success: false, error: redactSecrets(err?.message || String(err)) }, err.status || 400, -1);
-      }
+  // 3. PATCH /api/watchlist/:id
+  app.patch('/api/watchlist/:id', async (request, reply) => {
+    const { sql, workspaceId, env } = request.paeApi;
+    reply.header('Cache-Control', 'private, no-store, no-cache, must-revalidate');
+    const rawId = String(request.params?.id || '');
+    const id = parseStrictPositiveInt(rawId);
+    if (!id) {
+      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer watchlist item ID is required.' }, 400, -1);
     }
-
-    if (method === 'DELETE') {
-      try {
-        const result = await removeWatchlistItem(sql, { workspaceId, id });
-        const deletedPinKey = result?.entity_type === 'pin'
-          ? result.entity_key
-          : (result?.deleted?.entity_type === 'pin' ? result.deleted.entity_key : null);
-        await bustRadarCaches(deletedPinKey);
-        return jsonResponse({ success: true, ...result }, 200, -1);
-      } catch (err) {
-        return jsonResponse({ success: false, error: redactSecrets(err?.message || String(err)) }, err.status || 400, -1);
-      }
+    if (!sql) {
+      return jsonResponse({ success: false, error: 'Database unavailable' }, 503, -1);
     }
+    try {
+      const body = await request.json().catch(() => ({}));
+      const item = await updateWatchlistItem(sql, {
+        workspaceId,
+        id,
+        sweepMode: body?.sweep_mode,
+        creatorTrackingMode: body?.creator_tracking_mode,
+        isPaused: body?.is_paused,
+        notes: body?.notes
+      });
+      const fleetDispatched = await maybeDispatchCreatorFullSweepFleet(sql, env, workspaceId, item);
+      await bustRadarCaches(workspaceId, item?.entity_type === 'pin' ? item.entity_key : null);
+      return jsonResponse({ success: true, item, fleet_dispatched: fleetDispatched }, 200, -1);
+    } catch (err) {
+      return jsonResponse({ success: false, error: redactSecrets(err?.message || String(err)) }, err.status || 400, -1);
+    }
+  });
 
-    return methodNotAllowedResponse('PATCH, DELETE, OPTIONS');
-  }
+  // 4A. DELETE /api/watchlist (Idempotent delete by entity_type + entity_key via query or JSON body)
+  app.delete('/api/watchlist', async (request, reply) => {
+    const { sql, workspaceId, searchParams } = request.paeApi;
+    reply.header('Cache-Control', 'private, no-store, no-cache, must-revalidate');
+    if (!sql) {
+      return jsonResponse({ success: false, error: 'Database unavailable' }, 503, -1);
+    }
+    try {
+      const body = await request.json().catch(() => ({}));
+      const entityType = searchParams?.get('entity_type') ?? body?.entity_type;
+      const entityKey =
+        searchParams?.get('entity_key') ??
+        searchParams?.get('username') ??
+        searchParams?.get('domain') ??
+        searchParams?.get('pin_id') ??
+        body?.entity_key ??
+        body?.username ??
+        body?.domain ??
+        body?.pin_id;
+      const result = await removeWatchlistItemByEntity(sql, { workspaceId, entityType, entityKey });
+      await bustRadarCaches(workspaceId, result.entity_type === 'pin' ? result.entity_key : null);
+      return jsonResponse({
+        success: true,
+        removed: result.removed,
+        entity_type: result.entity_type,
+        entity_key: result.entity_key,
+        ...(result.id ? { id: result.id } : {})
+      }, 200, -1);
+    } catch (err) {
+      return jsonResponse({ success: false, error: redactSecrets(err?.message || String(err)) }, err.status || 400, -1);
+    }
+  });
 
-  return null;
+  // 4B. DELETE /api/watchlist/:id
+  app.delete('/api/watchlist/:id', async (request, reply) => {
+    const { sql, workspaceId } = request.paeApi;
+    reply.header('Cache-Control', 'private, no-store, no-cache, must-revalidate');
+    const rawId = String(request.params?.id || '');
+    const id = parseStrictPositiveInt(rawId);
+    if (!id) {
+      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer watchlist item ID is required.' }, 400, -1);
+    }
+    if (!sql) {
+      return jsonResponse({ success: false, error: 'Database unavailable' }, 503, -1);
+    }
+    try {
+      const result = await removeWatchlistItem(sql, { workspaceId, id });
+      const deletedPinKey = result?.entity_type === 'pin'
+        ? result.entity_key
+        : (result?.deleted?.entity_type === 'pin' ? result.deleted.entity_key : null);
+      await bustRadarCaches(workspaceId, deletedPinKey);
+      return jsonResponse({ success: true, ...result }, 200, -1);
+    } catch (err) {
+      return jsonResponse({ success: false, error: redactSecrets(err?.message || String(err)) }, err.status || 400, -1);
+    }
+  });
 }

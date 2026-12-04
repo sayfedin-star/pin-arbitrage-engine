@@ -1,0 +1,367 @@
+/**
+ * tests/helpers/t06-settings-and-queue-tests.mjs
+ *
+ * Extracted behavioral tests for Suite 06 Part 1:
+ * Newborn settings, deadlock-free default surfaces, outlier_ratio scoring,
+ * Idea Page uncapped pivots & Launchpad feed, run queue dedupe/drain/cancel,
+ * non-Cartesian fleet sharding, and cluster builder helpers.
+ */
+
+import assert from 'node:assert/strict';
+
+import {
+  DEFAULT_NEWBORN_SETTINGS,
+  normalizeNewbornSettings,
+  evaluateAutomationSchedule,
+  getNewbornSettings,
+  updateNewbornSettings
+} from '../../src/modules/newborn/settings.mjs';
+import * as intelligenceMod from '../../src/modules/newborn/intelligence.mjs';
+import {
+  computeCandidateMetrics,
+  evaluateCandidateQualification,
+  scoreNewbornCandidate
+} from '../../src/modules/newborn/intelligence.mjs';
+import {
+  extractPinAnnotationsDetailed,
+  parseSmartHuntInput,
+  mergeCandidatePinRecords
+} from '../../src/modules/newborn/surface-normalizers.mjs';
+import { extractPinsFromRelatedModulesPayload } from '../../src/modules/newborn/surface-social-snowball.mjs';
+import {
+  resolveTrendsL1InterestId,
+  resolveIdeaPageIntelligence
+} from '../../src/modules/newborn/surface-trends.mjs';
+import { applyWorkspaceExtractionTargetsToSettings } from '../../src/modules/newborn/harvester.mjs';
+import { NewbornCookieRouter } from '../../src/modules/newborn/cookie-router.mjs';
+import {
+  LAUNCHPAD_CACHE_KEY,
+  resolveLaunchpadCacheKey,
+  getNewbornLaunchpadFeed,
+  refreshNewbornLaunchpadFeed,
+  getNewbornIdeaPageIntelligence
+} from '../../src/modules/newborn/launchpad.mjs';
+import {
+  deepClonePlain,
+  planNewbornFleetShards,
+  resolveShardAssignmentForWorker
+} from '../../src/modules/newborn/fleet-work-units.mjs';
+import {
+  inflightNewbornRuns,
+  inMemoryRunProgressCache,
+  activeRunAbortControllers,
+  setInMemoryRunProgress,
+  NewbornRunQueue,
+  newbornBackgroundQueue,
+  getInMemoryRunProgress,
+  clearNewbornInflightRunsForTest,
+  buildNewbornDedupeKey,
+  cancelNewbornRun
+} from '../../src/modules/newborn/run-queue.mjs';
+import {
+  normalizeClusterTerm,
+  hasSeedSemanticOverlap,
+  buildTypeaheadExpansionQueries,
+  mergeClusterKeywordEntries,
+  resolveInterestLookupTarget
+} from '../../src/modules/newborn/cluster-builder.mjs';
+import * as promotionsMod from '../../src/modules/newborn/promotions.mjs';
+import {
+  deepMergePlain,
+  buildHuntOverridesFromBody,
+  computeEstimatedPinBudget,
+  resolveExecutionMode
+} from '../../src/routes/newborn-helpers.mjs';
+import { createMockSql, createMockFetchRouter } from './mock-harness.mjs';
+
+export const RETIRED_TABLE_RE = /\b(newborn_candidates|newborn_rookie_accounts|newborn_daily_anchors|app_settings|keyword_guided_capsules|seed_guided_search_capsules)\b/i;
+
+export async function runNewbornSettingsAndScoringTests() {
+  // 1. Default surface states: Search, Idea Page, Boards, Related Pins ON; Home Feed OFF
+  assert.equal(DEFAULT_NEWBORN_SETTINGS.discovery.hydration.auto_fetch_accounts, false);
+  assert.equal(DEFAULT_NEWBORN_SETTINGS.discovery.surfaces.pin_serp_capsules.enabled, true);
+  assert.equal(DEFAULT_NEWBORN_SETTINGS.discovery.surfaces.ideas_feeds.enabled, true);
+  assert.equal(DEFAULT_NEWBORN_SETTINGS.discovery.surfaces.fresh_boards.enabled, true);
+  assert.equal(DEFAULT_NEWBORN_SETTINGS.discovery.surfaces.board_more_ideas.enabled, true);
+  assert.equal(DEFAULT_NEWBORN_SETTINGS.discovery.surfaces.related_pin_snowball.enabled, true);
+  assert.equal(DEFAULT_NEWBORN_SETTINGS.discovery.snowball.enabled, true);
+  assert.equal(DEFAULT_NEWBORN_SETTINGS.discovery.surfaces.home_feed.enabled, false);
+
+  // 2. Rookie subsystem symbols completely removed
+  assert.equal('promoteNewbornRookies' in promotionsMod, false);
+  assert.equal('scoreRookieCreator' in intelligenceMod, false);
+  assert.equal('evaluateRookieAutoRules' in intelligenceMod, false);
+  assert.equal(DEFAULT_NEWBORN_SETTINGS.automation.rookie_promotion_rules, undefined);
+
+  // 3. Synchronized related_pin_snowball <-> snowball (zero deadlock)
+  const syncedOn = normalizeNewbornSettings({ discovery: { surfaces: { related_pins: { enabled: true } } } });
+  assert.equal(syncedOn.discovery.surfaces.related_pin_snowball.enabled, true);
+  assert.equal(syncedOn.discovery.snowball.enabled, true);
+  assert.ok(syncedOn.discovery.snowball.max_hops >= 1);
+
+  const syncedOff = normalizeNewbornSettings({ discovery: { surfaces: { related_pins: { enabled: false } } } });
+  assert.equal(syncedOff.discovery.surfaces.related_pin_snowball.enabled, false);
+  assert.equal(syncedOff.discovery.snowball.enabled, false);
+
+  // 4. buildHuntOverridesFromBody must NEVER deadlock related_pin_snowball / snowball off when omitted
+  const overridesOmitted = buildHuntOverridesFromBody({ max_age_days: 14, min_repins: 40 });
+  assert.equal(overridesOmitted.qualification.max_age_days, 14);
+  assert.equal(overridesOmitted.discovery?.snowball?.enabled, undefined);
+  assert.equal(overridesOmitted.discovery?.surfaces?.related_pin_snowball?.enabled, undefined);
+
+  const overridesRelatedOn = buildHuntOverridesFromBody({ paths: { related_pins: { target_pins: 250 } } });
+  assert.equal(overridesRelatedOn.discovery.surfaces.related_pin_snowball.enabled, true);
+  assert.equal(overridesRelatedOn.discovery.snowball.enabled, true);
+
+  // 5. Settings persisted in workspace_settings.newborn_settings (0 app_settings queries)
+  const settingsSql = createMockSql((q) => {
+    if (q.includes('newborn_settings') && q.includes('FROM workspace_settings')) {
+      return [{ newborn_settings: { qualification: { max_age_days: 14, min_repin_count: 35 } } }];
+    }
+    return [];
+  });
+  const loaded = await getNewbornSettings(settingsSql, { workspaceId: 2 });
+  assert.equal(loaded.qualification.max_age_days, 14);
+  assert.equal(loaded.qualification.min_repin_count, 35);
+  await updateNewbornSettings(settingsSql, { qualification: { max_age_days: 21 } }, { workspaceId: 2 });
+  assert.ok(settingsSql.calls.some((c) => /INSERT INTO workspace_settings/i.test(c.sql) && c.values.includes(2)));
+  assert.equal(settingsSql.calls.some((c) => RETIRED_TABLE_RE.test(c.sql)), false);
+
+  // 6. Schedule due/not-due evaluation
+  const normalized = normalizeNewbornSettings({ qualification: { age_window_preset: '14d', min_repin_count: 25 } });
+  assert.equal(normalized.qualification.max_age_days, 14);
+  assert.equal(normalizeNewbornSettings({ qualification: { max_pin_age_days: 14 } }).qualification.max_age_days, 14);
+
+  const nowRef = new Date('2026-05-01T12:00:00Z');
+  const dueSched = evaluateAutomationSchedule({
+    automation: {
+      auto_track_enabled: true,
+      schedule: { interval_minutes: 180, cooldown_minutes: 30, target_window_utc: { start_hour: 0, end_hour: 23 }, last_discovery_run_at: '2026-05-01T06:00:00Z' }
+    }
+  }, nowRef);
+  assert.equal(dueSched.discovery_due, true);
+  assert.equal(dueSched.cooldown_active, false);
+
+  const notDueSched = evaluateAutomationSchedule({
+    automation: {
+      auto_track_enabled: true,
+      schedule: { interval_minutes: 180, cooldown_minutes: 30, target_window_utc: { start_hour: 0, end_hour: 23 }, last_discovery_run_at: '2026-05-01T11:45:00Z' }
+    }
+  }, nowRef);
+  assert.equal(notDueSched.discovery_due, false);
+  assert.equal(notDueSched.cooldown_active, true);
+  assert.equal(evaluateAutomationSchedule({ automation: { auto_track_enabled: false } }, nowRef).discovery_due, false);
+
+  // 7. Extraction targets + outlier_ratio = saves / GREATEST(follower_count, 50)
+  const withTargets = applyWorkspaceExtractionTargetsToSettings(normalized, {
+    extraction_targets: {
+      search: { enabled: true, target_pins: 600 },
+      boards: { enabled: true, max_boards: 8, target_pins_per_board: 100 },
+      related_pins: { enabled: true, target_pins: 240 }
+    }
+  });
+  assert.equal(withTargets.discovery.surfaces.pin_serp_capsules.target_pins, 600);
+  assert.equal(withTargets.discovery.surfaces.fresh_boards.max_boards_to_expand, 8);
+  assert.equal(withTargets.discovery.surfaces.related_pin_snowball.target_pins, 240);
+  assert.equal(withTargets.discovery.snowball.enabled, true);
+
+  const nowMs = Date.now();
+  const lowFollowerPin = {
+    pin_id: '123456789012345678',
+    created_at_pinterest: new Date(nowMs - 4 * 86400_000).toISOString(),
+    repin_count: 140,
+    save_count: 250,
+    effective_creator_followers: 10,
+    is_linkless: true,
+    upload_provenance: 'SHARE_EXTENSION_IOS',
+    is_hydrated: true
+  };
+  const mFloor = computeCandidateMetrics(lowFollowerPin, nowMs);
+  assert.equal(mFloor.outlier_ratio, 5, 'saves=250 / GREATEST(10, 50) must equal 5.0');
+
+  const mNormal = computeCandidateMetrics({ ...lowFollowerPin, effective_creator_followers: 200 }, nowMs);
+  assert.equal(mNormal.outlier_ratio, 1.25, 'saves=250 / GREATEST(200, 50) must equal 1.25');
+
+  const evaluated = evaluateCandidateQualification(lowFollowerPin, normalized, { nowMs });
+  assert.equal(evaluated.qualified, true);
+  const scored = scoreNewbornCandidate(lowFollowerPin, normalized, { nowMs });
+  assert.ok(scored.golden_score > 0);
+  assert.equal(scored.outlier_ratio, 5);
+}
+
+export async function runNewbornIdeaPageAndLaunchpadTests() {
+  assert.ok(parseSmartHuntInput('https://www.pinterest.com/ideas/fall-outfits/922334455/'));
+
+  const mergedHop = mergeCandidatePinRecords(
+    { pin_id: '100', snowball_hop: 0, discovered_surfaces: ['pin_serp_capsules'] },
+    { pin_id: '100', snowball_hop: 2, discovered_surfaces: ['related_pin_snowball'] }
+  );
+  assert.equal(mergedHop.snowball_hop, 2);
+
+  const anns = extractPinAnnotationsDetailed({
+    pin_join: {
+      annotations_with_links: {
+        'Fall Outfits': '/ideas/fall-outfits/922334455/',
+        'Cozy Sweater': '/ideas/cozy-sweater/922334456/'
+      }
+    }
+  });
+  assert.equal(anns.length, 2);
+
+  const snowballPins = extractPinsFromRelatedModulesPayload({
+    data: [{ type: 'pin', id: '998877665544332211', title: 'Snowball Pin', repin_count: 65, aggregated_pin_data: { aggregated_stats: { saves: 120 } } }]
+  });
+  assert.equal(snowballPins.length, 1);
+  assert.equal(resolveTrendsL1InterestId('home-decor'), resolveTrendsL1InterestId('home_decor'));
+  assert.equal(LAUNCHPAD_CACHE_KEY, 'newborn_launchpad_cache');
+  assert.equal(resolveLaunchpadCacheKey(2), 'newborn_launchpad_cache_ws_2');
+
+  // Uncapped related_interests (16 items > 12) & ideas_pivots (14 items > 8) + keyword_expansions persistence
+  const manyRelated = Array.from({ length: 16 }, (_, i) => ({
+    name: `Cozy Room ${i + 1}`,
+    key: `cozy room ${i + 1}`,
+    id: String(9000001 + i),
+    url: `/ideas/cozy-room-${i + 1}/${9000001 + i}/`
+  }));
+  const manyPivots = Array.from({ length: 14 }, (_, i) => ({
+    pivot_display_text: `Style ${i + 1}`,
+    pivot_full_name: `Cozy Room Style ${i + 1}`,
+    pivot_url: `/ideas/cozy-room-style-${i + 1}/${9100001 + i}/`
+  }));
+  const ideaFetch = createMockFetchRouter([
+    {
+      match: /InterestResource\/get/i,
+      json: {
+        resource_response: {
+          data: {
+            id: '922334455',
+            key: 'cozy room',
+            url_name: 'cozy-room',
+            internal_search_count: 85000,
+            seo_related_interests: manyRelated,
+            ideas_klp_pivots: manyPivots
+          }
+        }
+      }
+    },
+    { match: /trends\.pinterest\.com\/prefix_match/i, json: [] }
+  ]);
+  const ideaRouter = new NewbornCookieRouter({ rawCookie: '', fetchImpl: ideaFetch, dispatcher: null });
+  const ideaRes = await resolveIdeaPageIntelligence('cozy room', { router: ideaRouter, country: 'US' });
+  assert.equal(ideaRes.found, true);
+  assert.equal(ideaRes.related_interests.length, 16, 'seo_related_interests must be completely uncapped (no .slice(0, 8) / .slice(0, 12))');
+  assert.equal(ideaRes.ideas_pivots.length, 14, 'ideas_pivots must be completely uncapped');
+
+  const expSql = createMockSql(() => []);
+  const ideaSvcRes = await getNewbornIdeaPageIntelligence('cozy room', {
+    country: 'US',
+    sql: expSql,
+    workspaceId: 2,
+    routerOptions: { fetchImpl: ideaFetch, dispatcher: null }
+  });
+  assert.equal(ideaSvcRes.related_interests.length, 16);
+  assert.ok(expSql.calls.some((c) => /INSERT INTO keyword_expansions/i.test(c.sql)), 'Idea Page expansions must persist into keyword_expansions');
+
+  // Launchpad uses trends_cache + workspace_newborn_pins (zero app_settings / newborn_candidates)
+  const lpSql = createMockSql((q, vals) => {
+    if (q.includes('FROM workspace_settings')) return [{ workspace_id: 2, newborn_settings: {}, pin_graph_rules: { auto_trigger_enabled: true } }];
+    if (q.includes('FROM trends_cache') && vals.includes('launchpad_trends')) {
+      return [{ payload: { trends: [{ term: 'cozy room' }], fetched_limit: 100, fetched_at: '2026-11-20T00:00:00Z' } }];
+    }
+    return [];
+  });
+  const lpFeed = await getNewbornLaunchpadFeed(lpSql, { workspaceId: 2 });
+  assert.equal(lpFeed.trends.length, 1);
+  assert.ok(lpFeed.related_pins_status, 'Launchpad feed must include related_pins_status');
+  const lpRefresh = await refreshNewbornLaunchpadFeed(lpSql, {
+    workspaceId: 2,
+    harvestTrendsFn: async () => ({ ok: true, trends: [{ term: 'warm kitchen', weekly_change: 40 }] }),
+    harvestZeroQueryFn: async () => ({ ok: true, popular_terms: ['autumn decor'], ideas_for_you_terms: [] })
+  });
+  assert.equal(lpRefresh.ok, true);
+  assert.ok(lpRefresh.related_pins_status);
+  assert.ok(lpSql.calls.some((c) => /INSERT INTO trends_cache/i.test(c.sql)));
+  assert.equal(lpSql.calls.some((c) => RETIRED_TABLE_RE.test(c.sql)), false);
+
+  // Prototype pollution guards
+  const pollutedPayload = JSON.parse('{"__proto__":{"pollutedMerge":true},"constructor":{"prototype":{"pollutedCtor":true}},"safe":{"ok":1}}');
+  const merged = deepMergePlain({}, pollutedPayload);
+  assert.equal(({}).pollutedMerge, undefined);
+  assert.equal(({}).pollutedCtor, undefined);
+  assert.equal(merged.safe.ok, 1);
+  const cloned = deepClonePlain(pollutedPayload);
+  assert.equal(Object.prototype.hasOwnProperty.call(cloned, '__proto__'), false);
+  assert.equal(cloned.safe.ok, 1);
+
+  const budget = computeEstimatedPinBudget({}, 1);
+  assert.ok(budget >= 0);
+  assert.ok(['direct', 'fleet'].includes(resolveExecutionMode({ requestedMode: 'auto', keywordsCount: 1, estimatedPins: budget }).mode));
+}
+
+export async function runNewbornQueueShardsAndClusterTests() {
+  clearNewbornInflightRunsForTest();
+  assert.ok(inflightNewbornRuns instanceof Map);
+  assert.ok(inMemoryRunProgressCache instanceof Map);
+  assert.ok(activeRunAbortControllers instanceof Map);
+  assert.ok(newbornBackgroundQueue instanceof NewbornRunQueue);
+
+  assert.equal(
+    buildNewbornDedupeKey('discovery', { workspaceId: 1, seedQueries: ['Boho', 'boho'] }),
+    buildNewbornDedupeKey('discovery', { workspaceId: 1, seedQueries: ['boho'] })
+  );
+  const keyA = buildNewbornDedupeKey('discovery', { workspaceId: 1, settingsOverrides: { b: 2, a: { y: 1, x: 2 } } });
+  const keyB = buildNewbornDedupeKey('discovery', { workspaceId: 1, settingsOverrides: { a: { x: 2, y: 1 }, b: 2 } });
+  const keyC = buildNewbornDedupeKey('discovery', { workspaceId: 1, settingsOverrides: { a: { x: 2, y: 99 }, b: 2 } });
+  assert.equal(keyA, keyB);
+  assert.notEqual(keyA, keyC);
+
+  const q = new NewbornRunQueue(1, 5);
+  let aborted = false;
+  const ac = new AbortController();
+  ac.signal.addEventListener('abort', () => { aborted = true; });
+  activeRunAbortControllers.set(9001, ac);
+  let releaseTask;
+  try {
+    q.add(async () => new Promise((r) => { releaseTask = r; }), null, { runId: 9001 });
+    const drainPromise = q.drain(40, { abortOnShutdown: true });
+    setTimeout(() => releaseTask && releaseTask(), 15);
+    await drainPromise;
+    assert.equal(aborted, true);
+  } finally {
+    activeRunAbortControllers.delete(9001);
+  }
+
+  setInMemoryRunProgress(777, { id: 777, workspace_id: 2, status: 'queued', execution_mode: 'direct' });
+  assert.equal(getInMemoryRunProgress(777).status, 'queued');
+  const sql = createMockSql((query) => {
+    if (query.includes('SELECT id, workspace_id, run_type')) {
+      return [{ id: 777, workspace_id: 2, run_type: 'discovery', status: 'queued', execution_mode: 'direct' }];
+    }
+    return [];
+  });
+  const cancelled = await cancelNewbornRun(sql, 777, { workspaceId: 2 });
+  assert.equal(cancelled.ok, true);
+  assert.equal(getInMemoryRunProgress(777).status, 'cancelled');
+  clearNewbornInflightRunsForTest();
+
+  const plan = planNewbornFleetShards({
+    runType: 'discovery',
+    keywords: ['pasta', 'soup'],
+    requestedShards: 4,
+    settingsOverrides: {
+      discovery: {
+        surfaces: { pin_serp_capsules: { enabled: true }, ideas_feeds: { enabled: true }, fresh_boards: { enabled: false }, home_feed: { enabled: false }, related_pin_snowball: { enabled: false } }
+      }
+    }
+  });
+  assert.ok(plan.effectiveShards >= 2);
+  const assignments = Array.from({ length: plan.effectiveShards }, (_, idx) => resolveShardAssignmentForWorker(plan, idx, plan.effectiveShards));
+  assert.deepEqual(assignments.flatMap((a) => a.surfaceQueries.pin_serp_capsules).sort(), ['pasta', 'soup']);
+  assert.deepEqual(assignments.flatMap((a) => a.surfaceQueries.ideas_feeds).sort(), ['pasta', 'soup']);
+
+  assert.equal(normalizeClusterTerm('  Easy  Dinner  '), 'easy dinner');
+  assert.equal(hasSeedSemanticOverlap('easy chicken dinner', 'chicken dinner'), true);
+  assert.ok(buildTypeaheadExpansionQueries('chicken dinner').length >= 1);
+  assert.equal(mergeClusterKeywordEntries([{ keyword: 'chicken dinner', volume: 1000 }, { keyword: 'chicken dinner', volume: 1200 }]).length, 1);
+  assert.ok(resolveInterestLookupTarget({ keyword: 'chicken dinner' }).slug);
+}

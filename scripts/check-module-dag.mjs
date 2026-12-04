@@ -3,308 +3,29 @@
 /**
  * scripts/check-module-dag.mjs
  *
- * Wave 6 Architectural Integrity Gate (Acorn AST):
+ * Architectural Integrity Gate (Acorn AST):
  *   1. Tarjan Strongly Connected Components (SCC) verification over ALL `.mjs`
  *      modules in `src/`, `scripts/`, and `workers/` -> enforces strictly `0` cycles,
  *      `0` broken relative imports, and `0` non-literal dynamic `import(...)` expressions.
  *   2. Exact Export Reachability over `src/`, `scripts/`, `workers/`, and `tests/`
- *      (resolving static imports, re-exports, `export *`, and destructured dynamic
- *      `const { x } = await import('./mod.mjs')` accurately) -> enforces `0` dead
- *      exports in `src/` modules.
+ *      -> enforces `0` dead exports in BOTH `src/` AND `scripts/` `.mjs` modules.
  *   3. Behavioral Testing & Runtime Hygiene:
- *      - `0` `readFileSync` anywhere under `tests/`, and `0` `node:fs` / `readFile` /
- *        `createReadStream` source-regex checks in `tests/01..10` and `tests/pg16`
- *        (allowing only `tests/helpers/mock-harness.mjs` fixture/temp loading and
- *        `mkdtemp`/`writeFile`/`rm` temp-dir setup).
- *      - `0` hardcoded `93.184.216.34` or public IPv4 URL/host dials anywhere under `tests/`.
- *      - `0` legacy `newborn_daily_anchors` queries anywhere in runtime `src/` or `scripts/`.
+ *      - `0` `readFileSync` / `readFile` / `node:fs` source-regex checks under `tests/`.
+ *      - `0` hardcoded `93.184.216.34` or public IPv4 URL/host dials under `tests/`.
+ *      - `0` legacy `newborn_daily_anchors` queries anywhere in runtime `src/`, `scripts/`, or `workers/`.
+ *      - `0` raw `${...}::jsonb` casts and `0` legacy `(#>> '{}')::jsonb` unwraps in `src/`, `scripts/`, or `workers/`.
  */
 
-import fs from 'node:fs';
-import net from 'node:net';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import * as acorn from 'acorn';
-
-const ALLOWED_TEST_FS_PROMISES_IMPORTS = new Set(['mkdtemp', 'writeFile', 'rm']);
-const FORBIDDEN_TEST_FS_IDENTIFIERS = new Set(['readFileSync', 'readFile', 'createReadStream', 'openSync']);
-
-const NON_PUBLIC_IPV4_BLOCKLIST = (() => {
-  const bl = new net.BlockList();
-  bl.addSubnet('0.0.0.0', 8, 'ipv4');
-  bl.addSubnet('10.0.0.0', 8, 'ipv4');
-  bl.addSubnet('100.64.0.0', 10, 'ipv4');
-  bl.addSubnet('127.0.0.0', 8, 'ipv4');
-  bl.addSubnet('169.254.0.0', 16, 'ipv4');
-  bl.addSubnet('172.16.0.0', 12, 'ipv4');
-  bl.addSubnet('192.0.0.0', 24, 'ipv4');
-  bl.addSubnet('192.0.2.0', 24, 'ipv4');
-  bl.addSubnet('192.168.0.0', 16, 'ipv4');
-  bl.addSubnet('198.18.0.0', 15, 'ipv4');
-  bl.addSubnet('198.51.100.0', 24, 'ipv4');
-  bl.addSubnet('203.0.113.0', 24, 'ipv4');
-  bl.addSubnet('224.0.0.0', 4, 'ipv4');
-  bl.addSubnet('240.0.0.0', 4, 'ipv4');
-  return bl;
-})();
-
-function isPublicIpv4(candidate) {
-  if (!net.isIPv4(candidate)) return false;
-  return !NON_PUBLIC_IPV4_BLOCKLIST.check(candidate, 'ipv4');
-}
-
-function containsPublicIpv4Url(str) {
-  if (!str || typeof str !== 'string') return false;
-  const re = /[a-z][a-z0-9+.-]*:\/\/(?:[^/@\s]+@)?(\d{1,3}(?:\.\d{1,3}){3})(?=[:/?#\s'"]|$)/gi;
-  let m;
-  while ((m = re.exec(str)) !== null) {
-    if (isPublicIpv4(m[1])) return true;
-  }
-  return false;
-}
-
-function collectMjsFiles(rootDir, relativeDirs) {
-  const results = [];
-  const walk = (dir) => {
-    if (!fs.existsSync(dir)) return;
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      const fullPath = path.join(dir, entry.name);
-      if (entry.isDirectory()) {
-        if (entry.name === 'node_modules' || entry.name === '.git' || entry.name === 'fixtures') continue;
-        walk(fullPath);
-      } else if (entry.name.endsWith('.mjs')) {
-        results.push(path.resolve(fullPath));
-      }
-    }
-  };
-  for (const rel of relativeDirs) {
-    walk(path.join(rootDir, rel));
-  }
-  return results.sort();
-}
-
-function walkAllTestFiles(rootDir) {
-  const results = [];
-  const testsRoot = path.join(rootDir, 'tests');
-  const walk = (dir) => {
-    if (!fs.existsSync(dir)) return;
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      const fullPath = path.join(dir, entry.name);
-      if (entry.isDirectory()) {
-        if (entry.name === 'fixtures' || entry.name === 'node_modules') continue;
-        walk(fullPath);
-      } else if (entry.name.endsWith('.mjs') || entry.name.endsWith('.js')) {
-        results.push(path.resolve(fullPath));
-      }
-    }
-  };
-  walk(testsRoot);
-  return results.sort();
-}
-
-function parseModuleInfo(filePath) {
-  const code = fs.readFileSync(filePath, 'utf8');
-  const ast = acorn.parse(code, { ecmaVersion: 'latest', sourceType: 'module', locations: true });
-  const dir = path.dirname(filePath);
-
-  const deps = new Set();
-  const missingImports = [];
-  const nonLiteralDynamicImports = [];
-  const declaredExports = new Set();
-  const usedImports = []; // { target, name }
-
-  const recordDep = (specifier) => {
-    if (!specifier || !specifier.startsWith('.')) return null;
-    const resolved = path.resolve(dir, specifier);
-    if (!fs.existsSync(resolved)) {
-      missingImports.push(specifier);
-    }
-    deps.add(resolved);
-    return resolved;
-  };
-
-  for (const node of ast.body) {
-    if (node.type === 'ImportDeclaration') {
-      const target = recordDep(node.source?.value);
-      if (target) {
-        for (const spec of (node.specifiers || [])) {
-          if (spec.type === 'ImportNamespaceSpecifier') {
-            usedImports.push({ target, name: '*' });
-          } else if (spec.type === 'ImportDefaultSpecifier') {
-            usedImports.push({ target, name: 'default' });
-          } else if (spec.type === 'ImportSpecifier') {
-            usedImports.push({ target, name: spec.imported.name });
-          }
-        }
-      }
-    } else if (node.type === 'ExportNamedDeclaration') {
-      if (node.source?.value) {
-        const target = recordDep(node.source.value);
-        for (const spec of (node.specifiers || [])) {
-          declaredExports.add(spec.exported.name);
-          if (target) {
-            usedImports.push({ target, name: spec.local.name });
-          }
-        }
-      } else {
-        if (node.declaration) {
-          if (node.declaration.id?.name) {
-            declaredExports.add(node.declaration.id.name);
-          }
-          if (Array.isArray(node.declaration.declarations)) {
-            for (const decl of node.declaration.declarations) {
-              if (decl.id?.name) {
-                declaredExports.add(decl.id.name);
-              } else if (decl.id?.type === 'ObjectPattern') {
-                for (const prop of decl.id.properties) {
-                  if (prop.value?.name) declaredExports.add(prop.value.name);
-                }
-              }
-            }
-          }
-        }
-        for (const spec of (node.specifiers || [])) {
-          declaredExports.add(spec.exported.name);
-        }
-      }
-    } else if (node.type === 'ExportDefaultDeclaration') {
-      declaredExports.add('default');
-    } else if (node.type === 'ExportAllDeclaration') {
-      const target = recordDep(node.source?.value);
-      if (target) {
-        usedImports.push({ target, name: '*' });
-        if (node.exported?.name) {
-          declaredExports.add(node.exported.name);
-        }
-      }
-    }
-  }
-
-  // Walk AST for ALL dynamic `import(...)` expressions (fail on non-literal specifiers)
-  const visit = (node, parent, grandParent) => {
-    if (!node || typeof node !== 'object') return;
-    if (node.type === 'ImportExpression') {
-      if (node.source?.type === 'Literal' && typeof node.source.value === 'string') {
-        if (node.source.value.startsWith('.')) {
-          const target = recordDep(node.source.value);
-          if (target) {
-            if (
-              parent?.type === 'AwaitExpression' &&
-              grandParent?.type === 'VariableDeclarator' &&
-              grandParent.id?.type === 'ObjectPattern'
-            ) {
-              for (const prop of grandParent.id.properties) {
-                if (prop.type === 'Property' && prop.key?.name) {
-                  usedImports.push({ target, name: prop.key.name });
-                } else {
-                  usedImports.push({ target, name: '*' });
-                }
-              }
-            } else {
-              usedImports.push({ target, name: '*' });
-            }
-          }
-        }
-      } else {
-        const line = node.loc?.start?.line ?? 0;
-        nonLiteralDynamicImports.push(`line ${line}`);
-      }
-    }
-    for (const key of Object.keys(node)) {
-      if (key === 'loc' || key === 'start' || key === 'end') continue;
-      const val = node[key];
-      if (Array.isArray(val)) {
-        for (const child of val) {
-          if (child && typeof child === 'object' && child.type) {
-            visit(child, node, parent);
-          }
-        }
-      } else if (val && typeof val === 'object' && val.type) {
-        visit(val, node, parent);
-      }
-    }
-  };
-  visit(ast, null, null);
-
-  return { filePath, ast, deps: [...deps], missingImports, nonLiteralDynamicImports, declaredExports, usedImports, code };
-}
-
-function inspectTestFileAstHygiene(ast, code, { isMockHarness = false } = {}) {
-  let hasFsReadViolation = false;
-  let hasPublicIpViolation = false;
-
-  if (/\breadFileSync\b/.test(code)) {
-    hasFsReadViolation = true;
-  }
-  if (code.includes('93.184.216.34')) {
-    hasPublicIpViolation = true;
-  }
-
-  const walk = (node, parent) => {
-    if (!node || typeof node !== 'object') return;
-
-    if (!isMockHarness) {
-      if (node.type === 'ImportDeclaration') {
-        const src = String(node.source?.value || '');
-        if (src === 'node:fs' || src === 'fs') {
-          hasFsReadViolation = true;
-        } else if (src === 'node:fs/promises' || src === 'fs/promises') {
-          for (const spec of (node.specifiers || [])) {
-            if (spec.type !== 'ImportSpecifier' || !ALLOWED_TEST_FS_PROMISES_IMPORTS.has(spec.imported?.name)) {
-              hasFsReadViolation = true;
-            }
-          }
-        }
-      } else if (node.type === 'ImportExpression' && node.source?.type === 'Literal') {
-        const src = String(node.source.value || '');
-        if (src === 'node:fs' || src === 'fs' || src === 'node:fs/promises' || src === 'fs/promises') {
-          hasFsReadViolation = true;
-        }
-      } else if (node.type === 'Identifier' && FORBIDDEN_TEST_FS_IDENTIFIERS.has(node.name)) {
-        // Ignore non-computed property keys in object literals only if not a call/member target
-        const isObjPropKey = parent?.type === 'Property' && parent.key === node && !parent.computed;
-        if (!isObjPropKey) {
-          hasFsReadViolation = true;
-        }
-      }
-    }
-
-    if (node.type === 'Literal' && typeof node.value === 'string') {
-      if (containsPublicIpv4Url(node.value)) {
-        hasPublicIpViolation = true;
-      }
-      if (
-        parent?.type === 'Property' &&
-        parent.value === node &&
-        (parent.key?.name === 'host' || parent.key?.name === 'hostname') &&
-        isPublicIpv4(node.value.trim())
-      ) {
-        hasPublicIpViolation = true;
-      }
-    } else if (node.type === 'TemplateElement' && typeof node.value?.raw === 'string') {
-      if (containsPublicIpv4Url(node.value.raw)) {
-        hasPublicIpViolation = true;
-      }
-    }
-
-    for (const key of Object.keys(node)) {
-      if (key === 'loc' || key === 'start' || key === 'end') continue;
-      const val = node[key];
-      if (Array.isArray(val)) {
-        for (const child of val) {
-          if (child && typeof child === 'object' && child.type) {
-            walk(child, node);
-          }
-        }
-      } else if (val && typeof val === 'object' && val.type) {
-        walk(val, node);
-      }
-    }
-  };
-
-  walk(ast, null);
-  return { hasFsReadViolation, hasPublicIpViolation };
-}
+import {
+  collectMjsFiles,
+  walkAllTestFiles,
+  parseModuleInfo,
+  inspectTestFileAstHygiene,
+  inspectRuntimeRawJsonbHygiene
+} from './lib/dag-ast-hygiene.mjs';
+import { inspectRepositoryFileHygiene } from './lib/dag-file-hygiene.mjs';
 
 function findStronglyConnectedComponents(adj) {
   let index = 0;
@@ -359,7 +80,7 @@ export function verifyAcyclicModuleDag(rootDir = process.cwd(), { checkDeadExpor
   const absRoot = path.resolve(rootDir);
   const runtimeFiles = collectMjsFiles(absRoot, ['src', 'scripts', 'workers']);
   const testFiles = walkAllTestFiles(absRoot);
-  const allGraphFiles = [...new Set([...runtimeFiles, ...testFiles.filter((f) => f.endsWith('.mjs'))])];
+  const allGraphFiles = [...new Set([...runtimeFiles, ...testFiles])];
 
   const runtimeSet = new Set(runtimeFiles);
   const adj = new Map();
@@ -399,15 +120,66 @@ export function verifyAcyclicModuleDag(rootDir = process.cwd(), { checkDeadExpor
     comp.map((f) => path.relative(absRoot, f).replace(/\\/g, '/')).sort()
   );
 
-  // 2. Dead exports check across src/**/*.mjs
+  // 2. Dead exports check across BOTH src/**/*.mjs AND scripts/**/*.mjs
+  const ownExportsByFile = new Map([...exportsByFile.entries()].map(([k, s]) => [k, new Set(s)]));
+  const reExportAllByFile = new Map();
+  for (const [fp, info] of parsedByFile.entries()) {
+    if (info.reExportAllTargets?.length > 0) reExportAllByFile.set(fp, info.reExportAllTargets);
+  }
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const [barrelFile, targets] of reExportAllByFile.entries()) {
+      const barrelExports = exportsByFile.get(barrelFile);
+      for (const target of targets) {
+        const targetExports = exportsByFile.get(target);
+        if (!targetExports || !barrelExports) continue;
+        for (const sym of targetExports) {
+          if (sym !== 'default' && !barrelExports.has(sym)) {
+            barrelExports.add(sym);
+            changed = true;
+          }
+        }
+      }
+    }
+  }
+  changed = true;
+  while (changed) {
+    changed = false;
+    for (const [barrelFile, targets] of reExportAllByFile.entries()) {
+      const barrelUsed = usedByTarget.get(barrelFile);
+      if (!barrelUsed || barrelUsed.size === 0) continue;
+      const barrelHasStar = barrelUsed.has('*');
+      const barrelOwn = ownExportsByFile.get(barrelFile) || new Set();
+      for (const target of targets) {
+        const targetExports = exportsByFile.get(target);
+        if (!targetExports) continue;
+        if (!usedByTarget.has(target)) usedByTarget.set(target, new Set());
+        const targetUsed = usedByTarget.get(target);
+        for (const sym of targetExports) {
+          if (sym === 'default' || barrelOwn.has(sym)) continue;
+          if ((barrelHasStar || barrelUsed.has(sym)) && !targetUsed.has(sym)) {
+            targetUsed.add(sym);
+            changed = true;
+          }
+        }
+      }
+    }
+  }
+
   const srcPrefix = path.resolve(absRoot, 'src') + path.sep;
+  const scriptsPrefix = path.resolve(absRoot, 'scripts') + path.sep;
+  const workersPrefix = path.resolve(absRoot, 'workers') + path.sep;
   const deadExports = [];
   if (checkDeadExports) {
-    for (const [filePath, declared] of [...exportsByFile.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
-      if (!filePath.startsWith(srcPrefix)) continue;
+    for (const [filePath, declared] of [...ownExportsByFile.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+      if (!filePath.startsWith(srcPrefix) && !filePath.startsWith(scriptsPrefix)) continue;
       const used = usedByTarget.get(filePath) || new Set();
       if (used.has('*')) continue;
       const unreferenced = [...declared].filter((name) => !used.has(name));
+      if (unreferenced.length === 0 && declared.size === 0 && reExportAllByFile.has(filePath) && used.size === 0) {
+        unreferenced.push('*');
+      }
       if (unreferenced.length > 0) {
         deadExports.push({
           file: path.relative(absRoot, filePath).replace(/\\/g, '/'),
@@ -417,7 +189,7 @@ export function verifyAcyclicModuleDag(rootDir = process.cwd(), { checkDeadExpor
     }
   }
 
-  // 3. Test & runtime hygiene checks (AST-verified fs/readFile ban & general public-IP URL/host ban)
+  // 3. Test & runtime hygiene checks
   const testReadFileSyncViolations = [];
   const testPublicIpViolations = [];
   const mockHarnessAbs = path.resolve(absRoot, 'tests', 'helpers', 'mock-harness.mjs');
@@ -426,26 +198,31 @@ export function verifyAcyclicModuleDag(rootDir = process.cwd(), { checkDeadExpor
     const rel = path.relative(absRoot, tf).replace(/\\/g, '/');
     const isMockHarness = path.resolve(tf) === mockHarnessAbs;
     const { hasFsReadViolation, hasPublicIpViolation } = inspectTestFileAstHygiene(parsed.ast, parsed.code, { isMockHarness });
-    if (hasFsReadViolation) {
-      testReadFileSyncViolations.push(rel);
-    }
-    if (hasPublicIpViolation) {
-      testPublicIpViolations.push(rel);
-    }
+    if (hasFsReadViolation) testReadFileSyncViolations.push(rel);
+    if (hasPublicIpViolation) testPublicIpViolations.push(rel);
   }
 
   const anchorTableViolations = [];
+  const rawJsonbViolations = [];
   const migrationsPrefix = path.resolve(absRoot, 'scripts', 'migrations') + path.sep;
   const selfPath = path.resolve(absRoot, 'scripts', 'check-module-dag.mjs');
+  const hygieneHelperPath = path.resolve(absRoot, 'scripts', 'lib', 'dag-ast-hygiene.mjs');
+  const jsonbHygienePath = path.resolve(absRoot, 'scripts', 'lib', 'dag-jsonb-hygiene.mjs');
   for (const rf of runtimeFiles) {
-    if (rf.startsWith(migrationsPrefix) || rf === selfPath) continue;
-    const txt = fs.readFileSync(rf, 'utf8');
-    // Allow read-only schema-drop verification via to_regclass('public.newborn_daily_anchors')
+    if (rf.startsWith(migrationsPrefix) || rf === selfPath || rf === hygieneHelperPath || rf === jsonbHygienePath) continue;
+    const parsed = parsedByFile.get(rf) || parseModuleInfo(rf);
+    const txt = parsed.code;
+    const rel = path.relative(absRoot, rf).replace(/\\/g, '/');
     const stripped = txt.replace(/to_regclass\(\s*\\?['"]public\.newborn_daily_anchors\\?['"]\s*\)/g, '');
     if (/\bnewborn_daily_anchors\b/.test(stripped)) {
-      anchorTableViolations.push(path.relative(absRoot, rf).replace(/\\/g, '/'));
+      anchorTableViolations.push(rel);
+    }
+    if (rf.startsWith(srcPrefix) || rf.startsWith(scriptsPrefix) || rf.startsWith(workersPrefix)) {
+      rawJsonbViolations.push(...inspectRuntimeRawJsonbHygiene(parsed.ast, txt, rel));
     }
   }
+
+  const fileHygiene = inspectRepositoryFileHygiene(absRoot);
 
   const totalDeadExportCount = deadExports.reduce((sum, entry) => sum + entry.exports.length, 0);
   const ok =
@@ -455,12 +232,17 @@ export function verifyAcyclicModuleDag(rootDir = process.cwd(), { checkDeadExpor
     totalDeadExportCount === 0 &&
     testReadFileSyncViolations.length === 0 &&
     testPublicIpViolations.length === 0 &&
-    anchorTableViolations.length === 0;
+    anchorTableViolations.length === 0 &&
+    rawJsonbViolations.length === 0 &&
+    fileHygiene.locViolations.length === 0 &&
+    fileHygiene.crlfViolations.length === 0 &&
+    fileHygiene.bomViolations.length === 0;
 
   return {
     ok,
     scannedRuntimeFiles: runtimeFiles.length,
     scannedTestFiles: testFiles.length,
+    scannedHygieneFiles: fileHygiene.scannedHygieneFiles,
     missingImports,
     nonLiteralDynamicImports,
     sccs,
@@ -468,7 +250,11 @@ export function verifyAcyclicModuleDag(rootDir = process.cwd(), { checkDeadExpor
     totalDeadExportCount,
     testReadFileSyncViolations,
     testPublicIpViolations,
-    anchorTableViolations
+    anchorTableViolations,
+    rawJsonbViolations,
+    locViolations: fileHygiene.locViolations,
+    crlfViolations: fileHygiene.crlfViolations,
+    bomViolations: fileHygiene.bomViolations
   };
 }
 
@@ -481,8 +267,10 @@ if (isMain) {
   if (report.ok) {
     console.log(
       `✅ [DAG & HYGIENE GATE PASSED] ${report.scannedRuntimeFiles} runtime .mjs files, ` +
-      `${report.scannedTestFiles} test files, 0 SCCs, 0 non-literal dynamic imports, 0 dead exports in src/, ` +
-      `0 fs-read checks in tests/, 0 public-IP dials in tests/, 0 newborn_daily_anchors refs (${elapsedMs}ms).`
+      `${report.scannedTestFiles} test files, ${report.scannedHygieneFiles} hygiene-checked files, ` +
+      `0 SCCs, 0 non-literal dynamic imports, 0 dead exports in src/ & scripts/, ` +
+      `0 fs-read checks in tests/, 0 public-IP dials in tests/, 0 newborn_daily_anchors refs, ` +
+      `0 raw ::jsonb violations, 0 >=500 LOC, 0 CRLF, 0 BOM (${elapsedMs}ms).`
     );
     process.exit(0);
   }
@@ -501,7 +289,7 @@ if (isMain) {
     for (const comp of report.sccs) console.error(`      [${comp.join(' -> ')}]`);
   }
   if (report.deadExports.length > 0) {
-    console.error(`  - Dead exports in src/ (${report.totalDeadExportCount} across ${report.deadExports.length} files):`);
+    console.error(`  - Dead exports in src/ & scripts/ (${report.totalDeadExportCount} across ${report.deadExports.length} files):`);
     for (const entry of report.deadExports) {
       console.error(`      ${entry.file}: ${entry.exports.join(', ')}`);
     }
@@ -517,6 +305,22 @@ if (isMain) {
   if (report.anchorTableViolations.length > 0) {
     console.error(`  - Forbidden legacy newborn_daily_anchors reference (${report.anchorTableViolations.length}):`);
     for (const f of report.anchorTableViolations) console.error(`      ${f}`);
+  }
+  if (report.rawJsonbViolations.length > 0) {
+    console.error(`  - Forbidden raw ::jsonb cast or (#>> '{}')::jsonb unwrap (${report.rawJsonbViolations.length}):`);
+    for (const v of report.rawJsonbViolations) console.error(`      ${v}`);
+  }
+  if (report.locViolations.length > 0) {
+    console.error(`  - First-party files >= 500 LOC (${report.locViolations.length}):`);
+    for (const v of report.locViolations) console.error(`      ${v}`);
+  }
+  if (report.crlfViolations.length > 0) {
+    console.error(`  - Forbidden CR (0x0d) / CRLF line endings (${report.crlfViolations.length}):`);
+    for (const v of report.crlfViolations) console.error(`      ${v}`);
+  }
+  if (report.bomViolations.length > 0) {
+    console.error(`  - Forbidden UTF-8 BOM (0xEF 0xBB 0xBF) (${report.bomViolations.length}):`);
+    for (const v of report.bomViolations) console.error(`      ${v}`);
   }
   process.exit(1);
 }

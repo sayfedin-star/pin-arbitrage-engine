@@ -1,33 +1,48 @@
 /**
- * Creator Catalog Ingestion, Reconciliation & Fast Refresh Service
- * Split from src/modules/creators/service.mjs (Layer 2 — depends on competitors-crud)
- * // [INVARIANT: ZERO-HUB-SNAPSHOTS]
- * // [INVARIANT: FOUR-PILLAR-SYNC-PARITY]
- * // [INVARIANT: ONE-WAY-PROMOTION]
+ * src/modules/creators/creator-ingest.mjs
+ *
+ * Layer 2 — Creator Catalog Ingestion (250x Incremental 7d Fast-Sync) & Fast Refresh Facade.
+ * Clean-slate: zero `qualification_rules`, zero `reEvaluate*`, zero cookies on `/_created/`.
  */
 
 import crypto from 'node:crypto';
-import { formatPinterestCookie } from '../../utils.mjs';
 import { extractCanonicalNumericPinId } from '../../core/pinterest/pin-formatter.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
-import { fetchUserActivityPinsResource, fetchPinFromPinResource, fetchPinsBatchFromPidgets, sleep, randomJitterMs } from '../../core/pinterest/index.mjs';
-import { syncPinAcrossAllFourPillars, ingestPinsBatch as repoIngestPinsBatch } from '../pins/repository.mjs';
+import { redactCreator, redactText } from '../../lib/ci-redaction.mjs';
 import {
+  fetchUserActivityPinsResource,
+  sanitizeDestinationUrl,
+  sleep,
+  randomJitterMs
+} from '../../core/pinterest/index.mjs';
+import { ingestPinsBatch as repoIngestPinsBatch } from '../pins/repository.mjs';
+import {
+  decodeHtmlEntities,
   normalizePinterestUsername,
-  resolveQualificationRules,
+  isDeadZeroOrOneCreator,
   isPinQualified
 } from '../../domain/normalizers.mjs';
-import {
-  getCompetitorRules,
-  resolveNumericCompetitorId,
-  getQualificationRules
-} from './competitors-crud.mjs';
+import { deleteCompetitor } from './competitors-crud.mjs';
+
+export { fastRefreshCompetitorArchivedPins } from './creator-fast-refresh.mjs';
 
 function buildFallbackBoardId(competitorId, boardName) {
   const norm = String(boardName || '').trim().toLowerCase();
   if (!norm) return '';
   const hash = crypto.createHash('md5').update(`${competitorId}:${norm}`).digest('hex').slice(0, 16);
   return `cb-${hash}`;
+}
+
+function decodeSafeDestinationUrl(raw) {
+  if (!raw || typeof raw !== 'string') return '';
+  return sanitizeDestinationUrl(raw) || '';
+}
+
+function parseTimestampMs(raw) {
+  if (raw === null || raw === undefined || raw === '') return null;
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : null;
+  const ms = Date.parse(String(raw));
+  return Number.isFinite(ms) ? ms : null;
 }
 
 /**
@@ -41,7 +56,7 @@ export async function upsertCompetitorPins(sql, competitorId, pins, options = {}
 
   const boardLookupMap = new Map();
   const needsBoardResolution = pins.some(
-    p => !(p?.board_id || p?.board?.entityId || p?.board?.id || options.board_id) && p?.board_name
+    (p) => !(p?.board_id || p?.board?.entityId || p?.board?.id || options.board_id) && p?.board_name
   );
   if (needsBoardResolution && typeof sql === 'function') {
     try {
@@ -52,7 +67,7 @@ export async function upsertCompetitorPins(sql, competitorId, pins, options = {}
       `;
       if (Array.isArray(boardRows)) {
         for (const br of boardRows) {
-          const normName = String(br?.name || '').trim().toLowerCase();
+          const normName = decodeHtmlEntities(String(br?.name || '')).trim().toLowerCase();
           const bid = String(br?.board_id || '').trim();
           if (normName && bid && (!boardLookupMap.has(normName) || !bid.startsWith('cb-'))) {
             boardLookupMap.set(normName, bid);
@@ -64,7 +79,6 @@ export async function upsertCompetitorPins(sql, competitorId, pins, options = {}
 
   const cleanedPins = [];
   for (const p of pins) {
-    // [INVARIANT: STRICT-NUMERIC-SNOWFLAKE-PIN-ID] Reject obfuscated e1_* or non-numeric pin IDs
     const pinId = extractCanonicalNumericPinId(p);
     if (!pinId) continue;
 
@@ -79,7 +93,7 @@ export async function upsertCompetitorPins(sql, competitorId, pins, options = {}
       ? Boolean(p.has_explicit_repins)
       : (rawRepins !== null && rawRepins >= 0);
 
-    const boardName = String(p.board_name || p.board?.name || '').trim();
+    const boardName = decodeHtmlEntities(String(p.board_name || p.board?.name || '')).trim();
     const normBoardName = boardName.toLowerCase();
     const explicitBoardId = String(p.board_id || p.board?.entityId || p.board?.id || options.board_id || '').trim();
     const resolvedBoardId = explicitBoardId
@@ -91,10 +105,11 @@ export async function upsertCompetitorPins(sql, competitorId, pins, options = {}
       competitor_id: numericId,
       creator_username: p.creator_username || options.creator_username || p.account_username || options.account_username || null,
       account_username: p.account_username || options.account_username || p.creator_username || options.creator_username || null,
-      title: p.title || '',
-      description: p.description || '',
+      title: decodeHtmlEntities(p.title || ''),
+      description: decodeHtmlEntities(p.description || ''),
+      alt_text: p.alt_text ? decodeHtmlEntities(p.alt_text) : (p.alt_text ?? ''),
       link_domain: p.domain || p.link_domain || '',
-      destination_url: p.destination_url || p.link || '',
+      destination_url: decodeSafeDestinationUrl(p.destination_url || p.link || ''),
       board_id: resolvedBoardId,
       board_name: boardName,
       board_slug: boardName.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, ''),
@@ -128,192 +143,27 @@ export async function upsertCompetitorPins(sql, competitorId, pins, options = {}
 }
 
 /**
- * Re-evaluate candidate pins stored in universal_master_pins against active rules
+ * Harvest created pins for a creator via zero-cookie `UserActivityPinsResource` (`page_size: 250`)
+ * with Incremental 7d Fast-Sync early stopping when hitting already-stored pins older than `stopBeforeTimestamp`.
  */
-export async function reEvaluateArchivedPins(sql, rules = null, accountUsername = null) {
-  const activeRules = rules || (await getQualificationRules(sql));
-  const cleanUser = accountUsername ? String(accountUsername).replace(/^@+/, '').trim().toLowerCase() : null;
-  
-  // If master ingest is disabled, no pins qualify for active ingestion (read-only evaluation)
-  if (activeRules.master_ingest_enabled === false) {
-    const [cnt] = await sql`
-      SELECT count(*)::int AS total
-      FROM universal_master_pins
-      WHERE (${cleanUser}::text IS NULL OR creator_username = ${cleanUser});
-    `;
-    const total = cnt?.total || 0;
-    return {
-      ok: true,
-      total_evaluated: total,
-      qualified_count: 0,
-      disqualified_count: total,
-      disqualified_pruned: 0,
-      rules: activeRules
-    };
-  }
-
-  const resolvedGlobal = resolveQualificationRules(activeRules);
-  const t1 = resolvedGlobal.tier1_min_saves;
-  const t2 = resolvedGlobal.tier2_min_repins;
-  const t2Vel = resolvedGlobal.tier2_min_velocity;
-  const t2Days = resolvedGlobal.tier2_max_age_days;
-  const t3Days = resolvedGlobal.tier3_max_age_days;
-  const t3Saves = resolvedGlobal.tier3_min_saves;
-
-  const [res] = await sql`
-    WITH target_pins AS (
-      SELECT pin_id, save_count, repin_count, created_at_pinterest, daily_save_velocity
-      FROM universal_master_pins
-      WHERE (${cleanUser}::text IS NULL OR creator_username = ${cleanUser})
-    ),
-    evaluated AS (
-      SELECT
-        pin_id,
-        (
-          COALESCE(save_count, 0) >= ${t1} 
-          OR COALESCE(repin_count, 0) >= ${t2}
-          OR (
-            created_at_pinterest IS NOT NULL
-            AND created_at_pinterest >= NOW() - (${t2Days} * INTERVAL '1 day')
-            AND (
-              COALESCE(daily_save_velocity, 0) >= ${t2Vel}
-              OR (COALESCE(save_count, 0)::numeric / GREATEST(1.0, EXTRACT(EPOCH FROM (NOW() - created_at_pinterest)) / 86400.0)) >= ${t2Vel}
-            )
-          )
-          OR (
-            created_at_pinterest IS NOT NULL
-            AND created_at_pinterest >= NOW() - (${t3Days} * INTERVAL '1 day')
-            AND COALESCE(save_count, 0) >= ${t3Saves}
-          )
-        ) AS is_qualified
-      FROM target_pins
-    )
-    SELECT
-      (SELECT count(*)::int FROM target_pins) AS total_pins,
-      (SELECT count(*)::int FROM evaluated WHERE is_qualified = TRUE) AS qualified_pins;
-  `;
-
-  const total = Number(res?.total_pins || 0);
-  const qualified = Number(res?.qualified_pins || 0);
-  const disqualified = Math.max(0, total - qualified);
-
-  return {
-    ok: true,
-    total_evaluated: total,
-    qualified_count: qualified,
-    disqualified_count: disqualified,
-    disqualified_pruned: 0,
-    rules: activeRules
-  };
-}
-
-
-/**
- * Re-evaluate competitor pins against custom qualification rules.
- */
-export async function reEvaluateCompetitorPins(sql, competitorId) {
-  const numericId = await resolveNumericCompetitorId(sql, competitorId);
-  if (!numericId || isNaN(numericId)) throw new Error('Valid competitorId is required.');
-
-  const { rules, username } = await getCompetitorRules(sql, numericId);
-
-  const resolved = resolveQualificationRules(rules, {
-    deriveTiersFromSaves: true,
-    defaultArticlesOnly: true
-  });
-  const minSaves = resolved.tier1_min_saves;
-  const minRepins = resolved.tier2_min_repins;
-  const minVelocity = resolved.tier2_min_velocity;
-  const maxAgeDays = resolved.tier2_max_age_days;
-  const freshDays = resolved.tier3_max_age_days;
-  const freshMinSaves = resolved.tier3_min_saves;
-  const articlesOnly = resolved.articles_only;
-  const allowVelocityFallback = Boolean(minSaves <= 100 && minVelocity <= 3.5);
-
-  const cleanNormUser = normalizePinterestUsername(username || '');
-
-  // Fetch all numeric official pins from unified competitor_board_pins + universal_master_pins SSOT
-  const [res] = await sql`
-    WITH comp_pins AS (
-      SELECT DISTINCT ON (pin_id)
-        pin_id,
-        save_count,
-        repin_count,
-        daily_save_velocity,
-        created_at_pinterest,
-        is_product
-      FROM (
-        SELECT
-          cbp.pin_id,
-          ump.save_count,
-          ump.repin_count,
-          ump.daily_save_velocity,
-          ump.created_at_pinterest,
-          ump.is_product,
-          0 AS src_priority
-        FROM competitor_board_pins cbp
-        JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
-        WHERE cbp.competitor_id = ${numericId}
-          AND ump.pin_id ~ '^[0-9]{10,30}$'
-        UNION ALL
-        SELECT
-          ump.pin_id,
-          ump.save_count,
-          ump.repin_count,
-          ump.daily_save_velocity,
-          ump.created_at_pinterest,
-          ump.is_product,
-          1 AS src_priority
-        FROM universal_master_pins ump
-        WHERE ${cleanNormUser} <> ''
-          AND ump.pin_id ~ '^[0-9]{10,30}$'
-          AND LOWER(LTRIM(BTRIM(COALESCE(ump.creator_username, '')), '@')) = ${cleanNormUser}
-      ) cp_raw
-      ORDER BY pin_id, src_priority ASC
-    ),
-    evaluated AS (
-      SELECT 
-        pin_id,
-        (
-          COALESCE(save_count, 0) >= ${minSaves}
-          OR COALESCE(repin_count, 0) >= ${minRepins}
-          OR (
-            created_at_pinterest >= NOW() - (${freshDays} || ' days')::interval
-            AND COALESCE(save_count, 0) >= ${freshMinSaves}
-          )
-          OR (
-            created_at_pinterest >= NOW() - (${maxAgeDays} || ' days')::interval
-            AND (
-              COALESCE(daily_save_velocity, 0) >= ${minVelocity}
-              OR (COALESCE(save_count, 0)::numeric / GREATEST(1.0, EXTRACT(EPOCH FROM (NOW() - created_at_pinterest)) / 86400)) >= ${minVelocity}
-              OR (${allowVelocityFallback} = TRUE AND COALESCE(save_count, 0) >= 50 AND (COALESCE(save_count, 0)::numeric / GREATEST(1.0, EXTRACT(EPOCH FROM (NOW() - created_at_pinterest)) / 86400)) >= 2.0)
-            )
-          )
-        ) AND (${articlesOnly} = FALSE OR (is_product IS NULL OR is_product = FALSE)) AS is_qualified
-      FROM comp_pins
-    )
-    SELECT
-      (SELECT count(*)::int FROM comp_pins) AS total_count,
-      (SELECT count(*)::int FROM evaluated WHERE is_qualified = TRUE) AS qualified_count;
-  `;
-
-  return {
-    ok: true,
-    competitor_id: numericId,
-    username,
-    qualified_count: Number(res?.qualified_count || 0),
-    total_count: Number(res?.total_count || 0),
-    pruned_count: 0,
-    rules
-  };
-}
-
-
-/**
- * Harvest winning pins for a competitor into PinArchive using Early-Stop (daily) or Deep Sweep (audit)
- * Evaluates all pins against active Pin Qualification Rules (Tier 1/2/3 OR Criteria).
- */
-export async function syncCompetitorPins(sql, competitorId, username, { mode = 'daily', maxPages = null, cookie = '', fastJitter = false, disableEarlyStop = false } = {}) {
+export async function syncCompetitorPins(
+  sql,
+  competitorId,
+  username,
+  {
+    mode = 'daily',
+    maxPages = null,
+    fastJitter = false,
+    disableEarlyStop = false,
+    incremental = false,
+    incrementalDays = 7,
+    stopBeforeTimestamp = null,
+    knownPinIds = null,
+    profileTelemetry = null,
+    signal = null,
+    fetchActivityPinsFn = fetchUserActivityPinsResource
+  } = {}
+) {
   let cleanUsername = normalizePinterestUsername(username);
   const rawCompIdStr = String(competitorId ?? '').trim().replace(/^serp_/i, '');
   let numericId = /^\d+$/.test(rawCompIdStr) ? parseInt(rawCompIdStr, 10) : NaN;
@@ -321,10 +171,7 @@ export async function syncCompetitorPins(sql, competitorId, username, { mode = '
   if (cleanUsername) {
     try {
       const [c] = await sql`SELECT id, username FROM competitor_profiles WHERE LOWER(username) = ${cleanUsername} LIMIT 1;`;
-      if (c?.id) {
-        numericId = c.id;
-        cleanUsername = c.username;
-      }
+      if (c?.id) { numericId = c.id; cleanUsername = c.username; }
     } catch (_) {}
   } else if (!cleanUsername && !isNaN(numericId)) {
     try {
@@ -335,73 +182,120 @@ export async function syncCompetitorPins(sql, competitorId, username, { mode = '
 
   if (!cleanUsername) throw new Error('Username is required');
 
-  const globalRules = await getQualificationRules(sql);
-  let compRules = null;
-  if (numericId && !isNaN(numericId)) {
-    try {
-      const cr = await getCompetitorRules(sql, numericId);
-      compRules = cr?.rules;
-    } catch (_) {}
-  }
-  const rules = resolveQualificationRules(compRules || {}, {
-    base: globalRules,
-    defaultArticlesOnly: true
-  });
-  if (rules.master_ingest_enabled === false) {
-    return { ok: false, error: 'Master Ingest is currently disabled in Pin Qualification Rules.' };
-  }
-
-  // Enforce paused_policy: reject if competitor is inactive
   const safeId = isNaN(numericId) ? -1 : numericId;
   const [profile] = await sql`
-    SELECT id, username, is_active, metadata FROM competitor_profiles 
-    WHERE id = ${safeId} OR LOWER(username) = ${cleanUsername} 
+    SELECT id, username, is_active, monthly_reach, profile_views, last_synced_at, metadata
+    FROM competitor_profiles
+    WHERE id = ${safeId} OR LOWER(username) = ${cleanUsername}
     LIMIT 1;
   `;
-  if (profile && profile.is_active === false && String(rules.paused_policy).toLowerCase() === 'reject') {
-    return { ok: false, error: `Competitor @${cleanUsername} is paused/inactive and paused_policy is set to 'reject'.` };
-  }
-  const shouldAutoArchive = profile?.metadata?.auto_archive_winning !== false;
 
-  // Determine pagination depth: full/all/deep/discovery or disableEarlyStop bypasses the legacy early_stop_pages=3 cap
+  if (
+    profileTelemetry &&
+    isDeadZeroOrOneCreator({
+      monthly_reach: profileTelemetry.monthly_reach ?? 0,
+      profile_views: profileTelemetry.profile_views ?? 0,
+      is_synced: true
+    })
+  ) {
+    if (profile?.id) await deleteCompetitor(sql, profile.id);
+    return {
+      ok: true, pruned: true, deleted: true, username: cleanUsername,
+      monthly_reach: Number(profileTelemetry.monthly_reach ?? 0),
+      profile_views: Number(profileTelemetry.profile_views ?? 0),
+      reason: 'DEAD_ZERO_OR_ONE_CREATOR'
+    };
+  }
+  if (
+    profile?.id &&
+    profile.last_synced_at &&
+    isDeadZeroOrOneCreator({ monthly_reach: profile.monthly_reach, profile_views: profile.profile_views, is_synced: true })
+  ) {
+    await deleteCompetitor(sql, profile.id);
+    return {
+      ok: true, pruned: true, deleted: true, username: cleanUsername,
+      monthly_reach: Number(profile.monthly_reach || 0),
+      profile_views: Number(profile.profile_views || 0),
+      reason: 'DEAD_ZERO_OR_ONE_CREATOR'
+    };
+  }
+  if (profile && profile.is_active === false) {
+    return { ok: false, error: `Competitor @${cleanUsername} is paused/inactive.` };
+  }
+
+  const shouldUseIncremental = Boolean(incremental || mode === 'incremental' || stopBeforeTimestamp !== null);
+  const cutoffMs = shouldUseIncremental
+    ? (parseTimestampMs(stopBeforeTimestamp) ?? (Date.now() - Math.max(1, Number(incrementalDays) || 7) * 86_400_000))
+    : null;
+
+  let knownSet = null;
+  if (shouldUseIncremental) {
+    if (knownPinIds instanceof Set) {
+      knownSet = knownPinIds;
+    } else if (Array.isArray(knownPinIds)) {
+      knownSet = new Set(knownPinIds.map((id) => String(id).trim()).filter(Boolean));
+    } else if (numericId && !isNaN(numericId)) {
+      try {
+        const existingRows = await sql`
+          SELECT DISTINCT pin_id
+          FROM (
+            SELECT cbp.pin_id
+            FROM competitor_board_pins cbp
+            WHERE cbp.competitor_id = ${numericId}
+            UNION ALL
+            SELECT ump.pin_id
+            FROM universal_master_pins ump
+            WHERE LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ${cleanUsername.toLowerCase()}
+          ) existing_pins;
+        `;
+        knownSet = new Set((existingRows || []).map((r) => String(r.pin_id || '').trim()).filter(Boolean));
+      } catch (_) {
+        knownSet = new Set();
+      }
+    }
+  }
+
   const numMaxPages = (maxPages !== null && maxPages !== undefined && !isNaN(Number(maxPages)) && Number(maxPages) > 0)
     ? Number(maxPages)
     : null;
-  const accountMaxPages = Number(rules.max_pages) || 500;
-  const accountEarlyStop = Number(rules.early_stop_pages) || 3;
-  let pageLimit = disableEarlyStop ? (numMaxPages ? Math.min(numMaxPages, 2000) : accountMaxPages) : accountEarlyStop;
-  if (mode === 'all' || mode === 'full') {
-    pageLimit = numMaxPages ? Math.min(numMaxPages, 2000) : accountMaxPages;
-  } else if (mode === 'deep' || mode === 'discovery') {
-    pageLimit = numMaxPages ? Math.min(numMaxPages, 2000) : (Number(rules.max_pages) || Number(rules.discovery_max_pages) || 500);
+  let pageLimit = disableEarlyStop ? (numMaxPages ? Math.min(numMaxPages, 2000) : 500) : 3;
+  if (mode === 'all' || mode === 'full' || mode === 'deep' || mode === 'discovery') {
+    pageLimit = numMaxPages ? Math.min(numMaxPages, 2000) : 500;
+  } else if (mode === 'incremental') {
+    pageLimit = numMaxPages ? Math.min(numMaxPages, 200) : 40;
   } else if (numMaxPages) {
-    pageLimit = Math.min(Math.max(1, numMaxPages), 10);
+    pageLimit = Math.min(Math.max(1, numMaxPages), 40);
   }
-
-  const formattedCookie = formatPinterestCookie(cookie);
 
   let currentBookmark = null;
   let lastSeenBookmark = null;
   let totalFetched = 0;
   let allQualifiedCount = 0;
   let pagesCrawled = 0;
+  let stoppedIncremental = false;
   const errors = [];
 
   for (let page = 1; page <= pageLimit; page++) {
+    if (signal?.aborted) break;
     pagesCrawled++;
-    const res = await fetchUserActivityPinsResource(cleanUsername, currentBookmark, formattedCookie);
+    const res = await fetchActivityPinsFn(cleanUsername, currentBookmark, '', {
+      pageSize: 250,
+      maxPages: 1,
+      ...(cutoffMs !== null ? { stopBeforeTimestamp: cutoffMs } : {}),
+      ...(knownSet ? { knownPinIds: knownSet } : {}),
+      ...(signal ? { signal } : {})
+    });
     if (!res.ok) {
       const errMsg = redactSecrets(res.error || `Pinterest API returned error ${res.status}`);
       errors.push({ stage: 'created_feed', page, message: errMsg });
       if (page === 1) return { ok: false, error: errMsg, errors };
-      console.warn(`[syncCompetitorPins] @${cleanUsername} stopped on page ${page}: ${errMsg}`);
+      console.warn(`[syncCompetitorPins] ${redactCreator(cleanUsername, { id: numericId })} stopped on page ${page}: ${redactText(errMsg, { handles: [cleanUsername] })}`);
       break;
     }
 
     const pins = res.pins || [];
     totalFetched += pins.length;
 
-    // 1. Always store ALL raw fetched pins in 4-table SSOT
     if (pins.length > 0 && numericId) {
       await upsertCompetitorPins(sql, numericId, pins, {
         competitor_id: numericId,
@@ -410,35 +304,47 @@ export async function syncCompetitorPins(sql, competitorId, username, { mode = '
       });
     }
 
-    // 2. Count qualified winning pins
-    if (pins.length > 0 && mode !== 'discovery' && shouldAutoArchive) {
+    if (pins.length > 0 && mode !== 'discovery') {
       for (const p of pins) {
-        if (isPinQualified(p, rules)) allQualifiedCount++;
+        if (isPinQualified(p)) allQualifiedCount++;
       }
     }
 
-    // Real-time progress feedback in workflow logs
-    if (page === 1 || page % 10 === 0) {
-      console.log(`    [✓] Ingestion Progress: Page ${page}/${pageLimit} (${totalFetched} pin IDs discovered so far)...`);
+    if (res.stopped_incremental === true) {
+      stoppedIncremental = true;
+      break;
+    }
+
+    if (shouldUseIncremental && pins.length > 0 && cutoffMs !== null && knownSet && knownSet.size > 0) {
+      let knownAndOldCount = 0;
+      for (const p of pins) {
+        const pid = extractCanonicalNumericPinId(p);
+        const ts = parseTimestampMs(p?.created_at_pinterest || p?.created_at);
+        if (pid && knownSet.has(pid) && ts !== null && ts < cutoffMs) knownAndOldCount++;
+      }
+      if (knownAndOldCount === pins.length) {
+        stoppedIncremental = true;
+        break;
+      }
     }
 
     currentBookmark = res.nextBookmark;
-    if (!currentBookmark || currentBookmark === '-end-' || currentBookmark === lastSeenBookmark) break; // End of feed
+    if (!currentBookmark || currentBookmark === '-end-' || currentBookmark === lastSeenBookmark) break;
     lastSeenBookmark = currentBookmark;
 
-    // Inject jitter delay between pages (discovery or fastJitter: 250-450ms for high-speed indexing; refresh/daily: 1500-2500ms)
     if (page < pageLimit) {
-      const delay = (mode === 'discovery' || fastJitter === true) ? randomJitterMs(250, 450) : randomJitterMs(1500, 2500);
+      const delay = (mode === 'discovery' || mode === 'incremental' || fastJitter === true)
+        ? randomJitterMs(200, 400)
+        : randomJitterMs(1000, 1800);
       await sleep(delay);
     }
   }
 
-  // Auto-backfill discovered boards from competitor_board_pins & universal_master_pins into competitor_boards
   if (numericId && cleanUsername) {
     try {
       await sql`
-        INSERT INTO competitor_boards (competitor_id, board_id, name, url, pin_count, follower_count, last_pinned_at, created_at, updated_at)
-        SELECT 
+        INSERT INTO competitor_boards (competitor_id, board_id, name, url, pin_count, follower_count, last_pinned_at, board_created_at, created_at, updated_at)
+        SELECT
           ${numericId},
           'cb-' || substr(md5(${String(numericId)} || ':' || lower(trim(cp.board_name))), 1, 16),
           trim(cp.board_name),
@@ -447,31 +353,30 @@ export async function syncCompetitorPins(sql, competitorId, username, { mode = '
           0::int,
           max(cp.created_at_pinterest),
           min(cp.created_at_pinterest),
+          COALESCE(min(cp.created_at_pinterest), NOW()),
           NOW()
         FROM competitor_board_pins cbp
         JOIN universal_master_pins cp ON cp.pin_id = cbp.pin_id
-        WHERE cbp.competitor_id = ${numericId} 
-          AND cp.board_name IS NOT NULL 
+        WHERE cbp.competitor_id = ${numericId}
+          AND cp.board_name IS NOT NULL
           AND trim(cp.board_name) <> ''
           AND NOT EXISTS (
-            SELECT 1 FROM competitor_boards cb 
-            WHERE cb.competitor_id = ${numericId} 
+            SELECT 1 FROM competitor_boards cb
+            WHERE cb.competitor_id = ${numericId}
               AND lower(trim(cb.name)) = lower(trim(cp.board_name))
           )
         GROUP BY trim(cp.board_name)
         ON CONFLICT (competitor_id, board_id) DO NOTHING;
       `;
     } catch (err) {
-      const safeMsg = redactSecrets(err.message);
-      console.warn(`[syncCompetitorPins] Board backfill warning for @${cleanUsername}:`, safeMsg);
-      errors.push({ stage: 'board_backfill', message: safeMsg });
+      errors.push({ stage: 'board_backfill', message: redactSecrets(err.message) });
     }
   }
 
-  // Update harvest metadata on competitor profile without clobbering total_pins published catalog
   const harvestMeta = {
     last_sync_mode: mode,
     pages_crawled: pagesCrawled,
+    stopped_incremental: stoppedIncremental,
     total_fetched: totalFetched,
     qualified_archived: allQualifiedCount,
     synced_at: new Date().toISOString()
@@ -479,8 +384,7 @@ export async function syncCompetitorPins(sql, competitorId, username, { mode = '
 
   await sql`
     UPDATE competitor_profiles
-    SET last_harvest_metadata = (CASE WHEN jsonb_typeof(competitor_profiles.last_harvest_metadata) = 'object' THEN competitor_profiles.last_harvest_metadata ELSE '{}'::jsonb END) || ${JSON.stringify(harvestMeta)}::jsonb,
-        last_synced_at = NOW(),
+    SET last_synced_at = NOW(),
         updated_at = NOW()
     WHERE LOWER(username) = ${cleanUsername} OR id = ${isNaN(numericId) ? -1 : numericId};
   `;
@@ -489,6 +393,8 @@ export async function syncCompetitorPins(sql, competitorId, username, { mode = '
     ok: true,
     mode,
     pages_crawled: pagesCrawled,
+    pages_fetched: pagesCrawled,
+    stopped_incremental: stoppedIncremental,
     total_fetched: totalFetched,
     crawled: totalFetched,
     qualified: allQualifiedCount,
@@ -496,141 +402,5 @@ export async function syncCompetitorPins(sql, competitorId, username, { mode = '
     qualified_archived: allQualifiedCount,
     errors,
     metadata: harvestMeta
-  };
-}
-
-
-/**
- * Fast Refresh:
- * Refreshes live metrics (saves, repins, comments, reactions) of all archived/winning pins
- * for a specific competitor directly from Pinterest unauthenticated.
- * Enforces monotonic ratchet so metrics NEVER drop.
- */
-export async function fastRefreshCompetitorArchivedPins(sql, competitorIdOrUsername, options = {}) {
-  const numericId = await resolveNumericCompetitorId(sql, competitorIdOrUsername);
-  let cleanUsername = null;
-  if (numericId) {
-    const [comp] = await sql`SELECT username FROM competitor_profiles WHERE id = ${numericId};`;
-    cleanUsername = comp ? comp.username : null;
-  } else {
-    cleanUsername = normalizePinterestUsername(competitorIdOrUsername);
-  }
-
-  if (!cleanUsername) {
-    return { ok: false, error: 'Valid competitor ID or username is required.' };
-  }
-
-  // Get all winning pins currently archived for this account in universal_master_pins
-  const pinsToRefresh = await sql`
-    SELECT
-      pin_id,
-      title,
-      save_count AS saves,
-      repin_count AS repins,
-      comment_count AS comments,
-      (visual_annotations IS NOT NULL AND jsonb_array_length(COALESCE(visual_annotations, '[]'::jsonb)) > 0) AS has_annotations
-    FROM universal_master_pins
-    WHERE creator_username = ${cleanUsername.toLowerCase()}
-    ORDER BY save_count DESC NULLS LAST;
-  `;
-
-  if (pinsToRefresh.length === 0) {
-    return { ok: true, refreshed_count: 0, total_archived: 0, message: 'No archived pins found for this account.' };
-  }
-
-  let refreshedCount = 0;
-  let pidgetsHits = 0;
-  let pinResourceFallbacks = 0;
-  const results = [];
-  const requestedLimit = Number(options.limit);
-  const clampedLimit = Number.isFinite(requestedLimit) && requestedLimit > 0 ? Math.min(requestedLimit, 500) : 200;
-  const maxToRefresh = Math.min(pinsToRefresh.length, clampedLimit);
-  const targetPins = pinsToRefresh.slice(0, maxToRefresh);
-
-  const batchPidgetsFn = typeof options.fetchPinsBatchFromPidgets === 'function'
-    ? options.fetchPinsBatchFromPidgets
-    : fetchPinsBatchFromPidgets;
-  const pinResourceFn = typeof options.fetchPinFromPinResource === 'function'
-    ? options.fetchPinFromPinResource
-    : fetchPinFromPinResource;
-
-  // Stage 1: 50x Pidgets batch pre-pass
-  let pidgetsMap = new Map();
-  try {
-    const batchRes = await batchPidgetsFn(targetPins.map(p => p.pin_id));
-    if (batchRes instanceof Map) pidgetsMap = batchRes;
-  } catch (_) {}
-
-  // Stage 2: Selective fallback to fetchPinFromPinResource only when missing or deep fields (annotations/reactions) are needed
-  for (let i = 0; i < targetPins.length; i++) {
-    const pin = targetPins[i];
-    const pid = String(pin.pin_id);
-    const pidgetsPin = pidgetsMap.get(pid);
-    const hasPidgetsMetrics = Boolean(
-      pidgetsPin &&
-      !pidgetsPin.is_missing &&
-      pidgetsPin.has_explicit_saves &&
-      Number.isFinite(Number(pidgetsPin.saves)) &&
-      Number(pidgetsPin.saves) >= 0
-    );
-    const needsDeepFields = options.requireDeepFields === true || pin.has_annotations === false;
-
-    let live = null;
-    let usedFallback = false;
-    try {
-      if (hasPidgetsMetrics && !needsDeepFields) {
-        live = pidgetsPin;
-        pidgetsHits++;
-      } else {
-        usedFallback = true;
-        pinResourceFallbacks++;
-        live = await pinResourceFn(pid);
-        const liveHasValidSaves = Boolean(live && Number.isFinite(Number(live.saves)) && Number(live.saves) >= 0);
-        if (!liveHasValidSaves && hasPidgetsMetrics) {
-          live = pidgetsPin;
-        }
-      }
-
-      if (live && Number.isFinite(Number(live.saves)) && Number(live.saves) >= 0) {
-        // [INVARIANT: FOUR-PILLAR-SYNC-PARITY]
-        await syncPinAcrossAllFourPillars({
-          sql,
-          pinId: pid,
-          scrapedPin: live,
-          env: options?.env || null
-        });
-
-        refreshedCount++;
-        results.push({ pin_id: pid, saves: Number(live.saves), repins: Number(live.repins || 0) });
-      }
-    } catch (err) {
-      const status = Number(err?.status || err?.statusCode || 0);
-      if (status === 429 || /\b429\b|rate.?limit/i.test(String(err?.message || ''))) {
-        return {
-          ok: false,
-          rate_limited: true,
-          error: 'Pinterest rate limit reached (HTTP 429) during fast refresh.',
-          refreshed_count: refreshedCount,
-          total_archived: pinsToRefresh.length,
-          pidgets_hits: pidgetsHits,
-          fallback_count: pinResourceFallbacks,
-          pins: results
-        };
-      }
-    }
-
-    // Small jitter only between individual PinResource fallback calls to prevent 429 rate limits
-    if (usedFallback && i < targetPins.length - 1) {
-      await sleep(randomJitterMs(150, 300));
-    }
-  }
-
-  return {
-    ok: true,
-    refreshed_count: refreshedCount,
-    total_archived: pinsToRefresh.length,
-    pidgets_hits: pidgetsHits,
-    fallback_count: pinResourceFallbacks,
-    pins: results
   };
 }

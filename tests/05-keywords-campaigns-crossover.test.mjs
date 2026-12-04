@@ -1,727 +1,230 @@
 /**
  * tests/05-keywords-campaigns-crossover.test.mjs
  *
- * Pure behavioral suite for keyword settings/quotas, SERP analytics & null-safe
- * opportunity scoring, shared-keyword & shared-SERP-tombstone 409 guards,
- * campaign folders CRUD, pruning & crossover accounting parity, workspace-scoped
- * cache eviction, cluster seed IDORs + Snowflake validation + ascending UNNEST,
- * campaign tracked pins / graph seeds isolation, typeahead & visual lens caching,
- * batch global saves rate limiting (cf-connecting-ip / socket fallback), and
- * multi-entity autocomplete.
+ * Pure behavioral test entrypoint (< 250 LOC) orchestrating:
+ * - Keyword quotas, SERP analytics, typeahead/visual-lens cache & Folder 13 crossover parity
+ * - Shared-keyword 409 guards, SERP tombstones, cluster seed isolation & autocomplete/rate limits
+ * - Phase 4A zero-cookie expansion, intake orchestrator, smart pin-graph rules & campaign controls
+ * - Phase 4A.1–4A.6 forensic remediations, 3-switch parity, multi-workspace lifecycle & wire-URL sweeps
  */
 
 import { describe, it } from 'node:test';
-import assert from 'node:assert/strict';
 
 import {
-  clampSerpQuota,
-  computePagesForQuota,
-  resolveEffectiveSerpQuota,
-  updateAppSettings,
-  updateKeywordSettings,
-  resolveKeywordBySlug
-} from '../src/modules/keywords/settings.mjs';
+  runKeywordQuotasAndAnalyticsTests,
+  runTypeaheadAndVisualLensCacheTests,
+  runFolderCrossoverAccountingParityTests,
+  runCampaignTrackingWorkspaceIsolationTests
+} from './helpers/t05-quotas-crossover-tests.mjs';
 import {
-  calculateMedian,
-  extractPinTitle,
-  calculateKeywordIntelligenceSummary
-} from '../src/modules/keywords/analytics.mjs';
+  runSharedKeyword409AndPruneTests,
+  runMultiEntityAutocompleteTests,
+  runBatchGlobalSavesRateLimitTests
+} from './helpers/t05-shared-keyword-autocomplete-tests.mjs';
 import {
-  computeVacuumOpportunityScore,
-  ignoreAndRemoveSerpPin
-} from '../src/modules/keywords/displaced-and-tombstones.mjs';
+  runSerpIgnoredTombstoneGuardTests,
+  runClusterSeedWorkspaceIsolationTests
+} from './helpers/t05-serp-tombstones-seeds-tests.mjs';
 import {
-  calculateFolderCrossover
-} from '../src/modules/keywords/folders-crossover.mjs';
+  runZeroCookieExpansionCapsulesTests,
+  runCookieRouterZeroCookieHygieneTests,
+  runSmartRelatedPinsRulesTests,
+  runModularKeywordIntakeControlsTests
+} from './helpers/t05-phase4a-expansion-rules-tests.mjs';
 import {
-  buildFolderCrossoverMatrix
-} from '../src/modules/keywords/folders-crossover-builders.mjs';
-import { invalidateFolderCache } from '../src/lib/cache-registry.mjs';
+  runPhase4A1XssUrlRejectionTests,
+  runPhase4A1NullAgeAndHeadersTests
+} from './helpers/t05-phase4a1-xss-null-tests.mjs';
 import {
-  normalizeFolderMetadata,
-  cleanExternalDomain,
-  isLinklessVacuumDomain,
-  extractAuthenticRowGains
-} from '../src/modules/keywords/folders-crossover-helpers.mjs';
+  runPhase4A1SwitchesAndEgressTests
+} from './helpers/t05-phase4a1-switches-egress-tests.mjs';
 import {
-  isAliveFolderCreatorRow,
-  getPruningCandidates,
-  pruneFolderPins
-} from '../src/modules/keywords/folders-crud.mjs';
+  runPhase4A2ZeroEgressIntakeSyncTests,
+  runPhase4A2SingleKeywordSwitchParityTests
+} from './helpers/t05-phase4a2-egress-switches-tests.mjs';
 import {
-  PINTEREST_FANOUT_CONCURRENCY,
-  clearInterestVolumeCaches,
-  normalizeTrendCountry
-} from '../src/modules/keywords/trends-service.mjs';
-import { fetchKeywordTypeahead } from '../src/modules/keywords/typeahead.mjs';
+  runPhase4A2SerpDisplacedXssTests,
+  runPhase4A3Stage0ExpansionTests
+} from './helpers/t05-phase4a2-xss-and-4a3-stage0-tests.mjs';
 import {
-  getOrFetchVisualSearchMatches,
-  getCachedVisualSearchMatches
-} from '../src/modules/keywords/visual-lens-cache.mjs';
-import { handleKeywordsRoutes } from '../src/routes/keywords.mjs';
-import { handleFoldersRoutes } from '../src/routes/folders.mjs';
-import { handleClusterRoutes } from '../src/routes/cluster.mjs';
+  runPhase4A3ScopedModeCTests,
+  runPhase4A3ModesABGatingTests
+} from './helpers/t05-phase4a3-modes-tests.mjs';
 import {
-  createClusterSeedService,
-  bulkCreateClusterSeedsService,
-  bulkDeleteClusterSeedsService
-} from '../src/modules/cluster/service.mjs';
+  runPhase4A4WorkspaceLifecycleTests,
+  runPhase4A4CrossWorkspaceSwitchTests
+} from './helpers/t05-phase4a4-lifecycle-switch-tests.mjs';
 import {
-  listCampaignTrackedPins,
-  addCampaignTrackedPins,
-  addCampaignPinGraphSeeds
-} from '../src/modules/workspaces/tracking.mjs';
+  runPhase4A4Stage2ConsolidationTests,
+  runPhase4A4FleetIntakeFidelityTests
+} from './helpers/t05-phase4a4-consolidate-intake-tests.mjs';
 import {
-  AUTOCOMPLETE_MIN_CHARS,
-  AUTOCOMPLETE_MAX_QUERY_LEN,
-  normalizeAutocompleteQuery,
-  resolveKeywordUrl,
-  resolveCreatorUrl,
-  parseRequestedTypes,
-  searchMultiEntityAutocomplete
-} from '../src/modules/search/autocomplete-service.mjs';
+  runPhase4A5UnifiedLifecycleTests,
+  runPhase4A5ExplicitFolderLinkTests,
+  runPhase4A5SyncPauseParityTests,
+  runPhase4A5SerpDossierXssTests
+} from './helpers/t05-phase4a5-closure-tests.mjs';
 import {
-  BATCH_GLOBAL_SAVES_MAX_KEYS,
-  _resetBatchGlobalSavesRateLimit,
-  _getBatchGlobalSavesRateStoreStats,
-  verifySameOriginBrowserOrApiRequest,
-  enforceBatchGlobalSavesRateLimit
-} from '../src/routes/urls-global-saves.mjs';
-import { buildCanonicalCacheKey } from '../src/http/security-and-response.mjs';
-import { createMockSql } from './helpers/mock-harness.mjs';
-
-function makeJsonResponse(payload, status = 200) {
-  return { status, payload };
-}
-
-function makeMethodNotAllowed(allowed = 'GET, OPTIONS') {
-  return { status: 405, payload: { error: 'METHOD_NOT_ALLOWED', allowed } };
-}
+  runPhase4A6FolderItemsIdorTests,
+  runPhase4A6Ws1AdoptionSlugTests,
+  runPhase4A6ImplicitSyncAndExpansionTests
+} from './helpers/t05-phase4a6-idor-sync-tests.mjs';
+import { runPhase4A6WireUrlSweepTests } from './helpers/t05-phase4a6-wire-sweep-tests.mjs';
 
 describe('05. Keyword Quotas, SERP Analytics, Typeahead & Visual Lens Cache', () => {
   it('computes SERP quotas, median velocity, null-safe opportunity score, country allowlist, and vacuum scores', () => {
-    assert.equal(clampSerpQuota(5000), 2000);
-    assert.equal(clampSerpQuota(3), 10);
-    assert.equal(computePagesForQuota(125), 5);
-    assert.equal(resolveEffectiveSerpQuota({ keywordTargetPins: 100, appSettings: { serp_pin_quota: 50 } }), 100);
-
-    assert.equal(calculateMedian([10, 40, 20]), 20);
-    assert.equal(extractPinTitle({ title: 'Crispy Air Fryer Potatoes' }), 'Crispy Air Fryer Potatoes');
-
-    // NULL save_count must NEVER coerce to 0 and falsely pass low-saves opportunity criteria
-    const nullSummary = calculateKeywordIntelligenceSummary([
-      { pin_id: '1', rank_position: 1, save_count: null, repin_count: 200, daily_save_velocity: 10, domain: 'blog-a.com' },
-      { pin_id: '2', rank_position: 2, save_count: null, repin_count: 100, daily_save_velocity: 5, domain: 'blog-b.com' },
-      { pin_id: '3', rank_position: 3, save_count: 500, repin_count: 100, daily_save_velocity: 5, domain: 'blog-c.com' }
-    ]);
-    assert.equal(nullSummary.unique_domains_count, 3);
-    assert.equal(nullSummary.opportunity.score, 0, 'NULL save_count must never coerce to 0');
-    assert.equal(nullSummary.opportunity.opportunity_score, 0);
-
-    // Trend country allowlist prevents query parameter injection
-    assert.equal(normalizeTrendCountry('us'), 'US');
-    assert.equal(normalizeTrendCountry('US&days=99999'), null);
-    assert.equal(normalizeTrendCountry('../etc'), null);
-
-    const vacScore = computeVacuumOpportunityScore({
-      displaced_count: 6,
-      displaced_top10_count: 3,
-      avg_velocity: 18,
-      linkless_ratio: 0.5
-    });
-    assert.ok(Number.isFinite(vacScore) && vacScore >= 0);
-    assert.ok(PINTEREST_FANOUT_CONCURRENCY >= 1);
-    clearInterestVolumeCaches();
+    runKeywordQuotasAndAnalyticsTests();
   });
 
   it('caches typeahead by term+count with cloned arrays and evicts visual-lens inflight on sync throw while retaining seed_pin', async () => {
-    let typeaheadFetches = 0;
-    const fakeFetch = async (url) => {
-      typeaheadFetches += 1;
-      const decoded = decodeURIComponent(String(url));
-      const requestedCount = decoded.includes('"count":6') ? 6 : 10;
-      const allItems = Array.from({ length: 10 }, (_, i) => ({ query: `pasta dish ${i + 1}`, type: 'query' }));
-      return new Response(JSON.stringify({
-        resource_response: {
-          data: { items: allItems.slice(0, requestedCount) }
-        }
-      }), { status: 200 });
-    };
-    const r6 = await fetchKeywordTypeahead('wave6typeaheadtest', { count: 6, fetchImpl: fakeFetch });
-    const r10 = await fetchKeywordTypeahead('wave6typeaheadtest', { count: 10, fetchImpl: fakeFetch });
-    assert.equal(r6.suggestions.length, 6);
-    assert.equal(r10.suggestions.length, 10);
-    assert.equal(typeaheadFetches, 2, 'Distinct count values must not collide in typeahead cache');
-    r6.suggestions.push({ query: 'mutated' });
-    const r6Again = await fetchKeywordTypeahead('wave6typeaheadtest', { count: 6, fetchImpl: fakeFetch });
-    assert.equal(r6Again.suggestions.length, 6, 'Typeahead cache must return cloned results');
-
-    let savedVisualRow = null;
-    const visualSql = createMockSql((q, vals) => {
-      if (/INSERT INTO pin_visual_search_cache/i.test(q)) {
-        savedVisualRow = { matches: JSON.parse(vals[1]), created_at: new Date(), expires_at: new Date(Date.now() + 3600_000) };
-        return [];
-      }
-      if (/SELECT matches/i.test(q)) {
-        return savedVisualRow ? [savedVisualRow] : [];
-      }
-      return [];
-    });
-    await assert.rejects(
-      () => getOrFetchVisualSearchMatches(visualSql, '888000111222', () => { throw new Error('sync_boom'); }),
-      /sync_boom/
-    );
-    const okVisual = await getOrFetchVisualSearchMatches(visualSql, '888000111222', async () => ({
-      success: true,
-      matches: [{ pin_id: '111' }],
-      seed_pin: { pin_id: '888000111222', title: 'Seed Title' }
-    }));
-    assert.equal(okVisual.matches.length, 1);
-    const cachedVisual = await getCachedVisualSearchMatches(visualSql, '888000111222');
-    assert.equal(cachedVisual.seed_pin?.title, 'Seed Title');
+    await runTypeaheadAndVisualLensCacheTests();
   });
 });
 
 describe('05. Campaign Folder Crossover Accounting Parity, Cache Isolation & Tracking Isolation', () => {
   it('preserves Folder 13 accounting parity (active + vault + tracked_only === total_unique_pins), rejects missing workspaceId with 400, and isolates folder cache eviction per workspace', async () => {
-    const meta = normalizeFolderMetadata('{"status":"active","pause_crawlers":false}');
-    assert.equal(meta.status, 'active');
-    assert.equal(cleanExternalDomain('https://www.amazon.com/dp/B0123'), 'amazon.com');
-    assert.equal(cleanExternalDomain('https://www.pinterest.com/pin/123'), '');
-    assert.equal(isLinklessVacuumDomain('uploaded by user'), true);
-    assert.equal(isLinklessVacuumDomain('etsy.com'), false);
-
-    const safeNum = (v, fb = 0) => (Number.isFinite(Number(v)) ? Number(v) : fb);
-    const gains = extractAuthenticRowGains({
-      delta_saves_24h: 35,
-      gains_5d: 140,
-      gains_7d: 210,
-      gains_10d: 260,
-      gains_15d: 320
-    }, safeNum);
-    assert.equal(gains.gains_24h, 35);
-    assert.equal(gains.gains_7d, 210);
-
-    assert.equal(isAliveFolderCreatorRow({ monthly_reach: 12000, profile_views: 50000 }), true);
-    assert.equal(isAliveFolderCreatorRow({ monthly_reach: 0, profile_views: 0, is_synced: true }), false);
-
-    const emptySql = createMockSql(() => []);
-    const pinRows = [];
-    for (let i = 1; i <= 20; i++) {
-      pinRows.push({
-        pin_id: String(700000000000 + i),
-        title: `Active Pin ${i}`,
-        domain: 'blog-a.com',
-        save_count: 100 + i,
-        repin_count: 40 + i,
-        delta_saves_24h: 5,
-        daily_save_velocity: 5,
-        is_tracked_pin: false,
-        rankings: [{ keyword_id: 1, keyword: 'cranberry sauce', rank_position: i, is_displaced: false }]
-      });
-    }
-    for (let i = 1; i <= 23; i++) {
-      pinRows.push({
-        pin_id: String(710000000000 + i),
-        title: `Tracked Newborn Pin ${i}`,
-        domain: 'uploaded by user',
-        save_count: 500 + i,
-        repin_count: 250 + i,
-        delta_saves_24h: 45,
-        daily_save_velocity: 45,
-        is_tracked_pin: true,
-        is_newborn_tracked: true,
-        rankings: []
-      });
-    }
-
-    const matrix = await buildFolderCrossoverMatrix({
-      sql: emptySql,
-      folder: { id: 13, workspace_id: 1, name: 'cranberry sauce', created_at: '2026-11-26T00:00:00Z' },
-      folderKeywords: [{ keyword_id: 1, keyword: 'cranberry sauce' }],
-      totalKeywords: 1,
-      pinRows,
-      displacedRows: [],
-      capsuleRows: [],
-      repinWindowRows: [],
-      workspaceId: 1,
-      pulseAnalyticsPromise: Promise.resolve({ trendsLoaded: 0, trendsResults: [] })
-    });
-
-    assert.equal(matrix._crossover_schema_v, 7);
-    assert.equal(matrix.summary.active_pins_count, 20);
-    assert.equal(matrix.summary.vault_pins_count, 0);
-    assert.equal(matrix.summary.tracked_only_pins_count, 23);
-    assert.equal(
-      matrix.summary.active_pins_count + matrix.summary.vault_pins_count + matrix.summary.tracked_only_pins_count,
-      matrix.summary.total_unique_pins
-    );
-    assert.equal(matrix.domain_monopoly, undefined, 'Dead domain_monopoly array must remain deleted');
-
-    await assert.rejects(
-      () => calculateFolderCrossover(emptySql, 13, {}),
-      (err) => err?.status === 400
-    );
-
-    let ws1Fetches = 0;
-    let ws2Fetches = 0;
-    const cacheSql = createMockSql((q, vals) => {
-      if (q.includes('FROM keyword_folders')) {
-        const wid = Number(vals[1]);
-        if (wid === 1) ws1Fetches += 1;
-        if (wid === 2) ws2Fetches += 1;
-        return [{ id: 8813, workspace_id: wid, name: `WS${wid} Folder`, created_at: '2026-11-26T00:00:00Z' }];
-      }
-      return [];
-    });
-
-    invalidateFolderCache(8813, 1);
-    invalidateFolderCache(8813, 2);
-    await calculateFolderCrossover(cacheSql, 8813, { workspaceId: 1 });
-    await calculateFolderCrossover(cacheSql, 8813, { workspaceId: 2 });
-    assert.equal(ws1Fetches, 1);
-    assert.equal(ws2Fetches, 1);
-
-    invalidateFolderCache(null, 2);
-    await calculateFolderCrossover(cacheSql, 8813, { workspaceId: 1 });
-    await calculateFolderCrossover(cacheSql, 8813, { workspaceId: 2 });
-    assert.equal(ws1Fetches, 1, 'Workspace 1 folder cache entry must remain warm when invalidating Workspace 2');
-    assert.equal(ws2Fetches, 2, 'Workspace 2 folder cache entry must be evicted');
-    invalidateFolderCache(8813, 1);
-    invalidateFolderCache(8813, 2);
-
-    const pruneSql = createMockSql(() => [
-      { keyword_id: 101, pin_id: '999888777666555', save_count: 1, is_displaced: true }
-    ]);
-    const candidates = await getPruningCandidates(pruneSql, 10, { scope: 'displaced', maxSaves: 5 });
-    assert.equal(candidates.length, 1);
+    await runFolderCrossoverAccountingParityTests();
   });
 
   it('enforces workspace isolation for campaign_tracked_pins and campaign_pin_graph_seeds (with real pinIds insert)', async () => {
-    const sql = createMockSql((q) => {
-      if (q.includes('FROM keyword_folders') && q.includes('WHERE id =')) {
-        return [{ id: 10, workspace_id: 2, name: 'WS2 Folder' }];
-      }
-      if (q.includes('INSERT INTO campaign_tracked_pins')) {
-        return [{ pin_id: '123456789012345' }];
-      }
-      if (q.includes('FROM campaign_tracked_pins ctp')) {
-        return [{ pin_id: '123456789012345', folder_id: 10, workspace_id: 2, source_type: 'newborn' }];
-      }
-      if (q.includes('INSERT INTO campaign_pin_graph_seeds')) {
-        return [{ seed_pin_id: '123456789012345', source_type: 'manual', status: 'queued' }];
-      }
-      return [];
-    });
-
-    const added = await addCampaignTrackedPins(sql, {
-      folderId: 10,
-      workspaceId: 2,
-      pinIds: ['123456789012345'],
-      sourceType: 'newborn'
-    });
-    assert.equal(added.added, 1);
-
-    const listed = await listCampaignTrackedPins(sql, { folderId: 10, workspaceId: 2 });
-    assert.equal(listed.length, 1);
-
-    const seeds = await addCampaignPinGraphSeeds(sql, {
-      folderId: 10,
-      workspaceId: 2,
-      pinIds: ['123456789012345']
-    });
-    assert.equal(seeds.added, 1);
-    const seedInsert = sql.calls.find((c) => c.sql.includes('INSERT INTO campaign_pin_graph_seeds'));
-    assert.ok(seedInsert, 'addCampaignPinGraphSeeds must execute INSERT INTO campaign_pin_graph_seeds');
-    assert.ok(seedInsert.values.includes(10) && seedInsert.values.includes(2), 'Must bind folderId=10 and workspaceId=2');
+    await runCampaignTrackingWorkspaceIsolationTests();
   });
 });
 
 describe('05. Shared-Keyword / SERP-Tombstone 409 Guards & Cluster Seed Tenant Isolation', () => {
   it('enforces B1 workspace-scoped resolveKeywordBySlug, B2 apply_to_all/409 KEYWORD_SHARED, pruneFolderPins workspaceId forwarding, and 409 SERP_TOMBSTONE_SHARED', async () => {
-    // B1: resolveKeywordBySlug(autoCreate=true) scopes SELECT by workspace & links folder atomically
-    const b1Sql = createMockSql((q, vals) => {
-      if (q.includes('FROM tracked_keywords tk') && q.includes('kf.workspace_id =')) {
-        const wid = vals[vals.length - 1];
-        return Number(wid) === 1 ? [{ id: 101, keyword: 'ws1 soup' }] : [];
-      }
-      if (q.includes('SELECT id') && q.includes('FROM keyword_folders') && q.includes('WHERE workspace_id =')) {
-        return Number(vals[0]) === 2 ? [{ id: 202 }] : [];
-      }
-      if (q.includes('INSERT INTO tracked_keywords')) {
-        return [{ id: 101, keyword: 'ws1 soup' }];
-      }
-      return [];
-    });
-    const ws2Resolved = await resolveKeywordBySlug(b1Sql, 'ws1-soup', true, { workspaceId: 2 });
-    assert.equal(ws2Resolved.id, 101);
-    assert.ok(
-      b1Sql.calls.some((c) => c.sql.includes('FROM tracked_keywords tk') && c.sql.includes('kf.workspace_id =') && c.values.includes(2))
-    );
-    assert.ok(
-      b1Sql.calls.some((c) => c.sql.includes('INSERT INTO keyword_folder_items') && c.values.includes(202) && c.values.includes(101))
-    );
-
-    // POST /api/keywords/sync with WS2 lacking a folder -> 400
-    const noFolderSql = createMockSql((q, vals) => {
-      if (q.includes('FROM tracked_keywords tk') && q.includes('kf.workspace_id =')) {
-        return Number(vals[vals.length - 1]) === 1 ? [{ id: 101, keyword: 'ws1 soup' }] : [];
-      }
-      return [];
-    });
-    const syncWs2Res = await handleKeywordsRoutes({
-      pathname: '/api/keywords/sync',
-      method: 'POST',
-      request: { headers: new Headers(), json: async () => ({ slug: 'ws1-soup' }) },
-      searchParams: new URLSearchParams(),
-      env: {},
-      ctx: null,
-      sql: noFolderSql,
-      workspaceId: 2,
-      jsonResponse: makeJsonResponse,
-      methodNotAllowedResponse: makeMethodNotAllowed,
-      clampLimit: (v, d) => Number(v) || d,
-      buildCanonicalCacheKey,
-      getCachedOrFetch: async (_k, fn) => fn(),
-      invalidateEdgeCache: async () => {},
-      safeWaitUntil: () => {},
-      isValidPinId: () => true,
-      tripPinterestCircuitBreaker: () => {},
-      redactSecrets: (s) => s
-    });
-    assert.equal(syncWs2Res.status, 400);
-
-    // B2: apply_to_all excludes shared keywords; updateKeywordSettings & /api/keywords/toggle return 409 KEYWORD_SHARED
-    const b2Sql = createMockSql((q) => {
-      if (q.includes('FROM app_settings') || q.includes('FROM workspace_settings')) return [];
-      if (q.includes('other_workspace_count')) return [{ owned: true, other_workspace_count: 1 }];
-      if (q.includes('FROM keyword_serp_positions')) return [{ pin_id: '123456789012' }];
-      return [];
-    });
-    await updateAppSettings(b2Sql, { max_serp_pins: 100, apply_to_all: true }, { workspaceId: 1 });
-    const updateKw = b2Sql.calls.find((c) => c.sql.includes('UPDATE tracked_keywords'));
-    const updateKsp = b2Sql.calls.find((c) => c.sql.includes('UPDATE keyword_serp_positions'));
-    assert.ok(updateKw.sql.includes('kf.workspace_id =') && updateKw.sql.includes('kf2.workspace_id <>'));
-    assert.ok(updateKsp.sql.includes('kf.workspace_id =') && updateKsp.sql.includes('kf2.workspace_id <>'));
-
-    await assert.rejects(
-      () => updateKeywordSettings(b2Sql, 101, { target_pin_count: 50 }, { workspaceId: 1 }),
-      (err) => err?.status === 409 && err?.code === 'KEYWORD_SHARED'
-    );
-
-    const toggleSharedRes = await handleKeywordsRoutes({
-      pathname: '/api/keywords/toggle',
-      method: 'POST',
-      request: { headers: new Headers(), json: async () => ({ id: 101, is_active: false }) },
-      searchParams: new URLSearchParams(),
-      env: {},
-      ctx: null,
-      sql: b2Sql,
-      workspaceId: 1,
-      jsonResponse: makeJsonResponse,
-      methodNotAllowedResponse: makeMethodNotAllowed,
-      clampLimit: (v, d) => Number(v) || d,
-      buildCanonicalCacheKey,
-      getCachedOrFetch: async (_k, fn) => fn(),
-      invalidateEdgeCache: async () => {},
-      safeWaitUntil: () => {},
-      isValidPinId: () => true,
-      tripPinterestCircuitBreaker: () => {},
-      redactSecrets: (s) => s
-    });
-    assert.equal(toggleSharedRes.status, 409);
-    assert.equal(toggleSharedRes.payload.error, 'KEYWORD_SHARED');
-
-    // SERP tombstone 409 on direct service, DELETE /api/keywords/:id/pins/:pinId, and POST /api/folders/:id/prune-pins
-    await assert.rejects(
-      () => ignoreAndRemoveSerpPin(b2Sql, { keywordId: 101, pinId: '1098245059167667976', workspaceId: 1 }),
-      (err) => err?.status === 409 && err?.code === 'SERP_TOMBSTONE_SHARED'
-    );
-
-    const delSerp409 = await handleKeywordsRoutes({
-      pathname: '/api/keywords/44/pins/123456789012',
-      method: 'DELETE',
-      request: { json: async () => ({}) },
-      searchParams: new URLSearchParams(),
-      env: {},
-      ctx: {},
-      sql: b2Sql,
-      workspaceId: 2,
-      jsonResponse: makeJsonResponse,
-      methodNotAllowedResponse: makeMethodNotAllowed,
-      invalidateEdgeCache: async () => {},
-      buildCanonicalCacheKey: () => 'k',
-      getCachedOrFetch: async (_k, fn) => fn(),
-      clampLimit: (v, d) => Number(v) || d,
-      isValidPinId: (id) => /^\d{10,30}$/.test(String(id || '')),
-      safeWaitUntil: () => {},
-      redactSecrets: (s) => s
-    });
-    assert.equal(delSerp409.status, 409);
-    assert.equal(delSerp409.payload.error, 'SERP_TOMBSTONE_SHARED');
-
-    // pruneFolderPins forwards workspaceId=3 into assertKeywordInWorkspace
-    const kwWorkspaceChecks = [];
-    const pruneForwardSql = createMockSql((q, vals) => {
-      if (/BOOL_OR\(kf\.workspace_id/i.test(q)) {
-        kwWorkspaceChecks.push({ workspaceId: Number(vals[0]), keywordId: Number(vals[2]) });
-        return [{ owned: true, other_workspace_count: 0 }];
-      }
-      if (/FROM keyword_folders\b/i.test(q)) return [{ id: 12, workspace_id: 3, name: 'WS3 Folder' }];
-      if (/FROM keyword_folder_items i/i.test(q)) {
-        return [{ keyword_id: 99, pin_id: '555000111222', save_count: 0, repin_count: 0, daily_save_velocity: 0 }];
-      }
-      if (/DELETE FROM keyword_serp_positions/i.test(q)) return [{ keyword_id: 99, pin_id: '555000111222' }];
-      return [];
-    });
-    const pruneOut = await pruneFolderPins(pruneForwardSql, 12, { dry_run: 'false', max_saves: 1 }, { workspaceId: 3 });
-    assert.equal(pruneOut.pruned_count, 1);
-    assert.ok(kwWorkspaceChecks.some((c) => c.keywordId === 99 && c.workspaceId === 3));
-
-    // POST /api/folders/7/prune-pins surfaces 409 SERP_TOMBSTONE_SHARED
-    const sharedFolderPruneSql = createMockSql((q) => {
-      if (/FROM keyword_folders/i.test(q)) return [{ id: 7, name: 'Shared Folder', workspace_id: 2, metadata: {} }];
-      if (/FROM keyword_folder_items i/i.test(q)) return [{ keyword_id: 10, pin_id: '900100200300' }];
-      if (/BOOL_OR\(kf\.workspace_id/i.test(q)) return [{ owned: true, other_workspace_count: 1 }];
-      return [];
-    });
-    const folderPruneConflict = await handleFoldersRoutes({
-      pathname: '/api/folders/7/prune-pins',
-      method: 'POST',
-      request: { json: async () => ({ dry_run: false, max_saves: 0 }) },
-      searchParams: new URLSearchParams(),
-      env: {},
-      ctx: null,
-      sql: sharedFolderPruneSql,
-      workspaceId: 2,
-      jsonResponse: makeJsonResponse,
-      methodNotAllowedResponse: makeMethodNotAllowed,
-      invalidateEdgeCache: async () => {}
-    });
-    assert.equal(folderPruneConflict.status, 409);
-    assert.equal(folderPruneConflict.payload.error, 'SERP_TOMBSTONE_SHARED');
+    await runSharedKeyword409AndPruneTests();
   });
 
-  it('enforces B4/B5 cluster seed IDORs, fail-closed bulk delete, Snowflake validation, UMP stub ordering, and ascending-sorted UNNEST', async () => {
-    const b4Sql = createMockSql((q, vals) => {
-      if (q.includes('FROM campaign_pin_graph_seeds') && q.includes('BOOL_OR(workspace_id =')) {
-        const wid = Number(vals[0]);
-        return wid === 1
-          ? [{ owned: true, other_workspace_count: 0 }]
-          : [{ owned: false, other_workspace_count: 1 }];
-      }
-      if (q.includes('FROM keyword_folders') && q.includes('WHERE id =')) {
-        const [fid, wid] = vals;
-        return Number(fid) === 13 && Number(wid) === 1 ? [{ id: 13, workspace_id: 1, name: 'WS1 Folder' }] : [];
-      }
-      if (q.includes('INSERT INTO cluster_seeds')) {
-        return [{ pin_id: '555000000001', label: 'WS1 Seed', is_competitor: true, last_crawled_at: null }];
-      }
-      return [];
-    });
-    const makeClusterCtx = (pathname, body, workspaceId) => ({
-      pathname,
-      method: 'POST',
-      request: { headers: new Headers(), json: async () => body },
-      searchParams: new URLSearchParams(),
-      env: {},
-      ctx: null,
-      sql: b4Sql,
-      workspaceId,
-      jsonResponse: makeJsonResponse,
-      methodNotAllowedResponse: makeMethodNotAllowed,
-      clampLimit: (v, d) => Number(v) || d,
-      buildCanonicalCacheKey,
-      getCachedOrFetch: async (_k, fn) => fn(),
-      invalidateEdgeCache: async () => {},
-      safeWaitUntil: () => {},
-      isValidPinId: (id) => /^\d{6,30}$/.test(String(id || ''))
-    });
+  it('scopes keyword_ignored_pins with all-workspaces tombstone guard in crawlKeywordSERP and kip.workspace_id = kfi.workspace_id across all 4 folder consolidation queries in keyword-fleet (P1-2)', async () => {
+    await runSerpIgnoredTombstoneGuardTests();
+  });
 
-    assert.equal((await handleClusterRoutes(makeClusterCtx('/api/candidates/delete', { candidate_pin_ids: ['1234567890'] }, 2))).status, 400);
-    assert.equal((await handleClusterRoutes(makeClusterCtx('/api/candidates/delete', { seed_pin_id: '555000000001', candidate_pin_ids: ['1234567890'] }, 2))).status, 404);
-    assert.equal((await handleClusterRoutes(makeClusterCtx('/api/candidates/delete', { seed_pin_id: '555000000001', candidate_pin_ids: ['1234567890'] }, 1))).status, 200);
-    assert.equal((await handleClusterRoutes(makeClusterCtx('/api/seeds/import-raw-json', { seed_pin_id: '555000000001', raw_json: {} }, 2))).status, 404);
-    assert.equal((await handleClusterRoutes(makeClusterCtx('/api/workflow/trigger', {}, 1))).status, 400);
-    assert.equal((await handleClusterRoutes(makeClusterCtx('/api/workflow/trigger', { seed_pin_id: '555000000001' }, 2))).status, 404);
-
-    assert.equal((await handleClusterRoutes(makeClusterCtx('/api/seeds', { pin_id: '555000000001', label: 'A' }, 1))).status, 400);
-    assert.equal((await handleClusterRoutes(makeClusterCtx('/api/seeds', { pin_id: '123', folder_id: 13 }, 1))).status, 400);
-    assert.equal((await handleClusterRoutes(makeClusterCtx('/api/seeds', { pin_id: '555000000001', label: 'A', folder_id: 13 }, 2))).status, 404);
-    const createdSeedRes = await handleClusterRoutes(makeClusterCtx('/api/seeds', { pin_id: '555000000001', label: 'WS1 Seed', folder_id: 13 }, 1));
-    assert.equal(createdSeedRes.status, 201);
-    assert.ok(b4Sql.calls.some((c) => c.sql.includes('INSERT INTO cluster_seeds') && c.sql.includes('WHERE NOT EXISTS') && c.sql.includes('cpgs.workspace_id <>')));
-    assert.ok(b4Sql.calls.some((c) => c.sql.includes('INSERT INTO campaign_pin_graph_seeds') && c.values.includes(13) && c.values.includes(1)));
-    assert.equal((await handleClusterRoutes(makeClusterCtx('/api/seeds/bulk', { pin_ids: ['555000000001'] }, 1))).status, 400);
-    assert.equal((await handleClusterRoutes(makeClusterCtx('/api/seeds/bulk', { pin_ids: ['123', 'abc'], folder_id: 13 }, 1))).status, 400);
-
-    // B5: bulkDeleteClusterSeedsService fails closed on DB error before DELETE FROM cluster_seeds
-    const b5ErrSql = createMockSql((q) => {
-      if (q.includes('SELECT DISTINCT seed_pin_id') && q.includes('WHERE workspace_id =')) {
-        return [{ seed_pin_id: '555000000001' }];
-      }
-      if (q.includes('SELECT DISTINCT seed_pin_id') && !q.includes('WHERE workspace_id =')) {
-        throw new Error('SIMULATED_PG_CONNECTION_DROP');
-      }
-      return [];
-    });
-    await assert.rejects(
-      () => bulkDeleteClusterSeedsService(b5ErrSql, { pinIds: ['555000000001'], purgeDatabase: true, workspaceId: 1 }),
-      /SIMULATED_PG_CONNECTION_DROP/
-    );
-    assert.equal(b5ErrSql.calls.some((c) => c.sql.includes('DELETE FROM cluster_seeds')), false);
-
-    // UMP stub inserted before campaign_pin_graph_seeds + ascending deduplicated UNNEST pin_ids
-    const seedOps = [];
-    const seedSql = createMockSql((q, vals) => {
-      if (/FROM keyword_folders\b/i.test(q)) return [{ id: 7, workspace_id: 1 }];
-      if (/INSERT INTO universal_master_pins/i.test(q)) {
-        seedOps.push({ table: 'universal_master_pins', vals });
-        return [{ pin_id: vals[0] }];
-      }
-      if (/INSERT INTO campaign_pin_graph_seeds/i.test(q)) {
-        seedOps.push({ table: 'campaign_pin_graph_seeds', vals });
-        return [{ id: 1, folder_id: 7, seed_pin_id: '987654321012', crawl_depth: 1 }];
-      }
-      return [];
-    });
-    await createClusterSeedService(seedSql, {
-      pinId: '987654321012',
-      label: 'Seed A',
-      isCompetitor: false,
-      folderId: 7,
-      workspaceId: 1
-    });
-    assert.equal(seedOps[0].table, 'universal_master_pins');
-    assert.equal(seedOps[1].table, 'campaign_pin_graph_seeds');
-
-    seedOps.length = 0;
-    await bulkCreateClusterSeedsService(
-      seedSql,
-      [
-        { pin_id: '999999999999', label: 'Z', is_competitor: false },
-        { pin_id: '111111111111', label: 'A', is_competitor: false },
-        { pin_id: '555555555555', label: 'M', is_competitor: false },
-        { pin_id: '111111111111', label: 'A-dup', is_competitor: false }
-      ],
-      { folderId: 7, workspaceId: 1 }
-    );
-    assert.equal(seedOps[0].table, 'universal_master_pins');
-    assert.equal(seedOps[1].table, 'campaign_pin_graph_seeds');
-    assert.deepEqual(seedOps[0].vals[0], ['111111111111', '555555555555', '999999999999']);
-    assert.deepEqual(seedOps[1].vals[2], ['111111111111', '555555555555', '999999999999']);
+  it('enforces bulkCreateClusterSeedsService workspace ownership guard, UMP stub ordering before campaign_pin_graph_seeds, and ascending-sorted deduplicated UNNEST', async () => {
+    await runClusterSeedWorkspaceIsolationTests();
   });
 });
 
 describe('05. Multi-Entity Autocomplete & Batch Global Saves Rate Limiter', () => {
   it('validates autocomplete query parsing, URL resolvers, and workspace-scoped folder search', async () => {
-    assert.ok(AUTOCOMPLETE_MIN_CHARS >= 1);
-    assert.ok(AUTOCOMPLETE_MAX_QUERY_LEN >= 64);
-    const norm = normalizeAutocompleteQuery('  Chicken Dinner  ');
-    assert.equal(norm.lower, 'chicken dinner');
-    assert.match(resolveKeywordUrl({ keyword: 'chicken dinner' }), /\/keywords\/chicken-dinner/);
-    assert.match(resolveCreatorUrl('@chef_test'), /chef_test/);
-    assert.ok(parseRequestedTypes('keywords,folders').has('folders'));
-
-    const sql = createMockSql((q) => {
-      if (q.includes('FROM keyword_folders kf')) {
-        return [{ id: 5, name: 'Chicken Dinner', color: '#E11D48', icon: 'folder', keyword_count: 3 }];
-      }
-      return [];
-    });
-    const out = await searchMultiEntityAutocomplete(sql, { query: 'chicken', types: 'folders', workspaceId: 1 });
-    assert.equal(out.entities.folders.length, 1);
-    assert.equal(out.entities.folders[0].type, 'folder');
-    assert.equal(out.counts.folders, 1);
+    await runMultiEntityAutocompleteTests();
   });
 
-  it('rejects forged API keys and buckets batch-global-saves rate limits on cf-connecting-ip / socket.remoteAddress ignoring spoofed X-Forwarded-For', () => {
-    assert.ok(BATCH_GLOBAL_SAVES_MAX_KEYS >= 20);
-    _resetBatchGlobalSavesRateLimit();
+  it('rejects forged API keys and buckets batch-global-saves rate limits on trusted request.ip / socket.remoteAddress ignoring spoofed cf-connecting-ip & X-Forwarded-For', () => {
+    runBatchGlobalSavesRateLimitTests();
+  });
+});
 
-    const forgedCheck = verifySameOriginBrowserOrApiRequest(
-      { url: 'https://app.hymum.com/api/urls/batch-global-saves', headers: new Headers({ 'x-api-key': 'forged-key' }) },
-      { API_SECRET_KEY: 'real-secret' }
-    );
-    assert.equal(forgedCheck.allowed, false);
+describe('05. Phase 4A Zero-Cookie Expansion, Intake Orchestrator, Smart Pin-Graph Rules & Campaign Controls', () => {
+  it('formats guided search capsules deterministically, persists all 4 expansion sources, caches trends, enforces ZERO_COOKIE typeahead & uncapped ideas_pivots', async () => {
+    await runZeroCookieExpansionCapsulesTests();
+  });
 
-    const validKeyCheck = verifySameOriginBrowserOrApiRequest(
-      { url: 'https://app.hymum.com/api/urls/batch-global-saves', headers: new Headers({ 'x-api-key': 'real-secret' }) },
-      { API_SECRET_KEY: 'real-secret' }
-    );
-    assert.equal(validKeyCheck.allowed, true);
+  it('enforces cookie-router ZERO_COOKIE hygiene (strips cookie + x-csrftoken) and maps all 5 zero-cookie endpoints', () => {
+    runCookieRouterZeroCookieHygieneTests();
+  });
 
-    const sameOriginOk = verifySameOriginBrowserOrApiRequest(
-      {
-        headers: {
-          host: 'app.hymum.com',
-          origin: 'https://app.hymum.com',
-          'sec-fetch-site': 'same-origin'
-        },
-        fullUrl: 'https://app.hymum.com/api/urls/batch-global-saves',
-        url: '/api/urls/batch-global-saves'
-      },
-      { NODE_ENV: 'production', API_SECRET_KEY: 'secret-key-123' }
-    );
-    assert.equal(sameOriginOk.allowed, true);
+  it('evaluates Smart Related Pins rules (age + saves + repins + match_mode + linkless) and reuses fresh seeds within 14d skipping HTTP', async () => {
+    await runSmartRelatedPinsRulesTests();
+  });
 
-    const now = 1_700_000_000_000;
-    for (let i = 0; i < 3; i++) {
-      const res = enforceBatchGlobalSavesRateLimit(
-        {
-          ip: `10.0.0.${i}`,
-          socket: { remoteAddress: '127.0.0.1' },
-          headers: new Headers({
-            'cf-connecting-ip': '203.0.113.5',
-            'x-forwarded-for': `198.51.100.${i}, 192.0.2.${i}`
-          })
-        },
-        now + i,
-        3,
-        50
-      );
-      assert.equal(res.limited, false);
-    }
-    const spoofedXff = enforceBatchGlobalSavesRateLimit(
-      {
-        ip: '10.0.0.99',
-        socket: { remoteAddress: '127.0.0.1' },
-        headers: new Headers({
-          'cf-connecting-ip': '203.0.113.5',
-          'x-forwarded-for': '198.51.100.99'
-        })
-      },
-      now + 10,
-      3,
-      50
-    );
-    assert.equal(spoofedXff.limited, true, 'Same cf-connecting-ip with spoofed X-Forwarded-For must share one bucket');
+  it('supports nullable serp_top_n inheritance, campaign switches, and modular POST /api/keywords/intake with related_pins_status', async () => {
+    await runModularKeywordIntakeControlsTests();
+  });
+});
 
-    // Socket remoteAddress fallback ignores spoofed X-Forwarded-For and Fastify request.ip
-    for (let i = 0; i < 3; i++) {
-      enforceBatchGlobalSavesRateLimit(
-        {
-          ip: `198.51.100.${i}`,
-          socket: { remoteAddress: '192.0.2.42' },
-          headers: new Headers({ 'x-forwarded-for': `198.51.100.${i}` })
-        },
-        now + 20 + i,
-        3,
-        50
-      );
-    }
-    const socketBlocked = enforceBatchGlobalSavesRateLimit(
-      {
-        ip: '198.51.100.250',
-        socket: { remoteAddress: '192.0.2.42' },
-        headers: new Headers({ 'x-forwarded-for': '198.51.100.250' })
-      },
-      now + 30,
-      3,
-      50
-    );
-    assert.equal(socketBlocked.limited, true, 'Socket remoteAddress fallback must ignore spoofed X-Forwarded-For');
-    assert.ok(_getBatchGlobalSavesRateStoreStats().size >= 2);
-    _resetBatchGlobalSavesRateLimit();
+describe('05. Phase 4A.1 Forensic Remediation (XSS URLs, 3-Switch Gates, Fleet Intake, Null Age, Cookie Hygiene, Capsules)', () => {
+  it('P0-2 & P2-6: rejects entity-encoded javascript: URLs post-decode across SERP, graph-writer, trends, crossover; preserves null follower_count and clamps golden_score', async () => {
+    await runPhase4A1XssUrlRejectionTests();
+  });
+
+  it('P1-2, P1-3 & Zero-VPS-Egress: coerces legacy source_type=creator, enforces 3-switch gates across routes/fleet/velocity crawler, and dispatches fleet from intake-orchestrator', async () => {
+    await runPhase4A1SwitchesAndEgressTests();
+  });
+
+  it('P1-6, P2-1, P2-4 & P2-5: enforces NULL age_days guards, Headers normalization & strict ZERO_COOKIE URL routing, word-boundary/Unicode capsules, and 14d seed timestamp preservation', async () => {
+    await runPhase4A1NullAgeAndHeadersTests();
+  });
+});
+
+describe('05. Phase 4A.2 Surgical Closure (Zero-Egress Intake/Sync, Single-Keyword 3-Switch Parity, SERP/Displaced/Pulse XSS Read Mappers)', () => {
+  it('P1-1 & P1-2: enforces 503 GITHUB_TOKEN_MISSING with 0 Pinterest calls on /api/keywords/intake & /api/keywords/sync, and dispatches fleet 202 on sync', async () => {
+    await runPhase4A2ZeroEgressIntakeSyncTests();
+  });
+
+  it('P1-4: enforces single-keyword 3-switch parity across dispatch-workflow, keyword-velocity-mode-a, and keyword-fleet-dispatch', async () => {
+    await runPhase4A2SingleKeywordSwitchParityTests();
+  });
+
+  it('P2-1: sanitizes entity-encoded XSS destination URLs and decodes HTML text across serp-dossier-service, displaced-and-tombstones, pulse-queries, pulse-normalizers, and pulse-payload-builder', async () => {
+    await runPhase4A2SerpDisplacedXssTests();
+  });
+});
+
+describe('05. Phase 4A.3 Closure (Stage 0 4-Source Expansion, Scoped Mode C, TT/TF/FT/FF + enable_serp_harvest=false, Mode A/B Barriers, workspace_id & crawl_scope 400)', () => {
+  it('P1-4a: runs Stage 0 zero-cookie 4-source keyword expansion persisting keyword_expansions & trends_cache via runStage0KeywordExpansions and runKeywordFleetDispatch', async () => {
+    await runPhase4A3Stage0ExpansionTests();
+  });
+
+  it('P1-4b & P2-2: scopes folder_id + target_keyword across Mode C dispatch & worker, and blocks TF + enable_serp_harvest=false across routes, Stage 0, Mode A & Mode B', async () => {
+    await runPhase4A3ScopedModeCTests();
+  });
+
+  it('P1-5, P1-6, P1-3 & P2-3: enforces Mode B pre-Phase1A gating, Mode A WS1 ungrouped / WS2 FF / comma-dispatch 0s barrier, workspace_id forwarding & crawl_scope 400 validation', async () => {
+    await runPhase4A3ModesABGatingTests();
+  });
+});
+
+describe('05. Phase 4A.4 Closure (Multi-Workspace Keyword Lifecycle & Conflict Isolation, Cross-Workspace Switch/Dispatch Closure, Stage 2 Scoped Consolidation & Fleet Intake Fidelity)', () => {
+  it('P1-2 & P2-4: isolates POST /api/keywords & addKeyword across WS2 folders/400/404, preserves foreign paused tracked_keywords with 0 overwrites, keeps WS1 ungrouped parity, and sanitizes wire URLs', async () => {
+    await runPhase4A4WorkspaceLifecycleTests();
+  });
+
+  it('P2-1a: closes WS2 -> WS1 FF cross-workspace target_keyword across dispatch-workflow (404), resolveKeywordCampaignSwitches, Stage 0 dispatch (0 tasks, 0 reactivations) & Mode C all_serp_keyword_ids', async () => {
+    await runPhase4A4CrossWorkspaceSwitchTests();
+  });
+
+  it('P2-1b: scopes Stage 2 runKeywordFleetConsolidate to WORKSPACE_ID across global broadcast, single keyword & folder cluster and excludes keyword_ignored_pins', async () => {
+    await runPhase4A4Stage2ConsolidationTests();
+  });
+
+  it('P3-1: preserves Fleet /intake country & run_expansion via intake_ws_${wid} metadata and gates metadata-paused folders cleanly', async () => {
+    await runPhase4A4FleetIntakeFidelityTests();
+  });
+});
+
+describe('05. Phase 4A.5 Closure (P1-1 Unified Keyword Lifecycle, P2-5 Folder Items Explicit Linking, P3-1 Sync Pause Parity & P2-2 SERP Pin Dossier XSS Sanitization)', () => {
+  it('P1-1(A/B/C): unlocks ungrouped WS1 keywords in assertKeywordInWorkspace/updateKeywordSettings/resolveKeywordBySlug, preserves WS1 ownership on WS2 co-enrollment, rejects unlinked shared keywords, and omits private fields', async () => {
+    await runPhase4A5UnifiedLifecycleTests();
+  });
+
+  it('P2-5: prevents POST /api/folders/:id/items & direct addKeyword(autoLinkDefaultFolder=false) from polluting oldest WS2 folder #20', async () => {
+    await runPhase4A5ExplicitFolderLinkTests();
+  });
+
+  it('P3-1: enforces POST /api/keywords/sync 409 pause parity across BOTH fleet & direct modes while permitting force=true', async () => {
+    await runPhase4A5SyncPauseParityTests();
+  });
+
+  it('P2-2: sanitizes image_url, destination_url, creator_avatar_url (per-candidate fallback), board_url & creator_url on GET /api/keywords/pins/dossier & getPinDeepDossier', async () => {
+    await runPhase4A5SerpDossierXssTests();
+  });
+});
+
+describe('05. Phase 4A.6 Exhaustive Closure (P1-1 Folder Items IDOR, P1-2 Enrollment/Slug/WS1 Adoption, P3-1 Implicit Sync Pause, Expansion Route Siblings & Canonical Wire-JSON URL Sweep)', () => {
+  it('P1-1: rejects cross-tenant & invalid keyword_id/keyword_ids on POST /api/folders/items and POST /api/folders/:id/items while allowing owned IDs', async () => {
+    await runPhase4A6FolderItemsIdorTests();
+  });
+
+  it('P1-2: preserves ungrouped WS1 keywords in ensureFolderKeywordsLinkedTx, matches canonical_keyword slug in findKeywordOwnership, and adopts WS1 default folder on shared keyword', async () => {
+    await runPhase4A6Ws1AdoptionSlugTests();
+  });
+
+  it('P3-1 & Expansion Siblings: gates implicit-folder POST /api/keywords/sync (fleet & direct), guards tracked_keyword_id on /expansions/route, and sanitizes cached trends popular_pins', async () => {
+    await runPhase4A6ImplicitSyncAndExpansionTests();
+  });
+
+  it('P2-3/P2-4/P2-5/P3-3: enforces canonical protocol-relative & control-char URL sanitization across all 8 keyword/folder serializers', async () => {
+    await runPhase4A6WireUrlSweepTests();
   });
 });

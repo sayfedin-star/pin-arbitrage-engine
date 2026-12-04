@@ -7,19 +7,19 @@
 
 import os from 'node:os';
 import path from 'node:path';
-import vm from 'node:vm';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { createFastifyApp } from '../../src/server.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-export const FIXTURES_DIR = path.resolve(__dirname, '..', 'fixtures');
+const FIXTURES_DIR = path.resolve(__dirname, '..', 'fixtures');
 const MIGRATIONS_DIR = path.resolve(__dirname, '..', '..', 'scripts', 'migrations');
 
 // Deterministic 32-byte test keys (64-char hex) for strict AES-256-GCM testing
 export const TEST_ENCRYPTION_KEY_HEX = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 export const TEST_PREV_ENCRYPTION_KEY_HEX = 'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210';
 export const TEST_API_KEY = 'pae-test-secret-key-0123456789';
+export const TEST_SHIELD_PIN = '246810';
 
 /**
  * Loads a fixture file asynchronously from `tests/fixtures/`.
@@ -126,6 +126,7 @@ export function createMockSql(handler = () => []) {
 
   sql.calls = calls;
   sql.noRetry = sql;
+  sql.json = (v) => JSON.stringify(v);
   sql.options = { max: 5, idle_timeout: 20, max_lifetime: 300, connect_timeout: 15 };
   sql.unsafe = async (queryText, params = []) => {
     const entry = { sql: String(queryText), values: params, unsafe: true };
@@ -207,150 +208,6 @@ export function createMockFetchRouter(routes = []) {
 }
 
 /**
- * Creates a minimal browser-like sandbox and executes pure client JS in `node:vm`.
- */
-export function runBrowserScriptInVm(jsCode, {
-  filename = 'client-script.js',
-  pathname = '/radar',
-  search = '',
-  pageData = {},
-  extraGlobals = {}
-} = {}) {
-  const storageMap = new Map();
-  const listeners = new Map();
-  const elementsById = new Map();
-
-  const makeMockElement = (tag = 'div', id = '') => ({
-    tagName: tag.toUpperCase(),
-    id,
-    className: '',
-    innerHTML: '',
-    textContent: '',
-    style: {},
-    dataset: {},
-    attributes: {},
-    classList: {
-      _set: new Set(),
-      add(...cls) { cls.forEach((c) => this._set.add(c)); },
-      remove(...cls) { cls.forEach((c) => this._set.delete(c)); },
-      toggle(c, force) {
-        if (force === true) { this._set.add(c); return true; }
-        if (force === false) { this._set.delete(c); return false; }
-        if (this._set.has(c)) { this._set.delete(c); return false; }
-        this._set.add(c); return true;
-      },
-      contains(c) { return this._set.has(c); }
-    },
-    setAttribute(k, v) { this.attributes[k] = String(v); },
-    getAttribute(k) { return this.attributes[k] ?? null; },
-    hasAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attributes, k); },
-    removeAttribute(k) { delete this.attributes[k]; },
-    addEventListener() {},
-    removeEventListener() {},
-    focus() {},
-    click() {},
-    scrollIntoView() {},
-    appendChild(child) { return child; },
-    remove() {},
-    querySelector() { return null; },
-    querySelectorAll() { return []; },
-    closest() { return null; }
-  });
-
-  const documentElement = makeMockElement('html');
-  const body = makeMockElement('body');
-  const document = {
-    readyState: 'complete',
-    documentElement,
-    body,
-    head: makeMockElement('head'),
-    cookie: '',
-    activeElement: null,
-    getElementById(id) { return elementsById.get(id) || null; },
-    querySelector() { return null; },
-    querySelectorAll() { return []; },
-    createElement(tag) { return makeMockElement(tag); },
-    addEventListener(type, fn) {
-      if (!listeners.has(type)) listeners.set(type, []);
-      listeners.get(type).push(fn);
-    },
-    removeEventListener() {},
-    dispatchEvent() { return true; }
-  };
-
-  const localStorage = {
-    getItem(k) { return storageMap.has(k) ? storageMap.get(k) : null; },
-    setItem(k, v) { storageMap.set(String(k), String(v)); },
-    removeItem(k) { storageMap.delete(String(k)); },
-    clear() { storageMap.clear(); }
-  };
-
-  const location = {
-    href: `https://app.hymum.com${pathname}${search}`,
-    origin: 'https://app.hymum.com',
-    pathname,
-    search,
-    hash: '',
-    reload() {},
-    assign(next) { this.href = String(next); }
-  };
-
-  const history = {
-    replaceState(_state, _title, url) { if (url) location.pathname = String(url); },
-    pushState(_state, _title, url) { if (url) location.pathname = String(url); }
-  };
-
-  const sandbox = {
-    console,
-    setTimeout,
-    clearTimeout,
-    setInterval,
-    clearInterval,
-    URL,
-    URLSearchParams,
-    AbortController,
-    CustomEvent: class CustomEvent {
-      constructor(type, init = {}) {
-        this.type = type;
-        this.detail = init.detail ?? null;
-      }
-    },
-    Event: class Event {
-      constructor(type) { this.type = type; }
-    },
-    fetch: async () => new Response(JSON.stringify({ success: true }), {
-      status: 200,
-      headers: { 'content-type': 'application/json' }
-    }),
-    document,
-    localStorage,
-    sessionStorage: localStorage,
-    location,
-    history,
-    navigator: { clipboard: { writeText: async () => {} }, userAgent: 'PAE-VM-Test/1.0' },
-    matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
-    requestAnimationFrame: (cb) => { cb(0); return 1; },
-    cancelAnimationFrame() {},
-    lucide: { createIcons() {} },
-    __PAE_PAGE_DATA__: pageData,
-    ...extraGlobals
-  };
-  sandbox.window = sandbox;
-  sandbox.self = sandbox;
-  sandbox.globalThis = sandbox;
-  sandbox.addEventListener = (type, fn) => {
-    if (!listeners.has(`window:${type}`)) listeners.set(`window:${type}`, []);
-    listeners.get(`window:${type}`).push(fn);
-  };
-  sandbox.removeEventListener = () => {};
-  sandbox.dispatchEvent = () => true;
-
-  const context = vm.createContext(sandbox);
-  vm.runInContext(jsCode, context, { filename, timeout: 3000 });
-  return { context, sandbox, storageMap, listeners, elementsById };
-}
-
-/**
  * Boots an isolated Fastify app in test mode with injectable mock SQL + env overrides.
  */
 export function makeTestApp({ sql = createMockSql(), env = {} } = {}) {
@@ -360,7 +217,45 @@ export function makeTestApp({ sql = createMockSql(), env = {} } = {}) {
     DATABASE_URL: '',
     SQL_CLIENT: sql,
     API_SECRET_KEY: TEST_API_KEY,
+    SHIELD_PIN: TEST_SHIELD_PIN,
     COOKIE_ENCRYPTION_KEY: TEST_ENCRYPTION_KEY_HEX,
     ...env
   });
+}
+
+/**
+ * Authenticates a browser session via POST /api/auth/login and returns cookie + CSRF token.
+ */
+export async function loginTestSession(app, {
+  pin = TEST_SHIELD_PIN,
+  next,
+  remoteAddress = '127.0.0.1',
+  headers = {}
+} = {}) {
+  const payload = next !== undefined ? { pin, next } : { pin };
+  const res = await app.inject({
+    method: 'POST',
+    url: '/api/auth/login',
+    remoteAddress,
+    headers: {
+      'content-type': 'application/json',
+      ...headers
+    },
+    payload
+  });
+
+  const rawSetCookie = res.headers['set-cookie'];
+  const setCookieList = Array.isArray(rawSetCookie)
+    ? rawSetCookie
+    : (rawSetCookie ? [String(rawSetCookie)] : []);
+  const setCookie = setCookieList.find((c) => String(c).startsWith('pae_session=')) || setCookieList[0] || '';
+  const cookie = setCookie ? setCookie.split(';')[0].trim() : '';
+
+  let csrfToken = '';
+  try {
+    const body = res.json();
+    csrfToken = String(body?.csrf_token || '');
+  } catch (_) {}
+
+  return { res, cookie, csrfToken, setCookie };
 }

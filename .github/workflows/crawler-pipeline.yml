@@ -12,7 +12,7 @@ on:
         type: string
         default: ''
       crawl_mode:
-        description: 'Crawl Mode: sharded_boards (20-worker swarm - RECOMMENDED for 100% full catalog), discovery (profile created feed), or refresh (early-stop: 3 pages)'
+        description: 'Crawl Mode: sharded_boards (dynamic worker swarm - RECOMMENDED for 100% full catalog), discovery (profile created feed), or refresh (early-stop: 3 pages)'
         required: true
         type: choice
         options:
@@ -47,7 +47,7 @@ on:
         default: 'all'
 
 concurrency:
-  group: crawler-pipeline-${{ github.workflow }}-${{ github.ref }}-${{ inputs.target_account != '' && format('account-{0}', inputs.target_account) || (github.event_name == 'schedule' && 'cron' || 'dispatch-all') }}
+  group: crawler-pipeline-${{ github.workflow }}-${{ github.ref }}-${{ inputs.target_account != '' && format('targeted-ws-{0}', inputs.workspace_id || 'all') || (github.event_name == 'schedule' && 'cron' || 'dispatch-all') }}
   cancel-in-progress: false
 
 permissions:
@@ -60,9 +60,7 @@ env:
 jobs:
   # ============================================================================
   # STAGE 0: Intelligent Dynamic Fleet Dispatcher (~10s)
-  # Determines Mode:
-  # - Mode A (Scheduled Sweep): 20 persistent workers across all active creators
-  # - Mode B (Targeted Account Swarm): Catalog partitioned across 20 runners
+  # Scales 1..20 workers dynamically to active creator / tracked-pin workload
   # ============================================================================
   dispatch:
     name: Stage 0 - Fleet Orchestrator & Dispatcher
@@ -84,8 +82,19 @@ jobs:
           node-version: 22
           cache: 'npm'
 
-      - name: 3. Install dependencies
-        run: npm ci --prefer-offline --no-audit --no-fund || npm install --no-audit --no-fund
+      - name: 2b. Restore cached node_modules
+        id: nm-cache
+        uses: actions/cache@v4
+        with:
+          path: node_modules
+          key: ${{ runner.os }}-node22-nm-${{ hashFiles('package-lock.json', 'scripts/patch-postgres.mjs') }}
+
+      - name: 3. Install dependencies & verify postgres patch
+        run: |
+          if [ "${{ steps.nm-cache.outputs.cache-hit }}" != "true" ]; then
+            npm ci --prefer-offline --no-audit --no-fund || npm install --no-audit --no-fund
+          fi
+          node scripts/patch-postgres.mjs
 
       - name: 3b. Setup InstaBox DB Tunnel
         uses: ./.github/actions/setup-instabox-db
@@ -103,6 +112,7 @@ jobs:
           INSTABOX_MACHINE_ID: ${{ vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u' }}
           COOKIE_ENCRYPTION_KEY: ${{ secrets.COOKIE_ENCRYPTION_KEY }}
           COOKIE_ENCRYPTION_KEY_PREV: ${{ secrets.COOKIE_ENCRYPTION_KEY_PREV }}
+          DYNAMIC_SHARD_SIZING: 'true'
           WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
           TARGET_ACCOUNT: ${{ inputs.target_account }}
           FOLDER_ID: ${{ inputs.folder_id || '' }}
@@ -113,11 +123,10 @@ jobs:
         run: node scripts/creator-fleet.mjs --stage=dispatch
 
   # ============================================================================
-  # STAGE 1: 20-Runner Concurrent Distributed Fleet Matrix
-  # Executes simultaneously across up to 20 isolated Azure runner VMs with distinct IPs
+  # STAGE 1: Concurrent Distributed Fleet Matrix (1..20 Dynamic Workers)
   # ============================================================================
   crawl-fleet:
-    name: Fleet Worker #${{ matrix.worker_slot }}/${{ matrix.worker_total }} - ${{ matrix.account_name }}
+    name: Fleet Worker · ${{ matrix.display_label }}
     needs: [dispatch]
     if: needs.dispatch.outputs.task_count != '0'
     runs-on: ubuntu-latest
@@ -140,6 +149,13 @@ jobs:
           node-version: 22
           cache: 'npm'
 
+      - name: 2b. Restore cached node_modules
+        id: nm-cache
+        uses: actions/cache@v4
+        with:
+          path: node_modules
+          key: ${{ runner.os }}-node22-nm-${{ hashFiles('package-lock.json', 'scripts/patch-postgres.mjs') }}
+
       - name: 3. Runner Egress IP Diagnostics
         run: |
           echo "=== Runner Egress IP ==="
@@ -147,8 +163,12 @@ jobs:
           echo ""
           echo "========================"
 
-      - name: 4. Install dependencies
-        run: npm ci --prefer-offline --no-audit --no-fund || npm install --no-audit --no-fund
+      - name: 4. Install dependencies & verify postgres patch
+        run: |
+          if [ "${{ steps.nm-cache.outputs.cache-hit }}" != "true" ]; then
+            npm ci --prefer-offline --no-audit --no-fund || npm install --no-audit --no-fund
+          fi
+          node scripts/patch-postgres.mjs
 
       - name: 4b. Setup InstaBox DB Tunnel
         uses: ./.github/actions/setup-instabox-db
@@ -167,6 +187,7 @@ jobs:
           COOKIE_ENCRYPTION_KEY: ${{ secrets.COOKIE_ENCRYPTION_KEY }}
           COOKIE_ENCRYPTION_KEY_PREV: ${{ secrets.COOKIE_ENCRYPTION_KEY_PREV }}
           WORKSPACE_ID: ${{ matrix.workspace_id || inputs.workspace_id || 'all' }}
+          FOLDER_ID: ${{ matrix.folder_id || inputs.folder_id || '' }}
           MODE: ${{ matrix.mode }}
           TARGET_ACCOUNT: ${{ matrix.target_account || '' }}
           ACCOUNT_ID: ${{ matrix.account_id }}
@@ -177,12 +198,11 @@ jobs:
           CRAWL_MODE: ${{ matrix.crawl_mode || 'refresh' }}
           MAX_PAGES: ${{ matrix.max_pages }}
           PERSONAL_BOARDS_ONLY: ${{ matrix.personal_boards_only }}
-          TARGET_BOARDS: ${{ matrix.target_boards || '' }}
+          TARGET_BOARDS: ${{ matrix.target_boards || inputs.target_boards || '' }}
         run: node scripts/creator-velocity-crawler.mjs
 
   # ============================================================================
   # STAGE 2: Fleet Velocity & Report Consolidation Engine (~10s)
-  # Consolidates metrics, generates Executive Report, and performs Hub maintenance
   # ============================================================================
   consolidate:
     name: Stage 2 - Creator Telemetry & Executive Report Consolidation
@@ -202,8 +222,19 @@ jobs:
           node-version: 22
           cache: 'npm'
 
-      - name: 3. Install dependencies
-        run: npm ci --prefer-offline --no-audit --no-fund || npm install --no-audit --no-fund
+      - name: 2b. Restore cached node_modules
+        id: nm-cache
+        uses: actions/cache@v4
+        with:
+          path: node_modules
+          key: ${{ runner.os }}-node22-nm-${{ hashFiles('package-lock.json', 'scripts/patch-postgres.mjs') }}
+
+      - name: 3. Install dependencies & verify postgres patch
+        run: |
+          if [ "${{ steps.nm-cache.outputs.cache-hit }}" != "true" ]; then
+            npm ci --prefer-offline --no-audit --no-fund || npm install --no-audit --no-fund
+          fi
+          node scripts/patch-postgres.mjs
 
       - name: 3b. Setup InstaBox DB Tunnel
         uses: ./.github/actions/setup-instabox-db
@@ -225,7 +256,6 @@ jobs:
           MODE: ${{ needs.dispatch.outputs.mode }}
           TARGET_ACCOUNT: ${{ inputs.target_account }}
           STAGE1_RESULT: ${{ needs.crawl-fleet.result }}
-          SKIP_MV_REFRESH: 'true'
         run: node scripts/creator-fleet.mjs --stage=consolidate
 
       - name: 5. Recompute Domain Intelligence Rollup

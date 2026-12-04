@@ -1,0 +1,136 @@
+/**
+ * src/modules/keywords/serp-crawler-deep-dna.mjs
+ *
+ * Extracted Top-10 & Breakout PinResource Deep-DNA Enrichment (`< 150 LOC`).
+ * Invoked by `serp-crawler-enrich.mjs` after batch Pidgets pre-enrichment.
+ */
+
+import { Semaphore } from '../../utils.mjs';
+import { fetchPinHybrid } from '../../core/pinterest/index.mjs';
+import { isSyntheticPinTitle } from './folders-crossover-helpers.mjs';
+import { sanitizeVisualAnnotations } from '../../domain/pin-intelligence.mjs';
+
+const DEEP_DNA_COOLDOWN_MS = 14 * 86_400_000;
+const DEEP_DNA_METADATA_KEYS = [
+  'seo_title', 'seo_description', 'canonical_pin_id', 'canonical_pin_url', 'seo_canonical_url',
+  'aggregated_pin_data_id', 'board_order_modified_at', 'board_url', 'board_cover_url', 'board_thumbnail_url',
+  'image_signature', 'image_dimensions', 'rich_metadata', 'article_published_at', 'golden_set_interest'
+];
+
+export async function enrichSerpPinsDeepDna({
+  preparedPins,
+  baselineMap,
+  baselineSnapshotDate,
+  masterCacheMap,
+  recomputeVelocityAfterEnrich
+}) {
+  const nowEnrichMs = Date.now();
+  const hasFreshCachedDeepDna = (pinId) => {
+    const cached = masterCacheMap.get(String(pinId));
+    if (!cached || !cached.created_at_pinterest || !cached.is_hydrated) return false;
+    if (sanitizeVisualAnnotations(cached.visual_annotations, { maxItems: 15 }).length > 0) return true;
+    const checkedMs = cached.metadata?.deep_dna_checked_at ? Date.parse(String(cached.metadata.deep_dna_checked_at)) : NaN;
+    return Number.isFinite(checkedMs) && checkedMs > 0 && (nowEnrichMs - checkedMs) >= 0 && (nowEnrichMs - checkedMs) < DEEP_DNA_COOLDOWN_MS;
+  };
+
+  const topSlice = preparedPins.slice(0, 10);
+  const topSliceSet = new Set(topSlice);
+  const breakoutSlice = preparedPins.filter((p) => p.metadata?.is_breakout_candidate && !topSliceSet.has(p)).slice(0, 10);
+  const topToEnrich = [...topSlice, ...breakoutSlice].filter((p) => {
+    if (!hasFreshCachedDeepDna(p.pin_id)) return true;
+    const cached = masterCacheMap.get(String(p.pin_id));
+    if (cached) {
+      if (!p.created_at_pinterest && cached.created_at_pinterest) p.created_at_pinterest = cached.created_at_pinterest;
+      if ((!Array.isArray(p.visual_annotations) || p.visual_annotations.length === 0) && cached.visual_annotations.length > 0) {
+        p.visual_annotations = sanitizeVisualAnnotations(cached.visual_annotations, { maxItems: 15 });
+      }
+      if (typeof cached.is_repin === 'boolean') {
+        p.is_repin = cached.is_repin;
+        p.has_explicit_repin_flag = Boolean(cached.root_age_verified === true || cached.is_repin === true);
+      }
+      if (cached.root_pin_id) p.root_pin_id = cached.root_pin_id;
+      if (typeof cached.root_age_verified === 'boolean') p.root_age_verified = cached.root_age_verified;
+      if (p.metadata) {
+        p.metadata.is_deep_hydrated = true;
+        if (cached.metadata?.deep_dna_checked_at) p.metadata.deep_dna_checked_at = cached.metadata.deep_dna_checked_at;
+        if (typeof cached.is_repin === 'boolean') p.metadata.is_repin = cached.is_repin;
+        if (cached.root_pin_id) p.metadata.root_pin_id = cached.root_pin_id;
+        if (typeof cached.root_age_verified === 'boolean') p.metadata.root_age_verified = cached.root_age_verified;
+      }
+    }
+    return false;
+  });
+
+  if (topToEnrich.length === 0) return;
+
+  const enrichSem = new Semaphore(5);
+  await Promise.allSettled(topToEnrich.map((p) => enrichSem.run(async () => {
+    try {
+      const detail = await fetchPinHybrid(p.pin_id);
+      if (detail?.ok === false) return;
+      const scraped = detail?.pin || detail?.data || detail;
+      if (!scraped || !(scraped.pin_id || scraped.id || scraped.title || scraped.saves !== undefined || scraped.save_count !== undefined)) return;
+
+      p.crawled_at = new Date().toISOString();
+      p.was_live_scraped = true;
+      if (p.metadata) p.metadata.deep_dna_checked_at = p.crawled_at;
+
+      const enrichedSavesNum = (scraped.saves ?? scraped.save_count) != null ? Number(scraped.saves ?? scraped.save_count) : null;
+      const enrichedSaves = (enrichedSavesNum !== null && Number.isFinite(enrichedSavesNum) && enrichedSavesNum >= 0) ? enrichedSavesNum : null;
+      const enrichedRepinsNum = (scraped.repins ?? scraped.repin_count) != null ? Number(scraped.repins ?? scraped.repin_count) : null;
+      const enrichedRepins = (enrichedRepinsNum !== null && Number.isFinite(enrichedRepinsNum) && enrichedRepinsNum >= 0) ? enrichedRepinsNum : null;
+      const enrichedCommentsNum = (scraped.comments ?? scraped.comment_count) != null ? Number(scraped.comments ?? scraped.comment_count) : null;
+      const enrichedShares = Math.max(0, Number(scraped.shares ?? scraped.share_count ?? 0) || 0);
+
+      if (enrichedSaves !== null && (enrichedSaves > 0 || scraped.has_explicit_saves)) {
+        p.save_count = enrichedSaves;
+        p.has_explicit_saves = true;
+      }
+      if (enrichedRepins !== null && (enrichedRepins > 0 || scraped.has_explicit_repins === true)) p.repin_count = enrichedRepins;
+      if (enrichedCommentsNum !== null && Number.isFinite(enrichedCommentsNum) && enrichedCommentsNum >= 0) p.comment_count = enrichedCommentsNum;
+      const scrapedTitle = String(scraped.title || scraped.seo_title || '').trim();
+      if (scrapedTitle && !isSyntheticPinTitle(scrapedTitle) && (!p.title || isSyntheticPinTitle(p.title))) p.title = scrapedTitle;
+      if (scraped.created_at_pinterest || scraped.created_at) p.created_at_pinterest = scraped.created_at_pinterest || scraped.created_at;
+      if (scraped.method || scraped.creation_method) {
+        p.creation_method = scraped.method || scraped.creation_method;
+        if (p.metadata) p.metadata.creation_method = p.creation_method;
+      }
+      if (scraped.dominant_color) p.dominant_color = scraped.dominant_color;
+      if (Array.isArray(scraped.visual_annotations) && scraped.visual_annotations.length > 0) p.visual_annotations = scraped.visual_annotations;
+      if (typeof scraped.is_repin === 'boolean') {
+        p.is_repin = scraped.is_repin;
+        p.has_explicit_repin_flag = scraped.has_explicit_repin_flag ?? true;
+      }
+      if (scraped.root_pin_id) p.root_pin_id = scraped.root_pin_id;
+      if (typeof scraped.root_age_verified === 'boolean') p.root_age_verified = scraped.root_age_verified;
+      if (scraped.origin_pinner) {
+        p.origin_pinner = scraped.origin_pinner;
+        const originUser = typeof scraped.origin_pinner === 'string' ? scraped.origin_pinner : (scraped.origin_pinner?.username || '');
+        if (originUser) p.origin_creator_username = originUser;
+      }
+      if (p.metadata) {
+        p.metadata.is_deep_hydrated = true;
+        p.metadata.share_count = enrichedShares;
+        if (typeof scraped.is_repin === 'boolean') p.metadata.is_repin = scraped.is_repin;
+        if (scraped.root_pin_id) p.metadata.root_pin_id = scraped.root_pin_id;
+        if (typeof scraped.root_age_verified === 'boolean') p.metadata.root_age_verified = scraped.root_age_verified;
+        if (scraped.origin_pinner) {
+          p.metadata.origin_pinner = scraped.origin_pinner;
+          const originUser = typeof scraped.origin_pinner === 'string' ? scraped.origin_pinner : (scraped.origin_pinner?.username || '');
+          if (originUser) p.metadata.origin_creator_username = originUser;
+        }
+        if (scraped.alt_text || scraped.seo_alt_text) { p.alt_text = scraped.alt_text || scraped.seo_alt_text; p.metadata.alt_text = p.alt_text; }
+        if (scraped.description) { p.description = String(scraped.description).slice(0, 1000); p.metadata.description = p.description; }
+        for (const k of DEEP_DNA_METADATA_KEYS) {
+          if (scraped[k]) p.metadata[k] = scraped[k];
+        }
+        if (scraped.domain_official_user?.username) p.metadata.domain_official_user = scraped.domain_official_user;
+        if (scraped.board_pin_count) p.metadata.board_pin_count = Number(scraped.board_pin_count);
+        if (Array.isArray(scraped.seo_related_interests) && scraped.seo_related_interests.length > 0) p.metadata.seo_related_interests = scraped.seo_related_interests;
+        if (Array.isArray(scraped.category_breadcrumbs) && scraped.category_breadcrumbs.length > 0) p.metadata.category_breadcrumbs = scraped.category_breadcrumbs;
+        if (Array.isArray(scraped.visual_objects) && scraped.visual_objects.length > 0) p.metadata.visual_objects = scraped.visual_objects;
+      }
+      recomputeVelocityAfterEnrich(p, baselineMap, baselineSnapshotDate, true);
+    } catch (_) {}
+  })));
+}

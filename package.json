@@ -8,6 +8,7 @@
     "dev": "PORT=3000 HOST=0.0.0.0 node src/server.mjs",
     "build": "node scripts/check-syntax-and-templates.mjs",
     "start": "node src/server.mjs",
+    "migrate": "node scripts/migrate.mjs",
     "postinstall": "node scripts/patch-postgres.mjs",
     "crawl": "node --use-system-ca scripts/cluster-intelligence.mjs",
     "crawl:creators": "node --use-system-ca scripts/creator-velocity-crawler.mjs",

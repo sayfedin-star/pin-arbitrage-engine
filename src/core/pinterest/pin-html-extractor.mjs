@@ -4,6 +4,7 @@
  * Multi-stage HTML / Relay v3 / JSON-LD / OpenGraph Pin Extraction.
  */
 
+import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { parseCleanMetric } from './pin-metrics.mjs';
 import { findPinInTree, formatPin } from './pin-formatter.mjs';
 
@@ -123,18 +124,19 @@ export function extractRelayCompletedPayloads(rawHtml) {
   return results;
 }
 
-function extractMetaContent(html, attrName, attrValue) {
+function extractMetaContent(html, attrName, attrValue, { decode = true } = {}) {
   const escapedVal = attrValue.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const tagRegex = new RegExp(`<meta\\b[^>]*\\b${attrName}=["']${escapedVal}["'][^>]*>`, 'i');
   const tagMatch = html.match(tagRegex);
   if (!tagMatch) return undefined;
   const contentMatch = tagMatch[0].match(/\bcontent=["']([^"']*)["']/i);
-  return contentMatch ? contentMatch[1] : undefined;
+  return contentMatch ? (decode ? decodeHtmlEntities(contentMatch[1]) : contentMatch[1]) : undefined;
 }
 
 function mergePinFieldsNonDestructive(target, incoming) {
   if (!incoming || typeof incoming !== 'object') return;
   for (const [k, v] of Object.entries(incoming)) {
+    if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
     if (v === undefined || v === null) continue;
     const existing = target[k];
     const isEmptyIncoming =
@@ -159,6 +161,7 @@ function mergeRelayV3Pin(target, v3) {
   const prevPinner = target.pinner && typeof target.pinner === 'object' ? { ...target.pinner } : null;
 
   for (const [k, v] of Object.entries(v3 || {})) {
+    if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
     if (v !== undefined && v !== null) {
       target[k] = v;
     }
@@ -273,7 +276,7 @@ function mergeRelayV3Pin(target, v3) {
  * 5. JSON-LD schema (<script type="application/ld+json">)
  * 6. OpenGraph / pinterest:* meta tags
  */
-export function extractPinFromHtml(rawHtml, pinId) {
+function extractPinFromHtml(rawHtml, pinId) {
   if (!rawHtml || typeof rawHtml !== 'string') return null;
   const html = rawHtml.length > 4000000 ? rawHtml.slice(0, 4000000) : rawHtml;
 
@@ -405,8 +408,8 @@ export function extractPinFromHtml(rawHtml, pinId) {
 
   // Stage 6: Attribute-Order-Agnostic OpenGraph Meta Tags
   if (!mergedPin || !mergedPin.title || !mergedPin.image_url) {
-    const ogTitle = extractMetaContent(html, 'property', 'og:title');
-    const ogDesc = extractMetaContent(html, 'property', 'og:description');
+    const ogTitle = extractMetaContent(html, 'property', 'og:title', { decode: false });
+    const ogDesc = extractMetaContent(html, 'property', 'og:description', { decode: false });
     const ogImage = extractMetaContent(html, 'property', 'og:image');
     if (ogTitle || ogImage) {
       if (!mergedPin) mergedPin = {};

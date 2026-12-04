@@ -5,7 +5,7 @@
  * and pin.it Shortlink Redirect Resolver.
  */
 
-import { sanitizeDestinationUrl } from './pin-metrics.mjs';
+import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { PINTEREST_PAGE_HEADERS, getDefaultDispatcher, pinterestFetch } from './client.mjs';
 
 /**
@@ -13,14 +13,11 @@ import { PINTEREST_PAGE_HEADERS, getDefaultDispatcher, pinterestFetch } from './
  * Guarantees clean string-indexed key matching on Pinterest, defusing the 100% UTM Poisoning Trap.
  */
 export function canonicalizeArticleUrlForCount(rawUrl) {
-  const sanitized = sanitizeDestinationUrl(rawUrl);
+  if (!rawUrl || typeof rawUrl !== 'string') return '';
+  const sanitized = sanitizeDestinationUrl(rawUrl) || null;
   if (!sanitized) return '';
   try {
-    const decoded = sanitized
-      .replace(/&amp;/gi, '&')
-      .replace(/&#x26;/gi, '&')
-      .replace(/&#38;/gi, '&');
-    const parsed = new URL(decoded);
+    const parsed = new URL(sanitized);
     parsed.hash = '';
     parsed.hostname = parsed.hostname.toLowerCase();
 
@@ -56,18 +53,19 @@ export async function fetchUrlGlobalSaves(rawUrl, options = {}) {
   if (!cleanUrl) {
     return { ok: false, url: '', count: 0, error: 'invalid_url' };
   }
-  const dispatcher = options.dispatcher || getDefaultDispatcher();
+  const endpoint = `https://api.pinterest.com/v1/urls/count.json?url=${encodeURIComponent(cleanUrl)}`;
+  const dispatcher = options.dispatcher || getDefaultDispatcher(endpoint);
   const timeoutMs = options.timeoutMs || 8000;
 
   try {
-    const endpoint = `https://api.pinterest.com/v1/urls/count.json?url=${encodeURIComponent(cleanUrl)}`;
     const res = await pinterestFetch(endpoint, {
+      zone: 'ZERO_COOKIE',
       headers: {
-        ...PINTEREST_PAGE_HEADERS,
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+        ...PINTEREST_PAGE_HEADERS
       },
       timeoutMs,
       signal: options.signal,
+      ...(options.circuitBreaker !== undefined ? { circuitBreaker: options.circuitBreaker } : {}),
       dispatcher
     });
 
@@ -114,25 +112,26 @@ export async function resolvePinterestShortlink(inputUrlOrSlug, options = {}) {
   }
 
   const slugMatch = raw.match(/pin\.it\/([a-zA-Z0-9_-]+)/i);
-  let cleanSlug = slugMatch ? slugMatch[1] : raw.replace(/^https?:\/\//i, '').replace(/^pin\.it\//i, '').split('/')[0].split('?')[0].trim();
+  const cleanSlug = slugMatch ? slugMatch[1] : raw.replace(/^https?:\/\//i, '').replace(/^pin\.it\//i, '').split('/')[0].split('?')[0].trim();
   if (!cleanSlug) {
     return { ok: false, pin_id: null, resolved_url: '', slug: '', error: 'invalid_shortlink' };
   }
 
-  const dispatcher = options.dispatcher || getDefaultDispatcher();
-  const timeoutMs = options.timeoutMs || 6000;
   const endpoint = `https://api.pinterest.com/url_shortener/${encodeURIComponent(cleanSlug)}/redirect/`;
+  const dispatcher = options.dispatcher || getDefaultDispatcher(endpoint);
+  const timeoutMs = options.timeoutMs || 6000;
 
   try {
     const res = await pinterestFetch(endpoint, {
       method: 'GET',
+      zone: 'ZERO_COOKIE',
       headers: {
-        ...PINTEREST_PAGE_HEADERS,
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+        ...PINTEREST_PAGE_HEADERS
       },
       redirect: 'manual',
       timeoutMs,
       signal: options.signal,
+      ...(options.circuitBreaker !== undefined ? { circuitBreaker: options.circuitBreaker } : {}),
       dispatcher
     });
 
@@ -140,16 +139,17 @@ export async function resolvePinterestShortlink(inputUrlOrSlug, options = {}) {
     if (res.body) await res.body.cancel().catch(() => {});
 
     if (location) {
+      const safeResolvedUrl = sanitizeHttpUrl(location);
       const pinMatch = location.match(/\/pin\/(\d{10,30})(?:\/|[?#]|$)/);
       if (pinMatch && pinMatch[1]) {
         return {
           ok: true,
           pin_id: pinMatch[1],
-          resolved_url: location,
+          resolved_url: safeResolvedUrl || `https://www.pinterest.com/pin/${pinMatch[1]}/`,
           slug: cleanSlug
         };
       }
-      return { ok: true, pin_id: null, resolved_url: location, slug: cleanSlug };
+      return { ok: true, pin_id: null, resolved_url: safeResolvedUrl || '', slug: cleanSlug };
     }
     return { ok: false, pin_id: null, resolved_url: '', slug: cleanSlug, error: 'no_redirect_location' };
   } catch (err) {

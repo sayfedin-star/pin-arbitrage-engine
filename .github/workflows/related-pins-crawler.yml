@@ -1,5 +1,5 @@
 name: Related Pins
-run-name: "Related Pins Crawler [${{ inputs.mode || 'seed_deep' }}]${{ inputs.target_account && format(' (@{0})', inputs.target_account) || (inputs.seed_pin_id && format(' (seed {0})', inputs.seed_pin_id) || '') }}"
+run-name: "Related Pins Crawler [${{ inputs.mode || 'seed_deep' }}]${{ inputs.target_account != '' && ' (targeted creator)' || (inputs.seed_pin_id != '' && ' (targeted seed)' || '') }}"
 
 on:
   schedule:
@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: 'Execution mode: seed_deep (20-shard cluster deep crawl) | account_quick (single-runner competitor overlap)'
+        description: 'Execution mode: seed_deep (dynamic-shard cluster deep crawl) | account_quick (single-runner competitor overlap)'
         required: true
         type: choice
         default: seed_deep
@@ -21,7 +21,7 @@ on:
         type: string
         default: ''
       target_account:
-        description: '[account_quick] Target competitor handle to crawl related pins for (e.g. freshmancook)'
+        description: '[account_quick] Target competitor handle to crawl related pins for (e.g. creator_handle)'
         required: false
         type: string
         default: ''
@@ -42,7 +42,7 @@ on:
         default: 'all'
 
 concurrency:
-  group: related-pins-${{ inputs.mode || 'seed_deep' }}-${{ inputs.mode == 'account_quick' && (inputs.target_account || 'all') || github.ref }}
+  group: related-pins-${{ inputs.mode || 'seed_deep' }}-${{ inputs.workspace_id || 'all' }}-${{ github.ref }}
   cancel-in-progress: false
 
 permissions:
@@ -60,6 +60,8 @@ jobs:
     timeout-minutes: 5
     outputs:
       has_seeds: ${{ steps.seed_check.outputs.has_seeds }}
+      shards: ${{ steps.seed_check.outputs.shards }}
+      shard_count: ${{ steps.seed_check.outputs.shard_count }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -72,8 +74,19 @@ jobs:
           node-version: 22
           cache: 'npm'
 
-      - name: Install dependencies
-        run: npm ci --prefer-offline --no-audit --no-fund || npm install --no-audit --no-fund
+      - name: Restore cached node_modules
+        id: nm-cache
+        uses: actions/cache@v4
+        with:
+          path: node_modules
+          key: ${{ runner.os }}-node22-nm-${{ hashFiles('package-lock.json', 'scripts/patch-postgres.mjs') }}
+
+      - name: Install dependencies & verify postgres patch
+        run: |
+          if [ "${{ steps.nm-cache.outputs.cache-hit }}" != "true" ]; then
+            npm ci --prefer-offline --no-audit --no-fund || npm install --no-audit --no-fund
+          fi
+          node scripts/patch-postgres.mjs
 
       - name: Setup InstaBox DB Tunnel
         uses: ./.github/actions/setup-instabox-db
@@ -93,8 +106,24 @@ jobs:
           TARGET_PIN_ID: ${{ inputs.seed_pin_id }}
         run: |
           if [ -n "$TARGET_PIN_ID" ]; then
-            echo "Target Seed Pin ID specified ($TARGET_PIN_ID). Proceeding with seed_deep crawl."
+            TARGET_COUNT=$(node -e '
+              const ids = new Set(
+                String(process.env.TARGET_PIN_ID || "")
+                  .split(",")
+                  .map((s) => {
+                    const m = String(s).match(/\d{10,30}/);
+                    return m ? m[0] : s.trim();
+                  })
+                  .filter((id) => /^\d{10,30}$/.test(id))
+              );
+              console.log(Math.max(1, ids.size));
+            ')
+            SHARD_COUNT=$(( TARGET_COUNT > 20 ? 20 : TARGET_COUNT ))
+            SHARDS_JSON=$(node -e 'const n = Math.min(20, Math.max(1, Number(process.argv[1]) || 1)); console.log(JSON.stringify(Array.from({ length: n }, (_, i) => i + 1)));' "$SHARD_COUNT")
+            echo "Target Seed Pin IDs specified (count=$TARGET_COUNT). Spawning $SHARD_COUNT dynamic shard(s): $SHARDS_JSON"
             echo "has_seeds=true" >> "$GITHUB_OUTPUT"
+            echo "shard_count=$SHARD_COUNT" >> "$GITHUB_OUTPUT"
+            echo "shards=$SHARDS_JSON" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           SEED_COUNT=$(node --input-type=module -e "
@@ -136,14 +165,21 @@ jobs:
           ")
           echo "Detected $SEED_COUNT due seed(s) across cluster_seeds (>24h stale) + queued campaign_pin_graph_seeds."
           if [ "${SEED_COUNT:-0}" -gt 0 ]; then
+            SHARD_COUNT=$(( SEED_COUNT > 20 ? 20 : SEED_COUNT ))
+            SHARDS_JSON=$(node -e 'const n = Math.min(20, Math.max(1, Number(process.argv[1]) || 1)); console.log(JSON.stringify(Array.from({ length: n }, (_, i) => i + 1)));' "$SHARD_COUNT")
+            echo "Spawning $SHARD_COUNT dynamic shard(s): $SHARDS_JSON"
             echo "has_seeds=true" >> "$GITHUB_OUTPUT"
+            echo "shard_count=$SHARD_COUNT" >> "$GITHUB_OUTPUT"
+            echo "shards=$SHARDS_JSON" >> "$GITHUB_OUTPUT"
           else
-            echo "No due seeds queued in cluster_seeds or campaign_pin_graph_seeds. Skipping 20-runner matrix."
+            echo "No due seeds queued in cluster_seeds or campaign_pin_graph_seeds. Skipping dynamic shard matrix."
             echo "has_seeds=false" >> "$GITHUB_OUTPUT"
+            echo "shard_count=0" >> "$GITHUB_OUTPUT"
+            echo "shards=[]" >> "$GITHUB_OUTPUT"
           fi
 
   crawl-seed-deep:
-    name: Deep Crawl Shard ${{ matrix.shard }}/20
+    name: Deep Crawl Shard ${{ matrix.shard }}/${{ needs.check-seeds.outputs.shard_count }}
     needs: [check-seeds]
     if: needs.check-seeds.outputs.has_seeds == 'true'
     runs-on: ubuntu-latest
@@ -152,7 +188,7 @@ jobs:
       fail-fast: false
       max-parallel: 20
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+        shard: ${{ fromJson(needs.check-seeds.outputs.shards) }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -165,15 +201,26 @@ jobs:
           node-version: 22
           cache: 'npm'
 
+      - name: Restore cached node_modules
+        id: nm-cache
+        uses: actions/cache@v4
+        with:
+          path: node_modules
+          key: ${{ runner.os }}-node22-nm-${{ hashFiles('package-lock.json', 'scripts/patch-postgres.mjs') }}
+
       - name: Check Runner Egress IP
         run: |
-          echo "=== GitHub Actions Runner Egress IP (Shard ${{ matrix.shard }}/20) ==="
+          echo "=== GitHub Actions Runner Egress IP (Shard ${{ matrix.shard }}/${{ needs.check-seeds.outputs.shard_count }}) ==="
           curl -s --max-time 5 https://api.ipify.org || echo "ip-diagnostics unavailable (non-fatal)"
           echo ""
           echo "==========================================================================="
 
-      - name: Install dependencies
-        run: npm ci --prefer-offline --no-audit --no-fund || npm install --no-audit --no-fund
+      - name: Install dependencies & verify postgres patch
+        run: |
+          if [ "${{ steps.nm-cache.outputs.cache-hit }}" != "true" ]; then
+            npm ci --prefer-offline --no-audit --no-fund || npm install --no-audit --no-fund
+          fi
+          node scripts/patch-postgres.mjs
 
       - name: Setup InstaBox DB Tunnel
         uses: ./.github/actions/setup-instabox-db
@@ -195,7 +242,7 @@ jobs:
           TARGET_PIN_ID: ${{ inputs.seed_pin_id }}
           MAX_PAGES: ${{ inputs.max_pages || '60' }}
           SHARD_NUMBER: ${{ matrix.shard }}
-          SHARD_TOTAL: 20
+          SHARD_TOTAL: ${{ needs.check-seeds.outputs.shard_count }}
         run: node scripts/cluster-intelligence.mjs
 
   consolidate-seed-deep:
@@ -225,7 +272,7 @@ jobs:
           fi
 
   crawl-account-quick:
-    name: Quick Account Overlap Crawl (@${{ inputs.target_account || 'all' }})
+    name: Quick Account Overlap Crawl (${{ inputs.target_account != '' && 'Targeted' || 'All' }})
     if: github.event_name == 'workflow_dispatch' && inputs.mode == 'account_quick'
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -241,6 +288,13 @@ jobs:
           node-version: 22
           cache: 'npm'
 
+      - name: Restore cached node_modules
+        id: nm-cache
+        uses: actions/cache@v4
+        with:
+          path: node_modules
+          key: ${{ runner.os }}-node22-nm-${{ hashFiles('package-lock.json', 'scripts/patch-postgres.mjs') }}
+
       - name: Check Runner Egress IP
         run: |
           echo "=== GitHub Actions Runner Egress IP (account_quick) ==="
@@ -248,8 +302,12 @@ jobs:
           echo ""
           echo "======================================================"
 
-      - name: Install dependencies
-        run: npm ci --prefer-offline --no-audit --no-fund || npm install --no-audit --no-fund
+      - name: Install dependencies & verify postgres patch
+        run: |
+          if [ "${{ steps.nm-cache.outputs.cache-hit }}" != "true" ]; then
+            npm ci --prefer-offline --no-audit --no-fund || npm install --no-audit --no-fund
+          fi
+          node scripts/patch-postgres.mjs
 
       - name: Setup InstaBox DB Tunnel
         uses: ./.github/actions/setup-instabox-db

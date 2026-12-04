@@ -1,8 +1,9 @@
 /**
  * src/ui/keywords-drawers.mjs
  *
- * Deconstructed Modular UI Subsystem: Keyword Slide-Over Inspector & Modals
- * Extracted from monolithic src/keywords-ui.mjs for Package P3 structural re-organization.
+ * Keyword Slide-Over Pin Dossier Drawer, Visual Similarity Lens & Create Campaign Modal.
+ * (Scattered per-keyword Crawl Intelligence & Depth Settings modal has been retired;
+ *  all global crawl settings live in /settings and campaign overrides live in Room 5.)
  */
 
 import {
@@ -11,84 +12,68 @@ import {
   renderPinDossierTextBlock,
   renderPinDossierKpiGrid
 } from './pin-dossier-drawer.mjs';
+import { getKeywordsLensAndFolderModalsHtml } from './keywords/keywords-lens-modals.mjs';
 
 export function getKeywordDrawersAndModalsHtml() {
   const pinInspectorHeaderHtml = renderPinDossierHeader({
+    wrapperClass: 'p-4 sm:p-5 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-slate-50 dark:bg-slate-950 shrink-0',
     badgesHtml: `<template x-if="activeInspectorPin?.is_displaced || (!activeInspectorPin?.rank_position && activeInspectorPin?.last_known_rank)">
               <div class="flex items-center space-x-1.5">
-                <span class="px-2.5 py-1 rounded-xl bg-amber-500/15 text-amber-600 dark:text-amber-400 font-mono font-black text-xs border border-amber-500/30"
-                      x-text="'#' + (activeInspectorPin?.catalog_rank || 101) + ' [Vault]'"></span>
-                <span class="px-2 py-0.5 rounded-lg bg-rose-500/15 text-rose-600 dark:text-rose-400 font-mono font-bold text-xs border border-rose-500/30"
+                <span class="px-2 py-0.5 rounded-lg bg-slate-200 dark:bg-slate-800 text-slate-800 dark:text-slate-200 font-mono tabular-nums font-semibold text-xs"
+                      x-text="'#' + (activeInspectorPin?.catalog_rank || '—') + ' Vault'"></span>
+                <span class="px-2 py-0.5 rounded-lg bg-slate-100 dark:bg-slate-900 text-slate-600 dark:text-slate-400 font-mono tabular-nums text-xs border border-slate-200 dark:border-slate-700"
                       x-text="'Was #' + (activeInspectorPin?.last_known_rank || '?')"></span>
               </div>
             </template>
             <template x-if="!activeInspectorPin?.is_displaced && activeInspectorPin?.rank_position">
-              <span class="px-2.5 py-1 rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 font-mono font-black text-xs border border-emerald-500/30"
+              <span class="px-2 py-0.5 rounded-lg bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 font-mono tabular-nums font-semibold text-xs"
                     x-text="'#' + activeInspectorPin.rank_position"></span>
             </template>
-            <h3 class="text-sm font-bold text-slate-900 dark:text-[#FAFAFA] uppercase tracking-wider font-mono">Pin Deep Dossier</h3>
-            <span class="px-2 py-0.5 rounded-lg text-[10px] font-mono font-bold border"
+            <h3 class="text-sm font-semibold text-slate-900 dark:text-slate-100 uppercase tracking-wider font-mono">Pin Deep Dossier</h3>
+            <span class="px-2 py-0.5 rounded-lg text-[10px] font-mono tabular-nums font-semibold border"
                   :class="getPinMethodBadgeClass(activeInspectorPin)"
                   :title="'Method: ' + formatPinMethodLabel(activeInspectorPin)"
                   x-text="getPinMethod(activeInspectorPin)"></span>`,
-    actionsHtml: `<!-- Open Full Dossier Page (Level 3) -->
-            <a :href="getPinDossierUrl(activeInspectorPin)"
-               class="px-2.5 py-1 rounded-xl text-[11px] font-bold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 hover:bg-emerald-500/25 transition flex items-center space-x-1"
-               title="Open Dedicated Full Dossier Page (/pin/:pin_id)">
-              <i data-lucide="external-link" class="w-3 h-3 text-emerald-500"></i>
+    actionsHtml: `<a :href="getPinDossierUrl(activeInspectorPin)"
+               class="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white transition flex items-center space-x-1"
+               title="Open Full Pin Intelligence Page">
+              <i data-lucide="external-link" class="w-3 h-3"></i>
               <span>Full Dossier</span>
             </a>
 
-            <button @click="copyToClipboard(activeInspectorPin?.pin_id, 'Copied Pin ID: ' + activeInspectorPin?.pin_id)"
-                    class="px-2.5 py-1 rounded-xl text-[11px] font-bold bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition flex items-center space-x-1 cursor-pointer"
+            <button type="button" @click="copyToClipboard(activeInspectorPin?.pin_id, 'Copied Pin ID: ' + activeInspectorPin?.pin_id)"
+                    class="px-2 py-1 rounded-lg text-[11px] font-medium bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 transition cursor-pointer"
                     title="Copy Pin ID">
-              <i data-lucide="hash" class="w-3 h-3 text-emerald-500"></i>
-              <span>Pin ID</span>
+              ID
             </button>
 
-            <button @click="copyToClipboard('https://www.pinterest.com/pin/' + activeInspectorPin?.pin_id + '/', 'Copied Pinterest URL!')"
-                    class="px-2.5 py-1 rounded-xl text-[11px] font-bold bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition flex items-center space-x-1 cursor-pointer"
+            <button type="button" @click="copyToClipboard('https://www.pinterest.com/pin/' + activeInspectorPin?.pin_id + '/', 'Copied Pinterest URL')"
+                    class="px-2 py-1 rounded-lg text-[11px] font-medium bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 transition cursor-pointer"
                     title="Copy URL">
-              <i data-lucide="link" class="w-3 h-3 text-blue-500"></i>
-              <span>URL</span>
+              URL
             </button>
 
-            <button @click="copyToClipboard(activeInspectorPin?.title || '', 'Copied Title!')"
-                    class="px-2.5 py-1 rounded-xl text-[11px] font-bold bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition flex items-center space-x-1 cursor-pointer"
+            <button type="button" @click="copyToClipboard(activeInspectorPin?.title || '', 'Copied Title')"
+                    class="px-2 py-1 rounded-lg text-[11px] font-medium bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 transition cursor-pointer"
                     title="Copy Title">
-              <i data-lucide="type" class="w-3 h-3 text-purple-500"></i>
-              <span>Title</span>
+              Title
             </button>
 
-            <button @click="copyToClipboard(dossierData?.seo_alt_text || activeInspectorPin?.seo_alt_text || '', 'Copied SEO Alt Text!')"
-                    class="px-2.5 py-1 rounded-xl text-[11px] font-bold bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition flex items-center space-x-1 cursor-pointer"
-                    title="Copy Alt Text">
-              <i data-lucide="file-text" class="w-3 h-3 text-amber-500"></i>
-              <span>Alt Text</span>
-            </button>
-
-            <button @click="copyToClipboard(dossierData?.description || activeInspectorPin?.description || activeInspectorPin?.metadata?.description || '', 'Copied Pin Description!')"
-                    class="px-2.5 py-1 rounded-xl text-[11px] font-bold bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition flex items-center space-x-1 cursor-pointer"
-                    title="Copy Description">
-              <i data-lucide="align-left" class="w-3 h-3 text-emerald-500"></i>
-              <span>Desc</span>
-            </button>
-
-            <div class="flex items-center space-x-1 border-l border-slate-200 dark:border-[#27272A] pl-1.5 ml-1">
-              <button @click="prevInspectorPin()" :disabled="activeInspectorPinIndex <= 0"
-                      class="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 disabled:opacity-40 transition cursor-pointer"
+            <div class="flex items-center space-x-1 border-l border-slate-200 dark:border-slate-800 pl-1.5 ml-1">
+              <button type="button" @click="prevInspectorPin()" :disabled="activeInspectorPinIndex <= 0" aria-label="Previous pin"
+                      class="p-1.5 rounded-lg bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 disabled:opacity-40 transition cursor-pointer"
                       title="Previous Pin">
                 <i data-lucide="chevron-left" class="w-3.5 h-3.5"></i>
               </button>
-              <button @click="nextInspectorPin()"
-                      class="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition cursor-pointer"
+              <button type="button" @click="nextInspectorPin()" aria-label="Next pin"
+                      class="p-1.5 rounded-lg bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 transition cursor-pointer"
                       title="Next Pin">
                 <i data-lucide="chevron-right" class="w-3.5 h-3.5"></i>
               </button>
-              <a :href="'https://www.pinterest.com/pin/' + activeInspectorPin?.pin_id + '/'" target="_blank" rel="noopener noreferrer"
-                 class="p-1.5 rounded-lg bg-rose-500 hover:bg-rose-600 text-white transition flex items-center"
+              <a :href="'https://www.pinterest.com/pin/' + activeInspectorPin?.pin_id + '/'" target="_blank" rel="noopener noreferrer" aria-label="Open pin on Pinterest"
+                 class="p-1.5 rounded-lg bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white transition flex items-center"
                  title="Open Pin on Pinterest">
-                <i data-lucide="external-link" class="w-3.5 h-3.5"></i>
+                <i data-lucide="arrow-up-right" class="w-3.5 h-3.5"></i>
               </a>
             </div>`,
     closeExpr: 'closePinInspector()',
@@ -97,79 +82,77 @@ export function getKeywordDrawersAndModalsHtml() {
 
   const pinInspectorSeoAltBlock = renderPinDossierTextBlock({
     title: 'Pinterest SEO Alt Text',
-    badgeText: 'Official Context',
-    badgeClass: 'bg-amber-500/15 text-amber-600 dark:text-amber-400',
+    badgeText: 'Alt Context',
+    badgeClass: 'bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300',
     iconName: 'file-text',
-    iconClass: 'w-4 h-4 text-amber-500',
-    copyExpr: "copyToClipboard(dossierData?.seo_alt_text || activeInspectorPin?.seo_alt_text || '', 'Copied SEO Alt Text!')",
+    iconClass: 'w-4 h-4 text-slate-500',
+    copyExpr: "copyToClipboard(dossierData?.seo_alt_text || activeInspectorPin?.seo_alt_text || '', 'Copied SEO Alt Text')",
     copyButtonLabel: 'Copy Alt Text',
-    copyButtonClass: 'px-2 py-1 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 text-amber-600 dark:text-amber-400 text-[10px] font-bold transition flex items-center space-x-1 cursor-pointer',
-    bodyTextExpr: "dossierData?.seo_alt_text || activeInspectorPin?.seo_alt_text || (isDossierLoading ? 'Extracting official Pinterest SEO Alt text...' : 'No SEO Alt Text detected for this creative.')"
+    copyButtonClass: 'px-2 py-1 rounded-lg bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 text-[10px] font-semibold transition flex items-center space-x-1 cursor-pointer',
+    containerClass: 'p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2',
+    bodyClass: 'text-xs text-slate-800 dark:text-slate-200 leading-relaxed bg-white dark:bg-slate-900 p-3 rounded-lg border border-slate-200 dark:border-slate-800',
+    bodyTextExpr: "decodeText(dossierData?.seo_alt_text || activeInspectorPin?.seo_alt_text || (isDossierLoading ? 'Loading SEO Alt Text...' : 'No SEO Alt Text captured.'))"
   });
 
   const pinInspectorDescBlock = renderPinDossierTextBlock({
-    title: 'Pin Closeup Description',
+    title: 'Pin Description',
     badgeText: 'Full Body',
-    badgeClass: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400',
+    badgeClass: 'bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300',
     iconName: 'align-left',
-    iconClass: 'w-4 h-4 text-emerald-500',
-    copyExpr: "copyToClipboard(dossierData?.description || activeInspectorPin?.description || activeInspectorPin?.metadata?.description || '', 'Copied Pin Description!')",
+    iconClass: 'w-4 h-4 text-slate-500',
+    copyExpr: "copyToClipboard(dossierData?.description || activeInspectorPin?.description || activeInspectorPin?.metadata?.description || '', 'Copied Description')",
     copyButtonLabel: 'Copy Description',
-    copyButtonClass: 'px-2 py-1 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 text-[10px] font-bold transition flex items-center space-x-1 cursor-pointer',
-    bodyTextExpr: "dossierData?.description || activeInspectorPin?.description || activeInspectorPin?.metadata?.description || (isDossierLoading ? 'Extracting pin closeup body...' : 'No description captured for this creative.')"
+    copyButtonClass: 'px-2 py-1 rounded-lg bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 text-[10px] font-semibold transition flex items-center space-x-1 cursor-pointer',
+    containerClass: 'p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2',
+    bodyClass: 'text-xs text-slate-800 dark:text-slate-200 leading-relaxed bg-white dark:bg-slate-900 p-3 rounded-lg border border-slate-200 dark:border-slate-800',
+    bodyTextExpr: "decodeText(dossierData?.description || activeInspectorPin?.description || activeInspectorPin?.metadata?.description || (isDossierLoading ? 'Loading description...' : 'No description captured.'))"
   });
 
   const pinInspectorKpiGridHtml = renderPinDossierKpiGrid({
-    title: 'Creative Performance KPIs',
+    title: 'Performance Metrics',
+    cardClass: 'p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-center space-y-0.5',
     items: [
       {
         label: 'Total Saves',
-        valueExpr: 'formatNumber(dossierData?.kpis?.total_saves ?? activeInspectorPin?.save_count ?? activeInspectorPin?.metadata?.raw_saves ?? 0)',
-        valueClass: 'text-sm sm:text-base font-black text-rose-600 dark:text-rose-400 font-mono tabular-nums block',
-        extraHtml: `<template x-if="dossierData?.deltas?.saves_24h">
-                  <span class="text-[9px] font-bold text-emerald-500 font-mono block" x-text="'+' + dossierData.deltas.saves_24h + ' 24h'"></span>
+        valueExpr: 'formatNumber(dossierData?.kpis?.total_saves ?? activeInspectorPin?.save_count ?? activeInspectorPin?.metadata?.raw_saves)',
+        valueClass: 'text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100 font-mono tabular-nums block',
+        extraHtml: `<template x-if="dossierData?.deltas?.saves_24h > 0">
+                  <span class="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400 font-mono tabular-nums block" x-text="'+' + dossierData.deltas.saves_24h + ' 24h'"></span>
                 </template>
                 <template x-if="dossierData?.url_global_saves || activeInspectorPin?.url_global_saves">
-                  <span class="text-[9px] font-bold text-sky-400 font-mono inline-flex items-center gap-1 truncate" :title="'Global Article Saves: ' + formatNumber(dossierData?.url_global_saves || activeInspectorPin?.url_global_saves)"><i data-lucide="globe" class="w-2.5 h-2.5 shrink-0"></i><span x-text="formatNumber(dossierData?.url_global_saves || activeInspectorPin?.url_global_saves) + ' Art.'"></span></span>
-                </template>
-                <template x-if="computeViralityRatio(dossierData?.url_global_saves || activeInspectorPin?.url_global_saves, dossierData?.kpis?.total_saves ?? activeInspectorPin?.save_count) >= 5.0">
-                  <span class="px-1 py-0.2 rounded text-[8px] font-bold bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 font-mono inline-block mt-0.5"
-                        x-text="'[' + computeViralityRatio(dossierData?.url_global_saves || activeInspectorPin?.url_global_saves, dossierData?.kpis?.total_saves ?? activeInspectorPin?.save_count) + 'x Alpha Breakout]'"></span>
+                  <span class="text-[9px] text-slate-500 dark:text-slate-400 font-mono tabular-nums block truncate" x-text="formatNumber(dossierData?.url_global_saves || activeInspectorPin?.url_global_saves) + ' url'"></span>
                 </template>`
       },
       {
         label: 'Repins',
-        valueExpr: 'formatNumber(dossierData?.kpis?.repins ?? activeInspectorPin?.repin_count ?? 0)',
-        valueClass: 'text-sm sm:text-base font-black text-blue-600 dark:text-blue-400 font-mono tabular-nums block',
-        extraHtml: `<template x-if="dossierData?.deltas?.repins_24h">
-                  <span class="text-[9px] font-bold text-emerald-500 font-mono block" x-text="'+' + dossierData.deltas.repins_24h + ' 24h'"></span>
+        valueExpr: 'formatNumber(dossierData?.kpis?.repins ?? activeInspectorPin?.repin_count)',
+        valueClass: 'text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100 font-mono tabular-nums block',
+        extraHtml: `<template x-if="dossierData?.deltas?.repins_24h > 0">
+                  <span class="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400 font-mono tabular-nums block" x-text="'+' + dossierData.deltas.repins_24h + ' 24h'"></span>
                 </template>`
       },
       {
         label: 'Comments',
-        valueExpr: 'dossierData?.kpis?.comments ?? activeInspectorPin?.comment_count ?? 0',
-        valueClass: 'text-sm sm:text-base font-black text-slate-900 dark:text-white font-mono tabular-nums block'
+        valueExpr: 'dossierData?.kpis?.comments ?? activeInspectorPin?.comment_count ?? \'—\'',
+        valueClass: 'text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100 font-mono tabular-nums block'
       },
       {
         label: 'Shares',
-        valueExpr: 'formatNumber(dossierData?.kpis?.shares ?? activeInspectorPin?.share_count ?? 0)',
-        valueClass: 'text-sm sm:text-base font-black text-slate-900 dark:text-white font-mono tabular-nums block',
-        extraHtml: `<template x-if="dossierData?.deltas?.shares_24h">
-                  <span class="text-[9px] font-bold text-emerald-500 font-mono block" x-text="'+' + dossierData.deltas.shares_24h + ' 24h'"></span>
+        valueExpr: 'formatNumber(dossierData?.kpis?.shares ?? activeInspectorPin?.share_count)',
+        valueClass: 'text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100 font-mono tabular-nums block',
+        extraHtml: `<template x-if="dossierData?.deltas?.shares_24h > 0">
+                  <span class="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400 font-mono tabular-nums block" x-text="'+' + dossierData.deltas.shares_24h + ' 24h'"></span>
                 </template>`
       },
       {
         label: 'Velocity',
-        valueExpr: "(Number(dossierData?.kpis?.velocity ?? activeInspectorPin?.daily_save_velocity ?? 0) > 0 ? '+' : '') + (dossierData?.kpis?.velocity ?? activeInspectorPin?.daily_save_velocity ?? 0) + ' /d'",
-        valueClass: 'text-sm sm:text-base font-black text-emerald-600 dark:text-emerald-400 font-mono tabular-nums block'
+        valueExpr: 'formatVelocitySafe(dossierData?.kpis?.velocity ?? activeInspectorPin?.daily_save_velocity)',
+        valueClass: 'text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100 font-mono tabular-nums block'
       },
       {
         label: 'Reactions',
-        valueExpr: 'formatNumber(dossierData?.kpis?.reactions ?? activeInspectorPin?.reaction_count ?? 0)',
-        valueClass: 'text-sm sm:text-base font-black text-rose-500 font-mono tabular-nums block',
-        extraHtml: `<template x-if="dossierData?.deltas?.reactions_24h">
-                  <span class="text-[9px] font-bold text-emerald-500 font-mono block" x-text="'+' + dossierData.deltas.reactions_24h + ' 24h'"></span>
-                </template>`
+        valueExpr: 'formatNumber(dossierData?.kpis?.reactions ?? activeInspectorPin?.reaction_count)',
+        valueClass: 'text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100 font-mono tabular-nums block'
       }
     ]
   });
@@ -178,106 +161,83 @@ export function getKeywordDrawersAndModalsHtml() {
     showExpr: 'isPinDrawerOpen',
     closeExpr: 'closePinInspector()',
     ariaLabel: 'Pin Deep Dossier',
+    backdropClass: 'fixed inset-0 bg-slate-950/60 backdrop-blur-xs',
+    panelClass: 'w-screen max-w-xl md:max-w-2xl bg-white dark:bg-slate-900 border-l border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col h-full overflow-hidden',
     headerHtml: pinInspectorHeaderHtml,
     bodyHtml: `
-          
-          <!-- Large Pin Creative, Dominant Color Accent & Meta -->
+          <!-- Creative & Meta -->
           <div class="space-y-3">
             <template x-if="dossierData?.image_url || activeInspectorPin?.image_url">
-              <div class="rounded-2xl overflow-hidden border border-slate-200 dark:border-[#27272A] max-h-96 flex items-center justify-center bg-slate-100 dark:bg-slate-900 shadow-sm relative group">
+              <div class="rounded-xl overflow-hidden border border-slate-200 dark:border-slate-800 max-h-96 flex items-center justify-center bg-slate-100 dark:bg-slate-950 relative">
                 <img :src="resolveHdImageUrl(dossierData?.image_hd_url || dossierData?.image_url || activeInspectorPin?.image_url)"
+                     alt=""
                      class="w-full max-h-96 object-contain"
                      @error="window.handlePinImgError && window.handlePinImgError($el)">
-                <div class="absolute top-3 right-3 flex items-center gap-1.5">
+                <div class="absolute top-3 right-3">
                   <button type="button" @click="downloadHdAsset(dossierData?.image_url || activeInspectorPin?.image_url, activeInspectorPin?.pin_id)"
-                          class="px-2.5 py-1 rounded-lg bg-slate-950/80 hover:bg-slate-900 text-emerald-400 text-[10px] font-mono font-bold border border-emerald-500/30 backdrop-blur-xs flex items-center gap-1 cursor-pointer transition shadow-sm"
-                          title="Download lossless HD asset">
+                          class="px-2.5 py-1 rounded-lg bg-slate-900/90 hover:bg-slate-900 text-white text-[10px] font-mono tabular-nums font-semibold flex items-center gap-1 cursor-pointer transition"
+                          title="Download HD asset">
                     <i data-lucide="download" class="w-3 h-3"></i>
                     <span>Download HD</span>
                   </button>
                 </div>
                 <template x-if="dossierData?.dominant_color">
-                  <div class="absolute bottom-3 right-3 px-2 py-1 rounded-lg bg-black/70 backdrop-blur-xs text-[10px] font-mono text-white flex items-center space-x-1.5">
-                    <span class="w-2.5 h-2.5 rounded-full" :style="'background-color: ' + safeColor(dossierData.dominant_color, '#888888')"></span>
+                  <div class="absolute bottom-3 right-3 px-2 py-1 rounded-lg bg-slate-950/80 text-[10px] font-mono tabular-nums text-white flex items-center space-x-1.5">
+                    <span class="w-2.5 h-2.5 rounded-full" :style="'background-color: ' + safeColor(dossierData.dominant_color, '#64748b')"></span>
                     <span x-text="dossierData.dominant_color"></span>
                   </div>
                 </template>
               </div>
             </template>
 
-            <h3 class="text-base sm:text-lg font-black text-slate-900 dark:text-white leading-snug"
-                x-text="dossierData?.title || activeInspectorPin?.title || 'Untitled Pin'"></h3>
+            <h3 class="text-base sm:text-lg font-bold text-slate-900 dark:text-slate-100 leading-snug"
+                x-text="decodeText(dossierData?.title || activeInspectorPin?.title || 'Untitled Pin')"></h3>
 
-            <!-- Creator & Board Attribution Strip -->
-            <div class="flex flex-wrap items-center justify-between text-xs text-slate-500 dark:text-slate-400 gap-2 pt-1 font-mono">
+            <!-- Creator & Board Strip -->
+            <div class="flex flex-wrap items-center justify-between text-xs text-slate-500 dark:text-slate-400 gap-2 pt-1 font-mono tabular-nums">
               <div class="flex flex-wrap items-center gap-2">
                 <template x-if="dossierData?.creator_avatar_url || activeInspectorPin?.metadata?.pinner?.image_small_url">
-                  <img :src="dossierData?.creator_avatar_url || activeInspectorPin.metadata.pinner.image_small_url" class="w-5 h-5 rounded-full object-cover">
+                  <img :src="safeUrl(dossierData?.creator_avatar_url || activeInspectorPin?.metadata?.pinner?.image_small_url || '')" alt="" class="w-5 h-5 rounded-full object-cover">
                 </template>
-                <span class="font-bold text-slate-700 dark:text-slate-300"
-                      x-text="dossierData?.creator_name || activeInspectorPin?.metadata?.pinner?.full_name || ('@' + (dossierData?.creator_username || activeInspectorPin?.creator_username || 'creator'))"></span>
-                <template x-if="dossierData?.creator_is_verified_merchant || activeInspectorPin?.metadata?.pinner?.is_verified_merchant">
-                  <span class="px-1.5 py-0.5 rounded text-[9px] font-bold bg-blue-500/15 text-blue-500 border border-blue-500/30" title="Verified Merchant">✓ Merchant</span>
-                </template>
+                <span class="font-semibold text-slate-700 dark:text-slate-300"
+                      x-text="decodeText(dossierData?.creator_name || activeInspectorPin?.metadata?.pinner?.full_name || ('@' + (dossierData?.creator_username || activeInspectorPin?.creator_username || 'creator')))"></span>
                 <template x-if="dossierData?.creator_followers || activeInspectorPin?.metadata?.pinner?.follower_count">
-                  <span class="px-1.5 py-0.5 rounded text-[9px] bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-bold border border-slate-200 dark:border-slate-700"
+                  <span class="px-1.5 py-0.5 rounded text-[10px] bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700"
                         x-text="formatNumber(dossierData?.creator_followers || activeInspectorPin?.metadata?.pinner?.follower_count) + ' followers'"></span>
                 </template>
                 <template x-if="dossierData?.board_name || activeInspectorPin?.metadata?.board_name || activeInspectorPin?.board_name">
-                  <span class="text-slate-400 flex items-center gap-1">
-                    <span>in</span>
-                    <span class="font-bold text-slate-600 dark:text-slate-300" x-text="dossierData?.board_name || activeInspectorPin?.metadata?.board_name || activeInspectorPin?.board_name"></span>
-                    <template x-if="dossierData?.board_pin_count">
-                      <span class="text-[10px] text-slate-500 font-normal" x-text="'(' + formatNumber(dossierData.board_pin_count) + ' pins)'"></span>
-                    </template>
+                  <span class="text-slate-500 dark:text-slate-400">
+                    in <span class="font-semibold text-slate-700 dark:text-slate-300" x-text="decodeText(dossierData?.board_name || activeInspectorPin?.metadata?.board_name || activeInspectorPin?.board_name)"></span>
                   </span>
                 </template>
               </div>
 
               <template x-if="activeInspectorPin?.domain || dossierData?.domain">
-                <a :href="safeUrl(dossierData?.destination_url || activeInspectorPin.destination_url)" target="_blank" rel="noopener noreferrer"
-                   class="text-emerald-600 dark:text-emerald-400 hover:underline flex items-center space-x-1">
+                <a :href="safeUrl(dossierData?.destination_url || activeInspectorPin?.destination_url)" target="_blank" rel="noopener noreferrer"
+                   class="text-slate-700 dark:text-slate-300 hover:underline flex items-center space-x-1">
                   <i data-lucide="globe" class="w-3 h-3"></i>
-                  <span x-text="dossierData?.domain || activeInspectorPin.domain"></span>
+                  <span x-text="dossierData?.domain || activeInspectorPin?.domain"></span>
                 </a>
               </template>
             </div>
 
-            <!-- Publishing Method, Creation Date & Algorithmic Signals Strip -->
-            <div class="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-200/60 dark:border-[#27272A]/60 font-mono text-xs">
-              <!-- Method Badge -->
-              <div class="flex items-center space-x-1.5 px-2.5 py-1 rounded-xl border text-[11px] font-bold"
+            <!-- Publishing Method & Date Strip -->
+            <div class="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-200 dark:border-slate-800 font-mono tabular-nums text-xs">
+              <div class="flex items-center space-x-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-semibold"
                    :class="getPinMethodBadgeClass(activeInspectorPin)">
-                <i data-lucide="zap" class="w-3 h-3 shrink-0"></i>
-                <span class="text-slate-400 font-medium">Method:</span>
-                <span class="font-bold" x-text="getPinMethod(activeInspectorPin)"></span>
-                <span class="text-[10px] opacity-75 font-normal" x-text="'(' + formatPinMethodLabel(activeInspectorPin) + ')'"></span>
+                <span class="text-slate-500 font-normal">Method:</span>
+                <span x-text="getPinMethod(activeInspectorPin)"></span>
               </div>
-
-              <!-- Created Date Badge -->
-              <div class="flex items-center space-x-1.5 px-2.5 py-1 rounded-xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700/60 text-slate-700 dark:text-slate-300 text-[11px]">
-                <i data-lucide="calendar" class="w-3 h-3 text-purple-500 shrink-0"></i>
-                <span class="text-slate-400 font-medium">Created:</span>
-                <span class="font-bold font-mono text-slate-900 dark:text-white" x-text="formatPinCreated(activeInspectorPin)"></span>
+              <div class="flex items-center space-x-1.5 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 text-[11px]">
+                <span class="text-slate-500">Created:</span>
+                <span class="font-semibold text-slate-900 dark:text-slate-100" x-text="formatPinCreated(activeInspectorPin)"></span>
                 <template x-if="formatPinAge(activeInspectorPin)">
-                  <span class="px-1.5 py-0.2 rounded text-[10px] bg-purple-500/15 text-purple-600 dark:text-purple-400 font-bold"
-                        x-text="formatPinAge(activeInspectorPin)"></span>
+                  <span class="text-[10px] text-slate-500" x-text="'(' + formatPinAge(activeInspectorPin) + ')'"></span>
                 </template>
               </div>
-
-              <!-- Google Indexing Status Badge -->
               <template x-if="dossierData?.is_indexed_google !== undefined">
-                <div class="flex items-center space-x-1 px-2.5 py-1 rounded-xl text-[11px] font-bold border"
-                     :class="dossierData.is_indexed_google ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/30' : 'bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/30'">
-                  <span x-show="dossierData.is_indexed_google" class="inline-flex items-center gap-1"><i data-lucide="check-circle-2" class="w-3 h-3 shrink-0"></i><span>Google Indexed</span></span>
-                  <span x-show="!dossierData.is_indexed_google" class="inline-flex items-center gap-1"><i data-lucide="alert-triangle" class="w-3 h-3 shrink-0"></i><span>Google Noindex</span></span>
-                </div>
-              </template>
-
-              <!-- Repin Lineage Badge -->
-              <template x-if="dossierData?.is_repin">
-                <div class="flex items-center space-x-1 px-2.5 py-1 rounded-xl text-[11px] font-bold bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/30">
-                  <span x-text="'Repin' + (dossierData?.origin_pinner?.username ? ' (@' + dossierData.origin_pinner.username + ')' : '')"></span>
+                <div class="px-2.5 py-1 rounded-lg text-[11px] font-semibold border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
+                  <span x-text="dossierData.is_indexed_google ? 'Google Indexed' : 'Google Noindex'"></span>
                 </div>
               </template>
             </div>
@@ -287,28 +247,22 @@ export function getKeywordDrawersAndModalsHtml() {
 
           ${pinInspectorDescBlock}
 
-          <!-- ANNOTATIONS & SEO KEYWORDS (Linked Ideas - Image 2 Exact Parity) -->
+          <!-- ANNOTATIONS & SEO KEYWORDS -->
           <div class="space-y-2.5">
             <div class="flex items-center justify-between">
-              <div class="flex items-center space-x-1.5">
-                <i data-lucide="tag" class="w-4 h-4 text-purple-500"></i>
-                <h4 class="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 font-mono">Annotations & SEO Keywords</h4>
-                <span class="px-1.5 py-0.2 rounded text-[9px] font-mono font-bold bg-purple-500/15 text-purple-600 dark:text-purple-400">CV Taxonomy</span>
-              </div>
-              <button @click="copyAllInspectorTags()"
-                      class="px-2.5 py-1 rounded-xl bg-purple-500/10 hover:bg-purple-500/20 text-purple-600 dark:text-purple-400 text-[11px] font-bold transition flex items-center space-x-1 cursor-pointer">
+              <h4 class="text-xs font-semibold uppercase tracking-wider text-slate-700 dark:text-slate-300 font-mono">Annotations & SEO Keywords</h4>
+              <button type="button" @click="copyAllInspectorTags()"
+                      class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 text-[11px] font-semibold transition flex items-center space-x-1 cursor-pointer">
                 <i data-lucide="copy" class="w-3 h-3"></i>
                 <span>Copy All</span>
               </button>
             </div>
-
             <div class="flex flex-wrap gap-1.5">
               <template x-for="tag in getInspectorAnnotations()" :key="tag">
-                <button @click="copyToClipboard(tag, 'Copied keyword: ' + tag)"
-                        class="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-200 hover:text-purple-500 transition cursor-pointer flex items-center space-x-1"
-                        :title="'Click to copy keyword: ' + tag">
-                  <span x-text="tag"></span>
-                  <i data-lucide="copy" class="w-2.5 h-2.5 opacity-40"></i>
+                <button type="button" @click="copyToClipboard(tag, 'Copied keyword: ' + tag)"
+                        class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-800 dark:text-slate-200 transition cursor-pointer flex items-center space-x-1">
+                  <span x-text="decodeText(tag)"></span>
+                  <i data-lucide="copy" class="w-2.5 h-2.5 opacity-50"></i>
                 </button>
               </template>
             </div>
@@ -316,587 +270,71 @@ export function getKeywordDrawersAndModalsHtml() {
 
           ${pinInspectorKpiGridHtml}
 
-          <!-- PERFORMANCE TRAJECTORY DUAL-LINE SVG (Image 2 Exact Parity) -->
-          <div class="p-5 rounded-2xl bg-slate-100/80 dark:bg-[#070d18] border border-slate-200 dark:border-[#27272A] space-y-4">
-            
-            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-slate-200 dark:border-[#27272A]">
+          <!-- PERFORMANCE TRAJECTORY -->
+          <div class="p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-3">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-slate-200 dark:border-slate-800">
               <div>
-                <div class="flex items-center space-x-2">
-                  <i data-lucide="trending-up" class="w-4 h-4 text-emerald-500"></i>
-                  <h4 class="text-xs font-black uppercase tracking-wider text-slate-900 dark:text-white font-mono">Performance Trajectory</h4>
-                </div>
-                <p class="text-[11px] text-slate-400">Dual-axis momentum tracking (Saves & Repins over time)</p>
+                <h4 class="text-xs font-semibold uppercase tracking-wider text-slate-900 dark:text-slate-100 font-mono">Performance Trajectory</h4>
+                <p class="text-[11px] text-slate-500 dark:text-slate-400">Saves and repins history over time</p>
               </div>
-
-              <!-- Range Switcher (7d | 14d | 30d | All) -->
-              <div class="flex items-center p-1 rounded-xl bg-slate-200 dark:bg-slate-900 gap-1 self-start sm:self-auto">
-                <button @click="changeTrajectoryRange('7d')"
-                        class="px-2 py-0.5 rounded-lg text-[10px] font-bold font-mono transition cursor-pointer"
-                        :class="trajectoryRange === '7d' ? 'bg-white dark:bg-slate-800 text-emerald-500 shadow-xs' : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'">
-                  7d
-                </button>
-                <button @click="changeTrajectoryRange('14d')"
-                        class="px-2 py-0.5 rounded-lg text-[10px] font-bold font-mono transition cursor-pointer"
-                        :class="trajectoryRange === '14d' ? 'bg-white dark:bg-slate-800 text-emerald-500 shadow-xs' : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'">
-                  14d
-                </button>
-                <button @click="changeTrajectoryRange('30d')"
-                        class="px-2 py-0.5 rounded-lg text-[10px] font-bold font-mono transition cursor-pointer"
-                        :class="trajectoryRange === '30d' ? 'bg-white dark:bg-slate-800 text-emerald-500 shadow-xs' : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'">
-                  30d
-                </button>
-                <button @click="changeTrajectoryRange('all')"
-                        class="px-2 py-0.5 rounded-lg text-[10px] font-bold font-mono transition cursor-pointer"
-                        :class="trajectoryRange === 'all' ? 'bg-white dark:bg-slate-800 text-emerald-500 shadow-xs' : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'">
-                  All
-                </button>
+              <div class="flex items-center p-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 gap-1 self-start sm:self-auto">
+                <template x-for="rng in ['7d', '14d', '30d', 'all']" :key="rng">
+                  <button type="button" @click="changeTrajectoryRange(rng)"
+                          class="px-2 py-0.5 rounded text-[10px] font-semibold font-mono transition cursor-pointer uppercase"
+                          :class="trajectoryRange === rng ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : 'text-slate-500 hover:text-slate-900 dark:hover:text-slate-200'"
+                          x-text="rng"></button>
+                </template>
               </div>
             </div>
 
-            <!-- Trajectory Chart SVG Area -->
-            <div class="relative bg-white dark:bg-slate-900/60 p-4 rounded-xl border border-slate-200/80 dark:border-[#27272A]/80 min-h-[220px] flex items-center justify-center">
-              
+            <div class="relative bg-white dark:bg-slate-900 p-4 rounded-xl border border-slate-200 dark:border-slate-800 min-h-[190px] flex items-center justify-center">
               <template x-if="isTrajectoryLoading">
-                <div class="py-10 text-center space-y-2">
-                  <i data-lucide="loader-2" class="w-6 h-6 animate-spin text-emerald-500 mx-auto"></i>
-                  <span class="text-xs text-slate-400 font-mono">Calculating trajectory deltas...</span>
+                <div class="py-8 text-center space-y-2">
+                  <i data-lucide="loader-2" class="w-5 h-5 animate-spin text-slate-500 dark:text-slate-400 mx-auto"></i>
+                  <span class="text-xs text-slate-600 dark:text-slate-400 font-mono">Loading trajectory...</span>
                 </div>
               </template>
-
               <template x-if="!isTrajectoryLoading && (!(Array.isArray(trajectoryData) ? trajectoryData : trajectoryData?.snapshots)?.length)">
-                <div class="py-10 text-center text-xs text-slate-400 font-mono">
-                  No snapshot history recorded yet for this pin.
-                </div>
+                <div class="py-8 text-center text-xs text-slate-600 dark:text-slate-400 font-mono">No snapshot history recorded yet.</div>
               </template>
-
-              <!-- N=1 Single Baseline Dot -->
               <template x-if="!isTrajectoryLoading && (Array.isArray(trajectoryData) ? trajectoryData : trajectoryData?.snapshots)?.length === 1">
-                <div class="text-center py-6 space-y-2">
-                  <div class="w-4 h-4 rounded-full bg-emerald-500 mx-auto shadow-md shadow-emerald-500/30"></div>
-                  <p class="text-xs font-bold text-slate-700 dark:text-slate-300 font-mono">Baseline Recorded</p>
-                  <p class="text-[11px] text-slate-400 font-mono">Growth plots will render on the next scheduled crawl cycle.</p>
+                <div class="text-center py-6 space-y-1">
+                  <p class="text-xs font-semibold text-slate-800 dark:text-slate-200 font-mono">Baseline Recorded</p>
+                  <p class="text-[11px] text-slate-600 dark:text-slate-400 font-mono">Trajectory curves render after the next sync cycle.</p>
                 </div>
               </template>
-
-              <!-- N >= 2 Dual-Axis Normalized SVG Chart -->
               <template x-if="!isTrajectoryLoading && (Array.isArray(trajectoryData) ? trajectoryData : trajectoryData?.snapshots)?.length >= 2">
                 <div class="w-full space-y-2">
-                  <div class="flex items-center justify-between text-[10px] font-mono px-1">
-                    <span class="text-rose-500 font-bold">● Saves (Red Scale: 0 to <span x-text="formatNumber(getTrajectoryDualSvg(Array.isArray(trajectoryData) ? trajectoryData : trajectoryData.snapshots, 600, 200).savesMax)"></span>)</span>
-                    <span class="text-blue-500 font-bold">● Repins (Blue Scale: 0 to <span x-text="formatNumber(getTrajectoryDualSvg(Array.isArray(trajectoryData) ? trajectoryData : trajectoryData.snapshots, 600, 200).repinsMax)"></span>)</span>
+                  <div class="flex items-center justify-between text-[10px] font-mono tabular-nums text-slate-600 dark:text-slate-400">
+                    <span>Saves max: <strong x-text="formatNumber(getTrajectoryDualSvg(Array.isArray(trajectoryData) ? trajectoryData : trajectoryData.snapshots, 600, 180).savesMax)"></strong></span>
+                    <span>Repins max: <strong x-text="formatNumber(getTrajectoryDualSvg(Array.isArray(trajectoryData) ? trajectoryData : trajectoryData.snapshots, 600, 180).repinsMax)"></strong></span>
                   </div>
-
-                  <svg class="w-full h-48 overflow-visible" viewBox="0 0 600 200" preserveAspectRatio="none">
-                    <defs>
-                      <linearGradient id="savesTrajectoryGrad" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="0%" stop-color="#f43f5e" stop-opacity="0.35"/>
-                        <stop offset="100%" stop-color="#f43f5e" stop-opacity="0.0"/>
-                      </linearGradient>
-                    </defs>
-
-                    <!-- Gridlines -->
-                    <line x1="0" y1="40" x2="600" y2="40" stroke="#334155" stroke-dasharray="3" stroke-width="0.8" opacity="0.3"/>
-                    <line x1="0" y1="100" x2="600" y2="100" stroke="#334155" stroke-dasharray="3" stroke-width="0.8" opacity="0.3"/>
-                    <line x1="0" y1="160" x2="600" y2="160" stroke="#334155" stroke-dasharray="3" stroke-width="0.8" opacity="0.3"/>
-
-                    <!-- Saves Area & Line (Red) -->
-                    <path :d="getTrajectoryDualSvg(Array.isArray(trajectoryData) ? trajectoryData : trajectoryData.snapshots, 600, 200).savesArea" fill="url(#savesTrajectoryGrad)"/>
-                    <path :d="getTrajectoryDualSvg(Array.isArray(trajectoryData) ? trajectoryData : trajectoryData.snapshots, 600, 200).savesLine" fill="none" stroke="#f43f5e" stroke-width="2.5" stroke-linecap="round"/>
-
-                    <!-- Repins Line (Blue) -->
-                    <path :d="getTrajectoryDualSvg(Array.isArray(trajectoryData) ? trajectoryData : trajectoryData.snapshots, 600, 200).repinsLine" fill="none" stroke="#3b82f6" stroke-width="2" stroke-linecap="round"/>
+                  <svg class="w-full h-44 overflow-visible text-slate-900 dark:text-slate-100" viewBox="0 0 600 180" preserveAspectRatio="none" role="img" aria-label="Pin saves and repins trajectory chart">
+                    <line x1="0" y1="45" x2="600" y2="45" stroke="#64748b" stroke-dasharray="3" stroke-width="0.7" opacity="0.3"/>
+                    <line x1="0" y1="90" x2="600" y2="90" stroke="#64748b" stroke-dasharray="3" stroke-width="0.7" opacity="0.3"/>
+                    <line x1="0" y1="135" x2="600" y2="135" stroke="#64748b" stroke-dasharray="3" stroke-width="0.7" opacity="0.3"/>
+                    <path :d="getTrajectoryDualSvg(Array.isArray(trajectoryData) ? trajectoryData : trajectoryData.snapshots, 600, 180).savesLine" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/>
+                    <path :d="getTrajectoryDualSvg(Array.isArray(trajectoryData) ? trajectoryData : trajectoryData.snapshots, 600, 180).repinsLine" fill="none" class="stroke-slate-500 dark:stroke-slate-400" stroke-width="2" stroke-dasharray="4 2" stroke-linecap="round"/>
                   </svg>
                 </div>
               </template>
-
             </div>
-
-            <!-- Historical Net Growth Summary Table (Image 2 Parity) -->
-            <template x-if="trajectoryData?.net_growth">
-              <div class="p-3 rounded-xl bg-white dark:bg-slate-900/40 border border-slate-200/80 dark:border-[#27272A]/80">
-                <div class="flex items-center justify-between text-xs font-mono">
-                  <span class="font-bold text-slate-700 dark:text-slate-300">Σ Total Net Growth:</span>
-                  <div class="flex items-center space-x-3 text-[11px]">
-                    <span :class="trajectoryData.net_growth.saves >= 0 ? 'text-rose-500 font-bold' : 'text-rose-400/80 font-bold'"
-                          x-text="(trajectoryData.net_growth.saves >= 0 ? '+' : '-') + formatNumber(Math.abs(trajectoryData.net_growth.saves)) + ' Saves'"></span>
-                    <span :class="trajectoryData.net_growth.repins >= 0 ? 'text-blue-500 font-bold' : 'text-blue-400/80 font-bold'"
-                          x-text="(trajectoryData.net_growth.repins >= 0 ? '+' : '-') + formatNumber(Math.abs(trajectoryData.net_growth.repins)) + ' Repins'"></span>
-                    <span class="text-slate-400" x-text="(trajectoryData.net_growth.comments >= 0 ? '+' : '-') + Math.abs(trajectoryData.net_growth.comments) + ' Comments'"></span>
-                    <span class="text-slate-400" x-text="(trajectoryData.net_growth.shares >= 0 ? '+' : '-') + Math.abs(trajectoryData.net_growth.shares) + ' Shares'"></span>
-                  </div>
-                </div>
-              </div>
-            </template>
-
           </div>
 
-          <!-- Bottom Visual Lens Launch -->
-          <div class="pt-2">
-            <button @click="openVisualLens(activeInspectorPin)"
-                    class="w-full py-3 rounded-2xl bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white text-xs font-black uppercase tracking-wider transition flex items-center justify-center space-x-2 shadow-md shadow-purple-950/20 cursor-pointer">
+          <!-- Visual Lens Launch -->
+          <div class="pt-1">
+            <button type="button" @click="openVisualLens(activeInspectorPin)"
+                    class="w-full py-2.5 rounded-xl bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white text-xs font-semibold transition flex items-center justify-center space-x-2 cursor-pointer">
               <i data-lucide="camera" class="w-4 h-4"></i>
-              <span>Launch Visual Similarity Lens (Scan Clones)</span>
+              <span>Open Visual Similarity Lens</span>
             </button>
           </div>
-
     `
   });
 
-  return `  <!-- PIN DEEP DOSSIER SLIDE-OVER INSPECTOR (Shared Drawer Component) -->
+  return `  <!-- PIN DEEP DOSSIER SLIDE-OVER INSPECTOR -->
   ${pinInspectorDrawerHtml}
 
-  <!-- Engine & Crawl Depth Settings Modal (Global Scope) -->
-  <div x-show="isSettingsModalOpen" x-cloak class="relative z-50" @keydown.escape.window="isSettingsModalOpen = false">
-    <div class="fixed inset-0 bg-slate-950/75 backdrop-blur-xs" @click="isSettingsModalOpen = false"></div>
-    <div class="fixed inset-0 flex items-center justify-center p-4">
-      <div class="w-full max-w-xl bg-white dark:bg-[#121215] border border-slate-200 dark:border-[#27272A] rounded-3xl p-6 shadow-2xl space-y-5 max-h-[90vh] overflow-y-auto" role="dialog" aria-modal="true" aria-label="Crawl Intelligence & Depth Settings">
-        
-        <!-- Header -->
-        <div class="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-[#27272A]">
-          <div class="flex items-center space-x-3">
-            <div class="w-9 h-9 rounded-2xl bg-rose-600 text-white flex items-center justify-center shadow-xs">
-              <i data-lucide="sliders" class="w-4 h-4"></i>
-            </div>
-            <div>
-              <h3 class="text-sm font-black text-slate-900 dark:text-white flex items-center space-x-2">
-                <span>Crawl Intelligence & Depth Settings</span>
-                <template x-if="settingsTargetKeyword">
-                  <span class="px-2 py-0.5 rounded-full text-[10px] font-mono bg-violet-500/10 text-violet-500 border border-violet-500/30" x-text="settingsTargetKeyword.keyword"></span>
-                </template>
-              </h3>
-              <p class="text-[11px] text-slate-400 mt-0.5">Configure SERP Harvest Horizon, Telemetry Mode, and Emerging Breakout Criteria</p>
-            </div>
-          </div>
-          <button @click="isSettingsModalOpen = false" class="p-1 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-400 transition cursor-pointer">
-            <i data-lucide="x" class="w-4 h-4"></i>
-          </button>
-        </div>
-
-        <!-- ========================================================================= -->
-        <!-- COMPACT 3-PART CRAWL INTELLIGENCE & DEPTH SETTINGS LAYOUT                -->
-        <!-- ========================================================================= -->
-
-        <!-- PART 1: Live SERP Harvest & Custom Quota -->
-        <div class="space-y-3.5 p-4 rounded-2xl border transition-colors"
-             :class="settingsEnableSerpHarvest ? 'bg-indigo-500/5 border-indigo-500/20' : 'bg-amber-500/5 border-amber-500/20'">
-          <div class="flex items-center justify-between gap-3">
-            <div>
-              <div class="flex items-center space-x-2">
-                <i data-lucide="search" class="w-4 h-4 text-indigo-500"></i>
-                <label class="text-xs font-black text-slate-900 dark:text-white uppercase font-mono tracking-wider">
-                  1. Live SERP Search Discovery (Stage 0/1 Ingestion)
-                </label>
-              </div>
-              <p class="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                Harvests fresh Pinterest search rankings. Toggle OFF to run in fast <b>Audit-Only Mode</b>.
-              </p>
-            </div>
-            <label class="relative inline-flex items-center cursor-pointer shrink-0">
-              <input type="checkbox" x-model="settingsEnableSerpHarvest" class="sr-only peer">
-              <div class="w-11 h-6 bg-slate-300 dark:bg-slate-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-rose-600"></div>
-            </label>
-          </div>
-
-          <!-- Synchronized Custom Quota & Presets (Visible when Harvest is ON) -->
-          <div x-show="settingsEnableSerpHarvest" class="space-y-3 pt-2.5 border-t border-slate-100 dark:border-[#27272A]">
-            <div class="flex items-center justify-between">
-              <span class="text-xs font-semibold text-slate-700 dark:text-slate-300">Live Search Harvest Quota (MAX_SERP_PINS)</span>
-              <span class="text-xs font-mono font-bold text-indigo-600 dark:text-indigo-400"
-                    x-text="settingsMaxSerpPins + ' Pins (' + Math.ceil(settingsMaxSerpPins / 25) + ' SERP Pages)'"></span>
-            </div>
-
-            <!-- 5 Quick Presets -->
-            <div class="grid grid-cols-5 gap-2">
-              <template x-for="q in [20, 50, 100, 250, 500]" :key="q">
-                <button type="button"
-                        @click="settingsMaxSerpPins = q; settingsMaxPins = q; settingsCrawlPages = Math.ceil(q / 25)"
-                        class="px-2 py-1.5 rounded-xl text-xs font-mono font-bold border text-center transition cursor-pointer"
-                        :class="settingsMaxSerpPins === q
-                          ? 'bg-rose-600 text-white border-rose-600 shadow-xs'
-                          : 'bg-white dark:bg-[#18181B] text-slate-700 dark:text-[#A1A1AA] hover:text-slate-900 dark:hover:text-[#FAFAFA] border-slate-200 dark:border-[#27272A] hover:border-slate-300'">
-                  <span x-text="q + ' pins'"></span>
-                </button>
-              </template>
-            </div>
-
-            <!-- Free Numeric Input & Synchronized Range Slider -->
-            <div class="flex items-center gap-3 pt-1">
-              <input type="range" min="10" max="2000" step="5"
-                     x-model.number="settingsMaxSerpPins"
-                     @input="settingsMaxPins = settingsMaxSerpPins; settingsCrawlPages = Math.ceil(settingsMaxSerpPins / 25)"
-                     class="flex-1 h-2 bg-slate-200 dark:bg-slate-800 rounded-lg appearance-none cursor-pointer accent-indigo-600">
-              <div class="flex items-center gap-1.5 shrink-0">
-                <input type="number" min="10" max="2000" step="5"
-                       x-model.number="settingsMaxSerpPins"
-                       @input="settingsMaxPins = settingsMaxSerpPins; settingsCrawlPages = Math.ceil(settingsMaxSerpPins / 25)"
-                       class="w-20 px-2.5 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-[#27272A] text-xs font-bold font-mono text-slate-900 dark:text-white text-right focus:outline-none focus:ring-1 focus:ring-indigo-500">
-                <span class="text-xs font-mono text-slate-400">pins</span>
-              </div>
-            </div>
-          </div>
-
-          <!-- Audit-Only Mode Notice -->
-          <div x-show="!settingsEnableSerpHarvest" class="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/20 text-xs text-amber-700 dark:text-amber-300 flex items-start space-x-2">
-            <i data-lucide="zap" class="w-4 h-4 shrink-0 mt-0.5 text-amber-500"></i>
-            <div>
-              <span class="font-bold">Audit-Only Mode Active:</span> Live Pinterest search will be bypassed entirely. Crawlers will skip Stage 0/1 SERP scraping and immediately proceed to deep closeup telemetry and velocity measurement on stored catalog & vault pins.
-            </div>
-          </div>
-        </div>
-
-        <!-- PART 2: Catalog Scope & Inspection Cap -->
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5 p-4 rounded-2xl border border-slate-200 dark:border-[#27272A] bg-white dark:bg-slate-900/40">
-          <!-- Left: Crawl Scope -->
-          <div class="flex flex-col gap-1.5">
-            <label class="text-xs font-black text-slate-900 dark:text-white uppercase font-mono tracking-wider">
-              2. Crawl Scope
-            </label>
-            <select x-model="settingsCrawlScope"
-                    class="w-full text-xs rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-[#27272A] px-3 py-2 text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-1 focus:ring-indigo-500 font-medium">
-              <option value="all_pins">Unified Full Catalog (Active + Vault Archive)</option>
-              <option value="active_serp">Active SERP Only (Top 100 Organic Only)</option>
-            </select>
-            <p class="text-[10px] text-slate-400 mt-0.5">Defines whether displaced historical pins are audited alongside active rankings.</p>
-          </div>
-
-          <!-- Right: Inspection Cap -->
-          <div class="flex flex-col gap-1.5">
-            <div class="flex items-center justify-between">
-              <label class="text-xs font-black text-slate-900 dark:text-white uppercase font-mono tracking-wider">
-                Inspection Cap
-              </label>
-              <span class="text-[10px] text-slate-400 font-mono" x-text="settingsMaxCatalogInspect === 0 ? 'Unlimited' : settingsMaxCatalogInspect + ' pins'"></span>
-            </div>
-            <div class="flex items-center gap-2">
-              <input type="number" min="0" max="10000" step="50" x-model.number="settingsMaxCatalogInspect"
-                     placeholder="0 = Unlimited"
-                     class="flex-1 text-xs rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-[#27272A] px-3 py-2 text-slate-800 dark:text-slate-200 font-mono focus:outline-none focus:ring-1 focus:ring-indigo-500 font-semibold">
-              <button type="button" @click="settingsMaxCatalogInspect = 0"
-                      class="px-2.5 py-2 rounded-xl text-xs font-mono font-semibold border transition cursor-pointer"
-                      :class="settingsMaxCatalogInspect === 0 ? 'bg-violet-600 text-white border-violet-600' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'">
-                All (0)
-              </button>
-            </div>
-            <p class="text-[10px] text-slate-400 mt-0.5">Maximum catalog pins receiving closeup saves velocity telemetry.</p>
-          </div>
-        </div>
-
-        <!-- PART 3: Collapsible Advanced Rules (<details>) -->
-        <details class="group rounded-2xl border border-slate-200 dark:border-[#27272A] bg-slate-50/50 dark:bg-slate-900/40 overflow-hidden">
-          <summary class="flex items-center justify-between p-3.5 cursor-pointer text-xs font-bold text-slate-700 dark:text-slate-300 select-none hover:bg-slate-100/60 dark:hover:bg-slate-800/50 transition">
-            <div class="flex items-center space-x-2">
-              <i data-lucide="sliders-horizontal" class="w-4 h-4 text-violet-500"></i>
-              <span>3. Advanced Telemetry, Breakout & Filtration Rules</span>
-            </div>
-            <i data-lucide="chevron-down" class="w-4 h-4 text-slate-400 group-open:rotate-180 transition-transform duration-200"></i>
-          </summary>
-
-          <div class="p-4 pt-1 space-y-4 border-t border-slate-200/60 dark:border-[#27272A]/60">
-            <!-- Telemetry Mode -->
-            <div class="space-y-1.5">
-              <label class="text-[11px] font-bold text-slate-700 dark:text-slate-300 uppercase font-mono">Inspection & Telemetry Mode</label>
-              <div class="grid grid-cols-2 gap-2">
-                <label class="flex items-start space-x-2.5 p-2.5 rounded-xl border cursor-pointer transition text-xs"
-                       :class="settingsInspectionMode === 'full_catalog' ? 'bg-violet-500/10 border-violet-500/40 text-violet-700 dark:text-violet-300 font-semibold' : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-[#27272A] text-slate-700 dark:text-slate-300'">
-                  <input type="radio" value="full_catalog" x-model="settingsInspectionMode" class="mt-0.5 text-violet-600">
-                  <span>Full Catalog Deep Scan</span>
-                </label>
-                <label class="flex items-start space-x-2.5 p-2.5 rounded-xl border cursor-pointer transition text-xs"
-                       :class="settingsInspectionMode === 'smart_breakout' ? 'bg-emerald-500/10 border-emerald-500/40 text-emerald-700 dark:text-emerald-300 font-semibold' : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-[#27272A] text-slate-700 dark:text-slate-300'">
-                  <input type="radio" value="smart_breakout" x-model="settingsInspectionMode" class="mt-0.5 text-emerald-600">
-                  <span>Smart Breakout Filter</span>
-                </label>
-              </div>
-            </div>
-
-            <!-- Breakout Opportunity Predictor -->
-            <div class="space-y-1.5">
-              <label class="text-[11px] font-bold text-slate-700 dark:text-slate-300 uppercase font-mono">Breakout Predictor Criteria</label>
-              <div class="grid grid-cols-2 gap-3">
-                <div>
-                  <label class="text-[10px] text-slate-400 font-mono block mb-1">Max Pin Age (Days)</label>
-                  <input type="number" min="3" max="60" x-model.number="settingsMaxPinAgeDays"
-                         class="w-full px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-[#27272A] text-xs font-semibold text-slate-900 dark:text-white">
-                </div>
-                <div>
-                  <label class="text-[10px] text-slate-400 font-mono block mb-1">Min Daily Velocity (Saves/Day)</label>
-                  <input type="number" min="0.5" max="50" step="0.5" x-model.number="settingsMinVelocity"
-                         class="w-full px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-[#27272A] text-xs font-semibold text-slate-900 dark:text-white">
-                </div>
-              </div>
-            </div>
-
-            <!-- Filtration & Quality Exclusions -->
-            <div class="space-y-2">
-              <label class="text-[11px] font-bold text-slate-700 dark:text-slate-300 uppercase font-mono">Data Quality & Filtration</label>
-              <div class="space-y-1.5">
-                <label class="flex items-center justify-between p-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-[#27272A] cursor-pointer text-xs">
-                  <span class="text-slate-700 dark:text-slate-300 font-medium">Exclude Promoted & Sponsored Ads</span>
-                  <input type="checkbox" x-model="settingsExcludePromoted" class="w-4 h-4 text-violet-600 rounded accent-violet-600">
-                </label>
-                <label class="flex items-center justify-between p-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-[#27272A] cursor-pointer text-xs">
-                  <span class="text-slate-700 dark:text-slate-300 font-medium">Exclude Boards & Suggestion Cards</span>
-                  <input type="checkbox" x-model="settingsExcludeBoardsAndSuggestions" class="w-4 h-4 text-violet-600 rounded accent-violet-600">
-                </label>
-                <label class="flex items-center justify-between p-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-[#27272A] cursor-pointer text-xs">
-                  <span class="text-slate-700 dark:text-slate-300 font-medium">Exclude Ignored / Tombstoned Pins</span>
-                  <input type="checkbox" x-model="settingsExcludeIgnoredPins" class="w-4 h-4 text-violet-600 rounded accent-violet-600">
-                </label>
-              </div>
-            </div>
-
-          </div>
-        </details>
-
-        <!-- Scope Target Selection (Prominent outside Advanced <details>) -->
-        <div class="p-3 rounded-2xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-[#27272A] flex items-center justify-between gap-3 text-xs">
-          <div>
-            <div class="text-slate-800 dark:text-slate-200 font-bold"
-                 x-text="settingsTargetKeyword ? 'Also apply to all keywords in this workspace' : 'Apply to all existing keywords in this workspace'"></div>
-            <div class="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5"
-                 x-text="settingsApplyGlobal ? 'Updates tracked keywords in this workspace & moves excess ranks to Vault' : (settingsTargetKeyword ? 'Applies only to &quot;' + settingsTargetKeyword.keyword + '&quot;' : 'Saves default for future crawls in this workspace without overwriting existing keywords')"></div>
-          </div>
-          <label class="relative inline-flex items-center cursor-pointer shrink-0">
-            <input type="checkbox" x-model="settingsApplyGlobal" aria-label="Apply settings to all existing keywords in this workspace" class="sr-only peer">
-            <div class="w-9 h-5 bg-slate-300 dark:bg-slate-700 peer-focus-visible:outline-none peer-focus-visible:ring-2 peer-focus-visible:ring-emerald-500 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-emerald-600"></div>
-          </label>
-        </div>
-
-        <!-- Footer Actions -->
-        <div class="flex items-center justify-end space-x-2 pt-2">
-          <button type="button" @click="isSettingsModalOpen = false" class="px-4 py-2 rounded-xl text-xs font-bold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 transition cursor-pointer">
-            Cancel
-          </button>
-          <button type="button" @click="saveSettings()" :disabled="settingsLoading"
-                  class="px-5 py-2.5 rounded-xl text-xs font-bold bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 text-white flex items-center space-x-1.5 shadow-md shadow-indigo-950/20 active:scale-95 disabled:opacity-50 cursor-pointer">
-            <i data-lucide="check" class="w-3.5 h-3.5" :class="settingsLoading ? 'animate-spin' : ''"></i>
-            <span x-text="settingsLoading ? 'Saving...' : 'Save & Apply Settings'"></span>
-          </button>
-        </div>
-      </div>
-    </div>
-  </div>
-
-  <!-- VISUAL SIMILARITY LENS MODAL (v3_visual_search) -->
-  <div x-show="isVisualLensModalOpen" x-cloak
-       x-transition:enter="transition ease-out duration-300"
-       x-transition:enter-start="opacity-0"
-       x-transition:enter-end="opacity-100"
-       x-transition:leave="transition ease-in duration-200"
-       x-transition:leave-start="opacity-100"
-       x-transition:leave-end="opacity-0"
-       @keydown.escape.window="closeVisualLens()"
-       class="fixed inset-0 z-50 overflow-y-auto bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-4">
-    
-    <div @click.away="closeVisualLens()"
-         class="bg-white dark:bg-[#121215] border border-slate-200 dark:border-[#27272A] rounded-3xl shadow-2xl w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden transition-all" role="dialog" aria-modal="true" aria-label="Pinterest Visual Similarity Lens">
-      
-        <!-- Modal Header -->
-        <div class="p-5 border-b border-slate-200 dark:border-[#27272A] flex items-center justify-between bg-slate-50/50 dark:bg-slate-900/40">
-        <div class="flex items-center space-x-3">
-          <div class="w-10 h-10 rounded-2xl bg-rose-600 text-white flex items-center justify-center shadow-xs shrink-0">
-            <i data-lucide="camera" class="w-5 h-5"></i>
-          </div>
-          <div>
-            <div class="flex items-center space-x-2">
-              <h3 class="text-base font-black text-slate-900 dark:text-white">Pinterest Visual Similarity Lens</h3>
-              <span class="px-2 py-0.5 text-[10px] font-mono tabular-nums font-bold uppercase rounded-full bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20">v3_visual_search</span>
-            </div>
-            <p class="text-[11px] text-slate-500 dark:text-slate-400">Reverse-engineers visual duplicates, competitor clones, and high-velocity templates</p>
-          </div>
-        </div>
-        
-        <button @click="closeVisualLens()" class="p-2 rounded-xl text-slate-400 hover:text-slate-600 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition">
-          <i data-lucide="x" class="w-5 h-5"></i>
-        </button>
-      </div>
-
-      <!-- Seed Pin Context -->
-      <template x-if="visualLensPin">
-        <div class="p-4 bg-purple-500/5 border-b border-slate-200 dark:border-[#27272A]/80 flex items-center justify-between gap-4">
-          <div class="flex items-center space-x-3 min-w-0">
-            <template x-if="visualLensPin.image_url">
-              <img :src="visualLensPin.image_url" class="w-10 h-14 rounded-lg object-cover border border-slate-200 dark:border-slate-700 shrink-0 shadow-xs">
-            </template>
-            <div class="min-w-0">
-              <div class="flex items-center space-x-2">
-                <span class="text-[10px] font-bold uppercase tracking-wider text-purple-600 dark:text-purple-400 font-mono">Target Seed Pin</span>
-                <span class="text-[10px] text-slate-400 font-mono" x-text="'ID: ' + visualLensPin.pin_id"></span>
-              </div>
-              <h4 class="text-xs font-bold text-slate-900 dark:text-white truncate pt-0.5" x-text="visualLensPin.title || 'Untitled Pin'"></h4>
-              <div class="flex items-center space-x-2 text-[10px] text-slate-500 font-mono">
-                <span x-text="visualLensPin.domain || 'Direct Pin'"></span>
-                <span>•</span>
-                <span x-text="formatNumber(visualLensPin.save_count) + ' saves'"></span>
-              </div>
-            </div>
-          </div>
-
-          <a :href="'https://www.pinterest.com/pin/' + visualLensPin.pin_id + '/'" target="_blank" rel="noopener noreferrer"
-             class="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold transition flex items-center space-x-1.5 shadow-xs active:scale-95 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500">
-            <span>View Seed Pin</span>
-            <i data-lucide="external-link" class="w-3 h-3"></i>
-          </a>
-        </div>
-      </template>
-
-      <!-- Modal Body -->
-      <div class="p-5 flex-1 overflow-y-auto space-y-4">
-        
-        <template x-if="isVisualLensLoading">
-          <div class="py-12 text-center space-y-3">
-            <div class="w-10 h-10 rounded-2xl bg-emerald-500/10 text-emerald-500 mx-auto flex items-center justify-center">
-              <i data-lucide="loader-2" class="w-5 h-5 animate-spin"></i>
-            </div>
-            <p class="text-xs font-semibold text-slate-600 dark:text-slate-300">Scanning Pinterest visual graph for candidate clones...</p>
-            <p class="text-[11px] text-slate-400 font-mono">Analyzing visual embeddings and domain parity</p>
-          </div>
-        </template>
-
-        <template x-if="!isVisualLensLoading && visualLensError">
-          <div class="p-6 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-center space-y-2">
-            <i data-lucide="alert-triangle" class="w-6 h-6 text-rose-500 mx-auto"></i>
-            <p class="text-xs font-bold text-rose-600 dark:text-rose-400" x-text="visualLensError"></p>
-            <button @click="openVisualLens(visualLensPin)" class="px-3 py-1.5 rounded-xl bg-rose-500 text-white text-xs font-bold hover:bg-rose-600 transition">
-              Retry Visual Search
-            </button>
-          </div>
-        </template>
-
-        <template x-if="!isVisualLensLoading && !visualLensError && visualLensResults.length === 0">
-          <div class="py-12 text-center space-y-2">
-            <i data-lucide="search-x" class="w-8 h-8 text-slate-400 mx-auto"></i>
-            <p class="text-xs font-bold text-slate-700 dark:text-slate-300">No Direct Visual Clones Found</p>
-            <p class="text-[11px] text-slate-500">This pin appears visually unique with no duplicate template matches detected in the top clusters.</p>
-          </div>
-        </template>
-
-        <template x-if="!isVisualLensLoading && !visualLensError && visualLensResults.length > 0">
-          <div class="space-y-3">
-            <div class="flex items-center justify-between text-xs text-slate-500 pb-2 border-b border-slate-100 dark:border-[#27272A]">
-              <span class="font-bold text-slate-700 dark:text-slate-300" x-text="visualLensResults.length + ' Visual Matches Discovered'"></span>
-              <span class="text-[11px] font-mono">Ranked by Visual Proximity</span>
-            </div>
-
-            <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
-              <template x-for="match in visualLensResults" :key="match.pin_id">
-                <div class="p-3.5 rounded-2xl border transition flex items-start space-x-3.5"
-                     :class="match.similarity_type === 'DOMAIN_CLONE' ? 'bg-rose-500/5 border-rose-500/30 dark:bg-rose-950/15' : 'bg-slate-50/80 dark:bg-slate-900/40 border-slate-200 dark:border-[#27272A]'">
-                  <template x-if="match.image_url">
-                    <img :src="match.image_url" class="w-14 h-20 rounded-xl object-cover border border-slate-200 dark:border-slate-700 shrink-0 shadow-sm hover:scale-105 transition">
-                  </template>
-                  <div class="min-w-0 flex-1 space-y-1.5">
-                    <div class="flex items-center justify-between gap-1">
-                      <span class="px-2 py-0.5 rounded text-[9px] font-bold uppercase tracking-wider"
-                            :class="match.similarity_type === 'DOMAIN_CLONE' ? 'bg-rose-500/20 text-rose-600 dark:text-rose-400 border border-rose-500/40' : (match.similarity_type === 'TEMPLATE_CLONE' ? 'bg-amber-500/20 text-amber-600 dark:text-amber-400 border border-amber-500/40' : 'bg-cyan-500/20 text-cyan-600 dark:text-cyan-400 border border-cyan-500/40')"
-                            x-text="match.similarity_badge || match.similarity_type"></span>
-                      <span class="text-[10px] font-mono font-bold text-slate-700 dark:text-slate-300" x-text="formatNumber(match.save_count) + ' saves'"></span>
-                    </div>
-
-                    <a :href="'https://www.pinterest.com/pin/' + match.pin_id + '/'" target="_blank" rel="noopener noreferrer"
-                       class="text-xs font-bold text-slate-900 dark:text-white hover:text-emerald-500 line-clamp-2 block"
-                       x-text="match.title || 'Untitled Pin'"></a>
-
-                    <div class="flex items-center justify-between text-[11px] pt-1">
-                      <template x-if="match.domain">
-                        <span class="text-[10px] font-mono text-slate-500 truncate max-w-[130px]" x-text="match.domain"></span>
-                      </template>
-                      <a :href="'https://www.pinterest.com/pin/' + match.pin_id + '/'" target="_blank" rel="noopener noreferrer"
-                         class="p-1 rounded hover:bg-slate-200 dark:hover:bg-slate-800 text-slate-400 hover:text-slate-600 dark:hover:text-white ml-auto">
-                        <i data-lucide="external-link" class="w-3.5 h-3.5"></i>
-                      </a>
-                    </div>
-                  </div>
-                </div>
-              </template>
-            </div>
-          </div>
-        </template>
-
-      </div>
-
-      <div class="p-4 border-t border-slate-200 dark:border-[#27272A] bg-slate-50/50 dark:bg-slate-900/40 flex items-center justify-between">
-        <span class="text-[11px] text-slate-500 font-mono">Pinterest Reverse Visual Lens Discovery</span>
-        <button @click="closeVisualLens()" class="px-4 py-2 rounded-xl text-xs font-bold bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 transition">
-          Close Lens
-        </button>
-      </div>
-
-    </div>
-  </div>
-
-  <!-- MODAL: CREATE / EDIT CAMPAIGN FOLDER -->
-  <div x-show="isCreateFolderModalOpen" x-cloak class="fixed inset-0 z-50 flex items-center justify-center p-4" @keydown.escape.window="isCreateFolderModalOpen = false">
-    <div x-show="isCreateFolderModalOpen"
-         x-transition:enter="transition-opacity ease-linear duration-200"
-         x-transition:enter-start="opacity-0"
-         x-transition:enter-end="opacity-100"
-         x-transition:leave="transition-opacity ease-linear duration-200"
-         x-transition:leave-start="opacity-100"
-         x-transition:leave-end="opacity-0"
-         @click="isCreateFolderModalOpen = false"
-         class="fixed inset-0 bg-slate-950/70 backdrop-blur-xs"></div>
-
-    <div x-show="isCreateFolderModalOpen"
-         x-transition:enter="transition ease-out duration-200"
-         x-transition:enter-start="opacity-0 scale-95"
-         x-transition:enter-end="opacity-100 scale-100"
-         x-transition:leave="transition ease-in duration-150"
-         x-transition:leave-start="opacity-100 scale-100"
-         x-transition:leave-end="opacity-0 scale-95"
-         class="relative w-full max-w-md bg-white dark:bg-[#121215] border border-slate-200 dark:border-[#27272A] rounded-3xl shadow-2xl p-6 space-y-4 z-10" role="dialog" aria-modal="true" aria-label="Create Campaign Folder">
-      
-      <div class="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-[#27272A]">
-        <div class="flex items-center space-x-2">
-          <i data-lucide="folder-plus" class="w-4 h-4 text-rose-500"></i>
-          <h3 class="text-sm font-black text-slate-900 dark:text-white">Create Campaign Folder</h3>
-        </div>
-        <button @click="isCreateFolderModalOpen = false" class="p-1 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-white">
-          <i data-lucide="x" class="w-4 h-4"></i>
-        </button>
-      </div>
-
-      <div class="space-y-3 text-xs">
-        <div>
-          <label class="block font-bold text-slate-700 dark:text-slate-300 mb-1">Folder Name *</label>
-          <input type="text" x-model="newFolder.name" placeholder="e.g. Autumn Casseroles & Dinners"
-                 class="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-[#27272A] text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-pink-500/40">
-        </div>
-
-        <div>
-          <label class="block font-bold text-slate-700 dark:text-slate-300 mb-1">Description (Optional)</label>
-          <textarea x-model="newFolder.description" rows="2" placeholder="Campaign niche focus, monetization angle or content objective..."
-                    class="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-[#27272A] text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-pink-500/40"></textarea>
-        </div>
-
-        <div>
-          <label class="block font-bold text-slate-700 dark:text-slate-300 mb-1.5">Color Tag</label>
-          <div class="flex items-center space-x-2">
-            <template x-for="c in ['#ec4899', '#8b5cf6', '#3b82f6', '#06b6d4', '#10b981', '#f59e0b', '#f43f5e']" :key="c">
-              <button type="button" @click="newFolder.color = c"
-                      class="w-6 h-6 rounded-full transition transform hover:scale-110 flex items-center justify-center cursor-pointer border"
-                      :class="newFolder.color === c ? 'ring-2 ring-offset-2 ring-pink-500 dark:ring-offset-[#0c1322] border-white' : 'border-transparent'"
-                      :style="'background-color: ' + safeColor(c, '#ec4899')">
-                <span x-show="newFolder.color === c" class="inline-flex items-center justify-center"><i data-lucide="check" class="w-3 h-3 text-white"></i></span>
-              </button>
-            </template>
-          </div>
-        </div>
-      </div>
-
-      <div class="flex items-center justify-end space-x-2 pt-2 border-t border-slate-100 dark:border-[#27272A]">
-        <button @click="isCreateFolderModalOpen = false"
-                class="px-4 py-2 rounded-xl text-xs font-bold text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 transition">
-          Cancel
-        </button>
-        <button @click="saveNewCampaignFolder()"
-                :disabled="!newFolder.name?.trim()"
-                class="px-4 py-2 rounded-xl text-xs font-bold uppercase tracking-wider bg-rose-600 hover:bg-rose-500 text-white transition shadow-xs disabled:opacity-50 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500">
-          Create Folder
-        </button>
-      </div>
-
-    </div>
-  </div>
+${getKeywordsLensAndFolderModalsHtml()}
 `;
 }

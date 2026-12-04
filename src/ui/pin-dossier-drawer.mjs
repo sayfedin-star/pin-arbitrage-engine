@@ -1,18 +1,11 @@
 /**
  * src/ui/pin-dossier-drawer.mjs
  *
- * Shared Slide-Over Pin Dossier Drawer Component (SSOT)
- * Serves both Dashboard (Candidate Pin Deep-Inspection & Pixie Centroid Dossiers)
- * and Keywords Studio (Pin Deep Dossier Inspector).
+ * Shared Calm Slate Monochrome Slide-Over Pin Dossier Drawer Component.
+ * Uses neutral Tailwind Slate surfaces, `bg-slate-950/60` backdrop, and
+ * routes text decoding through `window.PAE.decodeHtmlEntities()`.
  */
 
-/**
- * Renders a standardized sticky drawer header bar with optional icon, title/subtitle,
- * badges, toolbar actions, and an accessible close button.
- *
- * @param {object} opts
- * @returns {string}
- */
 export function renderPinDossierHeader(opts = {}) {
   const {
     iconHtml = '',
@@ -22,7 +15,7 @@ export function renderPinDossierHeader(opts = {}) {
     actionsHtml = '',
     closeExpr = '',
     closeLabel = 'Close drawer',
-    wrapperClass = 'p-4 sm:p-5 border-b border-slate-200 dark:border-[#27272A] flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-slate-50/60 dark:bg-[#18181B]/50 shrink-0'
+    wrapperClass = 'p-4 sm:p-5 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-slate-50/80 dark:bg-slate-950/60 shrink-0'
   } = opts;
 
   const hasSubtitle = Boolean(subtitleHtml);
@@ -41,8 +34,8 @@ export function renderPinDossierHeader(opts = {}) {
 
   const closeButtonHtml = closeExpr
     ? `<button type="button" @click="${closeExpr}" aria-label="${closeLabel}" title="${closeLabel}"
-                    class="p-1.5 rounded-lg hover:bg-slate-200/70 dark:hover:bg-slate-800 text-slate-400 hover:text-slate-700 dark:hover:text-white transition cursor-pointer shrink-0">
-              <i data-lucide="x" class="w-4 h-4"></i>
+                    class="p-1.5 rounded-lg hover:bg-slate-200/70 dark:hover:bg-slate-800 text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 transition cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">
+              <i data-lucide="x" class="w-4 h-4" aria-hidden="true"></i>
             </button>`
     : '';
 
@@ -58,48 +51,44 @@ export function renderPinDossierHeader(opts = {}) {
         </div>`;
 }
 
-/**
- * Renders a copyable intelligence text block (e.g. SEO Alt Text, Close-up Description,
- * OCR Extraction, Midjourney Prompt, Dual JSON-LD Schema).
- *
- * @param {object} opts
- * @returns {string}
- */
 export function renderPinDossierTextBlock(opts = {}) {
   const {
     title = '',
     badgeText = '',
-    badgeClass = 'bg-slate-500/15 text-slate-600 dark:text-slate-400',
+    badgeClass = 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700',
     iconName = 'file-text',
-    iconClass = 'w-4 h-4 text-slate-500',
+    iconClass = 'w-4 h-4 text-slate-500 dark:text-slate-400',
     copyExpr = '',
     copyButtonLabel = 'Copy',
     copyButtonLabelExpr = '',
-    copyButtonClass = 'px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-[10px] font-bold transition flex items-center space-x-1 cursor-pointer',
+    copyButtonClass = 'px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-[10px] font-semibold transition flex items-center space-x-1 cursor-pointer',
     bodyTextExpr = '',
-    bodyClass = 'text-xs text-slate-800 dark:text-slate-200 leading-relaxed font-sans bg-white dark:bg-slate-900/60 p-3 rounded-xl border border-slate-200/80 dark:border-[#27272A]/80',
+    bodyClass = 'text-xs text-slate-800 dark:text-slate-200 leading-relaxed font-sans bg-white dark:bg-slate-950 p-3 rounded-xl border border-slate-200 dark:border-slate-800',
     bodyHtml = '',
-    containerClass = 'p-4 rounded-2xl bg-slate-100/90 dark:bg-[#070d18] border border-slate-200 dark:border-[#27272A] space-y-2'
+    containerClass = 'p-4 rounded-2xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-2'
   } = opts;
 
   const badgeHtml = badgeText
-    ? `<span class="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold ${badgeClass}">${badgeText}</span>`
+    ? `<span class="px-1.5 py-0.5 rounded text-[9px] font-mono font-semibold ${badgeClass}">${badgeText}</span>`
     : '';
 
   const copyHtml = copyExpr
     ? `<button type="button" @click="${copyExpr}" class="${copyButtonClass}">
-              <i data-lucide="copy" class="w-3 h-3"></i>
+              <i data-lucide="copy" class="w-3 h-3" aria-hidden="true"></i>
               ${copyButtonLabelExpr ? `<span x-text="${copyButtonLabelExpr}"></span>` : `<span>${copyButtonLabel}</span>`}
             </button>`
     : '';
 
-  const resolvedBodyHtml = bodyHtml || `<p class="${bodyClass}" x-text="${bodyTextExpr}"></p>`;
+  const decodedTextExpr = bodyTextExpr
+    ? `(typeof window !== 'undefined' && window.PAE && typeof window.PAE.decodeHtmlEntities === 'function' ? window.PAE.decodeHtmlEntities(${bodyTextExpr}) : (${bodyTextExpr} || ''))`
+    : "''";
+  const resolvedBodyHtml = bodyHtml || `<p class="${bodyClass}" x-text="${decodedTextExpr}"></p>`;
 
   return `<div class="${containerClass}">
             <div class="flex items-center justify-between gap-2">
               <div class="flex items-center space-x-1.5 min-w-0">
-                <i data-lucide="${iconName}" class="${iconClass} shrink-0"></i>
-                <h4 class="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 font-mono truncate">${title}</h4>
+                <i data-lucide="${iconName}" class="${iconClass} shrink-0" aria-hidden="true"></i>
+                <h4 class="text-xs font-semibold uppercase tracking-wider text-slate-700 dark:text-slate-300 font-mono truncate">${title}</h4>
                 ${badgeHtml}
               </div>
               ${copyHtml}
@@ -108,24 +97,18 @@ export function renderPinDossierTextBlock(opts = {}) {
           </div>`;
 }
 
-/**
- * Renders a responsive KPI metric grid for slide-over dossiers with tabular numerals.
- *
- * @param {object} opts
- * @returns {string}
- */
 export function renderPinDossierKpiGrid(opts = {}) {
   const {
     title = '',
     items = [],
     gridClass = 'grid grid-cols-3 sm:grid-cols-6 gap-2',
-    cardClass = 'p-3 rounded-2xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-[#27272A] text-center space-y-0.5'
+    cardClass = 'p-3 rounded-2xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-center space-y-0.5'
   } = opts;
 
   const cardsHtml = items.map((item) => {
-    const valueClass = item.valueClass || 'text-sm sm:text-base font-black text-slate-900 dark:text-white font-mono tabular-nums block';
+    const valueClass = item.valueClass || 'text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100 font-mono tabular-nums block';
     return `<div class="${cardClass}">
-                <span class="text-[10px] font-bold text-slate-400 block">${item.label}</span>
+                <span class="text-[10px] font-semibold text-slate-500 dark:text-slate-400 block">${item.label}</span>
                 <span class="${valueClass}" x-text="${item.valueExpr}"></span>
                 ${item.extraHtml || ''}
               </div>`;
@@ -138,28 +121,21 @@ export function renderPinDossierKpiGrid(opts = {}) {
   }
 
   return `<div class="space-y-2">
-            <h4 class="text-xs font-bold uppercase tracking-wider text-slate-400 font-mono">${title}</h4>
+            <h4 class="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 font-mono">${title}</h4>
             <div class="${gridClass}">
               ${cardsHtml}
             </div>
           </div>`;
 }
 
-/**
- * Renders the unified slide-over Pin Dossier Drawer shell (backdrop, ESC binding,
- * slide-in panel transitions, sticky header slot, and scrollable body slot).
- *
- * @param {object} opts
- * @returns {string}
- */
 export function renderPinDossierDrawer(opts = {}) {
   const {
     showExpr = 'isPinDrawerOpen',
     closeExpr = 'closePinInspector()',
     ariaLabel = 'Pin Deep Dossier',
     overlayClass = 'relative z-50',
-    backdropClass = 'fixed inset-0 bg-slate-950/70 backdrop-blur-xs',
-    panelClass = 'w-screen max-w-xl md:max-w-2xl bg-white dark:bg-[#121215] border-l border-slate-200 dark:border-[#27272A] shadow-2xl flex flex-col h-full overflow-hidden',
+    backdropClass = 'fixed inset-0 bg-slate-950/60 backdrop-blur-xs',
+    panelClass = 'w-screen max-w-xl md:max-w-2xl bg-white dark:bg-slate-900 border-l border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col h-full overflow-hidden',
     bodyClass = 'flex-1 overflow-y-auto p-5 sm:p-6 space-y-6',
     useTransitions = true,
     headerHtml = '',

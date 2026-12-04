@@ -5,11 +5,11 @@
  * - Single-pass HTML entity decoder (`decodeHtmlEntities`)
  * - Canonical Pinterest creation method normalizer (`normalizeCanonicalCreationMethod`)
  * - Pinterest username & reserved path normalization (`normalizePinterestUsername`, `RESERVED_PINTEREST_PATHS`)
- * - Dead zero/one creator predicate (`isDeadZeroOrOneCreator`, `PROTECTED_CREATOR_ACCOUNT_TYPES`)
+ * - Dead zero/one creator predicate (`isDeadZeroOrOneCreator`)
  * - 3-tier Pin Qualification Rules SSOT (`resolveQualificationRules`, `qualifyPin`, `isPinQualified`)
  */
 
-const HTML_NAMED_ENTITIES = Object.freeze({
+const HTML_NAMED_ENTITIES = Object.freeze(Object.assign(Object.create(null), {
   amp: '&',
   lt: '<',
   gt: '>',
@@ -26,16 +26,25 @@ const HTML_NAMED_ENTITIES = Object.freeze({
   copy: '\u00A9',
   reg: '\u00AE',
   trade: '\u2122'
-});
+}));
+
+/**
+ * Safe primitive-to-string coercion that never throws TypeError on hostile objects
+ * (`{ toString: 1, valueOf: 1 }`, throwing `Symbol.toPrimitive`) and never emits `"[object Object]"`.
+ */
+export function toSafePrimitiveString(value) {
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number' || typeof value === 'boolean' || typeof value === 'bigint') return String(value);
+  return '';
+}
 
 /**
  * Single-pass, safe HTML entity decoder (never double-decodes `&amp;lt;`).
  * Supports decimal/hex numeric entities with strict Unicode scalar bounds and common named entities.
  */
 export function decodeHtmlEntities(value) {
-  if (value === null || value === undefined) return '';
-  const str = typeof value === 'string' ? value : String(value);
-  if (!str.includes('&')) return str;
+  const str = toSafePrimitiveString(value);
+  if (!str || !str.includes('&')) return str;
   return str.replace(/&(?:#(\d+)|#x([0-9a-fA-F]+)|([a-zA-Z]+));/g, (match, dec, hex, named) => {
     if (dec !== undefined) {
       const cp = Number.parseInt(dec, 10);
@@ -64,7 +73,7 @@ export function decodeHtmlEntities(value) {
  * `'organic_pin'` and decoupling hydration state (`is_hydrated`) from creation provenance.
  */
 export function normalizeCanonicalCreationMethod(raw, { isHydrated = false } = {}) {
-  const trimmed = (typeof raw === 'string' ? raw : String(raw ?? '')).trim();
+  const trimmed = toSafePrimitiveString(raw).trim();
   const lower = trimmed.toLowerCase();
   if (!lower || lower === 'organic_pin' || lower === 'unhydrated_stub') {
     return isHydrated ? 'pinterest_platform' : null;
@@ -89,8 +98,8 @@ export const RESERVED_PINTEREST_PATHS = new Set([
  * Normalize Pinterest handle or full URL to clean lowercase username.
  */
 export function normalizePinterestUsername(input) {
-  if (!input) return '';
-  let str = String(input).trim();
+  let str = toSafePrimitiveString(input).trim();
+  if (!str) return '';
   try {
     if (str.startsWith('http://') || str.startsWith('https://')) {
       const url = new URL(str);
@@ -113,30 +122,22 @@ export function normalizePinterestUsername(input) {
   return '';
 }
 
-export const PROTECTED_CREATOR_ACCOUNT_TYPES = new Set(['own', 'my_account', 'system']);
-
 /**
- * Pure canonical predicate identifying permanently dead competitor accounts
- * whose synced Pinterest telemetry resolves to (Total Audience = 0, Impressions = 0)
+ * Pure canonical predicate identifying permanently dead creator accounts
+ * whose Pinterest telemetry resolves to (Total Audience = 0, Impressions = 0)
  * OR (Total Audience = 1, Impressions = 1).
  *
+ * Zero exemptions (`account_type` / `own` / `my_account` / `system` are retired).
  * Strictly preserves:
- *  - Own / my_account / system profiles
- *  - Unsynced profiles awaiting initial telemetry
+ *  - Explicitly unsynced profiles (`is_synced === false`)
  *  - Asymmetric profiles with real impressions or audience (e.g. 1/424208, 1/47, 1/0)
  */
 export function isDeadZeroOrOneCreator({
   monthly_reach = 0,
   profile_views = 0,
-  account_type = 'competitor',
-  last_synced_at = null,
-  is_synced = undefined
+  is_synced = true
 } = {}) {
-  const normalizedType = String(account_type || 'competitor').trim().toLowerCase();
-  if (PROTECTED_CREATOR_ACCOUNT_TYPES.has(normalizedType)) return false;
-
-  const synced = is_synced !== undefined ? Boolean(is_synced) : Boolean(last_synced_at);
-  if (!synced) return false;
+  if (is_synced === false) return false;
 
   const reach = Number(monthly_reach ?? 0);
   const views = Number(profile_views ?? 0);
@@ -144,8 +145,6 @@ export function isDeadZeroOrOneCreator({
 
   return (reach === 0 && views === 0) || (reach === 1 && views === 1);
 }
-
-export const GLOBAL_QUALIFICATION_RULES_KEY = 'pin_qualification_rules';
 
 /**
  * Pure numeric rule parser that preserves valid 0 values and guards against NaN.
@@ -156,7 +155,7 @@ function parseRuleNumber(val, fallback, min = 0) {
   return Number.isFinite(n) ? Math.max(min, n) : fallback;
 }
 
-export const STANDARD_QUALIFICATION_DEFAULTS = {
+const STANDARD_QUALIFICATION_DEFAULTS = {
   tier1_min_saves: 100,
   tier2_min_repins: 100,
   tier2_min_velocity: 3.5,
@@ -171,7 +170,7 @@ export const STANDARD_QUALIFICATION_DEFAULTS = {
   early_stop_pages: 3
 };
 
-export const DEFAULT_QUALIFICATION_RULES = {
+const DEFAULT_QUALIFICATION_RULES = {
   id: 1,
   tier1_min_saves: 100,
   tier2_min_repins: 100,

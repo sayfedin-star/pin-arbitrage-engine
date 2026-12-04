@@ -1,0 +1,387 @@
+/**
+ * src/ui/dashboard/dashboard-client-computed.mjs
+ *
+ * Computed getters for Calm Creators Radar, Account Studio Trajectory Spline
+ * (Slate Monochrome), MoM Comparison, Account Pins Filtering, Boards Intelligence,
+ * and Board Detail views. Strictly < 450 LOC.
+ */
+
+export function getDashboardClientComputedMembers() {
+  return `        get externalUrlsCount() {
+          return Number(
+            this.creatorTopUrlsTotal ||
+            this.activeCreatorDetail?.top_urls_count ||
+            this.activeCreatorDetail?.domain_ecosystem?.ecosystem_unique_urls ||
+            this.activeCreatorDetail?.domain_ecosystem?.official_urls ||
+            0
+          );
+        },
+
+        get filteredCompetitors() {
+          let list = this.competitors || [];
+          if (this.competitorFilter === 'surges') {
+            list = list.filter(c => Number(c.delta_reach_24h ?? c.delta_24h ?? 0) > 0);
+          } else if (this.competitorFilter === 'watchlisted') {
+            list = list.filter(c => this.isCreatorWatchlisted(c.username));
+          }
+
+          if (this.competitorSearch) {
+            const q = this.competitorSearch.toLowerCase().replace(/^@+/, '').trim();
+            if (q) {
+              list = list.filter(c => {
+                const u = String(c.username || '').toLowerCase();
+                const d = String(c.display_name || '').toLowerCase();
+                const dom = this.extractCreatorDomain(c).toLowerCase();
+                return u.includes(q) || d.includes(q) || dom.includes(q);
+              });
+            }
+          }
+
+          const sortMode = this.competitorSort || 'gain_24h_desc';
+          const tieBreak = (a, b) => {
+            const rDiff = (Number(b.monthly_reach) || 0) - (Number(a.monthly_reach) || 0);
+            if (rDiff !== 0) return rDiff;
+            return (Number(b.total_pins) || 0) - (Number(a.total_pins) || 0);
+          };
+
+          return [...list].sort((a, b) => {
+            if (sortMode === 'gain_24h_desc') {
+              const dA = Number(a.delta_reach_24h ?? a.delta_24h ?? 0);
+              const dB = Number(b.delta_reach_24h ?? b.delta_24h ?? 0);
+              return dB !== dA ? dB - dA : tieBreak(a, b);
+            }
+            if (sortMode === 'impressions_24h_desc') {
+              const vA = Number(a.delta_views_24h ?? 0);
+              const vB = Number(b.delta_views_24h ?? 0);
+              return vB !== vA ? vB - vA : ((Number(b.profile_views) || 0) - (Number(a.profile_views) || 0));
+            }
+            if (sortMode === 'impressions_desc') {
+              const vDiff = (Number(b.profile_views) || 0) - (Number(a.profile_views) || 0);
+              return vDiff !== 0 ? vDiff : tieBreak(a, b);
+            }
+            if (sortMode === 'pins_desc') {
+              return (Number(b.total_pins) || 0) - (Number(a.total_pins) || 0);
+            }
+            return tieBreak(a, b);
+          });
+        },
+
+        get totalCompetitorPages() {
+          const list = this.filteredCompetitors || [];
+          const size = this.competitorPageSize || 50;
+          return Math.max(1, Math.ceil(list.length / size));
+        },
+
+        get paginatedCompetitors() {
+          const list = this.filteredCompetitors || [];
+          const size = this.competitorPageSize || 50;
+          const page = Math.min(Math.max(1, this.competitorPage || 1), this.totalCompetitorPages);
+          const start = (page - 1) * size;
+          return list.slice(start, start + size);
+        },
+
+        get totalAudienceSum() {
+          return (this.filteredCompetitors || []).reduce((acc, c) => acc + (Number(c.monthly_reach) || 0), 0);
+        },
+
+        get folderCompetitorTotals() {
+          const isUnfiltered = !this.competitorSearch?.trim() && (!this.competitorFilter || this.competitorFilter === 'all');
+          if (isUnfiltered && this.folderCompetitorTotalsData) {
+            return this.folderCompetitorTotalsData;
+          }
+          const list = this.filteredCompetitors || [];
+          if (!list.length) {
+            return { combined_audience: 0, combined_impressions: 0, combined_pins: 0, total_creators: 0, delta_24h: 0, avg_pinning_cadence: 0 };
+          }
+          const combinedAudience = list.reduce((sum, c) => sum + (Number(c.monthly_reach) || 0), 0);
+          const combinedImpressions = list.reduce((sum, c) => sum + (Number(c.profile_views) || 0), 0);
+          const combinedPins = list.reduce((sum, c) => sum + (Number(c.total_pins) || 0), 0);
+          const delta24h = list.reduce((sum, c) => sum + Number(c.delta_reach_24h ?? c.delta_24h ?? 0), 0);
+          const cadenceRows = list.filter(c => Number(c.total_pins || 0) < 1000000 && (Number(c.pins_per_day || 0) > 0 || Number(c.pins_delta_7d || 0) > 0 || Number(c.delta_pins_24h || 0) > 0));
+          const avgCadence = cadenceRows.length > 0
+            ? Number((cadenceRows.reduce((sum, c) => sum + (c.pins_per_day != null ? Number(c.pins_per_day) : (Number(c.pins_delta_7d || 0) > 0 ? Number(c.pins_delta_7d) / 7 : Number(c.delta_pins_24h || 0))), 0) / cadenceRows.length).toFixed(1))
+            : 0;
+          return {
+            combined_audience: combinedAudience,
+            combined_impressions: combinedImpressions,
+            combined_pins: combinedPins,
+            total_creators: list.length,
+            delta_24h: delta24h,
+            avg_pinning_cadence: avgCadence
+          };
+        },
+
+        get availableCreatorMonths() {
+          const set = new Set();
+          for (const s of (this.activeCreatorSnapshots || [])) {
+            const d = s.recorded_date || s.created_at;
+            if (d) {
+              const dt = new Date(d);
+              if (!Number.isNaN(dt.getTime())) {
+                set.add(dt.getFullYear() + '-' + String(dt.getMonth() + 1).padStart(2, '0'));
+              }
+            }
+          }
+          return Array.from(set).sort().reverse();
+        },
+
+        get filteredCreatorSnapshots() {
+          const snaps = this.activeCreatorSnapshots || [];
+          if (!snaps.length) return [];
+          const now = Date.now();
+          let filtered = [...snaps].sort((a, b) => new Date(a.recorded_date || a.created_at) - new Date(b.recorded_date || b.created_at));
+          if (this.creatorTimeRange === '7D') {
+            filtered = filtered.filter(s => now - new Date(s.recorded_date || s.created_at).getTime() <= 7 * 86400000);
+          } else if (this.creatorTimeRange === '30D') {
+            filtered = filtered.filter(s => now - new Date(s.recorded_date || s.created_at).getTime() <= 30 * 86400000);
+          } else if (this.creatorTimeRange === '90D') {
+            filtered = filtered.filter(s => now - new Date(s.recorded_date || s.created_at).getTime() <= 90 * 86400000);
+          } else if (this.creatorTimeRange === 'YTD') {
+            const yr = new Date(new Date().getFullYear(), 0, 1).getTime();
+            filtered = filtered.filter(s => new Date(s.recorded_date || s.created_at).getTime() >= yr);
+          }
+          if (this.creatorSelectedMonth !== 'all') {
+            filtered = filtered.filter(s => {
+              const d = new Date(s.recorded_date || s.created_at);
+              return (d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0')) === this.creatorSelectedMonth;
+            });
+          }
+          return filtered;
+        },
+
+        get creatorMoMStats() {
+          const snaps = this.activeCreatorSnapshots || [];
+          const months = this.availableCreatorMonths;
+          const targetMonth = this.creatorMoMTargetMonth || (months[0] || '');
+          const baseMonth = this.creatorMoMBaseMonth || (months.length > 1 ? months[1] : (months[0] || ''));
+
+          const getMonthAgg = (m) => {
+            if (!m) return null;
+            const filtered = snaps.filter(s => {
+              const d = new Date(s.recorded_date || s.created_at);
+              if (Number.isNaN(d.getTime())) return false;
+              return (d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0')) === m;
+            }).sort((a, b) => new Date(a.recorded_date || a.created_at).getTime() - new Date(b.recorded_date || b.created_at).getTime());
+            if (!filtered.length) return null;
+            const last = filtered[filtered.length - 1];
+            return {
+              reach: Number(last.monthly_reach || 0),
+              views: Number(last.profile_views || 0),
+              followers: Number(last.follower_count || 0),
+              pins: Number(last.total_pins || 0)
+            };
+          };
+
+          const aggA = getMonthAgg(baseMonth);
+          const aggB = getMonthAgg(targetMonth);
+          const calc = (key) => {
+            if (!aggA || !aggB) return { diff: 0, pct: 0 };
+            const vA = aggA[key] || 0;
+            const vB = aggB[key] || 0;
+            const diff = vB - vA;
+            const pct = vA > 0 ? Number(((diff / vA) * 100).toFixed(1)) : 0;
+            return { diff, pct };
+          };
+          return { reach: calc('reach'), views: calc('views'), followers: calc('followers'), pins: calc('pins') };
+        },
+
+        get creatorSnapshotsWithDeltas() {
+          const list = [...(this.activeCreatorSnapshots || [])].sort((a, b) => new Date(a.recorded_date || a.created_at || 0) - new Date(b.recorded_date || b.created_at || 0));
+          return list.map((s, idx) => {
+            const prev = idx > 0 ? list[idx - 1] : null;
+            return {
+              ...s,
+              delta_pins: prev ? (Number(s.total_pins || 0) - Number(prev.total_pins || 0)) : null,
+              delta_reach: prev ? (Number(s.monthly_reach || 0) - Number(prev.monthly_reach || 0)) : null,
+              delta_views: prev ? (Number(s.profile_views || 0) - Number(prev.profile_views || 0)) : null
+            };
+          });
+        },
+
+        get paginatedCreatorSnapshots() {
+          let list = [...this.creatorSnapshotsWithDeltas];
+          if (this.creatorSelectedMonth !== 'all') {
+            list = list.filter(s => {
+              const d = new Date(s.recorded_date || s.created_at);
+              return (d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0')) === this.creatorSelectedMonth;
+            });
+          }
+          list.reverse();
+          if (this.creatorSnapTimeframe === 'all') return list;
+          const sz = Number(this.creatorSnapTimeframe) || 7;
+          const start = (this.creatorSnapPage - 1) * sz;
+          return list.slice(start, start + sz);
+        },
+
+        get creatorSnapshotsNetChange() {
+          const slice = this.paginatedCreatorSnapshots;
+          if (!slice || slice.length < 2) {
+            return { reach: '—', views: '—', pins: '—' };
+          }
+          const latest = slice[0];
+          const earliest = slice[slice.length - 1];
+          return {
+            reach: this.formatDelta(Number(latest.monthly_reach || 0) - Number(earliest.monthly_reach || 0)),
+            views: this.formatDelta(Number(latest.profile_views || 0) - Number(earliest.profile_views || 0)),
+            pins: this.formatDelta(Number(latest.total_pins || 0) - Number(earliest.total_pins || 0))
+          };
+        },
+
+        get creatorChartData() {
+          const snaps = this.filteredCreatorSnapshots;
+          const strokeMono = this.isDark ? '#e2e8f0' : '#0f172a';
+          if (!snaps || !snaps.length) {
+            return { min: 0, max: 0, latest: 0, points: [], strokePath: '', areaPath: '', strokeColor: strokeMono, dual: false, pointsA: [], pointsB: [], strokePathA: '', strokePathB: '', areaPathA: '' };
+          }
+          const width = 800;
+          const height = 220;
+          const padL = 50;
+          const padR = 30;
+          const padT = 20;
+          const padB = 40;
+          const cW = width - padL - padR;
+          const cH = height - padT - padB;
+          const finiteNum = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
+          const buildSpline = (pts) => {
+            if (pts.length <= 1) return pts.length === 1 ? 'M ' + pts[0].x + ' ' + pts[0].y + ' L ' + (pts[0].x + 1) + ' ' + pts[0].y : '';
+            let d = 'M ' + pts[0].x + ' ' + pts[0].y;
+            for (let i = 0; i < pts.length - 1; i++) {
+              const p0 = pts[i];
+              const p1 = pts[i + 1];
+              const mx = Number(((p0.x + p1.x) / 2).toFixed(2));
+              d += ' C ' + mx + ' ' + p0.y + ', ' + mx + ' ' + p1.y + ', ' + p1.x + ' ' + p1.y;
+            }
+            return d;
+          };
+          const mapSeries = (vals, minVal, rangeVal) => snaps.map((s, idx) => {
+            const rawX = padL + (snaps.length === 1 ? cW / 2 : (idx / Math.max(1, snaps.length - 1)) * cW);
+            const rawY = padT + cH - ((vals[idx] - minVal) / rangeVal) * cH;
+            const dt = new Date(s.recorded_date || s.created_at);
+            const label = !Number.isNaN(dt.getTime()) ? dt.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : 'Day ' + (idx + 1);
+            return { x: Number(rawX.toFixed(2)), y: Number(rawY.toFixed(2)), val: vals[idx], label };
+          });
+
+          if (this.creatorChartMode === 'dual') {
+            const valsReach = snaps.map(s => finiteNum(s.monthly_reach));
+            const valsViews = snaps.map(s => finiteNum(s.profile_views));
+            const allVals = [...valsReach, ...valsViews];
+            const min = Math.min(...allVals);
+            const max = Math.max(...allVals);
+            const range = (max - min) || 1;
+            const ptsReach = mapSeries(valsReach, min, range);
+            const ptsViews = mapSeries(valsViews, min, range);
+            const strokeReach = buildSpline(ptsReach);
+            const strokeViews = buildSpline(ptsViews);
+            const lastPt = ptsReach[ptsReach.length - 1] || { x: padL + cW, y: padT + cH };
+            const firstPt = ptsReach[0] || { x: padL, y: padT + cH };
+            const areaReach = strokeReach ? (strokeReach + ' L ' + lastPt.x + ' ' + (padT + cH) + ' L ' + firstPt.x + ' ' + (padT + cH) + ' Z') : '';
+            return {
+              dual: true, min, max, latest: valsReach[valsReach.length - 1] || 0,
+              points: ptsReach, pointsA: ptsReach, pointsB: ptsViews,
+              strokePath: strokeReach, strokePathA: strokeReach, strokePathB: strokeViews,
+              areaPath: areaReach, areaPathA: areaReach, strokeColor: strokeMono
+            };
+          }
+
+          let vals = snaps.map(s => finiteNum(s.monthly_reach));
+          if (this.creatorChartMode === 'views') vals = snaps.map(s => finiteNum(s.profile_views));
+          else if (this.creatorChartMode === 'followers') vals = snaps.map(s => finiteNum(s.follower_count));
+          else if (this.creatorChartMode === 'pins') vals = snaps.map(s => finiteNum(s.total_pins));
+          const min = Math.min(...vals);
+          const max = Math.max(...vals);
+          const range = (max - min) || 1;
+          const pts = mapSeries(vals, min, range);
+          const strokePath = buildSpline(pts);
+          const lastPt = pts[pts.length - 1] || { x: padL + cW, y: padT + cH };
+          const firstPt = pts[0] || { x: padL, y: padT + cH };
+          const areaPath = strokePath ? (strokePath + ' L ' + lastPt.x + ' ' + (padT + cH) + ' L ' + firstPt.x + ' ' + (padT + cH) + ' Z') : '';
+          return { dual: false, min, max, latest: vals[vals.length - 1] || 0, points: pts, strokePath, areaPath, strokeColor: strokeMono };
+        },
+
+        get filteredAccountPins() {
+          let list = this.activeCreatorAllPins || [];
+          const minAge = this.pinFilterMinAge !== '' ? Number(this.pinFilterMinAge) : null;
+          const maxAge = this.pinFilterMaxAge !== '' ? Number(this.pinFilterMaxAge) : null;
+          const minRepins = this.pinFilterMinRepins !== '' ? Number(this.pinFilterMinRepins) : null;
+          const minVel = this.pinFilterMinVelocity !== '' ? Number(this.pinFilterMinVelocity) : null;
+          const linkState = this.pinFilterLinkState || 'all';
+
+          return list.filter(p => {
+            if (minAge !== null && Number.isFinite(minAge) && (p.age_days == null || Number(p.age_days) < minAge)) return false;
+            if (maxAge !== null && Number.isFinite(maxAge) && (p.age_days == null || Number(p.age_days) > maxAge)) return false;
+            if (minRepins !== null && Number.isFinite(minRepins) && Number(p.repins ?? p.repin_count ?? 0) < minRepins) return false;
+            if (minVel !== null && Number.isFinite(minVel) && Number(p.delta_saves_24h ?? p.velocity ?? 0) < minVel) return false;
+            const hasLink = Boolean(p.destination_url && !p.is_linkless);
+            if (linkState === 'linked' && !hasLink) return false;
+            if (linkState === 'linkless' && hasLink) return false;
+            return true;
+          });
+        },
+
+        get filteredCreatorBoards() {
+          let list = this.activeCreatorBoards || [];
+          if (this.creatorBoardSearch) {
+            const q = this.creatorBoardSearch.toLowerCase().trim();
+            list = list.filter(b =>
+              (b.name && b.name.toLowerCase().includes(q)) ||
+              (b.description && b.description.toLowerCase().includes(q))
+            );
+          }
+          return list;
+        },
+
+        get paginatedCreatorBoards() {
+          const list = this.filteredCreatorBoards;
+          const sz = this.creatorBoardPageSize || 20;
+          const start = (this.creatorBoardPage - 1) * sz;
+          return list.slice(start, start + sz);
+        },
+
+        get filteredBoardPins() {
+          let list = this.boardPins || [];
+          if (this.boardPinsFilter === 'qualified') list = list.filter(p => p.is_qualified);
+          else if (this.boardPinsFilter === 'product') list = list.filter(p => p.is_product);
+          if (this.boardPinsSearch) {
+            const q = this.boardPinsSearch.toLowerCase().trim();
+            list = list.filter(p =>
+              (p.title && p.title.toLowerCase().includes(q)) ||
+              (p.description && p.description.toLowerCase().includes(q)) ||
+              (p.domain && p.domain.toLowerCase().includes(q)) ||
+              (p.link_domain && p.link_domain.toLowerCase().includes(q))
+            );
+          }
+          if (this.boardPinsSort === 'repins_desc') {
+            list = [...list].sort((a, b) => (Number(b.repins ?? b.repin_count) || 0) - (Number(a.repins ?? a.repin_count) || 0));
+          } else if (this.boardPinsSort === 'velocity') {
+            list = [...list].sort((a, b) => (Number(b.delta_saves_24h ?? b.velocity) || 0) - (Number(a.delta_saves_24h ?? a.velocity) || 0));
+          } else if (this.boardPinsSort === 'newest') {
+            list = [...list].sort((a, b) => new Date(b.created_at_pinterest || 0) - new Date(a.created_at_pinterest || 0));
+          } else {
+            list = [...list].sort((a, b) => (Number(b.saves ?? b.save_count) || 0) - (Number(a.saves ?? a.save_count) || 0));
+          }
+          return list;
+        },
+
+        get paginatedBoardPins() {
+          const list = this.filteredBoardPins;
+          const sz = this.boardPinsPageSize || 24;
+          const start = (this.boardPinsPage - 1) * sz;
+          return list.slice(start, start + sz);
+        },
+
+        get boardProductPinsCount() {
+          return (this.boardPins || []).filter(p => p.is_product).length;
+        },
+
+        get boardWinningPinsCount() {
+          return (this.boardPins || []).filter(p => p.is_qualified).length;
+        },
+
+        get boardPinsTotalPages() {
+          return Math.max(1, Math.ceil((this.filteredBoardPins.length || 0) / (this.boardPinsPageSize || 24)));
+        },
+
+        get boardTotalSaves() {
+          return (this.boardPins || []).reduce((acc, p) => acc + (Number(p.saves ?? p.save_count) || 0), 0);
+        }`;
+}

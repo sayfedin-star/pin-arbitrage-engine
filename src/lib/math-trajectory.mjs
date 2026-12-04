@@ -1,0 +1,235 @@
+/**
+ * Pin Dossier Trajectory Sanitizer
+ */
+
+import { parseNullableFiniteNumber, isMultiStageHydrationJump } from './math-hydration.mjs';
+
+/**
+ * In-memory trajectory sanitizer for Pin Dossier payloads.
+ * Preserves authentic historical save counts and computes clean daily save velocity:
+ * MAX(0, (curr_saves - prev_saves) / days_diff)
+ */
+export function sanitizeDossierTrajectory(dossier) {
+  if (!dossier || typeof dossier !== 'object') return dossier;
+  const traj = Array.isArray(dossier.daily_trajectory)
+    ? dossier.daily_trajectory
+    : (Array.isArray(dossier.trajectory) ? dossier.trajectory : (Array.isArray(dossier.snapshots) ? dossier.snapshots : null));
+  if (!Array.isArray(traj) || traj.length === 0) return dossier;
+
+  const VELOCITY_CAP = 25000;
+  const clampVel = (v) => {
+    if (!Number.isFinite(v) || v <= 0) return 0;
+    return Math.min(VELOCITY_CAP, Math.round(v * 100) / 100);
+  };
+  const safeFiniteNum = (v, fallback = 0) => {
+    const n = parseNullableFiniteNumber(v);
+    return n !== null ? n : fallback;
+  };
+  const snapDateStr = (entry) => String(entry?.snapshot_date || entry?.recorded_date || '').slice(0, 10);
+  const dossierCreatedAt =
+    dossier.created_at_pinterest ??
+    dossier.creative?.created_at_pinterest ??
+    dossier.created_at ??
+    dossier.creative?.created_at ??
+    null;
+  const dossierPinAgeDays =
+    dossier.pin_age_days ??
+    dossier.creative?.pin_age_days ??
+    dossier.age_days ??
+    dossier.creative?.age_days ??
+    null;
+
+  // Pure / non-mutating clone of every trajectory entry & nested ranking_keywords
+  const chrono = traj
+    .filter((entry) => entry && typeof entry === 'object')
+    .map((entry) => ({
+      ...entry,
+      ...(Array.isArray(entry.ranking_keywords)
+        ? { ranking_keywords: entry.ranking_keywords.map((kw) => (kw && typeof kw === 'object' ? { ...kw } : kw)) }
+        : {})
+    }))
+    .sort((a, b) => {
+      const dCmp = snapDateStr(a).localeCompare(snapDateStr(b));
+      if (dCmp !== 0) return dCmp;
+      const tA = String(a.recorded_at || a.updated_at || a.crawled_at || '');
+      const tB = String(b.recorded_at || b.updated_at || b.crawled_at || '');
+      return tA.localeCompare(tB);
+    });
+
+  if (chrono.length === 0) return dossier;
+
+  const effectiveDossierCreatedAt =
+    dossierCreatedAt ??
+    chrono.find((x) => x?.created_at_pinterest || x?.created_at)?.created_at_pinterest ??
+    chrono.find((x) => x?.created_at)?.created_at ??
+    null;
+
+  if (chrono[0]) {
+    if (chrono[0].is_hydration_jump === undefined) {
+      chrono[0].is_hydration_jump = false;
+    }
+    const baseSaves = parseNullableFiniteNumber(chrono[0].save_count);
+    chrono[0].is_baseline = true;
+    chrono[0].daily_save_velocity = baseSaves === null ? null : 0;
+    chrono[0].window_24h_velocity = baseSaves === null ? null : 0;
+    chrono[0].window_24h_delta = baseSaves === null ? null : 0;
+  }
+
+  for (let i = 1; i < chrono.length; i++) {
+    const prev = chrono[i - 1];
+    const curr = chrono[i];
+    curr.is_hydration_jump = false;
+    curr.velocity_mode = 'normal';
+    const currDayStr = snapDateStr(curr);
+    const prevDayStr = snapDateStr(prev);
+    const isSameDayStep = Boolean(currDayStr && prevDayStr && currDayStr === prevDayStr);
+    const currMs = Date.parse(currDayStr);
+    const prevMs = Date.parse(prevDayStr);
+    const hasValidDates = Number.isFinite(currMs) && Number.isFinite(prevMs) && currMs >= prevMs;
+    const rawStepElapsed = hasValidDates ? Math.round((currMs - prevMs) / 86400000) : 1;
+    const elapsed = Math.max(1, rawStepElapsed);
+    const currSaves = parseNullableFiniteNumber(curr.save_count);
+    const prevSaves = parseNullableFiniteNumber(prev.save_count);
+    const diff = (currSaves !== null && prevSaves !== null) ? (currSaves - prevSaves) : 0;
+
+    let priorCalSnap = null;
+    for (let j = i - 1; j >= 0; j--) {
+      const candDayStr = snapDateStr(chrono[j]);
+      if (candDayStr && candDayStr < currDayStr) {
+        priorCalSnap = chrono[j];
+        break;
+      }
+    }
+
+    const pinCreatedAt = curr.created_at_pinterest ?? prev.created_at_pinterest ?? effectiveDossierCreatedAt;
+    const pinAgeDays = curr.pin_age_days ?? curr.pinAgeDays ?? dossierPinAgeDays;
+    const stepOpts = {
+      prevIsHydrated: prev.is_hydrated,
+      elapsedDays: rawStepElapsed,
+      pinAgeDays,
+      pinCreatedAt,
+      currentDate: currDayStr || undefined
+    };
+
+    let priorCalElapsed = 1;
+    let priorCalJump = false;
+    if (priorCalSnap) {
+      const priorCalMs = Date.parse(snapDateStr(priorCalSnap));
+      priorCalElapsed = (Number.isFinite(currMs) && Number.isFinite(priorCalMs) && currMs >= priorCalMs)
+        ? Math.max(1, Math.round((currMs - priorCalMs) / 86400000))
+        : 1;
+      priorCalJump = isMultiStageHydrationJump(priorCalSnap, curr, {
+        prevIsHydrated: priorCalSnap.is_hydrated,
+        elapsedDays: priorCalElapsed,
+        pinAgeDays,
+        pinCreatedAt: curr.created_at_pinterest ?? priorCalSnap.created_at_pinterest ?? effectiveDossierCreatedAt,
+        currentDate: currDayStr || undefined
+      });
+    }
+
+    const stepJump = (isSameDayStep && priorCalSnap && prevSaves === 0 && !priorCalJump)
+      ? false
+      : isMultiStageHydrationJump(prev, curr, stepOpts);
+    const isJump = stepJump || priorCalJump;
+
+    if (isJump) {
+      curr.is_hydration_jump = true;
+      curr.velocity_mode = 'hydration_jump';
+      curr.step_save_delta = 0;
+      curr.daily_save_velocity = 0;
+      curr.window_24h_velocity = 0;
+      curr.window_24h_delta = 0;
+    } else if (currSaves === null) {
+      curr.step_save_delta = null;
+      curr.daily_save_velocity = null;
+      curr.window_24h_delta = null;
+      curr.window_24h_velocity = null;
+    } else {
+      curr.step_save_delta = Number.isFinite(diff) ? diff : 0;
+      const prevAllowsVelocity = prevSaves !== null && (
+        prevSaves > 0 || (prevSaves === 0 && prev.is_hydrated === true && rawStepElapsed >= 1)
+      );
+      if (prevAllowsVelocity && currSaves !== null) {
+        curr.daily_save_velocity = diff <= 0 ? 0 : clampVel(diff / elapsed);
+      } else {
+        curr.daily_save_velocity = 0;
+      }
+
+      const priorCalSaves = priorCalSnap ? parseNullableFiniteNumber(priorCalSnap.save_count) : null;
+      const priorCalAllowsVelocity = Boolean(
+        priorCalSnap &&
+        priorCalSaves !== null &&
+        (priorCalSaves > 0 || (priorCalSaves === 0 && priorCalSnap.is_hydrated === true))
+      );
+      if (priorCalAllowsVelocity && currSaves !== null) {
+        const calDiff = Math.max(0, currSaves - priorCalSaves);
+        curr.window_24h_delta = calDiff;
+        curr.window_24h_velocity = clampVel(calDiff / priorCalElapsed);
+        if (isSameDayStep) {
+          curr.daily_save_velocity = curr.window_24h_velocity;
+        }
+      } else {
+        curr.window_24h_delta = Math.max(0, curr.step_save_delta);
+        curr.window_24h_velocity = curr.daily_save_velocity;
+      }
+    }
+  }
+
+  for (const day of chrono) {
+    if (Array.isArray(day.ranking_keywords)) {
+      for (const kw of day.ranking_keywords) {
+        if (!kw || typeof kw !== 'object') continue;
+        const rawRank = Number(kw.rank_position ?? kw.rank ?? kw.live_serp_rank);
+        const hasPos = Number.isFinite(rawRank) && rawRank >= 1;
+        if (!hasPos) {
+          kw.is_displaced = true;
+          const fallback = Number(kw.vault_rank || kw.last_known_rank || kw.rank || 1) || 1;
+          kw.last_known_rank = fallback;
+          kw.vault_rank = fallback;
+          kw.rank = fallback;
+          kw.live_serp_rank = null;
+        } else if (kw.is_displaced) {
+          kw.vault_rank = Number(kw.vault_rank || kw.last_known_rank || rawRank) || 1;
+          kw.live_serp_rank = null;
+        } else {
+          kw.live_serp_rank = rawRank;
+          kw.vault_rank = null;
+          kw.rank = rawRank;
+        }
+      }
+    }
+  }
+
+  const desc = [...chrono].reverse();
+  const out = { ...dossier };
+  if (Array.isArray(dossier.daily_trajectory)) out.daily_trajectory = desc;
+  if (Array.isArray(dossier.trajectory)) out.trajectory = desc;
+  if (Array.isArray(dossier.snapshots)) out.snapshots = desc;
+  if (dossier.creative && desc[0]) {
+    const nextCreative = { ...dossier.creative };
+    const hasCreativeSaves = nextCreative.save_count !== null && nextCreative.save_count !== undefined && Number.isFinite(Number(nextCreative.save_count));
+    const hasDescSaves = desc[0].save_count !== null && desc[0].save_count !== undefined && Number.isFinite(Number(desc[0].save_count));
+    nextCreative.save_count = hasCreativeSaves
+      ? Number(nextCreative.save_count)
+      : (hasDescSaves ? Number(desc[0].save_count) : null);
+
+    const rawTrajVel = parseNullableFiniteNumber(desc[0].window_24h_velocity ?? desc[0].daily_save_velocity);
+    const rawCreativeVel = parseNullableFiniteNumber(nextCreative.daily_save_velocity);
+    const trajVel = rawTrajVel ?? 0;
+    const creativeFallbackVel = rawCreativeVel ?? 0;
+    const creativeSaves = nextCreative.save_count !== null ? nextCreative.save_count : 0;
+    if (nextCreative._trajectoryStale24h) {
+      nextCreative.daily_save_velocity = nextCreative.save_count === null && rawTrajVel === null && rawCreativeVel === null ? null : 0;
+    } else if (rawTrajVel === null && rawCreativeVel === null) {
+      nextCreative.daily_save_velocity = null;
+    } else if (chrono.length === 1 && trajVel === 0 && creativeFallbackVel > 0 && (creativeSaves <= 0 || creativeFallbackVel < creativeSaves)) {
+      nextCreative.daily_save_velocity = clampVel(creativeFallbackVel);
+    } else {
+      nextCreative.daily_save_velocity = clampVel(
+        safeFiniteNum(desc[0].window_24h_velocity ?? desc[0].daily_save_velocity ?? nextCreative.daily_save_velocity, 0)
+      );
+    }
+    out.creative = nextCreative;
+  }
+  return out;
+}

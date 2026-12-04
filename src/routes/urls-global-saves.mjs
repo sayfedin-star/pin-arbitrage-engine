@@ -1,15 +1,23 @@
 /**
- * URL Global Saves Sub-Router & Rate-Limit / Same-Origin Guards
- * Extracted from src/routes/keywords.mjs
+ * Native Fastify URL Global Saves Routes & Rate-Limit / Same-Origin Guards
+ * (src/routes/urls-global-saves.mjs)
  *
- * Handles `/api/urls/global-saves` and `/api/urls/batch-global-saves` and owns
- * the single process-local `batchGlobalSavesRateStore` Map singleton.
+ * Registers `GET /api/urls/global-saves` and `POST /api/urls/batch-global-saves`
+ * and owns the single process-local `batchGlobalSavesRateStore` Map singleton.
  */
 
 import crypto from 'node:crypto';
 import { escapeSqlWildcards, chunkArray } from '../utils.mjs';
+import { sanitizeRequestHost } from '../lib/validators.mjs';
 import { sanitizeDestinationUrl, canonicalizeArticleUrlForCount, fetchUrlGlobalSaves } from '../core/pinterest/index.mjs';
-import { timingSafeEqualStr, redactSecrets, resolveRuntimeEnvMode } from '../http/security-and-response.mjs';
+import {
+  jsonResponse,
+  safeWaitUntil,
+  timingSafeEqualStr,
+  redactSecrets,
+  resolveRuntimeEnvMode,
+  guardDirectModeCircuitBreaker
+} from '../http/security-and-response.mjs';
 
 const BATCH_GLOBAL_SAVES_WINDOW_MS = 60_000;
 const BATCH_GLOBAL_SAVES_MAX_REQUESTS = 20;
@@ -52,20 +60,44 @@ export function verifySameOriginBrowserOrApiRequest(request, env = {}) {
 
   if (originHeader) {
     try {
-      const rawReqUrl = request.fullUrl || request.url || '';
-      const reqOrigin = new URL(rawReqUrl, 'http://localhost').origin.toLowerCase();
-      const callerOrigin = new URL(originHeader).origin.toLowerCase();
+      const parsedOrigin = new URL(originHeader);
+      if (parsedOrigin.protocol !== 'http:' && parsedOrigin.protocol !== 'https:') {
+        return { allowed: false, reason: 'Invalid Origin scheme.' };
+      }
+      const originHost = parsedOrigin.host.toLowerCase();
+      const callerOrigin = parsedOrigin.origin.toLowerCase();
+      const rawHostHeader = String(getHdr('host')).trim();
+      const reqProto = request?.protocol === 'https' ? 'https:' : 'http:';
+      let normalizedReqHost = '';
+      if (rawHostHeader) {
+        const hostCheck = sanitizeRequestHost(rawHostHeader);
+        if (!hostCheck.valid) {
+          return { allowed: false, reason: 'Malformed Host header.' };
+        }
+        normalizedReqHost = hostCheck.host.toLowerCase().replace(reqProto === 'https:' ? /:443$/ : /:80$/, '');
+      } else {
+        const rawReqUrl = request.fullUrl || request.url || '';
+        normalizedReqHost = new URL(rawReqUrl, 'http://localhost').host.toLowerCase();
+      }
       const allowedList = String(env?.ALLOWED_ORIGINS || '')
         .split(',')
         .map(s => s.trim().toLowerCase())
-        .filter(Boolean);
-      if (callerOrigin !== reqOrigin && !allowedList.includes(callerOrigin)) {
-        return { allowed: false, reason: `Origin mismatch (${callerOrigin} !== ${reqOrigin}).` };
+        .filter(s => Boolean(s) && s !== '*');
+      const hostMatches = Boolean(normalizedReqHost) && (
+        originHost === normalizedReqHost ||
+        (Boolean(rawHostHeader) && originHost === rawHostHeader.toLowerCase())
+      );
+      if (!hostMatches && !allowedList.includes(callerOrigin)) {
+        return { allowed: false, reason: `Origin mismatch (${callerOrigin} !== ${normalizedReqHost || 'unknown'}).` };
       }
       return { allowed: true };
     } catch (_) {
       return { allowed: false, reason: 'Malformed Origin header.' };
     }
+  }
+
+  if (request?.authMode === 'session' || request?.authMode === 'api_key') {
+    return { allowed: true };
   }
 
   if (secFetchSite === 'same-origin') {
@@ -86,6 +118,7 @@ export function verifySameOriginBrowserOrApiRequest(request, env = {}) {
       env?.PIN_ARBITRAGE_SECRET ||
       ''
     ).trim();
+    const envPrevSecret = String(env?.API_SECRET_KEY_PREV || '').trim();
     const procSecret = (!isTestOrLocalDev && typeof process !== 'undefined')
       ? String(
           process.env?.API_SECRET_KEY ||
@@ -95,8 +128,14 @@ export function verifySameOriginBrowserOrApiRequest(request, env = {}) {
           ''
         ).trim()
       : '';
+    const procPrevSecret = (!isTestOrLocalDev && typeof process !== 'undefined')
+      ? String(process.env?.API_SECRET_KEY_PREV || '').trim()
+      : '';
     const expectedSecret = envSecret || procSecret;
-    if (expectedSecret && timingSafeEqualStr(candidateToken, expectedSecret)) {
+    const expectedPrevSecret = envPrevSecret || procPrevSecret;
+    const matchPrimary = expectedSecret ? timingSafeEqualStr(candidateToken, expectedSecret) : false;
+    const matchPrev = expectedPrevSecret ? timingSafeEqualStr(candidateToken, expectedPrevSecret) : false;
+    if (matchPrimary || matchPrev) {
       return { allowed: true };
     }
     return { allowed: false, reason: 'Invalid API credentials.' };
@@ -113,19 +152,10 @@ export function enforceBatchGlobalSavesRateLimit(
 ) {
   const safeMaxRequests = Math.max(1, Math.floor(Number(maxRequests) || BATCH_GLOBAL_SAVES_MAX_REQUESTS));
   const safeMaxKeys = Math.max(1, Math.floor(Number(maxKeys) || BATCH_GLOBAL_SAVES_MAX_KEYS));
-  // Key strictly on Cloudflare's overwritten `cf-connecting-ip`, falling back to TCP socket remoteAddress.
-  // Never trust `request.ip` while Fastify `trustProxy: true` (spoofable via X-Forwarded-For).
-  let cfIp = '';
-  if (request?.headers) {
-    if (typeof request.headers.get === 'function') {
-      cfIp = request.headers.get('cf-connecting-ip') || '';
-    } else {
-      const rawHdr = request.headers['cf-connecting-ip'] || request.headers['CF-Connecting-IP'] || '';
-      cfIp = Array.isArray(rawHdr) ? (rawHdr[0] || '') : String(rawHdr || '');
-    }
-  }
+  // Key strictly on Fastify's trusted `request.ip` (bounded by TRUSTED_PROXY_CIDRS),
+  // falling back to the TCP socket remoteAddress.
   const rawIp =
-    String(cfIp).trim() ||
+    request?.ip ||
     request?.socket?.remoteAddress ||
     request?.raw?.socket?.remoteAddress ||
     'unknown';
@@ -140,13 +170,11 @@ export function enforceBatchGlobalSavesRateLimit(
     if (batchGlobalSavesRateStore.has(clientKey)) {
       batchGlobalSavesRateStore.delete(clientKey);
     } else if (batchGlobalSavesRateStore.size >= safeMaxKeys) {
-      // First purge expired entries
       for (const [key, list] of batchGlobalSavesRateStore.entries()) {
         const active = list.filter(ts => nowMs - ts < BATCH_GLOBAL_SAVES_WINDOW_MS);
         if (active.length === 0) batchGlobalSavesRateStore.delete(key);
         else batchGlobalSavesRateStore.set(key, active.slice(-safeMaxRequests));
       }
-      // Hard LRU eviction if still at or above capacity
       while (batchGlobalSavesRateStore.size >= safeMaxKeys) {
         const oldestKey = batchGlobalSavesRateStore.keys().next().value;
         if (oldestKey === undefined) break;
@@ -169,33 +197,19 @@ export function enforceBatchGlobalSavesRateLimit(
 }
 
 /**
- * Handles `/api/urls/global-saves` and `/api/urls/batch-global-saves` routes.
- * Returns null if pathname does not match.
+ * Native Fastify plugin registering `GET /api/urls/global-saves` and `POST /api/urls/batch-global-saves`.
  */
-export async function handleUrlGlobalSavesRoutes({
-  pathname,
-  method,
-  request,
-  searchParams,
-  env,
-  ctx,
-  sql,
-  jsonResponse,
-  methodNotAllowedResponse,
-  safeWaitUntil
-}) {
-  // 0A. GET /api/urls/global-saves?url=...
-  if (pathname === '/api/urls/global-saves') {
-    if (method !== 'GET') {
-      return methodNotAllowedResponse('GET, OPTIONS');
-    }
+export async function urlGlobalSavesRoutesPlugin(app) {
+  app.get('/api/urls/global-saves', async (request, reply) => {
+    const paeApi = request.paeApi || {};
+    const searchParams = paeApi.searchParams || new URL(request.fullUrl || request.url || '/', 'http://127.0.0.1').searchParams;
     const rawUrl = searchParams.get('url') || searchParams.get('destination_url') || '';
     if (!rawUrl) {
-      return jsonResponse({ ok: false, error: 'BAD_REQUEST', message: 'Missing url query parameter' }, 400);
+      return jsonResponse({ ok: false, error: 'BAD_REQUEST', message: 'Missing url query parameter' }, 400, 0, null, reply);
     }
     const cleanUrl = sanitizeDestinationUrl(rawUrl);
     if (!cleanUrl) {
-      return jsonResponse({ ok: false, error: 'BAD_REQUEST', message: 'Invalid destination url' }, 400);
+      return jsonResponse({ ok: false, error: 'BAD_REQUEST', message: 'Invalid destination url' }, 400, 0, null, reply);
     }
 
     try {
@@ -208,7 +222,7 @@ export async function handleUrlGlobalSavesRoutes({
           url: cleanUrl,
           count,
           global_saves: count
-        }, 200, 86400);
+        }, 200, 86400, null, reply);
       }
       return jsonResponse({
         ok: false,
@@ -216,17 +230,20 @@ export async function handleUrlGlobalSavesRoutes({
         count: 0,
         global_saves: 0,
         error: fetchRes?.error || 'FETCH_FAILED'
-      }, 502);
+      }, 502, 0, null, reply);
     } catch (err) {
-      return jsonResponse({ ok: false, url: cleanUrl, count: 0, global_saves: 0, error: redactSecrets(err?.message || String(err)) }, 500);
+      return jsonResponse(
+        { ok: false, url: cleanUrl, count: 0, global_saves: 0, error: redactSecrets(err?.message || String(err)) },
+        500,
+        0,
+        null,
+        reply
+      );
     }
-  }
+  });
 
-  // 0B. POST /api/urls/batch-global-saves
-  if (pathname === '/api/urls/batch-global-saves') {
-    if (method !== 'POST') {
-      return methodNotAllowedResponse('POST, OPTIONS');
-    }
+  app.post('/api/urls/batch-global-saves', async (request, reply) => {
+    const { sql = null, env = {}, ctx = null } = request.paeApi || {};
     const originCheck = verifySameOriginBrowserOrApiRequest(request, env);
     if (!originCheck.allowed) {
       return jsonResponse({
@@ -234,8 +251,9 @@ export async function handleUrlGlobalSavesRoutes({
         success: false,
         error: 'FORBIDDEN',
         message: originCheck.reason || 'Cross-origin request rejected.'
-      }, 403);
+      }, 403, 0, null, reply);
     }
+
     const rateLimit = enforceBatchGlobalSavesRateLimit(request);
     if (rateLimit.limited) {
       return jsonResponse({
@@ -244,20 +262,23 @@ export async function handleUrlGlobalSavesRoutes({
         error: 'RATE_LIMITED',
         message: 'Too many batch-global-saves requests. Please retry shortly.',
         retry_after_seconds: rateLimit.retryAfterSec
-      }, 429, 0, { 'Retry-After': String(rateLimit.retryAfterSec) });
+      }, 429, 0, { 'Retry-After': String(rateLimit.retryAfterSec) }, reply);
     }
+
     let body = {};
     try {
-      body = await request.json();
+      body = typeof request.json === 'function' ? await request.json() : (request.body || {});
     } catch (_) {
       body = {};
     }
+
     const rawList = Array.isArray(body?.urls) ? body.urls : (Array.isArray(body?.destination_urls) ? body.destination_urls : []);
     const canonicalToRawMap = new Map();
     const cleanUrls = [];
     for (const rawItem of rawList) {
-      const sanitized = sanitizeDestinationUrl(rawItem);
-      const canonical = canonicalizeArticleUrlForCount(rawItem) || sanitized;
+      const rawStr = typeof rawItem === 'string' ? rawItem : '';
+      const sanitized = sanitizeDestinationUrl(rawStr);
+      const canonical = canonicalizeArticleUrlForCount(rawStr) || sanitized;
       if (!canonical) continue;
       if (!canonicalToRawMap.has(canonical)) {
         if (cleanUrls.length >= 15) continue;
@@ -268,7 +289,7 @@ export async function handleUrlGlobalSavesRoutes({
     }
 
     if (cleanUrls.length === 0) {
-      return jsonResponse({ ok: true, results: {}, counts: {}, total: 0 });
+      return jsonResponse({ ok: true, results: {}, counts: {}, total: 0 }, 200, 0, null, reply);
     }
 
     const md5Hex = (s) => crypto.createHash('md5').update(String(s)).digest('hex');
@@ -331,6 +352,7 @@ export async function handleUrlGlobalSavesRoutes({
 
     const writeBackEntries = [];
     if (uncached.length > 0) {
+      if (await guardDirectModeCircuitBreaker(env, reply)) return;
       const URL_FETCH_CONCURRENCY = 8;
       const fetchResults = [];
       for (const chunk of chunkArray(uncached, URL_FETCH_CONCURRENCY)) {
@@ -453,8 +475,6 @@ export async function handleUrlGlobalSavesRoutes({
       results,
       counts: results,
       total: Object.keys(results).length
-    });
-  }
-
-  return null;
+    }, 200, 0, null, reply);
+  });
 }

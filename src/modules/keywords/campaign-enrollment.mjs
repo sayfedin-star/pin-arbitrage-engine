@@ -6,20 +6,54 @@
  * Shared by both `src/modules/workspaces/tracking.mjs` and `src/modules/newborn/promotions.mjs`.
  */
 
+import { toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
 import { addKeyword } from './settings.mjs';
+import { preserveUngroupedWs1Keyword } from './keyword-registration.mjs';
 
 export function normalizeCandidateForMasterIngest(cand) {
   const annotations = Array.isArray(cand.visual_annotations)
     ? cand.visual_annotations.map((a) => (typeof a === 'string' ? a : (a?.name || ''))).filter(Boolean)
     : [];
   const hasSaves = cand.save_count !== null && cand.save_count !== undefined;
+  const candMeta = (cand.metadata && typeof cand.metadata === 'object' && !Array.isArray(cand.metadata))
+    ? cand.metadata
+    : {};
+  const pinIdStr = String(cand.pin_id);
+  const isRepin = Boolean(cand.is_repin === true || candMeta.is_repin === true);
+  const hasExplicitNotRepin = cand.is_repin === false || candMeta.is_repin === false;
+  const hasExplicitRepinFlag = Boolean(
+    typeof cand.is_repin === 'boolean' ||
+    typeof candMeta.is_repin === 'boolean' ||
+    isRepin
+  );
+  const rootAgeVerified = Boolean(
+    cand.root_age_verified === true ||
+    candMeta.root_age_verified === true ||
+    (hasExplicitNotRepin && !isRepin && Boolean(cand.created_at_pinterest))
+  );
+  const canonicalPinId = cand.canonical_pin_id || candMeta.canonical_pin_id || null;
+  const rootPinId = cand.root_pin_id || candMeta.root_pin_id || (rootAgeVerified && !isRepin ? pinIdStr : canonicalPinId);
+  const uploadProvenance = cand.upload_provenance || candMeta.upload_provenance || 'UNKNOWN';
+  const boardUrl = cand.board_url || cand.pin_board_url || cand.discovery_board_url || candMeta.board_url || null;
+  const boardOrderModifiedAt = cand.board_order_modified_at || candMeta.board_order_modified_at || null;
+  const pinnerUsername = cand.pinner_username || candMeta.pinner_username || candMeta.pinner?.username || null;
+  const originCreatorUsername = cand.origin_creator_username || candMeta.origin_creator_username || candMeta.origin_pinner?.username || null;
+  const seoNoindexReason = cand.seo_noindex_reason ?? candMeta.seo_noindex_reason ?? null;
+  const isLinkless = Boolean(cand.is_linkless ?? cand.is_go_linkless ?? candMeta.is_linkless ?? candMeta.is_go_linkless ?? false);
+  const isCarousel = Boolean(cand.is_carousel ?? candMeta.is_carousel ?? false);
+  const hasAiDisclosure = Boolean(cand.has_ai_disclosure ?? candMeta.has_ai_disclosure ?? false);
+  const deepDnaCheckedAt = cand.deep_dna_checked_at || candMeta.deep_dna_checked_at || null;
 
   return {
-    pin_id: String(cand.pin_id),
-    creator_username: cand.effective_creator_username || cand.origin_creator_username || cand.pinner_username || null,
+    pin_id: pinIdStr,
+    creator_username: cand.effective_creator_username || originCreatorUsername || pinnerUsername || null,
+    pinner_username: pinnerUsername,
+    origin_creator_username: originCreatorUsername,
     board_id: cand.board_id || null,
     board_name: cand.board_name || null,
+    board_url: boardUrl,
+    board_order_modified_at: boardOrderModifiedAt,
     title: cand.title || cand.crossover_blueprint?.recommended_pin_title || '',
     domain: cand.clean_domain || null,
     clean_domain: cand.clean_domain || null,
@@ -47,6 +81,16 @@ export function normalizeCandidateForMasterIngest(cand) {
     delta_repins_24h: null,
     is_product: Boolean(cand.is_product),
     is_video: Boolean(cand.is_video),
+    is_repin: isRepin,
+    has_explicit_repin_flag: hasExplicitRepinFlag,
+    is_linkless: isLinkless,
+    is_carousel: isCarousel,
+    has_ai_disclosure: hasAiDisclosure,
+    seo_noindex_reason: seoNoindexReason,
+    canonical_pin_id: canonicalPinId,
+    root_pin_id: rootPinId,
+    root_age_verified: rootAgeVerified,
+    upload_provenance: uploadProvenance,
     creation_method: cand.raw_creation_method || cand.upload_provenance?.toLowerCase() || 'pinterest_platform',
     image_signature: cand.image_signature || null,
     was_live_scraped: false,
@@ -55,9 +99,12 @@ export function normalizeCandidateForMasterIngest(cand) {
       newborn_golden_score: Number(cand.golden_score || 0),
       newborn_lifetime_save_per_day: cand.save_per_day != null ? Number(cand.save_per_day) : null,
       newborn_lifetime_repin_per_day: cand.repin_per_day != null ? Number(cand.repin_per_day) : null,
-      upload_provenance: cand.upload_provenance || 'UNKNOWN',
-      origin_creator_username: cand.origin_creator_username || null,
-      pinner_username: cand.pinner_username || null
+      upload_provenance: uploadProvenance,
+      origin_creator_username: originCreatorUsername,
+      pinner_username: pinnerUsername,
+      root_age_verified: rootAgeVerified,
+      root_pin_id: rootPinId,
+      ...(deepDnaCheckedAt ? { deep_dna_checked_at: deepDnaCheckedAt } : {})
     }
   };
 }
@@ -77,10 +124,11 @@ export async function enrollCampaignTrackedPinsTx(tx, {
 } = {}) {
   const fid = Number(folderId);
   const wid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
-  const cleanSource = String(sourceType || 'newborn').trim().toLowerCase();
-  const cleanRef = String(sourceRef || '').trim().slice(0, 255);
-  const sortedIds = Array.from(new Set((Array.isArray(pinIds) ? pinIds : []).map((id) => String(id || '').trim()).filter(Boolean)))
-    .sort((a, b) => a.localeCompare(b));
+  const cleanSource = toSafePrimitiveString(sourceType || 'newborn').trim().toLowerCase() || 'newborn';
+  const cleanRef = toSafePrimitiveString(sourceRef).trim().slice(0, 255);
+  const sortedIds = Array.from(new Set(
+    (Array.isArray(pinIds) ? pinIds : []).filter((id) => typeof id === 'string' || typeof id === 'number').map((id) => String(id).trim()).filter(Boolean)
+  )).sort((a, b) => a.localeCompare(b));
   if (!fid || sortedIds.length === 0) return 0;
 
   const seedQueries = sortedIds.map((pid) => (seedQueryByPin && seedQueryByPin.get(pid)) || defaultSeedQuery || null);
@@ -182,9 +230,12 @@ export async function ensureFolderKeywordsLinkedTx(tx, {
 
     if (kwRow && kwRow.id) {
       const kwId = Number(kwRow.id);
+      if (wid > DEFAULT_WORKSPACE_ID && existingRows?.[0]?.id) {
+        await preserveUngroupedWs1Keyword(tx, kwId, { checkUnlinkedFirst: true });
+      }
       await tx`
-        INSERT INTO keyword_folder_items (folder_id, keyword_id, notes, added_at)
-        VALUES (${fid}, ${kwId}, ${String(notes || 'Auto-linked from Discover promotion').slice(0, 255)}, NOW())
+        INSERT INTO keyword_folder_items (folder_id, workspace_id, keyword_id, notes, added_at)
+        VALUES (${fid}, ${wid}, ${kwId}, ${String(notes || 'Auto-linked from Discover promotion').slice(0, 255)}, NOW())
         ON CONFLICT (folder_id, keyword_id) DO NOTHING;
       `;
       linked.push({ id: kwId, keyword: kwRow.keyword || kwTerm });

@@ -32,7 +32,6 @@ export function assertSafeSqlColumn(colExpr) {
 function jsonbMetadataFieldExpr(alias, key) {
   return `CASE
     WHEN jsonb_typeof(${alias}.metadata) = 'object' THEN ${alias}.metadata->>'${key}'
-    WHEN jsonb_typeof(${alias}.metadata) = 'string' AND LEFT(BTRIM(${alias}.metadata #>> '{}'), 1) = '{' THEN ((${alias}.metadata #>> '{}')::jsonb)->>'${key}'
     ELSE NULL
   END`;
 }
@@ -68,6 +67,53 @@ export function ACTIVE_CREATOR_FOLDER_FILTER_SQL(alias = 'kf') {
   )`;
 }
 
+export function ACTIVE_SERP_CAMPAIGN_FILTER_SQL(alias = 'kf') {
+  const a = assertSafeTableAlias(alias);
+  return `(${ACTIVE_CAMPAIGN_FOLDER_FILTER_SQL(a)} AND COALESCE(${a}.serp_crawl_enabled, TRUE) = TRUE)`;
+}
+
+export function ACTIVE_NEWBORN_CAMPAIGN_FILTER_SQL(alias = 'kf') {
+  const a = assertSafeTableAlias(alias);
+  return `(${ACTIVE_CAMPAIGN_FOLDER_FILTER_SQL(a)} AND COALESCE(${a}.newborn_crawl_enabled, TRUE) = TRUE AND LOWER(COALESCE(${jsonbMetadataFieldExpr(a, 'pause_newborn')}, 'false')) <> 'true')`;
+}
+
+export function isCampaignFolderMetadataPaused(metadata) {
+  let m = metadata;
+  if (typeof m === 'string') {
+    try { m = JSON.parse(m); } catch (_) { m = {}; }
+  }
+  if (!m || typeof m !== 'object' || Array.isArray(m)) return false;
+  const isTrue = (v) => v === true || String(v || '').trim().toLowerCase() === 'true';
+  const status = String(m.status || 'active').trim().toLowerCase();
+  return (
+    status === 'paused' ||
+    status === 'archived' ||
+    isTrue(m.pause_crawlers) ||
+    isTrue(m.is_crawler_paused) ||
+    isTrue(m.crawler_paused) ||
+    isTrue(m.block_fleet) ||
+    isTrue(m.block_gha_fleet)
+  );
+}
+
+export function isNewbornFolderPaused(folderRow) {
+  if (!folderRow || typeof folderRow !== 'object') return false;
+  if (folderRow.newborn_crawl_enabled === false) return true;
+  let m = folderRow.metadata;
+  if (typeof m === 'string') {
+    try { m = JSON.parse(m); } catch (_) { m = {}; }
+  }
+  const pauseNewborn = Boolean(
+    m && typeof m === 'object' && (m.pause_newborn === true || String(m.pause_newborn || '').trim().toLowerCase() === 'true')
+  );
+  return pauseNewborn || isCampaignFolderMetadataPaused(m);
+}
+
+export function ACTIVE_VELOCITY_CAMPAIGN_FILTER_SQL(alias = 'kf') {
+  const a = assertSafeTableAlias(alias);
+  return `(${ACTIVE_CAMPAIGN_FOLDER_FILTER_SQL(a)} AND COALESCE(${a}.velocity_tracking_enabled, TRUE) = TRUE)`;
+}
+
 function makeRawFragment(sql, rawSql) {
   if (sql && typeof sql.unsafe === 'function') {
     return sql.unsafe(rawSql);
@@ -87,6 +133,18 @@ export function activeCampaignFolderFilterSql(sql, alias = 'kf') {
 
 export function activeCreatorFolderFilterSql(sql, alias = 'kf') {
   return makeRawFragment(sql, ACTIVE_CREATOR_FOLDER_FILTER_SQL(alias));
+}
+
+export function activeSerpCampaignFilterSql(sql, alias = 'kf') {
+  return makeRawFragment(sql, ACTIVE_SERP_CAMPAIGN_FILTER_SQL(alias));
+}
+
+export function activeNewbornCampaignFilterSql(sql, alias = 'kf') {
+  return makeRawFragment(sql, ACTIVE_NEWBORN_CAMPAIGN_FILTER_SQL(alias));
+}
+
+export function activeVelocityCampaignFilterSql(sql, alias = 'kf') {
+  return makeRawFragment(sql, ACTIVE_VELOCITY_CAMPAIGN_FILTER_SQL(alias));
 }
 
 /**

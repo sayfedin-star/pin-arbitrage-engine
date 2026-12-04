@@ -1,0 +1,321 @@
+/**
+ * scripts/lib/cluster-intel-campaign.mjs
+ *
+ * Campaign Pin Graph Seed Queue, 14-Day Seed Deduplication & Reuse Planner,
+ * and Smart Rule-Evaluated Campaign Related Pin Tracking.
+ *
+ * Delegates all rule merging, candidate evaluation, and 14-day dedup reuse to
+ * canonical `src/modules/related-pins/rule-evaluator.mjs`.
+ */
+
+import { activeCampaignFolderFilterSql, shardModSql } from '../../src/lib/sql-guards.mjs';
+import {
+  mergeCampaignPinGraphRules,
+  evaluatePinGraphCandidateRules,
+  planSeedDedupAndReuse
+} from '../../src/modules/related-pins/rule-evaluator.mjs';
+import { redactSecrets } from '../../src/http/security-and-response.mjs';
+
+export function resolveSeedCrawlMaxPages(seed, rawEnvMaxPages = process.env.MAX_PAGES) {
+  const rawMaxPages = parseInt(rawEnvMaxPages, 10);
+  const seedRuleMaxPages = Number(seed?.pin_graph_rules?.max_pages);
+  return Number.isFinite(seedRuleMaxPages) && seedRuleMaxPages > 0
+    ? Math.min(Math.max(1, Math.round(seedRuleMaxPages)), 200)
+    : ((!isNaN(rawMaxPages) && rawMaxPages > 0) ? Math.min(Math.max(1, rawMaxPages), 200) : 60);
+}
+
+export function mergePinGraphCrawlDepth(existingRules, incomingRules) {
+  if (!existingRules) return incomingRules || undefined;
+  if (!incomingRules) return existingRules;
+  const maxPagesA = Number(existingRules.max_pages);
+  const maxPagesB = Number(incomingRules.max_pages);
+  const bestMaxPages = Math.max(
+    Number.isFinite(maxPagesA) && maxPagesA > 0 ? maxPagesA : 0,
+    Number.isFinite(maxPagesB) && maxPagesB > 0 ? maxPagesB : 0
+  );
+  return {
+    ...existingRules,
+    ...(bestMaxPages > 0 ? { max_pages: bestMaxPages } : {})
+  };
+}
+
+export function parseOptionalWorkspaceIdEnv(raw = process.env.WORKSPACE_ID) {
+  const s = String(raw || '').trim().toLowerCase();
+  if (!s || s === 'all') return null;
+  if (!/^\d+$/.test(s)) return null;
+  const n = Number(s);
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
+}
+
+export async function pruneClusterArbitrageMetrics(dbSql, seedPinId, keepLimit = 90) {
+  const limit = Math.max(1, Number(keepLimit) || 90);
+  const cleanSeedId = String(seedPinId || '').trim();
+  if (!cleanSeedId) return;
+
+  await dbSql`
+    DELETE FROM cluster_arbitrage_metrics
+    WHERE seed_pin_id = ${cleanSeedId}
+      AND id NOT IN (
+        SELECT id
+        FROM cluster_arbitrage_metrics
+        WHERE seed_pin_id = ${cleanSeedId}
+        ORDER BY analyzed_at DESC NULLS LAST, id DESC
+        LIMIT ${limit}
+      );
+  `;
+}
+
+/**
+ * Fetches queued `campaign_pin_graph_seeds` merged with workspace & campaign `pin_graph_rules`
+ * (via `mergeCampaignPinGraphRules`), shard-partitioned across the 20-runner matrix.
+ */
+export async function fetchQueuedCampaignPinGraphSeeds(
+  dbSql,
+  { shardIdx = null, shardTotal = 20, limit = 100, pinIds = null, workspaceId = null } = {}
+) {
+  if (!dbSql || typeof dbSql !== 'function') return [];
+  const effectiveShardTot = Math.max(1, Number(shardTotal) || 20);
+  const safeLimit = Math.max(1, Math.min(500, Number(limit) || 100));
+  const cleanPinIds = Array.isArray(pinIds) && pinIds.length > 0
+    ? pinIds.map((id) => String(id || '').trim()).filter(Boolean)
+    : null;
+  const cleanWorkspaceId = (workspaceId !== null && workspaceId !== undefined && Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0)
+    ? Number(workspaceId)
+    : null;
+  const rows = await dbSql`
+    SELECT
+      cpgs.folder_id,
+      COALESCE(cpgs.workspace_id, kf.workspace_id, 1)::int AS workspace_id,
+      cpgs.seed_pin_id AS pin_id,
+      cpgs.source_type,
+      cpgs.status,
+      cpgs.last_crawled_at,
+      kf.name AS folder_name,
+      kf.pin_graph_rules AS folder_pin_graph_rules,
+      ws.pin_graph_rules AS workspace_pin_graph_rules
+    FROM campaign_pin_graph_seeds cpgs
+    JOIN keyword_folders kf ON kf.id = cpgs.folder_id
+    LEFT JOIN workspace_settings ws ON ws.workspace_id = COALESCE(cpgs.workspace_id, kf.workspace_id, 1)
+    WHERE cpgs.status = 'queued'
+      AND ${activeCampaignFolderFilterSql(dbSql, 'kf')}
+      AND (${cleanWorkspaceId}::int IS NULL OR COALESCE(cpgs.workspace_id, kf.workspace_id, 1) = ${cleanWorkspaceId}::int)
+      AND (${cleanPinIds}::text[] IS NULL OR cpgs.seed_pin_id = ANY(${cleanPinIds}::text[]))
+      AND (${shardIdx}::int IS NULL OR ${shardModSql(dbSql, 'cpgs.seed_pin_id', shardIdx ?? 0, effectiveShardTot)})
+    ORDER BY cpgs.created_at ASC, cpgs.seed_pin_id ASC
+    LIMIT ${safeLimit};
+  `;
+  return (rows || []).map((r) => ({
+    folder_id: Number(r.folder_id),
+    workspace_id: Number(r.workspace_id) || 1,
+    pin_id: String(r.pin_id),
+    label: r.folder_name ? `Campaign: ${r.folder_name}` : 'Campaign Pin Graph Seed',
+    source_type: String(r.source_type || 'manual'),
+    status: String(r.status || 'queued'),
+    last_crawled_at: r.last_crawled_at || null,
+    is_campaign_seed: true,
+    workspace_pin_graph_rules: r.workspace_pin_graph_rules || {},
+    folder_pin_graph_rules: r.folder_pin_graph_rules || {},
+    pin_graph_rules: mergeCampaignPinGraphRules(r.workspace_pin_graph_rules, r.folder_pin_graph_rules)
+  }));
+}
+
+/**
+ * Updates `campaign_pin_graph_seeds.status` strictly within `'queued' | 'crawled' | 'failed'`.
+ * When `lastCrawledAt` or `preserveExistingTimestamp` is supplied (e.g., `< 14d` cache reuse),
+ * preserves the original crawl timestamp rather than resetting `last_crawled_at = NOW()`.
+ */
+export async function markCampaignPinGraphSeedStatus(dbSql, {
+  folderId,
+  seedPinId,
+  status = 'crawled',
+  lastCrawledAt = null,
+  preserveExistingTimestamp = false
+} = {}) {
+  const fid = Number(folderId);
+  const pid = String(seedPinId || '').trim();
+  const safeStatus = ['queued', 'crawled', 'failed'].includes(String(status)) ? String(status) : 'failed';
+  if (!dbSql || typeof dbSql !== 'function' || !fid || !pid) return false;
+  const crawledAt = lastCrawledAt ? new Date(lastCrawledAt).toISOString() : null;
+  if (preserveExistingTimestamp || crawledAt) {
+    await dbSql`
+      UPDATE campaign_pin_graph_seeds cpgs
+      SET status = ${safeStatus},
+          last_crawled_at = CASE
+            WHEN ${safeStatus} = 'crawled' THEN COALESCE(${crawledAt}::timestamptz, cpgs.last_crawled_at, NOW())
+            ELSE cpgs.last_crawled_at
+          END
+      WHERE cpgs.folder_id = ${fid}
+        AND cpgs.seed_pin_id = ${pid};
+    `;
+    return true;
+  }
+  await dbSql`
+    UPDATE campaign_pin_graph_seeds cpgs
+    SET status = ${safeStatus},
+        last_crawled_at = CASE WHEN ${safeStatus} = 'crawled' THEN NOW() ELSE cpgs.last_crawled_at END
+    WHERE cpgs.folder_id = ${fid}
+      AND cpgs.seed_pin_id = ${pid};
+  `;
+  return true;
+}
+
+/**
+ * Conditionally records qualifying Related Pins into `campaign_tracked_pins` (`source_type = 'related'`)
+ * ONLY when `rules.auto_trigger_enabled === true`, using canonical `mergeCampaignPinGraphRules`
+ * and `evaluatePinGraphCandidateRules` from `rule-evaluator.mjs`.
+ */
+export async function recordCampaignRelatedPins(dbSql, {
+  folderId,
+  workspaceId = 1,
+  seedPinId,
+  candidates = [],
+  rules = {},
+  workspaceRules = undefined
+} = {}) {
+  const fid = Number(folderId);
+  const wid = Number(workspaceId) || 1;
+  const seedId = String(seedPinId || '').trim();
+  if (!dbSql || typeof dbSql !== 'function' || !fid || !seedId) {
+    return { tracked: 0, skippedReason: 'invalid_args' };
+  }
+  const merged = mergeCampaignPinGraphRules(workspaceRules || {}, rules);
+  if (merged.auto_trigger_enabled !== true) {
+    return { tracked: 0, skippedReason: 'auto_trigger_disabled' };
+  }
+  const hasAgeRule = workspaceRules !== undefined || (rules && rules.max_pin_age_days !== undefined);
+  const evalRules = hasAgeRule ? merged : { ...merged, max_pin_age_days: 0 };
+
+  const matchingIds = Array.from(new Set(
+    (Array.isArray(candidates) ? candidates : [])
+      .filter((c) => evaluatePinGraphCandidateRules(c, evalRules))
+      .map((c) => String(c.candidate_pin_id || c.pin_id || '').trim())
+      .filter((id) => /^\d{10,30}$/.test(id) && id !== seedId)
+  )).sort((a, b) => a.localeCompare(b));
+
+  if (matchingIds.length === 0) {
+    return { tracked: 0, skippedReason: 'no_matching_candidates' };
+  }
+
+  await dbSql`
+    INSERT INTO universal_master_pins (pin_id, first_discovered_pillar, first_discovered_at, last_scraped_at)
+    SELECT p.pin_id, 'related', NOW(), NOW()
+    FROM UNNEST(${matchingIds}::text[]) AS p(pin_id)
+    ORDER BY p.pin_id ASC
+    ON CONFLICT (pin_id) DO NOTHING;
+  `;
+
+  const sourceRef = `seed:${seedId}`;
+  const inserted = await dbSql`
+    INSERT INTO campaign_tracked_pins (folder_id, workspace_id, pin_id, source_type, source_ref, is_active, added_at)
+    SELECT ${fid}, ${wid}, p.pin_id, 'related', ${sourceRef}, TRUE, NOW()
+    FROM UNNEST(${matchingIds}::varchar[]) AS p(pin_id)
+    ORDER BY p.pin_id ASC
+    ON CONFLICT (folder_id, pin_id, source_type) DO UPDATE SET
+      is_active = TRUE,
+      source_ref = EXCLUDED.source_ref
+    RETURNING pin_id;
+  `;
+  return { tracked: Array.isArray(inserted) ? inserted.length : 0, skippedReason: null };
+}
+
+/**
+ * 14-Day Seed Deduplication & Cached Graph Edge Reuse Gate:
+ * Calls `planSeedDedupAndReuse` before issuing any Pinterest HTTP calls for `seed`.
+ * Fresh seeds crawled within `seed_dedup_days` skip redundant HTTP calls and immediately
+ * evaluate/link cached `candidate_graph_nodes` into qualifying campaigns.
+ */
+export async function evaluateSeedDedupBeforeCrawl(dbSql, seed, { forceRecrawl = false, nowMs = Date.now() } = {}) {
+  const campaignLinks = Array.isArray(seed?.campaign_links) ? seed.campaign_links : [];
+  if (forceRecrawl || !dbSql || typeof dbSql !== 'function') {
+    return {
+      skipHttpCrawl: false,
+      linksNeedingCrawl: campaignLinks,
+      reusedLinksCount: 0,
+      linkedCampaignPinsCount: 0
+    };
+  }
+
+  if (campaignLinks.length > 0) {
+    const linksNeedingCrawl = [];
+    let reusedLinksCount = 0;
+    let linkedCampaignPinsCount = 0;
+
+    for (const link of campaignLinks) {
+      const mergedRules = mergeCampaignPinGraphRules(
+        link.workspace_pin_graph_rules || {},
+        link.folder_pin_graph_rules || link.pin_graph_rules || {}
+      );
+      try {
+        const plan = await planSeedDedupAndReuse(dbSql, {
+          workspaceId: link.workspace_id || seed.workspace_id || 1,
+          folderId: link.folder_id,
+          seedPins: [{ pin_id: String(seed.pin_id), label: seed.label || link.label || `Pin ${seed.pin_id}`, is_competitor: Boolean(seed.is_competitor) }],
+          rules: mergedRules,
+          linkReusedToCampaign: Boolean(mergedRules.auto_trigger_enabled),
+          nowMs
+        });
+        if (plan.fresh_seeds_to_reuse.length > 0) {
+          reusedLinksCount++;
+          linkedCampaignPinsCount += Number(plan.linked_campaign_count || 0);
+          if (!mergedRules.auto_trigger_enabled) {
+            const cachedCrawledAt = plan.fresh_seeds_to_reuse[0]?.last_crawled_at || null;
+            await markCampaignPinGraphSeedStatus(dbSql, {
+              folderId: link.folder_id,
+              seedPinId: link.pin_id || seed.pin_id,
+              status: 'crawled',
+              lastCrawledAt: cachedCrawledAt,
+              preserveExistingTimestamp: true
+            }).catch(() => {});
+          }
+          console.log(
+            `[Dedup] Seed ${seed.pin_id} (Campaign #${link.folder_id}) crawled within ${plan.dedup_days}d window -> reused ${plan.reused_edges_count} cached edge(s) (${plan.linked_campaign_count} linked).`
+          );
+        } else {
+          linksNeedingCrawl.push(link);
+        }
+      } catch (dedupErr) {
+        console.warn(`[Dedup] Warning evaluating dedup for seed ${seed.pin_id} / folder ${link.folder_id}: ${redactSecrets(dedupErr?.message || String(dedupErr))}`);
+        linksNeedingCrawl.push(link);
+      }
+    }
+
+    return {
+      skipHttpCrawl: linksNeedingCrawl.length === 0,
+      linksNeedingCrawl,
+      reusedLinksCount,
+      linkedCampaignPinsCount
+    };
+  }
+
+  try {
+    const mergedRules = mergeCampaignPinGraphRules({}, seed.pin_graph_rules || {});
+    const plan = await planSeedDedupAndReuse(dbSql, {
+      workspaceId: seed.workspace_id || 1,
+      folderId: null,
+      seedPins: [{ pin_id: String(seed.pin_id), label: seed.label || `Pin ${seed.pin_id}`, is_competitor: Boolean(seed.is_competitor) }],
+      rules: mergedRules,
+      linkReusedToCampaign: false,
+      nowMs
+    });
+    if (plan.fresh_seeds_to_reuse.length > 0) {
+      console.log(
+        `[Dedup] Standalone seed ${seed.pin_id} crawled within ${plan.dedup_days}d window (${plan.reused_edges_count} cached edges); skipping redundant Pinterest HTTP crawl.`
+      );
+      return {
+        skipHttpCrawl: true,
+        linksNeedingCrawl: [],
+        reusedLinksCount: 1,
+        linkedCampaignPinsCount: 0
+      };
+    }
+  } catch (dedupErr) {
+    console.warn(`[Dedup] Standalone seed dedup warning for ${seed.pin_id}: ${redactSecrets(dedupErr?.message || String(dedupErr))}`);
+  }
+
+  return {
+    skipHttpCrawl: false,
+    linksNeedingCrawl: [],
+    reusedLinksCount: 0,
+    linkedCampaignPinsCount: 0
+  };
+}

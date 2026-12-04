@@ -1,0 +1,234 @@
+/**
+ * src/ui/settings/settings-cards.mjs
+ *
+ * Calm Slate Monochrome SSR fragments for Settings Cards 1–3:
+ * 1. Global Discovery & SERP Defaults (including Default Capsule Mode & Extraction Targets)
+ * 2. Watchlist Full-Sweep Cadence (Every 7 / 14 / 21 / 30 days)
+ * 3. Related Pins Graph Rules (All 8 canonical keys)
+ */
+
+export function getSettingsCoreCardsHtml() {
+  return `
+      <!-- Card 1: Global Discovery & SERP Defaults -->
+      <section aria-labelledby="settings-card-discovery-title" class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-2xs space-y-5">
+        <div class="flex items-center gap-2.5 border-b border-slate-200 dark:border-slate-800 pb-3">
+          <div class="w-8 h-8 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 flex items-center justify-center shrink-0">
+            <i data-lucide="sliders-horizontal" class="w-4 h-4" aria-hidden="true"></i>
+          </div>
+          <div>
+            <h2 id="settings-card-discovery-title" class="text-sm font-semibold text-slate-900 dark:text-slate-100">Global Discovery &amp; SERP Defaults</h2>
+            <p class="text-xs text-slate-500 dark:text-slate-400">Default qualification thresholds, daily SERP depth, capsule mode, and surface extraction budgets.</p>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div>
+            <label for="set-max-age" class="block text-[11px] font-mono uppercase text-slate-500 dark:text-slate-400 mb-1">Max Pin Age (days)</label>
+            <input id="set-max-age" type="number" min="1" max="3650" x-model.number="form.max_pin_age_days" class="w-full px-3 py-2 text-xs font-mono tabular-nums rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-slate-500" />
+          </div>
+          <div>
+            <label for="set-min-repins" class="block text-[11px] font-mono uppercase text-slate-500 dark:text-slate-400 mb-1">Min Re-pins</label>
+            <input id="set-min-repins" type="number" min="0" x-model.number="form.min_repin_count" class="w-full px-3 py-2 text-xs font-mono tabular-nums rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-slate-500" />
+          </div>
+          <div>
+            <label for="set-min-saves" class="block text-[11px] font-mono uppercase text-slate-500 dark:text-slate-400 mb-1">Min Saves (0 = ignored)</label>
+            <input id="set-min-saves" type="number" min="0" x-model.number="form.min_save_count" class="w-full px-3 py-2 text-xs font-mono tabular-nums rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-slate-500" />
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-4 pt-3 border-t border-slate-100 dark:border-slate-800">
+          <div>
+            <label for="set-top-n" class="block text-[11px] font-mono uppercase text-slate-500 dark:text-slate-400 mb-1.5">Default SERP Top N (5–100)</label>
+            <div class="flex items-center gap-1.5 mb-2 flex-wrap">
+              <template x-for="n in [10, 20, 30, 50]" :key="n">
+                <button
+                  type="button"
+                  @click="form.default_serp_top_n = n"
+                  class="px-2.5 py-1 rounded-lg border text-[11px] font-mono tabular-nums font-semibold cursor-pointer transition"
+                  :class="Number(form.default_serp_top_n) === n ? 'bg-slate-900 border-slate-900 text-white dark:bg-slate-100 dark:border-slate-100 dark:text-slate-900' : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'"
+                  x-text="'Top ' + n"></button>
+              </template>
+            </div>
+            <input id="set-top-n" type="number" min="5" max="100" x-model.number="form.default_serp_top_n" class="w-full px-3 py-2 text-xs font-mono tabular-nums rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-slate-500" />
+          </div>
+
+          <div>
+            <label for="set-exec-mode" class="block text-[11px] font-mono uppercase text-slate-500 dark:text-slate-400 mb-1.5">Execution Mode</label>
+            <select id="set-exec-mode" x-model="form.execution_mode" class="w-full px-3 py-2 text-xs rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-slate-500">
+              <option value="fleet">Fleet (Default Parallel Workers)</option>
+              <option value="auto">Auto (Threshold-Routed)</option>
+              <option value="direct">Direct (Single Request)</option>
+            </select>
+            <p class="text-[11px] text-slate-500 dark:text-slate-400 mt-1.5">Fleet is recommended for high-volume sweeps.</p>
+          </div>
+
+          <div>
+            <span class="block text-[11px] font-mono uppercase text-slate-500 dark:text-slate-400 mb-1.5">Default Capsule Mode</span>
+            <div class="inline-flex p-1 rounded-xl bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 w-full" role="group" aria-label="Default capsule mode">
+              <button
+                type="button"
+                @click="setDefaultCapsuleMode('smart_compound')"
+                class="flex-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer"
+                :class="defaultCapsuleMode === 'smart_compound' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'">
+                Smart Compound
+              </button>
+              <button
+                type="button"
+                @click="setDefaultCapsuleMode('raw_capsule')"
+                class="flex-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer"
+                :class="defaultCapsuleMode === 'raw_capsule' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'">
+                Raw Capsule
+              </button>
+            </div>
+            <p class="text-[11px] text-slate-500 dark:text-slate-400 mt-1.5">Controls default term display in Discovery Studio.</p>
+          </div>
+        </div>
+
+        <!-- Default Extraction Targets -->
+        <div class="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-3">
+          <div class="flex items-center justify-between">
+            <h3 class="text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300">Default Extraction Targets</h3>
+            <span class="text-[11px] font-mono text-slate-500 dark:text-slate-400">Applied across Discovery launches</span>
+          </div>
+          <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+            <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-1.5">
+              <div class="flex items-center justify-between gap-1">
+                <label for="ext-search" class="text-[11px] font-semibold text-slate-700 dark:text-slate-300">Search</label>
+                <input type="checkbox" aria-label="Enable Search extraction" x-model="form.extraction_targets.search.enabled" class="rounded border-slate-300 dark:border-slate-700 text-slate-900 focus:ring-slate-500 cursor-pointer" />
+              </div>
+              <input id="ext-search" type="number" min="10" max="5000" x-model.number="form.extraction_targets.search.target_pins" class="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100" />
+            </div>
+
+            <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-1.5">
+              <div class="flex items-center justify-between gap-1">
+                <label for="ext-boards" class="text-[11px] font-semibold text-slate-700 dark:text-slate-300">Boards</label>
+                <input type="checkbox" aria-label="Enable Boards extraction" x-model="form.extraction_targets.boards.enabled" class="rounded border-slate-300 dark:border-slate-700 text-slate-900 focus:ring-slate-500 cursor-pointer" />
+              </div>
+              <input id="ext-boards" type="number" min="1" max="100" x-model.number="form.extraction_targets.boards.max_boards" aria-label="Max boards to scan" class="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100" />
+            </div>
+
+            <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-1.5">
+              <label for="ext-board-pins" class="block text-[11px] font-semibold text-slate-700 dark:text-slate-300">Pins / Board</label>
+              <input id="ext-board-pins" type="number" min="10" max="2000" x-model.number="form.extraction_targets.boards.target_pins_per_board" class="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100" />
+            </div>
+
+            <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-1.5">
+              <div class="flex items-center justify-between gap-1">
+                <label for="ext-ideas" class="text-[11px] font-semibold text-slate-700 dark:text-slate-300">Idea Page</label>
+                <input type="checkbox" aria-label="Enable Idea Page extraction" x-model="form.extraction_targets.idea_page.enabled" class="rounded border-slate-300 dark:border-slate-700 text-slate-900 focus:ring-slate-500 cursor-pointer" />
+              </div>
+              <input id="ext-ideas" type="number" min="10" max="5000" x-model.number="form.extraction_targets.idea_page.target_pins" class="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100" />
+            </div>
+
+            <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-1.5">
+              <div class="flex items-center justify-between gap-1">
+                <label for="ext-related" class="text-[11px] font-semibold text-slate-700 dark:text-slate-300">Related Pins</label>
+                <input type="checkbox" aria-label="Enable Related Pins extraction" x-model="form.extraction_targets.related_pins.enabled" class="rounded border-slate-300 dark:border-slate-700 text-slate-900 focus:ring-slate-500 cursor-pointer" />
+              </div>
+              <input id="ext-related" type="number" min="10" max="5000" x-model.number="form.extraction_targets.related_pins.target_pins" class="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100" />
+            </div>
+
+            <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-1.5">
+              <div class="flex items-center justify-between gap-1">
+                <label for="ext-home" class="text-[11px] font-semibold text-slate-700 dark:text-slate-300">Home Feed</label>
+                <input type="checkbox" aria-label="Enable Home Feed extraction" x-model="form.extraction_targets.home_feed.enabled" class="rounded border-slate-300 dark:border-slate-700 text-slate-900 focus:ring-slate-500 cursor-pointer" />
+              </div>
+              <input id="ext-home" type="number" min="10" max="5000" x-model.number="form.extraction_targets.home_feed.target_pins" class="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100" />
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Card 2 & Card 3 Grid -->
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+
+        <!-- Card 2: Watchlist Full-Sweep Cadence -->
+        <section aria-labelledby="settings-card-watchlist-title" class="lg:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-2xs space-y-4">
+          <div class="flex items-center gap-2.5 border-b border-slate-200 dark:border-slate-800 pb-3">
+            <div class="w-8 h-8 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 flex items-center justify-center shrink-0">
+              <i data-lucide="calendar-clock" class="w-4 h-4" aria-hidden="true"></i>
+            </div>
+            <div>
+              <h2 id="settings-card-watchlist-title" class="text-sm font-semibold text-slate-900 dark:text-slate-100">Watchlist Full-Sweep Cadence</h2>
+              <p class="text-xs text-slate-500 dark:text-slate-400">Schedule for full catalog sweeps on monitored Watchlist creators.</p>
+            </div>
+          </div>
+
+          <div class="space-y-3">
+            <div class="flex items-center justify-between text-xs">
+              <span class="font-semibold text-slate-700 dark:text-slate-300">Watchlist Full-Sweep Interval</span>
+              <span class="font-mono tabular-nums text-slate-900 dark:text-slate-100 font-semibold" x-text="'Every ' + form.watchlist_sweep_interval_days + ' days'">Every 7 days</span>
+            </div>
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-2" role="group" aria-label="Watchlist Full-Sweep Interval">
+              <template x-for="days in [7, 14, 21, 30]" :key="days">
+                <button
+                  type="button"
+                  @click="form.watchlist_sweep_interval_days = days"
+                  class="px-3 py-2.5 rounded-xl border text-xs font-mono tabular-nums font-semibold transition cursor-pointer"
+                  :class="Number(form.watchlist_sweep_interval_days) === days ? 'bg-slate-900 border-slate-900 text-white dark:bg-slate-100 dark:border-slate-100 dark:text-slate-900' : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'"
+                  x-text="'Every ' + days + 'd'"></button>
+              </template>
+            </div>
+            <p class="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+              Metrics-only creators continue updating daily. Creators set to full sweep re-harvest their full board catalog on this interval.
+            </p>
+          </div>
+        </section>
+
+        <!-- Card 3: Related Pins Graph Rules (All 8 Keys) -->
+        <section aria-labelledby="settings-card-graph-title" class="lg:col-span-7 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-2xs space-y-4">
+          <div class="flex items-center gap-2.5 border-b border-slate-200 dark:border-slate-800 pb-3">
+            <div class="w-8 h-8 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 flex items-center justify-center shrink-0">
+              <i data-lucide="git-branch" class="w-4 h-4" aria-hidden="true"></i>
+            </div>
+            <div>
+              <h2 id="settings-card-graph-title" class="text-sm font-semibold text-slate-900 dark:text-slate-100">Related Pins Graph Rules</h2>
+              <p class="text-xs text-slate-500 dark:text-slate-400">Automatic snowball seeding criteria across Discovery and Campaign crawls.</p>
+            </div>
+          </div>
+
+          <div class="flex flex-wrap items-center gap-5">
+            <label class="inline-flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-200 cursor-pointer">
+              <input type="checkbox" x-model="form.pin_graph_rules.auto_trigger_enabled" class="rounded border-slate-300 dark:border-slate-700 text-slate-900 focus:ring-slate-500 cursor-pointer" />
+              <span>Enable Related Pins Auto-Trigger</span>
+            </label>
+            <label class="inline-flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-200 cursor-pointer">
+              <input type="checkbox" x-model="form.pin_graph_rules.linkless_only" class="rounded border-slate-300 dark:border-slate-700 text-slate-900 focus:ring-slate-500 cursor-pointer" />
+              <span>Linkless Pins Only</span>
+            </label>
+          </div>
+
+          <div class="grid grid-cols-2 sm:grid-cols-3 gap-3">
+            <div>
+              <label for="pg-min-saves" class="block text-[11px] font-mono uppercase text-slate-500 dark:text-slate-400 mb-1">Min Saves</label>
+              <input id="pg-min-saves" type="number" min="0" x-model.number="form.pin_graph_rules.min_saves" class="w-full px-3 py-2 text-xs font-mono tabular-nums rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100" />
+            </div>
+            <div>
+              <label for="pg-min-repins" class="block text-[11px] font-mono uppercase text-slate-500 dark:text-slate-400 mb-1">Min Re-pins</label>
+              <input id="pg-min-repins" type="number" min="0" x-model.number="form.pin_graph_rules.min_repins" class="w-full px-3 py-2 text-xs font-mono tabular-nums rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100" />
+            </div>
+            <div>
+              <label for="pg-max-age" class="block text-[11px] font-mono uppercase text-slate-500 dark:text-slate-400 mb-1">Max Pin Age (days)</label>
+              <input id="pg-max-age" type="number" min="1" max="3650" x-model.number="form.pin_graph_rules.max_pin_age_days" class="w-full px-3 py-2 text-xs font-mono tabular-nums rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100" />
+            </div>
+            <div>
+              <label for="pg-match-mode" class="block text-[11px] font-mono uppercase text-slate-500 dark:text-slate-400 mb-1">Match Mode</label>
+              <select id="pg-match-mode" x-model="form.pin_graph_rules.match_mode" class="w-full px-3 py-2 text-xs rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100">
+                <option value="any">Any Threshold (OR)</option>
+                <option value="all">All Thresholds (AND)</option>
+              </select>
+            </div>
+            <div>
+              <label for="pg-max-pages" class="block text-[11px] font-mono uppercase text-slate-500 dark:text-slate-400 mb-1">Max Graph Pages</label>
+              <input id="pg-max-pages" type="number" min="1" max="200" x-model.number="form.pin_graph_rules.max_pages" class="w-full px-3 py-2 text-xs font-mono tabular-nums rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100" />
+            </div>
+            <div>
+              <label for="pg-dedup-days" class="block text-[11px] font-mono uppercase text-slate-500 dark:text-slate-400 mb-1">Seed Dedup (days)</label>
+              <input id="pg-dedup-days" type="number" min="1" max="365" x-model.number="form.pin_graph_rules.seed_dedup_days" class="w-full px-3 py-2 text-xs font-mono tabular-nums rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100" />
+            </div>
+          </div>
+        </section>
+
+      </div>
+  `;
+}

@@ -38,6 +38,7 @@ export default [
       'scratch/**',
       '.system_generated/**',
       'dist/**',
+      'public/vendor/**',
       '**/*.json'
     ]
   },

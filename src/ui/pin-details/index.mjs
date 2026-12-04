@@ -1,5 +1,5 @@
 /**
- * Dedicated Pin Intelligence Page UI (src/ui/pin-details/index.mjs)
+ * Dedicated Pin Intelligence Page UI (`src/ui/pin-details/index.mjs`)
  */
 
 import { getPinDetailsStyles } from './styles.mjs';
@@ -19,13 +19,11 @@ export function getPinDetailPageHtml(pinId = '') {
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
-  <!-- Universal Pin Dossier ${escapedPinId} -->
-  <!-- Universal Pin Dossier ${safePinId} -->
+  <!-- Pin Dossier ${escapedPinId} -->
 ${renderSharedDocumentHead({
-  title: `Universal Pin Dossier #${escapedPinId} | Pinterest Arbitrage Intelligence`,
+  title: `Pin Dossier #${escapedPinId} — Pin Arbitrage Engine`,
   referrerPolicy: 'same-origin',
   includeThemeScript: true,
-  defaultTheme: 'light',
   syncLightClass: true,
   tailwindScriptHtml: `  <script>
     tailwind.config = {
@@ -35,17 +33,6 @@ ${renderSharedDocumentHead({
           fontFamily: {
             sans: ['Geist', 'system-ui', '-apple-system', 'sans-serif'],
             mono: ['JetBrains Mono', 'monospace']
-          },
-          colors: {
-            brand: {
-              50: '#fff1f2',
-              100: '#ffe4e6',
-              500: '#f43f5e',
-              600: '#e11d48',
-              700: '#be123c',
-              800: '#9f1239',
-              900: '#881337'
-            }
           }
         }
       }

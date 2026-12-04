@@ -1,16 +1,15 @@
 /**
  * src/modules/newborn/promotions.mjs
  *
- * Multi-Destination Promotion Services for Newborn Candidates & Rookie Creators:
- * - `normalizeCandidateForMasterIngest`
- * - `promoteNewbornCandidates` (universal_master_pins + pins_daily_metrics + campaign_tracked_pins / workspace_watchlist + optional keyword/seeds)
- * - `promoteNewbornRookies` (competitor_profiles + competitor_history_snapshots + optional folder link)
+ * Multi-Destination Promotion Service for Newborn Candidates (`< 500 LOC`).
+ * - Migrated 100% onto `workspace_newborn_pins JOIN universal_master_pins`.
+ * - Uses `workspace_watchlist.sweep_mode = 'metrics_only'`.
+ * - Auto-enrolls tracked creator pins via `autoEnrollCreatorTrackedPinsBatch(..., { enrollmentSource: 'auto_newborn' })`.
+ * - Pins-only promotion flow (rookie subsystem retired).
  */
 
-import {
-  invalidateEdgeCache,
-  isValidPinId
-} from '../../http/security-and-response.mjs';
+import { invalidateEdgeCache, isValidPinId } from '../../http/security-and-response.mjs';
+import { jsonbParam, runInTx } from '../../db/client.mjs';
 import { ingestPinsBatch } from '../pins/repository.mjs';
 import { addKeyword } from '../keywords/settings.mjs';
 import {
@@ -19,9 +18,9 @@ import {
   ensureFolderKeywordsLinkedTx,
   normalizeFolderLinkKeyword
 } from '../keywords/campaign-enrollment.mjs';
+import { autoEnrollCreatorTrackedPinsBatch } from '../creators/tracked-pins-repo.mjs';
 import { invalidateFolderCache, invalidateGlobalPulseCache } from '../../lib/cache-registry.mjs';
-import { bulkCreateClusterSeedsService } from '../cluster/service.mjs';
-import { normalizePinterestUsername, isDeadZeroOrOneCreator } from '../../domain/normalizers.mjs';
+import { bulkCreateClusterSeedsService } from '../related-pins/seed-writer.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
   assertFolderInWorkspace,
@@ -30,7 +29,7 @@ import {
 
 /**
  * Shared atomic helper to enroll folder-less standalone Track Daily pins into
- * `workspace_watchlist (entity_type = 'pin')` inside an active transaction.
+ * `workspace_watchlist (entity_type = 'pin', sweep_mode = 'metrics_only')` inside an active transaction.
  */
 async function enrollStandaloneWatchlistPinsTx(tx, {
   workspaceId = DEFAULT_WORKSPACE_ID,
@@ -38,15 +37,18 @@ async function enrollStandaloneWatchlistPinsTx(tx, {
   notes = ''
 } = {}) {
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
-  const cleanNotes = String(notes || '').trim().slice(0, 500);
+  const cleanNotes = typeof notes === 'string' ? notes.trim().slice(0, 500) : '';
   const sortedIds = Array.from(new Set(
-    (Array.isArray(pinIds) ? pinIds : []).map((id) => String(id || '').trim()).filter(Boolean)
+    (Array.isArray(pinIds) ? pinIds : [])
+      .filter((id) => typeof id === 'string' || typeof id === 'number')
+      .map((id) => String(id).trim())
+      .filter(Boolean)
   )).sort((a, b) => a.localeCompare(b));
   if (sortedIds.length === 0) return 0;
 
   const rows = await tx`
     INSERT INTO workspace_watchlist (
-      workspace_id, entity_type, entity_key, creator_tracking_mode, notes, created_at, updated_at
+      workspace_id, entity_type, entity_key, sweep_mode, notes, created_at, updated_at
     )
     SELECT
       ${wid},
@@ -68,14 +70,13 @@ async function enrollStandaloneWatchlistPinsTx(tx, {
 
 /**
  * Promotes staged Newborn candidate pins into selected SSOT destinations inside a single
- * atomic PostgreSQL transaction (`sql.begin()`):
+ * atomic PostgreSQL transaction (`runInTx`):
  * - `universal_master_pins` + `pins_daily_metrics`
  * - Campaign Folder tracking (`campaign_tracked_pins` with `source_type = 'newborn'`, zero fake SERP rows)
- * - Standalone folder-less tracking (`workspace_watchlist` with `entity_type = 'pin'`)
- * - Optional Tracked Keyword (`tracked_keywords` + `keyword_folder_items` only when explicitly requested)
+ * - Standalone folder-less tracking (`workspace_watchlist` with `entity_type = 'pin'`, `sweep_mode = 'metrics_only'`)
+ * - Tracked creator auto-enrollment (`workspace_creator_tracked_pins` with `enrollment_source = 'auto_newborn'`)
+ * - Optional Tracked Keyword (`tracked_keywords` + `keyword_folder_items`)
  * - Optional Discovery Cluster Seeds (`cluster_seeds`)
- *
- * Invalidates ONLY real existing caches (`invalidateEdgeCache`, `invalidateGlobalPulseCache`, `invalidateFolderCache`).
  */
 export async function promoteNewbornCandidates(sql, options = {}) {
   const {
@@ -88,7 +89,8 @@ export async function promoteNewbornCandidates(sql, options = {}) {
 
   const cleanPinIds = Array.from(new Set(
     (Array.isArray(pinIds) ? pinIds : [pinIds])
-      .map((id) => String(id || '').trim())
+      .filter((id) => typeof id === 'string' || typeof id === 'number')
+      .map((id) => String(id).trim())
       .filter(isValidPinId)
   )).sort((a, b) => a.localeCompare(b));
 
@@ -100,6 +102,7 @@ export async function promoteNewbornCandidates(sql, options = {}) {
       anchors_created: 0,
       campaign_tracked_count: 0,
       watchlist_tracked_count: 0,
+      creator_tracked_count: 0,
       keywords_created: [],
       cluster_seeds_created: 0
     };
@@ -119,11 +122,26 @@ export async function promoteNewbornCandidates(sql, options = {}) {
   }
 
   const candidateRows = await sql`
-    SELECT *
-    FROM newborn_candidates
-    WHERE workspace_id = ${resolvedWorkspaceId}
-      AND pin_id = ANY(${cleanPinIds}::text[])
-    ORDER BY pin_id ASC;
+    SELECT
+      wnp.*,
+      ump.title, ump.description, ump.alt_text, ump.image_url, ump.dominant_color,
+      ump.destination_url, ump.domain, ump.clean_domain, ump.is_linkless,
+      ump.is_product, ump.is_video, ump.is_carousel, ump.has_ai_disclosure, ump.is_repin,
+      ump.upload_provenance, ump.creation_method AS raw_creation_method,
+      ump.image_signature, ump.seo_noindex_reason, ump.canonical_pin_id, ump.root_pin_id,
+      ump.root_age_verified, ump.is_hydrated, ump.created_at_pinterest,
+      ump.save_count, ump.repin_count, ump.comment_count, ump.share_count, ump.reaction_count,
+      ump.daily_save_velocity AS save_per_day, ump.daily_repin_velocity AS repin_per_day,
+      ump.visual_annotations, ump.creator_username, ump.pinner_username, ump.origin_creator_username,
+      COALESCE(NULLIF(wnp.metadata->>'effective_creator_username', ''), ump.origin_creator_username, ump.pinner_username, ump.creator_username) AS effective_creator_username,
+      ump.board_id, COALESCE(ump.board_name, wnp.discovery_board_name) AS board_name,
+      COALESCE(ump.board_url, wnp.discovery_board_url) AS board_url,
+      ump.board_order_modified_at
+    FROM workspace_newborn_pins wnp
+    JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
+    WHERE wnp.workspace_id = ${resolvedWorkspaceId}
+      AND wnp.pin_id = ANY(${cleanPinIds}::text[])
+    ORDER BY wnp.pin_id ASC;
   `;
 
   if (!Array.isArray(candidateRows) || candidateRows.length === 0) {
@@ -140,13 +158,12 @@ export async function promoteNewbornCandidates(sql, options = {}) {
   let anchorsCreated = 0;
   let campaignTrackedCreated = 0;
   let watchlistTrackedCreated = 0;
+  let creatorTrackedCount = 0;
   const createdKeywords = [];
   let clusterSeedsCreated = 0;
   const promotedIds = candidateRows.map((c) => String(c.pin_id)).sort((a, b) => a.localeCompare(b));
 
-  const runInTx = async (fn) => (typeof sql.begin === 'function' ? sql.begin(fn) : fn(sql));
-
-  await runInTx(async (tx) => {
+  await runInTx(sql, async (tx) => {
     // 1. Ingest into universal_master_pins + pins_daily_metrics
     if (promoteToDailySsot || numericFolderId !== null || promoteKeyword) {
       const masterBatch = candidateRows.map(normalizeCandidateForMasterIngest);
@@ -155,7 +172,6 @@ export async function promoteNewbornCandidates(sql, options = {}) {
     }
 
     // 2A. Auto-link source keywords whenever promoting into a Campaign Folder OR explicitly requested.
-    // Strictly NEVER fabricate fake `keyword_serp_positions` rows — only authentic `tracked_keywords` + `keyword_folder_items`.
     const linkedKeywordIds = new Set();
     const unifiedKeywordsToLink = new Set();
 
@@ -196,7 +212,15 @@ export async function promoteNewbornCandidates(sql, options = {}) {
         }
       } else {
         for (const kwTerm of unifiedKeywordsToLink) {
-          const kwRow = await addKeyword(tx, { keyword: kwTerm, category: 'Newborn Breakout', workspaceId: resolvedWorkspaceId });
+          const kwRow = await addKeyword(
+            tx,
+            { keyword: kwTerm, category: 'Newborn Breakout', workspaceId: resolvedWorkspaceId },
+            {
+              workspaceId: resolvedWorkspaceId,
+              autoLinkDefaultFolder: true,
+              requireWorkspaceOwnership: resolvedWorkspaceId > DEFAULT_WORKSPACE_ID
+            }
+          );
           if (kwRow && kwRow.id && !linkedKeywordIds.has(Number(kwRow.id))) {
             linkedKeywordIds.add(Number(kwRow.id));
             createdKeywords.push({ id: Number(kwRow.id), keyword: kwRow.keyword || kwTerm });
@@ -218,7 +242,7 @@ export async function promoteNewbornCandidates(sql, options = {}) {
         workspaceId: resolvedWorkspaceId,
         pinIds: promotedIds,
         sourceType: 'newborn',
-        sourceRef: String(source || 'discover_promote').slice(0, 255),
+        sourceRef: (typeof source === 'string' && source.trim() ? source.trim() : 'discover_promote').slice(0, 255),
         seedQueryByPin
       });
       anchorsCreated = campaignTrackedCreated;
@@ -233,6 +257,20 @@ export async function promoteNewbornCandidates(sql, options = {}) {
       appliedDestinations.push('workspace_watchlist');
     }
 
+    // 2C. Auto-enroll matching tracked creators into `workspace_creator_tracked_pins`
+    const creatorEnrollRes = await autoEnrollCreatorTrackedPinsBatch(tx, {
+      workspaceId: resolvedWorkspaceId,
+      items: candidateRows.map((c) => ({
+        pin_id: String(c.pin_id),
+        creator_username: c.effective_creator_username || c.creator_username || null,
+        origin_creator_username: c.origin_creator_username || null,
+        pinner_username: c.pinner_username || null
+      })),
+      enrollmentSource: 'auto_newborn',
+      sourceFolderId: numericFolderId
+    });
+    creatorTrackedCount = Number(creatorEnrollRes?.enrolled_count || 0);
+
     // 3. Optional /discovery Cluster Seeds promotion
     if (promoteClusterSeeds) {
       const seedsPayload = candidateRows.map((c) => ({
@@ -245,14 +283,14 @@ export async function promoteNewbornCandidates(sql, options = {}) {
       appliedDestinations.push('cluster_seeds');
     }
 
-    // 4. Mark staging rows as promoted (sorted pin_ids for deterministic lock order)
+    // 4. Mark staging rows as promoted in `workspace_newborn_pins` (sorted pin_ids for deterministic lock order)
     await tx`
-      UPDATE newborn_candidates
+      UPDATE workspace_newborn_pins
       SET
         stage = 'promoted',
         folder_id = COALESCE(${numericFolderId}, folder_id),
         promoted_at = COALESCE(promoted_at, NOW()),
-        promoted_destinations = ${JSON.stringify(appliedDestinations)}::jsonb,
+        promoted_destinations = ${jsonbParam(tx, appliedDestinations)},
         updated_at = NOW()
       WHERE workspace_id = ${resolvedWorkspaceId}
         AND pin_id = ANY(${promotedIds}::text[]);
@@ -266,12 +304,8 @@ export async function promoteNewbornCandidates(sql, options = {}) {
     edgePrefixes.push('folders');
     invalidateFolderCache(numericFolderId, resolvedWorkspaceId);
   }
-  if (watchlistTrackedCreated > 0) {
-    edgePrefixes.push(`ws:${resolvedWorkspaceId}:watchlist`);
-  }
-  if (promoteClusterSeeds) {
-    edgePrefixes.push('api:seeds');
-  }
+  if (watchlistTrackedCreated > 0) edgePrefixes.push(`ws:${resolvedWorkspaceId}:watchlist`);
+  if (promoteClusterSeeds) edgePrefixes.push('api:seeds');
   await invalidateEdgeCache(...edgePrefixes);
   await invalidateGlobalPulseCache(resolvedWorkspaceId, numericFolderId).catch(() => {});
 
@@ -283,172 +317,8 @@ export async function promoteNewbornCandidates(sql, options = {}) {
     anchors_created: anchorsCreated,
     campaign_tracked_count: campaignTrackedCreated,
     watchlist_tracked_count: watchlistTrackedCreated,
+    creator_tracked_count: creatorTrackedCount,
     keywords_created: createdKeywords,
     cluster_seeds_created: clusterSeedsCreated
-  };
-}
-
-/**
- * Promotes staged Rookie Creators from `newborn_rookie_accounts` into `/accounts` (`competitor_profiles`)
- * inside a single atomic transaction (`sql.begin()`), recording an opening `competitor_history_snapshots`
- * row and optionally linking to a Campaign Folder.
- */
-export async function promoteNewbornRookies(sql, options = {}) {
-  const {
-    usernames = [],
-    trackingMode = 'pulse_only',
-    folderId = null,
-    workspaceId = DEFAULT_WORKSPACE_ID,
-    source = 'manual'
-  } = options;
-
-  const cleanUsernames = Array.from(new Set(
-    (Array.isArray(usernames) ? usernames : [usernames])
-      .map((u) => normalizePinterestUsername(u))
-      .filter(Boolean)
-  )).sort((a, b) => a.localeCompare(b));
-
-  if (cleanUsernames.length === 0) {
-    return { ok: true, promoted_count: 0, competitors: [] };
-  }
-
-  let resolvedWorkspaceId = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
-  const numericFolderId = folderId !== null && folderId !== '' && Number(folderId) > 0 ? Number(folderId) : null;
-  if (numericFolderId !== null) {
-    const folderMeta = await assertFolderInWorkspace(sql, numericFolderId, resolvedWorkspaceId);
-    if (folderMeta?.workspace_id) resolvedWorkspaceId = Number(folderMeta.workspace_id);
-  }
-
-  const rookieRows = await sql`
-    SELECT *
-    FROM newborn_rookie_accounts
-    WHERE workspace_id = ${resolvedWorkspaceId}
-      AND username = ANY(${cleanUsernames}::text[])
-    ORDER BY username ASC;
-  `;
-
-  if (!Array.isArray(rookieRows) || rookieRows.length === 0) {
-    return { ok: false, status: 404, promoted_count: 0, competitors: [], message: 'No matching rookie accounts found in staging.' };
-  }
-
-  const aliveRookieRows = rookieRows.filter((r) => !isDeadZeroOrOneCreator({
-    monthly_reach: r.monthly_reach ?? 0,
-    profile_views: r.profile_views ?? 0,
-    is_synced: true
-  }));
-  const skippedDeadCount = rookieRows.length - aliveRookieRows.length;
-
-  if (aliveRookieRows.length === 0) {
-    return {
-      ok: true,
-      promoted_count: 0,
-      skipped_dead_count: skippedDeadCount,
-      competitors: [],
-      message: 'All selected rookie accounts had (0,0) or (1,1) dead metrics and were excluded.'
-    };
-  }
-
-  const mode = trackingMode === 'full' ? 'full' : 'pulse_only';
-  const promotedCompetitors = [];
-  const runInTx = async (fn) => (typeof sql.begin === 'function' ? sql.begin(fn) : fn(sql));
-
-  await runInTx(async (tx) => {
-    for (const r of aliveRookieRows) {
-      const [comp] = await tx`
-        INSERT INTO competitor_profiles (
-          username, display_name, avatar_url, website_url,
-          monthly_reach, profile_views, total_pins, total_boards, follower_count,
-          tracking_mode, source_folder_id, tags, is_active, last_synced_at, created_at, updated_at
-        )
-        VALUES (
-          ${r.username},
-          ${r.display_name || r.username},
-          ${r.avatar_url || null},
-          ${r.website_url || null},
-          ${Number(r.monthly_reach ?? 0)},
-          ${Number(r.profile_views ?? 0)},
-          ${Number(r.pin_count ?? 0)},
-          ${Number(r.board_count ?? 0)},
-          ${Number(r.follower_count ?? 0)},
-          ${mode},
-          ${numericFolderId},
-          ARRAY['newborn_rookie']::text[],
-          TRUE,
-          NOW(),
-          NOW(),
-          NOW()
-        )
-        ON CONFLICT (username) DO UPDATE SET
-          display_name = COALESCE(NULLIF(EXCLUDED.display_name, ''), competitor_profiles.display_name),
-          avatar_url = COALESCE(EXCLUDED.avatar_url, competitor_profiles.avatar_url),
-          website_url = COALESCE(EXCLUDED.website_url, competitor_profiles.website_url),
-          monthly_reach = GREATEST(COALESCE(competitor_profiles.monthly_reach, 0), EXCLUDED.monthly_reach),
-          profile_views = GREATEST(COALESCE(competitor_profiles.profile_views, 0), EXCLUDED.profile_views),
-          follower_count = GREATEST(COALESCE(competitor_profiles.follower_count, 0), EXCLUDED.follower_count),
-          is_active = TRUE,
-          updated_at = NOW()
-        RETURNING id, username, tracking_mode;
-      `;
-
-      if (comp?.id) {
-        promotedCompetitors.push({
-          competitor_id: Number(comp.id),
-          username: comp.username,
-          tracking_mode: comp.tracking_mode
-        });
-
-        await tx`
-          INSERT INTO competitor_history_snapshots (
-            competitor_id, monthly_reach, profile_views, follower_count, total_pins, total_boards, recorded_date
-          )
-          VALUES (
-            ${Number(comp.id)},
-            ${Number(r.monthly_reach ?? 0)},
-            ${Number(r.profile_views ?? 0)},
-            ${Number(r.follower_count ?? 0)},
-            ${Number(r.pin_count ?? 0)},
-            ${Number(r.board_count ?? 0)},
-            (NOW() AT TIME ZONE 'UTC')::date
-          )
-          ON CONFLICT (competitor_id, recorded_date) DO UPDATE SET
-            monthly_reach = GREATEST(competitor_history_snapshots.monthly_reach, EXCLUDED.monthly_reach),
-            profile_views = GREATEST(competitor_history_snapshots.profile_views, EXCLUDED.profile_views),
-            follower_count = GREATEST(competitor_history_snapshots.follower_count, EXCLUDED.follower_count);
-        `;
-
-        if (numericFolderId !== null) {
-          await tx`
-            INSERT INTO folder_competitor_items (folder_id, competitor_id, source, added_at)
-            VALUES (${numericFolderId}, ${Number(comp.id)}, ${String(source || 'newborn').slice(0, 32)}, NOW())
-            ON CONFLICT (folder_id, competitor_id) DO NOTHING;
-          `;
-        }
-
-        await tx`
-          UPDATE newborn_rookie_accounts
-          SET
-            stage = 'promoted',
-            promoted_competitor_id = ${Number(comp.id)},
-            promoted_at = COALESCE(promoted_at, NOW()),
-            updated_at = NOW()
-          WHERE workspace_id = ${resolvedWorkspaceId}
-            AND username = ${r.username};
-        `;
-      }
-    }
-  });
-
-  const edgePrefixes = [`ws:${resolvedWorkspaceId}:newborn`, 'newborn', 'creators'];
-  if (numericFolderId !== null) {
-    edgePrefixes.push('folders');
-    invalidateFolderCache(numericFolderId, resolvedWorkspaceId);
-  }
-  await invalidateEdgeCache(...edgePrefixes);
-  await invalidateGlobalPulseCache(resolvedWorkspaceId, numericFolderId).catch(() => {});
-
-  return {
-    ok: true,
-    promoted_count: promotedCompetitors.length,
-    competitors: promotedCompetitors
   };
 }

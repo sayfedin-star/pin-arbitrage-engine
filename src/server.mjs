@@ -2,47 +2,44 @@
 
 /**
  * Pinterest Algorithmic Arbitrage Engine (PAE)
- * Universal Fastify Node.js Application Server
+ * Universal Fastify v5 Node.js Application Server
  *
- * Native Fastify runtime eliminating double Web-fetch bridge bottlenecks.
- * Features declarative Node-native route dispatch with p-limit(4) non-blocking background queue.
+ * Native Fastify radix-tree runtime with Dual-Auth Gate (Path A API key + Path B session/CSRF),
+ * strict CIDR-bounded `trustProxy`, `fast-json-stringify` response schemas, and p-limit(4)
+ * non-blocking background queue.
  *
  * // [INVARIANT: FASTIFY-NATIVE-RUNTIME]
  * // [INVARIANT: NON-BLOCKING-QUEUE-EXECUTION]
  * // [INVARIANT: ZERO-WEB-FETCH-BRIDGE-HEALTH]
- *
- * Runs on port 3000 (or process.env.PORT)
  */
 
 import fs from 'node:fs';
-import path from 'node:path';
-import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import Fastify from 'fastify';
-import { getSqlClient, getActiveSqlClient, getPoolStats, drainSqlClient, isTransientPgConnectionError } from './db/client.mjs';
+import { getSqlClient, getActiveSqlClient, drainSqlClient } from './db/client.mjs';
+import { parseTrustedProxyOption, normalizeRawUrlPathForRouter, hasMalformedRequestTarget } from './lib/validators.mjs';
+import { authGatePlugin } from './plugins/auth-gate.mjs';
 import { apiRoutesPlugin } from './plugins/api-routes.mjs';
-import { handlePagesRoutes } from './routes/pages.mjs';
-import { parseWorkspaceIdFromRequest } from './modules/workspaces/context.mjs';
+import { pagesRoutesPlugin } from './routes/pages.mjs';
 import {
-  HTML_HEADERS,
-  RESERVED_KEYWORD_SLUGS,
   requestContextStorage,
   redactSecrets,
-  normalizePath,
-  isValidPinId,
-  getCorsHeaders,
-  jsonResponse,
-  methodNotAllowedResponse,
   resolveRuntimeEnvMode,
-  verifyApiAuthentication,
   registerDefaultBackgroundQueue,
   drainRegisteredQueues
 } from './http/security-and-response.mjs';
 import { registerCompressionHook } from './http/compression.mjs';
+import { AsyncTaskQueue } from './http/server-task-queue.mjs';
+import { registerServerErrorHandler, registerRouteMethodTracker } from './http/server-routing-errors.mjs';
+import { registerInternalServerRoutes } from './http/server-internal-routes.mjs';
+
+export { AsyncTaskQueue };
 
 // Auto-load .env if present via built-in Node 20.12+/22+ API (skipped in test mode to protect live DATABASE_URL)
 const isInitialTestEnv = typeof process !== 'undefined' && (
-  process.env?.NODE_ENV === 'test' || process.env?.ENVIRONMENT === 'test'
+  process.env?.NODE_ENV === 'test' ||
+  process.env?.ENVIRONMENT === 'test' ||
+  Boolean(process.env?.NODE_TEST_CONTEXT)
 );
 if (!isInitialTestEnv && typeof process !== 'undefined' && typeof process.loadEnvFile === 'function') {
   try {
@@ -59,206 +56,39 @@ function getServerSqlClient(dsn) {
   return getSqlClient({ DATABASE_URL: targetDsn }, { applicationName: 'pae-server' });
 }
 
-/**
- * Concurrency-limited, bounded in-memory background task queue (p-limit(4), maxPending=250)
- * Decouples background tasks from HTTP response latency with 503 backpressure on overflow.
- */
-export class AsyncTaskQueue {
-  constructor(concurrency = 4, maxPending = 250) {
-    if (concurrency && typeof concurrency === 'object') {
-      this.concurrency = Math.max(1, Number(concurrency.concurrency) || 4);
-      this.maxPending = Math.max(1, Number(concurrency.maxPending) || 250);
-    } else {
-      this.concurrency = Math.max(1, Number(concurrency) || 4);
-      this.maxPending = Math.max(1, Number(maxPending) || 250);
-    }
-    this.running = 0;
-    this.queue = [];
-  }
-
-  get isSaturated() {
-    return this.queue.length >= this.maxPending;
-  }
-
-  add(task) {
-    if (this.queue.length >= this.maxPending) {
-      const err = new Error(`Background task queue saturated (pending=${this.queue.length}, maxPending=${this.maxPending})`);
-      err.code = 'QUEUE_SATURATED';
-      err.statusCode = 503;
-      err.status = 503;
-      return Promise.reject(err);
-    }
-
-    return new Promise((resolve, reject) => {
-      this.queue.push({
-        fn: typeof task === 'function' ? task : () => task,
-        resolve,
-        reject
-      });
-      this._drain();
-    });
-  }
-
-  _drain() {
-    while (this.running < this.concurrency && this.queue.length > 0) {
-      const item = this.queue.shift();
-      this.running++;
-      Promise.resolve()
-        .then(() => item.fn())
-        .then((res) => {
-          item.resolve(res);
-        })
-        .catch((err) => {
-          console.warn('[server.mjs background task note]:', err?.message || err);
-          item.reject(err);
-        })
-        .finally(() => {
-          this.running--;
-          this._drain();
-        });
-    }
-  }
-
-  get pending() {
-    return this.queue.length;
-  }
-
-  get active() {
-    return this.running;
-  }
-
-  async drain(timeoutMs = 4000) {
-    if (this.running === 0 && this.queue.length === 0) return;
-    const start = Date.now();
-    while ((this.running > 0 || this.queue.length > 0) && (Date.now() - start < timeoutMs)) {
-      await new Promise((r) => setTimeout(r, 50));
-    }
-  }
-}
-
 const serverBackgroundTaskQueue = new AsyncTaskQueue(4, 250);
 registerDefaultBackgroundQueue(serverBackgroundTaskQueue);
 
 /**
- * Git Commit SHA resolver for active runtime telemetry and CI/CD verification
- */
-let cachedGitCommitSha = null;
-
-function getGitCommitSha(forceRefresh = false) {
-  if (cachedGitCommitSha && !forceRefresh) return cachedGitCommitSha;
-  if (process.env.COMMIT_SHA && !forceRefresh) {
-    cachedGitCommitSha = process.env.COMMIT_SHA.trim();
-    return cachedGitCommitSha;
-  }
-  if (process.env.GITHUB_SHA && !forceRefresh) {
-    cachedGitCommitSha = process.env.GITHUB_SHA.trim();
-    return cachedGitCommitSha;
-  }
-  try {
-    const gitHeadPath = path.resolve(process.cwd(), '.git/HEAD');
-    if (fs.existsSync(gitHeadPath)) {
-      const headRef = fs.readFileSync(gitHeadPath, 'utf8').trim();
-      if (headRef.startsWith('ref: ')) {
-        const refPath = path.resolve(process.cwd(), '.git', headRef.slice(5));
-        if (fs.existsSync(refPath)) {
-          cachedGitCommitSha = fs.readFileSync(refPath, 'utf8').trim();
-          return cachedGitCommitSha;
-        }
-        const packedRefsPath = path.resolve(process.cwd(), '.git/packed-refs');
-        if (fs.existsSync(packedRefsPath)) {
-          const targetRef = headRef.slice(5);
-          const lines = fs.readFileSync(packedRefsPath, 'utf8').split('\n');
-          for (const line of lines) {
-            if (line.endsWith(targetRef)) {
-              const [sha] = line.split(' ');
-              if (sha) {
-                cachedGitCommitSha = sha.trim();
-                return cachedGitCommitSha;
-              }
-            }
-          }
-        }
-      }
-      cachedGitCommitSha = headRef;
-      return cachedGitCommitSha;
-    }
-  } catch (_) {}
-  return 'unknown';
-}
-
-
-/**
- * Creates and configures the native Fastify application instance.
- * Eliminates double Web-fetch bridge bottlenecks for declarative routes.
+ * Creates and configures the native Fastify v5 application instance.
  */
 export function createFastifyApp(customEnv = {}) {
+  const trustedProxyCidrs = parseTrustedProxyOption(
+    customEnv.TRUSTED_PROXY_CIDRS ?? process.env.TRUSTED_PROXY_CIDRS
+  );
+
   const app = Fastify({
     logger: false,
     keepAliveTimeout: 60000,
     bodyLimit: 10 * 1024 * 1024,
-    trustProxy: true,
+    trustProxy: trustedProxyCidrs,
     rewriteUrl(req) {
-      const raw = req.url || '/';
+      const raw = String(req.url || '/');
+      if (hasMalformedRequestTarget(raw)) return raw;
       const qIdx = raw.indexOf('?');
       const pathPart = qIdx === -1 ? raw : raw.slice(0, qIdx);
       const queryPart = qIdx === -1 ? '' : raw.slice(qIdx);
-      return normalizePath(pathPart) + queryPart;
+      return normalizeRawUrlPathForRouter(pathPart) + queryPart;
     }
   });
 
-  app.addContentTypeParser('application/json', { parseAs: 'string' }, (_req, body, done) => {
-    if (!body || !body.trim()) {
-      return done(null, {});
-    }
-    try {
-      done(null, JSON.parse(body));
-    } catch (err) {
-      err.statusCode = 400;
-      done(err, undefined);
-    }
-  });
-
-  app.setErrorHandler((err, _request, reply) => {
-    const isSyntax = err instanceof SyntaxError || err?.name === 'SyntaxError' || err?.code === 'FST_ERR_CTP_INVALID_JSON_BODY';
-    if (!isSyntax && !(err?.statusCode || err?.status) && isTransientPgConnectionError(err)) {
-      return reply
-        .code(503)
-        .header('Content-Type', 'application/json; charset=utf-8')
-        .header('Retry-After', '3')
-        .send({
-          success: false,
-          error: 'DB_UNAVAILABLE',
-          degraded: true,
-          message: redactSecrets(err?.message || 'Database temporarily unavailable. Retry in 3 seconds.')
-        });
-    }
-    const status = isSyntax ? 400 : (err?.statusCode || err?.status || 500);
-    const errorCode = status === 400 ? 'BAD_REQUEST'
-      : status === 401 ? 'UNAUTHORIZED'
-      : status === 403 ? 'FORBIDDEN'
-      : status === 404 ? 'NOT_FOUND'
-      : status === 405 ? 'METHOD_NOT_ALLOWED'
-      : status === 413 ? 'PAYLOAD_TOO_LARGE'
-      : status === 503 ? 'SERVICE_UNAVAILABLE'
-      : 'INTERNAL_SERVER_ERROR';
-    return reply
-      .code(status)
-      .header('Content-Type', 'application/json; charset=utf-8')
-      .send({
-        success: false,
-        error: errorCode,
-        message: redactSecrets(err?.message || 'An unexpected internal error occurred')
-      });
-  });
+  registerServerErrorHandler(app);
 
   const isProcessTestRuntime = (
     Boolean(globalThis.__PAE_TEST_MODE__) ||
     (typeof process !== 'undefined' && (process.env?.NODE_ENV === 'test' || process.env?.ENVIRONMENT === 'test'))
   );
   const envMode = resolveRuntimeEnvMode(customEnv);
-
-  // Fail-closed by default: production takes strict precedence if EITHER NODE_ENV or ENVIRONMENT is 'production',
-  // and unset/empty mode is treated as production.
   const isProdMode = envMode.isProd;
   const isTestMode = envMode.isTest;
   const allowDevIframe = !isProdMode && envMode.isDev;
@@ -271,6 +101,8 @@ export function createFastifyApp(customEnv = {}) {
   });
 
   registerCompressionHook(app);
+
+  const routeTracker = registerRouteMethodTracker(app);
 
   const resolvedDatabaseUrl = customEnv.DATABASE_URL !== undefined
     ? customEnv.DATABASE_URL
@@ -293,17 +125,21 @@ export function createFastifyApp(customEnv = {}) {
     NODE_ENV: resolvedNodeEnv
   };
 
-  if (
-    (isTestMode || isProcessTestRuntime) &&
-    customEnv.API_SECRET_KEY === undefined &&
-    customEnv.ADMIN_KEY === undefined &&
-    customEnv.INTERNAL_INGEST_KEY === undefined &&
-    customEnv.PIN_ARBITRAGE_SECRET === undefined
-  ) {
-    delete env.API_SECRET_KEY;
-    delete env.ADMIN_KEY;
-    delete env.INTERNAL_INGEST_KEY;
-    delete env.PIN_ARBITRAGE_SECRET;
+  if (isTestMode || isProcessTestRuntime) {
+    if (
+      customEnv.API_SECRET_KEY === undefined &&
+      customEnv.ADMIN_KEY === undefined &&
+      customEnv.INTERNAL_INGEST_KEY === undefined &&
+      customEnv.PIN_ARBITRAGE_SECRET === undefined
+    ) {
+      env.API_SECRET_KEY = '';
+      env.ADMIN_KEY = '';
+      env.INTERNAL_INGEST_KEY = '';
+      env.PIN_ARBITRAGE_SECRET = '';
+    }
+    if (customEnv.API_SECRET_KEY_PREV === undefined) env.API_SECRET_KEY_PREV = '';
+    if (customEnv.SHIELD_PIN === undefined) env.SHIELD_PIN = '';
+    if (customEnv.SESSION_HMAC_SECRET === undefined) env.SESSION_HMAC_SECRET = '';
   }
 
   const configuredMaxPending = customEnv.MAX_QUEUE_PENDING ?? customEnv.QUEUE_MAX_PENDING;
@@ -343,7 +179,6 @@ export function createFastifyApp(customEnv = {}) {
     }
   });
 
-  // Non-blocking background task queue context (supports lazy thunks for true AsyncTaskQueue concurrency control)
   const ctx = {
     __supportsThunkWaitUntil: true,
     waitUntil(p) {
@@ -362,298 +197,22 @@ export function createFastifyApp(customEnv = {}) {
     }
   };
 
-  // 1. Native Fastify GET /api/health (Zero-copy, zero-bridge)
-  app.get('/api/health', async (request, reply) => {
-    const currentSql = env.SQL_CLIENT || getServerSqlClient(env.DATABASE_URL);
-    let dbStatus = 'disconnected';
-    let dbError = null;
+  // 1. Root Dual-Auth Gate & Request Context Plugin (non-encapsulated)
+  app.register(authGatePlugin, { env, ctx, allowDevIframe });
 
-    if (currentSql) {
-      const probeSql = currentSql.noRetry || currentSql;
-      try {
-        await probeSql`SELECT 1 as alive;`;
-        dbStatus = 'connected';
-      } catch (err) {
-        dbError = err?.message || String(err);
-      }
-    }
+  // 2-4. Native Fastify /api/health, /api/internal/ingest, /api/internal/queue
+  registerInternalServerRoutes(app, { env, taskQueue, getServerSqlClient });
 
-    const isHealthy = dbStatus === 'connected' || !env.DATABASE_URL;
-    const poolStats = getPoolStats(currentSql);
-    const payload = {
-      status: isHealthy ? 'healthy' : 'degraded',
-      server: 'node_native_pae_server',
-      database: dbStatus,
-      database_pool: poolStats,
-      pool: poolStats,
-      topology: 'unified_postgres',
-      commit: getGitCommitSha(),
-      uptime_seconds: Math.floor(process.uptime()),
-      background_queue: {
-        pending: taskQueue.pending,
-        active: taskQueue.active,
-        max_pending: taskQueue.maxPending
-      },
-      timestamp: new Date().toISOString()
-    };
-
-    if (dbError) payload.error = redactSecrets(dbError);
-
-    return reply
-      .code(isHealthy ? 200 : 503)
-      .header('Content-Type', 'application/json')
-      .header('Cache-Control', 'no-store, no-cache, must-revalidate')
-      .send(payload);
-  });
-
-  function enforceInternalAdminAuth(request, reply) {
-    const auth = verifyApiAuthentication(request, env);
-    if (!auth.authorized) {
-      reply
-        .code(auth.status || 401)
-        .header('Content-Type', 'application/json')
-        .header('Cache-Control', 'no-store, no-cache, must-revalidate, private')
-        .send(auth.payload || {
-          success: false,
-          error: 'UNAUTHORIZED',
-          message: auth.reason || 'Unauthorized.'
-        });
-      return false;
-    }
-    return true;
-  }
-
-  function sendQueueSaturatedReply(reply) {
-    return reply
-      .code(503)
-      .header('Content-Type', 'application/json')
-      .header('Cache-Control', 'no-store, no-cache, must-revalidate, private')
-      .header('Retry-After', '5')
-      .send({
-        success: false,
-        queued: false,
-        error: 'QUEUE_SATURATED',
-        message: `Ingestion queue saturated (pending=${taskQueue.pending}, maxPending=${taskQueue.maxPending}). Please retry shortly.`
-      });
-  }
-
-  // 2. Native Fastify POST /api/internal/ingest (Zero-copy JSON parsing, Auth & Backpressure)
-  app.post('/api/internal/ingest', async (request, reply) => {
-    if (!enforceInternalAdminAuth(request, reply)) {
-      return;
-    }
-
-    if (taskQueue.isSaturated) {
-      return sendQueueSaturatedReply(reply);
-    }
-
-    const currentSql = env.SQL_CLIENT || getServerSqlClient(env.DATABASE_URL);
-    if (!currentSql) {
-      return reply
-        .code(503)
-        .header('Content-Type', 'application/json')
-        .header('Cache-Control', 'no-store, no-cache, must-revalidate, private')
-        .header('Retry-After', '3')
-        .send({
-          success: false,
-          queued: false,
-          error: 'DB_UNAVAILABLE',
-          message: 'Database connection unavailable. Internal ingestion rejected.'
-        });
-    }
-
-    const payload = request.body || {};
-    const items = Array.isArray(payload.pins) ? payload.pins : (Array.isArray(payload.items) ? payload.items : []);
-    const creator = payload.creator || payload.account_username || null;
-    const ingestType = payload.type || (creator ? 'creator_pins' : 'pins');
-
-    if (items.length > 0) {
-      taskQueue.add(async () => {
-        try {
-          const { ingestPinsBatch } = await import('./modules/pins/repository.mjs');
-          if (creator) {
-            await ingestPinsBatch(currentSql, items, creator, {
-              pillar: 'creator_hub',
-              filterQualified: Boolean(payload.filterQualified)
-            });
-          } else {
-            await ingestPinsBatch(currentSql, items, { pillar: 'internal_ingest' });
-          }
-        } catch (ingestErr) {
-          console.error('[POST /api/internal/ingest background note]:', redactSecrets(ingestErr?.message || String(ingestErr)));
-        }
-      }).catch((qErr) => {
-        console.warn('[POST /api/internal/ingest queue note]:', qErr?.message || qErr);
-      });
-    }
-
-    return reply
-      .code(202)
-      .header('Content-Type', 'application/json')
-      .header('Cache-Control', 'no-store, no-cache, must-revalidate, private')
-      .send({
-        success: true,
-        queued: true,
-        type: ingestType,
-        received: items.length,
-        creator: creator || null,
-        message: `Successfully accepted and queued ${items.length} items for background ingestion.`
-      });
-  });
-
-  // 3. Native Fastify GET /api/internal/queue (Protected by internal admin auth)
-  app.get('/api/internal/queue', async (request, reply) => {
-    if (!enforceInternalAdminAuth(request, reply)) {
-      return;
-    }
-
-    return reply
-      .code(200)
-      .header('Content-Type', 'application/json')
-      .header('Cache-Control', 'no-store, no-cache, must-revalidate, private')
-      .send({
-        success: true,
-        pending: taskQueue.pending,
-        active: taskQueue.active,
-        max_pending: taskQueue.maxPending
-      });
-  });
-
-  // 3b. Native Fastify POST /api/internal/self-update (Layer 3 Webhook Self-Sync)
-  app.post('/api/internal/self-update', async (request, reply) => {
-    if (!enforceInternalAdminAuth(request, reply)) {
-      return;
-    }
-
-    if (taskQueue.isSaturated) {
-      return sendQueueSaturatedReply(reply);
-    }
-
-    const currentSha = getGitCommitSha(true);
-    taskQueue.add(async () => {
-      const scriptPath = path.resolve(process.cwd(), 'scripts/instabox-boot-sync.sh');
-      if (fs.existsSync(scriptPath)) {
-        await new Promise((resolve) => {
-          execFile('bash', [scriptPath, '--force'], { timeout: 120000 }, () => {
-            const updatedSha = getGitCommitSha(true);
-            if (updatedSha !== currentSha && fs.existsSync('/data/app/.git')) {
-              setTimeout(() => {
-                execFile('sudo', ['systemctl', 'restart', 'pae-server'], () => {});
-              }, 1000);
-            }
-            resolve();
-          });
-        });
-      }
-    }).catch((qErr) => {
-      console.warn('[POST /api/internal/self-update queue note]:', qErr?.message || qErr);
-    });
-
-    return reply
-      .code(202)
-      .header('Content-Type', 'application/json')
-      .header('Cache-Control', 'no-store, no-cache, must-revalidate, private')
-      .send({
-        success: true,
-        queued: true,
-        previous_commit: currentSha,
-        message: 'Self-update and migration check queued in background.'
-      });
-  });
-
-  // 3c. Native Fastify Domain API Plugin (eliminates Web-Request / Readable.fromWeb bridge for /api/*)
+  // 5. Native Fastify Domain API Plugin & SSR Pages Plugin (zero catch-all route handlers)
   app.register(apiRoutesPlugin, { env, ctx });
+  app.register(pagesRoutesPlugin, { env, ctx, allowDevIframe });
 
-  // 4. Native Fastify UI Pages Handler (non-API routes)
-  app.all('/*', async (request, reply) => {
-    const rawUrl = request.raw?.url || request.url || '/';
-    const host = request.headers?.host || `127.0.0.1:${process.env.PORT || 3000}`;
-    const protocol = request.protocol || 'http';
-    const fullUrl = `${protocol}://${host}${rawUrl}`;
-    const method = (request.method || 'GET').toUpperCase();
-    const requestOrigin = request.headers?.origin || null;
-    const dynamicCors = getCorsHeaders(requestOrigin, env);
-    const outerStore = requestContextStorage.getStore();
-    const externalCustomCtx = outerStore?.customCtx && outerStore.customCtx !== ctx ? outerStore.customCtx : null;
-    const effectiveCtx = externalCustomCtx || ctx;
-
-    if (method === 'OPTIONS') {
-      reply.code(204);
-      for (const [k, v] of Object.entries(dynamicCors)) {
-        reply.header(k, v);
-      }
-      if (dynamicCors['Access-Control-Allow-Origin']) {
-        reply.header('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
-        reply.header('Access-Control-Max-Age', '86400');
-      }
-      return reply.send();
-    }
-
-    const url = new URL(fullUrl);
-    const normalizedPath = normalizePath(url.pathname);
-    const pathLower = normalizedPath.toLowerCase();
-    const { searchParams } = url;
-    const pageWorkspaceId = parseWorkspaceIdFromRequest(request, searchParams);
-
-    await requestContextStorage.run(
-      {
-        request,
-        reply,
-        env,
-        ctx: effectiveCtx,
-        customCtx: externalCustomCtx,
-        origin: dynamicCors['Access-Control-Allow-Origin'],
-        workspaceId: pageWorkspaceId
-      },
-      async () => {
-        const pageHtmlHeaders = allowDevIframe
-          ? {
-              ...HTML_HEADERS,
-              'Content-Security-Policy': HTML_HEADERS['Content-Security-Policy'].replace("frame-ancestors 'none';", 'frame-ancestors *;')
-            }
-          : HTML_HEADERS;
-        if (allowDevIframe) {
-          delete pageHtmlHeaders['X-Frame-Options'];
-        }
-
-        const pageResponse = await handlePagesRoutes({
-          pathLower,
-          normalizedPath,
-          pathname: normalizedPath,
-          method,
-          searchParams,
-          HTML_HEADERS: pageHtmlHeaders,
-          RESERVED_KEYWORD_SLUGS,
-          methodNotAllowedResponse,
-          jsonResponse,
-          isValidPinId,
-          reply
-        });
-        if (reply.sent || pageResponse) return reply;
-
-        return jsonResponse({
-          success: false,
-          error: 'NOT_FOUND',
-          message: `Endpoint '${normalizedPath}' not found on pin-arbitrage-engine.`
-        }, 404);
-      }
-    );
-
-    if (reply.sent) {
-      return reply;
-    }
-    return reply.send();
-  });
+  // 6. Native 405 Method Not Allowed & 404 Not Found Handler
+  routeTracker.registerNotFoundHandler();
 
   return app;
 }
 
-/**
- * Registers SIGTERM and SIGINT listeners to gracefully close Fastify and drain PostgreSQL connections.
- *
- * @param {object} app - Fastify instance
- * @param {Function} [sqlClient] - PostgreSQL client instance
- */
 function registerGracefulShutdown(app, sqlClient = null) {
   let isShuttingDown = false;
   const shutdown = async (signal) => {
@@ -662,7 +221,6 @@ function registerGracefulShutdown(app, sqlClient = null) {
     console.log(`[PAE Server] Received ${signal}. Starting graceful shutdown...`);
     try {
       if (app && typeof app.close === 'function') {
-        // app.close() invokes the Fastify onClose hook, which drains serverBackgroundTaskQueue and calls drainSqlClient()
         await app.close();
       } else {
         await serverBackgroundTaskQueue.drain(4000);
@@ -685,13 +243,45 @@ function registerGracefulShutdown(app, sqlClient = null) {
 }
 
 /**
- * Boots the Fastify HTTP server
+ * Resolves the default HTTP bind host:
+ * - Explicit `explicitHost`, `customEnv.HOST`, or `procEnv.HOST` always wins.
+ * - On InstaBox production (`INSTABOX_MACHINE_ID` or `/data/app/.git`), binds `0.0.0.0`.
+ * - On dedicated Linux VPS, development, or test runtimes, defaults strictly to loopback `127.0.0.1`.
+ */
+export function resolveDefaultListenHost(
+  explicitHost = undefined,
+  customEnv = {},
+  { procEnv = process.env, existsSync = fs.existsSync } = {}
+) {
+  const envObj = customEnv && typeof customEnv === 'object' ? customEnv : {};
+  const configuredHost = explicitHost || envObj.HOST || procEnv?.HOST;
+  if (configuredHost) return configuredHost;
+
+  const resolvedNodeEnv = Object.prototype.hasOwnProperty.call(envObj, 'NODE_ENV')
+    ? String(envObj.NODE_ENV ?? '').trim().toLowerCase()
+    : String(procEnv?.NODE_ENV ?? '').trim().toLowerCase();
+  const resolvedEnv = Object.prototype.hasOwnProperty.call(envObj, 'ENVIRONMENT')
+    ? String(envObj.ENVIRONMENT ?? '').trim().toLowerCase()
+    : String(procEnv?.ENVIRONMENT ?? '').trim().toLowerCase();
+
+  const isTestEnv = resolvedNodeEnv === 'test' || resolvedEnv === 'test';
+  const isProdEnv = !isTestEnv && (resolvedNodeEnv === 'production' || resolvedEnv === 'production');
+  const isInstabox = Object.prototype.hasOwnProperty.call(envObj, 'INSTABOX_MACHINE_ID')
+    ? Boolean(envObj.INSTABOX_MACHINE_ID)
+    : Boolean(procEnv?.INSTABOX_MACHINE_ID || existsSync('/data/app/.git'));
+
+  return (isInstabox && isProdEnv) ? '0.0.0.0' : '127.0.0.1';
+}
+
+/**
+ * Boots the Fastify HTTP server.
  */
 export async function startServer(
   port = 3000,
-  host = process.env.HOST || (process.env.NODE_ENV === 'production' ? '0.0.0.0' : '127.0.0.1'),
+  host = undefined,
   customEnv = {}
 ) {
+  const effectiveHost = resolveDefaultListenHost(host, customEnv);
   const resolvedDsn = customEnv.DATABASE_URL || (typeof process !== 'undefined' ? process.env?.DATABASE_URL : '') || '';
   const resolvedNodeEnv = customEnv.NODE_ENV || process.env.NODE_ENV || '';
   const resolvedEnv = customEnv.ENVIRONMENT || process.env.ENVIRONMENT || '';
@@ -706,18 +296,9 @@ export async function startServer(
     }
   }
   const app = createFastifyApp(customEnv);
-  await app.listen({ port: Number(port), host });
-  const boundHost = (host === '0.0.0.0' || host === '::') ? 'localhost' : host;
+  await app.listen({ port: Number(port), host: effectiveHost });
+  const boundHost = (effectiveHost === '0.0.0.0' || effectiveHost === '::') ? 'localhost' : effectiveHost;
   console.log(`[PAE Server] Running at http://${boundHost}:${port}`);
-
-  // Layer 2: Ensure systemd ExecStartPre boot-sync hook is installed on InstaBox VPS (/data/app)
-  if (fs.existsSync('/data/app/.git') && process.env.INSTABOX_BOOT_SYNC !== 'false') {
-    const bootSyncScript = '/data/app/scripts/instabox-boot-sync.sh';
-    const hookDropIn = '/etc/systemd/system/pae-server.service.d/boot-sync.conf';
-    if (fs.existsSync(bootSyncScript) && !fs.existsSync(hookDropIn)) {
-      execFile('bash', [bootSyncScript, '--install-hook'], { timeout: 15000 }, () => {});
-    }
-  }
 
   const server = app.server;
   server.fastify = app;
@@ -737,7 +318,7 @@ const isDirectExecution = process.argv[1] && (
 
 if (isDirectExecution) {
   const port = Number(process.env.PORT || 3000);
-  const host = process.env.HOST || (process.env.NODE_ENV === 'production' ? '0.0.0.0' : '127.0.0.1');
+  const host = process.env.HOST || undefined;
   startServer(port, host).catch(err => {
     console.error('[PAE Server] Fatal boot error:', err);
     process.exit(1);

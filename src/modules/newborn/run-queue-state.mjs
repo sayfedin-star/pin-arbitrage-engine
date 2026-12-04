@@ -1,0 +1,310 @@
+/**
+ * src/modules/newborn/run-queue-state.mjs
+ *
+ * In-memory Run Progress Cache, AbortController Registry, Dedupe Key Builder,
+ * and Bounded `NewbornRunQueue` Singleton (`< 500 LOC`).
+ */
+
+import { registerDrainableQueue } from '../../http/security-and-response.mjs';
+
+export const ACTIVE_RUN_STATUSES = new Set(['queued', 'running']);
+export const TERMINAL_RUN_STATUSES = new Set(['completed', 'partial', 'partial_rate_limited', 'cancelled', 'failed']);
+
+const MAX_PROGRESS_CACHE_ENTRIES = 100;
+const TERMINAL_PROGRESS_TTL_MS = 15 * 60 * 1000;
+
+export const inflightNewbornRuns = new Map();
+export const inMemoryRunProgressCache = new Map();
+export const activeRunAbortControllers = new Map();
+
+export async function assertClusterInWorkspace(sql, clusterId, wid) {
+  const cid = Number(clusterId);
+  if (!Number.isInteger(cid) || cid <= 0) {
+    const err = new Error('Valid numeric cluster ID is required.');
+    err.status = 400;
+    throw err;
+  }
+  const rows = await sql`
+    SELECT id, workspace_id, folder_id
+    FROM newborn_keyword_clusters
+    WHERE id = ${cid} AND workspace_id = ${wid}
+    LIMIT 1;
+  `;
+  if (!Array.isArray(rows) || rows.length === 0) {
+    const err = new Error(`Newborn keyword cluster ${cid} not found in workspace ${wid}.`);
+    err.status = 404;
+    throw err;
+  }
+  return rows[0];
+}
+
+function pruneProgressCache(nowMs = Date.now()) {
+  for (const [id, entry] of inMemoryRunProgressCache.entries()) {
+    if (entry._terminalAt && (nowMs - entry._terminalAt) > TERMINAL_PROGRESS_TTL_MS) {
+      inMemoryRunProgressCache.delete(id);
+    }
+  }
+  while (inMemoryRunProgressCache.size > MAX_PROGRESS_CACHE_ENTRIES) {
+    const oldestKey = inMemoryRunProgressCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    inMemoryRunProgressCache.delete(oldestKey);
+  }
+}
+
+export function setInMemoryRunProgress(runId, patch = {}) {
+  const numericId = Number(runId);
+  if (!Number.isInteger(numericId) || numericId <= 0) return null;
+  const existing = inMemoryRunProgressCache.get(numericId) || {};
+  const mergedTelemetry = {
+    ...(existing.telemetry && typeof existing.telemetry === 'object' ? existing.telemetry : {}),
+    ...(patch.telemetry && typeof patch.telemetry === 'object' ? patch.telemetry : {})
+  };
+  const nextStatus = patch.status ?? existing.status ?? 'running';
+  const isTerminal = TERMINAL_RUN_STATUSES.has(nextStatus);
+  const resolvedWsId = Number.isInteger(Number(patch.workspace_id ?? existing.workspace_id)) && Number(patch.workspace_id ?? existing.workspace_id) > 0
+    ? Number(patch.workspace_id ?? existing.workspace_id)
+    : 1;
+  const nextEntry = {
+    ...existing,
+    ...patch,
+    id: numericId,
+    workspace_id: resolvedWsId,
+    execution_mode: patch.execution_mode ?? existing.execution_mode ?? 'direct',
+    status: nextStatus,
+    telemetry: mergedTelemetry,
+    _updatedAt: Date.now(),
+    _terminalAt: isTerminal ? (existing._terminalAt || Date.now()) : null
+  };
+  inMemoryRunProgressCache.delete(numericId);
+  inMemoryRunProgressCache.set(numericId, nextEntry);
+  pruneProgressCache();
+  return nextEntry;
+}
+
+export class NewbornRunQueue {
+  constructor(concurrency = 2, maxPending = 30) {
+    this.concurrency = Math.max(1, Number(concurrency) || 2);
+    this.maxPending = Math.max(1, Number(maxPending) || 30);
+    this.running = 0;
+    this.reserved = 0;
+    this.queue = [];
+    this._idleWaiters = [];
+  }
+
+  get pending() {
+    return this.queue.length + this.reserved;
+  }
+
+  get isSaturated() {
+    return (this.queue.length + this.reserved) >= this.maxPending;
+  }
+
+  reserveSlot() {
+    if ((this.queue.length + this.reserved) >= this.maxPending) return null;
+    this.reserved++;
+    return { committed: false, released: false };
+  }
+
+  releaseSlot(slot) {
+    if (!slot || slot.committed || slot.released) return;
+    slot.released = true;
+    this.reserved = Math.max(0, this.reserved - 1);
+    this._notifyIdleIfDone();
+  }
+
+  add(taskFn, slot = null, meta = null) {
+    if (slot) {
+      if (slot.committed || slot.released) {
+        const err = new Error('Newborn queue reservation slot is no longer valid');
+        err.code = 'QUEUE_SLOT_INVALID';
+        err.status = 503;
+        err.statusCode = 503;
+        return Promise.reject(err);
+      }
+      slot.committed = true;
+      this.reserved = Math.max(0, this.reserved - 1);
+    } else if ((this.queue.length + this.reserved) >= this.maxPending) {
+      const err = new Error(`Newborn worker queue saturated (pending=${this.queue.length + this.reserved}, maxPending=${this.maxPending})`);
+      err.code = 'QUEUE_SATURATED';
+      err.status = 503;
+      err.statusCode = 503;
+      return Promise.reject(err);
+    }
+    return new Promise((resolve, reject) => {
+      this.queue.push({ fn: taskFn, resolve, reject, meta: meta && typeof meta === 'object' ? meta : null });
+      this._drain();
+    });
+  }
+
+  _notifyIdleIfDone() {
+    if (this.running === 0 && this.queue.length === 0 && this.reserved === 0 && this._idleWaiters.length > 0) {
+      const waiters = this._idleWaiters.splice(0, this._idleWaiters.length);
+      for (const resolve of waiters) resolve();
+    }
+  }
+
+  _drain() {
+    while (this.running < this.concurrency && this.queue.length > 0) {
+      const item = this.queue.shift();
+      this.running++;
+      Promise.resolve()
+        .then(() => item.fn())
+        .then(item.resolve, item.reject)
+        .finally(() => {
+          this.running = Math.max(0, this.running - 1);
+          this._drain();
+          this._notifyIdleIfDone();
+        });
+    }
+    this._notifyIdleIfDone();
+  }
+
+  async drain(timeoutMs = 4000, options = {}) {
+    const abortOnShutdown = Boolean(options?.abortOnShutdown);
+    const sql = typeof options?.sql === 'function' ? options.sql : null;
+    const cancelledRunIds = new Set();
+
+    if (abortOnShutdown) {
+      const queued = this.queue.splice(0, this.queue.length);
+      for (const item of queued) {
+        const queuedRunId = Number(item.meta?.runId);
+        if (Number.isInteger(queuedRunId) && queuedRunId > 0) cancelledRunIds.add(queuedRunId);
+        if (item.meta?.dedupeKey && inflightNewbornRuns.get(item.meta.dedupeKey)?.runId === queuedRunId) {
+          inflightNewbornRuns.delete(item.meta.dedupeKey);
+        }
+        const cancelErr = Object.assign(new Error('Newborn queued task cancelled during shutdown'), {
+          name: 'AbortError',
+          code: 'ABORT_ERR'
+        });
+        try { item.reject(cancelErr); } catch (_) {}
+      }
+      for (const [runId, controller] of activeRunAbortControllers.entries()) {
+        const numericId = Number(runId);
+        if (Number.isInteger(numericId) && numericId > 0) cancelledRunIds.add(numericId);
+        try { controller.abort(new DOMException('Server shutdown', 'AbortError')); } catch (_) {}
+      }
+    }
+
+    const isAlreadyIdle = abortOnShutdown
+      ? (this.running === 0 && this.queue.length === 0)
+      : (this.running === 0 && this.queue.length === 0 && this.reserved === 0);
+
+    if (!isAlreadyIdle) {
+      let timedOut = false;
+      await new Promise((resolve) => {
+        let settled = false;
+        let timerId = null;
+        const done = () => {
+          if (settled) return;
+          settled = true;
+          if (timerId !== null) clearTimeout(timerId);
+          resolve();
+        };
+        timerId = setTimeout(() => { timedOut = true; done(); }, Math.max(10, Number(timeoutMs) || 4000));
+        if (typeof timerId.unref === 'function') timerId.unref();
+        this._idleWaiters.push(done);
+      });
+
+      if (timedOut) {
+        for (const [runId, controller] of activeRunAbortControllers.entries()) {
+          const numericId = Number(runId);
+          if (Number.isInteger(numericId) && numericId > 0) cancelledRunIds.add(numericId);
+          try { controller.abort(new DOMException('Queue drain timeout', 'AbortError')); } catch (_) {}
+        }
+      }
+    }
+
+    if (cancelledRunIds.size > 0) {
+      const ids = Array.from(cancelledRunIds);
+      const nowIso = new Date().toISOString();
+      for (const id of ids) {
+        activeRunAbortControllers.delete(id);
+        const cached = inMemoryRunProgressCache.get(id);
+        if (cached && ACTIVE_RUN_STATUSES.has(cached.status)) {
+          setInMemoryRunProgress(id, {
+            status: 'cancelled',
+            progress_stage: 'cancelled',
+            progress_detail: 'Cancelled during server shutdown.',
+            completed_at: nowIso,
+            telemetry: { stop_reason: 'shutdown_cancelled' }
+          });
+        }
+      }
+      if (sql) {
+        await sql`
+          UPDATE newborn_runs
+          SET status = 'cancelled', progress_stage = 'cancelled',
+              progress_detail = 'Cancelled during server shutdown.', completed_at = COALESCE(completed_at, NOW())
+          WHERE id = ANY(${ids}::bigint[]) AND status IN ('queued', 'running');
+        `.catch(() => {});
+      }
+    }
+  }
+}
+
+export const newbornBackgroundQueue = new NewbornRunQueue(2, 30);
+registerDrainableQueue(newbornBackgroundQueue);
+
+function stripCacheInternalFields(entry) {
+  if (!entry || typeof entry !== 'object') return null;
+  const { _updatedAt: _u, _terminalAt: _t, ...publicCopy } = entry;
+  return {
+    ...publicCopy,
+    telemetry: publicCopy.telemetry ? { ...publicCopy.telemetry } : {}
+  };
+}
+
+export function getInMemoryRunProgress(runId) {
+  const numericId = Number(runId);
+  if (!Number.isInteger(numericId) || numericId <= 0) return null;
+  const entry = inMemoryRunProgressCache.get(numericId);
+  if (!entry) return null;
+  if (entry._terminalAt && (Date.now() - entry._terminalAt) > TERMINAL_PROGRESS_TTL_MS) {
+    inMemoryRunProgressCache.delete(numericId);
+    return null;
+  }
+  inMemoryRunProgressCache.delete(numericId);
+  inMemoryRunProgressCache.set(numericId, entry);
+  return stripCacheInternalFields(entry);
+}
+
+export function clearNewbornInflightRunsForTest() {
+  inflightNewbornRuns.clear();
+  inMemoryRunProgressCache.clear();
+  for (const controller of activeRunAbortControllers.values()) {
+    try { controller.abort(new DOMException('Test reset', 'AbortError')); } catch (_) {}
+  }
+  activeRunAbortControllers.clear();
+}
+
+function canonicalizeJsonValue(val) {
+  if (val === null || val === undefined || typeof val !== 'object') return val;
+  if (Array.isArray(val)) return val.map(canonicalizeJsonValue);
+  const sorted = {};
+  for (const key of Object.keys(val).sort()) sorted[key] = canonicalizeJsonValue(val[key]);
+  return sorted;
+}
+
+export function buildNewbornDedupeKey(runType, {
+  seedQueries = [], seedPinIds = [], seedBoards = [], folderId = null, workspaceId = 1,
+  profileId = null, clusterId = null, workerIndex = null, workerTotal = null,
+  autoPromote = null, force = false, forceDiscovery = false, forceWatchlist = false,
+  settingsOverrides = null
+} = {}) {
+  const cleanQueries = Array.from(new Set((Array.isArray(seedQueries) ? seedQueries : [seedQueries]).map((q) => String(q || '').trim().toLowerCase()).filter(Boolean))).sort();
+  const cleanPins = Array.from(new Set((Array.isArray(seedPinIds) ? seedPinIds : [seedPinIds]).map((id) => String(id || '').trim()).filter(Boolean))).sort();
+  const cleanBoards = Array.from(new Set((Array.isArray(seedBoards) ? seedBoards : []).map((b) => String(b?.board_id || b?.clean_path || b?.url || '').trim().toLowerCase()).filter(Boolean))).sort();
+  const normalizedSeeds = JSON.stringify({ q: cleanQueries, p: cleanPins, b: cleanBoards });
+  const fid = folderId !== null && folderId !== undefined && Number(folderId) > 0 ? Number(folderId) : 'global';
+  const wid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
+  const pid = profileId !== null && profileId !== undefined && String(profileId).trim() !== '' ? `|p:${String(profileId).trim()}` : '';
+  const cid = clusterId !== null && clusterId !== undefined && Number(clusterId) > 0 ? `|c:${Number(clusterId)}` : '';
+  const hasWorkerIdx = workerIndex !== null && workerIndex !== undefined && Number.isInteger(Number(workerIndex)) && Number(workerIndex) >= 0;
+  const hasWorkerTot = workerTotal !== null && workerTotal !== undefined && Number.isInteger(Number(workerTotal)) && Number(workerTotal) > 1;
+  const widx = hasWorkerIdx || hasWorkerTot ? `|w:${hasWorkerIdx ? Number(workerIndex) : 0}/${hasWorkerTot ? Number(workerTotal) : 1}` : '';
+  const ap = autoPromote !== null && autoPromote !== undefined ? `|ap:${Boolean(autoPromote) ? 1 : 0}` : '';
+  const flags = (force || forceDiscovery || forceWatchlist) ? `|f:${force ? 1 : 0}${forceDiscovery ? 1 : 0}${forceWatchlist ? 1 : 0}` : '';
+  const hasOverrides = settingsOverrides && typeof settingsOverrides === 'object' && Object.keys(settingsOverrides).length > 0;
+  const overrideSig = hasOverrides ? `|${JSON.stringify(canonicalizeJsonValue(settingsOverrides))}` : '';
+  return `${String(runType || 'discovery').toLowerCase()}|ws:${wid}|${normalizedSeeds}|${fid}${pid}${cid}${widx}${ap}${flags}${overrideSig}`;
+}

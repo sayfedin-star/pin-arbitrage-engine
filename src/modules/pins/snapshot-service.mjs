@@ -11,11 +11,13 @@ import {
   calculateDailyVelocity,
   calculateRollingGainsFromSnapshots
 } from '../../lib/math.mjs';
+import { jsonbParam } from '../../db/client.mjs';
 
 /**
  * Verifies whether a pin belongs to the caller's workspace across all workspace-scoped
- * pin membership tables (campaign_tracked_pins, workspace_watchlist, newborn_candidates,
- * SERP keyword_folders, competitor_board_pins folders, campaign_pin_graph_seeds).
+ * pin membership tables (campaign_tracked_pins, workspace_watchlist, workspace_newborn_pins,
+ * workspace_creator_tracked_pins, SERP keyword_folders, competitor_board_pins folders,
+ * campaign_pin_graph_seeds, competitor_seed_pins).
  * Returns `{ owned: true, otherWorkspaceCount }` or throws HTTP 404 when foreign/unowned.
  */
 export async function assertPinInWorkspace(sql, pinId, workspaceId) {
@@ -40,9 +42,14 @@ export async function assertPinInWorkspace(sql, pinId, workspaceId) {
       FROM workspace_watchlist ww
       WHERE ww.entity_type = 'pin' AND ww.entity_key = ${cleanPinId}
       UNION
-      SELECT DISTINCT nc.workspace_id AS wid
-      FROM newborn_candidates nc
-      WHERE nc.pin_id = ${cleanPinId}
+      SELECT DISTINCT wnp.workspace_id AS wid
+      FROM workspace_newborn_pins wnp
+      WHERE wnp.pin_id = ${cleanPinId}
+      UNION
+      SELECT DISTINCT wctp.workspace_id AS wid
+      FROM workspace_creator_tracked_pins wctp
+      WHERE wctp.pin_id = ${cleanPinId}
+        AND wctp.is_active = TRUE
       UNION
       SELECT DISTINCT kf.workspace_id AS wid
       FROM keyword_serp_positions ksp
@@ -50,11 +57,25 @@ export async function assertPinInWorkspace(sql, pinId, workspaceId) {
       JOIN keyword_folders kf ON kf.id = kfi.folder_id
       WHERE ksp.pin_id = ${cleanPinId}
       UNION
+      SELECT 1 AS wid FROM keyword_serp_positions ksp_ug
+      WHERE ksp_ug.pin_id = ${cleanPinId}
+        AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi_any WHERE kfi_any.keyword_id = ksp_ug.keyword_id)
+      UNION
       SELECT DISTINCT kf.workspace_id AS wid
       FROM competitor_board_pins cbp
       JOIN folder_competitor_items fci ON fci.competitor_id = cbp.competitor_id
       JOIN keyword_folders kf ON kf.id = fci.folder_id
       WHERE cbp.pin_id = ${cleanPinId}
+      UNION
+      SELECT DISTINCT kf_src.workspace_id AS wid
+      FROM competitor_board_pins cbp_s JOIN competitor_profiles cp_s ON cp_s.id = cbp_s.competitor_id
+      JOIN keyword_folders kf_src ON kf_src.id = cp_s.source_folder_id
+      WHERE cbp_s.pin_id = ${cleanPinId}
+      UNION
+      SELECT DISTINCT ww_c.workspace_id AS wid
+      FROM competitor_board_pins cbp_w JOIN competitor_profiles cp_w ON cp_w.id = cbp_w.competitor_id
+      JOIN workspace_watchlist ww_c ON ww_c.entity_type = 'creator' AND LOWER(ww_c.entity_key) = LOWER(cp_w.username)
+      WHERE cbp_w.pin_id = ${cleanPinId}
       UNION
       SELECT DISTINCT cpgs.workspace_id AS wid
       FROM campaign_pin_graph_seeds cpgs
@@ -65,10 +86,8 @@ export async function assertPinInWorkspace(sql, pinId, workspaceId) {
       JOIN campaign_pin_graph_seeds cpgs ON cpgs.seed_pin_id = cgn.seed_pin_id
       WHERE cgn.candidate_pin_id = ${cleanPinId}
       UNION
-      SELECT DISTINCT kf.workspace_id AS wid
+      SELECT DISTINCT csp.workspace_id AS wid
       FROM competitor_seed_pins csp
-      JOIN folder_competitor_items fci ON fci.competitor_id = csp.competitor_id
-      JOIN keyword_folders kf ON kf.id = fci.folder_id
       WHERE csp.pin_id = ${cleanPinId}
     )
     SELECT
@@ -123,7 +142,10 @@ export async function reconcilePinMetricsAfterSnapshotDelete({ sql, pinId }) {
   if (!sql || !pinId) return;
   // Fetch 31 rows so if >= 30 rows remain, the 30th row's prior day is visible and chrono[0] is not truncated-zeroed
   const remainingRows = await sql`
-    SELECT recorded_date, save_count, repin_count, comment_count, share_count, daily_save_velocity, daily_repin_velocity
+    SELECT
+      recorded_date, is_hydrated, save_count, repin_count, comment_count, share_count,
+      daily_save_velocity, daily_repin_velocity,
+      (SELECT ump.created_at_pinterest FROM universal_master_pins ump WHERE ump.pin_id = pins_daily_metrics.pin_id) AS created_at_pinterest
     FROM pins_daily_metrics
     WHERE pin_id = ${pinId}
     ORDER BY recorded_date DESC
@@ -155,6 +177,10 @@ export async function reconcilePinMetricsAfterSnapshotDelete({ sql, pinId }) {
   // Chronological order (oldest -> newest) to recalculate bridged velocities
   const toDateKey = (val) => (val instanceof Date ? val.toISOString().slice(0, 10) : String(val || '').slice(0, 10));
   const chrono = [...remainingRows].sort((a, b) => toDateKey(a.recorded_date).localeCompare(toDateKey(b.recorded_date)));
+  const sharedCreatedAt =
+    chrono.find((r) => r?.created_at_pinterest || r?.created_at)?.created_at_pinterest ??
+    chrono.find((r) => r?.created_at)?.created_at ??
+    null;
   const updateBatch = [];
   for (let i = 0; i < chrono.length; i++) {
     const curr = chrono[i];
@@ -179,7 +205,12 @@ export async function reconcilePinMetricsAfterSnapshotDelete({ sql, pinId }) {
       if (prev) {
         const prevDateStr = toDateKey(prev.recorded_date);
         const daysDiff = Math.max(1, Math.round((new Date(currDateStr) - new Date(prevDateStr)) / 86400000));
-        const isSaveJump = curr.save_count !== null && detectHydrationJump(prev, curr);
+        const jumpOpts = {
+          prevIsHydrated: Boolean(prev.is_hydrated),
+          elapsedDays: daysDiff,
+          pinCreatedAt: curr.created_at_pinterest || prev.created_at_pinterest || sharedCreatedAt
+        };
+        const isSaveJump = curr.save_count !== null && detectHydrationJump(prev, curr, jumpOpts);
         if (curr.save_count !== null) {
           newSaveVel = isSaveJump
             ? 0
@@ -188,13 +219,15 @@ export async function reconcilePinMetricsAfterSnapshotDelete({ sql, pinId }) {
                 baselineSaves: Number(prev.save_count),
                 currentRepins: Number(curr.repin_count ?? 0),
                 baselineRepins: Number(prev.repin_count ?? 0),
+                prevIsHydrated: jumpOpts.prevIsHydrated,
+                pinCreatedAt: jumpOpts.pinCreatedAt,
                 currentDate: currDateStr,
                 baselineDate: prevDateStr,
                 maxCap: 25000
               });
         }
         if (curr.repin_count !== null && prev.repin_count !== null) {
-          if (isSaveJump || isRepinHydrationJump(prev, curr)) {
+          if (isSaveJump || isRepinHydrationJump(prev, curr, jumpOpts)) {
             newRepinVel = 0;
           } else {
             const repinsDiff = Math.max(0, Number(curr.repin_count) - Number(prev.repin_count));
@@ -218,7 +251,7 @@ export async function reconcilePinMetricsAfterSnapshotDelete({ sql, pinId }) {
       SET
         daily_save_velocity = u.daily_save_velocity,
         daily_repin_velocity = u.daily_repin_velocity
-      FROM jsonb_to_recordset(${JSON.stringify(updateBatch)}::jsonb) AS u(
+      FROM jsonb_to_recordset(${jsonbParam(sql, updateBatch)}) AS u(
         recorded_date date,
         daily_save_velocity numeric,
         daily_repin_velocity numeric
@@ -238,6 +271,8 @@ export async function reconcilePinMetricsAfterSnapshotDelete({ sql, pinId }) {
   const rolling = calculateRollingGainsFromSnapshots(
     chrono.map((r) => ({
       recorded_date: toDateKey(r.recorded_date),
+      is_hydrated: r.is_hydrated === true ? true : (r.is_hydrated === false ? false : undefined),
+      created_at_pinterest: r.created_at_pinterest || sharedCreatedAt || null,
       save_count: r.save_count,
       repin_count: r.repin_count,
       daily_save_velocity: r.recomputed_save_velocity
