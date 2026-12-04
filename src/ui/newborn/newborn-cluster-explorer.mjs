@@ -8,6 +8,8 @@
  * `Min Vol`, and `Top 5 / Top 10 / Select All` selection controls.
  */
 
+import { getNewbornClusterTableHtml } from './newborn-cluster-table.mjs';
+
 export function getNewbornClusterExplorerHtml() {
   return `
     <template x-if="activeView === 'cluster'">
@@ -145,11 +147,19 @@ export function getNewbornClusterExplorerHtml() {
                     </button>
                   </div>
 
+                  <template x-if="!isEnrichingCluster && getClusterCurrentPagePendingKeywords().length > 0">
+                    <button type="button"
+                            @click="enrichCurrentClusterPageVolumes()"
+                            :disabled="isEnrichingClusterPage"
+                            class="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+                            x-text="isEnrichingClusterPage ? 'Enriching Page...' : 'Enrich Page Vol'"></button>
+                  </template>
+
                   <template x-if="!isEnrichingCluster && getClusterPendingVolumeCount() > 0">
                     <button type="button"
                             @click="enrichClusterVolumesNow()"
                             class="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
-                            x-text="'Enrich Volumes (' + getClusterPendingVolumeCount() + ')'"></button>
+                            x-text="'Enrich All (' + getClusterPendingVolumeCount() + ')'"></button>
                   </template>
 
                   <template x-if="isEnrichingCluster">
@@ -264,12 +274,15 @@ export function getNewbornClusterExplorerHtml() {
                              class="w-20 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-xs font-mono tabular-nums text-slate-900 dark:text-slate-100" />
                     </label>
 
-                    <select x-model="clusterFilters.sort" @change="resetClusterPage()" aria-label="Sort cluster keywords"
+                    <select :value="clusterFilters.sort" @change="setClusterSortBy($event.target.value)" aria-label="Sort cluster keywords"
                             class="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-xs text-slate-700 dark:text-slate-200">
                       <option value="score">Sort: Cluster Rank</option>
+                      <option value="keyword">Sort: Keyword</option>
                       <option value="volume">Sort: Search Volume</option>
-                      <option value="monthly">Sort: 30d Growth</option>
+                      <option value="taxonomy">Sort: Taxonomy</option>
                       <option value="weekly">Sort: 7d Growth</option>
+                      <option value="monthly">Sort: 30d Growth</option>
+                      <option value="yearly">Sort: 1y Growth</option>
                     </select>
 
                     <template x-if="hasActiveClusterFilters()">
@@ -314,136 +327,7 @@ export function getNewbornClusterExplorerHtml() {
               </div>
             </div>
 
-            <!-- Cluster Table -->
-            <div class="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xs overflow-x-auto">
-              <table class="w-full text-left border-collapse">
-                <thead>
-                  <tr class="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-[11px] uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                    <th class="py-3 pl-4 pr-2 w-9">
-                      <input type="checkbox"
-                             :checked="areAllCurrentPageClusterKeywordsSelected()"
-                             @change="toggleSelectCurrentClusterPage()"
-                             aria-label="Select current page of cluster keywords"
-                             class="rounded border-slate-300 dark:border-slate-700 text-slate-900 focus:ring-slate-500 cursor-pointer" />
-                    </th>
-                    <th class="py-3 px-3 font-semibold min-w-[220px]">Keyword</th>
-                    <th class="py-3 px-3 font-semibold text-right whitespace-nowrap">Volume</th>
-                    <th class="py-3 px-3 font-semibold text-center whitespace-nowrap">Taxonomy</th>
-                    <th class="py-3 px-3 font-semibold whitespace-nowrap">7d / 30d / 1y</th>
-                    <th class="py-3 px-3 font-semibold whitespace-nowrap">Sources</th>
-                    <th class="py-3 pl-3 pr-4 font-semibold text-right whitespace-nowrap">Actions</th>
-                  </tr>
-                </thead>
-                <tbody class="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
-                  <template x-for="kw in getPaginatedClusterKeywords()" :key="kw.keyword">
-                    <tr class="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors"
-                        :class="selectedClusterKeywords.includes(kw.keyword) ? 'bg-slate-50 dark:bg-slate-800/60' : ''">
-                      <td class="py-2.5 pl-4 pr-2">
-                        <input type="checkbox"
-                               :checked="selectedClusterKeywords.includes(kw.keyword)"
-                               @change="toggleClusterKeyword(kw.keyword)"
-                               :aria-label="'Select keyword ' + decodeText(kw.keyword)"
-                               class="rounded border-slate-300 dark:border-slate-700 text-slate-900 focus:ring-slate-500 cursor-pointer" />
-                      </td>
-                      <td class="py-2.5 px-3">
-                        <div class="flex items-center gap-2 min-w-0">
-                          <a :href="safeUrl(kw.idea_url || ('https://www.pinterest.com/search/pins/?q=' + encodeURIComponent(kw.keyword)))"
-                             target="_blank"
-                             rel="noopener noreferrer"
-                             class="font-semibold text-slate-900 dark:text-slate-100 hover:underline truncate max-w-[260px]"
-                             x-text="formatCapsuleTerm(kw.keyword)"></a>
-                        </div>
-                      </td>
-                      <td class="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
-                        <template x-if="kw.volume != null && Number(kw.volume) > 0">
-                          <span class="font-semibold text-slate-900 dark:text-slate-100" x-text="formatNullableCount(kw.volume)"></span>
-                        </template>
-                        <template x-if="(kw.volume == null || Number(kw.volume) <= 0) && kw.volume_error">
-                          <button type="button" @click="retryClusterVolume(kw.keyword)" class="text-[11px] text-slate-600 dark:text-slate-300 underline cursor-pointer">Retry</button>
-                        </template>
-                        <template x-if="(kw.volume == null || Number(kw.volume) <= 0) && !kw.volume_error">
-                          <span class="text-slate-500 dark:text-slate-400" x-text="kw.volume_enriched ? '—' : 'Pending'"></span>
-                        </template>
-                      </td>
-                      <td class="py-2.5 px-3 text-center font-mono">
-                        <span :class="kw.has_taxonomy ? 'text-slate-900 dark:text-slate-100 font-semibold' : 'text-slate-500 dark:text-slate-400'"
-                              x-text="kw.has_taxonomy ? 'Verified' : '—'"></span>
-                      </td>
-                      <td class="py-2.5 px-3 whitespace-nowrap font-mono tabular-nums text-[11px]">
-                        <div class="inline-flex items-center gap-1">
-                          <template x-if="kw.weekly_change != null">
-                            <span class="px-1.5 py-0.5 rounded font-semibold"
-                                  :class="Number(kw.weekly_change) > 0 ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'"
-                                  x-text="'7d ' + (Number(kw.weekly_change) > 0 ? '+' : '') + Math.round(kw.weekly_change) + '%'"></span>
-                          </template>
-                          <template x-if="kw.monthly_change != null">
-                            <span class="px-1.5 py-0.5 rounded font-semibold"
-                                  :class="Number(kw.monthly_change) > 0 ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'"
-                                  x-text="'30d ' + (Number(kw.monthly_change) > 0 ? '+' : '') + Math.round(kw.monthly_change) + '%'"></span>
-                          </template>
-                          <template x-if="kw.yearly_change != null">
-                            <span class="px-1.5 py-0.5 rounded font-semibold"
-                                  :class="Number(kw.yearly_change) > 0 ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'"
-                                  x-text="'1y ' + (Number(kw.yearly_change) > 0 ? '+' : '') + Math.round(kw.yearly_change) + '%'"></span>
-                          </template>
-                          <template x-if="kw.weekly_change == null && kw.monthly_change == null && kw.yearly_change == null">
-                            <span class="text-slate-400">—</span>
-                          </template>
-                        </div>
-                      </td>
-                      <td class="py-2.5 px-3 whitespace-nowrap">
-                        <div class="flex items-center gap-1 flex-wrap max-w-[180px]">
-                          <template x-for="src in getClusterRowSourceBadges(kw).slice(0, 4)" :key="src">
-                            <span class="px-1.5 py-0.5 rounded text-[10px] font-medium bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300" x-text="src"></span>
-                          </template>
-                        </div>
-                      </td>
-                      <td class="py-2.5 pl-3 pr-4 text-right whitespace-nowrap">
-                        <div class="inline-flex items-center gap-1.5">
-                          <button type="button" @click="openSingleKeywordCampaignModal(kw.keyword)" aria-label="Add keyword to campaign"
-                                  class="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-[11px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">
-                            + Campaign
-                          </button>
-                          <button type="button" @click="huntSingleClusterKeyword(kw.keyword)"
-                                  class="px-2.5 py-1 rounded-lg bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white text-[11px] font-semibold cursor-pointer">
-                            Hunt
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  </template>
-                  <template x-if="getPaginatedClusterKeywords().length === 0">
-                    <tr>
-                      <td colspan="7" class="py-8 px-4 text-center text-xs text-slate-500 dark:text-slate-400">
-                        No cluster keywords match your current filters.
-                      </td>
-                    </tr>
-                  </template>
-                </tbody>
-              </table>
-
-              <!-- Cluster Pagination Footer -->
-              <div class="border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
-                <span class="font-mono tabular-nums text-slate-600 dark:text-slate-400" x-text="getClusterPageRangeText()"></span>
-                <div class="flex items-center gap-2 flex-wrap">
-                  <select :value="clusterPageSize" @change="setClusterPageSize($event.target.value)" aria-label="Cluster keywords per page"
-                          class="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono text-slate-700 dark:text-slate-200">
-                    <option value="25">25 / page</option>
-                    <option value="50">50 / page</option>
-                    <option value="100">100 / page</option>
-                  </select>
-                  <button type="button" @click="prevClusterPage()" :disabled="getSafeClusterPage() <= 1"
-                          class="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">
-                    Prev
-                  </button>
-                  <span class="font-mono tabular-nums text-slate-700 dark:text-slate-300" x-text="'Page ' + getSafeClusterPage() + ' / ' + getClusterTotalPages()"></span>
-                  <button type="button" @click="nextClusterPage()" :disabled="getSafeClusterPage() >= getClusterTotalPages()"
-                          class="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">
-                    Next
-                  </button>
-                </div>
-              </div>
-            </div>
+${getNewbornClusterTableHtml()}
           </div>
         </template>
 

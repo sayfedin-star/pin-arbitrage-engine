@@ -2,9 +2,8 @@
  * src/ui/newborn/newborn-past-hunts-and-dock.mjs
  *
  * Tab 4: Past Hunts (`activeView === 'history'`)
- * Plus the Sticky Bottom Unified Launch & Surface Selection Dock
- * (`Search`, `Idea Page`, `Boards`, `Related Pins`, `Home Feed` +
- * `POST /api/newborn/{discover,snowball,auto-run,fleet-dispatch}`).
+ * Plus the Auto-Hiding Single-Row Contextual Basket Command Bar (`#discover-launch-dock`)
+ * (`POST /api/newborn/{discover,cluster/hunt,snowball,auto-run,fleet-dispatch}`).
  */
 
 export function getNewbornPastHuntsAndDockHtml() {
@@ -38,7 +37,7 @@ export function getNewbornPastHuntsAndDockHtml() {
 
         <template x-if="runs.length === 0">
           <div class="p-8 text-center text-xs text-slate-500 dark:text-slate-400">
-            No past hunts recorded yet. Launch a discovery hunt from the dock below.
+            No past hunts recorded yet. Launch a discovery hunt from the omnibar above.
           </div>
         </template>
 
@@ -109,85 +108,105 @@ export function getNewbornPastHuntsAndDockHtml() {
       </section>
     </template>
 
-    <!-- STICKY BOTTOM UNIFIED LAUNCH & SURFACE SELECTION DOCK -->
+    <!-- AUTO-HIDING SINGLE-ROW CONTEXTUAL BASKET COMMAND BAR -->
     <div id="discover-launch-dock"
-         class="sticky bottom-3 z-40 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md shadow-xl p-3.5 space-y-2.5">
-      <div class="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
-        <!-- 5 Surface Checkboxes -->
-        <div class="flex items-center gap-2 flex-wrap" role="group" aria-label="Discovery surface selection">
-          <span class="text-[11px] font-mono uppercase text-slate-500 dark:text-slate-400 mr-1">Surfaces:</span>
-          <label class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-medium cursor-pointer select-none"
-                 :class="huntPaths.search.enabled ? 'border-slate-900 dark:border-slate-100 bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-100 font-semibold' : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'">
-            <input type="checkbox" x-model="huntPaths.search.enabled" class="rounded border-slate-300 dark:border-slate-700 text-slate-900 focus:ring-slate-500 cursor-pointer" />
-            <span>Search</span>
-          </label>
-          <label class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-medium cursor-pointer select-none"
-                 :class="huntPaths.idea_page.enabled ? 'border-slate-900 dark:border-slate-100 bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-100 font-semibold' : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'">
-            <input type="checkbox" x-model="huntPaths.idea_page.enabled" class="rounded border-slate-300 dark:border-slate-700 text-slate-900 focus:ring-slate-500 cursor-pointer" />
-            <span>Idea Page</span>
-          </label>
-          <label class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-medium cursor-pointer select-none"
-                 :class="huntPaths.boards.enabled ? 'border-slate-900 dark:border-slate-100 bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-100 font-semibold' : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'">
-            <input type="checkbox" x-model="huntPaths.boards.enabled" class="rounded border-slate-300 dark:border-slate-700 text-slate-900 focus:ring-slate-500 cursor-pointer" />
-            <span>Boards</span>
-          </label>
-          <label class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-medium cursor-pointer select-none"
-                 :class="huntPaths.related.enabled ? 'border-slate-900 dark:border-slate-100 bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-100 font-semibold' : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'">
-            <input type="checkbox" x-model="huntPaths.related.enabled" class="rounded border-slate-300 dark:border-slate-700 text-slate-900 focus:ring-slate-500 cursor-pointer" />
-            <span>Related Pins</span>
-          </label>
-          <label class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-medium cursor-pointer select-none"
-                 :class="huntPaths.home_feed.enabled ? 'border-slate-900 dark:border-slate-100 bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-100 font-semibold' : 'border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'">
-            <input type="checkbox" x-model="huntPaths.home_feed.enabled" class="rounded border-slate-300 dark:border-slate-700 text-slate-900 focus:ring-slate-500 cursor-pointer" />
-            <span>Home Feed</span>
-          </label>
+         x-cloak
+         x-show="clusterBasket.length > 0 || selectedPinIds.length > 0"
+         class="sticky bottom-3 z-40 max-w-6xl mx-auto rounded-2xl border border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md shadow-xl px-3.5 py-2.5 space-y-2">
+      <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+        <!-- Left: Dark Basket Badge + Inline Chips (<= 3) or Preview Toggle (> 3) -->
+        <div class="flex items-center gap-2 flex-wrap min-w-0">
+          <span class="px-2.5 py-1 rounded-lg bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 text-xs font-mono tabular-nums font-semibold shrink-0"
+                x-text="clusterBasket.length > 0 ? (clusterBasket.length + ' in Basket') : (selectedPinIds.length + ' Pins Selected')"></span>
+
+          <template x-if="clusterBasket.length > 0 && clusterBasket.length <= 3">
+            <div class="flex items-center gap-1.5 flex-wrap min-w-0">
+              <template x-for="kw in clusterBasket" :key="'inline-b-' + kw">
+                <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] text-slate-700 dark:text-slate-300">
+                  <span class="truncate max-w-[160px]" x-text="decodeText(kw)"></span>
+                  <button type="button" @click="removeFromBasket(kw)" :aria-label="'Remove ' + decodeText(kw)" class="text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer">
+                    <i data-lucide="x" class="w-3 h-3" aria-hidden="true"></i>
+                  </button>
+                </span>
+              </template>
+            </div>
+          </template>
+
+          <template x-if="clusterBasket.length > 3">
+            <button type="button"
+                    @click="basketTrayOpen = !basketTrayOpen; refreshIcons()"
+                    :aria-expanded="basketTrayOpen ? 'true' : 'false'"
+                    class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-[11px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">
+              <span x-text="basketTrayOpen ? 'Hide chips' : ('Preview chips (' + clusterBasket.length + ')')"></span>
+              <i data-lucide="chevron-up" class="w-3 h-3 transition-transform" :class="basketTrayOpen ? '' : 'rotate-180'" aria-hidden="true"></i>
+            </button>
+          </template>
         </div>
 
-        <!-- Unified Launch Actions -->
-        <div class="flex flex-wrap items-center gap-2 shrink-0">
+        <!-- Right: Single-Row Command Actions -->
+        <div class="flex items-center gap-1.5 flex-wrap lg:flex-nowrap shrink-0">
           <template x-if="clusterBasket.length > 0">
             <button type="button" @click="clearBasket()"
-                    class="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">
+                    class="px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer whitespace-nowrap">
               Clear Basket
             </button>
           </template>
 
           <template x-if="clusterBasket.length > 0">
             <button type="button" @click="openBasketCampaignModal()"
-                    class="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
-                    x-text="'Add to Campaign (' + clusterBasket.length + ')'"></button>
+                    class="px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer whitespace-nowrap"
+                    x-text="'+ Campaign (' + clusterBasket.length + ')'"></button>
           </template>
 
           <template x-if="selectedPinIds.length > 0">
             <button type="button" @click="scrollRelatedPins(selectedPinIds)"
-                    class="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+                    class="px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer whitespace-nowrap"
                     x-text="'Snowball (' + selectedPinIds.length + ')'"></button>
           </template>
 
-          <button type="button" @click="runAutoCycleNow()" :disabled="isSubmittingHunt"
-                  class="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer disabled:opacity-50">
-            Auto-Run
-          </button>
-
-          <button type="button" @click="dispatchFleetWorkflow()" :disabled="isSubmittingHunt"
-                  class="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer disabled:opacity-50">
-            Fleet Dispatch
-          </button>
+          <!-- Upward Modes Popover -->
+          <div class="relative" @click.outside="dockModesOpen = false">
+            <button type="button"
+                    @click="dockModesOpen = !dockModesOpen; refreshIcons()"
+                    aria-haspopup="true"
+                    :aria-expanded="dockModesOpen ? 'true' : 'false'"
+                    class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer whitespace-nowrap">
+              <span>Modes</span>
+              <i data-lucide="chevron-up" class="w-3 h-3" aria-hidden="true"></i>
+            </button>
+            <template x-if="dockModesOpen">
+              <div class="absolute bottom-full right-0 mb-2 w-64 z-50 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl p-1.5 space-y-1">
+                <button type="button"
+                        @click="dockModesOpen = false; runAutoCycleNow()"
+                        :disabled="isSubmittingHunt"
+                        class="w-full text-left px-3 py-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 text-xs font-semibold text-slate-800 dark:text-slate-200 cursor-pointer">
+                  <div>Auto-Cycle (Watchlist + Hunt)</div>
+                  <div class="text-[11px] font-normal text-slate-500 dark:text-slate-400">Run immediate forced discovery cycle</div>
+                </button>
+                <button type="button"
+                        @click="dockModesOpen = false; dispatchFleetWorkflow()"
+                        :disabled="isSubmittingHunt"
+                        class="w-full text-left px-3 py-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 text-xs font-semibold text-slate-800 dark:text-slate-200 cursor-pointer">
+                  <div>Background Workflow Dispatch</div>
+                  <div class="text-[11px] font-normal text-slate-500 dark:text-slate-400">Dispatch async fleet crawl job</div>
+                </button>
+              </div>
+            </template>
+          </div>
 
           <button type="button" @click="launchUnifiedDockHunt()" :disabled="isSubmittingHunt || isLaunchingClusterHunt"
-                  class="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white disabled:opacity-50 text-xs font-semibold cursor-pointer">
+                  class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white disabled:opacity-50 text-xs font-semibold cursor-pointer whitespace-nowrap">
             <i data-lucide="play" class="w-3.5 h-3.5" aria-hidden="true"></i>
-            <span x-text="clusterBasket.length > 0 ? ('Discover Basket (' + clusterBasket.length + ')') : 'Discover Seed'">Discover Seed</span>
+            <span x-text="clusterBasket.length > 0 ? ('Hunt Basket (' + clusterBasket.length + ')') : 'Hunt Seed'">Hunt Basket</span>
           </button>
         </div>
       </div>
 
-      <!-- Compact Basket Pills Strip when keywords collected (max 10 shown unless expanded) -->
-      <template x-if="clusterBasket.length > 0">
+      <!-- Expandable Compact Chip Tray (> 3 keywords, max 10 shown unless expanded) -->
+      <template x-if="clusterBasket.length > 3 && basketTrayOpen">
         <div class="flex items-center gap-1.5 flex-wrap pt-2 border-t border-slate-100 dark:border-slate-800"
-             :class="basketExpanded ? 'max-h-20 overflow-y-auto' : ''">
-          <span class="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400" x-text="'Basket (' + clusterBasket.length + '):'"></span>
-          <template x-for="kw in getVisibleBasketKeywords()" :key="kw">
+             :class="basketExpanded ? 'max-h-24 overflow-y-auto' : ''">
+          <template x-for="kw in getVisibleBasketKeywords()" :key="'tray-b-' + kw">
             <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] text-slate-700 dark:text-slate-300">
               <span x-text="decodeText(kw)"></span>
               <button type="button" @click="removeFromBasket(kw)" :aria-label="'Remove ' + decodeText(kw)" class="text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer">

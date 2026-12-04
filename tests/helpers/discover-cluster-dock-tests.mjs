@@ -1,0 +1,245 @@
+/**
+ * tests/helpers/discover-cluster-dock-tests.mjs
+ *
+ * Behavioral Alpine VM tests for Discovery Studio Tab 2 (`4-Source Cluster Builder`)
+ * and the Auto-Hiding Single-Row Contextual Basket Command Bar (`#discover-launch-dock`).
+ * Zero filesystem reads (`node:fs` strictly absent).
+ */
+
+import assert from 'node:assert/strict';
+
+import { PAE_SHELL_TEXT } from '../../src/ui/shell-asset.mjs';
+import { getClientJsAsset } from '../../src/ui/client-assets.mjs';
+import { instantiateStudioWithShell } from './ui-shell-alpine-audit.mjs';
+
+function makeJsonRes(body, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json' }
+  });
+}
+
+function buildSyntheticClusterKeywords(count = 332) {
+  return Array.from({ length: count }, (_, i) => {
+    const idx = i + 1;
+    const isChicken = idx % 2 === 0;
+    const isVegan = idx % 6 === 0;
+    const label = isVegan
+      ? `vegan chicken soup recipe ${idx}`
+      : (isChicken ? `creamy chicken soup ${idx}` : `autumn squash stew ${idx}`);
+    return {
+      keyword: label,
+      idea_url: idx % 3 === 0 ? `https://www.pinterest.com/ideas/soup-${idx}/${100000 + idx}/` : null,
+      sources: idx % 3 === 0 ? ['trends_growing'] : ['typeahead'],
+      has_taxonomy: idx % 4 === 0,
+      volume: idx <= 5 ? 0 : (count - i) * 100,
+      volume_enriched: idx > 5,
+      cluster_score: count - i,
+      weekly_change: idx % 5 === 0 ? 45 + idx : 10,
+      monthly_change: 25 + (idx % 10),
+      yearly_change: 60 + (idx % 20)
+    };
+  });
+}
+
+export async function runDiscoverClusterAndDockTests() {
+  const cmdCode = getClientJsAsset('command-palette').code;
+  const requests = [];
+  let syntheticClusterKeywords = buildSyntheticClusterKeywords(332);
+
+  const rig = instantiateStudioWithShell({
+    shellCode: PAE_SHELL_TEXT,
+    cmdCode,
+    studioCode: getClientJsAsset('newborn').code,
+    factoryExpr: "newbornStudioApp('', 'cluster')",
+    pathname: '/discover',
+    fetchImpl: async (url, opts = {}) => {
+      const u = String(url);
+      const method = String(opts.method || 'GET').toUpperCase();
+      const body = opts.body ? JSON.parse(opts.body) : null;
+      requests.push({ url: u, method, body });
+
+      if (u === '/api/newborn/cluster/build' && method === 'POST') {
+        syntheticClusterKeywords = buildSyntheticClusterKeywords(332);
+        return makeJsonRes({
+          success: true,
+          cluster: {
+            id: 99,
+            seed_keyword: body?.seed_keyword || 'soup',
+            keyword_count: 332,
+            enriched_count: 327,
+            keywords: syntheticClusterKeywords
+          }
+        });
+      }
+      if (u === '/api/newborn/cluster/enrich' && method === 'POST') {
+        const retries = new Set((body?.retry_keywords || []).map((k) => String(k).toLowerCase()));
+        syntheticClusterKeywords = syntheticClusterKeywords.map((kw) => {
+          if (retries.has(kw.keyword.toLowerCase())) {
+            return { ...kw, volume: 42000, volume_enriched: true, has_taxonomy: true };
+          }
+          return kw;
+        });
+        return makeJsonRes({
+          success: true,
+          cluster: {
+            id: 99,
+            seed_keyword: 'soup',
+            keyword_count: 332,
+            enriched_count: syntheticClusterKeywords.filter((k) => k.volume_enriched).length,
+            keywords: syntheticClusterKeywords
+          }
+        });
+      }
+      if (u === '/api/newborn/auto-run' && method === 'POST') {
+        return makeJsonRes({ success: true, run_id: 707, run: { id: 707, status: 'completed' } }, 202);
+      }
+      if (u.startsWith('/api/newborn/runs/707')) {
+        return makeJsonRes({ success: true, run: { id: 707, status: 'completed' } });
+      }
+      return makeJsonRes({ success: true, clusters: [], runs: [], candidates: [] });
+    }
+  });
+
+  const vmApp = rig.appInstance;
+
+  // 1. Cluster Builder: default 10 / page numbered pagination across 34 pages
+  vmApp.clusterForm.seed_keyword = 'soup';
+  vmApp.clusterForm.include_terms = 'chicken';
+  vmApp.clusterForm.exclude_terms = 'keto';
+  await vmApp.buildClusterNow();
+
+  const clusterBuildReq = requests.find((r) => r.url === '/api/newborn/cluster/build' && r.method === 'POST');
+  assert.ok(clusterBuildReq);
+  assert.equal(clusterBuildReq.body.include_terms, 'chicken');
+  assert.equal(clusterBuildReq.body.exclude_terms, 'keto');
+
+  assert.equal(vmApp.clusterPage, 1);
+  assert.equal(vmApp.clusterPageSize, 10, 'Cluster Builder must default to 10 / page');
+  assert.equal(vmApp.getClusterTotalPages(), 34, '332 keywords at 10/page must span 34 pages');
+  assert.equal(vmApp.getPaginatedClusterKeywords().length, 10);
+  assert.equal(vmApp.getClusterPageRangeText(), 'Showing 1–10 of 332');
+
+  const p1Tokens = Array.from(vmApp.buildPaginationItems(1, 34), (t) => t.label);
+  assert.deepEqual(p1Tokens, ['1', '2', '...', '34']);
+  const p17Tokens = Array.from(vmApp.buildPaginationItems(17, 34), (t) => t.label);
+  assert.deepEqual(p17Tokens, ['1', '...', '16', '17', '18', '...', '34']);
+
+  vmApp.nextClusterPage();
+  assert.equal(vmApp.clusterPage, 2);
+  assert.equal(vmApp.getClusterPageRangeText(), 'Showing 11–20 of 332');
+
+  vmApp.setClusterPage(34);
+  assert.equal(vmApp.getPaginatedClusterKeywords().length, 2);
+  assert.equal(vmApp.getClusterPageRangeText(), 'Showing 331–332 of 332');
+
+  // 2. Enrich Page Vol sends retry_keywords for visible page's unenriched rows only
+  vmApp.setClusterPage(1);
+  const pendingPage1 = vmApp.getClusterCurrentPagePendingKeywords();
+  assert.equal(pendingPage1.length, 5, 'Page 1 must detect 5 unenriched keywords');
+  await vmApp.enrichCurrentClusterPageVolumes();
+  const enrichReq = requests.find((r) => r.url === '/api/newborn/cluster/enrich' && r.method === 'POST');
+  assert.ok(enrichReq, 'enrichCurrentClusterPageVolumes must POST /api/newborn/cluster/enrich');
+  assert.equal(enrichReq.body.cluster_id, 99);
+  assert.equal(enrichReq.body.retry_keywords.length, 5);
+  assert.equal(vmApp.getClusterCurrentPagePendingKeywords().length, 0, 'Page 1 unenriched count must drop to 0 after enrichment');
+
+  // 3. Clickable column sorting (asc/desc on Keyword, Search Volume, Taxonomy, 7d, 30d, 1y)
+  vmApp.toggleClusterSort('keyword');
+  assert.equal(vmApp.clusterFilters.sort, 'keyword');
+  assert.equal(vmApp.clusterFilters.sortDir, 'asc');
+  const firstAscKw = vmApp.getFilteredClusterKeywords()[0].keyword;
+  assert.ok(firstAscKw.startsWith('autumn squash stew'));
+  vmApp.toggleClusterSort('keyword');
+  assert.equal(vmApp.clusterFilters.sortDir, 'desc');
+  const firstDescKw = vmApp.getFilteredClusterKeywords()[0].keyword;
+  assert.ok(firstDescKw.startsWith('vegan chicken soup'));
+
+  vmApp.toggleClusterSort('volume');
+  assert.equal(vmApp.clusterFilters.sortDir, 'desc');
+  assert.equal(vmApp.getFilteredClusterKeywords()[0].volume, 42000);
+  vmApp.toggleClusterSort('volume');
+  assert.equal(vmApp.clusterFilters.sortDir, 'asc');
+  assert.equal(vmApp.getFilteredClusterKeywords()[0].volume, 100);
+
+  vmApp.toggleClusterSort('taxonomy');
+  assert.equal(vmApp.getFilteredClusterKeywords()[0].has_taxonomy, true);
+  vmApp.toggleClusterSort('weekly');
+  assert.ok(vmApp.getFilteredClusterKeywords()[0].weekly_change >= 300);
+  vmApp.toggleClusterSort('monthly');
+  assert.equal(vmApp.getFilteredClusterKeywords()[0].monthly_change, 34);
+  vmApp.toggleClusterSort('yearly');
+  assert.equal(vmApp.getFilteredClusterKeywords()[0].yearly_change, 79);
+
+  // 4. Filter reset, Include/Exclude chips, page size switching, and Select Page
+  vmApp.setClusterPage(3);
+  vmApp.clusterIncludeDraft = 'chicken';
+  vmApp.addClusterIncludeTerms();
+  assert.equal(vmApp.clusterPage, 1, 'Adding include chip must reset clusterPage to 1');
+  assert.equal(vmApp.getFilteredClusterKeywords().length, 166);
+
+  vmApp.clusterExcludeDraft = 'vegan';
+  vmApp.addClusterExcludeTerms();
+  assert.equal(vmApp.clusterPage, 1, 'Adding exclude chip must reset clusterPage to 1');
+  assert.equal(vmApp.getFilteredClusterKeywords().length, 111);
+  assert.equal(vmApp.getFilteredClusterKeywords().some((k) => k.keyword.includes('vegan')), false);
+
+  vmApp.resetClusterFilters();
+  assert.equal(vmApp.getFilteredClusterKeywords().length, 332);
+  assert.equal(vmApp.clusterPage, 1);
+
+  vmApp.setClusterPageSize(25);
+  assert.equal(vmApp.clusterPageSize, 25);
+  assert.equal(vmApp.getPaginatedClusterKeywords().length, 25);
+  assert.equal(vmApp.getClusterPageRangeText(), 'Showing 1–25 of 332');
+  vmApp.setClusterPageSize(10);
+
+  vmApp.clearBasket();
+  vmApp.toggleSelectCurrentClusterPage();
+  assert.equal(vmApp.selectedClusterKeywords.length, 10);
+  assert.equal(vmApp.clusterBasket.length, 10);
+  assert.equal(vmApp.areAllCurrentPageClusterKeywordsSelected(), true);
+  vmApp.nextClusterPage();
+  assert.equal(vmApp.areAllCurrentPageClusterKeywordsSelected(), false);
+  vmApp.prevClusterPage();
+  vmApp.toggleSelectCurrentClusterPage();
+  assert.equal(vmApp.selectedClusterKeywords.length, 0);
+  assert.equal(vmApp.clusterBasket.length, 0);
+
+  // 5. Auto-hiding slim Basket dock behavior + Modes -> Auto-Cycle (force: true)
+  assert.equal(vmApp.clusterBasket.length > 0 || vmApp.selectedPinIds.length > 0, false, 'Dock must auto-hide when basket and pins are empty');
+
+  vmApp.addKeywordsToBasket(['chicken soup', 'beef stew']);
+  assert.equal(vmApp.clusterBasket.length > 0, true, 'Dock becomes visible when basket > 0');
+  assert.equal(vmApp.clusterBasket.length <= 3, true, 'Up to 3 keywords render inline');
+
+  const bulk287 = Array.from({ length: 287 }, (_, i) => `soup keyword ${i + 1}`);
+  vmApp.clearBasket();
+  vmApp.addKeywordsToBasket(bulk287);
+  assert.equal(vmApp.clusterBasket.length, 287);
+  assert.equal(vmApp.basketTrayOpen, false);
+  assert.equal(vmApp.basketExpanded, false);
+  assert.equal(vmApp.getVisibleBasketKeywords().length, 10, 'Dock tray must render at most 10 chips by default');
+  assert.equal(vmApp.clusterBasket.length - 10, 277);
+  vmApp.basketTrayOpen = true;
+  vmApp.basketExpanded = true;
+  assert.equal(vmApp.getVisibleBasketKeywords().length, 287);
+
+  vmApp.dockModesOpen = true;
+  vmApp.handleEscapeKey();
+  assert.equal(vmApp.dockModesOpen, false, 'Escape must close Modes popover');
+
+  await vmApp.runAutoCycleNow();
+  vmApp.stopPollingRun();
+  const autoRunReq = requests.find((r) => r.url === '/api/newborn/auto-run' && r.method === 'POST');
+  assert.ok(autoRunReq, 'Modes -> Auto-Cycle must POST /api/newborn/auto-run');
+  assert.equal(autoRunReq.body.force, true, 'Manual Auto-Cycle must pass force: true');
+
+  vmApp.clearBasket();
+  assert.equal(vmApp.clusterBasket.length, 0);
+  assert.equal(vmApp.selectedClusterKeywords.length, 0);
+  assert.equal(vmApp.basketExpanded, false);
+  assert.equal(vmApp.basketTrayOpen, false);
+  assert.equal(vmApp.dockModesOpen, false);
+  assert.equal(vmApp.clusterBasket.length > 0 || vmApp.selectedPinIds.length > 0, false, 'Clear Basket must immediately auto-hide dock');
+}

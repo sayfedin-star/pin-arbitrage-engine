@@ -222,6 +222,40 @@ export async function harvestGrowingTrendsSurface(router, {
     return Number.isFinite(d) ? Math.round(d) : 0;
   };
 
+  const extractCountsSeries = (rawSeries) => {
+    if (!rawSeries) return null;
+    let rawList = null;
+    if (Array.isArray(rawSeries)) {
+      rawList = rawSeries;
+    } else if (typeof rawSeries === 'object') {
+      rawList = Object.keys(rawSeries).sort().map((k) => rawSeries[k]);
+    }
+    if (!rawList || rawList.length < 2) return null;
+    const nums = rawList
+      .map((pt) => Number(pt && typeof pt === 'object' ? (pt.value ?? pt.count ?? pt.normalized_count ?? pt.normalizedCount ?? NaN) : pt))
+      .filter((n) => Number.isFinite(n));
+    return nums.length >= 2 ? nums : null;
+  };
+
+  const normalizeVolIndex = (rawVal, fallbackCounts) => {
+    if (rawVal !== undefined && rawVal !== null && rawVal !== '') {
+      const n = Number(rawVal);
+      if (Number.isFinite(n)) return Math.max(0, Math.min(100, Math.round(n)));
+    }
+    if (Array.isArray(fallbackCounts) && fallbackCounts.length > 0) {
+      const last = Number(fallbackCounts[fallbackCounts.length - 1]);
+      if (Number.isFinite(last)) return Math.max(0, Math.min(100, Math.round(last)));
+    }
+    return null;
+  };
+
+  const parseExactVolume = (itemObj) => {
+    const raw = itemObj?.exact_volume ?? itemObj?.exactVolume ?? itemObj?.internal_search_count ?? itemObj?.volume ?? null;
+    if (raw === null || raw === undefined || raw === '') return null;
+    const n = Number(raw);
+    return Number.isFinite(n) && n > 0 ? Math.round(n) : null;
+  };
+
   const trends = [];
   const pins = [];
   for (const item of rawTrends) {
@@ -239,6 +273,13 @@ export async function harvestGrowingTrendsSurface(router, {
     const rawPredGrowth = item.predicted_90d_growth ?? item.predictedGrowth ?? null;
     const predicted90dGrowth = rawPredGrowth != null && Number.isFinite(Number(rawPredGrowth)) ? Number(rawPredGrowth) : null;
     const hasPrediction = Boolean(item.hasPrediction === true || item.has_prediction === true || item.isPredicted === true || Boolean(predictedPeakDate) || predicted90dGrowth !== null);
+    const countsSeries = extractCountsSeries(item.counts || item.time_series || item.timeSeries);
+    const searchCount = item.searchCount !== undefined && item.searchCount !== null
+      ? Number(item.searchCount)
+      : (item.normalizedCount !== undefined && item.normalizedCount !== null ? Number(item.normalizedCount) : null);
+    const safeSearchCount = searchCount !== null && Number.isFinite(searchCount) ? searchCount : null;
+    const volIndex = normalizeVolIndex(item.normalizedCount ?? item.vol_index ?? safeSearchCount, countsSeries);
+    const exactVolume = parseExactVolume(item);
 
     trends.push({
       term,
@@ -251,7 +292,10 @@ export async function harvestGrowingTrendsSurface(router, {
       yearly_change: yearlyPct,
       yearly_growth_pct: yearlyPct,
       seasonality_score: seasonalityScore,
-      search_count: item.searchCount !== undefined ? Number(item.searchCount) : (item.normalizedCount !== undefined ? Number(item.normalizedCount) : null),
+      search_count: safeSearchCount,
+      vol_index: volIndex,
+      exact_volume: exactVolume,
+      counts: countsSeries,
       has_prediction: hasPrediction,
       predicted_90d_growth: predicted90dGrowth,
       predicted_peak_date: predictedPeakDate,
@@ -285,6 +329,19 @@ export async function harvestGrowingTrendsSurface(router, {
       const metricsPayload = metricsRes.data.metrics || metricsRes.data.data || metricsRes.data;
       for (const tr of trimmedTrends) {
         const seriesEntry = metricsPayload?.[tr.term];
+        const metricCounts = extractCountsSeries(
+          seriesEntry?.counts || seriesEntry?.historical || seriesEntry?.time_series || seriesEntry?.timeSeries || seriesEntry?.values
+        );
+        if (metricCounts && (!Array.isArray(tr.counts) || tr.counts.length < 2)) {
+          tr.counts = metricCounts;
+          if (tr.vol_index === null || tr.vol_index === undefined) {
+            tr.vol_index = normalizeVolIndex(seriesEntry?.normalizedCount ?? seriesEntry?.searchCount, metricCounts);
+          }
+        }
+        const metricExact = parseExactVolume(seriesEntry);
+        if (metricExact !== null && (tr.exact_volume === null || tr.exact_volume === undefined)) {
+          tr.exact_volume = metricExact;
+        }
         const predictedArr = Array.isArray(seriesEntry?.predicted) ? seriesEntry.predicted : (Array.isArray(seriesEntry?.predictions) ? seriesEntry.predictions : null);
         if (predictedArr && predictedArr.length >= 2) {
           const firstVal = Number(predictedArr[0]?.value ?? predictedArr[0]?.count ?? predictedArr[0] ?? 0);

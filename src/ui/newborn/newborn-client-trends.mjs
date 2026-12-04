@@ -23,6 +23,7 @@ export function getNewbornClientTrendsJs() {
             });
             if (seq === this._ideaLookupSeq) {
               this.ideaPageInfo = data && data.found ? data : null;
+              this.ideaPageShowAllRelated = false;
             }
           } catch (_) {
             if (seq === this._ideaLookupSeq) this.ideaPageInfo = null;
@@ -114,12 +115,14 @@ export function getNewbornClientTrendsJs() {
           if (parsed.length === 0) return;
           const next = Array.from(new Set([...this.trendsFeedIncludeTerms, ...parsed]));
           this.trendsFeedIncludeTerms = next;
+          this.trendsPage = 1;
           await this.loadTrendsFeed({ fromFilterChange: true });
         },
 
         async removeTrendsIncludeTerm(term) {
           const target = String(term || '').trim().toLowerCase();
           this.trendsFeedIncludeTerms = this.trendsFeedIncludeTerms.filter((t) => t !== target);
+          this.trendsPage = 1;
           await this.loadTrendsFeed({ fromFilterChange: true });
         },
 
@@ -130,12 +133,14 @@ export function getNewbornClientTrendsJs() {
           if (parsed.length === 0) return;
           const next = Array.from(new Set([...this.trendsFeedExcludeTerms, ...parsed]));
           this.trendsFeedExcludeTerms = next;
+          this.trendsPage = 1;
           await this.loadTrendsFeed({ fromFilterChange: true });
         },
 
         async removeTrendsExcludeTerm(term) {
           const target = String(term || '').trim().toLowerCase();
           this.trendsFeedExcludeTerms = this.trendsFeedExcludeTerms.filter((t) => t !== target);
+          this.trendsPage = 1;
           await this.loadTrendsFeed({ fromFilterChange: true });
         },
 
@@ -147,6 +152,9 @@ export function getNewbornClientTrendsJs() {
           this.trendsIncludeDraft = '';
           this.trendsExcludeDraft = '';
           this.trendsFilterPopover = '';
+          this.trendsSortBy = 'default';
+          this.trendsSortDir = 'desc';
+          this.trendsPage = 1;
           await this.loadTrendsFeed({ fromFilterChange: true });
         },
 
@@ -200,10 +208,13 @@ export function getNewbornClientTrendsJs() {
             });
             if (seq !== this._trendsFeedSeq) return;
             this.trendsFeedItems = Array.isArray(data?.trends) ? data.trends : [];
+            this.trendsPage = 1;
             const cacheMiss = Boolean(data?.cache_insufficient === true) ||
               (fromFilterChange && data?.cached_total === 0);
             if (cacheMiss && !opts._skipAutoRefresh) {
               await this.refreshTrendsFeed({ silentToast: true });
+            } else {
+              this._maybeAutoHydrateVisibleTrends();
             }
           } catch (_) {}
           if (seq === this._trendsFeedSeq) this.refreshIcons();
@@ -228,6 +239,8 @@ export function getNewbornClientTrendsJs() {
               })
             });
             this.trendsFeedItems = Array.isArray(data?.trends) ? data.trends : [];
+            this.trendsPage = 1;
+            this._maybeAutoHydrateVisibleTrends();
             if (!opts || !opts.silentToast) {
               this.toast('Loaded ' + this.trendsFeedItems.length + ' Pinterest trends', 'success');
             }

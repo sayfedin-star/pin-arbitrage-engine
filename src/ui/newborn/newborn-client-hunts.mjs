@@ -51,7 +51,7 @@ export function getNewbornClientHuntsJs() {
           const rawSeed = String(explicitSeed != null ? explicitSeed : this.huntInput || '').trim();
           const hasSurface = this.huntPaths.search.enabled || this.huntPaths.boards.enabled || this.huntPaths.idea_page.enabled || this.huntPaths.home_feed.enabled;
           if (!hasSurface) {
-            this.toast('Enable at least one discovery surface in the bottom dock.', 'warning');
+            this.toast('Enable at least one discovery surface in the Surfaces bar.', 'warning');
             return;
           }
           if (!rawSeed && !this.huntPaths.home_feed.enabled) {

@@ -29,6 +29,11 @@ export function getNewbornClientStateJs() {
         l1InterestsCatalog: [],
         isSubmittingHunt: false,
         ideaPageInfo: null,
+        ideaPageCompact: true,
+        ideaPageShowAllRelated: false,
+        pinTargetsPopoverOpen: false,
+        dockModesOpen: false,
+        basketTrayOpen: false,
         isLookingUpIdeaPage: false,
         _ideaLookupSeq: 0,
 
@@ -58,8 +63,15 @@ export function getNewbornClientStateJs() {
         trendsIncludeDraft: '',
         trendsExcludeDraft: '',
         trendsFilterPopover: '',
-        trendsFeedViewMode: 'pills',
+        trendsFeedViewMode: 'table',
         trendsFeedItems: [],
+        trendsPage: 1,
+        trendsPageSize: 10,
+        trendsSortBy: 'default',
+        trendsSortDir: 'desc',
+        trendsRowHydration: {},
+        isEnrichingTrendsPage: false,
+        _trendsHydrationInFlight: 0,
         isRefreshingTrendsFeed: false,
         _trendsFeedSeq: 0,
 
@@ -74,7 +86,7 @@ export function getNewbornClientStateJs() {
         recentClusters: [],
         selectedClusterKeywords: [],
         clusterPage: 1,
-        clusterPageSize: 50,
+        clusterPageSize: 10,
         clusterIncludeTerms: [],
         clusterExcludeTerms: [],
         clusterIncludeDraft: '',
@@ -85,10 +97,12 @@ export function getNewbornClientStateJs() {
           source: 'all',
           taxonomyOnly: false,
           minVolume: 0,
-          sort: 'score'
+          sort: 'score',
+          sortDir: 'desc'
         },
         isBuildingCluster: false,
         isEnrichingCluster: false,
+        isEnrichingClusterPage: false,
         enrichStopRequested: false,
         enrichProgressDone: 0,
         enrichProgressTotal: 0,
@@ -296,6 +310,8 @@ export function getNewbornClientStateJs() {
         },
 
         handleEscapeKey() {
+          if (this.pinTargetsPopoverOpen) { this.pinTargetsPopoverOpen = false; return; }
+          if (this.dockModesOpen) { this.dockModesOpen = false; return; }
           if (this.trendsFilterPopover) { this.trendsFilterPopover = ''; return; }
           if (this.clusterFilterPopover) { this.clusterFilterPopover = ''; return; }
           if (this.quickCampaignModalOpen) { this.closeQuickCampaignModal(); return; }
@@ -303,6 +319,24 @@ export function getNewbornClientStateJs() {
           if (this.promoteModalOpen) { this.promoteModalOpen = false; return; }
           if (this.runDetailsModalOpen) { this.runDetailsModalOpen = false; return; }
           if (this.dossierOpen) { this.dossierOpen = false; }
+        },
+
+        getActiveSurfacesCount() {
+          const p = this.huntPaths || {};
+          return ['search', 'idea_page', 'boards', 'related', 'home_feed'].filter((k) => Boolean(p[k]?.enabled)).length;
+        },
+
+        getIdeaPageTotalPivotsCount() {
+          const info = this.activeIdeaPage;
+          if (!info) return 0;
+          const piv = Array.isArray(info.ideas_pivots) ? info.ideas_pivots.length : 0;
+          const rel = Array.isArray(info.related_interests) ? info.related_interests.length : 0;
+          return piv + rel;
+        },
+
+        getVisibleIdeaRelatedInterests() {
+          const list = Array.isArray(this.activeIdeaPage?.related_interests) ? this.activeIdeaPage.related_interests : [];
+          return this.ideaPageShowAllRelated ? list : list.slice(0, 10);
         },
 
         setCapsuleMode(mode) {

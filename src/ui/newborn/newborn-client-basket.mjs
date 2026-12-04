@@ -46,12 +46,16 @@ export function getNewbornClientBasketJs() {
           this.clusterBasket = this.clusterBasket.filter((k) => String(k).trim().toLowerCase() !== norm);
           this.selectedClusterKeywords = this.selectedClusterKeywords.filter((k) => String(k).trim().toLowerCase() !== norm);
           if (this.clusterBasket.length <= 10) this.basketExpanded = false;
+          if (this.clusterBasket.length <= 3) this.basketTrayOpen = false;
+          if (this.clusterBasket.length === 0 && this.selectedPinIds.length === 0) this.dockModesOpen = false;
         },
 
         clearBasket() {
           this.clusterBasket = [];
           this.selectedClusterKeywords = [];
           this.basketExpanded = false;
+          this.basketTrayOpen = false;
+          this.dockModesOpen = false;
         },
 
         openBasketCampaignModal() {

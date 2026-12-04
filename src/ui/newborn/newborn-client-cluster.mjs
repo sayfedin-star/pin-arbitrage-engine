@@ -88,6 +88,40 @@ export function getNewbornClientClusterJs() {
           return list.filter((k) => k.volume_error && !k.volume_enriched).length;
         },
 
+        getClusterCurrentPagePendingKeywords() {
+          return this.getPaginatedClusterKeywords()
+            .filter((k) => !k.volume_enriched && !(k.volume != null && Number(k.volume) > 0))
+            .map((k) => k.keyword)
+            .filter(Boolean);
+        },
+
+        async enrichCurrentClusterPageVolumes() {
+          if (!this.activeCluster?.id || this.isEnrichingCluster || this.isEnrichingClusterPage) return;
+          const pending = this.getClusterCurrentPagePendingKeywords();
+          if (pending.length === 0) {
+            this.toast('All keywords on this page already have volume data.', 'info');
+            return;
+          }
+          this.isEnrichingClusterPage = true;
+          try {
+            const { data } = await this.apiJson('/api/newborn/cluster/enrich', {
+              method: 'POST',
+              body: JSON.stringify({
+                cluster_id: this.activeCluster.id,
+                retry_keywords: pending,
+                batch_limit: Math.max(10, pending.length)
+              })
+            });
+            if (data?.cluster) this.activeCluster = data.cluster;
+            this.toast('Enriched volume for ' + pending.length + ' page keyword(s)', 'success');
+          } catch (err) {
+            this.toast('Page enrichment failed: ' + err.message, 'error');
+          } finally {
+            this.isEnrichingClusterPage = false;
+            this.refreshIcons();
+          }
+        },
+
         stopEnrichingCluster() {
           this.enrichStopRequested = true;
         },
@@ -239,11 +273,31 @@ export function getNewbornClientClusterJs() {
           this.clusterFilters.source = 'all';
           this.clusterFilters.taxonomyOnly = false;
           this.clusterFilters.minVolume = 0;
+          this.clusterFilters.sort = 'score';
+          this.clusterFilters.sortDir = 'desc';
           this.clusterIncludeTerms = [];
           this.clusterExcludeTerms = [];
           this.clusterIncludeDraft = '';
           this.clusterExcludeDraft = '';
           this.clusterFilterPopover = '';
+          this.clusterPage = 1;
+        },
+
+        toggleClusterSort(col) {
+          if (!col) return;
+          if (this.clusterFilters.sort === col) {
+            this.clusterFilters.sortDir = this.clusterFilters.sortDir === 'asc' ? 'desc' : 'asc';
+          } else {
+            this.clusterFilters.sort = col;
+            this.clusterFilters.sortDir = col === 'keyword' ? 'asc' : 'desc';
+          }
+          this.clusterPage = 1;
+        },
+
+        setClusterSortBy(col) {
+          const next = String(col || 'score');
+          this.clusterFilters.sort = next;
+          this.clusterFilters.sortDir = next === 'keyword' ? 'asc' : 'desc';
           this.clusterPage = 1;
         },
 
@@ -269,11 +323,29 @@ export function getNewbornClientClusterJs() {
             return true;
           });
           const sort = this.clusterFilters.sort || 'score';
+          const mult = this.clusterFilters.sortDir === 'asc' ? 1 : -1;
+          const numOrNull = (v) => (v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v)) ? Number(v) : null);
           return filtered.slice().sort((a, b) => {
-            if (sort === 'volume') return Number(b.volume || 0) - Number(a.volume || 0);
-            if (sort === 'monthly') return Number(b.monthly_change ?? -9999) - Number(a.monthly_change ?? -9999);
-            if (sort === 'weekly') return Number(b.weekly_change ?? -9999) - Number(a.weekly_change ?? -9999);
-            return Number(b.cluster_score || b.score || 0) - Number(a.cluster_score || a.score || 0);
+            if (sort === 'keyword') {
+              return String(a.keyword || '').toLowerCase().localeCompare(String(b.keyword || '').toLowerCase()) * mult;
+            }
+            if (sort === 'taxonomy') {
+              const ta = a.has_taxonomy ? 1 : 0;
+              const tb = b.has_taxonomy ? 1 : 0;
+              if (ta !== tb) return (ta - tb) * mult;
+              return (Number(b.volume || 0) - Number(a.volume || 0));
+            }
+            let va = null;
+            let vb = null;
+            if (sort === 'volume') { va = numOrNull(a.volume); vb = numOrNull(b.volume); }
+            else if (sort === 'weekly') { va = numOrNull(a.weekly_change); vb = numOrNull(b.weekly_change); }
+            else if (sort === 'monthly') { va = numOrNull(a.monthly_change); vb = numOrNull(b.monthly_change); }
+            else if (sort === 'yearly') { va = numOrNull(a.yearly_change); vb = numOrNull(b.yearly_change); }
+            else { va = Number(a.cluster_score || a.score || 0); vb = Number(b.cluster_score || b.score || 0); }
+            if (va === null && vb === null) return 0;
+            if (va === null) return 1;
+            if (vb === null) return -1;
+            return (va - vb) * mult;
           });
         },
 
@@ -283,7 +355,7 @@ export function getNewbornClientClusterJs() {
 
         getClusterTotalPages() {
           const total = this.getFilteredClusterKeywords().length;
-          const size = Math.max(1, Number(this.clusterPageSize) || 50);
+          const size = Math.max(1, Number(this.clusterPageSize) || 10);
           return Math.max(1, Math.ceil(total / size));
         },
 
@@ -295,7 +367,7 @@ export function getNewbornClientClusterJs() {
 
         getPaginatedClusterKeywords() {
           const filtered = this.getFilteredClusterKeywords();
-          const size = Math.max(1, Number(this.clusterPageSize) || 50);
+          const size = Math.max(1, Number(this.clusterPageSize) || 10);
           const page = Math.min(Math.max(1, Math.floor(Number(this.clusterPage) || 1)), Math.max(1, Math.ceil(filtered.length / size)));
           const start = (page - 1) * size;
           return filtered.slice(start, start + size);
@@ -304,7 +376,7 @@ export function getNewbornClientClusterJs() {
         getClusterPageRangeText() {
           const total = this.getFilteredClusterKeywords().length;
           if (total === 0) return 'Showing 0 of 0';
-          const size = Math.max(1, Number(this.clusterPageSize) || 50);
+          const size = Math.max(1, Number(this.clusterPageSize) || 10);
           const page = this.getSafeClusterPage();
           const start = (page - 1) * size + 1;
           const end = Math.min(total, start + size - 1);
@@ -315,6 +387,7 @@ export function getNewbornClientClusterJs() {
           const totalPages = this.getClusterTotalPages();
           const p = Math.max(1, Math.min(totalPages, Math.floor(Number(nextPage) || 1)));
           this.clusterPage = p;
+          this.refreshIcons();
         },
 
         prevClusterPage() {
@@ -327,8 +400,9 @@ export function getNewbornClientClusterJs() {
 
         setClusterPageSize(nextSize) {
           const n = Number(nextSize);
-          this.clusterPageSize = (n === 25 || n === 50 || n === 100) ? n : 50;
+          this.clusterPageSize = (n === 10 || n === 25 || n === 50 || n === 100) ? n : 10;
           this.clusterPage = 1;
+          this.refreshIcons();
         },
 
         areAllCurrentPageClusterKeywordsSelected() {

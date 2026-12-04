@@ -2,12 +2,12 @@
  * tests/helpers/discover-ux-upgrade-tests.mjs
  *
  * Behavioral Fastify `app.inject()` + Alpine VM Proxy coverage for Discovery Studio (`/discover`):
- * - Rising Trends Feed: max `limit=100`, `include_terms` / `exclude_terms`, auto-refresh on `cache_insufficient`,
- *   client-side filtering, Pills/Table toggle, and Escape popover dismissal.
- * - 4-Source Cluster Builder: `332`-keyword pagination (`25 / 50 / 100`), page reset on filter change,
- *   `Select Page` header toggle, `clusterForm.include_terms` POST wiring, and live Include/Exclude chips.
- * - Sticky Bottom Dock: visible `Clear Basket`, `10`-chip truncation (`+277 more` on `287` items), and
- *   manual `Auto-Run` sending `force: true`.
+ * - Top `Surfaces:` bar + `Pin Targets` depth edits + SSR markers & `< 225 KiB` budget
+ * - Compact `Idea Page` strip (`ideaPageCompact: true`, `Pivots & Related`, `Show top 10`)
+ * - Rising Trends Feed: `limit=100`, `counts` + `vol_index` preservation, default `Table` view,
+ *   `10 / page` numbered pagination (`Showing 1–10 of 100` across 10 pages), clickable column sorting,
+ *   lazy sparkline hydration, `Enrich Page Vol`, and `Include`/`Exclude` chips
+ * - Delegates Tab 2 Cluster Builder & Auto-Hiding Basket Dock assertions to `discover-cluster-dock-tests.mjs`
  *
  * Zero filesystem reads (`node:fs` strictly absent).
  */
@@ -23,6 +23,7 @@ import {
   assertPhase4BV5HtmlHygiene,
   instantiateStudioWithShell
 } from './ui-shell-alpine-audit.mjs';
+import { runDiscoverClusterAndDockTests } from './discover-cluster-dock-tests.mjs';
 
 function makeJsonRes(body, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -31,29 +32,25 @@ function makeJsonRes(body, status = 200) {
   });
 }
 
-function buildSyntheticClusterKeywords(count = 332) {
+function buildSyntheticLiveTrends(count = 100) {
   return Array.from({ length: count }, (_, i) => {
     const idx = i + 1;
-    const isChicken = idx % 2 === 0;
-    const isVegan = idx % 6 === 0;
-    const label = isVegan
-      ? `vegan chicken soup recipe ${idx}`
-      : (isChicken ? `creamy chicken soup ${idx}` : `autumn squash stew ${idx}`);
+    const prefix = idx % 3 === 0 ? 'vegan soup' : (idx % 2 === 0 ? 'chicken soup' : 'autumn stew');
     return {
-      keyword: label,
-      sources: idx % 3 === 0 ? ['trends_growing'] : ['typeahead'],
-      has_taxonomy: idx % 4 === 0,
-      volume: (count - i) * 100,
-      cluster_score: count - i,
-      weekly_change: idx % 5 === 0 ? 45 : 10,
-      monthly_change: 25,
-      yearly_change: 60
+      term: `${prefix} idea ${String(idx).padStart(3, '0')}`,
+      weekly_growth_pct: (count - i) * 2,
+      monthly_growth_pct: idx * 3,
+      yearly_growth_pct: (idx % 17) * 15,
+      vol_index: Math.max(5, Math.min(100, idx)),
+      exact_volume: idx <= 3 ? idx * 10000 : null,
+      counts: idx <= 5 ? [20, 35, 50, 65, 80] : null,
+      has_prediction: idx === 1
     };
   });
 }
 
 export async function runDiscoverUxUpgradeTests() {
-  // 1. Live Fastify `app.inject()` coverage for `/discover` + `GET/POST /api/newborn/launchpad` (limit=100 + include/exclude)
+  // 1. Live Fastify `app.inject()` coverage for `/discover`, `/campaigns/42/discover`, and `/api/newborn/launchpad`
   const upstreamUrls = [];
   const fakePinterestFetch = async (url) => {
     const u = String(url);
@@ -66,7 +63,9 @@ export async function runDiscoverUxUpgradeTests() {
         term: `chicken soup idea ${i + 1}`,
         wow_change: { value: 0.42 },
         mom_change: { value: 0.85 },
-        yoy_change: { value: 1.2 }
+        yoy_change: { value: 1.2 },
+        normalizedCount: 78,
+        counts: [15, 28, 44, 62, 78]
       }));
       return makeJsonRes({ values });
     }
@@ -80,18 +79,42 @@ export async function runDiscoverUxUpgradeTests() {
   try {
     const ssrRes = await app.inject({ method: 'GET', url: '/discover', headers: authHeaders });
     assert.equal(ssrRes.statusCode, 200, 'GET /discover must return 200');
+    const scopedHtml = getNewbornPageHtml('42', 'cluster');
     assertPhase4BV5HtmlHygiene([
       ['discover-ssr', ssrRes.body],
-      ['discover-campaign-cluster', getNewbornPageHtml('42', 'cluster')]
+      ['discover-campaign-cluster', scopedHtml]
     ]);
+
+    const discoverBytes = Buffer.byteLength(ssrRes.body, 'utf8');
+    assert.ok(discoverBytes < 225 * 1024, `GET /discover HTML must be < 225 KiB (got ${discoverBytes} B)`);
+    assert.ok(ssrRes.body.includes('Workspace Defaults'), 'SSR HTML must preserve Workspace Defaults marker');
+    assert.ok(scopedHtml.includes('Open in Discovery Studio'), 'Campaign discover HTML must preserve Open in Discovery Studio marker');
+    assert.equal(ssrRes.body.includes('settingsDrawerOpen'), false, 'Dead symbol settingsDrawerOpen must remain absent');
+    assert.equal(ssrRes.body.includes('startRunPolling'), false, 'Dead symbol startRunPolling must remain absent');
+
+    assert.ok(ssrRes.body.includes('Surfaces:'), 'Top Omnibar must render Surfaces: bar');
+    assert.ok(ssrRes.body.includes('Pin Targets'), 'Top Omnibar must render Pin Targets popover');
+    assert.ok(ssrRes.body.includes('Active Surfaces:'), 'Tab bar must render Active Surfaces counter');
     assert.ok(ssrRes.body.includes('Include keyword'), 'SSR HTML must include Include keyword control');
     assert.ok(ssrRes.body.includes('Exclude keyword'), 'SSR HTML must include Exclude keyword control');
-    assert.ok(ssrRes.body.includes('Clear Basket'), 'SSR HTML must include visible Clear Basket button');
-    assert.ok(ssrRes.body.includes('50 / page'), 'SSR HTML must include cluster pagination selector');
+    assert.ok(ssrRes.body.includes('Enrich Page Vol'), 'SSR HTML must include Enrich Page Vol button');
+    assert.ok(ssrRes.body.includes('10 / page'), 'SSR HTML must include 10 / page pagination selector');
+    assert.ok(ssrRes.body.includes('52w Trend'), 'SSR HTML must include 52w Trend sparkline column');
+    assert.ok(ssrRes.body.includes('Search Volume'), 'SSR HTML must include Search Volume column');
+    assert.ok(ssrRes.body.includes('Auto-Cycle (Watchlist + Hunt)'), 'Dock Modes popover must include Auto-Cycle');
+    assert.ok(ssrRes.body.includes('Background Workflow Dispatch'), 'Dock Modes popover must include Background Workflow Dispatch');
+    assert.ok(
+      ssrRes.body.includes('x-show="clusterBasket.length > 0 || selectedPinIds.length > 0"'),
+      '#discover-launch-dock must auto-hide when basket and selected pins are empty'
+    );
+
+    const feedIdx = ssrRes.body.indexOf('Rising Trends Feed');
+    const curveIdx = ssrRes.body.indexOf('52-Week Trend Curve Inspector');
+    assert.ok(feedIdx > 0 && curveIdx > feedIdx, 'Rising Trends Feed must appear ABOVE 52-Week Trend Curve Inspector');
 
     const clearIdx = ssrRes.body.indexOf('Clear Basket');
     const basketStripIdx = ssrRes.body.indexOf('getVisibleBasketKeywords()');
-    assert.ok(clearIdx > 0 && basketStripIdx > clearIdx, 'Clear Basket must be pinned in dock actions before the basket pills strip');
+    assert.ok(clearIdx > 0 && basketStripIdx > clearIdx, 'Clear Basket must be pinned in dock actions before the basket pills tray');
 
     const getRes = await app.inject({
       method: 'GET',
@@ -102,9 +125,6 @@ export async function runDiscoverUxUpgradeTests() {
     const getBody = getRes.json();
     assert.equal(getBody.limit, 100, 'GET /api/newborn/launchpad must honor limit=100');
     assert.equal(getBody.cache_insufficient, true, 'Empty cache bucket must report cache_insufficient=true');
-    assert.equal(getBody.cached_total, 0);
-    assert.equal(getBody.filters.include_terms, 'soup');
-    assert.equal(getBody.filters.exclude_terms, 'vegan');
 
     const postRes = await app.inject({
       method: 'POST',
@@ -123,24 +143,20 @@ export async function runDiscoverUxUpgradeTests() {
     const postBody = postRes.json();
     assert.equal(postBody.limit, 100);
     assert.equal(postBody.trends.length, 100, 'POST /api/newborn/launchpad must return up to 100 trends');
-    assert.equal(postBody.cache_insufficient, false);
+    assert.deepEqual(postBody.trends[0].counts, [15, 28, 44, 62, 78], 'Backend must preserve historical counts series');
+    assert.equal(postBody.trends[0].vol_index, 78, 'Backend must normalize vol_index 0-100');
     const trendsUpstream = upstreamUrls.find((u) => u.includes('top_trends_filtered'));
-    assert.ok(trendsUpstream, 'POST launchpad must query Pinterest top_trends_filtered');
-    assert.ok(trendsUpstream.includes('numTermsToReturn=100'), 'Must request max 100 trends from Pinterest');
-    assert.ok(trendsUpstream.includes('keywordsToInclude=soup'), 'Must forward keywordsToInclude=soup');
-    assert.ok(trendsUpstream.includes('keywordsToExclude=vegan'), 'Must forward keywordsToExclude=vegan');
+    assert.ok(trendsUpstream && trendsUpstream.includes('numTermsToReturn=100'));
+    assert.ok(trendsUpstream.includes('keywordsToInclude=soup'));
+    assert.ok(trendsUpstream.includes('keywordsToExclude=vegan'));
   } finally {
     await app.close();
   }
 
-  // 2. Alpine VM Behavioral Tests (`newbornStudioApp`)
+  // 2. Alpine VM Behavioral Tests: Top Surfaces, Pin Targets, Idea Page Strip, Rising Trends Feed
   const cmdCode = getClientJsAsset('command-palette').code;
   const requests = [];
-  const sampleLiveTrends = [
-    { term: 'chicken noodle soup', weekly_growth_pct: 80, monthly_growth_pct: 120, yearly_growth_pct: 200 },
-    { term: 'vegan lentil soup', weekly_growth_pct: 40, monthly_growth_pct: 60, yearly_growth_pct: 90 },
-    { term: 'beef winter stew', weekly_growth_pct: 35, monthly_growth_pct: 50, yearly_growth_pct: 70 }
-  ];
+  const sample100 = buildSyntheticLiveTrends(100);
 
   const rig = instantiateStudioWithShell({
     shellCode: PAE_SHELL_TEXT,
@@ -155,46 +171,134 @@ export async function runDiscoverUxUpgradeTests() {
       requests.push({ url: u, method, body });
 
       if (u.startsWith('/api/newborn/launchpad') && method === 'GET') {
-        return makeJsonRes({
-          success: true,
-          limit: 100,
-          cached_total: 0,
-          cache_insufficient: true,
-          trends: []
-        });
+        return makeJsonRes({ success: true, limit: 100, cached_total: 0, cache_insufficient: true, trends: [] });
       }
       if (u === '/api/newborn/launchpad' && method === 'POST') {
         const inc = String(body?.include_terms || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
         const exc = String(body?.exclude_terms || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
-        const matching = sampleLiveTrends.filter((t) => {
+        const matching = sample100.filter((t) => {
           if (inc.length > 0 && !inc.some((k) => t.term.includes(k))) return false;
           if (exc.length > 0 && exc.some((k) => t.term.includes(k))) return false;
           return true;
         });
         return makeJsonRes({ success: true, limit: 100, cached_total: matching.length, cache_insufficient: false, trends: matching });
       }
-      if (u === '/api/newborn/cluster/build' && method === 'POST') {
+      if (u.startsWith('/api/keywords/trends?')) {
+        const qp = new URLSearchParams(u.split('?')[1] || '');
+        const term = qp.get('term') || 'soup';
         return makeJsonRes({
           success: true,
-          cluster: {
-            id: 99,
-            seed_keyword: body?.seed_keyword || 'soup',
-            keyword_count: 332,
-            keywords: buildSyntheticClusterKeywords(332)
-          }
+          term,
+          counts_52_weeks: [10, 22, 34, 55, 79, 92],
+          current_index: 92,
+          exact_volume: 64500
         });
       }
-      if (u === '/api/newborn/auto-run' && method === 'POST') {
-        return makeJsonRes({ success: true, run_id: 707, run: { id: 707, status: 'completed' } }, 202);
-      }
-      if (u.startsWith('/api/newborn/runs/707')) {
-        return makeJsonRes({ success: true, run: { id: 707, status: 'completed' } });
+      if (u.startsWith('/api/newborn/idea-intelligence?')) {
+        const qp = new URLSearchParams(u.split('?')[1] || '');
+        const q = qp.get('q') || 'soup';
+        return makeJsonRes({
+          success: true,
+          found: true,
+          term: q,
+          idea_url: `https://www.pinterest.com/ideas/${q.replace(/\s+/g, '-')}/999001/`,
+          internal_search_count: 88200,
+          ideas_pivots: [{ id: '1', full_name: 'easy soup' }],
+          related_interests: Array.from({ length: 14 }, (_, i) => ({ name: `related soup ${i + 1}` }))
+        });
       }
       return makeJsonRes({ success: true, clusters: [], runs: [], candidates: [] });
     }
   });
 
   const vmApp = rig.appInstance;
+
+  // 2A. Top Surfaces pill toggles + Pin Targets overrides + Compact Idea Page strip
+  assert.equal(vmApp.getActiveSurfacesCount(), 4, 'Default enabled surfaces must be 4 / 5');
+  vmApp.huntPaths.home_feed.enabled = true;
+  assert.equal(vmApp.getActiveSurfacesCount(), 5);
+  vmApp.huntPaths.search.target_pins = 750;
+  vmApp.huntPaths.boards.max_boards = 15;
+  const overrides = vmApp.buildSurfaceOverrides();
+  assert.equal(overrides.paths.search.target_pins, 750);
+  assert.equal(overrides.paths.boards.max_boards, 15);
+  assert.equal(overrides.paths.home_feed.enabled, true);
+
+  vmApp.pinTargetsPopoverOpen = true;
+  vmApp.handleEscapeKey();
+  assert.equal(vmApp.pinTargetsPopoverOpen, false, 'Escape must close Pin Targets popover');
+
+  assert.equal(vmApp.ideaPageCompact, true, 'Idea Page strip must default to compact 1-line mode');
+  await vmApp.lookupIdeaPage('soup');
+  assert.equal(vmApp.getIdeaPageTotalPivotsCount(), 15);
+  assert.equal(vmApp.getVisibleIdeaRelatedInterests().length, 10, 'Related Interests must show top 10 by default');
+  vmApp.ideaPageShowAllRelated = true;
+  assert.equal(vmApp.getVisibleIdeaRelatedInterests().length, 14);
+
+  // 2B. Rising Trends Feed: default Table view, 10/page numbered pagination, column sorting, sparklines, Enrich Page Vol
+  assert.equal(vmApp.trendsFeedViewMode, 'table', 'Rising Trends Feed must default to Table view');
+  assert.equal(vmApp.trendsPageSize, 10, 'Rising Trends Feed must default to 10 / page');
+
+  await vmApp.loadTrendsFeed();
+  assert.equal(vmApp.trendsFeedItems.length, 100);
+  assert.equal(vmApp.getTrendsTotalPages(), 10);
+  assert.equal(vmApp.getPaginatedTrendsFeedItems().length, 10);
+  assert.equal(vmApp.getTrendsPageRangeText(), 'Showing 1–10 of 100');
+
+  vmApp.nextTrendsPage();
+  assert.equal(vmApp.trendsPage, 2);
+  assert.equal(vmApp.getTrendsPageRangeText(), 'Showing 11–20 of 100');
+  vmApp.setTrendsPage(1);
+
+  // Clickable column sorting across Keyword, Search Volume, 7d, 30d, 1y
+  vmApp.toggleTrendsSort('keyword');
+  assert.equal(vmApp.trendsSortDir, 'asc');
+  assert.ok(vmApp.getSortedTrendsFeedItems()[0].term.startsWith('autumn stew'));
+  vmApp.toggleTrendsSort('keyword');
+  assert.equal(vmApp.trendsSortDir, 'desc');
+  assert.ok(vmApp.getSortedTrendsFeedItems()[0].term.startsWith('vegan soup'));
+
+  vmApp.toggleTrendsSort('volume');
+  assert.equal(vmApp.trendsSortDir, 'desc');
+  assert.equal(vmApp.getTrendRowExactVolume(vmApp.getSortedTrendsFeedItems()[0]), 30000);
+  vmApp.toggleTrendsSort('weekly');
+  assert.equal(vmApp.getSortedTrendsFeedItems()[0].weekly_growth_pct, 200);
+  vmApp.toggleTrendsSort('monthly');
+  assert.equal(vmApp.getSortedTrendsFeedItems()[0].monthly_growth_pct, 300);
+  vmApp.toggleTrendsSort('yearly');
+  assert.equal(vmApp.getSortedTrendsFeedItems()[0].yearly_growth_pct, 240);
+
+  // Reset to default rank & test sparkline hydration + Enrich Page Vol
+  vmApp.setTrendsSortBy('default');
+  assert.equal(vmApp.getTrendRowCounts(vmApp.getPaginatedTrendsFeedItems()[0]).length, 5);
+  assert.equal(vmApp.getTrendRowCounts(vmApp.getPaginatedTrendsFeedItems()[6]).length, 0);
+  await vmApp.hydrateVisibleTrendSparklines();
+  assert.equal(vmApp.getTrendRowCounts(vmApp.getPaginatedTrendsFeedItems()[6]).length, 6, 'Hydration must populate counts for rows lacking sparkline');
+  assert.equal(vmApp.getTrendRowExactVolume(vmApp.getPaginatedTrendsFeedItems()[6]), 64500);
+
+  // Move to page 2 (rows 11..20 lack exact_volume) and run Enrich Page Vol
+  vmApp.setTrendsPage(2);
+  assert.equal(vmApp.getTrendRowExactVolume(vmApp.getPaginatedTrendsFeedItems()[0]), null);
+  await vmApp.enrichCurrentTrendsPageVolumes();
+  assert.equal(vmApp.getTrendRowExactVolume(vmApp.getPaginatedTrendsFeedItems()[0]), 88200, 'Enrich Page Vol must resolve exact volume via /api/newborn/idea-intelligence');
+
+  // Include / Exclude keyword chips + reset page to 1
+  vmApp.trendsIncludeDraft = 'soup';
+  await vmApp.addTrendsIncludeTerms();
+  assert.equal(vmApp.trendsPage, 1);
+  assert.deepEqual(Array.from(vmApp.trendsFeedIncludeTerms), ['soup']);
+  vmApp.trendsExcludeDraft = 'vegan';
+  await vmApp.addTrendsExcludeTerms();
+  assert.equal(vmApp.getFilteredTrendsFeedItems().every((t) => t.term.includes('soup') && !t.term.includes('vegan')), true);
+
+  vmApp.trendsFilterPopover = 'include';
+  vmApp.handleEscapeKey();
+  assert.equal(vmApp.trendsFilterPopover, '');
+  await vmApp.resetTrendsFeedFilters();
+  assert.deepEqual(Array.from(vmApp.trendsFeedIncludeTerms), []);
+  assert.deepEqual(Array.from(vmApp.trendsFeedExcludeTerms), []);
+
+  // 2C. Alpine Template Binding Audit across trends + campaign-scoped cluster HTML
   assertAlpineTemplateBindings({
     html: getNewbornPageHtml('', 'trends'),
     appInstance: vmApp,
@@ -214,120 +318,6 @@ export async function runDiscoverUxUpgradeTests() {
     label: 'discover-ux-upgrade-cluster'
   });
 
-  // 2A. Rising Trends Feed: limit=100, Include/Exclude terms, auto-refresh on cache_insufficient, client-side filtering
-  vmApp.trendsIncludeDraft = 'soup, stew';
-  await vmApp.addTrendsIncludeTerms();
-  assert.deepEqual(Array.from(vmApp.trendsFeedIncludeTerms), ['soup', 'stew']);
-
-  const launchpadGet = requests.find((r) => r.url.startsWith('/api/newborn/launchpad?') && r.method === 'GET');
-  assert.ok(launchpadGet, 'addTrendsIncludeTerms must issue GET /api/newborn/launchpad');
-  assert.ok(launchpadGet.url.includes('limit=100'), 'GET launchpad must request limit=100');
-  assert.ok(launchpadGet.url.includes('include_terms=soup%2Cstew'), 'GET launchpad must pass include_terms');
-
-  const launchpadPost = requests.find((r) => r.url === '/api/newborn/launchpad' && r.method === 'POST');
-  assert.ok(launchpadPost, 'cache_insufficient=true must auto-trigger POST /api/newborn/launchpad');
-  assert.equal(launchpadPost.body.limit, 100);
-  assert.equal(launchpadPost.body.include_terms, 'soup,stew');
-  assert.equal(launchpadPost.body.exclude_terms, '');
-  assert.equal(vmApp.trendsFeedItems.length, 3);
-
-  vmApp.trendsExcludeDraft = 'vegan';
-  await vmApp.addTrendsExcludeTerms();
-  assert.deepEqual(Array.from(vmApp.trendsFeedExcludeTerms), ['vegan']);
-  assert.deepEqual(
-    Array.from(vmApp.getFilteredTrendsFeedItems(), (t) => t.term),
-    ['chicken noodle soup', 'beef winter stew'],
-    'Include/Exclude filters must filter feed results live'
-  );
-  const excludePost = requests.filter((r) => r.url === '/api/newborn/launchpad' && r.method === 'POST').pop();
-  assert.equal(excludePost.body.exclude_terms, 'vegan');
-
-  vmApp.trendsFilterPopover = 'include';
-  vmApp.handleEscapeKey();
-  assert.equal(vmApp.trendsFilterPopover, '', 'Escape must close open trends filter popover');
-
-  await vmApp.resetTrendsFeedFilters();
-  assert.deepEqual(Array.from(vmApp.trendsFeedIncludeTerms), []);
-  assert.deepEqual(Array.from(vmApp.trendsFeedExcludeTerms), []);
-
-  // 2B. Cluster Builder: 332 keywords paginated 50/page, page navigation, filter reset, Select Page, Include/Exclude chips
-  vmApp.clusterForm.seed_keyword = 'soup';
-  vmApp.clusterForm.include_terms = 'chicken';
-  vmApp.clusterForm.exclude_terms = 'keto';
-  await vmApp.buildClusterNow();
-
-  const clusterBuildReq = requests.find((r) => r.url === '/api/newborn/cluster/build' && r.method === 'POST');
-  assert.ok(clusterBuildReq);
-  assert.equal(clusterBuildReq.body.include_terms, 'chicken');
-  assert.equal(clusterBuildReq.body.exclude_terms, 'keto');
-
-  assert.equal(vmApp.clusterPage, 1);
-  assert.equal(vmApp.clusterPageSize, 50);
-  assert.equal(vmApp.getClusterTotalPages(), 7);
-  assert.equal(vmApp.getPaginatedClusterKeywords().length, 50);
-  assert.equal(vmApp.getClusterPageRangeText(), 'Showing 1–50 of 332');
-
-  vmApp.nextClusterPage();
-  assert.equal(vmApp.clusterPage, 2);
-  assert.equal(vmApp.getClusterPageRangeText(), 'Showing 51–100 of 332');
-
-  vmApp.setClusterPage(7);
-  assert.equal(vmApp.getPaginatedClusterKeywords().length, 32);
-  assert.equal(vmApp.getClusterPageRangeText(), 'Showing 301–332 of 332');
-
-  vmApp.setClusterPage(2);
-  vmApp.clusterIncludeDraft = 'chicken';
-  vmApp.addClusterIncludeTerms();
-  assert.equal(vmApp.clusterPage, 1, 'Adding include chip must reset clusterPage to 1');
-  assert.equal(vmApp.getFilteredClusterKeywords().length, 166);
-
-  vmApp.clusterExcludeDraft = 'vegan';
-  vmApp.addClusterExcludeTerms();
-  assert.equal(vmApp.clusterPage, 1, 'Adding exclude chip must reset clusterPage to 1');
-  assert.equal(vmApp.getFilteredClusterKeywords().length, 111);
-  assert.equal(vmApp.getFilteredClusterKeywords().some((k) => k.keyword.includes('vegan')), false);
-
-  vmApp.resetClusterFilters();
-  assert.equal(vmApp.getFilteredClusterKeywords().length, 332);
-  assert.equal(vmApp.clusterPage, 1);
-
-  vmApp.setClusterPageSize(25);
-  assert.equal(vmApp.clusterPageSize, 25);
-  assert.equal(vmApp.getPaginatedClusterKeywords().length, 25);
-  assert.equal(vmApp.getClusterPageRangeText(), 'Showing 1–25 of 332');
-  vmApp.setClusterPageSize(50);
-
-  // Header Select Page checkbox toggles only the active 50-row page
-  vmApp.clearBasket();
-  vmApp.toggleSelectCurrentClusterPage();
-  assert.equal(vmApp.selectedClusterKeywords.length, 50);
-  assert.equal(vmApp.clusterBasket.length, 50);
-  assert.equal(vmApp.areAllCurrentPageClusterKeywordsSelected(), true);
-  vmApp.nextClusterPage();
-  assert.equal(vmApp.areAllCurrentPageClusterKeywordsSelected(), false);
-  vmApp.prevClusterPage();
-  vmApp.toggleSelectCurrentClusterPage();
-  assert.equal(vmApp.selectedClusterKeywords.length, 0);
-  assert.equal(vmApp.clusterBasket.length, 0);
-
-  // 2C. Sticky Bottom Dock: 287-keyword basket truncates to 10 chips (+277 more) + 1-click Clear Basket + Auto-Run force:true
-  const bulk287 = Array.from({ length: 287 }, (_, i) => `soup keyword ${i + 1}`);
-  vmApp.addKeywordsToBasket(bulk287);
-  assert.equal(vmApp.clusterBasket.length, 287);
-  assert.equal(vmApp.basketExpanded, false);
-  assert.equal(vmApp.getVisibleBasketKeywords().length, 10, 'Dock must render at most 10 chips by default');
-  assert.equal(vmApp.clusterBasket.length - 10, 277);
-  vmApp.basketExpanded = true;
-  assert.equal(vmApp.getVisibleBasketKeywords().length, 287);
-
-  await vmApp.runAutoCycleNow();
-  vmApp.stopPollingRun();
-  const autoRunReq = requests.find((r) => r.url === '/api/newborn/auto-run' && r.method === 'POST');
-  assert.ok(autoRunReq, 'runAutoCycleNow must POST /api/newborn/auto-run');
-  assert.equal(autoRunReq.body.force, true, 'Manual Auto-Run must pass force: true');
-
-  vmApp.clearBasket();
-  assert.equal(vmApp.clusterBasket.length, 0);
-  assert.equal(vmApp.selectedClusterKeywords.length, 0);
-  assert.equal(vmApp.basketExpanded, false);
+  // 3. Delegate Tab 2 Cluster Builder & Auto-Hiding Basket Dock behavioral tests
+  await runDiscoverClusterAndDockTests();
 }

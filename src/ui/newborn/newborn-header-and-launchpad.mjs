@@ -2,9 +2,11 @@
  * src/ui/newborn/newborn-header-and-launchpad.mjs
  *
  * Calm Slate Monochrome Discovery Studio Header, Unified Seed Omnibar,
- * Live `/settings` Defaults Readout + 1-Click Related Auto-Trigger Toggle,
- * Uncapped Idea Page `ideas_pivots` Strip, and Live HTTP 202 Progress Bar.
+ * Row 2 Top `Surfaces:` Pill Toggles + `Pin Targets` Popover + Live `/settings` Defaults Readout,
+ * Compact Collapsible Idea Page Strip, Live HTTP 202 Progress Bar, and 4-Tab Bar.
  */
+
+import { getNewbornIdeaPageStripHtml } from './newborn-idea-page-strip.mjs';
 
 export function getNewbornHeaderAndLaunchpadHtml({ folderId = '' } = {}) {
   const safeFolderId = String(folderId || '').replace(/[^a-zA-Z0-9_-]/g, '');
@@ -113,129 +115,114 @@ export function getNewbornHeaderAndLaunchpadHtml({ folderId = '' } = {}) {
         </div>
       </form>
 
-      <!-- Live /settings Defaults Readout + 1-Click Related Auto-Trigger -->
-      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-xs">
-        <div class="flex items-center gap-2 flex-wrap min-w-0">
-          <span class="px-2 py-0.5 rounded-md bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-[10px] font-mono font-semibold uppercase shrink-0">Workspace Defaults</span>
-          <span class="text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-300 truncate" x-text="settingsDefaultsReadout()"></span>
-          <a href="/settings" class="inline-flex items-center gap-0.5 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:underline shrink-0">
-            <span>Edit in Settings</span>
-            <i data-lucide="arrow-up-right" class="w-3 h-3" aria-hidden="true"></i>
-          </a>
+      <!-- Row 2: Top Surfaces Pill Toggles + Pin Targets Popover + Workspace Defaults + Related Auto-Trigger -->
+      <div class="flex flex-col xl:flex-row xl:items-center justify-between gap-2.5 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-xs">
+        <div class="flex items-center gap-1.5 flex-wrap" role="group" aria-label="Discovery surface selection">
+          <span class="text-[11px] font-mono uppercase text-slate-500 dark:text-slate-400 mr-0.5">Surfaces:</span>
+          <button type="button"
+                  @click="huntPaths.search.enabled = !huntPaths.search.enabled"
+                  :aria-pressed="huntPaths.search.enabled ? 'true' : 'false'"
+                  class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-mono tabular-nums transition-colors cursor-pointer"
+                  :class="huntPaths.search.enabled ? 'bg-slate-900 border-slate-900 text-white dark:bg-slate-100 dark:border-slate-100 dark:text-slate-900 font-semibold' : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'"
+                  x-text="'Search ' + (huntPaths.search.target_pins || 500)"></button>
+          <button type="button"
+                  @click="huntPaths.idea_page.enabled = !huntPaths.idea_page.enabled"
+                  :aria-pressed="huntPaths.idea_page.enabled ? 'true' : 'false'"
+                  class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-mono tabular-nums transition-colors cursor-pointer"
+                  :class="huntPaths.idea_page.enabled ? 'bg-slate-900 border-slate-900 text-white dark:bg-slate-100 dark:border-slate-100 dark:text-slate-900 font-semibold' : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'"
+                  x-text="'Idea Page ' + (huntPaths.idea_page.target_pins || 250)"></button>
+          <button type="button"
+                  @click="huntPaths.boards.enabled = !huntPaths.boards.enabled"
+                  :aria-pressed="huntPaths.boards.enabled ? 'true' : 'false'"
+                  class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-mono tabular-nums transition-colors cursor-pointer"
+                  :class="huntPaths.boards.enabled ? 'bg-slate-900 border-slate-900 text-white dark:bg-slate-100 dark:border-slate-100 dark:text-slate-900 font-semibold' : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'"
+                  x-text="'Boards ' + (huntPaths.boards.max_boards || 10) + 'b'"></button>
+          <button type="button"
+                  @click="huntPaths.related.enabled = !huntPaths.related.enabled"
+                  :aria-pressed="huntPaths.related.enabled ? 'true' : 'false'"
+                  class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-mono tabular-nums transition-colors cursor-pointer"
+                  :class="huntPaths.related.enabled ? 'bg-slate-900 border-slate-900 text-white dark:bg-slate-100 dark:border-slate-100 dark:text-slate-900 font-semibold' : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'"
+                  x-text="'Related Pins ' + (huntPaths.related.target_pins || 300)"></button>
+          <button type="button"
+                  @click="huntPaths.home_feed.enabled = !huntPaths.home_feed.enabled"
+                  :aria-pressed="huntPaths.home_feed.enabled ? 'true' : 'false'"
+                  class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-mono tabular-nums transition-colors cursor-pointer"
+                  :class="huntPaths.home_feed.enabled ? 'bg-slate-900 border-slate-900 text-white dark:bg-slate-100 dark:border-slate-100 dark:text-slate-900 font-semibold' : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'"
+                  x-text="'Home Feed ' + (huntPaths.home_feed.target_pins || 250)"></button>
+
+          <!-- Pin Targets Inline Popover -->
+          <div class="relative" @click.outside="pinTargetsPopoverOpen = false">
+            <button type="button"
+                    @click="pinTargetsPopoverOpen = !pinTargetsPopoverOpen; refreshIcons()"
+                    aria-haspopup="true"
+                    :aria-expanded="pinTargetsPopoverOpen ? 'true' : 'false'"
+                    class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-semibold text-slate-700 dark:text-slate-200 transition-colors cursor-pointer">
+              <i data-lucide="sliders-horizontal" class="w-3 h-3 text-slate-500 dark:text-slate-400" aria-hidden="true"></i>
+              <span>Pin Targets</span>
+            </button>
+            <template x-if="pinTargetsPopoverOpen">
+              <div class="absolute left-0 mt-1.5 w-72 z-30 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg p-3 space-y-2.5">
+                <div class="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-2">
+                  <span class="text-[11px] font-mono uppercase font-semibold text-slate-700 dark:text-slate-200">Surface Pin Targets</span>
+                  <button type="button" @click="pinTargetsPopoverOpen = false" aria-label="Close pin targets" class="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer">
+                    <i data-lucide="x" class="w-3.5 h-3.5" aria-hidden="true"></i>
+                  </button>
+                </div>
+                <div class="space-y-2 text-xs">
+                  <label class="flex items-center justify-between gap-2">
+                    <span class="text-slate-600 dark:text-slate-300">Search Pins</span>
+                    <input type="number" min="25" max="2000" step="25" x-model.number="huntPaths.search.target_pins" aria-label="Search target pins"
+                           class="w-24 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 font-mono tabular-nums text-right text-slate-900 dark:text-slate-100" />
+                  </label>
+                  <label class="flex items-center justify-between gap-2">
+                    <span class="text-slate-600 dark:text-slate-300">Idea Page Pins</span>
+                    <input type="number" min="25" max="2000" step="25" x-model.number="huntPaths.idea_page.target_pins" aria-label="Idea Page target pins"
+                           class="w-24 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 font-mono tabular-nums text-right text-slate-900 dark:text-slate-100" />
+                  </label>
+                  <label class="flex items-center justify-between gap-2">
+                    <span class="text-slate-600 dark:text-slate-300">Max Boards</span>
+                    <input type="number" min="1" max="50" step="1" x-model.number="huntPaths.boards.max_boards" aria-label="Boards max boards"
+                           class="w-24 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 font-mono tabular-nums text-right text-slate-900 dark:text-slate-100" />
+                  </label>
+                  <label class="flex items-center justify-between gap-2">
+                    <span class="text-slate-600 dark:text-slate-300">Related Pins</span>
+                    <input type="number" min="25" max="2000" step="25" x-model.number="huntPaths.related.target_pins" aria-label="Related Pins target pins"
+                           class="w-24 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 font-mono tabular-nums text-right text-slate-900 dark:text-slate-100" />
+                  </label>
+                  <label class="flex items-center justify-between gap-2">
+                    <span class="text-slate-600 dark:text-slate-300">Home Feed Pins</span>
+                    <input type="number" min="25" max="2000" step="25" x-model.number="huntPaths.home_feed.target_pins" aria-label="Home Feed target pins"
+                           class="w-24 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 font-mono tabular-nums text-right text-slate-900 dark:text-slate-100" />
+                  </label>
+                </div>
+              </div>
+            </template>
+          </div>
         </div>
 
-        <label class="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer shrink-0 select-none">
-          <input type="checkbox"
-                 :checked="relatedAutoTriggerEnabled"
-                 :disabled="isTogglingRelatedAutoTrigger"
-                 @change="toggleRelatedAutoTrigger($event.target.checked)"
-                 aria-label="Related Auto-Trigger"
-                 class="rounded border-slate-300 dark:border-slate-700 text-slate-900 focus:ring-slate-500 cursor-pointer" />
-          <span>Related Auto-Trigger</span>
-          <span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300" x-text="relatedAutoTriggerEnabled ? 'ON' : 'OFF'"></span>
-        </label>
-      </div>
-
-      <!-- Uncapped Idea Page Intelligence & ideas_pivots Strip -->
-      <template x-if="isLookingUpIdeaPage">
-        <div class="flex items-center gap-2 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
-          <i data-lucide="loader-2" class="w-3.5 h-3.5 animate-spin" aria-hidden="true"></i>
-          <span>Resolving official Idea Page &amp; pivot topics...</span>
-        </div>
-      </template>
-
-      <template x-if="!isLookingUpIdeaPage && activeIdeaPage && activeIdeaPage.found">
-        <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-3 space-y-2.5">
-          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-            <div class="flex items-center gap-2 flex-wrap min-w-0">
-              <span class="px-2 py-0.5 rounded-md bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-[10px] font-mono font-semibold uppercase shrink-0">Idea Page</span>
-              <a :href="safeUrl(activeIdeaPage.idea_url)"
-                 target="_blank"
-                 rel="noopener noreferrer"
-                 class="inline-flex items-center gap-1 text-xs font-semibold text-slate-800 dark:text-slate-200 hover:underline truncate max-w-md">
-                <span x-text="activeIdeaPage.idea_url"></span>
-                <i data-lucide="external-link" class="w-3 h-3 shrink-0" aria-hidden="true"></i>
-              </a>
-            </div>
-
-            <div class="flex items-center gap-2 flex-wrap font-mono tabular-nums text-xs shrink-0">
-              <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100">
-                <span class="text-[10px] font-sans uppercase tracking-wider text-slate-500">Vol</span>
-                <strong x-text="formatNullableCount(activeIdeaPage.internal_search_count)"></strong>
-              </span>
-              <template x-if="activeIdeaPage.weekly_change != null">
-                <span class="px-2 py-1 rounded-lg text-[11px] font-semibold"
-                      :class="Number(activeIdeaPage.weekly_change) > 0 ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'"
-                      x-text="'7d ' + (Number(activeIdeaPage.weekly_change) > 0 ? '+' : '') + activeIdeaPage.weekly_change + '%'"></span>
-              </template>
-              <template x-if="activeIdeaPage.monthly_change != null">
-                <span class="px-2 py-1 rounded-lg text-[11px] font-semibold"
-                      :class="Number(activeIdeaPage.monthly_change) > 0 ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'"
-                      x-text="'30d ' + (Number(activeIdeaPage.monthly_change) > 0 ? '+' : '') + activeIdeaPage.monthly_change + '%'"></span>
-              </template>
-              <template x-if="activeIdeaPage.yearly_change != null">
-                <span class="px-2 py-1 rounded-lg text-[11px] font-semibold"
-                      :class="Number(activeIdeaPage.yearly_change) > 0 ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'"
-                      x-text="'1y ' + (Number(activeIdeaPage.yearly_change) > 0 ? '+' : '') + activeIdeaPage.yearly_change + '%'"></span>
-              </template>
-            </div>
+        <div class="flex items-center gap-3 flex-wrap xl:justify-end min-w-0">
+          <div class="flex items-center gap-1.5 flex-wrap min-w-0">
+            <span class="px-2 py-0.5 rounded-md bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-[10px] font-mono font-semibold uppercase shrink-0">Workspace Defaults</span>
+            <span class="text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-300 truncate max-w-xs" x-text="settingsDefaultsReadout()"></span>
+            <a href="/settings" class="inline-flex items-center gap-0.5 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:underline shrink-0">
+              <span>Edit in Settings</span>
+              <i data-lucide="arrow-up-right" class="w-3 h-3" aria-hidden="true"></i>
+            </a>
           </div>
 
-          <!-- Uncapped ideas_pivots Strip -->
-          <template x-if="Array.isArray(activeIdeaPage.ideas_pivots) && activeIdeaPage.ideas_pivots.length > 0">
-            <div class="space-y-1.5 pt-2 border-t border-slate-200 dark:border-slate-800">
-              <div class="flex items-center justify-between gap-2">
-                <span class="text-[11px] font-semibold text-slate-600 dark:text-slate-400" x-text="'Idea Pivots (' + activeIdeaPage.ideas_pivots.length + ' uncapped)'"></span>
-                <button type="button"
-                        @click="addKeywordsToBasket(activeIdeaPage.ideas_pivots.map((p) => p.full_name || p.label || p.name).filter(Boolean))"
-                        class="text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:underline cursor-pointer">
-                  + Add All Pivots
-                </button>
-              </div>
-              <div class="flex items-center gap-1.5 flex-wrap">
-                <template x-for="(piv, idx) in activeIdeaPage.ideas_pivots" :key="(piv.id || piv.full_name || piv.label || idx)">
-                  <div class="inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] transition-colors"
-                       :class="isInBasket(piv.full_name || piv.label || piv.name) ? 'bg-slate-900 border-slate-900 text-white dark:bg-slate-100 dark:border-slate-100 dark:text-slate-900 font-semibold' : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'">
-                    <button type="button"
-                            @click="toggleBasketKeyword(piv.full_name || piv.label || piv.name)"
-                            class="cursor-pointer"
-                            x-text="decodeText(piv.full_name || piv.label || piv.name)"></button>
-                    <button type="button"
-                            @click="huntInput = decodeText(piv.full_name || piv.label || piv.name); lookupIdeaPage(huntInput)"
-                            aria-label="Inspect pivot term"
-                            class="opacity-70 hover:opacity-100 cursor-pointer">
-                      <i data-lucide="arrow-up-right" class="w-3 h-3" aria-hidden="true"></i>
-                    </button>
-                  </div>
-                </template>
-              </div>
-            </div>
-          </template>
-
-          <!-- Uncapped Related Interests Strip -->
-          <template x-if="Array.isArray(activeIdeaPage.related_interests) && activeIdeaPage.related_interests.length > 0">
-            <div class="space-y-1.5 pt-2 border-t border-slate-200 dark:border-slate-800">
-              <div class="flex items-center justify-between gap-2">
-                <span class="text-[11px] font-semibold text-slate-600 dark:text-slate-400" x-text="'Related Interests (' + activeIdeaPage.related_interests.length + ')'"></span>
-                <button type="button"
-                        @click="addKeywordsToBasket(activeIdeaPage.related_interests.map((r) => typeof r === 'string' ? r : (r.name || r.key)).filter(Boolean))"
-                        class="text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:underline cursor-pointer">
-                  + Add All Related
-                </button>
-              </div>
-              <div class="flex items-center gap-1.5 flex-wrap">
-                <template x-for="(rel, idx) in activeIdeaPage.related_interests" :key="(typeof rel === 'string' ? rel : (rel.name || rel.key || idx))">
-                  <button type="button"
-                          @click="toggleBasketKeyword(typeof rel === 'string' ? rel : (rel.name || rel.key))"
-                          class="px-2 py-1 rounded-lg border text-[11px] transition-colors cursor-pointer"
-                          :class="isInBasket(typeof rel === 'string' ? rel : (rel.name || rel.key)) ? 'bg-slate-900 border-slate-900 text-white dark:bg-slate-100 dark:border-slate-100 dark:text-slate-900 font-semibold' : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'"
-                          x-text="decodeText(typeof rel === 'string' ? rel : (rel.name || rel.key))"></button>
-                </template>
-              </div>
-            </div>
-          </template>
+          <label class="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer shrink-0 select-none">
+            <input type="checkbox"
+                   :checked="relatedAutoTriggerEnabled"
+                   :disabled="isTogglingRelatedAutoTrigger"
+                   @change="toggleRelatedAutoTrigger($event.target.checked)"
+                   aria-label="Related Auto-Trigger"
+                   class="rounded border-slate-300 dark:border-slate-700 text-slate-900 focus:ring-slate-500 cursor-pointer" />
+            <span>Related Auto-Trigger</span>
+            <span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300" x-text="relatedAutoTriggerEnabled ? 'ON' : 'OFF'"></span>
+          </label>
         </div>
-      </template>
+      </div>
+${getNewbornIdeaPageStripHtml()}
     </section>
 
     <!-- Live HTTP 202 Funnel Progress Strip -->
@@ -340,7 +327,9 @@ export function getNewbornHeaderAndLaunchpadHtml({ folderId = '' } = {}) {
         </button>
       </div>
 
-      <div class="flex items-center gap-3 text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+      <div class="flex items-center gap-3 flex-wrap text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+        <span>Active Surfaces: <strong class="text-slate-900 dark:text-slate-100" x-text="getActiveSurfacesCount() + ' / 5'"></strong></span>
+        <span>Basket: <strong class="text-slate-900 dark:text-slate-100" x-text="clusterBasket.length"></strong></span>
         <span>Golden Pins: <strong class="text-slate-900 dark:text-slate-100" x-text="formatNullableCount(overview?.counts?.golden_pins_count ?? candidatesTotal)"></strong></span>
         <span>No Link: <strong class="text-slate-900 dark:text-slate-100" x-text="formatNullableCount(overview?.counts?.linkless_vacuum_count ?? 0)"></strong></span>
       </div>

@@ -7,6 +7,7 @@
 
 import { getNewbornClientStateJs } from './newborn-client-state.mjs';
 import { getNewbornClientTrendsJs } from './newborn-client-trends.mjs';
+import { getNewbornClientTableHelpersJs } from './newborn-client-table-helpers.mjs';
 import { getNewbornClientClusterJs } from './newborn-client-cluster.mjs';
 import { getNewbornClientBasketJs } from './newborn-client-basket.mjs';
 import { getNewbornClientHuntsJs } from './newborn-client-hunts.mjs';
@@ -28,6 +29,7 @@ export function getNewbornClientAppScript() {
       return {
 ${getNewbornClientStateJs()}
 ${getNewbornClientTrendsJs()}
+${getNewbornClientTableHelpersJs()}
 ${getNewbornClientClusterJs()}
 ${getNewbornClientBasketJs()}
 ${getNewbornClientHuntsJs()}
