@@ -45,6 +45,7 @@ ${renderAppSidebar({
 })}
 
   <main
+    id="main-content"
     class="transition-all duration-300 ease-in-out md:ml-64 lg:ml-72 min-h-[calc(100vh-56px)]"
     :class="isSidebarCollapsed ? 'md:!ml-20' : 'md:ml-64 lg:ml-72'">
 

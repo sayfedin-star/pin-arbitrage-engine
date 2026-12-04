@@ -46,6 +46,7 @@ import {
 import {
   invalidateCreatorsCache,
   checkCreatorOwnership,
+  parseCreatorAllPinsQueryParams,
   resolveCreatorTarget,
   resolveExplicitNonEmptyString,
   resolveExplicitStrictId,
@@ -86,25 +87,11 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
     const v = await verifyRequiredCreatorTarget(sql, null, searchParams, numericWid, { allowDefaultUnowned: true, missingMessage: 'id or username is required' });
     if (!v.ok) return v.response;
     try {
-      const cacheParams = {
-        workspace_id: numericWid,
+      const cacheParams = parseCreatorAllPinsQueryParams(searchParams, {
+        workspaceId: numericWid,
         idOrUser: v.target,
-        username: v.username,
-        search: searchParams.get('search') || '',
-        board: searchParams.get('board') || searchParams.get('board_name') || searchParams.get('slug') || '',
-        min_saves: Number(searchParams.get('min_saves') || 0),
-        sort: searchParams.get('sort') || 'saves_desc',
-        page: Number(searchParams.get('page') || 1),
-        limit: clampLimit(searchParams.get('limit'), 50, 1000),
-        qualified_only: searchParams.get('qualified_only') === 'true',
-        product_only: searchParams.get('product_only') === 'true',
-        articles_only: searchParams.get('articles_only') === 'true',
-        ranked_only: searchParams.get('ranked_only') === 'true',
-        stage: searchParams.get('stage') || '',
-        high_velocity: searchParams.get('high_velocity') === 'true',
-        changed_only: searchParams.get('changed_only') === 'true',
-        scope: searchParams.get('scope') || 'official'
-      };
+        username: v.username
+      });
       const cacheKey = buildCanonicalCacheKey('creators:all-pins', cacheParams);
       const allPinsData = await getCachedOrFetch(cacheKey, async () => {
         const data = await listCompetitorAccountPins(sql, v.target, cacheParams);
@@ -161,6 +148,7 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
         slug,
         url,
         domain: searchParams.get('domain') || '',
+        scope: searchParams.get('scope') || 'ecosystem',
         limit: clampLimit(searchParams.get('limit'), 50, 200),
         offset: Math.max(0, parseInt(searchParams.get('offset'), 10) || 0)
       };
@@ -220,8 +208,9 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
         min_age_days: body.min_age_days, max_age_days: body.max_age_days,
         min_saves: body.min_saves, max_saves: body.max_saves,
         min_repins: body.min_repins, max_repins: body.max_repins,
-        min_velocity_24h: body.min_velocity_24h, board_id: body.board_id,
-        link_state: body.link_state, q: body.q ?? body.search
+        min_velocity_24h: body.min_velocity_24h ?? body.min_velocity,
+        board_id: body.board_id, board: body.board ?? body.board_name,
+        link_state: body.link_state ?? body.link_filter, q: body.q ?? body.search
       };
       const result = await bulkEnrollTrackedPins(sql, {
         workspaceId: numericWid, competitorId: v.owned?.id || null, username: v.username,

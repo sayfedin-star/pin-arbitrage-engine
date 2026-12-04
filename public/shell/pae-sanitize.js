@@ -98,6 +98,11 @@
     return '#';
   }
 
+  function safeImageUrl(url) {
+    var safe = safeUrl(url);
+    return /^https?:\/\//i.test(safe) ? safe : '';
+  }
+
   function safeColor(color, fallback) {
     var rawFb = typeof fallback === 'string' ? fallback.trim() : '';
     var fb = /^#[0-9a-fA-F]{6}$/.test(rawFb)
@@ -125,9 +130,10 @@
 
   function formatNumber(val, options) {
     if (val === null || val === undefined || val === '') return '—';
+    if (typeof val === 'string' && val.trim() === '') return '—';
     if (typeof val === 'object' && val !== null) {
       val = val.saves != null ? val.saves : (val.count != null ? val.count : (val.value != null ? val.value : (val.number != null ? val.number : null)));
-      if (val === null || val === undefined) return '—';
+      if (val === null || val === undefined || (typeof val === 'string' && val.trim() === '')) return '—';
     }
     var num = Number(val);
     if (!Number.isFinite(num)) return '—';
@@ -138,9 +144,12 @@
       if (abs >= 1000000000) return sign + (abs / 1000000000).toFixed(dec).replace(/\.0+$/, '') + 'B';
       if (abs >= 1000000) return sign + (abs / 1000000).toFixed(dec).replace(/\.0+$/, '') + 'M';
       if (abs >= 1000) return sign + (abs / 1000).toFixed(dec).replace(/\.0+$/, '') + 'K';
-      return sign + Math.round(abs).toLocaleString('en-US');
+      var compRounded = Math.round(abs);
+      if (compRounded === 0) return '0';
+      return sign + compRounded.toLocaleString('en-US');
     }
-    return Math.round(num).toLocaleString('en-US');
+    var rounded = Math.round(num) || 0;
+    return rounded.toLocaleString('en-US');
   }
 
   function formatUniversalAge(daysOrDate) {
@@ -165,11 +174,15 @@
   function formatVelocity(vel, suffix) {
     var sfx = suffix || '/d';
     if (vel === null || vel === undefined || vel === '') return '—';
+    if (typeof vel === 'string' && vel.trim() === '') return '—';
     var num = Number(vel);
     if (!Number.isFinite(num)) return '—';
-    if (num === 0) return '0' + sfx;
-    var fmt = Number.isInteger(num) ? num : num.toFixed(1);
-    return (num > 0 ? ('+' + fmt) : String(fmt)) + sfx;
+    var abs = Math.abs(num);
+    var isInt = Number.isInteger(num);
+    var disp = isInt ? Math.round(abs) : Number(abs.toFixed(1));
+    if (disp === 0) return '0' + sfx;
+    var fmt = isInt ? String(disp) : disp.toFixed(1);
+    return (num > 0 ? '+' : '-') + fmt + sfx;
   }
 
   function formatPinMethod(pinOrMethod) {
@@ -275,6 +288,7 @@
     escapeHtml: escapeHtml,
     decodeHtmlEntities: decodeHtmlEntities,
     safeUrl: safeUrl,
+    safeImageUrl: safeImageUrl,
     safeColor: safeColor,
     sanitizeCsvCell: sanitizeCsvCell,
     formatNumber: formatNumber,
@@ -296,6 +310,7 @@
 
   if (!win.paeSafeUrl) win.paeSafeUrl = safeUrl;
   if (!win.safeUrl) win.safeUrl = safeUrl;
+  if (!win.safeImageUrl) win.safeImageUrl = safeImageUrl;
   if (!win.escapeHtml) win.escapeHtml = escapeHtml;
   if (!win.safeColor) win.safeColor = safeColor;
   if (!win.sanitizeCsvCell) win.sanitizeCsvCell = sanitizeCsvCell;

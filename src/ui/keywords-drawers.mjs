@@ -314,7 +314,7 @@ export function getKeywordDrawersAndModalsHtml() {
                     <line x1="0" y1="90" x2="600" y2="90" stroke="#64748b" stroke-dasharray="3" stroke-width="0.7" opacity="0.3"/>
                     <line x1="0" y1="135" x2="600" y2="135" stroke="#64748b" stroke-dasharray="3" stroke-width="0.7" opacity="0.3"/>
                     <path :d="getTrajectoryDualSvg(Array.isArray(trajectoryData) ? trajectoryData : trajectoryData.snapshots, 600, 180).savesLine" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/>
-                    <path :d="getTrajectoryDualSvg(Array.isArray(trajectoryData) ? trajectoryData : trajectoryData.snapshots, 600, 180).repinsLine" fill="none" stroke="#94a3b8" stroke-width="2" stroke-dasharray="4 2" stroke-linecap="round"/>
+                    <path :d="getTrajectoryDualSvg(Array.isArray(trajectoryData) ? trajectoryData : trajectoryData.snapshots, 600, 180).repinsLine" fill="none" class="stroke-slate-500 dark:stroke-slate-400" stroke-width="2" stroke-dasharray="4 2" stroke-linecap="round"/>
                   </svg>
                 </div>
               </template>

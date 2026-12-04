@@ -1,5 +1,5 @@
 /**
- * Dedicated Domain Intelligence & SERP Monopoly Studio UI (src/ui/domains/index.mjs)
+ * Dedicated Domain Intelligence Studio Page Shell (`src/ui/domains/index.mjs`)
  */
 
 import { renderAppSidebar } from '../app-sidebar.mjs';
@@ -25,7 +25,7 @@ export function getDomainsPageHtml(initialDomain = '', folderId = '') {
 <html lang="en">
 <head>
 ${renderSharedDocumentHead({
-  title: 'Domain Intelligence & SERP Monopoly Studio | Pinterest Arbitrage',
+  title: 'Domains — Pin Arbitrage Engine',
   referrerPolicy: 'same-origin',
   tailwindScriptHtml: `  <script>
     tailwind.config = {
@@ -42,61 +42,47 @@ ${renderSharedDocumentHead({
   </script>`
 })}
 </head>
-<body x-cloak class="bg-slate-50 dark:bg-[#09090B] text-slate-900 dark:text-zinc-100 min-h-screen antialiased flex flex-col font-sans transition-colors duration-150" x-data="domainsApp('${safeInitialDomain}'${safeFolderId ? `, '${safeFolderId}'` : ''})" @keydown.escape.window="if (isBlueprintModalOpen) closeBlueprintModal(); else if (isDossierOpen) closeDossier();">
-
-  <!-- Toast Notification Container -->
-  <div class="fixed bottom-5 right-5 z-50 flex flex-col gap-2 max-w-sm pointer-events-none">
-    <template x-for="toast in toasts" :key="toast.id">
-      <div class="pointer-events-auto px-4 py-3 rounded-xl border text-xs shadow-2xl flex items-center justify-between gap-3 transition-all transform duration-300"
-           :class="{
-             'bg-emerald-50 dark:bg-emerald-950/90 border-emerald-500/40 text-emerald-900 dark:text-emerald-200': toast.type === 'success',
-             'bg-rose-50 dark:bg-rose-950/90 border-rose-500/40 text-rose-900 dark:text-rose-200': toast.type === 'error',
-             'bg-sky-50 dark:bg-sky-950/90 border-sky-500/40 text-sky-900 dark:text-sky-200': toast.type === 'info',
-             'bg-amber-50 dark:bg-amber-950/90 border-amber-500/40 text-amber-900 dark:text-amber-200': toast.type === 'warning'
-           }">
-        <span x-text="toast.message" class="font-medium"></span>
-        <button type="button" @click="removeToast(toast.id)" aria-label="Dismiss notification" class="text-slate-400 hover:text-slate-900 dark:hover:text-white text-xs">✕</button>
-      </div>
-    </template>
-  </div>
+<body x-cloak
+      class="bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 min-h-screen antialiased flex flex-col font-sans transition-colors duration-150"
+      x-data="domainsApp('${safeInitialDomain}'${safeFolderId ? `, '${safeFolderId}'` : ''})"
+      @keydown.escape.window="if (isBlueprintModalOpen) closeBlueprintModal(); else if (isDossierOpen) closeDossier();">
 
   ${renderAppSidebar({ activeNav: safeFolderId ? 'campaigns' : 'domains', refreshHandler: 'refreshDomains()' })}
 
   <!-- Main Container (Offset for Unified Desktop Sidebar) -->
-  <main class="flex-1 min-h-screen p-4 sm:p-6 lg:p-8 space-y-6 max-w-full overflow-x-hidden transition-all duration-300 ease-in-out" :class="isSidebarCollapsed ? 'md:!ml-20' : 'md:ml-64 lg:ml-72'">
+  <main id="main-content" class="flex-1 min-h-screen p-4 sm:p-6 lg:p-8 space-y-6 max-w-full overflow-x-hidden transition-all duration-300 ease-in-out"
+        :class="isSidebarCollapsed ? 'md:!ml-20' : 'md:ml-64 lg:ml-72'">
 
     ${safeFolderId ? compactHtmlFragment(renderCampaignWorkspaceHeader({ activeRoom: 'domains', folderId: safeFolderId })) : ''}
 
     <template x-if="!scopedFolderId">
-      <section class="p-4 sm:p-5 rounded-2xl bg-white dark:bg-[#121215] border border-slate-200/80 dark:border-[#27272A]/80 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div class="flex items-center space-x-3.5">
-          <div class="w-10 h-10 rounded-xl bg-sky-500/10 text-sky-600 dark:text-sky-400 border border-sky-500/20 flex items-center justify-center shadow-xs shrink-0">
-            <i data-lucide="globe" class="w-5 h-5"></i>
+      <section class="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div class="flex items-center gap-3.5">
+          <div class="w-10 h-10 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 flex items-center justify-center shrink-0">
+            <i data-lucide="globe" class="w-5 h-5" aria-hidden="true"></i>
           </div>
           <div>
-            <div class="flex items-center space-x-2">
-              <h2 class="text-lg sm:text-xl font-bold tracking-tight text-slate-900 dark:text-white">Domain Intelligence Studio</h2>
-              <span class="px-2 py-0.5 rounded-md text-[10px] font-mono tabular-nums font-semibold bg-sky-500/10 text-sky-600 dark:text-sky-400 border border-sky-500/20">Level 4B</span>
-            </div>
-            <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5 font-normal">SERP Monopoly, WHOIS Age &amp; Pin-to-URL Multipliers</p>
+            <h1 class="text-lg sm:text-xl font-bold tracking-tight text-slate-900 dark:text-slate-100">Domain Intelligence</h1>
+            <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">SERP market share, WHOIS age, ad monetization, and pin-to-URL multipliers</p>
           </div>
         </div>
 
         <div class="flex flex-wrap items-center gap-2">
-          <a href="/discover" class="px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-100 hover:bg-slate-200 dark:bg-[#18181B] dark:hover:bg-[#27272A] text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-[#27272A] transition inline-flex items-center space-x-1.5 shadow-2xs">
-            <i data-lucide="compass" class="w-3.5 h-3.5 text-emerald-500"></i>
+          <a href="/watchlist" class="px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-50 hover:bg-slate-100 dark:bg-slate-950 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-800 transition inline-flex items-center gap-1.5">
+            <i data-lucide="eye" class="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" aria-hidden="true"></i>
+            <span>Watchlist</span>
+          </a>
+          <a href="/discover" class="px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-50 hover:bg-slate-100 dark:bg-slate-950 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-800 transition inline-flex items-center gap-1.5">
+            <i data-lucide="compass" class="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" aria-hidden="true"></i>
             <span>Discovery</span>
           </a>
-          <a href="/campaigns" class="px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-100 hover:bg-slate-200 dark:bg-[#18181B] dark:hover:bg-[#27272A] text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-[#27272A] transition inline-flex items-center space-x-1.5 shadow-2xs">
-            <i data-lucide="folder-kanban" class="w-3.5 h-3.5 text-pink-500"></i>
-            <span>Campaign Folders</span>
+          <a href="/campaigns" class="px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-50 hover:bg-slate-100 dark:bg-slate-950 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-800 transition inline-flex items-center gap-1.5">
+            <i data-lucide="folder-kanban" class="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" aria-hidden="true"></i>
+            <span>Campaigns</span>
           </a>
-          <a href="/radar" class="px-3 py-1.5 rounded-lg text-xs font-medium bg-rose-500/10 hover:bg-rose-500/20 dark:bg-rose-950/30 dark:hover:bg-rose-900/40 text-rose-600 dark:text-rose-400 border border-rose-500/20 transition inline-flex items-center space-x-1.5 shadow-2xs" title="24h Algorithmic Pulse & Crossover Radar">
-            <i data-lucide="activity" class="w-3.5 h-3.5 text-rose-500"></i>
-            <span>24h Pulse Radar</span>
-          </a>
-          <button type="button" @click="refreshDomains()" :disabled="refreshingRollup || loading" class="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-sky-600 hover:bg-sky-500 text-white transition inline-flex items-center space-x-1.5 shadow-xs active:scale-95 disabled:opacity-50">
-            <i data-lucide="refresh-cw" class="w-3.5 h-3.5" :class="(refreshingRollup || loading) ? 'animate-spin' : ''"></i>
+          <button type="button" @click="refreshDomains()" :disabled="refreshingRollup || loading"
+                  class="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 hover:bg-slate-800 text-white dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white transition inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">
+            <i data-lucide="refresh-cw" class="w-3.5 h-3.5" :class="(refreshingRollup || loading) ? 'animate-spin' : ''" aria-hidden="true"></i>
             <span x-text="refreshingRollup ? 'Refreshing...' : 'Refresh'">Refresh</span>
           </button>
         </div>

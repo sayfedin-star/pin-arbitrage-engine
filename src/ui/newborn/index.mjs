@@ -63,7 +63,7 @@ ${renderAppSidebar({
   refreshHandler: 'refreshWorkspace(true)',
   refreshLoadingExpr: 'isLoading || isPollingRun'
 })}
-<main class="flex-1 min-h-screen p-4 sm:p-6 lg:p-8 pb-24 space-y-5 max-w-full overflow-x-hidden transition-all duration-300 ease-in-out" :class="isSidebarCollapsed ? 'md:!ml-20' : 'md:ml-64 lg:ml-72'">
+<main id="main-content" class="flex-1 min-h-screen p-4 sm:p-6 lg:p-8 pb-24 space-y-5 max-w-full overflow-x-hidden transition-all duration-300 ease-in-out" :class="isSidebarCollapsed ? 'md:!ml-20' : 'md:ml-64 lg:ml-72'">
 ${safeFolderId ? compactHtmlFragment(renderCampaignWorkspaceHeader({ activeRoom: 'newborn', folderId: safeFolderId })) : ''}
 ${compactHtmlFragment(getNewbornHeaderAndLaunchpadHtml({ folderId: safeFolderId }))}
 ${compactHtmlFragment(getNewbornTrendsExplorerHtml())}

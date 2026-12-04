@@ -119,12 +119,12 @@ export function assertAlpineTemplateBindings({
     try {
       new Function('scope', `with (scope) { return (${expr}); }`)(evalScope);
     } catch (err) {
-      if (err instanceof ReferenceError) {
-        mountRefErrors.push(`${attr}="${expr}" -> ${err.message}`);
+      if (err instanceof ReferenceError || err instanceof SyntaxError) {
+        mountRefErrors.push(`${attr}="${expr}" -> ${err.name}: ${err.message}`);
       }
     }
   }
-  assert.deepEqual(mountRefErrors, [], `[${label}] Orphaned Alpine mount bindings detected`);
+  assert.deepEqual(mountRefErrors, [], `[${label}] Orphaned or syntactically broken Alpine mount bindings detected`);
 
   const escapeRefErrors = [];
   for (const m of html.matchAll(/@keydown\.escape(?:\.[a-z]+)*="([^"]+)"/gi)) {
@@ -133,8 +133,8 @@ export function assertAlpineTemplateBindings({
     try {
       new Function('scope', `with (scope) { ${expr}; }`)(evalScope);
     } catch (err) {
-      if (err instanceof ReferenceError) {
-        escapeRefErrors.push(`@keydown.escape="${expr}" -> ${err.message}`);
+      if (err instanceof ReferenceError || err instanceof SyntaxError) {
+        escapeRefErrors.push(`@keydown.escape="${expr}" -> ${err.name}: ${err.message}`);
       }
     }
   }

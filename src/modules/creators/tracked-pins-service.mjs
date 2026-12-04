@@ -151,9 +151,13 @@ export async function bulkEnrollTrackedPins(
   const maxSaves = parseOptionalNumber(f.max_saves, { min: 0, integer: true });
   const minRepins = parseOptionalNumber(f.min_repins, { min: 0, integer: true });
   const maxRepins = parseOptionalNumber(f.max_repins, { min: 0, integer: true });
-  const minVelocity24h = parseOptionalNumber(f.min_velocity_24h, { min: 0 });
+  const minVelocity24h = parseOptionalNumber(f.min_velocity_24h ?? f.min_velocity, { min: 0 });
   const boardId = toSafePrimitiveString(f.board_id).trim() || null;
-  const linkState = normalizeLinkState(f.link_state);
+  const rawBoardName = toSafePrimitiveString(f.board ?? f.board_name).trim();
+  const boardNameLower = rawBoardName ? rawBoardName.toLowerCase() : null;
+  const rawBoardSlug = boardNameLower ? boardNameLower.replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '') : null;
+  const boardSlug = rawBoardSlug || null;
+  const linkState = normalizeLinkState(f.link_state ?? f.link_filter);
   const rawQuery = toSafePrimitiveString(f.q ?? f.search).trim();
   const searchPattern = rawQuery ? `%${escapeSqlWildcards(rawQuery.toLowerCase())}%` : null;
   const normCreator = target.username;
@@ -165,6 +169,9 @@ export async function bulkEnrollTrackedPins(
       LEFT JOIN public.competitor_board_pins cbp
         ON cbp.pin_id = ump.pin_id
        AND cbp.competitor_id = ${target.competitorId}
+      LEFT JOIN public.competitor_boards cb
+        ON cb.competitor_id = cbp.competitor_id
+       AND cb.board_id = cbp.board_id
       WHERE ump.pin_id ~ '^[0-9]{10,30}$'
         AND (
           cbp.competitor_id = ${target.competitorId}
@@ -181,6 +188,7 @@ export async function bulkEnrollTrackedPins(
         AND (${maxRepins}::bigint IS NULL OR COALESCE(ump.repin_count, 0) <= ${maxRepins}::bigint)
         AND (${minVelocity24h}::double precision IS NULL OR COALESCE(ump.delta_saves_24h, ump.daily_save_velocity, 0) >= ${minVelocity24h}::double precision)
         AND (${boardId}::text IS NULL OR cbp.board_id = ${boardId} OR ump.board_id = ${boardId})
+        AND (${boardNameLower}::text IS NULL OR LOWER(TRIM(COALESCE(cb.name, ump.board_name, ''))) = ${boardNameLower} OR (${boardSlug}::text IS NOT NULL AND ump.board_slug = ${boardSlug}))
         AND (
           ${linkState} = 'all'
           OR (${linkState} = 'linked' AND COALESCE(ump.is_linkless, FALSE) = FALSE AND COALESCE(ump.destination_url, '') <> '')

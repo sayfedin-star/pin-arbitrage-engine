@@ -350,29 +350,22 @@ export async function getTopDestinationUrls(sql, competitorId, {
  * Drilldown pins behind a creator's destination URL slug (`GET /api/creators/top-urls/pins`).
  */
 export async function getTopDestinationUrlPins(sql, competitorId, {
-  workspaceId = null,
-  workspace_id = null,
-  slug = '',
-  url = '',
-  domain = '',
-  limit = 50,
-  offset = 0
+  workspaceId = null, workspace_id = null, slug = '', url = '', domain = '', scope = 'ecosystem', limit = 50, offset = 0
 } = {}) {
   const wid = parsePositiveWorkspaceId(workspaceId ?? workspace_id) || DEFAULT_WORKSPACE_ID;
   const numericId = await resolveNumericCompetitorId(sql, competitorId);
   if (!numericId || isNaN(numericId)) throw new Error('Valid competitorId is required.');
-
   const cleanSlug = normalizeUrlSlugInput(slug, url);
   if (!cleanSlug) {
     const err = new Error('slug or url is required.');
     err.status = 400;
     throw err;
   }
-
   const cleanDomain = String(domain || '').trim().toLowerCase().replace(/^https?:\/\/(?:www\.)?/, '').replace(/\/.*$/, '').replace(/^www\./, '');
   const pLim = Math.max(1, Math.min(Number(limit) || 50, 200));
   const pOff = Math.max(0, Number(offset) || 0);
-  const { cleanUsername } = await resolveCreatorPrimaryDomain(sql, numericId);
+  const activeScope = (scope === 'official' || scope === 'curators' || scope === 'ecosystem' || scope === 'external') ? scope : 'ecosystem';
+  const { primaryDomain, cleanUsername } = await resolveCreatorPrimaryDomain(sql, numericId);
 
   const rows = await sql`
     WITH matched AS (
@@ -405,8 +398,12 @@ export async function getTopDestinationUrlPins(sql, competitorId, {
           ) ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX}
         )
         AND (
-          cbp.competitor_id = ${numericId}
-          OR (${cleanUsername} <> '' AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ${cleanUsername})
+          (${activeScope} <> 'curators' AND (
+            cbp.competitor_id = ${numericId}
+            OR (${cleanUsername} <> '' AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ${cleanUsername})
+          ))
+          OR (${activeScope} IN ('ecosystem', 'curators') AND ${primaryDomain} <> '' AND ump.clean_domain = ${primaryDomain}
+            AND (${activeScope} = 'ecosystem' OR (cbp.competitor_id IS NULL AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) <> ${cleanUsername})))
         )
         AND (
           ${cleanDomain} = ''

@@ -221,7 +221,7 @@ export function getFoldersClientMatrixMembers() {
         copyMatrixItemBlueprint(item, tabOverride = null) {
           if (!item) return;
           const label = this.getMatrixItemLabel(item);
-          const text = 'Pattern: ' + label + '\\nPins: ' + (item.joint_count || item.pin_count || item.count || 0) + '\\nVelocity: +' + (item.total_velocity ?? item.velocity_gain ?? 0) + '/d';
+          const text = 'Pattern: ' + label + '\\nPins: ' + (item.joint_count || item.pin_count || item.count || 0) + '\\nVelocity: ' + this.formatVelocityPill(item.total_velocity ?? item.velocity_gain);
           if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.copyText === 'function') {
             window.PAE.copyText(text, { toast: true, successMessage: 'Copied blueprint: ' + label });
           }

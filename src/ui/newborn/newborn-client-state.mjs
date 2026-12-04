@@ -1,7 +1,7 @@
 /**
  * src/ui/newborn/newborn-client-state.mjs
  *
- * Initial state, lifecycle, workspace `/settings` SSOT synchronization,
+ * Initial state, lifecycle, workspace `/settings` State synchronization,
  * and 1-click `Related Auto-Trigger` toggle for Discovery Studio.
  */
 
@@ -15,7 +15,7 @@ export function getNewbornClientStateJs() {
         activeView: resolveTab(initialMode, Boolean(scopedFolderId)),
         isLoading: false,
 
-        // Unified Omnibar & Workspace SSOT
+        // Unified Omnibar & Workspace State
         huntInput: '',
         selectedCountry: 'US',
         supportedCountries: [

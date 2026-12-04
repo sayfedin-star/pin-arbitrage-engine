@@ -2,7 +2,7 @@
  * Operator Sign-In SSR Page (src/ui/login/index.mjs)
  *
  * Layer-5d SSR UI view rendered on `GET /login`.
- * Light-Mode Bento SaaS baseline (`Geist` + `JetBrains Mono` `tabular-nums`, `#E11D48` accent),
+ * Calm Slate Monochrome V5 baseline (`Geist` + `JetBrains Mono` `tabular-nums`),
  * zero raw-HTML injection directives, strictly 1 `<main>`, balanced `<div>`, accessible
  * `<label for="pae-shield-pin">`, and safe client-side redirect sanitization.
  */
@@ -38,33 +38,33 @@ ${renderSharedDocumentHead({
   </script>`
 })}
 </head>
-<body class="bg-[#F8FAFC] dark:bg-[#09090B] text-[#0F172A] dark:text-[#FAFAFA] font-sans antialiased min-h-screen transition-colors duration-200 motion-reduce:transition-none">
-  <main class="min-h-screen flex items-center justify-center px-4 py-10">
+<body class="bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 font-sans antialiased min-h-screen transition-colors duration-200 motion-reduce:transition-none">
+  <main id="main-content" class="min-h-screen flex items-center justify-center px-4 py-10">
     <div class="w-full max-w-md space-y-5">
-      <div class="bg-white dark:bg-[#121215] border border-[#E2E8F0] dark:border-[#27272A] rounded-2xl shadow-xs overflow-hidden">
-        <div class="px-6 py-5 border-b border-[#F1F5F9] dark:border-[#1E1E22] flex items-center justify-between gap-3">
+      <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xs overflow-hidden">
+        <div class="px-6 py-5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3">
           <div class="flex items-center gap-3">
-            <div class="w-9 h-9 rounded-xl bg-[#FFF1F2] dark:bg-rose-950/50 border border-[#FECDD3] dark:border-rose-500/30 flex items-center justify-center text-[#E11D48] shrink-0">
+            <div class="w-9 h-9 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-900 dark:text-slate-100 shrink-0">
               <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
                 <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
               </svg>
             </div>
             <div>
-              <p class="text-[11px] font-semibold uppercase tracking-wider text-[#64748B] dark:text-[#A1A1AA]">Operator Access</p>
-              <h1 class="text-lg font-bold tracking-tight text-[#0F172A] dark:text-[#FAFAFA] leading-tight">Pin Arbitrage Engine</h1>
+              <p class="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Operator Access</p>
+              <h1 class="text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100 leading-tight">Pin Arbitrage Engine</h1>
             </div>
           </div>
-          <span class="px-2.5 py-1 rounded-lg bg-[#F1F5F9] dark:bg-[#18181B] border border-[#E2E8F0] dark:border-[#27272A] text-[11px] font-mono tabular-nums font-medium text-[#64748B] dark:text-[#A1A1AA]">V4</span>
+          <span class="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] font-mono tabular-nums font-medium text-slate-600 dark:text-slate-300">V5</span>
         </div>
 
         <form id="pae-login-form" class="p-6 space-y-4" novalidate>
-          <p class="text-[13px] text-[#64748B] dark:text-[#A1A1AA] leading-relaxed">
+          <p class="text-[13px] text-slate-600 dark:text-slate-400 leading-relaxed">
             Enter your workspace access PIN to start an authenticated browser session.
           </p>
 
           <div class="space-y-1.5">
-            <label for="pae-shield-pin" class="block text-xs font-semibold uppercase tracking-wider text-[#64748B] dark:text-[#A1A1AA]">
+            <label for="pae-shield-pin" class="block text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
               Access PIN
             </label>
             <input
@@ -76,7 +76,7 @@ ${renderSharedDocumentHead({
               required
               autofocus
               placeholder="Enter PIN"
-              class="w-full px-3.5 py-2.5 rounded-xl bg-[#F8FAFC] dark:bg-[#18181B] border border-[#E2E8F0] dark:border-[#27272A] text-[#0F172A] dark:text-[#FAFAFA] font-mono tabular-nums text-sm tracking-widest placeholder:tracking-normal placeholder:font-sans placeholder:text-[#94A3B8] focus:outline-none focus:ring-2 focus:ring-[#E11D48]/25 focus:border-[#E11D48] transition motion-reduce:transition-none"
+              class="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 font-mono tabular-nums text-sm tracking-widest placeholder:tracking-normal placeholder:font-sans placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-500/30 focus:border-slate-500 transition motion-reduce:transition-none"
             >
           </div>
 
@@ -84,20 +84,20 @@ ${renderSharedDocumentHead({
             id="pae-login-error"
             role="alert"
             aria-live="polite"
-            class="hidden px-3.5 py-2.5 rounded-xl bg-[#FFF1F2] dark:bg-rose-950/40 border border-[#FECDD3] dark:border-rose-500/30 text-xs font-medium text-[#9F1239] dark:text-rose-200"
+            class="hidden px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-xs font-medium text-slate-900 dark:text-slate-100"
           ></div>
 
           <button
             id="pae-login-submit"
             type="submit"
-            class="w-full px-4 py-2.5 rounded-xl bg-[#E11D48] hover:bg-[#BE123C] disabled:opacity-60 disabled:cursor-not-allowed text-white text-sm font-semibold tracking-tight transition shadow-xs cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#E11D48]/40 focus:ring-offset-2 focus:ring-offset-white dark:focus:ring-offset-[#121215] motion-reduce:transition-none"
+            class="w-full px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-white disabled:opacity-60 disabled:cursor-not-allowed text-white dark:text-slate-900 text-sm font-semibold tracking-tight transition shadow-xs cursor-pointer focus:outline-none focus:ring-2 focus:ring-slate-500/40 focus:ring-offset-2 focus:ring-offset-white dark:focus:ring-offset-slate-900 motion-reduce:transition-none"
           >
             Sign in
           </button>
         </form>
       </div>
 
-      <div class="px-2 flex items-center justify-between text-[11px] font-mono tabular-nums text-[#94A3B8] dark:text-[#71717A]">
+      <div class="px-2 flex items-center justify-between text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
         <span>Session TTL: 7d · SameSite=Strict</span>
         <span>CSRF Protected</span>
       </div>

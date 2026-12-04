@@ -200,6 +200,35 @@ export async function pagesRoutesPlugin(app, options = {}) {
     });
   });
 
+  app.get('/creators/:username', async (request, reply) => {
+    const username = safeDecodeParam(request.params?.username).trim();
+    if (STATIC_ASSET_REGEX.test(username)) {
+      return sendNotFoundText(reply, 'Asset Not Found');
+    }
+    if (!username || !VALID_HANDLE_RE.test(username)) {
+      return sendNotFoundText(reply, 'Page Not Found');
+    }
+    return sendHtmlPage(request, reply, async () => {
+      const { getDashboardHtml } = await import('../ui/dashboard/index.mjs');
+      return getDashboardHtml();
+    });
+  });
+
+  app.get('/creators/:username/:tab', async (request, reply) => {
+    const username = safeDecodeParam(request.params?.username).trim();
+    const tab = safeDecodeParam(request.params?.tab).trim();
+    if (STATIC_ASSET_REGEX.test(`/${username}/${tab}`)) {
+      return sendNotFoundText(reply, 'Asset Not Found');
+    }
+    if (!username || !tab || !VALID_HANDLE_RE.test(username) || !VALID_BOARD_RE.test(tab)) {
+      return sendNotFoundText(reply, 'Page Not Found');
+    }
+    return sendHtmlPage(request, reply, async () => {
+      const { getDashboardHtml } = await import('../ui/dashboard/index.mjs');
+      return getDashboardHtml();
+    });
+  });
+
   // 4. Pin Intelligence & Legacy Creator Pin 301 Unification
   const renderPinDetail = async (request, reply) => {
     const cleanPinId = String(request.params?.pin_id || '').trim();

@@ -1,0 +1,345 @@
+/**
+ * src/ui/dashboard/dashboard-client-pins.mjs
+ *
+ * Account Studio Tab 2: Account Pins (`All Account Pins` <-> `Tracked Daily`),
+ * Power Filter Bar helpers, Gmail-style `Select All Filtered (N pins)` enrollment
+ * via `POST /api/creators/tracked-pins/bulk`, and tracked pin unenrollment.
+ * Strictly < 450 LOC.
+ */
+
+export function getDashboardClientPinsMembers() {
+  return `        switchAccountPinsMode(mode) {
+          this.creatorPinsViewMode = mode === 'tracked' ? 'tracked' : 'all';
+          this.clearSelectedCreatorPins();
+          if (this.creatorPinsViewMode === 'tracked') {
+            this.fetchCreatorTrackedPins();
+          } else {
+            this.fetchCreatorAllPins();
+          }
+        },
+
+        applyPinAgePreset(maxDays) {
+          this.pinFilterMinAge = '';
+          this.pinFilterMaxAge = String(maxDays);
+          this.activeCreatorAllPinsPage = 1;
+          this.selectAllFilteredMode = false;
+          this.fetchCreatorAllPins();
+        },
+
+        resetAccountPinFilters() {
+          this.creatorAllPinSearch = '';
+          this.creatorAllPinBoard = '';
+          this.creatorAllPinMinSaves = 0;
+          this.creatorAllPinSort = 'saves_desc';
+          this.pinFilterMinAge = '';
+          this.pinFilterMaxAge = '';
+          this.pinFilterMinSaves = '';
+          this.pinFilterMinRepins = '';
+          this.pinFilterMinVelocity = '';
+          this.pinFilterLinkState = 'all';
+          this.activeCreatorAllPinsPage = 1;
+          this.clearSelectedCreatorPins();
+          this.fetchCreatorAllPins();
+        },
+
+        buildPinFilterPayload() {
+          const filters = {};
+          if (this.pinFilterMinAge !== '') filters.min_age_days = Number(this.pinFilterMinAge);
+          if (this.pinFilterMaxAge !== '') filters.max_age_days = Number(this.pinFilterMaxAge);
+          if (this.pinFilterMinSaves !== '' || this.creatorAllPinMinSaves > 0) {
+            filters.min_saves = Number(this.pinFilterMinSaves !== '' ? this.pinFilterMinSaves : this.creatorAllPinMinSaves);
+          }
+          if (this.pinFilterMinRepins !== '') filters.min_repins = Number(this.pinFilterMinRepins);
+          if (this.pinFilterMinVelocity !== '') filters.min_velocity_24h = Number(this.pinFilterMinVelocity);
+          if (this.pinFilterLinkState && this.pinFilterLinkState !== 'all') {
+            filters.link_state = this.pinFilterLinkState;
+          }
+          if (this.creatorAllPinSearch && this.creatorAllPinSearch.trim()) {
+            filters.q = this.creatorAllPinSearch.trim();
+          }
+          if (this.creatorAllPinBoard && this.creatorAllPinBoard.trim()) {
+            const trimmedBoard = this.creatorAllPinBoard.trim();
+            filters.board = trimmedBoard;
+            const matchedBoard = (this.activeCreatorBoards || []).find(
+              b => (b.name || '').toLowerCase() === trimmedBoard.toLowerCase()
+            );
+            if (matchedBoard && matchedBoard.board_id) {
+              filters.board_id = String(matchedBoard.board_id);
+            }
+          }
+          return filters;
+        },
+
+        isPinSelected(pinId) {
+          if (!pinId) return false;
+          return this.selectedCreatorPinIds.includes(String(pinId));
+        },
+
+        togglePinSelection(pinId) {
+          if (!pinId) return;
+          this.selectAllFilteredMode = false;
+          const s = String(pinId);
+          const idx = this.selectedCreatorPinIds.indexOf(s);
+          if (idx >= 0) this.selectedCreatorPinIds.splice(idx, 1);
+          else this.selectedCreatorPinIds.push(s);
+        },
+
+        toggleSelectAllVisiblePins(checked) {
+          this.selectAllFilteredMode = false;
+          if (!checked) {
+            this.selectedCreatorPinIds = [];
+            return;
+          }
+          const ids = (this.filteredAccountPins || []).map(p => String(p.pin_id || '')).filter(Boolean);
+          this.selectedCreatorPinIds = Array.from(new Set(ids));
+        },
+
+        selectAllFilteredPins() {
+          this.selectAllFilteredMode = true;
+          const ids = (this.filteredAccountPins || []).map(p => String(p.pin_id || '')).filter(Boolean);
+          this.selectedCreatorPinIds = Array.from(new Set(ids));
+        },
+
+        clearSelectedCreatorPins() {
+          this.selectedCreatorPinIds = [];
+          this.selectAllFilteredMode = false;
+        },
+
+        async fetchCreatorAllPins() {
+          if (!this.activeCreator) return;
+          if (this._creatorAllPinsAbortController) {
+            try { this._creatorAllPinsAbortController.abort(); } catch (_) {}
+          }
+          this._creatorAllPinsAbortController = new AbortController();
+          this._creatorAllPinsReqSeq = (this._creatorAllPinsReqSeq || 0) + 1;
+          const reqSeq = this._creatorAllPinsReqSeq;
+          this.isLoadingAllPins = true;
+
+          try {
+            const handle = this.cleanHandle(this.activeCreator.username);
+            const compId = this.activeCreator.id || handle;
+            const p = new URLSearchParams();
+            p.set('id', compId);
+            p.set('username', handle);
+            if (this.creatorAllPinSearch && this.creatorAllPinSearch.trim()) p.set('search', this.creatorAllPinSearch.trim());
+            if (this.creatorAllPinBoard && this.creatorAllPinBoard.trim()) {
+              const trimmedBoard = this.creatorAllPinBoard.trim();
+              p.set('board', trimmedBoard);
+              const matchedBoard = (this.activeCreatorBoards || []).find(
+                b => (b.name || '').toLowerCase() === trimmedBoard.toLowerCase()
+              );
+              if (matchedBoard && matchedBoard.board_id) p.set('board_id', String(matchedBoard.board_id));
+            }
+            if (this.pinFilterMinAge !== '') p.set('min_age_days', String(this.pinFilterMinAge));
+            if (this.pinFilterMaxAge !== '') p.set('max_age_days', String(this.pinFilterMaxAge));
+            const minSaves = Number(this.pinFilterMinSaves !== '' ? this.pinFilterMinSaves : this.creatorAllPinMinSaves) || 0;
+            if (minSaves > 0) p.set('min_saves', String(minSaves));
+            if (this.pinFilterMinRepins !== '') p.set('min_repins', String(this.pinFilterMinRepins));
+            if (this.pinFilterMinVelocity !== '') p.set('min_velocity', String(this.pinFilterMinVelocity));
+            if (this.pinFilterLinkState && this.pinFilterLinkState !== 'all') p.set('link_filter', this.pinFilterLinkState);
+            if (this.creatorAllPinSort) p.set('sort', this.creatorAllPinSort);
+            p.set('scope', 'official');
+            p.set('page', this.activeCreatorAllPinsPage || 1);
+            p.set('limit', 25);
+
+            const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/creators/all-pins?' + p.toString()), {
+              signal: this._creatorAllPinsAbortController.signal
+            });
+            if (reqSeq !== this._creatorAllPinsReqSeq) return;
+            if (res.ok) {
+              const data = await res.json();
+              if (reqSeq !== this._creatorAllPinsReqSeq) return;
+              this.activeCreatorAllPins = data.pins || [];
+              this.activeCreatorAllPinsTotal = data.total || 0;
+              this.activeCreatorCatalogTotal = data.catalog_total ?? data.total ?? 0;
+              this.activeCreatorAllPinsPage = data.page || 1;
+              this.activeCreatorAllPinsTotalPages = data.total_pages || 1;
+              if (data.boards) this.activeCreatorAllPinsBoards = data.boards;
+            }
+          } catch (e) {
+            if (e && e.name === 'AbortError') return;
+            console.error('fetchCreatorAllPins error:', e);
+          } finally {
+            if (reqSeq === this._creatorAllPinsReqSeq) {
+              this.isLoadingAllPins = false;
+              this.$nextTick(() => { if (typeof window !== 'undefined' && window.lucide) window.lucide.createIcons(); });
+            }
+          }
+        },
+
+        async fetchCreatorTrackedPins() {
+          if (!this.activeCreator) return;
+          const handle = this.cleanHandle(this.activeCreator.username);
+          const compId = this.activeCreator.id || '';
+          this.isLoadingTrackedPins = true;
+          try {
+            const p = new URLSearchParams();
+            if (compId) p.set('competitor_id', compId);
+            if (handle) p.set('username', handle);
+            p.set('limit', 250);
+            const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/creators/tracked-pins?' + p.toString()));
+            if (res.ok) {
+              const data = await res.json();
+              this.activeCreatorTrackedPins = Array.isArray(data.items) ? data.items : [];
+              this.activeCreatorTrackedPinsTotal = Number(data.total ?? this.activeCreatorTrackedPins.length);
+            }
+          } catch (e) {
+            console.error('fetchCreatorTrackedPins error:', e);
+          } finally {
+            this.isLoadingTrackedPins = false;
+            this.$nextTick(() => { if (typeof window !== 'undefined' && window.lucide) window.lucide.createIcons(); });
+          }
+        },
+
+        async bulkTrackCreatorPins() {
+          if (!this.activeCreator || this.isBulkTrackingPins) return;
+          const handle = this.cleanHandle(this.activeCreator.username);
+          const compId = this.activeCreator.id || undefined;
+          const isFilterMode = Boolean(this.selectAllFilteredMode);
+          if (!isFilterMode && this.selectedCreatorPinIds.length === 0) return;
+
+          this.isBulkTrackingPins = true;
+          try {
+            const body = isFilterMode
+              ? {
+                  ...(compId ? { competitor_id: compId } : {}),
+                  username: handle,
+                  mode: 'filter',
+                  filters: this.buildPinFilterPayload()
+                }
+              : {
+                  ...(compId ? { competitor_id: compId } : {}),
+                  username: handle,
+                  mode: 'ids',
+                  pin_ids: [...this.selectedCreatorPinIds]
+                };
+
+            const res = await (window.safeApiFetch || window.apiFetch || fetch)(
+              this.getApiUrl('/api/creators/tracked-pins/bulk'),
+              {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(body)
+              }
+            );
+            const data = await res.json().catch(() => ({}));
+            if (res.ok && data.success) {
+              this.showToast('Enrolled ' + formatNumberSafe(data.enrolled_count) + ' pin(s) for daily tracking.', 'success');
+              this.clearSelectedCreatorPins();
+              await Promise.all([this.fetchCreatorAllPins(), this.fetchCreatorTrackedPins()]);
+            } else {
+              this.showToast(data.error || data.message || 'Could not enroll pins for daily tracking.', 'error');
+            }
+          } catch (e) {
+            this.showToast('Network error: ' + e.message, 'error');
+          } finally {
+            this.isBulkTrackingPins = false;
+          }
+        },
+
+        async toggleSingleTrackedPin(pin) {
+          if (!pin || !pin.pin_id || !this.activeCreator) return;
+          const pinId = String(pin.pin_id);
+          if (pin.is_tracked) {
+            await this.removeTrackedPins([pinId]);
+            return;
+          }
+          const handle = this.cleanHandle(this.activeCreator.username);
+          const compId = this.activeCreator.id || undefined;
+          try {
+            const res = await (window.safeApiFetch || window.apiFetch || fetch)(
+              this.getApiUrl('/api/creators/tracked-pins/bulk'),
+              {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  ...(compId ? { competitor_id: compId } : {}),
+                  username: handle,
+                  mode: 'ids',
+                  pin_ids: [pinId]
+                })
+              }
+            );
+            const data = await res.json().catch(() => ({}));
+            if (res.ok && data.success) {
+              pin.is_tracked = true;
+              this.activeCreatorTrackedPinsTotal = Number(this.activeCreatorTrackedPinsTotal || 0) + (data.enrolled_count > 0 ? 1 : 0);
+              this.showToast('Pin enrolled for daily tracking.', 'success');
+              this.fetchCreatorTrackedPins();
+            } else {
+              this.showToast(data.error || 'Could not track pin.', 'error');
+            }
+          } catch (e) {
+            this.showToast('Network error: ' + e.message, 'error');
+          }
+        },
+
+        async removeTrackedPins(pinIds) {
+          if (!this.activeCreator || !Array.isArray(pinIds) || pinIds.length === 0) return;
+          const handle = this.cleanHandle(this.activeCreator.username);
+          const compId = this.activeCreator.id || undefined;
+          try {
+            const res = await (window.safeApiFetch || window.apiFetch || fetch)(
+              this.getApiUrl('/api/creators/tracked-pins'),
+              {
+                method: 'DELETE',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  ...(compId ? { competitor_id: compId } : {}),
+                  username: handle,
+                  pin_ids: pinIds
+                })
+              }
+            );
+            const data = await res.json().catch(() => ({}));
+            if (res.ok && data.success) {
+              const drop = new Set(pinIds.map(String));
+              this.activeCreatorTrackedPins = this.activeCreatorTrackedPins.filter(tp => !drop.has(String(tp.pin_id)));
+              this.activeCreatorAllPins = this.activeCreatorAllPins.map(p => (drop.has(String(p.pin_id)) ? { ...p, is_tracked: false } : p));
+              this.activeCreatorTrackedPinsTotal = Math.max(0, Number(this.activeCreatorTrackedPinsTotal || 0) - Number(data.removed_count || pinIds.length));
+              this.showToast('Stopped daily tracking for ' + (data.removed_count || pinIds.length) + ' pin(s).', 'info');
+            } else {
+              this.showToast(data.error || 'Could not remove tracked pin.', 'error');
+            }
+          } catch (e) {
+            this.showToast('Network error: ' + e.message, 'error');
+          }
+        },
+
+        async clearAllTrackedPins() {
+          if (!this.activeCreator) return;
+          const confirmed = await this.confirmAction('Stop daily tracking for all enrolled pins of @' + this.cleanHandle(this.activeCreator.username) + '?', {
+            title: 'Clear Tracked Daily Pins',
+            confirmLabel: 'Clear All',
+            danger: true
+          });
+          if (!confirmed) return;
+          const handle = this.cleanHandle(this.activeCreator.username);
+          const compId = this.activeCreator.id || undefined;
+          try {
+            const res = await (window.safeApiFetch || window.apiFetch || fetch)(
+              this.getApiUrl('/api/creators/tracked-pins'),
+              {
+                method: 'DELETE',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  ...(compId ? { competitor_id: compId } : {}),
+                  username: handle,
+                  all_for_competitor: true
+                })
+              }
+            );
+            const data = await res.json().catch(() => ({}));
+            if (res.ok && data.success) {
+              this.activeCreatorTrackedPins = [];
+              this.activeCreatorTrackedPinsTotal = 0;
+              this.activeCreatorAllPins = this.activeCreatorAllPins.map(p => ({ ...p, is_tracked: false }));
+              this.showToast('Cleared all tracked daily pins.', 'info');
+            } else {
+              this.showToast(data.error || 'Could not clear tracked pins.', 'error');
+            }
+          } catch (e) {
+            this.showToast('Network error: ' + e.message, 'error');
+          }
+        }`;
+}

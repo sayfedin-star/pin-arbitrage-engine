@@ -138,6 +138,14 @@ export function getFoldersClientHelperMembers() {
           return (/^https?:\\/\\//i.test(s) || (s.startsWith('/') && !s.startsWith('//') && !s.startsWith('/\\\\'))) ? s : '#';
         },
 
+        safeImg(url) {
+          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.safeImageUrl === 'function') {
+            return window.PAE.safeImageUrl(url);
+          }
+          const safe = this.safeUrl(url);
+          return /^https?:[/][/]/i.test(safe) ? safe : '';
+        },
+
         safeColor(color, fallback = '#475569') {
           if (typeof window !== 'undefined' && window.PAEFormatters && typeof window.PAEFormatters.safeColor === 'function') {
             return window.PAEFormatters.safeColor(color, fallback);

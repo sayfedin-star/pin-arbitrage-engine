@@ -49,8 +49,19 @@ export function computePinStage(velocity, deltaSaves = 0, ageDays = null) {
 export async function listCompetitorAccountPins(sql, competitorIdOrUsername, {
   username = '',
   search = '',
+  q = '',
   board = '',
-  min_saves = 0,
+  board_id = '',
+  min_saves = '',
+  max_saves = '',
+  min_repins = '',
+  max_repins = '',
+  min_age_days = '',
+  max_age_days = '',
+  min_velocity = '',
+  min_velocity_24h = '',
+  link_filter = 'all',
+  link_state = '',
   sort = 'saves_desc',
   page = 1,
   limit = 50,
@@ -139,13 +150,29 @@ export async function listCompetitorAccountPins(sql, competitorIdOrUsername, {
     } catch (_) {}
   }
 
+  const parseOptNum = (v, { int = false, min = 0 } = {}) => {
+    if (v === null || v === undefined || String(v).trim() === '') return null;
+    const n = Number(v);
+    if (!Number.isFinite(n) || n < min) return null;
+    return int ? Math.floor(n) : n;
+  };
   const pNum = Math.max(1, parseInt(page, 10) || 1);
   const pLim = Math.max(1, Math.min(parseInt(limit, 10) || 50, 1000));
   const offset = (pNum - 1) * pLim;
-  const minSavesNum = Math.max(0, parseInt(min_saves, 10) || 0);
-  const cleanSearch = (search && typeof search === 'string' && search.trim()) ? escapeSqlWildcards(search.toLowerCase().trim()) : null;
+  const minSavesNum = parseOptNum(min_saves, { int: true, min: 0 });
+  const maxSavesNum = parseOptNum(max_saves, { int: true, min: 0 });
+  const minRepinsNum = parseOptNum(min_repins, { int: true, min: 0 });
+  const maxRepinsNum = parseOptNum(max_repins, { int: true, min: 0 });
+  const minAgeDaysNum = parseOptNum(min_age_days, { int: true, min: 0 });
+  const maxAgeDaysNum = parseOptNum(max_age_days, { int: true, min: 0 });
+  const minVelNum = parseOptNum(min_velocity !== '' && min_velocity != null ? min_velocity : min_velocity_24h, { min: 0 });
+  const rawLinkState = String(link_state || link_filter || 'all').trim().toLowerCase();
+  const activeLinkState = (rawLinkState === 'linked' || rawLinkState === 'has_link') ? 'linked' : (rawLinkState === 'linkless' ? 'linkless' : 'all');
+  const rawSearchStr = String(search || q || '').trim();
+  const cleanSearch = rawSearchStr ? escapeSqlWildcards(rawSearchStr.toLowerCase()) : null;
   const searchPattern = cleanSearch ? `%${cleanSearch}%` : null;
-  const boardPattern = (board && board.trim()) ? board.trim().toLowerCase() : null;
+  const cleanBoardId = (board_id && String(board_id).trim()) ? String(board_id).trim() : null;
+  const boardPattern = (board && String(board).trim()) ? String(board).trim().toLowerCase() : null;
   const rawSlug = boardPattern ? boardPattern.replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '') : null;
   const cleanBoardSlug = (rawSlug && rawSlug.length > 0) ? rawSlug : null;
   const stageFilter = (stage && typeof stage === 'string' && stage.trim()) ? stage.trim().toUpperCase() : null;
@@ -167,7 +194,7 @@ export async function listCompetitorAccountPins(sql, competitorIdOrUsername, {
           ump.board_name, ump.board_slug, ump.image_url, ump.save_count, ump.repin_count,
           ump.comment_count, ump.share_count, ump.daily_save_velocity, ump.delta_saves_24h,
           ump.delta_repins_24h, ump.dominant_color, ump.visual_annotations, ump.alt_text,
-          ump.created_at_pinterest, ump.first_discovered_at, ump.updated_at, ump.is_product,
+          ump.created_at_pinterest, ump.first_discovered_at, ump.updated_at, ump.is_product, ump.is_linkless,
           0 AS src_priority
         FROM competitor_board_pins cbp
         JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
@@ -175,12 +202,12 @@ export async function listCompetitorAccountPins(sql, competitorIdOrUsername, {
         WHERE cbp.competitor_id = ${numericId} AND ump.pin_id ~ '^[0-9]{10,30}$'
         UNION ALL
         SELECT
-          ${numericId}::int AS competitor_id, NULL::text AS board_id, ump.pin_id, NULL::text AS cb_board_name,
+          ${numericId}::int AS competitor_id, ump.board_id AS board_id, ump.pin_id, NULL::text AS cb_board_name,
           ump.title, ump.description, ump.clean_domain, ump.domain, ump.destination_url,
           ump.board_name, ump.board_slug, ump.image_url, ump.save_count, ump.repin_count,
           ump.comment_count, ump.share_count, ump.daily_save_velocity, ump.delta_saves_24h,
           ump.delta_repins_24h, ump.dominant_color, ump.visual_annotations, ump.alt_text,
-          ump.created_at_pinterest, ump.first_discovered_at, ump.updated_at, ump.is_product,
+          ump.created_at_pinterest, ump.first_discovered_at, ump.updated_at, ump.is_product, ump.is_linkless,
           1 AS src_priority
         FROM universal_master_pins ump
         WHERE ump.pin_id ~ '^[0-9]{10,30}$'
@@ -214,9 +241,10 @@ export async function listCompetitorAccountPins(sql, competitorIdOrUsername, {
         COALESCE(dp.repin_count, 0)::bigint AS repin_count,
         COALESCE(dp.comment_count, 0)::int AS comment_count,
         COALESCE(dp.share_count, 0)::bigint AS share_count,
-        COALESCE(dp.daily_save_velocity, 0)::numeric AS velocity,
+        dp.daily_save_velocity::numeric AS velocity,
         dp.delta_saves_24h::numeric AS delta_saves_24h,
         COALESCE(dp.delta_repins_24h, 0)::numeric AS delta_repins_24h,
+        COALESCE(dp.is_linkless, FALSE) AS is_linkless,
         COALESCE(NULLIF(dp.dominant_color, '#888888'), '#888888') AS dominant_color,
         COALESCE(CASE WHEN jsonb_typeof(dp.visual_annotations) = 'array' AND jsonb_array_length(dp.visual_annotations) > 0 THEN dp.visual_annotations ELSE NULL END, '[]'::jsonb) AS annotations,
         '{}'::jsonb AS reactions,
@@ -258,9 +286,10 @@ export async function listCompetitorAccountPins(sql, competitorIdOrUsername, {
         COALESCE(ump.repin_count, 0)::bigint AS repin_count,
         COALESCE(ump.comment_count, 0)::int AS comment_count,
         COALESCE(ump.share_count, 0)::bigint AS share_count,
-        COALESCE(ump.daily_save_velocity, 0)::numeric AS velocity,
+        ump.daily_save_velocity::numeric AS velocity,
         ump.delta_saves_24h::numeric AS delta_saves_24h,
         COALESCE(ump.delta_repins_24h, 0)::numeric AS delta_repins_24h,
+        COALESCE(ump.is_linkless, FALSE) AS is_linkless,
         COALESCE(NULLIF(ump.dominant_color, '#888888'), '#888888') AS dominant_color,
         COALESCE(CASE WHEN jsonb_typeof(ump.visual_annotations) = 'array' AND jsonb_array_length(ump.visual_annotations) > 0 THEN ump.visual_annotations ELSE NULL END, '[]'::jsonb) AS annotations,
         '{}'::jsonb AS reactions,
@@ -283,7 +312,7 @@ export async function listCompetitorAccountPins(sql, competitorIdOrUsername, {
     enriched AS (
       SELECT
         sp.*,
-        (sp.save_count >= 100 OR sp.velocity >= 3.5) AS is_qualified,
+        (sp.save_count >= 100 OR COALESCE(sp.velocity, 0) >= 3.5) AS is_qualified,
         (ksp.rank_position IS NOT NULL OR ksp.last_known_rank IS NOT NULL) AS is_ranked,
         ((ksp.rank_position IS NOT NULL OR ksp.last_known_rank IS NOT NULL) AND ksp.is_displaced = FALSE) AS is_active_serp,
         ((ksp.rank_position IS NOT NULL OR ksp.last_known_rank IS NOT NULL) AND ksp.is_displaced = TRUE) AS is_vault_serp,
@@ -311,26 +340,34 @@ export async function listCompetitorAccountPins(sql, competitorIdOrUsername, {
     SELECT *, COUNT(*) OVER()::int AS full_count
     FROM enriched e
     WHERE (${ranked_only} = FALSE OR e.is_ranked = TRUE)
-      AND (${minSavesNum} = 0 OR e.save_count >= ${minSavesNum})
-      AND (${searchPattern}::text IS NULL OR LOWER(e.title) LIKE ${searchPattern} ESCAPE '\\' OR LOWER(e.description) LIKE ${searchPattern} ESCAPE '\\' OR LOWER(e.curator_username) LIKE ${searchPattern} ESCAPE '\\')
-      AND (${cleanBoardSlug}::text IS NULL OR e.board_slug = ${cleanBoardSlug})
+      AND (${minSavesNum}::bigint IS NULL OR e.save_count >= ${minSavesNum}::bigint)
+      AND (${maxSavesNum}::bigint IS NULL OR e.save_count <= ${maxSavesNum}::bigint)
+      AND (${minRepinsNum}::bigint IS NULL OR e.repin_count >= ${minRepinsNum}::bigint)
+      AND (${maxRepinsNum}::bigint IS NULL OR e.repin_count <= ${maxRepinsNum}::bigint)
+      AND (${minAgeDaysNum}::int IS NULL OR (e.created_at_pinterest IS NOT NULL AND e.created_at_pinterest <= NOW() - make_interval(days => ${minAgeDaysNum}::int)))
+      AND (${maxAgeDaysNum}::int IS NULL OR (e.created_at_pinterest IS NOT NULL AND e.created_at_pinterest >= NOW() - make_interval(days => ${maxAgeDaysNum}::int)))
+      AND (${minVelNum}::double precision IS NULL OR COALESCE(e.delta_saves_24h, e.velocity, 0) >= ${minVelNum}::double precision)
+      AND (${activeLinkState} = 'all' OR (${activeLinkState} = 'linked' AND e.is_linkless = FALSE AND e.destination_url <> '') OR (${activeLinkState} = 'linkless' AND (e.is_linkless = TRUE OR e.destination_url = '')))
+      AND (${searchPattern}::text IS NULL OR LOWER(e.title) LIKE ${searchPattern} ESCAPE '\\' OR LOWER(e.description) LIKE ${searchPattern} ESCAPE '\\' OR LOWER(e.curator_username) LIKE ${searchPattern} ESCAPE '\\' OR LOWER(e.link_domain) LIKE ${searchPattern} ESCAPE '\\' OR LOWER(e.board_name) LIKE ${searchPattern} ESCAPE '\\')
+      AND (${cleanBoardId}::text IS NULL OR e.board_id = ${cleanBoardId})
+      AND (${boardPattern}::text IS NULL OR LOWER(TRIM(e.board_name)) = ${boardPattern} OR (${cleanBoardSlug}::text IS NOT NULL AND e.board_slug = ${cleanBoardSlug}))
       AND (${qualified_only} = FALSE OR e.is_qualified = TRUE)
-      AND (${isHighVelocity} = FALSE OR e.velocity >= 10)
-      AND (${isChangedOnly} = FALSE OR e.velocity > 0)
+      AND (${isHighVelocity} = FALSE OR COALESCE(e.velocity, 0) >= 10)
+      AND (${isChangedOnly} = FALSE OR COALESCE(e.velocity, 0) > 0)
       AND (
         ${stageFilter}::text IS NULL OR
-        (${stageFilter} = 'DORMANT' AND e.velocity < 0.5) OR
-        (${stageFilter} = 'COOLING' AND e.velocity >= 0.5 AND e.velocity < 2.0 AND (COALESCE(e.created_at_pinterest, e.first_seen_at) < NOW() - INTERVAL '14 days' OR COALESCE(e.created_at_pinterest, e.first_seen_at) IS NULL)) OR
-        (${stageFilter} = 'NEW' AND e.velocity >= 0.5 AND COALESCE(e.created_at_pinterest, e.first_seen_at) >= NOW() - INTERVAL '14 days') OR
-        (${stageFilter} = 'GROWING' AND e.velocity >= 10.0 AND (COALESCE(e.created_at_pinterest, e.first_seen_at) < NOW() - INTERVAL '14 days' OR COALESCE(e.created_at_pinterest, e.first_seen_at) IS NULL)) OR
-        (${stageFilter} = 'MATURE' AND e.velocity >= 2.0 AND e.velocity < 10.0 AND (COALESCE(e.created_at_pinterest, e.first_seen_at) < NOW() - INTERVAL '14 days' OR COALESCE(e.created_at_pinterest, e.first_seen_at) IS NULL))
+        (${stageFilter} = 'DORMANT' AND COALESCE(e.velocity, 0) < 0.5) OR
+        (${stageFilter} = 'COOLING' AND COALESCE(e.velocity, 0) >= 0.5 AND COALESCE(e.velocity, 0) < 2.0 AND (COALESCE(e.created_at_pinterest, e.first_seen_at) < NOW() - INTERVAL '14 days' OR COALESCE(e.created_at_pinterest, e.first_seen_at) IS NULL)) OR
+        (${stageFilter} = 'NEW' AND COALESCE(e.velocity, 0) >= 0.5 AND COALESCE(e.created_at_pinterest, e.first_seen_at) >= NOW() - INTERVAL '14 days') OR
+        (${stageFilter} = 'GROWING' AND COALESCE(e.velocity, 0) >= 10.0 AND (COALESCE(e.created_at_pinterest, e.first_seen_at) < NOW() - INTERVAL '14 days' OR COALESCE(e.created_at_pinterest, e.first_seen_at) IS NULL)) OR
+        (${stageFilter} = 'MATURE' AND COALESCE(e.velocity, 0) >= 2.0 AND COALESCE(e.velocity, 0) < 10.0 AND (COALESCE(e.created_at_pinterest, e.first_seen_at) < NOW() - INTERVAL '14 days' OR COALESCE(e.created_at_pinterest, e.first_seen_at) IS NULL))
       )
       AND (${product_only} = FALSE OR e.is_product = TRUE)
       AND (${articles_only} = FALSE OR e.is_product = FALSE)
     ORDER BY
       CASE WHEN ${sort} = 'saves_desc' THEN e.save_count END DESC NULLS LAST,
       CASE WHEN ${sort} = 'repins_desc' THEN e.repin_count END DESC NULLS LAST,
-      CASE WHEN ${sort} = 'velocity' OR ${sort} = 'velocity_desc' THEN e.velocity END DESC NULLS LAST,
+      CASE WHEN ${sort} = 'velocity' OR ${sort} = 'velocity_desc' THEN COALESCE(e.delta_saves_24h, e.velocity) END DESC NULLS LAST,
       CASE WHEN ${sort} = 'comments' OR ${sort} = 'comments_desc' THEN e.comment_count END DESC NULLS LAST,
       CASE WHEN ${sort} = 'newest' OR ${sort} = 'created_desc' THEN e.created_at_pinterest END DESC NULLS LAST,
       CASE WHEN ${sort} = 'oldest' OR ${sort} = 'created_asc' THEN e.created_at_pinterest END ASC NULLS LAST,
@@ -364,7 +401,8 @@ export async function listCompetitorAccountPins(sql, competitorIdOrUsername, {
 
   return {
     pins: rows.map((r) => {
-      const velocity = Number(r.velocity || 0);
+      const rawVel = (r.velocity !== null && r.velocity !== undefined && r.velocity !== '') ? Number(r.velocity) : NaN;
+      const velocityVal = Number.isFinite(rawVel) ? Number(rawVel.toFixed(1)) : null;
       const rawCreatedDate = r.created_at_pinterest || r.first_seen_at || null;
       const parsedMs = rawCreatedDate ? Date.parse(String(rawCreatedDate)) : NaN;
       const ageDays = Number.isFinite(parsedMs) ? Math.max(1, Math.round((now - parsedMs) / 86_400_000)) : null;
@@ -387,11 +425,13 @@ export async function listCompetitorAccountPins(sql, competitorIdOrUsername, {
         repins: Number(r.repin_count || 0),
         comments: Number(r.comment_count || 0),
         share_count: Number(r.share_count || 0),
-        velocity: Number(velocity.toFixed(1)),
+        velocity: velocityVal,
+        daily_save_velocity: velocityVal,
         delta_saves_24h: deltaSaves24hVal,
         delta_repins_24h: Number(r.delta_repins_24h || 0),
         age_days: ageDays,
-        stage: computePinStage(velocity, deltaSaves24hVal ?? 0, ageDays),
+        stage: computePinStage(velocityVal ?? 0, deltaSaves24hVal ?? 0, ageDays),
+        is_linkless: Boolean(r.is_linkless),
         is_product: Boolean(r.is_product),
         is_qualified: Boolean(r.is_qualified),
         is_ranked: Boolean(r.is_ranked),

@@ -70,9 +70,9 @@ export function resolveKeywordUrl(row) {
  */
 export function resolveCreatorUrl(username) {
   const clean = String(username || '').replace(/^@+/, '').trim();
-  if (!clean) return '/accounts';
+  if (!clean) return '/creators';
   if (RESERVED_KEYWORD_SLUGS.has(clean.toLowerCase())) {
-    return `/accounts?creator=${encodeURIComponent(clean)}`;
+    return `/creators/@${encodeURIComponent(clean)}`;
   }
   return `/${encodeURIComponent(clean)}`;
 }
@@ -341,7 +341,7 @@ export async function searchMultiEntityAutocomplete(sql, {
     color: r.color || '#6366f1',
     icon: r.icon || 'folder',
     keyword_count: Number(r.keyword_count || 0),
-    url: `/folders/${encodeURIComponent(String(r.id))}`
+    url: `/campaigns/${encodeURIComponent(String(r.id))}`
   }));
 
   const domains = (domRows || []).map((r) => ({

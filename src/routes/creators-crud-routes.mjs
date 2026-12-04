@@ -1,7 +1,7 @@
 /**
  * src/routes/creators-crud-routes.mjs
- * Native Fastify Route Plugin for Creator Hub CRUD, Status, Snapshots & thin SSOT `/api/creators/rules`.
- * Retired: `/api/creators/settings`, `POST /api/creators/rules`, `POST /api/creators/re-evaluate`.
+ * Native Fastify Route Plugin for Creator Hub CRUD, Status & Snapshots.
+ * Retired: `/api/creators/settings`, `/api/creators/rules`, `POST /api/creators/re-evaluate`.
  */
 
 import {
@@ -16,10 +16,9 @@ import {
 import { escapeSqlWildcards } from '../utils.mjs';
 import {
   normalizePinterestUsername,
-  RESERVED_PINTEREST_PATHS,
-  resolveQualificationRules
+  RESERVED_PINTEREST_PATHS
 } from '../domain/normalizers.mjs';
-import { DEFAULT_WORKSPACE_ID, getWorkspaceSettings } from '../modules/workspaces/context.mjs';
+import { DEFAULT_WORKSPACE_ID } from '../modules/workspaces/context.mjs';
 import { jsonResponse, clampLimit, buildCanonicalCacheKey, getCachedOrFetch } from '../http/security-and-response.mjs';
 import {
   checkCreatorOwnership,
@@ -69,21 +68,7 @@ function buildScopedCreatorsOverview(overviewRow, pagedCompetitors) {
 }
 
 export async function creatorsCrudRoutesPlugin(app) {
-  // 1. GET /api/creators/rules (thin <= 15 LOC SSOT compatibility delegate reading workspace_settings)
-  app.get('/api/creators/rules', async (request) => {
-    const { sql, workspaceId } = request.paeApi;
-    try {
-      const settings = await getWorkspaceSettings(sql, workspaceId);
-      const rules = { ...resolveQualificationRules(settings), ...settings };
-      return jsonResponse({ success: true, workspace_id: settings.workspace_id, rules });
-    } catch (err) {
-      return jsonResponse({
-        success: false, error: 'DB_UNAVAILABLE', degraded: true, message: err?.message || 'Workspace settings unavailable'
-      }, 503, 0, { 'Retry-After': '3' });
-    }
-  });
-
-  // 2. POST /api/creators/status
+  // 1. POST /api/creators/status
   app.post('/api/creators/status', async (request) => {
     const { sql, workspaceId, searchParams } = request.paeApi;
     const body = await request.json().catch(() => ({}));

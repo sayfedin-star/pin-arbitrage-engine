@@ -430,12 +430,12 @@ export async function listCreatorTrackedPins(
     board_name: row.board_name ? decodeHtmlEntities(row.board_name) : null,
     image_url: sanitizeTrackedImageUrl(row.image_url),
     destination_url: sanitizeTrackedDestUrl(row.destination_url),
-    save_count: row.save_count !== null && row.save_count !== undefined ? Number(row.save_count) : null,
-    repin_count: row.repin_count !== null && row.repin_count !== undefined ? Number(row.repin_count) : null,
-    daily_save_velocity: Number(row.daily_save_velocity || 0),
-    delta_saves_24h: Number(row.delta_saves_24h || 0),
-    delta_repins_24h: Number(row.delta_repins_24h || 0),
-    gains_7d: Number(row.gains_7d || 0)
+    save_count: row.save_count !== null && row.save_count !== undefined && row.save_count !== '' && Number.isFinite(Number(row.save_count)) ? Number(row.save_count) : null,
+    repin_count: row.repin_count !== null && row.repin_count !== undefined && row.repin_count !== '' && Number.isFinite(Number(row.repin_count)) ? Number(row.repin_count) : null,
+    daily_save_velocity: row.daily_save_velocity !== null && row.daily_save_velocity !== undefined && row.daily_save_velocity !== '' && Number.isFinite(Number(row.daily_save_velocity)) ? Number(row.daily_save_velocity) : null,
+    delta_saves_24h: row.delta_saves_24h !== null && row.delta_saves_24h !== undefined && row.delta_saves_24h !== '' && Number.isFinite(Number(row.delta_saves_24h)) ? Number(row.delta_saves_24h) : null,
+    delta_repins_24h: row.delta_repins_24h !== null && row.delta_repins_24h !== undefined && row.delta_repins_24h !== '' && Number.isFinite(Number(row.delta_repins_24h)) ? Number(row.delta_repins_24h) : null,
+    gains_7d: row.gains_7d !== null && row.gains_7d !== undefined && row.gains_7d !== '' && Number.isFinite(Number(row.gains_7d)) ? Number(row.gains_7d) : null
   }));
 
   return {

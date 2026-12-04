@@ -96,6 +96,8 @@ export async function listWatchlist(sql, { workspaceId = DEFAULT_WORKSPACE_ID, e
         cp.profile_views AS creator_profile_views,
         cp.total_pins AS creator_total_pins,
         cp.total_boards AS creator_total_boards,
+        cp.delta_reach_24h AS creator_delta_reach_24h,
+        cp.delta_views_24h AS creator_delta_views_24h,
         ump.title AS pin_title,
         ump.image_url AS pin_image_url,
         ump.save_count AS pin_save_count,
@@ -239,6 +241,12 @@ export async function listWatchlist(sql, { workspaceId = DEFAULT_WORKSPACE_ID, e
     const deltaRepins24h = r.pin_delta_repins_24h !== null && r.pin_delta_repins_24h !== undefined && r.pin_delta_repins_24h !== ''
       ? Number(r.pin_delta_repins_24h)
       : null;
+    const creatorDeltaReach24h = r.creator_delta_reach_24h !== null && r.creator_delta_reach_24h !== undefined && r.creator_delta_reach_24h !== ''
+      ? Number(r.creator_delta_reach_24h)
+      : null;
+    const creatorDeltaViews24h = r.creator_delta_views_24h !== null && r.creator_delta_views_24h !== undefined && r.creator_delta_views_24h !== ''
+      ? Number(r.creator_delta_views_24h)
+      : null;
     return {
       ...r,
       id: Number(r.id),
@@ -252,6 +260,8 @@ export async function listWatchlist(sql, { workspaceId = DEFAULT_WORKSPACE_ID, e
       next_sweep_at: r.next_sweep_at || null,
       creator_display_name: decodedCreatorName,
       creator_avatar_url: cleanCreatorAvatar,
+      creator_delta_reach_24h: Number.isFinite(creatorDeltaReach24h) ? creatorDeltaReach24h : null,
+      creator_delta_views_24h: Number.isFinite(creatorDeltaViews24h) ? creatorDeltaViews24h : null,
       display_label: decodedCreatorName || decodedTitle || r.entity_key,
       is_active: !isPaused,
       added_at: r.created_at || null,

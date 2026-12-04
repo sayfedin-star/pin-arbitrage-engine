@@ -23,6 +23,9 @@ import {
 } from './helpers/ui-shells-ssr-http-tests.mjs';
 import { runPhase4BBehavioralAndAlpineAudits } from './helpers/phase4b-ui-behavioral-tests.mjs';
 import { runPhase4BContractRegressions } from './helpers/phase4b-contract-regressions.mjs';
+import { runPhase4CBundleAndSsrHygieneAudits } from './helpers/phase4c-bundle-hygiene-audit.mjs';
+import { runPhase4CDashboardBehavioralTests } from './helpers/phase4c-dashboard-behavioral-tests.mjs';
+import { runPhase4CStudiosBehavioralTests } from './helpers/phase4c-studios-behavioral-tests.mjs';
 
 describe('09. Global 24h Pulse Service, Normalizers, Byte Budget & Pin Blueprint', () => {
   it('surfaces all 25 surging campaign_tracked_pins, marks degraded on tracked error, scopes cache eviction, rejects bad folder_id, and preserves is_hydrated + lowercase organic KPIs', async () => {
@@ -51,5 +54,11 @@ describe('09. Real Alpine VM Runtime & DOM-Binding Audits Across PAE Shell and A
   it('audits Phase 4B Alpine mount/Escape/handler bindings, V5 HTML hygiene, shared shell L0 parity, Modular Keyword Intake, Campaign Newborn Inbox, Discovery Studio, and Centralized /settings SSOT', async () => {
     await runPhase4BBehavioralAndAlpineAudits();
     await runPhase4BContractRegressions();
+  });
+
+  it('audits Phase 4C 10-bundle + PAE_SHELL AST hygiene (0 dup keys, 0 eaten regexes, 0 x-html/bg-black/Inter/emojis), Calm Creators Radar, Account Studio Power Filter, Watchlist, Domains, Pin Dossier, Radar, and Sidebar activeNav', async () => {
+    runPhase4CBundleAndSsrHygieneAudits();
+    await runPhase4CDashboardBehavioralTests();
+    await runPhase4CStudiosBehavioralTests();
   });
 });

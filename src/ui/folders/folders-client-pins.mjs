@@ -75,10 +75,12 @@ export function getFoldersClientPinsMembers() {
           if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.formatVelocity === 'function') {
             return window.PAE.formatVelocity(val);
           }
-          if (val === null || val === undefined || val === '') return '—';
+          if (val === null || val === undefined || (typeof val === 'string' && val.trim() === '')) return '—';
           const n = Number(val);
           if (!Number.isFinite(n)) return '—';
-          return (n > 0 ? '+' : '') + this.formatNumber(n) + '/d';
+          const absRounded = Math.round(Math.abs(n));
+          if (absRounded === 0) return '0/d';
+          return (n > 0 ? '+' : '-') + this.formatNumber(absRounded) + '/d';
         },
 
         formatPinWindowPrimary(sp) {
@@ -446,7 +448,7 @@ export function getFoldersClientPinsMembers() {
           const blueprint = [
             'PIN BLUEPRINT',
             'Pin: ' + title + ' (#' + sp.pin_id + ')',
-            'Saves: ' + this.formatNumber(sp.save_count) + ' | Velocity: ' + (vel == null ? '—' : ('+' + vel + '/d')),
+            'Saves: ' + this.formatNumber(sp.save_count) + ' | Velocity: ' + this.formatVelocityPill(vel),
             'Keywords: ' + (kws.join(', ') || 'Campaign Discovery'),
             'Visual Tags: ' + (tags.join(', ') || 'None')
           ].join('\\n');

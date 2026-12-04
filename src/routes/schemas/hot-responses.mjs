@@ -146,6 +146,8 @@ export const WATCHLIST_GET_200_SCHEMA = {
           notes: { type: ['string', 'null'] },
           added_from_folder_id: { type: ['integer', 'null'] },
           creator_display_name: { type: ['string', 'null'] },
+          creator_delta_reach_24h: { type: ['number', 'null'] },
+          creator_delta_views_24h: { type: ['number', 'null'] },
           pin_title: { type: ['string', 'null'] },
           display_label: { type: ['string', 'null'] },
           is_active: { type: ['boolean', 'null'] },

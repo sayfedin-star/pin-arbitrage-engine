@@ -8,6 +8,7 @@ import { DEFAULT_WORKSPACE_ID, resolveActivePinterestCookie } from '../modules/w
 import { normalizeFolderMetadata } from '../modules/keywords/folders-crossover-helpers.mjs';
 import { invalidateFolderCache, invalidateGlobalPulseCache } from '../lib/cache-registry.mjs';
 import {
+  clampLimit,
   guardDirectModeCircuitBreaker,
   invalidateEdgeCache,
   jsonResponse
@@ -300,6 +301,36 @@ export async function handleDispatchCreatorCrawl(request) {
     message: `${modeLabel} dispatched successfully on GitHub Actions for ${successCount} creator(s)!`,
     results
   }, successCount > 0 ? 200 : 500);
+}
+
+export function parseCreatorAllPinsQueryParams(searchParams, { workspaceId, idOrUser, username }) {
+  return {
+    workspace_id: workspaceId,
+    idOrUser,
+    username,
+    search: searchParams.get('search') || searchParams.get('q') || '',
+    board: searchParams.get('board') || searchParams.get('board_name') || searchParams.get('slug') || '',
+    board_id: searchParams.get('board_id') || '',
+    min_saves: searchParams.get('min_saves') ?? '',
+    max_saves: searchParams.get('max_saves') ?? '',
+    min_repins: searchParams.get('min_repins') ?? '',
+    max_repins: searchParams.get('max_repins') ?? '',
+    min_age_days: searchParams.get('min_age_days') ?? '',
+    max_age_days: searchParams.get('max_age_days') ?? '',
+    min_velocity: searchParams.get('min_velocity') ?? searchParams.get('min_velocity_24h') ?? '',
+    link_filter: searchParams.get('link_filter') || searchParams.get('link_state') || 'all',
+    sort: searchParams.get('sort') || 'saves_desc',
+    page: Number(searchParams.get('page') || 1),
+    limit: clampLimit(searchParams.get('limit'), 50, 1000),
+    qualified_only: searchParams.get('qualified_only') === 'true',
+    product_only: searchParams.get('product_only') === 'true',
+    articles_only: searchParams.get('articles_only') === 'true',
+    ranked_only: searchParams.get('ranked_only') === 'true',
+    stage: searchParams.get('stage') || '',
+    high_velocity: searchParams.get('high_velocity') === 'true',
+    changed_only: searchParams.get('changed_only') === 'true',
+    scope: searchParams.get('scope') || 'official'
+  };
 }
 
 export async function handleDispatchRelatedWorkflow(request) {

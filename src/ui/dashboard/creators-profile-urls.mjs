@@ -1,119 +1,142 @@
 /**
- * Creator Hub — View B Sub-View 3: Top Destination URLs Intelligence
+ * Account Studio — Tab 3: Conditional Website Links (`externalUrlsCount > 0`)
+ * Bound to `GET /api/creators/top-urls` and inline pin preview `GET /api/creators/top-urls/pins`.
  */
 export function renderCreatorsProfileUrls() {
-  return `          <!-- ======================================================== -->
-          <!-- SUB-VIEW: TOP DESTINATION URLS STRATEGY                   -->
-          <!-- ======================================================== -->
-          <div x-show="activeCreatorTab === 'top_urls'" class="space-y-5">
-            <!-- Header & Filter Bar -->
-            <div class="rounded-2xl border border-slate-200/90 dark:border-[#27272A] bg-white dark:bg-[#18181B] p-5 shadow-xs flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+  return `          <!-- TAB 3: CONDITIONAL WEBSITE LINKS -->
+          <div x-show="activeCreatorTab === 'top_urls' && externalUrlsCount > 0" class="space-y-4">
+
+            <!-- Toolbar -->
+            <div class="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
               <div>
-                <div class="flex items-center gap-2">
-                  <span class="flex h-7 w-7 items-center justify-center rounded-lg bg-emerald-500/10 text-emerald-500 font-bold text-sm"><i data-lucide="link" class="w-4 h-4"></i></span>
-                  <h3 class="text-base font-extrabold text-slate-900 dark:text-white">Top Destination URLs Intelligence</h3>
-                </div>
-                <p class="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                  Aggregated performance per normalized article slug. Discovers high-traffic articles and the volume of pins driving them.
-                </p>
+                <h2 class="text-sm font-semibold text-slate-900 dark:text-slate-100">Website Links Intelligence</h2>
+                <p class="text-xs text-slate-500 dark:text-slate-400">Aggregated external article performance, ranked keywords, and inline driving pins.</p>
               </div>
 
-              <!-- Search & Filter Controls -->
-              <div class="flex items-center gap-3 flex-wrap">
-                <!-- Ecosystem vs Official Scope Toggle -->
-                <div class="flex items-center bg-slate-100 dark:bg-slate-900 p-0.5 rounded-xl border border-slate-200 dark:border-[#27272A]">
-                  <button @click="creatorTopUrlScope = 'ecosystem'; creatorTopUrlsPage = 1; fetchCreatorTopUrls()" class="rounded-lg px-2.5 py-1 text-xs font-bold transition cursor-pointer inline-flex items-center gap-1" :class="creatorTopUrlScope === 'ecosystem' ? 'bg-violet-600 text-white shadow-2xs' : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'" title="All URLs discovered across official pins and third-party curator pins for this domain"><i data-lucide="globe" class="w-3.5 h-3.5 shrink-0"></i><span>Full Domain URLs</span></button>
-                  <button @click="creatorTopUrlScope = 'official'; creatorTopUrlsPage = 1; fetchCreatorTopUrls()" class="rounded-lg px-2.5 py-1 text-xs font-bold transition cursor-pointer inline-flex items-center gap-1" :class="creatorTopUrlScope === 'official' ? 'bg-white dark:bg-[#121215] text-slate-900 dark:text-white shadow-2xs' : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'" title="Only URLs from pins directly on this account's boards linking to primary domain"><i data-lucide="user" class="w-3.5 h-3.5 shrink-0"></i><span>Official Only</span></button>
-                  <button @click="creatorTopUrlScope = 'curators'; creatorTopUrlsPage = 1; fetchCreatorTopUrls()" class="rounded-lg px-2.5 py-1 text-xs font-bold transition cursor-pointer inline-flex items-center gap-1" :class="creatorTopUrlScope === 'curators' ? 'bg-fuchsia-600 text-white shadow-2xs' : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'" title="URLs amplified by community curators"><i data-lucide="handshake" class="w-3.5 h-3.5 shrink-0"></i><span>Curators</span></button>
-                  <button @click="creatorTopUrlScope = 'external'; creatorTopUrlsPage = 1; fetchCreatorTopUrls()" class="rounded-lg px-2.5 py-1 text-xs font-bold transition cursor-pointer inline-flex items-center gap-1" :class="creatorTopUrlScope === 'external' ? 'bg-amber-600 text-white shadow-2xs' : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'" title="Third-party domain URLs repinned onto this account's boards"><i data-lucide="pin" class="w-3.5 h-3.5 shrink-0"></i><span>External Repins</span></button>
-                </div>
-
-                <!-- Filter Type Segmented Control -->
-                <div class="flex items-center bg-slate-100 dark:bg-slate-900 p-0.5 rounded-xl border border-slate-200 dark:border-[#27272A]">
-                  <button @click="creatorTopUrlFilterType = 'all'; creatorTopUrlsPage = 1; fetchCreatorTopUrls()" class="rounded-lg px-2.5 py-1 text-xs font-bold transition cursor-pointer" :class="creatorTopUrlFilterType === 'all' ? 'bg-white dark:bg-[#121215] text-slate-900 dark:text-white shadow-2xs' : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'">All</button>
-                  <button @click="creatorTopUrlFilterType = 'articles_only'; creatorTopUrlsPage = 1; fetchCreatorTopUrls()" class="rounded-lg px-2.5 py-1 text-xs font-bold transition cursor-pointer" :class="creatorTopUrlFilterType === 'articles_only' ? 'bg-white dark:bg-[#121215] text-emerald-600 dark:text-emerald-400 shadow-2xs' : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'">Articles Only</button>
-                  <button @click="creatorTopUrlFilterType = 'products_only'; creatorTopUrlsPage = 1; fetchCreatorTopUrls()" class="rounded-lg px-2.5 py-1 text-xs font-bold transition cursor-pointer" :class="creatorTopUrlFilterType === 'products_only' ? 'bg-white dark:bg-[#121215] text-purple-600 dark:text-purple-400 shadow-2xs' : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'">Products Only</button>
-                  <button @click="creatorTopUrlFilterType = 'affiliate_only'; creatorTopUrlsPage = 1; fetchCreatorTopUrls()" class="rounded-lg px-2.5 py-1 text-xs font-bold transition cursor-pointer inline-flex items-center gap-1" :class="creatorTopUrlFilterType === 'affiliate_only' ? 'bg-white dark:bg-[#121215] text-amber-600 dark:text-amber-400 shadow-2xs' : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'"><i data-lucide="shopping-cart" class="w-3.5 h-3.5 shrink-0"></i><span>Affiliate &amp; Marketplaces</span></button>
-                </div>
-
-                <!-- Search Input -->
+              <div class="flex flex-wrap items-center gap-2">
                 <div class="relative">
-                  <input type="text" x-model="creatorTopUrlSearch" @keyup.enter="creatorTopUrlsPage = 1; fetchCreatorTopUrls()" placeholder="Search article slug..." class="h-9 w-48 sm:w-60 rounded-xl border border-slate-200 dark:border-[#27272A] bg-slate-50 dark:bg-[#121215] px-3 pl-8 text-xs text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-1 focus:ring-emerald-500" />
-                  <i data-lucide="search" class="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5"></i>
+                  <i data-lucide="search" class="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true"></i>
+                  <input type="text" x-model="creatorTopUrlSearch"
+                         @keyup.enter="creatorTopUrlsPage = 1; fetchCreatorTopUrls()"
+                         aria-label="Search destination URLs"
+                         placeholder="Search article slug or domain..."
+                         class="h-9 w-52 sm:w-60 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 pl-8 pr-3 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-slate-500" />
                 </div>
 
-                <!-- Sort Dropdown -->
-                <select x-model="creatorTopUrlSort" @change="creatorTopUrlsPage = 1; fetchCreatorTopUrls()" class="h-9 rounded-xl border border-slate-200 dark:border-[#27272A] bg-slate-50 dark:bg-[#121215] px-2.5 text-xs font-semibold text-slate-700 dark:text-slate-300">
+                <select x-model="creatorTopUrlSort" @change="creatorTopUrlsPage = 1; fetchCreatorTopUrls()" aria-label="Sort website links"
+                        class="h-9 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 px-3 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer">
                   <option value="saves_desc">Highest Saves</option>
                   <option value="pins_desc">Most Pins</option>
-                  <option value="avg_saves_desc">Highest Avg Saves/Pin</option>
                   <option value="repins_desc">Highest Repins</option>
                   <option value="newest">Most Recent Pin</option>
                 </select>
 
-                <button @click="fetchCreatorTopUrls()" class="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 text-xs font-semibold text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/20 transition cursor-pointer">
-                  <i data-lucide="refresh-cw" class="w-3.5 h-3.5" :class="isLoadingTopUrls ? 'animate-spin' : ''"></i>
+                <button type="button" @click="fetchCreatorTopUrls()"
+                        class="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 px-3 text-xs font-semibold text-slate-700 dark:text-slate-300 transition cursor-pointer">
+                  <i data-lucide="refresh-cw" class="w-3.5 h-3.5" :class="isLoadingTopUrls ? 'animate-spin' : ''" aria-hidden="true"></i>
                   <span>Refresh</span>
                 </button>
               </div>
             </div>
 
-            <!-- Table Card -->
-            <div class="rounded-2xl border border-slate-200/90 dark:border-[#27272A] bg-white dark:bg-[#18181B] shadow-xs overflow-hidden">
-              <div class="overflow-x-auto">
-                <table class="w-full text-left text-xs text-slate-600 dark:text-slate-400">
-                  <thead class="bg-slate-50 dark:bg-slate-900/60 text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-[#27272A]">
+            <!-- URLs Table -->
+            <div class="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
+              <div x-show="isLoadingTopUrls" class="py-12 text-center text-xs text-slate-500 dark:text-slate-400 font-mono">Loading website links...</div>
+
+              <div x-show="!isLoadingTopUrls && activeCreatorTopUrls.length > 0" class="overflow-x-auto">
+                <table class="w-full text-left text-xs">
+                  <thead class="bg-slate-50 dark:bg-slate-950/60 border-b border-slate-200 dark:border-slate-800 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                     <tr>
-                      <th class="py-3 px-4">Article / Destination Slug</th>
-                      <th class="py-3 px-3">Type</th>
-                      <th class="py-3 px-3 text-right">Pins Driving URL</th>
+                      <th class="py-3 px-4">URL / Article</th>
+                      <th class="py-3 px-3 text-right">Pins</th>
                       <th class="py-3 px-3 text-right">Total Saves</th>
-                      <th class="py-3 px-3 text-right">Avg Saves / Pin</th>
-                      <th class="py-3 px-3 text-right">Repins</th>
-                      <th class="py-3 px-3">First Seen</th>
-                      <th class="py-3 px-3">Last Pin</th>
-                      <th class="py-3 px-3 text-center">Action</th>
+                      <th class="py-3 px-3 text-right">Total Repins</th>
+                      <th class="py-3 px-3 text-right">24h Velocity</th>
+                      <th class="py-3 px-3">Ranked Keywords</th>
+                      <th class="py-3 px-3 text-right">Pin Age Span</th>
+                      <th class="py-3 px-4 text-right">Actions</th>
                     </tr>
                   </thead>
-                  <tbody class="divide-y divide-slate-100 dark:divide-slate-800/60 font-sans">
-                    <template x-for="item in activeCreatorTopUrls" :key="item.clean_slug">
-                      <tr class="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition">
-                        <!-- Slug -->
-                        <td class="py-3 px-4">
-                          <div class="flex items-center gap-2">
-                            <span class="font-bold text-slate-900 dark:text-white text-xs truncate max-w-md" :title="item.clean_slug" x-text="item.clean_slug"></span>
-                            <span class="text-[10px] text-slate-400 font-mono tabular-nums" x-text="'(' + item.domain + ')'"></span>
+                  <tbody class="divide-y divide-slate-100 dark:divide-slate-800/80 font-mono tabular-nums">
+                    <template x-for="item in activeCreatorTopUrls" :key="(item.domain || '') + ':' + item.clean_slug">
+                      <tr class="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition">
+                        <!-- URL / Article + Domain Link -->
+                        <td class="py-3 px-4 font-sans max-w-sm">
+                          <div class="flex items-start gap-2">
+                            <button type="button" @click="toggleUrlPinsPreview(item)"
+                                    :aria-label="'Preview pins for ' + item.clean_slug"
+                                    class="mt-0.5 p-1 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800 transition cursor-pointer shrink-0">
+                              <i data-lucide="chevron-right" class="w-3 h-3 transition-transform" :class="expandedUrlSlug === item.clean_slug ? 'rotate-90' : ''" aria-hidden="true"></i>
+                            </button>
+                            <div class="min-w-0">
+                              <button type="button" @click="toggleUrlPinsPreview(item)"
+                                      class="font-semibold text-slate-900 dark:text-slate-100 hover:underline truncate max-w-[260px] block text-left cursor-pointer"
+                                      :title="item.sample_url || item.clean_slug"
+                                      x-text="item.clean_slug"></button>
+                              <div class="flex items-center gap-2 mt-0.5 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                                <template x-if="item.domain">
+                                  <a :href="'/domains/' + encodeURIComponent(item.domain)" class="hover:text-slate-900 dark:hover:text-slate-100 hover:underline" x-text="item.domain"></a>
+                                </template>
+                                <template x-if="item.sample_url">
+                                  <a :href="safeUrl(item.sample_url)" target="_blank" rel="noopener noreferrer" aria-label="Open article URL" class="hover:text-slate-900 dark:hover:text-slate-100 inline-flex items-center">
+                                    <i data-lucide="external-link" class="w-3 h-3" aria-hidden="true"></i>
+                                  </a>
+                                </template>
+                              </div>
+                            </div>
                           </div>
                         </td>
-                        <!-- Type -->
-                        <td class="py-3 px-3">
-                          <template x-if="item.is_affiliate">
-                            <span class="inline-flex items-center gap-1 rounded-full bg-amber-500/10 px-2 py-0.5 text-[10px] font-bold text-amber-600 dark:text-amber-400 border border-amber-500/20"><i data-lucide="shopping-cart" class="w-3 h-3 shrink-0"></i><span>Affiliate</span></span>
+
+                        <td class="py-3 px-3 text-right font-semibold text-slate-900 dark:text-slate-100" x-text="formatNumber(item.pin_count)"></td>
+                        <td class="py-3 px-3 text-right font-semibold text-slate-900 dark:text-slate-100" x-text="formatNumber(item.total_saves)"></td>
+                        <td class="py-3 px-3 text-right text-slate-700 dark:text-slate-300" x-text="formatNumber(item.total_repins)"></td>
+
+                        <td class="py-3 px-3 text-right">
+                          <template x-if="Number(item.velocity_24h || 0) > 0">
+                            <span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400"
+                                  x-text="formatVelocity(item.velocity_24h)"></span>
                           </template>
-                          <template x-if="!item.is_affiliate && item.is_product">
-                            <span class="inline-flex items-center gap-1 rounded-full bg-purple-500/10 px-2 py-0.5 text-[10px] font-bold text-purple-600 dark:text-purple-400 border border-purple-500/20"><i data-lucide="shopping-bag" class="w-3 h-3 shrink-0"></i><span>Product</span></span>
-                          </template>
-                          <template x-if="!item.is_affiliate && !item.is_product">
-                            <span class="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] font-bold text-emerald-600 dark:text-emerald-400 border border-emerald-500/20"><i data-lucide="newspaper" class="w-3 h-3 shrink-0"></i><span>Article</span></span>
+                          <template x-if="!(Number(item.velocity_24h || 0) > 0)">
+                            <span class="text-slate-500 dark:text-slate-400" x-text="formatVelocity(item.velocity_24h)"></span>
                           </template>
                         </td>
-                        <!-- Pins Count -->
-                        <td class="py-3 px-3 text-right font-mono tabular-nums font-bold text-slate-900 dark:text-white" x-text="formatNumber(item.pin_count)"></td>
-                        <!-- Total Saves -->
-                        <td class="py-3 px-3 text-right font-mono tabular-nums font-extrabold text-amber-600 dark:text-amber-400" x-text="formatNumber(item.total_saves)"></td>
-                        <!-- Avg Saves -->
-                        <td class="py-3 px-3 text-right font-mono tabular-nums font-bold text-indigo-600 dark:text-indigo-400" x-text="formatNumber(item.avg_saves)"></td>
-                        <!-- Repins -->
-                        <td class="py-3 px-3 text-right font-mono tabular-nums text-slate-500 dark:text-slate-400" x-text="formatNumber(item.total_repins)"></td>
-                        <!-- First Seen -->
-                        <td class="py-3 px-3 text-[11px] text-slate-400" x-text="item.first_pin_date ? item.first_pin_date.slice(0, 10) : '—'"></td>
-                        <!-- Last Pin -->
-                        <td class="py-3 px-3 text-[11px] text-slate-400 font-medium" x-text="item.last_pin_date ? item.last_pin_date.slice(0, 10) : '—'"></td>
-                        <!-- Open Link Button -->
-                        <td class="py-3 px-3 text-center">
-                          <a :href="safeUrl(item.sample_url)" target="_blank" rel="noopener noreferrer" class="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 dark:border-[#27272A] bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:text-emerald-500 transition" title="Open Article in New Tab">
-                            <i data-lucide="external-link" class="w-3.5 h-3.5"></i>
-                          </a>
+
+                        <!-- Ranked Keywords -->
+                        <td class="py-3 px-3 font-sans">
+                          <template x-if="Array.isArray(item.ranked_keywords) && item.ranked_keywords.length > 0">
+                            <div class="flex flex-wrap gap-1 max-w-[220px]">
+                              <template x-for="kw in item.ranked_keywords.slice(0, 3)" :key="kw.keyword">
+                                <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[10px] text-slate-700 dark:text-slate-300">
+                                  <span class="truncate max-w-[110px]" x-text="decodeText(kw.keyword)"></span>
+                                  <span class="font-mono tabular-nums text-slate-500 dark:text-slate-400" x-text="'#' + kw.rank_position"></span>
+                                </span>
+                              </template>
+                            </div>
+                          </template>
+                          <template x-if="!Array.isArray(item.ranked_keywords) || item.ranked_keywords.length === 0">
+                            <span class="text-slate-400 font-mono">—</span>
+                          </template>
+                        </td>
+
+                        <!-- Pin Age Span -->
+                        <td class="py-3 px-3 text-right text-slate-600 dark:text-slate-300"
+                            x-text="formatAgeDays(item.age_span_days)"></td>
+
+                        <!-- Actions: + Watchlist Domain + /domains/:domain -->
+                        <td class="py-3 px-4 text-right font-sans">
+                          <div class="inline-flex items-center justify-end gap-1.5">
+                            <button type="button" x-show="item.domain" @click="toggleDomainWatchlist(item)"
+                                    class="px-2.5 py-1 rounded-lg text-[11px] font-semibold transition cursor-pointer whitespace-nowrap"
+                                    :class="(item.is_domain_watchlisted || isDomainWatchlisted(item.domain))
+                                      ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
+                                      : 'border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'"
+                                    x-text="(item.is_domain_watchlisted || isDomainWatchlisted(item.domain)) ? '✓ Watchlisted' : '+ Watchlist Domain'"></button>
+                            <a x-show="item.domain" :href="'/domains/' + encodeURIComponent(item.domain || '')"
+                               class="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-semibold text-slate-700 dark:text-slate-300 transition whitespace-nowrap inline-flex items-center gap-1">
+                              <span>Domain</span>
+                              <i data-lucide="external-link" class="w-3 h-3" aria-hidden="true"></i>
+                            </a>
+                          </div>
                         </td>
                       </tr>
                     </template>
@@ -121,21 +144,65 @@ export function renderCreatorsProfileUrls() {
                 </table>
               </div>
 
-              <!-- Empty State -->
-              <template x-if="!isLoadingTopUrls && activeCreatorTopUrls.length === 0">
-                <div class="py-12 text-center text-slate-400">
-                  <i data-lucide="link" class="w-8 h-8 mx-auto mb-2 opacity-50"></i>
-                  <p class="text-xs font-semibold">No destination URLs found matching your criteria.</p>
+              <!-- Inline Pin Preview Drawer Panel (GET /api/creators/top-urls/pins) -->
+              <template x-if="expandedUrlSlug">
+                <div class="border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/70 p-4 space-y-3">
+                  <div class="flex items-center justify-between gap-2">
+                    <div class="text-xs font-semibold text-slate-900 dark:text-slate-100 font-mono truncate"
+                         x-text="'Driving Pins for ' + expandedUrlSlug + ' (' + expandedUrlPins.length + ')'"></div>
+                    <button type="button" @click="expandedUrlSlug = ''; expandedUrlPins = []"
+                            class="text-xs font-semibold text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer">
+                      Close Preview
+                    </button>
+                  </div>
+
+                  <div x-show="isLoadingUrlPins" class="py-6 text-center text-xs text-slate-500 font-mono">Loading driving pins...</div>
+
+                  <div x-show="!isLoadingUrlPins && expandedUrlPins.length === 0" class="py-4 text-xs text-slate-500">
+                    No pins returned for this destination URL.
+                  </div>
+
+                  <div x-show="!isLoadingUrlPins && expandedUrlPins.length > 0" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                    <template x-for="up in expandedUrlPins" :key="up.pin_id">
+                      <a :href="'/pin/' + encodeURIComponent(up.pin_id)" @click.prevent="openPinDossier(up)"
+                         class="flex items-center gap-3 p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-slate-400 dark:hover:border-slate-600 transition">
+                        <template x-if="safeImg(up.image_url)">
+                          <img :src="safeImg(up.image_url)" alt="" loading="lazy" class="w-11 h-14 rounded-lg object-cover border border-slate-200 dark:border-slate-800 shrink-0" onerror="if(window.handlePinImgError){window.handlePinImgError(this)}else{this.onerror=null}" />
+                        </template>
+                        <div class="min-w-0 flex-1 space-y-1">
+                          <div class="text-xs font-semibold text-slate-900 dark:text-slate-100 line-clamp-2" x-text="decodeText(up.title || ('Pin #' + up.pin_id))"></div>
+                          <div class="flex items-center gap-2 text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                            <span x-text="formatNumber(up.save_count) + ' saves'"></span>
+                            <span>·</span>
+                            <span x-text="formatNumber(up.repin_count) + ' repins'"></span>
+                            <template x-if="Number(up.velocity_24h || 0) > 0">
+                              <span class="px-1 rounded bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400 font-semibold" x-text="formatVelocity(up.velocity_24h)"></span>
+                            </template>
+                          </div>
+                        </div>
+                      </a>
+                    </template>
+                  </div>
                 </div>
               </template>
 
-              <!-- Pagination Bar -->
-              <div class="flex items-center justify-between p-4 border-t border-slate-200 dark:border-[#27272A] text-xs text-slate-500 dark:text-slate-400">
-                <span x-text="'Showing ' + activeCreatorTopUrls.length + ' of ' + formatNumber(creatorTopUrlsTotal) + ' unique URLs'"></span>
-                <div class="flex items-center gap-1.5">
-                  <button @click="if (creatorTopUrlsPage > 1) { creatorTopUrlsPage--; fetchCreatorTopUrls(); }" :disabled="creatorTopUrlsPage <= 1" class="h-8 px-3 rounded-lg border border-slate-200 dark:border-[#27272A] disabled:opacity-40 hover:bg-slate-50 dark:hover:bg-slate-800 font-semibold cursor-pointer">Previous</button>
-                  <span class="px-2 font-mono tabular-nums" x-text="creatorTopUrlsPage + ' / ' + creatorTopUrlsTotalPages"></span>
-                  <button @click="if (creatorTopUrlsPage < creatorTopUrlsTotalPages) { creatorTopUrlsPage++; fetchCreatorTopUrls(); }" :disabled="creatorTopUrlsPage >= creatorTopUrlsTotalPages" class="h-8 px-3 rounded-lg border border-slate-200 dark:border-[#27272A] disabled:opacity-40 hover:bg-slate-50 dark:hover:bg-slate-800 font-semibold cursor-pointer">Next</button>
+              <!-- Empty State -->
+              <template x-if="!isLoadingTopUrls && activeCreatorTopUrls.length === 0">
+                <div class="py-12 text-center text-slate-500 dark:text-slate-400 text-xs">
+                  No website links match your current search.
+                </div>
+              </template>
+
+              <!-- Pagination -->
+              <div x-show="creatorTopUrlsTotal > 0"
+                   class="flex items-center justify-between p-4 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 text-xs text-slate-500 dark:text-slate-400">
+                <span class="font-mono tabular-nums" x-text="'Showing ' + activeCreatorTopUrls.length + ' of ' + formatNumber(creatorTopUrlsTotal) + ' URLs'"></span>
+                <div class="flex items-center gap-2">
+                  <button type="button" @click="if (creatorTopUrlsPage > 1) { creatorTopUrlsPage--; fetchCreatorTopUrls(); }" :disabled="creatorTopUrlsPage <= 1"
+                          class="px-3 py-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 font-semibold disabled:opacity-40 cursor-pointer">Previous</button>
+                  <span class="font-mono tabular-nums text-slate-700 dark:text-slate-300" x-text="creatorTopUrlsPage + ' / ' + Math.max(1, creatorTopUrlsTotalPages)"></span>
+                  <button type="button" @click="if (creatorTopUrlsPage < creatorTopUrlsTotalPages) { creatorTopUrlsPage++; fetchCreatorTopUrls(); }" :disabled="creatorTopUrlsPage >= creatorTopUrlsTotalPages"
+                          class="px-3 py-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 font-semibold disabled:opacity-40 cursor-pointer">Next</button>
                 </div>
               </div>
             </div>

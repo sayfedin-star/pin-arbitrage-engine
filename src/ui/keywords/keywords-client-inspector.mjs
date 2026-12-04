@@ -242,10 +242,13 @@ export function getKeywordsClientInspectorMembers() {
           if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.formatVelocity === 'function') {
             return window.PAE.formatVelocity(val);
           }
-          if (val === null || val === undefined || val === '') return '—';
+          if (val === null || val === undefined || (typeof val === 'string' && val.trim() === '')) return '—';
           const n = Number(val);
           if (!Number.isFinite(n)) return '—';
-          return (n > 0 ? '+' : '') + n + '/d';
+          const abs = Math.abs(n);
+          const disp = Number.isInteger(n) ? Math.round(abs) : Number(abs.toFixed(1));
+          if (disp === 0) return '0/d';
+          return (n > 0 ? '+' : '-') + (Number.isInteger(n) ? String(disp) : disp.toFixed(1)) + '/d';
         },
 
         safeUrl(url) {

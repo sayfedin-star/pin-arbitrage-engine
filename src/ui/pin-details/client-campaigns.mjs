@@ -1,0 +1,211 @@
+/**
+ * Pin Details Client App — Campaign Membership & Related Pin Graph Seed Actions
+ * (`src/ui/pin-details/client-campaigns.mjs`)
+ */
+
+export function getPinDetailsClientCampaignsMembers() {
+  return `        async openV4CampaignModal() {
+          this.v4CampaignModalOpen = true;
+          if (!this.v4SelectedFolderId && this.originFolderId) {
+            this.v4SelectedFolderId = String(this.originFolderId);
+          }
+          try {
+            const fetcher = typeof window !== 'undefined' ? (window.safeApiFetch || fetch) : fetch;
+            const res = await fetcher('/api/folders?lite=true', { headers: { Accept: 'application/json' } });
+            if (res.ok) {
+              const data = await res.json().catch(() => ({}));
+              this.v4CampaignFolders = Array.isArray(data.folders) ? data.folders : [];
+              if (!this.v4SelectedFolderId && this.v4CampaignFolders.length > 0) {
+                this.v4SelectedFolderId = String(this.v4CampaignFolders[0].id);
+              }
+            } else {
+              const errData = await res.json().catch(() => ({}));
+              this.showToast(errData?.error || 'Failed to load campaigns list', 'error');
+            }
+          } catch (err) {
+            if (!err || err.name !== 'AbortError') {
+              this.showToast('Failed to load campaigns list: ' + (err?.message || 'network error'), 'error');
+            }
+          }
+          if (typeof this.$nextTick === 'function') {
+            this.$nextTick(() => {
+              if (typeof window !== 'undefined' && window.lucide) window.lucide.createIcons();
+            });
+          }
+        },
+
+        get uniqueTrackedCampaigns() {
+          const list = Array.isArray(this.trackedCampaigns) ? this.trackedCampaigns : [];
+          const seen = new Map();
+          for (const item of list) {
+            const fid = Number(item?.folder_id);
+            if (!Number.isInteger(fid) || fid <= 0) continue;
+            if (!seen.has(fid)) seen.set(fid, item);
+          }
+          return Array.from(seen.values());
+        },
+
+        get isInCampaign() {
+          return this.uniqueTrackedCampaigns.length > 0;
+        },
+
+        get campaignButtonLabel() {
+          const count = this.uniqueTrackedCampaigns.length;
+          return count > 0 ? ('Campaigns (' + count + ')') : 'Campaigns';
+        },
+
+        isFolderAssigned(folderId) {
+          const fid = Number(folderId);
+          if (!Number.isInteger(fid) || fid <= 0) return false;
+          return this.uniqueTrackedCampaigns.some((tc) => Number(tc.folder_id) === fid);
+        },
+
+        getFolderMembership(folderId) {
+          const fid = Number(folderId);
+          if (!Number.isInteger(fid) || fid <= 0) return null;
+          return (this.trackedCampaigns || []).find((tc) => Number(tc.folder_id) === fid) || null;
+        },
+
+        formatCampaignSourceBadge(tc) {
+          if (!tc) return 'tracked';
+          const src = String(tc.source_type || 'tracked').trim().toLowerCase();
+          const kwCount = Number(tc.keyword_count || 0);
+          const bestRank = Number(tc.best_rank || 0);
+          if (kwCount > 0) {
+            const kwLabel = kwCount + ' ' + (kwCount === 1 ? 'kw' : 'kws');
+            return bestRank > 0 ? (src + ' · ' + kwLabel + ' · #' + bestRank) : (src + ' · ' + kwLabel);
+          }
+          return src;
+        },
+
+        formatCampaignSelectOption(folder) {
+          if (!folder) return '';
+          const fid = Number(folder.id);
+          const name = this.decodeText(String(folder.name || ('Campaign #' + fid)));
+          const existing = (this.trackedCampaigns || []).find((tc) => Number(tc.folder_id) === fid);
+          if (!existing) return name;
+          return existing.can_remove === false ? (name + ' (In Cluster)') : (name + ' (Tracked)');
+        },
+
+        async addPinToSpecificCampaign(folderId) {
+          const fid = Number(folderId);
+          if (!Number.isInteger(fid) || fid <= 0 || this.v4CampaignActionBusy) return;
+          this.v4SelectedFolderId = String(fid);
+          await this.addPinToCampaignTracked();
+        },
+
+        async addPinToCampaignTracked() {
+          if (!this.v4SelectedFolderId || this.v4CampaignActionBusy) return;
+          this.v4CampaignActionBusy = true;
+          try {
+            const fid = Number(this.v4SelectedFolderId);
+            const fetcher = typeof window !== 'undefined' ? (window.safeApiFetch || fetch) : fetch;
+            const res = await fetcher('/api/folders/' + encodeURIComponent(this.v4SelectedFolderId) + '/tracked-pins', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+              body: JSON.stringify({ pin_ids: [String(this.pinId)], source_type: 'related', source_ref: 'pin_dossier' })
+            });
+            const data = await res.json().catch(() => ({}));
+            if (res.ok && data?.success) {
+              const matchedFolder = (this.v4CampaignFolders || []).find((f) => Number(f.id) === fid);
+              const folderName = this.decodeText(matchedFolder?.name || ('Campaign #' + fid));
+              const folderColor = matchedFolder?.color || null;
+              const exists = (this.trackedCampaigns || []).some((tc) => Number(tc.folder_id) === fid && String(tc.source_type || '') === 'related');
+              if (!exists && Number.isInteger(fid) && fid > 0) {
+                const clusterRow = (this.trackedCampaigns || []).find((tc) => Number(tc.folder_id) === fid && tc.can_remove === false);
+                const entry = {
+                  folder_id: fid,
+                  folder_name: folderName,
+                  folder_color: folderColor,
+                  source_type: 'related',
+                  source_query: null,
+                  seed_query: null,
+                  added_at: new Date().toISOString(),
+                  notes: null,
+                  membership_type: 'tracked',
+                  can_remove: true,
+                  keyword_count: clusterRow ? Number(clusterRow.keyword_count || 0) : 0,
+                  best_rank: clusterRow ? (clusterRow.best_rank ?? null) : null
+                };
+                const remaining = (this.trackedCampaigns || []).filter((tc) => !(Number(tc.folder_id) === fid && tc.can_remove === false));
+                this.trackedCampaigns = [...remaining, entry];
+                if (this.dossier) {
+                  this.dossier.tracked_campaigns = [...this.trackedCampaigns];
+                  this.dossier.campaigns = [...this.trackedCampaigns];
+                }
+              }
+              this.showToast('Pin #' + this.pinId + ' added to ' + folderName);
+            } else {
+              this.showToast(data?.error || 'Failed to add pin to campaign', 'error');
+            }
+          } catch (err) {
+            this.showToast('Campaign tracking error: ' + err.message, 'error');
+          } finally {
+            this.v4CampaignActionBusy = false;
+          }
+        },
+
+        async removePinFromCampaign(folderId, sourceType = null) {
+          const fid = Number(folderId);
+          if (!Number.isInteger(fid) || fid <= 0 || this.v4CampaignActionBusy) return;
+          this.v4CampaignActionBusy = true;
+          try {
+            const qs = sourceType ? ('?source_type=' + encodeURIComponent(sourceType)) : '';
+            const fetcher = typeof window !== 'undefined' ? (window.safeApiFetch || fetch) : fetch;
+            const res = await fetcher('/api/folders/' + encodeURIComponent(fid) + '/tracked-pins/' + encodeURIComponent(String(this.pinId)) + qs, {
+              method: 'DELETE',
+              headers: { Accept: 'application/json' }
+            });
+            const data = await res.json().catch(() => ({}));
+            if (res.ok && data?.success !== false) {
+              this.trackedCampaigns = (this.trackedCampaigns || []).filter((tc) => {
+                if (Number(tc.folder_id) !== fid) return true;
+                if (sourceType && String(tc.source_type || '') !== String(sourceType)) return true;
+                return false;
+              });
+              if (this.dossier) {
+                this.dossier.tracked_campaigns = [...this.trackedCampaigns];
+                this.dossier.campaigns = [...this.trackedCampaigns];
+                if (this.dossier.newborn_context && Number(this.dossier.newborn_context.folder_id) === fid) {
+                  if (!sourceType || String(sourceType) === 'newborn') {
+                    this.dossier.newborn_context.folder_id = null;
+                    this.dossier.newborn_context.folder_name = null;
+                    this.dossier.newborn_context.folder_color = null;
+                  }
+                }
+              }
+              this.showToast('Removed Pin #' + this.pinId + ' from campaign');
+            } else {
+              this.showToast(data?.error || 'Failed to remove pin from campaign', 'error');
+            }
+          } catch (err) {
+            this.showToast('Campaign removal error: ' + err.message, 'error');
+          } finally {
+            this.v4CampaignActionBusy = false;
+          }
+        },
+
+        async queuePinAsGraphSeed() {
+          if (!this.v4SelectedFolderId || this.v4CampaignActionBusy) return;
+          this.v4CampaignActionBusy = true;
+          try {
+            const fetcher = typeof window !== 'undefined' ? (window.safeApiFetch || fetch) : fetch;
+            const res = await fetcher('/api/folders/' + encodeURIComponent(this.v4SelectedFolderId) + '/pin-graph-seeds', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+              body: JSON.stringify({ pin_ids: [String(this.pinId)], source_type: 'manual' })
+            });
+            const data = await res.json().catch(() => ({}));
+            if (res.ok && data?.success) {
+              this.showToast('Queued Pin #' + this.pinId + ' as campaign graph seed');
+              this.v4CampaignModalOpen = false;
+            } else {
+              this.showToast(data?.error || 'Failed to queue graph seed', 'error');
+            }
+          } catch (err) {
+            this.showToast('Seed queue error: ' + err.message, 'error');
+          } finally {
+            this.v4CampaignActionBusy = false;
+          }
+        }`;
+}
