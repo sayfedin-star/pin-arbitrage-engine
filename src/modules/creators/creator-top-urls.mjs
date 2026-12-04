@@ -155,7 +155,7 @@ export async function getTopDestinationUrls(sql, competitorId, {
         ) AS link_domain,
         COALESCE(dcp.save_count, 0) AS save_count,
         COALESCE(dcp.repin_count, 0) AS repin_count,
-        COALESCE(dcp.delta_saves_24h, dcp.daily_save_velocity, 0)::double precision AS velocity_24h,
+        COALESCE(dcp.delta_saves_24h, dcp.daily_save_velocity)::double precision AS velocity_24h,
         dcp.created_at_pinterest,
         COALESCE(dcp.is_product, false) AS is_product
       FROM direct_creator_pins dcp
@@ -180,7 +180,7 @@ export async function getTopDestinationUrls(sql, competitorId, {
         COALESCE(NULLIF(LOWER(BTRIM(ump.clean_domain)), ''), NULLIF(LOWER(BTRIM(ump.domain)), ''), '') AS link_domain,
         COALESCE(ump.save_count, 0) AS save_count,
         COALESCE(ump.repin_count, 0) AS repin_count,
-        COALESCE(ump.delta_saves_24h, ump.daily_save_velocity, 0)::double precision AS velocity_24h,
+        COALESCE(ump.delta_saves_24h, ump.daily_save_velocity)::double precision AS velocity_24h,
         ump.created_at_pinterest,
         COALESCE(ump.is_product, false) AS is_product
       FROM universal_master_pins ump
@@ -216,7 +216,7 @@ export async function getTopDestinationUrls(sql, competitorId, {
         SUM(COALESCE(save_count, 0))::bigint AS total_saves,
         ROUND(AVG(COALESCE(save_count, 0)))::int AS avg_saves,
         SUM(COALESCE(repin_count, 0))::bigint AS total_repins,
-        ROUND(COALESCE(SUM(COALESCE(velocity_24h, 0)), 0)::numeric, 1)::double precision AS velocity_24h,
+        ROUND(SUM(velocity_24h)::numeric, 1)::double precision AS velocity_24h,
         MIN(created_at_pinterest) AS first_pin_date,
         MAX(created_at_pinterest) AS last_pin_date,
         COALESCE(
@@ -324,7 +324,7 @@ export async function getTopDestinationUrls(sql, competitorId, {
         total_saves: Number(r.total_saves || 0),
         avg_saves: Number(r.avg_saves || 0),
         total_repins: Number(r.total_repins || 0),
-        velocity_24h: Number(r.velocity_24h || 0),
+        velocity_24h: (r.velocity_24h !== null && r.velocity_24h !== undefined && Number.isFinite(Number(r.velocity_24h))) ? Number(r.velocity_24h) : null,
         age_span_days: Number(r.age_span_days || 0),
         is_domain_watchlisted: Boolean(r.is_domain_watchlisted),
         ranked_keywords: rkList.map((kw) => ({
@@ -459,7 +459,7 @@ export async function getTopDestinationUrlPins(sql, competitorId, {
       save_count: Number(r.save_count || 0),
       repin_count: Number(r.repin_count || 0),
       comment_count: Number(r.comment_count || 0),
-      velocity_24h: Number(r.delta_saves_24h ?? r.daily_save_velocity ?? 0),
+      velocity_24h: ((v) => (v !== null && v !== undefined && Number.isFinite(Number(v)) ? Number(v) : null))(r.delta_saves_24h ?? r.daily_save_velocity),
       created_at_pinterest: r.created_at_pinterest || null,
       is_product: Boolean(r.is_product),
       is_video: Boolean(r.is_video),

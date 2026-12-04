@@ -16,6 +16,7 @@ import {
   resolveCreatorSyncBounds,
   stampWatchlistCreatorSweep
 } from './creator-velocity-context.mjs';
+import { redactCreator } from './ci-redaction.mjs';
 
 /**
  * Runs Phase 1B zero-cookie Full Sweep ONLY for eligible watchlisted creators:
@@ -73,7 +74,8 @@ export async function runPhase1BWatchlistFullSweep(
     if (signal?.aborted) return;
     const primaryWorkspaceId = workspaceId ?? dueEntries[0]?.workspace_id ?? 1;
 
-    console.log(`[Phase 1B: ${idx + 1}/${dueAccounts.length}] Zero-Cookie Full Sweep: @${cleanUser} (ID: ${acc.id}, ws=${primaryWorkspaceId}, dueWorkspaces=${dueEntries.length})`);
+    const creatorLabel = redactCreator(cleanUser, { id: acc.id, env });
+    console.log(`[Phase 1B: ${idx + 1}/${dueAccounts.length}] Zero-Cookie Full Sweep: ${creatorLabel} (ws=${primaryWorkspaceId}, dueWorkspaces=${dueEntries.length})`);
 
     if (!skipProfileCheck) {
       try {
@@ -82,11 +84,11 @@ export async function runPhase1BWatchlistFullSweep(
           disableGlobalCookieFallback: true
         });
         if (syncRes?.pruned) {
-          console.log(`[*] [Phase 1B] Permanently pruned dead (${syncRes.monthly_reach}/${syncRes.profile_views}) creator @${cleanUser}; skipping full sweep.`);
+          console.log(`[*] [Phase 1B] Permanently pruned dead (${syncRes.monthly_reach}/${syncRes.profile_views}) creator ${creatorLabel}; skipping full sweep.`);
           return;
         }
       } catch (pErr) {
-        console.warn(`[!] [Phase 1B] Profile check warning for @${cleanUser}:`, redactSecrets(pErr?.message || String(pErr)));
+        console.warn(`[!] [Phase 1B] Profile check warning for ${creatorLabel}:`, redactSecrets(pErr?.message || String(pErr)));
       }
     }
 
@@ -120,7 +122,7 @@ export async function runPhase1BWatchlistFullSweep(
       }
 
       console.log(
-        `[✓] [Phase 1B] @${cleanUser} full sweep: boards=${catalogRes?.boards_crawled || 0}/${catalogRes?.boards_found || 0}, ` +
+        `[✓] [Phase 1B] ${creatorLabel} full sweep: boards=${catalogRes?.boards_crawled || 0}/${catalogRes?.boards_found || 0}, ` +
         `board_pins=${catalogRes?.board_pins_ingested || 0}, created_pins=${catalogRes?.created_pins_ingested || 0}, ` +
         `errors=${catalogRes?.errors?.length || 0}`
       );
@@ -129,7 +131,7 @@ export async function runPhase1BWatchlistFullSweep(
       }
     } catch (catErr) {
       const safeErr = redactSecrets(catErr?.message || String(catErr));
-      console.warn(`[!] [Phase 1B] Full sweep error for @${cleanUser}:`, safeErr);
+      console.warn(`[!] [Phase 1B] Full sweep error for ${creatorLabel}:`, safeErr);
       errors.push(safeErr);
     }
 
@@ -138,7 +140,7 @@ export async function runPhase1BWatchlistFullSweep(
       SET updated_at = NOW()
       WHERE id = ${acc.id};
     `.catch((err) => {
-      console.warn(`[!] [Phase 1B] Failed updating timestamp for @${cleanUser}:`, redactSecrets(err?.message || String(err)));
+      console.warn(`[!] [Phase 1B] Failed updating timestamp for ${creatorLabel}:`, redactSecrets(err?.message || String(err)));
     });
   })));
 

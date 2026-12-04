@@ -19,6 +19,8 @@ export async function runNewbornAutoCycle(sql, options = {}, { pollWatchlist, ru
     forceDiscovery = false,
     forceWatchlist = false,
     seedQueries = [],
+    seedBoards = [],
+    seedPinIds = [],
     profileId = null,
     folderId = null,
     workspaceId = null,
@@ -79,7 +81,7 @@ export async function runNewbornAutoCycle(sql, options = {}, { pollWatchlist, ru
 
   if (runDisc && !signal?.aborted) {
     results.discovery = await runDiscovery(sql, {
-      seedQueries, profileId, folderId, workspaceId: wid, existingRunId: numericRunId,
+      seedQueries, seedBoards, seedPinIds, profileId, folderId, workspaceId: wid, existingRunId: numericRunId,
       settingsOverrides, routerOptions, enableRelatedPins, runType: 'auto_cycle', signal, onProgress, nowMs, env, ctx
     });
     if (results.discovery?.related_pins_status) results.related_pins_status = results.discovery.related_pins_status;

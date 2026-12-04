@@ -12,6 +12,7 @@ import {
 import { sanitizeWireMetadata } from '../../domain/wire-sanitizer.mjs';
 import { Semaphore } from '../../utils.mjs';
 import { TtlSingleflightCache } from '../../lib/ttl-cache.mjs';
+import { redactKeyword, redactText } from '../../lib/ci-redaction.mjs';
 import { getTrendsCacheEntry, setTrendsCacheEntry } from './trends-cache.mjs';
 import { persistInterestExpansions, persistTrendsExpansions } from './expansion-engine.mjs';
 import {
@@ -341,7 +342,7 @@ export async function fetchPinterestTrends(term, country = 'US', force = false, 
           collage_images: (collageList.status === 'fulfilled' && Array.isArray(collageList.value)) ? collageList.value : []
         };
       } catch (err) {
-        console.warn(`[fetchPinterestTrends] Error for "${cleanTerm}":`, err.message);
+        console.warn(`[fetchPinterestTrends] Error for ${redactKeyword(cleanTerm)}:`, redactText(err.message, { keywords: [cleanTerm] }));
         return { success: false, error: err.message };
       }
     },

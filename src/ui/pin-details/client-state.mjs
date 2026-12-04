@@ -162,8 +162,9 @@ export function getPinDetailsClientStateMembers() {
           if (typeof window !== 'undefined' && window.PAEFormatters && typeof window.PAEFormatters.formatNumber === 'function') {
             return window.PAEFormatters.formatNumber(n);
           }
+          if (n === null || n === undefined || (typeof n === 'string' && n.trim() === '')) return '—';
           const num = Number(n);
-          if (!Number.isFinite(num)) return '0';
+          if (!Number.isFinite(num)) return '—';
           return num.toLocaleString('en-US');
         },
 

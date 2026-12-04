@@ -27,6 +27,7 @@ import {
   runPhase1ASerpHarvestForKeyword
 } from './keyword-velocity-db.mjs';
 import { flushToUnifiedPostgres } from './keyword-velocity-flush.mjs';
+import { redactText } from './ci-redaction.mjs';
 
 export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
   const {
@@ -35,6 +36,7 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
     hasExplicitKeywordIdsEnv = false,
     hasExplicitAllKeywordIdsEnv = false,
     hasExplicitAllSerpKeywordIdsEnv = false,
+    scopedKeywordsEnv = false,
     rawTargetKeyword = '',
     targetKeyword,
     keywordIdInput,
@@ -53,8 +55,8 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
   } = cfg;
 
   const cleanRawTarget = String(rawTargetKeyword || '').trim().toLowerCase();
-  const isTargetedCommaRun = Boolean(cleanRawTarget && !['all', 'cron', '*'].includes(cleanRawTarget));
-  const commaTargets = isTargetedCommaRun
+  const isTargetedCommaRun = Boolean(scopedKeywordsEnv || (cleanRawTarget && !['all', 'cron', '*'].includes(cleanRawTarget)));
+  const commaTargets = (cleanRawTarget && !['all', 'cron', '*'].includes(cleanRawTarget))
     ? Array.from(new Set(cleanRawTarget.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean)))
     : [];
 
@@ -136,6 +138,8 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
   if (velocityKeywordIds.length === 0 && !hasExplicitAllKeywordIdsEnv) {
     if (isTargetedCommaRun && commaTargets.length > 0) {
       velocityKeywordIds = await queryTargetedKeywordIds(activeVelocityCampaignFilterSql, commaTargets);
+    } else if (scopedKeywordsEnv) {
+      velocityKeywordIds = [];
     } else if (targetKeyword && workerTotal === 1) {
       velocityKeywordIds = await queryTargetedKeywordIds(activeVelocityCampaignFilterSql, [targetKeyword]);
     } else {
@@ -149,6 +153,8 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
       allSerpFleetKeywordIds = allSerpKeywordIdsInput;
     } else if (isTargetedCommaRun && commaTargets.length > 0) {
       allSerpFleetKeywordIds = await queryTargetedKeywordIds(activeSerpCampaignFilterSql, commaTargets);
+    } else if (scopedKeywordsEnv) {
+      allSerpFleetKeywordIds = serpKeywordIdsInput;
     } else if (targetKeyword && workerTotal === 1 && !hasExplicitKeywordIdsEnv) {
       allSerpFleetKeywordIds = await queryTargetedKeywordIds(activeSerpCampaignFilterSql, [targetKeyword]);
     } else if (!hasExplicitKeywordIdsEnv || ['all', 'cron', '*'].includes(cleanRawTarget)) {
@@ -223,13 +229,13 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
         } catch (err) {
           serpErrorCount++;
           const isFatalSqlError = classifyFatalSerpSqlError(err);
-          console.error(`  [!] [Phase 1A] Keyword ID ${kid} SERP error (code=${err?.code || 'N/A'}): ${err.message}`);
+          console.error(`  [!] [Phase 1A] Keyword ID ${kid} SERP error (code=${err?.code || 'N/A'}): ${redactText(err.message, { keywords: commaTargets })}`);
           if (isFatalSqlError && !fatalSerpDbErr) fatalSerpDbErr = err;
         } finally {
           try {
             await stampPhase1ABarrierToken(sql, kid, fleetRunToken, effectiveToken);
           } catch (barrierErr) {
-            console.warn(`  [!] [Phase 1A] Keyword ID ${kid} barrier token update failed: ${barrierErr?.message || barrierErr}`);
+            console.warn(`  [!] [Phase 1A] Keyword ID ${kid} barrier token update failed: ${redactText(barrierErr?.message || String(barrierErr))}`);
           }
         }
       }))
@@ -244,13 +250,16 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
   }
 
   const serpBarrierIds = allSerpFleetKeywordIds.length > 0 ? allSerpFleetKeywordIds : mySerpKeywordIds;
-  if (enableSerpHarvest && workerTotal > 1 && serpBarrierIds.length > 0 && !signal?.aborted) {
+  const mySerpIdSet = new Set(mySerpKeywordIds);
+  const hasPeerSerpWork = serpBarrierIds.some((id) => !mySerpIdSet.has(id));
+  if (enableSerpHarvest && workerTotal > 1 && hasPeerSerpWork && !signal?.aborted) {
     console.log(`[Phase 1A] Barrier Sync: Waiting for peer workers across ${serpBarrierIds.length} SERP keyword(s) (token: ${fleetRunToken})...`);
     const barrierStart = Date.now();
     const BARRIER_TIMEOUT_MS = 150000;
     const barrierPollSql = sql?.noRetry || sql;
     while (Date.now() - barrierStart < BARRIER_TIMEOUT_MS && !signal?.aborted) {
       let pendingCount = 0;
+      const pollDelayMs = (Date.now() - barrierStart) < 10_000 ? 500 : 1000;
       try {
         const [pendingRow] = await withDbRetry(() => barrierPollSql`
           SELECT COUNT(*)::int AS pending
@@ -258,24 +267,26 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
           WHERE id = ANY(${serpBarrierIds})
             AND is_active = TRUE
             AND (metadata->>'phase1a_completed_token') IS DISTINCT FROM ${fleetRunToken};
-        `, { maxRetries: 2, baseDelayMs: 500, maxDelayMs: 2000 });
+        `, { maxRetries: 2, baseDelayMs: 300, maxDelayMs: 1200 });
         pendingCount = Number(pendingRow?.pending || 0);
       } catch (pollErr) {
-        console.warn(`  [Phase 1A Sync] Transient barrier poll warning: ${pollErr?.message || pollErr}`);
-        await sleep(1200);
+        console.warn(`  [Phase 1A Sync] Transient barrier poll warning: ${redactText(pollErr?.message || String(pollErr))}`);
+        await sleep(pollDelayMs);
         continue;
       }
       if (pendingCount === 0) {
-        console.log(`[Phase 1A] Barrier Sync cleared in ${Math.round((Date.now() - barrierStart) / 1000)}s!`);
+        console.log(`[Phase 1A] Barrier Sync cleared in ${((Date.now() - barrierStart) / 1000).toFixed(1)}s!`);
         break;
       }
       console.log(`  [Phase 1A Sync] ${pendingCount} keyword(s) still harvesting SERP...`);
-      await sleep(1200);
+      await sleep(pollDelayMs);
     }
+  } else if (enableSerpHarvest && serpBarrierIds.length > 0 && !signal?.aborted) {
+    console.log('[Phase 1A] Barrier Sync fast-bypassed (all SERP keywords completed locally).');
   }
 
   if (signal?.aborted) return;
-  if (workerTotal > 1 && workerIndex > 0) await sleep(workerIndex * 350);
+  if (workerTotal > 1 && workerIndex > 0) await sleep(Math.min(1200, workerIndex * 60));
 
   const phase1bSqlA = sql?.noRetry || sql;
   const phase1bRetryOpts = { maxRetries: 2, baseDelayMs: 1500, maxDelayMs: 6000, retryOnStatementTimeout: true };

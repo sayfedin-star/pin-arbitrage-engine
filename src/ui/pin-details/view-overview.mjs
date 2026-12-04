@@ -251,7 +251,7 @@ export function getPinDetailsOverviewHtml() {
             </div>
           </div>
           <div class="mt-2.5">
-            <div class="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100" x-text="formatNumber(dossier?.creative?.save_count || 0)"></div>
+            <div class="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100" x-text="formatNumber(dossier?.creative?.save_count)"></div>
             <div class="mt-1">
               <span
                 class="inline-flex items-center px-1.5 py-0.5 rounded text-[10.5px] font-mono tabular-nums font-semibold"
@@ -292,7 +292,7 @@ export function getPinDetailsOverviewHtml() {
             </div>
           </div>
           <div class="mt-2.5">
-            <div class="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100" x-text="formatNumber(dossier?.creative?.repin_count || 0)"></div>
+            <div class="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100" x-text="formatNumber(dossier?.creative?.repin_count)"></div>
             <div class="text-[10.5px] text-slate-500 dark:text-slate-400 font-mono tabular-nums mt-1" x-text="formatViralityRatio()"></div>
           </div>
         </div>

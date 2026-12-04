@@ -11,6 +11,7 @@ import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { Semaphore } from '../../utils.mjs';
 import { TtlSingleflightCache } from '../../lib/ttl-cache.mjs';
 import { tripPinterestCircuitBreaker } from '../../http/security-and-response.mjs';
+import { redactKeyword, redactText } from '../../lib/ci-redaction.mjs';
 import { persistInterestExpansions } from './expansion-engine.mjs';
 import { sanitizeKeywordWireUrl } from './displaced-and-tombstones.mjs';
 
@@ -465,7 +466,7 @@ export async function fetchPinterestTrendsCollage(term, country = 'US') {
       .filter(Boolean)
       .map((u) => u.replace(/\/(236|474)x\//, '/736x/'));
   } catch (err) {
-    console.warn(`[fetchPinterestTrendsCollage] Failed for "${cleanTerm}":`, err.message);
+    console.warn(`[fetchPinterestTrendsCollage] Failed for ${redactKeyword(cleanTerm)}:`, redactText(err.message, { keywords: [cleanTerm] }));
     return [];
   } finally {
     if (res?.body && !res.bodyUsed) await res.body.cancel().catch(() => {});

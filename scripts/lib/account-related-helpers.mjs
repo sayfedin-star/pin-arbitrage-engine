@@ -8,6 +8,7 @@
 
 import { jsonbParam } from '../../src/db/client.mjs';
 import { extractCreatorAndLinkMeta } from '../../src/modules/related-pins/graph-writer.mjs';
+import { redactCreator } from './ci-redaction.mjs';
 
 function getCliArg(flag, argv = process.argv) {
   const eq = argv.find((a) => a.startsWith(`${flag}=`));
@@ -87,7 +88,7 @@ export function extractRelatedPinEdges(items = [], seedPinId = '') {
   return rawEdges;
 }
 
-export async function resolveOrAutoRegisterCompetitor(dbSql, cleanAccount) {
+export async function resolveOrAutoRegisterCompetitor(dbSql, cleanAccount, { env = process.env } = {}) {
   const [comp] = await dbSql`
     SELECT id, username, display_name
     FROM competitor_profiles
@@ -96,11 +97,11 @@ export async function resolveOrAutoRegisterCompetitor(dbSql, cleanAccount) {
   `;
 
   if (comp) {
-    console.log(`[+] Found Competitor Profile #${comp.id}: @${comp.username}`);
+    console.log(`[+] Found Competitor Profile: ${redactCreator(comp.username, { id: comp.id, env })}`);
     return { competitorId: comp.id, username: comp.username };
   }
 
-  console.log(`[*] Competitor @${cleanAccount} not tracked yet. Auto-registering...`);
+  console.log(`[*] Competitor ${redactCreator(cleanAccount, { env })} not tracked yet. Auto-registering...`);
   const [inserted] = await dbSql`
     INSERT INTO competitor_profiles (username, display_name, activity_status)
     VALUES (${cleanAccount}, ${cleanAccount}, 'active')
@@ -110,7 +111,7 @@ export async function resolveOrAutoRegisterCompetitor(dbSql, cleanAccount) {
   return { competitorId: inserted.id, username: inserted.username };
 }
 
-export async function resolveAndEnsureSeedPins(dbSql, { workspaceId, competitorId, username, targetPinIdsArg = '' }) {
+export async function resolveAndEnsureSeedPins(dbSql, { workspaceId, competitorId, username, targetPinIdsArg = '', env = process.env }) {
   let seedIds = [];
   if (targetPinIdsArg) {
     seedIds = [...new Set(targetPinIdsArg.split(/[\s,]+/).map((s) => s.trim().replace(/\D+/g, '')).filter(Boolean))];
@@ -140,7 +141,7 @@ export async function resolveAndEnsureSeedPins(dbSql, { workspaceId, competitorI
       seedIds = [...new Set(topPins.map((p) => String(p.pin_id || '').trim()).filter(Boolean))];
       console.log(`[*] No explicit seeds found, auto-seeded top ${seedIds.length} winning pins from competitor_board_pins.`);
     } else {
-      console.log(`[-] No seed pins found to crawl for @${username}. Register seeds first via UI or --pins argument.`);
+      console.log(`[-] No seed pins found to crawl for ${redactCreator(username, { id: competitorId, env })}. Register seeds first via UI or --pins argument.`);
       return [];
     }
   }

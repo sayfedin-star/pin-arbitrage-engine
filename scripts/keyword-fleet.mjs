@@ -10,6 +10,8 @@
 
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { redactSecrets } from '../src/http/security-and-response.mjs';
+import { redactText } from './lib/ci-redaction.mjs';
 import {
   runFleetLifecycle,
   parseCliFlags
@@ -69,7 +71,7 @@ async function runKeywordFleet(argv = process.argv.slice(2), options = {}) {
 const isMainModule = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMainModule) {
   runKeywordFleet().catch((err) => {
-    console.error('[-] Fatal Keyword Fleet Error:', err?.message || err);
+    console.error('[-] Fatal Keyword Fleet Error:', redactSecrets(redactText(err?.message || String(err))));
     process.exit(1);
   });
 }

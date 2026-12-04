@@ -18,6 +18,9 @@ export const VALID_WORKFLOW_CHOICES = Object.freeze({
   }),
   'related-pins-crawler.yml': Object.freeze({
     mode: Object.freeze(['seed_deep', 'account_quick'])
+  }),
+  'ci.yml': Object.freeze({
+    mode: Object.freeze(['verify_only', 'deploy_and_verify'])
   })
 });
 
@@ -39,7 +42,7 @@ const DECLARED_WORKFLOW_INPUTS = Object.freeze({
   'related-pins-crawler.yml': new Set([
     'mode', 'seed_pin_id', 'target_account', 'pin_ids', 'max_pages', 'workspace_id'
   ]),
-  'ci.yml': new Set(['run_live_smoke'])
+  'ci.yml': new Set(['mode'])
 });
 
 /**

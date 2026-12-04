@@ -9,7 +9,7 @@ export function getRadarClientAppScript() {
   return `
     (function() {
       function toFiniteNum(val, fallback) {
-        if (val === null || val === undefined || val === '') return fallback;
+        if (val === null || val === undefined || (typeof val === 'string' && val.trim() === '')) return fallback;
         var n = Number(val);
         return isFinite(n) ? n : fallback;
       }
@@ -23,7 +23,7 @@ export function getRadarClientAppScript() {
       }
 
       function formatCompact(val) {
-        if (val === null || val === undefined || val === '') return '—';
+        if (val === null || val === undefined || (typeof val === 'string' && val.trim() === '')) return '—';
         var n = Number(val);
         if (!isFinite(n)) return '—';
         var abs = Math.abs(n);
@@ -246,14 +246,17 @@ export function getRadarClientAppScript() {
                 : (Array.isArray(data.pins) ? data.pins : (Array.isArray(data.data) ? data.data : []));
               this.pulsePins = rows.slice(0, 60);
               var gainSum = 0;
+              var gainCovered = 0;
               var hotCount = 0;
               for (var i = 0; i < this.pulsePins.length; i++) {
                 var g = this.pinGain(this.pulsePins[i]);
                 if (g !== null) {
                   gainSum += g;
+                  gainCovered++;
                   if (g >= 10) hotCount++;
                 }
               }
+              var fallbackGainSum = gainCovered > 0 ? gainSum : null;
               var kpis = data.kpis || {};
               this.pulseSummary = {
                 total_pins: firstFiniteNum([
@@ -265,8 +268,8 @@ export function getRadarClientAppScript() {
                   rows.length
                 ], 0),
                 total_gain: this.timeframe !== '24h'
-                  ? firstFiniteNum([kpis.total_window_saves_gain, gainSum], 0)
-                  : firstFiniteNum([kpis.total_24h_saves_velocity, kpis.total_saves_velocity, kpis.total_repins_delta, gainSum], 0),
+                  ? firstFiniteNum([kpis.total_window_saves_gain, fallbackGainSum], null)
+                  : firstFiniteNum([kpis.total_24h_saves_velocity, kpis.total_saves_velocity, kpis.total_repins_delta, fallbackGainSum], null),
                 hot_pins: firstFiniteNum([kpis.pins_gaining_24h_count, kpis.pins_gaining_count, hotCount], 0)
               };
             } catch (err) {

@@ -1,11 +1,12 @@
 /**
  * Shared SSR Document Head Builder (`src/ui/shared-head.mjs`)
  * Centralizes common HTML <head> boilerplate (meta tags, monochrome Slate geometric SVG favicon,
- * Google Fonts Geist + JetBrains Mono, FOUC-free theme initialization script, Tailwind CDN,
- * reduced-motion rules, cached `/pae-shell.js` runtime, and pinned Lucide + Alpine scripts).
+ * Google Fonts Geist + JetBrains Mono, FOUC-free theme initialization script, local vendored
+ * Tailwind CSS, reduced-motion rules, cached `/pae-shell.js` runtime, and local Lucide + Alpine).
  */
 
 import { PAE_SHELL_VERSION } from './shell-asset.mjs';
+import { getVendorAssetUrl } from './vendor-assets.mjs';
 import { requestContextStorage } from '../http/security-and-response.mjs';
 
 const DEFAULT_FONTS_HREF = 'https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;600;700&display=swap';
@@ -33,7 +34,7 @@ export function renderSharedDocumentHead({
   title = 'Pinterest Arbitrage Engine',
   referrerPolicy = '',
   fontsHref = DEFAULT_FONTS_HREF,
-  tailwindScriptHtml = '',
+  tailwindScriptHtml: _tailwindScriptHtml = '',
   includeThemeScript = true,
   syncLightClass = false,
   extraStyleCss = '',
@@ -93,12 +94,10 @@ export function renderSharedDocumentHead({
   <title>${title}</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link rel="preconnect" href="https://cdn.tailwindcss.com" crossorigin>
-  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
   <link href="${fontsHref}" rel="stylesheet">${themeScript}
-  <script src="https://cdn.tailwindcss.com"></script>${tailwindScriptHtml ? `\n${tailwindScriptHtml}` : ''}${sharedStyles}
+  <link rel="stylesheet" href="${getVendorAssetUrl('tailwind.css')}">${sharedStyles}
   <script>window.__PAE_ACTIVE_WORKSPACE_ID__=${activeWid};</script>
   <script src="/pae-shell.js?v=${PAE_SHELL_VERSION}"></script>${extraHeadHtml ? `\n${extraHeadHtml}` : ''}
-  <script defer src="https://cdn.jsdelivr.net/npm/lucide@0.469.0/dist/umd/lucide.min.js"></script>
-  <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.8/dist/cdn.min.js"></script>`;
+  <script defer src="${getVendorAssetUrl('lucide.min.js')}"></script>
+  <script defer src="${getVendorAssetUrl('alpine.min.js')}"></script>`;
 }

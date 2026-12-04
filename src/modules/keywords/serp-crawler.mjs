@@ -219,18 +219,21 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
 
     preparedPins.sort((a, b) => a.pin_id.localeCompare(b.pin_id));
 
+    const parseOptNum = (v) => (v !== null && v !== undefined && String(v).trim() !== '' && Number.isFinite(Number(v)) ? Number(v) : null);
     if (crawledCount === 0) {
       return {
         success: false, incomplete: true,
         reason: priorActiveCount > 0 ? 'suspected_soft_block' : 'zero_organic_results',
         keyword: keywordRow.keyword, crawled_pins: 0,
-        avg_velocity: Number(keywordRow.avg_daily_velocity || 0)
+        avg_velocity: parseOptNum(keywordRow.avg_daily_velocity)
       };
     }
 
-    const validVelocities = preparedPins.map((p) => Number(p?.daily_save_velocity)).filter((v) => Number.isFinite(v) && v >= 0);
+    const validVelocities = preparedPins
+      .map((p) => parseOptNum(p?.daily_save_velocity))
+      .filter((v) => v !== null && v >= 0);
     const robustVelocities = winsorize(validVelocities, 0.95);
-    const avgVelocity = robustVelocities.length > 0 ? Number((robustVelocities.reduce((a, b) => a + b, 0) / robustVelocities.length).toFixed(2)) : 0;
+    const avgVelocity = robustVelocities.length > 0 ? Number((robustVelocities.reduce((a, b) => a + b, 0) / robustVelocities.length).toFixed(2)) : null;
 
     const baseMetadata = safeNormalizeMetadata(keywordRow.metadata);
     const prevHistory = Array.isArray(baseMetadata.velocity_history) ? [...baseMetadata.velocity_history] : [];
@@ -264,7 +267,7 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
       crawled_at: p.crawled_at || null
     }));
 
-    const finalVelocity = isSuspectedIncompleteCrawl ? (Number(keywordRow.avg_daily_velocity) || 0) : avgVelocity;
+    const finalVelocity = isSuspectedIncompleteCrawl ? parseOptNum(keywordRow.avg_daily_velocity) : avgVelocity;
     const lastCrawledAtVal = isSuspectedIncompleteCrawl
       ? (keywordRow.last_crawled_at ? new Date(keywordRow.last_crawled_at).toISOString() : null)
       : new Date().toISOString();

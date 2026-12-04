@@ -31,6 +31,7 @@ import {
   resolveSeedCrawlMaxPages,
   pruneClusterArbitrageMetrics
 } from './cluster-intel-campaign.mjs';
+import { redactFolder } from './ci-redaction.mjs';
 
 async function persistPinGraphCapsulesToExpansions(sql, sqlWithRetry, { seed, pinId, seedWorkspaceId, capsules }) {
   if (!Array.isArray(capsules) || capsules.length === 0) return 0;
@@ -109,12 +110,13 @@ export async function crawlSeed(sql, seed, {
   authState = null,
   authStateByWorkspace = null,
   fetchImpl = undefined,
-  skipDelay = false
+  skipDelay = false,
+  env = process.env
 } = {}) {
   const runWithRetry = typeof sqlWithRetry === 'function' ? sqlWithRetry : (fn) => fn();
   const pinId = String(seed.pin_id);
   console.log('\n======================================================');
-  console.log(`[*] Harvesting cluster for Seed Pin: ${pinId} (${seed.label || 'No label'})`);
+  console.log(`[*] Harvesting cluster for Seed Pin: ${pinId} (${redactFolder(seed.label || 'No label', { id: seed.folder_id, env })})`);
   console.log('======================================================');
 
   const candidatesMap = new Map();

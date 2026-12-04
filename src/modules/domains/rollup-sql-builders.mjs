@@ -63,6 +63,7 @@ export function buildDomainAggregationCtes({
     ? sqlFrag`AND REGEXP_REPLACE(LOWER(clean_domain), '^www\\.', '') = ANY(${normalizedAllowed}::text[])`
     : sqlFrag``;
 
+  const avgVelocityFallbackSql = forRollupRefresh ? sqlFrag`, 0` : sqlFrag``;
   const rawOccurrencesSql = forRollupRefresh
     ? sqlFrag`
         SELECT
@@ -338,7 +339,7 @@ export function buildDomainAggregationCtes({
         ROUND(COALESCE(
           NULLIF(SUM(dp.velocity) FILTER (WHERE (dp.is_serp_ranked = TRUE OR dp.is_tracked = TRUE) AND dp.velocity > 0), 0),
           SUM(dp.velocity) FILTER (WHERE dp.velocity > 0),
-          0
+          SUM(dp.velocity) FILTER (WHERE dp.velocity IS NOT NULL)${avgVelocityFallbackSql}
         ), 1) AS avg_velocity,
         COALESCE(
           NULLIF(COUNT(DISTINCT dp.username) FILTER (WHERE (dp.is_serp_ranked = TRUE OR dp.is_tracked = TRUE) AND dp.username IS NOT NULL AND dp.username <> ''), 0),

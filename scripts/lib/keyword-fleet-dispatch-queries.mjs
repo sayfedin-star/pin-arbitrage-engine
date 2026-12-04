@@ -24,8 +24,11 @@ export function clampSerpTopN(value, fallback = 20) {
 export function parseOptionalWorkspaceId(rawVal) {
   const clean = String(rawVal || '').trim();
   if (!clean || clean.toLowerCase() === 'all') return null;
+  if (!/^\d+$/.test(clean)) {
+    throw new RangeError(`Invalid WORKSPACE_ID "${rawVal}": must be a positive integer or "all".`);
+  }
   const parsed = Number(clean);
-  if (!Number.isInteger(parsed) || parsed <= 0) {
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) {
     throw new RangeError(`Invalid WORKSPACE_ID "${rawVal}": must be a positive integer or "all".`);
   }
   return parsed;
@@ -290,4 +293,91 @@ export async function fetchStandaloneVelocityCounts(sql, workspaceId = null) {
     watchlistPinsCount: Number(watchlistCntRows?.[0]?.total || 0),
     newbornInboxPinsCount: Number(newbornCntRows?.[0]?.total || 0)
   };
+}
+
+export async function fetchFolderRowForDispatch(sql, { folderId, workspaceId = null }) {
+  const [folderRow] = workspaceId !== null
+    ? await sql`
+        SELECT
+          kf.id, kf.name, kf.description, kf.metadata,
+          kf.serp_top_n, kf.serp_crawl_enabled, kf.velocity_tracking_enabled,
+          COALESCE(kf.workspace_id, 1)::int AS workspace_id,
+          COALESCE(ws.default_serp_top_n, 20)::int AS workspace_default_serp_top_n
+        FROM keyword_folders kf
+        LEFT JOIN workspace_settings ws ON ws.workspace_id = COALESCE(kf.workspace_id, 1)
+        WHERE kf.id = ${folderId} AND COALESCE(kf.workspace_id, 1) = ${workspaceId}
+        LIMIT 1;
+      `
+    : await sql`
+        SELECT
+          kf.id, kf.name, kf.description, kf.metadata,
+          kf.serp_top_n, kf.serp_crawl_enabled, kf.velocity_tracking_enabled,
+          COALESCE(kf.workspace_id, 1)::int AS workspace_id,
+          COALESCE(ws.default_serp_top_n, 20)::int AS workspace_default_serp_top_n
+        FROM keyword_folders kf
+        LEFT JOIN workspace_settings ws ON ws.workspace_id = COALESCE(kf.workspace_id, 1)
+        WHERE kf.id = ${folderId}
+        LIMIT 1;
+      `;
+  return folderRow || null;
+}
+
+export async function fetchFolderKeywordsForDispatch(sql, {
+  folderId,
+  scopedTerms = null,
+  effectiveSerpEnabled = true,
+  velocityEnabled = true
+}) {
+  return Promise.all([
+    effectiveSerpEnabled
+      ? (scopedTerms
+        ? sql`
+            SELECT
+              tk.id, tk.keyword, tk.category, tk.target_pin_count, tk.last_crawled_at,
+              COALESCE(kfi.serp_top_n, kf.serp_top_n, ws.default_serp_top_n, 20)::int AS effective_serp_top_n
+            FROM keyword_folder_items kfi
+            JOIN keyword_folders kf ON kf.id = kfi.folder_id
+            LEFT JOIN workspace_settings ws ON ws.workspace_id = COALESCE(kf.workspace_id, 1)
+            JOIN tracked_keywords tk ON tk.id = kfi.keyword_id
+            WHERE kfi.folder_id = ${folderId}
+              AND LOWER(tk.keyword) = ANY(${scopedTerms})
+              AND ${activeSerpCampaignFilterSql(sql, 'kf')}
+            ORDER BY tk.last_crawled_at ASC NULLS FIRST, kfi.added_at ASC;
+          `
+        : sql`
+            SELECT
+              tk.id, tk.keyword, tk.category, tk.target_pin_count, tk.last_crawled_at,
+              COALESCE(kfi.serp_top_n, kf.serp_top_n, ws.default_serp_top_n, 20)::int AS effective_serp_top_n
+            FROM keyword_folder_items kfi
+            JOIN keyword_folders kf ON kf.id = kfi.folder_id
+            LEFT JOIN workspace_settings ws ON ws.workspace_id = COALESCE(kf.workspace_id, 1)
+            JOIN tracked_keywords tk ON tk.id = kfi.keyword_id
+            WHERE kfi.folder_id = ${folderId}
+              AND ${activeSerpCampaignFilterSql(sql, 'kf')}
+            ORDER BY tk.last_crawled_at ASC NULLS FIRST, kfi.added_at ASC;
+          `)
+      : Promise.resolve([]),
+    velocityEnabled
+      ? (scopedTerms
+        ? sql`
+            SELECT tk.id
+            FROM keyword_folder_items kfi
+            JOIN keyword_folders kf ON kf.id = kfi.folder_id
+            JOIN tracked_keywords tk ON tk.id = kfi.keyword_id
+            WHERE kfi.folder_id = ${folderId}
+              AND LOWER(tk.keyword) = ANY(${scopedTerms})
+              AND ${activeVelocityCampaignFilterSql(sql, 'kf')}
+            ORDER BY tk.id ASC;
+          `
+        : sql`
+            SELECT tk.id
+            FROM keyword_folder_items kfi
+            JOIN keyword_folders kf ON kf.id = kfi.folder_id
+            JOIN tracked_keywords tk ON tk.id = kfi.keyword_id
+            WHERE kfi.folder_id = ${folderId}
+              AND ${activeVelocityCampaignFilterSql(sql, 'kf')}
+            ORDER BY tk.id ASC;
+          `)
+      : Promise.resolve([])
+  ]);
 }

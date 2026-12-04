@@ -12,6 +12,7 @@ import { getStandardPinterestHeaders, pinterestFetch } from '../../core/pinteres
 import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { markWireDecoded, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { TtlSingleflightCache } from '../../lib/ttl-cache.mjs';
+import { redactKeyword, redactText } from '../../lib/ci-redaction.mjs';
 
 const TYPEAHEAD_CACHE_MAX = 500;
 const TYPEAHEAD_TTL_MS = 15 * 60 * 1000;
@@ -114,7 +115,7 @@ export async function fetchKeywordTypeahead(term, options = {}) {
         accounts: Array.from(accountsMap.values())
       };
     } catch (err) {
-      console.warn(`[!] fetchKeywordTypeahead error for "${cleanTerm}":`, err.message);
+      console.warn(`[!] fetchKeywordTypeahead error for ${redactKeyword(cleanTerm)}:`, redactText(err.message, { keywords: [cleanTerm] }));
       return { success: false, term: cleanTerm, suggestions: [], accounts: [], error: err.message };
     } finally {
       if (res?.body && !res.bodyUsed) {

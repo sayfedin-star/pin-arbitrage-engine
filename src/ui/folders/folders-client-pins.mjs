@@ -47,27 +47,29 @@ export function getFoldersClientPinsMembers() {
         getPinWindowGain(sp) {
           if (!sp) return null;
           const win = this.selectedTimeWindow;
-          const toVal = (v) => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) ? null : Math.max(0, Math.round(Number(v))));
-          if (win === '24h') return toVal(sp.effective_velocity ?? sp.delta_saves_24h ?? sp.daily_save_velocity);
-          if (win === '5d') return toVal(sp.gains_5d);
-          if (win === '7d') return toVal(sp.gains_7d);
-          if (win === '10d') return toVal(sp.gains_10d);
-          if (win === '15d') return toVal(sp.gains_15d);
-          return toVal(sp.save_count);
+          const toSigned = (v) => (v === null || v === undefined || (typeof v === 'string' && v.trim() === '') || !Number.isFinite(Number(v)) ? null : Math.round(Number(v)));
+          if (win === '24h') return toSigned(sp.effective_velocity ?? sp.delta_saves_24h ?? sp.daily_save_velocity);
+          if (win === '5d') return toSigned(sp.gains_5d);
+          if (win === '7d') return toSigned(sp.gains_7d);
+          if (win === '10d') return toSigned(sp.gains_10d);
+          if (win === '15d') return toSigned(sp.gains_15d);
+          const allVal = toSigned(sp.save_count);
+          return allVal !== null ? Math.max(0, allVal) : null;
         },
 
         getPinWindowRepins(sp) {
           if (!sp) return null;
           const win = this.selectedTimeWindow;
-          if (win === 'all') return sp.repin_count != null ? Math.max(0, Math.round(Number(sp.repin_count))) : null;
-          if (win === '24h') {
-            const raw = sp.delta_repins_24h ?? sp.daily_repin_velocity;
-            return raw != null && Number.isFinite(Number(raw)) ? Math.max(0, Math.round(Number(raw))) : null;
+          const toSigned = (v) => (v === null || v === undefined || (typeof v === 'string' && v.trim() === '') || !Number.isFinite(Number(v)) ? null : Math.round(Number(v)));
+          if (win === 'all') {
+            const v = toSigned(sp.repin_count);
+            return v !== null ? Math.max(0, v) : null;
           }
-          if (win === '5d') return sp.repins_gains_5d != null && Number.isFinite(Number(sp.repins_gains_5d)) ? Math.max(0, Math.round(Number(sp.repins_gains_5d))) : null;
-          if (win === '7d') return sp.repins_gains_7d != null && Number.isFinite(Number(sp.repins_gains_7d)) ? Math.max(0, Math.round(Number(sp.repins_gains_7d))) : null;
-          if (win === '10d') return sp.repins_gains_10d != null && Number.isFinite(Number(sp.repins_gains_10d)) ? Math.max(0, Math.round(Number(sp.repins_gains_10d))) : null;
-          if (win === '15d') return sp.repins_gains_15d != null && Number.isFinite(Number(sp.repins_gains_15d)) ? Math.max(0, Math.round(Number(sp.repins_gains_15d))) : null;
+          if (win === '24h') return toSigned(sp.delta_repins_24h ?? sp.daily_repin_velocity);
+          if (win === '5d') return toSigned(sp.repins_gains_5d);
+          if (win === '7d') return toSigned(sp.repins_gains_7d);
+          if (win === '10d') return toSigned(sp.repins_gains_10d);
+          if (win === '15d') return toSigned(sp.repins_gains_15d);
           return null;
         },
 
@@ -96,7 +98,8 @@ export function getFoldersClientPinsMembers() {
           const summaryWin = this.crossoverData?.summary?.multi_window_gains?.[win];
           if (summaryWin && summaryWin.saves !== undefined && summaryWin.saves !== null && Number.isFinite(Number(summaryWin.saves))) {
             if (win !== '24h' && win !== 'all' && summaryWin.saves_coverage === 0) return null;
-            return Math.max(0, Math.round(Number(summaryWin.saves)));
+            const rounded = Math.round(Number(summaryWin.saves));
+            return win === 'all' ? Math.max(0, rounded) : rounded;
           }
           const pins = this.crossoverData?.all_pins || this.crossoverData?.super_pins || [];
           if (!pins.length) return null;
@@ -114,7 +117,8 @@ export function getFoldersClientPinsMembers() {
           const summaryWin = this.crossoverData?.summary?.multi_window_gains?.[win];
           if (summaryWin && summaryWin.repins !== undefined && summaryWin.repins !== null && Number.isFinite(Number(summaryWin.repins))) {
             if (win !== '24h' && win !== 'all' && summaryWin.repins_coverage === 0) return null;
-            return Math.max(0, Math.round(Number(summaryWin.repins)));
+            const rounded = Math.round(Number(summaryWin.repins));
+            return win === 'all' ? Math.max(0, rounded) : rounded;
           }
           const pins = this.crossoverData?.all_pins || this.crossoverData?.super_pins || [];
           if (!pins.length) return null;
@@ -406,9 +410,16 @@ export function getFoldersClientPinsMembers() {
             list = list.filter((p) => Number(p.effective_velocity ?? p.daily_save_velocity ?? 0) > 0 || Number(p.delta_repins_24h || 0) > 0);
           }
 
-          const numOrNeg = (v) => (v === null || v === undefined ? -1 : v);
-          if (this.sortBy === 'velocity_desc') list = list.slice().sort((a, b) => (numOrNeg(this.getPinWindowGain(b)) - numOrNeg(this.getPinWindowGain(a))) || (b.save_count || 0) - (a.save_count || 0));
-          else if (this.sortBy === 'repins_24h_desc') list = list.slice().sort((a, b) => numOrNeg(this.getPinWindowRepins(b)) - numOrNeg(this.getPinWindowRepins(a)));
+          const cmpDescNullable = (aVal, bVal) => {
+            const aNull = aVal === null || aVal === undefined;
+            const bNull = bVal === null || bVal === undefined;
+            if (aNull && bNull) return 0;
+            if (aNull) return 1;
+            if (bNull) return -1;
+            return bVal - aVal;
+          };
+          if (this.sortBy === 'velocity_desc') list = list.slice().sort((a, b) => cmpDescNullable(this.getPinWindowGain(a), this.getPinWindowGain(b)) || (b.save_count || 0) - (a.save_count || 0));
+          else if (this.sortBy === 'repins_24h_desc') list = list.slice().sort((a, b) => cmpDescNullable(this.getPinWindowRepins(a), this.getPinWindowRepins(b)));
           else if (this.sortBy === 'saves_desc') list = list.slice().sort((a, b) => (b.save_count || 0) - (a.save_count || 0));
           else if (this.sortBy === 'saves_asc') list = list.slice().sort((a, b) => (a.save_count || 0) - (b.save_count || 0));
           else if (this.sortBy === 'pin_age_asc') list = list.slice().sort((a, b) => (a.pin_age_days != null ? Number(a.pin_age_days) : Infinity) - (b.pin_age_days != null ? Number(b.pin_age_days) : Infinity));

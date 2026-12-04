@@ -20,6 +20,7 @@ import { fetchRelatedModulesWithZoneA } from '../src/modules/newborn/cookie-rout
 import { resolveNewbornRawCookie } from '../src/modules/newborn/settings.mjs';
 import { upsertCandidateGraphEdges } from '../src/modules/related-pins/graph-writer.mjs';
 import { runFleetLifecycle } from './lib/fleet-runner.mjs';
+import { redactCreator } from './lib/ci-redaction.mjs';
 import {
   parseAccountCrawlerRuntimeConfig,
   extractRelatedPinEdges,
@@ -42,14 +43,22 @@ async function crawlSeedPin(competitorId, seedPinId, targetUsername, options = {
   const workspaceId = (Number.isSafeInteger(Number(options.workspaceId)) && Number(options.workspaceId) > 0)
     ? Number(options.workspaceId)
     : 1;
-  const resolvedCookie = typeof options.rawCookie === 'string'
-    ? options.rawCookie
-    : (await resolveNewbornRawCookie(dbSql, options.env || process.env, { workspaceId }).catch((err) => {
-        console.warn(`    [!] Cookie lookup warning for seed ${seedPinId}: ${redactSecrets(err?.message || String(err))}`);
-        return { rawCookie: '' };
-      }))?.rawCookie || '';
+  let resolvedCookie = '';
+  let resolvedCookieSource = typeof options.cookieSource === 'string' ? options.cookieSource.trim() : '';
+  if (typeof options.rawCookie === 'string') {
+    resolvedCookie = options.rawCookie;
+  } else {
+    const cookieLookup = await resolveNewbornRawCookie(dbSql, options.env || process.env, { workspaceId }).catch((err) => {
+      console.warn(`    [!] Cookie lookup warning for seed ${seedPinId}: ${redactSecrets(err?.message || String(err))}`);
+      return { rawCookie: '', source: '' };
+    });
+    resolvedCookie = cookieLookup?.rawCookie || '';
+    if (!resolvedCookieSource && cookieLookup?.source) {
+      resolvedCookieSource = String(cookieLookup.source).trim();
+    }
+  }
 
-  console.log(`\n[*] ---> Scraping Related Nodes for Seed Pin: ${seedPinId} (Account: @${targetUsername})...`);
+  console.log(`\n[*] ---> Scraping Related Nodes for Seed Pin: ${seedPinId} (${redactCreator(targetUsername, { id: competitorId, env: options.env })})...`);
   let totalDiscoveredForSeed = 0;
   let bookmark = null;
 
@@ -97,6 +106,7 @@ async function crawlSeedPin(competitorId, seedPinId, targetUsername, options = {
         env: options.env || process.env,
         workspaceId,
         rawCookie: resolvedCookie,
+        cookieSource: resolvedCookieSource,
         fetchImpl: options.fetchImpl,
         dispatcher: undiciAgent
           ? (typeof undiciAgent.getDispatcherForOrigin === 'function' ? undiciAgent.getDispatcherForOrigin(url) : undiciAgent)
@@ -159,6 +169,7 @@ async function processSingleAccount(
     maxPages = 2,
     workspaceId = null,
     hoistedRawCookie = '',
+    hoistedCookieSource = '',
     signal = null,
     env = process.env,
     fetchImpl = undefined,
@@ -190,6 +201,7 @@ async function processSingleAccount(
     try {
       await crawlSeedPin(competitorId, sid, username, {
         rawCookie: hoistedRawCookie,
+        cookieSource: hoistedCookieSource,
         maxPages,
         workspaceId: wid,
         env,
@@ -214,7 +226,7 @@ async function main(envOverride = process.env, argvOverride = process.argv, opti
   const { targetPinIdsArg, maxPages, cleanAccount, workspaceId } = parseAccountCrawlerRuntimeConfig(envOverride, argvOverride);
 
   if (!cleanAccount) {
-    console.error('[-] FATAL: TARGET_ACCOUNT is required (e.g. TARGET_ACCOUNT=freshmancook or TARGET_ACCOUNT=all)');
+    console.error('[-] FATAL: TARGET_ACCOUNT is required (e.g. TARGET_ACCOUNT=creator_handle or TARGET_ACCOUNT=all)');
     process.exitCode = 1;
     return;
   }
@@ -224,11 +236,14 @@ async function main(envOverride = process.env, argvOverride = process.argv, opti
     if (cookieCacheByWs.has(targetWid)) return cookieCacheByWs.get(targetWid);
     const res = await resolveNewbornRawCookie(sql, envOverride, { workspaceId: targetWid }).catch((err) => {
       console.warn(`[!] Zone-A cookie resolution warning (ws=${targetWid}): ${redactSecrets(err?.message || String(err))}`);
-      return { rawCookie: '' };
+      return { rawCookie: '', source: '' };
     });
-    const cookie = res?.rawCookie || '';
-    cookieCacheByWs.set(targetWid, cookie);
-    return cookie;
+    const entry = {
+      rawCookie: res?.rawCookie || '',
+      source: String(res?.source || '').trim()
+    };
+    cookieCacheByWs.set(targetWid, entry);
+    return entry;
   };
 
   if (cleanAccount === 'all') {
@@ -258,11 +273,13 @@ async function main(envOverride = process.env, argvOverride = process.argv, opti
       const rowWid = (Number.isSafeInteger(Number(acc.workspace_id)) && Number(acc.workspace_id) > 0)
         ? Number(acc.workspace_id)
         : (workspaceId || 1);
+      const hoisted = await getHoistedCookieForWs(rowWid);
       await processSingleAccount(acctHandle, {
         targetPinIdsArg: '',
         maxPages,
         workspaceId: rowWid,
-        hoistedRawCookie: await getHoistedCookieForWs(rowWid),
+        hoistedRawCookie: hoisted.rawCookie,
+        hoistedCookieSource: hoisted.source,
         signal,
         env: envOverride,
         fetchImpl: options.fetchImpl,
@@ -289,11 +306,13 @@ async function main(envOverride = process.env, argvOverride = process.argv, opti
 
   for (const wid of targetWorkspaceIds) {
     if (signal?.aborted) break;
+    const hoisted = await getHoistedCookieForWs(wid);
     await processSingleAccount(cleanAccount, {
       targetPinIdsArg,
       maxPages,
       workspaceId: wid,
-      hoistedRawCookie: await getHoistedCookieForWs(wid),
+      hoistedRawCookie: hoisted.rawCookie,
+      hoistedCookieSource: hoisted.source,
       signal,
       env: envOverride,
       fetchImpl: options.fetchImpl,

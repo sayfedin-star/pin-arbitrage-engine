@@ -166,7 +166,11 @@ export function getPinDetailsClientLedgerMembers() {
 
           if (!curr || !prev) return 0;
           if (field === 'save_count' && this.isHydrationJump(curr, prev)) return null;
-          return Number(curr[field] ?? 0) - Number(prev[field] ?? 0);
+          if (curr[field] === null || curr[field] === undefined || prev[field] === null || prev[field] === undefined) return null;
+          const currVal = Number(curr[field]);
+          const prevVal = Number(prev[field]);
+          if (!Number.isFinite(currVal) || !Number.isFinite(prevVal)) return null;
+          return currVal - prevVal;
         },
 
         getDayRowKey(day) {
@@ -268,7 +272,15 @@ export function getPinDetailsClientLedgerMembers() {
           if (!prev) return 'Baseline';
           if (this.isHydrationJump(day, prev)) return 'Hydrated Baseline';
 
-          const delta = (Number(day.save_count) || 0) - (Number(prev.save_count) || 0);
+          const parseSave = (v) => {
+            if (v === null || v === undefined || (typeof v === 'string' && v.trim() === '')) return null;
+            const n = Number(v);
+            return Number.isFinite(n) ? n : null;
+          };
+          const daySaves = parseSave(day.save_count);
+          const prevSaves = parseSave(prev.save_count);
+          if (daySaves === null || prevSaves === null) return '—';
+          const delta = daySaves - prevSaves;
           const prevDate = prev.snapshot_date ? String(prev.snapshot_date).slice(0, 10) : '';
           let suffix = ' 24h';
           if (dStr && prevDate) {
@@ -292,7 +304,7 @@ export function getPinDetailsClientLedgerMembers() {
           if (!day) return '—';
           if (day.is_baseline) return 'Baseline';
           const raw = day.daily_save_velocity;
-          if (raw === null || raw === undefined || raw === '') return '—';
+          if (raw === null || raw === undefined || (typeof raw === 'string' && raw.trim() === '')) return '—';
           const num = Number(raw);
           if (!Number.isFinite(num)) return '—';
           if (num === 0) return '0/d';

@@ -20,6 +20,7 @@ import {
 } from './keyword-velocity-db.mjs';
 import { flushToUnifiedPostgres } from './keyword-velocity-flush.mjs';
 import { resolveKeywordCampaignSwitches } from './keyword-fleet-dispatch-queries.mjs';
+import { redactKeyword, redactText } from './ci-redaction.mjs';
 
 export async function runSingleKeywordPartitionMode({ sql, signal = null, cfg }) {
   const {
@@ -43,12 +44,12 @@ export async function runSingleKeywordPartitionMode({ sql, signal = null, cfg })
     `;
   }
   if (!kwRow) {
-    console.error(`[-] FATAL: Keyword "${targetKeyword}" not found for pin_partition.`);
+    console.error(`[-] FATAL: Keyword ${redactKeyword(targetKeyword, { id: keywordIdInput })} not found for pin_partition.`);
     process.exitCode = 1;
     return;
   }
 
-  console.log(`[*] Target Keyword Identified: "${kwRow.keyword}" (ID: ${kwRow.id})`);
+  console.log(`[*] Target Keyword Identified: ${redactKeyword(kwRow.keyword, { id: kwRow.id })}`);
 
   const sw = (!hasExplicitKeywordIdsEnv || !hasExplicitAllKeywordIdsEnv)
     ? await resolveKeywordCampaignSwitches(sql, String(kwRow.keyword || '').trim().toLowerCase(), workspaceIdInput)
@@ -62,7 +63,7 @@ export async function runSingleKeywordPartitionMode({ sql, signal = null, cfg })
     : Boolean(sw?.velocityAllowed);
 
   if (!effectiveSerpHarvest && !velocityAllowed) {
-    console.log(`[Mode B] Both SERP harvest and velocity tracking are disabled for "${kwRow.keyword}". Exiting cleanly.`);
+    console.log(`[Mode B] Both SERP harvest and velocity tracking are disabled for ${redactKeyword(kwRow.keyword, { id: kwRow.id })}. Exiting cleanly.`);
     return;
   }
 
@@ -91,38 +92,40 @@ export async function runSingleKeywordPartitionMode({ sql, signal = null, cfg })
         console.log('[Phase 1A] Lead Runner SERP ingest complete:', res?.pins_collected || res?.total_pins_processed || res?.crawled_pins || 'OK', `${dynamicMaxTopN !== null ? `(max_serp_top_n=${dynamicMaxTopN})` : ''}${topNSyncMsg}`.trim());
       } catch (err) {
         const isFatalSqlError = classifyFatalSerpSqlError(err);
-        console.warn(`[Phase 1A] Lead Runner SERP error (code=${err?.code || 'N/A'}):`, err.message);
+        console.warn(`[Phase 1A] Lead Runner SERP error (code=${err?.code || 'N/A'}):`, redactText(err.message, { keywords: kwRow?.keyword ? [kwRow.keyword] : [] }));
         if (isFatalSqlError) fatalSerpDbErrB = err;
       } finally {
         try {
           await stampPhase1ABarrierToken(sql, kwRow.id, runToken, effectiveToken);
         } catch (barrierErr) {
-          console.warn(`[Worker 0] Phase 1A barrier token update failed: ${barrierErr?.message || barrierErr}`);
+          console.warn(`[Worker 0] Phase 1A barrier token update failed: ${redactText(barrierErr?.message || String(barrierErr))}`);
         }
       }
       if (fatalSerpDbErrB) throw new Error(`[Phase 1A Fatal DB Error] ${fatalSerpDbErrB.message}`);
-    } else {
-      const barrierDeadline = Date.now() + 150000;
+    } else if (workerTotal > 1) {
+      const barrierStart = Date.now();
+      const barrierDeadline = barrierStart + 150000;
       const barrierPollSql = sql?.noRetry || sql;
       while (Date.now() < barrierDeadline && !signal?.aborted) {
+        const pollDelayMs = (Date.now() - barrierStart) < 10_000 ? 500 : 1000;
         try {
           const rows = await withDbRetry(() => barrierPollSql`
             SELECT metadata->>'phase1a_completed_token' AS barrier_token
             FROM tracked_keywords WHERE id = ${kwRow.id}
-          `, { maxRetries: 2, baseDelayMs: 500, maxDelayMs: 2000 });
+          `, { maxRetries: 2, baseDelayMs: 300, maxDelayMs: 1200 });
           if (rows?.[0]?.barrier_token === runToken) break;
         } catch (_) {}
-        await sleep(1500);
+        await sleep(pollDelayMs);
       }
     }
   }
 
   if (signal?.aborted) return;
   if (!velocityAllowed) {
-    console.log(`[Phase 1B] Velocity tracking disabled for "${kwRow.keyword}". Skipping Phase 1B.`);
+    console.log(`[Phase 1B] Velocity tracking disabled for ${redactKeyword(kwRow.keyword, { id: kwRow.id })}. Skipping Phase 1B.`);
     return;
   }
-  if (workerTotal > 1 && workerIndex > 0) await sleep(workerIndex * 350);
+  if (workerTotal > 1 && workerIndex > 0) await sleep(Math.min(1200, workerIndex * 60));
 
   const phase1bSqlB = sql?.noRetry || sql;
   const isOnlyActive = crawlScope === 'active_serp';
@@ -189,7 +192,7 @@ export async function runSingleKeywordPartitionMode({ sql, signal = null, cfg })
       const fetchedCount = enrichedList.filter((p) => !p.from_hydration_cache).length;
       const deadCount = enrichedList.filter((p) => p.is_deleted).length;
       let md = `### 🧩 Runner Slice ${workerIndex + 1}/${workerTotal} Summary\n\n`;
-      md += `- **Keyword**: \`${kwRow.keyword}\` (ID: ${kwRow.id})\n`;
+      md += `- **Keyword**: \`Keyword #${kwRow.id}\`\n`;
       md += `- **Assigned Slice Pins**: **${allPins.length}** | **Cached**: **${cachedCount}** | **Live**: **${fetchedCount}** | **Dead/404**: **${deadCount}** | **Synced**: **${unifiedDbSynced > 0 ? 'Yes' : 'No'}**\n\n`;
       fs.appendFileSync(stepSummaryPath, md, 'utf8');
     } catch (_) {}

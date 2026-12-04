@@ -66,7 +66,8 @@ const PUBLIC_GET_ROUTE_PATTERNS = new Set([
   '/favicon.ico',
   '/favicon.svg',
   '/favicon.png',
-  '/assets/js/:assetFile'
+  '/assets/js/:assetFile',
+  '/vendor/:assetFile'
 ]);
 
 const PUBLIC_POST_ROUTE_PATTERNS = new Set([

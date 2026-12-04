@@ -8,6 +8,7 @@
 import crypto from 'node:crypto';
 import { extractCanonicalNumericPinId } from '../../core/pinterest/pin-formatter.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
+import { redactCreator, redactText } from '../../lib/ci-redaction.mjs';
 import {
   fetchUserActivityPinsResource,
   sanitizeDestinationUrl,
@@ -288,7 +289,7 @@ export async function syncCompetitorPins(
       const errMsg = redactSecrets(res.error || `Pinterest API returned error ${res.status}`);
       errors.push({ stage: 'created_feed', page, message: errMsg });
       if (page === 1) return { ok: false, error: errMsg, errors };
-      console.warn(`[syncCompetitorPins] @${cleanUsername} stopped on page ${page}: ${errMsg}`);
+      console.warn(`[syncCompetitorPins] ${redactCreator(cleanUsername, { id: numericId })} stopped on page ${page}: ${redactText(errMsg, { handles: [cleanUsername] })}`);
       break;
     }
 

@@ -295,7 +295,7 @@ export function getDashboardClientStateMembers() {
         },
 
         formatCeilingMetric(num) {
-          if (num === null || num === undefined || num === '') return '—';
+          if (num === null || num === undefined || (typeof num === 'string' && num.trim() === '')) return '—';
           const val = Number(num);
           if (!Number.isFinite(val)) return '—';
           if (val === 10000001) return '10M+';

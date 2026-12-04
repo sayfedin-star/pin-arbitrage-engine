@@ -86,7 +86,7 @@ export function getPinDetailsLedgerAndRankingsHtml() {
                       </td>
 
                       <td class="py-3 px-4 text-right font-mono tabular-nums whitespace-nowrap">
-                        <div class="font-semibold text-slate-900 dark:text-slate-100" x-text="formatNumber(day.save_count || 0)"></div>
+                        <div class="font-semibold text-slate-900 dark:text-slate-100" x-text="formatNumber(day.save_count)"></div>
                         <div class="mt-0.5">
                           <span
                             class="inline-flex items-center rounded text-[10.5px] font-semibold"
@@ -105,7 +105,7 @@ export function getPinDetailsLedgerAndRankingsHtml() {
                       </td>
 
                       <td class="py-3 px-4 text-right font-mono tabular-nums whitespace-nowrap text-slate-700 dark:text-slate-300 font-medium">
-                        <span x-text="formatNumber(day.repin_count || 0)"></span>
+                        <span x-text="formatNumber(day.repin_count)"></span>
                       </td>
 
                       <td class="py-3 px-4">

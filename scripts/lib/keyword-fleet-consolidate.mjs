@@ -11,6 +11,7 @@ import { sanitizeVisualAnnotations } from '../../src/domain/pin-intelligence.mjs
 import { purgeExpiredVisualCache } from '../../src/modules/keywords/visual-lens-cache.mjs';
 import { purgeExpiredTrendsCache } from '../../src/modules/keywords/trends-cache.mjs';
 import { appendStepSummary } from './fleet-runner.mjs';
+import { redactFolder, redactKeyword } from './ci-redaction.mjs';
 import { parseOptionalWorkspaceId } from './keyword-fleet-dispatch-queries.mjs';
 import { refreshRollingWindowGainsBatch } from './keyword-fleet-gains.mjs';
 import {
@@ -38,7 +39,7 @@ async function consolidateFolderCluster(sql, folderIdInput, env, workspaceId = n
     return { skipped: true, mdReport: '' };
   }
 
-  console.log(`  [+] Folder Confirmed: "${folder.name}" (ID: ${folder.id})`);
+  console.log(`  [+] Folder Confirmed: ${redactFolder(folder.name, { id: folder.id, env })}`);
 
   const folderKwPinVels = await sql`
     SELECT kfi.keyword_id, ump.daily_save_velocity
@@ -220,7 +221,7 @@ async function consolidateSingleKeyword(sql, targetKeyword, env, workspaceId = n
     LIMIT 1;
   `;
   if (!kw) {
-    console.warn(`[!] Keyword "${targetKeyword}" not found for consolidation.`);
+    console.warn(`[!] Keyword ${redactKeyword(targetKeyword, { env })} not found for consolidation.`);
     return { skipped: true, mdReport: '' };
   }
 

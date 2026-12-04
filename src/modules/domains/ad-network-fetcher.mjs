@@ -1,0 +1,338 @@
+/**
+ * src/modules/domains/ad-network-fetcher.mjs
+ *
+ * Resilient streaming ads.txt fetcher (128KB cap, 6000ms timeout, SSRF-guarded)
+ * and PostgreSQL cache/transition persistence for individual domains.
+ * Extracted from src/modules/domains/ad-network-service.mjs.
+ */
+
+import { safeExternalFetch, SsrfBlockedError } from '../../lib/net-guard.mjs';
+import { redactDomain, redactText } from '../../lib/ci-redaction.mjs';
+import { jsonbParam } from '../../db/client.mjs';
+import { normalizeCleanDomain } from './domain-constants.mjs';
+import {
+  KNOWN_AD_NETWORKS,
+  parseAdsTxtContent,
+  normalizeMonetizationRecord
+} from './ad-network-parser.mjs';
+
+/**
+ * Fetches ads.txt from target domain using streaming reader with 128KB limit,
+ * 6000ms timeout, and socket-level DNS-pinned SSRF protection (`safeExternalFetch`).
+ */
+export async function fetchAdsTxt(cleanDomain, { fetchImpl = safeExternalFetch } = {}) {
+  if (!cleanDomain) return { ok: false, status: 'failed', content: '' };
+
+  const targetUrl = `https://${cleanDomain}/ads.txt`;
+  const headers = {
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
+    'Accept': 'text/plain, text/html;q=0.9, */*;q=0.8',
+    'Accept-Language': 'en-US,en;q=0.9',
+    'Cache-Control': 'no-cache'
+  };
+
+  try {
+    const res = await fetchImpl(targetUrl, {
+      headers,
+      timeoutMs: 6000,
+      maxRedirects: 5
+    });
+
+    if (res.status === 403) {
+      try { if (res.body && !res.bodyUsed) await res.body.cancel(); } catch (_) {}
+      return { ok: false, status: 'protected', content: '', httpStatus: 403 };
+    }
+
+    if (res.status === 404) {
+      try { if (res.body && !res.bodyUsed) await res.body.cancel(); } catch (_) {}
+      return { ok: true, status: 'not_found', content: '', httpStatus: 404 };
+    }
+
+    if (!res.ok) {
+      try { if (res.body && !res.bodyUsed) await res.body.cancel(); } catch (_) {}
+      return { ok: false, status: 'failed', content: '', httpStatus: res.status };
+    }
+
+    // Stream up to 128KB to prevent memory exhaustion on giant files
+    const reader = res.body?.getReader();
+    if (!reader) {
+      const text = await res.text();
+      return { ok: true, status: 'resolved', content: text.slice(0, 131072), httpStatus: res.status };
+    }
+
+    let chunks = '';
+    const decoder = new TextDecoder('utf-8');
+    let totalBytes = 0;
+
+    while (totalBytes < 131072) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      totalBytes += value.length;
+      chunks += decoder.decode(value, { stream: true });
+    }
+    chunks += decoder.decode();
+    await reader.cancel().catch(() => {});
+
+    // Check if response is actually HTML error page rather than ads.txt
+    const lowerTrimmed = chunks.trim().toLowerCase();
+    if (lowerTrimmed.startsWith('<!doctype html') || lowerTrimmed.startsWith('<html')) {
+      if (lowerTrimmed.includes('access denied') || lowerTrimmed.includes('cloudflare') || lowerTrimmed.includes('challenge')) {
+        return { ok: false, status: 'protected', content: '', httpStatus: 403 };
+      }
+      return { ok: true, status: 'not_found', content: '', httpStatus: 404 };
+    }
+
+    return { ok: true, status: 'resolved', content: chunks, httpStatus: res.status };
+  } catch (err) {
+    if (err instanceof SsrfBlockedError || err?.code === 'SSRF_BLOCKED') {
+      return { ok: false, status: 'failed', content: '', error: `Blocked unsafe target: ${err.message}` };
+    }
+    if (err.name === 'TimeoutError' || err.name === 'AbortError') {
+      return { ok: false, status: 'failed', content: '', error: 'Timeout after 6000ms' };
+    }
+    return { ok: false, status: 'failed', content: '', error: err.message };
+  }
+}
+
+/**
+ * Fetches, detects network, tracks transitions, and caches results into Unified PostgreSQL.
+ */
+export async function fetchAndCacheDomainAdNetwork(sql, rawDomain, { forceRefresh = false, fastPath = false, throwOnDbError = false } = {}) {
+  const cleanDomain = normalizeCleanDomain(rawDomain);
+  if (!cleanDomain) return null;
+
+  // 1. Check existing record in unified domain_intelligence_rollup
+  let existing = null;
+  try {
+    [existing] = await sql`
+      SELECT
+        domain,
+        COALESCE(ad_network, 'unchecked') AS current_ad_network,
+        ad_network,
+        ad_manager_domain,
+        primary_pub_id,
+        previous_ad_network,
+        ad_switched_at AS switched_at,
+        ad_switched_at,
+        ad_network_history AS network_history,
+        ad_network_history,
+        ads_txt_status,
+        raw_header_snippet,
+        ads_checked_at AS checked_at,
+        ads_checked_at
+      FROM domain_intelligence_rollup
+      WHERE domain = ${cleanDomain};
+    `;
+  } catch (dbReadErr) {
+    console.error(`[ad-network-service] DB cache read failed for ${redactDomain(cleanDomain)}:`, redactText(dbReadErr?.message || String(dbReadErr), { domains: [cleanDomain] }));
+    if (throwOnDbError) {
+      const wrapped = dbReadErr instanceof Error ? dbReadErr : new Error(String(dbReadErr));
+      wrapped.isDbError = true;
+      throw wrapped;
+    }
+  }
+
+  // Return cached result if fresh and not forced (60m cooldown on transient 'failed', 14d on resolved/valid states)
+  const adCacheTtlMs = existing?.current_ad_network === 'failed' ? 3600000 : 14 * 86400000;
+  if (
+    !forceRefresh &&
+    existing &&
+    existing.current_ad_network !== 'unchecked' &&
+    existing.checked_at &&
+    (Date.now() - new Date(existing.checked_at).getTime()) < adCacheTtlMs
+  ) {
+    return {
+      ...normalizeMonetizationRecord(existing),
+      cached: true
+    };
+  }
+
+  // [INVARIANT: FAST-PATH-NON-BLOCKING] Uncached domains return immediately with pending status
+  if (fastPath) {
+    return {
+      domain: cleanDomain,
+      current_ad_network: existing?.current_ad_network || 'unchecked',
+      ad_manager_domain: existing?.ad_manager_domain || null,
+      primary_pub_id: existing?.primary_pub_id || null,
+      previous_ad_network: existing?.previous_ad_network || null,
+      switched_at: existing?.switched_at || null,
+      network_history: normalizeMonetizationRecord(existing)?.network_history || [],
+      ads_txt_status: 'pending',
+      raw_header_snippet: existing?.raw_header_snippet || null,
+      checked_at: existing?.checked_at || null,
+      needs_enrichment: true
+    };
+  }
+
+  // 2. Fetch ads.txt
+  const fetchRes = await fetchAdsTxt(cleanDomain);
+
+  let detectedNetwork = KNOWN_AD_NETWORKS.FAILED;
+  let managerDomain = null;
+  let primaryPubId = null;
+  let headerSnippet = null;
+  let adsTxtStatus = fetchRes.status;
+
+  if (fetchRes.status === 'protected') {
+    detectedNetwork = KNOWN_AD_NETWORKS.PROTECTED;
+    headerSnippet = 'Cloudflare Bot Shield / Protected';
+  } else if (fetchRes.status === 'not_found') {
+    detectedNetwork = KNOWN_AD_NETWORKS.AFFILIATE_ONLY;
+    headerSnippet = 'No ads.txt found (HTTP 404)';
+  } else if (fetchRes.status === 'resolved') {
+    const parsed = parseAdsTxtContent(fetchRes.content);
+    detectedNetwork = parsed.network;
+    managerDomain = parsed.manager_domain;
+    primaryPubId = parsed.primary_pub_id;
+    headerSnippet = parsed.raw_header_snippet;
+  }
+
+  // 3. Historical Switch Tracking Logic
+  let prevNetwork = existing?.previous_ad_network || null;
+  let switchedAt = existing?.switched_at || null;
+  let networkHistory = [];
+  if (Array.isArray(existing?.network_history)) {
+    networkHistory = [...existing.network_history];
+  } else if (typeof existing?.network_history === 'string' && existing.network_history.trim()) {
+    try {
+      const parsed = JSON.parse(existing.network_history);
+      if (Array.isArray(parsed)) networkHistory = parsed;
+    } catch (_) {}
+  }
+
+  const oldNetwork = existing?.current_ad_network;
+  const isMeaningfulOld = oldNetwork && oldNetwork !== 'unchecked' && oldNetwork !== 'failed' && oldNetwork !== 'protected';
+  const isMeaningfulNew = detectedNetwork !== 'unchecked' && detectedNetwork !== 'failed' && detectedNetwork !== 'protected';
+
+  // If a valid transition occurred (e.g. was 'ezoic' and is now 'journey' or 'mediavine')
+  if (isMeaningfulOld && isMeaningfulNew && oldNetwork !== detectedNetwork) {
+    prevNetwork = oldNetwork;
+    switchedAt = new Date().toISOString();
+    networkHistory.push({
+      from_network: oldNetwork,
+      to_network: detectedNetwork,
+      switched_at: switchedAt,
+      previous_manager: existing.ad_manager_domain || null,
+      new_manager: managerDomain || null
+    });
+  }
+
+  // If new fetch failed or was blocked, preserve previous valid network rather than degrading to 'failed'
+  const finalNetwork = (detectedNetwork === KNOWN_AD_NETWORKS.FAILED && isMeaningfulOld)
+    ? oldNetwork
+    : detectedNetwork;
+
+  try {
+    const [saved] = await sql`
+      WITH pin_cnt AS (
+        SELECT COUNT(*)::int AS cnt
+        FROM universal_master_pins
+        WHERE clean_domain = ${cleanDomain}
+      ),
+      eligible AS (
+        SELECT pc.cnt
+        FROM pin_cnt pc
+        WHERE pc.cnt > 0
+           OR EXISTS (SELECT 1 FROM domain_intelligence_rollup WHERE domain = ${cleanDomain})
+           OR EXISTS (SELECT 1 FROM folder_pinned_domains WHERE domain = ${cleanDomain})
+           OR EXISTS (
+             SELECT 1 FROM workspace_watchlist ww
+             WHERE ww.entity_type = 'domain'
+               AND REGEXP_REPLACE(LOWER(TRIM(ww.entity_key)), '^www\\.', '') = ${cleanDomain}
+           )
+      )
+      INSERT INTO domain_intelligence_rollup (
+        domain,
+        total_pins,
+        ad_network,
+        ad_manager_domain,
+        primary_pub_id,
+        previous_ad_network,
+        ad_switched_at,
+        ad_network_history,
+        ads_txt_status,
+        raw_header_snippet,
+        ads_checked_at,
+        refreshed_at,
+        updated_at
+      )
+      SELECT
+        ${cleanDomain},
+        GREATEST(0, e.cnt),
+        ${finalNetwork},
+        ${managerDomain},
+        ${primaryPubId},
+        ${prevNetwork},
+        ${switchedAt},
+        ${jsonbParam(sql, networkHistory)},
+        ${adsTxtStatus},
+        ${headerSnippet},
+        NOW(),
+        NOW(),
+        NOW()
+      FROM eligible e
+      ON CONFLICT (domain) DO UPDATE SET
+        ad_network = EXCLUDED.ad_network,
+        ad_manager_domain = COALESCE(EXCLUDED.ad_manager_domain, domain_intelligence_rollup.ad_manager_domain),
+        primary_pub_id = COALESCE(EXCLUDED.primary_pub_id, domain_intelligence_rollup.primary_pub_id),
+        previous_ad_network = COALESCE(EXCLUDED.previous_ad_network, domain_intelligence_rollup.previous_ad_network),
+        ad_switched_at = COALESCE(EXCLUDED.ad_switched_at, domain_intelligence_rollup.ad_switched_at),
+        ad_network_history = EXCLUDED.ad_network_history,
+        ads_txt_status = EXCLUDED.ads_txt_status,
+        raw_header_snippet = COALESCE(EXCLUDED.raw_header_snippet, domain_intelligence_rollup.raw_header_snippet),
+        ads_checked_at = NOW(),
+        updated_at = NOW()
+      RETURNING
+        domain,
+        ad_network AS current_ad_network,
+        ad_network,
+        ad_manager_domain,
+        primary_pub_id,
+        previous_ad_network,
+        ad_switched_at AS switched_at,
+        ad_switched_at,
+        ad_network_history AS network_history,
+        ad_network_history,
+        ads_txt_status,
+        raw_header_snippet,
+        ads_checked_at AS checked_at,
+        ads_checked_at;
+    `;
+
+    if (saved) {
+      return normalizeMonetizationRecord(saved);
+    }
+
+    return normalizeMonetizationRecord({
+      domain: cleanDomain,
+      current_ad_network: finalNetwork,
+      ad_manager_domain: managerDomain,
+      primary_pub_id: primaryPubId,
+      previous_ad_network: prevNetwork,
+      switched_at: switchedAt,
+      network_history: networkHistory,
+      ads_txt_status: adsTxtStatus,
+      raw_header_snippet: headerSnippet,
+      checked_at: new Date().toISOString()
+    });
+  } catch (dbWriteErr) {
+    console.error(`[ad-network-service] DB persist failed for ${redactDomain(cleanDomain)}:`, redactText(dbWriteErr?.message || String(dbWriteErr), { domains: [cleanDomain] }));
+    if (throwOnDbError) {
+      const wrapped = dbWriteErr instanceof Error ? dbWriteErr : new Error(String(dbWriteErr));
+      wrapped.isDbError = true;
+      throw wrapped;
+    }
+    return normalizeMonetizationRecord({
+      domain: cleanDomain,
+      current_ad_network: finalNetwork,
+      ad_manager_domain: managerDomain,
+      primary_pub_id: primaryPubId,
+      previous_ad_network: prevNetwork,
+      switched_at: switchedAt,
+      network_history: networkHistory,
+      ads_txt_status: adsTxtStatus,
+      raw_header_snippet: headerSnippet,
+      checked_at: new Date().toISOString()
+    });
+  }
+}

@@ -75,7 +75,7 @@ export function buildDossierSnapshotsAndTrajectory({
         reaction_count: sc.reaction_count != null ? Number(sc.reaction_count) : (isLatestDate ? Number(masterRecord?.reaction_count || 0) : 0),
         daily_save_velocity: (sc.daily_save_velocity !== undefined && sc.daily_save_velocity !== null)
           ? Number(sc.daily_save_velocity)
-          : (isLatestDate && masterRecord?.daily_save_velocity != null ? Number(masterRecord.daily_save_velocity) : 0),
+          : (isLatestDate && masterRecord?.daily_save_velocity != null ? Number(masterRecord.daily_save_velocity) : null),
         created_at: updatedIsoStr,
         crawled_at: crawlIsoStr,
         updated_at: updatedIsoStr,
@@ -121,12 +121,12 @@ export function buildDossierSnapshotsAndTrajectory({
         rank_position: null,
         last_known_rank: null,
         is_displaced: false,
-        save_count: Number(masterRecord.save_count || 0),
-        repin_count: Number(masterRecord.repin_count || 0),
+        save_count: masterRecord.save_count != null ? Number(masterRecord.save_count) : null,
+        repin_count: masterRecord.repin_count != null ? Number(masterRecord.repin_count) : null,
         comment_count: Number(masterRecord.comment_count || 0),
         share_count: Number(masterRecord.share_count || 0),
         reaction_count: Number(masterRecord.reaction_count || 0),
-        daily_save_velocity: Number(masterRecord.daily_save_velocity || 0),
+        daily_save_velocity: masterRecord.daily_save_velocity != null ? Number(masterRecord.daily_save_velocity) : null,
         created_at: masterTs,
         crawled_at: masterTs,
         updated_at: masterTs,
@@ -216,6 +216,8 @@ export function buildDossierSnapshotsAndTrajectory({
     };
   });
 
+  const toNullNum = (v) => (v !== null && v !== undefined && String(v).trim() !== '' && Number.isFinite(Number(v)) ? Number(v) : null);
+  const mergeMetric = (curr, next, newer) => (next !== null && (curr === null || (newer ? next > 0 : (!curr && next > 0))) ? next : curr);
   const dailyMap = new Map();
   for (const s of enrichedSnapshots) {
     const dateKey = s.snapshot_date;
@@ -229,12 +231,12 @@ export function buildDossierSnapshotsAndTrajectory({
         snapshot_date: dateKey,
         recorded_at: updatedTs || crawlTs,
         is_hydrated: Boolean(s.is_hydrated),
-        save_count: Number(s.save_count) || 0,
-        repin_count: Number(s.repin_count) || 0,
+        save_count: toNullNum(s.save_count),
+        repin_count: toNullNum(s.repin_count),
         comment_count: Number(s.comment_count) || 0,
         share_count: Number(s.share_count) || 0,
         reaction_count: Number(s.reaction_count) || 0,
-        daily_save_velocity: Number(s.daily_save_velocity) || 0,
+        daily_save_velocity: toNullNum(s.daily_save_velocity),
         best_rank: (s.rank_position && s.rank_position > 0) ? s.rank_position : 999,
         ranking_keywords: [],
         crawled_at: crawlTs,
@@ -248,14 +250,10 @@ export function buildDossierSnapshotsAndTrajectory({
       day.crawled_at = crawlTs;
       day.updated_at = updatedTs;
       day.recorded_at = updatedTs || crawlTs;
-      if (Number(s.save_count) > 0) day.save_count = Number(s.save_count);
-      if (Number(s.repin_count) > 0) day.repin_count = Number(s.repin_count);
-      if (Number(s.daily_save_velocity) > 0) day.daily_save_velocity = Number(s.daily_save_velocity);
-    } else {
-      if (!day.save_count && Number(s.save_count) > 0) day.save_count = Number(s.save_count);
-      if (!day.repin_count && Number(s.repin_count) > 0) day.repin_count = Number(s.repin_count);
-      if (!day.daily_save_velocity && Number(s.daily_save_velocity) > 0) day.daily_save_velocity = Number(s.daily_save_velocity);
     }
+    day.save_count = mergeMetric(day.save_count, toNullNum(s.save_count), isDayNewer);
+    day.repin_count = mergeMetric(day.repin_count, toNullNum(s.repin_count), isDayNewer);
+    day.daily_save_velocity = mergeMetric(day.daily_save_velocity, toNullNum(s.daily_save_velocity), isDayNewer);
     day.comment_count = Math.max(day.comment_count, Number(s.comment_count) || 0);
     day.share_count = Math.max(day.share_count, Number(s.share_count) || 0);
     day.reaction_count = Math.max(day.reaction_count, Number(s.reaction_count) || 0);
@@ -380,7 +378,7 @@ export function buildDossierSnapshotsAndTrajectory({
         vault_rank: vaultRank,
         effective_sort_rank: sortRank,
         catalog_rank: sortRank,
-        velocity: Number(sc.daily_save_velocity || 0),
+        velocity: sc.daily_save_velocity != null ? Number(sc.daily_save_velocity) : null,
         crawled_at: sc.crawled_at || null,
         updated_at: sc.updated_at || null
       };

@@ -8,12 +8,16 @@
 import { PINTEREST_CEILING_VALUE } from '../../src/core/pinterest/index.mjs';
 import { normalizeFolderMetadata } from '../../src/modules/keywords/folders-crossover-helpers.mjs';
 import { activeCreatorFolderFilterSql } from '../../src/lib/sql-guards.mjs';
+import { redactCreator } from './ci-redaction.mjs';
 
 export function parseOptionalWorkspaceId(rawVal) {
   const clean = String(rawVal || '').trim();
   if (!clean || clean.toLowerCase() === 'all') return null;
+  if (!/^\d+$/.test(clean)) {
+    throw new RangeError(`Invalid WORKSPACE_ID "${rawVal}": must be a positive integer or "all".`);
+  }
   const parsed = Number(clean);
-  if (!Number.isInteger(parsed) || parsed <= 0) {
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) {
     throw new RangeError(`Invalid WORKSPACE_ID "${rawVal}": must be a positive integer or "all".`);
   }
   return parsed;
@@ -283,7 +287,7 @@ export async function queryDispatchTelemetryCounts(sql, { workspaceId = null } =
   };
 }
 
-export async function resolveOrRegisterTargetCreator(sql, cleanTargetAccount, { workspaceId = null } = {}) {
+export async function resolveOrRegisterTargetCreator(sql, cleanTargetAccount, { workspaceId = null, env = process.env } = {}) {
   let [accRow] = await sql`
     SELECT id, username, display_name, monthly_reach, profile_views, total_pins, is_active
     FROM competitor_profiles
@@ -318,7 +322,7 @@ export async function resolveOrRegisterTargetCreator(sql, cleanTargetAccount, { 
     }
 
     if (!accRow.is_active) {
-      console.log(`  [+] Reactivating profile @${cleanTargetAccount} in Central Hub...`);
+      console.log(`  [+] Reactivating profile ${redactCreator(cleanTargetAccount, { id: accRow.id, env })} in Central Hub...`);
       await sql`
         UPDATE competitor_profiles
         SET is_active = TRUE, updated_at = NOW()
@@ -328,7 +332,7 @@ export async function resolveOrRegisterTargetCreator(sql, cleanTargetAccount, { 
     return { paused: false, accRow };
   }
 
-  console.log(`  [+] Auto-registering new creator profile: @${cleanTargetAccount}...`);
+  console.log(`  [+] Auto-registering new creator profile: ${redactCreator(cleanTargetAccount, { env })}...`);
   [accRow] = await sql`
     INSERT INTO competitor_profiles (username, display_name, is_active, created_at, updated_at)
     VALUES (${cleanTargetAccount}, ${cleanTargetAccount}, TRUE, NOW(), NOW())

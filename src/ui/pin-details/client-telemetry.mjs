@@ -215,8 +215,10 @@ export function getPinDetailsClientTelemetryMembers() {
             : (this.dossier?.snapshots || []);
           if (!traj.length) return null;
           const head = traj[0];
-          if (head?.window_24h_delta !== undefined && head?.window_24h_delta !== null) {
-            return Number(head.window_24h_delta);
+          if (head?.is_hydration_jump || head?.isHydrationJump) return null;
+          if (head?.window_24h_delta !== undefined && head?.window_24h_delta !== null && String(head.window_24h_delta).trim() !== '') {
+            const parsedDelta = Number(head.window_24h_delta);
+            return Number.isFinite(parsedDelta) ? parsedDelta : null;
           }
           const headDate = head?.snapshot_date ? String(head.snapshot_date).slice(0, 10) : '';
           const priorDaySnap = traj.find((s) => {
@@ -224,21 +226,30 @@ export function getPinDetailsClientTelemetryMembers() {
             return d && d !== headDate;
           });
           if (!priorDaySnap) return null;
+          const parseSave = (v) => {
+            if (v === null || v === undefined || (typeof v === 'string' && v.trim() === '')) return null;
+            const n = Number(v);
+            return Number.isFinite(n) ? n : null;
+          };
+          const headSaves = parseSave(head.save_count);
+          const priorSaves = parseSave(priorDaySnap.save_count);
+          if (headSaves === null || priorSaves === null) return null;
           if (this.isHydrationJump(head, priorDaySnap)) return null;
-          return (Number(head.save_count) || 0) - (Number(priorDaySnap.save_count) || 0);
+          return headSaves - priorSaves;
         },
 
         getLive24hVelocityNum() {
           if (this.isSingleDayBaseline()) return null;
           const head = this.dossier?.daily_trajectory?.[0];
-          if (head?.window_24h_velocity !== undefined && head?.window_24h_velocity !== null) {
+          if (head?.is_hydration_jump || head?.isHydrationJump) return null;
+          if (head?.window_24h_velocity !== undefined && head?.window_24h_velocity !== null && String(head.window_24h_velocity).trim() !== '') {
             const wVel = Number(head.window_24h_velocity);
             if (Number.isFinite(wVel)) return wVel;
           }
           const liveDelta = this.computeTrue24hWindowDelta();
           if (liveDelta !== null && Number.isFinite(liveDelta)) return liveDelta;
           const rawVel = this.dossier?.creative?.daily_save_velocity ?? head?.daily_save_velocity;
-          if (rawVel === null || rawVel === undefined || rawVel === '') return null;
+          if (rawVel === null || rawVel === undefined || (typeof rawVel === 'string' && rawVel.trim() === '')) return null;
           const parsed = Number(rawVel);
           return Number.isFinite(parsed) ? parsed : null;
         },
@@ -258,10 +269,15 @@ export function getPinDetailsClientTelemetryMembers() {
         },
 
         formatLifetimeVelocityCaption() {
-          const rawVel = Number(this.dossier?.creative?.daily_save_velocity || this.dossier?.daily_trajectory?.[0]?.daily_save_velocity || 0);
-          const saves = Number(this.dossier?.creative?.save_count || 0);
+          const parseOpt = (v) => {
+            if (v === null || v === undefined || (typeof v === 'string' && v.trim() === '')) return null;
+            const n = Number(v);
+            return Number.isFinite(n) ? n : null;
+          };
+          const rawVel = parseOpt(this.dossier?.creative?.daily_save_velocity ?? this.dossier?.daily_trajectory?.[0]?.daily_save_velocity);
+          const saves = parseOpt(this.dossier?.creative?.save_count);
           const rawDate = this.dossier?.creative?.created_at_pinterest || this.dossier?.creative?.created_at;
-          if (rawDate) {
+          if (rawDate && saves !== null) {
             const t = new Date(rawDate).getTime();
             if (!isNaN(t)) {
               const diffDays = Math.max(1, Math.floor((Date.now() - t) / 86400000));
@@ -270,17 +286,22 @@ export function getPinDetailsClientTelemetryMembers() {
               return 'Lifetime: ' + amortized + '/d (' + ageStr + ')';
             }
           }
+          if (rawVel === null) return 'Lifetime: —';
           return 'Lifetime: ' + rawVel.toFixed(1) + '/d';
         },
 
         format24hSaveDelta() {
           if (this.isSingleDayBaseline()) return 'Day 1 baseline';
-          const delta = this.computeTrue24hWindowDelta();
-          if (delta === null) return 'Hydrated baseline';
           const traj = (this.dossier?.daily_trajectory && this.dossier.daily_trajectory.length > 0)
             ? this.dossier.daily_trajectory
             : (this.dossier?.snapshots || []);
           const head = traj[0];
+          const delta = this.computeTrue24hWindowDelta();
+          if (delta === null) {
+            const headRaw = head?.save_count;
+            if (headRaw === null || headRaw === undefined || (typeof headRaw === 'string' && headRaw.trim() === '')) return '—';
+            return 'Hydrated baseline';
+          }
           let elapsedDays = Number(head?.window_elapsed_days || 0);
           if (!elapsedDays && head?.snapshot_date && traj.length > 1) {
             const headDate = String(head.snapshot_date).slice(0, 10);

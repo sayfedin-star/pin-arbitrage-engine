@@ -21,6 +21,7 @@ import {
 } from '../../src/core/pinterest/index.mjs';
 import { Semaphore } from '../../src/utils.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
+import { withDbRetry } from '../../src/db/client.mjs';
 import { shardModSql } from '../../src/lib/sql-guards.mjs';
 import {
   PHASE2_PIDGETS_DEDUP_MINUTES,
@@ -38,6 +39,7 @@ import {
   processCreatorCatalogPin
 } from './creator-velocity-pin-refresh.mjs';
 import { matchesTargetBoard } from './creator-fleet-helpers.mjs';
+import { isCiRedactionEnabled, redactCreator, redactText } from './ci-redaction.mjs';
 
 /**
  * Fetches active tracked creator pins from `workspace_creator_tracked_pins`
@@ -220,7 +222,7 @@ export async function runSingleAccountSwarm(
       LIMIT 1;
     `;
     if (!row) {
-      console.error(`[-] FATAL: Account @${targetAccount} not found in database.`);
+      console.error(`[-] FATAL: Account ${redactCreator(targetAccount, { env })} not found in database.`);
       process.exitCode = 1;
       return;
     }
@@ -247,7 +249,9 @@ export async function runSingleAccountSwarm(
   const earlyStop = 3;
   const targetPages = Math.min(2000, crawlMode === 'refresh' ? earlyStop : syncBounds.maxPages);
 
-  console.log(`\n[*] Target Creator: @${targetAccount} (ID: ${targetId}, ws=${resolvedWid}, zero_cookie=true) [target: ${targetPages} pages, pulseOnly: ${isPulseOnly}]`);
+  const creatorLabel = redactCreator(targetAccount, { id: targetId, env });
+  const ciRedact = isCiRedactionEnabled(env);
+  console.log(`\n[*] Target Creator: ${creatorLabel} (ws=${resolvedWid}, zero_cookie=true) [target: ${targetPages} pages, pulseOnly: ${isPulseOnly}]`);
 
   const runToken = String(
     env.CRAWL_RUN_ID ||
@@ -262,7 +266,7 @@ export async function runSingleAccountSwarm(
 
   let wasPruned = false;
   if (workerIndex === 0) {
-    console.log(`\n[*] [Phase 1: Worker 0] Zero-cookie profile, board list, and feed sync for @${targetAccount} (token: ${runToken})...`);
+    console.log(`\n[*] [Phase 1: Worker 0] Zero-cookie profile, board list, and feed sync for ${creatorLabel} (token: ${runToken})...`);
     await updateCreatorPhase1Metadata(targetSql, targetId, 'crawling_phase1', runToken).catch(() => {});
 
     try {
@@ -273,22 +277,22 @@ export async function runSingleAccountSwarm(
         });
         if (syncRes?.pruned) {
           wasPruned = true;
-          console.log(`[*] [Phase 1: Worker 0] Permanently pruned dead (${syncRes.monthly_reach}/${syncRes.profile_views}) creator @${targetAccount}.`);
+          console.log(`[*] [Phase 1: Worker 0] Permanently pruned dead (${syncRes.monthly_reach}/${syncRes.profile_views}) creator ${creatorLabel}.`);
           return;
         }
       } catch (err) {
-        console.warn('[Phase 1] Profile sync warning:', redactSecrets(err?.message || String(err)));
+        console.warn('[Phase 1] Profile sync warning:', redactSecrets(redactText(err?.message || String(err), { handles: [targetAccount], env })));
       }
 
       if (!isPulseOnly && !signal?.aborted) {
         try {
           await syncCompetitorBoardsFn(targetSql, targetId, targetAccount, '');
         } catch (err) {
-          console.warn('[Phase 1] Boards sync warning:', redactSecrets(err?.message || String(err)));
+          console.warn('[Phase 1] Boards sync warning:', redactSecrets(redactText(err?.message || String(err), { handles: [targetAccount], env })));
         }
 
         if (hasTargetBoards) {
-          console.log(`[*] [Phase 1: Worker 0] target_boards active (${targetBoardTokens.join(', ')}); skipping full-account /_created/ pin sync.`);
+          console.log(`[*] [Phase 1: Worker 0] target_boards active (${ciRedact ? `${targetBoardTokens.length} board(s)` : targetBoardTokens.join(', ')}); skipping full-account /_created/ pin sync.`);
         } else {
           try {
             await syncCompetitorPinsFn(targetSql, targetId, targetAccount, {
@@ -298,11 +302,11 @@ export async function runSingleAccountSwarm(
               workspaceId: resolvedWid
             });
           } catch (err) {
-            console.warn('[Phase 1] Pins discovery warning:', redactSecrets(err?.message || String(err)));
+            console.warn('[Phase 1] Pins discovery warning:', redactSecrets(redactText(err?.message || String(err), { handles: [targetAccount], env })));
           }
         }
       } else {
-        console.log(`[*] [Phase 1: Worker 0] Account @${targetAccount} is pulse_only. Skipping board and pin catalog discovery.`);
+        console.log(`[*] [Phase 1: Worker 0] Account ${creatorLabel} is pulse_only. Skipping board and pin catalog discovery.`);
       }
     } finally {
       if (!wasPruned) {
@@ -316,25 +320,35 @@ export async function runSingleAccountSwarm(
     const BARRIER_TIMEOUT_MS = 180000;
     const isCI = env.GITHUB_ACTIONS === 'true';
 
+    const barrierPollSql = targetSql?.noRetry || targetSql;
     while (Date.now() - barrierStart < BARRIER_TIMEOUT_MS && !signal?.aborted) {
-      const [prof] = await targetSql`
-        SELECT id, metadata->>'phase1_status' AS status, metadata->>'phase1_run_id' AS run_id
-        FROM competitor_profiles WHERE id = ${targetId};
-      `.catch(() => [null]);
+      const pollDelayMs = (Date.now() - barrierStart) < 10_000 ? 500 : 1000;
+      let rows;
+      try {
+        rows = await withDbRetry(() => barrierPollSql`
+          SELECT id, metadata->>'phase1_status' AS status, metadata->>'phase1_run_id' AS run_id
+          FROM competitor_profiles WHERE id = ${targetId};
+        `, { maxRetries: 2, baseDelayMs: 300, maxDelayMs: 1200 });
+      } catch (pollErr) {
+        console.warn(`[Phase 1] Transient barrier poll warning: ${redactSecrets(redactText(pollErr?.message || String(pollErr), { handles: [targetAccount], env }))}`);
+        await sleep(pollDelayMs);
+        continue;
+      }
 
+      const [prof] = Array.isArray(rows) ? rows : [];
       if (!prof) {
         console.log('[Phase 1] Profile no longer exists (pruned as dead 0/0 or 1/1). Exiting cleanly.');
         return;
       }
       if (prof.run_id === runToken && (prof.status === 'boards_ready' || prof.status === 'phase1_done')) {
-        console.log(`[Phase 1] Boards ready signal received from Worker 0 in ${Math.round((Date.now() - barrierStart) / 1000)}s!`);
+        console.log(`[Phase 1] Boards ready signal received from Worker 0 in ${((Date.now() - barrierStart) / 1000).toFixed(1)}s!`);
         break;
       }
       if (!isCI && (prof.run_id !== runToken && prof.status !== 'crawling_phase1')) {
         console.log('[Phase 1] Local single-worker test detected. Proceeding.');
         break;
       }
-      await sleep(1500);
+      await sleep(pollDelayMs);
     }
   }
 
@@ -376,12 +390,12 @@ export async function runSingleAccountSwarm(
             workspaceId: resolvedWid
           });
         } catch (bErr) {
-          console.warn(`[Phase 1B] Board "${b?.name || b?.board_id || ''}" crawl warning:`, redactSecrets(bErr?.message || String(bErr)));
+          console.warn(`[Phase 1B] Board #${b?.board_id || 'unknown'} crawl warning:`, redactSecrets(redactText(bErr?.message || String(bErr), { handles: [targetAccount], env })));
         }
       })));
     } catch (bQueryErr) {
       if (hasTargetBoards) matchedBoardIds = [];
-      console.warn('[Phase 1B] Boards query warning:', redactSecrets(bQueryErr?.message || String(bQueryErr)));
+      console.warn('[Phase 1B] Boards query warning:', redactSecrets(redactText(bQueryErr?.message || String(bQueryErr), { handles: [targetAccount], env })));
     }
   }
 
@@ -392,11 +406,11 @@ export async function runSingleAccountSwarm(
   if (signal?.aborted) return;
 
   if (hasTargetBoards && (!matchedBoardIds || matchedBoardIds.length === 0)) {
-    console.log(`[Phase 2] Worker #${workerIndex + 1}/${workerTotal}: 0 boards matched target_boards (${targetBoardTokens.join(', ')}); skipping Phase 2.`);
+    console.log(`[Phase 2] Worker #${workerIndex + 1}/${workerTotal}: 0 boards matched target_boards (${ciRedact ? `${targetBoardTokens.length} board(s)` : targetBoardTokens.join(', ')}); skipping Phase 2.`);
     return;
   }
 
-  console.log(`\n[*] [Phase 2: Worker ${workerIndex + 1}/${workerTotal}] Fetching catalog slice for @${targetAccount}...`);
+  console.log(`\n[*] [Phase 2: Worker ${workerIndex + 1}/${workerTotal}] Fetching catalog slice for ${creatorLabel}...`);
   const myCatalogSlice = await targetSql`
     SELECT DISTINCT ON (cbp.pin_id)
            cbp.pin_id, cbp.competitor_id, cbp.board_id,
@@ -448,7 +462,7 @@ export async function runSingleAccountSwarm(
 
   if (stepSummaryPath) {
     try {
-      let md = `### 🐝 Swarm Worker #${workerIndex + 1}/${workerTotal} Summary (@${targetAccount})\n\n`;
+      let md = `### 🐝 Swarm Worker #${workerIndex + 1}/${workerTotal} Summary (Creator #${targetId})\n\n`;
       md += `- **Assigned Catalog Slice**: **${myCatalogSlice.length}** pins\n`;
       md += `- **Refreshed via Pidgets / Fast-Path**: **${refreshedCount}** pins\n`;
       md += `- **Master Pins Synced to PostgreSQL**: **${masterPinsToSync.length}**\n\n`;

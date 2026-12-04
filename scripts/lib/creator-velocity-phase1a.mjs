@@ -23,6 +23,7 @@ import {
 import { Semaphore } from '../../src/utils.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { flushCreatorProfilesChunk } from './creator-velocity-context.mjs';
+import { redactCreator } from './ci-redaction.mjs';
 
 /**
  * Immediately and unconditionally purges confirmed dead `(0, 0)` / `(1, 1)` creator
@@ -392,7 +393,7 @@ export async function runPhase1ABatchPulse(
         await flushPulseBatch(chunkToFlush);
       }
     } catch (pErr) {
-      console.warn(`[!] [Phase 1A] Pulse sync warning for @${cleanUser}:`, redactSecrets(pErr?.message || String(pErr)));
+      console.warn(`[!] [Phase 1A] Pulse sync warning for ${redactCreator(cleanUser, { id: acc.id })}:`, redactSecrets(pErr?.message || String(pErr)));
     } finally {
       accountsProcessed++;
       if (accountsProcessed % 50 === 0) {

@@ -316,7 +316,7 @@ export async function searchMultiEntityAutocomplete(sql, {
       is_active: r.is_active !== false,
       active_pin_count: activePins,
       target_pin_count: Number(r.target_pin_count || 0),
-      avg_daily_velocity: Number(r.avg_daily_velocity || 0),
+      avg_daily_velocity: (r.avg_daily_velocity !== null && r.avg_daily_velocity !== undefined && String(r.avg_daily_velocity).trim() !== '' && Number.isFinite(Number(r.avg_daily_velocity))) ? Number(r.avg_daily_velocity) : null,
       url
     };
   });
@@ -338,7 +338,7 @@ export async function searchMultiEntityAutocomplete(sql, {
     id: Number(r.id),
     name: decodeHtmlEntities(r.name || ''),
     description: decodeHtmlEntities(r.description || ''),
-    color: r.color || '#6366f1',
+    color: r.color || '#64748b',
     icon: r.icon || 'folder',
     keyword_count: Number(r.keyword_count || 0),
     url: `/campaigns/${encodeURIComponent(String(r.id))}`
@@ -350,7 +350,7 @@ export async function searchMultiEntityAutocomplete(sql, {
     total_pins: Number(r.total_pins || 0),
     active_serp_pins: Number(r.active_serp_pins || 0),
     total_saves: Number(r.total_saves || 0),
-    avg_velocity: Number(r.avg_velocity || 0),
+    avg_velocity: (r.avg_velocity !== null && r.avg_velocity !== undefined && String(r.avg_velocity).trim() !== '' && Number.isFinite(Number(r.avg_velocity))) ? Number(r.avg_velocity) : null,
     ad_network: r.ad_network || 'unchecked',
     age_years: r.age_years != null ? Number(r.age_years) : null,
     url: `/domains/${encodeURIComponent(String(r.domain))}`

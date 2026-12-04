@@ -12,10 +12,12 @@
  */
 
 import { setDefaultDispatcher } from '../src/core/pinterest/index.mjs';
+import { redactSecrets } from '../src/http/security-and-response.mjs';
 import {
   runFleetLifecycle,
   resolveWorkerPartition
 } from './lib/fleet-runner.mjs';
+import { redactKeyword, redactText } from './lib/ci-redaction.mjs';
 import {
   DEEP_DNA_RECHECK_WINDOW_MS,
   parseIntEnv,
@@ -82,6 +84,7 @@ function readWorkerRuntimeConfig() {
   const enableSerpHarvest = (envHarvest !== undefined && envHarvest !== '')
     ? (envHarvest === 'true' || envHarvest === '1')
     : true;
+  const scopedKeywordsEnv = ['true', '1'].includes(String(process.env.SCOPED_KEYWORDS || '').trim().toLowerCase());
 
   return {
     mode,
@@ -90,6 +93,7 @@ function readWorkerRuntimeConfig() {
     hasExplicitKeywordIdsEnv,
     hasExplicitAllKeywordIdsEnv,
     hasExplicitAllSerpKeywordIdsEnv,
+    scopedKeywordsEnv,
     rawTargetKeyword,
     targetKeyword,
     keywordIdInput,
@@ -117,7 +121,7 @@ async function run({ sql: dbSql, signal = null } = {}) {
   console.log('===============================================================');
   console.log(`[Config] Execution Mode:  ${cfg.mode.toUpperCase()}`);
   console.log(`[Config] Worker Slot:     ${cfg.workerIndex + 1} / ${cfg.workerTotal}`);
-  console.log(`[Config] Target Keyword:  "${cfg.targetKeyword || '<AUTO-RESOLVE>'}"`);
+  console.log(`[Config] Target Keyword:  "${cfg.targetKeyword ? redactKeyword(cfg.targetKeyword, { id: cfg.keywordIdInput }) : '<AUTO-RESOLVE>'}"`);
   console.log(`[Config] Workspace Scope: ${cfg.workspaceIdInput ?? 'all'}`);
   console.log(`[Config] Crawl Scope:     ${cfg.crawlScope}`);
 
@@ -140,7 +144,7 @@ if (isMainModule) {
     async ({ sql: dbSql, signal }) => run({ sql: dbSql, signal }),
     { setDefaultDispatcher }
   ).catch((err) => {
-    console.error('[-] Fatal Worker Error:', err);
+    console.error('[-] Fatal Worker Error:', redactSecrets(redactText(err?.message || String(err))));
     process.exitCode = 1;
   });
 }

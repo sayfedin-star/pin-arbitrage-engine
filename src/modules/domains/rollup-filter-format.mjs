@@ -147,7 +147,7 @@ export function formatDomainsLeaderboardResponse(rows, { page, limit, includeCat
       total_saves: Number(r.total_saves || 0),
       avg_saves: Number(r.avg_saves || 0),
       total_repins: Number(r.total_repins || 0),
-      avg_velocity: Number(r.avg_velocity || 0),
+      avg_velocity: (r.avg_velocity !== null && r.avg_velocity !== undefined && String(r.avg_velocity).trim() !== '' && Number.isFinite(Number(r.avg_velocity))) ? Number(r.avg_velocity) : null,
       accounts_count: Number(r.accounts_count || 0),
       sample_accounts: Array.isArray(r.sample_accounts) ? r.sample_accounts : [],
       domain_created_at: r.domain_created_at || null,

@@ -325,6 +325,10 @@ export function buildUnifiedDossier({
     legacyScalarReactions
   );
 
+  const pickNullableNum = (...vals) => {
+    const nums = vals.filter((v) => v !== null && v !== undefined && String(v).trim() !== '' && Number.isFinite(Number(v))).map(Number);
+    return nums.length > 0 ? Math.max(0, ...nums) : null;
+  };
   const distinctDays = new Set(dailyTrajectory.map((d) => String(d.snapshot_date || '').slice(0, 10)).filter(Boolean)).size;
   const isDay1Baseline = distinctDays <= 1;
   const masterOrHubVel = Number(masterRecord?.daily_save_velocity || hubSerpRows[0]?.daily_save_velocity || 0);
@@ -335,11 +339,11 @@ export function buildUnifiedDossier({
   const isTrajectoryStale24h = Boolean(
     Number.isFinite(latestSnapMs) && Number.isFinite(refNowMs) && ((refNowMs - latestSnapMs) / 86400000) > 2.5 && masterOrHubVel <= 0
   );
-  const trajVel24h = Number(dailyTrajectory[0]?.window_24h_velocity ?? dailyTrajectory[0]?.daily_save_velocity ?? 0);
-  const resolvedDailySaveVelocity = isDay1Baseline || isTrajectoryStale24h ? 0 : (trajVel24h > 0 ? trajVel24h : 0);
-  const resolvedDailyRepinVelocity = isDay1Baseline
-    ? 0
-    : Number(masterRecord?.daily_repin_velocity || hubSerpRows[0]?.daily_repin_velocity || dailyTrajectory[0]?.daily_repin_velocity || 0);
+  const rawTrajVel24h = dailyTrajectory[0]?.window_24h_velocity ?? dailyTrajectory[0]?.daily_save_velocity ?? masterRecord?.daily_save_velocity ?? null;
+  const trajVel24h = rawTrajVel24h !== null && rawTrajVel24h !== undefined && Number.isFinite(Number(rawTrajVel24h)) ? Number(rawTrajVel24h) : null;
+  const resolvedDailySaveVelocity = rawTrajVel24h === null ? null : (isDay1Baseline || isTrajectoryStale24h ? 0 : (trajVel24h > 0 ? trajVel24h : 0));
+  const rawRepinVel = masterRecord?.daily_repin_velocity ?? hubSerpRows[0]?.daily_repin_velocity ?? dailyTrajectory[0]?.daily_repin_velocity ?? null;
+  const resolvedDailyRepinVelocity = rawRepinVel === null ? null : (isDay1Baseline ? 0 : Number(rawRepinVel || 0));
 
   const firstSavedAt = masterRecord?.first_saved_at || masterRecord?.first_discovered_at || null;
   const lastResavedAt = masterRecord?.last_resaved_at || masterRecord?.last_scraped_at || masterRecord?.updated_at || null;
@@ -405,8 +409,8 @@ export function buildUnifiedDossier({
       last_scraped_at: masterRecord?.last_scraped_at || null,
       last_resaved_at: lastResavedAt,
       updated_at: masterRecord?.updated_at || null,
-      save_count: Math.max(0, Number(masterRecord?.save_count || 0), Number(hubSerpRows[0]?.save_count || 0), Number(dailyTrajectory[0]?.save_count || 0)),
-      repin_count: Math.max(0, Number(masterRecord?.repin_count || 0), Number(hubSerpRows[0]?.repin_count || 0), Number(dailyTrajectory[0]?.repin_count || 0)),
+      save_count: pickNullableNum(masterRecord?.save_count, hubSerpRows[0]?.save_count, dailyTrajectory[0]?.save_count),
+      repin_count: pickNullableNum(masterRecord?.repin_count, hubSerpRows[0]?.repin_count, dailyTrajectory[0]?.repin_count),
       daily_repin_velocity: resolvedDailyRepinVelocity,
       comment_count: Number(masterRecord?.comment_count || dailyTrajectory[0]?.comment_count || hubSerpRows[0]?.comment_count || 0),
       share_count: Number(masterRecord?.share_count || dailyTrajectory[0]?.share_count || hubSerpRows[0]?.share_count || 0),
@@ -416,8 +420,8 @@ export function buildUnifiedDossier({
       daily_save_velocity: resolvedDailySaveVelocity,
       _trajectoryStale24h: isTrajectoryStale24h,
       first_discovered_pillar: masterRecord?.first_discovered_pillar || 'keyword',
-      delta_saves_24h: isDay1Baseline ? null : Number(masterRecord?.delta_saves_24h || 0),
-      delta_repins_24h: isDay1Baseline ? null : Number(masterRecord?.delta_repins_24h || 0),
+      delta_saves_24h: isDay1Baseline || masterRecord?.delta_saves_24h == null ? null : Number(masterRecord.delta_saves_24h),
+      delta_repins_24h: isDay1Baseline || masterRecord?.delta_repins_24h == null ? null : Number(masterRecord.delta_repins_24h),
       gains_5d: masterRecord?.gains_5d ?? null,
       gains_7d: masterRecord?.gains_7d ?? null,
       gains_10d: masterRecord?.gains_10d ?? null,
@@ -469,7 +473,7 @@ export function buildUnifiedDossier({
 
   if (dossierResult.creative.is_day1_baseline && Array.isArray(dossierResult.daily_trajectory)) {
     for (const dayRow of dossierResult.daily_trajectory) {
-      dayRow.daily_save_velocity = 0;
+      dayRow.daily_save_velocity = dayRow.save_count === null ? null : 0;
       dayRow.window_24h_velocity = null;
       dayRow.window_24h_delta = null;
     }

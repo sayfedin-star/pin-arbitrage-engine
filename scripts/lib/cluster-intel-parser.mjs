@@ -14,6 +14,7 @@ import {
   classifySequenceRole,
   cleanHumanTitle
 } from './cluster-intel-scoring.mjs';
+import { redactKeyword } from './ci-redaction.mjs';
 
 /**
  * Extract pin fields with complete fallback chain (never fabricating 180d age when date is omitted).
@@ -312,7 +313,7 @@ export function extractPinsFromEntity(item) {
   return pins;
 }
 
-export function captureGuidedSearchCapsules(obj, { pinId, guidedSearchBubbles, guidedSearchCapsulesMap }) {
+export function captureGuidedSearchCapsules(obj, { pinId, guidedSearchBubbles, guidedSearchCapsulesMap, env = process.env }) {
   if (!obj || typeof obj !== 'object') return;
   const hasExploreSignal = (
     obj.type === 'explorearticle' ||
@@ -345,7 +346,7 @@ export function captureGuidedSearchCapsules(obj, { pinId, guidedSearchBubbles, g
       const nodeId = cleanString(obj.node_id || obj.id || '');
       const normalized = qTerm.toLowerCase().trim();
       if (!guidedSearchCapsulesMap.has(normalized)) {
-        console.log(`[+] Captured Guided Search Capsule: "${qTerm}"`);
+        console.log(`[+] Captured Guided Search Capsule: ${redactKeyword(qTerm, { env })}`);
         guidedSearchCapsulesMap.set(normalized, {
           seed_pin_id: pinId,
           query_term: qTerm,
@@ -361,7 +362,7 @@ export function captureGuidedSearchCapsules(obj, { pinId, guidedSearchBubbles, g
   for (const key of ['objects', 'items', 'bubbles', 'expanded_viewport_objects']) {
     if (Array.isArray(obj[key])) {
       for (const sub of obj[key]) {
-        captureGuidedSearchCapsules(sub, { pinId, guidedSearchBubbles, guidedSearchCapsulesMap });
+        captureGuidedSearchCapsules(sub, { pinId, guidedSearchBubbles, guidedSearchCapsulesMap, env });
       }
     }
   }

@@ -110,7 +110,7 @@ export async function refreshDomainIntelligenceRollup(sql) {
       SELECT
         e.domain, e.total_pins, e.unique_urls, e.pins_per_url, e.active_serp_pins,
         e.top3_pins, e.top10_pins, e.rank_11_50_pins, e.displaced_pins, e.best_rank, e.avg_rank,
-        e.visibility_score, e.total_saves, ROUND(e.avg_saves)::bigint, e.total_repins, e.avg_velocity,
+        e.visibility_score, e.total_saves, ROUND(e.avg_saves)::bigint, e.total_repins, COALESCE(e.avg_velocity, 0),
         e.accounts_count, to_jsonb(COALESCE(e.sample_accounts, ARRAY[]::text[])), e.domain_created_at, e.domain_expires_at,
         e.age_days, e.age_years, COALESCE(e.age_status, 'unchecked'), e.ad_network, e.ad_manager_domain, e.primary_pub_id,
         e.previous_ad_network, e.ad_switched_at, e.ad_network_history, e.ads_txt_status,

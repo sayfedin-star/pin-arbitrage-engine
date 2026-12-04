@@ -25,6 +25,7 @@ import {
   inspectTestFileAstHygiene,
   inspectRuntimeRawJsonbHygiene
 } from './lib/dag-ast-hygiene.mjs';
+import { inspectRepositoryFileHygiene } from './lib/dag-file-hygiene.mjs';
 
 function findStronglyConnectedComponents(adj) {
   let index = 0;
@@ -221,6 +222,8 @@ export function verifyAcyclicModuleDag(rootDir = process.cwd(), { checkDeadExpor
     }
   }
 
+  const fileHygiene = inspectRepositoryFileHygiene(absRoot);
+
   const totalDeadExportCount = deadExports.reduce((sum, entry) => sum + entry.exports.length, 0);
   const ok =
     missingImports.length === 0 &&
@@ -230,12 +233,16 @@ export function verifyAcyclicModuleDag(rootDir = process.cwd(), { checkDeadExpor
     testReadFileSyncViolations.length === 0 &&
     testPublicIpViolations.length === 0 &&
     anchorTableViolations.length === 0 &&
-    rawJsonbViolations.length === 0;
+    rawJsonbViolations.length === 0 &&
+    fileHygiene.locViolations.length === 0 &&
+    fileHygiene.crlfViolations.length === 0 &&
+    fileHygiene.bomViolations.length === 0;
 
   return {
     ok,
     scannedRuntimeFiles: runtimeFiles.length,
     scannedTestFiles: testFiles.length,
+    scannedHygieneFiles: fileHygiene.scannedHygieneFiles,
     missingImports,
     nonLiteralDynamicImports,
     sccs,
@@ -244,7 +251,10 @@ export function verifyAcyclicModuleDag(rootDir = process.cwd(), { checkDeadExpor
     testReadFileSyncViolations,
     testPublicIpViolations,
     anchorTableViolations,
-    rawJsonbViolations
+    rawJsonbViolations,
+    locViolations: fileHygiene.locViolations,
+    crlfViolations: fileHygiene.crlfViolations,
+    bomViolations: fileHygiene.bomViolations
   };
 }
 
@@ -257,9 +267,10 @@ if (isMain) {
   if (report.ok) {
     console.log(
       `✅ [DAG & HYGIENE GATE PASSED] ${report.scannedRuntimeFiles} runtime .mjs files, ` +
-      `${report.scannedTestFiles} test files, 0 SCCs, 0 non-literal dynamic imports, 0 dead exports in src/ & scripts/, ` +
+      `${report.scannedTestFiles} test files, ${report.scannedHygieneFiles} hygiene-checked files, ` +
+      `0 SCCs, 0 non-literal dynamic imports, 0 dead exports in src/ & scripts/, ` +
       `0 fs-read checks in tests/, 0 public-IP dials in tests/, 0 newborn_daily_anchors refs, ` +
-      `0 raw ::jsonb violations (${elapsedMs}ms).`
+      `0 raw ::jsonb violations, 0 >=500 LOC, 0 CRLF, 0 BOM (${elapsedMs}ms).`
     );
     process.exit(0);
   }
@@ -298,6 +309,18 @@ if (isMain) {
   if (report.rawJsonbViolations.length > 0) {
     console.error(`  - Forbidden raw ::jsonb cast or (#>> '{}')::jsonb unwrap (${report.rawJsonbViolations.length}):`);
     for (const v of report.rawJsonbViolations) console.error(`      ${v}`);
+  }
+  if (report.locViolations.length > 0) {
+    console.error(`  - First-party files >= 500 LOC (${report.locViolations.length}):`);
+    for (const v of report.locViolations) console.error(`      ${v}`);
+  }
+  if (report.crlfViolations.length > 0) {
+    console.error(`  - Forbidden CR (0x0d) / CRLF line endings (${report.crlfViolations.length}):`);
+    for (const v of report.crlfViolations) console.error(`      ${v}`);
+  }
+  if (report.bomViolations.length > 0) {
+    console.error(`  - Forbidden UTF-8 BOM (0xEF 0xBB 0xBF) (${report.bomViolations.length}):`);
+    for (const v of report.bomViolations) console.error(`      ${v}`);
   }
   process.exit(1);
 }

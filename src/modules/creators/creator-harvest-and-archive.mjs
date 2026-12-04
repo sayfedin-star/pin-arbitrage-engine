@@ -6,6 +6,7 @@
  */
 
 import { redactSecrets } from '../../http/security-and-response.mjs';
+import { redactCreator, redactText } from '../../lib/ci-redaction.mjs';
 import { fetchPinFromPinResource, fetchPinsBatchFromPidgets, sleep, randomJitterMs } from '../../core/pinterest/index.mjs';
 import { ingestPinsBatch } from '../pins/repository.mjs';
 import { sanitizeVisualAnnotations } from '../../domain/pin-intelligence.mjs';
@@ -150,7 +151,7 @@ export async function syncFullCreatorCatalog(
     }
   } catch (err) {
     const safeMsg = redactSecrets(err.message);
-    console.warn(`[syncFullCreatorCatalog] Board fan-out primary sync failed for @${cleanUsername}:`, safeMsg);
+    console.warn(`[syncFullCreatorCatalog] Board fan-out primary sync failed for ${redactCreator(cleanUsername, { id: competitorId })}:`, redactText(safeMsg, { handles: [cleanUsername] }));
     errors.push({ stage: 'board_feed_primary', message: safeMsg });
   }
 
@@ -188,7 +189,7 @@ export async function syncFullCreatorCatalog(
       }
     } catch (err) {
       const safeMsg = redactSecrets(err.message);
-      console.warn(`[syncFullCreatorCatalog] /_created/ merge failed for @${cleanUsername}:`, safeMsg);
+      console.warn(`[syncFullCreatorCatalog] /_created/ merge failed for ${redactCreator(cleanUsername, { id: competitorId })}:`, redactText(safeMsg, { handles: [cleanUsername] }));
       errors.push({ stage: 'created_feed_merge', message: safeMsg });
     }
   }
@@ -353,7 +354,7 @@ export async function deepHarvestCreator(
       const batchRes = await fetchPinsBatchFromPidgets(allPinIds, { ...(signal ? { signal } : {}) });
       if (batchRes instanceof Map) pidgetsMap = batchRes;
     } catch (err) {
-      console.warn(`[deepHarvestCreator] Batch Pidgets pre-pass warning for @${cleanUsername}:`, redactSecrets(err?.message || String(err)));
+      console.warn(`[deepHarvestCreator] Batch Pidgets pre-pass warning for ${redactCreator(cleanUsername, { id: numericId })}:`, redactSecrets(redactText(err?.message || String(err), { handles: [cleanUsername] })));
     }
 
     const batchToIngest = [];

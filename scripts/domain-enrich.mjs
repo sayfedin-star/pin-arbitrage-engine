@@ -24,11 +24,13 @@ import {
 import { normalizeCleanDomain } from '../src/modules/domains/domain-constants.mjs';
 import { refreshDomainIntelligenceRollup } from '../src/modules/domains/rollup-leaderboard-service.mjs';
 import { sleep, randomJitterMs } from '../src/core/pinterest/index.mjs';
+import { redactSecrets } from '../src/http/security-and-response.mjs';
 import {
   runFleetLifecycle,
   renderProgressBar,
   parseCliFlags
 } from './lib/fleet-runner.mjs';
+import { redactDomain, redactText } from './lib/ci-redaction.mjs';
 
 const VALID_DOMAIN_ENRICH_MODES = Object.freeze(['whois', 'ads', 'rollup', 'all']);
 
@@ -238,7 +240,7 @@ async function runDomainAdsEnrich(sql, {
         try {
           return await fetchAndCacheDomainAdNetwork(sql, domain, { forceRefresh });
         } catch (err) {
-          console.warn(`  [!] Ad network check failed for ${domain}: ${err?.message || String(err)}`);
+          console.warn(`  [!] Ad network check failed for ${redactDomain(domain)}: ${redactText(err?.message || String(err), { domains: [domain] })}`);
           return { domain, current_ad_network: 'failed' };
         }
       })
@@ -259,7 +261,7 @@ async function runDomainAdsEnrich(sql, {
 
       const conf = AD_NETWORK_DISPLAY_CONFIG[net] || AD_NETWORK_DISPLAY_CONFIG.failed;
       const switchNotice = r.previous_ad_network ? ` (🔄 Ex-${r.previous_ad_network})` : '';
-      console.log(`  [${processedCount}/${totalToEnrich}] ${r.domain.padEnd(28)} ➔ ${conf.badge}${switchNotice}`);
+      console.log(`  [${processedCount}/${totalToEnrich}] ${redactDomain(r.domain).padEnd(28)} ➔ ${conf.badge}${switchNotice}`);
     }
 
     const elapsedSec = ((Date.now() - startTime) / 1000).toFixed(1);
@@ -364,7 +366,7 @@ async function runDomainEnrich(argv = process.argv.slice(2), options = {}) {
 const isMainModule = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMainModule) {
   runDomainEnrich().catch((err) => {
-    console.error('[-] Fatal Domain Enrich Error:', err?.message || err);
+    console.error('[-] Fatal Domain Enrich Error:', redactSecrets(redactText(err?.message || String(err))));
     process.exit(1);
   });
 }

@@ -39,7 +39,7 @@ export const RESERVED_KEYWORD_SLUGS = new Set([
   'accounts', 'creators', 'creator', 'pinarchive', 'fleet', 'pin', 'pins', 'board', 'boards',
   'feed', 'search', 'topics', 'all-pins', 'winning-pins', 'links', 'overview',
   'dashboard', 'related-pins', 'related_pins', 'seeds', 'intersections', 'archive', 'explorer',
-  'settings', 'admin', 'health', 'favicon.ico', 'robots.txt', 'assets', 'static', 'pulse', '24h',
+  'settings', 'admin', 'health', 'favicon.ico', 'robots.txt', 'assets', 'static', 'vendor', 'pulse', '24h',
   'newborn', 'radar', 'discover', 'campaigns', 'watchlist', 'login', 'logout'
 ]);
 
@@ -244,6 +244,7 @@ function sendJsonResponse(reply, data, status = 200, cacheSeconds = 0, customCor
           : status === 404 ? 'NOT_FOUND'
           : status === 405 ? 'METHOD_NOT_ALLOWED'
           : status === 413 ? 'PAYLOAD_TOO_LARGE'
+          : status === 415 ? 'UNSUPPORTED_MEDIA_TYPE'
           : status === 503 ? 'SERVICE_UNAVAILABLE'
           : 'INTERNAL_SERVER_ERROR'
       };
@@ -372,7 +373,7 @@ export const HTML_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
   'X-Frame-Options': 'DENY',
   'Referrer-Policy': 'strict-origin-when-cross-origin',
-  'Content-Security-Policy': "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://cdn.tailwindcss.com https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https:; connect-src 'self'; base-uri 'self'; object-src 'none'; form-action 'self'; frame-ancestors 'none';"
+  'Content-Security-Policy': "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https:; connect-src 'self'; base-uri 'self'; object-src 'none'; form-action 'self'; frame-ancestors 'none';"
 };
 
 // In-Memory SWR Cache & Single-Flight Request Coalescing (Canonical TtlSingleflightCache)

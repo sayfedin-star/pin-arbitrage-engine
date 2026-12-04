@@ -18,6 +18,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setDefaultDispatcher } from '../src/core/pinterest/index.mjs';
 import { redactSecrets } from '../src/http/security-and-response.mjs';
+import { redactText } from './lib/ci-redaction.mjs';
 import { parseSmartHuntInput } from '../src/modules/newborn/surface-normalizers.mjs';
 import {
   runFleetLifecycle,
@@ -107,6 +108,7 @@ export function parseNewbornFleetArgs(argv = process.argv.slice(2), env = proces
   const rawPins = String(flags.pins ?? flags['pin-ids'] ?? env?.NEWBORN_PIN_IDS ?? '').trim();
   const rawBoards = String(flags.boards ?? flags['board-urls'] ?? env?.NEWBORN_BOARDS ?? '').trim();
   const force = parseBoolFlag(flags.force ?? env?.NEWBORN_FORCE, false);
+  const sliceInputs = parseBoolFlag(flags['slice-inputs'] ?? flags.slice_inputs ?? env?.NEWBORN_SLICE_INPUTS, false);
   const runId = parsePositiveInt(flags['run-id'] ?? flags.run_id ?? env?.NEWBORN_RUN_ID ?? env?.RUN_ID);
   const clusterId = parsePositiveInt(flags['cluster-id'] ?? flags.cluster_id ?? env?.NEWBORN_CLUSTER_ID ?? env?.CLUSTER_ID);
   const folderId = parsePositiveInt(flags['folder-id'] ?? flags.folder_id ?? env?.NEWBORN_FOLDER_ID ?? env?.FOLDER_ID);
@@ -208,10 +210,11 @@ export function parseNewbornFleetArgs(argv = process.argv.slice(2), env = proces
     folderId,
     workspaceId,
     seedQueries,
-    seedPinIds,
+    seedPinIds: [...new Set(seedPinIds)],
     seedBoards,
     rawQuery,
     force,
+    sliceInputs,
     shards,
     ...partition,
     flags
@@ -292,7 +295,7 @@ if (isDirectRun) {
       }
     })
     .catch((err) => {
-      console.error('[-] Newborn Fleet fatal error:', redactSecrets(err?.message || String(err)));
+      console.error('[-] Newborn Fleet fatal error:', redactSecrets(redactText(err?.message || String(err))));
       process.exit(1);
     });
 }

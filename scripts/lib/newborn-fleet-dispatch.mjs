@@ -20,6 +20,7 @@ import {
   appendStepSummary,
   DEFAULT_FLEET_WORKER_TOTAL
 } from './fleet-runner.mjs';
+import { isCiRedactionEnabled, formatOpaqueShardLabel } from './ci-redaction.mjs';
 
 const TERMINAL_RUN_STATUSES = new Set([
   'completed',
@@ -114,7 +115,8 @@ function appendDiscoveryTasks({
   profileId,
   shards,
   forceStr,
-  defaultLabel
+  defaultLabel,
+  ciRedact = false
 }) {
   const totalItems = Math.max(queries.length, boards.length);
   const discShards = totalItems > 1
@@ -130,13 +132,14 @@ function appendDiscoveryTasks({
     matrixTasks.push({
       mode: 'discovery',
       label: sliceQueries.length > 0
-        ? `Discovery: ${sliceQueries[0]}${sliceQueries.length > 1 ? ` (+${sliceQueries.length - 1})` : ''}`
+        ? formatOpaqueShardLabel({ slot: w + 1, total: discShards, count: sliceQueries.length, unit: 'seeds', extra: 'Discovery' })
         : (sliceBoards.length > 0
-          ? `Board Discovery: ${sliceBoards[0].clean_path || sliceBoards[0].url || 'board'}${sliceBoards.length > 1 ? ` (+${sliceBoards.length - 1})` : ''}`
-          : defaultLabel),
-      profile: profileId || '',
-      query: sliceQueries.join(','),
-      boards: sliceBoards.length > 0 ? JSON.stringify(sliceBoards) : '',
+          ? formatOpaqueShardLabel({ slot: w + 1, total: discShards, count: sliceBoards.length, unit: 'boards', extra: 'Discovery' })
+          : formatOpaqueShardLabel({ slot: w + 1, total: discShards, extra: defaultLabel })),
+      profile: ciRedact ? '' : (profileId || ''),
+      query: ciRedact ? '' : sliceQueries.join(','),
+      boards: (ciRedact || sliceBoards.length === 0) ? '' : JSON.stringify(sliceBoards),
+      slice_inputs: Boolean(ciRedact && (queries.length > 0 || boards.length > 0)),
       pin_ids: w === 0 ? (seedPinIds || []).join(',') : '',
       worker_index: w,
       worker_slot: w + 1,
@@ -152,6 +155,7 @@ function appendDiscoveryTasks({
 export async function runNewbornFleetDispatch({ sql, parsedArgs, env = process.env, nowMs = Date.now() }) {
   const githubOutputPath = env?.GITHUB_OUTPUT || null;
   const stepSummaryPath = env?.GITHUB_STEP_SUMMARY || null;
+  const ciRedact = isCiRedactionEnabled(env);
 
   const rawWidInput = parsedArgs?.workspaceId !== undefined
     ? parsedArgs.workspaceId
@@ -283,7 +287,7 @@ export async function runNewbornFleetDispatch({ sql, parsedArgs, env = process.e
             run_id: String(resolvedRunId),
             cluster_id: resolvedClusterId ? String(resolvedClusterId) : '',
             label: `Run #${resolvedRunId} Shard ${w + 1}/${effectiveShards}`,
-            profile: runRow.profile_id ? String(runRow.profile_id) : (parsedArgs.profileId || ''),
+            profile: runRow.profile_id ? String(runRow.profile_id) : (ciRedact ? '' : (parsedArgs.profileId || '')),
             query: '',
             boards: '',
             pin_ids: '',
@@ -345,7 +349,7 @@ export async function runNewbornFleetDispatch({ sql, parsedArgs, env = process.e
                 wsTasks.push({
                   mode: 'watchlist_poll',
                   label: `Watchlist Poll #${w + 1}/${pollShards}`,
-                  profile: parsedArgs.profileId || '',
+                  profile: ciRedact ? '' : (parsedArgs.profileId || ''),
                   query: '',
                   pin_ids: '',
                   worker_index: w,
@@ -364,7 +368,8 @@ export async function runNewbornFleetDispatch({ sql, parsedArgs, env = process.e
                 profileId: parsedArgs.profileId,
                 shards: parsedArgs.shards,
                 forceStr: effectiveForce ? 'true' : 'false',
-                defaultLabel: '8-Surface Autonomous Discovery'
+                defaultLabel: '8-Surface Autonomous Discovery',
+                ciRedact
               });
             }
           }
@@ -375,7 +380,7 @@ export async function runNewbornFleetDispatch({ sql, parsedArgs, env = process.e
           wsTasks.push({
             mode: 'watchlist_poll',
             label: `Watchlist Poll #${w + 1}/${pollShards}`,
-            profile: parsedArgs.profileId || '',
+            profile: ciRedact ? '' : (parsedArgs.profileId || ''),
             query: '',
             boards: '',
             pin_ids: '',
@@ -397,7 +402,7 @@ export async function runNewbornFleetDispatch({ sql, parsedArgs, env = process.e
           wsTasks.push({
             mode: 'snowball',
             label: snowballShards > 1 ? `Golden Pin Snowball #${w + 1}/${snowballShards}` : 'Multi-Hop Golden Pin Snowball',
-            profile: parsedArgs.profileId || '',
+            profile: ciRedact ? '' : (parsedArgs.profileId || ''),
             query: '',
             boards: '',
             pin_ids: slicePins.join(','),
@@ -416,7 +421,8 @@ export async function runNewbornFleetDispatch({ sql, parsedArgs, env = process.e
           profileId: parsedArgs.profileId,
           shards: parsedArgs.shards,
           forceStr: 'true',
-          defaultLabel: '8-Surface Discovery Sweep'
+          defaultLabel: '8-Surface Discovery Sweep',
+          ciRedact
         });
       }
 

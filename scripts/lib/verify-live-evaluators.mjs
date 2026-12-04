@@ -1,0 +1,223 @@
+/**
+ * scripts/lib/verify-live-evaluators.mjs
+ *
+ * Pure read-only live verification evaluators, byte budget constants,
+ * and Markdown summary formatter extracted from `scripts/verify-live-readonly.mjs`.
+ */
+
+export const BYTE_BUDGETS = Object.freeze({
+  pulse24hMaxBytes: 900 * 1024, // 900 KiB (921,600 B)
+  foldersHtmlMaxBytes: 215 * 1024, // 215 KiB (220,160 B)
+  discoverHtmlMaxBytes: 225 * 1024 // 225 KiB (230,400 B)
+});
+
+export const DEAD_SYMBOLS = Object.freeze({
+  folders: ['isSettingsModalOpen'],
+  discover: ['settingsDrawerOpen', 'startRunPolling']
+});
+
+export function byteLengthUtf8(str) {
+  return Buffer.byteLength(String(str ?? ''), 'utf8');
+}
+
+export function formatKiB(bytes) {
+  return `${(Number(bytes || 0) / 1024).toFixed(2)} KiB`;
+}
+
+export function shaMatches(actual, expected) {
+  const a = String(actual || '').trim().toLowerCase();
+  const e = String(expected || '').trim().toLowerCase();
+  if (!e) return /^[0-9a-f]{7,40}$/.test(a);
+  if (!a || !/^[0-9a-f]{7,40}$/.test(a)) return false;
+  return a.startsWith(e) || e.startsWith(a);
+}
+
+export function evaluateHtmlBudgetsAndSymbols({ path: routePath, html, maxBytes, forbiddenSymbols = [], requiredSubstrings = [] }) {
+  const bytes = byteLengthUtf8(html);
+  const foundForbidden = forbiddenSymbols.filter((sym) => html.includes(sym));
+  const missingRequired = requiredSubstrings.filter((sub) => !html.includes(sub));
+  const pass = bytes < maxBytes && foundForbidden.length === 0 && missingRequired.length === 0;
+  return {
+    route: routePath,
+    bytes,
+    kib: formatKiB(bytes),
+    maxBytes,
+    withinBudget: bytes < maxBytes,
+    foundForbidden,
+    missingRequired,
+    pass
+  };
+}
+
+function extractPulsePinSamples(payload) {
+  if (!payload || typeof payload !== 'object') return [];
+  const buckets = [
+    payload.breakout_pins,
+    payload.fresh_rockets,
+    payload.trending_pins,
+    payload.top_movers,
+    payload.pins,
+    payload.items
+  ];
+  const out = [];
+  for (const list of buckets) {
+    if (Array.isArray(list)) {
+      for (const item of list) {
+        if (item && typeof item === 'object') out.push(item);
+        if (out.length >= 25) return out;
+      }
+    }
+  }
+  return out;
+}
+
+export function evaluatePulsePayload(payload, rawBytes, windowKey = '24h') {
+  const pins = extractPulsePinSamples(payload);
+  const withFiniteSaves = pins.filter((p) => Number.isFinite(Number(p.save_count)));
+  const withFiniteVelocity = pins.filter(
+    (p) => Number.isFinite(Number(p.window_saves_gain ?? p.daily_save_velocity ?? p.delta_saves_24h))
+  );
+  const withinBudget = windowKey === '24h' ? rawBytes < BYTE_BUDGETS.pulse24hMaxBytes : true;
+  const pass = Boolean(payload?.success !== false) && withinBudget && (pins.length === 0 || (withFiniteSaves.length > 0 && withFiniteVelocity.length > 0));
+  return {
+    window: windowKey,
+    bytes: rawBytes,
+    kib: formatKiB(rawBytes),
+    withinBudget,
+    sampleCount: pins.length,
+    finiteSavesCount: withFiniteSaves.length,
+    finiteVelocityCount: withFiniteVelocity.length,
+    pass
+  };
+}
+
+export function evaluateCreatorsPayload(payload) {
+  const overview = payload?.overview || {};
+  const competitors = Array.isArray(payload?.competitors) ? payload.competitors : [];
+  const pinsTracked = Number(overview.pins_tracked ?? overview.total_pins_tracked ?? 0);
+  const audience = Number(overview.combined_reach ?? overview.total_audience ?? 0);
+  const impressions = Number(overview.total_impressions ?? 0);
+  const withMetrics = competitors.filter(
+    (c) => Number.isFinite(Number(c.monthly_reach ?? c.monthly_views ?? c.profile_views ?? 0))
+  );
+  const pass = Boolean(payload?.success)
+    && Number.isFinite(pinsTracked)
+    && pinsTracked > 0
+    && Number.isFinite(audience)
+    && audience > 0
+    && Number.isFinite(impressions)
+    && competitors.length > 0
+    && withMetrics.length === competitors.length;
+
+  return {
+    competitorsCount: competitors.length,
+    pinsTracked,
+    pinsTrackedBillions: Number((pinsTracked / 1e9).toFixed(2)),
+    audience,
+    impressions,
+    pass
+  };
+}
+
+export function evaluateDomainsPayload(payload) {
+  const domains = Array.isArray(payload?.domains) ? payload.domains : [];
+  const withVelocity = domains.filter(
+    (d) => Number.isFinite(Number(d.avg_velocity ?? d.velocity_24h ?? d.total_saves_24h ?? d.delta_saves_24h ?? 0))
+  );
+  const pass = Boolean(payload?.success) && domains.length > 0 && withVelocity.length === domains.length;
+  return {
+    domainsCount: domains.length,
+    totalDomains: Number(payload?.total_domains ?? payload?.total ?? domains.length),
+    withFiniteVelocity: withVelocity.length,
+    pass
+  };
+}
+
+export function evaluateWorkspaceSettingsPayload(payload) {
+  const settings = payload?.settings || {};
+  const minRepins = Number(
+    settings?.min_repin_count
+    ?? settings?.pin_graph_rules?.min_repins
+    ?? NaN
+  );
+  const maxBoards = Number(
+    settings?.extraction_targets?.boards?.max_boards
+    ?? settings?.boards?.max_boards
+    ?? NaN
+  );
+  const pass = Boolean(payload?.success) && Number.isFinite(minRepins) && Number.isFinite(maxBoards);
+  return {
+    workspaceId: Number(payload?.workspace_id || 1),
+    minRepins,
+    maxBoards,
+    pass
+  };
+}
+
+export function selectSecondaryWorkspaceId(payload) {
+  const list = Array.isArray(payload?.workspaces) ? payload.workspaces : [];
+  const alt = list.find((w) => Number.isInteger(Number(w?.id)) && Number(w.id) > 1);
+  return alt ? Number(alt.id) : null;
+}
+
+export function evaluateCookieWriteOnlyPayload(payload) {
+  const rawPreview = String(payload?.preview || '');
+  const leakedRaw = rawPreview !== '' && rawPreview !== '[CONFIGURED]';
+  const hasRawField = Boolean(payload?.cookie || payload?.raw_cookie || payload?.pinterest_cookie);
+  const pass = Boolean(payload?.success) && !leakedRaw && !hasRawField;
+  return {
+    hasCookie: Boolean(payload?.has_cookie),
+    preview: rawPreview,
+    zoneRoutingMode: payload?.zone_routing_mode || 'unknown',
+    leakedSecret: leakedRaw || hasRawField,
+    pass
+  };
+}
+
+export function evaluatePgReadOnlyPayload(rawPgRo) {
+  const trimmed = String(rawPgRo || '').trim();
+  if (!trimmed) {
+    return {
+      pass: false,
+      reason: 'MISSING_PG_RO_OUTPUT',
+      parsed: null
+    };
+  }
+  try {
+    const parsed = JSON.parse(trimmed);
+    const unencryptedCookies = Number(parsed?.unencrypted_cookies ?? -1);
+    const anchorsDropped = parsed?.anchors_dropped === true;
+    const pass = unencryptedCookies === 0 && anchorsDropped;
+    return {
+      pass,
+      reason: pass ? 'OK' : `unencrypted_cookies=${unencryptedCookies}, anchors_dropped=${String(parsed?.anchors_dropped)}`,
+      parsed
+    };
+  } catch {
+    return {
+      pass: false,
+      reason: 'INVALID_PG_RO_JSON',
+      parsed: null
+    };
+  }
+}
+
+export function formatMarkdownSummary(report) {
+  const lines = [
+    `## PAE v4 Live Read-Only Verification (${report.allPassed ? 'PASS' : 'FAIL'})`,
+    '',
+    `- **Target**: \`${report.target}\``,
+    `- **Timestamp**: \`${report.timestamp}\``,
+    `- **Mode**: \`READ-ONLY (ZERO MUTATIONS)\``,
+    `- **Deployed Commit**: \`${report.commit || 'unknown'}\``,
+    '',
+    '| Check | Status | Details |',
+    '| --- | --- | --- |'
+  ];
+  for (const c of report.checks) {
+    const icon = c.pass ? 'PASS' : 'FAIL';
+    const detail = String(c.detail || '').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
+    lines.push(`| ${c.name} | ${icon} | ${detail} |`);
+  }
+  return lines.join('\n') + '\n';
+}

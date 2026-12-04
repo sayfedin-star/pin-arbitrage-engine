@@ -14,6 +14,7 @@ import {
 } from '../http/security-and-response.mjs';
 import { PAE_SHELL_BUF, PAE_SHELL_ETAG, PAE_SHELL_VERSION } from '../ui/shell-asset.mjs';
 import { getClientJsAsset } from '../ui/client-assets.mjs';
+import { getVendorAsset } from '../ui/vendor-assets.mjs';
 
 const CLIENT_JS_FILE_RE = /^([a-z0-9-]+)\.js$/i;
 const FAVICON_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#0f172a"/><circle cx="16" cy="13" r="4.5" fill="none" stroke="#ffffff" stroke-width="2.2"/><path d="M16 17.5V25M12 21h8" stroke="#94a3b8" stroke-width="2" stroke-linecap="round"/></svg>';
@@ -80,35 +81,41 @@ export async function pagesRoutesPlugin(app, options = {}) {
     return reply.code(200).send(html);
   }
 
-  function sendJsBufferAsset(request, reply, { buf, etag, version }) {
+  function sendStaticBufferAsset(request, reply, { buf, etag, version, contentType = 'application/javascript; charset=utf-8' }) {
     const versionParam = String(request.query?.v || '');
     const isVersionPinned = Boolean(version && versionParam === version);
     const headers = {
-      'Content-Type': 'application/javascript; charset=utf-8',
+      'Content-Type': contentType,
       'ETag': etag,
       'Cache-Control': isVersionPinned
         ? 'public, max-age=31536000, immutable'
         : 'public, max-age=3600, must-revalidate',
-      'X-Content-Type-Options': 'nosniff'
+      'X-Content-Type-Options': 'nosniff',
+      'Vary': 'Accept-Encoding'
     };
     sendHeaders(reply, headers);
     const rawIfNoneMatch = request.headers?.['if-none-match'] || '';
     if (etagMatches(rawIfNoneMatch, etag)) {
       return reply.code(304).send('');
     }
-    if ((request.method || 'GET').toUpperCase() === 'HEAD') {
-      return reply.code(200).send('');
-    }
     return reply.code(200).send(buf);
   }
 
-  // 1. Static Shell & Extracted Client JS Assets
+  // 1. Static Shell, Vendored UI Dependencies & Extracted Client JS Assets
   app.get('/pae-shell.js', async (request, reply) => {
-    return sendJsBufferAsset(request, reply, {
+    return sendStaticBufferAsset(request, reply, {
       buf: PAE_SHELL_BUF,
       etag: PAE_SHELL_ETAG,
       version: PAE_SHELL_VERSION
     });
+  });
+
+  app.get('/vendor/:assetFile', async (request, reply) => {
+    const asset = getVendorAsset(request.params?.assetFile);
+    if (!asset) {
+      return sendNotFoundText(reply, 'Asset Not Found');
+    }
+    return sendStaticBufferAsset(request, reply, asset);
   });
 
   app.get('/assets/js/:assetFile', async (request, reply) => {
@@ -117,7 +124,7 @@ export async function pagesRoutesPlugin(app, options = {}) {
     if (!asset) {
       return sendNotFoundText(reply, 'Asset Not Found');
     }
-    return sendJsBufferAsset(request, reply, asset);
+    return sendStaticBufferAsset(request, reply, asset);
   });
 
   // 2. Favicons & Robots Policy

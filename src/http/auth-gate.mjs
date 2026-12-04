@@ -440,7 +440,8 @@ export function isPublicUnauthenticatedRoute(method, pathname) {
       pathLower === '/favicon.ico' ||
       pathLower === '/favicon.svg' ||
       pathLower === '/favicon.png' ||
-      pathLower.startsWith('/assets/js/')
+      pathLower.startsWith('/assets/js/') ||
+      pathLower.startsWith('/vendor/')
     );
   }
   if (m === 'POST') {

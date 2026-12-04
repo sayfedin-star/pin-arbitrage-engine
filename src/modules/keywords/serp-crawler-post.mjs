@@ -7,6 +7,7 @@
  */
 
 import { jsonbParam } from '../../db/client.mjs';
+import { redactKeyword } from '../../lib/ci-redaction.mjs';
 import { ingestPinsBatch } from '../pins/repository.mjs';
 import { autoEnrollCreatorTrackedPinsBatch } from '../creators/tracked-pins-repo.mjs';
 import { autoSeedQualifyingPinsForGraph, resolvePinVerifiedAgeDays } from '../related-pins/rule-evaluator.mjs';
@@ -304,7 +305,7 @@ export async function persistSerpTransaction(sql, {
           );
       `);
     } else if (pinIds.length > 0) {
-      console.warn(`[SERP Guard] Crawl returned only ${pinIds.length} pins for keyword "${keywordRow.keyword}" (Dynamic Threshold: ${minRequiredForEviction}, Expected: ${expectedCount}, Prior Active: ${priorActiveCount}). Displacement skipped.`);
+      console.warn(`[SERP Guard] Crawl returned only ${pinIds.length} pins for ${redactKeyword(keywordRow.keyword, { id: kid })} (Dynamic Threshold: ${minRequiredForEviction}, Expected: ${expectedCount}, Prior Active: ${priorActiveCount}). Displacement skipped.`);
     }
   }
 

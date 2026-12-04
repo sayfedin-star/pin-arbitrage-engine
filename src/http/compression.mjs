@@ -203,7 +203,8 @@ export function registerCompressionHook(app, { threshold = COMPRESSION_THRESHOLD
 
     const method = (request.method || 'GET').toUpperCase();
     const status = reply.statusCode;
-    if (method === 'HEAD' || status < 200 || status === 204 || status === 304) {
+    const hasPrecompressedStatic = Buffer.isBuffer(payload) && precompressedStaticCache.has(payload);
+    if ((method === 'HEAD' && !hasPrecompressedStatic) || status < 200 || status === 204 || status === 304) {
       return payload;
     }
 

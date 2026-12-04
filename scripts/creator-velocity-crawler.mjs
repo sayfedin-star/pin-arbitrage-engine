@@ -28,11 +28,13 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { normalizePinterestUsername } from '../src/domain/normalizers.mjs';
 import { setDefaultDispatcher } from '../src/core/pinterest/index.mjs';
+import { redactSecrets } from '../src/http/security-and-response.mjs';
 import { activeCreatorFolderFilterSql } from '../src/lib/sql-guards.mjs';
 import {
   runFleetLifecycle,
   resolveWorkerPartition
 } from './lib/fleet-runner.mjs';
+import { redactCreator, redactText } from './lib/ci-redaction.mjs';
 import {
   PHASE2_PIDGETS_DEDUP_MINUTES,
   isWatchlistFullSweepDue,
@@ -222,7 +224,7 @@ async function run({ sql: dbSql, signal = null, env = process.env } = {}) {
   console.log(`   🐝 CREATOR VELOCITY WORKER #${cfg.workerIndex + 1}/${cfg.workerTotal}`);
   console.log('================================================================');
   console.log(`[Worker] Mode:           ${cfg.mode}`);
-  console.log(`[Worker] Target Account: "${cfg.targetAccountInput ? '@' + cfg.targetAccountInput : '<ALL>'}"`);
+  console.log(`[Worker] Target Account: "${cfg.targetAccountInput ? redactCreator(cfg.targetAccountInput, { id: cfg.accountIdInput, env }) : '<ALL>'}"`);
   console.log(`[Worker] Workspace:      ${cfg.workspaceIdInput ?? 'all'}`);
   console.log(`[Worker] Worker Slot:    ${cfg.workerIndex + 1} of ${cfg.workerTotal}`);
   console.log(`[Worker] Max Pages:      ${cfg.maxPages}`);
@@ -310,7 +312,7 @@ if (isDirectCrawlerRun) {
     async ({ sql: dbSql, signal }) => run({ sql: dbSql, signal }),
     { setDefaultDispatcher }
   ).catch((err) => {
-    console.error('[-] Fatal Worker Error:', err);
+    console.error('[-] Fatal Worker Error:', redactSecrets(redactText(err?.message || String(err))));
     process.exitCode = 1;
   });
 }

@@ -14,14 +14,22 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { normalizePinterestUsername } from '../src/domain/normalizers.mjs';
+import { redactSecrets } from '../src/http/security-and-response.mjs';
 import { pruneDeadZeroOneCreators } from '../src/modules/creators/competitors-crud.mjs';
 import {
   runFleetLifecycle,
   writeGitHubOutput,
   appendStepSummary,
   parseCliFlags,
-  DEFAULT_FLEET_WORKER_TOTAL
+  resolveDynamicFleetWorkerCount
 } from './lib/fleet-runner.mjs';
+import {
+  isCiRedactionEnabled,
+  formatOpaqueShardLabel,
+  redactCreator,
+  redactFolder,
+  redactText
+} from './lib/ci-redaction.mjs';
 import {
   parseOptionalWorkspaceId,
   isFolderMetadataPaused,
@@ -103,18 +111,18 @@ export async function runCreatorFleetDispatch({
     rawTargetAccount.toLowerCase() === '*';
 
   const cleanTargetAccount = normalizePinterestUsername(rawTargetAccount);
+  const ciRedact = isCiRedactionEnabled(env);
 
-  console.log(`[Config] Target Account:    "${rawTargetAccount ? '@' + cleanTargetAccount : '<ALL ACTIVE CREATORS>'}"`);
+  console.log(`[Config] Target Account:    "${rawTargetAccount ? (isSweepAll ? rawTargetAccount : redactCreator(cleanTargetAccount, { env })) : '<ALL ACTIVE CREATORS>'}"`);
   console.log(`[Config] Workspace Scope:   "${workspaceId ?? 'all'}"`);
   console.log(`[Config] Crawl Mode:        "${rawCrawlMode || (isSweepAll ? 'refresh' : 'sharded_boards')}"`);
   console.log(`[Config] Max Pages Cap:     "${validatedMaxPages ?? (isSweepAll ? '3' : '1000')}"`);
   console.log(`[Config] Personal Only:     ${personalBoardsOnly}`);
-  console.log(`[Config] Target Boards:     "${targetBoards || '<ALL BOARDS>'}"`);
+  console.log(`[Config] Target Boards:     "${targetBoards ? (ciRedact ? '[redacted]' : targetBoards) : '<ALL BOARDS>'}"`);
 
   let mode = 'creator_sweep';
   let matrixTasks = [];
   let summaryDetails = {};
-  const WORKER_COUNT = DEFAULT_FLEET_WORKER_TOTAL;
 
   const rawFolderId = String(env.FOLDER_ID || '').trim();
   if (rawFolderId) {
@@ -127,7 +135,7 @@ export async function runCreatorFleetDispatch({
       ? await sql`SELECT id, name, metadata FROM keyword_folders WHERE id = ${fid} AND COALESCE(workspace_id, 1) = ${workspaceId} LIMIT 1;`
       : await sql`SELECT id, name, metadata FROM keyword_folders WHERE id = ${fid} LIMIT 1;`;
     if (folderRow && isFolderMetadataPaused(folderRow.metadata)) {
-      console.log(`\n  [!] GUARD: Folder "${folderRow.name}" competitor tracking is paused.`);
+      console.log(`\n  [!] GUARD: ${redactFolder(folderRow.name, { id: fid, env })} competitor tracking is paused.`);
       await writeGitHubOutput('mode', mode, githubOutputPath);
       await writeGitHubOutput('task_count', '0', githubOutputPath);
       await writeGitHubOutput('matrix_tasks', '[]', githubOutputPath);
@@ -172,18 +180,21 @@ export async function runCreatorFleetDispatch({
     } else {
       const maxPages = validatedMaxPages ?? 3;
       const crawlMode = rawCrawlMode || 'refresh';
+      const sweepWorkUnits = Math.max(1, activeProfiles.length, Math.ceil(counts.activeTrackedPinsCount / 50));
+      const WORKER_COUNT = resolveDynamicFleetWorkerCount({ workUnits: sweepWorkUnits, env });
 
       matrixTasks = Array.from({ length: WORKER_COUNT }, (_, w) => {
         const chunk = activeProfiles.filter((_, idx) => idx % WORKER_COUNT === w);
+        const displayLabel = chunk.length > 0
+          ? formatOpaqueShardLabel({ slot: w + 1, total: WORKER_COUNT, count: chunk.length, unit: 'creators' })
+          : formatOpaqueShardLabel({ slot: w + 1, total: WORKER_COUNT, extra: 'Tracked Pins' });
         return {
           mode: 'creator_sweep',
           target_account: '',
-          account_name: chunk.length > 0
-            ? `@${chunk[0].username} (+${Math.max(0, chunk.length - 1)} creators)`
-            : `Creator Swarm Worker #${w + 1}`,
+          display_label: displayLabel,
+          account_name: displayLabel,
           account_id: chunk[0]?.id ?? activeProfiles[0]?.id ?? null,
           account_ids: chunk.map((p) => p.id).join(','),
-          account_usernames: chunk.map((p) => p.username).join(','),
           all_account_ids: '',
           accounts_count: chunk.length,
           tracked_pins_total: counts.activeTrackedPinsCount,
@@ -194,59 +205,72 @@ export async function runCreatorFleetDispatch({
           max_pages: maxPages,
           crawl_mode: crawlMode,
           personal_boards_only: personalBoardsOnly,
-          target_boards: targetBoards,
+          target_boards: ciRedact ? '' : targetBoards,
           workspace_id: workspaceId !== null ? String(workspaceId) : 'all'
         };
       });
 
       summaryDetails = {
-        mode: 'Global Phased Creator Swarm (20 Persistent Workers)',
+        mode: `Global Phased Creator Swarm (${WORKER_COUNT} Worker${WORKER_COUNT === 1 ? '' : 's'})`,
         accountsCount: activeProfiles.length,
+        accountIds: activeProfiles.map((p) => p.id),
         activeTrackedPinsCount: counts.activeTrackedPinsCount,
         activeWatchlistCreators: counts.activeWatchlistCreators,
         fullSweepDueCreators: counts.fullSweepDueCreators,
-        runnersAssigned: matrixTasks.length,
-        accountsList: activeProfiles.map((p) => '@' + p.username)
+        runnersAssigned: matrixTasks.length
       };
     }
   } else {
     mode = 'single_account_swarm';
-    console.log(`\n[*] Mode Selected: MODE B (Single-Account 20-Worker Swarm for @${cleanTargetAccount})`);
-    const { paused, accRow } = await resolveOrRegisterTargetCreator(sql, cleanTargetAccount, { workspaceId });
+    console.log(`\n[*] Mode Selected: MODE B (Single-Account Swarm for ${redactCreator(cleanTargetAccount, { env })})`);
+    const { paused, accRow } = await resolveOrRegisterTargetCreator(sql, cleanTargetAccount, { workspaceId, env });
     if (paused) {
-      console.log(`\n  [!] GUARD: Creator @${cleanTargetAccount} is paused/blocked across watchlist/folders.`);
+      console.log(`\n  [!] GUARD: ${redactCreator(cleanTargetAccount, { id: accRow?.id, env })} is paused/blocked across watchlist/folders.`);
       await writeGitHubOutput('mode', mode, githubOutputPath);
       await writeGitHubOutput('task_count', '0', githubOutputPath);
       await writeGitHubOutput('matrix_tasks', '[]', githubOutputPath);
       return { mode, taskCount: 0, matrixTasks: [], paused: true };
     }
 
-    console.log(`  [+] Creator Profile Confirmed: @${accRow.username} (ID: ${accRow.id})`);
+    console.log(`  [+] Creator Profile Confirmed: ${redactCreator(accRow.username, { id: accRow.id, env })}`);
     const maxPages = validatedMaxPages ?? 1000;
     const crawlMode = rawCrawlMode || 'sharded_boards';
+    const estimatedPinUnits = Number(accRow.total_pins) > 0
+      ? Math.ceil(Number(accRow.total_pins) / 100)
+      : (crawlMode === 'refresh' ? 2 : 4);
+    const WORKER_COUNT = resolveDynamicFleetWorkerCount({ workUnits: Math.max(1, estimatedPinUnits), env });
 
-    matrixTasks = Array.from({ length: WORKER_COUNT }, (_, idx) => ({
-      mode: 'single_account_swarm',
-      target_account: accRow.username,
-      account_name: `@${accRow.username}`,
-      account_id: accRow.id,
-      account_ids: String(accRow.id),
-      account_usernames: accRow.username,
-      all_account_ids: String(accRow.id),
-      accounts_count: 1,
-      worker_index: idx,
-      worker_slot: idx + 1,
-      worker_total: WORKER_COUNT,
-      max_pages: maxPages,
-      crawl_mode: crawlMode,
-      personal_boards_only: personalBoardsOnly,
-      target_boards: targetBoards,
-      workspace_id: workspaceId !== null ? String(workspaceId) : 'all'
-    }));
+    matrixTasks = Array.from({ length: WORKER_COUNT }, (_, idx) => {
+      const displayLabel = formatOpaqueShardLabel({
+        slot: idx + 1,
+        total: WORKER_COUNT,
+        entityLabel: 'Creator',
+        entityId: accRow.id,
+        extra: crawlMode
+      });
+      return {
+        mode: 'single_account_swarm',
+        target_account: ciRedact ? '' : accRow.username,
+        display_label: displayLabel,
+        account_name: `Creator #${accRow.id}`,
+        account_id: accRow.id,
+        account_ids: String(accRow.id),
+        all_account_ids: String(accRow.id),
+        accounts_count: 1,
+        worker_index: idx,
+        worker_slot: idx + 1,
+        worker_total: WORKER_COUNT,
+        max_pages: maxPages,
+        crawl_mode: crawlMode,
+        personal_boards_only: personalBoardsOnly,
+        target_boards: ciRedact ? '' : targetBoards,
+        workspace_id: workspaceId !== null ? String(workspaceId) : 'all'
+      };
+    });
 
     summaryDetails = {
-      mode: 'Single-Account Distributed 20-Worker Swarm',
-      targetAccount: '@' + accRow.username,
+      mode: `Single-Account Distributed Swarm (${WORKER_COUNT} Worker${WORKER_COUNT === 1 ? '' : 's'})`,
+      targetAccount: `Creator #${accRow.id}`,
       accountId: accRow.id,
       runnersAssigned: matrixTasks.length
     };
@@ -378,7 +402,7 @@ async function runCreatorFleet(argv = process.argv.slice(2), options = {}) {
 const isMainModule = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMainModule) {
   runCreatorFleet().catch((err) => {
-    console.error('[-] Fatal Creator Fleet Error:', err?.message || err);
+    console.error('[-] Fatal Creator Fleet Error:', redactSecrets(redactText(err?.message || String(err))));
     process.exit(1);
   });
 }

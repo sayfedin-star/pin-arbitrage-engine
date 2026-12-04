@@ -50,14 +50,17 @@ export async function runNewbornFleetWorker({
     runId,
     clusterId,
     folderId = null,
-    workspaceId = null,
     seedQueries,
     seedPinIds,
     seedBoards,
     force,
+    sliceInputs = false,
     workerIndex,
     workerTotal
   } = parsedArgs;
+  const rawWidInput = parsedArgs?.workspaceId !== undefined
+    ? parsedArgs.workspaceId
+    : [env?.NEWBORN_WORKSPACE_ID, env?.WORKSPACE_ID].find((v) => v !== undefined && v !== null && String(v).trim() !== '');
 
   const effectiveRouterOpts = { env, ...routerOptions };
 
@@ -150,6 +153,21 @@ export async function runNewbornFleetWorker({
     return { ok: true, skipped: true, reason: 'folder_paused_or_blocked', folder_id: folderId };
   }
 
+  const shouldSliceInputs = Boolean(sliceInputs && workerTotal > 1);
+  const effectiveSeedQueries = shouldSliceInputs
+    ? (seedQueries.length > 1
+      ? seedQueries.filter((_, idx) => idx % workerTotal === workerIndex)
+      : (workerIndex === 0 ? seedQueries : []))
+    : seedQueries;
+  const effectiveSeedBoards = shouldSliceInputs
+    ? (seedBoards.length > 1
+      ? seedBoards.filter((_, idx) => idx % workerTotal === workerIndex)
+      : (workerIndex === 0 ? seedBoards : []))
+    : seedBoards;
+  const effectiveSeedPinIds = shouldSliceInputs
+    ? (workerIndex === 0 ? seedPinIds : [])
+    : seedPinIds;
+
   const runForWorkspace = async (wid) => {
     if (mode === 'watchlist_poll') {
       return await pollNewbornWatchlist(sql, {
@@ -178,9 +196,9 @@ export async function runNewbornFleetWorker({
     }
     if (mode === 'discovery') {
       return await runNewbornDiscovery(sql, {
-        seedQueries,
-        seedPinIds,
-        seedBoards,
+        seedQueries: effectiveSeedQueries,
+        seedPinIds: effectiveSeedPinIds,
+        seedBoards: effectiveSeedBoards,
         profileId,
         folderId,
         workspaceId: wid,
@@ -192,7 +210,9 @@ export async function runNewbornFleetWorker({
     }
     return await runNewbornAutoCycle(sql, {
       force,
-      seedQueries,
+      seedQueries: effectiveSeedQueries,
+      seedBoards: effectiveSeedBoards,
+      seedPinIds: effectiveSeedPinIds,
       profileId,
       folderId,
       workspaceId: wid,
@@ -203,7 +223,7 @@ export async function runNewbornFleetWorker({
     });
   };
 
-  const targetWorkspaceIds = await resolveActiveWorkspaceIds(sql, parseOptionalWorkspaceId(workspaceId));
+  const targetWorkspaceIds = await resolveActiveWorkspaceIds(sql, parseOptionalWorkspaceId(rawWidInput));
   if (targetWorkspaceIds.length === 1) {
     return await runForWorkspace(targetWorkspaceIds[0]);
   }
@@ -404,12 +424,13 @@ export async function runNewbornFleetConsolidate({ sql, parsedArgs = null, env =
   md += `| **Cookie Routing Zone** | \`${overview.cookie_status?.zone_routing_mode || 'guest_zero_cookie_fallback'}\` |\n\n`;
 
   if (Array.isArray(overview.crossover_highlights) && overview.crossover_highlights.length > 0) {
-    md += '### Top Semantic Crossover Clusters\n\n';
-    md += '| Cluster Term | Conviction | Pins | Golden Pins | Linkless % | Avg Repin/d |\n';
+    md += '### Top Semantic Crossover Clusters (Opaque IDs)\n\n';
+    md += '| Cluster | Conviction | Pins | Golden Pins | Linkless % | Avg Repin/d |\n';
     md += '| :--- | :---: | :---: | :---: | :---: | :---: |\n';
-    for (const cl of overview.crossover_highlights.slice(0, 8)) {
-      md += `| \`${cl.term}\` | **${cl.conviction_score}** | ${cl.pin_count} | ${cl.golden_pin_count} | ${cl.linkless_share_pct}% | +${cl.avg_repin_per_day}/d |\n`;
-    }
+    overview.crossover_highlights.slice(0, 8).forEach((cl, idx) => {
+      const clusterLabel = cl.id ? `Cluster #${cl.id}` : `Cluster #${idx + 1}`;
+      md += `| \`${clusterLabel}\` | **${cl.conviction_score}** | ${cl.pin_count} | ${cl.golden_pin_count} | ${cl.linkless_share_pct}% | +${cl.avg_repin_per_day}/d |\n`;
+    });
     md += '\n';
   }
 

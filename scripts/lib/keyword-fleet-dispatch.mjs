@@ -14,14 +14,16 @@ import {
 import { getWorkspaceSettings } from '../../src/modules/workspaces/context.mjs';
 import { validateWorkflowChoiceInputs } from '../../src/http/github-workflow.mjs';
 import {
-  activeSerpCampaignFilterSql,
-  activeVelocityCampaignFilterSql
-} from '../../src/lib/sql-guards.mjs';
-import {
   writeGitHubOutput,
   appendStepSummary,
-  DEFAULT_FLEET_WORKER_TOTAL
+  resolveDynamicFleetWorkerCount
 } from './fleet-runner.mjs';
+import {
+  isCiRedactionEnabled,
+  formatOpaqueShardLabel,
+  redactKeyword,
+  redactFolder
+} from './ci-redaction.mjs';
 import { buildDispatchStepSummary } from './keyword-fleet-reports.mjs';
 import { runStage0KeywordExpansions } from './keyword-fleet-expansion.mjs';
 import {
@@ -34,7 +36,9 @@ import {
   resolveKeywordEffectiveSerpTopN,
   fetchActiveSerpKeywords,
   fetchActiveVelocityKeywords,
-  fetchStandaloneVelocityCounts
+  fetchStandaloneVelocityCounts,
+  fetchFolderRowForDispatch,
+  fetchFolderKeywordsForDispatch
 } from './keyword-fleet-dispatch-queries.mjs';
 
 /**
@@ -86,15 +90,20 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
     throw new RangeError(scopeCheck.message);
   }
 
-  console.log(`[Config] Target Input:       "${rawTargetKeyword || '<EMPTY: ALL ACTIVE KEYWORDS>'}"`);
+  const isSweepAll = !rawTargetKeyword || rawTargetKeyword.toLowerCase() === 'all' || rawTargetKeyword.toLowerCase() === 'cron' || rawTargetKeyword.toLowerCase() === '*';
+  const commaKeywords = rawTargetKeyword.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+  const ciRedact = isCiRedactionEnabled(env);
+  const targetInputLog = isSweepAll
+    ? (rawTargetKeyword || '<EMPTY: ALL ACTIVE KEYWORDS>')
+    : (ciRedact ? `[redacted: ${commaKeywords.length} keyword(s)]` : rawTargetKeyword);
+
+  console.log(`[Config] Target Input:       "${targetInputLog}"`);
   console.log(`[Config] Folder ID:          "${rawFolderId || '<NONE>'}"`);
   console.log(`[Config] Workspace Scope:    "${workspaceId ?? 'all'}"`);
   console.log(`[Config] Crawl Scope:        "${crawlScope}"`);
   console.log(`[Config] SERP Harvest Quota: ${explicitEnvSerpPins !== null ? `${explicitEnvSerpPins} pins (explicit override)` : `Per-Keyword DB target (workspace default: ${globalFallbackSerpPins} pins)`} (${enableSerpHarvest ? 'ENABLED' : 'DISABLED: AUDIT ONLY'})`);
   console.log(`[Config] Catalog Inspect:    ${maxCatalogInspect === 0 ? 'UNLIMITED / ALL PINS' : maxCatalogInspect + ' pins'}`);
 
-  const isSweepAll = !rawTargetKeyword || rawTargetKeyword.toLowerCase() === 'all' || rawTargetKeyword.toLowerCase() === 'cron' || rawTargetKeyword.toLowerCase() === '*';
-  const commaKeywords = rawTargetKeyword.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
   const explicitExpOff = ['false', '0'].includes(String(env.RUN_KEYWORD_EXPANSION || '').trim().toLowerCase());
   const runExpansionEnabled = !isSweepAll && commaKeywords.length > 0 && !explicitExpOff;
 
@@ -110,29 +119,7 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
       throw new RangeError(`Invalid FOLDER_ID "${rawFolderId}": must be a positive integer.`);
     }
 
-    const [folderRow] = workspaceId !== null
-      ? await sql`
-          SELECT
-            kf.id, kf.name, kf.description, kf.metadata,
-            kf.serp_top_n, kf.serp_crawl_enabled, kf.velocity_tracking_enabled,
-            COALESCE(kf.workspace_id, 1)::int AS workspace_id,
-            COALESCE(ws.default_serp_top_n, 20)::int AS workspace_default_serp_top_n
-          FROM keyword_folders kf
-          LEFT JOIN workspace_settings ws ON ws.workspace_id = COALESCE(kf.workspace_id, 1)
-          WHERE kf.id = ${fid} AND COALESCE(kf.workspace_id, 1) = ${workspaceId}
-          LIMIT 1;
-        `
-      : await sql`
-          SELECT
-            kf.id, kf.name, kf.description, kf.metadata,
-            kf.serp_top_n, kf.serp_crawl_enabled, kf.velocity_tracking_enabled,
-            COALESCE(kf.workspace_id, 1)::int AS workspace_id,
-            COALESCE(ws.default_serp_top_n, 20)::int AS workspace_default_serp_top_n
-          FROM keyword_folders kf
-          LEFT JOIN workspace_settings ws ON ws.workspace_id = COALESCE(kf.workspace_id, 1)
-          WHERE kf.id = ${fid}
-          LIMIT 1;
-        `;
+    const folderRow = await fetchFolderRowForDispatch(sql, { folderId: fid, workspaceId });
     if (!folderRow) throw new Error(`FATAL: Folder ID ${fid} not found in database.`);
 
     const folderMeta = safeNormalizeMetadata(folderRow.metadata);
@@ -163,12 +150,12 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
     }
 
     if (isFolderMetadataPaused(folderMeta) || (!effectiveSerpEnabled && !velocityEnabled)) {
-      console.log(`\n  [!] GUARD: Folder "${folderRow.name}" (ID: ${fid}) has crawling paused or disabled.`);
+      console.log(`\n  [!] GUARD: ${redactFolder(folderRow.name, { id: fid, env })} has crawling paused or disabled.`);
       await writeGitHubOutput('mode', mode, githubOutputPath);
       await writeGitHubOutput('task_count', '0', githubOutputPath);
       await writeGitHubOutput('matrix_tasks', '[]', githubOutputPath);
       appendStepSummary(
-        `## 🚀 Stage 0: Dynamic Fleet Orchestrator & Dispatcher\n\n> **Folder**: \`${folderRow.name}\` (ID: ${fid}) | **Status**: \`PAUSED\`\n\nCrawlers are paused or disabled for this folder. Emitted 0 tasks.\n`,
+        `## 🚀 Stage 0: Dynamic Fleet Orchestrator & Dispatcher\n\n> **Folder**: \`Folder #${fid}\` | **Status**: \`PAUSED\`\n\nCrawlers are paused or disabled for this folder. Emitted 0 tasks.\n`,
         stepSummaryPath
       );
       return { mode, taskCount: 0, matrixTasks: [], paused: true, expansionSummary };
@@ -183,59 +170,13 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
       : maxCatalogInspect;
 
     const scopedTerms = !isSweepAll && commaKeywords.length > 0 ? commaKeywords : null;
-    const [folderKeywords, folderVelocityKeywords] = await Promise.all([
-      effectiveSerpEnabled
-        ? (scopedTerms
-          ? sql`
-              SELECT
-                tk.id, tk.keyword, tk.category, tk.target_pin_count, tk.last_crawled_at,
-                COALESCE(kfi.serp_top_n, kf.serp_top_n, ws.default_serp_top_n, 20)::int AS effective_serp_top_n
-              FROM keyword_folder_items kfi
-              JOIN keyword_folders kf ON kf.id = kfi.folder_id
-              LEFT JOIN workspace_settings ws ON ws.workspace_id = COALESCE(kf.workspace_id, 1)
-              JOIN tracked_keywords tk ON tk.id = kfi.keyword_id
-              WHERE kfi.folder_id = ${fid}
-                AND LOWER(tk.keyword) = ANY(${scopedTerms})
-                AND ${activeSerpCampaignFilterSql(sql, 'kf')}
-              ORDER BY tk.last_crawled_at ASC NULLS FIRST, kfi.added_at ASC;
-            `
-          : sql`
-              SELECT
-                tk.id, tk.keyword, tk.category, tk.target_pin_count, tk.last_crawled_at,
-                COALESCE(kfi.serp_top_n, kf.serp_top_n, ws.default_serp_top_n, 20)::int AS effective_serp_top_n
-              FROM keyword_folder_items kfi
-              JOIN keyword_folders kf ON kf.id = kfi.folder_id
-              LEFT JOIN workspace_settings ws ON ws.workspace_id = COALESCE(kf.workspace_id, 1)
-              JOIN tracked_keywords tk ON tk.id = kfi.keyword_id
-              WHERE kfi.folder_id = ${fid}
-                AND ${activeSerpCampaignFilterSql(sql, 'kf')}
-              ORDER BY tk.last_crawled_at ASC NULLS FIRST, kfi.added_at ASC;
-            `)
-        : Promise.resolve([]),
+    const [folderKeywords, folderVelocityKeywords] = await fetchFolderKeywordsForDispatch(sql, {
+      folderId: fid,
+      scopedTerms,
+      effectiveSerpEnabled,
       velocityEnabled
-        ? (scopedTerms
-          ? sql`
-              SELECT tk.id
-              FROM keyword_folder_items kfi
-              JOIN keyword_folders kf ON kf.id = kfi.folder_id
-              JOIN tracked_keywords tk ON tk.id = kfi.keyword_id
-              WHERE kfi.folder_id = ${fid}
-                AND LOWER(tk.keyword) = ANY(${scopedTerms})
-                AND ${activeVelocityCampaignFilterSql(sql, 'kf')}
-              ORDER BY tk.id ASC;
-            `
-          : sql`
-              SELECT tk.id
-              FROM keyword_folder_items kfi
-              JOIN keyword_folders kf ON kf.id = kfi.folder_id
-              JOIN tracked_keywords tk ON tk.id = kfi.keyword_id
-              WHERE kfi.folder_id = ${fid}
-                AND ${activeVelocityCampaignFilterSql(sql, 'kf')}
-              ORDER BY tk.id ASC;
-            `)
-        : Promise.resolve([])
-    ]);
-    console.log(`  [+] Target Folder: "${folderRow.name}" (ID: ${folderRow.id}) | ${folderKeywords.length} SERP-active / ${folderVelocityKeywords.length} velocity-active keyword(s) | Default Top-N=${folderFallbackTopN}`);
+    });
+    console.log(`  [+] Target Folder: ${redactFolder(folderRow.name, { id: folderRow.id, env })} | ${folderKeywords.length} SERP-active / ${folderVelocityKeywords.length} velocity-active keyword(s) | Default Top-N=${folderFallbackTopN}`);
 
     if ((!isSweepAll && folderKeywords.length === 0 && folderVelocityKeywords.length === 0) || (!velocityEnabled && folderKeywords.length === 0)) {
       await writeGitHubOutput('mode', mode, githubOutputPath);
@@ -246,17 +187,32 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
 
     const velocityIdsCsv = folderVelocityKeywords.map((k) => k.id).join(',');
     const allFolderSerpIdsCsv = folderKeywords.map((k) => k.id).join(',');
-    const numWorkers = DEFAULT_FLEET_WORKER_TOTAL;
+    const folderWorkUnits = !velocityEnabled
+      ? Math.max(1, folderKeywords.length)
+      : Math.max(1, folderKeywords.length, folderVelocityKeywords.length * 2);
+    const numWorkers = resolveDynamicFleetWorkerCount({ workUnits: folderWorkUnits, env });
+    const folderTopNLabel = `Top ${explicitEnvSerpPins ?? folderFallbackTopN}`;
     matrixTasks = Array.from({ length: numWorkers }, (_, idx) => {
       const assignedKeywords = folderKeywords.filter((_, kIdx) => kIdx % numWorkers === idx);
       const assignedCsv = assignedKeywords.map((k) => k.id).join(',');
+      const displayLabel = formatOpaqueShardLabel({
+        slot: idx + 1,
+        total: numWorkers,
+        entityLabel: 'Folder',
+        entityId: fid,
+        count: assignedKeywords.length,
+        unit: 'kw',
+        extra: folderTopNLabel
+      });
       return {
         mode: 'folder_pin_partition',
-        target_keyword: !isSweepAll ? commaKeywords.join(',') : '',
+        target_keyword: (!isSweepAll && !ciRedact) ? commaKeywords.join(',') : '',
+        scoped_keywords: !isSweepAll,
         folder_id: fid,
-        folder_name: folderRow.name,
+        folder_name: `Folder #${fid}`,
+        display_label: displayLabel,
         workspace_id: String(folderRow.workspace_id),
-        keyword: folderRow.name,
+        keyword: `Folder #${fid}`,
         keyword_ids: assignedCsv,
         serp_keyword_ids: assignedCsv,
         all_serp_keyword_ids: allFolderSerpIdsCsv,
@@ -276,9 +232,10 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
 
     summaryDetails = {
       mode: 'Folder Cluster True Distributed SERP & Pin Partition',
-      folderName: folderRow.name,
+      folderName: `Folder #${fid}`,
       folderId: fid,
       keywordsCount: folderKeywords.length,
+      keywordIds: folderKeywords.map((k) => k.id),
       runnersAssigned: matrixTasks.length
     };
   } else if (isSweepAll || commaKeywords.length > 1) {
@@ -326,23 +283,35 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
     const totalStandaloneTracked = campaignTrackedPinsCount + watchlistPinsCount + newbornInboxPinsCount;
 
     if (serpTargetRows.length > 0 || velocityTargetRows.length > 0 || totalStandaloneTracked > 0) {
-      const WORKER_COUNT = DEFAULT_FLEET_WORKER_TOTAL;
+      const sweepWorkUnits = Math.max(
+        1,
+        serpTargetRows.length,
+        velocityTargetRows.length,
+        Math.ceil(totalStandaloneTracked / 50)
+      );
+      const WORKER_COUNT = resolveDynamicFleetWorkerCount({ workUnits: sweepWorkUnits, env });
       const velocityKeywordIdsCsv = velocityTargetRows.map((r) => r.id).join(',');
       const allSerpIdsCsv = serpTargetRows.map((r) => r.id).join(',');
+      const topNExtra = `Top ${explicitEnvSerpPins ?? globalFallbackSerpPins}`;
       for (let w = 0; w < WORKER_COUNT; w++) {
         const serpChunk = serpTargetRows.filter((_, idx) => idx % WORKER_COUNT === w);
         const serpChunkCsv = serpChunk.map((r) => r.id).join(',');
+        const displayLabel = serpChunk.length > 0
+          ? formatOpaqueShardLabel({ slot: w + 1, total: WORKER_COUNT, count: serpChunk.length, unit: 'kw', extra: topNExtra })
+          : formatOpaqueShardLabel({
+              slot: w + 1,
+              total: WORKER_COUNT,
+              extra: velocityTargetRows.length > 0
+                ? 'Velocity'
+                : (campaignTrackedPinsCount > 0 ? 'Campaign Tracked' : (newbornInboxPinsCount > 0 ? 'Newborn Inbox' : 'Watchlist'))
+            });
         matrixTasks.push({
           mode: 'keyword_sweep',
-          target_keyword: !isSweepAll ? commaKeywords.join(',') : 'all',
+          target_keyword: isSweepAll ? 'all' : (ciRedact ? '' : commaKeywords.join(',')),
+          scoped_keywords: !isSweepAll,
           workspace_id: workspaceId !== null ? String(workspaceId) : 'all',
-          keyword: serpChunk.length > 0
-            ? `${serpChunk[0].keyword} (+${Math.max(0, serpChunk.length - 1)} kw)`
-            : (velocityTargetRows.length > 0
-              ? `Velocity Keyword Slice #${w + 1}`
-              : (campaignTrackedPinsCount > 0
-                ? `Campaign Tracked Slice #${w + 1}`
-                : (newbornInboxPinsCount > 0 ? `Newborn Inbox Slice #${w + 1}` : `Watchlist Pin Slice #${w + 1}`))),
+          display_label: displayLabel,
+          keyword: displayLabel,
           keyword_id: serpChunk[0]?.id || serpTargetRows[0]?.id || velocityTargetRows[0]?.id || null,
           keyword_ids: serpChunkCsv,
           serp_keyword_ids: serpChunkCsv,
@@ -368,14 +337,14 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
     }
 
     summaryDetails = {
-      mode: 'Global Two-Phase Distributed Pin Swarm (20 Persistent Workers)',
+      mode: `Global Two-Phase Distributed Pin Swarm (${matrixTasks.length} Worker${matrixTasks.length === 1 ? '' : 's'})`,
       keywordsCount: serpTargetRows.length,
+      keywordIds: serpTargetRows.map((r) => r.id),
       velocityKeywordsCount: velocityTargetRows.length,
       campaignTrackedPinsCount,
       watchlistPinsCount,
       newbornInboxPinsCount,
-      runnersAssigned: matrixTasks.length,
-      keywordsList: serpTargetRows.map((r) => r.keyword)
+      runnersAssigned: matrixTasks.length
     };
   } else {
     mode = 'pin_partition';
@@ -406,34 +375,45 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
       return { mode, taskCount: 0, matrixTasks: [], paused: true, blocked: Boolean(sw.blocked), foreignBlocked: Boolean(sw.foreignBlocked), expansionSummary };
     }
 
-    const numWorkers = DEFAULT_FLEET_WORKER_TOTAL;
     const inheritedTopN = await resolveKeywordEffectiveSerpTopN(sql, kwRow.id, globalFallbackSerpPins).catch(() => globalFallbackSerpPins);
     const singleKeywordTargetPins = explicitEnvSerpPins !== null ? explicitEnvSerpPins : inheritedTopN;
+    const singleWorkUnits = !sw.velocityAllowed ? 1 : Math.max(1, Math.ceil(singleKeywordTargetPins / 25));
+    const numWorkers = resolveDynamicFleetWorkerCount({ workUnits: singleWorkUnits, env });
     const singleSerpIdsCsv = singleSerpEnabled ? String(kwRow.id) : '';
     const singleVelocityIdsCsv = sw.velocityAllowed ? String(kwRow.id) : '';
 
-    matrixTasks = Array.from({ length: numWorkers }, (_, idx) => ({
-      mode: 'pin_partition',
-      keyword: kwRow.keyword,
-      keyword_id: kwRow.id,
-      workspace_id: workspaceId !== null ? String(workspaceId) : 'all',
-      keyword_ids: singleSerpIdsCsv,
-      serp_keyword_ids: singleSerpIdsCsv,
-      velocity_keyword_ids: singleVelocityIdsCsv,
-      all_keyword_ids: singleVelocityIdsCsv,
-      worker_index: idx,
-      worker_slot: idx + 1,
-      worker_total: numWorkers,
-      crawl_scope: crawlScope,
-      max_pins: String(singleKeywordTargetPins),
-      max_serp_pins: String(singleKeywordTargetPins),
-      max_catalog_inspect: maxCatalogInspect,
-      enable_serp_harvest: singleSerpEnabled
-    }));
+    matrixTasks = Array.from({ length: numWorkers }, (_, idx) => {
+      const displayLabel = formatOpaqueShardLabel({
+        slot: idx + 1,
+        total: numWorkers,
+        entityLabel: 'Keyword',
+        entityId: kwRow.id,
+        extra: `Top ${singleKeywordTargetPins}`
+      });
+      return {
+        mode: 'pin_partition',
+        display_label: displayLabel,
+        keyword: `Keyword #${kwRow.id}`,
+        keyword_id: kwRow.id,
+        workspace_id: workspaceId !== null ? String(workspaceId) : 'all',
+        keyword_ids: singleSerpIdsCsv,
+        serp_keyword_ids: singleSerpIdsCsv,
+        velocity_keyword_ids: singleVelocityIdsCsv,
+        all_keyword_ids: singleVelocityIdsCsv,
+        worker_index: idx,
+        worker_slot: idx + 1,
+        worker_total: numWorkers,
+        crawl_scope: crawlScope,
+        max_pins: String(singleKeywordTargetPins),
+        max_serp_pins: String(singleKeywordTargetPins),
+        max_catalog_inspect: maxCatalogInspect,
+        enable_serp_harvest: singleSerpEnabled
+      };
+    });
 
     summaryDetails = {
       mode: 'Single-Keyword Distributed Pin Partition',
-      keyword: kwRow.keyword,
+      keyword: redactKeyword(kwRow.keyword, { id: kwRow.id, force: true }),
       keywordId: kwRow.id,
       runnersAssigned: matrixTasks.length
     };

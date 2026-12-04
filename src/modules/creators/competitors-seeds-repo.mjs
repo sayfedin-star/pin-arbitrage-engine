@@ -8,6 +8,7 @@
 
 import { runInTx } from '../../db/client.mjs';
 import { normalizePinterestUsername } from '../../domain/normalizers.mjs';
+import { redactCreator, redactText } from '../../lib/ci-redaction.mjs';
 import { pruneOrphanCandidateGraphNodes } from '../related-pins/graph-writer.mjs';
 
 /**
@@ -130,7 +131,7 @@ export async function resolveLocalCompetitorId(sql, competitorIdentifier, { expe
       return verified?.id || null;
     } catch (err) {
       if (throwOnError) throw err;
-      console.warn(`[resolveLocalCompetitorId] Numeric check failed for ID ${numId}:`, err.message);
+      console.warn(`[resolveLocalCompetitorId] Numeric check failed for ID ${numId}:`, redactText(err.message));
       return null;
     }
   }
@@ -142,7 +143,7 @@ export async function resolveLocalCompetitorId(sql, competitorIdentifier, { expe
     return row?.id || null;
   } catch (err) {
     if (throwOnError) throw err;
-    console.warn(`[resolveLocalCompetitorId] Query error for @${cleanUser}:`, err.message);
+    console.warn(`[resolveLocalCompetitorId] Query error for ${redactCreator(cleanUser)}:`, redactText(err.message, { handles: [cleanUser] }));
     return null;
   }
 }
