@@ -40,7 +40,7 @@ export function getNewbornClusterExplorerHtml() {
           </div>
 
           <form @submit.prevent="buildClusterNow()" class="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end">
-            <div class="md:col-span-4 space-y-1">
+            <div class="md:col-span-3 space-y-1">
               <label for="cluster-seed-input" class="block text-[11px] font-mono uppercase text-slate-500 dark:text-slate-400">Seed Keyword</label>
               <input id="cluster-seed-input"
                      type="text"
@@ -50,7 +50,7 @@ export function getNewbornClusterExplorerHtml() {
                      class="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-xs font-medium text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-slate-500" />
             </div>
 
-            <div class="md:col-span-3 space-y-1">
+            <div class="md:col-span-2 space-y-1">
               <label for="cluster-l1-select" class="block text-[11px] font-mono uppercase text-slate-500 dark:text-slate-400">Interest Category</label>
               <select id="cluster-l1-select"
                       x-model="clusterForm.l1_interest"
@@ -60,6 +60,15 @@ export function getNewbornClusterExplorerHtml() {
                   <option :value="cat.slug" x-text="cat.label"></option>
                 </template>
               </select>
+            </div>
+
+            <div class="md:col-span-2 space-y-1">
+              <label for="cluster-include-input" class="block text-[11px] font-mono uppercase text-slate-500 dark:text-slate-400">Include Terms</label>
+              <input id="cluster-include-input"
+                     type="text"
+                     x-model="clusterForm.include_terms"
+                     placeholder="e.g. chicken, easy"
+                     class="w-full px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-xs text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-slate-500" />
             </div>
 
             <div class="md:col-span-3 space-y-1">
@@ -184,50 +193,124 @@ export function getNewbornClusterExplorerHtml() {
               </template>
 
               <!-- Filters & Top 5 / Top 10 / Select All Controls -->
-              <div class="pt-2.5 border-t border-slate-100 dark:border-slate-800 flex flex-col xl:flex-row xl:items-center justify-between gap-2.5">
-                <div class="flex flex-wrap items-center gap-2">
-                  <input type="search" x-model="clusterFilters.q" aria-label="Filter cluster keywords" placeholder="Filter keywords..."
-                         class="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-xs text-slate-900 dark:text-slate-100 w-40" />
+              <div class="pt-2.5 border-t border-slate-100 dark:border-slate-800 space-y-2">
+                <div class="flex flex-col xl:flex-row xl:items-center justify-between gap-2.5">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <input type="search" x-model="clusterFilters.q" @input="resetClusterPage()" aria-label="Filter cluster keywords" placeholder="Filter keywords..."
+                           class="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-xs text-slate-900 dark:text-slate-100 w-36" />
 
-                  <select x-model="clusterFilters.source" aria-label="Filter by source"
-                          class="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-xs text-slate-700 dark:text-slate-200">
-                    <option value="all">All Sources</option>
-                    <option value="trends">Trends</option>
-                    <option value="typeahead">Typeahead</option>
-                    <option value="idea_page">Idea Page / Related</option>
-                  </select>
+                    <!-- Cluster Include keyword popover -->
+                    <div class="relative" @click.outside="if (clusterFilterPopover === 'include') clusterFilterPopover = ''">
+                      <button type="button" @click="toggleClusterFilterPopover('include')" aria-haspopup="true" :aria-expanded="clusterFilterPopover === 'include'"
+                              class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer"
+                              :class="clusterIncludeTerms.length > 0 ? 'bg-slate-900 border-slate-900 text-white dark:bg-slate-100 dark:border-slate-100 dark:text-slate-900' : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'">
+                        <span x-text="clusterIncludeTerms.length > 0 ? ('Include keyword (' + clusterIncludeTerms.length + ')') : 'Include keyword'">Include keyword</span>
+                        <i data-lucide="chevron-down" class="w-3 h-3" aria-hidden="true"></i>
+                      </button>
+                      <template x-if="clusterFilterPopover === 'include'">
+                        <div class="absolute left-0 mt-1.5 w-72 z-30 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg p-3">
+                          <form @submit.prevent="addClusterIncludeTerms()" class="space-y-2">
+                            <label for="cluster-table-include-input" class="block text-[11px] font-mono uppercase text-slate-500 dark:text-slate-400">Include Keyword</label>
+                            <div class="flex items-center gap-1.5">
+                              <input id="cluster-table-include-input" type="text" x-model="clusterIncludeDraft" placeholder="e.g. soup, easy"
+                                     class="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-slate-500" />
+                              <button type="submit" :disabled="!clusterIncludeDraft.trim()" class="px-2.5 py-1.5 rounded-lg bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 disabled:opacity-50 text-xs font-semibold cursor-pointer">Add</button>
+                            </div>
+                          </form>
+                        </div>
+                      </template>
+                    </div>
 
-                  <button type="button"
-                          @click="clusterFilters.taxonomyOnly = !clusterFilters.taxonomyOnly"
-                          class="px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer"
-                          :class="clusterFilters.taxonomyOnly ? 'bg-slate-900 border-slate-900 text-white dark:bg-slate-100 dark:border-slate-100 dark:text-slate-900' : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'">
-                    Verified Taxonomy Only
-                  </button>
+                    <!-- Cluster Exclude keyword popover -->
+                    <div class="relative" @click.outside="if (clusterFilterPopover === 'exclude') clusterFilterPopover = ''">
+                      <button type="button" @click="toggleClusterFilterPopover('exclude')" aria-haspopup="true" :aria-expanded="clusterFilterPopover === 'exclude'"
+                              class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer"
+                              :class="clusterExcludeTerms.length > 0 ? 'bg-slate-900 border-slate-900 text-white dark:bg-slate-100 dark:border-slate-100 dark:text-slate-900' : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'">
+                        <span x-text="clusterExcludeTerms.length > 0 ? ('Exclude keyword (' + clusterExcludeTerms.length + ')') : 'Exclude keyword'">Exclude keyword</span>
+                        <i data-lucide="chevron-down" class="w-3 h-3" aria-hidden="true"></i>
+                      </button>
+                      <template x-if="clusterFilterPopover === 'exclude'">
+                        <div class="absolute left-0 mt-1.5 w-72 z-30 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg p-3">
+                          <form @submit.prevent="addClusterExcludeTerms()" class="space-y-2">
+                            <label for="cluster-table-exclude-input" class="block text-[11px] font-mono uppercase text-slate-500 dark:text-slate-400">Exclude Keyword</label>
+                            <div class="flex items-center gap-1.5">
+                              <input id="cluster-table-exclude-input" type="text" x-model="clusterExcludeDraft" placeholder="e.g. vegan, keto"
+                                     class="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-slate-500" />
+                              <button type="submit" :disabled="!clusterExcludeDraft.trim()" class="px-2.5 py-1.5 rounded-lg bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 disabled:opacity-50 text-xs font-semibold cursor-pointer">Add</button>
+                            </div>
+                          </form>
+                        </div>
+                      </template>
+                    </div>
 
-                  <label class="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-400">
-                    <span>Min Vol</span>
-                    <input type="number" min="0" step="1000" x-model.number="clusterFilters.minVolume" placeholder="0"
-                           class="w-20 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-xs font-mono tabular-nums text-slate-900 dark:text-slate-100" />
-                  </label>
+                    <select x-model="clusterFilters.source" @change="resetClusterPage()" aria-label="Filter by source"
+                            class="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-xs text-slate-700 dark:text-slate-200">
+                      <option value="all">All Sources</option>
+                      <option value="trends">Trends</option>
+                      <option value="typeahead">Typeahead</option>
+                      <option value="idea_page">Idea Page / Related</option>
+                    </select>
 
-                  <select x-model="clusterFilters.sort" aria-label="Sort cluster keywords"
-                          class="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-xs text-slate-700 dark:text-slate-200">
-                    <option value="score">Sort: Cluster Rank</option>
-                    <option value="volume">Sort: Search Volume</option>
-                    <option value="monthly">Sort: 30d Growth</option>
-                    <option value="weekly">Sort: 7d Growth</option>
-                  </select>
+                    <button type="button"
+                            @click="clusterFilters.taxonomyOnly = !clusterFilters.taxonomyOnly; resetClusterPage()"
+                            class="px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer"
+                            :class="clusterFilters.taxonomyOnly ? 'bg-slate-900 border-slate-900 text-white dark:bg-slate-100 dark:border-slate-100 dark:text-slate-900' : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'">
+                      Verified Taxonomy Only
+                    </button>
+
+                    <label class="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-400">
+                      <span>Min Vol</span>
+                      <input type="number" min="0" step="1000" x-model.number="clusterFilters.minVolume" @input="resetClusterPage()" @change="resetClusterPage()" placeholder="0"
+                             class="w-20 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-xs font-mono tabular-nums text-slate-900 dark:text-slate-100" />
+                    </label>
+
+                    <select x-model="clusterFilters.sort" @change="resetClusterPage()" aria-label="Sort cluster keywords"
+                            class="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-xs text-slate-700 dark:text-slate-200">
+                      <option value="score">Sort: Cluster Rank</option>
+                      <option value="volume">Sort: Search Volume</option>
+                      <option value="monthly">Sort: 30d Growth</option>
+                      <option value="weekly">Sort: 7d Growth</option>
+                    </select>
+
+                    <template x-if="hasActiveClusterFilters()">
+                      <button type="button" @click="resetClusterFilters()"
+                              class="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium text-slate-600 dark:text-slate-300 cursor-pointer">
+                        Reset filters
+                      </button>
+                    </template>
+                  </div>
+
+                  <div class="flex items-center gap-1.5 flex-wrap text-xs">
+                    <span class="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums mr-1" x-text="getFilteredClusterKeywords().length + ' shown'"></span>
+                    <button type="button" @click="selectTopClusterKeywords(5)" class="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-[11px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">Top 5</button>
+                    <button type="button" @click="selectTopClusterKeywords(10)" class="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-[11px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">Top 10</button>
+                    <button type="button" @click="selectAllClusterKeywords()" class="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-[11px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer" x-text="'Select All (' + getFilteredClusterKeywords().length + ')'">Select All</button>
+                    <template x-if="selectedClusterKeywords.length > 0">
+                      <button type="button" @click="clearClusterSelection()" class="px-2 py-1 text-[11px] text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer">Clear</button>
+                    </template>
+                  </div>
                 </div>
 
-                <div class="flex items-center gap-1.5 flex-wrap text-xs">
-                  <span class="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums mr-1" x-text="getFilteredClusterKeywords().length + ' shown'"></span>
-                  <button type="button" @click="selectTopClusterKeywords(5)" class="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-[11px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">Top 5</button>
-                  <button type="button" @click="selectTopClusterKeywords(10)" class="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-[11px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">Top 10</button>
-                  <button type="button" @click="selectAllClusterKeywords()" class="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-[11px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer" x-text="'Select All (' + getFilteredClusterKeywords().length + ')'">Select All</button>
-                  <template x-if="selectedClusterKeywords.length > 0">
-                    <button type="button" @click="clearClusterSelection()" class="px-2 py-1 text-[11px] text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer">Clear</button>
-                  </template>
-                </div>
+                <template x-if="clusterIncludeTerms.length > 0 || clusterExcludeTerms.length > 0">
+                  <div class="flex items-center gap-1.5 flex-wrap pt-1.5 border-t border-slate-100 dark:border-slate-800">
+                    <template x-for="inc in clusterIncludeTerms" :key="'c-inc-' + inc">
+                      <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 text-[11px] font-medium">
+                        <span x-text="'Include: ' + inc"></span>
+                        <button type="button" @click="removeClusterIncludeTerm(inc)" :aria-label="'Remove include filter ' + inc" class="opacity-75 hover:opacity-100 cursor-pointer">
+                          <i data-lucide="x" class="w-3 h-3" aria-hidden="true"></i>
+                        </button>
+                      </span>
+                    </template>
+                    <template x-for="exc in clusterExcludeTerms" :key="'c-exc-' + exc">
+                      <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-600 text-slate-800 dark:text-slate-200 text-[11px] font-medium">
+                        <span x-text="'Exclude: ' + exc"></span>
+                        <button type="button" @click="removeClusterExcludeTerm(exc)" :aria-label="'Remove exclude filter ' + exc" class="opacity-75 hover:opacity-100 cursor-pointer">
+                          <i data-lucide="x" class="w-3 h-3" aria-hidden="true"></i>
+                        </button>
+                      </span>
+                    </template>
+                  </div>
+                </template>
               </div>
             </div>
 
@@ -236,7 +319,13 @@ export function getNewbornClusterExplorerHtml() {
               <table class="w-full text-left border-collapse">
                 <thead>
                   <tr class="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-[11px] uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                    <th class="py-3 pl-4 pr-2 w-9"><span class="sr-only">Select</span></th>
+                    <th class="py-3 pl-4 pr-2 w-9">
+                      <input type="checkbox"
+                             :checked="areAllCurrentPageClusterKeywordsSelected()"
+                             @change="toggleSelectCurrentClusterPage()"
+                             aria-label="Select current page of cluster keywords"
+                             class="rounded border-slate-300 dark:border-slate-700 text-slate-900 focus:ring-slate-500 cursor-pointer" />
+                    </th>
                     <th class="py-3 px-3 font-semibold min-w-[220px]">Keyword</th>
                     <th class="py-3 px-3 font-semibold text-right whitespace-nowrap">Volume</th>
                     <th class="py-3 px-3 font-semibold text-center whitespace-nowrap">Taxonomy</th>
@@ -246,7 +335,7 @@ export function getNewbornClusterExplorerHtml() {
                   </tr>
                 </thead>
                 <tbody class="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
-                  <template x-for="kw in getFilteredClusterKeywords()" :key="kw.keyword">
+                  <template x-for="kw in getPaginatedClusterKeywords()" :key="kw.keyword">
                     <tr class="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors"
                         :class="selectedClusterKeywords.includes(kw.keyword) ? 'bg-slate-50 dark:bg-slate-800/60' : ''">
                       <td class="py-2.5 pl-4 pr-2">
@@ -323,8 +412,37 @@ export function getNewbornClusterExplorerHtml() {
                       </td>
                     </tr>
                   </template>
+                  <template x-if="getPaginatedClusterKeywords().length === 0">
+                    <tr>
+                      <td colspan="7" class="py-8 px-4 text-center text-xs text-slate-500 dark:text-slate-400">
+                        No cluster keywords match your current filters.
+                      </td>
+                    </tr>
+                  </template>
                 </tbody>
               </table>
+
+              <!-- Cluster Pagination Footer -->
+              <div class="border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 px-4 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                <span class="font-mono tabular-nums text-slate-600 dark:text-slate-400" x-text="getClusterPageRangeText()"></span>
+                <div class="flex items-center gap-2 flex-wrap">
+                  <select :value="clusterPageSize" @change="setClusterPageSize($event.target.value)" aria-label="Cluster keywords per page"
+                          class="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono text-slate-700 dark:text-slate-200">
+                    <option value="25">25 / page</option>
+                    <option value="50">50 / page</option>
+                    <option value="100">100 / page</option>
+                  </select>
+                  <button type="button" @click="prevClusterPage()" :disabled="getSafeClusterPage() <= 1"
+                          class="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">
+                    Prev
+                  </button>
+                  <span class="font-mono tabular-nums text-slate-700 dark:text-slate-300" x-text="'Page ' + getSafeClusterPage() + ' / ' + getClusterTotalPages()"></span>
+                  <button type="button" @click="nextClusterPage()" :disabled="getSafeClusterPage() >= getClusterTotalPages()"
+                          class="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">
+                    Next
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
         </template>

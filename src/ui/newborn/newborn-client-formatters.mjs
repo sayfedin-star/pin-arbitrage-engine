@@ -245,6 +245,13 @@ export function getNewbornClientFormattersJs() {
           }
         },
 
+        parseFilterTerms(raw) {
+          return String(raw || '')
+            .split(',')
+            .map((t) => String(t || '').trim().toLowerCase())
+            .filter(Boolean);
+        },
+
         buildPinDetailsHref(pinId) {
           const returnUrl = this.scopedFolderId
             ? ('/campaigns/' + encodeURIComponent(this.scopedFolderId) + '/discover')

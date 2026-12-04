@@ -26,6 +26,7 @@ import { runPhase4BContractRegressions } from './helpers/phase4b-contract-regres
 import { runPhase4CBundleAndSsrHygieneAudits } from './helpers/phase4c-bundle-hygiene-audit.mjs';
 import { runPhase4CDashboardBehavioralTests } from './helpers/phase4c-dashboard-behavioral-tests.mjs';
 import { runPhase4CStudiosBehavioralTests } from './helpers/phase4c-studios-behavioral-tests.mjs';
+import { runDiscoverUxUpgradeTests } from './helpers/discover-ux-upgrade-tests.mjs';
 
 describe('09. Global 24h Pulse Service, Normalizers, Byte Budget & Pin Blueprint', () => {
   it('surfaces all 25 surging campaign_tracked_pins, marks degraded on tracked error, scopes cache eviction, rejects bad folder_id, and preserves is_hydrated + lowercase organic KPIs', async () => {
@@ -60,5 +61,9 @@ describe('09. Real Alpine VM Runtime & DOM-Binding Audits Across PAE Shell and A
     runPhase4CBundleAndSsrHygieneAudits();
     await runPhase4CDashboardBehavioralTests();
     await runPhase4CStudiosBehavioralTests();
+  });
+
+  it('verifies Discovery Studio (/discover) 100-term Trends Feed, Include/Exclude filters, 332-row Cluster Pagination, Sticky Dock Clear Basket, and manual Auto-Run force:true', async () => {
+    await runDiscoverUxUpgradeTests();
   });
 });

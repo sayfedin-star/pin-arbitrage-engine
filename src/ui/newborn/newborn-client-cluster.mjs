@@ -34,6 +34,7 @@ export function getNewbornClientClusterJs() {
             if (data?.cluster) {
               this.activeCluster = data.cluster;
               this.selectedClusterKeywords = [];
+              this.clusterPage = 1;
               this.clusterForm.seed_keyword = data.cluster.seed_keyword || this.clusterForm.seed_keyword;
             }
           } catch (err) {
@@ -56,6 +57,7 @@ export function getNewbornClientClusterJs() {
                 seed_keyword: seed,
                 country: this.selectedCountry || 'US',
                 l1_interest: this.clusterForm.l1_interest || 'all',
+                include_terms: this.clusterForm.include_terms || '',
                 exclude_terms: this.clusterForm.exclude_terms || '',
                 folder_id: this.scopedFolderId ? Number(this.scopedFolderId) : undefined
               })
@@ -63,6 +65,7 @@ export function getNewbornClientClusterJs() {
             if (data?.cluster) {
               this.activeCluster = data.cluster;
               this.selectedClusterKeywords = [];
+              this.clusterPage = 1;
               if (data.cluster.idea_page?.found) this.ideaPageInfo = data.cluster.idea_page;
               await this.loadRecentClusters();
               this.toast('Built cluster with ' + (data.cluster.keyword_count || 0) + ' keywords', 'success');
@@ -185,12 +188,76 @@ export function getNewbornClientClusterJs() {
           return decoded;
         },
 
+        hasActiveClusterFilters() {
+          return Boolean(String(this.clusterFilters.q || '').trim()) ||
+            this.clusterFilters.source !== 'all' ||
+            Boolean(this.clusterFilters.taxonomyOnly) ||
+            Number(this.clusterFilters.minVolume || 0) > 0 ||
+            this.clusterIncludeTerms.length > 0 ||
+            this.clusterExcludeTerms.length > 0;
+        },
+
+        toggleClusterFilterPopover(kind) {
+          this.clusterFilterPopover = this.clusterFilterPopover === kind ? '' : kind;
+          this.refreshIcons();
+        },
+
+        addClusterIncludeTerms() {
+          const parsed = this.parseFilterTerms(this.clusterIncludeDraft);
+          this.clusterIncludeDraft = '';
+          this.clusterFilterPopover = '';
+          if (parsed.length === 0) return;
+          this.clusterIncludeTerms = Array.from(new Set([...this.clusterIncludeTerms, ...parsed]));
+          this.clusterPage = 1;
+          this.refreshIcons();
+        },
+
+        removeClusterIncludeTerm(term) {
+          const target = String(term || '').trim().toLowerCase();
+          this.clusterIncludeTerms = this.clusterIncludeTerms.filter((t) => t !== target);
+          this.clusterPage = 1;
+        },
+
+        addClusterExcludeTerms() {
+          const parsed = this.parseFilterTerms(this.clusterExcludeDraft);
+          this.clusterExcludeDraft = '';
+          this.clusterFilterPopover = '';
+          if (parsed.length === 0) return;
+          this.clusterExcludeTerms = Array.from(new Set([...this.clusterExcludeTerms, ...parsed]));
+          this.clusterPage = 1;
+          this.refreshIcons();
+        },
+
+        removeClusterExcludeTerm(term) {
+          const target = String(term || '').trim().toLowerCase();
+          this.clusterExcludeTerms = this.clusterExcludeTerms.filter((t) => t !== target);
+          this.clusterPage = 1;
+        },
+
+        resetClusterFilters() {
+          this.clusterFilters.q = '';
+          this.clusterFilters.source = 'all';
+          this.clusterFilters.taxonomyOnly = false;
+          this.clusterFilters.minVolume = 0;
+          this.clusterIncludeTerms = [];
+          this.clusterExcludeTerms = [];
+          this.clusterIncludeDraft = '';
+          this.clusterExcludeDraft = '';
+          this.clusterFilterPopover = '';
+          this.clusterPage = 1;
+        },
+
         getFilteredClusterKeywords() {
           const list = Array.isArray(this.activeCluster?.keywords) ? this.activeCluster.keywords : [];
           const q = String(this.clusterFilters.q || '').trim().toLowerCase();
           const minVol = Number(this.clusterFilters.minVolume || 0);
+          const inc = (this.clusterIncludeTerms || []).map((t) => String(t || '').trim().toLowerCase()).filter(Boolean);
+          const exc = (this.clusterExcludeTerms || []).map((t) => String(t || '').trim().toLowerCase()).filter(Boolean);
           const filtered = list.filter((kw) => {
-            if (q && !String(kw.keyword || '').toLowerCase().includes(q)) return false;
+            const kwLower = String(kw.keyword || '').toLowerCase();
+            if (q && !kwLower.includes(q)) return false;
+            if (inc.length > 0 && !inc.some((tok) => kwLower.includes(tok))) return false;
+            if (exc.length > 0 && exc.some((tok) => kwLower.includes(tok))) return false;
             if (this.clusterFilters.taxonomyOnly && !kw.has_taxonomy) return false;
             if (minVol > 0 && Number(kw.volume || 0) < minVol) return false;
             if (this.clusterFilters.source !== 'all') {
@@ -208,6 +275,79 @@ export function getNewbornClientClusterJs() {
             if (sort === 'weekly') return Number(b.weekly_change ?? -9999) - Number(a.weekly_change ?? -9999);
             return Number(b.cluster_score || b.score || 0) - Number(a.cluster_score || a.score || 0);
           });
+        },
+
+        resetClusterPage() {
+          this.clusterPage = 1;
+        },
+
+        getClusterTotalPages() {
+          const total = this.getFilteredClusterKeywords().length;
+          const size = Math.max(1, Number(this.clusterPageSize) || 50);
+          return Math.max(1, Math.ceil(total / size));
+        },
+
+        getSafeClusterPage() {
+          const totalPages = this.getClusterTotalPages();
+          const current = Math.max(1, Math.floor(Number(this.clusterPage) || 1));
+          return Math.min(current, totalPages);
+        },
+
+        getPaginatedClusterKeywords() {
+          const filtered = this.getFilteredClusterKeywords();
+          const size = Math.max(1, Number(this.clusterPageSize) || 50);
+          const page = Math.min(Math.max(1, Math.floor(Number(this.clusterPage) || 1)), Math.max(1, Math.ceil(filtered.length / size)));
+          const start = (page - 1) * size;
+          return filtered.slice(start, start + size);
+        },
+
+        getClusterPageRangeText() {
+          const total = this.getFilteredClusterKeywords().length;
+          if (total === 0) return 'Showing 0 of 0';
+          const size = Math.max(1, Number(this.clusterPageSize) || 50);
+          const page = this.getSafeClusterPage();
+          const start = (page - 1) * size + 1;
+          const end = Math.min(total, start + size - 1);
+          return 'Showing ' + start + '–' + end + ' of ' + total;
+        },
+
+        setClusterPage(nextPage) {
+          const totalPages = this.getClusterTotalPages();
+          const p = Math.max(1, Math.min(totalPages, Math.floor(Number(nextPage) || 1)));
+          this.clusterPage = p;
+        },
+
+        prevClusterPage() {
+          this.setClusterPage(this.getSafeClusterPage() - 1);
+        },
+
+        nextClusterPage() {
+          this.setClusterPage(this.getSafeClusterPage() + 1);
+        },
+
+        setClusterPageSize(nextSize) {
+          const n = Number(nextSize);
+          this.clusterPageSize = (n === 25 || n === 50 || n === 100) ? n : 50;
+          this.clusterPage = 1;
+        },
+
+        areAllCurrentPageClusterKeywordsSelected() {
+          const pageItems = this.getPaginatedClusterKeywords();
+          return pageItems.length > 0 && pageItems.every((k) => this.selectedClusterKeywords.includes(k.keyword));
+        },
+
+        toggleSelectCurrentClusterPage() {
+          const pageKeywords = this.getPaginatedClusterKeywords().map((k) => k.keyword);
+          if (pageKeywords.length === 0) return;
+          if (this.areAllCurrentPageClusterKeywordsSelected()) {
+            const pageSet = new Set(pageKeywords.map((k) => String(k).toLowerCase()));
+            this.selectedClusterKeywords = this.selectedClusterKeywords.filter((k) => !pageSet.has(String(k).toLowerCase()));
+            this.clusterBasket = this.clusterBasket.filter((k) => !pageSet.has(String(k).toLowerCase()));
+            return;
+          }
+          const next = Array.from(new Set([...this.selectedClusterKeywords, ...pageKeywords]));
+          this.selectedClusterKeywords = next;
+          this.addKeywordsToBasket(pageKeywords);
         },
 
         toggleClusterKeyword(term) {
@@ -237,101 +377,6 @@ export function getNewbornClientClusterJs() {
           const prev = new Set(this.selectedClusterKeywords.map((k) => String(k).toLowerCase()));
           this.selectedClusterKeywords = [];
           this.clusterBasket = this.clusterBasket.filter((k) => !prev.has(String(k).toLowerCase()));
-        },
-
-        isInBasket(term) {
-          const norm = String(term || '').trim().toLowerCase();
-          return Boolean(norm) && this.clusterBasket.some((k) => String(k).trim().toLowerCase() === norm);
-        },
-
-        toggleBasketKeyword(term) {
-          const clean = this.decodeText(term || '').trim();
-          if (!clean) return;
-          if (this.isInBasket(clean)) this.removeFromBasket(clean);
-          else this.addKeywordsToBasket([clean]);
-        },
-
-        addKeywordsToBasket(terms) {
-          const list = Array.isArray(terms) ? terms : [terms];
-          const seen = new Set(this.clusterBasket.map((k) => String(k).trim().toLowerCase()));
-          const next = [...this.clusterBasket];
-          for (const raw of list) {
-            const clean = this.decodeText(raw || '').trim();
-            if (!clean) continue;
-            const lower = clean.toLowerCase();
-            if (!seen.has(lower)) {
-              seen.add(lower);
-              next.push(clean);
-            }
-          }
-          this.clusterBasket = next;
-          this.refreshIcons();
-        },
-
-        removeFromBasket(term) {
-          const norm = String(term || '').trim().toLowerCase();
-          this.clusterBasket = this.clusterBasket.filter((k) => String(k).trim().toLowerCase() !== norm);
-          this.selectedClusterKeywords = this.selectedClusterKeywords.filter((k) => String(k).trim().toLowerCase() !== norm);
-        },
-
-        clearBasket() {
-          this.clusterBasket = [];
-          this.selectedClusterKeywords = [];
-        },
-
-        openBasketCampaignModal() {
-          if (this.clusterBasket.length === 0) return;
-          if (!this.basketCampaignForm.newName) {
-            this.basketCampaignForm.newName = String(this.huntInput || this.clusterBasket[0] || 'New Campaign').slice(0, 60);
-          }
-          if (!this.basketCampaignForm.existingFolderId && this.foldersList.length > 0) {
-            this.basketCampaignForm.existingFolderId = String(this.foldersList[0].id);
-          }
-          this.basketCampaignModalOpen = true;
-          this.refreshIcons();
-        },
-
-        openSingleKeywordCampaignModal(rawTerm) {
-          this.addKeywordsToBasket([rawTerm]);
-          this.openBasketCampaignModal();
-        },
-
-        async submitBasketToCampaign() {
-          const keywords = Array.from(new Set(this.clusterBasket.map((k) => String(k || '').trim()).filter(Boolean)));
-          if (keywords.length === 0 || this.isSubmittingBasketCampaign) return;
-          this.isSubmittingBasketCampaign = true;
-          try {
-            const topN = Number(this.workspaceSettings?.default_serp_top_n ?? 20);
-            let folderId = this.basketCampaignForm.existingFolderId;
-            if (this.basketCampaignForm.mode === 'new') {
-              const name = String(this.basketCampaignForm.newName || '').trim();
-              if (!name) throw new Error('Campaign name is required.');
-              const { data } = await this.apiJson('/api/folders', {
-                method: 'POST',
-                body: JSON.stringify({ name })
-              });
-              folderId = data?.folder?.id || data?.id;
-              await this.loadFoldersList();
-            }
-            if (!folderId) throw new Error('Select a target campaign.');
-            await this.apiJson('/api/folders/' + encodeURIComponent(folderId) + '/items', {
-              method: 'POST',
-              body: JSON.stringify({ keywords })
-            });
-            if (this.basketCampaignForm.trackTopNDaily) {
-              await this.apiJson('/api/folders/' + encodeURIComponent(folderId) + '/tracked-pins/sync-top-n', {
-                method: 'POST',
-                body: JSON.stringify({ top_n: topN })
-              }).catch(() => {});
-            }
-            this.basketCampaignModalOpen = false;
-            this.clearBasket();
-            this.toast('Saved ' + keywords.length + ' keywords to Campaign', 'success');
-          } catch (err) {
-            this.toast('Campaign save failed: ' + err.message, 'error');
-          } finally {
-            this.isSubmittingBasketCampaign = false;
-          }
         },
 
         async huntSingleClusterKeyword(term) {

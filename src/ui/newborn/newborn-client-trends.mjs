@@ -95,24 +95,125 @@ export function getNewbornClientTrendsJs() {
           }
         },
 
-        async loadTrendsFeed() {
+        hasActiveTrendsFeedFilters() {
+          return (this.trendsFeedType && this.trendsFeedType !== 'growing') ||
+            (this.trendsFeedInterest && this.trendsFeedInterest !== 'all') ||
+            this.trendsFeedIncludeTerms.length > 0 ||
+            this.trendsFeedExcludeTerms.length > 0;
+        },
+
+        toggleTrendsFilterPopover(kind) {
+          this.trendsFilterPopover = this.trendsFilterPopover === kind ? '' : kind;
+          this.refreshIcons();
+        },
+
+        async addTrendsIncludeTerms() {
+          const parsed = this.parseFilterTerms(this.trendsIncludeDraft);
+          this.trendsIncludeDraft = '';
+          this.trendsFilterPopover = '';
+          if (parsed.length === 0) return;
+          const next = Array.from(new Set([...this.trendsFeedIncludeTerms, ...parsed]));
+          this.trendsFeedIncludeTerms = next;
+          await this.loadTrendsFeed({ fromFilterChange: true });
+        },
+
+        async removeTrendsIncludeTerm(term) {
+          const target = String(term || '').trim().toLowerCase();
+          this.trendsFeedIncludeTerms = this.trendsFeedIncludeTerms.filter((t) => t !== target);
+          await this.loadTrendsFeed({ fromFilterChange: true });
+        },
+
+        async addTrendsExcludeTerms() {
+          const parsed = this.parseFilterTerms(this.trendsExcludeDraft);
+          this.trendsExcludeDraft = '';
+          this.trendsFilterPopover = '';
+          if (parsed.length === 0) return;
+          const next = Array.from(new Set([...this.trendsFeedExcludeTerms, ...parsed]));
+          this.trendsFeedExcludeTerms = next;
+          await this.loadTrendsFeed({ fromFilterChange: true });
+        },
+
+        async removeTrendsExcludeTerm(term) {
+          const target = String(term || '').trim().toLowerCase();
+          this.trendsFeedExcludeTerms = this.trendsFeedExcludeTerms.filter((t) => t !== target);
+          await this.loadTrendsFeed({ fromFilterChange: true });
+        },
+
+        async resetTrendsFeedFilters() {
+          this.trendsFeedType = 'growing';
+          this.trendsFeedInterest = 'all';
+          this.trendsFeedIncludeTerms = [];
+          this.trendsFeedExcludeTerms = [];
+          this.trendsIncludeDraft = '';
+          this.trendsExcludeDraft = '';
+          this.trendsFilterPopover = '';
+          await this.loadTrendsFeed({ fromFilterChange: true });
+        },
+
+        getFilteredTrendsFeedItems() {
+          const items = Array.isArray(this.trendsFeedItems) ? this.trendsFeedItems : [];
+          const inc = (this.trendsFeedIncludeTerms || []).map((t) => String(t || '').trim().toLowerCase()).filter(Boolean);
+          const exc = (this.trendsFeedExcludeTerms || []).map((t) => String(t || '').trim().toLowerCase()).filter(Boolean);
+          if (inc.length === 0 && exc.length === 0) return items;
+          return items.filter((tr) => {
+            const term = this.decodeText(tr?.term || '').trim().toLowerCase();
+            if (!term) return false;
+            if (inc.length > 0 && !inc.some((tok) => term.includes(tok))) return false;
+            if (exc.length > 0 && exc.some((tok) => term.includes(tok))) return false;
+            return true;
+          });
+        },
+
+        getTrendGrowthPct(tr, period) {
+          if (!tr || typeof tr !== 'object') return null;
+          if (period === 'weekly') return tr.weekly_growth_pct ?? tr.weekly_change ?? null;
+          if (period === 'monthly') return tr.monthly_growth_pct ?? tr.monthly_change ?? null;
+          if (period === 'yearly') return tr.yearly_growth_pct ?? tr.yearly_change ?? null;
+          return null;
+        },
+
+        formatTrendDeltaPct(val) {
+          if (val === null || val === undefined || val === '') return '—';
+          const n = Number(val);
+          if (!Number.isFinite(n)) return '—';
+          const rounded = Math.round(n);
+          return (rounded > 0 ? '+' : '') + rounded + '%';
+        },
+
+        async loadTrendsFeed(opts = {}) {
+          const seq = ++this._trendsFeedSeq;
+          const fromFilterChange = Boolean(opts && opts.fromFilterChange);
+          const includeCsv = (this.trendsFeedIncludeTerms || []).join(',');
+          const excludeCsv = (this.trendsFeedExcludeTerms || []).join(',');
           try {
             const params = new URLSearchParams({
               country: this.selectedCountry || 'US',
               trend_type: this.trendsFeedType || 'growing',
               l1_interest: this.trendsFeedInterest || 'all',
-              limit: '50'
+              limit: '100'
             });
+            if (includeCsv) params.set('include_terms', includeCsv);
+            if (excludeCsv) params.set('exclude_terms', excludeCsv);
             if (this.scopedFolderId) params.set('folder_id', this.scopedFolderId);
-            const { data } = await this.apiJson('/api/newborn/launchpad?' + params.toString());
+            const { data } = await this.apiJson('/api/newborn/launchpad?' + params.toString(), {
+              signal: this._nextAbortSignal('trendsFeed')
+            });
+            if (seq !== this._trendsFeedSeq) return;
             this.trendsFeedItems = Array.isArray(data?.trends) ? data.trends : [];
+            const cacheMiss = Boolean(data?.cache_insufficient === true) ||
+              (fromFilterChange && data?.cached_total === 0);
+            if (cacheMiss && !opts._skipAutoRefresh) {
+              await this.refreshTrendsFeed({ silentToast: true });
+            }
           } catch (_) {}
-          this.refreshIcons();
+          if (seq === this._trendsFeedSeq) this.refreshIcons();
         },
 
-        async refreshTrendsFeed() {
+        async refreshTrendsFeed(opts = {}) {
           if (this.isRefreshingTrendsFeed) return;
           this.isRefreshingTrendsFeed = true;
+          const includeCsv = (this.trendsFeedIncludeTerms || []).join(',');
+          const excludeCsv = (this.trendsFeedExcludeTerms || []).join(',');
           try {
             const { data } = await this.apiJson('/api/newborn/launchpad', {
               method: 'POST',
@@ -120,12 +221,16 @@ export function getNewbornClientTrendsJs() {
                 country: this.selectedCountry || 'US',
                 trend_type: this.trendsFeedType || 'growing',
                 l1_interest: this.trendsFeedInterest || 'all',
-                limit: 50,
+                include_terms: includeCsv,
+                exclude_terms: excludeCsv,
+                limit: 100,
                 folder_id: this.scopedFolderId ? Number(this.scopedFolderId) : undefined
               })
             });
             this.trendsFeedItems = Array.isArray(data?.trends) ? data.trends : [];
-            this.toast('Loaded ' + this.trendsFeedItems.length + ' Pinterest trends', 'success');
+            if (!opts || !opts.silentToast) {
+              this.toast('Loaded ' + this.trendsFeedItems.length + ' Pinterest trends', 'success');
+            }
           } catch (err) {
             this.toast('Trends feed refresh failed: ' + err.message, 'error');
           } finally {

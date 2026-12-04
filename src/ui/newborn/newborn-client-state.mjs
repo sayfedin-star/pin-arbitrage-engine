@@ -53,18 +53,33 @@ export function getNewbornClientStateJs() {
         isLoadingTrends: false,
         trendsFeedType: 'growing',
         trendsFeedInterest: 'all',
+        trendsFeedIncludeTerms: [],
+        trendsFeedExcludeTerms: [],
+        trendsIncludeDraft: '',
+        trendsExcludeDraft: '',
+        trendsFilterPopover: '',
+        trendsFeedViewMode: 'pills',
         trendsFeedItems: [],
         isRefreshingTrendsFeed: false,
+        _trendsFeedSeq: 0,
 
         // Tab 2: 4-Source Cluster Builder & Basket
         clusterForm: {
           seed_keyword: '',
           l1_interest: 'all',
+          include_terms: '',
           exclude_terms: ''
         },
         activeCluster: null,
         recentClusters: [],
         selectedClusterKeywords: [],
+        clusterPage: 1,
+        clusterPageSize: 50,
+        clusterIncludeTerms: [],
+        clusterExcludeTerms: [],
+        clusterIncludeDraft: '',
+        clusterExcludeDraft: '',
+        clusterFilterPopover: '',
         clusterFilters: {
           q: '',
           source: 'all',
@@ -79,6 +94,7 @@ export function getNewbornClientStateJs() {
         enrichProgressTotal: 0,
         isLaunchingClusterHunt: false,
         clusterBasket: [],
+        basketExpanded: false,
         basketCampaignModalOpen: false,
         isSubmittingBasketCampaign: false,
         basketCampaignForm: {
@@ -199,6 +215,11 @@ export function getNewbornClientStateJs() {
             } catch (_) {}
           }
 
+          if (typeof this.$watch === 'function') {
+            this.$watch('clusterFilters', () => { this.clusterPage = 1; });
+            this.$watch('clusterPageSize', () => { this.clusterPage = 1; });
+          }
+
           await Promise.all([
             this.loadSettingsAndCatalogs(),
             this.loadFoldersList(),
@@ -275,6 +296,8 @@ export function getNewbornClientStateJs() {
         },
 
         handleEscapeKey() {
+          if (this.trendsFilterPopover) { this.trendsFilterPopover = ''; return; }
+          if (this.clusterFilterPopover) { this.clusterFilterPopover = ''; return; }
           if (this.quickCampaignModalOpen) { this.closeQuickCampaignModal(); return; }
           if (this.basketCampaignModalOpen) { this.basketCampaignModalOpen = false; return; }
           if (this.promoteModalOpen) { this.promoteModalOpen = false; return; }
@@ -361,7 +384,7 @@ export function getNewbornClientStateJs() {
             this.lookupIdeaPage(this.huntInput);
           }
           if (this.activeView === 'trends') {
-            this.loadTrendsFeed();
+            this.loadTrendsFeed({ fromFilterChange: true });
           }
         },
 

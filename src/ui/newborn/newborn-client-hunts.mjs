@@ -145,6 +145,7 @@ export function getNewbornClientHuntsJs() {
             const { data } = await this.apiJson('/api/newborn/auto-run', {
               method: 'POST',
               body: JSON.stringify({
+                force: true,
                 seed_queries: seeds,
                 folder_id: this.scopedFolderId ? Number(this.scopedFolderId) : undefined,
                 ...this.buildSurfaceOverrides()

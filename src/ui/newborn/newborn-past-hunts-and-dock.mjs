@@ -146,6 +146,13 @@ export function getNewbornPastHuntsAndDockHtml() {
         <!-- Unified Launch Actions -->
         <div class="flex flex-wrap items-center gap-2 shrink-0">
           <template x-if="clusterBasket.length > 0">
+            <button type="button" @click="clearBasket()"
+                    class="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">
+              Clear Basket
+            </button>
+          </template>
+
+          <template x-if="clusterBasket.length > 0">
             <button type="button" @click="openBasketCampaignModal()"
                     class="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
                     x-text="'Add to Campaign (' + clusterBasket.length + ')'"></button>
@@ -175,11 +182,12 @@ export function getNewbornPastHuntsAndDockHtml() {
         </div>
       </div>
 
-      <!-- Compact Basket Pills Strip when keywords collected -->
+      <!-- Compact Basket Pills Strip when keywords collected (max 10 shown unless expanded) -->
       <template x-if="clusterBasket.length > 0">
-        <div class="flex items-center gap-1.5 flex-wrap pt-2 border-t border-slate-100 dark:border-slate-800 max-h-20 overflow-y-auto">
-          <span class="text-[11px] font-mono text-slate-500 dark:text-slate-400">Basket:</span>
-          <template x-for="kw in clusterBasket" :key="kw">
+        <div class="flex items-center gap-1.5 flex-wrap pt-2 border-t border-slate-100 dark:border-slate-800"
+             :class="basketExpanded ? 'max-h-20 overflow-y-auto' : ''">
+          <span class="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400" x-text="'Basket (' + clusterBasket.length + '):'"></span>
+          <template x-for="kw in getVisibleBasketKeywords()" :key="kw">
             <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] text-slate-700 dark:text-slate-300">
               <span x-text="decodeText(kw)"></span>
               <button type="button" @click="removeFromBasket(kw)" :aria-label="'Remove ' + decodeText(kw)" class="text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer">
@@ -187,7 +195,11 @@ export function getNewbornPastHuntsAndDockHtml() {
               </button>
             </span>
           </template>
-          <button type="button" @click="clearBasket()" class="text-[11px] text-slate-500 hover:underline ml-1 cursor-pointer">Clear</button>
+          <template x-if="clusterBasket.length > 10">
+            <button type="button" @click="basketExpanded = !basketExpanded"
+                    class="px-2 py-0.5 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-mono font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+                    x-text="basketExpanded ? 'Collapse' : ('+' + (clusterBasket.length - 10) + ' more')"></button>
+          </template>
         </div>
       </template>
     </div>
