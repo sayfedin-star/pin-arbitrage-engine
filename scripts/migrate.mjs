@@ -19,7 +19,10 @@ import {
   isConcurrentlyStatement,
   validateMigrationContent
 } from './lib/migrate-sql-parser.mjs';
-import { runCleanSlateRetirementCleanup } from './lib/migrate-cleanup.mjs';
+import {
+  isCleanSlateBaselineMigration,
+  runCleanSlateRetirementCleanup
+} from './lib/migrate-cleanup.mjs';
 
 export { splitSqlStatements, calculateChecksum, validateMigrationContent };
 
@@ -68,27 +71,25 @@ async function getAppliedMigrations(sql) {
     const v = String(r.version || '').trim();
     if (!v) continue;
     const n = String(r.name || '').trim();
-    const entry = {
-      version: v,
-      name: n,
-      checksum: r.checksum,
-      applied_at: r.applied_at
-    };
+    const entry = { version: v, name: n, checksum: r.checksum, applied_at: r.applied_at };
     map.set(v, entry);
     if (n) byName.set(n, entry);
   }
-  Object.defineProperty(map, 'byName', {
-    value: byName,
-    enumerable: false,
-    configurable: true
-  });
+  Object.defineProperty(map, 'byName', { value: byName, enumerable: false, configurable: true });
   return map;
 }
 
 function findAppliedMigration(appliedMap, migration) {
   if (!appliedMap || appliedMap.size === 0 || !migration) return null;
+  if (isCleanSlateBaselineMigration(migration)) {
+    const v5Entry = appliedMap.get('001');
+    return (v5Entry && v5Entry.name === 'clean_schema' && appliedMap.size === 1) ? v5Entry : null;
+  }
   const byName = appliedMap.byName instanceof Map ? appliedMap.byName : null;
   const baseName = migration.filename ? migration.filename.replace(/\.sql$/i, '') : null;
+  const matchesName = (entry, extra = null) => !migration.name || !entry.name ||
+    entry.name === migration.name || entry.name === migration.filename ||
+    (extra && entry.name === extra) || (baseName && entry.name === baseName);
 
   const lookupByName = (candidateName) => {
     if (!candidateName) return null;
@@ -101,43 +102,20 @@ function findAppliedMigration(appliedMap, migration) {
 
   if (migration.version && appliedMap.has(migration.version)) {
     const entry = appliedMap.get(migration.version);
-    if (
-      !migration.name ||
-      !entry.name ||
-      entry.name === migration.name ||
-      entry.name === migration.filename ||
-      (baseName && entry.name === baseName)
-    ) {
-      return entry;
-    }
+    if (matchesName(entry)) return entry;
   }
-
   if (Array.isArray(migration.aliases)) {
     for (const alias of migration.aliases) {
-      if (appliedMap.has(alias)) {
-        const aliasEntry = appliedMap.get(alias);
-        if (
-          !migration.name ||
-          !aliasEntry.name ||
-          aliasEntry.name === migration.name ||
-          aliasEntry.name === alias ||
-          (baseName && aliasEntry.name === baseName)
-        ) {
-          return aliasEntry;
-        }
-      }
+      if (appliedMap.has(alias) && matchesName(appliedMap.get(alias), alias)) return appliedMap.get(alias);
       const aliasHit = lookupByName(alias);
       if (aliasHit) return aliasHit;
     }
   }
-
   const nameHit = lookupByName(migration.name);
   if (nameHit) return nameHit;
-
   if (baseName) {
     if (appliedMap.has(baseName)) return appliedMap.get(baseName);
-    const stemHit = lookupByName(baseName);
-    if (stemHit) return stemHit;
+    return lookupByName(baseName);
   }
   return null;
 }

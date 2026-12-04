@@ -93,7 +93,8 @@ export function evaluatePulsePayload(payload, rawBytes, windowKey = '24h') {
 
 export function evaluateCreatorsPayload(payload) {
   const overview = payload?.overview || {};
-  const competitors = Array.isArray(payload?.competitors) ? payload.competitors : [];
+  const hasCompetitorsArray = Array.isArray(payload?.competitors);
+  const competitors = hasCompetitorsArray ? payload.competitors : [];
   const pinsTracked = Number(overview.pins_tracked ?? overview.total_pins_tracked ?? 0);
   const audience = Number(overview.combined_reach ?? overview.total_audience ?? 0);
   const impressions = Number(overview.total_impressions ?? 0);
@@ -101,12 +102,13 @@ export function evaluateCreatorsPayload(payload) {
     (c) => Number.isFinite(Number(c.monthly_reach ?? c.monthly_views ?? c.profile_views ?? 0))
   );
   const pass = Boolean(payload?.success)
+    && hasCompetitorsArray
     && Number.isFinite(pinsTracked)
-    && pinsTracked > 0
+    && pinsTracked >= 0
     && Number.isFinite(audience)
-    && audience > 0
+    && audience >= 0
     && Number.isFinite(impressions)
-    && competitors.length > 0
+    && impressions >= 0
     && withMetrics.length === competitors.length;
 
   return {
@@ -120,11 +122,13 @@ export function evaluateCreatorsPayload(payload) {
 }
 
 export function evaluateDomainsPayload(payload) {
-  const domains = Array.isArray(payload?.domains) ? payload.domains : [];
-  const withVelocity = domains.filter(
-    (d) => Number.isFinite(Number(d.avg_velocity ?? d.velocity_24h ?? d.total_saves_24h ?? d.delta_saves_24h ?? 0))
-  );
-  const pass = Boolean(payload?.success) && domains.length > 0 && withVelocity.length === domains.length;
+  const hasDomainsArray = Array.isArray(payload?.domains);
+  const domains = hasDomainsArray ? payload.domains : [];
+  const withVelocity = domains.filter((d) => {
+    const raw = d?.avg_velocity ?? d?.velocity_24h ?? d?.total_saves_24h ?? d?.delta_saves_24h ?? 0;
+    return raw === null || Number.isFinite(Number(raw));
+  });
+  const pass = Boolean(payload?.success) && hasDomainsArray && withVelocity.length === domains.length;
   return {
     domainsCount: domains.length,
     totalDomains: Number(payload?.total_domains ?? payload?.total ?? domains.length),
@@ -204,7 +208,7 @@ export function evaluatePgReadOnlyPayload(rawPgRo) {
 
 export function formatMarkdownSummary(report) {
   const lines = [
-    `## PAE v4 Live Read-Only Verification (${report.allPassed ? 'PASS' : 'FAIL'})`,
+    `## PAE v5 Live Read-Only Verification (${report.allPassed ? 'PASS' : 'FAIL'})`,
     '',
     `- **Target**: \`${report.target}\``,
     `- **Timestamp**: \`${report.timestamp}\``,

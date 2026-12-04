@@ -278,17 +278,16 @@ ALTER TABLE public.keyword_folders ADD COLUMN IF NOT EXISTS velocity_tracking_en
 
 DO $$
 BEGIN
-  IF EXISTS (
+  IF NOT EXISTS (
     SELECT 1
     FROM pg_constraint
     WHERE conname = 'chk_kf_serp_top_n'
       AND conrelid = 'public.keyword_folders'::regclass
   ) THEN
-    ALTER TABLE public.keyword_folders DROP CONSTRAINT chk_kf_serp_top_n;
+    ALTER TABLE public.keyword_folders
+      ADD CONSTRAINT chk_kf_serp_top_n
+      CHECK (serp_top_n IS NULL OR serp_top_n BETWEEN 5 AND 100);
   END IF;
-  ALTER TABLE public.keyword_folders
-    ADD CONSTRAINT chk_kf_serp_top_n
-    CHECK (serp_top_n IS NULL OR serp_top_n BETWEEN 5 AND 100);
 END $$;
 
 CREATE INDEX IF NOT EXISTS idx_kf_workspace
@@ -908,17 +907,16 @@ CREATE TABLE IF NOT EXISTS public.campaign_tracked_pins (
 
 DO $$
 BEGIN
-  IF EXISTS (
+  IF NOT EXISTS (
     SELECT 1
     FROM pg_constraint
     WHERE conname = 'chk_ctp_source_type'
       AND conrelid = 'public.campaign_tracked_pins'::regclass
   ) THEN
-    ALTER TABLE public.campaign_tracked_pins DROP CONSTRAINT chk_ctp_source_type;
+    ALTER TABLE public.campaign_tracked_pins
+      ADD CONSTRAINT chk_ctp_source_type
+      CHECK (source_type IN ('search', 'newborn', 'related'));
   END IF;
-  ALTER TABLE public.campaign_tracked_pins
-    ADD CONSTRAINT chk_ctp_source_type
-    CHECK (source_type IN ('search', 'newborn', 'related'));
 END $$;
 
 CREATE INDEX IF NOT EXISTS idx_ctp_ws_folder
@@ -1212,7 +1210,6 @@ CREATE INDEX IF NOT EXISTS idx_wnp_source_kw
   ON public.workspace_newborn_pins (source_keyword_id)
   WHERE source_keyword_id IS NOT NULL;
 
-DROP INDEX IF EXISTS public.idx_wnp_active_mod20;
 CREATE INDEX IF NOT EXISTS idx_wnp_active_mod20
   ON public.workspace_newborn_pins (((ABS((hashtext((pin_id)::text))::bigint) % (20)::bigint)))
   WHERE stage IN ('discovered', 'watchlist', 'promoted');

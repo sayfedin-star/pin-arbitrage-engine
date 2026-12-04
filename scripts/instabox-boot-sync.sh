@@ -473,6 +473,13 @@ else
   fi
 fi
 
+# Unconditionally verify postgres driver patch on every boot/sync (idempotent even when package*.json unchanged)
+echo "[instabox-boot-sync] 🔧 Verifying postgres driver patch..."
+if ! node scripts/patch-postgres.mjs; then
+  echo "[instabox-boot-sync] ❌ postgres driver patch failed; aborting boot." >&2
+  exit 1
+fi
+
 # Wait up to 60s for PostgreSQL TCP endpoint readiness before running migrations
 if ! wait_for_postgres_tcp; then
   exit 1

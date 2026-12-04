@@ -265,11 +265,14 @@ export function getDashboardClientRouterMembers() {
 
           this._abortSlots('creator_detail', 'creator_pins', 'creator_urls', 'creator_boards');
           const detailSignal = this._nextAbortSignal('creator_detail');
-          const compId = creator.id || handle;
+          const numericId = this.getNumericCreatorId(creator);
+          const detailParams = new URLSearchParams();
+          detailParams.set('username', handle);
+          if (numericId) detailParams.set('id', String(numericId));
 
           try {
             const detailRes = await (window.apiFetch || fetch)(
-              this.getApiUrl('/api/creators/detail?username=' + encodeURIComponent(handle) + '&id=' + encodeURIComponent(compId)),
+              this.getApiUrl('/api/creators/detail?' + detailParams.toString()),
               detailSignal ? { signal: detailSignal } : {}
             );
             if (detailSignal && detailSignal.aborted) return;

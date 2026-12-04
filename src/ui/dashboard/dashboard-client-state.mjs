@@ -275,6 +275,15 @@ export function getDashboardClientStateMembers() {
           return String(raw || '').replace(/^@+/, '').trim();
         },
 
+        getNumericCreatorId(creatorOrRaw) {
+          if (creatorOrRaw === null || creatorOrRaw === undefined) return null;
+          const raw = (typeof creatorOrRaw === 'object')
+            ? (creatorOrRaw.competitor_id ?? creatorOrRaw.id)
+            : creatorOrRaw;
+          const str = String(raw ?? '').trim();
+          return /^[1-9]\\d*$/.test(str) ? Number(str) : null;
+        },
+
         normalizeBoardSlug(str) {
           if (!str) return '';
           return String(str).toLowerCase().replace(/[^\\p{L}\\p{N}]+/gu, '-').replace(/^-|-$/g, '');

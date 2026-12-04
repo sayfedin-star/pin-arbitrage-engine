@@ -188,6 +188,14 @@ export function getNewbornClientStateJs() {
                 this.trendsQuery = qSeed;
                 this.clusterForm.seed_keyword = qSeed;
               }
+              const qSearch = (qp.get('search') || '').trim();
+              if (qSearch) {
+                this.filters.search = qSearch;
+                if (!this.huntInput) this.huntInput = qSearch;
+                if (!initialMode && !this.scopedFolderId) {
+                  this.activeView = 'results';
+                }
+              }
             } catch (_) {}
           }
 

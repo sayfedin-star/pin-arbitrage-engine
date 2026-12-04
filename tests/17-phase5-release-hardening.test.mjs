@@ -57,6 +57,11 @@ import {
   runNullVelocityAndSignedDeltaTests
 } from './helpers/t17-phase5-remediation-tests.mjs';
 import { runStage2Round2RegressionTests } from './helpers/t17-phase5-round2-tests.mjs';
+import {
+  runLiveVerifierEmptyAndPopulatedTests,
+  runCreatorTargetRoutingRegressionTests
+} from './helpers/t17-commit8-verifier-and-routing-tests.mjs';
+import { runCommit8AuditClosureTests } from './helpers/t17-commit8-audit-closure-tests.mjs';
 
 describe('17. Phase 5 Release Hardening — HTTP 405/415, Vendored UI Assets, CSP, CI Redaction & Universal Hygiene Gate', () => {
   it('(a) returns 405 with Allow: GET, HEAD, OPTIONS on POST /campaigns/:folderId/inbox, 404 on bogus room, and 415 UNSUPPORTED_MEDIA_TYPE', async () => {
@@ -380,5 +385,11 @@ describe('17. Phase 5 Release Hardening — HTTP 405/415, Vendored UI Assets, CS
 
   it('(g) enforces Stage 2 Round 2 SQL-shape, NOT NULL rollup safety, hydration KPI parity, null-last sorting, and auto_cycle forwarding', async () => {
     await runStage2Round2RegressionTests();
+  });
+
+  it('(h) enforces Commit #8 live verifier empty+populated DB parity, Stage 0 empty-DB fleet dispatch, creator target routing, and all P1/P2/P3 closures', async () => {
+    await runLiveVerifierEmptyAndPopulatedTests();
+    await runCreatorTargetRoutingRegressionTests();
+    await runCommit8AuditClosureTests();
   });
 });

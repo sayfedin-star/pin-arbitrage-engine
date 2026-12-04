@@ -135,7 +135,53 @@ export async function healCreatorCeilings(sql, { includeSnapshots = false } = {}
   }
 }
 
-export async function queryActiveCreatorsForDispatch(sql, { workspaceId = null } = {}) {
+export async function queryActiveCreatorsForDispatch(sql, { workspaceId = null, folderId = null } = {}) {
+  const cleanFid = Number.isInteger(Number(folderId)) && Number(folderId) > 0 ? Number(folderId) : null;
+  if (cleanFid !== null) {
+    return sql`
+      SELECT
+        cp.id,
+        cp.username,
+        CASE
+          WHEN EXISTS (
+            SELECT 1 FROM workspace_watchlist ww
+            WHERE ww.entity_type = 'creator'
+              AND (${workspaceId}::int IS NULL OR COALESCE(ww.workspace_id, 1) = ${workspaceId})
+              AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(LTRIM(BTRIM(cp.username), '@'))
+              AND ww.sweep_mode = 'full_sweep'
+              AND ww.is_paused = FALSE
+              AND (ww.last_swept_at IS NULL OR NOW() >= ww.next_sweep_at)
+          ) THEN 'full_sweep'
+          ELSE 'metrics_only'
+        END AS sweep_mode,
+        cp.last_synced_at
+      FROM competitor_profiles cp
+      WHERE cp.is_active = TRUE
+        AND EXISTS (
+          SELECT 1
+          FROM folder_competitor_items fci
+          JOIN keyword_folders kf ON kf.id = fci.folder_id
+          WHERE fci.competitor_id = cp.id
+            AND fci.folder_id = ${cleanFid}
+            AND (${workspaceId}::int IS NULL OR COALESCE(kf.workspace_id, 1) = ${workspaceId})
+            AND ${activeCreatorFolderFilterSql(sql, 'kf')}
+        )
+      ORDER BY
+        (CASE
+          WHEN EXISTS (
+            SELECT 1 FROM workspace_watchlist ww
+            WHERE ww.entity_type = 'creator'
+              AND (${workspaceId}::int IS NULL OR COALESCE(ww.workspace_id, 1) = ${workspaceId})
+              AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(LTRIM(BTRIM(cp.username), '@'))
+              AND ww.sweep_mode = 'full_sweep'
+              AND ww.is_paused = FALSE
+              AND (ww.last_swept_at IS NULL OR NOW() >= ww.next_sweep_at)
+          ) THEN 0 ELSE 1 END) ASC,
+        cp.last_synced_at ASC NULLS FIRST,
+        cp.id ASC;
+    `;
+  }
+
   if (workspaceId !== null) {
     return sql`
       SELECT
@@ -148,7 +194,7 @@ export async function queryActiveCreatorsForDispatch(sql, { workspaceId = null }
               AND COALESCE(ww.workspace_id, 1) = ${workspaceId}
               AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(LTRIM(BTRIM(cp.username), '@'))
               AND ww.sweep_mode = 'full_sweep'
-              AND COALESCE(ww.is_paused, FALSE) = FALSE
+              AND ww.is_paused = FALSE
               AND (ww.last_swept_at IS NULL OR NOW() >= ww.next_sweep_at)
           ) THEN 'full_sweep'
           ELSE 'metrics_only'
@@ -161,7 +207,7 @@ export async function queryActiveCreatorsForDispatch(sql, { workspaceId = null }
             SELECT 1 FROM workspace_watchlist ww
             WHERE ww.entity_type = 'creator'
               AND COALESCE(ww.workspace_id, 1) = ${workspaceId}
-              AND COALESCE(ww.is_paused, FALSE) = FALSE
+              AND ww.is_paused = FALSE
               AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(LTRIM(BTRIM(cp.username), '@'))
           )
           OR EXISTS (
@@ -181,7 +227,7 @@ export async function queryActiveCreatorsForDispatch(sql, { workspaceId = null }
               AND COALESCE(ww.workspace_id, 1) = ${workspaceId}
               AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(LTRIM(BTRIM(cp.username), '@'))
               AND ww.sweep_mode = 'full_sweep'
-              AND COALESCE(ww.is_paused, FALSE) = FALSE
+              AND ww.is_paused = FALSE
               AND (ww.last_swept_at IS NULL OR NOW() >= ww.next_sweep_at)
           ) THEN 0 ELSE 1 END) ASC,
         cp.last_synced_at ASC NULLS FIRST,
@@ -199,7 +245,7 @@ export async function queryActiveCreatorsForDispatch(sql, { workspaceId = null }
           WHERE ww.entity_type = 'creator'
             AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(LTRIM(BTRIM(cp.username), '@'))
             AND ww.sweep_mode = 'full_sweep'
-            AND COALESCE(ww.is_paused, FALSE) = FALSE
+            AND ww.is_paused = FALSE
             AND (ww.last_swept_at IS NULL OR NOW() >= ww.next_sweep_at)
         ) THEN 'full_sweep'
         ELSE 'metrics_only'
@@ -211,7 +257,7 @@ export async function queryActiveCreatorsForDispatch(sql, { workspaceId = null }
         EXISTS (
           SELECT 1 FROM workspace_watchlist ww
           WHERE ww.entity_type = 'creator'
-            AND COALESCE(ww.is_paused, FALSE) = FALSE
+            AND ww.is_paused = FALSE
             AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(LTRIM(BTRIM(cp.username), '@'))
         )
         OR (
@@ -219,7 +265,7 @@ export async function queryActiveCreatorsForDispatch(sql, { workspaceId = null }
           AND NOT EXISTS (
             SELECT 1 FROM workspace_watchlist ww
             WHERE ww.entity_type = 'creator'
-              AND COALESCE(ww.is_paused, FALSE) = TRUE
+              AND ww.is_paused = TRUE
               AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(LTRIM(BTRIM(cp.username), '@'))
           )
         )
@@ -238,7 +284,7 @@ export async function queryActiveCreatorsForDispatch(sql, { workspaceId = null }
           WHERE ww.entity_type = 'creator'
             AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(LTRIM(BTRIM(cp.username), '@'))
             AND ww.sweep_mode = 'full_sweep'
-            AND COALESCE(ww.is_paused, FALSE) = FALSE
+            AND ww.is_paused = FALSE
             AND (ww.last_swept_at IS NULL OR NOW() >= ww.next_sweep_at)
         ) THEN 0 ELSE 1 END) ASC,
       cp.last_synced_at ASC NULLS FIRST,
@@ -246,7 +292,8 @@ export async function queryActiveCreatorsForDispatch(sql, { workspaceId = null }
   `;
 }
 
-export async function queryDispatchTelemetryCounts(sql, { workspaceId = null } = {}) {
+export async function queryDispatchTelemetryCounts(sql, { workspaceId = null, folderId = null } = {}) {
+  const cleanFid = Number.isInteger(Number(folderId)) && Number(folderId) > 0 ? Number(folderId) : null;
   const [trackedRow] = await sql`
     SELECT COUNT(DISTINCT wctp.pin_id)::int AS active_tracked_pins
     FROM public.workspace_creator_tracked_pins wctp
@@ -255,28 +302,47 @@ export async function queryDispatchTelemetryCounts(sql, { workspaceId = null } =
     WHERE wctp.is_active = TRUE
       AND cp.is_active = TRUE
       AND (${workspaceId}::int IS NULL OR wctp.workspace_id = ${workspaceId})
+      AND (
+        ${cleanFid}::int IS NULL
+        OR EXISTS (
+          SELECT 1
+          FROM public.folder_competitor_items fci
+          WHERE fci.competitor_id = wctp.competitor_id
+            AND fci.folder_id = ${cleanFid}
+        )
+      )
       AND NOT EXISTS (
         SELECT 1
         FROM public.workspace_watchlist ww
         WHERE ww.workspace_id = wctp.workspace_id
           AND ww.entity_type = 'creator'
           AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(LTRIM(BTRIM(cp.username), '@'))
-          AND COALESCE(ww.is_paused, FALSE) = TRUE
+          AND ww.is_paused = TRUE
       );
   `;
 
   const [wlRow] = await sql`
     SELECT
-      COUNT(*) FILTER (WHERE COALESCE(ww.is_paused, FALSE) = FALSE)::int AS active_watchlist_creators,
-      COUNT(*) FILTER (WHERE COALESCE(ww.is_paused, FALSE) = TRUE)::int AS paused_watchlist_creators,
+      COUNT(*) FILTER (WHERE ww.is_paused = FALSE)::int AS active_watchlist_creators,
+      COUNT(*) FILTER (WHERE ww.is_paused = TRUE)::int AS paused_watchlist_creators,
       COUNT(*) FILTER (
         WHERE ww.sweep_mode = 'full_sweep'
-          AND COALESCE(ww.is_paused, FALSE) = FALSE
+          AND ww.is_paused = FALSE
           AND (ww.last_swept_at IS NULL OR NOW() >= ww.next_sweep_at)
       )::int AS full_sweep_due_creators
     FROM public.workspace_watchlist ww
     WHERE ww.entity_type = 'creator'
-      AND (${workspaceId}::int IS NULL OR ww.workspace_id = ${workspaceId});
+      AND (${workspaceId}::int IS NULL OR ww.workspace_id = ${workspaceId})
+      AND (
+        ${cleanFid}::int IS NULL
+        OR EXISTS (
+          SELECT 1
+          FROM public.folder_competitor_items fci
+          JOIN public.competitor_profiles cp ON cp.id = fci.competitor_id
+          WHERE fci.folder_id = ${cleanFid}
+            AND LOWER(LTRIM(BTRIM(cp.username), '@')) = LOWER(LTRIM(BTRIM(ww.entity_key), '@'))
+        )
+      );
   `;
 
   return {

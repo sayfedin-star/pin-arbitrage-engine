@@ -15,6 +15,7 @@ import assert from 'node:assert/strict';
 import { createSqlClient } from '../../src/db/client.mjs';
 import { runMigrations } from '../../scripts/migrate.mjs';
 import { runPg16SchemaAndCryptoTests } from './helpers/schema-and-crypto-tests.mjs';
+import { runPg16LegacyV4PurgeTests } from './helpers/legacy-v4-purge-tests.mjs';
 import { runPg16FkIngestAndCascadeTests } from './helpers/fk-ingest-cascade-tests.mjs';
 import {
   runPg16JsonbAndCookieErrorTests,
@@ -49,6 +50,10 @@ describe('PG16 Real-Database Integration (001_clean_schema & Behavioral Invarian
     if (sql) {
       await sql.end({ timeout: 5 });
     }
+  });
+
+  it('atomically purges a realistic legacy V4 DB (0 carryover) via encrypt-workspace-cookies -> migrate.mjs -> idempotent replay', async () => {
+    await runPg16LegacyV4PurgeTests(sql);
   });
 
   it('omits dropped legacy & transitional objects, creates all 33 canonical tables + WS1 seeds, enforces constraints, and rotates keys', async () => {

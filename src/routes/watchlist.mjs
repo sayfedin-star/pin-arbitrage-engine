@@ -133,7 +133,7 @@ export async function watchlistRoutesPlugin(app) {
         sweepMode: body?.sweep_mode,
         creatorTrackingMode: body?.creator_tracking_mode,
         isPaused: body?.is_paused,
-        notes: body?.notes ?? '',
+        notes: body?.notes !== undefined ? body.notes : (body?.display_label ?? ''),
         addedFromFolderId: rawFolderId
       });
       const fleetDispatched = await maybeDispatchCreatorFullSweepFleet(sql, env, workspaceId, item);

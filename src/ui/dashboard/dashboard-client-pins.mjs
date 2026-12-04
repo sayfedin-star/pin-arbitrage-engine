@@ -117,10 +117,11 @@ export function getDashboardClientPinsMembers() {
 
           try {
             const handle = this.cleanHandle(this.activeCreator.username);
-            const compId = this.activeCreator.id || handle;
+            const numericId = this.getNumericCreatorId(this.activeCreator);
+            if (!numericId && !handle) return;
             const p = new URLSearchParams();
-            p.set('id', compId);
-            p.set('username', handle);
+            if (numericId) p.set('id', String(numericId));
+            if (handle) p.set('username', handle);
             if (this.creatorAllPinSearch && this.creatorAllPinSearch.trim()) p.set('search', this.creatorAllPinSearch.trim());
             if (this.creatorAllPinBoard && this.creatorAllPinBoard.trim()) {
               const trimmedBoard = this.creatorAllPinBoard.trim();
@@ -170,11 +171,12 @@ export function getDashboardClientPinsMembers() {
         async fetchCreatorTrackedPins() {
           if (!this.activeCreator) return;
           const handle = this.cleanHandle(this.activeCreator.username);
-          const compId = this.activeCreator.id || '';
+          const numericId = this.getNumericCreatorId(this.activeCreator);
+          if (!numericId && !handle) return;
           this.isLoadingTrackedPins = true;
           try {
             const p = new URLSearchParams();
-            if (compId) p.set('competitor_id', compId);
+            if (numericId) p.set('competitor_id', String(numericId));
             if (handle) p.set('username', handle);
             p.set('limit', 250);
             const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/creators/tracked-pins?' + p.toString()));
@@ -194,7 +196,7 @@ export function getDashboardClientPinsMembers() {
         async bulkTrackCreatorPins() {
           if (!this.activeCreator || this.isBulkTrackingPins) return;
           const handle = this.cleanHandle(this.activeCreator.username);
-          const compId = this.activeCreator.id || undefined;
+          const compId = this.getNumericCreatorId(this.activeCreator);
           const isFilterMode = Boolean(this.selectAllFilteredMode);
           if (!isFilterMode && this.selectedCreatorPinIds.length === 0) return;
 
@@ -245,7 +247,7 @@ export function getDashboardClientPinsMembers() {
             return;
           }
           const handle = this.cleanHandle(this.activeCreator.username);
-          const compId = this.activeCreator.id || undefined;
+          const compId = this.getNumericCreatorId(this.activeCreator);
           try {
             const res = await (window.safeApiFetch || window.apiFetch || fetch)(
               this.getApiUrl('/api/creators/tracked-pins/bulk'),
@@ -277,7 +279,7 @@ export function getDashboardClientPinsMembers() {
         async removeTrackedPins(pinIds) {
           if (!this.activeCreator || !Array.isArray(pinIds) || pinIds.length === 0) return;
           const handle = this.cleanHandle(this.activeCreator.username);
-          const compId = this.activeCreator.id || undefined;
+          const compId = this.getNumericCreatorId(this.activeCreator);
           try {
             const res = await (window.safeApiFetch || window.apiFetch || fetch)(
               this.getApiUrl('/api/creators/tracked-pins'),
@@ -315,7 +317,7 @@ export function getDashboardClientPinsMembers() {
           });
           if (!confirmed) return;
           const handle = this.cleanHandle(this.activeCreator.username);
-          const compId = this.activeCreator.id || undefined;
+          const compId = this.getNumericCreatorId(this.activeCreator);
           try {
             const res = await (window.safeApiFetch || window.apiFetch || fetch)(
               this.getApiUrl('/api/creators/tracked-pins'),

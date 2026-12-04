@@ -359,6 +359,47 @@ export async function runCookieEncryptionBackfillTests() {
   assert.equal(skipped.skippedMissingTable, true);
   assert.equal(skipped.total, 0);
 
+  // Legacy V4 workspace_settings lacking V5 columns must skip cleanly without crashing
+  const legacyMissingColsSql = createMockSql((q) => {
+    if (q.includes('to_regclass')) {
+      return [{
+        reg: 'public.workspace_settings',
+        sm_reg: 'public.schema_migrations',
+        has_workspace_col: true,
+        has_cookie_col: false,
+        has_updated_at_col: false
+      }];
+    }
+    return [];
+  });
+  const skippedCols = await encryptWorkspaceCookies(legacyMissingColsSql, {
+    env: { COOKIE_ENCRYPTION_KEY: TEST_ENCRYPTION_KEY_HEX }
+  });
+  assert.equal(skippedCols.skippedMissingColumns, true);
+  assert.equal(skippedCols.total, 0);
+
+  // Legacy V4 schema_migrations (e.g. 001/baseline_schema + 029) must skip before V5 wipe
+  const legacyV4SchemaSql = createMockSql((q) => {
+    if (q.includes('to_regclass')) {
+      return [{
+        reg: 'public.workspace_settings',
+        sm_reg: 'public.schema_migrations',
+        has_workspace_col: true,
+        has_cookie_col: true,
+        has_updated_at_col: true
+      }];
+    }
+    if (q.includes('FROM public.schema_migrations')) {
+      return [{ has_v5: false, has_legacy_v4: true }];
+    }
+    return [];
+  });
+  const skippedLegacy = await encryptWorkspaceCookies(legacyV4SchemaSql, {
+    env: { COOKIE_ENCRYPTION_KEY: TEST_ENCRYPTION_KEY_HEX }
+  });
+  assert.equal(skippedLegacy.skippedLegacySchema, true);
+  assert.equal(skippedLegacy.total, 0);
+
   const prevCipher = encryptSecret('_pinterest_sess=sharedToken; _auth=1', {
     aad: buildWorkspaceCookieAad(2),
     env: { COOKIE_ENCRYPTION_KEY: TEST_PREV_ENCRYPTION_KEY_HEX }

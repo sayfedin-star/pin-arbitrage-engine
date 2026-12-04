@@ -318,7 +318,7 @@ export function getFoldersClientPinsMembers() {
             const res = await (window.safeApiFetch || fetch)('/api/watchlist', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ entity_type: 'creator', entity_key: clean, display_label: displayLabel || clean, sweep_mode: 'metrics_only' })
+              body: JSON.stringify({ entity_type: 'creator', entity_key: clean, notes: String(displayLabel || clean).trim(), sweep_mode: 'metrics_only', ...(this.activeFolderId ? { added_from_folder_id: Number(this.activeFolderId) } : {}) })
             });
             const data = await res.json().catch(() => ({}));
             if (res.ok && data.success) {

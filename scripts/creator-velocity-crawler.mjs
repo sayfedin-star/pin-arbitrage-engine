@@ -101,6 +101,8 @@ function parseWorkerRuntimeEnv(env = process.env) {
   const workspaceIdInput = (rawWorkspaceEnv && rawWorkspaceEnv.toLowerCase() !== 'all' && Number.isInteger(Number(rawWorkspaceEnv)) && Number(rawWorkspaceEnv) > 0)
     ? Number(rawWorkspaceEnv)
     : null;
+  const rawFolderEnv = String(env.FOLDER_ID || '').trim();
+  const folderIdInput = (/^[1-9]\d*$/.test(rawFolderEnv)) ? Number(rawFolderEnv) : null;
   const crawlMode = String(env.CRAWL_MODE || 'refresh').toLowerCase().trim();
   const maxPagesInput = env.MAX_PAGES ? parseInt(env.MAX_PAGES, 10) : (mode === 'creator_sweep' ? 500 : 1000);
   const maxPages = Number.isFinite(maxPagesInput) && maxPagesInput > 0
@@ -125,6 +127,7 @@ function parseWorkerRuntimeEnv(env = process.env) {
     accountIdsInput,
     allAccountIdsInput,
     workspaceIdInput,
+    folderIdInput,
     crawlMode,
     maxPages,
     personalBoardsOnly,
@@ -150,6 +153,28 @@ async function resolveAssignedAccountIds(dbSql, cfg) {
     return allFleetAccountIds.filter((_, idx) => idx % cfg.workerTotal === cfg.workerIndex);
   }
 
+  if (cfg.folderIdInput !== null) {
+    const folderRows = await dbSql`
+      WITH ordered_creators AS (
+        SELECT cp.id, (ROW_NUMBER() OVER (ORDER BY cp.last_synced_at ASC NULLS FIRST, cp.id ASC) - 1) AS row_idx
+        FROM competitor_profiles cp
+        WHERE cp.is_active = TRUE
+          AND EXISTS (
+            SELECT 1
+            FROM folder_competitor_items fci
+            JOIN keyword_folders kf ON kf.id = fci.folder_id
+            WHERE fci.competitor_id = cp.id
+              AND fci.folder_id = ${cfg.folderIdInput}
+              AND (${cfg.workspaceIdInput}::int IS NULL OR COALESCE(kf.workspace_id, 1) = ${cfg.workspaceIdInput})
+              AND ${activeCreatorFolderFilterSql(dbSql, 'kf')}
+          )
+      )
+      SELECT id FROM ordered_creators
+      WHERE MOD(row_idx, ${cfg.workerTotal}) = ${cfg.workerIndex};
+    `;
+    return folderRows.map((r) => Number(r.id)).filter((id) => Number.isInteger(id) && id > 0);
+  }
+
   const rows = cfg.workspaceIdInput !== null
     ? await dbSql`
         WITH ordered_creators AS (
@@ -161,7 +186,7 @@ async function resolveAssignedAccountIds(dbSql, cfg) {
                 SELECT 1 FROM workspace_watchlist ww
                 WHERE ww.entity_type = 'creator'
                   AND COALESCE(ww.workspace_id, 1) = ${cfg.workspaceIdInput}
-                  AND COALESCE(ww.is_paused, FALSE) = FALSE
+                  AND ww.is_paused = FALSE
                   AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(LTRIM(BTRIM(cp.username), '@'))
               )
               OR EXISTS (
@@ -186,7 +211,7 @@ async function resolveAssignedAccountIds(dbSql, cfg) {
               EXISTS (
                 SELECT 1 FROM workspace_watchlist ww
                 WHERE ww.entity_type = 'creator'
-                  AND COALESCE(ww.is_paused, FALSE) = FALSE
+                  AND ww.is_paused = FALSE
                   AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(LTRIM(BTRIM(cp.username), '@'))
               )
               OR (
@@ -194,7 +219,7 @@ async function resolveAssignedAccountIds(dbSql, cfg) {
                 AND NOT EXISTS (
                   SELECT 1 FROM workspace_watchlist ww
                   WHERE ww.entity_type = 'creator'
-                    AND COALESCE(ww.is_paused, FALSE) = TRUE
+                    AND ww.is_paused = TRUE
                     AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(LTRIM(BTRIM(cp.username), '@'))
                 )
               )
@@ -278,6 +303,7 @@ async function run({ sql: dbSql, signal = null, env = process.env } = {}) {
     workerIndex: cfg.workerIndex,
     workerTotal: cfg.workerTotal,
     workspaceId: cfg.workspaceIdInput,
+    folderId: cfg.folderIdInput,
     limit: cfg.phase2MaxPins,
     pidgetsDedupMinutes: PHASE2_PIDGETS_DEDUP_MINUTES,
     deepFreshnessHours: cfg.phase2FreshHours,

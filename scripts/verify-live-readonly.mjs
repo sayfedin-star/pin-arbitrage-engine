@@ -3,7 +3,7 @@
 /**
  * scripts/verify-live-readonly.mjs
  *
- * Strictly Read-Only (ZERO MUTATIONS) Live Production Verifier for PAE v4.
+ * Strictly Read-Only (ZERO MUTATIONS) Live Production Verifier for PAE v5.
  * - Uses ONLY HTTP GET (never refresh=true, never POST/PUT/PATCH/DELETE).
  * - Optional InstaBox VM diagnostics run strictly read-only commands
  *   (git rev-parse, systemctl is-active, journalctl, and BEGIN READ ONLY; ... ROLLBACK;).
@@ -41,18 +41,22 @@ export {
   evaluatePgReadOnlyPayload
 };
 
-async function fetchReadOnly(baseUrl, pathname, { apiKey, workspaceId = null, redirect = 'follow', timeoutMs = 20000 } = {}) {
+async function fetchReadOnly(
+  baseUrl,
+  pathname,
+  { apiKey, workspaceId = null, redirect = 'follow', timeoutMs = 20000, fetchImpl = globalThis.fetch } = {}
+) {
   const url = `${baseUrl.replace(/\/+$/, '')}${pathname}`;
   const headers = {
-    Accept: 'application/json, text/html;q=0.9',
-    'User-Agent': 'PAE-ReadOnly-Verifier/1.0'
+    Accept: 'application/json, text/html;q=0.9, text/css;q=0.8, application/javascript;q=0.8',
+    'User-Agent': 'PAE-ReadOnly-Verifier/2.0'
   };
   if (apiKey) headers['x-api-key'] = apiKey;
   if (workspaceId != null) {
     headers['x-workspace-id'] = String(workspaceId);
     headers.Cookie = `pae_workspace_id=${workspaceId}`;
   }
-  const res = await fetch(url, {
+  const res = await fetchImpl(url, {
     method: 'GET',
     headers,
     redirect,
@@ -76,12 +80,13 @@ async function fetchReadOnly(baseUrl, pathname, { apiKey, workspaceId = null, re
   };
 }
 
-async function runLiveReadOnlyVerification(env = process.env) {
+export async function runLiveReadOnlyVerification(env = process.env, { fetchImpl = globalThis.fetch } = {}) {
   const baseUrl = String(env.APP_PUBLIC_URL || 'https://app.hymum.com').trim();
   const apiKey = String(env.API_SECRET_KEY || '').trim();
   const instaboxKey = String(env.INSTABOX_API_KEY || '').trim();
   const machineId = String(env.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u').trim();
   const expectedSha = String(env.EXPECTED_SHA || '').trim();
+  const get = (pathname, opts = {}) => fetchReadOnly(baseUrl, pathname, { apiKey, fetchImpl, ...opts });
 
   if (!apiKey) {
     throw new Error('API_SECRET_KEY environment variable is required for Read-Only live HTTP verification.');
@@ -93,10 +98,12 @@ async function runLiveReadOnlyVerification(env = process.env) {
   };
 
   // 1. /api/health (with gentle read-only wake retry for cold InstaBox VM)
-  let health = await fetchReadOnly(baseUrl, '/api/health', { apiKey });
+  let health = await get('/api/health');
   for (let attempt = 1; attempt <= 3 && (health.status !== 200 || health.json?.status !== 'healthy'); attempt++) {
-    await new Promise((r) => setTimeout(r, 4000));
-    health = await fetchReadOnly(baseUrl, '/api/health', { apiKey });
+    if (fetchImpl === globalThis.fetch) {
+      await new Promise((r) => setTimeout(r, 4000));
+    }
+    health = await get('/api/health');
   }
   const deployedCommit = String(health.json?.commit || '');
   const healthOk = health.status === 200
@@ -108,8 +115,26 @@ async function runLiveReadOnlyVerification(env = process.env) {
     `HTTP ${health.status}, status=${health.json?.status || 'none'}, commit=${deployedCommit || 'none'}${expectedSha ? ` (expected ${expectedSha.slice(0, 7)})` : ''}`
   );
 
+  // 1b. Self-hosted vendored UI assets (zero CDN dependency)
+  const vendorSpecs = [
+    { path: '/vendor/tailwind.css', expectedType: 'text/css' },
+    { path: '/vendor/alpine.min.js', expectedType: 'javascript' },
+    { path: '/vendor/lucide.min.js', expectedType: 'javascript' }
+  ];
+  const vendorDetails = [];
+  let allVendorsOk = true;
+  for (const spec of vendorSpecs) {
+    const assetRes = await get(spec.path);
+    const ok = assetRes.status === 200
+      && assetRes.bytes > 0
+      && assetRes.contentType.toLowerCase().includes(spec.expectedType);
+    if (!ok) allVendorsOk = false;
+    vendorDetails.push(`${spec.path}:HTTP${assetRes.status}(${formatKiB(assetRes.bytes)})`);
+  }
+  addCheck('GET /vendor/* self-hosted UI assets (200 OK)', allVendorsOk, vendorDetails.join(', '));
+
   // 2. /radar + /api/pulse/24h (+ 5d/7d/10d/15d) + /api/creators + /api/domains
-  const radarPage = await fetchReadOnly(baseUrl, '/radar', { apiKey });
+  const radarPage = await get('/radar');
   const radarHtmlCheck = evaluateHtmlBudgetsAndSymbols({
     path: '/radar',
     html: radarPage.text,
@@ -122,7 +147,7 @@ async function runLiveReadOnlyVerification(env = process.env) {
     `HTTP ${radarPage.status}, ${radarHtmlCheck.kib}, missing=${radarHtmlCheck.missingRequired.join(',') || 'none'}`
   );
 
-  const pulse24h = await fetchReadOnly(baseUrl, '/api/pulse/24h', { apiKey });
+  const pulse24h = await get('/api/pulse/24h');
   const pulse24hEval = evaluatePulsePayload(pulse24h.json, pulse24h.bytes, '24h');
   addCheck(
     'GET /api/pulse/24h (Budget < 900 KiB)',
@@ -133,14 +158,14 @@ async function runLiveReadOnlyVerification(env = process.env) {
   const windowDetails = [];
   let allWindowsOk = true;
   for (const win of ['5d', '7d', '10d', '15d']) {
-    const res = await fetchReadOnly(baseUrl, `/api/pulse/24h?window=${win}`, { apiKey });
+    const res = await get(`/api/pulse/24h?window=${win}`);
     const ev = evaluatePulsePayload(res.json, res.bytes, win);
     if (res.status !== 200 || !ev.pass) allWindowsOk = false;
     windowDetails.push(`${win}:HTTP${res.status}(n=${ev.sampleCount})`);
   }
   addCheck('GET /api/pulse/24h windows (5d/7d/10d/15d)', allWindowsOk, windowDetails.join(', '));
 
-  const creatorsRes = await fetchReadOnly(baseUrl, '/api/creators', { apiKey });
+  const creatorsRes = await get('/api/creators');
   const creatorsEval = evaluateCreatorsPayload(creatorsRes.json);
   addCheck(
     'GET /api/creators (Creator Hub & catalog pins)',
@@ -148,7 +173,7 @@ async function runLiveReadOnlyVerification(env = process.env) {
     `HTTP ${creatorsRes.status}, creators=${creatorsEval.competitorsCount}, pins=${creatorsEval.pinsTracked}, audience=${creatorsEval.audience}`
   );
 
-  const domainsRes = await fetchReadOnly(baseUrl, '/api/domains?limit=25', { apiKey });
+  const domainsRes = await get('/api/domains?limit=25');
   const domainsEval = evaluateDomainsPayload(domainsRes.json);
   addCheck(
     'GET /api/domains (Domain Radar 24h gain)',
@@ -157,7 +182,7 @@ async function runLiveReadOnlyVerification(env = process.env) {
   );
 
   // 3. /discover + /api/workspaces/settings + /api/newborn/launchpad (50/75/100)
-  const discoverPage = await fetchReadOnly(baseUrl, '/discover', { apiKey });
+  const discoverPage = await get('/discover');
   const discoverHtmlCheck = evaluateHtmlBudgetsAndSymbols({
     path: '/discover',
     html: discoverPage.text,
@@ -171,7 +196,7 @@ async function runLiveReadOnlyVerification(env = process.env) {
     `HTTP ${discoverPage.status}, ${discoverHtmlCheck.kib}, forbidden=${discoverHtmlCheck.foundForbidden.join(',') || 'none'}, missing=${discoverHtmlCheck.missingRequired.join(',') || 'none'}`
   );
 
-  const wsSettingsRes = await fetchReadOnly(baseUrl, '/api/workspaces/settings', { apiKey, workspaceId: 1 });
+  const wsSettingsRes = await get('/api/workspaces/settings', { workspaceId: 1 });
   const wsSettingsEval = evaluateWorkspaceSettingsPayload(wsSettingsRes.json);
   addCheck(
     'GET /api/workspaces/settings (SSOT defaults)',
@@ -182,7 +207,7 @@ async function runLiveReadOnlyVerification(env = process.env) {
   const launchpadDetails = [];
   let launchpadOk = true;
   for (const lim of [50, 75, 100]) {
-    const lp = await fetchReadOnly(baseUrl, `/api/newborn/launchpad?limit=${lim}`, { apiKey });
+    const lp = await get(`/api/newborn/launchpad?limit=${lim}`);
     const trendsCount = Array.isArray(lp.json?.trends)
       ? lp.json.trends.length
       : (Array.isArray(lp.json?.items) ? lp.json.items.length : 0);
@@ -191,40 +216,87 @@ async function runLiveReadOnlyVerification(env = process.env) {
   }
   addCheck('GET /api/newborn/launchpad (50/75/100 Trends)', launchpadOk, launchpadDetails.join(', '));
 
-  // 4. Dynamic WS1 folder discovery + strict folder/workspace isolation
-  const ws1FoldersRes = await fetchReadOnly(baseUrl, '/api/folders', { apiKey, workspaceId: 1 });
+  // 4. Dynamic WS1 campaign discovery + V5 /campaigns SSR + empty-DB-safe isolation checks
+  const ws1FoldersRes = await get('/api/folders', { workspaceId: 1 });
   const ws1FoldersList = Array.isArray(ws1FoldersRes.json?.folders)
     ? ws1FoldersRes.json.folders
-    : (Array.isArray(ws1FoldersRes.json) ? ws1FoldersRes.json : []);
-  const targetFolderId = Number(ws1FoldersList[0]?.id) > 0 ? Number(ws1FoldersList[0].id) : 5;
+    : (Array.isArray(ws1FoldersRes.json) ? ws1FoldersRes.json : null);
+  addCheck(
+    'GET /api/folders (WS1 campaigns list)',
+    ws1FoldersRes.status === 200 && ws1FoldersRes.json?.success !== false && Array.isArray(ws1FoldersList),
+    `HTTP ${ws1FoldersRes.status}, campaigns=${Array.isArray(ws1FoldersList) ? ws1FoldersList.length : -1}`
+  );
+  const targetFolderId = (Array.isArray(ws1FoldersList) && Number(ws1FoldersList[0]?.id) > 0)
+    ? Number(ws1FoldersList[0].id)
+    : null;
 
-  const folderNewbornPage = await fetchReadOnly(baseUrl, `/folders/${targetFolderId}/newborn`, { apiKey });
-  const folderNewbornCheck = evaluateHtmlBudgetsAndSymbols({
-    path: `/folders/${targetFolderId}/newborn`,
-    html: folderNewbornPage.text,
-    maxBytes: BYTE_BUDGETS.discoverHtmlMaxBytes,
-    forbiddenSymbols: DEAD_SYMBOLS.discover,
-    requiredSubstrings: ['Open in Discover']
+  const campaignsIndex = await get('/campaigns');
+  const campaignsIndexCheck = evaluateHtmlBudgetsAndSymbols({
+    path: '/campaigns',
+    html: campaignsIndex.text,
+    maxBytes: BYTE_BUDGETS.foldersHtmlMaxBytes,
+    forbiddenSymbols: DEAD_SYMBOLS.folders,
+    requiredSubstrings: ['Inherited from /settings']
   });
   addCheck(
-    `GET /folders/${targetFolderId}/newborn HTML (< 225 KiB & Open in Discover)`,
-    folderNewbornPage.status === 200 && folderNewbornCheck.pass,
-    `HTTP ${folderNewbornPage.status}, ${folderNewbornCheck.kib}, forbidden=${folderNewbornCheck.foundForbidden.join(',') || 'none'}, missing=${folderNewbornCheck.missingRequired.join(',') || 'none'}`
+    'GET /campaigns HTML (< 215 KiB & V5 /settings inheritance)',
+    campaignsIndex.status === 200 && campaignsIndexCheck.pass,
+    `HTTP ${campaignsIndex.status}, ${campaignsIndexCheck.kib}, forbidden=${campaignsIndexCheck.foundForbidden.join(',') || 'none'}, missing=${campaignsIndexCheck.missingRequired.join(',') || 'none'}`
   );
 
-  const candFolderWs1 = await fetchReadOnly(baseUrl, `/api/newborn/candidates?folder_id=${targetFolderId}&stage=discovered`, { apiKey, workspaceId: 1 });
-  const ws1Candidates = Array.isArray(candFolderWs1.json?.candidates) ? candFolderWs1.json.candidates : null;
-  const ws1FolderOwnershipOk = Array.isArray(ws1Candidates) && ws1Candidates.every((c) => (
-    Number(c?.workspace_id ?? 1) === 1 &&
-    (c?.folder_id === null || c?.folder_id === undefined || Number(c.folder_id) === targetFolderId)
-  ));
-  addCheck(
-    `GET /api/newborn/candidates?folder_id=${targetFolderId}&stage=discovered (WS1 scoped ownership)`,
-    candFolderWs1.status === 200 && ws1FolderOwnershipOk,
-    `HTTP ${candFolderWs1.status}, candidates=${ws1Candidates ? ws1Candidates.length : -1}, folder_id=${targetFolderId}`
-  );
+  if (targetFolderId !== null) {
+    const campaignDetail = await get(`/campaigns/${targetFolderId}`);
+    const campaignDetailCheck = evaluateHtmlBudgetsAndSymbols({
+      path: `/campaigns/${targetFolderId}`,
+      html: campaignDetail.text,
+      maxBytes: BYTE_BUDGETS.foldersHtmlMaxBytes,
+      forbiddenSymbols: DEAD_SYMBOLS.folders,
+      requiredSubstrings: ['Inherited from /settings']
+    });
+    addCheck(
+      `GET /campaigns/${targetFolderId} HTML (< 215 KiB & V5 /settings inheritance)`,
+      campaignDetail.status === 200 && campaignDetailCheck.pass,
+      `HTTP ${campaignDetail.status}, ${campaignDetailCheck.kib}, forbidden=${campaignDetailCheck.foundForbidden.join(',') || 'none'}, missing=${campaignDetailCheck.missingRequired.join(',') || 'none'}`
+    );
 
-  const candMalformed = await fetchReadOnly(baseUrl, '/api/newborn/candidates?folder_id=5.5', { apiKey, workspaceId: 1 });
+    const campaignDiscover = await get(`/campaigns/${targetFolderId}/discover`);
+    const campaignDiscoverCheck = evaluateHtmlBudgetsAndSymbols({
+      path: `/campaigns/${targetFolderId}/discover`,
+      html: campaignDiscover.text,
+      maxBytes: BYTE_BUDGETS.discoverHtmlMaxBytes,
+      forbiddenSymbols: DEAD_SYMBOLS.discover,
+      requiredSubstrings: ['Open in Discovery Studio']
+    });
+    addCheck(
+      `GET /campaigns/${targetFolderId}/discover HTML (< 225 KiB & Open in Discovery Studio)`,
+      campaignDiscover.status === 200 && campaignDiscoverCheck.pass,
+      `HTTP ${campaignDiscover.status}, ${campaignDiscoverCheck.kib}, forbidden=${campaignDiscoverCheck.foundForbidden.join(',') || 'none'}, missing=${campaignDiscoverCheck.missingRequired.join(',') || 'none'}`
+    );
+
+    const candFolderWs1 = await get(`/api/newborn/candidates?folder_id=${targetFolderId}&stage=discovered`, { workspaceId: 1 });
+    const ws1Candidates = Array.isArray(candFolderWs1.json?.candidates) ? candFolderWs1.json.candidates : null;
+    const ws1FolderOwnershipOk = Array.isArray(ws1Candidates) && ws1Candidates.every((c) => (
+      Number(c?.workspace_id ?? 1) === 1 &&
+      (c?.folder_id === null || c?.folder_id === undefined || Number(c.folder_id) === targetFolderId)
+    ));
+    addCheck(
+      `GET /api/newborn/candidates?folder_id=${targetFolderId}&stage=discovered (WS1 scoped ownership)`,
+      candFolderWs1.status === 200 && ws1FolderOwnershipOk,
+      `HTTP ${candFolderWs1.status}, candidates=${ws1Candidates ? ws1Candidates.length : -1}, folder_id=${targetFolderId}`
+    );
+  } else {
+    const candWs1 = await get('/api/newborn/candidates?stage=discovered', { workspaceId: 1 });
+    const ws1Candidates = Array.isArray(candWs1.json?.candidates) ? candWs1.json.candidates : null;
+    const ws1OwnershipOk = Array.isArray(ws1Candidates)
+      && ws1Candidates.every((c) => Number(c?.workspace_id ?? 1) === 1);
+    addCheck(
+      'GET /api/newborn/candidates?stage=discovered (Empty Fresh DB WS1)',
+      candWs1.status === 200 && ws1OwnershipOk,
+      `HTTP ${candWs1.status}, candidates=${ws1Candidates ? ws1Candidates.length : -1} (0 campaigns; :id detail probes skipped cleanly)`
+    );
+  }
+
+  const candMalformed = await get('/api/newborn/candidates?folder_id=5.5', { workspaceId: 1 });
   addCheck(
     'GET /api/newborn/candidates?folder_id=5.5 (Malformed -> 400)',
     candMalformed.status === 400,
@@ -232,20 +304,22 @@ async function runLiveReadOnlyVerification(env = process.env) {
   );
 
   // Discover real workspaces (Read-Only) so cross-workspace checks target an existing non-default workspace ID
-  const workspacesRes = await fetchReadOnly(baseUrl, '/api/workspaces', { apiKey, workspaceId: 1 });
+  const workspacesRes = await get('/api/workspaces', { workspaceId: 1 });
   const wsList = Array.isArray(workspacesRes.json?.workspaces) ? workspacesRes.json.workspaces : [];
   const wsIds = wsList.map((w) => Number(w?.id)).filter((n) => Number.isInteger(n) && n > 0);
   const altWsId = selectSecondaryWorkspaceId(workspacesRes.json);
 
   if (altWsId) {
-    const candCrossWs = await fetchReadOnly(baseUrl, `/api/newborn/candidates?folder_id=${targetFolderId}`, { apiKey, workspaceId: altWsId });
-    addCheck(
-      `GET /api/newborn/candidates?folder_id=${targetFolderId} in WS${altWsId} (Cross-WS -> 404)`,
-      candCrossWs.status === 404,
-      `HTTP ${candCrossWs.status} (expected 404, workspaces=[${wsIds.join(',')}])`
-    );
+    if (targetFolderId !== null) {
+      const candCrossWs = await get(`/api/newborn/candidates?folder_id=${targetFolderId}`, { workspaceId: altWsId });
+      addCheck(
+        `GET /api/newborn/candidates?folder_id=${targetFolderId} in WS${altWsId} (Cross-WS -> 404)`,
+        candCrossWs.status === 404,
+        `HTTP ${candCrossWs.status} (expected 404, workspaces=[${wsIds.join(',')}])`
+      );
+    }
 
-    const candNullAltWs = await fetchReadOnly(baseUrl, '/api/newborn/candidates', { apiKey, workspaceId: altWsId });
+    const candNullAltWs = await get('/api/newborn/candidates', { workspaceId: altWsId });
     const altNullCount = Array.isArray(candNullAltWs.json?.candidates) ? candNullAltWs.json.candidates.length : -1;
     const altIsolatedOk = candNullAltWs.status === 200
       && altNullCount >= 0
@@ -256,7 +330,7 @@ async function runLiveReadOnlyVerification(env = process.env) {
       `HTTP ${candNullAltWs.status}, candidates=${altNullCount} (ws=${altWsId})`
     );
   } else {
-    const staleFallbackRes = await fetchReadOnly(baseUrl, '/api/workspaces/settings', { apiKey, workspaceId: 999999 });
+    const staleFallbackRes = await get('/api/workspaces/settings', { workspaceId: 999999 });
     const resolvedWs = Number(staleFallbackRes.json?.workspace_id || 0);
     addCheck(
       'Cross-Workspace Isolation & Stale-ID Fallback (Single-WS DB)',
@@ -265,42 +339,30 @@ async function runLiveReadOnlyVerification(env = process.env) {
     );
   }
 
-  // 5. /folders & /folders/:id (Room 5) byte budget + dead code removal
-  for (const folderRoute of ['/folders', `/folders/${targetFolderId}`]) {
-    const fp = await fetchReadOnly(baseUrl, folderRoute, { apiKey });
-    const fCheck = evaluateHtmlBudgetsAndSymbols({
-      path: folderRoute,
-      html: fp.text,
-      maxBytes: BYTE_BUDGETS.foldersHtmlMaxBytes,
-      forbiddenSymbols: DEAD_SYMBOLS.folders,
-      requiredSubstrings: ['Inherited from Workspace']
-    });
-    addCheck(
-      `GET ${folderRoute} HTML (< 215 KiB & zero dead modal)`,
-      fp.status === 200 && fCheck.pass,
-      `HTTP ${fp.status}, ${fCheck.kib}, forbidden=${fCheck.foundForbidden.join(',') || 'none'}, missing=${fCheck.missingRequired.join(',') || 'none'}`
-    );
-  }
-
-  // 6. /creators 302 redirect, /watchlist, /settings (Zone A write-only)
-  const creatorsRedirect = await fetchReadOnly(baseUrl, '/creators', { apiKey, redirect: 'manual' });
-  const redirectOk = creatorsRedirect.status === 302 && creatorsRedirect.location.includes('/watchlist?tab=creators');
+  // 5. V5 /creators Creator Hub HTML (200 OK), /watchlist, /settings (Zone A write-only)
+  const creatorsPage = await get('/creators', { redirect: 'manual' });
+  const creatorsHtmlCheck = evaluateHtmlBudgetsAndSymbols({
+    path: '/creators',
+    html: creatorsPage.text,
+    maxBytes: 300 * 1024,
+    requiredSubstrings: ['Creators Radar', 'All Creators', '24h Surges', 'Watchlisted']
+  });
   addCheck(
-    'GET /creators (302 -> /watchlist?tab=creators)',
-    redirectOk,
-    `HTTP ${creatorsRedirect.status}, location=${creatorsRedirect.location || 'none'}`
+    'GET /creators HTML (V5 Creator Hub 200 OK)',
+    creatorsPage.status === 200 && creatorsHtmlCheck.pass,
+    `HTTP ${creatorsPage.status}, ${creatorsHtmlCheck.kib}, missing=${creatorsHtmlCheck.missingRequired.join(',') || 'none'}`
   );
 
-  const watchlistPage = await fetchReadOnly(baseUrl, '/watchlist', { apiKey });
-  const watchlistApi = await fetchReadOnly(baseUrl, '/api/watchlist', { apiKey, workspaceId: 1 });
+  const watchlistPage = await get('/watchlist');
+  const watchlistApi = await get('/api/watchlist', { workspaceId: 1 });
   addCheck(
     'GET /watchlist & /api/watchlist',
     watchlistPage.status === 200 && watchlistApi.status === 200 && Boolean(watchlistApi.json?.success),
     `HTML HTTP ${watchlistPage.status} (${formatKiB(watchlistPage.bytes)}), API HTTP ${watchlistApi.status}, items=${Array.isArray(watchlistApi.json?.items) ? watchlistApi.json.items.length : 'n/a'}`
   );
 
-  const settingsPage = await fetchReadOnly(baseUrl, '/settings', { apiKey });
-  const cookieApi = await fetchReadOnly(baseUrl, '/api/workspaces/cookie', { apiKey, workspaceId: 1 });
+  const settingsPage = await get('/settings');
+  const cookieApi = await get('/api/workspaces/cookie', { workspaceId: 1 });
   const cookieEval = evaluateCookieWriteOnlyPayload(cookieApi.json);
   addCheck(
     'GET /settings & /api/workspaces/cookie (Zone A Write-Only)',
@@ -308,7 +370,7 @@ async function runLiveReadOnlyVerification(env = process.env) {
     `HTML HTTP ${settingsPage.status}, API HTTP ${cookieApi.status}, has_cookie=${cookieEval.hasCookie}, preview=${cookieEval.preview || '""'}, leaked=${cookieEval.leakedSecret}`
   );
 
-  // 7. Optional InstaBox VM Read-Only Checks
+  // 6. Optional InstaBox VM Read-Only Checks
   await runInstaboxReadOnlyChecks({
     instaboxKey,
     machineId,

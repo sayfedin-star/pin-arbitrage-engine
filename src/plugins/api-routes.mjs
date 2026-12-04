@@ -207,7 +207,13 @@ export async function apiRoutesPlugin(app, options = {}) {
     if (body?.event !== undefined && body?.event !== null && typeof body.event !== 'string') {
       return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'event must be a string.' }, 400, -1);
     }
-    const isGlobal = body?.scope === 'global';
+    const normalizedScope = typeof body?.scope === 'string' ? body.scope.trim().toLowerCase() : '';
+    const hasExplicitWorkspace = Boolean(
+      request.headers?.['x-workspace-id']
+      || /(?:^|;\s*)pae_workspace_id=\d+/i.test(String(request.headers?.cookie || ''))
+      || searchParams?.has?.('workspace_id')
+      || (body?.workspace_id !== undefined && body?.workspace_id !== null && String(body.workspace_id).trim() !== '')
+    );
     const rawFid = body?.folder_id ?? body?.folderId ?? searchParams?.get('folder_id') ?? null;
     let folderId = null;
     if (rawFid !== null && rawFid !== undefined && rawFid !== '') {
@@ -216,12 +222,20 @@ export async function apiRoutesPlugin(app, options = {}) {
         return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer folder_id is required.' }, 400, -1);
       }
     }
+    const isGlobal = (
+      normalizedScope === 'global'
+      || normalizedScope === 'all'
+      || normalizedScope === 'all_folders'
+      || normalizedScope === 'newborn'
+      || (!hasExplicitWorkspace && !folderId && normalizedScope !== 'workspace')
+    );
     invalidateFolderCache(isGlobal ? null : folderId, isGlobal ? null : workspaceId);
     await invalidateEdgeCache(isGlobal ? undefined : `ws:${workspaceId}:`);
     await invalidateGlobalPulseCache(isGlobal ? null : workspaceId, isGlobal ? null : folderId).catch(() => {});
     return jsonResponse({
       success: true,
       invalidated: true,
+      invalidated_all_workspaces: isGlobal,
       epoch: String(Date.now()),
       scope: body?.scope || 'all',
       workspace_id: workspaceId,

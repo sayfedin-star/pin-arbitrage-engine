@@ -67,7 +67,7 @@ export async function loadWatchlistCreatorContext(targetSql, { workspaceId = nul
         COALESCE(ws.watchlist_sweep_interval_days, 7)::int AS watchlist_sweep_interval_days,
         (
           ww.sweep_mode = 'full_sweep'
-          AND COALESCE(ww.is_paused, FALSE) = FALSE
+          AND ww.is_paused = FALSE
           AND (ww.last_swept_at IS NULL OR NOW() >= ww.next_sweep_at)
         ) AS is_full_sweep_due
       FROM public.workspace_watchlist ww
@@ -187,7 +187,7 @@ export async function stampWatchlistCreatorSweep(targetSql, { username, workspac
       WHERE ww.entity_type = 'creator'
         AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = ${cleanUser}
         AND ww.sweep_mode = 'full_sweep'
-        AND COALESCE(ww.is_paused, FALSE) = FALSE
+        AND ww.is_paused = FALSE
         AND (ww.last_swept_at IS NULL OR NOW() >= ww.next_sweep_at)
         AND (${cleanWid}::int IS NULL OR ww.workspace_id = ${cleanWid})
     )

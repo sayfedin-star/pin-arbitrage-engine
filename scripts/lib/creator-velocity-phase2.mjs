@@ -52,6 +52,7 @@ export async function fetchTrackedCreatorPinsForWorker(
     workerIndex = 0,
     workerTotal = 20,
     workspaceId = null,
+    folderId = null,
     limit = 250,
     forceRefresh = false,
     pidgetsDedupMinutes = PHASE2_PIDGETS_DEDUP_MINUTES,
@@ -59,6 +60,7 @@ export async function fetchTrackedCreatorPinsForWorker(
   } = {}
 ) {
   const cleanWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : null;
+  const cleanFid = Number.isInteger(Number(folderId)) && Number(folderId) > 0 ? Number(folderId) : null;
   const maxLimit = Math.max(1, Math.min(2000, Number(limit) || 250));
   const phase2FreshnessClause = buildCreatorPhase2FreshnessClause(targetSql, {
     forceRefresh,
@@ -100,6 +102,7 @@ export async function fetchTrackedCreatorPinsForWorker(
         AND cp.is_active = TRUE
         AND ${shardModSql(targetSql, 'wctp.pin_id', workerIndex, workerTotal)}
         AND (${cleanWid}::int IS NULL OR wctp.workspace_id = ${cleanWid})
+        AND (${cleanFid}::int IS NULL OR EXISTS (SELECT 1 FROM public.folder_competitor_items fci WHERE fci.competitor_id = wctp.competitor_id AND fci.folder_id = ${cleanFid}))
         AND NOT EXISTS (
           SELECT 1
           FROM public.workspace_watchlist ww
@@ -128,6 +131,7 @@ export async function runPhase2TrackedPinsHydration(
     workerIndex = 0,
     workerTotal = 20,
     workspaceId = null,
+    folderId = null,
     limit = 250,
     pidgetsDedupMinutes = PHASE2_PIDGETS_DEDUP_MINUTES,
     deepFreshnessHours = 18,
@@ -146,7 +150,7 @@ export async function runPhase2TrackedPinsHydration(
   const resolvedForceRefresh = resolveCreatorForceRefresh({ forceRefresh });
 
   const myTrackedSlice = await fetchTrackedCreatorPinsForWorker(targetSql, {
-    workerIndex, workerTotal, workspaceId, limit, forceRefresh: resolvedForceRefresh, pidgetsDedupMinutes, deepFreshnessHours
+    workerIndex, workerTotal, workspaceId, folderId, limit, forceRefresh: resolvedForceRefresh, pidgetsDedupMinutes, deepFreshnessHours
   });
 
   console.log(

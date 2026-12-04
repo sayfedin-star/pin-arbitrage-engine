@@ -13,9 +13,11 @@ export function getDashboardClientUrlsBoardsMembers() {
           this.isLoadingTopUrls = true;
           try {
             const handle = this.cleanHandle(this.activeCreator.username);
-            const compId = this.activeCreator.id || handle;
+            const numericId = this.getNumericCreatorId(this.activeCreator);
+            if (!numericId && !handle) return;
             const p = new URLSearchParams();
-            p.set('id', compId);
+            if (numericId) p.set('id', String(numericId));
+            if (handle) p.set('username', handle);
             if (this.creatorTopUrlSearch) p.set('search', this.creatorTopUrlSearch.trim());
             if (this.creatorTopUrlSort) p.set('sort', this.creatorTopUrlSort);
             p.set('page', this.creatorTopUrlsPage || 1);
@@ -54,9 +56,11 @@ export function getDashboardClientUrlsBoardsMembers() {
           this.isLoadingUrlPins = true;
           try {
             const handle = this.cleanHandle(this.activeCreator.username);
-            const compId = this.activeCreator.id || handle;
+            const numericId = this.getNumericCreatorId(this.activeCreator);
+            if (!numericId && !handle) return;
             const p = new URLSearchParams();
-            p.set('id', compId);
+            if (numericId) p.set('id', String(numericId));
+            if (handle) p.set('username', handle);
             p.set('slug', item.clean_slug);
             if (item.domain) p.set('domain', item.domain);
             p.set('limit', 30);
@@ -79,10 +83,10 @@ export function getDashboardClientUrlsBoardsMembers() {
         async fetchCreatorBoards(creator = this.activeCreator, force = false) {
           if (!creator) return;
           const cleanUser = this.cleanHandle(creator.username);
-          const targetId = creator.id || cleanUser;
-          if (!targetId) return;
+          const numericId = this.getNumericCreatorId(creator);
+          if (!numericId && !cleanUser) return;
           const sort = this.creatorBoardSort || 'pins_desc';
-          const cacheKey = String(targetId) + ':' + cleanUser.toLowerCase() + ':' + sort;
+          const cacheKey = String(numericId || cleanUser.toLowerCase()) + ':' + cleanUser.toLowerCase() + ':' + sort;
           if (!force && this._clientCache?.boards?.has(cacheKey)) {
             this.activeCreatorBoards = this._clientCache.boards.get(cacheKey) || [];
             return;
@@ -91,7 +95,7 @@ export function getDashboardClientUrlsBoardsMembers() {
           this.isLoadingBoards = true;
           try {
             const p = new URLSearchParams();
-            p.set('competitor_id', targetId);
+            if (numericId) p.set('competitor_id', String(numericId));
             if (cleanUser) p.set('username', cleanUser);
             p.set('sort', sort);
             const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/creators/boards?' + p.toString()), signal ? { signal } : {});
@@ -126,12 +130,17 @@ export function getDashboardClientUrlsBoardsMembers() {
           const target = competitor || this.activeCreator;
           if (!target || this.isSyncingBoards) return;
           const cleanUser = this.cleanHandle(target.username);
+          const numericId = this.getNumericCreatorId(target);
+          if (!numericId && !cleanUser) return;
           this.isSyncingBoards = true;
           try {
             const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/creators/sync-boards'), {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ competitor_id: target.id, username: cleanUser })
+              body: JSON.stringify({
+                ...(numericId ? { competitor_id: numericId } : {}),
+                ...(cleanUser ? { username: cleanUser } : {})
+              })
             });
             const data = await res.json().catch(() => ({}));
             const ok = this._handleFleetResponse(res, data, 'Board sync for @' + cleanUser);
@@ -219,9 +228,9 @@ export function getDashboardClientUrlsBoardsMembers() {
             : { signal: undefined, isCurrent: () => true };
 
           try {
-            const compId = targetCreator ? (targetCreator.id || cleanUser) : '';
+            const numericId = this.getNumericCreatorId(targetCreator);
             const p = new URLSearchParams();
-            if (compId) p.set('id', compId);
+            if (numericId) p.set('id', String(numericId));
             if (cleanUser) p.set('username', cleanUser);
             p.set('board', boardName);
             p.set('limit', 1000);

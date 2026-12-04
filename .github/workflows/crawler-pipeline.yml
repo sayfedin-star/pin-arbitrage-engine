@@ -187,6 +187,7 @@ jobs:
           COOKIE_ENCRYPTION_KEY: ${{ secrets.COOKIE_ENCRYPTION_KEY }}
           COOKIE_ENCRYPTION_KEY_PREV: ${{ secrets.COOKIE_ENCRYPTION_KEY_PREV }}
           WORKSPACE_ID: ${{ matrix.workspace_id || inputs.workspace_id || 'all' }}
+          FOLDER_ID: ${{ matrix.folder_id || inputs.folder_id || '' }}
           MODE: ${{ matrix.mode }}
           TARGET_ACCOUNT: ${{ matrix.target_account || '' }}
           ACCOUNT_ID: ${{ matrix.account_id }}
@@ -255,7 +256,6 @@ jobs:
           MODE: ${{ needs.dispatch.outputs.mode }}
           TARGET_ACCOUNT: ${{ inputs.target_account }}
           STAGE1_RESULT: ${{ needs.crawl-fleet.result }}
-          SKIP_MV_REFRESH: 'true'
         run: node scripts/creator-fleet.mjs --stage=consolidate
 
       - name: 5. Recompute Domain Intelligence Rollup

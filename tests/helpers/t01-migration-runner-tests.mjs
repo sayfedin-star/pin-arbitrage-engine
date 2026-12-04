@@ -224,11 +224,15 @@ export async function runMigrationCliAndBaselineTests() {
     assert.equal(text.includes(retiredObj), false, `001_clean_schema.sql must contain zero references to retired object '${retiredObj}'`);
   }
 
+  // 001_clean_schema.sql --force guard: zero unconditional DROP CONSTRAINT / DROP INDEX
+  assert.equal(/\bDROP\s+CONSTRAINT\s+IF\s+EXISTS\b/i.test(text), false, '001_clean_schema.sql must guard constraints with IF NOT EXISTS instead of unconditional DROP CONSTRAINT');
+  assert.equal(/\bDROP\s+INDEX\s+IF\s+EXISTS\b/i.test(text), false, '001_clean_schema.sql must use CREATE INDEX IF NOT EXISTS without unconditional DROP INDEX');
+
   const valRes = validateMigrationContent(baseline, text);
   assert.equal(valRes.valid, true);
   assert.equal(valRes.skippedStrict, false, '001_clean_schema.sql must undergo strict >= 001 validation');
 
-  // 001_clean_schema.sql runs transactionally in applyMigration mock including Phase 4A retirement cleanup
+  // 001_clean_schema.sql runs transactionally in applyMigration mock including atomic V4 clean-slate purge DO $$ block
   const txStmts = [];
   let enteredTx = false;
   const mockTxSql = Object.assign(async () => [], {
@@ -242,14 +246,66 @@ export async function runMigrationCliAndBaselineTests() {
   assert.equal((await applyMigration(mockTxSql, baseline)).success, true);
   assert.equal(enteredTx, true);
   assert.ok(txStmts.length > 0, '001_clean_schema.sql must execute DDL statements inside tx');
-  assert.ok(
-    txStmts.some((s) => /DROP TABLE IF EXISTS public\.app_settings/i.test(s)),
-    'applyMigration for 001_clean_schema.sql must execute idempotent retirement table drop'
-  );
-  assert.ok(
-    txStmts.some((s) => /DROP FUNCTION IF EXISTS public\.pa_topic_clusters_page/i.test(s)),
-    'applyMigration for 001_clean_schema.sql must execute idempotent retirement function drop'
-  );
+  const purgeStmt = txStmts[0] || '';
+  assert.match(purgeStmt, /pg_matviews/i, 'Atomic clean-slate purge must inspect pg_matviews');
+  assert.match(purgeStmt, /pg_views/i, 'Atomic clean-slate purge must inspect pg_views');
+  assert.match(purgeStmt, /pg_tables/i, 'Atomic clean-slate purge must inspect pg_tables');
+  assert.match(purgeStmt, /pg_proc/i, 'Atomic clean-slate purge must inspect pg_proc');
+  assert.match(purgeStmt, /deptype\s*=\s*'e'/i, 'Atomic clean-slate purge must exclude extension-owned objects');
+  assert.match(purgeStmt, /DROP MATERIALIZED VIEW IF EXISTS/i, 'Atomic clean-slate purge must drop legacy materialized views');
+  assert.match(purgeStmt, /DROP VIEW IF EXISTS/i, 'Atomic clean-slate purge must drop legacy views');
+  assert.match(purgeStmt, /DROP TABLE IF EXISTS/i, 'Atomic clean-slate purge must drop legacy tables');
+  assert.match(purgeStmt, /DROP FUNCTION IF EXISTS/i, 'Atomic clean-slate purge must drop legacy functions');
+
+  // Case 1 (Already on V5: sole row 001/clean_schema) -> fast 0ms idempotent skip
+  const makeCaseSql = (appliedRows) => {
+    const ddlExecuted = [];
+    const insertedRows = [];
+    const c = async (strings, ...values) => {
+      const q = buildQueryText(strings);
+      if (q.includes('FROM schema_migrations')) return appliedRows;
+      if (q.includes('INSERT INTO schema_migrations')) insertedRows.push(values);
+      return [];
+    };
+    c.unsafe = async (s) => { ddlExecuted.push(s); return []; };
+    c.begin = async (cb) => {
+      const tx = async (strings, ...values) => {
+        const q = buildQueryText(strings);
+        if (q.includes('INSERT INTO schema_migrations')) insertedRows.push(values);
+        return [];
+      };
+      tx.unsafe = async (s) => { ddlExecuted.push(s); return []; };
+      await cb(tx);
+    };
+    return { c, ddlExecuted, insertedRows };
+  };
+
+  const case1 = makeCaseSql([{ version: '001', name: 'clean_schema', checksum: baseline.checksum }]);
+  const case1Res = await runMigrations({ sqlClient: case1.c });
+  assert.equal(case1Res.applied, 0, 'Case 1 (V5 already applied) must apply 0');
+  assert.equal(case1Res.skipped, 1, 'Case 1 (V5 already applied) must skip 1');
+  assert.equal(case1.ddlExecuted.length, 0, 'Case 1 (V5 already applied) must execute 0 DDL');
+
+  // Case 2 (Legacy V4 detected: 001/baseline_schema + 029) -> triggers atomic V4 purge + rebuild
+  const case2 = makeCaseSql([
+    { version: '001', name: 'baseline_schema', checksum: 'legacy001' },
+    { version: '029', name: 'legacy_v4_final', checksum: 'legacy029' }
+  ]);
+  const case2Res = await runMigrations({ sqlClient: case2.c });
+  assert.equal(case2Res.applied, 1, 'Case 2 (legacy V4) must NOT skip and must apply 001_clean_schema.sql');
+  assert.equal(case2Res.skipped, 0);
+  assert.match(case2.ddlExecuted[0] || '', /DROP TABLE IF EXISTS/i, 'Case 2 must run atomic V4 purge first');
+  assert.equal(case2.insertedRows.length, 1);
+  assert.equal(case2.insertedRows[0][0], '001');
+  assert.equal(case2.insertedRows[0][1], 'clean_schema');
+
+  // Case 3 (Brand-new empty DB) -> executes 001_clean_schema.sql and records 001/clean_schema
+  const case3 = makeCaseSql([]);
+  const case3Res = await runMigrations({ sqlClient: case3.c });
+  assert.equal(case3Res.applied, 1, 'Case 3 (empty DB) must apply 001_clean_schema.sql');
+  assert.equal(case3.insertedRows.length, 1);
+  assert.equal(case3.insertedRows[0][0], '001');
+  assert.equal(case3.insertedRows[0][1], 'clean_schema');
 
   // Test non-transactional CONCURRENTLY execution via a temp synthetic .sql file in tmpDir
   const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'pae-conc-nontx-'));

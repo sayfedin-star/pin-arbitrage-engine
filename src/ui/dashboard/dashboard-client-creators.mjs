@@ -150,8 +150,9 @@ export function getDashboardClientCreatorsMembers() {
           if (!competitorId || !folderId) return;
           const fid = String(folderId);
           const rawId = String(competitorId).trim();
-          const isNumeric = /^\\d+$/.test(rawId);
-          const cid = isNumeric ? Number(rawId) : rawId;
+          const numericId = this.getNumericCreatorId(rawId);
+          const isNumeric = numericId !== null;
+          const cid = isNumeric ? numericId : rawId;
           const cleanUser = isNumeric ? null : this.cleanHandle(rawId.replace(/^serp_/, ''));
           const isAlreadyIn = this.isCreatorInFolder(cid, fid) || (cleanUser && this.isCreatorInFolder(cleanUser, fid));
           const url = isAlreadyIn
@@ -189,7 +190,8 @@ export function getDashboardClientCreatorsMembers() {
           if (!cleanUser) return;
           this.isSyncingActiveCreator = true;
           try {
-            const payload = this.activeCreator.id ? { id: this.activeCreator.id, username: cleanUser } : { username: cleanUser };
+            const numericId = this.getNumericCreatorId(this.activeCreator);
+            const payload = numericId ? { id: numericId, username: cleanUser } : { username: cleanUser };
             const res = await (window.safeApiFetch || window.apiFetch || fetch)(this.getApiUrl('/api/creators/full-sweep'), {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
@@ -214,8 +216,8 @@ export function getDashboardClientCreatorsMembers() {
           const key = this.getCreatorSelectionKey(target);
           const compObj = isObj ? target : (this.competitors || []).find(c => this.getCreatorSelectionKey(c) === key) || null;
           const rawId = compObj ? (compObj.competitor_id ?? compObj.id) : target;
-          const isNumeric = /^\\d+$/.test(String(rawId ?? '').trim());
-          const numericId = isNumeric ? Number(rawId) : null;
+          const numericId = this.getNumericCreatorId(rawId);
+          const isNumeric = numericId !== null;
           const cleanUsername = this.cleanHandle(compObj?.username || (!isNumeric ? key : '')).replace(/^serp_/, '').toLowerCase();
 
           if (this.scopedFolderId) {

@@ -313,6 +313,16 @@ export function getKeywordsClientStateMembers() {
             }
           } catch (_) {}
 
+          try {
+            if (typeof window !== 'undefined' && window.location && window.location.search) {
+              const qp = new URLSearchParams(window.location.search);
+              const qSearch = (qp.get('search') || '').trim();
+              if (qSearch) {
+                this.dashboardSearch = qSearch;
+              }
+            }
+          } catch (_) {}
+
           this.fetchSettings();
           this.fetchFolders();
           this.fetchKeywords(false);

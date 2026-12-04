@@ -22,20 +22,7 @@ export function getLoginPageHtml({ nextPath = '/' } = {}) {
 <head>
 ${renderSharedDocumentHead({
   title: 'Sign In — Pin Arbitrage Engine',
-  referrerPolicy: 'no-referrer',
-  tailwindScriptHtml: `  <script>
-    tailwind.config = {
-      darkMode: 'class',
-      theme: {
-        extend: {
-          fontFamily: {
-            sans: ['Geist', 'system-ui', 'sans-serif'],
-            mono: ['JetBrains Mono', 'monospace']
-          }
-        }
-      }
-    };
-  </script>`
+  referrerPolicy: 'no-referrer'
 })}
 </head>
 <body class="bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 font-sans antialiased min-h-screen transition-colors duration-200 motion-reduce:transition-none">

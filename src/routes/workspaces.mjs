@@ -87,13 +87,14 @@ async function defaultLivePinterestCookieProbe(rawCookie) {
 
 async function persistCookieProbeHealth(sql, workspaceId, cookieHealth, cookieLastError) {
   const fallbackIso = new Date().toISOString();
+  const safeErr = cookieLastError == null ? null : String(cookieLastError).slice(0, 128);
   if (!sql || typeof sql !== 'function') return fallbackIso;
   const updated = await sql`
     UPDATE workspace_settings
     SET
       cookie_health = ${cookieHealth},
       cookie_checked_at = NOW(),
-      cookie_last_error = ${cookieLastError},
+      cookie_last_error = ${safeErr},
       updated_at = NOW()
     WHERE workspace_id = ${workspaceId}
     RETURNING cookie_checked_at;
@@ -104,7 +105,7 @@ async function persistCookieProbeHealth(sql, workspaceId, cookieHealth, cookieLa
       INSERT INTO workspace_settings (
         workspace_id, cookie_health, cookie_checked_at, cookie_last_error, updated_at
       )
-      VALUES (${workspaceId}, ${cookieHealth}, NOW(), ${cookieLastError}, NOW())
+      VALUES (${workspaceId}, ${cookieHealth}, NOW(), ${safeErr}, NOW())
       ON CONFLICT (workspace_id) DO UPDATE SET
         cookie_health = EXCLUDED.cookie_health,
         cookie_checked_at = EXCLUDED.cookie_checked_at,
@@ -404,7 +405,7 @@ export async function workspacesRoutesPlugin(app) {
     const cookieHealth = isValid ? 'valid' : 'expired';
     const cookieLastError = isValid
       ? null
-      : redactSecrets(String(probeRes?.error || 'SESSION_EXPIRED')).slice(0, 240);
+      : redactSecrets(String(probeRes?.error || 'SESSION_EXPIRED')).slice(0, 128);
     const checkedAt = await persistCookieProbeHealth(sql, workspaceId, cookieHealth, cookieLastError);
     await invalidateEdgeCache(`ws:${workspaceId}:`);
 

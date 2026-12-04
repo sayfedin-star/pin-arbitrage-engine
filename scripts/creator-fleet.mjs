@@ -124,12 +124,14 @@ export async function runCreatorFleetDispatch({
   let matrixTasks = [];
   let summaryDetails = {};
 
+  let folderId = null;
   const rawFolderId = String(env.FOLDER_ID || '').trim();
   if (rawFolderId) {
     const fid = Number(rawFolderId);
     if (!Number.isInteger(fid) || fid <= 0) {
       throw new RangeError(`Invalid FOLDER_ID "${rawFolderId}": must be a positive integer.`);
     }
+    folderId = fid;
     console.log(`[Config] Folder Scope:      ID ${fid}`);
     const [folderRow] = workspaceId !== null
       ? await sql`SELECT id, name, metadata FROM keyword_folders WHERE id = ${fid} AND COALESCE(workspace_id, 1) = ${workspaceId} LIMIT 1;`
@@ -152,11 +154,15 @@ export async function runCreatorFleetDispatch({
 
   if (isSweepAll) {
     mode = 'creator_sweep';
-    console.log('\n[*] Mode Selected: MODE A (Scheduled Sweep across All Active Creators)');
+    console.log(
+      folderId !== null
+        ? `\n[*] Mode Selected: MODE A (Campaign-Scoped Creator Sweep for Folder #${folderId})`
+        : '\n[*] Mode Selected: MODE A (Scheduled Sweep across All Active Creators)'
+    );
 
     const [activeProfiles, counts] = await Promise.all([
-      queryActiveCreatorsForDispatch(sql, { workspaceId }),
-      queryDispatchTelemetryCounts(sql, { workspaceId })
+      queryActiveCreatorsForDispatch(sql, { workspaceId, folderId }),
+      queryDispatchTelemetryCounts(sql, { workspaceId, folderId })
     ]);
     telemetryCounts = counts;
 
@@ -206,6 +212,7 @@ export async function runCreatorFleetDispatch({
           crawl_mode: crawlMode,
           personal_boards_only: personalBoardsOnly,
           target_boards: ciRedact ? '' : targetBoards,
+          folder_id: folderId !== null ? String(folderId) : '',
           workspace_id: workspaceId !== null ? String(workspaceId) : 'all'
         };
       });
@@ -264,6 +271,7 @@ export async function runCreatorFleetDispatch({
         crawl_mode: crawlMode,
         personal_boards_only: personalBoardsOnly,
         target_boards: ciRedact ? '' : targetBoards,
+        folder_id: folderId !== null ? String(folderId) : '',
         workspace_id: workspaceId !== null ? String(workspaceId) : 'all'
       };
     });
