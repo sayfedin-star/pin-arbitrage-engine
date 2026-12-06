@@ -133,7 +133,7 @@ export async function crawlSeed(sql, seed, {
   const maxPages = resolveSeedCrawlMaxPages(seed, process.env.MAX_PAGES);
 
   const seedWorkspaceId = Number(seed?.workspace_id) > 0 ? Number(seed.workspace_id) : 1;
-  const resolvedCookieInfo = await resolveNewbornRawCookie(sql, process.env, { workspaceId: seedWorkspaceId }).catch(() => ({ rawCookie: '', source: '' }));
+  const resolvedCookieInfo = await resolveNewbornRawCookie(sql, process.env, { workspaceId: seedWorkspaceId });
   let seedAuthState = authState;
   if (!seedAuthState && authStateByWorkspace instanceof Map) {
     seedAuthState = authStateByWorkspace.get(seedWorkspaceId) || null;

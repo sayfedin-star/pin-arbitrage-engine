@@ -383,7 +383,7 @@ export async function updateNewbornCandidateStage(sql, pinIds, nextStage, { work
     return rows || [];
   });
 
-  await invalidateEdgeCache(`ws:${wid}:newborn`, 'newborn');
+  await invalidateEdgeCache(`ws:${wid}:newborn`);
   return {
     updated: Array.isArray(updated) ? updated.length : 0,
     pin_ids: (updated || []).map((r) => r.pin_id),
@@ -407,7 +407,7 @@ export async function deleteNewbornCandidate(sql, pinIds, { workspaceId = 1 } = 
       AND pin_id = ANY(${cleanIds}::text[])
     RETURNING pin_id;
   `;
-  await invalidateEdgeCache(`ws:${wid}:newborn`, 'newborn');
+  await invalidateEdgeCache(`ws:${wid}:newborn`);
   return { deleted: Array.isArray(res) ? res.length : 0 };
 }
 

@@ -166,7 +166,7 @@ export async function pinterestFetch(url, options = {}) {
 
   // Non-mutating fast pre-check before entering AIMD concurrency queue
   if (activeBreaker && typeof activeBreaker.isOpen === 'function' && activeBreaker.isOpen()) {
-    throw new CircuitBreakerOpenError();
+    throw new CircuitBreakerOpenError(undefined, { host: activeBreaker.host });
   }
 
   // 2. Normalize Headers & strictly enforce ZERO_COOKIE / AUTH_COOKIE zone rules
@@ -182,7 +182,7 @@ export async function pinterestFetch(url, options = {}) {
 
     // Acquire breaker permit AFTER AIMD slot is granted (prevents starving HALF_OPEN probes)
     if (activeBreaker && !activeBreaker.canExecute()) {
-      throw new CircuitBreakerOpenError();
+      throw new CircuitBreakerOpenError(undefined, { host: activeBreaker.host });
     }
 
     let probeSettled = false;

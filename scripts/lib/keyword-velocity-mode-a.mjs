@@ -65,16 +65,23 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
       ? await sql`
           SELECT tk.id
           FROM tracked_keywords tk
-          WHERE tk.is_active = TRUE
-            AND (
-              (${workspaceIdInput}::int = 1 AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.keyword_id = tk.id))
-              OR EXISTS (
+          WHERE (
+              EXISTS (
                 SELECT 1
                 FROM keyword_folder_items kfi
                 JOIN keyword_folders kf ON kf.id = kfi.folder_id
                 WHERE kfi.keyword_id = tk.id
-                  AND COALESCE(kf.workspace_id, 1) = ${workspaceIdInput}
+                  AND kfi.is_active = TRUE
+                  AND kf.workspace_id = ${workspaceIdInput}
                   AND ${filterSqlFn(sql, 'kf')}
+              )
+              OR (
+                EXISTS (SELECT 1 FROM workspace_keywords wk WHERE wk.workspace_id = ${workspaceIdInput} AND wk.keyword_id = tk.id AND wk.is_active = TRUE)
+                AND NOT EXISTS (
+                  SELECT 1 FROM keyword_folder_items kfi_any
+                  JOIN keyword_folders kf_any ON kf_any.id = kfi_any.folder_id
+                  WHERE kfi_any.keyword_id = tk.id AND kf_any.workspace_id = ${workspaceIdInput}
+                )
               )
             )
           ORDER BY tk.id ASC;
@@ -82,15 +89,24 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
       : await sql`
           SELECT tk.id
           FROM tracked_keywords tk
-          WHERE tk.is_active = TRUE
-            AND (
-              NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.keyword_id = tk.id)
-              OR EXISTS (
+          WHERE (
+              EXISTS (
                 SELECT 1
                 FROM keyword_folder_items kfi
                 JOIN keyword_folders kf ON kf.id = kfi.folder_id
                 WHERE kfi.keyword_id = tk.id
+                  AND kfi.is_active = TRUE
                   AND ${filterSqlFn(sql, 'kf')}
+              )
+              OR EXISTS (
+                SELECT 1 FROM workspace_keywords wk
+                WHERE wk.keyword_id = tk.id
+                  AND wk.is_active = TRUE
+                  AND NOT EXISTS (
+                    SELECT 1 FROM keyword_folder_items kfi_u
+                    JOIN keyword_folders kf_u ON kf_u.id = kfi_u.folder_id
+                    WHERE kfi_u.keyword_id = tk.id AND kf_u.workspace_id = wk.workspace_id
+                  )
               )
             )
           ORDER BY tk.id ASC;
@@ -105,13 +121,21 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
           FROM tracked_keywords tk
           WHERE LOWER(tk.keyword) = ANY(${terms})
             AND (
-              (${workspaceIdInput}::int = 1 AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.keyword_id = tk.id))
-              OR EXISTS (
+              EXISTS (
                 SELECT 1 FROM keyword_folder_items kfi
                 JOIN keyword_folders kf ON kf.id = kfi.folder_id
                 WHERE kfi.keyword_id = tk.id
-                  AND COALESCE(kf.workspace_id, 1) = ${workspaceIdInput}
+                  AND kfi.is_active = TRUE
+                  AND kf.workspace_id = ${workspaceIdInput}
                   AND ${filterSqlFn(sql, 'kf')}
+              )
+              OR (
+                EXISTS (SELECT 1 FROM workspace_keywords wk WHERE wk.workspace_id = ${workspaceIdInput} AND wk.keyword_id = tk.id AND wk.is_active = TRUE)
+                AND NOT EXISTS (
+                  SELECT 1 FROM keyword_folder_items kfi_any
+                  JOIN keyword_folders kf_any ON kf_any.id = kfi_any.folder_id
+                  WHERE kfi_any.keyword_id = tk.id AND kf_any.workspace_id = ${workspaceIdInput}
+                )
               )
             )
           ORDER BY tk.id ASC;
@@ -121,12 +145,22 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
           FROM tracked_keywords tk
           WHERE LOWER(tk.keyword) = ANY(${terms})
             AND (
-              NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.keyword_id = tk.id)
-              OR EXISTS (
+              EXISTS (
                 SELECT 1 FROM keyword_folder_items kfi
                 JOIN keyword_folders kf ON kf.id = kfi.folder_id
                 WHERE kfi.keyword_id = tk.id
+                  AND kfi.is_active = TRUE
                   AND ${filterSqlFn(sql, 'kf')}
+              )
+              OR EXISTS (
+                SELECT 1 FROM workspace_keywords wk
+                WHERE wk.keyword_id = tk.id
+                  AND wk.is_active = TRUE
+                  AND NOT EXISTS (
+                    SELECT 1 FROM keyword_folder_items kfi_u
+                    JOIN keyword_folders kf_u ON kf_u.id = kfi_u.folder_id
+                    WHERE kfi_u.keyword_id = tk.id AND kf_u.workspace_id = wk.workspace_id
+                  )
               )
             )
           ORDER BY tk.id ASC;
@@ -265,7 +299,6 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
           SELECT COUNT(*)::int AS pending
           FROM tracked_keywords
           WHERE id = ANY(${serpBarrierIds})
-            AND is_active = TRUE
             AND (metadata->>'phase1a_completed_token') IS DISTINCT FROM ${fleetRunToken};
         `, { maxRetries: 2, baseDelayMs: 300, maxDelayMs: 1200 });
         pendingCount = Number(pendingRow?.pending || 0);
@@ -307,6 +340,7 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
           FROM keyword_serp_positions ksp
           JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
           WHERE ksp.keyword_id = ANY(${velocityKeywordIds})
+            AND (${workspaceIdInput}::int IS NULL OR ksp.workspace_id = ${workspaceIdInput})
             AND ksp.pin_id IS NOT NULL AND ksp.pin_id <> ''
             AND (${crawlScope === 'active_serp'}::boolean = FALSE OR ksp.is_displaced = FALSE)
             AND ${shardModSql(phase1bSqlA, 'ksp.pin_id', workerIndex, workerTotal)}
@@ -317,22 +351,11 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
               OR ksp.updated_at >= NOW() - INTERVAL '3 days'
               OR MOD(EXTRACT(DOY FROM CURRENT_DATE)::int + ksp.keyword_id, 5) = 0
             )
-            AND NOT (
-              EXISTS (
-                SELECT 1 FROM keyword_ignored_pins kip
-                WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
-                  AND ((${workspaceIdInput}::int IS NULL OR kip.workspace_id = ${workspaceIdInput})
-                    OR EXISTS (SELECT 1 FROM keyword_folder_items kfi_any WHERE kfi_any.keyword_id = ksp.keyword_id))
-              )
-              AND NOT EXISTS (
-                SELECT 1 FROM keyword_folder_items kfi_a
-                JOIN keyword_folders kf_a ON kf_a.id = kfi_a.folder_id
-                WHERE kfi_a.keyword_id = ksp.keyword_id
-                  AND NOT EXISTS (
-                    SELECT 1 FROM keyword_ignored_pins kip_a
-                    WHERE kip_a.workspace_id = kf_a.workspace_id AND kip_a.keyword_id = ksp.keyword_id AND kip_a.pin_id = ksp.pin_id
-                  )
-              )
+            AND NOT EXISTS (
+              SELECT 1 FROM keyword_ignored_pins kip
+              WHERE kip.workspace_id = ksp.workspace_id
+                AND kip.keyword_id = ksp.keyword_id
+                AND kip.pin_id = ksp.pin_id
             )
         ),
         aggregated_positions AS (

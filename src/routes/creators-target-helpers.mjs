@@ -9,7 +9,7 @@ import { assertCompetitorInWorkspace } from '../modules/creators/competitors-cru
 import { DEFAULT_WORKSPACE_ID, assertFolderInWorkspace } from '../modules/workspaces/context.mjs';
 import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.mjs';
 import { normalizePinterestUsername } from '../domain/normalizers.mjs';
-import { jsonResponse } from '../http/security-and-response.mjs';
+import { jsonResponse, redactSecrets } from '../http/security-and-response.mjs';
 
 const NUMERIC_LITERAL_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i;
 const CREATOR_ID_KEYS = ['competitor_id', 'creator_id', 'id'];
@@ -172,7 +172,7 @@ async function validateOptionalFolderId(sql, rawFolderId, workspaceId, paramLabe
       return {
         ok: false,
         status: err.status,
-        payload: { success: false, error: err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST', message: err.message }
+        payload: { success: false, error: err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST', message: redactSecrets(err.message) }
       };
     }
     throw err;
@@ -223,21 +223,15 @@ export async function checkCreatorOwnership(sql, targetOrResolved, numericWid, o
     return badRequest('Valid positive integer competitor_id or Pinterest username is required.');
   }
   const effectiveWid = Number(numericWid) || DEFAULT_WORKSPACE_ID;
-  const safeOptions = {
-    ...options,
-    allowDefaultUnowned: options?.allowDefaultUnowned !== undefined
-      ? Boolean(options.allowDefaultUnowned && effectiveWid === DEFAULT_WORKSPACE_ID)
-      : (effectiveWid === DEFAULT_WORKSPACE_ID)
-  };
   let owned;
   try {
-    owned = await assertCompetitorInWorkspace(sql, targetId, effectiveWid, safeOptions);
+    owned = await assertCompetitorInWorkspace(sql, targetId, effectiveWid);
   } catch (err) {
     if (err?.status === 404 || err?.status === 400) {
       return {
         ok: false,
         status: err.status,
-        payload: { success: false, error: err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST', message: err.message }
+        payload: { success: false, error: err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST', message: redactSecrets(err.message) }
       };
     }
     throw err;
@@ -253,14 +247,12 @@ export async function checkCreatorOwnership(sql, targetOrResolved, numericWid, o
 }
 
 export async function verifyRequiredCreatorTarget(sql, body, searchParams, numericWid, {
-  allowDefaultUnowned,
   missingMessage = 'competitor_id or username is required'
 } = {}) {
   const resolved = resolveCreatorTarget(body, searchParams);
   if (!resolved.ok) return { ok: false, response: jsonResponse(resolved.payload, resolved.status) };
   if (resolved.target === '') return { ok: false, response: jsonResponse({ error: missingMessage }, 400) };
-  const ownOpts = allowDefaultUnowned !== undefined ? { allowDefaultUnowned } : {};
-  const own = await checkCreatorOwnership(sql, resolved, numericWid, ownOpts);
+  const own = await checkCreatorOwnership(sql, resolved, numericWid);
   if (!own.ok) return { ok: false, response: jsonResponse(own.payload, own.status) };
   return {
     ok: true,

@@ -67,7 +67,7 @@ export async function calculateFolderCrossover(sql, folderId, { refresh = false,
       {
         ttlMs: CROSSOVER_TTL_MS,
         forceRefresh: effectiveRefresh,
-        shouldCache: (val) => Boolean(val && val._crossover_schema_v === 7)
+        shouldCache: (val) => Boolean(val && val._crossover_schema_v === 7 && val.degraded !== true)
       }
     );
   } catch (err) {
@@ -96,8 +96,9 @@ async function queryAggregatedFolderPins(sql, fid, wid) {
         i.added_at AS folder_added_at
       FROM keyword_folder_items i
       JOIN tracked_keywords tk ON tk.id = i.keyword_id
-      JOIN keyword_serp_positions c ON c.keyword_id = i.keyword_id
+      JOIN keyword_serp_positions c ON c.workspace_id = ${wid} AND c.keyword_id = i.keyword_id
       WHERE i.folder_id = ${fid}
+        AND i.workspace_id = ${wid}
         AND (
           (c.is_displaced IS FALSE AND c.rank_position IS NOT NULL AND c.rank_position >= 1)
           OR c.is_displaced IS TRUE
@@ -226,21 +227,24 @@ async function _executeFolderCrossover(sql, fid, wid) {
   const safeFolder = formatFolderRow(folder, wid);
 
   const folderKeywords = await sql`
-    SELECT 
+    SELECT
       tk.id,
       tk.keyword,
-      tk.category,
-      tk.target_pin_count,
-      tk.avg_daily_velocity,
-      tk.top_pin_id,
-      tk.top_pin_title,
-      tk.top_pin_image,
-      tk.last_crawled_at,
-      tk.metadata
+      COALESCE(NULLIF(i.category, ''), tk.category) AS category,
+      COALESCE(i.serp_top_n, kf_kw.serp_top_n, ws_kw.default_serp_top_n, 25)::int AS target_pin_count,
+      wk.top_pin_id,
+      wk.top_pin_title,
+      wk.top_pin_image,
+      wk.last_crawled_at,
+      COALESCE(wk.metadata, tk.metadata, '{}'::jsonb) AS metadata
     FROM keyword_folder_items i
+    JOIN keyword_folders kf_kw ON kf_kw.id = i.folder_id
+    LEFT JOIN workspace_settings ws_kw ON ws_kw.workspace_id = kf_kw.workspace_id
     JOIN tracked_keywords tk ON tk.id = i.keyword_id
+    LEFT JOIN workspace_keywords wk ON wk.workspace_id = ${wid} AND wk.keyword_id = tk.id
     WHERE i.folder_id = ${fid}
-    ORDER BY tk.avg_daily_velocity DESC, tk.keyword ASC;
+      AND i.workspace_id = ${wid}
+    ORDER BY tk.keyword ASC;
   `;
 
   const totalKeywords = folderKeywords.length;
@@ -248,18 +252,14 @@ async function _executeFolderCrossover(sql, fid, wid) {
 
   let activeTrackedPinsCount = 0;
   if (totalKeywords === 0) {
-    try {
-      const [cntRow] = await sql`
-        SELECT COUNT(*)::int AS cnt
-        FROM campaign_tracked_pins
-        WHERE folder_id = ${fid}
-          AND workspace_id = ${wid}
-          AND is_active = TRUE;
-      `;
-      activeTrackedPinsCount = Number(cntRow?.cnt || 0);
-    } catch (_) {
-      activeTrackedPinsCount = 0;
-    }
+    const [cntRow] = await sql`
+      SELECT COUNT(*)::int AS cnt
+      FROM campaign_tracked_pins
+      WHERE folder_id = ${fid}
+        AND workspace_id = ${wid}
+        AND is_active = TRUE;
+    `;
+    activeTrackedPinsCount = Number(cntRow?.cnt || 0);
   }
 
   if (totalKeywords === 0 && activeTrackedPinsCount === 0) {
@@ -330,7 +330,7 @@ async function _executeFolderCrossover(sql, fid, wid) {
       WITH folder_pins AS (
         SELECT DISTINCT c.pin_id
         FROM keyword_folder_items i
-        JOIN keyword_serp_positions c ON c.keyword_id = i.keyword_id
+        JOIN keyword_serp_positions c ON c.workspace_id = ${wid} AND c.keyword_id = i.keyword_id
         WHERE i.folder_id = ${fid}
           AND NOT EXISTS (
             SELECT 1 FROM keyword_ignored_pins kip

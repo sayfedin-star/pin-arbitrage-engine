@@ -38,82 +38,12 @@ import { runNewbornDiscovery } from '../newborn/orchestrator.mjs';
 import { createFleetBackedNewbornRun } from '../newborn/run-queue-fleet.mjs';
 import { dispatchGitHubWorkflow, resolveGitHubAuth, validateWorkflowChoiceInputs } from '../../http/github-workflow.mjs';
 import { checkPinterestCircuitBreaker } from '../../http/security-and-response.mjs';
-
-const MAX_INTAKE_KEYWORDS = 50;
-
-function makeBadRequestError(message, code = 'BAD_REQUEST') {
-  const err = new Error(message);
-  err.status = 400;
-  err.statusCode = 400;
-  err.code = code;
-  return err;
-}
-
-function normalizeIntakeKeywordList(options = {}) {
-  const rawList = [];
-  const pushVal = (v) => {
-    if (v === undefined || v === null) return;
-    if (Array.isArray(v)) {
-      for (const item of v) pushVal(item);
-      return;
-    }
-    if (typeof v === 'object') {
-      const inner = v.keyword ?? v.term ?? v.seed_keyword;
-      if (inner !== undefined && inner !== null && typeof inner !== 'string' && typeof inner !== 'number') {
-        throw makeBadRequestError('Keyword entries must be strings.');
-      }
-      if (inner !== undefined && inner !== null) pushVal(inner);
-      return;
-    }
-    if (typeof v !== 'string' && typeof v !== 'number') {
-      throw makeBadRequestError('Keyword entries must be strings.');
-    }
-    const str = String(v).trim();
-    if (!str) return;
-    for (const part of str.split(/[\n,;]+/)) {
-      const clean = part.replace(/\s+/g, ' ').trim().toLowerCase();
-      if (clean.length >= 2) rawList.push(clean);
-    }
-  };
-
-  for (const scalarKey of ['seed_keyword', 'keyword', 'term', 'query']) {
-    const val = options[scalarKey];
-    if (val !== undefined && val !== null && typeof val !== 'string' && typeof val !== 'number') {
-      throw makeBadRequestError(`${scalarKey} must be a string.`);
-    }
-  }
-  pushVal(options.keywords);
-  pushVal(options.seed_keywords);
-  pushVal(options.seed_keyword);
-  pushVal(options.keyword);
-  pushVal(options.term);
-  pushVal(options.query);
-
-  return Array.from(new Set(rawList)).slice(0, MAX_INTAKE_KEYWORDS);
-}
-
-function resolveEnabledOverride(raw) {
-  if (raw === true || raw === 'true' || raw === 1) return true;
-  if (raw === false || raw === 'false' || raw === 0) return false;
-  return null;
-}
-
-function buildIntakeSurfaceOverrides(raw) {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const isOn = (v, def = true) => (v === undefined ? def : (typeof v === 'object' && v !== null ? v.enabled !== false : v !== false));
-  const boardsOn = isOn(raw.boards, true);
-  const relRaw = raw.related_pins !== undefined ? raw.related_pins : raw.related;
-  const homeRaw = raw.home_feed;
-  const homeOn = typeof homeRaw === 'object' && homeRaw !== null ? homeRaw.enabled === true : homeRaw === true;
-  return {
-    pin_serp_capsules: { enabled: isOn(raw.search, true) },
-    ideas_feeds: { enabled: isOn(raw.idea_page, true) },
-    fresh_boards: { enabled: boardsOn },
-    board_more_ideas: { enabled: boardsOn },
-    related_pin_snowball: { enabled: isOn(relRaw, true) },
-    home_feed: { enabled: homeOn }
-  };
-}
+import {
+  makeBadRequestError,
+  normalizeIntakeKeywordList,
+  resolveEnabledOverride,
+  buildIntakeSurfaceOverrides
+} from './intake-helpers.mjs';
 
 /**
  * Executes modular keyword intake for a workspace / campaign folder.
@@ -151,19 +81,10 @@ export async function runModularKeywordIntake(sql, options = {}) {
     }
     folderRow = await assertFolderInWorkspace(sql, parsedFid, wid);
     folderId = Number(folderRow.id);
-  } else if (wid > DEFAULT_WORKSPACE_ID) {
-    const [defaultFolder] = await sql`
-      SELECT id FROM keyword_folders WHERE workspace_id = ${wid} ORDER BY id ASC LIMIT 1;
-    `;
-    if (!defaultFolder?.id) {
-      throw makeBadRequestError('Create a campaign folder in this workspace (or pass folder_id) before running keyword intake.');
-    }
-    folderRow = await assertFolderInWorkspace(sql, Number(defaultFolder.id), wid);
-    folderId = Number(folderRow.id);
   }
 
-  const workspaceSettings = await getWorkspaceSettings(sql, wid).catch(() => null);
-  const wsDefaultTopN = clampSerpTopN(workspaceSettings?.default_serp_top_n, 20);
+  const workspaceSettings = await getWorkspaceSettings(sql, wid);
+  const wsDefaultTopN = clampSerpTopN(workspaceSettings?.default_serp_top_n, 25);
   const explicitTopN = options.serp_top_n ?? options.target_pin_count ?? options.max_serp_pins ?? null;
   if (explicitTopN !== null && explicitTopN !== '' && typeof explicitTopN !== 'number' && typeof explicitTopN !== 'string') {
     throw makeBadRequestError('serp_top_n must be a positive number.', 'BAD_REQUEST');
@@ -358,7 +279,7 @@ export async function runModularKeywordIntake(sql, options = {}) {
           SET metadata = (CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END) || ${jsonbParam(sql, intakePatch)},
               updated_at = NOW()
           WHERE id = ANY(${registeredKeywords.map((k) => k.id)});
-        `.catch(() => {});
+        `;
         const dispatchRes = await dispatchGitHubWorkflow(options.env, {
           workflowFile: 'keyword-intelligence-velocity.yml',
           allowPat: true,
@@ -395,15 +316,14 @@ export async function runModularKeywordIntake(sql, options = {}) {
     } else {
       const resolvedCookieObj = options.cookie
         ? { rawCookie: String(options.cookie).trim() }
-        : await resolveActivePinterestCookie(sql, { workspaceId: wid, env: options.env || null }).catch(() => ({ rawCookie: '' }));
+        : await resolveActivePinterestCookie(sql, { workspaceId: wid, env: options.env || null });
 
       for (const kw of registeredKeywords) {
         try {
           const crawlRes = await crawlKeywordSERP(sql, kw.id, {
-            cookie: resolvedCookieObj?.rawCookie || null,
+            cookie: resolvedCookieObj?.rawCookie ?? '',
             workspaceId: wid,
             folderId,
-            disableGlobalCookieFallback: wid !== DEFAULT_WORKSPACE_ID,
             folder_serp_top_n: effectiveSerpTopN,
             folder_pin_graph_rules: folderRow?.pin_graph_rules || {},
             pin_graph_rules: options.pin_graph_rules || {},

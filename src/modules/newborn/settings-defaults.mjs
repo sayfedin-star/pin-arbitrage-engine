@@ -1,9 +1,9 @@
 /**
  * src/modules/newborn/settings-defaults.mjs
  *
- * Layer-4a Newborn Settings Defaults, Pure Normalizers & Automation Schedule Evaluator (`< 500 LOC`).
- * Enforces Search, Idea Page, Boards, and Related Pins enabled by default; Home Feed disabled by default;
- * synchronizes `surfaces.related_pin_snowball.enabled` <-> `snowball.enabled` to prevent surface deadlock.
+ * Layer-4a Newborn Settings Defaults & Pure Normalizers (`< 440 LOC`).
+ * Manual-Only Related Pins (`related_pin_snowball.enabled = false`, `snowball.enabled = false`),
+ * `Every 10d` default periodic re-hunt cadence (`0/7/10/14/30d`), and daily velocity tracking.
  */
 
 import {
@@ -22,6 +22,9 @@ import {
   VALID_LINKLESS_MODES,
   SURFACE_TARGET_PIN_CAPS
 } from './settings-catalogs.mjs';
+import {
+  evaluateAutomationSchedule as evaluateNormalizedSchedule
+} from './settings-schedule.mjs';
 
 export {
   SURFACES_CATALOG,
@@ -47,9 +50,9 @@ export const DEFAULT_NEWBORN_SETTINGS = Object.freeze({
       board_more_ideas: { enabled: true, max_pages: 4, page_size: 25, target_pins_per_board: 100 },
       ideas_feeds: { enabled: true, max_pages: 5, page_size: 50, target_pins: 250, max_interests_per_run: 3 },
       home_feed: { enabled: false, max_pages: 5, page_size: 50, target_pins: 250 },
-      related_pin_snowball: { enabled: true, max_pages: 10, page_size: 30, target_pins: 300 }
+      related_pin_snowball: { enabled: false, max_pages: 10, page_size: 30, target_pins: 300 }
     },
-    snowball: { enabled: true, max_hops: 1, seed_cap: 10, min_seed_golden_score: 50 },
+    snowball: { enabled: false, max_hops: 1, seed_cap: 10, min_seed_golden_score: 50 },
     hydration: {
       enable_pidgets_pretriage: true,
       max_pin_hydrations_per_run: 500,
@@ -83,9 +86,9 @@ export const DEFAULT_NEWBORN_SETTINGS = Object.freeze({
   automation: {
     auto_track_enabled: false,
     schedule: {
-      cadence: 'every_6h',
-      interval_minutes: 360,
-      watchlist_poll_interval_minutes: 720,
+      cadence: 'every_10d',
+      interval_minutes: 14400,
+      watchlist_poll_interval_minutes: 1440,
       target_window_utc: { start_hour: 0, end_hour: 23 },
       cooldown_minutes: 60,
       last_discovery_run_at: null,
@@ -119,7 +122,7 @@ function clampInt(val, fallback, min = 0, max = Number.MAX_SAFE_INTEGER) {
   return Math.round(clampNum(val, fallback, min, max));
 }
 
-export function cleanBool(val, fallback) {
+function cleanBool(val, fallback) {
   if (val === undefined || val === null) return fallback;
   if (typeof val === 'boolean') return val;
   if (typeof val === 'string') {
@@ -134,8 +137,16 @@ export function cleanBool(val, fallback) {
 export function cleanNullablePositiveInt(val, fallback = null) {
   if (val === undefined) return fallback;
   if (val === null || val === '' || val === 0 || val === '0' || val === 'null') return null;
-  const n = Number(val);
-  return Number.isFinite(n) && n > 0 ? Math.round(n) : fallback;
+  if (typeof val === 'number') {
+    return Number.isSafeInteger(val) && val > 0 ? val : fallback;
+  }
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    if (!/^\d+$/.test(trimmed)) return fallback;
+    const n = Number(trimmed);
+    return Number.isSafeInteger(n) && n > 0 ? n : fallback;
+  }
+  return fallback;
 }
 
 export function cleanIsoOrNull(val, fallback = null) {
@@ -156,7 +167,8 @@ function normalizeProvenanceArray(rawList, fallbackList) {
   const out = [];
   const seen = new Set();
   for (const item of rawList) {
-    const clean = String(item || '').trim().toUpperCase().replace(/[\s-]+/g, '_');
+    const raw = String(item || '').trim().toUpperCase().replace(/[\s-]+/g, '_');
+    const clean = raw === 'ORGANIC_PIN' ? 'PINTEREST_PLATFORM' : raw;
     if (VALID_PROVENANCE_SET.has(clean) && !seen.has(clean)) {
       seen.add(clean);
       out.push(clean);
@@ -238,16 +250,16 @@ export function normalizeNewbornSettings(patch = {}, base = DEFAULT_NEWBORN_SETT
 
   const baseSnow = baseDisc.snowball || DEFAULT_NEWBORN_SETTINGS.discovery.snowball;
   const patchSnow = patchDisc.snowball && typeof patchDisc.snowball === 'object' ? patchDisc.snowball : {};
-  const explicitSnowBool = patchSnow.enabled !== undefined ? cleanBool(patchSnow.enabled, true) : undefined;
+  const explicitSnowBool = patchSnow.enabled !== undefined ? cleanBool(patchSnow.enabled, false) : undefined;
   const explicitRelBool = mappedPatchSurfaces.related_pin_snowball?.enabled !== undefined
-    ? cleanBool(mappedPatchSurfaces.related_pin_snowball.enabled, true)
+    ? cleanBool(mappedPatchSurfaces.related_pin_snowball.enabled, false)
     : undefined;
 
   let syncedRelatedEnabled;
   if (explicitRelBool !== undefined && explicitSnowBool !== undefined) syncedRelatedEnabled = explicitRelBool && explicitSnowBool;
   else if (explicitRelBool !== undefined) syncedRelatedEnabled = explicitRelBool;
   else if (explicitSnowBool !== undefined) syncedRelatedEnabled = explicitSnowBool;
-  else syncedRelatedEnabled = cleanBool(normalizedSurfaces.related_pin_snowball.enabled, cleanBool(baseSnow.enabled, true));
+  else syncedRelatedEnabled = cleanBool(normalizedSurfaces.related_pin_snowball.enabled, cleanBool(baseSnow.enabled, false));
   normalizedSurfaces.related_pin_snowball.enabled = syncedRelatedEnabled;
 
   let snowballMaxHops = clampInt(patchSnow.max_hops ?? patchSnow.hops, baseSnow.max_hops ?? 1, 0, 5);
@@ -306,20 +318,22 @@ export function normalizeNewbornSettings(patch = {}, base = DEFAULT_NEWBORN_SETT
   const patchAuto = safePatch.automation && typeof safePatch.automation === 'object' ? safePatch.automation : {};
   const baseSched = baseAuto.schedule || DEFAULT_NEWBORN_SETTINGS.automation.schedule;
   const patchSched = patchAuto.schedule && typeof patchAuto.schedule === 'object' ? patchAuto.schedule : {};
-  let cadence = String(patchSched.cadence ?? baseSched.cadence ?? 'every_6h').trim().toLowerCase();
-  if (!CADENCE_TO_MINUTES[cadence] && cadence !== 'custom') cadence = 'every_6h';
+  let cadence = String(patchSched.cadence ?? baseSched.cadence ?? 'every_10d').trim().toLowerCase();
+  if (CADENCE_TO_MINUTES[cadence] === undefined && cadence !== 'custom') cadence = 'every_10d';
 
   let intervalMinutes;
-  if (patchSched.cadence !== undefined && CADENCE_TO_MINUTES[cadence] && patchSched.interval_minutes === undefined) {
+  if (patchSched.cadence !== undefined && CADENCE_TO_MINUTES[cadence] !== undefined && patchSched.interval_minutes === undefined) {
     intervalMinutes = CADENCE_TO_MINUTES[cadence];
   } else if (patchSched.interval_minutes !== undefined) {
-    intervalMinutes = clampInt(patchSched.interval_minutes, baseSched.interval_minutes ?? 360, 15, 10080);
+    intervalMinutes = clampInt(patchSched.interval_minutes, baseSched.interval_minutes ?? 14400, 0, 43200);
     if (patchSched.cadence === undefined) {
       const matchedCadence = Object.entries(CADENCE_TO_MINUTES).find(([, mins]) => mins === intervalMinutes);
       cadence = matchedCadence ? matchedCadence[0] : 'custom';
     }
   } else {
-    intervalMinutes = CADENCE_TO_MINUTES[cadence] ?? clampInt(baseSched.interval_minutes, 360, 15, 10080);
+    intervalMinutes = CADENCE_TO_MINUTES[cadence] !== undefined
+      ? CADENCE_TO_MINUTES[cadence]
+      : clampInt(baseSched.interval_minutes, 14400, 0, 43200);
   }
 
   const baseWin = baseSched.target_window_utc || { start_hour: 0, end_hour: 23 };
@@ -386,12 +400,12 @@ export function normalizeNewbornSettings(patch = {}, base = DEFAULT_NEWBORN_SETT
       schedule: {
         cadence,
         interval_minutes: intervalMinutes,
-        watchlist_poll_interval_minutes: clampInt(patchSched.watchlist_poll_interval_minutes, baseSched.watchlist_poll_interval_minutes ?? 720, 15, 10080),
+        watchlist_poll_interval_minutes: clampInt(patchSched.watchlist_poll_interval_minutes, baseSched.watchlist_poll_interval_minutes ?? 1440, 15, 43200),
         target_window_utc: {
           start_hour: clampInt(patchWin.start_hour, baseWin.start_hour ?? 0, 0, 23),
           end_hour: clampInt(patchWin.end_hour, baseWin.end_hour ?? 23, 0, 23)
         },
-        cooldown_minutes: clampInt(patchSched.cooldown_minutes, baseSched.cooldown_minutes ?? 60, 0, 1440),
+        cooldown_minutes: clampInt(patchSched.cooldown_minutes, baseSched.cooldown_minutes ?? 60, 0, 43200),
         last_discovery_run_at: cleanIsoOrNull(patchSched.last_discovery_run_at, baseSched.last_discovery_run_at ?? null),
         last_watchlist_poll_at: cleanIsoOrNull(patchSched.last_watchlist_poll_at, baseSched.last_watchlist_poll_at ?? null)
       },
@@ -426,52 +440,9 @@ export function normalizeNewbornSettings(patch = {}, base = DEFAULT_NEWBORN_SETT
 }
 
 /**
- * Evaluates whether automatic discovery and watchlist polling are due right now.
+ * Evaluates whether automatic discovery and daily watchlist velocity polling are due right now.
  */
 export function evaluateAutomationSchedule(settings = DEFAULT_NEWBORN_SETTINGS, nowInput = new Date()) {
   const normalized = normalizeNewbornSettings(settings);
-  const auto = normalized.automation;
-  const sched = auto.schedule;
-  const now = nowInput instanceof Date ? nowInput : new Date(nowInput);
-  const nowMs = Number.isNaN(now.getTime()) ? Date.now() : now.getTime();
-  const currentUtcHour = new Date(nowMs).getUTCHours();
-
-  const startHour = sched.target_window_utc.start_hour;
-  const endHour = sched.target_window_utc.end_hour;
-  const inTargetWindow = startHour <= endHour
-    ? (currentUtcHour >= startHour && currentUtcHour <= endHour)
-    : (currentUtcHour >= startHour || currentUtcHour <= endHour);
-
-  const lastDiscMs = sched.last_discovery_run_at ? Date.parse(sched.last_discovery_run_at) : NaN;
-  const lastPollMs = sched.last_watchlist_poll_at ? Date.parse(sched.last_watchlist_poll_at) : NaN;
-  const mostRecentRunMs = Math.max(Number.isFinite(lastDiscMs) ? lastDiscMs : 0, Number.isFinite(lastPollMs) ? lastPollMs : 0);
-  const cooldownMs = sched.cooldown_minutes * 60_000;
-  const cooldownRemainingMs = mostRecentRunMs > 0 ? Math.max(0, (mostRecentRunMs + cooldownMs) - nowMs) : 0;
-  const cooldownActive = cooldownRemainingMs > 0;
-
-  const discIntervalMs = sched.interval_minutes * 60_000;
-  const pollIntervalMs = sched.watchlist_poll_interval_minutes * 60_000;
-  const discoveryIntervalElapsed = !Number.isFinite(lastDiscMs) || (nowMs - lastDiscMs) >= discIntervalMs;
-  const watchlistIntervalElapsed = !Number.isFinite(lastPollMs) || (nowMs - lastPollMs) >= pollIntervalMs;
-
-  const nextDiscoveryMs = Number.isFinite(lastDiscMs) ? Math.max(nowMs, lastDiscMs + discIntervalMs) : nowMs;
-  const nextPollMs = Number.isFinite(lastPollMs) ? Math.max(nowMs, lastPollMs + pollIntervalMs) : nowMs;
-
-  return {
-    auto_track_enabled: auto.auto_track_enabled,
-    cadence: sched.cadence,
-    interval_minutes: sched.interval_minutes,
-    watchlist_poll_interval_minutes: sched.watchlist_poll_interval_minutes,
-    in_target_window: inTargetWindow,
-    current_utc_hour: currentUtcHour,
-    target_window_utc: sched.target_window_utc,
-    cooldown_active: cooldownActive,
-    cooldown_remaining_seconds: Math.ceil(cooldownRemainingMs / 1000),
-    discovery_due: Boolean(auto.auto_track_enabled && inTargetWindow && !cooldownActive && discoveryIntervalElapsed),
-    watchlist_poll_due: Boolean(auto.auto_track_enabled && inTargetWindow && !cooldownActive && watchlistIntervalElapsed),
-    last_discovery_run_at: sched.last_discovery_run_at,
-    last_watchlist_poll_at: sched.last_watchlist_poll_at,
-    next_discovery_at: new Date(Math.max(nextDiscoveryMs, nowMs + cooldownRemainingMs)).toISOString(),
-    next_watchlist_poll_at: new Date(Math.max(nextPollMs, nowMs + cooldownRemainingMs)).toISOString()
-  };
+  return evaluateNormalizedSchedule(normalized, nowInput);
 }

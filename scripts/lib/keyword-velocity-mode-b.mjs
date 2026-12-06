@@ -33,14 +33,20 @@ export async function runSingleKeywordPartitionMode({ sql, signal = null, cfg })
   let kwRow = null;
   if (keywordIdInput) {
     [kwRow] = await sql`
-      SELECT id, keyword, category, target_pin_count, crawl_pages_limit, inspection_mode, avg_daily_velocity, is_active, last_crawled_at, updated_at
-      FROM tracked_keywords WHERE id = ${keywordIdInput};
+      SELECT tk.id, tk.keyword, tk.category, wk.last_crawled_at, COALESCE(wk.updated_at, tk.updated_at) AS updated_at
+      FROM tracked_keywords tk
+      LEFT JOIN workspace_keywords wk ON wk.keyword_id = tk.id AND (${workspaceIdInput}::int IS NULL OR wk.workspace_id = ${workspaceIdInput})
+      WHERE tk.id = ${keywordIdInput}
+      LIMIT 1;
     `;
   }
   if (!kwRow && targetKeyword) {
     [kwRow] = await sql`
-      SELECT id, keyword, category, target_pin_count, crawl_pages_limit, inspection_mode, avg_daily_velocity, is_active, last_crawled_at, updated_at
-      FROM tracked_keywords WHERE LOWER(keyword) = ${targetKeyword};
+      SELECT tk.id, tk.keyword, tk.category, wk.last_crawled_at, COALESCE(wk.updated_at, tk.updated_at) AS updated_at
+      FROM tracked_keywords tk
+      LEFT JOIN workspace_keywords wk ON wk.keyword_id = tk.id AND (${workspaceIdInput}::int IS NULL OR wk.workspace_id = ${workspaceIdInput})
+      WHERE LOWER(tk.keyword) = ${targetKeyword}
+      LIMIT 1;
     `;
   }
   if (!kwRow) {
@@ -114,7 +120,9 @@ export async function runSingleKeywordPartitionMode({ sql, signal = null, cfg })
             FROM tracked_keywords WHERE id = ${kwRow.id}
           `, { maxRetries: 2, baseDelayMs: 300, maxDelayMs: 1200 });
           if (rows?.[0]?.barrier_token === runToken) break;
-        } catch (_) {}
+        } catch (pollErr) {
+          console.warn(`  [Phase 1A Sync] Transient barrier poll warning: ${redactText(pollErr?.message || String(pollErr))}`);
+        }
         await sleep(pollDelayMs);
       }
     }
@@ -130,7 +138,7 @@ export async function runSingleKeywordPartitionMode({ sql, signal = null, cfg })
   const phase1bSqlB = sql?.noRetry || sql;
   const isOnlyActive = crawlScope === 'active_serp';
   let allPins = await withDbRetry(() => phase1bSqlB`
-    SELECT
+    SELECT DISTINCT ON (ksp.pin_id)
       ksp.pin_id, ksp.keyword_id, ksp.rank_position, ksp.last_known_rank,
       ump.creator_username, ump.board_name, ump.description, ump.alt_text, ump.dominant_color,
       ump.comment_count, ump.share_count,
@@ -143,27 +151,18 @@ export async function runSingleKeywordPartitionMode({ sql, signal = null, cfg })
       CASE WHEN ump.last_scraped_at IS NOT NULL AND (ump.last_scraped_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date THEN (ump.last_scraped_at AT TIME ZONE 'UTC')::date ELSE NULL END AS baseline_day_date
     FROM keyword_serp_positions ksp
     JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
-    WHERE ksp.keyword_id = ${kwRow.id} AND ksp.pin_id IS NOT NULL AND ksp.pin_id <> ''
+    WHERE ksp.keyword_id = ${kwRow.id}
+      AND (${workspaceIdInput}::int IS NULL OR ksp.workspace_id = ${workspaceIdInput})
+      AND ksp.pin_id IS NOT NULL AND ksp.pin_id <> ''
       AND (${isOnlyActive}::boolean = FALSE OR ksp.is_displaced = FALSE)
       AND ${shardModSql(phase1bSqlB, 'ksp.pin_id', workerIndex, workerTotal)}
-      AND NOT (
-        EXISTS (
-          SELECT 1 FROM keyword_ignored_pins kip
-          WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
-            AND ((${workspaceIdInput}::int IS NULL OR kip.workspace_id = ${workspaceIdInput})
-              OR EXISTS (SELECT 1 FROM keyword_folder_items kfi_any WHERE kfi_any.keyword_id = ksp.keyword_id))
-        )
-        AND NOT EXISTS (
-          SELECT 1 FROM keyword_folder_items kfi_a
-          JOIN keyword_folders kf_a ON kf_a.id = kfi_a.folder_id
-          WHERE kfi_a.keyword_id = ksp.keyword_id
-            AND NOT EXISTS (
-              SELECT 1 FROM keyword_ignored_pins kip_a
-              WHERE kip_a.workspace_id = kf_a.workspace_id AND kip_a.keyword_id = ksp.keyword_id AND kip_a.pin_id = ksp.pin_id
-            )
-        )
+      AND NOT EXISTS (
+        SELECT 1 FROM keyword_ignored_pins kip
+        WHERE kip.workspace_id = ksp.workspace_id
+          AND kip.keyword_id = ksp.keyword_id
+          AND kip.pin_id = ksp.pin_id
       )
-    ORDER BY ksp.is_displaced ASC, ksp.rank_position ASC NULLS LAST;
+    ORDER BY ksp.pin_id, ksp.is_displaced ASC, ksp.rank_position ASC NULLS LAST;
   `, { maxRetries: 2, baseDelayMs: 1500, maxDelayMs: 6000, retryOnStatementTimeout: true });
 
   allPins.sort((a, b) => {

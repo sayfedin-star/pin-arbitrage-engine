@@ -9,13 +9,12 @@ import { sanitizeForJsonb } from '../../utils.mjs';
 import { jsonbParam } from '../../db/client.mjs';
 import { isNewbornFolderPaused } from '../../lib/sql-guards.mjs';
 import { invalidateEdgeCache, redactSecrets } from '../../http/security-and-response.mjs';
-import { dispatchGitHubWorkflow, cancelGitHubWorkflowRun } from '../../http/github-workflow.mjs';
+import { dispatchGitHubWorkflow, cancelGitHubWorkflowRun, resolveGitHubAuth } from '../../http/github-workflow.mjs';
 import {
   assertFolderInWorkspace,
   buildRelatedPinsStatus,
   getWorkspaceSettings
 } from '../workspaces/context.mjs';
-import { getNewbornRuleProfile } from './settings.mjs';
 import { planNewbornFleetShards } from './fleet-work-units.mjs';
 import {
   ACTIVE_RUN_STATUSES,
@@ -193,7 +192,8 @@ export async function cancelNewbornRun(sql, runId, { env = null, workspaceId = n
     });
   }
 
-  await invalidateEdgeCache('newborn').catch(() => {});
+  const cacheWid = wid ?? (Number.isInteger(Number(row.workspace_id)) && Number(row.workspace_id) > 0 ? Number(row.workspace_id) : null);
+  await invalidateEdgeCache(cacheWid ? `ws:${cacheWid}:newborn` : 'newborn').catch(() => {});
 
   return {
     ok: true,
@@ -221,7 +221,7 @@ export async function createFleetBackedNewbornRun(sql, options = {}) {
 
   const {
     runType = 'discovery', seedQueries = [], seedBoards = [], seedPinIds = [], selectedKeywords = [],
-    profileId = null, folderId = null, workspaceId = 1, clusterId = null,
+    folderId = null, workspaceId = 1, clusterId = null,
     settingsOverrides = null, shards = 4, env = null
   } = options;
 
@@ -268,28 +268,33 @@ export async function createFleetBackedNewbornRun(sql, options = {}) {
     }
   }
 
-  let resolvedProfileId = null;
-  if (profileId !== null && profileId !== undefined && (typeof profileId !== 'string' || profileId.trim() !== '')) {
-    if (typeof profileId !== 'string' && typeof profileId !== 'number') {
-      const err = new Error('Valid positive integer profile_id or slug is required.');
-      err.status = 400;
-      throw err;
-    }
-    const str = String(profileId).trim();
-    if (/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(str) && !/^[1-9]\d{0,14}$/.test(str)) {
-      const err = new Error('Valid positive integer profile_id is required.');
-      err.status = 400;
-      throw err;
-    }
-    const profileRow = await getNewbornRuleProfile(sql, str, { workspaceId: wid });
-    if (!profileRow) {
-      const err = new Error(`Rule profile "${str}" not found in workspace ${wid}.`);
-      err.status = 404;
-      throw err;
-    }
-    resolvedProfileId = profileRow.id;
+  // Pre-flight GitHub token & repository validation strictly BEFORE any DB mutations
+  const { githubToken, githubRepo } = resolveGitHubAuth(env, { allowPat: true });
+  if (!githubToken || !githubRepo) {
+    const missingToken = !githubToken;
+    const msg = missingToken
+      ? 'GITHUB_TOKEN_MISSING'
+      : 'Missing GITHUB_REPOSITORY in environment';
+    return {
+      ok: false,
+      status: 503,
+      missingToken,
+      error: missingToken ? 'GITHUB_TOKEN_MISSING' : 'GITHUB_REPOSITORY_MISSING',
+      message: msg
+    };
   }
-  const wsSettings = await getWorkspaceSettings(sql, wid).catch(() => null);
+  const cleanRepo = String(githubRepo).trim();
+  if (!/^[a-zA-Z0-9._-]+\/[a-zA-Z0-9._-]+$/.test(cleanRepo) || cleanRepo.includes('..')) {
+    return {
+      ok: false,
+      status: 400,
+      missingToken: false,
+      error: 'BAD_REQUEST',
+      message: 'Invalid GITHUB_REPOSITORY format for GitHub dispatch'
+    };
+  }
+
+  const wsSettings = await getWorkspaceSettings(sql, wid);
 
   const baseSnapshot = settingsOverrides && typeof settingsOverrides === 'object' ? { ...settingsOverrides } : {};
   if (normalizedBoards.length > 0) baseSnapshot.seed_boards = normalizedBoards;
@@ -305,26 +310,24 @@ export async function createFleetBackedNewbornRun(sql, options = {}) {
   const rows = await sql`
     INSERT INTO newborn_runs (
       run_type, status, execution_mode, progress_stage, progress_detail, progress_pct,
-      profile_id, folder_id, cluster_id, seed_queries, selected_keywords, config_snapshot,
+      folder_id, cluster_id, seed_queries, selected_keywords, config_snapshot,
       shards_total, shards_completed, shards_failed, cookie_mode, telemetry, started_at, workspace_id
     )
     VALUES (
       ${runType}, 'queued', 'fleet', 'queued',
       ${`Queued — dispatching ${clampedShards} GitHub Actions Fleet runner${clampedShards === 1 ? '' : 's'}…`},
-      2, ${resolvedProfileId}, ${effectiveFolderId}, ${numericClusterId},
+      2, ${effectiveFolderId}, ${numericClusterId},
       ${jsonbParam(sql, combinedKeywords)}, ${jsonbParam(sql, combinedKeywords)}, ${jsonbParam(sql, configSnapshot)},
       ${clampedShards}, 0, 0, 'pending', '{"shards":{},"funnel":{}}'::jsonb, NOW(), ${wid}
     )
     RETURNING *;
   `;
-  const createdRow = rows?.[0];
-  const runRowId = Number(createdRow.id);
-
-  if (numericClusterId !== null) {
-    await sql`
-      UPDATE newborn_keyword_clusters SET last_run_id = ${runRowId}, updated_at = NOW()
-      WHERE id = ${numericClusterId} AND workspace_id = ${wid};
-    `.catch(() => {});
+  const createdRow = Array.isArray(rows) ? rows[0] : null;
+  const runRowId = Number(createdRow?.id);
+  if (!createdRow || !Number.isInteger(runRowId) || runRowId <= 0) {
+    const err = new Error('Failed to persist queued newborn_runs row (empty RETURNING result).');
+    err.status = 500;
+    throw err;
   }
 
   const ghRes = await dispatchGitHubWorkflow(env, {
@@ -346,7 +349,9 @@ export async function createFleetBackedNewbornRun(sql, options = {}) {
       UPDATE newborn_runs
       SET status = 'failed', progress_stage = 'failed', progress_detail = ${safeErr}, error_message = ${safeErr}, completed_at = NOW()
       WHERE id = ${runRowId};
-    `.catch(() => {});
+    `.catch((dbErr) => {
+      console.error(`[newborn/run-queue-fleet] Failed to mark run #${runRowId} failed:`, redactSecrets(dbErr?.message || String(dbErr)));
+    });
 
     return {
       ok: false,
@@ -358,7 +363,14 @@ export async function createFleetBackedNewbornRun(sql, options = {}) {
     };
   }
 
-  await invalidateEdgeCache('newborn').catch(() => {});
+  if (numericClusterId !== null) {
+    await sql`
+      UPDATE newborn_keyword_clusters SET last_run_id = ${runRowId}, updated_at = NOW()
+      WHERE id = ${numericClusterId} AND workspace_id = ${wid};
+    `;
+  }
+
+  await invalidateEdgeCache(`ws:${wid}:newborn`).catch(() => {});
 
   return {
     ok: true,

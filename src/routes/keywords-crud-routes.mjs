@@ -32,16 +32,19 @@ import {
   buildCanonicalCacheKey,
   getCachedOrFetch,
   invalidateEdgeCache,
+  invalidateWorkspaceEdgeCache,
+  redactSecrets,
   safeWaitUntil,
   tripPinterestCircuitBreaker
 } from '../http/security-and-response.mjs';
 import { registerKeywordMutationSubroutes } from './keywords-mutation-routes.mjs';
 
 async function invalidateKeywordMutationCaches(workspaceId, extraKeys = []) {
-  await Promise.all([
-    'keywords', 'folders', 'domains:leaderboard', 'domains:dossier', 'creators',
-    `ws:${workspaceId}:search:autocomplete`, ...extraKeys
-  ].map((k) => Promise.resolve(invalidateEdgeCache(k)).catch(() => {})));
+  await invalidateWorkspaceEdgeCache(
+    workspaceId,
+    'keywords', 'folders', 'domains:leaderboard', 'domains:dossier', 'creators', 'search:autocomplete',
+    ...extraKeys
+  );
   invalidateFolderCache(null, workspaceId);
   invalidateGlobalPulseCache(workspaceId).catch(() => {});
 }
@@ -57,14 +60,14 @@ function handleKeywordScopedErr(err, reply = null) {
     return jsonResponse({
       success: false,
       error: err.code || 'GITHUB_TOKEN_MISSING',
-      message: err.message
+      message: redactSecrets(err.message)
     }, 503);
   }
   if (err?.status === 404 || err?.status === 400 || err?.status === 409) {
     return jsonResponse({
       success: false,
       error: err.code || (err.status === 409 ? 'KEYWORD_SHARED' : (err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST')),
-      message: err.message
+      message: redactSecrets(err.message)
     }, err.status);
   }
   throw err;
@@ -91,7 +94,7 @@ export async function keywordsCrudRoutesPlugin(app) {
         await assertFolderInWorkspace(sql, folderId, workspaceId);
       } catch (err) {
         if (err?.status === 404 || err?.statusCode === 404) {
-          return jsonResponse({ success: false, error: 'NOT_FOUND', message: err.message || 'Folder not found in current workspace' }, 404);
+          return jsonResponse({ success: false, error: 'NOT_FOUND', message: redactSecrets(err.message || 'Folder not found in current workspace') }, 404);
         }
         throw err;
       }
@@ -99,7 +102,7 @@ export async function keywordsCrudRoutesPlugin(app) {
 
     const cacheKey = buildCanonicalCacheKey('keywords:hub', { workspace_id: workspaceId, search, limit, offset, folder_id: folderId });
     if (forceRefresh) {
-      await invalidateEdgeCache('keywords');
+      await invalidateWorkspaceEdgeCache(workspaceId, 'keywords');
       await invalidateEdgeCache(cacheKey);
     }
 
@@ -131,7 +134,6 @@ export async function keywordsCrudRoutesPlugin(app) {
       row = await addKeyword(sql, body, {
         workspaceId: numericWid,
         folderId: body?.folder_id ?? body?.folderId ?? null,
-        requireWorkspaceOwnership: numericWid > DEFAULT_WORKSPACE_ID,
         autoLinkDefaultFolder: true
       });
     } catch (err) {
@@ -247,13 +249,6 @@ export async function keywordsCrudRoutesPlugin(app) {
               ORDER BY id ASC
               LIMIT 1;
             `;
-            if (!defaultFolder && numericWid > DEFAULT_WORKSPACE_ID) {
-              return jsonResponse({
-                success: false,
-                error: 'BAD_REQUEST',
-                message: 'Create a campaign folder in this workspace (or pass folder_id) before syncing a new keyword.'
-              }, 400);
-            }
             if (defaultFolder && !body.force && defaultFolder.serp_crawl_enabled === false) {
               return jsonResponse({
                 success: false,
@@ -293,6 +288,7 @@ export async function keywordsCrudRoutesPlugin(app) {
         FROM keyword_folder_items kfi
         JOIN keyword_folders kf ON kf.id = kfi.folder_id
         WHERE kfi.keyword_id = ${keywordId}
+          AND kfi.workspace_id = ${numericWid}
           AND kf.workspace_id = ${numericWid};
       `;
       if (Array.isArray(linkedFolders) && linkedFolders.length > 0) {
@@ -320,7 +316,23 @@ export async function keywordsCrudRoutesPlugin(app) {
         }, 503);
       }
       if (!resolvedKw) {
-        const kwRows = await sql`SELECT id, keyword, target_pin_count FROM tracked_keywords WHERE id = ${keywordId} LIMIT 1;`;
+        const kwRows = await sql`
+          SELECT
+            tk.id,
+            tk.keyword,
+            COALESCE(
+              (SELECT MAX(COALESCE(kfi.serp_top_n, kf.serp_top_n))
+               FROM keyword_folder_items kfi
+               JOIN keyword_folders kf ON kf.id = kfi.folder_id
+               WHERE kfi.keyword_id = tk.id AND kf.workspace_id = ${numericWid}),
+              ws.default_serp_top_n,
+              25
+            )::int AS target_pin_count
+          FROM tracked_keywords tk
+          LEFT JOIN workspace_settings ws ON ws.workspace_id = ${numericWid}
+          WHERE tk.id = ${keywordId}
+          LIMIT 1;
+        `;
         resolvedKw = kwRows?.[0] || null;
       }
       const targetKw = primStr(body.target_keyword || body.keyword || resolvedKw?.keyword || slug).trim();
@@ -368,18 +380,19 @@ export async function keywordsCrudRoutesPlugin(app) {
         error: 'PINTEREST_RATE_LIMITED',
         message: `Pinterest rate-limit circuit breaker is active. Operations cooling down for ${cb.remaining_seconds}s.`,
         retry_after: cb.remaining_seconds,
-        reason: cb.reason
+        reason: cb.reason,
+        ...(cb.host ? { host: cb.host } : {})
       }, 429, 0);
     }
 
-    const activeCookie = await resolveActivePinterestCookie(sql, { workspaceId: numericWid, env }).catch(() => ({ rawCookie: '' }));
+    const activeCookie = await resolveActivePinterestCookie(sql, { workspaceId: numericWid, env });
     const hasExplicitPages = body.crawl_pages !== undefined || body.max_pages !== undefined;
     const rawPagesVal = body.crawl_pages ?? body.max_pages;
     const crawlPages = hasExplicitPages ? Math.max(1, Math.min(40, ((typeof rawPagesVal === 'number' || typeof rawPagesVal === 'string') && Number(rawPagesVal)) || 2)) : undefined;
     const maxPins = body.max_pins ?? body.max_serp_pins;
 
     const res = await crawlKeywordSERP(sql, keywordId, {
-      cookie: activeCookie?.rawCookie || null,
+      cookie: activeCookie?.rawCookie ?? '',
       workspaceId: numericWid,
       folderId: folderRow ? Number(folderRow.id) : null,
       folder_serp_top_n: folderRow?.serp_top_n ?? null,
@@ -387,7 +400,6 @@ export async function keywordsCrudRoutesPlugin(app) {
       pin_graph_rules: body.pin_graph_rules || {},
       enable_related_pins: Boolean(body.enable_related_pins),
       capsule_mode: body.capsule_mode === 'raw_capsule' ? 'raw_capsule' : 'smart_compound',
-      disableGlobalCookieFallback: numericWid !== DEFAULT_WORKSPACE_ID,
       force: Boolean(body.force),
       ...(crawlPages !== undefined ? { crawl_pages: crawlPages } : {}),
       ...(maxPins !== undefined && maxPins !== null && maxPins !== '' ? { max_pins: maxPins } : {}),

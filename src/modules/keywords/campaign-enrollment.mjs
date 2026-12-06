@@ -9,7 +9,6 @@
 import { toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
 import { addKeyword } from './settings.mjs';
-import { preserveUngroupedWs1Keyword } from './keyword-registration.mjs';
 
 export function normalizeCandidateForMasterIngest(cand) {
   const annotations = Array.isArray(cand.visual_annotations)
@@ -230,9 +229,11 @@ export async function ensureFolderKeywordsLinkedTx(tx, {
 
     if (kwRow && kwRow.id) {
       const kwId = Number(kwRow.id);
-      if (wid > DEFAULT_WORKSPACE_ID && existingRows?.[0]?.id) {
-        await preserveUngroupedWs1Keyword(tx, kwId, { checkUnlinkedFirst: true });
-      }
+      await tx`
+        INSERT INTO workspace_keywords (workspace_id, keyword_id, last_crawl_status, first_tracked_at, created_at, updated_at)
+        VALUES (${wid}, ${kwId}, 'pending', NOW(), NOW(), NOW())
+        ON CONFLICT (workspace_id, keyword_id) DO NOTHING;
+      `;
       await tx`
         INSERT INTO keyword_folder_items (folder_id, workspace_id, keyword_id, notes, added_at)
         VALUES (${fid}, ${wid}, ${kwId}, ${String(notes || 'Auto-linked from Discover promotion').slice(0, 255)}, NOW())

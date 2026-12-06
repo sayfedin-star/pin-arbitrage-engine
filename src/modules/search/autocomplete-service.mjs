@@ -139,7 +139,7 @@ export async function searchMultiEntityAutocomplete(sql, {
         (
           SELECT COUNT(*)::int
           FROM keyword_folder_items kfi
-          WHERE kfi.folder_id = kf.id
+          WHERE kfi.folder_id = kf.id AND kfi.workspace_id = kf.workspace_id
         ) AS keyword_count
       FROM keyword_folders kf
       WHERE kf.project_id = ${projectId}
@@ -161,32 +161,51 @@ export async function searchMultiEntityAutocomplete(sql, {
             tk.keyword,
             tk.canonical_keyword,
             tk.category,
-            tk.is_active,
-            tk.target_pin_count,
-            tk.avg_daily_velocity,
+            COALESCE(
+              (SELECT BOOL_OR(kfi_a.is_active) FROM keyword_folder_items kfi_a WHERE kfi_a.workspace_id = ${wid} AND kfi_a.keyword_id = tk.id),
+              wk.is_active,
+              TRUE
+            ) AS is_active,
+            COALESCE(
+              (SELECT MAX(COALESCE(kfi_t.serp_top_n, kf_t.serp_top_n))
+               FROM keyword_folder_items kfi_t
+               JOIN keyword_folders kf_t ON kf_t.id = kfi_t.folder_id
+               WHERE kfi_t.workspace_id = ${wid} AND kf_t.workspace_id = ${wid} AND kfi_t.keyword_id = tk.id),
+              (SELECT ws.default_serp_top_n FROM workspace_settings ws WHERE ws.workspace_id = ${wid} LIMIT 1),
+              25
+            )::int AS target_pin_count,
             (
               SELECT COUNT(*)::int
               FROM keyword_serp_positions ksp
-              WHERE ksp.keyword_id = tk.id
+              WHERE ksp.workspace_id = ${wid}
+                AND ksp.keyword_id = tk.id
                 AND ksp.is_displaced = FALSE
-                AND ksp.rank_position >= 1
+                AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1)
                 AND NOT EXISTS (
                   SELECT 1 FROM keyword_ignored_pins kip
                   WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
                 )
             ) AS active_pin_count
           FROM tracked_keywords tk
+          LEFT JOIN workspace_keywords wk
+            ON wk.workspace_id = ${wid} AND wk.keyword_id = tk.id
           WHERE LOWER(tk.keyword) LIKE ${norm.matchPattern} ESCAPE '\\'
-            AND EXISTS (
-              SELECT 1
-              FROM keyword_folder_items kfi
-              JOIN keyword_folders kf ON kf.id = kfi.folder_id
-              WHERE kfi.keyword_id = tk.id AND kf.workspace_id = ${wid}
+            AND (
+              wk.keyword_id IS NOT NULL
+              OR EXISTS (
+                SELECT 1
+                FROM keyword_folder_items kfi
+                JOIN keyword_folders kf ON kf.id = kfi.folder_id
+                WHERE kfi.keyword_id = tk.id AND kf.workspace_id = ${wid}
+              )
             )
           ORDER BY
             CASE WHEN LOWER(tk.keyword) LIKE ${norm.prefixPattern} ESCAPE '\\' THEN 0 ELSE 1 END,
-            tk.is_active DESC,
-            tk.avg_daily_velocity DESC NULLS LAST,
+            COALESCE(
+              (SELECT BOOL_OR(kfi_a.is_active) FROM keyword_folder_items kfi_a WHERE kfi_a.workspace_id = ${wid} AND kfi_a.keyword_id = tk.id),
+              wk.is_active,
+              TRUE
+            ) DESC,
             tk.keyword ASC
           LIMIT ${lim};
         `
@@ -221,6 +240,12 @@ export async function searchMultiEntityAutocomplete(sql, {
                   AND ww.entity_type = 'creator'
                   AND LOWER(ww.entity_key) = LOWER(cp.username)
               )
+              OR EXISTS (
+                SELECT 1
+                FROM workspace_creator_tracked_pins wctp
+                WHERE wctp.workspace_id = ${wid}
+                  AND wctp.competitor_id = cp.id
+              )
             )
           ORDER BY
             CASE
@@ -248,49 +273,14 @@ export async function searchMultiEntityAutocomplete(sql, {
             r.active_serp_pins,
             r.total_saves,
             r.avg_velocity,
-            r.ad_network,
-            r.age_years
+            df.ad_network,
+            df.age_years
           FROM domain_intelligence_rollup r
-          WHERE r.total_pins > 0
+          LEFT JOIN domain_facts df ON df.domain = r.domain
+          WHERE r.workspace_id = ${wid}
+            AND r.total_pins > 0
             AND LOWER(r.domain) <> 'uploaded by user'
             AND LOWER(r.domain) LIKE ${norm.matchPattern} ESCAPE '\\'
-            AND (
-              EXISTS (
-                SELECT 1
-                FROM workspace_watchlist ww
-                WHERE ww.workspace_id = ${wid}
-                  AND ww.entity_type = 'domain'
-                  AND REGEXP_REPLACE(LOWER(ww.entity_key), '^www\\.', '') = REGEXP_REPLACE(LOWER(r.domain), '^www\\.', '')
-              )
-              OR EXISTS (
-                SELECT 1
-                FROM folder_pinned_domains fpd
-                JOIN keyword_folders kf ON kf.id = fpd.folder_id
-                WHERE kf.workspace_id = ${wid}
-                  AND REGEXP_REPLACE(LOWER(fpd.domain), '^www\\.', '') = REGEXP_REPLACE(LOWER(r.domain), '^www\\.', '')
-              )
-              OR EXISTS (
-                SELECT 1
-                FROM keyword_folders kf_s
-                JOIN keyword_folder_items kfi_s ON kfi_s.folder_id = kf_s.id
-                JOIN keyword_serp_positions ksp_s ON ksp_s.keyword_id = kfi_s.keyword_id
-                JOIN universal_master_pins ump_s ON ump_s.pin_id = ksp_s.pin_id
-                WHERE kf_s.workspace_id = ${wid}
-                  AND NOT EXISTS (
-                    SELECT 1 FROM keyword_ignored_pins kip_s
-                    WHERE kip_s.workspace_id = kf_s.workspace_id AND kip_s.keyword_id = ksp_s.keyword_id AND kip_s.pin_id = ksp_s.pin_id
-                  )
-                  AND REGEXP_REPLACE(LOWER(BTRIM(COALESCE(ump_s.clean_domain, ''))), '^www\\.', '') = REGEXP_REPLACE(LOWER(r.domain), '^www\\.', '')
-              )
-              OR EXISTS (
-                SELECT 1
-                FROM campaign_tracked_pins ctp_d
-                JOIN universal_master_pins ump_d ON ump_d.pin_id = ctp_d.pin_id
-                WHERE ctp_d.workspace_id = ${wid}
-                  AND ctp_d.is_active = TRUE
-                  AND REGEXP_REPLACE(LOWER(BTRIM(COALESCE(ump_d.clean_domain, ''))), '^www\\.', '') = REGEXP_REPLACE(LOWER(r.domain), '^www\\.', '')
-              )
-            )
           ORDER BY
             CASE WHEN LOWER(r.domain) LIKE ${norm.prefixPattern} ESCAPE '\\' THEN 0 ELSE 1 END,
             r.total_saves DESC NULLS LAST,
@@ -316,7 +306,6 @@ export async function searchMultiEntityAutocomplete(sql, {
       is_active: r.is_active !== false,
       active_pin_count: activePins,
       target_pin_count: Number(r.target_pin_count || 0),
-      avg_daily_velocity: (r.avg_daily_velocity !== null && r.avg_daily_velocity !== undefined && String(r.avg_daily_velocity).trim() !== '' && Number.isFinite(Number(r.avg_daily_velocity))) ? Number(r.avg_daily_velocity) : null,
       url
     };
   });
@@ -365,7 +354,6 @@ export async function searchMultiEntityAutocomplete(sql, {
     search_volume: k.target_pin_count,
     pin_count: k.active_pin_count,
     active_pin_count: k.active_pin_count,
-    avg_daily_velocity: k.avg_daily_velocity,
     is_active: k.is_active,
     category: k.category
   }));

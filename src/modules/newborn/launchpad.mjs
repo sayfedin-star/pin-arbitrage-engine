@@ -5,7 +5,7 @@
  * Backed cleanly by `trends_cache`, `workspace_newborn_pins`, and `keyword_expansions`.
  */
 
-import { invalidateEdgeCache } from '../../http/security-and-response.mjs';
+import { invalidateWorkspaceEdgeCache } from '../../http/security-and-response.mjs';
 import { getTrendsCacheEntry, setTrendsCacheEntry } from '../keywords/trends-cache.mjs';
 import {
   persistTrendsExpansions,
@@ -127,8 +127,8 @@ export async function getNewbornLaunchpadFeed(sql, {
         GROUP BY seed_query
         ORDER BY max_score DESC NULLS LAST, pin_count DESC
         LIMIT 16;
-      `.catch(() => []),
-      getWorkspaceSettings(sql, wid).catch(() => null)
+      `,
+      getWorkspaceSettings(sql, wid)
     ]);
 
     if (trendsEntry.hit && trendsEntry.payload) bucket = trendsEntry.payload;
@@ -200,7 +200,7 @@ export async function refreshNewbornLaunchpadFeed(sql, options = {}) {
   const fid = Number.isInteger(Number(folderId)) && Number(folderId) > 0 ? Number(folderId) : null;
   const [settings, wsSettings] = await Promise.all([
     getNewbornSettings(sql, { workspaceId: wid }),
-    sql && typeof sql === 'function' ? getWorkspaceSettings(sql, wid).catch(() => null) : Promise.resolve(null)
+    sql && typeof sql === 'function' ? getWorkspaceSettings(sql, wid) : Promise.resolve(null)
   ]);
 
   const resolvedCountry = /^[A-Z]{2}$/.test(String(country || '').toUpperCase())
@@ -303,7 +303,7 @@ export async function refreshNewbornLaunchpadFeed(sql, options = {}) {
     ]);
   }
 
-  await invalidateEdgeCache('newborn:launchpad');
+  await invalidateWorkspaceEdgeCache(wid, 'newborn:launchpad');
 
   return {
     ok: Boolean(trendsRes.ok || zeroQueryRes.ok),

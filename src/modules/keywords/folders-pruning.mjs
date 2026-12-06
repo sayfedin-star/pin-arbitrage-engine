@@ -80,9 +80,13 @@ export async function listFolderPinnedDomains(sql, folderId, { workspaceId = nul
   const rows = await sql`
     SELECT
       fpd.id, fpd.folder_id, fpd.domain, fpd.notes, fpd.pinned_at,
-      r.total_pins, r.total_saves, r.avg_velocity, r.ad_network, r.age_years, r.age_status
+      r.total_pins, r.total_saves, r.avg_velocity,
+      df.ad_network, df.age_years, df.age_status
     FROM folder_pinned_domains fpd
-    LEFT JOIN domain_intelligence_rollup r ON r.domain = fpd.domain
+    LEFT JOIN domain_intelligence_rollup r
+      ON r.workspace_id = fpd.workspace_id AND r.domain = fpd.domain
+    LEFT JOIN domain_facts df
+      ON df.domain = fpd.domain
     WHERE fpd.folder_id = ${fid} AND fpd.workspace_id = ${wid}
     ORDER BY fpd.pinned_at DESC;
   `;
@@ -130,9 +134,11 @@ export async function getPruningCandidates(sql, folderId, options = {}) {
       ump.created_at_pinterest, tk.keyword, COALESCE(ksp.first_seen_at, i.added_at) AS folder_added_at
     FROM keyword_folder_items i
     JOIN tracked_keywords tk ON tk.id = i.keyword_id
-    JOIN keyword_serp_positions ksp ON ksp.keyword_id = i.keyword_id
+    JOIN keyword_serp_positions ksp
+      ON ksp.workspace_id = i.workspace_id AND ksp.keyword_id = i.keyword_id
     JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
     WHERE i.folder_id = ${fid}
+      AND i.workspace_id = ${wid}
       AND (${validKids.length === 0} OR i.keyword_id = ANY(${validKids}::int[]))
       AND NOT EXISTS (
         SELECT 1 FROM keyword_ignored_pins kip
@@ -246,8 +252,9 @@ export async function pruneFolderPins(sql, folderId, options = {}, context = {})
           AND ctp.source_type = 'search' AND ctp.pin_id = ANY(${uniquePinIds}::text[])
           AND NOT EXISTS (
             SELECT 1 FROM keyword_folder_items kfi
-            JOIN keyword_serp_positions ksp ON ksp.keyword_id = kfi.keyword_id
-            WHERE kfi.folder_id = ${fid} AND ksp.pin_id = ctp.pin_id
+            JOIN keyword_serp_positions ksp
+              ON ksp.workspace_id = kfi.workspace_id AND ksp.keyword_id = kfi.keyword_id
+            WHERE kfi.folder_id = ${fid} AND kfi.workspace_id = ${wid} AND ksp.pin_id = ctp.pin_id
               AND ksp.is_displaced = FALSE AND ksp.rank_position IS NOT NULL AND ksp.rank_position >= 1
               AND NOT EXISTS (
                 SELECT 1 FROM keyword_ignored_pins kip

@@ -23,6 +23,7 @@ import {
   sanitizeWireAnnotations
 } from '../../domain/wire-sanitizer.mjs';
 import { extractPinTitle } from './analytics.mjs';
+import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
 
 function sanitizeSeedPin(seed, { decodeText = true } = {}) {
   if (!seed || typeof seed !== 'object') return seed || null;
@@ -91,13 +92,17 @@ async function lookupSeedPinRow(sql, cleanPin) {
 export async function fetchVisualSearchLens(
   sql,
   pinId,
-  cookie = (typeof process !== 'undefined' && process?.env ? process.env.PINTEREST_COOKIE : null),
-  env = null
+  cookie = null,
+  env = null,
+  options = {}
 ) {
   const cleanPin = String(pinId || '').trim();
   if (!cleanPin) throw new Error('Pin ID is required for Visual Lens');
+  const wid = parsePositiveWorkspaceId(options?.workspaceId ?? options?.workspace_id ?? env?.workspaceId) || DEFAULT_WORKSPACE_ID;
+  const cacheKey = `ws:${wid}:${cleanPin}`;
+  const wsOpts = { workspaceId: wid };
 
-  const l1Hit = visualSearchCache.get(cleanPin);
+  const l1Hit = visualSearchCache.get(cacheKey);
   if (l1Hit) {
     return {
       success: true,
@@ -108,11 +113,11 @@ export async function fetchVisualSearchLens(
     };
   }
 
-  const dbCached = await getCachedVisualSearchMatches(sql, cleanPin, env);
+  const dbCached = await getCachedVisualSearchMatches(sql, cleanPin, wsOpts);
   if (dbCached) {
     const rawSeedPin = sanitizeSeedPin(dbCached.seed_pin || await lookupSeedPinRow(sql, cleanPin), { decodeText: false });
     const rawMatches = sanitizeVisualMatches(dbCached.matches, { decodeText: false });
-    visualSearchCache.set(cleanPin, { matches: rawMatches, seed_pin: rawSeedPin });
+    visualSearchCache.set(cacheKey, { matches: rawMatches, seed_pin: rawSeedPin });
     return {
       success: true,
       pin_id: cleanPin,
@@ -123,7 +128,7 @@ export async function fetchVisualSearchLens(
   }
 
   const { value, cached } = await visualSearchCache.getOrFetchWithMeta(
-    cleanPin,
+    cacheKey,
     async () => {
       let pinRow = await lookupSeedPinRow(sql, cleanPin);
 
@@ -262,7 +267,7 @@ export async function fetchVisualSearchLens(
 
         const rawSeedPin = sanitizeSeedPin(pinRow, { decodeText: false });
         const rawMatches = sanitizeVisualMatches(matches, { decodeText: false });
-        await setCachedVisualSearchMatches(sql, cleanPin, rawMatches, 7, env, rawSeedPin);
+        await setCachedVisualSearchMatches(sql, cleanPin, rawMatches, 7, wsOpts, rawSeedPin);
         return { success: true, pin_id: cleanPin, seed_pin: rawSeedPin, matches: rawMatches };
       } catch (err) {
         console.warn(`[!] fetchVisualSearchLens error for pin ${cleanPin}:`, err.message);

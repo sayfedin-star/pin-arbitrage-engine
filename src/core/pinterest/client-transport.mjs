@@ -7,9 +7,17 @@
 
 import { normalizePinterestCookie } from '../../utils.mjs';
 import {
-  CircuitBreaker,
-  globalPinterestCircuitBreaker
+  globalPinterestCircuitBreaker,
+  globalPidgetsCircuitBreaker,
+  globalTrendsCircuitBreaker,
+  globalPinterestApiCircuitBreaker
 } from '../../lib/circuit-breaker.mjs';
+
+export {
+  globalPidgetsCircuitBreaker,
+  globalTrendsCircuitBreaker,
+  globalPinterestApiCircuitBreaker
+};
 
 const PINTEREST_ORIGIN = 'https://www.pinterest.com';
 
@@ -23,30 +31,10 @@ const STRICT_ZERO_COOKIE_URL_PATTERNS = [
   /\/+resource\/+PinResource\b/i,
   /\/+resource\/+UserResource\b/i,
   /widgets\.pinterest\.com\/+v3\/+pidgets\b/i,
+  /\/+v1\/+urls\/+count\.json\b/i,
   /^https?:\/\/trends\.pinterest\.com(?:\/|\?|#|$)/i,
   /^https?:\/\/(?:[a-z0-9-]+\.)?pinterest\.[a-z.]+\/+pin\/+[0-9]+(?:\/|\?|#|$)/i
 ];
-
-export const globalPidgetsCircuitBreaker = new CircuitBreaker({
-  name: 'pinterest-pidgets',
-  failureThreshold: 3,
-  baseCooldownMs: 30_000,
-  maxCooldownMs: 300_000
-});
-
-export const globalTrendsCircuitBreaker = new CircuitBreaker({
-  name: 'pinterest-trends',
-  failureThreshold: 3,
-  baseCooldownMs: 30_000,
-  maxCooldownMs: 300_000
-});
-
-export const globalPinterestApiCircuitBreaker = new CircuitBreaker({
-  name: 'pinterest-api',
-  failureThreshold: 3,
-  baseCooldownMs: 30_000,
-  maxCooldownMs: 300_000
-});
 
 /**
  * Routes any Pinterest URL to its isolated per-host CircuitBreaker singleton.

@@ -18,7 +18,7 @@ import {
   deepMergePlain, buildHuntOverridesFromBody, computeEstimatedPinBudget, resolveExecutionMode,
   resolveOptionalFolderInWorkspace, resolveNewbornFolderInput, resolveNewbornRunInput, resolveNewbornClusterInput,
   sendDirectModeCircuitBreaker, handleNewbornRouteError, validateNewbornQueryOwnership,
-  assertOptionalSettingsPlainObject, validateOptionalNewbornRuleProfile, parseDeleteNewbornRunsTarget
+  assertOptionalSettingsPlainObject, parseDeleteNewbornRunsTarget
 } from './newborn-helpers.mjs';
 
 const buildRouterOpts = (env) => ({ env, ...(typeof env?.NEWBORN_FETCH_IMPL === 'function' ? { fetchImpl: env.NEWBORN_FETCH_IMPL } : {}) });
@@ -31,10 +31,7 @@ async function dispatchHuntExecution({
   fleetOpts, directOpts, fleetErrorMsg, extraFields = {}
 }) {
   assertOptionalSettingsPlainObject(body);
-  const profileId = await validateOptionalNewbornRuleProfile(sql, body, workspaceId, {
-    additionalSources: [body?.settings, body?.settings_overrides, body?.overrides]
-  });
-  const wsSettings = sql ? await getWorkspaceSettings(sql, workspaceId).catch(() => null) : null;
+  const wsSettings = sql ? await getWorkspaceSettings(sql, workspaceId) : null;
   const relatedPinsStatus = buildRelatedPinsStatus(wsSettings?.pin_graph_rules);
   const enableRelatedPins = body?.enable_related_pins !== undefined
     ? Boolean(body.enable_related_pins)
@@ -54,7 +51,7 @@ async function dispatchHuntExecution({
     const requestedShards = Number.isFinite(parsedShards) && parsedShards > 0
       ? Math.min(20, Math.max(1, parsedShards))
       : Math.min(20, Math.max(1, defaultShards));
-    const fleetRes = await createFleetBackedNewbornRun(sql, { runType, profileId, folderId, workspaceId, shards: requestedShards, env, ...fleetOpts });
+    const fleetRes = await createFleetBackedNewbornRun(sql, { runType, folderId, workspaceId, shards: requestedShards, env, ...fleetOpts });
     if (!fleetRes.ok) {
       return jsonResponse({ success: false, error: fleetRes.error || 'DISPATCH_FAILED', message: fleetRes.message || fleetErrorMsg }, fleetRes.status || 502, -1);
     }
@@ -71,7 +68,7 @@ async function dispatchHuntExecution({
   if (cb?.active) return sendDirectModeCircuitBreaker(cb, reply);
 
   const queued = await enqueueNewbornRun(sql, {
-    runType, profileId, folderId, workspaceId, enableRelatedPins,
+    runType, folderId, workspaceId, enableRelatedPins,
     routerOptions: buildRouterOpts(env), env, ctx, ...directOpts
   });
   return jsonResponse({
@@ -419,7 +416,8 @@ export async function newbornRunsRoutesPlugin(app) {
           force: Boolean(body?.force),
           forceDiscovery: Boolean(body?.force_discovery),
           forceWatchlist: Boolean(body?.force_watchlist),
-          seedQueries
+          seedQueries,
+          settingsOverrides: mergedOverrides
         },
         fleetErrorMsg: 'Failed to dispatch Fleet Autonomous Newborn Cycle.'
       });
@@ -442,18 +440,12 @@ export async function newbornRunsRoutesPlugin(app) {
     }
     let validatedRunId = '';
     let validatedClusterId = '';
-    let validatedProfileSlug = '';
     try {
       assertOptionalSettingsPlainObject(body);
       const runRow = await resolveNewbornRunInput(sql, body, null, workspaceId);
       if (runRow) validatedRunId = String(runRow.id);
       const clusterRow = await resolveNewbornClusterInput(sql, body, null, workspaceId, { required: false });
       if (clusterRow) validatedClusterId = String(clusterRow.id);
-      const resolvedProfile = await validateOptionalNewbornRuleProfile(sql, body, workspaceId, {
-        returnDetails: true,
-        additionalSources: [body?.settings, body?.settings_overrides, body?.overrides]
-      });
-      if (resolvedProfile) validatedProfileSlug = String(resolvedProfile.slug || resolvedProfile.id || '');
       await resolveNewbornFolderInput(sql, body, null, workspaceId, {
         requireEnabled: true,
         fallbackFolderId: runRow?.folder_id ?? clusterRow?.folder_id ?? null
@@ -466,7 +458,7 @@ export async function newbornRunsRoutesPlugin(app) {
       allowPat: true,
       inputs: {
         mode: modeInput, workspace_id: String(workspaceId),
-        profile: validatedProfileSlug || toSafePrimitiveString(body?.profile), query: toSafePrimitiveString(body?.query),
+        query: toSafePrimitiveString(body?.query),
         run_id: validatedRunId, cluster_id: validatedClusterId,
         shards: toSafePrimitiveString(body?.shards) || '4', force: body?.force === false ? 'false' : 'true'
       }

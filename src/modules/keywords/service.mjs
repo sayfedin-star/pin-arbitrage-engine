@@ -34,8 +34,7 @@ export {
   updateKeywordSettings,
   addKeyword,
   resolveKeywordBySlug,
-  clampSerpQuota,
-  computePagesForQuota
+  clampSerpQuota
 } from './settings.mjs';
 
 export { fetchKeywordTypeahead } from './typeahead.mjs';

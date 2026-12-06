@@ -17,14 +17,8 @@ export async function loadRawPinDossierRows(sql, cleanPinId, snapshotLimit = 30,
 
   const effectiveWatchlistWid = cleanWid || 1;
   const [
-    pinRows,
-    trajectoryRows,
-    serpRows,
-    creatorRows,
-    trackedCampaignRows,
-    newbornRows,
-    watchlistRows,
-    creatorTrackedRows
+    pinRows, trajectoryRows, serpRows, creatorRows,
+    trackedCampaignRows, newbornRows, watchlistRows, creatorTrackedRows
   ] = await Promise.all([
     sql`
       SELECT
@@ -46,17 +40,9 @@ export async function loadRawPinDossierRows(sql, cleanPinId, snapshotLimit = 30,
     `.catch((err) => { captureDbErr(err); return []; }),
     sql`
       SELECT
-        pin_id,
-        recorded_date::text AS snapshot_date,
-        is_hydrated,
-        save_count,
-        repin_count,
-        comment_count,
-        share_count,
-        reaction_count,
-        daily_save_velocity,
-        daily_repin_velocity,
-        updated_at
+        pin_id, recorded_date::text AS snapshot_date, is_hydrated,
+        save_count, repin_count, comment_count, share_count, reaction_count,
+        daily_save_velocity, daily_repin_velocity, updated_at
       FROM pins_daily_metrics
       WHERE pin_id = ${cleanPinId}
       ORDER BY recorded_date DESC
@@ -80,17 +66,20 @@ export async function loadRawPinDossierRows(sql, cleanPinId, snapshotLimit = 30,
       WHERE ksp.pin_id = ${cleanPinId}
         AND NOT EXISTS (
           SELECT 1 FROM keyword_ignored_pins kip
-          WHERE kip.workspace_id = ${effectiveWatchlistWid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+          WHERE kip.workspace_id = ksp.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
         )
+        AND (${cleanWid}::int IS NULL OR ksp.workspace_id = ${cleanWid})
         AND (${cleanWid}::int IS NULL OR EXISTS (
           SELECT 1
           FROM keyword_folder_items kfi
           JOIN keyword_folders kf ON kf.id = kfi.folder_id
           WHERE kfi.keyword_id = ksp.keyword_id
+            AND kfi.workspace_id = ${cleanWid}
             AND kf.workspace_id = ${cleanWid}
-        ) OR (${cleanWid}::int = 1 AND NOT EXISTS (
-          SELECT 1 FROM keyword_folder_items kfi_any WHERE kfi_any.keyword_id = ksp.keyword_id
-        )))
+        ) OR EXISTS (
+          SELECT 1 FROM workspace_keywords wk_ws
+          WHERE wk_ws.workspace_id = ${cleanWid} AND wk_ws.keyword_id = ksp.keyword_id
+        ))
       ORDER BY ksp.is_displaced ASC, ksp.rank_position ASC NULLS LAST;
     `.catch((err) => { captureDbErr(err); return []; }),
     sql`
@@ -99,8 +88,14 @@ export async function loadRawPinDossierRows(sql, cleanPinId, snapshotLimit = 30,
         cp.username,
         cp.display_name,
         cp.avatar_url,
-        cp.tracking_mode,
-        cp.is_active,
+        COALESCE(
+          (SELECT ww_tm.sweep_mode FROM workspace_watchlist ww_tm WHERE ww_tm.workspace_id = ${effectiveWatchlistWid} AND ww_tm.entity_type = 'creator' AND LOWER(ww_tm.entity_key) = LOWER(cp.username) LIMIT 1),
+          'metrics_only'
+        ) AS tracking_mode,
+        COALESCE(
+          (SELECT NOT ww_ac.is_paused FROM workspace_watchlist ww_ac WHERE ww_ac.workspace_id = ${effectiveWatchlistWid} AND ww_ac.entity_type = 'creator' AND LOWER(ww_ac.entity_key) = LOWER(cp.username) LIMIT 1),
+          TRUE
+        ) AS is_active,
         cp.monthly_reach,
         cp.delta_reach_24h,
         cp.reach_delta_7d,
@@ -150,6 +145,7 @@ export async function loadRawPinDossierRows(sql, cleanPinId, snapshotLimit = 30,
             FROM folder_competitor_items fci
             JOIN keyword_folders kf ON kf.id = fci.folder_id
             WHERE fci.competitor_id = cp.id
+              AND fci.workspace_id = ${cleanWid}
               AND kf.workspace_id = ${cleanWid}
           )
           OR EXISTS (
@@ -158,10 +154,6 @@ export async function loadRawPinDossierRows(sql, cleanPinId, snapshotLimit = 30,
             WHERE ww.workspace_id = ${cleanWid}
               AND ww.entity_type = 'creator'
               AND LOWER(ww.entity_key) = LOWER(cp.username)
-          )
-          OR EXISTS (
-            SELECT 1 FROM keyword_folders kf_src
-            WHERE kf_src.id = cp.source_folder_id AND kf_src.workspace_id = ${cleanWid}
           )
           OR EXISTS (
             SELECT 1
@@ -182,7 +174,7 @@ export async function loadRawPinDossierRows(sql, cleanPinId, snapshotLimit = 30,
       WITH explicit_tracked AS (
         SELECT
           ctp.folder_id,
-          COALESCE(ctp.workspace_id, kf.workspace_id, 1) AS workspace_id,
+          ctp.workspace_id AS workspace_id,
           kf.name AS folder_name,
           kf.color AS folder_color,
           ctp.source_type,
@@ -193,15 +185,15 @@ export async function loadRawPinDossierRows(sql, cleanPinId, snapshotLimit = 30,
           'tracked'::text AS membership_type,
           TRUE AS can_remove
         FROM campaign_tracked_pins ctp
-        JOIN keyword_folders kf ON kf.id = ctp.folder_id
+        JOIN keyword_folders kf ON kf.id = ctp.folder_id AND kf.workspace_id = ctp.workspace_id
         WHERE ctp.pin_id = ${cleanPinId}
           AND ctp.is_active = TRUE
-          AND (${cleanWid}::int IS NULL OR COALESCE(ctp.workspace_id, kf.workspace_id, 1) = ${cleanWid})
+          AND (${cleanWid}::int IS NULL OR ctp.workspace_id = ${cleanWid})
       ),
       newborn_promoted AS (
         SELECT DISTINCT ON (nb.folder_id)
           nb.folder_id,
-          COALESCE(kf.workspace_id, 1) AS workspace_id,
+          kf.workspace_id AS workspace_id,
           kf.name AS folder_name,
           kf.color AS folder_color,
           'newborn'::text AS source_type,
@@ -214,6 +206,7 @@ export async function loadRawPinDossierRows(sql, cleanPinId, snapshotLimit = 30,
         FROM (
           SELECT
             COALESCE(wnp.folder_id, kf_fallback.id) AS folder_id,
+            wnp.workspace_id,
             wnp.seed_query,
             COALESCE(wnp.promoted_at, wnp.updated_at, wnp.first_seen_at) AS added_at,
             NULL::text AS notes,
@@ -221,10 +214,10 @@ export async function loadRawPinDossierRows(sql, cleanPinId, snapshotLimit = 30,
           FROM workspace_newborn_pins wnp
           LEFT JOIN keyword_folders kf_fallback
             ON wnp.folder_id IS NULL
+            AND kf_fallback.workspace_id = wnp.workspace_id
             AND wnp.seed_query IS NOT NULL
             AND BTRIM(wnp.seed_query) <> ''
             AND LOWER(BTRIM(kf_fallback.name)) = LOWER(BTRIM(wnp.seed_query))
-            AND (${cleanWid}::int IS NULL OR COALESCE(kf_fallback.workspace_id, 1) = ${cleanWid})
           WHERE wnp.pin_id = ${cleanPinId}
             AND (${cleanWid}::int IS NULL OR wnp.workspace_id = ${cleanWid})
             AND COALESCE(wnp.folder_id, kf_fallback.id) IS NOT NULL
@@ -233,8 +226,8 @@ export async function loadRawPinDossierRows(sql, cleanPinId, snapshotLimit = 30,
               OR wnp.promoted_at IS NOT NULL
             )
         ) nb
-        JOIN keyword_folders kf ON kf.id = nb.folder_id
-        WHERE (${cleanWid}::int IS NULL OR COALESCE(kf.workspace_id, 1) = ${cleanWid})
+        JOIN keyword_folders kf ON kf.id = nb.folder_id AND kf.workspace_id = nb.workspace_id
+        WHERE (${cleanWid}::int IS NULL OR kf.workspace_id = ${cleanWid})
           AND NOT EXISTS (
             SELECT 1 FROM explicit_tracked et_ex WHERE et_ex.folder_id = nb.folder_id
           )
@@ -243,7 +236,7 @@ export async function loadRawPinDossierRows(sql, cleanPinId, snapshotLimit = 30,
       serp_cluster_folders AS (
         SELECT
           kf.id AS folder_id,
-          COALESCE(kf.workspace_id, 1) AS workspace_id,
+          kf.workspace_id AS workspace_id,
           kf.name AS folder_name,
           kf.color AS folder_color,
           CASE
@@ -255,15 +248,17 @@ export async function loadRawPinDossierRows(sql, cleanPinId, snapshotLimit = 30,
           MIN(COALESCE(ksp.rank_position, ksp.last_known_rank))::int AS best_rank,
           MAX(COALESCE(ksp.crawled_at, ksp.updated_at, ksp.first_seen_at)) AS latest_seen_at
         FROM keyword_serp_positions ksp
-        JOIN keyword_folder_items kfi ON kfi.keyword_id = ksp.keyword_id
-        JOIN keyword_folders kf ON kf.id = kfi.folder_id
+        JOIN keyword_folder_items kfi
+          ON kfi.workspace_id = ksp.workspace_id AND kfi.keyword_id = ksp.keyword_id
+        JOIN keyword_folders kf
+          ON kf.id = kfi.folder_id AND kf.workspace_id = kfi.workspace_id
         WHERE ksp.pin_id = ${cleanPinId}
           AND ((ksp.is_displaced = FALSE AND ksp.rank_position IS NOT NULL AND ksp.rank_position >= 1) OR ksp.is_displaced = TRUE)
           AND NOT EXISTS (
             SELECT 1 FROM keyword_ignored_pins kip
-            WHERE kip.workspace_id = kf.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+            WHERE kip.workspace_id = ksp.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
           )
-          AND (${cleanWid}::int IS NULL OR COALESCE(kf.workspace_id, 1) = ${cleanWid})
+          AND (${cleanWid}::int IS NULL OR ksp.workspace_id = ${cleanWid})
         GROUP BY kf.id, kf.workspace_id, kf.name, kf.color
       )
       SELECT
@@ -306,7 +301,6 @@ export async function loadRawPinDossierRows(sql, cleanPinId, snapshotLimit = 30,
         wnp.discovered_surfaces,
         wnp.folder_id,
         wnp.source_keyword_id,
-        wnp.profile_id,
         wnp.first_run_id,
         wnp.last_run_id,
         wnp.snowball_parent_pin_id,
@@ -373,7 +367,7 @@ export async function loadRawPinDossierRows(sql, cleanPinId, snapshotLimit = 30,
       LEFT JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
       LEFT JOIN keyword_folders nkf
         ON nkf.id = wnp.folder_id
-        AND (${cleanWid}::int IS NULL OR COALESCE(nkf.workspace_id, 1) = ${cleanWid})
+        AND nkf.workspace_id = wnp.workspace_id
       WHERE wnp.pin_id = ${cleanPinId}
         AND (${cleanWid}::int IS NULL OR wnp.workspace_id = ${cleanWid})
       ORDER BY wnp.promoted_at DESC NULLS LAST, wnp.first_seen_at DESC NULLS LAST

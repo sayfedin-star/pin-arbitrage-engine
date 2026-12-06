@@ -12,7 +12,7 @@
 
 import { CircuitBreakerOpenError } from '../core/pinterest/client.mjs';
 import { resolveGitHubAuth } from '../http/github-workflow.mjs';
-import { jsonResponse, tripPinterestCircuitBreaker, redactSecrets } from '../http/security-and-response.mjs';
+import { jsonResponse, redactSecrets } from '../http/security-and-response.mjs';
 import { isNewbornFolderPaused } from '../lib/sql-guards.mjs';
 import { assertFolderInWorkspace } from '../modules/workspaces/context.mjs';
 import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.mjs';
@@ -57,7 +57,7 @@ export function deepMergePlain(base, extra) {
 /**
  * Translates direct Hunt Card inputs (`filters`, `paths`, `target_pins`) into
  * normalized `settings_overrides` merged with any explicit `settings_overrides` / `overrides`.
- * Preserves default-enabled `related_pin_snowball` / `snowball` unless explicitly disabled.
+ * Preserves default-disabled `related_pin_snowball` / `snowball` unless explicitly enabled.
  */
 export function buildHuntOverridesFromBody(body = {}, { isSnowball = false } = {}) {
   const explicit = body?.settings_overrides ?? body?.overrides ?? null;
@@ -150,7 +150,9 @@ export function buildHuntOverridesFromBody(body = {}, { isSnowball = false } = {
       };
     }
 
-    const relRaw = p.related !== undefined ? p.related : p.related_pins;
+    const relRaw = p.related !== undefined
+      ? p.related
+      : (p.related_pins !== undefined ? p.related_pins : p.related_pin_snowball);
     if (relRaw !== undefined) {
       const rObj = typeof relRaw === 'boolean' ? { enabled: relRaw } : (relRaw || {});
       const relatedEnabled = isSnowball ? true : (rObj.enabled !== false);
@@ -228,10 +230,12 @@ export function computeEstimatedPinBudget(body = {}, keywordsCount = 1, workspac
     const i = toObj(p.idea_page);
     if (i.enabled !== false) perKeyword += clampN(i.target_pins ?? i.limit, 250, 25, 5000);
   }
-  const relRaw = p.related !== undefined ? p.related : p.related_pins;
+  const relRaw = p.related !== undefined
+    ? p.related
+    : (p.related_pins !== undefined ? p.related_pins : p.related_pin_snowball);
   if (relRaw !== undefined) {
     const r = toObj(relRaw);
-    if (r.enabled !== false) perKeyword += clampN(r.target_pins ?? r.limit, 200, 25, 2000);
+    if (r.enabled === true) perKeyword += clampN(r.target_pins ?? r.limit, 200, 25, 2000);
   }
   let homeFeedPins = 0;
   if (p.home_feed !== undefined) {
@@ -268,13 +272,11 @@ import {
   assertOptionalSettingsPlainObject,
   extractStrictNewbornAliasId,
   hasNonEmptyIdParam,
-  validateOptionalNewbornRuleProfile,
   parseDeleteNewbornRunsTarget
 } from './newborn-target-helpers.mjs';
 
 export {
   assertOptionalSettingsPlainObject,
-  validateOptionalNewbornRuleProfile,
   parseDeleteNewbornRunsTarget
 };
 
@@ -347,11 +349,12 @@ export function sendDirectModeCircuitBreaker(cb, reply) {
     error: 'PINTEREST_RATE_LIMITED',
     message: `Pinterest rate-limit circuit breaker is active. Operations cooling down for ${cb.remaining_seconds}s.`,
     retry_after: cb.remaining_seconds,
-    reason: cb.reason
+    reason: cb.reason,
+    ...(cb.host ? { host: cb.host } : {})
   }, 429, -1);
 }
 
-export async function handleNewbornRouteError(err, env) {
+export async function handleNewbornRouteError(err, _env) {
   if (err?.status >= 400 && err?.status < 500) {
     const fallbackCode = err.status === 404 ? 'NOT_FOUND' : (err.status === 400 ? 'BAD_REQUEST' : 'REQUEST_ERROR');
     return jsonResponse({
@@ -368,11 +371,11 @@ export async function handleNewbornRouteError(err, env) {
     }, 503, -1);
   }
   if (err instanceof CircuitBreakerOpenError || err?.name === 'CircuitBreakerOpenError') {
-    await tripPinterestCircuitBreaker(env, 'Newborn CircuitBreakerOpenError', 300).catch(() => {});
     return jsonResponse({
       success: false,
       error: 'PINTEREST_RATE_LIMITED',
-      message: redactSecrets(err.message || 'Pinterest rate-limit circuit breaker is open.')
+      message: redactSecrets(err.message || 'Pinterest rate-limit circuit breaker is open.'),
+      ...(err.host ? { host: err.host } : {})
     }, 429, -1);
   }
   throw err;
@@ -393,8 +396,19 @@ export async function validateNewbornQueryOwnership(sql, searchParams, workspace
         if (id === null) return { ok: false, status: 400, error: 'BAD_REQUEST', message: `Valid positive integer ${label} is required.` };
         if (seenId !== null && seenId !== id) return { ok: false, status: 400, error: 'BAD_REQUEST', message: `Conflicting ${label} values supplied.` };
         seenId = id;
-        try { await fn(sql, id, workspaceId); } catch (err) {
-          return { ok: false, status: err?.status || 404, error: err?.status === 400 ? 'BAD_REQUEST' : 'NOT_FOUND', message: err?.message || notFoundMsg };
+        try {
+          await fn(sql, id, workspaceId);
+        } catch (err) {
+          const status = err?.status ?? err?.statusCode;
+          if (status === 400 || status === 404) {
+            return {
+              ok: false,
+              status,
+              error: err?.code || (status === 400 ? 'BAD_REQUEST' : 'NOT_FOUND'),
+              message: redactSecrets(err?.message || notFoundMsg)
+            };
+          }
+          throw err;
         }
       }
     }

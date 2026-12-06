@@ -51,15 +51,17 @@ export async function assertPinInWorkspace(sql, pinId, workspaceId) {
       WHERE wctp.pin_id = ${cleanPinId}
         AND wctp.is_active = TRUE
       UNION
-      SELECT DISTINCT kf.workspace_id AS wid
+      SELECT DISTINCT ksp.workspace_id AS wid
       FROM keyword_serp_positions ksp
-      JOIN keyword_folder_items kfi ON kfi.keyword_id = ksp.keyword_id
-      JOIN keyword_folders kf ON kf.id = kfi.folder_id
       WHERE ksp.pin_id = ${cleanPinId}
-      UNION
-      SELECT 1 AS wid FROM keyword_serp_positions ksp_ug
-      WHERE ksp_ug.pin_id = ${cleanPinId}
-        AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi_any WHERE kfi_any.keyword_id = ksp_ug.keyword_id)
+        AND (
+          EXISTS (SELECT 1 FROM workspace_keywords wk WHERE wk.workspace_id = ksp.workspace_id AND wk.keyword_id = ksp.keyword_id)
+          OR EXISTS (
+            SELECT 1 FROM keyword_folder_items kfi
+            JOIN keyword_folders kf ON kf.id = kfi.folder_id
+            WHERE kfi.keyword_id = ksp.keyword_id AND kf.workspace_id = ksp.workspace_id
+          )
+        )
       UNION
       SELECT DISTINCT kf.workspace_id AS wid
       FROM competitor_board_pins cbp
@@ -67,10 +69,10 @@ export async function assertPinInWorkspace(sql, pinId, workspaceId) {
       JOIN keyword_folders kf ON kf.id = fci.folder_id
       WHERE cbp.pin_id = ${cleanPinId}
       UNION
-      SELECT DISTINCT kf_src.workspace_id AS wid
-      FROM competitor_board_pins cbp_s JOIN competitor_profiles cp_s ON cp_s.id = cbp_s.competitor_id
-      JOIN keyword_folders kf_src ON kf_src.id = cp_s.source_folder_id
-      WHERE cbp_s.pin_id = ${cleanPinId}
+      SELECT DISTINCT wctp_c.workspace_id AS wid
+      FROM competitor_board_pins cbp_t
+      JOIN workspace_creator_tracked_pins wctp_c ON wctp_c.competitor_id = cbp_t.competitor_id
+      WHERE cbp_t.pin_id = ${cleanPinId}
       UNION
       SELECT DISTINCT ww_c.workspace_id AS wid
       FROM competitor_board_pins cbp_w JOIN competitor_profiles cp_w ON cp_w.id = cbp_w.competitor_id

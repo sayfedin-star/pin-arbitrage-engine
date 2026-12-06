@@ -60,7 +60,7 @@ function extractCandidateHostname(raw) {
   } catch (_) {
     cleaned = cleaned.replace(/^https?:\/\//, '').split('/')[0].split('?')[0].split('#')[0].split(':')[0];
   }
-  return cleaned.replace(/^www\./, '').trim();
+  return cleaned.replace(/\.+$/, '').replace(/^www\./, '').trim();
 }
 
 /**
@@ -85,7 +85,7 @@ export function normalizeCleanDomain(
     if (ORGANIC_DOMAIN_TOKENS.has(trimmed)) {
       return { domain: '', isOrganic: true };
     }
-    if (excludeInternal && PLACEHOLDER_DOMAIN_TOKENS.has(trimmed)) {
+    if (PLACEHOLDER_DOMAIN_TOKENS.has(trimmed)) {
       return { domain: '', isOrganic: false };
     }
 
@@ -94,9 +94,11 @@ export function normalizeCleanDomain(
     if (ORGANIC_DOMAIN_TOKENS.has(cleaned)) {
       return { domain: '', isOrganic: true };
     }
+    if (PLACEHOLDER_DOMAIN_TOKENS.has(cleaned)) {
+      return { domain: '', isOrganic: false };
+    }
 
     if (excludeInternal) {
-      if (PLACEHOLDER_DOMAIN_TOKENS.has(cleaned)) return { domain: '', isOrganic: false };
       if (
         IGNORED_INTERNAL_DOMAINS.includes(cleaned) ||
         IGNORED_INTERNAL_DOMAINS.some((d) => cleaned.endsWith('.' + d)) ||
@@ -128,12 +130,12 @@ export function normalizeCleanDomain(
   if (fallbackUrl) {
     const secondary = tryNormalizeSingle(fallbackUrl);
     if (secondary.domain) return secondary.domain;
-    if (secondary.isOrganic && (preserveOrganic || (!strictFqdn && !excludeInternal))) {
+    if (secondary.isOrganic && preserveOrganic) {
       return 'uploaded by user';
     }
   }
 
-  if (primary.isOrganic && (preserveOrganic || (!strictFqdn && !excludeInternal))) {
+  if (primary.isOrganic && preserveOrganic) {
     return 'uploaded by user';
   }
 

@@ -316,7 +316,7 @@ export async function fetchRelatedModulesWithZoneA(url, options = {}) {
   if (typeof rawCookie === 'string') {
     resolvedCookie = rawCookie.trim();
   } else {
-    const resolved = await resolveNewbornRawCookie(sql, env || {}, { workspaceId }).catch(() => ({ rawCookie: '', source: '' }));
+    const resolved = await resolveNewbornRawCookie(sql, env || {}, { workspaceId });
     resolvedCookie = resolved?.rawCookie || '';
     if (!resolvedCookieSource && resolved?.source) {
       resolvedCookieSource = String(resolved.source);
@@ -334,7 +334,7 @@ export async function fetchRelatedModulesWithZoneA(url, options = {}) {
       throw externalSignal.reason || new DOMException('The operation was aborted.', 'AbortError');
     }
     if (!skipCircuitBreaker && activeBreaker && typeof activeBreaker.isOpen === 'function' && activeBreaker.isOpen()) {
-      throw new CircuitBreakerOpenError();
+      throw new CircuitBreakerOpenError(undefined, { host: activeBreaker.host });
     }
 
     const execNetwork = async () => {
@@ -342,7 +342,7 @@ export async function fetchRelatedModulesWithZoneA(url, options = {}) {
         throw externalSignal.reason || new DOMException('The operation was aborted.', 'AbortError');
       }
       if (!skipCircuitBreaker && activeBreaker && typeof activeBreaker.canExecute === 'function' && !activeBreaker.canExecute()) {
-        throw new CircuitBreakerOpenError();
+        throw new CircuitBreakerOpenError(undefined, { host: activeBreaker.host });
       }
 
       let probeSettled = false;

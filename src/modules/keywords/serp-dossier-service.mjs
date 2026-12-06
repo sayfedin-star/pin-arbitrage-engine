@@ -4,10 +4,8 @@
  * `getPinPerformanceTrajectory`, `getPinDeepDossier` (`./serp-pin-dossier.mjs`).
  */
 
-import { escapeSqlWildcards } from '../../utils.mjs';
 import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { decodeWireTextOnce, isWireDecoded, markWireDecoded } from '../../domain/wire-sanitizer.mjs';
-import { sanitizePopularPinsList } from './trends-popular-pins.mjs';
 import { derivePinTitle } from './folders-crossover-helpers.mjs';
 import { calculateKeywordIntelligenceSummary } from './analytics.mjs';
 import {
@@ -15,40 +13,13 @@ import {
   getKeywordDisplacedPins,
   slimSerpPinMetadata,
   sanitizeKeywordWireUrl,
-  sanitizeVisualAnnotationsWire,
-  sanitizeKeywordMetadataUrls
+  sanitizeVisualAnnotationsWire
 } from './displaced-and-tombstones.mjs';
+import { sanitizeKeywordSummaryRow, listKeywords } from './serp-dossier-list.mjs';
 
+export { listKeywords };
 export { fetchVisualSearchLens } from './serp-visual-lens.mjs';
 export { getPinPerformanceTrajectory, getPinDeepDossier } from './serp-pin-dossier.mjs';
-
-function sanitizeKeywordSummaryRow(kw) {
-  if (!kw || typeof kw !== 'object') return kw;
-  const already = isWireDecoded(kw);
-  const out = {
-    ...kw,
-    ...(kw.keyword != null ? { keyword: decodeWireTextOnce(kw.keyword, already) } : {}),
-    ...(kw.category != null ? { category: decodeWireTextOnce(kw.category, already) } : {}),
-    top_pin_title: kw.top_pin_title != null ? decodeWireTextOnce(kw.top_pin_title, already) : kw.top_pin_title,
-    top_pin_image: kw.top_pin_image ? (sanitizeKeywordWireUrl(toSafePrimitiveString(kw.top_pin_image)) || '') : kw.top_pin_image
-  };
-  if (kw.metadata !== undefined && kw.metadata !== null) {
-    out.metadata = sanitizeKeywordMetadataUrls(kw.metadata);
-  }
-  if (Array.isArray(kw.popular_pins)) {
-    out.popular_pins = sanitizePopularPinsList(kw.popular_pins);
-  }
-  if (Array.isArray(kw.tags)) {
-    const tagsDecoded = already || isWireDecoded(kw.tags);
-    out.tags = markWireDecoded(kw.tags.map((t) => (typeof t === 'string' ? decodeWireTextOnce(t, tagsDecoded) : t)));
-  }
-  if (Array.isArray(kw.folders)) {
-    out.folders = kw.folders.map((f) => (f && typeof f === 'object'
-      ? { ...f, name: f.name != null ? decodeWireTextOnce(f.name, already || isWireDecoded(f)) : f.name }
-      : f));
-  }
-  return markWireDecoded(out);
-}
 
 function sanitizeSerpReadRow(p, { slimMetadata = false } = {}) {
   if (!p || typeof p !== 'object') return p;
@@ -81,97 +52,6 @@ function sanitizeSerpReadRow(p, { slimMetadata = false } = {}) {
   return markWireDecoded(p);
 }
 
-export async function listKeywords(sql, { search = '', limit = 1000, offset = 0, folderId = null, workspaceId = null } = {}) {
-  const lim = Math.max(1, Math.min(Number.isNaN(Number(limit)) ? 1000 : Number(limit), 1000));
-  const off = Math.max(0, Number.isNaN(Number(offset)) ? 0 : Number(offset));
-  const fId = (folderId !== null && folderId !== undefined && !Number.isNaN(Number(folderId))) ? Number(folderId) : null;
-  const parsedWs = (workspaceId !== null && workspaceId !== undefined && workspaceId !== '') ? Number(workspaceId) : null;
-  const wid = (parsedWs !== null && Number.isSafeInteger(parsedWs) && parsedWs > 0) ? parsedWs : null;
-  const pattern = search ? `%${escapeSqlWildcards(search.toLowerCase().trim())}%` : null;
-
-  const rows = await sql`
-    WITH paged_keywords AS (
-      SELECT
-        id, keyword, category, target_pin_count, refresh_interval_hours,
-        last_crawled_at, top_pin_id, top_pin_title, top_pin_image,
-        avg_daily_velocity, is_active, tags,
-        (COALESCE(metadata, '{}'::jsonb) - 'last_dropped_pins' - 'popular_pins') AS metadata,
-        created_at, updated_at, crawl_pages_limit, inspection_mode, canonical_keyword
-      FROM tracked_keywords
-      WHERE (${pattern}::text IS NULL OR LOWER(keyword) LIKE ${pattern} ESCAPE '\\')
-        AND (
-          (${wid}::int IS NOT NULL AND EXISTS (
-            SELECT 1
-            FROM keyword_folder_items kfi_ws
-            JOIN keyword_folders kf_ws ON kf_ws.id = kfi_ws.folder_id
-            WHERE kfi_ws.keyword_id = tracked_keywords.id
-              AND kf_ws.workspace_id = ${wid}::int
-              AND (${fId}::int IS NULL OR kfi_ws.folder_id = ${fId}::int)
-          ))
-          OR (${wid}::int = 1 AND ${fId}::int IS NULL AND NOT EXISTS (
-            SELECT 1 FROM keyword_folder_items kfi_any WHERE kfi_any.keyword_id = tracked_keywords.id
-          ))
-          OR (${wid}::int IS NULL AND (${fId}::int IS NULL OR id IN (
-            SELECT keyword_id FROM keyword_folder_items WHERE folder_id = ${fId}::int
-          )))
-        )
-      ORDER BY created_at DESC
-      LIMIT ${lim} OFFSET ${off}
-    ),
-    pin_counts AS (
-      SELECT ksp.keyword_id, COUNT(*)::int AS cnt
-      FROM keyword_serp_positions ksp
-      WHERE ksp.keyword_id IN (SELECT id FROM paged_keywords)
-        AND ksp.is_displaced = FALSE
-        AND ksp.rank_position IS NOT NULL
-        AND ksp.rank_position >= 1
-        AND NOT EXISTS (
-          SELECT 1 FROM keyword_ignored_pins kip
-          WHERE kip.workspace_id = COALESCE(${wid}::int, 1)
-            AND kip.keyword_id = ksp.keyword_id
-            AND kip.pin_id = ksp.pin_id
-        )
-      GROUP BY ksp.keyword_id
-    ),
-    displaced_pin_counts AS (
-      SELECT ksp.keyword_id, COUNT(*)::int AS cnt
-      FROM keyword_serp_positions ksp
-      WHERE ksp.keyword_id IN (SELECT id FROM paged_keywords)
-        AND ksp.is_displaced = TRUE
-        AND NOT EXISTS (
-          SELECT 1 FROM keyword_ignored_pins kip
-          WHERE kip.workspace_id = COALESCE(${wid}::int, 1)
-            AND kip.keyword_id = ksp.keyword_id
-            AND kip.pin_id = ksp.pin_id
-        )
-      GROUP BY ksp.keyword_id
-    ),
-    folder_map AS (
-      SELECT
-        kfi.keyword_id,
-        json_agg(json_build_object('id', f.id, 'name', f.name, 'color', f.color)) AS folders
-      FROM keyword_folder_items kfi
-      JOIN keyword_folders f ON f.id = kfi.folder_id
-      WHERE kfi.keyword_id IN (SELECT id FROM paged_keywords)
-        AND (${wid}::int IS NULL OR f.workspace_id = ${wid}::int)
-      GROUP BY kfi.keyword_id
-    )
-    SELECT
-      pk.*,
-      COALESCE(pc.cnt, 0)::int AS active_pins_count,
-      COALESCE(dpc.cnt, 0)::int AS displaced_pins_count,
-      COALESCE(pc.cnt, 0)::int AS snapshots_count,
-      (COALESCE(pc.cnt, 0) + COALESCE(dpc.cnt, 0))::int AS total_pins_count,
-      COALESCE(fm.folders, '[]'::json) AS folders
-    FROM paged_keywords pk
-    LEFT JOIN pin_counts pc ON pc.keyword_id = pk.id
-    LEFT JOIN displaced_pin_counts dpc ON dpc.keyword_id = pk.id
-    LEFT JOIN folder_map fm ON fm.keyword_id = pk.id
-    ORDER BY pk.created_at DESC;
-  `;
-  return (rows || []).map(sanitizeKeywordSummaryRow);
-}
-
 export async function getKeywordPins(sql, keywordId, options = {}) {
   const kid = Number(keywordId);
   if (!kid) return [];
@@ -193,7 +73,8 @@ export async function getKeywordPins(sql, keywordId, options = {}) {
       ump.metadata, ksp.crawled_at, ksp.updated_at, ksp.is_displaced, ksp.vacuum_opportunity_score
     FROM keyword_serp_positions ksp
     JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
-    WHERE ksp.keyword_id = ${kid}
+    WHERE ksp.workspace_id = ${wid}
+      AND ksp.keyword_id = ${kid}
       AND ksp.is_displaced = FALSE
       AND ksp.rank_position IS NOT NULL
       AND ksp.rank_position >= 1
@@ -213,32 +94,27 @@ async function getKeywordGuides(sql, keywordId, options = {}) {
     await assertKeywordInWorkspace(sql, kid, workspaceId);
   }
   const wid = (Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0) ? Number(workspaceId) : 1;
-  try {
-    const rows = await sql`
-      SELECT
-        id,
-        seed_keyword_id AS keyword_id,
-        expanded_term AS term,
-        COALESCE(NULLIF(display_label, ''), expanded_term) AS display_label,
-        COALESCE(expansion_score, 0) AS score,
-        COALESCE(NULLIF(dominant_color, ''), '#10b981') AS dominant_color,
-        COALESCE(NULLIF(metadata->>'display_order', '')::int, 10) AS display_order,
-        discovered_at
-      FROM keyword_expansions
-      WHERE workspace_id = ${wid}
-        AND seed_keyword_id = ${kid}
-        AND source_type IN ('serp_capsule', 'pin_graph_capsule')
-      ORDER BY COALESCE(NULLIF(metadata->>'display_order', '')::int, 10) ASC, expansion_score DESC;
-    `;
-    return (Array.isArray(rows) ? rows : []).map((g) => ({
-      ...g,
-      term: g.term != null ? decodeHtmlEntities(String(g.term)) : '',
-      display_label: g.display_label != null ? decodeHtmlEntities(String(g.display_label)) : ''
-    }));
-  } catch (err) {
-    console.warn('[!] getKeywordGuides fallback:', err.message);
-    return [];
-  }
+  const rows = await sql`
+    SELECT
+      id,
+      seed_keyword_id AS keyword_id,
+      expanded_term AS term,
+      COALESCE(NULLIF(display_label, ''), expanded_term) AS display_label,
+      COALESCE(expansion_score, 0) AS score,
+      COALESCE(NULLIF(dominant_color, ''), '#10b981') AS dominant_color,
+      COALESCE(NULLIF(metadata->>'display_order', '')::int, 10) AS display_order,
+      discovered_at
+    FROM keyword_expansions
+    WHERE workspace_id = ${wid}
+      AND seed_keyword_id = ${kid}
+      AND source_type IN ('serp_capsule', 'pin_graph_capsule')
+    ORDER BY COALESCE(NULLIF(metadata->>'display_order', '')::int, 10) ASC, expansion_score DESC;
+  `;
+  return (Array.isArray(rows) ? rows : []).map((g) => ({
+    ...g,
+    term: g.term != null ? decodeHtmlEntities(String(g.term)) : '',
+    display_label: g.display_label != null ? decodeHtmlEntities(String(g.display_label)) : ''
+  }));
 }
 
 export async function getKeywordSERPComparison(sql, keywordId, knownKeyword = null, options = {}) {
@@ -259,9 +135,24 @@ export async function getKeywordSERPComparison(sql, keywordId, knownKeyword = nu
 
   const [keywordRows, activeCatalogPins, displacedResultRaw, guides, displacedCountRow] = await Promise.all([
     actualKeyword ? Promise.resolve([actualKeyword]) : sql`
-      SELECT id, keyword, category, is_active, last_crawled_at, updated_at, target_pin_count, crawl_pages_limit, avg_daily_velocity, metadata
-      FROM tracked_keywords
-      WHERE id = ${kid};
+      SELECT
+        tk.id, tk.keyword, tk.category,
+        COALESCE(cfg.is_active, wk.is_active, TRUE) AS is_active,
+        wk.last_crawled_at,
+        COALESCE(wk.updated_at, tk.updated_at) AS updated_at,
+        COALESCE(cfg.top_n, ws.default_serp_top_n, 25)::int AS target_pin_count,
+        GREATEST(1, CEIL(COALESCE(cfg.top_n, ws.default_serp_top_n, 25) / 25.0))::int AS crawl_pages_limit,
+        COALESCE(wk.metadata, tk.metadata, '{}'::jsonb) AS metadata
+      FROM tracked_keywords tk
+      LEFT JOIN workspace_keywords wk ON wk.workspace_id = ${wid} AND wk.keyword_id = tk.id
+      LEFT JOIN workspace_settings ws ON ws.workspace_id = ${wid}
+      LEFT JOIN LATERAL (
+        SELECT MAX(COALESCE(kfi_q.serp_top_n, kf_q.serp_top_n)) AS top_n, BOOL_OR(kfi_q.is_active) AS is_active
+        FROM keyword_folder_items kfi_q
+        JOIN keyword_folders kf_q ON kf_q.id = kfi_q.folder_id
+        WHERE kfi_q.keyword_id = tk.id AND kf_q.workspace_id = ${wid}
+      ) cfg ON TRUE
+      WHERE tk.id = ${kid};
     `,
     sql`
       SELECT
@@ -275,7 +166,8 @@ export async function getKeywordSERPComparison(sql, keywordId, knownKeyword = nu
         ump.metadata, ksp.crawled_at, ksp.updated_at, ksp.is_displaced, ksp.vacuum_opportunity_score
       FROM keyword_serp_positions ksp
       JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
-      WHERE ksp.keyword_id = ${kid}
+      WHERE ksp.workspace_id = ${wid}
+        AND ksp.keyword_id = ${kid}
         AND ksp.is_displaced = FALSE
         AND ksp.rank_position IS NOT NULL
         AND ksp.rank_position >= 1
@@ -290,7 +182,8 @@ export async function getKeywordSERPComparison(sql, keywordId, knownKeyword = nu
     sql`
       SELECT COUNT(*)::int AS total
       FROM keyword_serp_positions
-      WHERE keyword_id = ${kid}
+      WHERE workspace_id = ${wid}
+        AND keyword_id = ${kid}
         AND is_displaced = TRUE
         AND NOT EXISTS (
           SELECT 1 FROM keyword_ignored_pins kip

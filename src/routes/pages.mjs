@@ -261,7 +261,10 @@ export async function pagesRoutesPlugin(app, options = {}) {
     const userLower = rawUsername.toLowerCase();
     const cleanPinId = String(request.params?.pin_id || '').trim();
 
-    if (!rawUsername || userLower === 'api' || RESERVED_KEYWORD_SLUGS.has(userLower) || !isValidPinId(cleanPinId)) {
+    if (userLower === 'api') {
+      return jsonResponse({ success: false, error: 'NOT_FOUND', message: 'API endpoint not found.' }, 404, 0, null, reply);
+    }
+    if (!rawUsername || RESERVED_KEYWORD_SLUGS.has(userLower) || !isValidPinId(cleanPinId)) {
       return sendNotFoundText(reply, 'Page Not Found');
     }
 
@@ -396,6 +399,9 @@ export async function pagesRoutesPlugin(app, options = {}) {
     const username = safeDecodeParam(request.params?.username).trim();
     const usernameLower = username.toLowerCase();
     const pathname = `/${username}`;
+    if (usernameLower === 'api') {
+      return jsonResponse({ success: false, error: 'NOT_FOUND', message: 'API endpoint not found.' }, 404, 0, null, reply);
+    }
     if (STATIC_ASSET_REGEX.test(pathname)) {
       return sendNotFoundText(reply, 'Asset Not Found');
     }
@@ -413,6 +419,9 @@ export async function pagesRoutesPlugin(app, options = {}) {
     const boardSlug = safeDecodeParam(request.params?.boardSlug).trim();
     const usernameLower = username.toLowerCase();
     const pathname = `/${username}/${boardSlug}`;
+    if (usernameLower === 'api') {
+      return jsonResponse({ success: false, error: 'NOT_FOUND', message: 'API endpoint not found.' }, 404, 0, null, reply);
+    }
     if (STATIC_ASSET_REGEX.test(pathname)) {
       return sendNotFoundText(reply, 'Asset Not Found');
     }

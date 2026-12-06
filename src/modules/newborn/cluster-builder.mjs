@@ -107,7 +107,7 @@ export async function buildNewbornKeywordCluster(sql, options = {}) {
   const startedAtMs = Date.now();
   const [latestDate, wsSettings] = await Promise.all([
     resolveTrendsLatestAvailableDate(router).catch(() => null),
-    sql && typeof sql === 'function' ? getWorkspaceSettings(sql, wid).catch(() => null) : Promise.resolve(null)
+    sql && typeof sql === 'function' ? getWorkspaceSettings(sql, wid) : Promise.resolve(null)
   ]);
 
   const typeaheadQueries = buildTypeaheadExpansionQueries(seedKeyword, l1Interest);

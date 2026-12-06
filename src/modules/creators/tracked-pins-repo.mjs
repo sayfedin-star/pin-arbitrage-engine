@@ -10,6 +10,7 @@ import { jsonbParam, runInTx } from '../../db/client.mjs';
 import { decodeHtmlEntities, normalizePinterestUsername, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { reapOrphanedCreatorsAfterUnlink } from '../workspaces/entity-lifecycle.mjs';
+import { workspaceOwnsCreatorSql } from '../workspaces/ownership-sql.mjs';
 
 const VALID_ENROLLMENT_SOURCES = new Set(['manual_filter', 'auto_serp', 'auto_newborn']);
 const PIN_ID_RE = /^[0-9]{10,30}$/;
@@ -108,17 +109,7 @@ export async function autoEnrollCreatorTrackedPinsBatch(
         SELECT cp.id, LOWER(cp.username::text) AS username_lower
         FROM public.competitor_profiles cp
         WHERE LOWER(cp.username::text) = ANY(${handleList}::text[])
-          AND (
-            EXISTS (SELECT 1 FROM public.workspace_watchlist ww WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username))
-            OR EXISTS (SELECT 1 FROM public.folder_competitor_items fci JOIN public.keyword_folders kf ON kf.id = fci.folder_id WHERE fci.competitor_id = cp.id AND kf.workspace_id = ${wid})
-            OR EXISTS (SELECT 1 FROM public.keyword_folders kf_src WHERE kf_src.id = cp.source_folder_id AND kf_src.workspace_id = ${wid})
-            OR EXISTS (SELECT 1 FROM public.workspace_creator_tracked_pins wctp_own WHERE wctp_own.workspace_id = ${wid} AND wctp_own.competitor_id = cp.id)
-            OR (${wid}::integer = 1
-              AND NOT EXISTS (SELECT 1 FROM public.workspace_watchlist ww_o WHERE ww_o.workspace_id <> 1 AND ww_o.entity_type = 'creator' AND LOWER(ww_o.entity_key) = LOWER(cp.username))
-              AND NOT EXISTS (SELECT 1 FROM public.folder_competitor_items fci_o JOIN public.keyword_folders kf_o ON kf_o.id = fci_o.folder_id WHERE fci_o.competitor_id = cp.id AND kf_o.workspace_id <> 1)
-              AND NOT EXISTS (SELECT 1 FROM public.keyword_folders kf_so WHERE kf_so.id = cp.source_folder_id AND kf_so.workspace_id <> 1)
-              AND NOT EXISTS (SELECT 1 FROM public.workspace_creator_tracked_pins wctp_o WHERE wctp_o.workspace_id <> 1 AND wctp_o.competitor_id = cp.id))
-          )
+          AND ${workspaceOwnsCreatorSql(tx, wid, 'cp')}
       `;
       for (const row of (compRows || [])) {
         const cid = resolveOptionalPositiveInt(row?.id);
@@ -182,17 +173,7 @@ export async function autoEnrollCreatorTrackedPinsBatch(
       )
       JOIN public.competitor_profiles cp ON cp.id = r.competitor_id
       JOIN public.universal_master_pins ump ON ump.pin_id = r.pin_id
-      WHERE (
-        EXISTS (SELECT 1 FROM public.workspace_watchlist ww WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username))
-        OR EXISTS (SELECT 1 FROM public.folder_competitor_items fci JOIN public.keyword_folders kf ON kf.id = fci.folder_id WHERE fci.competitor_id = cp.id AND kf.workspace_id = ${wid})
-        OR EXISTS (SELECT 1 FROM public.keyword_folders kf_src WHERE kf_src.id = cp.source_folder_id AND kf_src.workspace_id = ${wid})
-        OR EXISTS (SELECT 1 FROM public.workspace_creator_tracked_pins wctp_own WHERE wctp_own.workspace_id = ${wid} AND wctp_own.competitor_id = cp.id)
-        OR (${wid}::integer = 1
-          AND NOT EXISTS (SELECT 1 FROM public.workspace_watchlist ww_o WHERE ww_o.workspace_id <> 1 AND ww_o.entity_type = 'creator' AND LOWER(ww_o.entity_key) = LOWER(cp.username))
-          AND NOT EXISTS (SELECT 1 FROM public.folder_competitor_items fci_o JOIN public.keyword_folders kf_o ON kf_o.id = fci_o.folder_id WHERE fci_o.competitor_id = cp.id AND kf_o.workspace_id <> 1)
-          AND NOT EXISTS (SELECT 1 FROM public.keyword_folders kf_so WHERE kf_so.id = cp.source_folder_id AND kf_so.workspace_id <> 1)
-          AND NOT EXISTS (SELECT 1 FROM public.workspace_creator_tracked_pins wctp_o WHERE wctp_o.workspace_id <> 1 AND wctp_o.competitor_id = cp.id))
-      )
+      WHERE ${workspaceOwnsCreatorSql(tx, wid, 'cp')}
       ORDER BY r.competitor_id ASC, r.pin_id ASC
       ON CONFLICT (workspace_id, competitor_id, pin_id) DO UPDATE SET
         is_active = TRUE,
@@ -269,17 +250,7 @@ export async function enrollCreatorTrackedPinsByIds(
       FROM jsonb_to_recordset(${jsonbParam(tx, payload)}) AS r(pin_id text)
       JOIN public.competitor_profiles cp ON cp.id = ${cid}::integer
       JOIN public.universal_master_pins ump ON ump.pin_id = r.pin_id
-      WHERE (
-        EXISTS (SELECT 1 FROM public.workspace_watchlist ww WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username))
-        OR EXISTS (SELECT 1 FROM public.folder_competitor_items fci JOIN public.keyword_folders kf ON kf.id = fci.folder_id WHERE fci.competitor_id = cp.id AND kf.workspace_id = ${wid})
-        OR EXISTS (SELECT 1 FROM public.keyword_folders kf_src WHERE kf_src.id = cp.source_folder_id AND kf_src.workspace_id = ${wid})
-        OR EXISTS (SELECT 1 FROM public.workspace_creator_tracked_pins wctp_own WHERE wctp_own.workspace_id = ${wid} AND wctp_own.competitor_id = cp.id)
-        OR (${wid}::integer = 1
-          AND NOT EXISTS (SELECT 1 FROM public.workspace_watchlist ww_o WHERE ww_o.workspace_id <> 1 AND ww_o.entity_type = 'creator' AND LOWER(ww_o.entity_key) = LOWER(cp.username))
-          AND NOT EXISTS (SELECT 1 FROM public.folder_competitor_items fci_o JOIN public.keyword_folders kf_o ON kf_o.id = fci_o.folder_id WHERE fci_o.competitor_id = cp.id AND kf_o.workspace_id <> 1)
-          AND NOT EXISTS (SELECT 1 FROM public.keyword_folders kf_so WHERE kf_so.id = cp.source_folder_id AND kf_so.workspace_id <> 1)
-          AND NOT EXISTS (SELECT 1 FROM public.workspace_creator_tracked_pins wctp_o WHERE wctp_o.workspace_id <> 1 AND wctp_o.competitor_id = cp.id))
-      )
+      WHERE ${workspaceOwnsCreatorSql(tx, wid, 'cp')}
       ORDER BY r.pin_id ASC
       ON CONFLICT (workspace_id, competitor_id, pin_id) DO UPDATE SET
         is_active = TRUE,
@@ -330,7 +301,7 @@ export async function removeCreatorTrackedPins(
       const removedCompIds = [...new Set(
         (deleted || []).map((r) => Number(r?.competitor_id ?? cid)).filter((n) => Number.isInteger(n) && n > 0)
       )];
-      if (wid > 1 && removedCompIds.length > 0) {
+      if (removedCompIds.length > 0) {
         await reapOrphanedCreatorsAfterUnlink(tx, removedCompIds, wid);
       }
       return deleted;
@@ -366,7 +337,7 @@ export async function removeCreatorTrackedPins(
     const removedCompIds = [...new Set(
       (deleted || []).map((r) => Number(r?.competitor_id ?? cid)).filter((n) => Number.isInteger(n) && n > 0)
     )];
-    if (wid > 1 && removedCompIds.length > 0) {
+    if (removedCompIds.length > 0) {
       await reapOrphanedCreatorsAfterUnlink(tx, removedCompIds, wid);
     }
     return deleted;

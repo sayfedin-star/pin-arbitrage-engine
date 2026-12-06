@@ -193,7 +193,7 @@ export class NewbornCookieRouter {
     }
     const activeBreaker = this._selectBreaker(url, endpointRule);
     if (!skipCircuitBreaker && activeBreaker && typeof activeBreaker.isOpen === 'function' && activeBreaker.isOpen()) {
-      throw new CircuitBreakerOpenError();
+      throw new CircuitBreakerOpenError(undefined, { host: activeBreaker.host });
     }
 
     const execNetwork = async () => {
@@ -201,7 +201,7 @@ export class NewbornCookieRouter {
         throw externalSignal.reason || new DOMException('The operation was aborted.', 'AbortError');
       }
       if (!skipCircuitBreaker && activeBreaker && !activeBreaker.canExecute()) {
-        throw new CircuitBreakerOpenError();
+        throw new CircuitBreakerOpenError(undefined, { host: activeBreaker.host });
       }
       let probeSettled = false;
       const { signal, cleanup } = buildTimeoutSignal(timeoutMs || this.timeoutMs, externalSignal);

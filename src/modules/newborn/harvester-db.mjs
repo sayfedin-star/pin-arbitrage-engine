@@ -138,7 +138,7 @@ export function applyWorkspaceExtractionTargetsToSettings(settings, workspaceSet
 export async function upsertStagedCandidatesBatch(
   sql,
   candidates = [],
-  { profileId = null, runId = null, folderId = null, sourceKeywordId = null, workspaceId = DEFAULT_WORKSPACE_ID, nowMs = Date.now(), isWatchlistPoll = false } = {}
+  { runId = null, folderId = null, sourceKeywordId = null, workspaceId = DEFAULT_WORKSPACE_ID, nowMs = Date.now(), isWatchlistPoll = false } = {}
 ) {
   if (!sql || typeof sql !== 'function' || !Array.isArray(candidates) || candidates.length === 0) {
     return { upserted: 0, rows: [] };
@@ -250,7 +250,6 @@ export async function upsertStagedCandidatesBatch(
       qualified: c.qualified !== false,
       folder_id: numericFolderId,
       source_keyword_id: numericSourceKwId,
-      profile_id: profileId != null ? Number(profileId) : null,
       first_run_id: numericRunId,
       last_run_id: numericRunId,
       first_surface: c.first_surface || 'pin_serp_capsules',
@@ -302,10 +301,10 @@ export async function upsertStagedCandidatesBatch(
     // 1. MANDATORY ORDERING INVARIANT: ALWAYS call ingestPinsBatch BEFORE workspace_newborn_pins!
     await ingestPinsBatch(tx, masterBatch, { pillar: 'newborn', inTransaction: true });
 
-    // 2. Upsert lean 31-column workspace overlay in deterministic (workspace_id, pin_id) lock order
+    // 2. Upsert lean 30-column workspace overlay in deterministic (workspace_id, pin_id) lock order
     await tx`
       INSERT INTO workspace_newborn_pins (
-        workspace_id, pin_id, stage, qualified, folder_id, source_keyword_id, profile_id,
+        workspace_id, pin_id, stage, qualified, folder_id, source_keyword_id,
         first_run_id, last_run_id, first_surface, discovered_surfaces, seed_query,
         snowball_parent_pin_id, snowball_hop, discovery_board_name, discovery_board_url,
         golden_score, is_golden_pin, is_rookie_outlier, outlier_ratio,
@@ -314,7 +313,7 @@ export async function upsertStagedCandidatesBatch(
         first_seen_at, last_seen_at, updated_at, metadata
       )
       SELECT
-        u.workspace_id, u.pin_id, u.stage, u.qualified, u.folder_id, u.source_keyword_id, u.profile_id,
+        u.workspace_id, u.pin_id, u.stage, u.qualified, u.folder_id, u.source_keyword_id,
         u.first_run_id, u.last_run_id, u.first_surface, COALESCE(u.discovered_surfaces, '[]'::jsonb), u.seed_query,
         u.snowball_parent_pin_id, u.snowball_hop, u.discovery_board_name, u.discovery_board_url,
         u.golden_score, u.is_golden_pin, u.is_rookie_outlier, u.outlier_ratio,
@@ -323,7 +322,7 @@ export async function upsertStagedCandidatesBatch(
         NULLIF(u.watchlist_added_at, '')::timestamptz, NULLIF(u.promoted_at, '')::timestamptz,
         NULLIF(u.last_polled_at, '')::timestamptz, NOW(), NOW(), NOW(), COALESCE(u.metadata, '{}'::jsonb)
       FROM jsonb_to_recordset(${jsonbParam(tx, wnpRecords)}) AS u(
-        workspace_id int, pin_id text, stage text, qualified boolean, folder_id int, source_keyword_id int, profile_id int,
+        workspace_id int, pin_id text, stage text, qualified boolean, folder_id int, source_keyword_id int,
         first_run_id bigint, last_run_id bigint, first_surface text, discovered_surfaces jsonb, seed_query text,
         snowball_parent_pin_id text, snowball_hop int, discovery_board_name text, discovery_board_url text,
         golden_score double precision, is_golden_pin boolean, is_rookie_outlier boolean, outlier_ratio double precision,
@@ -336,7 +335,6 @@ export async function upsertStagedCandidatesBatch(
         qualified = EXCLUDED.qualified,
         folder_id = COALESCE(EXCLUDED.folder_id, workspace_newborn_pins.folder_id),
         source_keyword_id = COALESCE(EXCLUDED.source_keyword_id, workspace_newborn_pins.source_keyword_id),
-        profile_id = COALESCE(EXCLUDED.profile_id, workspace_newborn_pins.profile_id),
         first_run_id = COALESCE(workspace_newborn_pins.first_run_id, EXCLUDED.first_run_id),
         last_run_id = COALESCE(EXCLUDED.last_run_id, workspace_newborn_pins.last_run_id),
         discovered_surfaces = COALESCE((

@@ -8,6 +8,8 @@
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { markWireDecoded, sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 
+export { queryWinnersAndDomains } from './pulse-queries-winners.mjs';
+
 const decodePulseText = (v) => (typeof v === 'string' && v ? decodeHtmlEntities(v) : (v ?? ''));
 const sanitizePulseDestUrl = (v) => (typeof v === 'string' && v ? (sanitizeDestinationUrl(v) || '') : '');
 const sanitizePulseImgUrl = (v) => (typeof v === 'string' && v ? (sanitizeHttpUrl(v, { allowRelative: false }) || '') : '');
@@ -58,17 +60,20 @@ export async function queryViralCreatorPins(sql, folderIdNum, wid = 1, windowPar
       JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
       WHERE COALESCE(NULLIF(ump.image_url, ''), '') <> ''
         AND (
-          (${folderIdNum}::int IS NULL AND (EXISTS (
-            SELECT 1 FROM folder_competitor_items fci_ws
-            JOIN keyword_folders kf_ws ON kf_ws.id = fci_ws.folder_id
-            WHERE fci_ws.competitor_id = cbp.competitor_id AND kf_ws.workspace_id = ${safeWid}
-          ) OR EXISTS (
-            SELECT 1 FROM workspace_watchlist ww_ws
-            WHERE ww_ws.workspace_id = ${safeWid} AND ww_ws.entity_type = 'creator' AND LOWER(ww_ws.entity_key) = LOWER(cp.username)
-          )))
-          OR (cp.source_folder_id = ${folderIdNum}::int AND EXISTS (
-            SELECT 1 FROM keyword_folders kf_src
-            WHERE kf_src.id = cp.source_folder_id AND kf_src.workspace_id = ${safeWid}
+          (${folderIdNum}::int IS NULL AND (
+            EXISTS (
+              SELECT 1 FROM folder_competitor_items fci_ws
+              JOIN keyword_folders kf_ws ON kf_ws.id = fci_ws.folder_id
+              WHERE fci_ws.competitor_id = cbp.competitor_id AND kf_ws.workspace_id = ${safeWid}
+            )
+            OR EXISTS (
+              SELECT 1 FROM workspace_watchlist ww_ws
+              WHERE ww_ws.workspace_id = ${safeWid} AND ww_ws.entity_type = 'creator' AND LOWER(ww_ws.entity_key) = LOWER(cp.username)
+            )
+            OR EXISTS (
+              SELECT 1 FROM workspace_creator_tracked_pins wctp_ws
+              WHERE wctp_ws.workspace_id = ${safeWid} AND wctp_ws.competitor_id = cbp.competitor_id
+            )
           ))
           OR EXISTS (
             SELECT 1 FROM folder_competitor_items fci
@@ -153,32 +158,31 @@ export async function queryBreakoutCreators(sql, folderIdNum, wid = 1) {
       FROM competitor_profiles cprof
       LEFT JOIN snap_prev1d sp1 ON sp1.competitor_id = cprof.id
       LEFT JOIN snap_prev7d sp7 ON sp7.competitor_id = cprof.id
-      WHERE cprof.is_active = TRUE
+      WHERE (COALESCE(cprof.monthly_reach, 0) > 0 OR COALESCE(cprof.profile_views, 0) > 0)
+        AND NOT (COALESCE(cprof.monthly_reach, 0) = 1 AND COALESCE(cprof.profile_views, 0) = 1)
         AND (
-          cprof.monthly_reach > 0 OR cprof.profile_views > 0
-          OR cprof.delta_reach_24h <> 0 OR cprof.delta_views_24h <> 0
-          OR cprof.reach_delta_7d <> 0
-          OR sp1.prev_reach_1d IS NOT NULL
-        )
-        AND (
-          (${folderIdNum}::int IS NULL AND (EXISTS (
-            SELECT 1 FROM folder_competitor_items fci_ws
-            JOIN keyword_folders kf_ws ON kf_ws.id = fci_ws.folder_id
-            WHERE fci_ws.competitor_id = cprof.id AND kf_ws.workspace_id = ${safeWid}
-          ) OR EXISTS (
-            SELECT 1 FROM workspace_watchlist ww_ws
-            WHERE ww_ws.workspace_id = ${safeWid} AND ww_ws.entity_type = 'creator' AND LOWER(ww_ws.entity_key) = LOWER(cprof.username)
-          )))
-          OR (cprof.source_folder_id = ${folderIdNum}::int AND EXISTS (
-            SELECT 1 FROM keyword_folders kf_src
-            WHERE kf_src.id = cprof.source_folder_id AND kf_src.workspace_id = ${safeWid}
+          (${folderIdNum}::int IS NULL AND (
+            EXISTS (
+              SELECT 1 FROM folder_competitor_items fci_ws
+              JOIN keyword_folders kf_ws ON kf_ws.id = fci_ws.folder_id AND kf_ws.workspace_id = fci_ws.workspace_id
+              WHERE fci_ws.competitor_id = cprof.id AND kf_ws.workspace_id = ${safeWid} AND fci_ws.is_active = TRUE
+            )
+            OR EXISTS (
+              SELECT 1 FROM workspace_watchlist ww_ws
+              WHERE ww_ws.workspace_id = ${safeWid} AND ww_ws.entity_type = 'creator' AND ww_ws.is_paused = FALSE AND LOWER(ww_ws.entity_key) = LOWER(cprof.username)
+            )
+            OR EXISTS (
+              SELECT 1 FROM workspace_creator_tracked_pins wctp_ws
+              WHERE wctp_ws.workspace_id = ${safeWid} AND wctp_ws.competitor_id = cprof.id AND wctp_ws.is_active = TRUE
+            )
           ))
           OR EXISTS (
             SELECT 1 FROM folder_competitor_items fci
-            JOIN keyword_folders kf_scope ON kf_scope.id = fci.folder_id
+            JOIN keyword_folders kf_scope ON kf_scope.id = fci.folder_id AND kf_scope.workspace_id = fci.workspace_id
             WHERE fci.competitor_id = cprof.id
               AND fci.folder_id = ${folderIdNum}::int
               AND kf_scope.workspace_id = ${safeWid}
+              AND fci.is_active = TRUE
           )
         )
     ),
@@ -186,6 +190,7 @@ export async function queryBreakoutCreators(sql, folderIdNum, wid = 1) {
       SELECT *
       FROM active_creators
       WHERE (effective_delta_reach_24h > 0 OR effective_reach_delta_7d > 0 OR monthly_reach > 0)
+        AND NOT (monthly_reach = 1 AND profile_views = 1)
       ORDER BY
         effective_delta_reach_24h DESC,
         effective_reach_delta_7d DESC,
@@ -305,145 +310,4 @@ export async function queryBreakoutCreators(sql, folderIdNum, wid = 1) {
         : dp
     ))
   }));
-}
-
-/**
- * Query 5: PinArchive 24h Winners & Domain Arbitrage Leaders (universal_master_pins SSOT)
- */
-export async function queryWinnersAndDomains(sql, wid = 1, folderIdNum = null) {
-  const safeWid = Number(wid) > 0 ? Number(wid) : 1;
-  const safeFid = (folderIdNum !== null && folderIdNum !== undefined && Number.isInteger(Number(folderIdNum)) && Number(folderIdNum) > 0)
-    ? Number(folderIdNum)
-    : null;
-  const [paWinners, domainRollups] = await Promise.all([
-    sql`
-      SELECT
-        ump.pin_id,
-        COALESCE(NULLIF(ump.creator_username, ''), '') AS account_username,
-        COALESCE(NULLIF(ump.title, ''), '') AS title,
-        LEFT(COALESCE(NULLIF(ump.description, ''), ''), 120) AS description,
-        COALESCE(NULLIF(ump.destination_url, ''), '') AS link,
-        COALESCE(NULLIF(ump.domain, ''), '') AS domain,
-        COALESCE(NULLIF(ump.board_name, ''), '') AS board_name,
-        COALESCE(NULLIF(ump.image_url, ''), '') AS image_url,
-        CASE WHEN ump.dominant_color NOT IN ('', '#888888', '#1e1e24', '#000000', '#18181b') THEN ump.dominant_color ELSE NULL END AS dominant_color,
-        ump.save_count AS saves,
-        ump.repin_count AS repins,
-        COALESCE(ump.comment_count, 0) AS comments,
-        COALESCE(ump.daily_save_velocity, 0) AS velocity,
-        COALESCE(NULLIF(ump.visual_annotations, '[]'::jsonb), '[]'::jsonb) AS annotations,
-        ump.created_at_pinterest,
-        ump.first_discovered_at AS first_seen_at,
-        ump.updated_at AS last_updated_at
-      FROM universal_master_pins ump
-      WHERE (
-        ump.daily_save_velocity > 0
-        OR (COALESCE(ump.save_count, 0) >= 100 AND COALESCE(ump.last_scraped_at, ump.updated_at, NOW()) >= NOW() - INTERVAL '48 hours')
-      )
-      AND (
-        EXISTS (
-          SELECT 1
-          FROM keyword_serp_positions ksp_ws
-          JOIN keyword_folder_items kfi_ws ON kfi_ws.keyword_id = ksp_ws.keyword_id
-          JOIN keyword_folders kf_ws ON kf_ws.id = kfi_ws.folder_id
-          WHERE ksp_ws.pin_id = ump.pin_id
-            AND kf_ws.workspace_id = ${safeWid}
-            AND (${safeFid}::int IS NULL OR kfi_ws.folder_id = ${safeFid}::int)
-            AND NOT EXISTS (
-              SELECT 1 FROM keyword_ignored_pins kip
-              WHERE kip.workspace_id = ${safeWid} AND kip.keyword_id = ksp_ws.keyword_id AND kip.pin_id = ksp_ws.pin_id
-            )
-        )
-        OR EXISTS (
-          SELECT 1
-          FROM campaign_tracked_pins ctp_ws
-          WHERE ctp_ws.pin_id = ump.pin_id
-            AND ctp_ws.workspace_id = ${safeWid}
-            AND ctp_ws.is_active = TRUE
-            AND (${safeFid}::int IS NULL OR ctp_ws.folder_id = ${safeFid}::int)
-        )
-        OR (${safeFid}::int IS NULL AND EXISTS (
-          SELECT 1 FROM workspace_watchlist ww_ws
-          WHERE ww_ws.workspace_id = ${safeWid} AND ww_ws.entity_type = 'pin' AND ww_ws.entity_key = ump.pin_id
-        ))
-      )
-      ORDER BY ump.daily_save_velocity DESC NULLS LAST, ump.save_count DESC NULLS LAST
-      LIMIT 100;
-    `,
-    sql`
-      SELECT
-        dir.domain,
-        COALESCE(dir.total_pins, 0) AS total_pins,
-        COALESCE(dir.unique_urls, 1) AS unique_urls,
-        COALESCE(dir.active_serp_pins, 0) AS active_serp_pins,
-        COALESCE(dir.top3_pins, 0) AS top3_pins,
-        COALESCE(dir.top10_pins, 0) AS top10_pins,
-        COALESCE(dir.displaced_pins, 0) AS displaced_pins,
-        dir.best_rank,
-        dir.avg_rank,
-        COALESCE(dir.visibility_score, 0) AS visibility_score,
-        COALESCE(dir.total_saves, 0) AS total_saves,
-        COALESCE(dir.avg_saves, 0) AS avg_saves,
-        COALESCE(dir.total_repins, 0) AS total_repins,
-        COALESCE(dir.avg_velocity, 0) AS avg_velocity,
-        COALESCE(dir.pins_per_url, 1.0) AS pins_per_url,
-        COALESCE(dir.accounts_count, 1) AS accounts_count,
-        COALESCE(dir.sample_accounts, '[]'::jsonb) AS sample_accounts,
-        COALESCE(dir.ad_network, 'unchecked') AS ad_network,
-        COALESCE(dir.age_days, 0) AS age_days,
-        dir.age_years,
-        COALESCE(dir.arbitrage_score, 0) AS arbitrage_score
-      FROM domain_intelligence_rollup dir
-      WHERE (dir.avg_velocity > 0 OR dir.arbitrage_score > 0)
-        AND (
-          (${safeFid}::int IS NULL AND EXISTS (
-            SELECT 1 FROM workspace_watchlist ww_ws
-            WHERE ww_ws.workspace_id = ${safeWid}
-              AND ww_ws.entity_type = 'domain'
-              AND REGEXP_REPLACE(LOWER(ww_ws.entity_key), '^www\\.', '') = dir.domain
-          ))
-          OR EXISTS (
-            SELECT 1 FROM folder_pinned_domains fpd_ws
-            JOIN keyword_folders kf_ws ON kf_ws.id = fpd_ws.folder_id
-            WHERE kf_ws.workspace_id = ${safeWid}
-              AND (${safeFid}::int IS NULL OR fpd_ws.folder_id = ${safeFid}::int)
-              AND REGEXP_REPLACE(LOWER(fpd_ws.domain), '^www\\.', '') = dir.domain
-          )
-          OR EXISTS (
-            SELECT 1
-            FROM keyword_folders kf_s
-            JOIN keyword_folder_items kfi_s ON kfi_s.folder_id = kf_s.id
-            JOIN keyword_serp_positions ksp_s ON ksp_s.keyword_id = kfi_s.keyword_id
-            JOIN universal_master_pins ump_s ON ump_s.pin_id = ksp_s.pin_id
-            WHERE kf_s.workspace_id = ${safeWid}
-              AND (${safeFid}::int IS NULL OR kfi_s.folder_id = ${safeFid}::int)
-              AND NOT EXISTS (
-                SELECT 1 FROM keyword_ignored_pins kip_s
-                WHERE kip_s.workspace_id = kf_s.workspace_id AND kip_s.keyword_id = ksp_s.keyword_id AND kip_s.pin_id = ksp_s.pin_id
-              )
-              AND REGEXP_REPLACE(LOWER(BTRIM(COALESCE(ump_s.clean_domain, ''))), '^www\\.', '') = dir.domain
-          )
-          OR EXISTS (
-            SELECT 1
-            FROM campaign_tracked_pins ctp_d
-            JOIN universal_master_pins ump_d ON ump_d.pin_id = ctp_d.pin_id
-            WHERE ctp_d.workspace_id = ${safeWid}
-              AND ctp_d.is_active = TRUE
-              AND (${safeFid}::int IS NULL OR ctp_d.folder_id = ${safeFid}::int)
-              AND REGEXP_REPLACE(LOWER(BTRIM(COALESCE(ump_d.clean_domain, ''))), '^www\\.', '') = dir.domain
-          )
-        )
-      ORDER BY dir.arbitrage_score DESC, dir.avg_velocity DESC
-      LIMIT 30;
-    `
-  ]);
-  const sanitizedWinners = (Array.isArray(paWinners) ? paWinners : []).map((r) => markWireDecoded({
-    ...r,
-    title: decodePulseText(r.title),
-    description: decodePulseText(r.description),
-    board_name: decodePulseText(r.board_name),
-    link: sanitizePulseDestUrl(r.link),
-    image_url: sanitizePulseImgUrl(r.image_url)
-  }));
-  return { paWinners: sanitizedWinners, domainRollups };
 }

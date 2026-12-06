@@ -1,13 +1,15 @@
 /**
  * src/modules/newborn/settings.mjs
  *
- * First-Class Newborn Configuration, Rule Profiles & Workspace Settings SSOT (`< 500 LOC`).
+ * First-Class Newborn Configuration & Workspace Settings SSOT (`< 330 LOC`).
  * Persists strictly to `public.workspace_settings.newborn_settings`.
+ * Named Rule Profiles are permanently retired in V6.
  */
 
 import { jsonbParam } from '../../db/client.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
+  assertFolderInWorkspace,
   resolveActivePinterestCookie
 } from '../workspaces/context.mjs';
 import {
@@ -22,14 +24,6 @@ import {
   normalizeNewbornSettings,
   evaluateAutomationSchedule
 } from './settings-defaults.mjs';
-import {
-  assertSettingsDestinationFoldersInWorkspace,
-  listNewbornRuleProfiles,
-  getNewbornRuleProfile,
-  createNewbornRuleProfile,
-  updateNewbornRuleProfile,
-  deleteNewbornRuleProfile
-} from './settings-profiles.mjs';
 
 export {
   SURFACES_CATALOG,
@@ -39,13 +33,41 @@ export {
   SUPPORTED_TREND_COUNTRIES,
   DEFAULT_NEWBORN_SETTINGS,
   normalizeNewbornSettings,
-  evaluateAutomationSchedule,
-  listNewbornRuleProfiles,
-  getNewbornRuleProfile,
-  createNewbornRuleProfile,
-  updateNewbornRuleProfile,
-  deleteNewbornRuleProfile
+  evaluateAutomationSchedule
 };
+
+async function assertSettingsDestinationFoldersInWorkspace(sql, {
+  workspaceId = 1,
+  folderId = null,
+  rawFolderId = undefined,
+  automation = null,
+  rawAutomation = null
+} = {}) {
+  const wid = cleanNullablePositiveInt(workspaceId, 1) || 1;
+  const rawCandidates = [
+    rawFolderId,
+    rawAutomation?.pin_promotion_rules?.destinations?.promote_to_campaign_folder_id
+  ];
+  for (const raw of rawCandidates) {
+    if (raw === undefined || raw === null || raw === '') continue;
+    const n = cleanNullablePositiveInt(raw, null);
+    if (n === null) {
+      const err = new Error('Valid positive integer folder_id is required.');
+      err.status = 400;
+      throw err;
+    }
+  }
+  const folderIds = new Set();
+  const addFid = (v) => {
+    const n = cleanNullablePositiveInt(v, null);
+    if (n !== null) folderIds.add(n);
+  };
+  addFid(folderId);
+  addFid(automation?.pin_promotion_rules?.destinations?.promote_to_campaign_folder_id);
+  for (const fid of folderIds) {
+    await assertFolderInWorkspace(sql, fid, wid);
+  }
+}
 
 function parseNewbornSettingsJson(rawVal) {
   if (!rawVal) return {};
@@ -230,38 +252,22 @@ export async function stampAutomationRunTimestamp(sql, runKind = 'discovery', ti
 
 /**
  * Resolves the effective Newborn configuration across:
- *   DEFAULT_NEWBORN_SETTINGS <- workspace_settings.newborn_settings <- newborn_rule_profiles <- runtime overrides
+ *   DEFAULT_NEWBORN_SETTINGS <- workspace_settings.newborn_settings <- runtime overrides
  */
-export async function resolveEffectiveNewbornSettings(sql, { profileId = null, overrides = null, workspaceId = 1 } = {}) {
+export async function resolveEffectiveNewbornSettings(sql, { overrides = null, workspaceId = 1 } = {}) {
   const wid = cleanNullablePositiveInt(workspaceId, 1) || 1;
   let effective = await getNewbornSettings(sql, { workspaceId: wid });
-  let appliedProfile = null;
-
-  if (sql && profileId !== null && profileId !== undefined && profileId !== '') {
-    appliedProfile = await getNewbornRuleProfile(sql, profileId, { workspaceId: wid });
-  }
-
-  if (appliedProfile) {
-    effective = normalizeNewbornSettings(
-      {
-        discovery: appliedProfile.surfaces_config,
-        qualification: appliedProfile.qualification_config,
-        automation: appliedProfile.automation_config
-      },
-      effective
-    );
-  }
 
   if (overrides && typeof overrides === 'object') {
     effective = normalizeNewbornSettings(overrides, effective);
   }
 
-  return { settings: effective, profile: appliedProfile };
+  return { settings: effective, profile: null };
 }
 
 /**
  * Internal resolver for the Newborn raw Pinterest session token.
- * Delegates strictly to the unified Workspace Settings SSOT (`workspace_settings.pinterest_cookie_enc`).
+ * Delegates strictly to the symmetric Workspace Settings SSOT (`workspace_settings.pinterest_cookie_enc`).
  */
 export async function resolveNewbornRawCookie(sql, env = {}, { workspaceId = null } = {}) {
   const targetWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0

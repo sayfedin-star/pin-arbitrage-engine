@@ -1,0 +1,205 @@
+/**
+ * src/modules/creators/creator-top-url-pins.mjs
+ *
+ * Extracted Top Destination URL drilldown & domain-resolution helpers (`< 230 LOC`).
+ * Re-exported via `creator-top-urls.mjs` to enforce `< 485 LOC` module bounds.
+ */
+
+import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX, isPinterestInternalDomain } from '../domains/domain-constants.mjs';
+import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
+import { decodeHtmlEntities, normalizePinterestUsername } from '../../domain/normalizers.mjs';
+import { resolveNumericCompetitorId } from './competitors-crud.mjs';
+import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
+
+export const safeDestUrl = (raw) => (typeof raw === 'string' && raw ? (sanitizeDestinationUrl(raw) || '') : '');
+export const safeImageUrl = (raw) => (typeof raw === 'string' && raw ? (sanitizeHttpUrl(raw, { allowRelative: false }) || '') : '');
+
+function normalizeUrlSlugInput(rawSlug = '', rawUrl = '') {
+  const src = String(rawSlug || rawUrl || '').trim();
+  if (!src) return '';
+  let candidate = src;
+  if (/^https?:\/\//i.test(candidate)) {
+    try {
+      candidate = new URL(candidate).pathname;
+    } catch (_) {
+      candidate = candidate.replace(/^https?:\/\/(?:www\.)?[^/]+/i, '');
+    }
+  }
+  candidate = candidate.split('?')[0].split('#')[0].trim().toLowerCase().replace(/\/+$/, '');
+  if (candidate && !candidate.startsWith('/')) candidate = `/${candidate}`;
+  return candidate === '/' ? '' : candidate;
+}
+
+export async function resolveCreatorPrimaryDomain(sql, numericId) {
+  let primaryDomain = '';
+  let cleanUsername = '';
+  const [c] = await sql`SELECT username, website_url FROM competitor_profiles WHERE id = ${numericId} LIMIT 1;`;
+  if (c?.username) cleanUsername = normalizePinterestUsername(c.username);
+  const safeWebsiteUrl = safeDestUrl(c?.website_url);
+  if (safeWebsiteUrl) {
+    try {
+      const candidate = new URL(safeWebsiteUrl).hostname.toLowerCase().replace(/^www\./, '');
+      if (candidate && !isPinterestInternalDomain(candidate)) primaryDomain = candidate;
+    } catch (_) {}
+  }
+  if (!primaryDomain) {
+    const [domRow] = await sql`
+      WITH direct_pins AS (
+        SELECT DISTINCT ON (pin_id) pin_id, clean_domain, save_count
+        FROM (
+          SELECT cbp.pin_id, ump.clean_domain, ump.save_count, 0 AS src_priority
+          FROM competitor_board_pins cbp
+          JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
+          WHERE cbp.competitor_id = ${numericId}
+            AND ump.pin_id ~ '^[0-9]{10,30}$'
+          UNION ALL
+          SELECT ump.pin_id, ump.clean_domain, ump.save_count, 1 AS src_priority
+          FROM universal_master_pins ump
+          WHERE ${cleanUsername} <> ''
+            AND ump.pin_id ~ '^[0-9]{10,30}$'
+            AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ${cleanUsername}
+        ) dp_raw
+        ORDER BY pin_id, src_priority ASC
+      )
+      SELECT COALESCE(clean_domain, '') AS clean_dom
+      FROM direct_pins
+      WHERE COALESCE(clean_domain, '') <> ''
+        AND NOT (LOWER(BTRIM(clean_domain)) ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
+      GROUP BY clean_dom
+      ORDER BY COUNT(*) DESC, SUM(COALESCE(save_count, 0)) DESC
+      LIMIT 1;
+    `;
+    if (domRow?.clean_dom) primaryDomain = domRow.clean_dom;
+  }
+  return { primaryDomain, cleanUsername };
+}
+
+/**
+ * Drilldown pins behind a creator's destination URL slug (`GET /api/creators/top-urls/pins`).
+ */
+export async function getTopDestinationUrlPins(sql, competitorId, {
+  workspaceId = null, workspace_id = null, slug = '', url = '', domain = '', scope = 'ecosystem', limit = 50, offset = 0
+} = {}) {
+  const wid = parsePositiveWorkspaceId(workspaceId ?? workspace_id) || DEFAULT_WORKSPACE_ID;
+  const numericId = await resolveNumericCompetitorId(sql, competitorId);
+  if (!numericId || isNaN(numericId)) throw new Error('Valid competitorId is required.');
+  const cleanSlug = normalizeUrlSlugInput(slug, url);
+  if (!cleanSlug) {
+    const err = new Error('slug or url is required.');
+    err.status = 400;
+    throw err;
+  }
+  const cleanDomain = String(domain || '').trim().toLowerCase().replace(/^https?:\/\/(?:www\.)?/, '').replace(/\/.*$/, '').replace(/^www\./, '');
+  const pLim = Math.max(1, Math.min(Number(limit) || 50, 200));
+  const pOff = Math.max(0, Number(offset) || 0);
+  const activeScope = (scope === 'official' || scope === 'curators' || scope === 'ecosystem' || scope === 'external') ? scope : 'ecosystem';
+  const { primaryDomain, cleanUsername } = await resolveCreatorPrimaryDomain(sql, numericId);
+
+  const rows = await sql`
+    WITH matched AS (
+      SELECT DISTINCT ON (ump.pin_id)
+        ump.pin_id,
+        ump.title,
+        ump.description,
+        ump.image_url,
+        ump.destination_url,
+        COALESCE(NULLIF(LOWER(BTRIM(ump.clean_domain)), ''), NULLIF(LOWER(BTRIM(ump.domain)), ''), '') AS clean_domain,
+        ump.board_id,
+        ump.board_name,
+        ump.save_count,
+        ump.repin_count,
+        ump.comment_count,
+        ump.daily_save_velocity,
+        ump.delta_saves_24h,
+        ump.created_at_pinterest,
+        ump.is_product,
+        ump.is_video
+      FROM public.universal_master_pins ump
+      LEFT JOIN public.competitor_board_pins cbp
+        ON cbp.pin_id = ump.pin_id AND cbp.competitor_id = ${numericId}
+      WHERE ump.pin_id ~ '^[0-9]{10,30}$'
+        AND COALESCE(ump.destination_url, '') <> ''
+        AND NOT (
+          COALESCE(
+            NULLIF(LOWER(BTRIM(ump.clean_domain)), ''),
+            REGEXP_REPLACE(LOWER(COALESCE(ump.destination_url, '')), '^https?://(?:www\\.)?([^/?#:]+).*$', '\\1')
+          ) ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX}
+        )
+        AND (
+          (${activeScope} <> 'curators' AND (
+            cbp.competitor_id = ${numericId}
+            OR (${cleanUsername} <> '' AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ${cleanUsername})
+          ))
+          OR (${activeScope} IN ('ecosystem', 'curators') AND ${primaryDomain} <> '' AND ump.clean_domain = ${primaryDomain}
+            AND (${activeScope} = 'ecosystem' OR (cbp.competitor_id IS NULL AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) <> ${cleanUsername})))
+        )
+        AND (
+          ${cleanDomain} = ''
+          OR COALESCE(NULLIF(LOWER(BTRIM(ump.clean_domain)), ''), REGEXP_REPLACE(LOWER(COALESCE(ump.destination_url, '')), '^https?://(?:www\\.)?([^/?#:]+).*$', '\\1')) = ${cleanDomain}
+        )
+        AND REGEXP_REPLACE(
+          LOWER(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(ump.destination_url, 'https?://(www\\.)?[^/]+', ''), '\\?.*$', ''), '#.*$', '')),
+          '/+$', ''
+        ) = ${cleanSlug}
+      ORDER BY ump.pin_id
+    ),
+    paged AS (
+      SELECT *, COUNT(*) OVER()::int AS total_count
+      FROM matched
+      ORDER BY COALESCE(save_count, 0) DESC, created_at_pinterest DESC NULLS LAST, pin_id ASC
+      LIMIT ${pLim} OFFSET ${pOff}
+    )
+    SELECT
+      p.*,
+      EXISTS (
+        SELECT 1 FROM public.workspace_creator_tracked_pins t
+        WHERE t.workspace_id = ${wid} AND t.competitor_id = ${numericId} AND t.pin_id = p.pin_id AND t.is_active = TRUE
+      ) AS is_tracked,
+      ksp.active_keyword,
+      ksp.rank_position
+    FROM paged p
+    LEFT JOIN LATERAL (
+      SELECT tk.keyword AS active_keyword, COALESCE(s.rank_position, s.last_known_rank) AS rank_position
+      FROM public.keyword_serp_positions s
+      JOIN public.tracked_keywords tk ON tk.id = s.keyword_id
+      WHERE s.workspace_id = ${wid}
+        AND s.pin_id = p.pin_id
+        AND (s.rank_position IS NOT NULL OR s.last_known_rank IS NOT NULL)
+        AND NOT EXISTS (
+          SELECT 1 FROM public.keyword_ignored_pins kip
+          WHERE kip.workspace_id = ${wid} AND kip.keyword_id = s.keyword_id AND kip.pin_id = s.pin_id
+        )
+      ORDER BY s.is_displaced ASC, s.rank_position ASC NULLS LAST
+      LIMIT 1
+    ) ksp ON TRUE;
+  `;
+
+  const total = rows.length > 0 ? Number(rows[0].total_count || 0) : 0;
+  return {
+    pins: rows.map((r) => ({
+      pin_id: r.pin_id,
+      title: decodeHtmlEntities(r.title || ''),
+      description: decodeHtmlEntities(r.description || ''),
+      image_url: safeImageUrl(r.image_url),
+      destination_url: safeDestUrl(r.destination_url),
+      domain: r.clean_domain || '',
+      board_id: r.board_id || null,
+      board_name: decodeHtmlEntities(r.board_name || ''),
+      save_count: Number(r.save_count || 0),
+      repin_count: Number(r.repin_count || 0),
+      comment_count: Number(r.comment_count || 0),
+      velocity_24h: ((v) => (v !== null && v !== undefined && Number.isFinite(Number(v)) ? Number(v) : null))(r.delta_saves_24h ?? r.daily_save_velocity),
+      created_at_pinterest: r.created_at_pinterest || null,
+      is_product: Boolean(r.is_product),
+      is_video: Boolean(r.is_video),
+      is_tracked: Boolean(r.is_tracked),
+      active_keyword: r.active_keyword ? decodeHtmlEntities(r.active_keyword) : null,
+      rank_position: r.rank_position !== null && r.rank_position !== undefined ? Number(r.rank_position) : null
+    })),
+    total,
+    slug: cleanSlug,
+    domain: cleanDomain || null,
+    limit: pLim,
+    offset: pOff
+  };
+}

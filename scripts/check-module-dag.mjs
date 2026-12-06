@@ -12,7 +12,7 @@
  *   3. Behavioral Testing & Runtime Hygiene:
  *      - `0` `readFileSync` / `readFile` / `node:fs` source-regex checks under `tests/`.
  *      - `0` hardcoded `93.184.216.34` or public IPv4 URL/host dials under `tests/`.
- *      - `0` legacy `newborn_daily_anchors` queries anywhere in runtime `src/`, `scripts/`, or `workers/`.
+ *      - `0` legacy `newborn_daily_anchors` or retired `newborn_rule_profiles` queries anywhere in runtime `src/`, `scripts/`, or `workers/`.
  *      - `0` raw `${...}::jsonb` casts and `0` legacy `(#>> '{}')::jsonb` unwraps in `src/`, `scripts/`, or `workers/`.
  */
 
@@ -213,8 +213,10 @@ export function verifyAcyclicModuleDag(rootDir = process.cwd(), { checkDeadExpor
     const parsed = parsedByFile.get(rf) || parseModuleInfo(rf);
     const txt = parsed.code;
     const rel = path.relative(absRoot, rf).replace(/\\/g, '/');
-    const stripped = txt.replace(/to_regclass\(\s*\\?['"]public\.newborn_daily_anchors\\?['"]\s*\)/g, '');
-    if (/\bnewborn_daily_anchors\b/.test(stripped)) {
+    const stripped = txt
+      .replace(/to_regclass\(\s*\\?['"]public\.newborn_daily_anchors\\?['"]\s*\)/gi, '')
+      .replace(/to_regclass\(\s*\\?['"]public\.newborn_rule_profiles\\?['"]\s*\)/gi, '');
+    if (/\b(?:newborn_daily_anchors|newborn_rule_profiles|newborn_candidates|newborn_rookie_accounts|newborn_candidate_snapshots|keyword_guided_capsules|seed_guided_search_capsules|pa_topic_clusters_page)\b/i.test(stripped)) {
       anchorTableViolations.push(rel);
     }
     if (rf.startsWith(srcPrefix) || rf.startsWith(scriptsPrefix) || rf.startsWith(workersPrefix)) {
@@ -269,7 +271,7 @@ if (isMain) {
       `✅ [DAG & HYGIENE GATE PASSED] ${report.scannedRuntimeFiles} runtime .mjs files, ` +
       `${report.scannedTestFiles} test files, ${report.scannedHygieneFiles} hygiene-checked files, ` +
       `0 SCCs, 0 non-literal dynamic imports, 0 dead exports in src/ & scripts/, ` +
-      `0 fs-read checks in tests/, 0 public-IP dials in tests/, 0 newborn_daily_anchors refs, ` +
+      `0 fs-read checks in tests/, 0 public-IP dials in tests/, 0 retired table refs, ` +
       `0 raw ::jsonb violations, 0 >=500 LOC, 0 CRLF, 0 BOM (${elapsedMs}ms).`
     );
     process.exit(0);
@@ -303,7 +305,7 @@ if (isMain) {
     for (const f of report.testPublicIpViolations) console.error(`      ${f}`);
   }
   if (report.anchorTableViolations.length > 0) {
-    console.error(`  - Forbidden legacy newborn_daily_anchors reference (${report.anchorTableViolations.length}):`);
+    console.error(`  - Forbidden retired table reference (newborn_daily_anchors / newborn_rule_profiles) (${report.anchorTableViolations.length}):`);
     for (const f of report.anchorTableViolations) console.error(`      ${f}`);
   }
   if (report.rawJsonbViolations.length > 0) {

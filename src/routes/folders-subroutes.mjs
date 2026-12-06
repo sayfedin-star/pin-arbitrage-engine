@@ -255,7 +255,7 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
       workspaceId, folderId, mode, pinIds, filters: body.filters || {}, ...(body.source !== undefined ? { source: body.source } : {})
     });
     await invalidateFolderCrossCaches(workspaceId, folderId);
-    await Promise.resolve(invalidateEdgeCache('newborn')).catch(() => {});
+    await Promise.resolve(invalidateEdgeCache(`ws:${workspaceId}:newborn`)).catch(() => {});
     return jsonResponse({ success: true, folder_id: folderId, workspace_id: workspaceId, ...result });
   });
 
@@ -274,7 +274,7 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
       workspaceId, folderId, mode, pinIds, filters: body.filters || {}
     });
     await invalidateFolderCrossCaches(workspaceId, folderId);
-    await Promise.resolve(invalidateEdgeCache('newborn')).catch(() => {});
+    await Promise.resolve(invalidateEdgeCache(`ws:${workspaceId}:newborn`)).catch(() => {});
     return jsonResponse({ success: true, folder_id: folderId, workspace_id: workspaceId, ...result });
   });
 

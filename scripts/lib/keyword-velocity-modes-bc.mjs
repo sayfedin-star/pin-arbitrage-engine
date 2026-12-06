@@ -66,7 +66,7 @@ export async function runFolderPinPartitionMode({ sql, signal = null, cfg }) {
       id, name, description,
       COALESCE(serp_crawl_enabled, TRUE) AS serp_crawl_enabled,
       COALESCE(velocity_tracking_enabled, TRUE) AS velocity_tracking_enabled,
-      COALESCE(workspace_id, 1)::int AS workspace_id
+      workspace_id::int AS workspace_id
     FROM keyword_folders
     WHERE id = ${fid}
     LIMIT 1;
@@ -76,7 +76,7 @@ export async function runFolderPinPartitionMode({ sql, signal = null, cfg }) {
     process.exitCode = 1;
     return;
   }
-  if (workspaceIdInput !== null && Number(folderRow.workspace_id || 1) !== Number(workspaceIdInput)) {
+  if (workspaceIdInput !== null && Number(folderRow.workspace_id) !== Number(workspaceIdInput)) {
     console.error(`[-] FATAL: Folder ${fid} belongs to workspace ${folderRow.workspace_id}, not ${workspaceIdInput}.`);
     process.exitCode = 1;
     return;
@@ -168,7 +168,7 @@ export async function runFolderPinPartitionMode({ sql, signal = null, cfg }) {
                 FROM keyword_folder_items kfi
                 JOIN tracked_keywords tk ON tk.id = kfi.keyword_id
                 WHERE kfi.folder_id = ${fid}
-                  AND tk.is_active = TRUE
+                  AND kfi.is_active = TRUE
                   AND LOWER(tk.keyword) = ANY(${targetKeywordsList})
                   AND (tk.metadata->>'phase1a_completed_token') IS DISTINCT FROM ${folderRunToken};
               `
@@ -178,7 +178,7 @@ export async function runFolderPinPartitionMode({ sql, signal = null, cfg }) {
                   FROM keyword_folder_items kfi
                   JOIN tracked_keywords tk ON tk.id = kfi.keyword_id
                   WHERE kfi.folder_id = ${fid}
-                    AND tk.is_active = TRUE
+                    AND kfi.is_active = TRUE
                     AND tk.id = ANY(${scopedKeywordIds})
                     AND (tk.metadata->>'phase1a_completed_token') IS DISTINCT FROM ${folderRunToken};
                 `
@@ -187,7 +187,7 @@ export async function runFolderPinPartitionMode({ sql, signal = null, cfg }) {
                   FROM keyword_folder_items kfi
                   JOIN tracked_keywords tk ON tk.id = kfi.keyword_id
                   WHERE kfi.folder_id = ${fid}
-                    AND tk.is_active = TRUE
+                    AND kfi.is_active = TRUE
                     AND (tk.metadata->>'phase1a_completed_token') IS DISTINCT FROM ${folderRunToken};
                 `)
         ), { maxRetries: 2, baseDelayMs: 300, maxDelayMs: 1200 });
@@ -221,94 +221,48 @@ export async function runFolderPinPartitionMode({ sql, signal = null, cfg }) {
   const phase1bRetryOpts = { maxRetries: 2, baseDelayMs: 1500, maxDelayMs: 6000, retryOnStatementTimeout: true };
   const isOnlyActive = crawlScope === 'active_serp';
 
-  let allPins = await withDbRetry(() => (
-    targetKeywordsList.length > 0
-      ? phase1bSql`
-          WITH folder_ksp AS (
-            SELECT ksp.pin_id, ksp.keyword_id, ksp.rank_position, ksp.last_known_rank, ump.creator_username, ump.board_name, ump.description, ump.alt_text, ump.dominant_color, ump.comment_count, ump.share_count, ump.save_count, ump.repin_count, ump.daily_save_velocity, ump.created_at_pinterest, ump.creation_method, ump.is_hydrated, ump.is_hydrated AS is_deep_hydrated, ump.last_scraped_at, ump.visual_annotations, ump.image_signature, ump.metadata, ump.title, COALESCE(ump.clean_domain, ump.domain, '') AS domain, ump.destination_url, ump.image_url, ksp.crawled_at, ksp.updated_at, ksp.is_displaced,
-              CASE WHEN ump.last_scraped_at IS NOT NULL AND (ump.last_scraped_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date THEN ump.save_count ELSE NULL END AS baseline_day_saves,
-              CASE WHEN ump.last_scraped_at IS NOT NULL AND (ump.last_scraped_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date THEN (ump.last_scraped_at AT TIME ZONE 'UTC')::date ELSE NULL END AS baseline_day_date
-            FROM keyword_serp_positions ksp
-            JOIN keyword_folder_items kfi ON kfi.keyword_id = ksp.keyword_id
-            JOIN tracked_keywords tk ON tk.id = ksp.keyword_id
-            JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
-            WHERE kfi.folder_id = ${fid} AND ksp.pin_id IS NOT NULL AND ksp.pin_id <> ''
-              AND LOWER(tk.keyword) = ANY(${targetKeywordsList})
-              AND (${isOnlyActive}::boolean = FALSE OR ksp.is_displaced = FALSE)
-              AND ${shardModSql(phase1bSql, 'ksp.pin_id', workerIndex, workerTotal)}
-              AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = kfi.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)
-          ),
-          aggregated_positions AS (
-            SELECT pin_id, jsonb_agg(jsonb_build_object('keyword_id', keyword_id, 'rank_position', rank_position, 'is_displaced', is_displaced, 'last_known_rank', last_known_rank)) AS folder_positions
-            FROM folder_ksp GROUP BY pin_id
-          )
-          SELECT DISTINCT ON (f.pin_id) f.*, ap.folder_positions
-          FROM folder_ksp f JOIN aggregated_positions ap ON ap.pin_id = f.pin_id
-          ORDER BY f.pin_id, f.is_displaced ASC, f.rank_position ASC NULLS LAST;
-        `
-      : (scopedKeywordIds.length > 0
-        ? phase1bSql`
-            WITH folder_ksp AS (
-              SELECT ksp.pin_id, ksp.keyword_id, ksp.rank_position, ksp.last_known_rank, ump.creator_username, ump.board_name, ump.description, ump.alt_text, ump.dominant_color, ump.comment_count, ump.share_count, ump.save_count, ump.repin_count, ump.daily_save_velocity, ump.created_at_pinterest, ump.creation_method, ump.is_hydrated, ump.is_hydrated AS is_deep_hydrated, ump.last_scraped_at, ump.visual_annotations, ump.image_signature, ump.metadata, ump.title, COALESCE(ump.clean_domain, ump.domain, '') AS domain, ump.destination_url, ump.image_url, ksp.crawled_at, ksp.updated_at, ksp.is_displaced,
-                CASE WHEN ump.last_scraped_at IS NOT NULL AND (ump.last_scraped_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date THEN ump.save_count ELSE NULL END AS baseline_day_saves,
-                CASE WHEN ump.last_scraped_at IS NOT NULL AND (ump.last_scraped_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date THEN (ump.last_scraped_at AT TIME ZONE 'UTC')::date ELSE NULL END AS baseline_day_date
-              FROM keyword_serp_positions ksp
-              JOIN keyword_folder_items kfi ON kfi.keyword_id = ksp.keyword_id
-              JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
-              WHERE kfi.folder_id = ${fid} AND ksp.pin_id IS NOT NULL AND ksp.pin_id <> ''
-                AND ksp.keyword_id = ANY(${scopedKeywordIds})
-                AND (${isOnlyActive}::boolean = FALSE OR ksp.is_displaced = FALSE)
-                AND ${shardModSql(phase1bSql, 'ksp.pin_id', workerIndex, workerTotal)}
-                AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = kfi.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)
-            ),
-            aggregated_positions AS (
-              SELECT pin_id, jsonb_agg(jsonb_build_object('keyword_id', keyword_id, 'rank_position', rank_position, 'is_displaced', is_displaced, 'last_known_rank', last_known_rank)) AS folder_positions
-              FROM folder_ksp GROUP BY pin_id
-            )
-            SELECT DISTINCT ON (f.pin_id) f.*, ap.folder_positions
-            FROM folder_ksp f JOIN aggregated_positions ap ON ap.pin_id = f.pin_id
-            ORDER BY f.pin_id, f.is_displaced ASC, f.rank_position ASC NULLS LAST;
-          `
-        : phase1bSql`
-            WITH folder_ksp AS (
-              SELECT ksp.pin_id, ksp.keyword_id, ksp.rank_position, ksp.last_known_rank, ump.creator_username, ump.board_name, ump.description, ump.alt_text, ump.dominant_color, ump.comment_count, ump.share_count, ump.save_count, ump.repin_count, ump.daily_save_velocity, ump.created_at_pinterest, ump.creation_method, ump.is_hydrated, ump.is_hydrated AS is_deep_hydrated, ump.last_scraped_at, ump.visual_annotations, ump.image_signature, ump.metadata, ump.title, COALESCE(ump.clean_domain, ump.domain, '') AS domain, ump.destination_url, ump.image_url, ksp.crawled_at, ksp.updated_at, ksp.is_displaced,
-                CASE WHEN ump.last_scraped_at IS NOT NULL AND (ump.last_scraped_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date THEN ump.save_count ELSE NULL END AS baseline_day_saves,
-                CASE WHEN ump.last_scraped_at IS NOT NULL AND (ump.last_scraped_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date THEN (ump.last_scraped_at AT TIME ZONE 'UTC')::date ELSE NULL END AS baseline_day_date
-              FROM keyword_serp_positions ksp
-              JOIN keyword_folder_items kfi ON kfi.keyword_id = ksp.keyword_id
-              JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
-              WHERE kfi.folder_id = ${fid} AND ksp.pin_id IS NOT NULL AND ksp.pin_id <> ''
-                AND (${isOnlyActive}::boolean = FALSE OR ksp.is_displaced = FALSE)
-                AND ${shardModSql(phase1bSql, 'ksp.pin_id', workerIndex, workerTotal)}
-                AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = kfi.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)
-            ),
-            aggregated_positions AS (
-              SELECT pin_id, jsonb_agg(jsonb_build_object('keyword_id', keyword_id, 'rank_position', rank_position, 'is_displaced', is_displaced, 'last_known_rank', last_known_rank)) AS folder_positions
-              FROM folder_ksp GROUP BY pin_id
-            )
-            SELECT DISTINCT ON (f.pin_id) f.*, ap.folder_positions
-            FROM folder_ksp f JOIN aggregated_positions ap ON ap.pin_id = f.pin_id
-            ORDER BY f.pin_id, f.is_displaced ASC, f.rank_position ASC NULLS LAST;
-          `)
-  ), phase1bRetryOpts);
+  let allPins = await withDbRetry(() => phase1bSql`
+    WITH folder_ksp AS (
+      SELECT ksp.pin_id, ksp.keyword_id, ksp.rank_position, ksp.last_known_rank, ump.creator_username, ump.board_name, ump.description, ump.alt_text, ump.dominant_color, ump.comment_count, ump.share_count, ump.save_count, ump.repin_count, ump.daily_save_velocity, ump.created_at_pinterest, ump.creation_method, ump.is_hydrated, ump.is_hydrated AS is_deep_hydrated, ump.last_scraped_at, ump.visual_annotations, ump.image_signature, ump.metadata, ump.title, COALESCE(ump.clean_domain, ump.domain, '') AS domain, ump.destination_url, ump.image_url, ksp.crawled_at, ksp.updated_at, ksp.is_displaced,
+        CASE WHEN ump.last_scraped_at IS NOT NULL AND (ump.last_scraped_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date THEN ump.save_count ELSE NULL END AS baseline_day_saves,
+        CASE WHEN ump.last_scraped_at IS NOT NULL AND (ump.last_scraped_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date THEN (ump.last_scraped_at AT TIME ZONE 'UTC')::date ELSE NULL END AS baseline_day_date
+      FROM keyword_serp_positions ksp
+      JOIN keyword_folder_items kfi
+        ON kfi.workspace_id = ksp.workspace_id
+       AND kfi.keyword_id = ksp.keyword_id
+      JOIN tracked_keywords tk ON tk.id = ksp.keyword_id
+      JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
+      WHERE kfi.folder_id = ${fid}
+        AND kfi.workspace_id = ${folderRow.workspace_id}
+        AND kfi.is_active = TRUE
+        AND ksp.pin_id IS NOT NULL AND ksp.pin_id <> ''
+        AND (${targetKeywordsList.length === 0}::boolean OR LOWER(tk.keyword) = ANY(${targetKeywordsList}))
+        AND (${targetKeywordsList.length > 0 || scopedKeywordIds.length === 0}::boolean OR ksp.keyword_id = ANY(${scopedKeywordIds}))
+        AND (${isOnlyActive}::boolean = FALSE OR ksp.is_displaced = FALSE)
+        AND ${shardModSql(phase1bSql, 'ksp.pin_id', workerIndex, workerTotal)}
+        AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = kfi.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)
+    ),
+    aggregated_positions AS (
+      SELECT pin_id, jsonb_agg(jsonb_build_object('keyword_id', keyword_id, 'rank_position', rank_position, 'is_displaced', is_displaced, 'last_known_rank', last_known_rank)) AS folder_positions
+      FROM folder_ksp GROUP BY pin_id
+    )
+    SELECT DISTINCT ON (f.pin_id) f.*, ap.folder_positions
+    FROM folder_ksp f JOIN aggregated_positions ap ON ap.pin_id = f.pin_id
+    ORDER BY f.pin_id, f.is_displaced ASC, f.rank_position ASC NULLS LAST;
+  `, phase1bRetryOpts);
 
+  const effectiveFolderWid = workspaceIdInput ?? folderRow.workspace_id;
   const [folderTrackedPins, folderNewbornInboxPins] = isScopedFolderTarget
     ? [[], []]
     : await Promise.all([
         withDbRetry(
-          () => fetchCampaignTrackedPinsForWorker(phase1bSql, { workerIndex, workerTotal, folderId: fid, workspaceId: workspaceIdInput }),
+          () => fetchCampaignTrackedPinsForWorker(phase1bSql, { workerIndex, workerTotal, folderId: fid, workspaceId: effectiveFolderWid }),
           phase1bRetryOpts
-        ).catch((err) => {
-          console.warn(`  [!] [Mode C] fetchCampaignTrackedPinsForWorker warning for folder ${fid}:`, err?.message || err);
-          return [];
-        }),
+        ),
         withDbRetry(
-          () => fetchNewbornInboxPinsForWorker(phase1bSql, workerIndex, workerTotal, { folderId: fid, workspaceId: workspaceIdInput }),
+          () => fetchNewbornInboxPinsForWorker(phase1bSql, workerIndex, workerTotal, { folderId: fid, workspaceId: effectiveFolderWid }),
           phase1bRetryOpts
-        ).catch((err) => {
-          console.warn(`  [!] [Mode C] fetchNewbornInboxPinsForWorker warning for folder ${fid}:`, err?.message || err);
-          return [];
-        })
+        )
       ]);
 
   const addedTrackedCount = mergePriorityPins(allPins, folderTrackedPins, 'is_campaign_tracked');

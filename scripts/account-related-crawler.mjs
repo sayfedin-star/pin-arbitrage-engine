@@ -48,10 +48,7 @@ async function crawlSeedPin(competitorId, seedPinId, targetUsername, options = {
   if (typeof options.rawCookie === 'string') {
     resolvedCookie = options.rawCookie;
   } else {
-    const cookieLookup = await resolveNewbornRawCookie(dbSql, options.env || process.env, { workspaceId }).catch((err) => {
-      console.warn(`    [!] Cookie lookup warning for seed ${seedPinId}: ${redactSecrets(err?.message || String(err))}`);
-      return { rawCookie: '', source: '' };
-    });
+    const cookieLookup = await resolveNewbornRawCookie(dbSql, options.env || process.env, { workspaceId });
     resolvedCookie = cookieLookup?.rawCookie || '';
     if (!resolvedCookieSource && cookieLookup?.source) {
       resolvedCookieSource = String(cookieLookup.source).trim();
@@ -234,10 +231,7 @@ async function main(envOverride = process.env, argvOverride = process.argv, opti
   const cookieCacheByWs = new Map();
   const getHoistedCookieForWs = async (targetWid) => {
     if (cookieCacheByWs.has(targetWid)) return cookieCacheByWs.get(targetWid);
-    const res = await resolveNewbornRawCookie(sql, envOverride, { workspaceId: targetWid }).catch((err) => {
-      console.warn(`[!] Zone-A cookie resolution warning (ws=${targetWid}): ${redactSecrets(err?.message || String(err))}`);
-      return { rawCookie: '', source: '' };
-    });
+    const res = await resolveNewbornRawCookie(sql, envOverride, { workspaceId: targetWid });
     const entry = {
       rawCookie: res?.rawCookie || '',
       source: String(res?.source || '').trim()

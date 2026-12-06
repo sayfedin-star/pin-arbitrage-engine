@@ -221,6 +221,20 @@ export class TtlSingleflightCache {
   }
 
   /**
+   * Strictly invalidates entries scoped to `workspaceId` (`ws:<id>:<prefix>`) without
+   * evicting cached entries belonging to other workspaces.
+   */
+  invalidateWorkspace(workspaceId, prefix = '') {
+    const wid = Number(workspaceId);
+    if (!Number.isInteger(wid) || wid <= 0) {
+      this.invalidate(prefix);
+      return;
+    }
+    const cleanPfx = String(prefix || '').replace(/^ws:\d+:/, '');
+    this.invalidate(`ws:${wid}:${cleanPfx}`);
+  }
+
+  /**
    * Invalidates either the entire cache (`prefix === ''`) or all entries matching `prefix`.
    * Advances invalidation epoch so any pre-invalidation in-flight work cannot write stale values.
    */
@@ -364,6 +378,7 @@ export class TtlSingleflightCache {
 
     if (forceRefresh) {
       this.epoch += 1;
+      this.keyEpochs.delete(k);
       this.keyEpochs.set(k, this.epoch);
       this._pruneEpochMapsIfNeeded();
       this.inflight.delete(k);

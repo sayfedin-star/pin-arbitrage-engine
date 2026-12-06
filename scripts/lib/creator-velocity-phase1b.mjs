@@ -80,8 +80,7 @@ export async function runPhase1BWatchlistFullSweep(
     if (!skipProfileCheck) {
       try {
         const syncRes = await syncCompetitorProfileFn(targetSql, cleanUser, '', {
-          pulseOnly: false,
-          disableGlobalCookieFallback: true
+          pulseOnly: false
         });
         if (syncRes?.pruned) {
           console.log(`[*] [Phase 1B] Permanently pruned dead (${syncRes.monthly_reach}/${syncRes.profile_views}) creator ${creatorLabel}; skipping full sweep.`);

@@ -169,22 +169,18 @@ export async function syncCompetitorPins(
   let numericId = /^\d+$/.test(rawCompIdStr) ? parseInt(rawCompIdStr, 10) : NaN;
 
   if (cleanUsername) {
-    try {
-      const [c] = await sql`SELECT id, username FROM competitor_profiles WHERE LOWER(username) = ${cleanUsername} LIMIT 1;`;
-      if (c?.id) { numericId = c.id; cleanUsername = c.username; }
-    } catch (_) {}
+    const [c] = await sql`SELECT id, username FROM competitor_profiles WHERE LOWER(username) = ${cleanUsername} LIMIT 1;`;
+    if (c?.id) { numericId = c.id; cleanUsername = c.username; }
   } else if (!cleanUsername && !isNaN(numericId)) {
-    try {
-      const [c] = await sql`SELECT id, username FROM competitor_profiles WHERE id = ${numericId} LIMIT 1;`;
-      if (c?.username) cleanUsername = c.username;
-    } catch (_) {}
+    const [c] = await sql`SELECT id, username FROM competitor_profiles WHERE id = ${numericId} LIMIT 1;`;
+    if (c?.username) cleanUsername = c.username;
   }
 
   if (!cleanUsername) throw new Error('Username is required');
 
   const safeId = isNaN(numericId) ? -1 : numericId;
   const [profile] = await sql`
-    SELECT id, username, is_active, monthly_reach, profile_views, last_synced_at, metadata
+    SELECT id, username, monthly_reach, profile_views, last_synced_at, metadata
     FROM competitor_profiles
     WHERE id = ${safeId} OR LOWER(username) = ${cleanUsername}
     LIMIT 1;
@@ -218,9 +214,6 @@ export async function syncCompetitorPins(
       profile_views: Number(profile.profile_views || 0),
       reason: 'DEAD_ZERO_OR_ONE_CREATOR'
     };
-  }
-  if (profile && profile.is_active === false) {
-    return { ok: false, error: `Competitor @${cleanUsername} is paused/inactive.` };
   }
 
   const shouldUseIncremental = Boolean(incremental || mode === 'incremental' || stopBeforeTimestamp !== null);

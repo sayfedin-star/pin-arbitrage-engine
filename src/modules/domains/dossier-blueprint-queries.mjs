@@ -195,9 +195,10 @@ export async function queryDomainSerpPins(sql, { cleanDomain, isOrganicVault, fI
     JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
     LEFT JOIN tracked_keywords tk ON tk.id = ksp.keyword_id
     WHERE (ump.clean_domain = ${cleanDomain} OR (${isOrganicVault}::boolean AND (ump.clean_domain IS NULL OR LOWER(TRIM(ump.clean_domain)) IN ('', 'uploaded by user', 'uploaded-by-user', 'organic'))))
+      AND (${wid}::int IS NULL OR ksp.workspace_id = ${wid})
       AND NOT EXISTS (
         SELECT 1 FROM keyword_ignored_pins kip
-        WHERE kip.workspace_id = COALESCE(${wid}::int, 1) AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+        WHERE kip.workspace_id = ksp.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
       )
       AND (${fId}::int IS NULL OR ksp.keyword_id IN (SELECT keyword_id FROM keyword_folder_items WHERE folder_id = ${fId}))
       AND (${kId}::int IS NULL OR ksp.keyword_id = ${kId})
@@ -390,6 +391,7 @@ export async function queryDomainCrossFootprint(sql, { cleanUsernames, cleanDoma
         AND NOT (REGEXP_REPLACE(LOWER(ump.clean_domain), '^www\\.', '') ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
         AND (${fId}::int IS NULL OR ksp.keyword_id IN (SELECT keyword_id FROM keyword_folder_items WHERE folder_id = ${fId}))
         AND (${kId}::int IS NULL OR ksp.keyword_id = ${kId})
+        AND (${wid}::int IS NULL OR ksp.workspace_id = ${wid})
         AND (${wid}::int IS NULL OR EXISTS (
           SELECT 1
           FROM keyword_folder_items kfi_ws
@@ -399,7 +401,7 @@ export async function queryDomainCrossFootprint(sql, { cleanUsernames, cleanDoma
         ))
         AND NOT EXISTS (
           SELECT 1 FROM keyword_ignored_pins kip
-          WHERE kip.workspace_id = COALESCE(${wid}::int, 1) AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+          WHERE kip.workspace_id = ksp.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
         )
       GROUP BY 1, 2
       ORDER BY 3 DESC

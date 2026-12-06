@@ -29,36 +29,28 @@ export async function syncCompetitorBoards(sql, competitorId, username, cookie =
   let numericId = /^\d+$/.test(rawCompIdStr) ? parseInt(rawCompIdStr, 10) : NaN;
 
   if (!isNaN(numericId)) {
-    try {
-      const [c] = await sql`SELECT id, username FROM competitor_profiles WHERE id = ${numericId} LIMIT 1;`;
-      if (!c?.id) {
-        throw new Error('Valid competitorId or username is required to sync boards');
-      }
-      if (cleanUsername && normalizePinterestUsername(c.username) !== cleanUsername) {
-        throw new Error('competitor_id and username refer to different creators.');
-      }
-      numericId = c.id;
-      cleanUsername = normalizePinterestUsername(c.username) || cleanUsername;
-    } catch (err) {
-      if (/different creators|required to sync boards/i.test(err?.message || '')) throw err;
+    const [c] = await sql`SELECT id, username FROM competitor_profiles WHERE id = ${numericId} LIMIT 1;`;
+    if (!c?.id) {
+      throw new Error('Valid competitorId or username is required to sync boards');
     }
+    if (cleanUsername && normalizePinterestUsername(c.username) !== cleanUsername) {
+      throw new Error('competitor_id and username refer to different creators.');
+    }
+    numericId = c.id;
+    cleanUsername = normalizePinterestUsername(c.username) || cleanUsername;
   } else if (cleanUsername) {
-    try {
-      const [c] = await sql`SELECT id, username FROM competitor_profiles WHERE LOWER(username) = ${cleanUsername} LIMIT 1;`;
-      if (c?.id) { numericId = c.id; cleanUsername = c.username; }
-    } catch (_) {}
+    const [c] = await sql`SELECT id, username FROM competitor_profiles WHERE LOWER(username) = ${cleanUsername} LIMIT 1;`;
+    if (c?.id) { numericId = c.id; cleanUsername = c.username; }
   }
 
   if (cleanUsername && isNaN(numericId) && (opts.autoCreate || opts.generateIfEmpty)) {
-    try {
-      const [c] = await sql`
-        INSERT INTO competitor_profiles (username, display_name, is_active, updated_at)
-        VALUES (${cleanUsername}, ${cleanUsername}, TRUE, NOW())
-        ON CONFLICT (username) DO UPDATE SET updated_at = NOW()
-        RETURNING id, username;
-      `;
-      if (c?.id) { numericId = c.id; cleanUsername = c.username; }
-    } catch (_) {}
+    const [c] = await sql`
+      INSERT INTO competitor_profiles (username, display_name, updated_at)
+      VALUES (${cleanUsername}, ${cleanUsername}, NOW())
+      ON CONFLICT (username) DO UPDATE SET updated_at = NOW()
+      RETURNING id, username;
+    `;
+    if (c?.id) { numericId = c.id; cleanUsername = c.username; }
   }
 
   if (isNaN(numericId) || !cleanUsername) {

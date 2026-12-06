@@ -26,7 +26,8 @@ import {
   clampLimit,
   buildCanonicalCacheKey,
   getCachedOrFetch,
-  invalidateEdgeCache
+  invalidateEdgeCache,
+  redactSecrets
 } from '../http/security-and-response.mjs';
 import {
   validateNewbornQueryOwnership,
@@ -308,7 +309,7 @@ export async function newbornCandidatesRoutesPlugin(app) {
     } catch (err) {
       if (err?.status === 400 || err?.status === 404 || err?.status === 409) {
         const code = err.code || (err.status === 400 ? 'BAD_REQUEST' : (err.status === 404 ? 'NOT_FOUND' : 'CONFLICT'));
-        return jsonResponse({ success: false, error: code, message: err.message }, err.status, -1);
+        return jsonResponse({ success: false, error: code, message: redactSecrets(err.message) }, err.status, -1);
       }
       throw err;
     }
@@ -319,8 +320,8 @@ export async function newbornCandidatesRoutesPlugin(app) {
 
     const effectiveWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
     await Promise.all([
-      Promise.resolve(invalidateEdgeCache('newborn')).catch(() => {}),
-      Promise.resolve(invalidateEdgeCache('folders')).catch(() => {}),
+      Promise.resolve(invalidateEdgeCache(`ws:${effectiveWid}:newborn`)).catch(() => {}),
+      Promise.resolve(invalidateEdgeCache(`ws:${effectiveWid}:folders`)).catch(() => {}),
       ...pinIds.slice(0, 100).map((pid) => {
         const cleanPid = String(pid || '').trim();
         if (!cleanPid) return Promise.resolve();

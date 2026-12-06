@@ -21,7 +21,8 @@ import {
   checkPinterestCircuitBreaker,
   getCorsHeaders,
   jsonResponse,
-  invalidateEdgeCache
+  invalidateEdgeCache,
+  invalidateWorkspaceEdgeCache
 } from '../http/security-and-response.mjs';
 
 import { NEWBORN_CRAWLER_PATHS } from '../routes/newborn-helpers.mjs';
@@ -67,6 +68,16 @@ function isPinterestOutboundProxyGet(method, pathname) {
     pathname === '/api/keywords/typeahead' ||
     pathname === '/api/newborn/idea-intelligence'
   );
+}
+
+function resolveOutboundCircuitBreakerHost(pathname) {
+  if (pathname === '/api/keywords/trends' || pathname === '/api/keywords/trends/popular-pins') {
+    return 'trends';
+  }
+  if (pathname === '/api/urls/global-saves' || /^\/api\/creators\/[^/]+\/latest-pins$/.test(pathname)) {
+    return 'pidgets';
+  }
+  return 'www';
 }
 
 function isNonDbApiRoute(method, pathname) {
@@ -147,7 +158,8 @@ export async function apiRoutesPlugin(app, options = {}) {
       isProxyGet;
 
     if (isCrawlerEndpoint && (isMutatingMethod || isProxyGet)) {
-      const cb = await checkPinterestCircuitBreaker(env);
+      const cbHost = resolveOutboundCircuitBreakerHost(pathname);
+      const cb = await checkPinterestCircuitBreaker(env, cbHost);
       if (cb?.active) {
         const requestOrigin = request.headers?.origin || request.headers?.Origin || null;
         const dynamicCors = getCorsHeaders(requestOrigin, env);
@@ -163,7 +175,8 @@ export async function apiRoutesPlugin(app, options = {}) {
           error: 'PINTEREST_RATE_LIMITED',
           message: `Pinterest rate-limit circuit breaker is active. Operations cooling down for ${cb.remaining_seconds}s.`,
           retry_after: cb.remaining_seconds,
-          reason: cb.reason
+          reason: cb.reason,
+          ...(cb.host ? { host: cb.host } : {})
         });
       }
     }
@@ -208,11 +221,21 @@ export async function apiRoutesPlugin(app, options = {}) {
       return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'event must be a string.' }, 400, -1);
     }
     const normalizedScope = typeof body?.scope === 'string' ? body.scope.trim().toLowerCase() : '';
+    const rawBodyWid = body?.workspace_id ?? body?.workspaceId;
+    const hasBodyWid = rawBodyWid !== undefined && rawBodyWid !== null && (typeof rawBodyWid !== 'string' || rawBodyWid.trim() !== '');
+    let bodyWorkspaceId = null;
+    if (hasBodyWid) {
+      bodyWorkspaceId = parseStrictPositiveInt(rawBodyWid);
+      if (!bodyWorkspaceId) {
+        return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer workspace_id is required.' }, 400, -1);
+      }
+    }
+    const targetWorkspaceId = bodyWorkspaceId || workspaceId;
     const hasExplicitWorkspace = Boolean(
       request.headers?.['x-workspace-id']
       || /(?:^|;\s*)pae_workspace_id=\d+/i.test(String(request.headers?.cookie || ''))
       || searchParams?.has?.('workspace_id')
-      || (body?.workspace_id !== undefined && body?.workspace_id !== null && String(body.workspace_id).trim() !== '')
+      || hasBodyWid
     );
     const rawFid = body?.folder_id ?? body?.folderId ?? searchParams?.get('folder_id') ?? null;
     let folderId = null;
@@ -226,19 +249,23 @@ export async function apiRoutesPlugin(app, options = {}) {
       normalizedScope === 'global'
       || normalizedScope === 'all'
       || normalizedScope === 'all_folders'
-      || normalizedScope === 'newborn'
+      || (normalizedScope === 'newborn' && !hasExplicitWorkspace && !folderId)
       || (!hasExplicitWorkspace && !folderId && normalizedScope !== 'workspace')
     );
-    invalidateFolderCache(isGlobal ? null : folderId, isGlobal ? null : workspaceId);
-    await invalidateEdgeCache(isGlobal ? undefined : `ws:${workspaceId}:`);
-    await invalidateGlobalPulseCache(isGlobal ? null : workspaceId, isGlobal ? null : folderId).catch(() => {});
+    invalidateFolderCache(isGlobal ? null : folderId, isGlobal ? null : targetWorkspaceId);
+    if (isGlobal) {
+      await invalidateEdgeCache();
+    } else {
+      await invalidateWorkspaceEdgeCache(targetWorkspaceId);
+    }
+    await invalidateGlobalPulseCache(isGlobal ? null : targetWorkspaceId, isGlobal ? null : folderId).catch(() => {});
     return jsonResponse({
       success: true,
       invalidated: true,
       invalidated_all_workspaces: isGlobal,
       epoch: String(Date.now()),
       scope: body?.scope || 'all',
-      workspace_id: workspaceId,
+      workspace_id: targetWorkspaceId,
       ...(folderId ? { folder_id: folderId } : {}),
       event: body?.event || 'manual'
     });

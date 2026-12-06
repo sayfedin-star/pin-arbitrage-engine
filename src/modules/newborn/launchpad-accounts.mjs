@@ -7,7 +7,7 @@
 
 import { Semaphore, sanitizeForJsonb } from '../../utils.mjs';
 import { jsonbParam, runInTx } from '../../db/client.mjs';
-import { invalidateEdgeCache, isValidPinId } from '../../http/security-and-response.mjs';
+import { invalidateWorkspaceEdgeCache, isValidPinId } from '../../http/security-and-response.mjs';
 import { decodeHtmlEntities, normalizePinterestUsername } from '../../domain/normalizers.mjs';
 import { ingestPinsBatch } from '../pins/repository.mjs';
 import { normalizeCandidateForMasterIngest } from '../keywords/campaign-enrollment.mjs';
@@ -300,7 +300,7 @@ export async function fetchNewbornCandidateAccounts(sql, pinIds, { routerOptions
     });
   }
 
-  await invalidateEdgeCache('newborn');
+  await invalidateWorkspaceEdgeCache(wid, 'newborn');
 
   return {
     ok: true,

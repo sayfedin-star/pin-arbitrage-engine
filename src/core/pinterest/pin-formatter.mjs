@@ -8,7 +8,8 @@
  * // [INVARIANT: GUEST-AUDIENCE-EXTRACTION] Extract creator audience from closeupUnifiedAttribution in guest mode
  */
 
-import { toSafePrimitiveString } from '../../domain/normalizers.mjs';
+import { isCommercialOrAdPin } from '../../domain/ad-classifier.mjs';
+import { toSafePrimitiveString, extractImageSignature } from '../../domain/normalizers.mjs';
 import {
   sanitizeDestinationUrl,
   sanitizeHttpUrl,
@@ -129,7 +130,7 @@ export function formatPin(pin) {
     pin.type === 'interstitial' ||
     pin.type === 'board' ||
     pin.format === 'Related Interests' ||
-    Boolean(pin.is_promoted && !pin.id)
+    isCommercialOrAdPin(pin)
   ) {
     return null;
   }
@@ -392,7 +393,7 @@ export function formatPin(pin) {
     board_pin_count: parseCleanMetric(pin.board?.pin_count || pin.board?.pinCount || 0),
     board_order_modified_at: pin.board?.board_order_modified_at || pin.board?.boardOrderModifiedAt || null,
     board_url: sanitizeHttpUrl(pin.board?.url || '', { allowRelative: true }) || null,
-    image_signature: safeString(pin.imageSignature || pin.image_signature || ''),
+    image_signature: extractImageSignature(pin, imageUrl) || '',
     seo_noindex_reason: pin.seoNoindexReason || pin.seo_noindex_reason || null,
     is_go_linkless: Boolean(pin.isGoLinkless || pin.is_go_linkless || false),
     utm_link: utmLink,

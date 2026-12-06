@@ -37,7 +37,7 @@ const DECLARED_WORKFLOW_INPUTS = Object.freeze({
     'force_refresh', 'force_deep_refresh', 'workspace_id'
   ]),
   'newborn-hunter.yml': new Set([
-    'mode', 'profile', 'query', 'shards', 'run_id', 'cluster_id', 'workspace_id', 'force'
+    'mode', 'query', 'shards', 'run_id', 'cluster_id', 'workspace_id', 'force'
   ]),
   'related-pins-crawler.yml': new Set([
     'mode', 'seed_pin_id', 'target_account', 'pin_ids', 'max_pages', 'workspace_id'
@@ -54,8 +54,9 @@ export function validateWorkflowChoiceInputs(workflowFile, inputs = {}) {
   const schema = VALID_WORKFLOW_CHOICES[basename];
   if (!schema) return { ok: true };
 
+  if (!inputs || typeof inputs !== 'object' || Array.isArray(inputs)) return { ok: true };
   for (const [key, allowed] of Object.entries(schema)) {
-    if (inputs && inputs[key] !== undefined && inputs[key] !== null && inputs[key] !== '') {
+    if (inputs[key] !== undefined && inputs[key] !== null && inputs[key] !== '') {
       if (typeof inputs[key] !== 'string') {
         return {
           ok: false,
@@ -81,10 +82,10 @@ export function validateWorkflowChoiceInputs(workflowFile, inputs = {}) {
 }
 
 function validateWorkflowInputContract(workflowFile, inputs) {
-  if (inputs !== undefined && inputs !== null && (typeof inputs !== 'object' || Array.isArray(inputs))) {
+  if (inputs !== undefined && (inputs === null || typeof inputs !== 'object' || Array.isArray(inputs))) {
     return { ok: false, message: 'Workflow dispatch inputs must be a plain object.' };
   }
-  const safeInputs = inputs && typeof inputs === 'object' ? inputs : {};
+  const safeInputs = inputs ?? {};
   const keys = Object.keys(safeInputs);
   if (keys.length > MAX_GITHUB_WORKFLOW_INPUTS) {
     return {
@@ -270,7 +271,7 @@ export async function dispatchGitHubWorkflow(envOrOptions, maybeOptions = {}) {
       },
       body: JSON.stringify({
         ref: cleanRef,
-        inputs
+        inputs: inputs ?? {}
       }),
       signal: AbortSignal.timeout(timeoutMs)
     });

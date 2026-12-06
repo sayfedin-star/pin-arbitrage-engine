@@ -1,20 +1,22 @@
 /**
- * Keyword Settings, Workspace SERP Quota Configuration & Dynamic Registration (`< 500 LOC`)
+ * Keyword Settings, Workspace SERP Quota Configuration & Dynamic Registration (`< 300 LOC`)
  *
- * Aligns 100% to `workspace_settings.default_serp_top_n` (`20`) and nullable `keyword_folders.serp_top_n`
- * (`COALESCE(kf.serp_top_n, ws.default_serp_top_n, 20)`).
+ * Aligns 100% to V6 Clean-Slate `workspace_settings.default_serp_top_n` (`25`, `5..100`),
+ * `auto_track_serp_creators` (`true`), `default_newborn_cadence_days` (`10`), and
+ * workspace-scoped `keyword_folder_items.serp_top_n` / `keyword_serp_positions (workspace_id, keyword_id, pin_id)`.
  */
 
 import {
   DEFAULT_WORKSPACE_ID,
   parsePositiveWorkspaceId,
+  normalizeNewbornCadenceDays,
   resolveActivePinterestCookie
 } from '../workspaces/context.mjs';
 import { assertKeywordInWorkspace } from './displaced-and-tombstones.mjs';
 
-const MIN_SERP_QUOTA = 10;
+const MIN_SERP_QUOTA = 5;
 const MAX_SERP_QUOTA = 2000;
-const DEFAULT_SERP_QUOTA = 20;
+const DEFAULT_SERP_QUOTA = 25;
 
 export function clampSerpQuota(value, fallback = DEFAULT_SERP_QUOTA) {
   if (value === undefined || value === null || value === '') return fallback;
@@ -38,7 +40,7 @@ export function computePagesForQuota(pins) {
 
 /**
  * Precedence resolver for SERP pin harvest quota:
- * explicitMaxPins > keywordTargetPins > folderMaxPins > appSettings.default_serp_top_n/max_serp_pins > keywordPagesLimit * 25 > 20
+ * explicitMaxPins > folderMaxPins > keywordTargetPins > appSettings.default_serp_top_n/max_serp_pins > keywordPagesLimit * 25 > 25
  */
 export function resolveEffectiveSerpQuota({
   explicitMaxPins = null,
@@ -49,8 +51,8 @@ export function resolveEffectiveSerpQuota({
 } = {}) {
   const candidates = [
     explicitMaxPins,
-    keywordTargetPins,
     folderMaxPins,
+    keywordTargetPins,
     appSettings?.default_serp_top_n,
     appSettings?.max_serp_pins,
     appSettings?.default_max_pins,
@@ -75,6 +77,8 @@ export function resolveEffectiveSerpQuota({
 export async function getAppSettings(sql, { workspaceId = DEFAULT_WORKSPACE_ID, env = null } = {}) {
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   let defaultSerpTopN = DEFAULT_SERP_QUOTA;
+  let autoTrackSerpCreators = true;
+  let defaultNewbornCadenceDays = 10;
   let maxPinAgeDays = 30;
   let minRepinCount = 20;
   let minSaveCount = 0;
@@ -83,45 +87,55 @@ export async function getAppSettings(sql, { workspaceId = DEFAULT_WORKSPACE_ID, 
   let expansionRules = { auto_route_to_newborn: false, auto_track_keywords: false, max_hop_depth: 2 };
 
   if (sql && typeof sql === 'function') {
-    try {
-      const rows = await sql`
-        SELECT
-          default_serp_top_n,
-          max_pin_age_days,
-          min_repin_count,
-          min_save_count,
-          execution_mode,
-          pin_graph_rules,
-          expansion_rules,
-          updated_at
-        FROM workspace_settings
-        WHERE workspace_id = ${wid}
-        LIMIT 1;
-      `;
-      const row = rows?.[0] || null;
-      if (row) {
-        if (row.default_serp_top_n != null) defaultSerpTopN = clampSerpTopN(row.default_serp_top_n, DEFAULT_SERP_QUOTA);
-        if (row.max_pin_age_days != null) maxPinAgeDays = Math.max(1, Math.min(3650, Math.round(Number(row.max_pin_age_days) || 30)));
-        if (row.min_repin_count != null) minRepinCount = Math.max(0, Math.round(Number(row.min_repin_count) || 0));
-        if (row.min_save_count != null) minSaveCount = Math.max(0, Math.round(Number(row.min_save_count) || 0));
-        if (row.execution_mode) executionMode = String(row.execution_mode);
-        if (row.pin_graph_rules && typeof row.pin_graph_rules === 'object') pinGraphRules = row.pin_graph_rules;
-        if (row.expansion_rules && typeof row.expansion_rules === 'object') {
-          expansionRules = { ...expansionRules, ...row.expansion_rules };
-        }
+    const rows = await sql`
+      SELECT
+        default_serp_top_n,
+        auto_track_serp_creators,
+        default_newborn_cadence_days,
+        max_pin_age_days,
+        min_repin_count,
+        min_save_count,
+        execution_mode,
+        pin_graph_rules,
+        expansion_rules,
+        updated_at
+      FROM workspace_settings
+      WHERE workspace_id = ${wid}
+      LIMIT 1;
+    `;
+    const row = rows?.[0] || null;
+    if (row) {
+      if (row.default_serp_top_n != null) defaultSerpTopN = clampSerpTopN(row.default_serp_top_n, DEFAULT_SERP_QUOTA);
+      if (typeof row.auto_track_serp_creators === 'boolean') autoTrackSerpCreators = row.auto_track_serp_creators;
+      if (row.default_newborn_cadence_days != null) {
+        defaultNewbornCadenceDays = normalizeNewbornCadenceDays(row.default_newborn_cadence_days, 10);
       }
-    } catch (err) {
-      console.warn('[Settings] Failed reading workspace_settings from DB:', err.message);
+      if (row.max_pin_age_days != null) maxPinAgeDays = Math.max(1, Math.min(3650, Math.round(Number(row.max_pin_age_days) || 30)));
+      if (row.min_repin_count != null) minRepinCount = Math.max(0, Math.round(Number(row.min_repin_count) || 0));
+      if (row.min_save_count != null) minSaveCount = Math.max(0, Math.round(Number(row.min_save_count) || 0));
+      if (row.execution_mode) executionMode = String(row.execution_mode);
+      if (row.pin_graph_rules && typeof row.pin_graph_rules === 'object') pinGraphRules = row.pin_graph_rules;
+      if (row.expansion_rules && typeof row.expansion_rules === 'object') {
+        expansionRules = { ...expansionRules, ...row.expansion_rules };
+      }
     }
   }
 
-  const cookieState = await resolveActivePinterestCookie(sql, { workspaceId: wid, env })
-    .catch(() => ({ hasCookie: false }));
+  const cookieState = await resolveActivePinterestCookie(sql, { workspaceId: wid, env });
+  if (cookieState?.decryptFailed) {
+    const err = new Error(`Workspace ${wid} Pinterest cookie decryption failed (${cookieState.errorCode || 'SECRET_DECRYPT_FAILED'}).`);
+    err.status = 500;
+    err.statusCode = 500;
+    err.code = cookieState.errorCode || 'SECRET_DECRYPT_FAILED';
+    throw err;
+  }
 
   return {
     workspace_id: wid,
     enable_serp_harvest: true,
     default_serp_top_n: defaultSerpTopN,
+    auto_track_serp_creators: autoTrackSerpCreators,
+    default_newborn_cadence_days: defaultNewbornCadenceDays,
     default_crawl_pages: computePagesForQuota(defaultSerpTopN),
     default_max_pins: defaultSerpTopN,
     max_serp_pins: defaultSerpTopN,
@@ -143,14 +157,14 @@ export async function getAppSettings(sql, { workspaceId = DEFAULT_WORKSPACE_ID, 
       max_pin_age_days: maxPinAgeDays,
       min_daily_save_velocity: 3.0,
       min_repins: minRepinCount,
-      target_rank_zone: [20, 400]
+      target_rank_zone: [25, 400]
     }
   };
 }
 
 /**
  * Updates workspace SERP Top-N (`workspace_settings.default_serp_top_n`) and optionally propagates
- * updated limits atomically to non-shared workspace `tracked_keywords`, demoting excess ranks to vault.
+ * updated limits atomically to workspace `keyword_folder_items` & demotes excess workspace SERP ranks.
  */
 export async function updateAppSettings(sql, newSettings = {}, { workspaceId = DEFAULT_WORKSPACE_ID, env = null } = {}) {
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
@@ -171,8 +185,7 @@ export async function updateAppSettings(sql, newSettings = {}, { workspaceId = D
     explicitMaxPins: requestedTopN !== undefined ? requestedTopN : nextTopN,
     keywordPagesLimit: rawIncoming.default_crawl_pages
   });
-  const pagesLimit = computePagesForQuota(targetPinCount);
-  const inspMode = rawIncoming.default_inspection_mode ? String(rawIncoming.default_inspection_mode).trim() : null;
+  const clampedItemTopN = clampSerpTopN(targetPinCount, nextTopN);
 
   const runInTx = async (fn) => (typeof sql?.begin === 'function' ? sql.begin(fn) : fn(sql));
   await runInTx(async (tx) => {
@@ -186,32 +199,25 @@ export async function updateAppSettings(sql, newSettings = {}, { workspaceId = D
 
     if (applyToAll) {
       await tx`
-        UPDATE tracked_keywords tk
-        SET target_pin_count = ${targetPinCount}, crawl_pages_limit = ${pagesLimit},
-            inspection_mode = COALESCE(${inspMode}, tk.inspection_mode), updated_at = NOW()
-        WHERE EXISTS (
-          SELECT 1 FROM keyword_folder_items kfi JOIN keyword_folders kf ON kf.id = kfi.folder_id
-          WHERE kfi.keyword_id = tk.id AND kf.workspace_id = ${wid}
-        )
-          AND NOT EXISTS (
-            SELECT 1 FROM keyword_folder_items kfi2 JOIN keyword_folders kf2 ON kf2.id = kfi2.folder_id
-            WHERE kfi2.keyword_id = tk.id AND kf2.workspace_id <> ${wid}
-          );
+        UPDATE keyword_folder_items
+        SET serp_top_n = ${clampedItemTopN}
+        WHERE workspace_id = ${wid};
       `;
       await tx`
         UPDATE keyword_serp_positions ksp
-        SET is_displaced = TRUE, last_known_rank = COALESCE(ksp.rank_position, ksp.last_known_rank),
-            rank_position = NULL, displaced_date = COALESCE(ksp.displaced_date, (NOW() AT TIME ZONE 'UTC')::date),
-            updated_at = NOW()
-        WHERE ksp.is_displaced = FALSE AND ksp.rank_position IS NOT NULL AND ksp.rank_position > ${targetPinCount}
-          AND EXISTS (
-            SELECT 1 FROM keyword_folder_items kfi JOIN keyword_folders kf ON kf.id = kfi.folder_id
-            WHERE kfi.keyword_id = ksp.keyword_id AND kf.workspace_id = ${wid}
-          )
-          AND NOT EXISTS (
-            SELECT 1 FROM keyword_folder_items kfi2 JOIN keyword_folders kf2 ON kf2.id = kfi2.folder_id
-            WHERE kfi2.keyword_id = ksp.keyword_id AND kf2.workspace_id <> ${wid}
-          );
+        SET
+          last_known_rank = COALESCE(ksp.rank_position, ksp.last_known_rank),
+          rank_position = NULL,
+          is_displaced = (ksp.guest_rank_position IS NULL),
+          displaced_date = CASE
+            WHEN ksp.guest_rank_position IS NULL THEN COALESCE(ksp.displaced_date, NOW())
+            ELSE NULL
+          END,
+          updated_at = NOW()
+        WHERE ksp.workspace_id = ${wid}
+          AND ksp.is_displaced = FALSE
+          AND ksp.rank_position IS NOT NULL
+          AND ksp.rank_position > ${clampedItemTopN};
       `;
     }
   });
@@ -228,97 +234,83 @@ export async function updateAppSettings(sql, newSettings = {}, { workspaceId = D
 }
 
 /**
- * Updates individual keyword settings (`target_pin_count`, `crawl_pages_limit`, `inspection_mode`)
- * and atomically demotes active ranks exceeding `target_pin_count` to the Displaced Vault.
+ * Updates workspace-scoped keyword SERP quota (`keyword_folder_items.serp_top_n`)
+ * and atomically demotes excess active auth ranks for `(workspace_id, keyword_id)` to Displaced Vault.
  */
 export async function updateKeywordSettings(sql, keywordId, settings = {}, options = {}) {
   const kid = Number(keywordId);
   if (!kid) throw new Error('Valid keyword ID is required');
   const rawWorkspaceId = options?.workspaceId ?? settings?.workspaceId ?? settings?.workspace_id ?? null;
-  const wid = parsePositiveWorkspaceId(rawWorkspaceId);
+  const wid = parsePositiveWorkspaceId(rawWorkspaceId) || DEFAULT_WORKSPACE_ID;
   if (rawWorkspaceId !== null && rawWorkspaceId !== undefined) {
-    const kwOwn = await assertKeywordInWorkspace(sql, kid, rawWorkspaceId);
-    if (Number(kwOwn?.otherWorkspaceCount || 0) > 0) {
-      const err = new Error(`Keyword ${kid} is shared across multiple workspaces and cannot be modified globally.`);
-      err.status = 409;
-      err.code = 'KEYWORD_SHARED';
-      throw err;
-    }
+    await assertKeywordInWorkspace(sql, kid, wid);
   }
+  const hasExplicitSerpTopN = settings.serp_top_n !== undefined && settings.serp_top_n !== null && settings.serp_top_n !== '';
+  const clearSerpTopN = Object.prototype.hasOwnProperty.call(settings, 'serp_top_n') && settings.serp_top_n === null;
   const hasExplicitPins = settings.target_pin_count !== undefined && settings.target_pin_count !== null && settings.target_pin_count !== '';
   const hasExplicitPages = settings.crawl_pages_limit !== undefined && settings.crawl_pages_limit !== null && settings.crawl_pages_limit !== '';
+  if (hasExplicitSerpTopN && typeof settings.serp_top_n !== 'number' && typeof settings.serp_top_n !== 'string') {
+    throw Object.assign(new Error('serp_top_n must be a positive number.'), { status: 400, statusCode: 400 });
+  }
   if (hasExplicitPins && typeof settings.target_pin_count !== 'number' && typeof settings.target_pin_count !== 'string') {
     throw Object.assign(new Error('target_pin_count must be a positive number.'), { status: 400, statusCode: 400 });
   }
   if (hasExplicitPages && typeof settings.crawl_pages_limit !== 'number' && typeof settings.crawl_pages_limit !== 'string') {
     throw Object.assign(new Error('crawl_pages_limit must be a positive number.'), { status: 400, statusCode: 400 });
   }
-  if (settings.inspection_mode !== undefined && settings.inspection_mode !== null && typeof settings.inspection_mode !== 'string') {
-    throw Object.assign(new Error('inspection_mode must be a string.'), { status: 400, statusCode: 400 });
-  }
-  const pinCount = hasExplicitPins
-    ? clampSerpQuota(settings.target_pin_count, DEFAULT_SERP_QUOTA)
-    : (hasExplicitPages ? clampSerpQuota(Number(settings.crawl_pages_limit) * 25, DEFAULT_SERP_QUOTA) : null);
-  const pages = pinCount !== null
-    ? computePagesForQuota(pinCount)
-    : (hasExplicitPages ? Math.max(1, Math.min(100, Math.round(Number(settings.crawl_pages_limit) || 1))) : null);
-  const mode = typeof settings.inspection_mode === 'string' ? settings.inspection_mode.trim() : null;
+  const pinCount = hasExplicitSerpTopN
+    ? clampSerpTopN(settings.serp_top_n, DEFAULT_SERP_QUOTA)
+    : (hasExplicitPins
+      ? clampSerpTopN(settings.target_pin_count, DEFAULT_SERP_QUOTA)
+      : (hasExplicitPages ? clampSerpTopN(Number(settings.crawl_pages_limit) * 25, DEFAULT_SERP_QUOTA) : null));
 
   const runInTx = async (fn) => (typeof sql?.begin === 'function' ? sql.begin(fn) : fn(sql));
   return await runInTx(async (tx) => {
-    const [row] = wid !== null
-      ? await tx`
-          UPDATE tracked_keywords tk
-          SET crawl_pages_limit = COALESCE(${pages}, tk.crawl_pages_limit),
-              inspection_mode = COALESCE(${mode}, tk.inspection_mode),
-              target_pin_count = COALESCE(${pinCount}, tk.target_pin_count), updated_at = NOW()
-          WHERE tk.id = ${kid}
-            AND NOT EXISTS (
-              SELECT 1 FROM keyword_folder_items kfi2 JOIN keyword_folders kf2 ON kf2.id = kfi2.folder_id
-              WHERE kfi2.keyword_id = tk.id AND kf2.workspace_id <> ${wid}
-            )
-          RETURNING tk.id, tk.keyword, tk.category, tk.target_pin_count, tk.crawl_pages_limit, tk.inspection_mode;
-        `
-      : await tx`
-          UPDATE tracked_keywords
-          SET crawl_pages_limit = COALESCE(${pages}, crawl_pages_limit),
-              inspection_mode = COALESCE(${mode}, inspection_mode),
-              target_pin_count = COALESCE(${pinCount}, target_pin_count), updated_at = NOW()
-          WHERE id = ${kid}
-          RETURNING id, keyword, category, target_pin_count, crawl_pages_limit, inspection_mode;
-        `;
-    if (wid !== null && !row) {
-      const err = new Error(`Keyword ${kid} is shared across multiple workspaces and cannot be modified globally.`);
-      err.status = 409;
-      err.code = 'KEYWORD_SHARED';
-      throw err;
+    if (pinCount !== null) {
+      await tx`
+        UPDATE keyword_folder_items
+        SET serp_top_n = ${pinCount}
+        WHERE workspace_id = ${wid} AND keyword_id = ${kid};
+      `;
+      await tx`
+        UPDATE keyword_serp_positions ksp
+        SET
+          last_known_rank = COALESCE(ksp.rank_position, ksp.last_known_rank),
+          rank_position = NULL,
+          is_displaced = (ksp.guest_rank_position IS NULL),
+          displaced_date = CASE
+            WHEN ksp.guest_rank_position IS NULL THEN COALESCE(ksp.displaced_date, NOW())
+            ELSE NULL
+          END,
+          updated_at = NOW()
+        WHERE ksp.workspace_id = ${wid}
+          AND ksp.keyword_id = ${kid}
+          AND ksp.is_displaced = FALSE
+          AND ksp.rank_position IS NOT NULL
+          AND ksp.rank_position > ${pinCount};
+      `;
+    } else if (clearSerpTopN) {
+      await tx`
+        UPDATE keyword_folder_items
+        SET serp_top_n = NULL
+        WHERE workspace_id = ${wid} AND keyword_id = ${kid};
+      `;
     }
-    const effectiveLimit = row?.target_pin_count != null ? Number(row.target_pin_count) : pinCount;
-    if (effectiveLimit && Number.isFinite(effectiveLimit) && effectiveLimit > 0) {
-      if (wid !== null) {
-        await tx`
-          UPDATE keyword_serp_positions ksp
-          SET is_displaced = TRUE, last_known_rank = COALESCE(ksp.rank_position, ksp.last_known_rank),
-              rank_position = NULL, displaced_date = COALESCE(ksp.displaced_date, (NOW() AT TIME ZONE 'UTC')::date),
-              updated_at = NOW()
-          WHERE ksp.keyword_id = ${kid} AND ksp.is_displaced = FALSE
-            AND ksp.rank_position IS NOT NULL AND ksp.rank_position > ${effectiveLimit}
-            AND NOT EXISTS (
-              SELECT 1 FROM keyword_folder_items kfi2 JOIN keyword_folders kf2 ON kf2.id = kfi2.folder_id
-              WHERE kfi2.keyword_id = ksp.keyword_id AND kf2.workspace_id <> ${wid}
-            );
-        `;
-      } else {
-        await tx`
-          UPDATE keyword_serp_positions
-          SET is_displaced = TRUE, last_known_rank = COALESCE(rank_position, last_known_rank),
-              rank_position = NULL, displaced_date = COALESCE(displaced_date, (NOW() AT TIME ZONE 'UTC')::date),
-              updated_at = NOW()
-          WHERE keyword_id = ${kid} AND is_displaced = FALSE AND rank_position IS NOT NULL AND rank_position > ${effectiveLimit};
-        `;
+    const [row] = await tx`
+      SELECT id, keyword, canonical_keyword, category
+      FROM tracked_keywords
+      WHERE id = ${kid}
+      LIMIT 1;
+    `;
+    const resolvedTopN = clearSerpTopN ? null : (pinCount ?? DEFAULT_SERP_QUOTA);
+    return row
+      ? {
+        ...row,
+        serp_top_n: resolvedTopN,
+        target_pin_count: resolvedTopN ?? DEFAULT_SERP_QUOTA,
+        crawl_pages_limit: computePagesForQuota(resolvedTopN ?? DEFAULT_SERP_QUOTA)
       }
-    }
-    return row;
+      : null;
   });
 }
 

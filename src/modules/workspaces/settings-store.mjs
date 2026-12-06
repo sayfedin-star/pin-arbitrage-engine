@@ -5,27 +5,21 @@
  */
 
 import { jsonbParam } from '../../db/client.mjs';
-import { sanitizeWireMetadata } from '../../domain/wire-sanitizer.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
   DEFAULT_WORKSPACE_SETTINGS,
   parsePositiveWorkspaceId,
   normalizeWatchlistSweepInterval,
+  normalizeNewbornCadenceDays,
   normalizeExtractionTargets,
   normalizePinGraphRules,
   buildRelatedPinsStatus
 } from './settings-helpers.mjs';
 
-function sanitizeWorkspaceRuleProfiles(raw, { decodeText = true } = {}) {
-  if (!Array.isArray(raw)) return [];
-  const cleaned = sanitizeWireMetadata(raw, { parseJson: false, decodeText, fallback: [] });
-  return Array.isArray(cleaned) ? cleaned : [];
-}
-
 /**
  * Reads unified workspace settings (falling back cleanly to defaults when offline or uninitialized).
  */
-export async function getWorkspaceSettings(sql, workspaceId = DEFAULT_WORKSPACE_ID, { decodeRuleProfiles = true } = {}) {
+export async function getWorkspaceSettings(sql, workspaceId = DEFAULT_WORKSPACE_ID) {
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   if (!sql || typeof sql !== 'function') {
     const pinGraphRules = normalizePinGraphRules();
@@ -46,6 +40,8 @@ export async function getWorkspaceSettings(sql, workspaceId = DEFAULT_WORKSPACE_
       min_repin_count,
       min_save_count,
       default_serp_top_n,
+      auto_track_serp_creators,
+      default_newborn_cadence_days,
       watchlist_sweep_interval_days,
       execution_mode,
       extraction_targets,
@@ -54,7 +50,6 @@ export async function getWorkspaceSettings(sql, workspaceId = DEFAULT_WORKSPACE_
       cookie_health,
       cookie_checked_at,
       cookie_last_error,
-      rule_profiles,
       updated_at
     FROM workspace_settings
     WHERE workspace_id = ${wid}
@@ -78,6 +73,10 @@ export async function getWorkspaceSettings(sql, workspaceId = DEFAULT_WORKSPACE_
   const hasCookie = Boolean(row.has_cookie);
   const pinGraphRules = normalizePinGraphRules(row.pin_graph_rules);
   const sweepIntervalDays = normalizeWatchlistSweepInterval(row.watchlist_sweep_interval_days, 7);
+  const newbornCadenceDays = normalizeNewbornCadenceDays(row.default_newborn_cadence_days, 10);
+  const autoTrackSerpCreators = typeof row.auto_track_serp_creators === 'boolean'
+    ? row.auto_track_serp_creators
+    : true;
   const rawMode = String(row.execution_mode ?? '').trim().toLowerCase();
   const executionMode = ['auto', 'direct', 'fleet'].includes(rawMode) ? rawMode : 'fleet';
   return {
@@ -87,7 +86,9 @@ export async function getWorkspaceSettings(sql, workspaceId = DEFAULT_WORKSPACE_
     max_pin_age_days: Number(row.max_pin_age_days ?? 30),
     min_repin_count: Number(row.min_repin_count ?? 20),
     min_save_count: Number(row.min_save_count ?? 0),
-    default_serp_top_n: Number(row.default_serp_top_n ?? 20),
+    default_serp_top_n: Number(row.default_serp_top_n ?? 25),
+    auto_track_serp_creators: autoTrackSerpCreators,
+    default_newborn_cadence_days: newbornCadenceDays,
     watchlist_sweep_interval_days: sweepIntervalDays,
     execution_mode: executionMode,
     extraction_targets: normalizeExtractionTargets(row.extraction_targets),
@@ -96,8 +97,7 @@ export async function getWorkspaceSettings(sql, workspaceId = DEFAULT_WORKSPACE_
     has_cookie: hasCookie,
     cookie_health: row.cookie_health || (hasCookie ? 'untested' : 'missing'),
     cookie_checked_at: row.cookie_checked_at || null,
-    cookie_last_error: row.cookie_last_error || null,
-    rule_profiles: sanitizeWorkspaceRuleProfiles(row.rule_profiles, { decodeText: decodeRuleProfiles })
+    cookie_last_error: row.cookie_last_error || null
   };
 }
 
@@ -106,7 +106,7 @@ export async function getWorkspaceSettings(sql, workspaceId = DEFAULT_WORKSPACE_
  */
 export async function updateWorkspaceSettings(sql, workspaceId, patch = {}) {
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
-  const current = await getWorkspaceSettings(sql, wid, { decodeRuleProfiles: false });
+  const current = await getWorkspaceSettings(sql, wid);
 
   const clamp = (val, fallback, min, max) => {
     if (val === undefined || val === null || val === '' || (typeof val !== 'number' && typeof val !== 'string')) return fallback;
@@ -119,6 +119,16 @@ export async function updateWorkspaceSettings(sql, workspaceId, patch = {}) {
   const minRepinCount = clamp(patch.min_repin_count, current.min_repin_count, 0, 10_000_000);
   const minSaveCount = clamp(patch.min_save_count, current.min_save_count, 0, 10_000_000);
   const defaultSerpTopN = clamp(patch.default_serp_top_n, current.default_serp_top_n, 5, 100);
+  if (patch.auto_track_serp_creators !== undefined && patch.auto_track_serp_creators !== null && typeof patch.auto_track_serp_creators !== 'boolean') {
+    throw Object.assign(new Error('auto_track_serp_creators must be a boolean.'), { status: 400, statusCode: 400 });
+  }
+  const autoTrackSerpCreators = typeof patch.auto_track_serp_creators === 'boolean'
+    ? patch.auto_track_serp_creators
+    : Boolean(current.auto_track_serp_creators ?? true);
+  const defaultNewbornCadenceDays = normalizeNewbornCadenceDays(
+    patch.default_newborn_cadence_days,
+    current.default_newborn_cadence_days ?? 10
+  );
   const watchlistSweepIntervalDays = normalizeWatchlistSweepInterval(
     patch.watchlist_sweep_interval_days,
     current.watchlist_sweep_interval_days
@@ -130,12 +140,6 @@ export async function updateWorkspaceSettings(sql, workspaceId, patch = {}) {
   const executionMode = ['auto', 'direct', 'fleet'].includes(rawMode) ? rawMode : 'fleet';
   const extractionTargets = normalizeExtractionTargets(patch.extraction_targets, current.extraction_targets);
   const pinGraphRules = normalizePinGraphRules(patch.pin_graph_rules, current.pin_graph_rules);
-  const ruleProfiles = sanitizeWorkspaceRuleProfiles(
-    Array.isArray(patch.rule_profiles)
-      ? patch.rule_profiles
-      : (Array.isArray(current.rule_profiles) ? current.rule_profiles : []),
-    { decodeText: false }
-  );
 
   const [saved] = await sql`
     INSERT INTO workspace_settings (
@@ -144,11 +148,12 @@ export async function updateWorkspaceSettings(sql, workspaceId, patch = {}) {
       min_repin_count,
       min_save_count,
       default_serp_top_n,
+      auto_track_serp_creators,
+      default_newborn_cadence_days,
       watchlist_sweep_interval_days,
       execution_mode,
       extraction_targets,
       pin_graph_rules,
-      rule_profiles,
       updated_at
     ) VALUES (
       ${wid},
@@ -156,11 +161,12 @@ export async function updateWorkspaceSettings(sql, workspaceId, patch = {}) {
       ${minRepinCount},
       ${minSaveCount},
       ${defaultSerpTopN},
+      ${autoTrackSerpCreators},
+      ${defaultNewbornCadenceDays},
       ${watchlistSweepIntervalDays},
       ${executionMode},
       ${jsonbParam(sql, extractionTargets)},
       ${jsonbParam(sql, pinGraphRules)},
-      ${jsonbParam(sql, ruleProfiles)},
       NOW()
     )
     ON CONFLICT (workspace_id) DO UPDATE SET
@@ -168,11 +174,12 @@ export async function updateWorkspaceSettings(sql, workspaceId, patch = {}) {
       min_repin_count = EXCLUDED.min_repin_count,
       min_save_count = EXCLUDED.min_save_count,
       default_serp_top_n = EXCLUDED.default_serp_top_n,
+      auto_track_serp_creators = EXCLUDED.auto_track_serp_creators,
+      default_newborn_cadence_days = EXCLUDED.default_newborn_cadence_days,
       watchlist_sweep_interval_days = EXCLUDED.watchlist_sweep_interval_days,
       execution_mode = EXCLUDED.execution_mode,
       extraction_targets = EXCLUDED.extraction_targets,
       pin_graph_rules = EXCLUDED.pin_graph_rules,
-      rule_profiles = EXCLUDED.rule_profiles,
       updated_at = NOW()
     RETURNING
       workspace_id,
@@ -180,6 +187,8 @@ export async function updateWorkspaceSettings(sql, workspaceId, patch = {}) {
       min_repin_count,
       min_save_count,
       default_serp_top_n,
+      auto_track_serp_creators,
+      default_newborn_cadence_days,
       watchlist_sweep_interval_days,
       execution_mode,
       extraction_targets,
@@ -188,7 +197,6 @@ export async function updateWorkspaceSettings(sql, workspaceId, patch = {}) {
       cookie_health,
       cookie_checked_at,
       cookie_last_error,
-      rule_profiles,
       updated_at;
   `;
 
@@ -198,11 +206,21 @@ export async function updateWorkspaceSettings(sql, workspaceId, patch = {}) {
     saved?.watchlist_sweep_interval_days,
     watchlistSweepIntervalDays
   );
+  const savedCadenceDays = normalizeNewbornCadenceDays(
+    saved?.default_newborn_cadence_days,
+    defaultNewbornCadenceDays
+  );
+  const savedAutoTrack = typeof saved?.auto_track_serp_creators === 'boolean'
+    ? saved.auto_track_serp_creators
+    : autoTrackSerpCreators;
   const savedRawMode = String(saved?.execution_mode ?? executionMode ?? 'fleet').trim().toLowerCase();
   const savedExecutionMode = ['auto', 'direct', 'fleet'].includes(savedRawMode) ? savedRawMode : 'fleet';
   return {
     ...saved,
     workspace_id: Number(saved?.workspace_id ?? wid),
+    default_serp_top_n: Number(saved?.default_serp_top_n ?? defaultSerpTopN),
+    auto_track_serp_creators: savedAutoTrack,
+    default_newborn_cadence_days: savedCadenceDays,
     watchlist_sweep_interval_days: savedSweepInterval,
     execution_mode: savedExecutionMode,
     has_cookie: hasCookie,
@@ -211,7 +229,6 @@ export async function updateWorkspaceSettings(sql, workspaceId, patch = {}) {
     cookie_last_error: saved?.cookie_last_error || null,
     extraction_targets: normalizeExtractionTargets(saved?.extraction_targets, extractionTargets),
     pin_graph_rules: savedPinGraphRules,
-    related_pins_status: buildRelatedPinsStatus(savedPinGraphRules),
-    rule_profiles: sanitizeWorkspaceRuleProfiles(saved?.rule_profiles ?? ruleProfiles, { decodeText: true })
+    related_pins_status: buildRelatedPinsStatus(savedPinGraphRules)
   };
 }

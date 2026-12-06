@@ -18,9 +18,11 @@ import {
   VALID_WATCHLIST_SWEEP_MODES,
   VALID_CREATOR_TRACKING_MODES,
   VALID_WATCHLIST_SWEEP_INTERVALS,
+  VALID_NEWBORN_CADENCE_DAYS,
   DEFAULT_WORKSPACE_SETTINGS,
   parsePositiveWorkspaceId,
   normalizeWatchlistSweepMode,
+  normalizeNewbornCadenceDays,
   normalizePinGraphRules,
   buildRelatedPinsStatus
 } from './settings-helpers.mjs';
@@ -33,9 +35,11 @@ export {
   VALID_WATCHLIST_SWEEP_MODES,
   VALID_CREATOR_TRACKING_MODES,
   VALID_WATCHLIST_SWEEP_INTERVALS,
+  VALID_NEWBORN_CADENCE_DAYS,
   DEFAULT_WORKSPACE_SETTINGS,
   parsePositiveWorkspaceId,
   normalizeWatchlistSweepMode,
+  normalizeNewbornCadenceDays,
   normalizePinGraphRules,
   buildRelatedPinsStatus
 };

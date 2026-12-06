@@ -71,13 +71,13 @@ export async function fetchCampaignTrackedPinsForWorker(targetSql, { workerIndex
         END AS baseline_day_date,
         '[]'::jsonb AS folder_positions
       FROM campaign_tracked_pins ctp
-      JOIN keyword_folders kf ON kf.id = ctp.folder_id
+      JOIN keyword_folders kf ON kf.id = ctp.folder_id AND kf.workspace_id = ctp.workspace_id
       LEFT JOIN universal_master_pins ump ON ump.pin_id = ctp.pin_id
       WHERE ctp.is_active = TRUE
         AND ${activeVelocityCampaignFilterSql(targetSql, 'kf')}
         AND ${shardModSql(targetSql, 'ctp.pin_id', wIdx, wTotal)}
         AND (${cleanFolderId}::int IS NULL OR ctp.folder_id = ${cleanFolderId})
-        AND (${cleanWid}::int IS NULL OR COALESCE(kf.workspace_id, 1) = ${cleanWid})
+        AND (${cleanWid}::int IS NULL OR kf.workspace_id = ${cleanWid})
       ORDER BY ctp.pin_id ASC, ctp.added_at DESC;
     `;
   } catch (err) {
@@ -146,10 +146,10 @@ export async function fetchWatchlistPinsForWorker(targetSql, { workerIndex = 0, 
       FROM workspace_watchlist ww
       LEFT JOIN universal_master_pins ump ON ump.pin_id = ww.entity_key
       WHERE ww.entity_type = 'pin'
-        AND COALESCE(ww.is_paused, FALSE) = FALSE
+        AND ww.is_paused = FALSE
         AND ww.entity_key ~ '^[0-9]{10,30}$'
         AND ${shardModSql(targetSql, 'ww.entity_key', wIdx, wTotal)}
-        AND (${cleanWid}::int IS NULL OR COALESCE(ww.workspace_id, 1) = ${cleanWid})
+        AND (${cleanWid}::int IS NULL OR ww.workspace_id = ${cleanWid})
       ORDER BY ww.entity_key ASC, ww.updated_at DESC;
     `;
   } catch (err) {

@@ -11,6 +11,7 @@ import { runInTx } from '../../db/client.mjs';
 import { escapeSqlWildcards } from '../../utils.mjs';
 import { normalizePinterestUsername, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { resolveLocalCompetitorId } from './competitors-crud.mjs';
+import { workspaceOwnsCreatorSql } from '../workspaces/ownership-sql.mjs';
 import {
   enrollCreatorTrackedPinsByIds,
   removeCreatorTrackedPins,
@@ -223,17 +224,7 @@ export async function bulkEnrollTrackedPins(
       NOW()
     FROM matched_pins mp
     JOIN public.competitor_profiles cp ON cp.id = ${target.competitorId}::integer
-    WHERE (
-      EXISTS (SELECT 1 FROM public.workspace_watchlist ww WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username))
-      OR EXISTS (SELECT 1 FROM public.folder_competitor_items fci JOIN public.keyword_folders kf ON kf.id = fci.folder_id WHERE fci.competitor_id = cp.id AND kf.workspace_id = ${wid})
-      OR EXISTS (SELECT 1 FROM public.keyword_folders kf_src WHERE kf_src.id = cp.source_folder_id AND kf_src.workspace_id = ${wid})
-      OR EXISTS (SELECT 1 FROM public.workspace_creator_tracked_pins wctp_own WHERE wctp_own.workspace_id = ${wid} AND wctp_own.competitor_id = cp.id)
-      OR (${wid}::integer = 1
-        AND NOT EXISTS (SELECT 1 FROM public.workspace_watchlist ww_o WHERE ww_o.workspace_id <> 1 AND ww_o.entity_type = 'creator' AND LOWER(ww_o.entity_key) = LOWER(cp.username))
-        AND NOT EXISTS (SELECT 1 FROM public.folder_competitor_items fci_o JOIN public.keyword_folders kf_o ON kf_o.id = fci_o.folder_id WHERE fci_o.competitor_id = cp.id AND kf_o.workspace_id <> 1)
-        AND NOT EXISTS (SELECT 1 FROM public.keyword_folders kf_so WHERE kf_so.id = cp.source_folder_id AND kf_so.workspace_id <> 1)
-        AND NOT EXISTS (SELECT 1 FROM public.workspace_creator_tracked_pins wctp_o WHERE wctp_o.workspace_id <> 1 AND wctp_o.competitor_id = cp.id))
-    )
+    WHERE ${workspaceOwnsCreatorSql(tx, wid, 'cp')}
     ORDER BY mp.pin_id ASC
     ON CONFLICT (workspace_id, competitor_id, pin_id) DO UPDATE SET
       is_active = TRUE,
@@ -270,7 +261,7 @@ export async function deleteTrackedPinsForCreator(
   if ((competitorId !== null && competitorId !== undefined && toSafePrimitiveString(competitorId).trim() !== '') || toSafePrimitiveString(username).trim() !== '') {
     const resolved = await resolveCreatorTarget(sql, { competitorId, username });
     targetCompId = resolved.competitorId;
-    if (allForCompetitor && !targetCompId) {
+    if (!targetCompId) {
       return { removed_count: 0 };
     }
   }

@@ -20,6 +20,7 @@ const PLURAL_OR_MAP_URL_KEY_RE = /(?:^|_)(?:urls|links|hrefs|images|avatars|thum
 const ALLOW_REL_URL_KEY_RE = /^(?:board_url|discovery_board_url|pin_board_url|idea_url|profile_url|creator_url|canonical_pin_url|seo_canonical_url|boardUrl|discoveryBoardUrl|pinBoardUrl|ideaUrl|profileUrl|creatorUrl|canonicalPinUrl|seoCanonicalUrl)$/i;
 const DEST_URL_KEY_RE = /(?:^|_)(?:destination|website)_url$|(?:destination|website)url$/i;
 const ANNOTATION_ARRAY_KEYS = new Set(['visual_annotations', 'annotations', 'annotations_with_links', 'related_interests', 'seo_related_objects']);
+const BREADCRUMB_ARRAY_KEYS = new Set(['seo_breadcrumbs', 'seo_breadcrumb_links', 'category_breadcrumbs']);
 const TEXT_KEY_RE = /^(?:title|top_pin_title|full_name|display_name|board_name|discovery_board_name|pin_board_name|label|display_label|custom_label|name|description|alt_text|seo_title|seo_description|term|query|seed_query|keyword|keyword_name|keyword_text|seed_keyword|note|notes|summary|site_name|category|category_tree_text|bio|folder_name|text|key|l1_interest)$/i;
 const STRICT_SCALAR_TEXT_KEY_RE = /^(?:title|top_pin_title|full_name|display_name|board_name|discovery_board_name|pin_board_name|label|display_label|custom_label|name|description|alt_text|seo_title|seo_description|term|query|seed_query|keyword_name|keyword_text|seed_keyword|note|notes|site_name|category_tree_text|bio|folder_name|text|key|l1_interest)$/i;
 const STRICT_SCALAR_ID_KEY_RE = /^(?:username|creator_username|pinner_username|origin_creator_username|handle|board_slug|slug|clean_slug|canonical_pin_id|entity_id|pin_id|board_id|idea_id|annotation_id|id|domain|clean_domain|seo_canonical_domain|image_signature|dominant_color|creation_method|method|recorded_at|account_created_at|snapshot_date|row_key|snapshot_id|stage|enrollment_source|membership_type|source_type)$/i;
@@ -295,13 +296,39 @@ export function sanitizeWireMetadata(raw, options = {}, depth = 0) {
       out[k] = sanitizeAnnotationLinkMap(v, depth + 1, options);
     } else if (k === 'popular_pins' && Array.isArray(v)) {
       out[k] = sanitizePopularPinsWire(v, { keepEmptyUrlStrings: Boolean(options?.keepEmptyUrlStrings), decodeText }, depth + 1);
+    } else if (BREADCRUMB_ARRAY_KEYS.has(k) && Array.isArray(v)) {
+      const arrSkip = skipDecode || isWireDecoded(v);
+      const crumbs = v.map((item) => {
+        if (typeof item === 'string') return decodeWireTextOnce(item, arrSkip);
+        if (!item || typeof item !== 'object' || item instanceof Date) {
+          return item instanceof Date ? serializeDateIso(item) : item;
+        }
+        const cleaned = sanitizeWireMetadata(item, options, depth + 1);
+        if (typeof item.url === 'string') {
+          const decodedUrl = decodeHtmlEntities(item.url).trim();
+          const isIdeasPath = /^\/ideas\//i.test(decodedUrl);
+          const safeUrl = sanitizeHttpUrl(item.url.trim(), { allowRelative: true, pinterestBase: isIdeasPath });
+          if (safeUrl) cleaned.url = safeUrl;
+          else delete cleaned.url;
+        }
+        if (typeof item.link === 'string') {
+          const decodedLink = decodeHtmlEntities(item.link).trim();
+          const isIdeasPath = /^\/ideas\//i.test(decodedLink);
+          const safeLink = sanitizeHttpUrl(item.link.trim(), { allowRelative: true, pinterestBase: isIdeasPath });
+          if (safeLink) cleaned.link = safeLink;
+          else delete cleaned.link;
+        }
+        return decodeText ? markWireDecoded(cleaned) : cleaned;
+      });
+      out[k] = decodeText ? markWireDecoded(crumbs) : crumbs;
     } else if (k === 'ideas_pivots' && Array.isArray(v)) {
       const pivots = v.map((p) => {
         if (!p || typeof p !== 'object' || p instanceof Date) return p instanceof Date ? serializeDateIso(p) : p;
         const rawId = toSafePrimitiveString(p.id).trim();
+        const isIdeasPath = typeof p.url === 'string' && /^\/ideas\//i.test(decodeHtmlEntities(p.url).trim());
         const obj = {
           ...sanitizeWireMetadata(p, options, depth + 1),
-          url: typeof p.url === 'string' ? sanitizeHttpUrl(p.url, { allowRelative: true }) : '',
+          url: typeof p.url === 'string' ? sanitizeHttpUrl(p.url, { allowRelative: true, pinterestBase: isIdeasPath }) : '',
           id: /^\d+$/.test(rawId) ? rawId : ''
         };
         return decodeText ? markWireDecoded(obj) : obj;

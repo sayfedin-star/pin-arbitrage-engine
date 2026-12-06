@@ -43,17 +43,18 @@ export async function quickPulseCreator(sql, idOrUsername, cookie = '', options 
   if (!cleanUsername) throw new Error('Valid creator username or ID is required.');
 
   const effectiveCookie = cookie || '';
-  const disableGlobalCookieFallback = Boolean(options?.disableGlobalCookieFallback);
   const rawWid = options?.workspaceId ?? options?.workspace_id ?? null;
   const parsedWid = Number.isInteger(Number(rawWid)) && Number(rawWid) > 0 ? Number(rawWid) : null;
 
   let activeId = numericId;
   const profilePromise = syncCompetitorProfile(sql, cleanUsername, effectiveCookie, {
-    disableGlobalCookieFallback,
     ...(parsedWid !== null ? { workspaceId: parsedWid } : {})
   });
   const boardsPromise = activeId
-    ? syncCompetitorBoards(sql, activeId, cleanUsername, '', { disableGlobalCookieFallback }).catch(() => null)
+    ? syncCompetitorBoards(sql, activeId, cleanUsername, '').catch((err) => {
+        console.warn(`[quickPulseCreator] Board sync warning for ${redactCreator(cleanUsername, { id: activeId })}:`, redactSecrets(err?.message || String(err)));
+        return null;
+      })
     : Promise.resolve(null);
 
   const [profileRes, initialBoardsRes] = await Promise.all([profilePromise, boardsPromise]);
@@ -72,7 +73,10 @@ export async function quickPulseCreator(sql, idOrUsername, cookie = '', options 
   if (!boardsRes) {
     activeId = profileRes?.id || (await resolveNumericCompetitorId(sql, cleanUsername));
     if (activeId) {
-      boardsRes = await syncCompetitorBoards(sql, activeId, cleanUsername, '', { disableGlobalCookieFallback }).catch(() => null);
+      boardsRes = await syncCompetitorBoards(sql, activeId, cleanUsername, '').catch((err) => {
+        console.warn(`[quickPulseCreator] Deferred board sync warning for ${redactCreator(cleanUsername, { id: activeId })}:`, redactSecrets(err?.message || String(err)));
+        return null;
+      });
     }
   }
 
@@ -241,7 +245,6 @@ export async function runFullSweepCreator(
   } = {}
 ) {
   const pulse = await quickPulseCreator(sql, idOrUsername, '', {
-    disableGlobalCookieFallback: true,
     ...(workspaceId !== null && workspaceId !== undefined ? { workspaceId } : {})
   });
   if (pulse?.pruned) {
@@ -294,7 +297,6 @@ export async function deepHarvestCreator(
   idOrUsername,
   {
     cookie = '',
-    disableGlobalCookieFallback = false,
     workspaceId = null,
     env = null,
     maxPinRefresh = 20,
@@ -306,7 +308,6 @@ export async function deepHarvestCreator(
   } = {}
 ) {
   const pulse = await quickPulseCreator(sql, idOrUsername, cookie, {
-    disableGlobalCookieFallback,
     ...(workspaceId !== null && workspaceId !== undefined ? { workspaceId } : {})
   });
   if (pulse?.pruned) {

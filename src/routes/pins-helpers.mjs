@@ -9,9 +9,7 @@ import { fetchPinFromPinterest, fetchPinFromPinResource } from '../core/pinteres
 import { invalidateFolderCache, invalidateGlobalPulseCache } from '../lib/cache-registry.mjs';
 import { assertPinInWorkspace } from '../modules/pins/snapshot-service.mjs';
 import { reapOrphanedCreatorsAfterUnlink } from '../modules/workspaces/entity-lifecycle.mjs';
-import { buildCanonicalCacheKey, invalidateEdgeCache } from '../http/security-and-response.mjs';
-
-const DEFAULT_WORKSPACE_ID = 1;
+import { buildCanonicalCacheKey, invalidateWorkspaceEdgeCache } from '../http/security-and-response.mjs';
 
 const STRUCTURAL_MERGE_KEYS = [
   'canonical_pin_id',
@@ -36,15 +34,17 @@ const STRUCTURAL_MERGE_KEYS = [
 
 async function invalidatePinDossierCaches(targetPinId, effectiveWid) {
   if (!targetPinId) return;
-  await invalidateEdgeCache(`pin:dossier?pin_id=${targetPinId}`);
-  await invalidateEdgeCache(buildCanonicalCacheKey('pin:dossier', { pin_id: targetPinId }));
-  await invalidateEdgeCache(buildCanonicalCacheKey('pin:dossier', { pin_id: targetPinId, workspace_id: effectiveWid }));
+  await invalidateWorkspaceEdgeCache(
+    effectiveWid,
+    `pin:dossier?pin_id=${targetPinId}`,
+    buildCanonicalCacheKey('pin:dossier', { pin_id: targetPinId, workspace_id: effectiveWid })
+  );
 }
 
 export async function invalidatePinMutationCaches(targetPinId, effectiveWid, extraPrefixes = []) {
   await invalidatePinDossierCaches(targetPinId, effectiveWid);
   if (extraPrefixes.length > 0) {
-    await invalidateEdgeCache(...extraPrefixes);
+    await invalidateWorkspaceEdgeCache(effectiveWid, ...extraPrefixes);
   }
   invalidateFolderCache(null, effectiveWid);
   await invalidateGlobalPulseCache(effectiveWid).catch(() => {});
@@ -139,6 +139,8 @@ export async function deletePinAtomicallyInWorkspace(sql, pinId, effectiveWid) {
       RETURNING competitor_id;
     `;
     await tx`DELETE FROM keyword_ignored_pins kip WHERE kip.workspace_id = ${effectiveWid} AND kip.pin_id = ${pinId};`;
+    await tx`DELETE FROM keyword_serp_positions WHERE workspace_id = ${effectiveWid} AND pin_id = ${pinId};`;
+    await tx`DELETE FROM pin_visual_search_cache WHERE workspace_id = ${effectiveWid} AND pin_id = ${pinId};`;
     await tx`DELETE FROM competitor_seed_pins WHERE workspace_id = ${effectiveWid} AND pin_id = ${pinId};`;
 
     if (isSoleOwner) {
@@ -154,7 +156,7 @@ export async function deletePinAtomicallyInWorkspace(sql, pinId, effectiveWid) {
     const removedCompIds = (Array.isArray(unlinkedCreators) ? unlinkedCreators : [])
       .map((r) => Number(r?.competitor_id))
       .filter((n) => Number.isInteger(n) && n > 0);
-    if (effectiveWid > DEFAULT_WORKSPACE_ID && removedCompIds.length > 0) {
+    if (removedCompIds.length > 0) {
       reapedCreators = await reapOrphanedCreatorsAfterUnlink(tx, removedCompIds, effectiveWid);
     }
   });

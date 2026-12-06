@@ -80,8 +80,9 @@ export function slimSerpPinMetadata(rawMeta) {
 }
 
 /**
- * Fail-closed ownership guard verifying that `keywordId` belongs to a folder in `workspaceId`.
- * Defined in this leaf module to avoid any circular dependency inside `src/modules/keywords/`.
+ * Fail-closed ownership guard verifying that `keywordId` belongs to `workspaceId` via either
+ * `keyword_folder_items` (grouped in a workspace folder) OR `workspace_keywords` (ungrouped).
+ * Symmetric across ALL workspaces (`WS1 === WSN`).
  */
 export async function assertKeywordInWorkspace(sql, keywordId, workspaceId) {
   const kid = Number(keywordId);
@@ -102,32 +103,25 @@ export async function assertKeywordInWorkspace(sql, keywordId, workspaceId) {
     throw err;
   }
   const rows = await sql`
+    WITH kw_workspaces AS (
+      SELECT DISTINCT kf.workspace_id AS wid
+      FROM keyword_folder_items kfi
+      JOIN keyword_folders kf ON kf.id = kfi.folder_id
+      WHERE kfi.keyword_id = ${kid}
+      UNION
+      SELECT DISTINCT wk.workspace_id AS wid
+      FROM workspace_keywords wk
+      WHERE wk.keyword_id = ${kid}
+    )
     SELECT
-      BOOL_OR(kf.workspace_id = ${wid}) AS owned,
-      COUNT(DISTINCT kf.workspace_id) FILTER (WHERE kf.workspace_id <> ${wid})::int AS other_workspace_count
-    FROM keyword_folder_items kfi
-    JOIN keyword_folders kf ON kf.id = kfi.folder_id
-    WHERE kfi.keyword_id = ${kid};
+      BOOL_OR(wid = ${wid}) AS owned,
+      COUNT(DISTINCT wid) FILTER (WHERE wid <> ${wid})::int AS other_workspace_count
+    FROM kw_workspaces;
   `;
   const row = Array.isArray(rows) ? rows[0] : null;
   const owned = row && 'owned' in row
     ? Boolean(row.owned)
     : Boolean(row && (row.keyword_id || row.id));
-  if (!owned && wid === 1 && Number(row?.other_workspace_count || 0) === 0) {
-    const ungroupedRows = await sql`
-      SELECT tk.id FROM tracked_keywords tk
-      WHERE tk.id = ${kid} AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi_any WHERE kfi_any.keyword_id = tk.id)
-      LIMIT 1;
-    `;
-    const ungrouped = Array.isArray(ungroupedRows) ? ungroupedRows[0] : null;
-    if (ungrouped && Number(ungrouped.id) === kid) {
-      return {
-        keyword_id: kid,
-        owned: true,
-        otherWorkspaceCount: 0
-      };
-    }
-  }
   if (!owned) {
     const err = new Error(`Keyword ${kid} not found in workspace ${wid}.`);
     err.status = 404;
@@ -203,7 +197,8 @@ export async function getKeywordDisplacedPins(sql, keywordId, options = {}) {
         ksp.updated_at AS created_at
       FROM keyword_serp_positions ksp
       JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
-      WHERE ksp.keyword_id = ${kid}
+      WHERE ksp.workspace_id = ${wid}
+        AND ksp.keyword_id = ${kid}
         AND ksp.is_displaced = TRUE
         AND NOT EXISTS (
           SELECT 1 FROM keyword_ignored_pins kip
@@ -215,7 +210,8 @@ export async function getKeywordDisplacedPins(sql, keywordId, options = {}) {
     sql`
       SELECT COUNT(*)::int AS total
       FROM keyword_serp_positions ksp
-      WHERE ksp.keyword_id = ${kid}
+      WHERE ksp.workspace_id = ${wid}
+        AND ksp.keyword_id = ${kid}
         AND ksp.is_displaced = TRUE
         AND NOT EXISTS (
           SELECT 1 FROM keyword_ignored_pins kip
@@ -225,12 +221,13 @@ export async function getKeywordDisplacedPins(sql, keywordId, options = {}) {
     sql`
       SELECT
         COALESCE(PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY ump.save_count), 500)::numeric AS median_saves,
-        COUNT(*) FILTER (WHERE LOWER(BTRIM(COALESCE(ump.clean_domain, ''))) IN ('', 'uploaded by user', 'uploaded-by-user', 'organic'))::int AS domainless_top10
+        COUNT(*) FILTER (WHERE ump.is_linkless = TRUE OR ump.clean_domain IS NULL)::int AS domainless_top10
       FROM keyword_serp_positions ksp
       JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
-      WHERE ksp.keyword_id = ${kid}
+      WHERE ksp.workspace_id = ${wid}
+        AND ksp.keyword_id = ${kid}
         AND ksp.is_displaced = FALSE
-        AND ksp.rank_position <= 10;
+        AND (ksp.rank_position <= 10 OR ksp.guest_rank_position <= 10);
     `
   ]);
 
@@ -328,13 +325,7 @@ export async function ignoreAndRemoveSerpPin(sql, {
   if (workspaceId !== null && workspaceId !== undefined) {
     const uniqueKids = Array.from(new Set(normalizedPairs.map((p) => p.keyword_id)));
     for (const targetKid of uniqueKids) {
-      const kwOwn = await assertKeywordInWorkspace(sql, targetKid, workspaceId);
-      if (Number(kwOwn?.otherWorkspaceCount || 0) > 0) {
-        const err = new Error(`Keyword ${targetKid} is shared across multiple workspaces; SERP positions cannot be tombstoned globally.`);
-        err.status = 409;
-        err.code = 'SERP_TOMBSTONE_SHARED';
-        throw err;
-      }
+      await assertKeywordInWorkspace(sql, targetKid, workspaceId);
     }
   }
 
@@ -354,7 +345,7 @@ export async function ignoreAndRemoveSerpPin(sql, {
 
       return await tx`
         DELETE FROM keyword_serp_positions
-        WHERE keyword_id = ${kid} AND pin_id = ${pid}
+        WHERE workspace_id = ${wid} AND keyword_id = ${kid} AND pin_id = ${pid}
         RETURNING keyword_id, pin_id;
       `;
     });
@@ -391,7 +382,8 @@ export async function ignoreAndRemoveSerpPin(sql, {
         pin_id text,
         ignored_reason text
       )
-      WHERE ksp.keyword_id = x.keyword_id
+      WHERE ksp.workspace_id = ${wid}
+        AND ksp.keyword_id = x.keyword_id
         AND ksp.pin_id = x.pin_id
       RETURNING ksp.keyword_id, ksp.pin_id;
     `;

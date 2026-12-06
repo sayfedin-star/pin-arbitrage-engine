@@ -8,6 +8,7 @@
 
 import { jsonbParam } from '../../db/client.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
+import { isNewbornFolderPaused } from '../../lib/sql-guards.mjs';
 import { NewbornCookieRouter } from './cookie-router.mjs';
 import {
   resolveEffectiveNewbornSettings,
@@ -50,7 +51,7 @@ export {
  */
 export async function executeNewbornHarvestPipeline(sql, options = {}) {
   const {
-    seedQueries = [], seedPinIds = [], seedBoards = [], profileId = null, folderId = null,
+    seedQueries = [], seedPinIds = [], seedBoards = [], folderId = null,
     clusterId = null, workspaceId = null, existingRunId = null, settingsOverrides = null,
     rawCookieOverride = null, routerOptions = {}, runType = 'discovery', snowballOnly = false,
     enableRelatedPins = false, nowMs = Date.now(), signal = null, shardMode = false,
@@ -64,8 +65,8 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
   const numericFolderId = folderId != null && Number(folderId) > 0 ? Number(folderId) : null;
   const numericClusterId = clusterId != null && Number(clusterId) > 0 ? Number(clusterId) : null;
 
-  const { settings, profile } = await resolveEffectiveNewbornSettings(sql, {
-    profileId, overrides: settingsOverrides, workspaceId: wid
+  const { settings } = await resolveEffectiveNewbornSettings(sql, {
+    overrides: settingsOverrides, workspaceId: wid
   });
 
   let wsSettings = null;
@@ -77,15 +78,20 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
     });
     if (wsSettings && wsSettings.updated_at) {
       applyWorkspaceExtractionTargetsToSettings(settings, wsSettings, settingsOverrides, {
-        hasCustomProfile: Boolean(profile && !profile.is_default)
+        hasCustomProfile: false
       });
     }
     if (numericFolderId !== null) {
-      const fRows = await sql`SELECT pin_graph_rules, newborn_crawl_enabled FROM keyword_folders WHERE id = ${numericFolderId} AND workspace_id = ${wid} LIMIT 1;`.catch(() => []);
-      if (fRows?.[0]?.newborn_crawl_enabled === false) {
-        const err = new Error(`Newborn discovery crawling is disabled for campaign folder ${numericFolderId}.`);
+      const fRows = await sql`SELECT pin_graph_rules, newborn_crawl_enabled, metadata FROM keyword_folders WHERE id = ${numericFolderId} AND workspace_id = ${wid} LIMIT 1;`;
+      if (fRows?.[0] && isNewbornFolderPaused(fRows[0])) {
+        const isDisabled = fRows[0].newborn_crawl_enabled === false;
+        const err = new Error(
+          isDisabled
+            ? `Newborn discovery crawling is disabled for campaign folder ${numericFolderId}.`
+            : `Crawling is paused or fleet ingestion is blocked for campaign folder ${numericFolderId}.`
+        );
         err.status = 409;
-        err.code = 'CAMPAIGN_NEWBORN_CRAWL_DISABLED';
+        err.code = isDisabled ? 'CAMPAIGN_NEWBORN_CRAWL_DISABLED' : 'FOLDER_CRAWLING_PAUSED';
         throw err;
       }
       if (fRows?.[0]?.pin_graph_rules && typeof fRows[0].pin_graph_rules === 'object') {
@@ -118,11 +124,11 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
       const [insertedRun] = await sql`
         INSERT INTO newborn_runs (
           run_type, status, progress_stage, progress_detail, progress_pct,
-          profile_id, folder_id, cluster_id, workspace_id, seed_queries, cookie_mode, started_at
+          folder_id, cluster_id, workspace_id, seed_queries, cookie_mode, started_at
         )
         VALUES (
           ${runType}, 'running', 'harvesting', '1. Harvesting search & fresh boards...', 10,
-          ${profile?.id ?? null}, ${numericFolderId}, ${numericClusterId}, ${wid},
+          ${numericFolderId}, ${numericClusterId}, ${wid},
           ${jsonbParam(sql, cleanSeeds)}, ${router.effectiveMode}, NOW()
         )
         RETURNING id;
@@ -314,7 +320,7 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
     );
 
     return await finalizeHarvestPipeline({
-      sql, router, settings, profile, wsSettings, folderPinGraphRules, wid, runRowId,
+      sql, router, settings, wsSettings, folderPinGraphRules, wid, runRowId,
       numericFolderId, numericClusterId, runType, snowballOnly, enableRelatedPins, nowMs,
       signal, isShardMode, numericShardIndex, numericShardTotal, cleanSeeds, resolveRootPin,
       maxAge, minRepinsGate, minSavesGate, funnel, state, surfacesExecuted, surfaceDiagnostics,

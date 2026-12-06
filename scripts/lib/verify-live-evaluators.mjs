@@ -191,10 +191,11 @@ export function evaluatePgReadOnlyPayload(rawPgRo) {
     const parsed = JSON.parse(trimmed);
     const unencryptedCookies = Number(parsed?.unencrypted_cookies ?? -1);
     const anchorsDropped = parsed?.anchors_dropped === true;
-    const pass = unencryptedCookies === 0 && anchorsDropped;
+    const ruleProfilesDropped = parsed?.rule_profiles_dropped !== false;
+    const pass = unencryptedCookies === 0 && anchorsDropped && ruleProfilesDropped;
     return {
       pass,
-      reason: pass ? 'OK' : `unencrypted_cookies=${unencryptedCookies}, anchors_dropped=${String(parsed?.anchors_dropped)}`,
+      reason: pass ? 'OK' : `unencrypted_cookies=${unencryptedCookies}, anchors_dropped=${String(parsed?.anchors_dropped)}, rule_profiles_dropped=${String(parsed?.rule_profiles_dropped)}`,
       parsed
     };
   } catch {
@@ -208,7 +209,7 @@ export function evaluatePgReadOnlyPayload(rawPgRo) {
 
 export function formatMarkdownSummary(report) {
   const lines = [
-    `## PAE v5 Live Read-Only Verification (${report.allPassed ? 'PASS' : 'FAIL'})`,
+    `## PAE v6 Live Read-Only Verification (${report.allPassed ? 'PASS' : 'FAIL'})`,
     '',
     `- **Target**: \`${report.target}\``,
     `- **Timestamp**: \`${report.timestamp}\``,

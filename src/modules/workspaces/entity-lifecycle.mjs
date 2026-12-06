@@ -1,12 +1,12 @@
 /**
- * Centralized Multi-Workspace Entity Lifecycle, ID Parsers & Orphan-Reaping Helpers
+ * Centralized Multi-Workspace Entity Lifecycle, ID Parsers & Symmetric Orphan-Reaping Helpers
  * (`src/modules/workspaces/entity-lifecycle.mjs`)
  *
- * Layer-3 leaf within `src/modules/workspaces/` (imports ONLY `./context.mjs` and `../../db/client.mjs`).
+ * Layer-3 leaf within `src/modules/workspaces/` (imports ONLY `../../db/client.mjs`).
  * Enforces:
  * - Strict positive safe integer parsing (`parseStrictPositiveInt`, `parseStrictPositiveIntList`)
- * - Atomic post-unlink orphan reaping for `tracked_keywords` and `competitor_profiles`
- *   strictly scoped to IDs ACTUALLY unlinked from `workspace_id > 1` (never deleting genuine WS1 entities).
+ * - 100% Symmetric atomic post-unlink orphan reaping across ALL workspaces (`WS1 === WSN`) for
+ *   `tracked_keywords` and `competitor_profiles` strictly scoped to genuinely unlinked IDs.
  * - Atomic workspace deletion with pre-cascade link capture and orphan reaping.
  */
 
@@ -63,18 +63,38 @@ function normalizePositiveIdArray(ids) {
 }
 
 /**
- * Reaps orphaned `tracked_keywords` rows left with 0 remaining `keyword_folder_items` links
- * after an actual `workspace_id > 1` unlink/delete operation.
- *
- * INVARIANT: `actuallyUnlinkedKeywordIds` MUST ONLY contain IDs genuinely removed from `workspaceId`
- * (e.g. from `DELETE ... RETURNING keyword_id`), NEVER raw request IDs, and NEVER runs for WS1.
+ * Cleans workspace-scoped SERP/state rows for unlinked keywords in `workspaceId` (when no other
+ * folder in `workspaceId` still links them) and symmetrically reaps orphaned `tracked_keywords`
+ * rows left with 0 remaining `keyword_folder_items` AND 0 remaining `workspace_keywords` links
+ * across ALL workspaces (`WS1 === WSN`).
  */
 export async function reapOrphanedKeywordsAfterUnlink(tx, actuallyUnlinkedKeywordIds, workspaceId) {
-  const wid = parseStrictPositiveInt(workspaceId) || DEFAULT_WORKSPACE_ID;
-  if (wid <= DEFAULT_WORKSPACE_ID || !tx || typeof tx !== 'function') return [];
+  const wid = parseStrictPositiveInt(workspaceId);
+  if (!wid || !tx || typeof tx !== 'function') return [];
   const cleanIds = normalizePositiveIdArray(actuallyUnlinkedKeywordIds);
   if (cleanIds.length === 0) return [];
 
+  // Clean workspace-scoped keyword overlays for keywords no longer in any folder of `wid`
+  const wsUnownedRows = await tx`
+    SELECT tk.id
+    FROM tracked_keywords tk
+    WHERE tk.id = ANY(${cleanIds}::int[])
+      AND NOT EXISTS (
+        SELECT 1 FROM keyword_folder_items kfi
+        WHERE kfi.workspace_id = ${wid} AND kfi.keyword_id = tk.id
+      );
+  `;
+  const wsUnownedIds = normalizePositiveIdArray((wsUnownedRows || []).map((r) => r?.id));
+  if (wsUnownedIds.length > 0) {
+    await tx`DELETE FROM workspace_keywords WHERE workspace_id = ${wid} AND keyword_id = ANY(${wsUnownedIds}::int[]);`;
+    await tx`DELETE FROM keyword_serp_positions WHERE workspace_id = ${wid} AND keyword_id = ANY(${wsUnownedIds}::int[]);`;
+    await tx`DELETE FROM keyword_serp_guest_unresolved WHERE workspace_id = ${wid} AND keyword_id = ANY(${wsUnownedIds}::int[]);`;
+    await tx`DELETE FROM keyword_serp_promoted_pins WHERE workspace_id = ${wid} AND keyword_id = ANY(${wsUnownedIds}::int[]);`;
+    await tx`DELETE FROM keyword_ignored_pins WHERE workspace_id = ${wid} AND keyword_id = ANY(${wsUnownedIds}::int[]);`;
+    await tx`DELETE FROM keyword_expansions WHERE workspace_id = ${wid} AND seed_keyword_id = ANY(${wsUnownedIds}::int[]);`;
+  }
+
+  // Reap global tracked_keywords rows left with 0 workspace owners across BOTH folder items AND ungrouped workspace_keywords
   const orphanRows = await tx`
     SELECT tk.id
     FROM tracked_keywords tk
@@ -82,52 +102,30 @@ export async function reapOrphanedKeywordsAfterUnlink(tx, actuallyUnlinkedKeywor
       AND NOT EXISTS (
         SELECT 1 FROM keyword_folder_items kfi
         WHERE kfi.keyword_id = tk.id
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM workspace_keywords wk
+        WHERE wk.keyword_id = tk.id
       );
   `;
   const orphanIds = normalizePositiveIdArray((orphanRows || []).map((r) => r?.id));
   if (orphanIds.length === 0) return [];
 
-  await tx`DELETE FROM keyword_serp_positions WHERE keyword_id = ANY(${orphanIds}::int[]);`;
-  await tx`DELETE FROM keyword_ignored_pins WHERE keyword_id = ANY(${orphanIds}::int[]);`;
-  await tx`DELETE FROM keyword_expansions WHERE seed_keyword_id = ANY(${orphanIds}::int[]) AND workspace_id = ${wid};`;
   await tx`UPDATE keyword_expansions SET seed_keyword_id = NULL WHERE seed_keyword_id = ANY(${orphanIds}::int[]) AND workspace_id <> ${wid};`;
   await tx`DELETE FROM tracked_keywords WHERE id = ANY(${orphanIds}::int[]);`;
   return orphanIds;
 }
 
 /**
- * Clears dangling `competitor_profiles.source_folder_id` owned by `workspaceId` (or missing folders)
- * and atomically reaps any affected `competitor_profiles` rows left with 0 remaining links across
- * ALL 4 workspace ownership tables (`folder_competitor_items`, `workspace_watchlist`,
- * `keyword_folders.source_folder_id`, `workspace_creator_tracked_pins`).
- *
- * INVARIANT: `actuallyUnlinkedCompetitorIds` MUST ONLY contain IDs genuinely unlinked from `workspaceId`
- * and NEVER runs for WS1 (`workspace_id = 1`).
+ * Symmetrically reaps any affected `competitor_profiles` rows left with 0 remaining links across
+ * ALL 3 canonical V6 workspace ownership tables (`folder_competitor_items`, `workspace_watchlist`,
+ * `workspace_creator_tracked_pins`) across ALL workspaces (`WS1 === WSN`).
  */
 export async function reapOrphanedCreatorsAfterUnlink(tx, actuallyUnlinkedCompetitorIds, workspaceId) {
-  const wid = parseStrictPositiveInt(workspaceId) || DEFAULT_WORKSPACE_ID;
-  if (wid <= DEFAULT_WORKSPACE_ID || !tx || typeof tx !== 'function') return [];
+  const wid = parseStrictPositiveInt(workspaceId);
+  if (!wid || !tx || typeof tx !== 'function') return [];
   const cleanIds = normalizePositiveIdArray(actuallyUnlinkedCompetitorIds);
   if (cleanIds.length === 0) return [];
-
-  await tx`
-    UPDATE competitor_profiles cp
-    SET source_folder_id = NULL, updated_at = NOW()
-    WHERE cp.id = ANY(${cleanIds}::int[])
-      AND cp.source_folder_id IS NOT NULL
-      AND (
-        NOT EXISTS (SELECT 1 FROM keyword_folders kf WHERE kf.id = cp.source_folder_id)
-        OR EXISTS (
-          SELECT 1 FROM keyword_folders kf
-          WHERE kf.id = cp.source_folder_id
-            AND kf.workspace_id = ${wid}
-            AND NOT EXISTS (
-              SELECT 1 FROM folder_competitor_items fci
-              WHERE fci.folder_id = cp.source_folder_id AND fci.competitor_id = cp.id
-            )
-        )
-      );
-  `;
 
   const orphanRows = await tx`
     SELECT cp.id
@@ -141,10 +139,6 @@ export async function reapOrphanedCreatorsAfterUnlink(tx, actuallyUnlinkedCompet
         SELECT 1 FROM workspace_watchlist ww
         WHERE ww.entity_type = 'creator'
           AND LOWER(ww.entity_key) = LOWER(cp.username)
-      )
-      AND NOT EXISTS (
-        SELECT 1 FROM keyword_folders kf
-        WHERE kf.id = cp.source_folder_id
       )
       AND NOT EXISTS (
         SELECT 1 FROM workspace_creator_tracked_pins wctp
@@ -176,7 +170,11 @@ export async function deleteWorkspaceWithOrphanReap(sql, workspaceId, { ownerUse
       SELECT DISTINCT kfi.keyword_id AS id
       FROM keyword_folder_items kfi
       JOIN keyword_folders kf ON kf.id = kfi.folder_id
-      WHERE kf.workspace_id = ${wid};
+      WHERE kf.workspace_id = ${wid}
+      UNION
+      SELECT DISTINCT wk.keyword_id AS id
+      FROM workspace_keywords wk
+      WHERE wk.workspace_id = ${wid};
     `;
     const affectedKeywordIds = normalizePositiveIdArray((kwRows || []).map((r) => r?.id));
 
@@ -191,11 +189,6 @@ export async function deleteWorkspaceWithOrphanReap(sql, workspaceId, { ownerUse
       JOIN workspace_watchlist ww
         ON ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username)
       WHERE ww.workspace_id = ${wid}
-      UNION
-      SELECT DISTINCT cp.id
-      FROM competitor_profiles cp
-      JOIN keyword_folders kf ON kf.id = cp.source_folder_id
-      WHERE kf.workspace_id = ${wid}
       UNION
       SELECT DISTINCT wctp.competitor_id AS id
       FROM workspace_creator_tracked_pins wctp
@@ -225,6 +218,7 @@ export async function deleteWorkspaceWithOrphanReap(sql, workspaceId, { ownerUse
 
     if (affectedKeywordIds.length > 0) {
       await tx`DELETE FROM keyword_folder_items WHERE workspace_id = ${wid};`;
+      await tx`DELETE FROM workspace_keywords WHERE workspace_id = ${wid};`;
     }
     if (affectedCompetitorIds.length > 0) {
       await tx`DELETE FROM folder_competitor_items WHERE workspace_id = ${wid};`;

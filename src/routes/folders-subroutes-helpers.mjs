@@ -14,7 +14,7 @@ import {
   parseStrictPositiveIntList,
   reapOrphanedCreatorsAfterUnlink
 } from '../modules/workspaces/entity-lifecycle.mjs';
-import { jsonResponse } from '../http/security-and-response.mjs';
+import { jsonResponse, redactSecrets } from '../http/security-and-response.mjs';
 import {
   resolveCreatorBatchIds,
   resolveCreatorTarget,
@@ -48,7 +48,7 @@ function resolveNormalizedOptionalUsername(body, searchParams) {
 export function handleFolderSubrouteError(err) {
   if (err?.status === 400 || err?.status === 404 || err?.status === 409) {
     const code = err.code || (err.status === 404 ? 'NOT_FOUND' : (err.status === 409 ? 'CONFLICT' : 'BAD_REQUEST'));
-    return jsonResponse({ success: false, error: code, message: err.message }, err.status);
+    return jsonResponse({ success: false, error: code, message: redactSecrets(err.message) }, err.status);
   }
   throw err;
 }
@@ -72,7 +72,7 @@ export async function resolveFolderCreatorLinkInput(sql, body, workspaceId, sear
   if (targetRes.competitorId !== null) {
     let owned;
     try {
-      owned = await assertCompetitorInWorkspace(sql, targetRes.competitorId, workspaceId, { allowDefaultUnowned: Number(workspaceId) === 1 });
+      owned = await assertCompetitorInWorkspace(sql, targetRes.competitorId, workspaceId);
     } catch (err) {
       if (err?.status === 400 || err?.status === 404) return { ok: false, response: handleFolderSubrouteError(err) };
       throw err;
@@ -95,7 +95,7 @@ export async function executeFolderCreatorsBulkRemove(sql, { folderId, workspace
   const ids = batch.ids;
   for (const cid of ids) {
     try {
-      await assertCompetitorInWorkspace(sql, cid, workspaceId, { allowDefaultUnowned: Number(workspaceId) === 1 });
+      await assertCompetitorInWorkspace(sql, cid, workspaceId);
     } catch (err) {
       if (err?.status === 400 || err?.status === 404) return { ok: false, response: handleFolderSubrouteError(err) };
       throw err;
@@ -109,8 +109,7 @@ export async function executeFolderCreatorsBulkRemove(sql, { folderId, workspace
     `;
     const removed = [...new Set((deleted || []).map((r) => Number(r.competitor_id)).filter((n) => Number.isInteger(n) && n > 0))];
     if (removed.length > 0) {
-      await tx`UPDATE competitor_profiles SET source_folder_id = NULL, updated_at = NOW() WHERE id = ANY(${removed}::int[]) AND source_folder_id = ${folderId};`;
-      if (Number(workspaceId) > 1) await reapOrphanedCreatorsAfterUnlink(tx, removed, workspaceId);
+      await reapOrphanedCreatorsAfterUnlink(tx, removed, workspaceId);
     }
     return removed;
   });
@@ -125,7 +124,7 @@ export async function resolveFolderCreatorUnlinkInput(sql, request, { folderId =
   const checkOwnedCid = async (cid) => {
     let owned;
     try {
-      owned = await assertCompetitorInWorkspace(sql, cid, workspaceId, { allowDefaultUnowned: Number(workspaceId) === 1 });
+      owned = await assertCompetitorInWorkspace(sql, cid, workspaceId);
     } catch (err) {
       if (err?.status === 400 || err?.status === 404) return { ok: false, response: handleFolderSubrouteError(err) };
       throw err;

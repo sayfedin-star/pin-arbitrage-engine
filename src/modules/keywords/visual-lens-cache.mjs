@@ -11,16 +11,28 @@
  */
 
 import { jsonbParam } from '../../db/client.mjs';
+import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
 
 const inflightRequests = new Map();
 const seedPinMemoryCache = new Map();
 const MAX_SEED_PIN_CACHE = 500;
 
-function rememberSeedPin(cleanPin, seedPin, ttlDays = 7) {
-  if (!cleanPin || !seedPin || typeof seedPin !== 'object') return;
+function resolveVisualWorkspaceId(optionsOrEnv = null) {
+  if (typeof optionsOrEnv === 'number' || typeof optionsOrEnv === 'string') {
+    return parsePositiveWorkspaceId(optionsOrEnv) || DEFAULT_WORKSPACE_ID;
+  }
+  return parsePositiveWorkspaceId(optionsOrEnv?.workspaceId ?? optionsOrEnv?.workspace_id) || DEFAULT_WORKSPACE_ID;
+}
+
+function makeVisualCacheKey(workspaceId, cleanPin) {
+  return `ws:${workspaceId}:${cleanPin}`;
+}
+
+function rememberSeedPin(cacheKey, seedPin, ttlDays = 7) {
+  if (!cacheKey || !seedPin || typeof seedPin !== 'object') return;
   const expiresAt = Date.now() + Math.max(1, Number(ttlDays) || 7) * 86_400_000;
-  seedPinMemoryCache.delete(cleanPin);
-  seedPinMemoryCache.set(cleanPin, { seedPin, expiresAt });
+  seedPinMemoryCache.delete(cacheKey);
+  seedPinMemoryCache.set(cacheKey, { seedPin, expiresAt });
   while (seedPinMemoryCache.size > MAX_SEED_PIN_CACHE) {
     const oldest = seedPinMemoryCache.keys().next().value;
     if (oldest === undefined) break;
@@ -28,27 +40,30 @@ function rememberSeedPin(cleanPin, seedPin, ttlDays = 7) {
   }
 }
 
-function recallSeedPin(cleanPin) {
-  const entry = seedPinMemoryCache.get(cleanPin);
+function recallSeedPin(cacheKey) {
+  const entry = seedPinMemoryCache.get(cacheKey);
   if (!entry) return null;
   if (Date.now() >= entry.expiresAt) {
-    seedPinMemoryCache.delete(cleanPin);
+    seedPinMemoryCache.delete(cacheKey);
     return null;
   }
   return entry.seedPin;
 }
 
-export async function getCachedVisualSearchMatches(sql, pinId, _env = null) {
+export async function getCachedVisualSearchMatches(sql, pinId, optionsOrEnv = null) {
   const cleanPin = String(pinId || '').trim();
   if (!cleanPin) return null;
+  const wid = resolveVisualWorkspaceId(optionsOrEnv);
+  const cacheKey = makeVisualCacheKey(wid, cleanPin);
 
-  // Pure PostgreSQL `pin_visual_search_cache` storage
+  // Pure PostgreSQL `pin_visual_search_cache` storage (composite PK: workspace_id, pin_id)
   if (!sql) return null;
   try {
     const [row] = await sql`
       SELECT matches, created_at, expires_at
       FROM pin_visual_search_cache
-      WHERE pin_id = ${cleanPin}
+      WHERE workspace_id = ${wid}
+        AND pin_id = ${cleanPin}
         AND expires_at > NOW()
       LIMIT 1;
     `;
@@ -58,13 +73,13 @@ export async function getCachedVisualSearchMatches(sql, pinId, _env = null) {
         cached: true,
         source: 'postgres_hub',
         matches: row.matches,
-        seed_pin: recallSeedPin(cleanPin),
+        seed_pin: recallSeedPin(cacheKey),
         cached_at: row.created_at,
         expires_at: row.expires_at
       };
     }
   } catch (err) {
-    console.warn(`[visual-lens-cache] Cache lookup error for pin ${cleanPin}:`, err.message);
+    console.warn(`[visual-lens-cache] Cache lookup error for ws=${wid} pin=${cleanPin}:`, err.message);
   }
 
   return null;
@@ -79,16 +94,18 @@ export async function purgeExpiredVisualCache(sql, batchLimit = 500) {
   try {
     const res = await sql`
       WITH expired_rows AS (
-        SELECT pin_id
+        SELECT workspace_id, pin_id
         FROM pin_visual_search_cache
         WHERE expires_at <= NOW()
-        ORDER BY pin_id ASC
+        ORDER BY workspace_id ASC, pin_id ASC
         LIMIT ${batchLimit}
         FOR UPDATE SKIP LOCKED
       )
-      DELETE FROM pin_visual_search_cache
-      WHERE pin_id IN (SELECT pin_id FROM expired_rows)
-      RETURNING pin_id;
+      DELETE FROM pin_visual_search_cache pvsc
+      USING expired_rows er
+      WHERE pvsc.workspace_id = er.workspace_id
+        AND pvsc.pin_id = er.pin_id
+      RETURNING pvsc.pin_id;
     `;
     return res.length;
   } catch (err) {
@@ -97,29 +114,32 @@ export async function purgeExpiredVisualCache(sql, batchLimit = 500) {
   }
 }
 
-export async function setCachedVisualSearchMatches(sql, pinId, matches, ttlDays = 7, _env = null, seedPin = null) {
+export async function setCachedVisualSearchMatches(sql, pinId, matches, ttlDays = 7, optionsOrEnv = null, seedPin = null) {
   const cleanPin = String(pinId || '').trim();
   if (!cleanPin || !Array.isArray(matches) || matches.length === 0) return false;
+  const wid = resolveVisualWorkspaceId(optionsOrEnv);
+  const cacheKey = makeVisualCacheKey(wid, cleanPin);
   if (seedPin && typeof seedPin === 'object') {
-    rememberSeedPin(cleanPin, seedPin, ttlDays);
+    rememberSeedPin(cacheKey, seedPin, ttlDays);
   }
 
   // Write to Postgres
   if (!sql) return true;
   try {
     await sql`
-      INSERT INTO pin_visual_search_cache (pin_id, matches, created_at, expires_at)
+      INSERT INTO pin_visual_search_cache (workspace_id, pin_id, matches, created_at, expires_at)
       VALUES (
+        ${wid},
         ${cleanPin},
         ${jsonbParam(sql, matches)},
         NOW(),
         NOW() + (${ttlDays} || ' days')::interval
       )
-      ON CONFLICT (pin_id) DO UPDATE SET
-        matches = CASE 
-          WHEN jsonb_typeof(EXCLUDED.matches) = 'array' AND jsonb_array_length(EXCLUDED.matches) > 0 
-          THEN EXCLUDED.matches 
-          ELSE pin_visual_search_cache.matches 
+      ON CONFLICT (workspace_id, pin_id) DO UPDATE SET
+        matches = CASE
+          WHEN jsonb_typeof(EXCLUDED.matches) = 'array' AND jsonb_array_length(EXCLUDED.matches) > 0
+          THEN EXCLUDED.matches
+          ELSE pin_visual_search_cache.matches
         END,
         created_at = NOW(),
         expires_at = NOW() + (${ttlDays} || ' days')::interval;
@@ -134,7 +154,7 @@ export async function setCachedVisualSearchMatches(sql, pinId, matches, ttlDays 
 
     return true;
   } catch (err) {
-    console.warn(`[visual-lens-cache] Cache write error for pin ${cleanPin}:`, err.message);
+    console.warn(`[visual-lens-cache] Cache write error for ws=${wid} pin=${cleanPin}:`, err.message);
     return false;
   }
 }
@@ -142,12 +162,15 @@ export async function setCachedVisualSearchMatches(sql, pinId, matches, ttlDays 
 /**
  * Coalesced fetch helper: checks persistent PostgreSQL cache, executes fetcher if miss, and writes back.
  */
-export async function getOrFetchVisualSearchMatches(sql, pinId, fetcherFn, env = null) {
+export async function getOrFetchVisualSearchMatches(sql, pinId, fetcherFn, optionsOrEnv = null) {
   const cleanPin = String(pinId || '').trim();
   if (!cleanPin) throw new Error('pinId is required');
+  const wid = resolveVisualWorkspaceId(optionsOrEnv);
+  const cacheKey = makeVisualCacheKey(wid, cleanPin);
+  const wsOpts = { workspaceId: wid };
 
   // 1. Check persistent PostgreSQL database cache
-  const cached = await getCachedVisualSearchMatches(sql, cleanPin, env);
+  const cached = await getCachedVisualSearchMatches(sql, cleanPin, wsOpts);
   if (cached) {
     return {
       success: true,
@@ -160,9 +183,9 @@ export async function getOrFetchVisualSearchMatches(sql, pinId, fetcherFn, env =
     };
   }
 
-  // 2. Coalesce concurrent in-flight requests for the same pin
-  if (inflightRequests.has(cleanPin)) {
-    return await inflightRequests.get(cleanPin);
+  // 2. Coalesce concurrent in-flight requests for the same (workspace, pin)
+  if (inflightRequests.has(cacheKey)) {
+    return await inflightRequests.get(cacheKey);
   }
 
   // Safety bound against memory growth
@@ -175,16 +198,16 @@ export async function getOrFetchVisualSearchMatches(sql, pinId, fetcherFn, env =
     .then(() => fetcherFn(cleanPin))
     .then(async (result) => {
       if (result?.success && Array.isArray(result.matches) && result.matches.length > 0) {
-        await setCachedVisualSearchMatches(sql, cleanPin, result.matches, 7, env, result.seed_pin || null);
+        await setCachedVisualSearchMatches(sql, cleanPin, result.matches, 7, wsOpts, result.seed_pin || null);
       }
       return result;
     })
     .finally(() => {
-      if (inflightRequests.get(cleanPin) === fetchPromise) {
-        inflightRequests.delete(cleanPin);
+      if (inflightRequests.get(cacheKey) === fetchPromise) {
+        inflightRequests.delete(cacheKey);
       }
     });
 
-  inflightRequests.set(cleanPin, fetchPromise);
+  inflightRequests.set(cacheKey, fetchPromise);
   return await fetchPromise;
 }

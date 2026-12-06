@@ -24,12 +24,10 @@ import {
   fetchKeywordRelatedInterests,
   sanitizePopularPinsList
 } from '../modules/keywords/trends-service.mjs';
-import { normalizeFolderMetadata } from '../modules/keywords/folders-crossover-helpers.mjs';
-import { isCampaignFolderMetadataPaused } from '../lib/sql-guards.mjs';
 import { cacheFolderTrends, invalidateFolderCache, invalidateGlobalPulseCache } from '../lib/cache-registry.mjs';
-import { DEFAULT_WORKSPACE_ID, assertFolderInWorkspace } from '../modules/workspaces/context.mjs';
+import { assertFolderInWorkspace } from '../modules/workspaces/context.mjs';
 import { parseStrictPositiveInt, parseStrictPositiveIntList } from '../modules/workspaces/entity-lifecycle.mjs';
-import { dispatchGitHubWorkflow, validateWorkflowChoiceInputs } from '../http/github-workflow.mjs';
+import { registerKeywordsDispatchWorkflowRoute } from './keywords-dispatch-route.mjs';
 import {
   searchMultiEntityAutocomplete,
   normalizeAutocompleteQuery,
@@ -42,14 +40,14 @@ import {
   checkPinterestCircuitBreaker,
   buildCanonicalCacheKey,
   getCachedOrFetch,
-  invalidateEdgeCache,
+  invalidateWorkspaceEdgeCache,
   redactSecrets
 } from '../http/security-and-response.mjs';
 
 function handleScopedExpansionErr(err) {
   const status = err?.status ?? err?.statusCode;
   if (status === 400 || status === 404) {
-    return jsonResponse({ success: false, error: status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST', message: err.message }, status);
+    return jsonResponse({ success: false, error: status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST', message: redactSecrets(err.message) }, status);
   }
   throw err;
 }
@@ -126,7 +124,7 @@ export async function keywordsExpansionRoutesPlugin(app) {
       const result = await routeKeywordExpansions(sql, {
         workspaceId, folderId, expansionIds, routingStatus, trackedKeywordId
       });
-      await Promise.all(['keywords', 'folders'].map((k) => Promise.resolve(invalidateEdgeCache(k)).catch(() => {})));
+      await invalidateWorkspaceEdgeCache(workspaceId, 'keywords', 'folders');
       invalidateFolderCache(folderId, workspaceId);
       invalidateGlobalPulseCache(workspaceId, folderId).catch(() => {});
       return jsonResponse({ success: true, routing_status: routingStatus, ...result });
@@ -207,13 +205,13 @@ export async function keywordsExpansionRoutesPlugin(app) {
     const kwRes = await resolveOptionalScopedId(rawKwId, 'keyword_id', assertKeywordInWorkspace, sql, workspaceId);
     if (!kwRes.ok) return kwRes.response;
     const seedKeywordId = kwRes.id;
-    const cb = await checkPinterestCircuitBreaker(env);
+    const cb = await checkPinterestCircuitBreaker(env, 'trends');
     if (cb?.active) {
       if (reply && typeof reply.header === 'function') {
         reply.header('Retry-After', String(cb.remaining_seconds));
         reply.header('X-Circuit-Breaker', 'OPEN');
       }
-      return jsonResponse({ success: false, error: 'PINTEREST_RATE_LIMITED', message: `Pinterest rate-limit circuit breaker is active. Operations cooling down for ${cb.remaining_seconds}s.`, retry_after: cb.remaining_seconds, reason: cb.reason }, 429);
+      return jsonResponse({ success: false, error: 'PINTEREST_RATE_LIMITED', message: `Pinterest rate-limit circuit breaker is active. Operations cooling down for ${cb.remaining_seconds}s.`, retry_after: cb.remaining_seconds, reason: cb.reason, ...(cb.host ? { host: cb.host } : {}) }, 429);
     }
     const result = await fetchPinterestTrends(term, country, true, { sql, workspaceId, folderId, seedKeywordId });
     if (result && result.success) {
@@ -221,7 +219,7 @@ export async function keywordsExpansionRoutesPlugin(app) {
     }
     if (result && result.success && sql && term) {
       try {
-        const popResult = await fetchPinterestTrendsPopularPins(sql, term, country, true);
+        const popResult = await fetchPinterestTrendsPopularPins(sql, term, country, true, { workspaceId });
         if (popResult?.success && popResult?.popular_pins) {
           result.popular_pins = popResult.popular_pins;
         }
@@ -237,7 +235,7 @@ export async function keywordsExpansionRoutesPlugin(app) {
 
   // 3B. GET /api/keywords/trends ([INVARIANT: READ-ONLY-GET-SAFE])
   app.get('/api/keywords/trends', async (request) => {
-    const { sql, searchParams } = request.paeApi;
+    const { sql, workspaceId, searchParams } = request.paeApi;
     const term = searchParams.get('term') || searchParams.get('q') || searchParams.get('keyword') || '';
     const country = normalizeTrendCountry(searchParams.get('country'), { defaultCountry: 'US' });
     if (!country) {
@@ -252,12 +250,16 @@ export async function keywordsExpansionRoutesPlugin(app) {
       try {
         const clean = term.trim().toLowerCase();
         const [kw] = await sql`
-          SELECT popular_pins FROM tracked_keywords WHERE LOWER(keyword) = ${clean} LIMIT 1;
+          SELECT wk.popular_pins
+          FROM workspace_keywords wk
+          JOIN tracked_keywords tk ON tk.id = wk.keyword_id
+          WHERE wk.workspace_id = ${workspaceId} AND LOWER(tk.keyword) = ${clean}
+          LIMIT 1;
         `;
         if (!force && kw && Array.isArray(kw.popular_pins) && kw.popular_pins.length > 0) {
           result.popular_pins = sanitizePopularPinsList(kw.popular_pins);
         } else if (force || !kw?.popular_pins || kw.popular_pins.length === 0) {
-          const popResult = await fetchPinterestTrendsPopularPins(null, term, country, force);
+          const popResult = await fetchPinterestTrendsPopularPins(null, term, country, force, { workspaceId });
           if (popResult?.success && popResult?.popular_pins) {
             result.popular_pins = popResult.popular_pins;
           }
@@ -272,7 +274,7 @@ export async function keywordsExpansionRoutesPlugin(app) {
 
   // 3C. GET /api/keywords/trends/popular-pins ([INVARIANT: READ-ONLY-GET-SAFE])
   app.get('/api/keywords/trends/popular-pins', async (request) => {
-    const { searchParams } = request.paeApi;
+    const { workspaceId, searchParams } = request.paeApi;
     const term = searchParams.get('term') || searchParams.get('q') || searchParams.get('keyword') || '';
     const country = normalizeTrendCountry(searchParams.get('country'), { defaultCountry: 'US' });
     if (!country) {
@@ -280,7 +282,7 @@ export async function keywordsExpansionRoutesPlugin(app) {
     }
     const force = searchParams.get('force') === 'true' || searchParams.get('refresh') === 'true';
     if (!term) return jsonResponse({ error: 'term is required' }, 400);
-    const result = await fetchPinterestTrendsPopularPins(null, term, country, force);
+    const result = await fetchPinterestTrendsPopularPins(null, term, country, force, { workspaceId });
     return jsonResponse(result, result.success ? 200 : 400);
   });
 
@@ -308,159 +310,5 @@ export async function keywordsExpansionRoutesPlugin(app) {
   });
 
   // 5. POST /api/keywords/dispatch-workflow
-  app.post('/api/keywords/dispatch-workflow', async (request) => {
-    const { sql, workspaceId, env } = request.paeApi;
-    const body = await request.json().catch(() => ({}));
-    const primStr = (v) => (typeof v === 'string' || typeof v === 'number' ? String(v) : '');
-    const rawTargetKw = body.target_keyword ?? body.keyword;
-    if (rawTargetKw !== undefined && rawTargetKw !== null && typeof rawTargetKw !== 'string') {
-      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'target_keyword must be a string.' }, 400);
-    }
-    const targetKw = rawTargetKw || '';
-    if (body.folder_id !== undefined && body.folder_id !== null && typeof body.folder_id !== 'string' && typeof body.folder_id !== 'number') {
-      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer folder_id is required' }, 400);
-    }
-    const folderIdInput = primStr(body.folder_id).trim();
-    if (body.crawl_scope !== undefined && body.crawl_scope !== null && (typeof body.crawl_scope !== 'string' || !body.crawl_scope.trim())) {
-      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Invalid crawl_scope.' }, 400);
-    }
-    const crawlScopeInput = (body.crawl_scope ? body.crawl_scope.trim() : '') || 'all_pins';
-    const scopeCheck = validateWorkflowChoiceInputs('keyword-intelligence-velocity.yml', { crawl_scope: crawlScopeInput });
-    if (!scopeCheck.ok) {
-      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: scopeCheck.message }, 400);
-    }
-
-    const parseRequestedSerpHarvest = (raw, fallback = true) => {
-      if (raw === undefined || raw === null || raw === '') return Boolean(fallback);
-      if (raw === false || raw === 0) return false;
-      const s = primStr(raw).trim().toLowerCase();
-      return s !== 'false' && s !== '0';
-    };
-
-    const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
-    let resolvedSerpEnabled = parseRequestedSerpHarvest(body.enable_serp_harvest, true);
-    if (folderIdInput) {
-      const parsedFolder = parseStrictPositiveInt(folderIdInput);
-      if (!parsedFolder) {
-        return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer folder_id is required' }, 400);
-      }
-      let folderRow = null;
-      try {
-        folderRow = await assertFolderInWorkspace(sql, parsedFolder, workspaceId);
-      } catch (err) {
-        return handleScopedExpansionErr(err);
-      }
-      const folderMeta = normalizeFolderMetadata(folderRow?.metadata);
-      const serpEnabled = folderRow?.serp_crawl_enabled !== false;
-      const velocityEnabled = folderRow?.velocity_tracking_enabled !== false;
-      const requestedSerpHarvest = parseRequestedSerpHarvest(
-        body.enable_serp_harvest,
-        folderMeta.enable_serp_harvest !== undefined ? Boolean(folderMeta.enable_serp_harvest) : true
-      );
-      const effectiveSerpEnabled = serpEnabled && requestedSerpHarvest;
-      const isPaused = isCampaignFolderMetadataPaused(folderMeta);
-      if (isPaused || (!effectiveSerpEnabled && !velocityEnabled)) {
-        return jsonResponse({
-          success: false,
-          error: 'FOLDER_CRAWLING_PAUSED',
-          message: 'Crawling is paused or fleet ingestion is blocked for this campaign. Update Settings & Pruning to resume.'
-        }, 409);
-      }
-      resolvedSerpEnabled = effectiveSerpEnabled;
-    } else if (String(targetKw || '').trim()) {
-      const targetKwList = [...new Set(
-        String(targetKw)
-          .split(',')
-          .map((s) => s.trim().toLowerCase())
-          .filter((s) => Boolean(s) && s !== 'all' && s !== 'cron' && s !== '*')
-      )];
-      const requestedSerpHarvest = parseRequestedSerpHarvest(body.enable_serp_harvest, true);
-      if (targetKwList.length > 0) {
-        const linkedRows = await sql`
-          SELECT
-            LOWER(tk.keyword) AS kw,
-            COALESCE(kf.workspace_id, 1)::int AS workspace_id,
-            kf.metadata,
-            COALESCE(kf.serp_crawl_enabled, TRUE) AS serp_crawl_enabled,
-            COALESCE(kf.velocity_tracking_enabled, TRUE) AS velocity_tracking_enabled
-          FROM tracked_keywords tk
-          JOIN keyword_folder_items kfi ON kfi.keyword_id = tk.id
-          JOIN keyword_folders kf ON kf.id = kfi.folder_id
-          WHERE LOWER(tk.keyword) = ANY(${targetKwList});
-        `;
-        const callerByKw = new Map();
-        const foreignCountByKw = new Map();
-        for (const row of (Array.isArray(linkedRows) ? linkedRows : [])) {
-          const key = String(row?.kw || '').trim().toLowerCase();
-          if (!key) continue;
-          const rowWsId = row?.workspace_id != null ? Number(row.workspace_id) : numericWid;
-          if (rowWsId !== numericWid) {
-            foreignCountByKw.set(key, (foreignCountByKw.get(key) || 0) + 1);
-            continue;
-          }
-          if (!callerByKw.has(key)) callerByKw.set(key, []);
-          const paused = isCampaignFolderMetadataPaused(normalizeFolderMetadata(row.metadata));
-          callerByKw.get(key).push({
-            paused,
-            serpCrawlEnabled: !paused && row.serp_crawl_enabled !== false && requestedSerpHarvest,
-            velocityTrackingEnabled: !paused && row.velocity_tracking_enabled !== false
-          });
-        }
-        const ownedTargets = targetKwList.filter((kw) => {
-          const entries = callerByKw.get(kw) || [];
-          const foreignCount = foreignCountByKw.get(kw) || 0;
-          return entries.length > 0 || (numericWid === DEFAULT_WORKSPACE_ID && foreignCount === 0);
-        });
-        if (ownedTargets.length === 0) {
-          return jsonResponse({
-            success: false,
-            error: 'NOT_FOUND',
-            message: 'Target keyword not found in current workspace.'
-          }, 404);
-        }
-        const hasAnyCrawlableTarget = ownedTargets.some((kw) => {
-          const entries = callerByKw.get(kw);
-          if (!entries || entries.length === 0) return true;
-          return entries.some((entry) => entry.serpCrawlEnabled || entry.velocityTrackingEnabled);
-        });
-        if (!hasAnyCrawlableTarget) {
-          return jsonResponse({
-            success: false,
-            error: 'FOLDER_CRAWLING_PAUSED',
-            message: 'Crawling is paused or fleet ingestion is blocked for all campaigns linked to the target keyword(s). Update Settings & Pruning to resume.'
-          }, 409);
-        }
-        resolvedSerpEnabled = ownedTargets.some((kw) => {
-          const entries = callerByKw.get(kw);
-          if (!entries || entries.length === 0) return requestedSerpHarvest;
-          return entries.some((entry) => entry.serpCrawlEnabled);
-        });
-      }
-    }
-
-    const maxPinsInput = primStr(body.max_pins).trim();
-    const maxSerpPinsInput = primStr(body.max_serp_pins).trim() || maxPinsInput;
-    const maxCatalogInspectInput = primStr(body.max_catalog_inspect).trim() || '0';
-    const enableSerpHarvestInput = resolvedSerpEnabled ? 'true' : 'false';
-
-    const dRes = await dispatchGitHubWorkflow(env, {
-      workflowFile: 'keyword-intelligence-velocity.yml',
-      allowPat: true,
-      timeoutMs: 8000,
-      inputs: {
-        target_keyword: targetKw,
-        folder_id: folderIdInput,
-        workspace_id: String(numericWid),
-        crawl_scope: crawlScopeInput,
-        max_pins: maxPinsInput,
-        max_serp_pins: maxSerpPinsInput,
-        max_catalog_inspect: maxCatalogInspectInput,
-        enable_serp_harvest: enableSerpHarvestInput
-      }
-    });
-    if (!dRes.ok) {
-      return jsonResponse({ success: false, error: dRes.missingToken ? 'GITHUB_TOKEN_MISSING' : dRes.error, message: dRes.error }, dRes.missingToken ? 503 : (dRes.status || 502));
-    }
-    return jsonResponse({ success: true, message: 'Workflow dispatched successfully' });
-  });
+  registerKeywordsDispatchWorkflowRoute(app);
 }

@@ -359,7 +359,7 @@ export async function promoteFolderNewbornInbox(sql, options = {}) {
   });
 
   invalidateFolderCache(fid, wid);
-  await invalidateEdgeCache(`ws:${wid}:newborn`, 'newborn', 'folders', 'pins', 'api:overview');
+  await invalidateEdgeCache(`ws:${wid}:newborn`, `ws:${wid}:folders`, `ws:${wid}:pins`, `ws:${wid}:api:overview`);
   await invalidateGlobalPulseCache(wid, fid).catch(() => {});
 
   return {
@@ -438,7 +438,7 @@ export async function discardFolderNewbornInbox(sql, options = {}) {
   });
 
   invalidateFolderCache(fid, wid);
-  await invalidateEdgeCache(`ws:${wid}:newborn`, 'newborn', 'folders', 'pins', 'api:overview');
+  await invalidateEdgeCache(`ws:${wid}:newborn`, `ws:${wid}:folders`, `ws:${wid}:pins`, `ws:${wid}:api:overview`);
   await invalidateGlobalPulseCache(wid, fid).catch(() => {});
 
   return {

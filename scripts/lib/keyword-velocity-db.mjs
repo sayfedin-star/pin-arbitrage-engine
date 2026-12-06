@@ -3,7 +3,7 @@
  *
  * Phase 1A SERP Orchestration Helpers & Top-N Inheritance:
  * - `classifyFatalSerpSqlError`, `stampPhase1ABarrierToken`
- * - `resolveKeywordMaxSerpTopN` (`COALESCE(kfi.serp_top_n, kf.serp_top_n, ws.default_serp_top_n, 20)`)
+ * - `resolveKeywordMaxSerpTopN` (`COALESCE(kfi.serp_top_n, kf.serp_top_n, ws.default_serp_top_n, 25)`)
  * - `syncKeywordTopNIntoCampaigns`, `resolveSerpCookieForKeyword`, `runPhase1ASerpHarvestForKeyword`
  */
 
@@ -33,33 +33,60 @@ export function classifyFatalSerpSqlError(err) {
 
 export async function stampPhase1ABarrierToken(sql, kid, token, leaseToken) {
   const barrierSql = sql?.noRetry || sql;
-  await withDbRetry(() => barrierSql`
-    UPDATE tracked_keywords
-    SET metadata = jsonb_set(COALESCE(metadata, '{}'::jsonb), '{phase1a_completed_token}', to_jsonb(${token}::text)),
-        updated_at = NOW(),
-        crawl_lease_token = CASE WHEN crawl_lease_token = ${leaseToken}::uuid THEN NULL ELSE crawl_lease_token END,
-        crawl_lease_until = CASE WHEN crawl_lease_token = ${leaseToken}::uuid THEN NULL ELSE crawl_lease_until END
-    WHERE id = ${kid};
-  `, { maxRetries: 2, baseDelayMs: 500, maxDelayMs: 2000 });
+  await withDbRetry(async () => {
+    await barrierSql`
+      UPDATE tracked_keywords
+      SET metadata = jsonb_set(COALESCE(metadata, '{}'::jsonb), '{phase1a_completed_token}', to_jsonb(${token}::text)),
+          updated_at = NOW()
+      WHERE id = ${kid};
+    `;
+    await barrierSql`
+      UPDATE workspace_keywords
+      SET crawl_lease_token = NULL,
+          crawl_lease_until = NULL,
+          updated_at = NOW()
+      WHERE keyword_id = ${kid}
+        AND crawl_lease_token = ${leaseToken}::uuid;
+    `;
+  }, { maxRetries: 2, baseDelayMs: 500, maxDelayMs: 2000 });
 }
 
 /**
  * Resolves dynamic Daily Pulse SERP fetch depth for a keyword via
- * `MAX(COALESCE(kfi.serp_top_n, kf.serp_top_n, ws.default_serp_top_n, 20))`
+ * `MAX(COALESCE(kfi.serp_top_n, kf.serp_top_n, ws.default_serp_top_n, 25))`
  * across all active SERP campaigns containing it, clamped strictly within `[5, 100]`.
  */
-export async function resolveKeywordMaxSerpTopN(targetSql, keywordId, { min = 5, max = 100 } = {}) {
+export async function resolveKeywordMaxSerpTopN(targetSql, keywordId, { min = 5, max = 100, workspaceId = null } = {}) {
   const kid = Number(keywordId);
   if (!targetSql || typeof targetSql !== 'function' || !kid) return null;
   const lo = Math.max(1, Number(min) || 5);
   const hi = Math.max(lo, Number(max) || 100);
+  const cleanWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : null;
   const rows = await targetSql`
-    SELECT MAX(COALESCE(kfi.serp_top_n, kf.serp_top_n, ws.default_serp_top_n, 20))::int AS max_top_n
-    FROM keyword_folder_items kfi
-    JOIN keyword_folders kf ON kf.id = kfi.folder_id
-    LEFT JOIN workspace_settings ws ON ws.workspace_id = COALESCE(kf.workspace_id, 1)
-    WHERE kfi.keyword_id = ${kid}
-      AND ${activeSerpCampaignFilterSql(targetSql, 'kf')};
+    SELECT MAX(top_n)::int AS max_top_n
+    FROM (
+      SELECT COALESCE(kfi.serp_top_n, kf.serp_top_n, ws.default_serp_top_n, 25)::int AS top_n
+      FROM keyword_folder_items kfi
+      JOIN keyword_folders kf ON kf.id = kfi.folder_id
+      LEFT JOIN workspace_settings ws ON ws.workspace_id = kf.workspace_id
+      WHERE kfi.keyword_id = ${kid}
+        AND kfi.is_active = TRUE
+        AND (${cleanWid}::int IS NULL OR kf.workspace_id = ${cleanWid})
+        AND ${activeSerpCampaignFilterSql(targetSql, 'kf')}
+      UNION ALL
+      SELECT COALESCE(ws_u.default_serp_top_n, 25)::int AS top_n
+      FROM workspace_keywords wk_u
+      LEFT JOIN workspace_settings ws_u ON ws_u.workspace_id = wk_u.workspace_id
+      WHERE wk_u.keyword_id = ${kid}
+        AND wk_u.is_active = TRUE
+        AND (${cleanWid}::int IS NULL OR wk_u.workspace_id = ${cleanWid})
+        AND NOT EXISTS (
+          SELECT 1 FROM keyword_folder_items kfi_u
+          JOIN keyword_folders kf_u ON kf_u.id = kfi_u.folder_id
+          WHERE kfi_u.keyword_id = wk_u.keyword_id
+            AND kf_u.workspace_id = wk_u.workspace_id
+        )
+    ) effective_quotas;
   `;
   const raw = rows?.[0]?.max_top_n;
   if (raw === null || raw === undefined || !Number.isFinite(Number(raw))) {
@@ -73,20 +100,23 @@ export async function resolveKeywordMaxSerpTopN(targetSql, keywordId, { min = 5,
  * campaign's inherited Top `serp_top_n` active SERP pins into `campaign_tracked_pins`
  * (`source_type = 'search'`).
  */
-async function syncKeywordTopNIntoCampaigns(targetSql, keywordId) {
+async function syncKeywordTopNIntoCampaigns(targetSql, keywordId, { workspaceId = null } = {}) {
   const kid = Number(keywordId);
   if (!targetSql || typeof targetSql !== 'function' || !kid) {
     return { campaigns: 0, synced: 0 };
   }
+  const cleanWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : null;
   const campaigns = await targetSql`
     SELECT
       kf.id AS folder_id,
-      COALESCE(kf.workspace_id, 1)::int AS workspace_id,
-      LEAST(100, GREATEST(5, COALESCE(kfi.serp_top_n, kf.serp_top_n, ws.default_serp_top_n, 20)))::int AS serp_top_n
+      kf.workspace_id::int AS workspace_id,
+      LEAST(100, GREATEST(5, COALESCE(kfi.serp_top_n, kf.serp_top_n, ws.default_serp_top_n, 25)))::int AS serp_top_n
     FROM keyword_folder_items kfi
     JOIN keyword_folders kf ON kf.id = kfi.folder_id
-    LEFT JOIN workspace_settings ws ON ws.workspace_id = COALESCE(kf.workspace_id, 1)
+    LEFT JOIN workspace_settings ws ON ws.workspace_id = kf.workspace_id
     WHERE kfi.keyword_id = ${kid}
+      AND kfi.is_active = TRUE
+      AND (${cleanWid}::int IS NULL OR kf.workspace_id = ${cleanWid})
       AND ${activeSerpCampaignFilterSql(targetSql, 'kf')}
     ORDER BY kf.id ASC;
   `;
@@ -101,8 +131,8 @@ async function syncKeywordTopNIntoCampaigns(targetSql, keywordId) {
   const kwTerm = kwMeta?.keyword ? String(kwMeta.keyword).trim() : null;
   for (const c of campaigns) {
     const fid = Number(c.folder_id);
-    const wid = Number(c.workspace_id) || 1;
-    const topN = Math.min(100, Math.max(5, Math.round(Number(c.serp_top_n || 20))));
+    const wid = Number(c.workspace_id);
+    const topN = Math.min(100, Math.max(5, Math.round(Number(c.serp_top_n || 25))));
     const inserted = await runInTx(targetSql, async (tx) => {
       if (typeof targetSql.begin === 'function') {
         await tx`SELECT pg_advisory_xact_lock(hashtext(${`sync_kw_topn_${fid}`}));`;
@@ -111,7 +141,8 @@ async function syncKeywordTopNIntoCampaigns(targetSql, keywordId) {
         WITH top_pins AS (
           SELECT ksp.pin_id, ksp.rank_position
           FROM keyword_serp_positions ksp
-          WHERE ksp.keyword_id = ${kid}
+          WHERE ksp.workspace_id = ${wid}
+            AND ksp.keyword_id = ${kid}
             AND ksp.is_displaced = FALSE
             AND ksp.rank_position IS NOT NULL
             AND ksp.rank_position >= 1
@@ -146,9 +177,12 @@ async function syncKeywordTopNIntoCampaigns(targetSql, keywordId) {
             SELECT 1
             FROM keyword_folder_items kfi
             JOIN keyword_serp_positions ksp
-              ON ksp.keyword_id = kfi.keyword_id
+              ON ksp.workspace_id = ${wid}
+             AND ksp.keyword_id = kfi.keyword_id
              AND ksp.pin_id = ctp.pin_id
             WHERE kfi.folder_id = ${fid}
+              AND kfi.workspace_id = ${wid}
+              AND kfi.is_active = TRUE
               AND ksp.is_displaced = FALSE
               AND ksp.rank_position IS NOT NULL
               AND ksp.rank_position >= 1
@@ -162,46 +196,82 @@ async function syncKeywordTopNIntoCampaigns(targetSql, keywordId) {
   return { campaigns: campaigns.length, synced: totalSynced };
 }
 
+async function resolveKeywordOwnerWorkspaces(targetSql, keywordId, { explicitFolderId = null, explicitWorkspaceId = null, activeOnly = false } = {}) {
+  const widExplicit = Number.isInteger(Number(explicitWorkspaceId)) && Number(explicitWorkspaceId) > 0
+    ? Number(explicitWorkspaceId)
+    : null;
+  if (widExplicit !== null) return [widExplicit];
+  if (!targetSql || typeof targetSql !== 'function') return [];
+
+  const fid = Number(explicitFolderId);
+  if (Number.isInteger(fid) && fid > 0) {
+    const rows = await targetSql`
+      SELECT workspace_id::int AS workspace_id
+      FROM keyword_folders
+      WHERE id = ${fid}
+      LIMIT 1;
+    `;
+    return (rows || []).map((r) => Number(r.workspace_id)).filter((n) => Number.isInteger(n) && n > 0);
+  }
+
+  const kid = Number(keywordId);
+  if (!Number.isInteger(kid) || kid <= 0) return [];
+  const rows = activeOnly
+    ? await targetSql`
+        SELECT DISTINCT ws_id::int AS workspace_id
+        FROM (
+          SELECT kf.workspace_id AS ws_id
+          FROM keyword_folder_items kfi
+          JOIN keyword_folders kf ON kf.id = kfi.folder_id
+          WHERE kfi.keyword_id = ${kid}
+            AND kfi.is_active = TRUE
+            AND ${activeSerpCampaignFilterSql(targetSql, 'kf')}
+          UNION
+          SELECT wk.workspace_id AS ws_id
+          FROM workspace_keywords wk
+          WHERE wk.keyword_id = ${kid}
+            AND wk.is_active = TRUE
+            AND NOT EXISTS (
+              SELECT 1 FROM keyword_folder_items kfi_u
+              WHERE kfi_u.workspace_id = wk.workspace_id
+                AND kfi_u.keyword_id = wk.keyword_id
+            )
+        ) owners
+        ORDER BY workspace_id ASC;
+      `
+    : await targetSql`
+        SELECT DISTINCT ws_id::int AS workspace_id
+        FROM (
+          SELECT kf.workspace_id AS ws_id
+          FROM keyword_folder_items kfi
+          JOIN keyword_folders kf ON kf.id = kfi.folder_id
+          WHERE kfi.keyword_id = ${kid}
+          UNION
+          SELECT wk.workspace_id AS ws_id
+          FROM workspace_keywords wk
+          WHERE wk.keyword_id = ${kid}
+        ) owners
+        ORDER BY workspace_id ASC;
+      `;
+  return (rows || []).map((r) => Number(r.workspace_id)).filter((n) => Number.isInteger(n) && n > 0);
+}
+
 /**
- * Resolves the Zone A cookie strictly per workspace for a keyword SERP harvest.
- * Keywords belonging ONLY to Workspace 2+ NEVER fall back to Workspace 1 / global `PINTEREST_COOKIE`.
+ * Resolves the Zone A cookie strictly per workspace from the encrypted cookie vault.
+ * Symmetric across ALL workspaces (`WS1 === WSN`) with zero global `PINTEREST_COOKIE` fallback.
  */
 export async function resolveSerpCookieForKeyword(
   targetSql,
   keywordId,
-  { defaultCookie = null, explicitFolderId = null, explicitWorkspaceId = null, cookieCache = null } = {}
+  { explicitFolderId = null, explicitWorkspaceId = null, cookieCache = null } = {}
 ) {
-  const kid = Number(keywordId);
-  const fid = Number(explicitFolderId);
-  const widExplicit = Number.isInteger(Number(explicitWorkspaceId)) && Number(explicitWorkspaceId) > 0
-    ? Number(explicitWorkspaceId)
-    : null;
   const cache = cookieCache instanceof Map ? cookieCache : new Map();
-
-  let workspaceIds = widExplicit !== null ? [widExplicit] : [];
-  if (workspaceIds.length === 0 && targetSql && typeof targetSql === 'function') {
-    if (Number.isInteger(fid) && fid > 0) {
-      const rows = await targetSql`
-        SELECT COALESCE(workspace_id, 1)::int AS workspace_id
-        FROM keyword_folders
-        WHERE id = ${fid}
-        LIMIT 1;
-      `;
-      workspaceIds = (rows || []).map((r) => Number(r.workspace_id)).filter((n) => Number.isInteger(n) && n > 0);
-    } else if (Number.isInteger(kid) && kid > 0) {
-      const rows = await targetSql`
-        SELECT DISTINCT COALESCE(kf.workspace_id, 1)::int AS workspace_id
-        FROM keyword_folder_items kfi
-        JOIN keyword_folders kf ON kf.id = kfi.folder_id
-        WHERE kfi.keyword_id = ${kid}
-        ORDER BY workspace_id ASC;
-      `;
-      workspaceIds = (rows || []).map((r) => Number(r.workspace_id)).filter((n) => Number.isInteger(n) && n > 0);
-    }
-  }
-
-  const isWs2PlusOnly = workspaceIds.length > 0 && !workspaceIds.includes(DEFAULT_WORKSPACE_ID);
-  const targetWorkspaceId = isWs2PlusOnly ? workspaceIds[0] : DEFAULT_WORKSPACE_ID;
+  const workspaceIds = await resolveKeywordOwnerWorkspaces(targetSql, keywordId, {
+    explicitFolderId,
+    explicitWorkspaceId,
+    activeOnly: false
+  });
+  const targetWorkspaceId = workspaceIds.length > 0 ? workspaceIds[0] : DEFAULT_WORKSPACE_ID;
 
   if (cache.has(targetWorkspaceId)) {
     return cache.get(targetWorkspaceId);
@@ -210,16 +280,14 @@ export async function resolveSerpCookieForKeyword(
   const resolved = (targetSql && typeof targetSql === 'function')
     ? await resolveActivePinterestCookie(targetSql, {
         workspaceId: targetWorkspaceId,
-        env: typeof process !== 'undefined' ? process.env : null,
-        runtimeCookie: isWs2PlusOnly ? '' : (defaultCookie || '')
-      }).catch(() => ({ rawCookie: '' }))
-    : { rawCookie: isWs2PlusOnly ? '' : (defaultCookie || '') };
+        env: typeof process !== 'undefined' ? process.env : null
+      })
+    : { rawCookie: '' };
   const finalCookie = String(resolved?.rawCookie || '').trim();
 
   const result = {
     cookie: finalCookie || '',
-    workspaceId: targetWorkspaceId,
-    disableGlobalCookieFallback: isWs2PlusOnly
+    workspaceId: targetWorkspaceId
   };
   cache.set(targetWorkspaceId, result);
   return result;
@@ -227,6 +295,7 @@ export async function resolveSerpCookieForKeyword(
 
 /**
  * Shared Phase 1A SERP harvest + Top-N campaign sync executor across Modes A, B, and C.
+ * Always propagates explicit `workspaceId` & `folderId` and harvests every owning workspace in global mode.
  */
 export async function runPhase1ASerpHarvestForKeyword(
   targetSql,
@@ -242,38 +311,73 @@ export async function runPhase1ASerpHarvestForKeyword(
     resolveWorkspaceCookie = false
   } = {}
 ) {
-  const dynamicMaxTopN = explicitMaxSerpPins === null
-    ? await resolveKeywordMaxSerpTopN(targetSql, keywordId, { min: 5, max: 100 }).catch(() => null)
-    : null;
-  const resolvedSerpQuota = explicitMaxSerpPins !== null ? explicitMaxSerpPins : dynamicMaxTopN;
-  const cookieResolution = resolveWorkspaceCookie
-    ? await resolveSerpCookieForKeyword(targetSql, keywordId, {
-        defaultCookie: cookie,
-        explicitFolderId,
-        explicitWorkspaceId,
-        cookieCache
-      })
-    : { cookie, disableGlobalCookieFallback: false };
-  const crawlRes = await crawlFn(targetSql, keywordId, {
-    cookie: cookieResolution.cookie,
-    ...(cookieResolution.disableGlobalCookieFallback ? { disableGlobalCookieFallback: true } : {}),
-    ...(resolvedSerpQuota !== null ? { max_serp_pins: resolvedSerpQuota } : {}),
-    skip_top_enrich: true,
-    force: true,
-    ...(leaseToken ? { lease_token: leaseToken } : {})
+  const fid = Number.isInteger(Number(explicitFolderId)) && Number(explicitFolderId) > 0 ? Number(explicitFolderId) : null;
+  let ownerWorkspaces = await resolveKeywordOwnerWorkspaces(targetSql, keywordId, {
+    explicitFolderId: fid,
+    explicitWorkspaceId,
+    activeOnly: true
   });
-  let syncRes = { campaigns: 0, synced: 0 };
-  let syncWarning = null;
-  try {
-    syncRes = await syncKeywordTopNIntoCampaigns(targetSql, keywordId);
-  } catch (syncErr) {
-    syncWarning = syncErr?.message || String(syncErr);
+  if (ownerWorkspaces.length === 0) {
+    ownerWorkspaces = await resolveKeywordOwnerWorkspaces(targetSql, keywordId, {
+      explicitFolderId: fid,
+      explicitWorkspaceId,
+      activeOnly: false
+    });
   }
+  if (ownerWorkspaces.length === 0) ownerWorkspaces = [DEFAULT_WORKSPACE_ID];
+
+  const workspaceResults = [];
+  let totalCampaigns = 0;
+  let totalSynced = 0;
+  let firstSyncWarning = null;
+  let lastDynamicMaxTopN = null;
+  let lastResolvedSerpQuota = explicitMaxSerpPins;
+
+  for (const wid of ownerWorkspaces) {
+    const dynamicMaxTopN = explicitMaxSerpPins === null
+      ? await resolveKeywordMaxSerpTopN(targetSql, keywordId, { min: 5, max: 100, workspaceId: wid })
+      : null;
+    const resolvedSerpQuota = explicitMaxSerpPins !== null ? explicitMaxSerpPins : dynamicMaxTopN;
+    lastDynamicMaxTopN = dynamicMaxTopN;
+    lastResolvedSerpQuota = resolvedSerpQuota;
+
+    const cookieResolution = (resolveWorkspaceCookie || cookie === null || cookie === undefined)
+      ? await resolveSerpCookieForKeyword(targetSql, keywordId, {
+          explicitFolderId: fid,
+          explicitWorkspaceId: wid,
+          cookieCache
+        })
+      : { cookie: String(cookie).trim(), workspaceId: wid };
+
+    const crawlRes = await crawlFn(targetSql, keywordId, {
+      cookie: cookieResolution.cookie,
+      workspaceId: wid,
+      ...(fid !== null ? { folderId: fid } : {}),
+      ...(resolvedSerpQuota !== null ? { max_serp_pins: resolvedSerpQuota } : {}),
+      skip_top_enrich: true,
+      force: true,
+      ...(leaseToken ? { lease_token: leaseToken } : {})
+    });
+
+    let syncRes = { campaigns: 0, synced: 0 };
+    let syncWarning = null;
+    try {
+      syncRes = await syncKeywordTopNIntoCampaigns(targetSql, keywordId, { workspaceId: wid });
+      totalCampaigns += Number(syncRes?.campaigns || 0);
+      totalSynced += Number(syncRes?.synced || 0);
+    } catch (syncErr) {
+      syncWarning = syncErr?.message || String(syncErr);
+      if (!firstSyncWarning) firstSyncWarning = syncWarning;
+    }
+    workspaceResults.push({ workspaceId: wid, crawlRes, dynamicMaxTopN, resolvedSerpQuota, syncRes, syncWarning });
+  }
+
   return {
-    crawlRes,
-    dynamicMaxTopN,
-    resolvedSerpQuota,
-    syncRes,
-    syncWarning
+    crawlRes: workspaceResults[0]?.crawlRes || null,
+    workspaceResults,
+    dynamicMaxTopN: lastDynamicMaxTopN,
+    resolvedSerpQuota: lastResolvedSerpQuota,
+    syncRes: { campaigns: totalCampaigns, synced: totalSynced },
+    syncWarning: firstSyncWarning
   };
 }

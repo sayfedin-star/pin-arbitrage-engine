@@ -10,7 +10,8 @@ import {
   redactSecrets,
   jsonResponse,
   methodNotAllowedResponse,
-  invalidateEdgeCache
+  invalidateEdgeCache,
+  invalidateWorkspaceEdgeCache
 } from '../http/security-and-response.mjs';
 import { invalidateFolderCache, invalidateGlobalPulseCache } from '../lib/cache-registry.mjs';
 import { CANONICAL_FINGERPRINT } from '../core/pinterest/client.mjs';
@@ -18,6 +19,7 @@ import { formatAuthSessionCookie } from '../modules/newborn/cookie-router.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
   VALID_WATCHLIST_SWEEP_INTERVALS,
+  VALID_NEWBORN_CADENCE_DAYS,
   parsePositiveWorkspaceId,
   buildWorkspaceCookieHeader,
   buildRelatedPinsStatus,
@@ -194,6 +196,7 @@ export async function workspacesRoutesPlugin(app) {
       watchlist_sweep_interval_days: sweepIntervalDays,
       related_pins_status: relatedPinsStatus,
       valid_watchlist_sweep_intervals: VALID_WATCHLIST_SWEEP_INTERVALS,
+      valid_newborn_cadence_days: VALID_NEWBORN_CADENCE_DAYS,
       settings
     }, 200, -1);
   });
@@ -218,13 +221,14 @@ export async function workspacesRoutesPlugin(app) {
         related_pins_status: relatedPinsStatus
       }
       : rawSaved;
-    await invalidateEdgeCache(`ws:${workspaceId}:`);
+    await invalidateWorkspaceEdgeCache(workspaceId);
     return jsonResponse({
       success: true,
       workspace_id: workspaceId,
       watchlist_sweep_interval_days: sweepIntervalDays,
       related_pins_status: relatedPinsStatus,
       valid_watchlist_sweep_intervals: VALID_WATCHLIST_SWEEP_INTERVALS,
+      valid_newborn_cadence_days: VALID_NEWBORN_CADENCE_DAYS,
       settings
     }, 200, -1);
   }
@@ -232,10 +236,9 @@ export async function workspacesRoutesPlugin(app) {
   app.patch('/api/workspaces/settings', handleSettingsWrite);
   app.post('/api/workspaces/settings', handleSettingsWrite);
 
-  // 4A. GET /api/workspaces/cookie
+  // 4A. GET /api/workspaces/cookie (100% symmetric across WS1 and WSN; zero env fallback)
   app.get('/api/workspaces/cookie', async (request, reply) => {
     const { sql, workspaceId, env } = request.paeApi;
-    const isDefaultWorkspace = Number(workspaceId) === DEFAULT_WORKSPACE_ID;
     reply.header('Cache-Control', 'private, no-store, no-cache, must-revalidate');
     const wsStatus = await getWorkspaceCookieStatus(sql, workspaceId);
     const wsResolved = await resolveWorkspaceRawCookie(sql, workspaceId, { env });
@@ -255,27 +258,7 @@ export async function workspacesRoutesPlugin(app) {
         zone_routing_mode: 'misconfigured_cookie_vault'
       }, 200, -1);
     }
-    let hasCookie = Boolean(wsStatus?.has_cookie);
-    if (!hasCookie && isDefaultWorkspace) {
-      const resolved = await resolveActivePinterestCookie(sql, { workspaceId, env });
-      if (resolved?.decryptFailed) {
-        return jsonResponse({
-          success: true,
-          workspace_id: workspaceId,
-          has_cookie: false,
-          is_configured: false,
-          misconfigured: true,
-          status: 'misconfigured',
-          cookie_health: 'decrypt_failed',
-          cookie_checked_at: wsStatus?.cookie_checked_at || null,
-          cookie_last_error: resolved.errorCode || wsStatus?.cookie_last_error || 'SECRET_DECRYPT_FAILED',
-          error_code: resolved.errorCode || 'SECRET_DECRYPT_FAILED',
-          preview: '',
-          zone_routing_mode: 'misconfigured_cookie_vault'
-        }, 200, -1);
-      }
-      hasCookie = Boolean(resolved?.hasCookie);
-    }
+    const hasCookie = Boolean(wsStatus?.has_cookie);
     const cookieHealth = hasCookie
       ? (wsStatus?.cookie_health && wsStatus.cookie_health !== 'missing' ? wsStatus.cookie_health : 'untested')
       : 'missing';
@@ -298,7 +281,6 @@ export async function workspacesRoutesPlugin(app) {
   // 4B. POST / PUT /api/workspaces/cookie
   async function handleSaveCookie(request, reply) {
     const { sql, workspaceId, env } = request.paeApi;
-    const isDefaultWorkspace = Number(workspaceId) === DEFAULT_WORKSPACE_ID;
     reply.header('Cache-Control', 'private, no-store, no-cache, must-revalidate');
     try {
       const body = await request.json().catch(() => ({}));
@@ -307,10 +289,7 @@ export async function workspacesRoutesPlugin(app) {
       const rawCookie = String(rawCookieVal ?? '').trim();
       const wsStatus = await saveWorkspaceCookie(sql, workspaceId, rawCookie, { env });
       const hasCookie = Boolean(wsStatus?.has_cookie);
-      await Promise.all([
-        `ws:${workspaceId}:`, 'settings', 'workspaces', 'keywords', 'creators',
-        ...(isDefaultWorkspace ? ['newborn'] : [])
-      ].map((scope) => Promise.resolve(invalidateEdgeCache(scope)).catch(() => {})));
+      await invalidateWorkspaceEdgeCache(workspaceId).catch(() => {});
       return jsonResponse({
         success: true,
         workspace_id: workspaceId,
@@ -332,13 +311,9 @@ export async function workspacesRoutesPlugin(app) {
   // 4C. DELETE /api/workspaces/cookie
   app.delete('/api/workspaces/cookie', async (request, reply) => {
     const { sql, workspaceId } = request.paeApi;
-    const isDefaultWorkspace = Number(workspaceId) === DEFAULT_WORKSPACE_ID;
     reply.header('Cache-Control', 'private, no-store, no-cache, must-revalidate');
     const wsStatus = await clearWorkspaceCookie(sql, workspaceId);
-    await Promise.all([
-      `ws:${workspaceId}:`, 'settings', 'workspaces', 'keywords', 'creators',
-      ...(isDefaultWorkspace ? ['newborn'] : [])
-    ].map((scope) => Promise.resolve(invalidateEdgeCache(scope)).catch(() => {})));
+    await invalidateWorkspaceEdgeCache(workspaceId).catch(() => {});
     return jsonResponse({
       success: true,
       workspace_id: workspaceId,
@@ -412,12 +387,13 @@ export async function workspacesRoutesPlugin(app) {
     return jsonResponse({
       success: true,
       workspace_id: workspaceId,
-      has_cookie: cookieHealth === 'valid',
-      is_configured: cookieHealth === 'valid',
+      has_cookie: true,
+      is_configured: true,
+      is_valid: isValid,
       cookie_health: cookieHealth,
       cookie_checked_at: checkedAt,
       cookie_last_error: cookieLastError,
-      zone_routing_mode: cookieHealth === 'valid' ? 'two_zone_auth_plus_zero_cookie' : 'guest_zero_cookie_fallback'
+      zone_routing_mode: isValid ? 'two_zone_auth_plus_zero_cookie' : 'guest_zero_cookie_fallback'
     }, 200, -1);
   });
 

@@ -6,20 +6,20 @@
  */
 
 import { buildRichPinMetadataPayload, isSyntheticGarbageTitle, sanitizeVisualAnnotations } from '../../domain/pin-intelligence.mjs';
-import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
+import { decodeHtmlEntities, toSafePrimitiveString, extractImageSignature, deriveIsLinkless, isOrganicLinklessDomain } from '../../domain/normalizers.mjs';
 
 const maxMetric = (cur, inc) => (cur != null ? Math.max(Number(cur), inc) : inc);
 const primNum = (v) => ((typeof v === 'number' || typeof v === 'string') && v !== '' && Number.isFinite(Number(v)) ? Number(v) : null);
 const NON_NEG_GAINS = new Set(['delta_saves_24h', 'delta_repins_24h']);
 const GAIN_COLS = ['delta_saves_24h', 'delta_repins_24h', 'gains_5d', 'gains_7d', 'gains_10d', 'gains_15d'];
 const UMP_TEXT_COLS = ['seo_noindex_reason', 'canonical_pin_id', 'root_pin_id', 'board_url', 'board_order_modified_at', 'pinner_username', 'origin_creator_username'];
-const UMP_BOOL_COLS = ['is_linkless', 'is_carousel', 'has_ai_disclosure'];
+const UMP_BOOL_COLS = ['is_carousel', 'has_ai_disclosure'];
 
 export function mergeDuplicateMasterRow(existing, p, ctx, h) {
   const { pid, destUrl, cleanDomain, domainRaw, cleanAccount, boardId, boardName, boardSlug } = ctx;
   const richMeta = buildRichPinMetadataPayload(p, existing.metadata || {});
   const createdAtIso = h.safeParseIsoTimestamp(p.created_at_pinterest || p.created_at) || existing.created_at_pinterest;
-  const canon = h.extractCanonicalUmpFields(p, richMeta, { pinId: pid, createdAtIso, existingIsRepin: existing.is_repin });
+  const canon = h.extractCanonicalUmpFields(p, richMeta, { pinId: pid, createdAtIso, existingIsRepin: existing.is_repin, destUrl, cleanDomain });
   const effSaves = p.has_explicit_saves !== undefined ? p.has_explicit_saves : (p.is_hydrated === false ? false : undefined);
   const effRepins = p.has_explicit_repins !== undefined ? p.has_explicit_repins : (p.is_hydrated === false ? false : undefined);
   const incomingSaves = h.parseStrictNonNegMetric(p.save_count ?? p.saves, effSaves);
@@ -58,16 +58,20 @@ export function mergeDuplicateMasterRow(existing, p, ctx, h) {
   const incAlt = decodeHtmlEntities(toSafePrimitiveString(p.alt_text)).trim();
   if (!existing.alt_text && incAlt) existing.alt_text = incAlt;
   const incImage = toSafePrimitiveString(p.image_url || p.imageUrl).trim();
-  for (const [k, v] of [['image_url', incImage], ['destination_url', destUrl], ['domain', cleanDomain || domainRaw], ['clean_domain', cleanDomain], ['board_id', boardId], ['board_name', boardName], ['board_slug', boardSlug]]) {
+  for (const [k, v] of [['image_url', incImage], ['destination_url', destUrl], ['board_id', boardId], ['board_name', boardName], ['board_slug', boardSlug]]) {
     if (!existing[k] && v) existing[k] = v;
   }
+  const safeCleanDomain = cleanDomain && !isOrganicLinklessDomain(cleanDomain) ? cleanDomain : null;
+  const safeDomain = safeCleanDomain || (domainRaw && !isOrganicLinklessDomain(domainRaw) ? domainRaw : null);
+  if ((!existing.clean_domain || isOrganicLinklessDomain(existing.clean_domain)) && safeCleanDomain) existing.clean_domain = safeCleanDomain;
+  if ((!existing.domain || isOrganicLinklessDomain(existing.domain)) && safeDomain) existing.domain = safeDomain;
   if (!existing.creator_username && (p.creator_username || p.account_username || cleanAccount)) existing.creator_username = h.cleanHandle(p.creator_username || p.account_username || cleanAccount);
   const incColor = toSafePrimitiveString(p.dominant_color || p.dominantColor).trim();
   if ((!existing.dominant_color || existing.dominant_color === '#888888') && incColor) existing.dominant_color = incColor;
   const incAnns = h.extractVisualAnnotations(p);
   if (incAnns.length > 0) existing.visual_annotations = sanitizeVisualAnnotations([...(Array.isArray(existing.visual_annotations) ? existing.visual_annotations : []), ...incAnns], { maxItems: 15 });
   if (!existing.created_at_pinterest && (p.created_at_pinterest || p.created_at)) existing.created_at_pinterest = h.safeParseIsoTimestamp(p.created_at_pinterest || p.created_at);
-  const incSig = toSafePrimitiveString(richMeta.image_signature).trim();
+  const incSig = extractImageSignature(p, incImage) || extractImageSignature(richMeta);
   if (!existing.image_signature && incSig) existing.image_signature = incSig;
 
   existing.is_repin = Boolean(existing.is_repin || canon.is_repin);
@@ -76,6 +80,10 @@ export function mergeDuplicateMasterRow(existing, p, ctx, h) {
     ? Boolean((existing.root_age_verified && existing.root_pin_id && existing.root_pin_id !== pid) || canon.root_age_verified)
     : Boolean(existing.root_age_verified || canon.root_age_verified);
   for (const boolCol of UMP_BOOL_COLS) existing[boolCol] = Boolean(existing[boolCol] || canon[boolCol]);
+  existing.is_linkless = deriveIsLinkless({
+    domain: existing.clean_domain || existing.domain,
+    destination_url: existing.destination_url
+  });
   if ((!existing.upload_provenance || existing.upload_provenance === 'UNKNOWN') && canon.upload_provenance && canon.upload_provenance !== 'UNKNOWN') existing.upload_provenance = canon.upload_provenance;
   for (const textCol of UMP_TEXT_COLS) if (!existing[textCol] && canon[textCol]) existing[textCol] = canon[textCol];
   const incomingMethod = toSafePrimitiveString(p.creation_method || p.method).trim();
@@ -88,15 +96,27 @@ export function mergeDuplicateMasterRow(existing, p, ctx, h) {
   existing.metadata = richMeta;
 }
 
-export function mergeSerpPositionRow(serpPositionDedupMap, p, { pid, kwId }) {
+export function mergeSerpPositionRow(serpPositionDedupMap, p, { pid, kwId, wid }) {
+  const workspaceId = Number.isInteger(Number(wid)) && Number(wid) > 0 ? Number(wid) : null;
+  if (!workspaceId) return;
   const rankNum = primNum(p.rank_position);
+  const guestRankNum = primNum(p.guest_rank_position);
   const lastKnownNum = primNum(p.last_known_rank);
+  const lastKnownGuestNum = primNum(p.last_known_guest_rank);
   const incomingRank = rankNum !== null && rankNum >= 1 ? Math.round(rankNum) : null;
+  const incomingGuestRank = guestRankNum !== null && guestRankNum >= 1 ? Math.round(guestRankNum) : null;
   const incomingLastKnown = lastKnownNum !== null && lastKnownNum >= 1 ? Math.round(lastKnownNum) : null;
-  const incomingDisplaced = Boolean(p.is_displaced);
-  if (!(kwId && kwId > 0 && (incomingRank !== null || incomingLastKnown !== null || incomingDisplaced))) return;
+  const incomingLastKnownGuest = lastKnownGuestNum !== null && lastKnownGuestNum >= 1 ? Math.round(lastKnownGuestNum) : null;
+  const rawDisplaced = Boolean(p.is_displaced);
+  const effRank = rawDisplaced ? null : incomingRank;
+  const effGuestRank = rawDisplaced ? null : incomingGuestRank;
+  const effLastKnown = incomingLastKnown ?? (rawDisplaced ? incomingRank : effRank);
+  const effLastKnownGuest = incomingLastKnownGuest ?? (rawDisplaced ? incomingGuestRank : effGuestRank);
+  const hasHistory = effRank !== null || effLastKnown !== null || effGuestRank !== null || effLastKnownGuest !== null;
+  if (!(kwId && kwId > 0 && hasHistory)) return;
+  const effDisplaced = effRank === null && effGuestRank === null;
 
-  const serpKey = `${kwId}:${pid}`;
+  const serpKey = `${workspaceId}:${kwId}:${pid}`;
   const existingSerp = serpPositionDedupMap.get(serpKey);
   const serpIsCached = Boolean(p.from_hydration_cache === true || p.scrape_failed === true || p.fromCache === true);
   const serpWasLive = p.was_live_scraped !== undefined ? Boolean(p.was_live_scraped) : !serpIsCached;
@@ -104,22 +124,34 @@ export function mergeSerpPositionRow(serpPositionDedupMap, p, { pid, kwId }) {
   const vacuumScoreNum = primNum(p.vacuum_opportunity_score);
   if (!existingSerp) {
     serpPositionDedupMap.set(serpKey, {
-      pin_id: pid, keyword_id: kwId, rank_position: incomingRank, is_displaced: incomingDisplaced,
-      last_known_rank: incomingLastKnown, catalog_rank: catalogRankNum !== null ? catalogRankNum : incomingRank,
+      workspace_id: workspaceId,
+      pin_id: pid,
+      keyword_id: kwId,
+      rank_position: effRank,
+      guest_rank_position: effGuestRank,
+      is_displaced: effDisplaced,
+      last_known_rank: effLastKnown,
+      last_known_guest_rank: effLastKnownGuest,
+      catalog_rank: catalogRankNum !== null ? catalogRankNum : effRank,
       vacuum_opportunity_score: vacuumScoreNum,
-      was_live_scraped: serpWasLive, is_cached_carryover: serpIsCached && !serpWasLive
+      was_live_scraped: serpWasLive,
+      is_cached_carryover: serpIsCached && !serpWasLive
     });
     return;
   }
   existingSerp.was_live_scraped = Boolean(existingSerp.was_live_scraped || serpWasLive);
   existingSerp.is_cached_carryover = Boolean(existingSerp.is_cached_carryover && serpIsCached && !existingSerp.was_live_scraped);
-  if (incomingRank != null && (existingSerp.rank_position == null || incomingRank < existingSerp.rank_position)) {
-    existingSerp.rank_position = incomingRank;
+  if (effRank !== null && (existingSerp.rank_position === null || effRank < existingSerp.rank_position)) {
+    existingSerp.rank_position = effRank;
     if (catalogRankNum !== null) existingSerp.catalog_rank = catalogRankNum;
-    if (p.is_displaced != null) existingSerp.is_displaced = incomingDisplaced;
-    if (incomingLastKnown != null) existingSerp.last_known_rank = incomingLastKnown;
-    if (vacuumScoreNum !== null) existingSerp.vacuum_opportunity_score = vacuumScoreNum;
   }
+  if (effGuestRank !== null && (existingSerp.guest_rank_position === null || effGuestRank < existingSerp.guest_rank_position)) {
+    existingSerp.guest_rank_position = effGuestRank;
+  }
+  if (effLastKnown !== null && existingSerp.last_known_rank === null) existingSerp.last_known_rank = effLastKnown;
+  if (effLastKnownGuest !== null && existingSerp.last_known_guest_rank === null) existingSerp.last_known_guest_rank = effLastKnownGuest;
+  if (vacuumScoreNum !== null) existingSerp.vacuum_opportunity_score = vacuumScoreNum;
+  existingSerp.is_displaced = existingSerp.rank_position === null && existingSerp.guest_rank_position === null;
 }
 
 export function mergeCompetitorBoardRow(competitorBoardDedupMap, p, { pid, competitorId, boardId }) {

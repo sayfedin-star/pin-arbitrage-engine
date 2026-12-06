@@ -158,14 +158,14 @@ async function resolveAssignedAccountIds(dbSql, cfg) {
       WITH ordered_creators AS (
         SELECT cp.id, (ROW_NUMBER() OVER (ORDER BY cp.last_synced_at ASC NULLS FIRST, cp.id ASC) - 1) AS row_idx
         FROM competitor_profiles cp
-        WHERE cp.is_active = TRUE
-          AND EXISTS (
+        WHERE EXISTS (
             SELECT 1
             FROM folder_competitor_items fci
             JOIN keyword_folders kf ON kf.id = fci.folder_id
             WHERE fci.competitor_id = cp.id
               AND fci.folder_id = ${cfg.folderIdInput}
-              AND (${cfg.workspaceIdInput}::int IS NULL OR COALESCE(kf.workspace_id, 1) = ${cfg.workspaceIdInput})
+              AND fci.is_active = TRUE
+              AND (${cfg.workspaceIdInput}::int IS NULL OR kf.workspace_id = ${cfg.workspaceIdInput})
               AND ${activeCreatorFolderFilterSql(dbSql, 'kf')}
           )
       )
@@ -175,66 +175,45 @@ async function resolveAssignedAccountIds(dbSql, cfg) {
     return folderRows.map((r) => Number(r.id)).filter((id) => Number.isInteger(id) && id > 0);
   }
 
-  const rows = cfg.workspaceIdInput !== null
-    ? await dbSql`
-        WITH ordered_creators AS (
-          SELECT cp.id, (ROW_NUMBER() OVER (ORDER BY cp.last_synced_at ASC NULLS FIRST, cp.id ASC) - 1) AS row_idx
-          FROM competitor_profiles cp
-          WHERE cp.is_active = TRUE
-            AND (
-              EXISTS (
-                SELECT 1 FROM workspace_watchlist ww
-                WHERE ww.entity_type = 'creator'
-                  AND COALESCE(ww.workspace_id, 1) = ${cfg.workspaceIdInput}
-                  AND ww.is_paused = FALSE
-                  AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(LTRIM(BTRIM(cp.username), '@'))
+  const rows = await dbSql`
+    WITH ordered_creators AS (
+      SELECT cp.id, (ROW_NUMBER() OVER (ORDER BY cp.last_synced_at ASC NULLS FIRST, cp.id ASC) - 1) AS row_idx
+      FROM competitor_profiles cp
+      WHERE (
+          EXISTS (
+            SELECT 1 FROM workspace_watchlist ww
+            WHERE ww.entity_type = 'creator'
+              AND (${cfg.workspaceIdInput}::int IS NULL OR ww.workspace_id = ${cfg.workspaceIdInput})
+              AND ww.is_paused = FALSE
+              AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(LTRIM(BTRIM(cp.username), '@'))
+          )
+          OR EXISTS (
+            SELECT 1
+            FROM folder_competitor_items fci
+            JOIN keyword_folders kf ON kf.id = fci.folder_id AND kf.workspace_id = fci.workspace_id
+            WHERE fci.competitor_id = cp.id
+              AND fci.is_active = TRUE
+              AND (${cfg.workspaceIdInput}::int IS NULL OR kf.workspace_id = ${cfg.workspaceIdInput})
+              AND ${activeCreatorFolderFilterSql(dbSql, 'kf')}
+          )
+          OR EXISTS (
+            SELECT 1 FROM workspace_creator_tracked_pins wctp
+            WHERE (${cfg.workspaceIdInput}::int IS NULL OR wctp.workspace_id = ${cfg.workspaceIdInput})
+              AND wctp.competitor_id = cp.id
+              AND wctp.is_active = TRUE
+              AND NOT EXISTS (
+                SELECT 1 FROM workspace_watchlist ww_p
+                WHERE ww_p.workspace_id = wctp.workspace_id
+                  AND ww_p.entity_type = 'creator'
+                  AND LOWER(LTRIM(BTRIM(ww_p.entity_key), '@')) = LOWER(LTRIM(BTRIM(cp.username), '@'))
+                  AND ww_p.is_paused = TRUE
               )
-              OR EXISTS (
-                SELECT 1
-                FROM folder_competitor_items fci
-                JOIN keyword_folders kf ON kf.id = fci.folder_id
-                WHERE fci.competitor_id = cp.id
-                  AND COALESCE(kf.workspace_id, 1) = ${cfg.workspaceIdInput}
-                  AND ${activeCreatorFolderFilterSql(dbSql, 'kf')}
-              )
-            )
+          )
         )
-        SELECT id FROM ordered_creators
-        WHERE MOD(row_idx, ${cfg.workerTotal}) = ${cfg.workerIndex};
-      `
-    : await dbSql`
-        WITH ordered_creators AS (
-          SELECT cp.id, (ROW_NUMBER() OVER (ORDER BY cp.last_synced_at ASC NULLS FIRST, cp.id ASC) - 1) AS row_idx
-          FROM competitor_profiles cp
-          WHERE cp.is_active = TRUE
-            AND (
-              EXISTS (
-                SELECT 1 FROM workspace_watchlist ww
-                WHERE ww.entity_type = 'creator'
-                  AND ww.is_paused = FALSE
-                  AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(LTRIM(BTRIM(cp.username), '@'))
-              )
-              OR (
-                NOT EXISTS (SELECT 1 FROM folder_competitor_items fci WHERE fci.competitor_id = cp.id)
-                AND NOT EXISTS (
-                  SELECT 1 FROM workspace_watchlist ww
-                  WHERE ww.entity_type = 'creator'
-                    AND ww.is_paused = TRUE
-                    AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(LTRIM(BTRIM(cp.username), '@'))
-                )
-              )
-              OR EXISTS (
-                SELECT 1
-                FROM folder_competitor_items fci
-                JOIN keyword_folders kf ON kf.id = fci.folder_id
-                WHERE fci.competitor_id = cp.id
-                  AND ${activeCreatorFolderFilterSql(dbSql, 'kf')}
-              )
-            )
-        )
-        SELECT id FROM ordered_creators
-        WHERE MOD(row_idx, ${cfg.workerTotal}) = ${cfg.workerIndex};
-      `;
+    )
+    SELECT id FROM ordered_creators
+    WHERE MOD(row_idx, ${cfg.workerTotal}) = ${cfg.workerIndex};
+  `;
 
   return rows.map((r) => Number(r.id)).filter((id) => Number.isInteger(id) && id > 0);
 }
@@ -270,8 +249,7 @@ async function run({ sql: dbSql, signal = null, env = process.env } = {}) {
   if (myAccountIds.length > 0) {
     myAccounts = await dbSql`
       SELECT id, username, display_name, avatar_url, monthly_reach, profile_views,
-             total_pins, total_boards, follower_count, tracking_mode, custom_label,
-             source_folder_id, metadata
+             total_pins, total_boards, follower_count, metadata
       FROM competitor_profiles
       WHERE id = ANY(${myAccountIds}::int[])
       ORDER BY last_synced_at ASC NULLS FIRST, id ASC;

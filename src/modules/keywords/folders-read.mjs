@@ -14,7 +14,7 @@ import { normalizePinGraphRulesObject } from './folders-crud-helpers.mjs';
 
 export function formatFolderRow(r, wid) {
   const rawTopN = r.serp_top_n !== undefined && r.serp_top_n !== null ? Number(r.serp_top_n) : null;
-  const effectiveTopN = Number(r.effective_serp_top_n ?? rawTopN ?? 20);
+  const effectiveTopN = Number(r.effective_serp_top_n ?? rawTopN ?? 25);
   const rawPreview = Array.isArray(r.keywords_preview)
     ? r.keywords_preview.map((k) => (k && typeof k === 'object'
       ? { ...k, keyword: k.keyword != null ? decodeHtmlEntities(String(k.keyword)) : k.keyword }
@@ -47,7 +47,7 @@ export async function listFoldersLite(sql, { projectId = 'default', workspaceId 
     SELECT
       f.id, f.name, f.description, f.color, f.icon, f.project_id, f.workspace_id,
       f.serp_top_n,
-      COALESCE(f.serp_top_n, ws.default_serp_top_n, 20)::int AS effective_serp_top_n,
+      COALESCE(f.serp_top_n, ws.default_serp_top_n, 25)::int AS effective_serp_top_n,
       COALESCE(f.serp_crawl_enabled, TRUE) AS serp_crawl_enabled,
       COALESCE(f.newborn_crawl_enabled, TRUE) AS newborn_crawl_enabled,
       COALESCE(f.velocity_tracking_enabled, TRUE) AS velocity_tracking_enabled,
@@ -107,7 +107,7 @@ export async function listFolders(sql, { projectId = 'default', workspaceId = DE
         COALESCE(ump.clean_domain, '') AS clean_domain,
         LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) AS clean_username
       FROM keyword_folder_items kfi
-      JOIN keyword_serp_positions ksp ON ksp.keyword_id = kfi.keyword_id
+      JOIN keyword_serp_positions ksp ON ksp.workspace_id = ${wid} AND ksp.keyword_id = kfi.keyword_id
       JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
       WHERE ((ksp.is_displaced = FALSE AND ksp.rank_position IS NOT NULL AND ksp.rank_position >= 1) OR ksp.is_displaced = TRUE)
         AND NOT EXISTS (
@@ -179,7 +179,7 @@ export async function listFolders(sql, { projectId = 'default', workspaceId = DE
     SELECT
       f.id, f.name, f.description, f.color, f.icon, f.project_id, f.workspace_id,
       f.serp_top_n,
-      COALESCE(f.serp_top_n, ws.default_serp_top_n, 20)::int AS effective_serp_top_n,
+      COALESCE(f.serp_top_n, ws.default_serp_top_n, 25)::int AS effective_serp_top_n,
       COALESCE(f.serp_crawl_enabled, TRUE) AS serp_crawl_enabled,
       COALESCE(f.newborn_crawl_enabled, TRUE) AS newborn_crawl_enabled,
       COALESCE(f.velocity_tracking_enabled, TRUE) AS velocity_tracking_enabled,
@@ -268,7 +268,7 @@ export async function getFolder(sql, folderId, { workspaceId = DEFAULT_WORKSPACE
         COALESCE(ump.clean_domain, '') AS clean_domain,
         LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) AS clean_username
       FROM keyword_folder_items kfi
-      JOIN keyword_serp_positions ksp ON ksp.keyword_id = kfi.keyword_id
+      JOIN keyword_serp_positions ksp ON ksp.workspace_id = ${wid} AND ksp.keyword_id = kfi.keyword_id
       JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
       WHERE kfi.folder_id = ${fid}
         AND ((ksp.is_displaced = FALSE AND ksp.rank_position IS NOT NULL AND ksp.rank_position >= 1) OR ksp.is_displaced = TRUE)
@@ -346,7 +346,7 @@ export async function getFolder(sql, folderId, { workspaceId = DEFAULT_WORKSPACE
     )
     SELECT
       f.*,
-      COALESCE(f.serp_top_n, ws.default_serp_top_n, 20)::int AS effective_serp_top_n,
+      COALESCE(f.serp_top_n, ws.default_serp_top_n, 25)::int AS effective_serp_top_n,
       COALESCE(kw.keyword_count, 0) AS keyword_count,
       COALESCE(cr.creator_count, 0) AS creator_count,
       COALESCE(pd.pinned_domain_count, 0) AS pinned_domain_count,
@@ -375,15 +375,20 @@ export async function getFolder(sql, folderId, { workspaceId = DEFAULT_WORKSPACE
   const items = await sql`
     SELECT
       i.id AS folder_item_id, i.folder_id, i.keyword_id, i.notes, i.added_at,
-      tk.keyword, tk.category, tk.target_pin_count, tk.avg_daily_velocity,
-      tk.top_pin_id, tk.top_pin_title, tk.top_pin_image, tk.last_crawled_at, tk.is_active,
+      tk.keyword, COALESCE(NULLIF(i.category, ''), tk.category) AS category,
+      COALESCE(i.serp_top_n, kf_item.serp_top_n, ws_item.default_serp_top_n, 25)::int AS target_pin_count,
+      wk.top_pin_id, wk.top_pin_title, wk.top_pin_image, wk.last_crawled_at, i.is_active,
       COALESCE(ksc.cnt, 0)::int AS pin_count
     FROM keyword_folder_items i
+    JOIN keyword_folders kf_item ON kf_item.id = i.folder_id
+    LEFT JOIN workspace_settings ws_item ON ws_item.workspace_id = kf_item.workspace_id
     JOIN tracked_keywords tk ON tk.id = i.keyword_id
+    LEFT JOIN workspace_keywords wk ON wk.workspace_id = ${wid} AND wk.keyword_id = tk.id
     LEFT JOIN (
       SELECT ksp.keyword_id, COUNT(*)::int AS cnt
       FROM keyword_serp_positions ksp
-      WHERE ksp.is_displaced = FALSE AND ksp.rank_position >= 1
+      WHERE ksp.workspace_id = ${wid}
+        AND ksp.is_displaced = FALSE AND ksp.rank_position >= 1
         AND ksp.keyword_id IN (SELECT keyword_id FROM keyword_folder_items WHERE folder_id = ${fid})
         AND NOT EXISTS (
           SELECT 1 FROM keyword_ignored_pins kip

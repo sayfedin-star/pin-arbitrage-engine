@@ -150,16 +150,35 @@ export function activeVelocityCampaignFilterSql(sql, alias = 'kf') {
 /**
  * Generates an index-friendly shard modulo predicate for `colExpr`.
  * - `wTotal <= 1` -> `TRUE` (zero modulo scan overhead)
- * - `wTotal === 20` -> literal `% 20` (hits PG16 expression index `(ABS(hashtext(col::text)::bigint) % 20)`)
- * - other `wTotal > 1` -> parameterized `% ${wTotal} = ${wIdx}`
+ * - `wTotal === 20` -> literal `% 20 = wIdx` (hits PG16 `% 20` expression indexes directly)
+ * - `2 <= wTotal < 20` -> `% 20 = ANY(buckets::bigint[])` over disjoint buckets `{0..19}`
+ *   so dynamic fleets ALWAYS use PG16 `(ABS(hashtext(col::text)::bigint) % 20)` Bitmap Index Scans!
+ * - `wTotal > 20` -> parameterized `% ${wTotal} = ${wIdx}`
  */
 export function shardModSql(sql, colExpr, workerIndex, workerTotal) {
   const cleanCol = assertSafeSqlColumn(colExpr);
-  const wTotal = Math.max(1, Math.floor(Number(workerTotal) || 1));
-  const wIdx = Math.max(0, Math.floor(Number(workerIndex) || 0));
+  const parsedTotal = (typeof workerTotal === 'number' || (typeof workerTotal === 'string' && workerTotal.trim() !== ''))
+    ? Number(workerTotal)
+    : 1;
+  const wTotal = Number.isFinite(parsedTotal) && parsedTotal >= 1 ? Math.floor(parsedTotal) : 1;
+
+  const hasExplicitIndex = workerIndex !== undefined && workerIndex !== null && workerIndex !== '';
+  const parsedIdx = (typeof workerIndex === 'number' || (typeof workerIndex === 'string' && workerIndex.trim() !== ''))
+    ? Number(workerIndex)
+    : NaN;
+
+  if (hasExplicitIndex && (!Number.isFinite(parsedIdx) || !Number.isInteger(parsedIdx) || parsedIdx < 0)) {
+    return makeRawFragment(sql, 'FALSE');
+  }
+
+  const wIdx = hasExplicitIndex ? parsedIdx : 0;
 
   if (wTotal <= 1) {
-    return makeRawFragment(sql, 'TRUE');
+    return wIdx === 0 ? makeRawFragment(sql, 'TRUE') : makeRawFragment(sql, 'FALSE');
+  }
+
+  if (wIdx >= wTotal) {
+    return makeRawFragment(sql, 'FALSE');
   }
 
   if (wTotal === 20) {
@@ -174,6 +193,28 @@ export function shardModSql(sql, colExpr, workerIndex, workerTotal) {
       raw: [prefix, suffix],
       args: [wIdx],
       toString: () => `${prefix}${wIdx}${suffix}`
+    };
+  }
+
+  if (wTotal < 20) {
+    const buckets = [];
+    for (let b = 0; b < 20; b++) {
+      if ((b % wTotal) === wIdx) buckets.push(b);
+    }
+    if (buckets.length === 0) {
+      return makeRawFragment(sql, 'FALSE');
+    }
+    if (typeof sql === 'function' && typeof sql.unsafe === 'function') {
+      return sql`((ABS(hashtext(${sql.unsafe(cleanCol)}::text)::bigint) % 20) = ANY(${buckets}::bigint[]))`;
+    }
+    const prefix = `((ABS(hashtext(${cleanCol}::text)::bigint) % 20) = ANY(`;
+    const suffix = '::bigint[]))';
+    return {
+      __sqlFrag: true,
+      strings: [prefix, suffix],
+      raw: [prefix, suffix],
+      args: [buckets],
+      toString: () => `${prefix}[${buckets.join(',')}]${suffix}`
     };
   }
 

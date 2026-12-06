@@ -4,7 +4,7 @@
  * Stage 0 Intelligent Dynamic 20-Runner Fleet Dispatcher (Modes A / B / C, `< 500 LOC`).
  * - Executes zero-cookie Stage 0 4-source keyword expansion (`keyword-fleet-expansion.mjs`) on GHA.
  * - Gates SERP vs Velocity campaign switches via `activeSerpCampaignFilterSql` & `activeVelocityCampaignFilterSql`.
- * - Inherits SERP Top-N via `COALESCE(kfi.serp_top_n, kf.serp_top_n, ws.default_serp_top_n, 20)`.
+ * - Inherits SERP Top-N via `COALESCE(kfi.serp_top_n, kf.serp_top_n, ws.default_serp_top_n, 25)`.
  */
 
 import {
@@ -55,7 +55,7 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
   console.log('   🚀 KEYWORD INTELLIGENCE & VELOCITY FLEET DISPATCHER (20-RUNNER)');
   console.log('================================================================');
 
-  const wsSettings = await getWorkspaceSettings(sql, workspaceId ?? 1).catch(() => ({}));
+  const wsSettings = workspaceId !== null ? await getWorkspaceSettings(sql, workspaceId) : null;
   const envHarvest = env.ENABLE_SERP_HARVEST?.trim();
   let enableSerpHarvest = (envHarvest !== undefined && envHarvest !== '')
     ? (envHarvest === 'true' || envHarvest === '1')
@@ -70,7 +70,7 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
     }
     explicitEnvSerpPins = clampSerpQuota(parsedPins);
   }
-  const globalFallbackSerpPins = clampSerpTopN(wsSettings?.default_serp_top_n, 20);
+  const globalFallbackSerpPins = clampSerpTopN(wsSettings?.default_serp_top_n, 25);
   const maxSerpPins = explicitEnvSerpPins ?? globalFallbackSerpPins;
 
   const envCatalogInspect = env.MAX_CATALOG_INSPECT?.trim();
@@ -375,8 +375,11 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
       return { mode, taskCount: 0, matrixTasks: [], paused: true, blocked: Boolean(sw.blocked), foreignBlocked: Boolean(sw.foreignBlocked), expansionSummary };
     }
 
-    const inheritedTopN = await resolveKeywordEffectiveSerpTopN(sql, kwRow.id, globalFallbackSerpPins).catch(() => globalFallbackSerpPins);
+    const inheritedTopN = await resolveKeywordEffectiveSerpTopN(sql, kwRow.id, globalFallbackSerpPins, { workspaceId });
     const singleKeywordTargetPins = explicitEnvSerpPins !== null ? explicitEnvSerpPins : inheritedTopN;
+    const singleDispatchedMaxPins = explicitEnvSerpPins !== null
+      ? String(explicitEnvSerpPins)
+      : (workspaceId !== null ? String(singleKeywordTargetPins) : '');
     const singleWorkUnits = !sw.velocityAllowed ? 1 : Math.max(1, Math.ceil(singleKeywordTargetPins / 25));
     const numWorkers = resolveDynamicFleetWorkerCount({ workUnits: singleWorkUnits, env });
     const singleSerpIdsCsv = singleSerpEnabled ? String(kwRow.id) : '';
@@ -404,8 +407,8 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
         worker_slot: idx + 1,
         worker_total: numWorkers,
         crawl_scope: crawlScope,
-        max_pins: String(singleKeywordTargetPins),
-        max_serp_pins: String(singleKeywordTargetPins),
+        max_pins: singleDispatchedMaxPins,
+        max_serp_pins: singleDispatchedMaxPins,
         max_catalog_inspect: maxCatalogInspect,
         enable_serp_harvest: singleSerpEnabled
       };

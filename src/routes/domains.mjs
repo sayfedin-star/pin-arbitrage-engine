@@ -32,7 +32,7 @@ import {
   clampLimit,
   buildCanonicalCacheKey,
   getCachedOrFetch,
-  invalidateEdgeCache,
+  invalidateWorkspaceEdgeCache,
   redactSecrets
 } from '../http/security-and-response.mjs';
 import {
@@ -86,10 +86,10 @@ export async function domainsRoutesPlugin(app) {
       const validatedKeywordId = await validateKeywordScope(sql, searchParams.get('keyword_id'), numericWid);
 
       if (isForceRefresh && canMutateInBackground) {
-        await Promise.resolve(invalidateEdgeCache('domains:leaderboard'));
+        await invalidateWorkspaceEdgeCache(numericWid, 'domains:leaderboard');
       }
 
-      const enforceWorkspaceScope = numericWid > 1;
+      const enforceWorkspaceScope = true;
       const pinnedOnly = searchParams.get('pinned_only') === 'true' || searchParams.get('pinned_only') === '1';
 
       const cacheParams = {
@@ -256,7 +256,7 @@ export async function domainsRoutesPlugin(app) {
       const folderId = validatedFolderId ? String(validatedFolderId) : null;
       const keywordId = validatedKeywordId ? String(validatedKeywordId) : null;
 
-      if (numericWid > 1 && !validatedFolderId && !validatedKeywordId && !isOrganicVault) {
+      if (!validatedFolderId && !validatedKeywordId && !isOrganicVault) {
         const allowedDomains = await queryAllowedDomainSet(sql, numericWid);
         if (!allowedDomains.has(normalizeDomainKey(cleanDomain))) {
           return jsonResponse({
@@ -307,7 +307,7 @@ export async function domainsRoutesPlugin(app) {
       const validatedKeywordId = await validateKeywordScope(sql, searchParams.get('keyword_id'), numericWid);
       const folderId = validatedFolderId ? String(validatedFolderId) : null;
       const keywordId = validatedKeywordId ? String(validatedKeywordId) : null;
-      if (numericWid > 1 && !validatedFolderId && !validatedKeywordId && !isOrganicVault) {
+      if (!validatedFolderId && !validatedKeywordId && !isOrganicVault) {
         const allowedDomains = await queryAllowedDomainSet(sql, numericWid);
         if (!allowedDomains.has(normalizeDomainKey(cleanDomain))) {
           return jsonResponse({

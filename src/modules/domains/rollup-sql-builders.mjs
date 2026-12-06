@@ -125,11 +125,12 @@ export function buildDomainAggregationCtes({
           COALESCE(NULLIF(TRIM(ump.image_signature), ''), ump.pin_id) AS creative_signature
         FROM universal_master_pins ump
         LEFT JOIN keyword_serp_positions ksp ON ksp.pin_id = ump.pin_id
+          AND (${wid}::int IS NULL OR ksp.workspace_id = ${wid})
           AND (${fId}::int IS NULL OR ksp.keyword_id IN (SELECT keyword_id FROM keyword_folder_items WHERE folder_id = ${fId}))
           AND (${kId}::int IS NULL OR ksp.keyword_id = ${kId})
           AND NOT EXISTS (
             SELECT 1 FROM keyword_ignored_pins kip
-            WHERE kip.workspace_id = COALESCE(${wid}::int, 1) AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+            WHERE kip.workspace_id = ksp.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
           )
         WHERE (${pillar} IN ('all', 'competitors', 'archive', 'serp', 'displaced'))
       `
@@ -166,11 +167,12 @@ export function buildDomainAggregationCtes({
               TRUE AS is_serp_ranked,
               FALSE AS is_tracked
             FROM keyword_serp_positions ksp
-            WHERE (${fId}::int IS NULL OR ksp.keyword_id IN (SELECT keyword_id FROM keyword_folder_items WHERE folder_id = ${fId}))
+            WHERE (${wid}::int IS NULL OR ksp.workspace_id = ${wid})
+              AND (${fId}::int IS NULL OR ksp.keyword_id IN (SELECT keyword_id FROM keyword_folder_items WHERE folder_id = ${fId}))
               AND (${kId}::int IS NULL OR ksp.keyword_id = ${kId})
               AND NOT EXISTS (
                 SELECT 1 FROM keyword_ignored_pins kip
-                WHERE kip.workspace_id = COALESCE(${wid}::int, 1) AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+                WHERE kip.workspace_id = ksp.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
               )
             UNION ALL
             SELECT

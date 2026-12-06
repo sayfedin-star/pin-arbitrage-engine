@@ -5,7 +5,6 @@
  * Retention Pruning & Executive Report Consolidator.
  */
 
-import { jsonbParam } from '../../src/db/client.mjs';
 import { winsorize } from '../../src/modules/keywords/service.mjs';
 import { sanitizeVisualAnnotations } from '../../src/domain/pin-intelligence.mjs';
 import { purgeExpiredVisualCache } from '../../src/modules/keywords/visual-lens-cache.mjs';
@@ -26,7 +25,7 @@ export { refreshRollingWindowGainsBatch };
 async function consolidateFolderCluster(sql, folderIdInput, env, workspaceId = null) {
   console.log(`[*] Consolidating Folder Cluster ID: ${folderIdInput}...`);
   const [folder] = await sql`
-    SELECT id, name, description, COALESCE(workspace_id, 1)::int AS workspace_id
+    SELECT id, name, description, workspace_id::int AS workspace_id
     FROM keyword_folders WHERE id = ${folderIdInput} LIMIT 1;
   `;
 
@@ -45,10 +44,10 @@ async function consolidateFolderCluster(sql, folderIdInput, env, workspaceId = n
     SELECT kfi.keyword_id, ump.daily_save_velocity
     FROM keyword_folder_items kfi
     LEFT JOIN keyword_serp_positions ksp
-      ON ksp.keyword_id = kfi.keyword_id
+      ON ksp.workspace_id = kfi.workspace_id
+     AND ksp.keyword_id = kfi.keyword_id
      AND ksp.is_displaced = FALSE
-     AND ksp.rank_position IS NOT NULL
-     AND ksp.rank_position >= 1
+     AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1)
      AND NOT EXISTS (
        SELECT 1 FROM keyword_ignored_pins kip
        WHERE kip.workspace_id = kfi.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
@@ -58,59 +57,36 @@ async function consolidateFolderCluster(sql, folderIdInput, env, workspaceId = n
     WHERE kfi.folder_id = ${folder.id};
   `;
 
-  const folderVelsByKw = new Map();
   const folderVelocities = [];
   for (const r of folderKwPinVels) {
-    const kid = Number(r.keyword_id);
-    if (!folderVelsByKw.has(kid)) folderVelsByKw.set(kid, []);
     if (r.daily_save_velocity !== null && r.daily_save_velocity !== undefined) {
       const vel = Number(r.daily_save_velocity || 0);
       if (Number.isFinite(vel)) {
-        folderVelsByKw.get(kid).push(vel);
         folderVelocities.push(vel);
       }
     }
   }
 
-  const folderVelUpdates = [];
-  for (const [kid, vels] of folderVelsByKw.entries()) {
-    const wVels = winsorize(vels, 0.95);
-    const kwAvgVel = wVels.length > 0 ? Math.round(wVels.reduce((a, b) => a + b, 0) / wVels.length) : 0;
-    folderVelUpdates.push({ id: kid, avg_daily_velocity: kwAvgVel });
-  }
-  folderVelUpdates.sort((a, b) => a.id - b.id);
-  if (folderVelUpdates.length > 0) {
-    await sql`
-      UPDATE tracked_keywords tk
-      SET avg_daily_velocity = u.avg_daily_velocity,
-          updated_at = NOW()
-      FROM (
-        SELECT id, avg_daily_velocity
-        FROM jsonb_to_recordset(${jsonbParam(sql, folderVelUpdates)}) AS x(id int, avg_daily_velocity numeric)
-        ORDER BY id ASC
-      ) AS u
-      WHERE tk.id = u.id;
-    `;
-  }
-
   const clusterKeywords = await sql`
     SELECT
-      tk.id, tk.keyword, tk.category, tk.avg_daily_velocity, tk.last_crawled_at,
+      tk.id, tk.keyword, tk.category, wk.last_crawled_at,
       COUNT(DISTINCT ksp.pin_id)::int as pin_count
     FROM keyword_folder_items kfi
     JOIN tracked_keywords tk ON tk.id = kfi.keyword_id
+    LEFT JOIN workspace_keywords wk
+      ON wk.workspace_id = kfi.workspace_id AND wk.keyword_id = tk.id
     LEFT JOIN keyword_serp_positions ksp
-      ON ksp.keyword_id = tk.id
+      ON ksp.workspace_id = kfi.workspace_id
+     AND ksp.keyword_id = tk.id
      AND ksp.is_displaced = FALSE
-     AND ksp.rank_position IS NOT NULL
-     AND ksp.rank_position >= 1
+     AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1)
      AND NOT EXISTS (
        SELECT 1 FROM keyword_ignored_pins kip
        WHERE kip.workspace_id = kfi.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
      )
     WHERE kfi.folder_id = ${folder.id}
-    GROUP BY tk.id, tk.keyword, tk.category, tk.avg_daily_velocity, tk.last_crawled_at
-    ORDER BY tk.avg_daily_velocity DESC NULLS LAST;
+    GROUP BY tk.id, tk.keyword, tk.category, wk.last_crawled_at
+    ORDER BY pin_count DESC, tk.keyword ASC;
   `;
 
   const [folderStats] = await sql`
@@ -118,14 +94,16 @@ async function consolidateFolderCluster(sql, folderIdInput, env, workspaceId = n
       SELECT
         ksp.pin_id,
         CASE
-          WHEN ksp.is_displaced = FALSE AND ksp.rank_position IS NOT NULL AND ksp.rank_position >= 1 THEN 'active'
+          WHEN ksp.is_displaced = FALSE AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1) THEN 'active'
           WHEN ksp.is_displaced = TRUE THEN 'vault'
           ELSE 'other'
         END AS item_source
       FROM keyword_folder_items kfi
-      JOIN keyword_serp_positions ksp ON ksp.keyword_id = kfi.keyword_id
+      JOIN keyword_serp_positions ksp
+        ON ksp.workspace_id = kfi.workspace_id
+       AND ksp.keyword_id = kfi.keyword_id
       WHERE kfi.folder_id = ${folder.id}
-        AND ((ksp.is_displaced = FALSE AND ksp.rank_position IS NOT NULL AND ksp.rank_position >= 1) OR ksp.is_displaced = TRUE)
+        AND ((ksp.is_displaced = FALSE AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1)) OR ksp.is_displaced = TRUE)
         AND NOT EXISTS (
           SELECT 1 FROM keyword_ignored_pins kip
           WHERE kip.workspace_id = kfi.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
@@ -134,6 +112,7 @@ async function consolidateFolderCluster(sql, folderIdInput, env, workspaceId = n
       SELECT ctp.pin_id, 'tracked' AS item_source
       FROM campaign_tracked_pins ctp
       WHERE ctp.folder_id = ${folder.id}
+        AND ctp.workspace_id = ${folder.workspace_id}
         AND ctp.is_active = TRUE
     ),
     per_pin AS (
@@ -162,11 +141,12 @@ async function consolidateFolderCluster(sql, folderIdInput, env, workspaceId = n
     WITH folder_active_pool AS (
       SELECT ksp.pin_id
       FROM keyword_folder_items kfi
-      JOIN keyword_serp_positions ksp ON ksp.keyword_id = kfi.keyword_id
+      JOIN keyword_serp_positions ksp
+        ON ksp.workspace_id = kfi.workspace_id
+       AND ksp.keyword_id = kfi.keyword_id
       WHERE kfi.folder_id = ${folder.id}
         AND ksp.is_displaced = FALSE
-        AND ksp.rank_position IS NOT NULL
-        AND ksp.rank_position >= 1
+        AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1)
         AND NOT EXISTS (
           SELECT 1 FROM keyword_ignored_pins kip
           WHERE kip.workspace_id = kfi.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
@@ -175,6 +155,7 @@ async function consolidateFolderCluster(sql, folderIdInput, env, workspaceId = n
       SELECT ctp.pin_id
       FROM campaign_tracked_pins ctp
       WHERE ctp.folder_id = ${folder.id}
+        AND ctp.workspace_id = ${folder.workspace_id}
         AND ctp.is_active = TRUE
     )
     SELECT fap.pin_id, ump.title, ump.image_url, ump.daily_save_velocity, ump.save_count, ump.clean_domain AS domain
@@ -210,13 +191,18 @@ async function consolidateFolderCluster(sql, folderIdInput, env, workspaceId = n
 
 async function consolidateSingleKeyword(sql, targetKeyword, env, workspaceId = null) {
   const [kw] = await sql`
-    SELECT tk.id, tk.keyword, tk.category, tk.target_pin_count, tk.crawl_pages_limit, tk.inspection_mode, tk.avg_daily_velocity, tk.is_active, tk.last_crawled_at, tk.updated_at
+    SELECT
+      tk.id, tk.keyword, tk.category, tk.updated_at,
+      COALESCE(
+        (SELECT MAX(wk.last_crawled_at) FROM workspace_keywords wk WHERE wk.keyword_id = tk.id AND (${workspaceId}::int IS NULL OR wk.workspace_id = ${workspaceId})),
+        tk.updated_at
+      ) AS last_crawled_at
     FROM tracked_keywords tk
     WHERE LOWER(tk.keyword) = ${targetKeyword}
       AND (
         ${workspaceId}::int IS NULL
-        OR (${workspaceId}::int = 1 AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.keyword_id = tk.id))
-        OR EXISTS (SELECT 1 FROM keyword_folder_items kfi JOIN keyword_folders kf ON kf.id = kfi.folder_id WHERE kfi.keyword_id = tk.id AND COALESCE(kf.workspace_id, 1) = ${workspaceId})
+        OR EXISTS (SELECT 1 FROM workspace_keywords wk WHERE wk.keyword_id = tk.id AND wk.workspace_id = ${workspaceId})
+        OR EXISTS (SELECT 1 FROM keyword_folder_items kfi JOIN keyword_folders kf ON kf.id = kfi.folder_id WHERE kfi.keyword_id = tk.id AND kf.workspace_id = ${workspaceId})
       )
     LIMIT 1;
   `;
@@ -232,15 +218,19 @@ async function consolidateSingleKeyword(sql, targetKeyword, env, workspaceId = n
       COALESCE(SUM(ump.repin_count), 0)::bigint as total_active_repins
     FROM keyword_serp_positions ksp
     JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
-    WHERE ksp.keyword_id = ${kw.id} AND ksp.is_displaced = FALSE
-      AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id AND (${workspaceId}::int IS NULL OR kip.workspace_id = ${workspaceId}));
+    WHERE ksp.keyword_id = ${kw.id}
+      AND (${workspaceId}::int IS NULL OR ksp.workspace_id = ${workspaceId})
+      AND ksp.is_displaced = FALSE
+      AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ksp.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id);
   `;
   const pinVelRows = await sql`
     SELECT ump.daily_save_velocity
     FROM keyword_serp_positions ksp
     JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
-    WHERE ksp.keyword_id = ${kw.id} AND ksp.is_displaced = FALSE
-      AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id AND (${workspaceId}::int IS NULL OR kip.workspace_id = ${workspaceId}));
+    WHERE ksp.keyword_id = ${kw.id}
+      AND (${workspaceId}::int IS NULL OR ksp.workspace_id = ${workspaceId})
+      AND ksp.is_displaced = FALSE
+      AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ksp.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id);
   `;
   const winsorizedVels = winsorize(
     pinVelRows.filter((r) => r.daily_save_velocity != null).map((r) => Number(r.daily_save_velocity)),
@@ -252,26 +242,39 @@ async function consolidateSingleKeyword(sql, targetKeyword, env, workspaceId = n
   const activeCount = Number(velRow?.active_count || 0);
   const totalActiveSaves = Number(velRow?.total_active_saves || 0);
 
-  await sql`
-    UPDATE tracked_keywords
-    SET avg_daily_velocity = ${avgVelocity}, last_crawled_at = NOW(), updated_at = NOW()
-    WHERE id = ${kw.id};
-  `;
+  if (workspaceId !== null) {
+    await sql`
+      UPDATE workspace_keywords
+      SET last_crawled_at = NOW(), updated_at = NOW()
+      WHERE workspace_id = ${workspaceId} AND keyword_id = ${kw.id};
+    `;
+  } else {
+    await sql`
+      UPDATE workspace_keywords
+      SET last_crawled_at = NOW(), updated_at = NOW()
+      WHERE keyword_id = ${kw.id};
+    `;
+  }
+  await sql`UPDATE tracked_keywords SET updated_at = NOW() WHERE id = ${kw.id};`;
 
   const [displacedStats] = await sql`
     SELECT COUNT(DISTINCT ksp.pin_id)::int as displaced_vault
     FROM keyword_serp_positions ksp
-    WHERE ksp.keyword_id = ${kw.id} AND ksp.is_displaced = TRUE
-      AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id AND (${workspaceId}::int IS NULL OR kip.workspace_id = ${workspaceId}));
-  `.catch(() => [{ displaced_vault: 0 }]);
+    WHERE ksp.keyword_id = ${kw.id}
+      AND (${workspaceId}::int IS NULL OR ksp.workspace_id = ${workspaceId})
+      AND ksp.is_displaced = TRUE
+      AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ksp.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id);
+  `;
 
   const serpPins = await sql`
     SELECT ksp.pin_id, ump.title, ump.save_count, ump.repin_count, ump.daily_save_velocity, ump.image_url, COALESCE(ump.visual_annotations, '[]'::jsonb) AS visual_annotations
     FROM keyword_serp_positions ksp
     JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
-    WHERE ksp.keyword_id = ${kw.id} AND ksp.is_displaced = FALSE
-      AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id AND (${workspaceId}::int IS NULL OR kip.workspace_id = ${workspaceId}))
-    ORDER BY ksp.rank_position ASC NULLS LAST;
+    WHERE ksp.keyword_id = ${kw.id}
+      AND (${workspaceId}::int IS NULL OR ksp.workspace_id = ${workspaceId})
+      AND ksp.is_displaced = FALSE
+      AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ksp.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)
+    ORDER BY ksp.rank_position ASC NULLS LAST, ksp.guest_rank_position ASC NULLS LAST;
   `;
 
   const tagCounts = new Map();
@@ -313,70 +316,54 @@ async function consolidateGlobalBroadcast(sql, env, workspaceId = null, targetKe
   const commaTargets = isWildcard ? [] : Array.from(new Set(targetKeyword.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean)));
   const hasTargets = commaTargets.length > 0;
 
-  const allActivePinVels = await sql`
-    SELECT tk.id AS keyword_id, ump.daily_save_velocity
-    FROM tracked_keywords tk
-    LEFT JOIN keyword_serp_positions ksp
-      ON ksp.keyword_id = tk.id
-     AND ksp.is_displaced = FALSE
-     AND ksp.rank_position IS NOT NULL
-     AND ksp.rank_position >= 1
-     AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id AND (${workspaceId}::int IS NULL OR kip.workspace_id = ${workspaceId}))
-    LEFT JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
-    WHERE tk.is_active = TRUE
-      AND (${hasTargets}::boolean = FALSE OR LOWER(tk.keyword) = ANY(${commaTargets}::text[]))
-      AND (
-        ${workspaceId}::int IS NULL
-        OR (${workspaceId}::int = 1 AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.keyword_id = tk.id))
-        OR EXISTS (SELECT 1 FROM keyword_folder_items kfi JOIN keyword_folders kf ON kf.id = kfi.folder_id WHERE kfi.keyword_id = tk.id AND COALESCE(kf.workspace_id, 1) = ${workspaceId})
-      );
-  `;
-  const velsByKw = new Map();
-  for (const r of allActivePinVels) {
-    const kid = Number(r.keyword_id);
-    if (!velsByKw.has(kid)) velsByKw.set(kid, []);
-    if (r.daily_save_velocity !== null && r.daily_save_velocity !== undefined) {
-      const vel = Number(r.daily_save_velocity || 0);
-      if (Number.isFinite(vel)) velsByKw.get(kid).push(vel);
-    }
-  }
-  const kwVelUpdates = [];
-  for (const [kid, vels] of velsByKw.entries()) {
-    const wVels = winsorize(vels, 0.95);
-    const kwAvgVel = wVels.length > 0 ? Math.round(wVels.reduce((a, b) => a + b, 0) / wVels.length) : 0;
-    kwVelUpdates.push({ id: kid, avg_daily_velocity: kwAvgVel });
-  }
-  kwVelUpdates.sort((a, b) => a.id - b.id);
-  if (kwVelUpdates.length > 0) {
-    await sql`
-      UPDATE tracked_keywords tk
-      SET avg_daily_velocity = u.avg_daily_velocity, updated_at = NOW()
-      FROM (
-        SELECT id, avg_daily_velocity
-        FROM jsonb_to_recordset(${jsonbParam(sql, kwVelUpdates)}) AS x(id int, avg_daily_velocity numeric)
-        ORDER BY id ASC
-      ) AS u
-      WHERE tk.id = u.id;
-    `;
-  }
-
   const keywords = await sql`
     SELECT
-      tk.id, tk.keyword, tk.category, tk.target_pin_count, tk.avg_daily_velocity, tk.last_crawled_at,
-      COUNT(DISTINCT ksp.pin_id)::int as total_inspected_pins
+      tk.id, tk.keyword, tk.category,
+      COALESCE(
+        (SELECT MAX(COALESCE(kfi_t.serp_top_n, kf_t.serp_top_n))
+         FROM keyword_folder_items kfi_t
+         JOIN keyword_folders kf_t ON kf_t.id = kfi_t.folder_id
+         WHERE kfi_t.keyword_id = tk.id AND (${workspaceId}::int IS NULL OR kf_t.workspace_id = ${workspaceId})),
+        (SELECT MAX(ws.default_serp_top_n) FROM workspace_settings ws WHERE (${workspaceId}::int IS NULL OR ws.workspace_id = ${workspaceId})),
+        25
+      )::int AS target_pin_count,
+      MAX(wk.last_crawled_at) AS last_crawled_at,
+      COUNT(DISTINCT ksp.pin_id)::int AS total_inspected_pins
     FROM tracked_keywords tk
+    LEFT JOIN workspace_keywords wk
+      ON wk.keyword_id = tk.id
+     AND (${workspaceId}::int IS NULL OR wk.workspace_id = ${workspaceId})
     LEFT JOIN keyword_serp_positions ksp
       ON ksp.keyword_id = tk.id
-     AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id AND (${workspaceId}::int IS NULL OR kip.workspace_id = ${workspaceId}))
-    WHERE tk.is_active = TRUE
-      AND (${hasTargets}::boolean = FALSE OR LOWER(tk.keyword) = ANY(${commaTargets}::text[]))
+     AND (${workspaceId}::int IS NULL OR ksp.workspace_id = ${workspaceId})
+     AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ksp.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)
+    WHERE (${hasTargets}::boolean = FALSE OR LOWER(tk.keyword) = ANY(${commaTargets}::text[]))
       AND (
-        ${workspaceId}::int IS NULL
-        OR (${workspaceId}::int = 1 AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi WHERE kfi.keyword_id = tk.id))
-        OR EXISTS (SELECT 1 FROM keyword_folder_items kfi JOIN keyword_folders kf ON kf.id = kfi.folder_id WHERE kfi.keyword_id = tk.id AND COALESCE(kf.workspace_id, 1) = ${workspaceId})
+        (${workspaceId}::int IS NULL AND (
+          EXISTS (SELECT 1 FROM keyword_folder_items kfi_a WHERE kfi_a.keyword_id = tk.id AND kfi_a.is_active = TRUE)
+          OR EXISTS (
+            SELECT 1 FROM workspace_keywords wk_a
+            WHERE wk_a.keyword_id = tk.id AND wk_a.is_active = TRUE
+              AND NOT EXISTS (
+                SELECT 1 FROM keyword_folder_items kfi_u
+                WHERE kfi_u.workspace_id = wk_a.workspace_id AND kfi_u.keyword_id = wk_a.keyword_id
+              )
+          )
+        ))
+        OR (${workspaceId}::int IS NOT NULL AND (
+          EXISTS (SELECT 1 FROM keyword_folder_items kfi_w WHERE kfi_w.keyword_id = tk.id AND kfi_w.workspace_id = ${workspaceId} AND kfi_w.is_active = TRUE)
+          OR EXISTS (
+            SELECT 1 FROM workspace_keywords wk_w
+            WHERE wk_w.keyword_id = tk.id AND wk_w.workspace_id = ${workspaceId} AND wk_w.is_active = TRUE
+              AND NOT EXISTS (
+                SELECT 1 FROM keyword_folder_items kfi_uw
+                WHERE kfi_uw.workspace_id = ${workspaceId} AND kfi_uw.keyword_id = tk.id
+              )
+          )
+        ))
       )
-    GROUP BY tk.id, tk.keyword, tk.category, tk.target_pin_count, tk.avg_daily_velocity, tk.last_crawled_at
-    ORDER BY tk.last_crawled_at DESC NULLS LAST;
+    GROUP BY tk.id, tk.keyword, tk.category
+    ORDER BY MAX(wk.last_crawled_at) DESC NULLS LAST, tk.id ASC;
   `;
   return {
     skipped: false,

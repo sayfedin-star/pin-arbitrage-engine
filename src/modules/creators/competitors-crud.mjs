@@ -7,6 +7,7 @@
 
 import { escapeSqlWildcards } from '../../utils.mjs';
 import { sanitizeStoredCeilingDelta } from '../../core/pinterest/index.mjs';
+import { workspaceOwnsCreatorSql } from '../workspaces/ownership-sql.mjs';
 import { sanitizeCreatorProfileWire } from './competitors-seeds-and-admin.mjs';
 
 export { sanitizeStoredCeilingDelta };
@@ -32,7 +33,7 @@ export {
 /**
  * Format large numbers with commas or abbreviation (e.g. 10.5M, 42.8K)
  */
-export function formatMetric(num, abbrev = false) {
+function formatMetric(num, abbrev = false) {
   if (num === null || num === undefined) return '0';
   const val = Number(num);
   if (isNaN(val)) return '0';
@@ -50,32 +51,25 @@ export function formatMetric(num, abbrev = false) {
 export async function getCompetitorsOverview(sql, options = {}) {
   const rawWid = (options && typeof options === 'object') ? (options.workspaceId ?? options.workspace_id) : options;
   const wid = Number.isInteger(Number(rawWid)) && Number(rawWid) > 0 ? Number(rawWid) : null;
+  const rawFid = (options && typeof options === 'object') ? (options.folderId ?? options.folder_id) : null;
+  const fid = Number.isInteger(Number(rawFid)) && Number(rawFid) > 0 ? Number(rawFid) : null;
   try {
-    const totalsRes = wid !== null
+    const totalsRes = wid !== null && fid !== null
       ? await sql`
-          SELECT
-            COUNT(*)::int AS total_profiles,
-            COUNT(CASE WHEN cp.is_active = TRUE THEN 1 END)::int AS active_count,
-            COUNT(CASE WHEN cp.is_active = FALSE THEN 1 END)::int AS paused_count,
-            COALESCE(SUM(cp.monthly_reach), 0)::bigint AS total_audience,
-            COALESCE(SUM(cp.profile_views), 0)::bigint AS total_impressions,
-            COALESCE(SUM(cp.monthly_reach), 0)::bigint AS combined_reach,
-            COALESCE(SUM(cp.total_pins), 0)::bigint AS total_pins_tracked
-          FROM competitor_profiles cp
-          WHERE (
-            EXISTS (SELECT 1 FROM folder_competitor_items fci JOIN keyword_folders kf ON kf.id = fci.folder_id WHERE fci.competitor_id = cp.id AND kf.workspace_id = ${wid})
-            OR EXISTS (SELECT 1 FROM workspace_watchlist ww WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username))
-            OR EXISTS (SELECT 1 FROM keyword_folders kf WHERE kf.id = cp.source_folder_id AND kf.workspace_id = ${wid})
-            OR EXISTS (SELECT 1 FROM workspace_creator_tracked_pins wctp WHERE wctp.workspace_id = ${wid} AND wctp.competitor_id = cp.id)
-            OR (${wid} = 1
-              AND NOT EXISTS (SELECT 1 FROM folder_competitor_items fci JOIN keyword_folders kf ON kf.id = fci.folder_id WHERE fci.competitor_id = cp.id AND kf.workspace_id <> 1)
-              AND NOT EXISTS (SELECT 1 FROM workspace_watchlist ww WHERE ww.workspace_id <> 1 AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username))
-              AND NOT EXISTS (SELECT 1 FROM keyword_folders kf WHERE kf.id = cp.source_folder_id AND kf.workspace_id <> 1)
-              AND NOT EXISTS (SELECT 1 FROM workspace_creator_tracked_pins wctp WHERE wctp.workspace_id <> 1 AND wctp.competitor_id = cp.id)
-            )
-          );
-        `
-      : await sql`
+          WITH scoped AS (
+            SELECT
+              cp.monthly_reach,
+              cp.profile_views,
+              cp.total_pins,
+              COALESCE(
+                (SELECT NOT ww.is_paused FROM workspace_watchlist ww WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username) LIMIT 1),
+                fci.is_active,
+                TRUE
+              ) AS is_active
+            FROM folder_competitor_items fci
+            JOIN competitor_profiles cp ON cp.id = fci.competitor_id
+            WHERE fci.folder_id = ${fid} AND fci.workspace_id = ${wid}
+          )
           SELECT
             COUNT(*)::int AS total_profiles,
             COUNT(CASE WHEN is_active = TRUE THEN 1 END)::int AS active_count,
@@ -84,37 +78,72 @@ export async function getCompetitorsOverview(sql, options = {}) {
             COALESCE(SUM(profile_views), 0)::bigint AS total_impressions,
             COALESCE(SUM(monthly_reach), 0)::bigint AS combined_reach,
             COALESCE(SUM(total_pins), 0)::bigint AS total_pins_tracked
-          FROM competitor_profiles;
-        `;
+          FROM scoped;
+        `
+      : wid !== null
+        ? await sql`
+            WITH scoped AS (
+              SELECT
+                cp.monthly_reach,
+                cp.profile_views,
+                cp.total_pins,
+                COALESCE(
+                  (SELECT NOT ww.is_paused FROM workspace_watchlist ww WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username) LIMIT 1),
+                  (SELECT BOOL_OR(fci.is_active) FROM folder_competitor_items fci WHERE fci.workspace_id = ${wid} AND fci.competitor_id = cp.id),
+                  TRUE
+                ) AS is_active
+              FROM competitor_profiles cp
+              WHERE ${workspaceOwnsCreatorSql(sql, wid, 'cp')}
+            )
+            SELECT
+              COUNT(*)::int AS total_profiles,
+              COUNT(CASE WHEN is_active = TRUE THEN 1 END)::int AS active_count,
+              COUNT(CASE WHEN is_active = FALSE THEN 1 END)::int AS paused_count,
+              COALESCE(SUM(monthly_reach), 0)::bigint AS total_audience,
+              COALESCE(SUM(profile_views), 0)::bigint AS total_impressions,
+              COALESCE(SUM(monthly_reach), 0)::bigint AS combined_reach,
+              COALESCE(SUM(total_pins), 0)::bigint AS total_pins_tracked
+            FROM scoped;
+          `
+        : await sql`
+            SELECT
+              COUNT(*)::int AS total_profiles,
+              COUNT(*)::int AS active_count,
+              0::int AS paused_count,
+              COALESCE(SUM(monthly_reach), 0)::bigint AS total_audience,
+              COALESCE(SUM(profile_views), 0)::bigint AS total_impressions,
+              COALESCE(SUM(monthly_reach), 0)::bigint AS combined_reach,
+              COALESCE(SUM(total_pins), 0)::bigint AS total_pins_tracked
+            FROM competitor_profiles;
+          `;
     const totals = totalsRes?.[0] || {};
 
-    const topProfileRes = wid !== null
+    const topProfileRes = wid !== null && fid !== null
       ? await sql`
           SELECT cp.username, cp.monthly_reach
-          FROM competitor_profiles cp
-          WHERE cp.monthly_reach > 0
-            AND (
-              EXISTS (SELECT 1 FROM folder_competitor_items fci JOIN keyword_folders kf ON kf.id = fci.folder_id WHERE fci.competitor_id = cp.id AND kf.workspace_id = ${wid})
-              OR EXISTS (SELECT 1 FROM workspace_watchlist ww WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username))
-              OR EXISTS (SELECT 1 FROM keyword_folders kf WHERE kf.id = cp.source_folder_id AND kf.workspace_id = ${wid})
-              OR EXISTS (SELECT 1 FROM workspace_creator_tracked_pins wctp WHERE wctp.workspace_id = ${wid} AND wctp.competitor_id = cp.id)
-              OR (${wid} = 1
-                AND NOT EXISTS (SELECT 1 FROM folder_competitor_items fci JOIN keyword_folders kf ON kf.id = fci.folder_id WHERE fci.competitor_id = cp.id AND kf.workspace_id <> 1)
-                AND NOT EXISTS (SELECT 1 FROM workspace_watchlist ww WHERE ww.workspace_id <> 1 AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username))
-                AND NOT EXISTS (SELECT 1 FROM keyword_folders kf WHERE kf.id = cp.source_folder_id AND kf.workspace_id <> 1)
-                AND NOT EXISTS (SELECT 1 FROM workspace_creator_tracked_pins wctp WHERE wctp.workspace_id <> 1 AND wctp.competitor_id = cp.id)
-              )
-            )
+          FROM folder_competitor_items fci
+          JOIN competitor_profiles cp ON cp.id = fci.competitor_id
+          WHERE fci.folder_id = ${fid} AND fci.workspace_id = ${wid}
+            AND cp.monthly_reach > 0
           ORDER BY cp.monthly_reach DESC
           LIMIT 1;
         `
-      : await sql`
-          SELECT username, monthly_reach
-          FROM competitor_profiles
-          WHERE monthly_reach > 0
-          ORDER BY monthly_reach DESC
-          LIMIT 1;
-        `;
+      : wid !== null
+        ? await sql`
+            SELECT cp.username, cp.monthly_reach
+            FROM competitor_profiles cp
+            WHERE cp.monthly_reach > 0
+              AND ${workspaceOwnsCreatorSql(sql, wid, 'cp')}
+            ORDER BY cp.monthly_reach DESC
+            LIMIT 1;
+          `
+        : await sql`
+            SELECT username, monthly_reach
+            FROM competitor_profiles
+            WHERE monthly_reach > 0
+            ORDER BY monthly_reach DESC
+            LIMIT 1;
+          `;
     const topProfile = topProfileRes?.[0] || null;
 
     const totalProfiles = Number(totals.total_profiles ?? totals.tracked_profiles ?? 0);
@@ -125,6 +154,7 @@ export async function getCompetitorsOverview(sql, options = {}) {
       paused_count: totals.paused_count || 0,
       total_audience: Number(totals.total_audience || 0),
       total_impressions: Number(totals.total_impressions || 0),
+      avg_monthly_views: totalProfiles > 0 ? Math.round(Number(totals.total_impressions || 0) / totalProfiles) : 0,
       combined_reach: Number(totals.combined_reach || totals.total_audience || 0),
       pins_tracked: Number(totals.total_pins_tracked ?? totals.pins_tracked ?? 0),
       top_competitor: topProfile ? {
@@ -141,7 +171,7 @@ export async function getCompetitorsOverview(sql, options = {}) {
 /**
  * List tracked profiles with reach/view deltas and board stats (decoded display names & URLs)
  */
-export async function listCompetitors(sql, { search = '', limit = 1000, offset = 0, workspaceId = null, workspace_id = null } = {}) {
+export async function listCompetitors(sql, { search = '', limit = 1000, offset = 0, workspaceId = null, workspace_id = null, folderId = null, folder_id = null } = {}) {
   try {
     const lim = Math.max(1, Math.min(isNaN(Number(limit)) ? 1000 : Number(limit), 5000));
     const off = Math.max(0, isNaN(Number(offset)) ? 0 : Number(offset));
@@ -151,48 +181,81 @@ export async function listCompetitors(sql, { search = '', limit = 1000, offset =
     const searchPattern = cleanSearch ? `%${cleanSearch}%` : null;
     const rawWid = workspaceId ?? workspace_id ?? null;
     const wid = Number.isInteger(Number(rawWid)) && Number(rawWid) > 0 ? Number(rawWid) : null;
+    const rawFid = folderId ?? folder_id ?? null;
+    const fid = Number.isInteger(Number(rawFid)) && Number(rawFid) > 0 ? Number(rawFid) : null;
 
-    const query = wid !== null
+    const query = wid !== null && fid !== null
       ? await sql`
           SELECT
             cp.id, cp.username, cp.display_name, cp.avatar_url, cp.website_url,
-            cp.is_active, cp.tracking_mode, cp.source_folder_id, cp.custom_label,
+            COALESCE(
+              (SELECT NOT ww.is_paused FROM workspace_watchlist ww WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username) LIMIT 1),
+              fci.is_active,
+              TRUE
+            ) AS is_active,
+            COALESCE(
+              (SELECT ww.sweep_mode FROM workspace_watchlist ww WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username) LIMIT 1),
+              fci.tracking_mode,
+              'metrics_only'
+            ) AS tracking_mode,
+            COALESCE(NULLIF(BTRIM(fci.custom_label), ''), '') AS custom_label,
             cp.monthly_reach, cp.delta_reach_24h, cp.reach_delta_7d,
             cp.profile_views, cp.delta_views_24h, cp.views_delta_7d,
             cp.total_pins, cp.delta_pins_24h, cp.pins_delta_7d,
             cp.total_boards, cp.delta_boards_24h, cp.boards_delta_7d,
             cp.follower_count, cp.activity_status, cp.last_synced_at, cp.updated_at, cp.created_at
-          FROM competitor_profiles cp
-          WHERE (${searchPattern}::text IS NULL OR LOWER(cp.username) LIKE ${searchPattern} ESCAPE '\\' OR LOWER(COALESCE(cp.display_name, '')) LIKE ${searchPattern} ESCAPE '\\')
-            AND (
-              EXISTS (SELECT 1 FROM folder_competitor_items fci JOIN keyword_folders kf ON kf.id = fci.folder_id WHERE fci.competitor_id = cp.id AND kf.workspace_id = ${wid})
-              OR EXISTS (SELECT 1 FROM workspace_watchlist ww WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username))
-              OR EXISTS (SELECT 1 FROM keyword_folders kf WHERE kf.id = cp.source_folder_id AND kf.workspace_id = ${wid})
-              OR EXISTS (SELECT 1 FROM workspace_creator_tracked_pins wctp WHERE wctp.workspace_id = ${wid} AND wctp.competitor_id = cp.id)
-              OR (${wid} = 1
-                AND NOT EXISTS (SELECT 1 FROM folder_competitor_items fci JOIN keyword_folders kf ON kf.id = fci.folder_id WHERE fci.competitor_id = cp.id AND kf.workspace_id <> 1)
-                AND NOT EXISTS (SELECT 1 FROM workspace_watchlist ww WHERE ww.workspace_id <> 1 AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username))
-                AND NOT EXISTS (SELECT 1 FROM keyword_folders kf WHERE kf.id = cp.source_folder_id AND kf.workspace_id <> 1)
-                AND NOT EXISTS (SELECT 1 FROM workspace_creator_tracked_pins wctp WHERE wctp.workspace_id <> 1 AND wctp.competitor_id = cp.id)
-              )
-            )
+          FROM folder_competitor_items fci
+          JOIN competitor_profiles cp ON cp.id = fci.competitor_id
+          WHERE fci.folder_id = ${fid} AND fci.workspace_id = ${wid}
+            AND (${searchPattern}::text IS NULL OR LOWER(cp.username) LIKE ${searchPattern} ESCAPE '\\' OR LOWER(COALESCE(cp.display_name, '')) LIKE ${searchPattern} ESCAPE '\\')
           ORDER BY cp.monthly_reach DESC
           LIMIT ${lim} OFFSET ${off};
         `
-      : await sql`
-          SELECT
-            id, username, display_name, avatar_url, website_url,
-            is_active, tracking_mode, source_folder_id, custom_label,
-            monthly_reach, delta_reach_24h, reach_delta_7d,
-            profile_views, delta_views_24h, views_delta_7d,
-            total_pins, delta_pins_24h, pins_delta_7d,
-            total_boards, delta_boards_24h, boards_delta_7d,
-            follower_count, activity_status, last_synced_at, updated_at, created_at
-          FROM competitor_profiles
-          WHERE (${searchPattern}::text IS NULL OR LOWER(username) LIKE ${searchPattern} ESCAPE '\\' OR LOWER(COALESCE(display_name, '')) LIKE ${searchPattern} ESCAPE '\\')
-          ORDER BY monthly_reach DESC
-          LIMIT ${lim} OFFSET ${off};
-        `;
+      : wid !== null
+        ? await sql`
+            SELECT
+              cp.id, cp.username, cp.display_name, cp.avatar_url, cp.website_url,
+              COALESCE(
+                (SELECT NOT ww.is_paused FROM workspace_watchlist ww WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username) LIMIT 1),
+                (SELECT BOOL_OR(fci.is_active) FROM folder_competitor_items fci WHERE fci.workspace_id = ${wid} AND fci.competitor_id = cp.id),
+                TRUE
+              ) AS is_active,
+              COALESCE(
+                (SELECT ww.sweep_mode FROM workspace_watchlist ww WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username) LIMIT 1),
+                (SELECT fci.tracking_mode FROM folder_competitor_items fci WHERE fci.workspace_id = ${wid} AND fci.competitor_id = cp.id ORDER BY fci.added_at DESC LIMIT 1),
+                'metrics_only'
+              ) AS tracking_mode,
+              COALESCE(
+                (SELECT NULLIF(BTRIM(fci.custom_label), '') FROM folder_competitor_items fci WHERE fci.workspace_id = ${wid} AND fci.competitor_id = cp.id ORDER BY fci.added_at DESC LIMIT 1),
+                ''
+              ) AS custom_label,
+              cp.monthly_reach, cp.delta_reach_24h, cp.reach_delta_7d,
+              cp.profile_views, cp.delta_views_24h, cp.views_delta_7d,
+              cp.total_pins, cp.delta_pins_24h, cp.pins_delta_7d,
+              cp.total_boards, cp.delta_boards_24h, cp.boards_delta_7d,
+              cp.follower_count, cp.activity_status, cp.last_synced_at, cp.updated_at, cp.created_at
+            FROM competitor_profiles cp
+            WHERE (${searchPattern}::text IS NULL OR LOWER(cp.username) LIKE ${searchPattern} ESCAPE '\\' OR LOWER(COALESCE(cp.display_name, '')) LIKE ${searchPattern} ESCAPE '\\')
+              AND ${workspaceOwnsCreatorSql(sql, wid, 'cp')}
+            ORDER BY cp.monthly_reach DESC
+            LIMIT ${lim} OFFSET ${off};
+          `
+        : await sql`
+            SELECT
+              id, username, display_name, avatar_url, website_url,
+              TRUE AS is_active,
+              'metrics_only'::text AS tracking_mode,
+              ''::text AS custom_label,
+              monthly_reach, delta_reach_24h, reach_delta_7d,
+              profile_views, delta_views_24h, views_delta_7d,
+              total_pins, delta_pins_24h, pins_delta_7d,
+              total_boards, delta_boards_24h, boards_delta_7d,
+              follower_count, activity_status, last_synced_at, updated_at, created_at
+            FROM competitor_profiles
+            WHERE (${searchPattern}::text IS NULL OR LOWER(username) LIKE ${searchPattern} ESCAPE '\\' OR LOWER(COALESCE(display_name, '')) LIKE ${searchPattern} ESCAPE '\\')
+            ORDER BY monthly_reach DESC
+            LIMIT ${lim} OFFSET ${off};
+          `;
 
     if (!Array.isArray(query)) return [];
 

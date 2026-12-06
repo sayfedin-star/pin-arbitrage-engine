@@ -77,10 +77,9 @@ export async function keywordsSerpRoutesPlugin(app) {
     const { sql, workspaceId, env, searchParams } = request.paeApi;
     const pinId = searchParams.get('pin_id');
     if (!pinId) return jsonResponse({ error: 'pin_id is required' }, 400);
-    const activeCookie = await resolveActivePinterestCookie(sql, { workspaceId, env })
-      .catch(() => ({ rawCookie: '' }));
+    const activeCookie = await resolveActivePinterestCookie(sql, { workspaceId, env });
     const cookie = activeCookie?.rawCookie || '';
-    const result = await fetchVisualSearchLens(sql, pinId, cookie, env);
+    const result = await fetchVisualSearchLens(sql, pinId, cookie, env, { workspaceId });
     return jsonResponse(result, result.success ? 200 : 500);
   });
 

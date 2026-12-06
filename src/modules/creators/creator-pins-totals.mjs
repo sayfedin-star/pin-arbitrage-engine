@@ -90,7 +90,8 @@ export async function fetchCreatorPinsFacetsAndTotals(sql, {
       LEFT JOIN (
         SELECT ksp_sub.pin_id, TRUE AS has_any_serp, BOOL_OR(ksp_sub.is_displaced = FALSE AND ksp_sub.rank_position IS NOT NULL) AS has_active_serp
         FROM keyword_serp_positions ksp_sub
-        WHERE (ksp_sub.rank_position IS NOT NULL OR ksp_sub.last_known_rank IS NOT NULL)
+        WHERE ksp_sub.workspace_id = ${wid}
+          AND (ksp_sub.rank_position IS NOT NULL OR ksp_sub.last_known_rank IS NOT NULL)
           AND NOT EXISTS (
             SELECT 1 FROM keyword_ignored_pins kip
             WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp_sub.keyword_id AND kip.pin_id = ksp_sub.pin_id
@@ -138,7 +139,8 @@ export async function fetchCreatorPinsFacetsAndTotals(sql, {
           LEFT JOIN (
             SELECT ksp_sub.pin_id, TRUE AS has_any_serp, BOOL_OR(ksp_sub.is_displaced = FALSE AND ksp_sub.rank_position IS NOT NULL) AS has_active_serp
             FROM keyword_serp_positions ksp_sub
-            WHERE (ksp_sub.rank_position IS NOT NULL OR ksp_sub.last_known_rank IS NOT NULL)
+            WHERE ksp_sub.workspace_id = ${wid}
+              AND (ksp_sub.rank_position IS NOT NULL OR ksp_sub.last_known_rank IS NOT NULL)
               AND NOT EXISTS (
                 SELECT 1 FROM keyword_ignored_pins kip
                 WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp_sub.keyword_id AND kip.pin_id = ksp_sub.pin_id
@@ -157,7 +159,7 @@ export async function fetchCreatorPinsFacetsAndTotals(sql, {
           COUNT(*) FILTER (WHERE has_active_serp = TRUE)::int AS curator_active_serp_total,
           COUNT(*) FILTER (WHERE has_any_serp = TRUE AND COALESCE(has_active_serp, FALSE) = FALSE)::int AS curator_vault_serp_total
         FROM curator_pins;
-      `.catch(() => [{ curator_pins_total: 0, curator_qualified_total: 0, curator_ranked_total: 0, curator_active_serp_total: 0, curator_vault_serp_total: 0 }])
+      `
     : Promise.resolve([{ curator_pins_total: 0, curator_qualified_total: 0, curator_ranked_total: 0, curator_active_serp_total: 0, curator_vault_serp_total: 0 }]);
 
   const [boardsRows, [unfilteredRow], [curatorRow]] = await Promise.all([

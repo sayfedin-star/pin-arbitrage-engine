@@ -12,6 +12,7 @@ import {
   evaluateAutomationSchedule,
   getNewbornCookieStatus
 } from './settings.mjs';
+import { computeNextNewbornRehuntAt } from './settings-schedule.mjs';
 import { buildNewbornCrossoverMatrix } from './intelligence.mjs';
 import {
   assertFolderInWorkspace,
@@ -87,8 +88,7 @@ export async function getNewbornOverview(sql, env = {}, { workspaceId = 1, folde
               AND ctp.folder_id = ${fid}
               AND ctp.source_type = 'newborn'
               AND ctp.is_active = TRUE
-          ) AS active_daily_anchors_count,
-          (SELECT COUNT(*)::int FROM newborn_rule_profiles WHERE is_active = TRUE AND workspace_id = ${wid}) AS active_profiles_count
+          ) AS active_daily_anchors_count
         FROM workspace_newborn_pins wnp
         JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
         WHERE wnp.workspace_id = ${wid}
@@ -113,8 +113,7 @@ export async function getNewbornOverview(sql, env = {}, { workspaceId = 1, folde
               SELECT ww.entity_key AS pin_id FROM workspace_watchlist ww
               WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'pin'
             ) active_tracked
-          ) AS active_daily_anchors_count,
-          (SELECT COUNT(*)::int FROM newborn_rule_profiles WHERE is_active = TRUE AND workspace_id = ${wid}) AS active_profiles_count
+          ) AS active_daily_anchors_count
         FROM workspace_newborn_pins wnp
         JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
         WHERE wnp.workspace_id = ${wid};
@@ -137,7 +136,7 @@ export async function getNewbornOverview(sql, env = {}, { workspaceId = 1, folde
 
   const [settings, wsSettings, cookieStatus, statsRows, recentRuns, topCandidates] = await Promise.all([
     getNewbornSettings(sql, { workspaceId: wid }),
-    getWorkspaceSettings(sql, wid).catch(() => null),
+    getWorkspaceSettings(sql, wid),
     getNewbornCookieStatus(sql, env, { workspaceId: wid }),
     statsPromise,
     includeHighlights ? fetchRecentRuns() : Promise.resolve([]),
@@ -146,6 +145,9 @@ export async function getNewbornOverview(sql, env = {}, { workspaceId = 1, folde
 
   const counts = statsRows?.[0] || {};
   const schedule = evaluateAutomationSchedule(settings);
+  const nextRehuntAt = computeNextNewbornRehuntAt({
+    cadenceDays: wsSettings?.default_newborn_cadence_days ?? 10
+  });
   const crossoverHighlights = includeHighlights ? buildNewbornCrossoverMatrix(topCandidates || [], { limit: 10 }) : [];
 
   return {
@@ -161,11 +163,10 @@ export async function getNewbornOverview(sql, env = {}, { workspaceId = 1, folde
       linkless_vacuum_count: Number(counts.linkless_vacuum_count || 0),
       rookie_outliers_count: Number(counts.rookie_outliers_count || 0),
       avg_golden_score: Number(counts.avg_golden_score || 0),
-      active_daily_anchors_count: Number(counts.active_daily_anchors_count || 0),
-      active_profiles_count: Number(counts.active_profiles_count || 0)
+      active_daily_anchors_count: Number(counts.active_daily_anchors_count || 0)
     },
     cookie_status: cookieStatus,
-    automation_schedule: schedule,
+    automation_schedule: { ...schedule, default_next_rehunt_at: nextRehuntAt },
     related_pins_status: buildRelatedPinsStatus(wsSettings?.pin_graph_rules),
     surfaces_catalog: SURFACES_CATALOG,
     l1_interests_catalog: OFFICIAL_L1_INTERESTS,

@@ -192,13 +192,13 @@ export async function resolveWorkspaceRawCookie(sql, workspaceId = DEFAULT_WORKS
 
 /**
  * Canonical Single Source of Truth (SSOT) Pinterest Session Cookie resolver across all crawlers, routes, and services.
- * Resolution priority:
- * 1. `workspace_settings.pinterest_cookie_enc` (`enc:v1:` AES-256-GCM) for the requested `workspaceId`.
- *    Fail-closed on decrypt/plaintext failure: never falls back to runtime or env cookies.
- * 2. Strict Workspace Isolation: WS 2+ NEVER inherits WS 1 or global env cookies.
- * 3. Default Workspace (1) fallback ONLY if DB vault is empty: explicit `runtimeCookie` -> `env.PINTEREST_COOKIE`.
+ * 100% Symmetric Multi-Workspace Isolation (WS1 === WSN):
+ * - Reads STRICTLY from `workspace_settings.pinterest_cookie_enc` (`enc:v1:` AES-256-GCM) for `workspaceId`.
+ * - Fail-closed on decrypt/plaintext failure (`decryptFailed: true`, `misconfigured: true`).
+ * - ZERO fallback to `process.env.PINTEREST_COOKIE` or `runtimeCookie` on ANY workspace (including WS1).
+ * - When a workspace has no stored cookie, returns `hasCookie: false` (clean Guest Mode `_auth=0`).
  */
-export async function resolveActivePinterestCookie(sql, { workspaceId = DEFAULT_WORKSPACE_ID, env = null, runtimeCookie = '' } = {}) {
+export async function resolveActivePinterestCookie(sql, { workspaceId = DEFAULT_WORKSPACE_ID, env = null } = {}) {
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
 
   const wsResolved = await resolveWorkspaceRawCookie(sql, wid, { env });
@@ -225,49 +225,12 @@ export async function resolveActivePinterestCookie(sql, { workspaceId = DEFAULT_
     };
   }
 
-  if (wid !== DEFAULT_WORKSPACE_ID) {
-    return {
-      workspaceId: wid,
-      rawCookie: '',
-      formattedCookie: '',
-      hasCookie: false,
-      source: 'none'
-    };
-  }
-
-  const cleanRuntime = typeof runtimeCookie === 'string' ? runtimeCookie.trim() : '';
-  if (cleanRuntime.length > 10) {
-    return {
-      workspaceId: wid,
-      rawCookie: cleanRuntime,
-      formattedCookie: formatPinterestCookie(cleanRuntime),
-      hasCookie: true,
-      source: 'runtime'
-    };
-  }
-
-  const envCandidates = [
-    { val: env?.PINTEREST_COOKIE, src: 'env:PINTEREST_COOKIE' },
-    { val: typeof process !== 'undefined' ? process.env?.PINTEREST_COOKIE : '', src: 'process_env:PINTEREST_COOKIE' }
-  ];
-  for (const cand of envCandidates) {
-    const clean = typeof cand.val === 'string' ? cand.val.trim() : '';
-    if (clean.length > 10) {
-      return {
-        workspaceId: wid,
-        rawCookie: clean,
-        formattedCookie: formatPinterestCookie(clean),
-        hasCookie: true,
-        source: cand.src
-      };
-    }
-  }
-
   return {
     workspaceId: wid,
     rawCookie: '',
     formattedCookie: '',
     hasCookie: false,
+    decryptFailed: false,
     source: 'none'
   };
 }

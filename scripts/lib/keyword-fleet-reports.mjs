@@ -73,10 +73,10 @@ export function buildFolderConsolidateReport({
   md += `| **Dead / 404 Removed Pins** | **${deadPins}** | Identified as 404/deleted from Pinterest |\n\n`;
 
   md += '### 📋 Cluster Tracked Keywords (Opaque IDs)\n\n';
-  md += '| Keyword ID | Unique Pins | Avg 24h Velocity | Status |\n';
-  md += '| :--- | :---: | :---: | :---: |\n';
+  md += '| Keyword ID | Unique Pins | Status |\n';
+  md += '| :--- | :---: | :---: |\n';
   for (const k of clusterKeywords) {
-    md += `| **\`Keyword #${k.id}\`** | ${k.pin_count || 0} | \`+${k.avg_daily_velocity || 0} saves/day\` | 🟢 Fresh |\n`;
+    md += `| **\`Keyword #${k.id}\`** | ${k.pin_count || 0} | 🟢 Fresh |\n`;
   }
   md += '\n';
 
@@ -134,12 +134,12 @@ export function buildGlobalBroadcastConsolidateReport({ keywords, fleetStatus })
   let md = '## 🚀 Multi-Keyword Distributed Fleet Radar Report\n\n';
   md += `> **Scope**: \`${kwSummary}\` | **Keywords Processed**: **${keywords.length}** | **Status**: ${fleetStatus}\n\n`;
   md += '### 📊 Tracked Keywords Performance Matrix (Opaque IDs)\n\n';
-  md += '| Keyword ID | SERP Target | Inspected Pins (Catalog + Vault) | Avg 24h Velocity | Last Updated | Status |\n';
-  md += '| :--- | :---: | :---: | :---: | :---: | :---: |\n';
+  md += '| Keyword ID | SERP Target | Inspected Pins (Catalog + Vault) | Last Updated | Status |\n';
+  md += '| :--- | :---: | :---: | :---: | :---: |\n';
   for (const k of keywords) {
     const timeStr = k.last_crawled_at ? new Date(k.last_crawled_at).toISOString().slice(11, 16) + ' UTC' : 'Pending';
     const inspectedStr = Number(k.total_inspected_pins) > 0 ? `**${Number(k.total_inspected_pins).toLocaleString()} Pins**` : '0';
-    md += `| **\`Keyword #${k.id}\`** | ${k.target_pin_count || 20} | ${inspectedStr} | \`+${k.avg_daily_velocity || 0} saves/day\` | ${timeStr} | 🟢 Fresh |\n`;
+    md += `| **\`Keyword #${k.id}\`** | ${k.target_pin_count || 25} | ${inspectedStr} | ${timeStr} | 🟢 Fresh |\n`;
   }
   md += '\n';
   return md;

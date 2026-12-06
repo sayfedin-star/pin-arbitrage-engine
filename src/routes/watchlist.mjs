@@ -35,11 +35,11 @@ async function bustRadarCaches(workspaceId, pinId = null) {
   invalidateFolderCache(null, effectiveWid);
   await Promise.all([
     Promise.resolve(invalidateEdgeCache(`ws:${effectiveWid}:`)).catch(() => {}),
-    Promise.resolve(invalidateEdgeCache('creators')).catch(() => {}),
-    Promise.resolve(invalidateEdgeCache('domains:leaderboard')).catch(() => {}),
-    Promise.resolve(invalidateEdgeCache('domains:dossier')).catch(() => {}),
-    Promise.resolve(invalidateEdgeCache('keywords')).catch(() => {}),
-    Promise.resolve(invalidateEdgeCache('newborn')).catch(() => {}),
+    Promise.resolve(invalidateEdgeCache(`ws:${effectiveWid}:creators`)).catch(() => {}),
+    Promise.resolve(invalidateEdgeCache(`ws:${effectiveWid}:domains:leaderboard`)).catch(() => {}),
+    Promise.resolve(invalidateEdgeCache(`ws:${effectiveWid}:domains:dossier`)).catch(() => {}),
+    Promise.resolve(invalidateEdgeCache(`ws:${effectiveWid}:keywords`)).catch(() => {}),
+    Promise.resolve(invalidateEdgeCache(`ws:${effectiveWid}:newborn`)).catch(() => {}),
     Promise.resolve(invalidateEdgeCache(`ws:${effectiveWid}:search:autocomplete`)).catch(() => {}),
     ...(cleanPid
       ? [
@@ -65,8 +65,8 @@ async function maybeDispatchCreatorFullSweepFleet(sql, env, workspaceId, item) {
     return false;
   }
   await sql`
-    INSERT INTO competitor_profiles (username, display_name, tracking_mode, is_active, updated_at)
-    VALUES (${item.entity_key}, ${item.entity_key}, 'full', TRUE, NOW())
+    INSERT INTO competitor_profiles (username, display_name, updated_at)
+    VALUES (${item.entity_key}, ${item.entity_key}, NOW())
     ON CONFLICT (username) DO NOTHING;
   `;
   const dRes = await dispatchGitHubWorkflow(env, {

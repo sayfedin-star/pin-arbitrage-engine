@@ -63,7 +63,7 @@ export async function pinsRoutesPlugin(app) {
         message: 'Unable to resolve Pinterest shortlink'
       }, 404);
     } catch (err) {
-      return jsonResponse({ ok: false, pin_id: null, error: err.message }, 500);
+      return jsonResponse({ ok: false, pin_id: null, error: redactSecrets(err?.message || String(err)) }, 500);
     }
   });
 
@@ -95,7 +95,7 @@ export async function pinsRoutesPlugin(app) {
       snapshotOwnership = await assertPinInWorkspace(sql, pinId, effectiveWid);
     } catch (err) {
       if (err?.status === 404 || err?.status === 400) {
-        return jsonResponse({ success: false, error: err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST', message: err.message }, err.status);
+        return jsonResponse({ success: false, error: err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST', message: redactSecrets(err.message) }, err.status);
       }
       throw err;
     }
@@ -189,7 +189,7 @@ export async function pinsRoutesPlugin(app) {
         return jsonResponse({
           success: false,
           error: err.code || (err.status === 409 ? 'SERP_TOMBSTONE_SHARED' : (err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST')),
-          message: err.message
+          message: redactSecrets(err.message)
         }, err.status);
       }
       const safeErr = redactSecrets(err?.message || String(err));
@@ -218,7 +218,7 @@ export async function pinsRoutesPlugin(app) {
       snapshotOwnership = await assertPinInWorkspace(sql, pinId, effectiveWid);
     } catch (err) {
       if (err?.status === 404 || err?.status === 400) {
-        return jsonResponse({ success: false, error: err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST', message: err.message }, err.status);
+        return jsonResponse({ success: false, error: err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST', message: redactSecrets(err.message) }, err.status);
       }
       throw err;
     }
@@ -266,7 +266,7 @@ export async function pinsRoutesPlugin(app) {
       await assertPinInWorkspace(sql, pinId, effectiveWid);
     } catch (ownErr) {
       if (ownErr?.status === 404 || ownErr?.status === 400) {
-        return jsonResponse({ success: false, error: ownErr.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST', message: ownErr.message }, ownErr.status);
+        return jsonResponse({ success: false, error: ownErr.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST', message: redactSecrets(ownErr.message) }, ownErr.status);
       }
       throw ownErr;
     }
@@ -276,7 +276,7 @@ export async function pinsRoutesPlugin(app) {
         reply.header('Retry-After', String(cb.remaining_seconds));
         reply.header('X-Circuit-Breaker', 'OPEN');
       }
-      return jsonResponse({ success: false, error: 'PINTEREST_RATE_LIMITED', message: `Pinterest rate-limit circuit breaker is active. Operations cooling down for ${cb.remaining_seconds}s.`, retry_after: cb.remaining_seconds, reason: cb.reason }, 429);
+      return jsonResponse({ success: false, error: 'PINTEREST_RATE_LIMITED', message: `Pinterest rate-limit circuit breaker is active. Operations cooling down for ${cb.remaining_seconds}s.`, retry_after: cb.remaining_seconds, reason: cb.reason, ...(cb.host ? { host: cb.host } : {}) }, 429);
     }
     try {
       const liveOutcome = await resolveLivePinForSync(pinId);
@@ -377,7 +377,7 @@ export async function pinsRoutesPlugin(app) {
       isSoleOwner = delOutcome.isSoleOwner;
     } catch (err) {
       if (err?.status === 404 || err?.status === 400) {
-        return jsonResponse({ success: false, error: err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST', message: err.message }, err.status);
+        return jsonResponse({ success: false, error: err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST', message: redactSecrets(err.message) }, err.status);
       }
       console.error(`[PinsRoute.DELETE pin] atomic cascade delete failed for ${pinId}:`, err?.message || err);
       return jsonResponse({ success: false, error: 'PIN_DELETE_FAILED', message: redactSecrets(err?.message || String(err)) }, 500);

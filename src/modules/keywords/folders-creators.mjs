@@ -10,7 +10,6 @@ import { normalizePinterestUsername, RESERVED_PINTEREST_PATHS, decodeHtmlEntitie
 import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { runInTx } from '../../db/client.mjs';
 import { syncCompetitorProfile } from '../creators/competitors-crud.mjs';
-import { preserveUnownedWs1CreatorIfNeeded } from '../creators/competitors-seeds-and-admin.mjs';
 import { invalidateFolderCache } from '../../lib/cache-registry.mjs';
 import { safeWaitUntil } from '../../http/security-and-response.mjs';
 import {
@@ -31,13 +30,9 @@ export async function linkCreatorToFolder(sql, folderId, competitorId, { workspa
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   await assertFolderInWorkspace(sql, fid, wid);
 
-  if (wid > DEFAULT_WORKSPACE_ID) {
-    const preserved = await preserveUnownedWs1CreatorIfNeeded(sql, { workspaceId: wid, competitorId: cid });
-    if (preserved.preservedWs1) invalidateFolderCache(null, DEFAULT_WORKSPACE_ID);
-  }
   const [item] = await sql`
-    INSERT INTO folder_competitor_items (folder_id, workspace_id, competitor_id, added_at)
-    VALUES (${fid}, ${wid}, ${cid}, NOW())
+    INSERT INTO folder_competitor_items (folder_id, workspace_id, competitor_id, tracking_mode, added_at)
+    VALUES (${fid}, ${wid}, ${cid}, 'metrics_only', NOW())
     ON CONFLICT (folder_id, competitor_id) DO NOTHING
     RETURNING *;
   `;
@@ -56,12 +51,11 @@ export async function unlinkCreatorFromFolder(sql, folderId, competitorId, { wor
   const deletedRow = await runInTx(sql, async (tx) => {
     const deleted = await tx`
       DELETE FROM folder_competitor_items
-      WHERE folder_id = ${numericFolder} AND competitor_id = ${numericComp}
+      WHERE folder_id = ${numericFolder} AND workspace_id = ${wid} AND competitor_id = ${numericComp}
       RETURNING id, competitor_id;
     `;
-    await tx`UPDATE competitor_profiles SET source_folder_id = NULL, updated_at = NOW() WHERE id = ${numericComp} AND source_folder_id = ${numericFolder};`;
     await tx`UPDATE keyword_folders SET updated_at = NOW() WHERE id = ${numericFolder} AND workspace_id = ${wid};`;
-    if (wid > DEFAULT_WORKSPACE_ID && Array.isArray(deleted) && deleted.length > 0) {
+    if (Array.isArray(deleted) && deleted.length > 0) {
       await reapOrphanedCreatorsAfterUnlink(tx, [numericComp], wid);
     }
     return Array.isArray(deleted) ? deleted[0] : null;
@@ -135,12 +129,10 @@ export async function toggleFolderCreatorTracking(sql, folderId, competitorIdOrU
     } else {
       const [created] = await sql`
         INSERT INTO competitor_profiles (
-          username, display_name, is_active, tracking_mode, custom_label, source_folder_id,
-          metadata, created_at, updated_at
+          username, display_name, metadata, created_at, updated_at
         )
         VALUES (
-          ${cleanUser}, ${cleanUser}, TRUE, 'pulse_only', '', NULL,
-          '{}'::jsonb, NOW(), NOW()
+          ${cleanUser}, ${cleanUser}, '{}'::jsonb, NOW(), NOW()
         )
         ON CONFLICT (username) DO NOTHING
         RETURNING id;
@@ -156,7 +148,7 @@ export async function toggleFolderCreatorTracking(sql, folderId, competitorIdOrU
   if (!competitorId) throw makeHttpError('Invalid competitor ID or username', 400);
 
   const [existingLink] = await sql`
-    SELECT id FROM folder_competitor_items WHERE folder_id = ${fid} AND competitor_id = ${competitorId} LIMIT 1;
+    SELECT id FROM folder_competitor_items WHERE folder_id = ${fid} AND workspace_id = ${wid} AND competitor_id = ${competitorId} LIMIT 1;
   `;
 
   if (existingLink) {
@@ -182,7 +174,7 @@ export async function bulkPulseTrackFolderCreators(sql, folderId, options = {}, 
   const effectiveWid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   const trackingMode = resolveFolderCreatorTrackingMode(options.tracking_mode, 'pulse_only');
   const folder = await assertFolderInWorkspace(sql, fid, effectiveWid);
-  const resolvedCookieObj = await resolveActivePinterestCookie(sql, { workspaceId: effectiveWid, env }).catch(() => ({ rawCookie: '' }));
+  const resolvedCookieObj = await resolveActivePinterestCookie(sql, { workspaceId: effectiveWid, env });
   const wsCookie = String(resolvedCookieObj?.rawCookie || '').trim();
 
   const customLabel = (typeof options.custom_label === 'string' && options.custom_label.trim())
@@ -197,9 +189,9 @@ export async function bulkPulseTrackFolderCreators(sql, folderId, options = {}, 
       WITH folder_handles AS (
         SELECT DISTINCT LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) AS username
         FROM keyword_folder_items kfi
-        JOIN keyword_serp_positions ksp ON ksp.keyword_id = kfi.keyword_id
+        JOIN keyword_serp_positions ksp ON ksp.workspace_id = ${effectiveWid} AND ksp.keyword_id = kfi.keyword_id
         JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
-        WHERE kfi.folder_id = ${fid} AND ksp.is_displaced IS FALSE
+        WHERE kfi.folder_id = ${fid} AND kfi.workspace_id = ${effectiveWid} AND ksp.is_displaced IS FALSE
           AND NOT EXISTS (
             SELECT 1 FROM keyword_ignored_pins kip
             WHERE kip.workspace_id = ${effectiveWid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
@@ -227,19 +219,12 @@ export async function bulkPulseTrackFolderCreators(sql, folderId, options = {}, 
   if (targetUsernames.length === 0) {
     return { success: true, folder_id: fid, tracked_count: 0, custom_label: customLabel, tracking_mode: trackingMode, synced_count: 0, pruned_dead_count: 0, items: [] };
   }
-  if (effectiveWid > DEFAULT_WORKSPACE_ID) {
-    let preservedAny = false;
-    for (const uname of targetUsernames) {
-      if ((await preserveUnownedWs1CreatorIfNeeded(sql, { workspaceId: effectiveWid, username: uname })).preservedWs1) preservedAny = true;
-    }
-    if (preservedAny) invalidateFolderCache(null, DEFAULT_WORKSPACE_ID);
-  }
 
   const linkedRows = await sql`
     WITH target_handles AS (SELECT UNNEST(${targetUsernames}::text[]) AS username),
     upserted_profiles AS (
-      INSERT INTO competitor_profiles (username, display_name, is_active, tracking_mode, custom_label, source_folder_id, created_at, updated_at)
-      SELECT th.username, th.username, TRUE, ${trackingMode}, '', NULL, NOW(), NOW()
+      INSERT INTO competitor_profiles (username, display_name, created_at, updated_at)
+      SELECT th.username, th.username, NOW(), NOW()
       FROM target_handles th
       ON CONFLICT (username) DO NOTHING
       RETURNING id, username
@@ -249,8 +234,8 @@ export async function bulkPulseTrackFolderCreators(sql, folderId, options = {}, 
       UNION
       SELECT cp.id, cp.username FROM competitor_profiles cp JOIN target_handles th ON LOWER(cp.username) = LOWER(th.username)
     )
-    INSERT INTO folder_competitor_items (folder_id, workspace_id, competitor_id, custom_label, source, added_at)
-    SELECT ${fid}, ${effectiveWid}, ap.id, ${customLabel}, 'serp_auto', NOW()
+    INSERT INTO folder_competitor_items (folder_id, workspace_id, competitor_id, tracking_mode, custom_label, source, added_at)
+    SELECT ${fid}, ${effectiveWid}, ap.id, 'metrics_only', ${customLabel}, 'serp_auto', NOW()
     FROM all_profiles ap
     ON CONFLICT (folder_id, competitor_id) DO UPDATE SET
       custom_label = COALESCE(NULLIF(TRIM(folder_competitor_items.custom_label), ''), EXCLUDED.custom_label),
@@ -266,7 +251,7 @@ export async function bulkPulseTrackFolderCreators(sql, folderId, options = {}, 
   if (options.sync_now === true) {
     for (const username of targetUsernames.slice(0, 10)) {
       try {
-        const syncRes = await syncCompetitorProfile(sql, username, wsCookie, { pulseOnly: true, disableGlobalCookieFallback: true, workspaceId: effectiveWid });
+        const syncRes = await syncCompetitorProfile(sql, username, wsCookie, { pulseOnly: true, workspaceId: effectiveWid });
         if (syncRes?.pruned) prunedDeadCount++;
         else syncedCount++;
       } catch (err) {
@@ -277,7 +262,7 @@ export async function bulkPulseTrackFolderCreators(sql, folderId, options = {}, 
     if (backgroundTargets.length > 0 && ctx && typeof ctx.waitUntil === 'function') {
       safeWaitUntil(ctx, async () => {
         for (const username of backgroundTargets) {
-          await syncCompetitorProfile(sql, username, wsCookie, { pulseOnly: true, disableGlobalCookieFallback: true, workspaceId: effectiveWid }).catch(() => {});
+          await syncCompetitorProfile(sql, username, wsCookie, { pulseOnly: true, workspaceId: effectiveWid }).catch(() => {});
         }
       }, 'bulk_pulse_track_sync');
     }

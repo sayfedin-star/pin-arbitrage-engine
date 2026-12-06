@@ -23,7 +23,7 @@ import { isAbortError } from './harvester-surfaces.mjs';
  */
 export async function finalizeHarvestPipeline(ctx) {
   const {
-    sql, router, settings, profile, wsSettings, folderPinGraphRules, wid, runRowId,
+    sql, router, settings, wsSettings, folderPinGraphRules, wid, runRowId,
     numericFolderId, numericClusterId, runType, snowballOnly, enableRelatedPins, nowMs,
     signal, isShardMode, numericShardIndex, numericShardTotal, cleanSeeds, resolveRootPin,
     maxAge, minRepinsGate, minSavesGate, funnel, state, surfacesExecuted, surfaceDiagnostics,
@@ -47,7 +47,6 @@ export async function finalizeHarvestPipeline(ctx) {
 
   if (sql && typeof sql === 'function' && persistedCandidates.length > 0) {
     const upRes = await upsertStagedCandidatesBatch(sql, persistedCandidates, {
-      profileId: profile?.id ?? null,
       runId: runRowId,
       folderId: numericFolderId,
       workspaceId: wid,
@@ -204,7 +203,7 @@ export async function finalizeHarvestPipeline(ctx) {
     shard_index: numericShardIndex,
     shard_total: numericShardTotal,
     resolve_root_pin: resolveRootPin,
-    profile: profile ? { id: profile.id, slug: profile.slug, name: profile.name } : null,
+    profile: null,
     cookie_mode: router.effectiveMode,
     surfaces_executed: uniqueSurfacesExecuted,
     snowball_hops_executed: state.snowballHopsExecuted,

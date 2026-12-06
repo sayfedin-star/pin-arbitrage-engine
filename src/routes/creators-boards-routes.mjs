@@ -42,7 +42,7 @@ export async function creatorsBoardsRoutesPlugin(app) {
     const idOrUser = resolved.target;
     if (idOrUser === '') return jsonResponse({ error: 'competitor_id or username is required' }, 400);
     const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
-    const own = await checkCreatorOwnership(sql, resolved, numericWid, { allowDefaultUnowned: true });
+    const own = await checkCreatorOwnership(sql, resolved, numericWid);
     if (!own.ok) return jsonResponse(own.payload, own.status);
     const canonicalTarget = own.owned?.id || idOrUser;
     const canonicalUser = own.owned?.username || '';
@@ -81,7 +81,7 @@ export async function creatorsBoardsRoutesPlugin(app) {
     const username = resolved.target;
     if (username === '') return jsonResponse({ error: 'username and board are required' }, 400);
     const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
-    const own = await checkCreatorOwnership(sql, resolved, numericWid, { allowDefaultUnowned: true });
+    const own = await checkCreatorOwnership(sql, resolved, numericWid);
     if (!own.ok) return jsonResponse(own.payload, own.status);
     const boardRes = resolveExplicitNonEmptyString(null, searchParams, ['board', 'board_name', 'slug', 'board_slug'], 'board');
     if (!boardRes.ok) return jsonResponse(boardRes.payload, boardRes.status);
@@ -95,7 +95,7 @@ export async function creatorsBoardsRoutesPlugin(app) {
       });
       return jsonResponse({ success: true, board: boardData }, 200, 60);
     } catch (err) {
-      return jsonResponse({ success: false, error: err.message }, 500);
+      return jsonResponse({ success: false, error: redactSecrets(err?.message || String(err)) }, 500);
     }
   });
 

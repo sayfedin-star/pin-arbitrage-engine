@@ -1,7 +1,7 @@
 /**
  * Campaign / Project Folder CRUD & Keyword Linking Service (`< 500 LOC`)
  *
- * Supports nullable `serp_top_n` (`COALESCE(kf.serp_top_n, ws.default_serp_top_n, 20)`) and
+ * Supports nullable `serp_top_n` (`COALESCE(kf.serp_top_n, ws.default_serp_top_n, 25)`) and
  * per-campaign automation switches (`serp_crawl_enabled`, `newborn_crawl_enabled`, `velocity_tracking_enabled`).
  * Re-exports read, creator, domain-pinning, pruning, and liveness helpers from split `< 500 LOC` siblings.
  */
@@ -178,7 +178,7 @@ export async function updateFolder(sql, folderId, {
 
   invalidateFolderCache(fid, wid);
   if (!updated) return null;
-  const fullFolder = await getFolder(sql, fid, { workspaceId: wid }).catch(() => null);
+  const fullFolder = await getFolder(sql, fid, { workspaceId: wid });
   return fullFolder || formatFolderRow(updated, wid);
 }
 
@@ -190,7 +190,7 @@ export async function deleteFolder(sql, folderId, { workspaceId = DEFAULT_WORKSP
 
   const deleted = await runInTx(sql, async (tx) => {
     const kwRows = await tx`
-      SELECT keyword_id FROM keyword_folder_items WHERE folder_id = ${numericId};
+      SELECT keyword_id FROM keyword_folder_items WHERE folder_id = ${numericId} AND workspace_id = ${wid};
     `;
     const affectedKeywordIds = [...new Set(
       (Array.isArray(kwRows) ? kwRows : [])
@@ -199,9 +199,7 @@ export async function deleteFolder(sql, folderId, { workspaceId = DEFAULT_WORKSP
     )];
 
     const compRows = await tx`
-      SELECT competitor_id FROM folder_competitor_items WHERE folder_id = ${numericId}
-      UNION
-      SELECT id AS competitor_id FROM competitor_profiles WHERE source_folder_id = ${numericId};
+      SELECT competitor_id FROM folder_competitor_items WHERE folder_id = ${numericId} AND workspace_id = ${wid};
     `;
     const affectedCompetitorIds = [...new Set(
       (Array.isArray(compRows) ? compRows : [])
@@ -210,15 +208,10 @@ export async function deleteFolder(sql, folderId, { workspaceId = DEFAULT_WORKSP
     )];
 
     if (affectedKeywordIds.length > 0) {
-      await tx`DELETE FROM keyword_folder_items WHERE folder_id = ${numericId};`;
+      await tx`DELETE FROM keyword_folder_items WHERE folder_id = ${numericId} AND workspace_id = ${wid};`;
     }
     if (affectedCompetitorIds.length > 0) {
-      await tx`DELETE FROM folder_competitor_items WHERE folder_id = ${numericId};`;
-      await tx`
-        UPDATE competitor_profiles
-        SET source_folder_id = NULL, updated_at = NOW()
-        WHERE source_folder_id = ${numericId};
-      `;
+      await tx`DELETE FROM folder_competitor_items WHERE folder_id = ${numericId} AND workspace_id = ${wid};`;
     }
     await tx`
       UPDATE workspace_watchlist
@@ -232,7 +225,7 @@ export async function deleteFolder(sql, folderId, { workspaceId = DEFAULT_WORKSP
       RETURNING *;
     `;
     const delRow = Array.isArray(rows) ? rows[0] || null : null;
-    if (delRow && wid > DEFAULT_WORKSPACE_ID) {
+    if (delRow) {
       if (affectedKeywordIds.length > 0) {
         await reapOrphanedKeywordsAfterUnlink(tx, affectedKeywordIds, wid);
       }
@@ -319,10 +312,10 @@ export async function removeKeywordFromFolder(sql, folderId, keywordId, { worksp
 
   const deletedRow = await runInTx(sql, async (tx) => {
     const deleted = await tx`
-      DELETE FROM keyword_folder_items WHERE folder_id = ${numericFolderId} AND keyword_id = ${numericKeywordId} RETURNING keyword_id;
+      DELETE FROM keyword_folder_items WHERE folder_id = ${numericFolderId} AND workspace_id = ${wid} AND keyword_id = ${numericKeywordId} RETURNING keyword_id;
     `;
     await tx`UPDATE keyword_folders SET updated_at = NOW() WHERE id = ${numericFolderId} AND workspace_id = ${wid};`;
-    if (wid > DEFAULT_WORKSPACE_ID && Array.isArray(deleted) && deleted.length > 0) {
+    if (Array.isArray(deleted) && deleted.length > 0) {
       await reapOrphanedKeywordsAfterUnlink(tx, [numericKeywordId], wid);
     }
     return Array.isArray(deleted) ? deleted[0] : undefined;
@@ -343,7 +336,7 @@ export async function batchRemoveKeywordsFromFolder(sql, folderId, keywordIds = 
 
   const unlinkedIds = await runInTx(sql, async (tx) => {
     const deleted = await tx`
-      DELETE FROM keyword_folder_items WHERE folder_id = ${numericFolderId} AND keyword_id = ANY(${cleanIds}::int[]) RETURNING keyword_id;
+      DELETE FROM keyword_folder_items WHERE folder_id = ${numericFolderId} AND workspace_id = ${wid} AND keyword_id = ANY(${cleanIds}::int[]) RETURNING keyword_id;
     `;
     await tx`UPDATE keyword_folders SET updated_at = NOW() WHERE id = ${numericFolderId} AND workspace_id = ${wid};`;
     const removed = [...new Set(
@@ -351,7 +344,7 @@ export async function batchRemoveKeywordsFromFolder(sql, folderId, keywordIds = 
         .map((r) => parseStrictPositiveInt(r?.keyword_id))
         .filter((n) => n !== null)
     )];
-    if (wid > DEFAULT_WORKSPACE_ID && removed.length > 0) {
+    if (removed.length > 0) {
       await reapOrphanedKeywordsAfterUnlink(tx, removed, wid);
     }
     return removed;

@@ -27,40 +27,38 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
   const kid = Number(keywordId);
   if (!kid) throw new Error('Valid keyword ID is required');
 
-  const disableGlobalCookieFallback = Boolean(
-    (typeof optionsOrCookie === 'object' && optionsOrCookie?.disableGlobalCookieFallback) ||
-    maybeOptions?.disableGlobalCookieFallback
-  );
-
-  let cookie = disableGlobalCookieFallback
-    ? null
-    : (typeof process !== 'undefined' && process?.env ? process.env.PINTEREST_COOKIE : null);
+  let explicitCookie = undefined;
   let force = false;
   let options = {};
 
   if (typeof optionsOrCookie === 'string') {
-    cookie = optionsOrCookie;
+    explicitCookie = optionsOrCookie;
     options = (maybeOptions && typeof maybeOptions === 'object') ? { ...maybeOptions } : {};
   } else if (optionsOrCookie && typeof optionsOrCookie === 'object') {
     options = { ...optionsOrCookie };
-    if (options.cookie !== undefined) cookie = options.cookie;
-    else if (options.pinterestCookie !== undefined) cookie = options.pinterestCookie;
+    if (options.cookie !== undefined) explicitCookie = options.cookie;
+    else if (options.pinterestCookie !== undefined) explicitCookie = options.pinterestCookie;
   } else if (!optionsOrCookie && maybeOptions && typeof maybeOptions === 'object') {
     options = { ...maybeOptions };
-    if (options.cookie !== undefined) cookie = options.cookie;
-    else if (options.pinterestCookie !== undefined) cookie = options.pinterestCookie;
+    if (options.cookie !== undefined) explicitCookie = options.cookie;
+    else if (options.pinterestCookie !== undefined) explicitCookie = options.pinterestCookie;
   }
 
-  if (!cookie && !disableGlobalCookieFallback) {
-    cookie = options?.env?.PINTEREST_COOKIE || maybeOptions?.env?.PINTEREST_COOKIE || null;
-  }
   if (options.force) force = Boolean(options.force);
 
-  if (activeKeywordCrawls.has(kid) && !force) {
+  const effectiveWorkspaceId = Number.isInteger(Number(options.workspaceId)) && Number(options.workspaceId) > 0
+    ? Number(options.workspaceId)
+    : DEFAULT_WORKSPACE_ID;
+  const explicitFolderId = Number.isInteger(Number(options.folderId ?? options.folder_id)) && Number(options.folderId ?? options.folder_id) > 0
+    ? Number(options.folderId ?? options.folder_id)
+    : null;
+
+  const crawlLockKey = `${effectiveWorkspaceId}:${kid}`;
+  if (activeKeywordCrawls.has(crawlLockKey) && !force) {
     return { success: false, in_progress: true, message: `Crawl already in progress locally for keyword ID ${kid}` };
   }
-  const localCrawlLockToken = Symbol(`kw_crawl_${kid}`);
-  activeKeywordCrawls.set(kid, localCrawlLockToken);
+  const localCrawlLockToken = Symbol(`kw_crawl_${crawlLockKey}`);
+  activeKeywordCrawls.set(crawlLockKey, localCrawlLockToken);
 
   let leaseAcquired = false;
   let leaseCommittedInTx = false;
@@ -74,22 +72,50 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
   );
 
   try {
+    const [keywordRow] = await sql`
+      SELECT
+        tk.id, tk.keyword, tk.category,
+        COALESCE(
+          (SELECT MAX(COALESCE(kfi.serp_top_n, kf.serp_top_n))
+           FROM keyword_folder_items kfi
+           JOIN keyword_folders kf ON kf.id = kfi.folder_id
+           WHERE kfi.keyword_id = tk.id AND kf.workspace_id = ${effectiveWorkspaceId}),
+          ws.default_serp_top_n,
+          25
+        )::int AS target_pin_count,
+        COALESCE(wk.metadata, tk.metadata, '{}'::jsonb) AS metadata,
+        wk.top_pin_id, wk.top_pin_title, wk.top_pin_image, wk.last_crawled_at
+      FROM tracked_keywords tk
+      LEFT JOIN workspace_keywords wk ON wk.workspace_id = ${effectiveWorkspaceId} AND wk.keyword_id = tk.id
+      LEFT JOIN workspace_settings ws ON ws.workspace_id = ${effectiveWorkspaceId}
+      WHERE tk.id = ${kid};
+    `;
+    if (!keywordRow) throw new Error(`Keyword ID ${kid} not found.`);
+
     const leaseQuery = callerLeaseToken
       ? sql`
-          UPDATE tracked_keywords
-          SET crawl_lease_token = ${effectiveToken}::uuid,
-              crawl_lease_until = GREATEST(COALESCE(crawl_lease_until, NOW()), NOW() + INTERVAL '15 minutes')
-          WHERE id = ${kid}
-            AND (crawl_lease_token = ${effectiveToken}::uuid OR crawl_lease_until IS NULL OR crawl_lease_until < NOW())
-          RETURNING id;
+          INSERT INTO workspace_keywords (workspace_id, keyword_id, crawl_lease_token, crawl_lease_until, updated_at)
+          VALUES (${effectiveWorkspaceId}, ${kid}, ${effectiveToken}::uuid, NOW() + INTERVAL '15 minutes', NOW())
+          ON CONFLICT (workspace_id, keyword_id) DO UPDATE SET
+            crawl_lease_token = ${effectiveToken}::uuid,
+            crawl_lease_until = GREATEST(COALESCE(workspace_keywords.crawl_lease_until, NOW()), NOW() + INTERVAL '15 minutes'),
+            updated_at = NOW()
+          WHERE workspace_keywords.crawl_lease_token = ${effectiveToken}::uuid
+             OR workspace_keywords.crawl_lease_until IS NULL
+             OR workspace_keywords.crawl_lease_until < NOW()
+          RETURNING keyword_id AS id;
         `
       : sql`
-          UPDATE tracked_keywords
-          SET crawl_lease_token = ${effectiveToken}::uuid,
-              crawl_lease_until = NOW() + INTERVAL '90 seconds'
-          WHERE id = ${kid}
-            AND (crawl_lease_until IS NULL OR crawl_lease_until < NOW() OR crawl_lease_token = ${effectiveToken}::uuid)
-          RETURNING id;
+          INSERT INTO workspace_keywords (workspace_id, keyword_id, crawl_lease_token, crawl_lease_until, updated_at)
+          VALUES (${effectiveWorkspaceId}, ${kid}, ${effectiveToken}::uuid, NOW() + INTERVAL '90 seconds', NOW())
+          ON CONFLICT (workspace_id, keyword_id) DO UPDATE SET
+            crawl_lease_token = ${effectiveToken}::uuid,
+            crawl_lease_until = NOW() + INTERVAL '90 seconds',
+            updated_at = NOW()
+          WHERE workspace_keywords.crawl_lease_until IS NULL
+             OR workspace_keywords.crawl_lease_until < NOW()
+             OR workspace_keywords.crawl_lease_token = ${effectiveToken}::uuid
+          RETURNING keyword_id AS id;
         `;
 
     const leaseResult = await leaseQuery;
@@ -98,19 +124,7 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
     }
     leaseAcquired = true;
 
-    const [keywordRow] = await sql`
-      SELECT id, keyword, target_pin_count, crawl_pages_limit, is_active, metadata, top_pin_id, top_pin_title, top_pin_image, avg_daily_velocity, last_crawled_at
-      FROM tracked_keywords WHERE id = ${kid};
-    `;
-    if (!keywordRow) throw new Error(`Keyword ID ${kid} not found.`);
-
     const query = encodeURIComponent(keywordRow.keyword);
-    const effectiveWorkspaceId = Number.isInteger(Number(options.workspaceId)) && Number(options.workspaceId) > 0
-      ? Number(options.workspaceId)
-      : DEFAULT_WORKSPACE_ID;
-    const explicitFolderId = Number.isInteger(Number(options.folderId ?? options.folder_id)) && Number(options.folderId ?? options.folder_id) > 0
-      ? Number(options.folderId ?? options.folder_id)
-      : null;
 
     const appSettings = await getAppSettings(sql, { workspaceId: effectiveWorkspaceId, env: options.env || null });
 
@@ -122,47 +136,33 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
     const targetCount = resolveEffectiveSerpQuota({
       explicitMaxPins: options.max_serp_pins ?? options.max_pins,
       keywordTargetPins: keywordRow.target_pin_count,
-      keywordPagesLimit: keywordRow.crawl_pages_limit,
       folderMaxPins: options.folder_serp_top_n ?? null,
       appSettings
     });
     const configuredPages = Math.max(1, Math.min(40, Number(
-      options.crawl_pages || options.max_pages || Math.ceil(targetCount / 25) || keywordRow.crawl_pages_limit || 2
+      options.crawl_pages || options.max_pages || Math.ceil(targetCount / 25) || 2
     )));
     const maxPages = Math.min(40, Math.max(configuredPages, Math.ceil(targetCount / 12)));
     const excludePromoted = options.exclude_promoted ?? appSettings.exclude_promoted ?? true;
     const excludeBoardsAndSuggestions = options.exclude_boards_and_suggestions ?? appSettings.exclude_boards_and_suggestions ?? true;
     const excludeIgnoredPins = options.exclude_ignored_pins ?? appSettings.exclude_ignored_pins ?? true;
 
-    const stringCookie = typeof cookie === 'string' ? cookie.trim() : '';
     let rawCookie = '';
-    if (disableGlobalCookieFallback) {
-      rawCookie = stringCookie || (typeof options.pinterestCookie === 'string' ? options.pinterestCookie.trim() : '');
-    } else if (stringCookie.length > 10) {
-      rawCookie = stringCookie;
+    if (explicitCookie !== undefined && explicitCookie !== null) {
+      rawCookie = String(explicitCookie).trim();
     } else {
       const resolvedCookie = await resolveActivePinterestCookie(sql, {
         workspaceId: effectiveWorkspaceId,
-        env: options.env || null,
-        runtimeCookie: stringCookie
-      }).catch(() => ({ rawCookie: '' }));
-      rawCookie = resolvedCookie?.rawCookie || (typeof options.pinterestCookie === 'string' ? options.pinterestCookie.trim() : '');
+        env: options.env || null
+      });
+      rawCookie = resolvedCookie?.rawCookie || '';
     }
 
     const ignoredPinRows = await sql`
-      SELECT DISTINCT kip.pin_id
-      FROM keyword_ignored_pins kip
-      WHERE kip.keyword_id = ${kid}
-        AND (kip.workspace_id = ${effectiveWorkspaceId} OR EXISTS (SELECT 1 FROM keyword_folder_items kfi_any WHERE kfi_any.keyword_id = ${kid}))
-        AND NOT EXISTS (
-          SELECT 1 FROM keyword_folder_items kfi_a
-          JOIN keyword_folders kf_a ON kf_a.id = kfi_a.folder_id
-          WHERE kfi_a.keyword_id = ${kid}
-            AND NOT EXISTS (
-              SELECT 1 FROM keyword_ignored_pins kip_a
-              WHERE kip_a.workspace_id = kf_a.workspace_id AND kip_a.keyword_id = ${kid} AND kip_a.pin_id = kip.pin_id
-            )
-        );
+      SELECT pin_id
+      FROM keyword_ignored_pins
+      WHERE workspace_id = ${effectiveWorkspaceId}
+        AND keyword_id = ${kid};
     `;
     const ignoredPinSet = new Set(ignoredPinRows.map((r) => String(r.pin_id)));
 
@@ -170,9 +170,12 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
       const extSeconds = callerLeaseToken ? 900 : 90;
       try {
         await sql`
-          UPDATE tracked_keywords
-          SET crawl_lease_until = NOW() + (${extSeconds} * INTERVAL '1 second')
-          WHERE id = ${kid} AND crawl_lease_token = ${effectiveToken}::uuid;
+          UPDATE workspace_keywords
+          SET crawl_lease_until = NOW() + (${extSeconds} * INTERVAL '1 second'),
+              updated_at = NOW()
+          WHERE workspace_id = ${effectiveWorkspaceId}
+            AND keyword_id = ${kid}
+            AND crawl_lease_token = ${effectiveToken}::uuid;
         `;
       } catch (hbErr) {
         console.warn(`[crawlKeywordSERP] Lease heartbeat warning for keyword ${kid}:`, hbErr?.message);
@@ -189,7 +192,7 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
     const {
       immediateSnapshots, immediateMap, baselineMap, baselineSnapshotDate,
       existingDisplacedMap, globalSavesMap, globalRepinsMap, masterCacheMap
-    } = await loadSerpBaselines(sql, { kid, seenPagingIds, todayIsoDate });
+    } = await loadSerpBaselines(sql, { kid, workspaceId: effectiveWorkspaceId, seenPagingIds, todayIsoDate });
 
     const { preparedPins, seenPinIds, topPin, crawledCount, climbedCount, droppedCount, stableCount, newEntryCount } = buildPreparedSerpPins({
       rawResults, keywordText: keywordRow.keyword, targetCount, excludeBoardsAndSuggestions, excludePromoted,
@@ -202,7 +205,7 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
     });
 
     const priorActiveCount = immediateSnapshots.length;
-    const effectiveTarget = targetCount || Number(keywordRow.target_pin_count) || Number(appSettings?.default_serp_top_n || 20);
+    const effectiveTarget = targetCount || Number(keywordRow.target_pin_count) || Number(appSettings?.default_serp_top_n || 25);
     const expectedCount = priorActiveCount > 0 ? Math.min(effectiveTarget, priorActiveCount) : effectiveTarget;
     const minRequiredForEviction = Math.min(Math.max(5, Math.floor(expectedCount * 0.70)), Math.max(5, expectedCount));
     const isSuspectedIncompleteCrawl = preparedPins.length < minRequiredForEviction || paginationAbortedByHttp;
@@ -225,7 +228,7 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
         success: false, incomplete: true,
         reason: priorActiveCount > 0 ? 'suspected_soft_block' : 'zero_organic_results',
         keyword: keywordRow.keyword, crawled_pins: 0,
-        avg_velocity: parseOptNum(keywordRow.avg_daily_velocity)
+        avg_velocity: null
       };
     }
 
@@ -267,7 +270,6 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
       crawled_at: p.crawled_at || null
     }));
 
-    const finalVelocity = isSuspectedIncompleteCrawl ? parseOptNum(keywordRow.avg_daily_velocity) : avgVelocity;
     const lastCrawledAtVal = isSuspectedIncompleteCrawl
       ? (keywordRow.last_crawled_at ? new Date(keywordRow.last_crawled_at).toISOString() : null)
       : new Date().toISOString();
@@ -276,7 +278,7 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
       kid, effectiveWorkspaceId, folderId: explicitFolderId, keywordRow, preparedPins, droppedOutList,
       preparedGuides, capsuleMode: options.capsule_mode || 'smart_compound', hubSerpPayload, immediateMap,
       globalSavesMap, isSuspectedIncompleteCrawl, minRequiredForEviction, expectedCount, priorActiveCount,
-      topPin, finalVelocity, lastCrawledAtVal, skipLeaseRelease, effectiveToken, updatedMetadata,
+      topPin, lastCrawledAtVal, skipLeaseRelease, effectiveToken, updatedMetadata,
       skipTopEnrich: Boolean(options.skip_top_enrich), appSettings
     });
     leaseCommittedInTx = true;
@@ -293,7 +295,11 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
         })
       : { triggered: false, seeded_count: 0, reused_seeds_count: 0, related_pins_status: null };
 
-    safeWaitUntil(options?.ctx || null, () => autoDiscoverFolderCreatorsForKeyword(sql, kid), `autoDiscoverFolderCreators:${kid}`);
+    safeWaitUntil(
+      options?.ctx || null,
+      () => autoDiscoverFolderCreatorsForKeyword(sql, kid, { workspaceId: effectiveWorkspaceId }),
+      `autoDiscoverFolderCreators:${effectiveWorkspaceId}:${kid}`
+    );
     invalidateGlobalPulseCache(effectiveWorkspaceId, explicitFolderId).catch(() => {});
 
     return {
@@ -312,12 +318,14 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
       summary: { total: crawledCount, climbed: climbedCount, dropped: droppedCount, stable: stableCount, new_entries: newEntryCount, dropped_out: droppedOutList.length }
     };
   } finally {
-    if (activeKeywordCrawls.get(kid) === localCrawlLockToken) activeKeywordCrawls.delete(kid);
+    if (activeKeywordCrawls.get(crawlLockKey) === localCrawlLockToken) activeKeywordCrawls.delete(crawlLockKey);
     if (leaseAcquired && !leaseCommittedInTx && !skipLeaseRelease) {
       await sql`
-        UPDATE tracked_keywords
-        SET crawl_lease_token = NULL, crawl_lease_until = NULL
-        WHERE id = ${kid} AND crawl_lease_token = ${effectiveToken}::uuid;
+        UPDATE workspace_keywords
+        SET crawl_lease_token = NULL, crawl_lease_until = NULL, updated_at = NOW()
+        WHERE workspace_id = ${effectiveWorkspaceId}
+          AND keyword_id = ${kid}
+          AND crawl_lease_token = ${effectiveToken}::uuid;
       `.catch((releaseErr) => {
         console.warn(`[crawlKeywordSERP] Lease cleanup warning for keyword ${kid}:`, releaseErr?.message || releaseErr);
       });

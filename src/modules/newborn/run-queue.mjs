@@ -8,13 +8,10 @@
 import { jsonbParam } from '../../db/client.mjs';
 import { isNewbornFolderPaused } from '../../lib/sql-guards.mjs';
 import {
-  invalidateEdgeCache,
+  invalidateWorkspaceEdgeCache,
   isValidPinId,
-  redactSecrets,
-  tripPinterestCircuitBreaker
+  redactSecrets
 } from '../../http/security-and-response.mjs';
-import { CircuitBreakerOpenError } from '../../core/pinterest/client.mjs';
-import { getNewbornRuleProfile } from './settings.mjs';
 import {
   runNewbornDiscovery,
   runNewbornSnowball,
@@ -78,7 +75,6 @@ export async function enqueueNewbornRun(sql, options = {}) {
     seedQueries = [],
     seedPinIds = [],
     seedBoards = [],
-    profileId = null,
     folderId = null,
     workspaceId = 1,
     clusterId = null,
@@ -130,7 +126,7 @@ export async function enqueueNewbornRun(sql, options = {}) {
     }
   }
 
-  const wsSettings = await getWorkspaceSettings(sql, wid).catch(() => null);
+  const wsSettings = await getWorkspaceSettings(sql, wid);
   const relatedPinsStatus = buildRelatedPinsStatus(wsSettings?.pin_graph_rules);
 
   const dedupeKey = buildNewbornDedupeKey(runType, {
@@ -139,7 +135,6 @@ export async function enqueueNewbornRun(sql, options = {}) {
     seedBoards: cleanBoards,
     folderId: effectiveFolderId,
     workspaceId: wid,
-    profileId: profileId ?? null,
     clusterId: numericClusterId,
     workerIndex,
     workerTotal,
@@ -223,20 +218,6 @@ export async function enqueueNewbornRun(sql, options = {}) {
   let insertedRun = null;
 
   try {
-    let resolvedProfileId = null;
-    if (profileId !== null && profileId !== undefined && (typeof profileId !== 'string' || profileId.trim() !== '')) {
-      if (typeof profileId !== 'string' && typeof profileId !== 'number') {
-        throw Object.assign(new Error('Valid positive integer profile_id or slug is required.'), { status: 400 });
-      }
-      const str = String(profileId).trim();
-      if (/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(str) && !/^[1-9]\d{0,14}$/.test(str)) {
-        throw Object.assign(new Error('Valid positive integer profile_id is required.'), { status: 400 });
-      }
-      const prof = await getNewbornRuleProfile(sql, str, { workspaceId: wid });
-      if (!prof) throw Object.assign(new Error(`Rule profile "${str}" not found in workspace ${wid}.`), { status: 404 });
-      resolvedProfileId = prof.id;
-    }
-
     const displaySeedList = [
       ...cleanSeeds,
       ...cleanBoards.map((b) => b.url || b.clean_path || b.board_id).filter(Boolean),
@@ -246,11 +227,11 @@ export async function enqueueNewbornRun(sql, options = {}) {
     const rows = await sql`
       INSERT INTO newborn_runs (
         run_type, status, progress_stage, progress_detail, progress_pct,
-        profile_id, folder_id, cluster_id, seed_queries, cookie_mode, started_at, workspace_id
+        folder_id, cluster_id, seed_queries, cookie_mode, started_at, workspace_id
       )
       VALUES (
         ${runType}, 'running', 'queued', 'Queued — starting Newborn hunt...', 0,
-        ${resolvedProfileId}, ${effectiveFolderId}, ${numericClusterId},
+        ${effectiveFolderId}, ${numericClusterId},
         ${jsonbParam(sql, displaySeedList)}, 'pending', NOW(), ${wid}
       )
       RETURNING *;
@@ -342,26 +323,26 @@ export async function enqueueNewbornRun(sql, options = {}) {
           res = await workerExecutor({ runId: runRowId, sql, options, signal, onProgress: handleLiveProgress });
         } else if (runType === 'snowball') {
           res = await runNewbornSnowball(sql, {
-            seedPinIds: cleanPinIds, profileId: resolvedProfileId, folderId: effectiveFolderId,
+            seedPinIds: cleanPinIds, folderId: effectiveFolderId,
             workspaceId: wid, existingRunId: runRowId, settingsOverrides, enableRelatedPins,
             routerOptions, signal, onProgress: handleLiveProgress, env, ctx
           });
         } else if (runType === 'watchlist_poll') {
           res = await pollNewbornWatchlist(sql, {
-            profileId: resolvedProfileId, folderId: effectiveFolderId, workspaceId: wid, existingRunId: runRowId,
+            folderId: effectiveFolderId, workspaceId: wid, existingRunId: runRowId,
             settingsOverrides, workerIndex, workerTotal, autoPromote, routerOptions, signal,
             onProgress: handleLiveProgress, env, ctx
           });
         } else if (runType === 'auto_cycle') {
           res = await runNewbornAutoCycle(sql, {
-            force, forceDiscovery, forceWatchlist, seedQueries: cleanSeeds, profileId: resolvedProfileId,
+            force, forceDiscovery, forceWatchlist, seedQueries: cleanSeeds,
             folderId: effectiveFolderId, workspaceId: wid, existingRunId: runRowId, settingsOverrides,
             enableRelatedPins, routerOptions, signal, onProgress: handleLiveProgress, env, ctx
           });
         } else {
           res = await runNewbornDiscovery(sql, {
             seedQueries: cleanSeeds, seedPinIds: cleanPinIds, seedBoards: cleanBoards,
-            profileId: resolvedProfileId, folderId: effectiveFolderId, clusterId: numericClusterId,
+            folderId: effectiveFolderId, clusterId: numericClusterId,
             workspaceId: wid, existingRunId: runRowId, settingsOverrides, enableRelatedPins,
             routerOptions, signal, onProgress: handleLiveProgress, env, ctx
           });
@@ -386,9 +367,6 @@ export async function enqueueNewbornRun(sql, options = {}) {
         } else {
           taskResultStatus = 'failed';
           const safeErrMsg = redactSecrets(err?.message || 'Background Newborn run failed').slice(0, 1000);
-          if (err instanceof CircuitBreakerOpenError || err?.name === 'CircuitBreakerOpenError') {
-            await tripPinterestCircuitBreaker(env, 'Newborn CircuitBreakerOpenError', 300).catch(() => {});
-          }
           await sql`
             UPDATE newborn_runs
             SET status = 'failed', progress_stage = 'failed', progress_detail = ${safeErrMsg},
@@ -424,7 +402,7 @@ export async function enqueueNewbornRun(sql, options = {}) {
             completed_at: new Date().toISOString()
           });
         }
-        await invalidateEdgeCache('newborn').catch(() => {});
+        await invalidateWorkspaceEdgeCache(wid, 'newborn').catch(() => {});
       }
     };
 

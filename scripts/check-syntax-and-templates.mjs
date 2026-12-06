@@ -271,7 +271,7 @@ function validateShellAssets(rootDir) {
 function validateExtractedClientJsAssets() {
   const assets = listClientJsAssets();
   if (!Array.isArray(assets) || assets.length !== 10) {
-    throw new Error(`FAIL [client-assets]: Expected strictly 10 extracted client JS assets (got ${Array.isArray(assets) ? assets.length : 0}).`);
+    throw new Error(`FAIL [client-assets]: Expected 10 extracted client JS assets (got ${Array.isArray(assets) ? assets.length : 0}).`);
   }
 
   for (const asset of assets) {
@@ -343,7 +343,7 @@ export function runSyntaxAndTemplateChecks(rootDir = process.cwd()) {
   const mjsCount = verifyAllMjsSyntax(rootDir);
   const shellAssetCount = validateShellAssets(rootDir);
 
-  // 1B. Validate syntax of all 10 extracted content-hashed client JS assets via vm.Script + Acorn
+  // 1B. Validate syntax of all extracted content-hashed client JS assets via vm.Script + Acorn
   const clientAssetCount = validateExtractedClientJsAssets();
 
   // 2. Render all 10 SSR UI page renderers (16 variants including folder-scoped, settings & inbox views) with zero DB/network

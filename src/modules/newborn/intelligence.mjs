@@ -6,6 +6,7 @@
  * (Rookie subsystem permanently removed in Phase 4A.)
  */
 
+import { deriveIsLinkless } from '../../domain/normalizers.mjs';
 import { DEFAULT_NEWBORN_SETTINGS, normalizeNewbornSettings } from './settings.mjs';
 import {
   buildPeerAnnotationCounts,
@@ -56,16 +57,14 @@ export function classifyPinProvenance(pin = {}) {
     provenance = 'VIDEO';
   } else if (existing === 'IDEA_PIN' || pin.is_idea_pin || /idea_pin|story_pin/.test(rawMethod)) {
     provenance = 'IDEA_PIN';
-  } else if (existing === 'ORGANIC_PIN' || /organic_pin|scraped|rss|api|pinterest_platform/.test(rawMethod)) {
-    provenance = 'ORGANIC_PIN';
+  } else if (existing === 'PINTEREST_PLATFORM' || existing === 'ORGANIC_PIN' || /organic_pin|scraped|rss|api|pinterest_platform/.test(rawMethod)) {
+    provenance = 'PINTEREST_PLATFORM';
   }
 
-  const dest = String(pin.destination_url || pin.link || '').trim();
-  const dom = String(pin.clean_domain || pin.domain || '').trim().toLowerCase();
-  const isLinkless = Boolean(
-    pin.is_linkless === true ||
-    (!dest && (!dom || ['uploaded by user', 'uploaded by pinner', 'pinterest.com', 'www.pinterest.com', 'pin.it'].includes(dom)))
-  );
+  const isLinkless = deriveIsLinkless({
+    domain: pin.clean_domain || pin.domain,
+    destination_url: pin.destination_url || pin.link
+  });
 
   const hasAiDisclosure = Boolean(
     pin.has_ai_disclosure ||

@@ -11,8 +11,12 @@ import { sanitizeKeywordRowWire } from '../modules/keywords/keyword-registration
 import { runInTx } from '../db/client.mjs';
 import { invalidateFolderCache, invalidateGlobalPulseCache } from '../lib/cache-registry.mjs';
 import { DEFAULT_WORKSPACE_ID } from '../modules/workspaces/context.mjs';
-import { parseStrictPositiveInt, parseStrictPositiveIntList } from '../modules/workspaces/entity-lifecycle.mjs';
-import { jsonResponse, isValidPinId, buildCanonicalCacheKey, invalidateEdgeCache, redactSecrets } from '../http/security-and-response.mjs';
+import {
+  parseStrictPositiveInt,
+  parseStrictPositiveIntList,
+  reapOrphanedKeywordsAfterUnlink
+} from '../modules/workspaces/entity-lifecycle.mjs';
+import { jsonResponse, isValidPinId, buildCanonicalCacheKey, invalidateWorkspaceEdgeCache, redactSecrets } from '../http/security-and-response.mjs';
 
 export function registerKeywordMutationSubroutes(app, { invalidateKeywordMutationCaches, handleKeywordScopedErr }) {
   // 4. POST /api/keywords/settings
@@ -27,7 +31,7 @@ export function registerKeywordMutationSubroutes(app, { invalidateKeywordMutatio
     } catch (err) {
       return handleKeywordScopedErr(err);
     }
-    await Promise.all(['keywords', 'keywords:hub', 'keywords:pins', 'keywords:serp-compare', 'folders'].map((k) => Promise.resolve(invalidateEdgeCache(k)).catch(() => {})));
+    await invalidateWorkspaceEdgeCache(workspaceId, 'keywords', 'keywords:hub', 'keywords:pins', 'keywords:serp-compare', 'folders');
     invalidateFolderCache(null, workspaceId);
     return jsonResponse({ success: true, keyword: sanitizeKeywordRowWire(updated) });
   });
@@ -46,38 +50,54 @@ export function registerKeywordMutationSubroutes(app, { invalidateKeywordMutatio
       }
       const ids = parsedIds.ids;
       for (const kid of ids) {
-        let own;
         try {
-          own = await assertKeywordInWorkspace(sql, kid, numericWid);
+          await assertKeywordInWorkspace(sql, kid, numericWid);
         } catch (err) {
           return handleKeywordScopedErr(err);
         }
-        if (Number(own?.otherWorkspaceCount || 0) > 0) {
-          return jsonResponse({ success: false, error: 'KEYWORD_SHARED', message: 'Keyword is shared across multiple workspaces and cannot be toggled globally.' }, 409);
-        }
       }
-      const updatedRows = isActive !== undefined
-        ? await sql`
-            UPDATE tracked_keywords tk SET is_active = ${isActive}, updated_at = NOW()
-            WHERE tk.id = ANY(${ids})
-              AND (
-                EXISTS (SELECT 1 FROM keyword_folder_items kfi JOIN keyword_folders kf ON kf.id = kfi.folder_id WHERE kfi.keyword_id = tk.id AND kf.workspace_id = ${numericWid})
-                OR (${numericWid}::int = 1 AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi_any WHERE kfi_any.keyword_id = tk.id))
+      const updatedRows = await runInTx(sql, async (tx) => {
+        const wkRows = isActive !== undefined
+          ? await tx`
+              INSERT INTO workspace_keywords (workspace_id, keyword_id, is_active, created_at, updated_at)
+              SELECT ${numericWid}, kid, ${isActive}, NOW(), NOW()
+              FROM UNNEST(${ids}::int[]) AS kid
+              ON CONFLICT (workspace_id, keyword_id) DO UPDATE SET
+                is_active = EXCLUDED.is_active,
+                updated_at = NOW()
+              RETURNING keyword_id AS id, is_active;
+            `
+          : await tx`
+              WITH target_states AS (
+                SELECT
+                  kid,
+                  NOT COALESCE(
+                    (SELECT BOOL_OR(kfi_c.is_active) FROM keyword_folder_items kfi_c WHERE kfi_c.workspace_id = ${numericWid} AND kfi_c.keyword_id = kid),
+                    (SELECT wk_c.is_active FROM workspace_keywords wk_c WHERE wk_c.workspace_id = ${numericWid} AND wk_c.keyword_id = kid),
+                    TRUE
+                  ) AS next_active
+                FROM UNNEST(${ids}::int[]) AS kid
               )
-              AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi2 JOIN keyword_folders kf2 ON kf2.id = kfi2.folder_id WHERE kfi2.keyword_id = tk.id AND kf2.workspace_id <> ${numericWid})
-            RETURNING tk.id;
-          `
-        : await sql`
-            UPDATE tracked_keywords tk SET is_active = NOT COALESCE(tk.is_active, TRUE), updated_at = NOW()
-            WHERE tk.id = ANY(${ids})
-              AND (
-                EXISTS (SELECT 1 FROM keyword_folder_items kfi JOIN keyword_folders kf ON kf.id = kfi.folder_id WHERE kfi.keyword_id = tk.id AND kf.workspace_id = ${numericWid})
-                OR (${numericWid}::int = 1 AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi_any WHERE kfi_any.keyword_id = tk.id))
-              )
-              AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi2 JOIN keyword_folders kf2 ON kf2.id = kfi2.folder_id WHERE kfi2.keyword_id = tk.id AND kf2.workspace_id <> ${numericWid})
-            RETURNING tk.id;
-          `;
-      await Promise.all(['keywords', 'folders', `ws:${numericWid}:search:autocomplete`].map((k) => Promise.resolve(invalidateEdgeCache(k)).catch(() => {})));
+              INSERT INTO workspace_keywords (workspace_id, keyword_id, is_active, created_at, updated_at)
+              SELECT ${numericWid}, ts.kid, ts.next_active, NOW(), NOW()
+              FROM target_states ts
+              ON CONFLICT (workspace_id, keyword_id) DO UPDATE SET
+                is_active = EXCLUDED.is_active,
+                updated_at = NOW()
+              RETURNING keyword_id AS id, is_active;
+            `;
+        await tx`
+          UPDATE keyword_folder_items kfi
+          SET is_active = wk.is_active
+          FROM workspace_keywords wk
+          WHERE kfi.workspace_id = ${numericWid}
+            AND wk.workspace_id = ${numericWid}
+            AND kfi.keyword_id = wk.keyword_id
+            AND kfi.keyword_id = ANY(${ids}::int[]);
+        `;
+        return wkRows;
+      });
+      await invalidateWorkspaceEdgeCache(numericWid, 'keywords', 'folders', 'search:autocomplete');
       invalidateFolderCache(null, numericWid);
       invalidateGlobalPulseCache(numericWid).catch(() => {});
       return jsonResponse({ success: true, updated_ids: (updatedRows || []).map((r) => Number(r.id)), is_active: isActive });
@@ -86,31 +106,54 @@ export function registerKeywordMutationSubroutes(app, { invalidateKeywordMutatio
     const rawId = body.id !== undefined ? body.id : body.keyword_id;
     const id = parseStrictPositiveInt(rawId);
     if (!id) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer id, keyword_id, or ids array is required' }, 400);
-    let kwOwnership;
     try {
-      kwOwnership = await assertKeywordInWorkspace(sql, id, numericWid);
+      await assertKeywordInWorkspace(sql, id, numericWid);
     } catch (err) {
       return handleKeywordScopedErr(err);
     }
-    if (Number(kwOwnership?.otherWorkspaceCount || 0) > 0) {
-      return jsonResponse({ success: false, error: 'KEYWORD_SHARED', message: 'Keyword is shared across multiple workspaces and cannot be toggled globally.' }, 409);
-    }
 
-    const [row] = isActive !== undefined
-      ? await sql`
-          UPDATE tracked_keywords tk SET is_active = ${isActive}, updated_at = NOW()
-          WHERE tk.id = ${id}
-            AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi2 JOIN keyword_folders kf2 ON kf2.id = kfi2.folder_id WHERE kfi2.keyword_id = tk.id AND kf2.workspace_id <> ${numericWid})
-          RETURNING tk.*;
-        `
-      : await sql`
-          UPDATE tracked_keywords tk SET is_active = NOT COALESCE(tk.is_active, TRUE), updated_at = NOW()
-          WHERE tk.id = ${id}
-            AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi2 JOIN keyword_folders kf2 ON kf2.id = kfi2.folder_id WHERE kfi2.keyword_id = tk.id AND kf2.workspace_id <> ${numericWid})
-          RETURNING tk.*;
-        `;
+    const row = await runInTx(sql, async (tx) => {
+      const [wkRow] = isActive !== undefined
+        ? await tx`
+            INSERT INTO workspace_keywords (workspace_id, keyword_id, is_active, created_at, updated_at)
+            VALUES (${numericWid}, ${id}, ${isActive}, NOW(), NOW())
+            ON CONFLICT (workspace_id, keyword_id) DO UPDATE SET
+              is_active = EXCLUDED.is_active,
+              updated_at = NOW()
+            RETURNING keyword_id, is_active;
+          `
+        : await tx`
+            WITH target_state AS (
+              SELECT NOT COALESCE(
+                (SELECT BOOL_OR(kfi_c.is_active) FROM keyword_folder_items kfi_c WHERE kfi_c.workspace_id = ${numericWid} AND kfi_c.keyword_id = ${id}),
+                (SELECT wk_c.is_active FROM workspace_keywords wk_c WHERE wk_c.workspace_id = ${numericWid} AND wk_c.keyword_id = ${id}),
+                TRUE
+              ) AS next_active
+            )
+            INSERT INTO workspace_keywords (workspace_id, keyword_id, is_active, created_at, updated_at)
+            SELECT ${numericWid}, ${id}, ts.next_active, NOW(), NOW()
+            FROM target_state ts
+            ON CONFLICT (workspace_id, keyword_id) DO UPDATE SET
+              is_active = EXCLUDED.is_active,
+              updated_at = NOW()
+            RETURNING keyword_id, is_active;
+          `;
+      const nextActive = wkRow ? Boolean(wkRow.is_active) : Boolean(isActive);
+      await tx`
+        UPDATE keyword_folder_items
+        SET is_active = ${nextActive}
+        WHERE workspace_id = ${numericWid} AND keyword_id = ${id};
+      `;
+      const [tkRow] = await tx`
+        SELECT id, keyword, canonical_keyword, category, created_at, updated_at
+        FROM tracked_keywords
+        WHERE id = ${id}
+        LIMIT 1;
+      `;
+      return tkRow ? { ...tkRow, is_active: nextActive } : null;
+    });
     if (!row) {
-      return jsonResponse({ success: false, error: 'KEYWORD_SHARED', message: 'Keyword is shared across multiple workspaces and cannot be toggled globally.' }, 409);
+      return jsonResponse({ success: false, error: 'NOT_FOUND', message: 'Keyword not found in current workspace' }, 404);
     }
     await invalidateKeywordMutationCaches(numericWid);
     return jsonResponse({ success: true, keyword: sanitizeKeywordRowWire(row) });
@@ -156,7 +199,7 @@ export function registerKeywordMutationSubroutes(app, { invalidateKeywordMutatio
         WHERE LOWER(tk.keyword) = ${cleanKeyword}
           AND (
             EXISTS (SELECT 1 FROM keyword_folder_items kfi JOIN keyword_folders kf ON kf.id = kfi.folder_id WHERE kfi.keyword_id = tk.id AND kf.workspace_id = ${numericWid})
-            OR (${numericWid}::int = 1 AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi_any WHERE kfi_any.keyword_id = tk.id))
+            OR EXISTS (SELECT 1 FROM workspace_keywords wk WHERE wk.keyword_id = tk.id AND wk.workspace_id = ${numericWid})
           );
       `;
       targetIds = [...new Set(rows.map((r) => Number(r.id)).filter((n) => Number.isInteger(n) && n > 0))];
@@ -165,10 +208,10 @@ export function registerKeywordMutationSubroutes(app, { invalidateKeywordMutatio
 
     const ownedRows = await sql`
       SELECT DISTINCT tk.id FROM tracked_keywords tk
-      WHERE tk.id = ANY(${targetIds})
+      WHERE tk.id = ANY(${targetIds}::int[])
         AND (
           EXISTS (SELECT 1 FROM keyword_folder_items kfi JOIN keyword_folders kf ON kf.id = kfi.folder_id WHERE kfi.keyword_id = tk.id AND kf.workspace_id = ${numericWid})
-          OR (${numericWid}::int = 1 AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi_any WHERE kfi_any.keyword_id = tk.id))
+          OR EXISTS (SELECT 1 FROM workspace_keywords wk WHERE wk.keyword_id = tk.id AND wk.workspace_id = ${numericWid})
         );
     `;
     const ownedIds = [...new Set((ownedRows || []).map((r) => Number(r.id)).filter((n) => Number.isInteger(n) && n > 0))];
@@ -180,19 +223,14 @@ export function registerKeywordMutationSubroutes(app, { invalidateKeywordMutatio
     try {
       await runInTx(sql, async (tx) => {
         await tx`
-          DELETE FROM keyword_folder_items kfi USING keyword_folders kf
-          WHERE kfi.folder_id = kf.id AND kf.workspace_id = ${numericWid} AND kfi.keyword_id = ANY(${ownedIds});
+          DELETE FROM keyword_folder_items
+          WHERE workspace_id = ${numericWid} AND keyword_id = ANY(${ownedIds}::int[]);
         `;
-        const remainingRows = await tx`SELECT DISTINCT keyword_id FROM keyword_folder_items WHERE keyword_id = ANY(${ownedIds});`;
-        const sharedSet = new Set((remainingRows || []).map((r) => Number(r.keyword_id)));
-        purgedIds = ownedIds.filter((kid) => !sharedSet.has(kid));
-        if (purgedIds.length > 0) {
-          await tx`DELETE FROM keyword_serp_positions WHERE keyword_id = ANY(${purgedIds});`;
-          await tx`DELETE FROM keyword_ignored_pins WHERE keyword_id = ANY(${purgedIds});`;
-          await tx`DELETE FROM keyword_expansions WHERE seed_keyword_id = ANY(${purgedIds}) AND workspace_id = ${numericWid};`;
-          await tx`UPDATE keyword_expansions SET seed_keyword_id = NULL WHERE seed_keyword_id = ANY(${purgedIds}) AND workspace_id <> ${numericWid};`;
-          await tx`DELETE FROM tracked_keywords WHERE id = ANY(${purgedIds});`;
-        }
+        await tx`
+          DELETE FROM workspace_keywords
+          WHERE workspace_id = ${numericWid} AND keyword_id = ANY(${ownedIds}::int[]);
+        `;
+        purgedIds = await reapOrphanedKeywordsAfterUnlink(tx, ownedIds, numericWid);
       });
     } catch (err) {
       console.error('[KeywordsRoute.DELETE] atomic keyword delete failed:', err?.message || err);
@@ -221,10 +259,10 @@ export function registerKeywordMutationSubroutes(app, { invalidateKeywordMutatio
       deletedCount = Number(res?.deletedCount || 0);
     } catch (err) {
       if (err?.status === 409 || err?.code === 'SERP_TOMBSTONE_SHARED') {
-        return jsonResponse({ success: false, error: err?.code || 'SERP_TOMBSTONE_SHARED', message: err.message }, 409);
+        return jsonResponse({ success: false, error: err?.code || 'SERP_TOMBSTONE_SHARED', message: redactSecrets(err.message) }, 409);
       }
       if (err?.status === 404 || err?.status === 400) {
-        return jsonResponse({ success: false, error: err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST', message: err.message }, err.status);
+        return jsonResponse({ success: false, error: err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST', message: redactSecrets(err.message) }, err.status);
       }
       throw err;
     }

@@ -332,13 +332,11 @@ export async function auditSweepCompetitor(sql, competitorIdOrUsername, options 
   };
 
   const effectiveCookie = typeof options?.cookie === 'string' ? options.cookie : '';
-  const disableGlobalCookieFallback = Boolean(options?.disableGlobalCookieFallback);
   const rawWid = options?.workspaceId ?? options?.workspace_id ?? null;
   const parsedWid = Number.isInteger(Number(rawWid)) && Number(rawWid) > 0 ? Number(rawWid) : null;
 
   try {
     const profileRes = await syncCompetitorProfile(sql, cleanUsername, effectiveCookie, {
-      disableGlobalCookieFallback,
       ...(parsedWid !== null ? { workspaceId: parsedWid } : {})
     });
     if (profileRes?.pruned) {
@@ -360,34 +358,32 @@ export async function auditSweepCompetitor(sql, competitorIdOrUsername, options 
 
   if (numericId) {
     try {
-      const boardRes = await syncCompetitorBoards(sql, numericId, cleanUsername, effectiveCookie, { disableGlobalCookieFallback });
+      const boardRes = await syncCompetitorBoards(sql, numericId, cleanUsername, effectiveCookie);
       auditReport.boards_synced = boardRes?.synced_boards_count || boardRes?.synced || 0;
     } catch (err) {
       console.warn('[auditSweep] syncCompetitorBoards notice:', err.message);
     }
 
-    try {
-      const [{ count: pinCount }] = await sql`
-        SELECT COUNT(*)::int AS count FROM competitor_board_pins WHERE competitor_id = ${numericId};
-      `;
-      auditReport.total_pins_inventory = pinCount;
+    const [{ count: pinCount }] = await sql`
+      SELECT COUNT(*)::int AS count FROM competitor_board_pins WHERE competitor_id = ${numericId};
+    `;
+    auditReport.total_pins_inventory = pinCount;
 
-      const [{ count: urlCount }] = await sql`
-        SELECT COUNT(DISTINCT ump.destination_url)::int AS count
-        FROM competitor_board_pins cbp
-        JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
-        WHERE cbp.competitor_id = ${numericId}
-          AND ump.destination_url IS NOT NULL
-          AND ump.destination_url <> ''
-          AND NOT (
-            COALESCE(
-              NULLIF(LOWER(BTRIM(ump.clean_domain)), ''),
-              REGEXP_REPLACE(LOWER(COALESCE(ump.destination_url, '')), '^https?://(?:www\\.)?([^/?#:]+).*$', '\\1')
-            ) ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX}
-          );
-      `;
-      auditReport.total_destination_urls = urlCount;
-    } catch (_) {}
+    const [{ count: urlCount }] = await sql`
+      SELECT COUNT(DISTINCT ump.destination_url)::int AS count
+      FROM competitor_board_pins cbp
+      JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
+      WHERE cbp.competitor_id = ${numericId}
+        AND ump.destination_url IS NOT NULL
+        AND ump.destination_url <> ''
+        AND NOT (
+          COALESCE(
+            NULLIF(LOWER(BTRIM(ump.clean_domain)), ''),
+            REGEXP_REPLACE(LOWER(COALESCE(ump.destination_url, '')), '^https?://(?:www\\.)?([^/?#:]+).*$', '\\1')
+          ) ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX}
+        );
+    `;
+    auditReport.total_destination_urls = urlCount;
   }
 
   return {

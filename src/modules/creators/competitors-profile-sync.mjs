@@ -23,7 +23,6 @@ import { jsonbParam } from '../../db/client.mjs';
 import {
   deleteCompetitor,
   enrollCreatorWorkspaceLink,
-  preserveUnownedWs1CreatorIfNeeded,
   sanitizeCreatorProfileWire
 } from './competitors-seeds-and-admin.mjs';
 import { persistCompetitorSyncArtifacts } from './competitors-sync-persist.mjs';
@@ -97,23 +96,17 @@ export async function trackCompetitor(
   const boundReach = hasSyncedTelemetry ? Math.max(0, Number(evaluatedReach || 0)) : 0;
   const boundViews = hasSyncedTelemetry ? Math.max(0, Number(evaluatedViews || 0)) : 0;
 
-  if (Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 1) {
-    await preserveUnownedWs1CreatorIfNeeded(sql, { workspaceId: Number(workspaceId), username: cleanUsername });
-  }
-
   const [row] = await sql`
     INSERT INTO competitor_profiles (
-      username, display_name, tracking_mode, is_active,
+      username, display_name,
       monthly_reach, profile_views, last_synced_at, metadata, updated_at
     ) VALUES (
-      ${cleanUsername}, ${insertDisplayName}, ${resolvedTrackingMode}, ${is_active !== false},
+      ${cleanUsername}, ${insertDisplayName},
       ${boundReach}, ${boundViews}, CASE WHEN ${hasSyncedTelemetry} THEN NOW() ELSE NULL END,
       ${jsonbParam(sql, insertMetaPayload)}, NOW()
     )
     ON CONFLICT (username) DO UPDATE SET
       display_name = COALESCE(NULLIF(${explicitDisplayName}, ''), competitor_profiles.display_name),
-      tracking_mode = COALESCE(NULLIF(${tracking_mode || ''}, ''), competitor_profiles.tracking_mode, EXCLUDED.tracking_mode),
-      is_active = CASE WHEN ${is_active !== undefined} THEN ${Boolean(is_active)} ELSE competitor_profiles.is_active END,
       monthly_reach = CASE WHEN ${hasSyncedTelemetry} THEN EXCLUDED.monthly_reach ELSE competitor_profiles.monthly_reach END,
       profile_views = CASE WHEN ${hasSyncedTelemetry} THEN EXCLUDED.profile_views ELSE competitor_profiles.profile_views END,
       last_synced_at = COALESCE(EXCLUDED.last_synced_at, competitor_profiles.last_synced_at),
@@ -125,7 +118,7 @@ export async function trackCompetitor(
   if (Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 && row?.id) {
     await enrollCreatorWorkspaceLink(sql, { workspaceId: Number(workspaceId), folderId, username: cleanUsername, competitorId: Number(row.id) });
   }
-  return row ? sanitizeCreatorProfileWire(row, { skipDisplayNameDecode: Boolean(explicitDisplayName) }) : row;
+  return row ? { ...sanitizeCreatorProfileWire(row, { skipDisplayNameDecode: Boolean(explicitDisplayName) }), is_active: is_active !== false } : row;
 }
 
 /**
@@ -143,7 +136,7 @@ export async function syncCompetitorProfile(sql, username, cookie = '', options 
   if (!cleanUsername) throw new Error('Username is required.');
 
   const [existingProfile] = await sql`
-    SELECT id, tracking_mode, custom_label, source_folder_id,
+    SELECT id,
            avatar_url, display_name, bio, website_url, monthly_reach, profile_views,
            total_pins, total_boards, follower_count,
            (metadata->>'profile_pulse_only')::boolean AS profile_pulse_only,
@@ -156,17 +149,18 @@ export async function syncCompetitorProfile(sql, username, cookie = '', options 
   const isPulseOnly = Boolean(
     options.pulseOnly ||
     options.tracking_mode === 'pulse_only' ||
-    existingProfile?.tracking_mode === 'pulse_only' ||
     existingProfile?.profile_pulse_only === true ||
     existingProfile?.metadata?.profile_pulse_only === true
   );
 
-  let resolvedCookie = typeof cookie === 'string' ? cookie.trim() : '';
-  if (!resolvedCookie && !options.disableGlobalCookieFallback) {
+  let resolvedCookie = '';
+  if (cookie !== undefined && cookie !== null) {
+    resolvedCookie = String(cookie).trim();
+  } else {
     const active = await resolveActivePinterestCookie(sql, {
       workspaceId: options.workspaceId || DEFAULT_WORKSPACE_ID,
       env: options.env || null
-    }).catch(() => ({ rawCookie: '' }));
+    });
     resolvedCookie = active?.rawCookie || '';
   }
   const formattedCookie = formatPinterestCookie(resolvedCookie);
@@ -178,7 +172,7 @@ export async function syncCompetitorProfile(sql, username, cookie = '', options 
     } else if (res.status === 429) {
       throw new Error('Pinterest rate limit reached (HTTP 429). Please wait a moment before syncing again.');
     } else if (res.status === 403) {
-      throw new Error('Pinterest access denied (HTTP 403). Consider updating your PINTEREST_COOKIE in Settings.');
+      throw new Error('Pinterest access denied (HTTP 403). Consider updating your Pinterest cookie in Workspace Settings.');
     }
     throw new Error(`Pinterest API returned error for @${cleanUsername}: ${res.error || res.status}`);
   }
@@ -300,9 +294,7 @@ export async function syncCompetitorProfile(sql, username, cookie = '', options 
     }
   }
 
-  const effectiveTrackingMode = options.tracking_mode || (isPulseOnly ? 'pulse_only' : 'full');
-  const effectiveCustomLabel = options.custom_label || existingProfile?.custom_label || '';
-  const effectiveSourceFolderId = options.source_folder_id || existingProfile?.source_folder_id || null;
+  if (isPulseOnly) metaUpdate.profile_pulse_only = true;
 
   const [updated] = await sql`
     INSERT INTO competitor_profiles (
@@ -311,16 +303,16 @@ export async function syncCompetitorProfile(sql, username, cookie = '', options 
       profile_views, delta_views_24h, views_delta_7d,
       total_pins, delta_pins_24h, pins_delta_7d,
       total_boards, delta_boards_24h, boards_delta_7d,
-      follower_count, activity_status, tracking_mode, custom_label, source_folder_id,
-      last_synced_at, is_active, metadata, created_at, updated_at
+      follower_count, activity_status,
+      last_synced_at, metadata, created_at, updated_at
     ) VALUES (
       ${cleanUsername}, ${displayName}, ${avatarUrl}, ${decodedBio}, ${decodedWebsite},
       ${monthlyReach}, ${deltaReach24h}, ${reachDelta7d},
       ${profileViews}, ${deltaViews24h}, ${viewsDelta7d},
       ${totalPins}, ${deltaPins24h}, ${pinsDelta7d},
       ${totalBoards}, ${deltaBoards24h}, ${boardsDelta7d},
-      ${followers}, ${activityStatus}, ${effectiveTrackingMode}, ${effectiveCustomLabel}, ${effectiveSourceFolderId},
-      NOW(), TRUE, ${jsonbParam(sql, metaUpdate)}, NOW(), NOW()
+      ${followers}, ${activityStatus},
+      NOW(), ${jsonbParam(sql, metaUpdate)}, NOW(), NOW()
     )
     ON CONFLICT (username) DO UPDATE SET
       display_name = EXCLUDED.display_name,
@@ -349,9 +341,6 @@ export async function syncCompetitorProfile(sql, username, cookie = '', options 
       boards_delta_7d = EXCLUDED.boards_delta_7d,
       follower_count = CASE WHEN EXCLUDED.follower_count > 0 THEN EXCLUDED.follower_count ELSE competitor_profiles.follower_count END,
       activity_status = ${activityStatus},
-      tracking_mode = COALESCE(NULLIF(EXCLUDED.tracking_mode, ''), competitor_profiles.tracking_mode),
-      custom_label = CASE WHEN competitor_profiles.custom_label IS NULL OR competitor_profiles.custom_label = '' THEN EXCLUDED.custom_label ELSE competitor_profiles.custom_label END,
-      source_folder_id = COALESCE(competitor_profiles.source_folder_id, EXCLUDED.source_folder_id),
       metadata = (CASE WHEN jsonb_typeof(competitor_profiles.metadata) = 'object' THEN competitor_profiles.metadata ELSE '{}'::jsonb END) || ${jsonbParam(sql, metaUpdate)},
       last_synced_at = NOW(),
       updated_at = NOW()
@@ -362,7 +351,7 @@ export async function syncCompetitorProfile(sql, username, cookie = '', options 
       follower_count,
       total_pins, pins_delta_7d, delta_pins_24h,
       total_boards, boards_delta_7d, delta_boards_24h,
-      activity_status, tracking_mode, custom_label, source_folder_id, is_active,
+      activity_status,
       last_synced_at, created_at, updated_at,
       (metadata->>'profile_pulse_only')::boolean AS profile_pulse_only;
   `;

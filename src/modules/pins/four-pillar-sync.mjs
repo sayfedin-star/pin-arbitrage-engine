@@ -224,6 +224,7 @@ export async function syncPinAcrossAllFourPillars({
   });
 
   // 3. Atomic transaction: read prior baselines -> delegate master + daily metrics to ingestPinsBatch -> sync Pillar 4
+  const cleanWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : null;
   const executeFourPillarSync = async (tx) => {
     const targetRows = await tx`
       SELECT
@@ -235,6 +236,7 @@ export async function syncPinAcrossAllFourPillars({
       FROM keyword_serp_positions ksp
       LEFT JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
       WHERE ksp.pin_id = ${cleanPinId}
+        AND (${cleanWid}::int IS NULL OR ksp.workspace_id = ${cleanWid})
         AND ksp.is_displaced = FALSE
         AND ksp.rank_position IS NOT NULL;
     `;
@@ -248,6 +250,7 @@ export async function syncPinAcrossAllFourPillars({
       FROM keyword_serp_positions ksp
       LEFT JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
       WHERE ksp.pin_id = ${cleanPinId}
+        AND (${cleanWid}::int IS NULL OR ksp.workspace_id = ${cleanWid})
         AND ksp.is_displaced = TRUE;
     `;
 

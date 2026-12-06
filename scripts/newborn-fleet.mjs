@@ -103,7 +103,6 @@ export function parseNewbornFleetArgs(argv = process.argv.slice(2), env = proces
     ? MODE_ALIASES[rawTargetMode]
     : 'auto_cycle';
 
-  const profileId = String(flags.profile ?? flags['profile-id'] ?? env?.NEWBORN_PROFILE ?? '').trim() || null;
   const rawQuery = String(flags.query ?? flags.queries ?? env?.NEWBORN_QUERY ?? '').trim();
   const rawPins = String(flags.pins ?? flags['pin-ids'] ?? env?.NEWBORN_PIN_IDS ?? '').trim();
   const rawBoards = String(flags.boards ?? flags['board-urls'] ?? env?.NEWBORN_BOARDS ?? '').trim();
@@ -204,7 +203,6 @@ export function parseNewbornFleetArgs(argv = process.argv.slice(2), env = proces
   return {
     mode,
     targetMode,
-    profileId,
     runId,
     clusterId,
     folderId,

@@ -105,12 +105,14 @@ export async function syncCompetitorBoardPins(
       runHttp(() => Promise.resolve(fetchBoardRssPubDatesFn(cleanUsername, boardSlug, { signal }))).catch(() => ({ ok: false, pubDatesByPinId: new Map() }))
     ]);
     if (isRateLimitOrForbidden(rssRes?.status, rssRes?.error) || isRateLimitOrForbidden(pidgetsRes?.status, pidgetsRes?.error)) {
-      const rlRes = isRateLimitOrForbidden(rssRes?.status, rssRes?.error) ? rssRes : pidgetsRes;
+      const rssRateLimited = isRateLimitOrForbidden(rssRes?.status, rssRes?.error);
+      const rlRes = rssRateLimited ? rssRes : pidgetsRes;
+      const rlHost = rssRateLimited ? 'www' : 'pidgets';
       const safeErr = redactSecrets(rlRes?.error || `HTTP ${rlRes?.status || 429} in board Pidgets/RSS`);
       rateLimited = true;
       stoppedReason = 'rate_limited';
       truncatedByBudget = true;
-      await tripPinterestCircuitBreaker(env, `HTTP ${rlRes?.status || '429/403'} in board Pidgets/RSS (@${cleanUsername}): ${safeErr}`, 900).catch(() => {});
+      await tripPinterestCircuitBreaker(env, `HTTP ${rlRes?.status || '429/403'} in board Pidgets/RSS (@${cleanUsername}): ${safeErr}`, 900, rlHost).catch(() => {});
       return {
         ok: false, board_id: resolvedBoardId, board_name: boardName,
         pages_crawled: pagesCrawled, total_fetched: totalFetched, crawled: totalFetched,
@@ -451,8 +453,11 @@ export async function syncAllCompetitorBoardPins(
     } catch (err) {
       const safeMsg = redactSecrets(err.message);
       errors.push({ stage: 'board_feed', board_id: bId, board_name: bName, message: safeMsg });
-      if (isRateLimitOrForbidden(err?.status, err?.message)) {
-        await tripPinterestCircuitBreaker(env, `Board sync exception (@${cleanUsername}): ${safeMsg}`, 900).catch(() => {});
+      if (err?.code === 'CIRCUIT_BREAKER_OPEN') {
+        truncatedByBudget = true; stoppedReason = 'circuit_breaker_open'; abortFanout = true;
+      } else if (isRateLimitOrForbidden(err?.status, err?.message)) {
+        const errHost = err?.host || 'www';
+        await tripPinterestCircuitBreaker(env, `Board sync exception (@${cleanUsername}): ${safeMsg}`, 900, errHost).catch(() => {});
         truncatedByBudget = true; stoppedReason = 'rate_limited'; abortFanout = true;
       }
     }

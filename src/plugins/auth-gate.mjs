@@ -271,7 +271,19 @@ export async function authGatePlugin(app, options = {}) {
       return;
     }
 
-    if (pathLower === '/api' || pathLower.startsWith('/api/') || (method !== 'GET' && method !== 'HEAD')) {
+    let decodedPathLower = pathLower;
+    try {
+      decodedPathLower = decodeURIComponent(pathname).toLowerCase();
+    } catch (_) {
+      decodedPathLower = pathLower;
+    }
+    const isApiRequestPath = (
+      pathLower === '/api' ||
+      pathLower.startsWith('/api/') ||
+      decodedPathLower === '/api' ||
+      decodedPathLower.startsWith('/api/')
+    );
+    if (isApiRequestPath || (method !== 'GET' && method !== 'HEAD')) {
       return sendAuthJson(reply, 401, {
         success: false,
         error: 'UNAUTHORIZED',

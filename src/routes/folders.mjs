@@ -33,23 +33,20 @@ import {
   parseStrictPositiveInt,
   parseStrictPositiveIntList
 } from '../modules/workspaces/entity-lifecycle.mjs';
-import {
-  jsonResponse,
-  methodNotAllowedResponse,
-  invalidateEdgeCache
-} from '../http/security-and-response.mjs';
+import { jsonResponse, methodNotAllowedResponse, invalidateWorkspaceEdgeCache, redactSecrets } from '../http/security-and-response.mjs';
 import { registerFolderEntitySubroutes } from './folders-subroutes.mjs';
 
 async function invalidateFolderCrossCaches(workspaceId, fid = null, { includeCreators = false } = {}) {
   invalidateFolderCache(fid, workspaceId);
-  await Promise.all([
-    invalidateEdgeCache('keywords'),
-    invalidateEdgeCache('folders'),
-    invalidateEdgeCache('domains:leaderboard'),
-    invalidateEdgeCache('domains:dossier'),
-    invalidateEdgeCache(`ws:${workspaceId}:search:autocomplete`),
-    ...(includeCreators ? [invalidateEdgeCache('creators')] : [])
-  ].map((p) => Promise.resolve(p).catch(() => {})));
+  await invalidateWorkspaceEdgeCache(
+    workspaceId,
+    'keywords',
+    'folders',
+    'domains:leaderboard',
+    'domains:dossier',
+    'search:autocomplete',
+    ...(includeCreators ? ['creators'] : [])
+  );
   await invalidateGlobalPulseCache(workspaceId, fid).catch(() => {});
 }
 
@@ -60,7 +57,7 @@ function parseNumericFolderId(rawId) {
 function handleFolderScopedErr(err) {
   if (err?.status === 400 || err?.status === 404 || err?.status === 409) {
     const code = err.code || (err.status === 404 ? 'NOT_FOUND' : (err.status === 409 ? 'CONFLICT' : 'BAD_REQUEST'));
-    return jsonResponse({ success: false, error: code, message: err.message }, err.status);
+    return jsonResponse({ success: false, error: code, message: redactSecrets(err.message) }, err.status);
   }
   throw err;
 }
@@ -427,7 +424,7 @@ export async function foldersRoutesPlugin(app) {
     const updatePatch = { ...body, workspaceId };
     const wantsResetSerpTopN = body.reset_serp_top_n === true || body.serp_top_n === null;
     if (wantsResetSerpTopN) {
-      // Store NULL in `keyword_folders.serp_top_n` so `COALESCE(kf.serp_top_n, ws.default_serp_top_n, 20)` inherits live
+      // Store NULL in `keyword_folders.serp_top_n` so `COALESCE(kf.serp_top_n, ws.default_serp_top_n, 25)` inherits live
       updatePatch.serp_top_n = null;
       updatePatch.metadata = { ...(normalizeFolderMetadata(body.metadata)), serp_top_n_inherited: true };
     } else if (body.serp_top_n !== undefined && body.serp_top_n !== '') {

@@ -70,8 +70,8 @@ function resolveSurfaceActivity(settingsOverrides = null) {
   const rawRelSurf = surfaces.related_pin_snowball?.enabled ?? surfaces.related_pins?.enabled;
   const rawSnowFlag = settingsOverrides?.discovery?.snowball?.enabled;
   const snowballEnabled = rawRelSurf !== undefined
-    ? rawRelSurf !== false
-    : (rawSnowFlag !== undefined ? rawSnowFlag !== false : true);
+    ? rawRelSurf === true
+    : (rawSnowFlag !== undefined ? rawSnowFlag === true : false);
 
   const rawMaxBoards = Number(
     surfaces.fresh_boards?.max_boards_to_expand

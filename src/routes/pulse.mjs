@@ -48,7 +48,7 @@ export async function pulseRoutesPlugin(app) {
         return jsonResponse({
           success: false,
           error: err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST',
-          message: err.message
+          message: redactSecrets(err.message)
         }, err.status);
       }
       console.error('[Pulse 24h Route Error]', err.message);

@@ -6,9 +6,14 @@
  */
 
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { TtlSingleflightCache } from '../lib/ttl-cache.mjs';
+import { createEdgeCachePrimitives } from './edge-cache.mjs';
 import { appendVaryHeader } from './compression.mjs';
-import { globalPinterestCircuitBreaker } from '../lib/circuit-breaker.mjs';
+import {
+  checkPinterestCircuitBreaker,
+  tripPinterestCircuitBreaker,
+  resetPinterestCircuitBreaker,
+  buildCircuitBreakerErrorPayload
+} from './circuit-breaker-guard.mjs';
 import { isValidPinId, clampLimit, normalizePath } from '../lib/validators.mjs';
 import {
   CSRF_HEADER_NAME,
@@ -23,7 +28,10 @@ export {
   normalizePath,
   timingSafeEqualStr,
   resolveRuntimeEnvMode,
-  verifyApiAuthentication
+  verifyApiAuthentication,
+  checkPinterestCircuitBreaker,
+  tripPinterestCircuitBreaker,
+  resetPinterestCircuitBreaker
 };
 
 export const requestContextStorage = new AsyncLocalStorage();
@@ -140,53 +148,19 @@ export function safeWaitUntil(promiseOrCtx, explicitPromiseOrCtx = null, taskNam
   }
 }
 
-// Process-Level Pinterest Rate-Limit Circuit Breaker (unified on globalPinterestCircuitBreaker SSOT)
-export async function checkPinterestCircuitBreaker(_env) {
-  const remainingMs = globalPinterestCircuitBreaker.getRemainingCooldownMs();
-  if (globalPinterestCircuitBreaker.state === 'OPEN' && remainingMs > 0) {
-    const snap = globalPinterestCircuitBreaker.getState();
-    return {
-      active: true,
-      remaining_seconds: Math.max(1, Math.ceil(remainingMs / 1000)),
-      reason: snap.lastTripReason || 'HTTP 429/403 Rate Limit',
-      triggered_at: snap.openedAt || Date.now()
-    };
-  }
-  return null;
-}
-
-export async function tripPinterestCircuitBreaker(_env, reason = 'HTTP 429/403 Rate Limit', cooldownSeconds = 900) {
-  const secs = Number(cooldownSeconds);
-  const cooldownMs = Number.isFinite(secs) && secs > 0 ? secs * 1000 : 900 * 1000;
-  globalPinterestCircuitBreaker.trip(reason, cooldownMs);
-}
-
-export function resetPinterestCircuitBreaker() {
-  globalPinterestCircuitBreaker.reset();
-}
-
 export function sendPinterestCircuitBreakerResponse(cb, reply = null) {
-  const remaining = Math.max(1, Number(cb?.remaining_seconds) || 60);
-  return jsonResponse({
-    success: false,
-    error: 'PINTEREST_RATE_LIMITED',
-    message: `Pinterest rate-limit circuit breaker is active. Operations cooling down for ${remaining}s.`,
-    retry_after: remaining,
-    reason: cb?.reason || 'HTTP 429/403 Rate Limit'
-  }, 429, 0, {
-    'Retry-After': String(remaining),
-    'X-Circuit-Breaker': 'OPEN'
-  }, reply);
+  const { body, headers } = buildCircuitBreakerErrorPayload(cb);
+  return jsonResponse(body, 429, 0, headers, reply);
 }
 
 /**
- * Fastify v5-safe direct-mode circuit breaker guard.
+ * Fastify v5-safe direct-mode circuit breaker guard (host-isolated: 'www' | 'pidgets' | 'trends' | 'api').
  * Sends HTTP 429 (`X-Circuit-Breaker: OPEN`, `Retry-After`) and returns a primitive
  * boolean (`true` when blocked, `false` when clear) so `await` NEVER assimilates
  * `FastifyReply.prototype.then` into `undefined`.
  */
-export async function guardDirectModeCircuitBreaker(env, reply = null) {
-  const cb = await checkPinterestCircuitBreaker(env);
+export async function guardDirectModeCircuitBreaker(env, reply = null, host = 'www') {
+  const cb = await checkPinterestCircuitBreaker(env, host);
   if (!cb?.active) return false;
   sendPinterestCircuitBreakerResponse(cb, reply);
   return true;
@@ -377,100 +351,16 @@ export const HTML_HEADERS = {
 };
 
 // In-Memory SWR Cache & Single-Flight Request Coalescing (Canonical TtlSingleflightCache)
-const MAX_CACHE_ENTRIES = 512;
-const edgeCache = new TtlSingleflightCache({
-  maxEntries: MAX_CACHE_ENTRIES,
-  defaultTtlMs: 15_000,
-  defaultStaleMs: 60_000
-});
+const {
+  buildCanonicalCacheKey,
+  getCachedOrFetch,
+  invalidateWorkspaceEdgeCache,
+  invalidateEdgeCache
+} = createEdgeCachePrimitives({ requestContextStorage, redactSecrets, safeWaitUntil });
 
-const CASE_INSENSITIVE_CACHE_KEYS = new Set([
-  'domain',
-  'clean_domain',
-  'keyword',
-  'canonical_keyword',
-  'slug',
-  'q',
-  'query',
-  'search',
-  'username',
-  'creator',
-  'account',
-  'sort',
-  'order',
-  'status',
-  'stage',
-  'types',
-  'sweep_mode',
-  'topic'
-]);
-
-const isEdgePayloadCacheable = (fresh) => Boolean(
-  fresh &&
-  fresh.success !== false &&
-  !fresh.degraded &&
-  !fresh._degraded &&
-  !fresh.is_degraded
-);
-
-export function buildCanonicalCacheKey(prefix, params = {}) {
-  const normalizedParams = (params instanceof URLSearchParams || (params && typeof params.entries === 'function' && typeof params.get === 'function'))
-    ? Object.fromEntries(params.entries())
-    : (params && typeof params === 'object' ? params : {});
-  const storeWsId = requestContextStorage?.getStore?.()?.workspaceId;
-  const rawWsId = normalizedParams.workspaceId ?? normalizedParams.workspace_id ?? storeWsId;
-  const parsedWsId = Number(rawWsId);
-  const effectivePrefix = (
-    Number.isInteger(parsedWsId) &&
-    parsedWsId > 0 &&
-    !String(prefix || '').startsWith('ws:')
-  )
-    ? `ws:${parsedWsId}:${prefix}`
-    : prefix;
-
-  const sortedEntries = Object.entries(normalizedParams)
-    .filter(([_, v]) => v !== undefined && v !== null && v !== '')
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([k, v]) => {
-      const trimmed = String(v).trim();
-      const normalizedVal = CASE_INSENSITIVE_CACHE_KEYS.has(String(k).toLowerCase())
-        ? trimmed.toLowerCase()
-        : trimmed;
-      return `${encodeURIComponent(k)}=${encodeURIComponent(normalizedVal)}`;
-    });
-  return sortedEntries.length > 0 ? `${effectivePrefix}?${sortedEntries.join('&')}` : effectivePrefix;
-}
-
-export async function getCachedOrFetch(key, fetcher, ttlMs = 15000, staleMs = 60000, { forceRefresh = false, timeoutMs = 18000 } = {}) {
-  return await edgeCache.getOrFetch(key, fetcher, {
-    ttlMs,
-    staleMs,
-    forceRefresh,
-    timeoutMs,
-    shouldCache: isEdgePayloadCacheable,
-    onSwrError: (swrErr, k) => {
-      console.warn(
-        `[getCachedOrFetch] Background SWR revalidation failed for "${k}":`,
-        redactSecrets(swrErr?.message || String(swrErr))
-      );
-    },
-    onBackgroundPromise: (revalPromise, k) => {
-      const store = requestContextStorage?.getStore?.();
-      const ctx = store?.ctx;
-      if (ctx && typeof ctx.waitUntil === 'function') {
-        safeWaitUntil(ctx, revalPromise, `swr_revalidate_${k}`);
-      }
-    }
-  });
-}
-
-export async function invalidateEdgeCache(...prefixes) {
-  if (!prefixes || prefixes.length === 0) {
-    edgeCache.invalidate('');
-    return Promise.resolve();
-  }
-  for (const prefix of prefixes) {
-    edgeCache.invalidate(typeof prefix === 'string' ? prefix : '');
-  }
-  return Promise.resolve();
-}
+export {
+  buildCanonicalCacheKey,
+  getCachedOrFetch,
+  invalidateWorkspaceEdgeCache,
+  invalidateEdgeCache
+};

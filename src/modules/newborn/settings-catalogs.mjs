@@ -83,7 +83,7 @@ export const SURFACES_CATALOG = Object.freeze([
     endpoint: 'RelatedModulesResource/get',
     cookie_zone: 'auth_session',
     guest_fallback_supported: false,
-    default_enabled: true,
+    default_enabled: false,
     default_max_pages: 10
   }
 ]);
@@ -127,7 +127,7 @@ export const VALID_UPLOAD_PROVENANCE = Object.freeze([
   'SHARE_EXTENSION_IOS',
   'SHARE_EXTENSION_ANDROID',
   'UPLOADED',
-  'ORGANIC_PIN',
+  'PINTEREST_PLATFORM',
   'CAROUSEL',
   'VIDEO',
   'IDEA_PIN',
@@ -180,7 +180,18 @@ export const SUPPORTED_TREND_COUNTRIES = Object.freeze([
 export const VALID_L1_INTEREST_SLUGS = new Set(OFFICIAL_L1_INTERESTS.map((i) => i.slug));
 export const VALID_PROVENANCE_SET = new Set(VALID_UPLOAD_PROVENANCE);
 export const AGE_PRESET_TO_DAYS = Object.freeze({ '7d': 7, '14d': 14, '30d': 30, '60d': 60, '90d': 90 });
-export const CADENCE_TO_MINUTES = Object.freeze({ hourly: 60, every_3h: 180, every_6h: 360, every_12h: 720, daily: 1440 });
+export const CADENCE_TO_MINUTES = Object.freeze({
+  once: 0,
+  hourly: 60,
+  every_3h: 180,
+  every_6h: 360,
+  every_12h: 720,
+  daily: 1440,
+  every_7d: 10080,
+  every_10d: 14400,
+  every_14d: 20160,
+  every_30d: 43200
+});
 export const VALID_AI_POLICIES = new Set(['exclude', 'include', 'only']);
 export const VALID_LINKLESS_MODES = new Set(['off', 'boost', 'only']);
 export const SURFACE_TARGET_PIN_CAPS = Object.freeze({

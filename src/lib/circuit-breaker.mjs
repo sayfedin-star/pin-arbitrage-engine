@@ -11,10 +11,11 @@ const RETRY_AFTER_MAX_MS = 180_000;
 const EPOCH_MS_THRESHOLD = 1_000_000_000_000;
 
 export class CircuitBreakerOpenError extends Error {
-  constructor(message = 'Circuit breaker is OPEN: Pinterest requests temporarily paused to absorb rate limiting') {
+  constructor(message = 'Circuit breaker is OPEN: Pinterest requests temporarily paused to absorb rate limiting', { host = null } = {}) {
     super(message);
     this.name = 'CircuitBreakerOpenError';
     this.code = 'CIRCUIT_BREAKER_OPEN';
+    this.host = host;
   }
 }
 
@@ -22,6 +23,7 @@ export class CircuitBreaker {
   constructor(options = {}) {
     const isDeterministicTest = process.env.NODE_ENV === 'test' || Boolean(process.env.NODE_TEST_CONTEXT);
     this.name = String(options.name || 'pinterest');
+    this.host = String(options.host || 'www');
     this.failureThreshold = Math.max(1, Number(options.failureThreshold) || 5);
     const rawBase = Number(options.baseCooldownMs ?? options.resetTimeoutMs ?? 30_000);
     this.baseCooldownMs = Number.isFinite(rawBase) && rawBase > 0 ? rawBase : 30_000;
@@ -87,9 +89,12 @@ export class CircuitBreaker {
     }
 
     if (!Number.isFinite(rawMs) || rawMs <= 0) return null;
-    const clampedMs = Math.min(RETRY_AFTER_MAX_MS, Math.max(RETRY_AFTER_MIN_MS, Math.round(rawMs)));
+    const capMs = Math.min(RETRY_AFTER_MAX_MS, this.maxCooldownMs);
+    const minMs = Math.min(RETRY_AFTER_MIN_MS, capMs);
+    const clampedMs = Math.min(capMs, Math.max(minMs, Math.round(rawMs)));
     if (this.jitterRatio > 0) {
-      return Math.round(clampedMs * (1 + ((this.randomFn() * 2 - 1) * this.jitterRatio)));
+      const jittered = Math.round(clampedMs * (1 + ((this.randomFn() * 2 - 1) * this.jitterRatio)));
+      return Math.min(this.maxCooldownMs, Math.max(minMs, jittered));
     }
     return clampedMs;
   }
@@ -111,23 +116,24 @@ export class CircuitBreaker {
       }
     } else if (typeof now === 'number' && Number.isFinite(now)) {
       // Distinguish legacy trip(reason, cooldownMs) from trip(reason, nowTimestamp, retryAfterHeader)
-      if (arguments.length === 2 && now > 0 && now < EPOCH_MS_THRESHOLD) {
-        explicitCooldownMs = now;
-      } else {
+      if (arguments.length === 2 && now >= 0 && now < EPOCH_MS_THRESHOLD) {
+        if (now > 0) explicitCooldownMs = now;
+      } else if (now >= EPOCH_MS_THRESHOLD || arguments.length >= 3) {
         ts = now;
       }
     }
 
     const baseCooldown = explicitCooldownMs !== null
-      ? explicitCooldownMs
+      ? Math.min(this.maxCooldownMs, explicitCooldownMs)
       : Math.min(this.maxCooldownMs, this.baseCooldownMs * (2 ** Math.min(4, this.consecutiveTrips)));
 
     const prevOpenUntil = this.state === 'OPEN' ? (this.openUntil || 0) : 0;
-    let nextOpenUntil = Math.max(prevOpenUntil, ts + baseCooldown);
+    const maxAllowedUntil = ts + this.maxCooldownMs;
+    let nextOpenUntil = Math.min(maxAllowedUntil, Math.max(prevOpenUntil, ts + baseCooldown));
 
     const retryAfterMs = this._parseRetryAfterMs(effectiveRetryAfter, ts);
     if (retryAfterMs !== null) {
-      nextOpenUntil = Math.max(nextOpenUntil, ts + retryAfterMs);
+      nextOpenUntil = Math.min(maxAllowedUntil, Math.max(nextOpenUntil, ts + retryAfterMs));
     }
 
     this.state = 'OPEN';
@@ -247,10 +253,10 @@ export class CircuitBreaker {
     if (this.state === 'OPEN') {
       const retryAfterMs = this._parseRetryAfterMs(effectiveRetryAfter, ts);
       if (retryAfterMs !== null) {
-        this.openUntil = Math.max(this.openUntil || 0, ts + retryAfterMs);
-        this.activeCooldownMs = Math.max(
-          this.activeCooldownMs || 0,
-          this.openUntil - (this.openedAt || ts)
+        this.openUntil = Math.min(ts + this.maxCooldownMs, Math.max(this.openUntil || 0, ts + retryAfterMs));
+        this.activeCooldownMs = Math.min(
+          this.maxCooldownMs,
+          Math.max(this.activeCooldownMs || 0, this.openUntil - (this.openedAt || ts))
         );
       }
       return;
@@ -303,6 +309,7 @@ export class CircuitBreaker {
   getState() {
     return {
       name: this.name,
+      host: this.host,
       state: this.state,
       probeInFlight: this.probeInFlight,
       probeStartedAt: this.probeStartedAt,
@@ -320,7 +327,52 @@ export class CircuitBreaker {
 
 export const globalPinterestCircuitBreaker = new CircuitBreaker({
   name: 'pinterest-www',
+  host: 'www',
   failureThreshold: 3,
   baseCooldownMs: 30_000,
   maxCooldownMs: 300_000
 });
+
+export const globalPidgetsCircuitBreaker = new CircuitBreaker({
+  name: 'pinterest-pidgets',
+  host: 'pidgets',
+  failureThreshold: 5,
+  baseCooldownMs: 15_000,
+  maxCooldownMs: 120_000
+});
+
+export const globalTrendsCircuitBreaker = new CircuitBreaker({
+  name: 'pinterest-trends',
+  host: 'trends',
+  failureThreshold: 4,
+  baseCooldownMs: 30_000,
+  maxCooldownMs: 180_000
+});
+
+export const globalPinterestApiCircuitBreaker = new CircuitBreaker({
+  name: 'pinterest-api',
+  host: 'api',
+  failureThreshold: 4,
+  baseCooldownMs: 30_000,
+  maxCooldownMs: 180_000
+});
+
+const BREAKERS_BY_HOST = Object.freeze({
+  www: globalPinterestCircuitBreaker,
+  pidgets: globalPidgetsCircuitBreaker,
+  widgets: globalPidgetsCircuitBreaker,
+  trends: globalTrendsCircuitBreaker,
+  api: globalPinterestApiCircuitBreaker
+});
+
+export function getPinterestCircuitBreaker(host = 'www') {
+  const key = String(host || 'www').trim().toLowerCase();
+  return BREAKERS_BY_HOST[key] || globalPinterestCircuitBreaker;
+}
+
+export function resetAllPinterestCircuitBreakers() {
+  globalPinterestCircuitBreaker.reset();
+  globalPidgetsCircuitBreaker.reset();
+  globalTrendsCircuitBreaker.reset();
+  globalPinterestApiCircuitBreaker.reset();
+}

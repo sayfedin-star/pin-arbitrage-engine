@@ -1,34 +1,46 @@
 /**
  * scripts/lib/migrate-cleanup.mjs
  *
- * Atomic V5 Clean-Slate Legacy V4 Purge executed inside `applyMigration`'s single
- * PostgreSQL transaction when applying `001_clean_schema.sql`.
+ * Atomic V6 Clean-Slate Legacy (V4 / V5) Purge executed inside `applyMigration`'s
+ * single PostgreSQL transaction when applying `001_clean_schema.sql`.
  *
  * Behavior inside the transaction:
- * - Already on V5 (`schema_migrations` has ONLY `('001', 'clean_schema')`, e.g. `--force`):
- *   0 drops — preserves V5 tables and lets `001_clean_schema.sql` replay idempotently.
+ * - Already on V6 (`schema_migrations` has ONLY `('001', 'clean_schema')`,
+ *   `workspace_keywords` and `domain_facts` exist, and the retired rule-profiles table is absent)
+ *   and `reset !== true` (e.g. `--force`):
+ *   0 drops — preserves V6 tables and lets `001_clean_schema.sql` replay idempotently.
  * - Brand-new empty database:
- *   0 drops — lets `001_clean_schema.sql` create all 33 V5 tables cleanly.
- * - Legacy V4 detected (`schema_migrations` contains any row other than `('001', 'clean_schema')`,
- *   OR user matviews/views/tables/routines exist in `public` without `('001', 'clean_schema')`):
+ *   0 drops — lets `001_clean_schema.sql` create all 36 V6 tables cleanly.
+ * - Legacy V4/V5 detected (older migration rows, or pre-V6 tables such as the retired
+ *   rule-profiles table / missing V6 tables) OR explicit `reset === true` (`--reset`):
  *   Drops 100% of user materialized views, views, tables (including stale `schema_migrations`),
  *   sequences, and non-extension user routines in `public` (`CASCADE`) while keeping installed
  *   extensions (e.g. `pg_trgm`) intact and remaining safe for non-superuser roles.
  */
 
-const CLEAN_SLATE_V4_PURGE_DO_BLOCK = `DO $$
+function buildCleanSlatePurgeDoBlock({ forceReset = false } = {}) {
+  const forceFlag = forceReset ? 'TRUE' : 'FALSE';
+  return `DO $$
 DECLARE
-  v_has_v5 BOOLEAN := FALSE;
+  v_force_reset BOOLEAN := ${forceFlag};
+  v_has_v6 BOOLEAN := FALSE;
   v_has_legacy_migrations BOOLEAN := FALSE;
   v_has_legacy_objects BOOLEAN := FALSE;
   r RECORD;
 BEGIN
-  IF to_regclass('public.schema_migrations') IS NOT NULL THEN
-    SELECT EXISTS (
-      SELECT 1
-      FROM public.schema_migrations
-      WHERE version = '001' AND name = 'clean_schema'
-    ) INTO v_has_v5;
+  IF NOT v_force_reset AND to_regclass('public.schema_migrations') IS NOT NULL THEN
+    SELECT (
+      EXISTS (
+        SELECT 1
+        FROM public.schema_migrations
+        WHERE version = '001' AND name = 'clean_schema'
+      )
+      AND to_regclass('public.workspace_keywords') IS NOT NULL
+      AND to_regclass('public.domain_facts') IS NOT NULL
+      AND to_regclass('public.keyword_serp_guest_unresolved') IS NOT NULL
+      AND to_regclass('public.keyword_serp_promoted_pins') IS NOT NULL
+      AND to_regclass('public.newborn_rule_profiles') IS NULL
+    ) INTO v_has_v6;
 
     SELECT EXISTS (
       SELECT 1
@@ -37,7 +49,7 @@ BEGIN
     ) INTO v_has_legacy_migrations;
   END IF;
 
-  IF NOT v_has_v5 THEN
+  IF NOT v_force_reset AND NOT v_has_v6 THEN
     SELECT (
       EXISTS (
         SELECT 1
@@ -97,7 +109,7 @@ BEGIN
     ) INTO v_has_legacy_objects;
   END IF;
 
-  IF v_has_legacy_migrations OR (NOT v_has_v5 AND v_has_legacy_objects) THEN
+  IF v_force_reset OR v_has_legacy_migrations OR (NOT v_has_v6 AND v_has_legacy_objects) THEN
     FOR r IN
       SELECT m.matviewname
       FROM pg_matviews m
@@ -197,6 +209,7 @@ BEGIN
     );
   END IF;
 END $$`;
+}
 
 export function isCleanSlateBaselineMigration(migration) {
   if (!migration || typeof migration !== 'object') return false;
@@ -206,12 +219,34 @@ export function isCleanSlateBaselineMigration(migration) {
   return version === '001' && (name === 'clean_schema' || filename === '001_clean_schema.sql');
 }
 
-export async function runCleanSlateRetirementCleanup(txOrSql, migration) {
+/**
+ * Probes whether the target database already carries the V6 Clean-Slate 36-table baseline
+ * (returns `true` if V6 tables exist and the retired rule-profiles table is absent,
+ * `false` if a pre-V6 schema is detected, or `null` if the SQL handle did not return a probe row).
+ */
+export async function isV6CleanSlateSchemaPresent(sql) {
+  if (typeof sql !== 'function') return null;
+  const rows = await sql`
+    SELECT (
+      to_regclass('public.workspace_keywords') IS NOT NULL
+      AND to_regclass('public.domain_facts') IS NOT NULL
+      AND to_regclass('public.keyword_serp_guest_unresolved') IS NOT NULL
+      AND to_regclass('public.keyword_serp_promoted_pins') IS NOT NULL
+      AND to_regclass('public.newborn_rule_profiles') IS NULL
+    ) AS is_v6;
+  `;
+  const row = Array.isArray(rows) ? rows[0] : null;
+  if (!row || typeof row.is_v6 !== 'boolean') return null;
+  return row.is_v6;
+}
+
+export async function runCleanSlateRetirementCleanup(txOrSql, migration, { reset = false } = {}) {
   if (!isCleanSlateBaselineMigration(migration)) return 0;
+  const sqlBlock = buildCleanSlatePurgeDoBlock({ forceReset: Boolean(reset) });
   if (typeof txOrSql.unsafe === 'function') {
-    await txOrSql.unsafe(CLEAN_SLATE_V4_PURGE_DO_BLOCK);
+    await txOrSql.unsafe(sqlBlock);
   } else {
-    await txOrSql(CLEAN_SLATE_V4_PURGE_DO_BLOCK);
+    await txOrSql(sqlBlock);
   }
   return 1;
 }

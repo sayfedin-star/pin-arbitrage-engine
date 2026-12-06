@@ -41,7 +41,8 @@ import {
   clampLimit,
   buildCanonicalCacheKey,
   getCachedOrFetch,
-  invalidateEdgeCache
+  invalidateWorkspaceEdgeCache,
+  redactSecrets
 } from '../http/security-and-response.mjs';
 import {
   invalidateCreatorsCache,
@@ -63,7 +64,7 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
   app.get('/api/creators/detail', async (request) => {
     const { sql, workspaceId, searchParams } = request.paeApi;
     const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
-    const v = await verifyRequiredCreatorTarget(sql, null, searchParams, numericWid, { allowDefaultUnowned: true, missingMessage: 'id or username is required' });
+    const v = await verifyRequiredCreatorTarget(sql, null, searchParams, numericWid, { missingMessage: 'id or username is required' });
     if (!v.ok) return v.response;
     try {
       const cacheKey = buildCanonicalCacheKey('creators:detail', { workspace_id: numericWid, idOrUser: v.target, username: v.username });
@@ -73,8 +74,8 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
       }, 20000, 60000);
       return jsonResponse(detailData, 200, 20);
     } catch (err) {
-      const isNotFound = err.message && err.message.toLowerCase().includes('not found');
-      return jsonResponse({ success: false, error: err.message }, isNotFound ? 404 : 500);
+      const status = err?.status ?? err?.statusCode;
+      return jsonResponse({ success: false, error: redactSecrets(err?.message || String(err)) }, status === 404 || status === 400 ? status : 500);
     }
   });
 
@@ -84,7 +85,7 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
     const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
     const folderCheck = await validateOptionalFolderParam(sql, null, searchParams, ['folder_id', 'source_folder_id'], numericWid);
     if (!folderCheck.ok) return jsonResponse(folderCheck.payload, folderCheck.status);
-    const v = await verifyRequiredCreatorTarget(sql, null, searchParams, numericWid, { allowDefaultUnowned: true, missingMessage: 'id or username is required' });
+    const v = await verifyRequiredCreatorTarget(sql, null, searchParams, numericWid, { missingMessage: 'id or username is required' });
     if (!v.ok) return v.response;
     try {
       const cacheParams = parseCreatorAllPinsQueryParams(searchParams, {
@@ -99,7 +100,7 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
       }, 20000, 60000);
       return jsonResponse(allPinsData, 200, 15);
     } catch (err) {
-      return jsonResponse({ success: false, error: err.message }, 500);
+      return jsonResponse({ success: false, error: redactSecrets(err?.message || String(err)) }, 500);
     }
   });
 
@@ -107,7 +108,7 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
   app.get('/api/creators/top-urls', async (request) => {
     const { sql, workspaceId, searchParams } = request.paeApi;
     const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
-    const v = await verifyRequiredCreatorTarget(sql, null, searchParams, numericWid, { allowDefaultUnowned: true, missingMessage: 'competitor_id is required' });
+    const v = await verifyRequiredCreatorTarget(sql, null, searchParams, numericWid, { missingMessage: 'competitor_id is required' });
     if (!v.ok) return v.response;
     try {
       const cacheParams = {
@@ -128,7 +129,7 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
       }, 20000, 60000);
       return jsonResponse(topUrlsData, 200, 15);
     } catch (err) {
-      return jsonResponse({ success: false, error: err.message }, err.status || 500);
+      return jsonResponse({ success: false, error: redactSecrets(err?.message || String(err)) }, err.status || 500);
     }
   });
 
@@ -137,7 +138,7 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
     const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
     const slug = searchParams.get('slug') || searchParams.get('clean_slug') || '';
     const url = searchParams.get('url') || '';
-    const v = await verifyRequiredCreatorTarget(sql, null, searchParams, numericWid, { allowDefaultUnowned: true });
+    const v = await verifyRequiredCreatorTarget(sql, null, searchParams, numericWid);
     if (!v.ok) return v.response;
     if (!slug && !url) return jsonResponse({ error: 'slug or url is required' }, 400);
     try {
@@ -159,7 +160,7 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
       }, 15000, 45000);
       return jsonResponse(data, 200, 15);
     } catch (err) {
-      return jsonResponse({ success: false, error: err.message }, err.status || 500);
+      return jsonResponse({ success: false, error: redactSecrets(err?.message || String(err)) }, err.status || 500);
     }
   });
 
@@ -177,7 +178,7 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
     let canonicalCompId = competitorId || null;
     let canonicalUser = username;
     if (target !== '') {
-      const own = await checkCreatorOwnership(sql, resTarget, numericWid, { allowDefaultUnowned: true });
+      const own = await checkCreatorOwnership(sql, resTarget, numericWid);
       if (!own.ok) return jsonResponse(own.payload, own.status);
       canonicalCompId = own.owned?.id || competitorId || null;
       canonicalUser = own.owned?.username || username;
@@ -186,7 +187,7 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
       const result = await getTrackedPinsForCreator(sql, { workspaceId: numericWid, competitorId: canonicalCompId, username: canonicalUser, limit, offset });
       return jsonResponse({ success: true, workspace_id: numericWid, ...result }, 200, 0);
     } catch (err) {
-      return jsonResponse({ success: false, error: err.message }, err.status || 500);
+      return jsonResponse({ success: false, error: redactSecrets(err?.message || String(err)) }, err.status || 500);
     }
   });
 
@@ -203,7 +204,7 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
     try {
       if (body.mode !== undefined && body.mode !== null && typeof body.mode !== 'string') return jsonResponse({ error: 'mode must be "ids" or "filter".' }, 400);
       if (hasNonPrimPin(body.pin_ids) || hasNonPrimPin(body.pinIds)) return jsonResponse({ error: 'Valid pin_ids are required' }, 400);
-      const mode = (body.mode !== undefined ? toSafePrimitiveString(body.mode) : (Array.isArray(body.pin_ids) ? 'ids' : 'filter')).trim().toLowerCase();
+      const mode = (body.mode !== undefined ? toSafePrimitiveString(body.mode) : ((Array.isArray(body.pin_ids) || Array.isArray(body.pinIds)) ? 'ids' : 'filter')).trim().toLowerCase();
       const filters = (body.filters && typeof body.filters === 'object') ? body.filters : {
         min_age_days: body.min_age_days, max_age_days: body.max_age_days,
         min_saves: body.min_saves, max_saves: body.max_saves,
@@ -220,7 +221,7 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
       await invalidateCreatorsCache(numericWid);
       return jsonResponse({ success: true, workspace_id: numericWid, ...result }, 200, 0);
     } catch (err) {
-      return jsonResponse({ success: false, error: err.message }, err.status || 500);
+      return jsonResponse({ success: false, error: redactSecrets(err?.message || String(err)) }, err.status || 500);
     }
   });
 
@@ -256,7 +257,7 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
       await invalidateCreatorsCache(numericWid);
       return jsonResponse({ success: true, workspace_id: numericWid, ...result }, 200, 0);
     } catch (err) {
-      return jsonResponse({ success: false, error: err.message }, err.status || 500);
+      return jsonResponse({ success: false, error: redactSecrets(err?.message || String(err)) }, err.status || 500);
     }
   });
 
@@ -264,13 +265,13 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
   app.get('/api/creators/related-pins/seeds', async (request) => {
     const { sql, workspaceId, searchParams } = request.paeApi;
     const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
-    const v = await verifyRequiredCreatorTarget(sql, null, searchParams, numericWid, { allowDefaultUnowned: true, missingMessage: 'competitor_id is required' });
+    const v = await verifyRequiredCreatorTarget(sql, null, searchParams, numericWid, { missingMessage: 'competitor_id is required' });
     if (!v.ok) return v.response;
     try {
       const result = await getCompetitorSeeds(sql, v.target, { workspaceId: numericWid });
       return jsonResponse({ success: true, ...result });
     } catch (err) {
-      return jsonResponse({ success: false, error: err.message }, err.status || 500);
+      return jsonResponse({ success: false, error: redactSecrets(err?.message || String(err)) }, err.status || 500);
     }
   });
 
@@ -286,7 +287,7 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
       await invalidateCreatorsCache(numericWid);
       return jsonResponse({ success: true, ...result });
     } catch (err) {
-      return jsonResponse({ success: false, error: err.message }, err.status || 500);
+      return jsonResponse({ success: false, error: redactSecrets(err?.message || String(err)) }, err.status || 500);
     }
   });
 
@@ -330,7 +331,7 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
       await invalidateCreatorsCache(numericWid);
       return jsonResponse({ success: true, ...result });
     } catch (err) {
-      return jsonResponse({ success: false, error: err.message }, err.status || 500);
+      return jsonResponse({ success: false, error: redactSecrets(err?.message || String(err)) }, err.status || 500);
     }
   });
 
@@ -338,7 +339,7 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
   app.get('/api/creators/related-pins/intersections', async (request) => {
     const { sql, workspaceId, searchParams } = request.paeApi;
     const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
-    const v = await verifyRequiredCreatorTarget(sql, null, searchParams, numericWid, { allowDefaultUnowned: true, missingMessage: 'competitor_id is required' });
+    const v = await verifyRequiredCreatorTarget(sql, null, searchParams, numericWid, { missingMessage: 'competitor_id is required' });
     if (!v.ok) return v.response;
     try {
       const result = await getCompetitorRelatedIntersections(sql, v.target, {
@@ -351,7 +352,7 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
       });
       return jsonResponse({ success: true, ...result });
     } catch (err) {
-      return jsonResponse({ success: false, error: err.message }, err.status || 500);
+      return jsonResponse({ success: false, error: redactSecrets(err?.message || String(err)) }, err.status || 500);
     }
   });
 
@@ -372,7 +373,7 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
     const targetRef = resTarget.target;
     let resolvedAccount = account;
     if (targetRef !== '') {
-      const own = await checkCreatorOwnership(sql, resTarget, numericWid, { allowDefaultUnowned: true });
+      const own = await checkCreatorOwnership(sql, resTarget, numericWid);
       if (!own.ok) return jsonResponse(own.payload, own.status);
       resolvedAccount = own.owned?.username || account;
     }
@@ -434,7 +435,7 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
       pinOwnership = await assertPinInWorkspace(sql, pinId, numericWid);
     } catch (err) {
       if (err?.status === 404 || err?.status === 400) {
-        return jsonResponse({ success: false, error: err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST', message: err.message }, err.status);
+        return jsonResponse({ success: false, error: err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST', message: redactSecrets(err.message) }, err.status);
       }
       throw err;
     }
@@ -452,18 +453,20 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
         throwOnError: true
       });
     } catch (err) {
-      console.error(`[CreatorsRoute.DELETE snapshots] delete failed for pin ${pinId}:`, err?.message || err);
-      return jsonResponse({ success: false, error: 'SNAPSHOT_DELETE_FAILED', message: err?.message || String(err) }, 500);
+      const safeErr = redactSecrets(err?.message || String(err));
+      console.error(`[CreatorsRoute.DELETE snapshots] delete failed for pin ${pinId}:`, safeErr);
+      return jsonResponse({ success: false, error: 'SNAPSHOT_DELETE_FAILED', message: safeErr }, 500);
     }
     if (!delRes.ok) {
       return jsonResponse({ error: delRes.message || 'Valid YYYY-MM-DD snapshot date or intraday checkpoint ID is required' }, delRes.status || 400);
     }
     await invalidateCreatorsCache(numericWid);
-    await Promise.all([
-      Promise.resolve(invalidateEdgeCache(`pin:dossier?pin_id=${pinId}`)).catch(() => {}),
-      Promise.resolve(invalidateEdgeCache(buildCanonicalCacheKey('pin:dossier', { pin_id: pinId, workspace_id: numericWid }))).catch(() => {}),
-      Promise.resolve(invalidateEdgeCache('keywords:pin-dossier')).catch(() => {})
-    ]);
+    await invalidateWorkspaceEdgeCache(
+      numericWid,
+      `pin:dossier?pin_id=${pinId}`,
+      buildCanonicalCacheKey('pin:dossier', { pin_id: pinId, workspace_id: numericWid }),
+      'keywords:pin-dossier'
+    );
     return jsonResponse({ success: true, deleted_snapshot: snapshotId, deleted_date: delRes.deletedDate, pin_id: pinId });
   });
 }

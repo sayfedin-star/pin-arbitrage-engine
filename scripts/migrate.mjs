@@ -21,6 +21,7 @@ import {
 } from './lib/migrate-sql-parser.mjs';
 import {
   isCleanSlateBaselineMigration,
+  isV6CleanSlateSchemaPresent,
   runCleanSlateRetirementCleanup
 } from './lib/migrate-cleanup.mjs';
 
@@ -160,8 +161,8 @@ export function getMigrationFiles(migrationsDir = path.join(__dirname, 'migratio
   });
 }
 
-async function execMigrationBodyInTx(tx, migration, statements, checksum) {
-  await runCleanSlateRetirementCleanup(tx, migration);
+async function execMigrationBodyInTx(tx, migration, statements, checksum, { reset = false } = {}) {
+  await runCleanSlateRetirementCleanup(tx, migration, { reset });
   for (const stmt of statements) {
     const cleanToken = stmt
       .replace(/\/\*[\s\S]*?\*\//g, '')
@@ -183,7 +184,7 @@ async function execMigrationBodyInTx(tx, migration, statements, checksum) {
 /**
  * Executes a single migration file against the database endpoint with cold-start retries.
  */
-export async function applyMigration(sql, migration, { dryRun = false, maxRetries = 3 } = {}) {
+export async function applyMigration(sql, migration, { dryRun = false, reset = false, maxRetries = 3 } = {}) {
   const content = fs.readFileSync(migration.filepath, 'utf8');
   validateMigrationContent(migration, content);
   const checksum = calculateChecksum(content);
@@ -207,20 +208,20 @@ export async function applyMigration(sql, migration, { dryRun = false, maxRetrie
       if (usePoolBegin) {
         await sql.begin(async (tx) => {
           enteredTx = true;
-          await execMigrationBodyInTx(tx, migration, statements, checksum);
+          await execMigrationBodyInTx(tx, migration, statements, checksum, { reset });
         });
       } else if (useReservedManualTx) {
         await sql.unsafe('BEGIN');
         enteredTx = true;
         try {
-          await execMigrationBodyInTx(sql, migration, statements, checksum);
+          await execMigrationBodyInTx(sql, migration, statements, checksum, { reset });
           await sql.unsafe('COMMIT');
         } catch (txErr) {
           await sql.unsafe('ROLLBACK').catch(() => {});
           throw txErr;
         }
       } else {
-        await runCleanSlateRetirementCleanup(sql, migration);
+        await runCleanSlateRetirementCleanup(sql, migration, { reset });
         for (const stmt of statements) {
           executedNonTxStatements++;
           if (typeof sql.unsafe === 'function') {
@@ -267,6 +268,7 @@ export async function runMigrations({
   migrationsDir = path.join(__dirname, 'migrations'),
   dryRun = false,
   force = false,
+  reset = false,
   allowOffline = false,
   upToVersion = null,
   singleFile = null,
@@ -331,10 +333,24 @@ export async function runMigrations({
       return migParts.num > targetCap.num || (migParts.num === targetCap.num && targetCap.suffix && migParts.suffix > targetCap.suffix);
     };
 
+    const effectiveForce = Boolean(force || reset);
+    let cachedV6SchemaPresent = undefined;
+    const resolveEffectiveAppliedEntry = async (mig) => {
+      const entry = findAppliedMigration(applied, mig);
+      if (!entry || !isCleanSlateBaselineMigration(mig)) return entry;
+      if (cachedV6SchemaPresent === undefined) {
+        cachedV6SchemaPresent = await isV6CleanSlateSchemaPresent(activeSql);
+      }
+      if (cachedV6SchemaPresent === false) {
+        return null;
+      }
+      return entry;
+    };
+
     for (const mig of targetFiles) {
       if (isBeyondCap(mig.version)) break;
-      const appliedEntry = findAppliedMigration(applied, mig);
-      if (!appliedEntry || force) {
+      const appliedEntry = await resolveEffectiveAppliedEntry(mig);
+      if (!appliedEntry || effectiveForce) {
         const content = fs.readFileSync(mig.filepath, 'utf8');
         validateMigrationContent(mig, content);
       }
@@ -347,8 +363,8 @@ export async function runMigrations({
         break;
       }
 
-      const appliedEntry = findAppliedMigration(applied, mig);
-      if (appliedEntry && !force) {
+      const appliedEntry = await resolveEffectiveAppliedEntry(mig);
+      if (appliedEntry && !effectiveForce) {
         if (appliedEntry.checksum && appliedEntry.checksum !== mig.checksum) {
           throw new Error(
             `Checksum mismatch for applied migration ${mig.version} (${mig.filename}): ` +
@@ -362,7 +378,14 @@ export async function runMigrations({
         continue;
       }
 
-      const res = await applyMigration(activeSql, mig, { dryRun, force });
+      if (cachedV6SchemaPresent === false && isCleanSlateBaselineMigration(mig)) {
+        console.log('  [*] Pre-V6 clean-slate baseline detected; executing atomic V6 retirement cleanup and baseline upgrade...');
+      }
+
+      const res = await applyMigration(activeSql, mig, { dryRun, force: effectiveForce, reset });
+      if (isCleanSlateBaselineMigration(mig) && !dryRun) {
+        cachedV6SchemaPresent = true;
+      }
       results.applied++;
       results.details.push({ version: mig.version, status: 'applied', ...res });
     }
@@ -401,8 +424,13 @@ export async function listMigrations({
     sql = sqlClient || createClientFn(dbUrl, MIGRATION_CLIENT_OPTIONS);
     const applied = await getAppliedMigrations(sql);
     const allFiles = getMigrationFiles(migrationsDir);
+    let cachedV6Present = undefined;
     for (const mig of allFiles) {
-      const app = findAppliedMigration(applied, mig);
+      let app = findAppliedMigration(applied, mig);
+      if (app && isCleanSlateBaselineMigration(mig)) {
+        if (cachedV6Present === undefined) cachedV6Present = await isV6CleanSlateSchemaPresent(sql);
+        if (cachedV6Present === false) app = null;
+      }
       console.log(app
         ? `  [APPLIED] ${mig.version.padEnd(16)} ${mig.filename.padEnd(50)} (Applied: ${app.applied_at})`
         : `  [PENDING] ${mig.version.padEnd(16)} ${mig.filename.padEnd(50)}`);
@@ -429,20 +457,21 @@ export function parseCliArgs(argv = process.argv.slice(2), env = process.env) {
   const args = Array.isArray(argv) ? argv : [];
   const dryRun = args.includes('--dry-run');
   const force = args.includes('--force');
+  const reset = args.includes('--reset');
   const allowOffline = args.includes('--allow-offline');
   const isList = args.includes('--list') || args.includes('--status');
   const upToVersion = extractOptionValue(args, '--up-to=');
   const singleFile = extractOptionValue(args, '--file=');
   const urlVal = extractOptionValue(args, '--url=');
   const dbUrl = urlVal !== null ? urlVal : env.DATABASE_URL;
-  return { dryRun, force, allowOffline, isList, upToVersion, singleFile, dbUrl };
+  return { dryRun, force, reset, allowOffline, isList, upToVersion, singleFile, dbUrl };
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
-  const { dryRun, force, allowOffline, isList, upToVersion, singleFile, dbUrl } = parseCliArgs();
+  const { dryRun, force, reset, allowOffline, isList, upToVersion, singleFile, dbUrl } = parseCliArgs();
   const task = isList
     ? listMigrations({ dbUrl })
-    : runMigrations({ dbUrl, dryRun, force, allowOffline, upToVersion, singleFile });
+    : runMigrations({ dbUrl, dryRun, force, reset, allowOffline, upToVersion, singleFile });
   task
     .then(() => process.exit(0))
     .catch((err) => {

@@ -146,7 +146,7 @@ export async function queryActiveCreatorsForDispatch(sql, { workspaceId = null, 
           WHEN EXISTS (
             SELECT 1 FROM workspace_watchlist ww
             WHERE ww.entity_type = 'creator'
-              AND (${workspaceId}::int IS NULL OR COALESCE(ww.workspace_id, 1) = ${workspaceId})
+              AND (${workspaceId}::int IS NULL OR ww.workspace_id = ${workspaceId})
               AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(LTRIM(BTRIM(cp.username), '@'))
               AND ww.sweep_mode = 'full_sweep'
               AND ww.is_paused = FALSE
@@ -156,14 +156,14 @@ export async function queryActiveCreatorsForDispatch(sql, { workspaceId = null, 
         END AS sweep_mode,
         cp.last_synced_at
       FROM competitor_profiles cp
-      WHERE cp.is_active = TRUE
-        AND EXISTS (
+      WHERE EXISTS (
           SELECT 1
           FROM folder_competitor_items fci
-          JOIN keyword_folders kf ON kf.id = fci.folder_id
+          JOIN keyword_folders kf ON kf.id = fci.folder_id AND kf.workspace_id = fci.workspace_id
           WHERE fci.competitor_id = cp.id
             AND fci.folder_id = ${cleanFid}
-            AND (${workspaceId}::int IS NULL OR COALESCE(kf.workspace_id, 1) = ${workspaceId})
+            AND fci.is_active = TRUE
+            AND (${workspaceId}::int IS NULL OR kf.workspace_id = ${workspaceId})
             AND ${activeCreatorFolderFilterSql(sql, 'kf')}
         )
       ORDER BY
@@ -171,60 +171,7 @@ export async function queryActiveCreatorsForDispatch(sql, { workspaceId = null, 
           WHEN EXISTS (
             SELECT 1 FROM workspace_watchlist ww
             WHERE ww.entity_type = 'creator'
-              AND (${workspaceId}::int IS NULL OR COALESCE(ww.workspace_id, 1) = ${workspaceId})
-              AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(LTRIM(BTRIM(cp.username), '@'))
-              AND ww.sweep_mode = 'full_sweep'
-              AND ww.is_paused = FALSE
-              AND (ww.last_swept_at IS NULL OR NOW() >= ww.next_sweep_at)
-          ) THEN 0 ELSE 1 END) ASC,
-        cp.last_synced_at ASC NULLS FIRST,
-        cp.id ASC;
-    `;
-  }
-
-  if (workspaceId !== null) {
-    return sql`
-      SELECT
-        cp.id,
-        cp.username,
-        CASE
-          WHEN EXISTS (
-            SELECT 1 FROM workspace_watchlist ww
-            WHERE ww.entity_type = 'creator'
-              AND COALESCE(ww.workspace_id, 1) = ${workspaceId}
-              AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(LTRIM(BTRIM(cp.username), '@'))
-              AND ww.sweep_mode = 'full_sweep'
-              AND ww.is_paused = FALSE
-              AND (ww.last_swept_at IS NULL OR NOW() >= ww.next_sweep_at)
-          ) THEN 'full_sweep'
-          ELSE 'metrics_only'
-        END AS sweep_mode,
-        cp.last_synced_at
-      FROM competitor_profiles cp
-      WHERE cp.is_active = TRUE
-        AND (
-          EXISTS (
-            SELECT 1 FROM workspace_watchlist ww
-            WHERE ww.entity_type = 'creator'
-              AND COALESCE(ww.workspace_id, 1) = ${workspaceId}
-              AND ww.is_paused = FALSE
-              AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(LTRIM(BTRIM(cp.username), '@'))
-          )
-          OR EXISTS (
-            SELECT 1
-            FROM folder_competitor_items fci
-            JOIN keyword_folders kf ON kf.id = fci.folder_id
-            WHERE fci.competitor_id = cp.id
-              AND COALESCE(kf.workspace_id, 1) = ${workspaceId}
-              AND ${activeCreatorFolderFilterSql(sql, 'kf')}
-          )
-        )
-      ORDER BY
-        (CASE
-          WHEN EXISTS (
-            SELECT 1 FROM workspace_watchlist ww
-            WHERE ww.entity_type = 'creator'
-              AND COALESCE(ww.workspace_id, 1) = ${workspaceId}
+              AND (${workspaceId}::int IS NULL OR ww.workspace_id = ${workspaceId})
               AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(LTRIM(BTRIM(cp.username), '@'))
               AND ww.sweep_mode = 'full_sweep'
               AND ww.is_paused = FALSE
@@ -243,6 +190,7 @@ export async function queryActiveCreatorsForDispatch(sql, { workspaceId = null, 
         WHEN EXISTS (
           SELECT 1 FROM workspace_watchlist ww
           WHERE ww.entity_type = 'creator'
+            AND (${workspaceId}::int IS NULL OR ww.workspace_id = ${workspaceId})
             AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(LTRIM(BTRIM(cp.username), '@'))
             AND ww.sweep_mode = 'full_sweep'
             AND ww.is_paused = FALSE
@@ -252,29 +200,35 @@ export async function queryActiveCreatorsForDispatch(sql, { workspaceId = null, 
       END AS sweep_mode,
       cp.last_synced_at
     FROM competitor_profiles cp
-    WHERE cp.is_active = TRUE
-      AND (
+    WHERE (
         EXISTS (
           SELECT 1 FROM workspace_watchlist ww
           WHERE ww.entity_type = 'creator'
+            AND (${workspaceId}::int IS NULL OR ww.workspace_id = ${workspaceId})
             AND ww.is_paused = FALSE
             AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(LTRIM(BTRIM(cp.username), '@'))
-        )
-        OR (
-          NOT EXISTS (SELECT 1 FROM folder_competitor_items fci WHERE fci.competitor_id = cp.id)
-          AND NOT EXISTS (
-            SELECT 1 FROM workspace_watchlist ww
-            WHERE ww.entity_type = 'creator'
-              AND ww.is_paused = TRUE
-              AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(LTRIM(BTRIM(cp.username), '@'))
-          )
         )
         OR EXISTS (
           SELECT 1
           FROM folder_competitor_items fci
-          JOIN keyword_folders kf ON kf.id = fci.folder_id
+          JOIN keyword_folders kf ON kf.id = fci.folder_id AND kf.workspace_id = fci.workspace_id
           WHERE fci.competitor_id = cp.id
+            AND fci.is_active = TRUE
+            AND (${workspaceId}::int IS NULL OR kf.workspace_id = ${workspaceId})
             AND ${activeCreatorFolderFilterSql(sql, 'kf')}
+        )
+        OR EXISTS (
+          SELECT 1 FROM workspace_creator_tracked_pins wctp
+          WHERE (${workspaceId}::int IS NULL OR wctp.workspace_id = ${workspaceId})
+            AND wctp.competitor_id = cp.id
+            AND wctp.is_active = TRUE
+            AND NOT EXISTS (
+              SELECT 1 FROM workspace_watchlist ww_p
+              WHERE ww_p.workspace_id = wctp.workspace_id
+                AND ww_p.entity_type = 'creator'
+                AND LOWER(LTRIM(BTRIM(ww_p.entity_key), '@')) = LOWER(LTRIM(BTRIM(cp.username), '@'))
+                AND ww_p.is_paused = TRUE
+            )
         )
       )
     ORDER BY
@@ -282,6 +236,7 @@ export async function queryActiveCreatorsForDispatch(sql, { workspaceId = null, 
         WHEN EXISTS (
           SELECT 1 FROM workspace_watchlist ww
           WHERE ww.entity_type = 'creator'
+            AND (${workspaceId}::int IS NULL OR ww.workspace_id = ${workspaceId})
             AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(LTRIM(BTRIM(cp.username), '@'))
             AND ww.sweep_mode = 'full_sweep'
             AND ww.is_paused = FALSE
@@ -300,7 +255,6 @@ export async function queryDispatchTelemetryCounts(sql, { workspaceId = null, fo
     INNER JOIN public.competitor_profiles cp
       ON cp.id = wctp.competitor_id
     WHERE wctp.is_active = TRUE
-      AND cp.is_active = TRUE
       AND (${workspaceId}::int IS NULL OR wctp.workspace_id = ${workspaceId})
       AND (
         ${cleanFid}::int IS NULL
@@ -309,6 +263,8 @@ export async function queryDispatchTelemetryCounts(sql, { workspaceId = null, fo
           FROM public.folder_competitor_items fci
           WHERE fci.competitor_id = wctp.competitor_id
             AND fci.folder_id = ${cleanFid}
+            AND fci.workspace_id = wctp.workspace_id
+            AND fci.is_active = TRUE
         )
       )
       AND NOT EXISTS (
@@ -340,6 +296,8 @@ export async function queryDispatchTelemetryCounts(sql, { workspaceId = null, fo
           FROM public.folder_competitor_items fci
           JOIN public.competitor_profiles cp ON cp.id = fci.competitor_id
           WHERE fci.folder_id = ${cleanFid}
+            AND fci.workspace_id = ww.workspace_id
+            AND fci.is_active = TRUE
             AND LOWER(LTRIM(BTRIM(cp.username), '@')) = LOWER(LTRIM(BTRIM(ww.entity_key), '@'))
         )
       );
@@ -355,7 +313,7 @@ export async function queryDispatchTelemetryCounts(sql, { workspaceId = null, fo
 
 export async function resolveOrRegisterTargetCreator(sql, cleanTargetAccount, { workspaceId = null, env = process.env } = {}) {
   let [accRow] = await sql`
-    SELECT id, username, display_name, monthly_reach, profile_views, total_pins, is_active
+    SELECT id, username, display_name, monthly_reach, profile_views, total_pins
     FROM competitor_profiles
     WHERE LOWER(LTRIM(BTRIM(username), '@')) = LOWER(${cleanTargetAccount})
     LIMIT 1;
@@ -367,7 +325,7 @@ export async function resolveOrRegisterTargetCreator(sql, cleanTargetAccount, { 
       FROM workspace_watchlist
       WHERE entity_type = 'creator'
         AND LOWER(LTRIM(BTRIM(entity_key), '@')) = ${cleanTargetAccount}
-        AND (${workspaceId}::int IS NULL OR COALESCE(workspace_id, 1) = ${workspaceId});
+        AND (${workspaceId}::int IS NULL OR workspace_id = ${workspaceId});
     `;
     const hasActiveWatchlist = Array.isArray(wwRows) && wwRows.some((r) => !r.is_paused);
     const hasPausedWatchlistOnly = Array.isArray(wwRows) && wwRows.length > 0 && !hasActiveWatchlist;
@@ -378,7 +336,7 @@ export async function resolveOrRegisterTargetCreator(sql, cleanTargetAccount, { 
         FROM folder_competitor_items fci
         JOIN keyword_folders kf ON kf.id = fci.folder_id
         WHERE fci.competitor_id = ${accRow.id}
-          AND (${workspaceId}::int IS NULL OR COALESCE(kf.workspace_id, 1) = ${workspaceId});
+          AND (${workspaceId}::int IS NULL OR kf.workspace_id = ${workspaceId});
       `;
       const hasLinkedFolders = Array.isArray(linkedFolders) && linkedFolders.length > 0;
       const allLinkedPaused = hasLinkedFolders && linkedFolders.every((row) => isFolderMetadataPaused(row?.metadata));
@@ -387,25 +345,16 @@ export async function resolveOrRegisterTargetCreator(sql, cleanTargetAccount, { 
       }
     }
 
-    if (!accRow.is_active) {
-      console.log(`  [+] Reactivating profile ${redactCreator(cleanTargetAccount, { id: accRow.id, env })} in Central Hub...`);
-      await sql`
-        UPDATE competitor_profiles
-        SET is_active = TRUE, updated_at = NOW()
-        WHERE id = ${accRow.id};
-      `;
-    }
     return { paused: false, accRow };
   }
 
   console.log(`  [+] Auto-registering new creator profile: ${redactCreator(cleanTargetAccount, { env })}...`);
   [accRow] = await sql`
-    INSERT INTO competitor_profiles (username, display_name, is_active, created_at, updated_at)
-    VALUES (${cleanTargetAccount}, ${cleanTargetAccount}, TRUE, NOW(), NOW())
+    INSERT INTO competitor_profiles (username, display_name, created_at, updated_at)
+    VALUES (${cleanTargetAccount}, ${cleanTargetAccount}, NOW(), NOW())
     ON CONFLICT (username) DO UPDATE SET
-      is_active = TRUE,
       updated_at = NOW()
-    RETURNING id, username, display_name, monthly_reach, profile_views, total_pins, is_active;
+    RETURNING id, username, display_name, monthly_reach, profile_views, total_pins;
   `;
   return { paused: false, accRow };
 }
@@ -425,7 +374,13 @@ export async function queryConsolidateCreatorMatrix(sql, targetAccount = '') {
       GROUP BY cp.id
     )
     SELECT
-      cp.id, cp.username, cp.display_name, cp.tracking_mode,
+      cp.id, cp.username, cp.display_name,
+      COALESCE(
+        (SELECT CASE WHEN BOOL_OR(ww.sweep_mode = 'full_sweep' AND ww.is_paused = FALSE) THEN 'full_sweep' ELSE 'metrics_only' END
+         FROM workspace_watchlist ww
+         WHERE ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username)),
+        'metrics_only'
+      ) AS tracking_mode,
       COALESCE(cp.profile_views, 0)::bigint AS impressions,
       COALESCE(cp.views_delta_7d, 0)::bigint AS views_delta_7d,
       COALESCE(cp.monthly_reach, 0)::bigint AS total_audience,
@@ -440,7 +395,6 @@ export async function queryConsolidateCreatorMatrix(sql, targetAccount = '') {
     LEFT JOIN winners_agg wa ON wa.account_username = LOWER(TRIM(BOTH FROM REPLACE(COALESCE(cp.username, ''), '@', '')))
     LEFT JOIN catalog_agg ca ON ca.competitor_id = cp.id
     WHERE (${targetAccount} = '' OR LOWER(TRIM(BOTH FROM REPLACE(COALESCE(cp.username, ''), '@', ''))) = LOWER(${targetAccount}))
-      AND cp.is_active = TRUE
     ORDER BY cp.monthly_reach DESC NULLS LAST, cp.id ASC;
   `;
 }

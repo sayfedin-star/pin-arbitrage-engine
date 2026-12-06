@@ -8,7 +8,7 @@
  * - Pins-only promotion flow (rookie subsystem retired).
  */
 
-import { invalidateEdgeCache, isValidPinId } from '../../http/security-and-response.mjs';
+import { invalidateWorkspaceEdgeCache, isValidPinId } from '../../http/security-and-response.mjs';
 import { jsonbParam, runInTx } from '../../db/client.mjs';
 import { ingestPinsBatch } from '../pins/repository.mjs';
 import { addKeyword } from '../keywords/settings.mjs';
@@ -217,8 +217,7 @@ export async function promoteNewbornCandidates(sql, options = {}) {
             { keyword: kwTerm, category: 'Newborn Breakout', workspaceId: resolvedWorkspaceId },
             {
               workspaceId: resolvedWorkspaceId,
-              autoLinkDefaultFolder: true,
-              requireWorkspaceOwnership: resolvedWorkspaceId > DEFAULT_WORKSPACE_ID
+              autoLinkDefaultFolder: true
             }
           );
           if (kwRow && kwRow.id && !linkedKeywordIds.has(Number(kwRow.id))) {
@@ -298,15 +297,15 @@ export async function promoteNewbornCandidates(sql, options = {}) {
   });
 
   // 5. Real Cache Invalidations
-  const edgePrefixes = [`ws:${resolvedWorkspaceId}:newborn`, 'newborn', 'pins', 'api:overview'];
+  const edgePrefixes = ['newborn', 'pins', 'api:overview'];
   if (createdKeywords.length > 0) edgePrefixes.push('keywords');
   if (numericFolderId !== null) {
     edgePrefixes.push('folders');
     invalidateFolderCache(numericFolderId, resolvedWorkspaceId);
   }
-  if (watchlistTrackedCreated > 0) edgePrefixes.push(`ws:${resolvedWorkspaceId}:watchlist`);
+  if (watchlistTrackedCreated > 0) edgePrefixes.push('watchlist');
   if (promoteClusterSeeds) edgePrefixes.push('api:seeds');
-  await invalidateEdgeCache(...edgePrefixes);
+  await invalidateWorkspaceEdgeCache(resolvedWorkspaceId, ...edgePrefixes);
   await invalidateGlobalPulseCache(resolvedWorkspaceId, numericFolderId).catch(() => {});
 
   return {

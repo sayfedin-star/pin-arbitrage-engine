@@ -287,7 +287,7 @@ function canonicalizeJsonValue(val) {
 
 export function buildNewbornDedupeKey(runType, {
   seedQueries = [], seedPinIds = [], seedBoards = [], folderId = null, workspaceId = 1,
-  profileId = null, clusterId = null, workerIndex = null, workerTotal = null,
+  clusterId = null, workerIndex = null, workerTotal = null,
   autoPromote = null, force = false, forceDiscovery = false, forceWatchlist = false,
   settingsOverrides = null
 } = {}) {
@@ -297,7 +297,6 @@ export function buildNewbornDedupeKey(runType, {
   const normalizedSeeds = JSON.stringify({ q: cleanQueries, p: cleanPins, b: cleanBoards });
   const fid = folderId !== null && folderId !== undefined && Number(folderId) > 0 ? Number(folderId) : 'global';
   const wid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
-  const pid = profileId !== null && profileId !== undefined && String(profileId).trim() !== '' ? `|p:${String(profileId).trim()}` : '';
   const cid = clusterId !== null && clusterId !== undefined && Number(clusterId) > 0 ? `|c:${Number(clusterId)}` : '';
   const hasWorkerIdx = workerIndex !== null && workerIndex !== undefined && Number.isInteger(Number(workerIndex)) && Number(workerIndex) >= 0;
   const hasWorkerTot = workerTotal !== null && workerTotal !== undefined && Number.isInteger(Number(workerTotal)) && Number(workerTotal) > 1;
@@ -306,5 +305,5 @@ export function buildNewbornDedupeKey(runType, {
   const flags = (force || forceDiscovery || forceWatchlist) ? `|f:${force ? 1 : 0}${forceDiscovery ? 1 : 0}${forceWatchlist ? 1 : 0}` : '';
   const hasOverrides = settingsOverrides && typeof settingsOverrides === 'object' && Object.keys(settingsOverrides).length > 0;
   const overrideSig = hasOverrides ? `|${JSON.stringify(canonicalizeJsonValue(settingsOverrides))}` : '';
-  return `${String(runType || 'discovery').toLowerCase()}|ws:${wid}|${normalizedSeeds}|${fid}${pid}${cid}${widx}${ap}${flags}${overrideSig}`;
+  return `${String(runType || 'discovery').toLowerCase()}|ws:${wid}|${normalizedSeeds}|${fid}${cid}${widx}${ap}${flags}${overrideSig}`;
 }

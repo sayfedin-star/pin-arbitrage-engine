@@ -328,7 +328,8 @@ export async function listCompetitorAccountPins(sql, competitorIdOrUsername, {
         SELECT ksp_sub.rank_position, k.keyword AS active_keyword, ksp_sub.last_known_rank, ksp_sub.is_displaced
         FROM keyword_serp_positions ksp_sub
         LEFT JOIN tracked_keywords k ON k.id = ksp_sub.keyword_id
-        WHERE ksp_sub.pin_id = sp.pin_id
+        WHERE ksp_sub.workspace_id = ${wid}
+          AND ksp_sub.pin_id = sp.pin_id
           AND NOT EXISTS (
             SELECT 1 FROM keyword_ignored_pins kip
             WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp_sub.keyword_id AND kip.pin_id = ksp_sub.pin_id

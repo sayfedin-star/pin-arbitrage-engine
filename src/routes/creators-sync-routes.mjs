@@ -21,6 +21,7 @@ import {
 import { DEFAULT_WORKSPACE_ID } from '../modules/workspaces/context.mjs';
 import {
   jsonResponse,
+  redactSecrets,
   safeWaitUntil,
   tripPinterestCircuitBreaker
 } from '../http/security-and-response.mjs';
@@ -113,14 +114,14 @@ export async function creatorsSyncRoutesPlugin(app) {
     if (await guardDirectModeCircuitBreaker(env, reply)) return;
     const cookie = await resolveWorkspaceCookieForCreators(sql, numericWid, env);
     try {
-      const result = await quickPulseCreator(sql, own.owned?.id || targetId, cookie, { disableGlobalCookieFallback: true, workspaceId: numericWid });
+      const result = await quickPulseCreator(sql, own.owned?.id || targetId, cookie, { workspaceId: numericWid });
       await invalidateCreatorsCache(numericWid);
       return jsonResponse({ success: true, ...result });
     } catch (err) {
       if (err.message && (err.message.includes('429') || err.message.includes('403'))) {
         safeWaitUntil(ctx, () => tripPinterestCircuitBreaker(env, `Rate limit in quick-pulse: ${err.message}`, 900), 'tripPinterestCircuitBreaker');
       }
-      return jsonResponse({ success: false, error: err.message }, 500);
+      return jsonResponse({ success: false, error: redactSecrets(err?.message || String(err)) }, 500);
     }
   });
 
@@ -145,7 +146,6 @@ export async function creatorsSyncRoutesPlugin(app) {
     const isAsync = body.async === true || searchParams.get('async') === 'true';
     const harvestOpts = {
       cookie,
-      disableGlobalCookieFallback: true,
       workspaceId: numericWid,
       env,
       maxBoards: Math.max(1, Math.min(safeOptNum(body.max_boards, 12), 25)),
@@ -179,7 +179,7 @@ export async function creatorsSyncRoutesPlugin(app) {
       if (err.message && (err.message.includes('429') || err.message.includes('403'))) {
         safeWaitUntil(ctx, () => tripPinterestCircuitBreaker(env, `Rate limit in deep-harvest: ${err.message}`, 900), 'tripPinterestCircuitBreaker');
       }
-      return jsonResponse({ success: false, error: err.message }, 500);
+      return jsonResponse({ success: false, error: redactSecrets(err?.message || String(err)) }, 500);
     }
   });
 
@@ -201,7 +201,7 @@ export async function creatorsSyncRoutesPlugin(app) {
     if (await guardDirectModeCircuitBreaker(env, reply)) return;
     const cookie = await resolveWorkspaceCookieForCreators(sql, numericWid, env);
     try {
-      const updated = await syncCompetitorProfile(sql, own.owned?.username || targetRef, cookie, { disableGlobalCookieFallback: true, workspaceId: numericWid });
+      const updated = await syncCompetitorProfile(sql, own.owned?.username || targetRef, cookie, { workspaceId: numericWid });
       await invalidateCreatorsCache(numericWid);
       if (updated?.pruned) {
         return jsonResponse({
@@ -213,11 +213,11 @@ export async function creatorsSyncRoutesPlugin(app) {
     } catch (err) {
       if (err.message && (err.message.includes('429') || err.message.includes('rate limit'))) {
         safeWaitUntil(ctx, () => tripPinterestCircuitBreaker(env, 'HTTP 429 Rate Limit in /api/creators/sync', 900), 'tripPinterestCircuitBreaker');
-        return jsonResponse({ error: 'PINTEREST_RATE_LIMITED', message: err.message }, 429);
+        return jsonResponse({ error: 'PINTEREST_RATE_LIMITED', message: redactSecrets(err.message) }, 429);
       }
       if (err.message && (err.message.includes('403') || err.message.includes('access denied'))) {
         safeWaitUntil(ctx, () => tripPinterestCircuitBreaker(env, 'HTTP 403 Forbidden in /api/creators/sync', 900), 'tripPinterestCircuitBreaker');
-        return jsonResponse({ error: 'PINTEREST_ACCESS_DENIED', message: err.message }, 403);
+        return jsonResponse({ error: 'PINTEREST_ACCESS_DENIED', message: redactSecrets(err.message) }, 403);
       }
       throw err;
     }
@@ -247,7 +247,7 @@ export async function creatorsSyncRoutesPlugin(app) {
       await invalidateCreatorsCache(numericWid);
       return jsonResponse({ success: true, ...result });
     } catch (err) {
-      return jsonResponse({ success: false, error: err.message }, 500);
+      return jsonResponse({ success: false, error: redactSecrets(err?.message || String(err)) }, 500);
     }
   });
 
@@ -281,7 +281,7 @@ export async function creatorsSyncRoutesPlugin(app) {
       await invalidateCreatorsCache(numericWid);
       return jsonResponse({ success: true, ...result });
     } catch (err) {
-      return jsonResponse({ success: false, error: err.message }, 500);
+      return jsonResponse({ success: false, error: redactSecrets(err?.message || String(err)) }, 500);
     }
   });
 
@@ -313,7 +313,7 @@ export async function creatorsSyncRoutesPlugin(app) {
             totalRefreshed += (r.refreshed_count || 0);
             results.push({ id: item.rawId, ...r });
           } catch (itemErr) {
-            results.push({ id: item.rawId, ok: false, error: itemErr.message });
+            results.push({ id: item.rawId, ok: false, error: redactSecrets(itemErr?.message || String(itemErr)) });
           }
         }
         if (results.some((r) => r.ok)) await invalidateCreatorsCache(numericWid);
@@ -330,7 +330,7 @@ export async function creatorsSyncRoutesPlugin(app) {
       await invalidateCreatorsCache(numericWid);
       return jsonResponse({ success: true, ...result });
     } catch (err) {
-      return jsonResponse({ success: false, error: err.message }, 500);
+      return jsonResponse({ success: false, error: redactSecrets(err?.message || String(err)) }, 500);
     }
   });
 
@@ -352,7 +352,7 @@ export async function creatorsSyncRoutesPlugin(app) {
         }
         if (await guardDirectModeCircuitBreaker(env, reply)) return;
         const cookie = await resolveWorkspaceCookieForCreators(sql, numericWid, env);
-        const sweepOpts = { cookie, disableGlobalCookieFallback: true, workspaceId: numericWid };
+        const sweepOpts = { cookie, workspaceId: numericWid };
         if (isAsync) {
           safeWaitUntil(ctx, async () => {
             for (const item of ownedTargets) {
@@ -372,7 +372,7 @@ export async function creatorsSyncRoutesPlugin(app) {
             totalBoardsSynced += (r.boards_synced || 0);
             results.push({ id: item.rawId, ...r });
           } catch (itemErr) {
-            results.push({ id: item.rawId, ok: false, status: itemErr?.status || 500, error: itemErr.message });
+            results.push({ id: item.rawId, ok: false, status: itemErr?.status || 500, error: redactSecrets(itemErr?.message || String(itemErr)) });
           }
         }
         if (results.some((r) => r.ok)) await invalidateCreatorsCache(numericWid);
@@ -391,7 +391,7 @@ export async function creatorsSyncRoutesPlugin(app) {
       }
       if (await guardDirectModeCircuitBreaker(env, reply)) return;
       const cookie = await resolveWorkspaceCookieForCreators(sql, numericWid, env);
-      const sweepOpts = { cookie, disableGlobalCookieFallback: true, workspaceId: numericWid };
+      const sweepOpts = { cookie, workspaceId: numericWid };
       const resolvedSingle = own.owned?.id || singleTarget;
       if (isAsync) {
         safeWaitUntil(ctx, async () => {
@@ -405,7 +405,7 @@ export async function creatorsSyncRoutesPlugin(app) {
       await invalidateCreatorsCache(numericWid);
       return jsonResponse({ success: true, ...result });
     } catch (err) {
-      return jsonResponse({ success: false, error: err.message }, 500);
+      return jsonResponse({ success: false, error: redactSecrets(err?.message || String(err)) }, 500);
     }
   });
 
@@ -438,7 +438,7 @@ export async function creatorsSyncRoutesPlugin(app) {
       await invalidateCreatorsCache(numericWid);
       return jsonResponse({ success: true, ...result });
     } catch (err) {
-      return jsonResponse({ success: false, error: err.message }, 500);
+      return jsonResponse({ success: false, error: redactSecrets(err?.message || String(err)) }, 500);
     }
   });
 

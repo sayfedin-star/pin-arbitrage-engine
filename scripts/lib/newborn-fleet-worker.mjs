@@ -6,7 +6,7 @@
  * - Zero transitional or retired table references.
  */
 
-import { invalidateEdgeCache } from '../../src/http/security-and-response.mjs';
+import { invalidateWorkspaceEdgeCache } from '../../src/http/security-and-response.mjs';
 import { jsonbParam } from '../../src/db/client.mjs';
 import { stampAutomationRunTimestamp } from '../../src/modules/newborn/settings.mjs';
 import { getNewbornOverview } from '../../src/modules/newborn/queries.mjs';
@@ -46,7 +46,6 @@ export async function runNewbornFleetWorker({
 }) {
   const {
     mode,
-    profileId,
     runId,
     clusterId,
     folderId = null,
@@ -74,8 +73,8 @@ export async function runNewbornFleetWorker({
 
     const [runRow] = await sql`
       SELECT
-        id, run_type, COALESCE(workspace_id, 1)::int AS workspace_id, status, cancel_requested_at, selected_keywords, seed_queries,
-        config_snapshot, cluster_id, folder_id, profile_id, shards_total
+        id, run_type, workspace_id, status, cancel_requested_at, selected_keywords, seed_queries,
+        config_snapshot, cluster_id, folder_id, shards_total
       FROM newborn_runs
       WHERE id = ${runId}
       LIMIT 1;
@@ -138,7 +137,6 @@ export async function runNewbornFleetWorker({
       shardIndex: effectiveIndex,
       shardTotal: effectiveTotal,
       settingsOverrides: assignment.workerSettingsOverrides,
-      profileId: runRow.profile_id ?? profileId ?? null,
       workspaceId: resolvedWorkspaceId,
       folderId: runRow.folder_id ?? null,
       clusterId: runRow.cluster_id ?? clusterId ?? null,
@@ -171,7 +169,6 @@ export async function runNewbornFleetWorker({
   const runForWorkspace = async (wid) => {
     if (mode === 'watchlist_poll') {
       return await pollNewbornWatchlist(sql, {
-        profileId,
         folderId,
         workspaceId: wid,
         workerIndex,
@@ -185,7 +182,6 @@ export async function runNewbornFleetWorker({
     if (mode === 'snowball') {
       return await runNewbornSnowball(sql, {
         seedPinIds,
-        profileId,
         folderId,
         workspaceId: wid,
         routerOptions: effectiveRouterOpts,
@@ -199,7 +195,6 @@ export async function runNewbornFleetWorker({
         seedQueries: effectiveSeedQueries,
         seedPinIds: effectiveSeedPinIds,
         seedBoards: effectiveSeedBoards,
-        profileId,
         folderId,
         workspaceId: wid,
         routerOptions: effectiveRouterOpts,
@@ -213,7 +208,6 @@ export async function runNewbornFleetWorker({
       seedQueries: effectiveSeedQueries,
       seedBoards: effectiveSeedBoards,
       seedPinIds: effectiveSeedPinIds,
-      profileId,
       folderId,
       workspaceId: wid,
       routerOptions: effectiveRouterOpts,
@@ -376,8 +370,10 @@ export async function runNewbornFleetConsolidate({ sql, parsedArgs = null, env =
         WHERE id = ${runId};
       `;
 
-      await stampAutomationRunTimestamp(sql, 'discovery', new Date(nowMs).toISOString(), { workspaceId: wid }).catch(() => {});
-      await invalidateEdgeCache('newborn').catch(() => {});
+      await stampAutomationRunTimestamp(sql, 'discovery', new Date(nowMs).toISOString(), { workspaceId: wid }).catch((stampErr) => {
+        console.warn('[newborn-fleet-worker] stampAutomationRunTimestamp warning:', stampErr?.message || String(stampErr));
+      });
+      await invalidateWorkspaceEdgeCache(wid, 'newborn');
 
       consolidatedRun = {
         run_id: runId,

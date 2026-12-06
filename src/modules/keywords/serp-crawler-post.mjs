@@ -173,7 +173,6 @@ export async function persistSerpTransaction(sql, {
   expectedCount,
   priorActiveCount,
   topPin,
-  finalVelocity,
   lastCrawledAtVal,
   skipLeaseRelease,
   effectiveToken,
@@ -202,41 +201,24 @@ export async function persistSerpTransaction(sql, {
   if (hubSerpPayload.length > 0 && !isSuspectedIncompleteCrawl) {
     txBatch.push((db) => db`
       INSERT INTO keyword_serp_positions (
-        keyword_id, pin_id, rank_position, prev_rank_position,
+        workspace_id, keyword_id, pin_id, rank_position, prev_rank_position,
         is_displaced, last_known_rank, crawled_at, updated_at
       )
       SELECT
-        ${kid}, u.pin_id, u.rank_position, u.prev_rank_position,
+        ${effectiveWorkspaceId}, ${kid}, u.pin_id, u.rank_position, u.prev_rank_position,
         FALSE, u.rank_position, u.crawled_at::timestamptz, NOW()
       FROM jsonb_to_recordset(${jsonbParam(db, hubSerpPayload)}) AS u(
         pin_id text, rank_position int, prev_rank_position int, crawled_at text
       )
       WHERE EXISTS (SELECT 1 FROM universal_master_pins ump WHERE ump.pin_id = u.pin_id)
-      AND NOT (
-        EXISTS (
-          SELECT 1 FROM keyword_ignored_pins kip
-          WHERE kip.keyword_id = ${kid}
-            AND kip.pin_id = u.pin_id
-            AND (
-              kip.workspace_id = ${effectiveWorkspaceId}
-              OR EXISTS (SELECT 1 FROM keyword_folder_items kfi_any WHERE kfi_any.keyword_id = ${kid})
-            )
-        )
-        AND NOT EXISTS (
-          SELECT 1
-          FROM keyword_folder_items kfi_a
-          JOIN keyword_folders kf_a ON kf_a.id = kfi_a.folder_id
-          WHERE kfi_a.keyword_id = ${kid}
-            AND NOT EXISTS (
-              SELECT 1 FROM keyword_ignored_pins kip_a
-              WHERE kip_a.workspace_id = kf_a.workspace_id
-                AND kip_a.keyword_id = ${kid}
-                AND kip_a.pin_id = u.pin_id
-            )
-        )
+      AND NOT EXISTS (
+        SELECT 1 FROM keyword_ignored_pins kip
+        WHERE kip.workspace_id = ${effectiveWorkspaceId}
+          AND kip.keyword_id = ${kid}
+          AND kip.pin_id = u.pin_id
       )
       ORDER BY u.pin_id ASC
-      ON CONFLICT (keyword_id, pin_id) DO UPDATE SET
+      ON CONFLICT (workspace_id, keyword_id, pin_id) DO UPDATE SET
         prev_rank_position = COALESCE(keyword_serp_positions.rank_position, EXCLUDED.prev_rank_position),
         rank_position = EXCLUDED.rank_position,
         is_displaced = FALSE,
@@ -248,7 +230,7 @@ export async function persistSerpTransaction(sql, {
 
     const pinIds = preparedPins.map((p) => p.pin_id);
     if (pinIds.some((id) => /^\d+$/.test(String(id)))) {
-      txBatch.push((db) => db`DELETE FROM keyword_serp_positions WHERE keyword_id = ${kid} AND pin_id LIKE 'e1_%';`);
+      txBatch.push((db) => db`DELETE FROM keyword_serp_positions WHERE workspace_id = ${effectiveWorkspaceId} AND keyword_id = ${kid} AND pin_id LIKE 'e1_%';`);
     }
 
     if (pinIds.length >= minRequiredForEviction) {
@@ -259,13 +241,17 @@ export async function persistSerpTransaction(sql, {
             COUNT(*) FILTER (WHERE LOWER(BTRIM(COALESCE(ump.clean_domain, ''))) IN ('', 'uploaded by user', 'uploaded-by-user', 'organic'))::int AS domainless_top10
           FROM keyword_serp_positions ksp
           JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
-          WHERE ksp.keyword_id = ${kid} AND ksp.is_displaced = FALSE AND ksp.rank_position <= 10
+          WHERE ksp.workspace_id = ${effectiveWorkspaceId} AND ksp.keyword_id = ${kid} AND ksp.is_displaced = FALSE AND ksp.rank_position <= 10
         )
         UPDATE keyword_serp_positions SET
-          is_displaced = TRUE,
+          is_displaced = (keyword_serp_positions.guest_rank_position IS NULL),
           last_known_rank = COALESCE(keyword_serp_positions.rank_position, keyword_serp_positions.last_known_rank),
           rank_position = NULL,
-          displaced_date = COALESCE(keyword_serp_positions.displaced_date, NOW()),
+          displaced_date = CASE
+            WHEN keyword_serp_positions.guest_rank_position IS NULL
+            THEN COALESCE(keyword_serp_positions.displaced_date, NOW())
+            ELSE NULL
+          END,
           vacuum_opportunity_score = (
             SELECT
               LEAST(100, GREATEST(10, ROUND(
@@ -277,31 +263,15 @@ export async function persistSerpTransaction(sql, {
             LEFT JOIN universal_master_pins ump ON ump.pin_id = keyword_serp_positions.pin_id
           ),
           updated_at = NOW()
-        WHERE keyword_id = ${kid}
-          AND is_displaced = FALSE
+        WHERE workspace_id = ${effectiveWorkspaceId}
+          AND keyword_id = ${kid}
+          AND rank_position IS NOT NULL
           AND NOT (pin_id = ANY(${pinIds}))
-          AND NOT (
-            EXISTS (
-              SELECT 1 FROM keyword_ignored_pins kip
-              WHERE kip.keyword_id = ${kid}
-                AND kip.pin_id = keyword_serp_positions.pin_id
-                AND (
-                  kip.workspace_id = ${effectiveWorkspaceId}
-                  OR EXISTS (SELECT 1 FROM keyword_folder_items kfi_any WHERE kfi_any.keyword_id = ${kid})
-                )
-            )
-            AND NOT EXISTS (
-              SELECT 1
-              FROM keyword_folder_items kfi_a
-              JOIN keyword_folders kf_a ON kf_a.id = kfi_a.folder_id
-              WHERE kfi_a.keyword_id = ${kid}
-                AND NOT EXISTS (
-                  SELECT 1 FROM keyword_ignored_pins kip_a
-                  WHERE kip_a.workspace_id = kf_a.workspace_id
-                    AND kip_a.keyword_id = ${kid}
-                    AND kip_a.pin_id = keyword_serp_positions.pin_id
-                )
-            )
+          AND NOT EXISTS (
+            SELECT 1 FROM keyword_ignored_pins kip
+            WHERE kip.workspace_id = ${effectiveWorkspaceId}
+              AND kip.keyword_id = ${kid}
+              AND kip.pin_id = keyword_serp_positions.pin_id
           );
       `);
     } else if (pinIds.length > 0) {
@@ -333,7 +303,7 @@ export async function persistSerpTransaction(sql, {
         keywordText: keywordRow.keyword,
         pins: preparedPins,
         appSettings
-      }).catch(() => ({ staged_count: 0 }));
+      });
       newbornStagedCount = Number(res?.staged_count || 0);
     });
 
@@ -354,24 +324,25 @@ export async function persistSerpTransaction(sql, {
           items: creatorItems,
           enrollmentSource: 'auto_serp',
           sourceFolderId: folderId
-        }).catch(() => ({ enrolled_count: 0 }));
+        });
         autoEnrolledCreatorPinsCount = Number(enrolled?.enrolled_count || 0);
       });
     }
   }
 
   txBatch.push((db) => db`
-    UPDATE tracked_keywords SET
+    UPDATE workspace_keywords SET
       top_pin_id = ${topPin && !isSuspectedIncompleteCrawl ? topPin.pinId : (keywordRow.top_pin_id ?? null)},
       top_pin_title = ${topPin && !isSuspectedIncompleteCrawl ? topPin.title : (keywordRow.top_pin_title ?? null)},
       top_pin_image = ${topPin && !isSuspectedIncompleteCrawl ? topPin.imageUrl : (keywordRow.top_pin_image ?? null)},
-      avg_daily_velocity = ${finalVelocity},
       last_crawled_at = ${lastCrawledAtVal}::timestamptz,
+      last_crawl_status = ${isSuspectedIncompleteCrawl ? 'partial' : 'ok'},
       crawl_lease_token = CASE WHEN ${skipLeaseRelease} THEN crawl_lease_token ELSE NULL END,
       crawl_lease_until = CASE WHEN ${skipLeaseRelease} THEN crawl_lease_until ELSE NULL END,
       updated_at = NOW(),
       metadata = ${jsonbParam(db, updatedMetadata)}
-    WHERE id = ${kid}
+    WHERE workspace_id = ${effectiveWorkspaceId}
+      AND keyword_id = ${kid}
       AND crawl_lease_token = ${effectiveToken}::uuid;
   `);
 

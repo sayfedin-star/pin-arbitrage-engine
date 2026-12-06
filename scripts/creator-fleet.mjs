@@ -134,7 +134,7 @@ export async function runCreatorFleetDispatch({
     folderId = fid;
     console.log(`[Config] Folder Scope:      ID ${fid}`);
     const [folderRow] = workspaceId !== null
-      ? await sql`SELECT id, name, metadata FROM keyword_folders WHERE id = ${fid} AND COALESCE(workspace_id, 1) = ${workspaceId} LIMIT 1;`
+      ? await sql`SELECT id, name, metadata FROM keyword_folders WHERE id = ${fid} AND workspace_id = ${workspaceId} LIMIT 1;`
       : await sql`SELECT id, name, metadata FROM keyword_folders WHERE id = ${fid} LIMIT 1;`;
     if (folderRow && isFolderMetadataPaused(folderRow.metadata)) {
       console.log(`\n  [!] GUARD: ${redactFolder(folderRow.name, { id: fid, env })} competitor tracking is paused.`);

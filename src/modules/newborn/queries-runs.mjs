@@ -7,7 +7,7 @@
 
 import { runInTx } from '../../db/client.mjs';
 import { sanitizeHttpUrl, sanitizeWireMetadata } from '../../domain/wire-sanitizer.mjs';
-import { invalidateEdgeCache } from '../../http/security-and-response.mjs';
+import { invalidateWorkspaceEdgeCache } from '../../http/security-and-response.mjs';
 import { assertFolderInWorkspace } from '../workspaces/context.mjs';
 import { parseStrictPositiveInt, parseStrictPositiveIntList } from '../workspaces/entity-lifecycle.mjs';
 
@@ -171,7 +171,7 @@ export async function deleteNewbornRun(sql, runId, { workspaceId = 1 } = {}) {
     return { ok: true, deleted_run_id: numericRunId, orphans_pruned: orphansPruned };
   });
 
-  if (result.ok) await invalidateEdgeCache('newborn');
+  if (result.ok) await invalidateWorkspaceEdgeCache(wid, 'newborn');
   return result;
 }
 
@@ -231,7 +231,7 @@ export async function deleteNewbornRunsBulk(sql, runIds = [], { workspaceId = 1 
     };
   });
 
-  if (result.ok && result.deleted_runs > 0) await invalidateEdgeCache('newborn');
+  if (result.ok && result.deleted_runs > 0) await invalidateWorkspaceEdgeCache(wid, 'newborn');
   return result;
 }
 
@@ -264,7 +264,7 @@ export async function clearFailedAndEmptyNewbornRuns(sql, { workspaceId = 1, fol
           OR (
             COALESCE(nr.candidates_qualified, 0) = 0
             AND COALESCE(nr.golden_pins_count, 0) = 0
-            AND NOT EXISTS (SELECT 1 FROM newborn_run_candidates nrc WHERE nrc.run_id = nr.id)
+            AND NOT EXISTS (SELECT 1 FROM newborn_run_candidates nrc WHERE nrc.workspace_id = nr.workspace_id AND nrc.run_id = nr.id)
           )
         )
       ORDER BY nr.id ASC;
@@ -279,6 +279,6 @@ export async function clearFailedAndEmptyNewbornRuns(sql, { workspaceId = 1, fol
     return { ok: true, deleted_runs: runIds.length, deleted_run_ids: runIds, orphans_pruned: orphansPruned };
   });
 
-  if (result.deleted_runs > 0) await invalidateEdgeCache('newborn');
+  if (result.deleted_runs > 0) await invalidateWorkspaceEdgeCache(wid, 'newborn');
   return result;
 }

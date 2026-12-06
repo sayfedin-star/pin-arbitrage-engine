@@ -8,11 +8,11 @@
 import { Semaphore } from '../../utils.mjs';
 import { jsonbParam } from '../../db/client.mjs';
 import {
-  invalidateEdgeCache,
+  invalidateWorkspaceEdgeCache,
   isValidPinId,
   redactSecrets
 } from '../../http/security-and-response.mjs';
-import { activeNewbornCampaignFilterSql, shardModSql } from '../../lib/sql-guards.mjs';
+import { activeNewbornCampaignFilterSql, isNewbornFolderPaused, shardModSql } from '../../lib/sql-guards.mjs';
 import {
   assertFolderInWorkspace,
   buildRelatedPinsStatus,
@@ -46,10 +46,15 @@ async function assertNewbornCrawlEnabledForFolder(sql, folderId, workspaceId) {
   const numericFolderId = folderId !== null && folderId !== undefined && Number(folderId) > 0 ? Number(folderId) : null;
   if (numericFolderId === null || !sql || typeof sql !== 'function') return numericFolderId;
   const folderRow = await assertFolderInWorkspace(sql, numericFolderId, workspaceId);
-  if (folderRow?.newborn_crawl_enabled === false) {
-    const err = new Error(`Newborn discovery crawling is disabled for campaign folder ${numericFolderId}.`);
+  if (isNewbornFolderPaused(folderRow)) {
+    const isDisabled = folderRow?.newborn_crawl_enabled === false;
+    const err = new Error(
+      isDisabled
+        ? `Newborn discovery crawling is disabled for campaign folder ${numericFolderId}.`
+        : `Crawling is paused or fleet ingestion is blocked for campaign folder ${numericFolderId}.`
+    );
     err.status = 409;
-    err.code = 'CAMPAIGN_NEWBORN_CRAWL_DISABLED';
+    err.code = isDisabled ? 'CAMPAIGN_NEWBORN_CRAWL_DISABLED' : 'FOLDER_CRAWLING_PAUSED';
     throw err;
   }
   return numericFolderId;
@@ -80,11 +85,11 @@ export async function runNewbornDiscovery(sql, options = {}) {
     }
   });
 
-  await invalidateEdgeCache('newborn');
+  await invalidateWorkspaceEdgeCache(wid, 'newborn');
 
   if (!res.related_pins_status) {
     const wsSettings = sql && typeof sql === 'function'
-      ? await getWorkspaceSettings(sql, wid).catch(() => null)
+      ? await getWorkspaceSettings(sql, wid)
       : null;
     res.related_pins_status = buildRelatedPinsStatus(wsSettings?.pin_graph_rules);
   }
@@ -105,7 +110,6 @@ export async function runNewbornSnowball(sql, options = {}) {
 
   if (seedPinIds.length === 0 && sql && typeof sql === 'function') {
     const { settings } = await resolveEffectiveNewbornSettings(sql, {
-      profileId: options.profileId,
       overrides: options.settingsOverrides,
       workspaceId: wid
     });
@@ -139,14 +143,14 @@ export async function runNewbornSnowball(sql, options = {}) {
  */
 export async function pollNewbornWatchlist(sql, options = {}) {
   const {
-    profileId = null, folderId = null, workspaceId = null, existingRunId = null,
+    folderId = null, workspaceId = null, existingRunId = null,
     settingsOverrides = null, rawCookieOverride = null, routerOptions = {},
     workerIndex = 0, workerTotal = 1, nowMs = Date.now(), autoPromote = null,
     signal = null, onProgress = null, env = null, ctx = null
   } = options;
 
   const wid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
-  const { settings, profile } = await resolveEffectiveNewbornSettings(sql, { profileId, overrides: settingsOverrides, workspaceId: wid });
+  const { settings } = await resolveEffectiveNewbornSettings(sql, { overrides: settingsOverrides, workspaceId: wid });
 
   const resolvedCookie = rawCookieOverride !== null && rawCookieOverride !== undefined
     ? { rawCookie: String(rawCookieOverride).trim(), source: 'override' }
@@ -159,20 +163,18 @@ export async function pollNewbornWatchlist(sql, options = {}) {
   let runRowId = existingRunId !== null && existingRunId !== undefined && Number(existingRunId) > 0 ? Number(existingRunId) : null;
 
   if (runRowId === null) {
-    try {
-      const [rRow] = await sql`
-        INSERT INTO newborn_runs (
-          run_type, status, progress_stage, progress_detail, progress_pct,
-          profile_id, folder_id, workspace_id, cookie_mode, started_at
-        )
-        VALUES (
-          'watchlist_poll', 'running', 'hydrating_pins', 'Polling watchlist pins on Pinterest...', 15,
-          ${profile?.id ?? null}, ${numericFolderId}, ${wid}, 'zero_cookie', NOW()
-        )
-        RETURNING id;
-      `;
-      runRowId = rRow?.id ? Number(rRow.id) : null;
-    } catch (_) {}
+    const [rRow] = await sql`
+      INSERT INTO newborn_runs (
+        run_type, status, progress_stage, progress_detail, progress_pct,
+        folder_id, workspace_id, cookie_mode, started_at
+      )
+      VALUES (
+        'watchlist_poll', 'running', 'hydrating_pins', 'Polling watchlist pins on Pinterest...', 15,
+        ${numericFolderId}, ${wid}, 'zero_cookie', NOW()
+      )
+      RETURNING id;
+    `;
+    runRowId = rRow?.id ? Number(rRow.id) : null;
   }
 
   const updateRunProgress = async (stage, detail, pct, extra = {}) => {
@@ -187,7 +189,9 @@ export async function pollNewbornWatchlist(sql, options = {}) {
       UPDATE newborn_runs
       SET progress_stage = ${stage}, progress_detail = ${detail}, progress_pct = ${clampedPct}
       WHERE id = ${runRowId};
-    `.catch(() => {});
+    `.catch((progErr) => {
+      console.warn(`[newborn/orchestrator] progress update warning for run #${runRowId}:`, redactSecrets(progErr?.message || String(progErr)));
+    });
   };
 
   try {
@@ -196,7 +200,7 @@ export async function pollNewbornWatchlist(sql, options = {}) {
     const watchlistPins = await sql`
       SELECT
         wnp.workspace_id, wnp.pin_id, wnp.stage, wnp.qualified, wnp.folder_id, wnp.source_keyword_id,
-        wnp.profile_id, wnp.first_surface, wnp.discovered_surfaces, wnp.seed_query,
+        wnp.first_surface, wnp.discovered_surfaces, wnp.seed_query,
         wnp.snowball_parent_pin_id, wnp.snowball_hop, wnp.discovery_board_name, wnp.discovery_board_url,
         wnp.golden_score, wnp.is_golden_pin, wnp.is_rookie_outlier, wnp.outlier_ratio,
         wnp.consecutive_qualifying_days, wnp.last_qualified_date, wnp.crossover_blueprint,
@@ -305,7 +309,6 @@ export async function pollNewbornWatchlist(sql, options = {}) {
     let persistedPins = [];
     if (validRefreshedCandidates.length > 0) {
       const upRes = await upsertStagedCandidatesBatch(sql, validRefreshedCandidates, {
-        profileId: profile?.id ?? null,
         runId: runRowId,
         folderId: numericFolderId,
         workspaceId: wid,
@@ -337,7 +340,9 @@ export async function pollNewbornWatchlist(sql, options = {}) {
       }
     }
 
-    await stampAutomationRunTimestamp(sql, 'watchlist_poll', new Date(nowMs).toISOString(), { workspaceId: wid }).catch(() => {});
+    await stampAutomationRunTimestamp(sql, 'watchlist_poll', new Date(nowMs).toISOString(), { workspaceId: wid }).catch((tsErr) => {
+      console.warn(`[newborn/orchestrator] watchlist_poll timestamp stamp warning:`, redactSecrets(tsErr?.message || String(tsErr)));
+    });
 
     const totalAutoPromoted = Number(promotedPinsResult.promoted_count || 0);
     const completedDetail = `Polled ${persistedPins.length} watchlisted pin${persistedPins.length === 1 ? '' : 's'} (${totalAutoPromoted} auto-promoted).`;
@@ -376,10 +381,10 @@ export async function pollNewbornWatchlist(sql, options = {}) {
           })},
           completed_at = NOW()
         WHERE id = ${runRowId};
-      `.catch(() => {});
+      `;
     }
 
-    await invalidateEdgeCache('newborn');
+    await invalidateWorkspaceEdgeCache(wid, 'newborn');
 
     return {
       ok: true,
@@ -401,7 +406,9 @@ export async function pollNewbornWatchlist(sql, options = {}) {
           error_message = ${isCancelled ? null : safeErrMsg},
           completed_at = NOW()
         WHERE id = ${runRowId};
-      `.catch(() => {});
+      `.catch((failUpdErr) => {
+        console.warn(`[newborn/orchestrator] failed-status update warning for run #${runRowId}:`, redactSecrets(failUpdErr?.message || String(failUpdErr)));
+      });
     }
     throw err;
   }

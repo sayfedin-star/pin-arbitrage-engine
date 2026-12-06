@@ -75,10 +75,10 @@ function readWorkerRuntimeConfig() {
     ? parseIntEnv(rawWorkspaceEnv, null, 1)
     : null;
   const crawlScope = (process.env.CRAWL_SCOPE || 'all_pins').toLowerCase().trim();
-  const cookie = process.env.PINTEREST_COOKIE || null;
+  const cookie = null;
   const stepSummaryPath = process.env.GITHUB_STEP_SUMMARY || null;
   const envSerpPins = process.env.MAX_SERP_PINS?.trim() || process.env.MAX_PINS?.trim();
-  const explicitMaxSerpPins = parseIntEnv(envSerpPins, null, 10, 2000);
+  const explicitMaxSerpPins = parseIntEnv(envSerpPins, null, 5, 2000);
   const maxCatalogInspect = parseIntEnv(process.env.MAX_CATALOG_INSPECT, 0, 0);
   const envHarvest = process.env.ENABLE_SERP_HARVEST?.trim();
   const enableSerpHarvest = (envHarvest !== undefined && envHarvest !== '')

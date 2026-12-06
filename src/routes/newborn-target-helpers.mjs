@@ -1,17 +1,13 @@
 /**
  * src/routes/newborn-target-helpers.mjs
  *
- * Strict presence-aware target & rule-profile alias validators for `/api/newborn/*`.
+ * Strict presence-aware target alias validators for `/api/newborn/*`.
  * Re-exported by `src/routes/newborn-helpers.mjs`.
  */
 
-import { getNewbornRuleProfile } from '../modules/newborn/settings.mjs';
 import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.mjs';
 import { toSafePrimitiveString } from '../domain/normalizers.mjs';
 
-const NUMERIC_LITERAL_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i;
-const PROFILE_ID_KEYS = ['profile_id', 'profileId', 'default_profile_id'];
-const PROFILE_SLUG_KEYS = ['profile', 'rule_profile', 'ruleProfile'];
 const LIST_KEYS = ['run_ids', 'runIds', 'ids'];
 const SINGLE_KEYS = ['run_id', 'runId', 'id'];
 const FOLDER_KEYS = ['folder_id', 'folderId'];
@@ -63,94 +59,6 @@ export function extractStrictNewbornAliasId(body, searchParams, keys, label, { r
     resolvedId = pid;
   }
   return resolvedId;
-}
-
-function validateRuleProfileSyntax(rawVal, { numericOnly = false } = {}) {
-  if (rawVal === null || (typeof rawVal !== 'string' && typeof rawVal !== 'number')) {
-    throw makeStatusError(400, 'BAD_REQUEST', numericOnly ? 'Valid positive integer profile_id is required.' : 'Valid profile slug or positive integer profile ID is required.');
-  }
-  const trimmed = String(rawVal).trim();
-  if (!trimmed) {
-    throw makeStatusError(400, 'BAD_REQUEST', numericOnly ? 'Valid positive integer profile_id is required.' : 'Valid profile slug or positive integer profile ID is required.');
-  }
-  const isNumeric = numericOnly || typeof rawVal === 'number' || NUMERIC_LITERAL_RE.test(trimmed);
-  if (isNumeric) {
-    const pid = parseStrictPositiveInt(rawVal);
-    if (pid === null) throw makeStatusError(400, 'BAD_REQUEST', numericOnly ? 'Valid positive integer profile_id is required.' : 'Valid positive integer profile ID is required.');
-    return { isNumeric: true, value: pid, trimmed };
-  }
-  return { isNumeric: false, value: trimmed, trimmed };
-}
-
-async function resolveSingleRuleProfile(sql, parsed, workspaceId) {
-  if (parsed.isNumeric) {
-    if (sql && typeof sql === 'function') {
-      const found = await getNewbornRuleProfile(sql, parsed.value, { workspaceId });
-      if (!found) throw makeStatusError(404, 'NOT_FOUND', `Rule profile #${parsed.value} not found in current workspace.`);
-      return { id: found.id, slug: found.slug || String(found.id) };
-    }
-    return { id: parsed.value, slug: String(parsed.value) };
-  }
-  if (sql && typeof sql === 'function') {
-    const found = await getNewbornRuleProfile(sql, parsed.trimmed, { workspaceId });
-    if (!found) throw makeStatusError(404, 'NOT_FOUND', `Rule profile "${parsed.trimmed}" not found in current workspace.`);
-    return { id: found.id, slug: found.slug || parsed.trimmed };
-  }
-  return { id: parsed.trimmed, slug: parsed.trimmed };
-}
-
-/**
- * Validates EVERY explicitly present rule-profile alias across `PROFILE_ID_KEYS` and
- * `PROFILE_SLUG_KEYS` (including optional `additionalSources`), rejecting empty/null/malformed
- * values and same-category or cross-category conflicts with `400 BAD_REQUEST`.
- */
-export async function validateOptionalNewbornRuleProfile(sql, body, workspaceId, { returnDetails = false, additionalSources = [] } = {}) {
-  const sources = [body, ...(Array.isArray(additionalSources) ? additionalSources : [])].filter(isPlainObject);
-  const parsedEntries = [];
-  let canonicalNumId = null;
-  let canonicalSlug = null;
-  for (const src of sources) {
-    for (const k of PROFILE_ID_KEYS) {
-      if (hasOwn(src, k) && src[k] !== undefined) {
-        const entry = validateRuleProfileSyntax(src[k], { numericOnly: true });
-        if (canonicalNumId !== null && canonicalNumId !== entry.value) {
-          throw makeStatusError(400, 'BAD_REQUEST', 'Conflicting rule profile aliases refer to different rule profiles.');
-        }
-        canonicalNumId = entry.value;
-        parsedEntries.push(entry);
-      }
-    }
-    for (const k of PROFILE_SLUG_KEYS) {
-      if (hasOwn(src, k) && src[k] !== undefined) {
-        const entry = validateRuleProfileSyntax(src[k], { numericOnly: false });
-        if (entry.isNumeric) {
-          if (canonicalNumId !== null && canonicalNumId !== entry.value) {
-            throw makeStatusError(400, 'BAD_REQUEST', 'Conflicting rule profile aliases refer to different rule profiles.');
-          }
-          canonicalNumId = entry.value;
-        } else {
-          const normSlug = entry.trimmed.toLowerCase();
-          if (canonicalSlug !== null && canonicalSlug !== normSlug) {
-            throw makeStatusError(400, 'BAD_REQUEST', 'Conflicting rule profile aliases refer to different rule profiles.');
-          }
-          canonicalSlug = normSlug;
-        }
-        parsedEntries.push(entry);
-      }
-    }
-  }
-  if (parsedEntries.length === 0) return null;
-  const resolved = [];
-  for (const entry of parsedEntries) {
-    resolved.push(await resolveSingleRuleProfile(sql, entry, workspaceId));
-  }
-  const canonical = resolved[0];
-  for (let i = 1; i < resolved.length; i++) {
-    if (String(resolved[i].id) !== String(canonical.id)) {
-      throw makeStatusError(400, 'BAD_REQUEST', 'Conflicting rule profile aliases refer to different rule profiles.');
-    }
-  }
-  return returnDetails ? canonical : canonical.id;
 }
 
 /**

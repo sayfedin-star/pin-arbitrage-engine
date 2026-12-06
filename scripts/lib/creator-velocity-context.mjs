@@ -10,7 +10,6 @@ import { PINTEREST_CEILING_VALUE } from '../../src/core/pinterest/index.mjs';
 import { ingestPinsBatch } from '../../src/modules/pins/repository.mjs';
 import { sanitizeVisualAnnotations } from '../../src/domain/pin-intelligence.mjs';
 import { normalizePinterestUsername } from '../../src/domain/normalizers.mjs';
-import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { activeCreatorFolderFilterSql } from '../../src/lib/sql-guards.mjs';
 
 export const CREATOR_PIDGETS_DEDUP_WINDOW_MS = 10 * 60 * 1000;
@@ -55,113 +54,104 @@ export async function loadWatchlistCreatorContext(targetSql, { workspaceId = nul
   }
 
   const cleanWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : null;
-  try {
-    const rows = await targetSql`
-      SELECT
-        LOWER(LTRIM(BTRIM(ww.entity_key), '@')) AS username,
-        COALESCE(ww.workspace_id, 1)::int AS workspace_id,
-        ww.sweep_mode,
-        COALESCE(ww.is_paused, FALSE) AS is_paused,
-        ww.last_swept_at,
-        ww.next_sweep_at,
-        COALESCE(ws.watchlist_sweep_interval_days, 7)::int AS watchlist_sweep_interval_days,
-        (
-          ww.sweep_mode = 'full_sweep'
-          AND ww.is_paused = FALSE
-          AND (ww.last_swept_at IS NULL OR NOW() >= ww.next_sweep_at)
-        ) AS is_full_sweep_due
-      FROM public.workspace_watchlist ww
-      LEFT JOIN public.workspace_settings ws
-        ON ws.workspace_id = ww.workspace_id
-      WHERE ww.entity_type = 'creator'
-        AND BTRIM(COALESCE(ww.entity_key, '')) <> ''
-        AND (${cleanWid}::int IS NULL OR COALESCE(ww.workspace_id, 1) = ${cleanWid})
-      ORDER BY COALESCE(ww.workspace_id, 1) ASC;
-    `;
+  const rows = await targetSql`
+    SELECT
+      LOWER(LTRIM(BTRIM(ww.entity_key), '@')) AS username,
+      ww.workspace_id::int AS workspace_id,
+      ww.sweep_mode,
+      COALESCE(ww.is_paused, FALSE) AS is_paused,
+      ww.last_swept_at,
+      ww.next_sweep_at,
+      COALESCE(ws.watchlist_sweep_interval_days, 7)::int AS watchlist_sweep_interval_days,
+      (
+        ww.sweep_mode = 'full_sweep'
+        AND ww.is_paused = FALSE
+        AND (ww.last_swept_at IS NULL OR NOW() >= ww.next_sweep_at)
+      ) AS is_full_sweep_due
+    FROM public.workspace_watchlist ww
+    LEFT JOIN public.workspace_settings ws
+      ON ws.workspace_id = ww.workspace_id
+    WHERE ww.entity_type = 'creator'
+      AND BTRIM(COALESCE(ww.entity_key, '')) <> ''
+      AND (${cleanWid}::int IS NULL OR ww.workspace_id = ${cleanWid})
+    ORDER BY ww.workspace_id ASC;
+  `;
 
-    for (const r of (rows || [])) {
-      const uname = String(r?.username || '').replace(/^@+/, '').trim().toLowerCase();
-      if (!uname) continue;
+  for (const r of (rows || [])) {
+    const uname = String(r?.username || '').replace(/^@+/, '').trim().toLowerCase();
+    if (!uname) continue;
 
-      const wid = Number(r?.workspace_id || 1);
-      const sweepMode = r?.sweep_mode === 'full_sweep' ? 'full_sweep' : 'metrics_only';
-      const isPaused = r?.is_paused === true;
-      const intervalDays = Number.isInteger(Number(r?.watchlist_sweep_interval_days)) && Number(r?.watchlist_sweep_interval_days) > 0
-        ? Number(r.watchlist_sweep_interval_days)
-        : 7;
+    const wid = Number(r?.workspace_id);
+    if (!Number.isInteger(wid) || wid <= 0) continue;
+    const sweepMode = r?.sweep_mode === 'full_sweep' ? 'full_sweep' : 'metrics_only';
+    const isPaused = r?.is_paused === true;
+    const intervalDays = Number.isInteger(Number(r?.watchlist_sweep_interval_days)) && Number(r?.watchlist_sweep_interval_days) > 0
+      ? Number(r.watchlist_sweep_interval_days)
+      : 7;
 
-      const entry = {
-        username: uname,
-        workspace_id: wid,
-        sweep_mode: sweepMode,
-        is_paused: isPaused,
-        last_swept_at: r?.last_swept_at ?? null,
-        next_sweep_at: r?.next_sweep_at ?? null,
-        watchlist_sweep_interval_days: intervalDays,
-        ...(typeof r?.is_full_sweep_due === 'boolean' ? { is_full_sweep_due: r.is_full_sweep_due } : {})
-      };
+    const entry = {
+      username: uname,
+      workspace_id: wid,
+      sweep_mode: sweepMode,
+      is_paused: isPaused,
+      last_swept_at: r?.last_swept_at ?? null,
+      next_sweep_at: r?.next_sweep_at ?? null,
+      watchlist_sweep_interval_days: intervalDays,
+      ...(typeof r?.is_full_sweep_due === 'boolean' ? { is_full_sweep_due: r.is_full_sweep_due } : {})
+    };
 
-      if (isPaused) {
-        if (!pausedWorkspacesMap.has(uname)) pausedWorkspacesMap.set(uname, new Set());
-        pausedWorkspacesMap.get(uname).add(wid);
-        continue;
-      }
-
-      const prevMode = modeMap.get(uname);
-      if (sweepMode === 'full_sweep' || !prevMode) {
-        modeMap.set(uname, sweepMode);
-      }
-
-      if (!workspaceMap.has(uname) || sweepMode === 'full_sweep') {
-        workspaceMap.set(uname, wid);
-      }
-
-      if (isWatchlistFullSweepDue(entry, nowMs)) {
-        if (!fullSweepDueMap.has(uname)) fullSweepDueMap.set(uname, []);
-        fullSweepDueMap.get(uname).push(entry);
-      }
+    if (isPaused) {
+      if (!pausedWorkspacesMap.has(uname)) pausedWorkspacesMap.set(uname, new Set());
+      pausedWorkspacesMap.get(uname).add(wid);
+      continue;
     }
-  } catch (err) {
-    console.warn('[creator-velocity-crawler] workspace_watchlist lookup warning:', redactSecrets(err?.message || String(err)));
+
+    const prevMode = modeMap.get(uname);
+    if (sweepMode === 'full_sweep' || !prevMode) {
+      modeMap.set(uname, sweepMode);
+    }
+
+    if (!workspaceMap.has(uname) || sweepMode === 'full_sweep') {
+      workspaceMap.set(uname, wid);
+    }
+
+    if (isWatchlistFullSweepDue(entry, nowMs)) {
+      if (!fullSweepDueMap.has(uname)) fullSweepDueMap.set(uname, []);
+      fullSweepDueMap.get(uname).push(entry);
+    }
   }
 
-  try {
-    const fRows = cleanWid !== null
-      ? await targetSql`
-          SELECT
-            LOWER(LTRIM(BTRIM(cp.username), '@')) AS username,
-            ${cleanWid}::int AS folder_workspace_id
-          FROM folder_competitor_items fci
-          JOIN competitor_profiles cp ON cp.id = fci.competitor_id
-          JOIN keyword_folders kf ON kf.id = fci.folder_id
-          WHERE COALESCE(kf.workspace_id, 1) = ${cleanWid}
-            AND BTRIM(COALESCE(cp.username, '')) <> ''
-          GROUP BY 1;
-        `
-      : await targetSql`
-          SELECT
-            LOWER(LTRIM(BTRIM(cp.username), '@')) AS username,
-            COALESCE(
-              MAX(COALESCE(kf.workspace_id, 1)) FILTER (WHERE ${activeCreatorFolderFilterSql(targetSql, 'kf')} AND COALESCE(kf.workspace_id, 1) > 1),
-              MIN(COALESCE(kf.workspace_id, 1)) FILTER (WHERE ${activeCreatorFolderFilterSql(targetSql, 'kf')}),
-              MAX(COALESCE(kf.workspace_id, 1)) FILTER (WHERE COALESCE(kf.workspace_id, 1) > 1),
-              MIN(COALESCE(kf.workspace_id, 1))
-            )::int AS folder_workspace_id
-          FROM folder_competitor_items fci
-          JOIN competitor_profiles cp ON cp.id = fci.competitor_id
-          JOIN keyword_folders kf ON kf.id = fci.folder_id
-          WHERE BTRIM(COALESCE(cp.username, '')) <> ''
-          GROUP BY 1;
-        `;
-    for (const r of (fRows || [])) {
-      const uname = String(r?.username || '').trim().toLowerCase();
-      const wid = Number(r?.folder_workspace_id);
-      if (uname && Number.isInteger(wid) && wid > 0) {
-        folderWorkspaceMap.set(uname, wid);
-      }
+  const fRows = cleanWid !== null
+    ? await targetSql`
+        SELECT
+          LOWER(LTRIM(BTRIM(cp.username), '@')) AS username,
+          ${cleanWid}::int AS folder_workspace_id
+        FROM folder_competitor_items fci
+        JOIN competitor_profiles cp ON cp.id = fci.competitor_id
+        JOIN keyword_folders kf ON kf.id = fci.folder_id AND kf.workspace_id = fci.workspace_id
+        WHERE kf.workspace_id = ${cleanWid}
+          AND BTRIM(COALESCE(cp.username, '')) <> ''
+        GROUP BY 1;
+      `
+    : await targetSql`
+        SELECT
+          LOWER(LTRIM(BTRIM(cp.username), '@')) AS username,
+          COALESCE(
+            MIN(kf.workspace_id) FILTER (WHERE ${activeCreatorFolderFilterSql(targetSql, 'kf')} AND fci.is_active = TRUE),
+            MIN(kf.workspace_id)
+          )::int AS folder_workspace_id
+        FROM folder_competitor_items fci
+        JOIN competitor_profiles cp ON cp.id = fci.competitor_id
+        JOIN keyword_folders kf ON kf.id = fci.folder_id AND kf.workspace_id = fci.workspace_id
+        WHERE BTRIM(COALESCE(cp.username, '')) <> ''
+        GROUP BY 1;
+      `;
+  for (const r of (fRows || [])) {
+    const uname = String(r?.username || '').trim().toLowerCase();
+    const wid = Number(r?.folder_workspace_id);
+    if (uname && Number.isInteger(wid) && wid > 0) {
+      folderWorkspaceMap.set(uname, wid);
     }
-  } catch (err) {
-    console.warn('[creator-velocity-crawler] folder_competitor_items workspace lookup warning:', redactSecrets(err?.message || String(err)));
   }
 
   return { modeMap, workspaceMap, fullSweepDueMap, pausedWorkspacesMap, folderWorkspaceMap };
@@ -267,8 +257,6 @@ export async function flushCreatorProfilesChunk(targetSql, sortedChunk) {
       boards_delta_7d = u.boards_delta_7d,
       follower_count = CASE WHEN u.follower_count > 0 THEN u.follower_count ELSE cp.follower_count END,
       activity_status = COALESCE(NULLIF(u.activity_status, ''), cp.activity_status),
-      tracking_mode = COALESCE(NULLIF(u.tracking_mode, ''), cp.tracking_mode),
-      custom_label = CASE WHEN cp.custom_label IS NULL OR cp.custom_label = '' THEN COALESCE(u.custom_label, cp.custom_label) ELSE cp.custom_label END,
       metadata = (CASE WHEN jsonb_typeof(cp.metadata) = 'object' THEN cp.metadata ELSE '{}'::jsonb END) || (CASE WHEN jsonb_typeof(u.meta_update) = 'object' THEN u.meta_update ELSE '{}'::jsonb END),
       last_synced_at = NOW(),
       updated_at = NOW()
@@ -290,8 +278,6 @@ export async function flushCreatorProfilesChunk(targetSql, sortedChunk) {
       boards_delta_7d int,
       follower_count int,
       activity_status text,
-      tracking_mode text,
-      custom_label text,
       meta_update jsonb
     )
     WHERE cp.id = u.competitor_id;

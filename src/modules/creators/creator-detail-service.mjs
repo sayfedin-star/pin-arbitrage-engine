@@ -56,7 +56,7 @@ export async function getCompetitorDetail(sql, competitorIdOrUsername, { generat
     if (pById) {
       const ownedHandle = normalizePinterestUsername(pById.username);
       if (cleanUsername && ownedHandle && cleanUsername !== ownedHandle) {
-        throw new Error('Competitor profile not found.');
+        throw Object.assign(new Error('Competitor profile not found.'), { status: 404, statusCode: 404, code: 'NOT_FOUND' });
       }
       profile = pById;
       cleanUsername = ownedHandle;
@@ -66,17 +66,17 @@ export async function getCompetitorDetail(sql, competitorIdOrUsername, { generat
     if (pByUsername) { profile = pByUsername; numericId = profile.id; }
   }
   if (!profile && generateIfEmpty && cleanUsername && isNaN(numericId)) {
-    try {
-      [profile] = await sql`
-        INSERT INTO competitor_profiles (username, display_name, is_active, updated_at)
-        VALUES (${cleanUsername}, ${cleanUsername}, TRUE, NOW())
-        ON CONFLICT (username) DO UPDATE SET updated_at = NOW()
-        RETURNING *;
-      `;
-    } catch (_) {}
+    [profile] = await sql`
+      INSERT INTO competitor_profiles (username, display_name, updated_at)
+      VALUES (${cleanUsername}, ${cleanUsername}, NOW())
+      ON CONFLICT (username) DO UPDATE SET updated_at = NOW()
+      RETURNING *;
+    `;
   }
 
-  if (!profile) throw new Error('Competitor profile not found.');
+  if (!profile) {
+    throw Object.assign(new Error('Competitor profile not found.'), { status: 404, statusCode: 404, code: 'NOT_FOUND' });
+  }
 
   const compId = profile.id;
   const normUser = cleanUsername || normalizePinterestUsername(profile.username);
@@ -141,36 +141,34 @@ export async function getCompetitorDetail(sql, competitorIdOrUsername, { generat
   if (resolvedPrimaryDomain && isPinterestInternalDomain(resolvedPrimaryDomain)) resolvedPrimaryDomain = '';
 
   if (!resolvedPrimaryDomain) {
-    try {
-      const [domRow] = await sql`
-        WITH direct_pins AS (
-          SELECT DISTINCT ON (pin_id) pin_id, clean_domain, save_count
-          FROM (
-            SELECT cbp.pin_id, ump.clean_domain, ump.save_count, 0 AS src_priority
-            FROM competitor_board_pins cbp
-            JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
-            WHERE cbp.competitor_id = ${compId} AND ump.pin_id ~ '^[0-9]{10,30}$'
-            UNION ALL
-            SELECT ump.pin_id, ump.clean_domain, ump.save_count, 1 AS src_priority
-            FROM universal_master_pins ump
-            WHERE ${normUser} <> '' AND ump.pin_id ~ '^[0-9]{10,30}$'
-              AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ${normUser}
-          ) dp_raw
-          ORDER BY pin_id, src_priority ASC
-        )
-        SELECT COALESCE(clean_domain, '') AS clean_dom
-        FROM direct_pins
-        WHERE COALESCE(clean_domain, '') <> ''
-          AND NOT (LOWER(BTRIM(clean_domain)) ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
-        GROUP BY clean_dom
-        ORDER BY COUNT(*) DESC, SUM(COALESCE(save_count, 0)) DESC
-        LIMIT 1;
-      `;
-      if (domRow?.clean_dom) {
-        resolvedPrimaryDomain = domRow.clean_dom;
-        profile.website_url = resolvedPrimaryDomain;
-      }
-    } catch (_) {}
+    const [domRow] = await sql`
+      WITH direct_pins AS (
+        SELECT DISTINCT ON (pin_id) pin_id, clean_domain, save_count
+        FROM (
+          SELECT cbp.pin_id, ump.clean_domain, ump.save_count, 0 AS src_priority
+          FROM competitor_board_pins cbp
+          JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
+          WHERE cbp.competitor_id = ${compId} AND ump.pin_id ~ '^[0-9]{10,30}$'
+          UNION ALL
+          SELECT ump.pin_id, ump.clean_domain, ump.save_count, 1 AS src_priority
+          FROM universal_master_pins ump
+          WHERE ${normUser} <> '' AND ump.pin_id ~ '^[0-9]{10,30}$'
+            AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ${normUser}
+        ) dp_raw
+        ORDER BY pin_id, src_priority ASC
+      )
+      SELECT COALESCE(clean_domain, '') AS clean_dom
+      FROM direct_pins
+      WHERE COALESCE(clean_domain, '') <> ''
+        AND NOT (LOWER(BTRIM(clean_domain)) ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
+      GROUP BY clean_dom
+      ORDER BY COUNT(*) DESC, SUM(COALESCE(save_count, 0)) DESC
+      LIMIT 1;
+    `;
+    if (domRow?.clean_dom) {
+      resolvedPrimaryDomain = domRow.clean_dom;
+      profile.website_url = resolvedPrimaryDomain;
+    }
   }
 
   const resolvedBrandPreviewAlias = deriveBrandPreviewAlias(resolvedPrimaryDomain);
@@ -258,70 +256,68 @@ export async function getCompetitorDetail(sql, competitorIdOrUsername, { generat
   };
 
   if (resolvedPrimaryDomain) {
-    try {
-      const [ecoRow] = await sql`
-        WITH direct_pins AS (
-          SELECT DISTINCT ON (pin_id) pin_id, save_count, destination_url, clean_domain
-          FROM (
-            SELECT cbp.pin_id, ump.save_count, ump.destination_url, ump.clean_domain, 0 AS src_priority
-            FROM competitor_board_pins cbp
-            JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
-            WHERE cbp.competitor_id = ${compId} AND ump.pin_id ~ '^[0-9]{10,30}$'
-            UNION ALL
-            SELECT ump.pin_id, ump.save_count, ump.destination_url, ump.clean_domain, 1 AS src_priority
-            FROM universal_master_pins ump
-            WHERE ump.pin_id ~ '^[0-9]{10,30}$'
-              AND (
-                (${normUser} <> '' AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ${normUser})
-                OR (
-                  ump.clean_domain = ${resolvedPrimaryDomain}
-                  AND (
-                    LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) IN ('', 'uploaded by user', 'uploaded by pinner', 'anonymous', 'community_curator')
-                    OR (${resolvedBrandPreviewAlias} <> '' AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ${resolvedBrandPreviewAlias})
-                  )
-                )
-              )
-          ) dp_raw
-          ORDER BY pin_id, src_priority ASC
-        ),
-        combined AS (
-          SELECT
-            dp.pin_id, COALESCE(dp.save_count, 0)::bigint AS saves,
-            NULLIF(NULLIF(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(LOWER(TRIM(COALESCE(dp.destination_url, ''))), '^https?://(www\\.)?[^/]+', ''), '[?#].*$', ''), '/+$', ''), ''), '/') AS slug,
-            'official' AS src
-          FROM direct_pins dp
-          WHERE LOWER(BTRIM(COALESCE(dp.clean_domain, ''))) IN ('', 'uploaded by user', 'uploaded-by-user', 'organic', ${resolvedPrimaryDomain})
-             OR (LOWER(BTRIM(COALESCE(dp.clean_domain, ''))) ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
+    const [ecoRow] = await sql`
+      WITH direct_pins AS (
+        SELECT DISTINCT ON (pin_id) pin_id, save_count, destination_url, clean_domain
+        FROM (
+          SELECT cbp.pin_id, ump.save_count, ump.destination_url, ump.clean_domain, 0 AS src_priority
+          FROM competitor_board_pins cbp
+          JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
+          WHERE cbp.competitor_id = ${compId} AND ump.pin_id ~ '^[0-9]{10,30}$'
           UNION ALL
-          SELECT
-            ump.pin_id, COALESCE(ump.save_count, 0)::bigint AS saves,
-            NULLIF(NULLIF(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(LOWER(TRIM(COALESCE(ump.destination_url, ''))), '^https?://(www\\.)?[^/]+', ''), '[?#].*$', ''), '/+$', ''), ''), '/') AS slug,
-            'curator' AS src
+          SELECT ump.pin_id, ump.save_count, ump.destination_url, ump.clean_domain, 1 AS src_priority
           FROM universal_master_pins ump
           WHERE ump.pin_id ~ '^[0-9]{10,30}$'
-            AND ump.clean_domain = ${resolvedPrimaryDomain}
-            AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) NOT IN ('', 'uploaded by user', 'uploaded by pinner', 'anonymous', 'community_curator', ${normUser}, ${resolvedBrandPreviewAlias})
-            AND NOT EXISTS (SELECT 1 FROM direct_pins dp_ex WHERE dp_ex.pin_id = ump.pin_id)
-        )
+            AND (
+              (${normUser} <> '' AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ${normUser})
+              OR (
+                ump.clean_domain = ${resolvedPrimaryDomain}
+                AND (
+                  LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) IN ('', 'uploaded by user', 'uploaded by pinner', 'anonymous', 'community_curator')
+                  OR (${resolvedBrandPreviewAlias} <> '' AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ${resolvedBrandPreviewAlias})
+                )
+              )
+            )
+        ) dp_raw
+        ORDER BY pin_id, src_priority ASC
+      ),
+      combined AS (
         SELECT
-          COUNT(*) FILTER (WHERE src = 'curator')::int AS curator_pins,
-          COALESCE(SUM(saves) FILTER (WHERE src = 'curator'), 0)::bigint AS curator_saves,
-          COUNT(*)::int AS ecosystem_total_pins,
-          COALESCE(SUM(saves), 0)::bigint AS ecosystem_total_saves,
-          COUNT(DISTINCT slug) FILTER (WHERE slug IS NOT NULL AND slug <> '' AND slug <> '/')::int AS ecosystem_unique_urls
-        FROM combined;
-      `;
-      if (ecoRow) {
-        domainEcosystem = {
-          ...domainEcosystem,
-          curator_pins: Number(ecoRow.curator_pins || 0),
-          curator_saves: Number(ecoRow.curator_saves || 0),
-          ecosystem_total_pins: Number(ecoRow.ecosystem_total_pins || aggStats.total_catalog_pins || 0),
-          ecosystem_total_saves: Number(ecoRow.ecosystem_total_saves || aggStats.total_saves || 0),
-          ecosystem_unique_urls: Number(ecoRow.ecosystem_unique_urls || aggStats.official_urls_count || 0)
-        };
-      }
-    } catch (_) {}
+          dp.pin_id, COALESCE(dp.save_count, 0)::bigint AS saves,
+          NULLIF(NULLIF(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(LOWER(TRIM(COALESCE(dp.destination_url, ''))), '^https?://(www\\.)?[^/]+', ''), '[?#].*$', ''), '/+$', ''), ''), '/') AS slug,
+          'official' AS src
+        FROM direct_pins dp
+        WHERE LOWER(BTRIM(COALESCE(dp.clean_domain, ''))) IN ('', 'uploaded by user', 'uploaded-by-user', 'organic', ${resolvedPrimaryDomain})
+           OR (LOWER(BTRIM(COALESCE(dp.clean_domain, ''))) ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
+        UNION ALL
+        SELECT
+          ump.pin_id, COALESCE(ump.save_count, 0)::bigint AS saves,
+          NULLIF(NULLIF(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(LOWER(TRIM(COALESCE(ump.destination_url, ''))), '^https?://(www\\.)?[^/]+', ''), '[?#].*$', ''), '/+$', ''), ''), '/') AS slug,
+          'curator' AS src
+        FROM universal_master_pins ump
+        WHERE ump.pin_id ~ '^[0-9]{10,30}$'
+          AND ump.clean_domain = ${resolvedPrimaryDomain}
+          AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) NOT IN ('', 'uploaded by user', 'uploaded by pinner', 'anonymous', 'community_curator', ${normUser}, ${resolvedBrandPreviewAlias})
+          AND NOT EXISTS (SELECT 1 FROM direct_pins dp_ex WHERE dp_ex.pin_id = ump.pin_id)
+      )
+      SELECT
+        COUNT(*) FILTER (WHERE src = 'curator')::int AS curator_pins,
+        COALESCE(SUM(saves) FILTER (WHERE src = 'curator'), 0)::bigint AS curator_saves,
+        COUNT(*)::int AS ecosystem_total_pins,
+        COALESCE(SUM(saves), 0)::bigint AS ecosystem_total_saves,
+        COUNT(DISTINCT slug) FILTER (WHERE slug IS NOT NULL AND slug <> '' AND slug <> '/')::int AS ecosystem_unique_urls
+      FROM combined;
+    `;
+    if (ecoRow) {
+      domainEcosystem = {
+        ...domainEcosystem,
+        curator_pins: Number(ecoRow.curator_pins || 0),
+        curator_saves: Number(ecoRow.curator_saves || 0),
+        ecosystem_total_pins: Number(ecoRow.ecosystem_total_pins || aggStats.total_catalog_pins || 0),
+        ecosystem_total_saves: Number(ecoRow.ecosystem_total_saves || aggStats.total_saves || 0),
+        ecosystem_unique_urls: Number(ecoRow.ecosystem_unique_urls || aggStats.official_urls_count || 0)
+      };
+    }
   }
 
   const { runningMaxReach, runningMaxViews } = healMonotonicSnapshots(snapshots, profile);

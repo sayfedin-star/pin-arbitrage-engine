@@ -21,7 +21,6 @@ export async function runNewbornAutoCycle(sql, options = {}, { pollWatchlist, ru
     seedQueries = [],
     seedBoards = [],
     seedPinIds = [],
-    profileId = null,
     folderId = null,
     workspaceId = null,
     existingRunId = null,
@@ -36,8 +35,8 @@ export async function runNewbornAutoCycle(sql, options = {}, { pollWatchlist, ru
 
   const wid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
   const [{ settings }, wsSettings] = await Promise.all([
-    resolveEffectiveNewbornSettings(sql, { profileId, overrides: settingsOverrides, workspaceId: wid }),
-    sql && typeof sql === 'function' ? getWorkspaceSettings(sql, wid).catch(() => null) : Promise.resolve(null)
+    resolveEffectiveNewbornSettings(sql, { overrides: settingsOverrides, workspaceId: wid }),
+    sql && typeof sql === 'function' ? getWorkspaceSettings(sql, wid) : Promise.resolve(null)
   ]);
   const schedule = evaluateAutomationSchedule(settings, new Date(nowMs));
   const numericRunId = existingRunId !== null && existingRunId !== undefined && Number(existingRunId) > 0 ? Number(existingRunId) : null;
@@ -73,7 +72,7 @@ export async function runNewbornAutoCycle(sql, options = {}, { pollWatchlist, ru
 
   if (runWatch && !signal?.aborted) {
     results.watchlist_poll = await pollWatchlist(sql, {
-      profileId, folderId, workspaceId: wid, existingRunId: !runDisc ? numericRunId : null,
+      folderId, workspaceId: wid, existingRunId: !runDisc ? numericRunId : null,
       settingsOverrides, routerOptions, signal, onProgress: !runDisc ? onProgress : null, nowMs, env, ctx
     });
     results.executed = true;
@@ -81,7 +80,7 @@ export async function runNewbornAutoCycle(sql, options = {}, { pollWatchlist, ru
 
   if (runDisc && !signal?.aborted) {
     results.discovery = await runDiscovery(sql, {
-      seedQueries, seedBoards, seedPinIds, profileId, folderId, workspaceId: wid, existingRunId: numericRunId,
+      seedQueries, seedBoards, seedPinIds, folderId, workspaceId: wid, existingRunId: numericRunId,
       settingsOverrides, routerOptions, enableRelatedPins, runType: 'auto_cycle', signal, onProgress, nowMs, env, ctx
     });
     if (results.discovery?.related_pins_status) results.related_pins_status = results.discovery.related_pins_status;

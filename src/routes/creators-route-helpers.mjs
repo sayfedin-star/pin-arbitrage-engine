@@ -10,7 +10,7 @@ import { invalidateFolderCache, invalidateGlobalPulseCache } from '../lib/cache-
 import {
   clampLimit,
   guardDirectModeCircuitBreaker,
-  invalidateEdgeCache,
+  invalidateWorkspaceEdgeCache,
   jsonResponse
 } from '../http/security-and-response.mjs';
 import { dispatchGitHubWorkflow, resolveGitHubAuth, validateWorkflowChoiceInputs } from '../http/github-workflow.mjs';
@@ -49,18 +49,18 @@ export function hasForbiddenClientCookie(body) {
 
 export async function resolveWorkspaceCookieForCreators(sql, workspaceId, env) {
   const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
-  const resolved = await resolveActivePinterestCookie(sql, { workspaceId: numericWid, env })
-    .catch(() => ({ rawCookie: '' }));
+  const resolved = await resolveActivePinterestCookie(sql, { workspaceId: numericWid, env });
   return resolved?.rawCookie || '';
 }
 
 export async function invalidateCreatorsCache(workspaceId) {
   const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
   invalidateFolderCache(null, numericWid);
-  await Promise.all([
+  await invalidateWorkspaceEdgeCache(
+    numericWid,
     'creators', 'folders', 'pinarchive', 'topics', 'settings',
-    'domains:leaderboard', 'domains:dossier', `ws:${numericWid}:search:autocomplete`
-  ].map((k) => Promise.resolve(invalidateEdgeCache(k)).catch(() => {})));
+    'domains:leaderboard', 'domains:dossier', 'search:autocomplete'
+  );
   await Promise.resolve(invalidateGlobalPulseCache(numericWid)).catch(() => {});
 }
 

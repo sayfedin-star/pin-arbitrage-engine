@@ -9,7 +9,7 @@ import {
   pinterestFetch,
   extractCanonicalNumericPinId
 } from '../../core/pinterest/index.mjs';
-import { isCommercialOrAdPin } from './ad-filter.mjs';
+import { isCommercialOrAdPin, extractPromotedPinRecord } from './ad-filter.mjs';
 import { extractRankedGuidesFromSearchResponse } from './expansion-engine.mjs';
 
 export async function fetchSerpSearchPages({
@@ -24,25 +24,32 @@ export async function fetchSerpSearchPages({
   skipTopEnrich = false,
   onHeartbeat = null
 }) {
-  let activeZone = 'AUTH_COOKIE';
-  let headers = getStandardPinterestHeaders({
-    zone: 'AUTH_COOKIE',
-    cookie: rawCookie,
-    referer: `https://www.pinterest.com/search/pins/?q=${query}`,
-    extraHeaders: { 'x-pinterest-pws-handler': 'www/search/pins.js' }
-  });
+  const cleanCookie = typeof rawCookie === 'string' ? rawCookie.trim() : '';
+  const hasAuthCookie = Boolean(cleanCookie);
+  let activeZone = hasAuthCookie ? 'AUTH_COOKIE' : 'ZERO_COOKIE';
   const guestHeaders = getStandardPinterestHeaders({
     zone: 'ZERO_COOKIE',
     referer: `https://www.pinterest.com/search/pins/?q=${query}`,
     extraHeaders: { 'x-pinterest-pws-handler': 'www/search/pins.js' }
   });
+  let headers = hasAuthCookie
+    ? getStandardPinterestHeaders({
+        zone: 'AUTH_COOKIE',
+        cookie: cleanCookie,
+        referer: `https://www.pinterest.com/search/pins/?q=${query}`,
+        extraHeaders: { 'x-pinterest-pws-handler': 'www/search/pins.js' }
+      })
+    : guestHeaders;
 
   const rawResults = [];
+  const promotedPins = [];
   let bookmark = null;
   let page = 1;
   let preparedGuides = [];
   const seenPagingIds = new Set();
+  const seenPromotedKeys = new Set();
   let organicPinsCollected = 0;
+  let totalSlotCursor = 0;
   let paginationAbortedByHttp = false;
   let lastHeartbeatTime = Date.now();
 
@@ -55,7 +62,7 @@ export async function fetchSerpSearchPages({
     try {
       res = await pinterestFetch(url, {
         zone: activeZone,
-        cookie: activeZone === 'AUTH_COOKIE' ? rawCookie : '',
+        cookie: activeZone === 'AUTH_COOKIE' ? cleanCookie : '',
         headers,
         signal: AbortSignal.timeout(8000)
       });
@@ -71,7 +78,7 @@ export async function fetchSerpSearchPages({
         await new Promise((r) => setTimeout(r, 2500 + Math.floor(Math.random() * 1500)));
         res = await pinterestFetch(url, {
           zone: activeZone,
-          cookie: activeZone === 'AUTH_COOKIE' ? rawCookie : '',
+          cookie: activeZone === 'AUTH_COOKIE' ? cleanCookie : '',
           headers,
           signal: AbortSignal.timeout(8000)
         });
@@ -92,9 +99,23 @@ export async function fetchSerpSearchPages({
       rawResults.push(...pageItems);
 
       for (const it of pageItems) {
-        if (!it || it.type !== 'pin') continue;
-        if (excludeBoardsAndSuggestions && (it.format === 'Related Interests' || it.format === 'board')) continue;
-        if (excludePromoted && isCommercialOrAdPin(it)) continue;
+        if (!it || typeof it !== 'object') continue;
+        if (excludeBoardsAndSuggestions && (it.format === 'Related Interests' || it.format === 'board' || it.type === 'board' || it.type === 'interstitial')) continue;
+        const isAd = isCommercialOrAdPin(it);
+        if (!isAd && it.type !== 'pin') continue;
+        totalSlotCursor++;
+        if (excludePromoted && isAd) {
+          const adRec = extractPromotedPinRecord(it, {
+            slot: totalSlotCursor,
+            mode: activeZone === 'AUTH_COOKIE' ? 'auth' : 'guest'
+          });
+          if (adRec && !seenPromotedKeys.has(adRec.ad_identity_key)) {
+            seenPromotedKeys.add(adRec.ad_identity_key);
+            promotedPins.push(adRec);
+          }
+          continue;
+        }
+        if (it.type !== 'pin') continue;
         const pid = extractCanonicalNumericPinId(it);
         if (!pid) continue;
         if (excludeIgnoredPins && ignoredPinSet.has(pid)) continue;
@@ -127,10 +148,11 @@ export async function fetchSerpSearchPages({
     }
   }
 
-  return { rawResults, preparedGuides, seenPagingIds, paginationAbortedByHttp };
+  return { rawResults, promotedPins, preparedGuides, seenPagingIds, paginationAbortedByHttp };
 }
 
-export async function loadSerpBaselines(sql, { kid, seenPagingIds, todayIsoDate }) {
+export async function loadSerpBaselines(sql, { kid, workspaceId = 1, seenPagingIds, todayIsoDate }) {
+  const wid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
   const immediateSnapshots = await sql`
     SELECT
       ksp.pin_id, ksp.rank_position, ksp.prev_rank_position,
@@ -142,7 +164,7 @@ export async function loadSerpBaselines(sql, { kid, seenPagingIds, todayIsoDate 
       COALESCE(ump.visual_annotations, '[]'::jsonb) AS visual_annotations
     FROM keyword_serp_positions ksp
     JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
-    WHERE ksp.keyword_id = ${kid} AND ksp.is_displaced = FALSE;
+    WHERE ksp.workspace_id = ${wid} AND ksp.keyword_id = ${kid} AND ksp.is_displaced = FALSE;
   `;
 
   const immediateMap = new Map();
@@ -176,7 +198,7 @@ export async function loadSerpBaselines(sql, { kid, seenPagingIds, todayIsoDate 
     }
   }
 
-  const existingDisplacedRows = await sql`SELECT pin_id, last_known_rank FROM keyword_serp_positions WHERE keyword_id = ${kid} AND is_displaced = TRUE;`;
+  const existingDisplacedRows = await sql`SELECT pin_id, last_known_rank FROM keyword_serp_positions WHERE workspace_id = ${wid} AND keyword_id = ${kid} AND is_displaced = TRUE;`;
   const existingDisplacedMap = new Map((existingDisplacedRows || []).map((d) => [String(d.pin_id), d]));
 
   const discoveredPids = Array.from(seenPagingIds);

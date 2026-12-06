@@ -85,7 +85,7 @@ export async function fetchQueuedCampaignPinGraphSeeds(
   const rows = await dbSql`
     SELECT
       cpgs.folder_id,
-      COALESCE(cpgs.workspace_id, kf.workspace_id, 1)::int AS workspace_id,
+      cpgs.workspace_id::int AS workspace_id,
       cpgs.seed_pin_id AS pin_id,
       cpgs.source_type,
       cpgs.status,
@@ -94,11 +94,11 @@ export async function fetchQueuedCampaignPinGraphSeeds(
       kf.pin_graph_rules AS folder_pin_graph_rules,
       ws.pin_graph_rules AS workspace_pin_graph_rules
     FROM campaign_pin_graph_seeds cpgs
-    JOIN keyword_folders kf ON kf.id = cpgs.folder_id
-    LEFT JOIN workspace_settings ws ON ws.workspace_id = COALESCE(cpgs.workspace_id, kf.workspace_id, 1)
+    JOIN keyword_folders kf ON kf.id = cpgs.folder_id AND kf.workspace_id = cpgs.workspace_id
+    LEFT JOIN workspace_settings ws ON ws.workspace_id = cpgs.workspace_id
     WHERE cpgs.status = 'queued'
       AND ${activeCampaignFolderFilterSql(dbSql, 'kf')}
-      AND (${cleanWorkspaceId}::int IS NULL OR COALESCE(cpgs.workspace_id, kf.workspace_id, 1) = ${cleanWorkspaceId}::int)
+      AND (${cleanWorkspaceId}::int IS NULL OR cpgs.workspace_id = ${cleanWorkspaceId}::int)
       AND (${cleanPinIds}::text[] IS NULL OR cpgs.seed_pin_id = ANY(${cleanPinIds}::text[]))
       AND (${shardIdx}::int IS NULL OR ${shardModSql(dbSql, 'cpgs.seed_pin_id', shardIdx ?? 0, effectiveShardTot)})
     ORDER BY cpgs.created_at ASC, cpgs.seed_pin_id ASC

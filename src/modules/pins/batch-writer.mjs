@@ -202,8 +202,8 @@ export async function ingestPinsBatch(sql, pins = [], accountUsernameOrOptions =
           cb.pin_id, cb.creator_username, cb.pinner_username, cb.origin_creator_username,
           cb.board_id, cb.board_name, cb.board_slug, cb.board_url,
           NULLIF(TRIM(cb.board_order_modified_at), '')::timestamptz,
-          cb.title, cb.domain,
-          COALESCE(NULLIF(cb.clean_domain, ''), LOWER(REGEXP_REPLACE(TRIM(COALESCE(cb.domain, '')), '^www\\.', ''))),
+          cb.title, NULLIF(BTRIM(cb.domain), ''),
+          NULLIF(BTRIM(cb.clean_domain), ''),
           cb.destination_url, COALESCE(cb.is_linkless, FALSE),
           cb.image_url, cb.description, cb.alt_text, cb.dominant_color, cb.visual_annotations,
           NULLIF(TRIM(cb.created_at_pinterest), '')::timestamptz,
@@ -237,10 +237,38 @@ export async function ingestPinsBatch(sql, pins = [], accountUsernameOrOptions =
             THEN EXCLUDED.title
             ELSE COALESCE(NULLIF(universal_master_pins.title, ''), EXCLUDED.title)
           END,
-          domain = COALESCE(NULLIF(EXCLUDED.domain, ''), universal_master_pins.domain),
-          clean_domain = COALESCE(NULLIF(EXCLUDED.clean_domain, ''), universal_master_pins.clean_domain),
-          destination_url = COALESCE(NULLIF(EXCLUDED.destination_url, ''), universal_master_pins.destination_url),
-          is_linkless = (universal_master_pins.is_linkless OR COALESCE(EXCLUDED.is_linkless, FALSE)),
+          domain = CASE
+            WHEN NULLIF(BTRIM(EXCLUDED.domain), '') IS NOT NULL
+             AND LOWER(BTRIM(EXCLUDED.domain)) NOT IN ('uploaded by user', 'uploaded-by-user', 'uploaded by pinner', 'organic', 'none', 'null', 'undefined', 'unknown', 'n/a', 'localhost')
+             AND LOWER(BTRIM(EXCLUDED.domain)) !~ '(^|\\.)(pinterest\\.[a-z.]+|pinimg\\.[a-z.]+|pin\\.it)$'
+            THEN EXCLUDED.domain
+            ELSE universal_master_pins.domain
+          END,
+          clean_domain = CASE
+            WHEN NULLIF(BTRIM(EXCLUDED.clean_domain), '') IS NOT NULL
+             AND LOWER(BTRIM(EXCLUDED.clean_domain)) NOT IN ('uploaded by user', 'uploaded-by-user', 'uploaded by pinner', 'organic', 'none', 'null', 'undefined', 'unknown', 'n/a', 'localhost')
+             AND LOWER(BTRIM(EXCLUDED.clean_domain)) !~ '(^|\\.)(pinterest\\.[a-z.]+|pinimg\\.[a-z.]+|pin\\.it)$'
+            THEN EXCLUDED.clean_domain
+            ELSE universal_master_pins.clean_domain
+          END,
+          destination_url = COALESCE(NULLIF(BTRIM(EXCLUDED.destination_url), ''), universal_master_pins.destination_url),
+          is_linkless = CASE
+            WHEN NULLIF(BTRIM(COALESCE(EXCLUDED.destination_url, universal_master_pins.destination_url, '')), '') IS NOT NULL
+             AND LOWER(COALESCE(SUBSTRING(BTRIM(COALESCE(EXCLUDED.destination_url, universal_master_pins.destination_url, '')) FROM '^https?://(?:www\\.)?([^/?#:\\s]+)'), '')) <> ''
+             AND LOWER(SUBSTRING(BTRIM(COALESCE(EXCLUDED.destination_url, universal_master_pins.destination_url, '')) FROM '^https?://(?:www\\.)?([^/?#:\\s]+)')) !~ '(^|\\.)(pinterest\\.[a-z.]+|pinimg\\.[a-z.]+|pin\\.it)$'
+            THEN FALSE
+            WHEN NULLIF(BTRIM(COALESCE(
+              CASE
+                WHEN NULLIF(BTRIM(EXCLUDED.clean_domain), '') IS NOT NULL
+                 AND LOWER(BTRIM(EXCLUDED.clean_domain)) NOT IN ('uploaded by user', 'uploaded-by-user', 'uploaded by pinner', 'organic', 'none', 'null', 'undefined', 'unknown', 'n/a', 'localhost')
+                 AND LOWER(BTRIM(EXCLUDED.clean_domain)) !~ '(^|\\.)(pinterest\\.[a-z.]+|pinimg\\.[a-z.]+|pin\\.it)$'
+                THEN EXCLUDED.clean_domain
+                ELSE NULL
+              END,
+              universal_master_pins.clean_domain, ''
+            )), '') IS NOT NULL THEN FALSE
+            ELSE TRUE
+          END,
           image_url = COALESCE(NULLIF(EXCLUDED.image_url, ''), universal_master_pins.image_url),
           description = COALESCE(NULLIF(EXCLUDED.description, ''), universal_master_pins.description),
           alt_text = COALESCE(NULLIF(EXCLUDED.alt_text, ''), universal_master_pins.alt_text),
@@ -365,8 +393,10 @@ export async function ingestPinsBatch(sql, pins = [], accountUsernameOrOptions =
           OR (NULLIF(EXCLUDED.seo_noindex_reason, '') IS NOT NULL AND EXCLUDED.seo_noindex_reason IS DISTINCT FROM universal_master_pins.seo_noindex_reason)
           OR (NULLIF(EXCLUDED.upload_provenance, '') IS NOT NULL AND UPPER(TRIM(EXCLUDED.upload_provenance)) <> 'UNKNOWN' AND EXCLUDED.upload_provenance IS DISTINCT FROM universal_master_pins.upload_provenance)
           OR (EXCLUDED.root_age_verified = TRUE AND universal_master_pins.root_age_verified = FALSE)
+          OR (NULLIF(EXCLUDED.image_signature, '') IS NOT NULL AND EXCLUDED.image_signature IS DISTINCT FROM universal_master_pins.image_signature)
           OR (EXCLUDED.is_repin = TRUE AND universal_master_pins.is_repin = FALSE)
-          OR (EXCLUDED.is_linkless = TRUE AND universal_master_pins.is_linkless = FALSE)
+          OR (EXCLUDED.is_linkless = FALSE AND universal_master_pins.is_linkless = TRUE)
+          OR (EXCLUDED.is_linkless = TRUE AND universal_master_pins.is_linkless = FALSE AND NULLIF(BTRIM(COALESCE(universal_master_pins.clean_domain, universal_master_pins.destination_url, '')), '') IS NULL)
           OR (EXCLUDED.is_carousel = TRUE AND universal_master_pins.is_carousel = FALSE)
           OR (EXCLUDED.has_ai_disclosure = TRUE AND universal_master_pins.has_ai_disclosure = FALSE)
           OR (EXCLUDED.save_count IS NOT NULL AND EXCLUDED.save_count IS DISTINCT FROM universal_master_pins.save_count)

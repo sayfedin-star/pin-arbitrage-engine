@@ -12,13 +12,16 @@ export const VALID_WATCHLIST_TYPES = Object.freeze(['creator', 'domain', 'pin'])
 export const VALID_WATCHLIST_SWEEP_MODES = Object.freeze(['metrics_only', 'full_sweep']);
 export const VALID_CREATOR_TRACKING_MODES = VALID_WATCHLIST_SWEEP_MODES;
 export const VALID_WATCHLIST_SWEEP_INTERVALS = Object.freeze([7, 14, 21, 30]);
+export const VALID_NEWBORN_CADENCE_DAYS = Object.freeze([0, 7, 10, 14, 30]);
 
 export const DEFAULT_WORKSPACE_SETTINGS = Object.freeze({
   workspace_id: DEFAULT_WORKSPACE_ID,
   max_pin_age_days: 30,
   min_repin_count: 20,
   min_save_count: 0,
-  default_serp_top_n: 20,
+  default_serp_top_n: 25,
+  auto_track_serp_creators: true,
+  default_newborn_cadence_days: 10,
   watchlist_sweep_interval_days: 7,
   execution_mode: 'fleet',
   extraction_targets: {
@@ -26,7 +29,7 @@ export const DEFAULT_WORKSPACE_SETTINGS = Object.freeze({
     boards: { enabled: true, max_boards: 10, target_pins_per_board: 100 },
     idea_page: { enabled: true, target_pins: 250 },
     home_feed: { enabled: false, target_pins: 250 },
-    related_pins: { enabled: true, target_pins: 300 }
+    related_pins: { enabled: false, target_pins: 300 }
   },
   pin_graph_rules: {
     auto_trigger_enabled: false,
@@ -40,14 +43,25 @@ export const DEFAULT_WORKSPACE_SETTINGS = Object.freeze({
   },
   cookie_health: 'missing',
   cookie_checked_at: null,
-  cookie_last_error: null,
-  rule_profiles: []
+  cookie_last_error: null
 });
 
+function parseStrictFiniteNumber(raw) {
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : null;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    const n = Number(trimmed);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+}
+
 function clampInt(value, fallback, min, max) {
-  if (value === undefined || value === null || value === '') return fallback;
-  const n = Math.round(Number(value));
-  return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
+  const parsed = parseStrictFiniteNumber(value);
+  if (parsed === null) return fallback;
+  const n = Math.round(parsed);
+  return Math.min(max, Math.max(min, n));
 }
 
 /**
@@ -86,14 +100,48 @@ export function normalizeWatchlistSweepMode(raw) {
  * Clamps/validates `watchlist_sweep_interval_days` against `[7, 14, 21, 30]` (default `7`).
  */
 export function normalizeWatchlistSweepInterval(raw, fallback = 7) {
-  const safeFallback = VALID_WATCHLIST_SWEEP_INTERVALS.includes(Number(fallback)) ? Number(fallback) : 7;
-  if (raw === undefined || raw === null || raw === '') return safeFallback;
-  const n = Math.round(Number(raw));
-  if (!Number.isFinite(n)) return safeFallback;
+  const parsedFallback = parseStrictFiniteNumber(fallback);
+  const safeFallback = parsedFallback !== null && VALID_WATCHLIST_SWEEP_INTERVALS.includes(Math.round(parsedFallback))
+    ? Math.round(parsedFallback)
+    : 7;
+  const parsed = parseStrictFiniteNumber(raw);
+  if (parsed === null) return safeFallback;
+  const n = Math.round(parsed);
   if (VALID_WATCHLIST_SWEEP_INTERVALS.includes(n)) return n;
   let closest = VALID_WATCHLIST_SWEEP_INTERVALS[0];
   let bestDist = Math.abs(n - closest);
   for (const candidate of VALID_WATCHLIST_SWEEP_INTERVALS) {
+    const dist = Math.abs(n - candidate);
+    if (dist < bestDist) {
+      bestDist = dist;
+      closest = candidate;
+    }
+  }
+  return closest;
+}
+
+/**
+ * Validates/snaps periodic Newborn re-hunt cadence against `[0, 7, 10, 14, 30]` days
+ * (`0` = Once Only, default `10`). When `allowNull = true`, preserves `null` (inherit).
+ * Booleans, null, undefined, empty strings, and non-numeric inputs never coerce to `0`.
+ */
+export function normalizeNewbornCadenceDays(raw, fallback = 10, { allowNull = false } = {}) {
+  if (raw === null && allowNull) return null;
+  const parsedFallback = parseStrictFiniteNumber(fallback);
+  const safeFallback = allowNull && fallback === null
+    ? null
+    : (parsedFallback !== null && VALID_NEWBORN_CADENCE_DAYS.includes(Math.round(parsedFallback))
+      ? Math.round(parsedFallback)
+      : 10);
+  const parsed = parseStrictFiniteNumber(raw);
+  if (parsed === null || parsed < 0) return safeFallback;
+  if (parsed === 0) return 0;
+  const n = Math.round(parsed);
+  const periodicCandidates = VALID_NEWBORN_CADENCE_DAYS.filter((d) => d > 0);
+  if (periodicCandidates.includes(n)) return n;
+  let closest = periodicCandidates[0];
+  let bestDist = Math.abs(n - closest);
+  for (const candidate of periodicCandidates) {
     const dist = Math.abs(n - candidate);
     if (dist < bestDist) {
       bestDist = dist;

@@ -36,8 +36,8 @@ async function resolveEffectiveCampaignSerpTopN(sql, folder, workspaceId) {
     }
   }
   const settings = await getWorkspaceSettings(sql, workspaceId);
-  const wsDefault = Math.round(Number(settings?.default_serp_top_n ?? 20));
-  return Number.isFinite(wsDefault) ? Math.min(100, Math.max(5, wsDefault)) : 20;
+  const wsDefault = Math.round(Number(settings?.default_serp_top_n ?? 25));
+  return Number.isFinite(wsDefault) ? Math.min(100, Math.max(5, wsDefault)) : 25;
 }
 
 /**
@@ -339,21 +339,29 @@ export async function syncCampaignTopNSerpPins(sql, { folderId, workspaceId, top
   const cleanTopN = topN !== null && topN !== undefined && topN !== ''
     ? (() => {
         const parsed = Math.round(Number(topN));
-        return Number.isFinite(parsed) ? Math.min(100, Math.max(5, parsed)) : 20;
+        return Number.isFinite(parsed) ? Math.min(100, Math.max(5, parsed)) : 25;
       })()
     : await resolveEffectiveCampaignSerpTopN(sql, folder, wid);
 
   const topSerpRows = await sql`
     SELECT DISTINCT ksp.pin_id
     FROM keyword_folder_items kfi
-    JOIN keyword_serp_positions ksp ON ksp.keyword_id = kfi.keyword_id
+    JOIN keyword_serp_positions ksp
+      ON ksp.workspace_id = kfi.workspace_id
+     AND ksp.keyword_id = kfi.keyword_id
     WHERE kfi.folder_id = ${fid}
+      AND kfi.workspace_id = ${wid}
+      AND kfi.is_active = TRUE
       AND ksp.is_displaced = FALSE
       AND ksp.rank_position IS NOT NULL
       AND ksp.rank_position >= 1
       AND ksp.rank_position <= ${cleanTopN}
       AND ksp.pin_id IS NOT NULL
       AND ksp.pin_id <> ''
+      AND NOT EXISTS (
+        SELECT 1 FROM keyword_ignored_pins kip
+        WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+      )
     ORDER BY ksp.pin_id ASC;
   `;
 

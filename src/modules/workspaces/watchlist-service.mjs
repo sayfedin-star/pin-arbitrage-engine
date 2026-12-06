@@ -10,7 +10,6 @@
 import { runInTx } from '../../db/client.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { sanitizeHttpUrl, sanitizeWireMetadata } from '../../domain/wire-sanitizer.mjs';
-import { preserveUnownedWs1CreatorIfNeeded } from '../creators/competitors-seeds-and-admin.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
   VALID_WATCHLIST_TYPES,
@@ -155,10 +154,10 @@ export async function listWatchlist(sql, { workspaceId = DEFAULT_WORKSPACE_ID, e
           ctp.source_type,
           0 AS priority
         FROM campaign_tracked_pins ctp
-        JOIN keyword_folders kf ON kf.id = ctp.folder_id
+        JOIN keyword_folders kf ON kf.id = ctp.folder_id AND kf.workspace_id = ctp.workspace_id
         WHERE ctp.pin_id = ANY(${pinIds}::text[])
           AND ctp.is_active = TRUE
-          AND COALESCE(ctp.workspace_id, kf.workspace_id, 1) = ${wid}
+          AND ctp.workspace_id = ${wid}
         UNION ALL
         SELECT
           wnp.pin_id,
@@ -168,12 +167,12 @@ export async function listWatchlist(sql, { workspaceId = DEFAULT_WORKSPACE_ID, e
           'newborn'::text AS source_type,
           1 AS priority
         FROM workspace_newborn_pins wnp
-        JOIN keyword_folders kf ON kf.id = wnp.folder_id
+        JOIN keyword_folders kf ON kf.id = wnp.folder_id AND kf.workspace_id = wnp.workspace_id
         WHERE wnp.workspace_id = ${wid}
           AND wnp.pin_id = ANY(${pinIds}::text[])
           AND wnp.folder_id IS NOT NULL
           AND wnp.stage = 'promoted'
-          AND COALESCE(kf.workspace_id, 1) = ${wid}
+          AND kf.workspace_id = ${wid}
         UNION ALL
         SELECT
           ksp.pin_id,
@@ -187,11 +186,16 @@ export async function listWatchlist(sql, { workspaceId = DEFAULT_WORKSPACE_ID, e
           END AS source_type,
           3 AS priority
         FROM keyword_serp_positions ksp
-        JOIN keyword_folder_items kfi ON kfi.keyword_id = ksp.keyword_id
-        JOIN keyword_folders kf ON kf.id = kfi.folder_id
-        WHERE ksp.pin_id = ANY(${pinIds}::text[])
+        JOIN keyword_folder_items kfi
+          ON kfi.workspace_id = ksp.workspace_id
+         AND kfi.keyword_id = ksp.keyword_id
+        JOIN keyword_folders kf
+          ON kf.id = kfi.folder_id
+         AND kf.workspace_id = kfi.workspace_id
+        WHERE ksp.workspace_id = ${wid}
+          AND ksp.pin_id = ANY(${pinIds}::text[])
           AND ((ksp.is_displaced = FALSE AND ksp.rank_position IS NOT NULL AND ksp.rank_position >= 1) OR ksp.is_displaced = TRUE)
-          AND COALESCE(kf.workspace_id, 1) = ${wid}
+          AND kf.workspace_id = ${wid}
           AND NOT EXISTS (
             SELECT 1 FROM keyword_ignored_pins kip
             WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
@@ -305,10 +309,6 @@ export async function upsertWatchlistItem(sql, {
   const parsedFolderId = (typeof addedFromFolderId === 'number' || typeof addedFromFolderId === 'string') ? Number(addedFromFolderId) : NaN;
   const cleanFolderId = Number.isInteger(parsedFolderId) && parsedFolderId > 0 ? parsedFolderId : null;
 
-  if (cleanType === 'creator' && wid > DEFAULT_WORKSPACE_ID) {
-    await preserveUnownedWs1CreatorIfNeeded(sql, { workspaceId: wid, username: cleanKey });
-  }
-
   const [item] = await sql`
     INSERT INTO workspace_watchlist (
       workspace_id, entity_type, entity_key,
@@ -396,7 +396,7 @@ export async function removeWatchlistItem(sql, { workspaceId = DEFAULT_WORKSPACE
         AND workspace_id = ${wid}
       RETURNING *;
     `;
-    if (deletedRow && String(deletedRow.entity_type || '').toLowerCase() === 'creator' && wid > DEFAULT_WORKSPACE_ID) {
+    if (deletedRow && String(deletedRow.entity_type || '').toLowerCase() === 'creator') {
       const [cp] = await tx`
         SELECT id FROM competitor_profiles
         WHERE LOWER(username) = LOWER(${deletedRow.entity_key})
@@ -442,7 +442,7 @@ export async function removeWatchlistItemByEntity(sql, { workspaceId = DEFAULT_W
         AND entity_key = ${cleanKey}
       RETURNING *;
     `;
-    if (deletedRow && String(deletedRow.entity_type || '').toLowerCase() === 'creator' && wid > DEFAULT_WORKSPACE_ID) {
+    if (deletedRow && String(deletedRow.entity_type || '').toLowerCase() === 'creator') {
       const [cp] = await tx`
         SELECT id FROM competitor_profiles
         WHERE LOWER(username) = LOWER(${deletedRow.entity_key})

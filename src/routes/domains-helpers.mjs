@@ -9,7 +9,7 @@
 
 import { assertFolderInWorkspace } from '../modules/workspaces/context.mjs';
 import { assertKeywordInWorkspace } from '../modules/keywords/displaced-and-tombstones.mjs';
-import { invalidateEdgeCache } from '../http/security-and-response.mjs';
+import { invalidateWorkspaceEdgeCache } from '../http/security-and-response.mjs';
 
 export function isOrganicVaultName(rawValue) {
   const s = String(rawValue || '').trim().toLowerCase();
@@ -97,14 +97,23 @@ export async function queryAllowedDomainSet(sql, numericWid) {
     `),
     runSafe('keyword_serp_positions', sql`
       SELECT DISTINCT LOWER(TRIM(COALESCE(ump.clean_domain, ''))) AS dom
-      FROM keyword_folders kf
-      JOIN keyword_folder_items kfi ON kfi.folder_id = kf.id
-      JOIN keyword_serp_positions ksp ON ksp.keyword_id = kfi.keyword_id
+      FROM keyword_serp_positions ksp
       JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
-      WHERE kf.workspace_id = ${numericWid}
+      WHERE ksp.workspace_id = ${numericWid}
+        AND (
+          EXISTS (
+            SELECT 1 FROM keyword_folder_items kfi
+            JOIN keyword_folders kf ON kf.id = kfi.folder_id
+            WHERE kfi.keyword_id = ksp.keyword_id AND kf.workspace_id = ${numericWid}
+          )
+          OR EXISTS (
+            SELECT 1 FROM workspace_keywords wk
+            WHERE wk.workspace_id = ${numericWid} AND wk.keyword_id = ksp.keyword_id
+          )
+        )
         AND NOT EXISTS (
           SELECT 1 FROM keyword_ignored_pins kip
-          WHERE kip.workspace_id = kf.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+          WHERE kip.workspace_id = ${numericWid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
         )
         AND ump.clean_domain IS NOT NULL
         AND ump.clean_domain <> '';
@@ -246,7 +255,6 @@ export function extractMissingEnrichmentDomains(domains) {
   };
 }
 
-export async function bustDomainCaches() {
-  await Promise.resolve(invalidateEdgeCache('domains:leaderboard'));
-  await Promise.resolve(invalidateEdgeCache('domains:dossier'));
+export async function bustDomainCaches(workspaceId = null) {
+  await invalidateWorkspaceEdgeCache(workspaceId, 'domains:leaderboard', 'domains:dossier');
 }

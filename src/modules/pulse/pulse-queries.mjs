@@ -100,7 +100,8 @@ export async function queryActiveSerp(sql, folderIdNum, workspaceId = 1) {
     JOIN tracked_keywords tk ON tk.id = ksp.keyword_id
     JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
     LEFT JOIN kw_folders kwf ON kwf.keyword_id = ksp.keyword_id
-    WHERE ksp.is_displaced = FALSE
+    WHERE ksp.workspace_id = ${wid}
+      AND ksp.is_displaced = FALSE
       AND ksp.rank_position IS NOT NULL
       AND ksp.rank_position >= 1
       AND NOT EXISTS (
@@ -108,15 +109,22 @@ export async function queryActiveSerp(sql, folderIdNum, workspaceId = 1) {
         WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
       )
       AND (
-        (${folderIdNum}::int IS NULL AND EXISTS (
-          SELECT 1 FROM keyword_folder_items fi_ws
-          JOIN keyword_folders kf_ws ON kf_ws.id = fi_ws.folder_id
-          WHERE fi_ws.keyword_id = ksp.keyword_id AND kf_ws.workspace_id = ${wid}
+        (${folderIdNum}::int IS NULL AND (
+          EXISTS (
+            SELECT 1 FROM keyword_folder_items fi_ws
+            JOIN keyword_folders kf_ws ON kf_ws.id = fi_ws.folder_id
+            WHERE fi_ws.workspace_id = ${wid} AND fi_ws.keyword_id = ksp.keyword_id AND kf_ws.workspace_id = ${wid}
+          )
+          OR EXISTS (
+            SELECT 1 FROM workspace_keywords wk_ws
+            WHERE wk_ws.workspace_id = ${wid} AND wk_ws.keyword_id = ksp.keyword_id AND wk_ws.is_active = TRUE
+          )
         ))
         OR EXISTS (
           SELECT 1 FROM keyword_folder_items fi
           JOIN keyword_folders kf_scope ON kf_scope.id = fi.folder_id
-          WHERE fi.keyword_id = ksp.keyword_id
+          WHERE fi.workspace_id = ${wid}
+            AND fi.keyword_id = ksp.keyword_id
             AND fi.folder_id = ${folderIdNum}::int
             AND kf_scope.workspace_id = ${wid}
         )
@@ -205,22 +213,30 @@ export async function queryVaultAndVacuum(sql, folderIdNum, _env, wid = 1) {
         COUNT(*) FILTER (WHERE ksp.last_known_rank <= 10)::int AS displaced_top10_7d_count
       FROM keyword_serp_positions ksp
       JOIN tracked_keywords tk ON tk.id = ksp.keyword_id
-      WHERE ksp.is_displaced = TRUE
+      WHERE ksp.workspace_id = ${safeWid}
+        AND ksp.is_displaced = TRUE
         AND ksp.displaced_date >= CURRENT_DATE - 7
         AND NOT EXISTS (
           SELECT 1 FROM keyword_ignored_pins kip
           WHERE kip.workspace_id = ${safeWid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
         )
         AND (
-          (${folderIdNum}::int IS NULL AND EXISTS (
-            SELECT 1 FROM keyword_folder_items fi_ws
-            JOIN keyword_folders kf_ws ON kf_ws.id = fi_ws.folder_id
-            WHERE fi_ws.keyword_id = ksp.keyword_id AND kf_ws.workspace_id = ${safeWid}
+          (${folderIdNum}::int IS NULL AND (
+            EXISTS (
+              SELECT 1 FROM keyword_folder_items fi_ws
+              JOIN keyword_folders kf_ws ON kf_ws.id = fi_ws.folder_id
+              WHERE fi_ws.workspace_id = ${safeWid} AND fi_ws.keyword_id = ksp.keyword_id AND kf_ws.workspace_id = ${safeWid}
+            )
+            OR EXISTS (
+              SELECT 1 FROM workspace_keywords wk_ws
+              WHERE wk_ws.workspace_id = ${safeWid} AND wk_ws.keyword_id = ksp.keyword_id AND wk_ws.is_active = TRUE
+            )
           ))
           OR EXISTS (
             SELECT 1 FROM keyword_folder_items fi
             JOIN keyword_folders kf_scope ON kf_scope.id = fi.folder_id
-            WHERE fi.keyword_id = ksp.keyword_id
+            WHERE fi.workspace_id = ${safeWid}
+              AND fi.keyword_id = ksp.keyword_id
               AND fi.folder_id = ${folderIdNum}::int
               AND kf_scope.workspace_id = ${safeWid}
           )
@@ -238,7 +254,8 @@ export async function queryVaultAndVacuum(sql, folderIdNum, _env, wid = 1) {
           ksp.updated_at
         FROM keyword_serp_positions ksp
         JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
-        WHERE ksp.is_displaced = TRUE
+        WHERE ksp.workspace_id = ${safeWid}
+          AND ksp.is_displaced = TRUE
           AND (ump.daily_save_velocity > 0 OR COALESCE(ump.delta_saves_24h, 0) > 0 OR COALESCE(ump.delta_repins_24h, 0) > 0)
           AND (ump.last_scraped_at >= NOW() - INTERVAL '48 hours' OR ump.updated_at >= NOW() - INTERVAL '48 hours')
           AND NOT EXISTS (
@@ -246,15 +263,22 @@ export async function queryVaultAndVacuum(sql, folderIdNum, _env, wid = 1) {
             WHERE kip.workspace_id = ${safeWid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
           )
           AND (
-            (${folderIdNum}::int IS NULL AND EXISTS (
-              SELECT 1 FROM keyword_folder_items fi_ws
-              JOIN keyword_folders kf_ws ON kf_ws.id = fi_ws.folder_id
-              WHERE fi_ws.keyword_id = ksp.keyword_id AND kf_ws.workspace_id = ${safeWid}
+            (${folderIdNum}::int IS NULL AND (
+              EXISTS (
+                SELECT 1 FROM keyword_folder_items fi_ws
+                JOIN keyword_folders kf_ws ON kf_ws.id = fi_ws.folder_id
+                WHERE fi_ws.workspace_id = ${safeWid} AND fi_ws.keyword_id = ksp.keyword_id AND kf_ws.workspace_id = ${safeWid}
+              )
+              OR EXISTS (
+                SELECT 1 FROM workspace_keywords wk_ws
+                WHERE wk_ws.workspace_id = ${safeWid} AND wk_ws.keyword_id = ksp.keyword_id AND wk_ws.is_active = TRUE
+              )
             ))
             OR EXISTS (
               SELECT 1 FROM keyword_folder_items fi
               JOIN keyword_folders kf_scope ON kf_scope.id = fi.folder_id
-              WHERE fi.keyword_id = ksp.keyword_id
+              WHERE fi.workspace_id = ${safeWid}
+                AND fi.keyword_id = ksp.keyword_id
                 AND fi.folder_id = ${folderIdNum}::int
                 AND kf_scope.workspace_id = ${safeWid}
             )
@@ -374,14 +398,29 @@ export async function queryKPIs(sql, folderIdNum = null, wid = 1) {
     WITH scoped_pins AS (
       SELECT DISTINCT ksp.pin_id
       FROM keyword_folders kf
-      JOIN keyword_folder_items kfi ON kfi.folder_id = kf.id
-      JOIN keyword_serp_positions ksp ON ksp.keyword_id = kfi.keyword_id
+      JOIN keyword_folder_items kfi
+        ON kfi.folder_id = kf.id AND kfi.workspace_id = kf.workspace_id
+      JOIN keyword_serp_positions ksp
+        ON ksp.workspace_id = kf.workspace_id AND ksp.keyword_id = kfi.keyword_id
       WHERE kf.workspace_id = ${safeWid}
         AND ksp.is_displaced = FALSE
         AND (${safeFid}::int IS NULL OR kfi.folder_id = ${safeFid}::int)
         AND NOT EXISTS (
           SELECT 1 FROM keyword_ignored_pins kip
           WHERE kip.workspace_id = kf.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+        )
+      UNION
+      SELECT DISTINCT ksp.pin_id
+      FROM workspace_keywords wk
+      JOIN keyword_serp_positions ksp
+        ON ksp.workspace_id = wk.workspace_id AND ksp.keyword_id = wk.keyword_id
+      WHERE ${safeFid}::int IS NULL
+        AND wk.workspace_id = ${safeWid}
+        AND wk.is_active = TRUE
+        AND ksp.is_displaced = FALSE
+        AND NOT EXISTS (
+          SELECT 1 FROM keyword_ignored_pins kip
+          WHERE kip.workspace_id = wk.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
         )
       UNION
       SELECT DISTINCT ctp.pin_id

@@ -75,6 +75,10 @@ export const WORKSPACE_SETTINGS_200_SCHEMA = {
       type: ['array', 'null'],
       items: { type: 'integer' }
     },
+    valid_newborn_cadence_days: {
+      type: ['array', 'null'],
+      items: { type: 'integer' }
+    },
     settings: {
       type: ['object', 'null'],
       additionalProperties: true,
@@ -84,6 +88,8 @@ export const WORKSPACE_SETTINGS_200_SCHEMA = {
         min_repin_count: { type: ['integer', 'null'] },
         min_save_count: { type: ['integer', 'null'] },
         default_serp_top_n: { type: ['integer', 'null'] },
+        auto_track_serp_creators: { type: ['boolean', 'null'] },
+        default_newborn_cadence_days: { type: ['integer', 'null'] },
         watchlist_sweep_interval_days: { type: ['integer', 'null'] },
         execution_mode: { type: ['string', 'null'] },
         extraction_targets: { type: ['object', 'null'], additionalProperties: true },
@@ -93,7 +99,6 @@ export const WORKSPACE_SETTINGS_200_SCHEMA = {
         cookie_health: { type: ['string', 'null'] },
         cookie_checked_at: { type: ['string', 'null'] },
         cookie_last_error: { type: ['string', 'null'] },
-        rule_profiles: { type: ['array', 'null'] },
         updated_at: { type: ['string', 'null'] }
       }
     }

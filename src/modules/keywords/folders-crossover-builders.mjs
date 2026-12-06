@@ -76,10 +76,10 @@ export async function buildFolderCrossoverMatrix({
     domainNames.length > 0
       ? sql`
           SELECT domain, age_days, age_years, ad_network
-          FROM domain_intelligence_rollup
+          FROM domain_facts
           WHERE domain = ANY(${domainNames})
         `.catch((err) => {
-          console.warn('[folders-crossover] Optional domain rollup enrichment warning:', err?.message || err);
+          console.warn('[folders-crossover] Optional domain facts enrichment warning:', err?.message || err);
           return [];
         })
       : Promise.resolve([]),
@@ -94,7 +94,9 @@ export async function buildFolderCrossoverMatrix({
             cp.delta_boards_24h, cp.boards_delta_7d
           FROM competitor_profiles cp
           INNER JOIN folder_competitor_items fci
-            ON fci.competitor_id = cp.id AND fci.folder_id = ${effectiveFolderId}
+            ON fci.competitor_id = cp.id
+           AND fci.folder_id = ${effectiveFolderId}
+           AND fci.workspace_id = ${effectiveWorkspaceId}
           INNER JOIN keyword_folders kf
             ON kf.id = fci.folder_id AND kf.workspace_id = ${effectiveWorkspaceId}
           WHERE LOWER(cp.username) = ANY(${creatorUsernames})

@@ -132,50 +132,18 @@ export async function listArchivedPins(sql, {
         AND (NOT ${filterChangedOnly} OR COALESCE(daily_save_velocity, 0) > 0)
         AND (
           ${scopeWid}::int IS NULL
-          OR (${scopeWid} > 1 AND (
-            EXISTS (SELECT 1 FROM workspace_creator_tracked_pins wctp WHERE wctp.workspace_id = ${scopeWid} AND wctp.pin_id = ump.pin_id)
-            OR EXISTS (SELECT 1 FROM workspace_watchlist ww WHERE ww.workspace_id = ${scopeWid} AND ww.entity_type = 'creator' AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))))
-            OR EXISTS (
-              SELECT 1 FROM competitor_profiles cp
-              WHERE (LOWER(cp.username) = LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', '')))
-                OR EXISTS (SELECT 1 FROM competitor_board_pins cbp WHERE cbp.pin_id = ump.pin_id AND cbp.competitor_id = cp.id))
-                AND (
-                  EXISTS (SELECT 1 FROM folder_competitor_items fci JOIN keyword_folders kf ON kf.id = fci.folder_id WHERE fci.competitor_id = cp.id AND kf.workspace_id = ${scopeWid})
-                  OR EXISTS (SELECT 1 FROM workspace_watchlist ww WHERE ww.workspace_id = ${scopeWid} AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username))
-                  OR EXISTS (SELECT 1 FROM keyword_folders kf WHERE kf.id = cp.source_folder_id AND kf.workspace_id = ${scopeWid})
-                  OR EXISTS (SELECT 1 FROM workspace_creator_tracked_pins wctp WHERE wctp.workspace_id = ${scopeWid} AND wctp.competitor_id = cp.id)
-                )
-            )
-          ))
-          OR (${scopeWid} = 1 AND NOT EXISTS (
+          OR EXISTS (SELECT 1 FROM workspace_creator_tracked_pins wctp WHERE wctp.workspace_id = ${scopeWid} AND wctp.pin_id = ump.pin_id)
+          OR EXISTS (SELECT 1 FROM workspace_watchlist ww WHERE ww.workspace_id = ${scopeWid} AND ww.entity_type = 'creator' AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))))
+          OR EXISTS (
             SELECT 1 FROM competitor_profiles cp
             WHERE (LOWER(cp.username) = LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', '')))
               OR EXISTS (SELECT 1 FROM competitor_board_pins cbp WHERE cbp.pin_id = ump.pin_id AND cbp.competitor_id = cp.id))
               AND (
-                EXISTS (SELECT 1 FROM folder_competitor_items fci JOIN keyword_folders kf ON kf.id = fci.folder_id WHERE fci.competitor_id = cp.id AND kf.workspace_id <> 1)
-                OR EXISTS (SELECT 1 FROM workspace_watchlist ww WHERE ww.workspace_id <> 1 AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username))
-                OR EXISTS (SELECT 1 FROM keyword_folders kf WHERE kf.id = cp.source_folder_id AND kf.workspace_id <> 1)
-                OR EXISTS (SELECT 1 FROM workspace_creator_tracked_pins wctp WHERE wctp.workspace_id <> 1 AND wctp.competitor_id = cp.id)
+                EXISTS (SELECT 1 FROM folder_competitor_items fci JOIN keyword_folders kf ON kf.id = fci.folder_id WHERE fci.competitor_id = cp.id AND kf.workspace_id = ${scopeWid})
+                OR EXISTS (SELECT 1 FROM workspace_watchlist ww WHERE ww.workspace_id = ${scopeWid} AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username))
+                OR EXISTS (SELECT 1 FROM workspace_creator_tracked_pins wctp WHERE wctp.workspace_id = ${scopeWid} AND wctp.competitor_id = cp.id)
               )
-              AND NOT EXISTS (SELECT 1 FROM folder_competitor_items fci JOIN keyword_folders kf ON kf.id = fci.folder_id WHERE fci.competitor_id = cp.id AND kf.workspace_id = 1)
-              AND NOT EXISTS (SELECT 1 FROM workspace_watchlist ww WHERE ww.workspace_id = 1 AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username))
-              AND NOT EXISTS (SELECT 1 FROM keyword_folders kf WHERE kf.id = cp.source_folder_id AND kf.workspace_id = 1)
-              AND NOT EXISTS (SELECT 1 FROM workspace_creator_tracked_pins wctp WHERE wctp.workspace_id = 1 AND wctp.competitor_id = cp.id)
-          ) AND NOT (
-            EXISTS (SELECT 1 FROM workspace_watchlist ww WHERE ww.workspace_id <> 1 AND ww.entity_type = 'creator' AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))))
-            AND NOT EXISTS (SELECT 1 FROM workspace_watchlist ww WHERE ww.workspace_id = 1 AND ww.entity_type = 'creator' AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))))
-            AND NOT EXISTS (SELECT 1 FROM workspace_creator_tracked_pins wctp WHERE wctp.workspace_id = 1 AND wctp.pin_id = ump.pin_id)
-            AND NOT EXISTS (
-              SELECT 1 FROM competitor_profiles cp_ws1
-              WHERE (LOWER(cp_ws1.username) = LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', '')))
-                OR EXISTS (SELECT 1 FROM competitor_board_pins cbp_ws1 WHERE cbp_ws1.pin_id = ump.pin_id AND cbp_ws1.competitor_id = cp_ws1.id))
-                AND (
-                  EXISTS (SELECT 1 FROM folder_competitor_items fci JOIN keyword_folders kf ON kf.id = fci.folder_id WHERE fci.competitor_id = cp_ws1.id AND kf.workspace_id = 1)
-                  OR EXISTS (SELECT 1 FROM keyword_folders kf WHERE kf.id = cp_ws1.source_folder_id AND kf.workspace_id = 1)
-                  OR EXISTS (SELECT 1 FROM workspace_creator_tracked_pins wctp WHERE wctp.workspace_id = 1 AND wctp.competitor_id = cp_ws1.id)
-                )
-            )
-          ))
+          )
         )
       ORDER BY
         CASE WHEN ${sortColumn} = 'save_count' AND ${isAsc} THEN save_count END ASC NULLS LAST,
@@ -233,50 +201,18 @@ export async function listArchivedPins(sql, {
         AND (NOT ${filterChangedOnly} OR COALESCE(daily_save_velocity, 0) > 0)
         AND (
           ${scopeWid}::int IS NULL
-          OR (${scopeWid} > 1 AND (
-            EXISTS (SELECT 1 FROM workspace_creator_tracked_pins wctp WHERE wctp.workspace_id = ${scopeWid} AND wctp.pin_id = ump.pin_id)
-            OR EXISTS (SELECT 1 FROM workspace_watchlist ww WHERE ww.workspace_id = ${scopeWid} AND ww.entity_type = 'creator' AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))))
-            OR EXISTS (
-              SELECT 1 FROM competitor_profiles cp
-              WHERE (LOWER(cp.username) = LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', '')))
-                OR EXISTS (SELECT 1 FROM competitor_board_pins cbp WHERE cbp.pin_id = ump.pin_id AND cbp.competitor_id = cp.id))
-                AND (
-                  EXISTS (SELECT 1 FROM folder_competitor_items fci JOIN keyword_folders kf ON kf.id = fci.folder_id WHERE fci.competitor_id = cp.id AND kf.workspace_id = ${scopeWid})
-                  OR EXISTS (SELECT 1 FROM workspace_watchlist ww WHERE ww.workspace_id = ${scopeWid} AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username))
-                  OR EXISTS (SELECT 1 FROM keyword_folders kf WHERE kf.id = cp.source_folder_id AND kf.workspace_id = ${scopeWid})
-                  OR EXISTS (SELECT 1 FROM workspace_creator_tracked_pins wctp WHERE wctp.workspace_id = ${scopeWid} AND wctp.competitor_id = cp.id)
-                )
-            )
-          ))
-          OR (${scopeWid} = 1 AND NOT EXISTS (
+          OR EXISTS (SELECT 1 FROM workspace_creator_tracked_pins wctp WHERE wctp.workspace_id = ${scopeWid} AND wctp.pin_id = ump.pin_id)
+          OR EXISTS (SELECT 1 FROM workspace_watchlist ww WHERE ww.workspace_id = ${scopeWid} AND ww.entity_type = 'creator' AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))))
+          OR EXISTS (
             SELECT 1 FROM competitor_profiles cp
             WHERE (LOWER(cp.username) = LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', '')))
               OR EXISTS (SELECT 1 FROM competitor_board_pins cbp WHERE cbp.pin_id = ump.pin_id AND cbp.competitor_id = cp.id))
               AND (
-                EXISTS (SELECT 1 FROM folder_competitor_items fci JOIN keyword_folders kf ON kf.id = fci.folder_id WHERE fci.competitor_id = cp.id AND kf.workspace_id <> 1)
-                OR EXISTS (SELECT 1 FROM workspace_watchlist ww WHERE ww.workspace_id <> 1 AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username))
-                OR EXISTS (SELECT 1 FROM keyword_folders kf WHERE kf.id = cp.source_folder_id AND kf.workspace_id <> 1)
-                OR EXISTS (SELECT 1 FROM workspace_creator_tracked_pins wctp WHERE wctp.workspace_id <> 1 AND wctp.competitor_id = cp.id)
+                EXISTS (SELECT 1 FROM folder_competitor_items fci JOIN keyword_folders kf ON kf.id = fci.folder_id WHERE fci.competitor_id = cp.id AND kf.workspace_id = ${scopeWid})
+                OR EXISTS (SELECT 1 FROM workspace_watchlist ww WHERE ww.workspace_id = ${scopeWid} AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username))
+                OR EXISTS (SELECT 1 FROM workspace_creator_tracked_pins wctp WHERE wctp.workspace_id = ${scopeWid} AND wctp.competitor_id = cp.id)
               )
-              AND NOT EXISTS (SELECT 1 FROM folder_competitor_items fci JOIN keyword_folders kf ON kf.id = fci.folder_id WHERE fci.competitor_id = cp.id AND kf.workspace_id = 1)
-              AND NOT EXISTS (SELECT 1 FROM workspace_watchlist ww WHERE ww.workspace_id = 1 AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username))
-              AND NOT EXISTS (SELECT 1 FROM keyword_folders kf WHERE kf.id = cp.source_folder_id AND kf.workspace_id = 1)
-              AND NOT EXISTS (SELECT 1 FROM workspace_creator_tracked_pins wctp WHERE wctp.workspace_id = 1 AND wctp.competitor_id = cp.id)
-          ) AND NOT (
-            EXISTS (SELECT 1 FROM workspace_watchlist ww WHERE ww.workspace_id <> 1 AND ww.entity_type = 'creator' AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))))
-            AND NOT EXISTS (SELECT 1 FROM workspace_watchlist ww WHERE ww.workspace_id = 1 AND ww.entity_type = 'creator' AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))))
-            AND NOT EXISTS (SELECT 1 FROM workspace_creator_tracked_pins wctp WHERE wctp.workspace_id = 1 AND wctp.pin_id = ump.pin_id)
-            AND NOT EXISTS (
-              SELECT 1 FROM competitor_profiles cp_ws1
-              WHERE (LOWER(cp_ws1.username) = LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', '')))
-                OR EXISTS (SELECT 1 FROM competitor_board_pins cbp_ws1 WHERE cbp_ws1.pin_id = ump.pin_id AND cbp_ws1.competitor_id = cp_ws1.id))
-                AND (
-                  EXISTS (SELECT 1 FROM folder_competitor_items fci JOIN keyword_folders kf ON kf.id = fci.folder_id WHERE fci.competitor_id = cp_ws1.id AND kf.workspace_id = 1)
-                  OR EXISTS (SELECT 1 FROM keyword_folders kf WHERE kf.id = cp_ws1.source_folder_id AND kf.workspace_id = 1)
-                  OR EXISTS (SELECT 1 FROM workspace_creator_tracked_pins wctp WHERE wctp.workspace_id = 1 AND wctp.competitor_id = cp_ws1.id)
-                )
-            )
-          ))
+          )
         );
     `
   ]);

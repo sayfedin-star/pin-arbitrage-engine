@@ -11,7 +11,14 @@ import {
   normalizeCleanDomain,
   sanitizeVisualAnnotations
 } from '../../domain/pin-intelligence.mjs';
-import { qualifyPin, decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
+import {
+  qualifyPin,
+  decodeHtmlEntities,
+  toSafePrimitiveString,
+  normalizeCanonicalCreationMethod,
+  deriveIsLinkless,
+  extractImageSignature
+} from '../../domain/normalizers.mjs';
 import { sanitizeDestinationUrl } from '../../domain/wire-sanitizer.mjs';
 import { extractCanonicalNumericPinId } from '../../core/pinterest/pin-formatter.mjs';
 import {
@@ -74,6 +81,18 @@ function resolveUsernameFromObjOrStr(val) {
   return null;
 }
 
+function resolveExternalCleanDomain(candidates = [], destUrl = null) {
+  for (const cand of candidates) {
+    const cleaned = normalizeCleanDomain(toSafePrimitiveString(cand).trim(), { excludeInternal: true });
+    if (cleaned) return cleaned;
+  }
+  if (destUrl) {
+    const fromDest = normalizeCleanDomain(destUrl, { excludeInternal: true });
+    if (fromDest) return fromDest;
+  }
+  return '';
+}
+
 /**
  * Extracts and normalizes all 13 canonical `universal_master_pins` structural DNA columns.
  */
@@ -85,11 +104,20 @@ export function extractCanonicalUmpFields(p = {}, richMeta = {}, extraCtx = {}) 
   const isCarousel = Boolean(
     p.is_carousel ?? p.isCarousel ?? meta.is_carousel ?? rm.is_carousel ?? (rawMethod === 'carousel')
   );
-  const isLinkless = Boolean(
-    p.is_linkless ?? p.is_go_linkless ?? p.isGoLinkless
-    ?? meta.is_linkless ?? meta.is_go_linkless ?? meta.isGoLinkless
-    ?? rm.is_linkless ?? rm.is_go_linkless ?? false
-  );
+  const rawDestCandidate = toSafePrimitiveString(
+    extraCtx?.destUrl ?? p.destination_url ?? p.link ?? meta.destination_url ?? rm.destination_url
+  ).trim();
+  const safeDestUrl = rawDestCandidate ? (sanitizeDestinationUrl(rawDestCandidate) || '') : '';
+  const resolvedDomain = extraCtx?.cleanDomain !== undefined
+    ? toSafePrimitiveString(extraCtx.cleanDomain).trim()
+    : resolveExternalCleanDomain(
+      [p.domain, p.link_domain, p.clean_domain, meta.domain, meta.clean_domain, rm.domain, rm.clean_domain],
+      safeDestUrl
+    );
+  const isLinkless = deriveIsLinkless({
+    domain: resolvedDomain,
+    destination_url: safeDestUrl
+  });
   const hasAiDisclosure = Boolean(
     p.has_ai_disclosure ?? p.hasAiDisclosure
     ?? meta.has_ai_disclosure ?? meta.hasAiDisclosure
@@ -107,10 +135,13 @@ export function extractCanonicalUmpFields(p = {}, richMeta = {}, extraCtx = {}) 
     p.root_pin_id ?? p.rootPinId ?? meta.root_pin_id ?? rm.root_pin_id,
     64
   );
-  const uploadProvenance = cleanNullableText(
+  const rawUploadProv = cleanNullableText(
     p.upload_provenance ?? p.uploadProvenance ?? meta.upload_provenance ?? rm.upload_provenance,
     64
-  ) || 'UNKNOWN';
+  );
+  const uploadProvenance = rawUploadProv
+    ? (rawUploadProv.toUpperCase() === 'ORGANIC_PIN' ? 'PINTEREST_PLATFORM' : rawUploadProv)
+    : 'UNKNOWN';
   const boardUrl = cleanNullableText(
     p.board_url ?? p.boardUrl ?? p.pin_board_url ?? p.board?.url ?? meta.board_url ?? rm.board_url
   );
@@ -256,13 +287,10 @@ export function prepareBatchIngestionPayload(pins = [], accountUsernameOrOptions
     }
     if (!passesMasterQualification) continue;
 
-    const domainRaw = toSafePrimitiveString(p.domain || p.link_domain).trim();
     const rawDestUrl = toSafePrimitiveString(p.destination_url || p.link).trim();
     const destUrl = rawDestUrl ? (sanitizeDestinationUrl(rawDestUrl) || null) : null;
-    let cleanDomain = normalizeCleanDomain(domainRaw || destUrl || '');
-    if (!cleanDomain && destUrl) {
-      try { cleanDomain = normalizeCleanDomain(new URL(destUrl).hostname); } catch (_) {}
-    }
+    const cleanDomain = resolveExternalCleanDomain([p.domain, p.link_domain, p.clean_domain], destUrl);
+    const domainRaw = cleanDomain || null;
 
     const boardId = toSafePrimitiveString(p.board_id || options.board_id).trim() || null;
     const boardName = decodeHtmlEntities(toSafePrimitiveString(p.board_name || p.boardName)).trim() || null;
@@ -273,7 +301,7 @@ export function prepareBatchIngestionPayload(pins = [], accountUsernameOrOptions
     if (!masterPinDedupMap.has(pid)) {
       const richMeta = buildRichPinMetadataPayload(p);
       const createdAtIso = safeParseIsoTimestamp(p.created_at_pinterest || p.created_at);
-      const canon = extractCanonicalUmpFields(p, richMeta, { pinId: pid, createdAtIso });
+      const canon = extractCanonicalUmpFields(p, richMeta, { pinId: pid, createdAtIso, destUrl, cleanDomain });
       const effExplicitSaves = p.has_explicit_saves !== undefined ? p.has_explicit_saves : (p.is_hydrated === false ? false : undefined);
       const effExplicitRepins = p.has_explicit_repins !== undefined ? p.has_explicit_repins : (p.is_hydrated === false ? false : undefined);
       const saveCount = parseStrictNonNegMetric(p.save_count ?? p.saves, effExplicitSaves);
@@ -295,7 +323,7 @@ export function prepareBatchIngestionPayload(pins = [], accountUsernameOrOptions
         board_name: boardName,
         board_slug: boardSlug,
         title: decodeHtmlEntities(toSafePrimitiveString(p.title)).trim(),
-        domain: cleanDomain || domainRaw || null,
+        domain: cleanDomain || null,
         clean_domain: cleanDomain || null,
         destination_url: destUrl || null,
         image_url: toSafePrimitiveString(p.image_url || p.imageUrl).trim(),
@@ -322,8 +350,8 @@ export function prepareBatchIngestionPayload(pins = [], accountUsernameOrOptions
         gains_15d: parseStrictBigIntMetric(p.gains_15d),
         is_product: Boolean(p.is_product || richMeta.is_product),
         is_video: Boolean(p.is_video || richMeta.is_video),
-        creation_method: toSafePrimitiveString(p.creation_method || richMeta.creation_method).trim() || 'pinterest_platform',
-        image_signature: toSafePrimitiveString(richMeta.image_signature).trim() || null,
+        creation_method: normalizeCanonicalCreationMethod(p.creation_method || richMeta.creation_method, { isHydrated: true }) || 'pinterest_platform',
+        image_signature: extractImageSignature(p, toSafePrimitiveString(p.image_url || p.imageUrl).trim()) || extractImageSignature(richMeta) || null,
         ...canon,
         first_discovered_pillar: pillar,
         was_live_scraped: wasLiveScraped,
@@ -336,13 +364,18 @@ export function prepareBatchIngestionPayload(pins = [], accountUsernameOrOptions
       }, DEDUP_HELPERS);
     }
 
-    mergeSerpPositionRow(serpPositionDedupMap, p, { pid, kwId });
+    const serpWorkspaceId = parsePosInt(p.workspace_id) ?? parsePosInt(options.workspaceId ?? options.workspace_id);
+    if (serpWorkspaceId) {
+      mergeSerpPositionRow(serpPositionDedupMap, p, { pid, kwId, wid: serpWorkspaceId });
+    }
     mergeCompetitorBoardRow(competitorBoardDedupMap, p, { pid, competitorId, boardId });
   }
 
   return {
     rows: Array.from(masterPinDedupMap.values()).sort((a, b) => a.pin_id.localeCompare(b.pin_id)),
-    serpRows: Array.from(serpPositionDedupMap.values()).sort((a, b) => a.keyword_id - b.keyword_id || a.pin_id.localeCompare(b.pin_id)),
+    serpRows: Array.from(serpPositionDedupMap.values()).sort(
+      (a, b) => (a.workspace_id - b.workspace_id) || (a.keyword_id - b.keyword_id) || a.pin_id.localeCompare(b.pin_id)
+    ),
     competitorRows: Array.from(competitorBoardDedupMap.values()).sort((a, b) => a.competitor_id - b.competitor_id || a.pin_id.localeCompare(b.pin_id)),
     filteredCount,
     options
