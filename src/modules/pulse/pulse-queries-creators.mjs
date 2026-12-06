@@ -2,11 +2,13 @@
  * src/modules/pulse/pulse-queries-creators.mjs
  *
  * Extracted creator, winner, and domain-leader SQL queries for the Global 24h Pulse engine
- * (`< 500 LOC`, strictly re-exported by `src/modules/pulse/pulse-queries.mjs`).
+ * (`< 485 LOC`, strictly re-exported by `src/modules/pulse/pulse-queries.mjs`).
  */
 
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { markWireDecoded, sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
+import { sqlFrag, execComposedSql } from '../domains/rollup-workspace-scope.mjs';
+import { buildPulseWorkspaceAnchorSql } from './pulse-queries-kpis.mjs';
 
 export { queryWinnersAndDomains } from './pulse-queries-winners.mjs';
 
@@ -15,80 +17,85 @@ const sanitizePulseDestUrl = (v) => (typeof v === 'string' && v ? (sanitizeDesti
 const sanitizePulseImgUrl = (v) => (typeof v === 'string' && v ? (sanitizeHttpUrl(v, { allowRelative: false }) || '') : '');
 
 /**
- * Query 6: Top 120 Surging Competitor & Creator Pins (competitor_board_pins + universal_master_pins)
+ * Query 6: Top 120 Surging Competitor & Creator Pins (active full_sweep creators + workspace tracked creator pins)
+ * Strictly enforces repin exclusion (`is_repin = FALSE`), active `full_sweep` gate, workspace-anchored velocity,
+ * and positive gain floor so unranked 0-velocity catalog pins never enter the Pulse pool.
  */
 export async function queryViralCreatorPins(sql, folderIdNum, wid = 1, windowParam = '24h') {
   const safeWid = Number(wid) > 0 ? Number(wid) : 1;
-  const win = String(windowParam || '24h').toLowerCase();
-  const windowOrderExpr = win === '5d'
-    ? sql`COALESCE(ump.gains_5d, ump.daily_save_velocity, 0)`
-    : win === '7d'
-      ? sql`COALESCE(ump.gains_7d, ump.daily_save_velocity, 0)`
-      : win === '10d'
-        ? sql`COALESCE(ump.gains_10d, ump.daily_save_velocity, 0)`
-        : (win === '15d' || win === '30d')
-          ? sql`COALESCE(ump.gains_15d, ump.daily_save_velocity, 0)`
-          : sql`COALESCE(ump.daily_save_velocity, 0)`;
+  const anchor = buildPulseWorkspaceAnchorSql(sqlFrag`sc.ws_anchor_ts`);
+  const winGainExpr = anchor.getWindowGainExpr(windowParam);
 
-  const rows = await sql`
-    SELECT * FROM (
-      SELECT DISTINCT ON (ump.pin_id)
-        ump.pin_id,
-        COALESCE(NULLIF(ump.title, ''), '') AS title,
-        LEFT(COALESCE(NULLIF(ump.description, ''), ''), 120) AS description,
-        LEFT(COALESCE(NULLIF(ump.alt_text, ''), ''), 120) AS alt_text,
-        COALESCE(NULLIF(ump.image_url, ''), '') AS image_url,
-        COALESCE(NULLIF(ump.destination_url, ''), '') AS destination_url,
-        COALESCE(NULLIF(ump.domain, ''), '') AS domain,
-        COALESCE(NULLIF(ump.board_name, ''), '') AS board_name,
-        cp.username AS creator_username,
-        ump.save_count,
-        ump.repin_count,
-        ump.is_hydrated,
-        COALESCE(ump.daily_save_velocity, 0) AS daily_save_velocity,
-        COALESCE(ump.delta_saves_24h, 0) AS delta_saves_24h,
-        COALESCE(ump.delta_repins_24h, 0) AS delta_repins_24h,
-        COALESCE(ump.gains_5d, 0) AS gains_5d,
-        COALESCE(ump.gains_7d, 0) AS gains_7d,
-        COALESCE(ump.gains_10d, 0) AS gains_10d,
-        COALESCE(ump.gains_15d, 0) AS gains_15d,
-        ump.created_at_pinterest,
-        COALESCE(NULLIF(ump.visual_annotations, '[]'::jsonb), '[]'::jsonb) AS visual_annotations,
-        ${windowOrderExpr} AS window_sort_gain
-      FROM competitor_board_pins cbp
-      JOIN competitor_profiles cp ON cp.id = cbp.competitor_id
-      JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
-      WHERE COALESCE(NULLIF(ump.image_url, ''), '') <> ''
-        AND (
-          (${folderIdNum}::int IS NULL AND (
-            EXISTS (
-              SELECT 1 FROM folder_competitor_items fci_ws
-              JOIN keyword_folders kf_ws ON kf_ws.id = fci_ws.folder_id
-              WHERE fci_ws.competitor_id = cbp.competitor_id AND kf_ws.workspace_id = ${safeWid}
-            )
-            OR EXISTS (
-              SELECT 1 FROM workspace_watchlist ww_ws
-              WHERE ww_ws.workspace_id = ${safeWid} AND ww_ws.entity_type = 'creator' AND LOWER(ww_ws.entity_key) = LOWER(cp.username)
-            )
-            OR EXISTS (
-              SELECT 1 FROM workspace_creator_tracked_pins wctp_ws
-              WHERE wctp_ws.workspace_id = ${safeWid} AND wctp_ws.competitor_id = cbp.competitor_id
-            )
-          ))
-          OR EXISTS (
-            SELECT 1 FROM folder_competitor_items fci
-            JOIN keyword_folders kf_scope ON kf_scope.id = fci.folder_id
-            WHERE fci.competitor_id = cbp.competitor_id
-              AND fci.folder_id = ${folderIdNum}::int
-              AND kf_scope.workspace_id = ${safeWid}
-          )
-        )
-        AND (ump.daily_save_velocity > 0 OR COALESCE(ump.delta_saves_24h, 0) > 0 OR COALESCE(ump.delta_repins_24h, 0) > 0 OR COALESCE(ump.save_count, 0) >= 50)
-      ORDER BY ump.pin_id, ${windowOrderExpr} DESC NULLS LAST, ump.save_count DESC NULLS LAST
-    ) deduped
-    ORDER BY deduped.window_sort_gain DESC NULLS LAST, deduped.save_count DESC NULLS LAST
+  const q = sqlFrag`
+    WITH scoped_creator_pins AS (
+      SELECT pin_id, MIN(competitor_id) AS competitor_id, MIN(entry_ts) AS ws_anchor_ts
+      FROM (
+        SELECT cbp.pin_id, cbp.competitor_id, COALESCE(ww_fs.created_at, cbp.discovered_at) AS entry_ts
+        FROM workspace_watchlist ww_fs
+        JOIN competitor_profiles cp ON LOWER(cp.username) = LOWER(ww_fs.entity_key)
+        JOIN competitor_board_pins cbp ON cbp.competitor_id = cp.id
+        WHERE ${folderIdNum}::int IS NULL
+          AND ww_fs.workspace_id = ${safeWid}
+          AND ww_fs.entity_type = 'creator'
+          AND ww_fs.sweep_mode = 'full_sweep'
+          AND ww_fs.is_paused = FALSE
+        UNION ALL
+        SELECT cbp.pin_id, cbp.competitor_id, COALESCE(ww_fs.created_at, fci.added_at, cbp.discovered_at) AS entry_ts
+        FROM folder_competitor_items fci
+        JOIN keyword_folders kf_scope ON kf_scope.id = fci.folder_id AND kf_scope.workspace_id = ${safeWid}
+        JOIN competitor_profiles cp ON cp.id = fci.competitor_id
+        JOIN workspace_watchlist ww_fs
+          ON ww_fs.workspace_id = ${safeWid}
+         AND ww_fs.entity_type = 'creator'
+         AND ww_fs.sweep_mode = 'full_sweep'
+         AND ww_fs.is_paused = FALSE
+         AND LOWER(ww_fs.entity_key) = LOWER(cp.username)
+        JOIN competitor_board_pins cbp ON cbp.competitor_id = fci.competitor_id
+        WHERE fci.workspace_id = ${safeWid}
+          AND fci.is_active = TRUE
+          AND (${folderIdNum}::int IS NULL OR fci.folder_id = ${folderIdNum}::int)
+        UNION ALL
+        SELECT wctp.pin_id, wctp.competitor_id, wctp.enrolled_at AS entry_ts
+        FROM workspace_creator_tracked_pins wctp
+        WHERE ${folderIdNum}::int IS NULL
+          AND wctp.workspace_id = ${safeWid}
+          AND wctp.is_active = TRUE
+      ) raw_cp
+      GROUP BY pin_id
+    )
+    SELECT
+      ump.pin_id,
+      COALESCE(NULLIF(ump.title, ''), '') AS title,
+      LEFT(COALESCE(NULLIF(ump.description, ''), ''), 120) AS description,
+      LEFT(COALESCE(NULLIF(ump.alt_text, ''), ''), 120) AS alt_text,
+      COALESCE(NULLIF(ump.image_url, ''), '') AS image_url,
+      COALESCE(NULLIF(ump.destination_url, ''), '') AS destination_url,
+      COALESCE(NULLIF(ump.domain, ''), '') AS domain,
+      ump.clean_domain,
+      COALESCE(ump.is_linkless, FALSE) AS is_linkless,
+      COALESCE(ump.is_repin, FALSE) AS is_repin,
+      COALESCE(NULLIF(ump.board_name, ''), '') AS board_name,
+      COALESCE(cp.username, ump.creator_username, '') AS creator_username,
+      ump.save_count,
+      ump.repin_count,
+      ump.is_hydrated,
+      ${anchor.selectColumnsSql},
+      ump.created_at_pinterest,
+      COALESCE(NULLIF(ump.visual_annotations, '[]'::jsonb), '[]'::jsonb) AS visual_annotations,
+      ${winGainExpr} AS window_sort_gain
+    FROM scoped_creator_pins sc
+    JOIN universal_master_pins ump ON ump.pin_id = sc.pin_id
+    LEFT JOIN competitor_profiles cp ON cp.id = sc.competitor_id
+    ${anchor.joinLateralSql}
+    WHERE COALESCE(ump.is_repin, FALSE) = FALSE
+      AND ump.is_hydrated = TRUE
+      AND COALESCE(NULLIF(ump.image_url, ''), '') <> ''
+      AND (${winGainExpr} > 0 OR ${anchor.deltaRepins24hExpr} > 0)
+    ORDER BY ${winGainExpr} DESC NULLS LAST, ump.save_count DESC NULLS LAST
     LIMIT 120;
   `;
+
+  const rows = await execComposedSql(sql, q.strings, ...q.values);
   return (Array.isArray(rows) ? rows : []).map((r) => markWireDecoded({
     ...r,
     title: decodePulseText(r.title),
@@ -101,20 +108,27 @@ export async function queryViralCreatorPins(sql, folderIdNum, wid = 1, windowPar
 }
 
 /**
- * Query 4: Breakout Creators with Historical Delta Fallbacks and Top 3 Driver Pins
+ * Query 4: Breakout Creators with Historical Delta Fallbacks and Top 3 Workspace-Owned Driver Pins
+ * Strictly enforces:
+ * - Active unpaused `full_sweep` watchlist enrollment in `safeWid` for board/catalog driver pins
+ *   (or active `workspace_creator_tracked_pins` when workspace-wide) — NEVER joining global
+ *   `universal_master_pins` by bare `creator_username`
+ * - Workspace-anchored velocity/deltas via `buildPulseWorkspaceAnchorSql` (`0` Day-1 bleed)
+ * - Explicit UTC date arithmetic (`(NOW() AT TIME ZONE 'UTC')::date`)
  */
 export async function queryBreakoutCreators(sql, folderIdNum, wid = 1) {
   const safeWid = Number(wid) > 0 ? Number(wid) : 1;
-  const rows = await sql`
+  const driverAnchor = buildPulseWorkspaceAnchorSql(sqlFrag`sdp.ws_anchor_ts`);
+  const q = sqlFrag`
     WITH snap_prev1d AS (
       SELECT competitor_id, monthly_reach AS prev_reach_1d, profile_views AS prev_views_1d
       FROM competitor_history_snapshots
-      WHERE recorded_date = CURRENT_DATE - 1
+      WHERE recorded_date = (NOW() AT TIME ZONE 'UTC')::date - 1
     ),
     snap_prev7d AS (
       SELECT competitor_id, monthly_reach AS prev_reach_7d, profile_views AS prev_views_7d
       FROM competitor_history_snapshots
-      WHERE recorded_date = CURRENT_DATE - 7
+      WHERE recorded_date = (NOW() AT TIME ZONE 'UTC')::date - 7
     ),
     active_creators AS (
       SELECT
@@ -197,51 +211,70 @@ export async function queryBreakoutCreators(sql, folderIdNum, wid = 1) {
         monthly_reach DESC
       LIMIT 60
     ),
-    candidate_creator_pins AS (
-      SELECT
-        cbp.competitor_id,
-        ump.pin_id,
-        COALESCE(NULLIF(ump.title, ''), '') AS title,
-        COALESCE(NULLIF(ump.image_url, ''), '') AS image_url,
-        COALESCE(NULLIF(ump.board_name, ''), '') AS board_name,
-        COALESCE(NULLIF(ump.domain, ''), '') AS link_domain,
-        COALESCE(NULLIF(ump.destination_url, ''), '') AS destination_url,
-        ump.save_count,
-        ump.repin_count,
-        COALESCE(ump.delta_saves_24h, ump.daily_save_velocity, 0)::numeric AS delta_saves_24h,
-        COALESCE(ump.daily_save_velocity, 0)::numeric AS daily_save_velocity,
-        ump.created_at_pinterest
-      FROM competitor_board_pins cbp
-      JOIN top_creators tc ON tc.id = cbp.competitor_id
-      JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
-      WHERE COALESCE(NULLIF(ump.image_url, ''), '') <> ''
+    scoped_driver_pins AS (
+      SELECT competitor_id, pin_id, MIN(entry_ts) AS ws_anchor_ts
+      FROM (
+        SELECT tc.id AS competitor_id, cbp.pin_id, COALESCE(ww_fs.created_at, cbp.discovered_at) AS entry_ts
+        FROM top_creators tc
+        JOIN workspace_watchlist ww_fs
+          ON ww_fs.workspace_id = ${safeWid}
+         AND ww_fs.entity_type = 'creator'
+         AND ww_fs.sweep_mode = 'full_sweep'
+         AND ww_fs.is_paused = FALSE
+         AND LOWER(ww_fs.entity_key) = LOWER(tc.username)
+        JOIN competitor_board_pins cbp ON cbp.competitor_id = tc.id
+        WHERE ${folderIdNum}::int IS NULL
 
-      UNION ALL
+        UNION ALL
 
-      SELECT
-        tc.id AS competitor_id,
-        ump.pin_id,
-        COALESCE(NULLIF(ump.title, ''), '') AS title,
-        COALESCE(NULLIF(ump.image_url, ''), '') AS image_url,
-        COALESCE(NULLIF(ump.board_name, ''), '') AS board_name,
-        COALESCE(NULLIF(ump.domain, ''), '') AS link_domain,
-        COALESCE(NULLIF(ump.destination_url, ''), '') AS destination_url,
-        ump.save_count,
-        ump.repin_count,
-        COALESCE(ump.delta_saves_24h, ump.daily_save_velocity, 0)::numeric AS delta_saves_24h,
-        COALESCE(ump.daily_save_velocity, 0)::numeric AS daily_save_velocity,
-        ump.created_at_pinterest
-      FROM universal_master_pins ump
-      JOIN top_creators tc ON LOWER(TRIM(REPLACE(COALESCE(tc.username, ''), '@', ''))) = LOWER(TRIM(REPLACE(COALESCE(ump.creator_username, ''), '@', '')))
-      WHERE COALESCE(NULLIF(ump.image_url, ''), '') <> ''
+        SELECT tc.id AS competitor_id, cbp.pin_id, COALESCE(ww_fs.created_at, fci.added_at, cbp.discovered_at) AS entry_ts
+        FROM top_creators tc
+        JOIN folder_competitor_items fci
+          ON fci.competitor_id = tc.id
+         AND fci.workspace_id = ${safeWid}
+         AND fci.is_active = TRUE
+         AND (${folderIdNum}::int IS NULL OR fci.folder_id = ${folderIdNum}::int)
+        JOIN keyword_folders kf_scope
+          ON kf_scope.id = fci.folder_id
+         AND kf_scope.workspace_id = ${safeWid}
+        JOIN workspace_watchlist ww_fs
+          ON ww_fs.workspace_id = ${safeWid}
+         AND ww_fs.entity_type = 'creator'
+         AND ww_fs.sweep_mode = 'full_sweep'
+         AND ww_fs.is_paused = FALSE
+         AND LOWER(ww_fs.entity_key) = LOWER(tc.username)
+        JOIN competitor_board_pins cbp ON cbp.competitor_id = tc.id
+
+        UNION ALL
+
+        SELECT wctp.competitor_id, wctp.pin_id, wctp.enrolled_at AS entry_ts
+        FROM workspace_creator_tracked_pins wctp
+        JOIN top_creators tc ON tc.id = wctp.competitor_id
+        WHERE ${folderIdNum}::int IS NULL
+          AND wctp.workspace_id = ${safeWid}
+          AND wctp.is_active = TRUE
+      ) raw_dp
+      GROUP BY competitor_id, pin_id
     ),
     deduped_creator_pins AS (
-      SELECT DISTINCT ON (ccp.competitor_id, ccp.pin_id)
-        ccp.competitor_id, ccp.pin_id, ccp.title, ccp.image_url, ccp.board_name,
-        ccp.link_domain, ccp.destination_url, ccp.save_count, ccp.repin_count,
-        ccp.delta_saves_24h, ccp.daily_save_velocity, ccp.created_at_pinterest
-      FROM candidate_creator_pins ccp
-      ORDER BY ccp.competitor_id, ccp.pin_id, GREATEST(ccp.delta_saves_24h, ccp.daily_save_velocity) DESC, ccp.save_count DESC
+      SELECT
+        sdp.competitor_id,
+        ump.pin_id,
+        COALESCE(NULLIF(ump.title, ''), '') AS title,
+        COALESCE(NULLIF(ump.image_url, ''), '') AS image_url,
+        COALESCE(NULLIF(ump.board_name, ''), '') AS board_name,
+        COALESCE(NULLIF(ump.domain, ''), '') AS link_domain,
+        COALESCE(NULLIF(ump.destination_url, ''), '') AS destination_url,
+        ump.save_count,
+        ump.repin_count,
+        ${driverAnchor.deltaSaves24hExpr}::numeric AS delta_saves_24h,
+        ${driverAnchor.velocityExpr}::numeric AS daily_save_velocity,
+        ump.created_at_pinterest
+      FROM scoped_driver_pins sdp
+      JOIN universal_master_pins ump ON ump.pin_id = sdp.pin_id
+      ${driverAnchor.joinLateralSql}
+      WHERE COALESCE(ump.is_repin, FALSE) = FALSE
+        AND COALESCE(NULLIF(ump.image_url, ''), '') <> ''
     ),
     ranked_pins AS (
       SELECT
@@ -292,6 +325,7 @@ export async function queryBreakoutCreators(sql, folderIdNum, wid = 1) {
       GREATEST(tc.effective_delta_reach_24h, tc.effective_delta_views_24h) DESC,
       tc.monthly_reach DESC;
   `;
+  const rows = await execComposedSql(sql, q.strings, ...q.values);
   return (Array.isArray(rows) ? rows : []).map((r) => markWireDecoded({
     ...r,
     display_name: decodePulseText(r.display_name),

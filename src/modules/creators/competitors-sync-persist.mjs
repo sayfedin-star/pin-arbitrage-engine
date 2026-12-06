@@ -52,7 +52,7 @@ export async function persistCompetitorSyncArtifacts(sql, {
       ${Number(updated.follower_count || followers || 0)},
       ${Number(updated.total_pins || totalPins || 0)},
       ${Number(updated.total_boards || totalBoards || 0)},
-      CURRENT_DATE,
+      (NOW() AT TIME ZONE 'UTC')::date,
       ${jsonbParam(sql, pinAgg)}
     )
     ON CONFLICT (competitor_id, recorded_date) DO UPDATE SET

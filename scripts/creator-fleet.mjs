@@ -116,7 +116,7 @@ export async function runCreatorFleetDispatch({
   console.log(`[Config] Target Account:    "${rawTargetAccount ? (isSweepAll ? rawTargetAccount : redactCreator(cleanTargetAccount, { env })) : '<ALL ACTIVE CREATORS>'}"`);
   console.log(`[Config] Workspace Scope:   "${workspaceId ?? 'all'}"`);
   console.log(`[Config] Crawl Mode:        "${rawCrawlMode || (isSweepAll ? 'refresh' : 'sharded_boards')}"`);
-  console.log(`[Config] Max Pages Cap:     "${validatedMaxPages ?? (isSweepAll ? '3' : '1000')}"`);
+  console.log(`[Config] Max Pages Cap:     "${rawCrawlMode === 'pulse_only' ? '1' : (validatedMaxPages ?? (isSweepAll ? '3' : '1000'))}"`);
   console.log(`[Config] Personal Only:     ${personalBoardsOnly}`);
   console.log(`[Config] Target Boards:     "${targetBoards ? (ciRedact ? '[redacted]' : targetBoards) : '<ALL BOARDS>'}"`);
 
@@ -172,22 +172,28 @@ export async function runCreatorFleetDispatch({
       `and ${counts.activeTrackedPinsCount} active tracked creator pin(s).`
     );
 
-    if (activeProfiles.length === 0 && counts.activeTrackedPinsCount === 0) {
+    const crawlMode = rawCrawlMode || 'refresh';
+    const isPulseOnlyDispatch = crawlMode === 'pulse_only';
+
+    if (activeProfiles.length === 0 && (isPulseOnlyDispatch || counts.activeTrackedPinsCount === 0)) {
       console.log('[!] Warning: Zero active creator profiles and zero tracked creator pins found. Emitting empty matrix.');
       matrixTasks = [];
       summaryDetails = {
-        mode: 'Scheduled Creator Sweep (0 Active Accounts)',
+        mode: isPulseOnlyDispatch
+          ? 'Scheduled Pulse-Only Creator Sweep (0 Active Accounts)'
+          : 'Scheduled Creator Sweep (0 Active Accounts)',
         accountsCount: 0,
-        activeTrackedPinsCount: 0,
+        activeTrackedPinsCount: isPulseOnlyDispatch ? 0 : counts.activeTrackedPinsCount,
         activeWatchlistCreators: counts.activeWatchlistCreators,
-        fullSweepDueCreators: counts.fullSweepDueCreators,
+        fullSweepDueCreators: isPulseOnlyDispatch ? 0 : counts.fullSweepDueCreators,
         runnersAssigned: 0
       };
     } else {
-      const maxPages = validatedMaxPages ?? 3;
-      const crawlMode = rawCrawlMode || 'refresh';
+      const maxPages = isPulseOnlyDispatch ? 1 : (validatedMaxPages ?? 3);
       const sweepWorkUnits = Math.max(1, activeProfiles.length, Math.ceil(counts.activeTrackedPinsCount / 50));
-      const WORKER_COUNT = resolveDynamicFleetWorkerCount({ workUnits: sweepWorkUnits, env });
+      const WORKER_COUNT = isPulseOnlyDispatch
+        ? 1
+        : resolveDynamicFleetWorkerCount({ workUnits: sweepWorkUnits, env });
 
       matrixTasks = Array.from({ length: WORKER_COUNT }, (_, w) => {
         const chunk = activeProfiles.filter((_, idx) => idx % WORKER_COUNT === w);
@@ -203,8 +209,8 @@ export async function runCreatorFleetDispatch({
           account_ids: chunk.map((p) => p.id).join(','),
           all_account_ids: '',
           accounts_count: chunk.length,
-          tracked_pins_total: counts.activeTrackedPinsCount,
-          full_sweep_due_creators: counts.fullSweepDueCreators,
+          tracked_pins_total: isPulseOnlyDispatch ? 0 : counts.activeTrackedPinsCount,
+          full_sweep_due_creators: isPulseOnlyDispatch ? 0 : counts.fullSweepDueCreators,
           worker_index: w,
           worker_slot: w + 1,
           worker_total: WORKER_COUNT,
@@ -218,12 +224,14 @@ export async function runCreatorFleetDispatch({
       });
 
       summaryDetails = {
-        mode: `Global Phased Creator Swarm (${WORKER_COUNT} Worker${WORKER_COUNT === 1 ? '' : 's'})`,
+        mode: isPulseOnlyDispatch
+          ? 'Global Pulse-Only Creator Sweep (1 Worker)'
+          : `Global Phased Creator Swarm (${WORKER_COUNT} Worker${WORKER_COUNT === 1 ? '' : 's'})`,
         accountsCount: activeProfiles.length,
         accountIds: activeProfiles.map((p) => p.id),
-        activeTrackedPinsCount: counts.activeTrackedPinsCount,
+        activeTrackedPinsCount: isPulseOnlyDispatch ? 0 : counts.activeTrackedPinsCount,
         activeWatchlistCreators: counts.activeWatchlistCreators,
-        fullSweepDueCreators: counts.fullSweepDueCreators,
+        fullSweepDueCreators: isPulseOnlyDispatch ? 0 : counts.fullSweepDueCreators,
         runnersAssigned: matrixTasks.length
       };
     }
@@ -240,12 +248,15 @@ export async function runCreatorFleetDispatch({
     }
 
     console.log(`  [+] Creator Profile Confirmed: ${redactCreator(accRow.username, { id: accRow.id, env })}`);
-    const maxPages = validatedMaxPages ?? 1000;
     const crawlMode = rawCrawlMode || 'sharded_boards';
+    const isPulseOnlyDispatch = crawlMode === 'pulse_only';
+    const maxPages = isPulseOnlyDispatch ? 1 : (validatedMaxPages ?? 1000);
     const estimatedPinUnits = Number(accRow.total_pins) > 0
       ? Math.ceil(Number(accRow.total_pins) / 100)
       : (crawlMode === 'refresh' ? 2 : 4);
-    const WORKER_COUNT = resolveDynamicFleetWorkerCount({ workUnits: Math.max(1, estimatedPinUnits), env });
+    const WORKER_COUNT = isPulseOnlyDispatch
+      ? 1
+      : resolveDynamicFleetWorkerCount({ workUnits: Math.max(1, estimatedPinUnits), env });
 
     matrixTasks = Array.from({ length: WORKER_COUNT }, (_, idx) => {
       const displayLabel = formatOpaqueShardLabel({

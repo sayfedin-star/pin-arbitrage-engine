@@ -281,6 +281,9 @@ export function mergePinIntoMap(pinMap, row, sourceTag, keywordFoldersMap = null
       pin_id: pid,
       title: cleanTitle,
       domain: row.domain || '',
+      clean_domain: row.clean_domain != null && String(row.clean_domain).trim() ? String(row.clean_domain).trim().toLowerCase() : null,
+      is_linkless: typeof row.is_linkless === 'boolean' ? row.is_linkless : null,
+      is_repin: row.is_repin === true,
       destination_url: cleanDestUrl,
       image_url: cleanImgUrl,
       creator_username: row.creator_username || row.account_username || '',
@@ -306,8 +309,22 @@ export function mergePinIntoMap(pinMap, row, sourceTag, keywordFoldersMap = null
       folderList: [],
       sources: [sourceTag],
       db_is_hydrated: rowHydrated,
-      best_rank: safeNullableNum(row.rank_position) ?? safeNullableNum(row.guest_rank_position) ?? safeNullableNum(row.last_known_rank) ?? safeNullableNum(row.last_known_guest_rank),
-      best_prev_rank: safeNullableNum(row.prev_rank_position) ?? safeNullableNum(row.prev_guest_rank_position)
+      best_rank: (() => {
+        const candidates = [
+          safeNullableNum(row.rank_position),
+          safeNullableNum(row.guest_rank_position),
+          safeNullableNum(row.last_known_rank),
+          safeNullableNum(row.last_known_guest_rank)
+        ].filter((v) => v != null && v > 0);
+        return candidates.length > 0 ? Math.min(...candidates) : null;
+      })(),
+      best_prev_rank: (() => {
+        const candidates = [
+          safeNullableNum(row.prev_rank_position),
+          safeNullableNum(row.prev_guest_rank_position)
+        ].filter((v) => v != null && v > 0);
+        return candidates.length > 0 ? Math.min(...candidates) : null;
+      })()
     });
     pinMap.set(pid, p);
   } else {
@@ -342,6 +359,13 @@ export function mergePinIntoMap(pinMap, row, sourceTag, keywordFoldersMap = null
 
     if (!p.image_url && cleanImgUrl) p.image_url = cleanImgUrl;
     if (!p.domain && row.domain) p.domain = row.domain;
+    if (!p.clean_domain && row.clean_domain && String(row.clean_domain).trim()) {
+      p.clean_domain = String(row.clean_domain).trim().toLowerCase();
+    }
+    if (p.is_linkless === null && typeof row.is_linkless === 'boolean') {
+      p.is_linkless = row.is_linkless;
+    }
+    if (row.is_repin === true) p.is_repin = true;
     if (!p.destination_url && cleanDestUrl) p.destination_url = cleanDestUrl;
     if (!p.creator_username && row.creator_username) p.creator_username = row.creator_username;
     if (!p.board_name && cleanBoardName) p.board_name = cleanBoardName;

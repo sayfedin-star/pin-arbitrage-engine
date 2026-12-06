@@ -1,0 +1,303 @@
+/**
+ * src/modules/creators/boards-pins-hydrate.mjs
+ *
+ * Layer 3 helper extracted from `boards-pins-sync.mjs` (`< 485 LOC` discipline):
+ * - Rate-limit / 403 classifier (`isRateLimitOrForbidden`)
+ * - Placeholder title detector (`isPlaceholderBoardPinTitle`)
+ * - Zero-cookie 50-pin `Pidgets` batch hydration (`hydrateDiscoveredBoardPins`)
+ *   so newly discovered board pins never sit unhydrated with `NULL` saves and
+ *   `"Pin <id>"` placeholder titles (`F-22`/`F-31`).
+ */
+
+import { chunkArray } from '../../utils.mjs';
+import { fetchPinsBatchFromPidgets } from '../../core/pinterest/index.mjs';
+import { redactSecrets, tripPinterestCircuitBreaker } from '../../http/security-and-response.mjs';
+import { qualifyPin } from '../../domain/normalizers.mjs';
+
+const PIDGETS_HYDRATE_BATCH_SIZE = 50;
+
+export function isRateLimitOrForbidden(status, errorMsg = '') {
+  const numericStatus = Number(status || 0);
+  if (numericStatus === 429 || numericStatus === 403) return true;
+  return /\b(429|403)\b|rate\s*limit|access\s*denied/i.test(String(errorMsg || ''));
+}
+
+function isPlaceholderBoardPinTitle(title, pinId = '') {
+  const clean = String(title || '').trim();
+  if (!clean) return true;
+  if (/^pin\s*#?\s*\d{6,}$/i.test(clean)) return true;
+  if (pinId && clean.toLowerCase() === `pin ${String(pinId).trim().toLowerCase()}`) return true;
+  return false;
+}
+
+function pinNeedsPidgetsHydration(pin) {
+  if (!pin || typeof pin !== 'object') return false;
+  const pid = String(pin.pin_id || pin.id || '').trim();
+  if (!/^\d{10,30}$/.test(pid)) return false;
+  const rawSaves = pin.save_count ?? pin.saves;
+  const hasNumericSaves = rawSaves !== null && rawSaves !== undefined && rawSaves !== '' && Number.isFinite(Number(rawSaves));
+  if (!hasNumericSaves) return true;
+  if (pin.is_hydrated === false) return true;
+  if (isPlaceholderBoardPinTitle(pin.title, pid)) return true;
+  return false;
+}
+
+/**
+ * Hydrates newly discovered board pins via zero-cookie 50-pin `Pidgets` batches
+ * and persists them via `upsertCompetitorPinsFn`, returning the hydrated pins array.
+ */
+export async function hydrateAndPersistBoardPins(
+  sql,
+  numericId,
+  pins = [],
+  {
+    resolvedBoardId,
+    cleanUsername,
+    signal = null,
+    runHttp = (fn) => fn(),
+    fetchPinsBatchFromPidgetsFn = fetchPinsBatchFromPidgets,
+    upsertCompetitorPinsFn
+  } = {}
+) {
+  const hydratedPins = await hydrateDiscoveredBoardPins(pins, {
+    signal,
+    runHttp,
+    fetchPinsBatchFromPidgetsFn
+  });
+  if (hydratedPins.length > 0 && numericId && typeof upsertCompetitorPinsFn === 'function') {
+    await upsertCompetitorPinsFn(sql, numericId, hydratedPins, {
+      competitor_id: numericId,
+      board_id: resolvedBoardId,
+      creator_username: cleanUsername,
+      account_username: cleanUsername
+    });
+  }
+  return hydratedPins;
+}
+
+/**
+ * Hydrates newly discovered board pins via zero-cookie 50-pin `Pidgets` batches
+ * before `upsertCompetitorPins`, populating authentic saves, repins, titles,
+ * destination URLs, domains, and `is_hydrated: true`.
+ */
+async function hydrateDiscoveredBoardPins(
+  pins = [],
+  {
+    signal = null,
+    runHttp = (fn) => fn(),
+    fetchPinsBatchFromPidgetsFn = fetchPinsBatchFromPidgets
+  } = {}
+) {
+  if (!Array.isArray(pins) || pins.length === 0 || signal?.aborted) {
+    return Array.isArray(pins) ? pins : [];
+  }
+  if (typeof fetchPinsBatchFromPidgetsFn !== 'function') return pins;
+
+  const idsToHydrate = Array.from(new Set(
+    pins
+      .filter(pinNeedsPidgetsHydration)
+      .map((p) => String(p.pin_id || p.id || '').trim())
+      .filter((pid) => /^\d{10,30}$/.test(pid))
+  ));
+  if (idsToHydrate.length === 0) return pins;
+
+  const hydratedMap = new Map();
+  for (const batchIds of chunkArray(idsToHydrate, PIDGETS_HYDRATE_BATCH_SIZE)) {
+    if (signal?.aborted) break;
+    try {
+      const resMap = await runHttp(() => Promise.resolve(
+        fetchPinsBatchFromPidgetsFn(batchIds, signal ? { signal } : {})
+      ));
+      if (resMap instanceof Map) {
+        for (const [k, v] of resMap.entries()) {
+          if (v && !v.is_missing && !v.is_transient_error) {
+            hydratedMap.set(String(k), v);
+          }
+        }
+      }
+    } catch (_) {
+      // Best-effort hydration: persist discovered pins even if a Pidgets batch fails transiently
+    }
+  }
+
+  if (hydratedMap.size === 0) return pins;
+
+  return pins.map((pin) => {
+    const pid = String(pin?.pin_id || pin?.id || '').trim();
+    const live = hydratedMap.get(pid);
+    if (!live) return pin;
+
+    const liveSaves = live.save_count ?? live.saves;
+    const hasLiveSaves = liveSaves !== null && liveSaves !== undefined && Number.isFinite(Number(liveSaves)) && Number(liveSaves) >= 0;
+    const liveRepins = live.repin_count ?? live.repins;
+    const hasLiveRepins = liveRepins !== null && liveRepins !== undefined && Number.isFinite(Number(liveRepins)) && Number(liveRepins) >= 0;
+    const resolvedTitle = isPlaceholderBoardPinTitle(pin.title, pid)
+      ? (live.title || live.description || pin.title || '')
+      : pin.title;
+
+    return {
+      ...pin,
+      title: resolvedTitle,
+      description: pin.description || live.description || '',
+      destination_url: pin.destination_url || live.destination_url || live.link || '',
+      domain: pin.domain || live.domain || '',
+      image_url: pin.image_url || live.image_url || '',
+      image_signature: pin.image_signature || live.image_signature || null,
+      creator_username: pin.creator_username || live.creator_username || '',
+      created_at_pinterest: pin.created_at_pinterest || live.created_at_pinterest || null,
+      ...(hasLiveSaves ? { save_count: Number(liveSaves), saves: Number(liveSaves), has_explicit_saves: true } : {}),
+      ...(hasLiveRepins ? { repin_count: Number(liveRepins), repins: Number(liveRepins), has_explicit_repins: true } : {}),
+      ...(live.comment_count != null && pin.comment_count == null ? { comment_count: Number(live.comment_count) } : {}),
+      is_hydrated: Boolean(pin.is_hydrated || hasLiveSaves || live.is_hydrated),
+      was_live_scraped: true
+    };
+  });
+}
+
+/**
+ * Stage 1 board pin harvester: Zero-cookie `Pidgets` board pins + RSS `<pubDate>` +
+ * Board Sections `Pidgets` fan-out.
+ *
+ * Strictly scopes `runHttp` permits around leaf HTTP fetches only — never wraps
+ * `hydrateAndPersistBoardPins` inside an outer `runHttp` callback (prevents
+ * reentrant non-reentrant `Semaphore` deadlocks when sections >= semaphore limit).
+ */
+export async function syncBoardPidgetsAndSectionsStage(
+  sql,
+  {
+    numericId,
+    cleanUsername,
+    board,
+    boardId,
+    resolvedBoardId,
+    boardName,
+    boardSlug,
+    env = null,
+    signal = null,
+    runHttp = (fn) => fn(),
+    fetchBoardPinsPidgetsFn,
+    fetchBoardRssPubDatesFn,
+    fetchBoardSectionsFn,
+    fetchSectionPinsPidgetsFn,
+    fetchPinsBatchFromPidgetsFn,
+    upsertCompetitorPinsFn
+  }
+) {
+  let totalFetched = 0;
+  let allQualifiedCount = 0;
+  let rateLimited = false;
+  let stoppedReason = null;
+  let truncatedByBudget = false;
+  let pubDatesMap = new Map();
+
+  const [pidgetsRes, rssRes] = await Promise.all([
+    runHttp(() => Promise.resolve(fetchBoardPinsPidgetsFn(cleanUsername, boardSlug, { signal }))).catch(() => ({ ok: false, pins: [] })),
+    runHttp(() => Promise.resolve(fetchBoardRssPubDatesFn(cleanUsername, boardSlug, { signal }))).catch(() => ({ ok: false, pubDatesByPinId: new Map() }))
+  ]);
+
+  if (isRateLimitOrForbidden(rssRes?.status, rssRes?.error) || isRateLimitOrForbidden(pidgetsRes?.status, pidgetsRes?.error)) {
+    const rssRateLimited = isRateLimitOrForbidden(rssRes?.status, rssRes?.error);
+    const rlRes = rssRateLimited ? rssRes : pidgetsRes;
+    const rlHost = rssRateLimited ? 'www' : 'pidgets';
+    const safeErr = redactSecrets(rlRes?.error || `HTTP ${rlRes?.status || 429} in board Pidgets/RSS`);
+    await tripPinterestCircuitBreaker(env, `HTTP ${rlRes?.status || '429/403'} in board Pidgets/RSS (@${cleanUsername}): ${safeErr}`, 900, rlHost).catch(() => {});
+    return {
+      earlyReturn: {
+        ok: false, board_id: resolvedBoardId, board_name: boardName,
+        pages_crawled: 0, total_fetched: totalFetched, crawled: totalFetched,
+        qualified: allQualifiedCount, inserted: allQualifiedCount,
+        error: safeErr, status: rlRes?.status || 429, rate_limited: true,
+        stopped_reason: 'rate_limited', truncated_by_budget: true, board_stats: null
+      }
+    };
+  }
+  if (rssRes?.pubDatesByPinId instanceof Map) pubDatesMap = rssRes.pubDatesByPinId;
+
+  const pidgetsPins = Array.isArray(pidgetsRes?.pins) ? pidgetsRes.pins : [];
+  const enrichedPidgetsPins = pidgetsPins.map((p, idx) => {
+    const pid = String(p?.pin_id || p?.id || '').trim();
+    return {
+      ...p,
+      competitor_id: numericId,
+      board_id: p.board_id || resolvedBoardId,
+      board_name: boardName,
+      created_at_pinterest: p.created_at_pinterest || pubDatesMap.get(pid) || null,
+      rank_position: p.rank_position ?? (idx + 1)
+    };
+  });
+
+  if (enrichedPidgetsPins.length > 0 && numericId) {
+    const hydratedPidgetsPins = await hydrateAndPersistBoardPins(sql, numericId, enrichedPidgetsPins, {
+      resolvedBoardId, cleanUsername, signal, runHttp, fetchPinsBatchFromPidgetsFn, upsertCompetitorPinsFn
+    });
+    totalFetched += hydratedPidgetsPins.length;
+    for (const p of hydratedPidgetsPins) {
+      const qRes = qualifyPin(p);
+      if (typeof qRes === 'boolean' ? qRes : Boolean(qRes?.qualified)) allQualifiedCount++;
+    }
+  }
+
+  const sectionCount = Number(board?.section_count ?? board?.metadata?.section_count ?? 0);
+  if (sectionCount > 0 && boardId && !boardId.startsWith('cb-') && !signal?.aborted) {
+    try {
+      const secRes = await runHttp(() => fetchBoardSectionsFn(boardId, cleanUsername, boardSlug, { signal }));
+      if (isRateLimitOrForbidden(secRes?.status, secRes?.error)) {
+        const safeErr = redactSecrets(secRes?.error || `HTTP ${secRes?.status || 429} in BoardSectionsResource`);
+        await tripPinterestCircuitBreaker(env, `HTTP ${secRes?.status || '429/403'} in BoardSectionsResource (@${cleanUsername}): ${safeErr}`, 900).catch(() => {});
+        return {
+          earlyReturn: {
+            ok: totalFetched > 0, board_id: resolvedBoardId, board_name: boardName,
+            pages_crawled: 0, total_fetched: totalFetched, crawled: totalFetched,
+            qualified: allQualifiedCount, inserted: allQualifiedCount,
+            error: safeErr, status: secRes?.status || 429, rate_limited: true,
+            stopped_reason: 'rate_limited', truncated_by_budget: true, board_stats: null
+          }
+        };
+      }
+      const sections = Array.isArray(secRes?.sections) ? secRes.sections : [];
+      await Promise.all(sections.map(async (sec) => {
+        const secId = String(sec?.id || sec?.section_id || '').trim();
+        if (!secId || signal?.aborted || rateLimited) return;
+        const spRes = await runHttp(() => Promise.resolve(
+          fetchSectionPinsPidgetsFn(secId, { signal })
+        )).catch(() => ({ ok: false, pins: [] }));
+        if (isRateLimitOrForbidden(spRes?.status, spRes?.error)) {
+          rateLimited = true;
+          stoppedReason = 'rate_limited';
+          truncatedByBudget = true;
+          return;
+        }
+        const secPins = (Array.isArray(spRes?.pins) ? spRes.pins : []).map((p) => {
+          const pid = String(p?.pin_id || p?.id || '').trim();
+          return {
+            ...p,
+            competitor_id: numericId,
+            board_id: p.board_id || resolvedBoardId,
+            board_name: boardName,
+            created_at_pinterest: p.created_at_pinterest || pubDatesMap.get(pid) || null
+          };
+        });
+        if (secPins.length > 0 && numericId) {
+          const hydratedSecPins = await hydrateAndPersistBoardPins(sql, numericId, secPins, {
+            resolvedBoardId, cleanUsername, signal, runHttp, fetchPinsBatchFromPidgetsFn, upsertCompetitorPinsFn
+          });
+          totalFetched += hydratedSecPins.length;
+          for (const p of hydratedSecPins) {
+            const qRes = qualifyPin(p);
+            if (typeof qRes === 'boolean' ? qRes : Boolean(qRes?.qualified)) allQualifiedCount++;
+          }
+        }
+      }));
+    } catch (_) {}
+  }
+
+  return {
+    earlyReturn: null,
+    totalFetched,
+    allQualifiedCount,
+    rateLimited,
+    stoppedReason,
+    truncatedByBudget,
+    pubDatesMap
+  };
+}

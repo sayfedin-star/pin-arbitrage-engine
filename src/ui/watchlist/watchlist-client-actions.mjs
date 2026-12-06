@@ -176,7 +176,7 @@ export function getWatchlistClientActionsJs() {
           throw new Error(data.error || 'Failed to update sweep mode');
         }
         item.sweep_mode = nextMode;
-        item.creator_tracking_mode = nextMode === 'full_sweep' ? 'metrics_full_catalog' : 'metrics_only';
+        item.creator_tracking_mode = nextMode;
         if (data.item && 'next_sweep_at' in data.item) item.next_sweep_at = data.item.next_sweep_at;
         this.showToast(
           '@' + item.entity_key + ' set to ' + (nextMode === 'full_sweep' ? 'Full Sweep' : 'Metrics Only') +
@@ -218,11 +218,13 @@ export function getWatchlistClientActionsJs() {
       const username = String(item?.entity_key || '').trim();
       if (!username || this.syncingCreatorKeys[username]) return;
       this.syncingCreatorKeys[username] = true;
+      const isFull = this.isFullSweep(item);
       try {
-        const res = await this._reqFetch('/api/creators/deep-harvest', {
+        const endpoint = isFull ? '/api/creators/deep-harvest' : '/api/creators/quick-pulse';
+        const res = await this._reqFetch(endpoint, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-          body: JSON.stringify({ username })
+          body: JSON.stringify(isFull ? { username } : { username, pulse_only: true })
         });
         const data = await res.json().catch(() => ({}));
         if (res.status === 503 && (data.error === 'GITHUB_TOKEN_MISSING' || data.code === 'GITHUB_TOKEN_MISSING')) {
@@ -230,15 +232,22 @@ export function getWatchlistClientActionsJs() {
           return;
         }
         if (res.status === 202 || data.queued || data.accepted || data.dispatched) {
-          this.showToast('Sync dispatched for @' + username + '. Results will appear once the background run finishes.', 'success');
+          this.showToast(
+            (isFull ? 'Full sweep dispatched for @' : 'Metrics pulse dispatched for @') + username + '. Results will appear once the background run finishes.',
+            'success'
+          );
           return;
         }
         if (!res.ok || data.success === false) {
           throw new Error(data.message || data.error || 'Creator sync failed');
         }
-        const ingested = Number(data.total_pins_ingested || data.new_pins_discovered || 0);
-        const boards = Number(data.boards_crawled || data.boards_synced || 0);
-        this.showToast('Synced @' + username + ': ' + ingested + ' pins across ' + boards + ' boards', 'success');
+        if (!isFull) {
+          this.showToast('Updated profile metrics for @' + username, 'success');
+        } else {
+          const ingested = Number(data.total_pins_ingested || data.new_pins_discovered || 0);
+          const boards = Number(data.boards_crawled || data.boards_synced || 0);
+          this.showToast('Synced @' + username + ': ' + ingested + ' pins across ' + boards + ' boards', 'success');
+        }
         await this.loadWatchlist();
       } catch (err) {
         this.showToast(err.message || 'Creator sync failed', 'error');

@@ -45,7 +45,7 @@ export function buildRankingKeywordsFromSerp(hubSerpRows = [], kwMap = new Map()
       const serpPresence = sc.serp_presence || (
         effDisplaced
           ? 'displaced'
-          : (authPos !== null && guestPos !== null ? 'both' : (authPos !== null ? 'auth_only' : 'guest_only'))
+          : (authPos !== null && guestPos !== null ? 'dual' : (authPos !== null ? 'auth_only' : 'guest_only'))
       );
 
       return {

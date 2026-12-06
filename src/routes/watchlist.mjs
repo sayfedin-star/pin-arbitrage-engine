@@ -56,7 +56,8 @@ async function maybeDispatchCreatorFullSweepFleet(sql, env, workspaceId, item) {
     !item ||
     String(item.entity_type || '').toLowerCase() !== 'creator' ||
     item.sweep_mode !== 'full_sweep' ||
-    item.is_paused
+    item.is_paused ||
+    item.should_dispatch_full_sweep === false
   ) {
     return false;
   }
@@ -67,7 +68,9 @@ async function maybeDispatchCreatorFullSweepFleet(sql, env, workspaceId, item) {
   await sql`
     INSERT INTO competitor_profiles (username, display_name, updated_at)
     VALUES (${item.entity_key}, ${item.entity_key}, NOW())
-    ON CONFLICT (username) DO NOTHING;
+    ON CONFLICT (username) DO UPDATE SET
+      metadata = (CASE WHEN jsonb_typeof(competitor_profiles.metadata) = 'object' THEN competitor_profiles.metadata ELSE '{}'::jsonb END) - 'profile_pulse_only',
+      updated_at = NOW();
   `;
   const dRes = await dispatchGitHubWorkflow(env, {
     workflowFile: 'crawler-pipeline.yml',

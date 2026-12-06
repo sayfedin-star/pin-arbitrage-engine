@@ -15,7 +15,6 @@ import {
   sanitizeHttpUrl
 } from '../../domain/wire-sanitizer.mjs';
 import {
-  fastParseIsoDateMs,
   getCanonicalCreativeKey,
   isPlaceholderColor
 } from './pulse-normalizers.mjs';
@@ -165,7 +164,6 @@ export function buildBreakoutAndSurgeFeeds({ allActivePins, paPinsList }) {
   const breakoutPinsTop250 = [];
 
   const hydratedPins = [];
-  const skeletonPins = [];
   const freshRocketCandidates = [];
   const seenFreshRocketKeys = new Set();
   const vacuumHijackCandidates = [];
@@ -174,15 +172,21 @@ export function buildBreakoutAndSurgeFeeds({ allActivePins, paPinsList }) {
   let domainlessViralTotalCount = 0;
   let vaultSurgeTotalCount = 0;
 
+  const pinHasPositiveGain = (p) => Boolean(
+    p && (
+      (p.effective_24h_gain || 0) > 0 ||
+      (p.daily_save_velocity || 0) > 0 ||
+      (p.delta_repins_24h || 0) > 0 ||
+      (p.window_saves_gain || 0) > 0
+    )
+  );
+
   for (let i = 0; i < allActivePins.length; i++) {
     const p = allActivePins[i];
-    const hasGain = (p.effective_24h_gain > 0 || p.daily_save_velocity > 0 || p.delta_repins_24h > 0 || (p.window_saves_gain || 0) > 0);
-    if (p.is_hydrated_int === 1) {
-      if ((hasGain || hydratedPins.length < 100) && hydratedPins.length < 500) {
-        hydratedPins.push(p);
-      }
-    } else {
-      if (skeletonPins.length < 15) skeletonPins.push(p);
+    if (p.is_repin === true) continue;
+    const hasGain = pinHasPositiveGain(p);
+    if (p.is_hydrated_int === 1 && hasGain && hydratedPins.length < 500) {
+      hydratedPins.push(p);
     }
     if (freshRocketCandidates.length < 100 && p.is_fresh_14d && hasGain) {
       const cKey = getCanonicalCreativeKey(p);
@@ -220,16 +224,7 @@ export function buildBreakoutAndSurgeFeeds({ allActivePins, paPinsList }) {
   for (let i = 0; i < paPinsList.length; i++) {
     if (breakoutPinsTop250.length >= 250) break;
     const p = paPinsList[i];
-    const cKey = getCanonicalCreativeKey(p);
-    if (!seenBreakoutIds.has(p.pin_id) && (!cKey || !seenCreativeKeys.has(cKey))) {
-      seenBreakoutIds.add(p.pin_id);
-      if (cKey) seenCreativeKeys.add(cKey);
-      breakoutPinsTop250.push(formatPinSummary(p));
-    }
-  }
-  for (let i = 0; i < skeletonPins.length; i++) {
-    if (breakoutPinsTop250.length >= 250) break;
-    const p = skeletonPins[i];
+    if (p.is_repin === true || p.is_hydrated_int !== 1 || !pinHasPositiveGain(p)) continue;
     const cKey = getCanonicalCreativeKey(p);
     if (!seenBreakoutIds.has(p.pin_id) && (!cKey || !seenCreativeKeys.has(cKey))) {
       seenBreakoutIds.add(p.pin_id);
@@ -253,11 +248,14 @@ export function buildBreakoutAndSurgeFeeds({ allActivePins, paPinsList }) {
 }
 
 /**
- * Section 5: Creator Breakouts (Strictly positive growth only + David Accounts boundary fix)
+ * Section 5: Creator Breakouts (Strictly positive growth only + 1-to-1 KPI parity, zero synthetic velocity)
  */
-export function buildCreatorBreakouts({ creatorBreakoutRows, minAudience, nowMs }) {
-  let breakoutCreatorsCount = 0;
-  const creatorBreakouts = creatorBreakoutRows
+export function buildCreatorBreakouts({ creatorBreakoutRows, minAudience }) {
+  const safePositive = (v) => {
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  };
+  const creatorBreakouts = (Array.isArray(creatorBreakoutRows) ? creatorBreakoutRows : [])
     .filter(cp => {
       const reach = Number(cp.monthly_reach || 0);
       const views = Number(cp.profile_views || 0);
@@ -266,7 +264,10 @@ export function buildCreatorBreakouts({ creatorBreakoutRows, minAudience, nowMs 
       const deltaReach = Number(cp.effective_delta_reach_24h || cp.delta_reach_24h || 0);
       const deltaViews = Number(cp.effective_delta_views_24h || cp.delta_views_24h || 0);
       const driverPins = Array.isArray(cp.driver_pins) ? cp.driver_pins : [];
-      const maxPinVel = driverPins.reduce((max, dp) => Math.max(max, Number(dp.daily_save_velocity || dp.delta_saves_24h || 0)), 0);
+      const maxPinVel = driverPins.reduce(
+        (max, dp) => Math.max(max, safePositive(dp?.daily_save_velocity), safePositive(dp?.delta_saves_24h)),
+        0
+      );
 
       if (!Number.isFinite(deltaReach) || !Number.isFinite(deltaViews)) return false;
       if (deltaReach < 0 || deltaViews < 0) {
@@ -285,21 +286,13 @@ export function buildCreatorBreakouts({ creatorBreakoutRows, minAudience, nowMs 
       const totalPins = Number(cp.total_pins || 0);
       const followers = Number(cp.follower_count || 0);
 
-      if (deltaReach > 0 || deltaViews > 0) breakoutCreatorsCount++;
-
+      // Strictly authentic workspace-anchored velocity only (zero synthetic `saves / ageDays` fallback)
       const mappedDriverPins = (Array.isArray(cp.driver_pins) ? cp.driver_pins : [])
         .filter(dp => dp && dp.image_url && typeof dp.image_url === 'string' && dp.image_url.trim().length > 0)
         .map(dp => {
           const saves = Number(dp.save_count || 0);
-          let vel = Number(dp.daily_save_velocity || 0);
-          let dSaves = Number(dp.delta_saves_24h || 0);
-          if (vel <= 0 && dSaves <= 0 && saves > 0 && dp.created_at_pinterest) {
-            const createdMs = fastParseIsoDateMs(dp.created_at_pinterest);
-            if (Number.isFinite(createdMs) && createdMs < nowMs) {
-              const ageDays = Math.max(1, Math.floor((nowMs - createdMs) / 86400000));
-              vel = Number((saves / ageDays).toFixed(1));
-            }
-          }
+          const vel = safePositive(dp.daily_save_velocity);
+          const dSaves = safePositive(dp.delta_saves_24h);
           const dpDecoded = isWireDecoded(dp);
           return {
             ...dp,
@@ -372,6 +365,6 @@ export function buildCreatorBreakouts({ creatorBreakoutRows, minAudience, nowMs 
 
   return {
     creatorBreakouts,
-    breakoutCreatorsCount
+    breakoutCreatorsCount: creatorBreakouts.length
   };
 }

@@ -157,7 +157,7 @@ export async function queryPinTrajectoryRows(dbSql, cleanId, parsedDays = null, 
         (SELECT ump.created_at_pinterest FROM universal_master_pins ump WHERE ump.pin_id = pins_daily_metrics.pin_id) AS created_at_pinterest
       FROM pins_daily_metrics
       WHERE pin_id = ${cleanId}
-        AND recorded_date >= CURRENT_DATE - MAKE_INTERVAL(days => ${parsedDays})
+        AND recorded_date >= ((NOW() AT TIME ZONE 'UTC')::date - MAKE_INTERVAL(days => ${parsedDays}))::date
         AND (${wsAnchorDate}::date IS NULL OR recorded_date >= ${wsAnchorDate}::date)
       ORDER BY recorded_date ASC;
     `;

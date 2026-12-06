@@ -13,8 +13,7 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  getDatabaseEnrichmentStats,
-  enrichNextUncheckedBatch
+  runWhoisEnrichBatchLoop
 } from '../src/modules/domains/whois-age-service.mjs';
 import {
   fetchAndCacheDomainAdNetwork,
@@ -22,6 +21,12 @@ import {
   AD_NETWORK_DISPLAY_CONFIG
 } from '../src/modules/domains/ad-network-service.mjs';
 import { normalizeCleanDomain } from '../src/modules/domains/domain-constants.mjs';
+import {
+  sqlFrag,
+  execComposedSql,
+  parseOptionalWorkspaceId
+} from '../src/modules/domains/rollup-workspace-scope.mjs';
+import { buildWorkspaceExternalDomainsCteSql } from '../src/modules/domains/enrichment-scope-sql.mjs';
 import { refreshDomainIntelligenceRollup } from '../src/modules/domains/rollup-leaderboard-service.mjs';
 import { sleep, randomJitterMs } from '../src/core/pinterest/index.mjs';
 import { redactSecrets } from '../src/http/security-and-response.mjs';
@@ -49,9 +54,11 @@ function parseDomainEnrichArgs(argv = process.argv.slice(2), env = process.env) 
   const parsedBatch = flags.batch !== undefined ? parseInt(String(flags.batch), 10) : NaN;
   const parsedConcurrency = flags.concurrency !== undefined ? parseInt(String(flags.concurrency), 10) : NaN;
   const parsedMax = flags.max !== undefined ? parseInt(String(flags.max), 10) : NaN;
+  const workspaceId = parseOptionalWorkspaceId(flags['workspace-id'] ?? flags.workspace_id ?? env?.ENRICH_WORKSPACE_ID);
 
   return {
     mode: rawMode,
+    workspaceId,
     whoisBatchSize: Number.isFinite(parsedBatch) ? Math.max(5, Math.min(50, parsedBatch)) : 25,
     adsBatchSize: Number.isFinite(parsedBatch) ? Math.max(5, Math.min(50, parsedBatch)) : 15,
     whoisConcurrency: Number.isFinite(parsedConcurrency) ? Math.max(1, Math.min(5, parsedConcurrency)) : 4,
@@ -66,6 +73,7 @@ function parseDomainEnrichArgs(argv = process.argv.slice(2), env = process.env) 
  * Mode `whois`: Multi-tier RDAP / Port-43 WHOIS / CT Log domain age verification
  */
 async function runDomainWhoisEnrich(sql, {
+  workspaceId = null,
   batchSize = 25,
   concurrency = 4,
   maxTotal = Infinity,
@@ -74,70 +82,59 @@ async function runDomainWhoisEnrich(sql, {
   console.log('==============================================================');
   console.log('🚀 Universal Domain Intelligence Global Age Verification Engine');
   console.log('==============================================================');
-  console.log(`[*] Configuration: batchSize=${batchSize}, concurrency=${concurrency}`);
+  console.log(`[*] Configuration: workspaceId=${workspaceId ?? 'all'}, batchSize=${batchSize}, concurrency=${concurrency}`);
 
-  const startStats = await getDatabaseEnrichmentStats(sql);
-  console.log('[*] Database Status:');
-  console.log(`    Total Unique Domains: ${startStats.total_domains}`);
-  console.log(`    Already Checked:     ${startStats.checked_domains} (${startStats.percent_complete}%)`);
-  console.log(`    - Resolved:          ${startStats.resolved_domains}`);
-  console.log(`    - Privacy Shielded:  ${startStats.failed_domains}`);
-  console.log(`    Unchecked Remaining: ${startStats.unchecked_domains}`);
-  console.log('--------------------------------------------------------------');
+  const startTime = Date.now();
+  const loopRes = await runWhoisEnrichBatchLoop(sql, {
+    workspaceId,
+    batchSize,
+    concurrency,
+    maxTotal,
+    signal,
+    sleepFn: sleep,
+    onStartStats: (startStats) => {
+      console.log('[*] Database Status:');
+      console.log(`    Total Unique Domains: ${startStats.total_domains}`);
+      console.log(`    Already Checked:     ${startStats.checked_domains} (${startStats.percent_complete}%)`);
+      console.log(`    - Resolved:          ${startStats.resolved_domains}`);
+      console.log(`    - Privacy Shielded:  ${startStats.failed_domains}`);
+      console.log(`    Unchecked Remaining: ${startStats.unchecked_domains}`);
+      console.log('--------------------------------------------------------------');
+      if (Number(startStats.unchecked_domains || 0) === 0) {
+        console.log('[✓] All domains in the database are already verified!');
+      }
+    },
+    onProgress: ({ processed, resolved, failed, stats }) => {
+      const elapsedSec = Math.max(1, (Date.now() - startTime) / 1000);
+      const rate = (processed / elapsedSec).toFixed(1);
+      const pBar = renderProgressBar(stats.checked_domains, stats.total_domains);
+      process.stdout.write(
+        `\r${pBar} | Run: +${processed} (🌱 ${resolved} / 🔒 ${failed}) | ${rate} dom/s`
+      );
+    }
+  });
 
-  if (startStats.unchecked_domains === 0) {
-    console.log('[✓] All domains in the database are already verified!');
+  if (Number(loopRes.startStats?.unchecked_domains || 0) === 0) {
     return { processed: 0, resolved: 0, failed: 0 };
   }
 
-  const startTime = Date.now();
-  let totalProcessedThisRun = 0;
-  let totalResolvedThisRun = 0;
-  let totalFailedThisRun = 0;
-
-  while (!signal?.aborted && totalProcessedThisRun < maxTotal) {
-    const batchRes = await enrichNextUncheckedBatch(sql, { batchSize, concurrency });
-    if (!batchRes || batchRes.batch_size === 0 || batchRes.is_complete) {
-      break;
-    }
-
-    totalProcessedThisRun += batchRes.enriched;
-    totalResolvedThisRun += batchRes.resolved;
-    totalFailedThisRun += batchRes.failed;
-
-    const currentStats = batchRes.stats || await getDatabaseEnrichmentStats(sql);
-    const elapsedSec = Math.max(1, (Date.now() - startTime) / 1000);
-    const rate = (totalProcessedThisRun / elapsedSec).toFixed(1);
-    const pBar = renderProgressBar(currentStats.checked_domains, currentStats.total_domains);
-
-    process.stdout.write(
-      `\r${pBar} | Run: +${totalProcessedThisRun} (🌱 ${totalResolvedThisRun} / 🔒 ${totalFailedThisRun}) | ${rate} dom/s`
-    );
-
-    if (currentStats.unchecked_domains === 0 || signal?.aborted) {
-      break;
-    }
-
-    await sleep(400);
-  }
-
   console.log('\n--------------------------------------------------------------');
-  const finalStats = await getDatabaseEnrichmentStats(sql);
+  const finalStats = loopRes.finalStats;
   const totalElapsed = ((Date.now() - startTime) / 1000).toFixed(1);
 
   console.log('[✓] Verification Run Completed:');
   console.log(`    Time Elapsed:       ${totalElapsed}s`);
-  console.log(`    Domains Checked:    ${totalProcessedThisRun}`);
-  console.log(`    - Newly Resolved:   ${totalResolvedThisRun}`);
-  console.log(`    - Privacy Shielded: ${totalFailedThisRun}`);
+  console.log(`    Domains Checked:    ${loopRes.processed}`);
+  console.log(`    - Newly Resolved:   ${loopRes.resolved}`);
+  console.log(`    - Privacy Shielded: ${loopRes.failed}`);
   console.log(`    Global Complete:    ${finalStats.checked_domains} / ${finalStats.total_domains} (${finalStats.percent_complete}%)`);
   console.log(`    Unchecked Left:     ${finalStats.unchecked_domains}`);
   console.log('==============================================================');
 
   return {
-    processed: totalProcessedThisRun,
-    resolved: totalResolvedThisRun,
-    failed: totalFailedThisRun
+    processed: loopRes.processed,
+    resolved: loopRes.resolved,
+    failed: loopRes.failed
   };
 }
 
@@ -145,16 +142,20 @@ async function runDomainWhoisEnrich(sql, {
  * Mode `ads`: IAB ads.txt & publisher monetization network classification
  */
 async function runDomainAdsEnrich(sql, {
+  workspaceId = null,
   concurrency = 3,
   maxTotal = Infinity,
   forceRefresh = false,
   signal = null
 } = {}) {
   console.log('='.repeat(80));
-  console.log('💰 GLOBAL AD NETWORK & MONETIZATION INTELLIGENCE RUNNER');
+  console.log(`💰 AD NETWORK & MONETIZATION INTELLIGENCE RUNNER (workspaceId=${workspaceId ?? 'all'})`);
   console.log('='.repeat(80));
 
-  const initialStats = await getDatabaseMonetizationStats(sql);
+  const initialStats = await getDatabaseMonetizationStats(sql, { workspaceId, throwOnError: true });
+  if (initialStats?.error) {
+    throw new Error(initialStats.error);
+  }
   console.log('[*] Initial Database Monetization Status:');
   console.log(`    Total Scanned:  ${initialStats.total_checked}`);
   console.log(`    💎 Raptive:     ${initialStats.raptive_count}`);
@@ -166,41 +167,22 @@ async function runDomainAdsEnrich(sql, {
   console.log(`    🔄 Switched:    ${initialStats.switched_count}`);
   console.log('-'.repeat(80));
 
-  const candidateRows = await sql`
-    WITH pin_visibility AS (
-      SELECT
-        pin_id,
-        SUM(GREATEST(0, (51 - COALESCE(rank_position, guest_rank_position, 50))))::bigint AS visibility_score
-      FROM keyword_serp_positions
-      GROUP BY pin_id
-    ),
-    aggregated AS (
-      SELECT
-        ump.clean_domain AS domain,
-        COALESCE(SUM(pv.visibility_score), 0)::bigint AS visibility_score,
-        SUM(COALESCE(ump.save_count, 0))::bigint AS total_saves
-      FROM universal_master_pins ump
-      LEFT JOIN pin_visibility pv ON pv.pin_id = ump.pin_id
-      WHERE ump.clean_domain IS NOT NULL
-        AND ump.clean_domain <> ''
-        AND ump.clean_domain LIKE '%.%'
-        AND ump.clean_domain NOT LIKE '% %'
-        AND LENGTH(ump.clean_domain) >= 4
-      GROUP BY ump.clean_domain
-    )
-    SELECT agg.domain
-    FROM aggregated agg
-    LEFT JOIN domain_intelligence_rollup dir ON dir.domain = agg.domain
+  const scopeCte = buildWorkspaceExternalDomainsCteSql(workspaceId);
+  const selectTail = sqlFrag`
+    SELECT sed.domain
+    FROM scoped_external_domains sed
+    LEFT JOIN domain_facts df ON df.domain = sed.domain
     WHERE (
       ${forceRefresh} = TRUE
-      OR dir.domain IS NULL
-      OR dir.ad_network IS NULL
-      OR dir.ad_network = 'unchecked'
-      OR (dir.ad_network = 'failed' AND COALESCE(dir.ads_checked_at, dir.updated_at) < NOW() - INTERVAL '14 days')
+      OR df.domain IS NULL
+      OR df.ad_network IS NULL
+      OR df.ad_network = 'unchecked'
+      OR (df.ad_network = 'failed' AND COALESCE(df.ads_checked_at, df.updated_at) < NOW() - INTERVAL '14 days')
     )
-    ORDER BY agg.visibility_score DESC, agg.total_saves DESC
+    ORDER BY sed.visibility_score DESC, sed.total_saves DESC
     LIMIT ${Number.isFinite(maxTotal) ? maxTotal : 500};
   `;
+  const candidateRows = await execComposedSql(sql, ['', ' ', ''], scopeCte, selectTail);
 
   const domainList = Array.from(new Set(
     candidateRows
@@ -273,7 +255,10 @@ async function runDomainAdsEnrich(sql, {
     }
   }
 
-  const finalStats = await getDatabaseMonetizationStats(sql);
+  const finalStats = await getDatabaseMonetizationStats(sql, { workspaceId, throwOnError: true });
+  if (finalStats?.error) {
+    throw new Error(finalStats.error);
+  }
   console.log('\n' + '='.repeat(80));
   console.log('✅ AD NETWORK INTELLIGENCE RUN COMPLETE');
   console.log('='.repeat(80));
@@ -295,10 +280,10 @@ async function runDomainAdsEnrich(sql, {
 /**
  * Mode `rollup`: Recompute domain_intelligence_rollup
  */
-async function runDomainRollupRefresh(sql) {
-  console.log('[DomainRollup] Starting domain intelligence rollup refresh...');
+async function runDomainRollupRefresh(sql, { workspaceId = null } = {}) {
+  console.log(`[DomainRollup] Starting domain intelligence rollup refresh (workspaceId=${workspaceId ?? 'all'})...`);
   const startTime = Date.now();
-  const res = await refreshDomainIntelligenceRollup(sql);
+  const res = await refreshDomainIntelligenceRollup(sql, { workspaceId });
 
   const elapsed = ((Date.now() - startTime) / 1000).toFixed(2);
   if (!res?.success) {
@@ -321,6 +306,7 @@ async function runDomainEnrich(argv = process.argv.slice(2), options = {}) {
     async ({ sql, signal }) => {
       if (parsed.mode === 'whois') {
         return runDomainWhoisEnrich(sql, {
+          workspaceId: parsed.workspaceId,
           batchSize: parsed.whoisBatchSize,
           concurrency: parsed.whoisConcurrency,
           maxTotal: parsed.maxTotal,
@@ -329,6 +315,7 @@ async function runDomainEnrich(argv = process.argv.slice(2), options = {}) {
       }
       if (parsed.mode === 'ads') {
         return runDomainAdsEnrich(sql, {
+          workspaceId: parsed.workspaceId,
           concurrency: parsed.adsConcurrency,
           maxTotal: parsed.maxTotal,
           forceRefresh: parsed.forceRefresh,
@@ -336,10 +323,11 @@ async function runDomainEnrich(argv = process.argv.slice(2), options = {}) {
         });
       }
       if (parsed.mode === 'rollup') {
-        return runDomainRollupRefresh(sql);
+        return runDomainRollupRefresh(sql, { workspaceId: parsed.workspaceId });
       }
 
       const whois = await runDomainWhoisEnrich(sql, {
+        workspaceId: parsed.workspaceId,
         batchSize: parsed.whoisBatchSize,
         concurrency: parsed.whoisConcurrency,
         maxTotal: parsed.maxTotal,
@@ -348,12 +336,15 @@ async function runDomainEnrich(argv = process.argv.slice(2), options = {}) {
       const ads = signal?.aborted
         ? { processed: 0, detectedCounts: {} }
         : await runDomainAdsEnrich(sql, {
+            workspaceId: parsed.workspaceId,
             concurrency: parsed.adsConcurrency,
             maxTotal: parsed.maxTotal,
             forceRefresh: parsed.forceRefresh,
             signal
           });
-      const rollup = signal?.aborted ? { success: true, skipped: true } : await runDomainRollupRefresh(sql);
+      const rollup = signal?.aborted
+        ? { success: true, skipped: true }
+        : await runDomainRollupRefresh(sql, { workspaceId: parsed.workspaceId });
       return { whois, ads, rollup };
     },
     {

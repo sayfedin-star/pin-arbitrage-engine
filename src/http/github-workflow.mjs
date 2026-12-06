@@ -8,7 +8,7 @@ const DEFAULT_GITHUB_REPOSITORY = 'sayfedin-star/pin-arbitrage-engine';
 
 export const VALID_WORKFLOW_CHOICES = Object.freeze({
   'crawler-pipeline.yml': Object.freeze({
-    crawl_mode: Object.freeze(['sharded_boards', 'discovery', 'refresh'])
+    crawl_mode: Object.freeze(['sharded_boards', 'discovery', 'refresh', 'pulse_only'])
   }),
   'keyword-intelligence-velocity.yml': Object.freeze({
     crawl_scope: Object.freeze(['all_pins', 'active_serp'])

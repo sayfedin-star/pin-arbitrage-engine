@@ -3,23 +3,30 @@
  *
  * Domain Intelligence Leaderboard & Rollup Materialization Public Facade:
  * - buildDomainAggregationCtes (re-exported from rollup-sql-builders.mjs)
- * - listDomainsIntelligence (on-the-fly CTE aggregation for scoped & fallback queries)
- * - refreshDomainIntelligenceRollup (full materialization into domain_intelligence_rollup)
- * - listDomainsIntelligenceFast (fast rollup-backed leaderboard with Day-0 fallback)
+ * - listDomainsIntelligence (on-the-fly workspace-scoped CTE aggregation)
+ * - refreshDomainIntelligenceRollup (workspace-isolated materialization into domain_intelligence_rollup (workspace_id, domain))
+ * - listDomainsIntelligenceFast (fast rollup + domain_facts leaderboard with Day-0 fallback)
  */
 
 import { escapeSqlLike } from './whois-age-service.mjs';
 import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from './domain-constants.mjs';
 import { safeWaitUntil, redactSecrets } from '../../http/security-and-response.mjs';
-import { sqlFrag, execComposedSql, buildDomainAggregationCtes } from './rollup-sql-builders.mjs';
+import {
+  sqlFrag,
+  execComposedSql,
+  normalizeDomainType,
+  buildDomainAggregationCtes,
+  buildDomainPresetAndAdWhereSql
+} from './rollup-sql-builders.mjs';
+import { parseOptionalWorkspaceId } from './rollup-workspace-scope.mjs';
 import { buildModularFilterAndSortSql, formatDomainsLeaderboardResponse } from './rollup-filter-format.mjs';
 
 export { buildDomainAggregationCtes };
 
-let rollupRefreshInflight = null;
+const inflightByScope = new Map();
 
 /**
- * Top-Level Executive KPIs + Paginated Domain Leaderboard (on-the-fly CTE aggregation).
+ * Top-Level Executive KPIs + Paginated Domain Leaderboard (on-the-fly workspace-scoped CTE aggregation).
  */
 export async function listDomainsIntelligence(sql, {
   search = '',
@@ -27,6 +34,7 @@ export async function listDomainsIntelligence(sql, {
   keywordId = null,
   workspaceId = null,
   pillar = 'all',
+  domainType = 'all',
   preset = 'all',
   adNetwork = 'all',
   ageFilter = 'all',
@@ -42,6 +50,7 @@ export async function listDomainsIntelligence(sql, {
 } = {}) {
   const fId = folderId && !isNaN(Number(folderId)) ? Number(folderId) : null;
   const kId = keywordId && !isNaN(Number(keywordId)) ? Number(keywordId) : null;
+  const wid = parseOptionalWorkspaceId(workspaceId) || 1;
   const minP = Math.max(1, parseInt(minPins, 10) || 1);
   const pNum = Math.max(1, parseInt(page, 10) || 1);
   const allowedCount = Array.isArray(allowedDomains) ? allowedDomains.filter(Boolean).length : 0;
@@ -54,8 +63,9 @@ export async function listDomainsIntelligence(sql, {
   const aggCtes = buildDomainAggregationCtes({
     fId,
     kId,
-    workspaceId,
+    workspaceId: wid,
     pillar,
+    domainType,
     searchPattern,
     minPins: minP,
     preset,
@@ -81,43 +91,33 @@ export async function listDomainsIntelligence(sql, {
   return formatDomainsLeaderboardResponse(rows, { page: pNum, limit: lim, includeCatalogOnly: true });
 }
 
-/**
- * Refreshes or populates the domain_intelligence_rollup cache table using the shared aggregation CTEs.
- */
-export async function refreshDomainIntelligenceRollup(sql) {
-  if (rollupRefreshInflight) {
-    return rollupRefreshInflight;
-  }
+async function refreshSingleWorkspaceRollup(sql, wid, referenceTime) {
+  const aggCtes = buildDomainAggregationCtes({
+    workspaceId: wid,
+    referenceTime,
+    forRollupRefresh: true
+  });
 
-  const runRefresh = async () => {
-    const referenceTime = new Date(Math.floor(Date.now() / 3600000) * 3600000).toISOString();
-    try {
-      const aggCtes = buildDomainAggregationCtes({
-        referenceTime,
-        forRollupRefresh: true
-      });
-
-      const upsertTail = sqlFrag`
+  const upsertTail = sqlFrag`
+    , upserted AS (
       INSERT INTO domain_intelligence_rollup (
-        domain, total_pins, unique_urls, pins_per_url, active_serp_pins,
-        top3_pins, top10_pins, rank_11_50_pins, displaced_pins, best_rank, avg_rank,
-        visibility_score, total_saves, avg_saves, total_repins, avg_velocity,
-        accounts_count, sample_accounts, domain_created_at, domain_expires_at,
-        age_days, age_years, age_status, ad_network, ad_manager_domain, primary_pub_id,
-        previous_ad_network, ad_switched_at, ad_network_history, ads_txt_status,
-        decay_rate_pct, arbitrage_score, refreshed_at
+        workspace_id, domain, total_pins, catalog_only_pins, unique_urls, pins_per_url,
+        active_serp_pins, top3_pins, top10_pins, rank_11_50_pins, displaced_pins,
+        best_rank, avg_rank, visibility_score, total_saves, avg_saves, total_repins,
+        daily_saves_velocity, avg_velocity, accounts_count, sample_accounts,
+        decay_rate_pct, arbitrage_score, refreshed_at, updated_at
       )
       SELECT
-        e.domain, e.total_pins, e.unique_urls, e.pins_per_url, e.active_serp_pins,
-        e.top3_pins, e.top10_pins, e.rank_11_50_pins, e.displaced_pins, e.best_rank, e.avg_rank,
-        e.visibility_score, e.total_saves, ROUND(e.avg_saves)::bigint, e.total_repins, COALESCE(e.avg_velocity, 0),
-        e.accounts_count, to_jsonb(COALESCE(e.sample_accounts, ARRAY[]::text[])), e.domain_created_at, e.domain_expires_at,
-        e.age_days, e.age_years, COALESCE(e.age_status, 'unchecked'), e.ad_network, e.ad_manager_domain, e.primary_pub_id,
-        e.previous_ad_network, e.ad_switched_at, e.ad_network_history, e.ads_txt_status,
-        e.decay_rate_pct, e.arbitrage_score, NOW()
+        ${wid}::int, e.domain, e.total_pins, e.catalog_only_pins, e.unique_urls, e.pins_per_url,
+        e.active_serp_pins, e.top3_pins, e.top10_pins, e.rank_11_50_pins, e.displaced_pins,
+        e.best_rank, e.avg_rank, e.visibility_score, e.total_saves, e.avg_saves, e.total_repins,
+        COALESCE(e.daily_saves_velocity, 0), COALESCE(e.avg_velocity, 0),
+        e.accounts_count, to_jsonb(COALESCE(e.sample_accounts, ARRAY[]::text[])),
+        e.decay_rate_pct, e.arbitrage_score, NOW(), NOW()
       FROM enriched e
-      ON CONFLICT (domain) DO UPDATE SET
+      ON CONFLICT (workspace_id, domain) DO UPDATE SET
         total_pins = EXCLUDED.total_pins,
+        catalog_only_pins = EXCLUDED.catalog_only_pins,
         unique_urls = EXCLUDED.unique_urls,
         pins_per_url = EXCLUDED.pins_per_url,
         active_serp_pins = EXCLUDED.active_serp_pins,
@@ -131,26 +131,17 @@ export async function refreshDomainIntelligenceRollup(sql) {
         total_saves = EXCLUDED.total_saves,
         avg_saves = EXCLUDED.avg_saves,
         total_repins = EXCLUDED.total_repins,
+        daily_saves_velocity = EXCLUDED.daily_saves_velocity,
         avg_velocity = EXCLUDED.avg_velocity,
         accounts_count = EXCLUDED.accounts_count,
         sample_accounts = EXCLUDED.sample_accounts,
-        domain_created_at = EXCLUDED.domain_created_at,
-        domain_expires_at = EXCLUDED.domain_expires_at,
-        age_days = EXCLUDED.age_days,
-        age_years = EXCLUDED.age_years,
-        age_status = EXCLUDED.age_status,
-        ad_network = EXCLUDED.ad_network,
-        ad_manager_domain = EXCLUDED.ad_manager_domain,
-        primary_pub_id = EXCLUDED.primary_pub_id,
-        previous_ad_network = EXCLUDED.previous_ad_network,
-        ad_switched_at = EXCLUDED.ad_switched_at,
-        ad_network_history = EXCLUDED.ad_network_history,
-        ads_txt_status = EXCLUDED.ads_txt_status,
         decay_rate_pct = EXCLUDED.decay_rate_pct,
         arbitrage_score = EXCLUDED.arbitrage_score,
-        refreshed_at = NOW()
+        refreshed_at = NOW(),
+        updated_at = NOW()
       WHERE
         domain_intelligence_rollup.total_pins IS DISTINCT FROM EXCLUDED.total_pins OR
+        domain_intelligence_rollup.catalog_only_pins IS DISTINCT FROM EXCLUDED.catalog_only_pins OR
         domain_intelligence_rollup.unique_urls IS DISTINCT FROM EXCLUDED.unique_urls OR
         domain_intelligence_rollup.pins_per_url IS DISTINCT FROM EXCLUDED.pins_per_url OR
         domain_intelligence_rollup.active_serp_pins IS DISTINCT FROM EXCLUDED.active_serp_pins OR
@@ -164,66 +155,100 @@ export async function refreshDomainIntelligenceRollup(sql) {
         domain_intelligence_rollup.total_saves IS DISTINCT FROM EXCLUDED.total_saves OR
         domain_intelligence_rollup.avg_saves IS DISTINCT FROM EXCLUDED.avg_saves OR
         domain_intelligence_rollup.total_repins IS DISTINCT FROM EXCLUDED.total_repins OR
+        domain_intelligence_rollup.daily_saves_velocity IS DISTINCT FROM EXCLUDED.daily_saves_velocity OR
         domain_intelligence_rollup.avg_velocity IS DISTINCT FROM EXCLUDED.avg_velocity OR
         domain_intelligence_rollup.accounts_count IS DISTINCT FROM EXCLUDED.accounts_count OR
         domain_intelligence_rollup.sample_accounts IS DISTINCT FROM EXCLUDED.sample_accounts OR
-        domain_intelligence_rollup.ad_network IS DISTINCT FROM EXCLUDED.ad_network OR
-        domain_intelligence_rollup.ad_manager_domain IS DISTINCT FROM EXCLUDED.ad_manager_domain OR
-        domain_intelligence_rollup.primary_pub_id IS DISTINCT FROM EXCLUDED.primary_pub_id OR
-        domain_intelligence_rollup.previous_ad_network IS DISTINCT FROM EXCLUDED.previous_ad_network OR
-        domain_intelligence_rollup.ad_switched_at IS DISTINCT FROM EXCLUDED.ad_switched_at OR
-        domain_intelligence_rollup.ad_network_history IS DISTINCT FROM EXCLUDED.ad_network_history OR
-        domain_intelligence_rollup.ads_txt_status IS DISTINCT FROM EXCLUDED.ads_txt_status OR
-        domain_intelligence_rollup.age_days IS DISTINCT FROM EXCLUDED.age_days OR
-        domain_intelligence_rollup.age_years IS DISTINCT FROM EXCLUDED.age_years OR
-        domain_intelligence_rollup.age_status IS DISTINCT FROM EXCLUDED.age_status OR
-        domain_intelligence_rollup.domain_created_at IS DISTINCT FROM EXCLUDED.domain_created_at OR
-        domain_intelligence_rollup.domain_expires_at IS DISTINCT FROM EXCLUDED.domain_expires_at OR
         domain_intelligence_rollup.decay_rate_pct IS DISTINCT FROM EXCLUDED.decay_rate_pct OR
         domain_intelligence_rollup.arbitrage_score IS DISTINCT FROM EXCLUDED.arbitrage_score
-      RETURNING domain;
+      RETURNING domain
+    )
+    SELECT e.domain FROM enriched e;
+  `;
+
+  const runScoped = async (timeoutMs, fn) => {
+    if (typeof sql.begin === 'function') {
+      return await sql.begin(async (tx) => {
+        await tx`SELECT set_config('statement_timeout', ${String(timeoutMs)}, true);`;
+        return await fn(tx);
+      });
+    }
+    return await fn(sql);
+  };
+
+  return await runScoped(120000, async (execSql) => {
+    const liveRows = await execComposedSql(execSql, ['', ' ', ''], aggCtes, upsertTail);
+    const liveDomains = Array.isArray(liveRows)
+      ? liveRows.map((r) => String(r.domain || '').trim().toLowerCase()).filter(Boolean)
+      : [];
+
+    // Prune Pinterest-internal hosts and stale/downgraded domains strictly for this workspace_id
+    // while keeping 100% of external websites and protecting workspace folder_pinned_domains / workspace_watchlist.
+    await execSql`
+      DELETE FROM domain_intelligence_rollup dir
+      WHERE dir.workspace_id = ${wid}
+        AND (
+          REGEXP_REPLACE(LOWER(dir.domain), '^www\\.', '') ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX}
+          OR (
+            (${liveDomains.length === 0} = TRUE OR NOT (LOWER(dir.domain) = ANY(${liveDomains}::text[])))
+            AND NOT EXISTS (
+              SELECT 1 FROM folder_pinned_domains fpd
+              WHERE fpd.workspace_id = ${wid}
+                AND REGEXP_REPLACE(LOWER(TRIM(fpd.domain)), '^www\\.', '') = REGEXP_REPLACE(LOWER(dir.domain), '^www\\.', '')
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM workspace_watchlist ww
+              WHERE ww.workspace_id = ${wid}
+                AND ww.entity_type = 'domain'
+                AND REGEXP_REPLACE(LOWER(TRIM(ww.entity_key)), '^www\\.', '') = REGEXP_REPLACE(LOWER(dir.domain), '^www\\.', '')
+            )
+          )
+        );
     `;
 
-      const runScoped = async (timeoutMs, fn) => {
-        if (typeof sql.begin === 'function') {
-          return await sql.begin(async (tx) => {
-            await tx`SELECT set_config('statement_timeout', ${String(timeoutMs)}, true);`;
-            return await fn(tx);
-          });
-        }
-        return await fn(sql);
+    return liveDomains.length;
+  });
+}
+
+/**
+ * Refreshes workspace-isolated `domain_intelligence_rollup (workspace_id, domain)`.
+ * When `workspaceId` is provided, refreshes strictly that workspace; otherwise refreshes every workspace.
+ */
+export async function refreshDomainIntelligenceRollup(sql, { workspaceId = null } = {}) {
+  const wid = parseOptionalWorkspaceId(workspaceId);
+  const lockKey = wid !== null ? `ws:${wid}` : 'all';
+  if (inflightByScope.has(lockKey)) {
+    return inflightByScope.get(lockKey);
+  }
+
+  const runRefresh = async () => {
+    const referenceTime = new Date(Math.floor(Date.now() / 3600000) * 3600000).toISOString();
+    try {
+      let targetWorkspaceIds = [];
+      if (wid !== null) {
+        targetWorkspaceIds = [wid];
+      } else {
+        const wsRows = await sql`SELECT id FROM workspaces ORDER BY id ASC;`;
+        targetWorkspaceIds = Array.isArray(wsRows)
+          ? wsRows.map((r) => Number(r.id)).filter((n) => Number.isInteger(n) && n > 0)
+          : [];
+        if (targetWorkspaceIds.length === 0) targetWorkspaceIds = [1];
+      }
+
+      let totalCount = 0;
+      const perWorkspace = {};
+      for (const targetWid of targetWorkspaceIds) {
+        const count = await refreshSingleWorkspaceRollup(sql, targetWid, referenceTime);
+        perWorkspace[targetWid] = count;
+        totalCount += count;
+      }
+
+      return {
+        success: true,
+        count: totalCount,
+        workspaces_refreshed: targetWorkspaceIds.length,
+        per_workspace: perWorkspace
       };
-
-      const res = await runScoped(120000, (execSql) => execComposedSql(execSql, ['', ' ', ''], aggCtes, upsertTail));
-
-      // Prune Pinterest-internal domains (`pinterest.*`, `pinimg.*`, `pin.it`) and stale zero-pin ghost domains
-      // while keeping 100% of external websites and protecting folder_pinned_domains and workspace_watchlist.
-      await runScoped(60000, async (execSql) => {
-        await execSql`
-          DELETE FROM domain_intelligence_rollup dir
-          WHERE REGEXP_REPLACE(LOWER(dir.domain), '^www\\.', '') ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX}
-             OR (
-               NOT EXISTS (
-                 SELECT 1 FROM universal_master_pins ump
-                 WHERE ump.clean_domain = dir.domain
-                    OR (LOWER(dir.domain) = 'uploaded by user' AND LOWER(TRIM(COALESCE(ump.clean_domain, ''))) IN ('', 'uploaded by user', 'uploaded-by-user', 'organic'))
-               )
-               AND NOT EXISTS (
-                 SELECT 1 FROM folder_pinned_domains fpd
-                 WHERE REGEXP_REPLACE(LOWER(TRIM(fpd.domain)), '^www\\.', '') = REGEXP_REPLACE(LOWER(dir.domain), '^www\\.', '')
-               )
-               AND NOT EXISTS (
-                 SELECT 1 FROM workspace_watchlist ww
-                 WHERE ww.entity_type = 'domain'
-                   AND REGEXP_REPLACE(LOWER(TRIM(ww.entity_key)), '^www\\.', '') = REGEXP_REPLACE(LOWER(dir.domain), '^www\\.', '')
-               )
-             );
-        `;
-      }).catch((pruneErr) => {
-        console.warn('[refreshDomainIntelligenceRollup] Ghost domain prune warning:', pruneErr?.message || pruneErr);
-      });
-
-      return { success: true, count: res?.length || 0 };
     } catch (err) {
       const safeMsg = redactSecrets(err?.message || 'Rollup refresh failed');
       console.warn('[refreshDomainIntelligenceRollup] Error refreshing rollup:', safeMsg);
@@ -231,22 +256,26 @@ export async function refreshDomainIntelligenceRollup(sql) {
     }
   };
 
-  rollupRefreshInflight = runRefresh().finally(() => {
-    rollupRefreshInflight = null;
+  const promise = runRefresh().finally(() => {
+    inflightByScope.delete(lockKey);
   });
-  return rollupRefreshInflight;
+  inflightByScope.set(lockKey, promise);
+  return promise;
 }
 
 /**
- * Fast Domain Intelligence querying domain_intelligence_rollup with graceful fallback to on-the-fly CTE.
+ * Fast Domain Intelligence querying workspace-scoped `domain_intelligence_rollup`
+ * joined to shared `domain_facts (domain)`, with graceful Day-0 fallback to on-the-fly CTE.
  */
 export async function listDomainsIntelligenceFast(sql, options = {}) {
   const fId = options.folderId && !isNaN(Number(options.folderId)) ? Number(options.folderId) : null;
   const kId = options.keywordId && !isNaN(Number(options.keywordId)) ? Number(options.keywordId) : null;
+  const wid = parseOptionalWorkspaceId(options.workspaceId);
   const pillar = options.pillar || 'all';
+  const domainType = normalizeDomainType(options.domainType || options.type || 'all');
   const allowBackgroundRefresh = options.allowBackgroundRefresh !== false;
 
-  if (fId === null && kId === null && pillar === 'all') {
+  if (fId === null && kId === null && pillar === 'all' && wid !== null) {
     try {
       const search = options.search || '';
       const preset = options.preset || 'all';
@@ -264,51 +293,91 @@ export async function listDomainsIntelligenceFast(sql, options = {}) {
             options.allowedDomains
               .map((d) => String(d || '').trim().toLowerCase().replace(/^www\./, ''))
               .filter(Boolean)
-              .flatMap((d) => [d, `www.${d}`])
+              .flatMap((d) => (d === 'uploaded by user' ? [d] : [d, `www.${d}`]))
           ))
         : [];
       const maxLim = normalizedAllowed.length > 0 ? Math.min(20000, Math.max(2000, normalizedAllowed.length)) : 2000;
       const limit = Math.max(1, Math.min(parseInt(options.limit, 10) || 50, maxLim));
       const offset = (page - 1) * limit;
       const searchPattern = search ? `%${escapeSqlLike(search.toLowerCase())}%` : null;
+      const referenceTime = new Date(Math.floor(Date.now() / 3600000) * 3600000).toISOString();
       const allowedDomainsFilterSql = normalizedAllowed.length > 0
-        ? sqlFrag`AND r.domain = ANY(${normalizedAllowed}::text[])`
+        ? sqlFrag`AND LOWER(r.domain) = ANY(${normalizedAllowed}::text[])`
         : sqlFrag``;
+      const domainTypeFilterSql = domainType === 'linkless'
+        ? sqlFrag`AND LOWER(r.domain) = 'uploaded by user'`
+        : (domainType === 'external'
+          ? sqlFrag`AND LOWER(r.domain) <> 'uploaded by user'`
+          : sqlFrag``);
 
       const rollupSrcSql = sqlFrag`
         WITH rollup_src AS (
-          SELECT *
+          SELECT
+            r.workspace_id,
+            r.domain,
+            r.total_pins,
+            r.catalog_only_pins,
+            r.unique_urls,
+            r.pins_per_url,
+            r.active_serp_pins,
+            r.top3_pins,
+            r.top10_pins,
+            r.rank_11_50_pins,
+            r.displaced_pins,
+            r.best_rank,
+            r.avg_rank,
+            r.visibility_score,
+            r.total_saves,
+            r.avg_saves,
+            r.total_repins,
+            r.daily_saves_velocity,
+            r.avg_velocity,
+            r.accounts_count,
+            r.sample_accounts,
+            r.decay_rate_pct,
+            r.arbitrage_score,
+            df.domain_created_at,
+            df.domain_expires_at,
+            CASE
+              WHEN LOWER(r.domain) = 'uploaded by user' THEN NULL::int
+              WHEN df.domain_created_at IS NOT NULL THEN GREATEST(1, FLOOR(EXTRACT(EPOCH FROM (${referenceTime}::timestamptz - df.domain_created_at)) / 86400))::int
+              ELSE df.age_days
+            END AS age_days,
+            CASE
+              WHEN LOWER(r.domain) = 'uploaded by user' THEN NULL::numeric
+              WHEN df.domain_created_at IS NOT NULL THEN LEAST(999.99, ROUND((EXTRACT(EPOCH FROM (${referenceTime}::timestamptz - df.domain_created_at)) / 31557600)::numeric, 2))
+              ELSE df.age_years
+            END AS age_years,
+            CASE
+              WHEN LOWER(r.domain) = 'uploaded by user' THEN 'organic_unlinked'
+              ELSE COALESCE(NULLIF(df.age_status, 'unchecked'), NULLIF(df.lookup_status, 'pending'), df.age_status, 'unchecked')
+            END AS age_status,
+            CASE
+              WHEN LOWER(r.domain) = 'uploaded by user' THEN 'unmonetized'
+              ELSE COALESCE(df.ad_network, 'unchecked')
+            END AS ad_network,
+            df.ad_manager_domain,
+            df.primary_pub_id,
+            df.previous_ad_network,
+            df.ad_switched_at,
+            COALESCE(df.ad_network_history, '[]'::jsonb) AS ad_network_history,
+            CASE
+              WHEN LOWER(r.domain) = 'uploaded by user' THEN 'organic_unlinked'
+              ELSE COALESCE(df.ads_txt_status, 'pending')
+            END AS ads_txt_status
           FROM domain_intelligence_rollup r
-          WHERE r.total_pins >= ${minPins}
+          LEFT JOIN domain_facts df ON df.domain = r.domain
+          WHERE r.workspace_id = ${wid}
+            AND r.total_pins >= ${minPins}
             AND (${searchPattern}::text IS NULL OR LOWER(r.domain) LIKE ${searchPattern} ESCAPE '\\')
-            AND (
-              ${preset} = 'all'
-              OR (${preset} = 'baby_giants' AND r.age_years IS NOT NULL AND r.age_years <= 2.0 AND (r.top10_pins >= 1 OR r.total_saves >= 1000))
-              OR (${preset} = 'easy_arbitrage' AND r.total_pins <= 25 AND (r.top10_pins >= 1 OR r.avg_velocity >= 5))
-              OR (${preset} = 'bleeding_giants' AND r.displaced_pins >= 3 AND r.decay_rate_pct >= 30.0)
-              OR (${preset} = 'high_multipliers' AND r.pins_per_url >= 3.0)
-              OR (${preset} = 'multi_account' AND r.accounts_count >= 2)
-              OR (${preset} = 'decaying_monopoly' AND r.top10_pins >= 1 AND r.total_saves >= 3000 AND (r.avg_velocity <= 3.0 OR r.decay_rate_pct >= 25.0))
-              OR (${preset} = 'cluster_push_signal' AND (
-                r.age_years IS NOT NULL AND r.age_years <= 2.0
-                AND (
-                  r.accounts_count >= 2
-                  OR EXISTS (
-                    SELECT 1
-                    FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(r.sample_accounts) = 'array' THEN r.sample_accounts ELSE '[]'::jsonb END) AS sa(uname)
-                    JOIN competitor_profiles cp ON LOWER(cp.username) = LOWER(sa.uname)
-                    WHERE COALESCE(cp.monthly_reach, 0) >= 100000
-                       OR COALESCE(cp.profile_views, 0) >= 100000
-                  )
-                )
-              ))
-            )
-            AND (
-              ${adNetwork} = 'all'
-              OR (${adNetwork} = 'switched' AND r.ad_switched_at IS NOT NULL)
-              OR (${adNetwork} = 'unchecked' AND (r.ad_network IS NULL OR r.ad_network = 'unchecked'))
-              OR r.ad_network = ${adNetwork}
-            )
+            ${domainTypeFilterSql}
+            AND ${buildDomainPresetAndAdWhereSql({
+              preset,
+              adNetwork,
+              referenceTime,
+              alias: 'r',
+              isRollup: true
+            })}
             ${allowedDomainsFilterSql}
             AND NOT (REGEXP_REPLACE(LOWER(r.domain), '^www\\.', '') ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
         )
@@ -329,27 +398,29 @@ export async function listDomainsIntelligenceFast(sql, options = {}) {
       const rows = await execComposedSql(sql, ['', ', ', ''], rollupSrcSql, filterAndSort);
 
       if (rows && rows.length > 0) {
-        return formatDomainsLeaderboardResponse(rows, { page, limit, includeCatalogOnly: false, cached: true });
+        return formatDomainsLeaderboardResponse(rows, { page, limit, includeCatalogOnly: true, cached: true });
       }
 
-      const [countCheck] = await sql`SELECT 1 FROM domain_intelligence_rollup LIMIT 1;`;
+      const [countCheck] = await sql`
+        SELECT 1 FROM domain_intelligence_rollup WHERE workspace_id = ${wid} LIMIT 1;
+      `;
       if (!countCheck) {
         if (allowBackgroundRefresh) {
           safeWaitUntil(
-            () => refreshDomainIntelligenceRollup(sql),
+            () => refreshDomainIntelligenceRollup(sql, { workspaceId: wid }),
             options.ctx || null,
             'refresh_domain_intelligence_rollup_empty'
           );
         }
-        return await listDomainsIntelligence(sql, options);
+        return await listDomainsIntelligence(sql, { ...options, domainType });
       }
 
-      return formatDomainsLeaderboardResponse([], { page, limit, includeCatalogOnly: false, cached: true });
+      return formatDomainsLeaderboardResponse([], { page, limit, includeCatalogOnly: true, cached: true });
     } catch (fastErr) {
       console.warn('[listDomainsIntelligenceFast] Rollup query fallback:', fastErr.message);
       if (allowBackgroundRefresh) {
         safeWaitUntil(
-          () => refreshDomainIntelligenceRollup(sql),
+          () => refreshDomainIntelligenceRollup(sql, { workspaceId: wid }),
           options.ctx || null,
           'refresh_domain_intelligence_rollup_fallback'
         );
@@ -357,5 +428,5 @@ export async function listDomainsIntelligenceFast(sql, options = {}) {
     }
   }
 
-  return await listDomainsIntelligence(sql, options);
+  return await listDomainsIntelligence(sql, { ...options, domainType });
 }

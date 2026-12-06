@@ -81,14 +81,19 @@ export async function dispatchCreatorFleetSweep(env, {
   fallbackTarget,
   numericWid,
   modeLabel = 'full-sweep',
+  crawlMode = 'sharded_boards',
   targetBoards = ''
 }) {
   const cleanTargetUsername = normalizePinterestUsername(owned?.username || fallbackTarget) ||
     String(owned?.username || fallbackTarget || '').replace(/^@+/, '').trim();
+  const resolvedCrawlMode = crawlMode === 'pulse_only' || crawlMode === 'refresh' || crawlMode === 'discovery'
+    ? crawlMode
+    : 'sharded_boards';
   const inputs = {
     target_account: cleanTargetUsername,
-    crawl_mode: 'sharded_boards',
+    crawl_mode: resolvedCrawlMode,
     workspace_id: String(numericWid),
+    ...(resolvedCrawlMode === 'pulse_only' ? { max_pages: '1' } : {}),
     ...(String(targetBoards || '').trim() ? { target_boards: String(targetBoards).trim() } : {})
   };
   const dRes = await dispatchGitHubWorkflow(env, {
@@ -105,7 +110,7 @@ export async function dispatchCreatorFleetSweep(env, {
       execution_mode: 'fleet',
       mode: modeLabel,
       workflow: 'crawler-pipeline.yml',
-      crawl_mode: 'sharded_boards',
+      crawl_mode: resolvedCrawlMode,
       workspace_id: numericWid,
       target: cleanTargetUsername,
       ...(inputs.target_boards ? { target_boards: inputs.target_boards } : {}),
@@ -127,11 +132,18 @@ export async function dispatchCreatorFleetSweep(env, {
   }, dRes?.status || 502, 0);
 }
 
+export function resolveRequestedCreatorCrawlMode(body, fallback = 'sharded_boards') {
+  if (body?.pulse_only === true || body?.sweep_mode === 'metrics_only') return 'pulse_only';
+  const raw = typeof body?.crawl_mode === 'string' ? body.crawl_mode.trim().toLowerCase() : '';
+  if (raw === 'pulse_only' || raw === 'refresh' || raw === 'discovery' || raw === 'sharded_boards') return raw;
+  return fallback;
+}
+
 /**
  * Dispatches a batch of pre-validated owned creators to `crawler-pipeline.yml`
  * with zero direct VPS Pinterest HTTP calls.
  */
-export async function dispatchCreatorFleetSweepBatch(env, { ownedTargets = [], numericWid, modeLabel = 'fast-refresh' }) {
+export async function dispatchCreatorFleetSweepBatch(env, { ownedTargets = [], numericWid, modeLabel = 'fast-refresh', crawlMode = 'sharded_boards' }) {
   const { token: ghToken } = resolveGitHubAuth(env, { allowPat: true });
   if (!ghToken) {
     return jsonResponse({
@@ -141,6 +153,9 @@ export async function dispatchCreatorFleetSweepBatch(env, { ownedTargets = [], n
       message: 'GITHUB_TOKEN is not configured; cannot dispatch creator batch sweep to GitHub Actions fleet.'
     }, 503, 0);
   }
+  const resolvedCrawlMode = crawlMode === 'pulse_only' || crawlMode === 'refresh' || crawlMode === 'discovery'
+    ? crawlMode
+    : 'sharded_boards';
   const results = [];
   for (const item of ownedTargets) {
     const targetUser = normalizePinterestUsername(item?.owned?.username || item?.rawId) ||
@@ -149,8 +164,9 @@ export async function dispatchCreatorFleetSweepBatch(env, { ownedTargets = [], n
       workflowFile: 'crawler-pipeline.yml',
       inputs: {
         target_account: targetUser,
-        crawl_mode: 'sharded_boards',
-        workspace_id: String(numericWid)
+        crawl_mode: resolvedCrawlMode,
+        workspace_id: String(numericWid),
+        ...(resolvedCrawlMode === 'pulse_only' ? { max_pages: '1' } : {})
       },
       allowPat: true
     });
@@ -165,7 +181,7 @@ export async function dispatchCreatorFleetSweepBatch(env, { ownedTargets = [], n
     execution_mode: 'fleet',
     mode: modeLabel,
     workflow: 'crawler-pipeline.yml',
-    crawl_mode: 'sharded_boards',
+    crawl_mode: resolvedCrawlMode,
     workspace_id: numericWid,
     dispatched_count: dispatchedCount,
     count: ownedTargets.length,
@@ -269,9 +285,12 @@ export async function handleDispatchCreatorCrawl(request) {
     }, 503);
   }
 
-  const defaultMaxPages = dispatchMode === 'refresh' ? 10 : dispatchMode === 'discovery' ? 3 : 500;
+  const isPulseOnly = dispatchMode === 'pulse_only';
+  const defaultMaxPages = isPulseOnly ? 1 : (dispatchMode === 'refresh' ? 10 : dispatchMode === 'discovery' ? 3 : 500);
   const rawMaxPages = (typeof body.max_pages === 'number' || typeof body.max_pages === 'string') ? Number(body.max_pages) : NaN;
-  const maxPages = String(Number.isFinite(rawMaxPages) && rawMaxPages > 0 ? Math.min(Math.floor(rawMaxPages), 500) : defaultMaxPages);
+  const maxPages = isPulseOnly
+    ? '1'
+    : String(Number.isFinite(rawMaxPages) && rawMaxPages > 0 ? Math.min(Math.floor(rawMaxPages), 500) : defaultMaxPages);
   const personalOnly = String(body.personal_boards_only !== false);
 
   const results = [];
@@ -281,7 +300,7 @@ export async function handleDispatchCreatorCrawl(request) {
       inputs: {
         target_account: targetUser,
         folder_id: folderCheck.folderId !== null ? String(folderCheck.folderId) : '',
-        target_boards: targetBoardsStr,
+        target_boards: isPulseOnly ? '' : targetBoardsStr,
         crawl_mode: dispatchMode,
         max_pages: maxPages,
         personal_boards_only: personalOnly,
@@ -292,9 +311,13 @@ export async function handleDispatchCreatorCrawl(request) {
     results.push(dRes.ok ? { username: targetUser, ok: true } : { username: targetUser, ok: false, error: dRes.error });
   }
   const successCount = results.filter((r) => r.ok).length;
-  const modeLabel = dispatchMode === 'refresh'
-    ? 'Winning Pins Refresh'
-    : dispatchMode === 'discovery' ? `Recent Pins Discovery (${maxPages} pages)` : `Full Catalog & Boards (${maxPages} pages)`;
+  const modeLabel = isPulseOnly
+    ? 'Lightweight Profile Pulse'
+    : dispatchMode === 'refresh'
+      ? 'Winning Pins Refresh'
+      : dispatchMode === 'discovery'
+        ? `Recent Pins Discovery (${maxPages} pages)`
+        : `Full Catalog & Boards (${maxPages} pages)`;
   return jsonResponse({
     success: successCount > 0, dispatched_count: successCount, total: usernames.length,
     crawl_mode: dispatchMode, max_pages: maxPages, workspace_id: numericWid,

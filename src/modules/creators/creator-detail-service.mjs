@@ -379,7 +379,7 @@ export async function getCompetitorDetail(sql, competitorIdOrUsername, { generat
       profile_views: summary.resolvedProfileViews,
       follower_count: Number(profile.follower_count || 0),
       total_pins: Number(profile.total_pins || boards.reduce((acc, b) => acc + (b.pin_count || 0), 0) || summary.totalCatalog || 0),
-      total_boards: Math.max(Number(profile.total_boards || 0), boards.length),
+      total_boards: boards.length > 0 ? boards.length : Number(profile.total_boards || 0),
       website_domain: resolvedPrimaryDomain || (decodedWebsiteUrl ? decodedWebsiteUrl.replace(/^https?:\/\//, '').replace(/\/.*$/, '') : ''),
       verified_domain: Boolean(resolvedPrimaryDomain || decodedWebsiteUrl),
       notes: profile.bio ? decodeHtmlEntities(profile.bio) : (safeProfileMeta?.notes || 'No internal notes set for this competitor.'),

@@ -52,7 +52,8 @@ import {
   runPhase1ABatchPulse
 } from './lib/creator-velocity-phase1a.mjs';
 import {
-  runPhase1BWatchlistFullSweep
+  runPhase1BWatchlistFullSweep,
+  runModeACreatorSweep
 } from './lib/creator-velocity-phase1b.mjs';
 import {
   fetchTrackedCreatorPinsForWorker,
@@ -104,10 +105,13 @@ function parseWorkerRuntimeEnv(env = process.env) {
   const rawFolderEnv = String(env.FOLDER_ID || '').trim();
   const folderIdInput = (/^[1-9]\d*$/.test(rawFolderEnv)) ? Number(rawFolderEnv) : null;
   const crawlMode = String(env.CRAWL_MODE || 'refresh').toLowerCase().trim();
+  const isPulseOnly = crawlMode === 'pulse_only';
   const maxPagesInput = env.MAX_PAGES ? parseInt(env.MAX_PAGES, 10) : (mode === 'creator_sweep' ? 500 : 1000);
-  const maxPages = Number.isFinite(maxPagesInput) && maxPagesInput > 0
-    ? Math.min(2000, maxPagesInput)
-    : (mode === 'creator_sweep' ? 500 : 1000);
+  const maxPages = isPulseOnly
+    ? 1
+    : (Number.isFinite(maxPagesInput) && maxPagesInput > 0
+      ? Math.min(2000, maxPagesInput)
+      : (mode === 'creator_sweep' ? 500 : 1000));
   const personalBoardsOnly = env.PERSONAL_BOARDS_ONLY !== 'false';
   const targetBoardsInput = String(env.TARGET_BOARDS || '').trim();
   const stepSummaryPath = env.GITHUB_STEP_SUMMARY || null;
@@ -256,37 +260,17 @@ async function run({ sql: dbSql, signal = null, env = process.env } = {}) {
     `;
   }
 
-  const watchlistContext = await loadWatchlistCreatorContext(dbSql, { workspaceId: cfg.workspaceIdInput });
-
-  // PHASE 1A: Daily lightweight zero-cookie UserResource/get + immediate 0/0 & 1/1 purge
-  const phase1aRes = await runPhase1ABatchPulse(dbSql, myAccounts, { signal });
-
-  if (signal?.aborted) return;
-
-  // PHASE 1B: Watchlisted Full Sweep (100% zero-cookie; incremental 7d + weekly boards)
-  const phase1bRes = await runPhase1BWatchlistFullSweep(dbSql, myAccounts, watchlistContext, {
-    workspaceId: cfg.workspaceIdInput,
-    maxPages: cfg.maxPages,
-    personalBoardsOnly: cfg.personalBoardsOnly,
-    excludeIds: phase1aRes.deadIds,
-    skipProfileCheck: true,
+  const sweepRes = await runModeACreatorSweep(dbSql, myAccounts, cfg, {
     env,
-    signal
-  });
-
-  if (signal?.aborted) return;
-
-  // PHASE 2: 20-Worker workspace_creator_tracked_pins 50-pin Pidgets Hydration
-  const phase2Res = await runPhase2TrackedPinsHydration(dbSql, {
-    workerIndex: cfg.workerIndex,
-    workerTotal: cfg.workerTotal,
-    workspaceId: cfg.workspaceIdInput,
-    folderId: cfg.folderIdInput,
-    limit: cfg.phase2MaxPins,
+    signal,
     pidgetsDedupMinutes: PHASE2_PIDGETS_DEDUP_MINUTES,
-    deepFreshnessHours: cfg.phase2FreshHours,
-    signal
+    loadWatchlistCreatorContextFn: loadWatchlistCreatorContext,
+    runPhase1ABatchPulseFn: runPhase1ABatchPulse,
+    runPhase1BWatchlistFullSweepFn: runPhase1BWatchlistFullSweep,
+    runPhase2TrackedPinsHydrationFn: runPhase2TrackedPinsHydration
   });
+  if (sweepRes.aborted) return;
+  const { phase1aRes, phase1bRes, phase2Res } = sweepRes;
 
   console.log(
     `\n✅ Swarm Worker #${cfg.workerIndex + 1}/${cfg.workerTotal} Complete: ` +

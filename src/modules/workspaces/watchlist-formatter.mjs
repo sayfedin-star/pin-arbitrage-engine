@@ -1,0 +1,326 @@
+/**
+ * Watchlist Campaign Association Loader & Item Formatter (`src/modules/workspaces/watchlist-formatter.mjs`)
+ *
+ * Extracted from `watchlist-service.mjs` (`< 485 LOC` discipline):
+ * - Populates `campaigns[]` accurately for ALL 3 entity types:
+ *     - `pin`: `campaign_tracked_pins` + `workspace_newborn_pins` + `keyword_serp_positions` + `added_from_folder_id`
+ *     - `creator`: `folder_competitor_items` + `added_from_folder_id`
+ *     - `domain`: `folder_pinned_domains` + `added_from_folder_id`
+ * - Emits canonical `sweep_mode` & `creator_tracking_mode` (`metrics_only` | `full_sweep` for creators; `null` for domains & pins)
+ * - Keeps creator-only and pin-only fields cleanly segregated per `entity_type`
+ */
+
+import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
+import { sanitizeHttpUrl, sanitizeWireMetadata } from '../../domain/wire-sanitizer.mjs';
+import { normalizeWatchlistSweepMode } from './context.mjs';
+
+function appendCampaign(map, key, entry) {
+  if (!key || !entry || !Number.isInteger(entry.folder_id) || entry.folder_id <= 0) return;
+  if (!map.has(key)) map.set(key, []);
+  const arr = map.get(key);
+  if (!arr.some((c) => c.folder_id === entry.folder_id)) {
+    arr.push(entry);
+  }
+}
+
+export async function queryWatchlistCampaignMaps(sql, wid, rawRows = []) {
+  const campaignsByPin = new Map();
+  const campaignsByCreator = new Map();
+  const campaignsByDomain = new Map();
+
+  const pinIds = [];
+  const creatorKeys = [];
+  const domainKeys = [];
+  const originFolderIds = new Set();
+
+  for (const r of rawRows) {
+    const et = String(r?.entity_type || '').toLowerCase();
+    const ek = String(r?.entity_key || '').trim();
+    if (!ek) continue;
+    if (et === 'pin') pinIds.push(ek);
+    else if (et === 'creator') creatorKeys.push(ek.toLowerCase());
+    else if (et === 'domain') domainKeys.push(ek.toLowerCase());
+    const fid = Number(r?.added_from_folder_id);
+    if (Number.isInteger(fid) && fid > 0) originFolderIds.add(fid);
+  }
+
+  const uniqPins = Array.from(new Set(pinIds));
+  const uniqCreators = Array.from(new Set(creatorKeys));
+  const uniqDomains = Array.from(new Set(domainKeys));
+  const uniqOriginFolders = Array.from(originFolderIds);
+
+  const [pinCampRows, creatorCampRows, domainCampRows, originFolderRows] = await Promise.all([
+    uniqPins.length > 0
+      ? sql`
+          WITH combined AS (
+            SELECT ctp.pin_id, kf.id AS folder_id, kf.name AS folder_name, kf.color AS folder_color, ctp.source_type, 0 AS priority
+            FROM campaign_tracked_pins ctp
+            JOIN keyword_folders kf ON kf.id = ctp.folder_id AND kf.workspace_id = ctp.workspace_id
+            WHERE ctp.pin_id = ANY(${uniqPins}::text[])
+              AND ctp.is_active = TRUE
+              AND ctp.workspace_id = ${wid}
+            UNION ALL
+            SELECT wnp.pin_id, kf.id AS folder_id, kf.name AS folder_name, kf.color AS folder_color, 'newborn'::text AS source_type, 1 AS priority
+            FROM workspace_newborn_pins wnp
+            JOIN keyword_folders kf ON kf.id = wnp.folder_id AND kf.workspace_id = wnp.workspace_id
+            WHERE wnp.workspace_id = ${wid}
+              AND wnp.pin_id = ANY(${uniqPins}::text[])
+              AND wnp.folder_id IS NOT NULL
+              AND wnp.stage <> 'discarded'
+            UNION ALL
+            SELECT
+              ksp.pin_id, kf.id AS folder_id, kf.name AS folder_name, kf.color AS folder_color,
+              CASE
+                WHEN BOOL_OR(ksp.is_displaced = FALSE AND ((ksp.rank_position IS NOT NULL AND ksp.rank_position >= 1) OR (ksp.guest_rank_position IS NOT NULL AND ksp.guest_rank_position >= 1)))
+                  THEN 'serp'
+                ELSE 'vault'
+              END AS source_type,
+              3 AS priority
+            FROM keyword_serp_positions ksp
+            JOIN keyword_folder_items kfi ON kfi.workspace_id = ksp.workspace_id AND kfi.keyword_id = ksp.keyword_id
+            JOIN keyword_folders kf ON kf.id = kfi.folder_id AND kf.workspace_id = kfi.workspace_id
+            WHERE ksp.workspace_id = ${wid}
+              AND ksp.pin_id = ANY(${uniqPins}::text[])
+              AND ((ksp.is_displaced = FALSE AND ((ksp.rank_position IS NOT NULL AND ksp.rank_position >= 1) OR (ksp.guest_rank_position IS NOT NULL AND ksp.guest_rank_position >= 1))) OR ksp.is_displaced = TRUE)
+              AND NOT EXISTS (
+                SELECT 1 FROM keyword_ignored_pins kip
+                WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+              )
+            GROUP BY ksp.pin_id, kf.id, kf.name, kf.color
+          )
+          SELECT DISTINCT ON (pin_id, folder_id) pin_id, folder_id, folder_name, folder_color, source_type
+          FROM combined
+          ORDER BY pin_id ASC, folder_id ASC, priority ASC;
+        `
+      : Promise.resolve([]),
+    uniqCreators.length > 0
+      ? sql`
+          SELECT DISTINCT
+            LOWER(LTRIM(BTRIM(cp.username), '@')) AS creator_key,
+            kf.id AS folder_id,
+            kf.name AS folder_name,
+            kf.color AS folder_color,
+            COALESCE(NULLIF(BTRIM(fci.source), ''), 'campaign') AS source_type
+          FROM folder_competitor_items fci
+          JOIN competitor_profiles cp ON cp.id = fci.competitor_id
+          JOIN keyword_folders kf ON kf.id = fci.folder_id AND kf.workspace_id = fci.workspace_id
+          WHERE fci.workspace_id = ${wid}
+            AND LOWER(LTRIM(BTRIM(cp.username), '@')) = ANY(${uniqCreators}::text[])
+          ORDER BY creator_key ASC, kf.id ASC;
+        `
+      : Promise.resolve([]),
+    uniqDomains.length > 0
+      ? sql`
+          SELECT DISTINCT
+            REGEXP_REPLACE(LOWER(TRIM(fpd.domain)), '^www\\.', '') AS domain_key,
+            kf.id AS folder_id,
+            kf.name AS folder_name,
+            kf.color AS folder_color,
+            'pinned'::text AS source_type
+          FROM folder_pinned_domains fpd
+          JOIN keyword_folders kf ON kf.id = fpd.folder_id AND kf.workspace_id = fpd.workspace_id
+          WHERE fpd.workspace_id = ${wid}
+            AND REGEXP_REPLACE(LOWER(TRIM(fpd.domain)), '^www\\.', '') = ANY(${uniqDomains}::text[])
+          ORDER BY domain_key ASC, kf.id ASC;
+        `
+      : Promise.resolve([]),
+    uniqOriginFolders.length > 0
+      ? sql`
+          SELECT id AS folder_id, name AS folder_name, color AS folder_color
+          FROM keyword_folders
+          WHERE workspace_id = ${wid}
+            AND id = ANY(${uniqOriginFolders}::int[]);
+        `
+      : Promise.resolve([])
+  ]);
+
+  const folderById = new Map();
+  for (const fr of (Array.isArray(originFolderRows) ? originFolderRows : [])) {
+    const fid = Number(fr?.folder_id);
+    if (Number.isInteger(fid) && fid > 0) {
+      folderById.set(fid, {
+        folder_id: fid,
+        folder_name: fr.folder_name ? decodeHtmlEntities(String(fr.folder_name)) : `Campaign #${fid}`,
+        folder_color: fr.folder_color || null,
+        source_type: 'watchlist_origin'
+      });
+    }
+  }
+
+  for (const cr of (Array.isArray(pinCampRows) ? pinCampRows : [])) {
+    const pid = String(cr.pin_id || '').trim();
+    const fid = Number(cr.folder_id);
+    appendCampaign(campaignsByPin, pid, {
+      folder_id: fid,
+      folder_name: cr.folder_name ? decodeHtmlEntities(String(cr.folder_name)) : `Campaign #${fid}`,
+      folder_color: cr.folder_color || null,
+      source_type: String(cr.source_type || 'tracked').trim().toLowerCase()
+    });
+  }
+
+  for (const cr of (Array.isArray(creatorCampRows) ? creatorCampRows : [])) {
+    const ck = String(cr.creator_key || '').trim().toLowerCase();
+    const fid = Number(cr.folder_id);
+    appendCampaign(campaignsByCreator, ck, {
+      folder_id: fid,
+      folder_name: cr.folder_name ? decodeHtmlEntities(String(cr.folder_name)) : `Campaign #${fid}`,
+      folder_color: cr.folder_color || null,
+      source_type: String(cr.source_type || 'campaign').trim().toLowerCase()
+    });
+  }
+
+  for (const dr of (Array.isArray(domainCampRows) ? domainCampRows : [])) {
+    const dk = String(dr.domain_key || '').trim().toLowerCase();
+    const fid = Number(dr.folder_id);
+    appendCampaign(campaignsByDomain, dk, {
+      folder_id: fid,
+      folder_name: dr.folder_name ? decodeHtmlEntities(String(dr.folder_name)) : `Campaign #${fid}`,
+      folder_color: dr.folder_color || null,
+      source_type: String(dr.source_type || 'pinned').trim().toLowerCase()
+    });
+  }
+
+  // Merge `added_from_folder_id` campaign association for all 3 entity types
+  for (const r of rawRows) {
+    const fid = Number(r?.added_from_folder_id);
+    const originFolder = Number.isInteger(fid) && fid > 0 ? folderById.get(fid) : null;
+    if (!originFolder) continue;
+    const et = String(r?.entity_type || '').toLowerCase();
+    const ek = String(r?.entity_key || '').trim();
+    if (et === 'pin') appendCampaign(campaignsByPin, ek, originFolder);
+    else if (et === 'creator') appendCampaign(campaignsByCreator, ek.toLowerCase(), originFolder);
+    else if (et === 'domain') appendCampaign(campaignsByDomain, ek.toLowerCase(), originFolder);
+  }
+
+  return { campaignsByPin, campaignsByCreator, campaignsByDomain };
+}
+
+function parseOptionalNum(val) {
+  if (val === null || val === undefined || val === '') return null;
+  const n = Number(val);
+  return Number.isFinite(n) ? n : null;
+}
+
+export function formatWatchlistMutationRow(item, wid, fallbackMode = 'metrics_only') {
+  if (!item) return null;
+  const entityType = String(item.entity_type || '').toLowerCase();
+  const isCreator = entityType === 'creator';
+  const sweepMode = isCreator
+    ? normalizeWatchlistSweepMode(item.sweep_mode ?? item.creator_tracking_mode ?? fallbackMode)
+    : null;
+  const isPaused = Boolean(item.is_paused);
+  return {
+    id: Number(item.id),
+    workspace_id: Number(item.workspace_id || wid),
+    entity_type: entityType,
+    entity_key: item.entity_key,
+    sweep_mode: sweepMode,
+    creator_tracking_mode: sweepMode,
+    is_paused: isPaused,
+    notes: typeof item.notes === 'string' ? decodeHtmlEntities(item.notes) : '',
+    added_from_folder_id: item.added_from_folder_id != null ? Number(item.added_from_folder_id) : null,
+    ...(item.metadata !== undefined ? { metadata: item.metadata != null ? sanitizeWireMetadata(item.metadata) : null } : {}),
+    last_swept_at: isCreator ? (item.last_swept_at || null) : null,
+    next_sweep_at: isCreator ? (item.next_sweep_at || null) : null,
+    is_active: !isPaused,
+    added_at: item.created_at || null,
+    created_at: item.created_at || null,
+    updated_at: item.updated_at || null
+  };
+}
+
+export function formatWatchlistListItem(r, wid, { campaignsByPin, campaignsByCreator, campaignsByDomain }) {
+  const entityType = String(r.entity_type || '').toLowerCase();
+  const entityKey = String(r.entity_key || '').trim();
+  const isCreator = entityType === 'creator';
+  const isDomain = entityType === 'domain';
+  const isPin = entityType === 'pin';
+
+  const sweepMode = isCreator
+    ? normalizeWatchlistSweepMode(r.sweep_mode ?? r.creator_tracking_mode)
+    : null;
+  const isPaused = Boolean(r.is_paused);
+
+  const campaigns = isPin
+    ? (campaignsByPin.get(entityKey) || [])
+    : (isCreator
+      ? (campaignsByCreator.get(entityKey.toLowerCase()) || [])
+      : (campaignsByDomain.get(entityKey.toLowerCase()) || []));
+
+  const base = {
+    id: Number(r.id),
+    workspace_id: Number(r.workspace_id || wid),
+    entity_type: entityType,
+    entity_key: entityKey,
+    sweep_mode: sweepMode,
+    creator_tracking_mode: sweepMode,
+    is_paused: isPaused,
+    is_active: !isPaused,
+    notes: typeof r.notes === 'string' ? decodeHtmlEntities(r.notes) : '',
+    added_from_folder_id: r.added_from_folder_id != null ? Number(r.added_from_folder_id) : null,
+    ...(r.metadata !== undefined ? { metadata: r.metadata != null ? sanitizeWireMetadata(r.metadata) : null } : {}),
+    added_at: r.created_at || null,
+    created_at: r.created_at || null,
+    updated_at: r.updated_at || null,
+    campaigns
+  };
+
+  if (isCreator) {
+    const decodedCreatorName = r.creator_display_name ? decodeHtmlEntities(r.creator_display_name) : null;
+    const cleanCreatorAvatar = r.creator_avatar_url
+      ? (sanitizeHttpUrl(String(r.creator_avatar_url), { allowRelative: false }) || null)
+      : null;
+    return {
+      ...base,
+      last_swept_at: r.last_swept_at || null,
+      next_sweep_at: r.next_sweep_at || null,
+      competitor_id: r.competitor_id != null ? Number(r.competitor_id) : null,
+      creator_display_name: decodedCreatorName,
+      creator_avatar_url: cleanCreatorAvatar,
+      creator_monthly_reach: parseOptionalNum(r.creator_monthly_reach),
+      creator_profile_views: parseOptionalNum(r.creator_profile_views),
+      creator_total_pins: parseOptionalNum(r.creator_total_pins),
+      creator_total_boards: parseOptionalNum(r.creator_total_boards),
+      creator_delta_reach_24h: parseOptionalNum(r.creator_delta_reach_24h),
+      creator_delta_views_24h: parseOptionalNum(r.creator_delta_views_24h),
+      display_label: decodedCreatorName || entityKey
+    };
+  }
+
+  if (isPin) {
+    const decodedTitle = r.pin_title ? decodeHtmlEntities(r.pin_title) : null;
+    const cleanPinImage = r.pin_image_url
+      ? (sanitizeHttpUrl(String(r.pin_image_url), { allowRelative: false }) || null)
+      : null;
+    return {
+      ...base,
+      pin_title: decodedTitle,
+      pin_image_url: cleanPinImage,
+      pin_save_count: parseOptionalNum(r.pin_save_count),
+      pin_repin_count: parseOptionalNum(r.pin_repin_count),
+      pin_daily_save_velocity: parseOptionalNum(r.pin_daily_save_velocity),
+      pin_daily_repin_velocity: parseOptionalNum(r.pin_daily_repin_velocity),
+      pin_delta_saves_24h: parseOptionalNum(r.pin_delta_saves_24h),
+      pin_delta_repins_24h: parseOptionalNum(r.pin_delta_repins_24h),
+      pin_domain: r.pin_domain || '',
+      display_label: decodedTitle || entityKey
+    };
+  }
+
+  if (isDomain) {
+    return {
+      ...base,
+      domain_total_pins: parseOptionalNum(r.domain_total_pins),
+      domain_total_saves: parseOptionalNum(r.domain_total_saves),
+      domain_daily_saves_velocity: parseOptionalNum(r.domain_daily_saves_velocity),
+      domain_ad_network: r.domain_ad_network || null,
+      domain_age_years: parseOptionalNum(r.domain_age_years),
+      display_label: entityKey
+    };
+  }
+
+  return {
+    ...base,
+    display_label: entityKey
+  };
+}

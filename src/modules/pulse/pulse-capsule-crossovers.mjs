@@ -166,8 +166,9 @@ export function buildGuidedCapsuleCrossovers({
     if (cg.keyword_count >= 2) sharedCapsulesCount++;
   }
 
-  // Sort and slice to top 12 FIRST [Round 16 CPU Optimization]
+  // Strictly include true multi-keyword crossovers (keyword_count >= 2) matching sharedCapsulesCount
   const topCapsuleGroups = Array.from(capsuleGroupMap.values())
+    .filter(cg => cg.keyword_count >= 2)
     .sort(capsuleGroupSortComparator)
     .slice(0, 12);
 

@@ -69,6 +69,13 @@ export async function getCompetitorsOverview(sql, options = {}) {
             FROM folder_competitor_items fci
             JOIN competitor_profiles cp ON cp.id = fci.competitor_id
             WHERE fci.folder_id = ${fid} AND fci.workspace_id = ${wid}
+              AND (
+                cp.last_synced_at IS NULL
+                OR (
+                  (COALESCE(cp.monthly_reach, 0) > 0 OR COALESCE(cp.profile_views, 0) > 0)
+                  AND NOT (COALESCE(cp.monthly_reach, 0) = 1 AND COALESCE(cp.profile_views, 0) = 1)
+                )
+              )
           )
           SELECT
             COUNT(*)::int AS total_profiles,
@@ -94,6 +101,13 @@ export async function getCompetitorsOverview(sql, options = {}) {
                 ) AS is_active
               FROM competitor_profiles cp
               WHERE ${workspaceOwnsCreatorSql(sql, wid, 'cp')}
+                AND (
+                  cp.last_synced_at IS NULL
+                  OR (
+                    (COALESCE(cp.monthly_reach, 0) > 0 OR COALESCE(cp.profile_views, 0) > 0)
+                    AND NOT (COALESCE(cp.monthly_reach, 0) = 1 AND COALESCE(cp.profile_views, 0) = 1)
+                  )
+                )
             )
             SELECT
               COUNT(*)::int AS total_profiles,
@@ -114,7 +128,12 @@ export async function getCompetitorsOverview(sql, options = {}) {
               COALESCE(SUM(profile_views), 0)::bigint AS total_impressions,
               COALESCE(SUM(monthly_reach), 0)::bigint AS combined_reach,
               COALESCE(SUM(total_pins), 0)::bigint AS total_pins_tracked
-            FROM competitor_profiles;
+            FROM competitor_profiles
+            WHERE last_synced_at IS NULL
+               OR (
+                 (COALESCE(monthly_reach, 0) > 0 OR COALESCE(profile_views, 0) > 0)
+                 AND NOT (COALESCE(monthly_reach, 0) = 1 AND COALESCE(profile_views, 0) = 1)
+               );
           `;
     const totals = totalsRes?.[0] || {};
 
@@ -202,11 +221,23 @@ export async function listCompetitors(sql, { search = '', limit = 1000, offset =
             cp.monthly_reach, cp.delta_reach_24h, cp.reach_delta_7d,
             cp.profile_views, cp.delta_views_24h, cp.views_delta_7d,
             cp.total_pins, cp.delta_pins_24h, cp.pins_delta_7d,
-            cp.total_boards, cp.delta_boards_24h, cp.boards_delta_7d,
+            COALESCE(
+              NULLIF((SELECT COUNT(DISTINCT LOWER(TRIM(cb.name)))::int FROM competitor_boards cb WHERE cb.competitor_id = cp.id), 0),
+              cp.total_boards,
+              0
+            )::int AS total_boards,
+            cp.delta_boards_24h, cp.boards_delta_7d,
             cp.follower_count, cp.activity_status, cp.last_synced_at, cp.updated_at, cp.created_at
           FROM folder_competitor_items fci
           JOIN competitor_profiles cp ON cp.id = fci.competitor_id
           WHERE fci.folder_id = ${fid} AND fci.workspace_id = ${wid}
+            AND (
+              cp.last_synced_at IS NULL
+              OR (
+                (COALESCE(cp.monthly_reach, 0) > 0 OR COALESCE(cp.profile_views, 0) > 0)
+                AND NOT (COALESCE(cp.monthly_reach, 0) = 1 AND COALESCE(cp.profile_views, 0) = 1)
+              )
+            )
             AND (${searchPattern}::text IS NULL OR LOWER(cp.username) LIKE ${searchPattern} ESCAPE '\\' OR LOWER(COALESCE(cp.display_name, '')) LIKE ${searchPattern} ESCAPE '\\')
           ORDER BY cp.monthly_reach DESC
           LIMIT ${lim} OFFSET ${off};
@@ -232,11 +263,23 @@ export async function listCompetitors(sql, { search = '', limit = 1000, offset =
               cp.monthly_reach, cp.delta_reach_24h, cp.reach_delta_7d,
               cp.profile_views, cp.delta_views_24h, cp.views_delta_7d,
               cp.total_pins, cp.delta_pins_24h, cp.pins_delta_7d,
-              cp.total_boards, cp.delta_boards_24h, cp.boards_delta_7d,
+              COALESCE(
+                NULLIF((SELECT COUNT(DISTINCT LOWER(TRIM(cb.name)))::int FROM competitor_boards cb WHERE cb.competitor_id = cp.id), 0),
+                cp.total_boards,
+                0
+              )::int AS total_boards,
+              cp.delta_boards_24h, cp.boards_delta_7d,
               cp.follower_count, cp.activity_status, cp.last_synced_at, cp.updated_at, cp.created_at
             FROM competitor_profiles cp
             WHERE (${searchPattern}::text IS NULL OR LOWER(cp.username) LIKE ${searchPattern} ESCAPE '\\' OR LOWER(COALESCE(cp.display_name, '')) LIKE ${searchPattern} ESCAPE '\\')
               AND ${workspaceOwnsCreatorSql(sql, wid, 'cp')}
+              AND (
+                cp.last_synced_at IS NULL
+                OR (
+                  (COALESCE(cp.monthly_reach, 0) > 0 OR COALESCE(cp.profile_views, 0) > 0)
+                  AND NOT (COALESCE(cp.monthly_reach, 0) = 1 AND COALESCE(cp.profile_views, 0) = 1)
+                )
+              )
             ORDER BY cp.monthly_reach DESC
             LIMIT ${lim} OFFSET ${off};
           `
@@ -253,6 +296,13 @@ export async function listCompetitors(sql, { search = '', limit = 1000, offset =
               follower_count, activity_status, last_synced_at, updated_at, created_at
             FROM competitor_profiles
             WHERE (${searchPattern}::text IS NULL OR LOWER(username) LIKE ${searchPattern} ESCAPE '\\' OR LOWER(COALESCE(display_name, '')) LIKE ${searchPattern} ESCAPE '\\')
+              AND (
+                last_synced_at IS NULL
+                OR (
+                  (COALESCE(monthly_reach, 0) > 0 OR COALESCE(profile_views, 0) > 0)
+                  AND NOT (COALESCE(monthly_reach, 0) = 1 AND COALESCE(profile_views, 0) = 1)
+                )
+              )
             ORDER BY monthly_reach DESC
             LIMIT ${lim} OFFSET ${off};
           `;

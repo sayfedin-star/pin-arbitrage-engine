@@ -98,12 +98,12 @@ export async function getGlobal24hPulseService(sql, env, options = {}) {
       queryVaultAndVacuum(sql, folderIdNum, env, wid),
       queryGuidedCapsules(sql, folderIdNum, wid),
       queryBreakoutCreators(sql, folderIdNum, wid),
-      queryWinnersAndDomains(sql, wid, folderIdNum),
+      queryWinnersAndDomains(sql, wid, folderIdNum, windowParam),
       queryViralCreatorPins(sql, folderIdNum, wid, windowParam).catch(() => {
         degraded = true;
         return [];
       }),
-      queryKPIs(sql, folderIdNum, wid).catch(() => {
+      queryKPIs(sql, folderIdNum, wid, windowParam).catch(() => {
         degraded = true;
         return null;
       })

@@ -12,13 +12,19 @@ import { redactCreator, redactText } from '../../lib/ci-redaction.mjs';
 import { pruneOrphanCandidateGraphNodes } from '../related-pins/graph-writer.mjs';
 
 /**
- * Atomically and permanently purges any competitor profile matching
+ * Atomically and permanently purges any synced competitor profile matching
  * (monthly_reach = 0 AND profile_views = 0) OR (monthly_reach = 1 AND profile_views = 1)
- * immediately in a single pass, cascading all child tables and workspace watchlist rows.
+ * in a single pass, cascading all child tables and workspace watchlist rows while leaving
+ * 100% of pins in `universal_master_pins`, SERP, Campaigns, and Newborn untouched.
  *
- * Zero `account_type`, `last_synced_at`, or multi-strike exemptions.
+ * Preserves unsynced (`last_synced_at IS NULL`) stubs until their profile sync runs
+ * unless `includeUnsynced: true` is passed after a live sync confirms `(0, 0)` / `(1, 1)`.
  */
-export async function pruneDeadZeroOneCreators(sql, { competitorIds = null, requireMultiStrike = false } = {}) {
+export async function pruneDeadZeroOneCreators(sql, {
+  competitorIds = null,
+  requireMultiStrike = false,
+  includeUnsynced = false
+} = {}) {
   if (!sql) return { deleted_count: 0, deleted_ids: [], deleted_usernames: [], deleted_watchlist_count: 0 };
   void requireMultiStrike;
 
@@ -38,6 +44,7 @@ export async function pruneDeadZeroOneCreators(sql, { competitorIds = null, requ
           SELECT id, username
           FROM competitor_profiles
           WHERE id = ANY(${scopedIds}::int[])
+            AND (${includeUnsynced}::boolean = TRUE OR last_synced_at IS NOT NULL)
             AND (
               (COALESCE(monthly_reach, 0) = 0 AND COALESCE(profile_views, 0) = 0)
               OR (COALESCE(monthly_reach, 0) = 1 AND COALESCE(profile_views, 0) = 1)
@@ -46,7 +53,7 @@ export async function pruneDeadZeroOneCreators(sql, { competitorIds = null, requ
       : await tx`
           SELECT id, username
           FROM competitor_profiles
-          WHERE last_synced_at IS NOT NULL
+          WHERE (${includeUnsynced}::boolean = TRUE OR last_synced_at IS NOT NULL)
             AND (
               (COALESCE(monthly_reach, 0) = 0 AND COALESCE(profile_views, 0) = 0)
               OR (COALESCE(monthly_reach, 0) = 1 AND COALESCE(profile_views, 0) = 1)

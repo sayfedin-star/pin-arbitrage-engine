@@ -174,6 +174,42 @@ export function buildAuthSignatureDictionary(rawAuthResults = []) {
   return bySig;
 }
 
+function stripPromotedAdMarkers(rawItem) {
+  if (!rawItem || typeof rawItem !== 'object') return null;
+  const cleaned = {
+    ...rawItem,
+    is_promoted: false,
+    isPromoted: false,
+    promoted: false,
+    is_sponsored: false,
+    isSponsored: false,
+    is_ad: false,
+    ad: false,
+    shopping_ad: false,
+    promoted_is_removable: false,
+    promoted_lead_form: null,
+    sponsorship: null,
+    ad_match_reason: null,
+    adMatchReason: null,
+    ad_destination_url: null,
+    advertiser_name: null,
+    advertiserName: null,
+    promoter: null,
+    tracking_params: null,
+    trackingParams: null
+  };
+  if (cleaned.pinner && typeof cleaned.pinner === 'object') {
+    cleaned.pinner = { ...cleaned.pinner, is_advertiser: false, isAdvertiser: false };
+  }
+  if (cleaned.attribution && typeof cleaned.attribution === 'object' && cleaned.attribution.provider_name === 'ad') {
+    cleaned.attribution = { ...cleaned.attribution, provider_name: null };
+  }
+  if (typeof cleaned.type === 'string' && ['ad', 'promoted_pin'].includes(cleaned.type.trim().toLowerCase())) {
+    cleaned.type = 'pin';
+  }
+  return cleaned;
+}
+
 function pickBestAuthMatch(matches, candidate) {
   if (!Array.isArray(matches) || matches.length === 0) return null;
   if (matches.length === 1) return matches[0];
@@ -235,7 +271,7 @@ export async function resolveGuestCandidatesWithMultiSignal(sql, {
       if (best && !(excludeIgnoredPins && ignoredPinSet.has(best.pin_id)) && !resolvedByPinId.has(best.pin_id)) {
         resolvedByPinId.add(best.pin_id);
         const resolvedRawItem = best.raw_item
-          ? best.raw_item
+          ? stripPromotedAdMarkers(best.raw_item)
           : (cand.raw_item ? { ...cand.raw_item, id: best.pin_id } : null);
         resolvedGuestPins.push({
           ...cand,

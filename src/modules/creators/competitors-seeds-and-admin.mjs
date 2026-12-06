@@ -332,11 +332,25 @@ export async function updateCompetitorStatus(sql, idOrUsername, isActive, option
   return row ? { ...sanitizeCreatorProfileWire(row), is_active: activeBool } : { id: targetId, username: targetUser, is_active: activeBool };
 }
 
+function normalizeRequestedSweepMode(rawMode) {
+  const s = String(rawMode || '').trim().toLowerCase();
+  if (s === 'full_sweep' || s === 'full' || s === 'metrics_full_catalog') return 'full_sweep';
+  return 'metrics_only';
+}
+
 /**
- * Atomically enrolls a creator handle into `workspace_watchlist` (strict `metrics_only` default)
- * and optional `folder_competitor_items` without mutating global `competitor_profiles`.
+ * Atomically enrolls a creator handle into `workspace_watchlist` (strict `metrics_only` default,
+ * upgrading to `full_sweep` when explicitly requested) and optional `folder_competitor_items`
+ * without mutating global `competitor_profiles`.
  */
-export async function enrollCreatorWorkspaceLink(sql, { workspaceId, folderId = null, username, competitorId = null } = {}) {
+export async function enrollCreatorWorkspaceLink(sql, {
+  workspaceId,
+  folderId = null,
+  username,
+  competitorId = null,
+  sweepMode = null,
+  trackingMode = null
+} = {}) {
   const wid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : null;
   const cleanUsername = normalizePinterestUsername(username);
   const fid = (folderId !== null && folderId !== undefined && String(folderId).trim() !== '' && Number.isInteger(Number(folderId)) && Number(folderId) > 0)
@@ -345,19 +359,28 @@ export async function enrollCreatorWorkspaceLink(sql, { workspaceId, folderId = 
     ? Number(competitorId) : null;
   if (!sql || !wid || !cleanUsername) return { linkedWatchlist: false, linkedFolder: false };
 
+  const requestedRaw = sweepMode !== null && sweepMode !== undefined ? sweepMode : trackingMode;
+  const resolvedSweepMode = normalizeRequestedSweepMode(requestedRaw);
+  const isExplicitFull = resolvedSweepMode === 'full_sweep';
+
   await sql`
-    INSERT INTO workspace_watchlist (workspace_id, entity_type, entity_key, sweep_mode, is_paused, created_at, updated_at)
-    VALUES (${wid}, 'creator', ${cleanUsername}, 'metrics_only', FALSE, NOW(), NOW())
-    ON CONFLICT (workspace_id, entity_type, entity_key) DO NOTHING;
+    INSERT INTO workspace_watchlist (workspace_id, entity_type, entity_key, sweep_mode, is_paused, added_from_folder_id, created_at, updated_at)
+    VALUES (${wid}, 'creator', ${cleanUsername}, ${resolvedSweepMode}, FALSE, ${fid}, NOW(), NOW())
+    ON CONFLICT (workspace_id, entity_type, entity_key) DO UPDATE SET
+      sweep_mode = CASE WHEN ${isExplicitFull} THEN 'full_sweep' ELSE workspace_watchlist.sweep_mode END,
+      is_paused = CASE WHEN ${isExplicitFull} THEN FALSE ELSE workspace_watchlist.is_paused END,
+      added_from_folder_id = COALESCE(workspace_watchlist.added_from_folder_id, EXCLUDED.added_from_folder_id),
+      updated_at = NOW();
   `;
   let linkedFolder = false;
   if (fid !== null && cid !== null) {
     await sql`
       INSERT INTO folder_competitor_items (folder_id, workspace_id, competitor_id, tracking_mode, added_at)
-      VALUES (${fid}, ${wid}, ${cid}, 'metrics_only', NOW())
-      ON CONFLICT (folder_id, competitor_id) DO NOTHING;
+      VALUES (${fid}, ${wid}, ${cid}, ${resolvedSweepMode}, NOW())
+      ON CONFLICT (folder_id, competitor_id) DO UPDATE SET
+        tracking_mode = CASE WHEN ${isExplicitFull} THEN 'full_sweep' ELSE folder_competitor_items.tracking_mode END;
     `;
     linkedFolder = true;
   }
-  return { linkedWatchlist: true, linkedFolder };
+  return { linkedWatchlist: true, linkedFolder, sweepMode: resolvedSweepMode };
 }

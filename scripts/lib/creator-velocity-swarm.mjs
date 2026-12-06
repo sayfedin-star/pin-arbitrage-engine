@@ -24,6 +24,7 @@ import { shardModSql } from '../../src/lib/sql-guards.mjs';
 import {
   loadWatchlistCreatorContext,
   resolveCreatorSyncBounds,
+  stampWatchlistCreatorSweep,
   updateCreatorPhase1Metadata,
   syncPinsToMasterCatalog
 } from './creator-velocity-context.mjs';
@@ -49,17 +50,16 @@ export async function runSingleAccountSwarm(
     syncCompetitorProfileFn = syncCompetitorProfile,
     syncCompetitorBoardsFn = syncCompetitorBoards,
     syncCompetitorPinsFn = syncCompetitorPins,
-    syncCompetitorBoardPinsFn = syncCompetitorBoardPins
+    syncCompetitorBoardPinsFn = syncCompetitorBoardPins,
+    stampWatchlistCreatorSweepFn = stampWatchlistCreatorSweep
   } = {}
 ) {
   let targetAccount = targetAccountInput;
   let targetId = accountIdInput;
-  let targetMetadata = {};
-  let targetTrackingMode = 'full';
 
   if (!targetId) {
     const [row] = await targetSql`
-      SELECT id, username, metadata
+      SELECT id, username
       FROM competitor_profiles
       WHERE LOWER(LTRIM(BTRIM(username), '@')) = LOWER(${targetAccount})
       LIMIT 1;
@@ -71,14 +71,12 @@ export async function runSingleAccountSwarm(
     }
     targetId = row.id;
     targetAccount = row.username;
-    targetMetadata = (row.metadata && typeof row.metadata === 'object' && !Array.isArray(row.metadata)) ? row.metadata : {};
   } else {
     const [row] = await targetSql`
-      SELECT id, username, metadata FROM competitor_profiles WHERE id = ${targetId} LIMIT 1;
+      SELECT id, username FROM competitor_profiles WHERE id = ${targetId} LIMIT 1;
     `;
     if (row) {
       targetAccount = row.username || targetAccount;
-      targetMetadata = (row.metadata && typeof row.metadata === 'object' && !Array.isArray(row.metadata)) ? row.metadata : {};
     }
   }
 
@@ -86,9 +84,10 @@ export async function runSingleAccountSwarm(
   const lowerTargetAccount = String(targetAccount || '').replace(/^@+/, '').trim().toLowerCase();
   const resolvedWid = workspaceIdInput ?? workspaceMap.get(lowerTargetAccount) ?? folderWorkspaceMap.get(lowerTargetAccount) ?? 1;
   const syncBounds = resolveCreatorSyncBounds(env, { defaultMaxPages: maxPages });
-  const isPulseOnly = targetTrackingMode === 'pulse_only' || targetMetadata.profile_pulse_only === true;
+  // Drive pulse-only strictly from explicit crawlMode (never locked by legacy shared profile_pulse_only metadata)
+  const isPulseOnly = String(crawlMode || '').trim().toLowerCase() === 'pulse_only';
   const earlyStop = 3;
-  const targetPages = Math.min(2000, crawlMode === 'refresh' ? earlyStop : syncBounds.maxPages);
+  const targetPages = isPulseOnly ? 1 : Math.min(2000, crawlMode === 'refresh' ? earlyStop : syncBounds.maxPages);
 
   const creatorLabel = redactCreator(targetAccount, { id: targetId, env });
   const ciRedact = isCiRedactionEnabled(env);
@@ -106,6 +105,22 @@ export async function runSingleAccountSwarm(
     : [];
 
   let wasPruned = false;
+  let boardsReadyAnnounced = false;
+  const announceBoardsReady = async () => {
+    if (wasPruned || boardsReadyAnnounced) return;
+    boardsReadyAnnounced = true;
+    try {
+      await withDbRetry(
+        () => updateCreatorPhase1Metadata(targetSql, targetId, 'boards_ready', runToken),
+        { maxRetries: 2, baseDelayMs: 300, maxDelayMs: 1200 }
+      );
+      console.log(`[*] [Phase 1: Worker 0] Announced boards_ready for parallel board swarm (token: ${runToken}).`);
+    } catch (readyErr) {
+      boardsReadyAnnounced = false;
+      console.error('[Phase 1] Failed to announce boards_ready metadata:', redactSecrets(readyErr?.message || String(readyErr)));
+    }
+  };
+
   if (workerIndex === 0) {
     console.log(`\n[*] [Phase 1: Worker 0] Zero-cookie profile, board list, and feed sync for ${creatorLabel} (token: ${runToken})...`);
     await updateCreatorPhase1Metadata(targetSql, targetId, 'crawling_phase1', runToken).catch((metaErr) => {
@@ -133,9 +148,12 @@ export async function runSingleAccountSwarm(
           console.warn('[Phase 1] Boards sync warning:', redactSecrets(redactText(err?.message || String(err), { handles: [targetAccount], env })));
         }
 
+        // [F-14] Unblock peer board shards immediately once boards are stored (before the 40-page /_created/ crawl)
+        await announceBoardsReady();
+
         if (hasTargetBoards) {
           console.log(`[*] [Phase 1: Worker 0] target_boards active (${ciRedact ? `${targetBoardTokens.length} board(s)` : targetBoardTokens.join(', ')}); skipping full-account /_created/ pin sync.`);
-        } else {
+        } else if (!signal?.aborted) {
           try {
             await syncCompetitorPinsFn(targetSql, targetId, targetAccount, {
               mode: crawlMode === 'refresh' ? 'refresh' : 'sharded_boards',
@@ -151,17 +169,7 @@ export async function runSingleAccountSwarm(
         console.log(`[*] [Phase 1: Worker 0] Account ${creatorLabel} is pulse_only. Skipping board and pin catalog discovery.`);
       }
     } finally {
-      if (!wasPruned) {
-        try {
-          await withDbRetry(
-            () => updateCreatorPhase1Metadata(targetSql, targetId, 'boards_ready', runToken),
-            { maxRetries: 2, baseDelayMs: 300, maxDelayMs: 1200 }
-          );
-          console.log(`[*] [Phase 1: Worker 0] Announced boards_ready for parallel board swarm (token: ${runToken}).`);
-        } catch (readyErr) {
-          console.error('[Phase 1] Failed to announce boards_ready metadata:', redactSecrets(readyErr?.message || String(readyErr)));
-        }
-      }
+      await announceBoardsReady();
     }
   } else {
     console.log(`\n[*] [Phase 1: Worker ${workerIndex + 1}/${workerTotal}] Waiting for Worker 0 to announce boards_ready (token: ${runToken})...`);
@@ -252,6 +260,15 @@ export async function runSingleAccountSwarm(
     await targetSql`UPDATE competitor_profiles SET updated_at = NOW() WHERE id = ${targetId};`.catch((updErr) => {
       console.warn('[Phase 1B] competitor_profiles updated_at warning:', redactSecrets(updErr?.message || String(updErr)));
     });
+    if (!isPulseOnly && !wasPruned && !signal?.aborted) {
+      await stampWatchlistCreatorSweepFn(targetSql, {
+        username: targetAccount,
+        workspaceId: workspaceIdInput,
+        forceStamp: true
+      }).catch((stampErr) => {
+        console.warn('[Phase 1B] watchlist sweep timestamp warning:', redactSecrets(stampErr?.message || String(stampErr)));
+      });
+    }
   }
 
   if (signal?.aborted) return;

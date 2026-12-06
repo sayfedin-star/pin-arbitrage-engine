@@ -14,6 +14,12 @@ import { redactSecrets } from '../../http/security-and-response.mjs';
 import { redactDomain, redactText } from '../../lib/ci-redaction.mjs';
 import { normalizeCleanDomain, PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from './domain-constants.mjs';
 import {
+  sqlFrag,
+  execComposedSql,
+  parseOptionalWorkspaceId
+} from './rollup-workspace-scope.mjs';
+import { buildWorkspaceExternalDomainsCteSql } from './enrichment-scope-sql.mjs';
+import {
   CRT_SH_MAX_BYTES,
   readBoundedJsonResponse,
   escapeSqlLike,
@@ -53,26 +59,47 @@ export async function enrichMissingDomainsBatch(sql, candidateDomains = [], maxB
 }
 
 /**
- * Global Database Enrichment Statistics:
- * Returns aggregate count of total valid unique domains, checked, resolved, failed, and percent complete.
+ * Database Enrichment Statistics (workspace-scoped when `workspaceId` is passed, else global):
+ * Counts external domains belonging to the workspace (or all workspaces) joined to shared `domain_facts`.
  */
-export async function getDatabaseEnrichmentStats(sql) {
+export async function getDatabaseEnrichmentStats(sql, { workspaceId = null, throwOnError = false } = {}) {
+  const wid = parseOptionalWorkspaceId(workspaceId);
   try {
-    // [INVARIANT: FAST-ENRICHMENT-STATS-ROLLUP] Query domain_intelligence_rollup first for instant O(1) stats
-    const [rollupStats] = await sql`
-      SELECT
-        COUNT(*)::int AS total_domains,
-        COUNT(*) FILTER (WHERE age_status IN ('resolved', 'failed') OR age_days IS NOT NULL)::int AS checked_domains,
-        COUNT(*) FILTER (WHERE age_status = 'resolved' OR (age_status <> 'failed' AND age_days IS NOT NULL))::int AS resolved_domains,
-        COUNT(*) FILTER (WHERE age_status = 'failed')::int AS failed_domains,
-        (COUNT(*) - COUNT(*) FILTER (WHERE age_status IN ('resolved', 'failed') OR age_days IS NOT NULL))::int AS unchecked_domains,
-        ROUND((COUNT(*) FILTER (WHERE age_status IN ('resolved', 'failed') OR age_days IS NOT NULL)::numeric / GREATEST(1, COUNT(*))) * 100, 1) AS percent_complete
-      FROM domain_intelligence_rollup
-      WHERE LOWER(domain) <> 'uploaded by user'
-        AND COALESCE(age_status, '') <> 'organic_unlinked'
-        AND NOT (REGEXP_REPLACE(LOWER(domain), '^www\\.', '') ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX});
-    `.catch(() => []);
+    // [INVARIANT: FAST-ENRICHMENT-STATS-ROLLUP] Query workspace rollup + domain_facts first for fast O(1) stats
+    const rollupStatsRows = wid !== null
+      ? await sql`
+          SELECT
+            COUNT(*)::int AS total_domains,
+            COUNT(*) FILTER (WHERE df.age_status IN ('resolved', 'failed') OR df.lookup_status IN ('resolved', 'failed') OR df.age_days IS NOT NULL)::int AS checked_domains,
+            COUNT(*) FILTER (WHERE df.age_status = 'resolved' OR df.lookup_status = 'resolved' OR (COALESCE(df.age_status, '') <> 'failed' AND df.age_days IS NOT NULL))::int AS resolved_domains,
+            COUNT(*) FILTER (WHERE df.age_status = 'failed' OR (COALESCE(df.age_status, '') <> 'resolved' AND df.lookup_status = 'failed'))::int AS failed_domains,
+            (COUNT(*) - COUNT(*) FILTER (WHERE df.age_status IN ('resolved', 'failed') OR df.lookup_status IN ('resolved', 'failed') OR df.age_days IS NOT NULL))::int AS unchecked_domains,
+            ROUND((COUNT(*) FILTER (WHERE df.age_status IN ('resolved', 'failed') OR df.lookup_status IN ('resolved', 'failed') OR df.age_days IS NOT NULL)::numeric / GREATEST(1, COUNT(*))) * 100, 1) AS percent_complete
+          FROM domain_intelligence_rollup r
+          LEFT JOIN domain_facts df ON df.domain = r.domain
+          WHERE r.workspace_id = ${wid}
+            AND LOWER(r.domain) <> 'uploaded by user'
+            AND NOT (REGEXP_REPLACE(LOWER(r.domain), '^www\\.', '') ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX});
+        `
+      : await sql`
+          WITH distinct_rollup AS (
+            SELECT DISTINCT domain
+            FROM domain_intelligence_rollup
+            WHERE LOWER(domain) <> 'uploaded by user'
+              AND NOT (REGEXP_REPLACE(LOWER(domain), '^www\\.', '') ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
+          )
+          SELECT
+            COUNT(*)::int AS total_domains,
+            COUNT(*) FILTER (WHERE df.age_status IN ('resolved', 'failed') OR df.lookup_status IN ('resolved', 'failed') OR df.age_days IS NOT NULL)::int AS checked_domains,
+            COUNT(*) FILTER (WHERE df.age_status = 'resolved' OR df.lookup_status = 'resolved' OR (COALESCE(df.age_status, '') <> 'failed' AND df.age_days IS NOT NULL))::int AS resolved_domains,
+            COUNT(*) FILTER (WHERE df.age_status = 'failed' OR (COALESCE(df.age_status, '') <> 'resolved' AND df.lookup_status = 'failed'))::int AS failed_domains,
+            (COUNT(*) - COUNT(*) FILTER (WHERE df.age_status IN ('resolved', 'failed') OR df.lookup_status IN ('resolved', 'failed') OR df.age_days IS NOT NULL))::int AS unchecked_domains,
+            ROUND((COUNT(*) FILTER (WHERE df.age_status IN ('resolved', 'failed') OR df.lookup_status IN ('resolved', 'failed') OR df.age_days IS NOT NULL)::numeric / GREATEST(1, COUNT(*))) * 100, 1) AS percent_complete
+          FROM distinct_rollup dr
+          LEFT JOIN domain_facts df ON df.domain = dr.domain;
+        `;
 
+    const rollupStats = rollupStatsRows?.[0];
     if (rollupStats && Number(rollupStats.total_domains) > 0) {
       return {
         total_domains: Number(rollupStats.total_domains || 0),
@@ -84,27 +111,19 @@ export async function getDatabaseEnrichmentStats(sql) {
       };
     }
 
-    const [stats] = await sql`
-      WITH valid_domains AS (
-        SELECT DISTINCT ump.clean_domain
-        FROM universal_master_pins ump
-        WHERE ump.clean_domain IS NOT NULL
-          AND ump.clean_domain <> ''
-          AND ump.clean_domain LIKE '%.%'
-          AND ump.clean_domain NOT LIKE '% %'
-          AND LENGTH(ump.clean_domain) >= 4
-          AND NOT (REGEXP_REPLACE(LOWER(ump.clean_domain), '^www\\.', '') ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
-      )
+    const scopeCte = buildWorkspaceExternalDomainsCteSql(wid);
+    const selectTail = sqlFrag`
       SELECT
         COUNT(*)::int AS total_domains,
-        COUNT(dir.domain) FILTER (WHERE dir.age_status IN ('resolved', 'failed') OR dir.lookup_status IN ('resolved', 'failed') OR dir.age_days IS NOT NULL)::int AS checked_domains,
-        COUNT(dir.domain) FILTER (WHERE dir.age_status = 'resolved' OR dir.lookup_status = 'resolved' OR (COALESCE(dir.age_status, '') <> 'failed' AND dir.age_days IS NOT NULL))::int AS resolved_domains,
-        COUNT(dir.domain) FILTER (WHERE dir.age_status = 'failed' OR (dir.age_status IS DISTINCT FROM 'resolved' AND dir.lookup_status = 'failed'))::int AS failed_domains,
-        (COUNT(*) - COUNT(dir.domain) FILTER (WHERE dir.age_status IN ('resolved', 'failed') OR dir.lookup_status IN ('resolved', 'failed') OR dir.age_days IS NOT NULL))::int AS unchecked_domains,
-        ROUND((COUNT(dir.domain) FILTER (WHERE dir.age_status IN ('resolved', 'failed') OR dir.lookup_status IN ('resolved', 'failed') OR dir.age_days IS NOT NULL)::numeric / GREATEST(1, COUNT(*))) * 100, 1) AS percent_complete
-      FROM valid_domains vd
-      LEFT JOIN domain_intelligence_rollup dir ON dir.domain = vd.clean_domain;
+        COUNT(df.domain) FILTER (WHERE df.age_status IN ('resolved', 'failed') OR df.lookup_status IN ('resolved', 'failed') OR df.age_days IS NOT NULL)::int AS checked_domains,
+        COUNT(df.domain) FILTER (WHERE df.age_status = 'resolved' OR df.lookup_status = 'resolved' OR (COALESCE(df.age_status, '') <> 'failed' AND df.age_days IS NOT NULL))::int AS resolved_domains,
+        COUNT(df.domain) FILTER (WHERE df.age_status = 'failed' OR (COALESCE(df.age_status, '') <> 'resolved' AND df.lookup_status = 'failed'))::int AS failed_domains,
+        (COUNT(*) - COUNT(df.domain) FILTER (WHERE df.age_status IN ('resolved', 'failed') OR df.lookup_status IN ('resolved', 'failed') OR df.age_days IS NOT NULL))::int AS unchecked_domains,
+        ROUND((COUNT(df.domain) FILTER (WHERE df.age_status IN ('resolved', 'failed') OR df.lookup_status IN ('resolved', 'failed') OR df.age_days IS NOT NULL)::numeric / GREATEST(1, COUNT(*))) * 100, 1) AS percent_complete
+      FROM scoped_external_domains sed
+      LEFT JOIN domain_facts df ON df.domain = sed.domain;
     `;
+    const [stats] = await execComposedSql(sql, ['', ' ', ''], scopeCte, selectTail);
     return {
       total_domains: Number(stats?.total_domains || 0),
       checked_domains: Number(stats?.checked_domains || 0),
@@ -114,6 +133,7 @@ export async function getDatabaseEnrichmentStats(sql) {
       percent_complete: Number(stats?.percent_complete || 0)
     };
   } catch (err) {
+    if (throwOnError) throw err;
     return {
       total_domains: 0,
       checked_domains: 0,
@@ -127,79 +147,58 @@ export async function getDatabaseEnrichmentStats(sql) {
 }
 
 /**
- * Enriches the next priority batch of unchecked domains in the database:
+ * Enriches the next priority batch of unchecked domains (workspace-scoped when `workspaceId` is passed):
  * Selects domains ordered by visibility_score DESC and total_saves DESC,
- * resolves them using the multi-tier engine with safe concurrency and jitter.
+ * resolves them using the multi-tier engine and persists into shared `domain_facts (domain)`.
  */
-export async function enrichNextUncheckedBatch(sql, { batchSize = 20, concurrency = 3, forceRefresh = false, excludeDomains = [] } = {}) {
+export async function enrichNextUncheckedBatch(sql, {
+  workspaceId = null,
+  batchSize = 20,
+  concurrency = 3,
+  forceRefresh = false,
+  excludeDomains = []
+} = {}) {
+  const wid = parseOptionalWorkspaceId(workspaceId);
   const lim = Math.max(1, Math.min(Number(batchSize) || 20, 50));
   const conc = Math.max(1, Math.min(Number(concurrency) || 3, 5));
   const normalizedExcludes = Array.isArray(excludeDomains)
     ? [...new Set(excludeDomains.map((d) => normalizeCleanDomain(d)).filter(Boolean))]
     : [];
 
-  const candidateRows = await sql`
-    WITH all_candidates AS (
-      SELECT
-        ump.clean_domain,
-        SUM(COALESCE(pps.pin_visibility, 1))::bigint AS visibility_score,
-        SUM(COALESCE(ump.save_count, 0))::bigint AS total_saves
-      FROM universal_master_pins ump
-      LEFT JOIN (
-        SELECT
-          ksp.pin_id,
-          MAX(GREATEST(0, (51 - COALESCE(ksp.rank_position, ksp.guest_rank_position, ksp.last_known_rank, ksp.last_known_guest_rank, 50))))::bigint AS pin_visibility
-        FROM keyword_serp_positions ksp
-        GROUP BY ksp.pin_id
-      ) pps ON pps.pin_id = ump.pin_id
-      WHERE ump.clean_domain IS NOT NULL AND ump.clean_domain <> ''
-      GROUP BY ump.clean_domain
-    ),
-    aggregated AS (
-      SELECT
-        clean_domain AS domain,
-        SUM(visibility_score)::bigint AS visibility_score,
-        SUM(total_saves)::bigint AS total_saves
-      FROM all_candidates
-      WHERE clean_domain IS NOT NULL
-        AND clean_domain <> ''
-        AND clean_domain LIKE '%.%'
-        AND clean_domain NOT LIKE '% %'
-        AND LENGTH(clean_domain) >= 4
-        AND NOT (REGEXP_REPLACE(LOWER(clean_domain), '^www\\.', '') ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
-      GROUP BY clean_domain
-    )
-    SELECT agg.domain
-    FROM aggregated agg
-    LEFT JOIN domain_intelligence_rollup dir ON dir.domain = agg.domain
+  const scopeCte = buildWorkspaceExternalDomainsCteSql(wid);
+  const selectTail = sqlFrag`
+    SELECT sed.domain
+    FROM scoped_external_domains sed
+    LEFT JOIN domain_facts df ON df.domain = sed.domain
     WHERE (
       ${normalizedExcludes.length === 0} = TRUE
-      OR NOT (REGEXP_REPLACE(LOWER(agg.domain), '^www\\.', '') = ANY(${normalizedExcludes}::text[]))
+      OR NOT (REGEXP_REPLACE(LOWER(sed.domain), '^www\\.', '') = ANY(${normalizedExcludes}::text[]))
     )
     AND (
-      (${forceRefresh} = TRUE AND (dir.whois_checked_at IS NULL OR dir.whois_checked_at < NOW() - INTERVAL '5 minutes'))
-      OR dir.domain IS NULL
+      (${forceRefresh} = TRUE AND (df.whois_checked_at IS NULL OR df.whois_checked_at < NOW() - INTERVAL '5 minutes'))
+      OR df.domain IS NULL
       OR (
-        COALESCE(dir.lookup_status, 'pending') NOT IN ('resolved', 'failed')
-        AND COALESCE(dir.age_status, 'unchecked') NOT IN ('resolved', 'failed')
-        AND dir.age_days IS NULL
+        COALESCE(df.lookup_status, 'pending') NOT IN ('resolved', 'failed')
+        AND COALESCE(df.age_status, 'unchecked') NOT IN ('resolved', 'failed')
+        AND df.age_days IS NULL
       )
       OR (
-        (dir.lookup_status = 'failed' OR dir.age_status = 'failed')
-        AND dir.age_days IS NULL
-        AND COALESCE(dir.whois_checked_at, dir.updated_at) < NOW() - INTERVAL '30 days'
+        (df.lookup_status = 'failed' OR df.age_status = 'failed')
+        AND df.age_days IS NULL
+        AND COALESCE(df.whois_checked_at, df.updated_at) < NOW() - INTERVAL '30 days'
       )
     )
-    ORDER BY agg.visibility_score DESC, agg.total_saves DESC
+    ORDER BY sed.visibility_score DESC, sed.total_saves DESC
     LIMIT ${lim};
   `;
+  const candidateRows = await execComposedSql(sql, ['', ' ', ''], scopeCte, selectTail);
 
   const domainList = candidateRows
-    .map(r => normalizeCleanDomain(r.domain))
+    .map((r) => normalizeCleanDomain(r.domain))
     .filter(Boolean);
 
   if (domainList.length === 0) {
-    const stats = await getDatabaseEnrichmentStats(sql);
+    const stats = await getDatabaseEnrichmentStats(sql, { workspaceId: wid, throwOnError: true });
     return {
       batch_size: 0,
       enriched: 0,
@@ -234,9 +233,9 @@ export async function enrichNextUncheckedBatch(sql, { batchSize = 20, concurrenc
     }
   }
 
-  const resolved = results.filter(r => r.lookup_status === 'resolved').length;
-  const failed = results.filter(r => r.lookup_status === 'failed').length;
-  const stats = await getDatabaseEnrichmentStats(sql);
+  const resolved = results.filter((r) => r.lookup_status === 'resolved').length;
+  const failed = results.filter((r) => r.lookup_status === 'failed').length;
+  const stats = await getDatabaseEnrichmentStats(sql, { workspaceId: wid, throwOnError: true });
 
   return {
     batch_size: domainList.length,
@@ -246,5 +245,92 @@ export async function enrichNextUncheckedBatch(sql, { batchSize = 20, concurrenc
     results,
     stats,
     is_complete: stats.unchecked_domains === 0 || candidateRows.length < lim
+  };
+}
+
+/**
+ * Fail-closed WHOIS batch loop used by `scripts/domain-enrich.mjs`:
+ * - Propagates DB errors fail-closed (never treats DB error stats as `0` unchecked domains)
+ * - Accumulates `enriched` / `resolved` / `failed` counters BEFORE checking `batchRes.is_complete`
+ *   so final and single-batch runs (`<= batchSize` domains) report exact totals.
+ */
+export async function runWhoisEnrichBatchLoop(sql, {
+  workspaceId = null,
+  batchSize = 25,
+  concurrency = 4,
+  maxTotal = Infinity,
+  signal = null,
+  sleepFn = sleep,
+  onStartStats = null,
+  onProgress = null,
+  getStatsFn = getDatabaseEnrichmentStats,
+  enrichBatchFn = enrichNextUncheckedBatch
+} = {}) {
+  const startStats = await getStatsFn(sql, { workspaceId, throwOnError: true });
+  if (startStats?.error) {
+    throw new Error(startStats.error);
+  }
+  if (typeof onStartStats === 'function') onStartStats(startStats);
+
+  if (Number(startStats?.unchecked_domains || 0) === 0) {
+    return { processed: 0, resolved: 0, failed: 0, startStats, finalStats: startStats };
+  }
+
+  let totalProcessed = 0;
+  let totalResolved = 0;
+  let totalFailed = 0;
+  let lastStats = startStats;
+
+  while (!signal?.aborted && totalProcessed < maxTotal) {
+    const remaining = Number.isFinite(maxTotal) ? Math.max(1, maxTotal - totalProcessed) : batchSize;
+    const effectiveBatchSize = Math.min(batchSize, remaining);
+    const batchRes = await enrichBatchFn(sql, {
+      workspaceId,
+      batchSize: effectiveBatchSize,
+      concurrency
+    });
+    if (!batchRes || Number(batchRes.batch_size || 0) === 0) {
+      break;
+    }
+
+    totalProcessed += Number(batchRes.enriched || 0);
+    totalResolved += Number(batchRes.resolved || 0);
+    totalFailed += Number(batchRes.failed || 0);
+
+    const currentStats = batchRes.stats || await getStatsFn(sql, { workspaceId, throwOnError: true });
+    if (currentStats?.error) {
+      throw new Error(currentStats.error);
+    }
+    lastStats = currentStats;
+
+    if (typeof onProgress === 'function') {
+      onProgress({
+        processed: totalProcessed,
+        resolved: totalResolved,
+        failed: totalFailed,
+        stats: currentStats
+      });
+    }
+
+    if (batchRes.is_complete || Number(currentStats?.unchecked_domains || 0) === 0 || signal?.aborted) {
+      break;
+    }
+
+    if (typeof sleepFn === 'function') {
+      await sleepFn(400);
+    }
+  }
+
+  const finalStats = await getStatsFn(sql, { workspaceId, throwOnError: true });
+  if (finalStats?.error) {
+    throw new Error(finalStats.error);
+  }
+
+  return {
+    processed: totalProcessed,
+    resolved: totalResolved,
+    failed: totalFailed,
+    startStats,
+    finalStats: finalStats || lastStats
   };
 }

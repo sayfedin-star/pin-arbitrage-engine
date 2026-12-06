@@ -65,7 +65,8 @@ export async function purgeDeadCreatorsImmediate(
     try {
       const baseRes = await pruneDeadZeroOneCreatorsFn(targetSql, {
         competitorIds: allIds,
-        requireMultiStrike: false
+        requireMultiStrike: false,
+        includeUnsynced: true
       });
       for (const id of (baseRes?.deleted_ids || [])) {
         if (Number.isInteger(Number(id))) deletedIdsSet.add(Number(id));

@@ -200,34 +200,36 @@ export async function getCompetitorBoards(sql, competitorId, { username = '', so
   }
 
   let boards = Array.isArray(storedBoards) ? [...storedBoards] : [];
-  const existingNames = new Set(boards.map((b) => decodeHtmlEntities(b.name || '').trim().toLowerCase()));
-  for (const b of (Array.isArray(rawBoards) ? rawBoards : [])) {
-    const rawName = String(b.name || '').trim();
-    const decodedName = decodeHtmlEntities(rawName).trim();
-    const norm = decodedName.toLowerCase();
-    if (norm && !existingNames.has(norm)) {
-      existingNames.add(norm);
-      boards.push({
-        id: boards.length + 1,
-        competitor_id: numericId,
-        board_id: generateSyntheticBoardId(numericId, decodedName),
-        name: rawName,
-        url: `https://www.pinterest.com/${cleanUser || 'pin'}/${encodeURIComponent(decodedName.toLowerCase().replace(/\s+/g, '-'))}/`,
-        pin_count: Number(b.pin_count || 0),
-        follower_count: Number(b.follower_count || 0),
-        section_count: 0,
-        total_saves: Number(b.total_saves || 0),
-        total_repins: Number(b.total_repins || 0),
-        saves_gain_last_sweep: 0,
-        repins_gain_last_sweep: 0,
-        pins_gain_last_sweep: 0,
-        gain_24h: Math.round(Number(b.gain_24h || 0)),
-        last_pinned_at: b.last_pinned_at || null,
-        board_created_at: b.board_created_at || null,
-        created_at: b.board_created_at || null,
-        last_swept_at: null,
-        metadata: {}
-      });
+  if (boards.length === 0) {
+    const existingNames = new Set();
+    for (const b of (Array.isArray(rawBoards) ? rawBoards : [])) {
+      const rawName = String(b.name || '').trim();
+      const decodedName = decodeHtmlEntities(rawName).trim();
+      const norm = decodedName.toLowerCase();
+      if (norm && !existingNames.has(norm)) {
+        existingNames.add(norm);
+        boards.push({
+          id: boards.length + 1,
+          competitor_id: numericId,
+          board_id: generateSyntheticBoardId(numericId, decodedName),
+          name: rawName,
+          url: `https://www.pinterest.com/${cleanUser || 'pin'}/${encodeURIComponent(decodedName.toLowerCase().replace(/\s+/g, '-'))}/`,
+          pin_count: Number(b.pin_count || 0),
+          follower_count: Number(b.follower_count || 0),
+          section_count: 0,
+          total_saves: Number(b.total_saves || 0),
+          total_repins: Number(b.total_repins || 0),
+          saves_gain_last_sweep: 0,
+          repins_gain_last_sweep: 0,
+          pins_gain_last_sweep: 0,
+          gain_24h: Math.round(Number(b.gain_24h || 0)),
+          last_pinned_at: b.last_pinned_at || null,
+          board_created_at: b.board_created_at || null,
+          created_at: b.board_created_at || null,
+          last_swept_at: null,
+          metadata: {}
+        });
+      }
     }
   }
 

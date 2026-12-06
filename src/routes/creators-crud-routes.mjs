@@ -153,10 +153,17 @@ export async function creatorsCrudRoutesPlugin(app) {
       WHERE LOWER(username) = ${cleanUser}
       LIMIT 1;
     `;
+    const requestedSweepMode = body?.sweep_mode ?? body?.tracking_mode ?? null;
     if (existing?.id) {
       const own = await checkCreatorOwnership(sql, existing.id, numericWid);
       if (!own.ok || Number(own.owned?.otherWorkspaceCount || 0) > 0) {
-        await enrollCreatorWorkspaceLink(sql, { workspaceId: numericWid, folderId: validatedFolderId, username: cleanUser, competitorId: Number(existing.id) });
+        await enrollCreatorWorkspaceLink(sql, {
+          workspaceId: numericWid,
+          folderId: validatedFolderId,
+          username: cleanUser,
+          competitorId: Number(existing.id),
+          sweepMode: requestedSweepMode
+        });
         await invalidateCreatorsCache(numericWid);
         const cleanExisting = sanitizeCreatorProfileWire(existing);
         return jsonResponse({
@@ -179,6 +186,7 @@ export async function creatorsCrudRoutesPlugin(app) {
       is_active: body?.is_active,
       auto_archive_winning: body?.auto_archive_winning,
       tracking_mode: body?.tracking_mode,
+      sweep_mode: body?.sweep_mode,
       custom_label: body?.custom_label,
       notes: body?.notes,
       workspaceId: numericWid,

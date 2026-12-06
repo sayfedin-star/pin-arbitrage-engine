@@ -9,10 +9,13 @@ import { normalizeFolderMetadata } from './folders-crossover-helpers.mjs';
 
 /**
  * Canonical predicate for alive folder creators (Room 3 & folder rollups).
- * Strictly excludes `(0, 0)` and `(1, 1)` dead accounts unconditionally.
+ * Strictly excludes synced `(0, 0)` and `(1, 1)` dead accounts while preserving
+ * newly linked unsynced stubs (`last_synced_at == null` when `is_linked === true`)
+ * until their profile sync runs.
  */
 export function isAliveFolderCreatorRow(row) {
   if (!row) return false;
+  if (row.is_linked === true && row.last_synced_at == null) return true;
   const reach = Number(row.monthly_reach ?? 0);
   const views = Number(row.profile_views ?? 0);
   if (!Number.isFinite(reach) || !Number.isFinite(views)) return false;

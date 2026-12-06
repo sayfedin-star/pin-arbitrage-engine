@@ -15,7 +15,14 @@ import {
   computePinAgeDays
 } from './dossier-blueprint-analytics.mjs';
 
-export function consolidateDomainPins({ serpPins = [], umpPins = [], fId = null, kId = null, isOrganicVault = false }) {
+function bestPositiveRank(authRank, guestRank) {
+  const a = authRank != null && Number(authRank) > 0 ? Number(authRank) : null;
+  const g = guestRank != null && Number(guestRank) > 0 ? Number(guestRank) : null;
+  if (a !== null && g !== null) return Math.min(a, g);
+  return a ?? g;
+}
+
+export function consolidateDomainPins({ serpPins = [], umpPins = [], kId = null, isOrganicVault = false }) {
   const pinsMap = new Map();
   const keywordMatrixMap = new Map();
   const accountsMap = new Map();
@@ -73,6 +80,8 @@ export function consolidateDomainPins({ serpPins = [], umpPins = [], fId = null,
         ...(row.creator_display_name ? { creator_display_name: decodeHtmlEntities(row.creator_display_name) } : {}),
         board_name: decodedBoardName,
         saves: Number(row.saves || 0),
+        raw_saves: row.saves != null ? Number(row.saves) : null,
+        is_hydrated: Boolean(row.is_hydrated ?? (row.saves != null)),
         repins: Number(row.repins || 0),
         comments: Number(row.comments || 0),
         shares: Number(row.shares || 0),
@@ -106,8 +115,10 @@ export function consolidateDomainPins({ serpPins = [], umpPins = [], fId = null,
       }));
     } else {
       const existing = pinsMap.get(pid);
-      if (sourcePillar === 'master' || sourcePillar === 'serp') {
+      if (sourcePillar === 'master' || sourcePillar === 'serp' || sourcePillar === 'tracked') {
         if (Number(row.saves || 0) > 0) existing.saves = Number(row.saves);
+        if (row.saves != null && existing.raw_saves == null) existing.raw_saves = Number(row.saves);
+        if (row.is_hydrated) existing.is_hydrated = true;
         if (Number(row.repins || 0) > 0) existing.repins = Number(row.repins);
         if (Number(row.velocity || 0) > 0) existing.velocity = Number(row.velocity);
         if (Number(row.repin_velocity || 0) > 0) existing.repin_velocity = Number(row.repin_velocity);
@@ -161,15 +172,11 @@ export function consolidateDomainPins({ serpPins = [], umpPins = [], fId = null,
 
     if ((sourcePillar === 'serp' || sourcePillar === 'displaced') && row.keyword_id) {
       const pEntry = pinsMap.get(pid);
-      const activeRank = !row.is_displaced
-        ? (row.rank_position ? Number(row.rank_position) : (row.guest_rank_position ? Number(row.guest_rank_position) : null))
-        : null;
-      const prevRank = row.prev_rank_position != null
-        ? Number(row.prev_rank_position)
-        : (row.prev_guest_rank_position != null ? Number(row.prev_guest_rank_position) : null);
-      const lastKnown = row.last_known_rank != null
-        ? Number(row.last_known_rank)
-        : (row.last_known_guest_rank != null ? Number(row.last_known_guest_rank) : null);
+      const authRank = !row.is_displaced && row.rank_position != null && Number(row.rank_position) > 0 ? Number(row.rank_position) : null;
+      const guestRank = !row.is_displaced && row.guest_rank_position != null && Number(row.guest_rank_position) > 0 ? Number(row.guest_rank_position) : null;
+      const activeRank = !row.is_displaced ? bestPositiveRank(row.rank_position, row.guest_rank_position) : null;
+      const prevRank = bestPositiveRank(row.prev_rank_position, row.prev_guest_rank_position);
+      const lastKnown = bestPositiveRank(row.last_known_rank, row.last_known_guest_rank);
       const rankDelta = (prevRank != null && activeRank != null) ? (prevRank - activeRank) : null;
       const decodedKwName = row.keyword_name ? decodeHtmlEntities(row.keyword_name) : `Keyword #${row.keyword_id}`;
 
@@ -197,6 +204,9 @@ export function consolidateDomainPins({ serpPins = [], umpPins = [], fId = null,
         keyword_id: Number(row.keyword_id),
         keyword_name: decodedKwName,
         rank_position: activeRank,
+        auth_rank_position: authRank,
+        guest_rank_position: guestRank,
+        serp_presence: row.serp_presence || null,
         prev_rank_position: prevRank,
         rank_delta: rankDelta,
         last_known_rank: lastKnown,
@@ -242,6 +252,9 @@ export function consolidateDomainPins({ serpPins = [], umpPins = [], fId = null,
       const slotDetail = {
         pin_id: pid,
         rank_position: activeRank,
+        auth_rank_position: authRank,
+        guest_rank_position: guestRank,
+        serp_presence: row.serp_presence || null,
         prev_rank_position: prevRank,
         rank_delta: rankDelta,
         last_known_rank: lastKnown,
@@ -286,8 +299,30 @@ export function consolidateDomainPins({ serpPins = [], umpPins = [], fId = null,
       registerPin(row, sourcePillar);
       return;
     }
-    if (fId === null && kId === null && !catalogOnlyMap.has(pid)) {
+    if (row.is_active_surface === true) {
+      registerPin(row, 'tracked');
+      return;
+    }
+    if (kId === null && !catalogOnlyMap.has(pid)) {
       const rawUser = String(row.creator_username || '').replace(/^@+/, '').trim().toLowerCase();
+      if (rawUser) {
+        if (!accountsMap.has(rawUser)) {
+          accountsMap.set(rawUser, {
+            username: rawUser,
+            ...(row.creator_display_name ? { display_name: decodeHtmlEntities(row.creator_display_name) } : {}),
+            pins_count: 0,
+            total_saves: 0,
+            daily_velocity: 0,
+            gains_7d: 0,
+            top10_count: 0
+          });
+        }
+        const acc = accountsMap.get(rawUser);
+        acc.pins_count++;
+        acc.total_saves += Number(row.saves || 0);
+        acc.daily_velocity += Math.max(0, Number(row.velocity || 0));
+        acc.gains_7d += Number(row.gains_7d || 0);
+      }
       const decodedTitle = row.title ? decodeHtmlEntities(row.title) : '';
       const decodedDescription = row.description ? decodeHtmlEntities(row.description) : '';
       const decodedAltText = row.alt_text ? decodeHtmlEntities(row.alt_text) : '';
@@ -306,6 +341,8 @@ export function consolidateDomainPins({ serpPins = [], umpPins = [], fId = null,
         creator_username: rawUser,
         board_name: decodedBoardName,
         saves: Number(row.saves || 0),
+        raw_saves: row.saves != null ? Number(row.saves) : null,
+        is_hydrated: Boolean(row.is_hydrated ?? (row.saves != null)),
         repins: Number(row.repins || 0),
         comments: Number(row.comments || 0),
         shares: Number(row.shares || 0),
@@ -340,16 +377,11 @@ export function consolidateDomainPins({ serpPins = [], umpPins = [], fId = null,
     }
   };
 
-  if (fId !== null && kId === null) {
-    for (const r of (umpPins || [])) registerPin(r, 'tracked');
-  } else if (pinsMap.size > 0 || kId !== null) {
-    for (const r of (umpPins || [])) enrichOrCollectCatalogRow(r, 'master');
-  } else {
-    for (const r of (umpPins || [])) registerPin(r, 'master');
+  for (const r of (umpPins || [])) {
+    enrichOrCollectCatalogRow(r, r.is_active_surface === true ? 'tracked' : 'catalog');
   }
 
   const catalogOnlyVisualPins = Array.from(catalogOnlyMap.values())
-    .filter((p) => Boolean(p.image_url && p.image_url.trim()))
     .sort((a, b) => b.saves - a.saves);
 
   return { pinsMap, keywordMatrixMap, accountsMap, catalogOnlyVisualPins };

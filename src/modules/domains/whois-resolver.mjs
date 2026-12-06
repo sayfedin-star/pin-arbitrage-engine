@@ -2,7 +2,7 @@
  * src/modules/domains/whois-resolver.mjs
  *
  * Single-domain WHOIS age cache lookup, 4-tier resolution orchestration,
- * and PostgreSQL persistence into `domain_intelligence_rollup`.
+ * and PostgreSQL persistence into shared `domain_facts (domain)`.
  * Extracted from src/modules/domains/whois-age-service.mjs.
  */
 
@@ -46,7 +46,7 @@ export async function fetchAndCacheDomainAge(sql, rawDomain, { forceRefresh = fa
             WHEN domain_created_at IS NOT NULL THEN ROUND((EXTRACT(EPOCH FROM (${referenceTime}::timestamptz - domain_created_at)) / 31557600)::numeric, 2)
             ELSE age_years
           END AS age_years
-        FROM domain_intelligence_rollup
+        FROM domain_facts
         WHERE domain = ${cleanDomain}
           AND (
             lookup_status = 'resolved'
@@ -116,31 +116,29 @@ export async function fetchAndCacheDomainAge(sql, rawDomain, { forceRefresh = fa
   try {
     const cappedAgeYears = ageYears != null ? Math.min(999.99, Number(ageYears)) : null;
     const [saved] = await sql`
-      WITH pin_cnt AS (
-        SELECT COUNT(*)::int AS cnt
-        FROM universal_master_pins
-        WHERE clean_domain = ${cleanDomain}
-      ),
-      eligible AS (
-        SELECT pc.cnt
-        FROM pin_cnt pc
-        WHERE pc.cnt > 0
-           OR EXISTS (SELECT 1 FROM domain_intelligence_rollup WHERE domain = ${cleanDomain})
-           OR EXISTS (SELECT 1 FROM folder_pinned_domains WHERE domain = ${cleanDomain})
-           OR EXISTS (
-             SELECT 1 FROM workspace_watchlist ww
-             WHERE ww.entity_type = 'domain'
-               AND REGEXP_REPLACE(LOWER(TRIM(ww.entity_key)), '^www\\.', '') = ${cleanDomain}
-           )
+      WITH eligible AS (
+        SELECT 1 AS ok
+        WHERE EXISTS (
+          SELECT 1 FROM universal_master_pins
+          WHERE clean_domain = ${cleanDomain}
+            AND COALESCE(is_repin, FALSE) = FALSE
+        )
+        OR EXISTS (SELECT 1 FROM domain_facts WHERE domain = ${cleanDomain})
+        OR EXISTS (SELECT 1 FROM domain_intelligence_rollup WHERE domain = ${cleanDomain})
+        OR EXISTS (SELECT 1 FROM folder_pinned_domains WHERE domain = ${cleanDomain})
+        OR EXISTS (
+          SELECT 1 FROM workspace_watchlist ww
+          WHERE ww.entity_type = 'domain'
+            AND REGEXP_REPLACE(LOWER(TRIM(ww.entity_key)), '^www\\.', '') = ${cleanDomain}
+        )
       )
-      INSERT INTO domain_intelligence_rollup (
-        domain, total_pins, domain_created_at, updated_at_whois, domain_expires_at,
-        age_days, age_years, lookup_source, lookup_status, age_status, whois_checked_at,
-        refreshed_at, updated_at
+      INSERT INTO domain_facts (
+        domain, domain_created_at, updated_at_whois, domain_expires_at,
+        age_days, age_years, lookup_source, lookup_status, age_status,
+        whois_checked_at, updated_at
       )
       SELECT
         ${cleanDomain},
-        GREATEST(0, e.cnt),
         ${isValidCreated ? parsedCreated.toISOString() : null},
         ${parsedUpdated},
         ${parsedExpires},
@@ -150,24 +148,23 @@ export async function fetchAndCacheDomainAge(sql, rawDomain, { forceRefresh = fa
         ${status},
         ${status},
         NOW(),
-        NOW(),
         NOW()
-      FROM eligible e
+      FROM eligible
       ON CONFLICT (domain) DO UPDATE SET
-        domain_created_at = CASE WHEN EXCLUDED.lookup_status = 'resolved' THEN EXCLUDED.domain_created_at ELSE domain_intelligence_rollup.domain_created_at END,
-        updated_at_whois = COALESCE(EXCLUDED.updated_at_whois, domain_intelligence_rollup.updated_at_whois),
-        domain_expires_at = COALESCE(EXCLUDED.domain_expires_at, domain_intelligence_rollup.domain_expires_at),
-        age_days = CASE WHEN EXCLUDED.lookup_status = 'resolved' THEN EXCLUDED.age_days ELSE domain_intelligence_rollup.age_days END,
-        age_years = CASE WHEN EXCLUDED.lookup_status = 'resolved' THEN EXCLUDED.age_years ELSE domain_intelligence_rollup.age_years END,
-        lookup_source = CASE WHEN EXCLUDED.lookup_status = 'resolved' THEN EXCLUDED.lookup_source ELSE domain_intelligence_rollup.lookup_source END,
+        domain_created_at = CASE WHEN EXCLUDED.lookup_status = 'resolved' THEN EXCLUDED.domain_created_at ELSE domain_facts.domain_created_at END,
+        updated_at_whois = COALESCE(EXCLUDED.updated_at_whois, domain_facts.updated_at_whois),
+        domain_expires_at = COALESCE(EXCLUDED.domain_expires_at, domain_facts.domain_expires_at),
+        age_days = CASE WHEN EXCLUDED.lookup_status = 'resolved' THEN EXCLUDED.age_days ELSE domain_facts.age_days END,
+        age_years = CASE WHEN EXCLUDED.lookup_status = 'resolved' THEN EXCLUDED.age_years ELSE domain_facts.age_years END,
+        lookup_source = CASE WHEN EXCLUDED.lookup_status = 'resolved' THEN EXCLUDED.lookup_source ELSE domain_facts.lookup_source END,
         lookup_status = CASE
           WHEN EXCLUDED.lookup_status = 'resolved' THEN 'resolved'
-          WHEN domain_intelligence_rollup.lookup_status = 'resolved' OR domain_intelligence_rollup.age_status = 'resolved' THEN 'resolved'
+          WHEN domain_facts.lookup_status = 'resolved' OR domain_facts.age_status = 'resolved' THEN 'resolved'
           ELSE EXCLUDED.lookup_status
         END,
         age_status = CASE
           WHEN EXCLUDED.age_status = 'resolved' THEN 'resolved'
-          WHEN domain_intelligence_rollup.age_status = 'resolved' OR domain_intelligence_rollup.lookup_status = 'resolved' THEN 'resolved'
+          WHEN domain_facts.age_status = 'resolved' OR domain_facts.lookup_status = 'resolved' THEN 'resolved'
           ELSE EXCLUDED.age_status
         END,
         whois_checked_at = NOW(),

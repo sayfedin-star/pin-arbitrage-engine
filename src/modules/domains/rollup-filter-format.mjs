@@ -61,9 +61,9 @@ export function buildModularFilterAndSortSql({
           WHEN ${sizeFilter} = 'pins_le_100' THEN (s.total_pins <= 100)
           WHEN ${sizeFilter} = 'pins_ge_100' THEN (s.total_pins >= 100)
           WHEN ${sizeFilter} = 'pins_ge_500' THEN (s.total_pins >= 500)
-          WHEN ${sizeFilter} = 'mult_ge_2' THEN (s.pins_per_url >= 2.0)
-          WHEN ${sizeFilter} = 'mult_ge_3' THEN (s.pins_per_url >= 3.0)
-          WHEN ${sizeFilter} = 'mult_ge_5' THEN (s.pins_per_url >= 5.0)
+          WHEN ${sizeFilter} = 'mult_ge_2' THEN (s.pins_per_url IS NOT NULL AND s.pins_per_url >= 2.0)
+          WHEN ${sizeFilter} = 'mult_ge_3' THEN (s.pins_per_url IS NOT NULL AND s.pins_per_url >= 3.0)
+          WHEN ${sizeFilter} = 'mult_ge_5' THEN (s.pins_per_url IS NOT NULL AND s.pins_per_url >= 5.0)
           WHEN ${sizeFilter} = 'multi_acct' THEN (s.accounts_count >= 2)
           WHEN ${sizeFilter} = 'pbn_3' THEN (s.accounts_count >= 3)
           ELSE TRUE
@@ -113,14 +113,25 @@ export function buildModularFilterAndSortSql({
   `;
 }
 
-export function formatDomainsLeaderboardResponse(rows, { page, limit, includeCatalogOnly = false, cached = undefined } = {}) {
+export function formatDomainsLeaderboardResponse(rows, { page, limit, includeCatalogOnly = true, cached = undefined } = {}) {
   const safeRows = Array.isArray(rows) ? rows : [];
   const total = safeRows[0]?.total_filtered_domains || 0;
-  const globalTop10 = Math.max(1, Number(safeRows[0]?.global_top10_slots || 1));
+  const globalTop10Raw = Number(safeRows[0]?.global_top10_slots || 0);
   const top5Share = safeRows[0]?.top5_global_slots !== undefined
     ? Number(safeRows[0].top5_global_slots)
     : safeRows.slice(0, 5).reduce((acc, r) => acc + Number(r.top10_pins || 0), 0);
-  const top5MonopolyPct = Number(Math.min(100, Math.max(0, (top5Share / globalTop10) * 100)).toFixed(1));
+  const top5MonopolyPct = globalTop10Raw > 0
+    ? Number(Math.min(100, Math.max(0, (top5Share / globalTop10Raw) * 100)).toFixed(1))
+    : 0;
+  const globalAvgMultiplier = safeRows[0]?.global_avg_multiplier != null
+    ? Number(safeRows[0].global_avg_multiplier)
+    : null;
+
+  const parseNullableNumber = (val) => (
+    val !== null && val !== undefined && String(val).trim() !== '' && Number.isFinite(Number(val))
+      ? Number(val)
+      : null
+  );
 
   const payload = {
     overview: {
@@ -128,43 +139,48 @@ export function formatDomainsLeaderboardResponse(rows, { page, limit, includeCat
       top5_monopoly_pct: top5MonopolyPct,
       baby_giants_count: safeRows[0]?.baby_giants_count || 0,
       multi_account_count: safeRows[0]?.multi_account_domains_count || 0,
-      avg_pins_per_url: Number(safeRows[0]?.global_avg_multiplier || 1.0)
+      avg_pins_per_url: globalAvgMultiplier != null ? globalAvgMultiplier : 0
     },
-    domains: safeRows.map((r) => ({
-      domain: r.domain,
-      total_pins: Number(r.total_pins || 0),
-      ...(includeCatalogOnly ? { catalog_only_pins: Number(r.catalog_only_pins || 0) } : {}),
-      unique_urls: Number(r.unique_urls || 1),
-      pins_per_url: Number(r.pins_per_url || 1),
-      active_serp_pins: Number(r.active_serp_pins || 0),
-      top3_pins: Number(r.top3_pins || 0),
-      top10_pins: Number(r.top10_pins || 0),
-      rank_11_50_pins: Number(r.rank_11_50_pins || 0),
-      displaced_pins: Number(r.displaced_pins || 0),
-      best_rank: r.best_rank != null ? Number(r.best_rank) : null,
-      avg_rank: r.avg_rank != null ? Number(r.avg_rank) : null,
-      visibility_score: Number(r.visibility_score || 0),
-      total_saves: Number(r.total_saves || 0),
-      avg_saves: Number(r.avg_saves || 0),
-      total_repins: Number(r.total_repins || 0),
-      avg_velocity: (r.avg_velocity !== null && r.avg_velocity !== undefined && String(r.avg_velocity).trim() !== '' && Number.isFinite(Number(r.avg_velocity))) ? Number(r.avg_velocity) : null,
-      accounts_count: Number(r.accounts_count || 0),
-      sample_accounts: Array.isArray(r.sample_accounts) ? r.sample_accounts : [],
-      domain_created_at: r.domain_created_at || null,
-      domain_expires_at: r.domain_expires_at || null,
-      age_days: r.age_days != null ? Number(r.age_days) : null,
-      age_years: r.age_years != null ? Number(r.age_years) : null,
-      age_status: r.age_status || 'unchecked',
-      ad_network: r.ad_network || 'unchecked',
-      ad_manager_domain: r.ad_manager_domain || null,
-      primary_pub_id: r.primary_pub_id || null,
-      previous_ad_network: r.previous_ad_network || null,
-      ad_switched_at: r.ad_switched_at || null,
-      ad_network_history: Array.isArray(r.ad_network_history) ? r.ad_network_history : [],
-      ads_txt_status: r.ads_txt_status || 'pending',
-      decay_rate_pct: Number(r.decay_rate_pct || 0),
-      arbitrage_score: Number(r.arbitrage_score || 0)
-    })),
+    domains: safeRows.map((r) => {
+      const isLinkless = String(r.domain || '').trim().toLowerCase() === 'uploaded by user';
+      const velocityVal = parseNullableNumber(r.daily_saves_velocity ?? r.avg_velocity);
+      return {
+        domain: r.domain,
+        total_pins: Number(r.total_pins || 0),
+        ...(includeCatalogOnly ? { catalog_only_pins: Number(r.catalog_only_pins || 0) } : {}),
+        unique_urls: isLinkless ? 0 : Number(r.unique_urls || 0),
+        pins_per_url: isLinkless ? null : parseNullableNumber(r.pins_per_url),
+        active_serp_pins: Number(r.active_serp_pins || 0),
+        top3_pins: Number(r.top3_pins || 0),
+        top10_pins: Number(r.top10_pins || 0),
+        rank_11_50_pins: Number(r.rank_11_50_pins || 0),
+        displaced_pins: Number(r.displaced_pins || 0),
+        best_rank: r.best_rank != null ? Number(r.best_rank) : null,
+        avg_rank: r.avg_rank != null ? Number(r.avg_rank) : null,
+        visibility_score: Number(r.visibility_score || 0),
+        total_saves: Number(r.total_saves || 0),
+        avg_saves: Number(r.avg_saves || 0),
+        total_repins: Number(r.total_repins || 0),
+        daily_saves_velocity: velocityVal ?? 0,
+        avg_velocity: velocityVal,
+        accounts_count: Number(r.accounts_count || 0),
+        sample_accounts: Array.isArray(r.sample_accounts) ? r.sample_accounts : [],
+        domain_created_at: r.domain_created_at || null,
+        domain_expires_at: r.domain_expires_at || null,
+        age_days: r.age_days != null ? Number(r.age_days) : null,
+        age_years: r.age_years != null ? Number(r.age_years) : null,
+        age_status: r.age_status || 'unchecked',
+        ad_network: r.ad_network || 'unchecked',
+        ad_manager_domain: r.ad_manager_domain || null,
+        primary_pub_id: r.primary_pub_id || null,
+        previous_ad_network: r.previous_ad_network || null,
+        ad_switched_at: r.ad_switched_at || null,
+        ad_network_history: Array.isArray(r.ad_network_history) ? r.ad_network_history : [],
+        ads_txt_status: r.ads_txt_status || 'pending',
+        decay_rate_pct: Number(r.decay_rate_pct || 0),
+        arbitrage_score: Number(r.arbitrage_score || 0)
+      };
+    }),
     missing_age_domains: safeRows
       .filter((r) => (!r.age_status || r.age_status === 'unchecked') && r.domain && String(r.domain).trim().toLowerCase() !== 'uploaded by user')
       .map((r) => r.domain)
@@ -176,6 +192,7 @@ export function formatDomainsLeaderboardResponse(rows, { page, limit, includeCat
     page,
     limit,
     total,
+    total_domains: total,
     total_pages: Math.max(1, Math.ceil(total / limit))
   };
 

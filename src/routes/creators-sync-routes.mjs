@@ -39,7 +39,8 @@ import {
   handleDispatchRelatedWorkflow,
   resolveCreatorBatchOrSingleTargets,
   resolveCreatorTarget,
-  resolveExplicitNonEmptyString
+  resolveExplicitNonEmptyString,
+  resolveRequestedCreatorCrawlMode
 } from './creators-route-helpers.mjs';
 
 const safeOptNum = (v, fb) => ((typeof v === 'number' || typeof v === 'string') && v !== '' && Number.isFinite(Number(v)) ? Number(v) : fb);
@@ -59,7 +60,8 @@ export async function creatorsSyncRoutesPlugin(app) {
     if (!own.ok) return jsonResponse(own.payload, own.status);
 
     if (body.execution_mode !== 'direct') {
-      return dispatchCreatorFleetSweep(env, { owned: own.owned, fallbackTarget: own.owned?.username || targetId, numericWid, modeLabel: 'full-sweep' });
+      const crawlMode = resolveRequestedCreatorCrawlMode(body, 'sharded_boards');
+      return dispatchCreatorFleetSweep(env, { owned: own.owned, fallbackTarget: own.owned?.username || targetId, numericWid, modeLabel: crawlMode === 'pulse_only' ? 'quick-pulse' : 'full-sweep', crawlMode });
     }
     if (await guardDirectModeCircuitBreaker(env, reply)) return;
 
@@ -109,12 +111,22 @@ export async function creatorsSyncRoutesPlugin(app) {
     const own = await checkCreatorOwnership(sql, resolved, numericWid);
     if (!own.ok) return jsonResponse(own.payload, own.status);
     if (body?.execution_mode !== 'direct') {
-      return dispatchCreatorFleetSweep(env, { owned: own.owned, fallbackTarget: own.owned?.username || targetId, numericWid, modeLabel: 'quick-pulse' });
+      return dispatchCreatorFleetSweep(env, {
+        owned: own.owned,
+        fallbackTarget: own.owned?.username || targetId,
+        numericWid,
+        modeLabel: 'quick-pulse',
+        crawlMode: 'pulse_only'
+      });
     }
     if (await guardDirectModeCircuitBreaker(env, reply)) return;
     const cookie = await resolveWorkspaceCookieForCreators(sql, numericWid, env);
     try {
-      const result = await quickPulseCreator(sql, own.owned?.id || targetId, cookie, { workspaceId: numericWid });
+      const pulseOnly = body?.pulse_only === true || body?.sweep_mode === 'metrics_only' || own.owned?.hasFullSweep !== true;
+      const result = await quickPulseCreator(sql, own.owned?.id || targetId, cookie, {
+        workspaceId: numericWid,
+        pulseOnly
+      });
       await invalidateCreatorsCache(numericWid);
       return jsonResponse({ success: true, ...result });
     } catch (err) {
@@ -138,7 +150,14 @@ export async function creatorsSyncRoutesPlugin(app) {
     const own = await checkCreatorOwnership(sql, resolved, numericWid);
     if (!own.ok) return jsonResponse(own.payload, own.status);
     if (body?.execution_mode !== 'direct') {
-      return dispatchCreatorFleetSweep(env, { owned: own.owned, fallbackTarget: own.owned?.username || targetId, numericWid, modeLabel: 'deep-harvest' });
+      const crawlMode = resolveRequestedCreatorCrawlMode(body, 'sharded_boards');
+      return dispatchCreatorFleetSweep(env, {
+        owned: own.owned,
+        fallbackTarget: own.owned?.username || targetId,
+        numericWid,
+        modeLabel: crawlMode === 'pulse_only' ? 'quick-pulse' : 'deep-harvest',
+        crawlMode
+      });
     }
     if (await guardDirectModeCircuitBreaker(env, reply)) return;
     const cookie = await resolveWorkspaceCookieForCreators(sql, numericWid, env);
@@ -196,12 +215,21 @@ export async function creatorsSyncRoutesPlugin(app) {
     const own = await checkCreatorOwnership(sql, resolved, numericWid);
     if (!own.ok) return jsonResponse(own.payload, own.status);
     if (body?.execution_mode !== 'direct') {
-      return dispatchCreatorFleetSweep(env, { owned: own.owned, fallbackTarget: own.owned?.username || targetRef, numericWid, modeLabel: 'sync' });
+      return dispatchCreatorFleetSweep(env, {
+        owned: own.owned,
+        fallbackTarget: own.owned?.username || targetRef,
+        numericWid,
+        modeLabel: 'sync',
+        crawlMode: 'pulse_only'
+      });
     }
     if (await guardDirectModeCircuitBreaker(env, reply)) return;
     const cookie = await resolveWorkspaceCookieForCreators(sql, numericWid, env);
     try {
-      const updated = await syncCompetitorProfile(sql, own.owned?.username || targetRef, cookie, { workspaceId: numericWid });
+      const updated = await syncCompetitorProfile(sql, own.owned?.username || targetRef, cookie, {
+        workspaceId: numericWid,
+        pulseOnly: body?.pulse_only === true || body?.sweep_mode === 'metrics_only' || own.owned?.hasFullSweep !== true
+      });
       await invalidateCreatorsCache(numericWid);
       if (updated?.pruned) {
         return jsonResponse({
@@ -302,7 +330,8 @@ export async function creatorsSyncRoutesPlugin(app) {
       if (resolvedTargets.isBatch) {
         const { ownedTargets } = resolvedTargets;
         if (body?.execution_mode !== 'direct') {
-          return dispatchCreatorFleetSweepBatch(env, { ownedTargets, numericWid, modeLabel: 'fast-refresh' });
+          const crawlMode = resolveRequestedCreatorCrawlMode(body, 'sharded_boards');
+          return dispatchCreatorFleetSweepBatch(env, { ownedTargets, numericWid, modeLabel: 'fast-refresh', crawlMode });
         }
         if (await guardDirectModeCircuitBreaker(env, reply)) return;
         const results = [];
@@ -322,7 +351,8 @@ export async function creatorsSyncRoutesPlugin(app) {
       const singleTarget = resolvedTargets.singleResolved.target;
       const own = { owned: resolvedTargets.owned };
       if (body?.execution_mode !== 'direct') {
-        return dispatchCreatorFleetSweep(env, { owned: own.owned, fallbackTarget: own.owned?.username || singleTarget, numericWid, modeLabel: 'fast-refresh' });
+        const crawlMode = resolveRequestedCreatorCrawlMode(body, 'sharded_boards');
+        return dispatchCreatorFleetSweep(env, { owned: own.owned, fallbackTarget: own.owned?.username || singleTarget, numericWid, modeLabel: 'fast-refresh', crawlMode });
       }
       if (await guardDirectModeCircuitBreaker(env, reply)) return;
       const result = await fastRefreshCompetitorArchivedPins(sql, own.owned?.id || singleTarget, fastRefreshOpts);
@@ -348,7 +378,8 @@ export async function creatorsSyncRoutesPlugin(app) {
       if (resolvedTargets.isBatch) {
         const { ownedTargets } = resolvedTargets;
         if (body?.execution_mode !== 'direct') {
-          return dispatchCreatorFleetSweepBatch(env, { ownedTargets, numericWid, modeLabel: 'audit-sweep' });
+          const crawlMode = resolveRequestedCreatorCrawlMode(body, 'sharded_boards');
+          return dispatchCreatorFleetSweepBatch(env, { ownedTargets, numericWid, modeLabel: 'audit-sweep', crawlMode });
         }
         if (await guardDirectModeCircuitBreaker(env, reply)) return;
         const cookie = await resolveWorkspaceCookieForCreators(sql, numericWid, env);
@@ -387,7 +418,8 @@ export async function creatorsSyncRoutesPlugin(app) {
       const singleTarget = resolvedTargets.singleResolved.target;
       const own = { owned: resolvedTargets.owned };
       if (body?.execution_mode !== 'direct') {
-        return dispatchCreatorFleetSweep(env, { owned: own.owned, fallbackTarget: own.owned?.username || singleTarget, numericWid, modeLabel: 'audit-sweep' });
+        const crawlMode = resolveRequestedCreatorCrawlMode(body, 'sharded_boards');
+        return dispatchCreatorFleetSweep(env, { owned: own.owned, fallbackTarget: own.owned?.username || singleTarget, numericWid, modeLabel: 'audit-sweep', crawlMode });
       }
       if (await guardDirectModeCircuitBreaker(env, reply)) return;
       const cookie = await resolveWorkspaceCookieForCreators(sql, numericWid, env);

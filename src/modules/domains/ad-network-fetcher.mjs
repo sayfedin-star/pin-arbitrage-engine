@@ -101,7 +101,7 @@ export async function fetchAndCacheDomainAdNetwork(sql, rawDomain, { forceRefres
   const cleanDomain = normalizeCleanDomain(rawDomain);
   if (!cleanDomain) return null;
 
-  // 1. Check existing record in unified domain_intelligence_rollup
+  // 1. Check existing record in shared domain_facts (domain)
   let existing = null;
   try {
     [existing] = await sql`
@@ -120,7 +120,7 @@ export async function fetchAndCacheDomainAdNetwork(sql, rawDomain, { forceRefres
         raw_header_snippet,
         ads_checked_at AS checked_at,
         ads_checked_at
-      FROM domain_intelligence_rollup
+      FROM domain_facts
       WHERE domain = ${cleanDomain};
     `;
   } catch (dbReadErr) {
@@ -224,26 +224,24 @@ export async function fetchAndCacheDomainAdNetwork(sql, rawDomain, { forceRefres
 
   try {
     const [saved] = await sql`
-      WITH pin_cnt AS (
-        SELECT COUNT(*)::int AS cnt
-        FROM universal_master_pins
-        WHERE clean_domain = ${cleanDomain}
-      ),
-      eligible AS (
-        SELECT pc.cnt
-        FROM pin_cnt pc
-        WHERE pc.cnt > 0
-           OR EXISTS (SELECT 1 FROM domain_intelligence_rollup WHERE domain = ${cleanDomain})
-           OR EXISTS (SELECT 1 FROM folder_pinned_domains WHERE domain = ${cleanDomain})
-           OR EXISTS (
-             SELECT 1 FROM workspace_watchlist ww
-             WHERE ww.entity_type = 'domain'
-               AND REGEXP_REPLACE(LOWER(TRIM(ww.entity_key)), '^www\\.', '') = ${cleanDomain}
-           )
+      WITH eligible AS (
+        SELECT 1 AS ok
+        WHERE EXISTS (
+          SELECT 1 FROM universal_master_pins
+          WHERE clean_domain = ${cleanDomain}
+            AND COALESCE(is_repin, FALSE) = FALSE
+        )
+        OR EXISTS (SELECT 1 FROM domain_facts WHERE domain = ${cleanDomain})
+        OR EXISTS (SELECT 1 FROM domain_intelligence_rollup WHERE domain = ${cleanDomain})
+        OR EXISTS (SELECT 1 FROM folder_pinned_domains WHERE domain = ${cleanDomain})
+        OR EXISTS (
+          SELECT 1 FROM workspace_watchlist ww
+          WHERE ww.entity_type = 'domain'
+            AND REGEXP_REPLACE(LOWER(TRIM(ww.entity_key)), '^www\\.', '') = ${cleanDomain}
+        )
       )
-      INSERT INTO domain_intelligence_rollup (
+      INSERT INTO domain_facts (
         domain,
-        total_pins,
         ad_network,
         ad_manager_domain,
         primary_pub_id,
@@ -253,12 +251,10 @@ export async function fetchAndCacheDomainAdNetwork(sql, rawDomain, { forceRefres
         ads_txt_status,
         raw_header_snippet,
         ads_checked_at,
-        refreshed_at,
         updated_at
       )
       SELECT
         ${cleanDomain},
-        GREATEST(0, e.cnt),
         ${finalNetwork},
         ${managerDomain},
         ${primaryPubId},
@@ -268,18 +264,17 @@ export async function fetchAndCacheDomainAdNetwork(sql, rawDomain, { forceRefres
         ${adsTxtStatus},
         ${headerSnippet},
         NOW(),
-        NOW(),
         NOW()
-      FROM eligible e
+      FROM eligible
       ON CONFLICT (domain) DO UPDATE SET
         ad_network = EXCLUDED.ad_network,
-        ad_manager_domain = COALESCE(EXCLUDED.ad_manager_domain, domain_intelligence_rollup.ad_manager_domain),
-        primary_pub_id = COALESCE(EXCLUDED.primary_pub_id, domain_intelligence_rollup.primary_pub_id),
-        previous_ad_network = COALESCE(EXCLUDED.previous_ad_network, domain_intelligence_rollup.previous_ad_network),
-        ad_switched_at = COALESCE(EXCLUDED.ad_switched_at, domain_intelligence_rollup.ad_switched_at),
+        ad_manager_domain = COALESCE(EXCLUDED.ad_manager_domain, domain_facts.ad_manager_domain),
+        primary_pub_id = COALESCE(EXCLUDED.primary_pub_id, domain_facts.primary_pub_id),
+        previous_ad_network = COALESCE(EXCLUDED.previous_ad_network, domain_facts.previous_ad_network),
+        ad_switched_at = COALESCE(EXCLUDED.ad_switched_at, domain_facts.ad_switched_at),
         ad_network_history = EXCLUDED.ad_network_history,
         ads_txt_status = EXCLUDED.ads_txt_status,
-        raw_header_snippet = COALESCE(EXCLUDED.raw_header_snippet, domain_intelligence_rollup.raw_header_snippet),
+        raw_header_snippet = COALESCE(EXCLUDED.raw_header_snippet, domain_facts.raw_header_snippet),
         ads_checked_at = NOW(),
         updated_at = NOW()
       RETURNING

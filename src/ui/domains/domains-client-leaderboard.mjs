@@ -204,8 +204,9 @@ export function getDomainsClientLeaderboardMembers() {
           const trimmedSearch = (this.searchQuery || '').trim();
           if (trimmedSearch) {
             params.set('search', trimmedSearch);
-          } else if (this.domainTypeFilter === 'linkless') {
-            params.set('search', 'uploaded by user');
+          }
+          if (this.domainTypeFilter && this.domainTypeFilter !== 'all') {
+            params.set('domain_type', this.domainTypeFilter);
           }
           if (this.selectedFolderId) {
             params.set('folder_id', this.selectedFolderId);

@@ -416,7 +416,7 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
   try {
     const prunedSnapshots = await sql`
       DELETE FROM competitor_history_snapshots
-      WHERE recorded_date < (CURRENT_DATE - INTERVAL '90 days')::date
+      WHERE recorded_date < ((NOW() AT TIME ZONE 'UTC')::date - INTERVAL '90 days')::date
       RETURNING id;
     `;
     if (Array.isArray(prunedSnapshots) && prunedSnapshots.length > 0) {

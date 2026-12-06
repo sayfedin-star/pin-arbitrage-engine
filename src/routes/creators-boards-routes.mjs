@@ -17,8 +17,10 @@ import {
   jsonResponse,
   buildCanonicalCacheKey,
   getCachedOrFetch,
-  redactSecrets
+  redactSecrets,
+  tripPinterestCircuitBreaker
 } from '../http/security-and-response.mjs';
+import { normalizePinterestUsername } from '../domain/normalizers.mjs';
 import {
   CLIENT_COOKIE_FORBIDDEN_PAYLOAD,
   hasForbiddenClientCookie,
@@ -144,17 +146,54 @@ export async function creatorsBoardsRoutesPlugin(app) {
   app.post('/api/creators/board-detail', handleBoardDetailSync);
   app.post('/api/creators/board-detail/sync', handleBoardDetailSync);
 
-  // 4. GET /api/boards/:boardId/sections
-  app.get('/api/boards/:boardId/sections', async (request) => {
-    const { searchParams } = request.paeApi;
+  // 4. GET /api/boards/:boardId/sections (workspace-owned + host-accurate 'www' circuit breaker)
+  app.get('/api/boards/:boardId/sections', async (request, reply) => {
+    const { sql, workspaceId, env, searchParams } = request.paeApi;
     const boardId = String(request.params?.boardId || '').trim();
     if (!boardId) {
       return jsonResponse({ ok: false, error: 'BAD_REQUEST', message: 'boardId is required' }, 400);
     }
+    const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
+    const requestedUser = normalizePinterestUsername(searchParams.get('username') || '');
+    let ownerRow = null;
+    if (typeof sql === 'function') {
+      const [row] = await sql`
+        SELECT cb.board_id, cb.competitor_id, cp.username
+        FROM competitor_boards cb
+        JOIN competitor_profiles cp ON cp.id = cb.competitor_id
+        WHERE cb.board_id = ${boardId}
+        LIMIT 1;
+      `;
+      ownerRow = row || null;
+    }
+    if (!ownerRow?.competitor_id) {
+      if (!requestedUser) {
+        return jsonResponse({ ok: false, error: 'NOT_FOUND', message: 'Board not found in current workspace' }, 404);
+      }
+      const ownByUser = await checkCreatorOwnership(sql, { ok: true, target: requestedUser, username: requestedUser, competitorId: null }, numericWid);
+      if (!ownByUser.ok) return jsonResponse(ownByUser.payload, ownByUser.status);
+    } else {
+      const own = await checkCreatorOwnership(sql, {
+        ok: true,
+        target: Number(ownerRow.competitor_id),
+        competitorId: Number(ownerRow.competitor_id),
+        username: normalizePinterestUsername(ownerRow.username || '')
+      }, numericWid);
+      if (!own.ok) return jsonResponse(own.payload, own.status);
+      if (requestedUser && normalizePinterestUsername(ownerRow.username || '') !== requestedUser) {
+        return jsonResponse({ ok: false, error: 'NOT_FOUND', message: 'Board not found for creator in current workspace' }, 404);
+      }
+    }
+
+    if (await guardDirectModeCircuitBreaker(env, reply, 'www')) return;
+
     try {
-      const username = searchParams.get('username') || '';
+      const username = normalizePinterestUsername(ownerRow?.username || requestedUser || '');
       const boardSlug = searchParams.get('slug') || searchParams.get('board') || '';
       const res = await fetchBoardSectionsResource(boardId, username, boardSlug);
+      if (res?.status === 429 || res?.status === 403) {
+        await tripPinterestCircuitBreaker(env, `HTTP ${res.status} in /api/boards/:boardId/sections`, 900, 'www').catch(() => {});
+      }
       const safeSections = Array.isArray(res.sections)
         ? sanitizeWireMetadata(res.sections, { parseJson: false })
         : [];
@@ -170,17 +209,34 @@ export async function creatorsBoardsRoutesPlugin(app) {
     }
   });
 
-  // 5. GET /api/creators/:username/latest-pins
-  app.get('/api/creators/:username/latest-pins', async (request) => {
-    const username = String(request.params?.username || '').trim();
-    if (!username) {
+  // 5. GET /api/creators/:username/latest-pins (workspace-owned + host-accurate 'pidgets' circuit breaker)
+  app.get('/api/creators/:username/latest-pins', async (request, reply) => {
+    const { sql, workspaceId, env } = request.paeApi;
+    const rawUsername = String(request.params?.username || '').trim();
+    const cleanUser = normalizePinterestUsername(rawUsername);
+    if (!cleanUser) {
       return jsonResponse({ ok: false, error: 'BAD_REQUEST', message: 'username is required' }, 400);
     }
+    const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
+    const own = await checkCreatorOwnership(sql, {
+      ok: true,
+      target: cleanUser,
+      username: cleanUser,
+      competitorId: null
+    }, numericWid);
+    if (!own.ok) return jsonResponse(own.payload, own.status);
+
+    if (await guardDirectModeCircuitBreaker(env, reply, 'pidgets')) return;
+
     try {
-      const res = await fetchCreatorLatestPinsPidgets(username);
+      const resolvedUsername = own.owned?.username || cleanUser;
+      const res = await fetchCreatorLatestPinsPidgets(resolvedUsername);
+      if (res?.status === 429 || res?.status === 403) {
+        await tripPinterestCircuitBreaker(env, `HTTP ${res.status} in /api/creators/:username/latest-pins`, 900, 'pidgets').catch(() => {});
+      }
       const safeUser = res.user && typeof res.user === 'object'
         ? sanitizeWireMetadata(res.user, { parseJson: false })
-        : { username };
+        : { username: resolvedUsername };
       const safePins = Array.isArray(res.pins)
         ? sanitizeWireMetadata(res.pins, { parseJson: false })
         : [];
@@ -192,7 +248,7 @@ export async function creatorsBoardsRoutesPlugin(app) {
         ...(res.error ? { error: redactSecrets(res.error) } : {})
       }, res.ok ? 200 : 502);
     } catch (err) {
-      return jsonResponse({ ok: false, error: redactSecrets(err.message), user: { username }, pins: [] }, 500);
+      return jsonResponse({ ok: false, error: redactSecrets(err.message), user: { username: cleanUser }, pins: [] }, 500);
     }
   });
 }

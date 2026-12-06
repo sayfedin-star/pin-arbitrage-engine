@@ -251,7 +251,7 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
       ? buildPreparedSerpPins({
           rawResults: guestOnlyNumericRawItems, keywordText: keywordRow.keyword,
           targetCount: Math.max(targetCount, guestOnlyNumericRawItems.length),
-          excludeBoardsAndSuggestions, excludePromoted, excludeIgnoredPins, ignoredPinSet,
+          excludeBoardsAndSuggestions, excludePromoted: false, excludeIgnoredPins, ignoredPinSet,
           existingDisplacedMap, immediateMap, baselineMap, baselineSnapshotDate, globalSavesMap, globalRepinsMap
         })
       : { preparedPins: [], topPin: null };

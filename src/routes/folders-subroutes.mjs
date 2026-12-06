@@ -121,8 +121,9 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
     if (body && body.cookie !== undefined && body.cookie !== null && (typeof body.cookie !== 'string' || body.cookie.trim() !== '')) {
       return jsonResponse({ ok: false, error: 'CLIENT_COOKIE_FORBIDDEN', message: 'Client-supplied cookies are rejected; workspace cookies are resolved server-side.' }, 400);
     }
+    let resolvedTrackingMode = 'pulse_only';
     try {
-      resolveFolderCreatorTrackingMode(body?.tracking_mode, 'pulse_only');
+      resolvedTrackingMode = resolveFolderCreatorTrackingMode(body?.tracking_mode, 'pulse_only');
     } catch (err) {
       return handleFolderSubrouteError(err);
     }
@@ -134,10 +135,16 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
           message: 'GITHUB_TOKEN or GITHUB_PAT is required to dispatch creator fleet sync.'
         }, 503);
       }
+      const isPulseTracking = resolvedTrackingMode === 'pulse_only' || resolvedTrackingMode === 'metrics_only';
       const result = await bulkPulseTrackFolderCreators(sql, folderId, { ...body, sync_now: false }, { env, ctx, workspaceId });
       const dRes = await dispatchGitHubWorkflow(env, {
         workflowFile: 'crawler-pipeline.yml', allowPat: true,
-        inputs: { crawl_mode: 'refresh', folder_id: String(folderId), workspace_id: String(Number(workspaceId) || 1) }
+        inputs: {
+          crawl_mode: isPulseTracking ? 'pulse_only' : 'refresh',
+          ...(isPulseTracking ? { max_pages: '1' } : {}),
+          folder_id: String(folderId),
+          workspace_id: String(Number(workspaceId) || 1)
+        }
       }).catch(() => ({ ok: false }));
       await invalidateFolderCrossCaches(workspaceId, folderId, { includeCreators: true });
       return jsonResponse({ ...result, fleet_dispatched: Boolean(dRes?.ok), execution_mode: 'fleet' }, 200);

@@ -12,13 +12,14 @@ on:
         type: string
         default: ''
       crawl_mode:
-        description: 'Crawl Mode: sharded_boards (dynamic worker swarm - RECOMMENDED for 100% full catalog), discovery (profile created feed), or refresh (early-stop: 3 pages)'
+        description: 'Crawl Mode: sharded_boards (dynamic worker swarm - RECOMMENDED for 100% full catalog), discovery (profile created feed), refresh (early-stop: 3 pages), or pulse_only (1-worker metrics-only pulse)'
         required: true
         type: choice
         options:
           - sharded_boards
           - discovery
           - refresh
+          - pulse_only
         default: 'sharded_boards'
       max_pages:
         description: 'Maximum pages to fetch per account'

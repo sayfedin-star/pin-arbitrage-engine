@@ -280,9 +280,9 @@ ${getDomainsLeaderboardControlsHtml()}
                       <span class="text-slate-500 dark:text-slate-400 text-[10px]">pins</span>
                     </div>
                     <span class="inline-flex items-center gap-1 text-[10px] font-semibold px-1.5 py-0.2 rounded w-fit border"
-                          :class="d.pins_per_url >= 3.0 ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'">
+                          :class="(d.pins_per_url != null && d.pins_per_url >= 3.0) ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'">
                       <i data-lucide="repeat" class="w-3 h-3 shrink-0" aria-hidden="true"></i>
-                      <span x-text="(d.pins_per_url || 1) + 'x / URL'"></span>
+                      <span x-text="d.pins_per_url == null ? 'Linkless' : (d.pins_per_url + 'x / URL')"></span>
                     </span>
                   </div>
                 </td>

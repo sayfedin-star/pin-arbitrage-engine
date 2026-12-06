@@ -151,3 +151,94 @@ export async function runPhase1BWatchlistFullSweep(
     errors
   };
 }
+
+/**
+ * Orchestrates Mode A (`creator_sweep`) Phases 1A -> 1B -> 2 for a worker's assigned creators.
+ * Strictly honors `crawlMode === 'pulse_only'` by running Phase 1A profile pulse + dead-account
+ * pruning while skipping Phase 1B watchlist full board sweeps and Phase 2 catalog pin hydration.
+ */
+export async function runModeACreatorSweep(
+  dbSql,
+  myAccounts = [],
+  cfg = {},
+  {
+    env = process.env,
+    signal = null,
+    pidgetsDedupMinutes = 360,
+    loadWatchlistCreatorContextFn,
+    runPhase1ABatchPulseFn,
+    runPhase1BWatchlistFullSweepFn = runPhase1BWatchlistFullSweep,
+    runPhase2TrackedPinsHydrationFn
+  } = {}
+) {
+  const isPulseOnly = String(cfg?.crawlMode || '').trim().toLowerCase() === 'pulse_only';
+
+  // PHASE 1A: Daily lightweight zero-cookie UserResource/get + immediate 0/0 & 1/1 purge
+  const phase1aRes = await runPhase1ABatchPulseFn(dbSql, myAccounts, { signal });
+  if (signal?.aborted) {
+    return {
+      aborted: true,
+      phase1aRes,
+      phase1bRes: { eligibleCount: 0, sweptCount: 0, stampedCount: 0, skippedCount: myAccounts.length, errors: [] },
+      phase2Res: { sliceCount: 0, refreshedCount: 0, pidgetsHitCount: 0, syncedCount: 0 }
+    };
+  }
+
+  if (isPulseOnly) {
+    console.log('[*] [Mode A: pulse_only] Skipping Phase 1B watchlist full_sweep boards and Phase 2 tracked creator pin hydration.');
+    return {
+      aborted: false,
+      phase1aRes,
+      phase1bRes: {
+        eligibleCount: 0,
+        sweptCount: 0,
+        stampedCount: 0,
+        skippedCount: Array.isArray(myAccounts) ? myAccounts.length : 0,
+        skippedReason: 'pulse_only',
+        errors: []
+      },
+      phase2Res: {
+        sliceCount: 0,
+        refreshedCount: 0,
+        pidgetsHitCount: 0,
+        syncedCount: 0,
+        skippedReason: 'pulse_only'
+      }
+    };
+  }
+
+  const watchlistContext = await loadWatchlistCreatorContextFn(dbSql, { workspaceId: cfg.workspaceIdInput });
+
+  // PHASE 1B: Watchlisted Full Sweep (100% zero-cookie; incremental 7d + weekly boards)
+  const phase1bRes = await runPhase1BWatchlistFullSweepFn(dbSql, myAccounts, watchlistContext, {
+    workspaceId: cfg.workspaceIdInput,
+    maxPages: cfg.maxPages,
+    personalBoardsOnly: cfg.personalBoardsOnly,
+    excludeIds: phase1aRes.deadIds,
+    skipProfileCheck: true,
+    env,
+    signal
+  });
+  if (signal?.aborted) {
+    return {
+      aborted: true,
+      phase1aRes,
+      phase1bRes,
+      phase2Res: { sliceCount: 0, refreshedCount: 0, pidgetsHitCount: 0, syncedCount: 0 }
+    };
+  }
+
+  // PHASE 2: 20-Worker workspace_creator_tracked_pins 50-pin Pidgets Hydration
+  const phase2Res = await runPhase2TrackedPinsHydrationFn(dbSql, {
+    workerIndex: cfg.workerIndex,
+    workerTotal: cfg.workerTotal,
+    workspaceId: cfg.workspaceIdInput,
+    folderId: cfg.folderIdInput,
+    limit: cfg.phase2MaxPins,
+    pidgetsDedupMinutes,
+    deepFreshnessHours: cfg.phase2FreshHours,
+    signal
+  });
+
+  return { aborted: false, phase1aRes, phase1bRes, phase2Res };
+}

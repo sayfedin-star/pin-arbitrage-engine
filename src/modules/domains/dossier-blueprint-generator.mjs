@@ -36,11 +36,20 @@ export function buildDomainArbitrageBlueprintPayload(dossier) {
       };
     });
 
-  const topKw = dossier.visual_dna?.top_title_keywords?.slice(0, 3).map((k) => decodeWireTextOnce(k.word || '', dossierDecoded)) || ['Guide', 'Ideas', 'Tips'];
+  const rawTopKw = Array.isArray(dossier.visual_dna?.top_title_keywords)
+    ? dossier.visual_dna.top_title_keywords
+        .slice(0, 3)
+        .map((k) => decodeWireTextOnce(k?.word || '', dossierDecoded).trim())
+        .filter(Boolean)
+    : [];
+  const topKw = rawTopKw.length > 0 ? rawTopKw : ['Guide', 'Ideas', 'Tips'];
+  const capWord = (w) => (w ? w.charAt(0).toUpperCase() + w.slice(1) : 'Guide');
+  const primaryTopic = capWord(topKw[0]);
+  const dualTopic = topKw.slice(0, 2).map(capWord).join(' ') || primaryTopic;
   const titleBlueprints = [
-    `The Best ${topKw[0] ? topKw[0].charAt(0).toUpperCase() + topKw[0].slice(1) : 'Guide'} (Step-by-Step Breakdown)`,
-    `Top ${topKw.slice(0, 2).map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ')} Strategies That Convert`,
-    `5 Proven ${topKw[0] ? topKw[0].charAt(0).toUpperCase() + topKw[0].slice(1) : 'Topic'} Ideas For Fast Results`
+    `The Best ${primaryTopic} (Step-by-Step Breakdown)`,
+    `Top ${dualTopic} Strategies That Convert`,
+    `5 Proven ${primaryTopic} Ideas For Fast Results`
   ];
 
   const visualTagsChecklist = (dossier.visual_dna?.visual_tags_cloud || [])
@@ -49,13 +58,21 @@ export function buildDomainArbitrageBlueprintPayload(dossier) {
 
   const colorPalette = (dossier.visual_dna?.dominant_colors_palette || []).slice(0, 4);
 
+  const isOrganicVault = Boolean(dossier.summary?.is_organic_vault);
+  const multiplierLine = isOrganicVault || dossier.summary?.pins_per_url == null
+    ? '- **Creative Multiplier:** Linkless Direct Uploads (N/A — no outbound URLs)'
+    : `- **Creative Multiplier:** ${dossier.summary.pins_per_url}x pins per article`;
+  const coverageLine = isOrganicVault
+    ? `- **Total Tracked Pins:** ${dossier.summary.total_pins} linkless organic pins across ${dossier.money_urls?.length || 0} upload boards`
+    : `- **Total Tracked Pins:** ${dossier.summary.total_pins} pins across ${dossier.summary.unique_urls} articles`;
+
   const mdLines = [
-    `# Tactical Arbitrage Attack Blueprint: ${cleanDomain}`,
-    `Generated on: ${new Date().toISOString().slice(0, 10)} | Domain Age: ${dossier.age_info?.age_years != null ? `${dossier.age_info.age_years}y` : 'Unknown'} | Ad Network: ${dossier.ad_info?.current_ad_network || 'Direct'}`,
+    `# Tactical Arbitrage Attack Blueprint: ${isOrganicVault ? 'Linkless Organic Vault (uploaded by user)' : cleanDomain}`,
+    `Generated on: ${new Date().toISOString().slice(0, 10)} | Domain Age: ${isOrganicVault ? 'Organic Vault' : (dossier.age_info?.age_years != null ? `${dossier.age_info.age_years}y` : 'Unknown')} | Ad Network: ${isOrganicVault ? 'Unmonetized' : (dossier.ad_info?.current_ad_network || 'Direct')}`,
     '',
     '## Executive Threat Assessment',
-    `- **Total Tracked Pins:** ${dossier.summary.total_pins} pins across ${dossier.summary.unique_urls} articles`,
-    `- **Creative Multiplier:** ${dossier.summary.pins_per_url}x pins per article`,
+    coverageLine,
+    multiplierLine,
     `- **Decaying Monopoly Slots:** ${dossier.summary.decaying_monopoly_count} vulnerable keywords ready for fresh pin takeover`,
     `- **P2P Creator Network:** ${dossier.summary.accounts_count} creators (${dossier.summary.sybil_accounts_count} satellite/sybil accounts)`,
     '',
@@ -98,6 +115,7 @@ export function buildDomainArbitrageBlueprintPayload(dossier) {
   return {
     success: true,
     domain: cleanDomain,
+    total_pins: Number(dossier?.summary?.total_pins || 0),
     generated_at: new Date().toISOString(),
     top_articles: topArticles,
     title_blueprints: titleBlueprints,

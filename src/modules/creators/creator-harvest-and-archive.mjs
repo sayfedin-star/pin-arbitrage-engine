@@ -45,19 +45,17 @@ export async function quickPulseCreator(sql, idOrUsername, cookie = '', options 
   const effectiveCookie = cookie || '';
   const rawWid = options?.workspaceId ?? options?.workspace_id ?? null;
   const parsedWid = Number.isInteger(Number(rawWid)) && Number(rawWid) > 0 ? Number(rawWid) : null;
+  const isPulseOnly = Boolean(options?.pulseOnly === true || options?.sweepMode === 'metrics_only');
+  const syncProfileFn = typeof options?.syncCompetitorProfileFn === 'function' ? options.syncCompetitorProfileFn : syncCompetitorProfile;
+  const syncBoardsFn = typeof options?.syncCompetitorBoardsFn === 'function' ? options.syncCompetitorBoardsFn : syncCompetitorBoards;
 
+  // Strictly sequential: complete profile sync & immediate (0,0)/(1,1) dead-account pruning
+  // BEFORE launching board sync so pruned stubs never trigger wasted HTTP calls or 23503 FK races.
   let activeId = numericId;
-  const profilePromise = syncCompetitorProfile(sql, cleanUsername, effectiveCookie, {
-    ...(parsedWid !== null ? { workspaceId: parsedWid } : {})
+  const profileRes = await syncProfileFn(sql, cleanUsername, effectiveCookie, {
+    ...(parsedWid !== null ? { workspaceId: parsedWid } : {}),
+    pulseOnly: isPulseOnly
   });
-  const boardsPromise = activeId
-    ? syncCompetitorBoards(sql, activeId, cleanUsername, '').catch((err) => {
-        console.warn(`[quickPulseCreator] Board sync warning for ${redactCreator(cleanUsername, { id: activeId })}:`, redactSecrets(err?.message || String(err)));
-        return null;
-      })
-    : Promise.resolve(null);
-
-  const [profileRes, initialBoardsRes] = await Promise.all([profilePromise, boardsPromise]);
 
   if (profileRes?.pruned) {
     return {
@@ -69,12 +67,12 @@ export async function quickPulseCreator(sql, idOrUsername, cookie = '', options 
     };
   }
 
-  let boardsRes = initialBoardsRes;
-  if (!boardsRes) {
-    activeId = profileRes?.id || (await resolveNumericCompetitorId(sql, cleanUsername));
+  let boardsRes = null;
+  if (!isPulseOnly) {
+    activeId = profileRes?.id || activeId || (await resolveNumericCompetitorId(sql, cleanUsername));
     if (activeId) {
-      boardsRes = await syncCompetitorBoards(sql, activeId, cleanUsername, '').catch((err) => {
-        console.warn(`[quickPulseCreator] Deferred board sync warning for ${redactCreator(cleanUsername, { id: activeId })}:`, redactSecrets(err?.message || String(err)));
+      boardsRes = await syncBoardsFn(sql, activeId, cleanUsername, '').catch((err) => {
+        console.warn(`[quickPulseCreator] Board sync warning for ${redactCreator(cleanUsername, { id: activeId })}:`, redactSecrets(err?.message || String(err)));
         return null;
       });
     }

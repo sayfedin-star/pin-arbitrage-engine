@@ -46,7 +46,7 @@ export function getAppSidebarClientScriptCode() {
             cmdHasQueried: false,
             cmdError: '',
             cmdActiveIndex: 0,
-            cmdResults: { keywords: [], creators: [], folders: [], domains: [] },
+            cmdResults: { keywords: [], creators: [], folders: [], domains: [], pins: [] },
             _cmdTimer: null,
             _cmdAbort: null,
             _cmdSeq: 0,
@@ -67,7 +67,7 @@ export function getAppSidebarClientScriptCode() {
 
             get cmdTotalMatches() {
               var r = this.cmdResults || {};
-              return (r.keywords ? r.keywords.length : 0) + (r.creators ? r.creators.length : 0) + (r.folders ? r.folders.length : 0) + (r.domains ? r.domains.length : 0);
+              return (r.keywords ? r.keywords.length : 0) + (r.creators ? r.creators.length : 0) + (r.folders ? r.folders.length : 0) + (r.domains ? r.domains.length : 0) + (r.pins ? r.pins.length : 0);
             },
 
             cmdSafeUrl(url) {
@@ -116,11 +116,14 @@ export function getAppSidebarClientScriptCode() {
               if (!q) return [];
               var idx = 0;
               var sections = [];
-              var res = this.cmdResults || { keywords: [], creators: [], folders: [], domains: [] };
+              var res = this.cmdResults || { keywords: [], creators: [], folders: [], domains: [], pins: [] };
 
               var directItems = [];
               if (/^[0-9]{10,30}$/.test(q)) {
-                directItems.push({ uid: 'direct-pin-' + q, idx: idx++, kind: 'action', title: 'Inspect Pin #' + q, subtitle: 'Open Pin Dossier', metric: 'Pin ID', iconGlyph: '#', iconClass: SLATE_BADGE, url: '/pin/' + encodeURIComponent(q) });
+                var hasExactPin = (res.pins || []).some(function(p) { return String(p.pin_id || '') === q; });
+                if (!hasExactPin) {
+                  directItems.push({ uid: 'direct-pin-' + q, idx: idx++, kind: 'action', title: 'Inspect Pin #' + q, subtitle: 'Open Pin Dossier', metric: 'Pin ID', iconGlyph: '#', iconClass: SLATE_BADGE, url: '/pin/' + encodeURIComponent(q) });
+                }
               } else if (q.indexOf('.') !== -1 && q.indexOf(' ') === -1) {
                 var qLowerDom = q.toLowerCase().replace(/^https?:[/][/]/i, '').replace(/^www[.]/i, '').split('/')[0];
                 var hasExactDom = (res.domains || []).some(function(d) { return String(d.domain || '').toLowerCase() === qLowerDom; });
@@ -166,6 +169,17 @@ export function getAppSidebarClientScriptCode() {
                 sections.push({ key: 'domains', title: 'Domains', badge: domItems.length + ' match' + (domItems.length === 1 ? '' : 'es'), items: domItems });
               }
 
+              if (Array.isArray(res.pins) && res.pins.length > 0) {
+                var pinItems = res.pins.map(function(p) {
+                  var subParts = ['#' + p.pin_id];
+                  if (p.domain) subParts.push(p.domain);
+                  var vel = Number(p.daily_save_velocity || 0);
+                  var metricText = vel > 0 ? ('+' + vel.toFixed(0) + '/d') : (formatCompactNum(p.save_count) + ' saves');
+                  return { uid: 'pin-' + p.pin_id, idx: idx++, kind: 'pin', title: decodeText(p.title) || ('Pin #' + p.pin_id), subtitle: subParts.join(' · '), metric: metricText, iconGlyph: '#', iconClass: SLATE_BADGE, url: p.url };
+                });
+                sections.push({ key: 'pins', title: 'Pins', badge: pinItems.length + ' match' + (pinItems.length === 1 ? '' : 'es'), items: pinItems });
+              }
+
               if (q.length >= 2) {
                 var enc = encodeURIComponent(q);
                 var encCreator = encodeURIComponent(q.replace(/^@+/, ''));
@@ -204,7 +218,7 @@ export function getAppSidebarClientScriptCode() {
               this.cmdHasQueried = false;
               this.cmdError = '';
               this.cmdActiveIndex = 0;
-              this.cmdResults = { keywords: [], creators: [], folders: [], domains: [] };
+              this.cmdResults = { keywords: [], creators: [], folders: [], domains: [], pins: [] };
               this.$nextTick(function() {
                 var el = document.getElementById('pae-global-cmd-input');
                 if (el) el.focus();
@@ -221,7 +235,7 @@ export function getAppSidebarClientScriptCode() {
               this.cmdHasQueried = false;
               this.cmdError = '';
               this.cmdActiveIndex = 0;
-              this.cmdResults = { keywords: [], creators: [], folders: [], domains: [] };
+              this.cmdResults = { keywords: [], creators: [], folders: [], domains: [], pins: [] };
               if (this._cmdTimer) {
                 clearTimeout(this._cmdTimer);
                 this._cmdTimer = null;
@@ -256,10 +270,10 @@ export function getAppSidebarClientScriptCode() {
               }
 
               var effectiveLen = q.indexOf('@') === 0 ? q.replace(/^@+/, '').trim().length : q.length;
-              if (!q || effectiveLen < 2 || /^[0-9]{10,30}$/.test(q)) {
+              if (!q || effectiveLen < 2) {
                 this.cmdLoading = false;
                 this.cmdHasQueried = false;
-                this.cmdResults = { keywords: [], creators: [], folders: [], domains: [] };
+                this.cmdResults = { keywords: [], creators: [], folders: [], domains: [], pins: [] };
                 return;
               }
 
@@ -309,7 +323,8 @@ export function getAppSidebarClientScriptCode() {
                   }) : [],
                   creators: [],
                   folders: [],
-                  domains: []
+                  domains: [],
+                  pins: []
                 };
                 if (this._cmdCache.size >= 50) {
                   var firstKey = this._cmdCache.keys().next().value;

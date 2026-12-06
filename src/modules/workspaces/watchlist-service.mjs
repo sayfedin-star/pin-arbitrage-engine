@@ -1,15 +1,15 @@
 /**
  * Unified Workspace Watchlist Service (`src/modules/workspaces/watchlist-service.mjs`)
  *
- * Layer-4 service split from `workspaces/tracking.mjs`:
+ * Layer-4 service:
  * - Strictly tenant-isolated `workspace_watchlist` (`creator`, `domain`, `pin`)
- * - Uses `sweep_mode` (`metrics_only` | `full_sweep`), `is_paused`, `last_swept_at`, `next_sweep_at`
+ * - Uses canonical `sweep_mode` (`metrics_only` | `full_sweep`), `is_paused`, `last_swept_at`, `next_sweep_at`
+ * - Tracks state transitions accurately so notes-only PATCH edits never trigger spurious GHA dispatches (`F-16`)
  * - Zero cross-tenant mutations on `competitor_profiles`
  */
 
 import { runInTx } from '../../db/client.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
-import { sanitizeHttpUrl, sanitizeWireMetadata } from '../../domain/wire-sanitizer.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
   VALID_WATCHLIST_TYPES,
@@ -17,8 +17,24 @@ import {
   normalizeWatchlistSweepMode
 } from './context.mjs';
 import { reapOrphanedCreatorsAfterUnlink } from './entity-lifecycle.mjs';
+import {
+  queryWatchlistCampaignMaps,
+  formatWatchlistMutationRow,
+  formatWatchlistListItem
+} from './watchlist-formatter.mjs';
 
 const badWatchReq = (msg, status = 400) => Object.assign(new Error(msg), { status, statusCode: status });
+
+function attachDispatchTransitionFlag(formattedRow, shouldDispatch) {
+  if (formattedRow && typeof formattedRow === 'object') {
+    Object.defineProperty(formattedRow, 'should_dispatch_full_sweep', {
+      value: Boolean(shouldDispatch),
+      enumerable: false,
+      configurable: true
+    });
+  }
+  return formattedRow;
+}
 
 export function normalizeWatchlistEntityKey(entityType, rawKey) {
   if (typeof entityType !== 'string' || (typeof rawKey !== 'string' && typeof rawKey !== 'number')) return '';
@@ -39,27 +55,6 @@ export function normalizeWatchlistEntityKey(entityType, rawKey) {
     return urlMatch ? urlMatch[1] : '';
   }
   return '';
-}
-
-function formatWatchlistMutationRow(item, wid, fallbackMode = 'metrics_only') {
-  if (!item) return null;
-  const sweepMode = normalizeWatchlistSweepMode(item.sweep_mode ?? item.creator_tracking_mode ?? fallbackMode);
-  const compatMode = sweepMode === 'full_sweep' ? 'metrics_full_catalog' : 'metrics_only';
-  const isPaused = Boolean(item.is_paused);
-  return {
-    ...item,
-    id: Number(item.id),
-    workspace_id: Number(item.workspace_id || wid),
-    sweep_mode: sweepMode,
-    creator_tracking_mode: compatMode,
-    is_paused: isPaused,
-    ...(typeof item.notes === 'string' ? { notes: decodeHtmlEntities(item.notes) } : {}),
-    ...(item.metadata !== undefined ? { metadata: item.metadata != null ? sanitizeWireMetadata(item.metadata) : null } : {}),
-    last_swept_at: item.last_swept_at || null,
-    next_sweep_at: item.next_sweep_at || null,
-    is_active: !isPaused,
-    added_at: item.created_at || null
-  };
 }
 
 export async function listWatchlist(sql, { workspaceId = DEFAULT_WORKSPACE_ID, entityType = null, limit = 250, offset = 0 } = {}) {
@@ -94,7 +89,10 @@ export async function listWatchlist(sql, { workspaceId = DEFAULT_WORKSPACE_ID, e
         cp.monthly_reach AS creator_monthly_reach,
         cp.profile_views AS creator_profile_views,
         cp.total_pins AS creator_total_pins,
-        cp.total_boards AS creator_total_boards,
+        COALESCE(
+          NULLIF((SELECT COUNT(DISTINCT LOWER(TRIM(cb.name)))::int FROM competitor_boards cb WHERE cb.competitor_id = cp.id), 0),
+          cp.total_boards
+        ) AS creator_total_boards,
         cp.delta_reach_24h AS creator_delta_reach_24h,
         cp.delta_views_24h AS creator_delta_views_24h,
         ump.title AS pin_title,
@@ -105,12 +103,21 @@ export async function listWatchlist(sql, { workspaceId = DEFAULT_WORKSPACE_ID, e
         ump.daily_repin_velocity AS pin_daily_repin_velocity,
         ump.delta_saves_24h AS pin_delta_saves_24h,
         ump.delta_repins_24h AS pin_delta_repins_24h,
-        COALESCE(ump.clean_domain, ump.domain, '') AS pin_domain
+        COALESCE(ump.clean_domain, ump.domain, '') AS pin_domain,
+        dir.total_pins AS domain_total_pins,
+        dir.total_saves AS domain_total_saves,
+        dir.daily_saves_velocity AS domain_daily_saves_velocity,
+        df.ad_network AS domain_ad_network,
+        df.age_years AS domain_age_years
       FROM workspace_watchlist w
       LEFT JOIN competitor_profiles cp
         ON w.entity_type = 'creator' AND LOWER(cp.username) = LOWER(w.entity_key)
       LEFT JOIN universal_master_pins ump
         ON w.entity_type = 'pin' AND ump.pin_id = w.entity_key
+      LEFT JOIN domain_intelligence_rollup dir
+        ON w.entity_type = 'domain' AND dir.workspace_id = w.workspace_id AND LOWER(dir.domain) = LOWER(w.entity_key)
+      LEFT JOIN domain_facts df
+        ON w.entity_type = 'domain' AND LOWER(df.domain) = LOWER(w.entity_key)
       WHERE w.workspace_id = ${wid}
         AND (${cleanType}::text IS NULL OR w.entity_type = ${cleanType})
       ORDER BY w.updated_at DESC, w.id DESC
@@ -135,148 +142,8 @@ export async function listWatchlist(sql, { workspaceId = DEFAULT_WORKSPACE_ID, e
   }
 
   const rawRows = Array.isArray(rows) ? rows : [];
-  const pinIds = Array.from(new Set(
-    rawRows
-      .filter((r) => String(r.entity_type || '').toLowerCase() === 'pin' && r.entity_key)
-      .map((r) => String(r.entity_key).trim())
-      .filter(Boolean)
-  ));
-
-  const campaignsByPin = new Map();
-  if (pinIds.length > 0) {
-    const campRows = await sql`
-      WITH combined AS (
-        SELECT
-          ctp.pin_id,
-          kf.id AS folder_id,
-          kf.name AS folder_name,
-          kf.color AS folder_color,
-          ctp.source_type,
-          0 AS priority
-        FROM campaign_tracked_pins ctp
-        JOIN keyword_folders kf ON kf.id = ctp.folder_id AND kf.workspace_id = ctp.workspace_id
-        WHERE ctp.pin_id = ANY(${pinIds}::text[])
-          AND ctp.is_active = TRUE
-          AND ctp.workspace_id = ${wid}
-        UNION ALL
-        SELECT
-          wnp.pin_id,
-          kf.id AS folder_id,
-          kf.name AS folder_name,
-          kf.color AS folder_color,
-          'newborn'::text AS source_type,
-          1 AS priority
-        FROM workspace_newborn_pins wnp
-        JOIN keyword_folders kf ON kf.id = wnp.folder_id AND kf.workspace_id = wnp.workspace_id
-        WHERE wnp.workspace_id = ${wid}
-          AND wnp.pin_id = ANY(${pinIds}::text[])
-          AND wnp.folder_id IS NOT NULL
-          AND wnp.stage = 'promoted'
-          AND kf.workspace_id = ${wid}
-        UNION ALL
-        SELECT
-          ksp.pin_id,
-          kf.id AS folder_id,
-          kf.name AS folder_name,
-          kf.color AS folder_color,
-          CASE
-            WHEN BOOL_OR(ksp.is_displaced = FALSE AND ((ksp.rank_position IS NOT NULL AND ksp.rank_position >= 1) OR (ksp.guest_rank_position IS NOT NULL AND ksp.guest_rank_position >= 1)))
-              THEN 'serp'
-            ELSE 'vault'
-          END AS source_type,
-          3 AS priority
-        FROM keyword_serp_positions ksp
-        JOIN keyword_folder_items kfi
-          ON kfi.workspace_id = ksp.workspace_id
-         AND kfi.keyword_id = ksp.keyword_id
-        JOIN keyword_folders kf
-          ON kf.id = kfi.folder_id
-         AND kf.workspace_id = kfi.workspace_id
-        WHERE ksp.workspace_id = ${wid}
-          AND ksp.pin_id = ANY(${pinIds}::text[])
-          AND ((ksp.is_displaced = FALSE AND ((ksp.rank_position IS NOT NULL AND ksp.rank_position >= 1) OR (ksp.guest_rank_position IS NOT NULL AND ksp.guest_rank_position >= 1))) OR ksp.is_displaced = TRUE)
-          AND kf.workspace_id = ${wid}
-          AND NOT EXISTS (
-            SELECT 1 FROM keyword_ignored_pins kip
-            WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
-          )
-        GROUP BY ksp.pin_id, kf.id, kf.name, kf.color
-      )
-      SELECT DISTINCT ON (pin_id, folder_id)
-        pin_id,
-        folder_id,
-        folder_name,
-        folder_color,
-        source_type
-      FROM combined
-      ORDER BY pin_id ASC, folder_id ASC, priority ASC;
-    `;
-    for (const cr of (Array.isArray(campRows) ? campRows : [])) {
-      const pid = String(cr.pin_id || '').trim();
-      const fid = Number(cr.folder_id);
-      if (!pid || !Number.isInteger(fid) || fid <= 0) continue;
-      if (!campaignsByPin.has(pid)) campaignsByPin.set(pid, []);
-      campaignsByPin.get(pid).push({
-        folder_id: fid,
-        folder_name: cr.folder_name ? decodeHtmlEntities(String(cr.folder_name)) : `Campaign #${fid}`,
-        folder_color: cr.folder_color || null,
-        source_type: String(cr.source_type || 'tracked').trim().toLowerCase()
-      });
-    }
-  }
-
-  const items = rawRows.map((r) => {
-    const decodedCreatorName = r.creator_display_name ? decodeHtmlEntities(r.creator_display_name) : null;
-    const decodedTitle = r.pin_title ? decodeHtmlEntities(r.pin_title) : null;
-    const cleanCreatorAvatar = r.creator_avatar_url
-      ? (sanitizeHttpUrl(String(r.creator_avatar_url), { allowRelative: false }) || null)
-      : null;
-    const cleanPinImage = r.pin_image_url
-      ? (sanitizeHttpUrl(String(r.pin_image_url), { allowRelative: false }) || null)
-      : null;
-    const sweepMode = normalizeWatchlistSweepMode(r.sweep_mode ?? r.creator_tracking_mode);
-    const compatMode = sweepMode === 'full_sweep' ? 'metrics_full_catalog' : 'metrics_only';
-    const isPaused = Boolean(r.is_paused);
-    const isPin = String(r.entity_type || '').toLowerCase() === 'pin';
-    const pinCampaigns = isPin ? (campaignsByPin.get(String(r.entity_key || '').trim()) || []) : [];
-    const deltaSaves24h = r.pin_delta_saves_24h !== null && r.pin_delta_saves_24h !== undefined && r.pin_delta_saves_24h !== ''
-      ? Number(r.pin_delta_saves_24h)
-      : null;
-    const deltaRepins24h = r.pin_delta_repins_24h !== null && r.pin_delta_repins_24h !== undefined && r.pin_delta_repins_24h !== ''
-      ? Number(r.pin_delta_repins_24h)
-      : null;
-    const creatorDeltaReach24h = r.creator_delta_reach_24h !== null && r.creator_delta_reach_24h !== undefined && r.creator_delta_reach_24h !== ''
-      ? Number(r.creator_delta_reach_24h)
-      : null;
-    const creatorDeltaViews24h = r.creator_delta_views_24h !== null && r.creator_delta_views_24h !== undefined && r.creator_delta_views_24h !== ''
-      ? Number(r.creator_delta_views_24h)
-      : null;
-    return {
-      ...r,
-      id: Number(r.id),
-      workspace_id: Number(r.workspace_id || wid),
-      sweep_mode: sweepMode,
-      creator_tracking_mode: compatMode,
-      is_paused: isPaused,
-      ...(typeof r.notes === 'string' ? { notes: decodeHtmlEntities(r.notes) } : {}),
-      ...(r.metadata !== undefined ? { metadata: r.metadata != null ? sanitizeWireMetadata(r.metadata) : null } : {}),
-      last_swept_at: r.last_swept_at || null,
-      next_sweep_at: r.next_sweep_at || null,
-      creator_display_name: decodedCreatorName,
-      creator_avatar_url: cleanCreatorAvatar,
-      creator_delta_reach_24h: Number.isFinite(creatorDeltaReach24h) ? creatorDeltaReach24h : null,
-      creator_delta_views_24h: Number.isFinite(creatorDeltaViews24h) ? creatorDeltaViews24h : null,
-      display_label: decodedCreatorName || decodedTitle || r.entity_key,
-      is_active: !isPaused,
-      added_at: r.created_at || null,
-      pin_title: decodedTitle,
-      pin_image_url: cleanPinImage,
-      pin_delta_saves_24h: Number.isFinite(deltaSaves24h) ? deltaSaves24h : null,
-      pin_delta_repins_24h: Number.isFinite(deltaRepins24h) ? deltaRepins24h : null,
-      pin_daily_repin_velocity: r.pin_daily_repin_velocity != null ? Number(r.pin_daily_repin_velocity) : null,
-      campaigns: pinCampaigns
-    };
-  });
+  const campaignMaps = await queryWatchlistCampaignMaps(sql, wid, rawRows);
+  const items = rawRows.map((r) => formatWatchlistListItem(r, wid, campaignMaps));
 
   return { items, counts };
 }
@@ -309,6 +176,16 @@ export async function upsertWatchlistItem(sql, {
   const parsedFolderId = (typeof addedFromFolderId === 'number' || typeof addedFromFolderId === 'string') ? Number(addedFromFolderId) : NaN;
   const cleanFolderId = Number.isInteger(parsedFolderId) && parsedFolderId > 0 ? parsedFolderId : null;
 
+  const existingRows = await sql`
+    SELECT id, sweep_mode, is_paused
+    FROM workspace_watchlist
+    WHERE workspace_id = ${wid}
+      AND entity_type = ${cleanType}
+      AND entity_key = ${cleanKey}
+    LIMIT 1;
+  `;
+  const existing = Array.isArray(existingRows) ? existingRows[0] : null;
+
   const [item] = await sql`
     INSERT INTO workspace_watchlist (
       workspace_id, entity_type, entity_key,
@@ -326,7 +203,15 @@ export async function upsertWatchlistItem(sql, {
     RETURNING *;
   `;
 
-  return formatWatchlistMutationRow(item, wid, cleanMode);
+  const formatted = formatWatchlistMutationRow(item, wid, cleanMode);
+  const becameActiveFullSweep = Boolean(
+    formatted &&
+    formatted.entity_type === 'creator' &&
+    formatted.sweep_mode === 'full_sweep' &&
+    !formatted.is_paused &&
+    (!existing || existing.sweep_mode !== 'full_sweep' || existing.is_paused === true)
+  );
+  return attachDispatchTransitionFlag(formatted, becameActiveFullSweep);
 }
 
 export async function updateWatchlistItem(sql, {
@@ -360,15 +245,21 @@ export async function updateWatchlistItem(sql, {
   const cleanNotes = notes !== undefined ? (notes === null ? '' : notes.trim().slice(0, 1000)) : null;
 
   const [updated] = await sql`
-    UPDATE workspace_watchlist
+    WITH prior AS (
+      SELECT id, sweep_mode AS prev_sweep_mode, is_paused AS prev_is_paused
+      FROM workspace_watchlist
+      WHERE id = ${itemId}
+        AND workspace_id = ${wid}
+    )
+    UPDATE workspace_watchlist w
     SET
-      sweep_mode = COALESCE(${cleanMode}, sweep_mode),
-      is_paused = COALESCE(${cleanIsPaused}, is_paused),
-      notes = COALESCE(${cleanNotes}, notes),
+      sweep_mode = COALESCE(${cleanMode}, w.sweep_mode),
+      is_paused = COALESCE(${cleanIsPaused}, w.is_paused),
+      notes = COALESCE(${cleanNotes}, w.notes),
       updated_at = NOW()
-    WHERE id = ${itemId}
-      AND workspace_id = ${wid}
-    RETURNING *;
+    FROM prior
+    WHERE w.id = prior.id
+    RETURNING w.*, prior.prev_sweep_mode, prior.prev_is_paused;
   `;
 
   if (!updated) {
@@ -377,7 +268,20 @@ export async function updateWatchlistItem(sql, {
     throw err;
   }
 
-  return formatWatchlistMutationRow(updated, wid, cleanMode || 'metrics_only');
+  const prevMode = updated.prev_sweep_mode ?? null;
+  const prevPaused = Boolean(updated.prev_is_paused);
+  const formatted = formatWatchlistMutationRow(updated, wid, cleanMode || 'metrics_only');
+  const transitionedToActiveFullSweep = Boolean(
+    formatted &&
+    formatted.entity_type === 'creator' &&
+    formatted.sweep_mode === 'full_sweep' &&
+    !formatted.is_paused &&
+    (
+      (cleanMode !== null && prevMode !== 'full_sweep') ||
+      (cleanIsPaused === false && prevPaused === true)
+    )
+  );
+  return attachDispatchTransitionFlag(formatted, transitionedToActiveFullSweep);
 }
 
 export async function removeWatchlistItem(sql, { workspaceId = DEFAULT_WORKSPACE_ID, id } = {}) {

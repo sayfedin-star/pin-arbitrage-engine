@@ -159,9 +159,10 @@ export async function loadWatchlistCreatorContext(targetSql, { workspaceId = nul
 
 /**
  * Stamps `last_swept_at = NOW()` and `next_sweep_at = NOW() + make_interval(days => COALESCE(ws.watchlist_sweep_interval_days, 7))`
- * on due unpaused `full_sweep` `workspace_watchlist` rows after completing Phase 1B.
+ * on unpaused `full_sweep` `workspace_watchlist` rows after completing a full sweep.
+ * When `forceStamp` is true (e.g. single-account swarm), stamps even if `next_sweep_at` is in the future.
  */
-export async function stampWatchlistCreatorSweep(targetSql, { username, workspaceId = null } = {}) {
+export async function stampWatchlistCreatorSweep(targetSql, { username, workspaceId = null, forceStamp = false } = {}) {
   const cleanUser = normalizePinterestUsername(username) || String(username || '').replace(/^@+/, '').trim().toLowerCase();
   if (!targetSql || typeof targetSql !== 'function' || !cleanUser) return [];
   const cleanWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : null;
@@ -178,7 +179,7 @@ export async function stampWatchlistCreatorSweep(targetSql, { username, workspac
         AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = ${cleanUser}
         AND ww.sweep_mode = 'full_sweep'
         AND ww.is_paused = FALSE
-        AND (ww.last_swept_at IS NULL OR NOW() >= ww.next_sweep_at)
+        AND (${Boolean(forceStamp)} = TRUE OR ww.last_swept_at IS NULL OR NOW() >= ww.next_sweep_at)
         AND (${cleanWid}::int IS NULL OR ww.workspace_id = ${cleanWid})
     )
     UPDATE public.workspace_watchlist ww

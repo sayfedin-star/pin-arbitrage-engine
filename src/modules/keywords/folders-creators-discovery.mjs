@@ -89,7 +89,14 @@ export async function listFolderCreatorsWithDiscovery(sql, folderId, { vaultScop
       COALESCE(cp.pins_delta_7d, 0)::int AS pins_delta_7d, COALESCE(cp.boards_delta_7d, 0)::int AS boards_delta_7d, TRUE AS is_linked, TRUE AS is_tracked, FALSE AS auto_discovered
     FROM folder_competitor_items fci JOIN competitor_profiles cp ON cp.id = fci.competitor_id
     LEFT JOIN aggregated_creators ac ON ac.clean_username = LOWER(TRIM(BOTH FROM REPLACE(COALESCE(cp.username, ''), '@', '')))
-    WHERE fci.folder_id = ${fid} AND fci.workspace_id = ${wid} AND (COALESCE(cp.monthly_reach, 0) > 0 OR COALESCE(cp.profile_views, 0) > 0) AND NOT (COALESCE(cp.monthly_reach, 0) = 1 AND COALESCE(cp.profile_views, 0) = 1);
+    WHERE fci.folder_id = ${fid} AND fci.workspace_id = ${wid}
+      AND (
+        cp.last_synced_at IS NULL
+        OR (
+          (COALESCE(cp.monthly_reach, 0) > 0 OR COALESCE(cp.profile_views, 0) > 0)
+          AND NOT (COALESCE(cp.monthly_reach, 0) = 1 AND COALESCE(cp.profile_views, 0) = 1)
+        )
+      );
   `;
 
   const existingUsernames = new Set((rows || []).map((r) => (r.username || '').toLowerCase()));

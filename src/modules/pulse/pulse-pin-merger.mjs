@@ -118,6 +118,7 @@ export function mergeAndScorePulsePins({
   let bridgePinsCount = 0;
 
   for (const p of pinMap.values()) {
+    if (p.is_repin === true) continue;
     if (p.sources.includes('pinarchive_winner')) {
       paPinsList.push(p);
     }
@@ -213,15 +214,28 @@ export function mergeAndScorePulsePins({
       ? Math.round((p.url_global_saves / p.save_count) * 100) / 100
       : 1.0;
 
-    // True Domainless Viral Pins: true ONLY when no authentic external domain [Fix 2.5 SSOT]
-    const domLower = String(p.domain || '').trim().toLowerCase();
-    const isDomainless = Boolean(
+    p.is_hydrated = typeof p.db_is_hydrated === 'boolean'
+      ? p.db_is_hydrated
+      : Boolean(p.image_url || (p.title && !isSyntheticGarbageTitle(p.title)));
+    p.is_hydrated_int = p.is_hydrated ? 1 : 0;
+
+    // True Domainless Viral Pins: true ONLY when hydrated & linkless with no authentic external domain [Fix 2.5 SSOT]
+    const domLower = String(p.clean_domain || p.domain || '').trim().toLowerCase();
+    const isPinterestHost = /(^|\.)(pinterest\.[a-z.]+|pinimg\.[a-z.]+|pin\.it)$/i.test(domLower);
+    const isLinklessPlaceholder = (
       !domLower ||
       domLower === 'uploaded by user' ||
       domLower === 'uploaded-by-user' ||
+      domLower === 'uploaded by pinner' ||
       domLower === 'organic' ||
-      domLower.includes('pinterest.') ||
-      !p.destination_url
+      isPinterestHost
+    );
+    const isDomainless = Boolean(
+      p.is_hydrated &&
+      (
+        (p.clean_domain === null && p.is_linkless === true) ||
+        (p.is_linkless !== false && isLinklessPlaceholder && !p.destination_url)
+      )
     );
     p.is_domainless_viral = isDomainless;
 
@@ -237,10 +251,13 @@ export function mergeAndScorePulsePins({
       }
     }
 
-    totalSavesVelocity += (windowParam !== '24h' ? windowSavesGain : effectiveSaves24h);
-    totalRepinsDelta += p.delta_repins_24h;
-    if (effective24hGain > 0 || p.daily_save_velocity > 0 || p.delta_repins_24h > 0 || windowSavesGain > 0) pinsGainingCount++;
-    if (isFresh14d && (effective24hGain > 0 || p.daily_save_velocity > 0 || p.delta_repins_24h > 0 || windowSavesGain > 0)) freshRocketCount++;
+    const hasGain = (effective24hGain > 0 || p.daily_save_velocity > 0 || p.delta_repins_24h > 0 || windowSavesGain > 0);
+    if (p.is_hydrated && hasGain) {
+      totalSavesVelocity += (windowParam !== '24h' ? windowSavesGain : effectiveSaves24h);
+      totalRepinsDelta += p.delta_repins_24h;
+      pinsGainingCount++;
+      if (isFresh14d) freshRocketCount++;
+    }
 
     const cleanAnnotations = p.cleanAnnotations;
 
@@ -261,10 +278,6 @@ export function mergeAndScorePulsePins({
     p.folders = folders;
     p.url_leverage_ratio = urlLeverageRatio;
     p.keyword_text = p.keywords[0]?.keyword_text || '';
-    p.is_hydrated = typeof p.db_is_hydrated === 'boolean'
-      ? p.db_is_hydrated
-      : Boolean(p.image_url || (p.title && !isSyntheticGarbageTitle(p.title)));
-    p.is_hydrated_int = p.is_hydrated ? 1 : 0;
 
     allActivePins.push(p);
   }

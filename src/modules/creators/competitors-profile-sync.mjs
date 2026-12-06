@@ -46,7 +46,7 @@ export async function trackCompetitor(
   sql,
   {
     username, display_name, is_active = undefined, auto_archive_winning = undefined,
-    tracking_mode = null, monthly_reach = null, profile_views = null,
+    tracking_mode = null, sweep_mode = null, monthly_reach = null, profile_views = null,
     is_synced = false, fetchLive = false, workspaceId = null, folderId = null
   } = {}
 ) {
@@ -78,20 +78,16 @@ export async function trackCompetitor(
     };
   }
 
-  const resolvedTrackingMode = (tracking_mode === 'pulse_only' || tracking_mode === 'full')
-    ? tracking_mode
-    : 'full';
+  const requestedMode = sweep_mode !== null && sweep_mode !== undefined ? sweep_mode : tracking_mode;
   const explicitDisplayName = (typeof display_name === 'string' && display_name.trim())
     ? decodeHtmlEntities(display_name.trim())
     : '';
   const insertDisplayName = explicitDisplayName || cleanUsername;
   const insertMetaPayload = {
-    auto_archive_winning: auto_archive_winning !== false,
-    ...(resolvedTrackingMode === 'pulse_only' ? { profile_pulse_only: true } : {})
+    auto_archive_winning: auto_archive_winning !== false
   };
   const metaPatch = {
-    ...(auto_archive_winning !== undefined ? { auto_archive_winning: Boolean(auto_archive_winning) } : {}),
-    ...(tracking_mode === 'pulse_only' ? { profile_pulse_only: true } : {})
+    ...(auto_archive_winning !== undefined ? { auto_archive_winning: Boolean(auto_archive_winning) } : {})
   };
   const boundReach = hasSyncedTelemetry ? Math.max(0, Number(evaluatedReach || 0)) : 0;
   const boundViews = hasSyncedTelemetry ? Math.max(0, Number(evaluatedViews || 0)) : 0;
@@ -110,13 +106,19 @@ export async function trackCompetitor(
       monthly_reach = CASE WHEN ${hasSyncedTelemetry} THEN EXCLUDED.monthly_reach ELSE competitor_profiles.monthly_reach END,
       profile_views = CASE WHEN ${hasSyncedTelemetry} THEN EXCLUDED.profile_views ELSE competitor_profiles.profile_views END,
       last_synced_at = COALESCE(EXCLUDED.last_synced_at, competitor_profiles.last_synced_at),
-      metadata = (CASE WHEN jsonb_typeof(competitor_profiles.metadata) = 'object' THEN competitor_profiles.metadata ELSE '{}'::jsonb END) || ${jsonbParam(sql, metaPatch)},
+      metadata = ((CASE WHEN jsonb_typeof(competitor_profiles.metadata) = 'object' THEN competitor_profiles.metadata ELSE '{}'::jsonb END) - 'profile_pulse_only') || ${jsonbParam(sql, metaPatch)},
       updated_at = NOW()
     RETURNING *;
   `;
 
   if (Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 && row?.id) {
-    await enrollCreatorWorkspaceLink(sql, { workspaceId: Number(workspaceId), folderId, username: cleanUsername, competitorId: Number(row.id) });
+    await enrollCreatorWorkspaceLink(sql, {
+      workspaceId: Number(workspaceId),
+      folderId,
+      username: cleanUsername,
+      competitorId: Number(row.id),
+      sweepMode: requestedMode
+    });
   }
   return row ? { ...sanitizeCreatorProfileWire(row, { skipDisplayNameDecode: Boolean(explicitDisplayName) }), is_active: is_active !== false } : row;
 }
@@ -139,18 +141,17 @@ export async function syncCompetitorProfile(sql, username, cookie = '', options 
     SELECT id,
            avatar_url, display_name, bio, website_url, monthly_reach, profile_views,
            total_pins, total_boards, follower_count,
-           (metadata->>'profile_pulse_only')::boolean AS profile_pulse_only,
            metadata
     FROM competitor_profiles
     WHERE LOWER(username) = ${cleanUsername}
     LIMIT 1;
   `;
 
+  // Drive pulse-only strictly from caller options / workspace watchlist sweep_mode — never from sticky shared profile metadata
   const isPulseOnly = Boolean(
-    options.pulseOnly ||
+    options.pulseOnly === true ||
     options.tracking_mode === 'pulse_only' ||
-    existingProfile?.profile_pulse_only === true ||
-    existingProfile?.metadata?.profile_pulse_only === true
+    options.sweepMode === 'metrics_only'
   );
 
   let resolvedCookie = '';
@@ -223,7 +224,7 @@ export async function syncCompetitorProfile(sql, username, cookie = '', options 
         SELECT monthly_reach, profile_views, total_pins, total_boards, recorded_date
         FROM competitor_history_snapshots
         WHERE competitor_id = ${existingProfile.id}
-          AND recorded_date < CURRENT_DATE
+          AND recorded_date < (NOW() AT TIME ZONE 'UTC')::date
         ORDER BY recorded_date DESC
         LIMIT 1
       ),
@@ -231,7 +232,7 @@ export async function syncCompetitorProfile(sql, username, cookie = '', options 
         SELECT monthly_reach, profile_views, total_pins, total_boards, recorded_date
         FROM competitor_history_snapshots
         WHERE competitor_id = ${existingProfile.id}
-          AND recorded_date <= CURRENT_DATE - INTERVAL '6 days'
+          AND recorded_date <= ((NOW() AT TIME ZONE 'UTC')::date - INTERVAL '6 days')::date
         ORDER BY recorded_date DESC
         LIMIT 1
       ),
@@ -239,7 +240,7 @@ export async function syncCompetitorProfile(sql, username, cookie = '', options 
         SELECT monthly_reach, profile_views, total_pins, total_boards, recorded_date
         FROM competitor_history_snapshots
         WHERE competitor_id = ${existingProfile.id}
-          AND recorded_date < CURRENT_DATE
+          AND recorded_date < (NOW() AT TIME ZONE 'UTC')::date
         ORDER BY recorded_date ASC
         LIMIT 1
       )
@@ -294,8 +295,6 @@ export async function syncCompetitorProfile(sql, username, cookie = '', options 
     }
   }
 
-  if (isPulseOnly) metaUpdate.profile_pulse_only = true;
-
   const [updated] = await sql`
     INSERT INTO competitor_profiles (
       username, display_name, avatar_url, bio, website_url,
@@ -341,7 +340,7 @@ export async function syncCompetitorProfile(sql, username, cookie = '', options 
       boards_delta_7d = EXCLUDED.boards_delta_7d,
       follower_count = CASE WHEN EXCLUDED.follower_count > 0 THEN EXCLUDED.follower_count ELSE competitor_profiles.follower_count END,
       activity_status = ${activityStatus},
-      metadata = (CASE WHEN jsonb_typeof(competitor_profiles.metadata) = 'object' THEN competitor_profiles.metadata ELSE '{}'::jsonb END) || ${jsonbParam(sql, metaUpdate)},
+      metadata = ((CASE WHEN jsonb_typeof(competitor_profiles.metadata) = 'object' THEN competitor_profiles.metadata ELSE '{}'::jsonb END) - 'profile_pulse_only') || ${jsonbParam(sql, metaUpdate)},
       last_synced_at = NOW(),
       updated_at = NOW()
     RETURNING
@@ -352,8 +351,7 @@ export async function syncCompetitorProfile(sql, username, cookie = '', options 
       total_pins, pins_delta_7d, delta_pins_24h,
       total_boards, boards_delta_7d, delta_boards_24h,
       activity_status,
-      last_synced_at, created_at, updated_at,
-      (metadata->>'profile_pulse_only')::boolean AS profile_pulse_only;
+      last_synced_at, created_at, updated_at;
   `;
 
   if (updated) {

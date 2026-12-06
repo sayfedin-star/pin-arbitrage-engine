@@ -1,25 +1,33 @@
 /**
  * src/modules/search/autocomplete-service.mjs
  *
- * Instant Multi-Entity Live Search Service
- * Parallel sub-15ms PostgreSQL search across:
- * 1. Keywords (tracked_keywords + active SERP count)
- * 2. Creators & Accounts (competitor_profiles: username + display_name)
- * 3. Campaign Folders (keyword_folders + keyword count)
- * 4. Domains (domain_intelligence_rollup: pin-backed real domains)
+ * Instant Multi-Entity Live Search Service (`Cmd+K`)
+ * Parallel workspace-scoped PostgreSQL search across:
+ * 1. Keywords (`tracked_keywords` + `workspace_keywords` + real `search_volume`)
+ * 2. Creators & Accounts (`competitor_profiles`: username + display_name, excluding dead 0/0 & 1/1 accounts)
+ * 3. Campaign Folders (`keyword_folders` + keyword count)
+ * 4. Domains (`domain_intelligence_rollup` + live SERP / Newborn / full_sweep Creator parity with `/api/domains`)
+ * 5. Pins (workspace-scoped server-side `pin_id`, `title`, and `clean_domain` search)
  */
 
 import { escapeSqlWildcards } from '../../utils.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { RESERVED_KEYWORD_SLUGS } from '../../http/security-and-response.mjs';
+import {
+  queryAutocompleteKeywords,
+  queryAutocompleteCreators,
+  queryAutocompleteFolders,
+  queryAutocompleteDomains,
+  queryAutocompletePins
+} from './autocomplete-queries.mjs';
 
 export const AUTOCOMPLETE_MIN_CHARS = 2;
 export const AUTOCOMPLETE_MAX_QUERY_LEN = 80;
 export const AUTOCOMPLETE_DEFAULT_LIMIT = 5;
 export const AUTOCOMPLETE_MAX_LIMIT = 10;
 
-const VALID_ENTITY_TYPES = new Set(['keywords', 'creators', 'folders', 'domains']);
+const VALID_ENTITY_TYPES = new Set(['keywords', 'creators', 'folders', 'domains', 'pins']);
 
 /**
  * Normalize and sanitize incoming search query into prefix & substring LIKE patterns.
@@ -57,24 +65,25 @@ export function normalizeAutocompleteQuery(rawQuery) {
 }
 
 /**
- * Resolve canonical URL for a tracked keyword row.
+ * Resolve canonical URL for a tracked keyword row (matching `src/routes/pages.mjs`).
  */
 export function resolveKeywordUrl(row) {
   const canonical = row?.canonical_keyword ? String(row.canonical_keyword).trim() : '';
   const slug = canonical || String(row?.keyword || '').trim().toLowerCase().replace(/\s+/g, '-');
-  return slug ? `/keywords/${encodeURIComponent(slug)}` : '/keywords';
+  if (!slug) return '/keywords';
+  if (RESERVED_KEYWORD_SLUGS.has(slug.toLowerCase())) {
+    return `/keywords?q=${encodeURIComponent(slug)}`;
+  }
+  return `/keywords/${encodeURIComponent(slug)}`;
 }
 
 /**
- * Resolve canonical URL for a creator username, protecting against reserved system slugs.
+ * Resolve canonical URL for a creator username (matching `src/routes/pages.mjs` `/creators/:username`).
  */
 export function resolveCreatorUrl(username) {
   const clean = String(username || '').replace(/^@+/, '').trim();
   if (!clean) return '/creators';
-  if (RESERVED_KEYWORD_SLUGS.has(clean.toLowerCase())) {
-    return `/creators/@${encodeURIComponent(clean)}`;
-  }
-  return `/${encodeURIComponent(clean)}`;
+  return `/creators/@${encodeURIComponent(clean)}`;
 }
 
 /**
@@ -94,7 +103,7 @@ export function parseRequestedTypes(rawTypes) {
 }
 
 /**
- * Execute parallel multi-entity PostgreSQL search across Keywords, Creators, Folders, and Domains.
+ * Execute parallel multi-entity PostgreSQL search across Keywords, Creators, Folders, Domains, and Pins.
  */
 export async function searchMultiEntityAutocomplete(sql, {
   query = '',
@@ -117,8 +126,8 @@ export async function searchMultiEntityAutocomplete(sql, {
       query: norm.raw,
       min_chars_required: AUTOCOMPLETE_MIN_CHARS,
       took_ms: 0,
-      counts: { keywords: 0, creators: 0, folders: 0, domains: 0, total: 0 },
-      entities: { keywords: [], creators: [], folders: [], domains: [] },
+      counts: { keywords: 0, creators: 0, folders: 0, domains: 0, pins: 0, total: 0 },
+      entities: { keywords: [], creators: [], folders: [], domains: [], pins: [] },
       results: []
     };
   }
@@ -127,168 +136,14 @@ export async function searchMultiEntityAutocomplete(sql, {
   const runCreators = activeTypes.has('creators') && norm.creatorLower.length >= AUTOCOMPLETE_MIN_CHARS;
   const runFolders = activeTypes.has('folders') && !norm.raw.startsWith('@');
   const runDomains = activeTypes.has('domains') && !norm.raw.startsWith('@');
+  const runPins = activeTypes.has('pins') && !norm.raw.startsWith('@');
 
-  const queryFolders = async () => {
-    return await sql`
-      SELECT
-        kf.id,
-        kf.name,
-        kf.description,
-        kf.color,
-        kf.icon,
-        (
-          SELECT COUNT(*)::int
-          FROM keyword_folder_items kfi
-          WHERE kfi.folder_id = kf.id AND kfi.workspace_id = kf.workspace_id
-        ) AS keyword_count
-      FROM keyword_folders kf
-      WHERE kf.project_id = ${projectId}
-        AND kf.workspace_id = ${wid}
-        AND LOWER(kf.name) LIKE ${norm.matchPattern} ESCAPE '\\'
-      ORDER BY
-        CASE WHEN LOWER(kf.name) LIKE ${norm.prefixPattern} ESCAPE '\\' THEN 0 ELSE 1 END,
-        kf.updated_at DESC NULLS LAST,
-        kf.name ASC
-      LIMIT ${lim};
-    `;
-  };
-
-  const [kwRows, cpRows, kfRows, domRows] = await Promise.all([
-    runKeywords
-      ? sql`
-          SELECT
-            tk.id,
-            tk.keyword,
-            tk.canonical_keyword,
-            tk.category,
-            COALESCE(
-              (SELECT BOOL_OR(kfi_a.is_active) FROM keyword_folder_items kfi_a WHERE kfi_a.workspace_id = ${wid} AND kfi_a.keyword_id = tk.id),
-              wk.is_active,
-              TRUE
-            ) AS is_active,
-            COALESCE(
-              (SELECT MAX(COALESCE(kfi_t.serp_top_n, kf_t.serp_top_n))
-               FROM keyword_folder_items kfi_t
-               JOIN keyword_folders kf_t ON kf_t.id = kfi_t.folder_id
-               WHERE kfi_t.workspace_id = ${wid} AND kf_t.workspace_id = ${wid} AND kfi_t.keyword_id = tk.id),
-              (SELECT ws.default_serp_top_n FROM workspace_settings ws WHERE ws.workspace_id = ${wid} LIMIT 1),
-              25
-            )::int AS target_pin_count,
-            (
-              SELECT COUNT(*)::int
-              FROM keyword_serp_positions ksp
-              WHERE ksp.workspace_id = ${wid}
-                AND ksp.keyword_id = tk.id
-                AND ksp.is_displaced = FALSE
-                AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1)
-                AND NOT EXISTS (
-                  SELECT 1 FROM keyword_ignored_pins kip
-                  WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
-                )
-            ) AS active_pin_count
-          FROM tracked_keywords tk
-          LEFT JOIN workspace_keywords wk
-            ON wk.workspace_id = ${wid} AND wk.keyword_id = tk.id
-          WHERE LOWER(tk.keyword) LIKE ${norm.matchPattern} ESCAPE '\\'
-            AND (
-              wk.keyword_id IS NOT NULL
-              OR EXISTS (
-                SELECT 1
-                FROM keyword_folder_items kfi
-                JOIN keyword_folders kf ON kf.id = kfi.folder_id
-                WHERE kfi.keyword_id = tk.id AND kf.workspace_id = ${wid}
-              )
-            )
-          ORDER BY
-            CASE WHEN LOWER(tk.keyword) LIKE ${norm.prefixPattern} ESCAPE '\\' THEN 0 ELSE 1 END,
-            COALESCE(
-              (SELECT BOOL_OR(kfi_a.is_active) FROM keyword_folder_items kfi_a WHERE kfi_a.workspace_id = ${wid} AND kfi_a.keyword_id = tk.id),
-              wk.is_active,
-              TRUE
-            ) DESC,
-            tk.keyword ASC
-          LIMIT ${lim};
-        `
-      : Promise.resolve([]),
-
-    runCreators
-      ? sql`
-          SELECT
-            cp.id,
-            cp.username,
-            cp.display_name,
-            cp.avatar_url,
-            cp.monthly_reach,
-            cp.follower_count,
-            cp.total_pins
-          FROM competitor_profiles cp
-          WHERE (
-              LOWER(cp.username) LIKE ${norm.creatorMatchPattern} ESCAPE '\\'
-              OR LOWER(COALESCE(cp.display_name, '')) LIKE ${norm.creatorMatchPattern} ESCAPE '\\'
-            )
-            AND (
-              EXISTS (
-                SELECT 1
-                FROM folder_competitor_items fci
-                JOIN keyword_folders kf ON kf.id = fci.folder_id
-                WHERE fci.competitor_id = cp.id AND kf.workspace_id = ${wid}
-              )
-              OR EXISTS (
-                SELECT 1
-                FROM workspace_watchlist ww
-                WHERE ww.workspace_id = ${wid}
-                  AND ww.entity_type = 'creator'
-                  AND LOWER(ww.entity_key) = LOWER(cp.username)
-              )
-              OR EXISTS (
-                SELECT 1
-                FROM workspace_creator_tracked_pins wctp
-                WHERE wctp.workspace_id = ${wid}
-                  AND wctp.competitor_id = cp.id
-              )
-            )
-          ORDER BY
-            CASE
-              WHEN LOWER(cp.username) = ${norm.creatorLower} THEN 0
-              WHEN LOWER(cp.username) LIKE ${norm.creatorPrefixPattern} ESCAPE '\\' THEN 1
-              WHEN LOWER(COALESCE(cp.display_name, '')) LIKE ${norm.creatorPrefixPattern} ESCAPE '\\' THEN 2
-              ELSE 3
-            END,
-            cp.monthly_reach DESC NULLS LAST,
-            cp.follower_count DESC NULLS LAST,
-            cp.username ASC
-          LIMIT ${lim};
-        `
-      : Promise.resolve([]),
-
-    runFolders
-      ? queryFolders()
-      : Promise.resolve([]),
-
-    runDomains
-      ? sql`
-          SELECT
-            r.domain,
-            r.total_pins,
-            r.active_serp_pins,
-            r.total_saves,
-            r.avg_velocity,
-            df.ad_network,
-            df.age_years
-          FROM domain_intelligence_rollup r
-          LEFT JOIN domain_facts df ON df.domain = r.domain
-          WHERE r.workspace_id = ${wid}
-            AND r.total_pins > 0
-            AND LOWER(r.domain) <> 'uploaded by user'
-            AND LOWER(r.domain) LIKE ${norm.matchPattern} ESCAPE '\\'
-          ORDER BY
-            CASE WHEN LOWER(r.domain) LIKE ${norm.prefixPattern} ESCAPE '\\' THEN 0 ELSE 1 END,
-            r.total_saves DESC NULLS LAST,
-            r.total_pins DESC,
-            r.domain ASC
-          LIMIT ${lim};
-        `
-      : Promise.resolve([])
+  const [kwRows, cpRows, kfRows, domRows, pinRows] = await Promise.all([
+    runKeywords ? queryAutocompleteKeywords(sql, { wid, norm, lim }) : Promise.resolve([]),
+    runCreators ? queryAutocompleteCreators(sql, { wid, norm, lim }) : Promise.resolve([]),
+    runFolders ? queryAutocompleteFolders(sql, { wid, projectId, norm, lim }) : Promise.resolve([]),
+    runDomains ? queryAutocompleteDomains(sql, { wid, norm, lim }) : Promise.resolve([]),
+    runPins ? queryAutocompletePins(sql, { wid, norm, lim }) : Promise.resolve([])
   ]);
 
   const keywords = (kwRows || []).map((r) => {
@@ -296,6 +151,8 @@ export async function searchMultiEntityAutocomplete(sql, {
     const decodedCanonical = r.canonical_keyword ? decodeHtmlEntities(r.canonical_keyword) : '';
     const url = resolveKeywordUrl({ ...r, keyword: decodedKeyword, canonical_keyword: decodedCanonical || r.canonical_keyword });
     const activePins = Number(r.active_pin_count || 0);
+    const parsedVol = r.search_volume != null && String(r.search_volume).trim() !== '' ? Number(r.search_volume) : null;
+    const searchVolume = (parsedVol !== null && Number.isFinite(parsedVol)) ? parsedVol : null;
     return {
       type: 'keyword',
       id: Number(r.id),
@@ -306,6 +163,7 @@ export async function searchMultiEntityAutocomplete(sql, {
       is_active: r.is_active !== false,
       active_pin_count: activePins,
       target_pin_count: Number(r.target_pin_count || 0),
+      search_volume: searchVolume,
       url
     };
   });
@@ -345,20 +203,40 @@ export async function searchMultiEntityAutocomplete(sql, {
     url: `/domains/${encodeURIComponent(String(r.domain))}`
   }));
 
-  // Preserve backward compatibility for legacy /api/keywords/autocomplete consumers
+  const pins = (pinRows || []).map((r) => {
+    const pinId = String(r.pin_id);
+    const decodedTitle = decodeHtmlEntities(r.title || '').trim();
+    const cleanDom = r.clean_domain != null && String(r.clean_domain).trim()
+      ? String(r.clean_domain).trim().toLowerCase()
+      : (r.is_linkless === true && r.is_hydrated === true ? 'uploaded by user' : '');
+    return {
+      type: 'pin',
+      pin_id: pinId,
+      title: decodedTitle || `Pin #${pinId}`,
+      domain: cleanDom,
+      image_url: sanitizeHttpUrl(String(r.image_url || ''), { allowRelative: false }) || '',
+      creator_username: r.creator_username || '',
+      save_count: Number(r.save_count || 0),
+      daily_save_velocity: Number(r.daily_save_velocity || 0),
+      url: `/pin/${encodeURIComponent(pinId)}`
+    };
+  });
+
+  // Preserve backward compatibility for legacy consumers while mapping real search_volume (never target_pin_count)
   const results = keywords.map((k) => ({
     id: k.id,
     keyword: k.keyword,
     slug: k.slug,
     url: k.url,
-    search_volume: k.target_pin_count,
+    search_volume: k.search_volume,
+    target_pin_count: k.target_pin_count,
     pin_count: k.active_pin_count,
     active_pin_count: k.active_pin_count,
     is_active: k.is_active,
     category: k.category
   }));
 
-  const total = keywords.length + creators.length + folders.length + domains.length;
+  const total = keywords.length + creators.length + folders.length + domains.length + pins.length;
 
   return {
     success: true,
@@ -370,13 +248,15 @@ export async function searchMultiEntityAutocomplete(sql, {
       creators: creators.length,
       folders: folders.length,
       domains: domains.length,
+      pins: pins.length,
       total
     },
     entities: {
       keywords,
       creators,
       folders,
-      domains
+      domains,
+      pins
     },
     results
   };

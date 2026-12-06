@@ -153,7 +153,7 @@ export async function queryModeAGlobalSerpPins(phase1bSqlA, {
           OR LEAST(COALESCE(ksp.last_known_rank, 999), COALESCE(ksp.last_known_guest_rank, 999)) <= 50
           OR COALESCE(ump.daily_save_velocity, 0) >= 5
           OR ksp.updated_at >= NOW() - INTERVAL '3 days'
-          OR MOD(EXTRACT(DOY FROM CURRENT_DATE)::int + ksp.keyword_id, 5) = 0
+          OR MOD(EXTRACT(DOY FROM (NOW() AT TIME ZONE 'UTC')::date)::int + ksp.keyword_id, 5) = 0
         )
         AND NOT EXISTS (
           SELECT 1 FROM keyword_ignored_pins kip

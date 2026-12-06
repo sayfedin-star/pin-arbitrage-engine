@@ -3,8 +3,9 @@
  *
  * Workspace domain allowlist resolution (`workspace_watchlist`, `folder_pinned_domains`,
  * `campaign_tracked_pins`, `keyword_serp_positions`, `workspace_newborn_pins`,
- * `workspace_creator_tracked_pins`, `competitor_board_pins`), scope validators,
- * overview KPI recomputation, and cache invalidation helpers for `src/routes/domains.mjs`.
+ * `workspace_creator_tracked_pins`, active full_sweep `competitor_board_pins`, and
+ * hydrated linkless `uploaded by user`), scope validators, overview KPI recomputation,
+ * and cache invalidation helpers for `src/routes/domains.mjs`.
  */
 
 import { assertFolderInWorkspace } from '../modules/workspaces/context.mjs';
@@ -17,7 +18,11 @@ export function isOrganicVaultName(rawValue) {
 }
 
 export function normalizeDomainKey(rawValue) {
-  return String(rawValue || '').trim().toLowerCase().replace(/^www\./, '');
+  const clean = String(rawValue || '').trim().toLowerCase();
+  if (clean === 'uploaded by user' || clean === 'uploaded-by-user' || clean === 'organic') {
+    return 'uploaded by user';
+  }
+  return clean.replace(/^www\./, '');
 }
 
 export function getErrorStatus(err, fallback = 500) {
@@ -53,6 +58,13 @@ export async function validateKeywordScope(sql, rawKeywordId, numericWid) {
   return kid;
 }
 
+/**
+ * Resolves the exact set of normalized domains owned by `numericWid` across all V6 surfaces:
+ * - Excludes third-party repins (`COALESCE(ump.is_repin, FALSE) = FALSE`)
+ * - Gates `competitor_board_pins` strictly by active, unpaused `full_sweep` watchlist enrollment
+ * - Excludes discarded newborn pins (`stage <> 'discarded'`)
+ * - Includes `'uploaded by user'` iff the workspace owns >= 1 hydrated linkless non-repin pin
+ */
 export async function queryAllowedDomainSet(sql, numericWid) {
   const runSafe = async (label, promise) => {
     try {
@@ -65,6 +77,7 @@ export async function queryAllowedDomainSet(sql, numericWid) {
 
   const [
     watchRows,
+    watchPinRows,
     pinnedRows,
     trackedRows,
     serpRows,
@@ -79,6 +92,19 @@ export async function queryAllowedDomainSet(sql, numericWid) {
         AND entity_type = 'domain'
         AND entity_key IS NOT NULL;
     `),
+    runSafe('workspace_watchlist_pins', sql`
+      SELECT DISTINCT
+        CASE
+          WHEN ump.clean_domain IS NOT NULL AND ump.clean_domain <> '' THEN LOWER(TRIM(ump.clean_domain))
+          WHEN ump.clean_domain IS NULL AND COALESCE(ump.is_linkless, FALSE) = TRUE AND COALESCE(ump.is_hydrated, FALSE) = TRUE THEN 'uploaded by user'
+          ELSE NULL
+        END AS dom
+      FROM workspace_watchlist ww
+      JOIN universal_master_pins ump ON ump.pin_id = ww.entity_key
+      WHERE ww.workspace_id = ${numericWid}
+        AND ww.entity_type = 'pin'
+        AND COALESCE(ump.is_repin, FALSE) = FALSE;
+    `),
     runSafe('folder_pinned_domains', sql`
       SELECT DISTINCT LOWER(TRIM(fpd.domain)) AS dom
       FROM folder_pinned_domains fpd
@@ -87,19 +113,29 @@ export async function queryAllowedDomainSet(sql, numericWid) {
         AND fpd.domain IS NOT NULL;
     `),
     runSafe('campaign_tracked_pins', sql`
-      SELECT DISTINCT LOWER(TRIM(COALESCE(ump.clean_domain, ''))) AS dom
+      SELECT DISTINCT
+        CASE
+          WHEN ump.clean_domain IS NOT NULL AND ump.clean_domain <> '' THEN LOWER(TRIM(ump.clean_domain))
+          WHEN ump.clean_domain IS NULL AND COALESCE(ump.is_linkless, FALSE) = TRUE AND COALESCE(ump.is_hydrated, FALSE) = TRUE THEN 'uploaded by user'
+          ELSE NULL
+        END AS dom
       FROM campaign_tracked_pins ctp
       JOIN universal_master_pins ump ON ump.pin_id = ctp.pin_id
       WHERE ctp.workspace_id = ${numericWid}
         AND ctp.is_active = TRUE
-        AND ump.clean_domain IS NOT NULL
-        AND ump.clean_domain <> '';
+        AND COALESCE(ump.is_repin, FALSE) = FALSE;
     `),
     runSafe('keyword_serp_positions', sql`
-      SELECT DISTINCT LOWER(TRIM(COALESCE(ump.clean_domain, ''))) AS dom
+      SELECT DISTINCT
+        CASE
+          WHEN ump.clean_domain IS NOT NULL AND ump.clean_domain <> '' THEN LOWER(TRIM(ump.clean_domain))
+          WHEN ump.clean_domain IS NULL AND COALESCE(ump.is_linkless, FALSE) = TRUE AND COALESCE(ump.is_hydrated, FALSE) = TRUE THEN 'uploaded by user'
+          ELSE NULL
+        END AS dom
       FROM keyword_serp_positions ksp
       JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
       WHERE ksp.workspace_id = ${numericWid}
+        AND COALESCE(ump.is_repin, FALSE) = FALSE
         AND (
           EXISTS (
             SELECT 1 FROM keyword_folder_items kfi
@@ -114,41 +150,55 @@ export async function queryAllowedDomainSet(sql, numericWid) {
         AND NOT EXISTS (
           SELECT 1 FROM keyword_ignored_pins kip
           WHERE kip.workspace_id = ${numericWid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
-        )
-        AND ump.clean_domain IS NOT NULL
-        AND ump.clean_domain <> '';
+        );
     `),
     runSafe('workspace_newborn_pins', sql`
-      SELECT DISTINCT LOWER(TRIM(COALESCE(ump.clean_domain, ''))) AS dom
+      SELECT DISTINCT
+        CASE
+          WHEN ump.clean_domain IS NOT NULL AND ump.clean_domain <> '' THEN LOWER(TRIM(ump.clean_domain))
+          WHEN ump.clean_domain IS NULL AND COALESCE(ump.is_linkless, FALSE) = TRUE AND COALESCE(ump.is_hydrated, FALSE) = TRUE THEN 'uploaded by user'
+          ELSE NULL
+        END AS dom
       FROM workspace_newborn_pins wnp
       JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
       WHERE wnp.workspace_id = ${numericWid}
-        AND ump.clean_domain IS NOT NULL
-        AND ump.clean_domain <> '';
+        AND wnp.stage <> 'discarded'
+        AND COALESCE(ump.is_repin, FALSE) = FALSE;
     `),
     runSafe('workspace_creator_tracked_pins', sql`
-      SELECT DISTINCT LOWER(TRIM(COALESCE(ump.clean_domain, ''))) AS dom
+      SELECT DISTINCT
+        CASE
+          WHEN ump.clean_domain IS NOT NULL AND ump.clean_domain <> '' THEN LOWER(TRIM(ump.clean_domain))
+          WHEN ump.clean_domain IS NULL AND COALESCE(ump.is_linkless, FALSE) = TRUE AND COALESCE(ump.is_hydrated, FALSE) = TRUE THEN 'uploaded by user'
+          ELSE NULL
+        END AS dom
       FROM workspace_creator_tracked_pins wctp
       JOIN universal_master_pins ump ON ump.pin_id = wctp.pin_id
       WHERE wctp.workspace_id = ${numericWid}
         AND wctp.is_active = TRUE
-        AND ump.clean_domain IS NOT NULL
-        AND ump.clean_domain <> '';
+        AND COALESCE(ump.is_repin, FALSE) = FALSE;
     `),
     runSafe('competitor_board_pins', sql`
-      SELECT DISTINCT LOWER(TRIM(COALESCE(ump.clean_domain, ''))) AS dom
-      FROM keyword_folders kf
-      JOIN folder_competitor_items fci ON fci.folder_id = kf.id
-      JOIN competitor_board_pins cbp ON cbp.competitor_id = fci.competitor_id
+      SELECT DISTINCT
+        CASE
+          WHEN ump.clean_domain IS NOT NULL AND ump.clean_domain <> '' THEN LOWER(TRIM(ump.clean_domain))
+          WHEN ump.clean_domain IS NULL AND COALESCE(ump.is_linkless, FALSE) = TRUE AND COALESCE(ump.is_hydrated, FALSE) = TRUE THEN 'uploaded by user'
+          ELSE NULL
+        END AS dom
+      FROM workspace_watchlist ww_fs
+      JOIN competitor_profiles cp ON LOWER(cp.username) = LOWER(ww_fs.entity_key)
+      JOIN competitor_board_pins cbp ON cbp.competitor_id = cp.id
       JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
-      WHERE kf.workspace_id = ${numericWid}
-        AND ump.clean_domain IS NOT NULL
-        AND ump.clean_domain <> '';
+      WHERE ww_fs.workspace_id = ${numericWid}
+        AND ww_fs.entity_type = 'creator'
+        AND ww_fs.sweep_mode = 'full_sweep'
+        AND ww_fs.is_paused = FALSE
+        AND COALESCE(ump.is_repin, FALSE) = FALSE;
     `)
   ]);
 
   const allowed = new Set();
-  for (const list of [watchRows, pinnedRows, trackedRows, serpRows, newbornRows, creatorTrackedRows, creatorRows]) {
+  for (const list of [watchRows, watchPinRows, pinnedRows, trackedRows, serpRows, newbornRows, creatorTrackedRows, creatorRows]) {
     for (const r of (list || [])) {
       const d = normalizeDomainKey(r?.dom);
       if (d) allowed.add(d);
@@ -185,48 +235,9 @@ export async function queryPinnedDomainSet(sql, numericWid, validatedFolderId) {
   }
 }
 
-export function recomputeOverviewFromDomains(domains) {
-  const list = Array.isArray(domains) ? domains : [];
-  if (list.length === 0) {
-    return { total_domains: 0, top5_monopoly_pct: 0, baby_giants_count: 0, multi_account_count: 0, avg_pins_per_url: 1.0 };
-  }
-
-  const globalTop10Raw = list.reduce((acc, d) => acc + Number(d?.top10_pins || 0), 0);
-  let top5MonopolyPct = 0;
-  if (globalTop10Raw > 0) {
-    const sortedByVis = [...list].sort(
-      (a, b) =>
-        (Number(b?.visibility_score || 0) - Number(a?.visibility_score || 0)) ||
-        (Number(b?.total_saves || 0) - Number(a?.total_saves || 0))
-    );
-    const top5Share = sortedByVis.slice(0, 5).reduce((acc, d) => acc + Number(d?.top10_pins || 0), 0);
-    top5MonopolyPct = Number(Math.min(100, Math.max(0, (top5Share / globalTop10Raw) * 100)).toFixed(1));
-  }
-
-  let babyGiants = 0;
-  let multiAccount = 0;
-  let sumMultiplier = 0;
-  for (const d of list) {
-    const ageYears = d?.age_years != null ? Number(d.age_years) : null;
-    if (ageYears !== null && Number.isFinite(ageYears) && ageYears <= 2.0 && (Number(d?.top10_pins || 0) >= 1 || Number(d?.total_saves || 0) >= 1000)) {
-      babyGiants++;
-    }
-    if (Number(d?.accounts_count || 0) >= 2) multiAccount++;
-    sumMultiplier += Number(d?.pins_per_url || 1.0);
-  }
-
-  return {
-    total_domains: list.length,
-    top5_monopoly_pct: top5MonopolyPct,
-    baby_giants_count: babyGiants,
-    multi_account_count: multiAccount,
-    avg_pins_per_url: Number((sumMultiplier / list.length).toFixed(2))
-  };
-}
-
 export function buildEmptyDomainsResponse({ page, limit, workspaceId, workspaceScoped, pinnedScoped = false }) {
   return {
-    overview: { total_domains: 0, top5_monopoly_pct: 0, baby_giants_count: 0, multi_account_count: 0, avg_pins_per_url: 1.0 },
+    overview: { total_domains: 0, top5_monopoly_pct: 0, baby_giants_count: 0, multi_account_count: 0, avg_pins_per_url: 0 },
     domains: [],
     missing_age_domains: [],
     missing_ad_domains: [],
@@ -238,20 +249,6 @@ export function buildEmptyDomainsResponse({ page, limit, workspaceId, workspaceS
     workspace_id: workspaceId,
     workspace_scoped: Boolean(workspaceScoped),
     pinned_scoped: Boolean(pinnedScoped)
-  };
-}
-
-export function extractMissingEnrichmentDomains(domains) {
-  const list = Array.isArray(domains) ? domains : [];
-  return {
-    missing_age_domains: list
-      .filter((r) => (!r?.age_status || r.age_status === 'unchecked') && r?.domain && !isOrganicVaultName(r.domain))
-      .map((r) => r.domain)
-      .slice(0, 8),
-    missing_ad_domains: list
-      .filter((r) => (!r?.ad_network || r.ad_network === 'unchecked') && r?.domain && !isOrganicVaultName(r.domain))
-      .map((r) => r.domain)
-      .slice(0, 10)
   };
 }
 

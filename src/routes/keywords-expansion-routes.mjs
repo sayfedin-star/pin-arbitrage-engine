@@ -185,8 +185,8 @@ export async function keywordsExpansionRoutesPlugin(app) {
         success: true,
         source: 'empty_fallback',
         query: norm.raw,
-        counts: { keywords: 0, creators: 0, folders: 0, domains: 0, total: 0 },
-        entities: { keywords: [], creators: [], folders: [], domains: [] },
+        counts: { keywords: 0, creators: 0, folders: 0, domains: 0, pins: 0, total: 0 },
+        entities: { keywords: [], creators: [], folders: [], domains: [], pins: [] },
         results: [],
         degraded: true
       }, 200, 0);
