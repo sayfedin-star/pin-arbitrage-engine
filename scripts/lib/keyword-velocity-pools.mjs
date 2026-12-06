@@ -30,6 +30,8 @@ export async function fetchCampaignTrackedPinsForWorker(targetSql, { workerIndex
         NULL::int AS keyword_id,
         NULL::int AS rank_position,
         NULL::int AS last_known_rank,
+        NULL::int AS guest_rank_position,
+        NULL::int AS last_known_guest_rank,
         ump.creator_username,
         ump.board_name,
         ump.description,
@@ -103,6 +105,8 @@ export async function fetchWatchlistPinsForWorker(targetSql, { workerIndex = 0, 
         NULL::int AS keyword_id,
         NULL::int AS rank_position,
         NULL::int AS last_known_rank,
+        NULL::int AS guest_rank_position,
+        NULL::int AS last_known_guest_rank,
         ump.creator_username,
         ump.board_name,
         ump.description,
@@ -184,6 +188,8 @@ export async function fetchNewbornInboxPinsForWorker(targetSql, workerIndexOrOpt
         NULL::int AS keyword_id,
         NULL::int AS rank_position,
         NULL::int AS last_known_rank,
+        NULL::int AS guest_rank_position,
+        NULL::int AS last_known_guest_rank,
         ump.creator_username,
         ump.board_name,
         ump.description,
@@ -226,7 +232,7 @@ export async function fetchNewbornInboxPinsForWorker(targetSql, workerIndexOrOpt
         '[]'::jsonb AS folder_positions
       FROM workspace_newborn_pins wnp
       JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
-      LEFT JOIN keyword_folders kf ON kf.id = wnp.folder_id
+      LEFT JOIN keyword_folders kf ON kf.id = wnp.folder_id AND kf.workspace_id = wnp.workspace_id
       WHERE wnp.stage IN ('discovered', 'watchlist', 'promoted')
         AND (wnp.folder_id IS NULL OR ${activeVelocityCampaignFilterSql(targetSql, 'kf')})
         AND ${shardModSql(targetSql, 'wnp.pin_id', wIdx, wTotal)}

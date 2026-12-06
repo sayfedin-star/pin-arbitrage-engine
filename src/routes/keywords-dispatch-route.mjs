@@ -167,20 +167,24 @@ export function registerKeywordsDispatchWorkflowRoute(app) {
     const maxCatalogInspectInput = primStr(body.max_catalog_inspect).trim() || '0';
     const enableSerpHarvestInput = resolvedSerpEnabled ? 'true' : 'false';
 
+    const inputs = {
+      target_keyword: targetKw,
+      folder_id: folderIdInput,
+      workspace_id: String(numericWid),
+      crawl_scope: crawlScopeInput,
+      max_pins: maxPinsInput,
+      max_serp_pins: maxSerpPinsInput,
+      max_catalog_inspect: maxCatalogInspectInput,
+      enable_serp_harvest: enableSerpHarvestInput
+    };
+    if (body.force_refresh !== undefined) inputs.force_refresh = String(Boolean(body.force_refresh));
+    if (body.force_deep_refresh !== undefined) inputs.force_deep_refresh = String(Boolean(body.force_deep_refresh));
+
     const dRes = await dispatchGitHubWorkflow(env, {
       workflowFile: 'keyword-intelligence-velocity.yml',
       allowPat: true,
       timeoutMs: 8000,
-      inputs: {
-        target_keyword: targetKw,
-        folder_id: folderIdInput,
-        workspace_id: String(numericWid),
-        crawl_scope: crawlScopeInput,
-        max_pins: maxPinsInput,
-        max_serp_pins: maxSerpPinsInput,
-        max_catalog_inspect: maxCatalogInspectInput,
-        enable_serp_harvest: enableSerpHarvestInput
-      }
+      inputs
     });
     if (!dRes.ok) {
       return jsonResponse({ success: false, error: dRes.missingToken ? 'GITHUB_TOKEN_MISSING' : dRes.error, message: dRes.error }, dRes.missingToken ? 503 : (dRes.status || 502));

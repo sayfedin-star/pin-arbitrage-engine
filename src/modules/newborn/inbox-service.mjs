@@ -30,6 +30,10 @@ import {
   sanitizeNewbornWireMetadata,
   sanitizePromotedDestinationsWire
 } from './surface-normalizers-helpers.mjs';
+import {
+  parseFiniteOrNull,
+  normalizeLinkFilter
+} from './queries-candidates-helpers.mjs';
 
 const VALID_STAGES = new Set(['discovered', 'watchlist', 'promoted', 'discarded']);
 
@@ -44,26 +48,22 @@ function parsePositiveIntOrThrow(val, label = 'folderId') {
   return n;
 }
 
-function parseFiniteOrNull(val) {
-  if (val === null || val === undefined || val === '' || (typeof val !== 'number' && typeof val !== 'string')) return null;
-  const n = Number(val);
-  return Number.isFinite(n) ? n : null;
-}
-
 function normalizeInboxFilters(raw = {}, defaultStage = 'discovered') {
   const rawStage = toSafePrimitiveString(raw.stage ?? defaultStage ?? 'discovered').trim().toLowerCase();
   const stage = rawStage === 'all' ? 'all' : (VALID_STAGES.has(rawStage) ? rawStage : defaultStage);
   const minSaves = parseFiniteOrNull(raw.minSaves ?? raw.min_saves);
   const minRepins = parseFiniteOrNull(raw.minRepins ?? raw.min_repins);
   const maxAgeDays = parseFiniteOrNull(raw.maxAgeDays ?? raw.max_age_days);
-  const linklessOnly = raw.linklessOnly === true || raw.linklessOnly === 'true' || raw.linkless_only === true || raw.linkless_only === 'true';
+  const linkFilter = normalizeLinkFilter(raw.linkFilter ?? raw.link_filter, raw.linklessOnly ?? raw.linkless_only);
+  const rawSurface = toSafePrimitiveString(raw.surface).trim().toLowerCase();
+  const surface = rawSurface && rawSurface !== 'all' ? rawSurface : null;
   const rawQ = toSafePrimitiveString(raw.q ?? raw.search).trim().toLowerCase();
   const searchPattern = rawQ ? `%${escapeSqlWildcards(rawQ)}%` : null;
-  return { stage, minSaves, minRepins, maxAgeDays, linklessOnly, searchPattern };
+  return { stage, minSaves, minRepins, maxAgeDays, linkFilter, surface, searchPattern };
 }
 
 function buildInboxWhereSql(sql, wid, fid, filters, { excludeDiscardedWhenAll = false } = {}) {
-  const { stage, minSaves, minRepins, maxAgeDays, linklessOnly, searchPattern } = filters;
+  const { stage, minSaves, minRepins, maxAgeDays, linkFilter, surface, searchPattern } = filters;
   const stageFilter = stage === 'all' ? null : stage;
   return sql`
     wnp.workspace_id = ${wid}
@@ -73,7 +73,12 @@ function buildInboxWhereSql(sql, wid, fid, filters, { excludeDiscardedWhenAll = 
     AND (${minSaves}::double precision IS NULL OR ump.save_count >= ${minSaves})
     AND (${minRepins}::double precision IS NULL OR ump.repin_count >= ${minRepins})
     AND (${maxAgeDays}::double precision IS NULL OR (ump.created_at_pinterest IS NOT NULL AND EXTRACT(EPOCH FROM (NOW() - ump.created_at_pinterest)) / 86400.0 <= ${maxAgeDays}))
-    AND (${linklessOnly}::boolean = FALSE OR ump.is_linkless = TRUE)
+    AND (
+      ${linkFilter}::text = 'all'
+      OR (${linkFilter}::text = 'linkless' AND ump.is_linkless = TRUE)
+      OR (${linkFilter}::text = 'linked' AND ump.is_linkless = FALSE)
+    )
+    AND (${surface}::text IS NULL OR wnp.first_surface = ${surface} OR wnp.discovered_surfaces ? ${surface || ''})
     AND (
       ${searchPattern}::text IS NULL
       OR LOWER(COALESCE(ump.title, '')) LIKE ${searchPattern} ESCAPE '\\'
@@ -147,7 +152,7 @@ export async function listFolderNewbornInbox(sql, options = {}) {
   const filters = normalizeInboxFilters(options, 'discovered');
   const limit = Math.min(500, Math.max(1, Number(options.limit) || 100));
   const offset = Math.max(0, Number(options.offset) || 0);
-  const whereCond = buildInboxWhereSql(sql, wid, fid, filters);
+  const whereCond = buildInboxWhereSql(sql, wid, fid, filters, { excludeDiscardedWhenAll: true });
   const orderBy = buildInboxOrderBySql(sql, options.sort);
 
   const [rows, countRows, stageCountsRows] = await Promise.all([
@@ -158,13 +163,18 @@ export async function listFolderNewbornInbox(sql, options = {}) {
         wnp.discovery_board_name, wnp.discovery_board_url,
         wnp.golden_score, wnp.is_golden_pin, wnp.is_rookie_outlier, wnp.outlier_ratio,
         wnp.consecutive_qualifying_days, wnp.crossover_blueprint, wnp.promoted_destinations,
-        wnp.watchlist_added_at, wnp.promoted_at, wnp.first_seen_at, wnp.last_seen_at, wnp.metadata,
+        wnp.watchlist_added_at, wnp.promoted_at, wnp.last_polled_at, wnp.first_seen_at, wnp.last_seen_at, wnp.metadata,
         ump.title, ump.description, ump.image_url, ump.dominant_color,
         ump.destination_url, ump.domain, ump.clean_domain, ump.is_linkless,
         ump.is_video, ump.is_product, ump.is_repin, ump.upload_provenance,
         ump.creation_method AS raw_creation_method, ump.created_at_pinterest,
         ump.save_count, ump.repin_count, ump.comment_count, ump.share_count,
-        ump.daily_save_velocity AS save_per_day, ump.daily_repin_velocity AS repin_per_day,
+        CASE WHEN (SELECT COUNT(DISTINCT pdm.recorded_date) FROM pins_daily_metrics pdm WHERE pdm.pin_id = wnp.pin_id AND pdm.recorded_date >= (wnp.first_seen_at AT TIME ZONE 'UTC')::date) >= 2 THEN ump.daily_save_velocity ELSE NULL END AS daily_save_velocity,
+        CASE WHEN (SELECT COUNT(DISTINCT pdm.recorded_date) FROM pins_daily_metrics pdm WHERE pdm.pin_id = wnp.pin_id AND pdm.recorded_date >= (wnp.first_seen_at AT TIME ZONE 'UTC')::date) >= 2 THEN ump.daily_repin_velocity ELSE NULL END AS daily_repin_velocity,
+        CASE WHEN (SELECT COUNT(DISTINCT pdm.recorded_date) FROM pins_daily_metrics pdm WHERE pdm.pin_id = wnp.pin_id AND pdm.recorded_date >= (wnp.first_seen_at AT TIME ZONE 'UTC')::date) >= 2 THEN ump.daily_save_velocity ELSE NULL END AS save_per_day,
+        CASE WHEN (SELECT COUNT(DISTINCT pdm.recorded_date) FROM pins_daily_metrics pdm WHERE pdm.pin_id = wnp.pin_id AND pdm.recorded_date >= (wnp.first_seen_at AT TIME ZONE 'UTC')::date) >= 2 THEN ump.daily_repin_velocity ELSE NULL END AS repin_per_day,
+        CASE WHEN (SELECT COUNT(DISTINCT pdm.recorded_date) FROM pins_daily_metrics pdm WHERE pdm.pin_id = wnp.pin_id AND pdm.recorded_date >= (wnp.first_seen_at AT TIME ZONE 'UTC')::date) >= 2 THEN ump.delta_saves_24h ELSE NULL END AS delta_saves_24h,
+        CASE WHEN (SELECT COUNT(DISTINCT pdm.recorded_date) FROM pins_daily_metrics pdm WHERE pdm.pin_id = wnp.pin_id AND pdm.recorded_date >= (wnp.first_seen_at AT TIME ZONE 'UTC')::date) >= 2 THEN ump.delta_repins_24h ELSE NULL END AS delta_repins_24h,
         ump.visual_annotations, ump.creator_username, ump.pinner_username, ump.origin_creator_username,
         COALESCE(NULLIF(wnp.metadata->>'effective_creator_username', ''), ump.origin_creator_username, ump.pinner_username, ump.creator_username) AS effective_creator_username,
         ump.board_id, COALESCE(wnp.discovery_board_name, ump.board_name) AS board_name,
@@ -189,7 +199,8 @@ export async function listFolderNewbornInbox(sql, options = {}) {
         COUNT(*) FILTER (WHERE stage = 'discovered')::int AS discovered,
         COUNT(*) FILTER (WHERE stage = 'watchlist')::int AS watchlist,
         COUNT(*) FILTER (WHERE stage = 'promoted')::int AS promoted,
-        COUNT(*) FILTER (WHERE stage = 'discarded')::int AS discarded
+        COUNT(*) FILTER (WHERE stage = 'discarded')::int AS discarded,
+        COUNT(*) FILTER (WHERE stage <> 'discarded' AND (first_surface = 'serp_dual_capture' OR discovered_surfaces ? 'serp_dual_capture'))::int AS daily_catch
       FROM workspace_newborn_pins
       WHERE workspace_id = ${wid}
         AND folder_id = ${fid};
@@ -207,7 +218,8 @@ export async function listFolderNewbornInbox(sql, options = {}) {
       discovered: Number(sc.discovered || 0),
       watchlist: Number(sc.watchlist || 0),
       promoted: Number(sc.promoted || 0),
-      discarded: Number(sc.discarded || 0)
+      discarded: Number(sc.discarded || 0),
+      daily_catch: Number(sc.daily_catch || 0)
     },
     limit,
     offset,
@@ -252,6 +264,7 @@ async function resolveInboxTargetRows(sql, wid, fid, { mode = 'ids', pinIds = []
     WHERE wnp.workspace_id = ${wid}
       AND wnp.folder_id = ${fid}
       AND wnp.pin_id = ANY(${cleanIds}::text[])
+      AND (${excludeDiscardedWhenAll}::boolean = FALSE OR wnp.stage <> 'discarded')
     ORDER BY wnp.pin_id ASC;
   `;
   return rows || [];
@@ -413,10 +426,13 @@ export async function discardFolderNewbornInbox(sql, options = {}) {
     };
   }
 
+  const dismissedIso = new Date().toISOString();
   const discardedIds = await runInTx(sql, async (tx) => {
     const updated = await tx`
       UPDATE workspace_newborn_pins
-      SET stage = 'discarded', updated_at = NOW()
+      SET stage = 'discarded',
+          metadata = COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('dismissed_at', ${dismissedIso}::text),
+          updated_at = NOW()
       WHERE workspace_id = ${wid}
         AND folder_id = ${fid}
         AND pin_id = ANY(${sortedPinIds}::text[])
@@ -432,6 +448,12 @@ export async function discardFolderNewbornInbox(sql, options = {}) {
           AND source_type = 'newborn'
           AND pin_id = ANY(${ids}::text[])
           AND is_active = TRUE;
+      `;
+      await tx`
+        DELETE FROM workspace_watchlist
+        WHERE workspace_id = ${wid}
+          AND entity_type = 'pin'
+          AND entity_key = ANY(${ids}::text[]);
       `;
     }
     return ids;

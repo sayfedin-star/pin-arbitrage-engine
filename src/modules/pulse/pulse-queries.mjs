@@ -70,8 +70,10 @@ export async function queryActiveSerp(sql, folderIdNum, workspaceId = 1) {
       tk.category AS keyword_category,
       COALESCE(kwf.folders, '[]'::jsonb) AS folders,
       ksp.pin_id,
-      ksp.rank_position,
-      ksp.prev_rank_position,
+      COALESCE(ksp.rank_position, ksp.guest_rank_position) AS rank_position,
+      COALESCE(ksp.prev_rank_position, ksp.prev_guest_rank_position) AS prev_rank_position,
+      ksp.guest_rank_position,
+      ksp.serp_presence,
       COALESCE(NULLIF(ump.title, ''), '') AS title,
       COALESCE(NULLIF(ump.domain, ''), '') AS domain,
       COALESCE(NULLIF(ump.destination_url, ''), '') AS destination_url,
@@ -102,8 +104,8 @@ export async function queryActiveSerp(sql, folderIdNum, workspaceId = 1) {
     LEFT JOIN kw_folders kwf ON kwf.keyword_id = ksp.keyword_id
     WHERE ksp.workspace_id = ${wid}
       AND ksp.is_displaced = FALSE
-      AND ksp.rank_position IS NOT NULL
-      AND ksp.rank_position >= 1
+      AND ((ksp.rank_position IS NOT NULL AND ksp.rank_position >= 1)
+        OR (ksp.guest_rank_position IS NOT NULL AND ksp.guest_rank_position >= 1))
       AND NOT EXISTS (
         SELECT 1 FROM keyword_ignored_pins kip
         WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
@@ -209,8 +211,8 @@ export async function queryVaultAndVacuum(sql, folderIdNum, _env, wid = 1) {
         ksp.keyword_id,
         tk.keyword AS keyword_text,
         COUNT(*) FILTER (WHERE ksp.displaced_date >= CURRENT_DATE - 1)::int AS displaced_24h_count,
-        COUNT(*) FILTER (WHERE ksp.displaced_date >= CURRENT_DATE - 1 AND ksp.last_known_rank <= 10)::int AS displaced_top10_24h_count,
-        COUNT(*) FILTER (WHERE ksp.last_known_rank <= 10)::int AS displaced_top10_7d_count
+        COUNT(*) FILTER (WHERE ksp.displaced_date >= CURRENT_DATE - 1 AND COALESCE(ksp.last_known_rank, ksp.last_known_guest_rank) <= 10)::int AS displaced_top10_24h_count,
+        COUNT(*) FILTER (WHERE COALESCE(ksp.last_known_rank, ksp.last_known_guest_rank) <= 10)::int AS displaced_top10_7d_count
       FROM keyword_serp_positions ksp
       JOIN tracked_keywords tk ON tk.id = ksp.keyword_id
       WHERE ksp.workspace_id = ${safeWid}
@@ -248,7 +250,7 @@ export async function queryVaultAndVacuum(sql, folderIdNum, _env, wid = 1) {
         SELECT
           ksp.keyword_id,
           ksp.pin_id,
-          ksp.last_known_rank,
+          COALESCE(ksp.last_known_rank, ksp.last_known_guest_rank) AS last_known_rank,
           ksp.vacuum_opportunity_score,
           ksp.displaced_date,
           ksp.updated_at

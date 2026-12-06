@@ -127,12 +127,15 @@ export function calculateKeywordIntelligenceSummary(pins = []) {
     };
   }
 
-  // Sort strictly by rank_position ascending (null/0 ranks sort last, never ahead of #1)
-  const sortedPins = [...pins].sort((a, b) => {
-    const rA = Number(a.rank_position);
-    const rB = Number(b.rank_position);
-    return (Number.isFinite(rA) && rA > 0 ? rA : 999999) - (Number.isFinite(rB) && rB > 0 ? rB : 999999);
-  });
+  // Sort by effective Dual-SERP rank ascending (Auth rank first, then Guest rank; null/0 sort last)
+  const effectiveRank = (p) => {
+    const rA = Number(p?.rank_position);
+    if (Number.isFinite(rA) && rA > 0) return rA;
+    const rG = Number(p?.guest_rank_position);
+    if (Number.isFinite(rG) && rG > 0) return rG;
+    return 999999;
+  };
+  const sortedPins = [...pins].sort((a, b) => effectiveRank(a) - effectiveRank(b));
   const top12 = sortedPins.slice(0, 12);
   const total = sortedPins.length;
 
@@ -328,18 +331,19 @@ export function calculateKeywordIntelligenceSummary(pins = []) {
     if (!d || d === 'uploaded by user' || d === 'organic') {
       continue;
     }
+    const pinRank = effectiveRank(p) < 999999 ? effectiveRank(p) : 999;
     if (!domainMap.has(d)) {
       domainMap.set(d, {
         domain: d,
         pin_count: 0,
         total_saves: 0,
-        best_rank: Number(p.rank_position || 999)
+        best_rank: pinRank
       });
     }
     const entry = domainMap.get(d);
     entry.pin_count++;
     entry.total_saves += (explicitSaves ?? 0);
-    entry.best_rank = Math.min(entry.best_rank, Number(p.rank_position || 999));
+    entry.best_rank = Math.min(entry.best_rank, pinRank);
   }
 
   const allDomains = Array.from(domainMap.values())

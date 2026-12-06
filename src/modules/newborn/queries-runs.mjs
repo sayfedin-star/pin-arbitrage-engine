@@ -82,7 +82,7 @@ async function pruneOrphanCandidatesAfterRunDelete(tx, targetPinIds = [], wid = 
     DELETE FROM workspace_newborn_pins wnp
     WHERE wnp.workspace_id = ${wid}
       AND wnp.pin_id = ANY(${cleanIds}::text[])
-      AND wnp.stage <> 'promoted'
+      AND wnp.stage NOT IN ('promoted', 'discarded')
       AND NOT EXISTS (
         SELECT 1 FROM newborn_run_candidates nrc
         WHERE nrc.workspace_id = wnp.workspace_id AND nrc.pin_id = wnp.pin_id

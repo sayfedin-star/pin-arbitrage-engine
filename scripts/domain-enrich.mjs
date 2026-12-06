@@ -170,7 +170,7 @@ async function runDomainAdsEnrich(sql, {
     WITH pin_visibility AS (
       SELECT
         pin_id,
-        SUM(GREATEST(0, (51 - COALESCE(rank_position, 50))))::bigint AS visibility_score
+        SUM(GREATEST(0, (51 - COALESCE(rank_position, guest_rank_position, 50))))::bigint AS visibility_score
       FROM keyword_serp_positions
       GROUP BY pin_id
     ),

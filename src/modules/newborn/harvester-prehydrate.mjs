@@ -1,7 +1,7 @@
 /**
  * src/modules/newborn/harvester-prehydrate.mjs
  *
- * DB-backed pre-hydration for Newborn candidates (`< 115 LOC`).
+ * Pre-Hydration Dismiss/Known Skip & DB-Backed Pre-Hydration for Newborn Candidates (`< 160 LOC`).
  * Re-exported by `src/modules/newborn/harvester-db.mjs`.
  */
 
@@ -11,8 +11,72 @@ import { DEFAULT_WORKSPACE_ID } from '../workspaces/context.mjs';
 const DEEP_DNA_COOLDOWN_MS = 14 * 86_400_000;
 
 /**
+ * Drops permanently dismissed (`stage = 'discarded'`) pins — and optionally already-known
+ * workspace Newborn pins during periodic re-hunts — BEFORE expensive Pidgets/PinResource hydration.
+ */
+export async function filterKnownAndDiscardedCandidates(sql, {
+  pinIds = [],
+  workspaceId = DEFAULT_WORKSPACE_ID,
+  candidateMap,
+  skipAlreadyKnown = false
+} = {}) {
+  const uniqueIds = Array.from(new Set(
+    (Array.isArray(pinIds) ? pinIds : []).filter((id) => id && candidateMap?.has(id))
+  ));
+  if (!sql || typeof sql !== 'function' || uniqueIds.length === 0) {
+    return {
+      remainingIds: uniqueIds,
+      dismissedSkippedCount: 0,
+      alreadyKnownSkippedCount: 0
+    };
+  }
+
+  let rows = [];
+  try {
+    rows = await sql`
+      SELECT pin_id, stage
+      FROM workspace_newborn_pins
+      WHERE workspace_id = ${workspaceId}
+        AND pin_id = ANY(${uniqueIds}::text[]);
+    `;
+  } catch (dbErr) {
+    console.error('[newborn/harvester] filterKnownAndDiscardedCandidates DB error:', redactSecrets(dbErr?.message || String(dbErr)));
+    throw dbErr;
+  }
+
+  const stageByPin = new Map(
+    (rows || []).filter((r) => r?.pin_id).map((r) => [String(r.pin_id), String(r.stage || '').toLowerCase()])
+  );
+
+  const remainingIds = [];
+  let dismissedSkippedCount = 0;
+  let alreadyKnownSkippedCount = 0;
+
+  for (const pid of uniqueIds) {
+    const existingStage = stageByPin.get(pid);
+    if (existingStage === 'discarded') {
+      candidateMap.delete(pid);
+      dismissedSkippedCount++;
+      continue;
+    }
+    if (skipAlreadyKnown && existingStage) {
+      candidateMap.delete(pid);
+      alreadyKnownSkippedCount++;
+      continue;
+    }
+    remainingIds.push(pid);
+  }
+
+  return {
+    remainingIds,
+    dismissedSkippedCount,
+    alreadyKnownSkippedCount
+  };
+}
+
+/**
  * Reuses already-verified pin metadata from `universal_master_pins` & `workspace_newborn_pins`
- * before hitting Pinterest `PinResource/get`.
+ * before hitting Pinterest `PinResource/get`, while permanently dropping any `stage = 'discarded'` pin.
  */
 export async function preHydrateCandidatesFromDb(sql, {
   pinIds = [], workspaceId = DEFAULT_WORKSPACE_ID, candidateMap, ingestCandidate, resolveRootPin = false, nowMs = Date.now()
@@ -37,18 +101,30 @@ export async function preHydrateCandidatesFromDb(sql, {
         WHERE pin_id = ANY(${cleanIds}::text[]) AND created_at_pinterest IS NOT NULL;
       `,
       sql`
-        SELECT pin_id, metadata FROM workspace_newborn_pins
+        SELECT pin_id, stage, metadata FROM workspace_newborn_pins
         WHERE workspace_id = ${workspaceId} AND pin_id = ANY(${cleanIds}::text[]);
       `
     ]);
 
-    const wnpMetaByPin = new Map(
-      (wnpRows || []).filter((r) => r?.pin_id && r.metadata && typeof r.metadata === 'object').map((r) => [String(r.pin_id), r.metadata])
-    );
+    const discardedSet = new Set();
+    const wnpMetaByPin = new Map();
+    for (const r of (wnpRows || [])) {
+      if (!r?.pin_id) continue;
+      const pid = String(r.pin_id);
+      if (String(r.stage || '').toLowerCase() === 'discarded') {
+        discardedSet.add(pid);
+        candidateMap.delete(pid);
+        continue;
+      }
+      if (r.metadata && typeof r.metadata === 'object') {
+        wnpMetaByPin.set(pid, r.metadata);
+      }
+    }
 
     for (const r of (umpRows || [])) {
       if (!r?.pin_id || !r.created_at_pinterest) continue;
       const pid = String(r.pin_id);
+      if (discardedSet.has(pid)) continue;
       const cur = candidateMap.get(pid);
       if (!cur) continue;
       const umpMeta = r.metadata && typeof r.metadata === 'object' ? r.metadata : {};

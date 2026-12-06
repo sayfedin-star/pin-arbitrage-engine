@@ -40,7 +40,7 @@ const DECLARED_WORKFLOW_INPUTS = Object.freeze({
     'mode', 'query', 'shards', 'run_id', 'cluster_id', 'workspace_id', 'force'
   ]),
   'related-pins-crawler.yml': new Set([
-    'mode', 'seed_pin_id', 'target_account', 'pin_ids', 'max_pages', 'workspace_id'
+    'mode', 'seed_pin_id', 'target_account', 'pin_ids', 'max_pages', 'workspace_id', 'folder_id', 'force_recrawl'
   ]),
   'ci.yml': new Set(['mode'])
 });

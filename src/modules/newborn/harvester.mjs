@@ -140,10 +140,22 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
     }
   }
 
-  const funnel = { scrolled_pins: 0, matched_repins: 0, hydrated_pins: 0, board_repins_unwrapped: 0, verified_winners: 0, boards_scanned: 0, pages_scrolled: 0 };
+  const funnel = {
+    scrolled_pins: 0,
+    dismissed_skipped: 0,
+    already_known_skipped: 0,
+    matched_repins: 0,
+    db_pre_hydrated: 0,
+    hydrated_pins: 0,
+    board_repins_unwrapped: 0,
+    verified_winners: 0,
+    boards_scanned: 0,
+    pages_scrolled: 0
+  };
   const state = {
     runIdeaPage: null, stopReason: null, salvageTriggered: false, cancelledTriggered: Boolean(signal?.aborted),
-    hydrationRateLimitedGlobal: false, dbPreHydratedCount: 0, snowballHopsExecuted: 0
+    hydrationRateLimitedGlobal: false, dbPreHydratedCount: 0, dismissedSkippedCount: 0,
+    alreadyKnownSkippedCount: 0, snowballHopsExecuted: 0
   };
   let lastDbProgressWriteMs = 0;
   let lastDbProgressStage = null;
@@ -208,8 +220,9 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
   };
 
   const hydCtx = {
-    sql, wid, settings, router, rootPinCache, nowMs, resolveRootPin, isShardMode, signal,
-    candidateMap, matchedRepinPinIds, attemptedHydrationPinIds, funnel, ingestCandidate, reportProgress, state
+    sql, wid, settings, router, rootPinCache, nowMs, resolveRootPin, isShardMode,
+    skipAlreadyKnown: runType === 'scheduled_rehunt',
+    signal, candidateMap, matchedRepinPinIds, attemptedHydrationPinIds, funnel, ingestCandidate, reportProgress, state
   };
   const enrichAndScoreIds = (ids, prefix) => enrichAndScoreCandidates(ids, hydCtx, prefix);
   const hasExplicitIntent = hasExplicitSeeds || Boolean(surfacesCfg.home_feed?.enabled);
@@ -233,14 +246,10 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
     funnel.scrolled_pins = candidateMap.size;
     await enrichAndScoreIds(Array.from(candidateMap.keys()));
 
-    const explicitSnowOff = settingsOverrides?.discovery?.snowball?.enabled === false ||
-      settingsOverrides?.discovery?.surfaces?.related_pin_snowball?.enabled === false ||
-      settingsOverrides?.discovery?.surfaces?.related_pins?.enabled === false;
+    // [F-48] Related Pins is strictly manual-only: NEVER snowball automatically during general Newborn runs.
     const relatedPathEnabled = Boolean(
-      !state.cancelledTriggered && !signal?.aborted && !state.salvageTriggered && (
-        snowballOnly || cleanSeedPinIds.length > 0 ||
-        ((surfacesCfg.related_pin_snowball?.enabled === true || settings.discovery.snowball?.enabled === true) && !explicitSnowOff && (settings.discovery.snowball?.max_hops === undefined || settings.discovery.snowball.max_hops > 0))
-      )
+      !state.cancelledTriggered && !signal?.aborted && !state.salvageTriggered &&
+      snowballOnly && cleanSeedPinIds.length > 0
     );
     if (relatedPathEnabled) {
       await runRelatedPinSnowballPhase({

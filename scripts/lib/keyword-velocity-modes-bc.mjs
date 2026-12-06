@@ -122,10 +122,17 @@ export async function runFolderPinPartitionMode({ sql, signal = null, cfg }) {
           cookieCache: modeCCookieCache,
           resolveWorkspaceCookie: true
         });
+        if (res && res.success === false && !res.in_progress) {
+          serpErrorCount++;
+          console.error(`  [!] [Phase 1A] Keyword ID ${kid} SERP FAILED/SOFT_BLOCKED (reason=${res.reason || 'zero_organic_results'}, e1_tokens=${res.e1_token_count || 0}, promoted=${res.promoted_count || 0})`);
+          return;
+        }
         serpSuccessCount++;
         if (syncWarning) console.warn(`  [!] [Phase 1A] Keyword ID ${kid} Top-N campaign sync warning: ${syncWarning}`);
         const topNSyncMsg = syncRes.campaigns > 0 ? ` | synced ${syncRes.synced} Top-N pin(s) across ${syncRes.campaigns} campaign(s)` : '';
-        console.log(`  [+] [Phase 1A] Keyword ID ${kid} SERP harvest complete:`, res?.pins_collected || res?.total_pins_processed || res?.crawled_pins || 'OK', `${dynamicMaxTopN !== null ? `(max_serp_top_n=${dynamicMaxTopN})` : ''}${topNSyncMsg}`.trim());
+        const authCount = Number(res?.crawled_pins || 0);
+        const guestCount = Number(res?.guest_pins_count || 0) + Number(res?.unresolved_guest_count || 0);
+        console.log(`  [+] [Phase 1A] Keyword ID ${kid} Dual-SERP complete: auth=${authCount}, guest=${guestCount}, promoted=${res?.promoted_count || 0} ${dynamicMaxTopN !== null ? `(max_serp_top_n=${dynamicMaxTopN})` : ''}${topNSyncMsg}`.trim());
       } catch (err) {
         serpErrorCount++;
         const isFatalSqlError = classifyFatalSerpSqlError(err);
@@ -223,7 +230,7 @@ export async function runFolderPinPartitionMode({ sql, signal = null, cfg }) {
 
   let allPins = await withDbRetry(() => phase1bSql`
     WITH folder_ksp AS (
-      SELECT ksp.pin_id, ksp.keyword_id, ksp.rank_position, ksp.last_known_rank, ump.creator_username, ump.board_name, ump.description, ump.alt_text, ump.dominant_color, ump.comment_count, ump.share_count, ump.save_count, ump.repin_count, ump.daily_save_velocity, ump.created_at_pinterest, ump.creation_method, ump.is_hydrated, ump.is_hydrated AS is_deep_hydrated, ump.last_scraped_at, ump.visual_annotations, ump.image_signature, ump.metadata, ump.title, COALESCE(ump.clean_domain, ump.domain, '') AS domain, ump.destination_url, ump.image_url, ksp.crawled_at, ksp.updated_at, ksp.is_displaced,
+      SELECT ksp.pin_id, ksp.keyword_id, ksp.rank_position, ksp.last_known_rank, ksp.guest_rank_position, ksp.last_known_guest_rank, ump.creator_username, ump.board_name, ump.description, ump.alt_text, ump.dominant_color, ump.comment_count, ump.share_count, ump.save_count, ump.repin_count, ump.daily_save_velocity, ump.created_at_pinterest, ump.creation_method, ump.is_hydrated, ump.is_hydrated AS is_deep_hydrated, ump.last_scraped_at, ump.visual_annotations, ump.image_signature, ump.metadata, ump.title, COALESCE(ump.clean_domain, ump.domain, '') AS domain, ump.destination_url, ump.image_url, ksp.crawled_at, ksp.updated_at, ksp.is_displaced,
         CASE WHEN ump.last_scraped_at IS NOT NULL AND (ump.last_scraped_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date THEN ump.save_count ELSE NULL END AS baseline_day_saves,
         CASE WHEN ump.last_scraped_at IS NOT NULL AND (ump.last_scraped_at AT TIME ZONE 'UTC')::date < (NOW() AT TIME ZONE 'UTC')::date THEN (ump.last_scraped_at AT TIME ZONE 'UTC')::date ELSE NULL END AS baseline_day_date
       FROM keyword_serp_positions ksp
@@ -243,12 +250,12 @@ export async function runFolderPinPartitionMode({ sql, signal = null, cfg }) {
         AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = kfi.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)
     ),
     aggregated_positions AS (
-      SELECT pin_id, jsonb_agg(jsonb_build_object('keyword_id', keyword_id, 'rank_position', rank_position, 'is_displaced', is_displaced, 'last_known_rank', last_known_rank)) AS folder_positions
+      SELECT pin_id, jsonb_agg(jsonb_build_object('keyword_id', keyword_id, 'rank_position', rank_position, 'guest_rank_position', guest_rank_position, 'is_displaced', is_displaced, 'last_known_rank', last_known_rank, 'last_known_guest_rank', last_known_guest_rank)) AS folder_positions
       FROM folder_ksp GROUP BY pin_id
     )
     SELECT DISTINCT ON (f.pin_id) f.*, ap.folder_positions
     FROM folder_ksp f JOIN aggregated_positions ap ON ap.pin_id = f.pin_id
-    ORDER BY f.pin_id, f.is_displaced ASC, f.rank_position ASC NULLS LAST;
+    ORDER BY f.pin_id, f.is_displaced ASC, LEAST(COALESCE(f.rank_position, 9999), COALESCE(f.guest_rank_position, 9999)) ASC;
   `, phase1bRetryOpts);
 
   const effectiveFolderWid = workspaceIdInput ?? folderRow.workspace_id;
@@ -275,8 +282,8 @@ export async function runFolderPinPartitionMode({ sql, signal = null, cfg }) {
     const prioA = Boolean(a.is_campaign_tracked || a.is_watchlist_pin || a.is_newborn_inbox_pin);
     const prioB = Boolean(b.is_campaign_tracked || b.is_watchlist_pin || b.is_newborn_inbox_pin);
     if (prioA !== prioB) return prioA ? -1 : 1;
-    const rA = Number(a.rank_position) || Number(a.last_known_rank) || 9999;
-    const rB = Number(b.rank_position) || Number(b.last_known_rank) || 9999;
+    const rA = Number(a.rank_position) || Number(a.guest_rank_position) || Number(a.last_known_rank) || Number(a.last_known_guest_rank) || 9999;
+    const rB = Number(b.rank_position) || Number(b.guest_rank_position) || Number(b.last_known_rank) || Number(b.last_known_guest_rank) || 9999;
     if (rA !== rB) return rA - rB;
     return String(a.pin_id).localeCompare(String(b.pin_id));
   });
@@ -289,7 +296,10 @@ export async function runFolderPinPartitionMode({ sql, signal = null, cfg }) {
 
   const myPins = allPins;
   console.log(`[*] Total Unique Folder Pins: ${allPins.length} | Worker Slice: ${myPins.length} pins assigned`);
-  if (myPins.length === 0) return;
+  if (myPins.length === 0) {
+    if (phase1aTotalFailureC && !signal?.aborted) process.exitCode = 1;
+    return;
+  }
 
   const folderKeywordIdSet = new Set([...allKeywordIdsInput, ...keywordIdsInput]);
   for (const p of myPins) {
@@ -300,11 +310,11 @@ export async function runFolderPinPartitionMode({ sql, signal = null, cfg }) {
       }
     }
   }
-  const folderContext = { is_synthetic_context: true, folder_id: fid, keyword: folderRow.name, all_keyword_ids: Array.from(folderKeywordIdSet), id: null };
+  const folderContext = { is_synthetic_context: true, folder_id: fid, workspace_id: effectiveFolderWid, keyword: folderRow.name, all_keyword_ids: Array.from(folderKeywordIdSet), id: null };
 
   const enrichedList = await inspectPinsConcurrently(myPins, folderContext, `Folder Slice ${workerIndex + 1}/${workerTotal}`, { signal });
-  const unifiedDbSynced = await flushToUnifiedPostgres(buildUnifiedSyncList(myPins, enrichedList), folderContext, signal, { sql });
-  console.log(`\n✅ Slice ${workerIndex + 1}/${workerTotal} Complete: Inspected ${enrichedList.length} pins | Flushed to Unified PostgreSQL.`);
+  const unifiedDbSynced = await flushToUnifiedPostgres(buildUnifiedSyncList(myPins, enrichedList), folderContext, signal, { sql, workspaceId: effectiveFolderWid });
+  console.log(`\n✅ Slice ${workerIndex + 1}/${workerTotal} Complete: Inspected ${enrichedList.length} pins | Flushed ${unifiedDbSynced} chunk(s) to Unified PostgreSQL.`);
 
   if (stepSummaryPath) {
     try {
@@ -319,5 +329,5 @@ export async function runFolderPinPartitionMode({ sql, signal = null, cfg }) {
     } catch (_) {}
   }
 
-  if (myPins.length > 0 && enrichedList.length === 0 && !signal?.aborted) process.exitCode = 1;
+  if ((phase1aTotalFailureC || (myPins.length > 0 && enrichedList.length === 0)) && !signal?.aborted) process.exitCode = 1;
 }

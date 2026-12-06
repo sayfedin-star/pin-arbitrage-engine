@@ -148,7 +148,7 @@ export async function enrichNextUncheckedBatch(sql, { batchSize = 20, concurrenc
       LEFT JOIN (
         SELECT
           ksp.pin_id,
-          MAX(GREATEST(0, (51 - COALESCE(ksp.rank_position, ksp.last_known_rank, 50))))::bigint AS pin_visibility
+          MAX(GREATEST(0, (51 - COALESCE(ksp.rank_position, ksp.guest_rank_position, ksp.last_known_rank, ksp.last_known_guest_rank, 50))))::bigint AS pin_visibility
         FROM keyword_serp_positions ksp
         GROUP BY ksp.pin_id
       ) pps ON pps.pin_id = ump.pin_id

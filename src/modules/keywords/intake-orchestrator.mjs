@@ -36,6 +36,7 @@ import {
 import { crawlKeywordSERP } from './serp-crawler.mjs';
 import { runNewbornDiscovery } from '../newborn/orchestrator.mjs';
 import { createFleetBackedNewbornRun } from '../newborn/run-queue-fleet.mjs';
+import { validateNewbornPreflightSurfaces } from '../newborn/rehunt-scheduler.mjs';
 import { dispatchGitHubWorkflow, resolveGitHubAuth, validateWorkflowChoiceInputs } from '../../http/github-workflow.mjs';
 import { checkPinterestCircuitBreaker } from '../../http/security-and-response.mjs';
 import {
@@ -104,7 +105,12 @@ export async function runModularKeywordIntake(sql, options = {}) {
 
   const runExpansion = options.run_expansion !== false;
   const runSerp = Boolean(options.run_serp === true || options.crawl_serp === true);
-  const runNewborn = Boolean(options.run_newborn === true);
+  const rawNewbornToggle = options.extract_newborn_pins !== undefined
+    ? options.extract_newborn_pins
+    : options.run_newborn;
+  const runNewborn = (rawNewbornToggle === undefined || rawNewbornToggle === null)
+    ? (folderRow ? folderRow.newborn_crawl_enabled !== false : true)
+    : !(rawNewbornToggle === false || rawNewbornToggle === 'false' || rawNewbornToggle === 0);
   if (options.capsule_mode !== undefined && options.capsule_mode !== null && typeof options.capsule_mode !== 'string') {
     throw makeBadRequestError('capsule_mode must be a string.', 'BAD_REQUEST');
   }
@@ -346,40 +352,70 @@ export async function runModularKeywordIntake(sql, options = {}) {
   const intakeSurfaces = buildIntakeSurfaceOverrides(options.surfaces || options.paths);
   const newbornOverrides = {
     pin_graph_rules: mergedPinGraphRules,
-    enable_related_pins: Boolean(relatedPinsStatus.enabled),
-    ...(intakeSurfaces ? { discovery: { surfaces: intakeSurfaces } } : {})
+    enable_related_pins: false,
+    discovery: {
+      surfaces: {
+        ...(intakeSurfaces || {}),
+        related_pin_snowball: { enabled: false }
+      },
+      snowball: { enabled: false, max_hops: 0 }
+    }
   };
   if (runNewborn && registeredKeywords.length > 0) {
     if (folderRow && isNewbornFolderPaused(folderRow) && !options.force) {
       const nbReason = folderRow.newborn_crawl_enabled === false ? 'CAMPAIGN_NEWBORN_CRAWL_DISABLED' : 'FOLDER_CRAWLING_PAUSED';
       newbornRun = { skipped: true, reason: nbReason, folder_id: folderId };
-    } else if (useFleetDispatch) {
-      try {
-        newbornRun = await createFleetBackedNewbornRun(sql, {
-          runType: 'discovery',
-          seedQueries: cleanKeywords,
-          folderId,
-          workspaceId: wid,
-          settingsOverrides: newbornOverrides,
-          env: options.env || null
-        });
-      } catch (err) {
-        newbornRun = { success: false, execution_mode: 'fleet', error: err?.message || String(err) };
-      }
     } else {
-      try {
-        newbornRun = await runNewbornDiscovery(sql, {
-          workspaceId: wid,
-          folderId,
-          seedQueries: cleanKeywords,
-          enableRelatedPins: Boolean(relatedPinsStatus.enabled),
-          pinGraphRules: mergedPinGraphRules,
-          settingsOverrides: newbornOverrides,
-          env: options.env || null,
-          ctx: options.ctx || null
-        });
-      } catch (err) {
-        newbornRun = { success: false, error: err?.message || String(err) };
+      const preflight = await validateNewbornPreflightSurfaces(sql, {
+        workspaceId: wid,
+        env: options.env || null,
+        settingsOverrides: newbornOverrides,
+        isSnowball: false,
+        rawCookieOverride: options.cookie ?? null
+      });
+      if (!preflight.ok) {
+        newbornRun = {
+          skipped: true,
+          reason: preflight.error,
+          message: preflight.message,
+          guest_dead_surfaces: preflight.guest_dead_surfaces || []
+        };
+      } else if (useFleetDispatch) {
+        try {
+          newbornRun = await createFleetBackedNewbornRun(sql, {
+            runType: 'discovery',
+            seedQueries: cleanKeywords,
+            folderId,
+            workspaceId: wid,
+            settingsOverrides: preflight.sanitized_overrides,
+            env: options.env || null
+          });
+          if (preflight.warnings.length > 0 && newbornRun && typeof newbornRun === 'object') {
+            newbornRun.preflight_warnings = preflight.warnings;
+            newbornRun.stripped_surfaces = preflight.stripped_surfaces;
+          }
+        } catch (err) {
+          newbornRun = { success: false, execution_mode: 'fleet', error: err?.message || String(err) };
+        }
+      } else {
+        try {
+          newbornRun = await runNewbornDiscovery(sql, {
+            workspaceId: wid,
+            folderId,
+            seedQueries: cleanKeywords,
+            enableRelatedPins: false,
+            pinGraphRules: mergedPinGraphRules,
+            settingsOverrides: preflight.sanitized_overrides,
+            env: options.env || null,
+            ctx: options.ctx || null
+          });
+          if (preflight.warnings.length > 0 && newbornRun && typeof newbornRun === 'object') {
+            newbornRun.preflight_warnings = preflight.warnings;
+            newbornRun.stripped_surfaces = preflight.stripped_surfaces;
+          }
+        } catch (err) {
+          newbornRun = { success: false, error: err?.message || String(err) };
+        }
       }
     }
   }

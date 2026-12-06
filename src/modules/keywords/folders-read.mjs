@@ -30,6 +30,11 @@ export function formatFolderRow(r, wid) {
     effective_serp_top_n: effectiveTopN,
     serp_crawl_enabled: r.serp_crawl_enabled !== false,
     newborn_crawl_enabled: r.newborn_crawl_enabled !== false,
+    newborn_cadence_days: r.newborn_cadence_days !== undefined && r.newborn_cadence_days !== null ? Number(r.newborn_cadence_days) : null,
+    effective_newborn_cadence_days: Number(r.effective_newborn_cadence_days ?? r.newborn_cadence_days ?? 10),
+    newborn_last_hunted_at: r.newborn_last_hunted_at || null,
+    newborn_next_hunt_at: r.newborn_next_hunt_at || null,
+    auto_track_serp_creators: r.auto_track_serp_creators === null || r.auto_track_serp_creators === undefined ? null : Boolean(r.auto_track_serp_creators),
     velocity_tracking_enabled: r.velocity_tracking_enabled !== false,
     pin_graph_rules: normalizePinGraphRulesObject(r.pin_graph_rules),
     metadata: normalizeFolderMetadata(r.metadata)
@@ -50,6 +55,9 @@ export async function listFoldersLite(sql, { projectId = 'default', workspaceId 
       COALESCE(f.serp_top_n, ws.default_serp_top_n, 25)::int AS effective_serp_top_n,
       COALESCE(f.serp_crawl_enabled, TRUE) AS serp_crawl_enabled,
       COALESCE(f.newborn_crawl_enabled, TRUE) AS newborn_crawl_enabled,
+      f.newborn_cadence_days,
+      COALESCE(f.newborn_cadence_days, ws.default_newborn_cadence_days, 10)::int AS effective_newborn_cadence_days,
+      f.newborn_last_hunted_at, f.newborn_next_hunt_at, f.auto_track_serp_creators,
       COALESCE(f.velocity_tracking_enabled, TRUE) AS velocity_tracking_enabled,
       f.pin_graph_rules, f.metadata, f.created_at, f.updated_at,
       COALESCE(kw.keyword_count, 0) AS keyword_count,
@@ -100,7 +108,7 @@ export async function listFolders(sql, { projectId = 'default', workspaceId = DE
       SELECT
         kfi.folder_id, ksp.pin_id,
         CASE
-          WHEN ksp.is_displaced = FALSE AND ksp.rank_position IS NOT NULL AND ksp.rank_position >= 1 THEN 'active'
+          WHEN ksp.is_displaced = FALSE AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1) THEN 'active'
           WHEN ksp.is_displaced = TRUE THEN 'vault'
           ELSE 'other'
         END AS item_source,
@@ -109,7 +117,7 @@ export async function listFolders(sql, { projectId = 'default', workspaceId = DE
       FROM keyword_folder_items kfi
       JOIN keyword_serp_positions ksp ON ksp.workspace_id = ${wid} AND ksp.keyword_id = kfi.keyword_id
       JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
-      WHERE ((ksp.is_displaced = FALSE AND ksp.rank_position IS NOT NULL AND ksp.rank_position >= 1) OR ksp.is_displaced = TRUE)
+      WHERE ((ksp.is_displaced = FALSE AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1)) OR ksp.is_displaced = TRUE)
         AND NOT EXISTS (
           SELECT 1 FROM keyword_ignored_pins kip
           WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
@@ -182,6 +190,9 @@ export async function listFolders(sql, { projectId = 'default', workspaceId = DE
       COALESCE(f.serp_top_n, ws.default_serp_top_n, 25)::int AS effective_serp_top_n,
       COALESCE(f.serp_crawl_enabled, TRUE) AS serp_crawl_enabled,
       COALESCE(f.newborn_crawl_enabled, TRUE) AS newborn_crawl_enabled,
+      f.newborn_cadence_days,
+      COALESCE(f.newborn_cadence_days, ws.default_newborn_cadence_days, 10)::int AS effective_newborn_cadence_days,
+      f.newborn_last_hunted_at, f.newborn_next_hunt_at, f.auto_track_serp_creators,
       COALESCE(f.velocity_tracking_enabled, TRUE) AS velocity_tracking_enabled,
       f.pin_graph_rules, f.metadata, f.created_at, f.updated_at,
       COALESCE(kw.keyword_count, 0) AS keyword_count,
@@ -261,7 +272,7 @@ export async function getFolder(sql, folderId, { workspaceId = DEFAULT_WORKSPACE
       SELECT
         kfi.folder_id, ksp.pin_id,
         CASE
-          WHEN ksp.is_displaced = FALSE AND ksp.rank_position IS NOT NULL AND ksp.rank_position >= 1 THEN 'active'
+          WHEN ksp.is_displaced = FALSE AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1) THEN 'active'
           WHEN ksp.is_displaced = TRUE THEN 'vault'
           ELSE 'other'
         END AS item_source,
@@ -271,7 +282,7 @@ export async function getFolder(sql, folderId, { workspaceId = DEFAULT_WORKSPACE
       JOIN keyword_serp_positions ksp ON ksp.workspace_id = ${wid} AND ksp.keyword_id = kfi.keyword_id
       JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
       WHERE kfi.folder_id = ${fid}
-        AND ((ksp.is_displaced = FALSE AND ksp.rank_position IS NOT NULL AND ksp.rank_position >= 1) OR ksp.is_displaced = TRUE)
+        AND ((ksp.is_displaced = FALSE AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1)) OR ksp.is_displaced = TRUE)
         AND NOT EXISTS (
           SELECT 1 FROM keyword_ignored_pins kip
           WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
@@ -343,10 +354,20 @@ export async function getFolder(sql, folderId, { workspaceId = DEFAULT_WORKSPACE
       FROM workspace_newborn_pins
       WHERE workspace_id = ${wid} AND folder_id = ${fid} AND stage = 'discovered'
       GROUP BY folder_id
+    ),
+    promoted_counts AS (
+      SELECT kfi.folder_id, COUNT(*)::int AS promoted_ads_count
+      FROM keyword_folder_items kfi
+      JOIN keyword_serp_promoted_pins kspp
+        ON kspp.workspace_id = kfi.workspace_id
+       AND kspp.keyword_id = kfi.keyword_id
+      WHERE kfi.folder_id = ${fid} AND kfi.workspace_id = ${wid}
+      GROUP BY kfi.folder_id
     )
     SELECT
       f.*,
       COALESCE(f.serp_top_n, ws.default_serp_top_n, 25)::int AS effective_serp_top_n,
+      COALESCE(f.newborn_cadence_days, ws.default_newborn_cadence_days, 10)::int AS effective_newborn_cadence_days,
       COALESCE(kw.keyword_count, 0) AS keyword_count,
       COALESCE(cr.creator_count, 0) AS creator_count,
       COALESCE(pd.pinned_domain_count, 0) AS pinned_domain_count,
@@ -358,7 +379,8 @@ export async function getFolder(sql, folderId, { workspaceId = DEFAULT_WORKSPACE
       COALESCE(cs.vault_pins_count, 0) AS vault_pins_count,
       COALESCE(cs.tracked_only_pins_count, 0) AS tracked_only_pins_count,
       COALESCE(cs.discovered_creator_count, 0) AS discovered_creator_count,
-      COALESCE(ic.newborn_inbox_count, 0)::int AS newborn_inbox_count
+      COALESCE(ic.newborn_inbox_count, 0)::int AS newborn_inbox_count,
+      COALESCE(pc_ads.promoted_ads_count, 0)::int AS promoted_ads_count
     FROM keyword_folders f
     LEFT JOIN workspace_settings ws ON ws.workspace_id = f.workspace_id
     LEFT JOIN kw_counts kw ON kw.folder_id = f.id
@@ -366,6 +388,7 @@ export async function getFolder(sql, folderId, { workspaceId = DEFAULT_WORKSPACE
     LEFT JOIN pinned_counts pd ON pd.folder_id = f.id
     LEFT JOIN combined_summary cs ON cs.folder_id = f.id
     LEFT JOIN inbox_counts ic ON ic.folder_id = f.id
+    LEFT JOIN promoted_counts pc_ads ON pc_ads.folder_id = f.id
     WHERE f.id = ${fid} AND f.workspace_id = ${wid}
     LIMIT 1;
   `;
@@ -375,9 +398,10 @@ export async function getFolder(sql, folderId, { workspaceId = DEFAULT_WORKSPACE
   const items = await sql`
     SELECT
       i.id AS folder_item_id, i.folder_id, i.keyword_id, i.notes, i.added_at,
-      tk.keyword, COALESCE(NULLIF(i.category, ''), tk.category) AS category,
+      i.newborn_last_hunted_at, i.newborn_next_hunt_at, i.newborn_empty_cycles, i.newborn_cadence_override_days,
+      tk.keyword, tk.search_volume, tk.interest_id, COALESCE(NULLIF(i.category, ''), tk.category) AS category,
       COALESCE(i.serp_top_n, kf_item.serp_top_n, ws_item.default_serp_top_n, 25)::int AS target_pin_count,
-      wk.top_pin_id, wk.top_pin_title, wk.top_pin_image, wk.last_crawled_at, i.is_active,
+      wk.top_pin_id, wk.top_pin_title, wk.top_pin_image, wk.last_crawled_at, wk.last_auth_crawled_at, wk.last_guest_crawled_at, i.is_active,
       COALESCE(ksc.cnt, 0)::int AS pin_count
     FROM keyword_folder_items i
     JOIN keyword_folders kf_item ON kf_item.id = i.folder_id
@@ -388,7 +412,7 @@ export async function getFolder(sql, folderId, { workspaceId = DEFAULT_WORKSPACE
       SELECT ksp.keyword_id, COUNT(*)::int AS cnt
       FROM keyword_serp_positions ksp
       WHERE ksp.workspace_id = ${wid}
-        AND ksp.is_displaced = FALSE AND ksp.rank_position >= 1
+        AND ksp.is_displaced = FALSE AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1)
         AND ksp.keyword_id IN (SELECT keyword_id FROM keyword_folder_items WHERE folder_id = ${fid})
         AND NOT EXISTS (
           SELECT 1 FROM keyword_ignored_pins kip
@@ -425,6 +449,7 @@ export async function getFolder(sql, folderId, { workspaceId = DEFAULT_WORKSPACE
     tracked_only_pins_count: Number(folder.tracked_only_pins_count || 0),
     discovered_creator_count: Number(folder.discovered_creator_count || 0),
     newborn_inbox_count: Number(folder.newborn_inbox_count || 0),
+    promoted_ads_count: Number(folder.promoted_ads_count || 0),
     item_count: resolvedCount,
     items: safeItems
   };

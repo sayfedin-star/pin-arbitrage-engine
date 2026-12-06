@@ -14,11 +14,6 @@ on:
           - snowball
           - db_run
         default: 'auto_cycle'
-      profile:
-        description: 'Named Rule Profile slug or ID (e.g. default-golden-breakout, ultra-fresh-7d-rockets, linkless-arbitrage-vacuum)'
-        required: false
-        type: string
-        default: ''
       query:
         description: 'Seed trends, keywords, board URLs, or Pin IDs (comma-separated; leave empty for zero-query / growing trends)'
         required: false
@@ -80,19 +75,19 @@ jobs:
       workspace_id: ${{ steps.dispatcher.outputs.workspace_id }}
     steps:
       - name: 1. Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           fetch-depth: 1
 
       - name: 2. Setup Node.js 22 runtime
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: 'npm'
 
       - name: 2b. Restore cached node_modules
         id: nm-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: node_modules
           key: ${{ runner.os }}-node22-nm-${{ hashFiles('package-lock.json', 'scripts/patch-postgres.mjs') }}
@@ -122,14 +117,26 @@ jobs:
           COOKIE_ENCRYPTION_KEY_PREV: ${{ secrets.COOKIE_ENCRYPTION_KEY_PREV }}
           WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
           TARGET_MODE: ${{ inputs.mode || 'auto_cycle' }}
-          NEWBORN_PROFILE: ${{ inputs.profile || '' }}
-          NEWBORN_QUERY: ${{ inputs.query || '' }}
           NEWBORN_SHARDS: ${{ inputs.shards || '' }}
           NEWBORN_RUN_ID: ${{ inputs.run_id || '' }}
           NEWBORN_CLUSTER_ID: ${{ inputs.cluster_id || '' }}
           NEWBORN_WORKSPACE_ID: ${{ inputs.workspace_id || '' }}
           NEWBORN_FORCE: ${{ github.event_name == 'workflow_dispatch' && (inputs.force == false && 'false' || 'true') || 'false' }}
-        run: node scripts/newborn-fleet.mjs --mode=dispatch
+        run: |
+          NEWBORN_QUERY="$(jq -r '.inputs.query // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
+          if [ -n "$NEWBORN_QUERY" ]; then
+            printf '::add-mask::%s\n' "$NEWBORN_QUERY"
+            IFS=',' read -ra _NB_PARTS <<< "$NEWBORN_QUERY"
+            for _nb in "${_NB_PARTS[@]}"; do
+              _nb_trim="${_nb#"${_nb%%[![:space:]]*}"}"
+              _nb_trim="${_nb_trim%"${_nb_trim##*[![:space:]]}"}"
+              if [ -n "$_nb_trim" ]; then
+                printf '::add-mask::%s\n' "$_nb_trim"
+              fi
+            done
+          fi
+          export NEWBORN_QUERY
+          node scripts/newborn-fleet.mjs --mode=dispatch
 
   # ============================================================================
   # STAGE 1: Sharded Newborn Discovery / Watchlist Poll Fleet (Up to 20 Workers)
@@ -147,19 +154,19 @@ jobs:
         include: ${{ fromJson(needs.dispatch.outputs.matrix_tasks) }}
     steps:
       - name: 1. Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           fetch-depth: 1
 
       - name: 2. Setup Node.js 22 runtime
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: 'npm'
 
       - name: 2b. Restore cached node_modules
         id: nm-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: node_modules
           key: ${{ runner.os }}-node22-nm-${{ hashFiles('package-lock.json', 'scripts/patch-postgres.mjs') }}
@@ -189,18 +196,31 @@ jobs:
           COOKIE_ENCRYPTION_KEY_PREV: ${{ secrets.COOKIE_ENCRYPTION_KEY_PREV }}
           WORKSPACE_ID: ${{ matrix.workspace_id || needs.dispatch.outputs.workspace_id || inputs.workspace_id || 'all' }}
           NEWBORN_MODE: ${{ matrix.mode }}
-          NEWBORN_PROFILE: ${{ matrix.profile || inputs.profile || '' }}
-          NEWBORN_QUERY: ${{ matrix.query || (matrix.slice_inputs && inputs.query) || '' }}
-          NEWBORN_BOARDS: ${{ matrix.boards || '' }}
           NEWBORN_SLICE_INPUTS: ${{ matrix.slice_inputs && 'true' || 'false' }}
-          NEWBORN_PIN_IDS: ${{ matrix.pin_ids || '' }}
           NEWBORN_RUN_ID: ${{ matrix.run_id || needs.dispatch.outputs.run_id || '' }}
           NEWBORN_CLUSTER_ID: ${{ matrix.cluster_id || needs.dispatch.outputs.cluster_id || '' }}
           NEWBORN_WORKSPACE_ID: ${{ matrix.workspace_id || needs.dispatch.outputs.workspace_id || '' }}
           NEWBORN_FORCE: ${{ matrix.force || 'false' }}
           WORKER_INDEX: ${{ matrix.worker_index }}
           WORKER_TOTAL: ${{ matrix.worker_total }}
-        run: node scripts/newborn-fleet.mjs
+        run: |
+          NEWBORN_QUERY=""
+          if [ "${NEWBORN_SLICE_INPUTS}" = "true" ]; then
+            NEWBORN_QUERY="$(jq -r '.inputs.query // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
+            if [ -n "$NEWBORN_QUERY" ]; then
+              printf '::add-mask::%s\n' "$NEWBORN_QUERY"
+              IFS=',' read -ra _NB_PARTS <<< "$NEWBORN_QUERY"
+              for _nb in "${_NB_PARTS[@]}"; do
+                _nb_trim="${_nb#"${_nb%%[![:space:]]*}"}"
+                _nb_trim="${_nb_trim%"${_nb_trim##*[![:space:]]}"}"
+                if [ -n "$_nb_trim" ]; then
+                  printf '::add-mask::%s\n' "$_nb_trim"
+                fi
+              done
+            fi
+          fi
+          export NEWBORN_QUERY
+          node scripts/newborn-fleet.mjs
 
   # ============================================================================
   # STAGE 2: Telemetry Consolidation & Origin Cache Refresh
@@ -213,19 +233,19 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: 1. Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           fetch-depth: 1
 
       - name: 2. Setup Node.js 22 runtime
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: 'npm'
 
       - name: 2b. Restore cached node_modules
         id: nm-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: node_modules
           key: ${{ runner.os }}-node22-nm-${{ hashFiles('package-lock.json', 'scripts/patch-postgres.mjs') }}

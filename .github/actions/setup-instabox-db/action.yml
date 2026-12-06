@@ -241,7 +241,7 @@ runs:
         fi
 
     - name: 1b. Restore cached cloudflared-linux-amd64 binary (2026.11.1)
-      uses: actions/cache@v4
+      uses: actions/cache@v5
       with:
         path: ~/.cache/cloudflared
         key: ${{ runner.os }}-cloudflared-linux-amd64-2026.11.1

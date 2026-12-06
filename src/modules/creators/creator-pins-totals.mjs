@@ -88,10 +88,10 @@ export async function fetchCreatorPinsFacetsAndTotals(sql, {
         ) AS is_official_domain
       FROM direct_pins dp
       LEFT JOIN (
-        SELECT ksp_sub.pin_id, TRUE AS has_any_serp, BOOL_OR(ksp_sub.is_displaced = FALSE AND ksp_sub.rank_position IS NOT NULL) AS has_active_serp
+        SELECT ksp_sub.pin_id, TRUE AS has_any_serp, BOOL_OR(ksp_sub.is_displaced = FALSE AND (ksp_sub.rank_position IS NOT NULL OR ksp_sub.guest_rank_position IS NOT NULL)) AS has_active_serp
         FROM keyword_serp_positions ksp_sub
         WHERE ksp_sub.workspace_id = ${wid}
-          AND (ksp_sub.rank_position IS NOT NULL OR ksp_sub.last_known_rank IS NOT NULL)
+          AND (ksp_sub.rank_position IS NOT NULL OR ksp_sub.guest_rank_position IS NOT NULL OR ksp_sub.last_known_rank IS NOT NULL OR ksp_sub.last_known_guest_rank IS NOT NULL)
           AND NOT EXISTS (
             SELECT 1 FROM keyword_ignored_pins kip
             WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp_sub.keyword_id AND kip.pin_id = ksp_sub.pin_id
@@ -137,10 +137,10 @@ export async function fetchCreatorPinsFacetsAndTotals(sql, {
           SELECT ump.pin_id, ump.save_count, ump.daily_save_velocity AS ump_vel, ksp.has_any_serp, ksp.has_active_serp
           FROM universal_master_pins ump
           LEFT JOIN (
-            SELECT ksp_sub.pin_id, TRUE AS has_any_serp, BOOL_OR(ksp_sub.is_displaced = FALSE AND ksp_sub.rank_position IS NOT NULL) AS has_active_serp
+            SELECT ksp_sub.pin_id, TRUE AS has_any_serp, BOOL_OR(ksp_sub.is_displaced = FALSE AND (ksp_sub.rank_position IS NOT NULL OR ksp_sub.guest_rank_position IS NOT NULL)) AS has_active_serp
             FROM keyword_serp_positions ksp_sub
             WHERE ksp_sub.workspace_id = ${wid}
-              AND (ksp_sub.rank_position IS NOT NULL OR ksp_sub.last_known_rank IS NOT NULL)
+              AND (ksp_sub.rank_position IS NOT NULL OR ksp_sub.guest_rank_position IS NOT NULL OR ksp_sub.last_known_rank IS NOT NULL OR ksp_sub.last_known_guest_rank IS NOT NULL)
               AND NOT EXISTS (
                 SELECT 1 FROM keyword_ignored_pins kip
                 WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp_sub.keyword_id AND kip.pin_id = ksp_sub.pin_id

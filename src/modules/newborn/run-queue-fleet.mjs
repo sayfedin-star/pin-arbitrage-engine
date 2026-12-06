@@ -6,7 +6,7 @@
  */
 
 import { sanitizeForJsonb } from '../../utils.mjs';
-import { jsonbParam } from '../../db/client.mjs';
+import { jsonbParam, runInTx } from '../../db/client.mjs';
 import { isNewbornFolderPaused } from '../../lib/sql-guards.mjs';
 import { invalidateEdgeCache, redactSecrets } from '../../http/security-and-response.mjs';
 import { dispatchGitHubWorkflow, cancelGitHubWorkflowRun, resolveGitHubAuth } from '../../http/github-workflow.mjs';
@@ -222,7 +222,8 @@ export async function createFleetBackedNewbornRun(sql, options = {}) {
   const {
     runType = 'discovery', seedQueries = [], seedBoards = [], seedPinIds = [], selectedKeywords = [],
     folderId = null, workspaceId = 1, clusterId = null,
-    settingsOverrides = null, shards = 4, env = null
+    settingsOverrides = null, shards = 4, env = null,
+    dedupActiveFolderWindowHours = null, nowMs = Date.now()
   } = options;
 
   const combinedKeywords = Array.from(new Set(
@@ -307,22 +308,68 @@ export async function createFleetBackedNewbornRun(sql, options = {}) {
   };
   const configSnapshot = sanitizeForJsonb(baseSnapshot);
 
-  const rows = await sql`
-    INSERT INTO newborn_runs (
-      run_type, status, execution_mode, progress_stage, progress_detail, progress_pct,
-      folder_id, cluster_id, seed_queries, selected_keywords, config_snapshot,
-      shards_total, shards_completed, shards_failed, cookie_mode, telemetry, started_at, workspace_id
-    )
-    VALUES (
-      ${runType}, 'queued', 'fleet', 'queued',
-      ${`Queued — dispatching ${clampedShards} GitHub Actions Fleet runner${clampedShards === 1 ? '' : 's'}…`},
-      2, ${effectiveFolderId}, ${numericClusterId},
-      ${jsonbParam(sql, combinedKeywords)}, ${jsonbParam(sql, combinedKeywords)}, ${jsonbParam(sql, configSnapshot)},
-      ${clampedShards}, 0, 0, 'pending', '{"shards":{},"funnel":{}}'::jsonb, NOW(), ${wid}
-    )
-    RETURNING *;
-  `;
-  const createdRow = Array.isArray(rows) ? rows[0] : null;
+  const dedupHours = Number.isInteger(Number(dedupActiveFolderWindowHours)) && Number(dedupActiveFolderWindowHours) > 0
+    ? Number(dedupActiveFolderWindowHours)
+    : null;
+
+  let createdRow = null;
+  if (dedupHours !== null && effectiveFolderId !== null) {
+    const claimNowIso = new Date(nowMs).toISOString();
+    createdRow = await runInTx(sql, async (tx) => {
+      if (typeof sql.begin === 'function') {
+        await tx`SELECT pg_advisory_xact_lock(hashtext(${`newborn_rehunt:${wid}:${effectiveFolderId}`}));`;
+      }
+      const claimedRows = await tx`
+        INSERT INTO newborn_runs (
+          run_type, status, execution_mode, progress_stage, progress_detail, progress_pct,
+          folder_id, cluster_id, seed_queries, selected_keywords, config_snapshot,
+          shards_total, shards_completed, shards_failed, cookie_mode, telemetry, started_at, workspace_id
+        )
+        SELECT
+          ${runType}, 'queued', 'fleet', 'queued',
+          ${`Queued — dispatching ${clampedShards} GitHub Actions Fleet runner${clampedShards === 1 ? '' : 's'}…`},
+          2, ${effectiveFolderId}, ${numericClusterId},
+          ${jsonbParam(tx, combinedKeywords)}, ${jsonbParam(tx, combinedKeywords)}, ${jsonbParam(tx, configSnapshot)},
+          ${clampedShards}, 0, 0, 'pending', '{"shards":{},"funnel":{}}'::jsonb, NOW(), ${wid}
+        WHERE NOT EXISTS (
+          SELECT 1 FROM newborn_runs nr
+          WHERE nr.workspace_id = ${wid}
+            AND nr.folder_id = ${effectiveFolderId}
+            AND nr.status IN ('queued', 'running')
+            AND nr.started_at > (${claimNowIso}::timestamptz - MAKE_INTERVAL(hours => ${dedupHours}))
+        )
+        RETURNING *;
+      `;
+      return Array.isArray(claimedRows) ? claimedRows[0] || null : null;
+    });
+    if (!createdRow) {
+      return {
+        ok: true,
+        skipped: true,
+        already_queued: true,
+        reason: 'already_queued_or_running',
+        workspace_id: wid,
+        folder_id: effectiveFolderId
+      };
+    }
+  } else {
+    const rows = await sql`
+      INSERT INTO newborn_runs (
+        run_type, status, execution_mode, progress_stage, progress_detail, progress_pct,
+        folder_id, cluster_id, seed_queries, selected_keywords, config_snapshot,
+        shards_total, shards_completed, shards_failed, cookie_mode, telemetry, started_at, workspace_id
+      )
+      VALUES (
+        ${runType}, 'queued', 'fleet', 'queued',
+        ${`Queued — dispatching ${clampedShards} GitHub Actions Fleet runner${clampedShards === 1 ? '' : 's'}…`},
+        2, ${effectiveFolderId}, ${numericClusterId},
+        ${jsonbParam(sql, combinedKeywords)}, ${jsonbParam(sql, combinedKeywords)}, ${jsonbParam(sql, configSnapshot)},
+        ${clampedShards}, 0, 0, 'pending', '{"shards":{},"funnel":{}}'::jsonb, NOW(), ${wid}
+      )
+      RETURNING *;
+    `;
+    createdRow = Array.isArray(rows) ? rows[0] : null;
+  }
   const runRowId = Number(createdRow?.id);
   if (!createdRow || !Number.isInteger(runRowId) || runRowId <= 0) {
     const err = new Error('Failed to persist queued newborn_runs row (empty RETURNING result).');

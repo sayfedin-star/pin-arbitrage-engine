@@ -6,6 +6,7 @@
  * clean separation between shared `tracked_keywords` and per-workspace `workspace_keywords`.
  */
 
+import { runInTx, runInSavepoint } from '../../db/client.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { sanitizeHttpUrl, sanitizePopularPinsWire, sanitizeWireMetadata } from '../../domain/wire-sanitizer.mjs';
 import {
@@ -15,6 +16,7 @@ import {
   parsePositiveWorkspaceId
 } from '../workspaces/context.mjs';
 import { parseStrictPositiveInt } from '../workspaces/entity-lifecycle.mjs';
+import { initializeFolderKeywordNewbornScheduleTx } from '../newborn/cadence-store.mjs';
 
 const DEFAULT_SERP_QUOTA = 25;
 
@@ -101,6 +103,17 @@ async function linkKeywordToWorkspaceAndFolder(db, { folderId, wid, keywordId, e
       VALUES (${folderId}, ${wid}, ${keywordId}, NOW())
       ON CONFLICT (folder_id, keyword_id) DO NOTHING;
     `;
+  }
+  try {
+    await runInSavepoint(db, 'sp_init_kw_newborn_sched', (sp) =>
+      initializeFolderKeywordNewbornScheduleTx(sp, {
+        workspaceId: wid,
+        folderId,
+        keywordIds: [keywordId]
+      })
+    );
+  } catch (schedErr) {
+    console.warn('[keyword-registration] Newborn schedule init warning:', schedErr?.message || String(schedErr));
   }
 }
 
@@ -190,8 +203,7 @@ export async function addKeyword(sql, {
     kfiSerpTopN = clampKfiTopN(Number(crawl_pages_limit) * 25, DEFAULT_SERP_QUOTA);
   }
 
-  const runInTx = async (fn) => (typeof sql?.begin === 'function' ? sql.begin(fn) : fn(sql));
-  return await runInTx((tx) => upsertOrLinkKeyword(tx, {
+  return await runInTx(sql, (tx) => upsertOrLinkKeyword(tx, {
     cleanKeyword, category: cleanCategory, kfiSerpTopN, wid, targetFolderId
   }));
 }
@@ -235,8 +247,7 @@ export async function resolveKeywordBySlug(sql, slug, autoCreate = false, option
         throw makeHttpError(400, 'BAD_REQUEST', 'Valid numeric folder_id is required.');
       }
     }
-    const runInTx = async (fn) => (typeof sql?.begin === 'function' ? sql.begin(fn) : fn(sql));
-    return await runInTx(async (tx) => {
+    return await runInTx(sql, async (tx) => {
       let targetFolderId = null;
       if (explicitFid !== null) {
         const [folderRow] = await tx`SELECT id FROM keyword_folders WHERE id = ${explicitFid} AND workspace_id = ${wid} LIMIT 1;`;
@@ -251,7 +262,7 @@ export async function resolveKeywordBySlug(sql, slug, autoCreate = false, option
       });
     });
   }
-  return await upsertOrLinkKeyword(sql, {
+  return await runInTx(sql, (tx) => upsertOrLinkKeyword(tx, {
     cleanKeyword: normalized, category: 'Organic Search', wid: DEFAULT_WORKSPACE_ID, targetFolderId: null
-  });
+  }));
 }

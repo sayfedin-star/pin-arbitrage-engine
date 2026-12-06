@@ -123,8 +123,9 @@ export async function setCachedVisualSearchMatches(sql, pinId, matches, ttlDays 
     rememberSeedPin(cacheKey, seedPin, ttlDays);
   }
 
-  // Write to Postgres
+  // Write to Postgres using strict parameterized make_interval
   if (!sql) return true;
+  const safeDays = Math.max(1, Math.min(90, Math.round(Number(ttlDays) || 7)));
   try {
     await sql`
       INSERT INTO pin_visual_search_cache (workspace_id, pin_id, matches, created_at, expires_at)
@@ -133,7 +134,7 @@ export async function setCachedVisualSearchMatches(sql, pinId, matches, ttlDays 
         ${cleanPin},
         ${jsonbParam(sql, matches)},
         NOW(),
-        NOW() + (${ttlDays} || ' days')::interval
+        NOW() + make_interval(days => ${safeDays}::int)
       )
       ON CONFLICT (workspace_id, pin_id) DO UPDATE SET
         matches = CASE
@@ -142,7 +143,7 @@ export async function setCachedVisualSearchMatches(sql, pinId, matches, ttlDays 
           ELSE pin_visual_search_cache.matches
         END,
         created_at = NOW(),
-        expires_at = NOW() + (${ttlDays} || ' days')::interval;
+        expires_at = NOW() + make_interval(days => ${safeDays}::int);
     `;
 
     // Opportunistic cleanup: 2% probability on write
@@ -210,4 +211,16 @@ export async function getOrFetchVisualSearchMatches(sql, pinId, fetcherFn, optio
 
   inflightRequests.set(cacheKey, fetchPromise);
   return await fetchPromise;
+}
+
+export async function invalidateCachedVisualSearchMatches(sql, pinId, optionsOrEnv = null) {
+  const cleanPin = String(pinId || '').trim();
+  if (!cleanPin) return;
+  const wid = resolveVisualWorkspaceId(optionsOrEnv);
+  seedPinMemoryCache.delete(makeVisualCacheKey(wid, cleanPin));
+  if (!sql || typeof sql !== 'function') return;
+  await sql`
+    DELETE FROM pin_visual_search_cache
+    WHERE workspace_id = ${wid} AND pin_id = ${cleanPin};
+  `.catch(() => {});
 }

@@ -64,15 +64,17 @@ export function sanitizeDossierTrajectory(dossier) {
     chrono.find((x) => x?.created_at)?.created_at ??
     null;
 
+  const distinctCalDays = new Set(chrono.map((x) => snapDateStr(x)).filter(Boolean)).size;
+  const isDay1Only = Boolean(dossier.creative?.is_day1_baseline === true || distinctCalDays <= 1);
+
   if (chrono[0]) {
     if (chrono[0].is_hydration_jump === undefined) {
       chrono[0].is_hydration_jump = false;
     }
-    const baseSaves = parseNullableFiniteNumber(chrono[0].save_count);
     chrono[0].is_baseline = true;
-    chrono[0].daily_save_velocity = baseSaves === null ? null : 0;
-    chrono[0].window_24h_velocity = baseSaves === null ? null : 0;
-    chrono[0].window_24h_delta = baseSaves === null ? null : 0;
+    chrono[0].daily_save_velocity = null;
+    chrono[0].window_24h_velocity = null;
+    chrono[0].window_24h_delta = null;
   }
 
   for (let i = 1; i < chrono.length; i++) {
@@ -176,25 +178,33 @@ export function sanitizeDossierTrajectory(dossier) {
   }
 
   for (const day of chrono) {
+    if (isDay1Only) {
+      day.is_baseline = true;
+      day.daily_save_velocity = null;
+      day.window_24h_velocity = null;
+      day.window_24h_delta = null;
+    }
     if (Array.isArray(day.ranking_keywords)) {
       for (const kw of day.ranking_keywords) {
         if (!kw || typeof kw !== 'object') continue;
-        const rawRank = Number(kw.rank_position ?? kw.rank ?? kw.live_serp_rank);
-        const hasPos = Number.isFinite(rawRank) && rawRank >= 1;
-        if (!hasPos) {
+        const pickPos = (v) => (v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v)) && Number(v) >= 1 ? Number(v) : null);
+        const authPos = pickPos(kw.rank_position);
+        const guestPos = pickPos(kw.guest_rank_position);
+        const livePos = pickPos(kw.live_serp_rank);
+        const rankField = pickPos(kw.rank);
+        const activePos = !kw.is_displaced ? (authPos ?? guestPos ?? livePos ?? rankField) : null;
+        if (activePos === null) {
           kw.is_displaced = true;
-          const fallback = Number(kw.vault_rank || kw.last_known_rank || kw.rank || 1) || 1;
-          kw.last_known_rank = fallback;
+          const fallback = pickPos(kw.vault_rank) ?? pickPos(kw.last_known_rank) ?? pickPos(kw.last_known_guest_rank) ?? rankField ?? 1;
+          kw.last_known_rank = pickPos(kw.last_known_rank) ?? fallback;
           kw.vault_rank = fallback;
           kw.rank = fallback;
           kw.live_serp_rank = null;
-        } else if (kw.is_displaced) {
-          kw.vault_rank = Number(kw.vault_rank || kw.last_known_rank || rawRank) || 1;
-          kw.live_serp_rank = null;
         } else {
-          kw.live_serp_rank = rawRank;
+          kw.is_displaced = false;
+          kw.live_serp_rank = activePos;
           kw.vault_rank = null;
-          kw.rank = rawRank;
+          kw.rank = activePos;
         }
       }
     }
@@ -215,15 +225,15 @@ export function sanitizeDossierTrajectory(dossier) {
 
     const rawTrajVel = parseNullableFiniteNumber(desc[0].window_24h_velocity ?? desc[0].daily_save_velocity);
     const rawCreativeVel = parseNullableFiniteNumber(nextCreative.daily_save_velocity);
-    const trajVel = rawTrajVel ?? 0;
-    const creativeFallbackVel = rawCreativeVel ?? 0;
-    const creativeSaves = nextCreative.save_count !== null ? nextCreative.save_count : 0;
-    if (nextCreative._trajectoryStale24h) {
+    if (isDay1Only) {
+      nextCreative.is_day1_baseline = true;
+      nextCreative.daily_save_velocity = null;
+      nextCreative.delta_saves_24h = null;
+      nextCreative.delta_repins_24h = null;
+    } else if (nextCreative._trajectoryStale24h) {
       nextCreative.daily_save_velocity = nextCreative.save_count === null && rawTrajVel === null && rawCreativeVel === null ? null : 0;
     } else if (rawTrajVel === null && rawCreativeVel === null) {
       nextCreative.daily_save_velocity = null;
-    } else if (chrono.length === 1 && trajVel === 0 && creativeFallbackVel > 0 && (creativeSaves <= 0 || creativeFallbackVel < creativeSaves)) {
-      nextCreative.daily_save_velocity = clampVel(creativeFallbackVel);
     } else {
       nextCreative.daily_save_velocity = clampVel(
         safeFiniteNum(desc[0].window_24h_velocity ?? desc[0].daily_save_velocity ?? nextCreative.daily_save_velocity, 0)

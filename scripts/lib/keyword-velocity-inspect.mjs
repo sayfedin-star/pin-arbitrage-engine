@@ -389,7 +389,7 @@ export async function inspectPinsConcurrently(pins, kw, label = 'Worker', option
           enrichedPins.push(buildPidgetsEnrichedPin(p, pidgetsPin, kw));
           return;
         }
-        if (pidgetsPin?.is_transient_error === true) {
+        if (guard.pidgetsOnlyFastLane === true || pidgetsPin?.is_transient_error === true) {
           pidgetsTransientSkipCount++;
           return;
         }

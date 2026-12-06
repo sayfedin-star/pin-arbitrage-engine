@@ -1,7 +1,8 @@
 /**
  * src/modules/keywords/serp-crawler-fetch.mjs
  *
- * Extracted `BaseSearchResource/get` pagination & historical baseline loader (`< 500 LOC`).
+ * Dual-SERP `BaseSearchResource/get` fetcher (strict natural `page_size: 25` Auth + Guest Zero-Cookie `_auth=0`
+ * retaining `e1_*` signatures and Promoted Ads; zero hidden `page_size: 50` over-fetching) & baseline loader (`< 365 LOC`).
  */
 
 import {
@@ -9,37 +10,35 @@ import {
   pinterestFetch,
   extractCanonicalNumericPinId
 } from '../../core/pinterest/index.mjs';
+import { extractImageSignature, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { isCommercialOrAdPin, extractPromotedPinRecord } from './ad-filter.mjs';
 import { extractRankedGuidesFromSearchResponse } from './expansion-engine.mjs';
 
 export async function fetchSerpSearchPages({
   query,
-  rawCookie,
-  targetCount,
-  maxPages,
-  excludePromoted,
-  excludeBoardsAndSuggestions,
-  excludeIgnoredPins,
-  ignoredPinSet,
+  rawCookie = '',
+  mode = null,
+  targetCount = 25,
+  maxPages = null,
+  excludePromoted = true,
+  excludeBoardsAndSuggestions = true,
+  excludeIgnoredPins = true,
+  ignoredPinSet = new Set(),
   skipTopEnrich = false,
   onHeartbeat = null
 }) {
   const cleanCookie = typeof rawCookie === 'string' ? rawCookie.trim() : '';
-  const hasAuthCookie = Boolean(cleanCookie);
-  let activeZone = hasAuthCookie ? 'AUTH_COOKIE' : 'ZERO_COOKIE';
-  const guestHeaders = getStandardPinterestHeaders({
-    zone: 'ZERO_COOKIE',
+  const requestedMode = mode === 'guest' ? 'guest' : (mode === 'auth' ? 'auth' : (cleanCookie ? 'auth' : 'guest'));
+  const useAuthZone = requestedMode === 'auth' && Boolean(cleanCookie);
+  const activeZone = useAuthZone ? 'AUTH_COOKIE' : 'ZERO_COOKIE';
+  const effectiveMode = useAuthZone ? 'auth' : 'guest';
+
+  const headers = getStandardPinterestHeaders({
+    zone: activeZone,
+    ...(useAuthZone ? { cookie: cleanCookie } : {}),
     referer: `https://www.pinterest.com/search/pins/?q=${query}`,
     extraHeaders: { 'x-pinterest-pws-handler': 'www/search/pins.js' }
   });
-  let headers = hasAuthCookie
-    ? getStandardPinterestHeaders({
-        zone: 'AUTH_COOKIE',
-        cookie: cleanCookie,
-        referer: `https://www.pinterest.com/search/pins/?q=${query}`,
-        extraHeaders: { 'x-pinterest-pws-handler': 'www/search/pins.js' }
-      })
-    : guestHeaders;
 
   const rawResults = [];
   const promotedPins = [];
@@ -47,14 +46,27 @@ export async function fetchSerpSearchPages({
   let page = 1;
   let preparedGuides = [];
   const seenPagingIds = new Set();
+  const seenGuestSigs = new Set();
   const seenPromotedKeys = new Set();
   let organicPinsCollected = 0;
+  let e1TokenCount = 0;
   let totalSlotCursor = 0;
   let paginationAbortedByHttp = false;
+  let authExpired = false;
+  let lastHttpStatus = null;
   let lastHeartbeatTime = Date.now();
 
-  while (organicPinsCollected < targetCount && page <= maxPages) {
-    const optionsObj = { query: decodeURIComponent(query), scope: 'pins', page_size: 50 };
+  // Strict 1-Page (25-item) natural browser fingerprint discipline:
+  // Never over-fetch page_size: 50; paginate beyond Page 1 ONLY when effective serp_top_n > 25.
+  const NATURAL_SERP_PAGE_SIZE = 25;
+  const safeTargetCount = Math.max(1, Math.round(Number(targetCount) || NATURAL_SERP_PAGE_SIZE));
+  const pageSize = NATURAL_SERP_PAGE_SIZE;
+  const effectiveMaxPages = safeTargetCount <= NATURAL_SERP_PAGE_SIZE
+    ? 1
+    : Math.max(1, Math.min(40, Number(maxPages) || Math.ceil(safeTargetCount / NATURAL_SERP_PAGE_SIZE)));
+
+  while (organicPinsCollected < safeTargetCount && page <= effectiveMaxPages) {
+    const optionsObj = { query: decodeURIComponent(query), scope: 'pins', page_size: pageSize };
     if (bookmark) optionsObj.bookmarks = [bookmark];
     const url = `https://www.pinterest.com/resource/BaseSearchResource/get/?source_url=%2Fsearch%2Fpins%2F%3Fq%3D${query}&data=${encodeURIComponent(JSON.stringify({ options: optionsObj, context: {} }))}`;
 
@@ -62,30 +74,38 @@ export async function fetchSerpSearchPages({
     try {
       res = await pinterestFetch(url, {
         zone: activeZone,
-        cookie: activeZone === 'AUTH_COOKIE' ? cleanCookie : '',
+        cookie: useAuthZone ? cleanCookie : '',
         headers,
         signal: AbortSignal.timeout(8000)
       });
+      lastHttpStatus = res.status;
+
       if (res.status === 401 || res.status === 412) {
         if (res?.body && !res.bodyUsed) await res.body.cancel().catch(() => {});
-        if (activeZone === 'AUTH_COOKIE') {
-          activeZone = 'ZERO_COOKIE';
-          headers = guestHeaders;
-          res = await pinterestFetch(url, { zone: 'ZERO_COOKIE', headers: guestHeaders, signal: AbortSignal.timeout(8000) });
+        if (useAuthZone) {
+          authExpired = true;
+          paginationAbortedByHttp = true;
+          break;
         }
-      } else if (res.status === 403 || res.status === 429) {
+        if (page === 1) throw new Error(`Pinterest Guest Search API returned HTTP ${res.status}`);
+        paginationAbortedByHttp = true;
+        break;
+      }
+
+      if (res.status === 403 || res.status === 429) {
         if (res?.body && !res.bodyUsed) await res.body.cancel().catch(() => {});
         await new Promise((r) => setTimeout(r, 2500 + Math.floor(Math.random() * 1500)));
         res = await pinterestFetch(url, {
           zone: activeZone,
-          cookie: activeZone === 'AUTH_COOKIE' ? cleanCookie : '',
+          cookie: useAuthZone ? cleanCookie : '',
           headers,
           signal: AbortSignal.timeout(8000)
         });
+        lastHttpStatus = res.status;
       }
 
       if (!res.ok) {
-        if (page === 1) throw new Error(`Pinterest Search API returned HTTP ${res.status}`);
+        if (page === 1) throw new Error(`Pinterest ${effectiveMode === 'auth' ? 'Auth' : 'Guest'} Search API returned HTTP ${res.status}`);
         paginationAbortedByHttp = true;
         break;
       }
@@ -100,14 +120,19 @@ export async function fetchSerpSearchPages({
 
       for (const it of pageItems) {
         if (!it || typeof it !== 'object') continue;
-        if (excludeBoardsAndSuggestions && (it.format === 'Related Interests' || it.format === 'board' || it.type === 'board' || it.type === 'interstitial')) continue;
+        if (excludeBoardsAndSuggestions && (
+          it.format === 'Related Interests' || it.format === 'board'
+          || it.type === 'board' || it.type === 'interstitial'
+        )) continue;
+
         const isAd = isCommercialOrAdPin(it);
         if (!isAd && it.type !== 'pin') continue;
         totalSlotCursor++;
+
         if (excludePromoted && isAd) {
           const adRec = extractPromotedPinRecord(it, {
             slot: totalSlotCursor,
-            mode: activeZone === 'AUTH_COOKIE' ? 'auth' : 'guest'
+            mode: effectiveMode
           });
           if (adRec && !seenPromotedKeys.has(adRec.ad_identity_key)) {
             seenPromotedKeys.add(adRec.ad_identity_key);
@@ -116,21 +141,38 @@ export async function fetchSerpSearchPages({
           continue;
         }
         if (it.type !== 'pin') continue;
+
         const pid = extractCanonicalNumericPinId(it);
-        if (!pid) continue;
-        if (excludeIgnoredPins && ignoredPinSet.has(pid)) continue;
-        if (!seenPagingIds.has(pid)) {
-          seenPagingIds.add(pid);
-          organicPinsCollected++;
+        if (pid) {
+          if (excludeIgnoredPins && ignoredPinSet.has(pid)) continue;
+          if (!seenPagingIds.has(pid)) {
+            seenPagingIds.add(pid);
+            organicPinsCollected++;
+          }
+          continue;
+        }
+
+        const rawId = toSafePrimitiveString(it.id || it.pin_id || it.entityId || '').trim();
+        if (/^e1_/i.test(rawId)) e1TokenCount++;
+        if (effectiveMode === 'guest') {
+          const imgUrl = toSafePrimitiveString(
+            it.images?.['736x']?.url || it.images?.orig?.url || it.images?.['474x']?.url || it.image_url || ''
+          );
+          const sig = extractImageSignature(it, imgUrl);
+          if (sig && !seenGuestSigs.has(sig)) {
+            seenGuestSigs.add(sig);
+            organicPinsCollected++;
+          }
         }
       }
 
+      // Page-1 Dual-SERP fast stop: for Guest mode, stop after 1 page once targetCount is reached
       const nextBookmark = rr.bookmark || (Array.isArray(rr.bookmarks) ? rr.bookmarks[0] : null) || rr.data?.bookmark || null;
       if (!nextBookmark || nextBookmark === '-end-' || nextBookmark === bookmark) break;
       bookmark = nextBookmark;
       page++;
 
-      if (organicPinsCollected < targetCount && page <= maxPages) {
+      if (organicPinsCollected < safeTargetCount && page <= effectiveMaxPages) {
         const jitter = skipTopEnrich ? (800 + Math.floor(Math.random() * 600)) : (2500 + Math.floor(Math.random() * 1500));
         await new Promise((r) => setTimeout(r, jitter));
       }
@@ -140,7 +182,7 @@ export async function fetchSerpSearchPages({
       }
     } catch (fetchErr) {
       if (page === 1) throw fetchErr;
-      console.warn(`[crawlKeywordSERP] Pagination aborted on page ${page}:`, fetchErr?.message);
+      console.warn(`[crawlKeywordSERP] ${effectiveMode} pagination aborted on page ${page}:`, fetchErr?.message);
       paginationAbortedByHttp = true;
       break;
     } finally {
@@ -148,14 +190,27 @@ export async function fetchSerpSearchPages({
     }
   }
 
-  return { rawResults, promotedPins, preparedGuides, seenPagingIds, paginationAbortedByHttp };
+  return {
+    modeUsed: effectiveMode,
+    authExpired,
+    lastHttpStatus,
+    rawResults,
+    promotedPins,
+    preparedGuides,
+    seenPagingIds,
+    organicPinsCollected,
+    e1TokenCount,
+    paginationAbortedByHttp
+  };
 }
 
-export async function loadSerpBaselines(sql, { kid, workspaceId = 1, seenPagingIds, todayIsoDate }) {
+export async function loadSerpBaselines(sql, { kid, workspaceId = 1, seenPagingIds, todayIsoDate, workspaceAnchorDate = null }) {
   const wid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
-  const immediateSnapshots = await sql`
+  const allActiveSnapshots = await sql`
     SELECT
       ksp.pin_id, ksp.rank_position, ksp.prev_rank_position,
+      ksp.guest_rank_position, ksp.prev_guest_rank_position, ksp.guest_seen_count,
+      ksp.first_seen_at,
       ump.save_count, ump.repin_count, ump.comment_count, ksp.crawled_at,
       ump.created_at_pinterest, ump.creation_method, ump.is_hydrated AS is_deep_hydrated,
       ump.title, ump.image_url, COALESCE(ump.clean_domain, '') AS domain,
@@ -167,39 +222,77 @@ export async function loadSerpBaselines(sql, { kid, workspaceId = 1, seenPagingI
     WHERE ksp.workspace_id = ${wid} AND ksp.keyword_id = ${kid} AND ksp.is_displaced = FALSE;
   `;
 
+  // Separate active Auth snapshots (`rank_position >= 1`) from active Guest snapshots (`guest_rank_position >= 1`)
+  const immediateSnapshots = [];
+  const guestImmediateSnapshots = [];
   const immediateMap = new Map();
+  const guestImmediateMap = new Map();
   const baselineMap = new Map();
+  const pinWorkspaceFirstSeenDateMap = new Map();
   let baselineSnapshotDate = null;
 
-  for (const s of (immediateSnapshots || [])) {
+  for (const s of (allActiveSnapshots || [])) {
     const pid = String(s.pin_id);
-    immediateMap.set(pid, {
-      snapshotId: null,
-      rank: Number(s.rank_position || 0),
-      saves: s.save_count != null ? Number(s.save_count) : null,
-      repins: s.repin_count != null ? Number(s.repin_count) : null,
-      comments: Number(s.comment_count || 0),
-      title: s.title || '',
-      imageUrl: s.image_url || null,
-      domain: s.domain || '',
-      destinationUrl: s.destination_url || '',
-      creatorUsername: s.creator_username || '',
-      visualAnnotations: s.visual_annotations || [],
-      snapshotDate: s.crawled_at,
-      createdAt: s.crawled_at,
-      created_at_pinterest: s.created_at_pinterest,
-      creation_method: s.creation_method,
-      is_deep_hydrated: Boolean(s.is_deep_hydrated)
-    });
-    const snapDateStr = s.crawled_at instanceof Date ? s.crawled_at.toISOString().slice(0, 10) : (s.crawled_at ? String(s.crawled_at).slice(0, 10) : todayIsoDate);
-    if (snapDateStr && snapDateStr < todayIsoDate && s.save_count != null) {
-      baselineMap.set(pid, { saves: Number(s.save_count), repins: s.repin_count != null ? Number(s.repin_count) : null, date: snapDateStr, is_hydrated: Boolean(s.is_deep_hydrated) });
-      if (!baselineSnapshotDate) baselineSnapshotDate = new Date(snapDateStr);
+    const firstSeenIso = s.first_seen_at instanceof Date
+      ? s.first_seen_at.toISOString().slice(0, 10)
+      : (s.first_seen_at ? String(s.first_seen_at).slice(0, 10) : null);
+    if (firstSeenIso) pinWorkspaceFirstSeenDateMap.set(pid, firstSeenIso);
+
+    if (s.guest_rank_position != null && Number(s.guest_rank_position) >= 1) {
+      guestImmediateSnapshots.push(s);
+      guestImmediateMap.set(pid, {
+        guestRank: Number(s.guest_rank_position),
+        guestSeenCount: Number(s.guest_seen_count || 0)
+      });
+    }
+
+    if (s.rank_position != null && Number(s.rank_position) >= 1) {
+      immediateSnapshots.push(s);
+      immediateMap.set(pid, {
+        snapshotId: null,
+        rank: Number(s.rank_position),
+        saves: s.save_count != null ? Number(s.save_count) : null,
+        repins: s.repin_count != null ? Number(s.repin_count) : null,
+        comments: Number(s.comment_count || 0),
+        title: s.title || '',
+        imageUrl: s.image_url || null,
+        domain: s.domain || '',
+        destinationUrl: s.destination_url || '',
+        creatorUsername: s.creator_username || '',
+        visualAnnotations: s.visual_annotations || [],
+        snapshotDate: s.crawled_at,
+        createdAt: s.crawled_at,
+        created_at_pinterest: s.created_at_pinterest,
+        creation_method: s.creation_method,
+        is_deep_hydrated: Boolean(s.is_deep_hydrated)
+      });
+      const snapDateStr = s.crawled_at instanceof Date
+        ? s.crawled_at.toISOString().slice(0, 10)
+        : (s.crawled_at ? String(s.crawled_at).slice(0, 10) : todayIsoDate);
+      if (snapDateStr && snapDateStr < todayIsoDate && s.save_count != null) {
+        baselineMap.set(pid, {
+          saves: Number(s.save_count),
+          repins: s.repin_count != null ? Number(s.repin_count) : null,
+          date: snapDateStr,
+          is_hydrated: Boolean(s.is_deep_hydrated)
+        });
+        if (!baselineSnapshotDate) baselineSnapshotDate = new Date(snapDateStr);
+      }
     }
   }
 
-  const existingDisplacedRows = await sql`SELECT pin_id, last_known_rank FROM keyword_serp_positions WHERE workspace_id = ${wid} AND keyword_id = ${kid} AND is_displaced = TRUE;`;
-  const existingDisplacedMap = new Map((existingDisplacedRows || []).map((d) => [String(d.pin_id), d]));
+  const existingDisplacedRows = await sql`
+    SELECT pin_id, last_known_rank, last_known_guest_rank, first_seen_at
+    FROM keyword_serp_positions
+    WHERE workspace_id = ${wid} AND keyword_id = ${kid} AND is_displaced = TRUE;
+  `;
+  const existingDisplacedMap = new Map();
+  for (const d of (existingDisplacedRows || [])) {
+    const pid = String(d.pin_id);
+    existingDisplacedMap.set(pid, d);
+    const fsIso = d.first_seen_at instanceof Date ? d.first_seen_at.toISOString().slice(0, 10) : (d.first_seen_at ? String(d.first_seen_at).slice(0, 10) : null);
+    if (fsIso && !pinWorkspaceFirstSeenDateMap.has(pid)) pinWorkspaceFirstSeenDateMap.set(pid, fsIso);
+  }
 
   const discoveredPids = Array.from(seenPagingIds);
   const globalSavesMap = new Map();
@@ -211,7 +304,9 @@ export async function loadSerpBaselines(sql, { kid, workspaceId = 1, seenPagingI
       sql`
         SELECT DISTINCT ON (pin_id) pin_id, recorded_date::text AS snapshot_date, save_count, repin_count, is_hydrated
         FROM pins_daily_metrics
-        WHERE pin_id = ANY(${discoveredPids}) AND recorded_date < (NOW() AT TIME ZONE 'UTC')::date AND save_count IS NOT NULL
+        WHERE pin_id = ANY(${discoveredPids})
+          AND recorded_date < (NOW() AT TIME ZONE 'UTC')::date
+          AND save_count IS NOT NULL
         ORDER BY pin_id, recorded_date DESC;
       `,
       sql`
@@ -236,7 +331,9 @@ export async function loadSerpBaselines(sql, { kid, workspaceId = 1, seenPagingI
     for (const pm of (priorMetricRows || [])) {
       const pid = String(pm.pin_id);
       const pmDateStr = String(pm.snapshot_date || '').slice(0, 10);
-      if (pmDateStr && pmDateStr < todayIsoDate) {
+      // Enforce workspace anchor floor: never borrow another workspace's snapshot prior to this workspace's discovery date
+      const pinAnchor = pinWorkspaceFirstSeenDateMap.get(pid) || workspaceAnchorDate || todayIsoDate;
+      if (pmDateStr && pmDateStr < todayIsoDate && pmDateStr >= pinAnchor) {
         baselineMap.set(pid, {
           saves: pm.save_count != null ? Number(pm.save_count) : null,
           repins: pm.repin_count != null ? Number(pm.repin_count) : null,
@@ -249,5 +346,16 @@ export async function loadSerpBaselines(sql, { kid, workspaceId = 1, seenPagingI
     }
   }
 
-  return { immediateSnapshots, immediateMap, baselineMap, baselineSnapshotDate, existingDisplacedMap, globalSavesMap, globalRepinsMap, masterCacheMap };
+  return {
+    immediateSnapshots,
+    guestImmediateSnapshots,
+    immediateMap,
+    guestImmediateMap,
+    baselineMap,
+    baselineSnapshotDate,
+    existingDisplacedMap,
+    globalSavesMap,
+    globalRepinsMap,
+    masterCacheMap
+  };
 }

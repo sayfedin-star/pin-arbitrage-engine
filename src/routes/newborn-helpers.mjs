@@ -155,7 +155,7 @@ export function buildHuntOverridesFromBody(body = {}, { isSnowball = false } = {
       : (p.related_pins !== undefined ? p.related_pins : p.related_pin_snowball);
     if (relRaw !== undefined) {
       const rObj = typeof relRaw === 'boolean' ? { enabled: relRaw } : (relRaw || {});
-      const relatedEnabled = isSnowball ? true : (rObj.enabled !== false);
+      const relatedEnabled = isSnowball ? true : (rObj.enabled === true);
       const targetPins = Math.max(25, Math.min(2000, Math.round(safeNum(rObj.target_pins ?? rObj.limit, 200) || 200)));
       surfaces.related_pin_snowball = {
         enabled: relatedEnabled,

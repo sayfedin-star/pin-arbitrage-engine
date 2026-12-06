@@ -177,9 +177,10 @@ export function boardMatchesSeedQuery(boardName = '', boardSlug = '', seedQuery 
   }
 
   if (matchedTokens.length === 0) return false;
-  if (targetTokens.length <= 2) return true;
   if (matchedTokens.length >= 2) return true;
-  return matchedTokens.some((tok) => !BOARD_GENERIC_HEAD_WORDS.has(tok) && !BOARD_GENERIC_HEAD_WORDS.has(stemTokenLight(tok)));
+  const isGeneric = (tok) => BOARD_GENERIC_HEAD_WORDS.has(tok) || BOARD_GENERIC_HEAD_WORDS.has(stemTokenLight(tok));
+  if (matchedTokens.some((tok) => !isGeneric(tok))) return true;
+  return targetTokens.every(isGeneric);
 }
 
 export function parseBoardPath(boardUrl = '', fallbackOwner = '') {

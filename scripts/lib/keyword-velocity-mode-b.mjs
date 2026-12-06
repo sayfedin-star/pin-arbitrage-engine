@@ -79,6 +79,7 @@ export async function runSingleKeywordPartitionMode({ sql, signal = null, cfg })
     `bucket_${Math.floor(Date.now() / 600000)}`
   );
 
+  let phase1aFailedB = false;
   if (effectiveSerpHarvest && !signal?.aborted) {
     if (workerIndex === 0) {
       const effectiveToken = crypto.randomUUID();
@@ -93,10 +94,18 @@ export async function runSingleKeywordPartitionMode({ sql, signal = null, cfg })
           cookieCache: modeBCookieCache,
           resolveWorkspaceCookie: true
         });
-        if (syncWarning) console.warn(`[Phase 1A] Keyword ID ${kwRow.id} Top-N campaign sync warning: ${syncWarning}`);
-        const topNSyncMsg = syncRes.campaigns > 0 ? ` | synced ${syncRes.synced} Top-N pin(s) across ${syncRes.campaigns} campaign(s)` : '';
-        console.log('[Phase 1A] Lead Runner SERP ingest complete:', res?.pins_collected || res?.total_pins_processed || res?.crawled_pins || 'OK', `${dynamicMaxTopN !== null ? `(max_serp_top_n=${dynamicMaxTopN})` : ''}${topNSyncMsg}`.trim());
+        if (res && res.success === false && !res.in_progress) {
+          phase1aFailedB = true;
+          console.error(`[Phase 1A] Lead Runner SERP FAILED/SOFT_BLOCKED for Keyword ID ${kwRow.id}: reason=${res.reason || 'zero_organic_results'}, e1_tokens=${res.e1_token_count || 0}, promoted=${res.promoted_count || 0}`);
+        } else {
+          if (syncWarning) console.warn(`[Phase 1A] Keyword ID ${kwRow.id} Top-N campaign sync warning: ${syncWarning}`);
+          const topNSyncMsg = syncRes.campaigns > 0 ? ` | synced ${syncRes.synced} Top-N pin(s) across ${syncRes.campaigns} campaign(s)` : '';
+          const authCount = Number(res?.crawled_pins || 0);
+          const guestCount = Number(res?.guest_pins_count || 0) + Number(res?.unresolved_guest_count || 0);
+          console.log(`[Phase 1A] Lead Runner Dual-SERP ingest complete: auth=${authCount}, guest=${guestCount}, promoted=${res?.promoted_count || 0} ${dynamicMaxTopN !== null ? `(max_serp_top_n=${dynamicMaxTopN})` : ''}${topNSyncMsg}`.trim());
+        }
       } catch (err) {
+        phase1aFailedB = true;
         const isFatalSqlError = classifyFatalSerpSqlError(err);
         console.warn(`[Phase 1A] Lead Runner SERP error (code=${err?.code || 'N/A'}):`, redactText(err.message, { keywords: kwRow?.keyword ? [kwRow.keyword] : [] }));
         if (isFatalSqlError) fatalSerpDbErrB = err;
@@ -139,7 +148,7 @@ export async function runSingleKeywordPartitionMode({ sql, signal = null, cfg })
   const isOnlyActive = crawlScope === 'active_serp';
   let allPins = await withDbRetry(() => phase1bSqlB`
     SELECT DISTINCT ON (ksp.pin_id)
-      ksp.pin_id, ksp.keyword_id, ksp.rank_position, ksp.last_known_rank,
+      ksp.pin_id, ksp.keyword_id, ksp.rank_position, ksp.last_known_rank, ksp.guest_rank_position, ksp.last_known_guest_rank,
       ump.creator_username, ump.board_name, ump.description, ump.alt_text, ump.dominant_color,
       ump.comment_count, ump.share_count,
       ump.save_count, ump.repin_count, ump.daily_save_velocity,
@@ -162,15 +171,15 @@ export async function runSingleKeywordPartitionMode({ sql, signal = null, cfg })
           AND kip.keyword_id = ksp.keyword_id
           AND kip.pin_id = ksp.pin_id
       )
-    ORDER BY ksp.pin_id, ksp.is_displaced ASC, ksp.rank_position ASC NULLS LAST;
+    ORDER BY ksp.pin_id, ksp.is_displaced ASC, LEAST(COALESCE(ksp.rank_position, 9999), COALESCE(ksp.guest_rank_position, 9999)) ASC;
   `, { maxRetries: 2, baseDelayMs: 1500, maxDelayMs: 6000, retryOnStatementTimeout: true });
 
   allPins.sort((a, b) => {
     const isNumA = /^[0-9]+$/.test(a.pin_id);
     const isNumB = /^[0-9]+$/.test(b.pin_id);
     if (isNumA !== isNumB) return isNumA ? -1 : 1;
-    const rA = Number(a.rank_position) || Number(a.last_known_rank) || 9999;
-    const rB = Number(b.rank_position) || Number(b.last_known_rank) || 9999;
+    const rA = Number(a.rank_position) || Number(a.guest_rank_position) || Number(a.last_known_rank) || Number(a.last_known_guest_rank) || 9999;
+    const rB = Number(b.rank_position) || Number(b.guest_rank_position) || Number(b.last_known_rank) || Number(b.last_known_guest_rank) || 9999;
     if (rA !== rB) return rA - rB;
     return String(a.pin_id).localeCompare(String(b.pin_id));
   });
@@ -179,11 +188,14 @@ export async function runSingleKeywordPartitionMode({ sql, signal = null, cfg })
     const perWorkerCap = Math.max(1, Math.ceil(maxCatalogInspect / workerTotal));
     if (allPins.length > perWorkerCap) allPins = allPins.slice(0, perWorkerCap);
   }
-  if (allPins.length === 0) return;
+  if (allPins.length === 0) {
+    if (phase1aFailedB && !signal?.aborted) process.exitCode = 1;
+    return;
+  }
 
   const enrichedList = await inspectPinsConcurrently(allPins, kwRow, `Keyword Slice ${workerIndex + 1}/${workerTotal}`, { signal });
-  const unifiedDbSynced = await flushToUnifiedPostgres(buildUnifiedSyncList(allPins, enrichedList, kwRow.id), kwRow, signal, { sql });
-  console.log(`\n✅ Slice ${workerIndex + 1}/${workerTotal} Complete: Inspected ${enrichedList.length} pins | Flushed to Unified PostgreSQL.`);
+  const unifiedDbSynced = await flushToUnifiedPostgres(buildUnifiedSyncList(allPins, enrichedList, kwRow.id), kwRow, signal, { sql, workspaceId: workspaceIdInput });
+  console.log(`\n✅ Slice ${workerIndex + 1}/${workerTotal} Complete: Inspected ${enrichedList.length} pins | Flushed ${unifiedDbSynced} chunk(s) to Unified PostgreSQL.`);
 
   if (stepSummaryPath) {
     try {
@@ -197,5 +209,5 @@ export async function runSingleKeywordPartitionMode({ sql, signal = null, cfg })
     } catch (_) {}
   }
 
-  if (allPins.length > 0 && enrichedList.length === 0 && !signal?.aborted) process.exitCode = 1;
+  if ((phase1aFailedB || (allPins.length > 0 && enrichedList.length === 0)) && !signal?.aborted) process.exitCode = 1;
 }

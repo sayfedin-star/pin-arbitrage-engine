@@ -36,8 +36,10 @@ import {
   resolveLivePinForSync,
   deletePinAtomicallyInWorkspace
 } from './pins-helpers.mjs';
+import { registerPinRelatedRoutes } from './pins-related-routes.mjs';
 
 export async function pinsRoutesPlugin(app) {
+  registerPinRelatedRoutes(app);
   // 0. GET /api/pins/resolve-shortlink?url=...
   app.get('/api/pins/resolve-shortlink', async (request) => {
     const { searchParams } = request.paeApi;
@@ -333,6 +335,14 @@ export async function pinsRoutesPlugin(app) {
       }, 400, 0);
     }
     try {
+      await assertPinInWorkspace(sql, pinId, effectiveWid);
+    } catch (ownErr) {
+      if (ownErr?.status === 404 || ownErr?.status === 400) {
+        return jsonResponse({ success: false, error: ownErr.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST', message: redactSecrets(ownErr.message) }, ownErr.status, 0);
+      }
+      throw ownErr;
+    }
+    try {
       const force = searchParams.get('refresh') === 'true' || searchParams.get('force') === 'true';
       const result = await fetchPinAnnotationsIntel({
         sql,
@@ -401,12 +411,21 @@ export async function pinsRoutesPlugin(app) {
   app.get('/api/pins/:pin_id', async (request) => {
     const { sql, workspaceId, env, ctx, searchParams } = request.paeApi;
     const pinId = String(request.params?.pin_id || '');
+    const effectiveWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
     if (!pinId || !isValidPinId(pinId)) {
       return jsonResponse({
         success: false,
         error: 'INVALID_PIN_ID',
         message: 'Pin ID must be a valid identifier (numeric Snowflake, 10-30 digits)'
       }, 400);
+    }
+    try {
+      await assertPinInWorkspace(sql, pinId, effectiveWid);
+    } catch (ownErr) {
+      if (ownErr?.status === 404 || ownErr?.status === 400) {
+        return jsonResponse({ success: false, error: ownErr.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST', message: redactSecrets(ownErr.message) }, ownErr.status);
+      }
+      throw ownErr;
     }
     try {
       const forceRefresh = searchParams.get('refresh') === 'true';

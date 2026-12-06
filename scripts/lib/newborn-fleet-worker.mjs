@@ -1,15 +1,10 @@
 /**
  * scripts/lib/newborn-fleet-worker.mjs
  *
- * Stage 1 Sharded Newborn Worker & Stage 2 Fleet Run Consolidator.
- * - Uses `workspace_newborn_pins` (JOIN `universal_master_pins`) and `activeNewbornCampaignFilterSql`.
- * - Zero transitional or retired table references.
+ * Stage 1 Sharded Newborn Worker (`< 245 LOC`).
+ * Stage 2 Fleet Run Consolidator lives in `./newborn-fleet-consolidate.mjs` and is re-exported here.
  */
 
-import { invalidateWorkspaceEdgeCache } from '../../src/http/security-and-response.mjs';
-import { jsonbParam } from '../../src/db/client.mjs';
-import { stampAutomationRunTimestamp } from '../../src/modules/newborn/settings.mjs';
-import { getNewbornOverview } from '../../src/modules/newborn/queries.mjs';
 import {
   runNewbornDiscovery,
   runNewbornSnowball,
@@ -21,16 +16,15 @@ import {
   resolveShardAssignmentForWorker,
   extractSettingsOverridesFromSnapshot
 } from '../../src/modules/newborn/fleet-work-units.mjs';
+import { DEFAULT_FLEET_WORKER_TOTAL } from './fleet-runner.mjs';
 import {
-  appendStepSummary,
-  DEFAULT_FLEET_WORKER_TOTAL
-} from './fleet-runner.mjs';
-import {
-  parsePositiveInt,
   parseOptionalWorkspaceId,
   resolveActiveWorkspaceIds,
   isNewbornCampaignBlocked
 } from './newborn-fleet-dispatch.mjs';
+import { runNewbornFleetConsolidate } from './newborn-fleet-consolidate.mjs';
+
+export { runNewbornFleetConsolidate };
 
 /**
  * Stage 1: Executes a single sharded or coordinator Newborn fleet worker
@@ -180,8 +174,11 @@ export async function runNewbornFleetWorker({
       });
     }
     if (mode === 'snowball') {
+      const effectiveSnowballPins = shouldSliceInputs
+        ? seedPinIds.filter((_, idx) => idx % workerTotal === workerIndex)
+        : seedPinIds;
       return await runNewbornSnowball(sql, {
-        seedPinIds,
+        seedPinIds: effectiveSnowballPins,
         folderId,
         workspaceId: wid,
         routerOptions: effectiveRouterOpts,
@@ -227,217 +224,4 @@ export async function runNewbornFleetWorker({
     results.push({ workspace_id: wid, result: await runForWorkspace(wid) });
   }
   return { ok: true, workspace_ids: targetWorkspaceIds, results };
-}
-
-/**
- * Stage 2: Consolidates DB-backed Fleet runs (final status & authoritative counts)
- * + Executive Telemetry Summary backed by `workspace_newborn_pins`.
- */
-export async function runNewbornFleetConsolidate({ sql, parsedArgs = null, env = process.env, nowMs = Date.now() }) {
-  const stepSummaryPath = env?.GITHUB_STEP_SUMMARY || null;
-  const runId = parsedArgs?.runId ?? parsePositiveInt(env?.NEWBORN_RUN_ID ?? env?.RUN_ID);
-  let consolidatedRun = null;
-
-  const rawWidInput = parsedArgs?.workspaceId !== undefined
-    ? parsedArgs.workspaceId
-    : [env?.NEWBORN_WORKSPACE_ID, env?.WORKSPACE_ID].find((v) => v !== undefined && v !== null && String(v).trim() !== '');
-  const requestedWid = parseOptionalWorkspaceId(rawWidInput);
-  let wid = requestedWid || 1;
-
-  if (runId && sql && typeof sql === 'function') {
-    const [runRow] = await sql`
-      SELECT
-        id, workspace_id, status, cancel_requested_at, shards_total, shards_completed, shards_failed,
-        surfaces_used, telemetry, candidates_discovered, candidates_qualified, golden_pins_count
-      FROM newborn_runs
-      WHERE id = ${runId}
-      LIMIT 1;
-    `;
-
-    if (runRow) {
-      wid = parsePositiveInt(runRow.workspace_id) || wid;
-      const existingTelemetry = runRow.telemetry && typeof runRow.telemetry === 'object' ? runRow.telemetry : {};
-      const shardsMap = existingTelemetry.shards && typeof existingTelemetry.shards === 'object'
-        ? existingTelemetry.shards
-        : {};
-      const shardEntries = Object.values(shardsMap).filter((s) => s && typeof s === 'object');
-
-      let totalScrolled = 0;
-      let totalMatchedRepins = 0;
-      let totalHydrated = 0;
-      let anyRateLimited = false;
-      const mergedSurfacesSet = new Set(
-        (Array.isArray(runRow.surfaces_used) ? runRow.surfaces_used : [])
-          .map((s) => String(s || '').trim())
-          .filter(Boolean)
-      );
-      for (const s of shardEntries) {
-        totalScrolled += Number(s.scrolled_pins || 0);
-        totalMatchedRepins += Number(s.matched_repins || 0);
-        totalHydrated += Number(s.hydrated_pins || 0);
-        if (s.status === 'partial_rate_limited') anyRateLimited = true;
-        if (Array.isArray(s.surfaces_used)) {
-          for (const surf of s.surfaces_used) {
-            const cleanSurf = String(surf || '').trim();
-            if (cleanSurf) mergedSurfacesSet.add(cleanSurf);
-          }
-        }
-      }
-      const mergedSurfaces = Array.from(mergedSurfacesSet);
-      if (shardEntries.length === 0) {
-        totalScrolled = Number(runRow.candidates_discovered || 0);
-      }
-
-      const [authCounts] = await sql`
-        SELECT
-          COUNT(*) FILTER (WHERE rc.qualified_in_run = TRUE)::int AS verified_winners,
-          COUNT(*) FILTER (WHERE rc.qualified_in_run = TRUE AND wnp.is_golden_pin = TRUE)::int AS golden_pins_count
-        FROM newborn_run_candidates rc
-        LEFT JOIN workspace_newborn_pins wnp
-          ON wnp.workspace_id = rc.workspace_id
-         AND wnp.pin_id = rc.pin_id
-        LEFT JOIN universal_master_pins ump
-          ON ump.pin_id = wnp.pin_id
-        WHERE rc.run_id = ${runId}
-          AND rc.workspace_id = ${wid};
-      `;
-
-      const verifiedWinners = authCounts?.verified_winners !== null && authCounts?.verified_winners !== undefined
-        ? Number(authCounts.verified_winners)
-        : Number(runRow.candidates_qualified || 0);
-      const goldenCount = authCounts?.golden_pins_count !== null && authCounts?.golden_pins_count !== undefined
-        ? Number(authCounts.golden_pins_count)
-        : Number(runRow.golden_pins_count || 0);
-
-      const shardsTotal = Math.max(1, Number(runRow.shards_total) || shardEntries.length || 1);
-      const shardsCompleted = Number(runRow.shards_completed || 0);
-      const shardsFailed = Number(runRow.shards_failed || 0);
-
-      let finalStatus = 'completed';
-      let stopReason = null;
-      if (runRow.cancel_requested_at || runRow.status === 'cancelled') {
-        finalStatus = 'cancelled';
-        stopReason = 'operator_cancelled';
-      } else if (shardsCompleted === 0) {
-        finalStatus = 'failed';
-        stopReason = shardsFailed > 0 ? 'all_shards_failed' : 'zero_shards_completed';
-      } else if (anyRateLimited) {
-        finalStatus = 'partial_rate_limited';
-        stopReason = 'pinterest_rate_limit_circuit_open';
-      } else if (shardsFailed > 0 || shardsCompleted < shardsTotal) {
-        finalStatus = 'partial';
-        stopReason = shardsFailed > 0 ? 'partial_shard_failures' : 'incomplete_shards';
-      }
-
-      const finalDetail = finalStatus === 'cancelled'
-        ? `Fleet run cancelled (${shardsCompleted}/${shardsTotal} shards completed, ${verifiedWinners} winners saved).`
-        : (finalStatus === 'failed'
-          ? (shardsFailed > 0
-            ? `Fleet run failed across ${shardsFailed}/${shardsTotal} shards.`
-            : `Fleet run failed (0/${shardsTotal} shards completed).`)
-          : (finalStatus === 'partial_rate_limited'
-            ? `Fleet finished with rate-limit salvage (${shardsCompleted}/${shardsTotal} shards, ${totalScrolled} scrolled -> ${verifiedWinners} winners).`
-            : (finalStatus === 'partial'
-              ? `Fleet finished partially (${shardsCompleted}/${shardsTotal} shards completed, ${shardsFailed} failed, ${verifiedWinners} winners).`
-              : `Fleet completed (${shardsCompleted}/${shardsTotal} shards, ${totalScrolled} scrolled -> ${verifiedWinners} winners, ${goldenCount} golden).`)));
-
-      const mergedTelemetry = {
-        ...existingTelemetry,
-        stop_reason: stopReason,
-        funnel: {
-          ...(existingTelemetry.funnel || {}),
-          scrolled_pins: totalScrolled,
-          matched_repins: totalMatchedRepins,
-          hydrated_pins: totalHydrated,
-          verified_winners: verifiedWinners
-        },
-        consolidated_at: new Date(nowMs).toISOString()
-      };
-
-      await sql`
-        UPDATE newborn_runs
-        SET
-          status = ${finalStatus},
-          progress_stage = ${finalStatus},
-          progress_detail = ${finalDetail},
-          progress_pct = 100,
-          candidates_discovered = ${totalScrolled},
-          candidates_qualified = ${verifiedWinners},
-          golden_pins_count = ${goldenCount},
-          surfaces_used = ${jsonbParam(sql, mergedSurfaces)},
-          telemetry = ${jsonbParam(sql, mergedTelemetry)},
-          completed_at = NOW()
-        WHERE id = ${runId};
-      `;
-
-      await stampAutomationRunTimestamp(sql, 'discovery', new Date(nowMs).toISOString(), { workspaceId: wid }).catch((stampErr) => {
-        console.warn('[newborn-fleet-worker] stampAutomationRunTimestamp warning:', stampErr?.message || String(stampErr));
-      });
-      await invalidateWorkspaceEdgeCache(wid, 'newborn');
-
-      consolidatedRun = {
-        run_id: runId,
-        status: finalStatus,
-        stop_reason: stopReason,
-        shards_total: shardsTotal,
-        shards_completed: shardsCompleted,
-        shards_failed: shardsFailed,
-        scrolled_pins: totalScrolled,
-        verified_winners: verifiedWinners,
-        golden_pins_count: goldenCount,
-        surfaces_used: mergedSurfaces
-      };
-    }
-  }
-
-  const summaryWorkspaceIds = (consolidatedRun || requestedWid !== null)
-    ? [wid]
-    : await resolveActiveWorkspaceIds(sql, null);
-  const overviews = [];
-  for (const wsId of summaryWorkspaceIds) {
-    overviews.push({
-      workspace_id: wsId,
-      overview: await getNewbornOverview(sql, env, { workspaceId: wsId, includeHighlights: true })
-    });
-  }
-  const overview = overviews[0].overview;
-  const c = overview.counts || {};
-
-  let md = '## Newborn Breakout Hunter — Executive Telemetry Summary\n\n';
-  if (consolidatedRun) {
-    md += `### Consolidated Fleet Run #${consolidatedRun.run_id}\n\n`;
-    md += `- **Final Status**: \`${consolidatedRun.status}\` (Shards: **${consolidatedRun.shards_completed}/${consolidatedRun.shards_total}** ok, **${consolidatedRun.shards_failed}** failed)\n`;
-    md += `- **Funnel**: **${consolidatedRun.scrolled_pins}** scrolled -> **${consolidatedRun.verified_winners}** verified winners (**${consolidatedRun.golden_pins_count}** golden)\n\n`;
-  }
-  md += '| Metric | Count / Status |\n';
-  md += '| :--- | :---: |\n';
-  md += `| **Staged Candidates (Total)** | **${c.total_candidates || 0}** |\n`;
-  md += `| **Golden Pins Qualified** | **${c.golden_pins_count || 0}** (Avg Score: \`${c.avg_golden_score || 0}\`) |\n`;
-  md += `| **Linkless Arbitrage Vacuums** | **${c.linkless_vacuum_count || 0}** |\n`;
-  md += `| **Active Watchlist Queue** | **${c.watchlist_count || 0}** |\n`;
-  md += `| **Promoted to SSOT** | **${c.promoted_count || 0}** |\n`;
-  md += `| **01:00 UTC Daily Velocity Anchors** | **${c.active_daily_anchors_count || 0}** |\n`;
-  md += `| **Cookie Routing Zone** | \`${overview.cookie_status?.zone_routing_mode || 'guest_zero_cookie_fallback'}\` |\n\n`;
-
-  if (Array.isArray(overview.crossover_highlights) && overview.crossover_highlights.length > 0) {
-    md += '### Top Semantic Crossover Clusters (Opaque IDs)\n\n';
-    md += '| Cluster | Conviction | Pins | Golden Pins | Linkless % | Avg Repin/d |\n';
-    md += '| :--- | :---: | :---: | :---: | :---: | :---: |\n';
-    overview.crossover_highlights.slice(0, 8).forEach((cl, idx) => {
-      const clusterLabel = cl.id ? `Cluster #${cl.id}` : `Cluster #${idx + 1}`;
-      md += `| \`${clusterLabel}\` | **${cl.conviction_score}** | ${cl.pin_count} | ${cl.golden_pin_count} | ${cl.linkless_share_pct}% | +${cl.avg_repin_per_day}/d |\n`;
-    });
-    md += '\n';
-  }
-
-  appendStepSummary(md, stepSummaryPath);
-  if (overviews.length > 1) {
-    return {
-      ...overview,
-      workspace_ids: summaryWorkspaceIds,
-      workspaces: overviews,
-      ...(consolidatedRun ? { consolidated_run: consolidatedRun } : {})
-    };
-  }
-  return consolidatedRun ? { ...overview, consolidated_run: consolidatedRun } : overview;
 }

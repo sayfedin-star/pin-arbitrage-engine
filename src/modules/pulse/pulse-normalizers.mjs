@@ -306,8 +306,8 @@ export function mergePinIntoMap(pinMap, row, sourceTag, keywordFoldersMap = null
       folderList: [],
       sources: [sourceTag],
       db_is_hydrated: rowHydrated,
-      best_rank: safeNullableNum(row.rank_position) ?? safeNullableNum(row.last_known_rank),
-      best_prev_rank: safeNullableNum(row.prev_rank_position)
+      best_rank: safeNullableNum(row.rank_position) ?? safeNullableNum(row.guest_rank_position) ?? safeNullableNum(row.last_known_rank) ?? safeNullableNum(row.last_known_guest_rank),
+      best_prev_rank: safeNullableNum(row.prev_rank_position) ?? safeNullableNum(row.prev_guest_rank_position)
     });
     pinMap.set(pid, p);
   } else {
@@ -406,8 +406,8 @@ export function mergePinIntoMap(pinMap, row, sourceTag, keywordFoldersMap = null
         break;
       }
     }
-    const rp = safeNullableNum(row.rank_position) ?? safeNullableNum(row.last_known_rank);
-    const prp = safeNullableNum(row.prev_rank_position);
+    const rp = safeNullableNum(row.rank_position) ?? safeNullableNum(row.guest_rank_position) ?? safeNullableNum(row.last_known_rank) ?? safeNullableNum(row.last_known_guest_rank);
+    const prp = safeNullableNum(row.prev_rank_position) ?? safeNullableNum(row.prev_guest_rank_position);
     const rawFolderName = (fList && fList.length > 0) ? (fList[0]?.folder_name || '') : '';
     const folderName = decodeWireTextOnce(rawFolderName, alreadyDecoded || isWireDecoded(fList?.[0]));
     const cleanKwText = decodeWireTextOnce(row.keyword_text || '', alreadyDecoded);

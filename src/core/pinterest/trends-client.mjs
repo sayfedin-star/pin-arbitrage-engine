@@ -1,0 +1,194 @@
+/**
+ * src/core/pinterest/trends-client.mjs
+ *
+ * Layer-2 Canonical Pinterest Trends & Signals HTTP Client (`< 220 LOC`).
+ * - Always enforces `ZERO_COOKIE` + `x-new-site: 'true'` on `trends.pinterest.com/*`.
+ * - Single-source growth-% math returning `null` on missing data (never fabricating `0%`)
+ *   and guarding `counts.length >= 48` for YoY calculations.
+ * - Singleflight + TTL-cached `POST /term_images/` collage fetcher with optional DB cache hooks.
+ */
+
+import { getStandardPinterestHeaders, pinterestFetch } from './client.mjs';
+import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
+import { TtlSingleflightCache } from '../../lib/ttl-cache.mjs';
+import { redactKeyword, redactText } from '../../lib/ci-redaction.mjs';
+
+const ISO_COUNTRY_CODE_RE = /^[A-Z]{2}$/;
+const TERM_IMAGES_CACHE_MAX = 400;
+const TERM_IMAGES_TTL_MS = 2 * 60 * 60 * 1000;
+
+const termImagesCache = new TtlSingleflightCache({
+  maxEntries: TERM_IMAGES_CACHE_MAX,
+  defaultTtlMs: TERM_IMAGES_TTL_MS
+});
+
+export function clearTrendsTermImagesCache() {
+  termImagesCache.clear();
+}
+
+/**
+ * Strict ISO-3166 alpha-2 country code validator (`^[A-Z]{2}$`).
+ */
+export function normalizeTrendCountry(country, { defaultCountry = 'US' } = {}) {
+  if (country === null || country === undefined) return defaultCountry;
+  if (typeof country !== 'string') return null;
+  const trimmed = country.trim();
+  if (!trimmed) return defaultCountry;
+  const upper = trimmed.toUpperCase();
+  if (!ISO_COUNTRY_CODE_RE.test(upper)) return null;
+  return upper;
+}
+
+/**
+ * Builds canonical `ZERO_COOKIE` headers for `trends.pinterest.com/*`.
+ */
+export function buildTrendsApiHeaders(extraHeaders = {}) {
+  return getStandardPinterestHeaders({
+    zone: 'ZERO_COOKIE',
+    referer: 'https://trends.pinterest.com/',
+    extraHeaders: {
+      Accept: 'application/json, text/plain, */*',
+      'x-new-site': 'true',
+      ...extraHeaders
+    }
+  });
+}
+
+/**
+ * Parses a Pinterest Trends growth ratio object (`{ value, type }`) or direct percentage value.
+ * Strictly returns `null` when absent or non-finite (NEVER fabricates `0%`).
+ */
+export function parseTrendsGrowthPct(ratioObj, directVal = null) {
+  if (ratioObj && typeof ratioObj === 'object' && ratioObj.value !== undefined && ratioObj.value !== null && ratioObj.value !== '') {
+    const n = Number(ratioObj.value);
+    if (Number.isFinite(n)) {
+      const pct = Math.round(n * 100);
+      const isDecrease = String(ratioObj.type || '').trim().toUpperCase() === 'DECREASE';
+      return Math.max(-100, Math.min(999, isDecrease && pct > 0 ? -pct : pct));
+    }
+  } else if (typeof ratioObj === 'number' && Number.isFinite(ratioObj)) {
+    return Math.max(-100, Math.min(999, Math.round(ratioObj)));
+  }
+
+  if (directVal !== undefined && directVal !== null && directVal !== '') {
+    const d = Number(directVal);
+    if (Number.isFinite(d)) {
+      return Math.max(-100, Math.min(999, Math.round(d)));
+    }
+  }
+  return null;
+}
+
+/**
+ * Computes percentage change from `past` to `curr` on a time series.
+ * Returns `null` when either endpoint is missing/non-finite; clamps to `[-100, 999]`.
+ */
+function computeSeriesGrowthPct(curr, past) {
+  if (
+    curr === null || curr === undefined || curr === '' ||
+    past === null || past === undefined || past === ''
+  ) {
+    return null;
+  }
+  const c = Number(curr);
+  const p = Number(past);
+  if (!Number.isFinite(c) || !Number.isFinite(p)) return null;
+  if (p > 0) return Math.max(-100, Math.min(999, Math.round(((c - p) / p) * 100)));
+  return c > 0 ? 100 : 0;
+}
+
+/**
+ * Computes WoW (`len >= 2`), MoM (`len >= 5`), and YoY (`len >= 48`) percentages
+ * from a Pinterest Trends weekly `counts` array.
+ */
+export function computeTrendsCurveChanges(counts = []) {
+  const arr = Array.isArray(counts) ? counts : [];
+  const len = arr.length;
+  if (len === 0) {
+    return { weekly_change: null, monthly_change: null, yearly_change: null };
+  }
+  const currVal = arr[len - 1];
+  return {
+    weekly_change: len >= 2 ? computeSeriesGrowthPct(currVal, arr[len - 2]) : null,
+    monthly_change: len >= 5 ? computeSeriesGrowthPct(currVal, arr[len - 5]) : null,
+    yearly_change: len >= 48 ? computeSeriesGrowthPct(currVal, arr[0]) : null
+  };
+}
+
+/**
+ * Singleflight + TTL-cached `POST https://trends.pinterest.com/term_images/` collage fetcher.
+ * Accepts optional `readCache` / `writeCache` hooks so L3 can back it with `trends_cache`.
+ */
+export async function fetchTrendsTermImages(term, country = 'US', options = {}) {
+  const cleanTerm = String(term || '').trim().toLowerCase();
+  if (!cleanTerm) return [];
+  const safeCountry = normalizeTrendCountry(country, { defaultCountry: 'US' }) || 'US';
+  const forceRefresh = Boolean(options?.force || options?.refresh);
+  const timeoutMs = Math.max(1000, Math.min(15000, Number(options?.timeoutMs) || 7000));
+  const fetchImpl = typeof options?.fetchImpl === 'function' ? options.fetchImpl : pinterestFetch;
+  const externalSignal = options?.signal || null;
+  if (externalSignal?.aborted) return [];
+
+  const cacheKey = `${cleanTerm}_${safeCountry}`;
+  if (!forceRefresh && typeof options?.readCache === 'function') {
+    const dbImages = await options.readCache(cleanTerm, safeCountry).catch(() => null);
+    if (Array.isArray(dbImages) && dbImages.length > 0) {
+      termImagesCache.set(cacheKey, dbImages);
+      return dbImages;
+    }
+  }
+
+  const images = await termImagesCache.getOrFetch(
+    cacheKey,
+    async () => {
+      if (externalSignal?.aborted) return [];
+      const headers = buildTrendsApiHeaders({ 'content-type': 'application/json' });
+      const timeoutSignal = AbortSignal.timeout(timeoutMs);
+      const signal = externalSignal && typeof AbortSignal.any === 'function'
+        ? AbortSignal.any([timeoutSignal, externalSignal])
+        : (externalSignal || timeoutSignal);
+
+      let res;
+      try {
+        res = await fetchImpl('https://trends.pinterest.com/term_images/', {
+          zone: 'ZERO_COOKIE',
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            terms: [cleanTerm],
+            country: safeCountry,
+            cacheTtlInSeconds: 86400,
+            limit: 9,
+            batchSize: 20,
+            requestImageSize: '236x'
+          }),
+          signal
+        });
+        if (!res?.ok) return [];
+        const json = await res.json();
+        const rawList = Array.isArray(json?.[cleanTerm])
+          ? json[cleanTerm]
+          : (Array.isArray(Object.values(json || {})[0]) ? Object.values(json)[0] : []);
+        return rawList
+          .map((u) => sanitizeHttpUrl(typeof u === 'string' ? u : ''))
+          .filter(Boolean)
+          .map((u) => u.replace(/\/(236|474)x\//, '/736x/'));
+      } catch (err) {
+        console.warn(
+          `[fetchTrendsTermImages] Failed for ${redactKeyword(cleanTerm)}:`,
+          redactText(err?.message || String(err), { keywords: [cleanTerm] })
+        );
+        return [];
+      } finally {
+        if (res?.body && !res.bodyUsed) await res.body.cancel().catch(() => {});
+      }
+    },
+    { forceRefresh, shouldCache: (val) => Array.isArray(val) && val.length > 0 }
+  );
+
+  if (Array.isArray(images) && images.length > 0 && typeof options?.writeCache === 'function') {
+    await options.writeCache(cleanTerm, safeCountry, images).catch(() => {});
+  }
+
+  return Array.isArray(images) ? images : [];
+}

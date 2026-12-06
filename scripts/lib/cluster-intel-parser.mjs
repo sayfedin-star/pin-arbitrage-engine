@@ -10,7 +10,6 @@ import { extractCreatorAndLinkMeta } from '../../src/modules/related-pins/graph-
 import {
   cleanString,
   detectEngineProvenance,
-  isCulinaryCandidate,
   classifySequenceRole,
   cleanHumanTitle
 } from './cluster-intel-scoring.mjs';
@@ -19,7 +18,7 @@ import { redactKeyword } from './ci-redaction.mjs';
 /**
  * Extract pin fields with complete fallback chain (never fabricating 180d age when date is omitted).
  */
-export function parsePinCandidate(pin, seedPinId, parentEntity = null, utilityWeights = null, seedClusterType = 'GENERAL') {
+export function parsePinCandidate(pin, seedPinId, parentEntity = null, utilityWeights = null) {
   if (!pin || typeof pin !== 'object') return null;
 
   const candidatePinId = String(pin.id || pin.pin_id || '').trim();
@@ -56,10 +55,6 @@ export function parsePinCandidate(pin, seedPinId, parentEntity = null, utilityWe
     ? rawDomain.toLowerCase()
     : '';
   const domain = cleanDomain || normalizedRawDomain || 'uploaded by user';
-
-  if ((seedClusterType === 'BAKERY_DESSERT' || seedClusterType === 'CULINARY') && !isCulinaryCandidate(title, domain, pin.description || '')) {
-    return null;
-  }
 
   const rawColor = cleanString(pin.dominant_color);
   const dominantColor = (rawColor && rawColor.toLowerCase() !== '#888888') ? rawColor : null;
@@ -138,11 +133,10 @@ export function parsePinCandidate(pin, seedPinId, parentEntity = null, utilityWe
   }
 
   let ageDays = null;
-  let dailyVelocity = 0;
+  // Strictly never synthesize fake `saves / ageDays` velocity; real velocity is measured from multi-day snapshots.
+  const dailyVelocity = null;
   if (hasExplicitDate && pinCreatedAt) {
     ageDays = Math.max(1, Math.floor((Date.now() - new Date(pinCreatedAt).getTime()) / 86400000));
-    const rawVelocity = effectiveSaves > 0 ? Number((effectiveSaves / ageDays).toFixed(2)) : 0;
-    dailyVelocity = Math.min(rawVelocity, 1000.0);
   }
 
   const imageUrl = cleanString(
@@ -174,7 +168,7 @@ export function parsePinCandidate(pin, seedPinId, parentEntity = null, utilityWe
   );
 
   const ingestionMethod = cleanString(pin.method) || 'uploaded';
-  const sequenceRole = classifySequenceRole(title, pin.description || '', ocrText, seedClusterType);
+  const sequenceRole = classifySequenceRole(title, pin.description || '', ocrText);
 
   let recgptTransitionScore = 0;
   let isRecgptCandidate = false;
@@ -183,16 +177,8 @@ export function parsePinCandidate(pin, seedPinId, parentEntity = null, utilityWe
     baseAffinity = 95.0; isRecgptCandidate = true;
   } else if (sequenceRole === 'ACTIONABLE_PILLAR_GUIDE') {
     baseAffinity = 94.0; isRecgptCandidate = true;
-  } else if (sequenceRole === 'DESSERT_HERO') {
-    baseAffinity = 95.0; isRecgptCandidate = true;
-  } else if (sequenceRole === 'SESSION_FINISHER') {
-    baseAffinity = 94.0; isRecgptCandidate = true;
-  } else if (sequenceRole === 'BEVERAGE_PAIRING') {
-    baseAffinity = 91.0; isRecgptCandidate = true;
-  } else if (sequenceRole === 'PASTRY_BITES') {
-    baseAffinity = 88.0; isRecgptCandidate = true;
-  } else if (sequenceRole === 'DINNER_ANCHOR') {
-    baseAffinity = 90.0;
+  } else if (sequenceRole === 'INSPIRATION_CURATION') {
+    baseAffinity = 90.0; isRecgptCandidate = true;
   } else if (sequenceRole === 'NAVBOOST_CO_VISITOR') {
     baseAffinity = 85.0;
   }

@@ -5,10 +5,11 @@
  */
 
 import crypto from 'node:crypto';
+import { pinterestFetch } from '../../core/pinterest/index.mjs';
 import {
-  getStandardPinterestHeaders,
-  pinterestFetch
-} from '../../core/pinterest/index.mjs';
+  buildTrendsApiHeaders,
+  computeTrendsCurveChanges
+} from '../../core/pinterest/trends-client.mjs';
 import { sanitizeWireMetadata } from '../../domain/wire-sanitizer.mjs';
 import { Semaphore } from '../../utils.mjs';
 import { TtlSingleflightCache } from '../../lib/ttl-cache.mjs';
@@ -43,6 +44,7 @@ const trendsCache = new TtlSingleflightCache({ maxEntries: TRENDS_CACHE_MAX, def
 
 const VELOCITY_CACHE_MAX = 500;
 const VELOCITY_TTL_MS = 60 * 60 * 1000;
+const MAX_BATCH_VELOCITY_TERMS = 25;
 const velocityCache = new TtlSingleflightCache({ maxEntries: VELOCITY_CACHE_MAX, defaultTtlMs: VELOCITY_TTL_MS });
 
 function resolveSafeTrendCountry(country, fallback = 'US') {
@@ -65,7 +67,7 @@ export async function fetchPinterestBatchVelocity(seedQuery, terms = [], country
   const cleanSeed = String(seedQuery || '').trim().toLowerCase();
   const normalizedTerms = Array.from(new Set(
     (Array.isArray(terms) ? terms : []).map((t) => String(t || '').trim().toLowerCase()).filter(Boolean)
-  ));
+  )).slice(0, MAX_BATCH_VELOCITY_TERMS);
   if (normalizedTerms.length === 0) return new Map();
 
   const parseItemVelocity = (item) => {
@@ -74,24 +76,7 @@ export async function fetchPinterestBatchVelocity(seedQuery, terms = [], country
     if (counts.length === 0) {
       return { weekly_change: null, monthly_change: null, yearly_change: null, velocity_30d: null, counts: [], hasPrediction: false };
     }
-    const len = counts.length;
-    const currVal = counts[len - 1];
-    const prevWeekVal = len >= 2 ? counts[len - 2] : null;
-    const prevMonthVal = len >= 5 ? counts[len - 5] : null;
-    const prevYearVal = len >= 48 ? counts[0] : null;
-
-    const calcPct = (curr, past) => {
-      if (curr === null || curr === undefined || curr === '' || past === null || past === undefined || past === '') return null;
-      const c = Number(curr);
-      const p = Number(past);
-      if (!Number.isFinite(c) || !Number.isFinite(p)) return null;
-      if (p > 0) return Math.max(-100, Math.min(999, Math.round(((c - p) / p) * 100)));
-      return c > 0 ? 100 : 0;
-    };
-
-    const weekly = calcPct(currVal, prevWeekVal);
-    const monthly = calcPct(currVal, prevMonthVal);
-    const yearly = calcPct(currVal, prevYearVal);
+    const { weekly_change: weekly, monthly_change: monthly, yearly_change: yearly } = computeTrendsCurveChanges(counts);
     return { weekly_change: weekly, monthly_change: monthly, yearly_change: yearly, velocity_30d: monthly, counts, hasPrediction: Boolean(item.hasPrediction) };
   };
 
@@ -109,11 +94,7 @@ export async function fetchPinterestBatchVelocity(seedQuery, terms = [], country
   const inflightKey = `batch:${cleanSeed}_${safeCountry}_${termsDigest}`;
   const fetchedEntries = await velocityCache.runSingleflight(inflightKey, async () => {
     const localMap = new Map(cachedResult);
-    const headers = getStandardPinterestHeaders({
-      zone: 'ZERO_COOKIE',
-      referer: 'https://trends.pinterest.com/',
-      extraHeaders: { Accept: 'application/json, text/plain, */*' }
-    });
+    const headers = buildTrendsApiHeaders();
 
     if (cleanSeed && cleanSeed.length >= 2) {
       let res;
@@ -185,6 +166,11 @@ export async function fetchPinterestTrends(term, country = 'US', force = false, 
   }
   const encodedCountry = encodeURIComponent(safeCountry);
   const sql = typeof options?.sql === 'function' ? options.sql : null;
+  const includeCollage = options?.includeCollage !== false;
+  const skipCacheWrite = options?.skipCacheWrite === true;
+  const shouldPersistExpansions = options?.persistExpansions !== undefined
+    ? Boolean(options.persistExpansions)
+    : options?.readOnly !== true;
 
   if (sql && !force) {
     const dbCache = await getTrendsCacheEntry(sql, { cacheKind: 'term_trends', country: safeCountry, filterKey: cleanTerm });
@@ -198,11 +184,7 @@ export async function fetchPinterestTrends(term, country = 'US', force = false, 
     cacheKey,
     async () => {
       try {
-        const headers = getStandardPinterestHeaders({
-          zone: 'ZERO_COOKIE',
-          referer: 'https://trends.pinterest.com/',
-          extraHeaders: { Accept: 'application/json, text/plain, */*' }
-        });
+        const headers = buildTrendsApiHeaders();
         const prefixUrl = `https://trends.pinterest.com/prefix_match/?query=${encodeURIComponent(cleanTerm)}&country=${encodedCountry}`;
         const relatedUrl = `https://trends.pinterest.com/related_terms/?requestTerm=${encodeURIComponent(cleanTerm)}&country=${encodedCountry}`;
         const today = new Date().toISOString().slice(0, 10);
@@ -211,9 +193,11 @@ export async function fetchPinterestTrends(term, country = 'US', force = false, 
         const [prefixRes, relatedRes, interestData, demoRes, collageList] = await Promise.allSettled([
           pinterestFetch(prefixUrl, { zone: 'ZERO_COOKIE', headers, signal: AbortSignal.timeout(7000) }),
           pinterestFetch(relatedUrl, { zone: 'ZERO_COOKIE', headers, signal: AbortSignal.timeout(7000) }),
-          fetchPinterestInterestVolume(cleanTerm),
+          fetchPinterestInterestVolume(cleanTerm, { force: Boolean(force), signal: options?.signal || null }),
           pinterestFetch(demoUrl, { zone: 'ZERO_COOKIE', headers, signal: AbortSignal.timeout(7000) }),
-          fetchPinterestTrendsCollage(cleanTerm, safeCountry)
+          includeCollage
+            ? fetchPinterestTrendsCollage(cleanTerm, safeCountry, { sql, force: Boolean(force), skipCacheWrite })
+            : Promise.resolve([])
         ]);
 
         let primaryCounts = [];
@@ -319,6 +303,8 @@ export async function fetchPinterestTrends(term, country = 'US', force = false, 
           (interestData.status === 'rejected' || !interestData.value) &&
           !hasAnyTrendData;
 
+        const curveChanges = computeTrendsCurveChanges(primaryCounts);
+
         return {
           success: true,
           ...(allUpstreamErrored ? { degraded: true } : {}),
@@ -330,11 +316,16 @@ export async function fetchPinterestTrends(term, country = 'US', force = false, 
           peak_value: peakVal,
           average_index: avgCount,
           momentum_delta: momentumDelta,
+          weekly_change: curveChanges.weekly_change,
+          monthly_change: curveChanges.monthly_change,
+          yearly_change: curveChanges.yearly_change,
           estimated_volume: exactSearchCount > 0 ? exactSearchCount : null,
           exact_volume: exactSearchCount || null,
           annotation_id: interestInfo?.id || null,
           category_tree: interestInfo?.seo_breadcrumbs || [],
+          category_tree_links: interestInfo?.seo_breadcrumb_links || [],
           related_interests: interestInfo?.seo_related_interests || [],
+          related_interest_objects: interestInfo?.seo_related_objects || [],
           ideas_pivots: interestInfo?.ideas_pivots || [],
           feed_update_time: interestInfo?.feed_update_time || null,
           related_trends: relatedTrends,
@@ -353,15 +344,17 @@ export async function fetchPinterestTrends(term, country = 'US', force = false, 
 
   let trendsExpansionsUpserted = 0;
   if (sql && value.degraded !== true) {
-    await setTrendsCacheEntry(sql, {
-      cacheKind: 'term_trends',
-      country: safeCountry,
-      filterKey: cleanTerm,
-      payload: value,
-      ttlSeconds: 21600
-    }).catch(() => {});
+    if (!skipCacheWrite) {
+      await setTrendsCacheEntry(sql, {
+        cacheKind: 'term_trends',
+        country: safeCountry,
+        filterKey: cleanTerm,
+        payload: value,
+        ttlSeconds: 21600
+      }).catch(() => {});
+    }
 
-    if (Array.isArray(value.related_trends) && value.related_trends.length > 0) {
+    if (shouldPersistExpansions && Array.isArray(value.related_trends) && value.related_trends.length > 0) {
       const trUp = await persistTrendsExpansions(sql, {
         workspaceId: options.workspaceId || 1,
         folderId: options.folderId ?? null,
@@ -377,13 +370,16 @@ export async function fetchPinterestTrends(term, country = 'US', force = false, 
       trendsExpansionsUpserted += Number(trUp?.upserted_count || 0);
     }
 
-    if ((Array.isArray(value.related_interests) && value.related_interests.length > 0) || (Array.isArray(value.ideas_pivots) && value.ideas_pivots.length > 0)) {
+    const interestObjects = Array.isArray(value.related_interest_objects) && value.related_interest_objects.length > 0
+      ? value.related_interest_objects
+      : (value.related_interests || []);
+    if (shouldPersistExpansions && (interestObjects.length > 0 || (Array.isArray(value.ideas_pivots) && value.ideas_pivots.length > 0))) {
       const intUp = await persistInterestExpansions(sql, {
         workspaceId: options.workspaceId || 1,
         folderId: options.folderId ?? null,
         seedKeywordId: options.seedKeywordId ?? null,
         seedTerm: cleanTerm,
-        relatedInterests: value.related_interests || [],
+        relatedInterests: interestObjects,
         ideasPivots: (value.ideas_pivots || []).map((p) => ({ name: p.full_name || p.label, id: p.id, url: p.url })),
         country: safeCountry
       }).catch(() => ({ upserted_count: 0 }));

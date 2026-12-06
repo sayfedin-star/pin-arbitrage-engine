@@ -86,19 +86,19 @@ jobs:
       task_count: ${{ steps.dispatcher.outputs.task_count }}
     steps:
       - name: 1. Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           fetch-depth: 1
 
       - name: 2. Setup Node.js 22 runtime
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: 'npm'
 
       - name: 2b. Restore cached node_modules
         id: nm-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: node_modules
           key: ${{ runner.os }}-node22-nm-${{ hashFiles('package-lock.json', 'scripts/patch-postgres.mjs') }}
@@ -128,14 +128,27 @@ jobs:
           COOKIE_ENCRYPTION_KEY_PREV: ${{ secrets.COOKIE_ENCRYPTION_KEY_PREV }}
           DYNAMIC_SHARD_SIZING: 'true'
           WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
-          TARGET_KEYWORD: ${{ inputs.target_keyword }}
           FOLDER_ID: ${{ inputs.folder_id }}
           CRAWL_SCOPE: ${{ inputs.crawl_scope || 'all_pins' }}
           MAX_PINS: ${{ inputs.max_pins }}
           MAX_SERP_PINS: ${{ inputs.max_serp_pins || inputs.max_pins || '' }}
           MAX_CATALOG_INSPECT: ${{ inputs.max_catalog_inspect }}
           ENABLE_SERP_HARVEST: ${{ inputs.enable_serp_harvest }}
-        run: node scripts/keyword-fleet.mjs --stage=dispatch
+        run: |
+          TARGET_KEYWORD="$(jq -r '.inputs.target_keyword // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
+          if [ -n "$TARGET_KEYWORD" ]; then
+            printf '::add-mask::%s\n' "$TARGET_KEYWORD"
+            IFS=',' read -ra _KW_PARTS <<< "$TARGET_KEYWORD"
+            for _kw in "${_KW_PARTS[@]}"; do
+              _kw_trim="${_kw#"${_kw%%[![:space:]]*}"}"
+              _kw_trim="${_kw_trim%"${_kw_trim##*[![:space:]]}"}"
+              if [ -n "$_kw_trim" ]; then
+                printf '::add-mask::%s\n' "$_kw_trim"
+              fi
+            done
+          fi
+          export TARGET_KEYWORD
+          node scripts/keyword-fleet.mjs --stage=dispatch
 
   # ============================================================================
   # STAGE 1: Concurrent Distributed Fleet Matrix (1..20 Dynamic Workers)
@@ -154,19 +167,19 @@ jobs:
 
     steps:
       - name: 1. Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           fetch-depth: 1
 
       - name: 2. Setup Node.js 22 runtime
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: 'npm'
 
       - name: 2b. Restore cached node_modules
         id: nm-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: node_modules
           key: ${{ runner.os }}-node22-nm-${{ hashFiles('package-lock.json', 'scripts/patch-postgres.mjs') }}
@@ -203,7 +216,6 @@ jobs:
           COOKIE_ENCRYPTION_KEY_PREV: ${{ secrets.COOKIE_ENCRYPTION_KEY_PREV }}
           WORKSPACE_ID: ${{ matrix.workspace_id || inputs.workspace_id || 'all' }}
           MODE: ${{ matrix.mode }}
-          TARGET_KEYWORD: ${{ matrix.target_keyword || '' }}
           SCOPED_KEYWORDS: ${{ matrix.scoped_keywords && 'true' || 'false' }}
           KEYWORD_ID: ${{ matrix.keyword_id }}
           KEYWORD_IDS: ${{ matrix.keyword_ids || '' }}
@@ -223,7 +235,24 @@ jobs:
           SLEEP_MS_MIN: '300'
           SLEEP_MS_MAX: '600'
           BATCH_SIZE: '250'
-        run: node scripts/keyword-velocity-crawler.mjs
+        run: |
+          TARGET_KEYWORD=""
+          if [ "${SCOPED_KEYWORDS}" = "true" ]; then
+            TARGET_KEYWORD="$(jq -r '.inputs.target_keyword // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
+            if [ -n "$TARGET_KEYWORD" ]; then
+              printf '::add-mask::%s\n' "$TARGET_KEYWORD"
+              IFS=',' read -ra _KW_PARTS <<< "$TARGET_KEYWORD"
+              for _kw in "${_KW_PARTS[@]}"; do
+                _kw_trim="${_kw#"${_kw%%[![:space:]]*}"}"
+                _kw_trim="${_kw_trim%"${_kw_trim##*[![:space:]]}"}"
+                if [ -n "$_kw_trim" ]; then
+                  printf '::add-mask::%s\n' "$_kw_trim"
+                fi
+              done
+            fi
+          fi
+          export TARGET_KEYWORD
+          node scripts/keyword-velocity-crawler.mjs
 
   # ============================================================================
   # STAGE 2: Fleet Velocity & Report Consolidation Engine (~10s)
@@ -236,19 +265,19 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: 1. Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           fetch-depth: 1
 
       - name: 2. Setup Node.js 22 runtime
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: 'npm'
 
       - name: 2b. Restore cached node_modules
         id: nm-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: node_modules
           key: ${{ runner.os }}-node22-nm-${{ hashFiles('package-lock.json', 'scripts/patch-postgres.mjs') }}
@@ -278,10 +307,15 @@ jobs:
           COOKIE_ENCRYPTION_KEY_PREV: ${{ secrets.COOKIE_ENCRYPTION_KEY_PREV }}
           WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
           MODE: ${{ needs.dispatch.outputs.mode }}
-          TARGET_KEYWORD: ${{ inputs.target_keyword }}
           FOLDER_ID: ${{ inputs.folder_id }}
           STAGE1_RESULT: ${{ needs.crawl-fleet.result }}
-        run: node scripts/keyword-fleet.mjs --stage=consolidate
+        run: |
+          TARGET_KEYWORD="$(jq -r '.inputs.target_keyword // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
+          if [ -n "$TARGET_KEYWORD" ]; then
+            printf '::add-mask::%s\n' "$TARGET_KEYWORD"
+          fi
+          export TARGET_KEYWORD
+          node scripts/keyword-fleet.mjs --stage=consolidate
 
       - name: 6. Recompute Domain Intelligence Rollup
         env:
@@ -308,4 +342,26 @@ jobs:
           echo "VPS cache invalidation (${APP_PUBLIC_URL}/api/cache/invalidate) returned HTTP ${HTTP_CODE}."
           if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
             echo "⚠️ Non-2xx response from cache invalidate (non-fatal): $(head -c 200 /tmp/cache-invalidate.out 2>/dev/null || true)"
+          fi
+
+      - name: 8. Trigger Server-Authenticated Due Newborn Re-Hunts
+        if: success() && (github.event_name == 'schedule' || (inputs.folder_id == '' && inputs.target_keyword == ''))
+        env:
+          API_SECRET_KEY: ${{ secrets.API_SECRET_KEY }}
+          APP_PUBLIC_URL: ${{ secrets.APP_PUBLIC_URL || 'https://app.hymum.com' }}
+          WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
+        run: |
+          if [ -z "$API_SECRET_KEY" ]; then
+            echo "⚠️ API_SECRET_KEY secret is not configured — skipping server-authenticated Newborn re-hunt trigger."
+            exit 0
+          fi
+          PAYLOAD=$(jq -nc --arg ws "$WORKSPACE_ID" --arg src "${GITHUB_EVENT_NAME:-daily_pulse_stage2}" '{source: $src, workspace_id: $ws}')
+          HTTP_CODE=$(curl -s -o /tmp/newborn-rehunt.out -w "%{http_code}" --max-time 25 \
+            -X POST "${APP_PUBLIC_URL}/api/newborn/scheduled-rehunt/trigger" \
+            -H "x-api-key: $API_SECRET_KEY" \
+            -H "Content-Type: application/json" \
+            -d "$PAYLOAD" || echo "000")
+          echo "Server-authenticated Newborn re-hunt trigger (${APP_PUBLIC_URL}/api/newborn/scheduled-rehunt/trigger) returned HTTP ${HTTP_CODE}."
+          if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
+            echo "⚠️ Non-2xx response from scheduled-rehunt trigger (non-fatal): $(head -c 200 /tmp/newborn-rehunt.out 2>/dev/null || true)"
           fi

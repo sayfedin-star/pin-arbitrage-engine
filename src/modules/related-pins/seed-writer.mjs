@@ -116,7 +116,12 @@ export async function bulkCreateClusterSeedsService(
           NOW()
         FROM target_seeds ts
         ORDER BY ts.pin_id ASC
-        ON CONFLICT (folder_id, seed_pin_id) DO NOTHING;
+        ON CONFLICT (folder_id, seed_pin_id) DO UPDATE SET
+          label = CASE WHEN EXCLUDED.label <> '' THEN EXCLUDED.label ELSE campaign_pin_graph_seeds.label END,
+          status = CASE
+            WHEN campaign_pin_graph_seeds.status = 'failed' OR ${cleanStatus} = 'queued' THEN ${cleanStatus}
+            ELSE campaign_pin_graph_seeds.status
+          END;
       `;
     }
 

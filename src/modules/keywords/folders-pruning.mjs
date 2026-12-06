@@ -255,7 +255,9 @@ export async function pruneFolderPins(sql, folderId, options = {}, context = {})
             JOIN keyword_serp_positions ksp
               ON ksp.workspace_id = kfi.workspace_id AND ksp.keyword_id = kfi.keyword_id
             WHERE kfi.folder_id = ${fid} AND kfi.workspace_id = ${wid} AND ksp.pin_id = ctp.pin_id
-              AND ksp.is_displaced = FALSE AND ksp.rank_position IS NOT NULL AND ksp.rank_position >= 1
+              AND ksp.is_displaced = FALSE
+              AND ((ksp.rank_position IS NOT NULL AND ksp.rank_position >= 1)
+                OR (ksp.guest_rank_position IS NOT NULL AND ksp.guest_rank_position >= 1))
               AND NOT EXISTS (
                 SELECT 1 FROM keyword_ignored_pins kip
                 WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id

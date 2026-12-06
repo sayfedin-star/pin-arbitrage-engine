@@ -10,6 +10,7 @@ import { toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { isMultiStageHydrationJump, isRepinHydrationJump } from '../../lib/math.mjs';
 import { syncPinAcrossAllFourPillars } from '../pins/repository.mjs';
 import { fetchUniversalPinDossier, fetchPinTrajectory } from '../pins/dossier-reader.mjs';
+import { assertPinInWorkspace } from '../workspaces/ownership-sql.mjs';
 import { assertKeywordInWorkspace, sanitizeKeywordWireUrl } from './displaced-and-tombstones.mjs';
 
 function sanitizeUrlOrRelativePath(raw) {
@@ -45,11 +46,14 @@ export async function getPinPerformanceTrajectory(sqlOrParams, keywordId, pinId,
   }
 
   if (!cleanPin) throw new Error('pin_id is required');
-  if (dbSql && scopedKeywordId && workspaceId !== null && workspaceId !== undefined) {
-    await assertKeywordInWorkspace(dbSql, scopedKeywordId, workspaceId);
+  if (dbSql && workspaceId !== null && workspaceId !== undefined) {
+    if (scopedKeywordId) {
+      await assertKeywordInWorkspace(dbSql, scopedKeywordId, workspaceId);
+    }
+    await assertPinInWorkspace(dbSql, cleanPin, workspaceId);
   }
 
-  const rawTraj = await fetchPinTrajectory({ sql: dbSql, pinId: cleanPin, timeframe: cleanRange });
+  const rawTraj = await fetchPinTrajectory({ sql: dbSql, pinId: cleanPin, timeframe: cleanRange, workspaceId });
   let snapshots = Array.isArray(rawTraj?.snapshots) ? rawTraj.snapshots : (Array.isArray(rawTraj?.trajectory) ? rawTraj.trajectory : []);
 
   const intervalDays = cleanRange === '7d' ? 7 : (cleanRange === '14d' ? 14 : (cleanRange === '30d' ? 30 : null));
@@ -88,8 +92,11 @@ export async function getPinDeepDossier(sql, pinId, keywordId = null, options = 
   const cleanPin = String(pinId || '').trim();
   if (!cleanPin) throw new Error('pin_id is required');
   const kid = keywordId ? Number(keywordId) : null;
-  if (kid && workspaceId !== null && workspaceId !== undefined) {
-    await assertKeywordInWorkspace(sql, kid, workspaceId);
+  if (sql && workspaceId !== null && workspaceId !== undefined) {
+    if (kid) {
+      await assertKeywordInWorkspace(sql, kid, workspaceId);
+    }
+    await assertPinInWorkspace(sql, cleanPin, workspaceId);
   }
 
   if (forceRefresh && !options?.isReadOnly && options?.allowScrape === true) {
@@ -203,7 +210,9 @@ export async function getPinDeepDossier(sql, pinId, keywordId = null, options = 
       repins: Number(creative.repin_count || 0),
       comments: Number(creative.comment_count || 0),
       shares: Number(creative.share_count || 0),
-      velocity: Number(creative.daily_save_velocity || 0),
+      velocity: creative.daily_save_velocity !== null && creative.daily_save_velocity !== undefined
+        ? Number(creative.daily_save_velocity)
+        : null,
       reactions: Number(latest.reaction_count || 0)
     },
     deltas: { saves_24h: saves24h, repins_24h: repins24h, shares_24h: shares24h, reactions_24h: reactions24h },

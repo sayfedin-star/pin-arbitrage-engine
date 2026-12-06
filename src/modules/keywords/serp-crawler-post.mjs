@@ -1,21 +1,25 @@
 /**
  * src/modules/keywords/serp-crawler-post.mjs
  *
- * Extracted SERP transaction persistence, post-SERP Newborn Dual Capture (`workspace_newborn_pins`),
- * `keyword_expansions` (`serp_capsule`) writer, Creator Tracked Pins auto-enrollment (`auto_serp`),
- * and Smart Related Pins auto-trigger (`< 500 LOC`).
+ * Atomic Dual-SERP transaction persistence (`universal_master_pins`, `keyword_serp_positions`
+ * Auth + Guest + Displaced Vault, `keyword_serp_guest_unresolved`, `keyword_serp_promoted_pins`,
+ * `keyword_expansions` `serp_capsule`, Zero-Cost Daily Page-1 Newborn Catch with permanent Dismiss skip,
+ * and `auto_serp` Creator Tracked Pins enrollment) (`< 400 LOC`).
  */
 
 import { jsonbParam } from '../../db/client.mjs';
 import { redactKeyword } from '../../lib/ci-redaction.mjs';
 import { ingestPinsBatch } from '../pins/repository.mjs';
 import { autoEnrollCreatorTrackedPinsBatch } from '../creators/tracked-pins-repo.mjs';
-import { autoSeedQualifyingPinsForGraph, resolvePinVerifiedAgeDays } from '../related-pins/rule-evaluator.mjs';
+import { resolvePinVerifiedAgeDays } from '../related-pins/rule-evaluator.mjs';
 import { persistSearchRankedGuides } from './expansion-engine.mjs';
+import { persistGuestSerpAndUnresolvedTx } from './serp-guest-store.mjs';
+import { persistSerpPromotedPinsTx } from './serp-promoted-store.mjs';
 
 /**
- * Post-SERP Newborn Dual Capture at ZERO extra requests:
- * Stages qualifying fresh Top-N SERP pins into `workspace_newborn_pins` (after `ingestPinsBatch`).
+ * Post-SERP Zero-Cost Daily Page-1 Newborn Catch:
+ * Stages qualifying fresh Page-1 SERP pins into `workspace_newborn_pins` (after `ingestPinsBatch`),
+ * permanently skipping any pin previously marked `stage = 'discarded'` in this workspace.
  */
 export async function stageSerpNewbornDualCapture(db, {
   workspaceId = 1,
@@ -74,6 +78,7 @@ export async function stageSerpNewbornDualCapture(db, {
       metadata: {
         captured_from: 'serp_dual_capture',
         rank_position: p.rank_position ?? null,
+        guest_rank_position: p.guest_rank_position ?? null,
         pinner_follower_count: followerCount,
         pinner_pin_count: p.metadata?.pinner?.pin_count ?? null
       }
@@ -126,6 +131,12 @@ export async function stageSerpNewbornDualCapture(db, {
     WHERE EXISTS (
       SELECT 1 FROM universal_master_pins ump WHERE ump.pin_id = r.pin_id
     )
+    AND NOT EXISTS (
+      SELECT 1 FROM workspace_newborn_pins d
+      WHERE d.workspace_id = r.workspace_id
+        AND d.pin_id = r.pin_id
+        AND d.stage = 'discarded'
+    )
     ORDER BY r.pin_id ASC
     ON CONFLICT (workspace_id, pin_id) DO UPDATE SET
       qualified = TRUE,
@@ -141,64 +152,104 @@ export async function stageSerpNewbornDualCapture(db, {
       END,
       last_seen_at = NOW(),
       updated_at = NOW()
+    WHERE workspace_newborn_pins.stage <> 'discarded'
     RETURNING pin_id;
   `;
 
-  return { staged_count: Array.isArray(inserted) && inserted.length > 0 ? inserted.length : rows.length };
+  return { staged_count: Array.isArray(inserted) ? inserted.length : 0 };
 }
 
 /**
- * Executes the atomic SERP persistence bundle:
- * 1. `ingestPinsBatch` (`universal_master_pins` + `pins_daily_metrics`)
- * 2. `keyword_serp_positions` upsert + e1 purge + dynamic displacement (`vacuum_opportunity_score`)
- * 3. `keyword_expansions` (`persistSearchRankedGuides`, `source_type = 'serp_capsule'`)
- * 4. Post-SERP Newborn Dual Capture (`workspace_newborn_pins`)
- * 5. `autoEnrollCreatorTrackedPinsBatch` (`enrollmentSource = 'auto_serp'`)
- * 6. `tracked_keywords` metadata & lease update
+ * Executes the atomic Dual-SERP persistence transaction:
+ * 1. `ingestPinsBatch` (`universal_master_pins` + `pins_daily_metrics` + unresolved guest auto-promotion)
+ * 2. Auth `keyword_serp_positions` upsert + Auth Displaced Vault eviction (only displaced when Guest slot is also NULL)
+ * 3. Guest `keyword_serp_positions` + `keyword_serp_guest_unresolved` upsert & Guest Displaced Vault eviction
+ * 4. `keyword_serp_promoted_pins` upsert + unseen deactivation
+ * 5. `keyword_expansions` (`serp_capsule`, merged Auth + Guest Search Bubbles)
+ * 6. Zero-Cost Daily Page-1 Newborn Catch (strictly gated on Newborn-enabled campaigns)
+ * 7. `autoEnrollCreatorTrackedPinsBatch` (`auto_serp`)
+ * 8. `workspace_keywords` Dual-SERP timestamps, status & lease update
  */
 export async function persistSerpTransaction(sql, {
   kid,
   effectiveWorkspaceId,
   folderId = null,
   keywordRow,
-  preparedPins,
-  droppedOutList,
-  preparedGuides,
+  preparedPins = [],
+  droppedOutList = [],
+  preparedGuides = [],
   capsuleMode = 'smart_compound',
-  hubSerpPayload,
-  immediateMap,
-  globalSavesMap,
-  isSuspectedIncompleteCrawl,
-  minRequiredForEviction,
-  expectedCount,
-  priorActiveCount,
-  topPin,
-  lastCrawledAtVal,
-  skipLeaseRelease,
+  hubSerpPayload = [],
+  immediateMap = new Map(),
+  globalSavesMap = new Map(),
+  isSuspectedIncompleteCrawl = false,
+  minRequiredForEviction = 5,
+  expectedCount = 25,
+  priorActiveCount = 0,
+  authPassRan = false,
+  guestPassRan = false,
+  guestIncomplete = false,
+  guestMinRequiredForEviction = 5,
+  resolvedGuestPins = [],
+  unresolvedGuestPins = [],
+  guestIngestPins = [],
+  authPromoted = [],
+  guestPromoted = [],
+  signatureToPinId = null,
+  newbornCaptureEnabled = true,
+  newbornFolderId = null,
+  topPin = null,
+  lastCrawledAtVal = null,
+  lastAuthCrawledAtVal = null,
+  lastGuestCrawledAtVal = null,
+  crawlStatus = 'ok',
+  skipLeaseRelease = false,
   effectiveToken,
-  updatedMetadata,
+  updatedMetadata = {},
   skipTopEnrich = false,
   appSettings = {}
 }) {
   const txBatch = [];
   let newbornStagedCount = 0;
   let autoEnrolledCreatorPinsCount = 0;
+  let promotedPersistedCount = 0;
 
-  if (!isSuspectedIncompleteCrawl && (preparedPins.length > 0 || droppedOutList.length > 0)) {
-    const pinsToIngest = [];
+  const resolvedGuestIdSet = new Set(
+    (Array.isArray(resolvedGuestPins) ? resolvedGuestPins : [])
+      .map((gp) => String(gp?.pin_id || '').trim())
+      .filter(Boolean)
+  );
+  const pinsToIngestById = new Map();
+  if (authPassRan && !isSuspectedIncompleteCrawl && (preparedPins.length > 0 || droppedOutList.length > 0)) {
     for (const p of preparedPins) {
       const pid = String(p.pin_id || '');
       if (!pid) continue;
       const isExistingPin = immediateMap.has(pid) || globalSavesMap.has(pid);
       if (skipTopEnrich && isExistingPin) continue;
-      pinsToIngest.push({ ...p, keyword_id: kid, is_displaced: false });
+      pinsToIngestById.set(pid, { ...p, keyword_id: kid, is_displaced: false });
     }
-    if (pinsToIngest.length > 0) {
-      txBatch.push((db) => ingestPinsBatch(db, pinsToIngest, { pillar: 'keyword', inTransaction: true, skipSerpUpsert: true }));
+  } else if (guestPassRan && resolvedGuestIdSet.size > 0 && preparedPins.length > 0) {
+    // Incomplete/skipped Auth write safety: still guarantee UMP existence for Tier-1 resolved Guest pins
+    for (const p of preparedPins) {
+      const pid = String(p.pin_id || '');
+      if (!pid || !resolvedGuestIdSet.has(pid)) continue;
+      pinsToIngestById.set(pid, { ...p, keyword_id: kid, is_displaced: false });
+    }
+  }
+  if (guestPassRan && Array.isArray(guestIngestPins) && guestIngestPins.length > 0) {
+    for (const gp of guestIngestPins) {
+      const pid = String(gp?.pin_id || '');
+      if (!pid || pinsToIngestById.has(pid)) continue;
+      pinsToIngestById.set(pid, { ...gp, keyword_id: kid, is_displaced: false });
     }
   }
 
-  if (hubSerpPayload.length > 0 && !isSuspectedIncompleteCrawl) {
+  const pinsToIngest = Array.from(pinsToIngestById.values()).sort((a, b) => a.pin_id.localeCompare(b.pin_id));
+  if (pinsToIngest.length > 0) {
+    txBatch.push((db) => ingestPinsBatch(db, pinsToIngest, { pillar: 'keyword', inTransaction: true, skipSerpUpsert: true }));
+  }
+
+  if (authPassRan && hubSerpPayload.length > 0 && !isSuspectedIncompleteCrawl) {
     txBatch.push((db) => db`
       INSERT INTO keyword_serp_positions (
         workspace_id, keyword_id, pin_id, rank_position, prev_rank_position,
@@ -229,19 +280,18 @@ export async function persistSerpTransaction(sql, {
     `);
 
     const pinIds = preparedPins.map((p) => p.pin_id);
-    if (pinIds.some((id) => /^\d+$/.test(String(id)))) {
-      txBatch.push((db) => db`DELETE FROM keyword_serp_positions WHERE workspace_id = ${effectiveWorkspaceId} AND keyword_id = ${kid} AND pin_id LIKE 'e1_%';`);
-    }
-
     if (pinIds.length >= minRequiredForEviction) {
       txBatch.push((db) => db`
         WITH active_top10_stats AS (
           SELECT
             COALESCE(PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY ump.save_count), 500)::numeric AS median_saves,
-            COUNT(*) FILTER (WHERE LOWER(BTRIM(COALESCE(ump.clean_domain, ''))) IN ('', 'uploaded by user', 'uploaded-by-user', 'organic'))::int AS domainless_top10
+            COUNT(*) FILTER (WHERE ump.is_linkless = TRUE OR ump.clean_domain IS NULL)::int AS domainless_top10
           FROM keyword_serp_positions ksp
           JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
-          WHERE ksp.workspace_id = ${effectiveWorkspaceId} AND ksp.keyword_id = ${kid} AND ksp.is_displaced = FALSE AND ksp.rank_position <= 10
+          WHERE ksp.workspace_id = ${effectiveWorkspaceId}
+            AND ksp.keyword_id = ${kid}
+            AND ksp.is_displaced = FALSE
+            AND (ksp.rank_position <= 10 OR ksp.guest_rank_position <= 10)
         )
         UPDATE keyword_serp_positions SET
           is_displaced = (keyword_serp_positions.guest_rank_position IS NULL),
@@ -252,16 +302,19 @@ export async function persistSerpTransaction(sql, {
             THEN COALESCE(keyword_serp_positions.displaced_date, NOW())
             ELSE NULL
           END,
-          vacuum_opportunity_score = (
-            SELECT
-              LEAST(100, GREATEST(10, ROUND(
-                (55.0 * EXP(-0.045 * GREATEST(0, COALESCE(keyword_serp_positions.rank_position, keyword_serp_positions.last_known_rank, 30) - 1)))
-                + LEAST(25, ast.domainless_top10 * 8)
-                + LEAST(20, ROUND(15.0 * (COALESCE(ump.save_count, 0)::numeric / GREATEST(100, ast.median_saves))))
-              )))::double precision
-            FROM active_top10_stats ast
-            LEFT JOIN universal_master_pins ump ON ump.pin_id = keyword_serp_positions.pin_id
-          ),
+          vacuum_opportunity_score = CASE
+            WHEN keyword_serp_positions.guest_rank_position IS NULL THEN (
+              SELECT
+                LEAST(100, GREATEST(10, ROUND(
+                  (55.0 * EXP(-0.045 * GREATEST(0, COALESCE(keyword_serp_positions.rank_position, keyword_serp_positions.last_known_rank, keyword_serp_positions.last_known_guest_rank, 30) - 1)))
+                  + LEAST(25, ast.domainless_top10 * 8)
+                  + LEAST(20, ROUND(15.0 * (COALESCE(ump.save_count, 0)::numeric / GREATEST(100, ast.median_saves))))
+                )))::double precision
+              FROM active_top10_stats ast
+              LEFT JOIN universal_master_pins ump ON ump.pin_id = keyword_serp_positions.pin_id
+            )
+            ELSE keyword_serp_positions.vacuum_opportunity_score
+          END,
           updated_at = NOW()
         WHERE workspace_id = ${effectiveWorkspaceId}
           AND keyword_id = ${kid}
@@ -275,11 +328,35 @@ export async function persistSerpTransaction(sql, {
           );
       `);
     } else if (pinIds.length > 0) {
-      console.warn(`[SERP Guard] Crawl returned only ${pinIds.length} pins for ${redactKeyword(keywordRow.keyword, { id: kid })} (Dynamic Threshold: ${minRequiredForEviction}, Expected: ${expectedCount}, Prior Active: ${priorActiveCount}). Displacement skipped.`);
+      console.warn(`[SERP Guard] Auth crawl returned only ${pinIds.length} pins for ${redactKeyword(keywordRow.keyword, { id: kid })} (Dynamic Threshold: ${minRequiredForEviction}, Expected: ${expectedCount}, Prior Active: ${priorActiveCount}). Auth displacement skipped.`);
     }
   }
 
-  // Persist BaseSearchResource rankedGuides into canonical `keyword_expansions` (`serp_capsule`)
+  if (guestPassRan) {
+    txBatch.push((db) => persistGuestSerpAndUnresolvedTx(db, {
+      workspaceId: effectiveWorkspaceId,
+      keywordId: kid,
+      resolvedGuestPins,
+      unresolvedGuestPins,
+      minRequiredForEviction: guestMinRequiredForEviction,
+      guestIncomplete
+    }));
+  }
+
+  if (authPassRan || guestPassRan) {
+    txBatch.push(async (db) => {
+      const adRes = await persistSerpPromotedPinsTx(db, {
+        workspaceId: effectiveWorkspaceId,
+        keywordId: kid,
+        authPromoted,
+        guestPromoted,
+        signatureToPinId,
+        deactivateUnseen: (!isSuspectedIncompleteCrawl || !authPassRan) && (!guestIncomplete || !guestPassRan)
+      });
+      promotedPersistedCount = Number(adRes?.persisted_count || 0);
+    });
+  }
+
   if (preparedGuides.length > 0) {
     txBatch.push((db) => persistSearchRankedGuides(db, {
       workspaceId: effectiveWorkspaceId,
@@ -293,22 +370,31 @@ export async function persistSerpTransaction(sql, {
     }));
   }
 
-  // Post-SERP Newborn Dual Capture (`workspace_newborn_pins`) at zero extra requests
-  if (!isSuspectedIncompleteCrawl && preparedPins.length > 0) {
+  // Zero-Cost Daily Page-1 Newborn Catch (Auth + Resolved Guest Page-1 entrants)
+  const newbornCandidatePool = [];
+  const seenNewbornPids = new Set();
+  for (const p of [...preparedPins, ...guestIngestPins]) {
+    const pid = String(p?.pin_id || '').trim();
+    if (!pid || seenNewbornPids.has(pid)) continue;
+    seenNewbornPids.add(pid);
+    newbornCandidatePool.push(p);
+  }
+  if (newbornCaptureEnabled && newbornCandidatePool.length > 0 && (!isSuspectedIncompleteCrawl || guestPassRan)) {
     txBatch.push(async (db) => {
       const res = await stageSerpNewbornDualCapture(db, {
         workspaceId: effectiveWorkspaceId,
-        folderId,
+        folderId: newbornFolderId ?? folderId,
         keywordId: kid,
         keywordText: keywordRow.keyword,
-        pins: preparedPins,
+        pins: newbornCandidatePool,
         appSettings
       });
       newbornStagedCount = Number(res?.staged_count || 0);
     });
+  }
 
-    // Auto-enroll SERP pins belonging to tracked creators (`auto_serp`)
-    const creatorItems = preparedPins
+  if (newbornCandidatePool.length > 0 && (!isSuspectedIncompleteCrawl || guestPassRan)) {
+    const creatorItems = newbornCandidatePool
       .map((p) => ({
         pin_id: p.pin_id,
         creator_username: p.creator_username || p.metadata?.pinner?.username || '',
@@ -335,8 +421,10 @@ export async function persistSerpTransaction(sql, {
       top_pin_id = ${topPin && !isSuspectedIncompleteCrawl ? topPin.pinId : (keywordRow.top_pin_id ?? null)},
       top_pin_title = ${topPin && !isSuspectedIncompleteCrawl ? topPin.title : (keywordRow.top_pin_title ?? null)},
       top_pin_image = ${topPin && !isSuspectedIncompleteCrawl ? topPin.imageUrl : (keywordRow.top_pin_image ?? null)},
-      last_crawled_at = ${lastCrawledAtVal}::timestamptz,
-      last_crawl_status = ${isSuspectedIncompleteCrawl ? 'partial' : 'ok'},
+      last_crawled_at = COALESCE(${lastCrawledAtVal}::timestamptz, last_crawled_at),
+      last_auth_crawled_at = COALESCE(${lastAuthCrawledAtVal}::timestamptz, last_auth_crawled_at),
+      last_guest_crawled_at = COALESCE(${lastGuestCrawledAtVal}::timestamptz, last_guest_crawled_at),
+      last_crawl_status = ${crawlStatus},
       crawl_lease_token = CASE WHEN ${skipLeaseRelease} THEN crawl_lease_token ELSE NULL END,
       crawl_lease_until = CASE WHEN ${skipLeaseRelease} THEN crawl_lease_until ELSE NULL END,
       updated_at = NOW(),
@@ -360,34 +448,5 @@ export async function persistSerpTransaction(sql, {
     for (const builder of txBatch) await builder(sql);
   }
 
-  return { newbornStagedCount, autoEnrolledCreatorPinsCount };
-}
-
-/**
- * Evaluates & auto-seeds qualifying Top-N SERP pins into Related Pins Graph when enabled.
- */
-export async function triggerSerpRelatedPinsAutoSeed(sql, {
-  workspaceId = 1,
-  folderId = null,
-  pins = [],
-  workspaceRules = {},
-  folderRules = {},
-  overrideRules = {},
-  enableRelatedPins = false
-} = {}) {
-  try {
-    return await autoSeedQualifyingPinsForGraph(sql, {
-      workspaceId,
-      folderId,
-      pins,
-      workspaceRules,
-      folderRules,
-      overrideRules,
-      forceTrigger: Boolean(enableRelatedPins),
-      sourceType: 'search'
-    });
-  } catch (err) {
-    console.warn('[crawlKeywordSERP] Related Pins auto-seed warning:', err?.message || err);
-    return { triggered: false, qualified_count: 0, seeded_count: 0, reused_seeds_count: 0, linked_reused_pins_count: 0, related_pins_status: null };
-  }
+  return { newbornStagedCount, autoEnrolledCreatorPinsCount, promotedPersistedCount };
 }

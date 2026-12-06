@@ -159,17 +159,17 @@ export async function getTopDestinationUrlPins(sql, competitorId, {
       ksp.rank_position
     FROM paged p
     LEFT JOIN LATERAL (
-      SELECT tk.keyword AS active_keyword, COALESCE(s.rank_position, s.last_known_rank) AS rank_position
+      SELECT tk.keyword AS active_keyword, COALESCE(s.rank_position, s.guest_rank_position, s.last_known_rank, s.last_known_guest_rank) AS rank_position
       FROM public.keyword_serp_positions s
       JOIN public.tracked_keywords tk ON tk.id = s.keyword_id
       WHERE s.workspace_id = ${wid}
         AND s.pin_id = p.pin_id
-        AND (s.rank_position IS NOT NULL OR s.last_known_rank IS NOT NULL)
+        AND (s.rank_position IS NOT NULL OR s.guest_rank_position IS NOT NULL OR s.last_known_rank IS NOT NULL OR s.last_known_guest_rank IS NOT NULL)
         AND NOT EXISTS (
           SELECT 1 FROM public.keyword_ignored_pins kip
           WHERE kip.workspace_id = ${wid} AND kip.keyword_id = s.keyword_id AND kip.pin_id = s.pin_id
         )
-      ORDER BY s.is_displaced ASC, s.rank_position ASC NULLS LAST
+      ORDER BY s.is_displaced ASC, COALESCE(s.rank_position, s.guest_rank_position) ASC NULLS LAST
       LIMIT 1
     ) ksp ON TRUE;
   `;

@@ -180,7 +180,7 @@ export async function listWatchlist(sql, { workspaceId = DEFAULT_WORKSPACE_ID, e
           kf.name AS folder_name,
           kf.color AS folder_color,
           CASE
-            WHEN BOOL_OR(ksp.is_displaced = FALSE AND ksp.rank_position IS NOT NULL AND ksp.rank_position >= 1)
+            WHEN BOOL_OR(ksp.is_displaced = FALSE AND ((ksp.rank_position IS NOT NULL AND ksp.rank_position >= 1) OR (ksp.guest_rank_position IS NOT NULL AND ksp.guest_rank_position >= 1)))
               THEN 'serp'
             ELSE 'vault'
           END AS source_type,
@@ -194,7 +194,7 @@ export async function listWatchlist(sql, { workspaceId = DEFAULT_WORKSPACE_ID, e
          AND kf.workspace_id = kfi.workspace_id
         WHERE ksp.workspace_id = ${wid}
           AND ksp.pin_id = ANY(${pinIds}::text[])
-          AND ((ksp.is_displaced = FALSE AND ksp.rank_position IS NOT NULL AND ksp.rank_position >= 1) OR ksp.is_displaced = TRUE)
+          AND ((ksp.is_displaced = FALSE AND ((ksp.rank_position IS NOT NULL AND ksp.rank_position >= 1) OR (ksp.guest_rank_position IS NOT NULL AND ksp.guest_rank_position >= 1))) OR ksp.is_displaced = TRUE)
           AND kf.workspace_id = ${wid}
           AND NOT EXISTS (
             SELECT 1 FROM keyword_ignored_pins kip

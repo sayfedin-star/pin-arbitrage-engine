@@ -61,7 +61,7 @@ export async function listKeywords(sql, { search = '', limit = 1000, offset = 0,
   const rows = effectiveWid !== null
     ? await sql`
         WITH paged_keywords AS (
-          SELECT tk.id, tk.keyword, tk.category, tk.metadata AS tk_metadata, tk.created_at, tk.updated_at AS tk_updated_at, tk.canonical_keyword
+          SELECT tk.id, tk.keyword, tk.category, tk.interest_id, tk.search_volume, tk.seo_breadcrumbs, tk.taxonomy_checked_at, tk.metadata AS tk_metadata, tk.created_at, tk.updated_at AS tk_updated_at, tk.canonical_keyword
           FROM tracked_keywords tk
           WHERE (${pattern}::text IS NULL OR LOWER(tk.keyword) LIKE ${pattern} ESCAPE '\\')
             AND (
@@ -89,8 +89,7 @@ export async function listKeywords(sql, { search = '', limit = 1000, offset = 0,
           WHERE ksp.workspace_id = ${effectiveWid}
             AND ksp.keyword_id IN (SELECT id FROM paged_keywords)
             AND ksp.is_displaced = FALSE
-            AND ksp.rank_position IS NOT NULL
-            AND ksp.rank_position >= 1
+            AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1)
             AND NOT EXISTS (
               SELECT 1 FROM keyword_ignored_pins kip
               WHERE kip.workspace_id = ${effectiveWid}
@@ -126,9 +125,11 @@ export async function listKeywords(sql, { search = '', limit = 1000, offset = 0,
         )
         SELECT
           pk.id, pk.keyword, pk.category,
+          pk.interest_id, pk.search_volume, pk.seo_breadcrumbs, pk.taxonomy_checked_at,
           COALESCE(cfg.top_n, ws.default_serp_top_n, 25)::int AS target_pin_count,
           24::int AS refresh_interval_hours,
-          wk.last_crawled_at, wk.top_pin_id, wk.top_pin_title, wk.top_pin_image,
+          wk.last_crawled_at, wk.last_auth_crawled_at, wk.last_guest_crawled_at, wk.last_crawl_status,
+          wk.top_pin_id, wk.top_pin_title, wk.top_pin_image,
           COALESCE(cfg.is_active, wk.is_active, TRUE) AS is_active,
           '[]'::jsonb AS tags,
           (COALESCE(wk.metadata, pk.tk_metadata, '{}'::jsonb) - 'last_dropped_pins' - 'popular_pins') AS metadata,
@@ -160,7 +161,7 @@ export async function listKeywords(sql, { search = '', limit = 1000, offset = 0,
       `
     : await sql`
         WITH paged_keywords AS (
-          SELECT tk.id, tk.keyword, tk.category, tk.metadata AS tk_metadata, tk.created_at, tk.updated_at AS tk_updated_at, tk.canonical_keyword
+          SELECT tk.id, tk.keyword, tk.category, tk.interest_id, tk.search_volume, tk.seo_breadcrumbs, tk.taxonomy_checked_at, tk.metadata AS tk_metadata, tk.created_at, tk.updated_at AS tk_updated_at, tk.canonical_keyword
           FROM tracked_keywords tk
           WHERE (${pattern}::text IS NULL OR LOWER(tk.keyword) LIKE ${pattern} ESCAPE '\\')
           ORDER BY tk.created_at DESC
@@ -171,8 +172,7 @@ export async function listKeywords(sql, { search = '', limit = 1000, offset = 0,
           FROM keyword_serp_positions ksp
           WHERE ksp.keyword_id IN (SELECT id FROM paged_keywords)
             AND ksp.is_displaced = FALSE
-            AND ksp.rank_position IS NOT NULL
-            AND ksp.rank_position >= 1
+            AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1)
             AND NOT EXISTS (
               SELECT 1 FROM keyword_ignored_pins kip
               WHERE kip.workspace_id = ksp.workspace_id

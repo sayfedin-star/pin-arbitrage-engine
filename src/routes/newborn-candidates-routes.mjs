@@ -9,6 +9,7 @@ import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.m
 import {
   getNewbornOverview,
   listNewbornCandidates,
+  listNewbornDailyCatch,
   getNewbornCandidateDossier,
   updateNewbornCandidateStage,
   deleteNewbornCandidate,
@@ -72,6 +73,7 @@ export async function newbornCandidatesRoutesPlugin(app) {
       linkless_only: searchParams.get('linkless_only') || searchParams.get('linkless') || null,
       qualified_only: searchParams.get('qualified_only') || null,
       min_golden_score: searchParams.get('min_golden_score') || null,
+      min_saves: searchParams.get('min_saves') || searchParams.get('min_save_count') || null,
       min_repins: searchParams.get('min_repins') || searchParams.get('min_repin_count') || null,
       max_age_days: searchParams.get('max_age_days') || null,
       annotation: searchParams.get('annotation') || null,
@@ -98,6 +100,20 @@ export async function newbornCandidatesRoutesPlugin(app) {
     const arr = Array.isArray(raw) ? raw : [raw];
     return arr.some((id) => id !== null && id !== undefined && typeof id !== 'string' && typeof id !== 'number');
   };
+
+  // 2A-bis. GET /api/newborn/daily-catch (Zero-Cost Daily Page-1 Newborn Catch stream)
+  app.get('/api/newborn/daily-catch', async (request) => {
+    const { sql, workspaceId, searchParams } = request.paeApi;
+    const ownership = await validateNewbornQueryOwnership(sql, searchParams, workspaceId);
+    if (!ownership.ok) {
+      return jsonResponse({ success: false, error: ownership.error, message: ownership.message }, ownership.status, -1);
+    }
+    const folderId = searchParams.get('folder_id') || null;
+    const limit = clampLimit(searchParams.get('limit'), 50, 500);
+    const offset = Math.max(0, parseInt(searchParams.get('offset') || '0', 10) || 0);
+    const data = await listNewbornDailyCatch(sql, { workspaceId, folderId, limit, offset });
+    return jsonResponse({ success: true, ...data }, 200, -1);
+  });
 
   // 2B. POST /api/newborn/candidates/stage
   app.post('/api/newborn/candidates/stage', async (request) => {

@@ -1,129 +1,72 @@
 /**
  * src/modules/newborn/queries-candidates.mjs
  *
- * Candidate Listing, Single Dossier, Stage Updates, Deletion, and Crossover Report (`< 500 LOC`).
- * Migrated 100% onto `workspace_newborn_pins wnp JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id`.
+ * Candidate Listing, Daily Catch Listing, Single Dossier, Stage Updates, Deletion,
+ * and Crossover Report (`< 430 LOC`).
+ * Migrated 100% onto `workspace_newborn_pins wnp JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id`
+ * with strict workspace-anchored velocity (`null` on Day 1 within the workspace).
  */
 
 import { escapeSqlWildcards } from '../../utils.mjs';
 import { runInTx } from '../../db/client.mjs';
 import { invalidateEdgeCache, isValidPinId } from '../../http/security-and-response.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
-import { sanitizeWireMetadata } from '../../domain/wire-sanitizer.mjs';
 import { assertFolderInWorkspace } from '../workspaces/context.mjs';
 import { parseStrictPositiveInt } from '../workspaces/entity-lifecycle.mjs';
-import {
-  formatPinterestBoardUrl,
-  sanitizeNewbornOptionalUrl,
-  sanitizeNewbornAnnotations,
-  sanitizeNewbornWireMetadata,
-  sanitizePromotedDestinationsWire
-} from './surface-normalizers-helpers.mjs';
 import { buildNewbornCrossoverMatrix } from './intelligence.mjs';
 import { assertRunInWorkspace } from './queries-runs.mjs';
+import {
+  parseFiniteOrNull,
+  normalizeLinkFilter,
+  enrichCandidateRow,
+  buildCandidateOrderBySql
+} from './queries-candidates-helpers.mjs';
 
-function parseFiniteOrNull(val) {
-  if (val == null || val === '') return null;
-  const n = Number(val);
-  return Number.isFinite(n) ? n : null;
-}
-
-function normalizeLinkFilter(linkFilter, linklessOnly) {
-  const raw = String(linkFilter || '').trim().toLowerCase();
-  if (raw === 'linkless' || raw === 'no_link' || raw === 'without_link') return 'linkless';
-  if (raw === 'linked' || raw === 'has_link' || raw === 'with_link') return 'linked';
-  if (raw === 'all') return 'all';
-  if (linklessOnly === true || linklessOnly === 'true') return 'linkless';
-  return 'all';
-}
-
-function enrichCandidateRow(row) {
-  if (!row || typeof row !== 'object') return row;
-  const cleanMeta = sanitizeNewbornWireMetadata(row.metadata);
-  const meta = (cleanMeta && typeof cleanMeta === 'object') ? cleanMeta : {};
-  const matchedQueries = Array.isArray(row.run_matched_queries) && row.run_matched_queries.length > 0
-    ? row.run_matched_queries
-    : (Array.isArray(row.matched_queries) && row.matched_queries.length > 0
-        ? row.matched_queries
-        : (row.seed_query ? [String(row.seed_query).trim().toLowerCase()] : []));
-
-  const runSurface = row.run_surface && String(row.run_surface).toLowerCase() !== 'pin_resource' ? row.run_surface : null;
-  const rawRunSurfaces = Array.isArray(row.run_surfaces) ? row.run_surfaces : [];
-  const rawDiscoveredSurfaces = Array.isArray(row.discovered_surfaces) ? row.discovered_surfaces : [];
-  const cleanSurfaces = Array.from(new Set([
-    ...rawRunSurfaces,
-    ...rawDiscoveredSurfaces,
-    ...(runSurface ? [runSurface] : []),
-    ...(row.first_surface ? [row.first_surface] : [])
-  ].map((s) => String(s || '').trim()).filter((s) => s && s.toLowerCase() !== 'pin_resource')));
-
-  const ageDays = row.age_days != null && Number.isFinite(Number(row.age_days)) ? Number(row.age_days) : null;
-  const repinCount = row.repin_count != null ? Number(row.repin_count) : null;
-  const saveCount = row.save_count != null ? Number(row.save_count) : null;
-  const repinPerDay = row.repin_per_day != null && Number(row.repin_per_day) > 0
-    ? Number(row.repin_per_day)
-    : (repinCount != null && ageDays && ageDays > 0 ? Math.round((repinCount / Math.max(0.5, ageDays)) * 100) / 100 : null);
-  const savePerDay = row.save_per_day != null && Number(row.save_per_day) > 0
-    ? Number(row.save_per_day)
-    : (saveCount != null && ageDays && ageDays > 0 ? Math.round((saveCount / Math.max(0.5, ageDays)) * 100) / 100 : null);
-
-  return {
-    ...row,
-    title: row.title != null ? decodeHtmlEntities(row.title) : row.title,
-    description: row.description != null ? decodeHtmlEntities(row.description) : row.description,
-    alt_text: row.alt_text != null ? decodeHtmlEntities(row.alt_text) : row.alt_text,
-    image_url: sanitizeNewbornOptionalUrl(row.image_url),
-    destination_url: sanitizeNewbornOptionalUrl(row.destination_url),
-    metadata: cleanMeta,
-    crossover_blueprint: row.crossover_blueprint != null ? sanitizeWireMetadata(row.crossover_blueprint) : row.crossover_blueprint,
-    ...(row.promoted_destinations !== undefined ? { promoted_destinations: sanitizePromotedDestinationsWire(row.promoted_destinations) } : {}),
-    board_name: row.board_name != null ? decodeHtmlEntities(row.board_name) : row.board_name,
-    discovery_board_name: row.discovery_board_name != null ? decodeHtmlEntities(row.discovery_board_name) : null,
-    discovery_board_url: formatPinterestBoardUrl(row.discovery_board_url || ''),
-    pin_board_name: row.pin_board_name != null ? decodeHtmlEntities(row.pin_board_name) : null,
-    pin_board_url: formatPinterestBoardUrl(row.pin_board_url || ''),
-    visual_annotations: Array.isArray(row.visual_annotations) ? sanitizeNewbornAnnotations(row.visual_annotations) : [],
-    discovered_surfaces: cleanSurfaces,
-    run_surfaces: rawRunSurfaces.filter((s) => s && String(s).toLowerCase() !== 'pin_resource'),
-    run_surface: runSurface,
-    effective_surface: runSurface || cleanSurfaces[0] || row.first_surface || null,
-    matched_queries: matchedQueries,
-    cluster_hit_count: matchedQueries.length,
-    board_url: formatPinterestBoardUrl(row.board_url || ''),
-    repin_per_day: repinPerDay,
-    save_per_day: savePerDay,
-    effective_creator_followers: row.effective_creator_followers ?? meta.effective_creator_followers ?? meta.pinner_followers ?? null,
-    pinner_followers: row.pinner_followers ?? meta.pinner_followers ?? null,
-    pinner_pin_count: row.pinner_pin_count ?? meta.pinner_pin_count ?? meta.creator_pin_count ?? null,
-    creator_monthly_reach: row.creator_monthly_reach ?? meta.creator_monthly_reach ?? null,
-    creator_profile_views: row.creator_profile_views ?? meta.creator_profile_views ?? null,
-    creator_pin_count: row.creator_pin_count ?? meta.creator_pin_count ?? meta.pinner_pin_count ?? null,
-    board_pin_count: row.board_pin_count ?? meta.board_pin_count ?? null,
-    board_follower_count: row.board_follower_count ?? meta.board_follower_count ?? null
-  };
-}
-
-function buildOrderBySql(sql, sort, hasRunId) {
-  if (sort === 'cluster_hits' || sort === 'cluster_overlap') {
-    return hasRunId
-      ? sql`ORDER BY jsonb_array_length(COALESCE(nrc.matched_queries, '[]'::jsonb)) DESC, ump.repin_count DESC NULLS LAST, ump.created_at_pinterest DESC NULLS LAST, wnp.pin_id ASC`
-      : sql`ORDER BY ump.repin_count DESC NULLS LAST, ump.created_at_pinterest DESC NULLS LAST, wnp.pin_id ASC`;
-  }
-  if (sort === 'repin_velocity' || sort === 'repin_per_day') return sql`ORDER BY ump.daily_repin_velocity DESC NULLS LAST, ump.daily_save_velocity DESC NULLS LAST, wnp.golden_score DESC, wnp.pin_id ASC`;
-  if (sort === 'save_velocity' || sort === 'save_per_day') return sql`ORDER BY ump.daily_save_velocity DESC NULLS LAST, wnp.golden_score DESC, wnp.pin_id ASC`;
-  if (sort === 'saves' || sort === 'save_count') return sql`ORDER BY ump.save_count DESC NULLS LAST, wnp.golden_score DESC, wnp.pin_id ASC`;
-  if (sort === 'repins_asc') return sql`ORDER BY ump.repin_count ASC NULLS LAST, ump.created_at_pinterest DESC NULLS LAST, wnp.pin_id ASC`;
-  if (sort === 'fresh' || sort === 'age_days' || sort === 'age_asc') return sql`ORDER BY ump.created_at_pinterest DESC NULLS LAST, ump.repin_count DESC NULLS LAST, wnp.pin_id ASC`;
-  if (sort === 'age_desc' || sort === 'oldest') return sql`ORDER BY ump.created_at_pinterest ASC NULLS LAST, ump.repin_count DESC NULLS LAST, wnp.pin_id ASC`;
-  if (sort === 'recent') return sql`ORDER BY wnp.first_seen_at DESC, wnp.pin_id ASC`;
-  if (sort === 'shares' || sort === 'share_count') return sql`ORDER BY ump.share_count DESC NULLS LAST, ump.repin_count DESC NULLS LAST, wnp.pin_id ASC`;
-  if (sort === 'golden_score') return sql`ORDER BY wnp.golden_score DESC, ump.repin_count DESC NULLS LAST, wnp.pin_id ASC`;
-  return sql`ORDER BY ump.repin_count DESC NULLS LAST, ump.daily_repin_velocity DESC NULLS LAST, ump.created_at_pinterest DESC NULLS LAST, wnp.pin_id ASC`;
+function buildWorkspaceAnchoredVelocityCols(sql) {
+  return sql`
+    CASE
+      WHEN (
+        SELECT COUNT(DISTINCT pdm.recorded_date)
+        FROM pins_daily_metrics pdm
+        WHERE pdm.pin_id = wnp.pin_id
+          AND pdm.recorded_date >= (wnp.first_seen_at AT TIME ZONE 'UTC')::date
+      ) >= 2 THEN ump.daily_save_velocity
+      ELSE NULL
+    END AS daily_save_velocity,
+    CASE
+      WHEN (
+        SELECT COUNT(DISTINCT pdm.recorded_date)
+        FROM pins_daily_metrics pdm
+        WHERE pdm.pin_id = wnp.pin_id
+          AND pdm.recorded_date >= (wnp.first_seen_at AT TIME ZONE 'UTC')::date
+      ) >= 2 THEN ump.daily_repin_velocity
+      ELSE NULL
+    END AS daily_repin_velocity,
+    CASE
+      WHEN (
+        SELECT COUNT(DISTINCT pdm.recorded_date)
+        FROM pins_daily_metrics pdm
+        WHERE pdm.pin_id = wnp.pin_id
+          AND pdm.recorded_date >= (wnp.first_seen_at AT TIME ZONE 'UTC')::date
+      ) >= 2 THEN ump.delta_saves_24h
+      ELSE NULL
+    END AS delta_saves_24h,
+    CASE
+      WHEN (
+        SELECT COUNT(DISTINCT pdm.recorded_date)
+        FROM pins_daily_metrics pdm
+        WHERE pdm.pin_id = wnp.pin_id
+          AND pdm.recorded_date >= (wnp.first_seen_at AT TIME ZONE 'UTC')::date
+      ) >= 2 THEN ump.delta_repins_24h
+      ELSE NULL
+    END AS delta_repins_24h
+  `;
 }
 
 /**
  * Queries staged `workspace_newborn_pins JOIN universal_master_pins` with strict optional `run_id`
- * isolation (`newborn_run_candidates`), wildcard-escaped search, multi-facet filters, and deterministic sorting.
+ * isolation (`newborn_run_candidates`), wildcard-escaped search, full filter symmetry (`min_saves`,
+ * `min_repins`, `link_filter`, `surface`, etc.), and workspace-anchored velocity.
  */
 export async function listNewbornCandidates(sql, filters = {}) {
   const stage = filters.stage && ['discovered', 'watchlist', 'promoted', 'discarded'].includes(String(filters.stage).toLowerCase())
@@ -141,7 +84,8 @@ export async function listNewbornCandidates(sql, filters = {}) {
   const linkFilter = normalizeLinkFilter(filters.link_filter ?? filters.linkFilter, filters.linkless_only ?? filters.linkless);
   const qualifiedOnly = filters.qualified_only === true || filters.qualified_only === 'true';
   const minGoldenScore = parseFiniteOrNull(filters.min_golden_score);
-  const minRepins = parseFiniteOrNull(filters.min_repins);
+  const minSaves = parseFiniteOrNull(filters.min_saves ?? filters.min_save_count);
+  const minRepins = parseFiniteOrNull(filters.min_repins ?? filters.min_repin_count);
   const maxAgeDays = parseFiniteOrNull(filters.max_age_days);
   const cleanAnnotation = filters.annotation ? decodeHtmlEntities(String(filters.annotation)).trim().toLowerCase() || null : null;
 
@@ -186,6 +130,7 @@ export async function listNewbornCandidates(sql, filters = {}) {
         OR (${linkFilter}::text = 'linked' AND ump.is_linkless = FALSE)
       )
       AND (${minGoldenScore}::double precision IS NULL OR wnp.golden_score >= ${minGoldenScore})
+      AND (${minSaves}::double precision IS NULL OR ump.save_count >= ${minSaves})
       AND (${minRepins}::double precision IS NULL OR ump.repin_count >= ${minRepins})
       AND (${maxAgeDays}::double precision IS NULL OR (ump.created_at_pinterest IS NOT NULL AND EXTRACT(EPOCH FROM (NOW() - ump.created_at_pinterest)) / 86400.0 <= ${maxAgeDays}))
       AND ${annotationCond}
@@ -206,7 +151,8 @@ export async function listNewbornCandidates(sql, filters = {}) {
     const runCols = runId !== null
       ? sql`, COALESCE(nrc.matched_queries, '[]'::jsonb) AS run_matched_queries, nrc.surface AS run_surface, COALESCE(nrc.surfaces, '[]'::jsonb) AS run_surfaces`
       : sql``;
-    const orderBy = buildOrderBySql(sql, sort, runId !== null);
+    const orderBy = buildCandidateOrderBySql(sql, sort, runId !== null);
+    const velCols = buildWorkspaceAnchoredVelocityCols(sql);
 
     return await Promise.all([
       sql`
@@ -219,7 +165,7 @@ export async function listNewbornCandidates(sql, filters = {}) {
           ump.image_signature, ump.seo_noindex_reason, ump.canonical_pin_id, ump.root_pin_id,
           ump.root_age_verified, ump.is_hydrated, ump.created_at_pinterest,
           ump.save_count, ump.repin_count, ump.comment_count, ump.share_count, ump.reaction_count,
-          ump.daily_save_velocity AS save_per_day, ump.daily_repin_velocity AS repin_per_day,
+          ${velCols},
           ump.visual_annotations, ump.creator_username, ump.pinner_username, ump.origin_creator_username,
           COALESCE(NULLIF(wnp.metadata->>'effective_creator_username', ''), ump.origin_creator_username, ump.pinner_username, ump.creator_username) AS effective_creator_username,
           ump.board_id, COALESCE(wnp.discovery_board_name, ump.board_name) AS board_name,
@@ -268,15 +214,35 @@ export async function listNewbornCandidates(sql, filters = {}) {
 }
 
 /**
+ * Lists Zero-Cost Daily Page-1 Newborn Catch entries (`serp_dual_capture`) for the active workspace.
+ */
+export async function listNewbornDailyCatch(sql, {
+  workspaceId = 1,
+  folderId = null,
+  limit = 50,
+  offset = 0
+} = {}) {
+  return await listNewbornCandidates(sql, {
+    workspace_id: workspaceId,
+    folder_id: folderId,
+    surface: 'serp_dual_capture',
+    sort: 'recent',
+    limit,
+    offset
+  });
+}
+
+/**
  * Pure read-only dossier for a single Newborn candidate pin combining `workspace_newborn_pins`,
- * `universal_master_pins`, SSOT `pins_daily_metrics`, and active tracking status.
+ * `universal_master_pins`, workspace-anchored SSOT `pins_daily_metrics`, and active tracking status.
  */
 export async function getNewbornCandidateDossier(sql, pinId, { workspaceId = 1 } = {}) {
   const cleanId = String(pinId || '').trim();
   if (!isValidPinId(cleanId)) return null;
   const wid = parseStrictPositiveInt(workspaceId) || 1;
+  const velCols = buildWorkspaceAnchoredVelocityCols(sql);
 
-  const [candRows, anchorRows, ssotMetrics] = await Promise.all([
+  const [candRows, anchorRows] = await Promise.all([
     sql`
       SELECT
         wnp.*,
@@ -287,7 +253,7 @@ export async function getNewbornCandidateDossier(sql, pinId, { workspaceId = 1 }
         ump.image_signature, ump.seo_noindex_reason, ump.canonical_pin_id, ump.root_pin_id,
         ump.root_age_verified, ump.is_hydrated, ump.created_at_pinterest,
         ump.save_count, ump.repin_count, ump.comment_count, ump.share_count, ump.reaction_count,
-        ump.daily_save_velocity AS save_per_day, ump.daily_repin_velocity AS repin_per_day,
+        ${velCols},
         ump.visual_annotations, ump.creator_username, ump.pinner_username, ump.origin_creator_username,
         COALESCE(NULLIF(wnp.metadata->>'effective_creator_username', ''), ump.origin_creator_username, ump.pinner_username, ump.creator_username) AS effective_creator_username,
         ump.board_id, COALESCE(wnp.discovery_board_name, ump.board_name) AS board_name,
@@ -313,26 +279,27 @@ export async function getNewbornCandidateDossier(sql, pinId, { workspaceId = 1 }
       FROM workspace_watchlist ww
       WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'pin' AND ww.entity_key = ${cleanId}
       LIMIT 1;
-    `,
-    sql`
-      SELECT recorded_date::text AS recorded_date, save_count, repin_count,
-             daily_save_velocity, daily_repin_velocity, is_hydrated
-      FROM pins_daily_metrics
-      WHERE pin_id = ${cleanId}
-      ORDER BY recorded_date ASC;
     `
   ]);
 
   if (!candRows || candRows.length === 0) return null;
+  const candRow = candRows[0];
+  const anchorDateIso = candRow.first_seen_at ? new Date(candRow.first_seen_at).toISOString().slice(0, 10) : null;
+  const ssotMetrics = await sql`
+    SELECT recorded_date::text AS recorded_date, save_count, repin_count,
+           daily_save_velocity, daily_repin_velocity, is_hydrated
+    FROM pins_daily_metrics
+    WHERE pin_id = ${cleanId}
+      AND (${anchorDateIso}::date IS NULL OR recorded_date >= ${anchorDateIso}::date)
+    ORDER BY recorded_date ASC;
+  `;
+
   const rawAnchor = anchorRows?.[0] || null;
   const dailyAnchor = rawAnchor
-    ? {
-        ...rawAnchor,
-        ...(typeof rawAnchor.notes === 'string' ? { notes: decodeHtmlEntities(rawAnchor.notes) } : {})
-      }
+    ? { ...rawAnchor, ...(typeof rawAnchor.notes === 'string' ? { notes: decodeHtmlEntities(rawAnchor.notes) } : {}) }
     : null;
   return {
-    candidate: enrichCandidateRow(candRows[0]),
+    candidate: enrichCandidateRow(candRow),
     staging_trajectory: [],
     daily_anchor: dailyAnchor,
     ssot_trajectory: ssotMetrics || []
@@ -359,11 +326,17 @@ export async function updateNewbornCandidateStage(sql, pinIds, nextStage, { work
   )).sort((a, b) => a.localeCompare(b));
   if (cleanIds.length === 0) return { updated: 0, pin_ids: [] };
 
+  const dismissedIso = new Date().toISOString();
   const updated = await runInTx(sql, async (tx) => {
     const rows = await tx`
       UPDATE workspace_newborn_pins
       SET stage = ${cleanStage},
           watchlist_added_at = CASE WHEN ${cleanStage} = 'watchlist' THEN COALESCE(watchlist_added_at, NOW()) ELSE watchlist_added_at END,
+          metadata = CASE
+            WHEN ${cleanStage} = 'discarded'
+              THEN COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('dismissed_at', ${dismissedIso}::text)
+            ELSE COALESCE(metadata, '{}'::jsonb) - 'dismissed_at'
+          END,
           updated_at = NOW()
       WHERE workspace_id = ${wid}
         AND pin_id = ANY(${cleanIds}::text[])

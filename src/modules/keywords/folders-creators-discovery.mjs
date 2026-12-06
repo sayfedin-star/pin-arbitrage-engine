@@ -25,7 +25,7 @@ export async function listFolderCreatorsWithDiscovery(sql, folderId, { vaultScop
   const rows = await sql`
     WITH all_folder_pins AS (
       SELECT kfi.folder_id, ksp.keyword_id, ksp.pin_id, LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) AS clean_username,
-        ump.save_count, ump.daily_save_velocity, COALESCE(ksp.rank_position, ksp.last_known_rank) AS current_rank, ksp.is_displaced
+        ump.save_count, ump.daily_save_velocity, COALESCE(ksp.rank_position, ksp.guest_rank_position, ksp.last_known_rank, ksp.last_known_guest_rank) AS current_rank, ksp.is_displaced
       FROM keyword_folder_items kfi JOIN keyword_serp_positions ksp ON ksp.workspace_id = ${wid} AND ksp.keyword_id = kfi.keyword_id JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
       WHERE kfi.folder_id = ${fid} AND kfi.workspace_id = ${wid} AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)
         AND ump.creator_username IS NOT NULL AND BTRIM(ump.creator_username) <> ''

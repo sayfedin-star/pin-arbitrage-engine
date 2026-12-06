@@ -73,7 +73,7 @@ export function buildDomainAggregationCtes({
           END AS clean_domain,
           ump.pin_id,
           ksp.keyword_id,
-          CASE WHEN ksp.is_displaced = FALSE THEN ksp.rank_position ELSE NULL END AS active_rank,
+          CASE WHEN ksp.is_displaced = FALSE THEN COALESCE(ksp.rank_position, ksp.guest_rank_position) ELSE NULL END AS active_rank,
           COALESCE(ksp.is_displaced, FALSE) AS is_displaced,
           ump.save_count::bigint AS saves,
           ump.repin_count::bigint AS repins,
@@ -113,7 +113,7 @@ export function buildDomainAggregationCtes({
           END AS clean_domain,
           ump.pin_id,
           ksp.keyword_id,
-          CASE WHEN ksp.is_displaced = FALSE THEN ksp.rank_position ELSE NULL END AS active_rank,
+          CASE WHEN ksp.is_displaced = FALSE THEN COALESCE(ksp.rank_position, ksp.guest_rank_position) ELSE NULL END AS active_rank,
           COALESCE(ksp.is_displaced, FALSE) AS is_displaced,
           ump.save_count::bigint AS saves,
           ump.repin_count::bigint AS repins,
@@ -162,7 +162,7 @@ export function buildDomainAggregationCtes({
           FROM (
             SELECT
               ksp.pin_id,
-              CASE WHEN ksp.is_displaced = FALSE THEN ksp.rank_position ELSE NULL END AS active_rank,
+              CASE WHEN ksp.is_displaced = FALSE THEN COALESCE(ksp.rank_position, ksp.guest_rank_position) ELSE NULL END AS active_rank,
               COALESCE(ksp.is_displaced, FALSE) AS is_displaced,
               TRUE AS is_serp_ranked,
               FALSE AS is_tracked

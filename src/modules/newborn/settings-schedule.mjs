@@ -14,6 +14,27 @@
 const VALID_REHUNT_DAYS = new Set([0, 7, 10, 14, 30]);
 const DAY_MS = 86_400_000;
 
+export function parseNullableNewbornCadenceDays(raw, fieldName = 'newborn_cadence_days') {
+  if (raw === undefined) return { provided: false, value: null };
+  if (raw === null || raw === '') return { provided: true, value: null };
+  if (typeof raw !== 'number' && typeof raw !== 'string') {
+    const err = new Error(`${fieldName} must be one of 0, 7, 10, 14, 30, or null.`);
+    err.status = 400;
+    err.statusCode = 400;
+    throw err;
+  }
+  const trimmed = typeof raw === 'string' ? raw.trim() : raw;
+  if (trimmed === '') return { provided: true, value: null };
+  const n = Number(trimmed);
+  if (!Number.isInteger(n) || !VALID_REHUNT_DAYS.has(n)) {
+    const err = new Error(`${fieldName} must be one of 0 (Once), 7, 10, 14, 30 days, or null.`);
+    err.status = 400;
+    err.statusCode = 400;
+    throw err;
+  }
+  return { provided: true, value: n };
+}
+
 function parseStrictFiniteNumber(raw) {
   if (typeof raw === 'number') return Number.isFinite(raw) ? raw : null;
   if (typeof raw === 'string') {

@@ -13,7 +13,10 @@ import {
   hydrateUserZeroCookie
 } from './surface-hydrators.mjs';
 import { scoreNewbornCandidate } from './intelligence.mjs';
-import { preHydrateCandidatesFromDb } from './harvester-db.mjs';
+import {
+  filterKnownAndDiscardedCandidates,
+  preHydrateCandidatesFromDb
+} from './harvester-db.mjs';
 import { isAbortError, isRateLimitError } from './harvester-surfaces.mjs';
 
 const DEEP_DNA_COOLDOWN_MS = 14 * 86_400_000;
@@ -193,8 +196,21 @@ export async function runPinHydrationBatch(
  * Runs 50x Pidgets pre-triage -> min repin/save gate -> UMP DB pre-hydration -> uncapped PinResource hydration -> scoring.
  */
 export async function enrichAndScoreCandidates(targetIds, ctx, progressLabelPrefix = '2. Verifying root ages & annotations') {
-  const { sql, wid, settings, router, nowMs, resolveRootPin, isShardMode, signal, candidateMap, matchedRepinPinIds, funnel, ingestCandidate, reportProgress, state } = ctx;
+  const { sql, wid, settings, router, nowMs, resolveRootPin, isShardMode, skipAlreadyKnown = false, signal, candidateMap, matchedRepinPinIds, funnel, ingestCandidate, reportProgress, state } = ctx;
   if (targetIds.length === 0 || state.cancelledTriggered || signal?.aborted) return;
+
+  const filterRes = await filterKnownAndDiscardedCandidates(sql, {
+    pinIds: targetIds,
+    workspaceId: wid,
+    candidateMap,
+    skipAlreadyKnown: Boolean(skipAlreadyKnown)
+  });
+  state.dismissedSkippedCount = Number(state.dismissedSkippedCount || 0) + filterRes.dismissedSkippedCount;
+  state.alreadyKnownSkippedCount = Number(state.alreadyKnownSkippedCount || 0) + filterRes.alreadyKnownSkippedCount;
+  funnel.dismissed_skipped = state.dismissedSkippedCount;
+  funnel.already_known_skipped = state.alreadyKnownSkippedCount;
+  const activeTargetIds = filterRes.remainingIds;
+  if (activeTargetIds.length === 0) return;
 
   const minRepinsGate = Math.max(0, Number(settings.qualification?.min_repin_count ?? 0));
   const minSavesGate = Math.max(0, Number(settings.qualification?.min_save_count ?? 0));
@@ -204,12 +220,12 @@ export async function enrichAndScoreCandidates(targetIds, ctx, progressLabelPref
   if (settings.discovery.hydration.enable_pidgets_pretriage) {
     await reportProgress(
       'pretriaging',
-      `1b. Checking Re-pins across ${targetIds.length} scrolled pins (50x Zero-Cookie Pidgets)…`,
+      `1b. Checking Re-pins across ${activeTargetIds.length} scrolled pins (50x Zero-Cookie Pidgets)…`,
       34,
       { scrolled_pins: candidateMap.size, candidates_discovered: candidateMap.size }
     );
     try {
-      const pidgetsMap = await pretriageCandidatesWithPidgets(targetIds, router, {
+      const pidgetsMap = await pretriageCandidatesWithPidgets(activeTargetIds, router, {
         concurrency: 6,
         signal,
         onBatchProgress: async ({ completedBatches, totalBatches }) => {
@@ -241,7 +257,7 @@ export async function enrichAndScoreCandidates(targetIds, ctx, progressLabelPref
     return;
   }
 
-  const matchingPreGate = targetIds
+  const matchingPreGate = activeTargetIds
     .map((pid) => candidateMap.get(pid))
     .filter(Boolean)
     .filter((c) => {
@@ -268,9 +284,11 @@ export async function enrichAndScoreCandidates(targetIds, ctx, progressLabelPref
     nowMs
   });
   state.dbPreHydratedCount += reusedCount;
+  funnel.db_pre_hydrated = state.dbPreHydratedCount;
 
   const orderedForHydration = matchingPreGate
-    .map((c) => candidateMap.get(c.pin_id) || c)
+    .map((c) => candidateMap.get(c.pin_id))
+    .filter(Boolean)
     .filter((c) => {
       const hasAnnotations = Array.isArray(c.visual_annotations) && c.visual_annotations.length > 0;
       const hasFreshDeepDna = hasFreshDeepDnaCheck(c.metadata?.deep_dna_checked_at ?? c.deep_dna_checked_at, nowMs);
@@ -300,7 +318,7 @@ export async function enrichAndScoreCandidates(targetIds, ctx, progressLabelPref
     spanPct: 34
   });
 
-  for (const pid of new Set([...targetIds, ...unwrappedIds])) {
+  for (const pid of new Set([...activeTargetIds, ...unwrappedIds])) {
     const cur = candidateMap.get(pid);
     if (cur) candidateMap.set(pid, scoreNewbornCandidate(cur, settings, { nowMs }));
   }

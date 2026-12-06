@@ -1,129 +1,35 @@
 /**
  * src/modules/keywords/expansion-engine.mjs
  *
- * Layer-3 Canonical 4-Source Zero-Cookie Keyword Expansion Engine (`< 500 LOC`).
+ * Layer-3 Canonical 4-Source Zero-Cookie Keyword Expansion Engine (`< 300 LOC`).
  * Persists all 11 canonical `source_type` values into `public.keyword_expansions`.
  */
 
 import { jsonbParam } from '../../db/client.mjs';
-import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
-import { sanitizeKeywordWireUrl, sanitizeKeywordMetadataUrls } from './displaced-and-tombstones.mjs';
+import {
+  VALID_EXPANSION_SOURCE_TYPES,
+  SOURCE_TYPE_SET,
+  ROUTING_STATUS_SET,
+  cleanTermText,
+  normalizeCountryCode,
+  clampHopDepth,
+  toNullableNumber,
+  toNullableInt,
+  formatCapsuleTerm,
+  extractRankedGuidesFromSearchResponse,
+  buildRankedGuideExpansionItems,
+  buildInterestExpansionItems,
+  buildTypeaheadExpansionItems,
+  buildTrendsExpansionItems,
+  sanitizeExpansionRow
+} from './expansion-mappers.mjs';
 
-export const VALID_EXPANSION_SOURCE_TYPES = Object.freeze([
-  'serp_capsule',
-  'pin_graph_capsule',
-  'seo_related_interest',
-  'ideas_pivot',
-  'trends_growing',
-  'trends_seasonal',
-  'trends_monthly',
-  'trends_yearly',
-  'trends_related',
-  'typeahead',
-  'zero_query'
-]);
-
-const SOURCE_TYPE_SET = new Set(VALID_EXPANSION_SOURCE_TYPES);
-const ROUTING_STATUS_SET = new Set(['suggested', 'queued_newborn', 'tracked_keyword', 'dismissed']);
-
-function cleanTermText(raw, maxLen = 250) {
-  return decodeHtmlEntities(String(raw || '')).replace(/\s+/g, ' ').trim().slice(0, maxLen);
-}
-
-function normalizeCountryCode(country) {
-  const c = String(country || 'US').trim().toUpperCase();
-  return /^[A-Z]{2}$/.test(c) ? c : 'US';
-}
-
-function clampHopDepth(val, fallback = 1) {
-  const n = Number(val);
-  return Number.isFinite(n) ? Math.max(0, Math.min(2, Math.trunc(n))) : fallback;
-}
-
-function toNullableNumber(val) {
-  if (val === null || val === undefined || val === '') return null;
-  const n = Number(val);
-  return Number.isFinite(n) ? n : null;
-}
-
-function toNullableInt(val) {
-  const n = toNullableNumber(val);
-  return n === null ? null : Math.trunc(n);
-}
-
-function tokenizeWords(text) {
-  return String(text || '').toLowerCase().replace(/[^\p{L}\p{N}\s'-]+/gu, ' ').split(/\s+/).filter(Boolean);
-}
-
-/**
- * Deterministic Pinterest Guided Search Capsule combiner.
- * - `mode = 'raw_capsule'`: returns the cleaned guide term verbatim.
- * - `mode = 'smart_compound'` (default): combines `seed` and `guide` while deduplicating
- *   overlapping tokens deterministically.
- */
-export function formatCapsuleTerm(seed, guide, mode = 'smart_compound') {
-  const cleanSeed = cleanTermText(seed, 160).toLowerCase();
-  const rawGuide = (guide && typeof guide === 'object')
-    ? (guide.display || guide.display_label || guide.term || guide.name || '')
-    : guide;
-  const cleanGuide = cleanTermText(rawGuide, 160).toLowerCase();
-  if (!cleanGuide) return cleanSeed;
-  if (String(mode || 'smart_compound').trim().toLowerCase() === 'raw_capsule') return cleanGuide;
-  if (!cleanSeed) return cleanGuide;
-
-  const seedTokens = tokenizeWords(cleanSeed);
-  const guideTokens = tokenizeWords(cleanGuide);
-  if (seedTokens.length === 0) return cleanGuide;
-  if (guideTokens.length === 0) return cleanSeed;
-
-  const seedPhrase = seedTokens.join(' ');
-  const guidePhrase = guideTokens.join(' ');
-  if (guidePhrase === seedPhrase || (` ${guidePhrase} `).includes(` ${seedPhrase} `)) return guidePhrase;
-  if ((` ${seedPhrase} `).includes(` ${guidePhrase} `)) return seedPhrase;
-
-  const seen = new Set(seedTokens);
-  const merged = [...seedTokens];
-  for (const tok of guideTokens) {
-    if (!seen.has(tok)) {
-      seen.add(tok);
-      merged.push(tok);
-    }
-  }
-  return merged.join(' ').slice(0, 240);
-}
-
-/**
- * Extracts normalized search guides from Pinterest `BaseSearchResource/get` responses
- * across `rankedGuides`, `guides`, and `search_guides`.
- */
-export function extractRankedGuidesFromSearchResponse(resourceResponse) {
-  const rr = resourceResponse && typeof resourceResponse === 'object' ? resourceResponse : {};
-  const rawList = rr.rankedGuides || rr.guides || rr.search_guides || rr.data?.guides || rr.data?.rankedGuides || [];
-  if (!Array.isArray(rawList) || rawList.length === 0) return [];
-
-  const guides = [];
-  for (let idx = 0; idx < rawList.length; idx++) {
-    const g = rawList[idx];
-    if (!g) continue;
-    const rawTerm = typeof g === 'string' ? g : (g.term || g.display || g.display_name || g.name || g.query || '');
-    const term = cleanTermText(rawTerm, 180);
-    if (!term) continue;
-    guides.push({
-      term,
-      display_label: cleanTermText(typeof g === 'string' ? g : (g.display || g.display_name || g.name || g.term || term), 180) || term,
-      score: toNullableNumber(typeof g === 'object' ? (g.score ?? g.rank_score ?? g.weight) : null) ?? 0,
-      dominant_color: typeof g === 'object' && typeof g.dominant_color === 'string' && g.dominant_color.trim()
-        ? g.dominant_color.trim().slice(0, 32)
-        : null,
-      image_url: typeof g === 'object'
-        ? String(g.image_url || g.image_medium_url || g.thumbnail_url || '').trim() || null
-        : null,
-      display_order: typeof g === 'object' && Number.isFinite(Number(g.position)) ? Math.trunc(Number(g.position)) : idx
-    });
-  }
-  return guides;
-}
+export {
+  VALID_EXPANSION_SOURCE_TYPES,
+  formatCapsuleTerm,
+  extractRankedGuidesFromSearchResponse
+};
 
 /**
  * Deduplicates by `(workspace_id, seed_term, expanded_term, source_type, country)`,
@@ -267,27 +173,7 @@ export async function persistSearchRankedGuides(sqlOrTx, {
 } = {}) {
   const cleanSeed = cleanTermText(seedTerm, 200).toLowerCase();
   if (!cleanSeed || !Array.isArray(guides) || guides.length === 0) return { upserted_count: 0, items: [] };
-
-  const items = guides.map((g, idx) => {
-    const rawGuideTerm = typeof g === 'string' ? g : (g?.term || g?.display_label || g?.display || '');
-    const formatted = formatCapsuleTerm(cleanSeed, rawGuideTerm, mode);
-    if (!formatted) return null;
-    return {
-      seed_term: cleanSeed,
-      expanded_term: formatted,
-      display_label: cleanTermText(typeof g === 'string' ? g : (g?.display_label || g?.display || g?.term || formatted), 200),
-      source_type: sourceType,
-      expansion_score: toNullableNumber(typeof g === 'object' ? g?.score : null) ?? 0,
-      dominant_color: typeof g === 'object' ? (g?.dominant_color || null) : null,
-      image_url: typeof g === 'object' ? (g?.image_url || null) : null,
-      metadata: {
-        capsule_mode: mode,
-        raw_guide: cleanTermText(rawGuideTerm, 180),
-        display_order: typeof g === 'object' && Number.isFinite(Number(g?.display_order)) ? Math.trunc(Number(g.display_order)) : idx
-      }
-    };
-  }).filter(Boolean);
-
+  const items = buildRankedGuideExpansionItems(cleanSeed, guides, { mode, sourceType });
   return await upsertKeywordExpansionsBatch(sqlOrTx, items, {
     workspaceId, folderId, clusterId, seedKeywordId, seedPinId, seedTerm: cleanSeed, sourceType, hopDepth, country
   });
@@ -299,27 +185,7 @@ export async function persistInterestExpansions(sqlOrTx, {
 } = {}) {
   const cleanSeed = cleanTermText(seedTerm, 200).toLowerCase();
   if (!cleanSeed) return { upserted_count: 0, items: [] };
-
-  const mapEntry = (raw, sourceType, forceTax) => {
-    const term = cleanTermText(typeof raw === 'string' ? raw : (raw?.name || raw?.term || raw?.keyword || ''), 200);
-    if (!term) return null;
-    return {
-      seed_term: cleanSeed,
-      expanded_term: term.toLowerCase(),
-      display_label: term,
-      source_type: sourceType,
-      interest_id: typeof raw === 'object' ? (raw.id || raw.interest_id || null) : null,
-      idea_url: typeof raw === 'object' ? (raw.url || raw.idea_url || null) : null,
-      has_taxonomy: forceTax || Boolean(typeof raw === 'object' ? (raw.id || raw.interest_id) : false),
-      expansion_score: toNullableNumber(typeof raw === 'object' ? raw.score : null) ?? 1
-    };
-  };
-
-  const items = [
-    ...(Array.isArray(relatedInterests) ? relatedInterests : []).map((r) => mapEntry(r, 'seo_related_interest', true)),
-    ...(Array.isArray(ideasPivots) ? ideasPivots : []).map((p) => mapEntry(p, 'ideas_pivot', false))
-  ].filter(Boolean);
-
+  const items = buildInterestExpansionItems(cleanSeed, relatedInterests, ideasPivots);
   return await upsertKeywordExpansionsBatch(sqlOrTx, items, {
     workspaceId, folderId, clusterId, seedKeywordId, seedTerm: cleanSeed, hopDepth, country
   });
@@ -331,21 +197,7 @@ export async function persistTypeaheadExpansions(sqlOrTx, {
 } = {}) {
   const cleanSeed = cleanTermText(seedTerm, 200).toLowerCase();
   if (!cleanSeed || !Array.isArray(suggestions) || suggestions.length === 0) return { upserted_count: 0, items: [] };
-
-  const safeType = SOURCE_TYPE_SET.has(sourceType) ? sourceType : 'typeahead';
-  const items = suggestions.map((s, idx) => {
-    const term = cleanTermText(typeof s === 'string' ? s : (s?.term || s?.query || s?.keyword || ''), 200);
-    if (!term) return null;
-    return {
-      seed_term: cleanSeed,
-      expanded_term: term.toLowerCase(),
-      display_label: term,
-      source_type: safeType,
-      expansion_score: Math.max(1, suggestions.length - idx),
-      metadata: { rank: idx + 1 }
-    };
-  }).filter(Boolean);
-
+  const items = buildTypeaheadExpansionItems(cleanSeed, suggestions, sourceType);
   return await upsertKeywordExpansionsBatch(sqlOrTx, items, {
     workspaceId, folderId, clusterId, seedKeywordId, seedTerm: cleanSeed, hopDepth, country
   });
@@ -357,45 +209,10 @@ export async function persistTrendsExpansions(sqlOrTx, {
 } = {}) {
   const cleanSeed = cleanTermText(seedTerm || l1Interest || 'pinterest_trends', 200).toLowerCase();
   if (!Array.isArray(items) || items.length === 0) return { upserted_count: 0, items: [] };
-
-  const safeType = SOURCE_TYPE_SET.has(sourceType) ? sourceType : 'trends_related';
-  const normalized = items.map((it) => {
-    const term = cleanTermText(typeof it === 'string' ? it : (it?.term || it?.keyword || it?.name || ''), 200);
-    if (!term) return null;
-    const obj = typeof it === 'object' ? it : {};
-    return {
-      seed_term: cleanSeed,
-      expanded_term: term.toLowerCase(),
-      display_label: term,
-      source_type: SOURCE_TYPE_SET.has(obj.source_type) ? obj.source_type : safeType,
-      l1_interest: obj.l1_interest || l1Interest || null,
-      search_volume: toNullableInt(obj.search_volume ?? obj.volume ?? obj.normalized_volume),
-      weekly_change: toNullableNumber(obj.weekly_change ?? obj.week_over_week),
-      monthly_change: toNullableNumber(obj.monthly_change ?? obj.month_over_month),
-      yearly_change: toNullableNumber(obj.yearly_change ?? obj.year_over_year),
-      predicted_90d_growth: toNullableNumber(obj.predicted_90d_growth),
-      predicted_peak_date: obj.predicted_peak_date || null,
-      seasonality_score: toNullableNumber(obj.seasonality_score),
-      expansion_score: toNullableNumber(obj.expansion_score ?? obj.trend_score ?? obj.score) ?? 0
-    };
-  }).filter(Boolean);
-
+  const normalized = buildTrendsExpansionItems(cleanSeed, items, { sourceType, l1Interest });
   return await upsertKeywordExpansionsBatch(sqlOrTx, normalized, {
     workspaceId, folderId, clusterId, seedKeywordId, seedTerm: cleanSeed, hopDepth, country
   });
-}
-
-function sanitizeExpansionRow(row) {
-  if (!row || typeof row !== 'object') return row;
-  return {
-    ...row,
-    display_label: row.display_label != null ? decodeHtmlEntities(String(row.display_label)) : row.display_label,
-    idea_url: row.idea_url ? (sanitizeKeywordWireUrl(String(row.idea_url), { allowRelative: true }) || null) : row.idea_url,
-    image_url: row.image_url ? (sanitizeKeywordWireUrl(String(row.image_url)) || null) : row.image_url,
-    metadata: (row.metadata && typeof row.metadata === 'object' && !Array.isArray(row.metadata))
-      ? sanitizeKeywordMetadataUrls(row.metadata)
-      : row.metadata
-  };
 }
 
 export async function listKeywordExpansions(sql, {

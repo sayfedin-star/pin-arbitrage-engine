@@ -104,27 +104,18 @@ export async function runNewbornSnowball(sql, options = {}) {
   const wid = Number.isInteger(Number(options.workspaceId)) && Number(options.workspaceId) > 0
     ? Number(options.workspaceId)
     : 1;
-  let seedPinIds = Array.isArray(options.seedPinIds)
+  const seedPinIds = Array.isArray(options.seedPinIds)
     ? options.seedPinIds.map((id) => String(id || '').trim()).filter(isValidPinId)
     : [];
 
-  if (seedPinIds.length === 0 && sql && typeof sql === 'function') {
-    const { settings } = await resolveEffectiveNewbornSettings(sql, {
-      overrides: options.settingsOverrides,
-      workspaceId: wid
-    });
-    const cap = settings.discovery.snowball.seed_cap || 10;
-    const rows = await sql`
-      SELECT wnp.pin_id
-      FROM workspace_newborn_pins wnp
-      JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
-      WHERE wnp.workspace_id = ${wid}
-        AND wnp.stage IN ('discovered', 'watchlist')
-        AND wnp.is_golden_pin = TRUE
-      ORDER BY ump.repin_count DESC NULLS LAST, wnp.golden_score DESC, wnp.first_seen_at DESC
-      LIMIT ${cap};
-    `;
-    seedPinIds = (rows || []).map((r) => String(r.pin_id));
+  // [F-48] Manual-Only Related Pins: never auto-pick staged golden pins when no explicit seedPinIds were provided.
+  if (seedPinIds.length === 0) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'BAD_REQUEST',
+      message: 'Provide at least one explicit numeric pin_id for manual Related Pins expansion.'
+    };
   }
 
   return await runNewbornDiscovery(sql, {
@@ -274,9 +265,10 @@ export async function pollNewbornWatchlist(sql, options = {}) {
         const mergedAnns = Array.isArray(merged.visual_annotations) ? merged.visual_annotations : [];
         const hasAnnsOrFreshCooldown = mergedAnns.length > 0 || hasFreshDeepDnaCheck(umpMeta) || hasFreshDeepDnaCheck(rowMeta);
 
+        let liveHydrated = false;
         if (pidgetsRefreshedCounts && hasCreatedAt && isRootVerified && hasAnnsOrFreshCooldown) {
           merged.is_hydrated = true;
-          merged.root_age_verified = true;
+          if (resolveRootPin) merged.root_age_verified = true;
           const deepTs = umpMeta.deep_dna_checked_at || rowMeta.deep_dna_checked_at || null;
           if (deepTs) {
             merged.deep_dna_checked_at = deepTs;
@@ -285,6 +277,7 @@ export async function pollNewbornWatchlist(sql, options = {}) {
         } else {
           const hyd = await hydratePinZeroCookie(pid, router, { rootPinCache, nowMs, resolveRootPin, signal });
           if (hyd.ok && hyd.pin) {
+            liveHydrated = true;
             const deepCheckedIso = new Date(nowMs).toISOString();
             merged = mergeCandidatePinRecords(merged, {
               ...hyd.pin,
@@ -296,6 +289,7 @@ export async function pollNewbornWatchlist(sql, options = {}) {
 
         const scored = scoreNewbornCandidate(merged, settings, { nowMs });
         scored.stage = 'watchlist';
+        scored.was_live_scraped = Boolean(pidgetsRefreshedCounts || liveHydrated);
         return scored;
       }))
     );

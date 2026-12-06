@@ -232,19 +232,19 @@ export async function getTopDestinationUrls(sql, competitorId, {
       FROM (
         SELECT
           tk.keyword,
-          MIN(COALESCE(ksp.rank_position, ksp.last_known_rank)) AS best_rank,
+          MIN(COALESCE(ksp.rank_position, ksp.guest_rank_position, ksp.last_known_rank, ksp.last_known_guest_rank)) AS best_rank,
           BOOL_AND(ksp.is_displaced) AS is_displaced
         FROM public.keyword_serp_positions ksp
         JOIN public.tracked_keywords tk ON tk.id = ksp.keyword_id
         WHERE ksp.workspace_id = ${wid}
           AND ksp.pin_id = ANY(pu.pin_ids)
-          AND (ksp.rank_position IS NOT NULL OR ksp.last_known_rank IS NOT NULL)
+          AND (ksp.rank_position IS NOT NULL OR ksp.guest_rank_position IS NOT NULL OR ksp.last_known_rank IS NOT NULL OR ksp.last_known_guest_rank IS NOT NULL)
           AND NOT EXISTS (
             SELECT 1 FROM public.keyword_ignored_pins kip
             WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
           )
         GROUP BY tk.keyword
-        ORDER BY BOOL_AND(ksp.is_displaced) ASC, MIN(COALESCE(ksp.rank_position, ksp.last_known_rank)) ASC NULLS LAST
+        ORDER BY BOOL_AND(ksp.is_displaced) ASC, MIN(COALESCE(ksp.rank_position, ksp.guest_rank_position, ksp.last_known_rank, ksp.last_known_guest_rank)) ASC NULLS LAST
         LIMIT 8
       ) sub
     ) rk ON TRUE;

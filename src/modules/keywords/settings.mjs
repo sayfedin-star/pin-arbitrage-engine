@@ -206,18 +206,25 @@ export async function updateAppSettings(sql, newSettings = {}, { workspaceId = D
       await tx`
         UPDATE keyword_serp_positions ksp
         SET
-          last_known_rank = COALESCE(ksp.rank_position, ksp.last_known_rank),
-          rank_position = NULL,
-          is_displaced = (ksp.guest_rank_position IS NULL),
+          last_known_rank = CASE WHEN ksp.rank_position > ${clampedItemTopN} THEN COALESCE(ksp.rank_position, ksp.last_known_rank) ELSE ksp.last_known_rank END,
+          rank_position = CASE WHEN ksp.rank_position > ${clampedItemTopN} THEN NULL ELSE ksp.rank_position END,
+          last_known_guest_rank = CASE WHEN ksp.guest_rank_position > ${clampedItemTopN} THEN COALESCE(ksp.guest_rank_position, ksp.last_known_guest_rank) ELSE ksp.last_known_guest_rank END,
+          guest_rank_position = CASE WHEN ksp.guest_rank_position > ${clampedItemTopN} THEN NULL ELSE ksp.guest_rank_position END,
+          is_displaced = (
+            (CASE WHEN ksp.rank_position > ${clampedItemTopN} THEN NULL ELSE ksp.rank_position END) IS NULL
+            AND (CASE WHEN ksp.guest_rank_position > ${clampedItemTopN} THEN NULL ELSE ksp.guest_rank_position END) IS NULL
+          ),
           displaced_date = CASE
-            WHEN ksp.guest_rank_position IS NULL THEN COALESCE(ksp.displaced_date, NOW())
+            WHEN (CASE WHEN ksp.rank_position > ${clampedItemTopN} THEN NULL ELSE ksp.rank_position END) IS NULL
+             AND (CASE WHEN ksp.guest_rank_position > ${clampedItemTopN} THEN NULL ELSE ksp.guest_rank_position END) IS NULL
+            THEN COALESCE(ksp.displaced_date, NOW())
             ELSE NULL
           END,
           updated_at = NOW()
         WHERE ksp.workspace_id = ${wid}
           AND ksp.is_displaced = FALSE
-          AND ksp.rank_position IS NOT NULL
-          AND ksp.rank_position > ${clampedItemTopN};
+          AND ((ksp.rank_position IS NOT NULL AND ksp.rank_position > ${clampedItemTopN})
+            OR (ksp.guest_rank_position IS NOT NULL AND ksp.guest_rank_position > ${clampedItemTopN}));
       `;
     }
   });
@@ -275,19 +282,26 @@ export async function updateKeywordSettings(sql, keywordId, settings = {}, optio
       await tx`
         UPDATE keyword_serp_positions ksp
         SET
-          last_known_rank = COALESCE(ksp.rank_position, ksp.last_known_rank),
-          rank_position = NULL,
-          is_displaced = (ksp.guest_rank_position IS NULL),
+          last_known_rank = CASE WHEN ksp.rank_position > ${pinCount} THEN COALESCE(ksp.rank_position, ksp.last_known_rank) ELSE ksp.last_known_rank END,
+          rank_position = CASE WHEN ksp.rank_position > ${pinCount} THEN NULL ELSE ksp.rank_position END,
+          last_known_guest_rank = CASE WHEN ksp.guest_rank_position > ${pinCount} THEN COALESCE(ksp.guest_rank_position, ksp.last_known_guest_rank) ELSE ksp.last_known_guest_rank END,
+          guest_rank_position = CASE WHEN ksp.guest_rank_position > ${pinCount} THEN NULL ELSE ksp.guest_rank_position END,
+          is_displaced = (
+            (CASE WHEN ksp.rank_position > ${pinCount} THEN NULL ELSE ksp.rank_position END) IS NULL
+            AND (CASE WHEN ksp.guest_rank_position > ${pinCount} THEN NULL ELSE ksp.guest_rank_position END) IS NULL
+          ),
           displaced_date = CASE
-            WHEN ksp.guest_rank_position IS NULL THEN COALESCE(ksp.displaced_date, NOW())
+            WHEN (CASE WHEN ksp.rank_position > ${pinCount} THEN NULL ELSE ksp.rank_position END) IS NULL
+             AND (CASE WHEN ksp.guest_rank_position > ${pinCount} THEN NULL ELSE ksp.guest_rank_position END) IS NULL
+            THEN COALESCE(ksp.displaced_date, NOW())
             ELSE NULL
           END,
           updated_at = NOW()
         WHERE ksp.workspace_id = ${wid}
           AND ksp.keyword_id = ${kid}
           AND ksp.is_displaced = FALSE
-          AND ksp.rank_position IS NOT NULL
-          AND ksp.rank_position > ${pinCount};
+          AND ((ksp.rank_position IS NOT NULL AND ksp.rank_position > ${pinCount})
+            OR (ksp.guest_rank_position IS NOT NULL AND ksp.guest_rank_position > ${pinCount}));
       `;
     } else if (clearSerpTopN) {
       await tx`

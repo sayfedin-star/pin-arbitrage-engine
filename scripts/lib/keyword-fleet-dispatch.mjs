@@ -38,7 +38,9 @@ import {
   fetchActiveVelocityKeywords,
   fetchStandaloneVelocityCounts,
   fetchFolderRowForDispatch,
-  fetchFolderKeywordsForDispatch
+  fetchFolderKeywordsForDispatch,
+  fetchFolderExistingPinCount,
+  fetchKeywordExistingPinCount
 } from './keyword-fleet-dispatch-queries.mjs';
 
 /**
@@ -187,9 +189,15 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
 
     const velocityIdsCsv = folderVelocityKeywords.map((k) => k.id).join(',');
     const allFolderSerpIdsCsv = folderKeywords.map((k) => k.id).join(',');
+    const existingFolderPins = velocityEnabled
+      ? await fetchFolderExistingPinCount(sql, { folderId: fid, workspaceId: folderRow.workspace_id })
+      : 0;
+    const velocityWorkUnits = velocityEnabled && existingFolderPins > 0
+      ? Math.ceil(existingFolderPins / 100)
+      : 0;
     const folderWorkUnits = !velocityEnabled
       ? Math.max(1, folderKeywords.length)
-      : Math.max(1, folderKeywords.length, folderVelocityKeywords.length * 2);
+      : Math.max(1, folderKeywords.length, velocityWorkUnits);
     const numWorkers = resolveDynamicFleetWorkerCount({ workUnits: folderWorkUnits, env });
     const folderTopNLabel = `Top ${explicitEnvSerpPins ?? folderFallbackTopN}`;
     matrixTasks = Array.from({ length: numWorkers }, (_, idx) => {
@@ -380,7 +388,10 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
     const singleDispatchedMaxPins = explicitEnvSerpPins !== null
       ? String(explicitEnvSerpPins)
       : (workspaceId !== null ? String(singleKeywordTargetPins) : '');
-    const singleWorkUnits = !sw.velocityAllowed ? 1 : Math.max(1, Math.ceil(singleKeywordTargetPins / 25));
+    const existingKwPins = sw.velocityAllowed
+      ? await fetchKeywordExistingPinCount(sql, { keywordId: kwRow.id, workspaceId })
+      : 0;
+    const singleWorkUnits = !sw.velocityAllowed ? 1 : Math.max(1, Math.ceil(existingKwPins / 100));
     const numWorkers = resolveDynamicFleetWorkerCount({ workUnits: singleWorkUnits, env });
     const singleSerpIdsCsv = singleSerpEnabled ? String(kwRow.id) : '';
     const singleVelocityIdsCsv = sw.velocityAllowed ? String(kwRow.id) : '';

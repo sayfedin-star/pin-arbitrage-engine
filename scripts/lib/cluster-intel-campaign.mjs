@@ -14,7 +14,62 @@ import {
   evaluatePinGraphCandidateRules,
   planSeedDedupAndReuse
 } from '../../src/modules/related-pins/rule-evaluator.mjs';
+import { stageRelatedCandidatesToNewbornInbox } from '../../src/modules/related-pins/inbox-writer.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
+
+export function parseShardConfig(env = process.env) {
+  const shardNumberRaw = env.SHARD_NUMBER;
+  const shardIndexRaw = env.SHARD_INDEX;
+  const shardTotalRaw = env.SHARD_TOTAL;
+  let shardIdx = null;
+  let shardTot = null;
+
+  if (shardNumberRaw !== undefined && shardNumberRaw !== '') {
+    const parsedNum = parseInt(shardNumberRaw, 10);
+    if (!isNaN(parsedNum) && parsedNum > 0) shardIdx = parsedNum - 1;
+  } else if (shardIndexRaw !== undefined && shardIndexRaw !== '') {
+    const parsedIdx = parseInt(shardIndexRaw, 10);
+    if (!isNaN(parsedIdx) && parsedIdx >= 0) shardIdx = parsedIdx;
+  } else if (env.WORKER_INDEX !== undefined && env.WORKER_INDEX !== '') {
+    const parsedWorker = parseInt(env.WORKER_INDEX, 10);
+    if (!isNaN(parsedWorker) && parsedWorker >= 0) shardIdx = parsedWorker;
+  }
+
+  if (shardTotalRaw !== undefined && shardTotalRaw !== '') {
+    shardTot = parseInt(shardTotalRaw, 10);
+  } else if (env.WORKER_TOTAL !== undefined && env.WORKER_TOTAL !== '') {
+    shardTot = parseInt(env.WORKER_TOTAL, 10);
+  }
+  return { shardIdx, shardTot };
+}
+
+export function parseTargetPinIdsInput(argv = process.argv, env = process.env) {
+  let targetPinArg = null;
+  const seedIdx = argv.indexOf('--seed');
+  if (seedIdx !== -1 && argv[seedIdx + 1]) {
+    targetPinArg = argv[seedIdx + 1];
+  } else if (argv[2] && !argv[2].startsWith('--')) {
+    targetPinArg = argv[2];
+  } else {
+    targetPinArg = env.TARGET_PIN_ID;
+  }
+  if (!targetPinArg || targetPinArg === 'undefined') return [];
+  return [...new Set(
+    String(targetPinArg)
+      .split(',')
+      .map((s) => {
+        const m = String(s).match(/\d{10,30}/);
+        return m ? m[0] : s.trim();
+      })
+      .filter((id) => /^\d{10,30}$/.test(id))
+  )];
+}
+
+export function isFatalPgSqlError(err) {
+  const sqlState = String(err?.code || '');
+  return /^(22|42|23)/.test(sqlState)
+    || /invalid input syntax|jsonb_to_recordset|syntax error|column .* does not exist|relation .* does not exist/i.test(String(err?.message || ''));
+}
 
 export function resolveSeedCrawlMaxPages(seed, rawEnvMaxPages = process.env.MAX_PAGES) {
   const rawMaxPages = parseInt(rawEnvMaxPages, 10);
@@ -71,7 +126,7 @@ export async function pruneClusterArbitrageMetrics(dbSql, seedPinId, keepLimit =
  */
 export async function fetchQueuedCampaignPinGraphSeeds(
   dbSql,
-  { shardIdx = null, shardTotal = 20, limit = 100, pinIds = null, workspaceId = null } = {}
+  { shardIdx = null, shardTotal = 20, limit = 100, pinIds = null, workspaceId = null, folderId = null, includeAllStatuses = false } = {}
 ) {
   if (!dbSql || typeof dbSql !== 'function') return [];
   const effectiveShardTot = Math.max(1, Number(shardTotal) || 20);
@@ -81,6 +136,9 @@ export async function fetchQueuedCampaignPinGraphSeeds(
     : null;
   const cleanWorkspaceId = (workspaceId !== null && workspaceId !== undefined && Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0)
     ? Number(workspaceId)
+    : null;
+  const cleanFolderId = (folderId !== null && folderId !== undefined && Number.isInteger(Number(folderId)) && Number(folderId) > 0)
+    ? Number(folderId)
     : null;
   const rows = await dbSql`
     SELECT
@@ -96,9 +154,10 @@ export async function fetchQueuedCampaignPinGraphSeeds(
     FROM campaign_pin_graph_seeds cpgs
     JOIN keyword_folders kf ON kf.id = cpgs.folder_id AND kf.workspace_id = cpgs.workspace_id
     LEFT JOIN workspace_settings ws ON ws.workspace_id = cpgs.workspace_id
-    WHERE cpgs.status = 'queued'
+    WHERE (${Boolean(includeAllStatuses)}::boolean = TRUE OR cpgs.status = 'queued')
       AND ${activeCampaignFolderFilterSql(dbSql, 'kf')}
       AND (${cleanWorkspaceId}::int IS NULL OR cpgs.workspace_id = ${cleanWorkspaceId}::int)
+      AND (${cleanFolderId}::int IS NULL OR cpgs.folder_id = ${cleanFolderId}::int)
       AND (${cleanPinIds}::text[] IS NULL OR cpgs.seed_pin_id = ANY(${cleanPinIds}::text[]))
       AND (${shardIdx}::int IS NULL OR ${shardModSql(dbSql, 'cpgs.seed_pin_id', shardIdx ?? 0, effectiveShardTot)})
     ORDER BY cpgs.created_at ASC, cpgs.seed_pin_id ASC
@@ -126,12 +185,16 @@ export async function fetchQueuedCampaignPinGraphSeeds(
  */
 export async function markCampaignPinGraphSeedStatus(dbSql, {
   folderId,
+  workspaceId = null,
   seedPinId,
   status = 'crawled',
   lastCrawledAt = null,
   preserveExistingTimestamp = false
 } = {}) {
   const fid = Number(folderId);
+  const wid = (workspaceId !== null && workspaceId !== undefined && Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0)
+    ? Number(workspaceId)
+    : null;
   const pid = String(seedPinId || '').trim();
   const safeStatus = ['queued', 'crawled', 'failed'].includes(String(status)) ? String(status) : 'failed';
   if (!dbSql || typeof dbSql !== 'function' || !fid || !pid) return false;
@@ -145,7 +208,8 @@ export async function markCampaignPinGraphSeedStatus(dbSql, {
             ELSE cpgs.last_crawled_at
           END
       WHERE cpgs.folder_id = ${fid}
-        AND cpgs.seed_pin_id = ${pid};
+        AND cpgs.seed_pin_id = ${pid}
+        AND (${wid}::int IS NULL OR cpgs.workspace_id = ${wid}::int);
     `;
     return true;
   }
@@ -154,7 +218,8 @@ export async function markCampaignPinGraphSeedStatus(dbSql, {
     SET status = ${safeStatus},
         last_crawled_at = CASE WHEN ${safeStatus} = 'crawled' THEN NOW() ELSE cpgs.last_crawled_at END
     WHERE cpgs.folder_id = ${fid}
-      AND cpgs.seed_pin_id = ${pid};
+      AND cpgs.seed_pin_id = ${pid}
+      AND (${wid}::int IS NULL OR cpgs.workspace_id = ${wid}::int);
   `;
   return true;
 }
@@ -245,8 +310,9 @@ export async function evaluateSeedDedupBeforeCrawl(dbSql, seed, { forceRecrawl =
         link.workspace_pin_graph_rules || {},
         link.folder_pin_graph_rules || link.pin_graph_rules || {}
       );
+      let plan = null;
       try {
-        const plan = await planSeedDedupAndReuse(dbSql, {
+        plan = await planSeedDedupAndReuse(dbSql, {
           workspaceId: link.workspace_id || seed.workspace_id || 1,
           folderId: link.folder_id,
           seedPins: [{ pin_id: String(seed.pin_id), label: seed.label || link.label || `Pin ${seed.pin_id}`, is_competitor: Boolean(seed.is_competitor) }],
@@ -254,27 +320,42 @@ export async function evaluateSeedDedupBeforeCrawl(dbSql, seed, { forceRecrawl =
           linkReusedToCampaign: Boolean(mergedRules.auto_trigger_enabled),
           nowMs
         });
-        if (plan.fresh_seeds_to_reuse.length > 0) {
-          reusedLinksCount++;
-          linkedCampaignPinsCount += Number(plan.linked_campaign_count || 0);
-          if (!mergedRules.auto_trigger_enabled) {
-            const cachedCrawledAt = plan.fresh_seeds_to_reuse[0]?.last_crawled_at || null;
-            await markCampaignPinGraphSeedStatus(dbSql, {
-              folderId: link.folder_id,
-              seedPinId: link.pin_id || seed.pin_id,
-              status: 'crawled',
-              lastCrawledAt: cachedCrawledAt,
-              preserveExistingTimestamp: true
-            }).catch(() => {});
-          }
-          console.log(
-            `[Dedup] Seed ${seed.pin_id} (Campaign #${link.folder_id}) crawled within ${plan.dedup_days}d window -> reused ${plan.reused_edges_count} cached edge(s) (${plan.linked_campaign_count} linked).`
-          );
-        } else {
-          linksNeedingCrawl.push(link);
-        }
       } catch (dedupErr) {
+        if (isFatalPgSqlError(dedupErr)) throw dedupErr;
         console.warn(`[Dedup] Warning evaluating dedup for seed ${seed.pin_id} / folder ${link.folder_id}: ${redactSecrets(dedupErr?.message || String(dedupErr))}`);
+        linksNeedingCrawl.push(link);
+        continue;
+      }
+      if (plan.fresh_seeds_to_reuse.length > 0) {
+        if (Array.isArray(plan.reused_edges) && plan.reused_edges.length > 0) {
+          await stageRelatedCandidatesToNewbornInbox(dbSql, {
+            workspaceId: link.workspace_id || seed.workspace_id || 1,
+            folderId: link.folder_id,
+            seedPinId: String(link.pin_id || seed.pin_id),
+            seedQuery: link.label || seed.label || null,
+            candidates: plan.reused_edges,
+            rules: link.folder_pin_graph_rules || link.pin_graph_rules || {},
+            workspaceRules: link.workspace_pin_graph_rules || {},
+            nowMs
+          });
+        }
+        reusedLinksCount++;
+        linkedCampaignPinsCount += Number(plan.linked_campaign_count || 0);
+        if (!mergedRules.auto_trigger_enabled) {
+          const cachedCrawledAt = plan.fresh_seeds_to_reuse[0]?.last_crawled_at || null;
+          await markCampaignPinGraphSeedStatus(dbSql, {
+            folderId: link.folder_id,
+            workspaceId: link.workspace_id || seed.workspace_id || null,
+            seedPinId: link.pin_id || seed.pin_id,
+            status: 'crawled',
+            lastCrawledAt: cachedCrawledAt,
+            preserveExistingTimestamp: true
+          });
+        }
+        console.log(
+          `[Dedup] Seed ${seed.pin_id} (Campaign #${link.folder_id}) crawled within ${plan.dedup_days}d window -> reused ${plan.reused_edges_count} cached edge(s) (${plan.linked_campaign_count} linked).`
+        );
+      } else {
         linksNeedingCrawl.push(link);
       }
     }
@@ -309,6 +390,7 @@ export async function evaluateSeedDedupBeforeCrawl(dbSql, seed, { forceRecrawl =
       };
     }
   } catch (dedupErr) {
+    if (isFatalPgSqlError(dedupErr)) throw dedupErr;
     console.warn(`[Dedup] Standalone seed dedup warning for ${seed.pin_id}: ${redactSecrets(dedupErr?.message || String(dedupErr))}`);
   }
 

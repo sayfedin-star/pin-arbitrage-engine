@@ -313,11 +313,11 @@ export async function listCompetitorAccountPins(sql, competitorIdOrUsername, {
       SELECT
         sp.*,
         (sp.save_count >= 100 OR COALESCE(sp.velocity, 0) >= 3.5) AS is_qualified,
-        (ksp.rank_position IS NOT NULL OR ksp.last_known_rank IS NOT NULL) AS is_ranked,
-        ((ksp.rank_position IS NOT NULL OR ksp.last_known_rank IS NOT NULL) AND ksp.is_displaced = FALSE) AS is_active_serp,
-        ((ksp.rank_position IS NOT NULL OR ksp.last_known_rank IS NOT NULL) AND ksp.is_displaced = TRUE) AS is_vault_serp,
-        COALESCE(ksp.rank_position, ksp.last_known_rank) AS rank_position,
-        CASE WHEN ksp.is_displaced = FALSE THEN ksp.rank_position ELSE NULL END AS active_serp_rank,
+        (ksp.rank_position IS NOT NULL OR ksp.guest_rank_position IS NOT NULL OR ksp.last_known_rank IS NOT NULL OR ksp.last_known_guest_rank IS NOT NULL) AS is_ranked,
+        ((ksp.rank_position IS NOT NULL OR ksp.guest_rank_position IS NOT NULL OR ksp.last_known_rank IS NOT NULL OR ksp.last_known_guest_rank IS NOT NULL) AND ksp.is_displaced = FALSE) AS is_active_serp,
+        ((ksp.rank_position IS NOT NULL OR ksp.guest_rank_position IS NOT NULL OR ksp.last_known_rank IS NOT NULL OR ksp.last_known_guest_rank IS NOT NULL) AND ksp.is_displaced = TRUE) AS is_vault_serp,
+        COALESCE(ksp.rank_position, ksp.guest_rank_position, ksp.last_known_rank, ksp.last_known_guest_rank) AS rank_position,
+        CASE WHEN ksp.is_displaced = FALSE THEN COALESCE(ksp.rank_position, ksp.guest_rank_position) ELSE NULL END AS active_serp_rank,
         ksp.active_keyword,
         EXISTS (
           SELECT 1 FROM public.workspace_creator_tracked_pins wctp
@@ -325,7 +325,7 @@ export async function listCompetitorAccountPins(sql, competitorIdOrUsername, {
         ) AS is_tracked
       FROM scoped_pool sp
       LEFT JOIN LATERAL (
-        SELECT ksp_sub.rank_position, k.keyword AS active_keyword, ksp_sub.last_known_rank, ksp_sub.is_displaced
+        SELECT ksp_sub.rank_position, ksp_sub.guest_rank_position, k.keyword AS active_keyword, ksp_sub.last_known_rank, ksp_sub.last_known_guest_rank, ksp_sub.is_displaced
         FROM keyword_serp_positions ksp_sub
         LEFT JOIN tracked_keywords k ON k.id = ksp_sub.keyword_id
         WHERE ksp_sub.workspace_id = ${wid}
@@ -334,7 +334,7 @@ export async function listCompetitorAccountPins(sql, competitorIdOrUsername, {
             SELECT 1 FROM keyword_ignored_pins kip
             WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp_sub.keyword_id AND kip.pin_id = ksp_sub.pin_id
           )
-        ORDER BY ksp_sub.is_displaced ASC, ksp_sub.rank_position ASC NULLS LAST, ksp_sub.last_known_rank ASC NULLS LAST
+        ORDER BY ksp_sub.is_displaced ASC, COALESCE(ksp_sub.rank_position, ksp_sub.guest_rank_position) ASC NULLS LAST, COALESCE(ksp_sub.last_known_rank, ksp_sub.last_known_guest_rank) ASC NULLS LAST
         LIMIT 1
       ) ksp ON TRUE
     )

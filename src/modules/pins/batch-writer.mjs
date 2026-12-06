@@ -12,7 +12,8 @@ import { jsonbParam } from '../../db/client.mjs';
 import { prepareBatchIngestionPayload } from './ingest-normalizer.mjs';
 import {
   upsertSerpPositionsBatch,
-  upsertCompetitorBoardPinsBatch
+  upsertCompetitorBoardPinsBatch,
+  promoteUnresolvedGuestPinsBatch
 } from './batch-writer-joins.mjs';
 
 /**
@@ -449,6 +450,11 @@ export async function ingestPinsBatch(sql, pins = [], accountUsernameOrOptions =
     // 3. Competitor board pins join table upsert (runs strictly AFTER upsert_pins so FK pin_id exists)
     if (competitorRows.length > 0) {
       await upsertCompetitorBoardPinsBatch(tx, competitorRows);
+    }
+
+    // 4. Auto-promote any matching `keyword_serp_guest_unresolved` rows once numeric pin arrives
+    if (!options.skipGuestPromotion && rows.some((r) => typeof r.image_signature === 'string' && /^[0-9a-f]{32}$/.test(r.image_signature))) {
+      await promoteUnresolvedGuestPinsBatch(tx, rows);
     }
 
     return res;

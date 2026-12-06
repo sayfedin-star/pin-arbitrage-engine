@@ -25,7 +25,7 @@ import {
   sanitizePopularPinsList
 } from '../modules/keywords/trends-service.mjs';
 import { cacheFolderTrends, invalidateFolderCache, invalidateGlobalPulseCache } from '../lib/cache-registry.mjs';
-import { assertFolderInWorkspace } from '../modules/workspaces/context.mjs';
+import { assertFolderInWorkspace, resolveActivePinterestCookie } from '../modules/workspaces/context.mjs';
 import { parseStrictPositiveInt, parseStrictPositiveIntList } from '../modules/workspaces/entity-lifecycle.mjs';
 import { registerKeywordsDispatchWorkflowRoute } from './keywords-dispatch-route.mjs';
 import {
@@ -85,12 +85,29 @@ export async function keywordsExpansionRoutesPlugin(app) {
     const sRes = await resolveOptionalScopedId(searchParams.get('seed_keyword_id'), 'seed_keyword_id', assertKeywordInWorkspace, sql, workspaceId);
     if (!sRes.ok) return sRes.response;
     const sourceType = searchParams.get('source_type') || null;
+    const rawSourceTypes = searchParams.get('source_types') || '';
+    const sourceTypes = rawSourceTypes
+      ? rawSourceTypes.split(',').map((s) => s.trim()).filter(Boolean)
+      : null;
+    const rawClusterId = searchParams.get('cluster_id');
+    const clusterId = rawClusterId ? parseStrictPositiveInt(rawClusterId) : null;
+    const seedPinId = searchParams.get('seed_pin_id') || null;
     const routingStatus = searchParams.get('routing_status') || searchParams.get('status') || null;
     const seedTerm = searchParams.get('seed_term') || searchParams.get('q') || null;
     const limit = clampLimit(searchParams.get('limit'), 100, 500);
     const offset = Math.max(0, parseInt(searchParams.get('offset'), 10) || 0);
     const items = await listKeywordExpansions(sql, {
-      workspaceId, folderId: fRes.id, seedKeywordId: sRes.id, sourceType, routingStatus, seedTerm, limit, offset
+      workspaceId,
+      folderId: fRes.id,
+      seedKeywordId: sRes.id,
+      clusterId,
+      seedPinId,
+      sourceType,
+      sourceTypes,
+      routingStatus,
+      seedTerm,
+      limit,
+      offset
     });
     const list = Array.isArray(items) ? items : [];
     return jsonResponse({ success: true, expansions: list, items: list, count: list.length });
@@ -213,13 +230,21 @@ export async function keywordsExpansionRoutesPlugin(app) {
       }
       return jsonResponse({ success: false, error: 'PINTEREST_RATE_LIMITED', message: `Pinterest rate-limit circuit breaker is active. Operations cooling down for ${cb.remaining_seconds}s.`, retry_after: cb.remaining_seconds, reason: cb.reason, ...(cb.host ? { host: cb.host } : {}) }, 429);
     }
-    const result = await fetchPinterestTrends(term, country, true, { sql, workspaceId, folderId, seedKeywordId });
+    const activeCookie = sql
+      ? await resolveActivePinterestCookie(sql, { workspaceId, env }).catch(() => null)
+      : null;
+    const result = await fetchPinterestTrends(term, country, true, { sql, workspaceId, folderId, seedKeywordId, env });
     if (result && result.success) {
       cacheFolderTrends(term, result);
     }
     if (result && result.success && sql && term) {
       try {
-        const popResult = await fetchPinterestTrendsPopularPins(sql, term, country, true, { workspaceId });
+        const popResult = await fetchPinterestTrendsPopularPins(sql, term, country, true, {
+          workspaceId,
+          cookie: activeCookie?.rawCookie || '',
+          includeCollage: !(Array.isArray(result.collage_images) && result.collage_images.length > 0),
+          env
+        });
         if (popResult?.success && popResult?.popular_pins) {
           result.popular_pins = popResult.popular_pins;
         }
@@ -233,16 +258,21 @@ export async function keywordsExpansionRoutesPlugin(app) {
   app.post('/api/keywords/trends', handleTrendsRefresh);
   app.post('/api/keywords/trends/refresh', handleTrendsRefresh);
 
-  // 3B. GET /api/keywords/trends ([INVARIANT: READ-ONLY-GET-SAFE])
+  // 3B. GET /api/keywords/trends (reads & caches trends_cache; never mutates domain tables on GET)
   app.get('/api/keywords/trends', async (request) => {
-    const { sql, workspaceId, searchParams } = request.paeApi;
+    const { sql, workspaceId, env, searchParams } = request.paeApi;
     const term = searchParams.get('term') || searchParams.get('q') || searchParams.get('keyword') || '';
     const country = normalizeTrendCountry(searchParams.get('country'), { defaultCountry: 'US' });
     if (!country) {
       return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Invalid country code. Must be a 2-letter ISO-3166 alpha-2 code (e.g. US).' }, 400);
     }
     const force = searchParams.get('force') === 'true' || searchParams.get('refresh') === 'true';
-    const result = await fetchPinterestTrends(term, country, force);
+    const result = await fetchPinterestTrends(term, country, force, {
+      sql,
+      workspaceId,
+      persistExpansions: false,
+      env
+    });
     if (result && result.success) {
       cacheFolderTrends(term, result);
     }
@@ -259,7 +289,14 @@ export async function keywordsExpansionRoutesPlugin(app) {
         if (!force && kw && Array.isArray(kw.popular_pins) && kw.popular_pins.length > 0) {
           result.popular_pins = sanitizePopularPinsList(kw.popular_pins);
         } else if (force || !kw?.popular_pins || kw.popular_pins.length === 0) {
-          const popResult = await fetchPinterestTrendsPopularPins(null, term, country, force, { workspaceId });
+          const activeCookie = await resolveActivePinterestCookie(sql, { workspaceId, env }).catch(() => null);
+          const popResult = await fetchPinterestTrendsPopularPins(sql, term, country, force, {
+            workspaceId,
+            readOnly: true,
+            cookie: activeCookie?.rawCookie || '',
+            includeCollage: !(Array.isArray(result.collage_images) && result.collage_images.length > 0),
+            env
+          });
           if (popResult?.success && popResult?.popular_pins) {
             result.popular_pins = popResult.popular_pins;
           }
@@ -272,9 +309,9 @@ export async function keywordsExpansionRoutesPlugin(app) {
     return jsonResponse(result, result.success ? 200 : 400);
   });
 
-  // 3C. GET /api/keywords/trends/popular-pins ([INVARIANT: READ-ONLY-GET-SAFE])
+  // 3C. GET /api/keywords/trends/popular-pins (reads/caches trends_cache + workspace cookie + Guest e1_ fallback)
   app.get('/api/keywords/trends/popular-pins', async (request) => {
-    const { workspaceId, searchParams } = request.paeApi;
+    const { sql, workspaceId, env, searchParams } = request.paeApi;
     const term = searchParams.get('term') || searchParams.get('q') || searchParams.get('keyword') || '';
     const country = normalizeTrendCountry(searchParams.get('country'), { defaultCountry: 'US' });
     if (!country) {
@@ -282,7 +319,11 @@ export async function keywordsExpansionRoutesPlugin(app) {
     }
     const force = searchParams.get('force') === 'true' || searchParams.get('refresh') === 'true';
     if (!term) return jsonResponse({ error: 'term is required' }, 400);
-    const result = await fetchPinterestTrendsPopularPins(null, term, country, force, { workspaceId });
+    const result = await fetchPinterestTrendsPopularPins(sql, term, country, force, {
+      workspaceId,
+      readOnly: true,
+      env
+    });
     return jsonResponse(result, result.success ? 200 : 400);
   });
 

@@ -1,11 +1,10 @@
 /**
  * src/routes/folders.mjs
  *
- * Campaign Folders Native Fastify Route Plugin (`/api/folders` and `/api/folders/*`, `< 500 LOC`).
- * Handles folder CRUD (including nullable `serp_top_n` inheritance and campaign crawl switches),
- * keyword linking, visual crossover, and folder cluster fleet audit dispatch.
- * Entity sub-routes (tracked pins, pin graph seeds, newborn inbox, pruning, creators, domains)
- * are mounted from `./folders-subroutes.mjs`.
+ * Campaign Folders Native Fastify Route Plugin (`/api/folders` and `/api/folders/*`, `< 330 LOC`).
+ * Handles folder CRUD (including nullable `serp_top_n`, `newborn_cadence_days`, `auto_track_serp_creators`
+ * inheritance and campaign crawl switches), visual crossover, and folder cluster fleet audit dispatch.
+ * Keyword item linking is mounted from `./folders-items-routes.mjs`; entity sub-routes from `./folders-subroutes.mjs`.
  */
 
 import {
@@ -14,26 +13,17 @@ import {
   getFolder,
   createFolder,
   updateFolder,
-  deleteFolder,
-  addKeywordToFolder,
-  batchAddKeywordsToFolder,
-  removeKeywordFromFolder,
-  batchRemoveKeywordsFromFolder,
-  getFoldersForKeyword
+  deleteFolder
 } from '../modules/keywords/folders-crud.mjs';
 import { decodeHtmlEntities } from '../domain/normalizers.mjs';
 import { calculateFolderCrossover } from '../modules/keywords/folders-crossover.mjs';
 import { normalizeFolderMetadata } from '../modules/keywords/folders-crossover-helpers.mjs';
 import { invalidateFolderCache, invalidateGlobalPulseCache } from '../lib/cache-registry.mjs';
 import { dispatchGitHubWorkflow, validateWorkflowChoiceInputs } from '../http/github-workflow.mjs';
-import { addKeyword } from '../modules/keywords/settings.mjs';
-import { assertKeywordInWorkspace } from '../modules/keywords/service.mjs';
 import { assertFolderInWorkspace } from '../modules/workspaces/context.mjs';
-import {
-  parseStrictPositiveInt,
-  parseStrictPositiveIntList
-} from '../modules/workspaces/entity-lifecycle.mjs';
+import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.mjs';
 import { jsonResponse, methodNotAllowedResponse, invalidateWorkspaceEdgeCache, redactSecrets } from '../http/security-and-response.mjs';
+import { registerFolderItemsRoutes } from './folders-items-routes.mjs';
 import { registerFolderEntitySubroutes } from './folders-subroutes.mjs';
 
 async function invalidateFolderCrossCaches(workspaceId, fid = null, { includeCreators = false } = {}) {
@@ -60,24 +50,6 @@ function handleFolderScopedErr(err) {
     return jsonResponse({ success: false, error: code, message: redactSecrets(err.message) }, err.status);
   }
   throw err;
-}
-
-async function assertKeywordsOwnedInWorkspace(sql, rawIds, workspaceId) {
-  const parsed = parseStrictPositiveIntList(rawIds);
-  if (!parsed.ok) {
-    return { ok: false, response: jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer keyword_id is required' }, 400) };
-  }
-  for (const kid of parsed.ids) {
-    try {
-      await assertKeywordInWorkspace(sql, kid, workspaceId);
-    } catch (err) {
-      if (err?.status === 404 || err?.status === 400) {
-        return { ok: false, response: handleFolderScopedErr(err) };
-      }
-      throw err;
-    }
-  }
-  return { ok: true, ids: parsed.ids };
 }
 
 export async function foldersRoutesPlugin(app) {
@@ -168,160 +140,15 @@ export async function foldersRoutesPlugin(app) {
       success: true,
       folder_id: folderId,
       folder_name: safeFolderName,
-      message: `20-Runner Parallel Fleet Audit dispatched successfully for folder "${safeFolderName}"!`
+      message: `Parallel Fleet Audit dispatched successfully for folder "${safeFolderName}"!`
     });
   });
 
-  // 3. Static sub-routes: /api/folders/by-keyword and /api/folders/items
-  app.get('/api/folders/by-keyword', async (request) => {
-    const { sql, workspaceId, searchParams } = request.paeApi;
-    const kwId = parseStrictPositiveInt(searchParams.get('keyword_id'));
-    if (!kwId) {
-      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer keyword_id is required' }, 400);
-    }
-    try {
-      await assertKeywordInWorkspace(sql, kwId, workspaceId);
-    } catch (err) {
-      return handleFolderScopedErr(err);
-    }
-    const folders = await getFoldersForKeyword(sql, kwId, { workspaceId });
-    return jsonResponse({ success: true, folders });
-  });
+  // 3 & 9. Folder keyword item linking routes
+  registerFolderItemsRoutes(app, { invalidateFolderCrossCaches, parseNumericFolderId, handleFolderScopedErr });
 
-  app.post('/api/folders/items', async (request) => {
-    const { sql, workspaceId, searchParams } = request.paeApi;
-    const body = await request.json().catch(() => ({}));
-    const rawFolderId = body.folder_id !== undefined ? body.folder_id : searchParams.get('folder_id');
-    const itemFolderId = parseStrictPositiveInt(rawFolderId);
-    if (!itemFolderId) {
-      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer folder_id is required' }, 400);
-    }
-    try {
-      await assertFolderInWorkspace(sql, itemFolderId, workspaceId);
-    } catch (err) {
-      return handleFolderScopedErr(err);
-    }
-    if (body.keyword_ids !== undefined) {
-      const check = await assertKeywordsOwnedInWorkspace(sql, body.keyword_ids, workspaceId);
-      if (!check.ok) return check.response;
-      const result = await batchAddKeywordsToFolder(sql, itemFolderId, check.ids, { workspaceId });
-      await invalidateFolderCrossCaches(workspaceId, itemFolderId);
-      return jsonResponse({ success: true, ...result });
-    }
-    const keywordId = body.keyword_id !== undefined ? body.keyword_id : searchParams.get('keyword_id');
-    if (keywordId === undefined || keywordId === null || keywordId === '') {
-      return jsonResponse({ error: 'keyword_id or keyword_ids is required' }, 400);
-    }
-    const check = await assertKeywordsOwnedInWorkspace(sql, [keywordId], workspaceId);
-    if (!check.ok) return check.response;
-    const item = await addKeywordToFolder(sql, itemFolderId, check.ids[0], typeof body.notes === 'string' ? body.notes : '', { workspaceId });
-    await invalidateFolderCrossCaches(workspaceId, itemFolderId);
-    return jsonResponse({ success: true, item });
-  });
-
-  async function handleRemoveFolderKeywords(request, { fromPath = false } = {}) {
-    const { sql, workspaceId, searchParams } = request.paeApi;
-    const body = await request.json().catch(() => ({}));
-    const rawFolderId = fromPath
-      ? request.params?.id
-      : (searchParams.get('folder_id') ?? body?.folder_id);
-    const folderId = parseStrictPositiveInt(rawFolderId);
-    if (!folderId) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer folder_id is required' }, 400);
-    try {
-      await assertFolderInWorkspace(sql, folderId, workspaceId);
-    } catch (err) {
-      return handleFolderScopedErr(err);
-    }
-
-    if (request.params?.keywordId !== undefined) {
-      const kwId = parseStrictPositiveInt(request.params.keywordId);
-      if (!kwId) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer keywordId is required' }, 400);
-      const deleted = await removeKeywordFromFolder(sql, folderId, kwId, { workspaceId });
-      await invalidateFolderCrossCaches(workspaceId, folderId);
-      return jsonResponse({ success: true, deleted });
-    }
-
-    const rawQueryIds = typeof searchParams.getAll === 'function'
-      ? [...searchParams.getAll('keyword_ids'), ...searchParams.getAll('keyword_ids[]')]
-      : [];
-    const singleQueryIds = rawQueryIds.length === 0 ? searchParams.get('keyword_ids') : null;
-    const combinedQueryIds = rawQueryIds.length > 0 ? rawQueryIds : (singleQueryIds !== null ? [singleQueryIds] : []);
-    const hasQueryIds = combinedQueryIds.length > 0;
-    const hasBodyIds = body && typeof body === 'object' && body.keyword_ids !== undefined;
-
-    if (hasBodyIds || hasQueryIds) {
-      const rawList = hasBodyIds
-        ? body.keyword_ids
-        : combinedQueryIds.flatMap((v) => String(v ?? '').split(',')).map((s) => s.trim());
-      const kwCheck = await assertKeywordsOwnedInWorkspace(sql, rawList, workspaceId);
-      if (!kwCheck.ok) return kwCheck.response;
-      const result = await batchRemoveKeywordsFromFolder(sql, folderId, kwCheck.ids, { workspaceId });
-      await invalidateFolderCrossCaches(workspaceId, folderId);
-      return jsonResponse({ success: true, ...result });
-    }
-
-    const rawKeywordId = searchParams.get('keyword_id') ?? body?.keyword_id;
-    const kwId = parseStrictPositiveInt(rawKeywordId);
-    if (!kwId) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer keyword_id or keyword_ids is required' }, 400);
-    const deleted = await removeKeywordFromFolder(sql, folderId, kwId, { workspaceId });
-    await invalidateFolderCrossCaches(workspaceId, folderId);
-    return jsonResponse({ success: true, deleted });
-  }
-
-  app.delete('/api/folders/items', (request) => handleRemoveFolderKeywords(request, { fromPath: false }));
-
-  // 4-8. Entity sub-routes (tracked pins, pin graph seeds, newborn inbox, pruning, creators, domains)
+  // 4-8. Entity sub-routes (tracked pins, promoted ads, pin graph seeds, newborn inbox, pruning, creators, domains)
   registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches, parseNumericFolderId });
-
-  // 9. Folder items: /api/folders/:id/items/*
-  app.post('/api/folders/:id/items', async (request) => {
-    const { sql, workspaceId, searchParams } = request.paeApi;
-    const folderId = parseNumericFolderId(request.params?.id);
-    if (!folderId) return jsonResponse({ success: false, error: 'Valid folder ID is required' }, 400);
-    try {
-      await assertFolderInWorkspace(sql, folderId, workspaceId);
-    } catch (err) {
-      return handleFolderScopedErr(err);
-    }
-    const body = await request.json().catch(() => ({}));
-    if (Array.isArray(body.keywords) && body.keywords.length > 0) {
-      const cleanTerms = Array.from(new Set(
-        body.keywords.map((k) => (typeof k === 'string' ? k : (typeof k?.keyword === 'string' ? k.keyword : '')).trim()).filter(Boolean)
-      ));
-      if (cleanTerms.length === 0) {
-        return jsonResponse({ success: false, error: 'keywords must contain at least one non-empty keyword' }, 400);
-      }
-      const createdIds = [];
-      for (const term of cleanTerms) {
-        const row = await addKeyword(sql, { keyword: term, workspaceId, folderId }, { workspaceId, folderId, autoLinkDefaultFolder: false });
-        if (row?.id) createdIds.push(Number(row.id));
-      }
-      const result = createdIds.length > 0
-        ? await batchAddKeywordsToFolder(sql, folderId, createdIds, { workspaceId })
-        : { added: 0 };
-      await invalidateFolderCrossCaches(workspaceId, folderId);
-      return jsonResponse({ success: true, keyword_ids: createdIds, added_count: createdIds.length, ...result });
-    }
-    if (body.keyword_ids !== undefined) {
-      const check = await assertKeywordsOwnedInWorkspace(sql, body.keyword_ids, workspaceId);
-      if (!check.ok) return check.response;
-      const result = await batchAddKeywordsToFolder(sql, folderId, check.ids, { workspaceId });
-      await invalidateFolderCrossCaches(workspaceId, folderId);
-      return jsonResponse({ success: true, ...result });
-    }
-    const keywordId = body.keyword_id !== undefined ? body.keyword_id : searchParams.get('keyword_id');
-    if (keywordId === undefined || keywordId === null || keywordId === '') {
-      return jsonResponse({ error: 'keyword_id, keyword_ids, or keywords is required' }, 400);
-    }
-    const check = await assertKeywordsOwnedInWorkspace(sql, [keywordId], workspaceId);
-    if (!check.ok) return check.response;
-    const item = await addKeywordToFolder(sql, folderId, check.ids[0], typeof body.notes === 'string' ? body.notes : '', { workspaceId });
-    await invalidateFolderCrossCaches(workspaceId, folderId);
-    return jsonResponse({ success: true, item });
-  });
-
-  app.delete('/api/folders/:id/items', (request) => handleRemoveFolderKeywords(request, { fromPath: true }));
-  app.delete('/api/folders/:id/items/:keywordId', (request) => handleRemoveFolderKeywords(request, { fromPath: true }));
 
   // 10. Base Folder CRUD: GET / POST / PUT / PATCH / DELETE on /api/folders & /api/folders/:id
   async function handleGetSingleFolder(sql, folderId, workspaceId, searchParams) {
@@ -388,13 +215,16 @@ export async function foldersRoutesPlugin(app) {
     if (body.status && (typeof body.status !== 'string' || !['active', 'archived', 'paused', 'completed'].includes(body.status.toLowerCase()))) {
       return jsonResponse({ success: false, error: 'Invalid folder status. Allowed values: active, archived, paused, completed' }, 400);
     }
-    // Preserve nullable `serp_top_n`: NULL inherits `workspace_settings.default_serp_top_n` dynamically!
     const rawTopN = (body.serp_top_n === undefined || body.serp_top_n === null || body.serp_top_n === '')
       ? null
       : body.serp_top_n;
+    const rawCadence = (body.newborn_cadence_days === undefined || body.newborn_cadence_days === null || body.newborn_cadence_days === '')
+      ? null
+      : body.newborn_cadence_days;
     const created = await createFolder(sql, {
       ...body,
       serp_top_n: rawTopN,
+      newborn_cadence_days: rawCadence,
       workspaceId
     });
     await invalidateFolderCrossCaches(workspaceId, created?.id || null);
@@ -424,12 +254,14 @@ export async function foldersRoutesPlugin(app) {
     const updatePatch = { ...body, workspaceId };
     const wantsResetSerpTopN = body.reset_serp_top_n === true || body.serp_top_n === null;
     if (wantsResetSerpTopN) {
-      // Store NULL in `keyword_folders.serp_top_n` so `COALESCE(kf.serp_top_n, ws.default_serp_top_n, 25)` inherits live
       updatePatch.serp_top_n = null;
       updatePatch.metadata = { ...(normalizeFolderMetadata(body.metadata)), serp_top_n_inherited: true };
     } else if (body.serp_top_n !== undefined && body.serp_top_n !== '') {
       const baseMeta = normalizeFolderMetadata(body.metadata);
       if (baseMeta.serp_top_n_inherited === undefined) updatePatch.metadata = { ...baseMeta, serp_top_n_inherited: false };
+    }
+    if (body.reset_newborn_cadence_days === true || body.newborn_cadence_days === null || body.newborn_cadence_days === '') {
+      updatePatch.newborn_cadence_days = null;
     }
     if (body.reset_pin_graph_rules === true) updatePatch.pin_graph_rules = {};
 

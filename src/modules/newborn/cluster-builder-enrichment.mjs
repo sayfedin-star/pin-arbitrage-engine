@@ -10,7 +10,8 @@ import { slugifyInterestTerm } from '../keywords/trends-service.mjs';
 import {
   persistTrendsExpansions,
   persistTypeaheadExpansions,
-  persistInterestExpansions
+  persistInterestExpansions,
+  persistSearchRankedGuides
 } from '../keywords/expansion-engine.mjs';
 import { resolveIdeaPageIntelligence } from './surface-trends.mjs';
 import {
@@ -126,14 +127,20 @@ export async function enrichKeywordsInterestVolumes(
       };
 
       let res = null;
+      let attempts = 0;
       if (knownId) {
+        attempts++;
         res = await fetchByOptions(
           { interest: slug || knownId, interest_id: knownId },
           sourceUrl || `/ideas/${encodeURIComponent(slug || knownId)}/${encodeURIComponent(knownId)}/`
         );
+        const firstStatus = Number(res?.status || 0);
+        const firstErr = String(res?.error || '').toLowerCase();
+        const firstHardBlocked = firstStatus === 429 || firstStatus === 403 || firstErr.includes('circuit') || firstErr.includes('timeout');
         const firstData = res?.data?.resource_response?.data || res?.data?.data || null;
         const firstCount = Number(firstData?.internal_search_count ?? firstData?.search_count ?? 0);
-        if (slug && (!res || !res.ok || !firstData || !(Number.isFinite(firstCount) && firstCount > 0))) {
+        if (!firstHardBlocked && slug && (!res || !res.ok || !firstData || !(Number.isFinite(firstCount) && firstCount > 0))) {
+          attempts++;
           const slugOnlyRes = await fetchByOptions({ interest: slug }, `/ideas/${encodeURIComponent(slug)}/`);
           const slugOnlyData = slugOnlyRes?.data?.resource_response?.data || slugOnlyRes?.data?.data || null;
           const slugOnlyCount = Number(slugOnlyData?.internal_search_count ?? slugOnlyData?.search_count ?? 0);
@@ -142,11 +149,12 @@ export async function enrichKeywordsInterestVolumes(
           }
         }
       } else {
+        attempts++;
         res = await fetchByOptions({ interest: slug }, `/ideas/${encodeURIComponent(slug)}/`);
       }
 
       const status = Number(res?.status || 0);
-      if (!res?.ok && (status === 0 || status >= 500) && !String(res?.error || '').toLowerCase().includes('circuit')) {
+      if (attempts < 2 && !res?.ok && (status === 0 || status >= 500) && !String(res?.error || '').toLowerCase().includes('circuit')) {
         await new Promise((r) => setTimeout(r, 250));
         res = knownId
           ? await fetchByOptions({ interest: slug || knownId, interest_id: knownId }, sourceUrl || `/ideas/${encodeURIComponent(slug || knownId)}/`)
@@ -266,7 +274,8 @@ export async function persistClusterExpansions(sql, {
   trendsTabResults = [],
   typeaheadResults = [],
   ideaPageRes = null,
-  discoveredRelatedFromTop = []
+  discoveredRelatedFromTop = [],
+  searchGuides = []
 } = {}) {
   if (!sql || typeof sql !== 'function' || !seedKeyword) return;
   const tasks = [];
@@ -323,6 +332,19 @@ export async function persistClusterExpansions(sql, {
       seedTerm: seedKeyword,
       relatedInterests: allRelated,
       ideasPivots: allPivots,
+      country
+    }).catch(() => {}));
+  }
+
+  if (Array.isArray(searchGuides) && searchGuides.length > 0) {
+    tasks.push(persistSearchRankedGuides(sql, {
+      workspaceId,
+      folderId,
+      clusterId,
+      seedTerm: seedKeyword,
+      guides: searchGuides,
+      mode: 'smart_compound',
+      sourceType: 'serp_capsule',
       country
     }).catch(() => {}));
   }

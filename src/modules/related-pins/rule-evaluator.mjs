@@ -214,6 +214,10 @@ export async function planSeedDedupAndReuse(sql, {
           WHERE cpgs.seed_pin_id = ANY(${allSeedIds}::text[])
             AND cpgs.last_crawled_at IS NOT NULL
             AND cpgs.last_crawled_at >= NOW() - make_interval(days => ${dedupDays}::int)
+            AND EXISTS (
+              SELECT 1 FROM candidate_graph_nodes cgn_chk
+              WHERE cgn_chk.seed_pin_id = cpgs.seed_pin_id
+            )
           GROUP BY cpgs.seed_pin_id
           UNION ALL
           SELECT cs.pin_id, cs.last_crawled_at
@@ -221,6 +225,10 @@ export async function planSeedDedupAndReuse(sql, {
           WHERE cs.pin_id = ANY(${allSeedIds}::text[])
             AND cs.last_crawled_at IS NOT NULL
             AND cs.last_crawled_at >= NOW() - make_interval(days => ${dedupDays}::int)
+            AND EXISTS (
+              SELECT 1 FROM candidate_graph_nodes cgn_chk
+              WHERE cgn_chk.seed_pin_id = cs.pin_id
+            )
         )
         SELECT pin_id, MAX(last_crawled_at) AS last_crawled_at
         FROM seed_history
@@ -256,11 +264,19 @@ export async function planSeedDedupAndReuse(sql, {
       SELECT
         cgn.seed_pin_id,
         cgn.candidate_pin_id,
+        COALESCE(ump.title, cgn.title) AS title,
+        COALESCE(ump.image_url, cgn.image_url) AS image_url,
+        COALESCE(ump.dominant_color, cgn.dominant_color) AS dominant_color,
+        COALESCE(ump.creator_username, cgn.creator_username) AS creator_username,
+        cgn.provenance_engine,
+        COALESCE(ump.is_product, cgn.is_product, FALSE) AS is_product,
+        COALESCE(ump.is_video, cgn.is_video, FALSE) AS is_video,
         COALESCE(ump.save_count, cgn.saves) AS saves,
         COALESCE(ump.repin_count, cgn.repins) AS repins,
         COALESCE(ump.created_at_pinterest, cgn.pin_created_at) AS pin_created_at,
         CASE WHEN COALESCE(ump.created_at_pinterest, cgn.pin_created_at) IS NOT NULL THEN cgn.age_days ELSE NULL END AS age_days,
         COALESCE(ump.clean_domain, cgn.domain) AS domain,
+        ump.clean_domain,
         COALESCE(ump.destination_url, cgn.destination_url) AS destination_url,
         COALESCE(ump.is_linkless, FALSE) AS is_linkless
       FROM candidate_graph_nodes cgn
@@ -345,6 +361,7 @@ export async function planSeedDedupAndReuse(sql, {
     fresh_seeds_to_reuse: freshSeedsToReuse,
     seeds_to_crawl: seedsToCrawl,
     reused_edges_count: reusedEdges.length,
+    reused_edges: reusedEdges,
     qualified_reused_pin_ids: qualifiedReusedPinIds,
     linked_campaign_count: linkedCampaignCount
   };

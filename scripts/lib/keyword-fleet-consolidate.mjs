@@ -242,18 +242,21 @@ async function consolidateSingleKeyword(sql, targetKeyword, env, workspaceId = n
   const activeCount = Number(velRow?.active_count || 0);
   const totalActiveSaves = Number(velRow?.total_active_saves || 0);
 
-  if (workspaceId !== null) {
-    await sql`
-      UPDATE workspace_keywords
-      SET last_crawled_at = NOW(), updated_at = NOW()
-      WHERE workspace_id = ${workspaceId} AND keyword_id = ${kw.id};
-    `;
-  } else {
-    await sql`
-      UPDATE workspace_keywords
-      SET last_crawled_at = NOW(), updated_at = NOW()
-      WHERE keyword_id = ${kw.id};
-    `;
+  const serpHarvestEnabled = !['false', '0'].includes(String(env.ENABLE_SERP_HARVEST ?? 'true').trim().toLowerCase());
+  if (serpHarvestEnabled && activeCount > 0) {
+    if (workspaceId !== null) {
+      await sql`
+        UPDATE workspace_keywords
+        SET updated_at = NOW()
+        WHERE workspace_id = ${workspaceId} AND keyword_id = ${kw.id} AND last_crawl_status IN ('ok', 'partial');
+      `;
+    } else {
+      await sql`
+        UPDATE workspace_keywords
+        SET updated_at = NOW()
+        WHERE keyword_id = ${kw.id} AND last_crawl_status IN ('ok', 'partial');
+      `;
+    }
   }
   await sql`UPDATE tracked_keywords SET updated_at = NOW() WHERE id = ${kw.id};`;
 
@@ -429,6 +432,8 @@ export async function runKeywordFleetConsolidate({ sql, env = process.env }) {
         universal_master_pins,
         pins_daily_metrics,
         keyword_serp_positions,
+        keyword_serp_guest_unresolved,
+        keyword_serp_promoted_pins,
         tracked_keywords,
         campaign_tracked_pins,
         competitor_profiles,

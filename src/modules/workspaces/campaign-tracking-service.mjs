@@ -17,9 +17,12 @@ import {
   DEFAULT_WORKSPACE_ID,
   VALID_TRACKING_SOURCES,
   parsePositiveWorkspaceId,
-  assertFolderInWorkspace,
-  getWorkspaceSettings
+  assertFolderInWorkspace
 } from './context.mjs';
+import {
+  resolveEffectiveCampaignSerpTopN,
+  syncCampaignTopNSerpPins
+} from './campaign-serp-sync.mjs';
 import {
   normalizeCandidateForMasterIngest,
   enrollCampaignTrackedPinsTx,
@@ -28,17 +31,7 @@ import {
 } from '../keywords/campaign-enrollment.mjs';
 import { ingestPinsBatch } from '../pins/repository.mjs';
 
-async function resolveEffectiveCampaignSerpTopN(sql, folder, workspaceId) {
-  if (folder?.serp_top_n !== null && folder?.serp_top_n !== undefined && folder?.serp_top_n !== '') {
-    const parsed = Math.round(Number(folder.serp_top_n));
-    if (Number.isFinite(parsed) && parsed >= 5) {
-      return Math.min(100, Math.max(5, parsed));
-    }
-  }
-  const settings = await getWorkspaceSettings(sql, workspaceId);
-  const wsDefault = Math.round(Number(settings?.default_serp_top_n ?? 25));
-  return Number.isFinite(wsDefault) ? Math.min(100, Math.max(5, wsDefault)) : 25;
-}
+export { syncCampaignTopNSerpPins };
 
 /**
  * Adds one or more pins to a Campaign's unified 3-source daily tracking table (`campaign_tracked_pins`).
@@ -330,96 +323,8 @@ export async function getCampaignTrackedPinsSummary(sql, { folderId, workspaceId
 }
 
 /**
- * Syncs Top-N active SERP pins from all keywords in a Campaign into `campaign_tracked_pins` (`source_type = 'search'`).
- */
-export async function syncCampaignTopNSerpPins(sql, { folderId, workspaceId, topN = null } = {}) {
-  const folder = await assertFolderInWorkspace(sql, folderId, workspaceId);
-  const fid = Number(folderId);
-  const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
-  const cleanTopN = topN !== null && topN !== undefined && topN !== ''
-    ? (() => {
-        const parsed = Math.round(Number(topN));
-        return Number.isFinite(parsed) ? Math.min(100, Math.max(5, parsed)) : 25;
-      })()
-    : await resolveEffectiveCampaignSerpTopN(sql, folder, wid);
-
-  const topSerpRows = await sql`
-    SELECT DISTINCT ksp.pin_id
-    FROM keyword_folder_items kfi
-    JOIN keyword_serp_positions ksp
-      ON ksp.workspace_id = kfi.workspace_id
-     AND ksp.keyword_id = kfi.keyword_id
-    WHERE kfi.folder_id = ${fid}
-      AND kfi.workspace_id = ${wid}
-      AND kfi.is_active = TRUE
-      AND ksp.is_displaced = FALSE
-      AND ksp.rank_position IS NOT NULL
-      AND ksp.rank_position >= 1
-      AND ksp.rank_position <= ${cleanTopN}
-      AND ksp.pin_id IS NOT NULL
-      AND ksp.pin_id <> ''
-      AND NOT EXISTS (
-        SELECT 1 FROM keyword_ignored_pins kip
-        WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
-      )
-    ORDER BY ksp.pin_id ASC;
-  `;
-
-  const pinIds = (Array.isArray(topSerpRows) ? topSerpRows : [])
-    .map((r) => String(r.pin_id || '').trim())
-    .filter((id) => /^[0-9]{10,30}$/.test(id));
-
-  if (pinIds.length === 0) {
-    const staleRows = await sql`
-      UPDATE campaign_tracked_pins
-      SET is_active = FALSE
-      WHERE folder_id = ${fid}
-        AND workspace_id = ${wid}
-        AND source_type = 'search'
-        AND is_active = TRUE
-      RETURNING pin_id;
-    `;
-    return {
-      synced: 0,
-      deactivated: Array.isArray(staleRows) ? staleRows.length : 0,
-      top_n: cleanTopN,
-      folder_id: fid,
-      workspace_id: wid,
-      source_type: 'search'
-    };
-  }
-
-  const res = await addCampaignTrackedPins(sql, {
-    folderId: fid,
-    workspaceId: wid,
-    pinIds,
-    sourceType: 'search',
-    sourceRef: `serp_top_${cleanTopN}`
-  });
-
-  const staleRows = await sql`
-    UPDATE campaign_tracked_pins
-    SET is_active = FALSE
-    WHERE folder_id = ${fid}
-      AND workspace_id = ${wid}
-      AND source_type = 'search'
-      AND is_active = TRUE
-      AND NOT (pin_id = ANY(${pinIds}::text[]))
-    RETURNING pin_id;
-  `;
-
-  return {
-    synced: res.added,
-    deactivated: Array.isArray(staleRows) ? staleRows.length : 0,
-    top_n: cleanTopN,
-    folder_id: fid,
-    workspace_id: wid,
-    source_type: 'search'
-  };
-}
-
-/**
- * Removes a tracked pin from a Campaign (and detaches matching `workspace_newborn_pins.folder_id`).
+ * Removes a tracked pin from a Campaign while strictly preserving `workspace_newborn_pins.folder_id`
+ * so campaign ownership and velocity-tracking scoping are never orphaned.
  */
 export async function removeCampaignTrackedPin(sql, { folderId, workspaceId, pinId, sourceType = null } = {}) {
   await assertFolderInWorkspace(sql, folderId, workspaceId);
@@ -439,21 +344,23 @@ export async function removeCampaignTrackedPin(sql, { folderId, workspaceId, pin
     RETURNING pin_id, source_type;
   `;
 
-  let detachedNewborn = 0;
+  let revertedNewborn = 0;
   if (cleanSource === null || cleanSource === 'newborn') {
-    const nbDetached = await sql`
+    const nbReverted = await sql`
       UPDATE workspace_newborn_pins
-      SET folder_id = NULL, updated_at = NOW()
+      SET stage = CASE WHEN stage = 'promoted' THEN 'discovered' ELSE stage END,
+          updated_at = NOW()
       WHERE workspace_id = ${wid}
         AND pin_id = ${cleanPinId}
         AND folder_id = ${fid}
+        AND stage = 'promoted'
       RETURNING pin_id;
     `;
-    detachedNewborn += Array.isArray(nbDetached) ? nbDetached.length : 0;
+    revertedNewborn += Array.isArray(nbReverted) ? nbReverted.length : 0;
   }
 
   invalidateFolderCache(fid, wid);
   await invalidateGlobalPulseCache(wid, fid).catch(() => {});
-  const removedCount = (Array.isArray(deleted) ? deleted.length : 0) + (detachedNewborn > 0 && (!Array.isArray(deleted) || deleted.length === 0) ? 1 : 0);
-  return { removed: removedCount, pin_id: cleanPinId };
+  const removedCount = (Array.isArray(deleted) ? deleted.length : 0) + (revertedNewborn > 0 && (!Array.isArray(deleted) || deleted.length === 0) ? 1 : 0);
+  return { removed: removedCount, pin_id: cleanPinId, preserved_folder_id: fid };
 }

@@ -16,7 +16,10 @@ import { normalizeCandidateForMasterIngest } from '../keywords/campaign-enrollme
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
 import { formatPinterestBoardUrl } from './surface-normalizers.mjs';
 
-export { preHydrateCandidatesFromDb } from './harvester-prehydrate.mjs';
+export {
+  filterKnownAndDiscardedCandidates,
+  preHydrateCandidatesFromDb
+} from './harvester-prehydrate.mjs';
 
 function toIsoDateUtc(ms = Date.now()) {
   return new Date(ms).toISOString().slice(0, 10);
@@ -116,11 +119,12 @@ export function applyWorkspaceExtractionTargetsToSettings(settings, workspaceSet
 
   if (targets.related_pins && typeof targets.related_pins === 'object' && surfaces.related_pin_snowball) {
     const ov = ovSurfaces.related_pin_snowball || ovSurfaces.related_pins;
-    if (typeof targets.related_pins.enabled === 'boolean' && !ovEnabledList && ov?.enabled === undefined && explicitOverrides?.discovery?.snowball?.enabled === undefined) {
-      surfaces.related_pin_snowball.enabled = targets.related_pins.enabled;
+    // [F-48] Manual-Only Related Pins: never auto-enable snowball from workspace defaults during general runs.
+    if (ov?.enabled === undefined && explicitOverrides?.discovery?.snowball?.enabled === undefined) {
+      surfaces.related_pin_snowball.enabled = false;
       if (settings.discovery?.snowball) {
-        settings.discovery.snowball.enabled = targets.related_pins.enabled;
-        if (targets.related_pins.enabled && Number(settings.discovery.snowball.max_hops ?? 0) === 0) settings.discovery.snowball.max_hops = 1;
+        settings.discovery.snowball.enabled = false;
+        settings.discovery.snowball.max_hops = 0;
       }
     }
     const tp = clamp(targets.related_pins.target_pins, 10, 5000);
@@ -174,17 +178,25 @@ export async function upsertStagedCandidatesBatch(
   const wnpRecords = [];
   const masterBatch = [];
   const enrichedRows = [];
+  let discardedSkippedCount = 0;
+  let netNewCount = 0;
 
   for (const pid of pinIds) {
     const c = dedupMap.get(pid);
     const prev = existingMap.get(pid) || null;
+    // Permanent Dismiss Memory: never re-ingest or re-surface a dismissed pin in Newborn runs.
+    if (prev?.stage === 'discarded') {
+      discardedSkippedCount++;
+      continue;
+    }
+    if (!prev) netNewCount++;
     const mergedSurfaces = Array.from(new Set([
       ...(Array.isArray(prev?.discovered_surfaces) ? prev.discovered_surfaces : []),
       ...(Array.isArray(c.discovered_surfaces) ? c.discovered_surfaces : [c.first_surface || 'pin_serp_capsules'])
     ].filter((s) => s && String(s).toLowerCase() !== 'pin_resource')));
 
     let nextStage = c.stage || prev?.stage || 'discovered';
-    if (prev?.stage === 'promoted' || prev?.stage === 'discarded') nextStage = prev.stage;
+    if (prev?.stage === 'promoted') nextStage = prev.stage;
     else if (prev?.stage === 'watchlist' && nextStage === 'discovered') nextStage = 'watchlist';
 
     const consec = computeNextConsecutiveDays(
@@ -234,6 +246,9 @@ export async function upsertStagedCandidatesBatch(
       board_name: c.pin_board_name || c.board_name || c.discovery_board_name || null,
       board_url: formatPinterestBoardUrl(c.pin_board_url || c.board_url || c.discovery_board_url || '')
     });
+    if (isWatchlistPoll && c.was_live_scraped === true) {
+      masterRecord.was_live_scraped = true;
+    }
     masterRecord.metadata = sanitizeForJsonb({
       ...(masterRecord.metadata || {}),
       newborn_promoted: nextStage === 'promoted',
@@ -281,6 +296,10 @@ export async function upsertStagedCandidatesBatch(
       daily_repin_delta: dailyRepinDelta,
       daily_save_delta: dailySaveDelta
     });
+  }
+
+  if (wnpRecords.length === 0) {
+    return { upserted: 0, net_new_count: 0, discarded_skipped_count: discardedSkippedCount, rows: [] };
   }
 
   const runCandidatesRecords = numericRunId !== null
@@ -406,5 +425,10 @@ export async function upsertStagedCandidatesBatch(
     }
   });
 
-  return { upserted: enrichedRows.length, rows: enrichedRows };
+  return {
+    upserted: enrichedRows.length,
+    net_new_count: netNewCount,
+    discarded_skipped_count: discardedSkippedCount,
+    rows: enrichedRows
+  };
 }

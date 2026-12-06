@@ -158,7 +158,11 @@ export async function queryDomainSerpPins(sql, { cleanDomain, isOrganicVault, fI
       tk.keyword AS keyword_name,
       ksp.rank_position,
       ksp.prev_rank_position,
+      ksp.guest_rank_position,
+      ksp.prev_guest_rank_position,
       ksp.last_known_rank,
+      ksp.last_known_guest_rank,
+      ksp.serp_presence,
       ksp.is_displaced,
       ksp.displaced_date,
       ksp.first_seen_at,
@@ -209,7 +213,7 @@ export async function queryDomainSerpPins(sql, { cleanDomain, isOrganicVault, fI
         WHERE kfi_ws.keyword_id = ksp.keyword_id
           AND kf_ws.workspace_id = ${wid}
       ))
-    ORDER BY ksp.is_displaced ASC, ksp.rank_position ASC NULLS LAST, ump.save_count DESC NULLS LAST
+    ORDER BY ksp.is_displaced ASC, COALESCE(ksp.rank_position, ksp.guest_rank_position) ASC NULLS LAST, ump.save_count DESC NULLS LAST
     LIMIT 5000;
   `.catch((err) => guardQueryTimeout(err, 'keyword_serp_positions'));
 }

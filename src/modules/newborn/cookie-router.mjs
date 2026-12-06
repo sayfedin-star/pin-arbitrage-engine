@@ -20,6 +20,7 @@ import {
   resolveDispatcherAndFetch
 } from '../../core/pinterest/client.mjs';
 import { isBaseSearchBoardsUrl } from '../../core/pinterest/client-transport.mjs';
+import { buildTrendsApiHeaders } from '../../core/pinterest/trends-client.mjs';
 import { globalPinterestAimdController } from '../../core/pinterest/aimd-controller.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import {
@@ -77,6 +78,8 @@ export const ENDPOINT_BOUNDARY_RULES = Object.freeze({
   ssr_page_zero_cookie: STRICT_ZERO
 });
 
+const TRENDS_HOST_RE = /^https?:\/\/trends\.pinterest\.com(?:\/|\?|#|$)/i;
+
 const STRICT_ZERO_COOKIE_URL_PATTERNS = Object.freeze([
   /PinResource\/+get/i,
   /widgets\.pinterest\.com\/+v3\/+pidgets/i,
@@ -87,13 +90,13 @@ const STRICT_ZERO_COOKIE_URL_PATTERNS = Object.freeze([
   /BoardFeedResource\/+get/i,
   /AdvancedTypeaheadResource\/+get/i,
   /InterestResource\/+get/i,
-  /trends\.pinterest\.com/i,
+  TRENDS_HOST_RE,
   /^https?:\/\/(?:[a-z0-9-]+\.)?pinterest\.[a-z.]+\/+pin\/+\d+\/*(?:\?|#|$)/i
 ]);
 
 export function resolveUrlCookieZone(urlStr, endpointHint = '') {
   const u = String(urlStr || '');
-  if (/trends\.pinterest\.com/i.test(u)) return ENDPOINT_BOUNDARY_RULES.trends_api;
+  if (TRENDS_HOST_RE.test(u)) return ENDPOINT_BOUNDARY_RULES.trends_api;
   if (/PinResource\/+get/i.test(u)) return ENDPOINT_BOUNDARY_RULES.pin_resource;
   if (/widgets\.pinterest\.com\/+v3\/+pidgets/i.test(u)) return ENDPOINT_BOUNDARY_RULES.pidgets;
   if (/UserActivityPinsResource\/+get/i.test(u)) return ENDPOINT_BOUNDARY_RULES.user_activity_pins;
@@ -187,7 +190,7 @@ export class NewbornCookieRouter {
     };
   }
 
-  async _executeRawFetch(url, headers, { timeoutMs, signal: externalSignal, skipCircuitBreaker = false, endpointRule = null } = {}) {
+  async _executeRawFetch(url, headers, { method = 'GET', body = undefined, timeoutMs, signal: externalSignal, skipCircuitBreaker = false, endpointRule = null } = {}) {
     if (externalSignal?.aborted) {
       throw externalSignal.reason || new DOMException('The operation was aborted.', 'AbortError');
     }
@@ -212,8 +215,9 @@ export class NewbornCookieRouter {
       const startedAt = Date.now();
       try {
         const res = await fetchFn(url, {
-          method: 'GET',
+          method,
           headers,
+          ...(body !== undefined ? { body } : {}),
           signal,
           ...(effectiveDispatcher ? { dispatcher: effectiveDispatcher } : {})
         });
@@ -258,14 +262,17 @@ export class NewbornCookieRouter {
   async requestJson(url, options = {}) {
     const {
       endpointKey = '', sourceUrl = '/', handler = 'www/index.js', referer = null,
-      extraHeaders = {}, isDocumentHtml = false, timeoutMs = this.timeoutMs, signal = null
+      extraHeaders = {}, isDocumentHtml = false, timeoutMs = this.timeoutMs, signal = null,
+      method = 'GET', body = undefined
     } = options;
 
     const rule = resolveUrlCookieZone(url, endpointKey);
     const normalizedExtra = normalizeHeadersToPlainObject(extraHeaders);
     const baseHeaders = isDocumentHtml
       ? { ...PINTEREST_PAGE_HEADERS, ...(referer ? { Referer: referer } : {}), ...normalizedExtra }
-      : buildBaseXhrHeaders({ sourceUrl, handler, referer, extraHeaders: { ...(rule.extraHeaders || {}), ...normalizedExtra } });
+      : (rule === ENDPOINT_BOUNDARY_RULES.trends_api
+        ? buildTrendsApiHeaders({ ...(rule.extraHeaders || {}), ...normalizedExtra })
+        : buildBaseXhrHeaders({ sourceUrl, handler, referer, extraHeaders: { ...(rule.extraHeaders || {}), ...normalizedExtra } }));
 
     const fail = (status, zone, usedAuthCookie, extra = {}) => ({
       ok: false, status, zone, usedAuthCookie, retryAfter: null, breakerRecorded: true, data: null, error: `HTTP_${status}`, ...extra
@@ -279,7 +286,7 @@ export class NewbornCookieRouter {
     if (rule.zone === COOKIE_ZONES.ZERO_COOKIE) {
       const zeroHeaders = stripAllCookiesFromHeaders(baseHeaders);
       this.telemetry.zeroCookieZoneRequests++;
-      const res = await this._executeRawFetch(url, zeroHeaders, { timeoutMs, signal, endpointRule: rule });
+      const res = await this._executeRawFetch(url, zeroHeaders, { method, body, timeoutMs, signal, endpointRule: rule });
       if (!res.ok) {
         if (res.body && !res.bodyUsed) await res.body.cancel().catch(() => {});
         return fail(res.status, COOKIE_ZONES.ZERO_COOKIE, false, { retryAfter: extractRetryAfterHeader(res) });

@@ -86,9 +86,11 @@ async function queryAggregatedFolderPins(sql, fid, wid) {
         c.keyword_id,
         tk.keyword AS keyword_text,
         CASE
-          WHEN c.is_displaced IS TRUE THEN COALESCE(c.last_known_rank, c.rank_position)
-          ELSE c.rank_position
+          WHEN c.is_displaced IS TRUE THEN COALESCE(c.last_known_rank, c.last_known_guest_rank, c.rank_position, c.guest_rank_position)
+          ELSE COALESCE(c.rank_position, c.guest_rank_position)
         END AS rank_position,
+        c.guest_rank_position,
+        c.serp_presence,
         COALESCE(c.is_displaced, FALSE) AS is_displaced,
         c.crawled_at,
         c.updated_at AS snapshot_date,
@@ -100,7 +102,10 @@ async function queryAggregatedFolderPins(sql, fid, wid) {
       WHERE i.folder_id = ${fid}
         AND i.workspace_id = ${wid}
         AND (
-          (c.is_displaced IS FALSE AND c.rank_position IS NOT NULL AND c.rank_position >= 1)
+          (c.is_displaced IS FALSE AND (
+            (c.rank_position IS NOT NULL AND c.rank_position >= 1)
+            OR (c.guest_rank_position IS NOT NULL AND c.guest_rank_position >= 1)
+          ))
           OR c.is_displaced IS TRUE
         )
         AND NOT EXISTS (
@@ -122,6 +127,8 @@ async function queryAggregatedFolderPins(sql, fid, wid) {
             'keyword_id', fp.keyword_id,
             'keyword', fp.keyword_text,
             'rank_position', fp.rank_position,
+            'guest_rank_position', fp.guest_rank_position,
+            'serp_presence', fp.serp_presence,
             'is_displaced', fp.is_displaced
           )
           ORDER BY fp.is_displaced ASC, fp.rank_position ASC NULLS LAST

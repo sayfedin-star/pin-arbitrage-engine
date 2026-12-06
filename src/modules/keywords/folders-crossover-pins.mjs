@@ -33,14 +33,16 @@ function parseRowRankings(row) {
     return rawRankings
       .map((r) => {
         const isDisplaced = Boolean(r.is_displaced ?? r.is_vault);
-        const rawRank = r.rank_position != null && r.rank_position !== '' ? Number(r.rank_position) : null;
+        const effRankRaw = r.rank_position ?? r.guest_rank_position ?? r.last_known_rank ?? r.last_known_guest_rank;
+        const rawRank = effRankRaw != null && effRankRaw !== '' ? Number(effRankRaw) : null;
         const rankPos = (rawRank != null && Number.isFinite(rawRank) && rawRank >= 1) ? rawRank : null;
         return { keyword_id: Number(r.keyword_id), keyword: r.keyword || r.keyword_text || '', rank_position: rankPos, is_displaced: isDisplaced };
       })
       .filter((r) => r.is_displaced || (r.rank_position != null && r.rank_position >= 1));
   }
   const isDisplaced = Boolean(row.is_displaced);
-  const rawRank = row.rank_position != null && row.rank_position !== '' ? Number(row.rank_position) : null;
+  const effRowRankRaw = row.rank_position ?? row.guest_rank_position ?? row.last_known_rank ?? row.last_known_guest_rank;
+  const rawRank = effRowRankRaw != null && effRowRankRaw !== '' ? Number(effRowRankRaw) : null;
   const rankNum = (rawRank != null && Number.isFinite(rawRank) && rawRank >= 1) ? rawRank : null;
   if (!isDisplaced && rankNum == null) return [];
   return [{ keyword_id: row.keyword_id, keyword: row.keyword_text, rank_position: rankNum, is_displaced: isDisplaced }];

@@ -7,13 +7,19 @@
  */
 
 import { getStandardPinterestHeaders, pinterestFetch } from '../../core/pinterest/index.mjs';
+import {
+  normalizeTrendCountry,
+  clearTrendsTermImagesCache,
+  fetchTrendsTermImages
+} from '../../core/pinterest/trends-client.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { Semaphore } from '../../utils.mjs';
 import { TtlSingleflightCache } from '../../lib/ttl-cache.mjs';
-import { tripPinterestCircuitBreaker } from '../../http/security-and-response.mjs';
-import { redactKeyword, redactText } from '../../lib/ci-redaction.mjs';
+import { getTrendsCacheEntry, setTrendsCacheEntry } from './trends-cache.mjs';
 import { persistInterestExpansions } from './expansion-engine.mjs';
 import { sanitizeKeywordWireUrl } from './displaced-and-tombstones.mjs';
+
+export { normalizeTrendCountry };
 
 export const PINTEREST_FANOUT_CONCURRENCY = 4;
 
@@ -36,25 +42,12 @@ const relatedInterestsCache = new TtlSingleflightCache({
 });
 
 const DEFAULT_INTEREST_TIMEOUT_MS = 3500;
-const ISO_COUNTRY_CODE_RE = /^[A-Z]{2}$/;
-
-/**
- * Strict ISO-3166 alpha-2 country code validator (`^[A-Z]{2}$`).
- */
-export function normalizeTrendCountry(country, { defaultCountry = 'US' } = {}) {
-  if (country === null || country === undefined) return defaultCountry;
-  if (typeof country !== 'string') return null;
-  const trimmed = country.trim();
-  if (!trimmed) return defaultCountry;
-  const upper = trimmed.toUpperCase();
-  if (!ISO_COUNTRY_CODE_RE.test(upper)) return null;
-  return upper;
-}
 
 export function clearInterestVolumeCaches() {
   interestCache.clear();
   interestNegativeCache.clear();
   relatedInterestsCache.clear();
+  clearTrendsTermImagesCache();
 }
 
 export function slugifyInterestTerm(term) {
@@ -108,7 +101,6 @@ export async function fetchPinterestInterestVolume(term, options = {}) {
 
   const timeoutMs = Math.max(500, Math.min(15000, Number(options?.timeoutMs) || DEFAULT_INTEREST_TIMEOUT_MS));
   const fetchImpl = typeof options?.fetchImpl === 'function' ? options.fetchImpl : pinterestFetch;
-  const env = options?.env || null;
 
   const result = await interestCache.getOrFetch(
     slug,
@@ -137,12 +129,8 @@ export async function fetchPinterestInterestVolume(term, options = {}) {
           signal: buildCombinedAbortSignal(timeoutMs, externalSignal)
         });
 
+        // `pinterestFetch` already records 429/403 on the shared breaker & AIMD controller — never double-trip here.
         if (res.status === 429 || res.status === 403) {
-          await tripPinterestCircuitBreaker(
-            env,
-            `HTTP ${res.status} Rate Limit in InterestResource (${slug})`,
-            900
-          ).catch(() => {});
           return null;
         }
         if (res.status === 404) {
@@ -169,6 +157,29 @@ export async function fetchPinterestInterestVolume(term, options = {}) {
         const rawRelated = Array.isArray(data.seo_related_interests) ? data.seo_related_interests : [];
         const rawPivots = Array.isArray(data.ideas_klp_pivots) ? data.ideas_klp_pivots : [];
 
+        const rawBreadcrumbs = Array.isArray(data.seo_breadcrumbs) ? data.seo_breadcrumbs : [];
+        const breadcrumbLinks = rawBreadcrumbs
+          .map((b) => {
+            if (typeof b === 'string') {
+              const label = b.trim();
+              if (!label) return null;
+              const bSlug = slugifyInterestTerm(label);
+              return { name: label, url: bSlug ? `https://www.pinterest.com/ideas/${encodeURIComponent(bSlug)}/` : null, id: null };
+            }
+            if (!b || typeof b !== 'object') return null;
+            const label = String(b.name || b.key || '').trim();
+            if (!label) return null;
+            const bId = String(b.id || b.interest_id || '').trim();
+            const safeId = /^\d+$/.test(bId) && !/^0+$/.test(bId) ? bId : null;
+            const rawUrl = sanitizeKeywordWireUrl(String(b.url || ''), { allowRelative: true });
+            const bSlug = slugifyInterestTerm(b.url_name || b.key || label);
+            const resolvedUrl = rawUrl
+              ? (rawUrl.startsWith('/') ? `https://www.pinterest.com${rawUrl}` : rawUrl)
+              : (bSlug ? (safeId ? `https://www.pinterest.com/ideas/${encodeURIComponent(bSlug)}/${safeId}/` : `https://www.pinterest.com/ideas/${encodeURIComponent(bSlug)}/`) : null);
+            return { name: label, url: resolvedUrl, id: safeId };
+          })
+          .filter(Boolean);
+
         return {
           success: true,
           id: rawInterestId,
@@ -176,7 +187,8 @@ export async function fetchPinterestInterestVolume(term, options = {}) {
           url_name: slugifyInterestTerm(data.url_name || slug) || slug,
           internal_search_count: Number(data.internal_search_count || 0),
           feed_update_time: data.feed_update_time || null,
-          seo_breadcrumbs: Array.isArray(data.seo_breadcrumbs) ? data.seo_breadcrumbs.map((b) => String(b?.name ?? b ?? '').trim()).filter(Boolean) : [],
+          seo_breadcrumbs: breadcrumbLinks.map((b) => b.name),
+          seo_breadcrumb_links: breadcrumbLinks,
           seo_related_interests: rawRelated.map((r) => String(r.name || r.key || '')).filter(Boolean),
           seo_related_objects: rawRelated.map((r) => {
             const rawName = String(r.name || r.key || '');
@@ -429,46 +441,30 @@ export async function fetchKeywordRelatedInterests(term, mode = 'both', options 
   };
 }
 
-export async function fetchPinterestTrendsCollage(term, country = 'US') {
-  const cleanTerm = String(term || '').trim().toLowerCase();
-  if (!cleanTerm) return [];
-  const safeCountry = normalizeTrendCountry(country, { defaultCountry: 'US' }) || 'US';
-  const headers = getStandardPinterestHeaders({
-    zone: 'ZERO_COOKIE',
-    referer: 'https://trends.pinterest.com/',
-    extraHeaders: {
-      'content-type': 'application/json',
-      'x-new-site': 'true'
-    }
+export async function fetchPinterestTrendsCollage(term, country = 'US', options = {}) {
+  const sql = typeof options?.sql === 'function' ? options.sql : null;
+  const skipCacheWrite = options?.skipCacheWrite === true;
+  return await fetchTrendsTermImages(term, country, {
+    force: Boolean(options?.force || options?.refresh),
+    signal: options?.signal || null,
+    timeoutMs: options?.timeoutMs,
+    fetchImpl: options?.fetchImpl,
+    readCache: sql
+      ? async (cleanTerm, safeCountry) => {
+          const hit = await getTrendsCacheEntry(sql, { cacheKind: 'term_images', country: safeCountry, filterKey: cleanTerm });
+          return hit.hit && Array.isArray(hit.payload?.images) ? hit.payload.images : null;
+        }
+      : null,
+    writeCache: (sql && !skipCacheWrite)
+      ? async (cleanTerm, safeCountry, images) => {
+          await setTrendsCacheEntry(sql, {
+            cacheKind: 'term_images',
+            country: safeCountry,
+            filterKey: cleanTerm,
+            payload: { images },
+            ttlSeconds: 21600
+          });
+        }
+      : null
   });
-
-  let res;
-  try {
-    res = await pinterestFetch('https://trends.pinterest.com/term_images/', {
-      zone: 'ZERO_COOKIE',
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        terms: [cleanTerm],
-        country: safeCountry,
-        cacheTtlInSeconds: 86400,
-        limit: 9,
-        batchSize: 20,
-        requestImageSize: '236x'
-      }),
-      signal: AbortSignal.timeout(7000)
-    });
-    if (!res.ok) return [];
-    const json = await res.json();
-    const rawList = Array.isArray(json[cleanTerm]) ? json[cleanTerm] : (Array.isArray(Object.values(json || {})[0]) ? Object.values(json)[0] : []);
-    return rawList
-      .map((u) => sanitizeKeywordWireUrl(typeof u === 'string' ? u : ''))
-      .filter(Boolean)
-      .map((u) => u.replace(/\/(236|474)x\//, '/736x/'));
-  } catch (err) {
-    console.warn(`[fetchPinterestTrendsCollage] Failed for ${redactKeyword(cleanTerm)}:`, redactText(err.message, { keywords: [cleanTerm] }));
-    return [];
-  } finally {
-    if (res?.body && !res.bodyUsed) await res.body.cancel().catch(() => {});
-  }
 }

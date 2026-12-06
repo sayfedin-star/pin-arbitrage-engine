@@ -10,7 +10,7 @@ import {
   extractCanonicalNumericPinId,
   sanitizeDestinationUrl
 } from '../../core/pinterest/index.mjs';
-import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
+import { decodeHtmlEntities, extractImageSignature, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { isSyntheticPinTitle, derivePinTitle } from './folders-crossover-helpers.mjs';
 import { calculateDailyVelocity, isRepinHydrationJump } from '../../lib/math.mjs';
 import { sanitizeVisualAnnotations } from '../../domain/pin-intelligence.mjs';
@@ -256,6 +256,7 @@ export function buildPreparedSerpPins({
     preparedPins.push({
       pin_id: pinId, rank_position: rank, title: finalTitle, description, alt_text: altText,
       domain, destination_url: destinationUrl, image_url: imageUrl,
+      image_signature: extractImageSignature(item, imageUrl),
       creator_username: pinner?.username || null, pinner_username: pinner?.username || null, board_name: boardName,
       save_count: confirmedSaves, has_explicit_saves: hasExplicitItemSaves, repin_count: confirmedRepins,
       comment_count: confirmedComments, reaction_count: reactionCount, daily_save_velocity: velocity,

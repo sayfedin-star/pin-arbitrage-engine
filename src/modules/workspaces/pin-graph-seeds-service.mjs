@@ -87,6 +87,14 @@ export async function addCampaignPinGraphSeeds(sql, { folderId, workspaceId, pin
       ON CONFLICT (pin_id) DO NOTHING;
     `;
 
+    await tx`
+      INSERT INTO cluster_seeds (pin_id, label, is_competitor, created_at)
+      SELECT p_id, 'Campaign Pin Graph Seed', FALSE, NOW()
+      FROM UNNEST(${cleanPinIds}::text[]) AS p_id
+      ORDER BY p_id ASC
+      ON CONFLICT (pin_id) DO NOTHING;
+    `;
+
     return await tx`
       INSERT INTO campaign_pin_graph_seeds (folder_id, workspace_id, seed_pin_id, source_type, status, created_at)
       SELECT ${fid}, ${wid}, p_id, ${cleanSource}, 'queued', NOW()

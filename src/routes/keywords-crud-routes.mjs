@@ -34,8 +34,7 @@ import {
   invalidateEdgeCache,
   invalidateWorkspaceEdgeCache,
   redactSecrets,
-  safeWaitUntil,
-  tripPinterestCircuitBreaker
+  safeWaitUntil
 } from '../http/security-and-response.mjs';
 import { registerKeywordMutationSubroutes } from './keywords-mutation-routes.mjs';
 
@@ -426,10 +425,6 @@ export async function keywordsCrudRoutesPlugin(app) {
           enable_serp_harvest: body.enable_serp_harvest !== undefined ? (primStr(body.enable_serp_harvest) || String(Boolean(body.enable_serp_harvest))) : 'false'
         }
       }), 'github_workflow_dispatch');
-    }
-
-    if (res?.status === 429 || res?.status === 403 || (typeof res?.error === 'string' && (res.error.includes('429') || res.error.includes('403')))) {
-      safeWaitUntil(ctx, () => tripPinterestCircuitBreaker(env, `HTTP ${res?.status || 429} Rate Limit/Block in /api/keywords/sync`, 900), 'tripPinterestCircuitBreaker');
     }
 
     const syncSucceeded = Boolean(res?.success);

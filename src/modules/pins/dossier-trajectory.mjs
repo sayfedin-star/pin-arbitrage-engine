@@ -2,16 +2,18 @@
  * src/modules/pins/dossier-trajectory.mjs
  *
  * Snapshot deduplication, intraday checkpoint merging, trajectory sanitization,
- * SERP ranking keyword extraction, and creator/tracked-pin context builders.
+ * and Dual-SERP (`Auth` + `Guest`) ranking keyword extraction (`< 370 LOC`).
+ * Creator context & SERP ranking projection live in `./dossier-creator-context.mjs`.
  */
 
 import { sanitizeDossierTrajectory } from '../../lib/math.mjs';
-import { decodeHtmlEntities, normalizePinterestUsername, toSafePrimitiveString } from '../../domain/normalizers.mjs';
+import { toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { decodeWireTextOnce, isWireDecoded } from '../../domain/wire-sanitizer.mjs';
 import {
   repoSafeIsoDate, formatUtcDate, decodeSafeDestinationUrl,
-  decodeSafeImageUrl, decodeSafeOptionalImageUrl, sanitizeWireUrlOrRelativePath, sanitizeDossierSnapMeta
+  decodeSafeImageUrl, sanitizeDossierSnapMeta
 } from './dossier-normalizers.mjs';
+import { pickFirstPositiveRank, buildRankingKeywordsFromSerp } from './dossier-creator-context.mjs';
 
 export function buildDossierSnapshotsAndTrajectory({
   cleanPinId,
@@ -65,8 +67,11 @@ export function buildDossierSnapshotsAndTrajectory({
         keyword_id: sc.keyword_id,
         keyword_name: sc.keyword_name,
         snapshot_date: crawlIso,
-        rank_position: sc.rank_position ?? sc.last_known_rank ?? null,
-        last_known_rank: sc.last_known_rank ?? null,
+        rank_position: sc.rank_position ?? null,
+        guest_rank_position: sc.guest_rank_position ?? null,
+        last_known_rank: sc.last_known_rank ?? sc.last_known_guest_rank ?? null,
+        last_known_guest_rank: sc.last_known_guest_rank ?? null,
+        serp_presence: sc.serp_presence || null,
         is_displaced: Boolean(sc.is_displaced),
         save_count: sc.save_count != null ? Number(sc.save_count) : fallbackSaveCount,
         repin_count: sc.repin_count != null ? Number(sc.repin_count) : fallbackRepinCount,
@@ -87,7 +92,10 @@ export function buildDossierSnapshotsAndTrajectory({
       } else {
         const existing = snapshotMap.get(dedupKey);
         if (livePoint.rank_position != null) existing.rank_position = livePoint.rank_position;
+        if (livePoint.guest_rank_position != null) existing.guest_rank_position = livePoint.guest_rank_position;
         if (livePoint.last_known_rank != null) existing.last_known_rank = livePoint.last_known_rank;
+        if (livePoint.last_known_guest_rank != null) existing.last_known_guest_rank = livePoint.last_known_guest_rank;
+        if (livePoint.serp_presence != null) existing.serp_presence = livePoint.serp_presence;
         if (livePoint.is_displaced != null) existing.is_displaced = livePoint.is_displaced;
       }
     }
@@ -119,7 +127,9 @@ export function buildDossierSnapshotsAndTrajectory({
         keyword_name: null,
         snapshot_date: targetStr,
         rank_position: null,
+        guest_rank_position: null,
         last_known_rank: null,
+        last_known_guest_rank: null,
         is_displaced: false,
         save_count: masterRecord.save_count != null ? Number(masterRecord.save_count) : null,
         repin_count: masterRecord.repin_count != null ? Number(masterRecord.repin_count) : null,
@@ -155,11 +165,12 @@ export function buildDossierSnapshotsAndTrajectory({
     const kid = s.keyword_id != null ? Number(s.keyword_id) : null;
     const isToday = Boolean(sDate && sDate === todayUtcStr);
     const serpMatch = isToday ? ((kid ? serpByKeyword.get(kid) : null) || hubSerpRows[0] || null) : null;
+    const kwSerpRow = kid ? serpByKeyword.get(kid) : null;
 
-    const rawRankPos = Number(s.rank_position);
-    const hasValidPositiveRank = Number.isFinite(rawRankPos) && rawRankPos >= 1;
-
+    const activeSlotRank = pickFirstPositiveRank(s.rank_position, s.guest_rank_position);
+    const hasValidPositiveRank = activeSlotRank !== null;
     const hasSerpContext = Boolean(kid || s.keyword_name || serpMatch);
+
     let isDisplaced = false;
     let rankPosition = null;
     let lastKnownRank = null;
@@ -169,34 +180,31 @@ export function buildDossierSnapshotsAndTrajectory({
         if (s.is_displaced || serpMatch?.is_displaced || !hasValidPositiveRank) {
           isDisplaced = true;
           rankPosition = null;
-          lastKnownRank = Number(s.last_known_rank) > 0
-            ? Number(s.last_known_rank)
-            : (Number(serpMatch?.last_known_rank) > 0
-                ? Number(serpMatch.last_known_rank)
-                : (Number(serpMatch?.prev_rank_position) > 0
-                    ? Number(serpMatch.prev_rank_position)
-                    : (Number(serpMatch?.rank_position) > 0 ? Number(serpMatch.rank_position) : null)));
+          lastKnownRank = pickFirstPositiveRank(
+            s.last_known_rank, s.last_known_guest_rank,
+            serpMatch?.last_known_rank, serpMatch?.last_known_guest_rank,
+            serpMatch?.prev_rank_position, serpMatch?.prev_guest_rank_position,
+            serpMatch?.rank_position, serpMatch?.guest_rank_position
+          );
         } else {
           isDisplaced = false;
-          rankPosition = rawRankPos;
-          lastKnownRank = Number(s.last_known_rank) > 0 ? Number(s.last_known_rank) : rawRankPos;
+          rankPosition = activeSlotRank;
+          lastKnownRank = pickFirstPositiveRank(s.last_known_rank, s.last_known_guest_rank) ?? activeSlotRank;
         }
       } else if (s.is_displaced || !hasValidPositiveRank) {
         isDisplaced = Boolean(s.is_displaced);
         rankPosition = null;
-        lastKnownRank = Number(s.last_known_rank) > 0
-          ? Number(s.last_known_rank)
-          : (kid && Number(serpByKeyword.get(kid)?.last_known_rank) > 0
-              ? Number(serpByKeyword.get(kid).last_known_rank)
-              : (kid && Number(serpByKeyword.get(kid)?.prev_rank_position) > 0
-                  ? Number(serpByKeyword.get(kid).prev_rank_position)
-                  : (kid && Number(serpByKeyword.get(kid)?.rank_position) > 0
-                      ? Number(serpByKeyword.get(kid).rank_position)
-                      : (Number(s.catalog_rank) > 0 ? Number(s.catalog_rank) : null))));
+        lastKnownRank = pickFirstPositiveRank(
+          s.last_known_rank, s.last_known_guest_rank,
+          kwSerpRow?.last_known_rank, kwSerpRow?.last_known_guest_rank,
+          kwSerpRow?.prev_rank_position, kwSerpRow?.prev_guest_rank_position,
+          kwSerpRow?.rank_position, kwSerpRow?.guest_rank_position,
+          s.catalog_rank
+        );
       } else {
         isDisplaced = false;
-        rankPosition = rawRankPos;
-        lastKnownRank = Number(s.last_known_rank) > 0 ? Number(s.last_known_rank) : rawRankPos;
+        rankPosition = activeSlotRank;
+        lastKnownRank = pickFirstPositiveRank(s.last_known_rank, s.last_known_guest_rank) ?? activeSlotRank;
       }
     }
 
@@ -211,7 +219,9 @@ export function buildDossierSnapshotsAndTrajectory({
       keyword_name: kid ? (kwMap.get(kid) || s.keyword_name || `Keyword #${kid}`) : (s.keyword_name || null),
       is_displaced: isDisplaced,
       rank_position: rankPosition,
+      guest_rank_position: isDisplaced ? null : pickFirstPositiveRank(s.guest_rank_position),
       last_known_rank: lastKnownRank,
+      last_known_guest_rank: pickFirstPositiveRank(s.last_known_guest_rank, kwSerpRow?.last_known_guest_rank),
       catalog_rank: catalogRank
     };
   });
@@ -257,24 +267,22 @@ export function buildDossierSnapshotsAndTrajectory({
     day.comment_count = Math.max(day.comment_count, Number(s.comment_count) || 0);
     day.share_count = Math.max(day.share_count, Number(s.share_count) || 0);
     day.reaction_count = Math.max(day.reaction_count, Number(s.reaction_count) || 0);
-    const effRank = s.rank_position || s.last_known_rank || null;
+    const effRank = s.rank_position || s.guest_rank_position || s.last_known_rank || s.last_known_guest_rank || null;
     if (effRank && effRank > 0) {
       day.best_rank = Math.min(day.best_rank, effRank);
     }
     if (s.keyword_name) {
+      const kwSerp = s.keyword_id ? serpByKeyword.get(Number(s.keyword_id)) : null;
       const isDisplaced = Boolean(s.is_displaced);
-      const rawPos = Number(s.rank_position);
-      const hasPos = Number.isFinite(rawPos) && rawPos >= 1;
-      const effDisplaced = isDisplaced || !hasPos;
-      const liveRank = effDisplaced ? null : rawPos;
+      const activePos = pickFirstPositiveRank(s.rank_position, s.guest_rank_position);
+      const effDisplaced = isDisplaced || activePos === null;
+      const liveRank = effDisplaced ? null : activePos;
       const vaultRank = effDisplaced
-        ? (Number(s.last_known_rank) > 0
-            ? Number(s.last_known_rank)
-            : (s.keyword_id && Number(serpByKeyword.get(Number(s.keyword_id))?.last_known_rank) > 0
-                ? Number(serpByKeyword.get(Number(s.keyword_id)).last_known_rank)
-                : (s.keyword_id && Number(serpByKeyword.get(Number(s.keyword_id))?.rank_position) > 0
-                    ? Number(serpByKeyword.get(Number(s.keyword_id)).rank_position)
-                    : 100)))
+        ? (pickFirstPositiveRank(
+            s.last_known_rank, s.last_known_guest_rank,
+            kwSerp?.last_known_rank, kwSerp?.last_known_guest_rank,
+            kwSerp?.rank_position, kwSerp?.guest_rank_position
+          ) ?? 100)
         : null;
       const effKwRank = effDisplaced ? vaultRank : liveRank;
       const sortRank = effDisplaced ? (vaultRank + 250) : (liveRank || 999);
@@ -282,8 +290,10 @@ export function buildDossierSnapshotsAndTrajectory({
         keyword_id: s.keyword_id,
         keyword: s.keyword_name,
         rank: effKwRank,
-        rank_position: liveRank,
+        rank_position: effDisplaced ? null : pickFirstPositiveRank(s.rank_position),
+        guest_rank_position: effDisplaced ? null : pickFirstPositiveRank(s.guest_rank_position),
         last_known_rank: vaultRank,
+        last_known_guest_rank: pickFirstPositiveRank(s.last_known_guest_rank, kwSerp?.last_known_guest_rank),
         is_displaced: effDisplaced,
         live_serp_rank: liveRank,
         vault_rank: vaultRank,
@@ -338,7 +348,7 @@ export function buildDossierSnapshotsAndTrajectory({
       comment_count: Number(cp.comment_count || parentDay?.comment_count || 0),
       share_count: Number(cp.share_count || parentDay?.share_count || 0),
       reaction_count: Number(cp.reaction_count || parentDay?.reaction_count || 0),
-      daily_save_velocity: 0,
+      daily_save_velocity: null,
       best_rank: parentDay?.best_rank || 999,
       ranking_keywords: parentDay?.ranking_keywords ? [...parentDay.ranking_keywords] : []
     });
@@ -355,125 +365,7 @@ export function buildDossierSnapshotsAndTrajectory({
     created_at_pinterest: masterRecord?.created_at_pinterest || null
   });
   const dailyTrajectory = Array.isArray(sanitizedTrajHolder?.daily_trajectory) ? sanitizedTrajHolder.daily_trajectory : rawDailyTrajectory;
-
-  const rankingKeywordsFromMem = hubSerpRows
-    .filter((sc) => sc.keyword_id && (sc.keyword_name || kwMap.get(Number(sc.keyword_id))))
-    .map((sc) => {
-      const isDisplaced = Boolean(sc.is_displaced);
-      const rawPos = Number(sc.rank_position);
-      const hasPos = Number.isFinite(rawPos) && rawPos >= 1;
-      const effDisplaced = isDisplaced || !hasPos;
-      const liveRank = effDisplaced ? null : rawPos;
-      const vaultRank = effDisplaced ? (Number(sc.last_known_rank) || 1) : null;
-      const sortRank = effDisplaced ? (vaultRank + 250) : (liveRank || 999);
-      return {
-        keyword_id: Number(sc.keyword_id),
-        keyword: sc.keyword_name ? decodeWireTextOnce(sc.keyword_name, isWireDecoded(sc)) : kwMap.get(Number(sc.keyword_id)),
-        rank: effDisplaced ? vaultRank : liveRank,
-        prev_rank: sc.prev_rank_position ?? null,
-        rank_position: liveRank,
-        last_known_rank: vaultRank,
-        is_displaced: effDisplaced,
-        live_serp_rank: liveRank,
-        vault_rank: vaultRank,
-        effective_sort_rank: sortRank,
-        catalog_rank: sortRank,
-        velocity: sc.daily_save_velocity != null ? Number(sc.daily_save_velocity) : null,
-        crawled_at: sc.crawled_at || null,
-        updated_at: sc.updated_at || null
-      };
-    });
+  const rankingKeywordsFromMem = buildRankingKeywordsFromSerp(hubSerpRows, kwMap);
 
   return { snapshots, enrichedSnapshots, dailyTrajectory, rankingKeywordsFromMem };
-}
-
-export function buildCreatorContextPayload({
-  creatorProfile = null,
-  creatorTrackedRows = [],
-  creatorUsername = '',
-  boardName = '',
-  boardNameDecoded = false,
-  boardSlug = '',
-  snapMeta = {}
-}) {
-  const competitorInfo = creatorProfile
-    ? (() => {
-        const monthlyReach = creatorProfile.monthly_reach != null ? Number(creatorProfile.monthly_reach) : null;
-        const profileViews = creatorProfile.profile_views != null ? Number(creatorProfile.profile_views) : null;
-        const totalPins = creatorProfile.total_pins != null ? Number(creatorProfile.total_pins) : null;
-        const totalBoards = creatorProfile.total_boards != null ? Number(creatorProfile.total_boards) : null;
-        const followerCount = creatorProfile.follower_count != null ? Number(creatorProfile.follower_count) : null;
-        const lastSyncedAt = repoSafeIsoDate(creatorProfile.last_synced_at);
-        const decodedDisplayName = creatorProfile.display_name ? decodeHtmlEntities(creatorProfile.display_name) : null;
-        return {
-          id: creatorProfile.id,
-          competitor_id: creatorProfile.id,
-          username: creatorProfile.username,
-          competitor_username: creatorProfile.username,
-          display_name: decodedDisplayName,
-          avatar_url: decodeSafeOptionalImageUrl(creatorProfile.avatar_url),
-          tracking_mode: creatorProfile.tracking_mode || 'pulse_only',
-          is_active: creatorProfile.is_active !== false,
-          competitor_active: creatorProfile.is_active !== false,
-          monthly_reach: monthlyReach,
-          total_audience: monthlyReach,
-          profile_views: profileViews,
-          impressions: profileViews,
-          total_pins: totalPins,
-          total_boards: totalBoards,
-          follower_count: followerCount,
-          followers: followerCount,
-          delta_reach_24h: creatorProfile.delta_reach_24h != null ? Number(creatorProfile.delta_reach_24h) : 0,
-          reach_delta_7d: creatorProfile.reach_delta_7d != null ? Number(creatorProfile.reach_delta_7d) : 0,
-          delta_views_24h: creatorProfile.delta_views_24h != null ? Number(creatorProfile.delta_views_24h) : 0,
-          views_delta_7d: creatorProfile.views_delta_7d != null ? Number(creatorProfile.views_delta_7d) : 0,
-          delta_pins_24h: creatorProfile.delta_pins_24h != null ? Number(creatorProfile.delta_pins_24h) : 0,
-          pins_delta_7d: creatorProfile.pins_delta_7d != null ? Number(creatorProfile.pins_delta_7d) : 0,
-          delta_boards_24h: creatorProfile.delta_boards_24h != null ? Number(creatorProfile.delta_boards_24h) : 0,
-          boards_delta_7d: creatorProfile.boards_delta_7d != null ? Number(creatorProfile.boards_delta_7d) : 0,
-          activity_status: creatorProfile.activity_status || null,
-          last_synced_at: lastSyncedAt,
-          is_synced: Boolean(lastSyncedAt),
-          metadata: creatorProfile.metadata ? sanitizeDossierSnapMeta(creatorProfile.metadata) : null
-        };
-      })()
-    : null;
-
-  const creatorTrackedPins = (Array.isArray(creatorTrackedRows) ? creatorTrackedRows : []).map((row) => ({
-    workspace_id: Number(row.workspace_id || 1),
-    competitor_id: Number(row.competitor_id),
-    pin_id: toSafePrimitiveString(row.pin_id),
-    enrollment_source: toSafePrimitiveString(row.enrollment_source) || 'manual_filter',
-    source_folder_id: row.source_folder_id != null ? Number(row.source_folder_id) : null,
-    source_folder_name: row.source_folder_name ? decodeHtmlEntities(row.source_folder_name) : null,
-    creator_username: row.creator_username || null,
-    creator_display_name: row.creator_display_name ? decodeHtmlEntities(row.creator_display_name) : null,
-    is_active: row.is_active !== false,
-    enrolled_at: repoSafeIsoDate(row.enrolled_at),
-    updated_at: repoSafeIsoDate(row.updated_at)
-  }));
-
-  const resolvedDisplayName = competitorInfo?.display_name
-    || creatorTrackedPins[0]?.creator_display_name
-    || (snapMeta.pinner?.full_name ? decodeWireTextOnce(snapMeta.pinner.full_name, isWireDecoded(snapMeta.pinner)) : null)
-    || (snapMeta.origin_pinner?.full_name ? decodeWireTextOnce(snapMeta.origin_pinner.full_name, isWireDecoded(snapMeta.origin_pinner)) : null)
-    || null;
-
-  const safeCreatorUser = normalizePinterestUsername(creatorUsername);
-  const safeBoardSlug = toSafePrimitiveString(boardSlug).trim();
-  const pillar1CreatorContext = {
-    creator_username: safeCreatorUser,
-    creator_display_name: resolvedDisplayName,
-    creator_url: safeCreatorUser ? `https://www.pinterest.com/${safeCreatorUser}/` : null,
-    board_name: decodeWireTextOnce(boardName || '', boardNameDecoded),
-    board_slug: safeBoardSlug,
-    board_url: sanitizeWireUrlOrRelativePath(snapMeta.board_url) || ((safeCreatorUser && safeBoardSlug) ? `https://www.pinterest.com/${safeCreatorUser}/${safeBoardSlug}/` : null),
-    is_tracked_competitor: Boolean(competitorInfo),
-    competitor_tracked: Boolean(competitorInfo),
-    is_creator_tracked_pin: creatorTrackedPins.length > 0,
-    creator_tracked_entries: creatorTrackedPins,
-    competitor_profile: competitorInfo
-  };
-
-  return { competitorInfo, creatorTrackedPins, pillar1CreatorContext };
 }

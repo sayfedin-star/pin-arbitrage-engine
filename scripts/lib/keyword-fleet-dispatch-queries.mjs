@@ -21,7 +21,9 @@ export {
   resolveStage0ExpansionConfig,
   fetchStandaloneVelocityCounts,
   fetchFolderRowForDispatch,
-  fetchFolderKeywordsForDispatch
+  fetchFolderKeywordsForDispatch,
+  fetchFolderExistingPinCount,
+  fetchKeywordExistingPinCount
 } from './keyword-fleet-dispatch-folder-queries.mjs';
 
 export async function ensureKeywordRow(sql, kwStr, defaultTargetPins, workspaceId = null) {

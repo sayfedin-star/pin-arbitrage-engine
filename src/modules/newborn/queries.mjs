@@ -40,6 +40,7 @@ export {
 
 export {
   listNewbornCandidates,
+  listNewbornDailyCatch,
   getNewbornCandidateDossier,
   updateNewbornCandidateStage,
   deleteNewbornCandidate,
@@ -80,14 +81,16 @@ export async function getNewbornOverview(sql, env = {}, { workspaceId = 1, folde
           COUNT(*) FILTER (WHERE wnp.is_golden_pin = TRUE AND wnp.stage <> 'discarded')::int AS golden_pins_count,
           COUNT(*) FILTER (WHERE ump.is_linkless = TRUE AND wnp.stage <> 'discarded')::int AS linkless_vacuum_count,
           COUNT(*) FILTER (WHERE wnp.is_rookie_outlier = TRUE AND wnp.stage <> 'discarded')::int AS rookie_outliers_count,
+          COUNT(*) FILTER (WHERE wnp.stage <> 'discarded' AND (wnp.first_surface = 'serp_dual_capture' OR wnp.discovered_surfaces ? 'serp_dual_capture'))::int AS daily_catch_count,
           COALESCE(ROUND(AVG(wnp.golden_score) FILTER (WHERE wnp.stage <> 'discarded')::numeric, 2), 0)::double precision AS avg_golden_score,
           (
-            SELECT COUNT(DISTINCT ctp.pin_id)::int
-            FROM campaign_tracked_pins ctp
-            WHERE ctp.workspace_id = ${wid}
-              AND ctp.folder_id = ${fid}
-              AND ctp.source_type = 'newborn'
-              AND ctp.is_active = TRUE
+            SELECT COUNT(*)::int FROM (
+              SELECT wnp_a.pin_id FROM workspace_newborn_pins wnp_a
+              WHERE wnp_a.workspace_id = ${wid} AND wnp_a.folder_id = ${fid} AND wnp_a.stage <> 'discarded'
+              UNION
+              SELECT ctp.pin_id FROM campaign_tracked_pins ctp
+              WHERE ctp.workspace_id = ${wid} AND ctp.folder_id = ${fid} AND ctp.source_type = 'newborn' AND ctp.is_active = TRUE
+            ) active_tracked
           ) AS active_daily_anchors_count
         FROM workspace_newborn_pins wnp
         JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
@@ -104,9 +107,13 @@ export async function getNewbornOverview(sql, env = {}, { workspaceId = 1, folde
           COUNT(*) FILTER (WHERE wnp.is_golden_pin = TRUE AND wnp.stage <> 'discarded')::int AS golden_pins_count,
           COUNT(*) FILTER (WHERE ump.is_linkless = TRUE AND wnp.stage <> 'discarded')::int AS linkless_vacuum_count,
           COUNT(*) FILTER (WHERE wnp.is_rookie_outlier = TRUE AND wnp.stage <> 'discarded')::int AS rookie_outliers_count,
+          COUNT(*) FILTER (WHERE wnp.stage <> 'discarded' AND (wnp.first_surface = 'serp_dual_capture' OR wnp.discovered_surfaces ? 'serp_dual_capture'))::int AS daily_catch_count,
           COALESCE(ROUND(AVG(wnp.golden_score) FILTER (WHERE wnp.stage <> 'discarded')::numeric, 2), 0)::double precision AS avg_golden_score,
           (
             SELECT COUNT(*)::int FROM (
+              SELECT wnp_a.pin_id FROM workspace_newborn_pins wnp_a
+              WHERE wnp_a.workspace_id = ${wid} AND wnp_a.stage <> 'discarded'
+              UNION
               SELECT ctp.pin_id FROM campaign_tracked_pins ctp
               WHERE ctp.workspace_id = ${wid} AND ctp.source_type = 'newborn' AND ctp.is_active = TRUE
               UNION
@@ -118,6 +125,15 @@ export async function getNewbornOverview(sql, env = {}, { workspaceId = 1, folde
         JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
         WHERE wnp.workspace_id = ${wid};
       `;
+
+  const nextSchedulePromise = sql`
+    SELECT MIN(newborn_next_hunt_at) AS next_rehunt_at
+    FROM keyword_folders
+    WHERE workspace_id = ${wid}
+      AND newborn_crawl_enabled = TRUE
+      AND newborn_next_hunt_at IS NOT NULL
+      AND (${fid}::int IS NULL OR id = ${fid});
+  `;
 
   const topCandidatesPromise = includeHighlights
     ? sql`
@@ -134,20 +150,24 @@ export async function getNewbornOverview(sql, env = {}, { workspaceId = 1, folde
       `
     : Promise.resolve([]);
 
-  const [settings, wsSettings, cookieStatus, statsRows, recentRuns, topCandidates] = await Promise.all([
+  const [settings, wsSettings, cookieStatus, statsRows, recentRuns, topCandidates, nextSchedRows] = await Promise.all([
     getNewbornSettings(sql, { workspaceId: wid }),
     getWorkspaceSettings(sql, wid),
     getNewbornCookieStatus(sql, env, { workspaceId: wid }),
     statsPromise,
     includeHighlights ? fetchRecentRuns() : Promise.resolve([]),
-    topCandidatesPromise
+    topCandidatesPromise,
+    nextSchedulePromise.catch(() => [])
   ]);
 
   const counts = statsRows?.[0] || {};
   const schedule = evaluateAutomationSchedule(settings);
-  const nextRehuntAt = computeNextNewbornRehuntAt({
+  const defaultNextRehuntAt = computeNextNewbornRehuntAt({
     cadenceDays: wsSettings?.default_newborn_cadence_days ?? 10
   });
+  const realNextRehuntAt = nextSchedRows?.[0]?.next_rehunt_at
+    ? new Date(nextSchedRows[0].next_rehunt_at).toISOString()
+    : null;
   const crossoverHighlights = includeHighlights ? buildNewbornCrossoverMatrix(topCandidates || [], { limit: 10 }) : [];
 
   return {
@@ -162,11 +182,16 @@ export async function getNewbornOverview(sql, env = {}, { workspaceId = 1, folde
       golden_pins_count: Number(counts.golden_pins_count || 0),
       linkless_vacuum_count: Number(counts.linkless_vacuum_count || 0),
       rookie_outliers_count: Number(counts.rookie_outliers_count || 0),
+      daily_catch_count: Number(counts.daily_catch_count || 0),
       avg_golden_score: Number(counts.avg_golden_score || 0),
       active_daily_anchors_count: Number(counts.active_daily_anchors_count || 0)
     },
     cookie_status: cookieStatus,
-    automation_schedule: { ...schedule, default_next_rehunt_at: nextRehuntAt },
+    automation_schedule: {
+      ...schedule,
+      next_rehunt_at: realNextRehuntAt,
+      default_next_rehunt_at: defaultNextRehuntAt
+    },
     related_pins_status: buildRelatedPinsStatus(wsSettings?.pin_graph_rules),
     surfaces_catalog: SURFACES_CATALOG,
     l1_interests_catalog: OFFICIAL_L1_INTERESTS,

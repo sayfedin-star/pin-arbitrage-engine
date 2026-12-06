@@ -8,20 +8,17 @@
 const STOP_WORDS = new Set([
   'the', 'and', 'for', 'with', 'that', 'this', 'from', 'have', 'are', 'was',
   'were', 'will', 'would', 'can', 'could', 'should', 'about', 'into', 'over',
-  'after', 'how', 'what', 'when', 'where', 'why', 'who', 'which', 'recipe',
-  'recipes', 'best', 'easy', 'make', 'made', 'simple', 'quick', 'delicious',
-  'your', 'you', 'our', 'all', 'any', 'each', 'more', 'most', 'just', 'only',
-  'very', 'too', 'also', 'than', 'then', 'now', 'here', 'there', 'they',
-  'them', 'their', 'she', 'her', 'him', 'his', 'its', 'not', 'nor', 'but',
-  'out', 'down', 'off', 'through', 'under', 'between', 'during', 'without',
-  'food', 'cook', 'cooking', 'instant', 'slow', 'cooker',
-  'shown', 'show', 'shows', 'showing', 'instructions', 'instruction',
-  'advertisement', 'ad', 'displayed', 'display', 'menu', 'menus', 'dish', 'dishes',
-  'photo', 'photos', 'picture', 'pictures', 'image', 'images', 'video', 'videos',
-  'pin', 'pins', 'ideas', 'idea', 'guide', 'tutorial', 'read', 'click', 'link',
-  'page', 'post', 'view', 'check',
-  'table', 'plate', 'bowl', 'counter', 'board', 'background', 'white', 'wooden',
-  'close', 'overhead', 'piece', 'pieces', 'slice', 'slices', 'cup', 'glass'
+  'after', 'how', 'what', 'when', 'where', 'why', 'who', 'which', 'best',
+  'easy', 'make', 'made', 'simple', 'quick', 'your', 'you', 'our', 'all',
+  'any', 'each', 'more', 'most', 'just', 'only', 'very', 'too', 'also',
+  'than', 'then', 'now', 'here', 'there', 'they', 'them', 'their', 'she',
+  'her', 'him', 'his', 'its', 'not', 'nor', 'but', 'out', 'down', 'off',
+  'through', 'under', 'between', 'during', 'without', 'shown', 'show',
+  'shows', 'showing', 'instructions', 'instruction', 'advertisement', 'ad',
+  'displayed', 'display', 'photo', 'photos', 'picture', 'pictures', 'image',
+  'images', 'video', 'videos', 'pin', 'pins', 'ideas', 'idea', 'guide',
+  'tutorial', 'read', 'click', 'link', 'page', 'post', 'view', 'check',
+  'background', 'close', 'overhead'
 ]);
 
 export function cleanString(val) {
@@ -74,46 +71,28 @@ export function detectEngineProvenance(
   if (ageDays !== null && ageDays !== undefined && Number.isFinite(ageDays) && ageDays <= 22 && saves < 800) {
     return 'FRESH_COLD_START';
   }
-  if (saves >= 6500 || dailyVelocity >= 20.0 || (saveRate >= 35.0 && dailyVelocity >= 10.0)) {
+  if (saves >= 6500 || (dailyVelocity !== null && dailyVelocity >= 20.0) || (saveRate >= 35.0 && dailyVelocity !== null && dailyVelocity >= 10.0)) {
     return 'P2P_NAVBOOST';
   }
-  const isSequentialPairRole = ['DESSERT_HERO', 'BEVERAGE_PAIRING', 'PASTRY_BITES', 'SESSION_FINISHER'].includes(sequenceRole);
+  const isSequentialPairRole = ['COMMERCIAL_TRANSACTION_HERO', 'ACTIONABLE_PILLAR_GUIDE', 'INSPIRATION_CURATION'].includes(sequenceRole);
   if (isSequentialPairRole && saves >= 350) return 'P2P_RECGPT';
   if (saves >= 1200) return 'P2P_RANDOMWALK';
   return 'P2P_TWO_TOWER';
 }
 
-export function isCulinaryCandidate(title = '', domain = '', description = '') {
-  const combined = `${title || ''} ${domain || ''} ${description || ''}`.toLowerCase();
-  const nonCulinaryRegex = /\b(barstool|stool|chair|furniture|couch|sofa|table set|dining set|rug|curtain|dress|clothing|earrings|necklace|bracelet|lipstick|hair|braid|wig|skincare|cleanser)\b/i;
-  return !nonCulinaryRegex.test(combined);
-}
-
-export function classifySequenceRole(title = '', description = '', ocrText = '', clusterType = 'GENERAL') {
+/**
+ * Niche-agnostic RecGPT sequence role classifier.
+ */
+export function classifySequenceRole(title = '', description = '', ocrText = '') {
   const fullText = `${title || ''} ${description || ''} ${ocrText || ''}`.toLowerCase();
 
   const isCommercial = /\b(buy|shop|sale|deal|discount|price|order|coupon|store|etsy|amazon|product)\b/i.test(fullText);
-  const isActionableGuide = /\b(how to|guide|tutorial|steps|step by step|diy|tips|ideas|checklist|routine|plan)\b/i.test(fullText);
-  const isDessertOrBake = /\b(muffin|muffins|cake|cakes|cookie|cookies|brownie|brownies|roll|rolls|cinnamon|pie|pies|tart|bread|cupcake|cupcakes|donut|donuts|pastry|pastries|bake|baking|dessert|sweet|chocolate|caramel|snickerdoodle|pumpkin spice|cheesecake)\b/i.test(fullText);
-  const isBeverageOrPairing = /\b(latte|coffee|cider|tea|drink|frosting|glaze|syrup|drizzle|dip|cream cheese|icing)\b/i.test(fullText);
-  const isSnackBites = /\b(bites|truffle|truffles|energy bite|snack|crescent|mini|treat|treats|crispie|krispie)\b/i.test(fullText);
-  const isSavoryDinner = /\b(chicken|turkey|pork|beef|steak|salmon|cod|meatloaf|dinner|casserole|roast|pasta|meat|soup|stew)\b/i.test(fullText);
+  const isActionableGuide = /\b(how to|guide|tutorial|steps|step by step|diy|tips|checklist|routine|plan|template|pattern)\b/i.test(fullText);
+  const isInspirationCuration = /\b(ideas|inspiration|aesthetic|style|design|decor|outfit|collection|lookbook|trends)\b/i.test(fullText);
 
   if (isCommercial) return 'COMMERCIAL_TRANSACTION_HERO';
   if (isActionableGuide) return 'ACTIONABLE_PILLAR_GUIDE';
-
-  if (clusterType === 'BAKERY_DESSERT' || isDessertOrBake) {
-    if (isSavoryDinner && !isDessertOrBake) return 'PIXIE_DRIFT_OUTLIER';
-    if (isBeverageOrPairing) return 'BEVERAGE_PAIRING';
-    if (isSnackBites) return 'PASTRY_BITES';
-    return 'DESSERT_HERO';
-  }
-
-  if (isSavoryDinner) return 'DINNER_ANCHOR';
-  if (isBeverageOrPairing || /\b(carrots|potatoes|salad|bread|side|green beans|rice)\b/i.test(fullText)) {
-    return 'NAVBOOST_CO_VISITOR';
-  }
-  if (isDessertOrBake) return 'SESSION_FINISHER';
+  if (isInspirationCuration) return 'INSPIRATION_CURATION';
   return 'NAVBOOST_CO_VISITOR';
 }
 

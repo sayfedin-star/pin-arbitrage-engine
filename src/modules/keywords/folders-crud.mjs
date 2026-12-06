@@ -7,7 +7,7 @@
  */
 
 import { invalidateFolderCache } from '../../lib/cache-registry.mjs';
-import { jsonbParam, runInTx } from '../../db/client.mjs';
+import { jsonbParam, runInTx, runInSavepoint } from '../../db/client.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { sanitizeWireMetadata } from '../../domain/wire-sanitizer.mjs';
 import {
@@ -31,6 +31,15 @@ import {
   sanitizeFolderMetadataPatch
 } from './folders-crud-helpers.mjs';
 import { formatFolderRow, listFoldersLite, listFolders, getFolder } from './folders-read.mjs';
+import {
+  computeNextNewbornRehuntAt,
+  parseNullableNewbornCadenceDays
+} from '../newborn/settings-schedule.mjs';
+import {
+  resolveEffectiveFolderCadenceDays,
+  initializeFolderKeywordNewbornScheduleTx,
+  syncFolderNewbornScheduleOnUpdate
+} from '../newborn/cadence-store.mjs';
 
 export { isAliveFolderCreatorRow, listFoldersLite, listFolders, getFolder };
 export {
@@ -52,10 +61,23 @@ export {
   getFoldersForKeyword
 } from './folders-pruning.mjs';
 
+async function runOptionalNewbornScheduleOp(db, spName, fn) {
+  try {
+    if (typeof db?.savepoint === 'function') {
+      await runInSavepoint(db, spName, fn);
+    } else {
+      await fn(db);
+    }
+  } catch (err) {
+    console.warn(`[folders-crud] ${spName} warning:`, err?.message || String(err));
+  }
+}
+
 export async function createFolder(sql, {
   name, description = '', color = '#ec4899', icon = 'folder', projectId = 'default',
   workspaceId = DEFAULT_WORKSPACE_ID, serp_top_n = null,
   serp_crawl_enabled = true, newborn_crawl_enabled = true, velocity_tracking_enabled = true,
+  newborn_cadence_days = null, auto_track_serp_creators = undefined,
   pin_graph_rules = {}, status = 'active', metadata = {}
 }) {
   if (typeof name !== 'string' || !name.trim()) throw makeHttpError('Folder name is required.', 400);
@@ -82,6 +104,11 @@ export async function createFolder(sql, {
   const cleanSerpCrawl = parseNullableCampaignSwitch(serp_crawl_enabled, 'serp_crawl_enabled') ?? true;
   const cleanNewbornCrawl = parseNullableCampaignSwitch(newborn_crawl_enabled, 'newborn_crawl_enabled') ?? true;
   const cleanVelocityTrack = parseNullableCampaignSwitch(velocity_tracking_enabled, 'velocity_tracking_enabled') ?? true;
+  const parsedCadence = parseNullableNewbornCadenceDays(newborn_cadence_days);
+  const cleanCadenceDays = parsedCadence.provided ? parsedCadence.value : null;
+  const cleanAutoTrackCreators = auto_track_serp_creators === null || auto_track_serp_creators === ''
+    ? null
+    : parseNullableCampaignSwitch(auto_track_serp_creators, 'auto_track_serp_creators');
   const cleanColor = sanitizeHexColor(color, '#ec4899');
   const cleanPinGraphRules = sanitizeFolderPinGraphRules(pin_graph_rules);
   const validStatuses = ['active', 'archived', 'paused', 'completed'];
@@ -89,15 +116,24 @@ export async function createFolder(sql, {
   const cleanStatus = validStatuses.includes(statusStr) ? statusStr : 'active';
   const cleanMetadata = { ...sanitizeFolderMetadataPatch(metadata), status: cleanStatus };
 
+  const effectiveDays = cleanNewbornCrawl
+    ? await resolveEffectiveFolderCadenceDays(sql, { workspaceId: wid, explicitCadenceDays: cleanCadenceDays })
+    : 0;
+  const initialNextHuntAt = cleanNewbornCrawl
+    ? computeNextNewbornRehuntAt({ cadenceDays: effectiveDays, emptyCycles: 0 })
+    : null;
+
   const [created] = await sql`
     INSERT INTO keyword_folders (
       name, description, color, icon, project_id, workspace_id,
       serp_top_n, serp_crawl_enabled, newborn_crawl_enabled, velocity_tracking_enabled,
+      newborn_cadence_days, newborn_next_hunt_at, auto_track_serp_creators,
       pin_graph_rules, metadata, created_at, updated_at
     ) VALUES (
       ${cleanName}, ${String(description || '').trim()}, ${cleanColor}, ${String(icon || 'folder').trim()},
       ${String(projectId || 'default').trim()}, ${wid},
       ${cleanSerpTopN}, ${cleanSerpCrawl}, ${cleanNewbornCrawl}, ${cleanVelocityTrack},
+      ${cleanCadenceDays}, ${initialNextHuntAt}::timestamptz, ${cleanAutoTrackCreators},
       ${jsonbParam(sql, cleanPinGraphRules)}, ${jsonbParam(sql, cleanMetadata)},
       NOW(), NOW()
     )
@@ -109,6 +145,7 @@ export async function createFolder(sql, {
 export async function updateFolder(sql, folderId, {
   name, description, color, icon, status, serp_top_n,
   serp_crawl_enabled, newborn_crawl_enabled, velocity_tracking_enabled,
+  newborn_cadence_days, auto_track_serp_creators,
   pin_graph_rules, workspaceId = DEFAULT_WORKSPACE_ID, metadata
 }) {
   const fid = Number(folderId);
@@ -135,6 +172,15 @@ export async function updateFolder(sql, folderId, {
     cleanSerpTopN = Math.min(100, Math.max(5, Math.round(n)));
   }
 
+  const parsedCadence = parseNullableNewbornCadenceDays(newborn_cadence_days);
+  const hasCadenceDays = parsedCadence.provided;
+  const cleanCadenceDays = parsedCadence.value;
+
+  const hasAutoTrackCreators = auto_track_serp_creators !== undefined;
+  const cleanAutoTrackCreators = !hasAutoTrackCreators || auto_track_serp_creators === null || auto_track_serp_creators === ''
+    ? null
+    : parseNullableCampaignSwitch(auto_track_serp_creators, 'auto_track_serp_creators');
+
   const cleanSerpCrawl = parseNullableCampaignSwitch(serp_crawl_enabled, 'serp_crawl_enabled');
   const cleanNewbornCrawl = parseNullableCampaignSwitch(newborn_crawl_enabled, 'newborn_crawl_enabled');
   const cleanVelocityTrack = parseNullableCampaignSwitch(velocity_tracking_enabled, 'velocity_tracking_enabled');
@@ -160,6 +206,8 @@ export async function updateFolder(sql, folderId, {
       serp_top_n = CASE WHEN ${hasSerpTopN} THEN ${cleanSerpTopN}::int ELSE serp_top_n END,
       serp_crawl_enabled = COALESCE(${cleanSerpCrawl}, serp_crawl_enabled),
       newborn_crawl_enabled = COALESCE(${cleanNewbornCrawl}, newborn_crawl_enabled),
+      newborn_cadence_days = CASE WHEN ${hasCadenceDays} THEN ${cleanCadenceDays}::smallint ELSE newborn_cadence_days END,
+      auto_track_serp_creators = CASE WHEN ${hasAutoTrackCreators} THEN ${cleanAutoTrackCreators}::boolean ELSE auto_track_serp_creators END,
       velocity_tracking_enabled = COALESCE(${cleanVelocityTrack}, velocity_tracking_enabled),
       pin_graph_rules = CASE
         WHEN ${cleanPinGraphRules !== null} THEN ${jsonbParam(sql, cleanPinGraphRules ?? {})}
@@ -175,6 +223,17 @@ export async function updateFolder(sql, folderId, {
     WHERE id = ${fid} AND workspace_id = ${wid}
     RETURNING *;
   `;
+
+  if (updated && (hasCadenceDays || cleanNewbornCrawl !== null)) {
+    await runOptionalNewbornScheduleOp(sql, 'sp_sync_folder_newborn_sched', (db) =>
+      syncFolderNewbornScheduleOnUpdate(db, {
+        workspaceId: wid,
+        folderId: fid,
+        newbornCrawlEnabled: updated.newborn_crawl_enabled !== false,
+        newbornCadenceDays: updated.newborn_cadence_days ?? null
+      })
+    );
+  }
 
   invalidateFolderCache(fid, wid);
   if (!updated) return null;
@@ -257,6 +316,14 @@ export async function addKeywordToFolder(sql, folderId, keywordId, notes = '', {
     RETURNING *;
   `;
 
+  await runOptionalNewbornScheduleOp(sql, 'sp_add_kw_newborn_sched', (db) =>
+    initializeFolderKeywordNewbornScheduleTx(db, {
+      workspaceId: wid,
+      folderId: fid,
+      keywordIds: [kid]
+    })
+  );
+
   await sql`UPDATE keyword_folders SET updated_at = NOW() WHERE id = ${fid} AND workspace_id = ${wid};`;
   invalidateFolderCache(fid, wid);
   if (!item || typeof item !== 'object') return item;
@@ -298,6 +365,14 @@ export async function batchAddKeywordsToFolder(sql, folderId, keywordIds = [], {
     inserted = await buildInsertQuery(sql);
     await buildUpdateQuery(sql);
   }
+
+  await runOptionalNewbornScheduleOp(sql, 'sp_batch_kw_newborn_sched', (db) =>
+    initializeFolderKeywordNewbornScheduleTx(db, {
+      workspaceId: wid,
+      folderId: fid,
+      keywordIds: validKids
+    })
+  );
 
   invalidateFolderCache(fid, wid);
   return { added: (inserted || []).length };

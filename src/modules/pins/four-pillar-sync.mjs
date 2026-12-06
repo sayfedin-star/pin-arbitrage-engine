@@ -228,8 +228,8 @@ export async function syncPinAcrossAllFourPillars({
   const executeFourPillarSync = async (tx) => {
     const targetRows = await tx`
       SELECT
-        ksp.keyword_id, ksp.rank_position, ksp.is_displaced,
-        ksp.crawled_at, ksp.updated_at, ksp.last_known_rank, ksp.vacuum_opportunity_score,
+        ksp.keyword_id, COALESCE(ksp.rank_position, ksp.guest_rank_position) AS rank_position, ksp.is_displaced,
+        ksp.crawled_at, ksp.updated_at, COALESCE(ksp.last_known_rank, ksp.last_known_guest_rank) AS last_known_rank, ksp.vacuum_opportunity_score,
         ump.save_count, ump.repin_count, ump.is_hydrated, ump.created_at_pinterest,
         ump.daily_save_velocity, ump.delta_repins_24h, ump.daily_repin_velocity,
         ump.last_scraped_at
@@ -238,12 +238,12 @@ export async function syncPinAcrossAllFourPillars({
       WHERE ksp.pin_id = ${cleanPinId}
         AND (${cleanWid}::int IS NULL OR ksp.workspace_id = ${cleanWid})
         AND ksp.is_displaced = FALSE
-        AND ksp.rank_position IS NOT NULL;
+        AND (ksp.rank_position IS NOT NULL OR ksp.guest_rank_position IS NOT NULL);
     `;
 
     const displacedRows = await tx`
       SELECT
-        ksp.keyword_id, ksp.last_known_rank, ksp.displaced_date, ksp.vacuum_opportunity_score, ksp.updated_at,
+        ksp.keyword_id, COALESCE(ksp.last_known_rank, ksp.last_known_guest_rank) AS last_known_rank, ksp.displaced_date, ksp.vacuum_opportunity_score, ksp.updated_at,
         ump.save_count, ump.repin_count, ump.is_hydrated, ump.created_at_pinterest,
         ump.daily_save_velocity, ump.delta_repins_24h, ump.daily_repin_velocity,
         ump.last_scraped_at

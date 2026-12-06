@@ -1,21 +1,34 @@
 /**
- * Pinterest Trends Popular Pins & Wire Sanitization Helper (`< 120 LOC`)
- * Extracted from `trends-service.mjs` to enforce `< 485 LOC` module bounds.
+ * src/modules/keywords/trends-popular-pins.mjs
+ *
+ * Pinterest Trends Popular Pins Resolver & Wire Sanitizer (`< 300 LOC`).
+ * - Resolves the active workspace cookie when available; skips wasted AUTH_COOKIE round-trip when guest.
+ * - Resolves Guest `e1_*` obfuscated pins deterministically via 32-hex `image_signature` lookup
+ *   against `universal_master_pins` and falls back to Zero-Cookie SSR `/search/pins/?q=...` HTML extraction.
+ * - Reads/writes `trends_cache` (`cacheKind = 'popular_pins'`) and avoids duplicate `term_images/` fan-out
+ *   when the caller sets `includeCollage: false`.
  */
 
 import {
+  PINTEREST_PAGE_HEADERS,
   getStandardPinterestHeaders,
   pinterestFetch,
   extractCanonicalNumericPinId
 } from '../../core/pinterest/index.mjs';
-import { toSafePrimitiveString } from '../../domain/normalizers.mjs';
+import { extractImageSignature, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { markWireDecoded, sanitizeDestinationUrl, sanitizeHttpUrl, sanitizePopularPinsWire } from '../../domain/wire-sanitizer.mjs';
 import { isCommercialOrAdPin } from './ad-filter.mjs';
 import { jsonbParam } from '../../db/client.mjs';
-import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
+import {
+  DEFAULT_WORKSPACE_ID,
+  parsePositiveWorkspaceId,
+  resolveActivePinterestCookie
+} from '../workspaces/context.mjs';
+import { getTrendsCacheEntry, setTrendsCacheEntry } from './trends-cache.mjs';
 import { normalizeTrendCountry, fetchPinterestTrendsCollage } from './trends-interest.mjs';
 
 const POPULAR_PIN_KEY_RE = /^(?:pin_id|id|title|image_url|link|destination_url|url|board_url|saves|save_count|domain)$/i;
+const IMAGE_SIG_RE = /^[0-9a-f]{32}$/;
 
 export function sanitizePopularPinsList(pins, { decodeText = true } = {}) {
   if (!Array.isArray(pins)) return [];
@@ -38,6 +51,107 @@ export function sanitizePopularPinsList(pins, { decodeText = true } = {}) {
   return decodeText ? markWireDecoded(cleaned) : cleaned;
 }
 
+function buildPopularPinEntry(item, pinId, cleanTerm) {
+  const rawImg = item.images?.['736x']?.url || item.images?.orig?.url || item.images?.['474x']?.url || item.images?.['236x']?.url || item.image_url || '';
+  const img = sanitizeHttpUrl(String(rawImg));
+  if (!img) return null;
+  const safeLink = sanitizeHttpUrl(String(item.link || '')) || `https://www.pinterest.com/pin/${pinId}/`;
+  let rawTitle = toSafePrimitiveString(item.title || item.grid_title || '').trim();
+  if (!rawTitle && safeLink) {
+    const slug = safeLink.split('/').filter(Boolean).pop() || '';
+    rawTitle = slug.replace(/[-_]+/g, ' ').replace(/\.[a-z]+$/i, '').trim();
+  }
+  return {
+    pin_id: pinId,
+    title: rawTitle || `${cleanTerm} Pin`,
+    image_url: img,
+    link: safeLink,
+    domain: toSafePrimitiveString(item.domain || ''),
+    saves: Number(item.aggregated_pin_data?.aggregated_stats?.saves || item.save_count || 0)
+  };
+}
+
+async function resolveE1PopularPinCandidates(sql, candidates = []) {
+  if (typeof sql !== 'function' || !Array.isArray(candidates) || candidates.length === 0) {
+    return new Map();
+  }
+  const payload = candidates
+    .filter((c) => c?.image_signature && IMAGE_SIG_RE.test(c.image_signature))
+    .map((c) => ({
+      image_signature: c.image_signature,
+      clean_domain: String(c.domain || '').toLowerCase().replace(/^www\./, ''),
+      destination_url: String(c.link || '')
+    }))
+    .sort((a, b) => a.image_signature.localeCompare(b.image_signature));
+  if (payload.length === 0) return new Map();
+
+  try {
+    const rows = await sql`
+      SELECT DISTINCT ON (g.image_signature)
+        g.image_signature,
+        ump.pin_id
+      FROM jsonb_to_recordset(${jsonbParam(sql, payload)}) AS g(
+        image_signature text,
+        clean_domain text,
+        destination_url text
+      )
+      JOIN universal_master_pins ump
+        ON ump.image_signature = g.image_signature
+      ORDER BY
+        g.image_signature ASC,
+        (g.clean_domain <> '' AND LOWER(COALESCE(ump.clean_domain, '')) = g.clean_domain) DESC,
+        (g.destination_url <> '' AND ump.destination_url IS NOT NULL AND ump.destination_url = g.destination_url) DESC,
+        COALESCE(ump.save_count, -1) DESC,
+        ump.is_hydrated DESC,
+        ump.pin_id ASC;
+    `;
+    return new Map((rows || []).map((r) => [String(r.image_signature).toLowerCase(), String(r.pin_id)]));
+  } catch (_) {
+    return new Map();
+  }
+}
+
+function extractNumericPinsFromSsrHtml(html, cleanTerm, seenIds, maxCount = 12) {
+  if (!html || typeof html !== 'string') return [];
+  const found = [];
+  const pushCandidate = (node) => {
+    if (!node || typeof node !== 'object' || Array.isArray(node) || found.length >= maxCount) return;
+    if (isCommercialOrAdPin(node)) return;
+    const pid = extractCanonicalNumericPinId(node);
+    if (pid && !seenIds.has(pid) && (node.images || node.image_url)) {
+      const entry = buildPopularPinEntry(node, pid, cleanTerm);
+      if (entry) {
+        seenIds.add(pid);
+        found.push(entry);
+      }
+    }
+  };
+  const walk = (node, depth = 0) => {
+    if (depth > 9 || !node || typeof node !== 'object' || found.length >= maxCount) return;
+    if (Array.isArray(node)) {
+      for (const item of node) walk(item, depth + 1);
+      return;
+    }
+    pushCandidate(node);
+    for (const val of Object.values(node)) {
+      if (val && typeof val === 'object') walk(val, depth + 1);
+      if (found.length >= maxCount) break;
+    }
+  };
+
+  const scriptRegex = /<script\b[^>]*>([\s\S]*?)<\/script>/gi;
+  let match;
+  while ((match = scriptRegex.exec(html)) !== null && found.length < maxCount) {
+    const body = match[1]?.trim();
+    if (!body || body.length < 40 || (!body.startsWith('{') && !body.startsWith('['))) continue;
+    if (!body.includes('images') && !body.includes('pinimg.com')) continue;
+    try {
+      walk(JSON.parse(body), 0);
+    } catch (_) {}
+  }
+  return found;
+}
+
 export async function fetchPinterestTrendsPopularPins(sql, term, country = 'US', force = false, options = {}) {
   const cleanTerm = String(term || '').trim().toLowerCase();
   if (!cleanTerm) return { success: false, error: 'Term is required' };
@@ -45,10 +159,17 @@ export async function fetchPinterestTrendsPopularPins(sql, term, country = 'US',
   if (!safeCountry) {
     return { success: false, error: 'Invalid country code. Must be a 2-letter ISO-3166 alpha-2 code (e.g. US).' };
   }
-  const rawCookie = typeof options === 'string' ? options.trim() : String(options?.cookie || options?.rawCookie || '').trim();
-  const wid = parsePositiveWorkspaceId(typeof options === 'object' ? options?.workspaceId : null) || DEFAULT_WORKSPACE_ID;
+  const opts = typeof options === 'object' && options !== null ? options : {};
+  const explicitCookie = typeof options === 'string'
+    ? options.trim()
+    : String(opts.cookie || opts.rawCookie || '').trim();
+  const wid = parsePositiveWorkspaceId(opts.workspaceId) || DEFAULT_WORKSPACE_ID;
+  const readOnly = opts.readOnly === true;
+  const includeCollage = opts.includeCollage !== false;
+  const skipCacheWrite = opts.skipCacheWrite === true;
+  const fetchImpl = typeof opts.fetchImpl === 'function' ? opts.fetchImpl : pinterestFetch;
 
-  if (sql && !force) {
+  if (typeof sql === 'function' && !force) {
     const [kw] = await sql`
       SELECT tk.id, wk.popular_pins
       FROM workspace_keywords wk
@@ -57,32 +178,68 @@ export async function fetchPinterestTrendsPopularPins(sql, term, country = 'US',
       LIMIT 1;
     `;
     if (kw && Array.isArray(kw.popular_pins) && kw.popular_pins.length > 0) {
-      const collageImages = await fetchPinterestTrendsCollage(cleanTerm, safeCountry);
+      const collageImages = includeCollage
+        ? await fetchPinterestTrendsCollage(cleanTerm, safeCountry, { sql, force: false, skipCacheWrite })
+        : [];
       return { success: true, term: cleanTerm, popular_pins: sanitizePopularPinsList(kw.popular_pins), collage_images: collageImages, cached: true };
     }
+
+    const dbCache = await getTrendsCacheEntry(sql, { cacheKind: 'popular_pins', country: safeCountry, filterKey: cleanTerm });
+    if (dbCache.hit && Array.isArray(dbCache.payload?.popular_pins) && dbCache.payload.popular_pins.length > 0) {
+      const collageImages = includeCollage
+        ? await fetchPinterestTrendsCollage(cleanTerm, safeCountry, { sql, force: false, skipCacheWrite })
+        : [];
+      return {
+        success: true,
+        term: cleanTerm,
+        popular_pins: sanitizePopularPinsList(dbCache.payload.popular_pins),
+        collage_images: collageImages,
+        cached: true,
+        cache_source: 'trends_cache'
+      };
+    }
+  }
+
+  let effectiveCookie = explicitCookie;
+  if (!effectiveCookie && typeof sql === 'function') {
+    const active = await resolveActivePinterestCookie(sql, { workspaceId: wid, env: opts.env || null }).catch(() => null);
+    effectiveCookie = String(active?.rawCookie || '').trim();
   }
 
   const searchQuery = encodeURIComponent(cleanTerm);
   const url = `https://www.pinterest.com/resource/BaseSearchResource/get/?source_url=${encodeURIComponent(`/search/pins/?q=${cleanTerm}`)}&data=${encodeURIComponent(JSON.stringify({ options: { query: cleanTerm, scope: 'pins', page_size: 12 }, context: {} }))}`;
-  const headers = getStandardPinterestHeaders({
-    zone: 'AUTH_COOKIE',
-    cookie: rawCookie,
-    referer: `https://www.pinterest.com/search/pins/?q=${searchQuery}`,
-    extraHeaders: { 'x-pinterest-pws-handler': 'www/search/pins.js' }
-  });
 
   let res;
+  let usedAuth = false;
   try {
-    res = await pinterestFetch(url, { zone: 'AUTH_COOKIE', cookie: rawCookie, headers, timeoutMs: 7000 });
-    if (res.status === 401 || res.status === 412) {
-      if (res.body && !res.bodyUsed) await res.body.cancel().catch(() => {});
+    if (effectiveCookie) {
+      const authHeaders = getStandardPinterestHeaders({
+        zone: 'AUTH_COOKIE',
+        cookie: effectiveCookie,
+        referer: `https://www.pinterest.com/search/pins/?q=${searchQuery}`,
+        extraHeaders: { 'x-pinterest-pws-handler': 'www/search/pins.js' }
+      });
+      res = await fetchImpl(url, { zone: 'AUTH_COOKIE', cookie: effectiveCookie, headers: authHeaders, timeoutMs: 7000 });
+      usedAuth = true;
+      if (res.status === 401 || res.status === 412) {
+        if (res.body && !res.bodyUsed) await res.body.cancel().catch(() => {});
+        usedAuth = false;
+        const guestHeaders = getStandardPinterestHeaders({
+          zone: 'ZERO_COOKIE',
+          referer: `https://www.pinterest.com/search/pins/?q=${searchQuery}`,
+          extraHeaders: { 'x-pinterest-pws-handler': 'www/search/pins.js' }
+        });
+        res = await fetchImpl(url, { zone: 'ZERO_COOKIE', headers: guestHeaders, timeoutMs: 7000 });
+      }
+    } else {
       const guestHeaders = getStandardPinterestHeaders({
         zone: 'ZERO_COOKIE',
         referer: `https://www.pinterest.com/search/pins/?q=${searchQuery}`,
         extraHeaders: { 'x-pinterest-pws-handler': 'www/search/pins.js' }
       });
-      res = await pinterestFetch(url, { zone: 'ZERO_COOKIE', headers: guestHeaders, timeoutMs: 7000 });
+      res = await fetchImpl(url, { zone: 'ZERO_COOKIE', headers: guestHeaders, timeoutMs: 7000 });
     }
+
     if (!res.ok) {
       if (res.body && !res.bodyUsed) await res.body.cancel().catch(() => {});
       return { success: false, error: `Pinterest returned HTTP ${res.status}` };
@@ -90,46 +247,107 @@ export async function fetchPinterestTrendsPopularPins(sql, term, country = 'US',
     const data = await res.json();
     const rawResults = data?.resource_response?.data?.results || [];
     const popularPins = [];
+    const seenIds = new Set();
+    const guestE1Candidates = [];
+
     for (const item of rawResults) {
       if (!item || item.type !== 'pin' || item.format === 'Related Interests' || isCommercialOrAdPin(item)) continue;
       const id = extractCanonicalNumericPinId(item);
-      if (!id) continue;
+      if (id) {
+        if (seenIds.has(id)) continue;
+        const entry = buildPopularPinEntry(item, id, cleanTerm);
+        if (entry) {
+          seenIds.add(id);
+          popularPins.push(entry);
+        }
+        continue;
+      }
       const rawImg = item.images?.['736x']?.url || item.images?.orig?.url || item.images?.['474x']?.url || item.images?.['236x']?.url || '';
-      const img = sanitizeHttpUrl(String(rawImg));
-      if (!img) continue;
-      const safeLink = sanitizeHttpUrl(String(item.link || '')) || `https://www.pinterest.com/pin/${id}/`;
-      let rawTitle = toSafePrimitiveString(item.title || item.grid_title || '').trim();
-      if (!rawTitle && safeLink) {
-        const slug = safeLink.split('/').filter(Boolean).pop() || '';
-        rawTitle = slug.replace(/[-_]+/g, ' ').replace(/\.[a-z]+$/i, '').trim();
+      const sig = extractImageSignature(item, rawImg);
+      if (sig && IMAGE_SIG_RE.test(sig)) {
+        guestE1Candidates.push({
+          image_signature: sig,
+          item,
+          domain: toSafePrimitiveString(item.domain || ''),
+          link: sanitizeHttpUrl(String(item.link || '')) || ''
+        });
       }
-      popularPins.push({
-        pin_id: id,
-        title: rawTitle || `${cleanTerm} Pin`,
-        image_url: img,
-        link: safeLink,
-        domain: item.domain || '',
-        saves: Number(item.aggregated_pin_data?.aggregated_stats?.saves || item.save_count || 0)
-      });
     }
 
-    if (sql && popularPins.length > 0) {
+    let e1ResolvedCount = 0;
+    if (guestE1Candidates.length > 0 && typeof sql === 'function') {
+      const sigMap = await resolveE1PopularPinCandidates(sql, guestE1Candidates);
+      for (const cand of guestE1Candidates) {
+        const matchedId = sigMap.get(cand.image_signature);
+        if (!matchedId || seenIds.has(matchedId)) continue;
+        const entry = buildPopularPinEntry(cand.item, matchedId, cleanTerm);
+        if (entry) {
+          seenIds.add(matchedId);
+          popularPins.push(entry);
+          e1ResolvedCount++;
+        }
+      }
+    }
+
+    let usedSsrFallback = false;
+    if (!usedAuth && popularPins.length < 3 && (guestE1Candidates.length > 0 || rawResults.length > 0)) {
+      let ssrRes;
       try {
-        await sql`
-          UPDATE workspace_keywords wk
-          SET popular_pins = ${jsonbParam(sql, popularPins)}, updated_at = NOW()
-          FROM tracked_keywords tk
-          WHERE wk.keyword_id = tk.id
-            AND wk.workspace_id = ${wid}
-            AND LOWER(tk.keyword) = ${cleanTerm};
-        `;
-      } catch (cacheErr) {
-        console.warn(`[fetchPinterestTrendsPopularPins] cache write failed for "${cleanTerm}" (ws=${wid}):`, cacheErr?.message || cacheErr);
+        const ssrUrl = `https://www.pinterest.com/search/pins/?q=${searchQuery}`;
+        ssrRes = await fetchImpl(ssrUrl, { zone: 'ZERO_COOKIE', headers: PINTEREST_PAGE_HEADERS, timeoutMs: 6500 });
+        if (ssrRes?.ok) {
+          const html = await ssrRes.text();
+          const ssrPins = extractNumericPinsFromSsrHtml(html, cleanTerm, seenIds, 12 - popularPins.length);
+          if (ssrPins.length > 0) {
+            popularPins.push(...ssrPins);
+            usedSsrFallback = true;
+          }
+        }
+      } catch (_) {
+      } finally {
+        if (ssrRes?.body && !ssrRes.bodyUsed) await ssrRes.body.cancel().catch(() => {});
       }
     }
 
-    const collageImages = await fetchPinterestTrendsCollage(cleanTerm, safeCountry);
-    return { success: true, term: cleanTerm, popular_pins: sanitizePopularPinsList(popularPins), collage_images: collageImages, cached: false };
+    if (typeof sql === 'function' && popularPins.length > 0) {
+      if (!skipCacheWrite) {
+        await setTrendsCacheEntry(sql, {
+          cacheKind: 'popular_pins',
+          country: safeCountry,
+          filterKey: cleanTerm,
+          payload: { popular_pins: popularPins },
+          ttlSeconds: 21600
+        }).catch(() => {});
+      }
+      if (!readOnly) {
+        try {
+          await sql`
+            UPDATE workspace_keywords wk
+            SET popular_pins = ${jsonbParam(sql, popularPins)}, updated_at = NOW()
+            FROM tracked_keywords tk
+            WHERE wk.keyword_id = tk.id
+              AND wk.workspace_id = ${wid}
+              AND LOWER(tk.keyword) = ${cleanTerm};
+          `;
+        } catch (cacheErr) {
+          console.warn(`[fetchPinterestTrendsPopularPins] cache write failed for "${cleanTerm}" (ws=${wid}):`, cacheErr?.message || cacheErr);
+        }
+      }
+    }
+
+    const collageImages = includeCollage
+      ? await fetchPinterestTrendsCollage(cleanTerm, safeCountry, { sql, force, skipCacheWrite })
+      : [];
+    return {
+      success: true,
+      term: cleanTerm,
+      popular_pins: sanitizePopularPinsList(popularPins),
+      collage_images: collageImages,
+      cached: false,
+      auth_mode: usedAuth ? 'auth' : 'guest',
+      e1_resolved_count: e1ResolvedCount,
+      used_ssr_fallback: usedSsrFallback
+    };
   } catch (err) {
     return { success: false, error: err.message };
   }

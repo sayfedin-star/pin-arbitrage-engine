@@ -6,8 +6,10 @@
  * Shared by both `src/modules/workspaces/tracking.mjs` and `src/modules/newborn/promotions.mjs`.
  */
 
+import { runInSavepoint } from '../../db/client.mjs';
 import { toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
+import { initializeFolderKeywordNewbornScheduleTx } from '../newborn/cadence-store.mjs';
 import { addKeyword } from './settings.mjs';
 
 export function normalizeCandidateForMasterIngest(cand) {
@@ -240,6 +242,19 @@ export async function ensureFolderKeywordsLinkedTx(tx, {
         ON CONFLICT (folder_id, keyword_id) DO NOTHING;
       `;
       linked.push({ id: kwId, keyword: kwRow.keyword || kwTerm });
+    }
+  }
+  if (linked.length > 0) {
+    try {
+      await runInSavepoint(tx, 'sp_enroll_kw_newborn_sched', (sp) =>
+        initializeFolderKeywordNewbornScheduleTx(sp, {
+          workspaceId: wid,
+          folderId: fid,
+          keywordIds: linked.map((k) => k.id)
+        })
+      );
+    } catch (schedErr) {
+      console.warn('[campaign-enrollment] Newborn schedule init warning:', schedErr?.message || String(schedErr));
     }
   }
   return linked;

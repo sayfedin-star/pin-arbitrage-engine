@@ -18,6 +18,7 @@ import {
 import { redactSecrets } from '../src/http/security-and-response.mjs';
 import { shardModSql } from '../src/lib/sql-guards.mjs';
 import { evaluatePinGraphCandidateRules } from '../src/modules/related-pins/rule-evaluator.mjs';
+import { stageRelatedCandidatesToNewbornInbox } from '../src/modules/related-pins/inbox-writer.mjs';
 import { runFleetLifecycle } from './lib/fleet-runner.mjs';
 import {
   createSqlRetryContext,
@@ -26,6 +27,9 @@ import {
 import { parsePinCandidate } from './lib/cluster-intel-parser.mjs';
 import { enrichCandidatesWithPinMetrics as enrichCandidatesCore } from './lib/cluster-intel-enrichment.mjs';
 import {
+  parseShardConfig,
+  parseTargetPinIdsInput,
+  isFatalPgSqlError,
   mergePinGraphCrawlDepth,
   parseOptionalWorkspaceIdEnv,
   fetchQueuedCampaignPinGraphSeeds,
@@ -69,32 +73,6 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
   });
 }
 
-function parseShardConfig() {
-  const shardNumberRaw = process.env.SHARD_NUMBER;
-  const shardIndexRaw = process.env.SHARD_INDEX;
-  const shardTotalRaw = process.env.SHARD_TOTAL;
-  let shardIdx = null;
-  let shardTot = null;
-
-  if (shardNumberRaw !== undefined && shardNumberRaw !== '') {
-    const parsedNum = parseInt(shardNumberRaw, 10);
-    if (!isNaN(parsedNum) && parsedNum > 0) shardIdx = parsedNum - 1;
-  } else if (shardIndexRaw !== undefined && shardIndexRaw !== '') {
-    const parsedIdx = parseInt(shardIndexRaw, 10);
-    if (!isNaN(parsedIdx) && parsedIdx >= 0) shardIdx = parsedIdx;
-  } else if (process.env.WORKER_INDEX !== undefined && process.env.WORKER_INDEX !== '') {
-    const parsedWorker = parseInt(process.env.WORKER_INDEX, 10);
-    if (!isNaN(parsedWorker) && parsedWorker >= 0) shardIdx = parsedWorker;
-  }
-
-  if (shardTotalRaw !== undefined && shardTotalRaw !== '') {
-    shardTot = parseInt(shardTotalRaw, 10);
-  } else if (process.env.WORKER_TOTAL !== undefined && process.env.WORKER_TOTAL !== '') {
-    shardTot = parseInt(process.env.WORKER_TOTAL, 10);
-  }
-  return { shardIdx, shardTot };
-}
-
 /**
  * Main Orchestrator
  */
@@ -106,35 +84,15 @@ async function main({ signal = null, dispatcher = null } = {}) {
   getSql();
 
   const workspaceFilterId = parseOptionalWorkspaceIdEnv(process.env.WORKSPACE_ID);
+  const folderFilterId = parseOptionalWorkspaceIdEnv(process.env.FOLDER_ID);
   if (workspaceFilterId !== null) {
     console.log(`[*] Workspace filter active: WORKSPACE_ID=${workspaceFilterId}`);
   }
   const forceRecrawl = ['true', '1'].includes(String(process.env.FORCE_RECRAWL || '').trim().toLowerCase());
 
-  let targetPinArg = null;
-  const seedIdx = process.argv.indexOf('--seed');
-  if (seedIdx !== -1 && process.argv[seedIdx + 1]) {
-    targetPinArg = process.argv[seedIdx + 1];
-  } else if (process.argv[2] && !process.argv[2].startsWith('--')) {
-    targetPinArg = process.argv[2];
-  } else {
-    targetPinArg = process.env.TARGET_PIN_ID;
-  }
-
   let seedsToProcess = [];
   const { shardIdx, shardTot } = parseShardConfig();
-
-  const rawIdsAll = (targetPinArg && targetPinArg !== 'undefined')
-    ? [...new Set(
-        String(targetPinArg)
-          .split(',')
-          .map((s) => {
-            const m = String(s).match(/\d{10,30}/);
-            return m ? m[0] : s.trim();
-          })
-          .filter((id) => /^\d{10,30}$/.test(id))
-      )]
-    : [];
+  const rawIdsAll = parseTargetPinIdsInput();
 
   let rawIds = rawIdsAll;
   if (rawIdsAll.length > 0 && shardIdx !== null) {
@@ -168,10 +126,9 @@ async function main({ signal = null, dispatcher = null } = {}) {
     const matchedCampaignSeeds = await fetchQueuedCampaignPinGraphSeeds(sql, {
       pinIds: rawIds,
       workspaceId: workspaceFilterId,
+      folderId: folderFilterId,
+      includeAllStatuses: true,
       limit: Math.min(500, Math.max(20, rawIds.length * 5))
-    }).catch((err) => {
-      console.warn('[!] Warning loading campaign_pin_graph_seeds for TARGET_PIN_ID override:', redactSecrets(err?.message || String(err)));
-      return [];
     });
     const campaignLinksByPin = new Map();
     for (const cs of matchedCampaignSeeds) {
@@ -200,7 +157,7 @@ async function main({ signal = null, dispatcher = null } = {}) {
   } else {
     const effectiveShardTot = (shardTot !== null && !isNaN(shardTot) && shardTot > 0) ? shardTot : 20;
     console.log('[*] Querying seeds needing crawl (gated by 14-day seed_dedup_days)...');
-    if (workspaceFilterId === null) {
+    if (workspaceFilterId === null && folderFilterId === null) {
       seedsToProcess = await sqlWithRetry(() => sql`
         SELECT pin_id, label, is_competitor, velocity, last_crawled_at
         FROM cluster_seeds
@@ -216,10 +173,8 @@ async function main({ signal = null, dispatcher = null } = {}) {
       shardIdx,
       shardTotal: effectiveShardTot,
       workspaceId: workspaceFilterId,
+      folderId: folderFilterId,
       limit: 100
-    }).catch((err) => {
-      console.warn('[!] Warning loading campaign_pin_graph_seeds:', redactSecrets(err?.message || String(err)));
-      return [];
     });
 
     if (campaignSeeds.length > 0) {
@@ -285,6 +240,7 @@ async function main({ signal = null, dispatcher = null } = {}) {
 
   console.log(`[+] Found ${seedsToProcess.length} seed(s) queued for crawling.`);
   const authStateByWorkspace = new Map();
+  let stagingFailureCount = 0;
 
   for (const seed of seedsToProcess) {
     if (signal?.aborted) break;
@@ -338,41 +294,94 @@ async function main({ signal = null, dispatcher = null } = {}) {
         noRetrySql,
         authStateByWorkspace
       });
+      const wasAborted = Boolean(signal?.aborted);
+      if (wasAborted && (!crawlRes || crawlRes.totalCandidates === 0)) {
+        console.log(`[*] Seed ${seed.pin_id} aborted before completion — keeping queued status.`);
+        continue;
+      }
+      if (crawlRes && crawlRes.totalCandidates > 0 && activeLinks.length === 0 && (workspaceFilterId || seed.workspace_id)) {
+        try {
+          await stageRelatedCandidatesToNewbornInbox(sql, {
+            workspaceId: workspaceFilterId || seed.workspace_id || 1,
+            folderId: folderFilterId ?? seed.folder_id ?? null,
+            seedPinId: seed.pin_id,
+            seedQuery: seed.label || null,
+            candidates: crawlRes.candidates || []
+          });
+        } catch (nbErr) {
+          stagingFailureCount++;
+          console.error(`[-] Failed staging standalone seed ${seed.pin_id} to Newborn Inbox: ${redactSecrets(nbErr?.message || String(nbErr))}`);
+          if (isFatalPgSqlError(nbErr)) throw nbErr;
+        }
+      }
       for (const link of activeLinks) {
         const nextStatus = (crawlRes && crawlRes.totalCandidates > 0) ? 'crawled' : 'failed';
-        await markCampaignPinGraphSeedStatus(sql, {
-          folderId: link.folder_id,
-          seedPinId: link.pin_id,
-          status: nextStatus
-        }).catch((err) => {
-          console.warn(`[!] Warning updating campaign seed status (${link.folder_id}/${link.pin_id}): ${redactSecrets(err?.message || String(err))}`);
-        });
+        let linkStagingFailed = false;
         if (nextStatus === 'crawled') {
-          const trackRes = await recordCampaignRelatedPins(sql, {
+          try {
+            const inboxRes = await stageRelatedCandidatesToNewbornInbox(sql, {
+              workspaceId: link.workspace_id,
+              folderId: link.folder_id,
+              seedPinId: link.pin_id,
+              seedQuery: link.label || seed.label || null,
+              candidates: crawlRes.candidates || [],
+              rules: link.folder_pin_graph_rules || link.pin_graph_rules || {},
+              workspaceRules: link.workspace_pin_graph_rules || {}
+            });
+            if (inboxRes.staged_count > 0) {
+              console.log(`[+] Staged ${inboxRes.staged_count} qualifying related pin(s) into Campaign #${link.folder_id} Newborn Inbox.`);
+            }
+          } catch (err) {
+            linkStagingFailed = true;
+            stagingFailureCount++;
+            console.error(`[-] Failed staging related pins to Newborn Inbox (${link.folder_id}/${link.pin_id}): ${redactSecrets(err?.message || String(err))}`);
+            await markCampaignPinGraphSeedStatus(sql, { folderId: link.folder_id, workspaceId: link.workspace_id, seedPinId: link.pin_id, status: 'failed' }).catch(() => {});
+            if (isFatalPgSqlError(err)) throw err;
+          }
+          if (!linkStagingFailed) {
+            try {
+              const trackRes = await recordCampaignRelatedPins(sql, {
+                folderId: link.folder_id,
+                workspaceId: link.workspace_id,
+                seedPinId: link.pin_id,
+                candidates: crawlRes.candidates || [],
+                rules: link.pin_graph_rules || {},
+                workspaceRules: link.workspace_pin_graph_rules
+              });
+              if (trackRes.tracked > 0) {
+                console.log(`[+] Auto-tracked ${trackRes.tracked} related pin(s) into Campaign #${link.folder_id} (auto_trigger_enabled=true).`);
+              }
+            } catch (err) {
+              linkStagingFailed = true;
+              stagingFailureCount++;
+              console.error(`[-] Failed recording campaign related pins (${link.folder_id}/${link.pin_id}): ${redactSecrets(err?.message || String(err))}`);
+              await markCampaignPinGraphSeedStatus(sql, { folderId: link.folder_id, workspaceId: link.workspace_id, seedPinId: link.pin_id, status: 'failed' }).catch(() => {});
+              if (isFatalPgSqlError(err)) throw err;
+            }
+          }
+        }
+        if (!linkStagingFailed) {
+          await markCampaignPinGraphSeedStatus(sql, {
             folderId: link.folder_id,
             workspaceId: link.workspace_id,
             seedPinId: link.pin_id,
-            candidates: crawlRes.candidates || [],
-            rules: link.pin_graph_rules || {},
-            workspaceRules: link.workspace_pin_graph_rules
-          }).catch((err) => {
-            console.warn(`[!] Warning recording campaign related pins (${link.folder_id}/${link.pin_id}): ${redactSecrets(err?.message || String(err))}`);
-            return { tracked: 0 };
+            status: nextStatus
           });
-          if (trackRes.tracked > 0) {
-            console.log(`[+] Auto-tracked ${trackRes.tracked} related pin(s) into Campaign #${link.folder_id} (auto_trigger_enabled=true).`);
-          }
         }
       }
     } catch (err) {
       console.error(`[-] Error crawling seed ${seed.pin_id}: ${redactSecrets(err?.message || String(err))}`);
-      for (const link of activeLinks) {
-        await markCampaignPinGraphSeedStatus(sql, {
-          folderId: link.folder_id,
-          seedPinId: link.pin_id,
-          status: 'failed'
-        }).catch(() => {});
+      if (!signal?.aborted) {
+        for (const link of activeLinks) {
+          await markCampaignPinGraphSeedStatus(sql, {
+            folderId: link.folder_id,
+            workspaceId: link.workspace_id,
+            seedPinId: link.pin_id,
+            status: 'failed'
+          }).catch(() => {});
+        }
       }
+      if (isFatalPgSqlError(err)) throw err;
     } finally {
       if (heartbeatTimer) clearInterval(heartbeatTimer);
       if (leaseToken) {
@@ -386,6 +395,9 @@ async function main({ signal = null, dispatcher = null } = {}) {
     }
   }
 
+  if (stagingFailureCount > 0) {
+    throw new Error(`Cluster intelligence completed with ${stagingFailureCount} DB/staging failure(s).`);
+  }
   console.log('\n[+] Cluster intelligence run finished.');
 }
 

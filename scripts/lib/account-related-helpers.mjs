@@ -8,6 +8,7 @@
 
 import { jsonbParam } from '../../src/db/client.mjs';
 import { extractCreatorAndLinkMeta } from '../../src/modules/related-pins/graph-writer.mjs';
+import { workspaceHasFullSweepCreatorSql } from '../../src/modules/workspaces/ownership-sql.mjs';
 import { redactCreator } from './ci-redaction.mjs';
 
 function getCliArg(flag, argv = process.argv) {
@@ -42,13 +43,30 @@ export function parseAccountCrawlerRuntimeConfig(env = process.env, argv = proce
 export function extractRelatedPinEdges(items = [], seedPinId = '') {
   const seedStr = String(seedPinId || '');
   const rawEdges = [];
+  const seen = new Set([seedStr]);
 
-  for (const item of (Array.isArray(items) ? items : [])) {
-    const isPin = item?.type === 'pin' || (item?.id && /^\d+$/.test(String(item.id)));
-    if (!isPin) continue;
+  const isContainer = (e) => Boolean(
+    !e || typeof e !== 'object' || e.container_type != null ||
+    e.story_type === 'related_modules_header' || e.story_type === 'BUBBLE_ONE_COL' ||
+    e.story_type === 'explore_article' || e.story_type === 'guide' ||
+    e.type === 'story' || e.type === 'explorearticle' || e.type === 'guide'
+  );
 
-    const candId = String(item.id);
-    if (candId === seedStr) continue;
+  const flattened = [];
+  for (const entity of (Array.isArray(items) ? items : [])) {
+    if (!entity || typeof entity !== 'object') continue;
+    if (Array.isArray(entity.pins)) flattened.push(...entity.pins);
+    if (Array.isArray(entity.objects)) flattened.push(...entity.objects);
+    if (Array.isArray(entity.items)) flattened.push(...entity.items);
+    if (!isContainer(entity)) flattened.push(entity);
+  }
+
+  for (const item of flattened) {
+    if (isContainer(item)) continue;
+    const candId = String(item.id || item.pin_id || '').trim();
+    const isPin = (item.type === 'pin' || Boolean(item.images || item.videos || item.story_pin_data)) && /^\d{10,30}$/.test(candId);
+    if (!isPin || seen.has(candId)) continue;
+    seen.add(candId);
 
     const title = typeof item.title === 'string'
       ? item.title
@@ -132,8 +150,10 @@ export async function resolveAndEnsureSeedPins(dbSql, { workspaceId, competitorI
     const topPins = await dbSql`
       SELECT cbp.pin_id
       FROM competitor_board_pins cbp
+      JOIN competitor_profiles cp ON cp.id = cbp.competitor_id
       JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
       WHERE cbp.competitor_id = ${competitorId}
+        AND ${workspaceHasFullSweepCreatorSql(dbSql, workspaceId, 'cp')}
       ORDER BY ump.save_count DESC NULLS LAST
       LIMIT 10;
     `;

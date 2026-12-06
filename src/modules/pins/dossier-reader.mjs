@@ -11,6 +11,7 @@
  */
 
 import { isMultiStageHydrationJump } from '../../lib/math.mjs';
+import { resolvePinWorkspaceAnchorDate } from '../workspaces/ownership-sql.mjs';
 import { synthesizeCanonicalMasterRecord } from './dossier-normalizers.mjs';
 import { loadRawPinDossierRows, queryPinTrajectoryRows } from './dossier-queries.mjs';
 import { buildUnifiedDossier } from './dossier-builder.mjs';
@@ -76,7 +77,7 @@ export async function fetchUniversalPinDossier({ sql = null, hubSql = null, pinI
  * Unified Historical Pin Trajectory Retrieval (`fetchPinTrajectory`).
  * Retrieves chronological daily snapshot metrics from pins_daily_metrics.
  */
-export async function fetchPinTrajectory({ sql = null, hubSql = null, pinId, timeframe = 'all' } = {}) {
+export async function fetchPinTrajectory({ sql = null, hubSql = null, pinId, timeframe = 'all', workspaceId = null } = {}) {
   const dbSql = sql || hubSql;
   const cleanId = String(pinId || '').trim();
   if (!cleanId || !dbSql) return { success: false, trajectory: [], snapshots: [] };
@@ -90,15 +91,33 @@ export async function fetchPinTrajectory({ sql = null, hubSql = null, pinId, tim
   })();
 
   try {
-    const snapshots = await queryPinTrajectoryRows(dbSql, cleanId, parsedDays);
+    const cleanWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : null;
+    const wsAnchorDate = cleanWid !== null
+      ? await resolvePinWorkspaceAnchorDate(dbSql, cleanId, cleanWid)
+      : null;
+    const snapshots = await queryPinTrajectoryRows(dbSql, cleanId, parsedDays, { workspaceId, wsAnchorDateOverride: wsAnchorDate });
     const processedSnapshots = (snapshots || []).map((s) => ({ ...s }));
     const sharedCreatedAt =
       processedSnapshots.find((s) => s?.created_at_pinterest || s?.created_at)?.created_at_pinterest ??
       processedSnapshots.find((s) => s?.created_at)?.created_at ??
       null;
+    const anchorIso = wsAnchorDate ? String(wsAnchorDate).slice(0, 10) : null;
+    for (let i = 0; i < processedSnapshots.length; i++) {
+      const row = processedSnapshots[i];
+      const rowDayIso = String(row.snapshot_date || row.recorded_date || '').slice(0, 10);
+      const isWorkspaceAnchorDay = Boolean(anchorIso && rowDayIso && rowDayIso <= anchorIso);
+      const isGlobalFirstBaselineDay = i === 0 && (parsedDays === null || processedSnapshots.length === 1);
+      if (isWorkspaceAnchorDay || isGlobalFirstBaselineDay) {
+        row.is_baseline = true;
+        row.is_hydration_jump = false;
+        row.daily_save_velocity = null;
+        row.daily_repin_velocity = null;
+      }
+    }
     for (let i = 1; i < processedSnapshots.length; i++) {
       const prev = processedSnapshots[i - 1];
       const curr = processedSnapshots[i];
+      if (curr.is_baseline === true) continue;
       const currDayMs = Date.parse(String(curr.snapshot_date || '').slice(0, 10));
       const prevDayMs = Date.parse(String(prev.snapshot_date || '').slice(0, 10));
       const daysDiff = (Number.isFinite(currDayMs) && Number.isFinite(prevDayMs) && currDayMs >= prevDayMs)

@@ -174,6 +174,12 @@ export async function getKeywordDisplacedPins(sql, keywordId, options = {}) {
         ump.creator_username,
         ump.board_name,
         ksp.last_known_rank,
+        ksp.last_known_guest_rank,
+        ksp.guest_seen_count,
+        ksp.guest_first_seen_at,
+        ksp.guest_last_seen_at,
+        ksp.serp_presence,
+        ksp.first_seen_at,
         ksp.displaced_date,
         'displaced_active' AS status,
         ump.save_count AS current_saves,
@@ -184,9 +190,18 @@ export async function getKeywordDisplacedPins(sql, keywordId, options = {}) {
         ump.comment_count,
         ump.share_count AS current_shares,
         ump.share_count,
-        ump.daily_save_velocity,
-        ump.daily_save_velocity AS calculated_velocity,
-        ump.daily_repin_velocity,
+        CASE
+          WHEN (ksp.first_seen_at AT TIME ZONE 'UTC')::date >= (NOW() AT TIME ZONE 'UTC')::date THEN NULL
+          ELSE ump.daily_save_velocity
+        END AS daily_save_velocity,
+        CASE
+          WHEN (ksp.first_seen_at AT TIME ZONE 'UTC')::date >= (NOW() AT TIME ZONE 'UTC')::date THEN NULL
+          ELSE ump.daily_save_velocity
+        END AS calculated_velocity,
+        CASE
+          WHEN (ksp.first_seen_at AT TIME ZONE 'UTC')::date >= (NOW() AT TIME ZONE 'UTC')::date THEN NULL
+          ELSE ump.daily_repin_velocity
+        END AS daily_repin_velocity,
         ksp.vacuum_opportunity_score,
         COALESCE(ump.alt_text, '') AS seo_alt_text,
         COALESCE(ump.visual_annotations, '[]'::jsonb) AS annotations,
@@ -204,7 +219,7 @@ export async function getKeywordDisplacedPins(sql, keywordId, options = {}) {
           SELECT 1 FROM keyword_ignored_pins kip
           WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ${kid} AND kip.pin_id = ksp.pin_id
         )
-      ORDER BY ksp.vacuum_opportunity_score DESC NULLS LAST, ksp.last_known_rank ASC NULLS LAST
+      ORDER BY ksp.vacuum_opportunity_score DESC NULLS LAST, COALESCE(ksp.last_known_rank, ksp.last_known_guest_rank) ASC NULLS LAST
       LIMIT ${lim} OFFSET ${off};
     `,
     sql`
@@ -244,9 +259,13 @@ export async function getKeywordDisplacedPins(sql, keywordId, options = {}) {
     pin.repin_count = pin.repin_count != null ? Number(pin.repin_count) : (pin.current_repins != null ? Number(pin.current_repins) : null);
     pin.comment_count = pin.comment_count != null ? Number(pin.comment_count) : (pin.current_comments != null ? Number(pin.current_comments) : null);
     pin.share_count = pin.share_count != null ? Number(pin.share_count) : (pin.current_shares != null ? Number(pin.current_shares) : null);
-    if (!pin.daily_save_velocity || pin.daily_save_velocity === 0) {
-      pin.daily_save_velocity = Number(pin.calculated_velocity || 0);
+    if (pin.daily_save_velocity === undefined && pin.calculated_velocity !== undefined) {
+      pin.daily_save_velocity = pin.calculated_velocity != null ? Number(pin.calculated_velocity) : null;
+    } else if (pin.daily_save_velocity !== null && pin.daily_save_velocity !== undefined) {
+      pin.daily_save_velocity = Number(pin.daily_save_velocity);
     }
+    pin.guest_seen_count = Number(pin.guest_seen_count || 0);
+    pin.last_known_guest_rank = pin.last_known_guest_rank != null ? Number(pin.last_known_guest_rank) : null;
     pin.current_saves = pin.save_count;
     pin.current_repins = pin.repin_count;
     pin.current_comments = pin.comment_count;
@@ -266,7 +285,7 @@ export async function getKeywordDisplacedPins(sql, keywordId, options = {}) {
 
     if (!pin.vacuum_opportunity_score || pin.vacuum_opportunity_score === 0) {
       pin.vacuum_opportunity_score = computeVacuumOpportunityScore({
-        lastKnownRank: pin.last_known_rank,
+        lastKnownRank: pin.last_known_rank ?? pin.last_known_guest_rank ?? 30,
         domainlessTop10Count,
         saveCount: pin.save_count,
         medianTop10Saves

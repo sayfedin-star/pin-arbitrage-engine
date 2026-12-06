@@ -2,9 +2,6 @@ name: Related Pins
 run-name: "Related Pins Crawler [${{ inputs.mode || 'seed_deep' }}]${{ inputs.target_account != '' && ' (targeted creator)' || (inputs.seed_pin_id != '' && ' (targeted seed)' || '') }}"
 
 on:
-  schedule:
-    # Daily deep crawl of queued cluster_seeds & campaign_pin_graph_seeds at 04:15 UTC (clear of 01:00 keywords & 02:30 creators)
-    - cron: '15 4 * * *'
   workflow_dispatch:
     inputs:
       mode:
@@ -40,6 +37,16 @@ on:
         required: false
         type: string
         default: 'all'
+      folder_id:
+        description: '[seed_deep] Optional campaign folder ID to stage discovered Related Pins into Newborn Inbox'
+        required: false
+        type: string
+        default: ''
+      force_recrawl:
+        description: '[seed_deep] Bypass 14-day seed dedup window and force a fresh Related Pins crawl?'
+        required: false
+        type: boolean
+        default: false
 
 concurrency:
   group: related-pins-${{ inputs.mode || 'seed_deep' }}-${{ inputs.workspace_id || 'all' }}-${{ github.ref }}
@@ -55,7 +62,7 @@ env:
 jobs:
   check-seeds:
     name: Stage 0 - Verify Active Cluster Seeds
-    if: github.event_name == 'schedule' || inputs.mode == 'seed_deep'
+    if: github.event_name == 'workflow_dispatch' && inputs.mode == 'seed_deep'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -64,19 +71,19 @@ jobs:
       shard_count: ${{ steps.seed_check.outputs.shard_count }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           fetch-depth: 1
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: 'npm'
 
       - name: Restore cached node_modules
         id: nm-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: node_modules
           key: ${{ runner.os }}-node22-nm-${{ hashFiles('package-lock.json', 'scripts/patch-postgres.mjs') }}
@@ -103,8 +110,21 @@ jobs:
           INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
           INSTABOX_MACHINE_ID: ${{ vars.INSTABOX_MACHINE_ID || 'm_agq2t32m5xv5joj67rqoze5h4u' }}
           WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
-          TARGET_PIN_ID: ${{ inputs.seed_pin_id }}
+          FOLDER_ID: ${{ inputs.folder_id || '' }}
         run: |
+          TARGET_PIN_ID="$(jq -r '[.inputs.seed_pin_id // "", .inputs.pin_ids // ""] | map(select(length > 0)) | join(",")' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
+          if [ -n "$TARGET_PIN_ID" ]; then
+            printf '::add-mask::%s\n' "$TARGET_PIN_ID"
+            IFS=',' read -ra _RP_IDS <<< "$TARGET_PIN_ID"
+            for _pid in "${_RP_IDS[@]}"; do
+              _pid_trim="${_pid#"${_pid%%[![:space:]]*}"}"
+              _pid_trim="${_pid_trim%"${_pid_trim##*[![:space:]]}"}"
+              if [ -n "$_pid_trim" ]; then
+                printf '::add-mask::%s\n' "$_pid_trim"
+              fi
+            done
+          fi
+          export TARGET_PIN_ID
           if [ -n "$TARGET_PIN_ID" ]; then
             TARGET_COUNT=$(node -e '
               const ids = new Set(
@@ -132,9 +152,11 @@ jobs:
             const sql = createSqlClient(process.env.DATABASE_URL, { max: 1 });
             const rawWs = String(process.env.WORKSPACE_ID || '').trim().toLowerCase();
             const wsId = /^\d+$/.test(rawWs) && Number(rawWs) > 0 ? Number(rawWs) : null;
+            const rawFid = String(process.env.FOLDER_ID || '').trim();
+            const folderId = /^\d+$/.test(rawFid) && Number(rawFid) > 0 ? Number(rawFid) : null;
             try {
               let clusterDue = 0;
-              if (wsId === null) {
+              if (wsId === null && folderId === null) {
                 const rows = await sql\`
                   SELECT COUNT(*)::int AS cnt
                   FROM cluster_seeds
@@ -152,6 +174,7 @@ jobs:
                   WHERE cpgs.status = 'queued'
                     AND \${activeCampaignFolderFilterSql(sql, 'kf')}
                     AND (\${wsId}::int IS NULL OR COALESCE(cpgs.workspace_id, kf.workspace_id, 1) = \${wsId}::int)
+                    AND (\${folderId}::int IS NULL OR cpgs.folder_id = \${folderId}::int)
                 \`;
                 campaignQueued = Number(cRows[0]?.cnt || 0);
               } catch (e) {
@@ -191,19 +214,19 @@ jobs:
         shard: ${{ fromJson(needs.check-seeds.outputs.shards) }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           fetch-depth: 1
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: 'npm'
 
       - name: Restore cached node_modules
         id: nm-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: node_modules
           key: ${{ runner.os }}-node22-nm-${{ hashFiles('package-lock.json', 'scripts/patch-postgres.mjs') }}
@@ -239,11 +262,26 @@ jobs:
           COOKIE_ENCRYPTION_KEY: ${{ secrets.COOKIE_ENCRYPTION_KEY }}
           COOKIE_ENCRYPTION_KEY_PREV: ${{ secrets.COOKIE_ENCRYPTION_KEY_PREV }}
           WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
-          TARGET_PIN_ID: ${{ inputs.seed_pin_id }}
+          FOLDER_ID: ${{ inputs.folder_id || '' }}
+          FORCE_RECRAWL: ${{ inputs.force_recrawl && 'true' || 'false' }}
           MAX_PAGES: ${{ inputs.max_pages || '60' }}
           SHARD_NUMBER: ${{ matrix.shard }}
           SHARD_TOTAL: ${{ needs.check-seeds.outputs.shard_count }}
-        run: node scripts/cluster-intelligence.mjs
+        run: |
+          TARGET_PIN_ID="$(jq -r '[.inputs.seed_pin_id // "", .inputs.pin_ids // ""] | map(select(length > 0)) | join(",")' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
+          if [ -n "$TARGET_PIN_ID" ]; then
+            printf '::add-mask::%s\n' "$TARGET_PIN_ID"
+            IFS=',' read -ra _RP_IDS <<< "$TARGET_PIN_ID"
+            for _pid in "${_RP_IDS[@]}"; do
+              _pid_trim="${_pid#"${_pid%%[![:space:]]*}"}"
+              _pid_trim="${_pid_trim%"${_pid_trim##*[![:space:]]}"}"
+              if [ -n "$_pid_trim" ]; then
+                printf '::add-mask::%s\n' "$_pid_trim"
+              fi
+            done
+          fi
+          export TARGET_PIN_ID
+          node scripts/cluster-intelligence.mjs
 
   consolidate-seed-deep:
     name: Stage 2 - Notify VPS Cache Refresh (seed_deep)
@@ -278,19 +316,19 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           fetch-depth: 1
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: 'npm'
 
       - name: Restore cached node_modules
         id: nm-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: node_modules
           key: ${{ runner.os }}-node22-nm-${{ hashFiles('package-lock.json', 'scripts/patch-postgres.mjs') }}
@@ -325,10 +363,26 @@ jobs:
           COOKIE_ENCRYPTION_KEY: ${{ secrets.COOKIE_ENCRYPTION_KEY }}
           COOKIE_ENCRYPTION_KEY_PREV: ${{ secrets.COOKIE_ENCRYPTION_KEY_PREV }}
           WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
-          TARGET_ACCOUNT: ${{ inputs.target_account }}
-          TARGET_PIN_IDS: ${{ inputs.pin_ids }}
           MAX_PAGES: ${{ inputs.max_pages || '2' }}
-        run: node scripts/account-related-crawler.mjs
+        run: |
+          TARGET_ACCOUNT="$(jq -r '.inputs.target_account // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
+          TARGET_PIN_IDS="$(jq -r '.inputs.pin_ids // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
+          if [ -n "$TARGET_ACCOUNT" ]; then
+            printf '::add-mask::%s\n' "$TARGET_ACCOUNT"
+          fi
+          if [ -n "$TARGET_PIN_IDS" ]; then
+            printf '::add-mask::%s\n' "$TARGET_PIN_IDS"
+            IFS=',' read -ra _AQ_IDS <<< "$TARGET_PIN_IDS"
+            for _pid in "${_AQ_IDS[@]}"; do
+              _pid_trim="${_pid#"${_pid%%[![:space:]]*}"}"
+              _pid_trim="${_pid_trim%"${_pid_trim##*[![:space:]]}"}"
+              if [ -n "$_pid_trim" ]; then
+                printf '::add-mask::%s\n' "$_pid_trim"
+              fi
+            done
+          fi
+          export TARGET_ACCOUNT TARGET_PIN_IDS
+          node scripts/account-related-crawler.mjs
 
       - name: Notify VPS Server Cache Refresh
         if: success()

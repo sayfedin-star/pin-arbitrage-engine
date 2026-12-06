@@ -14,6 +14,7 @@ import {
   isStatementTimeoutError
 } from '../../src/db/client.mjs';
 import { crawlKeywordSERP } from '../../src/modules/keywords/service.mjs';
+import { fetchSerpSearchPages } from '../../src/modules/keywords/serp-crawler-fetch.mjs';
 import { DEFAULT_WORKSPACE_ID, resolveActivePinterestCookie } from '../../src/modules/workspaces/context.mjs';
 import { activeSerpCampaignFilterSql } from '../../src/lib/sql-guards.mjs';
 
@@ -31,8 +32,9 @@ export function classifyFatalSerpSqlError(err) {
   return /^(22|42|23)/.test(sqlState) || /jsonb_to_recordset|syntax error|column .* does not exist/i.test(String(err?.message || ''));
 }
 
-export async function stampPhase1ABarrierToken(sql, kid, token, leaseToken) {
+export async function stampPhase1ABarrierToken(sql, kid, token, leaseToken, workspaceId = null) {
   const barrierSql = sql?.noRetry || sql;
+  const cleanWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : null;
   await withDbRetry(async () => {
     await barrierSql`
       UPDATE tracked_keywords
@@ -46,7 +48,8 @@ export async function stampPhase1ABarrierToken(sql, kid, token, leaseToken) {
           crawl_lease_until = NULL,
           updated_at = NOW()
       WHERE keyword_id = ${kid}
-        AND crawl_lease_token = ${leaseToken}::uuid;
+        AND crawl_lease_token = ${leaseToken}::uuid
+        AND (${cleanWid}::int IS NULL OR workspace_id = ${cleanWid});
     `;
   }, { maxRetries: 2, baseDelayMs: 500, maxDelayMs: 2000 });
 }
@@ -139,22 +142,29 @@ async function syncKeywordTopNIntoCampaigns(targetSql, keywordId, { workspaceId 
       }
       const rows = await tx`
         WITH top_pins AS (
-          SELECT ksp.pin_id, ksp.rank_position
+          SELECT ksp.pin_id,
+            LEAST(COALESCE(ksp.rank_position, 9999), COALESCE(ksp.guest_rank_position, 9999)) AS best_rank
           FROM keyword_serp_positions ksp
           WHERE ksp.workspace_id = ${wid}
             AND ksp.keyword_id = ${kid}
             AND ksp.is_displaced = FALSE
-            AND ksp.rank_position IS NOT NULL
-            AND ksp.rank_position >= 1
+            AND (
+              (ksp.rank_position IS NOT NULL AND ksp.rank_position >= 1 AND ksp.rank_position <= ${topN})
+              OR (ksp.guest_rank_position IS NOT NULL AND ksp.guest_rank_position >= 1 AND ksp.guest_rank_position <= ${topN})
+            )
             AND ksp.pin_id IS NOT NULL
             AND ksp.pin_id <> ''
-          ORDER BY ksp.rank_position ASC, ksp.pin_id ASC
+            AND NOT EXISTS (
+              SELECT 1 FROM keyword_ignored_pins kip
+              WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+            )
+          ORDER BY best_rank ASC, ksp.pin_id ASC
           LIMIT ${topN}
         )
         INSERT INTO campaign_tracked_pins (folder_id, workspace_id, pin_id, source_type, source_ref, seed_query, is_active, added_at)
         SELECT ${fid}, ${wid}, tp.pin_id, 'search', ${sourceRef}, ${kwTerm}, TRUE, NOW()
         FROM top_pins tp
-        WHERE tp.rank_position <= ${topN}
+        WHERE tp.best_rank <= ${topN}
         ORDER BY tp.pin_id ASC
         ON CONFLICT (folder_id, pin_id, source_type) DO UPDATE SET
           is_active = TRUE,
@@ -184,9 +194,10 @@ async function syncKeywordTopNIntoCampaigns(targetSql, keywordId, { workspaceId 
               AND kfi.workspace_id = ${wid}
               AND kfi.is_active = TRUE
               AND ksp.is_displaced = FALSE
-              AND ksp.rank_position IS NOT NULL
-              AND ksp.rank_position >= 1
-              AND ksp.rank_position <= ${topN}
+              AND (
+                (ksp.rank_position IS NOT NULL AND ksp.rank_position >= 1 AND ksp.rank_position <= ${topN})
+                OR (ksp.guest_rank_position IS NOT NULL AND ksp.guest_rank_position >= 1 AND ksp.guest_rank_position <= ${topN})
+              )
           );
       `;
       return rows;
@@ -333,6 +344,26 @@ export async function runPhase1ASerpHarvestForKeyword(
   let lastDynamicMaxTopN = null;
   let lastResolvedSerpQuota = explicitMaxSerpPins;
 
+  // When multiple workspaces share a keyword, fetch Zero-Cookie Guest Page 1 once and share it in-memory
+  let sharedGuestFetchResult = null;
+  if (ownerWorkspaces.length > 1 && crawlFn === crawlKeywordSERP && typeof targetSql === 'function') {
+    try {
+      const [kwRow] = await targetSql`SELECT keyword FROM tracked_keywords WHERE id = ${keywordId} LIMIT 1;`;
+      if (kwRow?.keyword) {
+        sharedGuestFetchResult = await fetchSerpSearchPages({
+          query: encodeURIComponent(String(kwRow.keyword)),
+          rawCookie: '',
+          mode: 'guest',
+          targetCount: explicitMaxSerpPins || 25,
+          maxPages: 1,
+          skipTopEnrich: true
+        });
+      }
+    } catch (_) {
+      sharedGuestFetchResult = null;
+    }
+  }
+
   for (const wid of ownerWorkspaces) {
     const dynamicMaxTopN = explicitMaxSerpPins === null
       ? await resolveKeywordMaxSerpTopN(targetSql, keywordId, { min: 5, max: 100, workspaceId: wid })
@@ -349,11 +380,13 @@ export async function runPhase1ASerpHarvestForKeyword(
         })
       : { cookie: String(cookie).trim(), workspaceId: wid };
 
+    const canReuseSharedGuest = Boolean(sharedGuestFetchResult) && (resolvedSerpQuota === null || resolvedSerpQuota <= 25);
     const crawlRes = await crawlFn(targetSql, keywordId, {
       cookie: cookieResolution.cookie,
       workspaceId: wid,
       ...(fid !== null ? { folderId: fid } : {}),
       ...(resolvedSerpQuota !== null ? { max_serp_pins: resolvedSerpQuota } : {}),
+      ...(canReuseSharedGuest ? { sharedGuestFetchResult } : {}),
       skip_top_enrich: true,
       force: true,
       ...(leaseToken ? { lease_token: leaseToken } : {})

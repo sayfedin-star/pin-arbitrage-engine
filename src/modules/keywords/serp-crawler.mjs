@@ -1,21 +1,25 @@
 /**
- * Keyword SERP Crawler & Atomic Transaction Persistence Engine (`< 500 LOC`)
+ * Keyword Page-1 Dual-SERP Crawler & Atomic Transaction Orchestrator (`< 360 LOC`)
  *
- * Orchestrates `BaseSearchResource/get` pagination (`serp-crawler-fetch.mjs`),
- * Pidgets + PinHybrid enrichment (`serp-crawler-enrich.mjs`), atomic transaction persistence +
- * post-SERP Newborn Dual Capture + `keyword_expansions` (`serp_capsule`) + Creator auto-enrollment +
- * Smart Related Pins auto-trigger (`serp-crawler-post.mjs`).
+ * Orchestrates true Page-1 (`25` Auth + `25` Guest) Dual-SERP harvesting via `./serp-crawler-dual.mjs`,
+ * Pidgets + PinHybrid enrichment (`./serp-crawler-enrich.mjs`), atomic transaction persistence
+ * (`./serp-crawler-post.mjs`), and `tracked_keywords` taxonomy/volume sync (`./taxonomy-service.mjs`).
  */
 
 import { DEFAULT_WORKSPACE_ID, resolveActivePinterestCookie } from '../workspaces/context.mjs';
 import { autoDiscoverFolderCreatorsForKeyword } from './folders-crud.mjs';
 import { invalidateGlobalPulseCache } from '../../lib/cache-registry.mjs';
 import { safeWaitUntil } from '../../http/security-and-response.mjs';
-import { safeNormalizeMetadata, winsorize } from './analytics.mjs';
 import { getAppSettings, resolveEffectiveSerpQuota } from './settings.mjs';
-import { fetchSerpSearchPages, loadSerpBaselines } from './serp-crawler-fetch.mjs';
+import { loadSerpBaselines } from './serp-crawler-fetch.mjs';
 import { buildPreparedSerpPins, enrichSerpPinsWithPidgetsAndHybrid } from './serp-crawler-enrich.mjs';
-import { persistSerpTransaction, triggerSerpRelatedPinsAutoSeed } from './serp-crawler-post.mjs';
+import {
+  mergeSearchGuides,
+  executeDualSerpPasses,
+  buildDualSerpMetadataAndStatus
+} from './serp-crawler-dual.mjs';
+import { persistSerpTransaction } from './serp-crawler-post.mjs';
+import { ensureKeywordTaxonomySynced } from './taxonomy-service.mjs';
 
 const activeKeywordCrawls = new Map();
 
@@ -75,6 +79,7 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
     const [keywordRow] = await sql`
       SELECT
         tk.id, tk.keyword, tk.category,
+        tk.interest_id, tk.taxonomy_checked_at,
         COALESCE(
           (SELECT MAX(COALESCE(kfi.serp_top_n, kf.serp_top_n))
            FROM keyword_folder_items kfi
@@ -83,8 +88,24 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
           ws.default_serp_top_n,
           25
         )::int AS target_pin_count,
+        (SELECT kfi_n.folder_id
+         FROM keyword_folder_items kfi_n
+         JOIN keyword_folders kf_n ON kf_n.id = kfi_n.folder_id AND kf_n.workspace_id = kfi_n.workspace_id
+         WHERE kfi_n.keyword_id = tk.id
+           AND kfi_n.workspace_id = ${effectiveWorkspaceId}
+           AND kfi_n.is_active = TRUE
+           AND kf_n.newborn_crawl_enabled = TRUE
+           AND (${explicitFolderId}::int IS NULL OR kfi_n.folder_id = ${explicitFolderId}::int)
+         ORDER BY kfi_n.folder_id ASC
+         LIMIT 1) AS newborn_enabled_folder_id,
+        EXISTS (
+          SELECT 1
+          FROM keyword_folder_items kfi_any
+          WHERE kfi_any.keyword_id = tk.id AND kfi_any.workspace_id = ${effectiveWorkspaceId}
+        ) AS has_any_campaign_folder,
         COALESCE(wk.metadata, tk.metadata, '{}'::jsonb) AS metadata,
-        wk.top_pin_id, wk.top_pin_title, wk.top_pin_image, wk.last_crawled_at
+        wk.top_pin_id, wk.top_pin_title, wk.top_pin_image,
+        wk.last_crawled_at, wk.last_auth_crawled_at, wk.last_guest_crawled_at, wk.first_tracked_at
       FROM tracked_keywords tk
       LEFT JOIN workspace_keywords wk ON wk.workspace_id = ${effectiveWorkspaceId} AND wk.keyword_id = tk.id
       LEFT JOIN workspace_settings ws ON ws.workspace_id = ${effectiveWorkspaceId}
@@ -125,7 +146,6 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
     leaseAcquired = true;
 
     const query = encodeURIComponent(keywordRow.keyword);
-
     const appSettings = await getAppSettings(sql, { workspaceId: effectiveWorkspaceId, env: options.env || null });
 
     const enableSerpHarvest = options.enable_serp_harvest ?? appSettings.enable_serp_harvest ?? true;
@@ -139,10 +159,11 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
       folderMaxPins: options.folder_serp_top_n ?? null,
       appSettings
     });
-    const configuredPages = Math.max(1, Math.min(40, Number(
-      options.crawl_pages || options.max_pages || Math.ceil(targetCount / 25) || 2
-    )));
-    const maxPages = Math.min(40, Math.max(configuredPages, Math.ceil(targetCount / 12)));
+    const requiredPages = targetCount <= 25 ? 1 : Math.min(40, Math.ceil(targetCount / 25));
+    const explicitPages = Number(options.crawl_pages || options.max_pages || 0);
+    const maxPages = targetCount <= 25
+      ? 1
+      : Math.min(40, Math.max(requiredPages, Number.isFinite(explicitPages) && explicitPages > 0 ? Math.floor(explicitPages) : requiredPages));
     const excludePromoted = options.exclude_promoted ?? appSettings.exclude_promoted ?? true;
     const excludeBoardsAndSuggestions = options.exclude_boards_and_suggestions ?? appSettings.exclude_boards_and_suggestions ?? true;
     const excludeIgnoredPins = options.exclude_ignored_pins ?? appSettings.exclude_ignored_pins ?? true;
@@ -151,171 +172,209 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
     if (explicitCookie !== undefined && explicitCookie !== null) {
       rawCookie = String(explicitCookie).trim();
     } else {
-      const resolvedCookie = await resolveActivePinterestCookie(sql, {
-        workspaceId: effectiveWorkspaceId,
-        env: options.env || null
-      });
+      const resolvedCookie = await resolveActivePinterestCookie(sql, { workspaceId: effectiveWorkspaceId, env: options.env || null });
       rawCookie = resolvedCookie?.rawCookie || '';
     }
 
     const ignoredPinRows = await sql`
-      SELECT pin_id
-      FROM keyword_ignored_pins
-      WHERE workspace_id = ${effectiveWorkspaceId}
-        AND keyword_id = ${kid};
+      SELECT pin_id FROM keyword_ignored_pins WHERE workspace_id = ${effectiveWorkspaceId} AND keyword_id = ${kid};
     `;
-    const ignoredPinSet = new Set(ignoredPinRows.map((r) => String(r.pin_id)));
+    const ignoredPinSet = new Set((ignoredPinRows || []).map((r) => String(r.pin_id)));
 
     const renewLeaseHeartbeat = async () => {
       const extSeconds = callerLeaseToken ? 900 : 90;
-      try {
-        await sql`
-          UPDATE workspace_keywords
-          SET crawl_lease_until = NOW() + (${extSeconds} * INTERVAL '1 second'),
-              updated_at = NOW()
-          WHERE workspace_id = ${effectiveWorkspaceId}
-            AND keyword_id = ${kid}
-            AND crawl_lease_token = ${effectiveToken}::uuid;
-        `;
-      } catch (hbErr) {
-        console.warn(`[crawlKeywordSERP] Lease heartbeat warning for keyword ${kid}:`, hbErr?.message);
-      }
+      await sql`
+        UPDATE workspace_keywords
+        SET crawl_lease_until = NOW() + (${extSeconds} * INTERVAL '1 second'), updated_at = NOW()
+        WHERE workspace_id = ${effectiveWorkspaceId} AND keyword_id = ${kid} AND crawl_lease_token = ${effectiveToken}::uuid;
+      `.catch(() => {});
     };
 
-    const { rawResults, preparedGuides, seenPagingIds, paginationAbortedByHttp } = await fetchSerpSearchPages({
-      query, rawCookie, targetCount, maxPages, excludePromoted, excludeBoardsAndSuggestions,
-      excludeIgnoredPins, ignoredPinSet, skipTopEnrich: Boolean(options.skip_top_enrich),
+    const runGuestPass = options.skip_guest_pass !== true;
+    const {
+      authFetchRes, authPassAttempted, authPassSucceeded,
+      guestFetchRes, guestPassSucceeded, guestE1Count, guestResolution
+    } = await executeDualSerpPasses(sql, {
+      workspaceId: effectiveWorkspaceId,
+      keywordId: kid,
+      keywordText: keywordRow.keyword,
+      query,
+      rawCookie,
+      targetCount,
+      maxPages,
+      excludePromoted,
+      excludeBoardsAndSuggestions,
+      excludeIgnoredPins,
+      ignoredPinSet,
+      skipTopEnrich: Boolean(options.skip_top_enrich),
+      skipGuestPass: !runGuestPass,
+      sharedGuestFetchResult: options.sharedGuestFetchResult || null,
       onHeartbeat: renewLeaseHeartbeat
     });
 
-    const todayIsoDate = new Date().toISOString().slice(0, 10);
-    const {
-      immediateSnapshots, immediateMap, baselineMap, baselineSnapshotDate,
-      existingDisplacedMap, globalSavesMap, globalRepinsMap, masterCacheMap
-    } = await loadSerpBaselines(sql, { kid, workspaceId: effectiveWorkspaceId, seenPagingIds, todayIsoDate });
+    const allDiscoveredNumericIds = new Set([
+      ...(authFetchRes?.seenPagingIds ? Array.from(authFetchRes.seenPagingIds) : []),
+      ...guestResolution.resolvedGuestPins.map((p) => p.pin_id)
+    ]);
 
-    const { preparedPins, seenPinIds, topPin, crawledCount, climbedCount, droppedCount, stableCount, newEntryCount } = buildPreparedSerpPins({
-      rawResults, keywordText: keywordRow.keyword, targetCount, excludeBoardsAndSuggestions, excludePromoted,
-      excludeIgnoredPins, ignoredPinSet, existingDisplacedMap, immediateMap, baselineMap, baselineSnapshotDate,
-      globalSavesMap, globalRepinsMap
+    const todayIsoDate = new Date().toISOString().slice(0, 10);
+    const workspaceAnchorDate = keywordRow.first_tracked_at
+      ? new Date(keywordRow.first_tracked_at).toISOString().slice(0, 10)
+      : todayIsoDate;
+
+    const {
+      immediateSnapshots, guestImmediateSnapshots, immediateMap, baselineMap, baselineSnapshotDate,
+      existingDisplacedMap, globalSavesMap, globalRepinsMap, masterCacheMap
+    } = await loadSerpBaselines(sql, {
+      kid, workspaceId: effectiveWorkspaceId, seenPagingIds: allDiscoveredNumericIds, todayIsoDate, workspaceAnchorDate
     });
 
+    const authBuilt = authPassSucceeded
+      ? buildPreparedSerpPins({
+          rawResults: authFetchRes.rawResults, keywordText: keywordRow.keyword, targetCount,
+          excludeBoardsAndSuggestions, excludePromoted, excludeIgnoredPins, ignoredPinSet,
+          existingDisplacedMap, immediateMap, baselineMap, baselineSnapshotDate, globalSavesMap, globalRepinsMap
+        })
+      : { preparedPins: [], seenPinIds: new Set(), topPin: null, crawledCount: 0, climbedCount: 0, droppedCount: 0, stableCount: 0, newEntryCount: 0 };
+
+    const { preparedPins, seenPinIds, crawledCount, climbedCount, droppedCount, stableCount, newEntryCount } = authBuilt;
+    let { topPin } = authBuilt;
+
+    const guestOnlyNumericRawItems = guestResolution.resolvedGuestPins
+      .filter((gp) => !seenPinIds.has(gp.pin_id) && gp.numeric_pin_id && gp.raw_item)
+      .map((gp) => (
+        gp.raw_item?.id && /^\d{10,30}$/.test(String(gp.raw_item.id))
+          ? gp.raw_item
+          : { ...gp.raw_item, id: String(gp.numeric_pin_id) }
+      ));
+    const guestBuilt = guestOnlyNumericRawItems.length > 0
+      ? buildPreparedSerpPins({
+          rawResults: guestOnlyNumericRawItems, keywordText: keywordRow.keyword,
+          targetCount: Math.max(targetCount, guestOnlyNumericRawItems.length),
+          excludeBoardsAndSuggestions, excludePromoted, excludeIgnoredPins, ignoredPinSet,
+          existingDisplacedMap, immediateMap, baselineMap, baselineSnapshotDate, globalSavesMap, globalRepinsMap
+        })
+      : { preparedPins: [], topPin: null };
+    const guestIngestPins = guestBuilt.preparedPins.map((p) => ({
+      ...p,
+      rank_position: null,
+      guest_rank_position: guestResolution.resolvedGuestPins.find((g) => g.pin_id === p.pin_id)?.guest_rank_position ?? null
+    }));
+
+    if (!topPin) {
+      const firstGuest = guestBuilt.topPin || guestResolution.resolvedGuestPins.find((g) => g.image_url);
+      if (firstGuest) {
+        topPin = { pinId: firstGuest.pinId || firstGuest.pin_id, title: firstGuest.title || '', imageUrl: firstGuest.imageUrl || firstGuest.image_url };
+      }
+    }
+
+    const totalGuestObserved = guestResolution.resolvedGuestPins.length + guestResolution.unresolvedGuestPins.length;
+    const totalPromotedObserved = (authFetchRes?.promotedPins?.length || 0) + (guestFetchRes?.promotedPins?.length || 0);
+
+    if (crawledCount === 0 && totalGuestObserved === 0) {
+      const softBlockReason = (authFetchRes?.e1TokenCount || 0) + guestE1Count > 0
+        ? 'guest_e1_unresolved_without_signatures'
+        : (immediateSnapshots.length > 0 || guestImmediateSnapshots.length > 0 ? 'suspected_soft_block' : 'zero_organic_results');
+
+      await sql`
+        UPDATE workspace_keywords
+        SET last_crawl_status = 'soft_blocked',
+            crawl_lease_token = CASE WHEN ${skipLeaseRelease} THEN crawl_lease_token ELSE NULL END,
+            crawl_lease_until = CASE WHEN ${skipLeaseRelease} THEN crawl_lease_until ELSE NULL END,
+            updated_at = NOW()
+        WHERE workspace_id = ${effectiveWorkspaceId} AND keyword_id = ${kid} AND crawl_lease_token = ${effectiveToken}::uuid;
+      `.catch(() => {});
+      leaseCommittedInTx = true;
+
+      return {
+        success: false, incomplete: true, soft_blocked: true, reason: softBlockReason,
+        keyword: keywordRow.keyword, crawled_pins: 0, guest_pins_count: 0, unresolved_guest_count: 0,
+        e1_token_count: (authFetchRes?.e1TokenCount || 0) + guestE1Count, promoted_count: totalPromotedObserved
+      };
+    }
+
     await enrichSerpPinsWithPidgetsAndHybrid({
-      preparedPins, baselineMap, baselineSnapshotDate, masterCacheMap, skipTopEnrich: Boolean(options.skip_top_enrich)
+      preparedPins: [...preparedPins, ...guestIngestPins],
+      baselineMap, baselineSnapshotDate, masterCacheMap, skipTopEnrich: Boolean(options.skip_top_enrich)
     });
 
     const priorActiveCount = immediateSnapshots.length;
     const effectiveTarget = targetCount || Number(keywordRow.target_pin_count) || Number(appSettings?.default_serp_top_n || 25);
     const expectedCount = priorActiveCount > 0 ? Math.min(effectiveTarget, priorActiveCount) : effectiveTarget;
     const minRequiredForEviction = Math.min(Math.max(5, Math.floor(expectedCount * 0.70)), Math.max(5, expectedCount));
-    const isSuspectedIncompleteCrawl = preparedPins.length < minRequiredForEviction || paginationAbortedByHttp;
-    const droppedOutList = [];
+    const isSuspectedIncompleteCrawl = authPassSucceeded
+      ? (preparedPins.length < minRequiredForEviction || Boolean(authFetchRes?.paginationAbortedByHttp))
+      : false;
 
-    if (!isSuspectedIncompleteCrawl) {
+    const expectedGuestCount = guestImmediateSnapshots.length > 0 ? Math.min(effectiveTarget, guestImmediateSnapshots.length) : effectiveTarget;
+    const guestMinRequiredForEviction = Math.min(Math.max(5, Math.floor(expectedGuestCount * 0.70)), Math.max(5, expectedGuestCount));
+    const guestIncomplete = guestPassSucceeded
+      ? (totalGuestObserved < guestMinRequiredForEviction || Boolean(guestFetchRes?.paginationAbortedByHttp))
+      : true;
+
+    const droppedOutList = [];
+    if (authPassSucceeded && !isSuspectedIncompleteCrawl) {
       for (const s of immediateSnapshots) {
         const pid = String(s.pin_id);
-        if (!seenPinIds.has(pid) && !ignoredPinSet.has(pid)) {
-          droppedOutList.push({ pin_id: pid, rank_position: Number(s.rank_position || 1) });
-        }
+        if (!seenPinIds.has(pid) && !ignoredPinSet.has(pid)) droppedOutList.push({ pin_id: pid, rank_position: Number(s.rank_position || 1) });
       }
     }
 
     preparedPins.sort((a, b) => a.pin_id.localeCompare(b.pin_id));
-
-    const parseOptNum = (v) => (v !== null && v !== undefined && String(v).trim() !== '' && Number.isFinite(Number(v)) ? Number(v) : null);
-    if (crawledCount === 0) {
-      return {
-        success: false, incomplete: true,
-        reason: priorActiveCount > 0 ? 'suspected_soft_block' : 'zero_organic_results',
-        keyword: keywordRow.keyword, crawled_pins: 0,
-        avg_velocity: null
-      };
-    }
-
-    const validVelocities = preparedPins
-      .map((p) => parseOptNum(p?.daily_save_velocity))
-      .filter((v) => v !== null && v >= 0);
-    const robustVelocities = winsorize(validVelocities, 0.95);
-    const avgVelocity = robustVelocities.length > 0 ? Number((robustVelocities.reduce((a, b) => a + b, 0) / robustVelocities.length).toFixed(2)) : null;
-
-    const baseMetadata = safeNormalizeMetadata(keywordRow.metadata);
-    const prevHistory = Array.isArray(baseMetadata.velocity_history) ? [...baseMetadata.velocity_history] : [];
-    const filteredHistory = prevHistory.filter((h) => h && h.date !== todayIsoDate);
-    if (!isSuspectedIncompleteCrawl) {
-      filteredHistory.push({ date: todayIsoDate, velocity: avgVelocity });
-      if (filteredHistory.length > 14) filteredHistory.shift();
-    }
-
-    const updatedMetadata = {
-      ...baseMetadata,
-      velocity_history: filteredHistory,
-      last_crawled_pins_count: isSuspectedIncompleteCrawl ? (baseMetadata.last_crawled_pins_count || crawledCount) : crawledCount,
-      last_crawl_summary: {
-        total: crawledCount,
-        climbed: isSuspectedIncompleteCrawl ? (baseMetadata.last_crawl_summary?.climbed || 0) : climbedCount,
-        dropped: isSuspectedIncompleteCrawl ? (baseMetadata.last_crawl_summary?.dropped || 0) : droppedCount,
-        stable: isSuspectedIncompleteCrawl ? (baseMetadata.last_crawl_summary?.stable || 0) : stableCount,
-        new_entries: isSuspectedIncompleteCrawl ? (baseMetadata.last_crawl_summary?.new_entries || 0) : newEntryCount,
-        dropped_out: isSuspectedIncompleteCrawl ? (baseMetadata.last_crawl_summary?.dropped_out || 0) : droppedOutList.length
-      }
-    };
-    delete updatedMetadata.crawl_lock;
-    delete updatedMetadata.last_dropped_pins;
-    delete updatedMetadata.popular_pins;
+    const mergedGuides = mergeSearchGuides(authFetchRes?.preparedGuides || [], guestFetchRes?.preparedGuides || []);
+    const { updatedMetadata, lastCrawledAtVal, lastAuthCrawledAtVal, lastGuestCrawledAtVal, crawlStatus } = buildDualSerpMetadataAndStatus({
+      keywordRow, authPassAttempted, authPassSucceeded, guestPassSucceeded, runGuestPass, authFetchRes,
+      crawledCount, guestResolution, totalGuestObserved, totalPromotedObserved,
+      isSuspectedIncompleteCrawl, guestIncomplete, climbedCount, droppedCount, stableCount, newEntryCount, droppedOutList
+    });
 
     const hubSerpPayload = preparedPins.map((p) => ({
-      pin_id: p.pin_id,
-      rank_position: p.rank_position,
-      prev_rank_position: p.metadata?.prev_rank ?? p.rank_position,
-      crawled_at: p.crawled_at || null
+      pin_id: p.pin_id, rank_position: p.rank_position, prev_rank_position: p.metadata?.prev_rank ?? p.rank_position, crawled_at: p.crawled_at || null
     }));
 
-    const lastCrawledAtVal = isSuspectedIncompleteCrawl
-      ? (keywordRow.last_crawled_at ? new Date(keywordRow.last_crawled_at).toISOString() : null)
-      : new Date().toISOString();
+    const hasCampaignFolders = Boolean(keywordRow.has_any_campaign_folder);
+    const newbornFolderId = keywordRow.newborn_enabled_folder_id != null ? Number(keywordRow.newborn_enabled_folder_id) : explicitFolderId;
+    const newbornCaptureEnabled = options.enable_newborn_capture !== undefined
+      ? Boolean(options.enable_newborn_capture)
+      : (hasCampaignFolders ? keywordRow.newborn_enabled_folder_id != null : true);
 
-    const { newbornStagedCount, autoEnrolledCreatorPinsCount } = await persistSerpTransaction(sql, {
+    const { newbornStagedCount, autoEnrolledCreatorPinsCount, promotedPersistedCount } = await persistSerpTransaction(sql, {
       kid, effectiveWorkspaceId, folderId: explicitFolderId, keywordRow, preparedPins, droppedOutList,
-      preparedGuides, capsuleMode: options.capsule_mode || 'smart_compound', hubSerpPayload, immediateMap,
-      globalSavesMap, isSuspectedIncompleteCrawl, minRequiredForEviction, expectedCount, priorActiveCount,
-      topPin, lastCrawledAtVal, skipLeaseRelease, effectiveToken, updatedMetadata,
-      skipTopEnrich: Boolean(options.skip_top_enrich), appSettings
+      preparedGuides: mergedGuides, capsuleMode: options.capsule_mode || 'smart_compound', hubSerpPayload,
+      immediateMap, globalSavesMap, isSuspectedIncompleteCrawl, minRequiredForEviction, expectedCount, priorActiveCount,
+      authPassRan: authPassSucceeded, guestPassRan: guestPassSucceeded, guestIncomplete, guestMinRequiredForEviction,
+      resolvedGuestPins: guestResolution.resolvedGuestPins, unresolvedGuestPins: guestResolution.unresolvedGuestPins,
+      guestIngestPins, authPromoted: authFetchRes?.promotedPins || [], guestPromoted: guestFetchRes?.promotedPins || [],
+      signatureToPinId: guestResolution.signatureToPinId, newbornCaptureEnabled, newbornFolderId, topPin,
+      lastCrawledAtVal, lastAuthCrawledAtVal, lastGuestCrawledAtVal, crawlStatus, skipLeaseRelease, effectiveToken,
+      updatedMetadata, skipTopEnrich: Boolean(options.skip_top_enrich), appSettings
     });
     leaseCommittedInTx = true;
 
-    const relatedSeedRes = !isSuspectedIncompleteCrawl
-      ? await triggerSerpRelatedPinsAutoSeed(sql, {
-          workspaceId: effectiveWorkspaceId,
-          folderId: explicitFolderId,
-          pins: preparedPins,
-          workspaceRules: appSettings.pin_graph_rules || {},
-          folderRules: options.folder_pin_graph_rules || {},
-          overrideRules: options.pin_graph_rules || {},
-          enableRelatedPins: Boolean(options.enable_related_pins)
-        })
-      : { triggered: false, seeded_count: 0, reused_seeds_count: 0, related_pins_status: null };
-
-    safeWaitUntil(
-      options?.ctx || null,
-      () => autoDiscoverFolderCreatorsForKeyword(sql, kid, { workspaceId: effectiveWorkspaceId }),
-      `autoDiscoverFolderCreators:${effectiveWorkspaceId}:${kid}`
-    );
+    safeWaitUntil(options?.ctx || null, () => autoDiscoverFolderCreatorsForKeyword(sql, kid, { workspaceId: effectiveWorkspaceId }), `autoDiscoverFolderCreators:${effectiveWorkspaceId}:${kid}`);
+    safeWaitUntil(options?.ctx || null, () => ensureKeywordTaxonomySynced(sql, { keywordId: kid, keyword: keywordRow.keyword, interestId: keywordRow.interest_id, taxonomyCheckedAt: keywordRow.taxonomy_checked_at, env: options.env || null }), `syncKeywordTaxonomy:${kid}`);
     invalidateGlobalPulseCache(effectiveWorkspaceId, explicitFolderId).catch(() => {});
 
     return {
       success: true,
-      ...(isSuspectedIncompleteCrawl ? { incomplete: true } : {}),
+      ...(crawlStatus === 'partial' ? { incomplete: true } : {}),
+      mode: authPassSucceeded && guestPassSucceeded ? 'dual' : (authPassSucceeded ? 'auth_only' : 'guest_only'),
+      auth_expired: Boolean(authFetchRes?.authExpired),
       keyword: keywordRow.keyword,
       crawled_pins: crawledCount,
+      guest_pins_count: guestResolution.resolvedGuestPins.length,
+      unresolved_guest_count: guestResolution.unresolvedGuestPins.length,
+      promoted_count: promotedPersistedCount,
       top_pin: topPin,
-      avg_velocity: avgVelocity,
-      guides_count: preparedGuides.length,
+      guides_count: mergedGuides.length,
       newborn_staged_count: newbornStagedCount,
       auto_enrolled_creator_pins_count: autoEnrolledCreatorPinsCount,
-      related_pins_seeded_count: relatedSeedRes.seeded_count || 0,
-      related_pins_reused_count: relatedSeedRes.reused_seeds_count || 0,
-      related_pins_status: relatedSeedRes.related_pins_status,
-      summary: { total: crawledCount, climbed: climbedCount, dropped: droppedCount, stable: stableCount, new_entries: newEntryCount, dropped_out: droppedOutList.length }
+      guest_resolution: guestResolution.stats,
+      summary: {
+        total: crawledCount, auth_count: crawledCount, guest_resolved: guestResolution.resolvedGuestPins.length,
+        guest_unresolved: guestResolution.unresolvedGuestPins.length, promoted: promotedPersistedCount,
+        climbed: climbedCount, dropped: droppedCount, stable: stableCount, new_entries: newEntryCount, dropped_out: droppedOutList.length
+      }
     };
   } finally {
     if (activeKeywordCrawls.get(crawlLockKey) === localCrawlLockToken) activeKeywordCrawls.delete(crawlLockKey);
@@ -323,12 +382,8 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
       await sql`
         UPDATE workspace_keywords
         SET crawl_lease_token = NULL, crawl_lease_until = NULL, updated_at = NOW()
-        WHERE workspace_id = ${effectiveWorkspaceId}
-          AND keyword_id = ${kid}
-          AND crawl_lease_token = ${effectiveToken}::uuid;
-      `.catch((releaseErr) => {
-        console.warn(`[crawlKeywordSERP] Lease cleanup warning for keyword ${kid}:`, releaseErr?.message || releaseErr);
-      });
+        WHERE workspace_id = ${effectiveWorkspaceId} AND keyword_id = ${kid} AND crawl_lease_token = ${effectiveToken}::uuid;
+      `.catch(() => {});
     }
   }
 }

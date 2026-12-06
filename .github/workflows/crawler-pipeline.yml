@@ -2,7 +2,7 @@ name: Creator Sync
 
 on:
   schedule:
-    # Runs daily at 02:30 UTC (clear of 01:00 keyword pipeline & 04:15 related-pins) for 24h delta tracking & single nightly rollup
+    # Runs daily at 02:30 UTC (clear of 01:00 keyword pipeline) for 24h delta tracking & single nightly rollup
     - cron: '30 2 * * *'
   workflow_dispatch:
     inputs:
@@ -72,19 +72,19 @@ jobs:
       task_count: ${{ steps.dispatcher.outputs.task_count }}
     steps:
       - name: 1. Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           fetch-depth: 1
 
       - name: 2. Setup Node.js 22 runtime
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: 'npm'
 
       - name: 2b. Restore cached node_modules
         id: nm-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: node_modules
           key: ${{ runner.os }}-node22-nm-${{ hashFiles('package-lock.json', 'scripts/patch-postgres.mjs') }}
@@ -114,13 +114,29 @@ jobs:
           COOKIE_ENCRYPTION_KEY_PREV: ${{ secrets.COOKIE_ENCRYPTION_KEY_PREV }}
           DYNAMIC_SHARD_SIZING: 'true'
           WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
-          TARGET_ACCOUNT: ${{ inputs.target_account }}
           FOLDER_ID: ${{ inputs.folder_id || '' }}
           CRAWL_MODE: ${{ inputs.crawl_mode || 'refresh' }}
           MAX_PAGES: ${{ inputs.max_pages || '' }}
           PERSONAL_BOARDS_ONLY: ${{ (github.event_name == 'workflow_dispatch' && inputs.personal_boards_only == false) && 'false' || 'true' }}
-          TARGET_BOARDS: ${{ inputs.target_boards }}
-        run: node scripts/creator-fleet.mjs --stage=dispatch
+        run: |
+          TARGET_ACCOUNT="$(jq -r '.inputs.target_account // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
+          TARGET_BOARDS="$(jq -r '.inputs.target_boards // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
+          if [ -n "$TARGET_ACCOUNT" ]; then
+            printf '::add-mask::%s\n' "$TARGET_ACCOUNT"
+          fi
+          if [ -n "$TARGET_BOARDS" ]; then
+            printf '::add-mask::%s\n' "$TARGET_BOARDS"
+            IFS=',' read -ra _TB_PARTS <<< "$TARGET_BOARDS"
+            for _tb in "${_TB_PARTS[@]}"; do
+              _tb_trim="${_tb#"${_tb%%[![:space:]]*}"}"
+              _tb_trim="${_tb_trim%"${_tb_trim##*[![:space:]]}"}"
+              if [ -n "$_tb_trim" ]; then
+                printf '::add-mask::%s\n' "$_tb_trim"
+              fi
+            done
+          fi
+          export TARGET_ACCOUNT TARGET_BOARDS
+          node scripts/creator-fleet.mjs --stage=dispatch
 
   # ============================================================================
   # STAGE 1: Concurrent Distributed Fleet Matrix (1..20 Dynamic Workers)
@@ -139,19 +155,19 @@ jobs:
 
     steps:
       - name: 1. Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           fetch-depth: 1
 
       - name: 2. Setup Node.js 22 runtime
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: 'npm'
 
       - name: 2b. Restore cached node_modules
         id: nm-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: node_modules
           key: ${{ runner.os }}-node22-nm-${{ hashFiles('package-lock.json', 'scripts/patch-postgres.mjs') }}
@@ -189,7 +205,6 @@ jobs:
           WORKSPACE_ID: ${{ matrix.workspace_id || inputs.workspace_id || 'all' }}
           FOLDER_ID: ${{ matrix.folder_id || inputs.folder_id || '' }}
           MODE: ${{ matrix.mode }}
-          TARGET_ACCOUNT: ${{ matrix.target_account || '' }}
           ACCOUNT_ID: ${{ matrix.account_id }}
           ACCOUNT_IDS: ${{ matrix.account_ids || '' }}
           ALL_ACCOUNT_IDS: ${{ matrix.all_account_ids || '' }}
@@ -198,8 +213,25 @@ jobs:
           CRAWL_MODE: ${{ matrix.crawl_mode || 'refresh' }}
           MAX_PAGES: ${{ matrix.max_pages }}
           PERSONAL_BOARDS_ONLY: ${{ matrix.personal_boards_only }}
-          TARGET_BOARDS: ${{ matrix.target_boards || inputs.target_boards || '' }}
-        run: node scripts/creator-velocity-crawler.mjs
+        run: |
+          TARGET_ACCOUNT="$(jq -r '.inputs.target_account // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
+          TARGET_BOARDS="$(jq -r '.inputs.target_boards // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
+          if [ -n "$TARGET_ACCOUNT" ]; then
+            printf '::add-mask::%s\n' "$TARGET_ACCOUNT"
+          fi
+          if [ -n "$TARGET_BOARDS" ]; then
+            printf '::add-mask::%s\n' "$TARGET_BOARDS"
+            IFS=',' read -ra _TB_PARTS <<< "$TARGET_BOARDS"
+            for _tb in "${_TB_PARTS[@]}"; do
+              _tb_trim="${_tb#"${_tb%%[![:space:]]*}"}"
+              _tb_trim="${_tb_trim%"${_tb_trim##*[![:space:]]}"}"
+              if [ -n "$_tb_trim" ]; then
+                printf '::add-mask::%s\n' "$_tb_trim"
+              fi
+            done
+          fi
+          export TARGET_ACCOUNT TARGET_BOARDS
+          node scripts/creator-velocity-crawler.mjs
 
   # ============================================================================
   # STAGE 2: Fleet Velocity & Report Consolidation Engine (~10s)
@@ -212,19 +244,19 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: 1. Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           fetch-depth: 1
 
       - name: 2. Setup Node.js 22 runtime
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: 'npm'
 
       - name: 2b. Restore cached node_modules
         id: nm-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: node_modules
           key: ${{ runner.os }}-node22-nm-${{ hashFiles('package-lock.json', 'scripts/patch-postgres.mjs') }}
@@ -254,9 +286,14 @@ jobs:
           COOKIE_ENCRYPTION_KEY_PREV: ${{ secrets.COOKIE_ENCRYPTION_KEY_PREV }}
           WORKSPACE_ID: ${{ inputs.workspace_id || 'all' }}
           MODE: ${{ needs.dispatch.outputs.mode }}
-          TARGET_ACCOUNT: ${{ inputs.target_account }}
           STAGE1_RESULT: ${{ needs.crawl-fleet.result }}
-        run: node scripts/creator-fleet.mjs --stage=consolidate
+        run: |
+          TARGET_ACCOUNT="$(jq -r '.inputs.target_account // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
+          if [ -n "$TARGET_ACCOUNT" ]; then
+            printf '::add-mask::%s\n' "$TARGET_ACCOUNT"
+          fi
+          export TARGET_ACCOUNT
+          node scripts/creator-fleet.mjs --stage=consolidate
 
       - name: 5. Recompute Domain Intelligence Rollup
         env:

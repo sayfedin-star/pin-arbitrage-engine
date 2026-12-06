@@ -141,6 +141,7 @@ export async function promoteNewbornCandidates(sql, options = {}) {
     JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
     WHERE wnp.workspace_id = ${resolvedWorkspaceId}
       AND wnp.pin_id = ANY(${cleanPinIds}::text[])
+      AND wnp.stage <> 'discarded'
     ORDER BY wnp.pin_id ASC;
   `;
 

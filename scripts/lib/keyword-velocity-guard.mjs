@@ -64,12 +64,24 @@ export function hasCompleteStructuralDna(pin, currentUtcTimestamp = Date.now()) 
   );
 }
 
+function isNewbornFastLanePin(pin) {
+  if (!pin || pin.is_newborn_inbox_pin !== true) return false;
+  const hasActiveSerpSlot = (
+    pin.is_displaced !== true && (
+      (pin.rank_position != null && Number(pin.rank_position) >= 1) ||
+      (pin.guest_rank_position != null && Number(pin.guest_rank_position) >= 1)
+    )
+  );
+  return !hasActiveSerpSlot;
+}
+
 /**
  * Two-Lane Hydration Guard:
  * - Timestamp SSOT is strictly `last_scraped_at` (NEVER `keyword_serp_positions.crawled_at`).
- * - Lane 1 (`pidgets`): Structurally complete pins refresh live saves/repins via 50x Pidgets
- *   whenever older than the 10-minute dedup window (or immediately on `--force` / `workflow_dispatch`).
- * - Lane 2 (`deep`): Missing structural DNA, unhydrated stubs, or `--force-deep` route to `fetchPinHybrid`.
+ * - Lane 1 (`pidgets`): Structurally complete pins AND non-SERP `workspace_newborn_pins` (100% Daily
+ *   Newborn Velocity Fast Lane: zero-cookie 50x Pidgets without heavy `fetchPinHybrid` scrapes!)
+ *   refresh live saves/repins whenever older than the 10-minute dedup window (or on `--force`).
+ * - Lane 2 (`deep`): Active SERP pins missing structural DNA, unhydrated stubs, or `--force-deep`.
  */
 export function evaluateHydrationGuard(pin, currentUtcTimestamp = Date.now(), options = {}) {
   const lastScrapedTs = pin?.last_scraped_at || pin?.metadata?.last_scraped_at || null;
@@ -80,10 +92,42 @@ export function evaluateHydrationGuard(pin, currentUtcTimestamp = Date.now(), op
   const dedupWindowMs = Number.isFinite(Number(options.dedupWindowMs))
     ? Math.max(0, Number(options.dedupWindowMs))
     : PIDGETS_DEDUP_WINDOW_MS;
+  const newbornFastLane = isNewbornFastLanePin(pin);
 
   if (isForceDeep) {
     return { shouldFetch: true, lane: 'deep', shouldFetchDeep: true, reason: 'force_deep_refresh', reuseTelemetry: null };
   }
+
+  // Dedicated 50-pin zero-cookie Pidgets fast lane for all non-SERP Newborn pins (skips heavy hybrid scrapes)
+  if (newbornFastLane) {
+    const lastScrapedMs = lastScrapedTs ? new Date(lastScrapedTs).getTime() : NaN;
+    const elapsedMs = Number.isFinite(lastScrapedMs) ? (currentUtcTimestamp - lastScrapedMs) : Infinity;
+    if (!isForce && Number.isFinite(lastScrapedMs) && elapsedMs >= 0 && elapsedMs < dedupWindowMs) {
+      return {
+        shouldFetch: false,
+        lane: 'cache',
+        shouldFetchDeep: false,
+        pidgetsOnlyFastLane: true,
+        reason: 'newborn_pidgets_dedup_window_10m',
+        reuseTelemetry: {
+          save_count: pin.save_count != null ? Number(pin.save_count) : null,
+          repin_count: pin.repin_count != null ? Number(pin.repin_count) : null,
+          comment_count: pin.comment_count != null ? Number(pin.comment_count) : null,
+          share_count: pin.share_count != null ? Number(pin.share_count) : null,
+          daily_save_velocity: null
+        }
+      };
+    }
+    return {
+      shouldFetch: true,
+      lane: 'pidgets',
+      shouldFetchDeep: false,
+      pidgetsOnlyFastLane: true,
+      reason: isForce ? 'force_newborn_pidgets_fast_lane' : 'newborn_pidgets_fast_lane',
+      reuseTelemetry: null
+    };
+  }
+
   if (currentMethod === 'unhydrated_stub' || pin?.is_hydrated === false) {
     return { shouldFetch: true, lane: 'deep', shouldFetchDeep: true, reason: 'unhydrated_stub', reuseTelemetry: null };
   }
@@ -126,7 +170,8 @@ export function evaluateHydrationGuard(pin, currentUtcTimestamp = Date.now(), op
 }
 
 /**
- * Strict 5-point Stage-1 acceptance contract for zero-cookie Pidgets 50x fast telemetry.
+ * Strict Stage-1 acceptance contract for zero-cookie Pidgets 50x fast telemetry.
+ * Non-SERP Newborn pins accept valid Pidgets counters without requiring deep `visual_annotations`.
  */
 export function canSatisfyPinFromPidgets(pin, pidgetsPin, currentUtcTimestamp = Date.now()) {
   const pid = String(pin?.pin_id || '').trim();
@@ -143,6 +188,7 @@ export function canSatisfyPinFromPidgets(pin, pidgetsPin, currentUtcTimestamp = 
   if (pidgetsSaves === 0 && (prevSaves ?? 0) > 0) return false;
   if (prevSaves != null && prevSaves > 0 && pidgetsSaves < prevSaves * 0.8) return false;
 
+  if (isNewbornFastLanePin(pin)) return true;
   return hasCompleteStructuralDna(pin, currentUtcTimestamp);
 }
 
@@ -206,8 +252,11 @@ export function buildCachedCarryoverRecord(pin, kw, reuseTelemetry) {
     delta_saves_24h: null,
     delta_repins_24h: null,
     rank_position: pin.rank_position,
-    catalog_rank: pin.catalog_rank || pin.rank_position,
+    guest_rank_position: pin.guest_rank_position ?? null,
+    catalog_rank: pin.catalog_rank || pin.rank_position || pin.guest_rank_position,
     last_known_rank: pin.last_known_rank,
+    last_known_guest_rank: pin.last_known_guest_rank ?? null,
+    is_newborn_inbox_pin: Boolean(pin.is_newborn_inbox_pin),
     is_displaced: Boolean(pin.is_displaced),
     keyword_id: resolvePinKeywordId(pin, kw),
     is_deleted: false,
@@ -272,8 +321,11 @@ export function buildPidgetsEnrichedPin(pin, pidgetsPin, kw = null) {
     share_count: authenticShares,
     daily_save_velocity: null,
     rank_position: pin.rank_position,
-    catalog_rank: pin.catalog_rank || pin.rank_position,
+    guest_rank_position: pin.guest_rank_position ?? null,
+    catalog_rank: pin.catalog_rank || pin.rank_position || pin.guest_rank_position,
     last_known_rank: pin.last_known_rank,
+    last_known_guest_rank: pin.last_known_guest_rank ?? null,
+    is_newborn_inbox_pin: Boolean(pin.is_newborn_inbox_pin),
     is_displaced: Boolean(pin.is_displaced),
     keyword_id: resolvePinKeywordId(pin, kw),
     is_deleted: false,
@@ -302,7 +354,9 @@ export function buildUnifiedSyncList(candidatePins, enrichedPins, defaultKeyword
     const hasFolderPositions = Array.isArray(cp.folder_positions) && cp.folder_positions.length > 0;
     const hasSerpSignal = Boolean(
       cp.rank_position != null ||
+      cp.guest_rank_position != null ||
       cp.last_known_rank != null ||
+      cp.last_known_guest_rank != null ||
       cp.is_displaced === true ||
       hasFolderPositions
     );
@@ -312,6 +366,7 @@ export function buildUnifiedSyncList(candidatePins, enrichedPins, defaultKeyword
     const wasLiveScraped = enriched ? Boolean(!enriched.from_hydration_cache && !enriched.scrape_failed) : false;
     const basePin = enriched ? {
       ...enriched,
+      is_newborn_inbox_pin: Boolean(cp.is_newborn_inbox_pin || enriched.is_newborn_inbox_pin),
       keyword_id: hasSerpSignal ? (enriched.keyword_id || resolvedFallbackKwId) : null,
       from_hydration_cache: isCached,
       was_live_scraped: wasLiveScraped
@@ -340,8 +395,11 @@ export function buildUnifiedSyncList(candidatePins, enrichedPins, defaultKeyword
       },
       keyword_id: resolvedFallbackKwId,
       rank_position: cp.rank_position,
-      catalog_rank: cp.catalog_rank || cp.rank_position,
+      guest_rank_position: cp.guest_rank_position ?? null,
+      catalog_rank: cp.catalog_rank || cp.rank_position || cp.guest_rank_position,
       last_known_rank: cp.last_known_rank,
+      last_known_guest_rank: cp.last_known_guest_rank ?? null,
+      is_newborn_inbox_pin: Boolean(cp.is_newborn_inbox_pin),
       is_displaced: Boolean(cp.is_displaced),
       save_count: cp.save_count != null ? Number(cp.save_count) : null,
       repin_count: cp.repin_count != null ? Number(cp.repin_count) : null,

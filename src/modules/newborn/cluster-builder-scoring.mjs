@@ -82,8 +82,8 @@ export function mergeClusterKeywordEntries(entries = [], { excludeTerms = [], de
   for (const raw of (Array.isArray(entries) ? entries : [])) {
     if (!raw) continue;
     const rawTerm = decodeText
-      ? decodeWireTextOnce(raw.keyword || raw.term || raw.name || '', isWireDecoded(raw))
-      : toSafePrimitiveString(raw.keyword || raw.term || raw.name || '');
+      ? decodeWireTextOnce(raw.keyword || raw.expanded_term || raw.term || raw.name || '', isWireDecoded(raw))
+      : toSafePrimitiveString(raw.keyword || raw.expanded_term || raw.term || raw.name || '');
     const term = normalizeClusterTerm(rawTerm);
     if (!term || term.length < 2) continue;
     if (excludeList.length > 0 && excludeList.some((exc) => term.includes(exc))) continue;
@@ -98,6 +98,7 @@ export function mergeClusterKeywordEntries(entries = [], { excludeTerms = [], de
         formatted_volume: null,
         has_taxonomy: false,
         is_related_interest: false,
+        is_search_bubble: false,
         interest_id: null,
         idea_url: null,
         weekly_change: null,
@@ -141,6 +142,14 @@ export function mergeClusterKeywordEntries(entries = [], { excludeTerms = [], de
     if (raw.has_taxonomy === true || Boolean(entry.interest_id && entry.interest_id !== '0')) entry.has_taxonomy = true;
     if (raw.is_related_interest === true || entry.sources.includes('related_interest') || entry.sources.includes('idea_pivot')) {
       entry.is_related_interest = true;
+    }
+    if (
+      raw.is_search_bubble === true ||
+      entry.sources.includes('search_bubble') ||
+      entry.sources.includes('serp_capsule') ||
+      entry.sources.includes('pin_graph_capsule')
+    ) {
+      entry.is_search_bubble = true;
     }
 
     const mergeMaxRounded = (field) => {
@@ -194,9 +203,10 @@ export function mergeClusterKeywordEntries(entries = [], { excludeTerms = [], de
     const sourceBonus = Math.min(18, row.sources.length * 5) + (row.sources.includes('trends') ? 6 : 0) + (row.trend_tabs.length > 1 ? Math.min(8, (row.trend_tabs.length - 1) * 3) : 0);
     const taxonomyBonus = row.has_taxonomy ? 8 : 0;
     const relatedBonus = row.is_related_interest ? 5 : 0;
+    const bubbleBonus = row.is_search_bubble ? 4 : 0;
     const peakBonus = row.is_predicted_peak_rising ? 10 : (row.has_prediction ? 4 : 0);
     const rankBonus = row._ta_rank > 0 ? Math.max(0, 6 - row._ta_rank * 0.5) : 0;
-    row.cluster_score = Math.round(Math.max(0, Math.min(100, volScore + momBonus + wowBonus + sourceBonus + taxonomyBonus + relatedBonus + peakBonus + rankBonus)) * 10) / 10;
+    row.cluster_score = Math.round(Math.max(0, Math.min(100, volScore + momBonus + wowBonus + sourceBonus + taxonomyBonus + relatedBonus + bubbleBonus + peakBonus + rankBonus)) * 10) / 10;
     delete row._ta_rank;
     return row;
   });

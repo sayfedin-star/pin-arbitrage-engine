@@ -161,9 +161,15 @@ export function consolidateDomainPins({ serpPins = [], umpPins = [], fId = null,
 
     if ((sourcePillar === 'serp' || sourcePillar === 'displaced') && row.keyword_id) {
       const pEntry = pinsMap.get(pid);
-      const activeRank = !row.is_displaced && row.rank_position ? Number(row.rank_position) : null;
-      const prevRank = row.prev_rank_position != null ? Number(row.prev_rank_position) : null;
-      const lastKnown = row.last_known_rank != null ? Number(row.last_known_rank) : null;
+      const activeRank = !row.is_displaced
+        ? (row.rank_position ? Number(row.rank_position) : (row.guest_rank_position ? Number(row.guest_rank_position) : null))
+        : null;
+      const prevRank = row.prev_rank_position != null
+        ? Number(row.prev_rank_position)
+        : (row.prev_guest_rank_position != null ? Number(row.prev_guest_rank_position) : null);
+      const lastKnown = row.last_known_rank != null
+        ? Number(row.last_known_rank)
+        : (row.last_known_guest_rank != null ? Number(row.last_known_guest_rank) : null);
       const rankDelta = (prevRank != null && activeRank != null) ? (prevRank - activeRank) : null;
       const decodedKwName = row.keyword_name ? decodeHtmlEntities(row.keyword_name) : `Keyword #${row.keyword_id}`;
 

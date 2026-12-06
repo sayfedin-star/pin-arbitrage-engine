@@ -17,7 +17,6 @@ import { upsertCandidateGraphEdges } from '../../src/modules/related-pins/graph-
 import { upsertKeywordExpansionsBatch } from '../../src/modules/keywords/expansion-engine.mjs';
 import { fetchWithRetry, createZoneASeedAuthState } from './cluster-intel-http.mjs';
 import {
-  isCulinaryCandidate,
   computeColorCentroids,
   computeHighSaveTokens
 } from './cluster-intel-scoring.mjs';
@@ -124,10 +123,6 @@ export async function crawlSeed(sql, seed, {
   let utilitySnapshot = null;
   const guidedSearchBubbles = new Set();
   const guidedSearchCapsulesMap = new Map();
-
-  const labelLower = `${seed.label || ''} ${seed.title || ''}`.toLowerCase();
-  const isBakery = /\b(muffin|muffins|cake|cakes|cookie|cookies|brownie|brownies|roll|rolls|cinnamon|pie|pies|tart|bread|cupcake|cupcakes|donut|donuts|pastry|pastries|bake|baking|dessert|sweet|chocolate|caramel|pumpkin spice)\b/i.test(labelLower);
-  const seedClusterType = isBakery ? 'BAKERY_DESSERT' : 'GENERAL';
 
   let bookmark = null;
   const maxPages = resolveSeedCrawlMaxPages(seed, process.env.MAX_PAGES);
@@ -241,13 +236,7 @@ export async function crawlSeed(sql, seed, {
 
       const pinsToProcess = extractPinsFromEntity(item);
       for (const pinObj of pinsToProcess) {
-        const rawTitle = pinObj.title || pinObj.grid_title || pinObj.auto_alt_text || '';
-        const rawDomain = pinObj.domain || pinObj.link_domain?.id || '';
-        const rawDesc = typeof pinObj.description === 'string' ? pinObj.description : '';
-        if ((seedClusterType === 'BAKERY_DESSERT' || seedClusterType === 'CULINARY') && !isCulinaryCandidate(rawTitle, rawDomain, rawDesc)) {
-          continue;
-        }
-        const parsed = parsePinCandidate(pinObj, pinId, item, utilitySnapshot, seedClusterType);
+        const parsed = parsePinCandidate(pinObj, pinId, item, utilitySnapshot);
         if (parsed && !candidatesMap.has(parsed.candidate_pin_id)) {
           candidatesMap.set(parsed.candidate_pin_id, parsed);
         }

@@ -18,6 +18,7 @@ export { crawlKeywordSERP } from './serp-crawler.mjs';
 
 export {
   listKeywords,
+  listKeywordPromotedPins,
   fetchVisualSearchLens,
   getKeywordPins,
   getKeywordSERPComparison,

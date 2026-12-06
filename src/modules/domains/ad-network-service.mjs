@@ -243,7 +243,7 @@ export async function enrichNextUncheckedAdsBatch(sql, { batchSize = 15, concurr
     WITH per_pin_serp AS (
       SELECT
         ksp.pin_id,
-        MAX(CASE WHEN ksp.is_displaced = FALSE AND ksp.rank_position IS NOT NULL THEN GREATEST(1, 101 - ksp.rank_position) ELSE 1 END)::bigint AS pin_visibility
+        MAX(CASE WHEN ksp.is_displaced = FALSE AND COALESCE(ksp.rank_position, ksp.guest_rank_position) IS NOT NULL THEN GREATEST(1, 101 - COALESCE(ksp.rank_position, ksp.guest_rank_position)) ELSE 1 END)::bigint AS pin_visibility
       FROM keyword_serp_positions ksp
       GROUP BY ksp.pin_id
     ),
