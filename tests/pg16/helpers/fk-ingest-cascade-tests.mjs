@@ -60,7 +60,8 @@ export async function runPg16FkIngestAndCascadeTests(sql) {
     },
     { pin_id: '900000000000000002', title: 'Amazon Demo', clean_domain: 'amazon.com', domain: 'amazon.com', save_count: 300, repin_count: 40, is_hydrated: true },
     { pin_id: '900000000000000003', title: 'Bitly Demo', clean_domain: 'bit.ly', domain: 'bit.ly', save_count: 200, repin_count: 30, is_hydrated: true },
-    { pin_id: '900000000000000004', title: 'Internal Pin', clean_domain: 'pinterest.com', domain: 'pinterest.com', save_count: 900, repin_count: 90, is_hydrated: true }
+    { pin_id: '900000000000000004', title: 'Internal Pin', clean_domain: 'pinterest.com', domain: 'pinterest.com', save_count: 900, repin_count: 90, is_hydrated: true },
+    { pin_id: '900000000000000005', title: 'Unlinked Global Pin', clean_domain: 'unlinked-orphan.example', domain: 'unlinked-orphan.example', save_count: 450, repin_count: 55, is_hydrated: true }
   ], { pillar: 'keyword' });
 
   // Symmetric positive save_count/repin_count update (500 -> 100, 80 -> 35) while secondary counters use monotonic GREATEST
@@ -208,10 +209,17 @@ export async function runPg16FkIngestAndCascadeTests(sql) {
   `;
   assert.equal(kipDual.cnt, 2, 'WS1 and WS2 must be able to ignore the same (keyword_id, pin_id) independently');
 
-  // Insert legitimate WS2 child rows so we can verify full cascade deletion
+  // Link workspace-owned campaign pins so domain rollup enforces strict WS1 vs WS2 isolation
+  // (Pin 900000000000000005 / unlinked-orphan.example intentionally stays unlinked to any workspace)
   await sql`
     INSERT INTO public.campaign_tracked_pins (folder_id, workspace_id, pin_id, source_type)
-    VALUES (${f2.id}, ${ws2.id}, '900000000000000002', 'newborn');
+    VALUES
+      (${f1.id}, 1, '900000000000000001', 'newborn'),
+      (${f1.id}, 1, '900000000000000003', 'newborn'),
+      (${f1.id}, 1, '900000000000000004', 'newborn'),
+      (${f2.id}, ${ws2.id}, '900000000000000002', 'newborn'),
+      (${f2.id}, ${ws2.id}, '900000000000000004', 'newborn')
+    ON CONFLICT (folder_id, pin_id, source_type) DO NOTHING;
   `;
   await sql`
     INSERT INTO public.workspace_watchlist (workspace_id, entity_type, entity_key)
@@ -223,17 +231,31 @@ export async function runPg16FkIngestAndCascadeTests(sql) {
     VALUES (${ws2.id}, ${f2.id}, 'spring decor', 'spring living room decor', 'serp_capsule');
   `;
 
-  // Domain rollup must retain external sites and exclude Pinterest internal domains
+  // Domain rollup must retain workspace-owned external sites, enforce WS1 vs WS2 isolation,
+  // and exclude both unlinked global pins and Pinterest internal domains
   const rollup = await refreshDomainIntelligenceRollup(sql);
   assert.equal(rollup.success, true);
-  const rollupRows = await sql`SELECT domain FROM public.domain_intelligence_rollup;`;
-  const domains = new Set(rollupRows.map((r) => r.domain));
-  assert.ok(domains.has('youtube.com'));
-  assert.ok(domains.has('amazon.com'));
-  assert.ok(domains.has('bit.ly'));
-  assert.ok(!domains.has('pinterest.com'));
+  const rollupRows = await sql`SELECT workspace_id, domain FROM public.domain_intelligence_rollup;`;
+  const ws1Domains = new Set(rollupRows.filter((r) => Number(r.workspace_id) === 1).map((r) => r.domain));
+  const ws2Domains = new Set(rollupRows.filter((r) => Number(r.workspace_id) === Number(ws2.id)).map((r) => r.domain));
+  const allDomains = new Set(rollupRows.map((r) => r.domain));
 
-  // Cascade delete WS2 and verify all tenant-owned child rows are removed while WS1 tombstones survive
+  assert.ok(ws1Domains.has('youtube.com'), 'WS1 rollup must include WS1-linked youtube.com');
+  assert.ok(ws1Domains.has('bit.ly'), 'WS1 rollup must include WS1-linked bit.ly');
+  assert.ok(!ws1Domains.has('amazon.com'), 'WS1 rollup must not leak WS2-only amazon.com');
+  assert.ok(!ws1Domains.has('pinterest.com'), 'WS1 rollup must exclude pinterest.com');
+  assert.ok(!ws1Domains.has('unlinked-orphan.example'), 'WS1 rollup must exclude unlinked global pins');
+
+  assert.ok(ws2Domains.has('amazon.com'), 'WS2 rollup must include WS2-linked amazon.com');
+  assert.ok(!ws2Domains.has('youtube.com'), 'WS2 rollup must not leak WS1-only youtube.com');
+  assert.ok(!ws2Domains.has('bit.ly'), 'WS2 rollup must not leak WS1-only bit.ly');
+  assert.ok(!ws2Domains.has('pinterest.com'), 'WS2 rollup must exclude pinterest.com');
+  assert.ok(!ws2Domains.has('unlinked-orphan.example'), 'WS2 rollup must exclude unlinked global pins');
+
+  assert.ok(!allDomains.has('pinterest.com'), 'No workspace rollup may contain pinterest.com');
+  assert.ok(!allDomains.has('unlinked-orphan.example'), 'No workspace rollup may contain unlinked global pins');
+
+  // Cascade delete WS2 and verify all tenant-owned child rows are removed while WS1 data survives
   await sql`DELETE FROM public.workspaces WHERE id = ${ws2.id};`;
   const [cascadeCounts] = await sql`
     SELECT
@@ -244,6 +266,8 @@ export async function runPg16FkIngestAndCascadeTests(sql) {
       (SELECT COUNT(*)::int FROM public.workspace_newborn_pins WHERE workspace_id = ${ws2.id}) AS wnp_cnt,
       (SELECT COUNT(*)::int FROM public.workspace_creator_tracked_pins WHERE workspace_id = ${ws2.id}) AS wctp_cnt,
       (SELECT COUNT(*)::int FROM public.keyword_expansions WHERE workspace_id = ${ws2.id}) AS ke_cnt,
+      (SELECT COUNT(*)::int FROM public.domain_intelligence_rollup WHERE workspace_id = ${ws2.id}) AS rollup_ws2_cnt,
+      (SELECT COUNT(*)::int FROM public.domain_intelligence_rollup WHERE workspace_id = 1 AND domain IN ('youtube.com', 'bit.ly')) AS rollup_ws1_cnt,
       (SELECT COUNT(*)::int FROM public.keyword_ignored_pins WHERE workspace_id = ${ws2.id}) AS kip_ws2_cnt,
       (SELECT COUNT(*)::int FROM public.keyword_ignored_pins WHERE workspace_id = 1 AND keyword_id = ${kw.id} AND pin_id = '900000000000000001') AS kip_ws1_cnt;
   `;
@@ -254,6 +278,8 @@ export async function runPg16FkIngestAndCascadeTests(sql) {
   assert.equal(cascadeCounts.wnp_cnt, 0);
   assert.equal(cascadeCounts.wctp_cnt, 0);
   assert.equal(cascadeCounts.ke_cnt, 0);
+  assert.equal(cascadeCounts.rollup_ws2_cnt, 0, 'WS2 domain rollup rows must cascade delete');
+  assert.equal(cascadeCounts.rollup_ws1_cnt, 2, 'WS1 domain rollup rows must remain intact after WS2 cascade delete');
   assert.equal(cascadeCounts.kip_ws2_cnt, 0);
   assert.equal(cascadeCounts.kip_ws1_cnt, 1, 'WS1 tombstone must remain intact after WS2 cascade delete');
 }
