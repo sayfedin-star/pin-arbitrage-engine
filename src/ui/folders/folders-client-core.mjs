@@ -39,6 +39,7 @@ export function getFoldersClientCoreMembers() {
         visualFeedUser: null,
         visualFeedUsername: '',
         visualFeedPins: [],
+        boardFeedModalTitle: '',
         isVisualFeedLoading: false,
         newFolderName: '',
         newFolderDesc: '',

@@ -76,6 +76,7 @@ export function getFoldersClientHelperMembers() {
         async openCreatorVisualFeed(username) {
           const cleanUser = String(username || '').replace(/^@+/, '').trim();
           if (!cleanUser) return;
+          this.boardFeedModalTitle = '';
           this.visualFeedUsername = cleanUser;
           this.visualFeedUser = { username: cleanUser };
           this.visualFeedPins = [];

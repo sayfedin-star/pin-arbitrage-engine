@@ -223,6 +223,8 @@ export function getDashboardClientRouterMembers() {
           this.activeCreatorAllPinsPage = 1;
           this.selectedCreatorPinIds = [];
           this.selectAllFilteredMode = false;
+          this.selectedBoardIds = [];
+          this.crawlMenuOpen = false;
           this.creatorTopUrlSearch = '';
           this.creatorTopUrlsPage = 1;
           this.expandedUrlSlug = '';
@@ -370,6 +372,8 @@ export function getDashboardClientRouterMembers() {
           this.activeCreatorTopUrls = [];
           this.selectedCreatorPinIds = [];
           this.selectAllFilteredMode = false;
+          this.selectedBoardIds = [];
+          this.crawlMenuOpen = false;
           this.expandedUrlSlug = '';
           this.expandedUrlPins = [];
           if (updateHistory && typeof window !== 'undefined') {

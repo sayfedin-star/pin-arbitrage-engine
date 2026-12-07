@@ -403,6 +403,7 @@ export function getDashboardClientCreatorsMembers() {
         async openCreatorVisualFeed(username) {
           const cleanUser = this.cleanHandle(username);
           if (!cleanUser) return;
+          this.boardFeedModalTitle = '';
           this.visualFeedUsername = cleanUser;
           this.visualFeedUser = { username: cleanUser };
           this.visualFeedPins = [];

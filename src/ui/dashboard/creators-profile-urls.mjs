@@ -4,7 +4,7 @@
  */
 export function renderCreatorsProfileUrls() {
   return `          <!-- TAB 3: CONDITIONAL WEBSITE LINKS -->
-          <div x-show="activeCreatorTab === 'top_urls' && externalUrlsCount > 0" class="space-y-4">
+          <div id="creator-panel-top_urls" role="tabpanel" aria-labelledby="creator-tab-top_urls" x-show="activeCreatorTab === 'top_urls' && externalUrlsCount > 0" class="space-y-4">
 
             <!-- Toolbar -->
             <div class="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
@@ -126,11 +126,19 @@ export function renderCreatorsProfileUrls() {
                         <td class="py-3 px-4 text-right font-sans">
                           <div class="inline-flex items-center justify-end gap-1.5">
                             <button type="button" x-show="item.domain" @click="toggleDomainWatchlist(item)"
-                                    class="px-2.5 py-1 rounded-lg text-[11px] font-semibold transition cursor-pointer whitespace-nowrap"
+                                    class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold transition cursor-pointer whitespace-nowrap"
                                     :class="(item.is_domain_watchlisted || isDomainWatchlisted(item.domain))
                                       ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
-                                      : 'border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'"
-                                    x-text="(item.is_domain_watchlisted || isDomainWatchlisted(item.domain)) ? '✓ Watchlisted' : '+ Watchlist Domain'"></button>
+                                      : 'border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'">
+                              <span x-show="item.is_domain_watchlisted || isDomainWatchlisted(item.domain)" class="inline-flex items-center gap-1">
+                                <i data-lucide="check" class="w-3 h-3" aria-hidden="true"></i>
+                                <span>Watchlisted</span>
+                              </span>
+                              <span x-show="!(item.is_domain_watchlisted || isDomainWatchlisted(item.domain))" class="inline-flex items-center gap-1">
+                                <i data-lucide="plus" class="w-3 h-3" aria-hidden="true"></i>
+                                <span>Watchlist Domain</span>
+                              </span>
+                            </button>
                             <a x-show="item.domain" :href="'/domains/' + encodeURIComponent(item.domain || '')"
                                class="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-semibold text-slate-700 dark:text-slate-300 transition whitespace-nowrap inline-flex items-center gap-1">
                               <span>Domain</span>

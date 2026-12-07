@@ -1,9 +1,11 @@
 /**
  * Account Studio — Tab 1: Overview (Calm Slate 70/30 Trajectory Spline + Daily Snapshot Ledger)
  */
+import { renderCreatorsProfileDomainsCard } from './creators-profile-domains-card.mjs';
+
 export function renderCreatorsProfileOverview() {
   return `          <!-- TAB 1: OVERVIEW -->
-          <div x-show="activeCreatorTab === 'overview'" class="space-y-6">
+          <div id="creator-panel-overview" role="tabpanel" aria-labelledby="creator-tab-overview" x-show="activeCreatorTab === 'overview'" class="space-y-6">
 
             <!-- Time Range & Month Comparison Bar -->
             <div class="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 sm:px-5 flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
@@ -56,7 +58,7 @@ export function renderCreatorsProfileOverview() {
                       <option :value="m" x-text="m"></option>
                     </template>
                   </select>
-                  <span class="text-xs text-slate-400">vs</span>
+                  <span class="text-xs text-slate-500 dark:text-slate-400">vs</span>
                   <select x-model="creatorMoMTargetMonth" aria-label="Target month"
                           class="h-8 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 px-2.5 text-xs font-mono tabular-nums text-slate-800 dark:text-slate-200 cursor-pointer">
                     <template x-for="m in availableCreatorMonths" :key="'target-' + m">
@@ -205,6 +207,8 @@ export function renderCreatorsProfileOverview() {
               </div>
             </div>
 
+${renderCreatorsProfileDomainsCard()}
+
             <!-- Daily Snapshot Ledger -->
             <div class="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
               <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-slate-200 dark:border-slate-800 px-5 py-3.5 bg-slate-50 dark:bg-slate-950/60">
@@ -268,19 +272,19 @@ export function renderCreatorsProfileOverview() {
                         <td class="px-4 text-right" :class="creatorSnapDensity === 'comfortable' ? 'py-3.5' : 'py-2'">
                           <span class="font-semibold text-slate-900 dark:text-slate-100" x-text="formatCeilingMetric(s.monthly_reach)"></span>
                           <span class="ml-1.5 text-[11px]"
-                                :class="Number(s.delta_reach || 0) > 0 ? 'text-emerald-700 dark:text-emerald-400 font-semibold' : 'text-slate-400'"
+                                :class="Number(s.delta_reach || 0) > 0 ? 'text-emerald-700 dark:text-emerald-400 font-semibold' : 'text-slate-500 dark:text-slate-400'"
                                 x-text="s.delta_reach != null ? ('(' + formatDelta(s.delta_reach) + ')') : ''"></span>
                         </td>
                         <td class="px-4 text-right" :class="creatorSnapDensity === 'comfortable' ? 'py-3.5' : 'py-2'">
                           <span class="font-semibold text-slate-900 dark:text-slate-100" x-text="formatCeilingMetric(s.profile_views)"></span>
                           <span class="ml-1.5 text-[11px]"
-                                :class="Number(s.delta_views || 0) > 0 ? 'text-emerald-700 dark:text-emerald-400 font-semibold' : 'text-slate-400'"
+                                :class="Number(s.delta_views || 0) > 0 ? 'text-emerald-700 dark:text-emerald-400 font-semibold' : 'text-slate-500 dark:text-slate-400'"
                                 x-text="s.delta_views != null ? ('(' + formatDelta(s.delta_views) + ')') : ''"></span>
                         </td>
                         <td class="px-4 text-right" :class="creatorSnapDensity === 'comfortable' ? 'py-3.5' : 'py-2'">
                           <span class="font-semibold text-slate-900 dark:text-slate-100" x-text="formatNumber(s.total_pins)"></span>
                           <span class="ml-1.5 text-[11px]"
-                                :class="Number(s.delta_pins || 0) > 0 ? 'text-emerald-700 dark:text-emerald-400 font-semibold' : 'text-slate-400'"
+                                :class="Number(s.delta_pins || 0) > 0 ? 'text-emerald-700 dark:text-emerald-400 font-semibold' : 'text-slate-500 dark:text-slate-400'"
                                 x-text="s.delta_pins != null ? ('(' + formatDelta(s.delta_pins) + ')') : ''"></span>
                         </td>
                         <td class="px-5 text-right" :class="creatorSnapDensity === 'comfortable' ? 'py-3.5' : 'py-2'">

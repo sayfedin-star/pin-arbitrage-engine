@@ -19,10 +19,19 @@ export function getDashboardBoardViewHtml() {
         </div>
 
         <div class="flex items-center gap-2 flex-wrap">
-          <button type="button" @click="refreshBoardDetail()"
-                  class="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-300 transition inline-flex items-center gap-1.5 cursor-pointer">
-            <i data-lucide="refresh-cw" class="w-3.5 h-3.5" aria-hidden="true"></i>
-            <span>Sync Board</span>
+          <template x-if="activeCreatorDetail?.has_full_sweep === true && (activeBoard?.board_id || activeBoard?.id)">
+            <button type="button" @click="openBoardVisualFeed(activeBoard)"
+                    class="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-300 transition inline-flex items-center gap-1.5 cursor-pointer">
+              <i data-lucide="grid-2x2" class="w-3.5 h-3.5" aria-hidden="true"></i>
+              <span>Peek 50</span>
+            </button>
+          </template>
+          <button type="button"
+                  @click="dispatchCreatorCrawlScope('single_board', { boardIds: activeBoard?.board_id ? [activeBoard.board_id] : [], boardName: activeBoardName })"
+                  :disabled="isSyncingActiveCreator"
+                  class="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-300 transition inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer">
+            <i data-lucide="refresh-cw" class="w-3.5 h-3.5" :class="isSyncingActiveCreator ? 'animate-spin' : ''" aria-hidden="true"></i>
+            <span>Crawl Board</span>
           </button>
           <a :href="activeBoard ? safeUrl(activeBoard.url || ('https://www.pinterest.com/' + encodeURIComponent(cleanHandle(activeBoardCreator ? activeBoardCreator.username : (activeCreator ? activeCreator.username : ''))) + '/' + encodeURIComponent(normalizeBoardSlug(activeBoardName || '')) + '/')) : '#'"
              target="_blank" rel="noopener noreferrer"

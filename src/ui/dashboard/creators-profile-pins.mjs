@@ -5,29 +5,42 @@
  */
 export function renderCreatorsProfilePins() {
   return `          <!-- TAB 2: ACCOUNT PINS -->
-          <div x-show="activeCreatorTab === 'all_pins'" class="space-y-4">
+          <div id="creator-panel-all_pins" role="tabpanel" aria-labelledby="creator-tab-all_pins" x-show="activeCreatorTab === 'all_pins'" class="space-y-4">
 
             <!-- Header & Single 2-Way Segmented Toggle -->
-            <div class="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-4">
-              <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <!-- Single 2-Way Segmented Toggle -->
-                <div class="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-semibold self-start">
-                  <button type="button" @click="switchAccountPinsMode('all')"
-                          class="px-3.5 py-1.5 rounded-lg transition cursor-pointer inline-flex items-center gap-2"
-                          :class="creatorPinsViewMode === 'all' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'">
-                    <span>All Account Pins</span>
-                    <span class="px-1.5 py-0.5 rounded text-[10px] font-mono tabular-nums"
-                          :class="creatorPinsViewMode === 'all' ? 'bg-white/15 text-white dark:bg-slate-900/15 dark:text-slate-900' : 'bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300'"
-                          x-text="formatNumber(activeCreatorCatalogTotal || activeCreatorAllPinsTotal || 0)"></span>
-                  </button>
-                  <button type="button" @click="switchAccountPinsMode('tracked')"
-                          class="px-3.5 py-1.5 rounded-lg transition cursor-pointer inline-flex items-center gap-2"
-                          :class="creatorPinsViewMode === 'tracked' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'">
-                    <span>Tracked Daily</span>
-                    <span class="px-1.5 py-0.5 rounded text-[10px] font-mono tabular-nums"
-                          :class="creatorPinsViewMode === 'tracked' ? 'bg-white/15 text-white dark:bg-slate-900/15 dark:text-slate-900' : 'bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300'"
-                          x-text="formatNumber(activeCreatorTrackedPinsTotal || 0)"></span>
-                  </button>
+            <div class="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3.5">
+              <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <div class="flex flex-wrap items-center gap-2.5">
+                  <!-- Single 2-Way Segmented Toggle -->
+                  <div class="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-semibold">
+                    <button type="button" @click="switchAccountPinsMode('all')"
+                            class="px-3.5 py-1.5 rounded-lg transition cursor-pointer inline-flex items-center gap-2"
+                            :class="creatorPinsViewMode === 'all' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'">
+                      <span>All Account Pins</span>
+                      <span class="px-1.5 py-0.5 rounded text-[10px] font-mono tabular-nums"
+                            :class="creatorPinsViewMode === 'all' ? 'bg-white/15 text-white dark:bg-slate-900/15 dark:text-slate-900' : 'bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300'"
+                            x-text="formatNumber(activeCreatorCatalogTotal || activeCreatorAllPinsTotal || 0)"></span>
+                    </button>
+                    <button type="button" @click="switchAccountPinsMode('tracked')"
+                            class="px-3.5 py-1.5 rounded-lg transition cursor-pointer inline-flex items-center gap-2"
+                            :class="creatorPinsViewMode === 'tracked' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'">
+                      <span>Tracked Daily</span>
+                      <span class="px-1.5 py-0.5 rounded text-[10px] font-mono tabular-nums"
+                            :class="creatorPinsViewMode === 'tracked' ? 'bg-white/15 text-white dark:bg-slate-900/15 dark:text-slate-900' : 'bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300'"
+                            x-text="formatNumber(activeCreatorTrackedPinsTotal || 0)"></span>
+                    </button>
+                  </div>
+
+                  <!-- Workspace Tracking Pool & Mode Pill -->
+                  <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                    <i data-lucide="activity" class="w-3 h-3 shrink-0" aria-hidden="true"></i>
+                    <span x-text="'Daily Velocity Pool: ' + formatNumber(activeCreatorTrackedPinsTotal || 0) + ' active pins · 24h Pidgets refresh'"></span>
+                  </span>
+                  <span class="px-2 py-0.5 rounded-md text-[10px] font-semibold border"
+                        :class="hasActiveCreatorFullSweep()
+                          ? 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                          : 'bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800/60'"
+                        x-text="hasActiveCreatorFullSweep() ? 'Full Sweep Catalog' : 'Metrics Only — SERP/Manual Pins Only'"></span>
                 </div>
 
                 <div class="flex items-center gap-2">
@@ -138,7 +151,9 @@ export function renderCreatorsProfilePins() {
 
                   <button type="button" @click="selectAllFilteredPins()"
                           x-show="activeCreatorAllPinsTotal > 0"
-                          class="ml-auto px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 transition cursor-pointer">
+                          :disabled="!hasActiveCreatorFullSweep()"
+                          :title="hasActiveCreatorFullSweep() ? 'Enroll all filtered catalog pins' : 'Upgrade to Full Sweep to enroll all filtered catalog pins'"
+                          class="ml-auto px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 transition disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer">
                     <span x-text="'Select All Filtered (' + formatNumber(activeCreatorAllPinsTotal) + ' pins)'"></span>
                   </button>
                 </div>
@@ -153,8 +168,9 @@ export function renderCreatorsProfilePins() {
                   <span class="inline-flex flex-wrap items-center gap-2">
                     <span class="font-mono tabular-nums font-semibold" x-text="selectedCreatorPinIds.length + ' pin(s) selected on this page.'"></span>
                     <button type="button" x-show="activeCreatorAllPinsTotal > selectedCreatorPinIds.length"
+                            :disabled="!hasActiveCreatorFullSweep()"
                             @click="selectAllFilteredPins()"
-                            class="font-semibold underline text-slate-900 dark:text-slate-100 cursor-pointer"
+                            class="font-semibold underline text-slate-900 dark:text-slate-100 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
                             x-text="'Select All Filtered (' + formatNumber(activeCreatorAllPinsTotal) + ' pins)'"></button>
                   </span>
                 </template>
@@ -176,9 +192,29 @@ export function renderCreatorsProfilePins() {
             <div x-show="creatorPinsViewMode === 'all'" class="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
               <div x-show="isLoadingAllPins" class="py-12 text-center text-xs text-slate-500 dark:text-slate-400 font-mono">Loading account pins...</div>
 
-              <div x-show="!isLoadingAllPins && filteredAccountPins.length === 0" class="py-12 px-6 text-center space-y-2">
+              <div x-show="!isLoadingAllPins && activeCreatorDetail?.has_full_sweep === false && activeCreatorAllPinsTotal === 0"
+                   class="p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                <div class="space-y-1 max-w-xl">
+                  <p class="text-sm font-semibold text-slate-900 dark:text-slate-100">Metrics Only — Catalog Pins Not Indexed</p>
+                  <p class="text-xs text-slate-500 dark:text-slate-400">This creator is tracked in Metrics Only mode with no SERP or manually enrolled pins yet. Preview recent pins live or upgrade to Full Sweep to index the full catalog.</p>
+                </div>
+                <div class="flex flex-wrap items-center gap-2 shrink-0">
+                  <button type="button" @click="openCreatorVisualFeed(activeCreator.username)"
+                          class="inline-flex h-9 items-center gap-1.5 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 transition cursor-pointer">
+                    <i data-lucide="grid-2x2" class="w-3.5 h-3.5" aria-hidden="true"></i>
+                    <span>Show 50 Pins (Pidgets)</span>
+                  </button>
+                  <button type="button" @click="dispatchCreatorCrawlScope('full_sweep')" :disabled="isSyncingActiveCreator"
+                          class="inline-flex h-9 items-center gap-1.5 px-3.5 rounded-xl bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white text-xs font-semibold transition disabled:opacity-50 cursor-pointer">
+                    <i data-lucide="layers" class="w-3.5 h-3.5" aria-hidden="true"></i>
+                    <span>Upgrade to Full Sweep</span>
+                  </button>
+                </div>
+              </div>
+
+              <div x-show="!isLoadingAllPins && !(activeCreatorDetail?.has_full_sweep === false && activeCreatorAllPinsTotal === 0) && filteredAccountPins.length === 0" class="py-12 px-6 text-center space-y-2">
                 <p class="text-sm font-semibold text-slate-900 dark:text-slate-100">No pins match these filters</p>
-                <p class="text-xs text-slate-500 dark:text-slate-400">Reset filters or click Sync Now to refresh this creator catalog.</p>
+                <p class="text-xs text-slate-500 dark:text-slate-400">Reset filters or run a Full Sweep crawl to refresh this creator catalog.</p>
               </div>
 
               <div x-show="!isLoadingAllPins && filteredAccountPins.length > 0" class="overflow-x-auto">
@@ -254,11 +290,13 @@ export function renderCreatorsProfilePins() {
                         <td class="py-2.5 px-3 text-right text-slate-500 dark:text-slate-400" x-text="formatAgeDays(p.age_days)"></td>
                         <td class="py-2.5 px-4 text-right font-sans">
                           <button type="button" @click="toggleSingleTrackedPin(p)"
-                                  class="px-2.5 py-1 rounded-lg text-[11px] font-semibold transition cursor-pointer"
+                                  class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold transition cursor-pointer"
                                   :class="p.is_tracked
                                     ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
-                                    : 'border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'"
-                                  x-text="p.is_tracked ? '✓ Tracked' : '+ Track'"></button>
+                                    : 'border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'">
+                            <span x-show="p.is_tracked" class="inline-flex items-center gap-1"><i data-lucide="check" class="w-3 h-3" aria-hidden="true"></i><span>Tracked</span></span>
+                            <span x-show="!p.is_tracked" class="inline-flex items-center gap-1"><i data-lucide="plus" class="w-3 h-3" aria-hidden="true"></i><span>Track</span></span>
+                          </button>
                         </td>
                       </tr>
                     </template>

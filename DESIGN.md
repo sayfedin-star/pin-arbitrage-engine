@@ -37,16 +37,16 @@ The palette is built upon a dual-tier semantic system: a crisp Light-Mode Bento 
 - **Steel Secondary** (`#64748B`) — Slate-500 field descriptions, secondary telemetry, and inactive tab labels.
 - **Muted Slate** (`#94A3B8`) — Slate-400 timestamps, unit denominators, and table column super-headers.
 
-### Optional Dark Theme (.dark — Zinc Analytical Dark)
-- **Canvas Base** (`#09090B`) — Deep Zinc-950 canvas.
-- **Surface Elevation 1** (`#121215`) — Primary container and module background.
-- **Surface Elevation 2** (`#18181B`) — Active rows, hover layers, popovers, and segmented pill wells.
-- **Surface Highlight** (`#27272A`) — Interactive hover states and subtle button backgrounds.
-- **Whisper Border** (`#27272A`) — 1px structural boundaries.
-- **Subtle Divider** (`#1E1E22`) — Micro grid dividers between table cells and ribbons.
-- **Primary Ink** (`#FAFAFA`) — High-contrast white text, primary headers, and metrics.
-- **Steel Secondary** (`#A1A1AA`) — Field descriptions and secondary telemetry.
-- **Muted Slate** (`#71717A`) — Timestamps, unit denominators, and super-headers.
+### Optional Dark Theme (.dark — Calm Slate Dark)
+- **Canvas Base** (`#020617`) — Deep Slate-950 canvas (`dark:bg-slate-950`).
+- **Surface Elevation 1** (`#0F172A`) — Primary container and Bento module background (`dark:bg-slate-900`).
+- **Surface Elevation 2** (`#1E293B`) — Active rows, hover layers, popovers, and segmented pill wells (`dark:bg-slate-800`).
+- **Surface Highlight** (`#334155`) — Interactive hover states, subtle button backgrounds, and active borders (`dark:bg-slate-700` / `dark:border-slate-700`).
+- **Whisper Border** (`#1E293B` / `#334155`) — 1px structural boundaries (`dark:border-slate-800` / `dark:border-slate-700`).
+- **Subtle Divider** (`#1E293B`) — Micro grid dividers between table cells and telemetry ribbons (`dark:divide-slate-800`).
+- **Primary Ink** (`#F8FAFC` / `#F1F5F9`) — High-contrast Slate-50/100 primary headers and metrics (`dark:text-slate-100`).
+- **Steel Secondary** (`#CBD5E1` / `#94A3B8`) — Slate-300/400 field descriptions and secondary telemetry (`dark:text-slate-300` / `dark:text-slate-400`).
+- **Muted Slate** (`#64748B`) — Slate-500 timestamps, unit denominators, and super-headers (`dark:text-slate-500`).
 
 ### Signature Accent (Single Brand Focus)
 - **Deep Rose** (`#E11D48`) — Functional accent representing Pinterest arbitrage authority, active filter selections, and primary interactive triggers. Saturation capped at 78%.
@@ -104,12 +104,12 @@ Typography prioritizes vertical compactness, strict scannability, and numeric al
 ## 4. Component Stylings & Bento SaaS Mechanics
 
 ### A. Bento Intelligence Cards (`rounded-2xl`)
-- **Structure:** Clean Bento module container (`bg-white dark:bg-[#121215]`, border `border-[#E2E8F0] dark:border-[#27272A]`, radius `rounded-2xl`).
+- **Structure:** Clean Bento module container (`bg-white dark:bg-slate-900`, border `border-slate-200 dark:border-slate-800`, radius `rounded-2xl`).
 - **Shadow:** Subtle elevation shadow `shadow-xs` / `box-shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.04), 0 1px 2px -1px rgba(0, 0, 0, 0.04)`.
-- **Card Header:** Flush header row with crisp uppercase section label (`Geist` 11px font-bold tracking-wider text-slate-500 dark:text-zinc-400) and contextual action pills.
+- **Card Header:** Flush header row with crisp uppercase section label (`Geist` 11px font-bold tracking-wider `text-slate-500 dark:text-slate-400`) and contextual action pills.
 
 ### B. Integrated Telemetry Ribbon (5-Cell Tabular Strip)
-- **Structure:** A unified single-row **Integrated Telemetry Ribbon** (`bg-white dark:bg-[#121215]`, border `border-[#E2E8F0] dark:border-[#27272A]`, `rounded-2xl`).
+- **Structure:** A unified single-row **Integrated Telemetry Ribbon** (`bg-white dark:bg-slate-900`, border `border-slate-200 dark:border-slate-800`, `rounded-2xl`).
 - **Columns (5 Unified Cells with 1px Vertical Dividers):**
   1. **Total audience** (mapped internally to `competitor_profiles.monthly_reach`) — Monospace count + trend delta.
   2. **Impressions** (mapped internally to `competitor_profiles.profile_views`) — Monospace count + snapshot delta.
@@ -119,9 +119,9 @@ Typography prioritizes vertical compactness, strict scannability, and numeric al
 - **Clean Semantic Pills:** Emerald/Amber/Sky semantic pill tags, never oversaturated circles.
 
 ### C. Segmented Navigation Bar
-- **Structure:** Unified, Apple-Pro / Linear style segmented track (`bg-[#F1F5F9] dark:bg-[#18181B]`, `p-1`, `rounded-xl`).
-- **Active State:** Pure white card surface (`bg-white dark:bg-[#27272A]`, `text-[#0F172A] dark:text-[#FAFAFA]`, `shadow-xs`).
-- **Inactive State:** Crisp secondary text (`text-[#64748B] dark:text-[#A1A1AA]`, hover: `text-[#0F172A] dark:text-[#FAFAFA]`).
+- **Structure:** Unified, Apple-Pro / Linear style segmented track (`bg-slate-100 dark:bg-slate-950`, `p-1`, `rounded-xl`).
+- **Active State:** Pure white card surface (`bg-white dark:bg-slate-800`, `text-slate-900 dark:text-slate-100`, `shadow-xs`).
+- **Inactive State:** Crisp secondary text (`text-slate-600 dark:text-slate-400`, hover: `text-slate-900 dark:text-slate-100`).
 - **Zero Emojis:** Replaced with clean 14px Lucide micro-icons or crisp typographic labels.
 
 ### D. Analytics & Trend Studio (Asymmetric Bento Architecture)
@@ -132,8 +132,8 @@ Typography prioritizes vertical compactness, strict scannability, and numeric al
 
 ### E. Historical Snapshot Ledger & Data Tables
 - **Density:** 28px–32px row height. Tabular monospace numbers throughout.
-- **Header:** Sticky header with `bg-[#F1F5F9] dark:bg-[#18181B]`, uppercase micro-headers (`text-[11px] font-semibold text-[#64748B] dark:text-[#71717A]`).
-- **Row Hover:** Background shift to `#F8FAFC dark:bg-[#18181B]` with clear focus outlines.
+- **Header:** Sticky header with `bg-slate-50 dark:bg-slate-950/60`, uppercase micro-headers (`text-[11px] font-semibold text-slate-500 dark:text-slate-400`).
+- **Row Hover:** Background shift to `bg-slate-50 dark:bg-slate-800/40` with clear focus outlines.
 
 ---
 
@@ -176,7 +176,7 @@ Typography prioritizes vertical compactness, strict scannability, and numeric al
 3. ❌ **NO Pastel Icon Bubbles:** Eradicate oversized pink, blue, green, and purple circular icon backgrounds behind metric numbers.
 4. ❌ **NO Outdated Pinterest Terminology:** Never use `Profile Views` (strictly **`Impressions`**) or `Monthly Reach` (strictly **`Total audience`**). Eradicate all traces of `Smart Topic Clusters`.
 5. ❌ **NO Inter Font on Display:** Use `Geist` for headers and `JetBrains Mono` for tabular figures.
-6. ❌ **NO Pure Black (`#000000`):** Use Zinc-950 (`#09090B`) in dark mode and Slate-50 (`#F8FAFC`) in light mode.
+6. ❌ **NO Pure Black (`#000000`):** Use Calm Slate-950 (`#020617`) in dark mode and Slate-50 (`#F8FAFC`) in light mode.
 7. ❌ **NO Regex CSS Attribute Hacks:** Ban all `[class*="bg-[#..."]` selectors in CSS stylesheets.
 8. ❌ **NO Body Dark Locks:** Ban hardcoding `<html class="dark">` and `:class="... ? 'dark' : ''"` on `<body>`.
 9. ❌ **NO AI Copywriting Clichés:** Ban terms like "Elevate your pins", "Unleash virality", "Seamless intelligence". Use quantitative labels ("Audience Velocity", "Net Delta", "Crawl Status").

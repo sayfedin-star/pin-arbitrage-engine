@@ -95,6 +95,11 @@ export function getDashboardClientPinsMembers() {
         },
 
         selectAllFilteredPins() {
+          if (typeof this.hasActiveCreatorFullSweep === 'function' && !this.hasActiveCreatorFullSweep()) {
+            this.selectAllFilteredMode = false;
+            this.showToast('Upgrade to Full Sweep to enroll all filtered catalog pins.', 'warning');
+            return;
+          }
           this.selectAllFilteredMode = true;
           const ids = (this.filteredAccountPins || []).map(p => String(p.pin_id || '')).filter(Boolean);
           this.selectedCreatorPinIds = Array.from(new Set(ids));
@@ -198,6 +203,11 @@ export function getDashboardClientPinsMembers() {
           const handle = this.cleanHandle(this.activeCreator.username);
           const compId = this.getNumericCreatorId(this.activeCreator);
           const isFilterMode = Boolean(this.selectAllFilteredMode);
+          if (isFilterMode && typeof this.hasActiveCreatorFullSweep === 'function' && !this.hasActiveCreatorFullSweep()) {
+            this.selectAllFilteredMode = false;
+            this.showToast('Upgrade to Full Sweep to enroll filtered catalog pins.', 'warning');
+            return;
+          }
           if (!isFilterMode && this.selectedCreatorPinIds.length === 0) return;
 
           this.isBulkTrackingPins = true;

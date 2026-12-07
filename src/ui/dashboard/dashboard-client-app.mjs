@@ -12,6 +12,7 @@ import { getDashboardClientWatchlistMembers } from './dashboard-client-watchlist
 import { getDashboardClientCreatorsMembers } from './dashboard-client-creators.mjs';
 import { getDashboardClientPinsMembers } from './dashboard-client-pins.mjs';
 import { getDashboardClientUrlsBoardsMembers } from './dashboard-client-boards.mjs';
+import { getDashboardClientCrawlMembers } from './dashboard-client-crawl.mjs';
 
 export function getDashboardClientAppScript() {
   return `    function formatNumberSafe(v) {
@@ -43,7 +44,9 @@ ${getDashboardClientCreatorsMembers()},
 
 ${getDashboardClientPinsMembers()},
 
-${getDashboardClientUrlsBoardsMembers()}
+${getDashboardClientUrlsBoardsMembers()},
+
+${getDashboardClientCrawlMembers()}
       };
     }
 

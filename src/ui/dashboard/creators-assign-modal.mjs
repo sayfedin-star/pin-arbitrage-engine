@@ -65,11 +65,18 @@ export function renderCreatorsAssignModal() {
 
                 <button type="button"
                         @click="assignCreatorToFolder(c.competitor_id || c.id || c.username, scopedFolderId)"
-                        class="px-2.5 py-1 rounded-lg text-xs font-semibold transition shrink-0 cursor-pointer"
+                        class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold transition shrink-0 cursor-pointer"
                         :class="isCreatorInFolder(c.competitor_id || c.id || c.username, scopedFolderId)
                           ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
                           : 'bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-800'">
-                  <span x-text="isCreatorInFolder(c.competitor_id || c.id || c.username, scopedFolderId) ? '✓ Linked' : '+ Link'"></span>
+                  <span x-show="isCreatorInFolder(c.competitor_id || c.id || c.username, scopedFolderId)" class="inline-flex items-center gap-1">
+                    <i data-lucide="check" class="w-3 h-3" aria-hidden="true"></i>
+                    <span>Linked</span>
+                  </span>
+                  <span x-show="!isCreatorInFolder(c.competitor_id || c.id || c.username, scopedFolderId)" class="inline-flex items-center gap-1">
+                    <i data-lucide="plus" class="w-3 h-3" aria-hidden="true"></i>
+                    <span>Link</span>
+                  </span>
                 </button>
               </div>
             </template>

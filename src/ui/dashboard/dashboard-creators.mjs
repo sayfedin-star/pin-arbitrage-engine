@@ -32,11 +32,19 @@ ${renderCreatorsLedgerView({ safeFolderId })}
               <!-- Watchlist Toggle + Mode Selector (Full Sweep vs Metrics Only) -->
               <div class="inline-flex items-center rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-0.5">
                 <button type="button" @click="toggleCreatorWatchlist(activeCreator)"
-                        class="px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer"
+                        class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
                         :class="isCreatorWatchlisted(activeCreator.username)
                           ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
-                          : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'"
-                        x-text="isCreatorWatchlisted(activeCreator.username) ? '✓ Watchlisted' : '+ Watchlist'"></button>
+                          : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'">
+                  <span x-show="isCreatorWatchlisted(activeCreator.username)" class="inline-flex items-center gap-1">
+                    <i data-lucide="check" class="w-3.5 h-3.5" aria-hidden="true"></i>
+                    <span>Watchlisted</span>
+                  </span>
+                  <span x-show="!isCreatorWatchlisted(activeCreator.username)" class="inline-flex items-center gap-1">
+                    <i data-lucide="plus" class="w-3.5 h-3.5" aria-hidden="true"></i>
+                    <span>Watchlist</span>
+                  </span>
+                </button>
                 <template x-if="isCreatorWatchlisted(activeCreator.username)">
                   <select :value="getCreatorWatchlistItem(activeCreator.username)?.sweep_mode || 'metrics_only'"
                           @change="setActiveCreatorWatchlistMode($event.target.value)"
@@ -48,20 +56,60 @@ ${renderCreatorsLedgerView({ safeFolderId })}
                 </template>
               </div>
 
+              <!-- Show 50 Pins (Live Pidgets Preview) -->
+              <button type="button" @click="openCreatorVisualFeed(activeCreator.username)"
+                      class="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">
+                <i data-lucide="grid-2x2" class="w-3.5 h-3.5" aria-hidden="true"></i>
+                <span>Show 50 Pins</span>
+              </button>
+
               <!-- Open on Pinterest -->
               <a :href="'https://www.pinterest.com/' + encodeURIComponent(cleanHandle(activeCreator.username)) + '/'"
                  target="_blank" rel="noopener noreferrer"
-                 class="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition">
+                 class="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">
                 <span>Open on Pinterest</span>
                 <i data-lucide="external-link" class="w-3.5 h-3.5" aria-hidden="true"></i>
               </a>
 
-              <!-- Primary Sync Now CTA -->
-              <button type="button" @click="syncActiveCreatorNow()" :disabled="isSyncingActiveCreator"
-                      class="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white px-4 text-xs font-semibold transition disabled:opacity-50 cursor-pointer">
-                <i data-lucide="refresh-cw" class="w-3.5 h-3.5" :class="isSyncingActiveCreator ? 'animate-spin' : ''" aria-hidden="true"></i>
-                <span x-text="isSyncingActiveCreator ? 'Syncing...' : 'Sync Now'">Sync Now</span>
-              </button>
+              <!-- Unified 4-Scope [Crawl] Dropdown -->
+              <div class="relative" @keydown.escape.window="crawlMenuOpen = false">
+                <button type="button" @click="crawlMenuOpen = !crawlMenuOpen" :disabled="isSyncingActiveCreator"
+                        aria-haspopup="menu" :aria-expanded="crawlMenuOpen ? 'true' : 'false'"
+                        class="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white px-4 text-xs font-semibold transition disabled:opacity-50 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">
+                  <i data-lucide="refresh-cw" class="w-3.5 h-3.5" :class="isSyncingActiveCreator ? 'animate-spin' : ''" aria-hidden="true"></i>
+                  <span x-text="isSyncingActiveCreator ? 'Crawling...' : 'Crawl'">Crawl</span>
+                  <i data-lucide="chevron-down" class="w-3.5 h-3.5" aria-hidden="true"></i>
+                </button>
+
+                <div x-show="crawlMenuOpen" x-cloak @click.away="crawlMenuOpen = false" role="menu" aria-label="Creator crawl scopes"
+                     class="absolute right-0 mt-2 w-72 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl p-1.5 z-40 space-y-0.5">
+                  <button type="button" role="menuitem" @click="dispatchCreatorCrawlScope('metrics_only')"
+                          class="w-full text-left px-3 py-2 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer">
+                    <div class="text-xs font-semibold text-slate-900 dark:text-slate-100">Metrics Only (Pulse)</div>
+                    <div class="text-[11px] text-slate-500 dark:text-slate-400">Audience, impressions, followers &amp; website</div>
+                  </button>
+                  <button type="button" role="menuitem" @click="dispatchCreatorCrawlScope('full_sweep')"
+                          class="w-full text-left px-3 py-2 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer">
+                    <div class="flex items-center justify-between gap-2">
+                      <span class="text-xs font-semibold text-slate-900 dark:text-slate-100">Full Sweep (All Pins)</span>
+                      <span x-show="!hasActiveCreatorFullSweep()" class="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-200 dark:border-amber-800/60">Upgrade</span>
+                    </div>
+                    <div class="text-[11px] text-slate-500 dark:text-slate-400">Crawl all boards, pins &amp; outbound domains</div>
+                  </button>
+                  <button type="button" role="menuitem" @click="dispatchCreatorCrawlScope('single_board')"
+                          class="w-full text-left px-3 py-2 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer">
+                    <div class="text-xs font-semibold text-slate-900 dark:text-slate-100">Single Board</div>
+                    <div class="text-[11px] text-slate-500 dark:text-slate-400">Open Boards Intelligence to crawl one board</div>
+                  </button>
+                  <button type="button" role="menuitem" @click="dispatchCreatorCrawlScope('selected_boards')"
+                          class="w-full text-left px-3 py-2 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer">
+                    <div class="flex items-center justify-between gap-2">
+                      <span class="text-xs font-semibold text-slate-900 dark:text-slate-100" x-text="'Selected Boards (' + selectedBoardIds.length + ')'">Selected Boards (0)</span>
+                    </div>
+                    <div class="text-[11px] text-slate-500 dark:text-slate-400">Crawl checked boards via board IDs</div>
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
 
@@ -81,12 +129,22 @@ ${renderCreatorsLedgerView({ safeFolderId })}
                   <div class="flex flex-wrap items-center gap-2">
                     <h1 class="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100 truncate"
                         x-text="decodeText(activeCreator.display_name || cleanHandle(activeCreator.username))"></h1>
-                    <template x-if="activeCreatorDetail?.profile?.website_domain">
+                    <template x-if="activeCreatorDetail?.profile?.website_domain && hasOfficialDomainInStudio()">
                       <a :href="'/domains/' + encodeURIComponent(activeCreatorDetail.profile.website_domain)"
                          class="inline-flex items-center gap-1 rounded-lg bg-slate-100 dark:bg-slate-800 px-2.5 py-0.5 text-[11px] font-mono tabular-nums font-medium text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-700 transition">
                         <i data-lucide="globe" class="w-3 h-3 shrink-0" aria-hidden="true"></i>
                         <span x-text="activeCreatorDetail.profile.website_domain"></span>
                         <span x-show="activeCreatorDetail.profile.verified_domain" class="text-slate-500 dark:text-slate-400">· Verified</span>
+                      </a>
+                    </template>
+                    <template x-if="activeCreatorDetail?.profile?.website_domain && !hasOfficialDomainInStudio()">
+                      <a :href="safeUrl(activeCreatorDetail?.profile?.website_url || ('https://' + activeCreatorDetail.profile.website_domain))"
+                         target="_blank" rel="noopener noreferrer"
+                         class="inline-flex items-center gap-1 rounded-lg bg-slate-100 dark:bg-slate-800 px-2.5 py-0.5 text-[11px] font-mono tabular-nums font-medium text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-700 transition">
+                        <i data-lucide="globe" class="w-3 h-3 shrink-0" aria-hidden="true"></i>
+                        <span x-text="activeCreatorDetail.profile.website_domain"></span>
+                        <span x-show="activeCreatorDetail.profile.verified_domain" class="text-slate-500 dark:text-slate-400">· Verified</span>
+                        <i data-lucide="external-link" class="w-2.5 h-2.5 shrink-0" aria-hidden="true"></i>
                       </a>
                     </template>
                   </div>
@@ -182,18 +240,23 @@ ${renderCreatorsLedgerView({ safeFolderId })}
             </div>
           </div>
 
-          <!-- Account Studio Monochrome Tab Strip -->
+          <!-- Account Studio Monochrome Tab Strip (WAI-ARIA Tablist) -->
           <div class="border-b border-slate-200 dark:border-slate-800 pb-3">
-            <div class="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-x-auto max-w-full">
-              <button type="button" @click="switchCreatorTab('overview')"
-                      class="flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-lg transition cursor-pointer whitespace-nowrap"
+            <div role="tablist" aria-label="Creator Studio sections"
+                 class="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-x-auto max-w-full">
+              <button type="button" id="creator-tab-overview" role="tab" aria-controls="creator-panel-overview"
+                      :aria-selected="activeCreatorTab === 'overview' ? 'true' : 'false'" :tabindex="activeCreatorTab === 'overview' ? 0 : -1"
+                      @click="switchCreatorTab('overview')" @keydown="onCreatorTabKeydown($event, 'overview')"
+                      class="flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-lg transition cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
                       :class="activeCreatorTab === 'overview' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'">
                 <i data-lucide="line-chart" class="w-3.5 h-3.5" aria-hidden="true"></i>
                 <span>Overview</span>
               </button>
 
-              <button type="button" @click="switchCreatorTab('all_pins')"
-                      class="flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-lg transition cursor-pointer whitespace-nowrap"
+              <button type="button" id="creator-tab-all_pins" role="tab" aria-controls="creator-panel-all_pins"
+                      :aria-selected="activeCreatorTab === 'all_pins' ? 'true' : 'false'" :tabindex="activeCreatorTab === 'all_pins' ? 0 : -1"
+                      @click="switchCreatorTab('all_pins')" @keydown="onCreatorTabKeydown($event, 'all_pins')"
+                      class="flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-lg transition cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
                       :class="activeCreatorTab === 'all_pins' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'">
                 <i data-lucide="list" class="w-3.5 h-3.5" aria-hidden="true"></i>
                 <span>Account Pins</span>
@@ -202,8 +265,10 @@ ${renderCreatorsLedgerView({ safeFolderId })}
                       x-text="formatNumber(activeCreatorCatalogTotal || activeCreatorAllPinsTotal || 0)"></span>
               </button>
 
-              <button type="button" x-show="externalUrlsCount > 0" @click="switchCreatorTab('top_urls')"
-                      class="flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-lg transition cursor-pointer whitespace-nowrap"
+              <button type="button" id="creator-tab-top_urls" role="tab" aria-controls="creator-panel-top_urls"
+                      :aria-selected="activeCreatorTab === 'top_urls' ? 'true' : 'false'" :tabindex="activeCreatorTab === 'top_urls' ? 0 : -1"
+                      x-show="externalUrlsCount > 0" @click="switchCreatorTab('top_urls')" @keydown="onCreatorTabKeydown($event, 'top_urls')"
+                      class="flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-lg transition cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
                       :class="activeCreatorTab === 'top_urls' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'">
                 <i data-lucide="link" class="w-3.5 h-3.5" aria-hidden="true"></i>
                 <span>Website Links</span>
@@ -212,8 +277,10 @@ ${renderCreatorsLedgerView({ safeFolderId })}
                       x-text="formatNumber(externalUrlsCount)"></span>
               </button>
 
-              <button type="button" @click="switchCreatorTab('boards')"
-                      class="flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-lg transition cursor-pointer whitespace-nowrap"
+              <button type="button" id="creator-tab-boards" role="tab" aria-controls="creator-panel-boards"
+                      :aria-selected="activeCreatorTab === 'boards' ? 'true' : 'false'" :tabindex="activeCreatorTab === 'boards' ? 0 : -1"
+                      @click="switchCreatorTab('boards')" @keydown="onCreatorTabKeydown($event, 'boards')"
+                      class="flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-lg transition cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
                       :class="activeCreatorTab === 'boards' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'">
                 <i data-lucide="layout-grid" class="w-3.5 h-3.5" aria-hidden="true"></i>
                 <span>Boards Intelligence</span>

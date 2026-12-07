@@ -146,6 +146,13 @@ export function getDashboardClientWatchlistMembers() {
                 ...this.watchlistedCreators,
                 [clean]: { id: data.item?.id || existing?.id || null, sweep_mode: sweepMode, is_paused: Boolean(data.item?.is_paused) }
               };
+              if (this.activeCreatorDetail) {
+                this.activeCreatorDetail = {
+                  ...this.activeCreatorDetail,
+                  has_full_sweep: sweepMode === 'full_sweep' && !data.item?.is_paused,
+                  watchlist_mode: sweepMode
+                };
+              }
               this.showToast('Watchlist mode set to ' + (sweepMode === 'full_sweep' ? 'Full Sweep' : 'Metrics Only') + '.', 'success');
             } else {
               this.showToast(data.error || 'Could not update Watchlist mode.', 'error');
@@ -158,7 +165,19 @@ export function getDashboardClientWatchlistMembers() {
         async toggleDomainWatchlist(item) {
           const dom = String(typeof item === 'string' ? item : (item?.domain || '')).trim().toLowerCase().replace(/^www\\./, '');
           if (!dom) return;
-          const already = Boolean((typeof item === 'object' && item?.is_domain_watchlisted) || this.isDomainWatchlisted(dom));
+          const already = Boolean(
+            (typeof item === 'object' && (item?.is_domain_watchlisted || item?.is_watchlisted)) ||
+            this.isDomainWatchlisted(dom)
+          );
+          const syncDetailDomains = (flag) => {
+            if (Array.isArray(this.activeCreatorDetail?.domains)) {
+              for (const d of this.activeCreatorDetail.domains) {
+                if (String(d?.domain || '').trim().toLowerCase().replace(/^www\\./, '') === dom) {
+                  d.is_watchlisted = flag;
+                }
+              }
+            }
+          };
           try {
             if (already) {
               const res = await (window.safeApiFetch || window.apiFetch || fetch)(
@@ -170,7 +189,11 @@ export function getDashboardClientWatchlistMembers() {
                 const next = { ...this.watchlistedDomains };
                 delete next[dom];
                 this.watchlistedDomains = next;
-                if (typeof item === 'object' && item) item.is_domain_watchlisted = false;
+                if (typeof item === 'object' && item) {
+                  item.is_domain_watchlisted = false;
+                  item.is_watchlisted = false;
+                }
+                syncDetailDomains(false);
                 this.showToast('Removed ' + dom + ' from Watchlist.', 'info');
               } else {
                 this.showToast(data.error || 'Could not remove domain from Watchlist.', 'error');
@@ -184,7 +207,11 @@ export function getDashboardClientWatchlistMembers() {
               const data = await res.json().catch(() => ({}));
               if (res.ok && data.success) {
                 this.watchlistedDomains = { ...this.watchlistedDomains, [dom]: { id: data.item?.id || null } };
-                if (typeof item === 'object' && item) item.is_domain_watchlisted = true;
+                if (typeof item === 'object' && item) {
+                  item.is_domain_watchlisted = true;
+                  item.is_watchlisted = true;
+                }
+                syncDetailDomains(true);
                 this.showToast('Added ' + dom + ' to Watchlist.', 'success');
               } else {
                 this.showToast(data.error || 'Could not watchlist domain.', 'error');

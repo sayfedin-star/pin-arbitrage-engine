@@ -3,7 +3,7 @@
  *
  * 3 calm monochrome filters ONLY: All Creators, 24h Surges, Watchlisted.
  * Default sort: 24h Audience Gain descending.
- * 3 calm per-row actions ONLY: Quick Peek 50, + Watchlist / ✓ Watchlisted, Remove.
+ * 3 calm per-row actions ONLY: Quick Peek 50, Watchlist toggle (Lucide icon), Remove.
  */
 import { renderCampaignWorkspaceHeader } from '../campaign-workspace-header.mjs';
 
@@ -248,11 +248,19 @@ export function renderCreatorsLedgerView({ safeFolderId = '' } = {}) {
                             Quick Peek 50
                           </button>
                           <button type="button" @click.stop="toggleCreatorWatchlist(c)"
-                                  class="px-2.5 py-1 rounded-lg text-[11px] font-semibold transition cursor-pointer whitespace-nowrap"
+                                  class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold transition cursor-pointer whitespace-nowrap"
                                   :class="isCreatorWatchlisted(c.username)
                                     ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
-                                    : 'border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300'"
-                                  x-text="isCreatorWatchlisted(c.username) ? '✓ Watchlisted' : '+ Watchlist'"></button>
+                                    : 'border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300'">
+                            <span x-show="isCreatorWatchlisted(c.username)" class="inline-flex items-center gap-1">
+                              <i data-lucide="check" class="w-3 h-3" aria-hidden="true"></i>
+                              <span>Watchlisted</span>
+                            </span>
+                            <span x-show="!isCreatorWatchlisted(c.username)" class="inline-flex items-center gap-1">
+                              <i data-lucide="plus" class="w-3 h-3" aria-hidden="true"></i>
+                              <span>Watchlist</span>
+                            </span>
+                          </button>
                           <button type="button" @click.stop="deleteCompetitor(c)"
                                   :aria-label="scopedFolderId ? ('Remove @' + cleanHandle(c.username) + ' from campaign') : ('Remove @' + cleanHandle(c.username))"
                                   class="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-semibold text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 transition cursor-pointer">

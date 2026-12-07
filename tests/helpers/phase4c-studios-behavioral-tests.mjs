@@ -304,12 +304,18 @@ export async function runPhase4CStudiosBehavioralTests() {
     assert.ok(currentMatches.every((k) => k === key), `Sidebar (${key}) must ONLY highlight "${key}", saw [${currentMatches.join(', ')}]`);
   }
 
-  // 6. Stage 2 Closure Regressions: /creators/@handle SSR 200, Quick Peek modal guards, Watchlist 24h growth,
+  // 6. Stage 2 & Phase E2 Closure Regressions: /creators/@handle SSR 200, Unified Quick Peek modal guards, Watchlist 24h growth,
   //    NULL velocity preservation on tracked-pins & all-pins, Power Filter SQL parity, & top-urls/pins ecosystem scope
   const qpfDash = renderCreatorVisualFeedModal({ variant: 'dashboard' });
   const qpfFold = renderCreatorVisualFeedModal({ variant: 'folders' });
   assert.ok(qpfDash.includes('image_small_url') && qpfDash.includes('safeImg('), 'Quick Peek must fallback to image_small_url and guard :src with safeImg');
   assert.ok(qpfFold.includes('safeImg(') && qpfFold.includes('created_at_pinterest || p.created_at'), 'Quick Peek folders variant must guard :src and fallback pin dates');
+  for (const [vName, html] of [['dashboard', qpfDash], ['folders', qpfFold]]) {
+    assert.ok(html.includes('x-if="p.in_workspace_db === true"'), `Quick Peek (${vName}) must gate /pin/:id Dossier link on p.in_workspace_db === true`);
+    assert.ok(html.includes('Live Preview'), `Quick Peek (${vName}) must render muted Live Preview fallback when pin is not in workspace DB`);
+    assert.ok(html.includes(':alt="decodeText(p.title || \'Pin\')"'), `Quick Peek (${vName}) must render accessible :alt on pin images`);
+    assert.ok(html.includes('boardFeedModalTitle'), `Quick Peek (${vName}) must support optional board title header`);
+  }
 
   const routeApp = makeTestApp({ sql: createMockSql(() => []) });
   try {
