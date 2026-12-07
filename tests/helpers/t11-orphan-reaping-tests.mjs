@@ -320,8 +320,9 @@ export async function runPhase4A7OrphanReapingTests() {
     assert.equal((await app.inject({ method: 'DELETE', url: '/api/folders/20/items/201', headers: h2 })).statusCode, 200);
     assert.equal(state.keywords.some((k) => k.id === 201), false);
 
-    // 2. WS2 batch keyword unlink ([202, 102]) -> reaps #202, preserves shared #102 in WS1
-    assert.equal((await app.inject({ method: 'DELETE', url: '/api/folders/20/items', headers: h2, payload: JSON.stringify({ keyword_ids: [202, 102] }) })).statusCode, 200);
+    // 2. WS2 canonical keyword unlinks (202, 102) -> reaps #202, preserves shared #102 in WS1
+    assert.equal((await app.inject({ method: 'DELETE', url: '/api/folders/20/items/202', headers: h2 })).statusCode, 200);
+    assert.equal((await app.inject({ method: 'DELETE', url: '/api/folders/20/items/102', headers: h2 })).statusCode, 200);
     assert.equal(state.keywords.some((k) => k.id === 202), false);
     assert.equal(state.keywords.some((k) => k.id === 102), true);
 
@@ -343,7 +344,7 @@ export async function runPhase4A7OrphanReapingTests() {
     assert.equal(state.creators.some((c) => c.id === 804), false);
 
     // 7. WS2 folder delete (#21) -> reaps #203 & #805
-    assert.equal((await app.inject({ method: 'DELETE', url: '/api/folders?id=21', headers: h2 })).statusCode, 200);
+    assert.equal((await app.inject({ method: 'DELETE', url: '/api/folders/21', headers: h2 })).statusCode, 200);
     assert.equal(state.keywords.some((k) => k.id === 203), false);
     assert.equal(state.creators.some((c) => c.id === 805), false);
 

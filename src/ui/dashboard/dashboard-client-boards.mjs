@@ -134,12 +134,13 @@ export function getDashboardClientUrlsBoardsMembers() {
           if (!numericId && !cleanUser) return;
           this.isSyncingBoards = true;
           try {
-            const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/creators/sync-boards'), {
+            const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/creators/dispatch-crawl'), {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
                 ...(numericId ? { competitor_id: numericId } : {}),
-                ...(cleanUser ? { username: cleanUser } : {})
+                ...(cleanUser ? { username: cleanUser } : {}),
+                crawl_mode: 'full_sweep'
               })
             });
             const data = await res.json().catch(() => ({}));
@@ -184,10 +185,10 @@ export function getDashboardClientUrlsBoardsMembers() {
             const qs = p.toString() ? ('?' + p.toString()) : '';
             const res = await (window.safeApiFetch || fetch)('/api/boards/' + encodeURIComponent(cleanId) + '/sections' + qs);
             const data = await res.json().catch(() => ({}));
-            if (res.ok && data.ok) {
+            if (res.ok && data.success) {
               this.boardSectionsList = data.sections || [];
             } else {
-              this.showToast(data.error || 'Could not load board sections.', 'error');
+              this.showToast(data.message || data.error || 'Could not load board sections.', 'error');
             }
           } catch (err) {
             this.showToast('Network error loading board sections: ' + err.message, 'error');
@@ -270,10 +271,16 @@ export function getDashboardClientUrlsBoardsMembers() {
           const handle = creator ? this.cleanHandle(creator.username) : '';
           if (!handle) return;
           try {
-            const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/creators/board-detail/sync'), {
+            const boardId = this.activeBoard?.board_id ? String(this.activeBoard.board_id).trim() : '';
+            const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/creators/dispatch-crawl'), {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ username: handle, board: this.activeBoardName })
+              body: JSON.stringify({
+                username: handle,
+                crawl_mode: 'single_board',
+                ...(boardId ? { board_ids: [boardId] } : { target_boards: [String(this.activeBoardName)] }),
+                personal_boards_only: false
+              })
             });
             const data = await res.json().catch(() => ({}));
             const ok = this._handleFleetResponse(res, data, 'Board sync for ' + this.activeBoardName);

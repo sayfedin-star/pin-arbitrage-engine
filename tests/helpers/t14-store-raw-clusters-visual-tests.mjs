@@ -289,10 +289,10 @@ export async function runPhase4A10VisualTrendsStoreRawTests() {
       assert.equal(vDb.json().seed_pin.title, ONCE);
       assert.equal(vDb.json().matches[0].title, ONCE);
 
-      // 2. Trends POST -> GET (including REM-P3-4 non-pin filtering & fallback pin link)
+      // 2. Trends POST /refresh -> GET (including REM-P3-4 non-pin filtering & fallback pin link)
       const tPost = await app.inject({
         method: 'POST',
-        url: '/api/keywords/trends',
+        url: '/api/keywords/trends/refresh',
         headers: WS_HEADERS(1),
         payload: JSON.stringify({ term: 'cozy decor', country: 'US' })
       });

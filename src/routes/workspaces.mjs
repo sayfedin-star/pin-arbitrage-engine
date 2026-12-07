@@ -37,6 +37,7 @@ import {
   resolveActivePinterestCookie
 } from '../modules/workspaces/context.mjs';
 import {
+  API_ERROR_RESPONSES,
   WORKSPACES_LIST_200_SCHEMA,
   WORKSPACE_SETTINGS_200_SCHEMA
 } from './schemas/hot-responses.mjs';
@@ -124,7 +125,12 @@ async function persistCookieProbeHealth(sql, workspaceId, cookieHealth, cookieLa
 export async function workspacesRoutesPlugin(app) {
   // 1. GET /api/workspaces
   app.get('/api/workspaces', {
-    schema: { response: { 200: WORKSPACES_LIST_200_SCHEMA } }
+    schema: {
+      response: {
+        200: WORKSPACES_LIST_200_SCHEMA,
+        ...API_ERROR_RESPONSES
+      }
+    }
   }, async (request) => {
     const { sql, workspaceId } = request.paeApi;
     const workspaces = await listWorkspaces(sql);
@@ -170,7 +176,12 @@ export async function workspacesRoutesPlugin(app) {
 
   // 3. GET /api/workspaces/settings
   app.get('/api/workspaces/settings', {
-    schema: { response: { 200: WORKSPACE_SETTINGS_200_SCHEMA } }
+    schema: {
+      response: {
+        200: WORKSPACE_SETTINGS_200_SCHEMA,
+        ...API_ERROR_RESPONSES
+      }
+    }
   }, async (request, reply) => {
     const { sql, workspaceId } = request.paeApi;
     reply.header('Cache-Control', 'private, no-store, no-cache, must-revalidate');
@@ -201,8 +212,8 @@ export async function workspacesRoutesPlugin(app) {
     }, 200, -1);
   });
 
-  // 3B. PUT / PATCH / POST /api/workspaces/settings
-  async function handleSettingsWrite(request, reply) {
+  // 3B. PATCH /api/workspaces/settings
+  app.patch('/api/workspaces/settings', async (request, reply) => {
     const { sql, workspaceId } = request.paeApi;
     reply.header('Cache-Control', 'private, no-store, no-cache, must-revalidate');
     const body = await request.json().catch(() => ({}));
@@ -231,10 +242,7 @@ export async function workspacesRoutesPlugin(app) {
       valid_newborn_cadence_days: VALID_NEWBORN_CADENCE_DAYS,
       settings
     }, 200, -1);
-  }
-  app.put('/api/workspaces/settings', handleSettingsWrite);
-  app.patch('/api/workspaces/settings', handleSettingsWrite);
-  app.post('/api/workspaces/settings', handleSettingsWrite);
+  });
 
   // 4A. GET /api/workspaces/cookie (100% symmetric across WS1 and WSN; zero env fallback)
   app.get('/api/workspaces/cookie', async (request, reply) => {
@@ -278,8 +286,8 @@ export async function workspacesRoutesPlugin(app) {
     }, 200, -1);
   });
 
-  // 4B. POST / PUT /api/workspaces/cookie
-  async function handleSaveCookie(request, reply) {
+  // 4B. POST /api/workspaces/cookie
+  app.post('/api/workspaces/cookie', async (request, reply) => {
     const { sql, workspaceId, env } = request.paeApi;
     reply.header('Cache-Control', 'private, no-store, no-cache, must-revalidate');
     try {
@@ -304,9 +312,7 @@ export async function workspacesRoutesPlugin(app) {
     } catch (err) {
       return jsonResponse({ success: false, error: redactSecrets(err?.message || String(err)) }, err.status || 400, -1);
     }
-  }
-  app.post('/api/workspaces/cookie', handleSaveCookie);
-  app.put('/api/workspaces/cookie', handleSaveCookie);
+  });
 
   // 4C. DELETE /api/workspaces/cookie
   app.delete('/api/workspaces/cookie', async (request, reply) => {
@@ -397,11 +403,11 @@ export async function workspacesRoutesPlugin(app) {
     }, 200, -1);
   });
 
-  // 5. GET / PATCH / PUT / DELETE /api/workspaces/:id
+  // 5. GET / PATCH / DELETE /api/workspaces/:id
   const STATIC_WORKSPACE_SUBPATH_ALLOW = {
     switch: 'POST',
-    settings: 'GET, POST, PUT, PATCH',
-    cookie: 'GET, POST, PUT, DELETE'
+    settings: 'GET, PATCH',
+    cookie: 'GET, POST, DELETE'
   };
   const resolveWorkspacePathId = (rawParam) => {
     const rawId = String(rawParam || '');
@@ -421,7 +427,7 @@ export async function workspacesRoutesPlugin(app) {
     return jsonResponse({ success: true, workspace: ws });
   });
 
-  async function handleWorkspaceUpdate(request) {
+  app.patch('/api/workspaces/:id', async (request) => {
     const { sql } = request.paeApi;
     const resolved = resolveWorkspacePathId(request.params?.id);
     if (resolved.response) return resolved.response;
@@ -430,9 +436,7 @@ export async function workspacesRoutesPlugin(app) {
     if (!updated) return jsonResponse({ success: false, error: 'NOT_FOUND', message: `Workspace ${resolved.id} not found.` }, 404);
     await invalidateEdgeCache('workspaces');
     return jsonResponse({ success: true, workspace: updated });
-  }
-  app.patch('/api/workspaces/:id', handleWorkspaceUpdate);
-  app.put('/api/workspaces/:id', handleWorkspaceUpdate);
+  });
 
   app.delete('/api/workspaces/:id', async (request, reply) => {
     const { sql, workspaceId } = request.paeApi;

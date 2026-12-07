@@ -156,10 +156,14 @@ export async function runPhase4A4GuardsTests() {
 
     const ws2Detail = await enrollApp.inject({ method: 'GET', url: '/api/creators/detail?username=brand_new_ws2', headers: ws2Headers, remoteAddress: '127.0.0.11' });
     assert.equal(ws2Detail.statusCode, 200);
-    const ws2Sync = await enrollApp.inject({ method: 'POST', url: '/api/creators/sync', headers: ws2Headers, remoteAddress: '127.0.0.11', payload: { username: 'brand_new_ws2' } });
-    assert.equal(ws2Sync.statusCode, 202);
+    const retiredSync = await enrollApp.inject({ method: 'POST', url: '/api/creators/sync', headers: ws2Headers, remoteAddress: '127.0.0.11', payload: { username: 'brand_new_ws2' } });
+    assert.equal(retiredSync.statusCode, 404);
+    assert.equal(retiredSync.json().success, false);
+    assert.equal(retiredSync.json().ok, undefined);
+    const ws2FullSweep = await enrollApp.inject({ method: 'POST', url: '/api/creators/dispatch-crawl', headers: ws2Headers, remoteAddress: '127.0.0.11', payload: { username: 'brand_new_ws2', crawl_mode: 'full_sweep' } });
+    assert.equal(ws2FullSweep.statusCode, 202);
     const ws2Crawl = await enrollApp.inject({ method: 'POST', url: '/api/creators/dispatch-crawl', headers: ws2Headers, remoteAddress: '127.0.0.11', payload: { username: 'brand_new_ws2', crawl_mode: 'discovery' } });
-    assert.equal(ws2Crawl.statusCode, 200);
+    assert.equal(ws2Crawl.statusCode, 202);
     assert.equal(dispatchedPayloads.length, 2);
     assert.ok(dispatchedPayloads.every((d) => d.body?.inputs?.workspace_id === '2' && d.body?.inputs?.target_account === 'brand_new_ws2'));
   } finally {
@@ -171,7 +175,7 @@ export async function runPhase4A4GuardsTests() {
     else delete process.env.GITHUB_PAT;
   }
 
-  // 2. P1-1: GET /api/creators/pins Attack Vector A (@chef vs @secret_chef_ws1) & Attack Vector B (3-char 'sec' vs 'secret_chef_ws1') + WS1 cbp/watchlist exclusion
+  // 2. P1-1: Retired GET /api/creators/pins returns 404; canonical GET /api/creators/all-pins enforces exact handle, tenant isolation & XSS stripping
   const vecSql = createMockSql((q, vals) => {
     if (q.includes('FROM workspaces w')) {
       return [
@@ -183,60 +187,57 @@ export async function runPhase4A4GuardsTests() {
       const targetUser = String(vals[2] || '').toLowerCase();
       const wid = Number(vals[vals.length - 1]);
       if (targetUser === 'chef' || targetUser === 'sec') {
-        return wid === 2 ? [{ owned: true, other_workspace_count: 0 }] : [{ owned: false, other_workspace_count: 1 }];
+        return wid === 2 ? [{ owned: true, other_workspace_count: 0, has_full_sweep: true }] : [{ owned: false, other_workspace_count: 1, has_full_sweep: false }];
       }
-      return wid === 1 ? [{ owned: true, other_workspace_count: 0 }] : [{ owned: false, other_workspace_count: 1 }];
+      return wid === 1 ? [{ owned: true, other_workspace_count: 0, has_full_sweep: true }] : [{ owned: false, other_workspace_count: 1, has_full_sweep: false }];
     }
     if (q.includes('FROM competitor_profiles') && q.includes('LIMIT 1')) {
-      const arg = String(vals[0] || '').toLowerCase();
-      if (arg === 'chef') return [{ id: 201, username: 'chef' }];
-      if (arg === 'sec') return [{ id: 202, username: 'sec' }];
-      return [{ id: 101, username: 'secret_chef_ws1' }];
+      const loweredVals = vals.map((v) => String(v ?? '').toLowerCase());
+      if (loweredVals.includes('chef') || loweredVals.includes('201')) return [{ id: 201, username: 'chef', has_full_sweep: true }];
+      if (loweredVals.includes('sec') || loweredVals.includes('202')) return [{ id: 202, username: 'sec', has_full_sweep: true }];
+      return [{ id: 101, username: 'secret_chef_ws1', has_full_sweep: true }];
     }
-    if (q.includes('FROM universal_master_pins ump')) {
-      if (q.includes('COUNT(*)')) return [{ total: 1 }];
+    if (q.includes('FROM universal_master_pins')) {
+      if (q.includes('SELECT COUNT(*)')) return [{ total: 1 }];
       return [{
         pin_id: '100000000000201',
-        account_username: 'chef',
+        creator_username: 'chef',
         title: 'Safe &amp; Clean',
-        link: '&#106;avascript:alert(1)',
+        destination_url: '&#106;avascript:alert(1)',
         image_url: 'javascript:alert(2)',
-        saves: 40,
-        repins: 10
+        save_count: 40,
+        repin_count: 10,
+        full_count: 1,
+        total_count: 1
       }];
     }
     return [];
   });
   const vecApp = makeTestApp({ sql: vecSql });
   try {
-    const vecARes = await vecApp.inject({ method: 'GET', url: '/api/creators/pins?account=chef', headers: ws2Headers, remoteAddress: '127.0.0.12' });
-    const vecBRes = await vecApp.inject({ method: 'GET', url: '/api/creators/pins?account=sec', headers: ws2Headers, remoteAddress: '127.0.0.12' });
-    const ws1UnscopedRes = await vecApp.inject({ method: 'GET', url: '/api/creators/pins', headers: ws1Headers, remoteAddress: '127.0.0.12' });
+    const retiredPinsRes = await vecApp.inject({ method: 'GET', url: '/api/creators/pins?account=chef', headers: ws2Headers, remoteAddress: '127.0.0.12' });
+    assert.equal(retiredPinsRes.statusCode, 404);
+    assert.equal(retiredPinsRes.json().success, false);
+    assert.equal(retiredPinsRes.json().ok, undefined);
+
+    const vecARes = await vecApp.inject({ method: 'GET', url: '/api/creators/all-pins?username=chef', headers: ws2Headers, remoteAddress: '127.0.0.12' });
+    const vecBRes = await vecApp.inject({ method: 'GET', url: '/api/creators/all-pins?username=sec', headers: ws2Headers, remoteAddress: '127.0.0.12' });
+    const crossTenantRes = await vecApp.inject({ method: 'GET', url: '/api/creators/all-pins?username=secret_chef_ws1', headers: ws2Headers, remoteAddress: '127.0.0.12' });
     assert.equal(vecARes.statusCode, 200);
     assert.equal(vecBRes.statusCode, 200);
-    assert.equal(ws1UnscopedRes.statusCode, 200);
+    assert.equal(crossTenantRes.statusCode, 404);
 
-    // P2-4 check on GET /api/creators/pins: both link & image_url XSS stripped!
-    assert.equal(vecARes.json().pins[0].link, '');
+    // P2-4 check on GET /api/creators/all-pins: both destination_url & image_url XSS stripped!
+    assert.equal(vecARes.json().pins[0].destination_url, '');
     assert.equal(vecARes.json().pins[0].image_url, '');
 
-    const umpCalls = vecSql.calls.filter((c) => c.sql.includes('FROM universal_master_pins ump') && !c.sql.includes('COUNT(*)'));
-    assert.equal(umpCalls.length, 3);
+    const umpCalls = vecSql.calls.filter((c) => c.sql.includes('FROM universal_master_pins') && !c.sql.includes('SELECT COUNT(*)'));
+    assert.ok(umpCalls.length >= 2);
     for (const c of umpCalls) {
       assert.equal(/creator_username[^)]*\)\s*LIKE/i.test(c.sql), false, 'P1-1: creator_username must NEVER use substring LIKE');
-      assert.ok(c.sql.includes("LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = "), 'P1-1: creator_username must use exact idx_ump_creator_clean equality');
-      assert.ok(c.sql.includes('JOIN competitor_profiles cp_acc ON cp_acc.id = cbp.competitor_id'), 'P1-1: account filter must include exact competitor_board_pins match');
+      assert.equal(c.values.includes('%chef%'), false);
+      assert.equal(c.values.includes('%sec%'), false);
     }
-    // Attack Vector A (@chef) & B ('sec'): scopeWid === 2 unconditionally (never NULL!), exact handle bound without % wildcards!
-    assert.ok(umpCalls[0].values.includes('chef') && !umpCalls[0].values.includes('%chef%'));
-    assert.ok(umpCalls[0].values.includes(2), 'Attack Vector A: scopeWid must stay 2 even when account is provided');
-    assert.ok(umpCalls[1].values.includes('sec') && !umpCalls[1].values.includes('%sec%'));
-    assert.ok(umpCalls[1].values.includes(2), 'Attack Vector B: scopeWid must stay 2 even when account is provided');
-    // WS1 scopeWid=1 uses symmetric V6 workspace_watchlist (full_sweep) + workspace_creator_tracked_pins
-    assert.ok(umpCalls[2].values.includes(1));
-    assert.ok(umpCalls[2].sql.includes('workspace_watchlist ww'));
-    assert.ok(umpCalls[2].sql.includes("sweep_mode = 'full_sweep'"));
-    assert.ok(umpCalls[2].sql.includes('workspace_creator_tracked_pins wctp'));
   } finally {
     await vecApp.close();
   }

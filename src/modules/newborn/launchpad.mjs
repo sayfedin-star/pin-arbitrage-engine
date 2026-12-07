@@ -36,15 +36,9 @@ function sanitizeLaunchpadTrendItem(item) {
 
 export { fetchNewbornCandidateAccounts } from './launchpad-accounts.mjs';
 
-export const LAUNCHPAD_CACHE_KEY = 'newborn_launchpad_cache';
 const LAUNCHPAD_TRENDS_CACHE_KIND = 'launchpad_trends';
 const LAUNCHPAD_ZERO_QUERY_CACHE_KIND = 'launchpad_zero_query';
 const LAUNCHPAD_TTL_SECONDS = 21600;
-
-export function resolveLaunchpadCacheKey(workspaceId = 1) {
-  const wid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
-  return wid === 1 ? LAUNCHPAD_CACHE_KEY : `${LAUNCHPAD_CACHE_KEY}_ws_${wid}`;
-}
 
 function buildLaunchpadBucketKey({
   country,

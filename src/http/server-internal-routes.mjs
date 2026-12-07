@@ -1,14 +1,13 @@
 /**
- * Native Fastify Health & Internal Administration Routes
- * (`/api/health`, `/api/internal/ingest`, `/api/internal/queue`)
+ * Native Fastify Health Check Route (`/api/health`)
  */
 
 import fs from 'node:fs';
 import path from 'node:path';
 import { getPoolStats } from '../db/client.mjs';
 import { isLoopbackIp } from '../lib/validators.mjs';
-import { HEALTH_RESPONSE_200_SCHEMA } from '../routes/schemas/hot-responses.mjs';
-import { redactSecrets, verifyApiAuthentication } from './security-and-response.mjs';
+import { HEALTH_RESPONSE_200_SCHEMA, API_ERROR_RESPONSES } from '../routes/schemas/hot-responses.mjs';
+import { redactSecrets } from './security-and-response.mjs';
 
 let cachedGitCommitSha = null;
 
@@ -71,14 +70,15 @@ function getGitCommitSha(forceRefresh = false, envObj = null) {
 }
 
 /**
- * Registers `/api/health`, `/api/internal/ingest`, and `/api/internal/queue` on the Fastify app.
+ * Registers `/api/health` on the Fastify app.
  */
 export function registerInternalServerRoutes(app, { env, taskQueue, getServerSqlClient }) {
   // Native Fastify GET /api/health (minimal unauth; full diagnostics only when authenticated)
   app.get('/api/health', {
     schema: {
       response: {
-        200: HEALTH_RESPONSE_200_SCHEMA
+        200: HEALTH_RESPONSE_200_SCHEMA,
+        ...API_ERROR_RESPONSES
       }
     }
   }, async (request, reply) => {
@@ -101,8 +101,9 @@ export function registerInternalServerRoutes(app, { env, taskQueue, getServerSql
 
     if (!isAuthenticated) {
       const unauthPayload = {
-        ok: isHealthy,
-        status: isHealthy ? 'healthy' : 'degraded'
+        success: isHealthy,
+        status: isHealthy ? 'healthy' : 'degraded',
+        ...(!isHealthy ? { error: 'DB_UNAVAILABLE', message: 'Database connection unavailable.' } : {})
       };
       if (isLoopbackIp(request.ip)) {
         unauthPayload.commit = getGitCommitSha(false, env);
@@ -116,7 +117,7 @@ export function registerInternalServerRoutes(app, { env, taskQueue, getServerSql
 
     const poolStats = getPoolStats(currentSql);
     const payload = {
-      ok: isHealthy,
+      success: isHealthy,
       status: isHealthy ? 'healthy' : 'degraded',
       server: 'node_native_pae_server',
       database: dbStatus,
@@ -133,125 +134,18 @@ export function registerInternalServerRoutes(app, { env, taskQueue, getServerSql
       timestamp: new Date().toISOString()
     };
 
-    if (dbError) payload.error = redactSecrets(dbError);
+    if (dbError) {
+      payload.error = 'DB_UNAVAILABLE';
+      payload.message = redactSecrets(dbError);
+    } else if (!isHealthy) {
+      payload.error = 'DB_UNAVAILABLE';
+      payload.message = 'Database connection unavailable.';
+    }
 
     return reply
       .code(isHealthy ? 200 : 503)
       .header('Content-Type', 'application/json')
       .header('Cache-Control', 'no-store, no-cache, must-revalidate')
       .send(payload);
-  });
-
-  function enforceInternalAdminAuth(request, reply) {
-    const auth = verifyApiAuthentication(request, env);
-    if (!auth.authorized) {
-      reply
-        .code(auth.status || 401)
-        .header('Content-Type', 'application/json')
-        .header('Cache-Control', 'no-store, no-cache, must-revalidate, private')
-        .send(auth.payload || {
-          success: false,
-          error: 'UNAUTHORIZED',
-          message: auth.reason || 'Unauthorized.'
-        });
-      return false;
-    }
-    return true;
-  }
-
-  function sendQueueSaturatedReply(reply) {
-    return reply
-      .code(503)
-      .header('Content-Type', 'application/json')
-      .header('Cache-Control', 'no-store, no-cache, must-revalidate, private')
-      .header('Retry-After', '5')
-      .send({
-        success: false,
-        queued: false,
-        error: 'QUEUE_SATURATED',
-        message: `Ingestion queue saturated (pending=${taskQueue.pending}, maxPending=${taskQueue.maxPending}). Please retry shortly.`
-      });
-  }
-
-  // Native Fastify POST /api/internal/ingest
-  app.post('/api/internal/ingest', async (request, reply) => {
-    if (!enforceInternalAdminAuth(request, reply)) {
-      return;
-    }
-
-    if (taskQueue.isSaturated) {
-      return sendQueueSaturatedReply(reply);
-    }
-
-    const currentSql = env.SQL_CLIENT || getServerSqlClient(env.DATABASE_URL);
-    if (!currentSql) {
-      return reply
-        .code(503)
-        .header('Content-Type', 'application/json')
-        .header('Cache-Control', 'no-store, no-cache, must-revalidate, private')
-        .header('Retry-After', '3')
-        .send({
-          success: false,
-          queued: false,
-          error: 'DB_UNAVAILABLE',
-          message: 'Database connection unavailable. Internal ingestion rejected.'
-        });
-    }
-
-    const payload = request.body || {};
-    const items = Array.isArray(payload.pins) ? payload.pins : (Array.isArray(payload.items) ? payload.items : []);
-    const creator = payload.creator || payload.account_username || null;
-    const ingestType = payload.type || (creator ? 'creator_pins' : 'pins');
-
-    if (items.length > 0) {
-      taskQueue.add(async () => {
-        try {
-          const { ingestPinsBatch } = await import('../modules/pins/repository.mjs');
-          if (creator) {
-            await ingestPinsBatch(currentSql, items, creator, {
-              pillar: 'creator_hub',
-              filterQualified: Boolean(payload.filterQualified)
-            });
-          } else {
-            await ingestPinsBatch(currentSql, items, { pillar: 'internal_ingest' });
-          }
-        } catch (ingestErr) {
-          console.error('[POST /api/internal/ingest background note]:', redactSecrets(ingestErr?.message || String(ingestErr)));
-        }
-      }).catch((qErr) => {
-        console.warn('[POST /api/internal/ingest queue note]:', qErr?.message || qErr);
-      });
-    }
-
-    return reply
-      .code(202)
-      .header('Content-Type', 'application/json')
-      .header('Cache-Control', 'no-store, no-cache, must-revalidate, private')
-      .send({
-        success: true,
-        queued: true,
-        type: ingestType,
-        received: items.length,
-        creator: creator || null,
-        message: `Successfully accepted and queued ${items.length} items for background ingestion.`
-      });
-  });
-
-  // Native Fastify GET /api/internal/queue
-  app.get('/api/internal/queue', async (request, reply) => {
-    if (!enforceInternalAdminAuth(request, reply)) {
-      return;
-    }
-
-    return reply
-      .code(200)
-      .header('Content-Type', 'application/json')
-      .header('Cache-Control', 'no-store, no-cache, must-revalidate, private')
-      .send({
-        success: true,
-        pending: taskQueue.pending,
-        active: taskQueue.active,
-        max_pending: taskQueue.maxPending
-      });
   });
 }

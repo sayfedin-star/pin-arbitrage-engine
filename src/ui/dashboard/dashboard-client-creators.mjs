@@ -191,8 +191,13 @@ export function getDashboardClientCreatorsMembers() {
           this.isSyncingActiveCreator = true;
           try {
             const numericId = this.getNumericCreatorId(this.activeCreator);
-            const payload = numericId ? { id: numericId, username: cleanUser } : { username: cleanUser };
-            const res = await (window.safeApiFetch || window.apiFetch || fetch)(this.getApiUrl('/api/creators/full-sweep'), {
+            const wl = typeof this.getCreatorWatchlistItem === 'function' ? this.getCreatorWatchlistItem(cleanUser) : null;
+            const isFullSweep = Boolean(this.activeCreator?.has_full_sweep || (wl && String(wl.sweep_mode || '').toLowerCase() === 'full_sweep'));
+            const payload = {
+              ...(numericId ? { id: numericId, username: cleanUser } : { username: cleanUser }),
+              crawl_mode: isFullSweep ? 'full_sweep' : 'metrics_only'
+            };
+            const res = await (window.safeApiFetch || window.apiFetch || fetch)(this.getApiUrl('/api/creators/dispatch-crawl'), {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify(payload)
@@ -340,10 +345,15 @@ export function getDashboardClientCreatorsMembers() {
               await this.toggleCreatorWatchlist(handle);
             }
             if (this.newCompetitorSyncNow) {
-              const syncRes = await (window.apiFetch || fetch)(this.getApiUrl('/api/creators/full-sweep'), {
+              const wl = typeof this.getCreatorWatchlistItem === 'function' ? this.getCreatorWatchlistItem(handle) : null;
+              const isFullSweep = Boolean(wl && String(wl.sweep_mode || '').toLowerCase() === 'full_sweep');
+              const syncRes = await (window.apiFetch || fetch)(this.getApiUrl('/api/creators/dispatch-crawl'), {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ username: handle })
+                body: JSON.stringify({
+                  username: handle,
+                  crawl_mode: isFullSweep ? 'full_sweep' : 'metrics_only'
+                })
               });
               const syncData = await syncRes.json().catch(() => ({}));
               this._handleFleetResponse(syncRes, syncData, 'Initial sync for @' + handle);
@@ -402,11 +412,11 @@ export function getDashboardClientCreatorsMembers() {
           try {
             const res = await (window.apiFetch || fetch)('/api/creators/' + encodeURIComponent(cleanUser) + '/latest-pins');
             const data = await res.json().catch(() => ({}));
-            if (res.ok && data.ok) {
+            if (res.ok && data.success) {
               this.visualFeedPins = data.pins || [];
               if (data.user) this.visualFeedUser = data.user;
             } else {
-              this.showToast(data.error || 'Could not load visual feed.', 'error');
+              this.showToast(data.message || data.error || 'Could not load visual feed.', 'error');
             }
           } catch (err) {
             this.showToast('Network error loading visual feed: ' + err.message, 'error');

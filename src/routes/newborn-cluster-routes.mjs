@@ -36,7 +36,7 @@ export function registerNewbornClusterRoutes(app, { dispatchHuntExecution }) {
     const q = String(searchParams.get('q') || searchParams.get('term') || searchParams.get('keyword') || '').trim();
     if (q.length > 120 || /https?:\/\//i.test(q) || /[\r\n]/.test(q) || q.split(/\s+/).filter(Boolean).length > 12) {
       return jsonResponse({
-        success: true, ok: true, found: false, skipped_reason: 'query_too_long_or_not_keyword',
+        success: true, found: false, skipped_reason: 'query_too_long_or_not_keyword',
         term: q.slice(0, 120), idea_url: null, internal_search_count: 0, formatted_volume: '0',
         weekly_change: null, monthly_change: null, yearly_change: null,
         seo_breadcrumbs: [], related_interests: [], ideas_pivots: []

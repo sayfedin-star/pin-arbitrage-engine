@@ -17,7 +17,6 @@ import {
 } from '../workspaces/context.mjs';
 import {
   parseStrictPositiveInt,
-  parseStrictPositiveIntList,
   reapOrphanedKeywordsAfterUnlink,
   reapOrphanedCreatorsAfterUnlink
 } from '../workspaces/entity-lifecycle.mjs';
@@ -398,33 +397,4 @@ export async function removeKeywordFromFolder(sql, folderId, keywordId, { worksp
 
   invalidateFolderCache(numericFolderId, wid);
   return deletedRow;
-}
-
-export async function batchRemoveKeywordsFromFolder(sql, folderId, keywordIds = [], { workspaceId = null } = {}) {
-  const numericFolderId = parseStrictPositiveInt(folderId);
-  if (!numericFolderId) throw makeHttpError('Invalid folder ID', 400);
-  const parsedIds = parseStrictPositiveIntList(keywordIds);
-  if (!parsedIds.ok) throw makeHttpError('Valid positive integer keyword_ids array is required', 400);
-  const cleanIds = parsedIds.ids;
-  const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
-  await assertFolderInWorkspace(sql, numericFolderId, wid);
-
-  const unlinkedIds = await runInTx(sql, async (tx) => {
-    const deleted = await tx`
-      DELETE FROM keyword_folder_items WHERE folder_id = ${numericFolderId} AND workspace_id = ${wid} AND keyword_id = ANY(${cleanIds}::int[]) RETURNING keyword_id;
-    `;
-    await tx`UPDATE keyword_folders SET updated_at = NOW() WHERE id = ${numericFolderId} AND workspace_id = ${wid};`;
-    const removed = [...new Set(
-      (Array.isArray(deleted) ? deleted : [])
-        .map((r) => parseStrictPositiveInt(r?.keyword_id))
-        .filter((n) => n !== null)
-    )];
-    if (removed.length > 0) {
-      await reapOrphanedKeywordsAfterUnlink(tx, removed, wid);
-    }
-    return removed;
-  });
-
-  invalidateFolderCache(numericFolderId, wid);
-  return { removed: unlinkedIds.length, removed_ids: unlinkedIds };
 }

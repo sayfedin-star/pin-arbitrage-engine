@@ -200,10 +200,8 @@ export function getPinDetailsClientWatchlistDeleteMembers() {
           this.isDeleting = true;
           try {
             const fetcher = typeof window !== 'undefined' ? (window.safeApiFetch || fetch) : fetch;
-            const res = await fetcher('/api/pins/' + encodeURIComponent(this.pinId) + '/serp-positions', {
-              method: 'DELETE',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ keyword_id: kw.keyword_id, snapshot_date: date })
+            const res = await fetcher('/api/keywords/' + encodeURIComponent(String(kw.keyword_id)) + '/pins/' + encodeURIComponent(this.pinId), {
+              method: 'DELETE'
             });
             const data = await res.json().catch(() => ({}));
             if (res.ok && data?.success) {
@@ -232,7 +230,7 @@ export function getPinDetailsClientWatchlistDeleteMembers() {
           this.isDeleting = true;
           try {
             const fetcher = typeof window !== 'undefined' ? (window.safeApiFetch || fetch) : fetch;
-            const res = await fetcher('/api/pins/' + encodeURIComponent(this.pinId) + '/daily-metrics/' + encodeURIComponent(String(date)), { method: 'DELETE' });
+            const res = await fetcher('/api/pins/' + encodeURIComponent(this.pinId) + '/snapshots/' + encodeURIComponent(String(date)), { method: 'DELETE' });
             const data = await res.json().catch(() => ({}));
             if (res.ok && data?.success) {
               this.showToast('Snapshot for ' + date + ' removed');

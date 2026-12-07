@@ -177,7 +177,8 @@ export async function runPublicAllowlistHealthRedactionTests() {
     });
     assert.equal(extSpoofHealth.statusCode, 200);
     const extSpoofBody = extSpoofHealth.json();
-    assert.equal(extSpoofBody.ok, true);
+    assert.equal(extSpoofBody.success, true);
+    assert.equal(extSpoofBody.ok, undefined);
     assert.equal(extSpoofBody.status, 'healthy');
     assert.equal(extSpoofBody.commit, undefined, 'External unauthenticated /api/health must omit commit even with spoofed XFF');
     assert.equal(extSpoofBody.pool, undefined, 'External unauthenticated /api/health must omit pool');
@@ -191,7 +192,8 @@ export async function runPublicAllowlistHealthRedactionTests() {
     });
     assert.equal(proxiedExtHealth.statusCode, 200);
     const proxiedExtBody = proxiedExtHealth.json();
-    assert.equal(proxiedExtBody.ok, true);
+    assert.equal(proxiedExtBody.success, true);
+    assert.equal(proxiedExtBody.ok, undefined);
     assert.equal(proxiedExtBody.status, 'healthy');
     assert.equal(proxiedExtBody.commit, undefined, 'Trusted-proxy forwarded external /api/health must omit commit');
     assert.equal(proxiedExtBody.pool, undefined, 'Trusted-proxy forwarded external /api/health must omit pool');
@@ -205,7 +207,8 @@ export async function runPublicAllowlistHealthRedactionTests() {
       });
       assert.equal(loopbackHealth.statusCode, 200);
       const loopbackBody = loopbackHealth.json();
-      assert.equal(loopbackBody.ok, true);
+      assert.equal(loopbackBody.success, true);
+      assert.equal(loopbackBody.ok, undefined);
       assert.equal(loopbackBody.status, 'healthy');
       assert.ok(
         typeof loopbackBody.commit === 'string' && loopbackBody.commit.length > 0,
@@ -223,7 +226,8 @@ export async function runPublicAllowlistHealthRedactionTests() {
     });
     assert.equal(apiKeyHealth.statusCode, 200);
     const authBody = apiKeyHealth.json();
-    assert.equal(authBody.ok, true);
+    assert.equal(authBody.success, true);
+    assert.equal(authBody.ok, undefined);
     assert.equal(authBody.status, 'healthy');
     assert.equal(typeof authBody.commit, 'string');
     assert.ok(authBody.pool && typeof authBody.pool === 'object');
@@ -328,19 +332,19 @@ export async function runSsrInvalidApiKeyRejectionTests() {
     });
     assert.equal(delSettings.statusCode, 405);
     assert.ok(
-      String(delSettings.headers.allow || '').includes('GET, POST, PUT, PATCH'),
-      `Expected Allow header to include 'GET, POST, PUT, PATCH', got '${delSettings.headers.allow}'`
+      String(delSettings.headers.allow || '').includes('GET, PATCH'),
+      `Expected Allow header to include 'GET, PATCH', got '${delSettings.headers.allow}'`
     );
 
-    const getFolderItems = await app.inject({
-      method: 'GET',
-      url: '/api/folders/items',
+    const delFolderByKeyword = await app.inject({
+      method: 'DELETE',
+      url: '/api/folders/by-keyword',
       headers: authHeaders
     });
-    assert.equal(getFolderItems.statusCode, 405);
+    assert.equal(delFolderByKeyword.statusCode, 405);
     assert.ok(
-      String(getFolderItems.headers.allow || '').includes('POST, DELETE'),
-      `Expected Allow header to include 'POST, DELETE', got '${getFolderItems.headers.allow}'`
+      String(delFolderByKeyword.headers.allow || '').includes('GET, HEAD'),
+      `Expected Allow header to include 'GET, HEAD', got '${delFolderByKeyword.headers.allow}'`
     );
   } finally {
     _resetLoginRateLimiterForTest();

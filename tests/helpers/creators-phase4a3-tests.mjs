@@ -206,24 +206,19 @@ export async function runPhase4A3GuardsTests() {
     const ws2Usernames = ws2Hub.json().competitors.map((c) => c.username);
     assert.deepEqual(ws2Usernames.sort(), ['secret_ws2_handle', 'shared_handle'], 'WS2 hub must include creators from source_folder_id & workspace_creator_tracked_pins only');
 
-    // Bidirectional GET /api/creators/pins + GET /api/creators/tracked-pins + aliases
-    const pinsForeignWs1 = await p2App.inject({ method: 'GET', url: '/api/creators/pins?competitor_id=88', headers: ws1Headers, remoteAddress: '127.0.0.8' });
-    assert.equal(pinsForeignWs1.statusCode, 404);
-    assert.equal(JSON.stringify(pinsForeignWs1.json()).includes('secret_ws2_handle'), false);
+    // Retired GET /api/creators/pins returns 404; canonical GET /api/creators/all-pins & /tracked-pins remain strictly isolated
+    const pinsRetiredWs1 = await p2App.inject({ method: 'GET', url: '/api/creators/pins?competitor_id=88', headers: ws1Headers, remoteAddress: '127.0.0.8' });
+    assert.equal(pinsRetiredWs1.statusCode, 404);
+    assert.equal(JSON.stringify(pinsRetiredWs1.json()).includes('secret_ws2_handle'), false);
 
-    const pinsForeignWs2 = await p2App.inject({ method: 'GET', url: '/api/creators/pins?id=77', headers: ws2Headers, remoteAddress: '127.0.0.8' });
-    assert.equal(pinsForeignWs2.statusCode, 404);
-    assert.equal(JSON.stringify(pinsForeignWs2.json()).includes('secret_ws1_handle'), false);
-    assert.equal(p2Sql.calls.some((c) => c.sql.includes('FROM universal_master_pins')), false, 'Foreign /api/creators/pins must 404 before querying universal_master_pins');
+    const allPinsForeignWs1 = await p2App.inject({ method: 'GET', url: '/api/creators/all-pins?competitor_id=88', headers: ws1Headers, remoteAddress: '127.0.0.8' });
+    assert.equal(allPinsForeignWs1.statusCode, 404);
+    assert.equal(JSON.stringify(allPinsForeignWs1.json()).includes('secret_ws2_handle'), false);
 
-    // Unscoped WS1 & WS2 GET /api/creators/pins passes workspaceId into listArchivedPins SQL
-    const pinsUnscopedWs1 = await p2App.inject({ method: 'GET', url: '/api/creators/pins', headers: ws1Headers, remoteAddress: '127.0.0.8' });
-    const pinsUnscopedWs2 = await p2App.inject({ method: 'GET', url: '/api/creators/pins', headers: ws2Headers, remoteAddress: '127.0.0.8' });
-    assert.equal(pinsUnscopedWs1.statusCode, 200);
-    assert.equal(pinsUnscopedWs2.statusCode, 200);
-    const umpQueries = p2Sql.calls.filter((c) => c.sql.includes('FROM universal_master_pins ump'));
-    assert.ok(umpQueries.some((c) => c.values.includes(1) && c.sql.includes('workspace_watchlist')), 'Unscoped WS1 /api/creators/pins must bind workspaceId=1 symmetrically');
-    assert.ok(umpQueries.some((c) => c.values.includes(2) && c.sql.includes('workspace_creator_tracked_pins')), 'Unscoped WS2 /api/creators/pins must bind workspaceId=2');
+    const allPinsForeignWs2 = await p2App.inject({ method: 'GET', url: '/api/creators/all-pins?id=77', headers: ws2Headers, remoteAddress: '127.0.0.8' });
+    assert.equal(allPinsForeignWs2.statusCode, 404);
+    assert.equal(JSON.stringify(allPinsForeignWs2.json()).includes('secret_ws1_handle'), false);
+    assert.equal(p2Sql.calls.some((c) => c.sql.includes('FROM universal_master_pins')), false, 'Foreign /api/creators/all-pins must 404 before querying universal_master_pins');
 
     const trackedForeignWs1 = await p2App.inject({ method: 'GET', url: '/api/creators/tracked-pins?competitor_id=88', headers: ws1Headers, remoteAddress: '127.0.0.8' });
     const trackedForeignWs2 = await p2App.inject({ method: 'GET', url: '/api/creators/tracked-pins?username=secret_ws1_handle', headers: ws2Headers, remoteAddress: '127.0.0.8' });
@@ -279,7 +274,7 @@ export async function runPhase4A3GuardsTests() {
       remoteAddress: '127.0.0.10',
       payload: { ids: [77], crawl_mode: 'discovery', target_boards: 'health-and-wellness' }
     });
-    assert.equal(crawlRes.statusCode, 200);
+    assert.equal(crawlRes.statusCode, 202);
     assert.equal(crawlRes.json().dispatched_count, 1);
 
     const relWfRes = await wfApp.inject({
@@ -291,59 +286,41 @@ export async function runPhase4A3GuardsTests() {
     });
     assert.equal(relWfRes.statusCode, 200);
 
-    const relLiveRes = await wfApp.inject({
+    const singleBoardRes = await wfApp.inject({
       method: 'POST',
-      url: '/api/creators/related-pins/harvest-live',
+      url: '/api/creators/dispatch-crawl',
       headers: ws1Headers,
       remoteAddress: '127.0.0.10',
-      payload: { account: 'secret_ws1_handle', pin_id: '100000000000077' }
+      payload: { competitor_id: 77, crawl_mode: 'single_board', target_boards: ['healthy-dinners'] }
     });
-    assert.equal(relLiveRes.statusCode, 202);
+    assert.equal(singleBoardRes.statusCode, 202);
 
-    const syncBoardsAlias = await wfApp.inject({
+    const multiBoardRes = await wfApp.inject({
       method: 'POST',
-      url: '/api/creators/sync-boards',
+      url: '/api/creators/dispatch-crawl',
       headers: ws1Headers,
       remoteAddress: '127.0.0.10',
-      payload: { id: 77 }
+      payload: { ids: [77], crawl_mode: 'multi_board', board_slugs: ['keto', 'paleo'] }
     });
-    assert.equal(syncBoardsAlias.statusCode, 202);
+    assert.equal(multiBoardRes.statusCode, 202);
 
-    const syncPinsAlias = await wfApp.inject({
+    const pulseOnlyRes = await wfApp.inject({
       method: 'POST',
-      url: '/api/creators/sync-pins?account=secret_ws1_handle',
+      url: '/api/creators/dispatch-crawl',
       headers: ws1Headers,
       remoteAddress: '127.0.0.10',
-      payload: {}
+      payload: { account: 'secret_ws1_handle', crawl_mode: 'metrics_only' }
     });
-    assert.equal(syncPinsAlias.statusCode, 202);
+    assert.equal(pulseOnlyRes.statusCode, 202);
 
-    const boardDetailPostAlias = await wfApp.inject({
-      method: 'POST',
-      url: '/api/creators/board-detail/sync',
-      headers: ws1Headers,
-      remoteAddress: '127.0.0.10',
-      payload: { competitor_id: 77, board: 'healthy-dinners' }
-    });
-    assert.equal(boardDetailPostAlias.statusCode, 202);
-
-    const batchPatRes = await wfApp.inject({
-      method: 'POST',
-      url: '/api/creators/fast-refresh',
-      headers: ws1Headers,
-      remoteAddress: '127.0.0.10',
-      payload: { ids: [77] }
-    });
-    assert.equal(batchPatRes.statusCode, 202);
-
-    assert.equal(ghCalls.length, 7, 'All 7 workflow dispatches must succeed via GITHUB_PAT (allowPat: true)');
+    assert.equal(ghCalls.length, 5, 'All 5 workflow dispatches must succeed via GITHUB_PAT (allowPat: true)');
     for (const call of ghCalls) {
       assert.equal(call.auth, 'Bearer ghp_pat_fallback_4a3', `Expected GITHUB_PAT bearer auth on ${call.url}`);
       assert.equal(call.body?.inputs?.workspace_id, '1', `Expected workspace_id="1" on ${call.url}`);
       assert.equal(call.body?.inputs?.target_account, 'secret_ws1_handle', `Expected resolved handle on ${call.url}`);
     }
-    assert.equal(ghCalls.filter((c) => c.url.includes('related-pins-crawler.yml/dispatches')).length, 2);
-    assert.equal(ghCalls.filter((c) => c.url.includes('crawler-pipeline.yml/dispatches')).length, 5);
+    assert.equal(ghCalls.filter((c) => c.url.includes('related-pins-crawler.yml/dispatches')).length, 1);
+    assert.equal(ghCalls.filter((c) => c.url.includes('crawler-pipeline.yml/dispatches')).length, 4);
   } finally {
     await wfApp.close();
     globalThis.fetch = origFetch;

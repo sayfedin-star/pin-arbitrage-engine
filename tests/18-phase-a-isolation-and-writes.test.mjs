@@ -224,44 +224,42 @@ describe('18. Phase A W5 Asymmetric Creator Mode (WS2=metrics_only vs WS1=full_s
       assert.equal(ws2Sections.statusCode, 403);
       assert.equal(ws2Sections.json().error, 'FULL_SWEEP_REQUIRED');
 
-      for (const ep of [
-        { url: '/api/creators/full-sweep', body: { username: 'shared_chef', execution_mode: 'fleet' } },
-        { url: '/api/creators/sync-boards', body: { username: 'shared_chef', execution_mode: 'fleet' } },
-        { url: '/api/creators/sync-pins', body: { username: 'shared_chef', execution_mode: 'fleet' } },
-        { url: '/api/creators/deep-harvest', body: { username: 'shared_chef', execution_mode: 'fleet' } },
-        { url: '/api/creators/fast-refresh', body: { username: 'shared_chef', execution_mode: 'fleet' } },
-        { url: '/api/creators/audit-sweep', body: { username: 'shared_chef', execution_mode: 'fleet' } },
-        { url: '/api/creators/board-detail', body: { username: 'shared_chef', board: 'Dinner', execution_mode: 'fleet' } },
-        { url: '/api/creators/board-detail/sync', body: { username: 'shared_chef', board: 'Dinner', execution_mode: 'fleet' } }
+      for (const body of [
+        { username: 'shared_chef', crawl_mode: 'full_sweep', execution_mode: 'fleet' },
+        { username: 'shared_chef', crawl_mode: 'all_pins', execution_mode: 'fleet' },
+        { username: 'shared_chef', crawl_mode: 'single_board', target_boards: ['Dinner'], execution_mode: 'fleet' },
+        { username: 'shared_chef', crawl_mode: 'multi_board', board_ids: ['b_shared'], execution_mode: 'fleet' },
+        { username: 'shared_chef', crawl_mode: 'refresh', execution_mode: 'fleet' },
+        { username: 'shared_chef', crawl_mode: 'discovery', execution_mode: 'fleet' }
       ]) {
         const res = await app.inject({
           method: 'POST',
-          url: ep.url,
+          url: '/api/creators/dispatch-crawl',
           headers: WS_HEADERS(2),
-          payload: JSON.stringify(ep.body)
+          payload: JSON.stringify(body)
         });
-        assert.equal(res.statusCode, 403, `WS2 metrics_only POST ${ep.url} must return 403 FULL_SWEEP_REQUIRED, got ${res.statusCode}`);
+        assert.equal(res.statusCode, 403, `WS2 metrics_only POST /api/creators/dispatch-crawl (${body.crawl_mode}) must return 403 FULL_SWEEP_REQUIRED, got ${res.statusCode}`);
         assert.equal(res.json().error, 'FULL_SWEEP_REQUIRED');
       }
 
-      // Pulse-only routes (/sync & /quick-pulse) remain permitted for WS2 metrics_only (proceed to 503 GITHUB_TOKEN_MISSING)
+      // Pulse-only crawl_mode remains permitted for WS2 metrics_only (proceeds to 503 GITHUB_TOKEN_MISSING)
       const ws2Pulse = await app.inject({
         method: 'POST',
-        url: '/api/creators/sync',
+        url: '/api/creators/dispatch-crawl',
         headers: WS_HEADERS(2),
-        payload: JSON.stringify({ username: 'shared_chef', execution_mode: 'fleet' })
+        payload: JSON.stringify({ username: 'shared_chef', crawl_mode: 'metrics_only', execution_mode: 'fleet' })
       });
       assert.equal(ws2Pulse.statusCode, 503);
       assert.equal(ws2Pulse.json().error, 'GITHUB_TOKEN_MISSING');
 
-      // WS1 (full_sweep) is permitted on board-detail GET (200) and passes the gate on /sync (reaches 503 GITHUB_TOKEN_MISSING)
+      // WS1 (full_sweep) is permitted on board-detail GET (200) and passes the gate on dispatch-crawl (reaches 503 GITHUB_TOKEN_MISSING)
       const ws1BoardGet = await app.inject({ method: 'GET', url: '/api/creators/board-detail?username=shared_chef&board=Dinner', headers: WS_HEADERS(1) });
       assert.equal(ws1BoardGet.statusCode, 200);
       const ws1Sync = await app.inject({
         method: 'POST',
-        url: '/api/creators/sync',
+        url: '/api/creators/dispatch-crawl',
         headers: WS_HEADERS(1),
-        payload: JSON.stringify({ username: 'shared_chef', execution_mode: 'fleet' })
+        payload: JSON.stringify({ username: 'shared_chef', crawl_mode: 'full_sweep', execution_mode: 'fleet' })
       });
       assert.equal(ws1Sync.statusCode, 503);
       assert.equal(ws1Sync.json().error, 'GITHUB_TOKEN_MISSING');
@@ -269,9 +267,9 @@ describe('18. Phase A W5 Asymmetric Creator Mode (WS2=metrics_only vs WS1=full_s
       // WS2 passing upgrade_to_full_sweep: true atomically upserts workspace_watchlist and passes the gate
       const ws2Upgrade = await app.inject({
         method: 'POST',
-        url: '/api/creators/full-sweep',
+        url: '/api/creators/dispatch-crawl',
         headers: WS_HEADERS(2),
-        payload: JSON.stringify({ username: 'shared_chef', execution_mode: 'fleet', upgrade_to_full_sweep: true })
+        payload: JSON.stringify({ username: 'shared_chef', crawl_mode: 'full_sweep', execution_mode: 'fleet', upgrade_to_full_sweep: true })
       });
       assert.equal(watchlistUpserts.length, 1, 'upgrade_to_full_sweep: true must atomically upsert workspace_watchlist');
       assert.equal(ws2Upgrade.statusCode, 503, 'After atomic upgrade, request must clear 403 gate and proceed to fleet auth check');

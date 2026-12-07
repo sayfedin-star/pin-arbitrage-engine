@@ -15,7 +15,7 @@ import { sanitizeNewbornRunRow, listNewbornRuns, deleteNewbornRun, deleteNewborn
 import { getNewbornRunById, enqueueNewbornRun, cancelNewbornRun, createFleetBackedNewbornRun } from '../modules/newborn/run-queue.mjs';
 import { validateNewbornPreflightSurfaces, triggerDueNewbornRehunts } from '../modules/newborn/rehunt-scheduler.mjs';
 import { launchManualRelatedSeedDeep } from '../modules/related-pins/seed-deep-dispatch.mjs';
-import { jsonResponse, methodNotAllowedResponse, clampLimit, checkPinterestCircuitBreaker, redactSecrets } from '../http/security-and-response.mjs';
+import { jsonResponse, clampLimit, checkPinterestCircuitBreaker, redactSecrets } from '../http/security-and-response.mjs';
 import {
   deepMergePlain, buildHuntOverridesFromBody, computeEstimatedPinBudget, resolveExecutionMode,
   resolveOptionalFolderInWorkspace, resolveNewbornFolderInput, resolveNewbornRunInput, resolveNewbornClusterInput,
@@ -153,34 +153,6 @@ export async function newbornRunsRoutesPlugin(app) {
     }
   });
 
-  // 1B. POST /api/newborn/runs/clear-empty
-  app.post('/api/newborn/runs/clear-empty', async (request) => {
-    const { sql, workspaceId, env, searchParams } = request.paeApi;
-    const body = await request.json().catch(() => ({}));
-    try {
-      const folderRow = await resolveNewbornFolderInput(sql, body, searchParams, workspaceId);
-      const res = await clearFailedAndEmptyNewbornRuns(sql, { workspaceId, folderId: folderRow ? folderRow.id : null });
-      return jsonResponse({ success: true, ...res }, 200, -1);
-    } catch (err) {
-      return await handleNewbornRouteError(err, env);
-    }
-  });
-
-  // 1C. POST /api/newborn/runs/bulk-delete
-  app.post('/api/newborn/runs/bulk-delete', async (request) => {
-    const { sql, workspaceId } = request.paeApi;
-    const body = await request.json().catch(() => ({}));
-    const target = parseDeleteNewbornRunsTarget(body, null);
-    if (target.mode !== 'bulk') {
-      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: target.message || 'Provide a non-empty array of valid positive integer run IDs.' }, 400, -1);
-    }
-    const res = await deleteNewbornRunsBulk(sql, target.runIds, { workspaceId });
-    if (!res.ok) {
-      return jsonResponse({ success: false, error: res.error || 'BAD_REQUEST', message: res.message || 'Failed to bulk-delete selected Past Hunts.' }, res.status || 400, -1);
-    }
-    return jsonResponse({ success: true, ...res }, 200, -1);
-  });
-
   // 1D. POST /api/newborn/runs/:id/cancel
   app.post('/api/newborn/runs/:id/cancel', async (request) => {
     const { sql, workspaceId, env } = request.paeApi;
@@ -195,10 +167,14 @@ export async function newbornRunsRoutesPlugin(app) {
   });
 
   // 1E. GET & DELETE /api/newborn/runs/:id
+  const RETIRED_RUN_SUBPATHS = new Set(['clear-empty', 'bulk-delete']);
+
   app.get('/api/newborn/runs/:id', async (request) => {
     const { sql, workspaceId, searchParams } = request.paeApi;
     const rawRunId = String(request.params?.id || '').trim();
-    if (rawRunId === 'clear-empty' || rawRunId === 'bulk-delete') return methodNotAllowedResponse('POST, OPTIONS');
+    if (RETIRED_RUN_SUBPATHS.has(rawRunId.toLowerCase())) {
+      return jsonResponse({ success: false, error: 'NOT_FOUND', message: 'Route not found.' }, 404, -1);
+    }
     const ownership = await validateNewbornQueryOwnership(sql, searchParams, workspaceId);
     if (!ownership.ok) return jsonResponse({ success: false, error: ownership.error, message: ownership.message }, ownership.status, -1);
     const runId = parseStrictPositiveInt(rawRunId);
@@ -212,7 +188,9 @@ export async function newbornRunsRoutesPlugin(app) {
   app.delete('/api/newborn/runs/:id', async (request) => {
     const { sql, workspaceId, searchParams } = request.paeApi;
     const rawRunId = String(request.params?.id || '').trim();
-    if (rawRunId === 'clear-empty' || rawRunId === 'bulk-delete') return methodNotAllowedResponse('POST, OPTIONS');
+    if (RETIRED_RUN_SUBPATHS.has(rawRunId.toLowerCase())) {
+      return jsonResponse({ success: false, error: 'NOT_FOUND', message: 'Route not found.' }, 404, -1);
+    }
     const ownership = await validateNewbornQueryOwnership(sql, searchParams, workspaceId);
     if (!ownership.ok) return jsonResponse({ success: false, error: ownership.error, message: ownership.message }, ownership.status, -1);
     const runId = parseStrictPositiveInt(rawRunId);

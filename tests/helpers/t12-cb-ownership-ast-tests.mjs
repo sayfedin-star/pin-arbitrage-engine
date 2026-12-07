@@ -52,8 +52,7 @@ export async function runPhase4A8CircuitBreakerAndWorkflowTests() {
     await tripPinterestCircuitBreaker({}, 'test_p2_1_open', 60, 'trends');
 
     // Fleet-default routes with invalid payloads return 400 (NOT 429) even when CB is OPEN
-    assert.equal((await app.inject({ method: 'POST', url: '/api/creators/sync', headers: WS_HEADERS(1), payload: '{}' })).statusCode, 400);
-    assert.equal((await app.inject({ method: 'POST', url: '/api/creators/full-sweep', headers: WS_HEADERS(1), payload: '{}' })).statusCode, 400);
+    assert.equal((await app.inject({ method: 'POST', url: '/api/creators/dispatch-crawl', headers: WS_HEADERS(1), payload: '{}' })).statusCode, 400);
     assert.equal((await app.inject({ method: 'POST', url: '/api/keywords/sync', headers: WS_HEADERS(1), payload: '{}' })).statusCode, 400);
     assert.equal((await app.inject({ method: 'POST', url: '/api/newborn/cluster/build', headers: WS_HEADERS(1), payload: '{}' })).statusCode, 400);
 
@@ -65,10 +64,9 @@ export async function runPhase4A8CircuitBreakerAndWorkflowTests() {
 
     // Direct-mode routes return 429 with X-Circuit-Breaker: OPEN AFTER validation
     for (const req of [
-      { method: 'POST', url: '/api/creators/sync', payload: JSON.stringify({ username: 'chef_baker', execution_mode: 'direct' }) },
+      { method: 'POST', url: '/api/creators/dispatch-crawl', payload: JSON.stringify({ username: 'chef_baker', crawl_mode: 'metrics_only', execution_mode: 'direct' }) },
       { method: 'POST', url: '/api/keywords/sync', payload: JSON.stringify({ keyword_id: 50, execution_mode: 'direct' }) },
       { method: 'POST', url: '/api/pins/900000000777/sync', payload: '{}' },
-      { method: 'POST', url: '/api/keywords/trends', payload: JSON.stringify({ term: 'pasta' }) },
       { method: 'POST', url: '/api/keywords/trends/refresh', payload: JSON.stringify({ term: 'pasta' }) },
       { method: 'POST', url: '/api/newborn/discover', payload: JSON.stringify({ seed_keyword: 'pasta', execution_mode: 'direct' }) }
     ]) {
@@ -82,7 +80,7 @@ export async function runPhase4A8CircuitBreakerAndWorkflowTests() {
     assert.equal(kwDisp.statusCode, 503);
     assert.equal(kwDisp.json().error, 'GITHUB_TOKEN_MISSING');
 
-    const crDisp = await app.inject({ method: 'POST', url: '/api/creators/sync', headers: WS_HEADERS(1), payload: JSON.stringify({ username: 'chef_baker', execution_mode: 'fleet' }) });
+    const crDisp = await app.inject({ method: 'POST', url: '/api/creators/dispatch-crawl', headers: WS_HEADERS(1), payload: JSON.stringify({ username: 'chef_baker', crawl_mode: 'metrics_only', execution_mode: 'fleet' }) });
     assert.equal(crDisp.statusCode, 503);
     assert.equal(crDisp.json().error, 'GITHUB_TOKEN_MISSING');
 
@@ -143,7 +141,7 @@ export async function runPhase4A8RuleProfileAndOwnershipTests() {
     assert.equal((await app.inject({ method: 'GET', url: '/api/newborn/rules', headers: WS_HEADERS(2) })).statusCode, 404);
     assert.equal((await app.inject({ method: 'POST', url: '/api/newborn/discover', headers: WS_HEADERS(2), payload: JSON.stringify({ seed_queries: ['pasta'], folder_id: 'bad' }) })).statusCode, 400);
     assert.equal((await app.inject({ method: 'POST', url: '/api/newborn/discover', headers: WS_HEADERS(2), payload: JSON.stringify({ seed_queries: ['pasta'], folder_id: 999 }) })).statusCode, 404);
-    assert.equal((await app.inject({ method: 'PUT', url: '/api/newborn/settings', headers: WS_HEADERS(2), payload: JSON.stringify({ settings: [1] }) })).statusCode, 400);
+    assert.equal((await app.inject({ method: 'PATCH', url: '/api/newborn/settings', headers: WS_HEADERS(2), payload: JSON.stringify({ settings: [1] }) })).statusCode, 400);
 
     // P2-4: Foreign pin sync (404), foreign creator ID on POST /api/creators (404), foreign expansion route (404)
     assert.equal((await app.inject({ method: 'POST', url: '/api/pins/900000000111/sync', headers: WS_HEADERS(2), payload: '{}' })).statusCode, 404);

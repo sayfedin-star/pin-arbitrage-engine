@@ -10,7 +10,7 @@ import { fetchPinFromPinterest, fetchPinFromPinResource } from '../core/pinteres
 import { invalidateFolderCache, invalidateGlobalPulseCache } from '../lib/cache-registry.mjs';
 import { assertPinSoleOwnerForDestructiveOp } from '../modules/workspaces/pin-admission-sql.mjs';
 import { reapOrphanedCreatorsAfterUnlink } from '../modules/workspaces/entity-lifecycle.mjs';
-import { buildCanonicalCacheKey, invalidateWorkspaceEdgeCache } from '../http/security-and-response.mjs';
+import { invalidateWorkspaceEdgeCache } from '../http/security-and-response.mjs';
 
 const STRUCTURAL_MERGE_KEYS = [
   'canonical_pin_id',
@@ -33,17 +33,7 @@ const STRUCTURAL_MERGE_KEYS = [
   'created_at'
 ];
 
-async function invalidatePinDossierCaches(targetPinId, effectiveWid) {
-  if (!targetPinId) return;
-  await invalidateWorkspaceEdgeCache(
-    effectiveWid,
-    `pin:dossier?pin_id=${targetPinId}`,
-    buildCanonicalCacheKey('pin:dossier', { pin_id: targetPinId, workspace_id: effectiveWid })
-  );
-}
-
-export async function invalidatePinMutationCaches(targetPinId, effectiveWid, extraPrefixes = []) {
-  await invalidatePinDossierCaches(targetPinId, effectiveWid);
+export async function invalidatePinMutationCaches(_targetPinId, effectiveWid, extraPrefixes = []) {
   if (extraPrefixes.length > 0) {
     await invalidateWorkspaceEdgeCache(effectiveWid, ...extraPrefixes);
   }

@@ -100,12 +100,11 @@ export async function runPhase4A7OwnershipGuardsTests() {
         assert.equal((await app.inject({ method: 'POST', url: '/api/folders/20/creators', headers: h2, payload: JSON.stringify({ username: 'bad handle!!' }) })).statusCode, 400);
         assert.equal(fciInsertCount, 0);
 
-        // 2. POST /api/keywords/trends & /trends/refresh — foreign folder_id -> 404, invalid -> 400
-        for (const url of ['/api/keywords/trends', '/api/keywords/trends/refresh']) {
-          assert.equal((await app.inject({ method: 'POST', url, headers: h2, payload: JSON.stringify({ term: 'autumn', folder_id: 10 }) })).statusCode, 404);
-          assert.equal((await app.inject({ method: 'POST', url, headers: h2, payload: JSON.stringify({ term: 'autumn', folder_id: 'bad' }) })).statusCode, 400);
-          assert.equal((await app.inject({ method: 'POST', url, headers: h2, payload: JSON.stringify({ term: 'autumn', folder_id: 0 }) })).statusCode, 400);
-        }
+        // 2. POST /api/keywords/trends/refresh — foreign folder_id -> 404, invalid -> 400 (retired POST /api/keywords/trends -> 405)
+        assert.equal((await app.inject({ method: 'POST', url: '/api/keywords/trends', headers: h2, payload: JSON.stringify({ term: 'autumn', folder_id: 10 }) })).statusCode, 405);
+        assert.equal((await app.inject({ method: 'POST', url: '/api/keywords/trends/refresh', headers: h2, payload: JSON.stringify({ term: 'autumn', folder_id: 10 }) })).statusCode, 404);
+        assert.equal((await app.inject({ method: 'POST', url: '/api/keywords/trends/refresh', headers: h2, payload: JSON.stringify({ term: 'autumn', folder_id: 'bad' }) })).statusCode, 400);
+        assert.equal((await app.inject({ method: 'POST', url: '/api/keywords/trends/refresh', headers: h2, payload: JSON.stringify({ term: 'autumn', folder_id: 0 }) })).statusCode, 400);
 
         // 3. POST /api/newborn/launchpad — foreign folder_id -> 404, invalid -> 400
         assert.equal((await app.inject({ method: 'POST', url: '/api/newborn/launchpad', headers: h2, payload: JSON.stringify({ folder_id: 10 }) })).statusCode, 404);
@@ -141,13 +140,13 @@ export async function runPhase4A7OwnershipGuardsTests() {
         assert.equal((await app.inject({ method: 'GET', url: '/api/keywords/expansions?seed_keyword_id=501', headers: h2 })).statusCode, 404);
         assert.equal((await app.inject({ method: 'GET', url: '/api/keywords/expansions?seed_keyword_id=bad', headers: h2 })).statusCode, 400);
 
-        // 8. Newborn cluster/enrich, cluster/hunt, runs/bulk-delete & watchlist/:id=0
+        // 8. Newborn cluster/enrich, cluster/hunt, DELETE /api/newborn/runs & watchlist/:id=0
         assert.equal((await app.inject({ method: 'POST', url: '/api/newborn/cluster/enrich', headers: h2, payload: JSON.stringify({ cluster_id: 'abc' }) })).statusCode, 400);
         assert.equal((await app.inject({ method: 'POST', url: '/api/newborn/cluster/enrich', headers: h2, payload: JSON.stringify({ cluster_id: 999 }) })).statusCode, 404);
         assert.equal((await app.inject({ method: 'POST', url: '/api/newborn/cluster/hunt', headers: h2, payload: JSON.stringify({ cluster_id: 'abc', folder_id: 20 }) })).statusCode, 400);
         assert.equal((await app.inject({ method: 'POST', url: '/api/newborn/cluster/hunt', headers: h2, payload: JSON.stringify({ cluster_id: 999, folder_id: 20 }) })).statusCode, 404);
-        assert.equal((await app.inject({ method: 'POST', url: '/api/newborn/runs/bulk-delete', headers: h2, payload: JSON.stringify({ run_ids: [801, 802] }) })).statusCode, 404);
-        assert.equal((await app.inject({ method: 'POST', url: '/api/newborn/runs/bulk-delete', headers: h2, payload: JSON.stringify({ run_ids: [801, 'bad'] }) })).statusCode, 400);
+        assert.equal((await app.inject({ method: 'DELETE', url: '/api/newborn/runs', headers: h2, payload: JSON.stringify({ run_ids: [801, 802] }) })).statusCode, 404);
+        assert.equal((await app.inject({ method: 'DELETE', url: '/api/newborn/runs', headers: h2, payload: JSON.stringify({ run_ids: [801, 'bad'] }) })).statusCode, 400);
         assert.equal((await app.inject({ method: 'PATCH', url: '/api/watchlist/0', headers: h2, payload: JSON.stringify({ is_paused: true }) })).statusCode, 400);
         assert.equal((await app.inject({ method: 'DELETE', url: '/api/watchlist/0', headers: h2 })).statusCode, 400);
 

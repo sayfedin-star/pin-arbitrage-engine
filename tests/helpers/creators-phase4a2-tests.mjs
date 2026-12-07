@@ -157,37 +157,32 @@ export async function runPhase4A2GuardsTests() {
     // Separate loopback remoteAddress buckets keep test injects under the per-IP rate-limit ceiling
     const fleetApp = makeTestApp({ sql: dualTenantSql });
     try {
-      // Batch upfront ownership pre-validation: [77 (owned by WS1), 88 (foreign WS2)] on fast-refresh & audit-sweep -> 404 with 0 outbound calls (supports `ids` alias too)
-      for (const ep of ['/api/creators/fast-refresh', '/api/creators/audit-sweep']) {
-        const mixedRes = await fleetApp.inject({
-          method: 'POST',
-          url: ep,
-          headers: ws1Headers,
-          remoteAddress: '127.0.0.4',
-          payload: { ids: [77, 88], execution_mode: 'direct' }
-        });
-        assert.equal(mixedRes.statusCode, 404, `${ep} mixed batch [77, 88] must fail upfront with 404`);
-        assert.equal(JSON.stringify(mixedRes.json()).includes('secret_ws2_handle'), false);
-      }
+      // Batch upfront ownership pre-validation: [77 (owned by WS1), 88 (foreign WS2)] on dispatch-crawl -> 404 with 0 outbound calls (supports `ids` alias too)
+      const mixedRes = await fleetApp.inject({
+        method: 'POST',
+        url: '/api/creators/dispatch-crawl',
+        headers: ws1Headers,
+        remoteAddress: '127.0.0.4',
+        payload: { ids: [77, 88], crawl_mode: 'refresh', execution_mode: 'direct' }
+      });
+      assert.equal(mixedRes.statusCode, 404, 'dispatch-crawl mixed batch [77, 88] must fail upfront with 404');
+      assert.equal(JSON.stringify(mixedRes.json()).includes('secret_ws2_handle'), false);
       assert.equal(outboundCalls, 0, 'Batch pre-validation must perform 0 outbound fetches when any ID is foreign');
 
-      // 3. P1-2: Zero-VPS-Egress across ALL sibling creator/board sync routes (503 when GITHUB_TOKEN absent, 202 fleet dispatch when configured)
+      // 3. P1-2: Zero-VPS-Egress across unified dispatch-crawl scopes & related-pins/dispatch-workflow (503 when GITHUB_TOKEN absent, 202/200 fleet dispatch when configured)
       const prevGhToken = process.env.GITHUB_TOKEN;
       delete process.env.GITHUB_TOKEN;
       try {
-        const siblingEndpoints = [
-          { url: '/api/creators/quick-pulse', payload: { id: 77 } },
-          { url: '/api/creators/deep-harvest', payload: { id: 77 } },
-          { url: '/api/creators/sync', payload: { username: 'secret_ws1_handle' } },
-          { url: '/api/creators/fast-refresh', payload: { id: 77 } },
-          { url: '/api/creators/fast-refresh', payload: { ids: [77] } },
-          { url: '/api/creators/audit-sweep', payload: { id: 77 } },
-          { url: '/api/creators/audit-sweep', payload: { ids: [77] } },
-          { url: '/api/creators/board-detail', payload: { username: 'secret_ws1_handle', board: 'Recipes' } },
-          { url: '/api/creators/board-detail/sync', payload: { username: 'secret_ws1_handle', board: 'Recipes' } },
-          { url: '/api/creators/related-pins/harvest-live', payload: { competitor_id: 77, pin_id: '100000000000001' } }
+        const dispatchPayloads = [
+          { url: '/api/creators/dispatch-crawl', payload: { id: 77, crawl_mode: 'metrics_only' } },
+          { url: '/api/creators/dispatch-crawl', payload: { id: 77, crawl_mode: 'full_sweep' } },
+          { url: '/api/creators/dispatch-crawl', payload: { username: 'secret_ws1_handle', crawl_mode: 'pulse_only' } },
+          { url: '/api/creators/dispatch-crawl', payload: { ids: [77], crawl_mode: 'refresh' } },
+          { url: '/api/creators/dispatch-crawl', payload: { username: 'secret_ws1_handle', crawl_mode: 'single_board', target_boards: ['Recipes'] } },
+          { url: '/api/creators/dispatch-crawl', payload: { username: 'secret_ws1_handle', crawl_mode: 'multi_board', board_ids: ['b1', 'b2'] } },
+          { url: '/api/creators/related-pins/dispatch-workflow', payload: { competitor_id: 77, pin_ids: '100000000000001' } }
         ];
-        for (const ep of siblingEndpoints) {
+        for (const ep of dispatchPayloads) {
           const res = await fleetApp.inject({ method: 'POST', url: ep.url, headers: ws1Headers, remoteAddress: '127.0.0.5', payload: ep.payload });
           assert.equal(res.statusCode, 503, `P1-2: ${ep.url} must return 503 GITHUB_TOKEN_MISSING without token`);
           assert.equal(res.json().error, 'GITHUB_TOKEN_MISSING');
@@ -200,17 +195,22 @@ export async function runPhase4A2GuardsTests() {
           ghDispatches.push({ url: String(url), body: init?.body ? JSON.parse(init.body) : null });
           return new Response(null, { status: 204 });
         };
-        for (const ep of siblingEndpoints) {
+        for (const ep of dispatchPayloads) {
           const res = await fleetApp.inject({ method: 'POST', url: ep.url, headers: ws1Headers, remoteAddress: '127.0.0.6', payload: ep.payload });
-          assert.equal(res.statusCode, 202, `P1-2: ${ep.url} must return 202 Accepted in default fleet mode`);
-          assert.equal(res.json().dispatched, true);
-          assert.equal(res.json().execution_mode, 'fleet');
+          if (ep.url === '/api/creators/dispatch-crawl') {
+            assert.equal(res.statusCode, 202, `P1-2: ${ep.url} must return 202 Accepted in default fleet mode`);
+            assert.equal(res.json().dispatched, true);
+            assert.equal(res.json().execution_mode, 'fleet');
+          } else {
+            assert.equal(res.statusCode, 200);
+          }
         }
-        assert.equal(ghDispatches.length, siblingEndpoints.length);
-        const boardDispatch = ghDispatches.find((d) => d.body?.inputs?.target_boards === 'Recipes');
-        assert.ok(boardDispatch && boardDispatch.url.includes('crawler-pipeline.yml/dispatches'), 'board-detail must dispatch crawler-pipeline.yml with target_boards');
+        assert.equal(ghDispatches.length, dispatchPayloads.length);
+        const boardDispatch = ghDispatches.find((d) => d.body?.inputs?.target_boards === JSON.stringify(['Recipes']));
+        assert.ok(boardDispatch && boardDispatch.url.includes('crawler-pipeline.yml/dispatches'), 'single_board must dispatch crawler-pipeline.yml with JSON target_boards');
+        assert.equal(boardDispatch.body.inputs.personal_boards_only, 'false');
         const relatedDispatch = ghDispatches.find((d) => d.url.includes('related-pins-crawler.yml/dispatches'));
-        assert.ok(relatedDispatch, 'related-pins/harvest-live must dispatch related-pins-crawler.yml');
+        assert.ok(relatedDispatch, 'related-pins/dispatch-workflow must dispatch related-pins-crawler.yml');
         assert.equal(relatedDispatch.body.inputs.mode, 'account_quick');
         assert.equal(relatedDispatch.body.inputs.target_account, 'secret_ws1_handle');
         assert.equal(relatedDispatch.body.inputs.pin_ids, '100000000000001');

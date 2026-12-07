@@ -37,19 +37,19 @@ export async function runPhase4A6FolderItemsIdorTests() {
   const app = makeTestApp({ sql: idorSql });
   try {
     const ws2Headers = { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2', 'content-type': 'application/json' };
-    // Foreign single keyword_id -> 404 on both endpoints
+    // Retired POST /api/folders/items is no longer mounted (returns 404 NOT_FOUND)
     assert.equal((await app.inject({ method: 'POST', url: '/api/folders/items', headers: ws2Headers, payload: JSON.stringify({ folder_id: 21, keyword_id: 501 }) })).statusCode, 404);
+    // Foreign single keyword_id -> 404 on canonical /api/folders/:id/items
     assert.equal((await app.inject({ method: 'POST', url: '/api/folders/21/items', headers: ws2Headers, payload: JSON.stringify({ keyword_id: 501 }) })).statusCode, 404);
-    // Mixed batch containing 1 foreign ID -> 404 on both endpoints
-    assert.equal((await app.inject({ method: 'POST', url: '/api/folders/items', headers: ws2Headers, payload: JSON.stringify({ folder_id: 21, keyword_ids: [502, 501] }) })).statusCode, 404);
+    // Mixed batch containing 1 foreign ID -> 404
     assert.equal((await app.inject({ method: 'POST', url: '/api/folders/21/items', headers: ws2Headers, payload: JSON.stringify({ keyword_ids: [502, 501] }) })).statusCode, 404);
     // Invalid non-positive keyword_id -> 400
-    assert.equal((await app.inject({ method: 'POST', url: '/api/folders/items', headers: ws2Headers, payload: JSON.stringify({ folder_id: 21, keyword_id: -5 }) })).statusCode, 400);
+    assert.equal((await app.inject({ method: 'POST', url: '/api/folders/21/items', headers: ws2Headers, payload: JSON.stringify({ keyword_id: -5 }) })).statusCode, 400);
     assert.equal((await app.inject({ method: 'POST', url: '/api/folders/21/items', headers: ws2Headers, payload: JSON.stringify({ keyword_ids: ['abc'] }) })).statusCode, 400);
     assert.equal(kfiInsertCount, 0, 'Rejected IDOR/invalid requests must perform 0 keyword_folder_items writes');
 
     // Owned keyword_id & keyword_ids -> 200
-    assert.equal((await app.inject({ method: 'POST', url: '/api/folders/items', headers: ws2Headers, payload: JSON.stringify({ folder_id: 21, keyword_id: 502 }) })).statusCode, 200);
+    assert.equal((await app.inject({ method: 'POST', url: '/api/folders/21/items', headers: ws2Headers, payload: JSON.stringify({ keyword_id: 502 }) })).statusCode, 200);
     assert.equal((await app.inject({ method: 'POST', url: '/api/folders/21/items', headers: ws2Headers, payload: JSON.stringify({ keyword_ids: [502] }) })).statusCode, 200);
     assert.equal(kfiInsertCount, 2);
   } finally {

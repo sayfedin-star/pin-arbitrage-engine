@@ -150,59 +150,80 @@ export async function runFailClosedAuthAndRedactionTests(t) {
     await noDbAuthApp.close();
   });
 
-  const qRes = await unsetEnvApp.inject({ method: 'GET', url: '/api/internal/queue' });
+  const qRes = await unsetEnvApp.inject({ method: 'GET', url: '/api/workspaces' });
   assert.equal(qRes.statusCode, 503);
   assert.equal(qRes.json().error, 'AUTH_MISCONFIGURED');
 
-  const mixedQueueRes = await mixedProdApp.inject({ method: 'GET', url: '/api/internal/queue' });
+  const mixedQueueRes = await mixedProdApp.inject({ method: 'GET', url: '/api/workspaces' });
   assert.equal(mixedQueueRes.statusCode, 503);
   assert.equal(mixedQueueRes.json().error, 'AUTH_MISCONFIGURED');
 
   const samePinQueueRes = await samePinApp.inject({
     method: 'GET',
-    url: '/api/internal/queue',
+    url: '/api/workspaces',
     headers: { 'x-api-key': TEST_SHIELD_PIN }
   });
   assert.equal(samePinQueueRes.statusCode, 503);
   assert.equal(samePinQueueRes.json().error, 'AUTH_MISCONFIGURED');
 
   // API_SECRET_KEY_PREV rotation succeeds over HTTP while ?api_key= and ?key= return 401
-  const prevKeyQueueRes = await noDbAuthApp.inject({
+  const prevKeyWsRes = await noDbAuthApp.inject({
     method: 'GET',
-    url: '/api/internal/queue',
+    url: '/api/workspaces',
     headers: { 'x-api-key': prevKey }
   });
-  assert.equal(prevKeyQueueRes.statusCode, 200);
+  assert.equal(prevKeyWsRes.statusCode, 200);
+  assert.equal(prevKeyWsRes.json().success, true);
+  assert.equal(prevKeyWsRes.json().ok, undefined);
 
   const qsApiKeyRes = await noDbAuthApp.inject({
     method: 'GET',
-    url: '/api/internal/queue?api_key=internal-secret-test'
+    url: '/api/workspaces?api_key=internal-secret-test'
   });
   assert.equal(qsApiKeyRes.statusCode, 401);
 
   const qsKeyRes = await noDbAuthApp.inject({
     method: 'GET',
-    url: '/api/internal/queue?key=internal-secret-test'
+    url: '/api/workspaces?key=internal-secret-test'
   });
   assert.equal(qsKeyRes.statusCode, 401);
 
-  // Retired POST /api/internal/self-update returns 404
-  const selfUpdateRes = await noDbAuthApp.inject({
-    method: 'POST',
-    url: '/api/internal/self-update',
-    headers: { 'x-api-key': 'internal-secret-test' }
-  });
-  assert.equal(selfUpdateRes.statusCode, 404);
+  // Retired internal endpoints return 404
+  for (const [m, u] of [
+    ['POST', '/api/internal/self-update'],
+    ['GET', '/api/internal/queue'],
+    ['POST', '/api/internal/ingest']
+  ]) {
+    const retiredRes = await noDbAuthApp.inject({
+      method: m,
+      url: u,
+      headers: { 'x-api-key': 'internal-secret-test' },
+      ...(m === 'POST' ? { payload: { pins: [{ id: '123456789012' }] } } : {})
+    });
+    assert.equal(retiredRes.statusCode, 404, `Retired ${m} ${u} must return 404`);
+    assert.equal(retiredRes.json().success, false);
+    assert.equal(retiredRes.json().ok, undefined);
+  }
 
-  const ingestNoDbRes = await noDbAuthApp.inject({
-    method: 'POST',
-    url: '/api/internal/ingest',
-    headers: { 'x-api-key': 'internal-secret-test' },
-    payload: { pins: [{ id: '123456789012' }] }
-  });
-  assert.equal(ingestNoDbRes.statusCode, 503);
-  assert.equal(ingestNoDbRes.json().error, 'DB_UNAVAILABLE');
-  assert.equal(ingestNoDbRes.json().queued, false);
+  // Standardized no-DB 503 DB_UNAVAILABLE guard (including hardened boards/sections & latest-pins)
+  for (const [m, u, payload] of [
+    ['POST', '/api/workspaces', { name: 'No DB WS' }],
+    ['GET', '/api/boards/123456/sections', undefined],
+    ['GET', '/api/creators/testuser/latest-pins', undefined]
+  ]) {
+    const noDbRes = await noDbAuthApp.inject({
+      method: m,
+      url: u,
+      headers: { 'x-api-key': 'internal-secret-test' },
+      ...(payload ? { payload } : {})
+    });
+    assert.equal(noDbRes.statusCode, 503, `No-DB ${m} ${u} must fail closed with 503`);
+    const body = noDbRes.json();
+    assert.equal(body.success, false);
+    assert.equal(body.ok, undefined);
+    assert.equal(body.error, 'DB_UNAVAILABLE');
+    assert.equal(body.message, 'Database connection unavailable.');
+  }
 
   const optRes = await noDbAuthApp.inject({
     method: 'OPTIONS',

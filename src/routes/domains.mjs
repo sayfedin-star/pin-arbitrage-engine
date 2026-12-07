@@ -17,6 +17,8 @@ import {
   generateDomainArbitrageBlueprint
 } from '../modules/domains/dossier-blueprint-service.mjs';
 import {
+  apiOk,
+  apiError,
   jsonResponse,
   clampLimit,
   buildCanonicalCacheKey,
@@ -40,27 +42,21 @@ import { registerDomainEnrichmentRoutes } from './domains-enrich-routes.mjs';
 export { queryAllowedDomainSet };
 
 export async function domainsRoutesPlugin(app) {
-  // 1a. POST /api/domains/refresh-rollup & POST /api/domains/refresh (workspace-scoped)
-  async function handleRefreshRollup(request) {
+  // 1a. POST /api/domains/refresh-rollup (workspace-scoped)
+  app.post('/api/domains/refresh-rollup', async (request) => {
     const { sql, workspaceId } = request.paeApi;
     const numericWid = Number(workspaceId) || 1;
     try {
       const refreshResult = await refreshDomainIntelligenceRollup(sql, { workspaceId: numericWid });
       if (refreshResult?.success === false) {
-        return jsonResponse({
-          success: false,
-          refreshed: false,
-          error: redactSecrets(refreshResult.error || 'Rollup refresh failed')
-        }, 500, 0);
+        return apiError('ROLLUP_REFRESH_FAILED', redactSecrets(refreshResult.error || 'Rollup refresh failed'), 500, { refreshed: false });
       }
       await bustDomainCaches(numericWid);
-      return jsonResponse({ success: true, refreshed: true, workspace_id: numericWid, ...refreshResult }, 200, 0);
+      return apiOk({ refreshed: true, workspace_id: numericWid, ...refreshResult }, 200, 0);
     } catch (err) {
-      return jsonResponse({ success: false, error: redactSecrets(err.message) }, getErrorStatus(err, 500));
+      return apiError('INTERNAL_ERROR', redactSecrets(err.message), getErrorStatus(err, 500));
     }
-  }
-  app.post('/api/domains/refresh-rollup', handleRefreshRollup);
-  app.post('/api/domains/refresh', handleRefreshRollup);
+  });
 
   // 1. GET /api/domains
   app.get('/api/domains', async (request) => {
@@ -152,7 +148,7 @@ export async function domainsRoutesPlugin(app) {
   app.get('/api/domains/dossier', async (request) => {
     const { sql, workspaceId, env, searchParams } = request.paeApi;
     const domain = searchParams.get('domain');
-    if (!domain) return jsonResponse({ error: 'domain query parameter is required' }, 400);
+    if (!domain) return apiError('BAD_REQUEST', 'domain query parameter is required', 400);
     try {
       const canMutateInBackground = Boolean(
         request.authMode === 'api_key' || request.authMode === 'session' || request.authMode === 'dev_bypass'
@@ -162,7 +158,7 @@ export async function domainsRoutesPlugin(app) {
       const isOrganicVault = isOrganicVaultName(rawDomain);
       const cleanDomain = isOrganicVault ? 'uploaded by user' : normalizeCleanDomain(rawDomain);
       if (!cleanDomain || (!isOrganicVault && !cleanDomain.includes('.'))) {
-        return jsonResponse({ error: 'Valid domain is required' }, 400);
+        return apiError('BAD_REQUEST', 'Valid domain is required', 400);
       }
 
       const validatedFolderId = await validateFolderScope(sql, searchParams.get('folder_id'), numericWid);
@@ -208,9 +204,9 @@ export async function domainsRoutesPlugin(app) {
           message: 'No linkless organic pins found in current scope'
         }, 404);
       }
-      return jsonResponse(dossier, 200, 30);
+      return apiOk(dossier, 200, 30);
     } catch (err) {
-      return jsonResponse({ success: false, error: redactSecrets(err.message) }, getErrorStatus(err, 500));
+      return apiError('INTERNAL_ERROR', redactSecrets(err.message), getErrorStatus(err, 500));
     }
   });
 
@@ -218,14 +214,14 @@ export async function domainsRoutesPlugin(app) {
   app.get('/api/domains/blueprint', async (request) => {
     const { sql, workspaceId, searchParams } = request.paeApi;
     const domain = searchParams.get('domain');
-    if (!domain) return jsonResponse({ error: 'domain query parameter is required' }, 400);
+    if (!domain) return apiError('BAD_REQUEST', 'domain query parameter is required', 400);
     try {
       const numericWid = Number(workspaceId) || 1;
       const rawDomain = domain.trim();
       const isOrganicVault = isOrganicVaultName(rawDomain);
       const cleanDomain = isOrganicVault ? 'uploaded by user' : normalizeCleanDomain(rawDomain);
       if (!cleanDomain || (!isOrganicVault && !cleanDomain.includes('.'))) {
-        return jsonResponse({ error: 'Valid domain is required' }, 400);
+        return apiError('BAD_REQUEST', 'Valid domain is required', 400);
       }
       const validatedFolderId = await validateFolderScope(sql, searchParams.get('folder_id'), numericWid);
       const validatedKeywordId = await validateKeywordScope(sql, searchParams.get('keyword_id'), numericWid);
@@ -259,9 +255,9 @@ export async function domainsRoutesPlugin(app) {
             : 'Domain not found in current scope'
         }, 404);
       }
-      return jsonResponse(blueprint, 200, 30);
+      return apiOk(blueprint, 200, 30);
     } catch (err) {
-      return jsonResponse({ success: false, error: redactSecrets(err.message) }, getErrorStatus(err, 500));
+      return apiError('INTERNAL_ERROR', redactSecrets(err.message), getErrorStatus(err, 500));
     }
   });
 

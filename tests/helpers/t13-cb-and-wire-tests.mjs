@@ -72,21 +72,14 @@ export async function runPhase4A9CircuitBreakerTests() {
         headers: { 'content-type': 'application/json' }
       });
     }, async () => {
-      // 1. ALL direct creator routes must return 429 + X-Circuit-Breaker: OPEN with 0 outbound calls and 0 background fallthrough
+      // 1. Unified direct creator crawl modes must return 429 + X-Circuit-Breaker: OPEN with 0 outbound calls and 0 background fallthrough
       const creatorDirectReqs = [
-        { url: '/api/creators/full-sweep', body: { username: 'chef_baker', execution_mode: 'direct' } },
-        { url: '/api/creators/quick-pulse', body: { username: 'chef_baker', execution_mode: 'direct' } },
-        { url: '/api/creators/deep-harvest', body: { username: 'chef_baker', execution_mode: 'direct', async: true } },
-        { url: '/api/creators/sync', body: { username: 'chef_baker', execution_mode: 'direct' } },
-        { url: '/api/creators/sync-boards', body: { username: 'chef_baker', execution_mode: 'direct' } },
-        { url: '/api/creators/sync-pins', body: { username: 'chef_baker', execution_mode: 'direct' } },
-        { url: '/api/creators/fast-refresh', body: { username: 'chef_baker', execution_mode: 'direct' } },
-        { url: '/api/creators/fast-refresh', body: { competitor_ids: [10], execution_mode: 'direct' } },
-        { url: '/api/creators/audit-sweep', body: { username: 'chef_baker', execution_mode: 'direct', async: true } },
-        { url: '/api/creators/audit-sweep', body: { competitor_ids: [10], execution_mode: 'direct', async: true } },
-        { url: '/api/creators/related-pins/harvest-live', body: { username: 'chef_baker', pin_id: '900000000101', execution_mode: 'direct' } },
-        { url: '/api/creators/board-detail', body: { username: 'chef_baker', board: 'dinner', execution_mode: 'direct' } },
-        { url: '/api/creators/board-detail/sync', body: { username: 'chef_baker', board: 'dinner', execution_mode: 'direct' } }
+        { url: '/api/creators/dispatch-crawl', body: { username: 'chef_baker', crawl_mode: 'full_sweep', execution_mode: 'direct' } },
+        { url: '/api/creators/dispatch-crawl', body: { username: 'chef_baker', crawl_mode: 'metrics_only', execution_mode: 'direct' } },
+        { url: '/api/creators/dispatch-crawl', body: { username: 'chef_baker', crawl_mode: 'refresh', execution_mode: 'direct' } },
+        { url: '/api/creators/dispatch-crawl', body: { competitor_ids: [10], crawl_mode: 'refresh', execution_mode: 'direct' } },
+        { url: '/api/creators/dispatch-crawl', body: { username: 'chef_baker', crawl_mode: 'single_board', target_boards: ['dinner'], execution_mode: 'direct' } },
+        { url: '/api/creators/dispatch-crawl', body: { username: 'chef_baker', crawl_mode: 'discovery', execution_mode: 'direct' } }
       ];
       for (const req of creatorDirectReqs) {
         const res = await app.inject({ method: 'POST', url: req.url, headers: WS_HEADERS(1), payload: JSON.stringify(req.body) });
@@ -304,15 +297,15 @@ export async function runPhase4A9OutboundJsonbSweepTests() {
     assert.ok(Array.isArray(inbox.json().items[0].promoted_destinations), 'Inbox promoted_destinations must remain an Array (not {})');
     assert.equal(inbox.json().items[0].promoted_destinations[0], 'campaign_folder:10');
 
-    // 3. PUT & GET /api/workspaces/settings roundtrip + retired /api/newborn/rules -> 404
-    const putWs = await app.inject({
-      method: 'PUT',
+    // 3. PATCH & GET /api/workspaces/settings roundtrip + retired /api/newborn/rules -> 404
+    const patchWs = await app.inject({
+      method: 'PATCH',
       url: '/api/workspaces/settings',
       headers: WS_HEADERS(1),
       payload: JSON.stringify({ default_serp_top_n: 20, execution_mode: 'fleet' })
     });
-    assert.equal(putWs.statusCode, 200);
-    assert.equal(putWs.json().settings.default_serp_top_n, 20);
+    assert.equal(patchWs.statusCode, 200);
+    assert.equal(patchWs.json().settings.default_serp_top_n, 20);
 
     const getWs = await app.inject({ method: 'GET', url: '/api/workspaces/settings', headers: WS_HEADERS(1) });
     assert.equal(getWs.statusCode, 200);

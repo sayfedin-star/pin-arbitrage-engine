@@ -66,7 +66,7 @@ export function getFoldersClientHelperMembers() {
             const res = await window.apiFetch('/api/pins/resolve-shortlink?url=' + encodeURIComponent(url), { timeout: 8000 });
             if (!res.ok) return;
             const data = await res.json().catch(() => ({}));
-            if (data?.ok && data.pin_id) {
+            if (data?.success && data.pin_id) {
               this.searchQuery = String(data.pin_id);
               this.showToast('Resolved pin.it shortlink to Pin #' + data.pin_id, 'success');
             }
@@ -86,11 +86,11 @@ export function getFoldersClientHelperMembers() {
             const res = await window.apiFetch('/api/creators/' + encodeURIComponent(cleanUser) + '/latest-pins');
             if (res.ok) {
               const data = await res.json().catch(() => ({}));
-              if (data.ok) {
+              if (data?.success) {
                 this.visualFeedPins = data.pins || [];
                 if (data.user) this.visualFeedUser = data.user;
               } else {
-                this.showToast('Failed to fetch visual feed: ' + (data.error || 'Unknown error'), 'error');
+                this.showToast('Failed to fetch visual feed: ' + (data.message || data.error || 'Unknown error'), 'error');
               }
             } else {
               this.showToast('Could not load visual feed', 'error');

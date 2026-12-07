@@ -135,7 +135,6 @@ function resolveBaselineContext({ priorDayShardRow, todayShardRow, targetRows, d
  */
 export async function syncPinAcrossAllFourPillars({
   sql = null,
-  hubSql = null,
   pinId,
   scrapedPin,
   env = null,
@@ -145,7 +144,7 @@ export async function syncPinAcrossAllFourPillars({
 }) {
   // [INVARIANT: ATOMIC-TRANSACTION-BUILDER]
   // [INVARIANT: UNIFIED-POSTGRES-SSOT]
-  const dbSql = sql || hubSql;
+  const dbSql = sql;
   const cleanPinId = String(pinId || '').trim();
   if (!cleanPinId) throw new Error('[syncPinAcrossAllFourPillars] pinId is required');
   if (!scrapedPin || typeof scrapedPin !== 'object') throw new Error('[syncPinAcrossAllFourPillars] scrapedPin object is required');
@@ -389,7 +388,7 @@ export async function syncPinAcrossAllFourPillars({
       ? await dbSql.transaction(executeFourPillarSync)
       : await executeFourPillarSync(dbSql));
 
-  const refreshedDossier = await fetchUniversalPinDossierFn({ sql: dbSql, pinId: cleanPinId, workspaceId, ctx, env, bypassEdgeCache: true });
+  const refreshedDossier = await fetchUniversalPinDossierFn({ sql: dbSql, pinId: cleanPinId, workspaceId, ctx, env });
 
   return {
     success: true,

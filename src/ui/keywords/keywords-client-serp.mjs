@@ -411,7 +411,7 @@ export function getKeywordsClientSerpMembers() {
             const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/pins/resolve-shortlink?url=' + encodeURIComponent(url)));
             if (!res.ok) return;
             const data = await res.json();
-            if (data?.ok && data.pin_id) {
+            if (data?.success && data.pin_id) {
               await this.openPinInspector({ pin_id: data.pin_id });
             }
           } catch (_) {}

@@ -1,122 +1,12 @@
 /**
  * src/ui/settings/settings-client-workspaces.mjs
  *
- * Pure JS method fragment for Named Rule Profiles CRUD and Workspace Switcher/CRUD
+ * Pure JS method fragment for Workspace Switcher/CRUD
  * injected into `window.settingsApp()` by `src/ui/settings/settings-client-app.mjs`.
  */
 
 export function getSettingsProfilesAndWorkspacesJs() {
   return `
-    openNewRuleForm() {
-      this.editingRuleId = null;
-      this.editingQualificationConfig = null;
-      this.ruleForm = {
-        name: '',
-        description: '',
-        max_age_days: this.form.max_pin_age_days,
-        min_repins: this.form.min_repin_count,
-        min_saves: this.form.min_save_count,
-        is_default: false
-      };
-      this.showRuleForm = true;
-    },
-
-    editRuleProfile(profile) {
-      const q = (profile && profile.qualification_config && typeof profile.qualification_config === 'object')
-        ? { ...profile.qualification_config }
-        : {};
-      this.editingRuleId = profile.id;
-      this.editingQualificationConfig = q;
-      this.ruleForm = {
-        name: profile.name || '',
-        description: profile.description || '',
-        max_age_days: Number(q.max_pin_age_days ?? q.max_age_days ?? 30),
-        min_repins: Number(q.min_repin_count ?? q.min_repins ?? 20),
-        min_saves: Number(q.min_save_count ?? q.min_saves ?? 0),
-        is_default: Boolean(profile.is_default)
-      };
-      this.showRuleForm = true;
-    },
-
-    async submitRuleProfile() {
-      const name = String(this.ruleForm.name || '').trim();
-      if (!name || this.isSavingRule) return;
-      this.isSavingRule = true;
-      try {
-        const url = this.editingRuleId
-          ? ('/api/newborn/rules/' + encodeURIComponent(this.editingRuleId))
-          : '/api/newborn/rules';
-        const method = this.editingRuleId ? 'PUT' : 'POST';
-        const maxAge = Number(this.ruleForm.max_age_days) || 30;
-        const baseConfig = (this.editingRuleId && this.editingQualificationConfig && typeof this.editingQualificationConfig === 'object')
-          ? { ...this.editingQualificationConfig }
-          : {};
-        if (Number(baseConfig.max_age_days ?? baseConfig.max_pin_age_days) !== maxAge) {
-          delete baseConfig.age_window_preset;
-        }
-        const res = await reqFetch(url, {
-          method,
-          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-          body: JSON.stringify({
-            name,
-            description: String(this.ruleForm.description || '').trim(),
-            is_default: Boolean(this.ruleForm.is_default),
-            qualification_config: {
-              ...baseConfig,
-              max_age_days: maxAge,
-              max_pin_age_days: maxAge,
-              min_repin_count: Math.max(0, Number(this.ruleForm.min_repins) || 0),
-              min_save_count: Math.max(0, Number(this.ruleForm.min_saves) || 0)
-            }
-          })
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok || data.success === false) {
-          throw new Error(data.message || data.error || 'Failed to save rule profile');
-        }
-        this.showRuleForm = false;
-        this.editingRuleId = null;
-        this.editingQualificationConfig = null;
-        await this.loadAll();
-        this.notify('Rule profile saved', 'success');
-      } catch (err) {
-        this.notify(err.message || 'Could not save rule profile', 'error');
-      } finally {
-        this.isSavingRule = false;
-      }
-    },
-
-    async deleteRuleProfile(profile) {
-      if (!profile || !profile.id || profile.is_default) return;
-      if (!this.deletingRuleIds) this.deletingRuleIds = {};
-      if (this.deletingRuleIds[profile.id]) return;
-      const confirmed = await this.confirmAction({
-        title: 'Delete Rule Profile',
-        message: 'Delete rule profile "' + this.decodeText(profile.name || ('#' + profile.id)) + '"?',
-        confirmLabel: 'Delete Profile',
-        cancelLabel: 'Cancel',
-        destructive: true
-      });
-      if (!confirmed) return;
-      this.deletingRuleIds[profile.id] = true;
-      try {
-        const res = await reqFetch('/api/newborn/rules/' + encodeURIComponent(profile.id), {
-          method: 'DELETE',
-          headers: { Accept: 'application/json' }
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok || data.success === false) {
-          throw new Error(data.message || data.error || 'Failed to delete rule profile');
-        }
-        await this.loadAll();
-        this.notify('Rule profile deleted', 'success');
-      } catch (err) {
-        this.notify(err.message || 'Could not delete rule profile', 'error');
-      } finally {
-        this.deletingRuleIds[profile.id] = false;
-      }
-    },
-
     clearWorkspaceClientCaches() {
       const sweep = (store) => {
         if (!store || typeof store.length !== 'number') return;

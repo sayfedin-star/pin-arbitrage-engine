@@ -32,7 +32,7 @@ on:
         type: boolean
         default: true
       target_boards:
-        description: 'Target board names or IDs (comma-separated). Leave empty for all boards.'
+        description: 'Target board names, slugs, or IDs (JSON array string or comma-separated). Leave empty for all boards.'
         required: false
         type: string
         default: ''
@@ -118,7 +118,7 @@ jobs:
           FOLDER_ID: ${{ inputs.folder_id || '' }}
           CRAWL_MODE: ${{ inputs.crawl_mode || 'refresh' }}
           MAX_PAGES: ${{ inputs.max_pages || '' }}
-          PERSONAL_BOARDS_ONLY: ${{ (github.event_name == 'workflow_dispatch' && inputs.personal_boards_only == false) && 'false' || 'true' }}
+          PERSONAL_BOARDS_ONLY: ${{ (github.event_name == 'workflow_dispatch' && (inputs.personal_boards_only == false || inputs.personal_boards_only == 'false' || inputs.target_boards != '')) && 'false' || 'true' }}
         run: |
           TARGET_ACCOUNT="$(jq -r '.inputs.target_account // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
           TARGET_BOARDS="$(jq -r '.inputs.target_boards // ""' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
@@ -127,14 +127,18 @@ jobs:
           fi
           if [ -n "$TARGET_BOARDS" ]; then
             printf '::add-mask::%s\n' "$TARGET_BOARDS"
-            IFS=',' read -ra _TB_PARTS <<< "$TARGET_BOARDS"
-            for _tb in "${_TB_PARTS[@]}"; do
-              _tb_trim="${_tb#"${_tb%%[![:space:]]*}"}"
-              _tb_trim="${_tb_trim%"${_tb_trim##*[![:space:]]}"}"
-              if [ -n "$_tb_trim" ]; then
-                printf '::add-mask::%s\n' "$_tb_trim"
-              fi
-            done
+            if [[ "$TARGET_BOARDS" == \[* ]]; then
+              while IFS= read -r _tb; do
+                [ -n "$_tb" ] && printf '::add-mask::%s\n' "$_tb"
+              done < <(printf '%s' "$TARGET_BOARDS" | jq -r 'try (fromjson | if type=="array" then .[] | tostring else empty end) catch empty')
+            else
+              IFS=',' read -ra _TB_PARTS <<< "$TARGET_BOARDS"
+              for _tb in "${_TB_PARTS[@]}"; do
+                _tb_trim="${_tb#"${_tb%%[![:space:]]*}"}"
+                _tb_trim="${_tb_trim%"${_tb_trim##*[![:space:]]}"}"
+                [ -n "$_tb_trim" ] && printf '::add-mask::%s\n' "$_tb_trim"
+              done
+            fi
           fi
           export TARGET_ACCOUNT TARGET_BOARDS
           node scripts/creator-fleet.mjs --stage=dispatch
@@ -222,14 +226,18 @@ jobs:
           fi
           if [ -n "$TARGET_BOARDS" ]; then
             printf '::add-mask::%s\n' "$TARGET_BOARDS"
-            IFS=',' read -ra _TB_PARTS <<< "$TARGET_BOARDS"
-            for _tb in "${_TB_PARTS[@]}"; do
-              _tb_trim="${_tb#"${_tb%%[![:space:]]*}"}"
-              _tb_trim="${_tb_trim%"${_tb_trim##*[![:space:]]}"}"
-              if [ -n "$_tb_trim" ]; then
-                printf '::add-mask::%s\n' "$_tb_trim"
-              fi
-            done
+            if [[ "$TARGET_BOARDS" == \[* ]]; then
+              while IFS= read -r _tb; do
+                [ -n "$_tb" ] && printf '::add-mask::%s\n' "$_tb"
+              done < <(printf '%s' "$TARGET_BOARDS" | jq -r 'try (fromjson | if type=="array" then .[] | tostring else empty end) catch empty')
+            else
+              IFS=',' read -ra _TB_PARTS <<< "$TARGET_BOARDS"
+              for _tb in "${_TB_PARTS[@]}"; do
+                _tb_trim="${_tb#"${_tb%%[![:space:]]*}"}"
+                _tb_trim="${_tb_trim%"${_tb_trim##*[![:space:]]}"}"
+                [ -n "$_tb_trim" ] && printf '::add-mask::%s\n' "$_tb_trim"
+              done
+            fi
           fi
           export TARGET_ACCOUNT TARGET_BOARDS
           node scripts/creator-velocity-crawler.mjs

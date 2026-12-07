@@ -196,8 +196,7 @@ export async function loadPinNewbornContextRow(sql, cleanPinId, cleanWid, captur
       CASE WHEN COALESCE(ws_pdm.has_ws_vel, FALSE) THEN ump.delta_repins_24h ELSE NULL END AS daily_repin_delta,
       CASE WHEN COALESCE(ws_pdm.has_ws_vel, FALSE) THEN ump.delta_saves_24h ELSE NULL END AS daily_save_delta,
       ump.visual_annotations, ump.save_count AS anchor_baseline_saves,
-      NULL::boolean AS anchor_active, NULL::timestamptz AS anchor_last_crawled_at,
-      NULL::text AS anchor_notes, nkf.name AS folder_name, nkf.color AS folder_color
+      nkf.name AS folder_name, nkf.color AS folder_color
     FROM workspace_newborn_pins wnp
     LEFT JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
     LEFT JOIN LATERAL (

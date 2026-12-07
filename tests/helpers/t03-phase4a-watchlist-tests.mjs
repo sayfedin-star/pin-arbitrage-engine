@@ -194,22 +194,22 @@ export async function runWatchlistSweepModeAndDecodeTests() {
     assert.equal(crossoverCache.get('ws:2:folder:20'), undefined);
     assert.equal(pulseMemoryCache.get('ws:2:pulse:all:default'), undefined);
 
-    // Zero-VPS-Egress CB scoping: fleet-default /api/creators/full-sweep is NOT blocked by local Pinterest CB,
+    // Zero-VPS-Egress CB scoping: fleet-default /api/creators/dispatch-crawl is NOT blocked by local Pinterest CB,
     // while direct mode (after 400/404 validation) returns 429 + X-Circuit-Breaker: OPEN
     await tripPinterestCircuitBreaker({}, 'Test CB Open', 60);
     try {
       const fleetNoCbRes = await app.inject({
         method: 'POST',
-        url: '/api/creators/full-sweep',
+        url: '/api/creators/dispatch-crawl',
         headers: { 'x-api-key': TEST_API_KEY, 'content-type': 'application/json' },
         payload: {}
       });
       assert.equal(fleetNoCbRes.statusCode, 400);
       const sweepCbRes = await app.inject({
         method: 'POST',
-        url: '/api/creators/full-sweep',
+        url: '/api/creators/dispatch-crawl',
         headers: { 'x-api-key': TEST_API_KEY, 'content-type': 'application/json' },
-        payload: { username: 'chef_baker', execution_mode: 'direct' }
+        payload: { username: 'chef_baker', crawl_mode: 'full_sweep', execution_mode: 'direct' }
       });
       assert.equal(sweepCbRes.statusCode, 429);
       assert.equal(sweepCbRes.headers['x-circuit-breaker'], 'OPEN');

@@ -8,7 +8,6 @@
 import {
   redactSecrets,
   jsonResponse,
-  buildCanonicalCacheKey,
   invalidateEdgeCache
 } from '../http/security-and-response.mjs';
 import { dispatchGitHubWorkflow, resolveGitHubAuth } from '../http/github-workflow.mjs';
@@ -27,11 +26,10 @@ import {
   removeWatchlistItem,
   removeWatchlistItemByEntity
 } from '../modules/workspaces/tracking.mjs';
-import { WATCHLIST_GET_200_SCHEMA } from './schemas/hot-responses.mjs';
+import { API_ERROR_RESPONSES, WATCHLIST_GET_200_SCHEMA } from './schemas/hot-responses.mjs';
 
-async function bustRadarCaches(workspaceId, pinId = null) {
+async function bustRadarCaches(workspaceId) {
   const effectiveWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
-  const cleanPid = pinId ? String(pinId).trim() : '';
   invalidateFolderCache(null, effectiveWid);
   await Promise.all([
     Promise.resolve(invalidateEdgeCache(`ws:${effectiveWid}:`)).catch(() => {}),
@@ -40,13 +38,7 @@ async function bustRadarCaches(workspaceId, pinId = null) {
     Promise.resolve(invalidateEdgeCache(`ws:${effectiveWid}:domains:dossier`)).catch(() => {}),
     Promise.resolve(invalidateEdgeCache(`ws:${effectiveWid}:keywords`)).catch(() => {}),
     Promise.resolve(invalidateEdgeCache(`ws:${effectiveWid}:newborn`)).catch(() => {}),
-    Promise.resolve(invalidateEdgeCache(`ws:${effectiveWid}:search:autocomplete`)).catch(() => {}),
-    ...(cleanPid
-      ? [
-          Promise.resolve(invalidateEdgeCache(`pin:dossier?pin_id=${cleanPid}`)).catch(() => {}),
-          Promise.resolve(invalidateEdgeCache(buildCanonicalCacheKey('pin:dossier', { pin_id: cleanPid, workspace_id: effectiveWid }))).catch(() => {})
-        ]
-      : [])
+    Promise.resolve(invalidateEdgeCache(`ws:${effectiveWid}:search:autocomplete`)).catch(() => {})
   ]);
   await invalidateGlobalPulseCache(effectiveWid).catch(() => {});
 }
@@ -87,7 +79,12 @@ async function maybeDispatchCreatorFullSweepFleet(sql, env, workspaceId, item) {
 export async function watchlistRoutesPlugin(app) {
   // 1. GET /api/watchlist
   app.get('/api/watchlist', {
-    schema: { response: { 200: WATCHLIST_GET_200_SCHEMA } }
+    schema: {
+      response: {
+        200: WATCHLIST_GET_200_SCHEMA,
+        ...API_ERROR_RESPONSES
+      }
+    }
   }, async (request, reply) => {
     const { sql, workspaceId, searchParams } = request.paeApi;
     reply.header('Cache-Control', 'private, no-store, no-cache, must-revalidate');

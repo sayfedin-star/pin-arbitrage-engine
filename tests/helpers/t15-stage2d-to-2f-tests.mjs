@@ -18,6 +18,7 @@ import {
 import { sanitizeWireMetadata } from '../../src/domain/wire-sanitizer.mjs';
 import { sanitizeParsedJsonBody } from '../../src/http/json-body-sanitizer.mjs';
 import { prepareBatchIngestionPayload } from '../../src/modules/pins/ingest-normalizer.mjs';
+import { ingestPinsBatch } from '../../src/modules/pins/repository.mjs';
 import { formatPin } from '../../src/core/pinterest/pin-formatter.mjs';
 import { inspectRuntimeRawJsonbHygiene } from '../../scripts/lib/dag-ast-hygiene.mjs';
 import { WORKSPACES_FIXTURE, WS_HEADERS } from './t15-body-and-targets-tests.mjs';
@@ -81,7 +82,6 @@ export async function runPhase4A11NewP21All24RoutesTests() {
         ['PATCH', '/api/newborn/rules/201', { name: plainObj }, 404],
         ['POST', '/api/newborn/launchpad', { country: coerceObj }, 400],
         ['POST', '/api/newborn/launchpad', { country: plainObj }, 400],
-        ['POST', '/api/folders/items', { folder_id: 20, keyword_id: coerceObj }, 400],
         ['POST', '/api/folders/20/items', { keyword_id: coerceObj }, 400],
         ['POST', '/api/folders/20/items', { keywords: [{ keyword: coerceObj }] }, 400],
         ['POST', '/api/folders/20/domains', { domain: coerceObj }, 400],
@@ -91,8 +91,8 @@ export async function runPhase4A11NewP21All24RoutesTests() {
         ['DELETE', '/api/keywords', { id: coerceObj }, 400],
         ['DELETE', '/api/keywords', { keyword: coerceObj }, 400],
         ['DELETE', '/api/keywords', { keyword: plainObj }, 400],
-        ['POST', '/api/keywords/trends', { term: coerceObj }, 400],
-        ['POST', '/api/keywords/trends', { term: 'pasta', country: coerceObj }, 400],
+        ['POST', '/api/keywords/trends/refresh', { term: coerceObj }, 400],
+        ['POST', '/api/keywords/trends/refresh', { term: 'pasta', country: coerceObj }, 400],
         ['POST', '/api/keywords/trends/refresh', { term: plainObj, country: 'US' }, 400],
         ['POST', '/api/newborn/cluster/enrich', { cluster_id: 55, batch_limit: coerceObj }, 400],
         ['POST', '/api/newborn/promote', { pin_ids: [coerceObj] }, 400],
@@ -105,8 +105,8 @@ export async function runPhase4A11NewP21All24RoutesTests() {
         ['POST', '/api/workspaces', { name: coerceObj }, 400],
         ['POST', '/api/workspaces', { name: plainObj }, 400],
         ['PATCH', '/api/workspaces/2', { name: coerceObj }, 400],
-        ['PUT', '/api/workspaces/settings', { execution_mode: coerceObj }, 400],
-        ['PUT', '/api/workspaces/settings', { execution_mode: plainObj }, 400],
+        ['PATCH', '/api/workspaces/settings', { execution_mode: coerceObj }, 400],
+        ['PATCH', '/api/workspaces/settings', { execution_mode: plainObj }, 400],
         ['POST', '/api/cache/invalidate', { folder_id: coerceObj }, 400],
         ['POST', '/api/cache/invalidate', { scope: plainObj }, 400],
         ['POST', '/api/cache/invalidate', { event: plainObj }, 400]
@@ -259,7 +259,7 @@ export async function runPhase4A11Stage2FIngestNormalizerTests() {
   assert.equal(numRes.rows[0].created_at_pinterest, null);
   assert.equal(OBJ_LEAK_RE.test(JSON.stringify(numRes)), false);
 
-  // Probes A & B + auth-gate /api/internal/ingest validation over live HTTP
+  // Probes A & B + retired POST /api/internal/ingest boundary checks
   const capturedBatches = [];
   const sql = createMockSql((q, vals) => {
     if (/jsonb_to_recordset/i.test(q)) {
@@ -274,42 +274,25 @@ export async function runPhase4A11Stage2FIngestNormalizerTests() {
     const unauth = await app.inject({ method: 'POST', url: '/api/internal/ingest', headers: { 'content-type': 'application/json' }, payload: JSON.stringify([1, 2]) });
     assert.equal(unauth.statusCode, 401);
 
-    // Authenticated non-object body & non-string creator/type rejected with 400
-    const badArr = await app.inject({ method: 'POST', url: '/api/internal/ingest', headers: WS_HEADERS(1), payload: JSON.stringify([1, 2]) });
-    assert.equal(badArr.statusCode, 400);
-    const badCreator = await app.inject({ method: 'POST', url: '/api/internal/ingest', headers: WS_HEADERS(1), payload: JSON.stringify({ creator: objA, pins: [] }) });
-    assert.equal(badCreator.statusCode, 400);
-    const badType = await app.inject({ method: 'POST', url: '/api/internal/ingest', headers: WS_HEADERS(1), payload: JSON.stringify({ type: coerceObj, pins: [] }) });
-    assert.equal(badType.statusCode, 400);
+    // Authenticated request to retired POST /api/internal/ingest returns 404 with uniform error envelope
+    const retired = await app.inject({ method: 'POST', url: '/api/internal/ingest', headers: WS_HEADERS(1), payload: JSON.stringify({ pins: [] }) });
+    assert.equal(retired.statusCode, 404);
+    const retiredBody = retired.json();
+    assert.equal(retiredBody.success, false);
+    assert.equal(retiredBody.ok, undefined);
 
     // Probe A: { a: 1 } across 10 UMP fields -> 0 [object Object] in SQL jsonb_to_recordset
-    const resA = await app.inject({
-      method: 'POST',
-      url: '/api/internal/ingest',
-      headers: WS_HEADERS(1),
-      payload: JSON.stringify({
-        pins: [{
-          pin_id: '900000000001', title: objA, description: objA, alt_text: objA, domain: objA,
-          board_name: objA, creator_username: objA, image_url: objA, dominant_color: objA, creation_method: objA
-        }]
-      })
-    });
-    assert.equal(resA.statusCode, 202);
+    await ingestPinsBatch(sql, [{
+      pin_id: '900000000001', title: objA, description: objA, alt_text: objA, domain: objA,
+      board_name: objA, creator_username: objA, image_url: objA, dominant_color: objA, creation_method: objA
+    }]);
 
     // Probe B: { toString: 1, valueOf: 1 } + valid neighbor pin -> batch succeeds & neighbor pin persists
-    const resB = await app.inject({
-      method: 'POST',
-      url: '/api/internal/ingest',
-      headers: WS_HEADERS(1),
-      payload: JSON.stringify({
-        pins: [
-          { pin_id: '900000000001', title: coerceObj, save_count: coerceObj },
-          { pin_id: '900000000002', title: 'Valid Neighbor Pin', save_count: 42 }
-        ]
-      })
-    });
-    assert.equal(resB.statusCode, 202);
-    await app.taskQueue.drain(3000);
+    await ingestPinsBatch(sql, [
+      { pin_id: '900000000001', title: coerceObj, save_count: coerceObj },
+      { pin_id: '900000000002', title: 'Valid Neighbor Pin', save_count: 42 }
+    ]);
+
     assert.ok(capturedBatches.length >= 2, `Expected both ingest batches to run SQL, got ${capturedBatches.length}`);
     const serialized = JSON.stringify(capturedBatches);
     assert.equal(OBJ_LEAK_RE.test(serialized), false, `SQL batch leaked [object Object]: ${serialized.slice(0, 300)}`);

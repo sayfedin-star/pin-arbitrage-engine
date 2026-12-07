@@ -374,8 +374,8 @@ export function getNewbornClientHuntsJs() {
           if (!ok) return;
           this.isBulkDeletingRuns = true;
           try {
-            await this.apiJson('/api/newborn/runs/bulk-delete', {
-              method: 'POST',
+            await this.apiJson('/api/newborn/runs', {
+              method: 'DELETE',
               body: JSON.stringify({ run_ids: this.selectedRunIds })
             });
             this.selectedRunIds = [];
@@ -400,8 +400,8 @@ export function getNewbornClientHuntsJs() {
           if (!ok) return;
           this.isClearingRuns = true;
           try {
-            await this.apiJson('/api/newborn/runs/clear-empty', {
-              method: 'POST',
+            await this.apiJson('/api/newborn/runs', {
+              method: 'DELETE',
               body: JSON.stringify({ folder_id: this.scopedFolderId ? Number(this.scopedFolderId) : undefined })
             });
             await this.loadOverviewAndRuns();

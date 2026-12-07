@@ -21,6 +21,7 @@ import {
   checkPinterestCircuitBreaker,
   getCorsHeaders,
   jsonResponse,
+  apiError,
   invalidateEdgeCache,
   invalidateWorkspaceEdgeCache
 } from '../http/security-and-response.mjs';
@@ -94,9 +95,7 @@ function isNonDbApiRoute(method, pathname) {
       pathname === '/api/newborn/idea-intelligence' ||
       pathname === '/api/newborn/clusters'
     )) ||
-    (method === 'POST' && pathname === '/api/workspaces/switch') ||
-    pathname.startsWith('/api/boards/') ||
-    pathname.endsWith('/latest-pins')
+    (method === 'POST' && pathname === '/api/workspaces/switch')
   );
 }
 
@@ -183,10 +182,14 @@ export async function apiRoutesPlugin(app, options = {}) {
 
     // 3. Database Availability Gate (preserving non-DB allowlist)
     if (!sql && !isNonDbApiRoute(method, pathname)) {
-      return jsonResponse({
-        error: 'DATABASE_URL secret is not set on server environment.',
-        hint: 'Configure DATABASE_URL in .env or environment settings.'
-      }, 500, 0, null, reply);
+      return apiError(
+        'DB_UNAVAILABLE',
+        'Database connection unavailable.',
+        503,
+        { hint: 'Configure DATABASE_URL in .env or environment settings.' },
+        null,
+        reply
+      );
     }
 
     // 4. Active Workspace Resolution & AsyncLocalStorage / `request.paeApi` Binding

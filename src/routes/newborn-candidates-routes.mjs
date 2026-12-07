@@ -38,8 +38,8 @@ import {
 } from './newborn-helpers.mjs';
 
 export async function newbornCandidatesRoutesPlugin(app) {
-  // 1. GET /api/newborn & GET /api/newborn/overview — strictly no-store
-  async function handleOverview(request) {
+  // 1. GET /api/newborn/overview — strictly no-store
+  app.get('/api/newborn/overview', async (request) => {
     const { sql, workspaceId, env, searchParams } = request.paeApi;
     const ownership = await validateNewbornQueryOwnership(sql, searchParams, workspaceId);
     if (!ownership.ok) {
@@ -48,9 +48,7 @@ export async function newbornCandidatesRoutesPlugin(app) {
     const folderId = searchParams.get('folder_id') || null;
     const payload = await getNewbornOverview(sql, env, { workspaceId, folderId });
     return jsonResponse(payload, 200, -1);
-  }
-  app.get('/api/newborn', handleOverview);
-  app.get('/api/newborn/overview', handleOverview);
+  });
 
   // 2. GET /api/newborn/candidates
   app.get('/api/newborn/candidates', async (request) => {
@@ -337,15 +335,7 @@ export async function newbornCandidatesRoutesPlugin(app) {
     const effectiveWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
     await Promise.all([
       Promise.resolve(invalidateEdgeCache(`ws:${effectiveWid}:newborn`)).catch(() => {}),
-      Promise.resolve(invalidateEdgeCache(`ws:${effectiveWid}:folders`)).catch(() => {}),
-      ...pinIds.slice(0, 100).map((pid) => {
-        const cleanPid = String(pid || '').trim();
-        if (!cleanPid) return Promise.resolve();
-        return Promise.all([
-          Promise.resolve(invalidateEdgeCache(`pin:dossier?pin_id=${cleanPid}`)).catch(() => {}),
-          Promise.resolve(invalidateEdgeCache(buildCanonicalCacheKey('pin:dossier', { pin_id: cleanPid, workspace_id: effectiveWid }))).catch(() => {})
-        ]);
-      })
+      Promise.resolve(invalidateEdgeCache(`ws:${effectiveWid}:folders`)).catch(() => {})
     ]);
 
     return jsonResponse({

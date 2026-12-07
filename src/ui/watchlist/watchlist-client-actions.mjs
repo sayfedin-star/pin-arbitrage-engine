@@ -220,11 +220,13 @@ export function getWatchlistClientActionsJs() {
       this.syncingCreatorKeys[username] = true;
       const isFull = this.isFullSweep(item);
       try {
-        const endpoint = isFull ? '/api/creators/deep-harvest' : '/api/creators/quick-pulse';
-        const res = await this._reqFetch(endpoint, {
+        const res = await this._reqFetch('/api/creators/dispatch-crawl', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-          body: JSON.stringify(isFull ? { username } : { username, pulse_only: true })
+          body: JSON.stringify({
+            username,
+            crawl_mode: isFull ? 'full_sweep' : 'metrics_only'
+          })
         });
         const data = await res.json().catch(() => ({}));
         if (res.status === 503 && (data.error === 'GITHUB_TOKEN_MISSING' || data.code === 'GITHUB_TOKEN_MISSING')) {

@@ -38,11 +38,10 @@ export async function getPinDossier(sql, pinId, { snapshotLimit = 30, workspaceI
  * Unified Universal 4-Pillar Pin Dossier (`fetchUniversalPinDossier`).
  * Single-DB pure read-only dossier retrieval returning unified dossier or structured error envelope.
  */
-export async function fetchUniversalPinDossier({ sql = null, hubSql = null, pinId, workspaceId = null, wsAnchorDateOverride = undefined } = {}) {
-  const dbSql = sql || hubSql;
+export async function fetchUniversalPinDossier({ sql = null, pinId, workspaceId = null, wsAnchorDateOverride = undefined } = {}) {
   const cleanPinId = String(pinId || '').trim();
   if (!cleanPinId) throw new Error('Pin ID is required');
-  if (!dbSql) {
+  if (!sql) {
     return {
       success: false,
       error: 'DB_UNAVAILABLE',
@@ -51,7 +50,7 @@ export async function fetchUniversalPinDossier({ sql = null, hubSql = null, pinI
     };
   }
 
-  const raw = await loadRawPinDossierRows(dbSql, cleanPinId, 90, workspaceId, { wsAnchorDateOverride });
+  const raw = await loadRawPinDossierRows(sql, cleanPinId, 90, workspaceId, { wsAnchorDateOverride });
   const built = buildUnifiedDossier({ ...raw, cleanPinId });
 
   if (built?.notFound) {
@@ -77,10 +76,9 @@ export async function fetchUniversalPinDossier({ sql = null, hubSql = null, pinI
  * Unified Historical Pin Trajectory Retrieval (`fetchPinTrajectory`).
  * Retrieves chronological daily snapshot metrics from pins_daily_metrics.
  */
-export async function fetchPinTrajectory({ sql = null, hubSql = null, pinId, timeframe = 'all', workspaceId = null, wsAnchorDateOverride = undefined } = {}) {
-  const dbSql = sql || hubSql;
+export async function fetchPinTrajectory({ sql = null, pinId, timeframe = 'all', workspaceId = null, wsAnchorDateOverride = undefined } = {}) {
   const cleanId = String(pinId || '').trim();
-  if (!cleanId || !dbSql) return { success: false, trajectory: [], snapshots: [] };
+  if (!cleanId || !sql) return { success: false, trajectory: [], snapshots: [] };
 
   const parsedDays = (() => {
     if (timeframe === 'all' || timeframe === null || timeframe === undefined || timeframe === '') return null;
@@ -95,9 +93,9 @@ export async function fetchPinTrajectory({ sql = null, hubSql = null, pinId, tim
     const wsAnchorDate = wsAnchorDateOverride !== undefined
       ? wsAnchorDateOverride
       : (cleanWid !== null
-        ? await resolvePinWorkspaceAnchorDate(dbSql, cleanId, cleanWid)
+        ? await resolvePinWorkspaceAnchorDate(sql, cleanId, cleanWid)
         : null);
-    const snapshots = await queryPinTrajectoryRows(dbSql, cleanId, parsedDays, { workspaceId, wsAnchorDateOverride: wsAnchorDate });
+    const snapshots = await queryPinTrajectoryRows(sql, cleanId, parsedDays, { workspaceId, wsAnchorDateOverride: wsAnchorDate });
     const processedSnapshots = (snapshots || []).map((s) => ({ ...s }));
     const sharedCreatedAt =
       processedSnapshots.find((s) => s?.created_at_pinterest || s?.created_at)?.created_at_pinterest ??

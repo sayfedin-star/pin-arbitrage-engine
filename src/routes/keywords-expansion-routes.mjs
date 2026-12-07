@@ -4,7 +4,7 @@
  * Native Fastify Route Plugin for Keyword Expansion, Autocomplete, Trends, Related Interests & Fleet Dispatch:
  * - GET /api/keywords/typeahead
  * - GET /api/search/autocomplete
- * - GET / POST /api/keywords/trends
+ * - GET /api/keywords/trends
  * - POST /api/keywords/trends/refresh
  * - GET /api/keywords/trends/popular-pins
  * - GET /api/keywords/related-interests
@@ -193,8 +193,8 @@ export async function keywordsExpansionRoutesPlugin(app) {
     }
   });
 
-  // 3A. POST /api/keywords/trends & POST /api/keywords/trends/refresh
-  async function handleTrendsRefresh(request, reply) {
+  // 3A. POST /api/keywords/trends/refresh
+  app.post('/api/keywords/trends/refresh', async (request, reply) => {
     const { sql, workspaceId, env, searchParams } = request.paeApi;
     let body = {};
     try { body = await request.json(); } catch (_) {}
@@ -254,9 +254,7 @@ export async function keywordsExpansionRoutesPlugin(app) {
       } catch (_) {}
     }
     return jsonResponse(result, result.success ? 200 : 400);
-  }
-  app.post('/api/keywords/trends', handleTrendsRefresh);
-  app.post('/api/keywords/trends/refresh', handleTrendsRefresh);
+  });
 
   // 3B. GET /api/keywords/trends (reads & caches trends_cache; never mutates domain tables on GET)
   app.get('/api/keywords/trends', async (request) => {

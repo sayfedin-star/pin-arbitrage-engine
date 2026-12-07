@@ -293,7 +293,8 @@ export async function runInternalIngestAuthTests() {
     });
     assert.equal(unauth.statusCode, 401);
 
-    const ok = await app.inject({
+    // Retired POST /api/internal/ingest returns 404 even when authenticated
+    const retired = await app.inject({
       method: 'POST',
       url: '/api/internal/ingest',
       headers: { 'x-api-key': TEST_API_KEY, 'content-type': 'application/json' },
@@ -302,9 +303,9 @@ export async function runInternalIngestAuthTests() {
         pins: [{ pin_id: '555666777888999', save_count: 100 }]
       }
     });
-    assert.equal(ok.statusCode, 202);
-    assert.equal(ok.json().queued, true);
-    assert.equal(ok.json().received, 1);
+    assert.equal(retired.statusCode, 404);
+    assert.equal(retired.json().success, false);
+    assert.equal(retired.json().ok, undefined);
   } finally {
     await app.close();
   }

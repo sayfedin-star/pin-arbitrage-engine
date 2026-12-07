@@ -295,8 +295,6 @@ export function buildUnifiedDossier({
   const rawRepinVel = masterRecord?.daily_repin_velocity ?? hubSerpRows[0]?.daily_repin_velocity ?? dailyTrajectory[0]?.daily_repin_velocity ?? null;
   const resolvedDailyRepinVelocity = isDay1Baseline || rawRepinVel === null ? null : Number(rawRepinVel || 0);
 
-  const firstSavedAt = masterRecord?.first_saved_at || masterRecord?.first_discovered_at || null;
-  const lastResavedAt = masterRecord?.last_resaved_at || masterRecord?.last_scraped_at || masterRecord?.updated_at || null;
   const isWatchlisted = Boolean(watchlistRow && watchlistRow.id != null);
   const watchlistItemId = isWatchlisted ? Number(watchlistRow.id) : null;
   const normalizedCampaigns = normalizeCampaignRows(trackedCampaignRows);
@@ -314,8 +312,6 @@ export function buildUnifiedDossier({
       item_id: watchlistItemId,
       workspace_id: watchlistRow?.workspace_id != null ? Number(watchlistRow.workspace_id) : (Number(workspaceId) || 1)
     },
-    first_saved_at: firstSavedAt,
-    last_resaved_at: lastResavedAt,
     creative: {
       title: (masterRecord?.title || '') || `Pin ${cleanPinId}`,
       description: masterRecord?.description || '',
@@ -334,9 +330,7 @@ export function buildUnifiedDossier({
       canonical_pin_url: canonicalPinUrl,
       is_canonical_root: isCanonicalRoot,
       first_discovered_at: masterRecord?.first_discovered_at || null,
-      first_saved_at: firstSavedAt,
       last_scraped_at: masterRecord?.last_scraped_at || null,
-      last_resaved_at: lastResavedAt,
       updated_at: masterRecord?.updated_at || null,
       save_count: pickNullableNum(masterRecord?.save_count, hubSerpRows[0]?.save_count, dailyTrajectory[0]?.save_count),
       repin_count: pickNullableNum(masterRecord?.repin_count, hubSerpRows[0]?.repin_count, dailyTrajectory[0]?.repin_count),

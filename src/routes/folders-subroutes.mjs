@@ -25,6 +25,7 @@ import { normalizeFolderMetadata } from '../modules/keywords/folders-crossover-h
 import { toSafePrimitiveString } from '../domain/normalizers.mjs';
 import { assertFolderInWorkspace } from '../modules/workspaces/context.mjs';
 import {
+  apiError,
   jsonResponse,
   guardDirectModeCircuitBreaker
 } from '../http/security-and-response.mjs';
@@ -119,7 +120,7 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
     }
     const body = await request.json().catch(() => ({}));
     if (body && body.cookie !== undefined && body.cookie !== null && (typeof body.cookie !== 'string' || body.cookie.trim() !== '')) {
-      return jsonResponse({ ok: false, error: 'CLIENT_COOKIE_FORBIDDEN', message: 'Client-supplied cookies are rejected; workspace cookies are resolved server-side.' }, 400);
+      return apiError('CLIENT_COOKIE_FORBIDDEN', 'Client-supplied cookies are rejected; workspace cookies are resolved server-side.', 400);
     }
     let resolvedTrackingMode = 'pulse_only';
     try {
@@ -199,7 +200,7 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
     }
   });
 
-  async function handleUnlinkFolderCreator(request) {
+  app.delete('/api/folders/:id/creators/:cid', async (request) => {
     const { sql, workspaceId } = request.paeApi;
     const own = await requireOwnedFolder(sql, request.params?.id, workspaceId);
     if (!own.ok) return own.response;
@@ -210,9 +211,7 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
     const unlinked = await unlinkCreatorFromFolder(sql, folderId, resolved.competitorId, { workspaceId });
     await invalidateFolderCrossCaches(workspaceId, folderId, { includeCreators: true });
     return jsonResponse({ success: true, unlinked, folder_id: folderId });
-  }
-  app.delete('/api/folders/:id/creators', handleUnlinkFolderCreator);
-  app.delete('/api/folders/:id/creators/:cid', handleUnlinkFolderCreator);
+  });
 
   // 8. Folder pinned domains: /api/folders/:id/domains/*
   app.get('/api/folders/:id/domains', async (request) => {

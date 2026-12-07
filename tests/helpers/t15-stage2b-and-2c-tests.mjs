@@ -101,22 +101,22 @@ export async function runPhase4A11Stage2BParserScalarTests() {
   assert.equal(anns.annotations[0].idea_id, null);
   assert.equal(anns.annotations[1].idea_id, null);
 
-  // 4. Live HTTP 400 (never 500) on POST harvest-live & board-detail(/sync) with hostile JSON object fields
+  // 4. Live HTTP 400 (never 500) on POST dispatch-crawl & related-pins/dispatch-workflow with hostile JSON object fields
   const sql = createMockSql((q, vals) => {
     if (/FROM workspaces w/i.test(q)) return WORKSPACES_FIXTURE;
     if (/WITH creator_workspaces/i.test(q)) return Number(vals[0]) === 201 ? [{ owned: true, other_workspace_count: 0 }] : [{ owned: false, other_workspace_count: 1 }];
-    if (/FROM\s+(?:public\.)?competitor_profiles/i.test(q)) return [{ id: 201, username: 'ws2_chef' }];
+    if (/FROM\s+(?:public\.)?competitor_profiles/i.test(q)) return [{ id: 201, username: 'ws2_chef', owned: true, has_full_sweep: true }];
     return [];
   });
   const app = makeTestApp({ sql, env: { GITHUB_TOKEN: 'ghp_valid_token_123456', GITHUB_REPOSITORY: 'owner/repo' } });
   try {
-    const rHarv = await app.inject({ method: 'POST', url: '/api/creators/related-pins/harvest-live', headers: WS_HEADERS(2), payload: JSON.stringify({ competitor_id: 201, pin_id: badObj }) });
-    assert.equal(rHarv.statusCode, 400);
-    const rBd1 = await app.inject({ method: 'POST', url: '/api/creators/board-detail', headers: WS_HEADERS(2), payload: JSON.stringify({ competitor_id: 201, board: badObj }) });
+    const rRel = await app.inject({ method: 'POST', url: '/api/creators/related-pins/dispatch-workflow', headers: WS_HEADERS(2), payload: JSON.stringify({ competitor_id: 201, pin_ids: badObj }) });
+    assert.equal(rRel.statusCode, 400);
+    const rBd1 = await app.inject({ method: 'POST', url: '/api/creators/dispatch-crawl', headers: WS_HEADERS(2), payload: JSON.stringify({ competitor_id: 201, board: badObj }) });
     assert.equal(rBd1.statusCode, 400);
-    const rBd2 = await app.inject({ method: 'POST', url: '/api/creators/board-detail/sync', headers: WS_HEADERS(2), payload: JSON.stringify({ competitor_id: 201, board: badObj }) });
+    const rBd2 = await app.inject({ method: 'POST', url: '/api/creators/dispatch-crawl', headers: WS_HEADERS(2), payload: JSON.stringify({ competitor_id: 201, target_boards: [badObj] }) });
     assert.equal(rBd2.statusCode, 400);
-    const rCookie = await app.inject({ method: 'POST', url: '/api/creators/sync', headers: WS_HEADERS(2), payload: JSON.stringify({ competitor_id: 201, cookie: badObj }) });
+    const rCookie = await app.inject({ method: 'POST', url: '/api/creators/dispatch-crawl', headers: WS_HEADERS(2), payload: JSON.stringify({ competitor_id: 201, cookie: badObj }) });
     assert.equal(rCookie.statusCode, 400);
   } finally {
     await app.close();
@@ -238,7 +238,6 @@ export async function runPhase4A11Stage2CRouteHostileTests() {
         { method: 'POST', url: '/api/folders/20/tracked-pins', payload: { pin_ids: [badObj] }, expect: 400 },
         { method: 'POST', url: '/api/folders/20/creators', payload: { username: 'ws2_chef', action: badObj }, expect: 400 },
         { method: 'DELETE', url: '/api/newborn/runs', payload: { run_id: badObj }, expect: 400 },
-        { method: 'POST', url: '/api/newborn/runs/bulk-delete', payload: { run_id: badObj }, expect: 400 },
         { method: 'POST', url: '/api/newborn/fleet-dispatch', payload: { mode: badObj }, expect: 400 },
         { method: 'POST', url: '/api/newborn/cluster/build', payload: { seed_keyword: badObj }, expect: 400 },
         { method: 'POST', url: '/api/newborn/snowball', payload: { pin_id: badObj }, expect: 400 },

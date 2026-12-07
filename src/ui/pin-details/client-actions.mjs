@@ -187,10 +187,10 @@ export function getPinDetailsClientActionsMembers() {
           this.isLaunchingRelatedFleet = true;
           try {
             const fetcher = typeof window !== 'undefined' ? (window.safeApiFetch || fetch) : fetch;
-            const payload = { seed_pin_ids: [String(this.pinId)] };
+            const payload = {};
             const defaultFolderId = this.originFolderId || this.uniqueTrackedCampaigns?.[0]?.folder_id || null;
             if (defaultFolderId) payload.folder_id = Number(defaultFolderId);
-            const res = await fetcher('/api/newborn/snowball', {
+            const res = await fetcher('/api/pins/' + encodeURIComponent(this.pinId) + '/related-pins/crawl', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
               body: JSON.stringify(payload)

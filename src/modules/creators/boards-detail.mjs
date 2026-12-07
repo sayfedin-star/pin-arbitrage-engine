@@ -72,6 +72,7 @@ export async function getOrSyncBoardDetail(sql, username, boardNameOrSlug, optio
         SELECT * FROM competitor_boards
         WHERE competitor_id = ${competitorId}
           AND (
+            board_id = ${rawBoard} OR
             LOWER(TRIM(name)) = ${rawBoard.toLowerCase()} OR
             REPLACE(LOWER(TRIM(name)), ' ', '-') = REPLACE(${rawBoard.toLowerCase()}, ' ', '-') OR
             REPLACE(LOWER(TRIM(name)), '-', ' ') = REPLACE(${rawBoard.toLowerCase()}, '-', ' ') OR

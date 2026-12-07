@@ -9,11 +9,38 @@
  * serializer preserves all legitimate dynamic fields cleanly without null coercion errors.
  */
 
+export const API_ERROR_RESPONSE_SCHEMA = {
+  type: 'object',
+  additionalProperties: true,
+  properties: {
+    success: { type: 'boolean' },
+    error: { type: ['string', 'null'] },
+    message: { type: ['string', 'null'] },
+    retry_after: { type: ['number', 'null'] },
+    retry_after_seconds: { type: ['integer', 'null'] },
+    host: { type: ['string', 'null'] },
+    reason: { type: ['string', 'null'] },
+    degraded: { type: ['boolean', 'null'] },
+    hint: { type: ['string', 'null'] }
+  }
+};
+
+export const API_ERROR_RESPONSES = {
+  400: API_ERROR_RESPONSE_SCHEMA,
+  401: API_ERROR_RESPONSE_SCHEMA,
+  403: API_ERROR_RESPONSE_SCHEMA,
+  404: API_ERROR_RESPONSE_SCHEMA,
+  409: API_ERROR_RESPONSE_SCHEMA,
+  429: API_ERROR_RESPONSE_SCHEMA,
+  500: API_ERROR_RESPONSE_SCHEMA,
+  503: API_ERROR_RESPONSE_SCHEMA
+};
+
 export const HEALTH_RESPONSE_200_SCHEMA = {
   type: 'object',
   additionalProperties: true,
   properties: {
-    ok: { type: 'boolean' },
+    success: { type: 'boolean' },
     status: { type: 'string' },
     server: { type: 'string' },
     database: { type: 'string' },

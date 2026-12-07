@@ -1,10 +1,9 @@
 /**
  * src/ui/settings/settings-vault-and-profiles.mjs
  *
- * Calm Slate Monochrome SSR fragments for Settings Cards 4–6:
+ * Calm Slate Monochrome SSR fragments for Settings Cards 4–5:
  * 4. Write-Only Session Cookie Vault (Honest 5-state health + live Test Cookie)
- * 5. Named Rule Profiles CRUD (/api/newborn/rules)
- * 6. Workspace Switcher & CRUD (/api/workspaces)
+ * 5. Workspace Switcher & CRUD (/api/workspaces)
  */
 
 export function getSettingsVaultAndProfilesHtml() {
@@ -90,102 +89,8 @@ export function getSettingsVaultAndProfilesHtml() {
         </div>
       </section>
 
-      <!-- Card 5 & Card 6 Grid -->
-      <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
-
-        <!-- Card 5: Named Rule Profiles CRUD (/api/newborn/rules) -->
-        <section aria-labelledby="settings-card-rules-title" class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-2xs space-y-4">
-          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-3">
-            <div class="flex items-center gap-2.5">
-              <div class="w-8 h-8 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 flex items-center justify-center shrink-0">
-                <i data-lucide="file-sliders" class="w-4 h-4" aria-hidden="true"></i>
-              </div>
-              <div>
-                <h2 id="settings-card-rules-title" class="text-sm font-semibold text-slate-900 dark:text-slate-100">Named Rule Profiles</h2>
-                <p class="text-xs text-slate-500 dark:text-slate-400">Reusable qualification presets selectable in Discovery Studio.</p>
-              </div>
-            </div>
-
-            <button
-              type="button"
-              @click="openNewRuleForm()"
-              class="self-start sm:self-auto inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 transition cursor-pointer">
-              <i data-lucide="plus" class="w-3.5 h-3.5" aria-hidden="true"></i>
-              <span>New Profile</span>
-            </button>
-          </div>
-
-          <template x-if="showRuleForm">
-            <form @submit.prevent="submitRuleProfile()" class="p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-3">
-              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label for="rule-name" class="block text-[11px] font-mono uppercase text-slate-500 dark:text-slate-400 mb-1">Profile Name</label>
-                  <input id="rule-name" type="text" required x-model="ruleForm.name" placeholder="e.g. Fast 14d Breakout" class="w-full px-3 py-2 text-xs rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100" />
-                </div>
-                <div>
-                  <label for="rule-desc" class="block text-[11px] font-mono uppercase text-slate-500 dark:text-slate-400 mb-1">Description</label>
-                  <input id="rule-desc" type="text" x-model="ruleForm.description" placeholder="Short preset summary..." class="w-full px-3 py-2 text-xs rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100" />
-                </div>
-              </div>
-              <div class="grid grid-cols-3 gap-3">
-                <div>
-                  <label for="rule-age" class="block text-[11px] font-mono uppercase text-slate-500 dark:text-slate-400 mb-1">Max Age (d)</label>
-                  <input id="rule-age" type="number" min="1" x-model.number="ruleForm.max_age_days" class="w-full px-3 py-2 text-xs font-mono tabular-nums rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100" />
-                </div>
-                <div>
-                  <label for="rule-repins" class="block text-[11px] font-mono uppercase text-slate-500 dark:text-slate-400 mb-1">Min Re-pins</label>
-                  <input id="rule-repins" type="number" min="0" x-model.number="ruleForm.min_repins" class="w-full px-3 py-2 text-xs font-mono tabular-nums rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100" />
-                </div>
-                <div>
-                  <label for="rule-saves" class="block text-[11px] font-mono uppercase text-slate-500 dark:text-slate-400 mb-1">Min Saves</label>
-                  <input id="rule-saves" type="number" min="0" x-model.number="ruleForm.min_saves" class="w-full px-3 py-2 text-xs font-mono tabular-nums rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100" />
-                </div>
-              </div>
-              <div class="flex items-center justify-between pt-1">
-                <label class="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">
-                  <input type="checkbox" x-model="ruleForm.is_default" class="rounded border-slate-300 dark:border-slate-700 text-slate-900 focus:ring-slate-500" />
-                  <span>Set as default profile</span>
-                </label>
-                <div class="flex items-center gap-2">
-                  <button type="button" @click="showRuleForm = false" class="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 cursor-pointer">Cancel</button>
-                  <button type="submit" :disabled="isSavingRule" class="px-3.5 py-1.5 rounded-lg bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white text-xs font-semibold cursor-pointer disabled:opacity-50" x-text="isSavingRule ? 'Saving...' : 'Save Profile'"></button>
-                </div>
-              </div>
-            </form>
-          </template>
-
-          <div class="divide-y divide-slate-100 dark:divide-slate-800">
-            <template x-for="prof in ruleProfiles" :key="prof.id">
-              <div class="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
-                <div class="min-w-0">
-                  <div class="flex items-center gap-2">
-                    <span class="font-semibold text-slate-900 dark:text-slate-100 truncate" x-text="decodeText(prof.name)"></span>
-                    <template x-if="prof.is_default">
-                      <span class="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 text-[10px] font-mono font-semibold uppercase">Default</span>
-                    </template>
-                  </div>
-                  <div class="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate" x-text="decodeText(prof.description || 'Custom qualification rule profile')"></div>
-                </div>
-                <div class="flex items-center gap-1.5 shrink-0">
-                  <button type="button" @click="editRuleProfile(prof)" class="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-[11px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">Edit</button>
-                  <button
-                    type="button"
-                    @click="deleteRuleProfile(prof)"
-                    :disabled="Boolean(prof.is_default)"
-                    class="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-semibold text-slate-600 dark:text-slate-300 cursor-pointer disabled:opacity-40">
-                    Delete
-                  </button>
-                </div>
-              </div>
-            </template>
-            <template x-if="!isLoading && ruleProfiles.length === 0">
-              <div class="py-6 text-center text-xs text-slate-500 dark:text-slate-400">No custom rule profiles saved yet.</div>
-            </template>
-          </div>
-        </section>
-
-        <!-- Card 6: Workspace Switcher & CRUD (/api/workspaces) -->
-        <section aria-labelledby="settings-card-workspaces-title" class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-2xs space-y-4">
+      <!-- Card 5: Workspace Switcher & CRUD (/api/workspaces) -->
+      <section aria-labelledby="settings-card-workspaces-title" class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-2xs space-y-4">
           <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-3">
             <div class="flex items-center gap-2.5">
               <div class="w-8 h-8 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 flex items-center justify-center shrink-0">
@@ -266,8 +171,6 @@ export function getSettingsVaultAndProfilesHtml() {
               <div class="py-6 text-center text-xs text-slate-500 dark:text-slate-400">No workspaces loaded.</div>
             </template>
           </div>
-        </section>
-
-      </div>
+      </section>
   `;
 }

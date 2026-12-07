@@ -284,7 +284,7 @@ export function getFoldersClientCoreMembers() {
 
           this.crossoverLoading = true;
           try {
-            const crossoverUrl = '/api/folders/' + this.activeFolderId + '/raw-visual-crossover' + (forceRefresh === true ? '?refresh=true' : '');
+            const crossoverUrl = '/api/folders/' + this.activeFolderId + '/crossover' + (forceRefresh === true ? '?refresh=true' : '');
             const crossoverRes = await (window.safeApiFetch || fetch)(crossoverUrl, {
               timeout: 30000,
               retries: 1,

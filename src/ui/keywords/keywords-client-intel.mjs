@@ -278,7 +278,7 @@ export function getKeywordsClientIntelMembers() {
             const res = await (window.apiFetch || fetch)('/api/urls/global-saves?url=' + encodeURIComponent(url), { timeout: 6000 });
             if (res.ok) {
               const data = await res.json();
-              if (data?.ok && data.global_saves !== undefined) {
+              if (data?.success && data.global_saves !== undefined) {
                 if (this.dossierData) this.dossierData.url_global_saves = Number(data.global_saves);
                 if (this.activeInspectorPin) this.activeInspectorPin.url_global_saves = Number(data.global_saves);
               }

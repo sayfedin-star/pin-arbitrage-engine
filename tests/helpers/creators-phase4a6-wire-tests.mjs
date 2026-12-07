@@ -17,7 +17,6 @@ import {
   getOrSyncBoardDetail
 } from '../../src/modules/creators/boards-service.mjs';
 import { listCreatorTrackedPins } from '../../src/modules/creators/tracked-pins-repo.mjs';
-import { listArchivedPins } from '../../src/modules/creators/creator-archived-pins.mjs';
 import { getCompetitorSeeds } from '../../src/modules/creators/competitors-seeds.mjs';
 import { getCompetitorRelatedIntersections } from '../../src/modules/creators/creator-related-and-sweep.mjs';
 import { listCampaignTrackedPins } from '../../src/modules/workspaces/campaign-tracking-service.mjs';
@@ -297,17 +296,6 @@ export async function runPhase4A6WireSweepTests() {
   assert.equal(allPins.pins[0].annotations[1].link, 'https://example.com/ann');
   assert.equal(allPins.pins[1].image_url, expectedSafePinUrl);
 
-  const archivedPins = await listArchivedPins(sweepSql, { workspaceId: 1, competitorId: 333 });
-  assert.equal(archivedPins.length, 2);
-  assert.equal(archivedPins[0].pin_id, '100000000000851');
-  assert.equal(archivedPins[0].image_url, '');
-  assert.equal(archivedPins[0].link, '');
-  assert.equal(archivedPins[0].annotations[0].url, undefined);
-  assert.equal(archivedPins[0].annotations[0].link, undefined);
-  assert.equal(archivedPins[0].annotations[1].url, expectedSafePinUrl);
-  assert.equal(archivedPins[0].annotations[1].link, 'https://example.com/ann');
-  assert.equal(archivedPins[1].image_url, expectedSafePinUrl);
-
   const detail = await getCompetitorDetail(sweepSql, 333);
   assert.equal(detail.profile.avatar_url, null);
   assert.equal(detail.profile.website_url, null);
@@ -386,7 +374,6 @@ export async function runPhase4A6WireSweepTests() {
     compSeeds,
     intersections,
     allPins,
-    archivedPins,
     detail,
     compBoards,
     boardDetail,

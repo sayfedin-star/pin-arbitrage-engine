@@ -16,7 +16,7 @@ import {
   parseStrictPositiveIntList,
   reapOrphanedKeywordsAfterUnlink
 } from '../modules/workspaces/entity-lifecycle.mjs';
-import { jsonResponse, isValidPinId, buildCanonicalCacheKey, invalidateWorkspaceEdgeCache, redactSecrets } from '../http/security-and-response.mjs';
+import { jsonResponse, isValidPinId, invalidateWorkspaceEdgeCache, redactSecrets } from '../http/security-and-response.mjs';
 
 export function registerKeywordMutationSubroutes(app, { invalidateKeywordMutationCaches, handleKeywordScopedErr }) {
   // 4. POST /api/keywords/settings
@@ -267,11 +267,7 @@ export function registerKeywordMutationSubroutes(app, { invalidateKeywordMutatio
       throw err;
     }
 
-    await invalidateKeywordMutationCaches(workspaceId, [
-      `pin:dossier?pin_id=${pinId}`,
-      buildCanonicalCacheKey('pin:dossier', { pin_id: pinId, workspace_id: workspaceId }),
-      'keywords:pin-dossier'
-    ]);
+    await invalidateKeywordMutationCaches(workspaceId, ['keywords:pin-dossier']);
     return jsonResponse({
       success: true, deleted: deletedCount > 0, keyword_id: keywordId, pin_id: pinId,
       message: `Pin ${pinId} manually removed and tombstoned for keyword #${keywordId}.`

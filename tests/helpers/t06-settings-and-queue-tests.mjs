@@ -35,8 +35,6 @@ import {
 import { applyWorkspaceExtractionTargetsToSettings } from '../../src/modules/newborn/harvester.mjs';
 import { NewbornCookieRouter } from '../../src/modules/newborn/cookie-router.mjs';
 import {
-  LAUNCHPAD_CACHE_KEY,
-  resolveLaunchpadCacheKey,
   getNewbornLaunchpadFeed,
   refreshNewbornLaunchpadFeed,
   getNewbornIdeaPageIntelligence
@@ -217,8 +215,6 @@ export async function runNewbornIdeaPageAndLaunchpadTests() {
   });
   assert.equal(snowballPins.length, 1);
   assert.equal(resolveTrendsL1InterestId('home-decor'), resolveTrendsL1InterestId('home_decor'));
-  assert.equal(LAUNCHPAD_CACHE_KEY, 'newborn_launchpad_cache');
-  assert.equal(resolveLaunchpadCacheKey(2), 'newborn_launchpad_cache_ws_2');
 
   // Uncapped related_interests (16 items > 12) & ideas_pivots (14 items > 8) + keyword_expansions persistence
   const manyRelated = Array.from({ length: 16 }, (_, i) => ({

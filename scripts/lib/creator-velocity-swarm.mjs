@@ -33,6 +33,7 @@ import {
   processCreatorCatalogPin
 } from './creator-velocity-pin-refresh.mjs';
 import { matchesTargetBoard } from './creator-fleet-helpers.mjs';
+import { parseTargetBoardsTokens } from './creator-board-matcher.mjs';
 import { isCiRedactionEnabled, redactCreator, redactText } from './ci-redaction.mjs';
 
 /**
@@ -99,10 +100,8 @@ export async function runSingleAccountSwarm(
     `bucket_${Math.floor(Date.now() / 600000)}`
   );
 
-  const hasTargetBoards = String(targetBoardsInput || '').trim() !== '';
-  const targetBoardTokens = hasTargetBoards
-    ? String(targetBoardsInput).toLowerCase().split(',').map((s) => s.trim()).filter(Boolean)
-    : [];
+  const targetBoardTokens = parseTargetBoardsTokens(targetBoardsInput).map((s) => s.toLowerCase());
+  const hasTargetBoards = targetBoardTokens.length > 0;
 
   let wasPruned = false;
   let boardsReadyAnnounced = false;
@@ -266,7 +265,7 @@ export async function runSingleAccountSwarm(
     await targetSql`UPDATE competitor_profiles SET updated_at = NOW() WHERE id = ${targetId};`.catch((updErr) => {
       console.warn('[Phase 1B] competitor_profiles updated_at warning:', redactSecrets(updErr?.message || String(updErr)));
     });
-    if (!isPulseOnly && !wasPruned && !signal?.aborted) {
+    if (!isPulseOnly && !hasTargetBoards && !wasPruned && !signal?.aborted) {
       await stampWatchlistCreatorSweepFn(targetSql, {
         username: targetAccount,
         workspaceId: workspaceIdInput,

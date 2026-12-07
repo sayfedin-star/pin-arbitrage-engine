@@ -18,7 +18,6 @@ import {
   SUPPORTED_TREND_TYPES,
   SUPPORTED_TREND_COUNTRIES,
   getNewbornSettings,
-  updateNewbornSettings,
   patchNewbornSettings,
   resetNewbornSettings,
   evaluateAutomationSchedule,
@@ -69,8 +68,8 @@ export async function newbornSettingsRoutesPlugin(app) {
     }, 200, -1);
   });
 
-  // 1B. PUT / PATCH /api/newborn/settings
-  async function handleSettingsUpdate(request) {
+  // 1B. PATCH /api/newborn/settings
+  app.patch('/api/newborn/settings', async (request) => {
     const { sql, workspaceId, env } = request.paeApi;
     const body = await request.json();
     let rawPayload;
@@ -83,9 +82,7 @@ export async function newbornSettingsRoutesPlugin(app) {
       return await handleNewbornRouteError(err, env);
     }
 
-    const settings = request.method.toUpperCase() === 'PUT'
-      ? await updateNewbornSettings(sql, rawPayload, { workspaceId })
-      : await patchNewbornSettings(sql, rawPayload, { workspaceId });
+    const settings = await patchNewbornSettings(sql, rawPayload, { workspaceId });
     const schedule = evaluateAutomationSchedule(settings);
     await invalidateWorkspaceEdgeCache(workspaceId, 'newborn');
 
@@ -94,9 +91,7 @@ export async function newbornSettingsRoutesPlugin(app) {
       settings,
       schedule
     }, 200, -1);
-  }
-  app.put('/api/newborn/settings', handleSettingsUpdate);
-  app.patch('/api/newborn/settings', handleSettingsUpdate);
+  });
 
   // 1C. POST /api/newborn/settings/reset
   app.post('/api/newborn/settings/reset', async (request) => {

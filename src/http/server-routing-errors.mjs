@@ -13,6 +13,9 @@ import {
 
 const HTTP_METHOD_ORDER = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'];
 const ALLOWED_CAMPAIGN_ROOMS = new Set(['keywords', 'creators', 'domains', 'settings', 'discover', 'newborn', 'inbox']);
+const RETIRED_FOLDER_ID_SLUGS = new Set(['items']);
+const RETIRED_NEWBORN_RUN_ID_SLUGS = new Set(['clear-empty', 'bulk-delete']);
+const RETIRED_PIN_GRAPH_SEED_SLUGS = new Set(['dispatch']);
 const STATIC_ASSET_EXT_RE = /\.(?:ico|png|jpe?g|gif|svg|webp|css|js|map|woff2?|ttf|xml|txt|json)$/i;
 
 function formatAllowHeader(methodSet) {
@@ -49,6 +52,12 @@ function matchesParamRoutePattern(entry, pathname, reqSegs) {
   } else if (entry.rawUrl === '/:username/pin/:pin_id' || entry.rawUrl === '/:username/pins/:pin_id') {
     const firstLower = reqSegs[0].toLowerCase();
     if (firstLower === 'api' || RESERVED_KEYWORD_SLUGS.has(firstLower)) return false;
+  } else if (entry.rawUrl === '/api/folders/:id') {
+    if (RETIRED_FOLDER_ID_SLUGS.has(reqSegs[2].toLowerCase())) return false;
+  } else if (entry.rawUrl === '/api/newborn/runs/:id') {
+    if (RETIRED_NEWBORN_RUN_ID_SLUGS.has(reqSegs[3].toLowerCase())) return false;
+  } else if (entry.rawUrl === '/api/folders/:id/pin-graph-seeds/:pinId') {
+    if (RETIRED_PIN_GRAPH_SEED_SLUGS.has(reqSegs[4].toLowerCase())) return false;
   }
 
   return true;

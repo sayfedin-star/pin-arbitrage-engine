@@ -55,7 +55,7 @@ ${renderAppSidebar({
         <div>
           <h1 class="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">Workspace Settings</h1>
           <p class="text-sm text-slate-500 dark:text-slate-400 mt-1">
-            Centralized defaults for Discovery, SERP tracking, Watchlist sweeps, Related Pins graph rules, encrypted session cookie vault, rule profiles, and workspaces.
+            Centralized defaults for Discovery, SERP tracking, Watchlist sweeps, Related Pins graph rules, encrypted session cookie vault, and workspaces.
           </p>
         </div>
 

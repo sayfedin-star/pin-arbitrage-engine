@@ -28,6 +28,9 @@ import { resolveUrlCookieZone } from '../../src/modules/newborn/cookie-router.mj
 import { extractPinAnnotationsDetailed } from '../../src/modules/newborn/surface-normalizers-helpers.mjs';
 import { extractAnnotations } from '../../src/core/pinterest/pin-formatter-annotations.mjs';
 import { formatPin } from '../../src/core/pinterest/pin-formatter.mjs';
+import { syncCompetitorBoards } from '../../src/modules/creators/boards-service.mjs';
+import { upsertCandidateGraphEdges } from '../../src/modules/related-pins/graph-writer.mjs';
+import { invalidateWorkspaceEdgeCache } from '../../src/http/security-and-response.mjs';
 import { matchesTargetBoard } from '../../scripts/lib/creator-board-matcher.mjs';
 import { inspectTestFileAstHygiene, inspectRuntimeRawJsonbHygiene } from '../../scripts/lib/dag-ast-hygiene.mjs';
 import { verifyAcyclicModuleDag } from '../../scripts/check-module-dag.mjs';
@@ -207,19 +210,28 @@ export async function runPhase4A11StoreRawAndDecodeTests() {
       }
       return new Response(JSON.stringify([{ term: 'test', counts: [10] }]), { status: 200, headers: { 'content-type': 'application/json' } });
     }, async () => {
-      // 1. sync-boards -> DB raw (0x) -> GET boards / board-detail / detail exact 1x
-      const syncRes = await app.inject({ method: 'POST', url: '/api/creators/sync-boards', headers: WS_HEADERS(1), payload: JSON.stringify({ competitor_id: 10, execution_mode: 'direct' }) });
-      assert.equal(syncRes.statusCode, 200);
-      assert.equal(syncRes.json().boards[0].name, ONCE, 'POST /sync-boards must return 1x decoded board name');
+      // 1. syncCompetitorBoards -> DB raw (0x) -> GET boards / board-detail / detail exact 1x
+      const syncRes = await syncCompetitorBoards(sql, 10, 'alice', '');
+      assert.equal(syncRes.ok, true);
+      assert.equal(syncRes.boards[0].name, ONCE, 'syncCompetitorBoards must return 1x decoded board name');
       assert.equal(persistedBoards[0].name, DBL, 'competitor_boards DB must store RAW 0x board name');
+      await invalidateWorkspaceEdgeCache(1, 'creators');
       const gBoards = await app.inject({ method: 'GET', url: '/api/creators/boards?competitor_id=10', headers: WS_HEADERS(1) });
       assert.equal(gBoards.json().boards[0].name, ONCE);
       assert.equal(gBoards.json().boards[0].description, ONCE);
       assert.equal(gBoards.json().boards[0].board_vase[0].text, ONCE);
 
-      // 2. harvest-live -> DB raw (0x) -> GET intersections exact 1x
-      const harvRes = await app.inject({ method: 'POST', url: '/api/creators/related-pins/harvest-live', headers: WS_HEADERS(1), payload: JSON.stringify({ competitor_id: 10, pin_id: '950000000001', execution_mode: 'direct' }) });
-      assert.equal(harvRes.statusCode, 200);
+      // 2. upsertCandidateGraphEdges -> DB raw (0x) -> GET intersections exact 1x
+      await upsertCandidateGraphEdges(sql, [{
+        seed_pin_id: '950000000001',
+        candidate_pin_id: '950000000999',
+        title: DBL,
+        creator_username: 'rival',
+        creator_name: DBL,
+        image_url: 'https://i.pinimg.com/736x/a.jpg',
+        saves: 120,
+        repins: 10
+      }], { mode: 'quick', defaultSeedPinId: '950000000001' });
       assert.equal(persistedEdges[0].title, DBL, 'candidate_graph_nodes must persist RAW 0x title');
       assert.equal(persistedEdges[0].creator_name, DBL, 'candidate_graph_nodes must persist RAW 0x creator_name');
       const gInter = await app.inject({ method: 'GET', url: '/api/creators/related-pins/intersections?competitor_id=10&min_overlap=1', headers: WS_HEADERS(1) });

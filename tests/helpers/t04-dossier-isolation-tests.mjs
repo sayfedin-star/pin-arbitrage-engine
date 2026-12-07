@@ -251,28 +251,28 @@ export async function runDossierWorkspaceDeleteGuardsTests() {
       'DELETE /api/pins/:id must NEVER query dropped newborn_candidates or newborn_candidate_snapshots'
     );
 
-    // Shared pin snapshot / daily-metrics / creator pin-snapshot all fail closed with 409 PIN_SNAPSHOT_SHARED
+    // Canonical pin snapshot delete fails closed with 409 PIN_SNAPSHOT_SHARED; retired aliases return 404
     const snap409 = await app.inject({
       method: 'DELETE',
       url: '/api/pins/1098245059167667976/snapshots/2026-11-10',
       headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1' }
     });
     assert.equal(snap409.statusCode, 409);
+    assert.equal(snap409.json().error, 'PIN_SNAPSHOT_SHARED');
 
-    const dm409 = await app.inject({
+    const dmRetired = await app.inject({
       method: 'DELETE',
       url: '/api/pins/1098245059167667976/daily-metrics/2026-11-10',
       headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1' }
     });
-    assert.equal(dm409.statusCode, 409);
+    assert.equal(dmRetired.statusCode, 404);
 
-    const creatorPinSnap409 = await app.inject({
+    const creatorPinSnapRetired = await app.inject({
       method: 'DELETE',
       url: '/api/creators/pin-snapshot?id=2026-11-10&pin_id=1098245059167667976',
       headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1' }
     });
-    assert.equal(creatorPinSnap409.statusCode, 409);
-    assert.equal(creatorPinSnap409.json().error, 'PIN_SNAPSHOT_SHARED');
+    assert.equal(creatorPinSnapRetired.statusCode, 404);
   } finally {
     await app.close();
   }

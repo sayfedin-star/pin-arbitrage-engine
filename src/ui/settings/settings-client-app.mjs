@@ -65,21 +65,6 @@ window.settingsApp = function settingsApp() {
     isSavingCookie: false,
     isTestingCookie: false,
 
-    ruleProfiles: [],
-    showRuleForm: false,
-    editingRuleId: null,
-    editingQualificationConfig: null,
-    ruleForm: {
-      name: '',
-      description: '',
-      max_age_days: 30,
-      min_repins: 20,
-      min_saves: 0,
-      is_default: false
-    },
-    isSavingRule: false,
-    deletingRuleIds: {},
-
     workspaces: [],
     newWorkspaceName: '',
     editingWorkspaceId: null,
@@ -218,10 +203,9 @@ window.settingsApp = function settingsApp() {
       this.isLoading = true;
       this.errorMessage = '';
       try {
-        const [settingsRes, cookieRes, rulesRes, wsRes] = await Promise.all([
+        const [settingsRes, cookieRes, wsRes] = await Promise.all([
           reqFetch('/api/workspaces/settings', { headers: { Accept: 'application/json' } }),
           reqFetch('/api/workspaces/cookie', { headers: { Accept: 'application/json' } }),
-          reqFetch('/api/newborn/rules', { headers: { Accept: 'application/json' } }).catch(() => null),
           reqFetch('/api/workspaces', { headers: { Accept: 'application/json' } }).catch(() => null)
         ]);
 
@@ -253,11 +237,6 @@ window.settingsApp = function settingsApp() {
               ? 'two_zone_auth_plus_zero_cookie'
               : 'guest_zero_cookie_fallback'
           );
-        }
-
-        if (rulesRes && rulesRes.ok) {
-          const rData = await rulesRes.json().catch(() => ({}));
-          this.ruleProfiles = Array.isArray(rData.profiles) ? rData.profiles : (Array.isArray(rData.rules) ? rData.rules : []);
         }
 
         if (wsRes && wsRes.ok) {

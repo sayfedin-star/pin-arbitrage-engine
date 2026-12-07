@@ -53,8 +53,8 @@ function handleFolderScopedErr(err) {
 }
 
 export async function foldersRoutesPlugin(app) {
-  // 1. Visual Crossover on /api/folders/:id/crossover & /api/folders/:id/raw-visual-crossover
-  async function handleFolderCrossover(request) {
+  // 1. Visual Crossover on /api/folders/:id/crossover
+  app.get('/api/folders/:id/crossover', async (request) => {
     const { sql, workspaceId, env, ctx, searchParams } = request.paeApi;
     const folderId = parseStrictPositiveInt(request.params?.id);
     if (!folderId) {
@@ -68,9 +68,7 @@ export async function foldersRoutesPlugin(app) {
     }
     const crossover = await calculateFolderCrossover(sql, folderId, { refresh, env, ctx, workspaceId });
     return jsonResponse({ success: true, crossover }, 200, refresh ? 0 : 30);
-  }
-  app.get('/api/folders/:id/crossover', handleFolderCrossover);
-  app.get('/api/folders/:id/raw-visual-crossover', handleFolderCrossover);
+  });
 
   // 2. POST /api/folders/:id/dispatch-audit
   app.post('/api/folders/:id/dispatch-audit', async (request) => {
@@ -197,12 +195,15 @@ export async function foldersRoutesPlugin(app) {
     }
   });
 
-  const STATIC_FOLDER_SUBPATH_ALLOW = { items: 'POST, DELETE', 'by-keyword': 'GET, HEAD' };
+  const STATIC_FOLDER_SUBPATH_ALLOW = { 'by-keyword': 'GET, HEAD' };
+  const RETIRED_FOLDER_SUBPATHS = new Set(['items']);
 
   app.get('/api/folders/:id', async (request) => {
     const { sql, workspaceId, searchParams } = request.paeApi;
     const rawId = String(request.params?.id || '');
-    const staticAllow = STATIC_FOLDER_SUBPATH_ALLOW[rawId.toLowerCase()];
+    const lowerId = rawId.toLowerCase();
+    if (RETIRED_FOLDER_SUBPATHS.has(lowerId)) return jsonResponse({ success: false, error: 'NOT_FOUND', message: 'Route not found.' }, 404);
+    const staticAllow = STATIC_FOLDER_SUBPATH_ALLOW[lowerId];
     if (staticAllow) return methodNotAllowedResponse(staticAllow);
     const folderId = parseNumericFolderId(rawId);
     if (!folderId) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer folder id is required' }, 400);
@@ -231,19 +232,15 @@ export async function foldersRoutesPlugin(app) {
     return jsonResponse({ success: true, folder: created });
   });
 
-  async function handleFolderUpdate(request) {
-    const { sql, workspaceId, searchParams } = request.paeApi;
-    const hasPathId = request.params?.id !== undefined;
-    if (hasPathId) {
-      const rawId = String(request.params.id || '');
-      const staticAllow = STATIC_FOLDER_SUBPATH_ALLOW[rawId.toLowerCase()];
-      if (staticAllow) return methodNotAllowedResponse(staticAllow);
-    }
+  app.patch('/api/folders/:id', async (request) => {
+    const { sql, workspaceId } = request.paeApi;
+    const rawId = String(request.params?.id || '');
+    const lowerId = rawId.toLowerCase();
+    if (RETIRED_FOLDER_SUBPATHS.has(lowerId)) return jsonResponse({ success: false, error: 'NOT_FOUND', message: 'Route not found.' }, 404);
+    const staticAllow = STATIC_FOLDER_SUBPATH_ALLOW[lowerId];
+    if (staticAllow) return methodNotAllowedResponse(staticAllow);
     const body = await request.json().catch(() => ({}));
-    const rawTargetId = hasPathId
-      ? request.params.id
-      : (body.id ?? body.folder_id ?? searchParams.get('id') ?? searchParams.get('folder_id'));
-    const targetFolderId = parseStrictPositiveInt(rawTargetId);
+    const targetFolderId = parseStrictPositiveInt(rawId);
     if (!targetFolderId) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer folder id is required' }, 400);
     try {
       await assertFolderInWorkspace(sql, targetFolderId, workspaceId);
@@ -269,29 +266,17 @@ export async function foldersRoutesPlugin(app) {
     if (!updated) return jsonResponse({ success: false, error: 'Folder not found' }, 404);
     await invalidateFolderCrossCaches(workspaceId, targetFolderId);
     return jsonResponse({ success: true, folder: updated });
-  }
-  app.put('/api/folders', handleFolderUpdate);
-  app.patch('/api/folders', handleFolderUpdate);
-  app.put('/api/folders/:id', handleFolderUpdate);
-  app.patch('/api/folders/:id', handleFolderUpdate);
+  });
 
   // [INVARIANT: GUARD-ACCIDENTAL-FOLDER-DELETION]
-  async function handleDeleteFolder(request) {
-    const { sql, workspaceId, searchParams } = request.paeApi;
-    const hasPathId = request.params?.id !== undefined;
-    if (hasPathId) {
-      const rawId = String(request.params.id || '');
-      const staticAllow = STATIC_FOLDER_SUBPATH_ALLOW[rawId.toLowerCase()];
-      if (staticAllow) return methodNotAllowedResponse(staticAllow);
-    }
-    let rawDelId = hasPathId ? request.params.id : (searchParams.get('id') ?? searchParams.get('folder_id'));
-    if ((rawDelId === null || rawDelId === undefined || rawDelId === '') && !hasPathId) {
-      try {
-        const body = await request.json();
-        rawDelId = body.id ?? body.folder_id;
-      } catch (_) {}
-    }
-    const delFolderId = parseStrictPositiveInt(rawDelId);
+  app.delete('/api/folders/:id', async (request) => {
+    const { sql, workspaceId } = request.paeApi;
+    const rawId = String(request.params?.id || '');
+    const lowerId = rawId.toLowerCase();
+    if (RETIRED_FOLDER_SUBPATHS.has(lowerId)) return jsonResponse({ success: false, error: 'NOT_FOUND', message: 'Route not found.' }, 404);
+    const staticAllow = STATIC_FOLDER_SUBPATH_ALLOW[lowerId];
+    if (staticAllow) return methodNotAllowedResponse(staticAllow);
+    const delFolderId = parseStrictPositiveInt(rawId);
     if (!delFolderId) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer folder id is required' }, 400);
     try {
       await assertFolderInWorkspace(sql, delFolderId, workspaceId);
@@ -301,7 +286,5 @@ export async function foldersRoutesPlugin(app) {
     const deleted = await deleteFolder(sql, delFolderId, { workspaceId });
     await invalidateFolderCrossCaches(workspaceId, delFolderId);
     return jsonResponse({ success: true, deleted });
-  }
-  app.delete('/api/folders', handleDeleteFolder);
-  app.delete('/api/folders/:id', handleDeleteFolder);
+  });
 }

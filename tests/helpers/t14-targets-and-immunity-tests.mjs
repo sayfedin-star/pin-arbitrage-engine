@@ -104,16 +104,15 @@ export async function runPhase4A10CreatorTargetMismatchTests() {
         { method: 'GET', url: '/api/creators/all-pins?competitor_id=201&username=ws1_secret' },
         { method: 'GET', url: '/api/creators/boards?competitor_id=201&username=ws1_secret' },
         { method: 'GET', url: '/api/creators/detail?competitor_id=201&username=ws1_secret' },
-        { method: 'GET', url: '/api/creators/pins?competitor_id=201&username=ws1_secret' },
         { method: 'GET', url: '/api/creators/tracked-pins?competitor_id=201&username=ws1_secret' },
         { method: 'POST', url: '/api/creators/tracked-pins/bulk', payload: JSON.stringify({ competitor_id: 201, username: 'ws1_secret', mode: 'filter' }) },
         { method: 'POST', url: '/api/creators/status', payload: JSON.stringify({ competitor_id: 201, username: 'ws1_secret', is_active: false }) },
-        { method: 'POST', url: '/api/creators/sync', payload: JSON.stringify({ competitor_id: 201, username: 'ws1_secret', execution_mode: 'fleet' }) },
-        { method: 'POST', url: '/api/creators/fast-refresh', payload: JSON.stringify({ competitor_id: 201, username: 'ws1_secret', execution_mode: 'fleet' }) },
+        { method: 'POST', url: '/api/creators/dispatch-crawl', payload: JSON.stringify({ competitor_id: 201, username: 'ws1_secret', crawl_mode: 'metrics_only', execution_mode: 'fleet' }) },
+        { method: 'POST', url: '/api/creators/dispatch-crawl', payload: JSON.stringify({ competitor_id: 201, username: 'ws1_secret', crawl_mode: 'refresh', execution_mode: 'fleet' }) },
         { method: 'DELETE', url: '/api/creators', payload: JSON.stringify({ competitor_id: 201, username: 'ws1_secret' }) },
         { method: 'DELETE', url: '/api/creators?competitor_id=201', payload: JSON.stringify({ username: 'ws1_secret' }) },
         { method: 'POST', url: '/api/folders/20/creators', payload: JSON.stringify({ competitor_id: 201, username: 'ws1_secret' }) },
-        { method: 'DELETE', url: '/api/folders/20/creators', payload: JSON.stringify({ competitor_id: 201, username: 'ws1_secret' }) }
+        { method: 'DELETE', url: '/api/folders/20/creators/201', payload: JSON.stringify({ username: 'ws1_secret' }) }
       ];
       for (const req of mismatchCases) {
         const r = await app.inject({ ...req, headers: WS_HEADERS(2) });
@@ -129,7 +128,7 @@ export async function runPhase4A10CreatorTargetMismatchTests() {
         { method: 'POST', url: '/api/creators/tracked-pins/bulk', payload: JSON.stringify({ competitor_id: 101, username: 'ws2_chef', mode: 'filter' }) },
         { method: 'DELETE', url: '/api/creators', payload: JSON.stringify({ competitor_id: 101, username: 'ws2_chef' }) },
         { method: 'POST', url: '/api/folders/20/creators', payload: JSON.stringify({ competitor_id: 101, username: 'ws2_chef' }) },
-        { method: 'DELETE', url: '/api/folders/20/creators', payload: JSON.stringify({ competitor_id: 101, username: 'ws2_chef' }) }
+        { method: 'DELETE', url: '/api/folders/20/creators/101', payload: JSON.stringify({ username: 'ws2_chef' }) }
       ];
       for (const req of foreignCases) {
         const r = await app.inject({ ...req, headers: WS_HEADERS(2) });
@@ -138,18 +137,18 @@ export async function runPhase4A10CreatorTargetMismatchTests() {
 
       // 3. REM-P2-2: Presence-aware empty/null scalar IDs must return 400 (zero username fallback, zero unscoped queries/deletes)
       const emptyIdCases = [
-        { method: 'POST', url: '/api/creators/fast-refresh', payload: JSON.stringify({ competitor_id: '', username: 'ws2_chef' }) },
-        { method: 'POST', url: '/api/creators/fast-refresh', payload: JSON.stringify({ competitor_id: null, username: 'ws2_chef' }) },
+        { method: 'POST', url: '/api/creators/dispatch-crawl', payload: JSON.stringify({ competitor_id: '', username: 'ws2_chef' }) },
+        { method: 'POST', url: '/api/creators/dispatch-crawl', payload: JSON.stringify({ competitor_id: null, username: 'ws2_chef' }) },
         { method: 'GET', url: '/api/creators/boards?competitor_id=&username=ws2_chef' },
         { method: 'GET', url: '/api/creators/detail?competitor_id=&username=ws2_chef' },
-        { method: 'GET', url: '/api/creators/pins?competitor_id=' },
+        { method: 'GET', url: '/api/creators/all-pins?competitor_id=' },
         { method: 'GET', url: '/api/creators/tracked-pins?competitor_id=' },
         { method: 'DELETE', url: '/api/creators/tracked-pins?competitor_id=' },
         { method: 'DELETE', url: '/api/creators/related-pins/seeds?seed_id=' },
         { method: 'DELETE', url: '/api/creators/snapshot', payload: JSON.stringify({ snapshot_id: '' }) },
         { method: 'DELETE', url: '/api/creators', payload: JSON.stringify({ competitor_id: '', username: 'ws2_chef' }) },
         { method: 'POST', url: '/api/folders/20/creators', payload: JSON.stringify({ competitor_id: '', username: 'ws2_chef' }) },
-        { method: 'DELETE', url: '/api/folders/20/creators', payload: JSON.stringify({ competitor_id: null, username: 'ws2_chef' }) }
+        { method: 'DELETE', url: '/api/folders/20/creators/201', payload: JSON.stringify({ competitor_id: null, username: 'ws2_chef' }) }
       ];
       for (const req of emptyIdCases) {
         const r = await app.inject({ ...req, headers: WS_HEADERS(2) });

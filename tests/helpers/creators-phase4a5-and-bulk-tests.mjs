@@ -30,26 +30,34 @@ export async function runPhase4A5GuardsTests() {
   const ws1Headers = { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1', 'content-type': 'application/json' };
   const ws2Headers = { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2', 'content-type': 'application/json' };
 
-  // 1. V6 Symmetric Isolation: GET /api/creators/pins (WS1) uses the 3 canonical link tables with zero cp.source_folder_id or WS1 asymmetry
+  // 1. V6 Symmetric Isolation: retired GET /api/creators/pins returns 404; canonical GET /api/creators/all-pins uses symmetric V6 ownership with zero cp.source_folder_id or WS1 asymmetry
   const p23Sql = createMockSql((q) => {
     if (q.includes('FROM workspaces w')) {
       return [{ id: 1, name: 'Default Workspace', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: 0 }];
     }
-    if (q.includes('FROM universal_master_pins ump')) {
-      return q.includes('SELECT COUNT(*)') ? [{ total: 1 }] : [{ pin_id: '100000000000701', account_username: 'ws1_folder_creator', title: 'Folder Pin', saves: 20, repins: 5 }];
+    if (/WITH creator_workspaces AS|BOOL_OR\(wid\s*=/i.test(q)) {
+      return [{ owned: true, other_workspace_count: 0, has_full_sweep: true }];
+    }
+    if (q.includes('FROM competitor_profiles') && q.includes('LIMIT 1')) {
+      return [{ id: 701, username: 'ws1_folder_creator', has_full_sweep: true }];
+    }
+    if (q.includes('FROM universal_master_pins')) {
+      return q.includes('SELECT COUNT(*)') ? [{ total: 1 }] : [{ pin_id: '100000000000701', creator_username: 'ws1_folder_creator', title: 'Folder Pin', save_count: 20, repin_count: 5, full_count: 1, total_count: 1 }];
     }
     return [];
   });
   const p23App = makeTestApp({ sql: p23Sql });
   try {
-    const res = await p23App.inject({ method: 'GET', url: '/api/creators/pins?limit=77', headers: ws1Headers, remoteAddress: '127.0.0.14' });
+    const retiredRes = await p23App.inject({ method: 'GET', url: '/api/creators/pins?limit=77', headers: ws1Headers, remoteAddress: '127.0.0.14' });
+    assert.equal(retiredRes.statusCode, 404);
+    assert.equal(retiredRes.json().success, false);
+    assert.equal(retiredRes.json().ok, undefined);
+
+    const res = await p23App.inject({ method: 'GET', url: '/api/creators/all-pins?username=ws1_folder_creator&limit=77', headers: ws1Headers, remoteAddress: '127.0.0.14' });
     assert.equal(res.statusCode, 200);
-    const umpQueries = p23Sql.calls.filter((c) => c.sql.includes('FROM universal_master_pins ump'));
-    assert.equal(umpQueries.length, 2, 'Both SELECT and COUNT(*) queries must execute');
-    for (const qObj of umpQueries) {
-      assert.ok(qObj.sql.includes('workspace_watchlist ww'));
-      assert.ok(qObj.sql.includes("sweep_mode = 'full_sweep'"), 'W5: GET /api/creators/pins must gate catalog pins strictly by active full_sweep watchlist');
-      assert.ok(qObj.sql.includes('workspace_creator_tracked_pins wctp'));
+    const allQueries = p23Sql.calls.filter((c) => c.sql.includes('FROM universal_master_pins') || c.sql.includes('workspace_watchlist'));
+    assert.ok(allQueries.length >= 2, 'Ownership and pin catalog queries must execute');
+    for (const qObj of allQueries) {
       assert.equal(qObj.sql.includes('source_folder_id'), false, 'V6 queries must never reference retired cp.source_folder_id');
       assert.equal(qObj.sql.includes('<> 1'), false, 'V6 queries must be symmetric (WS1 === WSN)');
     }

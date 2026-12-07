@@ -10,9 +10,8 @@
 import assert from 'node:assert/strict';
 
 import {
-  auditSweepCompetitor,
   quickPulseCreator,
-  deepHarvestCreator
+  runFullSweepCreator
 } from '../../src/modules/creators/creator-analytics.mjs';
 import { bulkPulseTrackFolderCreators } from '../../src/modules/keywords/folders-crud.mjs';
 import {
@@ -67,23 +66,24 @@ export async function runRoutesIdorAndRetirementsTests({ rulesShimRetired = fals
       const ws1Headers = { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1', 'content-type': 'application/json' };
       const ws2Headers = { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2', 'content-type': 'application/json' };
 
-      // Cross-workspace IDOR -> 404 across ALL creator & board sync routes (P0-1)
-      assert.equal((await foreignApp.inject({ method: 'POST', url: '/api/creators/sync', headers: ws2Headers, payload: { username: 'ws1_only_creator' } })).statusCode, 404);
-      assert.equal((await foreignApp.inject({ method: 'POST', url: '/api/creators/quick-pulse', headers: ws2Headers, payload: { id: 77 } })).statusCode, 404);
-      assert.equal((await foreignApp.inject({ method: 'POST', url: '/api/creators/deep-harvest', headers: ws2Headers, payload: { id: 77 } })).statusCode, 404);
-      assert.equal((await foreignApp.inject({ method: 'POST', url: '/api/creators/audit-sweep', headers: ws2Headers, payload: { competitor_id: 77 } })).statusCode, 404);
-      assert.equal((await foreignApp.inject({ method: 'POST', url: '/api/creators/full-sweep', headers: ws2Headers, payload: { id: 77 } })).statusCode, 404);
-      assert.equal((await foreignApp.inject({ method: 'POST', url: '/api/creators/sync-boards', headers: ws2Headers, payload: { competitor_id: 77 } })).statusCode, 404);
-      assert.equal((await foreignApp.inject({ method: 'POST', url: '/api/creators/sync-pins', headers: ws2Headers, payload: { competitor_id: 77 } })).statusCode, 404);
-      assert.equal((await foreignApp.inject({ method: 'POST', url: '/api/creators/fast-refresh', headers: ws2Headers, payload: { competitor_id: 77 } })).statusCode, 404);
-      assert.equal((await foreignApp.inject({ method: 'POST', url: '/api/creators/fast-refresh', headers: ws2Headers, payload: { competitor_ids: [77] } })).statusCode, 404);
-      assert.equal((await foreignApp.inject({ method: 'POST', url: '/api/creators/related-pins/harvest-live', headers: ws2Headers, payload: { competitor_id: 77, pin_id: '100000000000001' } })).statusCode, 404);
-      assert.equal((await foreignApp.inject({ method: 'POST', url: '/api/creators/dispatch-crawl', headers: ws2Headers, payload: { username: 'ws1_only_creator' } })).statusCode, 404);
+      // Cross-workspace IDOR -> 404 across active creator & board routes, and retired aliases return 404/405
+      assert.equal((await foreignApp.inject({ method: 'POST', url: '/api/creators/dispatch-crawl', headers: ws2Headers, payload: { username: 'ws1_only_creator', crawl_mode: 'metrics_only' } })).statusCode, 404);
+      assert.equal((await foreignApp.inject({ method: 'POST', url: '/api/creators/dispatch-crawl', headers: ws2Headers, payload: { id: 77, crawl_mode: 'full_sweep' } })).statusCode, 404);
+      assert.equal((await foreignApp.inject({ method: 'POST', url: '/api/creators/dispatch-crawl', headers: ws2Headers, payload: { competitor_ids: [77], crawl_mode: 'refresh' } })).statusCode, 404);
+      assert.equal((await foreignApp.inject({ method: 'POST', url: '/api/creators/dispatch-crawl', headers: ws2Headers, payload: { username: 'ws1_only_creator', crawl_mode: 'single_board', target_boards: ['Recipes'] } })).statusCode, 404);
       assert.equal((await foreignApp.inject({ method: 'POST', url: '/api/creators/related-pins/dispatch-workflow', headers: ws2Headers, payload: { username: 'ws1_only_creator' } })).statusCode, 404);
       assert.equal((await foreignApp.inject({ method: 'GET', url: '/api/creators/board-detail?username=ws1_only_creator&board=Recipes', headers: ws2Headers })).statusCode, 404);
-      assert.equal((await foreignApp.inject({ method: 'POST', url: '/api/creators/board-detail', headers: ws2Headers, payload: { username: 'ws1_only_creator', board: 'Recipes' } })).statusCode, 404);
-      assert.equal((await foreignApp.inject({ method: 'POST', url: '/api/creators/board-detail/sync', headers: ws2Headers, payload: { username: 'ws1_only_creator', board: 'Recipes' } })).statusCode, 404);
       assert.equal((await foreignApp.inject({ method: 'POST', url: '/api/creators/tracked-pins/bulk', headers: ws2Headers, payload: { competitor_id: 77, mode: 'ids', pin_ids: ['100000000000001'] } })).statusCode, 404);
+      // Retired legacy creator sync routes return 404 (or 405 on GET-only /board-detail)
+      for (const retiredEp of [
+        '/api/creators/sync', '/api/creators/quick-pulse', '/api/creators/deep-harvest',
+        '/api/creators/audit-sweep', '/api/creators/full-sweep', '/api/creators/sync-boards',
+        '/api/creators/sync-pins', '/api/creators/fast-refresh', '/api/creators/board-detail/sync',
+        '/api/creators/related-pins/harvest-live'
+      ]) {
+        assert.equal((await foreignApp.inject({ method: 'POST', url: retiredEp, headers: ws2Headers, payload: { id: 77 } })).statusCode, 404);
+      }
+      assert.equal((await foreignApp.inject({ method: 'POST', url: '/api/creators/board-detail', headers: ws2Headers, payload: { username: 'ws1_only_creator', board: 'Recipes' } })).statusCode, 405);
       assert.equal(outboundFetches, 0, 'Zero outbound fetches for rejected cross-workspace requests');
 
       // P2-3: POST /api/creators/tracked-pins/bulk with invalid/foreign source_folder_id -> 404 (not 500 FK 23503)
@@ -122,23 +122,27 @@ export async function runRoutesIdorAndRetirementsTests({ rulesShimRetired = fals
       assert.equal(createRes.statusCode, 200);
       assert.equal(outboundFetches, 0, 'POST /api/creators must default fetchLive=false with 0 outbound Pinterest calls');
 
-      // Zero-VPS-Egress: POST /api/creators/full-sweep, /sync-boards, /sync-pins without GITHUB_TOKEN -> 503 GITHUB_TOKEN_MISSING (0 outbound calls)
+      // Zero-VPS-Egress: POST /api/creators/dispatch-crawl without GITHUB_TOKEN -> 503 GITHUB_TOKEN_MISSING (0 outbound calls)
       const prevGhToken = process.env.GITHUB_TOKEN;
       delete process.env.GITHUB_TOKEN;
       try {
-        for (const ep of ['/api/creators/full-sweep', '/api/creators/sync-boards', '/api/creators/sync-pins']) {
-          const noTokenRes = await foreignApp.inject({ method: 'POST', url: ep, headers: ws1Headers, payload: { id: 77, competitor_id: 77 } });
-          assert.equal(noTokenRes.statusCode, 503, `${ep} must return 503 GITHUB_TOKEN_MISSING when GITHUB_TOKEN is unset`);
+        for (const payload of [
+          { id: 77, crawl_mode: 'full_sweep' },
+          { competitor_id: 77, crawl_mode: 'single_board', target_boards: ['Recipes'] },
+          { competitor_id: 77, crawl_mode: 'metrics_only' }
+        ]) {
+          const noTokenRes = await foreignApp.inject({ method: 'POST', url: '/api/creators/dispatch-crawl', headers: ws1Headers, payload });
+          assert.equal(noTokenRes.statusCode, 503, `dispatch-crawl (${payload.crawl_mode}) must return 503 GITHUB_TOKEN_MISSING when GITHUB_TOKEN is unset`);
           assert.equal(noTokenRes.json().error, 'GITHUB_TOKEN_MISSING');
         }
         assert.equal(outboundFetches, 0, 'Missing GITHUB_TOKEN must never fall back to VPS Pinterest scraping');
 
-        // Explicit execution_mode: 'direct' on POST /api/creators/full-sweep -> 202 Accepted
+        // Explicit execution_mode: 'direct' on POST /api/creators/dispatch-crawl -> 202 Accepted
         const directFullSweepRes = await foreignApp.inject({
           method: 'POST',
-          url: '/api/creators/full-sweep',
+          url: '/api/creators/dispatch-crawl',
           headers: ws1Headers,
-          payload: { id: 77, execution_mode: 'direct' }
+          payload: { id: 77, crawl_mode: 'full_sweep', execution_mode: 'direct' }
         });
         assert.equal(directFullSweepRes.statusCode, 202);
         assert.equal(directFullSweepRes.json().queued, true);
@@ -153,19 +157,20 @@ export async function runRoutesIdorAndRetirementsTests({ rulesShimRetired = fals
           return new Response(null, { status: 204 });
         };
         try {
-          const fleetFull = await foreignApp.inject({ method: 'POST', url: '/api/creators/full-sweep', headers: ws1Headers, payload: { id: 77 } });
+          const fleetFull = await foreignApp.inject({ method: 'POST', url: '/api/creators/dispatch-crawl', headers: ws1Headers, payload: { id: 77, crawl_mode: 'full_sweep' } });
           assert.equal(fleetFull.statusCode, 202);
           assert.equal(fleetFull.json().dispatched, true);
           assert.equal(fleetFull.json().execution_mode, 'fleet');
           assert.equal(fleetFull.json().crawl_mode, 'sharded_boards');
 
-          const fleetBoards = await foreignApp.inject({ method: 'POST', url: '/api/creators/sync-boards', headers: ws1Headers, payload: { competitor_id: 77 } });
+          const fleetBoards = await foreignApp.inject({ method: 'POST', url: '/api/creators/dispatch-crawl', headers: ws1Headers, payload: { competitor_id: 77, crawl_mode: 'all_pins' } });
           assert.equal(fleetBoards.statusCode, 202);
           assert.equal(fleetBoards.json().dispatched, true);
 
-          const fleetPins = await foreignApp.inject({ method: 'POST', url: '/api/creators/sync-pins', headers: ws1Headers, payload: { competitor_id: 77 } });
-          assert.equal(fleetPins.statusCode, 202);
-          assert.equal(fleetPins.json().dispatched, true);
+          const fleetSingleBoard = await foreignApp.inject({ method: 'POST', url: '/api/creators/dispatch-crawl', headers: ws1Headers, payload: { competitor_id: 77, crawl_mode: 'single_board', target_boards: ['Kitchen, Bath & Patio'] } });
+          assert.equal(fleetSingleBoard.statusCode, 202);
+          assert.equal(fleetSingleBoard.json().dispatched, true);
+          assert.equal(fleetSingleBoard.json().personal_boards_only, false);
 
           assert.equal(ghRequests.length, 3);
           for (const req of ghRequests) {
@@ -174,6 +179,8 @@ export async function runRoutesIdorAndRetirementsTests({ rulesShimRetired = fals
             assert.equal(req.body.inputs.crawl_mode, 'sharded_boards');
             assert.equal(req.body.inputs.workspace_id, '1');
           }
+          assert.equal(ghRequests[2].body.inputs.target_boards, JSON.stringify(['Kitchen, Bath & Patio']));
+          assert.equal(ghRequests[2].body.inputs.personal_boards_only, 'false');
         } finally {
           globalThis.fetch = prevFetch;
         }
@@ -181,27 +188,11 @@ export async function runRoutesIdorAndRetirementsTests({ rulesShimRetired = fals
         if (prevGhToken !== undefined) process.env.GITHUB_TOKEN = prevGhToken;
         else delete process.env.GITHUB_TOKEN;
       }
-
-      // Async direct-mode deep-harvest & audit-sweep -> 202 Accepted
-      const asyncDh = await foreignApp.inject({
-        method: 'POST',
-        url: '/api/creators/deep-harvest',
-        headers: ws1Headers,
-        payload: { id: 77, async: true, execution_mode: 'direct' }
-      });
-      assert.equal(asyncDh.statusCode, 202);
-      const asyncAudit = await foreignApp.inject({
-        method: 'POST',
-        url: '/api/creators/audit-sweep',
-        headers: ws1Headers,
-        payload: { competitor_id: 77, async: true, execution_mode: 'direct' }
-      });
-      assert.equal(asyncAudit.statusCode, 202);
     } finally {
       await foreignApp.close();
     }
 
-    // Dead (0,0) creator is immediately deleted across auditSweepCompetitor, quickPulseCreator, deepHarvestCreator, bulkPulseTrackFolderCreators
+    // Dead (0,0) creator is immediately deleted across quickPulseCreator, runFullSweepCreator & bulkPulseTrackFolderCreators
     const makeDeadSql = () => createMockSql((q) => {
       if (/BOOL_OR\(wid\s*=|WITH creator_workspaces AS/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
       if (/FROM competitor_profiles/i.test(q)) {
@@ -211,22 +202,16 @@ export async function runRoutesIdorAndRetirementsTests({ rulesShimRetired = fals
       return [];
     });
 
-    const sweepSql = makeDeadSql();
-    const sweepRes = await auditSweepCompetitor(sweepSql, 88, { cookie: '', disableGlobalCookieFallback: true, workspaceId: 2 });
-    assert.equal(sweepRes.pruned, true);
-    assert.equal(sweepRes.deleted, true);
-    assert.ok(sweepSql.calls.some((c) => /DELETE FROM competitor_profiles/i.test(c.sql)));
-
     const qpSql = makeDeadSql();
     const qpRes = await quickPulseCreator(qpSql, 88, '', { disableGlobalCookieFallback: true, workspaceId: 2 });
     assert.equal(qpRes.pruned, true);
     assert.equal(qpRes.deleted, true);
+    assert.ok(qpSql.calls.some((c) => /DELETE FROM competitor_profiles/i.test(c.sql)));
 
-    const dhSql = makeDeadSql();
-    const dhRes = await deepHarvestCreator(dhSql, 88, { cookie: '', disableGlobalCookieFallback: true, workspaceId: 2 });
-    assert.equal(dhRes.pruned, true);
-    assert.equal(dhRes.deleted, true);
-    assert.equal(dhSql.calls.some((c) => /FROM universal_master_pins/i.test(c.sql)), false);
+    const fsSql = makeDeadSql();
+    const fsRes = await runFullSweepCreator(fsSql, 88, { workspaceId: 2 });
+    assert.equal(fsRes.pruned, true);
+    assert.equal(fsRes.deleted, true);
 
     const bulkSql = makeDeadSql();
     const bulkRes = await bulkPulseTrackFolderCreators(bulkSql, 5, { usernames: ['dead_shared'], sync_now: true }, { workspaceId: 2 });

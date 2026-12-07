@@ -157,16 +157,15 @@ export async function runPhase4A9StrictIdsAndFailClosedTests() {
 
     // NEW-P2-4: Creator routes reject non-numeric competitor_id & empty/bad competitor_ids with 400 (never 404 or username fallback)
     for (const req of [
-      { method: 'POST', url: '/api/creators/fast-refresh', payload: JSON.stringify({ competitor_id: 'abc' }) },
-      { method: 'POST', url: '/api/creators/fast-refresh', payload: JSON.stringify({ competitor_id: 'abc', username: 'chef' }) },
-      { method: 'POST', url: '/api/creators/fast-refresh', payload: JSON.stringify({ competitor_ids: [], username: 'chef' }) },
-      { method: 'POST', url: '/api/creators/fast-refresh', payload: JSON.stringify({ competitor_ids: [201, 'bad'], username: 'chef' }) },
-      { method: 'POST', url: '/api/creators/audit-sweep', payload: JSON.stringify({ competitor_ids: [] }) },
       { method: 'POST', url: '/api/creators/dispatch-crawl', payload: JSON.stringify({ competitor_id: 'abc' }) },
+      { method: 'POST', url: '/api/creators/dispatch-crawl', payload: JSON.stringify({ competitor_id: 'abc', username: 'chef' }) },
+      { method: 'POST', url: '/api/creators/dispatch-crawl', payload: JSON.stringify({ competitor_ids: [], username: 'chef' }) },
+      { method: 'POST', url: '/api/creators/dispatch-crawl', payload: JSON.stringify({ competitor_ids: [201, 'bad'], username: 'chef' }) },
+      { method: 'POST', url: '/api/creators/dispatch-crawl', payload: JSON.stringify({ competitor_ids: [] }) },
       { method: 'POST', url: '/api/creators/status', payload: JSON.stringify({ competitor_id: 'abc', is_active: false }) },
       { method: 'GET', url: '/api/creators/boards?competitor_id=abc' },
       { method: 'GET', url: '/api/creators/detail?id=abc' },
-      { method: 'GET', url: '/api/creators/pins?competitor_id=abc' },
+      { method: 'GET', url: '/api/creators/all-pins?competitor_id=abc' },
       { method: 'POST', url: '/api/creators/tracked-pins/bulk', payload: JSON.stringify({ competitor_id: 'abc', pin_ids: ['900000000101'] }) }
     ]) {
       const r = await app.inject({ ...req, headers: WS_HEADERS(2) });
@@ -197,9 +196,9 @@ export async function runPhase4A9StrictIdsAndFailClosedTests() {
       assert.equal(forwardedInputs?.workspace_id, '2');
     });
 
-    // NEW-P3-4: DELETE /api/folders/20/creators with foreign username returns byte-identical skipped response & 0 global lookups/writes; foreign cid -> 404
-    const foreignUser = await app.inject({ method: 'DELETE', url: '/api/folders/20/creators?username=ws1_secret_handle', headers: WS_HEADERS(2) });
-    const unknownUser = await app.inject({ method: 'DELETE', url: '/api/folders/20/creators?username=totally_nonexistent_999', headers: WS_HEADERS(2) });
+    // NEW-P3-4: DELETE /api/folders/20/creators/:cid with foreign username returns byte-identical skipped response & 0 global lookups/writes; foreign cid -> 404
+    const foreignUser = await app.inject({ method: 'DELETE', url: '/api/folders/20/creators/ws1_secret_handle', headers: WS_HEADERS(2) });
+    const unknownUser = await app.inject({ method: 'DELETE', url: '/api/folders/20/creators/totally_nonexistent_999', headers: WS_HEADERS(2) });
     assert.equal(foreignUser.statusCode, 200);
     assert.equal(foreignUser.body, unknownUser.body, 'Foreign and nonexistent usernames must return byte-identical responses');
     assert.equal(globalProfileLookupByUsername, 0);

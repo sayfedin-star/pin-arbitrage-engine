@@ -293,7 +293,7 @@ export async function runPhase4A10ExplicitAliasesAndRulesTests() {
         { method: 'POST', url: '/api/newborn/fleet-dispatch', payload: JSON.stringify({ folder_id: 20, folderId: 21 }) },
         { method: 'POST', url: '/api/newborn/fleet-dispatch', payload: JSON.stringify({ run_id: '' }) },
         { method: 'POST', url: '/api/newborn/fleet-dispatch', payload: JSON.stringify({ settings: [1] }) },
-        { method: 'PUT', url: '/api/newborn/settings', payload: JSON.stringify({ settings: [1] }) }
+        { method: 'PATCH', url: '/api/newborn/settings', payload: JSON.stringify({ settings: [1] }) }
       ];
       for (const req of badAliasCases) {
         const r = await app.inject({ ...req, headers: WS_HEADERS(2) });

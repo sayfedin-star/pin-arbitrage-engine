@@ -264,7 +264,6 @@
           } catch (jsonErr) {
             parsedData = {
               success: false,
-              ok: false,
               error: 'Failed to parse JSON response: ' + jsonErr.message,
               status: rawRes.status
             };
@@ -298,7 +297,6 @@
     if (!parsedData) {
       parsedData = {
         success: rawRes.ok,
-        ok: rawRes.ok,
         error: isAuthNotConfigured
           ? auth503Code
           : (isColdStartOrGateway

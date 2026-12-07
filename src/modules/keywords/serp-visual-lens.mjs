@@ -265,7 +265,7 @@ export async function fetchVisualSearchLens(
 
   const hybridEnvelope = (payload, extra = {}) => ({
     ...payload,
-    seed_deep_launch_url: '/api/keywords/visual-search/seed-deep',
+    seed_deep_launch_url: `/api/pins/${cleanPin}/related-pins/crawl`,
     related_pins_url: `/api/pins/${cleanPin}/related-pins`,
     ...extra
   });

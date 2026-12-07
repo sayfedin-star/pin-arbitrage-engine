@@ -366,8 +366,8 @@ export function synthesizeCanonicalMasterRecord({ pin = null, newbornContextRow 
       share_count: maxFiniteMetric(pin.share_count, newbornContextRow?.share_count) ?? 0,
       reaction_count: maxFiniteMetric(pin.reaction_count, newbornContextRow?.reaction_count) ?? 0,
       visual_annotations: pinAnns.length > 0 ? pinAnns : wnpAnns,
-      first_discovered_at: pin.first_saved_at || pin.first_discovered_at || newbornContextRow?.first_seen_at || null,
-      last_scraped_at: pin.last_scraped_at || pin.last_resaved_at || pin.updated_at || newbornContextRow?.last_seen_at || newbornContextRow?.updated_at || null,
+      first_discovered_at: pin.first_discovered_at || newbornContextRow?.first_seen_at || null,
+      last_scraped_at: pin.last_scraped_at || pin.updated_at || newbornContextRow?.last_seen_at || newbornContextRow?.updated_at || null,
       creation_method: resolvedMethod,
       metadata: mergedMeta
     });
@@ -395,9 +395,7 @@ export function synthesizeCanonicalMasterRecord({ pin = null, newbornContextRow 
     created_at_pinterest: wnp.created_at_pinterest || null,
     first_discovered_pillar: 'newborn',
     first_discovered_at: firstSeenIso,
-    first_saved_at: firstSeenIso,
     last_scraped_at: lastSeenIso,
-    last_resaved_at: lastSeenIso,
     updated_at: repoSafeIsoDate(wnp.updated_at || wnp.last_seen_at || wnp.first_seen_at),
     save_count: wnp.save_count != null ? Number(wnp.save_count) : 0,
     repin_count: wnp.repin_count != null ? Number(wnp.repin_count) : 0,

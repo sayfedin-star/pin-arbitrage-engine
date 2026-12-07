@@ -137,10 +137,31 @@ export async function resolveFolderCreatorUnlinkInput(sql, request, { folderId =
   const idRes = resolveExplicitStrictId(body, searchParams, ['competitor_id', 'cid', 'creator_id', 'id'], 'competitor_id');
   if (!idRes.ok) return badReq(idRes.payload.message);
   if (request.params?.cid !== undefined) {
-    const cid = parseStrictPositiveInt(request.params.cid);
-    if (!cid) return badReq('Valid positive integer competitorId is required');
-    if (idRes.present && idRes.id !== cid) return badReq('Conflicting competitor_id values supplied.');
-    return await checkOwnedCid(cid);
+    const rawCid = String(request.params.cid).trim();
+    const cid = parseStrictPositiveInt(rawCid);
+    if (cid) {
+      if (idRes.present && idRes.id !== cid) return badReq('Conflicting competitor_id values supplied.');
+      return await checkOwnedCid(cid);
+    }
+    if (/^[+-]?\d+(?:\.\d+)?$/.test(rawCid)) {
+      return badReq('Valid positive integer competitorId is required');
+    }
+    const paramUser = normalizePinterestUsername(rawCid.replace(/^serp_/i, ''));
+    if (!paramUser) return badReq('Valid positive integer competitorId or Pinterest username is required');
+    if (idRes.present) return badReq('Conflicting competitor_id and username values supplied.');
+    if (userRes.username && userRes.username !== paramUser) {
+      return badReq('Conflicting username values supplied.');
+    }
+    const [existing] = await sql`
+      SELECT cp.id
+      FROM folder_competitor_items fci
+      JOIN competitor_profiles cp ON cp.id = fci.competitor_id
+      WHERE fci.folder_id = ${folderId}
+        AND fci.workspace_id = ${workspaceId}
+        AND LOWER(cp.username) = ${paramUser}
+      LIMIT 1;
+    `;
+    return existing?.id ? { ok: true, competitorId: Number(existing.id) } : { ok: true, skipped: true };
   }
   if (idRes.present) {
     return await checkOwnedCid(idRes.id);

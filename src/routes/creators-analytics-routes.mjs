@@ -11,8 +11,6 @@
  * - POST /api/creators/tracked-pins/bulk
  * - GET / POST / DELETE /api/creators/related-pins/seeds
  * - GET /api/creators/related-pins/intersections
- * - GET /api/creators/pins
- * - DELETE /api/creators/pin-snapshot
  */
 
 import {
@@ -23,7 +21,6 @@ import {
 import {
   getCompetitorDetail,
   listCompetitorAccountPins,
-  listArchivedPins,
   getTopDestinationUrls,
   getTopDestinationUrlPins,
   getCompetitorRelatedIntersections
@@ -33,7 +30,6 @@ import {
   bulkEnrollTrackedPins,
   deleteTrackedPinsForCreator
 } from '../modules/creators/tracked-pins-service.mjs';
-import { deletePinSnapshotByTarget } from '../modules/pins/snapshot-service.mjs';
 import { DEFAULT_WORKSPACE_ID } from '../modules/workspaces/context.mjs';
 import { toSafePrimitiveString } from '../domain/normalizers.mjs';
 import {
@@ -41,7 +37,6 @@ import {
   clampLimit,
   buildCanonicalCacheKey,
   getCachedOrFetch,
-  invalidateWorkspaceEdgeCache,
   redactSecrets
 } from '../http/security-and-response.mjs';
 import {
@@ -49,7 +44,6 @@ import {
   checkCreatorOwnership,
   parseCreatorAllPinsQueryParams,
   resolveCreatorTarget,
-  resolveExplicitNonEmptyString,
   resolveExplicitStrictId,
   validateOptionalFolderParam,
   verifyRequiredCreatorTarget
@@ -366,111 +360,5 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
     } catch (err) {
       return jsonResponse({ success: false, error: redactSecrets(err?.message || String(err)) }, err.status || 500);
     }
-  });
-
-  // 7. GET /api/creators/pins
-  app.get('/api/creators/pins', async (request) => {
-    const { sql, workspaceId, searchParams } = request.paeApi;
-    const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
-    const folderCheck = await validateOptionalFolderParam(sql, null, searchParams, ['folder_id', 'source_folder_id'], numericWid);
-    if (!folderCheck.ok) return jsonResponse(folderCheck.payload, folderCheck.status);
-    const search = searchParams.get('search') || '';
-    const topic = searchParams.get('topic') || '';
-    const board = searchParams.get('board') || '';
-    const stage = searchParams.get('stage') || '';
-    const resTarget = resolveCreatorTarget(null, searchParams);
-    if (!resTarget.ok) return jsonResponse(resTarget.payload, resTarget.status);
-    const id = resTarget.competitorId ?? '';
-    const account = resTarget.username;
-    const targetRef = resTarget.target;
-    let resolvedAccount = account;
-    if (targetRef !== '') {
-      const own = await checkCreatorOwnership(sql, resTarget, numericWid);
-      if (!own.ok) return jsonResponse(own.payload, own.status);
-      resolvedAccount = own.owned?.username || account;
-    }
-    const minSaves = Number(searchParams.get('min_saves') || 0);
-    const maxSaves = searchParams.get('max_saves') ? Number(searchParams.get('max_saves')) : null;
-    const timeframe = searchParams.get('timeframe') || '24h';
-    const changedOnly = searchParams.get('changed_only') === 'true' || searchParams.get('changed_only') === '1';
-    const sortBy = searchParams.get('sort') || searchParams.get('sort_by') || 'saves';
-    const order = searchParams.get('order') || 'desc';
-    const limit = clampLimit(searchParams.get('limit'), 50, 1000);
-    const offset = Math.max(0, parseInt(searchParams.get('offset'), 10) || 0);
-
-    const cacheKey = buildCanonicalCacheKey('pinarchive:pins', {
-      workspace_id: numericWid,
-      search, topic, board, stage, id, account: resolvedAccount,
-      min_saves: minSaves, max_saves: maxSaves ?? '',
-      timeframe, changed_only: changedOnly,
-      sort: sortBy, order, limit, offset
-    });
-
-    try {
-      const data = await getCachedOrFetch(cacheKey, async () => {
-        const pins = await listArchivedPins(sql, {
-          search, topic, board, stage, account: resolvedAccount, minSaves, maxSaves,
-          timeframe, changedOnly, sortBy, order, limit, offset, workspaceId: numericWid
-        });
-        return { success: true, pins, total: pins.total ?? pins.length };
-      }, 10000, 30000);
-      return jsonResponse(data, 200, 10);
-    } catch (err) {
-      console.error('[CreatorsRoute.GET /pins] DB error:', err?.message || err);
-      return jsonResponse({
-        success: false, error: 'DB_UNAVAILABLE', degraded: true,
-        message: 'Creator pins temporarily unavailable while database is waking up. Retry in 3 seconds.'
-      }, 503, 0, { 'Retry-After': '3' });
-    }
-  });
-
-  // 8. DELETE /api/creators/pin-snapshot
-  app.delete('/api/creators/pin-snapshot', async (request) => {
-    const { sql, workspaceId, searchParams } = request.paeApi;
-    const body = await request.json().catch(() => ({}));
-    const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
-    const resTarget = resolveCreatorTarget(body, searchParams, { excludeBareId: true });
-    if (!resTarget.ok) return jsonResponse(resTarget.payload, resTarget.status);
-    if (resTarget.target !== '') {
-      const own = await checkCreatorOwnership(sql, resTarget, numericWid);
-      if (!own.ok) return jsonResponse(own.payload, own.status);
-    }
-    const snapRes = resolveExplicitNonEmptyString(body, searchParams, ['snapshot_id', 'id'], 'snapshot_id');
-    if (!snapRes.ok) return jsonResponse(snapRes.payload, snapRes.status);
-    const pinRes = resolveExplicitNonEmptyString(body, searchParams, ['pin_id'], 'pin_id');
-    if (!pinRes.ok) return jsonResponse(pinRes.payload, pinRes.status);
-    const snapshotId = snapRes.value;
-    const pinId = pinRes.value;
-    if (!snapshotId || !pinId) return jsonResponse({ error: 'snapshot_id and pin_id are required' }, 400);
-    let delRes;
-    try {
-      delRes = await deletePinSnapshotByTarget({
-        sql, pinId, workspaceId: numericWid, rawTarget: snapshotId,
-        fallbackDate: searchParams.get('date') || body.date || null,
-        throwOnError: true
-      });
-    } catch (err) {
-      if (err?.status === 400 || err?.status === 404 || err?.status === 409) {
-        return jsonResponse({
-          success: false,
-          error: err.code || (err.status === 409 ? 'PIN_SNAPSHOT_SHARED' : (err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST')),
-          message: redactSecrets(err.message)
-        }, err.status);
-      }
-      const safeErr = redactSecrets(err?.message || String(err));
-      console.error(`[CreatorsRoute.DELETE snapshots] delete failed for pin ${pinId}:`, safeErr);
-      return jsonResponse({ success: false, error: 'SNAPSHOT_DELETE_FAILED', message: safeErr }, 500);
-    }
-    if (!delRes.ok) {
-      return jsonResponse({ error: delRes.message || 'Valid YYYY-MM-DD snapshot date or intraday checkpoint ID is required' }, delRes.status || 400);
-    }
-    await invalidateCreatorsCache(numericWid);
-    await invalidateWorkspaceEdgeCache(
-      numericWid,
-      `pin:dossier?pin_id=${pinId}`,
-      buildCanonicalCacheKey('pin:dossier', { pin_id: pinId, workspace_id: numericWid }),
-      'keywords:pin-dossier'
-    );
-    return jsonResponse({ success: true, deleted_snapshot: snapshotId, deleted_date: delRes.deletedDate, pin_id: pinId });
   });
 }

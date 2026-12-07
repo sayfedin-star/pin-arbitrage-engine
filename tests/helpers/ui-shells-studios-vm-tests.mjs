@@ -149,8 +149,8 @@ export async function runRemainingStudiosVmTests(shellWin) {
   assert.deepEqual(Array.from(wlApp.filteredCatalogPins, (p) => p.pin_id), ['p_young', 'p_old', 'p_null_age']);
 
   // 11. settings (5-state cookieHealth + POST /api/workspaces/cookie/test + rule profile preservation)
-  const sentRuleBodies = [];
   const cookieTestCalls = [];
+  const savedSettingsBodies = [];
   let mockCookieGetPayload = {
     success: true,
     has_cookie: false,
@@ -172,9 +172,9 @@ export async function runRemainingStudiosVmTests(shellWin) {
     apiFetch: async (url, opts) => {
       const u = String(url);
       const m = String(opts?.method || 'GET').toUpperCase();
-      if (u.startsWith('/api/newborn/rules/') && m === 'PUT') {
-        sentRuleBodies.push(JSON.parse(opts.body));
-        return new Response(JSON.stringify({ success: true }), { status: 200, headers: { 'content-type': 'application/json' } });
+      if (u === '/api/workspaces/settings' && m === 'PATCH') {
+        savedSettingsBodies.push(JSON.parse(opts.body));
+        return new Response(JSON.stringify({ success: true, workspace_id: 1, settings: JSON.parse(opts.body) }), { status: 200, headers: { 'content-type': 'application/json' } });
       }
       if (u === '/api/workspaces/settings' && m === 'GET') {
         return new Response(JSON.stringify({
@@ -235,20 +235,10 @@ export async function runRemainingStudiosVmTests(shellWin) {
   assert.equal(cookieTestCalls.length, 2);
   assert.equal(setApp.cookieHealth, 'expired');
   assert.equal(setApp.hasCookie, false);
+  assert.equal(typeof setApp.editRuleProfile, 'undefined', 'Retired /api/newborn/rules rule-profile controller methods must be pruned');
 
-  setApp.editRuleProfile({
-    id: 9,
-    name: 'Fast Winners',
-    description: 'desc',
-    is_default: false,
-    qualification_config: { max_age_days: 14, age_window_preset: '14d', min_repin_count: 25, resolve_root_pin: true, custom_flag: 'preserve_me' }
-  });
-  setApp.ruleForm.max_age_days = 21;
-  await setApp.submitRuleProfile();
-  assert.equal(sentRuleBodies.length, 1);
-  assert.equal(sentRuleBodies[0].qualification_config.max_age_days, 21);
-  assert.equal(sentRuleBodies[0].qualification_config.max_pin_age_days, 21);
-  assert.equal(sentRuleBodies[0].qualification_config.age_window_preset, undefined, 'Editing max_age_days must drop stale age_window_preset');
-  assert.equal(sentRuleBodies[0].qualification_config.resolve_root_pin, true);
-  assert.equal(sentRuleBodies[0].qualification_config.custom_flag, 'preserve_me');
+  setApp.form.max_pin_age_days = 21;
+  await setApp.saveSettings();
+  assert.equal(savedSettingsBodies.length, 1);
+  assert.equal(savedSettingsBodies[0].max_pin_age_days, 21);
 }

@@ -24,7 +24,6 @@ import {
 import { resolveActivePinterestCookie } from '../modules/workspaces/context.mjs';
 import { assertPinVisibleWithAnchor } from '../modules/workspaces/ownership-sql.mjs';
 import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.mjs';
-import { launchManualRelatedSeedDeep } from '../modules/related-pins/seed-deep-dispatch.mjs';
 import {
   jsonResponse,
   buildCanonicalCacheKey,
@@ -94,34 +93,6 @@ export async function keywordsSerpRoutesPlugin(app) {
       const cookie = activeCookie?.rawCookie || '';
       const result = await fetchVisualSearchLens(sql, pinId, cookie, env, { workspaceId, refresh });
       return jsonResponse(result, result.success ? 200 : 500, refresh ? -1 : 15);
-    } catch (err) {
-      return handleScopedKeywordError(err);
-    }
-  });
-
-  // 2B. POST /api/keywords/visual-search/seed-deep (SERP Camera Lens manual `seed_deep` launch)
-  app.post('/api/keywords/visual-search/seed-deep', async (request) => {
-    const { sql, workspaceId, env } = request.paeApi;
-    const body = await request.json().catch(() => ({}));
-    const rawPinIds = body?.pin_ids ?? body?.seed_pin_ids ?? (body?.pin_id !== undefined ? [body.pin_id] : []);
-    try {
-      const result = await launchManualRelatedSeedDeep(sql, {
-        workspaceId,
-        folderId: body?.folder_id ?? body?.folderId ?? null,
-        pinIds: rawPinIds,
-        maxPages: body?.max_pages ?? body?.maxPages ?? 20,
-        forceRecrawl: Boolean(body?.force_recrawl ?? body?.forceRecrawl ?? body?.force),
-        sourceType: 'manual',
-        env
-      });
-      if (!result.ok) {
-        return jsonResponse({
-          success: false,
-          error: result.error || 'DISPATCH_FAILED',
-          message: result.message || 'Failed to launch Related Pins seed_deep workflow.'
-        }, result.status || 502, -1);
-      }
-      return jsonResponse({ success: true, ...result }, 202, -1);
     } catch (err) {
       return handleScopedKeywordError(err);
     }

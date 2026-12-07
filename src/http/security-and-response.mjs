@@ -201,40 +201,63 @@ export function getCorsHeaders(requestOrigin = null, env = {}) {
   return headers;
 }
 
+function resolveDefaultErrorCode(status) {
+  return status === 400 ? 'BAD_REQUEST'
+    : status === 401 ? 'UNAUTHORIZED'
+    : status === 403 ? 'FORBIDDEN'
+    : status === 404 ? 'NOT_FOUND'
+    : status === 405 ? 'METHOD_NOT_ALLOWED'
+    : status === 409 ? 'CONFLICT'
+    : status === 413 ? 'PAYLOAD_TOO_LARGE'
+    : status === 415 ? 'UNSUPPORTED_MEDIA_TYPE'
+    : status === 429 ? 'RATE_LIMITED'
+    : status === 502 ? 'BAD_GATEWAY'
+    : status === 503 ? 'SERVICE_UNAVAILABLE'
+    : 'INTERNAL_SERVER_ERROR';
+}
+
+const MACHINE_ERROR_CODE_RE = /^[A-Z][A-Z0-9_]*$/;
+
+function resolveNormalizedErrorCode(rawError, status) {
+  const redacted = typeof rawError === 'string' ? redactSecrets(rawError).trim() : '';
+  if (redacted && MACHINE_ERROR_CODE_RE.test(redacted)) {
+    return redacted;
+  }
+  if (status === 503 && /database|\bdb\b/i.test(redacted)) {
+    return 'DB_UNAVAILABLE';
+  }
+  return resolveDefaultErrorCode(status);
+}
+
 function sendJsonResponse(reply, data, status = 200, cacheSeconds = 0, customCors = null) {
   let responsePayload = data;
 
-  // Enforce uniform JSON error schema for HTTP 4xx and 5xx
-  if (status >= 400 && responsePayload && typeof responsePayload === 'object') {
-    if (responsePayload.success === undefined) {
-      responsePayload = { ...responsePayload, success: false };
+  if (responsePayload && typeof responsePayload === 'object' && !Array.isArray(responsePayload)) {
+    if (status >= 400) {
+      // Enforce uniform JSON error envelope: { success: false, error: '<UPPER_SNAKE_CODE>', message, ... }
+      const sanitized = { ...responsePayload, success: false };
+      delete sanitized.ok;
+      const rawErrStr = typeof sanitized.error === 'string' ? redactSecrets(sanitized.error).trim() : '';
+      const rawMsgStr = typeof sanitized.message === 'string' ? redactSecrets(sanitized.message).trim() : '';
+      const machineCode = resolveNormalizedErrorCode(rawErrStr, status);
+      sanitized.error = machineCode;
+      sanitized.message = rawMsgStr || rawErrStr || machineCode;
+      responsePayload = sanitized;
+    } else if (
+      Object.prototype.hasOwnProperty.call(responsePayload, 'ok') ||
+      responsePayload.success === undefined ||
+      typeof responsePayload.error === 'string'
+    ) {
+      // Enforce uniform 2xx success envelope without unnecessary hot-path cloning when already clean
+      const normalized = { ...responsePayload };
+      if (normalized.success === undefined) {
+        normalized.success = typeof normalized.ok === 'boolean' ? normalized.ok : true;
+      }
+      delete normalized.ok;
+      if (typeof normalized.error === 'string') normalized.error = redactSecrets(normalized.error);
+      if (typeof normalized.message === 'string') normalized.message = redactSecrets(normalized.message);
+      responsePayload = normalized;
     }
-    if (!responsePayload.error) {
-      responsePayload = {
-        ...responsePayload,
-        error: status === 400 ? 'BAD_REQUEST'
-          : status === 401 ? 'UNAUTHORIZED'
-          : status === 403 ? 'FORBIDDEN'
-          : status === 404 ? 'NOT_FOUND'
-          : status === 405 ? 'METHOD_NOT_ALLOWED'
-          : status === 413 ? 'PAYLOAD_TOO_LARGE'
-          : status === 415 ? 'UNSUPPORTED_MEDIA_TYPE'
-          : status === 503 ? 'SERVICE_UNAVAILABLE'
-          : 'INTERNAL_SERVER_ERROR'
-      };
-    }
-  }
-
-  // Only clone and sanitize error payloads (avoid shallow-cloning 200 OK payloads on hot paths)
-  if (
-    responsePayload &&
-    typeof responsePayload === 'object' &&
-    (status >= 400 || typeof responsePayload.error === 'string')
-  ) {
-    const sanitized = { ...responsePayload };
-    if (typeof sanitized.error === 'string') sanitized.error = redactSecrets(sanitized.error);
-    if (typeof sanitized.message === 'string') sanitized.message = redactSecrets(sanitized.message);
-    responsePayload = sanitized;
   }
 
   const store = requestContextStorage.getStore();
@@ -289,6 +312,31 @@ export function jsonResponse(data, status = 200, cacheSeconds = 0, customCors = 
   }
   if (effectiveReply.sent) return effectiveReply;
   return sendJsonResponse(effectiveReply, data, status, cacheSeconds, customCors);
+}
+
+export function apiOk(payload = {}, status = 200, cacheSeconds = 0, customHeaders = null, reply = null) {
+  const body = (payload && typeof payload === 'object' && !Array.isArray(payload))
+    ? { ...payload, success: true }
+    : { success: true, data: payload };
+  delete body.ok;
+  return jsonResponse(body, status, cacheSeconds, customHeaders, reply);
+}
+
+export function apiError(errorCode, message = '', status = 400, extra = null, customHeaders = null, reply = null) {
+  const safeStatus = Number.isInteger(Number(status)) && Number(status) >= 400 ? Number(status) : 400;
+  const rawErr = typeof errorCode === 'string' ? redactSecrets(errorCode).trim() : '';
+  const rawMsg = typeof message === 'string' ? redactSecrets(message).trim() : '';
+  const code = resolveNormalizedErrorCode(rawErr, safeStatus);
+  const safeMessage = rawMsg || rawErr || code;
+  const extraObj = (extra && typeof extra === 'object' && !Array.isArray(extra)) ? { ...extra } : {};
+  delete extraObj.ok;
+  delete extraObj.success;
+  return jsonResponse({
+    ...extraObj,
+    success: false,
+    error: code,
+    message: safeMessage
+  }, safeStatus, 0, customHeaders, reply);
 }
 
 function sendMethodNotAllowedResponse(reply, allow, customCors = null) {

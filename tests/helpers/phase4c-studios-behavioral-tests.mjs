@@ -65,7 +65,7 @@ export async function runPhase4CStudiosBehavioralTests() {
       if (u.startsWith('/api/watchlist/') && method === 'PATCH') {
         return makeJsonRes({ success: true, item: { id: 10, is_paused: Boolean(body?.is_paused), next_sweep_at: null } });
       }
-      if (u === '/api/creators/deep-harvest' && method === 'POST') {
+      if (u === '/api/creators/dispatch-crawl' && method === 'POST') {
         if (wlSyncStatus === 503) return makeJsonRes({ success: false, error: 'GITHUB_TOKEN_MISSING' }, 503);
         return makeJsonRes({ success: true, queued: true, dispatched: true }, 202);
       }
@@ -97,7 +97,7 @@ export async function runPhase4CStudiosBehavioralTests() {
   assert.equal(wlItem.is_paused, false);
 
   await wlApp.syncCreatorFullCatalog(wlItem);
-  assert.ok(wlReqs.some((r) => r.url === '/api/creators/deep-harvest' && r.body?.username === 'bakerypro'));
+  assert.ok(wlReqs.some((r) => r.url === '/api/creators/dispatch-crawl' && r.body?.username === 'bakerypro' && r.body?.crawl_mode === 'full_sweep'));
   assert.equal(wlApp.syncingCreatorKeys.bakerypro, false);
   wlSyncStatus = 503;
   await wlApp.syncCreatorFullCatalog(wlItem);
