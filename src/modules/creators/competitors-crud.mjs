@@ -16,7 +16,6 @@ export {
   assertCompetitorInWorkspace,
   deleteCompetitorSnapshot,
   deleteCompetitor,
-  updateCompetitorStatus,
   resolveLocalCompetitorId,
   resolveNumericCompetitorId
 } from './competitors-seeds-and-admin.mjs';

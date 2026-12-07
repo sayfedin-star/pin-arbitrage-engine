@@ -17,9 +17,6 @@ export function getDashboardClientStateMembers() {
         _boardGate: (typeof window !== 'undefined' && window.PAE && typeof window.PAE.createRequestGate === 'function')
           ? window.PAE.createRequestGate()
           : null,
-        _creatorGate: (typeof window !== 'undefined' && window.PAE && typeof window.PAE.createRequestGate === 'function')
-          ? window.PAE.createRequestGate()
-          : null,
         _clientCache: {
           creators: new Map(),
           boards: new Map(),
@@ -30,21 +27,21 @@ export function getDashboardClientStateMembers() {
         isDark: (() => {
           try {
             return typeof localStorage !== 'undefined'
-              ? (localStorage.getItem('pa_theme') || localStorage.getItem('pin_theme')) === 'dark'
+              ? localStorage.getItem('pa_theme') === 'dark'
               : false;
           } catch (_) { return false; }
         })(),
         darkMode: (() => {
           try {
             return typeof localStorage !== 'undefined'
-              ? (localStorage.getItem('pa_theme') || localStorage.getItem('pin_theme')) === 'dark'
+              ? localStorage.getItem('pa_theme') === 'dark'
               : false;
           } catch (_) { return false; }
         })(),
         isSidebarCollapsed: (() => {
           try {
             return typeof localStorage !== 'undefined'
-              ? (localStorage.getItem('pae_sidebar_collapsed') === 'true' || localStorage.getItem('pa_sidebar_collapsed') === 'true')
+              ? localStorage.getItem('pae_sidebar_collapsed') === 'true'
               : false;
           } catch (_) { return false; }
         })(),
@@ -185,7 +182,6 @@ export function getDashboardClientStateMembers() {
         // Pin Navigation State
         activePinId: null,
         activePinDossier: null,
-        previousPinPath: null,
 
         _nextAbortSignal(slot) {
           if (typeof AbortController === 'undefined') return undefined;

@@ -95,7 +95,7 @@ export async function runWatchlistSweepModeAndDecodeTests() {
     workspaceId: 1,
     entityType: 'creator',
     entityKey: '@Chef_Baker',
-    creatorTrackingMode: 'metrics_full_catalog',
+    creatorTrackingMode: 'full_sweep',
     isPaused: false
   });
   assert.equal(created.sweep_mode, 'full_sweep');

@@ -35,11 +35,6 @@ export function clampSerpTopN(value, fallback = DEFAULT_SERP_QUOTA, { allowNull 
   return Math.max(5, Math.min(100, Math.round(parsed)));
 }
 
-export function computePagesForQuota(pins) {
-  const safePins = clampSerpQuota(pins, DEFAULT_SERP_QUOTA);
-  return Math.max(1, Math.min(100, Math.ceil(safePins / 25)));
-}
-
 /**
  * Precedence resolver for SERP pin harvest quota:
  * explicitMaxPins > folderMaxPins > keywordTargetPins > appSettings.default_serp_top_n/max_serp_pins > keywordPagesLimit * 25 > 25
@@ -57,7 +52,6 @@ export function resolveEffectiveSerpQuota({
     keywordTargetPins,
     appSettings?.default_serp_top_n,
     appSettings?.max_serp_pins,
-    appSettings?.default_max_pins,
     (keywordPagesLimit !== undefined && keywordPagesLimit !== null && keywordPagesLimit !== '' && Number(keywordPagesLimit) > 0)
       ? Number(keywordPagesLimit) * 25
       : null
@@ -133,12 +127,9 @@ export async function getAppSettings(sql, { workspaceId = DEFAULT_WORKSPACE_ID, 
     default_serp_top_n: defaultSerpTopN,
     auto_track_serp_creators: autoTrackSerpCreators,
     default_newborn_cadence_days: defaultNewbornCadenceDays,
-    default_crawl_pages: computePagesForQuota(defaultSerpTopN),
-    default_max_pins: defaultSerpTopN,
     max_serp_pins: defaultSerpTopN,
     max_catalog_inspect: 0,
     default_crawl_scope: 'all_pins',
-    default_inspection_mode: 'full_catalog',
     exclude_promoted: true,
     exclude_boards_and_suggestions: true,
     exclude_ignored_pins: true,
@@ -147,91 +138,7 @@ export async function getAppSettings(sql, { workspaceId = DEFAULT_WORKSPACE_ID, 
     min_repin_count: minRepinCount,
     min_save_count: minSaveCount,
     pin_graph_rules: pinGraphRules,
-    pinterest_cookie: '',
-    has_pinterest_cookie: Boolean(cookieState?.hasCookie),
-    breakout_rules: {
-      max_pin_age_days: maxPinAgeDays,
-      min_daily_save_velocity: 3.0,
-      min_repins: minRepinCount,
-      target_rank_zone: [25, 400]
-    }
-  };
-}
-
-/**
- * Updates workspace SERP Top-N (`workspace_settings.default_serp_top_n`) and optionally propagates
- * updated limits atomically to workspace `keyword_folder_items` & demotes excess workspace SERP ranks.
- */
-export async function updateAppSettings(sql, newSettings = {}, { workspaceId = DEFAULT_WORKSPACE_ID, env = null } = {}) {
-  const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
-  const current = await getAppSettings(sql, { workspaceId: wid, env });
-  const rawIncoming = (newSettings && typeof newSettings === 'object' ? newSettings : {});
-  const applyToAll = Boolean(
-    rawIncoming.apply_to_all === true ||
-    rawIncoming.apply_to_all === 'true' ||
-    rawIncoming.apply_global_to_keywords === true
-  );
-
-  const requestedTopN = rawIncoming.default_serp_top_n ?? rawIncoming.max_serp_pins ?? rawIncoming.default_max_pins;
-  const nextTopN = requestedTopN !== undefined
-    ? clampSerpTopN(requestedTopN, current.default_serp_top_n)
-    : current.default_serp_top_n;
-
-  const targetPinCount = resolveEffectiveSerpQuota({
-    explicitMaxPins: requestedTopN !== undefined ? requestedTopN : nextTopN,
-    keywordPagesLimit: rawIncoming.default_crawl_pages
-  });
-  const clampedItemTopN = clampSerpTopN(targetPinCount, nextTopN);
-
-  await runInTx(sql, async (tx) => {
-    await tx`
-      INSERT INTO workspace_settings (workspace_id, default_serp_top_n, updated_at)
-      VALUES (${wid}, ${nextTopN}, NOW())
-      ON CONFLICT (workspace_id) DO UPDATE SET
-        default_serp_top_n = EXCLUDED.default_serp_top_n,
-        updated_at = NOW();
-    `;
-
-    if (applyToAll) {
-      await tx`
-        UPDATE keyword_folder_items
-        SET serp_top_n = ${clampedItemTopN}
-        WHERE workspace_id = ${wid};
-      `;
-      await tx`
-        UPDATE keyword_serp_positions ksp
-        SET
-          last_known_rank = CASE WHEN ksp.rank_position > ${clampedItemTopN} THEN COALESCE(ksp.rank_position, ksp.last_known_rank) ELSE ksp.last_known_rank END,
-          rank_position = CASE WHEN ksp.rank_position > ${clampedItemTopN} THEN NULL ELSE ksp.rank_position END,
-          last_known_guest_rank = CASE WHEN ksp.guest_rank_position > ${clampedItemTopN} THEN COALESCE(ksp.guest_rank_position, ksp.last_known_guest_rank) ELSE ksp.last_known_guest_rank END,
-          guest_rank_position = CASE WHEN ksp.guest_rank_position > ${clampedItemTopN} THEN NULL ELSE ksp.guest_rank_position END,
-          is_displaced = (
-            (CASE WHEN ksp.rank_position > ${clampedItemTopN} THEN NULL ELSE ksp.rank_position END) IS NULL
-            AND (CASE WHEN ksp.guest_rank_position > ${clampedItemTopN} THEN NULL ELSE ksp.guest_rank_position END) IS NULL
-          ),
-          displaced_date = CASE
-            WHEN (CASE WHEN ksp.rank_position > ${clampedItemTopN} THEN NULL ELSE ksp.rank_position END) IS NULL
-             AND (CASE WHEN ksp.guest_rank_position > ${clampedItemTopN} THEN NULL ELSE ksp.guest_rank_position END) IS NULL
-            THEN COALESCE(ksp.displaced_date, NOW())
-            ELSE NULL
-          END,
-          updated_at = NOW()
-        WHERE ksp.workspace_id = ${wid}
-          AND ksp.is_displaced = FALSE
-          AND ((ksp.rank_position IS NOT NULL AND ksp.rank_position > ${clampedItemTopN})
-            OR (ksp.guest_rank_position IS NOT NULL AND ksp.guest_rank_position > ${clampedItemTopN}));
-      `;
-    }
-  });
-
-  return {
-    ...current,
-    default_serp_top_n: nextTopN,
-    default_max_pins: nextTopN,
-    max_serp_pins: nextTopN,
-    default_crawl_pages: computePagesForQuota(nextTopN),
-    pinterest_cookie: '',
-    has_pinterest_cookie: Boolean(current.has_pinterest_cookie)
+    has_pinterest_cookie: Boolean(cookieState?.hasCookie)
   };
 }
 
@@ -250,21 +157,15 @@ export async function updateKeywordSettings(sql, keywordId, settings = {}, optio
   const hasExplicitSerpTopN = settings.serp_top_n !== undefined && settings.serp_top_n !== null && settings.serp_top_n !== '';
   const clearSerpTopN = Object.prototype.hasOwnProperty.call(settings, 'serp_top_n') && settings.serp_top_n === null;
   const hasExplicitPins = settings.target_pin_count !== undefined && settings.target_pin_count !== null && settings.target_pin_count !== '';
-  const hasExplicitPages = settings.crawl_pages_limit !== undefined && settings.crawl_pages_limit !== null && settings.crawl_pages_limit !== '';
   if (hasExplicitSerpTopN && typeof settings.serp_top_n !== 'number' && typeof settings.serp_top_n !== 'string') {
     throw Object.assign(new Error('serp_top_n must be a positive number.'), { status: 400, statusCode: 400 });
   }
   if (hasExplicitPins && typeof settings.target_pin_count !== 'number' && typeof settings.target_pin_count !== 'string') {
     throw Object.assign(new Error('target_pin_count must be a positive number.'), { status: 400, statusCode: 400 });
   }
-  if (hasExplicitPages && typeof settings.crawl_pages_limit !== 'number' && typeof settings.crawl_pages_limit !== 'string') {
-    throw Object.assign(new Error('crawl_pages_limit must be a positive number.'), { status: 400, statusCode: 400 });
-  }
   const pinCount = hasExplicitSerpTopN
     ? clampSerpTopN(settings.serp_top_n, DEFAULT_SERP_QUOTA)
-    : (hasExplicitPins
-      ? clampSerpTopN(settings.target_pin_count, DEFAULT_SERP_QUOTA)
-      : (hasExplicitPages ? clampSerpTopN(Number(settings.crawl_pages_limit) * 25, DEFAULT_SERP_QUOTA) : null));
+    : (hasExplicitPins ? clampSerpTopN(settings.target_pin_count, DEFAULT_SERP_QUOTA) : null);
 
   const hasCadenceOverride = Object.prototype.hasOwnProperty.call(settings, 'newborn_cadence_override_days') || settings.reset_newborn_cadence_override_days === true;
   const rawCadenceOverride = settings.reset_newborn_cadence_override_days === true ? null : settings.newborn_cadence_override_days;
@@ -331,7 +232,6 @@ export async function updateKeywordSettings(sql, keywordId, settings = {}, optio
         ...row,
         serp_top_n: resolvedTopN,
         target_pin_count: resolvedTopN ?? DEFAULT_SERP_QUOTA,
-        crawl_pages_limit: computePagesForQuota(resolvedTopN ?? DEFAULT_SERP_QUOTA),
         ...(cadenceRes ? { newborn_cadence_override_days: cadenceRes.newborn_cadence_override_days } : {})
       }
       : null;

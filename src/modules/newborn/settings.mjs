@@ -199,13 +199,6 @@ export async function patchNewbornSettings(sql, patch = {}, { workspaceId = 1 } 
 }
 
 /**
- * Resets workspace-scoped Newborn Engine settings back to factory defaults.
- */
-export async function resetNewbornSettings(sql, { workspaceId = 1 } = {}) {
-  return await updateNewbornSettings(sql, DEFAULT_NEWBORN_SETTINGS, { workspaceId });
-}
-
-/**
  * Atomically stamps `last_discovery_run_at` or `last_watchlist_poll_at` inside
  * `workspace_settings.newborn_settings` via PostgreSQL `jsonb_set` (zero read-modify-write race).
  */

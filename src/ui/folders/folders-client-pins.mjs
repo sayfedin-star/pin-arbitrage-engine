@@ -11,7 +11,6 @@ export function getFoldersClientPinsMembers() {
           source_counts: { all: 0, search: 0, newborn: 0, related: 0 }
         },
         trackedPinsSourceFilter: 'all',
-        trackedPinsExpanded: false,
         trackedPinsLoading: false,
         syncingTopN: false,
         selectedStudioPinIds: [],
@@ -233,14 +232,6 @@ export function getFoldersClientPinsMembers() {
           } catch (err) {
             this.showToast('Failed to remove tracked pin: ' + err.message, 'error');
           }
-        },
-
-        applyTrackedSourceScope(srcKey = 'all') {
-          const clean = String(srcKey || 'all').trim().toLowerCase();
-          this.loadTrackedPinsSummary(clean);
-          const scopeMap = { all: 'all', search: 'active_only', tracked: 'tracked_only', tracked_only: 'tracked_only', newborn: 'newborn_only', related: 'related_only' };
-          this.scopeFilter = scopeMap[clean] || 'all';
-          this.currentPage = 1;
         },
 
         async loadPinGraphSeeds() {

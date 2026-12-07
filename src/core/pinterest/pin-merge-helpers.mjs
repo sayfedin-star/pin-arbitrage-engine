@@ -100,7 +100,7 @@ export function mergeStage1StructuralWithSsrMetrics(stage1Pin, ssrPin) {
     ? (stage1Pin.annotations_with_links || [])
     : (ssrPin.annotations_with_links?.length ? ssrPin.annotations_with_links : (stage1Pin.annotations_with_links || []));
 
-  const genericMethods = new Set(['unhydrated_stub', 'pinterest_platform', 'organic_pin', '']);
+  const genericMethods = new Set(['unhydrated_stub', 'pinterest_platform', '']);
   const stage1Method = String(stage1Pin.creation_method || stage1Pin.method || '');
   const ssrMethod = String(ssrPin.creation_method || ssrPin.method || '');
   const creationMethod = !genericMethods.has(stage1Method)

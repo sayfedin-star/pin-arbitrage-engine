@@ -146,10 +146,6 @@ export function getPinDetailsClientTelemetryMembers() {
           return Boolean(!this.dossier?.domain_summary?.is_linkless && this.dossier?.domain_summary?.clean_domain);
         },
 
-        isTrackedCreator() {
-          return Boolean(this.dossier?.creator_summary?.is_owned);
-        },
-
         formatWatchlistStatusLabel(status) {
           if (status === 'full_sweep') return 'Full Sweep';
           if (status === 'metrics_only') return 'Metrics Only';
@@ -196,31 +192,6 @@ export function getPinDetailsClientTelemetryMembers() {
             (Array.isArray(seo.related_interests) && seo.related_interests.length > 0) ||
             (Array.isArray(seo.visual_objects) && seo.visual_objects.length > 0)
           );
-        },
-
-        getCreatorDbMetrics() {
-          const cs = this.dossier?.creator_summary || {};
-          const isTracked = Boolean(cs.is_owned);
-          const hasMetrics = Boolean(
-            isTracked && (cs.total_audience != null || cs.impressions != null || cs.total_pins != null || cs.follower_count != null)
-          );
-          return {
-            hasMetrics,
-            isTracked,
-            isSynced: Boolean(cs.last_synced_at),
-            totalAudience: cs.total_audience ?? null,
-            impressions: cs.impressions ?? null,
-            totalPins: cs.total_pins ?? null,
-            totalBoards: cs.total_boards ?? null,
-            followers: cs.follower_count ?? null,
-            following: cs.following_count ?? null,
-            deltaReach24h: cs.delta_reach_24h ?? null,
-            deltaViews24h: cs.delta_views_24h ?? null,
-            deltaFollowers24h: cs.delta_followers_24h ?? null,
-            watchlistStatus: cs.watchlist_status || 'not_watched',
-            lastSyncedAt: cs.last_synced_at || null,
-            displayName: cs.display_name ? this.decodeText(cs.display_name) : null
-          };
         },
 
         isSingleDayBaseline() {

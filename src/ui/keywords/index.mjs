@@ -29,19 +29,6 @@ ${renderSharedDocumentHead({
   referrerPolicy: 'same-origin',
   includeThemeScript: true,
   extraStyleCss: '.table-sticky-header th { position: sticky; top: 0; z-index: 20; }',
-  tailwindScriptHtml: `  <script>
-    tailwind.config = {
-      darkMode: 'class',
-      theme: {
-        extend: {
-          fontFamily: {
-            sans: ['Geist', 'system-ui', '-apple-system', 'sans-serif'],
-            mono: ['JetBrains Mono', 'monospace']
-          }
-        }
-      }
-    };
-  </script>`,
   extraHeadHtml: `  <script>
     window.__INITIAL_KEYWORD_SLUG__ = ${serializeSafeJsonForInlineScript(String(initialSlug || ''))};
     window.__INITIAL_FOLDER_ID__ = ${serializeSafeJsonForInlineScript(safeFolderId)};

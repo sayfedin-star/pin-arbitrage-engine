@@ -184,38 +184,6 @@ export function getDashboardClientCreatorsMembers() {
           }
         },
 
-        async syncActiveCreatorNow() {
-          if (!this.activeCreator || this.isSyncingActiveCreator) return;
-          const cleanUser = this.cleanHandle(this.activeCreator.username);
-          if (!cleanUser) return;
-          this.isSyncingActiveCreator = true;
-          try {
-            const numericId = this.getNumericCreatorId(this.activeCreator);
-            const wl = typeof this.getCreatorWatchlistItem === 'function' ? this.getCreatorWatchlistItem(cleanUser) : null;
-            const isFullSweep = Boolean(this.activeCreator?.has_full_sweep || (wl && String(wl.sweep_mode || '').toLowerCase() === 'full_sweep'));
-            const payload = {
-              ...(numericId ? { id: numericId, username: cleanUser } : { username: cleanUser }),
-              crawl_mode: isFullSweep ? 'full_sweep' : 'metrics_only'
-            };
-            const res = await (window.safeApiFetch || window.apiFetch || fetch)(this.getApiUrl('/api/creators/dispatch-crawl'), {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(payload)
-            });
-            const data = await res.json().catch(() => ({}));
-            const ok = this._handleFleetResponse(res, data, 'Sync for @' + cleanUser);
-            if (ok && res.status === 200) {
-              this._clientCache?.creators?.delete(cleanUser.toLowerCase());
-              this._clientCache?.boards?.clear();
-              await this.openCreatorPage(this.activeCreator, this.activeCreatorTab, false);
-            }
-          } catch (e) {
-            this.showToast('Sync error: ' + (e.message || 'Network error'), 'error');
-          } finally {
-            this.isSyncingActiveCreator = false;
-          }
-        },
-
         async deleteCompetitor(target) {
           const isObj = target && typeof target === 'object';
           const key = this.getCreatorSelectionKey(target);

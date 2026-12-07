@@ -114,49 +114,8 @@ export function formatPinSummary(p) {
 }
 
 /**
- * Lightweight Memoized Matrix Pin Summary (for drill-downs & matching pins, 3 compact tag strings)
- */
-export function formatMatrixPinSummary(p) {
-  if (p._matrixSummary) return p._matrixSummary;
-  const cleanAnns = p.cleanAnnotations || [];
-  const annStrings = (cleanAnns.length > 3 ? cleanAnns.slice(0, 3) : cleanAnns)
-    .map(a => (typeof a === 'string' ? a : (a.display || a.norm || '')))
-    .filter(Boolean);
-  const effectiveSaves24h = (p.daily_save_velocity > p.delta_saves_24h) ? p.daily_save_velocity : p.delta_saves_24h;
-  const dailyVel = p.daily_save_velocity > 0 ? p.daily_save_velocity : effectiveSaves24h;
-  const winGain = p.window_saves_gain ?? dailyVel;
-  const already = isWireDecoded(p);
-  const rawTitle = decodeWireTextOnce(toSafePrimitiveString(p.title).trim(), already);
-  const compactTitle = rawTitle.length > 80 ? `${rawTitle.slice(0, 79)}…` : rawTitle;
-
-  const matrixSummary = {
-    pin_id: String(p.pin_id),
-    title: compactTitle,
-    image_url: already ? toSafePrimitiveString(p.image_url) : (sanitizeHttpUrl(toSafePrimitiveString(p.image_url), { allowRelative: false }) || ''),
-    ...(p.domain ? { domain: p.domain } : {}),
-    save_count: p.save_count,
-    ...(p.repin_count > 0 ? { repin_count: p.repin_count } : {}),
-    ...(p.url_global_saves > 0 ? { url_global_saves: p.url_global_saves } : {}),
-    ...(p.url_leverage_ratio && p.url_leverage_ratio !== 1 ? { url_leverage_ratio: p.url_leverage_ratio } : {}),
-    daily_save_velocity: dailyVel,
-    ...(winGain !== dailyVel ? { window_saves_gain: winGain } : {}),
-    ...(p.delta_repins_24h > 0 ? { delta_repins_24h: p.delta_repins_24h } : {}),
-    ...(isAggregatedClusterPin({
-      daily_save_velocity: dailyVel,
-      delta_repins_24h: p.delta_repins_24h,
-      save_count: p.save_count,
-      repin_count: p.repin_count
-    }) ? { is_aggregated_cluster: true } : {}),
-    ...(p.pin_age_days != null ? { pin_age_days: p.pin_age_days } : {}),
-    ...(annStrings.length > 0 ? { visual_annotations: annStrings } : {})
-  };
-  p._matrixSummary = matrixSummary;
-  return matrixSummary;
-}
-
-/**
  * Partitions sorted active pins into Breakout Pins (top 250), Fresh Rockets (14d),
- * Vault Surges, Vacuum Hijack candidates, and Domainless Viral candidates.
+ * and Vault Surges, while counting domainless viral and vault surge totals for KPIs.
  */
 export function buildBreakoutAndSurgeFeeds({ allActivePins, paPinsList }) {
   const seenBreakoutIds = new Set();
@@ -166,8 +125,6 @@ export function buildBreakoutAndSurgeFeeds({ allActivePins, paPinsList }) {
   const hydratedPins = [];
   const freshRocketCandidates = [];
   const seenFreshRocketKeys = new Set();
-  const vacuumHijackCandidates = [];
-  const domainlessViralCandidates = [];
   const vaultSurgeCandidates = [];
   let domainlessViralTotalCount = 0;
   let vaultSurgeTotalCount = 0;
@@ -195,14 +152,8 @@ export function buildBreakoutAndSurgeFeeds({ allActivePins, paPinsList }) {
         freshRocketCandidates.push(p);
       }
     }
-    if (vacuumHijackCandidates.length < 25 && p.is_vacuum_hijack_target) {
-      vacuumHijackCandidates.push(p);
-    }
     if (p.is_domainless_viral && (hasGain || p.save_count >= 100)) {
       domainlessViralTotalCount++;
-      if (domainlessViralCandidates.length < 100) {
-        domainlessViralCandidates.push(p);
-      }
     }
     if (p.sources && p.sources.includes('vault_surge') && hasGain) {
       vaultSurgeTotalCount++;
@@ -240,8 +191,6 @@ export function buildBreakoutAndSurgeFeeds({ allActivePins, paPinsList }) {
     breakoutPinsTop250,
     freshRocketPinsTop100,
     vaultSurgePinsFormatted,
-    vacuumHijackCandidates,
-    domainlessViralCandidates,
     domainlessViralTotalCount,
     vaultSurgeTotalCount
   };

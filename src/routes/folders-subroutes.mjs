@@ -17,27 +17,15 @@ import {
   pinDomainToFolder,
   unpinDomainFromFolder,
   pruneFolderPins,
-  bulkPulseTrackFolderCreators,
-  resolveFolderCreatorTrackingMode,
   toggleFolderCreatorTracking
 } from '../modules/keywords/folders-crud.mjs';
-import { normalizeFolderMetadata } from '../modules/keywords/folders-crossover-helpers.mjs';
 import { toSafePrimitiveString } from '../domain/normalizers.mjs';
 import { assertFolderInWorkspace } from '../modules/workspaces/context.mjs';
-import {
-  apiError,
-  jsonResponse,
-  guardDirectModeCircuitBreaker
-} from '../http/security-and-response.mjs';
-import {
-  dispatchGitHubWorkflow,
-  resolveGitHubAuth
-} from '../http/github-workflow.mjs';
+import { jsonResponse } from '../http/security-and-response.mjs';
 import {
   handleFolderSubrouteError,
   validateOwnedPruneKeywordIds,
   resolveFolderCreatorLinkInput,
-  executeFolderCreatorsBulkRemove,
   resolveFolderCreatorUnlinkInput
 } from './folders-subroutes-helpers.mjs';
 import { registerFolderTrackingSubroutes } from './folders-tracking-routes.mjs';
@@ -107,66 +95,6 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
       payload = { success: true, creators, folder_id: folderId, vault_scope: vaultScope };
     }
     return jsonResponse(payload, 200, refresh ? 0 : 30);
-  });
-
-  app.post('/api/folders/:id/creators/bulk-pulse-track', async (request, reply) => {
-    const { sql, workspaceId, env, ctx } = request.paeApi;
-    const own = await requireOwnedFolder(sql, request.params?.id, workspaceId);
-    if (!own.ok) return own.response;
-    const { folderId, folderRow } = own;
-    const folderMeta = normalizeFolderMetadata(folderRow?.metadata);
-    if (folderMeta.pause_competitors || folderMeta.block_fleet || folderMeta.block_gha_fleet || ['paused', 'archived'].includes(String(folderMeta.status || '').toLowerCase())) {
-      return jsonResponse({ success: false, error: 'FOLDER_COMPETITORS_PAUSED', message: 'Competitor crawling is paused or fleet ingestion is blocked for this campaign.' }, 409);
-    }
-    const body = await request.json().catch(() => ({}));
-    if (body && body.cookie !== undefined && body.cookie !== null && (typeof body.cookie !== 'string' || body.cookie.trim() !== '')) {
-      return apiError('CLIENT_COOKIE_FORBIDDEN', 'Client-supplied cookies are rejected; workspace cookies are resolved server-side.', 400);
-    }
-    let resolvedTrackingMode = 'pulse_only';
-    try {
-      resolvedTrackingMode = resolveFolderCreatorTrackingMode(body?.tracking_mode, 'pulse_only');
-    } catch (err) {
-      return handleFolderSubrouteError(err);
-    }
-    if (body?.sync_now === true && body?.execution_mode !== 'direct') {
-      const ghAuth = resolveGitHubAuth(env, { allowPat: true });
-      if (!ghAuth?.token) {
-        return jsonResponse({
-          success: false, error: 'GITHUB_TOKEN_MISSING',
-          message: 'GITHUB_TOKEN or GITHUB_PAT is required to dispatch creator fleet sync.'
-        }, 503);
-      }
-      const isPulseTracking = resolvedTrackingMode === 'pulse_only' || resolvedTrackingMode === 'metrics_only';
-      const result = await bulkPulseTrackFolderCreators(sql, folderId, { ...body, sync_now: false }, { env, ctx, workspaceId });
-      const dRes = await dispatchGitHubWorkflow(env, {
-        workflowFile: 'crawler-pipeline.yml', allowPat: true,
-        inputs: {
-          crawl_mode: isPulseTracking ? 'pulse_only' : 'refresh',
-          ...(isPulseTracking ? { max_pages: '1' } : {}),
-          folder_id: String(folderId),
-          workspace_id: String(Number(workspaceId) || 1)
-        }
-      }).catch(() => ({ ok: false }));
-      await invalidateFolderCrossCaches(workspaceId, folderId, { includeCreators: true });
-      return jsonResponse({ ...result, fleet_dispatched: Boolean(dRes?.ok), execution_mode: 'fleet' }, 200);
-    }
-    if (body?.sync_now === true && body?.execution_mode === 'direct') {
-      if (await guardDirectModeCircuitBreaker(env, reply)) return;
-    }
-    const result = await bulkPulseTrackFolderCreators(sql, folderId, body, { env, ctx, workspaceId });
-    await invalidateFolderCrossCaches(workspaceId, folderId, { includeCreators: true });
-    return jsonResponse(result, 200);
-  });
-
-  app.post('/api/folders/:id/creators/bulk-remove', async (request) => {
-    const { sql, workspaceId } = request.paeApi;
-    const own = await requireOwnedFolder(sql, request.params?.id, workspaceId);
-    if (!own.ok) return own.response;
-    const body = await request.json().catch(() => ({}));
-    const res = await executeFolderCreatorsBulkRemove(sql, { folderId: own.folderId, workspaceId, body });
-    if (!res.ok) return res.response;
-    await invalidateFolderCrossCaches(workspaceId, own.folderId, { includeCreators: true });
-    return jsonResponse({ success: true, folder_id: own.folderId, removed_count: res.removedCount, skipped_count: res.skippedCount }, 200);
   });
 
   app.post('/api/folders/:id/creators', async (request) => {

@@ -16,7 +16,6 @@ import {
   isRepinHydrationJump,
   isMultiStageHydrationJump,
   calculateRollingGainsFromSnapshots,
-  computeCrossPillarConvictionScore,
   evaluateCanonicalHydrationRules,
   sanitizeDossierTrajectory
 } from '../../src/lib/math.mjs';
@@ -353,17 +352,6 @@ export function runHydrationVelocityConvictionMathTests() {
     0,
     'Age > 14d pin on 0->35->35 history must suppress State 3 spike (gains_5d === 0)'
   );
-
-  const score = computeCrossPillarConvictionScore({
-    save_count: 1200,
-    repin_count: 300,
-    daily_save_velocity: 45,
-    is_serp_ranked: true,
-    is_competitor: true,
-    domain: 'youtube.com'
-  });
-  assert.ok(score && Number.isFinite(score.conviction_score) && score.conviction_score > 0);
-  assert.ok(score.pillar_convergence_count >= 1);
 
   assert.equal(normalizeCeilingMetric(PINTEREST_CEILING_VALUE), PINTEREST_CEILING_VALUE);
   assert.equal(sanitizeCeilingDelta(PINTEREST_CEILING_VALUE, PINTEREST_CEILING_VALUE + 500), 0);

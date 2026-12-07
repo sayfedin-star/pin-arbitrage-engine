@@ -30,7 +30,7 @@ import {
 import { fetchPinsBatchFromPidgets } from '../../src/core/pinterest/pin-pidgets.mjs';
 import { resolveCanonicalPinTitle } from '../../src/domain/pin-intelligence.mjs';
 import { buildPreparedSerpPins } from '../../src/modules/keywords/serp-crawler-enrich.mjs';
-import { matchesTargetBoard } from '../../scripts/lib/creator-board-matcher.mjs';
+import { matchesTargetBoard } from '../../src/domain/board-matcher.mjs';
 import { inspectRuntimeRawJsonbHygiene } from '../../scripts/lib/dag-ast-hygiene.mjs';
 import { WORKSPACES_FIXTURE, WS_HEADERS } from './t15-body-and-targets-tests.mjs';
 
@@ -233,7 +233,6 @@ export async function runPhase4A11Stage2CRouteHostileTests() {
         { method: 'POST', url: '/api/creators/tracked-pins/bulk', payload: { competitor_id: 201, mode: badObj }, expect: 400 },
         { method: 'POST', url: '/api/creators/tracked-pins/bulk', payload: { competitor_id: 201, mode: 'ids', pin_ids: [badObj] }, expect: 400 },
         { method: 'POST', url: '/api/creators/tracked-pins/bulk', payload: { competitor_id: 201, mode: 'filter', filters: { q: badObj, link_state: badObj, board_id: badObj, min_saves: badObj } }, expect: 200 },
-        { method: 'POST', url: '/api/folders/20/creators/bulk-pulse-track', payload: { cookie: badObj }, expect: 400 },
         { method: 'POST', url: '/api/folders/20/tracked-pins', payload: { pin_ids: ['2010000000001'], source_type: badObj }, expect: 400 },
         { method: 'POST', url: '/api/folders/20/tracked-pins', payload: { pin_ids: [badObj] }, expect: 400 },
         { method: 'POST', url: '/api/folders/20/creators', payload: { username: 'ws2_chef', action: badObj }, expect: 400 },

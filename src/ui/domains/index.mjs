@@ -26,20 +26,7 @@ export function getDomainsPageHtml(initialDomain = '', folderId = '') {
 <head>
 ${renderSharedDocumentHead({
   title: 'Domains — Pin Arbitrage Engine',
-  referrerPolicy: 'same-origin',
-  tailwindScriptHtml: `  <script>
-    tailwind.config = {
-      darkMode: 'class',
-      theme: {
-        extend: {
-          fontFamily: {
-            sans: ['Geist', 'system-ui', '-apple-system', 'sans-serif'],
-            mono: ['JetBrains Mono', 'monospace']
-          }
-        }
-      }
-    };
-  </script>`
+  referrerPolicy: 'same-origin'
 })}
 </head>
 <body x-cloak

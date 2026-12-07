@@ -13,7 +13,6 @@
 import { jsonbParam } from '../../db/client.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
 
-const inflightRequests = new Map();
 const seedPinMemoryCache = new Map();
 const MAX_SEED_PIN_CACHE = 500;
 
@@ -158,59 +157,6 @@ export async function setCachedVisualSearchMatches(sql, pinId, matches, ttlDays 
     console.warn(`[visual-lens-cache] Cache write error for ws=${wid} pin=${cleanPin}:`, err.message);
     return false;
   }
-}
-
-/**
- * Coalesced fetch helper: checks persistent PostgreSQL cache, executes fetcher if miss, and writes back.
- */
-export async function getOrFetchVisualSearchMatches(sql, pinId, fetcherFn, optionsOrEnv = null) {
-  const cleanPin = String(pinId || '').trim();
-  if (!cleanPin) throw new Error('pinId is required');
-  const wid = resolveVisualWorkspaceId(optionsOrEnv);
-  const cacheKey = makeVisualCacheKey(wid, cleanPin);
-  const wsOpts = { workspaceId: wid };
-
-  // 1. Check persistent PostgreSQL database cache
-  const cached = await getCachedVisualSearchMatches(sql, cleanPin, wsOpts);
-  if (cached) {
-    return {
-      success: true,
-      pin_id: cleanPin,
-      matches: cached.matches,
-      seed_pin: cached.seed_pin || null,
-      cached: true,
-      source: cached.source || 'cache',
-      expires_at: cached.expires_at
-    };
-  }
-
-  // 2. Coalesce concurrent in-flight requests for the same (workspace, pin)
-  if (inflightRequests.has(cacheKey)) {
-    return await inflightRequests.get(cacheKey);
-  }
-
-  // Safety bound against memory growth
-  if (inflightRequests.size > 500) {
-    const oldestKey = inflightRequests.keys().next().value;
-    if (oldestKey) inflightRequests.delete(oldestKey);
-  }
-
-  const fetchPromise = Promise.resolve()
-    .then(() => fetcherFn(cleanPin))
-    .then(async (result) => {
-      if (result?.success && Array.isArray(result.matches) && result.matches.length > 0) {
-        await setCachedVisualSearchMatches(sql, cleanPin, result.matches, 7, wsOpts, result.seed_pin || null);
-      }
-      return result;
-    })
-    .finally(() => {
-      if (inflightRequests.get(cacheKey) === fetchPromise) {
-        inflightRequests.delete(cacheKey);
-      }
-    });
-
-  inflightRequests.set(cacheKey, fetchPromise);
-  return await fetchPromise;
 }
 
 export async function invalidateCachedVisualSearchMatches(sql, pinId, optionsOrEnv = null) {

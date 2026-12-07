@@ -116,10 +116,7 @@ window.settingsApp = function settingsApp() {
         ? document.documentElement.classList.contains('dark')
         : false;
       try {
-        this.isSidebarCollapsed = (
-          localStorage.getItem('pae_sidebar_collapsed') === 'true' ||
-          localStorage.getItem('pa_sidebar_collapsed') === 'true'
-        );
+        this.isSidebarCollapsed = localStorage.getItem('pae_sidebar_collapsed') === 'true';
         const savedCapsule = localStorage.getItem('pae_default_capsule_mode');
         if (savedCapsule === 'raw_capsule' || savedCapsule === 'smart_compound') {
           this.defaultCapsuleMode = savedCapsule;

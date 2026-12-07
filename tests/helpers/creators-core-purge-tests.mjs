@@ -29,7 +29,6 @@ import {
 } from '../../scripts/creator-velocity-crawler.mjs';
 import {
   normalizeCreatorHandle,
-  isSameCreatorAccount,
   normalizeCandidateGraphEdge,
   deduplicateAndSortCandidateEdges,
   pruneOrphanCandidateGraphNodes
@@ -264,7 +263,6 @@ export async function runSeedsAndHelpersTests() {
   assert.equal(computePinStage(5, 2, 30), 'MATURE');
 
   assert.equal(normalizeCreatorHandle('  @Creator_One '), 'creator_one');
-  assert.equal(isSameCreatorAccount('@Creator_One', 'creator_one'), true);
 
   const twentyDaysAgo = new Date(Date.now() - 20 * 86400_000).toISOString();
   assert.equal(qualifyPin({ save_count: 80, daily_save_velocity: 0, created_at_pinterest: twentyDaysAgo }, { min_saves: 100, min_velocity: 3.5 }).qualified, false);

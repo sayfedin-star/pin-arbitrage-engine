@@ -251,18 +251,6 @@ export function getDashboardClientUrlsBoardsMembers() {
           }
         },
 
-        async refreshBoardDetail() {
-          if (!this.activeBoardName) return false;
-          const creator = this.activeBoardCreator || this.activeCreator;
-          if (!creator) return false;
-          const boardId = this.activeBoard?.board_id ? String(this.activeBoard.board_id).trim() : '';
-          return this.dispatchCreatorCrawlScope('single_board', {
-            creator,
-            boardIds: boardId ? [boardId] : [],
-            targetBoards: boardId ? [] : [String(this.activeBoardName)]
-          });
-        },
-
         closeBoardPage(updateHistory = true) {
           this.activeBoardName = null;
           this.activeBoard = null;

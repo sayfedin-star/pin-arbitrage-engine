@@ -34,20 +34,7 @@ export function getCampaignFoldersPageHtml(folderId = '', initialRoom = '') {
 <head>
 ${renderSharedDocumentHead({
   title: pageTitle,
-  referrerPolicy: 'same-origin',
-  tailwindScriptHtml: `  <script>
-    tailwind.config = {
-      darkMode: 'class',
-      theme: {
-        extend: {
-          fontFamily: {
-            sans: ['Geist', 'system-ui', '-apple-system', 'sans-serif'],
-            mono: ['JetBrains Mono', 'monospace']
-          }
-        }
-      }
-    };
-  </script>`
+  referrerPolicy: 'same-origin'
 })}
 </head>
 <body x-cloak class="bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 min-h-screen antialiased flex flex-col font-sans transition-colors duration-150" x-data="foldersApp('${safeFolderId}'${initRoomArg})">

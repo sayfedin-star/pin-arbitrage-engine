@@ -15,12 +15,10 @@
 import {
   DEFAULT_WORKSPACE_ID,
   DEFAULT_WORKSPACE_SETTINGS,
-  buildRelatedPinsStatus,
   normalizePinGraphRules,
   parsePositiveWorkspaceId
 } from '../workspaces/context.mjs';
 import { isValidPinId } from '../../http/security-and-response.mjs';
-import { bulkCreateClusterSeedsService } from './seed-writer.mjs';
 
 const MS_PER_DAY = 86_400_000;
 
@@ -358,90 +356,5 @@ export async function planSeedDedupAndReuse(sql, {
     reused_edges: reusedEdges,
     qualified_reused_pin_ids: qualifiedReusedPinIds,
     linked_campaign_count: linkedCampaignCount
-  };
-}
-
-/**
- * Auto-seeds qualifying pins discovered in SERP, Newborn, or Intake pipelines into the
- * Related Pins Graph (`cluster_seeds` + `campaign_pin_graph_seeds`) with 14-day seed dedup.
- */
-export async function autoSeedQualifyingPinsForGraph(sql, {
-  workspaceId = DEFAULT_WORKSPACE_ID,
-  folderId = null,
-  pins = [],
-  workspaceRules = {},
-  folderRules = {},
-  overrideRules = {},
-  forceTrigger = false,
-  sourceType = 'trigger',
-  nowMs = Date.now()
-} = {}) {
-  const mergedRules = mergeCampaignPinGraphRules(workspaceRules, folderRules, overrideRules);
-  const enabled = Boolean(forceTrigger || mergedRules.auto_trigger_enabled);
-  const relatedPinsStatus = buildRelatedPinsStatus(mergedRules, { enabledOverride: enabled });
-
-  if (!enabled || !Array.isArray(pins) || pins.length === 0) {
-    return {
-      triggered: false,
-      qualified_count: 0,
-      seeded_count: 0,
-      reused_seeds_count: 0,
-      linked_reused_pins_count: 0,
-      related_pins_status: relatedPinsStatus
-    };
-  }
-
-  const qualifying = [];
-  const seen = new Set();
-  for (const pin of pins) {
-    const pid = String(pin?.pin_id || pin?.id || '').trim();
-    if (!isValidPinId(pid) || seen.has(pid)) continue;
-    if (!evaluatePinGraphCandidateRules({ ...pin, pin_id: pid }, mergedRules, { nowMs })) continue;
-    seen.add(pid);
-    qualifying.push({
-      pin_id: pid,
-      label: String(pin?.title || pin?.seed_query || `Auto Seed ${pid}`).slice(0, 250),
-      is_competitor: false
-    });
-  }
-
-  if (qualifying.length === 0) {
-    return {
-      triggered: true,
-      qualified_count: 0,
-      seeded_count: 0,
-      reused_seeds_count: 0,
-      linked_reused_pins_count: 0,
-      related_pins_status: relatedPinsStatus
-    };
-  }
-
-  const dedupPlan = await planSeedDedupAndReuse(sql, {
-    workspaceId,
-    folderId,
-    seedPins: qualifying,
-    rules: mergedRules,
-    linkReusedToCampaign: true,
-    nowMs
-  });
-
-  let seededCount = 0;
-  if (dedupPlan.seeds_to_crawl.length > 0 && typeof sql === 'function') {
-    const created = await bulkCreateClusterSeedsService(sql, dedupPlan.seeds_to_crawl, {
-      workspaceId,
-      folderId,
-      sourceType,
-      status: 'queued'
-    });
-    seededCount = Array.isArray(created) ? created.length : dedupPlan.seeds_to_crawl.length;
-  }
-
-  return {
-    triggered: true,
-    qualified_count: qualifying.length,
-    seeded_count: seededCount,
-    reused_seeds_count: dedupPlan.fresh_seeds_to_reuse.length,
-    linked_reused_pins_count: dedupPlan.linked_campaign_count,
-    related_pins_status: relatedPinsStatus
   };
 }

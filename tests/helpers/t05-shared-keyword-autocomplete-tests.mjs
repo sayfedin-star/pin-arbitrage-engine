@@ -6,7 +6,6 @@
 
 import assert from 'node:assert/strict';
 import {
-  updateAppSettings,
   updateKeywordSettings,
   resolveKeywordBySlug
 } from '../../src/modules/keywords/settings.mjs';
@@ -88,7 +87,7 @@ export async function runSharedKeyword409AndPruneTests() {
     await noFolderApp.close();
   }
 
-  // B2: V6 apply_to_all & updateKeywordSettings scope mutations strictly to workspace_id on keyword_folder_items & keyword_serp_positions (0 shared tracked_keywords mutations)
+  // B2: V6 updateKeywordSettings scopes mutations strictly to workspace_id on keyword_folder_items & keyword_serp_positions (0 shared tracked_keywords mutations)
   const b2Sql = createMockSql((q) => {
     if (q.includes('FROM workspaces w')) {
       return [
@@ -102,15 +101,12 @@ export async function runSharedKeyword409AndPruneTests() {
     if (q.includes('FROM keyword_serp_positions')) return [{ pin_id: '123456789012' }];
     return [];
   });
-  await updateAppSettings(b2Sql, { max_serp_pins: 100, apply_to_all: true }, { workspaceId: 1 });
+  const updatedSharedKw = await updateKeywordSettings(b2Sql, 101, { target_pin_count: 50 }, { workspaceId: 1 });
+  assert.equal(updatedSharedKw.target_pin_count, 50);
   const updateKfi = b2Sql.calls.find((c) => c.sql.includes('UPDATE keyword_folder_items'));
   const updateKsp = b2Sql.calls.find((c) => c.sql.includes('UPDATE keyword_serp_positions'));
   assert.ok(updateKfi && updateKfi.sql.includes('WHERE workspace_id =') && updateKfi.values.includes(1));
   assert.ok(updateKsp && updateKsp.sql.includes('WHERE ksp.workspace_id =') && updateKsp.values.includes(1));
-  assert.equal(b2Sql.calls.some((c) => c.sql.includes('UPDATE tracked_keywords')), false, 'V6 apply_to_all must never mutate shared tracked_keywords');
-
-  const updatedSharedKw = await updateKeywordSettings(b2Sql, 101, { target_pin_count: 50 }, { workspaceId: 1 });
-  assert.equal(updatedSharedKw.target_pin_count, 50);
   assert.equal(b2Sql.calls.some((c) => c.sql.includes('UPDATE tracked_keywords')), false, 'V6 updateKeywordSettings must never mutate shared tracked_keywords');
 
   const b2App = makeTestApp({ sql: b2Sql });
@@ -230,6 +226,7 @@ export async function runMultiEntityAutocompleteTests() {
   assert.equal(out.entities.folders.length, 1);
   assert.equal(out.entities.folders[0].type, 'folder');
   assert.equal(out.counts.folders, 1);
+  assert.equal(out.results, undefined);
 }
 
 export function runBatchGlobalSavesRateLimitTests() {

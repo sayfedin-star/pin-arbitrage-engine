@@ -52,7 +52,8 @@ export async function runRemainingStudiosVmTests(shellWin) {
   kwCtx.window.window = kwCtx.window;
   new vm.Script(getClientJsAsset('keywords').code).runInContext(kwCtx);
   const kwApp = kwCtx.keywordStudio();
-  assert.equal(kwApp.settingsApplyGlobal, false);
+  assert.equal(kwApp.isColumnsOpen, false);
+  assert.equal(kwApp.settingsApplyGlobal, undefined);
   kwApp.activeFolderId = 999;
   await kwApp.fetchFolders();
   assert.equal(kwApp.activeFolder, null);
@@ -137,16 +138,12 @@ export async function runRemainingStudiosVmTests(shellWin) {
   vm.createContext(wlCtx);
   vm.runInContext(getClientJsAsset('watchlist').code, wlCtx);
   const wlApp = wlWin.watchlistApp();
-  assert.equal(wlApp.formatCatalogAge(null), '—');
-  wlApp.catalogPins = [
-    { pin_id: 'p_null_age', saves: 100, delta_saves_24h: 5, age_days: null },
-    { pin_id: 'p_young', saves: 100, delta_saves_24h: 50, age_days: 3 },
-    { pin_id: 'p_old', saves: 100, delta_saves_24h: 20, age_days: 40 }
-  ];
-  wlApp.pinSortBy = 'newest';
-  assert.deepEqual(Array.from(wlApp.filteredCatalogPins, (p) => p.pin_id), ['p_young', 'p_old', 'p_null_age']);
-  wlApp.pinSortBy = 'velocity_desc';
-  assert.deepEqual(Array.from(wlApp.filteredCatalogPins, (p) => p.pin_id), ['p_young', 'p_old', 'p_null_age']);
+  assert.equal(wlApp.isFullSweep({ sweep_mode: 'full_sweep' }), true);
+  assert.equal(wlApp.isFullSweep({ sweep_mode: 'metrics_only' }), false);
+  assert.equal(wlApp.isFullSweep({ sweep_mode: 'metrics_full_catalog' }), false);
+  assert.equal(wlApp.formatSignedGrowth(null), '—');
+  assert.equal(wlApp.formatSignedGrowth(4200), '+4.2K');
+  assert.equal(wlApp.catalogPins, undefined);
 
   // 11. settings (5-state cookieHealth + POST /api/workspaces/cookie/test + rule profile preservation)
   const cookieTestCalls = [];

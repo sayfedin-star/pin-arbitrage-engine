@@ -122,18 +122,6 @@ async function queryWorkspaceAnchoredActiveSerpPins(sql, { wid, kid }) {
   `;
 }
 
-export async function getKeywordPins(sql, keywordId, options = {}) {
-  const kid = Number(keywordId);
-  if (!kid) return [];
-  const workspaceId = options?.workspaceId ?? options?.workspace_id ?? null;
-  if (workspaceId !== null && workspaceId !== undefined) {
-    await assertKeywordInWorkspace(sql, kid, workspaceId);
-  }
-  const wid = (Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0) ? Number(workspaceId) : 1;
-  const activeRows = await queryWorkspaceAnchoredActiveSerpPins(sql, { wid, kid });
-  return (activeRows || []).map((p) => sanitizeSerpReadRow(p, { slimMetadata: true }));
-}
-
 async function getKeywordGuides(sql, keywordId, options = {}) {
   const kid = Number(keywordId);
   const workspaceId = options?.workspaceId ?? options?.workspace_id ?? null;
@@ -217,7 +205,6 @@ export async function getKeywordSERPComparison(sql, keywordId, knownKeyword = nu
         wk.last_crawled_at, wk.last_auth_crawled_at, wk.last_guest_crawled_at, wk.last_crawl_status,
         COALESCE(wk.updated_at, tk.updated_at) AS updated_at,
         COALESCE(cfg.top_n, ws.default_serp_top_n, 25)::int AS target_pin_count,
-        GREATEST(1, CEIL(COALESCE(cfg.top_n, ws.default_serp_top_n, 25) / 25.0))::int AS crawl_pages_limit,
         COALESCE(wk.metadata, tk.metadata, '{}'::jsonb) AS metadata
       FROM tracked_keywords tk
       LEFT JOIN workspace_keywords wk ON wk.workspace_id = ${wid} AND wk.keyword_id = tk.id

@@ -2,7 +2,7 @@
  * Operator Sign-In SSR Page (src/ui/login/index.mjs)
  *
  * Layer-5d SSR UI view rendered on `GET /login`.
- * Calm Slate Monochrome V5 baseline (`Geist` + `JetBrains Mono` `tabular-nums`),
+ * Calm Slate Monochrome V6 baseline (`Geist` + `JetBrains Mono` `tabular-nums`),
  * zero raw-HTML injection directives, strictly 1 `<main>`, balanced `<div>`, accessible
  * `<label for="pae-shield-pin">`, and safe client-side redirect sanitization.
  */

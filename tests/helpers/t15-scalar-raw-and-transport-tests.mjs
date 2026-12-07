@@ -31,7 +31,7 @@ import { formatPin } from '../../src/core/pinterest/pin-formatter.mjs';
 import { syncCompetitorBoards } from '../../src/modules/creators/boards-service.mjs';
 import { upsertCandidateGraphEdges } from '../../src/modules/related-pins/graph-writer.mjs';
 import { invalidateWorkspaceEdgeCache } from '../../src/http/security-and-response.mjs';
-import { matchesTargetBoard } from '../../scripts/lib/creator-board-matcher.mjs';
+import { matchesTargetBoard } from '../../src/domain/board-matcher.mjs';
 import { inspectTestFileAstHygiene, inspectRuntimeRawJsonbHygiene } from '../../scripts/lib/dag-ast-hygiene.mjs';
 import { verifyAcyclicModuleDag } from '../../scripts/check-module-dag.mjs';
 import {

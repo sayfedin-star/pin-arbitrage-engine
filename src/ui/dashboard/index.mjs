@@ -16,20 +16,7 @@ export function getDashboardHtml(folderId = '') {
 <html lang="en">
 <head>
 ${renderSharedDocumentHead({
-  title: 'Creators — Pin Arbitrage Engine',
-  tailwindScriptHtml: `  <script>
-    tailwind.config = {
-      darkMode: 'class',
-      theme: {
-        extend: {
-          fontFamily: {
-            sans: ['Geist', 'system-ui', '-apple-system', 'sans-serif'],
-            mono: ['JetBrains Mono', 'monospace']
-          }
-        }
-      }
-    };
-  </script>`
+  title: 'Creators — Pin Arbitrage Engine'
 })}
 </head>
 <body x-cloak class="bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 min-h-screen font-sans selection:bg-slate-900 selection:text-white dark:selection:bg-slate-100 dark:selection:text-slate-900 antialiased transition-colors duration-200" x-data="dashboardApp('${safeFolderId}')" x-init="initDashboard()">

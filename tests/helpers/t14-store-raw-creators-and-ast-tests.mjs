@@ -16,7 +16,7 @@ import {
   withMockedGlobalFetch
 } from './mock-harness.mjs';
 import { getOrSyncBoardDetail } from '../../src/modules/creators/boards-detail.mjs';
-import { matchesTargetBoard } from '../../scripts/lib/creator-board-matcher.mjs';
+import { matchesTargetBoard } from '../../src/domain/board-matcher.mjs';
 import { isBaseSearchBoardsUrl } from '../../src/core/pinterest/client-transport.mjs';
 import { pinterestFetch } from '../../src/core/pinterest/client.mjs';
 import { NewbornCookieRouter } from '../../src/modules/newborn/cookie-router.mjs';

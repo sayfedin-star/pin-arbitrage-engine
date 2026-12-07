@@ -173,19 +173,6 @@ export function getFoldersClientMatrixMembers() {
           return '#' + (item.tag_a || '') + ' + #' + (item.tag_b || '');
         },
 
-        isTagHighlightedInSelectedPattern(rawTag) {
-          const item = this.getSelectedMatrixItem();
-          if (!item || !rawTag) return false;
-          const lower = String(rawTag).trim().toLowerCase();
-          const lemma = this.normalizeClientTagLemma(rawTag);
-          const tab = item._type || this.visualHubTab;
-          const hit = (rawKey, disp) => (rawKey && (lower === String(rawKey).toLowerCase() || lemma === String(rawKey).toLowerCase())) || (disp && lemma === this.normalizeClientTagLemma(disp));
-          if (tab === 'pairs' || tab === 'all' || tab === 'pair') return hit(item.raw_tag_a, item.tag_a) || hit(item.raw_tag_b, item.tag_b);
-          if (tab === 'triplets' || tab === 'triplet') return (item.raw_tags || []).some((t) => hit(t, '')) || (item.tags || []).some((t) => hit('', t));
-          if (tab === 'anchors' || tab === 'anchor') return hit(item.raw_tag, item.tag);
-          return false;
-        },
-
         pinMatchesMatrixItem(pin, item, tabOverride = null) {
           if (!pin || !item) return false;
           this._ensureMatrixLookupCaches();
@@ -282,8 +269,6 @@ export function getFoldersClientMatrixMembers() {
           return count;
         },
 
-        getMatchingPinsForMatrixItem(item, tabOverride = null) { return this.getInspectorMatchingPins(item, tabOverride); },
-
         applyMatrixFilter(item, tabOverride = null) {
           if (!item) return;
           const tab = tabOverride || item._type || this.visualHubTab;
@@ -301,12 +286,6 @@ export function getFoldersClientMatrixMembers() {
           const label = this.getMatrixItemLabel({ ...item, _type: tabOverride || item._type || this.visualHubTab });
           const text = 'Pattern: ' + label + '\\nPins: ' + (item.joint_count || item.pin_count || item.count || 0) + '\\nVelocity: ' + this.formatVelocityPill(item.total_velocity ?? item.velocity_gain);
           if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.copyText === 'function') window.PAE.copyText(text, { toast: true, successMessage: 'Copied blueprint: ' + label });
-        },
-
-        copyVisualBlueprint(pair) { this.copyMatrixItemBlueprint(pair, 'pair'); },
-
-        copyAnnotation(tag) {
-          if (tag && typeof window !== 'undefined' && window.PAE && typeof window.PAE.copyText === 'function') window.PAE.copyText(String(tag), { toast: true, successMessage: 'Copied annotation "' + tag + '"' });
         },
 
         copyAnnotations() {
@@ -336,52 +315,7 @@ export function getFoldersClientMatrixMembers() {
           this._activeMatrixCacheKey = '';
           this._activeMatrixCacheItems = null;
           this._rebuildMatrixLookupCaches();
-          if (Array.isArray(this.crossoverData?.tag_pairs) || Array.isArray(this.crossoverData?.tag_triplets)) {
-            this.powerPairs = Array.isArray(this.crossoverData.tag_pairs) ? this.crossoverData.tag_pairs : [];
-            this.powerTriplets = Array.isArray(this.crossoverData.tag_triplets) ? this.crossoverData.tag_triplets : [];
-            return;
-          }
-          // Legacy mock payload fallback ONLY (enforces Apriori minSup = 2 for both pairs & triplets)
-          const pins = this.deduplicateCreativePins(this._getMatrixPinSource());
-          if (!pins || pins.length < 2) { this.powerPairs = []; this.powerTriplets = []; return; }
-          const N = pins.length, tagFreq = new Map(), pairMap = new Map(), tripMap = new Map();
-          const isRed = (a, b) => (' ' + a + ' ').includes(' ' + b + ' ') || (' ' + b + ' ').includes(' ' + a + ' ');
-          const toTitle = (s) => s.split(' ').filter(Boolean).map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
-          const acc = (map, key, vel, saves, kws) => {
-            let st = map.get(key);
-            if (!st) { st = { count: 0, vel: 0, saves: 0, kws: new Set() }; map.set(key, st); }
-            st.count++; st.vel += vel; st.saves += saves; kws.forEach((k) => st.kws.add(k));
-          };
-          for (const pin of pins) {
-            const lemmas = Array.from(this._pinCanonicalSets?.get(String(pin.pin_id || '')) || []).filter((l) => l.length >= 3).slice(0, 12).sort();
-            const rawVel = Number(pin.effective_velocity ?? pin.daily_save_velocity ?? 0);
-            const vel = Number.isFinite(rawVel) ? Math.max(0, rawVel) : 0;
-            const saves = Math.max(0, Number(pin.save_count || 0) || 0);
-            const kws = (pin.rankings || []).map((r) => r.keyword).filter(Boolean);
-            if (pin.newborn_seed_query) kws.push(pin.newborn_seed_query);
-            for (let i = 0; i < lemmas.length; i++) {
-              tagFreq.set(lemmas[i], (tagFreq.get(lemmas[i]) || 0) + 1);
-              for (let j = i + 1; j < lemmas.length; j++) {
-                if (isRed(lemmas[i], lemmas[j])) continue;
-                acc(pairMap, lemmas[i] + '|||' + lemmas[j], vel, saves, kws);
-                if (j < 8) {
-                  for (let k = j + 1; k < Math.min(lemmas.length, 8); k++) {
-                    if (!isRed(lemmas[i], lemmas[k]) && !isRed(lemmas[j], lemmas[k])) acc(tripMap, lemmas[i] + '|||' + lemmas[j] + '|||' + lemmas[k], vel, saves, kws);
-                  }
-                }
-              }
-            }
-          }
-          const byScore = (a, b) => b.total_velocity - a.total_velocity || b.joint_count - a.joint_count || b.lift - a.lift;
-          this.powerPairs = Array.from(pairMap.entries()).filter(([, st]) => st.count >= 2).map(([key, st]) => {
-            const [t1, t2] = key.split('|||');
-            const lift = Number((((st.count + 1) * (N + 4)) / (((tagFreq.get(t1) || 1) + 2) * ((tagFreq.get(t2) || 1) + 2))).toFixed(2));
-            return { tag_a: toTitle(t1), tag_b: toTitle(t2), raw_tag_a: t1, raw_tag_b: t2, joint_count: st.count, pin_count: st.count, keywords_count: st.kws.size, keywords: Array.from(st.kws), lift, total_velocity: Math.round(st.vel * 10) / 10, total_saves: st.saves };
-          }).sort(byScore).slice(0, 100);
-          this.powerTriplets = Array.from(tripMap.entries()).filter(([, st]) => st.count >= 2).map(([key, st]) => {
-            const rt = key.split('|||');
-            const lift = Number((((st.count + 1) * (N + 4) * (N + 4)) / (((tagFreq.get(rt[0]) || 1) + 2) * ((tagFreq.get(rt[1]) || 1) + 2) * ((tagFreq.get(rt[2]) || 1) + 2))).toFixed(2));
-            return { tags: rt.map(toTitle), raw_tags: rt, joint_count: st.count, pin_count: st.count, keywords_count: st.kws.size, keywords: Array.from(st.kws), lift, total_velocity: Math.round(st.vel * 10) / 10, total_saves: st.saves };
-          }).sort(byScore).slice(0, 60);
+          this.powerPairs = Array.isArray(this.crossoverData?.tag_pairs) ? this.crossoverData.tag_pairs : [];
+          this.powerTriplets = Array.isArray(this.crossoverData?.tag_triplets) ? this.crossoverData.tag_triplets : [];
         }`;
 }

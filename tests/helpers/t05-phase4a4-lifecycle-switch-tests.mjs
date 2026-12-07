@@ -10,7 +10,7 @@ import {
   slimSerpPinMetadata,
   getKeywordDisplacedPins
 } from '../../src/modules/keywords/displaced-and-tombstones.mjs';
-import { listKeywords, getKeywordPins } from '../../src/modules/keywords/serp-dossier-service.mjs';
+import { listKeywords } from '../../src/modules/keywords/serp-dossier-service.mjs';
 import { listFolderCreatorsWithDiscovery } from '../../src/modules/keywords/folders-creators.mjs';
 import { runKeywordFleetDispatch } from '../../scripts/lib/keyword-fleet-dispatch.mjs';
 import {
@@ -95,7 +95,7 @@ export async function runPhase4A4WorkspaceLifecycleTests() {
     if (/SELECT id, keyword, canonical_keyword, category\s+FROM tracked_keywords/i.test(q)) {
       return [{
         id: 501, keyword: 'ws1 paused soup', canonical_keyword: 'ws1-paused-soup', category: 'Food',
-        target_pin_count: 25, crawl_pages_limit: 1, inspection_mode: 'top_pins',
+        target_pin_count: 25, inspection_mode: 'top_pins',
         is_active: false, top_pin_title: 'WS1 Secret Top Pin', top_pin_image: 'https://secret.example/top.jpg',
         avg_daily_velocity: 88
       }];
@@ -116,7 +116,7 @@ export async function runPhase4A4WorkspaceLifecycleTests() {
   assert.ok(collisionSql.calls.some((c) => /INSERT INTO workspace_keywords/i.test(c.sql) && c.values.includes(2) && c.values.includes(501)));
   assert.ok(collisionSql.calls.some((c) => /INSERT INTO keyword_folder_items/i.test(c.sql) && c.values.includes(205) && c.values.includes(501) && c.values.includes(60)));
 
-  // 4. WS1 ungrouped visibility + XSS wire URL sanitization across listKeywords, getKeywordPins, getFolderCreators, status & delete
+  // 4. WS1 ungrouped visibility + XSS wire URL sanitization across listKeywords, getKeywordDisplacedPins, getFolderCreators, status & delete
   const xss = '&#106;avascript:alert(1)';
   const ws1ReadSql = createMockSql((q) => {
     if (/WITH paged_keywords/i.test(q)) {
@@ -139,13 +139,6 @@ export async function runPhase4A4WorkspaceLifecycleTests() {
   assert.equal(kwList[0].top_pin_title, 'Pie & Tart');
   assert.equal(kwList[0].top_pin_image, '');
   assert.ok(ws1ReadSql.calls.some((c) => /workspace_keywords/i.test(c.sql) && c.values.includes(1)));
-
-  const kwPins = await getKeywordPins(ws1ReadSql, 77, { workspaceId: 1 });
-  assert.equal(kwPins[0].destination_url, '');
-  assert.equal(kwPins[0].image_url, '');
-  assert.equal(kwPins[0].metadata?.pinner?.image_small_url, undefined, 'getKeywordPins must strip malicious metadata.pinner.image_small_url');
-  assert.equal(kwPins[0].metadata?.pinner?.full_name, 'Chef & Co');
-  assert.equal(kwPins[0].metadata?.leaked_raw, undefined, 'getKeywordPins must slim metadata allowlist');
 
   const slimXss = slimSerpPinMetadata({ pinner: { username: 'x', full_name: 'Chef &amp; Co', image_small_url: 'javascript:alert(1)' } });
   assert.equal(slimXss.pinner.image_small_url, undefined);

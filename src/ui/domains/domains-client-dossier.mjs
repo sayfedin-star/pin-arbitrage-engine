@@ -279,23 +279,6 @@ export function getDomainsClientDossierMembers() {
           return this.getPinAgeBadgeFromDays(diffDays, dateStr);
         },
 
-        filterToKeyword(kw) {
-          if (!kw) return;
-          this.dossierTab = 'hub';
-          this.dossierSelectedKeyword = kw;
-          this.dossierPinsPage = 1;
-          this.dossierArticlesPage = 1;
-        },
-
-        inspectKeywordInMatrix(kw) {
-          if (!kw) return;
-          this.dossierTab = 'hub';
-          this.dossierHubMode = 'keywords';
-          this.dossierSelectedKeyword = kw;
-          this.dossierPinsPage = 1;
-          this.dossierArticlesPage = 1;
-        },
-
         filterToArticle(urlOrSlug) {
           if (!urlOrSlug || String(urlOrSlug).trim() === '/') return;
           this.dossierTab = 'hub';
@@ -307,14 +290,5 @@ export function getDomainsClientDossierMembers() {
           if (String(urlOrSlug).startsWith('/')) {
             this.dossierExpandedArticles = { ...this.dossierExpandedArticles, [urlOrSlug]: true };
           }
-        },
-
-        filterToArticleKeywords(art) {
-          const kws = (art && (art.keywords || art.target_keywords)) || [];
-          if (!kws.length) return;
-          this.dossierTab = 'hub';
-          this.dossierHubMode = 'keywords';
-          this.dossierSelectedKeyword = '';
-          this.dossierSearch = kws[0];
         }`;
 }

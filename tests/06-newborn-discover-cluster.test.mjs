@@ -58,7 +58,7 @@ describe('06. Workspace Isolation, Promotions, Campaign Inbox & Route Contracts'
 });
 
 describe('06. Harvester UMP-First Ordering, Auto-Trigger, Ranked Guides, Cookie Router & Pidgets', () => {
-  it('enforces UMP-first ordering (ingestPinsBatch BEFORE workspace_newborn_pins BEFORE newborn_run_candidates), persists rankedGuides, triggers autoSeedQualifyingPinsForGraph, and computes outlier_ratio from Pidgets pinner', async () => {
+  it('enforces UMP-first ordering (ingestPinsBatch BEFORE workspace_newborn_pins BEFORE newborn_run_candidates), persists rankedGuides, keeps Related Pins manual-only, and computes outlier_ratio from Pidgets pinner', async () => {
     await runNewbornHarvesterUmpFirstTests();
   });
 
@@ -96,7 +96,7 @@ describe('06. Phase 4A.3 Closure (Newborn Folder 409 Before Token/Payload Checks
     await runNewbornPhase4A5WireSanitizerTests();
   });
 
-  it('Phase 4A.6: enforces canonical // protocol-relative allowlist, sanitizes Newborn clusters/crossover/launchpad/intraday_checkpoints, and returns 400 on folder-less WS2 promote', async () => {
+  it('Phase 4A.6: enforces canonical // protocol-relative allowlist, sanitizes Newborn clusters/launchpad/intraday_checkpoints, and returns 400 on folder-less WS2 promote', async () => {
     await runNewbornPhase4A6SanitizerAndPromoteTests();
   });
 });

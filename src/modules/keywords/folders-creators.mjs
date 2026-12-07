@@ -1,22 +1,19 @@
 /**
  * src/modules/keywords/folders-creators.mjs
  *
- * Extracted Campaign Folder Creator linking, discovery, bulk pulse tracking,
- * and post-SERP creator auto-discovery (`< 500 LOC`).
+ * Extracted Campaign Folder Creator linking, discovery,
+ * and post-SERP creator auto-discovery (`< 200 LOC`).
  * Zero dead-creator exemptions; reads campaign pins from SSOT tables.
  */
 
-import { normalizePinterestUsername, RESERVED_PINTEREST_PATHS, decodeHtmlEntities } from '../../domain/normalizers.mjs';
+import { normalizePinterestUsername, decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { runInTx } from '../../db/client.mjs';
-import { syncCompetitorProfile } from '../creators/competitors-crud.mjs';
 import { invalidateFolderCache } from '../../lib/cache-registry.mjs';
-import { safeWaitUntil } from '../../http/security-and-response.mjs';
 import {
-  DEFAULT_WORKSPACE_ID, assertFolderInWorkspace, parsePositiveWorkspaceId, resolveActivePinterestCookie
+  DEFAULT_WORKSPACE_ID, assertFolderInWorkspace, parsePositiveWorkspaceId
 } from '../workspaces/context.mjs';
 import { parseStrictPositiveInt, reapOrphanedCreatorsAfterUnlink } from '../workspaces/entity-lifecycle.mjs';
-import { workspaceOwnsCreatorSql } from '../workspaces/ownership-sql.mjs';
 import { isAliveFolderCreatorRow, makeHttpError } from './folders-crud-helpers.mjs';
 
 export {
@@ -93,18 +90,6 @@ export async function listFolderCreators(sql, folderId, { workspaceId = null } =
   }));
 }
 
-export function resolveFolderCreatorTrackingMode(raw, fallback = 'pulse_only') {
-  if (raw === undefined || raw === null) return fallback;
-  if (typeof raw !== 'string') {
-    throw makeHttpError('Invalid tracking_mode. Allowed values: pulse_only, metrics_only, full_sweep, full.', 400);
-  }
-  const clean = raw.trim().toLowerCase();
-  if (!clean) return fallback;
-  if (clean === 'pulse_only' || clean === 'metrics_only' || clean === 'full_sweep' || clean === 'full') return clean;
-  if (clean === 'metrics_full_catalog') return 'full_sweep';
-  throw makeHttpError(`Invalid tracking_mode '${clean}'. Allowed values: pulse_only, metrics_only, full_sweep, full.`, 400);
-}
-
 export async function toggleFolderCreatorTracking(sql, folderId, competitorIdOrUsername, { linkOnly = false, tracked = undefined, workspaceId = null } = {}) {
   const fid = parseStrictPositiveInt(folderId);
   if (!fid) throw makeHttpError('Invalid folder ID', 400);
@@ -167,113 +152,4 @@ export async function toggleFolderCreatorTracking(sql, folderId, competitorIdOrU
   }
   await linkCreatorToFolder(sql, fid, competitorId, { workspaceId: wid });
   return { success: true, is_tracked: true, auto_discovered: false, folder_id: fid, competitor_id: competitorId };
-}
-
-export async function bulkPulseTrackFolderCreators(sql, folderId, options = {}, { env = null, ctx = null, workspaceId = null } = {}) {
-  const fid = Number(folderId);
-  if (!fid) throw new Error('Invalid folder ID');
-  const effectiveWid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
-  const trackingMode = resolveFolderCreatorTrackingMode(options.tracking_mode, 'pulse_only');
-  const folder = await assertFolderInWorkspace(sql, fid, effectiveWid);
-  const resolvedCookieObj = await resolveActivePinterestCookie(sql, { workspaceId: effectiveWid, env });
-  const wsCookie = String(resolvedCookieObj?.rawCookie || '').trim();
-
-  const customLabel = (typeof options.custom_label === 'string' && options.custom_label.trim())
-    ? options.custom_label.trim()
-    : `SERP Auto • ${folder.name || 'Folder ' + fid}`;
-
-  let targetUsernames = [];
-  if (Array.isArray(options.usernames) && options.usernames.length > 0) {
-    targetUsernames = options.usernames.map((u) => normalizePinterestUsername(u)).filter((u) => u && !RESERVED_PINTEREST_PATHS.has(u));
-  } else {
-    const serpCreators = await sql`
-      WITH folder_handles AS (
-        SELECT DISTINCT LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) AS username
-        FROM keyword_folder_items kfi
-        JOIN keyword_serp_positions ksp ON ksp.workspace_id = ${effectiveWid} AND ksp.keyword_id = kfi.keyword_id
-        JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
-        WHERE kfi.folder_id = ${fid} AND kfi.workspace_id = ${effectiveWid} AND ksp.is_displaced IS FALSE
-          AND NOT EXISTS (
-            SELECT 1 FROM keyword_ignored_pins kip
-            WHERE kip.workspace_id = ${effectiveWid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
-          )
-          AND ump.creator_username IS NOT NULL AND BTRIM(ump.creator_username) <> ''
-          AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) NOT IN ('uploaded by user', 'uploaded by pinner', 'pinterest', 'anonymous')
-        UNION
-        SELECT DISTINCT LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) AS username
-        FROM campaign_tracked_pins ctp
-        JOIN universal_master_pins ump ON ump.pin_id = ctp.pin_id
-        WHERE ctp.folder_id = ${fid} AND ctp.workspace_id = ${effectiveWid} AND ctp.is_active = TRUE
-          AND ump.creator_username IS NOT NULL AND BTRIM(ump.creator_username) <> ''
-          AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) NOT IN ('uploaded by user', 'uploaded by pinner', 'pinterest', 'anonymous')
-      )
-      SELECT fh.username
-      FROM folder_handles fh
-      LEFT JOIN competitor_profiles cp
-        ON LOWER(TRIM(BOTH FROM REPLACE(COALESCE(cp.username, ''), '@', ''))) = fh.username
-       AND ${workspaceOwnsCreatorSql(sql, effectiveWid, 'cp')}
-      WHERE cp.id IS NULL
-         OR cp.last_synced_at IS NULL
-         OR (
-           (COALESCE(cp.monthly_reach, 0) > 0 OR COALESCE(cp.profile_views, 0) > 0)
-           AND NOT (COALESCE(cp.monthly_reach, 0) = 1 AND COALESCE(cp.profile_views, 0) = 1)
-         );
-    `;
-    targetUsernames = (serpCreators || []).map((r) => normalizePinterestUsername(r.username)).filter((u) => u && !RESERVED_PINTEREST_PATHS.has(u));
-  }
-
-  targetUsernames = [...new Set(targetUsernames)];
-  if (targetUsernames.length === 0) {
-    return { success: true, folder_id: fid, tracked_count: 0, custom_label: customLabel, tracking_mode: trackingMode, synced_count: 0, pruned_dead_count: 0, items: [] };
-  }
-
-  const linkedRows = await sql`
-    WITH target_handles AS (SELECT UNNEST(${targetUsernames}::text[]) AS username),
-    upserted_profiles AS (
-      INSERT INTO competitor_profiles (username, display_name, created_at, updated_at)
-      SELECT th.username, th.username, NOW(), NOW()
-      FROM target_handles th
-      ON CONFLICT (username) DO NOTHING
-      RETURNING id, username
-    ),
-    all_profiles AS (
-      SELECT id, username FROM upserted_profiles
-      UNION
-      SELECT cp.id, cp.username FROM competitor_profiles cp JOIN target_handles th ON LOWER(cp.username) = LOWER(th.username)
-    )
-    INSERT INTO folder_competitor_items (folder_id, workspace_id, competitor_id, tracking_mode, custom_label, source, added_at)
-    SELECT ${fid}, ${effectiveWid}, ap.id, 'metrics_only', ${customLabel}, 'serp_auto', NOW()
-    FROM all_profiles ap
-    ON CONFLICT (folder_id, competitor_id) DO UPDATE SET
-      custom_label = COALESCE(NULLIF(TRIM(folder_competitor_items.custom_label), ''), EXCLUDED.custom_label),
-      source = COALESCE(NULLIF(TRIM(folder_competitor_items.source), ''), 'serp_auto')
-    RETURNING folder_id, competitor_id;
-  `;
-
-  await sql`UPDATE keyword_folders SET updated_at = NOW() WHERE id = ${fid} AND workspace_id = ${effectiveWid};`;
-  invalidateFolderCache(fid, effectiveWid);
-
-  let syncedCount = 0;
-  let prunedDeadCount = 0;
-  if (options.sync_now === true) {
-    for (const username of targetUsernames.slice(0, 10)) {
-      try {
-        const syncRes = await syncCompetitorProfile(sql, username, wsCookie, { pulseOnly: true, workspaceId: effectiveWid });
-        if (syncRes?.pruned) prunedDeadCount++;
-        else syncedCount++;
-      } catch (err) {
-        console.warn(`[BulkPulseTrack] Initial sync failed for ${username}:`, err.message);
-      }
-    }
-    const backgroundTargets = targetUsernames.slice(10);
-    if (backgroundTargets.length > 0 && ctx && typeof ctx.waitUntil === 'function') {
-      safeWaitUntil(ctx, async () => {
-        for (const username of backgroundTargets) {
-          await syncCompetitorProfile(sql, username, wsCookie, { pulseOnly: true, workspaceId: effectiveWid }).catch(() => {});
-        }
-      }, 'bulk_pulse_track_sync');
-    }
-  }
-
-  return { success: true, folder_id: fid, tracked_count: Math.max(0, linkedRows.length - prunedDeadCount), custom_label: customLabel, tracking_mode: trackingMode, synced_count: syncedCount, pruned_dead_count: prunedDeadCount, items: linkedRows };
 }

@@ -178,21 +178,16 @@ jobs:
                 \`;
                 clusterDue = Number(rows[0]?.cnt || 0);
               }
-              let campaignQueued = 0;
-              try {
-                const cRows = await sql\`
-                  SELECT COUNT(*)::int AS cnt
-                  FROM campaign_pin_graph_seeds cpgs
-                  JOIN keyword_folders kf ON kf.id = cpgs.folder_id AND kf.workspace_id = cpgs.workspace_id
-                  WHERE cpgs.status = 'queued'
-                    AND \${activeCampaignFolderFilterSql(sql, 'kf')}
-                    AND (\${wsId}::int IS NULL OR cpgs.workspace_id = \${wsId}::int)
-                    AND (\${folderId}::int IS NULL OR cpgs.folder_id = \${folderId}::int)
-                \`;
-                campaignQueued = Number(cRows[0]?.cnt || 0);
-              } catch (e) {
-                if (String(e?.code || '') !== '42P01') throw e;
-              }
+              const cRows = await sql\`
+                SELECT COUNT(*)::int AS cnt
+                FROM campaign_pin_graph_seeds cpgs
+                JOIN keyword_folders kf ON kf.id = cpgs.folder_id AND kf.workspace_id = cpgs.workspace_id
+                WHERE cpgs.status = 'queued'
+                  AND \${activeCampaignFolderFilterSql(sql, 'kf')}
+                  AND (\${wsId}::int IS NULL OR cpgs.workspace_id = \${wsId}::int)
+                  AND (\${folderId}::int IS NULL OR cpgs.folder_id = \${folderId}::int)
+              \`;
+              const campaignQueued = Number(cRows[0]?.cnt || 0);
               console.log(clusterDue + campaignQueued);
             } finally {
               await sql.end({ timeout: 2 }).catch(() => {});

@@ -148,7 +148,7 @@ export async function runPhase4BBehavioralAndAlpineAudits() {
   assert.equal(kwRig.appInstance.isIntakeModalOpen, true);
   kwRig.appInstance.setIntakeCapsuleMode('raw_capsule');
   kwRig.appInstance.setIntakeSerpTopN(30);
-  kwRig.appInstance.setIntakeTrackingMode('newborn_and_serp');
+  kwRig.appInstance.toggleIntakeSerpTracking(true);
   await kwRig.appInstance.submitKeywordIntake();
 
   const intakeReq = kwRequests.find((r) => r.url.includes('/api/keywords/intake') && r.method === 'POST');

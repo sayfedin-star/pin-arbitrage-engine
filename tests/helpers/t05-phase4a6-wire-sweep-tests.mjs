@@ -12,7 +12,6 @@ import {
 } from '../../src/modules/keywords/displaced-and-tombstones.mjs';
 import {
   listKeywords,
-  getKeywordPins,
   getKeywordSERPComparison,
   fetchVisualSearchLens
 } from '../../src/modules/keywords/serp-dossier-service.mjs';
@@ -58,13 +57,6 @@ export async function runPhase4A6WireUrlSweepTests() {
     }
     return [];
   });
-  const pinsOut = await getKeywordPins(serpXssSql, 77, { workspaceId: 1 });
-  assert.equal(pinsOut[0].image_url, 'https://i.pinimg.com/736x/good.jpg');
-  assert.equal(pinsOut[0].destination_url, '');
-  assert.equal(pinsOut[0].visual_annotations[0].url, undefined);
-  assert.equal(pinsOut[0].visual_annotations[0].link, '/ideas/ok/1/');
-  assert.equal(pinsOut[0].metadata.pinner.image_small_url, undefined);
-
   const dispOut = await getKeywordDisplacedPins(serpXssSql, 77, { workspaceId: 1 });
   assert.equal(dispOut.pins[0].image_url, 'https://i.pinimg.com/736x/good.jpg');
   assert.equal(dispOut.pins[0].annotations[0].url, undefined);

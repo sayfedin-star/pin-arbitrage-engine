@@ -149,7 +149,7 @@ export async function handleDispatchRelatedWorkflow(request) {
   const pinIdsInputStr = Array.isArray(rawPinInput)
     ? rawPinInput.map((p) => toSafePrimitiveString(p).trim()).filter(Boolean).join(',')
     : toSafePrimitiveString(rawPinInput).trim();
-  const rawQuickPagesVal = body.max_pages ?? body.max_pages_per_seed;
+  const rawQuickPagesVal = body.max_pages;
   const rawQuickPages = (typeof rawQuickPagesVal === 'number' || typeof rawQuickPagesVal === 'string') ? Number(rawQuickPagesVal) : NaN;
   const maxPages = String(Number.isFinite(rawQuickPages) && rawQuickPages > 0 ? Math.min(Math.floor(rawQuickPages), 20) : 2);
   const dRes = await dispatchGitHubWorkflow(env, {

@@ -369,8 +369,8 @@ export async function runNewbornHarvesterUmpFirstTests() {
       routerOptions: {
         fetchImpl: mockFetch,
         dispatcher: null,
-        discoveryBreaker: new PinterestCircuitBreaker({ failureThreshold: 5, resetTimeoutMs: 60_000 }),
-        pidgetsBreaker: new PinterestCircuitBreaker({ failureThreshold: 5, resetTimeoutMs: 60_000 })
+        discoveryBreaker: new PinterestCircuitBreaker({ failureThreshold: 5, baseCooldownMs: 60_000 }),
+        pidgetsBreaker: new PinterestCircuitBreaker({ failureThreshold: 5, baseCooldownMs: 60_000 })
       },
       settingsOverrides: {
         qualification: { resolve_root_pin: true, max_age_days: 30, min_repin_count: 25, min_save_count: 0 },

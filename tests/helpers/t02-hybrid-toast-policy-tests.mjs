@@ -21,8 +21,7 @@ import {
   normalizeWordLemma,
   sanitizeVisualAnnotations,
   buildRichPinMetadataPayload,
-  shouldSkipFreshPinEnrichment,
-  mineAnnotationNGrams
+  shouldSkipFreshPinEnrichment
 } from '../../src/domain/pin-intelligence.mjs';
 import {
   PINTEREST_INTERNAL_DOMAIN_SQL_REGEX,
@@ -68,7 +67,7 @@ export async function runFetchPinHybridPrimaryTests() {
     ]);
     await withMockedGlobalFetch(mockPrimary, async () => {
       const res = await fetchPinHybrid('100000000001', {
-        circuitBreaker: new PinterestCircuitBreaker({ failureThreshold: 5, resetTimeoutMs: 60_000 })
+        circuitBreaker: new PinterestCircuitBreaker({ failureThreshold: 5, baseCooldownMs: 60_000 })
       });
       assert.equal(res.ok, true);
       const pin = res.data || res.pin;
@@ -104,7 +103,7 @@ export async function runFetchPinHybridPrimaryTests() {
     ]);
     await withMockedGlobalFetch(mockFallback, async () => {
       const res = await fetchPinHybrid('100000000002', {
-        circuitBreaker: new PinterestCircuitBreaker({ failureThreshold: 5, resetTimeoutMs: 60_000 })
+        circuitBreaker: new PinterestCircuitBreaker({ failureThreshold: 5, baseCooldownMs: 60_000 })
       });
       assert.equal(res.ok, true);
       const pin = res.data || res.pin;
@@ -121,7 +120,7 @@ export async function runFetchPinHybridPrimaryTests() {
     ]);
     await withMockedGlobalFetch(mock429, async () => {
       const res = await fetchPinHybrid('100000000003', {
-        circuitBreaker: new PinterestCircuitBreaker({ failureThreshold: 5, resetTimeoutMs: 60_000 })
+        circuitBreaker: new PinterestCircuitBreaker({ failureThreshold: 5, baseCooldownMs: 60_000 })
       });
       assert.equal(res.ok, false);
       assert.equal(res.status, 429);
@@ -161,15 +160,6 @@ export function runReactionsToastAndLemmatizationTests() {
   assert.equal('story_pin_data' in meta, false, 'TOAST bloat story_pin_data must be pruned');
   assert.equal('videos' in meta, false, 'TOAST bloat videos must be pruned');
   assert.equal(buildRichPinMetadataPayload({ pin_id: '123456789012', reaction_counts: null }).reaction_count, 0);
-
-  const ngrams = mineAnnotationNGrams([
-    { pin_id: '1', save_count: NaN, daily_save_velocity: NaN, visual_annotations: ['chocolate cake', 'fudge brownie'] },
-    { pin_id: '2', save_count: 500, daily_save_velocity: 10, visual_annotations: ['chocolate cake', 'fudge brownie'] },
-    { pin_id: '3', save_count: 100, daily_save_velocity: 2, visual_annotations: ['chocolate cake', 'vanilla frosting'] }
-  ], { minPairPins: 2, minTripletPins: 2 });
-  assert.ok(ngrams.tagPairs.length >= 1);
-  assert.ok(Number.isFinite(ngrams.tagPairs[0].total_saves));
-  assert.ok(Number.isFinite(ngrams.tagPairs[0].avg_velocity));
 
   const nowMs = Date.parse('2026-11-20T12:00:00Z');
   const freshPin = {

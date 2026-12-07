@@ -3,7 +3,7 @@
  *
  * Layer 0 — Canonical Pinterest Board URL, Section-Slug & Target-Board Token Matcher.
  * Shared SSOT between runtime routes (`POST /api/creators/dispatch-crawl`) and
- * crawler scripts (`scripts/lib/creator-board-matcher.mjs`).
+ * crawler scripts (`scripts/lib/creator-fleet-helpers.mjs`, `creator-velocity-swarm.mjs`).
  * - Resolves multi-segment board-section paths (`/chef/dinner-recipes/sub/`) to
  *   `segments[1]` (`'dinner-recipes'`) as the canonical board slug.
  * - Flags schemeless non-Pinterest hosts (`evil.example.com/chef/dinner-recipes/`)

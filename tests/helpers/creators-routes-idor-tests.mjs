@@ -13,7 +13,6 @@ import {
   quickPulseCreator,
   runFullSweepCreator
 } from '../../src/modules/creators/creator-analytics.mjs';
-import { bulkPulseTrackFolderCreators } from '../../src/modules/keywords/folders-crud.mjs';
 import {
   normalizeWatchlistEntityKey,
   listWatchlist,
@@ -193,7 +192,7 @@ export async function runRoutesIdorAndRetirementsTests({ rulesShimRetired = fals
     }
 
     // W1 Multi-Strike + full_sweep safety: Strike 1 records strike without destroying sole-owner creator;
-    // Strike 2 on a distinct UTC day unlinks & reaps across quickPulseCreator, runFullSweepCreator & bulkPulseTrackFolderCreators
+    // Strike 2 on a distinct UTC day unlinks & reaps across quickPulseCreator & runFullSweepCreator
     const makeDeadSql = ({ withPriorStrike = false, fullSweep = false } = {}) => createMockSql((q) => {
       if (/BOOL_OR\(wid\s*=|WITH creator_workspaces AS/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
       if (/FROM competitor_profiles cp[\s\S]*NOT EXISTS/i.test(q)) return [{ id: 88 }];
@@ -225,7 +224,7 @@ export async function runRoutesIdorAndRetirementsTests({ rulesShimRetired = fals
     assert.equal(strike1Sql.calls.some((c) => /DELETE FROM competitor_profiles/i.test(c.sql)), false);
     assert.ok(strike1Sql.calls.some((c) => /UPDATE competitor_profiles/i.test(c.sql) && c.sql.includes('dead_strike_dates')));
 
-    // Strike 2 (distinct UTC day) unlinks & reaps across quickPulseCreator, runFullSweepCreator & bulkPulseTrackFolderCreators
+    // Strike 2 (distinct UTC day) unlinks & reaps across quickPulseCreator & runFullSweepCreator
     const qpSql = makeDeadSql({ withPriorStrike: true });
     const qpRes = await quickPulseCreator(qpSql, 88, '', { disableGlobalCookieFallback: true, workspaceId: 2 });
     assert.equal(qpRes.pruned, true);
@@ -236,10 +235,6 @@ export async function runRoutesIdorAndRetirementsTests({ rulesShimRetired = fals
     const fsRes = await runFullSweepCreator(fsSql, 88, { workspaceId: 2 });
     assert.equal(fsRes.pruned, true);
     assert.equal(fsRes.deleted, true);
-
-    const bulkSql = makeDeadSql({ withPriorStrike: true });
-    const bulkRes = await bulkPulseTrackFolderCreators(bulkSql, 5, { usernames: ['dead_shared'], sync_now: true }, { workspaceId: 2 });
-    assert.equal(bulkRes.pruned_dead_count, 1);
   } finally {
     globalThis.fetch = origFetch;
   }

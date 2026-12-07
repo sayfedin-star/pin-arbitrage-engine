@@ -293,7 +293,7 @@ export async function runWorkspaceTxAndCacheInvalidationTests() {
           method: 'PATCH',
           url: '/api/watchlist/55',
           headers: { 'x-api-key': TEST_API_KEY, 'content-type': 'application/json' },
-          payload: { creator_tracking_mode: 'metrics_full_catalog', is_paused: false }
+          payload: { creator_tracking_mode: 'full_sweep', is_paused: false }
         });
         assert.equal(rPatch.statusCode, 200);
         assert.equal(rPatch.json().fleet_dispatched, true);

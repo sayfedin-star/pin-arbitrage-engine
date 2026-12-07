@@ -22,7 +22,6 @@ export async function runSerpIgnoredTombstoneGuardTests() {
         id: kid,
         keyword: 'autumn soup recipes',
         target_pin_count: 10,
-        crawl_pages_limit: 1,
         is_active: true,
         metadata: {},
         top_pin_id: null,

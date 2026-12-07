@@ -5,9 +5,8 @@
  * 1. queryActiveSerp: Active Dual-SERP & Folder Mapping (Zero-Cartesian CTE, workspace-anchored velocity)
  * 1B. queryCampaignTrackedPins: Promoted Newborn / Related / Search campaign tracked pins
  * 2. queryVaultAndVacuum: Displaced Vault Surge & 24h SERP Vacuum
- * 3. queryGuidedCapsules: Global Guided Search Capsules (`keyword_expansions` SSOT)
- * 4-6. Re-exported from `./pulse-queries-creators.mjs` (`queryViralCreatorPins`, `queryBreakoutCreators`, `queryWinnersAndDomains`)
- * 7. Re-exported from `./pulse-queries-kpis.mjs` (`queryKPIs`)
+ * 3-5. Re-exported from `./pulse-queries-creators.mjs` (`queryViralCreatorPins`, `queryBreakoutCreators`, `queryWinnersAndDomains`)
+ * 6. Re-exported from `./pulse-queries-kpis.mjs` (`queryKPIs`)
  *
  * // [INVARIANT: CENTRAL-HUB-SKELETAL-COMPACTION]
  * // [INVARIANT: ZERO-HUB-SNAPSHOTS]
@@ -344,46 +343,4 @@ export async function queryVaultAndVacuum(sql, folderIdNum, _env, wid = 1) {
       : v
   ));
   return { vacuumRows: cleanVacuumRows, vaultPins: vaultPinsRaw.map(sanitizePulseQueryPinRow) };
-}
-
-/**
- * Query 3: Global Guided Search Capsules Query (`keyword_expansions` SSOT)
- */
-export async function queryGuidedCapsules(sql, folderIdNum, wid = 1) {
-  const safeWid = Number(wid) > 0 ? Number(wid) : 1;
-  const rows = await sql`
-    SELECT
-      ke.id,
-      ke.seed_keyword_id AS keyword_id,
-      ke.expanded_term AS term,
-      COALESCE(NULLIF(ke.display_label, ''), ke.expanded_term) AS display_label,
-      COALESCE(ke.expansion_score, 0) AS score,
-      COALESCE(NULLIF(ke.dominant_color, ''), '#3b82f6') AS dominant_color,
-      COALESCE(NULLIF(ke.metadata->>'display_order', '')::int, 10) AS display_order,
-      COALESCE(tk.keyword, ke.seed_term) AS keyword_text,
-      COALESCE(tk.category, 'General') AS keyword_category
-    FROM keyword_expansions ke
-    LEFT JOIN tracked_keywords tk ON tk.id = ke.seed_keyword_id
-    WHERE ke.workspace_id = ${safeWid}
-      AND ke.source_type IN ('serp_capsule', 'pin_graph_capsule')
-      AND (
-        ${folderIdNum}::int IS NULL
-        OR ke.folder_id = ${folderIdNum}::int
-        OR (ke.seed_keyword_id IS NOT NULL AND EXISTS (
-          SELECT 1 FROM keyword_folder_items fi
-          JOIN keyword_folders kf_scope ON kf_scope.id = fi.folder_id
-          WHERE fi.keyword_id = ke.seed_keyword_id
-            AND fi.folder_id = ${folderIdNum}::int
-            AND kf_scope.workspace_id = ${safeWid}
-        ))
-      )
-    ORDER BY ke.expansion_score DESC, COALESCE(NULLIF(ke.metadata->>'display_order', '')::int, 10) ASC
-    LIMIT 1000;
-  `;
-  return (Array.isArray(rows) ? rows : []).map((r) => markWireDecoded({
-    ...r,
-    term: r.term != null ? decodeHtmlEntities(r.term) : '',
-    display_label: r.display_label != null ? decodeHtmlEntities(r.display_label) : '',
-    keyword_text: r.keyword_text != null ? decodeHtmlEntities(r.keyword_text) : ''
-  }));
 }

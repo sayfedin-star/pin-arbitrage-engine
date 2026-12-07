@@ -166,7 +166,7 @@ describe('20. Phase C — Creator Studio API, Isolation & Latest-Pins Previews',
     assert.ok(trackedCalls.length >= 2 && trackedCalls.every((c) => c.sql.includes('source_folder_id =') && c.values.includes(12)), 'tracked-pins must filter by source_folder_id');
   });
 
-  it('separates www vs pidgets CBs on latest-pins, adds board latest-pins with full_sweep + workspace-safe in_workspace_db, and mounts exact 180 total (with /pulse SSR parity) / 148 /api/* routes', async () => {
+  it('separates www vs pidgets CBs on latest-pins, adds board latest-pins with full_sweep + workspace-safe in_workspace_db, and mounts exact 172 total (Stage B clean slate) / 142 /api/* routes', async () => {
     const sql = createMockSql((q, vals) => {
       if (/FROM workspaces w/i.test(q)) return WORKSPACES_FIXTURE;
       if (/creator_workspaces/i.test(q)) {
@@ -194,12 +194,12 @@ describe('20. Phase C — Creator Studio API, Isolation & Latest-Pins Previews',
     resetPinterestCircuitBreaker();
     try {
       await app.ready();
-      // Route count check: Phase E1 (179 total / 148 /api/*) + Stage 3 `/pulse` SSR parity = 180 total / 148 /api/*
+      // Route count check: 180 pre-Stage-B minus 8 Stage B retired routes (6 /api/* + 2 SSR redirects) = 172 total / 142 /api/*
       const apiRoutes = [...mountedRoutes].filter((k) => k.includes(' /api/'));
       assert.ok(mountedRoutes.has('GET /api/creators/:username/boards/:boardId/latest-pins'), 'New board latest-pins route must be mounted');
       assert.ok(mountedRoutes.has('GET /pulse'), 'Stage 3 /pulse SSR parity route must be mounted');
-      assert.equal(mountedRoutes.size, 180, `Expected exact 180 mounted non-HEAD routes (Stage 3 /pulse SSR parity), got ${mountedRoutes.size}`);
-      assert.equal(apiRoutes.length, 148, `Expected exact 148 mounted /api/* routes after Phase E1, got ${apiRoutes.length}`);
+      assert.equal(mountedRoutes.size, 172, `Expected exact 172 mounted non-HEAD routes (Stage B clean slate), got ${mountedRoutes.size}`);
+      assert.equal(apiRoutes.length, 142, `Expected exact 142 mounted /api/* routes after Stage B, got ${apiRoutes.length}`);
 
       // A. Board latest-pins happy path (200 + workspace-safe in_workspace_db), 403 FULL_SWEEP_REQUIRED, and 404 foreign board
       await withMockedGlobalFetch(async () => new Response(JSON.stringify({
@@ -341,17 +341,12 @@ describe('20. Phase C — Hot-Endpoint SQL Collapses & Fastify v5 Schemas', () =
     assert.equal(/COUNT\(DISTINCT dp\.pin_id\)/i.test(rSql), false, 'Redundant COUNT(DISTINCT dp.pin_id) over deduped_pins must be replaced by COUNT(*)');
   });
 
-  it('optimizes /api/pulse/24h (shared CTE, rollup refreshed_at, 0 redundant EXISTS, single-CTE vault/vacuum, PULSE_24H_200_SCHEMA), /api/folders/:id, and listNewbornCandidates', async () => {
+  it('optimizes /api/pulse/24h (shared CTE, single winners query, single-CTE vault/vacuum, PULSE_24H_200_SCHEMA), /api/folders/:id, and listNewbornCandidates', async () => {
     const winnersSql = createMockSql(() => []);
-    await queryWinnersAndDomains(winnersSql, 2, null);
-    const unscopedDomCall = winnersSql.calls.find((c) => /FROM domain_intelligence_rollup dir/i.test(c.sql));
-    assert.ok(unscopedDomCall, 'queryWinnersAndDomains must query domain_intelligence_rollup');
-    assert.equal(/EXISTS\s*\(/i.test(unscopedDomCall.sql), false, 'Unscoped queryWinnersAndDomains (safeFid === null) must drop all 5 redundant EXISTS subqueries');
-
-    const scopedSql = createMockSql(() => []);
-    await queryWinnersAndDomains(scopedSql, 2, 15);
-    const scopedDomCall = scopedSql.calls.find((c) => /FROM domain_intelligence_rollup dir/i.test(c.sql));
-    assert.ok(/EXISTS\s*\(/i.test(scopedDomCall.sql), 'Folder-scoped queryWinnersAndDomains must retain folder EXISTS filter');
+    const winnersOut = await queryWinnersAndDomains(winnersSql, 2, null);
+    assert.equal(winnersSql.calls.length, 1, 'queryWinnersAndDomains must execute only the scoped winners query (0 redundant domainRollups queries)');
+    assert.equal(winnersSql.calls.some((c) => /FROM domain_intelligence_rollup/i.test(c.sql)), false);
+    assert.deepEqual(winnersOut.paWinners, []);
 
     const vvSql = createMockSql(() => [{ vacuum_rows: [{ keyword_id: 5, keyword_text: 'Bread', displaced_24h_count: 2 }], vault_pins: [{ pin_id: '100000000000009', title: 'Sourdough' }] }]);
     const vv = await queryVaultAndVacuum(vvSql, null, 2);
@@ -359,11 +354,11 @@ describe('20. Phase C — Hot-Endpoint SQL Collapses & Fastify v5 Schemas', () =
     assert.equal(vv.vaultPins.length, 1);
     assert.equal(vv.vacuumRows.length, 1);
 
-    // /api/pulse/24h endpoint wired with rollup refreshed_at + PULSE_24H_200_SCHEMA
+    // /api/pulse/24h endpoint wired with PULSE_24H_200_SCHEMA and dead V4 fields removed
     const pulseSql = createMockSql((q) => {
       if (/FROM workspaces w/i.test(q)) return WORKSPACES_FIXTURE;
       if (/base_serp_and_tracked AS MATERIALIZED/i.test(q)) {
-        return [{ active_pins: 12, tracked_keywords: 4, top10_pins: 6, rising_pins: 5, vault_displaced: 1, total_domains: 3, active_creators: 2, avg_velocity: 11.4, rollup_refreshed_at: '2026-12-07T01:00:00.000Z' }];
+        return [{ total_active_serp_pins: 12, active_pins_24h: 12, pins_gaining_in_window: 5, active_domains_24h: 3, active_creators_24h: 2, avg_velocity_24h: 11.4, max_velocity_24h: 25, total_delta_saves_24h: 57, rollup_refreshed_at: '2026-12-07T01:00:00.000Z' }];
       }
       return [];
     });
@@ -371,7 +366,12 @@ describe('20. Phase C — Hot-Endpoint SQL Collapses & Fastify v5 Schemas', () =
     try {
       const pRes = await pulseApp.inject({ method: 'GET', url: '/api/pulse/24h?bypass_cache=1', headers: WS_HEADERS(2) });
       assert.equal(pRes.statusCode, 200);
-      assert.equal(pRes.json().kpis.matview_refreshed_at, '2026-12-07T01:00:00.000Z');
+      const pBody = pRes.json();
+      assert.equal(pBody.kpis.total_active_serp_pins, 12);
+      assert.equal(pBody.kpis.active_domains_24h, 3);
+      assert.equal(pBody.kpis.matview_refreshed_at, undefined);
+      assert.equal(pBody.kpis.from_matview, undefined);
+      assert.equal(pBody.pinarchive_winners, undefined);
       assert.ok(pulseSql.calls.some((c) => /base_serp_and_tracked AS MATERIALIZED/i.test(c.sql)));
     } finally {
       await pulseApp.close();

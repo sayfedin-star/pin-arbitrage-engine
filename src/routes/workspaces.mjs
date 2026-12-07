@@ -1,7 +1,7 @@
 /**
  * src/routes/workspaces.mjs
  *
- * V4 Workspaces, Central Workspace Settings & Zone-A Cookie Vault Native Fastify Route Plugin
+ * V6 Workspaces, Central Workspace Settings & Zone-A Cookie Vault Native Fastify Route Plugin
  * (`/api/workspaces`, `/api/workspaces/*`, including live `POST /api/workspaces/cookie/test`).
  */
 
@@ -292,7 +292,7 @@ export async function workspacesRoutesPlugin(app) {
     reply.header('Cache-Control', 'private, no-store, no-cache, must-revalidate');
     try {
       const body = await request.json().catch(() => ({}));
-      const rawCookieVal = body?.cookie ?? body?.raw_cookie ?? body?.pinterest_cookie;
+      const rawCookieVal = body?.cookie;
       if (rawCookieVal !== undefined && rawCookieVal !== null && typeof rawCookieVal !== 'string') return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'cookie must be a string.' }, 400);
       const rawCookie = String(rawCookieVal ?? '').trim();
       const wsStatus = await saveWorkspaceCookie(sql, workspaceId, rawCookie, { env });

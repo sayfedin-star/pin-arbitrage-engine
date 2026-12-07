@@ -24,7 +24,7 @@ export {
 } from './pin-formatter.mjs';
 
 export {
-  extractPinData
+  extractPinFromHtml
 } from './pin-html-extractor.mjs';
 
 export {

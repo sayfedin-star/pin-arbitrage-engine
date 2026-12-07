@@ -67,7 +67,7 @@ export function evaluateCanonicalHydrationRules(curSaves, prevSaves, curRepins =
   if (curSavesNum === null) return false;
 
   const prevSavesNum = parseNullableFiniteNumber(prevSaves);
-  const explicitPrevHydrated = opts.prevIsHydrated ?? opts.baselineIsHydrated ?? opts.wasDeepHydrated;
+  const explicitPrevHydrated = opts.prevIsHydrated ?? opts.baselineIsHydrated;
 
   // State 1 — Unhydrated Baseline (prev.save_count === null/undefined/'' OR prev.is_hydrated === false -> curSaves >= 0)
   if (prevSavesNum === null || explicitPrevHydrated === false) {
@@ -163,7 +163,7 @@ export function detectHydrationJump(params, maybePrevSaves = undefined, maybeCur
       const baseDate = extraOpts.baselineDate ?? prev.snapshot_date ?? prev.recorded_date ?? null;
       const computedElapsed = extraOpts.elapsedDays !== undefined ? extraOpts.elapsedDays : computeUtcElapsedDays(curDate, baseDate);
       opts = {
-        prevIsHydrated: extraOpts.prevIsHydrated ?? extraOpts.baselineIsHydrated ?? extraOpts.wasDeepHydrated ?? prev.is_hydrated ?? prev.isHydrated ?? prev.wasDeepHydrated,
+        prevIsHydrated: extraOpts.prevIsHydrated ?? extraOpts.baselineIsHydrated ?? prev.is_hydrated ?? prev.isHydrated,
         elapsedDays: computedElapsed !== null ? computedElapsed : undefined,
         pinAgeDays: extraOpts.pinAgeDays ?? extraOpts.pin_age_days ?? curr.pin_age_days ?? curr.pinAgeDays ?? prev.pin_age_days ?? prev.pinAgeDays,
         pinCreatedAt: extraOpts.pinCreatedAt ?? extraOpts.created_at_pinterest ?? curr.created_at_pinterest ?? curr.created_at ?? prev.created_at_pinterest ?? prev.created_at,
@@ -188,8 +188,8 @@ export function detectHydrationJump(params, maybePrevSaves = undefined, maybeCur
       const baseDate = params.baselineDate ?? prev?.snapshot_date ?? prev?.recorded_date ?? null;
       const computedElapsed = params.elapsedDays !== undefined ? params.elapsedDays : computeUtcElapsedDays(curDate, baseDate);
       opts = {
-        prevIsHydrated: params.prevIsHydrated ?? params.baselineIsHydrated ?? params.wasDeepHydrated
-          ?? (prev && typeof prev === 'object' ? (prev.is_hydrated ?? prev.isHydrated ?? prev.wasDeepHydrated) : undefined),
+        prevIsHydrated: params.prevIsHydrated ?? params.baselineIsHydrated
+          ?? (prev && typeof prev === 'object' ? (prev.is_hydrated ?? prev.isHydrated) : undefined),
         elapsedDays: computedElapsed !== null ? computedElapsed : undefined,
         pinAgeDays: params.pinAgeDays ?? params.pin_age_days ?? curr?.pin_age_days ?? curr?.pinAgeDays ?? prev?.pin_age_days ?? prev?.pinAgeDays,
         pinCreatedAt: params.pinCreatedAt ?? params.created_at_pinterest ?? curr?.created_at_pinterest ?? curr?.created_at ?? prev?.created_at_pinterest ?? prev?.created_at,
@@ -204,7 +204,7 @@ export function detectHydrationJump(params, maybePrevSaves = undefined, maybeCur
         ? params.elapsedDays
         : computeUtcElapsedDays(params.currentDate, params.baselineDate);
       opts = {
-        prevIsHydrated: params.prevIsHydrated ?? params.baselineIsHydrated ?? params.wasDeepHydrated ?? params.prev_is_hydrated ?? params.baseline_is_hydrated,
+        prevIsHydrated: params.prevIsHydrated ?? params.baselineIsHydrated ?? params.prev_is_hydrated ?? params.baseline_is_hydrated,
         elapsedDays: computedElapsed !== null ? computedElapsed : undefined,
         pinAgeDays: params.pinAgeDays ?? params.pin_age_days ?? params.ageDays ?? params.age_days,
         pinCreatedAt: params.pinCreatedAt ?? params.created_at_pinterest ?? params.createdAt ?? params.created_at,
@@ -246,8 +246,8 @@ export function isRepinHydrationJump(prev, curr, options = {}) {
       ? parseNullableFiniteNumber(prev)
       : parseNullableFiniteNumber(prev.repin_count ?? prev.repins ?? prev.baselineRepins ?? prev.prev_repins));
 
-  const explicitPrevHydrated = opts.prevIsHydrated ?? opts.baselineIsHydrated ?? opts.wasDeepHydrated
-    ?? (prev && typeof prev === 'object' ? (prev.is_hydrated ?? prev.isHydrated ?? prev.wasDeepHydrated) : undefined);
+  const explicitPrevHydrated = opts.prevIsHydrated ?? opts.baselineIsHydrated
+    ?? (prev && typeof prev === 'object' ? (prev.is_hydrated ?? prev.isHydrated) : undefined);
 
   const pSavesObj = isObjPair
     ? parseNullableFiniteNumber(prev.save_count ?? prev.saves ?? prev.baselineSaves ?? prev.prev_saves)

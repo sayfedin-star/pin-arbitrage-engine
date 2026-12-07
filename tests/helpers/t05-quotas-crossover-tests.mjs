@@ -7,7 +7,6 @@
 import assert from 'node:assert/strict';
 import {
   clampSerpQuota,
-  computePagesForQuota,
   resolveEffectiveSerpQuota
 } from '../../src/modules/keywords/settings.mjs';
 import {
@@ -40,7 +39,7 @@ import {
 } from '../../src/modules/keywords/trends-service.mjs';
 import { fetchKeywordTypeahead } from '../../src/modules/keywords/typeahead.mjs';
 import {
-  getOrFetchVisualSearchMatches,
+  setCachedVisualSearchMatches,
   getCachedVisualSearchMatches
 } from '../../src/modules/keywords/visual-lens-cache.mjs';
 import {
@@ -53,7 +52,6 @@ import { createMockSql } from './mock-harness.mjs';
 export function runKeywordQuotasAndAnalyticsTests() {
   assert.equal(clampSerpQuota(5000), 2000);
   assert.equal(clampSerpQuota(3), 5);
-  assert.equal(computePagesForQuota(125), 5);
   assert.equal(resolveEffectiveSerpQuota({ keywordTargetPins: 100, appSettings: { serp_pin_quota: 50 } }), 100);
 
   assert.equal(calculateMedian([10, 40, 20]), 20);
@@ -119,17 +117,17 @@ export async function runTypeaheadAndVisualLensCacheTests() {
     }
     return [];
   });
-  await assert.rejects(
-    () => getOrFetchVisualSearchMatches(visualSql, '888000111222', () => { throw new Error('sync_boom'); }),
-    /sync_boom/
+  const wroteVisual = await setCachedVisualSearchMatches(
+    visualSql,
+    '888000111222',
+    [{ pin_id: '111' }],
+    7,
+    { workspaceId: 1 },
+    { pin_id: '888000111222', title: 'Seed Title' }
   );
-  const okVisual = await getOrFetchVisualSearchMatches(visualSql, '888000111222', async () => ({
-    success: true,
-    matches: [{ pin_id: '111' }],
-    seed_pin: { pin_id: '888000111222', title: 'Seed Title' }
-  }));
-  assert.equal(okVisual.matches.length, 1);
-  const cachedVisual = await getCachedVisualSearchMatches(visualSql, '888000111222');
+  assert.equal(wroteVisual, true);
+  const cachedVisual = await getCachedVisualSearchMatches(visualSql, '888000111222', { workspaceId: 1 });
+  assert.equal(cachedVisual.matches.length, 1);
   assert.equal(cachedVisual.seed_pin?.title, 'Seed Title');
 }
 

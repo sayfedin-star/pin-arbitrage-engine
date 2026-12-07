@@ -228,23 +228,6 @@ export function getPinDetailsClientActionsMembers() {
           return Array.isArray(this.annotationsIntelData?.annotations) ? this.annotationsIntelData.annotations : [];
         },
 
-        formatAnnotationDate(rawDate, fallbackLabel) {
-          if (fallbackLabel && typeof fallbackLabel === 'string') return fallbackLabel;
-          if (!rawDate) return '—';
-          const str = String(rawDate).trim();
-          if (!str || str.includes('1970')) return '—';
-          const d = /^\\d{10}$/.test(str)
-            ? new Date(Number(str) * 1000)
-            : (/^\\d{13}$/.test(str) ? new Date(Number(str)) : new Date(str));
-          if (isNaN(d.getTime()) || d.getUTCFullYear() <= 1970) return '—';
-          return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
-        },
-
-        copyAnnotationId(id) {
-          if (!id) return;
-          this.copyText(String(id), 'Annotation ID');
-        },
-
         copyAllAnnotations() {
           const rows = this.annotationsIntelRows();
           const names = rows.length > 0

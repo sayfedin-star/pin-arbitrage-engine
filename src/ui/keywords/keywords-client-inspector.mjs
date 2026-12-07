@@ -133,10 +133,6 @@ export function getKeywordsClientInspectorMembers() {
           }
         },
 
-        cleanControlChars(str) {
-          return String(str || '').replace(/[\\r\\n\\t]+/g, ' ').trim();
-        },
-
         copySEOFormula() {
           const kw = this.selectedKeyword?.keyword || this.activeKeywordQuery || '';
           const guides = (this.selectedKeywordDetails?.guides || []).slice(0, 6).map(g => g.display_label || g.term).filter(Boolean);
@@ -208,11 +204,6 @@ export function getKeywordsClientInspectorMembers() {
           return (d / 365).toFixed(1) + 'y';
         },
 
-        getSparklinePoints(kw) {
-          const arr = kw?.sparkline || kw?.velocity_history || [];
-          return Array.isArray(arr) ? arr.map(Number).filter(Number.isFinite) : [];
-        },
-
         generateSparklinePath(points, width = 80, height = 20) {
           if (!Array.isArray(points) || points.length < 2) return '';
           const nums = points.map(Number).filter(Number.isFinite);
@@ -260,10 +251,6 @@ export function getKeywordsClientInspectorMembers() {
           }).join(' ');
           const savesLine = mk(saves, savesMax);
           return { savesLine, savesArea: savesLine + ' L' + width + ',' + height + ' L0,' + height + ' Z', repinsLine: mk(repins, repinsMax), savesMax, repinsMax };
-        },
-
-        getVelocityAreaPath(points, width = 500, height = 75) {
-          return this.getTrendsAreaPath(points, width, height);
         },
 
         formatVelocitySafe(val) {

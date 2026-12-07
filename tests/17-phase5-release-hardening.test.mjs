@@ -128,8 +128,7 @@ describe('17. Phase 5 Release Hardening — HTTP 405/415, Vendored UI Assets, CS
     assert.equal(tailwindCoverage.hasDarkSelector, true);
 
     const headHtml = renderSharedDocumentHead({
-      title: 'Hardening Test',
-      tailwindScriptHtml: '<script>tailwind.config = { darkMode: "class" };</script>'
+      title: 'Hardening Test'
     });
     assert.equal(headHtml.includes('cdn.tailwindcss.com'), false);
     assert.equal(headHtml.includes('cdn.jsdelivr.net'), false);

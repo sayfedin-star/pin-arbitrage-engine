@@ -54,7 +54,7 @@ export async function runZeroCookieCsrfHygieneTests() {
     'https://www.pinterest.com/resource/AdvancedTypeaheadResource/get/?data=%7B%7D'
   ];
   const sent = [];
-  const breaker = new PinterestCircuitBreaker({ failureThreshold: 10, resetTimeoutMs: 60_000 });
+  const breaker = new PinterestCircuitBreaker({ failureThreshold: 10, baseCooldownMs: 60_000 });
   await withMockedGlobalFetch(async (url, init) => {
     sent.push({ url: String(url), headers: { ...(init?.headers || {}) } });
     return new Response('{"ok":true}', { status: 200 });
@@ -87,7 +87,7 @@ export async function runZeroInlineRetriesCreatorsTests() {
     const mock = createMockFetchRouter([{ match: () => true, status: statusCode, text: `HTTP ${statusCode}` }]);
     let out = null;
     await withMockedGlobalFetch(mock, async () => {
-      out = await fn(new PinterestCircuitBreaker({ failureThreshold: 5, resetTimeoutMs: 60_000 }));
+      out = await fn(new PinterestCircuitBreaker({ failureThreshold: 5, baseCooldownMs: 60_000 }));
     });
     assert.equal(mock.requests.length, 1, `HTTP ${statusCode} must trigger strictly 1 fetch call (zero inline retry)`);
     assert.equal(out.ok, false);
@@ -136,7 +136,7 @@ export async function runIncremental250xUserActivityTests() {
     }
   ];
 
-  const breaker = new PinterestCircuitBreaker({ failureThreshold: 5, resetTimeoutMs: 60_000 });
+  const breaker = new PinterestCircuitBreaker({ failureThreshold: 5, baseCooldownMs: 60_000 });
   let incRes = null;
   await withMockedGlobalFetch(async (url) => {
     capturedUrls.push(String(url));
@@ -196,7 +196,7 @@ export async function runIncremental250xUserActivityTests() {
 }
 
 export async function runZeroCookieBoardPidgetsRssTests() {
-  const breaker = new PinterestCircuitBreaker({ failureThreshold: 10, resetTimeoutMs: 60_000 });
+  const breaker = new PinterestCircuitBreaker({ failureThreshold: 10, baseCooldownMs: 60_000 });
   const mock = createMockFetchRouter([
     {
       match: /widgets\.pinterest\.com\/v3\/pidgets\/boards\/chefone\/mac-and-cheese\/pins\//i,

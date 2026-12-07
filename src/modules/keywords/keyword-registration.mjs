@@ -166,7 +166,7 @@ async function upsertOrLinkKeyword(tx, {
 }
 
 export async function addKeyword(sql, {
-  keyword, category = 'General', target_pin_count, serp_top_n, crawl_pages_limit,
+  keyword, category = 'General', target_pin_count, serp_top_n,
   workspaceId = null, workspace_id = null, folderId = null, folder_id = null
 } = {}, options = {}) {
   if (typeof keyword !== 'string' || !keyword.trim()) throw makeHttpError(400, 'BAD_REQUEST', 'Keyword is required.');
@@ -183,12 +183,8 @@ export async function addKeyword(sql, {
 
   const rawPins = serp_top_n ?? target_pin_count;
   const hasExplicitPins = rawPins !== undefined && rawPins !== null && rawPins !== '';
-  const hasExplicitPages = crawl_pages_limit !== undefined && crawl_pages_limit !== null && crawl_pages_limit !== '';
   if (hasExplicitPins && typeof rawPins !== 'number' && typeof rawPins !== 'string') {
     throw makeHttpError(400, 'BAD_REQUEST', 'target_pin_count must be a positive number.');
-  }
-  if (hasExplicitPages && typeof crawl_pages_limit !== 'number' && typeof crawl_pages_limit !== 'string') {
-    throw makeHttpError(400, 'BAD_REQUEST', 'crawl_pages_limit must be a positive number.');
   }
   let kfiSerpTopN = null;
   if (hasExplicitPins) {
@@ -199,8 +195,6 @@ export async function addKeyword(sql, {
       const wsSettings = await getWorkspaceSettings(sql, wid);
       kfiSerpTopN = clampKfiTopN(wsSettings?.default_serp_top_n, DEFAULT_SERP_QUOTA);
     }
-  } else if (hasExplicitPages) {
-    kfiSerpTopN = clampKfiTopN(Number(crawl_pages_limit) * 25, DEFAULT_SERP_QUOTA);
   }
 
   return await runInTx(sql, (tx) => upsertOrLinkKeyword(tx, {

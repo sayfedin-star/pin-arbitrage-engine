@@ -24,14 +24,6 @@ export async function queryAutocompleteKeywords(sql, { wid, norm, lim }) {
         wk.is_active,
         TRUE
       ) AS is_active,
-      COALESCE(
-        (SELECT MAX(COALESCE(kfi_t.serp_top_n, kf_t.serp_top_n))
-         FROM keyword_folder_items kfi_t
-         JOIN keyword_folders kf_t ON kf_t.id = kfi_t.folder_id
-         WHERE kfi_t.workspace_id = ${wid} AND kf_t.workspace_id = ${wid} AND kfi_t.keyword_id = tk.id),
-        (SELECT ws.default_serp_top_n FROM workspace_settings ws WHERE ws.workspace_id = ${wid} LIMIT 1),
-        25
-      )::int AS target_pin_count,
       (
         SELECT COUNT(*)::int
         FROM keyword_serp_positions ksp

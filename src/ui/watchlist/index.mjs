@@ -30,20 +30,7 @@ export function getWatchlistPageHtml(initialTab = 'creator') {
 <head>
 ${renderSharedDocumentHead({
   title: 'Watchlist — Pin Arbitrage Engine',
-  referrerPolicy: 'no-referrer',
-  tailwindScriptHtml: `  <script>
-    tailwind.config = {
-      darkMode: 'class',
-      theme: {
-        extend: {
-          fontFamily: {
-            sans: ['Geist', 'system-ui', 'sans-serif'],
-            mono: ['JetBrains Mono', 'monospace']
-          }
-        }
-      }
-    };
-  </script>`
+  referrerPolicy: 'no-referrer'
 })}
 </head>
 <body

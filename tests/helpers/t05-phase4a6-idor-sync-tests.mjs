@@ -82,7 +82,7 @@ export async function runPhase4A6Ws1AdoptionSlugTests() {
     if (/SELECT id, keyword, canonical_keyword, category\s+FROM tracked_keywords/i.test(q)) {
       return [{
         id: 602, keyword: 'ws2 secret cake', canonical_keyword: 'ws2-secret-cake', category: 'Food', is_active: true,
-        target_pin_count: 25, crawl_pages_limit: 1, inspection_mode: 'top_pins',
+        target_pin_count: 25, inspection_mode: 'top_pins',
         top_pin_title: 'WS2 Private Top', avg_daily_velocity: 77
       }];
     }

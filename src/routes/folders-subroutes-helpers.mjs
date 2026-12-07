@@ -1,22 +1,19 @@
 /**
  * src/routes/folders-subroutes-helpers.mjs
  *
- * Extracted upfront ID validation, ownership checks, and atomic bulk-remove helpers
- * for `folders-subroutes.mjs` (`< 110 LOC`).
+ * Extracted upfront ID validation and ownership checks
+ * for `folders-subroutes.mjs` (`< 160 LOC`).
  */
 
-import { runInTx } from '../db/client.mjs';
 import { normalizePinterestUsername } from '../domain/normalizers.mjs';
 import { assertKeywordInWorkspace } from '../modules/keywords/service.mjs';
 import { assertCompetitorInWorkspace } from '../modules/creators/competitors-crud.mjs';
 import {
   parseStrictPositiveInt,
-  parseStrictPositiveIntList,
-  reapOrphanedCreatorsAfterUnlink
+  parseStrictPositiveIntList
 } from '../modules/workspaces/entity-lifecycle.mjs';
 import { jsonResponse, redactSecrets } from '../http/security-and-response.mjs';
 import {
-  resolveCreatorBatchIds,
   resolveCreatorTarget,
   resolveExplicitStrictId
 } from './creators-target-helpers.mjs';
@@ -86,34 +83,6 @@ export async function resolveFolderCreatorLinkInput(sql, body, workspaceId, sear
     return { ok: true, mode: 'username', username: targetRes.username };
   }
   return { ok: false, response: jsonResponse({ success: false, error: 'Valid competitor_id or username is required' }, 400) };
-}
-
-export async function executeFolderCreatorsBulkRemove(sql, { folderId, workspaceId, body }) {
-  const batch = resolveCreatorBatchIds(body);
-  if (!batch.ok) return badReq(batch.payload.message);
-  if (!batch.hasBatch) return badReq('Valid positive integer competitor_ids array is required');
-  const ids = batch.ids;
-  for (const cid of ids) {
-    try {
-      await assertCompetitorInWorkspace(sql, cid, workspaceId);
-    } catch (err) {
-      if (err?.status === 400 || err?.status === 404) return { ok: false, response: handleFolderSubrouteError(err) };
-      throw err;
-    }
-  }
-  const removedIds = await runInTx(sql, async (tx) => {
-    const deleted = await tx`
-      DELETE FROM folder_competitor_items
-      WHERE folder_id = ${folderId} AND workspace_id = ${workspaceId} AND competitor_id = ANY(${ids}::int[])
-      RETURNING competitor_id;
-    `;
-    const removed = [...new Set((deleted || []).map((r) => Number(r.competitor_id)).filter((n) => Number.isInteger(n) && n > 0))];
-    if (removed.length > 0) {
-      await reapOrphanedCreatorsAfterUnlink(tx, removed, workspaceId);
-    }
-    return removed;
-  });
-  return { ok: true, removedCount: removedIds.length, skippedCount: Math.max(0, ids.length - removedIds.length) };
 }
 
 export async function resolveFolderCreatorUnlinkInput(sql, request, { folderId = null, workspaceId = 1 } = {}) {

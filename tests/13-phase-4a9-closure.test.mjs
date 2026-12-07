@@ -23,7 +23,7 @@ import {
 } from './helpers/t13-ws-ast-parity-tests.mjs';
 
 describe('13. Phase 4A.9 Suite 1 — Direct-Mode Circuit Breaker Zero-Fallthrough & Option A Completeness (NEW-P1-1, NEW-P2-2, NEW-P3-3)', () => {
-  it('NEW-P1-1 & NEW-P2-2: direct creator routes, urls/batch-global-saves, direct keywords/intake, and direct bulk-pulse-track return 429 with 0 outbound calls and 0 post-429 fallthrough', async () => {
+  it('NEW-P1-1 & NEW-P2-2: direct creator routes, urls/batch-global-saves, and direct keywords/intake return 429 with 0 outbound calls and 0 post-429 fallthrough (retired bulk-pulse-track returns 405)', async () => {
     await runPhase4A9CircuitBreakerTests();
   });
 });

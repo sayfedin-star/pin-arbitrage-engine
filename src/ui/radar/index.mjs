@@ -22,20 +22,7 @@ export function getRadarPageHtml(initialTab = 'pulse', folderId = '') {
 <head>
 ${renderSharedDocumentHead({
   title: 'Radar — Pin Arbitrage Engine',
-  referrerPolicy: 'no-referrer',
-  tailwindScriptHtml: `  <script>
-    tailwind.config = {
-      darkMode: 'class',
-      theme: {
-        extend: {
-          fontFamily: {
-            sans: ['Geist', 'system-ui', 'sans-serif'],
-            mono: ['JetBrains Mono', 'monospace']
-          }
-        }
-      }
-    };
-  </script>`
+  referrerPolicy: 'no-referrer'
 })}
 </head>
 <body

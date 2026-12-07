@@ -76,13 +76,9 @@ export async function runWorkflowChoiceEnumGuardTests() {
 
 export async function runWatchlistFolderFleetParityTests() {
   const fetchLog = [];
-  const dbWrites = [];
   const sql = createMockSql((q, vals) => {
     if (q.includes('FROM workspaces w')) {
       return [{ id: 1, name: 'Default Workspace', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: 1 }];
-    }
-    if (q.includes('FROM keyword_folders')) {
-      return [{ id: 12, name: 'Campaign 12', workspace_id: 1, serp_top_n: 20, metadata: { status: 'active' } }];
     }
     if (q.includes('INSERT INTO workspace_watchlist')) {
       return [{
@@ -96,12 +92,7 @@ export async function runWatchlistFolderFleetParityTests() {
       }];
     }
     if (q.includes('INSERT INTO competitor_profiles')) {
-      dbWrites.push({ table: 'competitor_profiles', vals });
       return [{ id: 404, username: 'pat_creator' }];
-    }
-    if (q.includes('INSERT INTO folder_competitor_items')) {
-      dbWrites.push({ table: 'folder_competitor_items', vals });
-      return [{ competitor_id: 404 }];
     }
     return [];
   });
@@ -112,24 +103,22 @@ export async function runWatchlistFolderFleetParityTests() {
       return new Response(null, { status: 204 });
     },
     async () => {
-      // 1. Missing token -> bulk-pulse-track with sync_now: true fails closed 503 with 0 DB writes & 0 HTTP calls
+      // 1. Retired bulk-pulse-track returns 405 (matched by DELETE /:id/creators/:cid) with 0 outbound HTTP calls
       const noTokApp = makeTestApp({ sql, env: { GITHUB_TOKEN: '', GITHUB_PAT: '' } });
       try {
-        const r503 = await noTokApp.inject({
+        const r405 = await noTokApp.inject({
           method: 'POST',
           url: '/api/folders/12/creators/bulk-pulse-track',
           headers: { 'x-api-key': TEST_API_KEY, 'content-type': 'application/json' },
           payload: { usernames: ['pat_creator'], sync_now: true }
         });
-        assert.equal(r503.statusCode, 503);
-        assert.equal(r503.json().error, 'GITHUB_TOKEN_MISSING');
-        assert.equal(dbWrites.length, 0, '503 GITHUB_TOKEN_MISSING must perform 0 DB writes');
-        assert.equal(fetchLog.length, 0, '503 GITHUB_TOKEN_MISSING must perform 0 HTTP calls');
+        assert.equal(r405.statusCode, 405);
+        assert.equal(fetchLog.length, 0);
       } finally {
         await noTokApp.close();
       }
 
-      // 2. GITHUB_PAT only -> both watchlist full_sweep and folder bulk-pulse-track dispatch crawler-pipeline.yml with 0 Pinterest HTTP calls
+      // 2. GITHUB_PAT only -> watchlist full_sweep dispatches crawler-pipeline.yml with 0 Pinterest HTTP calls
       const patApp = makeTestApp({
         sql,
         env: { GITHUB_TOKEN: '', GITHUB_PAT: 'ghp_pat_only_987654', GITHUB_REPOSITORY: 'org/repo' }
@@ -143,25 +132,8 @@ export async function runWatchlistFolderFleetParityTests() {
         });
         assert.equal(wlRes.statusCode, 201);
         assert.equal(wlRes.json().fleet_dispatched, true);
-
-        const bulkRes = await patApp.inject({
-          method: 'POST',
-          url: '/api/folders/12/creators/bulk-pulse-track',
-          headers: { 'x-api-key': TEST_API_KEY, 'content-type': 'application/json' },
-          payload: { usernames: ['pat_creator'], sync_now: true }
-        });
-        assert.equal(bulkRes.statusCode, 200);
-        const bulkBody = bulkRes.json();
-        assert.equal(bulkBody.fleet_dispatched, true);
-        assert.equal(bulkBody.execution_mode, 'fleet');
-        assert.equal(fetchLog.length, 2);
-        assert.ok(fetchLog.every((c) => c.url.includes('api.github.com') && c.url.includes('crawler-pipeline.yml')));
-        assert.deepEqual(fetchLog[1].body.inputs, {
-          crawl_mode: 'pulse_only',
-          max_pages: '1',
-          folder_id: '12',
-          workspace_id: '1'
-        });
+        assert.equal(fetchLog.length, 1);
+        assert.ok(fetchLog[0].url.includes('api.github.com') && fetchLog[0].url.includes('crawler-pipeline.yml'));
       } finally {
         await patApp.close();
       }

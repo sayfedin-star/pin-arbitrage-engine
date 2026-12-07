@@ -23,12 +23,12 @@ export function getDomainsClientStateMembers() {
         isMobileMenuOpen: false,
         isDark: (() => {
           try {
-            return typeof localStorage !== 'undefined' ? (localStorage.getItem('pa_theme') || localStorage.getItem('pin_theme')) === 'dark' : false;
+            return typeof localStorage !== 'undefined' ? localStorage.getItem('pa_theme') === 'dark' : false;
           } catch (_) { return false; }
         })(),
         darkMode: (() => {
           try {
-            return typeof localStorage !== 'undefined' ? (localStorage.getItem('pa_theme') || localStorage.getItem('pin_theme')) === 'dark' : false;
+            return typeof localStorage !== 'undefined' ? localStorage.getItem('pa_theme') === 'dark' : false;
           } catch (_) { return false; }
         })(),
         loading: false,
@@ -260,13 +260,8 @@ export function getDomainsClientStateMembers() {
             if (typeof localStorage !== 'undefined') {
               const mode = this.darkMode ? 'dark' : 'light';
               localStorage.setItem('pa_theme', mode);
-              localStorage.setItem('pin_theme', mode);
             }
           } catch (_) {}
-        },
-
-        toggleDarkMode() {
-          this.toggleTheme();
         },
 
         showToast(message, type = 'info') {
@@ -361,18 +356,6 @@ export function getDomainsClientStateMembers() {
             return (numDays / 365.25).toFixed(1) + 'y';
           }
           return numDays + 'd';
-        },
-
-        formatAgeFromIso(isoStr) {
-          if (!isoStr) return '—';
-          try {
-            const d = new Date(isoStr);
-            if (isNaN(d.getTime())) return '—';
-            const diffDays = Math.max(0, Math.floor((Date.now() - d.getTime()) / 86400000));
-            return this.formatDomainAge(diffDays);
-          } catch (_) {
-            return '—';
-          }
         },
 
         formatVelocity(val) {

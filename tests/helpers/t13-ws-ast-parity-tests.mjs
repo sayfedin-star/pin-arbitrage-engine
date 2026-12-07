@@ -22,7 +22,7 @@ import { pollNewbornWatchlist } from '../../src/modules/newborn/orchestrator.mjs
 import { activeRunAbortControllers, newbornBackgroundQueue } from '../../src/modules/newborn/run-queue-state.mjs';
 import { verifyAcyclicModuleDag } from '../../scripts/check-module-dag.mjs';
 import { inspectRuntimeRawJsonbHygiene, inspectTestFileAstHygiene } from '../../scripts/lib/dag-ast-hygiene.mjs';
-import { matchesTargetBoard } from '../../scripts/lib/creator-board-matcher.mjs';
+import { matchesTargetBoard } from '../../src/domain/board-matcher.mjs';
 import { WS_HEADERS, WORKSPACES_FIXTURE } from './t13-cb-and-wire-tests.mjs';
 
 export async function runPhase4A9Ws1UnownedSymmetryTests() {
@@ -162,7 +162,6 @@ export async function runPhase4A9StrictIdsAndFailClosedTests() {
       { method: 'POST', url: '/api/creators/dispatch-crawl', payload: JSON.stringify({ competitor_ids: [], username: 'chef' }) },
       { method: 'POST', url: '/api/creators/dispatch-crawl', payload: JSON.stringify({ competitor_ids: [201, 'bad'], username: 'chef' }) },
       { method: 'POST', url: '/api/creators/dispatch-crawl', payload: JSON.stringify({ competitor_ids: [] }) },
-      { method: 'POST', url: '/api/creators/status', payload: JSON.stringify({ competitor_id: 'abc', is_active: false }) },
       { method: 'GET', url: '/api/creators/boards?competitor_id=abc' },
       { method: 'GET', url: '/api/creators/detail?id=abc' },
       { method: 'GET', url: '/api/creators/all-pins?competitor_id=abc' },

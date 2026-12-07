@@ -34,7 +34,6 @@ export function renderSharedDocumentHead({
   title = 'Pinterest Arbitrage Engine',
   referrerPolicy = '',
   fontsHref = DEFAULT_FONTS_HREF,
-  tailwindScriptHtml: _tailwindScriptHtml = '',
   includeThemeScript = true,
   syncLightClass = false,
   extraStyleCss = '',
@@ -56,7 +55,7 @@ export function renderSharedDocumentHead({
     ? `\n  <script>
     (function() {
       try {
-        const saved = (typeof localStorage !== 'undefined') ? (localStorage.getItem('pa_theme') || localStorage.getItem('pin_theme')) : null;
+        const saved = (typeof localStorage !== 'undefined') ? localStorage.getItem('pa_theme') : null;
         if (typeof document !== 'undefined' && document.documentElement) {
           if (saved === 'dark') {
             document.documentElement.classList.add('dark');${syncLightClass ? "\n            document.documentElement.classList.remove('light');" : ''}

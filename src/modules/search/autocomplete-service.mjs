@@ -127,8 +127,7 @@ export async function searchMultiEntityAutocomplete(sql, {
       min_chars_required: AUTOCOMPLETE_MIN_CHARS,
       took_ms: 0,
       counts: { keywords: 0, creators: 0, folders: 0, domains: 0, pins: 0, total: 0 },
-      entities: { keywords: [], creators: [], folders: [], domains: [], pins: [] },
-      results: []
+      entities: { keywords: [], creators: [], folders: [], domains: [], pins: [] }
     };
   }
 
@@ -162,7 +161,6 @@ export async function searchMultiEntityAutocomplete(sql, {
       category: decodeHtmlEntities(r.category || 'General'),
       is_active: r.is_active !== false,
       active_pin_count: activePins,
-      target_pin_count: Number(r.target_pin_count || 0),
       search_volume: searchVolume,
       url
     };
@@ -222,20 +220,6 @@ export async function searchMultiEntityAutocomplete(sql, {
     };
   });
 
-  // Preserve backward compatibility for legacy consumers while mapping real search_volume (never target_pin_count)
-  const results = keywords.map((k) => ({
-    id: k.id,
-    keyword: k.keyword,
-    slug: k.slug,
-    url: k.url,
-    search_volume: k.search_volume,
-    target_pin_count: k.target_pin_count,
-    pin_count: k.active_pin_count,
-    active_pin_count: k.active_pin_count,
-    is_active: k.is_active,
-    category: k.category
-  }));
-
   const total = keywords.length + creators.length + folders.length + domains.length + pins.length;
 
   return {
@@ -257,7 +241,6 @@ export async function searchMultiEntityAutocomplete(sql, {
       folders,
       domains,
       pins
-    },
-    results
+    }
   };
 }

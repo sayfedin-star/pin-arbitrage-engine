@@ -87,10 +87,6 @@ export function getPinDetailsClientLedgerMembers() {
           return lineD + ' L ' + lastX + ' ' + bottomY.toFixed(1) + ' L ' + firstX + ' ' + bottomY.toFixed(1) + ' Z';
         },
 
-        computeDelta(currentIdx, field = 'save_count') {
-          return this.computeDeltaUnified(currentIdx, field);
-        },
-
         isHydrationJump(curr, prev) {
           if (!curr) return false;
           if (curr.is_hydration_jump) return true;
@@ -142,31 +138,6 @@ export function getPinDetailsClientLedgerMembers() {
           const rawDelta = currSaves - prevSaves;
           if (rawDelta > 2000 && prevSaves < 500 && (currSaves / Math.max(1, prevSaves)) > 20) return true;
           return false;
-        },
-
-        computeDeltaUnified(currentIdxOrCurr, fieldOrPrev = 'save_count') {
-          let curr = null;
-          let prev = null;
-          let field = 'save_count';
-
-          if (typeof currentIdxOrCurr === 'object' && currentIdxOrCurr !== null) {
-            curr = currentIdxOrCurr;
-            prev = (typeof fieldOrPrev === 'object' && fieldOrPrev !== null) ? fieldOrPrev : null;
-          } else {
-            const currentIdx = typeof currentIdxOrCurr === 'number' ? currentIdxOrCurr : 0;
-            field = typeof fieldOrPrev === 'string' ? fieldOrPrev : 'save_count';
-            const list = this.dossier?.trajectory?.daily_rows || [];
-            if (list.length > currentIdx) curr = list[currentIdx];
-            if (list.length > currentIdx + 1) prev = list[currentIdx + 1];
-          }
-
-          if (!curr || !prev) return 0;
-          if (field === 'save_count' && this.isHydrationJump(curr, prev)) return null;
-          if (curr[field] === null || curr[field] === undefined || prev[field] === null || prev[field] === undefined) return null;
-          const currVal = Number(curr[field]);
-          const prevVal = Number(prev[field]);
-          if (!Number.isFinite(currVal) || !Number.isFinite(prevVal)) return null;
-          return currVal - prevVal;
         },
 
         getDayRowKey(day) {

@@ -65,7 +65,7 @@ export function resolveExplicitStrictId(body, searchParams, keys, paramLabel = '
   return { ok: true, present: true, id: resolvedId };
 }
 
-export function resolveCreatorBatchIds(body) {
+function resolveCreatorBatchIds(body) {
   const b = isPlainObj(body) ? body : null;
   const presentKeys = b ? CREATOR_BATCH_ID_KEYS.filter((k) => hasOwn(b, k) && b[k] !== undefined) : [];
   if (presentKeys.length === 0) return { ok: true, hasBatch: false, ids: [] };

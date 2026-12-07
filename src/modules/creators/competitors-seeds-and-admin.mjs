@@ -4,7 +4,7 @@
  * Layer 3/4a helper for Competitors CRUD:
  * - Immediate zero-tolerance 0/0 & 1/1 dead-account purge (`pruneDeadZeroOneCreators`)
  * - 100% Symmetric Workspace Ownership Guard (`assertCompetitorInWorkspace` via `ownership-sql.mjs` SSOT)
- * - Competitor & snapshot deletion, workspace-scoped status toggle, and ID resolution
+ * - Competitor & snapshot deletion, workspace link enrollment, and ID resolution
  */
 
 import { runInTx } from '../../db/client.mjs';
@@ -360,50 +360,9 @@ export async function deleteCompetitor(sql, idOrUsername, options = {}) {
   };
 }
 
-/**
- * Update workspace-scoped creator active/paused status without mutating shared `competitor_profiles`.
- */
-export async function updateCompetitorStatus(sql, idOrUsername, isActive, options = {}) {
-  const rawWid = options?.workspaceId ?? options?.workspace_id ?? null;
-  const wid = Number.isInteger(Number(rawWid)) && Number(rawWid) > 0 ? Number(rawWid) : 1;
-  const ownership = await assertCompetitorInWorkspace(sql, idOrUsername, wid);
-  const activeBool = Boolean(isActive);
-  const targetId = ownership.id;
-  const targetUser = ownership.username;
-
-  await runInTx(sql, async (tx) => {
-    if (targetId) {
-      await tx`
-        UPDATE folder_competitor_items
-        SET is_active = ${activeBool}
-        WHERE workspace_id = ${wid} AND competitor_id = ${targetId};
-      `;
-      await tx`
-        UPDATE workspace_creator_tracked_pins
-        SET is_active = ${activeBool}, updated_at = NOW()
-        WHERE workspace_id = ${wid} AND competitor_id = ${targetId};
-      `;
-    }
-    if (targetUser) {
-      await tx`
-        UPDATE workspace_watchlist
-        SET is_paused = ${!activeBool}, updated_at = NOW()
-        WHERE workspace_id = ${wid}
-          AND entity_type = 'creator'
-          AND LOWER(entity_key) = ${targetUser};
-      `;
-    }
-  });
-
-  const [row] = targetId
-    ? await sql`SELECT * FROM competitor_profiles WHERE id = ${targetId} LIMIT 1;`
-    : await sql`SELECT * FROM competitor_profiles WHERE LOWER(username) = ${targetUser} LIMIT 1;`;
-  return row ? { ...sanitizeCreatorProfileWire(row), is_active: activeBool } : { id: targetId, username: targetUser, is_active: activeBool };
-}
-
 function normalizeRequestedSweepMode(rawMode) {
   const s = String(rawMode || '').trim().toLowerCase();
-  if (s === 'full_sweep' || s === 'full' || s === 'metrics_full_catalog') return 'full_sweep';
+  if (s === 'full_sweep' || s === 'full') return 'full_sweep';
   return 'metrics_only';
 }
 

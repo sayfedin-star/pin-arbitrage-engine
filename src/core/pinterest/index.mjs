@@ -41,7 +41,7 @@ export {
   sanitizeStoredCeilingDelta,
   sanitizeDestinationUrl,
   extractCanonicalNumericPinId,
-  extractPinData,
+  extractPinFromHtml,
   fetchPinFromPinResource,
   fetchPinsBatchFromPidgets,
   fetchPinHybrid,

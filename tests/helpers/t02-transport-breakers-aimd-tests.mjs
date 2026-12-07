@@ -83,7 +83,6 @@ export async function runHostCircuitBreakerIsolationTests() {
     const detBreaker = new PinterestCircuitBreaker({
       failureThreshold: 1,
       baseCooldownMs: 5_000,
-      resetTimeoutMs: 5_000,
       jitterRatio: 0
     });
 
@@ -113,7 +112,6 @@ export async function runHostCircuitBreakerIsolationTests() {
     const lowJitterBreaker = new PinterestCircuitBreaker({
       failureThreshold: 1,
       baseCooldownMs: 5_000,
-      resetTimeoutMs: 5_000,
       jitterRatio: 0.2,
       randomFn: () => 0
     });
@@ -123,7 +121,6 @@ export async function runHostCircuitBreakerIsolationTests() {
     const highJitterBreaker = new PinterestCircuitBreaker({
       failureThreshold: 1,
       baseCooldownMs: 5_000,
-      resetTimeoutMs: 5_000,
       jitterRatio: 0.2,
       randomFn: () => 1
     });
@@ -255,7 +252,7 @@ export async function runLiveAimdFetchGatingTests() {
 
     let inFlight = 0;
     let peakInFlight = 0;
-    const gatedBreaker = new PinterestCircuitBreaker({ failureThreshold: 5, resetTimeoutMs: 60_000 });
+    const gatedBreaker = new PinterestCircuitBreaker({ failureThreshold: 5, baseCooldownMs: 60_000 });
     await withMockedGlobalFetch(async () => {
       inFlight += 1;
       peakInFlight = Math.max(peakInFlight, inFlight);

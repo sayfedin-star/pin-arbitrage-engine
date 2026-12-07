@@ -3,7 +3,7 @@
  *
  * Extracted behavioral tests for Suite 11 Part 2 (Phase 4A.7):
  * Stateful multi-workspace (WS1/WS2/WS3) orphan-reaping state machine across
- * single/batch keyword unlink, creator unlink/bulk-remove, watchlist delete,
+ * single/batch keyword unlink, creator unlink, watchlist delete,
  * tracked-pins delete, folder delete, workspace delete, and WS3 adversarial trap.
  */
 
@@ -312,7 +312,7 @@ export async function runPhase4A7OrphanReapingTests() {
 
     // Adversarial WS3 trap: unlinking/bulk-removing unowned legacy WS1 entities (#101, #701) must NEVER reap WS1 rows
     assert.equal((await app.inject({ method: 'DELETE', url: '/api/folders/30/items/101', headers: h3 })).statusCode, 200);
-    assert.equal((await app.inject({ method: 'POST', url: '/api/folders/30/creators/bulk-remove', headers: h3, payload: JSON.stringify({ competitor_ids: [701] }) })).statusCode, 404);
+    assert.equal((await app.inject({ method: 'POST', url: '/api/folders/30/creators/bulk-remove', headers: h3, payload: JSON.stringify({ competitor_ids: [701] }) })).statusCode, 405);
     assert.ok(state.keywords.some((k) => k.id === 101), 'Unowned WS1 keyword #101 must NEVER be reaped by WS3');
     assert.ok(state.creators.some((c) => c.id === 701), 'Unowned WS1 creator #701 must NEVER be reaped by WS3');
 
@@ -330,8 +330,10 @@ export async function runPhase4A7OrphanReapingTests() {
     assert.equal((await app.inject({ method: 'DELETE', url: '/api/folders/20/creators/801', headers: h2 })).statusCode, 200);
     assert.equal(state.creators.some((c) => c.id === 801), false);
 
-    // 4. WS2 bulk creator remove ([802, 702]) -> reaps #802, preserves shared #702 in WS1
-    assert.equal((await app.inject({ method: 'POST', url: '/api/folders/20/creators/bulk-remove', headers: h2, payload: JSON.stringify({ competitor_ids: [802, 702] }) })).statusCode, 200);
+    // 4. WS2 canonical creator unlinks (802, 702) -> reaps #802, preserves shared #702 in WS1; retired bulk-remove returns 405
+    assert.equal((await app.inject({ method: 'POST', url: '/api/folders/20/creators/bulk-remove', headers: h2, payload: JSON.stringify({ competitor_ids: [802, 702] }) })).statusCode, 405);
+    assert.equal((await app.inject({ method: 'DELETE', url: '/api/folders/20/creators/802', headers: h2 })).statusCode, 200);
+    assert.equal((await app.inject({ method: 'DELETE', url: '/api/folders/20/creators/702', headers: h2 })).statusCode, 200);
     assert.equal(state.creators.some((c) => c.id === 802), false);
     assert.equal(state.creators.some((c) => c.id === 702), true);
 

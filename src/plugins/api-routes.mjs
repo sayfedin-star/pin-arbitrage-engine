@@ -235,7 +235,7 @@ export async function apiRoutesPlugin(app, options = {}) {
       return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'event must be a string.' }, 400, -1);
     }
     const normalizedScope = typeof body?.scope === 'string' ? body.scope.trim().toLowerCase() : '';
-    const rawBodyWid = body?.workspace_id ?? body?.workspaceId;
+    const rawBodyWid = body?.workspace_id;
     const hasBodyWid = rawBodyWid !== undefined && rawBodyWid !== null && (typeof rawBodyWid !== 'string' || rawBodyWid.trim() !== '');
     let bodyWorkspaceId = null;
     if (hasBodyWid) {
@@ -251,7 +251,7 @@ export async function apiRoutesPlugin(app, options = {}) {
       || searchParams?.has?.('workspace_id')
       || hasBodyWid
     );
-    const rawFid = body?.folder_id ?? body?.folderId ?? searchParams?.get('folder_id') ?? null;
+    const rawFid = body?.folder_id ?? searchParams?.get('folder_id') ?? null;
     let folderId = null;
     if (rawFid !== null && rawFid !== undefined && rawFid !== '') {
       folderId = parseStrictPositiveInt(rawFid);

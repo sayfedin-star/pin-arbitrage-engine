@@ -1,7 +1,7 @@
 /**
  * src/routes/newborn-candidates-routes.mjs
  *
- * Native Fastify Route Plugin for Newborn Overview, Candidates, Crossover, Promotions & Clusters (`< 500 LOC`).
+ * Native Fastify Route Plugin for Newborn Overview, Candidates, Promotions & Clusters (`< 500 LOC`).
  * Zero rookie subsystem routes or branches.
  */
 
@@ -11,8 +11,7 @@ import {
   listNewbornCandidates,
   listNewbornDailyCatch,
   updateNewbornCandidateStage,
-  deleteNewbornCandidate,
-  getNewbornCrossoverReport
+  deleteNewbornCandidate
 } from '../modules/newborn/queries.mjs';
 import { fetchNewbornCandidateAccounts } from '../modules/newborn/launchpad.mjs';
 import {
@@ -211,41 +210,7 @@ export async function newbornCandidatesRoutesPlugin(app) {
     return jsonResponse({ success: true, ...result }, 200, -1);
   });
 
-  // 3. GET /api/newborn/crossover
-  app.get('/api/newborn/crossover', async (request) => {
-    const { sql, workspaceId, searchParams } = request.paeApi;
-    const ownership = await validateNewbornQueryOwnership(sql, searchParams, workspaceId);
-    if (!ownership.ok) {
-      return jsonResponse({ success: false, error: ownership.error, message: ownership.message }, ownership.status, -1);
-    }
-    const runId = searchParams.get('run_id') || null;
-    const folderId = searchParams.get('folder_id') || null;
-    const stage = searchParams.get('stage') || null;
-    const goldenOnly = searchParams.get('golden_only') === 'true';
-    const linkFilter = searchParams.get('link_filter') || null;
-    const linklessOnly = searchParams.get('linkless_only') === 'true' || searchParams.get('linkless') === 'true';
-    const surface = searchParams.get('surface') || null;
-    const creationMethod = searchParams.get('creation_method') || null;
-    const repinFilter = searchParams.get('repin_filter') || null;
-    const search = searchParams.get('search') || searchParams.get('q') || null;
-    const limit = clampLimit(searchParams.get('limit'), 30, 100);
-
-    const reportOpts = {
-      workspaceId, runId, folderId, stage, goldenOnly, linkFilter, linklessOnly,
-      surface, creationMethod, repinFilter, search, limit
-    };
-    const cacheKey = buildCanonicalCacheKey(`ws:${workspaceId}:newborn:crossover`, searchParams);
-    const bypassCache = Boolean(
-      runId || folderId || (linkFilter && linkFilter !== 'all') ||
-      linklessOnly || surface || creationMethod || repinFilter || search
-    );
-    const report = bypassCache
-      ? await getNewbornCrossoverReport(sql, reportOpts)
-      : await getCachedOrFetch(cacheKey, () => getNewbornCrossoverReport(sql, reportOpts), 15_000);
-    return jsonResponse({ success: true, ...report }, 200, bypassCache ? -1 : 15);
-  });
-
-  // 4. POST /api/newborn/promote (Pins only — Rookie subsystem removed)
+  // 3. POST /api/newborn/promote (Pins only — Rookie subsystem removed)
   app.post('/api/newborn/promote', async (request) => {
     const { sql, workspaceId, env, ctx } = request.paeApi;
     const body = await request.json();

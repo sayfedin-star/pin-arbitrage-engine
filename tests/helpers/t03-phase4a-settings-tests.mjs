@@ -53,7 +53,10 @@ export async function runPhase4AConstantsAndNormalizationTests() {
   assert.equal(normalizeWatchlistSweepMode(''), 'metrics_only');
   assert.equal(normalizeWatchlistSweepMode('metrics_only'), 'metrics_only');
   assert.equal(normalizeWatchlistSweepMode('full_sweep'), 'full_sweep');
-  assert.equal(normalizeWatchlistSweepMode('metrics_full_catalog'), 'full_sweep');
+  assert.throws(
+    () => normalizeWatchlistSweepMode('metrics_full_catalog'),
+    (err) => err.status === 400
+  );
   assert.throws(
     () => normalizeWatchlistSweepMode('bogus_mode'),
     (err) => err.status === 400

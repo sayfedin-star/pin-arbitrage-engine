@@ -205,8 +205,7 @@ export async function queryKPIs(sql, folderIdNum = null, wid = 1, windowParam = 
     avg_velocity_24h: Number(r.avg_velocity_24h || 0),
     max_velocity_24h: Number(r.max_velocity_24h || 0),
     total_delta_saves_24h: Number(r.total_delta_saves_24h || 0),
-    refreshed_at: r.rollup_refreshed_at || r.refreshed_at || null,
-    from_matview: false
+    refreshed_at: r.rollup_refreshed_at || r.refreshed_at || null
   });
 
   const q = sqlFrag`

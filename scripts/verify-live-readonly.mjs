@@ -3,7 +3,7 @@
 /**
  * scripts/verify-live-readonly.mjs
  *
- * Strictly Read-Only (ZERO MUTATIONS) Live Production Verifier for PAE v5.
+ * Strictly Read-Only (ZERO MUTATIONS) Live Production Verifier for PAE v6.
  * - Uses ONLY HTTP GET (never refresh=true, never POST/PUT/PATCH/DELETE).
  * - Optional InstaBox VM diagnostics run strictly read-only commands
  *   (git rev-parse, systemctl is-active, journalctl, and BEGIN READ ONLY; ... ROLLBACK;).
@@ -216,7 +216,7 @@ export async function runLiveReadOnlyVerification(env = process.env, { fetchImpl
   }
   addCheck('GET /api/newborn/launchpad (50/75/100 Trends)', launchpadOk, launchpadDetails.join(', '));
 
-  // 4. Dynamic WS1 campaign discovery + V5 /campaigns SSR + empty-DB-safe isolation checks
+  // 4. Dynamic WS1 campaign discovery + V6 /campaigns SSR + empty-DB-safe isolation checks
   const ws1FoldersRes = await get('/api/folders', { workspaceId: 1 });
   const ws1FoldersList = Array.isArray(ws1FoldersRes.json?.folders)
     ? ws1FoldersRes.json.folders
@@ -239,7 +239,7 @@ export async function runLiveReadOnlyVerification(env = process.env, { fetchImpl
     requiredSubstrings: ['Inherited from /settings']
   });
   addCheck(
-    'GET /campaigns HTML (< 215 KiB & V5 /settings inheritance)',
+    'GET /campaigns HTML (< 215 KiB & V6 /settings inheritance)',
     campaignsIndex.status === 200 && campaignsIndexCheck.pass,
     `HTTP ${campaignsIndex.status}, ${campaignsIndexCheck.kib}, forbidden=${campaignsIndexCheck.foundForbidden.join(',') || 'none'}, missing=${campaignsIndexCheck.missingRequired.join(',') || 'none'}`
   );
@@ -254,7 +254,7 @@ export async function runLiveReadOnlyVerification(env = process.env, { fetchImpl
       requiredSubstrings: ['Inherited from /settings']
     });
     addCheck(
-      `GET /campaigns/${targetFolderId} HTML (< 215 KiB & V5 /settings inheritance)`,
+      `GET /campaigns/${targetFolderId} HTML (< 215 KiB & V6 /settings inheritance)`,
       campaignDetail.status === 200 && campaignDetailCheck.pass,
       `HTTP ${campaignDetail.status}, ${campaignDetailCheck.kib}, forbidden=${campaignDetailCheck.foundForbidden.join(',') || 'none'}, missing=${campaignDetailCheck.missingRequired.join(',') || 'none'}`
     );
@@ -339,7 +339,7 @@ export async function runLiveReadOnlyVerification(env = process.env, { fetchImpl
     );
   }
 
-  // 5. V5 /creators Creator Hub HTML (200 OK), /watchlist, /settings (Zone A write-only)
+  // 5. V6 /creators Creator Hub HTML (200 OK), /watchlist, /settings (Zone A write-only)
   const creatorsPage = await get('/creators', { redirect: 'manual' });
   const creatorsHtmlCheck = evaluateHtmlBudgetsAndSymbols({
     path: '/creators',
@@ -348,7 +348,7 @@ export async function runLiveReadOnlyVerification(env = process.env, { fetchImpl
     requiredSubstrings: ['Creators Radar', 'All Creators', '24h Surges', 'Watchlisted']
   });
   addCheck(
-    'GET /creators HTML (V5 Creator Hub 200 OK)',
+    'GET /creators HTML (V6 Creator Hub 200 OK)',
     creatorsPage.status === 200 && creatorsHtmlCheck.pass,
     `HTTP ${creatorsPage.status}, ${creatorsHtmlCheck.kib}, missing=${creatorsHtmlCheck.missingRequired.join(',') || 'none'}`
   );

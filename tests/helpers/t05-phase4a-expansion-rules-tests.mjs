@@ -27,8 +27,7 @@ import {
   resolvePinVerifiedAgeDays,
   mergeCampaignPinGraphRules,
   evaluatePinGraphCandidateRules,
-  planSeedDedupAndReuse,
-  autoSeedQualifyingPinsForGraph
+  planSeedDedupAndReuse
 } from '../../src/modules/related-pins/rule-evaluator.mjs';
 import {
   stripAllCookiesFromHeaders,
@@ -204,23 +203,6 @@ export async function runSmartRelatedPinsRulesTests() {
   assert.deepEqual(plan.seeds_to_crawl.map((s) => s.pin_id), ['222222222222']);
   assert.deepEqual(plan.qualified_reused_pin_ids, ['900000000001']);
   assert.equal(plan.linked_campaign_count, 1);
-
-  const skippedRes = await autoSeedQualifyingPinsForGraph(dedupSql, {
-    workspaceId: 1, folderId: 7,
-    pins: [{ pin_id: '222222222222', save_count: 400, repin_count: 300, created_at_pinterest: recentIso }],
-    workspaceRules: { auto_trigger_enabled: false },
-    forceTrigger: false
-  });
-  assert.equal(skippedRes.triggered, false);
-
-  const triggeredRes = await autoSeedQualifyingPinsForGraph(dedupSql, {
-    workspaceId: 1, folderId: 7,
-    pins: [{ pin_id: '222222222222', save_count: 400, repin_count: 300, created_at_pinterest: recentIso }],
-    workspaceRules: { auto_trigger_enabled: false },
-    forceTrigger: true
-  });
-  assert.equal(triggeredRes.triggered, true);
-  assert.equal(triggeredRes.related_pins_status.enabled, true);
 }
 
 export async function runModularKeywordIntakeControlsTests() {

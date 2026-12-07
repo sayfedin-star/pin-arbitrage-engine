@@ -223,16 +223,18 @@ export async function runPhase4A9SingleDecodeE2eTests() {
     assert.equal(bpRes.json().visual_tags_checklist[0].tag, SINGLE_DECODED_EXPECTED);
     assert.equal(bpRes.json().top_articles[0].target_keywords[0], SINGLE_DECODED_EXPECTED);
 
-    // (f) GET /api/pulse/24h — live end-to-end 1x decode (winning_boards, top_pin, annotations, keyword_text)
+    // (f) GET /api/pulse/24h — live end-to-end 1x decode (breakout_pins annotations, keyword_text & lean V6 contract)
     const pulseRes = await app.inject({ method: 'GET', url: '/api/pulse/24h?bypass_cache=1', headers: WS_HEADERS(1) });
     assert.equal(pulseRes.statusCode, 200);
     const pulse = pulseRes.json();
-    assert.equal(pulse.hidden_gems_telemetry.winning_boards[0].board_name, SINGLE_DECODED_EXPECTED);
-    assert.equal(pulse.keyword_vacuums_and_bridges.keyword_vacuum_opportunities[0].top_pin.title, SINGLE_DECODED_EXPECTED);
-    assert.equal(pulse.keyword_vacuums_and_bridges.keyword_vacuum_opportunities[0].keyword_text, SINGLE_DECODED_EXPECTED);
     assert.equal(pulse.breakout_pins[0].visual_annotations[0], SINGLE_DECODED_EXPECTED);
     assert.equal(pulse.breakout_pins[0].keyword_text, SINGLE_DECODED_EXPECTED);
-    assert.equal(pulse.annotation_crossovers.single_annotations[0].label, SINGLE_DECODED_EXPECTED);
+    assert.equal(pulse.kpis.total_active_serp_pins, 1);
+    assert.equal(pulse.hidden_gems_telemetry, undefined);
+    assert.equal(pulse.keyword_vacuums_and_bridges, undefined);
+    assert.equal(pulse.annotation_crossovers, undefined);
+    assert.equal(pulse.pinarchive_winners, undefined);
+    assert.equal(pulse.guided_capsule_crossovers, undefined);
 
     // (g) POST /api/newborn/cluster/build — 1x decode on discovered_accounts[].full_name
     await withMockedGlobalFetch(async (url) => {

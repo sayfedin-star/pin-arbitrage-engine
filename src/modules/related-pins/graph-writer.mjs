@@ -23,17 +23,6 @@ export function normalizeCreatorHandle(username) {
 }
 
 /**
- * Dynamic JavaScript parity check for `is_same_account` matching `idx_ump_creator_clean` SQL logic:
- *   BTRIM(COALESCE(creator_username, '')) <> ''
- *   AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(creator_username, ''), '@', ''))) = LOWER(TRIM(BOTH FROM REPLACE(COALESCE(target_username, ''), '@', '')))
- */
-export function isSameCreatorAccount(creatorUsername, targetUsername) {
-  const cleanCreator = normalizeCreatorHandle(creatorUsername);
-  const cleanTarget = normalizeCreatorHandle(targetUsername);
-  return cleanCreator.length > 0 && cleanTarget.length > 0 && cleanCreator === cleanTarget;
-}
-
-/**
  * Extract creator attribution, destination URL, and cleaned domain from a raw Pinterest pin payload.
  */
 export function extractCreatorAndLinkMeta(rawPin, { rawText = false } = {}) {

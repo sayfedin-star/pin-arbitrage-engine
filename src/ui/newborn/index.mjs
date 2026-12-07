@@ -31,29 +31,12 @@ export function getNewbornPageHtml(folderId = '', initialRoom = '') {
   const safeFolderId = rawFolderId.replace(/[^a-zA-Z0-9_-]/g, '');
   const safeInitialTab = resolveInitialDiscoveryTab(initialRoom, Boolean(safeFolderId));
 
-  const tailwindScriptHtml = `  <script>
-    if (typeof tailwind !== 'undefined') {
-      tailwind.config = {
-        darkMode: 'class',
-        theme: {
-          extend: {
-            fontFamily: {
-              sans: ['Geist', 'system-ui', '-apple-system', 'sans-serif'],
-              mono: ['JetBrains Mono', 'monospace']
-            }
-          }
-        }
-      };
-    }
-  </script>`;
-
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
 ${renderSharedDocumentHead({
   title: 'Discovery Studio — Pin Arbitrage Engine',
   referrerPolicy: 'same-origin',
-  tailwindScriptHtml,
   includeThemeScript: true
 })}
 </head>

@@ -69,13 +69,13 @@ export function decodeHtmlEntities(value) {
 }
 
 /**
- * Normalizes Pinterest creation methods to canonical slugs, eliminating synthetic
- * `'organic_pin'` and decoupling hydration state (`is_hydrated`) from creation provenance.
+ * Normalizes Pinterest creation methods to canonical slugs, decoupling
+ * hydration state (`is_hydrated`) from creation provenance.
  */
 export function normalizeCanonicalCreationMethod(raw, { isHydrated = false } = {}) {
   const trimmed = toSafePrimitiveString(raw).trim();
   const lower = trimmed.toLowerCase();
-  if (!lower || lower === 'organic_pin' || lower === 'unhydrated_stub') {
+  if (!lower || lower === 'unhydrated_stub') {
     return isHydrated ? 'pinterest_platform' : null;
   }
   if (lower === 'pinterest_platform') {

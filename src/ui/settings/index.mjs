@@ -1,7 +1,7 @@
 /**
  * src/ui/settings/index.mjs
  *
- * Centralized V5 Calm Slate Workspace Settings Page (`/settings`).
+ * Centralized V6 Calm Slate Workspace Settings Page (`/settings`).
  * Assembles the 6 SSOT configuration cards cleanly below the LOC ceiling.
  */
 
@@ -17,20 +17,7 @@ export function getSettingsPageHtml() {
 <head>
 ${renderSharedDocumentHead({
   title: 'Settings — Pin Arbitrage Engine',
-  referrerPolicy: 'no-referrer',
-  tailwindScriptHtml: `  <script>
-    tailwind.config = {
-      darkMode: 'class',
-      theme: {
-        extend: {
-          fontFamily: {
-            sans: ['Geist', 'system-ui', 'sans-serif'],
-            mono: ['JetBrains Mono', 'monospace']
-          }
-        }
-      }
-    };
-  </script>`
+  referrerPolicy: 'no-referrer'
 })}
 </head>
 <body

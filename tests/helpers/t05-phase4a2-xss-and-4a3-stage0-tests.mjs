@@ -6,10 +6,7 @@
 
 import assert from 'node:assert/strict';
 import { getKeywordDisplacedPins } from '../../src/modules/keywords/displaced-and-tombstones.mjs';
-import {
-  getKeywordPins,
-  getKeywordSERPComparison
-} from '../../src/modules/keywords/serp-dossier-service.mjs';
+import { getKeywordSERPComparison } from '../../src/modules/keywords/serp-dossier-service.mjs';
 import {
   queryActiveSerp,
   queryCampaignTrackedPins,
@@ -29,7 +26,7 @@ import { createMockSql, withMockedGlobalFetch } from './mock-harness.mjs';
 export async function runPhase4A2SerpDisplacedXssTests() {
   const xssUrl = '&#106;avascript:alert(1)';
 
-  // 1. getKeywordPins & getKeywordSERPComparison (serp-dossier-service.mjs)
+  // 1. getKeywordSERPComparison (serp-dossier-service.mjs)
   const dossierSql = createMockSql((q) => {
     if (/WITH kw_workspaces AS|BOOL_OR\(wid\s*=/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
     if (/FROM tracked_keywords/i.test(q)) return [{ id: 10, keyword: 'pasta', category: 'Food', is_active: true, last_crawled_at: new Date().toISOString() }];
@@ -55,11 +52,6 @@ export async function runPhase4A2SerpDisplacedXssTests() {
     }
     return [];
   });
-
-  const pinsOut = await getKeywordPins(dossierSql, 10);
-  assert.equal(pinsOut[0].destination_url, '', 'getKeywordPins must reject post-decode XSS destination_url');
-  assert.equal(pinsOut[0].title, 'Pasta & Basil®');
-  assert.equal(pinsOut[0].board_name, 'Dinner & Bowls');
 
   const compOut = await getKeywordSERPComparison(dossierSql, 10);
   assert.equal(compOut.current_pins[0].destination_url, '');
@@ -148,21 +140,22 @@ export async function runPhase4A2SerpDisplacedXssTests() {
 
   const payload = assemblePulsePayload({
     folderId: 'all', windowParam: '24h', minAudience: 0,
-    totalActivePinsCount: 0, totalActiveSerpSlots: 0, pinsGainingCount: 0,
-    totalSavesVelocity: 0, totalRepinsDelta: 0, freshRocketCount: 0,
-    breakoutCreatorsCount: 0, bridgePinsCount: 0, sharedCapsulesCount: 0,
-    totalVacuumTop10_24h: 0, domainlessViralTotalCount: 0, vaultSurgeTotalCount: 0,
-    liveDomainCount: 0, matviewKpis: null,
-    breakoutPinsTop250: [], freshRocketPinsTop100: [], vaultSurgePinsFormatted: [],
-    paWinners: [{ pin_id: '950000000005', title: 'Win &amp; Go', link: xssUrl, board_name: 'Top &amp; Best', saves: 100 }],
-    singleAnnotations: [], pairCrossovers: [], tripletCrossovers: [],
-    guidedCapsuleCrossovers: [], creatorBreakouts: [], bridgePins: [],
-    keywordVacuumOpportunities: [], winningBoards: [], vacuumHijackPins: [],
-    domainlessViralPins: [], creationMethodBreakdown: [], dominantColorPalette: [], topArbitrageDomains: []
+    totalActivePinsCount: 1, totalActiveSerpSlots: 1, pinsGainingCount: 1,
+    totalSavesVelocity: 10, totalRepinsDelta: 5, freshRocketCount: 0,
+    breakoutCreatorsCount: 0, totalVacuumTop10_24h: 0,
+    domainlessViralTotalCount: 0, vaultSurgeTotalCount: 0,
+    liveDomainCount: 1,
+    breakoutPinsTop250: [summary], freshRocketPinsTop100: [], vaultSurgePinsFormatted: [],
+    creatorBreakouts: [], winningBoards: [],
+    creationMethodBreakdown: [], dominantColorPalette: [], topArbitrageDomains: []
   });
-  assert.equal(payload.pinarchive_winners[0].link, '');
-  assert.equal(payload.pinarchive_winners[0].title, 'Win & Go');
-  assert.equal(payload.pinarchive_winners[0].board_name, 'Top & Best');
+  assert.equal(payload.breakout_pins[0].destination_url, undefined);
+  assert.equal(payload.breakout_pins[0].title, 'Herb & Lemon®');
+  assert.equal(payload.pinarchive_winners, undefined);
+  assert.equal(payload.guided_capsule_crossovers, undefined);
+  assert.equal(payload.annotation_crossovers, undefined);
+  assert.equal(payload.keyword_vacuums_and_bridges, undefined);
+  assert.equal(payload.hidden_gems_telemetry, undefined);
 }
 
 export async function runPhase4A3Stage0ExpansionTests() {

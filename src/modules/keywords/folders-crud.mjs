@@ -47,8 +47,6 @@ export {
   listFolderCreators,
   listFolderCreatorsWithDiscovery,
   toggleFolderCreatorTracking,
-  resolveFolderCreatorTrackingMode,
-  bulkPulseTrackFolderCreators,
   autoDiscoverFolderCreatorsForKeyword
 } from './folders-creators.mjs';
 export {

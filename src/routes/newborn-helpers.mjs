@@ -85,7 +85,7 @@ export function buildHuntOverridesFromBody(body = {}, { isSnowball = false } = {
     }
   }
 
-  const maxHydrations = f.max_pin_hydrations_per_run ?? body?.max_pin_hydrations_per_run ?? body?.max_pin_hydrations ?? body?.hydration?.max_pin_hydrations_per_run;
+  const maxHydrations = f.max_pin_hydrations_per_run ?? body?.max_pin_hydrations_per_run ?? body?.hydration?.max_pin_hydrations_per_run;
   if (maxHydrations !== undefined && maxHydrations !== null && maxHydrations !== '') {
     patch.discovery = {
       ...(patch.discovery || {}),

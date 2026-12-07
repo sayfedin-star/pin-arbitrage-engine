@@ -62,7 +62,7 @@ jobs:
           DATABASE_URL: ''
         run: npm run check
 
-      - name: 5. Run V5 offline behavioral test suites (17 suites)
+      - name: 5. Run V6 offline behavioral test suites (32 suites)
         env:
           DATABASE_URL: ''
         run: npm test

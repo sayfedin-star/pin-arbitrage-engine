@@ -20,7 +20,6 @@ export {
   listKeywords,
   listKeywordPromotedPins,
   fetchVisualSearchLens,
-  getKeywordPins,
   getKeywordSERPComparison
 } from './serp-dossier-service.mjs';
 

@@ -50,7 +50,7 @@ export function getPinDetailsClientStateMembers() {
         },
         chartTimeframe: '7d',
         chartMetric: 'saves',
-        isDark: (typeof localStorage !== 'undefined') ? (localStorage.getItem('pa_theme') || localStorage.getItem('pin_theme')) === 'dark' : false,
+        isDark: (typeof localStorage !== 'undefined') ? localStorage.getItem('pa_theme') === 'dark' : false,
         hoveredChartPoint: null,
         realWidth: 0,
         realHeight: 0,
@@ -90,7 +90,7 @@ export function getPinDetailsClientStateMembers() {
 
         initTheme() {
           const saved = typeof localStorage !== 'undefined'
-            ? (localStorage.getItem('pa_theme') || localStorage.getItem('pin_theme'))
+            ? localStorage.getItem('pa_theme')
             : null;
           this.isDark = saved === 'dark';
           if (typeof document !== 'undefined' && document.documentElement) {
@@ -113,7 +113,6 @@ export function getPinDetailsClientStateMembers() {
           const nextTheme = this.isDark ? 'dark' : 'light';
           if (typeof localStorage !== 'undefined') {
             localStorage.setItem('pa_theme', nextTheme);
-            localStorage.setItem('pin_theme', nextTheme);
           }
           if (typeof document !== 'undefined' && document.documentElement) {
             if (this.isDark) {
@@ -217,11 +216,6 @@ export function getPinDetailsClientStateMembers() {
 
         isCreatorContext() {
           return this.originSource === 'creator' && Boolean(this.originCreator);
-        },
-
-        getBoardSlug(name) {
-          if (!name) return '';
-          return String(name).toLowerCase().replace(/[^\\p{L}\\p{N}]+/gu, '-').replace(/^-|-$/g, '');
         },
 
         sanitizeReturnUrl(raw) {

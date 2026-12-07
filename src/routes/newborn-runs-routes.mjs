@@ -69,7 +69,7 @@ async function dispatchHuntExecution({
     : {};
 
   const computedEstimatedPins = typeof estimatedPins === 'function' ? estimatedPins(wsSettings) : estimatedPins;
-  const explicitRequestedMode = body?.execution_mode ?? body?.executionMode ?? null;
+  const explicitRequestedMode = body?.execution_mode ?? null;
   const effectiveRequestedMode = explicitRequestedMode || wsSettings?.execution_mode || 'fleet';
   const modeDecision = resolveExecutionMode({ requestedMode: effectiveRequestedMode, keywordsCount, estimatedPins: computedEstimatedPins, env });
   if (modeDecision.error) {
@@ -279,7 +279,7 @@ export async function newbornRunsRoutesPlugin(app) {
           message: 'Provide at least one explicit numeric pin_id for manual Related Pins expansion.'
         }, 400, -1);
       }
-      const requestedMode = String(body?.execution_mode ?? body?.executionMode ?? '').trim().toLowerCase();
+      const requestedMode = String(body?.execution_mode ?? '').trim().toLowerCase();
       if (requestedMode !== 'direct') {
         const rawTargetPerSeed = body?.target_pins ?? body?.paths?.related?.target_pins ?? body?.paths?.related_pins?.target_pins ?? 200;
         const derivedPages = body?.max_pages ?? body?.maxPages ?? Math.max(5, Math.min(80, Math.ceil((Number(rawTargetPerSeed) || 200) / 24)));
@@ -361,7 +361,7 @@ export async function newbornRunsRoutesPlugin(app) {
   app.post('/api/newborn/scheduled-rehunt/trigger', async (request) => {
     const { sql, env } = request.paeApi;
     const body = await request.json().catch(() => ({}));
-    const rawWid = body?.workspace_id ?? body?.workspaceId ?? null;
+    const rawWid = body?.workspace_id ?? null;
     const isAllWorkspaces = rawWid === null || rawWid === undefined || rawWid === '' || (typeof rawWid === 'string' && rawWid.trim().toLowerCase() === 'all');
     const targetWorkspaceId = isAllWorkspaces ? null : parseStrictPositiveInt(rawWid);
     if (!isAllWorkspaces && targetWorkspaceId === null) {

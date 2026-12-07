@@ -54,10 +54,6 @@ export function getKeywordsClientBulkMembers() {
           }
         },
 
-        async bulkRefreshKeywords() {
-          return this.bulkSyncKeywords();
-        },
-
         async bulkToggleKeywordStatus(targetStatus) {
           if (!this.selectedKeywordIds.length || this.isBulkLoading) return;
           this.isBulkLoading = true;

@@ -66,7 +66,7 @@ export function getCanonicalCreativeKey(p) {
  */
 const cleanAnnotationsCache = new WeakMap();
 
-export function extractCleanAnnotations(raw) {
+function extractCleanAnnotations(raw) {
   if (!raw) return [];
   if (typeof raw === 'object' && cleanAnnotationsCache.has(raw)) {
     return cleanAnnotationsCache.get(raw);
@@ -127,17 +127,6 @@ export function extractCleanAnnotations(raw) {
   return result;
 }
 
-/**
- * Numeric Sanitization Helpers (Anti-NaN Shield)
- * Enforces Rule 3 (Numeric & Object Cast Hygiene): Math.max(5, NaN) === NaN.
- */
-export const safeNum = (v) => {
-  if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
-  if (!v) return 0;
-  const n = Number(v);
-  return Number.isFinite(n) ? n : 0;
-};
-
 export function isPlaceholderColor(hex) {
   if (!hex || typeof hex !== 'string') return true;
   const clean = hex.trim().toLowerCase();
@@ -164,8 +153,6 @@ export const fastNum = (v) => {
 /**
  * Static module-level comparators for high-frequency sorting (zero closure allocation)
  */
-export const tagNormAscComparator = (a, b) => (a.norm < b.norm ? -1 : (a.norm > b.norm ? 1 : 0));
-
 export const SKELETON_REPIN_MIN_THRESHOLD = 15;
 
 export const activePinSortComparator = (a, b) => {
@@ -207,17 +194,6 @@ export function makeActivePinSortComparator(windowParam = '24h') {
     return b.save_count - a.save_count;
   };
 }
-
-export const gainThenCountDescComparator = (a, b) => {
-  if (b.total_24h_gain !== a.total_24h_gain) return b.total_24h_gain - a.total_24h_gain;
-  return b.pin_count - a.pin_count;
-};
-
-export const capsuleGroupSortComparator = (a, b) => {
-  if (b.keyword_count !== a.keyword_count) return b.keyword_count - a.keyword_count;
-  if (b.cross_serp_velocity !== a.cross_serp_velocity) return b.cross_serp_velocity - a.cross_serp_velocity;
-  return b.max_score - a.max_score;
-};
 
 /**
  * Merges and ratchets a pin row into pinMap across Active SERP, Displaced Vault, and Creator Viral feeds.

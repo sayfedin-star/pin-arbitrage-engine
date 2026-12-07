@@ -260,7 +260,7 @@
     } else {
       try {
         currentDark = typeof localStorage !== 'undefined'
-          ? (localStorage.getItem('pa_theme') || localStorage.getItem('pin_theme')) === 'dark'
+          ? localStorage.getItem('pa_theme') === 'dark'
           : false;
       } catch (_) {
         currentDark = false;
@@ -271,17 +271,14 @@
     try {
       if (typeof localStorage !== 'undefined') {
         localStorage.setItem('pa_theme', nextDark ? 'dark' : 'light');
-        localStorage.setItem('pin_theme', nextDark ? 'dark' : 'light');
       }
     } catch (_) {}
 
     if (typeof document !== 'undefined' && document.documentElement && document.documentElement.classList) {
       if (nextDark) {
         document.documentElement.classList.add('dark');
-        document.documentElement.classList.remove('light');
       } else {
         document.documentElement.classList.remove('dark');
-        document.documentElement.classList.add('light');
       }
     }
 

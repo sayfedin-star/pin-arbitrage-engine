@@ -42,8 +42,7 @@ export {
   listNewbornCandidates,
   listNewbornDailyCatch,
   updateNewbornCandidateStage,
-  deleteNewbornCandidate,
-  getNewbornCrossoverReport
+  deleteNewbornCandidate
 } from './queries-candidates.mjs';
 
 /**

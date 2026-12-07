@@ -2,7 +2,7 @@
  * tests/helpers/pulse-radar-behavioral-tests.mjs
  *
  * Extracted Global 24h Pulse service, normalizers, payload byte budget,
- * Pin Blueprint, and Pulse/Watchlist/Autocomplete URL sanitizer behavioral tests.
+ * and Pulse/Watchlist/Autocomplete URL sanitizer behavioral tests.
  * Zero filesystem reads (`node:fs` strictly absent).
  */
 
@@ -10,7 +10,6 @@ import assert from 'node:assert/strict';
 
 import { getGlobal24hPulseService } from '../../src/modules/pulse/service.mjs';
 import { invalidateGlobalPulseCache, pulseMemoryCache } from '../../src/lib/cache-registry.mjs';
-import { synthesizePinBlueprint } from '../../src/modules/pulse/pulse-blueprint.mjs';
 import {
   safeNullableNum,
   activePinSortComparator,
@@ -21,9 +20,7 @@ import {
 import { queryActiveSerp, queryKPIs } from '../../src/modules/pulse/pulse-queries.mjs';
 import {
   formatPinSummary,
-  formatMatrixPinSummary,
   buildCreatorBreakouts,
-  buildVacuumsAndBridges,
   assemblePulsePayload,
   stripVerbosePinFields,
   enforcePulsePayloadByteBudget
@@ -156,16 +153,6 @@ export async function runPulseServiceAndNormalizerTests() {
   } finally {
     await pulseApp.close();
   }
-
-  const bp = synthesizePinBlueprint('123456789012345', {
-    breakout_pins: [{
-      pin_id: '123456789012345',
-      title: 'Creamy Garlic Chicken Pasta',
-      visual_annotations: ['chicken pasta', 'weeknight dinner'],
-      domain: 'allrecipes.com'
-    }]
-  });
-  assert.ok(bp && bp.pin_id === '123456789012345');
 }
 
 export async function runPulseWireSanitizerTests() {
@@ -177,10 +164,6 @@ export async function runPulseWireSanitizerTests() {
   assert.equal(formatPinSummary({ pin_id: '900000000001', image_url: rawJs, save_count: 10 }).image_url, '');
   assert.equal(formatPinSummary({ pin_id: '900000000002', image_url: entityJs, save_count: 10 }).image_url, '');
   assert.equal(formatPinSummary({ pin_id: '900000000003', image_url: validImg, save_count: 10 }).image_url, validImg);
-
-  assert.equal(formatMatrixPinSummary({ pin_id: '900000000004', image_url: rawJs, save_count: 10 }).image_url, '');
-  assert.equal(formatMatrixPinSummary({ pin_id: '900000000005', image_url: entityJs, save_count: 10 }).image_url, '');
-  assert.equal(formatMatrixPinSummary({ pin_id: '900000000006', image_url: validImg, save_count: 10 }).image_url, validImg);
 
   const { creatorBreakouts } = buildCreatorBreakouts({
     creatorBreakoutRows: [
@@ -228,71 +211,31 @@ export async function runPulseWireSanitizerTests() {
     folderId: 19,
     windowParam: '24h',
     minAudience: 0,
-    totalActivePinsCount: 0,
-    totalActiveSerpSlots: 0,
-    pinsGainingCount: 0,
-    totalSavesVelocity: 0,
-    totalRepinsDelta: 0,
+    totalActivePinsCount: 2,
+    totalActiveSerpSlots: 2,
+    pinsGainingCount: 1,
+    totalSavesVelocity: 40,
+    totalRepinsDelta: 5,
     freshRocketCount: 0,
     breakoutCreatorsCount: 0,
-    bridgePinsCount: 0,
-    sharedCapsulesCount: 0,
-    totalVacuumTop10_24h: 0,
     domainlessViralTotalCount: 0,
     vaultSurgeTotalCount: 0,
-    liveDomainCount: 0,
+    liveDomainCount: 1,
     matviewKpis: null,
     breakoutPinsTop250: [],
     freshRocketPinsTop100: [],
     vaultSurgePinsFormatted: [],
-    paWinners: [
-      { pin_id: '920000000001', account_username: 'pa_user', title: 'PA Poison', link: rawJs, image_url: entityJs, saves: 300, velocity: 50 },
-      { pin_id: '920000000002', account_username: 'pa_user', title: 'PA Safe', link: 'https://example.com/pa', image_url: validImg, saves: 250, velocity: 40 }
-    ],
-    singleAnnotations: [],
-    pairCrossovers: [],
-    tripletCrossovers: [],
-    guidedCapsuleCrossovers: [],
-    creatorBreakouts: [],
-    bridgePins: [],
-    keywordVacuumOpportunities: [],
-    winningBoards: [],
-    vacuumHijackPins: [],
-    domainlessViralPins: [],
-    creationMethodBreakdown: [],
-    dominantColorPalette: [],
-    topArbitrageDomains: []
+    creatorBreakouts: []
   });
-  assert.equal(assembled.pinarchive_winners[0].image_url, '');
-  assert.equal(assembled.pinarchive_winners[0].link, '');
-  assert.equal(assembled.pinarchive_winners[1].image_url, validImg);
-
-  const vacuumRes = buildVacuumsAndBridges({
-    allActivePins: [],
-    vacuumKwMap: new Map([
-      [7, { keyword_id: 7, keyword_text: 'boho lamp', displaced_24h_count: 2, displaced_top10_24h_count: 2, displaced_top10_7d_count: 3 }],
-      [8, { keyword_id: 8, keyword_text: 'rattan lamp', displaced_24h_count: 1, displaced_top10_24h_count: 1, displaced_top10_7d_count: 1 }]
-    ]),
-    keywordPinStats: new Map([
-      [7, {
-        active_pins_count: 5,
-        total_velocity: 100,
-        top_pin: { pin_id: '950000000001', title: 'Top &amp; Bad', image_url: entityJs, destination_url: rawJs, save_count: 200, daily_save_velocity: 40 }
-      }],
-      [8, {
-        active_pins_count: 3,
-        total_velocity: 60,
-        top_pin: { pin_id: '950000000002', title: 'Top Safe', image_url: validImg, destination_url: 'https://example.com/ok', save_count: 150, daily_save_velocity: 30 }
-      }]
-    ])
-  });
-  const badVac = vacuumRes.keywordVacuumOpportunities.find((v) => v.keyword_id === 7);
-  const okVac = vacuumRes.keywordVacuumOpportunities.find((v) => v.keyword_id === 8);
-  assert.equal(badVac.top_pin.title, 'Top & Bad');
-  assert.equal(badVac.top_pin.image_url, '');
-  assert.equal(badVac.top_pin.destination_url, '');
-  assert.equal(okVac.top_pin.image_url, validImg);
-  assert.equal(okVac.top_pin.destination_url, 'https://example.com/ok');
+  assert.equal(assembled.kpis.total_active_serp_pins, 2);
+  assert.equal(assembled.kpis.active_domains_24h, 1);
+  assert.equal(assembled.kpis.from_matview, undefined);
+  assert.equal(assembled.kpis.matview_refreshed_at, undefined);
+  assert.equal(assembled.pinarchive_winners, undefined);
+  assert.equal(assembled.annotation_crossovers, undefined);
+  assert.equal(assembled.guided_capsule_crossovers, undefined);
+  assert.equal(assembled.keyword_vacuums_and_bridges, undefined);
+  assert.equal(assembled.hidden_gems_telemetry, undefined);
 
   const xssPulseSql = createMockSql((q) => {
     if (/FROM keyword_folders/i.test(q) && /WHERE id =/i.test(q)) {
@@ -344,9 +287,7 @@ export async function runPulseWireSanitizerTests() {
     const safeSerp = body.breakout_pins.find((p) => p.pin_id === '910000000002');
     assert.equal(poisonSerp.image_url, '');
     assert.equal(safeSerp.image_url, validImg);
-    assert.equal(body.pinarchive_winners[0].image_url, '');
-    assert.equal(body.pinarchive_winners[0].link, '');
-    assert.equal(body.pinarchive_winners[1].image_url, validImg);
+    assert.equal(body.pinarchive_winners, undefined);
     assert.equal(body.creator_breakouts[0].avatar_url, '');
     assert.equal(body.creator_breakouts[0].driver_pins.length, 1);
     assert.equal(body.creator_breakouts[0].driver_pins[0].image_url, validImg);

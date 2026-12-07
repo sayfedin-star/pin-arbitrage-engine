@@ -19,7 +19,6 @@ import {
   SUPPORTED_TREND_COUNTRIES,
   getNewbornSettings,
   patchNewbornSettings,
-  resetNewbornSettings,
   evaluateAutomationSchedule,
   getNewbornCookieStatus
 } from '../modules/newborn/settings.mjs';
@@ -86,19 +85,6 @@ export async function newbornSettingsRoutesPlugin(app) {
     const schedule = evaluateAutomationSchedule(settings);
     await invalidateWorkspaceEdgeCache(workspaceId, 'newborn');
 
-    return jsonResponse({
-      success: true,
-      settings,
-      schedule
-    }, 200, -1);
-  });
-
-  // 1C. POST /api/newborn/settings/reset
-  app.post('/api/newborn/settings/reset', async (request) => {
-    const { sql, workspaceId } = request.paeApi;
-    const settings = await resetNewbornSettings(sql, { workspaceId });
-    const schedule = evaluateAutomationSchedule(settings);
-    await invalidateWorkspaceEdgeCache(workspaceId, 'newborn');
     return jsonResponse({
       success: true,
       settings,

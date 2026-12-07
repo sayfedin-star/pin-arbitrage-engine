@@ -17,7 +17,7 @@ import {
   invalidateCachedVisualSearchMatches
 } from './visual-lens-cache.mjs';
 import {
-  extractPinData,
+  extractPinFromHtml,
   getStandardPinterestHeaders,
   PINTEREST_PAGE_HEADERS,
   pinterestFetch,
@@ -326,7 +326,7 @@ export async function fetchVisualSearchLens(
           });
           if (pinRes.ok) {
             const html = await pinRes.text();
-            const ext = extractPinData(html, cleanPin);
+            const ext = extractPinFromHtml(html, cleanPin);
             if (ext) {
               pinRow = markWireDecoded({
                 pin_id: cleanPin,

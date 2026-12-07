@@ -124,7 +124,7 @@ describe('01. Phase 4A.3 Workflow Choice Guard, Watchlist/Folder Fleet Parity & 
     await runWorkflowChoiceEnumGuardTests();
   });
 
-  it('supports GITHUB_PAT parity on /api/watchlist and seals /api/folders/:id/creators/bulk-pulse-track under Zero-VPS-Egress', async () => {
+  it('supports GITHUB_PAT parity on /api/watchlist and verifies retired /api/folders/:id/creators/bulk-pulse-track returns 405', async () => {
     await runWatchlistFolderFleetParityTests();
   });
 

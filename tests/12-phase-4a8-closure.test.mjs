@@ -26,7 +26,7 @@ describe('12. Phase 4A.8 Suite 1 — Multi-Workspace Lifecycle, Isolation & Guar
     await runPhase4A8PinDeleteReapTests();
   });
 
-  it('P1-2 & P2-5: toggleFolderCreatorTracking & bulkPulseTrackFolderCreators never overwrite WS1 creator fields, never leak unlinked IDs on tracked:false, and reject invalid tracking_mode (400)', async () => {
+  it('P1-2 & P2-5: toggleFolderCreatorTracking never overwrites WS1 creator fields and never leaks unlinked IDs on tracked:false', async () => {
     await runPhase4A8FolderCreatorTrackingTests();
   });
 
@@ -40,7 +40,7 @@ describe('12. Phase 4A.8 Suite 2 — L0 Wire Sanitizer, Prototype/DoS Fuzz, Sing
     runPhase4A8WireFuzzAndSinglePassTests();
   });
 
-  it('P1-5 & P3-2: sanitizes outbound RETURNING * and JSONB across creator status, watchlist, folder items, and popular_pins', async () => {
+  it('P1-5 & P3-2: sanitizes outbound RETURNING * and JSONB across creator profile wire, watchlist, folder items, and popular_pins', async () => {
     await runPhase4A8OutboundReturningSweepTests();
   });
 });

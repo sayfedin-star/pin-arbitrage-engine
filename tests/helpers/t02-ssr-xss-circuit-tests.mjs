@@ -6,7 +6,7 @@
 
 import assert from 'node:assert/strict';
 import {
-  extractPinData,
+  extractPinFromHtml,
   extractCanonicalNumericPinId,
   canonicalizeArticleUrlForCount,
   getStandardPinterestHeaders,
@@ -43,7 +43,6 @@ import {
   qualifyPin,
   isPinQualified
 } from '../../src/domain/normalizers.mjs';
-import { formatEntityAgeFromDays } from '../../src/utils.mjs';
 import { loadFixtureText, loadFixtureJson, withMockedGlobalFetch } from './mock-harness.mjs';
 
 export async function runFixtureSsrRelayParsingTests() {
@@ -53,10 +52,10 @@ export async function runFixtureSsrRelayParsingTests() {
   const relays = extractRelayCompletedPayloads(htmlFixture);
   assert.ok(Array.isArray(relays));
 
-  const parsedHtml = extractPinData(htmlFixture, '123456789012345678');
+  const parsedHtml = extractPinFromHtml(htmlFixture, '123456789012345678');
   assert.ok(parsedHtml, 'SSR fixture must parse into a pin object');
   assert.match(String(parsedHtml.pin_id), /^\d+$/);
-  assert.equal(extractPinData(htmlFixture, '123456789012345678').pin_id, parsedHtml.pin_id);
+  assert.equal(extractPinFromHtml(htmlFixture, '123456789012345678').pin_id, parsedHtml.pin_id);
 
   const relayNode = findPinInTree(relayFixture, '70437491132581');
   assert.ok(relayNode, 'findPinInTree must locate the Relay V3 pin by numeric entityId');
@@ -89,7 +88,7 @@ export async function runFixtureSsrRelayParsingTests() {
         <script>window.__TARGET__ = {"id":"11111111111111","repin_count":42,"title":"Exact Pin"};</script>
       </head><body></body></html>
     `;
-  const extracted = extractPinData(customHtml, '11111111111111');
+  const extracted = extractPinFromHtml(customHtml, '11111111111111');
   assert.equal(extracted.pin_id, '11111111111111');
   assert.equal(extracted.title, 'Baked Pasta Pin');
 
@@ -183,13 +182,10 @@ export function runXssCssSanitizationTests() {
   const recentIso = new Date(Date.now() - 5 * 86400_000).toISOString();
   assert.equal(qualifyPin({ save_count: 120, repin_count: 30, created_at_pinterest: recentIso }, rules).qualified, true);
   assert.equal(isPinQualified({ save_count: 5, repin_count: 1, created_at_pinterest: recentIso }, rules), false);
-  assert.equal(formatEntityAgeFromDays(45), '45d');
-  assert.equal(formatEntityAgeFromDays(364.9), '1.0y');
-  assert.equal(formatEntityAgeFromDays(364.2), '364d');
 }
 
 export async function runCircuitBreakerAndAbortTests() {
-  const breaker = new PinterestCircuitBreaker({ failureThreshold: 2, resetTimeoutMs: 60000 });
+  const breaker = new PinterestCircuitBreaker({ failureThreshold: 2, baseCooldownMs: 60000 });
   breaker.recordFailure(502);
   assert.equal(breaker.getState().consecutiveFailures, 1);
   assert.equal(breaker.getState().state, 'CLOSED');
@@ -219,7 +215,7 @@ export async function runCircuitBreakerAndAbortTests() {
   assert.equal(capturedHeaders[uaKey], 'CustomUA/1.0');
 
   // External caller abort must NOT trip a fresh breaker
-  const freshBreaker = new PinterestCircuitBreaker({ failureThreshold: 1, resetTimeoutMs: 60000 });
+  const freshBreaker = new PinterestCircuitBreaker({ failureThreshold: 1, baseCooldownMs: 60000 });
   const ac = new AbortController();
   await withMockedGlobalFetch(async (_url, init) => new Promise((_res, rej) => {
     const abortNow = () => rej(new DOMException('Caller cancelled', 'AbortError'));
@@ -246,7 +242,7 @@ export async function runHttp429NonTombstoningTests() {
   try {
     await withMockedGlobalFetch(async () => new Response('Too Many Requests', { status: 429 }), async () => {
       const pidgetsMap = await fetchPinsBatchFromPidgets(['100000000001'], {
-        circuitBreaker: new PinterestCircuitBreaker({ failureThreshold: 5, resetTimeoutMs: 60000 }),
+        circuitBreaker: new PinterestCircuitBreaker({ failureThreshold: 5, baseCooldownMs: 60000 }),
         sleepMs: 0
       });
       assert.equal(pidgetsMap.rateLimited, true);
@@ -255,7 +251,7 @@ export async function runHttp429NonTombstoningTests() {
 
       const pinResEnv = await fetchPinFromPinResource('100000000001', {
         returnEnvelope: true,
-        circuitBreaker: new PinterestCircuitBreaker({ failureThreshold: 5, resetTimeoutMs: 60000 })
+        circuitBreaker: new PinterestCircuitBreaker({ failureThreshold: 5, baseCooldownMs: 60000 })
       });
       assert.equal(pinResEnv.status, 429);
       assert.equal(pinResEnv.rate_limited, true);
@@ -263,13 +259,13 @@ export async function runHttp429NonTombstoningTests() {
 
       const hybrid429 = await fetchPinHybrid('100000000001', {
         timeoutMs: 3000,
-        circuitBreaker: new PinterestCircuitBreaker({ failureThreshold: 5, resetTimeoutMs: 60000 })
+        circuitBreaker: new PinterestCircuitBreaker({ failureThreshold: 5, baseCooldownMs: 60000 })
       });
       assert.equal(hybrid429.ok, false);
       assert.notEqual(hybrid429.confirmed_deleted, true, 'fetchPinHybrid HTTP 429 must NEVER set confirmed_deleted=true');
 
       const robust429 = await fetchPinFromPinterest('100000000001', {
-        circuitBreaker: new PinterestCircuitBreaker({ failureThreshold: 5, resetTimeoutMs: 60000 })
+        circuitBreaker: new PinterestCircuitBreaker({ failureThreshold: 5, baseCooldownMs: 60000 })
       });
       assert.notEqual(robust429?.confirmed_deleted, true);
     });
@@ -277,7 +273,7 @@ export async function runHttp429NonTombstoningTests() {
     await withMockedGlobalFetch(async () => new Response('Not Found', { status: 404 }), async () => {
       const pinRes404 = await fetchPinFromPinResource('100000000001', {
         returnEnvelope: true,
-        circuitBreaker: new PinterestCircuitBreaker({ failureThreshold: 5, resetTimeoutMs: 60000 })
+        circuitBreaker: new PinterestCircuitBreaker({ failureThreshold: 5, baseCooldownMs: 60000 })
       });
       assert.equal(pinRes404.status, 404);
       assert.equal(pinRes404.confirmed_deleted, true);
@@ -340,7 +336,7 @@ export async function runAuthVsZeroCookieModeTests() {
     const sentHeadersLog = [];
     let statusIdx = 0;
     const responseStatuses = [200, 401, 412, 200];
-    const authBreaker = new PinterestCircuitBreaker({ failureThreshold: 1, resetTimeoutMs: 60_000 });
+    const authBreaker = new PinterestCircuitBreaker({ failureThreshold: 1, baseCooldownMs: 60_000 });
     const wwwLimitBefore = globalPinterestAimdController.getLimit('www');
 
     await withMockedGlobalFetch(async (url, init) => {

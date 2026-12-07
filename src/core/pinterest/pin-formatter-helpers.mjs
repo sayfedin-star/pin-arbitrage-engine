@@ -220,7 +220,7 @@ export function extractCreationMethodAndMedia(pin, { hasExplicitSaves, isUnhydra
   );
   const hasSpecificExplicitMethod = Boolean(
     explicitMethodCandidate &&
-    !['pinterest_platform', 'unhydrated_stub', 'organic_pin'].includes(explicitMethodCandidate.toLowerCase())
+    !['pinterest_platform', 'unhydrated_stub'].includes(explicitMethodCandidate.toLowerCase())
   );
 
   const rawProvider = safeString(

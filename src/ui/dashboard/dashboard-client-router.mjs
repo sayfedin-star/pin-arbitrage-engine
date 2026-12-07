@@ -19,7 +19,7 @@ export function getDashboardClientRouterMembers() {
           this._hasInitialized = true;
           try {
             const savedTheme = typeof localStorage !== 'undefined'
-              ? (localStorage.getItem('pa_theme') || localStorage.getItem('pin_theme'))
+              ? localStorage.getItem('pa_theme')
               : null;
             this.isDark = savedTheme === 'dark';
             this.darkMode = this.isDark;
@@ -56,7 +56,7 @@ export function getDashboardClientRouterMembers() {
           const RESERVED_SYSTEM_SLUGS = new Set([
             'api', 'fleet', 'settings', 'admin', 'health', 'favicon.ico',
             'robots.txt', 'index.html', 'assets', 'static', 'pin', 'pins',
-            'accounts', 'creators', 'creator', 'pinarchive', 'keywords', 'keyword',
+            'creators', 'creator', 'keywords', 'keyword',
             'overview', 'home', 'dashboard', 'domains', 'folders', 'folder',
             'campaign-folders', 'discovery', 'discover', 'board', 'boards',
             'feed', 'search', 'newborn', 'watchlist', 'radar', 'campaigns', 'pulse', '24h'
@@ -101,7 +101,7 @@ export function getDashboardClientRouterMembers() {
             }
           }
 
-          if (cleanFirst === 'accounts' || cleanFirst === 'creators' || cleanFirst === 'pinarchive' || cleanFirst === '' || cleanFirst === 'overview' || cleanFirst === 'dashboard') {
+          if (cleanFirst === 'creators' || cleanFirst === '' || cleanFirst === 'overview' || cleanFirst === 'dashboard') {
             if (isPopstate) {
               if (this.activeBoardName) this.closeBoardPage(false);
               if (this.activeCreator) this.closeCreatorProfile(false);
@@ -180,18 +180,6 @@ export function getDashboardClientRouterMembers() {
               if (typeof window !== 'undefined' && window.lucide) window.lucide.createIcons();
             });
           }
-        },
-
-        switchTab(tab) {
-          this._abortSlots('competitors', 'creator_detail', 'creator_pins', 'creator_urls', 'creator_boards');
-          if (this.activeBoardName) this.closeBoardPage(false);
-          if (this.activeCreator) this.closeCreatorProfile(false);
-          this.currentTab = 'creators_archive';
-          if (!this._competitorsFullyLoaded || this.competitors.length === 0) this.fetchCompetitors();
-          if (typeof window !== 'undefined' && window.location.pathname !== '/creators' && !this.scopedFolderId) {
-            window.history.pushState(null, '', '/creators');
-          }
-          this.$nextTick(() => { if (typeof window !== 'undefined' && window.lucide) window.lucide.createIcons(); });
         },
 
         async openCreatorPage(creator, tab = 'overview', updateHistory = true) {
@@ -332,10 +320,6 @@ export function getDashboardClientRouterMembers() {
           await this.openCreatorPage(existing || { username: clean, display_name: clean }, tab, updateHistory);
         },
 
-        openCreatorDossierByName(username) {
-          return this.openCreatorByHandle(username, 'overview', true);
-        },
-
         switchCreatorTab(tab) {
           this._abortSlots('creator_pins', 'creator_urls', 'creator_boards');
           const nextTab = (tab === 'top_urls' && this.externalUrlsCount <= 0) ? 'overview' : tab;
@@ -419,15 +403,5 @@ export function getDashboardClientRouterMembers() {
 
         openPinDossier(pin) {
           return this.openPinPage(pin);
-        },
-
-        async copyPinField(type, text) {
-          if (!text) return;
-          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.copyText === 'function') {
-            await window.PAE.copyText(String(text));
-          } else if (typeof navigator !== 'undefined' && navigator.clipboard) {
-            await navigator.clipboard.writeText(String(text));
-          }
-          this.showToast('Copied ' + type + ' to clipboard.', 'success');
         }`;
 }

@@ -420,4 +420,4 @@ export async function queryConsolidateTopRisingPins(sql, targetAccount = '') {
   `;
 }
 
-export { matchesTargetBoard } from './creator-board-matcher.mjs';
+export { matchesTargetBoard } from '../../src/domain/board-matcher.mjs';

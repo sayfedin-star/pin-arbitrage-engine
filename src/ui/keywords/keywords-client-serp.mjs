@@ -318,10 +318,7 @@ export function getKeywordsClientSerpMembers() {
             list = list.filter(p => String(p.domain || '').toLowerCase() === targetDom);
           }
           if (this.formatFilter && this.formatFilter !== 'ALL') {
-            const normFmt = (raw) => {
-              const u = String(raw || 'STANDARD IMAGE').trim().toUpperCase();
-              return (u === 'ORGANIC PIN' || u === 'ORGANIC_PIN' || u === 'ORGANIC') ? 'STANDARD IMAGE' : u;
-            };
+            const normFmt = (raw) => String(raw || 'STANDARD IMAGE').trim().toUpperCase();
             const targetFmt = normFmt(this.formatFilter);
             list = list.filter(p => normFmt(p.metadata?.format || p.format) === targetFmt);
           }
@@ -439,13 +436,5 @@ export function getKeywordsClientSerpMembers() {
 
         isPinSelected(pinId) {
           return this.selectedPinIds.includes(pinId);
-        },
-
-        togglePinTags(pinId) {
-          this.expandedPinTagIds[pinId] = !this.expandedPinTagIds[pinId];
-        },
-
-        isPinTagsExpanded(pinId) {
-          return Boolean(this.expandedPinTagIds[pinId]);
         }`;
 }

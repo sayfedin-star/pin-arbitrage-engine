@@ -2,7 +2,7 @@
  * Native Fastify UI HTML Pages & Static Shell Plugin (src/routes/pages.mjs)
  *
  * Serves `/pae-shell.js` and `/assets/js/:assetFile` from pre-warmed in-memory buffers
- * with weak SHA-256 ETags (`W/"<sha256>"`) and registers canonical V4 SSR HTML studios
+ * with weak SHA-256 ETags (`W/"<sha256>"`) and registers canonical V6 SSR HTML studios
  * directly on Fastify's radix tree.
  */
 
@@ -67,7 +67,7 @@ function sendNotFoundText(reply, text = 'Page Not Found') {
 }
 
 /**
- * Registers all static UI asset routes and canonical V4 SSR studio pages natively on Fastify.
+ * Registers all static UI asset routes and canonical V6 SSR studio pages natively on Fastify.
  */
 export async function pagesRoutesPlugin(app, options = {}) {
   const pageHtmlHeaders = buildPageHtmlHeaders(Boolean(options.allowDevIframe));
@@ -155,7 +155,7 @@ export async function pagesRoutesPlugin(app, options = {}) {
     return reply.code(200).send('User-agent: *\nDisallow: /api/\n');
   });
 
-  // 3. Canonical V4 Core Studios
+  // 3. Canonical V6 Core Studios
   const renderRadar = async (request, reply) => {
     const tabParam = String(request.query?.tab || 'pulse');
     const folderIdParam = String(request.query?.folder_id || '');
@@ -237,7 +237,7 @@ export async function pagesRoutesPlugin(app, options = {}) {
     });
   });
 
-  // 4. Pin Intelligence & Legacy Creator Pin 301 Unification
+  // 4. Pin Intelligence
   const renderPinDetail = async (request, reply) => {
     const cleanPinId = String(request.params?.pin_id || '').trim();
     if (!cleanPinId || !isValidPinId(cleanPinId)) {
@@ -256,35 +256,6 @@ export async function pagesRoutesPlugin(app, options = {}) {
   };
   app.get('/pin/:pin_id', renderPinDetail);
   app.get('/pins/:pin_id', renderPinDetail);
-
-  const redirectLegacyCreatorPin = async (request, reply) => {
-    const rawUsername = safeDecodeParam(request.params?.username).trim();
-    const userLower = rawUsername.toLowerCase();
-    const cleanPinId = String(request.params?.pin_id || '').trim();
-
-    if (userLower === 'api') {
-      return jsonResponse({ success: false, error: 'NOT_FOUND', message: 'API endpoint not found.' }, 404, 0, null, reply);
-    }
-    if (!rawUsername || RESERVED_KEYWORD_SLUGS.has(userLower) || !isValidPinId(cleanPinId)) {
-      return sendNotFoundText(reply, 'Page Not Found');
-    }
-
-    const cleanCreator = rawUsername.replace(/^@+/, '').trim();
-    const reqUrl = String(request.url || '/');
-    const qIdx = reqUrl.indexOf('?');
-    const targetParams = new URLSearchParams(qIdx === -1 ? '' : reqUrl.slice(qIdx + 1));
-    if (!targetParams.has('creator') && !targetParams.has('account') && cleanCreator) {
-      targetParams.set('creator', cleanCreator);
-    }
-    const qs = targetParams.toString();
-    return reply
-      .code(301)
-      .header('Location', `/pin/${cleanPinId}${qs ? `?${qs}` : ''}`)
-      .header('Cache-Control', 'public, max-age=86400')
-      .send('');
-  };
-  app.get('/:username/pin/:pin_id', redirectLegacyCreatorPin);
-  app.get('/:username/pins/:pin_id', redirectLegacyCreatorPin);
 
   // 5. Campaign Workspace Rooms (/campaigns, /campaigns/:folderId, /campaigns/:folderId/:room)
   app.get('/campaigns', async (request, reply) => {

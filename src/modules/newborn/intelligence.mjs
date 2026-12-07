@@ -57,7 +57,7 @@ export function classifyPinProvenance(pin = {}) {
     provenance = 'VIDEO';
   } else if (existing === 'IDEA_PIN' || pin.is_idea_pin || /idea_pin|story_pin/.test(rawMethod)) {
     provenance = 'IDEA_PIN';
-  } else if (existing === 'PINTEREST_PLATFORM' || existing === 'ORGANIC_PIN' || /organic_pin|scraped|rss|api|pinterest_platform/.test(rawMethod)) {
+  } else if (existing === 'PINTEREST_PLATFORM' || /scraped|rss|api|pinterest_platform/.test(rawMethod)) {
     provenance = 'PINTEREST_PLATFORM';
   }
 

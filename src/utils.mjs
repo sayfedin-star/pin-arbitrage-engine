@@ -217,22 +217,3 @@ export function escapeSqlWildcards(input) {
   return input.replace(/[\\%_]/g, '\\$&');
 }
 
-// [INVARIANT: STRICT-TIME-FORMATTING-SSOT]
-/**
- * Format entity age from numeric days
- * >= 365d: display in years only (e.g. '11.2y', '2.1y' - strictly NO parenthetical days, NO 'ago' suffix)
- * < 365d: display in days only (e.g. '145d', '12d')
- * @param {number|string|null} days - Age in days
- * @returns {string} Formatted age (e.g. '11.2y' or '145d')
- */
-export function formatEntityAgeFromDays(days) {
-  if (days == null || days === '') return '—';
-  const numDays = Number(days);
-  if (!isFinite(numDays) || numDays < 0) return '—';
-  if (Math.round(numDays) >= 365) {
-    const years = (numDays / 365).toFixed(1);
-    return `${years}y`;
-  }
-  return `${Math.round(numDays)}d`;
-}
-

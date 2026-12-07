@@ -6,7 +6,7 @@
 
 import assert from 'node:assert/strict';
 import {
-  extractPinData,
+  extractPinFromHtml,
   canonicalizeArticleUrlForCount,
   pinterestFetch,
   fetchPinsBatchFromPidgets,
@@ -55,7 +55,7 @@ export async function runPreSanitizeEntityDecodeTests() {
       <meta property="og:description" content="Quick &amp; Creamy">
       <meta property="og:image" content="https://i.pinimg.com/736x/aa/bb/img.jpg?w=736&amp;q=80">
     </head><body></body></html>`;
-  const extracted = extractPinData(htmlWithEntities, '400000000003');
+  const extracted = extractPinFromHtml(htmlWithEntities, '400000000003');
   assert.equal(extracted.title, "Baked Mac & Cheese '26");
   assert.equal(extracted.description, 'Quick & Creamy');
   assert.equal(extracted.image_url, 'https://i.pinimg.com/736x/aa/bb/img.jpg?w=736&q=80');
@@ -91,7 +91,7 @@ export async function runPreSanitizeEntityDecodeTests() {
   await withMockedGlobalFetch(pidgetsMock, async () => {
     const batch = await fetchPinsBatchFromPidgets(['400000000004', '400000000005'], {
       headers: { Cookie: '_pinterest_sess=drop', 'X-CSRFToken': 'dropCsrf' },
-      circuitBreaker: new PinterestCircuitBreaker({ failureThreshold: 5, resetTimeoutMs: 60_000 }),
+      circuitBreaker: new PinterestCircuitBreaker({ failureThreshold: 5, baseCooldownMs: 60_000 }),
       sleepMs: 0
     });
     const p4 = batch.get('400000000004');
@@ -114,7 +114,7 @@ export async function runPreSanitizeEntityDecodeTests() {
   // 4. autocomplete-service (zero account_type SQL ref + HTML entity decoding)
   const sql = createMockSql((q) => {
     if (q.includes('FROM tracked_keywords tk')) {
-      return [{ id: 1, keyword: 'mac &amp; cheese', canonical_keyword: 'mac-cheese', category: 'Food &amp; Drink', active_pin_count: 10, target_pin_count: 20, avg_daily_velocity: 4.5, is_active: true }];
+      return [{ id: 1, keyword: 'mac &amp; cheese', canonical_keyword: 'mac-cheese', category: 'Food &amp; Drink', active_pin_count: 10, avg_daily_velocity: 4.5, is_active: true }];
     }
     if (q.includes('FROM competitor_profiles cp')) {
       assert.equal(q.includes('account_type'), false, 'autocomplete-service creator query must not reference retired account_type');
@@ -126,7 +126,9 @@ export async function runPreSanitizeEntityDecodeTests() {
     return [];
   });
   const autoOut = await searchMultiEntityAutocomplete(sql, { query: 'mac', types: 'keywords,creators,folders', workspaceId: 1 });
+  assert.equal(autoOut.results, undefined);
   assert.equal(autoOut.entities.keywords[0].label, 'mac & cheese');
+  assert.equal(autoOut.entities.keywords[0].target_pin_count, undefined);
   assert.equal(autoOut.entities.keywords[0].category, 'Food & Drink');
   assert.equal(autoOut.entities.creators[0].display_name, "Mac & Cheese 'Pro'");
   assert.equal('account_type' in autoOut.entities.creators[0], false);
@@ -136,7 +138,7 @@ export async function runPreSanitizeEntityDecodeTests() {
   // P3-3: autocomplete-service decodes r.keyword BEFORE resolveKeywordUrl when canonical_keyword is absent
   const sqlNoCanon = createMockSql((q) => {
     if (q.includes('FROM tracked_keywords tk')) {
-      return [{ id: 11, keyword: 'Tom &amp; Jerry', canonical_keyword: null, category: 'General', active_pin_count: 5, target_pin_count: 10, avg_daily_velocity: 2, is_active: true }];
+      return [{ id: 11, keyword: 'Tom &amp; Jerry', canonical_keyword: null, category: 'General', active_pin_count: 5, avg_daily_velocity: 2, is_active: true }];
     }
     return [];
   });
@@ -189,7 +191,7 @@ export async function runPhase4A1UrlRemnantHeadersTests() {
     json: { ok: true }
   })));
   await withMockedGlobalFetch(p21Mock, async () => {
-    const breaker = new PinterestCircuitBreaker({ failureThreshold: 5, resetTimeoutMs: 60_000 });
+    const breaker = new PinterestCircuitBreaker({ failureThreshold: 5, baseCooldownMs: 60_000 });
     for (const u of zeroCookieUrls) {
       const res = await pinterestFetch(u, {
         zone: 'AUTH_COOKIE',
@@ -261,7 +263,7 @@ export async function runPhase4A1UrlRemnantHeadersTests() {
       stopBeforeTimestamp: cutoffIso,
       earlyStopStreak: 5,
       sleepMs: 0,
-      circuitBreaker: new PinterestCircuitBreaker({ failureThreshold: 5, resetTimeoutMs: 60_000 })
+      circuitBreaker: new PinterestCircuitBreaker({ failureThreshold: 5, baseCooldownMs: 60_000 })
     });
     assert.equal(res.ok, true);
     assert.equal(res.pages_fetched, 2, 'Fresh pins after 5 old Showcase pins must reset streak so Page 2 is still fetched');

@@ -167,8 +167,7 @@ function normalizeProvenanceArray(rawList, fallbackList) {
   const out = [];
   const seen = new Set();
   for (const item of rawList) {
-    const raw = String(item || '').trim().toUpperCase().replace(/[\s-]+/g, '_');
-    const clean = raw === 'ORGANIC_PIN' ? 'PINTEREST_PLATFORM' : raw;
+    const clean = String(item || '').trim().toUpperCase().replace(/[\s-]+/g, '_');
     if (VALID_PROVENANCE_SET.has(clean) && !seen.has(clean)) {
       seen.add(clean);
       out.push(clean);

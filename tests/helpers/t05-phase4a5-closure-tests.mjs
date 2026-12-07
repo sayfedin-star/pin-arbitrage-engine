@@ -63,7 +63,7 @@ export async function runPhase4A5UnifiedLifecycleTests() {
     if (/SELECT id, keyword, canonical_keyword, category\s+FROM tracked_keywords/i.test(q)) {
       return [{
         id: 777, keyword: 'ws1 ungrouped gem', canonical_keyword: 'ws1-ungrouped-gem', category: 'Food',
-        is_active: true, target_pin_count: 30, crawl_pages_limit: 2, inspection_mode: 'full_catalog',
+        is_active: true, target_pin_count: 30, inspection_mode: 'full_catalog',
         top_pin_title: 'Private WS1 Title', top_pin_image: 'https://private.example/img.jpg',
         avg_daily_velocity: 145
       }];

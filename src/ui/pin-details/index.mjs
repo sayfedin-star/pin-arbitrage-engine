@@ -24,20 +24,7 @@ ${renderSharedDocumentHead({
   title: `Pin Dossier #${escapedPinId} — Pin Arbitrage Engine`,
   referrerPolicy: 'same-origin',
   includeThemeScript: true,
-  syncLightClass: true,
-  tailwindScriptHtml: `  <script>
-    tailwind.config = {
-      darkMode: 'class',
-      theme: {
-        extend: {
-          fontFamily: {
-            sans: ['Geist', 'system-ui', '-apple-system', 'sans-serif'],
-            mono: ['JetBrains Mono', 'monospace']
-          }
-        }
-      }
-    };
-  </script>`
+  syncLightClass: true
 })}
 ${getPinDetailsStyles()}
 </head>

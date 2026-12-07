@@ -28,7 +28,7 @@ import {
   inspectTestFileAstHygiene,
   parseModuleInfo
 } from '../../scripts/lib/dag-ast-hygiene.mjs';
-import { matchesTargetBoard } from '../../scripts/lib/creator-board-matcher.mjs';
+import { matchesTargetBoard } from '../../src/domain/board-matcher.mjs';
 import { WS_HEADERS, WORKSPACES_FIXTURE } from './t12-lifecycle-wire-tests.mjs';
 
 export async function runPhase4A8CircuitBreakerAndWorkflowTests() {
@@ -83,10 +83,6 @@ export async function runPhase4A8CircuitBreakerAndWorkflowTests() {
     const crDisp = await app.inject({ method: 'POST', url: '/api/creators/dispatch-crawl', headers: WS_HEADERS(1), payload: JSON.stringify({ username: 'chef_baker', crawl_mode: 'metrics_only', execution_mode: 'fleet' }) });
     assert.equal(crDisp.statusCode, 503);
     assert.equal(crDisp.json().error, 'GITHUB_TOKEN_MISSING');
-
-    const bpDisp = await app.inject({ method: 'POST', url: '/api/folders/10/creators/bulk-pulse-track', headers: WS_HEADERS(1), payload: JSON.stringify({ usernames: ['chef_baker'], sync_now: true }) });
-    assert.equal(bpDisp.statusCode, 503);
-    assert.equal(bpDisp.json().error, 'GITHUB_TOKEN_MISSING');
 
     const nbDisp = await app.inject({ method: 'POST', url: '/api/newborn/fleet-dispatch', headers: WS_HEADERS(1), payload: JSON.stringify({ seed_keyword: 'pasta' }) });
     assert.equal(nbDisp.statusCode, 503);

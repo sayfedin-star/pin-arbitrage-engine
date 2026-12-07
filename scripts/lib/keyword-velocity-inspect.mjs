@@ -44,17 +44,6 @@ async function inspectPin(pin, kw, options = {}) {
   }
 
   const meta = (pin.metadata && typeof pin.metadata === 'object') ? pin.metadata : {};
-  const wasDeepHydrated = Boolean(
-    pin.is_deep_hydrated === true ||
-    pin.is_deep_hydrated === 'true' ||
-    pin.is_hydrated === true ||
-    meta.is_deep_hydrated === true ||
-    meta.is_deep_hydrated === 'true' ||
-    (pin.creation_method && pin.creation_method !== 'unhydrated_stub')
-  );
-
-  const hasAnnotations = sanitizeVisualAnnotations(pin.visual_annotations ?? meta.visual_annotations, { maxItems: 15 }).length > 0;
-  const isTelemetryOnly = Boolean(pin.is_displaced || (wasDeepHydrated && hasAnnotations));
   const hybridFn = typeof options.fetchPinHybridFn === 'function' ? options.fetchPinHybridFn : fetchPinHybrid;
   const htmlFn = typeof options.fetchPinFromPinterestFn === 'function' ? options.fetchPinFromPinterestFn : fetchPinFromPinterest;
 
@@ -68,7 +57,7 @@ async function inspectPin(pin, kw, options = {}) {
   const isConfirmed404Response = (res, err) => classifyInspectPinOutcome(res, err).isConfirmed404;
 
   try {
-    fetchRes = await hybridFn(pin.pin_id, { isTelemetryOnly, ...(signal ? { signal } : {}) });
+    fetchRes = await hybridFn(pin.pin_id, signal ? { signal } : {});
     const isRateLimited = isRateLimitResponse(fetchRes, null);
     const isTransient = isTransientResponse(fetchRes, null);
     const isConfirmedDead = isConfirmed404Response(fetchRes, null);

@@ -276,7 +276,7 @@ function mergeRelayV3Pin(target, v3) {
  * 5. JSON-LD schema (<script type="application/ld+json">)
  * 6. OpenGraph / pinterest:* meta tags
  */
-function extractPinFromHtml(rawHtml, pinId) {
+export function extractPinFromHtml(rawHtml, pinId) {
   if (!rawHtml || typeof rawHtml !== 'string') return null;
   const html = rawHtml.length > 4000000 ? rawHtml.slice(0, 4000000) : rawHtml;
 
@@ -429,7 +429,7 @@ function extractPinFromHtml(rawHtml, pinId) {
       formatted.saves = ogSaves;
       formatted.save_count = ogSaves;
       formatted.has_explicit_saves = true;
-      if (formatted.creation_method === 'unhydrated_stub' || formatted.creation_method === 'organic_pin') {
+      if (formatted.creation_method === 'unhydrated_stub') {
         formatted.creation_method = 'pinterest_platform';
         formatted.method = 'pinterest_platform';
       }
@@ -445,8 +445,3 @@ function extractPinFromHtml(rawHtml, pinId) {
   }
   return formatted;
 }
-
-/**
- * Unified HTML Pin Extractor alias preserving backwards compatibility.
- */
-export const extractPinData = extractPinFromHtml;

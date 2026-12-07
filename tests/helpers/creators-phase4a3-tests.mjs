@@ -122,7 +122,7 @@ export async function runPhase4A3GuardsTests() {
     return [];
   });
 
-  // 2. P1-1: POST /api/creators empty/reserved -> 400; cross-tenant foreign/shared -> 200 with 0 SQL writes; POST /status -> 409 CREATOR_SHARED + account alias
+  // 2. P1-1: POST /api/creators empty/reserved -> 400; cross-tenant foreign/shared -> 200 with 0 SQL writes; retired POST /status -> 404
   const p1Sql = makeMultiTenantSql();
   const p1App = makeTestApp({ sql: p1Sql });
   try {
@@ -163,27 +163,15 @@ export async function runPhase4A3GuardsTests() {
       'Cross-tenant / shared POST /api/creators must enroll caller in workspace_watchlist'
     );
 
-    // POST /api/creators/status: V6 updates workspace-scoped folder_competitor_items / workspace_watchlist (0 shared competitor_profiles UPDATEs)
-    const sharedStatus = await p1App.inject({
+    // Retired POST /api/creators/status returns 404 with 0 DB mutations
+    const retiredStatus = await p1App.inject({
       method: 'POST',
       url: '/api/creators/status',
       headers: ws1Headers,
       remoteAddress: '127.0.0.7',
       payload: { account: 'shared_handle', is_active: false }
     });
-    assert.equal(sharedStatus.statusCode, 200);
-    assert.equal(p1Sql.calls.some((c) => /UPDATE competitor_profiles/i.test(c.sql)), false);
-    assert.ok(p1Sql.calls.some((c) => /UPDATE folder_competitor_items/i.test(c.sql)));
-    assert.ok(p1Sql.calls.some((c) => /UPDATE workspace_watchlist/i.test(c.sql)));
-
-    const soleStatus = await p1App.inject({
-      method: 'POST',
-      url: '/api/creators/status',
-      headers: ws1Headers,
-      remoteAddress: '127.0.0.7',
-      payload: { account: 'secret_ws1_handle', is_active: false }
-    });
-    assert.equal(soleStatus.statusCode, 200);
+    assert.equal(retiredStatus.statusCode, 404);
     assert.equal(p1Sql.calls.some((c) => /UPDATE competitor_profiles/i.test(c.sql)), false);
   } finally {
     await p1App.close();

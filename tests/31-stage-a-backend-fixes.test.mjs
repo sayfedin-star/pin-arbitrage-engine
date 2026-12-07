@@ -5,8 +5,6 @@
  * - F-01a (P0): Cross-workspace creator count oracle & 0-badge parity in
  *   `folders-read-sql.mjs`, plus defense-in-depth `workspace_id` scoping in
  *   `folders-read-sql.mjs`, `folders-read.mjs`, and `folders-pruning.mjs`.
- * - F-01b (P0): Workspace-scoped `LEFT JOIN competitor_profiles` in
- *   `bulkPulseTrackFolderCreators` (`folders-creators.mjs`).
  * - F-02  (P1): Shared Newborn surface alias-group expander across
  *   `queries-candidates-helpers.mjs`, `inbox-service.mjs`, and `queries-candidates.mjs`.
  *
@@ -26,7 +24,6 @@ import {
   getFolder
 } from '../src/modules/keywords/folders-read.mjs';
 import { getFoldersForKeyword } from '../src/modules/keywords/folders-pruning.mjs';
-import { bulkPulseTrackFolderCreators } from '../src/modules/keywords/folders-creators.mjs';
 import {
   expandNewbornSurfaceFilter,
   buildNewbornSurfaceWhereSql
@@ -36,10 +33,7 @@ import {
   promoteFolderNewbornInbox,
   discardFolderNewbornInbox
 } from '../src/modules/newborn/inbox-service.mjs';
-import {
-  listNewbornCandidates,
-  getNewbornCrossoverReport
-} from '../src/modules/newborn/queries-candidates.mjs';
+import { listNewbornCandidates } from '../src/modules/newborn/queries-candidates.mjs';
 import { createMockSql } from './helpers/mock-harness.mjs';
 
 function assertParamBoundTo(sqlText, values, pattern, expectedValue, label) {
@@ -229,39 +223,6 @@ describe('31. Stage A Backend — F-01a: Cross-Workspace Creator Count Oracle & 
   });
 });
 
-describe('31. Stage A Backend — F-01b: bulkPulseTrackFolderCreators Workspace-Scoped LEFT JOIN', () => {
-  it('scopes competitor_profiles via LEFT JOIN + workspaceOwnsCreatorSql and keeps unowned/unsynced SERP handles', async () => {
-    const sql = createMockSql((q) => {
-      if (/FROM\s+keyword_folders\b/i.test(q) && /SELECT\b/i.test(q)) {
-        return [{ id: 15, workspace_id: 2, name: 'WS2 Patio' }];
-      }
-      if (/FROM\s+workspace_settings\b/i.test(q)) {
-        return [{ workspace_id: 2, pinterest_cookie: '' }];
-      }
-      if (/WITH\s+folder_handles\s+AS/i.test(q)) {
-        return [{ username: 'unowned_serp_creator' }];
-      }
-      if (/INSERT\s+INTO\s+folder_competitor_items/i.test(q)) {
-        return [{ folder_id: 15, competitor_id: 901 }];
-      }
-      return [];
-    });
-
-    const res = await bulkPulseTrackFolderCreators(sql, 15, {}, { workspaceId: 2 });
-    assert.equal(res.success, true);
-    assert.equal(res.tracked_count, 1);
-
-    const handlesQuery = sql.calls.find((c) => /WITH\s+folder_handles\s+AS/i.test(c.sql));
-    assert.ok(handlesQuery, 'must run folder_handles discovery query when usernames are omitted');
-    assert.match(handlesQuery.sql, /FROM\s+folder_handles\s+fh\s+LEFT\s+JOIN\s+competitor_profiles\s+cp/i);
-    assert.doesNotMatch(handlesQuery.sql, /FROM\s+folder_handles\s+fh\s+JOIN\s+competitor_profiles\s+cp/i);
-    assert.match(handlesQuery.sql, /WHERE\s+cp\.id\s+IS\s+NULL\s+OR\s+cp\.last_synced_at\s+IS\s+NULL/i);
-    assertParamBoundTo(handlesQuery.sql, handlesQuery.values, /fci_own\.competitor_id\s*=\s*cp\.id\s+AND\s+kf_own\.workspace_id\s*=\s*\$(\d+)/i, 2, 'bulkPulseTrack fci_own');
-    assertParamBoundTo(handlesQuery.sql, handlesQuery.values, /ww_own\.workspace_id\s*=\s*\$(\d+)\s+AND\s+ww_own\.entity_type\s*=\s*'creator'/i, 2, 'bulkPulseTrack ww_own');
-    assertParamBoundTo(handlesQuery.sql, handlesQuery.values, /wctp_own\.workspace_id\s*=\s*\$(\d+)\s+AND\s+wctp_own\.competitor_id\s*=\s*cp\.id/i, 2, 'bulkPulseTrack wctp_own');
-  });
-});
-
 describe('31. Stage A Backend — F-02: Shared Newborn Surface Group Expander', () => {
   it('expands every canonical surface alias group safely and ignores empty/all/hostile inputs', () => {
     const expectedBoards = ['boards', 'fresh_boards', 'board_more_ideas', 'board_feed'];
@@ -328,7 +289,7 @@ describe('31. Stage A Backend — F-02: Shared Newborn Surface Group Expander', 
     }
   });
 
-  it('matches both board_feed and board_more_ideas pins across inbox-service, listNewbornCandidates, and getNewbornCrossoverReport', async () => {
+  it('matches both board_feed and board_more_ideas pins across inbox-service and listNewbornCandidates', async () => {
     const FIXTURE_PINS = [
       { pin_id: '9100000000001', stage: 'discovered', first_surface: 'board_feed', discovered_surfaces: ['board_feed'], run_surface: 'board_feed', run_surfaces: ['board_feed'], title: 'Board Feed Pin', visual_annotations: [] },
       { pin_id: '9100000000002', stage: 'discovered', first_surface: 'board_more_ideas', discovered_surfaces: ['board_more_ideas'], run_surface: 'board_more_ideas', run_surfaces: ['board_more_ideas'], title: 'Board More Ideas Pin', visual_annotations: [] },
@@ -395,19 +356,5 @@ describe('31. Stage A Backend — F-02: Shared Newborn Surface Group Expander', 
       assert.match(withRunCall.sql, /nrc\.surface\s*=\s*ANY\(\$\d+::text\[\]\)/i);
       assert.match(withRunCall.sql, /COALESCE\(nrc\.surfaces, '\[\]'::jsonb\)\s*\?\|\s*\$\d+::text\[\]/i);
     }
-
-    // 3. getNewbornCrossoverReport (without runId AND with runId)
-    const crossNoRunSql = makeNewbornSql();
-    const crossNoRun = await getNewbornCrossoverReport(crossNoRunSql, { workspaceId: 2, surface: 'boards' });
-    assert.equal(crossNoRun.analyzed_pins, 2);
-    const crossNoRunCall = crossNoRunSql.calls.find((c) => /FROM\s+workspace_newborn_pins\s+wnp/i.test(c.sql));
-    assert.match(crossNoRunCall.sql, /wnp\.first_surface\s*=\s*ANY\(\$\d+::text\[\]\)\s+OR\s+wnp\.discovered_surfaces\s*\?\|\s*\$\d+::text\[\]/i);
-    assert.doesNotMatch(crossNoRunCall.sql, /\bnrc\.surface\b/i);
-
-    const crossWithRunSql = makeNewbornSql();
-    const crossWithRun = await getNewbornCrossoverReport(crossWithRunSql, { workspaceId: 2, runId: 99, surface: 'board_more_ideas' });
-    assert.equal(crossWithRun.analyzed_pins, 2);
-    const crossWithRunCall = crossWithRunSql.calls.find((c) => /FROM\s+workspace_newborn_pins\s+wnp/i.test(c.sql));
-    assert.match(crossWithRunCall.sql, /nrc\.surface\s*=\s*ANY\(\$\d+::text\[\]\)/i);
   });
 });

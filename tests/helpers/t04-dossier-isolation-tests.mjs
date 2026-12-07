@@ -7,8 +7,7 @@
 import assert from 'node:assert/strict';
 import {
   fetchUniversalPinDossier,
-  synthesizeCanonicalMasterRecord,
-  getPinDossier
+  synthesizeCanonicalMasterRecord
 } from '../../src/modules/pins/dossier-reader.mjs';
 import {
   recordDeletedSnapshotTombstone,
@@ -145,9 +144,6 @@ export async function runUniversalDossierSynthesisTests() {
     false,
     'dossier-reader SQL must NEVER reference newborn_candidates or account_type'
   );
-
-  const aliasDossier = await getPinDossier(sqlOwned, '444555666777888', { workspaceId: 1 });
-  assert.equal(aliasDossier.pin_id, '444555666777888');
 
   const sqlUnowned = createMockSql((q) => {
     if (q.includes('WITH visible_links')) return [{ owned: false, anchor_ts: null }];

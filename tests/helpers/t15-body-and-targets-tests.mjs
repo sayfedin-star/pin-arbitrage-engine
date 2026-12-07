@@ -65,9 +65,7 @@ export async function runPhase4A11BodyGuardTests() {
         { method: 'POST', url: '/api/newborn/snowball' },
         { method: 'PATCH', url: '/api/newborn/settings' },
         { method: 'POST', url: '/api/newborn/fleet-dispatch' },
-        { method: 'POST', url: '/api/creators/status?competitor_id=201' },
         { method: 'DELETE', url: '/api/creators?competitor_id=201' },
-        { method: 'POST', url: '/api/folders/20/creators/bulk-pulse-track' },
         { method: 'DELETE', url: '/api/folders/20/creators/201' }
       ];
       for (const rt of routes) {
@@ -191,7 +189,7 @@ export async function runPhase4A11CreatorFolderAliasTests() {
       assert.equal((await app.inject({ method: 'POST', url: '/api/creators/dispatch-crawl', headers: WS_HEADERS(2), payload: JSON.stringify({ competitor_ids: [201], competitor_id: 202 }) })).statusCode, 400);
       assert.equal((await app.inject({ method: 'POST', url: '/api/creators/dispatch-crawl', headers: WS_HEADERS(2), payload: JSON.stringify({ usernames: [], username: 'ws2_chef' }) })).statusCode, 400);
       assert.equal((await app.inject({ method: 'POST', url: '/api/creators/dispatch-crawl', headers: WS_HEADERS(2), payload: JSON.stringify({ usernames: ['ws2_chef', '   '] }) })).statusCode, 400);
-      assert.equal((await app.inject({ method: 'POST', url: '/api/folders/20/creators/bulk-remove', headers: WS_HEADERS(2), payload: JSON.stringify({ competitor_ids: [201], creator_ids: [101] }) })).statusCode, 400);
+      assert.equal((await app.inject({ method: 'POST', url: '/api/folders/20/creators/bulk-remove', headers: WS_HEADERS(2), payload: JSON.stringify({ competitor_ids: [201], creator_ids: [101] }) })).statusCode, 405);
 
       // P1-D & P2-A & P2-C: empty/null username, handle/target_account conflicts, folder_id: null
       assert.equal((await app.inject({ method: 'DELETE', url: '/api/creators/tracked-pins', headers: WS_HEADERS(2), payload: JSON.stringify({ username: '', pin_ids: ['2010000000001'] }) })).statusCode, 400);

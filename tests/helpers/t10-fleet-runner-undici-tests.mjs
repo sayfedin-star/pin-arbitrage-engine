@@ -217,7 +217,7 @@ export async function runUndici8LiveCompatTests() {
 
   const address = server.address();
   const baseUrl = `http://127.0.0.1:${address.port}`;
-  const liveBreaker = new PinterestCircuitBreaker({ failureThreshold: 5, resetTimeoutMs: 60_000 });
+  const liveBreaker = new PinterestCircuitBreaker({ failureThreshold: 5, baseCooldownMs: 60_000 });
 
   try {
     globalPinterestCircuitBreaker.reset();

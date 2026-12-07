@@ -19,10 +19,6 @@ export function getKeywordsClientIntakeMembers() {
           this.$nextTick(() => { if (window.lucide) window.lucide.createIcons(); });
         },
 
-        openQuickTrackModal() {
-          this.openIntakeModal('');
-        },
-
         closeIntakeModal() {
           this.isIntakeModalOpen = false;
         },
@@ -40,10 +36,6 @@ export function getKeywordsClientIntakeMembers() {
             }
           }
           return out;
-        },
-
-        setIntakeTrackingMode(mode) {
-          this.intakeForm.trackingMode = mode === 'newborn_only' ? 'newborn_only' : 'newborn_and_serp';
         },
 
         toggleIntakeSerpTracking(checked) {
@@ -286,18 +278,6 @@ export function getKeywordsClientIntakeMembers() {
           }
         },
 
-        async quickTrackKeyword(term) {
-          this.openIntakeModal(term || '');
-        },
-
-        async submitQuickKeyword() {
-          const term = String(this.quickKeywordInput || '').trim();
-          if (!term) return;
-          this.intakeForm.keywordsText = term;
-          await this.submitKeywordIntake();
-          this.quickKeywordInput = '';
-        },
-
         async trackNewKeyword(term) {
           const clean = String(term || '').trim();
           if (!clean) return;
@@ -412,9 +392,5 @@ export function getKeywordsClientIntakeMembers() {
           } finally {
             this.isWorkflowDispatching = false;
           }
-        },
-
-        async triggerWorkflow() {
-          this.openFleetDispatchModal();
         }`;
 }

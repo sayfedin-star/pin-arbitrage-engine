@@ -86,7 +86,7 @@ export async function runNewbornCookieRouterAndAimdTests() {
 
     // 2. HTTP 401 -> immediate cookie_health='expired' without tripping breaker
     const sql401 = createMockSql(() => []);
-    const breaker401 = new PinterestCircuitBreaker({ failureThreshold: 1, resetTimeoutMs: 60_000 });
+    const breaker401 = new PinterestCircuitBreaker({ failureThreshold: 1, baseCooldownMs: 60_000 });
     const router401 = new NewbornCookieRouter({
       rawCookie: '_pinterest_sess=vaultTok401; csrftoken=csrf401; _auth=1',
       sql: sql401, workspaceId: 2, cookieSource: 'workspace:2', discoveryBreaker: breaker401, dispatcher: null,
@@ -99,7 +99,7 @@ export async function runNewbornCookieRouterAndAimdTests() {
 
     // 3. 3 consecutive 412s -> expired on 3rd without tripping breaker
     const sql412 = createMockSql(() => []);
-    const breaker412 = new PinterestCircuitBreaker({ failureThreshold: 1, resetTimeoutMs: 60_000 });
+    const breaker412 = new PinterestCircuitBreaker({ failureThreshold: 1, baseCooldownMs: 60_000 });
     const router412 = new NewbornCookieRouter({
       rawCookie: '_pinterest_sess=vaultTok412; csrftoken=csrf412; _auth=1',
       sql: sql412, workspaceId: 3, cookieSource: 'workspace:3', discoveryBreaker: breaker412, dispatcher: null,
@@ -119,7 +119,7 @@ export async function runNewbornCookieRouterAndAimdTests() {
     const routerValid = new NewbornCookieRouter({
       rawCookie: '_pinterest_sess=vaultTok200; csrftoken=csrf200; _auth=1',
       sql: sqlValid, workspaceId: 4, cookieSource: 'workspace:4',
-      discoveryBreaker: new PinterestCircuitBreaker({ failureThreshold: 3, resetTimeoutMs: 60_000 }),
+      discoveryBreaker: new PinterestCircuitBreaker({ failureThreshold: 3, baseCooldownMs: 60_000 }),
       dispatcher: null,
       fetchImpl: async () => new Response(JSON.stringify({ resource_response: { data: [] } }), { status: 200, headers: { 'content-type': 'application/json' } })
     });
@@ -166,7 +166,7 @@ export async function runNewbornCookieRouterAndAimdTests() {
     let peakInFlight = 0;
     const gatedRouter = new NewbornCookieRouter({
       rawCookie: '', aimdController: routerAimd,
-      discoveryBreaker: new PinterestCircuitBreaker({ failureThreshold: 5, resetTimeoutMs: 60_000 }),
+      discoveryBreaker: new PinterestCircuitBreaker({ failureThreshold: 5, baseCooldownMs: 60_000 }),
       dispatcher: null,
       fetchImpl: async () => {
         inFlight += 1;

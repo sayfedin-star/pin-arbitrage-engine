@@ -1,5 +1,5 @@
 /**
- * Velocity, Anscombe Inflection & Cross-Pillar Conviction Scoring
+ * Velocity & Anscombe Inflection Scoring
  */
 
 import { parseNullableFiniteNumber, detectHydrationJump } from './math-hydration.mjs';
@@ -22,7 +22,6 @@ import { parseNullableFiniteNumber, detectHydrationJump } from './math-hydration
  * @param {Date|string|number} [params.baselineDate] - Previous baseline snapshot date
  * @param {boolean} [params.prevIsHydrated] - Whether the baseline snapshot was explicitly hydrated
  * @param {boolean} [params.baselineIsHydrated] - Alias for prevIsHydrated
- * @param {boolean} [params.wasDeepHydrated] - Legacy alias for prevIsHydrated
  * @param {number|null} [params.pinAgeDays] - Optional known pin age in days
  * @param {Date|string|null} [params.pinCreatedAt] - Creation timestamp on Pinterest
  * @param {number} [params.maxCap=25000] - Bot-spike sanity cap
@@ -43,7 +42,6 @@ export function calculateDailyVelocity(params) {
     currentDate = new Date(),
     baselineDate = null,
     maxCap = 25000,
-    wasDeepHydrated = undefined,
     prevIsHydrated = undefined,
     baselineIsHydrated = undefined,
     pinAgeDays = undefined,
@@ -92,7 +90,7 @@ export function calculateDailyVelocity(params) {
     return 0;
   }
 
-  const resolvedPrevHydrated = prevIsHydrated ?? baselineIsHydrated ?? wasDeepHydrated;
+  const resolvedPrevHydrated = prevIsHydrated ?? baselineIsHydrated;
 
   // [INVARIANT: ANTI-HYDRATION-SPIKE]
   // When detectHydrationJump is true, transition represents an unhydrated or delayed lifetime spike,
@@ -214,99 +212,4 @@ export function computeAnscombeInflectionScore(pin, options = {}) {
     return { anscombe_z_gain: 0, repin_lead_score: 0, acceleration_score: 0, breakout_score: 0 };
   }
   return _computeVelocityTelemetry(pin, null, options);
-}
-
-/**
- * Computes unified Cross-Pillar Conviction Score (0-100) across:
- * 1. P2P Graph Resonance (seed overlap, pixie multihit, coupling_rho)
- * 2. SERP Dominance (active SERP ranking and keyword footprint)
- * 3. Velocity & Viral Momentum
- * 4. Domain Authority & Arbitrage Eligibility
- *
- * @param {object} params
- * @returns {object} { conviction_score, pillar_convergence_count, convergence_tier, p2p_factor, velocity_factor, serp_factor, age_factor }
- */
-export function computeCrossPillarConvictionScore(params = {}) {
-  if (!params || typeof params !== 'object') {
-    return {
-      conviction_score: 0,
-      pillar_convergence_count: 0,
-      convergence_tier: 'UNCONVERGED',
-      p2p_factor: 0,
-      velocity_factor: 0,
-      serp_factor: 0,
-      age_factor: 0
-    };
-  }
-
-  const safeNonNeg = (val) => {
-    const n = Number(val);
-    return Number.isFinite(n) && n > 0 ? n : 0;
-  };
-  const seedOverlap = safeNonNeg(params.seed_overlap_count ?? params.seedOverlapCount ?? params.seedOverlap ?? params.overlap ?? 0);
-  const multihit = safeNonNeg(params.pixie_multihit_score ?? params.pixieScore ?? params.multihitScore ?? params.multihit ?? 0);
-  const couplingRho = safeNonNeg(params.coupling_rho ?? params.couplingRho ?? 0);
-  const velocity = safeNonNeg(params.daily_save_velocity ?? params.dailyVelocity ?? params.daily_velocity ?? params.velocity ?? 0);
-  const saves = safeNonNeg(params.save_count ?? params.total_saves ?? params.saves ?? 0);
-  const serpRank = params.rank_position ?? params.serpRank ?? params.rank ?? null;
-  const serpKeywords = safeNonNeg(params.serp_keywords_count ?? params.serpKeywordsCount ?? params.serpCount ?? params.keywords_count ?? 0);
-  const isSerpRanked = Boolean(params.isSerpRanked ?? params.is_serp_ranked ?? ((serpRank != null && Number.isFinite(Number(serpRank)) && Number(serpRank) > 0 && Number(serpRank) <= 50) || serpKeywords > 0));
-  const isCompetitor = Boolean(params.is_competitor ?? params.isCompetitor ?? params.competitor_id ?? params.creator_username ?? params.account_username);
-  const domain = String(params.domain ?? params.clean_domain ?? '').trim();
-  const rawAge = params.domain_age_days ?? params.domainAgeDays;
-  const parsedAge = rawAge != null ? Number(rawAge) : NaN;
-  const domainAgeDays = Number.isFinite(parsedAge) ? parsedAge : null;
-  const arbitrageScore = safeNonNeg(params.arbitrage_score ?? params.arbitrageScore ?? 0);
-  const isProduct = Boolean(params.is_product ?? params.isProduct);
-
-  let pillars = 0;
-  if (seedOverlap >= 1 || multihit > 0 || couplingRho > 0) pillars++;
-  if (isSerpRanked) pillars++;
-  if (isCompetitor || velocity >= 2.0 || saves >= 1000) pillars++;
-  if ((domain && domain !== 'uploaded by user' && domain.includes('.')) || (domainAgeDays != null && domainAgeDays > 0 && domainAgeDays <= 1095) || arbitrageScore > 0) pillars++;
-
-  const p2pFactor = (seedOverlap > 0 || multihit > 0 || couplingRho > 0)
-    ? Math.min(35, Math.log2(Math.max(1, seedOverlap) + 1) * 15 + (couplingRho * 10) + (multihit > 100 ? 5 : 0))
-    : 0;
-  const velocityFactor = Math.min(25, Math.log1p(velocity) * 6 + (saves > 1000 ? Math.log10(saves) * 1.5 : 0));
-
-  let serpFactor = 0;
-  if (isSerpRanked) {
-    const rank = serpRank != null && Number(serpRank) > 0 ? Number(serpRank) : 50;
-    const rankBonus = rank <= 3 ? 15 : (rank <= 10 ? 10 : 5);
-    const kwBonus = Math.min(10, Math.max(1, serpKeywords) * 2);
-    serpFactor = rankBonus + kwBonus;
-  }
-
-  let ageFactor = 0;
-  if (domainAgeDays != null && domainAgeDays > 0) {
-    if (domainAgeDays <= 365) ageFactor = 15;
-    else if (domainAgeDays <= 730) ageFactor = 10;
-    else if (domainAgeDays <= 1095) ageFactor = 5;
-  } else if (arbitrageScore > 0) {
-    ageFactor = Math.min(15, arbitrageScore * 0.15);
-  }
-
-  const productMultiplier = isProduct ? 0.5 : 1.0;
-  const rawScore = (p2pFactor + velocityFactor + serpFactor + ageFactor) * productMultiplier;
-  const conviction_score = Number(Math.min(100, Math.max(0, rawScore)).toFixed(1));
-
-  let convergence_tier = 'UNCONVERGED';
-  if (pillars >= 3 && conviction_score >= 70) {
-    convergence_tier = 'HIGH_CONVICTION_QUAD_PILLAR';
-  } else if (pillars >= 2 && conviction_score >= 45) {
-    convergence_tier = 'CONVERGENT_DUAL_PILLAR';
-  } else if (pillars >= 1 && conviction_score >= 20) {
-    convergence_tier = 'EMERGING_SINGLE_PILLAR';
-  }
-
-  return {
-    conviction_score,
-    pillar_convergence_count: pillars,
-    convergence_tier,
-    p2p_factor: Number(p2pFactor.toFixed(1)),
-    velocity_factor: Number(velocityFactor.toFixed(1)),
-    serp_factor: Number(serpFactor.toFixed(1)),
-    age_factor: Number(ageFactor.toFixed(1))
-  };
 }

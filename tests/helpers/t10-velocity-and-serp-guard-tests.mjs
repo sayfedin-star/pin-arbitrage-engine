@@ -164,7 +164,6 @@ export async function runHydratedVelocityAndSerpGuardTests() {
           id: 707,
           keyword: 'organic pasta',
           target_pin_count: 10,
-          crawl_pages_limit: 1,
           is_active: true,
           first_tracked_at: `${yesterdayDate}T00:00:00.000Z`,
           metadata: {}

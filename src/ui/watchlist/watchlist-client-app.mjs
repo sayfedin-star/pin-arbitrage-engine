@@ -55,13 +55,6 @@ window.watchlistApp = function watchlistApp() {
     workspaceFolders: [],
     pinCampaignFoldersLoading: false,
     pinCampaignBusy: false,
-
-    catalogPins: [],
-    pinFilterMinSaves: 0,
-    pinFilterMinRepins: 0,
-    pinFilterMaxAgeDays: 0,
-    pinFilterSearch: '',
-    pinSortBy: 'saves_desc',
     _hasInitialized: false,
 
     async init() {
@@ -71,10 +64,7 @@ window.watchlistApp = function watchlistApp() {
         ? document.documentElement.classList.contains('dark')
         : false;
       try {
-        this.isSidebarCollapsed = (
-          localStorage.getItem('pae_sidebar_collapsed') === 'true' ||
-          localStorage.getItem('pa_sidebar_collapsed') === 'true'
-        );
+        this.isSidebarCollapsed = localStorage.getItem('pae_sidebar_collapsed') === 'true';
       } catch (_) {}
 
       await this.loadWatchlist();
@@ -178,7 +168,7 @@ window.watchlistApp = function watchlistApp() {
     isFullSweep(item) {
       if (!item) return false;
       const mode = String(item.sweep_mode || item.creator_tracking_mode || '').toLowerCase();
-      return mode === 'full_sweep' || mode === 'metrics_full_catalog';
+      return mode === 'full_sweep';
     },
 
     creatorGrowth24h(item) {

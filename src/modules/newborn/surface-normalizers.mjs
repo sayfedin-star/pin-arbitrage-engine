@@ -345,7 +345,7 @@ export function mergeCandidatePinRecords(base, incoming) {
   const isInternalDomain = Boolean(cleanDomain && /(^|\.)(pinterest\.|pin\.it)/i.test(String(cleanDomain)));
   const isLinkless = !destinationUrl || !cleanDomain || isInternalDomain;
 
-  const isSpecificMethod = (m) => Boolean(m && !['pinterest_platform', 'unhydrated_stub', 'organic_pin'].includes(String(m).trim().toLowerCase()));
+  const isSpecificMethod = (m) => Boolean(m && !['pinterest_platform', 'unhydrated_stub'].includes(String(m).trim().toLowerCase()));
   const mergedIsHydrated = Boolean(base.is_hydrated || incoming.is_hydrated || saveCount !== null);
   const incomingMethod = normalizeCanonicalCreationMethod(incoming.raw_creation_method, { isHydrated: mergedIsHydrated });
   const baseMethod = normalizeCanonicalCreationMethod(base.raw_creation_method, { isHydrated: mergedIsHydrated });

@@ -132,7 +132,7 @@ export async function keywordsCrudRoutesPlugin(app) {
     try {
       row = await addKeyword(sql, body, {
         workspaceId: numericWid,
-        folderId: body?.folder_id ?? body?.folderId ?? null,
+        folderId: body?.folder_id ?? null,
         autoLinkDefaultFolder: true
       });
     } catch (err) {
@@ -227,7 +227,7 @@ export async function keywordsCrudRoutesPlugin(app) {
     }
 
     // Pre-flight 5: resolve existing keyword (read-only first) and assert ownership / pause / fleet auth BEFORE any auto-create
-    const rawExec = body?.execution_mode ?? body?.executionMode;
+    const rawExec = body?.execution_mode;
     if (rawExec !== undefined && rawExec !== null && typeof rawExec !== 'string') {
       return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'execution_mode must be a string.' }, 400);
     }
@@ -385,8 +385,8 @@ export async function keywordsCrudRoutesPlugin(app) {
     }
 
     const activeCookie = await resolveActivePinterestCookie(sql, { workspaceId: numericWid, env });
-    const hasExplicitPages = body.crawl_pages !== undefined || body.max_pages !== undefined;
-    const rawPagesVal = body.crawl_pages ?? body.max_pages;
+    const hasExplicitPages = body.max_pages !== undefined;
+    const rawPagesVal = body.max_pages;
     const crawlPages = hasExplicitPages ? Math.max(1, Math.min(40, ((typeof rawPagesVal === 'number' || typeof rawPagesVal === 'string') && Number(rawPagesVal)) || 2)) : undefined;
     const maxPins = body.max_pins ?? body.max_serp_pins;
 

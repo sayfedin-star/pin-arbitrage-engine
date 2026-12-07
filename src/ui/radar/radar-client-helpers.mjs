@@ -105,10 +105,6 @@ export function getRadarWatchlistAndFilterMembers() {
             });
           },
 
-          get filteredPulse() {
-            return this._filterPinList(this.pulsePins);
-          },
-
           get filteredActivePulsePins() {
             if (this.pulseFeedView === 'fresh_rockets') return this._filterPinList(this.freshRocketPins);
             if (this.pulseFeedView === 'vault_surges') return this._filterPinList(this.vaultSurgePins);

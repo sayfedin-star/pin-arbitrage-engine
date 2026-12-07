@@ -14,7 +14,7 @@ import {
   parseRetryAfterSeconds
 } from './client.mjs';
 import { formatPin } from './pin-formatter.mjs';
-import { extractPinData } from './pin-html-extractor.mjs';
+import { extractPinFromHtml } from './pin-html-extractor.mjs';
 import {
   attachPinExplicitFlagsAndStructure,
   mergeStage1StructuralWithSsrMetrics
@@ -167,8 +167,6 @@ export async function fetchPinFromPinResource(pinId, dispatcherOrOptions = null,
 export async function fetchPinHybrid(
   pinId,
   {
-    isTelemetryOnly: _isTelemetryOnly = false,
-    cookie: _cookie = null,
     dispatcher = null,
     timeoutMs = 10000,
     signal = undefined,
@@ -366,7 +364,7 @@ export async function fetchPinFromPinterest(pinId, cookieOrOptions = null, maybe
     }
 
     const html = await res.text();
-    const parsed = attachPinExplicitFlagsAndStructure(extractPinData(html, cleanId));
+    const parsed = attachPinExplicitFlagsAndStructure(extractPinFromHtml(html, cleanId));
     if (parsed) {
       return { ok: true, status: 200, pin: parsed, data: parsed };
     }

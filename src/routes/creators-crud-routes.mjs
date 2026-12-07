@@ -1,12 +1,12 @@
 /**
  * src/routes/creators-crud-routes.mjs
- * Native Fastify Route Plugin for Creator Hub CRUD, Status & Snapshots.
- * Retired: `/api/creators/settings`, `/api/creators/rules`, `POST /api/creators/re-evaluate`.
+ * Native Fastify Route Plugin for Creator Hub CRUD & Snapshots.
+ * Retired: `/api/creators/status`, `/api/creators/settings`, `/api/creators/rules`, `POST /api/creators/re-evaluate`.
  */
 
 import {
   getCompetitorsOverview, listCompetitors, trackCompetitor, deleteCompetitorSnapshot,
-  updateCompetitorStatus, deleteCompetitor
+  deleteCompetitor
 } from '../modules/creators/competitors-crud.mjs';
 import {
   enrollCreatorWorkspaceLink,
@@ -27,35 +27,7 @@ import {
 } from './creators-route-helpers.mjs';
 
 export async function creatorsCrudRoutesPlugin(app) {
-  // 1. POST /api/creators/status
-  app.post('/api/creators/status', async (request) => {
-    const { sql, workspaceId, searchParams } = request.paeApi;
-    const body = await request.json().catch(() => ({}));
-    const resolved = resolveCreatorTarget(body, searchParams);
-    if (!resolved.ok) return jsonResponse(resolved.payload, resolved.status);
-    if (resolved.target === '') return jsonResponse({ error: 'id or username is required' }, 400);
-    const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
-    const own = await checkCreatorOwnership(sql, resolved, numericWid);
-    if (!own.ok) return jsonResponse(own.payload, own.status);
-    const canonicalTarget = own.owned?.id || own.owned?.username || resolved.target;
-    let row;
-    try {
-      row = await updateCompetitorStatus(sql, canonicalTarget, body.is_active, { workspaceId: numericWid });
-    } catch (err) {
-      if (err?.status === 404 || err?.status === 400 || err?.status === 409) {
-        return jsonResponse({
-          success: false,
-          error: err.code || (err.status === 409 ? 'CREATOR_SHARED' : (err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST')),
-          message: redactSecrets(err.message)
-        }, err.status);
-      }
-      throw err;
-    }
-    await invalidateCreatorsCache(numericWid);
-    return jsonResponse({ success: true, competitor: row });
-  });
-
-  // 3. DELETE /api/creators/snapshot
+  // 1. DELETE /api/creators/snapshot
   app.delete('/api/creators/snapshot', async (request) => {
     const { sql, workspaceId, searchParams } = request.paeApi;
     const body = await request.json().catch(() => ({}));

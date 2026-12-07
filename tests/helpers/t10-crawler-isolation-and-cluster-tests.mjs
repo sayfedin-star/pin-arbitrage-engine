@@ -265,7 +265,7 @@ export async function runWatchlistContextAndPinGraphTests() {
 
   // fetchWithRetry 403 single cancel + single breaker failure
   let cancelCount = 0;
-  const breaker403 = new PinterestCircuitBreaker({ failureThreshold: 5, resetTimeoutMs: 60000 });
+  const breaker403 = new PinterestCircuitBreaker({ failureThreshold: 5, baseCooldownMs: 60000 });
   await assert.rejects(
     () => fetchWithRetry('https://www.pinterest.com/resource/RelatedModulesResource/get/', {}, 1, {
       circuitBreaker: breaker403,
@@ -343,7 +343,6 @@ export async function runClusterFetchHalfOpenRecoveryTests() {
     const breaker503 = new PinterestCircuitBreaker({
       failureThreshold: 1,
       baseCooldownMs: 5_000,
-      resetTimeoutMs: 5_000,
       jitterRatio: 0
     });
     breaker503.trip('HTTP 429', Date.now() - 10_000);
@@ -366,7 +365,6 @@ export async function runClusterFetchHalfOpenRecoveryTests() {
     const breaker404 = new PinterestCircuitBreaker({
       failureThreshold: 1,
       baseCooldownMs: 5_000,
-      resetTimeoutMs: 5_000,
       jitterRatio: 0
     });
     breaker404.trip('HTTP 429', Date.now() - 10_000);
@@ -391,7 +389,6 @@ export async function runClusterFetchHalfOpenRecoveryTests() {
     const breakerAbort = new PinterestCircuitBreaker({
       failureThreshold: 1,
       baseCooldownMs: 5_000,
-      resetTimeoutMs: 5_000,
       jitterRatio: 0
     });
     breakerAbort.trip('HTTP 429', Date.now() - 10_000);

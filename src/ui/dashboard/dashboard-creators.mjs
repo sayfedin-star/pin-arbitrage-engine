@@ -12,7 +12,7 @@ import { renderCreatorsAssignModal } from './creators-assign-modal.mjs';
 
 export function getDashboardCreatorsHtml({ safeFolderId = '' } = {}) {
   return `    <!-- CREATOR HUB & ACCOUNT STUDIO -->
-    <div x-show="currentTab === 'creators_archive' || currentTab === 'competitors' || currentTab === 'pinarchive'" x-cloak class="space-y-6">
+    <div x-show="currentTab === 'creators_archive'" x-cloak class="space-y-6">
 
 ${renderCreatorsLedgerView({ safeFolderId })}
 

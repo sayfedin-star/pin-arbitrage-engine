@@ -4,14 +4,13 @@
  * Extracted behavioral tests for Suite 07 Part 3F (V6 symmetric workspace ownership + bulk/autoDiscover):
  * Symmetric 3-table creator isolation (`WS1 === WSN`) on GET /api/creators/pins, atomic DELETE/unlink
  * orphan reaping without retired `cp.source_folder_id`, strictly scoped WS2 enrollment (never mutating WS1),
- * bulk-remove orphan reaping, and autoDiscover + listFolderCreators avatar_url sanitization.
+ * retired folder bulk endpoints (404), and autoDiscover + listFolderCreators avatar_url sanitization.
  * Zero filesystem reads (`node:fs` strictly absent).
  */
 
 import assert from 'node:assert/strict';
 
 import { trackCompetitor } from '../../src/modules/creators/competitors-crud.mjs';
-import { bulkPulseTrackFolderCreators } from '../../src/modules/keywords/folders-crud.mjs';
 import {
   linkCreatorToFolder,
   unlinkCreatorFromFolder,
@@ -188,10 +187,6 @@ export async function runPhase4A5GuardsTests() {
     assert.ok(fci.some((f) => f.workspace_id === 2 && f.competitor_id === 67));
     assert.equal(watchlist.some((w) => w.workspace_id === 1 && w.entity_key === 'shared_folder_creator'), false);
 
-    await bulkPulseTrackFolderCreators(coSql, 22, { usernames: ['shared_bulk_creator'], sync_now: false }, { workspaceId: 2 });
-    assert.ok(fci.some((f) => f.workspace_id === 2 && f.competitor_id === 68));
-    assert.equal(watchlist.some((w) => w.workspace_id === 1 && w.entity_key === 'shared_bulk_creator'), false);
-
     await upsertWatchlistItem(coSql, { workspaceId: 2, entityType: 'creator', entityKey: 'shared_wl_creator' });
     assert.ok(watchlist.some((w) => w.workspace_id === 2 && w.entity_key === 'shared_wl_creator'));
     assert.equal(watchlist.some((w) => w.workspace_id === 1 && w.entity_key === 'shared_wl_creator'), false);
@@ -211,36 +206,31 @@ export async function runPhase4A6BulkAndAutoDiscoverTests() {
   const expectedSafePinUrl = 'https://i.pinimg.com/736x/ab/cd.jpg';
   const dangerousRe = /javascript:|&#106;avascript:|java&#x09;script:|&#01;javascript:|data:text\/html|vbscript:|evil\.example\.com/i;
 
-  // 1. V6 Bulk Remove: POST /api/folders/:id/creators/bulk-remove deletes folder links and reaps orphaned creators atomically without cp.source_folder_id
+  // 1. V6 Retired folder creator bulk endpoints return 405 (DELETE /:id/creators/:cid only) with 0 DB mutations
   const bulkRemSql = createMockSql((q) => {
     if (q.includes('FROM workspaces w')) {
       return [{ id: 1, name: 'Default Workspace', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: 0 }];
     }
-    if (q.includes('FROM keyword_folders') && q.includes('WHERE id =')) {
-      return [{ id: 14, workspace_id: 1, name: 'Bulk Remove Campaign', metadata: {} }];
-    }
-    if (/creator_workspaces/i.test(q)) return [{ id: 77, username: 'c77', owned: true, other_workspace_count: 0 }];
-    if (/SELECT cp\.id\s+FROM competitor_profiles cp/i.test(q)) return [{ id: 77 }, { id: 78 }];
-    if (q.includes('FROM competitor_profiles')) return [{ id: 77, username: 'c77' }];
-    if (q.includes('DELETE FROM folder_competitor_items')) return [{ competitor_id: 77 }, { competitor_id: 78 }];
     return [];
   });
   const bulkRemApp = makeTestApp({ sql: bulkRemSql });
   try {
-    const res = await bulkRemApp.inject({
+    const resRem = await bulkRemApp.inject({
       method: 'POST',
       url: '/api/folders/14/creators/bulk-remove',
       headers: ws1Headers,
       remoteAddress: '127.0.0.16',
       payload: { competitor_ids: [77, 78] }
     });
-    assert.equal(res.statusCode, 200);
-    assert.equal(res.json().removed_count, 2);
-    const delIdx = bulkRemSql.calls.findIndex((c) => /DELETE FROM folder_competitor_items/i.test(c.sql));
-    const orphanCheckIdx = bulkRemSql.calls.findIndex((c) => /SELECT cp\.id\s+FROM competitor_profiles cp/i.test(c.sql));
-    const reapIdx = bulkRemSql.calls.findIndex((c) => /DELETE FROM competitor_profiles WHERE id = ANY/i.test(c.sql));
-    assert.ok(delIdx >= 0 && orphanCheckIdx > delIdx && reapIdx > orphanCheckIdx, 'bulk-remove must check and reap orphaned creators after DELETE from folder_competitor_items');
-    assert.equal(bulkRemSql.calls.some((c) => /source_folder_id/i.test(c.sql)), false, 'bulk-remove must never touch retired cp.source_folder_id');
+    assert.equal(resRem.statusCode, 405);
+    const resPulse = await bulkRemApp.inject({
+      method: 'POST',
+      url: '/api/folders/14/creators/bulk-pulse-track',
+      headers: ws1Headers,
+      remoteAddress: '127.0.0.16',
+      payload: { usernames: ['c77'], sync_now: false }
+    });
+    assert.equal(resPulse.statusCode, 405);
   } finally {
     await bulkRemApp.close();
   }

@@ -139,9 +139,7 @@ export function extractCanonicalUmpFields(p = {}, richMeta = {}, extraCtx = {}) 
     p.upload_provenance ?? p.uploadProvenance ?? meta.upload_provenance ?? rm.upload_provenance,
     64
   );
-  const uploadProvenance = rawUploadProv
-    ? (rawUploadProv.toUpperCase() === 'ORGANIC_PIN' ? 'PINTEREST_PLATFORM' : rawUploadProv)
-    : 'UNKNOWN';
+  const uploadProvenance = rawUploadProv || 'UNKNOWN';
   const rawBoardUrl = cleanNullableText(
     p.board_url ?? p.boardUrl ?? p.pin_board_url ?? p.board?.url ?? meta.board_url ?? rm.board_url
   );

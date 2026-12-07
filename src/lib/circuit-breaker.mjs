@@ -25,9 +25,8 @@ export class CircuitBreaker {
     this.name = String(options.name || 'pinterest');
     this.host = String(options.host || 'www');
     this.failureThreshold = Math.max(1, Number(options.failureThreshold) || 5);
-    const rawBase = Number(options.baseCooldownMs ?? options.resetTimeoutMs ?? 30_000);
+    const rawBase = Number(options.baseCooldownMs ?? 30_000);
     this.baseCooldownMs = Number.isFinite(rawBase) && rawBase > 0 ? rawBase : 30_000;
-    this.resetTimeoutMs = this.baseCooldownMs;
     const rawMax = Number(options.maxCooldownMs ?? Math.max(this.baseCooldownMs * 10, 300_000));
     this.maxCooldownMs = Number.isFinite(rawMax) && rawMax >= this.baseCooldownMs
       ? rawMax

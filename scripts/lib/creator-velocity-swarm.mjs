@@ -33,7 +33,7 @@ import {
   processCreatorCatalogPin
 } from './creator-velocity-pin-refresh.mjs';
 import { matchesTargetBoard } from './creator-fleet-helpers.mjs';
-import { parseTargetBoardsTokens } from './creator-board-matcher.mjs';
+import { parseTargetBoardsTokens } from '../../src/domain/board-matcher.mjs';
 import { isCiRedactionEnabled, redactCreator, redactText } from './ci-redaction.mjs';
 
 /**

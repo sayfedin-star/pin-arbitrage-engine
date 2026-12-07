@@ -1,8 +1,7 @@
 /**
  * src/modules/newborn/queries-candidates.mjs
  *
- * Candidate Listing, Daily Catch Listing, Single Dossier, Stage Updates, Deletion,
- * and Crossover Report (`< 430 LOC`).
+ * Candidate Listing, Daily Catch Listing, Stage Updates, and Deletion (`< 430 LOC`).
  * Migrated 100% onto `workspace_newborn_pins wnp JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id`
  * with strict workspace-anchored velocity (`null` on Day 1 within the workspace).
  */
@@ -13,7 +12,6 @@ import { invalidateEdgeCache, isValidPinId } from '../../http/security-and-respo
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { assertFolderInWorkspace } from '../workspaces/context.mjs';
 import { parseStrictPositiveInt } from '../workspaces/entity-lifecycle.mjs';
-import { buildNewbornCrossoverMatrix } from './intelligence.mjs';
 import { assertRunInWorkspace } from './queries-runs.mjs';
 import {
   parseFiniteOrNull,
@@ -294,88 +292,4 @@ export async function deleteNewbornCandidate(sql, pinIds, { workspaceId = 1 } = 
   `;
   await invalidateEdgeCache(`ws:${wid}:newborn`);
   return { deleted: Array.isArray(res) ? res.length : 0 };
-}
-
-/**
- * Builds the Annotation + Board-Title Crossover matrix across staged Newborn candidates.
- */
-export async function getNewbornCrossoverReport(sql, {
-  workspaceId = 1, runId = null, folderId = null, stage = null, goldenOnly = false,
-  linkFilter = null, linklessOnly = false, surface = null, creationMethod = null,
-  repinFilter = null, search = null, limit = 30
-} = {}) {
-  const wid = parseStrictPositiveInt(workspaceId) || 1;
-  const cleanStage = stage && ['discovered', 'watchlist', 'promoted'].includes(String(stage).toLowerCase()) ? String(stage).toLowerCase() : null;
-  const numericRunId = parseStrictPositiveInt(runId);
-  const numericFolderId = parseStrictPositiveInt(folderId);
-  if (numericFolderId !== null) await assertFolderInWorkspace(sql, numericFolderId, wid);
-  if (numericRunId !== null) await assertRunInWorkspace(sql, numericRunId, wid);
-
-  const resolvedLinkFilter = normalizeLinkFilter(linkFilter, linklessOnly);
-  const cleanSurface = (typeof surface === 'string' || typeof surface === 'number')
-    ? String(surface).trim().toLowerCase()
-    : null;
-  const cleanMethod = creationMethod ? String(creationMethod).trim().toLowerCase() : null;
-  const rawRepin = repinFilter ? String(repinFilter).trim().toLowerCase() : '';
-  const repinBool = rawRepin === 'original' ? false : (rawRepin === 'repin' ? true : null);
-  const rawSearch = String(search || '').trim().toLowerCase();
-  const searchPattern = rawSearch ? `%${escapeSqlWildcards(rawSearch)}%` : null;
-
-  const runJoin = numericRunId !== null
-    ? sql`JOIN newborn_run_candidates nrc ON nrc.workspace_id = wnp.workspace_id AND nrc.pin_id = wnp.pin_id AND nrc.run_id = ${numericRunId}
-          JOIN newborn_runs nr ON nr.id = nrc.run_id AND nr.workspace_id = ${wid}`
-    : sql``;
-
-  const rows = await sql`
-    SELECT wnp.pin_id, ump.title, COALESCE(wnp.discovery_board_name, ump.board_name) AS board_name,
-           wnp.is_golden_pin, ump.is_linkless, wnp.golden_score,
-           ump.repin_count, ump.save_count,
-           CASE WHEN COALESCE(ws_pdm.has_ws_vel, FALSE) THEN ump.daily_repin_velocity ELSE NULL END AS repin_per_day,
-           CASE WHEN COALESCE(ws_pdm.has_ws_vel, FALSE) THEN ump.daily_save_velocity ELSE NULL END AS save_per_day,
-           ump.visual_annotations
-    FROM workspace_newborn_pins wnp
-    JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
-    LEFT JOIN LATERAL (
-      SELECT (COUNT(*) >= 2) AS has_ws_vel
-      FROM (
-        SELECT DISTINCT pdm.recorded_date
-        FROM pins_daily_metrics pdm
-        WHERE pdm.pin_id = wnp.pin_id
-          AND pdm.recorded_date >= (wnp.first_seen_at AT TIME ZONE 'UTC')::date
-        LIMIT 2
-      ) d
-    ) ws_pdm ON TRUE
-    ${runJoin}
-    WHERE wnp.workspace_id = ${wid}
-      AND (${numericFolderId}::int IS NULL OR wnp.folder_id = ${numericFolderId})
-      AND (${cleanStage}::text IS NULL OR wnp.stage = ${cleanStage})
-      AND wnp.stage <> 'discarded'
-      AND (${Boolean(goldenOnly)}::boolean = FALSE OR wnp.is_golden_pin = TRUE)
-      AND (
-        ${resolvedLinkFilter}::text = 'all'
-        OR (${resolvedLinkFilter}::text = 'linkless' AND ump.is_linkless = TRUE)
-        OR (${resolvedLinkFilter}::text = 'linked' AND ump.is_linkless = FALSE)
-      )
-      AND ${buildNewbornSurfaceWhereSql(sql, cleanSurface, { includeRunAlias: numericRunId !== null })}
-      AND (${cleanMethod}::text IS NULL OR LOWER(COALESCE(ump.creation_method, '')) = ${cleanMethod})
-      AND (${repinBool}::boolean IS NULL OR ump.is_repin = ${repinBool})
-      AND (
-        ${searchPattern}::text IS NULL
-        OR LOWER(COALESCE(ump.title, '')) LIKE ${searchPattern} ESCAPE '\\'
-        OR LOWER(COALESCE(ump.board_name, wnp.discovery_board_name, '')) LIKE ${searchPattern} ESCAPE '\\'
-        OR LOWER(COALESCE(wnp.metadata->>'effective_creator_username', ump.origin_creator_username, ump.pinner_username, '')) LIKE ${searchPattern} ESCAPE '\\'
-        OR LOWER(COALESCE(ump.clean_domain, '')) LIKE ${searchPattern} ESCAPE '\\'
-        OR LOWER(COALESCE(wnp.seed_query, '')) LIKE ${searchPattern} ESCAPE '\\'
-        OR wnp.pin_id LIKE ${searchPattern} ESCAPE '\\'
-      )
-    ORDER BY ump.repin_count DESC NULLS LAST, wnp.golden_score DESC
-    LIMIT 1000;
-  `;
-
-  return {
-    run_id: numericRunId,
-    folder_id: numericFolderId,
-    analyzed_pins: (rows || []).length,
-    clusters: buildNewbornCrossoverMatrix(rows || [], { limit })
-  };
 }

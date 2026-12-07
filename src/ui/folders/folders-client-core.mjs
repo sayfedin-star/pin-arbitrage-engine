@@ -23,8 +23,8 @@ export function getFoldersClientCoreMembers() {
             if (typeof window !== 'undefined' && window.lucide) window.lucide.createIcons();
           });
         },
-        darkMode: typeof localStorage !== 'undefined' ? (localStorage.getItem('pa_theme') || localStorage.getItem('pin_theme')) === 'dark' : false,
-        isDark: typeof localStorage !== 'undefined' ? (localStorage.getItem('pa_theme') || localStorage.getItem('pin_theme')) === 'dark' : false,
+        darkMode: typeof localStorage !== 'undefined' ? localStorage.getItem('pa_theme') === 'dark' : false,
+        isDark: typeof localStorage !== 'undefined' ? localStorage.getItem('pa_theme') === 'dark' : false,
         foldersList: [],
         foldersLoading: false,
         activeFolder: null,
@@ -54,21 +54,6 @@ export function getFoldersClientCoreMembers() {
             return Number(this.activeFolder?.items?.length || this.activeFolder?.keyword_count || this.crossoverData?.summary?.total_keywords || 0);
           }
           return (this.foldersList || []).reduce((acc, f) => acc + (Number(f.keyword_count) || 0), 0);
-        },
-
-        get crawledKeywordsCount() {
-          if (this.activeFolder?.items && this.activeFolder.items.length > 0) {
-            return this.activeFolder.items.filter((i) => (Number(i.pin_count || 0) > 0 || Boolean(i.last_crawled_at))).length;
-          }
-          const total = this.totalKeywordsCount;
-          return total > 0 ? total : 0;
-        },
-
-        get pendingKeywordsCount() {
-          if (this.activeFolder?.items && this.activeFolder.items.length > 0) {
-            return this.activeFolder.items.filter((i) => !(Number(i.pin_count || 0) > 0 || Boolean(i.last_crawled_at))).length;
-          }
-          return 0;
         },
 
         get filteredFoldersList() {
@@ -187,7 +172,6 @@ export function getFoldersClientCoreMembers() {
           try {
             if (typeof localStorage !== 'undefined') {
               localStorage.setItem('pa_theme', this.darkMode ? 'dark' : 'light');
-              localStorage.setItem('pin_theme', this.darkMode ? 'dark' : 'light');
             }
           } catch (_) {}
           if (this.darkMode) {

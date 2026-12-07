@@ -268,7 +268,7 @@ export function registerFolderTrackingSubroutes(app, {
         workspaceId,
         folderId: own.folderId,
         keywords: rawKeywords,
-        executionMode: body?.execution_mode ?? body?.executionMode ?? null,
+        executionMode: body?.execution_mode ?? null,
         settingsOverrides,
         shards: body?.shards ?? null,
         ctx

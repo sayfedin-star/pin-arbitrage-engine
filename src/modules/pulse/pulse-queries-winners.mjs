@@ -10,13 +10,12 @@ import { markWireDecoded, sanitizeDestinationUrl, sanitizeHttpUrl } from '../../
 import { sqlFrag, execComposedSql } from '../domains/rollup-workspace-scope.mjs';
 import { buildPulseWorkspaceAnchorSql } from './pulse-queries-kpis.mjs';
 
-const PINTEREST_INTERNAL_HOST_REGEX = '(^|\\.)(pinterest\\.[a-z.]+|pinimg\\.[a-z.]+|pin\\.it)$';
 const decodePulseText = (v) => (typeof v === 'string' && v ? decodeHtmlEntities(v) : (v ?? ''));
 const sanitizePulseDestUrl = (v) => (typeof v === 'string' && v ? (sanitizeDestinationUrl(v) || '') : '');
 const sanitizePulseImgUrl = (v) => (typeof v === 'string' && v ? (sanitizeHttpUrl(v, { allowRelative: false }) || '') : '');
 
 /**
- * Query 5: PinArchive Winners & Domain Arbitrage Leaders (universal_master_pins + domain_intelligence_rollup)
+ * Query 5: Qualified Workspace Winners (`universal_master_pins`) merged into `breakout_pins`.
  * Strictly excludes repins (`is_repin = FALSE`), applies workspace-anchored velocity, and requires positive velocity.
  */
 export async function queryWinnersAndDomains(sql, wid = 1, folderIdNum = null, windowParam = '24h') {
@@ -106,114 +105,7 @@ export async function queryWinnersAndDomains(sql, wid = 1, folderIdNum = null, w
     LIMIT 100;
   `;
 
-  const domainsPromise = safeFid === null
-    ? sql`
-        SELECT
-          dir.domain,
-          COALESCE(dir.total_pins, 0) AS total_pins,
-          COALESCE(dir.unique_urls, 0) AS unique_urls,
-          COALESCE(dir.active_serp_pins, 0) AS active_serp_pins,
-          COALESCE(dir.top3_pins, 0) AS top3_pins,
-          COALESCE(dir.top10_pins, 0) AS top10_pins,
-          COALESCE(dir.displaced_pins, 0) AS displaced_pins,
-          dir.best_rank,
-          dir.avg_rank,
-          COALESCE(dir.visibility_score, 0) AS visibility_score,
-          COALESCE(dir.total_saves, 0) AS total_saves,
-          COALESCE(dir.avg_saves, 0) AS avg_saves,
-          COALESCE(dir.total_repins, 0) AS total_repins,
-          COALESCE(dir.avg_velocity, 0) AS avg_velocity,
-          dir.pins_per_url,
-          COALESCE(dir.accounts_count, 1) AS accounts_count,
-          COALESCE(dir.sample_accounts, '[]'::jsonb) AS sample_accounts,
-          COALESCE(df.ad_network, 'unchecked') AS ad_network,
-          COALESCE(df.age_days, 0) AS age_days,
-          df.age_years,
-          COALESCE(dir.arbitrage_score, 0) AS arbitrage_score
-        FROM domain_intelligence_rollup dir
-        LEFT JOIN domain_facts df ON df.domain = dir.domain
-        WHERE dir.workspace_id = ${safeWid}
-          AND (dir.domain = 'uploaded by user' OR dir.domain !~* ${PINTEREST_INTERNAL_HOST_REGEX})
-          AND (dir.avg_velocity > 0 OR dir.arbitrage_score > 0)
-        ORDER BY dir.arbitrage_score DESC, dir.avg_velocity DESC
-        LIMIT 30;
-      `
-    : sql`
-        SELECT
-          dir.domain,
-          COALESCE(dir.total_pins, 0) AS total_pins,
-          COALESCE(dir.unique_urls, 0) AS unique_urls,
-          COALESCE(dir.active_serp_pins, 0) AS active_serp_pins,
-          COALESCE(dir.top3_pins, 0) AS top3_pins,
-          COALESCE(dir.top10_pins, 0) AS top10_pins,
-          COALESCE(dir.displaced_pins, 0) AS displaced_pins,
-          dir.best_rank,
-          dir.avg_rank,
-          COALESCE(dir.visibility_score, 0) AS visibility_score,
-          COALESCE(dir.total_saves, 0) AS total_saves,
-          COALESCE(dir.avg_saves, 0) AS avg_saves,
-          COALESCE(dir.total_repins, 0) AS total_repins,
-          COALESCE(dir.avg_velocity, 0) AS avg_velocity,
-          dir.pins_per_url,
-          COALESCE(dir.accounts_count, 1) AS accounts_count,
-          COALESCE(dir.sample_accounts, '[]'::jsonb) AS sample_accounts,
-          COALESCE(df.ad_network, 'unchecked') AS ad_network,
-          COALESCE(df.age_days, 0) AS age_days,
-          df.age_years,
-          COALESCE(dir.arbitrage_score, 0) AS arbitrage_score
-        FROM domain_intelligence_rollup dir
-        LEFT JOIN domain_facts df ON df.domain = dir.domain
-        WHERE dir.workspace_id = ${safeWid}
-          AND (dir.domain = 'uploaded by user' OR dir.domain !~* ${PINTEREST_INTERNAL_HOST_REGEX})
-          AND (dir.avg_velocity > 0 OR dir.arbitrage_score > 0)
-          AND (
-            EXISTS (
-              SELECT 1 FROM folder_pinned_domains fpd_ws
-              JOIN keyword_folders kf_ws
-                ON kf_ws.id = fpd_ws.folder_id
-               AND kf_ws.workspace_id = fpd_ws.workspace_id
-              WHERE kf_ws.workspace_id = ${safeWid}
-                AND fpd_ws.folder_id = ${safeFid}::int
-                AND REGEXP_REPLACE(LOWER(fpd_ws.domain), '^www\\.', '') = dir.domain
-            )
-            OR EXISTS (
-              SELECT 1
-              FROM keyword_folders kf_s
-              JOIN keyword_folder_items kfi_s
-                ON kfi_s.folder_id = kf_s.id
-               AND kfi_s.workspace_id = kf_s.workspace_id
-              JOIN keyword_serp_positions ksp_s
-                ON ksp_s.workspace_id = kf_s.workspace_id
-               AND ksp_s.keyword_id = kfi_s.keyword_id
-              JOIN universal_master_pins ump_s ON ump_s.pin_id = ksp_s.pin_id
-              WHERE kf_s.workspace_id = ${safeWid}
-                AND COALESCE(ump_s.is_repin, FALSE) = FALSE
-                AND kfi_s.folder_id = ${safeFid}::int
-                AND NOT EXISTS (
-                  SELECT 1 FROM keyword_ignored_pins kip_s
-                  WHERE kip_s.workspace_id = kf_s.workspace_id AND kip_s.keyword_id = ksp_s.keyword_id AND kip_s.pin_id = ksp_s.pin_id
-                )
-                AND REGEXP_REPLACE(LOWER(BTRIM(COALESCE(ump_s.clean_domain, ''))), '^www\\.', '') = dir.domain
-            )
-            OR EXISTS (
-              SELECT 1
-              FROM campaign_tracked_pins ctp_d
-              JOIN universal_master_pins ump_d ON ump_d.pin_id = ctp_d.pin_id
-              WHERE ctp_d.workspace_id = ${safeWid}
-                AND ctp_d.is_active = TRUE
-                AND COALESCE(ump_d.is_repin, FALSE) = FALSE
-                AND ctp_d.folder_id = ${safeFid}::int
-                AND REGEXP_REPLACE(LOWER(BTRIM(COALESCE(ump_d.clean_domain, ''))), '^www\\.', '') = dir.domain
-            )
-          )
-        ORDER BY dir.arbitrage_score DESC, dir.avg_velocity DESC
-        LIMIT 30;
-      `;
-
-  const [paWinners, domainRollups] = await Promise.all([
-    execComposedSql(sql, winnersQ.strings, ...winnersQ.values),
-    domainsPromise
-  ]);
+  const paWinners = await execComposedSql(sql, winnersQ.strings, ...winnersQ.values);
   const sanitizedWinners = (Array.isArray(paWinners) ? paWinners : []).map((r) => markWireDecoded({
     ...r,
     title: decodePulseText(r.title),
@@ -222,5 +114,5 @@ export async function queryWinnersAndDomains(sql, wid = 1, folderIdNum = null, w
     link: sanitizePulseDestUrl(r.link),
     image_url: sanitizePulseImgUrl(r.image_url)
   }));
-  return { paWinners: sanitizedWinners, domainRollups };
+  return { paWinners: sanitizedWinners };
 }

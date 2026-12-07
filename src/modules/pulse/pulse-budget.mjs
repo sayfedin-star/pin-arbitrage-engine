@@ -43,10 +43,6 @@ export function enforcePulsePayloadByteBudget(payload, maxBytes = PULSE_MAX_PAYL
   stripVerbosePinFields(payload.breakout_pins);
   stripVerbosePinFields(payload.fresh_rocket_pins);
   stripVerbosePinFields(payload.vault_surge_pins);
-  stripVerbosePinFields(payload.pinarchive_winners);
-  stripVerbosePinFields(payload.keyword_vacuums_and_bridges?.bridge_pins);
-  stripVerbosePinFields(payload.hidden_gems_telemetry?.vacuum_hijack_pins);
-  stripVerbosePinFields(payload.hidden_gems_telemetry?.domainless_viral_pins);
   if (Array.isArray(payload.creator_breakouts)) {
     for (const cb of payload.creator_breakouts) {
       if (Array.isArray(cb?.driver_pins)) stripVerbosePinFields(cb.driver_pins);
@@ -57,20 +53,9 @@ export function enforcePulsePayloadByteBudget(payload, maxBytes = PULSE_MAX_PAYL
   }
 
   const trimTargets = [
-    () => [payload.hidden_gems_telemetry, 'vacuum_hijack_pins'],
-    () => [payload.hidden_gems_telemetry, 'domainless_viral_pins'],
-    () => [payload.keyword_vacuums_and_bridges, 'bridge_pins'],
-    () => [payload.keyword_vacuums_and_bridges, 'keyword_vacuum_opportunities'],
-    () => [payload.annotation_crossovers, 'triplet_crossovers'],
-    () => [payload.annotation_crossovers, 'pair_crossovers'],
-    () => [payload.annotation_crossovers, 'single_annotations'],
-    () => [payload, 'guided_capsule_crossovers'],
-    () => [payload.hidden_gems_telemetry, 'winning_boards'],
-    () => [payload.hidden_gems_telemetry, 'top_arbitrage_domains'],
     () => [payload, 'vault_surge_pins'],
     () => [payload, 'fresh_rocket_pins'],
     () => [payload, 'creator_breakouts'],
-    () => [payload, 'pinarchive_winners'],
     () => [payload, 'breakout_pins']
   ];
 

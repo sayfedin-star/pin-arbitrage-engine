@@ -87,17 +87,6 @@ export function getAppSidebarClientScriptCode() {
               try { var u = new URL(s); return (u.protocol === 'http:' || u.protocol === 'https:') ? s : ''; } catch (_) { return ''; }
             },
 
-            safeFolderColor(color) {
-              if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.safeColor === 'function') {
-                return window.PAE.safeColor(color, '#64748b');
-              }
-              if (!color || typeof color !== 'string') return '#64748b';
-              var s = color.trim();
-              if (/^#[0-9a-fA-F]{6}$/.test(s)) return s;
-              if (/^#[0-9a-fA-F]{3}$/.test(s)) return '#' + s[1] + s[1] + s[2] + s[2] + s[3] + s[3];
-              return '#64748b';
-            },
-
             get staticCmdSections() {
               var execItems = [];
               var intelItems = [];

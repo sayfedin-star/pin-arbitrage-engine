@@ -12,8 +12,7 @@ export {
 
 export {
   calculateDailyVelocity,
-  computeAnscombeInflectionScore,
-  computeCrossPillarConvictionScore
+  computeAnscombeInflectionScore
 } from './math-scoring.mjs';
 
 export { sanitizeDossierTrajectory } from './math-trajectory.mjs';

@@ -13,7 +13,6 @@ export function getKeywordsClientStateMembers() {
         folderDropdownOpen: false,
         isColumnsOpen: false,
         isSerpColumnsOpen: false,
-        settingsApplyGlobal: false,
 
         // Dashboard state
         keywords: [],
@@ -58,8 +57,6 @@ export function getKeywordsClientStateMembers() {
             home_feed: false
           }
         },
-        quickKeywordInput: '',
-        isQuickSubmitting: false,
 
         isBulkFolderModalOpen: false,
         bulkTargetFolderId: '',
@@ -391,7 +388,7 @@ export function getKeywordsClientStateMembers() {
 
         init() {
           try {
-            const savedCols = localStorage.getItem('pae_kw_visible_cols_v5');
+            const savedCols = localStorage.getItem('pae_kw_visible_cols_v6');
             if (savedCols) {
               const parsed = JSON.parse(savedCols);
               if (parsed && typeof parsed === 'object') {

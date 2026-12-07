@@ -82,10 +82,6 @@ export function getKeywordsClientIntelMembers() {
           return Math.max(1, Math.ceil(this.filteredDomainsList().length / this.domainPageSize));
         },
 
-        setDomainPage(p) {
-          this.domainPage = Math.min(Math.max(1, Number(p) || 1), this.totalDomainsPages());
-        },
-
         get coreAnchorsList() {
           const counts = new Map();
           for (const p of this.analyzedPinsList) {
@@ -118,13 +114,8 @@ export function getKeywordsClientIntelMembers() {
           return Math.max(1, Math.ceil(this.filteredAnchorsList().length / this.anchorsPageSize));
         },
 
-        setAnchorsPage(p) {
-          this.anchorsPage = Math.min(Math.max(1, Number(p) || 1), this.totalAnchorsPages());
-        },
-
         get tagFrequencyMap() { return this._cachedTagFreqMap || {}; },
         getTagFrequency(tag) { return this.tagFrequencyMap[String(tag || '').toLowerCase()] || 0; },
-        isCoreAnchorTag(tag) { return this.getTagFrequency(tag) >= 3; },
 
         filterByVisualTag(tag) {
           const clean = String(tag || '').trim().toLowerCase();
@@ -270,12 +261,6 @@ export function getKeywordsClientIntelMembers() {
           const tags = this.getInspectorAnnotations();
           if (!tags.length) return;
           this.copyToClipboard(tags.join(', '), 'Copied ' + tags.length + ' tags.');
-        },
-
-        computeViralityRatio(globalSaves, pinSaves) {
-          const g = Number(globalSaves || 0);
-          const p = Math.max(1, Number(pinSaves || 0));
-          return (g / p).toFixed(1);
         },
 
         async hydratePinUrlGlobalSaves(url, expectedPinId = null) {

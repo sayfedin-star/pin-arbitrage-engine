@@ -81,7 +81,7 @@ export function parsePositiveWorkspaceId(raw) {
 }
 
 /**
- * Normalizes a watchlist sweep mode (mapping legacy `metrics_full_catalog` -> `full_sweep`).
+ * Normalizes a watchlist sweep mode (`metrics_only` | `full_sweep`).
  * Throws a 400 Error on invalid non-empty strings.
  */
 export function normalizeWatchlistSweepMode(raw) {
@@ -91,7 +91,7 @@ export function normalizeWatchlistSweepMode(raw) {
   }
   const clean = raw.trim().toLowerCase();
   if (!clean) return 'metrics_only';
-  if (clean === 'metrics_full_catalog' || clean === 'full_sweep') return 'full_sweep';
+  if (clean === 'full_sweep') return 'full_sweep';
   if (clean === 'metrics_only') return 'metrics_only';
   throw Object.assign(new Error(`Invalid sweep_mode '${clean}'. Allowed values: ${VALID_WATCHLIST_SWEEP_MODES.join(', ')}`), { status: 400, statusCode: 400 });
 }

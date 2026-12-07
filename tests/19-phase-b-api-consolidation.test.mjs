@@ -12,7 +12,7 @@ import assert from 'node:assert/strict';
 import { apiOk, apiError, jsonResponse } from '../src/http/security-and-response.mjs';
 import { API_ERROR_RESPONSE_SCHEMA, API_ERROR_RESPONSES } from '../src/routes/schemas/hot-responses.mjs';
 import { normalizeCreatorCrawlMode, parseTargetBoardsInput } from '../src/routes/creators-dispatch-helpers.mjs';
-import { parseTargetBoardsTokens, matchesTargetBoard } from '../scripts/lib/creator-board-matcher.mjs';
+import { parseTargetBoardsTokens, matchesTargetBoard } from '../src/domain/board-matcher.mjs';
 import { runSingleAccountSwarm } from '../scripts/lib/creator-velocity-swarm.mjs';
 import {
   TEST_API_KEY,
@@ -431,18 +431,33 @@ describe('19. Phase B + E1 — All 44 Retired Routes Closed (41 Phase-B + 3 Phas
       assert.equal(u1.statusCode, 200);
       assert.equal(u1.body, u2.body);
 
-      // Verify the final 3 legacy Pin Dossier read routes are retired in Phase E1 (44 total retired routes closed)
+      // Verify the final 3 legacy Pin Dossier read routes are retired in Phase E1 + 6 Stage B retired API routes & 2 SSR redirects
       const retiredPhaseE1Cases = [
         ['GET', '/api/keywords/pins/dossier?pin_id=900000000001', [404]],
         ['GET', '/api/keywords/pins/trajectory?pin_id=900000000001', [404]],
-        ['GET', '/api/newborn/candidates/900000000001', [405]]
+        ['GET', '/api/newborn/candidates/900000000001', [405]],
+        ['GET', '/api/keywords/pins?keyword_id=1', [404]],
+        ['POST', '/api/creators/status', [404]],
+        ['POST', '/api/folders/20/creators/bulk-pulse-track', [405]],
+        ['POST', '/api/folders/20/creators/bulk-remove', [405]],
+        ['GET', '/api/newborn/crossover', [404]],
+        ['POST', '/api/newborn/settings/reset', [404]]
       ];
       for (const [method, url, allowedStatuses] of retiredPhaseE1Cases) {
-        const res = await app.inject({ method, url, headers: WS_HEADERS(1) });
-        assert.ok(allowedStatuses.includes(res.statusCode), `Phase-E1 retired route ${method} ${url} expected ${allowedStatuses.join('/')}, got ${res.statusCode}`);
+        const res = await app.inject({
+          method,
+          url,
+          headers: WS_HEADERS(1),
+          ...(method === 'GET' ? {} : { payload: JSON.stringify({}) })
+        });
+        assert.ok(allowedStatuses.includes(res.statusCode), `Retired route ${method} ${url} expected ${allowedStatuses.join('/')}, got ${res.statusCode}`);
         const body = res.json();
-        assert.equal(body.success, false, `Phase-E1 retired route ${url} must emit success: false`);
-        assert.match(String(body.error || ''), /^[A-Z][A-Z0-9_]*$/, `Phase-E1 retired route ${url} error must be UPPER_SNAKE_CODE`);
+        assert.equal(body.success, false, `Retired route ${url} must emit success: false`);
+        assert.match(String(body.error || ''), /^[A-Z][A-Z0-9_]*$/, `Retired route ${url} error must be UPPER_SNAKE_CODE`);
+      }
+      for (const legacyPath of ['/chef/pin/900000000001', '/chef/pins/900000000001']) {
+        const res = await app.inject({ method: 'GET', url: legacyPath, headers: WS_HEADERS(1) });
+        assert.equal(res.statusCode, 404, `Legacy SSR redirect ${legacyPath} must return 404`);
       }
     } finally {
       await app.close();

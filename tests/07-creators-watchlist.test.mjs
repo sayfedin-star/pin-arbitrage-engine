@@ -92,7 +92,7 @@ describe('07. Retired Routes, 202 Full Sweep, Tenant IDOR Isolation & Clean Watc
     await runPhase4A5GuardsTests();
   });
 
-  it('enforces Phase 4A.6 P2-1 bulk-remove source_folder_id cleanup & autoDiscover WS1 preservation, plus P2-4/P2-5/P3-3 wire-JSON URL sanitization across all 9 creator/workspace serializers', async () => {
+  it('enforces Phase 4A.6 retired bulk creator routes (405), autoDiscover WS1 symmetry, plus P2-4/P2-5/P3-3 wire-JSON URL sanitization across all 9 creator/workspace serializers', async () => {
     await runPhase4A6BulkAndAutoDiscoverTests();
     await runPhase4A6WireSweepTests();
   });

@@ -86,6 +86,7 @@ describe('Phase E2: Self-Sufficient Creator Studio View B, Unified Modal & Hygie
     assert.ok(dashHtml.includes('Single Board'), '[Crawl] menu must expose Single Board');
     assert.ok(dashHtml.includes('Selected Boards'), '[Crawl] menu must expose Selected Boards');
     assert.equal(dashHtml.includes('syncActiveCreatorNow()'), false, 'View B top bar must replace blind Sync Now button with 4-scope [Crawl]');
+    assert.equal(dashCode.includes('syncActiveCreatorNow'), false, 'Dashboard client bundle must not retain dead syncActiveCreatorNow helper');
 
     // Full WAI-ARIA tablist / tab / tabpanel / arrow-key nav / focus-visible ring
     assert.ok(dashHtml.includes('role="tablist"'), 'View B tab strip must declare role="tablist"');

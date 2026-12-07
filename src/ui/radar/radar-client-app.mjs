@@ -77,7 +77,7 @@ export function getRadarClientAppScript() {
             ? document.documentElement.classList.contains('dark')
             : false,
           isMobileMenuOpen: false,
-          isSidebarCollapsed: (typeof localStorage !== 'undefined' && (localStorage.getItem('pae_sidebar_collapsed') === 'true' || localStorage.getItem('pa_sidebar_collapsed') === 'true')),
+          isSidebarCollapsed: (typeof localStorage !== 'undefined' && localStorage.getItem('pae_sidebar_collapsed') === 'true'),
 
           activeTab: initialTab,
           pulseFeedView: 'breakouts',
@@ -311,15 +311,14 @@ export function getRadarClientAppScript() {
                 total_pins: firstFiniteNum([
                   kpis.total_active_serp_pins,
                   kpis.active_pins_24h,
-                  kpis.total_active_pins,
                   data.total_count,
                   data.total,
                   rows.length
                 ], 0),
                 total_gain: this.timeframe !== '24h'
                   ? firstFiniteNum([kpis.total_window_saves_gain, fallbackGainSum], null)
-                  : firstFiniteNum([kpis.total_24h_saves_velocity, kpis.total_saves_velocity, kpis.total_repins_delta, fallbackGainSum], null),
-                hot_pins: firstFiniteNum([kpis.pins_gaining_24h_count, kpis.pins_gaining_count, hotCount], 0)
+                  : firstFiniteNum([kpis.total_24h_saves_velocity, fallbackGainSum], null),
+                hot_pins: firstFiniteNum([kpis.pins_gaining_24h_count, hotCount], 0)
               };
             } catch (err) {
               if (err && err.name === 'AbortError') return;

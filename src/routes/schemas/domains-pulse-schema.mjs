@@ -115,9 +115,6 @@ export const PULSE_24H_200_SCHEMA = {
         total_24h_repins_delta: NULLABLE_NUM,
         fresh_rocket_pins_14d_count: NULLABLE_INT,
         breakout_creators_count: NULLABLE_INT,
-        multi_keyword_bridge_pins_count: NULLABLE_INT,
-        shared_guided_capsules_count: NULLABLE_INT,
-        serp_vacuum_top10_24h_count: NULLABLE_INT,
         domainless_viral_pins_count: NULLABLE_INT,
         vault_surge_pins_count: NULLABLE_INT,
         active_pins_24h: NULLABLE_INT,
@@ -125,46 +122,13 @@ export const PULSE_24H_200_SCHEMA = {
         active_creators_24h: NULLABLE_INT,
         avg_velocity_24h: NULLABLE_NUM,
         max_velocity_24h: NULLABLE_NUM,
-        total_delta_saves_24h: NULLABLE_NUM,
-        matview_refreshed_at: NULLABLE_STR,
-        from_matview: NULLABLE_BOOL
+        total_delta_saves_24h: NULLABLE_NUM
       }
     },
     breakout_pins: FLEX_OBJ_ARRAY,
     fresh_rocket_pins: FLEX_OBJ_ARRAY,
     vault_surge_pins: FLEX_OBJ_ARRAY,
-    pinarchive_winners: FLEX_OBJ_ARRAY,
-    annotation_crossovers: {
-      type: ['object', 'null'],
-      additionalProperties: true,
-      properties: {
-        single_annotations: FLEX_OBJ_ARRAY,
-        pair_crossovers: FLEX_OBJ_ARRAY,
-        triplet_crossovers: FLEX_OBJ_ARRAY
-      }
-    },
-    guided_capsule_crossovers: FLEX_OBJ_ARRAY,
     creator_breakouts: FLEX_OBJ_ARRAY,
-    keyword_vacuums_and_bridges: {
-      type: ['object', 'null'],
-      additionalProperties: true,
-      properties: {
-        bridge_pins: FLEX_OBJ_ARRAY,
-        keyword_vacuum_opportunities: FLEX_OBJ_ARRAY
-      }
-    },
-    hidden_gems_telemetry: {
-      type: ['object', 'null'],
-      additionalProperties: true,
-      properties: {
-        winning_boards: FLEX_OBJ_ARRAY,
-        vacuum_hijack_pins: FLEX_OBJ_ARRAY,
-        domainless_viral_pins: FLEX_OBJ_ARRAY,
-        creation_method_breakdown: FLEX_OBJ_ARRAY,
-        dominant_color_palette: FLEX_OBJ_ARRAY,
-        top_arbitrage_domains: FLEX_OBJ_ARRAY
-      }
-    },
     payload_budget: FLEX_OBJ
   }
 };

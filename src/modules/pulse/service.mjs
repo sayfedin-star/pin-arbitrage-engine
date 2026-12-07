@@ -1,10 +1,10 @@
 /**
- * Global 24-Hour Algorithmic Pulse & Multi-Dimensional Crossover Service
+ * Global 24-Hour Algorithmic Pulse Service
  *
  * Thin orchestrator & public Barrel.
  * Strict DAG:
  *   pulse-normalizers.mjs (leaf) & pulse-queries.mjs (leaf)
- *   <- pulse-pin-merger.mjs, pulse-capsule-crossovers.mjs, pulse-crossover-miner.mjs, pulse-payload-builder.mjs, pulse-blueprint.mjs
+ *   <- pulse-pin-merger.mjs, pulse-payload-builder.mjs
  *   <- service.mjs (orchestrator)
  *
  * // [INVARIANT: CENTRAL-HUB-SKELETAL-COMPACTION]
@@ -24,24 +24,15 @@ import {
   queryCampaignTrackedPins,
   queryVaultAndVacuum,
   queryViralCreatorPins,
-  queryGuidedCapsules,
   queryBreakoutCreators,
   queryWinnersAndDomains,
   queryKPIs
 } from './pulse-queries.mjs';
 import { mergeAndScorePulsePins } from './pulse-pin-merger.mjs';
 import {
-  accumulateTelemetryAndSingleTags,
-  mineNgramCrossoversAndIndices,
-  formatAnnotationCrossovers,
-  buildGuidedCapsuleCrossovers
-} from './pulse-crossover-miner.mjs';
-import {
-  formatMatrixPinSummary,
   buildBreakoutAndSurgeFeeds,
   buildCreatorBreakouts,
-  buildVacuumsAndBridges,
-  buildHiddenGemsTelemetry,
+  computePulseActiveCoverage,
   assemblePulsePayload
 } from './pulse-payload-builder.mjs';
 
@@ -79,13 +70,12 @@ export async function getGlobal24hPulseService(sql, env, options = {}) {
   const computePulsePayload = async () => {
     const startEpoch = pulseMemoryCache.epoch;
     let degraded = false;
-    // Phase A: Bounded-concurrency hub queries (max <= 6 simultaneous PG pool slots)
+    // Phase A: Bounded-concurrency hub queries (max <= 5 simultaneous PG pool slots)
     const poolSem = new Semaphore(5);
     const [
       activeSerpRows,
       campaignTrackedRows,
       vaultData,
-      guidedCapsuleRows,
       creatorBreakoutRows,
       winnerData,
       creatorViralRows,
@@ -98,7 +88,6 @@ export async function getGlobal24hPulseService(sql, env, options = {}) {
         return [];
       })),
       poolSem.run(() => queryVaultAndVacuum(sql, folderIdNum, env, wid)),
-      poolSem.run(() => queryGuidedCapsules(sql, folderIdNum, wid)),
       poolSem.run(() => queryBreakoutCreators(sql, folderIdNum, wid)),
       poolSem.run(() => queryWinnersAndDomains(sql, wid, folderIdNum, windowParam)),
       poolSem.run(() => queryViralCreatorPins(sql, folderIdNum, wid, windowParam).catch(() => {
@@ -112,21 +101,17 @@ export async function getGlobal24hPulseService(sql, env, options = {}) {
     ]);
 
     const { vacuumRows, vaultPins } = vaultData;
-    const { paWinners, domainRollups } = winnerData;
+    const { paWinners } = winnerData;
     const nowMs = Date.now();
 
     // Cross-Table Pin Merge & Velocity Scoring
     const {
       allActivePins,
       paPinsList,
-      scopedPaWinners,
-      vacuumKwMap,
-      keywordPinStats,
       totalSavesVelocity,
       totalRepinsDelta,
       pinsGainingCount,
-      freshRocketCount,
-      bridgePinsCount
+      freshRocketCount
     } = mergeAndScorePulsePins({
       activeSerpRows,
       campaignTrackedRows,
@@ -139,56 +124,14 @@ export async function getGlobal24hPulseService(sql, env, options = {}) {
       nowMs
     });
 
-    // Phase B: N-Gram Crossover Mining, Inverted Indices & Telemetry Accumulation
-    const {
-      allowZeroGainFallback,
-      singleTagMap,
-      boardStatsMap,
-      colorStatsMap,
-      creationMethodMap
-    } = accumulateTelemetryAndSingleTags(allActivePins, windowParam);
-
-    const {
-      keywordIdToPinsMap,
-      tagNormToPinsMap,
-      pairTagMap,
-      tripletTagMap
-    } = mineNgramCrossoversAndIndices(allActivePins, windowParam, allowZeroGainFallback, singleTagMap);
-
-    // Phase C: Feed Partitioning, Crossover Formatting, Creators, Bridges, Vacuums & Hidden Gems
+    // Phase C: Feed Partitioning, Creators & Active Coverage KPIs
     const {
       breakoutPinsTop250,
       freshRocketPinsTop100,
       vaultSurgePinsFormatted,
-      vacuumHijackCandidates,
-      domainlessViralCandidates,
       domainlessViralTotalCount,
       vaultSurgeTotalCount
     } = buildBreakoutAndSurgeFeeds({ allActivePins, paPinsList });
-
-    const {
-      singleAnnotations,
-      pairCrossovers,
-      tripletCrossovers
-    } = formatAnnotationCrossovers({
-      singleTagMap,
-      pairTagMap,
-      tripletTagMap,
-      formatMatrixPinSummary
-    });
-
-    const {
-      guidedCapsuleCrossovers,
-      sharedCapsulesCount
-    } = buildGuidedCapsuleCrossovers({
-      guidedCapsuleRows,
-      totalSavesVelocity,
-      allActivePinsCount: allActivePins.length,
-      keywordPinStats,
-      tagNormToPinsMap,
-      keywordIdToPinsMap,
-      formatMatrixPinSummary
-    });
 
     const {
       creatorBreakouts,
@@ -196,32 +139,10 @@ export async function getGlobal24hPulseService(sql, env, options = {}) {
     } = buildCreatorBreakouts({ creatorBreakoutRows, minAudience, nowMs });
 
     const {
-      bridgePins,
-      keywordVacuumOpportunities,
-      totalVacuumTop10_24h
-    } = buildVacuumsAndBridges({ allActivePins, vacuumKwMap, keywordPinStats });
-
-    const {
-      winningBoards,
-      vacuumHijackPins,
-      domainlessViralPins,
-      creationMethodBreakdown,
-      dominantColorPalette,
-      topArbitrageDomains,
       totalActivePinsCount,
       totalActiveSerpSlots,
       liveDomainCount
-    } = buildHiddenGemsTelemetry({
-      boardStatsMap,
-      vacuumHijackCandidates,
-      domainlessViralCandidates,
-      allActivePins,
-      activeSerpRows,
-      creationMethodMap,
-      colorStatsMap,
-      domainRollups,
-      windowParam
-    });
+    } = computePulseActiveCoverage({ allActivePins, activeSerpRows });
 
     // Phase D: Executive KPI Ribbon, Payload Assembly & Wire Byte-Budget Enforcement
     const payload = assemblePulsePayload({
@@ -235,9 +156,6 @@ export async function getGlobal24hPulseService(sql, env, options = {}) {
       totalRepinsDelta,
       freshRocketCount,
       breakoutCreatorsCount,
-      bridgePinsCount,
-      sharedCapsulesCount,
-      totalVacuumTop10_24h,
       domainlessViralTotalCount,
       vaultSurgeTotalCount,
       liveDomainCount,
@@ -245,20 +163,7 @@ export async function getGlobal24hPulseService(sql, env, options = {}) {
       breakoutPinsTop250,
       freshRocketPinsTop100,
       vaultSurgePinsFormatted,
-      paWinners: scopedPaWinners,
-      singleAnnotations,
-      pairCrossovers,
-      tripletCrossovers,
-      guidedCapsuleCrossovers,
-      creatorBreakouts,
-      bridgePins,
-      keywordVacuumOpportunities,
-      winningBoards,
-      vacuumHijackPins,
-      domainlessViralPins,
-      creationMethodBreakdown,
-      dominantColorPalette,
-      topArbitrageDomains
+      creatorBreakouts
     });
 
     if (degraded) {

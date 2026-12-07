@@ -119,23 +119,14 @@ export async function runPhase4A9CircuitBreakerTests() {
       assert.equal(intakeDirect.headers['x-circuit-breaker'], 'OPEN');
       assert.equal(insertedKeywords, 0, 'Direct /api/keywords/intake must NOT persist keyword when CB is OPEN');
 
-      // 4. NEW-P3-3 & NEW-P2-2 on POST /api/folders/:id/creators/bulk-pulse-track
-      const badMode = await app.inject({
-        method: 'POST',
-        url: '/api/folders/10/creators/bulk-pulse-track',
-        headers: WS_HEADERS(1),
-        payload: JSON.stringify({ usernames: ['chef_baker'], tracking_mode: 'bogus_mode', sync_now: true })
-      });
-      assert.equal(badMode.statusCode, 400, 'Invalid tracking_mode must return 400 BEFORE 503 GITHUB_TOKEN_MISSING or 429 CB');
-
-      const directBulkPulse = await app.inject({
+      // 4. Retired POST /api/folders/:id/creators/bulk-pulse-track returns 405 with 0 outbound calls
+      const retiredBulkPulse = await app.inject({
         method: 'POST',
         url: '/api/folders/10/creators/bulk-pulse-track',
         headers: WS_HEADERS(1),
         payload: JSON.stringify({ usernames: ['chef_baker'], sync_now: true, execution_mode: 'direct' })
       });
-      assert.equal(directBulkPulse.statusCode, 429);
-      assert.equal(directBulkPulse.headers['x-circuit-breaker'], 'OPEN');
+      assert.equal(retiredBulkPulse.statusCode, 405);
 
       // Let any accidental background safeWaitUntil microtasks settle and prove 0 outbound calls
       await new Promise((r) => setTimeout(r, 30));

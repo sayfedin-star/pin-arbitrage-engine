@@ -417,7 +417,7 @@ export async function runCreatorTargetRoutingRegressionTests() {
     await d1.fetchCreatorTrackedPins();
     d1.confirmAction = async () => true;
     await d1.syncCompetitorBoardsAction(serpCreator);
-    await d1.syncActiveCreatorNow();
+    await d1.dispatchCreatorCrawlScope('metrics_only', { creator: serpCreator });
     d1.selectedCreatorPinIds = ['1098245059167667976'];
     await d1.bulkTrackCreatorPins();
     await d1.toggleSingleTrackedPin({ pin_id: '1098245059167667976', is_tracked: false });

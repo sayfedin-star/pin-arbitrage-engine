@@ -2,19 +2,9 @@
  * Keywords Client App — Dashboard Filters, Metrics, Bulk Actions & Campaign Folders
  */
 export function getKeywordsClientDashboardMembers() {
-  return `        get activeSlug() {
-          const term = this.selectedKeyword?.keyword || this.activeKeywordQuery || '';
-          return String(term).trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
-        },
-
-        get activeFolder() {
+  return `        get activeFolder() {
           if (!this.activeFolderId) return null;
           return (this.folders || []).find(f => Number(f.id) === Number(this.activeFolderId)) || null;
-        },
-
-        get activeFolderName() {
-          const f = this.activeFolder;
-          return f ? this.decodeText(f.name) : (this.activeFolderId ? ('Campaign #' + this.activeFolderId) : '');
         },
 
         get omnibarTrackedMatches() {
@@ -143,11 +133,6 @@ export function getKeywordsClientDashboardMembers() {
           this.dashboardPage = 1;
         },
 
-        clearFolderFilter() {
-          this.dashboardFolderFilter = 'ALL';
-          this.dashboardPage = 1;
-        },
-
         openQuickFolderModal(kw) {
           if (!kw?.id) return;
           this.selectedKeywordIds = [kw.id];
@@ -158,12 +143,12 @@ export function getKeywordsClientDashboardMembers() {
           const def = this.columnDefinitions.find(c => c.key === key);
           if (!def || def.required) return;
           this.visibleColumns[key] = !this.visibleColumns[key];
-          try { localStorage.setItem('pae_kw_visible_cols_v5', JSON.stringify(this.visibleColumns)); } catch (_) {}
+          try { localStorage.setItem('pae_kw_visible_cols_v6', JSON.stringify(this.visibleColumns)); } catch (_) {}
         },
 
         resetColumns() {
           this.visibleColumns = { preview: true, keyword: true, total_pins: true, status: true, created_at: true, last_crawled: true, actions: true };
-          try { localStorage.removeItem('pae_kw_visible_cols_v5'); } catch (_) {}
+          try { localStorage.removeItem('pae_kw_visible_cols_v6'); } catch (_) {}
         },
 
         get activeVisibleColumnCount() {
@@ -228,16 +213,6 @@ export function getKeywordsClientDashboardMembers() {
           if (!total) return 0;
           const active = Number(kw?.active_pins_count ?? kw?.current_pin_count ?? 0);
           return Math.min(100, Math.round((active / total) * 100));
-        },
-
-        getKeywordSaveDelta(kw) {
-          const v = kw?.saves_24h_delta ?? kw?.save_delta_24h;
-          return v == null ? null : Number(v);
-        },
-
-        getKeywordRepinDelta(kw) {
-          const v = kw?.repins_24h_delta ?? kw?.repin_delta_24h;
-          return v == null ? null : Number(v);
         },
 
         async fetchKeywords(forceRefresh = false) {

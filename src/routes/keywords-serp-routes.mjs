@@ -2,18 +2,16 @@
  * src/routes/keywords-serp-routes.mjs
  *
  * Native Fastify Route Plugin for Keyword SERP Read, Visual Lens, Displaced Pins & Promoted Ads:
- * - GET /api/keywords/pins
  * - GET /api/keywords/visual-search
  * - GET /api/keywords/serp-compare
  * - GET /api/keywords/displaced
  * - GET /api/keywords/promoted
- * (Retired `/api/keywords/guides`, `/api/keywords/intelligence`, `/api/keywords/pins/trajectory`,
- * and `/api/keywords/pins/dossier` omitted — unified onto `GET /api/pins/:pin_id`.)
+ * (Retired `/api/keywords/pins`, `/api/keywords/guides`, `/api/keywords/intelligence`,
+ * `/api/keywords/pins/trajectory`, and `/api/keywords/pins/dossier` omitted.)
  */
 
 import {
   resolveKeywordBySlug,
-  getKeywordPins,
   listKeywordPromotedPins,
   fetchVisualSearchLens,
   getKeywordSERPComparison,
@@ -41,38 +39,7 @@ function handleScopedKeywordError(err) {
 }
 
 export async function keywordsSerpRoutesPlugin(app) {
-  // 1. GET /api/keywords/pins
-  app.get('/api/keywords/pins', async (request) => {
-    const { sql, workspaceId, searchParams } = request.paeApi;
-    const rawKwId = searchParams.get('keyword_id');
-    let keywordId = null;
-    if (rawKwId !== null && String(rawKwId).trim() !== '') {
-      keywordId = parseStrictPositiveInt(rawKwId);
-      if (!keywordId) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer keyword_id is required' }, 400);
-    }
-    const slug = searchParams.get('slug') || searchParams.get('keyword');
-    try {
-      if (!keywordId && slug) {
-        const resolved = await resolveKeywordBySlug(sql, slug, false, { workspaceId });
-        if (resolved) keywordId = resolved.id;
-      }
-      if (!keywordId) return jsonResponse({ error: 'keyword_id is required' }, 400);
-      const cacheKey = buildCanonicalCacheKey('keywords:pins', {
-        workspace_id: workspaceId,
-        keyword_id: keywordId,
-        slug: slug || ''
-      });
-      const result = await getCachedOrFetch(cacheKey, async () => {
-        const pins = await getKeywordPins(sql, keywordId, { workspaceId });
-        return { success: true, pins };
-      }, 30000, 120000);
-      return jsonResponse(result, 200, 15);
-    } catch (err) {
-      return handleScopedKeywordError(err);
-    }
-  });
-
-  // 2. GET /api/keywords/visual-search (Hybrid SERP Camera Lens preview with strict ownership gate)
+  // 1. GET /api/keywords/visual-search (Hybrid SERP Camera Lens preview with strict ownership gate)
   app.get('/api/keywords/visual-search', async (request) => {
     const { sql, workspaceId, env, searchParams } = request.paeApi;
     const pinId = String(searchParams.get('pin_id') || '').trim();

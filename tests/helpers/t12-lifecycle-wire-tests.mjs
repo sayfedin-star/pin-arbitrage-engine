@@ -29,12 +29,10 @@ import {
 } from '../../src/modules/workspaces/entity-lifecycle.mjs';
 import {
   sanitizeCreatorProfileWire,
-  deleteCompetitor,
-  updateCompetitorStatus
+  deleteCompetitor
 } from '../../src/modules/creators/competitors-seeds-and-admin.mjs';
 import {
-  toggleFolderCreatorTracking,
-  bulkPulseTrackFolderCreators
+  toggleFolderCreatorTracking
 } from '../../src/modules/keywords/folders-creators.mjs';
 import { addKeywordToFolder } from '../../src/modules/keywords/folders-crud.mjs';
 import { listWatchlist } from '../../src/modules/workspaces/watchlist-service.mjs';
@@ -42,7 +40,7 @@ import {
   decodeSafeOptionalImageUrl,
   synthesizeCanonicalMasterRecord
 } from '../../src/modules/pins/dossier-normalizers.mjs';
-import { buildHiddenGemsTelemetry } from '../../src/modules/pulse/pulse-payload-builder.mjs';
+import { computePulseActiveCoverage } from '../../src/modules/pulse/pulse-payload-builder.mjs';
 
 export const WS_HEADERS = (wid = 1) => ({
   'x-api-key': TEST_API_KEY,
@@ -152,12 +150,6 @@ export async function runPhase4A8FolderCreatorTrackingTests() {
   assert.ok(insertCall, 'must issue competitor_profiles insert');
   assert.match(insertCall.sql, /ON CONFLICT \(username\) DO NOTHING/i);
   assert.doesNotMatch(insertCall.sql, /DO UPDATE/i);
-
-  // 3. Invalid tracking_mode rejected with 400 before DB write
-  await assert.rejects(
-    () => bulkPulseTrackFolderCreators(sql, 20, { usernames: ['ws1_chef'], tracking_mode: 'evil_mode' }, { workspaceId: 2 }),
-    (err) => err?.status === 400
-  );
 }
 
 export async function runPhase4A8ExpansionsAndGuardOrderTests() {
@@ -275,20 +267,17 @@ export function runPhase4A8WireFuzzAndSinglePassTests() {
   assert.equal(master.image_url, '');
   assert.equal(master.destination_url, '');
   assert.equal(decodeWireTextOnce(master.title, isWireDecoded(master)), 'X &amp; Y');
+  assert.equal(master.board_name, 'B &amp; C');
 
-  const gemMap = new Map([['k1', { board_name: master.board_name, creator_username: 'chef', pin_count: 1, total_velocity: 5, total_saves: 10 }]]);
-  const gems = buildHiddenGemsTelemetry({
-    boardStatsMap: gemMap,
-    vacuumHijackCandidates: [],
-    domainlessViralCandidates: [],
-    allActivePins: [master],
-    activeSerpRows: [],
-    creationMethodMap: new Map(),
-    colorStatsMap: new Map(),
-    domainRollups: [],
-    windowParam: '24h'
+  const coverage = computePulseActiveCoverage({
+    allActivePins: [{ ...master, sources: ['active_serp'], clean_domain: 'shop.example.com' }],
+    activeSerpRows: []
   });
-  assert.equal(gems.winningBoards[0].board_name, 'B &amp; C');
+  assert.deepEqual(coverage, {
+    totalActivePinsCount: 1,
+    totalActiveSerpSlots: 1,
+    liveDomainCount: 1
+  });
 }
 
 export async function runPhase4A8OutboundReturningSweepTests() {
@@ -306,27 +295,6 @@ export async function runPhase4A8OutboundReturningSweepTests() {
   assert.equal(dirtyProfile.avatar_url, null);
   assert.equal(dirtyProfile.website_url, null);
   assert.equal(dirtyProfile.metadata.image_url, undefined);
-
-  let globalCreatorMutations = 0;
-  const statusSql = createMockSql((q) => {
-    if (/WITH target AS/i.test(q) && /FROM competitor_profiles/i.test(q)) {
-      return [{ id: 11, username: 'chef', owned: true, other_workspace_count: 0, has_full_sweep: true }];
-    }
-    if (/SELECT id, username FROM competitor_profiles/i.test(q)) return [{ id: 11, username: 'chef' }];
-    if (/WITH creator_workspaces/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
-    if (/UPDATE competitor_profiles/i.test(q)) { globalCreatorMutations++; return []; }
-    if (/SELECT \* FROM competitor_profiles/i.test(q)) {
-      return [{ id: 11, username: 'chef', is_active: true, avatar_url: 'javascript:alert(1)', website_url: '/bad', display_name: 'A &amp; B', metadata: { avatar_url: 'javascript:alert(2)' } }];
-    }
-    return [];
-  });
-  const updated = await updateCompetitorStatus(statusSql, 11, false, { workspaceId: 1 });
-  assert.equal(globalCreatorMutations, 0, 'updateCompetitorStatus must not mutate shared competitor_profiles');
-  assert.equal(updated.is_active, false);
-  assert.equal(updated.avatar_url, null);
-  assert.equal(updated.website_url, null);
-  assert.equal(updated.display_name, 'A & B');
-  assert.equal(updated.metadata.avatar_url, undefined);
 
   const wlSql = createMockSql((q) => {
     if (/FROM campaign_tracked_pins/i.test(q)) {
