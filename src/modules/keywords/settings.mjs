@@ -12,6 +12,7 @@ import {
   DEFAULT_WORKSPACE_ID,
   parsePositiveWorkspaceId,
   normalizeNewbornCadenceDays,
+  getWorkspaceSettingsBundle,
   resolveActivePinterestCookie
 } from '../workspaces/context.mjs';
 import { updateKeywordNewbornCadenceOverride } from '../newborn/cadence-store.mjs';
@@ -65,7 +66,10 @@ export function resolveEffectiveSerpQuota({
  * Retrieves workspace-scoped keyword crawl intelligence settings from `workspace_settings` SSOT.
  * Never returns raw Pinterest cookies.
  */
-export async function getAppSettings(sql, { workspaceId = DEFAULT_WORKSPACE_ID, env = null } = {}) {
+export async function getAppSettings(
+  sql,
+  { workspaceId = DEFAULT_WORKSPACE_ID, env = null, wsSettings = null, resolvedCookie = null } = {}
+) {
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   let defaultSerpTopN = DEFAULT_SERP_QUOTA;
   let autoTrackSerpCreators = true;
@@ -76,38 +80,26 @@ export async function getAppSettings(sql, { workspaceId = DEFAULT_WORKSPACE_ID, 
   let executionMode = 'fleet';
   let pinGraphRules = {};
 
-  if (sql && typeof sql === 'function') {
-    const rows = await sql`
-      SELECT
-        default_serp_top_n,
-        auto_track_serp_creators,
-        default_newborn_cadence_days,
-        max_pin_age_days,
-        min_repin_count,
-        min_save_count,
-        execution_mode,
-        pin_graph_rules,
-        updated_at
-      FROM workspace_settings
-      WHERE workspace_id = ${wid}
-      LIMIT 1;
-    `;
-    const row = rows?.[0] || null;
-    if (row) {
-      if (row.default_serp_top_n != null) defaultSerpTopN = clampSerpTopN(row.default_serp_top_n, DEFAULT_SERP_QUOTA);
-      if (typeof row.auto_track_serp_creators === 'boolean') autoTrackSerpCreators = row.auto_track_serp_creators;
-      if (row.default_newborn_cadence_days != null) {
-        defaultNewbornCadenceDays = normalizeNewbornCadenceDays(row.default_newborn_cadence_days, 10);
-      }
-      if (row.max_pin_age_days != null) maxPinAgeDays = Math.max(1, Math.min(3650, Math.round(Number(row.max_pin_age_days) || 30)));
-      if (row.min_repin_count != null) minRepinCount = Math.max(0, Math.round(Number(row.min_repin_count) || 0));
-      if (row.min_save_count != null) minSaveCount = Math.max(0, Math.round(Number(row.min_save_count) || 0));
-      if (row.execution_mode) executionMode = String(row.execution_mode);
-      if (row.pin_graph_rules && typeof row.pin_graph_rules === 'object') pinGraphRules = row.pin_graph_rules;
+  const bundle = (!wsSettings && !resolvedCookie && sql && typeof sql === 'function')
+    ? await getWorkspaceSettingsBundle(sql, wid, { includeCookieEnc: true, env })
+    : null;
+  const row = wsSettings || bundle?.wsSettings || null;
+  if (row) {
+    if (row.default_serp_top_n != null) defaultSerpTopN = clampSerpTopN(row.default_serp_top_n, DEFAULT_SERP_QUOTA);
+    if (typeof row.auto_track_serp_creators === 'boolean') autoTrackSerpCreators = row.auto_track_serp_creators;
+    if (row.default_newborn_cadence_days != null) {
+      defaultNewbornCadenceDays = normalizeNewbornCadenceDays(row.default_newborn_cadence_days, 10);
     }
+    if (row.max_pin_age_days != null) maxPinAgeDays = Math.max(1, Math.min(3650, Math.round(Number(row.max_pin_age_days) || 30)));
+    if (row.min_repin_count != null) minRepinCount = Math.max(0, Math.round(Number(row.min_repin_count) || 0));
+    if (row.min_save_count != null) minSaveCount = Math.max(0, Math.round(Number(row.min_save_count) || 0));
+    if (row.execution_mode) executionMode = String(row.execution_mode);
+    if (row.pin_graph_rules && typeof row.pin_graph_rules === 'object') pinGraphRules = row.pin_graph_rules;
   }
 
-  const cookieState = await resolveActivePinterestCookie(sql, { workspaceId: wid, env });
+  const cookieState = resolvedCookie
+    || bundle?.resolvedCookie
+    || await resolveActivePinterestCookie(sql, { workspaceId: wid, env });
   if (cookieState?.decryptFailed) {
     const err = new Error(`Workspace ${wid} Pinterest cookie decryption failed (${cookieState.errorCode || 'SECRET_DECRYPT_FAILED'}).`);
     err.status = 500;

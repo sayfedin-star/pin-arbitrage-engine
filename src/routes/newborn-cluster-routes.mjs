@@ -71,7 +71,7 @@ export function registerNewbornClusterRoutes(app, { dispatchHuntExecution }) {
       const cb = await checkPinterestCircuitBreaker(env);
       if (cb?.active) return sendDirectModeCircuitBreaker(cb, reply);
       const cluster = await buildNewbornKeywordCluster(sql, {
-        workspaceId, folderId: folderRow ? folderRow.id : null, seedKeyword, country: clusterCountry,
+        workspaceId, folderId: folderRow ? folderRow.id : null, verifiedFolder: folderRow, seedKeyword, country: clusterCountry,
         l1Interest: body?.l1_interest ?? body?.interest ?? 'all',
         includeTerms: body?.include_terms ?? body?.includeTerms ?? [],
         excludeTerms: body?.exclude_terms ?? body?.excludeTerms ?? [],
@@ -140,8 +140,8 @@ export function registerNewbornClusterRoutes(app, { dispatchHuntExecution }) {
         keywordsCount: selectedKeywords.length,
         estimatedPins: (wsSettings) => computeEstimatedPinBudget(effectiveBody, selectedKeywords.length, wsSettings),
         defaultShards: selectedKeywords.length,
-        fleetOpts: { seedQueries: selectedKeywords, selectedKeywords, clusterId, settingsOverrides: clusterOverrides },
-        directOpts: { seedQueries: selectedKeywords, clusterId, settingsOverrides: clusterOverrides },
+        fleetOpts: { seedQueries: selectedKeywords, selectedKeywords, clusterId, settingsOverrides: clusterOverrides, verifiedFolder: folderRow },
+        directOpts: { seedQueries: selectedKeywords, clusterId, settingsOverrides: clusterOverrides, verifiedFolder: folderRow },
         fleetErrorMsg: 'Failed to dispatch Fleet Cluster Hunt.',
         extraFields: { cluster_id: clusterId, selected_keywords_count: selectedKeywords.length }
       });

@@ -35,7 +35,7 @@ import {
   renderProgressBar,
   parseCliFlags
 } from './lib/fleet-runner.mjs';
-import { redactDomain, redactText } from './lib/ci-redaction.mjs';
+import { redactDomain, redactText } from '../src/lib/ci-redaction.mjs';
 
 const VALID_DOMAIN_ENRICH_MODES = Object.freeze(['whois', 'ads', 'rollup', 'all']);
 

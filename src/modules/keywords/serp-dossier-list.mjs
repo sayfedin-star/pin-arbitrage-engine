@@ -7,9 +7,8 @@
 
 import { escapeSqlWildcards } from '../../utils.mjs';
 import { toSafePrimitiveString } from '../../domain/normalizers.mjs';
-import { decodeWireTextOnce, isWireDecoded, markWireDecoded } from '../../domain/wire-sanitizer.mjs';
+import { decodeWireTextOnce, isWireDecoded, markWireDecoded, sanitizeHttpUrl, sanitizeWireMetadata } from '../../domain/wire-sanitizer.mjs';
 import { sanitizePopularPinsList } from './trends-popular-pins.mjs';
-import { sanitizeKeywordWireUrl, sanitizeKeywordMetadataUrls } from './displaced-and-tombstones.mjs';
 
 export function sanitizeKeywordSummaryRow(kw) {
   if (!kw || typeof kw !== 'object') return kw;
@@ -19,10 +18,10 @@ export function sanitizeKeywordSummaryRow(kw) {
     ...(kw.keyword != null ? { keyword: decodeWireTextOnce(kw.keyword, already) } : {}),
     ...(kw.category != null ? { category: decodeWireTextOnce(kw.category, already) } : {}),
     top_pin_title: kw.top_pin_title != null ? decodeWireTextOnce(kw.top_pin_title, already) : kw.top_pin_title,
-    top_pin_image: kw.top_pin_image ? (sanitizeKeywordWireUrl(toSafePrimitiveString(kw.top_pin_image)) || '') : kw.top_pin_image
+    top_pin_image: kw.top_pin_image ? (sanitizeHttpUrl(toSafePrimitiveString(kw.top_pin_image)) || '') : kw.top_pin_image
   };
   if (kw.metadata !== undefined && kw.metadata !== null) {
-    out.metadata = sanitizeKeywordMetadataUrls(kw.metadata);
+    out.metadata = sanitizeWireMetadata(kw.metadata);
   }
   if (Array.isArray(kw.popular_pins)) {
     out.popular_pins = sanitizePopularPinsList(kw.popular_pins);

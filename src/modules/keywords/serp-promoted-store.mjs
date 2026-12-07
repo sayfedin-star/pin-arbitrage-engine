@@ -9,7 +9,7 @@
 import { jsonbParam } from '../../db/client.mjs';
 import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
-import { DEFAULT_WORKSPACE_ID, assertFolderInWorkspace, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
+import { DEFAULT_WORKSPACE_ID, resolveVerifiedFolder, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
 import { assertKeywordInWorkspace } from './displaced-and-tombstones.mjs';
 
 const IMAGE_SIG_RE = /^[0-9a-f]{32}$/;
@@ -236,10 +236,10 @@ export async function listKeywordPromotedPins(sql, keywordId, { workspaceId = nu
   };
 }
 
-export async function listFolderPromotedPins(sql, folderId, { workspaceId = null, activeOnly = false, limit = 200 } = {}) {
+export async function listFolderPromotedPins(sql, folderId, { workspaceId = null, activeOnly = false, limit = 200, verifiedFolder = null } = {}) {
   const fid = Number(folderId);
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
-  await assertFolderInWorkspace(sql, fid, wid);
+  await resolveVerifiedFolder(sql, fid, wid, verifiedFolder);
   const lim = Math.max(1, Math.min(500, Number(limit) || 200));
 
   const rows = await sql`

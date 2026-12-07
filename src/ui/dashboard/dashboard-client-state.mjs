@@ -8,20 +8,13 @@
 export function getDashboardClientStateMembers() {
   return `        ...window.PAE.createStudioBaseMethods({
           defaultColorFallback: '#cbd5e1',
-          syncDarkModeProp: true,
           onToggleSidebar() { this._refreshIcons(); }
         }),
         _hasInitialized: false,
-        _abortControllers: {},
+        _requestGates: null,
         _competitorsFullyLoaded: false,
-        _creatorsReqSeq: 0,
-        _creatorAllPinsAbortController: null,
-        _creatorAllPinsReqSeq: 0,
         _loadingFolderCreatorsKey: null,
         _loadingFolderCreatorsPromise: null,
-        _boardGate: (typeof window !== 'undefined' && window.PAE && typeof window.PAE.createRequestGate === 'function')
-          ? window.PAE.createRequestGate()
-          : null,
         _clientCache: {
           creators: new Map(),
           boards: new Map(),
@@ -30,13 +23,6 @@ export function getDashboardClientStateMembers() {
         },
 
         isDark: (() => {
-          try {
-            return typeof localStorage !== 'undefined'
-              ? localStorage.getItem('pa_theme') === 'dark'
-              : false;
-          } catch (_) { return false; }
-        })(),
-        darkMode: (() => {
           try {
             return typeof localStorage !== 'undefined'
               ? localStorage.getItem('pa_theme') === 'dark'
@@ -188,27 +174,38 @@ export function getDashboardClientStateMembers() {
         activePinId: null,
         activePinDossier: null,
 
-        _nextAbortSignal(slot) {
-          if (typeof AbortController === 'undefined') return undefined;
-          if (!this._abortControllers) this._abortControllers = {};
-          const prev = this._abortControllers[slot];
-          if (prev) {
-            try { prev.abort(); } catch (_) {}
+        _nextGate(slot) {
+          if (!this._requestGates) this._requestGates = {};
+          if (!this._requestGates[slot]) {
+            if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.createRequestGate === 'function') {
+              this._requestGates[slot] = window.PAE.createRequestGate();
+            } else {
+              let seq = 0;
+              let ctrl = null;
+              this._requestGates[slot] = {
+                next() {
+                  const s = ++seq;
+                  if (ctrl && typeof ctrl.abort === 'function') { try { ctrl.abort(); } catch (_) {} }
+                  ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+                  const sig = ctrl ? ctrl.signal : undefined;
+                  return { seq: s, signal: sig, isCurrent: () => s === seq && !(sig && sig.aborted) };
+                },
+                abort() {
+                  seq += 1;
+                  if (ctrl && typeof ctrl.abort === 'function') { try { ctrl.abort(); } catch (_) {} }
+                  ctrl = null;
+                }
+              };
+            }
           }
-          const next = new AbortController();
-          this._abortControllers[slot] = next;
-          return next.signal;
+          return this._requestGates[slot].next();
         },
 
-        _abortSlots() {
-          if (!this._abortControllers) return;
+        _abortGates() {
+          if (!this._requestGates) return;
           for (let i = 0; i < arguments.length; i++) {
-            const slot = arguments[i];
-            const ctrl = this._abortControllers[slot];
-            if (ctrl) {
-              try { ctrl.abort(); } catch (_) {}
-              delete this._abortControllers[slot];
-            }
+            const gate = this._requestGates[arguments[i]];
+            if (gate && typeof gate.abort === 'function') gate.abort();
           }
         },
 

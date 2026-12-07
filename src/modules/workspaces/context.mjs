@@ -9,7 +9,11 @@
 
 import { invalidateFolderCache, invalidateGlobalPulseCache } from '../../lib/cache-registry.mjs';
 import { runInTx } from '../../db/client.mjs';
-import { deleteWorkspaceWithOrphanReap, parseStrictPositiveInt } from './entity-lifecycle.mjs';
+import {
+  assertFolderInWorkspace,
+  resolveVerifiedFolder,
+  deleteWorkspaceWithOrphanReap
+} from './entity-lifecycle.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
   WORKSPACE_COOKIE_NAME,
@@ -45,7 +49,13 @@ export {
 };
 
 export {
+  assertFolderInWorkspace,
+  resolveVerifiedFolder
+};
+
+export {
   getWorkspaceSettings,
+  getWorkspaceSettingsBundle,
   updateWorkspaceSettings
 } from './settings-store.mjs';
 
@@ -414,58 +424,4 @@ export async function deleteWorkspace(sql, workspaceId, { ownerUserId = null } =
     return { ...deleted, id: Number(deleted.id) };
   }
   return null;
-}
-
-/**
- * Fail-closed ownership guard verifying that `folderId` belongs to `workspaceId`.
- * Returns the folder metadata row if owned, or throws a 404 Error if missing/cross-workspace.
- */
-export async function assertFolderInWorkspace(sql, folderId, workspaceId) {
-  const fid = parseStrictPositiveInt(folderId);
-  const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
-  if (!fid) {
-    const err = new Error('Valid numeric folder ID is required.');
-    err.status = 400;
-    throw err;
-  }
-  if (!sql || typeof sql !== 'function') {
-    const err = new Error(`Folder ${fid} not found in workspace ${wid}.`);
-    err.status = 404;
-    throw err;
-  }
-
-  const rows = await sql`
-    SELECT
-      id,
-      name,
-      workspace_id,
-      serp_top_n,
-      serp_crawl_enabled,
-      newborn_crawl_enabled,
-      velocity_tracking_enabled,
-      pin_graph_rules,
-      metadata
-    FROM keyword_folders
-    WHERE id = ${fid} AND workspace_id = ${wid}
-    LIMIT 1;
-  `;
-
-  const row = rows?.[0];
-  if (!row) {
-    const notFound = new Error(`Folder ${fid} not found.`);
-    notFound.status = 404;
-    throw notFound;
-  }
-  return {
-    ...row,
-    id: Number(row.id),
-    name: row.name,
-    workspace_id: Number(row.workspace_id ?? wid),
-    serp_top_n: row.serp_top_n === undefined ? null : row.serp_top_n,
-    serp_crawl_enabled: row.serp_crawl_enabled ?? true,
-    newborn_crawl_enabled: row.newborn_crawl_enabled ?? true,
-    velocity_tracking_enabled: row.velocity_tracking_enabled ?? true,
-    pin_graph_rules: row.pin_graph_rules && typeof row.pin_graph_rules === 'object' ? row.pin_graph_rules : {},
-    metadata: row.metadata && typeof row.metadata === 'object' ? row.metadata : {}
-  };
 }

@@ -23,10 +23,6 @@ import { redactSecrets } from '../../http/security-and-response.mjs';
 import { normalizePinterestCookie } from '../../utils.mjs';
 import { resolveNewbornRawCookie } from './settings.mjs';
 
-export function formatAuthSessionCookie(rawCookie) {
-  return normalizePinterestCookie(rawCookie, { authFlag: 1 });
-}
-
 export const normalizeHeadersToPlainObject = (headers) =>
   canonicalNormalizeHeadersToPlainObject(headers, { skipNullValues: true, stringifyPlainValues: true });
 
@@ -306,7 +302,7 @@ export function buildZoneARelatedModulesHeaders({ pinId = '', rawCookie = '', ex
     })
   );
 
-  const authCookie = formatAuthSessionCookie(rawCookie);
+  const authCookie = normalizePinterestCookie(rawCookie, { authFlag: 1 });
   const usedAuthCookie = Boolean(authCookie && authCookie.includes('_auth=1'));
   const headers = usedAuthCookie
     ? { ...guestHeaders, Cookie: authCookie }

@@ -1,10 +1,10 @@
 /**
  * src/routes/folders.mjs
  *
- * Campaign Folders Native Fastify Route Plugin (`/api/folders` and `/api/folders/*`, `< 330 LOC`).
+ * Campaign Folders Native Fastify Route Plugin (`/api/folders` and `/api/folders/*`).
  * Handles folder CRUD (including nullable `serp_top_n`, `newborn_cadence_days`, `auto_track_serp_creators`
- * inheritance and campaign crawl switches), visual crossover, and folder cluster fleet audit dispatch.
- * Keyword item linking is mounted from `./folders-items-routes.mjs`; entity sub-routes from `./folders-subroutes.mjs`.
+ * inheritance and campaign crawl switches), keyword item linking, visual crossover, and folder cluster fleet audit dispatch.
+ * Entity sub-routes are mounted from `./folders-subroutes.mjs`.
  */
 
 import {
@@ -13,17 +13,25 @@ import {
   getFolder,
   createFolder,
   updateFolder,
-  deleteFolder
+  deleteFolder,
+  addKeywordToFolder,
+  batchAddKeywordsToFolder,
+  removeKeywordFromFolder,
+  getFoldersForKeyword
 } from '../modules/keywords/folders-crud.mjs';
+import { addKeyword } from '../modules/keywords/settings.mjs';
+import { assertKeywordInWorkspace, assertKeywordsInWorkspace } from '../modules/keywords/service.mjs';
 import { decodeHtmlEntities } from '../domain/normalizers.mjs';
 import { calculateFolderCrossover } from '../modules/keywords/folders-crossover.mjs';
 import { normalizeFolderMetadata } from '../modules/keywords/folders-crossover-helpers.mjs';
 import { invalidateFolderCache, invalidateGlobalPulseCache } from '../lib/cache-registry.mjs';
 import { dispatchGitHubWorkflow, validateWorkflowChoiceInputs } from '../http/github-workflow.mjs';
 import { assertFolderInWorkspace } from '../modules/workspaces/context.mjs';
-import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.mjs';
+import {
+  parseStrictPositiveInt,
+  parseStrictPositiveIntList
+} from '../modules/workspaces/entity-lifecycle.mjs';
 import { jsonResponse, methodNotAllowedResponse, invalidateWorkspaceEdgeCache, handleScopedHttpError } from '../http/security-and-response.mjs';
-import { registerFolderItemsRoutes } from './folders-items-routes.mjs';
 import { registerFolderEntitySubroutes } from './folders-subroutes.mjs';
 
 async function invalidateFolderCrossCaches(workspaceId, fid = null, { includeCreators = false } = {}) {
@@ -137,7 +145,106 @@ export async function foldersRoutesPlugin(app) {
   });
 
   // 3 & 9. Folder keyword item linking routes
-  registerFolderItemsRoutes(app, { invalidateFolderCrossCaches, parseNumericFolderId, handleFolderScopedErr });
+  async function assertKeywordsOwnedInWorkspace(sql, rawIds, workspaceId) {
+    const parsed = parseStrictPositiveIntList(rawIds);
+    if (!parsed.ok) {
+      return {
+        ok: false,
+        response: jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer keyword_id is required' }, 400)
+      };
+    }
+    try {
+      await assertKeywordsInWorkspace(sql, parsed.ids, workspaceId);
+    } catch (err) {
+      if (err?.status === 404 || err?.status === 400) {
+        return { ok: false, response: handleFolderScopedErr(err) };
+      }
+      throw err;
+    }
+    return { ok: true, ids: parsed.ids };
+  }
+
+  app.get('/api/folders/by-keyword', async (request) => {
+    const { sql, workspaceId, searchParams } = request.paeApi;
+    const kwId = parseStrictPositiveInt(searchParams.get('keyword_id'));
+    if (!kwId) {
+      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer keyword_id is required' }, 400);
+    }
+    try {
+      await assertKeywordInWorkspace(sql, kwId, workspaceId);
+    } catch (err) {
+      return handleFolderScopedErr(err);
+    }
+    const folders = await getFoldersForKeyword(sql, kwId, { workspaceId });
+    return jsonResponse({ success: true, folders });
+  });
+
+  app.post('/api/folders/:id/items', async (request) => {
+    const { sql, workspaceId, searchParams } = request.paeApi;
+    const folderId = parseNumericFolderId(request.params?.id);
+    if (!folderId) return jsonResponse({ success: false, error: 'Valid folder ID is required' }, 400);
+    let verifiedFolder;
+    try {
+      verifiedFolder = await assertFolderInWorkspace(sql, folderId, workspaceId);
+    } catch (err) {
+      return handleFolderScopedErr(err);
+    }
+    const body = await request.json().catch(() => ({}));
+    if (Array.isArray(body.keywords) && body.keywords.length > 0) {
+      const cleanTerms = Array.from(new Set(
+        body.keywords.map((k) => (typeof k === 'string' ? k : (typeof k?.keyword === 'string' ? k.keyword : (typeof k?.expanded_term === 'string' ? k.expanded_term : ''))).trim()).filter(Boolean)
+      ));
+      if (cleanTerms.length === 0) {
+        return jsonResponse({ success: false, error: 'keywords must contain at least one non-empty keyword' }, 400);
+      }
+      const createdIds = [];
+      for (const term of cleanTerms) {
+        const row = await addKeyword(sql, { keyword: term, workspaceId }, { workspaceId, folderId: null, autoLinkDefaultFolder: false });
+        if (row?.id) createdIds.push(Number(row.id));
+      }
+      const result = createdIds.length > 0
+        ? await batchAddKeywordsToFolder(sql, folderId, createdIds, { workspaceId, verifiedFolder })
+        : { added: 0 };
+      const count = Number(result?.added_count ?? result?.added ?? 0);
+      await invalidateFolderCrossCaches(workspaceId, folderId);
+      return jsonResponse({ success: true, keyword_ids: createdIds, ...result, added: count, added_count: count });
+    }
+    if (body.keyword_ids !== undefined) {
+      const check = await assertKeywordsOwnedInWorkspace(sql, body.keyword_ids, workspaceId);
+      if (!check.ok) return check.response;
+      const result = await batchAddKeywordsToFolder(sql, folderId, check.ids, { workspaceId, verifiedFolder });
+      const count = Number(result?.added_count ?? result?.added ?? 0);
+      await invalidateFolderCrossCaches(workspaceId, folderId);
+      return jsonResponse({ success: true, ...result, added: count, added_count: count });
+    }
+    const keywordId = body.keyword_id !== undefined ? body.keyword_id : searchParams.get('keyword_id');
+    if (keywordId === undefined || keywordId === null || keywordId === '') {
+      return jsonResponse({ error: 'keyword_id, keyword_ids, or keywords is required' }, 400);
+    }
+    const check = await assertKeywordsOwnedInWorkspace(sql, [keywordId], workspaceId);
+    if (!check.ok) return check.response;
+    const item = await addKeywordToFolder(sql, folderId, check.ids[0], typeof body.notes === 'string' ? body.notes : '', { workspaceId, verifiedFolder });
+    const count = item ? 1 : 0;
+    await invalidateFolderCrossCaches(workspaceId, folderId);
+    return jsonResponse({ success: true, item, added: count, added_count: count });
+  });
+
+  app.delete('/api/folders/:id/items/:keywordId', async (request) => {
+    const { sql, workspaceId } = request.paeApi;
+    const folderId = parseStrictPositiveInt(request.params?.id);
+    if (!folderId) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer folder_id is required' }, 400);
+    let verifiedFolder;
+    try {
+      verifiedFolder = await assertFolderInWorkspace(sql, folderId, workspaceId);
+    } catch (err) {
+      return handleFolderScopedErr(err);
+    }
+    const kwId = parseStrictPositiveInt(request.params?.keywordId);
+    if (!kwId) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer keywordId is required' }, 400);
+    const deleted = await removeKeywordFromFolder(sql, folderId, kwId, { workspaceId, verifiedFolder });
+    await invalidateFolderCrossCaches(workspaceId, folderId);
+    return jsonResponse({ success: true, deleted });
+  });
 
   // 4-8. Entity sub-routes (tracked pins, promoted ads, pin graph seeds, newborn inbox, pruning, creators, domains)
   registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches, parseNumericFolderId });
@@ -272,12 +379,13 @@ export async function foldersRoutesPlugin(app) {
     if (staticAllow) return methodNotAllowedResponse(staticAllow);
     const delFolderId = parseStrictPositiveInt(rawId);
     if (!delFolderId) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer folder id is required' }, 400);
+    let verifiedFolder;
     try {
-      await assertFolderInWorkspace(sql, delFolderId, workspaceId);
+      verifiedFolder = await assertFolderInWorkspace(sql, delFolderId, workspaceId);
     } catch (err) {
       return handleFolderScopedErr(err);
     }
-    const deleted = await deleteFolder(sql, delFolderId, { workspaceId });
+    const deleted = await deleteFolder(sql, delFolderId, { workspaceId, verifiedFolder });
     await invalidateFolderCrossCaches(workspaceId, delFolderId);
     return jsonResponse({ success: true, deleted });
   });

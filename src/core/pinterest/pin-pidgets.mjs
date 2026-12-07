@@ -190,7 +190,7 @@ export async function fetchPinsBatchFromPidgets(pinIds = [], options = {}) {
           ).trim();
           const description = decodeHtmlEntities(toSafePrimitiveString(pin.description)).trim();
 
-          const link = sanitizeDestinationUrl(decodeHtmlEntities(toSafePrimitiveString(pin.link) || toSafePrimitiveString(pin.rich_metadata?.url)));
+          const link = sanitizeDestinationUrl(toSafePrimitiveString(pin.link) || toSafePrimitiveString(pin.rich_metadata?.url));
           const domain = toSafePrimitiveString(pin.domain).trim() || (link ? normalizeDomain('', link) : '') || '';
 
           const rawStandardImageUrl = decodeHtmlEntities(
@@ -215,17 +215,17 @@ export async function fetchPinsBatchFromPidgets(pinIds = [], options = {}) {
             id: toSafePrimitiveString(pin.pinner.id),
             username: resolvedPinnerUsername,
             full_name: decodeHtmlEntities(toSafePrimitiveString(pin.pinner.full_name)),
-            profile_url: sanitizeHttpUrl(decodeHtmlEntities(toSafePrimitiveString(pin.pinner.profile_url)), { pinterestBase: true }),
+            profile_url: sanitizeHttpUrl(toSafePrimitiveString(pin.pinner.profile_url), { pinterestBase: true }),
             follower_count: parseOptionalPinnerCount(pin.pinner.follower_count),
             pin_count: parseOptionalPinnerCount(pin.pinner.pin_count),
             about: decodeHtmlEntities(toSafePrimitiveString(pin.pinner.about)),
-            image_small_url: sanitizeHttpUrl(decodeHtmlEntities(toSafePrimitiveString(pin.pinner.image_small_url)))
+            image_small_url: sanitizeHttpUrl(toSafePrimitiveString(pin.pinner.image_small_url))
           } : null;
 
           const board = pin.board ? {
             id: toSafePrimitiveString(pin.board.id),
             name: decodeHtmlEntities(toSafePrimitiveString(pin.board.name)),
-            url: sanitizeHttpUrl(decodeHtmlEntities(toSafePrimitiveString(pin.board.url)), { pinterestBase: true }),
+            url: sanitizeHttpUrl(toSafePrimitiveString(pin.board.url), { pinterestBase: true }),
             pin_count: parseOptionalPinnerCount(pin.board.pin_count) ?? 0,
             follower_count: parseOptionalPinnerCount(pin.board.follower_count) ?? 0,
             description: decodeHtmlEntities(toSafePrimitiveString(pin.board.description))

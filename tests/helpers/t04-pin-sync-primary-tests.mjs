@@ -187,7 +187,7 @@ export async function runPinSyncPrimaryResourceTests() {
       await urlSavesApp.close();
     }
 
-    // P2-2: dossier-queries.mjs creator lookup uses REPLACE(COALESCE(creator_username, ''), '@', '')
+    // P2-2: dossier-reader.mjs creator lookup uses REPLACE(COALESCE(creator_username, ''), '@', '')
     const dossierSql = createMockSql((q) => {
       if (q.includes('FROM universal_master_pins') && q.includes('first_discovered_pillar')) {
         return [{ pin_id: '555666777888991', title: 'Test', creator_username: '@chef_clean', save_count: 10 }];
@@ -198,7 +198,7 @@ export async function runPinSyncPrimaryResourceTests() {
     const creatorJoinCall = dossierSql.calls.find((c) => c.sql.includes('FROM competitor_profiles cp'));
     assert.ok(
       creatorJoinCall?.sql.includes("TRIM(BOTH FROM REPLACE(COALESCE(creator_username, ''), '@', ''))"),
-      'dossier-queries.mjs must use idx_ump_creator_clean expression'
+      'dossier-reader.mjs must use idx_ump_creator_clean expression'
     );
   } finally {
     globalPinterestCircuitBreaker.reset();

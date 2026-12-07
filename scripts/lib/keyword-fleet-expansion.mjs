@@ -18,7 +18,7 @@ import {
   persistTypeaheadExpansions,
   persistInterestExpansions
 } from '../../src/modules/keywords/expansion-engine.mjs';
-import { redactKeyword, redactText } from './ci-redaction.mjs';
+import { redactKeyword, redactText } from '../../src/lib/ci-redaction.mjs';
 
 export async function runStage0KeywordExpansions(
   sql,

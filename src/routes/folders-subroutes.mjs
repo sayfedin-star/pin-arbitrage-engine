@@ -19,15 +19,144 @@ import {
   pruneFolderPins,
   toggleFolderCreatorTracking
 } from '../modules/keywords/folders-crud.mjs';
-import { toSafePrimitiveString } from '../domain/normalizers.mjs';
+import { normalizePinterestUsername, toSafePrimitiveString } from '../domain/normalizers.mjs';
+import { assertKeywordsInWorkspace } from '../modules/keywords/service.mjs';
+import { assertCompetitorInWorkspace } from '../modules/creators/competitors-crud.mjs';
 import { assertFolderInWorkspace } from '../modules/workspaces/context.mjs';
+import {
+  parseStrictPositiveInt,
+  parseStrictPositiveIntList
+} from '../modules/workspaces/entity-lifecycle.mjs';
 import { jsonResponse, handleScopedHttpError } from '../http/security-and-response.mjs';
 import {
-  validateOwnedPruneKeywordIds,
-  resolveFolderCreatorLinkInput,
-  resolveFolderCreatorUnlinkInput
-} from './folders-subroutes-helpers.mjs';
+  resolveCreatorTarget,
+  resolveExplicitStrictId
+} from './creators-target-helpers.mjs';
 import { registerFolderTrackingSubroutes } from './folders-tracking-routes.mjs';
+
+const badReq = (message) => ({ ok: false, response: jsonResponse({ success: false, error: 'BAD_REQUEST', message }, 400) });
+
+function resolveNormalizedOptionalUsername(body, searchParams) {
+  const b = (body && typeof body === 'object' && !Array.isArray(body)) ? body : null;
+  const rawVals = [];
+  for (const k of ['username', 'account', 'target_account', 'handle']) {
+    if (b && Object.prototype.hasOwnProperty.call(b, k) && b[k] !== undefined) rawVals.push(b[k]);
+    if (searchParams?.has?.(k)) {
+      const vals = typeof searchParams.getAll === 'function' ? searchParams.getAll(k) : [searchParams.get(k)];
+      for (const v of vals) rawVals.push(v);
+    }
+  }
+  let clean = '';
+  for (const raw of rawVals) {
+    if (raw === null || typeof raw === 'object' || typeof raw === 'boolean') return { ok: false };
+    if (typeof raw === 'string' && raw.trim() === '') return { ok: false };
+    const norm = normalizePinterestUsername(String(raw).replace(/^serp_/i, ''));
+    if (!norm) return { ok: false };
+    if (clean && clean !== norm) return { ok: false };
+    clean = norm;
+  }
+  return { ok: true, username: clean };
+}
+
+async function validateOwnedPruneKeywordIds(sql, rawKids, workspaceId) {
+  if (rawKids === undefined || rawKids === null) return { ok: true, ids: undefined };
+  const parsed = parseStrictPositiveIntList(rawKids);
+  if (!parsed.ok) return badReq('Valid positive integer keyword_ids array is required');
+  try {
+    await assertKeywordsInWorkspace(sql, parsed.ids, workspaceId);
+  } catch (err) {
+    if (err?.status === 400 || err?.status === 404) return { ok: false, response: handleScopedHttpError(err, [400, 404, 409]) };
+    throw err;
+  }
+  return { ok: true, ids: parsed.ids };
+}
+
+async function resolveFolderCreatorLinkInput(sql, body, workspaceId, searchParams = null) {
+  const targetRes = resolveCreatorTarget(body, searchParams);
+  if (!targetRes.ok) return badReq(targetRes.payload.message);
+  if (targetRes.competitorId !== null) {
+    let owned;
+    try {
+      owned = await assertCompetitorInWorkspace(sql, targetRes.competitorId, workspaceId);
+    } catch (err) {
+      if (err?.status === 400 || err?.status === 404) return { ok: false, response: handleScopedHttpError(err, [400, 404, 409]) };
+      throw err;
+    }
+    if (targetRes.username && normalizePinterestUsername(owned?.username) !== targetRes.username) {
+      return badReq('competitor_id does not match username.');
+    }
+    return { ok: true, mode: 'id', competitorId: targetRes.competitorId };
+  }
+  if (targetRes.username) {
+    return { ok: true, mode: 'username', username: targetRes.username };
+  }
+  return { ok: false, response: jsonResponse({ success: false, error: 'Valid competitor_id or username is required' }, 400) };
+}
+
+async function resolveFolderCreatorUnlinkInput(sql, request, { folderId = null, workspaceId = 1 } = {}) {
+  const { searchParams } = request.paeApi;
+  const body = await request.json().catch(() => ({}));
+  const userRes = resolveNormalizedOptionalUsername(body, searchParams);
+  if (!userRes.ok) return badReq('Valid Pinterest creator username is required');
+  const checkOwnedCid = async (cid) => {
+    let owned;
+    try {
+      owned = await assertCompetitorInWorkspace(sql, cid, workspaceId);
+    } catch (err) {
+      if (err?.status === 400 || err?.status === 404) return { ok: false, response: handleScopedHttpError(err, [400, 404, 409]) };
+      throw err;
+    }
+    if (userRes.username && normalizePinterestUsername(owned?.username) !== userRes.username) {
+      return badReq('competitor_id does not match username.');
+    }
+    return { ok: true, competitorId: cid };
+  };
+  const idRes = resolveExplicitStrictId(body, searchParams, ['competitor_id', 'cid', 'creator_id', 'id'], 'competitor_id');
+  if (!idRes.ok) return badReq(idRes.payload.message);
+  if (request.params?.cid !== undefined) {
+    const rawCid = String(request.params.cid).trim();
+    const cid = parseStrictPositiveInt(rawCid);
+    if (cid) {
+      if (idRes.present && idRes.id !== cid) return badReq('Conflicting competitor_id values supplied.');
+      return await checkOwnedCid(cid);
+    }
+    if (/^[+-]?\d+(?:\.\d+)?$/.test(rawCid)) {
+      return badReq('Valid positive integer competitorId is required');
+    }
+    const paramUser = normalizePinterestUsername(rawCid.replace(/^serp_/i, ''));
+    if (!paramUser) return badReq('Valid positive integer competitorId or Pinterest username is required');
+    if (idRes.present) return badReq('Conflicting competitor_id and username values supplied.');
+    if (userRes.username && userRes.username !== paramUser) {
+      return badReq('Conflicting username values supplied.');
+    }
+    const [existing] = await sql`
+      SELECT cp.id
+      FROM folder_competitor_items fci
+      JOIN competitor_profiles cp ON cp.id = fci.competitor_id
+      WHERE fci.folder_id = ${folderId}
+        AND fci.workspace_id = ${workspaceId}
+        AND LOWER(cp.username) = ${paramUser}
+      LIMIT 1;
+    `;
+    return existing?.id ? { ok: true, competitorId: Number(existing.id) } : { ok: true, skipped: true };
+  }
+  if (idRes.present) {
+    return await checkOwnedCid(idRes.id);
+  }
+  if (userRes.username) {
+    const [existing] = await sql`
+      SELECT cp.id
+      FROM folder_competitor_items fci
+      JOIN competitor_profiles cp ON cp.id = fci.competitor_id
+      WHERE fci.folder_id = ${folderId}
+        AND fci.workspace_id = ${workspaceId}
+        AND LOWER(cp.username) = ${userRes.username}
+      LIMIT 1;
+    `;
+    return existing?.id ? { ok: true, competitorId: Number(existing.id) } : { ok: true, skipped: true };
+  }
+  return { ok: false, response: jsonResponse({ success: false, error: 'Valid creator ID or username is required' }, 400) };
+}
 
 export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches, parseNumericFolderId }) {
   async function requireOwnedFolder(sql, rawId, workspaceId) {
@@ -65,7 +194,7 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
         max_saves: body.max_saves, maxSaves: body.maxSaves,
         max_repins: body.max_repins, maxRepins: body.maxRepins,
         skip_rising_velocity: body.skip_rising_velocity, skipRisingVelocity: body.skipRisingVelocity
-      }, { env, ctx, workspaceId });
+      }, { env, ctx, workspaceId, verifiedFolder: own.folderRow });
     } catch (err) {
       if (err?.status === 409 || err?.code === 'SERP_TOMBSTONE_SHARED') {
         return jsonResponse({ success: false, error: err?.code || 'SERP_TOMBSTONE_SHARED', message: err.message }, 409);
@@ -87,10 +216,10 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
     const vaultScope = searchParams.get('vault_scope') || 'high_signal';
     let payload;
     if (withDiscovery) {
-      const discoveryData = await listFolderCreatorsWithDiscovery(sql, folderId, { vaultScope, workspaceId });
+      const discoveryData = await listFolderCreatorsWithDiscovery(sql, folderId, { vaultScope, workspaceId, verifiedFolder: own.folderRow });
       payload = { success: true, folder_id: folderId, creators: discoveryData.all_creators, vault_scope: vaultScope, totals: discoveryData.totals };
     } else {
-      const creators = await listFolderCreators(sql, folderId, { workspaceId });
+      const creators = await listFolderCreators(sql, folderId, { workspaceId, verifiedFolder: own.folderRow });
       payload = { success: true, creators, folder_id: folderId, vault_scope: vaultScope };
     }
     return jsonResponse(payload, 200, refresh ? 0 : 30);
@@ -107,11 +236,11 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
     try {
       if (resolved.mode === 'id') {
         if (body.tracked === false) {
-          await unlinkCreatorFromFolder(sql, folderId, resolved.competitorId, { workspaceId });
+          await unlinkCreatorFromFolder(sql, folderId, resolved.competitorId, { workspaceId, verifiedFolder: own.folderRow });
           await invalidateFolderCrossCaches(workspaceId, folderId, { includeCreators: true });
           return jsonResponse({ success: true, linked: false, tracked: false, is_tracked: false, folder_id: folderId, competitor_id: resolved.competitorId });
         }
-        const linked = await linkCreatorToFolder(sql, folderId, resolved.competitorId, { workspaceId });
+        const linked = await linkCreatorToFolder(sql, folderId, resolved.competitorId, { workspaceId, verifiedFolder: own.folderRow });
         await invalidateFolderCrossCaches(workspaceId, folderId, { includeCreators: true });
         return jsonResponse({ success: true, linked, folder_id: folderId });
       }
@@ -119,7 +248,7 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
         return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'action must be a string.' }, 400);
       }
       const linkOnly = toSafePrimitiveString(body.action).toLowerCase() === 'link';
-      const result = await toggleFolderCreatorTracking(sql, folderId, resolved.username, { linkOnly, tracked: body.tracked, workspaceId });
+      const result = await toggleFolderCreatorTracking(sql, folderId, resolved.username, { linkOnly, tracked: body.tracked, workspaceId, verifiedFolder: own.folderRow });
       await invalidateFolderCrossCaches(workspaceId, folderId, { includeCreators: true });
       return jsonResponse({ success: true, linked: result.is_tracked, folder_id: folderId, ...result });
     } catch (err) {
@@ -135,7 +264,7 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
     const resolved = await resolveFolderCreatorUnlinkInput(sql, request, { folderId, workspaceId });
     if (!resolved.ok) return resolved.response;
     if (resolved.skipped) return jsonResponse({ success: true, unlinked: false, skipped: true, folder_id: folderId });
-    const unlinked = await unlinkCreatorFromFolder(sql, folderId, resolved.competitorId, { workspaceId });
+    const unlinked = await unlinkCreatorFromFolder(sql, folderId, resolved.competitorId, { workspaceId, verifiedFolder: own.folderRow });
     await invalidateFolderCrossCaches(workspaceId, folderId, { includeCreators: true });
     return jsonResponse({ success: true, unlinked, folder_id: folderId });
   });
@@ -145,7 +274,7 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
     const { sql, workspaceId } = request.paeApi;
     const own = await requireOwnedFolder(sql, request.params?.id, workspaceId);
     if (!own.ok) return own.response;
-    const domains = await listFolderPinnedDomains(sql, own.folderId, { workspaceId });
+    const domains = await listFolderPinnedDomains(sql, own.folderId, { workspaceId, verifiedFolder: own.folderRow });
     return jsonResponse({ success: true, domains, pinned_domains: domains, folder_id: own.folderId });
   });
 
@@ -159,7 +288,7 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
       return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'notes must be a string' }, 400);
     }
     try {
-      const pinned = await pinDomainToFolder(sql, own.folderId, body.domain, body.notes || '', { workspaceId });
+      const pinned = await pinDomainToFolder(sql, own.folderId, body.domain, body.notes || '', { workspaceId, verifiedFolder: own.folderRow });
       await invalidateFolderCrossCaches(workspaceId, own.folderId);
       return jsonResponse({ success: true, pinned, folder_id: own.folderId });
     } catch (err) {
@@ -173,7 +302,7 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
     if (!own.ok) return own.response;
     const domain = String(request.params?.domain || '').trim();
     if (!domain) return jsonResponse({ success: false, error: 'domain is required' }, 400);
-    const unpinned = await unpinDomainFromFolder(sql, own.folderId, domain, { workspaceId });
+    const unpinned = await unpinDomainFromFolder(sql, own.folderId, domain, { workspaceId, verifiedFolder: own.folderRow });
     await invalidateFolderCrossCaches(workspaceId, own.folderId);
     return jsonResponse({ success: true, unpinned, folder_id: own.folderId });
   });

@@ -33,11 +33,6 @@ function buildFallbackBoardId(competitorId, boardName) {
   return `cb-${hash}`;
 }
 
-function decodeSafeDestinationUrl(raw) {
-  if (!raw || typeof raw !== 'string') return '';
-  return sanitizeDestinationUrl(raw) || '';
-}
-
 function parseTimestampMs(raw) {
   if (raw === null || raw === undefined || raw === '') return null;
   if (typeof raw === 'number') return Number.isFinite(raw) ? raw : null;
@@ -109,7 +104,7 @@ export async function upsertCompetitorPins(sql, competitorId, pins, options = {}
       description: decodeHtmlEntities(p.description || ''),
       alt_text: p.alt_text ? decodeHtmlEntities(p.alt_text) : (p.alt_text ?? ''),
       link_domain: p.domain || p.link_domain || '',
-      destination_url: decodeSafeDestinationUrl(p.destination_url || p.link || ''),
+      destination_url: sanitizeDestinationUrl(p.destination_url || p.link || '') || '',
       board_id: resolvedBoardId,
       board_name: boardName,
       board_slug: boardName.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, ''),

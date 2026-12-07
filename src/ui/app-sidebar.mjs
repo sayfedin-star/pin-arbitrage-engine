@@ -99,7 +99,7 @@ function renderAppTopbar({
   customHeaderLeftHtml = '',
   customHeaderRightHtml = ''
 } = {}) {
-  const darkExpr = `(typeof isDark !== 'undefined' ? isDark : (typeof darkMode !== 'undefined' ? darkMode : false))`;
+  const darkExpr = 'isDark';
   const effectiveLoadingExpr = refreshLoadingExpr || (isDashboardSpa ? 'isLoading' : '');
   const loadingSpinAttr = effectiveLoadingExpr ? ` :class="{'animate-spin': ${effectiveLoadingExpr}}"` : '';
   const disabledRefreshAttr = effectiveLoadingExpr ? ` :disabled="${effectiveLoadingExpr}"` : '';
@@ -251,7 +251,7 @@ export function renderAppSidebar({
   const iconActive = 'text-white dark:text-slate-900 shrink-0';
   const iconInactive = 'text-slate-400 dark:text-slate-500 shrink-0';
 
-  const darkExpr = `(typeof isDark !== 'undefined' ? isDark : (typeof darkMode !== 'undefined' ? darkMode : false))`;
+  const darkExpr = 'isDark';
   const loadingExpr = refreshLoadingExpr || (isDashboardSpa ? 'isLoading' : '');
   const loadingSpinAttr = loadingExpr ? ` :class="{'animate-spin': ${loadingExpr}}"` : '';
   const disabledRefreshAttr = loadingExpr ? ` :disabled="${loadingExpr}"` : '';

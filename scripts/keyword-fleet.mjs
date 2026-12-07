@@ -11,7 +11,7 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { redactSecrets } from '../src/http/security-and-response.mjs';
-import { redactText } from './lib/ci-redaction.mjs';
+import { redactText } from '../src/lib/ci-redaction.mjs';
 import {
   runFleetLifecycle,
   parseCliFlags

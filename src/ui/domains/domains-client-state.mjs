@@ -6,14 +6,11 @@
 export function getDomainsClientStateMembers() {
   return `        ...window.PAE.createStudioBaseMethods({
           defaultColorFallback: '#64748b',
-          syncDarkModeProp: true,
           decodeMethodNames: ['decodeHtmlEntities'],
           onToggleSidebar() { this._refreshIcons(); }
         }),
         scopedFolderId: scopedFolderId || '',
-        activeFolderId: scopedFolderId || '',
         activeFolder: null,
-        crossoverData: null,
         actionsOpen: false,
         pinnedDomains: new Set(),
         pinnedOnly: false,
@@ -28,11 +25,6 @@ export function getDomainsClientStateMembers() {
         })(),
         isMobileMenuOpen: false,
         isDark: (() => {
-          try {
-            return typeof localStorage !== 'undefined' ? localStorage.getItem('pa_theme') === 'dark' : false;
-          } catch (_) { return false; }
-        })(),
-        darkMode: (() => {
           try {
             return typeof localStorage !== 'undefined' ? localStorage.getItem('pa_theme') === 'dark' : false;
           } catch (_) { return false; }
@@ -70,7 +62,6 @@ export function getDomainsClientStateMembers() {
         // Deep Dossier Studio State (/domains/:domain)
         isDossierOpen: Boolean(initialDomain),
         dossierDomain: initialDomain || '',
-        selectedDomain: initialDomain || null,
         dossierLoading: false,
         dossierData: null,
         dossierTab: 'hub', // 'hub' | 'accounts' | 'visual_dna'
@@ -179,17 +170,12 @@ export function getDomainsClientStateMembers() {
           }
           if (!this.scopedFolderId && this.selectedFolderId) { this.fetchPinnedDomains(); }
           this.$watch('selectedFolderId', (val) => { if (!this.scopedFolderId) this.fetchPinnedDomains(val); });
-          this.$watch('dossierTab', (val) => {
-            if (val === 'urls') { this.dossierTab = 'hub'; this.dossierHubMode = 'articles'; }
-            else if (val === 'pins') { this.dossierTab = 'hub'; this.dossierHubMode = 'pins'; }
-            else if (val === 'keywords' || val === 'monopoly') { this.dossierTab = 'hub'; this.dossierHubMode = 'keywords'; }
-            this._refreshIcons();
-          });
+          this.$watch('dossierTab', () => { this._refreshIcons(); });
           this.$watch('dossierHubMode', () => { this._refreshIcons(); });
-          this.$watch('dossierSelectedKeyword', () => { this.dossierPinsPage = 1; this.dossierArticlesPage = 1; });
-          this.$watch('dossierSearch', () => { this.dossierPinsPage = 1; this.dossierArticlesPage = 1; });
-          this.$watch('dossierSort', () => { this.dossierPinsPage = 1; this.dossierArticlesPage = 1; });
-          this.$watch('dossierStatusFilter', () => { this.dossierPinsPage = 1; this.dossierArticlesPage = 1; });
+          const resetDossierPages = () => { this.dossierPinsPage = 1; this.dossierArticlesPage = 1; };
+          for (const key of ['dossierSelectedKeyword', 'dossierSearch', 'dossierSort', 'dossierStatusFilter']) {
+            this.$watch(key, resetDossierPages);
+          }
 
           this.fetchFolders();
           this.fetchWatchlist();

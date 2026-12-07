@@ -2,9 +2,10 @@
  * Centralized Multi-Workspace Entity Lifecycle, ID Parsers & Symmetric Orphan-Reaping Helpers
  * (`src/modules/workspaces/entity-lifecycle.mjs`)
  *
- * Layer-3 leaf within `src/modules/workspaces/` (imports ONLY `../../db/client.mjs`).
+ * Layer-3 leaf within `src/modules/workspaces/` (imports `../../lib/validators.mjs`, `../../db/client.mjs`, `./settings-helpers.mjs`).
  * Enforces:
  * - Strict positive safe integer parsing (`parseStrictPositiveInt`, `parseStrictPositiveIntList`)
+ * - Fail-closed folder ownership verification (`assertFolderInWorkspace`, `resolveVerifiedFolder`)
  * - 100% Symmetric atomic post-unlink orphan reaping across ALL workspaces (`WS1 === WSN`) for
  *   `tracked_keywords` and `competitor_profiles` strictly scoped to genuinely unlinked IDs.
  * - Atomic workspace deletion with pre-cascade link capture and orphan reaping.
@@ -12,10 +13,83 @@
 
 import { parseStrictPositiveInt } from '../../lib/validators.mjs';
 import { runInTx } from '../../db/client.mjs';
+import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from './settings-helpers.mjs';
 
 export { parseStrictPositiveInt };
 
-const DEFAULT_WORKSPACE_ID = 1;
+/**
+ * Fail-closed ownership guard verifying that `folderId` belongs to `workspaceId`.
+ * Returns the folder metadata row if owned, or throws a 404 Error if missing/cross-workspace.
+ */
+export async function assertFolderInWorkspace(sql, folderId, workspaceId) {
+  const fid = parseStrictPositiveInt(folderId);
+  const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
+  if (!fid) {
+    const err = new Error('Valid numeric folder ID is required.');
+    err.status = 400;
+    throw err;
+  }
+  if (!sql || typeof sql !== 'function') {
+    const err = new Error(`Folder ${fid} not found in workspace ${wid}.`);
+    err.status = 404;
+    throw err;
+  }
+
+  const rows = await sql`
+    SELECT
+      id,
+      name,
+      workspace_id,
+      serp_top_n,
+      serp_crawl_enabled,
+      newborn_crawl_enabled,
+      velocity_tracking_enabled,
+      pin_graph_rules,
+      metadata
+    FROM keyword_folders
+    WHERE id = ${fid} AND workspace_id = ${wid}
+    LIMIT 1;
+  `;
+
+  const row = rows?.[0];
+  if (!row) {
+    const notFound = new Error(`Folder ${fid} not found.`);
+    notFound.status = 404;
+    throw notFound;
+  }
+  return {
+    ...row,
+    id: Number(row.id),
+    name: row.name,
+    workspace_id: Number(row.workspace_id ?? wid),
+    serp_top_n: row.serp_top_n === undefined ? null : row.serp_top_n,
+    serp_crawl_enabled: row.serp_crawl_enabled ?? true,
+    newborn_crawl_enabled: row.newborn_crawl_enabled ?? true,
+    velocity_tracking_enabled: row.velocity_tracking_enabled ?? true,
+    pin_graph_rules: row.pin_graph_rules && typeof row.pin_graph_rules === 'object' ? row.pin_graph_rules : {},
+    metadata: row.metadata && typeof row.metadata === 'object' ? row.metadata : {}
+  };
+}
+
+/**
+ * Fail-closed pass-through guard: skips duplicate `keyword_folders` PK query ONLY when
+ * caller supplies a pre-verified folder object whose numeric `(id, workspace_id)` exactly matches.
+ * Never reuse `verifiedFolder` after mutating `keyword_folders`.
+ */
+export async function resolveVerifiedFolder(sql, folderId, workspaceId, verifiedFolder = null) {
+  const fid = parseStrictPositiveInt(folderId);
+  const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
+  if (
+    fid &&
+    verifiedFolder &&
+    typeof verifiedFolder === 'object' &&
+    Number(verifiedFolder.id) === fid &&
+    Number(verifiedFolder.workspace_id) === wid
+  ) {
+    return verifiedFolder;
+  }
+  return await assertFolderInWorkspace(sql, folderId, wid);
+}
 
 /**
  * Strictly parses a non-empty array of positive safe integers.

@@ -332,6 +332,68 @@ export async function runCoreShellAndPaletteVmTests() {
     { recorded_date: '2026-04-10', monthly_reach: 1500, profile_views: 800, follower_count: 120, total_pins: 15 }
   ];
   assert.equal(dashApp.creatorMoMStats.reach.diff, 500);
+  assert.equal(dashApp.darkMode, undefined, 'C-09.3: dashboard must expose single isDark boolean');
+  assert.equal(dashApp.getApiUrl, undefined, 'C-09.2: dashboard no-op getApiUrl must be deleted');
+  assert.equal(dashApp._abortControllers, undefined, 'C-09.2: dashboard must use unified request gates');
+  assert.equal(dashApp._boardGate, undefined, 'C-09.2: dashboard _boardGate must be unified into _requestGates');
+  assert.equal(dashApp._creatorAllPinsAbortController, undefined, 'C-09.2: raw pin abort controller must be unified');
+
+  // C-09.1 single /api/watchlist boot fetch + C-09.2 singleflight coalescing & request-gate supersession
+  const dashFetchUrls = [];
+  let resolveFolder7 = null;
+  let resolvePins1 = null;
+  let pinsCalls = 0;
+  dashWin.safeApiFetch = async (url) => {
+    const u = String(url);
+    dashFetchUrls.push(u);
+    if (u.startsWith('/api/folders/7/creators')) {
+      return await new Promise((resolve) => {
+        resolveFolder7 = () => resolve(new Response(JSON.stringify({ creators: [{ id: 70, username: 'f7', is_linked: true }] }), { status: 200, headers: { 'content-type': 'application/json' } }));
+      });
+    }
+    if (u.startsWith('/api/folders/8/creators')) {
+      return new Response(JSON.stringify({ creators: [{ id: 80, username: 'f8', is_linked: true }] }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    return new Response(JSON.stringify({ folders: [], items: [], competitors: [], overview: {} }), { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  dashWin.apiFetch = async (url) => {
+    const u = String(url);
+    dashFetchUrls.push(u);
+    if (u.startsWith('/api/creators/all-pins')) {
+      pinsCalls += 1;
+      if (pinsCalls === 1) {
+        return await new Promise((resolve) => {
+          resolvePins1 = () => resolve(new Response(JSON.stringify({ pins: [{ pin_id: 'stale' }], total: 1 }), { status: 200, headers: { 'content-type': 'application/json' } }));
+        });
+      }
+      return new Response(JSON.stringify({ pins: [{ pin_id: 'fresh' }], total: 1 }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    return dashWin.safeApiFetch(url);
+  };
+  dashApp.$watch = () => {};
+  await dashApp.initDashboard();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(dashFetchUrls.filter((u) => u.startsWith('/api/watchlist')).length, 1, 'C-09.1: boot must fetch /api/watchlist once');
+
+  const p7a = dashApp.loadFolderCreators('7');
+  const inflight7 = dashApp._loadingFolderCreatorsPromise;
+  const p7b = dashApp.loadFolderCreators('7');
+  assert.ok(inflight7, 'C-09.2: same-folder loadFolderCreators must track in-flight singleflight promise');
+  assert.equal(dashApp._loadingFolderCreatorsPromise, inflight7, 'C-09.2: same-folder loadFolderCreators must preserve singleflight promise coalescing');
+  assert.equal(dashFetchUrls.filter((u) => u.startsWith('/api/folders/7/creators')).length, 1);
+  const p8 = dashApp.loadFolderCreators('8');
+  await p8;
+  resolveFolder7();
+  await Promise.all([p7a, p7b]);
+  assert.equal(dashApp.competitors[0]?.username, 'f8', 'C-09.2: newer folder request must supersede stale aborted folder');
+
+  dashApp.activeCreator = { id: 1, username: 'demo' };
+  const slowPins = dashApp.fetchCreatorAllPins();
+  await dashApp.fetchCreatorAllPins();
+  resolvePins1();
+  await slowPins;
+  assert.equal(dashApp.activeCreatorAllPins[0]?.pin_id, 'fresh', 'C-09.2: creator_pins gate must discard stale response');
+
   assertAlpineTemplateBindings({
     html: dashHtml,
     appInstance: dashApp,

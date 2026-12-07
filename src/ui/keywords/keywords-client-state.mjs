@@ -4,10 +4,8 @@
 export function getKeywordsClientStateMembers() {
   return `        ...window.PAE.createStudioBaseMethods({
           defaultColorFallback: '#334155',
-          syncDarkModeProp: true,
           onToggleSidebar(collapsed) { this.sidebarOpen = !collapsed; }
         }),
-        darkMode: (typeof document !== 'undefined' && document.documentElement && document.documentElement.classList && document.documentElement.classList.contains('dark')) || false,
         isDark: (typeof document !== 'undefined' && document.documentElement && document.documentElement.classList && document.documentElement.classList.contains('dark')) || false,
         isSidebarCollapsed: (() => { try { return typeof localStorage !== 'undefined' && localStorage.getItem('pae_sidebar_collapsed') === 'true'; } catch (_) { return false; } })(),
         isMobileMenuOpen: false,
@@ -270,9 +268,7 @@ export function getKeywordsClientStateMembers() {
         },
 
         applyTheme() {
-          const nextDark = Boolean(window.PAE.toggleTheme(Boolean(this.darkMode)));
-          this.darkMode = nextDark;
-          this.isDark = nextDark;
+          this.isDark = Boolean(window.PAE.toggleTheme(Boolean(this.isDark)));
         },
 
         getApiUrl(path) {

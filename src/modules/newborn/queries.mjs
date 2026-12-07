@@ -17,7 +17,7 @@ import { buildNewbornCrossoverMatrix } from './intelligence.mjs';
 import {
   assertFolderInWorkspace,
   buildRelatedPinsStatus,
-  getWorkspaceSettings
+  getWorkspaceSettingsBundle
 } from '../workspaces/context.mjs';
 import { parseStrictPositiveInt } from '../workspaces/entity-lifecycle.mjs';
 import {
@@ -148,14 +148,17 @@ export async function getNewbornOverview(sql, env = {}, { workspaceId = 1, folde
       `
     : Promise.resolve([]);
 
-  const [settings, wsSettings, cookieStatus, statsRows, recentRuns, topCandidates, nextSchedRows] = await Promise.all([
-    getNewbornSettings(sql, { workspaceId: wid }),
-    getWorkspaceSettings(sql, wid),
-    getNewbornCookieStatus(sql, env, { workspaceId: wid }),
+  const [bundle, statsRows, recentRuns, topCandidates, nextSchedRows] = await Promise.all([
+    getWorkspaceSettingsBundle(sql, wid, { includeNewborn: true, includeCookieEnc: true, env }),
     statsPromise,
     includeHighlights ? fetchRecentRuns() : Promise.resolve([]),
     topCandidatesPromise,
     nextSchedulePromise.catch(() => [])
+  ]);
+  const wsSettings = bundle.wsSettings;
+  const [settings, cookieStatus] = await Promise.all([
+    getNewbornSettings(sql, { workspaceId: wid, preloadedRow: bundle.newbornSettings }),
+    getNewbornCookieStatus(sql, env, { workspaceId: wid, resolvedCookie: bundle.resolvedCookie })
   ]);
 
   const counts = statsRows?.[0] || {};

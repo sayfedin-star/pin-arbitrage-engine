@@ -450,11 +450,11 @@ describe('27. Stage 2 Keyword SERP Studio (/keywords) — SSR Hygiene, Byte Budg
     assert.equal(kw.formatVelocitySafe(0), '0/d');
     assert.equal(kw.formatVelocitySafe(18), '+18/d');
 
-    kw.darkMode = true;
+    kw.isDark = true;
     kw.applyTheme();
     assert.equal(rig.storage.getItem('pa_theme'), 'dark');
     assert.equal(rig.storage.getItem('theme'), null);
-    kw.darkMode = false;
+    kw.isDark = false;
     kw.applyTheme();
     assert.equal(rig.storage.getItem('pa_theme'), 'light');
   });

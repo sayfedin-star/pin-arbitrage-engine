@@ -16,7 +16,7 @@ import {
   resolveCreatorSyncBounds,
   stampWatchlistCreatorSweep
 } from './creator-velocity-context.mjs';
-import { redactCreator } from './ci-redaction.mjs';
+import { redactCreator } from '../../src/lib/ci-redaction.mjs';
 
 /**
  * Runs Phase 1B zero-cookie Full Sweep ONLY for eligible watchlisted creators:

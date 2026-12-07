@@ -7,10 +7,14 @@
  */
 
 import { toSafePrimitiveString } from '../../domain/normalizers.mjs';
-import { decodeWireTextOnce, isWireDecoded } from '../../domain/wire-sanitizer.mjs';
 import {
-  repoSafeIsoDate, formatUtcDate, decodeSafeDestinationUrl,
-  decodeSafeImageUrl, sanitizeDossierSnapMeta
+  decodeWireTextOnce,
+  isWireDecoded,
+  sanitizeDestinationUrl,
+  sanitizeHttpUrl
+} from '../../domain/wire-sanitizer.mjs';
+import {
+  repoSafeIsoDate, formatUtcDate, sanitizeDossierSnapMeta
 } from './dossier-normalizers.mjs';
 import { pickFirstPositiveRank, buildRankingKeywordsFromSerp } from './dossier-creator-context.mjs';
 
@@ -71,8 +75,8 @@ export function buildDossierSnapshotsAndTrajectory({
       ...s,
       ...(anchorIso && sDate <= anchorIso ? { daily_save_velocity: null, daily_repin_velocity: null } : {}),
       ...(s.keyword_name ? { keyword_name: decodeWireTextOnce(s.keyword_name, isWireDecoded(s)) } : {}),
-      ...(s.image_url != null ? { image_url: decodeSafeImageUrl(s.image_url) } : {}),
-      ...(s.destination_url != null ? { destination_url: decodeSafeDestinationUrl(s.destination_url) } : {}),
+      ...(s.image_url != null ? { image_url: sanitizeHttpUrl(s.image_url, { allowRelative: false }) } : {}),
+      ...(s.destination_url != null ? { destination_url: sanitizeDestinationUrl(s.destination_url) } : {}),
       ...(s.metadata ? { metadata: sanitizeDossierSnapMeta(s.metadata) } : {})
     });
   }

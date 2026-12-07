@@ -31,7 +31,7 @@ import {
   queryModeAGlobalSerpPins
 } from './keyword-velocity-mode-a-queries.mjs';
 import { flushToUnifiedPostgres } from './keyword-velocity-flush.mjs';
-import { redactText } from './ci-redaction.mjs';
+import { redactText } from '../../src/lib/ci-redaction.mjs';
 
 export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
   const {

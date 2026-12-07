@@ -15,7 +15,7 @@ import {
 } from '../../http/security-and-response.mjs';
 import { activeNewbornCampaignFilterSql, isNewbornFolderPaused, shardModSql } from '../../lib/sql-guards.mjs';
 import {
-  assertFolderInWorkspace,
+  resolveVerifiedFolder,
   buildRelatedPinsStatus,
   getWorkspaceSettings
 } from '../workspaces/context.mjs';
@@ -43,10 +43,10 @@ import {
 } from './harvester.mjs';
 import { promoteNewbornCandidates } from './promotions.mjs';
 
-async function assertNewbornCrawlEnabledForFolder(sql, folderId, workspaceId) {
+async function assertNewbornCrawlEnabledForFolder(sql, folderId, workspaceId, verifiedFolder = null) {
   const numericFolderId = folderId !== null && folderId !== undefined && Number(folderId) > 0 ? Number(folderId) : null;
-  if (numericFolderId === null || !sql || typeof sql !== 'function') return numericFolderId;
-  const folderRow = await assertFolderInWorkspace(sql, numericFolderId, workspaceId);
+  if (numericFolderId === null || !sql || typeof sql !== 'function') return { folderId: numericFolderId, folderRow: null };
+  const folderRow = await resolveVerifiedFolder(sql, numericFolderId, workspaceId, verifiedFolder);
   if (isNewbornFolderPaused(folderRow)) {
     const isDisabled = folderRow?.newborn_crawl_enabled === false;
     const err = new Error(
@@ -58,7 +58,7 @@ async function assertNewbornCrawlEnabledForFolder(sql, folderId, workspaceId) {
     err.code = isDisabled ? 'CAMPAIGN_NEWBORN_CRAWL_DISABLED' : 'FOLDER_CRAWLING_PAUSED';
     throw err;
   }
-  return numericFolderId;
+  return { folderId: numericFolderId, folderRow };
 }
 
 /**
@@ -68,10 +68,11 @@ export async function runNewbornDiscovery(sql, options = {}) {
   const wid = Number.isInteger(Number(options.workspaceId)) && Number(options.workspaceId) > 0
     ? Number(options.workspaceId)
     : 1;
-  await assertNewbornCrawlEnabledForFolder(sql, options.folderId ?? null, wid);
+  const { folderRow } = await assertNewbornCrawlEnabledForFolder(sql, options.folderId ?? null, wid, options.verifiedFolder ?? null);
 
   const res = await executeNewbornHarvestPipeline(sql, {
     ...options,
+    verifiedFolder: folderRow || options.verifiedFolder || null,
     workspaceId: wid,
     runType: options.runType || 'discovery',
     onAutoPromotePins: async (pinIds, settings) => {
@@ -89,9 +90,11 @@ export async function runNewbornDiscovery(sql, options = {}) {
   await invalidateWorkspaceEdgeCache(wid, 'newborn');
 
   if (!res.related_pins_status) {
-    const wsSettings = sql && typeof sql === 'function'
-      ? await getWorkspaceSettings(sql, wid)
-      : null;
+    const wsSettings = options.wsSettings || (
+      sql && typeof sql === 'function'
+        ? await getWorkspaceSettings(sql, wid)
+        : null
+    );
     res.related_pins_status = buildRelatedPinsStatus(wsSettings?.pin_graph_rules);
   }
   return res;
@@ -138,20 +141,29 @@ export async function pollNewbornWatchlist(sql, options = {}) {
     folderId = null, workspaceId = null, existingRunId = null,
     settingsOverrides = null, rawCookieOverride = null, routerOptions = {},
     workerIndex = 0, workerTotal = 1, nowMs = Date.now(), autoPromote = null,
-    signal = null, onProgress = null, env = null, ctx = null
+    signal = null, onProgress = null, env = null, ctx = null,
+    resolvedCookie: preloadedResolvedCookie = null, preloadedRow = undefined,
+    verifiedFolder = null
   } = options;
 
   const wid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
-  const { settings } = await resolveEffectiveNewbornSettings(sql, { overrides: settingsOverrides, workspaceId: wid });
+  const { settings } = await resolveEffectiveNewbornSettings(sql, {
+    overrides: settingsOverrides,
+    workspaceId: wid,
+    preloadedRow
+  });
 
   const resolvedCookie = rawCookieOverride !== null && rawCookieOverride !== undefined
     ? { rawCookie: String(rawCookieOverride).trim(), source: 'override' }
-    : await resolveNewbornRawCookie(sql, env || routerOptions.env || {}, { workspaceId: wid });
+    : await resolveNewbornRawCookie(sql, env || routerOptions.env || {}, {
+        workspaceId: wid,
+        resolvedCookie: preloadedResolvedCookie
+      });
 
   const router = new NewbornCookieRouter({ rawCookie: resolvedCookie.rawCookie, sql, workspaceId: wid, cookieSource: resolvedCookie.source || '', ...routerOptions });
   const wTotal = Math.max(1, Number(workerTotal) || 1);
   const wIdx = Math.max(0, Math.min(wTotal - 1, Number(workerIndex) || 0));
-  const numericFolderId = await assertNewbornCrawlEnabledForFolder(sql, folderId, wid);
+  const { folderId: numericFolderId } = await assertNewbornCrawlEnabledForFolder(sql, folderId, wid, verifiedFolder);
   let runRowId = existingRunId !== null && existingRunId !== undefined && Number(existingRunId) > 0 ? Number(existingRunId) : null;
 
   if (runRowId === null) {

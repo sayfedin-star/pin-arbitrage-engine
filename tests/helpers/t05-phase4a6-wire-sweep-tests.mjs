@@ -6,10 +6,8 @@
 
 import assert from 'node:assert/strict';
 import { listKeywordExpansions } from '../../src/modules/keywords/expansion-engine.mjs';
-import {
-  sanitizeKeywordWireUrl,
-  getKeywordDisplacedPins
-} from '../../src/modules/keywords/displaced-and-tombstones.mjs';
+import { sanitizeHttpUrl } from '../../src/domain/wire-sanitizer.mjs';
+import { getKeywordDisplacedPins } from '../../src/modules/keywords/displaced-and-tombstones.mjs';
 import {
   listKeywords,
   getKeywordSERPComparison,
@@ -29,15 +27,15 @@ import {
 import { createMockSql, withMockedGlobalFetch } from './mock-harness.mjs';
 
 export async function runPhase4A6WireUrlSweepTests() {
-  // 1. Canonical sanitizeKeywordWireUrl rules
-  assert.equal(sanitizeKeywordWireUrl('//i.pinimg.com/736x/a.jpg'), 'https://i.pinimg.com/736x/a.jpg');
-  assert.equal(sanitizeKeywordWireUrl('//www.pinterest.co.uk/chef/board/', { allowRelative: true }), 'https://www.pinterest.co.uk/chef/board/');
-  assert.equal(sanitizeKeywordWireUrl('//evil.example.com/xss.jpg'), '');
-  assert.equal(sanitizeKeywordWireUrl('//pinterest.co.evil.io/x'), '');
-  assert.equal(sanitizeKeywordWireUrl('/\\evil.example.com/x', { allowRelative: true }), '');
-  assert.equal(sanitizeKeywordWireUrl('java&#x09;script:alert(1)'), '');
-  assert.equal(sanitizeKeywordWireUrl('https://example.com/"onclick=alert(1)'), '');
-  assert.equal(sanitizeKeywordWireUrl('/ideas/matcha/123/', { allowRelative: true }), '/ideas/matcha/123/');
+  // 1. Canonical sanitizeHttpUrl rules
+  assert.equal(sanitizeHttpUrl('//i.pinimg.com/736x/a.jpg'), 'https://i.pinimg.com/736x/a.jpg');
+  assert.equal(sanitizeHttpUrl('//www.pinterest.co.uk/chef/board/', { allowRelative: true }), 'https://www.pinterest.co.uk/chef/board/');
+  assert.equal(sanitizeHttpUrl('//evil.example.com/xss.jpg'), '');
+  assert.equal(sanitizeHttpUrl('//pinterest.co.evil.io/x'), '');
+  assert.equal(sanitizeHttpUrl('/\\evil.example.com/x', { allowRelative: true }), '');
+  assert.equal(sanitizeHttpUrl('java&#x09;script:alert(1)'), '');
+  assert.equal(sanitizeHttpUrl('https://example.com/"onclick=alert(1)'), '');
+  assert.equal(sanitizeHttpUrl('/ideas/matcha/123/', { allowRelative: true }), '/ideas/matcha/123/');
 
   const xssCtrl = 'java&#x09;script:alert(1)';
   const evilProto = '//evil.example.com/xss.png';

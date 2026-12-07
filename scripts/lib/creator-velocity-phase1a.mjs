@@ -23,7 +23,7 @@ import {
 import { Semaphore } from '../../src/utils.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { flushCreatorProfilesChunk } from './creator-velocity-context.mjs';
-import { redactCreator } from './ci-redaction.mjs';
+import { redactCreator } from '../../src/lib/ci-redaction.mjs';
 
 /**
  * Delegates dead `(0, 0)` / `(1, 1)` creator candidates to the `W1` multi-strike +

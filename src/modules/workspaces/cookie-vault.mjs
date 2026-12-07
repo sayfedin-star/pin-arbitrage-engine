@@ -147,6 +147,79 @@ export async function clearWorkspaceCookie(sql, workspaceId = DEFAULT_WORKSPACE_
   };
 }
 
+const CRYPTO_DECRYPT_ERROR_CODES = new Set([
+  'SECRET_DECRYPT_FAILED',
+  'UNENCRYPTED_SECRET_REJECTED',
+  'COOKIE_ENCRYPTION_KEY_MISSING',
+  'INVALID_ENCRYPTION_KEY',
+  'INVALID_SECRET_CHARS'
+]);
+
+/**
+ * Pure in-memory decryptor for a pre-loaded `workspace_settings.pinterest_cookie_enc` value.
+ * Catches ONLY the 5 canonical crypto error codes; rethrows all other errors.
+ */
+export function decryptWorkspaceCookieValue(rawEnc, workspaceId = DEFAULT_WORKSPACE_ID, { env = null } = {}) {
+  const wid = parsePositiveWorkspaceId(workspaceId);
+  const raw = typeof rawEnc === 'string' ? rawEnc.trim() : '';
+  if (!wid || raw.length === 0) {
+    return { rawCookie: '', source: 'none', decryptFailed: false };
+  }
+  try {
+    const decrypted = decryptSecret(raw, {
+      aad: buildWorkspaceCookieAad(wid),
+      env: env || null
+    });
+    if (decrypted.length > 10) {
+      return { rawCookie: decrypted, source: `workspace:${wid}:pinterest_cookie_enc`, decryptFailed: false };
+    }
+  } catch (err) {
+    if (CRYPTO_DECRYPT_ERROR_CODES.has(err?.code)) {
+      console.error(`[workspaces/context] Failed to decrypt cookie for workspace ${wid}: ${err.code}`);
+      return { rawCookie: '', source: 'decrypt_error', decryptFailed: true, errorCode: err.code };
+    }
+    throw err;
+  }
+  return { rawCookie: '', source: 'none', decryptFailed: false };
+}
+
+/**
+ * Formats a `decryptWorkspaceCookieValue` result into the canonical active cookie envelope.
+ */
+export function formatResolvedActiveCookie(wsResolved, workspaceId = DEFAULT_WORKSPACE_ID) {
+  const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
+  if (wsResolved?.decryptFailed) {
+    return {
+      workspaceId: wid,
+      rawCookie: '',
+      formattedCookie: '',
+      hasCookie: false,
+      decryptFailed: true,
+      misconfigured: true,
+      errorCode: wsResolved.errorCode || 'SECRET_DECRYPT_FAILED',
+      source: 'decrypt_error'
+    };
+  }
+  if (wsResolved?.rawCookie && wsResolved.rawCookie.length > 10) {
+    return {
+      workspaceId: wid,
+      rawCookie: wsResolved.rawCookie,
+      formattedCookie: formatPinterestCookie(wsResolved.rawCookie),
+      hasCookie: true,
+      decryptFailed: false,
+      source: wsResolved.source
+    };
+  }
+  return {
+    workspaceId: wid,
+    rawCookie: '',
+    formattedCookie: '',
+    hasCookie: false,
+    decryptFailed: false,
+    source: 'none'
+  };
+}
+
 /**
  * Internal resolver for a specific workspace's stored `enc:v1:` Pinterest session cookie.
  * Strictly rejects plaintext or tampered values (fail-closed) and NEVER logs raw secrets.
@@ -157,37 +230,13 @@ export async function resolveWorkspaceRawCookie(sql, workspaceId = DEFAULT_WORKS
   if (!wid || !sql || typeof sql !== 'function') {
     return { rawCookie: '', source: 'none', decryptFailed: false };
   }
-  try {
-    const [row] = await sql`
-      SELECT pinterest_cookie_enc
-      FROM workspace_settings
-      WHERE workspace_id = ${wid}
-      LIMIT 1;
-    `;
-    const raw = typeof row?.pinterest_cookie_enc === 'string' ? row.pinterest_cookie_enc.trim() : '';
-    if (raw.length > 0) {
-      const decrypted = decryptSecret(raw, {
-        aad: buildWorkspaceCookieAad(wid),
-        env: options?.env || null
-      });
-      if (decrypted.length > 10) {
-        return { rawCookie: decrypted, source: `workspace:${wid}:pinterest_cookie_enc`, decryptFailed: false };
-      }
-    }
-  } catch (err) {
-    if (
-      err?.code === 'SECRET_DECRYPT_FAILED' ||
-      err?.code === 'UNENCRYPTED_SECRET_REJECTED' ||
-      err?.code === 'COOKIE_ENCRYPTION_KEY_MISSING' ||
-      err?.code === 'INVALID_ENCRYPTION_KEY' ||
-      err?.code === 'INVALID_SECRET_CHARS'
-    ) {
-      console.error(`[workspaces/context] Failed to decrypt cookie for workspace ${wid}: ${err.code}`);
-      return { rawCookie: '', source: 'decrypt_error', decryptFailed: true, errorCode: err.code };
-    }
-    throw err;
-  }
-  return { rawCookie: '', source: 'none', decryptFailed: false };
+  const [row] = await sql`
+    SELECT pinterest_cookie_enc
+    FROM workspace_settings
+    WHERE workspace_id = ${wid}
+    LIMIT 1;
+  `;
+  return decryptWorkspaceCookieValue(row?.pinterest_cookie_enc, wid, { env: options?.env || null });
 }
 
 /**
@@ -200,37 +249,6 @@ export async function resolveWorkspaceRawCookie(sql, workspaceId = DEFAULT_WORKS
  */
 export async function resolveActivePinterestCookie(sql, { workspaceId = DEFAULT_WORKSPACE_ID, env = null } = {}) {
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
-
   const wsResolved = await resolveWorkspaceRawCookie(sql, wid, { env });
-  if (wsResolved.decryptFailed) {
-    return {
-      workspaceId: wid,
-      rawCookie: '',
-      formattedCookie: '',
-      hasCookie: false,
-      decryptFailed: true,
-      misconfigured: true,
-      errorCode: wsResolved.errorCode || 'SECRET_DECRYPT_FAILED',
-      source: 'decrypt_error'
-    };
-  }
-  if (wsResolved.rawCookie && wsResolved.rawCookie.length > 10) {
-    return {
-      workspaceId: wid,
-      rawCookie: wsResolved.rawCookie,
-      formattedCookie: formatPinterestCookie(wsResolved.rawCookie),
-      hasCookie: true,
-      decryptFailed: false,
-      source: wsResolved.source
-    };
-  }
-
-  return {
-    workspaceId: wid,
-    rawCookie: '',
-    formattedCookie: '',
-    hasCookie: false,
-    decryptFailed: false,
-    source: 'none'
-  };
+  return formatResolvedActiveCookie(wsResolved, wid);
 }

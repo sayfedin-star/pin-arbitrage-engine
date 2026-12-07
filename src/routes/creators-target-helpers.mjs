@@ -5,7 +5,7 @@
  * optional folder validation, and workspace ownership + handle-agreement verification.
  */
 
-import { assertCompetitorInWorkspace } from '../modules/creators/competitors-crud.mjs';
+import { assertCompetitorInWorkspace, assertCompetitorsInWorkspace } from '../modules/creators/competitors-crud.mjs';
 import { DEFAULT_WORKSPACE_ID, assertFolderInWorkspace } from '../modules/workspaces/context.mjs';
 import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.mjs';
 import { normalizePinterestUsername } from '../domain/normalizers.mjs';
@@ -291,22 +291,41 @@ export async function resolveCreatorBatchOrSingleTargets(sql, body, searchParams
   }
 
   if (batch.hasBatch || hasUsernames) {
+    const effectiveWid = Number(numericWid) || DEFAULT_WORKSPACE_ID;
+    const checkBatchOwned = async (targets) => {
+      if (!targets.length) return { ok: true, items: [] };
+      for (const t of targets) {
+        if (isInvalidNumericCreatorTarget(t)) {
+          return { ok: false, response: jsonResponse(badRequest('Valid positive integer competitor_id or Pinterest username is required.').payload, 400) };
+        }
+      }
+      try {
+        const items = await assertCompetitorsInWorkspace(sql, targets, effectiveWid);
+        return { ok: true, items };
+      } catch (err) {
+        if (err?.status === 404 || err?.status === 400) {
+          return {
+            ok: false,
+            response: jsonResponse({
+              success: false,
+              error: err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST',
+              message: redactSecrets(err.message)
+            }, err.status)
+          };
+        }
+        throw err;
+      }
+    };
     if (singleResolved.competitorId !== null) {
       const singleOwn = await checkCreatorOwnership(sql, singleResolved, numericWid);
       if (!singleOwn.ok) return { ok: false, response: jsonResponse(singleOwn.payload, singleOwn.status) };
     }
-    const ownedFromIds = [];
-    for (const cid of batch.ids) {
-      const own = await checkCreatorOwnership(sql, cid, numericWid);
-      if (!own.ok) return { ok: false, response: jsonResponse(own.payload, own.status) };
-      ownedFromIds.push({ rawId: cid, owned: own.owned });
-    }
-    const ownedFromUsers = [];
-    for (const u of parsedUsernames) {
-      const own = await checkCreatorOwnership(sql, u, numericWid);
-      if (!own.ok) return { ok: false, response: jsonResponse(own.payload, own.status) };
-      ownedFromUsers.push({ rawId: own.owned?.id || u, owned: own.owned });
-    }
+    const idBatchRes = await checkBatchOwned(batch.ids);
+    if (!idBatchRes.ok) return idBatchRes;
+    const ownedFromIds = batch.ids.map((cid, i) => ({ rawId: cid, owned: idBatchRes.items[i] }));
+    const userBatchRes = await checkBatchOwned(parsedUsernames);
+    if (!userBatchRes.ok) return userBatchRes;
+    const ownedFromUsers = parsedUsernames.map((u, i) => ({ rawId: userBatchRes.items[i]?.id || u, owned: userBatchRes.items[i] }));
     if (batch.hasBatch && hasUsernames) {
       const idSig = [...new Set(ownedFromIds.map((x) => Number(x.owned?.id)))].sort((a, c) => a - c).join(',');
       const uSig = [...new Set(ownedFromUsers.map((x) => Number(x.owned?.id)))].sort((a, c) => a - c).join(',');

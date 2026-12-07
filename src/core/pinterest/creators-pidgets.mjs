@@ -64,7 +64,7 @@ export function normalizeBoardVase(rawVase, { decodeText = true } = {}) {
     const rawText = String(v?.text || '');
     return {
       text: (decodeText ? decodeHtmlEntities(rawText) : rawText).trim(),
-      link: sanitizeHttpUrl(decodeHtmlEntities(String(v?.link || '')), { pinterestBase: true })
+      link: sanitizeHttpUrl(String(v?.link || ''), { pinterestBase: true })
     };
   }).filter((v) => v.text.length > 0);
 }
@@ -119,7 +119,7 @@ function formatPidgetsWidgetPin(p, fallbackUsername = '', pubDatesMap = null, bo
   );
   const standardImg = sanitizeHttpUrl(rawStandardImg);
   const hdImg = standardImg ? standardImg.replace(/\/(236x|474x|564x|736x)\//, '/1200x/') : '';
-  const link = sanitizeDestinationUrl(decodeHtmlEntities(p.link || p.rich_metadata?.url || ''));
+  const link = sanitizeDestinationUrl(p.link || p.rich_metadata?.url || '');
   const domain = p.domain || (link ? normalizeDomain('', link) : '') || '';
 
   const rawSaves = p.aggregated_pin_data?.aggregated_stats?.saves ?? p.aggregated_stats?.saves ?? p.save_count ?? null;
@@ -262,8 +262,8 @@ export async function fetchCreatorLatestPinsPidgets(username, options = {}) {
     username: cleanUsername,
     full_name: decodeHtmlEntities(rawUser.full_name || cleanUsername),
     about: decodeHtmlEntities(rawUser.about || ''),
-    profile_url: sanitizeHttpUrl(decodeHtmlEntities(rawUser.profile_url || ''), { pinterestBase: true }) || `https://www.pinterest.com/${encodeURIComponent(cleanUsername)}/`,
-    image_small_url: sanitizeHttpUrl(decodeHtmlEntities(rawUser.image_small_url || '')) || null,
+    profile_url: sanitizeHttpUrl(rawUser.profile_url || '', { pinterestBase: true }) || `https://www.pinterest.com/${encodeURIComponent(cleanUsername)}/`,
+    image_small_url: sanitizeHttpUrl(rawUser.image_small_url || '') || null,
     pin_count: parseCleanMetric(rawUser.pin_count ?? 0, 0, { preserveCeiling: true, cap: 0 }),
     follower_count: parseCleanMetric(rawUser.follower_count ?? 0, 0, { preserveCeiling: true, cap: 0 })
   };
@@ -328,10 +328,10 @@ export async function fetchBoardPinsPidgets(username, boardSlug, options = {}) {
       board_id: rawBoard.id ? String(rawBoard.id) : null,
       name: decodeHtmlEntities(rawBoard.name || ''),
       description: decodeHtmlEntities(rawBoard.description || ''),
-      url: sanitizeHttpUrl(decodeHtmlEntities(rawBoard.url || ''), { pinterestBase: true }),
+      url: sanitizeHttpUrl(rawBoard.url || '', { pinterestBase: true }),
       pin_count: parseCleanMetric(rawBoard.pin_count ?? 0, 0, { preserveCeiling: true, cap: 0 }),
       follower_count: parseCleanMetric(rawBoard.follower_count ?? 0, 0, { preserveCeiling: true, cap: 0 }),
-      image_thumbnail_url: sanitizeHttpUrl(decodeHtmlEntities(rawBoard.image_thumbnail_url || '')) || null
+      image_thumbnail_url: sanitizeHttpUrl(rawBoard.image_thumbnail_url || '') || null
     } : null;
 
     const rawPins = Array.isArray(json?.data?.pins) ? json.data.pins : [];

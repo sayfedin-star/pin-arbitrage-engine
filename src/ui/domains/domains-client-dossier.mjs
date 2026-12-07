@@ -21,7 +21,6 @@ export function getDomainsClientDossierMembers() {
           const signal = controller ? controller.signal : undefined;
           const reqSeq = ++this._dossierReqSeq;
           this.dossierDomain = domain;
-          this.selectedDomain = domain;
           this.isDossierOpen = true;
           this.dossierLoading = true;
           this.dossierData = null;
@@ -124,7 +123,7 @@ export function getDomainsClientDossierMembers() {
             try { this._dossierAbortController.abort(); } catch (_) {}
             this._dossierAbortController = null;
           }
-          const domainToSync = this.dossierDomain || this.selectedDomain;
+          const domainToSync = this.dossierDomain;
           if (domainToSync && this.dossierData && Array.isArray(this.domains) && this.domains.length > 0) {
             const target = this.domains.find(d => d.domain === domainToSync);
             if (target) {
@@ -149,7 +148,6 @@ export function getDomainsClientDossierMembers() {
           this.isDossierOpen = false;
           this.dossierData = null;
           this.dossierDomain = '';
-          this.selectedDomain = null;
           this.dossierSearch = '';
           this.dossierSelectedKeyword = '';
           if (pushState && typeof window !== 'undefined' && window.history && window.history.pushState) {
@@ -161,10 +159,22 @@ export function getDomainsClientDossierMembers() {
         },
 
         navigateDossierView(tab = 'hub', hubMode = null, sortBy = null) {
-          this.dossierTab = tab;
-          if (hubMode) {
-            this.dossierHubMode = hubMode;
-            if (hubMode !== 'pins' && this.dossierStatusFilter === 'catalog') {
+          let resolvedTab = tab;
+          let resolvedHubMode = hubMode;
+          if (tab === 'urls') {
+            resolvedTab = 'hub';
+            resolvedHubMode = resolvedHubMode || 'articles';
+          } else if (tab === 'pins') {
+            resolvedTab = 'hub';
+            resolvedHubMode = resolvedHubMode || 'pins';
+          } else if (tab === 'keywords' || tab === 'monopoly') {
+            resolvedTab = 'hub';
+            resolvedHubMode = resolvedHubMode || 'keywords';
+          }
+          this.dossierTab = resolvedTab;
+          if (resolvedHubMode) {
+            this.dossierHubMode = resolvedHubMode;
+            if (resolvedHubMode !== 'pins' && this.dossierStatusFilter === 'catalog') {
               this.dossierStatusFilter = 'all';
             }
           }
@@ -252,7 +262,7 @@ export function getDomainsClientDossierMembers() {
 
         getPinInspectUrl(pinId) {
           const dom = encodeURIComponent(this.dossierDomain || '');
-          const fid = this.activeFolderId ? encodeURIComponent(this.activeFolderId) : '';
+          const fid = this.scopedFolderId ? encodeURIComponent(this.scopedFolderId) : '';
           const ret = encodeURIComponent(fid ? ('/campaigns/' + fid + '/domains/' + dom) : ('/domains/' + dom));
           return this.safeUrl('/pin/' + encodeURIComponent(String(pinId || '')) + '?domain=' + dom + (fid ? '&folder_id=' + fid : '') + '&return_url=' + ret);
         },

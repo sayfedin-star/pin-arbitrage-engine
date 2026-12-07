@@ -12,9 +12,15 @@
 import { toNullableNonNegNum } from '../../lib/validators.mjs';
 import { sanitizeDossierTrajectory } from '../../lib/math.mjs';
 import { normalizePinterestUsername, toSafePrimitiveString } from '../../domain/normalizers.mjs';
-import { decodeWireTextOnce, isWireDecoded, markWireDecoded } from '../../domain/wire-sanitizer.mjs';
 import {
-  repoSafeIsoDate, decodeSafeDestinationUrl, decodeSafeImageUrl, decodeOptionalText,
+  decodeWireTextOnce,
+  isWireDecoded,
+  markWireDecoded,
+  sanitizeDestinationUrl,
+  sanitizeHttpUrl
+} from '../../domain/wire-sanitizer.mjs';
+import {
+  repoSafeIsoDate, decodeOptionalText,
   normalizeMetadata, sanitizeDossierSnapMeta, sanitizeWireUrlOrRelativePath,
   normalizeVisualAnnotations, resolveBestCanonicalMethod, synthesizeCanonicalMasterRecord
 } from './dossier-normalizers.mjs';
@@ -69,25 +75,33 @@ export function buildUnifiedDossier({
 }) {
   let masterRecord = synthesizeCanonicalMasterRecord({ pin, newbornContextRow, cleanPinId });
   const masterDecoded = isWireDecoded(masterRecord);
+  const sharedMasterTitle = masterRecord?.title ? decodeWireTextOnce(masterRecord.title, masterDecoded) : decodeOptionalText(pin?.title || '');
+  const sharedMasterBoard = masterRecord?.board_name ? decodeWireTextOnce(masterRecord.board_name, masterDecoded) : decodeOptionalText(pin?.board_name || '');
+  const sharedMasterDomain = toSafePrimitiveString(masterRecord?.domain || pin?.domain || '');
+  const sharedMasterDest = masterRecord?.destination_url || sanitizeDestinationUrl(pin?.destination_url || '');
+  const sharedMasterImage = masterRecord?.image_url || sanitizeHttpUrl(pin?.image_url || '', { allowRelative: false });
+  const sharedMasterCreator = normalizePinterestUsername(masterRecord?.creator_username || pin?.creator_username || '');
 
   const hubSerpRows = (Array.isArray(serpRows) ? serpRows : []).map((k) => markWireDecoded({
     ...k,
     pin_id: cleanPinId,
     ...(k.keyword_name ? { keyword_name: decodeOptionalText(k.keyword_name) } : {}),
-    title: masterRecord?.title ? decodeWireTextOnce(masterRecord.title, masterDecoded) : decodeOptionalText(pin?.title || ''),
-    domain: toSafePrimitiveString(masterRecord?.domain || pin?.domain || ''),
-    destination_url: decodeSafeDestinationUrl(masterRecord?.destination_url || '') || decodeSafeDestinationUrl(pin?.destination_url || ''),
-    image_url: decodeSafeImageUrl(masterRecord?.image_url || '') || decodeSafeImageUrl(pin?.image_url || ''),
+    title: sharedMasterTitle,
+    domain: sharedMasterDomain,
+    destination_url: sharedMasterDest,
+    image_url: sharedMasterImage,
     ...(k.metadata ? { metadata: sanitizeDossierSnapMeta(k.metadata) } : {}),
-    creator_username: normalizePinterestUsername(masterRecord?.creator_username || pin?.creator_username || ''),
-    board_name: masterRecord?.board_name ? decodeWireTextOnce(masterRecord.board_name, masterDecoded) : decodeOptionalText(pin?.board_name || ''),
+    creator_username: sharedMasterCreator,
+    board_name: sharedMasterBoard,
     dominant_color: masterRecord?.dominant_color || pin?.dominant_color || null,
     visual_annotations: Array.isArray(masterRecord?.visual_annotations) ? masterRecord.visual_annotations : [],
     creation_method: masterRecord?.creation_method || pin?.creation_method || null,
     created_at_pinterest: masterRecord?.created_at_pinterest || pin?.created_at_pinterest || null
   }));
 
-  const masterMetaObj = normalizeMetadata(masterRecord?.metadata);
+  const masterMetaObj = (masterRecord?.metadata && typeof masterRecord.metadata === 'object' && !Array.isArray(masterRecord.metadata) && isWireDecoded(masterRecord.metadata))
+    ? masterRecord.metadata
+    : normalizeMetadata(masterRecord?.metadata);
   const masterTags = normalizeVisualAnnotations(masterRecord?.visual_annotations);
   const unionSet = new Set();
   for (const tag of masterTags) {
@@ -114,7 +128,7 @@ export function buildUnifiedDossier({
       pin_id: topRow.pin_id,
       title: topRow.title || '',
       domain: topRow.domain || '',
-      destination_url: decodeSafeDestinationUrl(topRow.destination_url || ''),
+      destination_url: topRow.destination_url || '',
       image_url: topRow.image_url,
       creator_username: topRow.creator_username || '',
       board_name: topRow.board_name || '',
@@ -134,24 +148,29 @@ export function buildUnifiedDossier({
   const isCarousel = Boolean(
     pin?.is_carousel || masterRecord?.is_carousel || masterMetaObj.is_carousel || newbornContextRow?.is_carousel
   );
+  const topSerpMeta = hubSerpRows[0]?.metadata && isWireDecoded(hubSerpRows[0].metadata)
+    ? hubSerpRows[0].metadata
+    : sanitizeDossierSnapMeta(hubSerpRows[0]?.metadata);
+  const sanitizedMasterMeta = isWireDecoded(masterMetaObj)
+    ? masterMetaObj
+    : sanitizeDossierSnapMeta(masterMetaObj);
+  const resolvedCreationMethod = resolveBestCanonicalMethod([
+    masterRecord?.creation_method, sanitizedMasterMeta.creation_method, sanitizedMasterMeta.method,
+    newbornContextRow?.raw_creation_method, topSerpMeta.creation_method, topSerpMeta.method, hubSerpRows[0]?.creation_method
+  ], { isHydrated: true, isCarousel });
 
   if (masterRecord) {
-    const metaDecoded = isWireDecoded(masterRecord.metadata);
     if (!masterRecord.board_name) {
       const hubBoard = hubSerpRows.find((r) => r?.board_name && toSafePrimitiveString(r.board_name).trim())?.board_name;
-      masterRecord.board_name = hubBoard || decodeWireTextOnce(masterMetaObj.board_name || '', metaDecoded);
+      masterRecord.board_name = hubBoard || toSafePrimitiveString(sanitizedMasterMeta.board_name || '');
     }
-    if (!masterRecord.alt_text) masterRecord.alt_text = decodeWireTextOnce(masterMetaObj.alt_text || '', metaDecoded);
-    if (!masterRecord.description) masterRecord.description = decodeWireTextOnce(masterMetaObj.description || '', metaDecoded);
+    if (!masterRecord.alt_text) masterRecord.alt_text = toSafePrimitiveString(sanitizedMasterMeta.alt_text || '');
+    if (!masterRecord.description) masterRecord.description = toSafePrimitiveString(sanitizedMasterMeta.description || '');
     if (!masterRecord.created_at_pinterest) {
-      masterRecord.created_at_pinterest = masterMetaObj.created_at_pinterest || hubSerpRows[0]?.created_at_pinterest || null;
+      masterRecord.created_at_pinterest = sanitizedMasterMeta.created_at_pinterest || hubSerpRows[0]?.created_at_pinterest || null;
     }
-    const resolvedBestMethod = resolveBestCanonicalMethod([
-      masterRecord?.creation_method, masterMetaObj.creation_method, masterMetaObj.method,
-      newbornContextRow?.raw_creation_method, hubSerpRows[0]?.creation_method
-    ], { isHydrated: true, isCarousel });
-    masterRecord.creation_method = resolvedBestMethod;
-    masterRecord.metadata = markWireDecoded({ ...sanitizeDossierSnapMeta(masterMetaObj), creation_method: resolvedBestMethod, method: resolvedBestMethod });
+    masterRecord.creation_method = resolvedCreationMethod;
+    masterRecord.metadata = markWireDecoded({ ...sanitizedMasterMeta, creation_method: resolvedCreationMethod, method: resolvedCreationMethod });
   }
 
   const finalVisualAnnotations = Array.from(unionSet)
@@ -177,11 +196,10 @@ export function buildUnifiedDossier({
   }
 
   const anchorIso = wsAnchorDate ? String(wsAnchorDate).slice(0, 10) : null;
-  const rawSnapMeta = {
-    ...sanitizeDossierSnapMeta(hubSerpRows[0]?.metadata),
-    ...sanitizeDossierSnapMeta(masterRecord?.metadata)
-  };
-  const snapMeta = markWireDecoded(rawSnapMeta);
+  const snapMeta = markWireDecoded({
+    ...topSerpMeta,
+    ...(masterRecord?.metadata || sanitizedMasterMeta)
+  });
 
   if (masterRecord) {
     if (!masterRecord.description && snapMeta.description) masterRecord.description = toSafePrimitiveString(snapMeta.description);
@@ -205,11 +223,6 @@ export function buildUnifiedDossier({
     masterRecord?.board_url || snapMeta.board_url || newbornContextRow?.board_url || newbornContextRow?.discovery_board_url || '',
     { pinterestBase: true }
   ) || ((creatorUsername && boardSlug) ? `https://www.pinterest.com/${creatorUsername}/${boardSlug}/` : null);
-
-  const resolvedCreationMethod = resolveBestCanonicalMethod([
-    masterRecord?.creation_method, masterMetaObj.creation_method, masterMetaObj.method,
-    newbornContextRow?.raw_creation_method, snapMeta.creation_method, snapMeta.method, hubSerpRows[0]?.creation_method
-  ], { isHydrated: true, isCarousel });
 
   const {
     canonicalPinId,
@@ -324,7 +337,7 @@ export function buildUnifiedDossier({
       clean_domain: domainSummary.clean_domain,
       is_linkless: domainSummary.is_linkless,
       domain_display: domainSummary.display_label,
-      image_url: decodeSafeImageUrl(masterRecord?.image_url || ''),
+      image_url: masterRecord?.image_url || '',
       dominant_color: masterRecord?.dominant_color || '#888888',
       image_dimensions: imageDimensions,
       visual_annotations: finalVisualAnnotations,

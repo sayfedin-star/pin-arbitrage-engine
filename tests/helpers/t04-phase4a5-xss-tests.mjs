@@ -231,7 +231,7 @@ export async function runPhase4A5PinXssSanitizationTests() {
   const badSlashIdea = buildIdeasLink({ fallbackUrl: '/ideas/boho\\evil/', term: 'boho' });
   assert.equal(badSlashIdea.includes('\\'), false);
 
-  // V6 symmetric ownership branches in ownership-sql.mjs & dossier-queries.mjs
+  // V6 symmetric ownership branches in ownership-sql.mjs & dossier-reader.mjs
   const ws1DossierSql = createMockSql((q) => {
     if (q.includes('WITH visible_links')) return [{ owned: true, anchor_ts: '2026-11-01T00:00:00Z' }];
     if (q.includes('FROM universal_master_pins') && q.includes('first_discovered_pillar')) {

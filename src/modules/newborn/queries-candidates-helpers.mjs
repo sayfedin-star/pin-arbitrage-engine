@@ -10,11 +10,10 @@
 
 import { toNullableNumber } from '../../lib/validators.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
-import { sanitizeWireMetadata } from '../../domain/wire-sanitizer.mjs';
+import { sanitizeWireAnnotations, sanitizeWireMetadata } from '../../domain/wire-sanitizer.mjs';
 import {
   formatPinterestBoardUrl,
   sanitizeNewbornOptionalUrl,
-  sanitizeNewbornAnnotations,
   sanitizeNewbornWireMetadata,
   sanitizePromotedDestinationsWire
 } from './surface-normalizers-helpers.mjs';
@@ -112,7 +111,7 @@ export function enrichCandidateRow(row) {
     discovery_board_url: formatPinterestBoardUrl(row.discovery_board_url || ''),
     pin_board_name: row.pin_board_name != null ? decodeHtmlEntities(row.pin_board_name) : null,
     pin_board_url: formatPinterestBoardUrl(row.pin_board_url || ''),
-    visual_annotations: Array.isArray(row.visual_annotations) ? sanitizeNewbornAnnotations(row.visual_annotations) : [],
+    visual_annotations: Array.isArray(row.visual_annotations) ? sanitizeWireAnnotations(row.visual_annotations) : [],
     discovered_surfaces: cleanSurfaces,
     run_surfaces: rawRunSurfaces.filter((s) => s && String(s).toLowerCase() !== 'pin_resource'),
     run_surface: runSurface,

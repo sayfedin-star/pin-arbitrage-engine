@@ -109,7 +109,6 @@
     var defaultColorFallback = typeof opts.defaultColorFallback === 'string' && opts.defaultColorFallback.trim()
       ? opts.defaultColorFallback.trim()
       : '#cbd5e1';
-    var syncDarkModeProp = Boolean(opts.syncDarkModeProp);
     var onToggleSidebar = typeof opts.onToggleSidebar === 'function' ? opts.onToggleSidebar : null;
     var onToggleTheme = typeof opts.onToggleTheme === 'function' ? opts.onToggleTheme : null;
     var defaultToastType = typeof opts.defaultToastType === 'string' && opts.defaultToastType ? opts.defaultToastType : 'info';
@@ -126,7 +125,6 @@
           ? Boolean(win.PAE.toggleTheme())
           : !this.isDark;
         this.isDark = nextDark;
-        if (syncDarkModeProp) this.darkMode = nextDark;
         if (onToggleTheme) onToggleTheme.call(this, nextDark);
       },
 

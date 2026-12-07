@@ -81,7 +81,8 @@ export function normalizeSurfaceCandidatePin(rawPin, context = {}) {
     pinnerRaw.profile_url || pinnerRaw.url || '',
     pinnerRaw.username || formatted?.pinner?.username || ''
   );
-  const pinnerFullName = decodeHtmlEntities(safeString(pinnerRaw.full_name || pinnerRaw.fullName || formatted?.pinner?.full_name || ''));
+  const rawPinnerFullName = safeString(pinnerRaw.full_name || pinnerRaw.fullName || '');
+  const pinnerFullName = rawPinnerFullName ? decodeHtmlEntities(rawPinnerFullName) : safeString(formatted?.pinner?.full_name || '');
   const pinnerFollowersRaw = pinnerRaw.follower_count ?? pinnerRaw.followerCount ?? null;
   const pinnerFollowers = pinnerFollowersRaw !== null && pinnerFollowersRaw !== undefined
     ? parseCleanMetric(pinnerFollowersRaw, null, { preserveCeiling: true, cap: 0 })
@@ -120,9 +121,13 @@ export function normalizeSurfaceCandidatePin(rawPin, context = {}) {
     (originUsername && pinnerUsername && originUsername !== pinnerUsername)
   );
 
-  const rawLink = safeString(rawPin.link || rawPin.destination_url || rawPin.rich_metadata?.url || formatted?.link || '');
-  const destinationUrl = sanitizeDestinationUrl(rawLink) || null;
-  const cleanDomainRaw = normalizeDomain(rawPin.domain || '', destinationUrl);
+  const hasDirectRawLink = Boolean(rawPin.link || rawPin.destination_url);
+  const destinationUrl = hasDirectRawLink
+    ? (formatted?.link || null)
+    : (sanitizeDestinationUrl(safeString(rawPin.rich_metadata?.url || formatted?.link || '')) || null);
+  const cleanDomainRaw = (hasDirectRawLink && formatted?.domain)
+    ? formatted.domain
+    : normalizeDomain(rawPin.domain || '', destinationUrl);
   const isLinkless = Boolean(
     !destinationUrl ||
     rawPin.is_go_linkless ||
@@ -141,7 +146,8 @@ export function normalizeSurfaceCandidatePin(rawPin, context = {}) {
   const discoveryBoardUrl = isBoardDiscoverySurface
     ? formatPinterestBoardUrl(context.discovery_board_url || context.board_url || '')
     : formatPinterestBoardUrl(context.discovery_board_url || '');
-  const pinBoardName = decodeHtmlEntities(safeString(boardObj.name || formatted?.board_name || '')) || null;
+  const rawPinBoardName = safeString(boardObj.name || '');
+  const pinBoardName = (rawPinBoardName ? decodeHtmlEntities(rawPinBoardName) : safeString(formatted?.board_name || '')) || null;
   const pinBoardUrl = formatPinterestBoardUrl(safeString(boardObj.url || formatted?.board_url || ''));
 
   const boardId = safeString(boardObj.id || boardObj.entityId || context.board_id || formatted?.board_id || '') || null;
@@ -227,9 +233,9 @@ export function normalizeSurfaceCandidatePin(rawPin, context = {}) {
     matched_queries: context.seed_query ? [String(context.seed_query).trim().toLowerCase()] : [],
     snowball_parent_pin_id: context.snowball_parent_pin_id || null,
     snowball_hop: Number.isFinite(Number(context.snowball_hop)) ? Number(context.snowball_hop) : 0,
-    title: decodeHtmlEntities(formatted?.title || safeString(rawPin.title || rawPin.grid_title || '')),
-    description: decodeHtmlEntities(formatted?.description || safeString(rawPin.description || '')),
-    alt_text: decodeHtmlEntities(formatted?.alt_text || safeString(rawPin.alt_text || rawPin.auto_alt_text || '')),
+    title: formatted?.title || decodeHtmlEntities(safeString(rawPin.title || rawPin.grid_title || '')),
+    description: formatted?.description || decodeHtmlEntities(safeString(rawPin.description || '')),
+    alt_text: formatted?.alt_text || decodeHtmlEntities(safeString(rawPin.alt_text || rawPin.auto_alt_text || '')),
     image_url: formatted?.image_url || '',
     image_signature: formatted?.image_signature || safeString(rawPin.image_signature || rawPin.imageSignature || '') || null,
     dominant_color: formatted?.dominant_color || rawPin.dominant_color || '#888888',

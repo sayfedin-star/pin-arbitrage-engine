@@ -7,7 +7,8 @@
 
 import { extractCanonicalAnnotations } from '../../domain/pin-intelligence.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
-import { sanitizeKeywordWireUrl, sanitizeVisualAnnotationsWire } from './displaced-and-tombstones.mjs';
+import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
+import { sanitizeVisualAnnotationsWire } from './displaced-and-tombstones.mjs';
 import {
   isSyntheticPinTitle,
   derivePinTitle,
@@ -190,13 +191,13 @@ export function buildNormalizedCatalogPins({
       const candidateRawTitle = decodeHtmlEntities(String(row.title || meta.title || '').trim());
       const authenticTitle = !isSyntheticPinTitle(candidateRawTitle) ? candidateRawTitle : '';
       const resolvedDomain = rowIsLinkless ? '' : (row.domain || meta.domain || '');
-      const safeImageUrl = sanitizeKeywordWireUrl(String(row.image_url || meta.image_url || ''));
+      const safeImageUrl = sanitizeHttpUrl(String(row.image_url || meta.image_url || ''));
       pinMap.set(pid, {
         pin_id: pid, raw_title: authenticTitle, title: authenticTitle,
         seo_title: decodeHtmlEntities(row.seo_title || meta.seo_title || ''),
         image_url: safeImageUrl,
         domain: resolvedDomain, is_linkless: rowIsLinkless || isLinklessVacuumDomain(resolvedDomain),
-        destination_url: sanitizeKeywordWireUrl(String(row.destination_url || meta.destination_url || '')),
+        destination_url: sanitizeHttpUrl(String(row.destination_url || meta.destination_url || '')),
         domain_age_days: null, domain_age_years: null, save_count: rowSaves,
         is_vacuum_pin: Boolean(safeImageUrl) && (rowIsLinkless || isLinklessVacuumDomain(resolvedDomain)) && rowSaves >= 100,
         board_name: decodeHtmlEntities(row.board_name || meta.board_name || ''),
@@ -237,10 +238,10 @@ export function buildNormalizedCatalogPins({
       if (!existingPin.raw_title && !isSyntheticPinTitle(incomingTitle)) { existingPin.raw_title = incomingTitle; existingPin.title = incomingTitle; }
       if (!existingPin.seo_title && (row.seo_title || meta.seo_title)) existingPin.seo_title = decodeHtmlEntities(row.seo_title || meta.seo_title);
       if (!existingPin.image_url && (row.image_url || meta.image_url)) {
-        existingPin.image_url = sanitizeKeywordWireUrl(String(row.image_url || meta.image_url || ''));
+        existingPin.image_url = sanitizeHttpUrl(String(row.image_url || meta.image_url || ''));
       }
       if (!existingPin.destination_url && (row.destination_url || meta.destination_url)) {
-        existingPin.destination_url = sanitizeKeywordWireUrl(String(row.destination_url || meta.destination_url || ''));
+        existingPin.destination_url = sanitizeHttpUrl(String(row.destination_url || meta.destination_url || ''));
       }
       if (!existingPin.board_name && (row.board_name || meta.board_name)) existingPin.board_name = decodeHtmlEntities(row.board_name || meta.board_name);
       if (!existingPin.alt_text && (row.alt_text || meta.alt_text)) existingPin.alt_text = decodeHtmlEntities(row.alt_text || meta.alt_text);

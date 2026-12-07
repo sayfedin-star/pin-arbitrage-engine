@@ -83,7 +83,7 @@ export function buildPreparedSerpPins({
       try { domain = (new URL(rawLink).hostname || '').slice(0, 255); } catch (_) { domain = ''; }
     }
 
-    const destinationUrl = sanitizeDestinationUrl(decodeHtmlEntities(rawLink)) || '';
+    const destinationUrl = sanitizeDestinationUrl(rawLink) || '';
     const imageUrl = item.images?.['736x']?.url || item.images?.orig?.url || item.images?.['474x']?.url || item.images?.['236x']?.url || null;
 
     const rawSavesCandidate = item.aggregated_pin_data?.aggregated_stats?.saves ?? item.save_count ?? null;

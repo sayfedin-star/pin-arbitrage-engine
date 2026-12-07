@@ -20,7 +20,7 @@ import { fetchRelatedModulesWithZoneA } from '../src/modules/newborn/cookie-rout
 import { resolveNewbornRawCookie } from '../src/modules/newborn/settings.mjs';
 import { upsertCandidateGraphEdges } from '../src/modules/related-pins/graph-writer.mjs';
 import { runFleetLifecycle } from './lib/fleet-runner.mjs';
-import { redactCreator } from './lib/ci-redaction.mjs';
+import { redactCreator } from '../src/lib/ci-redaction.mjs';
 import {
   parseAccountCrawlerRuntimeConfig,
   extractRelatedPinEdges,

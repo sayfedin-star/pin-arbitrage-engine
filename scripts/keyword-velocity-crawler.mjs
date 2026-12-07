@@ -18,7 +18,7 @@ import {
   runFleetLifecycle,
   resolveWorkerPartition
 } from './lib/fleet-runner.mjs';
-import { redactKeyword, redactText } from './lib/ci-redaction.mjs';
+import { redactKeyword, redactText } from '../src/lib/ci-redaction.mjs';
 import {
   parseIntEnv,
   hasCompleteStructuralDna,

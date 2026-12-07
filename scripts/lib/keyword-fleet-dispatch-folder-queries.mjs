@@ -9,13 +9,8 @@
 import { parseJsonObject } from '../../src/utils.mjs';
 import {
   activeSerpCampaignFilterSql,
-  activeVelocityCampaignFilterSql,
-  isCampaignFolderMetadataPaused
+  activeVelocityCampaignFilterSql
 } from '../../src/lib/sql-guards.mjs';
-
-export function isFolderMetadataPaused(meta) {
-  return isCampaignFolderMetadataPaused(meta);
-}
 
 export function resolveStage0ExpansionConfig(env = {}, keywordRows = [], effectiveWid = null) {
   const explicitEnv = String(env?.RUN_KEYWORD_EXPANSION ?? '').trim().toLowerCase();

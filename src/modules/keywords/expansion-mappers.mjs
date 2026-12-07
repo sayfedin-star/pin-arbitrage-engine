@@ -7,7 +7,7 @@
 
 import { toNullableNumber, toNullableInt } from '../../lib/validators.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
-import { sanitizeKeywordWireUrl, sanitizeKeywordMetadataUrls } from './displaced-and-tombstones.mjs';
+import { sanitizeHttpUrl, sanitizeWireMetadata } from '../../domain/wire-sanitizer.mjs';
 
 export const VALID_EXPANSION_SOURCE_TYPES = Object.freeze([
   'serp_capsule',
@@ -221,10 +221,10 @@ export function sanitizeExpansionRow(row) {
     ...row,
     term: row.expanded_term,
     display_label: row.display_label != null ? decodeHtmlEntities(String(row.display_label)) : row.display_label,
-    idea_url: row.idea_url ? (sanitizeKeywordWireUrl(String(row.idea_url), { allowRelative: true }) || null) : row.idea_url,
-    image_url: row.image_url ? (sanitizeKeywordWireUrl(String(row.image_url)) || null) : row.image_url,
+    idea_url: row.idea_url ? (sanitizeHttpUrl(String(row.idea_url), { allowRelative: true }) || null) : row.idea_url,
+    image_url: row.image_url ? (sanitizeHttpUrl(String(row.image_url)) || null) : row.image_url,
     metadata: (row.metadata && typeof row.metadata === 'object' && !Array.isArray(row.metadata))
-      ? sanitizeKeywordMetadataUrls(row.metadata)
+      ? sanitizeWireMetadata(row.metadata)
       : row.metadata
   };
 }

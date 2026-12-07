@@ -149,7 +149,7 @@ export function getDashboardClientCrawlMembers() {
           }
           this.isSyncingActiveCreator = true;
           try {
-            const res = await (window.safeApiFetch || window.apiFetch || fetch)(this.getApiUrl('/api/creators/dispatch-crawl'), {
+            const res = await (window.safeApiFetch || window.apiFetch || fetch)('/api/creators/dispatch-crawl', {
               method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
             });
             const data = await res.json().catch(() => ({}));

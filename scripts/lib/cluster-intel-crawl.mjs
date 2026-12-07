@@ -31,7 +31,7 @@ import {
   resolveSeedCrawlMaxPages,
   pruneClusterArbitrageMetrics
 } from './cluster-intel-campaign.mjs';
-import { redactFolder } from './ci-redaction.mjs';
+import { redactFolder } from '../../src/lib/ci-redaction.mjs';
 
 async function persistPinGraphCapsulesToExpansions(sql, sqlWithRetry, { seed, pinId, seedWorkspaceId, capsules }) {
   if (!Array.isArray(capsules) || capsules.length === 0) return 0;

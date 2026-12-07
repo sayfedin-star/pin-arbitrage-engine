@@ -13,7 +13,7 @@ import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { sanitizeWireMetadata } from '../../domain/wire-sanitizer.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
-  assertFolderInWorkspace,
+  resolveVerifiedFolder,
   parsePositiveWorkspaceId
 } from '../workspaces/context.mjs';
 import {
@@ -238,11 +238,11 @@ export async function updateFolder(sql, folderId, {
   return fullFolder || formatFolderRow(updated, wid);
 }
 
-export async function deleteFolder(sql, folderId, { workspaceId = DEFAULT_WORKSPACE_ID } = {}) {
+export async function deleteFolder(sql, folderId, { workspaceId = DEFAULT_WORKSPACE_ID, verifiedFolder = null } = {}) {
   const numericId = parseStrictPositiveInt(folderId);
   if (!numericId) throw createHttpError(400, 'Invalid folder ID');
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
-  await assertFolderInWorkspace(sql, numericId, wid);
+  await resolveVerifiedFolder(sql, numericId, wid, verifiedFolder);
 
   const deleted = await runInTx(sql, async (tx) => {
     const kwRows = await tx`
@@ -299,12 +299,12 @@ export async function deleteFolder(sql, folderId, { workspaceId = DEFAULT_WORKSP
   return deleted;
 }
 
-export async function addKeywordToFolder(sql, folderId, keywordId, notes = '', { workspaceId = null } = {}) {
+export async function addKeywordToFolder(sql, folderId, keywordId, notes = '', { workspaceId = null, verifiedFolder = null } = {}) {
   const fid = Number(folderId);
   const kid = Number(keywordId);
   if (!fid || !kid) throw new Error('Invalid folderId or keywordId');
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
-  await assertFolderInWorkspace(sql, fid, wid);
+  await resolveVerifiedFolder(sql, fid, wid, verifiedFolder);
 
   const [item] = await sql`
     INSERT INTO keyword_folder_items (folder_id, workspace_id, keyword_id, notes, added_at)
@@ -331,11 +331,11 @@ export async function addKeywordToFolder(sql, folderId, keywordId, notes = '', {
   };
 }
 
-export async function batchAddKeywordsToFolder(sql, folderId, keywordIds = [], { workspaceId = null } = {}) {
+export async function batchAddKeywordsToFolder(sql, folderId, keywordIds = [], { workspaceId = null, verifiedFolder = null } = {}) {
   const fid = Number(folderId);
   if (!fid) throw new Error('Invalid folder ID');
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
-  await assertFolderInWorkspace(sql, fid, wid);
+  await resolveVerifiedFolder(sql, fid, wid, verifiedFolder);
   const validKids = Array.from(new Set(
     (keywordIds || []).map(Number).filter((n) => Number.isSafeInteger(n) && n > 0)
   )).sort((a, b) => a - b);
@@ -378,12 +378,12 @@ export async function batchAddKeywordsToFolder(sql, folderId, keywordIds = [], {
   return { added: (inserted || []).length };
 }
 
-export async function removeKeywordFromFolder(sql, folderId, keywordId, { workspaceId = null } = {}) {
+export async function removeKeywordFromFolder(sql, folderId, keywordId, { workspaceId = null, verifiedFolder = null } = {}) {
   const numericFolderId = parseStrictPositiveInt(folderId);
   const numericKeywordId = parseStrictPositiveInt(keywordId);
   if (!numericFolderId || !numericKeywordId) throw createHttpError(400, 'Invalid folderId or keywordId');
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
-  await assertFolderInWorkspace(sql, numericFolderId, wid);
+  await resolveVerifiedFolder(sql, numericFolderId, wid, verifiedFolder);
 
   const deletedRow = await runInTx(sql, async (tx) => {
     const deleted = await tx`

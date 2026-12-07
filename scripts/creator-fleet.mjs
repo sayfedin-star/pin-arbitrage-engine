@@ -14,6 +14,7 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { normalizePinterestUsername } from '../src/domain/normalizers.mjs';
+import { isCreatorFolderMetadataPaused } from '../src/lib/sql-guards.mjs';
 import { redactSecrets } from '../src/http/security-and-response.mjs';
 import { pruneDeadZeroOneCreators } from '../src/modules/creators/competitors-crud.mjs';
 import {
@@ -30,9 +31,8 @@ import {
   redactCreator,
   redactFolder,
   redactText
-} from './lib/ci-redaction.mjs';
+} from '../src/lib/ci-redaction.mjs';
 import {
-  isFolderMetadataPaused,
   healCreatorCeilings,
   queryActiveCreatorsForDispatch,
   queryDispatchTelemetryCounts,
@@ -136,7 +136,7 @@ export async function runCreatorFleetDispatch({
     const [folderRow] = workspaceId !== null
       ? await sql`SELECT id, name, metadata FROM keyword_folders WHERE id = ${fid} AND workspace_id = ${workspaceId} LIMIT 1;`
       : await sql`SELECT id, name, metadata FROM keyword_folders WHERE id = ${fid} LIMIT 1;`;
-    if (folderRow && isFolderMetadataPaused(folderRow.metadata)) {
+    if (folderRow && isCreatorFolderMetadataPaused(folderRow.metadata)) {
       console.log(`\n  [!] GUARD: ${redactFolder(folderRow.name, { id: fid, env })} competitor tracking is paused.`);
       await writeGitHubOutput('mode', mode, githubOutputPath);
       await writeGitHubOutput('task_count', '0', githubOutputPath);

@@ -13,11 +13,11 @@ import {
   fetchTrendsTermImages
 } from '../../core/pinterest/trends-client.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
+import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { Semaphore } from '../../utils.mjs';
 import { TtlSingleflightCache } from '../../lib/ttl-cache.mjs';
 import { getTrendsCacheEntry, setTrendsCacheEntry } from './trends-cache.mjs';
 import { persistInterestExpansions } from './expansion-engine.mjs';
-import { sanitizeKeywordWireUrl } from './displaced-and-tombstones.mjs';
 
 export { normalizeTrendCountry };
 
@@ -171,7 +171,7 @@ export async function fetchPinterestInterestVolume(term, options = {}) {
             if (!label) return null;
             const bId = String(b.id || b.interest_id || '').trim();
             const safeId = /^\d+$/.test(bId) && !/^0+$/.test(bId) ? bId : null;
-            const rawUrl = sanitizeKeywordWireUrl(String(b.url || ''), { allowRelative: true });
+            const rawUrl = sanitizeHttpUrl(String(b.url || ''), { allowRelative: true });
             const bSlug = slugifyInterestTerm(b.url_name || b.key || label);
             const resolvedUrl = rawUrl
               ? (rawUrl.startsWith('/') ? `https://www.pinterest.com${rawUrl}` : rawUrl)
@@ -201,11 +201,11 @@ export async function fetchPinterestInterestVolume(term, options = {}) {
               name: rawName,
               key: rawKey,
               id: safeRelId,
-              url: sanitizeKeywordWireUrl(String(r.url || ''), { allowRelative: true }) || fallbackUrl
+              url: sanitizeHttpUrl(String(r.url || ''), { allowRelative: true }) || fallbackUrl
             };
           }),
           ideas_pivots: rawPivots.map((p) => {
-            const safePivotUrl = sanitizeKeywordWireUrl(String(p.pivot_url || ''), { allowRelative: true });
+            const safePivotUrl = sanitizeHttpUrl(String(p.pivot_url || ''), { allowRelative: true });
             const rawTail = safePivotUrl ? (safePivotUrl.split('/').filter(Boolean).pop() || '') : '';
             const safePivotId = /^\d+$/.test(rawTail) ? rawTail : '';
             return {
@@ -344,7 +344,7 @@ export async function fetchKeywordRelatedInterests(term, mode = 'both', options 
             const vol = details?.internal_search_count || 0;
             const annoId = (details?.id && details.id !== '0') ? details.id : (pivot.id && pivot.id !== '0' ? pivot.id : '');
             const breadcrumbs = details?.seo_breadcrumbs || [...main.seo_breadcrumbs, pivot.label].filter(Boolean);
-            const safePivotUrl = sanitizeKeywordWireUrl(String(pivot.url || ''), { allowRelative: true });
+            const safePivotUrl = sanitizeHttpUrl(String(pivot.url || ''), { allowRelative: true });
             const safeAnnoId = /^\d+$/.test(String(annoId || '').trim()) ? String(annoId).trim() : '';
             const link = safePivotUrl
               ? (safePivotUrl.startsWith('/') ? `https://www.pinterest.com${safePivotUrl}` : safePivotUrl)

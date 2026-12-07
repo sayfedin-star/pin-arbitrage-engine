@@ -82,7 +82,7 @@ export function extractAnnotations(pin) {
     if (!isCleanAnnotationName(decodedName)) return;
     const lower = decodedName.toLowerCase();
     const cleanUrl = (typeof rawUrl === 'string' && rawUrl.trim())
-      ? (sanitizeHttpUrl(decodeHtmlEntities(rawUrl), { allowRelative: true }) || null)
+      ? (sanitizeHttpUrl(rawUrl, { allowRelative: true }) || null)
       : null;
     const rawIdStr = toSafePrimitiveString(rawIdeaId).trim();
     const extractedIdeaId = rawIdStr || (cleanUrl ? (cleanUrl.match(/\/ideas\/[^/]+\/(\d+)/)?.[1] || null) : null);

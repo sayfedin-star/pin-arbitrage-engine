@@ -41,10 +41,6 @@ export function extractSlugFromIdeaUrl(url) {
   return safeDecodeUriSegment(match[1]).toLowerCase();
 }
 
-export function slugifyAnnotationTerm(term) {
-  return slugifyInterestTerm(term);
-}
-
 function parseLinkedAnnotationsSource(rawLinked) {
   const entries = [];
   if (!rawLinked) return entries;
@@ -202,7 +198,7 @@ export function formatFeedUpdateTime(rawTime) {
 
 export function buildIdeasLink({ urlName, annotationId, fallbackUrl, term }) {
   const decodedUrlName = safeDecodeUriSegment(urlName);
-  const cleanUrlName = decodedUrlName || extractSlugFromIdeaUrl(fallbackUrl) || slugifyAnnotationTerm(term);
+  const cleanUrlName = decodedUrlName || extractSlugFromIdeaUrl(fallbackUrl) || slugifyInterestTerm(term);
   if (cleanUrlName && annotationId) {
     return `https://www.pinterest.com/ideas/${encodeURIComponent(cleanUrlName)}/${encodeURIComponent(String(annotationId).trim())}/`;
   }

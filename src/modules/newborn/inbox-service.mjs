@@ -15,10 +15,11 @@ import { escapeSqlWildcards } from '../../utils.mjs';
 import { jsonbParam, runInTx } from '../../db/client.mjs';
 import { invalidateEdgeCache, isValidPinId } from '../../http/security-and-response.mjs';
 import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
+import { sanitizeWireAnnotations } from '../../domain/wire-sanitizer.mjs';
 import { invalidateFolderCache, invalidateGlobalPulseCache } from '../../lib/cache-registry.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
-  assertFolderInWorkspace,
+  resolveVerifiedFolder,
   parsePositiveWorkspaceId
 } from '../workspaces/context.mjs';
 import { enrollCampaignTrackedPinsTx } from '../keywords/campaign-enrollment.mjs';
@@ -26,7 +27,6 @@ import { autoEnrollCreatorTrackedPinsBatch } from '../creators/tracked-pins-repo
 import {
   formatPinterestBoardUrl,
   sanitizeNewbornOptionalUrl,
-  sanitizeNewbornAnnotations,
   sanitizeNewbornWireMetadata,
   sanitizePromotedDestinationsWire
 } from './surface-normalizers-helpers.mjs';
@@ -130,7 +130,7 @@ function formatInboxItem(row) {
     board_url: formatPinterestBoardUrl(row.board_url || ''),
     discovery_board_url: formatPinterestBoardUrl(row.discovery_board_url || ''),
     ...(row.pin_board_url !== undefined ? { pin_board_url: formatPinterestBoardUrl(row.pin_board_url || '') } : {}),
-    visual_annotations: Array.isArray(row.visual_annotations) ? sanitizeNewbornAnnotations(row.visual_annotations) : [],
+    visual_annotations: Array.isArray(row.visual_annotations) ? sanitizeWireAnnotations(row.visual_annotations) : [],
     effective_creator_followers: meta.effective_creator_followers ?? meta.pinner_followers ?? null,
     pinner_pin_count: meta.pinner_pin_count ?? meta.creator_pin_count ?? null
   };
@@ -148,7 +148,7 @@ export async function listFolderNewbornInbox(sql, options = {}) {
 
   const wid = parsePositiveWorkspaceId(options.workspaceId ?? options.workspace_id) || DEFAULT_WORKSPACE_ID;
   const fid = parsePositiveIntOrThrow(options.folderId ?? options.folder_id, 'folderId');
-  await assertFolderInWorkspace(sql, fid, wid);
+  await resolveVerifiedFolder(sql, fid, wid, options.verifiedFolder ?? null);
 
   const filters = normalizeInboxFilters(options, 'discovered');
   const limit = Math.min(500, Math.max(1, Number(options.limit) || 100));
@@ -287,7 +287,7 @@ export async function promoteFolderNewbornInbox(sql, options = {}) {
 
   const wid = parsePositiveWorkspaceId(options.workspaceId ?? options.workspace_id) || DEFAULT_WORKSPACE_ID;
   const fid = parsePositiveIntOrThrow(options.folderId ?? options.folder_id, 'folderId');
-  await assertFolderInWorkspace(sql, fid, wid);
+  await resolveVerifiedFolder(sql, fid, wid, options.verifiedFolder ?? null);
 
   const rawPinIds = options.pinIds ?? options.pin_ids ?? [];
   const mode = options.mode || 'ids';
@@ -402,7 +402,7 @@ export async function discardFolderNewbornInbox(sql, options = {}) {
 
   const wid = parsePositiveWorkspaceId(options.workspaceId ?? options.workspace_id) || DEFAULT_WORKSPACE_ID;
   const fid = parsePositiveIntOrThrow(options.folderId ?? options.folder_id, 'folderId');
-  await assertFolderInWorkspace(sql, fid, wid);
+  await resolveVerifiedFolder(sql, fid, wid, options.verifiedFolder ?? null);
 
   const rawPinIds = options.pinIds ?? options.pin_ids ?? [];
   const mode = options.mode || 'ids';

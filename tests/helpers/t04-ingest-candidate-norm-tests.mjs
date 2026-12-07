@@ -5,19 +5,17 @@
  */
 
 import assert from 'node:assert/strict';
-import {
-  ingestPinsBatch,
-  syncPinAcrossAllFourPillars
-} from '../../src/modules/pins/repository.mjs';
+import { ingestPinsBatch } from '../../src/modules/pins/repository.mjs';
+import { syncPinAcrossAllFourPillars } from '../../src/modules/pins/four-pillar-sync.mjs';
 import { prepareBatchIngestionPayload } from '../../src/modules/pins/ingest-normalizer.mjs';
 import {
   normalizeCandidateForMasterIngest
 } from '../../src/modules/keywords/campaign-enrollment.mjs';
 import { formatPin } from '../../src/core/pinterest/pins.mjs';
+import { slugifyInterestTerm } from '../../src/modules/keywords/trends-service.mjs';
 import {
   extractIdeaIdFromUrl,
   extractSlugFromIdeaUrl,
-  slugifyAnnotationTerm,
   extractStoredPinAnnotations,
   formatFeedUpdateTime,
   buildIdeasLink,
@@ -215,7 +213,7 @@ export async function runNormalizeCandidateForMasterTests() {
 export async function runIdeaUrlAndAnnotationSlugTests() {
   assert.equal(extractIdeaIdFromUrl('https://www.pinterest.com/ideas/boho-living-room/912345678/'), '912345678');
   assert.equal(extractSlugFromIdeaUrl('https://www.pinterest.com/ideas/boho-living-room/912345678/'), 'boho-living-room');
-  assert.equal(slugifyAnnotationTerm('Boho Living Room!'), 'boho-living-room');
+  assert.equal(slugifyInterestTerm('Boho Living Room!'), 'boho-living-room');
   assert.equal(
     buildIdeasLink({ urlName: 'boho-living-room', annotationId: '912345678', term: 'Boho Living Room' }),
     'https://www.pinterest.com/ideas/boho-living-room/912345678/'
@@ -266,7 +264,7 @@ export async function runIdeaUrlAndAnnotationSlugTests() {
     fetchInterestFn: async (term) => ({
       success: true,
       id: '987654321',
-      url_name: slugifyAnnotationTerm(term),
+      url_name: slugifyInterestTerm(term),
       internal_search_count: 4200,
       seo_breadcrumbs: ['Home Decor']
     })

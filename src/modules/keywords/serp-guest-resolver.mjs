@@ -84,7 +84,7 @@ export function extractGuestOrganicCandidates(rawResults = [], {
     if (numericPinId) numericCount++;
 
     const rawLink = toSafePrimitiveString(item.link || item.destination_url || '').trim();
-    const destinationUrl = rawLink ? (sanitizeDestinationUrl(decodeHtmlEntities(rawLink)) || null) : null;
+    const destinationUrl = rawLink ? (sanitizeDestinationUrl(rawLink) || null) : null;
     const rawDomain = toSafePrimitiveString(item.domain || '').trim() || null;
     const cleanDomain = normalizeHostFromUrlOrDomain(rawDomain, destinationUrl, { maxLen: 255 });
     const title = extractPinTitle(item, keywordText) || null;

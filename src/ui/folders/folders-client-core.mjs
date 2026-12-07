@@ -5,7 +5,6 @@ export function getFoldersClientCoreMembers() {
   return `
         ...window.PAE.createStudioBaseMethods({
           defaultColorFallback: '#475569',
-          syncDarkModeProp: true,
           onToggleSidebar() { this._refreshIcons(); },
           onToggleTheme(nextDark) {
             this.showToast(nextDark ? 'Dark theme enabled' : 'Light theme enabled', 'info');
@@ -21,7 +20,6 @@ export function getFoldersClientCoreMembers() {
           } catch (_) { return false; }
         })(),
         isMobileMenuOpen: false,
-        darkMode: typeof localStorage !== 'undefined' ? localStorage.getItem('pa_theme') === 'dark' : false,
         isDark: typeof localStorage !== 'undefined' ? localStorage.getItem('pa_theme') === 'dark' : false,
         foldersList: [],
         foldersLoading: false,
@@ -102,7 +100,7 @@ export function getFoldersClientCoreMembers() {
             });
           }
 
-          if (this.darkMode) {
+          if (this.isDark) {
             document.documentElement.classList.add('dark');
           } else {
             document.documentElement.classList.remove('dark');

@@ -3,7 +3,7 @@
  *
  * Child FK join-table atomic upserts (`keyword_serp_positions` workspace-scoped Dual-SERP
  * and `competitor_board_pins`) invoked strictly AFTER `universal_master_pins` upsert inside `ingestPinsBatch`.
- * Extracted from src/modules/pins/batch-writer.mjs.
+ * Extracted from src/modules/pins/repository.mjs.
  */
 
 import { jsonbParam } from '../../db/client.mjs';

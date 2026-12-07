@@ -12,7 +12,7 @@ import { dispatchGitHubWorkflow, resolveGitHubAuth } from '../../http/github-wor
 import {
   DEFAULT_WORKSPACE_ID,
   parsePositiveWorkspaceId,
-  assertFolderInWorkspace,
+  resolveVerifiedFolder,
   getWorkspaceSettings
 } from './context.mjs';
 
@@ -39,9 +39,10 @@ export async function syncCampaignTopNSerpPins(sql, {
   workspaceId,
   topN = null,
   triggerCrawl = true,
-  env = null
+  env = null,
+  verifiedFolder = null
 } = {}) {
-  const folder = await assertFolderInWorkspace(sql, folderId, workspaceId);
+  const folder = await resolveVerifiedFolder(sql, folderId, workspaceId, verifiedFolder);
   const fid = Number(folderId);
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
 

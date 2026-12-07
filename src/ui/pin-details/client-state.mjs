@@ -206,116 +206,156 @@ export function getPinDetailsClientStateMembers() {
           this._finalizeBreadcrumbContext();
         },
 
+        _resolveBreadcrumbFromUrl() {
+          if (typeof window === 'undefined' || !window.location || !window.location.search) return null;
+          const params = new URLSearchParams(window.location.search);
+          const creatorParam = params.get('creator') || params.get('account') || '';
+          const boardParam = params.get('board') || '';
+          const kwParam = params.get('keyword') || params.get('q') || '';
+          const kidParam = params.get('keyword_id') || '';
+          const fidParam = params.get('folder_id') || '';
+          const fNameParam = params.get('folder') || '';
+          const domainParam = params.get('domain') || '';
+          const sourceParam = (params.get('source') || '').trim().toLowerCase();
+          const safeReturnParam = this.sanitizeReturnUrl(params.get('return_url') || '');
+
+          const ctx = {
+            source: (sourceParam === 'newborn' || sourceParam === 'pulse') ? sourceParam : '',
+            creator: '',
+            board: '',
+            keyword: '',
+            keywordId: null,
+            folderId: null,
+            folderName: '',
+            domain: '',
+            returnUrl: safeReturnParam,
+            fromUrl: true
+          };
+          if (creatorParam) {
+            ctx.creator = creatorParam.replace(/^@+/, '').trim();
+            ctx.board = boardParam.trim();
+            if (!ctx.source) ctx.source = 'creator';
+          }
+          if (kwParam) {
+            ctx.keyword = kwParam.trim();
+            ctx.keywordId = kidParam.trim() || null;
+            if (!ctx.source) ctx.source = 'keyword';
+          }
+          if (fidParam) {
+            ctx.folderId = fidParam.trim();
+            ctx.folderName = fNameParam.trim();
+            if (!ctx.source || ctx.source === 'keyword') ctx.source = 'folder';
+          }
+          if (domainParam) {
+            ctx.domain = domainParam.trim();
+            if (!ctx.source) ctx.source = 'domain';
+          }
+          const hasAny = Boolean(ctx.source || ctx.creator || ctx.keyword || ctx.folderId || ctx.domain || ctx.returnUrl);
+          return hasAny ? ctx : null;
+        },
+
+        _resolveBreadcrumbFromSession() {
+          if (typeof window === 'undefined' || typeof sessionStorage === 'undefined' || !sessionStorage) return null;
+          try {
+            const rawCtx = sessionStorage.getItem('pae_pin_breadcrumb_ctx');
+            if (!rawCtx) return null;
+            const saved = JSON.parse(rawCtx);
+            const currentWid = Number(window.__PAE_ACTIVE_WORKSPACE_ID__ || 1);
+            const matchesWorkspace = saved?.workspaceId == null || Number(saved.workspaceId) === currentWid;
+            if (!matchesWorkspace) {
+              sessionStorage.removeItem('pae_pin_breadcrumb_ctx');
+              return null;
+            }
+            const isFresh = Boolean(saved?.ts && (Date.now() - saved.ts < 3600000));
+            const matchesPin = !saved.pinId || saved.pinId === this.pinId;
+            if (!isFresh || !matchesPin) return null;
+            const safeSavedReturn = this.sanitizeReturnUrl(saved.returnUrl);
+            const creator = (saved.creator || '').replace(/^@+/, '').trim();
+            const hasCtx = Boolean(creator || saved.keyword || saved.folderId || saved.domain || safeSavedReturn);
+            if (!hasCtx) return null;
+            const source = saved.source || (creator ? 'creator' : (saved.folderId ? 'folder' : (saved.domain ? 'domain' : (saved.keyword ? 'keyword' : ''))));
+            return {
+              source,
+              creator,
+              board: saved.board || '',
+              keyword: saved.keyword || '',
+              keywordId: saved.keywordId || null,
+              folderId: saved.folderId || null,
+              folderName: saved.folderName || '',
+              domain: saved.domain || '',
+              returnUrl: safeSavedReturn || ''
+            };
+          } catch (_) {
+            return null;
+          }
+        },
+
+        _resolveBreadcrumbFromReferrer() {
+          if (typeof document === 'undefined' || !document.referrer || typeof window === 'undefined') return null;
+          try {
+            const refUrl = new URL(document.referrer);
+            if (refUrl.origin !== window.location.origin) return null;
+            const p = refUrl.pathname;
+            const segs = p.split('/').filter(Boolean);
+            const reserved = new Set(['keywords', 'discover', 'campaigns', 'domains', 'api', 'pin', 'radar', 'creators', 'watchlist', 'settings']);
+            const ctx = {
+              source: '',
+              creator: '',
+              board: '',
+              keyword: '',
+              keywordId: null,
+              folderId: null,
+              folderName: '',
+              domain: '',
+              returnUrl: p + refUrl.search
+            };
+            if (p.startsWith('/discover') || p.startsWith('/newborn')) {
+              ctx.source = 'newborn';
+              ctx.folderId = refUrl.searchParams.get('id') || refUrl.searchParams.get('folder_id') || null;
+            } else if (p.startsWith('/radar') || p.startsWith('/pulse')) {
+              ctx.source = 'pulse';
+              ctx.folderId = refUrl.searchParams.get('id') || refUrl.searchParams.get('folder_id') || null;
+            } else if (p.startsWith('/campaigns') || p.startsWith('/folders')) {
+              ctx.source = (segs[2] === 'discover' || segs[2] === 'newborn') ? 'newborn' : 'folder';
+              ctx.folderId = segs[1] || refUrl.searchParams.get('folder_id') || null;
+            } else if (p.startsWith('/domains')) {
+              ctx.source = 'domain';
+              ctx.domain = segs[1] || refUrl.searchParams.get('domain') || '';
+            } else if (p.startsWith('/keywords')) {
+              ctx.source = 'keyword';
+              ctx.keyword = (refUrl.searchParams.get('q') || refUrl.searchParams.get('keyword') || '').trim();
+              ctx.keywordId = (refUrl.searchParams.get('keyword_id') || '').trim() || null;
+            } else if (p.startsWith('/creators/') && segs[1]) {
+              ctx.source = 'creator';
+              ctx.creator = decodeURIComponent(segs[1]).replace(/^@+/, '').trim();
+            } else if (segs.length >= 1 && !reserved.has(segs[0].toLowerCase())) {
+              ctx.source = 'creator';
+              ctx.creator = decodeURIComponent(segs[0]).replace(/^@+/, '').trim();
+            }
+            return ctx;
+          } catch (_) {
+            return null;
+          }
+        },
+
         _hydrateBreadcrumbContext() {
-          let hasUrlContext = false;
-          if (typeof window !== 'undefined' && window.location && window.location.search) {
-            const params = new URLSearchParams(window.location.search);
-            const creatorParam = params.get('creator') || params.get('account') || '';
-            const boardParam = params.get('board') || '';
-            const kwParam = params.get('keyword') || params.get('q') || '';
-            const kidParam = params.get('keyword_id') || '';
-            const fidParam = params.get('folder_id') || '';
-            const fNameParam = params.get('folder') || '';
-            const domainParam = params.get('domain') || '';
-            const sourceParam = (params.get('source') || '').trim().toLowerCase();
-            const returnUrlParam = params.get('return_url') || '';
-
-            if (sourceParam === 'newborn' || sourceParam === 'pulse') {
-              this.originSource = sourceParam;
-              hasUrlContext = true;
-            }
-            if (creatorParam) {
-              this.originCreator = creatorParam.replace(/^@+/, '').trim();
-              this.originBoard = boardParam.trim();
-              if (!this.originSource) this.originSource = 'creator';
-              hasUrlContext = true;
-            }
-            if (kwParam) {
-              this.originKeyword = kwParam.trim();
-              this.originKeywordId = kidParam.trim() || null;
-              if (!this.originSource) this.originSource = 'keyword';
-              hasUrlContext = true;
-            }
-            if (fidParam) {
-              this.originFolderId = fidParam.trim();
-              this.originFolderName = fNameParam.trim();
-              if (!this.originSource || this.originSource === 'keyword') this.originSource = 'folder';
-              hasUrlContext = true;
-            }
-            if (domainParam) {
-              this.originDomain = domainParam.trim();
-              if (!this.originSource) this.originSource = 'domain';
-              hasUrlContext = true;
-            }
-            const safeReturnParam = this.sanitizeReturnUrl(returnUrlParam);
-            if (safeReturnParam) {
-              this.originReturnUrl = safeReturnParam;
-              hasUrlContext = true;
-            }
-            if (hasUrlContext) this._persistBreadcrumbContext();
-            if (hasUrlContext && window.history && typeof window.history.replaceState === 'function') {
-              try { window.history.replaceState(null, '', '/pin/' + encodeURIComponent(this.pinId)); } catch (_) {}
-            }
-          }
-
-          if (!this._hasOriginContext() && typeof window !== 'undefined' && typeof sessionStorage !== 'undefined' && sessionStorage) {
-            try {
-              const rawCtx = sessionStorage.getItem('pae_pin_breadcrumb_ctx');
-              if (rawCtx) {
-                const saved = JSON.parse(rawCtx);
-                const currentWid = Number(window.__PAE_ACTIVE_WORKSPACE_ID__ || 1);
-                const matchesWorkspace = saved?.workspaceId == null || Number(saved.workspaceId) === currentWid;
-                const isFresh = saved?.ts && (Date.now() - saved.ts < 3600000);
-                const matchesPin = !saved.pinId || saved.pinId === this.pinId;
-                if (!matchesWorkspace) sessionStorage.removeItem('pae_pin_breadcrumb_ctx');
-                if (isFresh && matchesPin && matchesWorkspace) {
-                  const safeSavedReturn = this.sanitizeReturnUrl(saved.returnUrl);
-                  this.originSource = saved.source || (saved.creator ? 'creator' : (saved.folderId ? 'folder' : (saved.domain ? 'domain' : (saved.keyword ? 'keyword' : ''))));
-                  this.originCreator = (saved.creator || '').replace(/^@+/, '').trim();
-                  this.originBoard = saved.board || '';
-                  this.originKeyword = saved.keyword || '';
-                  this.originKeywordId = saved.keywordId || null;
-                  this.originFolderId = saved.folderId || null;
-                  this.originFolderName = saved.folderName || '';
-                  this.originDomain = saved.domain || '';
-                  this.originReturnUrl = this.originReturnUrl || safeSavedReturn || '';
-                }
-              }
-            } catch (_) {}
-          }
-
-          if (!this._hasOriginContext() && typeof document !== 'undefined' && document.referrer) {
-            try {
-              const refUrl = new URL(document.referrer);
-              if (typeof window !== 'undefined' && refUrl.origin === window.location.origin) {
-                const p = refUrl.pathname;
-                const segs = p.split('/').filter(Boolean);
-                this.originReturnUrl = this.originReturnUrl || (p + refUrl.search);
-                if (p.startsWith('/discover') || p.startsWith('/newborn')) {
-                  this.originSource = 'newborn';
-                  this.originFolderId = refUrl.searchParams.get('id') || refUrl.searchParams.get('folder_id') || null;
-                } else if (p.startsWith('/radar') || p.startsWith('/pulse')) {
-                  this.originSource = 'pulse';
-                  this.originFolderId = refUrl.searchParams.get('id') || refUrl.searchParams.get('folder_id') || null;
-                } else if (p.startsWith('/campaigns') || p.startsWith('/folders')) {
-                  this.originSource = (segs[2] === 'discover' || segs[2] === 'newborn') ? 'newborn' : 'folder';
-                  this.originFolderId = segs[1] || refUrl.searchParams.get('folder_id') || null;
-                } else if (p.startsWith('/domains')) {
-                  this.originSource = 'domain';
-                  this.originDomain = segs[1] || refUrl.searchParams.get('domain') || '';
-                } else if (p.startsWith('/keywords')) {
-                  this.originSource = 'keyword';
-                  this.originKeyword = (refUrl.searchParams.get('q') || refUrl.searchParams.get('keyword') || '').trim();
-                  this.originKeywordId = (refUrl.searchParams.get('keyword_id') || '').trim() || null;
-                } else if (p.startsWith('/creators/') && segs[1]) {
-                  this.originSource = 'creator';
-                  this.originCreator = decodeURIComponent(segs[1]).replace(/^@+/, '').trim();
-                } else if (segs.length >= 1 && !new Set(['keywords', 'discover', 'campaigns', 'domains', 'api', 'pin', 'radar', 'creators', 'watchlist', 'settings']).has(segs[0].toLowerCase())) {
-                  this.originSource = 'creator';
-                  this.originCreator = decodeURIComponent(segs[0]).replace(/^@+/, '').trim();
-                }
-              }
-            } catch (_) {}
+          const ctx = this._resolveBreadcrumbFromUrl()
+            || this._resolveBreadcrumbFromSession()
+            || this._resolveBreadcrumbFromReferrer();
+          if (!ctx) return;
+          this.originSource = ctx.source || '';
+          this.originCreator = ctx.creator || '';
+          this.originBoard = ctx.board || '';
+          this.originKeyword = ctx.keyword || '';
+          this.originKeywordId = ctx.keywordId || null;
+          this.originFolderId = ctx.folderId || null;
+          this.originFolderName = ctx.folderName || '';
+          this.originDomain = ctx.domain || '';
+          this.originReturnUrl = this.originReturnUrl || ctx.returnUrl || '';
+          if (!ctx.fromUrl) return;
+          this._persistBreadcrumbContext();
+          if (typeof window !== 'undefined' && window.history && typeof window.history.replaceState === 'function') {
+            try { window.history.replaceState(null, '', '/pin/' + encodeURIComponent(this.pinId)); } catch (_) {}
           }
         },
 

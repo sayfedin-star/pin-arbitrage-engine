@@ -18,7 +18,6 @@ import {
 export { clampSerpTopN };
 export { parseOptionalWorkspaceId } from './fleet-runner.mjs';
 export {
-  isFolderMetadataPaused,
   resolveStage0ExpansionConfig,
   fetchStandaloneVelocityCounts,
   fetchFolderRowForDispatch,

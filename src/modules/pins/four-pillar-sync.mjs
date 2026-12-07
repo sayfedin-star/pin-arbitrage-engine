@@ -1,7 +1,7 @@
 /**
  * src/modules/pins/four-pillar-sync.mjs
  *
- * Layer L3 Four-Pillar Atomic Sync (`syncPinAcrossAllFourPillars`).
+ * Layer L4a Four-Pillar Atomic Sync (`syncPinAcrossAllFourPillars`).
  * Writes master creative + all 13 canonical UMP columns + 48 telemetry fields +
  * 3-state Day-2 velocity across `universal_master_pins`, `pins_daily_metrics`,
  * and `keyword_serp_positions`, then returns refreshed dossier.
@@ -12,7 +12,7 @@ import { calculateDailyVelocity, isRepinHydrationJump, detectHydrationJump } fro
 import { sanitizeVisualAnnotations } from '../../domain/pin-intelligence.mjs';
 import { normalizeCanonicalCreationMethod } from '../../domain/normalizers.mjs';
 import { fetchUniversalPinDossier } from './dossier-reader.mjs';
-import { ingestPinsBatch } from './batch-writer.mjs';
+import { ingestPinsBatch } from './repository.mjs';
 import { extractCanonicalUmpFields, safeParseIsoTimestamp } from './ingest-normalizer.mjs';
 
 function toIsoDateStr(val) {

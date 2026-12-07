@@ -5,7 +5,6 @@
  * metric & reaction parsing, creation-method/media classification, and repin/root provenance.
  */
 
-import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import {
   sanitizeHttpUrl,
   normalizeDomain,
@@ -297,7 +296,7 @@ export function extractCreationMethodAndMedia(pin, { hasExplicitSaves, isUnhydra
  */
 export function extractRepinAndRootInfo(pin, pinId, createdAtPinterest) {
   const rawSeoCanonicalUrl = sanitizeHttpUrl(
-    decodeHtmlEntities(pin.pinJoin?.seoCanonicalUrl || pin.seo_canonical_url || ''),
+    pin.pinJoin?.seoCanonicalUrl || pin.seo_canonical_url || '',
     { allowRelative: true }
   );
   const canonicalIdFromSeoUrl = rawSeoCanonicalUrl

@@ -220,8 +220,9 @@ export async function newbornCandidatesRoutesPlugin(app) {
       && (!body.destinations || typeof body.destinations !== 'object' || Array.isArray(body.destinations))) {
       return jsonResponse({ success: false, error: 'BAD_REQUEST', message: '"destinations" must be a JSON object.' }, 400, -1);
     }
+    let verifiedFolder = null;
     try {
-      await resolveNewbornFolderInput(sql, body, null, workspaceId, {
+      verifiedFolder = await resolveNewbornFolderInput(sql, body, null, workspaceId, {
         keys: ['folder_id', 'folderId', 'promote_to_campaign_folder_id'],
         additionalSources: [body?.destinations]
       });
@@ -261,7 +262,8 @@ export async function newbornCandidatesRoutesPlugin(app) {
         source: body?.source || 'manual',
         notes: body?.notes || '',
         env,
-        ctx
+        ctx,
+        verifiedFolder
       });
     } catch (err) {
       if (err?.status === 400 || err?.status === 404 || err?.status === 409) {

@@ -20,7 +20,7 @@ import {
 } from './keyword-velocity-db.mjs';
 import { flushToUnifiedPostgres } from './keyword-velocity-flush.mjs';
 import { resolveKeywordCampaignSwitches } from './keyword-fleet-dispatch-queries.mjs';
-import { redactKeyword, redactText } from './ci-redaction.mjs';
+import { redactKeyword, redactText } from '../../src/lib/ci-redaction.mjs';
 
 export async function runSingleKeywordPartitionMode({ sql, signal = null, cfg }) {
   const {

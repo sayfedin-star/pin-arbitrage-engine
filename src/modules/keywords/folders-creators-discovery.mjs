@@ -10,17 +10,17 @@ import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { sanitizeStoredCeilingDelta } from '../creators/competitors-crud.mjs';
 import { normalizeFolderMetadata } from './folders-crossover-helpers.mjs';
 import { invalidateFolderCache } from '../../lib/cache-registry.mjs';
-import { DEFAULT_WORKSPACE_ID, assertFolderInWorkspace, getWorkspaceSettings, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
+import { DEFAULT_WORKSPACE_ID, resolveVerifiedFolder, getWorkspaceSettings, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
 import { resolveEffectiveAutoTrackSerpCreators, workspaceOwnsCreatorSql } from '../workspaces/ownership-sql.mjs';
 import { isAliveFolderCreatorRow } from './folders-crud-helpers.mjs';
 
 const EMPTY_TOTALS = { total_linked: 0, total_discovered: 0, total_creators: 0, combined_audience: 0, combined_impressions: 0, combined_pins: 0, avg_pinning_cadence: 0 };
 
-export async function listFolderCreatorsWithDiscovery(sql, folderId, { vaultScope = 'high_signal', workspaceId = null } = {}) {
+export async function listFolderCreatorsWithDiscovery(sql, folderId, { vaultScope = 'high_signal', workspaceId = null, verifiedFolder: preVerifiedFolder = null } = {}) {
   const fid = Number(folderId);
   if (!fid) return { linked_creators: [], discovered_creators: [], all_creators: [], auto_discovered: [], auto_discover_creators: true, vault_scope: vaultScope, totals: { ...EMPTY_TOTALS } };
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
-  const verifiedFolder = await assertFolderInWorkspace(sql, fid, wid);
+  const verifiedFolder = await resolveVerifiedFolder(sql, fid, wid, preVerifiedFolder);
 
   const rows = await sql`
     WITH all_folder_pins AS (

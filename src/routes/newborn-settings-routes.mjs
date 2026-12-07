@@ -9,7 +9,7 @@
 import { normalizeTrendCountry } from '../modules/keywords/trends-service.mjs';
 import {
   buildRelatedPinsStatus,
-  getWorkspaceSettings
+  getWorkspaceSettingsBundle
 } from '../modules/workspaces/context.mjs';
 import {
   SURFACES_CATALOG,
@@ -46,10 +46,15 @@ export async function newbornSettingsRoutesPlugin(app) {
   // 1. GET /api/newborn/settings — strictly no-store, backed by workspace_settings
   app.get('/api/newborn/settings', async (request) => {
     const { sql, workspaceId, env } = request.paeApi;
-    const [settings, wsSettings, cookieStatus] = await Promise.all([
-      getNewbornSettings(sql, { workspaceId }),
-      sql ? getWorkspaceSettings(sql, workspaceId) : Promise.resolve(null),
-      getNewbornCookieStatus(sql, env, { workspaceId })
+    const bundle = await getWorkspaceSettingsBundle(sql, workspaceId, {
+      includeNewborn: true,
+      includeCookieEnc: true,
+      env
+    });
+    const wsSettings = sql ? bundle.wsSettings : null;
+    const [settings, cookieStatus] = await Promise.all([
+      getNewbornSettings(sql, { workspaceId, preloadedRow: bundle.newbornSettings }),
+      getNewbornCookieStatus(sql, env, { workspaceId, resolvedCookie: bundle.resolvedCookie })
     ]);
     const schedule = evaluateAutomationSchedule(settings);
     return jsonResponse({

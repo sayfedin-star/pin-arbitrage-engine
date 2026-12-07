@@ -10,6 +10,7 @@
 
 export {
   assertKeywordInWorkspace,
+  assertKeywordsInWorkspace,
   getKeywordDisplacedPins,
   ignoreAndRemoveSerpPin
 } from './displaced-and-tombstones.mjs';

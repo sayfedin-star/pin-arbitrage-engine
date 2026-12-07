@@ -112,12 +112,7 @@ export function getDashboardClientPinsMembers() {
 
         async fetchCreatorAllPins() {
           if (!this.activeCreator) return;
-          if (this._creatorAllPinsAbortController) {
-            try { this._creatorAllPinsAbortController.abort(); } catch (_) {}
-          }
-          this._creatorAllPinsAbortController = new AbortController();
-          this._creatorAllPinsReqSeq = (this._creatorAllPinsReqSeq || 0) + 1;
-          const reqSeq = this._creatorAllPinsReqSeq;
+          const req = this._nextGate('creator_pins');
           this.isLoadingAllPins = true;
 
           try {
@@ -148,13 +143,14 @@ export function getDashboardClientPinsMembers() {
             p.set('page', this.activeCreatorAllPinsPage || 1);
             p.set('limit', 25);
 
-            const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/creators/all-pins?' + p.toString()), {
-              signal: this._creatorAllPinsAbortController.signal
-            });
-            if (reqSeq !== this._creatorAllPinsReqSeq) return;
+            const res = await (window.apiFetch || fetch)(
+              '/api/creators/all-pins?' + p.toString(),
+              req.signal ? { signal: req.signal } : {}
+            );
+            if (!req.isCurrent()) return;
             if (res.ok) {
               const data = await res.json();
-              if (reqSeq !== this._creatorAllPinsReqSeq) return;
+              if (!req.isCurrent()) return;
               this.activeCreatorAllPins = data.pins || [];
               this.activeCreatorAllPinsTotal = data.total || 0;
               this.activeCreatorCatalogTotal = data.catalog_total ?? data.total ?? 0;
@@ -163,10 +159,10 @@ export function getDashboardClientPinsMembers() {
               if (data.boards) this.activeCreatorAllPinsBoards = data.boards;
             }
           } catch (e) {
-            if (e && e.name === 'AbortError') return;
+            if (this._isAbortError(e, req.signal)) return;
             console.error('fetchCreatorAllPins error:', e);
           } finally {
-            if (reqSeq === this._creatorAllPinsReqSeq) {
+            if (req.isCurrent()) {
               this.isLoadingAllPins = false;
               this.$nextTick(() => { if (typeof window !== 'undefined' && window.lucide) window.lucide.createIcons(); });
             }
@@ -184,7 +180,7 @@ export function getDashboardClientPinsMembers() {
             if (numericId) p.set('competitor_id', String(numericId));
             if (handle) p.set('username', handle);
             p.set('limit', 250);
-            const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/creators/tracked-pins?' + p.toString()));
+            const res = await (window.apiFetch || fetch)('/api/creators/tracked-pins?' + p.toString());
             if (res.ok) {
               const data = await res.json();
               this.activeCreatorTrackedPins = Array.isArray(data.items) ? data.items : [];
@@ -227,7 +223,7 @@ export function getDashboardClientPinsMembers() {
                 };
 
             const res = await (window.safeApiFetch || window.apiFetch || fetch)(
-              this.getApiUrl('/api/creators/tracked-pins/bulk'),
+              '/api/creators/tracked-pins/bulk',
               {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
@@ -260,7 +256,7 @@ export function getDashboardClientPinsMembers() {
           const compId = this.getNumericCreatorId(this.activeCreator);
           try {
             const res = await (window.safeApiFetch || window.apiFetch || fetch)(
-              this.getApiUrl('/api/creators/tracked-pins/bulk'),
+              '/api/creators/tracked-pins/bulk',
               {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
@@ -292,7 +288,7 @@ export function getDashboardClientPinsMembers() {
           const compId = this.getNumericCreatorId(this.activeCreator);
           try {
             const res = await (window.safeApiFetch || window.apiFetch || fetch)(
-              this.getApiUrl('/api/creators/tracked-pins'),
+              '/api/creators/tracked-pins',
               {
                 method: 'DELETE',
                 headers: { 'Content-Type': 'application/json' },
@@ -330,7 +326,7 @@ export function getDashboardClientPinsMembers() {
           const compId = this.getNumericCreatorId(this.activeCreator);
           try {
             const res = await (window.safeApiFetch || window.apiFetch || fetch)(
-              this.getApiUrl('/api/creators/tracked-pins'),
+              '/api/creators/tracked-pins',
               {
                 method: 'DELETE',
                 headers: { 'Content-Type': 'application/json' },

@@ -10,7 +10,7 @@ import { runInTx } from '../../db/client.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
   parsePositiveWorkspaceId,
-  assertFolderInWorkspace
+  resolveVerifiedFolder
 } from './context.mjs';
 
 const VALID_PIN_GRAPH_SEED_STATUSES = Object.freeze(['queued', 'crawled', 'failed']);
@@ -18,8 +18,8 @@ const VALID_PIN_GRAPH_SEED_SOURCES = Object.freeze(['manual', 'trigger', 'newbor
 
 const sanitizeSeedImageUrl = (raw) => (raw ? (sanitizeHttpUrl(String(raw), { allowRelative: false }) || null) : null);
 
-export async function listCampaignPinGraphSeeds(sql, { folderId, workspaceId, status = null } = {}) {
-  await assertFolderInWorkspace(sql, folderId, workspaceId);
+export async function listCampaignPinGraphSeeds(sql, { folderId, workspaceId, status = null, verifiedFolder = null } = {}) {
+  await resolveVerifiedFolder(sql, folderId, workspaceId, verifiedFolder);
   const fid = Number(folderId);
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   const rawStatus = status ? String(status).trim().toLowerCase() : '';
@@ -93,8 +93,8 @@ export async function listCampaignPinGraphSeeds(sql, { folderId, workspaceId, st
   });
 }
 
-export async function addCampaignPinGraphSeeds(sql, { folderId, workspaceId, pinIds = [], sourceType = 'manual', depth = 1 } = {}) {
-  await assertFolderInWorkspace(sql, folderId, workspaceId);
+export async function addCampaignPinGraphSeeds(sql, { folderId, workspaceId, pinIds = [], sourceType = 'manual', depth = 1, verifiedFolder = null } = {}) {
+  await resolveVerifiedFolder(sql, folderId, workspaceId, verifiedFolder);
   const fid = Number(folderId);
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   const cleanDepth = Math.min(3, Math.max(1, Math.round(Number(depth) || 1)));
@@ -151,8 +151,8 @@ export async function addCampaignPinGraphSeeds(sql, { folderId, workspaceId, pin
   };
 }
 
-export async function removeCampaignPinGraphSeed(sql, { folderId, workspaceId, pinId } = {}) {
-  await assertFolderInWorkspace(sql, folderId, workspaceId);
+export async function removeCampaignPinGraphSeed(sql, { folderId, workspaceId, pinId, verifiedFolder = null } = {}) {
+  await resolveVerifiedFolder(sql, folderId, workspaceId, verifiedFolder);
   const fid = Number(folderId);
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   const cleanPinId = String(pinId || '').trim();

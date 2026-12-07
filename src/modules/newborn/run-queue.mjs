@@ -19,7 +19,7 @@ import {
   runNewbornAutoCycle
 } from './orchestrator.mjs';
 import {
-  assertFolderInWorkspace,
+  resolveVerifiedFolder,
   buildRelatedPinsStatus,
   getWorkspaceSettings
 } from '../workspaces/context.mjs';
@@ -89,7 +89,11 @@ export async function enqueueNewbornRun(sql, options = {}) {
     routerOptions = {},
     env = null,
     ctx = null,
-    workerExecutor = null
+    workerExecutor = null,
+    wsSettings: preloadedWsSettings = null,
+    resolvedCookie = null,
+    preloadedRow = undefined,
+    verifiedFolder = null
   } = options;
 
   const cleanSeeds = Array.from(new Set(
@@ -111,10 +115,11 @@ export async function enqueueNewbornRun(sql, options = {}) {
 
   const clusterRow = numericClusterId !== null ? await assertClusterInWorkspace(sql, numericClusterId, wid) : null;
   const effectiveFolderId = numericFolderId ?? (Number(clusterRow?.folder_id) > 0 ? Number(clusterRow.folder_id) : null);
+  let resolvedFolderRow = null;
   if (effectiveFolderId !== null) {
-    const folderRow = await assertFolderInWorkspace(sql, effectiveFolderId, wid);
-    if (isNewbornFolderPaused(folderRow)) {
-      const isToggleDisabled = folderRow?.newborn_crawl_enabled === false;
+    resolvedFolderRow = await resolveVerifiedFolder(sql, effectiveFolderId, wid, verifiedFolder);
+    if (isNewbornFolderPaused(resolvedFolderRow)) {
+      const isToggleDisabled = resolvedFolderRow?.newborn_crawl_enabled === false;
       const err = new Error(
         isToggleDisabled
           ? `Newborn discovery crawling is disabled for campaign folder ${effectiveFolderId}.`
@@ -126,7 +131,7 @@ export async function enqueueNewbornRun(sql, options = {}) {
     }
   }
 
-  const wsSettings = await getWorkspaceSettings(sql, wid);
+  const wsSettings = preloadedWsSettings || await getWorkspaceSettings(sql, wid);
   const relatedPinsStatus = buildRelatedPinsStatus(wsSettings?.pin_graph_rules);
 
   const dedupeKey = buildNewbornDedupeKey(runType, {
@@ -325,13 +330,15 @@ export async function enqueueNewbornRun(sql, options = {}) {
           res = await runNewbornSnowball(sql, {
             seedPinIds: cleanPinIds, folderId: effectiveFolderId,
             workspaceId: wid, existingRunId: runRowId, settingsOverrides, enableRelatedPins,
-            routerOptions, signal, onProgress: handleLiveProgress, env, ctx
+            routerOptions, signal, onProgress: handleLiveProgress, env, ctx,
+            wsSettings, resolvedCookie, preloadedRow, verifiedFolder: resolvedFolderRow
           });
         } else if (runType === 'watchlist_poll') {
           res = await pollNewbornWatchlist(sql, {
             folderId: effectiveFolderId, workspaceId: wid, existingRunId: runRowId,
             settingsOverrides, workerIndex, workerTotal, autoPromote, routerOptions, signal,
-            onProgress: handleLiveProgress, env, ctx
+            onProgress: handleLiveProgress, env, ctx,
+            resolvedCookie, preloadedRow, verifiedFolder: resolvedFolderRow
           });
         } else if (runType === 'auto_cycle') {
           res = await runNewbornAutoCycle(sql, {
@@ -344,7 +351,8 @@ export async function enqueueNewbornRun(sql, options = {}) {
             seedQueries: cleanSeeds, seedPinIds: cleanPinIds, seedBoards: cleanBoards,
             folderId: effectiveFolderId, clusterId: numericClusterId,
             workspaceId: wid, existingRunId: runRowId, settingsOverrides, enableRelatedPins,
-            routerOptions, signal, onProgress: handleLiveProgress, env, ctx
+            routerOptions, signal, onProgress: handleLiveProgress, env, ctx,
+            wsSettings, resolvedCookie, preloadedRow, verifiedFolder: resolvedFolderRow
           });
         }
         taskResultStatus = res?.status || (signal.aborted ? 'cancelled' : 'completed');

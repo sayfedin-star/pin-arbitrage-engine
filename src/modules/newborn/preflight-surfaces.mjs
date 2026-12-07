@@ -7,7 +7,7 @@
 
 import {
   DEFAULT_WORKSPACE_ID,
-  getWorkspaceSettings,
+  getWorkspaceSettingsBundle,
   parsePositiveWorkspaceId
 } from '../workspaces/context.mjs';
 import {
@@ -47,16 +47,32 @@ export async function validateNewbornPreflightSurfaces(sql, {
   env = null,
   settingsOverrides = null,
   isSnowball = false,
-  rawCookieOverride = null
+  rawCookieOverride = null,
+  wsSettings: preloadedWsSettings = null,
+  resolvedCookie: preloadedResolvedCookie = null,
+  preloadedRow = undefined
 } = {}) {
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
-  const resolvedCookie = rawCookieOverride !== null && rawCookieOverride !== undefined
-    ? { rawCookie: String(rawCookieOverride).trim(), source: 'override' }
-    : await resolveNewbornRawCookie(sql, env || {}, { workspaceId: wid });
-
-  const wsSettings = sql && typeof sql === 'function'
-    ? await getWorkspaceSettings(sql, wid).catch(() => null)
+  const hasCookieOverride = rawCookieOverride !== null && rawCookieOverride !== undefined;
+  const needCookieEnc = !hasCookieOverride && !preloadedResolvedCookie;
+  const needBundle = Boolean(
+    sql && typeof sql === 'function' &&
+    (!preloadedWsSettings || needCookieEnc || preloadedRow === undefined)
+  );
+  const bundle = needBundle
+    ? await getWorkspaceSettingsBundle(sql, wid, {
+        includeNewborn: preloadedRow === undefined,
+        includeCookieEnc: needCookieEnc,
+        env: env || {}
+      })
     : null;
+
+  const resolvedCookie = hasCookieOverride
+    ? { rawCookie: String(rawCookieOverride).trim(), source: 'override' }
+    : (preloadedResolvedCookie || bundle?.resolvedCookie || await resolveNewbornRawCookie(sql, env || {}, { workspaceId: wid }));
+
+  const wsSettings = preloadedWsSettings || bundle?.wsSettings || null;
+  const effectivePreloadedRow = preloadedRow !== undefined ? preloadedRow : bundle?.newbornSettings;
 
   const cookieHealth = String(wsSettings?.cookie_health || '').toLowerCase();
   const hasUsableCookie = Boolean(resolvedCookie?.rawCookie && cookieHealth !== 'expired' && cookieHealth !== 'decrypt_failed');
@@ -74,7 +90,8 @@ export async function validateNewbornPreflightSurfaces(sql, {
 
   const { settings } = await resolveEffectiveNewbornSettings(sql, {
     overrides: settingsOverrides,
-    workspaceId: wid
+    workspaceId: wid,
+    preloadedRow: effectivePreloadedRow
   });
   if (wsSettings?.updated_at) {
     applyWorkspaceExtractionTargetsToSettings(settings, wsSettings, settingsOverrides, { hasCustomProfile: false });

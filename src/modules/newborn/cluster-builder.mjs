@@ -19,7 +19,7 @@ import {
   listKeywordExpansions
 } from '../keywords/expansion-engine.mjs';
 import { resolveTrendsLatestAvailableDate, harvestGrowingTrendsSurface, resolveIdeaPageIntelligence } from './surface-trends.mjs';
-import { assertFolderInWorkspace, buildRelatedPinsStatus, getWorkspaceSettings } from '../workspaces/context.mjs';
+import { resolveVerifiedFolder, buildRelatedPinsStatus, getWorkspaceSettings } from '../workspaces/context.mjs';
 import { parseStrictPositiveInt } from '../workspaces/entity-lifecycle.mjs';
 import {
   sanitizeNewbornClusterWireRow,
@@ -97,7 +97,7 @@ export async function buildNewbornKeywordCluster(sql, options = {}) {
     if (fid === null) {
       throw Object.assign(new Error('Valid positive integer folder_id is required.'), { status: 400, statusCode: 400 });
     }
-    if (sql && typeof sql === 'function') await assertFolderInWorkspace(sql, fid, wid);
+    if (sql && typeof sql === 'function') await resolveVerifiedFolder(sql, fid, wid, options.verifiedFolder ?? null);
   }
 
   const country = typeof options.country === 'string' && /^[A-Z]{2}$/.test(options.country.toUpperCase()) ? options.country.toUpperCase() : 'US';

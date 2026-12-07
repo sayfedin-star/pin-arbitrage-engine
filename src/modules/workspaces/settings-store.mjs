@@ -15,22 +15,78 @@ import {
   normalizePinGraphRules,
   buildRelatedPinsStatus
 } from './settings-helpers.mjs';
+import {
+  decryptWorkspaceCookieValue,
+  formatResolvedActiveCookie
+} from './cookie-vault.mjs';
+
+function buildDefaultWorkspaceSettings(wid, { includeCookieDefaults = true } = {}) {
+  const pinGraphRules = normalizePinGraphRules();
+  return {
+    ...DEFAULT_WORKSPACE_SETTINGS,
+    extraction_targets: normalizeExtractionTargets(),
+    pin_graph_rules: pinGraphRules,
+    related_pins_status: buildRelatedPinsStatus(pinGraphRules),
+    watchlist_sweep_interval_days: DEFAULT_WORKSPACE_SETTINGS.watchlist_sweep_interval_days,
+    workspace_id: wid,
+    ...(includeCookieDefaults
+      ? {
+          has_cookie: false,
+          cookie_health: 'missing',
+          cookie_checked_at: null,
+          cookie_last_error: null
+        }
+      : {})
+  };
+}
+
+/**
+ * Strictly allowlisted `workspace_settings` wire projector.
+ * [INVARIANT: ZERO-SECRET-LEAK] NEVER exposes `pinterest_cookie_enc`, `rawCookie`, or `newborn_settings`.
+ */
+function projectWorkspaceSettingsRow(row, wid) {
+  if (!row) return buildDefaultWorkspaceSettings(wid, { includeCookieDefaults: true });
+  const hasCookie = Boolean(
+    row.has_cookie ?? (typeof row.pinterest_cookie_enc === 'string' && row.pinterest_cookie_enc.length > 0)
+  );
+  const pinGraphRules = normalizePinGraphRules(row.pin_graph_rules);
+  const sweepIntervalDays = normalizeWatchlistSweepInterval(row.watchlist_sweep_interval_days, 7);
+  const newbornCadenceDays = normalizeNewbornCadenceDays(row.default_newborn_cadence_days, 10);
+  const autoTrackSerpCreators = typeof row.auto_track_serp_creators === 'boolean'
+    ? row.auto_track_serp_creators
+    : true;
+  const rawMode = String(row.execution_mode ?? '').trim().toLowerCase();
+  const executionMode = ['auto', 'direct', 'fleet'].includes(rawMode) ? rawMode : 'fleet';
+  return {
+    ...DEFAULT_WORKSPACE_SETTINGS,
+    workspace_id: Number(row.workspace_id ?? wid),
+    max_pin_age_days: Number(row.max_pin_age_days ?? 30),
+    min_repin_count: Number(row.min_repin_count ?? 20),
+    min_save_count: Number(row.min_save_count ?? 0),
+    default_serp_top_n: Number(row.default_serp_top_n ?? 25),
+    auto_track_serp_creators: autoTrackSerpCreators,
+    default_newborn_cadence_days: newbornCadenceDays,
+    watchlist_sweep_interval_days: sweepIntervalDays,
+    execution_mode: executionMode,
+    extraction_targets: normalizeExtractionTargets(row.extraction_targets),
+    pin_graph_rules: pinGraphRules,
+    related_pins_status: buildRelatedPinsStatus(pinGraphRules),
+    has_cookie: hasCookie,
+    cookie_health: row.cookie_health || (hasCookie ? 'untested' : 'missing'),
+    cookie_checked_at: row.cookie_checked_at || null,
+    cookie_last_error: row.cookie_last_error || null,
+    ...(row.updated_at !== undefined ? { updated_at: row.updated_at } : {})
+  };
+}
 
 /**
  * Reads unified workspace settings (falling back cleanly to defaults when offline or uninitialized).
+ * NEVER selects or attaches `pinterest_cookie_enc`, `rawCookie`, or `newborn_settings`.
  */
 export async function getWorkspaceSettings(sql, workspaceId = DEFAULT_WORKSPACE_ID) {
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   if (!sql || typeof sql !== 'function') {
-    const pinGraphRules = normalizePinGraphRules();
-    return {
-      ...DEFAULT_WORKSPACE_SETTINGS,
-      extraction_targets: normalizeExtractionTargets(),
-      pin_graph_rules: pinGraphRules,
-      related_pins_status: buildRelatedPinsStatus(pinGraphRules),
-      watchlist_sweep_interval_days: DEFAULT_WORKSPACE_SETTINGS.watchlist_sweep_interval_days,
-      workspace_id: wid
-    };
+    return buildDefaultWorkspaceSettings(wid, { includeCookieDefaults: false });
   }
 
   const [row] = await sql`
@@ -55,50 +111,103 @@ export async function getWorkspaceSettings(sql, workspaceId = DEFAULT_WORKSPACE_
     WHERE workspace_id = ${wid}
     LIMIT 1;
   `;
-  if (!row) {
-    const pinGraphRules = normalizePinGraphRules();
+  return projectWorkspaceSettingsRow(row, wid);
+}
+
+/**
+ * Single-PK unified loader returning strictly segregated `{ wsSettings, newbornSettings, resolvedCookie }`.
+ * - `wsSettings` is allowlist-projected (NEVER includes `pinterest_cookie_enc`, `rawCookie`, or `newborn_settings`).
+ * - NEVER swallows PostgreSQL/transport errors (DB failures always propagate).
+ * - Decryption uses `decryptWorkspaceCookieValue` with the exact 5-code crypto catch.
+ */
+export async function getWorkspaceSettingsBundle(
+  sql,
+  workspaceId = DEFAULT_WORKSPACE_ID,
+  { includeNewborn = false, includeCookieEnc = false, env = process.env } = {}
+) {
+  const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
+  if (!sql || typeof sql !== 'function') {
     return {
-      ...DEFAULT_WORKSPACE_SETTINGS,
-      extraction_targets: normalizeExtractionTargets(),
-      pin_graph_rules: pinGraphRules,
-      related_pins_status: buildRelatedPinsStatus(pinGraphRules),
-      watchlist_sweep_interval_days: DEFAULT_WORKSPACE_SETTINGS.watchlist_sweep_interval_days,
-      workspace_id: wid,
-      has_cookie: false,
-      cookie_health: 'missing',
-      cookie_checked_at: null,
-      cookie_last_error: null
+      wsSettings: buildDefaultWorkspaceSettings(wid, { includeCookieDefaults: false }),
+      newbornSettings: includeNewborn ? null : undefined,
+      resolvedCookie: includeCookieEnc
+        ? formatResolvedActiveCookie({ rawCookie: '', source: 'none', decryptFailed: false }, wid)
+        : null
     };
   }
-  const hasCookie = Boolean(row.has_cookie);
-  const pinGraphRules = normalizePinGraphRules(row.pin_graph_rules);
-  const sweepIntervalDays = normalizeWatchlistSweepInterval(row.watchlist_sweep_interval_days, 7);
-  const newbornCadenceDays = normalizeNewbornCadenceDays(row.default_newborn_cadence_days, 10);
-  const autoTrackSerpCreators = typeof row.auto_track_serp_creators === 'boolean'
-    ? row.auto_track_serp_creators
-    : true;
-  const rawMode = String(row.execution_mode ?? '').trim().toLowerCase();
-  const executionMode = ['auto', 'direct', 'fleet'].includes(rawMode) ? rawMode : 'fleet';
-  return {
-    ...DEFAULT_WORKSPACE_SETTINGS,
-    ...row,
-    workspace_id: Number(row.workspace_id),
-    max_pin_age_days: Number(row.max_pin_age_days ?? 30),
-    min_repin_count: Number(row.min_repin_count ?? 20),
-    min_save_count: Number(row.min_save_count ?? 0),
-    default_serp_top_n: Number(row.default_serp_top_n ?? 25),
-    auto_track_serp_creators: autoTrackSerpCreators,
-    default_newborn_cadence_days: newbornCadenceDays,
-    watchlist_sweep_interval_days: sweepIntervalDays,
-    execution_mode: executionMode,
-    extraction_targets: normalizeExtractionTargets(row.extraction_targets),
-    pin_graph_rules: pinGraphRules,
-    related_pins_status: buildRelatedPinsStatus(pinGraphRules),
-    has_cookie: hasCookie,
-    cookie_health: row.cookie_health || (hasCookie ? 'untested' : 'missing'),
-    cookie_checked_at: row.cookie_checked_at || null,
-    cookie_last_error: row.cookie_last_error || null
-  };
+
+  let rows;
+  if (includeNewborn && includeCookieEnc) {
+    rows = await sql`
+      SELECT
+        workspace_id, max_pin_age_days, min_repin_count, min_save_count,
+        default_serp_top_n, auto_track_serp_creators, default_newborn_cadence_days,
+        watchlist_sweep_interval_days, execution_mode, extraction_targets, pin_graph_rules,
+        newborn_settings, pinterest_cookie_enc,
+        (pinterest_cookie_enc IS NOT NULL AND pinterest_cookie_enc <> '') AS has_cookie,
+        cookie_health, cookie_checked_at, cookie_last_error, updated_at
+      FROM workspace_settings
+      WHERE workspace_id = ${wid}
+      LIMIT 1;
+    `;
+  } else if (includeNewborn) {
+    rows = await sql`
+      SELECT
+        workspace_id, max_pin_age_days, min_repin_count, min_save_count,
+        default_serp_top_n, auto_track_serp_creators, default_newborn_cadence_days,
+        watchlist_sweep_interval_days, execution_mode, extraction_targets, pin_graph_rules,
+        newborn_settings,
+        (pinterest_cookie_enc IS NOT NULL AND pinterest_cookie_enc <> '') AS has_cookie,
+        cookie_health, cookie_checked_at, cookie_last_error, updated_at
+      FROM workspace_settings
+      WHERE workspace_id = ${wid}
+      LIMIT 1;
+    `;
+  } else if (includeCookieEnc) {
+    rows = await sql`
+      SELECT
+        workspace_id, max_pin_age_days, min_repin_count, min_save_count,
+        default_serp_top_n, auto_track_serp_creators, default_newborn_cadence_days,
+        watchlist_sweep_interval_days, execution_mode, extraction_targets, pin_graph_rules,
+        pinterest_cookie_enc,
+        (pinterest_cookie_enc IS NOT NULL AND pinterest_cookie_enc <> '') AS has_cookie,
+        cookie_health, cookie_checked_at, cookie_last_error, updated_at
+      FROM workspace_settings
+      WHERE workspace_id = ${wid}
+      LIMIT 1;
+    `;
+  } else {
+    rows = await sql`
+      SELECT
+        workspace_id, max_pin_age_days, min_repin_count, min_save_count,
+        default_serp_top_n, auto_track_serp_creators, default_newborn_cadence_days,
+        watchlist_sweep_interval_days, execution_mode, extraction_targets, pin_graph_rules,
+        (pinterest_cookie_enc IS NOT NULL AND pinterest_cookie_enc <> '') AS has_cookie,
+        cookie_health, cookie_checked_at, cookie_last_error, updated_at
+      FROM workspace_settings
+      WHERE workspace_id = ${wid}
+      LIMIT 1;
+    `;
+  }
+
+  const row = Array.isArray(rows) ? (rows[0] || null) : null;
+  const wsSettings = projectWorkspaceSettingsRow(row, wid);
+  const newbornSettings = includeNewborn
+    ? (row
+        ? {
+            newborn_settings: row.newborn_settings,
+            max_pin_age_days: row.max_pin_age_days,
+            min_repin_count: row.min_repin_count,
+            min_save_count: row.min_save_count,
+            updated_at: row.updated_at
+          }
+        : null)
+    : undefined;
+  const resolvedCookie = includeCookieEnc
+    ? formatResolvedActiveCookie(decryptWorkspaceCookieValue(row?.pinterest_cookie_enc, wid, { env }), wid)
+    : null;
+
+  return { wsSettings, newbornSettings, resolvedCookie };
 }
 
 /**

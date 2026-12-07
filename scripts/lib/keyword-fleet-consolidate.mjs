@@ -10,7 +10,7 @@ import { sanitizeVisualAnnotations } from '../../src/domain/pin-intelligence.mjs
 import { purgeExpiredVisualCache } from '../../src/modules/keywords/visual-lens-cache.mjs';
 import { purgeExpiredTrendsCache } from '../../src/modules/keywords/trends-cache.mjs';
 import { appendStepSummary } from './fleet-runner.mjs';
-import { redactFolder, redactKeyword } from './ci-redaction.mjs';
+import { redactFolder, redactKeyword } from '../../src/lib/ci-redaction.mjs';
 import { parseOptionalWorkspaceId } from './keyword-fleet-dispatch-queries.mjs';
 import { refreshRollingWindowGainsBatch } from './keyword-fleet-gains.mjs';
 import {

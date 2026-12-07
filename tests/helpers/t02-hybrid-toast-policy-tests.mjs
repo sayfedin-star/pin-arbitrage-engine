@@ -28,11 +28,11 @@ import {
   PINTEREST_INTERNAL_DOMAIN_SQL_REGEX,
   isPinterestInternalDomain
 } from '../../src/modules/domains/domain-constants.mjs';
+import { normalizePinterestCookie } from '../../src/utils.mjs';
 import {
   COOKIE_ZONES,
   ENDPOINT_BOUNDARY_RULES,
   resolveUrlCookieZone,
-  formatAuthSessionCookie,
   NewbornCookieRouter
 } from '../../src/modules/newborn/cookie-router.mjs';
 import { loadFixtureText, createMockFetchRouter, withMockedGlobalFetch } from './mock-harness.mjs';
@@ -225,7 +225,7 @@ export async function runTwoZoneCookieRouterTests() {
   assert.equal(resolveUrlCookieZone('https://www.pinterest.com/resource/PinResource/get/').zone, COOKIE_ZONES.ZERO_COOKIE);
   assert.equal(resolveUrlCookieZone('https://www.pinterest.com/resource/RelatedModulesResource/get/').zone, COOKIE_ZONES.AUTH_SESSION);
 
-  const formatted = formatAuthSessionCookie('_pinterest_sess=tokenXYZ; csrftoken=csrf123');
+  const formatted = normalizePinterestCookie('_pinterest_sess=tokenXYZ; csrftoken=csrf123', { authFlag: 1 });
   assert.match(String(formatted), /_pinterest_sess="?tokenXYZ"?/);
   assert.match(String(formatted), /_auth=1/);
 

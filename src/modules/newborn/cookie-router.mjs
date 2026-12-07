@@ -22,8 +22,8 @@ import { isBaseSearchBoardsUrl } from '../../core/pinterest/client-transport.mjs
 import { buildTrendsApiHeaders } from '../../core/pinterest/trends-client.mjs';
 import { globalPinterestAimdController } from '../../core/pinterest/aimd-controller.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
+import { normalizePinterestCookie } from '../../utils.mjs';
 import {
-  formatAuthSessionCookie,
   normalizeHeadersToPlainObject,
   stripAllCookiesFromHeaders,
   buildBaseXhrHeaders,
@@ -38,7 +38,6 @@ import {
 } from './cookie-router-ssr.mjs';
 
 export {
-  formatAuthSessionCookie,
   normalizeHeadersToPlainObject,
   stripAllCookiesFromHeaders,
   extractPwsInitialProps,
@@ -123,7 +122,7 @@ export function resolveUrlCookieZone(urlStr, endpointHint = '') {
 export class NewbornCookieRouter {
   constructor(options = {}) {
     const rawCookie = typeof options.rawCookie === 'string' ? options.rawCookie.trim() : '';
-    this.authCookieHeader = formatAuthSessionCookie(rawCookie);
+    this.authCookieHeader = normalizePinterestCookie(rawCookie, { authFlag: 1 });
     this.hasInitialAuthCookie = Boolean(this.authCookieHeader && this.authCookieHeader.includes('_auth=1'));
     this.authDegraded = false;
     this.degradedReason = null;

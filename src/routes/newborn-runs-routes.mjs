@@ -8,7 +8,7 @@
 
 import { dispatchGitHubWorkflow, validateWorkflowChoiceInputs } from '../http/github-workflow.mjs';
 import { toSafePrimitiveString } from '../domain/normalizers.mjs';
-import { buildRelatedPinsStatus, getWorkspaceSettings } from '../modules/workspaces/context.mjs';
+import { buildRelatedPinsStatus, getWorkspaceSettingsBundle } from '../modules/workspaces/context.mjs';
 import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.mjs';
 import { parseSmartHuntInput } from '../modules/newborn/surface-normalizers.mjs';
 import { sanitizeNewbornRunRow, listNewbornRuns, deleteNewbornRun, deleteNewbornRunsBulk, clearFailedAndEmptyNewbornRuns } from '../modules/newborn/queries.mjs';
@@ -43,7 +43,10 @@ async function dispatchHuntExecution({
   fleetOpts, directOpts, fleetErrorMsg, extraFields = {}
 }) {
   assertOptionalSettingsPlainObject(body);
-  const wsSettings = sql ? await getWorkspaceSettings(sql, workspaceId) : null;
+  const bundle = sql
+    ? await getWorkspaceSettingsBundle(sql, workspaceId, { includeNewborn: true, includeCookieEnc: true, env })
+    : null;
+  const wsSettings = bundle?.wsSettings || null;
   const relatedPinsStatus = buildRelatedPinsStatus(wsSettings?.pin_graph_rules);
 
   const isSnowball = runType === 'snowball';
@@ -52,7 +55,10 @@ async function dispatchHuntExecution({
     workspaceId,
     env,
     settingsOverrides: baseOverrides,
-    isSnowball
+    isSnowball,
+    wsSettings,
+    resolvedCookie: bundle?.resolvedCookie || null,
+    preloadedRow: bundle ? bundle.newbornSettings : undefined
   });
   if (!preflight.ok) {
     return jsonResponse({
@@ -62,8 +68,16 @@ async function dispatchHuntExecution({
       guest_dead_surfaces: preflight.guest_dead_surfaces || []
     }, preflight.status || 400, -1);
   }
-  const effectiveFleetOpts = fleetOpts ? { ...fleetOpts, settingsOverrides: preflight.sanitized_overrides } : fleetOpts;
-  const effectiveDirectOpts = directOpts ? { ...directOpts, settingsOverrides: preflight.sanitized_overrides } : directOpts;
+  const effectiveFleetOpts = fleetOpts ? { ...fleetOpts, settingsOverrides: preflight.sanitized_overrides, wsSettings } : fleetOpts;
+  const effectiveDirectOpts = directOpts
+    ? {
+        ...directOpts,
+        settingsOverrides: preflight.sanitized_overrides,
+        wsSettings,
+        resolvedCookie: bundle?.resolvedCookie || null,
+        preloadedRow: bundle ? bundle.newbornSettings : undefined
+      }
+    : directOpts;
   const preflightMeta = preflight.warnings.length > 0
     ? { preflight_warnings: preflight.warnings, stripped_surfaces: preflight.stripped_surfaces }
     : {};
@@ -249,8 +263,8 @@ export async function newbornRunsRoutesPlugin(app) {
         keywordsCount: dedupedQueries.length,
         estimatedPins: (wsSettings) => computeEstimatedPinBudget(effectiveBody, Math.max(1, dedupedQueries.length), wsSettings),
         defaultShards: Math.max(1, dedupedQueries.length || parsedBoards.length || 1),
-        fleetOpts: { seedQueries: dedupedQueries, seedBoards: parsedBoards, seedPinIds: parsedPinIds, selectedKeywords: dedupedQueries, settingsOverrides: effectiveOverrides },
-        directOpts: { seedQueries: dedupedQueries, seedPinIds: parsedPinIds, seedBoards: parsedBoards, settingsOverrides: effectiveOverrides },
+        fleetOpts: { seedQueries: dedupedQueries, seedBoards: parsedBoards, seedPinIds: parsedPinIds, selectedKeywords: dedupedQueries, settingsOverrides: effectiveOverrides, verifiedFolder: folderRow },
+        directOpts: { seedQueries: dedupedQueries, seedPinIds: parsedPinIds, seedBoards: parsedBoards, settingsOverrides: effectiveOverrides, verifiedFolder: folderRow },
         fleetErrorMsg: 'Failed to dispatch Fleet Discovery Hunt.'
       });
     } catch (err) {
@@ -286,6 +300,7 @@ export async function newbornRunsRoutesPlugin(app) {
         const seedDeepRes = await launchManualRelatedSeedDeep(sql, {
           workspaceId,
           folderId: folderRow ? folderRow.id : null,
+          verifiedFolder: folderRow,
           pinIds: seedPinIds,
           maxPages: derivedPages,
           forceRecrawl: Boolean(body?.force_recrawl ?? body?.forceRecrawl ?? body?.force),
@@ -311,8 +326,8 @@ export async function newbornRunsRoutesPlugin(app) {
         keywordsCount: seedPinIds.length,
         estimatedPins: Math.max(1, seedPinIds.length || 1) * targetPerSeed,
         defaultShards: Math.max(1, seedPinIds.length || 1),
-        fleetOpts: { seedPinIds, settingsOverrides: mergedOverrides },
-        directOpts: { seedPinIds, settingsOverrides: mergedOverrides },
+        fleetOpts: { seedPinIds, settingsOverrides: mergedOverrides, verifiedFolder: folderRow },
+        directOpts: { seedPinIds, settingsOverrides: mergedOverrides, verifiedFolder: folderRow },
         fleetErrorMsg: 'Failed to dispatch Fleet Related Pins Snowball.'
       });
     } catch (err) {
@@ -339,13 +354,14 @@ export async function newbornRunsRoutesPlugin(app) {
         keywordsCount: seedQueries.length,
         estimatedPins: (wsSettings) => computeEstimatedPinBudget(effectiveBody, Math.max(1, seedQueries.length), wsSettings),
         defaultShards: Math.max(1, seedQueries.length || 1),
-        fleetOpts: { seedQueries, settingsOverrides: mergedOverrides },
+        fleetOpts: { seedQueries, settingsOverrides: mergedOverrides, verifiedFolder: folderRow },
         directOpts: {
           force: Boolean(body?.force),
           forceDiscovery: Boolean(body?.force_discovery),
           forceWatchlist: Boolean(body?.force_watchlist),
           seedQueries,
-          settingsOverrides: mergedOverrides
+          settingsOverrides: mergedOverrides,
+          verifiedFolder: folderRow
         },
         fleetErrorMsg: 'Failed to dispatch Fleet Autonomous Newborn Cycle.'
       });

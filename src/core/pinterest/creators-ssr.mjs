@@ -70,9 +70,7 @@ export async function fetchUserProfileUnauth(username, options = {}) {
             for (const b of Object.values(state.boards)) {
               if (b && b.id && !String(b.id).startsWith('-')) {
                 const coverImg = sanitizeHttpUrl(
-                  decodeHtmlEntities(
-                    b.image_cover_hd_url || b.image_cover_url || b.images?.['736x']?.url || b.images?.['236x']?.url || b.image_thumbnail_url || ''
-                  )
+                  b.image_cover_hd_url || b.image_cover_url || b.images?.['736x']?.url || b.images?.['236x']?.url || b.image_thumbnail_url || ''
                 ) || null;
                 const boardVase = normalizeBoardVase(b.board_vase || [], { decodeText });
                 const desc = decodeText ? decodeHtmlEntities(b.description || '') : String(b.description || '');
@@ -82,7 +80,7 @@ export async function fetchUserProfileUnauth(username, options = {}) {
                 initialBoards.push({
                   board_id: String(b.id),
                   name: decodeText ? decodeHtmlEntities(b.name || 'Untitled Board') : String(b.name || 'Untitled Board'),
-                  url: sanitizeHttpUrl(decodeHtmlEntities(b.url || ''), { pinterestBase: true }),
+                  url: sanitizeHttpUrl(b.url || '', { pinterestBase: true }),
                   pin_count: parseCleanMetric(b.pin_count || 0, 0, { preserveCeiling: true, cap: 0 }),
                   follower_count: parseCleanMetric(b.follower_count || 0, 0, { preserveCeiling: true, cap: 0 }),
                   board_created_at: boardCreatedAt,
@@ -120,9 +118,9 @@ export async function fetchUserProfileUnauth(username, options = {}) {
       ok: true,
       username: cleanUser,
       display_name: decodeHtmlEntities(userData.full_name || cleanUser),
-      avatar_url: sanitizeHttpUrl(decodeHtmlEntities(userData.image_xlarge_url || userData.image_large_url || userData.image_medium_url || '')) || null,
+      avatar_url: sanitizeHttpUrl(userData.image_xlarge_url || userData.image_large_url || userData.image_medium_url || '') || null,
       bio: decodeHtmlEntities(userData.about || ''),
-      website_url: sanitizeDestinationUrl(decodeHtmlEntities(userData.website_url || userData.domain_url || '')) || null,
+      website_url: sanitizeDestinationUrl(userData.website_url || userData.domain_url || '') || null,
       monthly_views: monthlyViews,
       profile_views: monthlyViews,
       total_audience: monthlyReach,
@@ -223,9 +221,7 @@ export async function fetchBoardDetailUnauth(username, boardSlugOrName, options 
     }
 
     const coverImg = sanitizeHttpUrl(
-      decodeHtmlEntities(
-        targetBoard.image_cover_hd_url || targetBoard.image_cover_url || targetBoard.images?.['736x']?.url || targetBoard.images?.['236x']?.url || targetBoard.image_thumbnail_url || ''
-      )
+      targetBoard.image_cover_hd_url || targetBoard.image_cover_url || targetBoard.images?.['736x']?.url || targetBoard.images?.['236x']?.url || targetBoard.image_thumbnail_url || ''
     ) || null;
     const boardVase = normalizeBoardVase(targetBoard.board_vase || [], { decodeText });
     const desc = decodeText ? decodeHtmlEntities(targetBoard.description || '') : String(targetBoard.description || '');
@@ -237,7 +233,7 @@ export async function fetchBoardDetailUnauth(username, boardSlugOrName, options 
       board_id: String(targetBoard.id || ''),
       name: decodeText ? decodeHtmlEntities(targetBoard.name || 'Untitled Board') : String(targetBoard.name || 'Untitled Board'),
       slug: cleanSlug,
-      url: sanitizeHttpUrl(decodeHtmlEntities(targetBoard.url || ''), { pinterestBase: true }) || `https://www.pinterest.com/${encodeURIComponent(cleanUser)}/${encodeURIComponent(cleanSlug)}/`,
+      url: sanitizeHttpUrl(targetBoard.url || '', { pinterestBase: true }) || `https://www.pinterest.com/${encodeURIComponent(cleanUser)}/${encodeURIComponent(cleanSlug)}/`,
       pin_count: parseCleanMetric(targetBoard.pin_count || 0, 0, { preserveCeiling: true, cap: 0 }),
       follower_count: parseCleanMetric(targetBoard.follower_count || 0, 0, { preserveCeiling: true, cap: 0 }),
       board_created_at: boardCreatedAt,

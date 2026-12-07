@@ -8,9 +8,9 @@
  */
 
 import { normalizeCanonicalCreationMethod, toSafePrimitiveString } from '../../domain/normalizers.mjs';
+import { isWireDecoded, sanitizeDestinationUrl } from '../../domain/wire-sanitizer.mjs';
 import {
   repoSafeIsoDate,
-  decodeSafeDestinationUrl,
   sanitizeWireUrlOrRelativePath,
   decodeOptionalText,
   sanitizeDossierSnapMeta,
@@ -50,9 +50,10 @@ export function extractCreativeAndSeoFields({
   creativeTitle,
   creativeDescription
 }) {
+  const resolveMeta = (m) => (m && typeof m === 'object' && !Array.isArray(m) && isWireDecoded(m) ? m : sanitizeDossierSnapMeta(m));
   const allMetas = [
-    ...(masterRecord?.metadata ? [sanitizeDossierSnapMeta(masterRecord.metadata)] : []),
-    ...(hubSerpRows || []).map((s) => sanitizeDossierSnapMeta(s.metadata)).filter(Boolean)
+    ...(masterRecord?.metadata ? [resolveMeta(masterRecord.metadata)] : []),
+    ...(hubSerpRows || []).map((s) => (s?.metadata ? resolveMeta(s.metadata) : null)).filter(Boolean)
   ];
 
   let canonicalPinId = safeCanonicalPinId(masterRecord?.canonical_pin_id);
@@ -74,10 +75,20 @@ export function extractCreativeAndSeoFields({
   if (!seoCanonicalUrl && canonicalPinId) seoCanonicalUrl = `https://www.pinterest.com/pin/${canonicalPinId}/`;
   const isCanonicalRoot = !canonicalPinId || String(canonicalPinId) === String(cleanPinId);
 
-  const safeMasterDestUrl = decodeSafeDestinationUrl(masterRecord?.destination_url || '');
-  const safeRawTracked = decodeSafeDestinationUrl(snapMeta.tracked_link || '');
-  const safeRawUtm = decodeSafeDestinationUrl(snapMeta.utm_link || '');
-  const safeCreativeDestUrl = safeMasterDestUrl || safeRawTracked || safeRawUtm || decodeSafeDestinationUrl(hubSerpRows[0]?.destination_url || '');
+  const snapDecoded = isWireDecoded(snapMeta);
+  const safeMasterDestUrl = isWireDecoded(masterRecord)
+    ? toSafePrimitiveString(masterRecord?.destination_url)
+    : sanitizeDestinationUrl(masterRecord?.destination_url || '');
+  const safeRawTracked = snapDecoded
+    ? toSafePrimitiveString(snapMeta.tracked_link)
+    : sanitizeDestinationUrl(snapMeta.tracked_link || '');
+  const safeRawUtm = snapDecoded
+    ? toSafePrimitiveString(snapMeta.utm_link)
+    : sanitizeDestinationUrl(snapMeta.utm_link || '');
+  const safeHubDestUrl = isWireDecoded(hubSerpRows?.[0])
+    ? toSafePrimitiveString(hubSerpRows[0]?.destination_url)
+    : sanitizeDestinationUrl(hubSerpRows?.[0]?.destination_url || '');
+  const safeCreativeDestUrl = safeMasterDestUrl || safeRawTracked || safeRawUtm || safeHubDestUrl;
   const candidateTracked = safeRawTracked || safeRawUtm || '';
   const dedupTrackedLink = (candidateTracked && candidateTracked !== safeCreativeDestUrl) ? candidateTracked : null;
 
@@ -97,7 +108,7 @@ export function extractCreativeAndSeoFields({
   const seo = {
     is_indexed_google: !noindexReason,
     noindex_reason: noindexReason,
-    canonical_url: sanitizeWireUrlOrRelativePath(seoCanonicalUrl || snapMeta.seo_canonical_url, { pinterestBase: true }) || null,
+    canonical_url: seoCanonicalUrl || sanitizeWireUrlOrRelativePath(snapMeta.seo_canonical_url, { pinterestBase: true }) || null,
     seo_title: (rawSeoTitle && rawSeoTitle !== cleanTitle) ? rawSeoTitle : null,
     seo_description: (rawSeoDesc && rawSeoDesc !== cleanDesc) ? rawSeoDesc : null,
     category_breadcrumbs: normalizeCategoryBreadcrumbs(snapMeta.category_breadcrumbs),
@@ -132,11 +143,13 @@ export function buildDetailedAnnotations({ finalVisualAnnotations, masterTags, n
       .filter(Boolean)
   );
   const linkedAnnotationLookup = new Map();
-  const allLinkedAnnotations = mergeLinkedAnnotations(
-    snapMeta.annotations_with_links,
-    newbornContextRow?.visual_annotations,
-    pin?.visual_annotations
-  );
+  const allLinkedAnnotations = (isWireDecoded(snapMeta) && Array.isArray(snapMeta.annotations_with_links))
+    ? snapMeta.annotations_with_links
+    : mergeLinkedAnnotations(
+        snapMeta.annotations_with_links,
+        newbornContextRow?.visual_annotations,
+        pin?.visual_annotations
+      );
   for (const item of allLinkedAnnotations) {
     if (item && typeof item === 'object' && typeof item.name === 'string' && item.name.trim()) {
       linkedAnnotationLookup.set(item.name.trim().toLowerCase(), {

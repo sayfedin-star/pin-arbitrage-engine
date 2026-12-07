@@ -6,14 +6,13 @@
 
 import { serpWorkspaceVelocityLateralSql } from '../../lib/sql-guards.mjs';
 import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
-import { decodeWireTextOnce, isWireDecoded, markWireDecoded } from '../../domain/wire-sanitizer.mjs';
+import { decodeWireTextOnce, isWireDecoded, markWireDecoded, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { derivePinTitle } from './folders-crossover-helpers.mjs';
 import { calculateKeywordIntelligenceSummary } from './analytics.mjs';
 import {
   assertKeywordInWorkspace,
   getKeywordDisplacedPins,
   slimSerpPinMetadata,
-  sanitizeKeywordWireUrl,
   sanitizeVisualAnnotationsWire
 } from './displaced-and-tombstones.mjs';
 import { sanitizeKeywordSummaryRow, listKeywords } from './serp-dossier-list.mjs';
@@ -26,8 +25,8 @@ export { fetchVisualSearchLens } from './serp-visual-lens.mjs';
 function sanitizeSerpReadRow(p, { slimMetadata = false } = {}) {
   if (!p || typeof p !== 'object') return p;
   if (!isWireDecoded(p)) {
-    p.destination_url = sanitizeKeywordWireUrl(toSafePrimitiveString(p.destination_url));
-    p.image_url = sanitizeKeywordWireUrl(toSafePrimitiveString(p.image_url));
+    p.destination_url = sanitizeHttpUrl(toSafePrimitiveString(p.destination_url));
+    p.image_url = sanitizeHttpUrl(toSafePrimitiveString(p.image_url));
     if (p.title != null) p.title = decodeHtmlEntities(p.title);
     if (p.board_name != null) p.board_name = decodeHtmlEntities(p.board_name);
     if (p.description != null) p.description = decodeHtmlEntities(p.description);
@@ -59,7 +58,7 @@ function sanitizeSerpReadRow(p, { slimMetadata = false } = {}) {
       const pinner = { ...p.metadata.pinner };
       if (pinner.full_name) pinner.full_name = decodeWireTextOnce(pinner.full_name, pinnerDecoded);
       if (pinner.image_small_url) {
-        const safeAvatar = sanitizeKeywordWireUrl(toSafePrimitiveString(pinner.image_small_url));
+        const safeAvatar = sanitizeHttpUrl(toSafePrimitiveString(pinner.image_small_url));
         if (safeAvatar) pinner.image_small_url = safeAvatar;
         else delete pinner.image_small_url;
       }
@@ -150,8 +149,8 @@ async function getKeywordUnresolvedGuestPins(sql, { wid, kid }) {
     ...r,
     title: r.title != null ? decodeHtmlEntities(String(r.title)) : null,
     board_name: r.board_name != null ? decodeHtmlEntities(String(r.board_name)) : null,
-    destination_url: sanitizeKeywordWireUrl(toSafePrimitiveString(r.destination_url)),
-    image_url: sanitizeKeywordWireUrl(toSafePrimitiveString(r.image_url)),
+    destination_url: sanitizeHttpUrl(toSafePrimitiveString(r.destination_url)),
+    image_url: sanitizeHttpUrl(toSafePrimitiveString(r.image_url)),
     guest_rank_position: r.guest_rank_position != null ? Number(r.guest_rank_position) : null,
     guest_seen_count: Number(r.guest_seen_count || 1),
     serp_presence: 'guest_unresolved'

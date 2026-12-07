@@ -7,7 +7,7 @@
  * creator `@handles`, pin titles, or publisher domains).
  */
 
-import { formatOpaqueIdList } from './ci-redaction.mjs';
+import { formatOpaqueIdList } from '../../src/lib/ci-redaction.mjs';
 
 function formatNumber(num) {
   const val = Number(num);

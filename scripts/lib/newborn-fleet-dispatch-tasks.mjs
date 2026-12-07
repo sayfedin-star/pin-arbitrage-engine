@@ -8,7 +8,7 @@
 import { parseStrictPositiveInt as parsePositiveInt } from '../../src/lib/validators.mjs';
 import { activeNewbornCampaignFilterSql } from '../../src/lib/sql-guards.mjs';
 import { DEFAULT_FLEET_WORKER_TOTAL, parseOptionalWorkspaceId } from './fleet-runner.mjs';
-import { formatOpaqueShardLabel } from './ci-redaction.mjs';
+import { formatOpaqueShardLabel } from '../../src/lib/ci-redaction.mjs';
 
 export async function resolveActiveWorkspaceIds(sql, requestedWorkspaceId = null) {
   if (requestedWorkspaceId !== null && requestedWorkspaceId !== undefined) {

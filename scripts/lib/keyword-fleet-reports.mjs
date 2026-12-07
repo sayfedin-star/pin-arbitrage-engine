@@ -7,7 +7,7 @@
  * keywords, campaign names, niche visual tags, or publisher domains).
  */
 
-import { formatOpaqueIdList } from './ci-redaction.mjs';
+import { formatOpaqueIdList } from '../../src/lib/ci-redaction.mjs';
 
 export function buildDispatchStepSummary({ mode, matrixTasks, summaryDetails, globalFallbackSerpPins }) {
   let md = '## 🚀 Stage 0: Dynamic Fleet Orchestrator & Dispatcher\n\n';

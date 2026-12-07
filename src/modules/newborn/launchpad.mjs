@@ -12,7 +12,7 @@ import {
   persistTypeaheadExpansions,
   persistInterestExpansions
 } from '../keywords/expansion-engine.mjs';
-import { buildRelatedPinsStatus, getWorkspaceSettings } from '../workspaces/context.mjs';
+import { buildRelatedPinsStatus, getWorkspaceSettingsBundle } from '../workspaces/context.mjs';
 import {
   OFFICIAL_L1_INTERESTS,
   SUPPORTED_TREND_TYPES,
@@ -79,7 +79,8 @@ export async function getNewbornLaunchpadFeed(sql, {
   workspaceId = 1
 } = {}) {
   const wid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
-  const settings = await getNewbornSettings(sql, { workspaceId: wid });
+  const bundle = await getWorkspaceSettingsBundle(sql, wid, { includeNewborn: true });
+  const settings = await getNewbornSettings(sql, { workspaceId: wid, preloadedRow: bundle.newbornSettings });
   const resolvedCountry = /^[A-Z]{2}$/.test(String(country || '').toUpperCase())
     ? String(country).toUpperCase()
     : (settings.discovery?.country || 'US');
@@ -108,7 +109,7 @@ export async function getNewbornLaunchpadFeed(sql, {
   let wsSettings = null;
 
   if (sql && typeof sql === 'function') {
-    const [trendsEntry, zqEntry, seedRows, loadedWs] = await Promise.all([
+    const [trendsEntry, zqEntry, seedRows] = await Promise.all([
       getTrendsCacheEntry(sql, { cacheKind: LAUNCHPAD_TRENDS_CACHE_KIND, country: resolvedCountry, filterKey }),
       getTrendsCacheEntry(sql, { cacheKind: LAUNCHPAD_ZERO_QUERY_CACHE_KIND, country: resolvedCountry, filterKey: zqFilterKey }),
       sql`
@@ -121,13 +122,12 @@ export async function getNewbornLaunchpadFeed(sql, {
         GROUP BY seed_query
         ORDER BY max_score DESC NULLS LAST, pin_count DESC
         LIMIT 16;
-      `,
-      getWorkspaceSettings(sql, wid)
+      `
     ]);
 
     if (trendsEntry.hit && trendsEntry.payload) bucket = trendsEntry.payload;
     if (zqEntry.hit && zqEntry.payload) zeroQueryPayload = zqEntry.payload;
-    wsSettings = loadedWs;
+    wsSettings = bundle.wsSettings;
     recentSeeds = (seedRows || []).map((r) => ({
       term: r.seed_query,
       pin_count: Number(r.pin_count || 0),
@@ -192,10 +192,13 @@ export async function refreshNewbornLaunchpadFeed(sql, options = {}) {
 
   const wid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
   const fid = Number.isInteger(Number(folderId)) && Number(folderId) > 0 ? Number(folderId) : null;
-  const [settings, wsSettings] = await Promise.all([
-    getNewbornSettings(sql, { workspaceId: wid }),
-    sql && typeof sql === 'function' ? getWorkspaceSettings(sql, wid) : Promise.resolve(null)
-  ]);
+  const bundle = await getWorkspaceSettingsBundle(sql, wid, {
+    includeNewborn: true,
+    includeCookieEnc: true,
+    env: env || routerOptions.env || {}
+  });
+  const settings = await getNewbornSettings(sql, { workspaceId: wid, preloadedRow: bundle.newbornSettings });
+  const wsSettings = sql && typeof sql === 'function' ? bundle.wsSettings : null;
 
   const resolvedCountry = /^[A-Z]{2}$/.test(String(country || '').toUpperCase())
     ? String(country).toUpperCase()
@@ -206,7 +209,10 @@ export async function refreshNewbornLaunchpadFeed(sql, options = {}) {
   const resolvedInterest = String(l1Interest || settings.discovery?.default_l1_interest || 'all').toLowerCase();
   const resolvedLimit = Math.max(5, Math.min(100, Number(limit) || 50));
 
-  const resolvedCookie = await resolveNewbornRawCookie(sql, env || routerOptions.env || {}, { workspaceId: wid });
+  const resolvedCookie = await resolveNewbornRawCookie(sql, env || routerOptions.env || {}, {
+    workspaceId: wid,
+    resolvedCookie: bundle.resolvedCookie
+  });
   const router = new NewbornCookieRouter({
     rawCookie: resolvedCookie.rawCookie,
     ...routerOptions

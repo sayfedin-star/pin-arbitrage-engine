@@ -9,12 +9,13 @@ import { Semaphore, sanitizeForJsonb } from '../../utils.mjs';
 import { jsonbParam, runInTx } from '../../db/client.mjs';
 import { invalidateWorkspaceEdgeCache, isValidPinId } from '../../http/security-and-response.mjs';
 import { decodeHtmlEntities, normalizePinterestUsername } from '../../domain/normalizers.mjs';
+import { sanitizeWireAnnotations } from '../../domain/wire-sanitizer.mjs';
 import { ingestPinsBatch } from '../pins/repository.mjs';
 import { normalizeCandidateForMasterIngest } from '../keywords/campaign-enrollment.mjs';
 import { getNewbornSettings } from './settings.mjs';
 import { NewbornCookieRouter } from './cookie-router.mjs';
 import { mergeCandidatePinRecords, formatPinterestBoardUrl } from './surface-normalizers.mjs';
-import { sanitizeNewbornOptionalUrl, sanitizeNewbornAnnotations } from './surface-normalizers-helpers.mjs';
+import { sanitizeNewbornOptionalUrl } from './surface-normalizers-helpers.mjs';
 import { hydratePinZeroCookie, hydrateUserZeroCookie } from './surface-hydrators.mjs';
 import { classifyPinProvenance, scoreNewbornCandidate } from './intelligence.mjs';
 
@@ -145,7 +146,7 @@ export async function fetchNewbornCandidateAccounts(sql, pinIds, { routerOptions
   for (const row of workingRows) {
     const uname = row._resolved_username;
     const u = uname ? userMap.get(uname) : null;
-    const hydratedAnnotations = Array.isArray(row.visual_annotations) ? sanitizeNewbornAnnotations(row.visual_annotations) : [];
+    const hydratedAnnotations = Array.isArray(row.visual_annotations) ? sanitizeWireAnnotations(row.visual_annotations) : [];
     const hydratedShareCount = row.share_count != null ? Math.round(Number(row.share_count)) : null;
 
     if (!u) {

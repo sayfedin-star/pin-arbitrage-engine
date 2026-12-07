@@ -9,7 +9,7 @@
  *       emit 0 third-party CDN tags & 0 `tailwind.config`, and `verifyVendorTailwindCoverage()` passes
  *   (c) CSP header allows `'self'`, `'unsafe-inline'`, `'unsafe-eval'`, Google Fonts, and `pinimg.com` images
  *       while omitting `cdn.tailwindcss.com`, `cdn.jsdelivr.net`, and `unpkg.com`
- *   (d) `scripts/lib/ci-redaction.mjs` + fleet step summaries strip plaintext keywords/handles/folders/domains
+ *   (d) `src/lib/ci-redaction.mjs` + fleet step summaries strip plaintext keywords/handles/folders/domains
  *   (e) `verifyAcyclicModuleDag()` universal `< 500 LOC` + `0-CRLF` + `0-BOM` gate across all scopes & boundaries
  *   (f) Stage 2 remediation regressions (CSS selector boundary, CI matrix & src log privacy, ci.yml contract,
  *       creator barrier retry, strict workspace ID validation, NULL velocity & signed delta preservation)
@@ -48,7 +48,7 @@ import {
   redactFolder,
   redactDomain,
   redactText
-} from '../scripts/lib/ci-redaction.mjs';
+} from '../src/lib/ci-redaction.mjs';
 import { TEST_API_KEY, makeTestApp, withTempSyntheticRepo } from './helpers/mock-harness.mjs';
 import {
   runTailwindSelectorBoundaryTests,

@@ -21,7 +21,7 @@ import {
   runPhase1ASerpHarvestForKeyword
 } from './keyword-velocity-db.mjs';
 import { flushToUnifiedPostgres } from './keyword-velocity-flush.mjs';
-import { redactFolder, redactText } from './ci-redaction.mjs';
+import { redactFolder, redactText } from '../../src/lib/ci-redaction.mjs';
 
 export { runSingleKeywordPartitionMode } from './keyword-velocity-mode-b.mjs';
 

@@ -18,7 +18,6 @@ import {
   markWireDecoded,
   sanitizeHttpUrl,
   formatPinterestBoardUrl as formatCanonicalPinterestBoardUrl,
-  sanitizeWireAnnotations,
   sanitizeWireMetadata
 } from '../../domain/wire-sanitizer.mjs';
 
@@ -63,27 +62,10 @@ export function formatPinterestBoardUrl(rawUrl = '', ownerUsername = '', boardSl
   return null;
 }
 
-export function sanitizeNewbornAnnotations(annotations) {
-  return sanitizeWireAnnotations(annotations);
-}
-
 export function sanitizeNewbornWireMetadata(raw) {
   if (raw === null || raw === undefined) return raw;
   const cleaned = sanitizeWireMetadata(raw, { fallback: {} });
   if (!cleaned || typeof cleaned !== 'object' || Array.isArray(cleaned)) return {};
-  if (cleaned.annotations_with_links && typeof cleaned.annotations_with_links === 'object' && !Array.isArray(cleaned.annotations_with_links)) {
-    const cleanMap = {};
-    for (const [ak, av] of Object.entries(cleaned.annotations_with_links)) {
-      if (ak === '__proto__' || ak === 'constructor' || ak === 'prototype') continue;
-      if (typeof av === 'string') {
-        const safe = sanitizeHttpUrl(av, { allowRelative: true });
-        if (safe) cleanMap[ak] = safe;
-      } else if (av && typeof av === 'object') {
-        cleanMap[ak] = sanitizeWireMetadata(av, { parseJson: false }, 1);
-      }
-    }
-    cleaned.annotations_with_links = cleanMap;
-  }
   return cleaned;
 }
 

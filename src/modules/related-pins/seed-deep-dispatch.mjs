@@ -18,7 +18,7 @@ import { dispatchGitHubWorkflow, resolveGitHubAuth } from '../../http/github-wor
 import { createHttpError, isValidPinId, redactSecrets } from '../../http/security-and-response.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
-  assertFolderInWorkspace,
+  resolveVerifiedFolder,
   parsePositiveWorkspaceId
 } from '../workspaces/context.mjs';
 import { assertPinVisibleWithAnchor } from '../workspaces/ownership-sql.mjs';
@@ -35,7 +35,8 @@ export async function launchManualRelatedSeedDeep(sql, {
   maxPages = 20,
   forceRecrawl = false,
   sourceType = 'manual',
-  env = null
+  env = null,
+  verifiedFolder = null
 } = {}) {
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   const cleanPinIds = Array.from(new Set(
@@ -56,7 +57,7 @@ export async function launchManualRelatedSeedDeep(sql, {
     if (!Number.isInteger(fid) || fid <= 0) {
       throw createHttpError(400, 'Valid positive integer folder_id is required.', { code: 'BAD_REQUEST' });
     }
-    await assertFolderInWorkspace(sql, fid, wid);
+    await resolveVerifiedFolder(sql, fid, wid, verifiedFolder);
   }
 
   for (const pid of cleanPinIds) {

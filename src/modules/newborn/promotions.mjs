@@ -23,7 +23,7 @@ import { invalidateFolderCache, invalidateGlobalPulseCache } from '../../lib/cac
 import { bulkCreateClusterSeedsService } from '../related-pins/seed-writer.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
-  assertFolderInWorkspace,
+  resolveVerifiedFolder,
   parsePositiveWorkspaceId
 } from '../workspaces/context.mjs';
 
@@ -84,7 +84,8 @@ export async function promoteNewbornCandidates(sql, options = {}) {
     destinations = {},
     source = 'manual',
     notes = '',
-    workspaceId = null
+    workspaceId = null,
+    verifiedFolder = null
   } = options;
 
   const cleanPinIds = Array.from(new Set(
@@ -117,7 +118,7 @@ export async function promoteNewbornCandidates(sql, options = {}) {
 
   let resolvedWorkspaceId = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   if (numericFolderId !== null) {
-    const folderMeta = await assertFolderInWorkspace(sql, numericFolderId, resolvedWorkspaceId);
+    const folderMeta = await resolveVerifiedFolder(sql, numericFolderId, resolvedWorkspaceId, verifiedFolder);
     if (folderMeta?.workspace_id) resolvedWorkspaceId = Number(folderMeta.workspace_id);
   }
 

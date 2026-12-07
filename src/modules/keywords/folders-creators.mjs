@@ -12,7 +12,7 @@ import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { runInTx } from '../../db/client.mjs';
 import { invalidateFolderCache } from '../../lib/cache-registry.mjs';
 import {
-  DEFAULT_WORKSPACE_ID, assertFolderInWorkspace, parsePositiveWorkspaceId
+  DEFAULT_WORKSPACE_ID, resolveVerifiedFolder, parsePositiveWorkspaceId
 } from '../workspaces/context.mjs';
 import { parseStrictPositiveInt, reapOrphanedCreatorsAfterUnlink } from '../workspaces/entity-lifecycle.mjs';
 import { isAliveFolderCreatorRow } from './folders-crud-helpers.mjs';
@@ -22,12 +22,12 @@ export {
   autoDiscoverFolderCreatorsForKeyword
 } from './folders-creators-discovery.mjs';
 
-export async function linkCreatorToFolder(sql, folderId, competitorId, { workspaceId = null } = {}) {
+export async function linkCreatorToFolder(sql, folderId, competitorId, { workspaceId = null, verifiedFolder = null } = {}) {
   const fid = parseStrictPositiveInt(folderId);
   const cid = parseStrictPositiveInt(competitorId);
   if (!fid || !cid) throw createHttpError(400, 'Invalid folderId or competitorId');
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
-  await assertFolderInWorkspace(sql, fid, wid);
+  await resolveVerifiedFolder(sql, fid, wid, verifiedFolder);
 
   const [item] = await sql`
     INSERT INTO folder_competitor_items (folder_id, workspace_id, competitor_id, tracking_mode, added_at)
@@ -40,12 +40,12 @@ export async function linkCreatorToFolder(sql, folderId, competitorId, { workspa
   return item || { folder_id: fid, competitor_id: cid, already_linked: true };
 }
 
-export async function unlinkCreatorFromFolder(sql, folderId, competitorId, { workspaceId = null } = {}) {
+export async function unlinkCreatorFromFolder(sql, folderId, competitorId, { workspaceId = null, verifiedFolder = null } = {}) {
   const numericFolder = parseStrictPositiveInt(folderId);
   const numericComp = parseStrictPositiveInt(competitorId);
   if (!numericFolder || !numericComp) throw createHttpError(400, 'Invalid folderId or competitorId');
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
-  await assertFolderInWorkspace(sql, numericFolder, wid);
+  await resolveVerifiedFolder(sql, numericFolder, wid, verifiedFolder);
 
   const deletedRow = await runInTx(sql, async (tx) => {
     const deleted = await tx`
@@ -64,11 +64,11 @@ export async function unlinkCreatorFromFolder(sql, folderId, competitorId, { wor
   return deletedRow || { success: true };
 }
 
-export async function listFolderCreators(sql, folderId, { workspaceId = null } = {}) {
+export async function listFolderCreators(sql, folderId, { workspaceId = null, verifiedFolder = null } = {}) {
   const fid = parseStrictPositiveInt(folderId);
   if (!fid) return [];
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
-  await assertFolderInWorkspace(sql, fid, wid);
+  await resolveVerifiedFolder(sql, fid, wid, verifiedFolder);
 
   const rows = await sql`
     SELECT
@@ -91,11 +91,11 @@ export async function listFolderCreators(sql, folderId, { workspaceId = null } =
   }));
 }
 
-export async function toggleFolderCreatorTracking(sql, folderId, competitorIdOrUsername, { linkOnly = false, tracked = undefined, workspaceId = null } = {}) {
+export async function toggleFolderCreatorTracking(sql, folderId, competitorIdOrUsername, { linkOnly = false, tracked = undefined, workspaceId = null, verifiedFolder = null } = {}) {
   const fid = parseStrictPositiveInt(folderId);
   if (!fid) throw createHttpError(400, 'Invalid folder ID');
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
-  await assertFolderInWorkspace(sql, fid, wid);
+  await resolveVerifiedFolder(sql, fid, wid, verifiedFolder);
 
   const isNumericInput = typeof competitorIdOrUsername === 'number' ||
     (typeof competitorIdOrUsername === 'string' && /^-?\d+(?:\.\d+)?$/.test(competitorIdOrUsername.trim()));

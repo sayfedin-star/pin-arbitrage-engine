@@ -13,7 +13,6 @@ import {
   MAX_ANNOTATIONS_CAP,
   extractIdeaIdFromUrl,
   extractSlugFromIdeaUrl,
-  slugifyAnnotationTerm,
   extractStoredPinAnnotations,
   formatFeedUpdateTime,
   buildIdeasLink,
@@ -23,7 +22,6 @@ import {
 export {
   extractIdeaIdFromUrl,
   extractSlugFromIdeaUrl,
-  slugifyAnnotationTerm,
   extractStoredPinAnnotations,
   formatFeedUpdateTime,
   buildIdeasLink

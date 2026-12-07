@@ -9,10 +9,11 @@ import { createHttpError } from '../../http/security-and-response.mjs';
 import { runInTx } from '../../db/client.mjs';
 import { invalidateFolderCache } from '../../lib/cache-registry.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
-import { ignoreAndRemoveSerpPin, sanitizeKeywordWireUrl } from './displaced-and-tombstones.mjs';
+import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
+import { ignoreAndRemoveSerpPin } from './displaced-and-tombstones.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
-  assertFolderInWorkspace,
+  resolveVerifiedFolder,
   parsePositiveWorkspaceId
 } from '../workspaces/context.mjs';
 import {
@@ -20,11 +21,11 @@ import {
   parseOptionalBoolean
 } from './folders-crud-helpers.mjs';
 
-export async function pinDomainToFolder(sql, folderId, domain, notes = '', { workspaceId = null } = {}) {
+export async function pinDomainToFolder(sql, folderId, domain, notes = '', { workspaceId = null, verifiedFolder = null } = {}) {
   const fid = Number(folderId);
   if (!fid) throw createHttpError(400, 'Invalid folder ID');
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
-  await assertFolderInWorkspace(sql, fid, wid);
+  await resolveVerifiedFolder(sql, fid, wid, verifiedFolder);
   if (typeof domain !== 'string') throw createHttpError(400, 'Valid domain is required');
   if (notes !== null && notes !== undefined && typeof notes !== 'string') throw createHttpError(400, 'notes must be a string');
   const cleanDomain = domain
@@ -49,11 +50,11 @@ export async function pinDomainToFolder(sql, folderId, domain, notes = '', { wor
     : item;
 }
 
-export async function unpinDomainFromFolder(sql, folderId, domain, { workspaceId = null } = {}) {
+export async function unpinDomainFromFolder(sql, folderId, domain, { workspaceId = null, verifiedFolder = null } = {}) {
   const fid = Number(folderId);
   if (!fid) throw createHttpError(400, 'Invalid folder ID');
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
-  await assertFolderInWorkspace(sql, fid, wid);
+  await resolveVerifiedFolder(sql, fid, wid, verifiedFolder);
   if (typeof domain !== 'string') throw createHttpError(400, 'Valid domain is required');
   const cleanDomain = domain
     .trim().toLowerCase()
@@ -72,11 +73,11 @@ export async function unpinDomainFromFolder(sql, folderId, domain, { workspaceId
   return deleted || { success: true, unpinned: cleanDomain };
 }
 
-export async function listFolderPinnedDomains(sql, folderId, { workspaceId = null } = {}) {
+export async function listFolderPinnedDomains(sql, folderId, { workspaceId = null, verifiedFolder = null } = {}) {
   const fid = Number(folderId);
   if (!fid) return [];
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
-  await assertFolderInWorkspace(sql, fid, wid);
+  await resolveVerifiedFolder(sql, fid, wid, verifiedFolder);
 
   const rows = await sql`
     SELECT
@@ -105,11 +106,11 @@ export async function getPruningCandidates(sql, folderId, options = {}) {
   const {
     keywordIds = [], scope = 'displaced', minFolderAgeDays = null, minPinAgeDays = null,
     maxSaves = null, maxRepins = null, skipRisingVelocity = true, skip_rising_velocity,
-    workspaceId = null, _folderVerified = false
+    workspaceId = null, _folderVerified = false, verifiedFolder = null
   } = options;
 
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
-  if (!_folderVerified) await assertFolderInWorkspace(sql, fid, wid);
+  if (!_folderVerified) await resolveVerifiedFolder(sql, fid, wid, verifiedFolder);
 
   const rawKidArr = Array.isArray(keywordIds)
     ? keywordIds
@@ -162,7 +163,7 @@ export async function pruneFolderPins(sql, folderId, options = {}, context = {})
   const fid = Number(folderId);
   if (!fid || !Number.isInteger(fid) || fid <= 0) throw createHttpError(400, 'Invalid folder ID');
   const wid = parsePositiveWorkspaceId(context?.workspaceId ?? options?.workspaceId) || DEFAULT_WORKSPACE_ID;
-  await assertFolderInWorkspace(sql, fid, wid);
+  await resolveVerifiedFolder(sql, fid, wid, context?.verifiedFolder ?? options?.verifiedFolder ?? null);
 
   const isDryRun = parseOptionalBoolean(options.dry_run !== undefined ? options.dry_run : (options.dryRun ?? true), true);
   const rawKids = (options.keyword_ids !== undefined ? options.keyword_ids : options.keywordIds) || [];
@@ -199,7 +200,7 @@ export async function pruneFolderPins(sql, folderId, options = {}, context = {})
       sample_pins: candidates.slice(0, 30).map((pin) => ({
         ...pin,
         title: pin?.title != null ? decodeHtmlEntities(String(pin.title)) : pin?.title,
-        image_url: pin?.image_url ? (sanitizeKeywordWireUrl(String(pin.image_url)) || '') : pin?.image_url
+        image_url: pin?.image_url ? (sanitizeHttpUrl(String(pin.image_url)) || '') : pin?.image_url
       })),
       summary: {
         scope: targetScope, keyword_ids: validKids, keywordIds: validKids,

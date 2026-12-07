@@ -15,7 +15,7 @@ import {
 } from '../http/security-and-response.mjs';
 import { invalidateFolderCache, invalidateGlobalPulseCache } from '../lib/cache-registry.mjs';
 import { CANONICAL_FINGERPRINT } from '../core/pinterest/client.mjs';
-import { formatAuthSessionCookie } from '../modules/newborn/cookie-router.mjs';
+import { normalizePinterestCookie } from '../utils.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
   VALID_WATCHLIST_SWEEP_INTERVALS,
@@ -46,7 +46,7 @@ const PINTEREST_COOKIE_PROBE_URL =
   'https://www.pinterest.com/resource/UserHomefeedResource/get/?source_url=%2F&data=%7B%22options%22%3A%7B%22page_size%22%3A1%7D%2C%22context%22%3A%7B%7D%7D';
 
 async function defaultLivePinterestCookieProbe(rawCookie) {
-  const formatted = formatAuthSessionCookie(rawCookie);
+  const formatted = normalizePinterestCookie(rawCookie, { authFlag: 1 });
   if (!formatted || !formatted.includes('_auth=1')) {
     return { valid: false, status: 400, error: 'INVALID_COOKIE_FORMAT' };
   }
@@ -379,7 +379,7 @@ export async function workspacesRoutesPlugin(app) {
     const probeRes = await probeFn(resolved.rawCookie, {
       workspaceId,
       env,
-      formattedCookie: formatAuthSessionCookie(resolved.rawCookie)
+      formattedCookie: normalizePinterestCookie(resolved.rawCookie, { authFlag: 1 })
     });
 
     const isValid = Boolean(probeRes?.valid);

@@ -34,7 +34,7 @@ import {
   runFleetLifecycle,
   resolveWorkerPartition
 } from './lib/fleet-runner.mjs';
-import { redactCreator, redactText } from './lib/ci-redaction.mjs';
+import { redactCreator, redactText } from '../src/lib/ci-redaction.mjs';
 import {
   PHASE2_PIDGETS_DEDUP_MINUTES,
   isWatchlistFullSweepDue,

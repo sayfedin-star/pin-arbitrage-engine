@@ -7,11 +7,7 @@
 
 import { PINTEREST_CEILING_VALUE } from '../../src/core/pinterest/index.mjs';
 import { activeCreatorFolderFilterSql, isCreatorFolderMetadataPaused } from '../../src/lib/sql-guards.mjs';
-import { redactCreator } from './ci-redaction.mjs';
-
-export function isFolderMetadataPaused(metadata) {
-  return isCreatorFolderMetadataPaused(metadata);
-}
+import { redactCreator } from '../../src/lib/ci-redaction.mjs';
 
 export async function healCreatorCeilings(sql, { includeSnapshots = false } = {}) {
   try {
@@ -319,7 +315,7 @@ export async function resolveOrRegisterTargetCreator(sql, cleanTargetAccount, { 
           AND (${workspaceId}::int IS NULL OR kf.workspace_id = ${workspaceId});
       `;
       const hasLinkedFolders = Array.isArray(linkedFolders) && linkedFolders.length > 0;
-      const allLinkedPaused = hasLinkedFolders && linkedFolders.every((row) => isFolderMetadataPaused(row?.metadata));
+      const allLinkedPaused = hasLinkedFolders && linkedFolders.every((row) => isCreatorFolderMetadataPaused(row?.metadata));
       if ((hasLinkedFolders && allLinkedPaused) || (!hasLinkedFolders && hasPausedWatchlistOnly)) {
         return { paused: true, accRow };
       }

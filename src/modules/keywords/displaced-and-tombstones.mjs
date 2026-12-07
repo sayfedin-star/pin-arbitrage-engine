@@ -18,16 +18,8 @@ import {
   sanitizeWireMetadata
 } from '../../domain/wire-sanitizer.mjs';
 
-export function sanitizeKeywordWireUrl(raw, { allowRelative = false } = {}) {
-  return sanitizeHttpUrl(raw, { allowRelative });
-}
-
 export function sanitizeVisualAnnotationsWire(raw) {
   return Array.isArray(raw) ? sanitizeWireAnnotations(raw) : raw;
-}
-
-export function sanitizeKeywordMetadataUrls(raw, depth = 0) {
-  return sanitizeWireMetadata(raw, {}, depth);
 }
 
 /**
@@ -72,7 +64,7 @@ export function slimSerpPinMetadata(rawMeta) {
     if (p.full_name) slimPinner.full_name = decodeWireTextOnce(p.full_name, pinnerDecoded);
     if (p.follower_count !== undefined && p.follower_count !== null) slimPinner.follower_count = p.follower_count;
     if (p.image_small_url) {
-      const safeAvatar = sanitizeKeywordWireUrl(toSafePrimitiveString(p.image_small_url));
+      const safeAvatar = sanitizeHttpUrl(toSafePrimitiveString(p.image_small_url));
       if (safeAvatar) slimPinner.image_small_url = safeAvatar;
     }
     if (Object.keys(slimPinner).length > 0) slim.pinner = markWireDecoded(slimPinner);
@@ -133,6 +125,55 @@ export async function assertKeywordInWorkspace(sql, keywordId, workspaceId) {
     owned: true,
     otherWorkspaceCount: Number(row?.other_workspace_count || 0)
   };
+}
+
+/**
+ * Batched fail-closed keyword ownership guard (`O(1)` DB query for `N` IDs).
+ * Preserves exact input-order 400/404 Error parity with `assertKeywordInWorkspace`.
+ */
+export async function assertKeywordsInWorkspace(sql, keywordIds = [], workspaceId = 1) {
+  const wid = (Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0) ? Number(workspaceId) : 1;
+  if (!Array.isArray(keywordIds) || keywordIds.length === 0) return [];
+  const normalizedIds = [];
+  for (const rawId of keywordIds) {
+    const kid = Number(rawId);
+    if (!Number.isInteger(kid) || kid <= 0) {
+      const err = new Error('Valid numeric keyword ID is required.');
+      err.status = 400;
+      throw err;
+    }
+    normalizedIds.push(kid);
+  }
+  if (normalizedIds.length === 1) {
+    return [await assertKeywordInWorkspace(sql, normalizedIds[0], wid)];
+  }
+  if (!sql || typeof sql !== 'function') {
+    const err = new Error(`Keyword ${normalizedIds[0]} not found in workspace ${wid}.`);
+    err.status = 404;
+    throw err;
+  }
+  const uniqueIds = Array.from(new Set(normalizedIds));
+  const rows = await sql`
+    SELECT DISTINCT kfi.keyword_id
+    FROM keyword_folder_items kfi
+    JOIN keyword_folders kf ON kf.id = kfi.folder_id
+    WHERE kf.workspace_id = ${wid}
+      AND kfi.keyword_id = ANY(${uniqueIds}::int[])
+    UNION
+    SELECT DISTINCT wk.keyword_id
+    FROM workspace_keywords wk
+    WHERE wk.workspace_id = ${wid}
+      AND wk.keyword_id = ANY(${uniqueIds}::int[]);
+  `;
+  const ownedSet = new Set((Array.isArray(rows) ? rows : []).map((r) => Number(r?.keyword_id)).filter((n) => n > 0));
+  for (const kid of normalizedIds) {
+    if (!ownedSet.has(kid)) {
+      const err = new Error(`Keyword ${kid} not found in workspace ${wid}.`);
+      err.status = 404;
+      throw err;
+    }
+  }
+  return normalizedIds.map((kid) => ({ keyword_id: kid, owned: true }));
 }
 
 /**
@@ -264,8 +305,8 @@ export async function getKeywordDisplacedPins(sql, keywordId, options = {}) {
     pin.current_repins = pin.repin_count;
     pin.current_comments = pin.comment_count;
     pin.current_shares = pin.share_count;
-    pin.destination_url = sanitizeKeywordWireUrl(toSafePrimitiveString(pin.destination_url));
-    pin.image_url = sanitizeKeywordWireUrl(toSafePrimitiveString(pin.image_url));
+    pin.destination_url = sanitizeHttpUrl(toSafePrimitiveString(pin.destination_url));
+    pin.image_url = sanitizeHttpUrl(toSafePrimitiveString(pin.image_url));
     if (Array.isArray(pin.annotations)) pin.annotations = sanitizeVisualAnnotationsWire(pin.annotations);
     if (pin.title != null) pin.title = decodeHtmlEntities(pin.title);
     if (pin.description != null) pin.description = decodeHtmlEntities(pin.description);

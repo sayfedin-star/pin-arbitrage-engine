@@ -11,7 +11,7 @@ import { isNewbornFolderPaused } from '../../lib/sql-guards.mjs';
 import { invalidateEdgeCache, redactSecrets } from '../../http/security-and-response.mjs';
 import { dispatchGitHubWorkflow, cancelGitHubWorkflowRun, resolveGitHubAuth } from '../../http/github-workflow.mjs';
 import {
-  assertFolderInWorkspace,
+  resolveVerifiedFolder,
   buildRelatedPinsStatus,
   getWorkspaceSettings
 } from '../workspaces/context.mjs';
@@ -223,7 +223,9 @@ export async function createFleetBackedNewbornRun(sql, options = {}) {
     runType = 'discovery', seedQueries = [], seedBoards = [], seedPinIds = [], selectedKeywords = [],
     folderId = null, workspaceId = 1, clusterId = null,
     settingsOverrides = null, shards = 4, env = null,
-    dedupActiveFolderWindowHours = null, nowMs = Date.now()
+    dedupActiveFolderWindowHours = null, nowMs = Date.now(),
+    wsSettings: preloadedWsSettings = null,
+    verifiedFolder = null
   } = options;
 
   const combinedKeywords = Array.from(new Set(
@@ -255,7 +257,7 @@ export async function createFleetBackedNewbornRun(sql, options = {}) {
   const clusterRow = numericClusterId !== null ? await assertClusterInWorkspace(sql, numericClusterId, wid) : null;
   const effectiveFolderId = numericFolderId ?? (Number(clusterRow?.folder_id) > 0 ? Number(clusterRow.folder_id) : null);
   if (effectiveFolderId !== null) {
-    const folderRow = await assertFolderInWorkspace(sql, effectiveFolderId, wid);
+    const folderRow = await resolveVerifiedFolder(sql, effectiveFolderId, wid, verifiedFolder);
     if (isNewbornFolderPaused(folderRow)) {
       const isToggleDisabled = folderRow?.newborn_crawl_enabled === false;
       const err = new Error(
@@ -295,7 +297,7 @@ export async function createFleetBackedNewbornRun(sql, options = {}) {
     };
   }
 
-  const wsSettings = await getWorkspaceSettings(sql, wid);
+  const wsSettings = preloadedWsSettings || await getWorkspaceSettings(sql, wid);
 
   const baseSnapshot = settingsOverrides && typeof settingsOverrides === 'object' ? { ...settingsOverrides } : {};
   if (normalizedBoards.length > 0) baseSnapshot.seed_boards = normalizedBoards;

@@ -18,7 +18,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setDefaultDispatcher } from '../src/core/pinterest/index.mjs';
 import { redactSecrets } from '../src/http/security-and-response.mjs';
-import { redactText } from './lib/ci-redaction.mjs';
+import { redactText } from '../src/lib/ci-redaction.mjs';
 import { parseSmartHuntInput } from '../src/modules/newborn/surface-normalizers.mjs';
 import {
   runFleetLifecycle,

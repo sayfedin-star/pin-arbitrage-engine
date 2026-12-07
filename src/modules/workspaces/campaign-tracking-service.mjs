@@ -17,7 +17,7 @@ import {
   DEFAULT_WORKSPACE_ID,
   VALID_TRACKING_SOURCES,
   parsePositiveWorkspaceId,
-  assertFolderInWorkspace
+  resolveVerifiedFolder
 } from './context.mjs';
 import { assertPinAdmissibleInWorkspace } from './pin-admission-sql.mjs';
 import {
@@ -38,8 +38,8 @@ export { syncCampaignTopNSerpPins };
  * Adds one or more pins to a Campaign's unified 3-source daily tracking table (`campaign_tracked_pins`).
  * Supports source_type: 'search' | 'newborn' | 'related'.
  */
-export async function addCampaignTrackedPins(sql, { folderId, workspaceId, pinIds = [], sourceType = 'newborn', sourceRef = '' } = {}) {
-  await assertFolderInWorkspace(sql, folderId, workspaceId);
+export async function addCampaignTrackedPins(sql, { folderId, workspaceId, pinIds = [], sourceType = 'newborn', sourceRef = '', verifiedFolder = null } = {}) {
+  await resolveVerifiedFolder(sql, folderId, workspaceId, verifiedFolder);
 
   const cleanSource = String(sourceType || '').trim().toLowerCase();
   if (!VALID_TRACKING_SOURCES.includes(cleanSource)) {
@@ -209,8 +209,8 @@ export async function addCampaignTrackedPins(sql, { folderId, workspaceId, pinId
 /**
  * Lists tracked pins for a Campaign, enriched with live `universal_master_pins` metrics and decoded HTML entities.
  */
-export async function listCampaignTrackedPins(sql, { folderId, workspaceId, sourceType = null, limit = 250, offset = 0 } = {}) {
-  await assertFolderInWorkspace(sql, folderId, workspaceId);
+export async function listCampaignTrackedPins(sql, { folderId, workspaceId, sourceType = null, limit = 250, offset = 0, verifiedFolder = null } = {}) {
+  await resolveVerifiedFolder(sql, folderId, workspaceId, verifiedFolder);
   const fid = Number(folderId);
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   const cleanSource = sourceType && VALID_TRACKING_SOURCES.includes(String(sourceType).toLowerCase())
@@ -283,13 +283,13 @@ export async function listCampaignTrackedPins(sql, { folderId, workspaceId, sour
 /**
  * Returns enriched tracked pins plus per-source counts (`all`, `search`, `newborn`, `related`).
  */
-export async function getCampaignTrackedPinsSummary(sql, { folderId, workspaceId, sourceType = null, limit = 250, offset = 0 } = {}) {
-  const folder = await assertFolderInWorkspace(sql, folderId, workspaceId);
+export async function getCampaignTrackedPinsSummary(sql, { folderId, workspaceId, sourceType = null, limit = 250, offset = 0, verifiedFolder = null } = {}) {
+  const folder = await resolveVerifiedFolder(sql, folderId, workspaceId, verifiedFolder);
   const fid = Number(folderId);
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
 
   const [items, countRows, effectiveSerpTopN] = await Promise.all([
-    listCampaignTrackedPins(sql, { folderId: fid, workspaceId: wid, sourceType, limit, offset }),
+    listCampaignTrackedPins(sql, { folderId: fid, workspaceId: wid, sourceType, limit, offset, verifiedFolder: folder }),
     sql`
       SELECT source_type, COUNT(*)::int AS cnt
       FROM campaign_tracked_pins
@@ -336,8 +336,8 @@ export async function getCampaignTrackedPinsSummary(sql, { folderId, workspaceId
  * Removes a tracked pin from a Campaign while strictly preserving `workspace_newborn_pins.folder_id`
  * so campaign ownership and velocity-tracking scoping are never orphaned.
  */
-export async function removeCampaignTrackedPin(sql, { folderId, workspaceId, pinId, sourceType = null } = {}) {
-  await assertFolderInWorkspace(sql, folderId, workspaceId);
+export async function removeCampaignTrackedPin(sql, { folderId, workspaceId, pinId, sourceType = null, verifiedFolder = null } = {}) {
+  await resolveVerifiedFolder(sql, folderId, workspaceId, verifiedFolder);
   const fid = Number(folderId);
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   const cleanPinId = String(pinId || '').trim();

@@ -60,6 +60,7 @@ export async function runRemainingStudiosVmTests(_shellWin) {
   new vm.Script(getClientJsAsset('keywords').code).runInContext(kwCtx);
   const kwApp = kwCtx.keywordStudio();
   assert.equal(kwApp.safeColor('invalid'), '#334155');
+  assert.equal(kwApp.darkMode, undefined, 'C-09.3: keywords must expose single isDark boolean');
   assert.equal(kwApp.isColumnsOpen, false);
   assert.equal(kwApp.settingsApplyGlobal, undefined);
   kwApp.activeFolderId = 999;
@@ -87,6 +88,7 @@ export async function runRemainingStudiosVmTests(_shellWin) {
   new vm.Script(getClientJsAsset('folders').code).runInContext(fldCtx);
   const fldApp = fldCtx.foldersApp('13', 'overview');
   assert.equal(fldApp.safeColor('invalid'), '#475569');
+  assert.equal(fldApp.darkMode, undefined, 'C-09.3: folders must expose single isDark boolean');
   fldApp.crossoverData = {
     all_pins: [
       { pin_id: '1001', has_active_rank: true, has_vault_rank: false, is_tracked_pin: true, save_count: 500, repin_count: 100 },
@@ -128,6 +130,20 @@ export async function runRemainingStudiosVmTests(_shellWin) {
   vm.runInContext(getClientJsAsset('domains').code, domCtx);
   const domApp = vm.runInContext('domainsApp()', domCtx);
   assert.equal(domApp.safeColor('invalid'), '#64748b');
+  assert.equal(domApp.darkMode, undefined, 'C-09.3: domains must expose single isDark boolean');
+  assert.equal(domApp.selectedDomain, undefined, 'C-09.4: duplicate selectedDomain must be removed');
+  assert.equal(domApp.activeFolderId, undefined, 'C-09.4: duplicate activeFolderId must be removed');
+  assert.equal(domApp.crossoverData, undefined, 'C-09.4: unused crossoverData must be removed');
+  domApp.navigateDossierView('urls');
+  assert.equal(domApp.dossierTab, 'hub');
+  assert.equal(domApp.dossierHubMode, 'articles');
+  domApp.navigateDossierView('monopoly');
+  assert.equal(domApp.dossierTab, 'hub');
+  assert.equal(domApp.dossierHubMode, 'keywords');
+  const scopedDomApp = vm.runInContext("domainsApp('example.com', '12')", domCtx);
+  scopedDomApp.selectedFolderId = '99';
+  assert.equal(scopedDomApp.scopedFolderId, '12', 'C-09.4: scopedFolderId and selectedFolderId must stay separate');
+  assert.ok(scopedDomApp.getPinInspectUrl('555').includes('folder_id=12'));
   domApp.dossierData = {
     accounts: [
       { username: 'a1', role: 'primary_publisher', role_label: 'Official', sister_domains: [] },
@@ -139,9 +155,17 @@ export async function runRemainingStudiosVmTests(_shellWin) {
 
   // 9. pin-details
   const pinDetStorage = new Map();
+  const pinDetSession = new Map();
   const pinDetCtx = vm.createContext({
-    window: { location: { pathname: '/pin/123456789012345', search: '' } },
+    URL,
+    window: { location: { origin: 'http://localhost:3000', pathname: '/pin/123456789012345', search: '' } },
+    document: { referrer: '' },
     localStorage: { getItem: (k) => pinDetStorage.get(k) ?? null, setItem: (k, v) => pinDetStorage.set(k, String(v)) },
+    sessionStorage: {
+      getItem: (k) => pinDetSession.get(k) ?? null,
+      setItem: (k, v) => pinDetSession.set(k, String(v)),
+      removeItem: (k) => pinDetSession.delete(k)
+    },
     setTimeout: safeSetTimeout,
     clearTimeout,
     URLSearchParams
@@ -157,6 +181,19 @@ export async function runRemainingStudiosVmTests(_shellWin) {
   pinDetApp.toggleSidebar();
   assert.equal(pinDetApp.isSidebarCollapsed, true);
   assert.equal(pinDetStorage.get('pae_sidebar_collapsed'), 'true');
+  pinDetCtx.document.referrer = 'http://localhost:3000/domains/example.com';
+  pinDetApp._hydrateBreadcrumbContext();
+  assert.equal(pinDetApp.originSource, 'domain');
+  assert.equal(pinDetApp.originDomain, 'example.com');
+  pinDetSession.set('pae_pin_breadcrumb_ctx', JSON.stringify({ workspaceId: 1, pinId: '123456789012345', source: 'folder', folderId: '42', folderName: 'Spring', ts: Date.now() }));
+  pinDetApp._hydrateBreadcrumbContext();
+  assert.equal(pinDetApp.originSource, 'folder');
+  assert.equal(pinDetApp.originFolderId, '42');
+  pinDetCtx.window.location = { origin: 'http://localhost:3000', pathname: '/pin/123456789012345', search: '?creator=%40alice&board=Decor' };
+  pinDetApp._hydrateBreadcrumbContext();
+  assert.equal(pinDetApp.originSource, 'creator');
+  assert.equal(pinDetApp.originCreator, 'alice');
+  assert.equal(pinDetApp.originBoard, 'Decor');
 
   // 10. watchlist
   const wlWin = { location: { origin: 'http://localhost:3000', pathname: '/watchlist', search: '' } };

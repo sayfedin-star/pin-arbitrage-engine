@@ -8,6 +8,7 @@
  */
 
 import { parseJsonObject } from '../../src/utils.mjs';
+import { isCampaignFolderMetadataPaused } from '../../src/lib/sql-guards.mjs';
 import { clampSerpQuota } from '../../src/modules/keywords/service.mjs';
 import { getWorkspaceSettings } from '../../src/modules/workspaces/context.mjs';
 import { validateWorkflowChoiceInputs } from '../../src/http/github-workflow.mjs';
@@ -21,13 +22,12 @@ import {
   formatOpaqueShardLabel,
   redactKeyword,
   redactFolder
-} from './ci-redaction.mjs';
+} from '../../src/lib/ci-redaction.mjs';
 import { buildDispatchStepSummary } from './keyword-fleet-reports.mjs';
 import { runStage0KeywordExpansions } from './keyword-fleet-expansion.mjs';
 import {
   clampSerpTopN,
   parseOptionalWorkspaceId,
-  isFolderMetadataPaused,
   ensureKeywordRow,
   resolveStage0ExpansionConfig,
   resolveKeywordCampaignSwitches,
@@ -132,7 +132,7 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
     const folderFallbackTopN = clampSerpTopN(folderRow.serp_top_n ?? folderRow.workspace_default_serp_top_n, globalFallbackSerpPins);
 
     const effectiveWid = workspaceId ?? (Number.isSafeInteger(Number(folderRow.workspace_id)) && Number(folderRow.workspace_id) > 0 ? Number(folderRow.workspace_id) : null);
-    if (runExpansionEnabled && effectiveWid !== null && !isFolderMetadataPaused(folderMeta)) {
+    if (runExpansionEnabled && effectiveWid !== null && !isCampaignFolderMetadataPaused(folderMeta)) {
       const expansionTargets = [];
       for (const kwStr of commaKeywords) {
         const ensured = await ensureKeywordRow(sql, kwStr, maxSerpPins || folderFallbackTopN, effectiveWid);
@@ -149,7 +149,7 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
       }
     }
 
-    if (isFolderMetadataPaused(folderMeta) || (!effectiveSerpEnabled && !velocityEnabled)) {
+    if (isCampaignFolderMetadataPaused(folderMeta) || (!effectiveSerpEnabled && !velocityEnabled)) {
       console.log(`\n  [!] GUARD: ${redactFolder(folderRow.name, { id: fid, env })} has crawling paused or disabled.`);
       await writeGitHubOutput('mode', mode, githubOutputPath);
       await writeGitHubOutput('task_count', '0', githubOutputPath);

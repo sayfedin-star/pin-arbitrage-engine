@@ -189,6 +189,60 @@ export async function assertCompetitorInWorkspace(sql, idOrUsername, workspaceId
 }
 
 /**
+ * Batched fail-closed creator ownership guard (`O(1)` DB query for `N` targets).
+ * Preserves exact input-order 400/404 Error parity with `assertCompetitorInWorkspace`.
+ */
+export async function assertCompetitorsInWorkspace(sql, targets = [], workspaceId) {
+  const wid = Number(workspaceId);
+  if (!Number.isInteger(wid) || wid <= 0) {
+    throw Object.assign(new Error('Valid positive integer workspaceId is required'), { status: 400 });
+  }
+  if (!Array.isArray(targets) || targets.length === 0) return [];
+  if (targets.length === 1) return [await assertCompetitorInWorkspace(sql, targets[0], wid)];
+
+  const parsedTargets = [];
+  const idSet = new Set();
+  const userSet = new Set();
+  for (const item of targets) {
+    if (typeof item === 'number' && (!Number.isSafeInteger(item) || item <= 0)) {
+      throw Object.assign(new Error('Valid positive integer competitor_id or Pinterest username is required.'), { status: 400 });
+    }
+    const raw = String(item ?? '').trim().replace(/^serp_/i, '');
+    if (raw && NUMERIC_LITERAL_RE.test(raw) && parseStrictPositiveInt(raw) === null) {
+      throw Object.assign(new Error('Valid positive integer competitor_id or Pinterest username is required.'), { status: 400 });
+    }
+    const isNumeric = /^\d+$/.test(raw);
+    const numId = isNumeric ? parseInt(raw, 10) : NaN;
+    const cleanUser = !isNumeric ? normalizePinterestUsername(raw) : '';
+    if (!numId && !cleanUser) throw Object.assign(new Error('Valid creator id or username is required'), { status: 400 });
+    if (isNumeric) { idSet.add(numId); parsedTargets.push({ kind: 'id', id: numId, label: `#${numId}` }); }
+    else { userSet.add(cleanUser); parsedTargets.push({ kind: 'username', username: cleanUser, label: `@${cleanUser}` }); }
+  }
+  const ids = Array.from(idSet);
+  const users = Array.from(userSet);
+  const rows = await sql`
+    SELECT cp.id, cp.username, ${workspaceHasFullSweepCreatorSql(sql, wid, 'cp')} AS has_full_sweep
+    FROM competitor_profiles cp
+    WHERE ((${ids.length > 0} AND cp.id = ANY(${ids}::int[])) OR (${users.length > 0} AND LOWER(cp.username) = ANY(${users}::text[])))
+      AND ${workspaceOwnsCreatorSql(sql, wid, 'cp')};
+  `;
+  const byId = new Map();
+  const byUser = new Map();
+  for (const r of (Array.isArray(rows) ? rows : [])) {
+    const rid = Number(r?.id);
+    const rUser = normalizePinterestUsername(r?.username);
+    const entry = { id: rid, username: rUser, otherWorkspaceCount: 0, hasFullSweep: Boolean(r?.has_full_sweep), watchlistMode: r?.has_full_sweep ? 'full_sweep' : 'not_watched', profile: null };
+    if (Number.isFinite(rid) && rid > 0) byId.set(rid, entry);
+    if (rUser) byUser.set(rUser, entry);
+  }
+  return parsedTargets.map((t) => {
+    const found = t.kind === 'id' ? byId.get(t.id) : byUser.get(t.username);
+    if (!found) throw Object.assign(new Error(`Creator ${t.label} not found in current workspace`), { status: 404 });
+    return found;
+  });
+}
+
+/**
  * Delete a single snapshot by ID atomically inside `runInTx` with a parent
  * `competitor_profiles FOR UPDATE` lock and sole-owner workspace check.
  */

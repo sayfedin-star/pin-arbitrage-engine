@@ -34,7 +34,7 @@ import {
 } from './creator-velocity-pin-refresh.mjs';
 import { matchesTargetBoard } from './creator-fleet-helpers.mjs';
 import { parseTargetBoardsTokens } from '../../src/domain/board-matcher.mjs';
-import { isCiRedactionEnabled, redactCreator, redactText } from './ci-redaction.mjs';
+import { isCiRedactionEnabled, redactCreator, redactText } from '../../src/lib/ci-redaction.mjs';
 
 /**
  * Mode B: Single-Account 20-Worker Swarm (100% Zero-Cookie profile, boards & catalog hydration).

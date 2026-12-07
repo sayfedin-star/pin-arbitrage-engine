@@ -9,7 +9,7 @@
  * - GET / DELETE /api/pins/:pin_id
  */
 
-import { syncPinAcrossAllFourPillars } from '../modules/pins/repository.mjs';
+import { syncPinAcrossAllFourPillars } from '../modules/pins/four-pillar-sync.mjs';
 import { fetchUniversalPinDossier } from '../modules/pins/dossier-reader.mjs';
 import { resolvePinterestShortlink } from '../core/pinterest/index.mjs';
 import { sanitizeHttpUrl } from '../domain/wire-sanitizer.mjs';

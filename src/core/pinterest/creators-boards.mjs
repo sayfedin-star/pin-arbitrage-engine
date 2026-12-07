@@ -76,7 +76,7 @@ export async function fetchBoardSectionsResource(boardId, usernameOrSourceUrl = 
 
     const sections = sectionList.map((s) => {
       const previewPins = (s.preview_pins || []).map((p) => {
-        const standardImg = sanitizeHttpUrl(decodeHtmlEntities(p.images?.['736x']?.url || p.images?.['236x']?.url || ''));
+        const standardImg = sanitizeHttpUrl(p.images?.['736x']?.url || p.images?.['236x']?.url || '');
         const rawSaves = p.aggregated_pin_data?.aggregated_stats?.saves ?? p.aggregated_stats?.saves ?? p.save_count ?? null;
         const saveNum = (rawSaves !== null && rawSaves !== undefined && rawSaves !== '') ? Number(rawSaves) : NaN;
         const saveCount = Number.isFinite(saveNum) ? Math.max(0, saveNum) : null;
@@ -208,9 +208,7 @@ export async function fetchBoardsResource(username, _activeCookie = '', maxPages
             boardUrl = sanitizeHttpUrl(rawBoardUrl, { pinterestBase: true });
           }
           const coverImg = sanitizeHttpUrl(
-            decodeHtmlEntities(
-              item.image_cover_hd_url || item.image_cover_url || item.images?.['736x']?.url || item.images?.['236x']?.url || item.image_thumbnail_url || ''
-            )
+            item.image_cover_hd_url || item.image_cover_url || item.images?.['736x']?.url || item.images?.['236x']?.url || item.image_thumbnail_url || ''
           ) || null;
           const decodeText = options.rawText !== true;
           const boardVase = normalizeBoardVase(item.board_vase || [], { decodeText });

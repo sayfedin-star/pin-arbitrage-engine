@@ -70,24 +70,8 @@ async function assertSettingsDestinationFoldersInWorkspace(sql, {
   }
 }
 
-/**
- * Fetches persistent Newborn Engine settings from `workspace_settings.newborn_settings`
- * (strictly scoped by `workspaceId`, falling back cleanly to `DEFAULT_NEWBORN_SETTINGS`).
- */
-export async function getNewbornSettings(sql, { workspaceId = 1 } = {}) {
-  if (!sql || typeof sql !== 'function') {
-    return normalizeNewbornSettings({});
-  }
-  const wid = cleanNullablePositiveInt(workspaceId, 1) || 1;
-  const rows = await sql`
-    SELECT newborn_settings, max_pin_age_days, min_repin_count, min_save_count, updated_at
-    FROM workspace_settings
-    WHERE workspace_id = ${wid}
-    LIMIT 1;
-  `;
-  const row = Array.isArray(rows) ? rows[0] : null;
+function deriveNewbornSettingsFromRow(row) {
   if (!row) return normalizeNewbornSettings({});
-
   const rawDoc = parseJsonObject(row.newborn_settings, { fallback: {} });
   const hasSavedQual = Boolean(rawDoc.qualification && typeof rawDoc.qualification === 'object' && Object.keys(rawDoc.qualification).length > 0);
   const patch = hasSavedQual
@@ -105,6 +89,29 @@ export async function getNewbornSettings(sql, { workspaceId = 1 } = {}) {
     ...normalizeNewbornSettings(patch, DEFAULT_NEWBORN_SETTINGS),
     updated_at: row.updated_at ? new Date(row.updated_at).toISOString() : null
   };
+}
+
+/**
+ * Fetches persistent Newborn Engine settings from `workspace_settings.newborn_settings`
+ * (strictly scoped by `workspaceId`, falling back cleanly to `DEFAULT_NEWBORN_SETTINGS`).
+ * Accepts optional `preloadedRow` from `getWorkspaceSettingsBundle` to skip duplicate PK reads.
+ */
+export async function getNewbornSettings(sql, { workspaceId = 1, preloadedRow = undefined } = {}) {
+  if (preloadedRow !== undefined) {
+    return deriveNewbornSettingsFromRow(preloadedRow);
+  }
+  if (!sql || typeof sql !== 'function') {
+    return normalizeNewbornSettings({});
+  }
+  const wid = cleanNullablePositiveInt(workspaceId, 1) || 1;
+  const rows = await sql`
+    SELECT newborn_settings, max_pin_age_days, min_repin_count, min_save_count, updated_at
+    FROM workspace_settings
+    WHERE workspace_id = ${wid}
+    LIMIT 1;
+  `;
+  const row = Array.isArray(rows) ? rows[0] : null;
+  return deriveNewbornSettingsFromRow(row);
 }
 
 /**
@@ -240,9 +247,9 @@ export async function stampAutomationRunTimestamp(sql, runKind = 'discovery', ti
  * Resolves the effective Newborn configuration across:
  *   DEFAULT_NEWBORN_SETTINGS <- workspace_settings.newborn_settings <- runtime overrides
  */
-export async function resolveEffectiveNewbornSettings(sql, { overrides = null, workspaceId = 1 } = {}) {
+export async function resolveEffectiveNewbornSettings(sql, { overrides = null, workspaceId = 1, preloadedRow = undefined } = {}) {
   const wid = cleanNullablePositiveInt(workspaceId, 1) || 1;
-  let effective = await getNewbornSettings(sql, { workspaceId: wid });
+  let effective = await getNewbornSettings(sql, { workspaceId: wid, preloadedRow });
 
   if (overrides && typeof overrides === 'object') {
     effective = normalizeNewbornSettings(overrides, effective);
@@ -254,8 +261,17 @@ export async function resolveEffectiveNewbornSettings(sql, { overrides = null, w
 /**
  * Internal resolver for the Newborn raw Pinterest session token.
  * Delegates strictly to the symmetric Workspace Settings SSOT (`workspace_settings.pinterest_cookie_enc`).
+ * Accepts optional pre-loaded `resolvedCookie` from `getWorkspaceSettingsBundle` to skip duplicate PK reads.
  */
-export async function resolveNewbornRawCookie(sql, env = {}, { workspaceId = null } = {}) {
+export async function resolveNewbornRawCookie(sql, env = {}, { workspaceId = null, resolvedCookie = null } = {}) {
+  if (resolvedCookie && typeof resolvedCookie === 'object') {
+    return {
+      rawCookie: resolvedCookie.rawCookie || '',
+      source: resolvedCookie.source || 'none',
+      decryptFailed: Boolean(resolvedCookie.decryptFailed),
+      errorCode: resolvedCookie.errorCode || null
+    };
+  }
   const targetWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0
     ? Number(workspaceId)
     : DEFAULT_WORKSPACE_ID;
@@ -271,8 +287,11 @@ export async function resolveNewbornRawCookie(sql, env = {}, { workspaceId = nul
 /**
  * Returns strictly redacted Newborn cookie & routing status safe for UI/API responses.
  */
-export async function getNewbornCookieStatus(sql, env = {}, { workspaceId = null } = {}) {
-  const { rawCookie, source, decryptFailed, errorCode } = await resolveNewbornRawCookie(sql, env, { workspaceId });
+export async function getNewbornCookieStatus(sql, env = {}, { workspaceId = null, resolvedCookie = null } = {}) {
+  const { rawCookie, source, decryptFailed, errorCode } = await resolveNewbornRawCookie(sql, env, {
+    workspaceId,
+    resolvedCookie
+  });
   if (decryptFailed) {
     return {
       has_cookie: false,

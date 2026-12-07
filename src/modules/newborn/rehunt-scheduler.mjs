@@ -12,8 +12,8 @@
 import { isNewbornFolderPaused } from '../../lib/sql-guards.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
-  assertFolderInWorkspace,
-  getWorkspaceSettings,
+  resolveVerifiedFolder,
+  getWorkspaceSettingsBundle,
   parsePositiveWorkspaceId
 } from '../workspaces/context.mjs';
 import { validateNewbornPreflightSurfaces } from './preflight-surfaces.mjs';
@@ -253,7 +253,11 @@ export async function triggerManualFolderNewbornHunt(sql, {
   executionMode = null,
   settingsOverrides = null,
   shards = null,
-  ctx = null
+  ctx = null,
+  wsSettings: preloadedWsSettings = null,
+  resolvedCookie: preloadedResolvedCookie = null,
+  preloadedRow = undefined,
+  verifiedFolder = null
 } = {}) {
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   const fid = Number.isInteger(Number(folderId)) && Number(folderId) > 0 ? Number(folderId) : null;
@@ -263,7 +267,7 @@ export async function triggerManualFolderNewbornHunt(sql, {
     throw err;
   }
 
-  const folderRow = await assertFolderInWorkspace(sql, fid, wid);
+  const folderRow = await resolveVerifiedFolder(sql, fid, wid, verifiedFolder);
   if (isNewbornFolderPaused(folderRow)) {
     const isToggleDisabled = folderRow?.newborn_crawl_enabled === false;
     const err = new Error(
@@ -300,11 +304,21 @@ export async function triggerManualFolderNewbornHunt(sql, {
     throw err;
   }
 
+  const bundle = (!preloadedWsSettings || !preloadedResolvedCookie || preloadedRow === undefined)
+    ? await getWorkspaceSettingsBundle(sql, wid, { includeNewborn: true, includeCookieEnc: true, env: env || {} })
+    : null;
+  const wsSettings = preloadedWsSettings || bundle?.wsSettings || null;
+  const resolvedCookie = preloadedResolvedCookie || bundle?.resolvedCookie || null;
+  const effectivePreloadedRow = preloadedRow !== undefined ? preloadedRow : bundle?.newbornSettings;
+
   const preflight = await validateNewbornPreflightSurfaces(sql, {
     workspaceId: wid,
     env,
     settingsOverrides,
-    isSnowball: false
+    isSnowball: false,
+    wsSettings,
+    resolvedCookie,
+    preloadedRow: effectivePreloadedRow
   });
   if (!preflight.ok) {
     return {
@@ -316,7 +330,6 @@ export async function triggerManualFolderNewbornHunt(sql, {
     };
   }
 
-  const wsSettings = await getWorkspaceSettings(sql, wid).catch(() => null);
   const mode = String(executionMode || wsSettings?.execution_mode || 'fleet').trim().toLowerCase();
   if (mode === 'direct') {
     const queued = await enqueueNewbornRun(sql, {
@@ -327,7 +340,11 @@ export async function triggerManualFolderNewbornHunt(sql, {
       settingsOverrides: preflight.sanitized_overrides,
       routerOptions: { env, ...(typeof env?.NEWBORN_FETCH_IMPL === 'function' ? { fetchImpl: env.NEWBORN_FETCH_IMPL } : {}) },
       env,
-      ctx
+      ctx,
+      wsSettings,
+      resolvedCookie,
+      preloadedRow: effectivePreloadedRow,
+      verifiedFolder: folderRow
     });
     return {
       ...queued,
@@ -350,7 +367,9 @@ export async function triggerManualFolderNewbornHunt(sql, {
     selectedKeywords: targetKeywords,
     settingsOverrides: preflight.sanitized_overrides,
     shards: requestedShards,
-    env
+    env,
+    wsSettings,
+    verifiedFolder: folderRow
   });
   return {
     ...fleetRes,

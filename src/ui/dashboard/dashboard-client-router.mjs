@@ -6,11 +6,7 @@
  */
 
 export function getDashboardClientRouterMembers() {
-  return `        getApiUrl(base) {
-          return base;
-        },
-
-        async init() {
+  return `        async init() {
           return this.initDashboard();
         },
 
@@ -22,7 +18,6 @@ export function getDashboardClientRouterMembers() {
               ? localStorage.getItem('pa_theme')
               : null;
             this.isDark = savedTheme === 'dark';
-            this.darkMode = this.isDark;
             if (typeof document !== 'undefined' && document.documentElement) {
               document.documentElement.classList.toggle('dark', this.isDark);
             }
@@ -37,7 +32,6 @@ export function getDashboardClientRouterMembers() {
           });
 
           this.loadFolders();
-          this.loadWatchlistStatus();
 
           if (typeof window !== 'undefined') {
             this._hydrateRouteFromLocation(window.location.pathname || '/', window.location.search || '');
@@ -253,8 +247,8 @@ export function getDashboardClientRouterMembers() {
             }
           }
 
-          this._abortSlots('creator_detail', 'creator_pins', 'creator_urls', 'creator_boards');
-          const detailSignal = this._nextAbortSignal('creator_detail');
+          this._abortGates('creator_detail', 'creator_pins', 'creator_urls', 'creator_boards');
+          const detailReq = this._nextGate('creator_detail');
           const numericId = this.getNumericCreatorId(creator);
           const detailParams = new URLSearchParams();
           detailParams.set('username', handle);
@@ -262,10 +256,10 @@ export function getDashboardClientRouterMembers() {
 
           try {
             const detailRes = await (window.apiFetch || fetch)(
-              this.getApiUrl('/api/creators/detail?' + detailParams.toString()),
-              detailSignal ? { signal: detailSignal } : {}
+              '/api/creators/detail?' + detailParams.toString(),
+              detailReq.signal ? { signal: detailReq.signal } : {}
             );
-            if (detailSignal && detailSignal.aborted) return;
+            if (!detailReq.isCurrent()) return;
 
             if (!detailRes.ok) {
               this.closeCreatorProfile(false);
@@ -274,7 +268,7 @@ export function getDashboardClientRouterMembers() {
             }
 
             const freshDetail = await detailRes.json();
-            if (detailSignal && detailSignal.aborted) return;
+            if (!detailReq.isCurrent()) return;
 
             this.activeCreatorDetail = freshDetail;
             this.activeCreatorSnapshots = freshDetail.snapshots || [];
@@ -299,10 +293,10 @@ export function getDashboardClientRouterMembers() {
             }
             await Promise.all(fetches);
           } catch (e) {
-            if (this._isAbortError(e, detailSignal)) return;
+            if (this._isAbortError(e, detailReq.signal)) return;
             console.error('openCreatorPage error:', e);
           } finally {
-            if (!detailSignal || !detailSignal.aborted) {
+            if (detailReq.isCurrent()) {
               this.isCreatorLoading = false;
               this.$nextTick(() => { if (typeof window !== 'undefined' && window.lucide) window.lucide.createIcons(); });
             }
@@ -321,7 +315,7 @@ export function getDashboardClientRouterMembers() {
         },
 
         switchCreatorTab(tab) {
-          this._abortSlots('creator_pins', 'creator_urls', 'creator_boards');
+          this._abortGates('creator_pins', 'creator_urls', 'creator_boards');
           const nextTab = (tab === 'top_urls' && this.externalUrlsCount <= 0) ? 'overview' : tab;
           this.activeCreatorTab = nextTab;
 

@@ -15,18 +15,17 @@ export function getDashboardClientCreatorsMembers() {
           if (this.scopedFolderId || this.folderFilter) {
             return this.loadFolderCreators(this.scopedFolderId || this.folderFilter);
           }
-          const reqSeq = ++this._creatorsReqSeq;
+          const req = this._nextGate('competitors');
           const requestedLimit = Number(opts && opts.limit) > 0 ? Number(opts.limit) : 5000;
-          const signal = this._nextAbortSignal('competitors');
           try {
             const endpoint = '/api/creators?limit=' + requestedLimit + (bypassCache ? ('&_t=' + Date.now() + '&refresh=true') : '');
             const fetchOpts = bypassCache ? { cache: 'no-store' } : {};
-            if (signal) fetchOpts.signal = signal;
-            const res = await (window.apiFetch || fetch)(this.getApiUrl(endpoint), fetchOpts);
-            if (reqSeq !== this._creatorsReqSeq || (signal && signal.aborted)) return;
+            if (req.signal) fetchOpts.signal = req.signal;
+            const res = await (window.apiFetch || fetch)(endpoint, fetchOpts);
+            if (!req.isCurrent()) return;
             if (res.ok) {
               const data = await res.json();
-              if (reqSeq !== this._creatorsReqSeq || (signal && signal.aborted)) return;
+              if (!req.isCurrent()) return;
               this.competitorsOverview = data.overview || { tracked_profiles: 0, combined_reach: 0, total_audience: 0, pins_tracked: 0 };
               this.competitors = data.competitors || [];
               if (requestedLimit >= 5000) this._competitorsFullyLoaded = true;
@@ -34,10 +33,10 @@ export function getDashboardClientCreatorsMembers() {
               this.competitors = [];
             }
           } catch (e) {
-            if (this._isAbortError(e, signal)) return;
+            if (this._isAbortError(e, req.signal)) return;
             this.competitors = [];
           } finally {
-            if (reqSeq === this._creatorsReqSeq) {
+            if (req.isCurrent()) {
               this.$nextTick(() => { if (typeof window !== 'undefined' && window.lucide) window.lucide.createIcons(); });
             }
           }
@@ -63,19 +62,18 @@ export function getDashboardClientCreatorsMembers() {
           if (this._loadingFolderCreatorsKey === fid && this._loadingFolderCreatorsPromise) {
             return this._loadingFolderCreatorsPromise;
           }
-          const reqSeq = ++this._creatorsReqSeq;
           this._loadingFolderCreatorsKey = fid;
-          const signal = this._nextAbortSignal('competitors');
+          const req = this._nextGate('competitors');
           this._loadingFolderCreatorsPromise = (async () => {
             try {
               const res = await (window.safeApiFetch || fetch)(
                 '/api/folders/' + encodeURIComponent(fid) + '/creators?discovery=true',
-                signal ? { signal } : {}
+                req.signal ? { signal: req.signal } : {}
               );
-              if (reqSeq !== this._creatorsReqSeq || (signal && signal.aborted)) return;
+              if (!req.isCurrent()) return;
               if (res.ok) {
                 const data = await res.json();
-                if (reqSeq !== this._creatorsReqSeq) return;
+                if (!req.isCurrent()) return;
                 const linkedList = Array.isArray(data.linked_creators) ? data.linked_creators : [];
                 const discoveredList = Array.isArray(data.discovered_creators) ? data.discovered_creators : [];
                 const allList = Array.isArray(data.creators) ? data.creators : [...linkedList, ...discoveredList];
@@ -95,7 +93,7 @@ export function getDashboardClientCreatorsMembers() {
                 this._loadingFolderCreatorsKey = null;
                 this._loadingFolderCreatorsPromise = null;
               }
-              if (reqSeq === this._creatorsReqSeq) {
+              if (req.isCurrent()) {
                 this.$nextTick(() => { if (typeof window !== 'undefined' && window.lucide) window.lucide.createIcons(); });
               }
             }
@@ -118,7 +116,7 @@ export function getDashboardClientCreatorsMembers() {
           try {
             const q = this.cleanHandle(query);
             const endpoint = '/api/creators?limit=100' + (q ? ('&search=' + encodeURIComponent(q)) : '');
-            const res = await (window.safeApiFetch || fetch)(this.getApiUrl(endpoint));
+            const res = await (window.safeApiFetch || fetch)(endpoint);
             if (res.ok) {
               const data = await res.json().catch(() => ({}));
               this.assignCatalogCreators = Array.isArray(data.competitors) ? data.competitors : [];
@@ -204,7 +202,7 @@ export function getDashboardClientCreatorsMembers() {
             this.competitors = this.competitors.filter(c => this.getCreatorSelectionKey(c) !== key);
             try {
               const seg = numericId ? String(numericId) : cleanUsername;
-              const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/folders/' + encodeURIComponent(this.scopedFolderId) + '/creators/' + encodeURIComponent(seg)), { method: 'DELETE' });
+              const res = await (window.apiFetch || fetch)('/api/folders/' + encodeURIComponent(this.scopedFolderId) + '/creators/' + encodeURIComponent(seg), { method: 'DELETE' });
               if (res.ok) {
                 await this.loadFolderCreators(this.scopedFolderId);
                 this.showToast('Removed @' + (cleanUsername || seg) + ' from campaign.', 'success');
@@ -232,7 +230,7 @@ export function getDashboardClientCreatorsMembers() {
           const prev = [...(this.competitors || [])];
           this.competitors = this.competitors.filter(c => this.getCreatorSelectionKey(c) !== key);
           try {
-            const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/creators?id=' + numericId), { method: 'DELETE' });
+            const res = await (window.apiFetch || fetch)('/api/creators?id=' + numericId, { method: 'DELETE' });
             if (res.ok) {
               if (this.activeCreator && Number(this.activeCreator.id) === numericId) this.closeCreatorProfile();
               await this.fetchCompetitors(true);
@@ -256,7 +254,7 @@ export function getDashboardClientCreatorsMembers() {
           });
           if (!confirmed) return;
           try {
-            const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/creators/snapshot?id=' + encodeURIComponent(snapshotId)), { method: 'DELETE' });
+            const res = await (window.apiFetch || fetch)('/api/creators/snapshot?id=' + encodeURIComponent(snapshotId), { method: 'DELETE' });
             if (!res.ok) {
               const err = await res.json().catch(() => ({}));
               this.showToast(err.message || err.error || 'Could not delete snapshot.', 'error');
@@ -295,7 +293,7 @@ export function getDashboardClientCreatorsMembers() {
           }
           this.isSubmittingCreator = true;
           try {
-            const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/creators'), {
+            const res = await (window.apiFetch || fetch)('/api/creators', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
@@ -315,7 +313,7 @@ export function getDashboardClientCreatorsMembers() {
             if (this.newCompetitorSyncNow) {
               const wl = typeof this.getCreatorWatchlistItem === 'function' ? this.getCreatorWatchlistItem(handle) : null;
               const isFullSweep = Boolean(wl && String(wl.sweep_mode || '').toLowerCase() === 'full_sweep');
-              const syncRes = await (window.apiFetch || fetch)(this.getApiUrl('/api/creators/dispatch-crawl'), {
+              const syncRes = await (window.apiFetch || fetch)('/api/creators/dispatch-crawl', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({

@@ -10,7 +10,7 @@ import { isContainer } from '../../src/core/pinterest/pin-formatter-annotations.
 import { jsonbParam } from '../../src/db/client.mjs';
 import { extractCreatorAndLinkMeta } from '../../src/modules/related-pins/graph-writer.mjs';
 import { workspaceHasFullSweepCreatorSql } from '../../src/modules/workspaces/ownership-sql.mjs';
-import { redactCreator } from './ci-redaction.mjs';
+import { redactCreator } from '../../src/lib/ci-redaction.mjs';
 
 function getCliArg(flag, argv = process.argv) {
   const eq = argv.find((a) => a.startsWith(`${flag}=`));

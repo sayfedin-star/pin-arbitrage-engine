@@ -30,128 +30,10 @@ const SLEEP_MS_MIN = parseIntEnv(process.env.SLEEP_MS_MIN, 300, 150, 30000);
 const SLEEP_MS_MAX = parseIntEnv(process.env.SLEEP_MS_MAX, 600, SLEEP_MS_MIN, 60000);
 
 /**
- * Deep Closeup Inspection for a single pin entity (Stage 2 fallback, In-Memory Enrichment, Zero DB writes).
+ * Pure inspected-pin record synthesizer combining Stage-2 deep detail with baseline pin metadata.
  */
-async function inspectPin(pin, kw, options = {}) {
-  const signal = options.signal || null;
-  if (signal?.aborted) return null;
-
-  if (!options.skipGuard) {
-    const guard = evaluateHydrationGuard(pin, options.nowMs ?? Date.now(), options);
-    if (!guard.shouldFetch && guard.reuseTelemetry) {
-      return buildCachedCarryoverRecord(pin, kw, guard.reuseTelemetry);
-    }
-  }
-
+function buildInspectedPinRecord(pin, detail, { fetchRes, fetchError, isDead, pinResourceChecked }, kw) {
   const meta = (pin.metadata && typeof pin.metadata === 'object') ? pin.metadata : {};
-  const hybridFn = typeof options.fetchPinHybridFn === 'function' ? options.fetchPinHybridFn : fetchPinHybrid;
-  const htmlFn = typeof options.fetchPinFromPinterestFn === 'function' ? options.fetchPinFromPinterestFn : fetchPinFromPinterest;
-
-  let detail = null;
-  let isDead = false;
-  let fetchError = null;
-  let fetchRes = null;
-
-  const isRateLimitResponse = (res, err) => classifyInspectPinOutcome(res, err).isRateLimited;
-  const isTransientResponse = (res, err) => classifyInspectPinOutcome(res, err).isTransient;
-  const isConfirmed404Response = (res, err) => classifyInspectPinOutcome(res, err).isConfirmed404;
-
-  try {
-    fetchRes = await hybridFn(pin.pin_id, signal ? { signal } : {});
-    const isRateLimited = isRateLimitResponse(fetchRes, null);
-    const isTransient = isTransientResponse(fetchRes, null);
-    const isConfirmedDead = isConfirmed404Response(fetchRes, null);
-    if (!fetchRes?.ok && !isConfirmedDead && !isRateLimited && !isTransient && !signal?.aborted) {
-      const retryJitter = options.skipJitter ? 0 : (500 + Math.floor(Math.random() * 600));
-      if (retryJitter > 0) await new Promise((r) => setTimeout(r, retryJitter));
-      fetchRes = await htmlFn(pin.pin_id, '', signal ? { signal } : undefined);
-    }
-  } catch (err) {
-    fetchError = err;
-    const isRateLimited = isRateLimitResponse(null, err);
-    const isConfirmedDead = isConfirmed404Response(null, err);
-    if (!isConfirmedDead && !isRateLimited && !signal?.aborted) {
-      const retryJitter = options.skipJitter ? 0 : (500 + Math.floor(Math.random() * 600));
-      if (retryJitter > 0) await new Promise((r) => setTimeout(r, retryJitter));
-      try {
-        fetchRes = await htmlFn(pin.pin_id, '', signal ? { signal } : undefined);
-        fetchError = null;
-      } catch (retryErr) {
-        fetchError = retryErr;
-      }
-    }
-  }
-
-  let pinResourceChecked = false;
-  const resolvedHybridPin = fetchRes?.pin || fetchRes?.data || null;
-
-  if (fetchRes?.ok && resolvedHybridPin) {
-    detail = resolvedHybridPin;
-    pinResourceChecked = Boolean(
-      fetchRes.fastPath === true ||
-      fetchRes.pinResourceChecked === true ||
-      detail.pin_resource_checked === true ||
-      detail.source === 'pin_resource_fast_path'
-    );
-    const hasLinkedInDetail = Boolean(
-      detail.has_linked_annotations ||
-      (Array.isArray(detail.annotations_with_links) && detail.annotations_with_links.length > 0) ||
-      (Array.isArray(detail.annotations) && detail.annotations.some((a) => a && typeof a === 'object' && (a.url || a.idea_id)))
-    );
-    const resourceFn = typeof options.fetchPinFromPinResourceFn === 'function'
-      ? options.fetchPinFromPinResourceFn
-      : (typeof options.fetchPinHybridFn === 'function' ? null : fetchPinFromPinResource);
-    if (!hasLinkedInDetail && !pinResourceChecked && resourceFn && /^\d{10,30}$/.test(String(pin.pin_id || '')) && !signal?.aborted) {
-      try {
-        const rawResource = await resourceFn(pin.pin_id, signal ? { signal } : undefined);
-        const resourcePin = rawResource && typeof rawResource === 'object'
-          ? (rawResource.ok === true && rawResource.pin ? rawResource.pin : (rawResource.ok === false ? null : rawResource))
-          : null;
-        if (resourcePin && typeof resourcePin === 'object') {
-          pinResourceChecked = true;
-          if (
-            Array.isArray(resourcePin.annotations) &&
-            resourcePin.annotations.length > 0 &&
-            (resourcePin.has_linked_annotations || !Array.isArray(detail.annotations) || detail.annotations.length === 0)
-          ) {
-            detail = {
-              ...detail,
-              annotations: resourcePin.annotations,
-              tags: resourcePin.tags || detail.tags,
-              annotations_with_links: resourcePin.annotations_with_links || detail.annotations_with_links || [],
-              has_linked_annotations: Boolean(resourcePin.has_linked_annotations || (Array.isArray(resourcePin.annotations_with_links) && resourcePin.annotations_with_links.length > 0))
-            };
-          } else if (Array.isArray(resourcePin.annotations_with_links) && resourcePin.annotations_with_links.length > 0) {
-            detail = {
-              ...detail,
-              annotations_with_links: resourcePin.annotations_with_links,
-              has_linked_annotations: true
-            };
-          }
-        }
-      } catch (_) {}
-    }
-  } else if (isRateLimitResponse(fetchRes, fetchError)) {
-    console.warn(`    [429 RATE LIMIT] Pin ${pin.pin_id} received 429; deferring to host circuit breaker.`);
-  } else if (isTransientResponse(fetchRes, fetchError)) {
-    console.warn(`    [TRANSIENT/TIMEOUT] Pin ${pin.pin_id} transient error (${fetchRes?.status || fetchError?.message || 'timeout'}).`);
-  } else if (isConfirmed404Response(fetchRes, fetchError)) {
-    isDead = true;
-    fetchError = '404_not_found';
-  } else {
-    console.warn(`    [!] Pin ${pin.pin_id} fetch warning (non-fatal, isolated):`, fetchRes?.error || fetchError?.message || 'Empty response');
-  }
-
-  if (!options.skipJitter) {
-    const usedFastPath = Boolean(fetchRes?.fastPath);
-    const minJitter = usedFastPath ? SLEEP_MS_MIN : Math.max(900, SLEEP_MS_MIN);
-    const maxJitter = usedFastPath ? SLEEP_MS_MAX : Math.max(1400, SLEEP_MS_MAX);
-    const jitter = minJitter + Math.floor(Math.random() * Math.max(1, maxJitter - minJitter));
-    await new Promise((r) => setTimeout(r, jitter));
-  }
-
-  if (!detail && !isDead) return null;
-
   const detailSaves = (detail?.saves != null || detail?.save_count != null)
     ? Number(detail?.saves ?? detail?.save_count)
     : null;
@@ -314,6 +196,126 @@ async function inspectPin(pin, kw, options = {}) {
     ...(typeof resolvedRootAgeVerified === 'boolean' ? { root_age_verified: resolvedRootAgeVerified } : {}),
     extra_meta: extraMeta
   };
+}
+
+/**
+ * Deep Closeup Inspection for a single pin entity (Stage 2 fallback, In-Memory Enrichment, Zero DB writes).
+ */
+async function inspectPin(pin, kw, options = {}) {
+  const signal = options.signal || null;
+  if (signal?.aborted) return null;
+
+  if (!options.skipGuard) {
+    const guard = evaluateHydrationGuard(pin, options.nowMs ?? Date.now(), options);
+    if (!guard.shouldFetch && guard.reuseTelemetry) {
+      return buildCachedCarryoverRecord(pin, kw, guard.reuseTelemetry);
+    }
+  }
+
+  const hybridFn = typeof options.fetchPinHybridFn === 'function' ? options.fetchPinHybridFn : fetchPinHybrid;
+  const htmlFn = typeof options.fetchPinFromPinterestFn === 'function' ? options.fetchPinFromPinterestFn : fetchPinFromPinterest;
+
+  let detail = null;
+  let isDead = false;
+  let fetchError = null;
+  let fetchRes = null;
+
+  try {
+    fetchRes = await hybridFn(pin.pin_id, signal ? { signal } : {});
+    const { isRateLimited, isTransient, isConfirmed404: isConfirmedDead } = classifyInspectPinOutcome(fetchRes, null);
+    if (!fetchRes?.ok && !isConfirmedDead && !isRateLimited && !isTransient && !signal?.aborted) {
+      const retryJitter = options.skipJitter ? 0 : (500 + Math.floor(Math.random() * 600));
+      if (retryJitter > 0) await new Promise((r) => setTimeout(r, retryJitter));
+      fetchRes = await htmlFn(pin.pin_id, '', signal ? { signal } : undefined);
+    }
+  } catch (err) {
+    fetchError = err;
+    const { isRateLimited, isConfirmed404: isConfirmedDead } = classifyInspectPinOutcome(null, err);
+    if (!isConfirmedDead && !isRateLimited && !signal?.aborted) {
+      const retryJitter = options.skipJitter ? 0 : (500 + Math.floor(Math.random() * 600));
+      if (retryJitter > 0) await new Promise((r) => setTimeout(r, retryJitter));
+      try {
+        fetchRes = await htmlFn(pin.pin_id, '', signal ? { signal } : undefined);
+        fetchError = null;
+      } catch (retryErr) {
+        fetchError = retryErr;
+      }
+    }
+  }
+
+  let pinResourceChecked = false;
+  const resolvedHybridPin = fetchRes?.pin || fetchRes?.data || null;
+
+  if (fetchRes?.ok && resolvedHybridPin) {
+    detail = resolvedHybridPin;
+    pinResourceChecked = Boolean(
+      fetchRes.fastPath === true ||
+      fetchRes.pinResourceChecked === true ||
+      detail.pin_resource_checked === true ||
+      detail.source === 'pin_resource_fast_path'
+    );
+    const hasLinkedInDetail = Boolean(
+      detail.has_linked_annotations ||
+      (Array.isArray(detail.annotations_with_links) && detail.annotations_with_links.length > 0) ||
+      (Array.isArray(detail.annotations) && detail.annotations.some((a) => a && typeof a === 'object' && (a.url || a.idea_id)))
+    );
+    const resourceFn = typeof options.fetchPinFromPinResourceFn === 'function'
+      ? options.fetchPinFromPinResourceFn
+      : (typeof options.fetchPinHybridFn === 'function' ? null : fetchPinFromPinResource);
+    if (!hasLinkedInDetail && !pinResourceChecked && resourceFn && /^\d{10,30}$/.test(String(pin.pin_id || '')) && !signal?.aborted) {
+      try {
+        const rawResource = await resourceFn(pin.pin_id, signal ? { signal } : undefined);
+        const resourcePin = rawResource && typeof rawResource === 'object'
+          ? (rawResource.ok === true && rawResource.pin ? rawResource.pin : (rawResource.ok === false ? null : rawResource))
+          : null;
+        if (resourcePin && typeof resourcePin === 'object') {
+          pinResourceChecked = true;
+          if (
+            Array.isArray(resourcePin.annotations) &&
+            resourcePin.annotations.length > 0 &&
+            (resourcePin.has_linked_annotations || !Array.isArray(detail.annotations) || detail.annotations.length === 0)
+          ) {
+            detail = {
+              ...detail,
+              annotations: resourcePin.annotations,
+              tags: resourcePin.tags || detail.tags,
+              annotations_with_links: resourcePin.annotations_with_links || detail.annotations_with_links || [],
+              has_linked_annotations: Boolean(resourcePin.has_linked_annotations || (Array.isArray(resourcePin.annotations_with_links) && resourcePin.annotations_with_links.length > 0))
+            };
+          } else if (Array.isArray(resourcePin.annotations_with_links) && resourcePin.annotations_with_links.length > 0) {
+            detail = {
+              ...detail,
+              annotations_with_links: resourcePin.annotations_with_links,
+              has_linked_annotations: true
+            };
+          }
+        }
+      } catch (_) {}
+    }
+  } else {
+    const outcome = classifyInspectPinOutcome(fetchRes, fetchError);
+    if (outcome.isRateLimited) {
+      console.warn(`    [429 RATE LIMIT] Pin ${pin.pin_id} received 429; deferring to host circuit breaker.`);
+    } else if (outcome.isTransient) {
+      console.warn(`    [TRANSIENT/TIMEOUT] Pin ${pin.pin_id} transient error (${fetchRes?.status || fetchError?.message || 'timeout'}).`);
+    } else if (outcome.isConfirmed404) {
+      isDead = true;
+      fetchError = '404_not_found';
+    } else {
+      console.warn(`    [!] Pin ${pin.pin_id} fetch warning (non-fatal, isolated):`, fetchRes?.error || fetchError?.message || 'Empty response');
+    }
+  }
+
+  if (!options.skipJitter) {
+    const usedFastPath = Boolean(fetchRes?.fastPath);
+    const minJitter = usedFastPath ? SLEEP_MS_MIN : Math.max(900, SLEEP_MS_MIN);
+    const maxJitter = usedFastPath ? SLEEP_MS_MAX : Math.max(1400, SLEEP_MS_MAX);
+    const jitter = minJitter + Math.floor(Math.random() * Math.max(1, maxJitter - minJitter));
+    await new Promise((r) => setTimeout(r, jitter));
+  }
+
+  if (!detail && !isDead) return null;
+  return buildInspectedPinRecord(pin, detail, { fetchRes, fetchError, isDead, pinResourceChecked }, kw);
 }
 
 /**

@@ -6,7 +6,11 @@
  * (`./serp-crawler-post.mjs`), and `tracked_keywords` taxonomy/volume sync (`./taxonomy-service.mjs`).
  */
 
-import { DEFAULT_WORKSPACE_ID, resolveActivePinterestCookie } from '../workspaces/context.mjs';
+import {
+  DEFAULT_WORKSPACE_ID,
+  getWorkspaceSettingsBundle,
+  resolveActivePinterestCookie
+} from '../workspaces/context.mjs';
 import { autoDiscoverFolderCreatorsForKeyword } from './folders-crud.mjs';
 import { invalidateGlobalPulseCache } from '../../lib/cache-registry.mjs';
 import { safeWaitUntil } from '../../http/security-and-response.mjs';
@@ -146,7 +150,23 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
     leaseAcquired = true;
 
     const query = encodeURIComponent(keywordRow.keyword);
-    const appSettings = await getAppSettings(sql, { workspaceId: effectiveWorkspaceId, env: options.env || null });
+    const hasExplicitCookie = explicitCookie !== undefined && explicitCookie !== null;
+    const preloadedWsSettings = options.wsSettings || null;
+    const preloadedResolvedCookie = options.resolvedCookie || null;
+    const bundle = (!preloadedWsSettings && (!hasExplicitCookie || !preloadedResolvedCookie) && sql && typeof sql === 'function')
+      ? await getWorkspaceSettingsBundle(sql, effectiveWorkspaceId, {
+          includeCookieEnc: true,
+          env: options.env || null
+        })
+      : null;
+    const effectiveWsSettings = preloadedWsSettings || bundle?.wsSettings || null;
+    const effectiveResolvedCookie = preloadedResolvedCookie || bundle?.resolvedCookie || null;
+    const appSettings = await getAppSettings(sql, {
+      workspaceId: effectiveWorkspaceId,
+      env: options.env || null,
+      wsSettings: effectiveWsSettings,
+      resolvedCookie: effectiveResolvedCookie
+    });
 
     const enableSerpHarvest = options.enable_serp_harvest ?? appSettings.enable_serp_harvest ?? true;
     if (!enableSerpHarvest && !force) {
@@ -169,8 +189,10 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
     const excludeIgnoredPins = options.exclude_ignored_pins ?? appSettings.exclude_ignored_pins ?? true;
 
     let rawCookie = '';
-    if (explicitCookie !== undefined && explicitCookie !== null) {
+    if (hasExplicitCookie) {
       rawCookie = String(explicitCookie).trim();
+    } else if (effectiveResolvedCookie) {
+      rawCookie = effectiveResolvedCookie.rawCookie || '';
     } else {
       const resolvedCookie = await resolveActivePinterestCookie(sql, { workspaceId: effectiveWorkspaceId, env: options.env || null });
       rawCookie = resolvedCookie?.rawCookie || '';

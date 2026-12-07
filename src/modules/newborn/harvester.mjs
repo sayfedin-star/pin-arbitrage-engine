@@ -15,7 +15,7 @@ import {
   resolveEffectiveNewbornSettings,
   resolveNewbornRawCookie
 } from './settings.mjs';
-import { getWorkspaceSettings } from '../workspaces/context.mjs';
+import { getWorkspaceSettingsBundle, resolveVerifiedFolder } from '../workspaces/context.mjs';
 import { mergeCandidatePinRecords } from './surface-normalizers.mjs';
 import {
   scoreNewbornCandidate,
@@ -55,7 +55,9 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
     clusterId = null, workspaceId = null, existingRunId = null, settingsOverrides = null,
     rawCookieOverride = null, routerOptions = {}, runType = 'discovery', snowballOnly = false,
     enableRelatedPins = false, nowMs = Date.now(), signal = null, shardMode = false,
-    shardIndex = 0, shardTotal = 1, onProgress = null, onAutoPromotePins = null
+    shardIndex = 0, shardTotal = 1, onProgress = null, onAutoPromotePins = null,
+    wsSettings: preloadedWsSettings = null, resolvedCookie: preloadedResolvedCookie = null,
+    preloadedRow = undefined, verifiedFolder = null
   } = options;
 
   const wid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
@@ -65,26 +67,54 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
   const numericFolderId = folderId != null && Number(folderId) > 0 ? Number(folderId) : null;
   const numericClusterId = clusterId != null && Number(clusterId) > 0 ? Number(clusterId) : null;
 
-  const { settings } = await resolveEffectiveNewbornSettings(sql, {
-    overrides: settingsOverrides, workspaceId: wid
-  });
-
-  let wsSettings = null;
-  let folderPinGraphRules = {};
-  if (sql && typeof sql === 'function') {
-    wsSettings = await getWorkspaceSettings(sql, wid).catch((err) => {
+  const hasCookieOverride = rawCookieOverride !== null && rawCookieOverride !== undefined;
+  const needCookieEnc = !hasCookieOverride && !preloadedResolvedCookie;
+  const needBundle = Boolean(
+    sql && typeof sql === 'function' &&
+    (!preloadedWsSettings || needCookieEnc || preloadedRow === undefined)
+  );
+  let bundle = null;
+  if (needBundle) {
+    bundle = await getWorkspaceSettingsBundle(sql, wid, {
+      includeNewborn: preloadedRow === undefined,
+      includeCookieEnc: needCookieEnc,
+      env: options.env || routerOptions.env || {}
+    }).catch((err) => {
       console.error('[newborn/harvester] getWorkspaceSettings DB error:', redactSecrets(err?.message || String(err)));
       throw err;
     });
+  }
+
+  const effectivePreloadedRow = preloadedRow !== undefined ? preloadedRow : bundle?.newbornSettings;
+  const { settings } = await resolveEffectiveNewbornSettings(sql, {
+    overrides: settingsOverrides,
+    workspaceId: wid,
+    preloadedRow: effectivePreloadedRow
+  });
+
+  let wsSettings = preloadedWsSettings || bundle?.wsSettings || null;
+  let folderPinGraphRules = {};
+  if (sql && typeof sql === 'function') {
     if (wsSettings && wsSettings.updated_at) {
       applyWorkspaceExtractionTargetsToSettings(settings, wsSettings, settingsOverrides, {
         hasCustomProfile: false
       });
     }
     if (numericFolderId !== null) {
-      const fRows = await sql`SELECT pin_graph_rules, newborn_crawl_enabled, metadata FROM keyword_folders WHERE id = ${numericFolderId} AND workspace_id = ${wid} LIMIT 1;`;
-      if (fRows?.[0] && isNewbornFolderPaused(fRows[0])) {
-        const isDisabled = fRows[0].newborn_crawl_enabled === false;
+      let folderRow = null;
+      if (
+        verifiedFolder &&
+        typeof verifiedFolder === 'object' &&
+        Number(verifiedFolder.id) === numericFolderId &&
+        Number(verifiedFolder.workspace_id) === wid
+      ) {
+        folderRow = await resolveVerifiedFolder(sql, numericFolderId, wid, verifiedFolder);
+      } else {
+        const fRows = await sql`SELECT pin_graph_rules, newborn_crawl_enabled, metadata FROM keyword_folders WHERE id = ${numericFolderId} AND workspace_id = ${wid} LIMIT 1;`;
+        folderRow = fRows?.[0] || null;
+      }
+      if (folderRow && isNewbornFolderPaused(folderRow)) {
+        const isDisabled = folderRow.newborn_crawl_enabled === false;
         const err = new Error(
           isDisabled
             ? `Newborn discovery crawling is disabled for campaign folder ${numericFolderId}.`
@@ -94,16 +124,19 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
         err.code = isDisabled ? 'CAMPAIGN_NEWBORN_CRAWL_DISABLED' : 'FOLDER_CRAWLING_PAUSED';
         throw err;
       }
-      if (fRows?.[0]?.pin_graph_rules && typeof fRows[0].pin_graph_rules === 'object') {
-        folderPinGraphRules = fRows[0].pin_graph_rules;
+      if (folderRow?.pin_graph_rules && typeof folderRow.pin_graph_rules === 'object') {
+        folderPinGraphRules = folderRow.pin_graph_rules;
       }
     }
   }
 
   const resolveRootPin = Boolean(settings.qualification?.resolve_root_pin === true);
-  const resolvedCookie = rawCookieOverride !== null && rawCookieOverride !== undefined
+  const resolvedCookie = hasCookieOverride
     ? { rawCookie: String(rawCookieOverride).trim(), source: 'override' }
-    : await resolveNewbornRawCookie(sql, options.env || routerOptions.env || {}, { workspaceId: wid });
+    : await resolveNewbornRawCookie(sql, options.env || routerOptions.env || {}, {
+        workspaceId: wid,
+        resolvedCookie: preloadedResolvedCookie || bundle?.resolvedCookie || null
+      });
 
   const router = new NewbornCookieRouter({
     rawCookie: resolvedCookie.rawCookie,

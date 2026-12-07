@@ -13,7 +13,7 @@ import {
   classifySequenceRole,
   cleanHumanTitle
 } from './cluster-intel-scoring.mjs';
-import { redactKeyword } from './ci-redaction.mjs';
+import { redactKeyword } from '../../src/lib/ci-redaction.mjs';
 
 /**
  * Extract pin fields with complete fallback chain (never fabricating 180d age when date is omitted).

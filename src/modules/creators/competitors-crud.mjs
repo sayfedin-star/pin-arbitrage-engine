@@ -14,6 +14,7 @@ export { sanitizeStoredCeilingDelta };
 export {
   pruneDeadZeroOneCreators,
   assertCompetitorInWorkspace,
+  assertCompetitorsInWorkspace,
   deleteCompetitorSnapshot,
   deleteCompetitor,
   resolveLocalCompetitorId,

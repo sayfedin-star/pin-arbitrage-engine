@@ -14,9 +14,8 @@ import { isCampaignFolderMetadataPaused, isNewbornFolderPaused } from '../../lib
 import {
   DEFAULT_WORKSPACE_ID,
   assertFolderInWorkspace,
-  getWorkspaceSettings,
+  getWorkspaceSettingsBundle,
   parsePositiveWorkspaceId,
-  resolveActivePinterestCookie,
   buildRelatedPinsStatus
 } from '../workspaces/context.mjs';
 import { parseStrictPositiveInt } from '../workspaces/entity-lifecycle.mjs';
@@ -83,7 +82,21 @@ export async function runModularKeywordIntake(sql, options = {}) {
     folderId = Number(folderRow.id);
   }
 
-  const workspaceSettings = await getWorkspaceSettings(sql, wid);
+  const runExpansion = options.run_expansion !== false;
+  const runSerp = Boolean(options.run_serp === true || options.crawl_serp === true);
+  const rawNewbornToggle = options.extract_newborn_pins !== undefined
+    ? options.extract_newborn_pins
+    : options.run_newborn;
+  const runNewborn = (rawNewbornToggle === undefined || rawNewbornToggle === null)
+    ? (folderRow ? folderRow.newborn_crawl_enabled !== false : true)
+    : !(rawNewbornToggle === false || rawNewbornToggle === 'false' || rawNewbornToggle === 0);
+
+  const settingsBundle = await getWorkspaceSettingsBundle(sql, wid, {
+    includeNewborn: Boolean(runNewborn),
+    includeCookieEnc: Boolean((runSerp || runNewborn) && !options.cookie),
+    env: options.env || null
+  });
+  const workspaceSettings = settingsBundle.wsSettings;
   const wsDefaultTopN = clampSerpTopN(workspaceSettings?.default_serp_top_n, 25);
   const explicitTopN = options.serp_top_n ?? options.target_pin_count ?? options.max_serp_pins ?? null;
   if (explicitTopN !== null && explicitTopN !== '' && typeof explicitTopN !== 'number' && typeof explicitTopN !== 'string') {
@@ -101,15 +114,6 @@ export async function runModularKeywordIntake(sql, options = {}) {
   );
   const enabledOverride = resolveEnabledOverride(options.enable_related_pins);
   const relatedPinsStatus = buildRelatedPinsStatus(mergedPinGraphRules, { enabledOverride });
-
-  const runExpansion = options.run_expansion !== false;
-  const runSerp = Boolean(options.run_serp === true || options.crawl_serp === true);
-  const rawNewbornToggle = options.extract_newborn_pins !== undefined
-    ? options.extract_newborn_pins
-    : options.run_newborn;
-  const runNewborn = (rawNewbornToggle === undefined || rawNewbornToggle === null)
-    ? (folderRow ? folderRow.newborn_crawl_enabled !== false : true)
-    : !(rawNewbornToggle === false || rawNewbornToggle === 'false' || rawNewbornToggle === 0);
   if (options.capsule_mode !== undefined && options.capsule_mode !== null && typeof options.capsule_mode !== 'string') {
     throw createHttpError(400, 'capsule_mode must be a string.', { code: 'BAD_REQUEST' });
   }
@@ -170,7 +174,7 @@ export async function runModularKeywordIntake(sql, options = {}) {
       sql,
       folderId,
       registeredKeywords.map((k) => k.id),
-      { workspaceId: wid }
+      { workspaceId: wid, verifiedFolder: folderRow }
     );
     linkedToFolderCount = Math.max(Number(linkRes?.added || 0), registeredKeywords.length);
   }
@@ -320,13 +324,15 @@ export async function runModularKeywordIntake(sql, options = {}) {
       serpResults.push({ skipped: true, reason: serpDisabledReason, folder_id: folderId });
     } else {
       const resolvedCookieObj = options.cookie
-        ? { rawCookie: String(options.cookie).trim() }
-        : await resolveActivePinterestCookie(sql, { workspaceId: wid, env: options.env || null });
+        ? { rawCookie: String(options.cookie).trim(), hasCookie: String(options.cookie).trim().length > 10, decryptFailed: false, source: 'override' }
+        : settingsBundle.resolvedCookie;
 
       for (const kw of registeredKeywords) {
         try {
           const crawlRes = await crawlKeywordSERP(sql, kw.id, {
             cookie: resolvedCookieObj?.rawCookie ?? '',
+            wsSettings: workspaceSettings,
+            resolvedCookie: resolvedCookieObj,
             workspaceId: wid,
             folderId,
             folder_serp_top_n: effectiveSerpTopN,
@@ -370,7 +376,10 @@ export async function runModularKeywordIntake(sql, options = {}) {
         env: options.env || null,
         settingsOverrides: newbornOverrides,
         isSnowball: false,
-        rawCookieOverride: options.cookie ?? null
+        rawCookieOverride: options.cookie ?? null,
+        wsSettings: workspaceSettings,
+        resolvedCookie: settingsBundle.resolvedCookie,
+        preloadedRow: settingsBundle.newbornSettings
       });
       if (!preflight.ok) {
         newbornRun = {
@@ -387,7 +396,9 @@ export async function runModularKeywordIntake(sql, options = {}) {
             folderId,
             workspaceId: wid,
             settingsOverrides: preflight.sanitized_overrides,
-            env: options.env || null
+            env: options.env || null,
+            wsSettings: workspaceSettings,
+            verifiedFolder: folderRow
           });
           if (preflight.warnings.length > 0 && newbornRun && typeof newbornRun === 'object') {
             newbornRun.preflight_warnings = preflight.warnings;
@@ -406,7 +417,11 @@ export async function runModularKeywordIntake(sql, options = {}) {
             pinGraphRules: mergedPinGraphRules,
             settingsOverrides: preflight.sanitized_overrides,
             env: options.env || null,
-            ctx: options.ctx || null
+            ctx: options.ctx || null,
+            wsSettings: workspaceSettings,
+            resolvedCookie: settingsBundle.resolvedCookie,
+            preloadedRow: settingsBundle.newbornSettings,
+            verifiedFolder: folderRow
           });
           if (preflight.warnings.length > 0 && newbornRun && typeof newbornRun === 'object') {
             newbornRun.preflight_warnings = preflight.warnings;
