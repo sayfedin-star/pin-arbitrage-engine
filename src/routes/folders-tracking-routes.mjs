@@ -184,15 +184,17 @@ export function registerFolderTrackingSubroutes(app, {
         ? body.seed_pin_ids
         : (body.pin_id !== undefined ? [body.pin_id] : (body.seed_pin_id !== undefined ? [body.seed_pin_id] : [])));
     const rawPinList = Array.isArray(rawPinsInput) ? rawPinsInput : (rawPinsInput !== null ? [rawPinsInput] : []);
-    const trimmedPins = rawPinList.map((id) => toSafePrimitiveString(id).trim()).filter(Boolean);
-    if (trimmedPins.length === 0 || trimmedPins.some((id) => !isValidPinId(id))) {
+    if (
+      rawPinList.length === 0 ||
+      rawPinList.some((id) => (typeof id !== 'string' && typeof id !== 'number') || !isValidPinId(String(id).trim()))
+    ) {
       return jsonResponse({
         success: false,
         error: 'BAD_REQUEST',
         message: 'Provide at least one valid numeric pin_id (10-30 digits).'
       }, 400);
     }
-    const cleanPinIds = Array.from(new Set(trimmedPins)).sort((a, b) => a.localeCompare(b));
+    const cleanPinIds = Array.from(new Set(rawPinList.map((id) => String(id).trim()))).sort((a, b) => a.localeCompare(b));
     const cleanSource = toSafePrimitiveString(body.source_type || body.source).trim().toLowerCase() || 'manual';
     const cleanDepth = Math.min(3, Math.max(1, Math.round(Number(body.depth) || 1)));
 

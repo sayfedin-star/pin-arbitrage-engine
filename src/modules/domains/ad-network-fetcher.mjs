@@ -7,6 +7,7 @@
  */
 
 import { safeExternalFetch, SsrfBlockedError } from '../../lib/net-guard.mjs';
+import { redactSecrets } from '../../http/security-and-response.mjs';
 import { redactDomain, redactText } from '../../lib/ci-redaction.mjs';
 import { jsonbParam } from '../../db/client.mjs';
 import { normalizeExternalDomain } from '../../domain/pin-intelligence.mjs';
@@ -98,7 +99,7 @@ export async function fetchAdsTxt(cleanDomain, { fetchImpl = safeExternalFetch }
 /**
  * Fetches, detects network, tracks transitions, and caches results into Unified PostgreSQL.
  */
-export async function fetchAndCacheDomainAdNetwork(sql, rawDomain, { forceRefresh = false, fastPath = false, throwOnDbError = false, workspaceId = null } = {}) {
+export async function fetchAndCacheDomainAdNetwork(sql, rawDomain, { forceRefresh = false, fastPath = false, throwOnDbError = false, workspaceId = null, fetchAdsTxtFn = fetchAdsTxt } = {}) {
   const cleanDomain = normalizeExternalDomain(rawDomain);
   if (!cleanDomain) return null;
 
@@ -125,7 +126,7 @@ export async function fetchAndCacheDomainAdNetwork(sql, rawDomain, { forceRefres
       WHERE domain = ${cleanDomain};
     `;
   } catch (dbReadErr) {
-    console.error(`[ad-network-service] DB cache read failed for ${redactDomain(cleanDomain)}:`, redactText(dbReadErr?.message || String(dbReadErr), { domains: [cleanDomain] }));
+    console.error(`[ad-network-service] DB cache read failed for ${redactDomain(cleanDomain)}:`, redactSecrets(redactText(dbReadErr?.message || String(dbReadErr), { domains: [cleanDomain] })));
     if (throwOnDbError) {
       const wrapped = dbReadErr instanceof Error ? dbReadErr : new Error(String(dbReadErr));
       wrapped.isDbError = true;
@@ -166,7 +167,7 @@ export async function fetchAndCacheDomainAdNetwork(sql, rawDomain, { forceRefres
   }
 
   // 2. Fetch ads.txt
-  const fetchRes = await fetchAdsTxt(cleanDomain);
+  const fetchRes = await fetchAdsTxtFn(cleanDomain);
 
   let detectedNetwork = KNOWN_AD_NETWORKS.FAILED;
   let managerDomain = null;
@@ -297,7 +298,7 @@ export async function fetchAndCacheDomainAdNetwork(sql, rawDomain, { forceRefres
       checked_at: new Date().toISOString()
     });
   } catch (dbWriteErr) {
-    console.error(`[ad-network-service] DB persist failed for ${redactDomain(cleanDomain)}:`, redactText(dbWriteErr?.message || String(dbWriteErr), { domains: [cleanDomain] }));
+    console.error(`[ad-network-service] DB persist failed for ${redactDomain(cleanDomain)}:`, redactSecrets(redactText(dbWriteErr?.message || String(dbWriteErr), { domains: [cleanDomain] })));
     if (throwOnDbError) {
       const wrapped = dbWriteErr instanceof Error ? dbWriteErr : new Error(String(dbWriteErr));
       wrapped.isDbError = true;

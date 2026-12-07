@@ -6,6 +6,7 @@
  * Extracted from src/modules/domains/whois-age-service.mjs.
  */
 
+import { redactSecrets } from '../../http/security-and-response.mjs';
 import { redactDomain, redactText } from '../../lib/ci-redaction.mjs';
 import { normalizeExternalDomain } from '../../domain/pin-intelligence.mjs';
 import { domainFactsEligibleCteSql } from './enrichment-scope-sql.mjs';
@@ -22,7 +23,7 @@ function tagDatabaseError(err) {
  * Primary: https://api.domainee.dev/v1/tools/domain-age-checker?domain=http://<domain>/
  * Fallback: https://rdap.org/domain/<domain>
  */
-export async function fetchAndCacheDomainAge(sql, rawDomain, { forceRefresh = false, fastPath = false, throwOnDbError = false, workspaceId = null } = {}) {
+export async function fetchAndCacheDomainAge(sql, rawDomain, { forceRefresh = false, fastPath = false, throwOnDbError = false, workspaceId = null, resolveDatesFn = resolveDomainRegistrationDates } = {}) {
   const cleanDomain = normalizeExternalDomain(rawDomain);
   if (!cleanDomain) return null;
 
@@ -65,7 +66,7 @@ export async function fetchAndCacheDomainAge(sql, rawDomain, { forceRefresh = fa
         };
       }
     } catch (dbReadErr) {
-      console.error(`[whois-age-service] DB cache read failed for ${redactDomain(cleanDomain)}:`, redactText(dbReadErr?.message || String(dbReadErr), { domains: [cleanDomain] }));
+      console.error(`[whois-age-service] DB cache read failed for ${redactDomain(cleanDomain)}:`, redactSecrets(redactText(dbReadErr?.message || String(dbReadErr), { domains: [cleanDomain] })));
       if (throwOnDbError) {
         throw tagDatabaseError(dbReadErr);
       }
@@ -88,7 +89,7 @@ export async function fetchAndCacheDomainAge(sql, rawDomain, { forceRefresh = fa
     };
   }
 
-  const resolvedDates = await resolveDomainRegistrationDates(cleanDomain);
+  const resolvedDates = await resolveDatesFn(cleanDomain);
   const { created, updated, expires, source } = resolvedDates;
   let { ageDays, ageYears } = resolvedDates;
 
@@ -194,7 +195,7 @@ export async function fetchAndCacheDomainAge(sql, rawDomain, { forceRefresh = fa
       age_status: status
     };
   } catch (dbWriteErr) {
-    console.error(`[whois-age-service] DB persist failed for ${redactDomain(cleanDomain)}:`, redactText(dbWriteErr?.message || String(dbWriteErr), { domains: [cleanDomain] }));
+    console.error(`[whois-age-service] DB persist failed for ${redactDomain(cleanDomain)}:`, redactSecrets(redactText(dbWriteErr?.message || String(dbWriteErr), { domains: [cleanDomain] })));
     throw tagDatabaseError(dbWriteErr);
   }
 }

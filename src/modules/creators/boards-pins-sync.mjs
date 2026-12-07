@@ -6,6 +6,7 @@
  */
 
 import { Semaphore } from '../../utils.mjs';
+import { isFatalPgSqlError } from '../../db/retry.mjs';
 import {
   fetchBoardFeedResource,
   fetchBoardPinsPidgets,
@@ -238,6 +239,7 @@ export async function syncCompetitorBoardPins(
     try {
       boardStats = await recomputeBoardTotalsAndGains(sql, numericId, resolvedBoardId);
     } catch (statsErr) {
+      if (isFatalPgSqlError(statsErr)) throw statsErr;
       console.warn('[syncCompetitorBoardPins] Board stats recompute warning:', redactSecrets(statsErr?.message || String(statsErr)));
     }
   }
@@ -291,13 +293,14 @@ export async function syncAllCompetitorBoardPins(
   let stoppedReason = null;
 
   if (cleanUsername && isNaN(numericId)) {
-    numericId = await resolveLocalCompetitorId(sql, cleanUsername, { expectedUsername: cleanUsername });
+    numericId = await resolveLocalCompetitorId(sql, cleanUsername, { expectedUsername: cleanUsername, throwOnError: true });
   } else if (!cleanUsername && !isNaN(numericId)) {
     try {
       const [c] = await sql`SELECT id, username FROM competitor_profiles WHERE id = ${numericId} LIMIT 1;`;
       if (c?.username) cleanUsername = normalizePinterestUsername(c.username);
     } catch (err) {
-      errors.push({ stage: 'resolve_profile', message: redactSecrets(err.message) });
+      if (isFatalPgSqlError(err)) throw err;
+      errors.push({ stage: 'resolve_profile', message: redactSecrets(err?.message || String(err)) });
     }
   }
 
@@ -330,7 +333,8 @@ export async function syncAllCompetitorBoardPins(
         errors.push({ stage: 'sync_boards', message: redactSecrets(boardsRes.error) });
       }
     } catch (err) {
-      errors.push({ stage: 'sync_boards', message: redactSecrets(err.message) });
+      if (isFatalPgSqlError(err)) throw err;
+      errors.push({ stage: 'sync_boards', message: redactSecrets(err?.message || String(err)) });
     }
   }
 
@@ -344,7 +348,8 @@ export async function syncAllCompetitorBoardPins(
         ORDER BY COALESCE(pin_count, 0) DESC, name ASC;
       `;
     } catch (err) {
-      errors.push({ stage: 'load_boards', message: redactSecrets(err.message) });
+      if (isFatalPgSqlError(err)) throw err;
+      errors.push({ stage: 'load_boards', message: redactSecrets(err?.message || String(err)) });
     }
   }
 
@@ -406,7 +411,8 @@ export async function syncAllCompetitorBoardPins(
         errors.push({ stage: 'board_feed', board_id: bId, board_name: bName, message: redactSecrets(res?.error || 'Board sync failed') });
       }
     } catch (err) {
-      const safeMsg = redactSecrets(err.message);
+      if (isFatalPgSqlError(err)) throw err;
+      const safeMsg = redactSecrets(err?.message || String(err));
       errors.push({ stage: 'board_feed', board_id: bId, board_name: bName, message: safeMsg });
       if (err?.code === 'CIRCUIT_BREAKER_OPEN') {
         truncatedByBudget = true; stoppedReason = 'circuit_breaker_open'; abortFanout = true;

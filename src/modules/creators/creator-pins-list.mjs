@@ -7,6 +7,7 @@
  */
 
 import { escapeSqlWildcards } from '../../utils.mjs';
+import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX, isPinterestInternalDomain } from '../domains/domain-constants.mjs';
 import { decodeHtmlEntities, normalizePinterestUsername } from '../../domain/normalizers.mjs';
@@ -147,6 +148,7 @@ export async function listCompetitorAccountPins(sql, competitorIdOrUsername, opt
       });
       if (inferredDomain) primaryDomain = inferredDomain;
     } catch (domErr) {
+      if (isFatalPgSqlError(domErr)) throw domErr;
       console.warn('[listCompetitorAccountPins] Primary domain inference warning:', redactSecrets(domErr?.message || String(domErr)));
     }
   }

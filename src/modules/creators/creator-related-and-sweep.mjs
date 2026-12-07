@@ -17,7 +17,7 @@ const decodeSafeUrl = (raw) => (raw ? sanitizeHttpUrl(String(raw), { allowRelati
  */
 export async function getCompetitorRelatedIntersections(sql, competitorId, options = {}) {
   const wid = parsePositiveWorkspaceId(options.workspaceId ?? options.workspace_id) || DEFAULT_WORKSPACE_ID;
-  const numericId = await resolveLocalCompetitorId(sql, competitorId);
+  const numericId = await resolveLocalCompetitorId(sql, competitorId, { throwOnError: true });
   if (!numericId || isNaN(numericId)) throw new Error('Valid competitorId is required.');
 
   const rawMin = options.min_overlap ?? options.min_seed_overlap;

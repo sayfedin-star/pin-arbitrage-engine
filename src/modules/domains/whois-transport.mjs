@@ -10,6 +10,7 @@ import net from 'node:net';
 import { StringDecoder } from 'node:string_decoder';
 import { escapeSqlWildcards } from '../../utils.mjs';
 import { connectSafeTcpSocket, safeExternalFetch } from '../../lib/net-guard.mjs';
+import { redactSecrets } from '../../http/security-and-response.mjs';
 import { redactDomain, redactText } from '../../lib/ci-redaction.mjs';
 
 export const CRT_SH_MAX_BYTES = 2 * 1024 * 1024; // 2 MB hard cap for crt.sh JSON responses
@@ -220,7 +221,7 @@ export async function queryWhoisHttpsRdap(cleanDomain, { fetchImpl = safeExterna
 /**
  * Multi-tier registration date resolver (Authoritative Registry RDAP -> Socket WHOIS / HTTPS RDAP -> Domainee -> crt.sh).
  */
-export async function resolveDomainRegistrationDates(cleanDomain) {
+export async function resolveDomainRegistrationDates(cleanDomain, { fetchImpl = safeExternalFetch, skipSocketWhois = false } = {}) {
   let created = null;
   let updated = null;
   let expires = null;
@@ -239,7 +240,7 @@ export async function resolveDomainRegistrationDates(cleanDomain) {
 
   if (directRdapUrl) {
     try {
-      const rdapRes = await safeExternalFetch(directRdapUrl, {
+      const rdapRes = await fetchImpl(directRdapUrl, {
         headers: {
           'Accept': 'application/rdap+json, application/json',
           'User-Agent': 'Mozilla/5.0 (compatible; PinArbitrageEngine/1.0)'
@@ -266,7 +267,7 @@ export async function resolveDomainRegistrationDates(cleanDomain) {
   }
 
   // Tier 2: Direct Socket WHOIS or HTTPS RDAP for ccTLDs (.me, .co, .io, .ai, etc.)
-  if (!created) {
+  if (!created && !skipSocketWhois) {
     try {
       const whoisRaw = await queryWhoisSocket(cleanDomain);
       if (whoisRaw) {
@@ -302,7 +303,7 @@ export async function resolveDomainRegistrationDates(cleanDomain) {
   if (!created) {
     try {
       const apiUrl = `https://api.domainee.dev/v1/tools/domain-age-checker?domain=${encodeURIComponent(`http://${cleanDomain}/`)}`;
-      const res = await safeExternalFetch(apiUrl, {
+      const res = await fetchImpl(apiUrl, {
         headers: {
           'Accept': 'application/json',
           'User-Agent': 'Mozilla/5.0 (compatible; PinArbitrageEngine/1.0)'
@@ -333,7 +334,7 @@ export async function resolveDomainRegistrationDates(cleanDomain) {
     let crtRes;
     try {
       const crtUrl = `https://crt.sh/?q=${encodeURIComponent(cleanDomain)}&output=json`;
-      crtRes = await safeExternalFetch(crtUrl, {
+      crtRes = await fetchImpl(crtUrl, {
         headers: {
           'Accept': 'application/json',
           'User-Agent': 'Mozilla/5.0 (compatible; PinArbitrageEngine/1.0)'
@@ -361,7 +362,7 @@ export async function resolveDomainRegistrationDates(cleanDomain) {
       }
     } catch (crtErr) {
       if (crtErr?.code === 'RESPONSE_TOO_LARGE') {
-        console.warn(`[whois-age-service] Skipped oversized crt.sh payload for ${redactDomain(cleanDomain)}: ${redactText(crtErr.message, { domains: [cleanDomain] })}`);
+        console.warn(`[whois-age-service] Skipped oversized crt.sh payload for ${redactDomain(cleanDomain)}: ${redactSecrets(redactText(crtErr?.message || String(crtErr), { domains: [cleanDomain] }))}`);
       }
     } finally {
       if (crtRes?.body && !crtRes.bodyUsed) {

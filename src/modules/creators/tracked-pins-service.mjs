@@ -45,7 +45,8 @@ async function resolveCreatorTarget(sql, { competitorId = null, username = '' } 
   const cleanUser = normalizePinterestUsername(toSafePrimitiveString(username) || (!hasNumericId ? rawCid : ''));
   const lookupArg = hasNumericId ? parseInt(rawCid, 10) : cleanUser;
   const resolvedId = await resolveLocalCompetitorId(sql, lookupArg, {
-    expectedUsername: cleanUser
+    expectedUsername: cleanUser,
+    throwOnError: true
   });
   if (!resolvedId) {
     return { competitorId: null, username: '' };

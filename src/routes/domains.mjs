@@ -61,7 +61,7 @@ export async function domainsRoutesPlugin(app) {
     const { sql, workspaceId } = request.paeApi;
     const numericWid = Number(workspaceId) || 1;
     try {
-      const refreshResult = await refreshDomainIntelligenceRollup(sql, { workspaceId: numericWid });
+      const refreshResult = await refreshDomainIntelligenceRollup(sql, { workspaceId: numericWid, throwOnError: true });
       if (refreshResult?.success === false) {
         return apiError('ROLLUP_REFRESH_FAILED', redactSecrets(refreshResult.error || 'Rollup refresh failed'), 500, { refreshed: false });
       }

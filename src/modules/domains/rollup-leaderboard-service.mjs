@@ -10,6 +10,7 @@
 
 import { escapeSqlLike } from './whois-age-service.mjs';
 import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from './domain-constants.mjs';
+import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { safeWaitUntil, redactSecrets } from '../../http/security-and-response.mjs';
 import {
   sqlFrag,
@@ -212,16 +213,14 @@ async function refreshSingleWorkspaceRollup(sql, wid, referenceTime) {
  * Refreshes workspace-isolated `domain_intelligence_rollup (workspace_id, domain)`.
  * When `workspaceId` is provided, refreshes strictly that workspace; otherwise refreshes every workspace.
  */
-export async function refreshDomainIntelligenceRollup(sql, { workspaceId = null } = {}) {
+export async function refreshDomainIntelligenceRollup(sql, { workspaceId = null, throwOnError = false } = {}) {
   const wid = parseOptionalWorkspaceId(workspaceId);
   const lockKey = wid !== null ? `ws:${wid}` : 'all';
-  if (inflightByScope.has(lockKey)) {
-    return inflightByScope.get(lockKey);
-  }
+  let sharedPromise = inflightByScope.get(lockKey);
 
-  const runRefresh = async () => {
-    const referenceTime = new Date(Math.floor(Date.now() / 3600000) * 3600000).toISOString();
-    try {
+  if (!sharedPromise) {
+    const runRefresh = async () => {
+      const referenceTime = new Date(Math.floor(Date.now() / 3600000) * 3600000).toISOString();
       let targetWorkspaceIds = [];
       if (wid !== null) {
         targetWorkspaceIds = [wid];
@@ -247,18 +246,25 @@ export async function refreshDomainIntelligenceRollup(sql, { workspaceId = null 
         workspaces_refreshed: targetWorkspaceIds.length,
         per_workspace: perWorkspace
       };
-    } catch (err) {
-      const safeMsg = redactSecrets(err?.message || 'Rollup refresh failed');
-      console.warn('[refreshDomainIntelligenceRollup] Error refreshing rollup:', safeMsg);
-      return { success: false, error: safeMsg };
-    }
-  };
+    };
 
-  const promise = runRefresh().finally(() => {
-    inflightByScope.delete(lockKey);
-  });
-  inflightByScope.set(lockKey, promise);
-  return promise;
+    sharedPromise = runRefresh()
+      .then((value) => ({ ok: true, value }))
+      .catch((err) => {
+        const safeMsg = redactSecrets(err?.message || 'Rollup refresh failed');
+        console.warn('[refreshDomainIntelligenceRollup] Error refreshing rollup:', safeMsg);
+        return { ok: false, err, safeMsg };
+      })
+      .finally(() => {
+        inflightByScope.delete(lockKey);
+      });
+    inflightByScope.set(lockKey, sharedPromise);
+  }
+
+  const outcome = await sharedPromise;
+  if (outcome.ok) return outcome.value;
+  if (throwOnError || isFatalPgSqlError(outcome.err)) throw outcome.err;
+  return { success: false, error: outcome.safeMsg };
 }
 
 /**

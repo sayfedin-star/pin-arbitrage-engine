@@ -18,6 +18,7 @@ import {
   persistTypeaheadExpansions,
   persistInterestExpansions
 } from '../../src/modules/keywords/expansion-engine.mjs';
+import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { redactKeyword, redactText } from '../../src/lib/ci-redaction.mjs';
 
 export async function runStage0KeywordExpansions(
@@ -67,7 +68,7 @@ export async function runStage0KeywordExpansions(
         summary.typeahead_upserted += Number(up?.upserted_count || 0);
       }
     } catch (err) {
-      summary.errors.push(`typeahead:${redactKeyword(kw.keyword, { id: kw.id })}:${redactText(err?.message || String(err), { keywords: [kw.keyword] })}`);
+      summary.errors.push(`typeahead:${redactKeyword(kw.keyword, { id: kw.id })}:${redactSecrets(redactText(err?.message || String(err), { keywords: [kw.keyword] }))}`);
     }
 
     try {
@@ -94,7 +95,7 @@ export async function runStage0KeywordExpansions(
         summary.interest_upserted += Number(up?.upserted_count || 0);
       }
     } catch (err) {
-      summary.errors.push(`interest:${redactKeyword(kw.keyword, { id: kw.id })}:${redactText(err?.message || String(err), { keywords: [kw.keyword] })}`);
+      summary.errors.push(`interest:${redactKeyword(kw.keyword, { id: kw.id })}:${redactSecrets(redactText(err?.message || String(err), { keywords: [kw.keyword] }))}`);
     }
 
     try {
@@ -110,7 +111,7 @@ export async function runStage0KeywordExpansions(
         summary.trends_upserted += Number(trRes.expansions_upserted || 0);
       }
     } catch (err) {
-      summary.errors.push(`trends:${redactKeyword(kw.keyword, { id: kw.id })}:${redactText(err?.message || String(err), { keywords: [kw.keyword] })}`);
+      summary.errors.push(`trends:${redactKeyword(kw.keyword, { id: kw.id })}:${redactSecrets(redactText(err?.message || String(err), { keywords: [kw.keyword] }))}`);
     }
   })));
 

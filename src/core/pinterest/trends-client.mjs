@@ -11,6 +11,7 @@
 import { getStandardPinterestHeaders, pinterestFetch } from './client.mjs';
 import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { TtlSingleflightCache } from '../../lib/ttl-cache.mjs';
+import { redactSecrets } from '../../http/security-and-response.mjs';
 import { redactKeyword, redactText } from '../../lib/ci-redaction.mjs';
 
 const ISO_COUNTRY_CODE_RE = /^[A-Z]{2}$/;
@@ -176,7 +177,7 @@ export async function fetchTrendsTermImages(term, country = 'US', options = {}) 
       } catch (err) {
         console.warn(
           `[fetchTrendsTermImages] Failed for ${redactKeyword(cleanTerm)}:`,
-          redactText(err?.message || String(err), { keywords: [cleanTerm] })
+          redactSecrets(redactText(err?.message || String(err), { keywords: [cleanTerm] }))
         );
         return [];
       } finally {

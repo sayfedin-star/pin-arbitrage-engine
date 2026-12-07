@@ -211,7 +211,7 @@ export async function fetchPinterestTrendsPopularPins(sql, term, country = 'US',
   }
 
   const searchQuery = encodeURIComponent(cleanTerm);
-  const url = `https://www.pinterest.com/resource/BaseSearchResource/get/?source_url=${encodeURIComponent(`/search/pins/?q=${cleanTerm}`)}&data=${encodeURIComponent(JSON.stringify({ options: { query: cleanTerm, scope: 'pins', page_size: 12 }, context: {} }))}`;
+  const url = `https://www.pinterest.com/resource/BaseSearchResource/get/?source_url=${encodeURIComponent(`/search/pins/?q=${cleanTerm}`)}&data=${encodeURIComponent(JSON.stringify({ options: { query: cleanTerm, scope: 'pins', page_size: 25 }, context: {} }))}`;
 
   let res;
   let usedAuth = false;
@@ -360,6 +360,6 @@ export async function fetchPinterestTrendsPopularPins(sql, term, country = 'US',
     };
   } catch (err) {
     if (isPgProgrammingError(err)) throw err;
-    return { success: false, error: err.message };
+    return { success: false, error: redactSecrets(err?.message || String(err)) };
   }
 }

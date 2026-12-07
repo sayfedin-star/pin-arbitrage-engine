@@ -6,6 +6,8 @@
  * - POST /api/creators/related-pins/dispatch-workflow
  */
 
+import { isTransientPgConnectionError } from '../db/client.mjs';
+import { isFatalPgSqlError } from '../db/retry.mjs';
 import { fastRefreshCompetitorArchivedPins } from '../modules/creators/creator-ingest.mjs';
 import { getOrSyncBoardDetail, syncCompetitorBoardPins } from '../modules/creators/boards-service.mjs';
 import { quickPulseCreator, runFullSweepCreator } from '../modules/creators/creator-analytics.mjs';
@@ -81,12 +83,14 @@ async function executeDirectCreatorCrawl({
           const r = await quickPulseCreator(sql, t.id, cookie, { workspaceId: numericWid, pulseOnly: true });
           results.push({ id: t.rawId, username: t.username, ok: true, ...r });
         } catch (itemErr) {
+          if (isTransientPgConnectionError(itemErr) || isFatalPgSqlError(itemErr)) throw itemErr;
           results.push({ id: t.rawId, username: t.username, ok: false, error: redactSecrets(itemErr?.message || String(itemErr)) });
         }
       }
       await invalidateCreatorsCache(numericWid);
       return apiOk({ execution_mode: 'direct', crawl_mode: 'pulse_only', results });
     } catch (err) {
+      if (isTransientPgConnectionError(err)) throw err;
       if (err?.message && (err.message.includes('429') || err.message.includes('403'))) {
         const errHost = err?.host || 'www';
         safeWaitUntil(ctx, () => tripPinterestCircuitBreaker(env, `Rate limit in dispatch-crawl pulse: ${err.message}`, 900, errHost), 'tripPinterestCircuitBreaker');
@@ -116,6 +120,7 @@ async function executeDirectCreatorCrawl({
           totalRefreshed += Number(r.refreshed_count || 0);
           results.push({ id: t.rawId, ...r });
         } catch (itemErr) {
+          if (isTransientPgConnectionError(itemErr) || isFatalPgSqlError(itemErr)) throw itemErr;
           results.push({ id: t.rawId, ok: false, error: redactSecrets(itemErr?.message || String(itemErr)) });
         }
       }
@@ -128,6 +133,7 @@ async function executeDirectCreatorCrawl({
         results
       });
     } catch (err) {
+      if (isTransientPgConnectionError(err)) throw err;
       return apiError('REFRESH_FAILED', redactSecrets(err?.message || String(err)), 500);
     }
   }
@@ -224,6 +230,7 @@ async function executeDirectCreatorCrawl({
         boards: syncedBoards
       }, 200, 0);
     } catch (err) {
+      if (isTransientPgConnectionError(err)) throw err;
       return apiError('BOARD_SYNC_FAILED', redactSecrets(err?.message || String(err)), 500);
     }
   }

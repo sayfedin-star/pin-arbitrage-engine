@@ -283,11 +283,15 @@ export async function newbornRunsRoutesPlugin(app) {
       const effectiveBody = folderRow ? { ...body, folder_id: folderRow.id } : body;
       const rawPinIds = body?.seed_pin_ids ?? body?.pin_ids ?? (body?.pin_id !== undefined ? [body.pin_id] : []);
       const pinArr = Array.isArray(rawPinIds) ? rawPinIds : [rawPinIds];
-      if (pinArr.some((id) => id !== null && id !== undefined && typeof id !== 'string' && typeof id !== 'number')) {
-        return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Invalid pin_id value.' }, 400, -1);
+      if (pinArr.some((id) => (typeof id !== 'string' && typeof id !== 'number') || !isValidPinId(String(id).trim()))) {
+        return jsonResponse({
+          success: false,
+          error: 'BAD_REQUEST',
+          message: 'Provide valid numeric pin_id values (10-30 digits) for manual Related Pins expansion.'
+        }, 400, -1);
       }
-      const seedPinIds = Array.from(new Set(pinArr.map((id) => toSafePrimitiveString(id).trim()).filter(Boolean)));
-      if (seedPinIds.length === 0) {
+      const cleanPinIds = Array.from(new Set(pinArr.map((id) => String(id).trim())));
+      if (cleanPinIds.length === 0) {
         return jsonResponse({
           success: false,
           error: 'BAD_REQUEST',
@@ -302,7 +306,7 @@ export async function newbornRunsRoutesPlugin(app) {
           workspaceId,
           folderId: folderRow ? folderRow.id : null,
           verifiedFolder: folderRow,
-          pinIds: seedPinIds,
+          pinIds: cleanPinIds,
           maxPages: derivedPages,
           forceRecrawl: Boolean(body?.force_recrawl ?? body?.forceRecrawl ?? body?.force),
           sourceType: 'manual',
@@ -318,15 +322,7 @@ export async function newbornRunsRoutesPlugin(app) {
         return jsonResponse({ success: true, ...seedDeepRes }, 202, -1);
       }
 
-      const cleanDirectPinIds = seedPinIds.filter(isValidPinId);
-      if (cleanDirectPinIds.length === 0 || cleanDirectPinIds.length !== seedPinIds.length) {
-        return jsonResponse({
-          success: false,
-          error: 'BAD_REQUEST',
-          message: 'Provide valid numeric pin_id values (10-30 digits) for manual Related Pins expansion.'
-        }, 400, -1);
-      }
-      for (const pid of cleanDirectPinIds) {
+      for (const pid of cleanPinIds) {
         await assertPinVisibleWithAnchor(sql, pid, workspaceId);
       }
 
@@ -336,11 +332,11 @@ export async function newbornRunsRoutesPlugin(app) {
       return await dispatchHuntExecution({
         sql, workspaceId, env, ctx, reply, body: effectiveBody,
         runType: 'snowball',
-        keywordsCount: cleanDirectPinIds.length,
-        estimatedPins: Math.max(1, cleanDirectPinIds.length || 1) * targetPerSeed,
-        defaultShards: Math.max(1, cleanDirectPinIds.length || 1),
-        fleetOpts: { seedPinIds: cleanDirectPinIds, settingsOverrides: mergedOverrides, verifiedFolder: folderRow },
-        directOpts: { seedPinIds: cleanDirectPinIds, settingsOverrides: mergedOverrides, verifiedFolder: folderRow },
+        keywordsCount: cleanPinIds.length,
+        estimatedPins: Math.max(1, cleanPinIds.length || 1) * targetPerSeed,
+        defaultShards: Math.max(1, cleanPinIds.length || 1),
+        fleetOpts: { seedPinIds: cleanPinIds, settingsOverrides: mergedOverrides, verifiedFolder: folderRow },
+        directOpts: { seedPinIds: cleanPinIds, settingsOverrides: mergedOverrides, verifiedFolder: folderRow },
         fleetErrorMsg: 'Failed to dispatch Fleet Related Pins Snowball.'
       });
     } catch (err) {

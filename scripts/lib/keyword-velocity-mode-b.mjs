@@ -20,6 +20,7 @@ import {
 } from './keyword-velocity-db.mjs';
 import { flushToUnifiedPostgres } from './keyword-velocity-flush.mjs';
 import { resolveKeywordCampaignSwitches } from './keyword-fleet-dispatch-queries.mjs';
+import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { redactKeyword, redactText } from '../../src/lib/ci-redaction.mjs';
 
 export async function runSingleKeywordPartitionMode({ sql, signal = null, cfg }) {
@@ -107,13 +108,13 @@ export async function runSingleKeywordPartitionMode({ sql, signal = null, cfg })
       } catch (err) {
         phase1aFailedB = true;
         const isFatalSqlError = classifyFatalSerpSqlError(err);
-        console.warn(`[Phase 1A] Lead Runner SERP error (code=${err?.code || 'N/A'}):`, redactText(err.message, { keywords: kwRow?.keyword ? [kwRow.keyword] : [] }));
+        console.warn(`[Phase 1A] Lead Runner SERP error (code=${err?.code || 'N/A'}):`, redactSecrets(redactText(err?.message || String(err), { keywords: kwRow?.keyword ? [kwRow.keyword] : [] })));
         if (isFatalSqlError) fatalSerpDbErrB = err;
       } finally {
         try {
           await stampPhase1ABarrierToken(sql, kwRow.id, runToken, effectiveToken);
         } catch (barrierErr) {
-          console.warn(`[Worker 0] Phase 1A barrier token update failed: ${redactText(barrierErr?.message || String(barrierErr))}`);
+          console.warn(`[Worker 0] Phase 1A barrier token update failed: ${redactSecrets(redactText(barrierErr?.message || String(barrierErr)))}`);
         }
       }
       if (fatalSerpDbErrB) throw new Error(`[Phase 1A Fatal DB Error] ${fatalSerpDbErrB.message}`);
@@ -133,7 +134,7 @@ export async function runSingleKeywordPartitionMode({ sql, signal = null, cfg })
           `, { maxRetries: 2, baseDelayMs: 300, maxDelayMs: 1200 });
           if (rows?.[0]?.barrier_token === runToken) break;
         } catch (pollErr) {
-          console.warn(`  [Phase 1A Sync] Transient barrier poll warning: ${redactText(pollErr?.message || String(pollErr))}`);
+          console.warn(`  [Phase 1A Sync] Transient barrier poll warning: ${redactSecrets(redactText(pollErr?.message || String(pollErr)))}`);
         }
         await sleep(pollDelayMs);
       }

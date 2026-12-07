@@ -7,6 +7,7 @@
 
 import crypto from 'node:crypto';
 import { extractCanonicalNumericPinId } from '../../core/pinterest/pin-formatter.mjs';
+import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { redactCreator, redactText } from '../../lib/ci-redaction.mjs';
 import {
@@ -70,6 +71,7 @@ export async function upsertCompetitorPins(sql, competitorId, pins, options = {}
         }
       }
     } catch (boardErr) {
+      if (isFatalPgSqlError(boardErr)) throw boardErr;
       console.warn(
         `[upsertCompetitorPins] Board lookup warning (competitor #${numericId}):`,
         redactSecrets(boardErr?.message || String(boardErr))
@@ -284,6 +286,7 @@ export async function syncCompetitorPins(
         `;
         knownSet = new Set((existingRows || []).map((r) => String(r.pin_id || '').trim()).filter(Boolean));
       } catch (knownErr) {
+        if (isFatalPgSqlError(knownErr)) throw knownErr;
         console.warn(
           `[syncCompetitorPins] Known-pin preload warning (${redactCreator(cleanUsername, { id: numericId })}):`,
           redactSecrets(knownErr?.message || String(knownErr))
@@ -324,10 +327,10 @@ export async function syncCompetitorPins(
       ...(signal ? { signal } : {})
     });
     if (!res.ok) {
-      const errMsg = redactSecrets(res.error || `Pinterest API returned error ${res.status}`);
+      const errMsg = redactSecrets(String(res.error || `Pinterest API returned error ${res.status}`));
       errors.push({ stage: 'created_feed', page, message: errMsg });
       if (page === 1) return { ok: false, error: errMsg, errors };
-      console.warn(`[syncCompetitorPins] ${redactCreator(cleanUsername, { id: numericId })} stopped on page ${page}: ${redactText(errMsg, { handles: [cleanUsername] })}`);
+      console.warn(`[syncCompetitorPins] ${redactCreator(cleanUsername, { id: numericId })} stopped on page ${page}: ${redactSecrets(redactText(errMsg, { handles: [cleanUsername] }))}`);
       break;
     }
 
@@ -407,7 +410,8 @@ export async function syncCompetitorPins(
         ON CONFLICT (competitor_id, board_id) DO NOTHING;
       `;
     } catch (err) {
-      errors.push({ stage: 'board_backfill', message: redactSecrets(err.message) });
+      if (isFatalPgSqlError(err)) throw err;
+      errors.push({ stage: 'board_backfill', message: redactSecrets(err?.message || String(err)) });
     }
   }
 

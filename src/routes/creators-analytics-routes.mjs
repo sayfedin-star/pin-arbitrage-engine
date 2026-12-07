@@ -13,6 +13,7 @@
  * - GET /api/creators/related-pins/intersections
  */
 
+import { isTransientPgConnectionError } from '../db/client.mjs';
 import {
   getCompetitorSeeds,
   addCompetitorSeeds,
@@ -91,6 +92,7 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
       }, 20000, 60000);
       return jsonResponse(detailData, 200, 20);
     } catch (err) {
+      if (isTransientPgConnectionError(err)) throw err;
       const status = err?.status ?? err?.statusCode;
       return jsonResponse({ success: false, error: redactSecrets(err?.message || String(err)) }, status === 404 || status === 400 ? status : 500);
     }
@@ -126,6 +128,7 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
       }, 20000, 60000);
       return jsonResponse(allPinsData, 200, 15);
     } catch (err) {
+      if (isTransientPgConnectionError(err)) throw err;
       return jsonResponse({ success: false, error: redactSecrets(err?.message || String(err)) }, 500);
     }
   });
@@ -158,6 +161,7 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
       }, 20000, 60000);
       return jsonResponse(topUrlsData, 200, 15);
     } catch (err) {
+      if (isTransientPgConnectionError(err)) throw err;
       return jsonResponse({ success: false, error: redactSecrets(err?.message || String(err)) }, err.status || 500);
     }
   });
@@ -192,6 +196,7 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
       }, 15000, 45000);
       return jsonResponse(data, 200, 15);
     } catch (err) {
+      if (isTransientPgConnectionError(err)) throw err;
       return jsonResponse({ success: false, error: redactSecrets(err?.message || String(err)) }, err.status || 500);
     }
   });
@@ -226,6 +231,7 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
       });
       return jsonResponse({ success: true, workspace_id: numericWid, ...result }, 200, 0);
     } catch (err) {
+      if (isTransientPgConnectionError(err)) throw err;
       return jsonResponse({ success: false, error: redactSecrets(err?.message || String(err)) }, err.status || 500);
     }
   });
@@ -260,6 +266,7 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
       await invalidateCreatorsCache(numericWid);
       return jsonResponse({ success: true, workspace_id: numericWid, ...result }, 200, 0);
     } catch (err) {
+      if (isTransientPgConnectionError(err)) throw err;
       return jsonResponse({ success: false, error: redactSecrets(err?.message || String(err)) }, err.status || 500);
     }
   });
@@ -296,6 +303,7 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
       await invalidateCreatorsCache(numericWid);
       return jsonResponse({ success: true, workspace_id: numericWid, ...result }, 200, 0);
     } catch (err) {
+      if (isTransientPgConnectionError(err)) throw err;
       return jsonResponse({ success: false, error: redactSecrets(err?.message || String(err)) }, err.status || 500);
     }
   });
@@ -310,6 +318,7 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
       const result = await getCompetitorSeeds(sql, v.target, { workspaceId: numericWid });
       return jsonResponse({ success: true, ...result });
     } catch (err) {
+      if (isTransientPgConnectionError(err)) throw err;
       return jsonResponse({ success: false, error: redactSecrets(err?.message || String(err)) }, err.status || 500);
     }
   });
@@ -326,6 +335,7 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
       await invalidateCreatorsCache(numericWid);
       return jsonResponse({ success: true, ...result });
     } catch (err) {
+      if (isTransientPgConnectionError(err)) throw err;
       return jsonResponse({ success: false, error: redactSecrets(err?.message || String(err)) }, err.status || 500);
     }
   });
@@ -370,6 +380,7 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
       await invalidateCreatorsCache(numericWid);
       return jsonResponse({ success: true, ...result });
     } catch (err) {
+      if (isTransientPgConnectionError(err)) throw err;
       return jsonResponse({ success: false, error: redactSecrets(err?.message || String(err)) }, err.status || 500);
     }
   });
@@ -391,6 +402,7 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
       });
       return jsonResponse({ success: true, ...result });
     } catch (err) {
+      if (isTransientPgConnectionError(err)) throw err;
       return jsonResponse({ success: false, error: redactSecrets(err?.message || String(err)) }, err.status || 500);
     }
   });

@@ -98,7 +98,7 @@ export async function getTopDestinationUrlPins(sql, competitorId, {
   workspaceId = null, workspace_id = null, slug = '', url = '', domain = '', scope = 'ecosystem', limit = 50, offset = 0, hasFullSweep = undefined
 } = {}) {
   const wid = parsePositiveWorkspaceId(workspaceId ?? workspace_id) || DEFAULT_WORKSPACE_ID;
-  const numericId = await resolveLocalCompetitorId(sql, competitorId);
+  const numericId = await resolveLocalCompetitorId(sql, competitorId, { throwOnError: true });
   if (!numericId || isNaN(numericId)) throw new Error('Valid competitorId is required.');
   const cleanSlug = normalizeUrlSlugInput(slug, url);
   if (!cleanSlug) {

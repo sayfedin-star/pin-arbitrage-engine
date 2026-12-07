@@ -9,6 +9,7 @@
  * - GET /api/creators/:username/boards/:boardId/latest-pins
  */
 
+import { isTransientPgConnectionError } from '../db/client.mjs';
 import { getCompetitorBoards, getOrSyncBoardDetail } from '../modules/creators/boards-service.mjs';
 import {
   fetchCreatorLatestPinsPidgets,
@@ -147,6 +148,7 @@ export async function creatorsBoardsRoutesPlugin(app) {
       });
       return jsonResponse({ success: true, board: boardData }, 200, 60);
     } catch (err) {
+      if (isTransientPgConnectionError(err)) throw err;
       const st = err?.status === 403 || err?.status === 404 ? err.status : 500;
       return jsonResponse({ success: false, error: redactSecrets(err?.message || String(err)) }, st);
     }

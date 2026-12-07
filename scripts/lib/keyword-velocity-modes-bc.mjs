@@ -21,6 +21,7 @@ import {
   runPhase1ASerpHarvestForKeyword
 } from './keyword-velocity-db.mjs';
 import { flushToUnifiedPostgres } from './keyword-velocity-flush.mjs';
+import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { redactFolder, redactText } from '../../src/lib/ci-redaction.mjs';
 
 export { runSingleKeywordPartitionMode } from './keyword-velocity-mode-b.mjs';
@@ -136,13 +137,13 @@ export async function runFolderPinPartitionMode({ sql, signal = null, cfg }) {
       } catch (err) {
         serpErrorCount++;
         const isFatalSqlError = classifyFatalSerpSqlError(err);
-        console.error(`  [!] [Phase 1A] Keyword ID ${kid} SERP error (code=${err?.code || 'N/A'}):`, redactText(err.message, { folders: folderRow?.name ? [folderRow.name] : [] }));
+        console.error(`  [!] [Phase 1A] Keyword ID ${kid} SERP error (code=${err?.code || 'N/A'}):`, redactSecrets(redactText(err?.message || String(err), { folders: folderRow?.name ? [folderRow.name] : [] })));
         if (isFatalSqlError && !fatalSerpDbErr) fatalSerpDbErr = err;
       } finally {
         try {
           await stampPhase1ABarrierToken(sql, kid, folderRunToken, effectiveToken);
         } catch (barrierErr) {
-          console.warn(`  [!] [Phase 1A] Keyword ID ${kid} barrier token update failed: ${redactText(barrierErr?.message || String(barrierErr))}`);
+          console.warn(`  [!] [Phase 1A] Keyword ID ${kid} barrier token update failed: ${redactSecrets(redactText(barrierErr?.message || String(barrierErr)))}`);
         }
       }
     })));
@@ -209,7 +210,7 @@ export async function runFolderPinPartitionMode({ sql, signal = null, cfg }) {
         ), { maxRetries: 2, baseDelayMs: 300, maxDelayMs: 1200 });
         pendingCount = Number(pendingRow?.pending || 0);
       } catch (pollErr) {
-        console.warn(`  [Phase 1A Sync] Transient barrier poll warning: ${redactText(pollErr?.message || String(pollErr))}`);
+        console.warn(`  [Phase 1A Sync] Transient barrier poll warning: ${redactSecrets(redactText(pollErr?.message || String(pollErr)))}`);
         await sleep(pollDelayMs);
         continue;
       }

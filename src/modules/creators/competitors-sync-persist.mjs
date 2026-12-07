@@ -8,6 +8,7 @@
 
 import { PINTEREST_CEILING_VALUE } from '../../core/pinterest/index.mjs';
 import { jsonbParam } from '../../db/client.mjs';
+import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 
 /**
@@ -40,6 +41,7 @@ export async function persistCompetitorSyncArtifacts(sql, {
         pinAgg.total_repins = Number(agg.total_repins || 0);
       }
     } catch (aggErr) {
+      if (isFatalPgSqlError(aggErr)) throw aggErr;
       console.warn('[persistCompetitorSyncArtifacts] Catalog rollup query warning:', redactSecrets(aggErr?.message || String(aggErr)));
     }
   }
@@ -142,6 +144,7 @@ export async function persistCompetitorSyncArtifacts(sql, {
         `;
       }
     } catch (boardErr) {
+      if (isFatalPgSqlError(boardErr)) throw boardErr;
       console.warn('[syncCompetitorProfile] Batch initial_boards upsert warning:', redactSecrets(boardErr?.message || String(boardErr)));
     }
   }

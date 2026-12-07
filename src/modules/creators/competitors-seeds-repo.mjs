@@ -7,7 +7,9 @@
  */
 
 import { jsonbParam, runInTx } from '../../db/client.mjs';
+import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { normalizePinterestUsername } from '../../domain/normalizers.mjs';
+import { redactSecrets } from '../../http/security-and-response.mjs';
 import { redactCreator, redactText } from '../../lib/ci-redaction.mjs';
 import { pruneOrphanCandidateGraphNodes } from '../related-pins/graph-writer.mjs';
 import { reapOrphanedCreatorsAfterUnlink } from '../workspaces/entity-lifecycle.mjs';
@@ -258,8 +260,8 @@ export async function resolveLocalCompetitorId(sql, competitorIdentifier, { expe
         : await sql`SELECT id FROM competitor_profiles WHERE id = ${numId} LIMIT 1;`;
       return verified?.id || null;
     } catch (err) {
-      if (throwOnError) throw err;
-      console.warn(`[resolveLocalCompetitorId] Numeric check failed for ID ${numId}:`, redactText(err.message));
+      if (throwOnError || isFatalPgSqlError(err)) throw err;
+      console.warn(`[resolveLocalCompetitorId] Numeric check failed for ID ${numId}:`, redactSecrets(redactText(err?.message || String(err))));
       return null;
     }
   }
@@ -270,8 +272,8 @@ export async function resolveLocalCompetitorId(sql, competitorIdentifier, { expe
     const [row] = await sql`SELECT id FROM competitor_profiles WHERE LOWER(username) = ${cleanUser} LIMIT 1;`;
     return row?.id || null;
   } catch (err) {
-    if (throwOnError) throw err;
-    console.warn(`[resolveLocalCompetitorId] Query error for ${redactCreator(cleanUser)}:`, redactText(err.message, { handles: [cleanUser] }));
+    if (throwOnError || isFatalPgSqlError(err)) throw err;
+    console.warn(`[resolveLocalCompetitorId] Query error for ${redactCreator(cleanUser)}:`, redactSecrets(redactText(err?.message || String(err), { handles: [cleanUser] })));
     return null;
   }
 }

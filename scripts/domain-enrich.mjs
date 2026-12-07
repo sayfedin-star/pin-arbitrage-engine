@@ -222,7 +222,7 @@ async function runDomainAdsEnrich(sql, {
         try {
           return await fetchAndCacheDomainAdNetwork(sql, domain, { forceRefresh });
         } catch (err) {
-          console.warn(`  [!] Ad network check failed for ${redactDomain(domain)}: ${redactText(err?.message || String(err), { domains: [domain] })}`);
+          console.warn(`  [!] Ad network check failed for ${redactDomain(domain)}: ${redactSecrets(redactText(err?.message || String(err), { domains: [domain] }))}`);
           return { domain, current_ad_network: 'failed' };
         }
       })

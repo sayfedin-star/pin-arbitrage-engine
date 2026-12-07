@@ -6,6 +6,7 @@
  */
 
 import crypto from 'node:crypto';
+import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { decodeHtmlEntities, normalizePinterestUsername, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { sanitizeHttpUrl, decodeWireBoardVase } from '../../domain/wire-sanitizer.mjs';
@@ -348,6 +349,7 @@ export async function getCompetitorBoards(sql, competitorId, {
         }
       }
     } catch (coverErr) {
+      if (isFatalPgSqlError(coverErr)) throw coverErr;
       console.warn('[getCompetitorBoards] Board cover fallback warning:', redactSecrets(coverErr?.message || String(coverErr)));
     }
   }

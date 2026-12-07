@@ -334,8 +334,9 @@ export async function fetchPinterestTrends(term, country = 'US', force = false, 
           collage_images: (collageList.status === 'fulfilled' && Array.isArray(collageList.value)) ? collageList.value : []
         };
       } catch (err) {
-        console.warn(`[fetchPinterestTrends] Error for ${redactKeyword(cleanTerm)}:`, redactText(err.message, { keywords: [cleanTerm] }));
-        return { success: false, error: err.message };
+        if (isPgProgrammingError(err)) throw err;
+        console.warn(`[fetchPinterestTrends] Error for ${redactKeyword(cleanTerm)}:`, redactSecrets(redactText(err?.message || String(err), { keywords: [cleanTerm] })));
+        return { success: false, error: redactSecrets(err?.message || String(err)) };
       }
     },
     { forceRefresh: Boolean(force), shouldCache: (val) => Boolean(val?.success && val?.degraded !== true) }

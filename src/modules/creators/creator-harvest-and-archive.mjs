@@ -5,6 +5,7 @@
  * Clean-slate: zero cookies required for catalog/boards, aligned to `idx_ump_creator_clean`.
  */
 
+import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { redactCreator, redactText } from '../../lib/ci-redaction.mjs';
 import { decodeHtmlEntities, normalizePinterestUsername } from '../../domain/normalizers.mjs';
@@ -27,7 +28,7 @@ export async function quickPulseCreator(sql, idOrUsername, cookie = '', options 
   const rawInput = typeof idOrUsername === 'string'
     ? idOrUsername.replace(/^serp_/i, '').trim()
     : idOrUsername;
-  const numericId = await resolveLocalCompetitorId(sql, rawInput);
+  const numericId = await resolveLocalCompetitorId(sql, rawInput, { throwOnError: true });
   let cleanUsername = null;
   if (numericId) {
     const [comp] = await sql`SELECT username FROM competitor_profiles WHERE id = ${numericId};`;
@@ -67,9 +68,10 @@ export async function quickPulseCreator(sql, idOrUsername, cookie = '', options 
 
   let boardsRes = null;
   if (!isPulseOnly) {
-    activeId = profileRes?.id || activeId || (await resolveLocalCompetitorId(sql, cleanUsername));
+    activeId = profileRes?.id || activeId || (await resolveLocalCompetitorId(sql, cleanUsername, { throwOnError: true }));
     if (activeId) {
       boardsRes = await syncBoardsFn(sql, activeId, cleanUsername, '').catch((err) => {
+        if (isFatalPgSqlError(err)) throw err;
         console.warn(`[quickPulseCreator] Board sync warning for ${redactCreator(cleanUsername, { id: activeId })}:`, redactSecrets(err?.message || String(err)));
         return null;
       });
@@ -150,8 +152,9 @@ export async function syncFullCreatorCatalog(
       })));
     }
   } catch (err) {
-    const safeMsg = redactSecrets(err.message);
-    console.warn(`[syncFullCreatorCatalog] Board fan-out primary sync failed for ${redactCreator(cleanUsername, { id: competitorId })}:`, redactText(safeMsg, { handles: [cleanUsername] }));
+    if (isFatalPgSqlError(err)) throw err;
+    const safeMsg = redactSecrets(err?.message || String(err));
+    console.warn(`[syncFullCreatorCatalog] Board fan-out primary sync failed for ${redactCreator(cleanUsername, { id: competitorId })}:`, redactSecrets(redactText(safeMsg, { handles: [cleanUsername] })));
     errors.push({ stage: 'board_feed_primary', message: safeMsg });
   }
 
@@ -188,8 +191,9 @@ export async function syncFullCreatorCatalog(
         })));
       }
     } catch (err) {
-      const safeMsg = redactSecrets(err.message);
-      console.warn(`[syncFullCreatorCatalog] /_created/ merge failed for ${redactCreator(cleanUsername, { id: competitorId })}:`, redactText(safeMsg, { handles: [cleanUsername] }));
+      if (isFatalPgSqlError(err)) throw err;
+      const safeMsg = redactSecrets(err?.message || String(err));
+      console.warn(`[syncFullCreatorCatalog] /_created/ merge failed for ${redactCreator(cleanUsername, { id: competitorId })}:`, redactSecrets(redactText(safeMsg, { handles: [cleanUsername] })));
       errors.push({ stage: 'created_feed_merge', message: safeMsg });
     }
   }

@@ -41,7 +41,7 @@ export async function getTopDestinationUrls(sql, competitorId, {
   hasFullSweep = undefined
 } = {}) {
   const wid = parsePositiveWorkspaceId(workspaceId ?? workspace_id) || DEFAULT_WORKSPACE_ID;
-  const numericId = await resolveLocalCompetitorId(sql, competitorId);
+  const numericId = await resolveLocalCompetitorId(sql, competitorId, { throwOnError: true });
   if (!numericId || isNaN(numericId)) throw new Error('Valid competitorId is required.');
 
   const { primaryDomain, cleanUsername, hasFullSweep: effectiveFullSweep } = await resolveCreatorPrimaryDomain(sql, numericId, { workspaceId: wid, hasFullSweep });

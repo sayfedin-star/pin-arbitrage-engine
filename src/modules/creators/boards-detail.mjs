@@ -8,6 +8,7 @@ import { escapeSqlWildcards } from '../../utils.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { fetchBoardDetailUnauth } from '../../core/pinterest/index.mjs';
 import { jsonbParam, runInTx } from '../../db/client.mjs';
+import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { decodeHtmlEntities, normalizePinterestUsername, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { sanitizeHttpUrl, decodeWireBoardVase } from '../../domain/wire-sanitizer.mjs';
 import { parsePositiveWorkspaceId } from '../workspaces/context.mjs';
@@ -202,6 +203,7 @@ export async function getOrSyncBoardDetail(sql, username, boardNameOrSlug, optio
           `;
         });
       } catch (saveErr) {
+        if (isFatalPgSqlError(saveErr)) throw saveErr;
         console.warn('[getOrSyncBoardDetail] Failed to persist board to DB:', redactSecrets(saveErr?.message || String(saveErr)));
       }
     }

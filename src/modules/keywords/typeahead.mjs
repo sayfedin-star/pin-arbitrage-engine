@@ -12,6 +12,7 @@ import { getStandardPinterestHeaders, pinterestFetch } from '../../core/pinteres
 import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { markWireDecoded, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { TtlSingleflightCache } from '../../lib/ttl-cache.mjs';
+import { redactSecrets } from '../../http/security-and-response.mjs';
 import { redactKeyword, redactText } from '../../lib/ci-redaction.mjs';
 
 const TYPEAHEAD_CACHE_MAX = 500;
@@ -115,8 +116,9 @@ export async function fetchKeywordTypeahead(term, options = {}) {
         accounts: Array.from(accountsMap.values())
       };
     } catch (err) {
-      console.warn(`[!] fetchKeywordTypeahead error for ${redactKeyword(cleanTerm)}:`, redactText(err.message, { keywords: [cleanTerm] }));
-      return { success: false, term: cleanTerm, suggestions: [], accounts: [], error: err.message };
+      const safeErrMsg = redactSecrets(err?.message || String(err));
+      console.warn(`[!] fetchKeywordTypeahead error for ${redactKeyword(cleanTerm)}:`, redactSecrets(redactText(err?.message || String(err), { keywords: [cleanTerm] })));
+      return { success: false, term: cleanTerm, suggestions: [], accounts: [], error: safeErrMsg };
     } finally {
       if (res?.body && !res.bodyUsed) {
         await res.body.cancel().catch(() => {});

@@ -39,16 +39,15 @@ export async function launchManualRelatedSeedDeep(sql, {
   verifiedFolder = null
 } = {}) {
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
-  const cleanPinIds = Array.from(new Set(
-    (Array.isArray(pinIds) ? pinIds : [pinIds])
-      .filter((id) => typeof id === 'string' || typeof id === 'number')
-      .map((id) => String(id).trim())
-      .filter(isValidPinId)
-  )).sort((a, b) => a.localeCompare(b)).slice(0, 50);
-
-  if (cleanPinIds.length === 0) {
-    throw createHttpError(400, 'Provide at least one valid numeric pin_id (10-30 digits).', { code: 'BAD_REQUEST' });
+  const rawPinList = Array.isArray(pinIds) ? pinIds : (pinIds === null || pinIds === undefined ? [] : [pinIds]);
+  if (rawPinList.some((id) => (typeof id !== 'string' && typeof id !== 'number') || !isValidPinId(String(id).trim()))) {
+    throw createHttpError(400, 'Provide valid numeric pin_id values (10-30 digits).', { code: 'BAD_REQUEST' });
   }
+  const normalizedPinIds = Array.from(new Set(rawPinList.map((id) => String(id).trim())));
+  if (normalizedPinIds.length === 0) {
+    throw createHttpError(400, 'Provide valid numeric pin_id values (10-30 digits).', { code: 'BAD_REQUEST' });
+  }
+  const cleanPinIds = normalizedPinIds.sort((a, b) => a.localeCompare(b)).slice(0, 50);
 
   const fid = folderId !== null && folderId !== undefined && folderId !== ''
     ? Number(folderId)
