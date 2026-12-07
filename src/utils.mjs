@@ -2,16 +2,6 @@
  * Shared Utilities for Cloudflare Workers & Node.js Engine
  */
 
-import { normalizeCleanDomain as canonicalNormalizeCleanDomain } from './domain/pin-intelligence.mjs';
-
-export function normalizeCleanDomain(rawInput, options = {}) {
-  return canonicalNormalizeCleanDomain(rawInput, {
-    strictFqdn: true,
-    excludeInternal: true,
-    ...options
-  });
-}
-
 /**
  * Unified Pinterest Cookie Normalizer (SSOT)
  *
@@ -215,5 +205,76 @@ export function chunkArray(items, size = 100) {
 export function escapeSqlWildcards(input) {
   if (!input || typeof input !== 'string') return '';
   return input.replace(/[\\%_]/g, '\\$&');
+}
+
+/**
+ * Safely parses a JSONB array or JSON-encoded array string into an array (empty array fallback).
+ */
+export function parseJsonArray(val) {
+  if (Array.isArray(val)) return val;
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    if (!trimmed) return [];
+    try {
+      const parsed = JSON.parse(trimmed);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch (_) {
+      return [];
+    }
+  }
+  return [];
+}
+
+/**
+ * Safely parses a plain JSONB object or JSON-encoded object string, rejecting Arrays and Dates.
+ */
+export function parseJsonObject(val, { fallback = null, unwrapDoubleEncoded = false } = {}) {
+  if (!val) return fallback;
+  if (typeof val === 'object') {
+    return (!Array.isArray(val) && !(val instanceof Date)) ? val : fallback;
+  }
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    if (!trimmed || trimmed === '""' || trimmed === "''") return fallback;
+    try {
+      let parsed = JSON.parse(trimmed);
+      if (unwrapDoubleEncoded && typeof parsed === 'string') {
+        try { parsed = JSON.parse(parsed); } catch (_) {}
+      }
+      return (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && !(parsed instanceof Date))
+        ? parsed
+        : fallback;
+    } catch (_) {
+      return fallback;
+    }
+  }
+  return fallback;
+}
+
+/**
+ * Abortable timer promise checking `signal?.aborted` fail-closed before `duration === 0`.
+ */
+export function sleepAbortable(ms, signal = null, abortMessage = 'The operation was aborted.') {
+  const duration = Math.max(0, Number(ms) || 0);
+  if (signal?.aborted) {
+    return Promise.reject(signal.reason || new DOMException(abortMessage, 'AbortError'));
+  }
+  if (duration === 0) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    let timer = null;
+    const onAbort = () => {
+      if (timer !== null) clearTimeout(timer);
+      reject(signal.reason || new DOMException(abortMessage, 'AbortError'));
+    };
+    timer = setTimeout(() => {
+      if (signal && typeof signal.removeEventListener === 'function') {
+        signal.removeEventListener('abort', onAbort);
+      }
+      resolve();
+    }, duration);
+    if (signal && typeof signal.addEventListener === 'function') {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+  });
 }
 

@@ -5,6 +5,7 @@
  * deleted_snapshot_dates tombstones, and bridged velocity reconciliation.
  */
 
+import { toNullableNonNegNum } from '../../lib/validators.mjs';
 import {
   detectHydrationJump,
   isRepinHydrationJump,
@@ -343,15 +344,10 @@ export async function deletePinSnapshotByTarget({
           intraArr.sort((a, b) => String(b.recorded_at || '').localeCompare(String(a.recorded_at || '')));
           const promoted = intraArr[0];
           const promotedId = String(promoted.id || '').trim();
-          const parseNullablePromoMetric = (val) => {
-            if (val === null || val === undefined || val === '') return null;
-            const n = Number(val);
-            return Number.isFinite(n) ? Math.max(0, n) : null;
-          };
-          const promoSaves = parseNullablePromoMetric(promoted.save_count);
-          const promoRepins = parseNullablePromoMetric(promoted.repin_count);
-          const promoComments = parseNullablePromoMetric(promoted.comment_count);
-          const promoShares = parseNullablePromoMetric(promoted.share_count);
+          const promoSaves = toNullableNonNegNum(promoted.save_count);
+          const promoRepins = toNullableNonNegNum(promoted.repin_count);
+          const promoComments = toNullableNonNegNum(promoted.comment_count);
+          const promoShares = toNullableNonNegNum(promoted.share_count);
           const rawPromoTs = String(promoted.recorded_at || '').trim();
           const validPromoTs = rawPromoTs && !Number.isNaN(Date.parse(rawPromoTs)) ? new Date(rawPromoTs).toISOString() : null;
           await tx`

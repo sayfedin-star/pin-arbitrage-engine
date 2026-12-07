@@ -6,6 +6,7 @@
 
 import { PINTEREST_CEILING_VALUE, sanitizeDestinationUrl } from '../../core/pinterest/index.mjs';
 import { toSafePrimitiveString } from '../../domain/normalizers.mjs';
+import { assertSafeSqlColumn } from '../../lib/sql-guards.mjs';
 
 const safeDateMs = (raw) => {
   if (!raw) return NaN;
@@ -168,4 +169,37 @@ export function computeCreatorDetailSummary({ profile, profileMeta, boards, snap
     winningPinsCount, totalCatalog, winningHitRatePct, pinsPerWinner,
     deltaSaves24h, deltaRepins24h, resolvedMonthlyReach, resolvedProfileViews, latestPinDateStr
   };
+}
+
+/**
+ * Canonical folder-scoping SQL predicate for creator pin catalog & totals queries.
+ */
+export function buildCreatorFolderScopeFilterSql(sql, {
+  folderId = null,
+  wid,
+  numericId,
+  pinIdExpr,
+  clause = 'AND',
+  includeCreatorTracked = true
+} = {}) {
+  if (folderId === null || folderId === undefined) return sql``;
+  const safePinCol = assertSafeSqlColumn(pinIdExpr);
+  const keyword = String(clause || 'AND').trim().toUpperCase() === 'WHERE' ? 'WHERE' : 'AND';
+  const creatorTrackedBranchSql = includeCreatorTracked
+    ? sql`OR EXISTS (SELECT 1 FROM workspace_creator_tracked_pins wctp_f WHERE wctp_f.workspace_id = ${wid} AND wctp_f.source_folder_id = ${folderId} AND wctp_f.pin_id = ${sql.unsafe(safePinCol)} AND wctp_f.is_active = TRUE)`
+    : sql``;
+  return sql`
+    ${sql.unsafe(keyword)} (
+      EXISTS (SELECT 1 FROM folder_competitor_items fci_f WHERE fci_f.folder_id = ${folderId} AND fci_f.workspace_id = ${wid} AND fci_f.competitor_id = ${numericId})
+      OR EXISTS (SELECT 1 FROM campaign_tracked_pins ctp_f WHERE ctp_f.workspace_id = ${wid} AND ctp_f.folder_id = ${folderId} AND ctp_f.pin_id = ${sql.unsafe(safePinCol)} AND ctp_f.is_active = TRUE)
+      OR EXISTS (
+        SELECT 1 FROM keyword_serp_positions ksp_f
+        JOIN keyword_folder_items kfi_f ON kfi_f.keyword_id = ksp_f.keyword_id AND kfi_f.workspace_id = ${wid}
+        WHERE ksp_f.workspace_id = ${wid} AND kfi_f.folder_id = ${folderId} AND ksp_f.pin_id = ${sql.unsafe(safePinCol)}
+          AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip_f WHERE kip_f.workspace_id = ${wid} AND kip_f.keyword_id = ksp_f.keyword_id AND kip_f.pin_id = ksp_f.pin_id)
+      )
+      OR EXISTS (SELECT 1 FROM workspace_newborn_pins wnp_f WHERE wnp_f.workspace_id = ${wid} AND wnp_f.folder_id = ${folderId} AND wnp_f.pin_id = ${sql.unsafe(safePinCol)})
+      ${creatorTrackedBranchSql}
+    )
+  `;
 }

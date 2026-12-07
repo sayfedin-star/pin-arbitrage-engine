@@ -6,21 +6,12 @@
  * Eliminates cross-feature imports solely for cache invalidation.
  */
 
+import { parseStrictPositiveInt } from './validators.mjs';
 import { TtlSingleflightCache } from './ttl-cache.mjs';
 import { requestContextStorage } from '../http/security-and-response.mjs';
 
 const DEFAULT_WS_ID = 1;
-
-function parsePositiveInt(val) {
-  if (typeof val === 'number') {
-    return Number.isInteger(val) && val > 0 ? val : null;
-  }
-  if (typeof val === 'string' && /^\d+$/.test(val.trim())) {
-    const n = Number(val.trim());
-    return Number.isInteger(n) && n > 0 ? n : null;
-  }
-  return null;
-}
+const parsePositiveInt = (val) => parseStrictPositiveInt(val, { allowLeadingZeros: true });
 
 // ============================================================================
 // 1. Campaign Folders Crossover & Trends Caches

@@ -24,28 +24,6 @@ export function getRadarClientAppScript() {
         return fallback;
       }
 
-      function formatCompact(val) {
-        if (val === null || val === undefined || (typeof val === 'string' && val.trim() === '')) return '—';
-        var n = Number(val);
-        if (!isFinite(n)) return '—';
-        if (n >= 10000001) return '10M+';
-        var abs = Math.abs(n);
-        if (abs >= 1000000000) return (n / 1000000000).toFixed(1).replace(/[.]0$/, '') + 'B';
-        if (abs >= 1000000) return (n / 1000000).toFixed(1).replace(/[.]0$/, '') + 'M';
-        if (abs >= 1000) return (n / 1000).toFixed(1).replace(/[.]0$/, '') + 'K';
-        return String(Math.round(n));
-      }
-
-      function safeImgUrl(url) {
-        if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.safeImageUrl === 'function') {
-          return window.PAE.safeImageUrl(url);
-        }
-        if (!url || typeof url !== 'string') return '';
-        var s = url.replace(/[\\u0000-\\u001F\\u007F]/g, '').trim();
-        if (!/^https?:[/][/]/i.test(s)) return '';
-        try { var u = new URL(s); return (u.protocol === 'http:' || u.protocol === 'https:') ? s : ''; } catch (_) { return ''; }
-      }
-
       window.radarApp = function() {
         var pageData = (typeof window !== 'undefined' && window.__PAE_PAGE_DATA__) || {};
         var initialTab = String(pageData.initialTab || 'pulse').toLowerCase();
@@ -73,6 +51,9 @@ export function getRadarClientAppScript() {
         var domainsGate = makeRequestGate();
 
         return {
+          ...window.PAE.createStudioBaseMethods({
+            decodeMethodNames: ['decodeTitle']
+          }),
           isDark: (typeof document !== 'undefined' && document.documentElement)
             ? document.documentElement.classList.contains('dark')
             : false,
@@ -126,67 +107,18 @@ export function getRadarClientAppScript() {
             }
             if (typeof this.$watch === 'function') {
               this.$watch('activeTab', function() {
-                if (typeof self.$nextTick === 'function') {
-                  self.$nextTick(function() {
-                    if (typeof lucide !== 'undefined' && typeof lucide.createIcons === 'function') {
-                      lucide.createIcons();
-                    }
-                  });
-                }
+                self._refreshIcons();
               });
             }
             this.loadAll();
           },
 
-          toggleTheme() {
-            if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.toggleTheme === 'function') {
-              this.isDark = window.PAE.toggleTheme();
-              return;
-            }
-            this.isDark = !this.isDark;
-            if (typeof document !== 'undefined' && document.documentElement) {
-              document.documentElement.classList.toggle('dark', this.isDark);
-            }
-            try { localStorage.setItem('pa_theme', this.isDark ? 'dark' : 'light'); } catch (_) {}
-          },
-
-          toggleSidebar() {
-            if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.toggleSidebar === 'function') {
-              this.isSidebarCollapsed = window.PAE.toggleSidebar();
-              return;
-            }
-            this.isSidebarCollapsed = !this.isSidebarCollapsed;
-            try { localStorage.setItem('pae_sidebar_collapsed', String(this.isSidebarCollapsed)); } catch (_) {}
-          },
-
-          showToast(msg, type) {
-            if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.toast === 'function') {
-              window.PAE.toast(String(msg || ''), type || 'info');
-            }
-          },
-
-          decodeTitle(str) {
-            if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.decodeHtmlEntities === 'function') {
-              return window.PAE.decodeHtmlEntities(str || '');
-            }
-            return String(str == null ? '' : str);
-          },
-
           fmtNum(n) {
-            return formatCompact(n);
+            return window.PAE.formatCeilingMetric(n, { compact: true });
           },
 
           fmtSigned(n) {
-            if (n === null || n === undefined || (typeof n === 'string' && n.trim() === '')) return '—';
-            var v = Number(n);
-            if (!isFinite(v)) return '—';
-            var absRounded = Math.round(Math.abs(v));
-            if (absRounded === 0) return '0';
-            return (v > 0 ? '+' : '-') + formatCompact(absRounded);
-          },
-
-          safeImg(url) {
-            return safeImgUrl(url);
+            return window.PAE.formatSignedDelta(n, { compact: true });
           },
 
           isOrganicDomain(dom) {
@@ -227,13 +159,7 @@ export function getRadarClientAppScript() {
             var next = valid.indexOf(String(view || '')) !== -1 ? String(view) : 'breakouts';
             if (this.pulseFeedView === next) return;
             this.pulseFeedView = next;
-            if (typeof this.$nextTick === 'function') {
-              this.$nextTick(function() {
-                if (typeof lucide !== 'undefined' && typeof lucide.createIcons === 'function') {
-                  lucide.createIcons();
-                }
-              });
-            }
+            this._refreshIcons();
           },
 
           setTimeframe(tf) {
@@ -256,11 +182,7 @@ export function getRadarClientAppScript() {
               this.errorMessage = String((err && err.message) || 'Failed to load workspace radar data');
             } finally {
               this.isLoading = false;
-              this.$nextTick(function() {
-                if (typeof lucide !== 'undefined' && typeof lucide.createIcons === 'function') {
-                  lucide.createIcons();
-                }
-              });
+              this._refreshIcons();
             }
           },
 

@@ -9,10 +9,10 @@
 
 import assert from 'node:assert/strict';
 
+import { normalizeExternalDomain } from '../../src/domain/pin-intelligence.mjs';
 import {
   PINTEREST_INTERNAL_DOMAIN_SQL_REGEX,
-  isPinterestInternalDomain,
-  normalizeCleanDomain
+  isPinterestInternalDomain
 } from '../../src/modules/domains/domain-constants.mjs';
 import {
   KNOWN_AD_NETWORKS,
@@ -61,8 +61,8 @@ export async function runAdsTxtAndWhoisTests() {
     assert.equal(isPinterestInternalDomain(externalDom), false, `Expected external domain ${externalDom} preserved`);
     assert.equal(sqlInternalRe.test(externalDom.toLowerCase()), false, `Expected SQL regex to preserve ${externalDom}`);
   }
-  assert.equal(normalizeCleanDomain('https://amzn.to/3xyz'), 'amzn.to');
-  assert.equal(normalizeCleanDomain('https://bit.ly/3xyz'), 'bit.ly');
+  assert.equal(normalizeExternalDomain('https://amzn.to/3xyz'), 'amzn.to');
+  assert.equal(normalizeExternalDomain('https://bit.ly/3xyz'), 'bit.ly');
 
   // Pinterest internal hosts blocked in enrichment
   const emptySql = createMockSql(() => []);

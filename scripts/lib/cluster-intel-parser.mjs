@@ -5,7 +5,7 @@
  * from `RelatedModulesResource/get` payloads.
  */
 
-import { normalizeCleanDomain } from '../../src/utils.mjs';
+import { normalizeExternalDomain } from '../../src/domain/pin-intelligence.mjs';
 import { extractCreatorAndLinkMeta } from '../../src/modules/related-pins/graph-writer.mjs';
 import {
   cleanString,
@@ -50,7 +50,7 @@ export function parsePinCandidate(pin, seedPinId, parentEntity = null, utilityWe
 
   const creatorLinkMeta = extractCreatorAndLinkMeta(pin, { rawText: true });
   const rawDomain = cleanString(pin.domain) || cleanString(pin.link_domain?.id) || cleanString(pin.link);
-  const cleanDomain = creatorLinkMeta.clean_domain || normalizeCleanDomain(rawDomain, { strictFqdn: true }) || null;
+  const cleanDomain = creatorLinkMeta.clean_domain || normalizeExternalDomain(rawDomain) || null;
   const normalizedRawDomain = rawDomain && !['uploaded by user', 'uploaded-by-user', 'organic'].includes(rawDomain.toLowerCase())
     ? rawDomain.toLowerCase()
     : '';

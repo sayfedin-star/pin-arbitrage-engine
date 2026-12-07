@@ -5,6 +5,7 @@
  * Persists all 11 canonical `source_type` values into `public.keyword_expansions`.
  */
 
+import { toNullableNumber, toNullableInt } from '../../lib/validators.mjs';
 import { jsonbParam } from '../../db/client.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
 import {
@@ -14,8 +15,6 @@ import {
   cleanTermText,
   normalizeCountryCode,
   clampHopDepth,
-  toNullableNumber,
-  toNullableInt,
   formatCapsuleTerm,
   extractRankedGuidesFromSearchResponse,
   buildRankedGuideExpansionItems,

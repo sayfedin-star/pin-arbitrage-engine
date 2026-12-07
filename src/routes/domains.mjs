@@ -6,7 +6,7 @@
  * and registers enrichment routes (`./domains-enrich-routes.mjs`).
  */
 
-import { normalizeCleanDomain } from '../modules/domains/domain-constants.mjs';
+import { normalizeExternalDomain } from '../domain/pin-intelligence.mjs';
 import { normalizeDomainType } from '../modules/domains/rollup-workspace-scope.mjs';
 import {
   listDomainsIntelligenceFast,
@@ -167,7 +167,7 @@ export async function domainsRoutesPlugin(app) {
       const numericWid = Number(workspaceId) || 1;
       const rawDomain = domain.trim();
       const isOrganicVault = isOrganicVaultName(rawDomain);
-      const cleanDomain = isOrganicVault ? 'uploaded by user' : normalizeCleanDomain(rawDomain);
+      const cleanDomain = isOrganicVault ? 'uploaded by user' : normalizeExternalDomain(rawDomain);
       if (!cleanDomain || (!isOrganicVault && !cleanDomain.includes('.'))) {
         return apiError('BAD_REQUEST', 'Valid domain is required', 400);
       }
@@ -234,7 +234,7 @@ export async function domainsRoutesPlugin(app) {
       const numericWid = Number(workspaceId) || 1;
       const rawDomain = domain.trim();
       const isOrganicVault = isOrganicVaultName(rawDomain);
-      const cleanDomain = isOrganicVault ? 'uploaded by user' : normalizeCleanDomain(rawDomain);
+      const cleanDomain = isOrganicVault ? 'uploaded by user' : normalizeExternalDomain(rawDomain);
       if (!cleanDomain || (!isOrganicVault && !cleanDomain.includes('.'))) {
         return apiError('BAD_REQUEST', 'Valid domain is required', 400);
       }

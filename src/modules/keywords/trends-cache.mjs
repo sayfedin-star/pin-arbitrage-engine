@@ -6,14 +6,10 @@
  */
 
 import { jsonbParam } from '../../db/client.mjs';
+import { normalizeCountryCode as normalizeCountry } from './expansion-mappers.mjs';
 
 function normalizeKind(cacheKind) {
   return String(cacheKind || 'top_trends').trim().toLowerCase().slice(0, 32) || 'top_trends';
-}
-
-function normalizeCountry(country) {
-  const c = String(country || 'US').trim().toUpperCase();
-  return /^[A-Z]{2}$/.test(c) ? c : 'US';
 }
 
 function normalizeFilterKey(filterKey) {

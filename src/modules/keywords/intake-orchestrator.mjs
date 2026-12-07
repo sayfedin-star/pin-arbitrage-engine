@@ -38,9 +38,8 @@ import { runNewbornDiscovery } from '../newborn/orchestrator.mjs';
 import { createFleetBackedNewbornRun } from '../newborn/run-queue-fleet.mjs';
 import { validateNewbornPreflightSurfaces } from '../newborn/rehunt-scheduler.mjs';
 import { dispatchGitHubWorkflow, resolveGitHubAuth, validateWorkflowChoiceInputs } from '../../http/github-workflow.mjs';
-import { checkPinterestCircuitBreaker } from '../../http/security-and-response.mjs';
+import { checkPinterestCircuitBreaker, createHttpError } from '../../http/security-and-response.mjs';
 import {
-  makeBadRequestError,
   normalizeIntakeKeywordList,
   resolveEnabledOverride,
   buildIntakeSurfaceOverrides
@@ -50,26 +49,26 @@ import {
  * Executes modular keyword intake for a workspace / campaign folder.
  */
 export async function runModularKeywordIntake(sql, options = {}) {
-  if (!sql) throw makeBadRequestError('Database connection is required for keyword intake.', 'DB_UNAVAILABLE');
+  if (!sql) throw createHttpError(400, 'Database connection is required for keyword intake.', { code: 'DB_UNAVAILABLE' });
   const wid = parsePositiveWorkspaceId(options.workspaceId ?? options.workspace_id) || DEFAULT_WORKSPACE_ID;
 
   const cleanKeywords = normalizeIntakeKeywordList(options);
   if (cleanKeywords.length === 0) {
-    throw makeBadRequestError('At least one keyword (min 2 chars) is required in keywords, keyword, or seed_keyword.');
+    throw createHttpError(400, 'At least one keyword (min 2 chars) is required in keywords, keyword, or seed_keyword.', { code: 'BAD_REQUEST' });
   }
 
   const rawCountry = options.country ?? 'US';
   const safeCountry = normalizeTrendCountry(rawCountry, { defaultCountry: 'US' });
   if (!safeCountry) {
-    throw makeBadRequestError('Invalid country code. Must be a 2-letter ISO-3166 alpha-2 code (e.g. US).');
+    throw createHttpError(400, 'Invalid country code. Must be a 2-letter ISO-3166 alpha-2 code (e.g. US).', { code: 'BAD_REQUEST' });
   }
   if (options.crawl_scope !== undefined && options.crawl_scope !== null && typeof options.crawl_scope !== 'string') {
-    throw makeBadRequestError('crawl_scope must be a string.', 'BAD_REQUEST');
+    throw createHttpError(400, 'crawl_scope must be a string.', { code: 'BAD_REQUEST' });
   }
   const crawlScope = String(options.crawl_scope || 'all_pins').trim() || 'all_pins';
   const scopeCheck = validateWorkflowChoiceInputs('keyword-intelligence-velocity.yml', { crawl_scope: crawlScope });
   if (!scopeCheck.ok) {
-    throw makeBadRequestError(scopeCheck.message, 'BAD_REQUEST');
+    throw createHttpError(400, scopeCheck.message, { code: 'BAD_REQUEST' });
   }
 
   const rawFolderId = options.folderId ?? options.folder_id ?? null;
@@ -78,7 +77,7 @@ export async function runModularKeywordIntake(sql, options = {}) {
   if (rawFolderId !== null && rawFolderId !== undefined && (typeof rawFolderId !== 'string' || rawFolderId.trim() !== '')) {
     const parsedFid = parseStrictPositiveInt(rawFolderId);
     if (!parsedFid) {
-      throw makeBadRequestError('Valid positive integer folder_id is required.');
+      throw createHttpError(400, 'Valid positive integer folder_id is required.', { code: 'BAD_REQUEST' });
     }
     folderRow = await assertFolderInWorkspace(sql, parsedFid, wid);
     folderId = Number(folderRow.id);
@@ -88,7 +87,7 @@ export async function runModularKeywordIntake(sql, options = {}) {
   const wsDefaultTopN = clampSerpTopN(workspaceSettings?.default_serp_top_n, 25);
   const explicitTopN = options.serp_top_n ?? options.target_pin_count ?? options.max_serp_pins ?? null;
   if (explicitTopN !== null && explicitTopN !== '' && typeof explicitTopN !== 'number' && typeof explicitTopN !== 'string') {
-    throw makeBadRequestError('serp_top_n must be a positive number.', 'BAD_REQUEST');
+    throw createHttpError(400, 'serp_top_n must be a positive number.', { code: 'BAD_REQUEST' });
   }
   const effectiveSerpTopN = clampSerpTopN(
     explicitTopN ?? folderRow?.serp_top_n ?? wsDefaultTopN,
@@ -112,13 +111,13 @@ export async function runModularKeywordIntake(sql, options = {}) {
     ? (folderRow ? folderRow.newborn_crawl_enabled !== false : true)
     : !(rawNewbornToggle === false || rawNewbornToggle === 'false' || rawNewbornToggle === 0);
   if (options.capsule_mode !== undefined && options.capsule_mode !== null && typeof options.capsule_mode !== 'string') {
-    throw makeBadRequestError('capsule_mode must be a string.', 'BAD_REQUEST');
+    throw createHttpError(400, 'capsule_mode must be a string.', { code: 'BAD_REQUEST' });
   }
   const capsuleMode = options.capsule_mode === 'raw_capsule' ? 'raw_capsule' : 'smart_compound';
 
   const rawExec = options.execution_mode ?? options.executionMode;
   if (rawExec !== undefined && rawExec !== null && typeof rawExec !== 'string') {
-    throw makeBadRequestError('execution_mode must be a string.', 'BAD_REQUEST');
+    throw createHttpError(400, 'execution_mode must be a string.', { code: 'BAD_REQUEST' });
   }
   const effectiveExecMode = String(rawExec ?? workspaceSettings?.execution_mode ?? 'fleet').trim().toLowerCase();
   const hasGitHubToken = Boolean(resolveGitHubAuth(options.env || {}, { allowPat: true })?.token);
@@ -144,7 +143,7 @@ export async function runModularKeywordIntake(sql, options = {}) {
   }
 
   if (options.category !== undefined && options.category !== null && typeof options.category !== 'string') {
-    throw makeBadRequestError('category must be a string.', 'BAD_REQUEST');
+    throw createHttpError(400, 'category must be a string.', { code: 'BAD_REQUEST' });
   }
   const category = String(options.category || 'General').trim() || 'General';
   const registeredKeywords = [];

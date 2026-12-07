@@ -15,7 +15,7 @@
 
 import { runInTx } from '../../db/client.mjs';
 import { dispatchGitHubWorkflow, resolveGitHubAuth } from '../../http/github-workflow.mjs';
-import { isValidPinId, redactSecrets } from '../../http/security-and-response.mjs';
+import { createHttpError, isValidPinId, redactSecrets } from '../../http/security-and-response.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
   assertFolderInWorkspace,
@@ -23,14 +23,6 @@ import {
 } from '../workspaces/context.mjs';
 import { assertPinVisibleWithAnchor } from '../workspaces/ownership-sql.mjs';
 import { bulkCreateClusterSeedsService } from './seed-writer.mjs';
-
-function makeHttpError(status, code, message) {
-  const err = new Error(message);
-  err.status = status;
-  err.statusCode = status;
-  err.code = code;
-  return err;
-}
 
 /**
  * Registers/re-queues explicit pin seed(s) in `cluster_seeds` (+ `campaign_pin_graph_seeds` when
@@ -54,7 +46,7 @@ export async function launchManualRelatedSeedDeep(sql, {
   )).sort((a, b) => a.localeCompare(b)).slice(0, 50);
 
   if (cleanPinIds.length === 0) {
-    throw makeHttpError(400, 'BAD_REQUEST', 'Provide at least one valid numeric pin_id (10-30 digits).');
+    throw createHttpError(400, 'Provide at least one valid numeric pin_id (10-30 digits).', { code: 'BAD_REQUEST' });
   }
 
   const fid = folderId !== null && folderId !== undefined && folderId !== ''
@@ -62,7 +54,7 @@ export async function launchManualRelatedSeedDeep(sql, {
     : null;
   if (fid !== null) {
     if (!Number.isInteger(fid) || fid <= 0) {
-      throw makeHttpError(400, 'BAD_REQUEST', 'Valid positive integer folder_id is required.');
+      throw createHttpError(400, 'Valid positive integer folder_id is required.', { code: 'BAD_REQUEST' });
     }
     await assertFolderInWorkspace(sql, fid, wid);
   }

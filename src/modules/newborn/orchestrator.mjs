@@ -6,6 +6,7 @@
  */
 
 import { Semaphore } from '../../utils.mjs';
+import { hasFreshDeepDnaCheck } from '../../domain/pin-intelligence-meta.mjs';
 import { jsonbParam } from '../../db/client.mjs';
 import {
   invalidateWorkspaceEdgeCache,
@@ -220,13 +221,6 @@ export async function pollNewbornWatchlist(sql, options = {}) {
 
     const pinIds = (watchlistPins || []).map((p) => String(p.pin_id));
     const resolveRootPin = Boolean(settings.qualification?.resolve_root_pin === true);
-    const DEEP_DNA_COOLDOWN_MS = 14 * 86_400_000;
-    const hasFreshDeepDnaCheck = (meta) => {
-      const rawTs = meta && typeof meta === 'object' ? meta.deep_dna_checked_at : null;
-      if (!rawTs) return false;
-      const ts = Date.parse(String(rawTs));
-      return Number.isFinite(ts) && ts > 0 && (nowMs - ts) >= 0 && (nowMs - ts) < DEEP_DNA_COOLDOWN_MS;
-    };
 
     const pidgetsMap = pinIds.length > 0 && !signal?.aborted
       ? await pretriageCandidatesWithPidgets(pinIds, router, { signal })
@@ -263,7 +257,7 @@ export async function pollNewbornWatchlist(sql, options = {}) {
           ? Boolean(merged.root_age_verified === true || rowMeta.root_age_verified === true)
           : true;
         const mergedAnns = Array.isArray(merged.visual_annotations) ? merged.visual_annotations : [];
-        const hasAnnsOrFreshCooldown = mergedAnns.length > 0 || hasFreshDeepDnaCheck(umpMeta) || hasFreshDeepDnaCheck(rowMeta);
+        const hasAnnsOrFreshCooldown = mergedAnns.length > 0 || hasFreshDeepDnaCheck(umpMeta, { nowMs }) || hasFreshDeepDnaCheck(rowMeta, { nowMs });
 
         let liveHydrated = false;
         if (pidgetsRefreshedCounts && hasCreatedAt && isRootVerified && hasAnnsOrFreshCooldown) {

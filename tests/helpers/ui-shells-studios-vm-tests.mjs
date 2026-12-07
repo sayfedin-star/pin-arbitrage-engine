@@ -10,10 +10,17 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 
 import { getClientJsAsset } from '../../src/ui/client-assets.mjs';
+import { PAE_SHELL_TEXT } from '../../src/ui/shell-asset.mjs';
 import { getKeywordsPageHtml } from '../../src/ui/keywords/index.mjs';
 import { getDomainsPageHtml } from '../../src/ui/domains/index.mjs';
 
-export async function runRemainingStudiosVmTests(shellWin) {
+const safeSetTimeout = (fn, ms, ...args) => {
+  const t = setTimeout(fn, ms, ...args);
+  if (t && typeof t.unref === 'function') t.unref();
+  return t;
+};
+
+export async function runRemainingStudiosVmTests(_shellWin) {
   // 5. keywords
   const kwHtml = getKeywordsPageHtml('', '', '42"><script>alert(1)</script>');
   assert.equal(kwHtml.includes('<script>alert(1)</script>'), false);
@@ -30,8 +37,6 @@ export async function runRemainingStudiosVmTests(shellWin) {
       history: { replaceState: () => {}, pushState: () => {} },
       apiFetch: mockKwFetch,
       safeApiFetch: mockKwFetch,
-      PAE: shellWin.PAE,
-      PAEFormatters: shellWin.PAEFormatters,
       addEventListener: () => {}
     },
     document: {
@@ -42,16 +47,19 @@ export async function runRemainingStudiosVmTests(shellWin) {
         createdAnchors.push(el);
         return el;
       },
-      body: { appendChild: () => {}, removeChild: () => {} }
+      body: { appendChild: () => {}, removeChild: () => {}, hasAttribute: () => false, removeAttribute: () => {} }
     },
     URLSearchParams,
-    setTimeout,
+    setTimeout: safeSetTimeout,
     clearTimeout,
     console
   });
   kwCtx.window.window = kwCtx.window;
+  kwCtx.globalThis = kwCtx.window;
+  vm.runInContext(PAE_SHELL_TEXT, kwCtx);
   new vm.Script(getClientJsAsset('keywords').code).runInContext(kwCtx);
   const kwApp = kwCtx.keywordStudio();
+  assert.equal(kwApp.safeColor('invalid'), '#334155');
   assert.equal(kwApp.isColumnsOpen, false);
   assert.equal(kwApp.settingsApplyGlobal, undefined);
   kwApp.activeFolderId = 999;
@@ -69,13 +77,16 @@ export async function runRemainingStudiosVmTests(shellWin) {
     window: { location: { pathname: '/folders/13', search: '', href: 'https://app.hymum.com/folders/13' }, history: { replaceState: () => {}, pushState: () => {} }, addEventListener: () => {} },
     document: { addEventListener: () => {}, querySelector: () => null },
     URLSearchParams,
-    setTimeout,
+    setTimeout: safeSetTimeout,
     clearTimeout,
     console
   });
   fldCtx.window.window = fldCtx.window;
+  fldCtx.globalThis = fldCtx.window;
+  vm.runInContext(PAE_SHELL_TEXT, fldCtx);
   new vm.Script(getClientJsAsset('folders').code).runInContext(fldCtx);
   const fldApp = fldCtx.foldersApp('13', 'overview');
+  assert.equal(fldApp.safeColor('invalid'), '#475569');
   fldApp.crossoverData = {
     all_pins: [
       { pin_id: '1001', has_active_rank: true, has_vault_rank: false, is_tracked_pin: true, save_count: 500, repin_count: 100 },
@@ -87,26 +98,36 @@ export async function runRemainingStudiosVmTests(shellWin) {
   assert.deepEqual(fldApp.filteredPinsList().map((p) => p.pin_id), ['1003']);
 
   // 7. newborn
-  const nbSandbox = {
+  const nbWin = { localStorage: { getItem: () => 'secret-admin-key-from-storage' } };
+  nbWin.window = nbWin;
+  nbWin.globalThis = nbWin;
+  const nbCtx = vm.createContext({
     URL,
-    window: { localStorage: { getItem: () => 'secret-admin-key-from-storage' }, PAEFormatters: shellWin.PAEFormatters }
-  };
-  nbSandbox.globalThis = nbSandbox;
-  new vm.Script(getClientJsAsset('newborn').code).runInNewContext(nbSandbox);
-  const nbApp = nbSandbox.newbornStudioApp();
+    window: nbWin,
+    globalThis: nbWin,
+    setTimeout: safeSetTimeout,
+    clearTimeout
+  });
+  vm.runInContext(PAE_SHELL_TEXT, nbCtx);
+  new vm.Script(getClientJsAsset('newborn').code).runInContext(nbCtx);
+  const nbApp = nbCtx.newbornStudioApp();
   assert.equal(nbApp.getAuthHeaders()['x-api-key'], undefined);
   assert.equal(nbApp.formatBoardUrl('javascript:alert(1)'), '');
   assert.equal(nbApp.formatBoardUrl('//evil.com/board'), '');
   assert.equal(nbApp.formatBoardUrl("/chef's-kitchen/dinner's-ready/"), 'https://www.pinterest.com/chef%27s-kitchen/dinner%27s-ready/');
   assert.equal(nbApp.safeColor('red;url(x)', '#6366f1'), '#6366f1');
+  assert.equal(nbApp.safeColor('invalid'), '#475569');
 
   // 8. domains
   assert.ok(getDomainsPageHtml('Uploaded by user').includes("domainsApp('uploaded by user')"));
-  const domWin = { location: { origin: 'http://localhost:3000', pathname: '/domains', search: '' }, addEventListener: () => {}, PAE: shellWin.PAE, PAEFormatters: shellWin.PAEFormatters };
-  const domCtx = { window: domWin, globalThis: domWin, document: { addEventListener: () => {} }, localStorage: { getItem: () => null, setItem: () => {} }, AbortController, URLSearchParams };
+  const domWin = { location: { origin: 'http://localhost:3000', pathname: '/domains', search: '' }, addEventListener: () => {} };
+  domWin.window = domWin;
+  const domCtx = { window: domWin, globalThis: domWin, document: { addEventListener: () => {} }, localStorage: { getItem: () => null, setItem: () => {} }, setTimeout: safeSetTimeout, clearTimeout, AbortController, URLSearchParams };
   vm.createContext(domCtx);
+  vm.runInContext(PAE_SHELL_TEXT, domCtx);
   vm.runInContext(getClientJsAsset('domains').code, domCtx);
   const domApp = vm.runInContext('domainsApp()', domCtx);
+  assert.equal(domApp.safeColor('invalid'), '#64748b');
   domApp.dossierData = {
     accounts: [
       { username: 'a1', role: 'primary_publisher', role_label: 'Official', sister_domains: [] },
@@ -119,25 +140,33 @@ export async function runRemainingStudiosVmTests(shellWin) {
   // 9. pin-details
   const pinDetStorage = new Map();
   const pinDetCtx = vm.createContext({
-    window: { location: { pathname: '/pin/123456789012345', search: '' }, PAE: shellWin.PAE, PAEFormatters: shellWin.PAEFormatters },
+    window: { location: { pathname: '/pin/123456789012345', search: '' } },
     localStorage: { getItem: (k) => pinDetStorage.get(k) ?? null, setItem: (k, v) => pinDetStorage.set(k, String(v)) },
+    setTimeout: safeSetTimeout,
+    clearTimeout,
     URLSearchParams
   });
   pinDetCtx.window.window = pinDetCtx.window;
+  pinDetCtx.globalThis = pinDetCtx.window;
+  vm.runInContext(PAE_SHELL_TEXT, pinDetCtx);
   new vm.Script(getClientJsAsset('pin-details').code).runInContext(pinDetCtx);
   const pinDetApp = pinDetCtx.pinDetailApp('123456789012345');
   assert.equal(pinDetApp.pinId, '123456789012345');
+  assert.equal(pinDetApp.safeColor('invalid'), '#94a3b8');
   assert.equal(pinDetApp.isSidebarCollapsed, false);
   pinDetApp.toggleSidebar();
   assert.equal(pinDetApp.isSidebarCollapsed, true);
   assert.equal(pinDetStorage.get('pae_sidebar_collapsed'), 'true');
 
   // 10. watchlist
-  const wlWin = { location: { origin: 'http://localhost:3000', pathname: '/watchlist', search: '' }, PAE: shellWin.PAE, PAEFormatters: shellWin.PAEFormatters };
-  const wlCtx = { window: wlWin, globalThis: wlWin, document: { documentElement: { classList: { contains: () => false } } }, localStorage: { getItem: () => null }, URLSearchParams };
+  const wlWin = { location: { origin: 'http://localhost:3000', pathname: '/watchlist', search: '' } };
+  wlWin.window = wlWin;
+  const wlCtx = { window: wlWin, globalThis: wlWin, document: { documentElement: { classList: { contains: () => false } } }, localStorage: { getItem: () => null }, setTimeout: safeSetTimeout, clearTimeout, URLSearchParams };
   vm.createContext(wlCtx);
+  vm.runInContext(PAE_SHELL_TEXT, wlCtx);
   vm.runInContext(getClientJsAsset('watchlist').code, wlCtx);
   const wlApp = wlWin.watchlistApp();
+  assert.equal(wlApp.safeColor('invalid'), '#64748b');
   assert.equal(wlApp.isFullSweep({ sweep_mode: 'full_sweep' }), true);
   assert.equal(wlApp.isFullSweep({ sweep_mode: 'metrics_only' }), false);
   assert.equal(wlApp.isFullSweep({ sweep_mode: 'metrics_full_catalog' }), false);
@@ -165,7 +194,6 @@ export async function runRemainingStudiosVmTests(shellWin) {
     cookie_last_error: null
   };
   const setWin = {
-    PAE: shellWin.PAE,
     apiFetch: async (url, opts) => {
       const u = String(url);
       const m = String(opts?.method || 'GET').toUpperCase();
@@ -190,8 +218,10 @@ export async function runRemainingStudiosVmTests(shellWin) {
       return new Response(JSON.stringify({ success: true, settings: {}, profiles: [] }), { status: 200, headers: { 'content-type': 'application/json' } });
     }
   };
-  const setCtx = { window: setWin, globalThis: setWin, document: { documentElement: { classList: { contains: () => false } } }, localStorage: { getItem: () => null }, setTimeout, clearTimeout };
+  setWin.window = setWin;
+  const setCtx = { window: setWin, globalThis: setWin, document: { documentElement: { classList: { contains: () => false } } }, localStorage: { getItem: () => null }, setTimeout: safeSetTimeout, clearTimeout };
   vm.createContext(setCtx);
+  vm.runInContext(PAE_SHELL_TEXT, setCtx);
   vm.runInContext(getClientJsAsset('settings').code, setCtx);
   const setApp = setWin.settingsApp();
   setApp.$nextTick = () => {};

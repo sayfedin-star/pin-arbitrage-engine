@@ -61,76 +61,14 @@ export function getKeywordsClientInspectorMembers() {
           return this.selectedKeyword?.id ? (base + '?keyword_id=' + encodeURIComponent(this.selectedKeyword.id)) : base;
         },
 
-        resolveHdImageUrl(url) {
-          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.resolveHdImageUrl === 'function') {
-            return window.PAE.resolveHdImageUrl(url);
-          }
-          if (!url || typeof url !== 'string') return '';
-          return url.replace(/[/](236x|474x|564x|736x)[/]/, '/1200x/');
-        },
-
-        resolveLosslessImageUrl(url) {
-          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.resolveLosslessImageUrl === 'function') {
-            return window.PAE.resolveLosslessImageUrl(url);
-          }
-          if (!url || typeof url !== 'string') return '';
-          return url.replace(/[/](236x|474x|564x|736x|1200x)[/]/, '/originals/');
-        },
-
         async downloadHdAsset(url, pinId) {
-          if (!url) return;
-          const safeOriginal = this.safeUrl(this.resolveLosslessImageUrl(url));
-          const safeHd = this.safeUrl(this.resolveHdImageUrl(url));
-          const targetUrl = /^https?:\\/\\//i.test(safeOriginal)
-            ? safeOriginal
-            : (/^https?:\\/\\//i.test(safeHd) ? safeHd : '');
-          if (!targetUrl) return;
-          try {
-            const a = document.createElement('a');
-            a.href = targetUrl;
-            a.download = 'pin_' + (pinId || 'hd') + '_asset.jpg';
-            a.target = '_blank';
-            a.rel = 'noopener noreferrer';
-            document.body.appendChild(a);
-            a.click();
-            document.body.removeChild(a);
-          } catch (_) {
-            if (/^https?:\\/\\//i.test(safeHd)) {
-              const fallbackLink = document.createElement('a');
-              fallbackLink.href = safeHd;
-              fallbackLink.target = '_blank';
-              fallbackLink.rel = 'noopener noreferrer';
-              document.body.appendChild(fallbackLink);
-              fallbackLink.click();
-              document.body.removeChild(fallbackLink);
-            }
-          }
+          return window.PAE.downloadHdAsset(url, { pinId });
         },
 
         copyToClipboard(text, msg = 'Copied to clipboard') {
           const clean = String(text || '').trim();
           if (!clean) return;
-          if (navigator.clipboard && navigator.clipboard.writeText) {
-            navigator.clipboard.writeText(clean).then(() => this.showToast(msg, 'success')).catch(() => this.fallbackCopyText(clean, msg));
-          } else {
-            this.fallbackCopyText(clean, msg);
-          }
-        },
-
-        fallbackCopyText(text, msg) {
-          try {
-            const ta = document.createElement('textarea');
-            ta.value = text;
-            ta.style.position = 'fixed';
-            ta.style.opacity = '0';
-            document.body.appendChild(ta);
-            ta.select();
-            document.execCommand('copy');
-            document.body.removeChild(ta);
-            this.showToast(msg, 'success');
-          } catch (_) {
-            this.showToast('Copy failed', 'error');
-          }
+          window.PAE.copyText(clean, { toast: true, successMessage: msg, errorMessage: 'Copy failed' });
         },
 
         copySEOFormula() {
@@ -264,44 +202,5 @@ export function getKeywordsClientInspectorMembers() {
           const disp = Number.isInteger(n) ? Math.round(abs) : Number(abs.toFixed(1));
           if (disp === 0) return '0/d';
           return (n > 0 ? '+' : '-') + (Number.isInteger(n) ? String(disp) : disp.toFixed(1)) + '/d';
-        },
-
-        safeUrl(url) {
-          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.safeUrl === 'function') {
-            return window.PAE.safeUrl(url);
-          }
-          const s = String(url || '').replace(/[\\u0000-\\u001F\\u007F]/g, '').trim().replace(/'/g, '%27');
-          if (!s || /["<>]/.test(s) || s.startsWith('//') || s.startsWith('/\\\\')) return '#';
-          if (s.startsWith('/') || /^https?:\\/\\//i.test(s)) return s;
-          return '#';
-        },
-
-        safeImg(url) {
-          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.safeImageUrl === 'function') {
-            return window.PAE.safeImageUrl(url);
-          }
-          const safe = this.safeUrl(url);
-          return /^https?:[/][/]/i.test(safe) ? safe : '';
-        },
-
-        safeColor(color, fallback = '#334155') {
-          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.safeColor === 'function') {
-            return window.PAE.safeColor(color, fallback);
-          }
-          const rawFb = typeof fallback === 'string' ? fallback.trim() : '';
-          const fb = /^#[0-9a-fA-F]{6}$/.test(rawFb) ? rawFb : '#334155';
-          const s = String(color || '').trim();
-          if (/^#[0-9a-fA-F]{6}$/.test(s)) return s;
-          if (/^#[0-9a-fA-F]{3}$/.test(s)) return '#' + s[1] + s[1] + s[2] + s[2] + s[3] + s[3];
-          return fb;
-        },
-
-        sanitizeCsvCell(val) {
-          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.sanitizeCsvCell === 'function') {
-            return window.PAE.sanitizeCsvCell(val);
-          }
-          const raw = String(val ?? '');
-          const guarded = /^[=+\\-@\\t\\r\\n]/.test(raw) ? ("'" + raw) : raw;
-          return '"' + guarded.replace(/"/g, '""') + '"';
         }`;
 }

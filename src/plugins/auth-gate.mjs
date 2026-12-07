@@ -29,20 +29,10 @@ import {
   clearLoginFailures,
   isPublicUnauthenticatedRoute
 } from '../http/auth-gate.mjs';
-import { HTML_HEADERS, requestContextStorage, getCorsHeaders } from '../http/security-and-response.mjs';
+import { buildPageHtmlHeaders, requestContextStorage, getCorsHeaders } from '../http/security-and-response.mjs';
 import { sanitizeParsedJsonBody } from '../http/json-body-sanitizer.mjs';
 import { parseWorkspaceIdFromRequest } from '../modules/workspaces/context.mjs';
 import { getLoginPageHtml } from '../ui/login/index.mjs';
-
-function buildPageHtmlHeaders(allowDevIframe) {
-  if (!allowDevIframe) return HTML_HEADERS;
-  const headers = {
-    ...HTML_HEADERS,
-    'Content-Security-Policy': HTML_HEADERS['Content-Security-Policy'].replace("frame-ancestors 'none';", 'frame-ancestors *;')
-  };
-  delete headers['X-Frame-Options'];
-  return headers;
-}
 
 function sendAuthJson(reply, status, payload, dynamicCors = null, extraHeaders = null) {
   reply.code(status);

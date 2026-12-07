@@ -4,6 +4,7 @@
  * and `listKeywordPromotedPins` (`./serp-promoted-store.mjs`).
  */
 
+import { serpWorkspaceVelocityLateralSql } from '../../lib/sql-guards.mjs';
 import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { decodeWireTextOnce, isWireDecoded, markWireDecoded } from '../../domain/wire-sanitizer.mjs';
 import { derivePinTitle } from './folders-crossover-helpers.mjs';
@@ -69,6 +70,7 @@ function sanitizeSerpReadRow(p, { slimMetadata = false } = {}) {
 }
 
 async function queryWorkspaceAnchoredActiveSerpPins(sql, { wid, kid }) {
+  const { selectColsSql: wsVelSelectSql, joinLateralSql: wsVelLateralSql } = serpWorkspaceVelocityLateralSql(sql);
   return await sql`
     SELECT
       ksp.pin_id, ksp.keyword_id,
@@ -78,38 +80,14 @@ async function queryWorkspaceAnchoredActiveSerpPins(sql, { wid, kid }) {
       ksp.serp_presence, ksp.first_seen_at,
       ump.title, COALESCE(ump.clean_domain, '') AS domain, ump.destination_url, ump.image_url,
       ump.save_count, ump.repin_count, ump.comment_count, ump.share_count,
-      CASE
-        WHEN (ksp.first_seen_at AT TIME ZONE 'UTC')::date >= (NOW() AT TIME ZONE 'UTC')::date THEN NULL
-        WHEN (ump.first_discovered_at AT TIME ZONE 'UTC')::date < (ksp.first_seen_at AT TIME ZONE 'UTC')::date THEN ws_vel.daily_save_velocity
-        ELSE ump.daily_save_velocity
-      END AS daily_save_velocity,
-      CASE
-        WHEN (ksp.first_seen_at AT TIME ZONE 'UTC')::date >= (NOW() AT TIME ZONE 'UTC')::date THEN NULL
-        WHEN (ump.first_discovered_at AT TIME ZONE 'UTC')::date < (ksp.first_seen_at AT TIME ZONE 'UTC')::date THEN ws_vel.daily_repin_velocity
-        ELSE ump.daily_repin_velocity
-      END AS daily_repin_velocity,
+      ${wsVelSelectSql},
       ump.creator_username, ump.board_name, ump.dominant_color,
       COALESCE(ump.visual_annotations, '[]'::jsonb) AS visual_annotations,
       ump.created_at_pinterest, ump.creation_method,
       ump.metadata, ksp.crawled_at, ksp.updated_at, ksp.is_displaced, ksp.vacuum_opportunity_score
     FROM keyword_serp_positions ksp
     JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
-    LEFT JOIN LATERAL (
-      SELECT
-        CASE
-          WHEN COUNT(*) >= 2 AND MAX(pdm.recorded_date) > MIN(pdm.recorded_date)
-          THEN (ARRAY_AGG(pdm.daily_save_velocity ORDER BY pdm.recorded_date DESC))[1]
-          ELSE NULL
-        END AS daily_save_velocity,
-        CASE
-          WHEN COUNT(*) >= 2 AND MAX(pdm.recorded_date) > MIN(pdm.recorded_date)
-          THEN (ARRAY_AGG(pdm.daily_repin_velocity ORDER BY pdm.recorded_date DESC))[1]
-          ELSE NULL
-        END AS daily_repin_velocity
-      FROM pins_daily_metrics pdm
-      WHERE pdm.pin_id = ksp.pin_id
-        AND pdm.recorded_date >= (ksp.first_seen_at AT TIME ZONE 'UTC')::date
-    ) ws_vel ON (ump.first_discovered_at AT TIME ZONE 'UTC')::date < (ksp.first_seen_at AT TIME ZONE 'UTC')::date
+    ${wsVelLateralSql}
     WHERE ksp.workspace_id = ${wid}
       AND ksp.keyword_id = ${kid}
       AND ksp.is_displaced = FALSE

@@ -4,26 +4,19 @@
  */
 
 export function getPinDetailsClientStateMembers() {
-  return `        pinId,
+  return `        ...window.PAE.createStudioBaseMethods({
+          defaultColorFallback: '#94a3b8',
+          defaultToastType: 'success',
+          confirmMethodName: '_confirmAction',
+          onToggleSidebar() { this._refreshIcons(); }
+        }),
+        pinId,
         isSidebarCollapsed: (() => {
           try {
             return typeof localStorage !== 'undefined' ? localStorage.getItem('pae_sidebar_collapsed') === 'true' : false;
           } catch (_) { return false; }
         })(),
         isMobileMenuOpen: false,
-        toggleSidebar() {
-          this.isSidebarCollapsed = !this.isSidebarCollapsed;
-          try {
-            if (typeof localStorage !== 'undefined') {
-              localStorage.setItem('pae_sidebar_collapsed', this.isSidebarCollapsed ? 'true' : 'false');
-            }
-          } catch (_) {}
-          if (typeof this.$nextTick === 'function') {
-            this.$nextTick(() => {
-              if (typeof window !== 'undefined' && window.lucide) window.lucide.createIcons();
-            });
-          }
-        },
         loading: true,
         isDbBusy: false,
         errorMessage: '',
@@ -93,86 +86,9 @@ export function getPinDetailsClientStateMembers() {
             ? localStorage.getItem('pa_theme')
             : null;
           this.isDark = saved === 'dark';
-          if (typeof document !== 'undefined' && document.documentElement) {
-            if (this.isDark) {
-              document.documentElement.classList.add('dark');
-              document.documentElement.classList.remove('light');
-            } else {
-              document.documentElement.classList.remove('dark');
-              document.documentElement.classList.add('light');
-            }
+          if (typeof document !== 'undefined' && document.documentElement && document.documentElement.classList) {
+            document.documentElement.classList.toggle('dark', this.isDark);
           }
-        },
-
-        toggleTheme() {
-          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.toggleTheme === 'function') {
-            this.isDark = Boolean(window.PAE.toggleTheme(!this.isDark));
-            return;
-          }
-          this.isDark = !this.isDark;
-          const nextTheme = this.isDark ? 'dark' : 'light';
-          if (typeof localStorage !== 'undefined') {
-            localStorage.setItem('pa_theme', nextTheme);
-          }
-          if (typeof document !== 'undefined' && document.documentElement) {
-            if (this.isDark) {
-              document.documentElement.classList.add('dark');
-              document.documentElement.classList.remove('light');
-            } else {
-              document.documentElement.classList.remove('dark');
-              document.documentElement.classList.add('light');
-            }
-          }
-        },
-
-        showToast(message, type = 'success') {
-          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.toast === 'function') {
-            window.PAE.toast(String(message || ''), type);
-          }
-        },
-
-        decodeText(raw) {
-          if (raw === null || raw === undefined) return '';
-          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.decodeHtmlEntities === 'function') {
-            return window.PAE.decodeHtmlEntities(String(raw));
-          }
-          return String(raw);
-        },
-
-        safeColor(c, fallback = '#94a3b8') {
-          if (typeof window !== 'undefined' && window.PAEFormatters && typeof window.PAEFormatters.safeColor === 'function') {
-            return window.PAEFormatters.safeColor(c, fallback);
-          }
-          const rawFb = typeof fallback === 'string' ? fallback.trim() : '';
-          const fb = /^#[0-9a-fA-F]{6}$/.test(rawFb) ? rawFb : '#94a3b8';
-          if (!c || typeof c !== 'string') return fb;
-          const s = c.trim();
-          if (/^#[0-9a-fA-F]{6}$/.test(s)) return s;
-          if (/^#[0-9a-fA-F]{3}$/.test(s)) return '#' + s[1] + s[1] + s[2] + s[2] + s[3] + s[3];
-          return fb;
-        },
-
-        safeUrl(url) {
-          if (!url) return '#';
-          if (typeof window !== 'undefined' && window.PAEFormatters && typeof window.PAEFormatters.safeUrl === 'function') {
-            return window.PAEFormatters.safeUrl(String(url));
-          }
-          const s = String(url).replace(/[\\u0000-\\u001F\\u007F]/g, '').trim().replace(/'/g, '%27');
-          if (!s || /["<>]/.test(s)) return '#';
-          if (s.startsWith('//') || s.startsWith('/\\\\')) return '#';
-          if (s.startsWith('/')) return s;
-          if (/^https?:\\/\\//i.test(s)) {
-            if (typeof URL === 'function') {
-              try {
-                const parsed = new URL(s);
-                return (parsed.protocol === 'http:' || parsed.protocol === 'https:') ? s : '#';
-              } catch (_) {
-                return '#';
-              }
-            }
-            if (/^https?:\\/\\/[^/\\s"<>]+/i.test(s)) return s;
-          }
-          return '#';
         },
 
         formatNumber(n) {
@@ -187,21 +103,11 @@ export function getPinDetailsClientStateMembers() {
 
         copyText(text, label = 'Text') {
           if (!text) return;
-          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.copyText === 'function') {
-            window.PAE.copyText(String(text), {
-              toast: true,
-              successMessage: label + ' copied to clipboard',
-              errorMessage: 'Failed to copy ' + label
-            });
-            return;
-          }
-          if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-            navigator.clipboard.writeText(String(text))
-              .then(() => this.showToast(label + ' copied to clipboard'))
-              .catch(() => this.showToast('Failed to copy ' + label, 'error'));
-          } else {
-            this.showToast('Clipboard not available in this environment', 'error');
-          }
+          window.PAE.copyText(String(text), {
+            toast: true,
+            successMessage: label + ' copied to clipboard',
+            errorMessage: 'Failed to copy ' + label
+          });
         },
 
         copyUrl(url) {
@@ -287,15 +193,9 @@ export function getPinDetailsClientStateMembers() {
 
         async init() {
           this.initTheme();
-          if (typeof this.$nextTick === 'function') {
-            this.$nextTick(() => {
-              if (typeof window !== 'undefined' && window.lucide) window.lucide.createIcons();
-            });
-          }
+          this._refreshIcons();
           if (typeof setTimeout === 'function') {
-            setTimeout(() => {
-              if (typeof window !== 'undefined' && window.lucide) window.lucide.createIcons();
-            }, 300);
+            setTimeout(() => { window.PAE.refreshLucideIcons(); }, 300);
           }
           this._hydrateBreadcrumbContext();
           if (!this.pinId) {

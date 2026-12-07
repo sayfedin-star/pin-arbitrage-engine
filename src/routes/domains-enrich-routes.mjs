@@ -7,7 +7,7 @@
  * while persisting results into shared `domain_facts (domain)`.
  */
 
-import { normalizeCleanDomain } from '../modules/domains/domain-constants.mjs';
+import { normalizeExternalDomain } from '../domain/pin-intelligence.mjs';
 import {
   fetchAndCacheDomainAdNetwork,
   enrichMissingAdNetworksBatch,
@@ -48,7 +48,7 @@ export function registerDomainEnrichmentRoutes(app) {
       const singleDomain = body.domain || searchParams.get('domain');
       if (!singleDomain || typeof singleDomain !== 'string') return jsonResponse({ error: 'domain or domains[] is required' }, 400);
       if (isOrganicVaultName(singleDomain)) return jsonResponse({ success: false, error: 'Invalid domain format' }, 400);
-      const clean = normalizeCleanDomain(singleDomain);
+      const clean = normalizeExternalDomain(singleDomain);
       if (!clean) return jsonResponse({ success: false, error: 'Invalid domain format' }, 400);
       const ageData = await fetchAndCacheDomainAge(sql, clean, {
         forceRefresh: Boolean(body.force),
@@ -79,7 +79,7 @@ export function registerDomainEnrichmentRoutes(app) {
       const singleDomain = body.domain || searchParams.get('domain');
       if (!singleDomain || typeof singleDomain !== 'string') return jsonResponse({ error: 'domain or domains[] is required' }, 400);
       if (isOrganicVaultName(singleDomain)) return jsonResponse({ success: false, error: 'Invalid domain format' }, 400);
-      const clean = normalizeCleanDomain(singleDomain);
+      const clean = normalizeExternalDomain(singleDomain);
       if (!clean) return jsonResponse({ success: false, error: 'Invalid domain format' }, 400);
       const adData = await fetchAndCacheDomainAdNetwork(sql, clean, {
         forceRefresh: Boolean(body.force),

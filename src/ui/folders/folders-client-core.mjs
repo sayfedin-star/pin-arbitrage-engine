@@ -3,6 +3,15 @@
  */
 export function getFoldersClientCoreMembers() {
   return `
+        ...window.PAE.createStudioBaseMethods({
+          defaultColorFallback: '#475569',
+          syncDarkModeProp: true,
+          onToggleSidebar() { this._refreshIcons(); },
+          onToggleTheme(nextDark) {
+            this.showToast(nextDark ? 'Dark theme enabled' : 'Light theme enabled', 'info');
+            this._refreshIcons();
+          }
+        }),
         activeFolderId,
         currentRoom: normalizedRoom,
         folderSwitcherOpen: false,
@@ -12,17 +21,6 @@ export function getFoldersClientCoreMembers() {
           } catch (_) { return false; }
         })(),
         isMobileMenuOpen: false,
-        toggleSidebar() {
-          this.isSidebarCollapsed = !this.isSidebarCollapsed;
-          try {
-            if (typeof localStorage !== 'undefined') {
-              localStorage.setItem('pae_sidebar_collapsed', this.isSidebarCollapsed ? 'true' : 'false');
-            }
-          } catch (_) {}
-          this.$nextTick(() => {
-            if (typeof window !== 'undefined' && window.lucide) window.lucide.createIcons();
-          });
-        },
         darkMode: typeof localStorage !== 'undefined' ? localStorage.getItem('pa_theme') === 'dark' : false,
         isDark: typeof localStorage !== 'undefined' ? localStorage.getItem('pa_theme') === 'dark' : false,
         foldersList: [],
@@ -98,9 +96,7 @@ export function getFoldersClientCoreMembers() {
                   } else if (subRoute === 'keywords' || subRoute === 'creators' || subRoute === 'domains') {
                     this.currentRoom = subRoute;
                   }
-                  this.$nextTick(() => {
-                    if (window.lucide && typeof window.lucide.createIcons === 'function') window.lucide.createIcons();
-                  });
+                  this._refreshIcons();
                 }
               } catch (_) {}
             });
@@ -152,53 +148,6 @@ export function getFoldersClientCoreMembers() {
           });
           this.$watch('visualHubTab', () => { this._refreshIcons(); });
           this._refreshIcons();
-        },
-
-        _refreshIcons() {
-          if (typeof this.$nextTick === 'function') {
-            this.$nextTick(() => {
-              if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.refreshIcons === 'function') {
-                window.PAE.refreshIcons();
-              } else if (typeof window !== 'undefined' && window.lucide && typeof window.lucide.createIcons === 'function') {
-                window.lucide.createIcons();
-              }
-            });
-          }
-        },
-
-        toggleTheme() {
-          this.darkMode = !this.darkMode;
-          this.isDark = this.darkMode;
-          try {
-            if (typeof localStorage !== 'undefined') {
-              localStorage.setItem('pa_theme', this.darkMode ? 'dark' : 'light');
-            }
-          } catch (_) {}
-          if (this.darkMode) {
-            document.documentElement.classList.add('dark');
-            this.showToast('Dark theme enabled', 'info');
-          } else {
-            document.documentElement.classList.remove('dark');
-            this.showToast('Light theme enabled', 'info');
-          }
-          this._refreshIcons();
-        },
-
-        showToast(message, type = 'info') {
-          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.toast === 'function') {
-            window.PAE.toast(message, type);
-          }
-        },
-
-        decodeText(raw) {
-          if (raw == null) return '';
-          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.decodeHtmlEntities === 'function') {
-            return window.PAE.decodeHtmlEntities(raw);
-          }
-          if (typeof window !== 'undefined' && window.PAEFormatters && typeof window.PAEFormatters.decodeHtmlEntities === 'function') {
-            return window.PAEFormatters.decodeHtmlEntities(raw);
-          }
-          return String(raw);
         },
 
         async loadFolders() {

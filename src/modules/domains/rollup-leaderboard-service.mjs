@@ -18,7 +18,7 @@ import {
   buildDomainAggregationCtes,
   buildDomainPresetAndAdWhereSql
 } from './rollup-sql-builders.mjs';
-import { parseOptionalWorkspaceId } from './rollup-workspace-scope.mjs';
+import { parseStrictPositiveInt as parseOptionalWorkspaceId } from '../../lib/validators.mjs';
 import { buildModularFilterAndSortSql, formatDomainsLeaderboardResponse } from './rollup-filter-format.mjs';
 
 export { buildDomainAggregationCtes };

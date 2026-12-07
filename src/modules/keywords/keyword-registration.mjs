@@ -6,6 +6,8 @@
  * clean separation between shared `tracked_keywords` and per-workspace `workspace_keywords`.
  */
 
+import { clampSerpTopN } from '../../lib/validators.mjs';
+import { createHttpError } from '../../http/security-and-response.mjs';
 import { runInTx, runInSavepoint } from '../../db/client.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { sanitizeHttpUrl, sanitizePopularPinsWire, sanitizeWireMetadata } from '../../domain/wire-sanitizer.mjs';
@@ -46,13 +48,6 @@ export function sanitizeKeywordRowWire(row) {
   return out;
 }
 
-const makeHttpError = (status, code, message) => Object.assign(new Error(message), { status, statusCode: status, code });
-const clampKfiTopN = (v, fb = DEFAULT_SERP_QUOTA) => (
-  (typeof v === 'number' || typeof v === 'string') && Number.isFinite(Number(v)) && Number(v) > 0
-    ? Math.max(5, Math.min(100, Math.round(Number(v))))
-    : fb
-);
-
 function projectSafeSharedKeyword(row) {
   return {
     id: row.id,
@@ -66,7 +61,7 @@ async function resolveFolderForKeyword(sql, wid, rawFolderId, { autoLinkDefaultF
   if (rawFolderId !== null && rawFolderId !== undefined && rawFolderId !== '') {
     const parsedFid = parseStrictPositiveInt(rawFolderId);
     if (!parsedFid) {
-      throw makeHttpError(400, 'BAD_REQUEST', 'Valid positive integer folder_id is required.');
+      throw createHttpError(400, 'Valid positive integer folder_id is required.', { code: 'BAD_REQUEST' });
     }
     const folderRow = await assertFolderInWorkspace(sql, parsedFid, wid);
     return Number(folderRow.id);
@@ -169,10 +164,10 @@ export async function addKeyword(sql, {
   keyword, category = 'General', target_pin_count, serp_top_n,
   workspaceId = null, workspace_id = null, folderId = null, folder_id = null
 } = {}, options = {}) {
-  if (typeof keyword !== 'string' || !keyword.trim()) throw makeHttpError(400, 'BAD_REQUEST', 'Keyword is required.');
+  if (typeof keyword !== 'string' || !keyword.trim()) throw createHttpError(400, 'Keyword is required.', { code: 'BAD_REQUEST' });
   const cleanKeyword = keyword.trim().toLowerCase();
   if (category !== null && category !== undefined && typeof category !== 'string') {
-    throw makeHttpError(400, 'BAD_REQUEST', 'category must be a string.');
+    throw createHttpError(400, 'category must be a string.', { code: 'BAD_REQUEST' });
   }
   const cleanCategory = (typeof category === 'string' && category.trim()) ? category.trim() : 'General';
 
@@ -184,16 +179,16 @@ export async function addKeyword(sql, {
   const rawPins = serp_top_n ?? target_pin_count;
   const hasExplicitPins = rawPins !== undefined && rawPins !== null && rawPins !== '';
   if (hasExplicitPins && typeof rawPins !== 'number' && typeof rawPins !== 'string') {
-    throw makeHttpError(400, 'BAD_REQUEST', 'target_pin_count must be a positive number.');
+    throw createHttpError(400, 'target_pin_count must be a positive number.', { code: 'BAD_REQUEST' });
   }
   let kfiSerpTopN = null;
   if (hasExplicitPins) {
-    const parsedTopN = clampKfiTopN(rawPins, null);
+    const parsedTopN = clampSerpTopN(rawPins, null);
     if (parsedTopN !== null) {
       kfiSerpTopN = parsedTopN;
     } else {
       const wsSettings = await getWorkspaceSettings(sql, wid);
-      kfiSerpTopN = clampKfiTopN(wsSettings?.default_serp_top_n, DEFAULT_SERP_QUOTA);
+      kfiSerpTopN = clampSerpTopN(wsSettings?.default_serp_top_n, DEFAULT_SERP_QUOTA);
     }
   }
 
@@ -238,14 +233,14 @@ export async function resolveKeywordBySlug(sql, slug, autoCreate = false, option
     if (rawFid !== null && rawFid !== undefined && String(rawFid).trim() !== '') {
       explicitFid = parseStrictPositiveInt(rawFid);
       if (!explicitFid) {
-        throw makeHttpError(400, 'BAD_REQUEST', 'Valid numeric folder_id is required.');
+        throw createHttpError(400, 'Valid numeric folder_id is required.', { code: 'BAD_REQUEST' });
       }
     }
     return await runInTx(sql, async (tx) => {
       let targetFolderId = null;
       if (explicitFid !== null) {
         const [folderRow] = await tx`SELECT id FROM keyword_folders WHERE id = ${explicitFid} AND workspace_id = ${wid} LIMIT 1;`;
-        if (!folderRow?.id) throw makeHttpError(404, 'NOT_FOUND', `Folder ${explicitFid} not found in workspace ${wid}.`);
+        if (!folderRow?.id) throw createHttpError(404, `Folder ${explicitFid} not found in workspace ${wid}.`, { code: 'NOT_FOUND' });
         targetFolderId = Number(folderRow.id);
       } else {
         const [df] = await tx`SELECT id FROM keyword_folders WHERE workspace_id = ${wid} ORDER BY id ASC LIMIT 1;`;

@@ -6,6 +6,7 @@
  * Re-exports read, creator, domain-pinning, pruning, and liveness helpers from split `< 500 LOC` siblings.
  */
 
+import { createHttpError } from '../../http/security-and-response.mjs';
 import { invalidateFolderCache } from '../../lib/cache-registry.mjs';
 import { jsonbParam, runInTx, runInSavepoint } from '../../db/client.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
@@ -23,7 +24,6 @@ import {
 import { normalizeFolderMetadata } from './folders-crossover-helpers.mjs';
 import {
   isAliveFolderCreatorRow,
-  makeHttpError,
   sanitizeHexColor,
   sanitizeFolderPinGraphRules,
   parseNullableCampaignSwitch,
@@ -77,24 +77,24 @@ export async function createFolder(sql, {
   newborn_cadence_days = null, auto_track_serp_creators = undefined,
   pin_graph_rules = {}, status = 'active', metadata = {}
 }) {
-  if (typeof name !== 'string' || !name.trim()) throw makeHttpError('Folder name is required.', 400);
+  if (typeof name !== 'string' || !name.trim()) throw createHttpError(400, 'Folder name is required.');
   const cleanName = name.trim();
-  if (cleanName.length > 255) throw makeHttpError('Folder name must be 255 characters or fewer.', 400);
-  if (description !== null && description !== undefined && typeof description !== 'string') throw makeHttpError('description must be a string.', 400);
-  if (icon !== null && icon !== undefined && typeof icon !== 'string') throw makeHttpError('icon must be a string.', 400);
-  if (projectId !== null && projectId !== undefined && typeof projectId !== 'string') throw makeHttpError('project_id must be a string.', 400);
+  if (cleanName.length > 255) throw createHttpError(400, 'Folder name must be 255 characters or fewer.');
+  if (description !== null && description !== undefined && typeof description !== 'string') throw createHttpError(400, 'description must be a string.');
+  if (icon !== null && icon !== undefined && typeof icon !== 'string') throw createHttpError(400, 'icon must be a string.');
+  if (projectId !== null && projectId !== undefined && typeof projectId !== 'string') throw createHttpError(400, 'project_id must be a string.');
   if (status !== null && status !== undefined && typeof status !== 'string') {
-    throw makeHttpError('Invalid folder status. Allowed values: active, archived, paused, completed', 400);
+    throw createHttpError(400, 'Invalid folder status. Allowed values: active, archived, paused, completed');
   }
 
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   let cleanSerpTopN = null;
   if (serp_top_n !== null && serp_top_n !== undefined && serp_top_n !== '') {
     if (typeof serp_top_n !== 'number' && typeof serp_top_n !== 'string') {
-      throw makeHttpError('serp_top_n must be a finite number or null.', 400);
+      throw createHttpError(400, 'serp_top_n must be a finite number or null.');
     }
     const rawTopN = Number(serp_top_n);
-    if (!Number.isFinite(rawTopN)) throw makeHttpError('serp_top_n must be a finite number or null.', 400);
+    if (!Number.isFinite(rawTopN)) throw createHttpError(400, 'serp_top_n must be a finite number or null.');
     cleanSerpTopN = Math.min(100, Math.max(5, Math.round(rawTopN)));
   }
 
@@ -146,14 +146,14 @@ export async function updateFolder(sql, folderId, {
   pin_graph_rules, workspaceId = DEFAULT_WORKSPACE_ID, metadata
 }) {
   const fid = Number(folderId);
-  if (!fid || !Number.isInteger(fid) || fid <= 0) throw makeHttpError('Invalid folder ID', 400);
+  if (!fid || !Number.isInteger(fid) || fid <= 0) throw createHttpError(400, 'Invalid folder ID');
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
 
-  if (name !== undefined && (typeof name !== 'string' || !name.trim())) throw makeHttpError('Folder name cannot be empty.', 400);
+  if (name !== undefined && (typeof name !== 'string' || !name.trim())) throw createHttpError(400, 'Folder name cannot be empty.');
   const cleanName = name !== undefined ? name.trim() : null;
-  if (cleanName !== null && cleanName.length > 255) throw makeHttpError('Folder name must be 255 characters or fewer.', 400);
-  if (description !== undefined && description !== null && typeof description !== 'string') throw makeHttpError('description must be a string.', 400);
-  if (icon !== undefined && icon !== null && typeof icon !== 'string') throw makeHttpError('icon must be a string.', 400);
+  if (cleanName !== null && cleanName.length > 255) throw createHttpError(400, 'Folder name must be 255 characters or fewer.');
+  if (description !== undefined && description !== null && typeof description !== 'string') throw createHttpError(400, 'description must be a string.');
+  if (icon !== undefined && icon !== null && typeof icon !== 'string') throw createHttpError(400, 'icon must be a string.');
   const cleanDescription = (description !== undefined && description !== null) ? description.trim() : null;
   const cleanIcon = (icon !== undefined && icon !== null) ? icon.trim() : null;
   const cleanColor = color !== undefined ? sanitizeHexColor(color) : null;
@@ -162,10 +162,10 @@ export async function updateFolder(sql, folderId, {
   let cleanSerpTopN = null;
   if (hasSerpTopN && serp_top_n !== null && serp_top_n !== '') {
     if (typeof serp_top_n !== 'number' && typeof serp_top_n !== 'string') {
-      throw makeHttpError('serp_top_n must be a finite number or null.', 400);
+      throw createHttpError(400, 'serp_top_n must be a finite number or null.');
     }
     const n = Number(serp_top_n);
-    if (!Number.isFinite(n)) throw makeHttpError('serp_top_n must be a finite number or null.', 400);
+    if (!Number.isFinite(n)) throw createHttpError(400, 'serp_top_n must be a finite number or null.');
     cleanSerpTopN = Math.min(100, Math.max(5, Math.round(n)));
   }
 
@@ -188,7 +188,7 @@ export async function updateFolder(sql, folderId, {
     const validStatuses = ['active', 'archived', 'paused', 'completed'];
     const normalizedStatus = typeof status === 'string' ? status.trim().toLowerCase() : '';
     if (!validStatuses.includes(normalizedStatus)) {
-      throw makeHttpError('Invalid folder status. Allowed values: active, archived, paused, completed', 400);
+      throw createHttpError(400, 'Invalid folder status. Allowed values: active, archived, paused, completed');
     }
     cleanMetadata = { ...(cleanMetadata || {}), status: normalizedStatus };
   }
@@ -240,7 +240,7 @@ export async function updateFolder(sql, folderId, {
 
 export async function deleteFolder(sql, folderId, { workspaceId = DEFAULT_WORKSPACE_ID } = {}) {
   const numericId = parseStrictPositiveInt(folderId);
-  if (!numericId) throw makeHttpError('Invalid folder ID', 400);
+  if (!numericId) throw createHttpError(400, 'Invalid folder ID');
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   await assertFolderInWorkspace(sql, numericId, wid);
 
@@ -381,7 +381,7 @@ export async function batchAddKeywordsToFolder(sql, folderId, keywordIds = [], {
 export async function removeKeywordFromFolder(sql, folderId, keywordId, { workspaceId = null } = {}) {
   const numericFolderId = parseStrictPositiveInt(folderId);
   const numericKeywordId = parseStrictPositiveInt(keywordId);
-  if (!numericFolderId || !numericKeywordId) throw makeHttpError('Invalid folderId or keywordId', 400);
+  if (!numericFolderId || !numericKeywordId) throw createHttpError(400, 'Invalid folderId or keywordId');
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   await assertFolderInWorkspace(sql, numericFolderId, wid);
 

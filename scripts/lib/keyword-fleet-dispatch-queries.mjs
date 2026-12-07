@@ -8,15 +8,16 @@
  * - Re-exports folder/standalone query helpers from `./keyword-fleet-dispatch-folder-queries.mjs`.
  */
 
+import { clampSerpTopN } from '../../src/lib/validators.mjs';
 import {
   activeSerpCampaignFilterSql,
-  activeVelocityCampaignFilterSql
+  activeVelocityCampaignFilterSql,
+  activeScopedKeywordWhereSql
 } from '../../src/lib/sql-guards.mjs';
-import { clampSerpTopN } from './keyword-fleet-dispatch-folder-queries.mjs';
 
+export { clampSerpTopN };
+export { parseOptionalWorkspaceId } from './fleet-runner.mjs';
 export {
-  clampSerpTopN,
-  parseOptionalWorkspaceId,
   isFolderMetadataPaused,
   resolveStage0ExpansionConfig,
   fetchStandaloneVelocityCounts,
@@ -177,133 +178,75 @@ export async function resolveKeywordEffectiveSerpTopN(sql, keywordId, fallback =
 }
 
 export async function fetchActiveSerpKeywords(sql, { workspaceId = null, globalFallbackSerpPins = 25 } = {}) {
+  const whereSql = activeScopedKeywordWhereSql(sql, {
+    workspaceId,
+    filterSqlFn: activeSerpCampaignFilterSql
+  });
   return workspaceId !== null
     ? await sql`
         SELECT
           tk.id, tk.keyword, tk.category,
-          COALESCE((
-            SELECT MAX(COALESCE(kfi2.serp_top_n, kf2.serp_top_n, ws2.default_serp_top_n, 25))::int
-            FROM keyword_folder_items kfi2
-            JOIN keyword_folders kf2 ON kf2.id = kfi2.folder_id
-            LEFT JOIN workspace_settings ws2 ON ws2.workspace_id = kf2.workspace_id
-            WHERE kfi2.keyword_id = tk.id
-              AND kfi2.is_active = TRUE
-              AND kf2.workspace_id = ${workspaceId}
-              AND ${activeSerpCampaignFilterSql(sql, 'kf2')}
-          ), ws_cur.default_serp_top_n, ${globalFallbackSerpPins})::int AS target_pin_count,
-          COALESCE((
-            SELECT MAX(COALESCE(kfi2.serp_top_n, kf2.serp_top_n, ws2.default_serp_top_n, 25))::int
-            FROM keyword_folder_items kfi2
-            JOIN keyword_folders kf2 ON kf2.id = kfi2.folder_id
-            LEFT JOIN workspace_settings ws2 ON ws2.workspace_id = kf2.workspace_id
-            WHERE kfi2.keyword_id = tk.id
-              AND kfi2.is_active = TRUE
-              AND kf2.workspace_id = ${workspaceId}
-              AND ${activeSerpCampaignFilterSql(sql, 'kf2')}
-          ), ws_cur.default_serp_top_n, ${globalFallbackSerpPins})::int AS effective_serp_top_n
+          q.eff_top_n AS target_pin_count,
+          q.eff_top_n AS effective_serp_top_n
         FROM tracked_keywords tk
         LEFT JOIN workspace_keywords wk ON wk.workspace_id = ${workspaceId} AND wk.keyword_id = tk.id
         LEFT JOIN workspace_settings ws_cur ON ws_cur.workspace_id = ${workspaceId}
-        WHERE (
-            EXISTS (
-              SELECT 1
-              FROM keyword_folder_items kfi
-              JOIN keyword_folders kf ON kf.id = kfi.folder_id
-              WHERE kfi.keyword_id = tk.id
-                AND kfi.is_active = TRUE
-                AND kf.workspace_id = ${workspaceId}
-                AND ${activeSerpCampaignFilterSql(sql, 'kf')}
-            )
-            OR (
-              wk.keyword_id IS NOT NULL
-              AND wk.is_active = TRUE
-              AND NOT EXISTS (
-                SELECT 1
-                FROM keyword_folder_items kfi_any
-                JOIN keyword_folders kf_any ON kf_any.id = kfi_any.folder_id
-                WHERE kfi_any.keyword_id = tk.id
-                  AND kf_any.workspace_id = ${workspaceId}
-              )
-            )
-          )
+        LEFT JOIN LATERAL (
+          SELECT COALESCE((
+            SELECT MAX(COALESCE(kfi2.serp_top_n, kf2.serp_top_n, ws2.default_serp_top_n, 25))::int
+            FROM keyword_folder_items kfi2
+            JOIN keyword_folders kf2 ON kf2.id = kfi2.folder_id
+            LEFT JOIN workspace_settings ws2 ON ws2.workspace_id = kf2.workspace_id
+            WHERE kfi2.keyword_id = tk.id
+              AND kfi2.is_active = TRUE
+              AND kf2.workspace_id = ${workspaceId}
+              AND ${activeSerpCampaignFilterSql(sql, 'kf2')}
+          ), ws_cur.default_serp_top_n, ${globalFallbackSerpPins})::int AS eff_top_n
+        ) q ON TRUE
+        WHERE ${whereSql}
         ORDER BY wk.last_crawled_at ASC NULLS FIRST, tk.id ASC;
       `
     : await sql`
         SELECT
           tk.id, tk.keyword, tk.category,
-          COALESCE((
-            SELECT MAX(top_n)::int
-            FROM (
-              SELECT COALESCE(kfi2.serp_top_n, kf2.serp_top_n, ws2.default_serp_top_n, 25)::int AS top_n
-              FROM keyword_folder_items kfi2
-              JOIN keyword_folders kf2 ON kf2.id = kfi2.folder_id
-              LEFT JOIN workspace_settings ws2 ON ws2.workspace_id = kf2.workspace_id
-              WHERE kfi2.keyword_id = tk.id
-                AND kfi2.is_active = TRUE
-                AND ${activeSerpCampaignFilterSql(sql, 'kf2')}
-              UNION ALL
-              SELECT COALESCE(ws_u2.default_serp_top_n, 25)::int AS top_n
-              FROM workspace_keywords wk_u2
-              LEFT JOIN workspace_settings ws_u2 ON ws_u2.workspace_id = wk_u2.workspace_id
-              WHERE wk_u2.keyword_id = tk.id
-                AND wk_u2.is_active = TRUE
-                AND NOT EXISTS (
-                  SELECT 1 FROM keyword_folder_items kfi_u2
-                  JOIN keyword_folders kf_u2 ON kf_u2.id = kfi_u2.folder_id
-                  WHERE kfi_u2.keyword_id = tk.id AND kf_u2.workspace_id = wk_u2.workspace_id
-                )
-            ) kw_quotas
-          ), ${globalFallbackSerpPins})::int AS target_pin_count,
-          COALESCE((
-            SELECT MAX(top_n)::int
-            FROM (
-              SELECT COALESCE(kfi2.serp_top_n, kf2.serp_top_n, ws2.default_serp_top_n, 25)::int AS top_n
-              FROM keyword_folder_items kfi2
-              JOIN keyword_folders kf2 ON kf2.id = kfi2.folder_id
-              LEFT JOIN workspace_settings ws2 ON ws2.workspace_id = kf2.workspace_id
-              WHERE kfi2.keyword_id = tk.id
-                AND kfi2.is_active = TRUE
-                AND ${activeSerpCampaignFilterSql(sql, 'kf2')}
-              UNION ALL
-              SELECT COALESCE(ws_u2.default_serp_top_n, 25)::int AS top_n
-              FROM workspace_keywords wk_u2
-              LEFT JOIN workspace_settings ws_u2 ON ws_u2.workspace_id = wk_u2.workspace_id
-              WHERE wk_u2.keyword_id = tk.id
-                AND wk_u2.is_active = TRUE
-                AND NOT EXISTS (
-                  SELECT 1 FROM keyword_folder_items kfi_u2
-                  JOIN keyword_folders kf_u2 ON kf_u2.id = kfi_u2.folder_id
-                  WHERE kfi_u2.keyword_id = tk.id AND kf_u2.workspace_id = wk_u2.workspace_id
-                )
-            ) kw_quotas
-          ), ${globalFallbackSerpPins})::int AS effective_serp_top_n
+          q.eff_top_n AS target_pin_count,
+          q.eff_top_n AS effective_serp_top_n
         FROM tracked_keywords tk
-        WHERE (
-            EXISTS (
-              SELECT 1
-              FROM keyword_folder_items kfi
-              JOIN keyword_folders kf ON kf.id = kfi.folder_id
-              WHERE kfi.keyword_id = tk.id
-                AND kfi.is_active = TRUE
-                AND ${activeSerpCampaignFilterSql(sql, 'kf')}
-            )
-            OR EXISTS (
-              SELECT 1
-              FROM workspace_keywords wk_u
-              WHERE wk_u.keyword_id = tk.id
-                AND wk_u.is_active = TRUE
+        LEFT JOIN LATERAL (
+          SELECT COALESCE((
+            SELECT MAX(top_n)::int
+            FROM (
+              SELECT COALESCE(kfi2.serp_top_n, kf2.serp_top_n, ws2.default_serp_top_n, 25)::int AS top_n
+              FROM keyword_folder_items kfi2
+              JOIN keyword_folders kf2 ON kf2.id = kfi2.folder_id
+              LEFT JOIN workspace_settings ws2 ON ws2.workspace_id = kf2.workspace_id
+              WHERE kfi2.keyword_id = tk.id
+                AND kfi2.is_active = TRUE
+                AND ${activeSerpCampaignFilterSql(sql, 'kf2')}
+              UNION ALL
+              SELECT COALESCE(ws_u2.default_serp_top_n, 25)::int AS top_n
+              FROM workspace_keywords wk_u2
+              LEFT JOIN workspace_settings ws_u2 ON ws_u2.workspace_id = wk_u2.workspace_id
+              WHERE wk_u2.keyword_id = tk.id
+                AND wk_u2.is_active = TRUE
                 AND NOT EXISTS (
-                  SELECT 1 FROM keyword_folder_items kfi_u
-                  JOIN keyword_folders kf_u ON kf_u.id = kfi_u.folder_id
-                  WHERE kfi_u.keyword_id = tk.id AND kf_u.workspace_id = wk_u.workspace_id
+                  SELECT 1 FROM keyword_folder_items kfi_u2
+                  JOIN keyword_folders kf_u2 ON kf_u2.id = kfi_u2.folder_id
+                  WHERE kfi_u2.keyword_id = tk.id AND kf_u2.workspace_id = wk_u2.workspace_id
                 )
-            )
-          )
+            ) kw_quotas
+          ), ${globalFallbackSerpPins})::int AS eff_top_n
+        ) q ON TRUE
+        WHERE ${whereSql}
         ORDER BY (SELECT MAX(wk_o.last_crawled_at) FROM workspace_keywords wk_o WHERE wk_o.keyword_id = tk.id) ASC NULLS FIRST, tk.id ASC;
       `;
 }
 
 export async function fetchActiveVelocityKeywords(sql, { workspaceId = null } = {}) {
+  const whereSql = activeScopedKeywordWhereSql(sql, {
+    workspaceId,
+    filterSqlFn: activeVelocityCampaignFilterSql
+  });
   return workspaceId !== null
     ? await sql`
         SELECT
@@ -317,25 +260,7 @@ export async function fetchActiveVelocityKeywords(sql, { workspaceId = null } = 
           ), ws_cur.default_serp_top_n, 25)::int AS target_pin_count
         FROM tracked_keywords tk
         LEFT JOIN workspace_settings ws_cur ON ws_cur.workspace_id = ${workspaceId}
-        WHERE (
-            EXISTS (
-              SELECT 1
-              FROM keyword_folder_items kfi
-              JOIN keyword_folders kf ON kf.id = kfi.folder_id
-              WHERE kfi.keyword_id = tk.id
-                AND kfi.is_active = TRUE
-                AND kf.workspace_id = ${workspaceId}
-                AND ${activeVelocityCampaignFilterSql(sql, 'kf')}
-            )
-            OR (
-              EXISTS (SELECT 1 FROM workspace_keywords wk WHERE wk.workspace_id = ${workspaceId} AND wk.keyword_id = tk.id AND wk.is_active = TRUE)
-              AND NOT EXISTS (
-                SELECT 1 FROM keyword_folder_items kfi_any
-                JOIN keyword_folders kf_any ON kf_any.id = kfi_any.folder_id
-                WHERE kfi_any.keyword_id = tk.id AND kf_any.workspace_id = ${workspaceId}
-              )
-            )
-          )
+        WHERE ${whereSql}
         ORDER BY tk.id ASC;
       `
     : await sql`
@@ -349,26 +274,7 @@ export async function fetchActiveVelocityKeywords(sql, { workspaceId = null } = 
             WHERE kfi2.keyword_id = tk.id AND kfi2.is_active = TRUE
           ), 25)::int AS target_pin_count
         FROM tracked_keywords tk
-        WHERE (
-            EXISTS (
-              SELECT 1
-              FROM keyword_folder_items kfi
-              JOIN keyword_folders kf ON kf.id = kfi.folder_id
-              WHERE kfi.keyword_id = tk.id
-                AND kfi.is_active = TRUE
-                AND ${activeVelocityCampaignFilterSql(sql, 'kf')}
-            )
-            OR EXISTS (
-              SELECT 1 FROM workspace_keywords wk_u
-              WHERE wk_u.keyword_id = tk.id
-                AND wk_u.is_active = TRUE
-                AND NOT EXISTS (
-                  SELECT 1 FROM keyword_folder_items kfi_u
-                  JOIN keyword_folders kf_u ON kf_u.id = kfi_u.folder_id
-                  WHERE kfi_u.keyword_id = tk.id AND kf_u.workspace_id = wk_u.workspace_id
-                )
-            )
-          )
+        WHERE ${whereSql}
         ORDER BY tk.id ASC;
       `;
 }

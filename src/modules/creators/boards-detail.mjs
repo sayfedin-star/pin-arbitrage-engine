@@ -11,16 +11,10 @@ import { decodeHtmlEntities, normalizePinterestUsername, toSafePrimitiveString }
 import { sanitizeHttpUrl, decodeWireBoardVase } from '../../domain/wire-sanitizer.mjs';
 import { parsePositiveWorkspaceId } from '../workspaces/context.mjs';
 import { workspaceHasFullSweepCreatorSql } from '../workspaces/ownership-sql.mjs';
+import { computeBoardAgeDays } from './creator-detail-helpers.mjs';
 
 const sanitizeBoardUrl = (raw) => sanitizeHttpUrl(toSafePrimitiveString(raw), { allowRelative: true }) || null;
 const sanitizeBoardCoverUrl = (raw) => sanitizeHttpUrl(toSafePrimitiveString(raw), { allowRelative: false }) || null;
-
-function computeBoardAgeDays(boardCreatedAt) {
-  if (!boardCreatedAt) return null;
-  const ms = boardCreatedAt instanceof Date ? boardCreatedAt.getTime() : Date.parse(toSafePrimitiveString(boardCreatedAt));
-  if (!Number.isFinite(ms)) return null;
-  return Math.max(0, Math.floor((Date.now() - ms) / 86_400_000));
-}
 
 /**
  * Retrieve board details with authentic algorithmic board_vase (Related Interests).

@@ -12,11 +12,11 @@ import {
 } from '../../src/core/pinterest/index.mjs';
 import { isRepinHydrationJump } from '../../src/lib/math.mjs';
 import { shouldSkipFreshPinEnrichment, sanitizeVisualAnnotations } from '../../src/domain/pin-intelligence.mjs';
+import { hasFreshDeepDnaCheck } from '../../src/domain/pin-intelligence-meta.mjs';
 import {
   CREATOR_PIDGETS_DEDUP_WINDOW_MS
 } from './creator-velocity-context.mjs';
 import {
-  hasFreshCreatorDeepDnaCheck,
   resolveCreatorForceRefresh,
   isWithinCreatorPidgetsDedupWindow,
   computeNormalized24hVelocity
@@ -62,7 +62,7 @@ export async function prehydrateCreatorCatalogWithPidgets(slicePins, options = {
       ? p.ump_metadata
       : (p.metadata && typeof p.metadata === 'object' ? p.metadata : {});
     const cleanAnnotations = sanitizeVisualAnnotations(p.visual_annotations ?? meta.visual_annotations, { maxItems: 15 });
-    const hasAnnotationsOrFreshCheck = cleanAnnotations.length > 0 || hasFreshCreatorDeepDnaCheck(meta, nowMs);
+    const hasAnnotationsOrFreshCheck = cleanAnnotations.length > 0 || hasFreshDeepDnaCheck(meta, { nowMs });
     if (hasAnnotationsOrFreshCheck && p.created_at_pinterest) {
       seenIds.add(pid);
       pidgetsIds.push(pid);
@@ -122,7 +122,7 @@ export async function processCreatorCatalogPin(p, options, collectors) {
     : (p.metadata && typeof p.metadata === 'object' ? p.metadata : {});
   const cleanExistingAnnotations = sanitizeVisualAnnotations(p.visual_annotations ?? meta.visual_annotations, { maxItems: 15 });
   const hasExistingAnnotations = cleanExistingAnnotations.length > 0;
-  const hasFreshDeepDna = hasFreshCreatorDeepDnaCheck(meta, nowMs);
+  const hasFreshDeepDna = hasFreshDeepDnaCheck(meta, { nowMs });
   const hasAnnotationsOrFreshDeepDna = hasExistingAnnotations || hasFreshDeepDna;
 
   const masterSnapshot = {

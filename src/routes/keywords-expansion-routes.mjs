@@ -41,16 +41,9 @@ import {
   buildCanonicalCacheKey,
   getCachedOrFetch,
   invalidateWorkspaceEdgeCache,
+  handleScopedHttpError,
   redactSecrets
 } from '../http/security-and-response.mjs';
-
-function handleScopedExpansionErr(err) {
-  const status = err?.status ?? err?.statusCode;
-  if (status === 400 || status === 404) {
-    return jsonResponse({ success: false, error: status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST', message: redactSecrets(err.message) }, status);
-  }
-  throw err;
-}
 
 async function resolveOptionalScopedId(raw, fieldName, assertFn, sql, workspaceId) {
   if (raw === null || raw === undefined || (typeof raw === 'string' && raw.trim() === '')) {
@@ -63,7 +56,7 @@ async function resolveOptionalScopedId(raw, fieldName, assertFn, sql, workspaceI
   try {
     await assertFn(sql, parsed, workspaceId);
   } catch (err) {
-    return { ok: false, response: handleScopedExpansionErr(err) };
+    return { ok: false, response: handleScopedHttpError(err) };
   }
   return { ok: true, id: parsed };
 }
@@ -146,7 +139,7 @@ export async function keywordsExpansionRoutesPlugin(app) {
       invalidateGlobalPulseCache(workspaceId, folderId).catch(() => {});
       return jsonResponse({ success: true, routing_status: routingStatus, ...result });
     } catch (err) {
-      return handleScopedExpansionErr(err);
+      return handleScopedHttpError(err);
     }
   });
 

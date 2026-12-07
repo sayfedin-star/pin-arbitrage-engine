@@ -7,16 +7,6 @@
 
 export function getNewbornClientFormattersJs() {
   return `
-        decodeText(val) {
-          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.decodeHtmlEntities === 'function') {
-            return window.PAE.decodeHtmlEntities(val);
-          }
-          if (typeof window !== 'undefined' && window.PAEFormatters && typeof window.PAEFormatters.decodeHtmlEntities === 'function') {
-            return window.PAEFormatters.decodeHtmlEntities(val);
-          }
-          return String(val == null ? '' : val);
-        },
-
         getAuthHeaders(extra = {}) {
           const out = { ...(extra || {}) };
           if (out['x-api-key'] !== undefined) delete out['x-api-key'];
@@ -179,45 +169,8 @@ export function getNewbornClientFormattersJs() {
           return (n > 0 ? '+' : '-') + (abs >= 10 ? String(disp) : disp.toFixed(1)) + '/d';
         },
 
-        formatCompact(val) {
-          if (val === null || val === undefined || val === '') return '—';
-          const n = Number(val);
-          if (!Number.isFinite(n)) return '—';
-          if (n >= 1_000_000) return (n / 1_000_000).toFixed(1) + 'M';
-          if (n >= 1_000) return (n / 1_000).toFixed(1) + 'K';
-          return String(Math.round(n));
-        },
-
         formatReach(val) {
-          if (val === null || val === undefined || val === '') return '—';
-          const n = Number(val);
-          if (!Number.isFinite(n)) return '—';
-          return n >= 10_000_001 ? '10M+' : this.formatCompact(n);
-        },
-
-        safeUrl(url) {
-          if (typeof window !== 'undefined' && window.PAEFormatters && typeof window.PAEFormatters.safeUrl === 'function') {
-            return window.PAEFormatters.safeUrl(url);
-          }
-          if (!url || typeof url !== 'string') return '#';
-          const s = url.replace(/[\\u0000-\\u001F\\u007F]/g, '').trim().replace(/'/g, '%27');
-          if (!s || /["<>]/.test(s) || s.startsWith('//') || s.startsWith('/\\\\')) return '#';
-          if (s.startsWith('/')) return s;
-          if (/^https?:\\/\\//i.test(s)) return s;
-          return '#';
-        },
-
-        safeColor(color, fallback = '#475569') {
-          if (typeof window !== 'undefined' && window.PAEFormatters && typeof window.PAEFormatters.safeColor === 'function') {
-            return window.PAEFormatters.safeColor(color, fallback);
-          }
-          const rawFb = typeof fallback === 'string' ? fallback.trim() : '';
-          const fb = /^#[0-9a-fA-F]{6}$/.test(rawFb) ? rawFb : '#475569';
-          if (!color || typeof color !== 'string') return fb;
-          const s = color.trim();
-          if (/^#[0-9a-fA-F]{6}$/.test(s)) return s;
-          if (/^#[0-9a-fA-F]{3}$/.test(s)) return '#' + s[1] + s[1] + s[2] + s[2] + s[3] + s[3];
-          return fb;
+          return window.PAE.formatCeilingMetric(val, { compact: true });
         },
 
         formatBoardUrl(rawUrl) {

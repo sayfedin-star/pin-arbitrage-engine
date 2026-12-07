@@ -20,11 +20,11 @@ import {
   getDatabaseMonetizationStats,
   AD_NETWORK_DISPLAY_CONFIG
 } from '../src/modules/domains/ad-network-service.mjs';
-import { normalizeCleanDomain } from '../src/modules/domains/domain-constants.mjs';
+import { normalizeExternalDomain } from '../src/domain/pin-intelligence.mjs';
+import { parseStrictPositiveInt } from '../src/lib/validators.mjs';
 import {
   sqlFrag,
-  execComposedSql,
-  parseOptionalWorkspaceId
+  execComposedSql
 } from '../src/modules/domains/rollup-workspace-scope.mjs';
 import { buildWorkspaceExternalDomainsCteSql } from '../src/modules/domains/enrichment-scope-sql.mjs';
 import { refreshDomainIntelligenceRollup } from '../src/modules/domains/rollup-leaderboard-service.mjs';
@@ -54,7 +54,7 @@ function parseDomainEnrichArgs(argv = process.argv.slice(2), env = process.env) 
   const parsedBatch = flags.batch !== undefined ? parseInt(String(flags.batch), 10) : NaN;
   const parsedConcurrency = flags.concurrency !== undefined ? parseInt(String(flags.concurrency), 10) : NaN;
   const parsedMax = flags.max !== undefined ? parseInt(String(flags.max), 10) : NaN;
-  const workspaceId = parseOptionalWorkspaceId(flags['workspace-id'] ?? flags.workspace_id ?? env?.ENRICH_WORKSPACE_ID);
+  const workspaceId = parseStrictPositiveInt(flags['workspace-id'] ?? flags.workspace_id ?? env?.ENRICH_WORKSPACE_ID);
 
   return {
     mode: rawMode,
@@ -186,7 +186,7 @@ async function runDomainAdsEnrich(sql, {
 
   const domainList = Array.from(new Set(
     candidateRows
-      .map(r => normalizeCleanDomain(r.domain))
+      .map(r => normalizeExternalDomain(r.domain))
       .filter(Boolean)
   ));
 

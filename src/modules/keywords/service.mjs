@@ -24,7 +24,6 @@ export {
 } from './serp-dossier-service.mjs';
 
 export {
-  safeNormalizeMetadata,
   winsorize
 } from './analytics.mjs';
 

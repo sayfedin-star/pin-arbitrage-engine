@@ -13,6 +13,7 @@
  * // [INVARIANT: FOLDER-SINGLE-PASS-CTE]
  */
 
+import { parseJsonArray } from '../../utils.mjs';
 import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { markWireDecoded, sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { sqlFrag, execComposedSql } from '../domains/rollup-workspace-scope.mjs';
@@ -325,13 +326,8 @@ export async function queryVaultAndVacuum(sql, folderIdNum, _env, wid = 1) {
   let vacuumRows = [];
   let vaultPinsRaw = [];
   if (first && (first.vacuum_rows !== undefined || first.vault_pins !== undefined)) {
-    const parseArr = (val) => {
-      if (Array.isArray(val)) return val;
-      if (typeof val === 'string') { try { const p = JSON.parse(val); return Array.isArray(p) ? p : []; } catch (_) { return []; } }
-      return [];
-    };
-    vacuumRows = parseArr(first.vacuum_rows);
-    vaultPinsRaw = parseArr(first.vault_pins);
+    vacuumRows = parseJsonArray(first.vacuum_rows);
+    vaultPinsRaw = parseJsonArray(first.vault_pins);
   } else if (Array.isArray(rows)) {
     vaultPinsRaw = rows.filter((r) => r && r.pin_id !== undefined);
     vacuumRows = rows.filter((r) => r && r.displaced_24h_count !== undefined);

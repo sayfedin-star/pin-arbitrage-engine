@@ -6,7 +6,30 @@
  * mutations are never blindly re-executed on transient socket drops.
  */
 
-function stripSqlCommentsAndLiterals(sqlText) {
+/**
+ * Canonical PostgreSQL lexical stripper for comments (`--`, nested `/* ... *\/`),
+ * quoted literals (`'...'`, `E'...'`), double-quoted identifiers (`"..."`), and
+ * dollar-quoted blocks (`$$...$$`, `$tag$...$tag$`).
+ *
+ * Security invariants:
+ *  - `E'...'` requires a non-identifier preceding boundary (`!/[A-Za-z0-9_$]/.test(prev)`)
+ *    and consumes `E'` together so no stray `E` remains.
+ *  - Unclosed `$tag$` fails closed via `endIdx !== -1` lookahead so trailing mutating SQL
+ *    is never swallowed.
+ *  - Dedicated `"double-quoted"` state preserves `"..."` verbatim when `stripDoubleQuoted: false`
+ *    (preventing `--` or `'` inside identifiers from mis-lexing while keeping identifiers visible)
+ *    and emits `literalPlaceholder` when `stripDoubleQuoted: true && stripQuotedLiterals: true`.
+ */
+export function stripSqlCommentsAndLiterals(
+  sqlText,
+  {
+    literalPlaceholder = ' ',
+    stripQuotedLiterals = true,
+    stripDoubleQuoted = true,
+    stripDollarQuotes = true,
+    preserveLineCommentNewline = true
+  } = {}
+) {
   let out = '';
   const n = sqlText.length;
   let i = 0;
@@ -20,6 +43,10 @@ function stripSqlCommentsAndLiterals(sqlText) {
       i += 2;
       while (i < n && sqlText[i] !== '\n') i++;
       out += ' ';
+      if (i < n && sqlText[i] === '\n') {
+        if (preserveLineCommentNewline) out += '\n';
+        i++;
+      }
       continue;
     }
 
@@ -42,47 +69,85 @@ function stripSqlCommentsAndLiterals(sqlText) {
       continue;
     }
 
-    // 3. Escape string literal: E'...' / e'...'
-    if ((ch === 'E' || ch === 'e') && next === '\'') {
+    // 3. Escape string literal: E'...' / e'...' (word-boundary guarded; consumes E' together)
+    const prev = i > 0 ? sqlText[i - 1] : '';
+    if ((ch === 'E' || ch === 'e') && next === '\'' && !/[A-Za-z0-9_$]/.test(prev)) {
+      if (!stripQuotedLiterals) out += `${ch}'`;
       i += 2;
       while (i < n) {
         if (sqlText[i] === '\\') {
-          i += 2;
-          continue;
-        }
-        if (sqlText[i] === '\'') {
-          if (sqlText[i + 1] === '\'') {
+          if (i + 1 < n) {
+            if (!stripQuotedLiterals) out += sqlText[i] + sqlText[i + 1];
             i += 2;
             continue;
           }
+          if (!stripQuotedLiterals) out += sqlText[i];
           i++;
           break;
         }
+        if (sqlText[i] === '\'') {
+          if (sqlText[i + 1] === '\'') {
+            if (!stripQuotedLiterals) out += "''";
+            i += 2;
+            continue;
+          }
+          if (!stripQuotedLiterals) out += '\'';
+          i++;
+          break;
+        }
+        if (!stripQuotedLiterals) out += sqlText[i];
         i++;
       }
-      out += ' __LIT__ ';
+      if (stripQuotedLiterals) out += literalPlaceholder;
       continue;
     }
 
     // 4. Standard single-quoted string literal: '...'
     if (ch === '\'') {
+      if (!stripQuotedLiterals) out += '\'';
       i++;
       while (i < n) {
         if (sqlText[i] === '\'') {
           if (sqlText[i + 1] === '\'') {
+            if (!stripQuotedLiterals) out += "''";
             i += 2;
             continue;
           }
+          if (!stripQuotedLiterals) out += '\'';
           i++;
           break;
         }
+        if (!stripQuotedLiterals) out += sqlText[i];
         i++;
       }
-      out += ' __LIT__ ';
+      if (stripQuotedLiterals) out += literalPlaceholder;
       continue;
     }
 
-    // 5. Dollar-quoted string literal: $tag$...$tag$ or $$...$$
+    // 5. Double-quoted identifier: "..."
+    if (ch === '"') {
+      const stripThisDoubleQuote = stripDoubleQuoted && stripQuotedLiterals;
+      if (!stripThisDoubleQuote) out += '"';
+      i++;
+      while (i < n) {
+        if (sqlText[i] === '"') {
+          if (sqlText[i + 1] === '"') {
+            if (!stripThisDoubleQuote) out += '""';
+            i += 2;
+            continue;
+          }
+          if (!stripThisDoubleQuote) out += '"';
+          i++;
+          break;
+        }
+        if (!stripThisDoubleQuote) out += sqlText[i];
+        i++;
+      }
+      if (stripThisDoubleQuote) out += literalPlaceholder;
+      continue;
+    }
+
+    // 6. Dollar-quoted string literal: $tag$...$tag$ or $$...$$ (fail-closed endIdx lookahead)
     if (ch === '$') {
       const rest = sqlText.slice(i);
       const tagMatch = rest.match(/^\$([A-Za-z_][A-Za-z0-9_]*)?\$/);
@@ -90,8 +155,12 @@ function stripSqlCommentsAndLiterals(sqlText) {
         const tag = tagMatch[0];
         const endIdx = sqlText.indexOf(tag, i + tag.length);
         if (endIdx !== -1) {
+          if (stripDollarQuotes) {
+            out += literalPlaceholder;
+          } else {
+            out += ` ${sqlText.slice(i + tag.length, endIdx)} `;
+          }
           i = endIdx + tag.length;
-          out += ' __LIT__ ';
           continue;
         }
       }
@@ -207,7 +276,10 @@ export function isReadOnlyQuery(queryInput, interpolatedValues = []) {
     return false;
   }
 
-  const stripped = stripSqlCommentsAndLiterals(text).trim();
+  const stripped = stripSqlCommentsAndLiterals(text, {
+    literalPlaceholder: ' __LIT__ ',
+    stripDoubleQuoted: false
+  }).trim();
   if (!stripped) return false;
 
   // Allow at most one optional trailing semicolon; reject any multi-statement semicolons

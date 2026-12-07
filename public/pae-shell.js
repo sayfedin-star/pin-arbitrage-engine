@@ -360,7 +360,13 @@
   win.__paeShellInstalled = true;
 
   setTimeout(function() {
-    if (typeof document !== 'undefined' && document.body && document.body.hasAttribute('x-cloak')) {
+    if (
+      typeof document !== 'undefined' &&
+      document.body &&
+      typeof document.body.hasAttribute === 'function' &&
+      document.body.hasAttribute('x-cloak') &&
+      typeof document.body.removeAttribute === 'function'
+    ) {
       document.body.removeAttribute('x-cloak');
     }
   }, 1200);

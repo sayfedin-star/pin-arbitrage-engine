@@ -8,21 +8,15 @@
  */
 
 import { assertSafeTableAlias } from '../../lib/sql-guards.mjs';
+import { createHttpError } from '../../http/security-and-response.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from './settings-helpers.mjs';
 import {
   workspaceOwnsCreatorSql,
   workspaceHasFullSweepCreatorSql,
+  pinVisibleLinksSql,
   assertPinVisibleWithAnchor,
   queryWorkspaceOwnedPinIds
 } from './ownership-sql.mjs';
-
-function makeHttpError(status, message, code = null) {
-  const err = new Error(message);
-  err.status = status;
-  err.statusCode = status;
-  if (code) err.code = code;
-  return err;
-}
 
 /**
  * Serialized sole-owner guard for destructive pin operations inside canonical `runInTx`.
@@ -33,7 +27,7 @@ export async function assertPinSoleOwnerForDestructiveOp(tx, pinId, workspaceId)
   const cleanPinId = String(pinId || '').trim();
   const wid = Number(workspaceId);
   if (!cleanPinId || !Number.isInteger(wid) || wid <= 0) {
-    throw makeHttpError(400, 'Valid pin_id and workspace_id are required.', 'BAD_REQUEST');
+    throw createHttpError(400, 'Valid pin_id and workspace_id are required.', { code: 'BAD_REQUEST' });
   }
   if (!tx || typeof tx !== 'function') {
     return { owned: true, otherWorkspaceCount: 0, isSoleOwner: true };
@@ -41,46 +35,10 @@ export async function assertPinSoleOwnerForDestructiveOp(tx, pinId, workspaceId)
 
   await tx`SELECT pin_id FROM universal_master_pins WHERE pin_id = ${cleanPinId} FOR UPDATE;`;
 
+  const callerLinksSql = pinVisibleLinksSql(tx, wid, cleanPinId, { includeAnchorTs: false });
   const rows = await tx`
     WITH caller_links AS (
-      SELECT 1 FROM campaign_tracked_pins ctp WHERE ctp.workspace_id = ${wid} AND ctp.pin_id = ${cleanPinId} AND ctp.is_active = TRUE
-      UNION ALL
-      SELECT 1 FROM workspace_watchlist ww WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'pin' AND LOWER(ww.entity_key) = LOWER(${cleanPinId})
-      UNION ALL
-      SELECT 1 FROM workspace_newborn_pins wnp WHERE wnp.workspace_id = ${wid} AND wnp.pin_id = ${cleanPinId}
-      UNION ALL
-      SELECT 1 FROM workspace_creator_tracked_pins wctp WHERE wctp.workspace_id = ${wid} AND wctp.pin_id = ${cleanPinId} AND wctp.is_active = TRUE
-      UNION ALL
-      SELECT 1 FROM keyword_serp_positions ksp
-      WHERE ksp.workspace_id = ${wid} AND ksp.pin_id = ${cleanPinId}
-        AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)
-        AND (
-          EXISTS (SELECT 1 FROM workspace_keywords wk WHERE wk.workspace_id = ${wid} AND wk.keyword_id = ksp.keyword_id)
-          OR EXISTS (SELECT 1 FROM keyword_folder_items kfi JOIN keyword_folders kf ON kf.id = kfi.folder_id WHERE kfi.keyword_id = ksp.keyword_id AND kfi.workspace_id = ${wid} AND kf.workspace_id = ${wid})
-        )
-      UNION ALL
-      SELECT 1 FROM keyword_serp_promoted_pins kspp WHERE kspp.workspace_id = ${wid} AND kspp.pin_id = ${cleanPinId}
-      UNION ALL
-      SELECT 1 FROM competitor_board_pins cbp_w
-      JOIN competitor_profiles cp_w ON cp_w.id = cbp_w.competitor_id
-      JOIN workspace_watchlist ww_c
-        ON ww_c.workspace_id = ${wid} AND ww_c.entity_type = 'creator' AND ww_c.sweep_mode = 'full_sweep'
-       AND ww_c.is_paused = FALSE AND LOWER(ww_c.entity_key) = LOWER(cp_w.username)
-      WHERE cbp_w.pin_id = ${cleanPinId}
-      UNION ALL
-      SELECT 1 FROM campaign_pin_graph_seeds cpgs WHERE cpgs.workspace_id = ${wid} AND cpgs.seed_pin_id = ${cleanPinId} AND cpgs.status = 'crawled'
-      UNION ALL
-      SELECT 1 FROM candidate_graph_nodes cgn
-      JOIN campaign_pin_graph_seeds cpgs ON cpgs.seed_pin_id = cgn.seed_pin_id
-      WHERE cpgs.workspace_id = ${wid} AND cgn.candidate_pin_id = ${cleanPinId}
-        AND cpgs.status = 'crawled'
-      UNION ALL
-      SELECT 1 FROM competitor_seed_pins csp WHERE csp.workspace_id = ${wid} AND csp.pin_id = ${cleanPinId}
-      UNION ALL
-      SELECT 1 FROM candidate_graph_nodes cgn_c
-      JOIN competitor_seed_pins csp ON csp.pin_id = cgn_c.seed_pin_id
-      WHERE csp.workspace_id = ${wid} AND cgn_c.candidate_pin_id = ${cleanPinId}
-        AND (csp.last_crawled_at IS NOT NULL OR cgn_c.extracted_at >= csp.created_at)
+      ${callerLinksSql}
     ),
     other_ws_links(wid) AS (
       SELECT ctp.workspace_id FROM campaign_tracked_pins ctp WHERE ctp.pin_id = ${cleanPinId} AND ctp.workspace_id <> ${wid}
@@ -124,7 +82,7 @@ export async function assertPinSoleOwnerForDestructiveOp(tx, pinId, workspaceId)
   `;
 
   const row = Array.isArray(rows) ? (rows[0] || null) : null;
-  if (!row?.owned) throw makeHttpError(404, `Pin ${cleanPinId} not found in current workspace`, 'NOT_FOUND');
+  if (!row?.owned) throw createHttpError(404, `Pin ${cleanPinId} not found in current workspace`, { code: 'NOT_FOUND' });
   const otherWorkspaceCount = Number(row.other_workspace_count || 0);
   return { owned: true, otherWorkspaceCount, isSoleOwner: otherWorkspaceCount === 0 };
 }
@@ -144,7 +102,7 @@ export async function assertPinAdmissibleInWorkspace(
     (Array.isArray(pinIds) ? pinIds : [pinIds]).map((id) => String(id || '').trim()).filter(Boolean)
   ));
   if (!wid || cleanIds.length === 0) {
-    if (throwOnMissing) throw makeHttpError(400, 'Valid pin_id and workspace_id are required.', 'BAD_REQUEST');
+    if (throwOnMissing) throw createHttpError(400, 'Valid pin_id and workspace_id are required.', { code: 'BAD_REQUEST' });
     return { admissiblePinIds: [], rejectedPinIds: cleanIds };
   }
   if (!sql || typeof sql !== 'function') return { admissiblePinIds: cleanIds, rejectedPinIds: [] };
@@ -184,7 +142,7 @@ export async function assertPinAdmissibleInWorkspace(
   const admissiblePinIds = cleanIds.filter((id) => admissibleSet.has(id));
   const rejectedPinIds = cleanIds.filter((id) => !admissibleSet.has(id));
   if (throwOnMissing && rejectedPinIds.length > 0) {
-    throw makeHttpError(404, `Pin ${rejectedPinIds[0]} not found in current workspace`, 'NOT_FOUND');
+    throw createHttpError(404, `Pin ${rejectedPinIds[0]} not found in current workspace`, { code: 'NOT_FOUND' });
   }
   return { admissiblePinIds, rejectedPinIds };
 }
@@ -199,7 +157,7 @@ export async function assertDomainAdmissibleInWorkspace(sql, cleanDomain, worksp
   const wid = parsePositiveWorkspaceId(workspaceId);
   const normDomain = String(cleanDomain || '')
     .trim().toLowerCase().replace(/^https?:\/\//, '').replace(/[/?#:].*$/, '').replace(/\.+$/, '').replace(/^www\./, '');
-  if (!wid || !normDomain) throw makeHttpError(400, 'Valid domain and workspace_id are required.', 'BAD_REQUEST');
+  if (!wid || !normDomain) throw createHttpError(400, 'Valid domain and workspace_id are required.', { code: 'BAD_REQUEST' });
   if (!sql || typeof sql !== 'function') return { admissible: true, domain: normDomain };
 
   const rows = await sql`
@@ -241,7 +199,7 @@ export async function assertDomainAdmissibleInWorkspace(sql, cleanDomain, worksp
     ) AS admissible;
   `;
 
-  if (!rows?.[0]?.admissible) throw makeHttpError(404, `Domain ${normDomain} not found in current workspace`, 'NOT_FOUND');
+  if (!rows?.[0]?.admissible) throw createHttpError(404, `Domain ${normDomain} not found in current workspace`, { code: 'NOT_FOUND' });
   return { admissible: true, domain: normDomain };
 }
 

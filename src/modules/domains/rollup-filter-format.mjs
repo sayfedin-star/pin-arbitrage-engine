@@ -5,6 +5,7 @@
  * shared by `listDomainsIntelligence` and `listDomainsIntelligenceFast`.
  */
 
+import { toNullableNumber } from '../../lib/validators.mjs';
 import { sqlFrag } from './rollup-sql-builders.mjs';
 
 export function buildModularFilterAndSortSql({
@@ -145,12 +146,6 @@ export function formatDomainsLeaderboardResponse(rows, { page, limit, includeCat
     ? Number(statsRow.global_avg_multiplier)
     : null;
 
-  const parseNullableNumber = (val) => (
-    val !== null && val !== undefined && String(val).trim() !== '' && Number.isFinite(Number(val))
-      ? Number(val)
-      : null
-  );
-
   const payload = {
     overview: {
       total_domains: total,
@@ -161,13 +156,13 @@ export function formatDomainsLeaderboardResponse(rows, { page, limit, includeCat
     },
     domains: dataRows.map((r) => {
       const isLinkless = String(r.domain || '').trim().toLowerCase() === 'uploaded by user';
-      const velocityVal = parseNullableNumber(r.daily_saves_velocity ?? r.avg_velocity);
+      const velocityVal = toNullableNumber(r.daily_saves_velocity ?? r.avg_velocity);
       return {
         domain: r.domain,
         total_pins: Number(r.total_pins || 0),
         ...(includeCatalogOnly ? { catalog_only_pins: Number(r.catalog_only_pins || 0) } : {}),
         unique_urls: isLinkless ? 0 : Number(r.unique_urls || 0),
-        pins_per_url: isLinkless ? null : parseNullableNumber(r.pins_per_url),
+        pins_per_url: isLinkless ? null : toNullableNumber(r.pins_per_url),
         active_serp_pins: Number(r.active_serp_pins || 0),
         top3_pins: Number(r.top3_pins || 0),
         top10_pins: Number(r.top10_pins || 0),

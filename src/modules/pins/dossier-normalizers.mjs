@@ -5,6 +5,7 @@
  * annotation merging, and canonical master-record synthesis for Pin Dossiers.
  */
 
+import { extractIdeaIdFromUrl as extractIdeaIdFromAnnotationUrl } from '../../core/pinterest/pin-formatter-annotations.mjs';
 import { normalizeCanonicalCreationMethod, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import {
   decodeWireTextOnce,
@@ -139,12 +140,6 @@ export function normalizeVisualAnnotations(raw) {
     .map((a) => (typeof a === 'string' ? a : toSafePrimitiveString(a?.name || a?.label || '')).trim())
     .filter((tag) => Boolean(tag) && !/^\[object\s+object\]$/i.test(tag));
   return markWireDecoded(tags);
-}
-
-function extractIdeaIdFromAnnotationUrl(url) {
-  if (!url || typeof url !== 'string') return null;
-  const match = url.match(/\/ideas\/[^/?#]+\/(\d{4,25})(?:\/|$|\?)/i);
-  return match ? match[1] : null;
 }
 
 function extractLinkedAnnotationsFromRaw(raw) {

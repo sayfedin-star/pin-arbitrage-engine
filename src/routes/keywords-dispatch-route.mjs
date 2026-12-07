@@ -11,15 +11,7 @@ import { isCampaignFolderMetadataPaused } from '../lib/sql-guards.mjs';
 import { DEFAULT_WORKSPACE_ID, assertFolderInWorkspace } from '../modules/workspaces/context.mjs';
 import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.mjs';
 import { dispatchGitHubWorkflow, validateWorkflowChoiceInputs } from '../http/github-workflow.mjs';
-import { jsonResponse, redactSecrets } from '../http/security-and-response.mjs';
-
-function handleScopedDispatchErr(err) {
-  const status = err?.status ?? err?.statusCode;
-  if (status === 400 || status === 404) {
-    return jsonResponse({ success: false, error: status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST', message: redactSecrets(err.message) }, status);
-  }
-  throw err;
-}
+import { jsonResponse, handleScopedHttpError } from '../http/security-and-response.mjs';
 
 export function registerKeywordsDispatchWorkflowRoute(app) {
   app.post('/api/keywords/dispatch-workflow', async (request) => {
@@ -62,7 +54,7 @@ export function registerKeywordsDispatchWorkflowRoute(app) {
       try {
         folderRow = await assertFolderInWorkspace(sql, parsedFolder, workspaceId);
       } catch (err) {
-        return handleScopedDispatchErr(err);
+        return handleScopedHttpError(err);
       }
       const folderMeta = normalizeFolderMetadata(folderRow?.metadata);
       const serpEnabled = folderRow?.serp_crawl_enabled !== false;

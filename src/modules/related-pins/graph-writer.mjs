@@ -9,7 +9,9 @@
  *  - Dynamic `is_same_account` handle normalization/matching
  */
 
-import { normalizeCleanDomain, chunkArray } from '../../utils.mjs';
+import { chunkArray } from '../../utils.mjs';
+import { toNullableNumber } from '../../lib/validators.mjs';
+import { normalizeExternalDomain } from '../../domain/pin-intelligence.mjs';
 import { jsonbParam } from '../../db/client.mjs';
 import { toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { decodeWireTextOnce, isWireDecoded, markWireDecoded } from '../../domain/wire-sanitizer.mjs';
@@ -48,7 +50,7 @@ export function extractCreatorAndLinkMeta(rawPin, { rawText = false } = {}) {
 
   const rawDomainVal = pin.domain || pin.link_domain?.id || pin.link_domain || '';
   const rawDomain = typeof rawDomainVal === 'string' ? rawDomainVal.trim() : '';
-  const cleanDomain = normalizeCleanDomain(rawDomain || destinationUrl, { strictFqdn: true }) || null;
+  const cleanDomain = normalizeExternalDomain(rawDomain || destinationUrl) || null;
   const domain = (cleanDomain || rawDomain || '').slice(0, 255);
 
   const out = {
@@ -65,12 +67,6 @@ function parseNullableInt(val) {
   if (val === null || val === undefined || val === '') return null;
   const n = Number(val);
   return Number.isFinite(n) ? Math.max(0, Math.round(n)) : null;
-}
-
-function parseNullableNumber(val) {
-  if (val === null || val === undefined || val === '') return null;
-  const n = Number(val);
-  return Number.isFinite(n) ? n : null;
 }
 
 /**
@@ -91,7 +87,7 @@ export function normalizeCandidateGraphEdge(edge, { defaultSeedPinId = '', rawTe
   const destinationUrl = typeof edge.destination_url === 'string'
     ? (sanitizeDestinationUrl(edge.destination_url.trim()) || '')
     : '';
-  const cleanDomain = edge.clean_domain || normalizeCleanDomain(rawDomain || destinationUrl, { strictFqdn: true }) || null;
+  const cleanDomain = edge.clean_domain || normalizeExternalDomain(rawDomain || destinationUrl) || null;
   const domain = (cleanDomain || rawDomain || '').slice(0, 255);
 
   const skipDecode = rawText === true || isWireDecoded(edge);
@@ -107,22 +103,22 @@ export function normalizeCandidateGraphEdge(edge, { defaultSeedPinId = '', rawTe
     title: typeof edge.title === 'string' ? decodeWireTextOnce(edge.title, skipDecode).trim().slice(0, 500) : '',
     image_url: typeof edge.image_url === 'string' ? edge.image_url.trim() : '',
     dominant_color: dominantColor,
-    aspect_ratio: parseNullableNumber(edge.aspect_ratio),
+    aspect_ratio: toNullableNumber(edge.aspect_ratio),
     saves,
     repins,
-    save_rate: parseNullableNumber(edge.save_rate),
+    save_rate: toNullableNumber(edge.save_rate),
     domain,
     destination_url: destinationUrl,
     is_product: Boolean(edge.is_product),
     ocr_text: typeof edge.ocr_text === 'string' ? decodeWireTextOnce(edge.ocr_text, skipDecode).trim() : '',
     pin_created_at: edge.pin_created_at ? String(edge.pin_created_at).trim() : null,
-    age_days: parseNullableNumber(edge.age_days),
-    daily_velocity: parseNullableNumber(edge.daily_velocity),
+    age_days: toNullableNumber(edge.age_days),
+    daily_velocity: toNullableNumber(edge.daily_velocity),
     provenance_engine: typeof edge.provenance_engine === 'string' && edge.provenance_engine.trim()
       ? edge.provenance_engine.trim().slice(0, 64)
       : 'P2P_TWO_TOWER',
-    individual_prod_score: parseNullableNumber(edge.individual_prod_score),
-    recgpt_transition_score: parseNullableNumber(edge.recgpt_transition_score),
+    individual_prod_score: toNullableNumber(edge.individual_prod_score),
+    recgpt_transition_score: toNullableNumber(edge.recgpt_transition_score),
     sequence_role: typeof edge.sequence_role === 'string' && edge.sequence_role.trim()
       ? edge.sequence_role.trim().slice(0, 64)
       : 'DIRECT_MATCH',

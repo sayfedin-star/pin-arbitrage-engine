@@ -5,16 +5,11 @@
 import { getPinDetailsStyles } from './styles.mjs';
 import { getPinDetailsBodyHtml } from './page-template.mjs';
 import { renderClientJsScriptTag, renderPageBootstrapScript } from '../client-assets.mjs';
-import { renderSharedDocumentHead, compactHtmlFragment } from '../shared-head.mjs';
+import { escapeHtml, renderSharedDocumentHead, compactHtmlFragment } from '../shared-head.mjs';
 
 export function getPinDetailPageHtml(pinId = '') {
   const safePinId = String(pinId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
-  const escapedPinId = safePinId
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
+  const escapedPinId = escapeHtml(safePinId);
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -23,8 +18,7 @@ export function getPinDetailPageHtml(pinId = '') {
 ${renderSharedDocumentHead({
   title: `Pin Dossier #${escapedPinId} — Pin Arbitrage Engine`,
   referrerPolicy: 'same-origin',
-  includeThemeScript: true,
-  syncLightClass: true
+  includeThemeScript: true
 })}
 ${getPinDetailsStyles()}
 </head>

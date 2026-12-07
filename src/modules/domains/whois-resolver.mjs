@@ -7,7 +7,8 @@
  */
 
 import { redactDomain, redactText } from '../../lib/ci-redaction.mjs';
-import { normalizeCleanDomain } from './domain-constants.mjs';
+import { normalizeExternalDomain } from '../../domain/pin-intelligence.mjs';
+import { domainFactsEligibleCteSql } from './enrichment-scope-sql.mjs';
 import { resolveDomainRegistrationDates } from './whois-transport.mjs';
 
 function tagDatabaseError(err) {
@@ -22,7 +23,7 @@ function tagDatabaseError(err) {
  * Fallback: https://rdap.org/domain/<domain>
  */
 export async function fetchAndCacheDomainAge(sql, rawDomain, { forceRefresh = false, fastPath = false, throwOnDbError = false } = {}) {
-  const cleanDomain = normalizeCleanDomain(rawDomain);
+  const cleanDomain = normalizeExternalDomain(rawDomain);
   if (!cleanDomain) return null;
 
   if (!forceRefresh) {
@@ -116,22 +117,7 @@ export async function fetchAndCacheDomainAge(sql, rawDomain, { forceRefresh = fa
   try {
     const cappedAgeYears = ageYears != null ? Math.min(999.99, Number(ageYears)) : null;
     const [saved] = await sql`
-      WITH eligible AS (
-        SELECT 1 AS ok
-        WHERE EXISTS (
-          SELECT 1 FROM universal_master_pins
-          WHERE clean_domain = ${cleanDomain}
-            AND COALESCE(is_repin, FALSE) = FALSE
-        )
-        OR EXISTS (SELECT 1 FROM domain_facts WHERE domain = ${cleanDomain})
-        OR EXISTS (SELECT 1 FROM domain_intelligence_rollup WHERE domain = ${cleanDomain})
-        OR EXISTS (SELECT 1 FROM folder_pinned_domains WHERE domain = ${cleanDomain})
-        OR EXISTS (
-          SELECT 1 FROM workspace_watchlist ww
-          WHERE ww.entity_type = 'domain'
-            AND REGEXP_REPLACE(LOWER(TRIM(ww.entity_key)), '^www\\.', '') = ${cleanDomain}
-        )
-      )
+      ${domainFactsEligibleCteSql(sql, cleanDomain)}
       INSERT INTO domain_facts (
         domain, domain_created_at, updated_at_whois, domain_expires_at,
         age_days, age_years, lookup_source, lookup_status, age_status,

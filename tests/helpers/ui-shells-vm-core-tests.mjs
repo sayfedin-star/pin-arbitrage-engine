@@ -23,7 +23,7 @@ import {
   PAE_SHELL_HASH,
   PAE_SHELL_VERSION
 } from '../../src/ui/shell-asset.mjs';
-import { renderSharedDocumentHead } from '../../src/ui/shared-head.mjs';
+import { escapeHtml, renderSharedDocumentHead } from '../../src/ui/shared-head.mjs';
 import { getRadarPageHtml } from '../../src/ui/radar/index.mjs';
 import { getDashboardHtml } from '../../src/ui/dashboard/index.mjs';
 import { assertAlpineTemplateBindings } from './ui-shell-alpine-audit.mjs';
@@ -119,6 +119,17 @@ export async function runCoreShellAndPaletteVmTests() {
   assert.equal(shellWin.PAE.safeColor('#f0a'), '#ff00aa');
   assert.equal(shellWin.PAE.safeColor('rgb(1,2,3)', '#6366f1'), '#6366f1');
   assert.equal(shellWin.PAE.safeColor('#12345678', '#6366f1'), '#6366f1');
+  assert.equal(shellWin.PAE.formatCeilingMetric(10000001), '10M+');
+  assert.equal(shellWin.PAE.formatCeilingMetric(12500000, { compact: true }), '10M+');
+  assert.equal(shellWin.PAE.formatCeilingMetric(4200, { compact: true }), '4.2K');
+  assert.equal(shellWin.PAE.formatCeilingMetric('   '), '—');
+  assert.equal(shellWin.PAE.formatSignedDelta(4200, { compact: true }), '+4.2K');
+  assert.equal(shellWin.PAE.formatSignedDelta(0.4), '0');
+  assert.equal(shellWin.PAE.formatSignedDelta(12.5, { round: false, suffix: ' 24h' }), '+12.5 24h');
+  assert.equal(typeof shellWin.PAE.createStudioBaseMethods, 'function');
+  assert.equal(typeof shellWin.PAE.downloadHdAsset, 'function');
+  assert.equal(typeof shellWin.PAE.refreshLucideIcons, 'function');
+  assert.equal(escapeHtml(`<a href="x&'y'">`), '&lt;a href=&quot;x&amp;&#39;y&#39;&quot;&gt;');
 
   assert.equal(shellWin.PAE.createModalStack, undefined, 'Dead createModalStack must be deleted');
   assert.equal(shellWin.PAEFormatters.formatPercent, undefined, 'Dead formatPercent must be deleted');

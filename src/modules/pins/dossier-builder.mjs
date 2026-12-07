@@ -9,6 +9,7 @@
  * `pillar_1..3`, `algorithmic_intelligence`, `tracked_campaigns`, `snapshots`, `serp_positions`).
  */
 
+import { toNullableNonNegNum } from '../../lib/validators.mjs';
 import { sanitizeDossierTrajectory } from '../../lib/math.mjs';
 import { normalizePinterestUsername, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { decodeWireTextOnce, isWireDecoded, markWireDecoded } from '../../domain/wire-sanitizer.mjs';
@@ -49,12 +50,6 @@ function sliceDailyRowsByRange(dailyRows, rangeDays) {
     out.push(row);
   }
   return out;
-}
-
-function toNullableNonNegNum(val) {
-  if (val === null || val === undefined || val === '') return null;
-  const n = Number(val);
-  return Number.isFinite(n) ? Math.max(0, n) : null;
 }
 
 export function buildUnifiedDossier({

@@ -23,6 +23,7 @@ import {
   pinterestFetch,
   extractCanonicalNumericPinId
 } from '../../core/pinterest/index.mjs';
+import { isContainer } from '../../core/pinterest/pin-formatter-annotations.mjs';
 import { TtlSingleflightCache } from '../../lib/ttl-cache.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import {
@@ -78,12 +79,6 @@ function sanitizeVisualMatches(matches, { decodeText = true } = {}) {
 
 function unpackRelatedModulePins(items = []) {
   const out = [];
-  const isContainer = (e) => Boolean(
-    !e || typeof e !== 'object' || e.container_type != null ||
-    e.story_type === 'related_modules_header' || e.story_type === 'BUBBLE_ONE_COL' ||
-    e.story_type === 'explore_article' || e.story_type === 'guide' ||
-    e.type === 'story' || e.type === 'explorearticle' || e.type === 'guide'
-  );
   for (const entity of (Array.isArray(items) ? items : [])) {
     if (!entity || typeof entity !== 'object') continue;
     if (Array.isArray(entity.pins)) out.push(...entity.pins);

@@ -36,8 +36,8 @@ ${getPinDetailsClientCampaignsMembers()}
     (function initPinDetailsLucide() {
       if (typeof document === 'undefined') return;
       const run = () => {
-        if (typeof window !== 'undefined' && window.lucide && typeof window.lucide.createIcons === 'function') {
-          window.lucide.createIcons();
+        if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.refreshLucideIcons === 'function') {
+          window.PAE.refreshLucideIcons();
         }
       };
       if (document.readyState === 'loading') {

@@ -6,35 +6,15 @@
  * Re-exported via `scripts/lib/keyword-fleet-dispatch-queries.mjs`.
  */
 
-import { safeNormalizeMetadata } from '../../src/modules/keywords/service.mjs';
+import { parseJsonObject } from '../../src/utils.mjs';
 import {
   activeSerpCampaignFilterSql,
   activeVelocityCampaignFilterSql,
   isCampaignFolderMetadataPaused
 } from '../../src/lib/sql-guards.mjs';
 
-export function clampSerpTopN(value, fallback = 25) {
-  if (value === undefined || value === null || value === '') return fallback;
-  const n = Math.round(Number(value));
-  if (!Number.isFinite(n) || n <= 0) return fallback;
-  return Math.min(100, Math.max(5, n));
-}
-
-export function parseOptionalWorkspaceId(rawVal) {
-  const clean = String(rawVal || '').trim();
-  if (!clean || clean.toLowerCase() === 'all') return null;
-  if (!/^\d+$/.test(clean)) {
-    throw new RangeError(`Invalid WORKSPACE_ID "${rawVal}": must be a positive integer or "all".`);
-  }
-  const parsed = Number(clean);
-  if (!Number.isSafeInteger(parsed) || parsed <= 0) {
-    throw new RangeError(`Invalid WORKSPACE_ID "${rawVal}": must be a positive integer or "all".`);
-  }
-  return parsed;
-}
-
 export function isFolderMetadataPaused(meta) {
-  return isCampaignFolderMetadataPaused(safeNormalizeMetadata(meta));
+  return isCampaignFolderMetadataPaused(meta);
 }
 
 export function resolveStage0ExpansionConfig(env = {}, keywordRows = [], effectiveWid = null) {
@@ -43,7 +23,7 @@ export function resolveStage0ExpansionConfig(env = {}, keywordRows = [], effecti
   const widKey = validWid !== null ? `intake_ws_${validWid}` : null;
   const intakeEntries = widKey
     ? (Array.isArray(keywordRows) ? keywordRows : [])
-        .map((row) => safeNormalizeMetadata(row?.metadata)?.[widKey])
+        .map((row) => parseJsonObject(row?.metadata, { fallback: {}, unwrapDoubleEncoded: true })?.[widKey])
         .filter((m) => m && typeof m === 'object' && !Array.isArray(m))
     : [];
 

@@ -66,35 +66,7 @@ export function getDomainsClientActionsMembers() {
 
         copyToClipboard(text, msg = 'Copied to clipboard') {
           if (!text) return;
-          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.copyText === 'function') {
-            window.PAE.copyText(text, { toast: true, successMessage: msg });
-            return;
-          }
-          if (typeof navigator !== 'undefined' && navigator.clipboard && navigator.clipboard.writeText) {
-            navigator.clipboard.writeText(text).then(() => {
-              this.showToast(msg, 'success');
-            }).catch(() => {
-              this.fallbackCopy(text, msg);
-            });
-          } else {
-            this.fallbackCopy(text, msg);
-          }
-        },
-
-        fallbackCopy(text, msg = 'Copied to clipboard') {
-          try {
-            const ta = document.createElement('textarea');
-            ta.value = text;
-            ta.style.position = 'fixed';
-            ta.style.opacity = '0';
-            document.body.appendChild(ta);
-            ta.select();
-            document.execCommand('copy');
-            document.body.removeChild(ta);
-            this.showToast(msg, 'success');
-          } catch (_) {
-            this.showToast('Could not copy to clipboard', 'warning');
-          }
+          window.PAE.copyText(text, { toast: true, successMessage: msg });
         },
 
         copyAllKeywords() {

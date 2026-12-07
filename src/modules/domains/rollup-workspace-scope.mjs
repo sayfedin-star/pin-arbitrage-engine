@@ -61,15 +61,6 @@ export function normalizeDomainType(rawValue) {
 }
 
 /**
- * Parses an optional positive workspace ID. Returns `null` when omitted/invalid.
- */
-export function parseOptionalWorkspaceId(workspaceId) {
-  if (workspaceId === null || workspaceId === undefined || workspaceId === '') return null;
-  const n = Number(workspaceId);
-  return Number.isInteger(n) && n > 0 ? n : null;
-}
-
-/**
  * Builds a workspace-anchored daily save velocity SQL expression over `ump` + an anchor timestamp expression.
  */
 export function buildWorkspaceVelocityExprSql(anchorExpr) {

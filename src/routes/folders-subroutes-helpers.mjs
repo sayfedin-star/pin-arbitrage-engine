@@ -12,7 +12,7 @@ import {
   parseStrictPositiveInt,
   parseStrictPositiveIntList
 } from '../modules/workspaces/entity-lifecycle.mjs';
-import { jsonResponse, redactSecrets } from '../http/security-and-response.mjs';
+import { jsonResponse, handleScopedHttpError } from '../http/security-and-response.mjs';
 import {
   resolveCreatorTarget,
   resolveExplicitStrictId
@@ -42,21 +42,13 @@ function resolveNormalizedOptionalUsername(body, searchParams) {
   return { ok: true, username: clean };
 }
 
-export function handleFolderSubrouteError(err) {
-  if (err?.status === 400 || err?.status === 404 || err?.status === 409) {
-    const code = err.code || (err.status === 404 ? 'NOT_FOUND' : (err.status === 409 ? 'CONFLICT' : 'BAD_REQUEST'));
-    return jsonResponse({ success: false, error: code, message: redactSecrets(err.message) }, err.status);
-  }
-  throw err;
-}
-
 export async function validateOwnedPruneKeywordIds(sql, rawKids, workspaceId) {
   if (rawKids === undefined || rawKids === null) return { ok: true, ids: undefined };
   const parsed = parseStrictPositiveIntList(rawKids);
   if (!parsed.ok) return badReq('Valid positive integer keyword_ids array is required');
   for (const kid of parsed.ids) {
     try { await assertKeywordInWorkspace(sql, kid, workspaceId); } catch (err) {
-      if (err?.status === 400 || err?.status === 404) return { ok: false, response: handleFolderSubrouteError(err) };
+      if (err?.status === 400 || err?.status === 404) return { ok: false, response: handleScopedHttpError(err, [400, 404, 409]) };
       throw err;
     }
   }
@@ -71,7 +63,7 @@ export async function resolveFolderCreatorLinkInput(sql, body, workspaceId, sear
     try {
       owned = await assertCompetitorInWorkspace(sql, targetRes.competitorId, workspaceId);
     } catch (err) {
-      if (err?.status === 400 || err?.status === 404) return { ok: false, response: handleFolderSubrouteError(err) };
+      if (err?.status === 400 || err?.status === 404) return { ok: false, response: handleScopedHttpError(err, [400, 404, 409]) };
       throw err;
     }
     if (targetRes.username && normalizePinterestUsername(owned?.username) !== targetRes.username) {
@@ -95,7 +87,7 @@ export async function resolveFolderCreatorUnlinkInput(sql, request, { folderId =
     try {
       owned = await assertCompetitorInWorkspace(sql, cid, workspaceId);
     } catch (err) {
-      if (err?.status === 400 || err?.status === 404) return { ok: false, response: handleFolderSubrouteError(err) };
+      if (err?.status === 400 || err?.status === 404) return { ok: false, response: handleScopedHttpError(err, [400, 404, 409]) };
       throw err;
     }
     if (userRes.username && normalizePinterestUsername(owned?.username) !== userRes.username) {

@@ -7,6 +7,7 @@
 
 import { jsonbParam } from '../../src/db/client.mjs';
 import { calculateRollingGainsFromSnapshots } from '../../src/lib/math.mjs';
+import { toNullableNumber } from '../../src/lib/validators.mjs';
 
 /**
  * Recomputes rolling save gains (5d, 7d, 10d, 15d) from pins_daily_metrics
@@ -17,14 +18,8 @@ export async function refreshRollingWindowGainsBatch(sql, { pageSize = 2000, now
   const nowUtc = injectedNowUtc ? new Date(injectedNowUtc) : new Date();
   const safePageSize = Math.max(1, Math.min(10000, Math.floor(Number(pageSize) || 2000)));
   const normalizeIntGain = (val) => {
-    if (val === null || val === undefined || val === '') return null;
-    const num = Number(val);
-    return Number.isFinite(num) ? Math.round(num) : null;
-  };
-  const normalizeFloatGain = (val) => {
-    if (val === null || val === undefined || val === '') return null;
-    const num = Number(val);
-    return Number.isFinite(num) ? num : null;
+    const num = toNullableNumber(val);
+    return num === null ? null : Math.round(num);
   };
 
   let lastPinId = '';
@@ -89,7 +84,7 @@ export async function refreshRollingWindowGainsBatch(sql, { pageSize = 2000, now
       const hasMultiDaySnaps = distinctSnapDates.size >= 2;
       const nextDeltaRepins24h = hasMultiDaySnaps ? normalizeIntGain(computed.delta_repins_24h) : null;
       const nextDailyRepinVel = hasMultiDaySnaps
-        ? normalizeFloatGain(computed.daily_repin_velocity ?? computed.delta_repins_24h)
+        ? toNullableNumber(computed.daily_repin_velocity ?? computed.delta_repins_24h)
         : null;
 
       if (
@@ -98,7 +93,7 @@ export async function refreshRollingWindowGainsBatch(sql, { pageSize = 2000, now
         normalizeIntGain(pin.gains_10d) !== next10 ||
         normalizeIntGain(pin.gains_15d) !== next15 ||
         normalizeIntGain(pin.delta_repins_24h) !== nextDeltaRepins24h ||
-        normalizeFloatGain(pin.daily_repin_velocity) !== nextDailyRepinVel
+        toNullableNumber(pin.daily_repin_velocity) !== nextDailyRepinVel
       ) {
         changed.push({
           pin_id: pid,

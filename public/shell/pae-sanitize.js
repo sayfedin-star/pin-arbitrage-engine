@@ -152,6 +152,33 @@
     return rounded.toLocaleString('en-US');
   }
 
+  function formatCeilingMetric(val, options) {
+    if (val === null || val === undefined || val === '') return '—';
+    if (typeof val === 'string' && val.trim() === '') return '—';
+    var num = Number(val);
+    if (!Number.isFinite(num)) return '—';
+    if (num >= 10000001) return '10M+';
+    var opts = options || {};
+    return formatNumber(num, opts.compact ? { compact: true, decimals: opts.decimals } : undefined);
+  }
+
+  function formatSignedDelta(val, options) {
+    if (val === null || val === undefined || val === '') return '—';
+    if (typeof val === 'string' && val.trim() === '') return '—';
+    var num = Number(val);
+    if (!Number.isFinite(num)) return '—';
+    var opts = options || {};
+    var suffix = typeof opts.suffix === 'string' ? opts.suffix : '';
+    var compact = Boolean(opts.compact);
+    var shouldRound = opts.round !== false;
+    var absVal = shouldRound ? Math.round(Math.abs(num)) : Math.abs(num);
+    if (absVal === 0) return '0' + suffix;
+    var formatted = compact
+      ? formatNumber(absVal, { compact: true })
+      : (shouldRound ? formatNumber(absVal) : absVal.toLocaleString('en-US'));
+    return (num > 0 ? '+' : '-') + formatted + suffix;
+  }
+
   function formatUniversalAge(daysOrDate) {
     if (daysOrDate === null || daysOrDate === undefined || daysOrDate === '') return '—';
     var days = null;
@@ -292,6 +319,8 @@
     safeColor: safeColor,
     sanitizeCsvCell: sanitizeCsvCell,
     formatNumber: formatNumber,
+    formatCeilingMetric: formatCeilingMetric,
+    formatSignedDelta: formatSignedDelta,
     formatUniversalAge: formatUniversalAge,
     formatAge: formatUniversalAge,
     formatVelocity: formatVelocity,
@@ -315,6 +344,8 @@
   if (!win.safeColor) win.safeColor = safeColor;
   if (!win.sanitizeCsvCell) win.sanitizeCsvCell = sanitizeCsvCell;
   if (!win.formatNumber) win.formatNumber = formatNumber;
+  if (!win.formatCeilingMetric) win.formatCeilingMetric = formatCeilingMetric;
+  if (!win.formatSignedDelta) win.formatSignedDelta = formatSignedDelta;
   if (!win.formatUniversalAge) win.formatUniversalAge = formatUniversalAge;
   if (!win.formatAge) win.formatAge = formatUniversalAge;
   if (!win.formatVelocity) win.formatVelocity = formatVelocity;

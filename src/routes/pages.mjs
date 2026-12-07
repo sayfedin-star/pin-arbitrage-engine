@@ -7,7 +7,7 @@
  */
 
 import {
-  HTML_HEADERS,
+  buildPageHtmlHeaders,
   RESERVED_KEYWORD_SLUGS,
   isValidPinId,
   jsonResponse
@@ -36,19 +36,6 @@ function etagMatches(rawIfNoneMatch, targetEtag) {
 
 function safeDecodeParam(value) {
   return String(value ?? '');
-}
-
-function buildPageHtmlHeaders(allowDevIframe) {
-  if (!allowDevIframe) return HTML_HEADERS;
-  const headers = {
-    ...HTML_HEADERS,
-    'Content-Security-Policy': HTML_HEADERS['Content-Security-Policy'].replace(
-      "frame-ancestors 'none';",
-      'frame-ancestors *;'
-    )
-  };
-  delete headers['X-Frame-Options'];
-  return headers;
 }
 
 function sendHeaders(reply, headers) {

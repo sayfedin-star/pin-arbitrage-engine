@@ -6,6 +6,7 @@
  * Named Rule Profiles are permanently retired in V6.
  */
 
+import { parseJsonObject } from '../../utils.mjs';
 import { jsonbParam } from '../../db/client.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
@@ -69,14 +70,6 @@ async function assertSettingsDestinationFoldersInWorkspace(sql, {
   }
 }
 
-function parseNewbornSettingsJson(rawVal) {
-  if (!rawVal) return {};
-  if (typeof rawVal === 'string') {
-    try { return JSON.parse(rawVal); } catch (_) { return {}; }
-  }
-  return typeof rawVal === 'object' && !Array.isArray(rawVal) ? rawVal : {};
-}
-
 /**
  * Fetches persistent Newborn Engine settings from `workspace_settings.newborn_settings`
  * (strictly scoped by `workspaceId`, falling back cleanly to `DEFAULT_NEWBORN_SETTINGS`).
@@ -95,7 +88,7 @@ export async function getNewbornSettings(sql, { workspaceId = 1 } = {}) {
   const row = Array.isArray(rows) ? rows[0] : null;
   if (!row) return normalizeNewbornSettings({});
 
-  const rawDoc = parseNewbornSettingsJson(row.newborn_settings);
+  const rawDoc = parseJsonObject(row.newborn_settings, { fallback: {} });
   const hasSavedQual = Boolean(rawDoc.qualification && typeof rawDoc.qualification === 'object' && Object.keys(rawDoc.qualification).length > 0);
   const patch = hasSavedQual
     ? rawDoc
@@ -236,7 +229,7 @@ export async function stampAutomationRunTimestamp(sql, runKind = 'discovery', ti
     RETURNING newborn_settings, updated_at;
   `;
 
-  const parsedVal = saved?.newborn_settings ? parseNewbornSettingsJson(saved.newborn_settings) : initialDoc;
+  const parsedVal = saved?.newborn_settings ? parseJsonObject(saved.newborn_settings, { fallback: {} }) : initialDoc;
   return {
     ...normalizeNewbornSettings(parsedVal, DEFAULT_NEWBORN_SETTINGS),
     updated_at: saved?.updated_at ? new Date(saved.updated_at).toISOString() : cleanIso

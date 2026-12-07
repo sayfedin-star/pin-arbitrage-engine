@@ -6,6 +6,7 @@
  */
 
 import crypto from 'node:crypto';
+import { stripSqlCommentsAndLiterals } from '../../src/db/sql-readonly.mjs';
 
 function hasExecutableSql(stmt) {
   if (!stmt) return false;
@@ -174,137 +175,6 @@ export function parseVersionParts(raw) {
   const match = token.match(/^(\d+)([a-z]*)$/i);
   if (!match) return { num: NaN, suffix: '' };
   return { num: parseInt(match[1], 10), suffix: match[2].toLowerCase() };
-}
-
-function stripSqlCommentsAndLiterals(sqlText, { stripQuotedLiterals = true, stripDollarQuotes = true } = {}) {
-  let out = '';
-  let inSingleQuote = false;
-  let inEscapeString = false;
-  let inDoubleQuote = false;
-  let inDollarQuote = false;
-  let dollarTag = '';
-  let inLineComment = false;
-  let blockCommentDepth = 0;
-
-  const len = sqlText.length;
-  for (let i = 0; i < len; i++) {
-    const char = sqlText[i];
-    const nextChar = i + 1 < len ? sqlText[i + 1] : '';
-
-    if (inLineComment) {
-      if (char === '\n') {
-        inLineComment = false;
-        out += '\n';
-      }
-      continue;
-    }
-
-    if (blockCommentDepth > 0) {
-      if (char === '/' && nextChar === '*') {
-        blockCommentDepth++;
-        i++;
-        continue;
-      }
-      if (char === '*' && nextChar === '/') {
-        blockCommentDepth--;
-        if (blockCommentDepth === 0) out += ' ';
-        i++;
-        continue;
-      }
-      continue;
-    }
-
-    if (inDollarQuote) {
-      if (char === '$' && sqlText.startsWith(dollarTag, i)) {
-        i += dollarTag.length - 1;
-        inDollarQuote = false;
-        dollarTag = '';
-        out += ' ';
-        continue;
-      }
-      if (!stripDollarQuotes) out += char;
-      continue;
-    }
-
-    if (inSingleQuote) {
-      if (inEscapeString && char === '\\' && i + 1 < len) {
-        if (!stripQuotedLiterals) out += char + nextChar;
-        i++;
-        continue;
-      }
-      if (char === "'" && nextChar === "'") {
-        if (!stripQuotedLiterals) out += "''";
-        i++;
-        continue;
-      }
-      if (char === "'") {
-        inSingleQuote = false;
-        inEscapeString = false;
-        out += stripQuotedLiterals ? ' ' : "'";
-        continue;
-      }
-      if (!stripQuotedLiterals) out += char;
-      continue;
-    }
-
-    if (inDoubleQuote) {
-      if (char === '"' && nextChar === '"') {
-        if (!stripQuotedLiterals) out += '""';
-        i++;
-        continue;
-      }
-      if (char === '"') {
-        inDoubleQuote = false;
-        out += stripQuotedLiterals ? ' ' : '"';
-        continue;
-      }
-      if (!stripQuotedLiterals) out += char;
-      continue;
-    }
-
-    if (char === '-' && nextChar === '-') {
-      inLineComment = true;
-      out += ' ';
-      i++;
-      continue;
-    }
-
-    if (char === '/' && nextChar === '*') {
-      blockCommentDepth = 1;
-      i++;
-      continue;
-    }
-
-    if (char === '$') {
-      const match = sqlText.slice(i).match(/^(\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$)/);
-      if (match) {
-        dollarTag = match[1];
-        inDollarQuote = true;
-        i += dollarTag.length - 1;
-        out += ' ';
-        continue;
-      }
-    }
-
-    if (char === "'") {
-      const prev = i > 0 ? sqlText[i - 1] : '';
-      const prev2 = i > 1 ? sqlText[i - 2] : '';
-      inEscapeString = (prev === 'E' || prev === 'e') && !/[A-Za-z0-9_$]/.test(prev2);
-      inSingleQuote = true;
-      out += stripQuotedLiterals ? ' ' : "'";
-      continue;
-    }
-
-    if (char === '"') {
-      inDoubleQuote = true;
-      out += stripQuotedLiterals ? ' ' : '"';
-      continue;
-    }
-
-    out += char;
-  }
-
-  return out;
 }
 
 export function isConcurrentlyStatement(stmt) {

@@ -13,7 +13,7 @@ const DEFAULT_FONTS_HREF = 'https://fonts.googleapis.com/css2?family=Geist:wght@
 const MONOCHROME_SLATE_FAVICON_URI =
   "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230f172a'/%3E%3Ccircle cx='16' cy='13' r='4.5' fill='none' stroke='%23ffffff' stroke-width='2.2'/%3E%3Cpath d='M16 17.5V25M12 21h8' stroke='%2394a3b8' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E";
 
-function escapeHtmlAttr(val) {
+export function escapeHtml(val) {
   return String(val ?? '')
     .replace(/&/g, '&amp;')
     .replace(/"/g, '&quot;')
@@ -46,7 +46,7 @@ export function renderSharedDocumentHead({
   const rawCsrf = csrfToken !== null && csrfToken !== undefined
     ? String(csrfToken)
     : String(requestContextStorage?.getStore?.()?.csrfToken || '');
-  const safeCsrf = escapeHtmlAttr(rawCsrf);
+  const safeCsrf = escapeHtml(rawCsrf);
   const referrerMeta = referrerPolicy
     ? `\n  <meta name="referrer" content="${referrerPolicy}">`
     : '';

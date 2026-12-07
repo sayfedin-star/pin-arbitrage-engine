@@ -9,46 +9,16 @@
  * `campaign_pin_graph_seeds`, `competitor_seed_pins`, and latest `cluster_arbitrage_metrics`.
  */
 
+import { parseJsonArray, parseJsonObject } from '../../utils.mjs';
+import { toNullableNumber as toNullableNum } from '../../lib/validators.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
-
-function toNullableNum(val) {
-  if (val === null || val === undefined || val === '') return null;
-  const n = Number(val);
-  return Number.isFinite(n) ? n : null;
-}
 
 function toIsoOrNull(val) {
   if (!val) return null;
   const d = val instanceof Date ? val : new Date(val);
   return Number.isNaN(d.getTime()) ? null : d.toISOString();
-}
-
-function parseJsonArray(val) {
-  if (Array.isArray(val)) return val;
-  if (typeof val === 'string') {
-    try {
-      const parsed = JSON.parse(val);
-      return Array.isArray(parsed) ? parsed : [];
-    } catch (_) {
-      return [];
-    }
-  }
-  return [];
-}
-
-function parseJsonObject(val) {
-  if (val && typeof val === 'object' && !Array.isArray(val)) return val;
-  if (typeof val === 'string') {
-    try {
-      const parsed = JSON.parse(val);
-      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
-    } catch (_) {
-      return null;
-    }
-  }
-  return null;
 }
 
 function formatRelatedPinRow(row) {

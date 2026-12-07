@@ -33,6 +33,7 @@ import {
   parseRetryAfterSeconds,
   resolveEffectiveZoneForUrl,
   normalizeHeadersToPlainObject,
+  isTimeoutError,
   mergeHeadersCaseInsensitive,
   enforceCookieZoneHeaders
 } from './client-transport.mjs';
@@ -111,16 +112,6 @@ export function resolveDispatcherAndFetch(url, { dispatcher = undefined, fetchIm
     return { fetchFn: rawDispatcher.fetch, effectiveDispatcher };
   }
   return { fetchFn: globalThis.fetch, effectiveDispatcher };
-}
-
-function isTimeoutError(err) {
-  return Boolean(
-    err?.name === 'TimeoutError' ||
-    err?.name === 'AbortError' ||
-    err?.code === 'ETIMEDOUT' ||
-    err?.code === 'UND_ERR_CONNECT_TIMEOUT' ||
-    String(err?.message || '').toLowerCase().includes('timeout')
-  );
 }
 
 /**

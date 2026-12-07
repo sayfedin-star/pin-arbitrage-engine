@@ -6,8 +6,29 @@
  * Re-exported via `src/domain/pin-intelligence.mjs`.
  */
 
+import { parseStrictFiniteNumber as toFiniteNumOrNull } from '../lib/validators.mjs';
 import { toSafePrimitiveString } from './normalizers.mjs';
 import { extractCanonicalAnnotations } from './pin-intelligence-titles.mjs';
+
+export const DEEP_DNA_RECHECK_WINDOW_MS = 14 * 86_400_000;
+
+/**
+ * Checks whether a pin's `deep_dna_checked_at` timestamp (or metadata object containing it)
+ * falls strictly within the configured freshness cooldown window (default 14 days).
+ */
+export function hasFreshDeepDnaCheck(
+  metaOrTs,
+  { nowMs = Date.now(), cooldownMs = DEEP_DNA_RECHECK_WINDOW_MS } = {}
+) {
+  const rawTs = (metaOrTs && typeof metaOrTs === 'object' && !(metaOrTs instanceof Date))
+    ? (metaOrTs.deep_dna_checked_at ?? metaOrTs.metadata?.deep_dna_checked_at)
+    : metaOrTs;
+  if (!rawTs) return false;
+  const ts = rawTs instanceof Date
+    ? rawTs.getTime()
+    : (typeof rawTs === 'number' ? rawTs : Date.parse(String(rawTs)));
+  return Number.isFinite(ts) && ts > 0 && (nowMs - ts) >= 0 && (nowMs - ts) < cooldownMs;
+}
 
 const BLOATED_METADATA_BLOB_KEYS = [
   'rich_metadata',
@@ -26,15 +47,6 @@ const isForbiddenKey = (k) => k === '__proto__' || k === 'constructor' || k === 
 
 function isPlainRecord(val) {
   return Boolean(val && typeof val === 'object' && !Array.isArray(val));
-}
-
-function toFiniteNumOrNull(val) {
-  if (typeof val === 'number') return Number.isFinite(val) ? val : null;
-  if (typeof val === 'string' && val.trim() !== '') {
-    const n = Number(val);
-    return Number.isFinite(n) ? n : null;
-  }
-  return null;
 }
 
 function isEmptyIncomingMetaValue(val) {

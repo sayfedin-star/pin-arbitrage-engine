@@ -9,15 +9,21 @@
  * (`pinterest.*`, `pinimg.*`, `pin.it`) and `'uploaded by user'`.
  */
 
+import { sleep, randomJitterMs } from '../../core/pinterest/index.mjs';
+import { chunkArray } from '../../utils.mjs';
+import { parseStrictPositiveInt } from '../../lib/validators.mjs';
+import { normalizeExternalDomain } from '../../domain/pin-intelligence.mjs';
+import { redactSecrets } from '../../http/security-and-response.mjs';
+import { redactDomain, redactText } from '../../lib/ci-redaction.mjs';
 import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from './domain-constants.mjs';
-import { sqlFrag, parseOptionalWorkspaceId } from './rollup-workspace-scope.mjs';
+import { sqlFrag, execComposedSql } from './rollup-workspace-scope.mjs';
 
 /**
  * Builds a CTE named `scoped_external_domains (domain, visibility_score, total_saves)`
  * strictly isolated to `workspaceId` when provided, or global across all workspaces when `null`.
  */
 export function buildWorkspaceExternalDomainsCteSql(workspaceId = null) {
-  const wid = parseOptionalWorkspaceId(workspaceId);
+  const wid = parseStrictPositiveInt(workspaceId);
   if (wid !== null) {
     return sqlFrag`
       WITH ws_pin_universe AS (
@@ -162,4 +168,148 @@ export function buildWorkspaceExternalDomainsCteSql(workspaceId = null) {
       GROUP BY domain
     )
   `;
+}
+
+/**
+ * Canonical 5-table `WITH eligible AS (...)` gate guarding shared `domain_facts` upserts
+ * across `ad-network-fetcher.mjs` and `whois-resolver.mjs`.
+ */
+export function domainFactsEligibleCteSql(sql, cleanDomain) {
+  return sql`
+    WITH eligible AS (
+      SELECT 1 AS ok
+      WHERE EXISTS (
+        SELECT 1 FROM universal_master_pins
+        WHERE clean_domain = ${cleanDomain}
+          AND COALESCE(is_repin, FALSE) = FALSE
+      )
+      OR EXISTS (SELECT 1 FROM domain_facts WHERE domain = ${cleanDomain})
+      OR EXISTS (SELECT 1 FROM domain_intelligence_rollup WHERE domain = ${cleanDomain})
+      OR EXISTS (SELECT 1 FROM folder_pinned_domains WHERE domain = ${cleanDomain})
+      OR EXISTS (
+        SELECT 1 FROM workspace_watchlist ww
+        WHERE ww.entity_type = 'domain'
+          AND REGEXP_REPLACE(LOWER(TRIM(ww.entity_key)), '^www\\.', '') = ${cleanDomain}
+      )
+    )
+  `;
+}
+
+/**
+ * Shared bounded candidate-list domain enrichment runner (`enrichMissingAdNetworksBatch`,
+ * `enrichMissingDomainsBatch`) with strict external-domain deduplication and jitter pacing.
+ */
+export async function runDomainCandidateBatch(
+  sql,
+  candidateDomains = [],
+  { maxBatch, defaultMaxBatch = 10, jitterRangeMs = [250, 600], enrichOne, delayFn = sleep } = {}
+) {
+  if (!Array.isArray(candidateDomains)) return { enriched: 0, results: [] };
+  const safeMax = Math.max(1, Math.min(Number(maxBatch) || defaultMaxBatch, 50));
+  const safeCandidates = candidateDomains.slice(0, 100);
+  const unique = [...new Set(safeCandidates.map((d) => normalizeExternalDomain(d)).filter(Boolean))].slice(0, safeMax);
+  if (unique.length === 0) return { enriched: 0, results: [] };
+
+  const [minJitter, maxJitter] = jitterRangeMs;
+  const results = [];
+  for (let i = 0; i < unique.length; i++) {
+    const res = await enrichOne(sql, unique[i]);
+    if (res) results.push(res);
+    if (i < unique.length - 1 && !res?.cached) {
+      await delayFn(randomJitterMs(minJitter, maxJitter));
+    }
+  }
+  return { enriched: results.length, results };
+}
+
+/**
+ * Shared workspace-or-global priority unchecked domain batch runner with fail-closed DB error
+ * propagation (`if (err?.isDbError) throw err`) and `getStats(sql, { workspaceId: wid, throwOnError: true })`.
+ */
+export async function runNextUncheckedDomainBatch(sql, {
+  workspaceId = null,
+  batchSize,
+  defaultBatchSize = 15,
+  concurrency,
+  defaultConcurrency = 2,
+  maxConcurrency = 4,
+  excludeDomains = [],
+  stalenessWhereFrag,
+  enrichOne,
+  getStats,
+  onExternalError,
+  logTag = 'domain-enrichment',
+  formatExtra = null
+} = {}) {
+  const wid = parseStrictPositiveInt(workspaceId);
+  const lim = Math.max(1, Math.min(Number(batchSize) || defaultBatchSize, 50));
+  const conc = Math.max(1, Math.min(Number(concurrency) || defaultConcurrency, maxConcurrency));
+  const normalizedExcludes = Array.isArray(excludeDomains)
+    ? [...new Set(excludeDomains.map((d) => normalizeExternalDomain(d)).filter(Boolean))]
+    : [];
+
+  const scopeCte = buildWorkspaceExternalDomainsCteSql(wid);
+  const selectTail = sqlFrag`
+    SELECT sed.domain
+    FROM scoped_external_domains sed
+    LEFT JOIN domain_facts df ON df.domain = sed.domain
+    WHERE (
+      ${normalizedExcludes.length === 0} = TRUE
+      OR NOT (REGEXP_REPLACE(LOWER(sed.domain), '^www\\.', '') = ANY(${normalizedExcludes}::text[]))
+    )
+    AND (${stalenessWhereFrag})
+    ORDER BY sed.visibility_score DESC, sed.total_saves DESC
+    LIMIT ${lim};
+  `;
+  const candidateRows = await execComposedSql(sql, ['', ' ', ''], scopeCte, selectTail);
+
+  const domainList = candidateRows
+    .map((r) => normalizeExternalDomain(r.domain))
+    .filter(Boolean);
+
+  if (domainList.length === 0) {
+    const stats = await getStats(sql, { workspaceId: wid, throwOnError: true });
+    const extra = typeof formatExtra === 'function' ? formatExtra([]) : {};
+    return {
+      batch_size: 0,
+      enriched: 0,
+      ...extra,
+      results: [],
+      stats,
+      is_complete: stats.unchecked_domains === 0 || candidateRows.length < lim
+    };
+  }
+
+  const results = [];
+  const chunks = chunkArray(domainList, conc);
+  for (let idx = 0; idx < chunks.length; idx++) {
+    const slice = chunks[idx];
+    const chunkPromises = slice.map(async (dom) => {
+      try {
+        return await enrichOne(sql, dom);
+      } catch (err) {
+        if (err?.isDbError) {
+          console.error(`[${logTag}] Fatal DB error during batch enrichment of ${redactDomain(dom)}:`, redactSecrets(redactText(err?.message || String(err), { domains: [dom] })));
+          throw err;
+        }
+        return onExternalError(dom, err);
+      }
+    });
+    const batchOutputs = await Promise.all(chunkPromises);
+    results.push(...batchOutputs.filter(Boolean));
+    if (idx + 1 < chunks.length && batchOutputs.some((r) => r && !r.cached)) {
+      await sleep(randomJitterMs(250, 500));
+    }
+  }
+
+  const stats = await getStats(sql, { workspaceId: wid, throwOnError: true });
+  const extra = typeof formatExtra === 'function' ? formatExtra(results) : {};
+  return {
+    batch_size: domainList.length,
+    enriched: results.length,
+    ...extra,
+    results,
+    stats,
+    is_complete: stats.unchecked_domains === 0 || candidateRows.length < lim
+  };
 }

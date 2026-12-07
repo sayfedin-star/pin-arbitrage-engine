@@ -5,6 +5,10 @@
  * watchlist sweep mode/interval normalizers, and Pin Graph rules/status builders.
  */
 
+import { parseStrictFiniteNumber } from '../../lib/validators.mjs';
+
+export { parseStrictPositiveInt as parsePositiveWorkspaceId } from '../../lib/validators.mjs';
+
 export const DEFAULT_WORKSPACE_ID = 1;
 export const WORKSPACE_COOKIE_NAME = 'pae_workspace_id';
 export const VALID_TRACKING_SOURCES = Object.freeze(['search', 'newborn', 'related']);
@@ -46,38 +50,11 @@ export const DEFAULT_WORKSPACE_SETTINGS = Object.freeze({
   cookie_last_error: null
 });
 
-function parseStrictFiniteNumber(raw) {
-  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : null;
-  if (typeof raw === 'string') {
-    const trimmed = raw.trim();
-    if (!trimmed) return null;
-    const n = Number(trimmed);
-    return Number.isFinite(n) ? n : null;
-  }
-  return null;
-}
-
 function clampInt(value, fallback, min, max) {
   const parsed = parseStrictFiniteNumber(value);
   if (parsed === null) return fallback;
   const n = Math.round(parsed);
   return Math.min(max, Math.max(min, n));
-}
-
-/**
- * Parses a positive integer workspace ID or returns null.
- */
-export function parsePositiveWorkspaceId(raw) {
-  if (typeof raw === 'number') {
-    return Number.isSafeInteger(raw) && raw > 0 ? raw : null;
-  }
-  if (typeof raw === 'string') {
-    const trimmed = raw.trim();
-    if (!/^[1-9]\d{0,14}$/.test(trimmed)) return null;
-    const n = Number(trimmed);
-    return Number.isSafeInteger(n) && n > 0 ? n : null;
-  }
-  return null;
 }
 
 /**

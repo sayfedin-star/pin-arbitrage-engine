@@ -5,11 +5,9 @@
  * Marketing Angle Classifier & One-Click Arbitrage Attack Blueprint Public Facade.
  */
 
+import { normalizeExternalDomain } from '../../domain/pin-intelligence.mjs';
 import { markWireDecoded } from '../../domain/wire-sanitizer.mjs';
-import {
-  normalizeCleanDomain,
-  isPinterestInternalDomain
-} from './domain-constants.mjs';
+import { isPinterestInternalDomain } from './domain-constants.mjs';
 import { fetchAndCacheDomainAdNetwork } from './ad-network-service.mjs';
 import { fetchAndCacheDomainAge } from './whois-age-service.mjs';
 import {
@@ -41,7 +39,7 @@ export async function getDomainDeepDossier(sql, rawDomain, { folderId = null, ke
     rawDomain.trim().toLowerCase() === 'uploaded-by-user' ||
     rawDomain.trim().toLowerCase() === 'organic'
   );
-  const cleanDomain = isOrganicVault ? 'uploaded by user' : normalizeCleanDomain(rawDomain);
+  const cleanDomain = isOrganicVault ? 'uploaded by user' : normalizeExternalDomain(rawDomain);
   if (!cleanDomain) throw new Error('Valid domain is required.');
 
   const fId = folderId && !isNaN(Number(folderId)) ? Number(folderId) : null;

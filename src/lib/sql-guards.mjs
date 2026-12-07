@@ -96,6 +96,23 @@ export function isCampaignFolderMetadataPaused(metadata) {
   );
 }
 
+export function isCreatorFolderMetadataPaused(metadata, { includeCampaignPauseFlags = false } = {}) {
+  let m = metadata;
+  if (typeof m === 'string') {
+    try { m = JSON.parse(m); } catch (_) { m = {}; }
+    if (typeof m === 'string') {
+      try { m = JSON.parse(m); } catch (_) { m = {}; }
+    }
+  }
+  if (!m || typeof m !== 'object' || Array.isArray(m)) return false;
+  const isTrue = (v) => v === true || String(v || '').trim().toLowerCase() === 'true';
+  const status = String(m.status || 'active').trim().toLowerCase();
+  if (status === 'paused' || status === 'archived' || isTrue(m.pause_competitors) || isTrue(m.block_fleet) || isTrue(m.block_gha_fleet)) {
+    return true;
+  }
+  return includeCampaignPauseFlags ? isCampaignFolderMetadataPaused(m) : false;
+}
+
 export function isNewbornFolderPaused(folderRow) {
   if (!folderRow || typeof folderRow !== 'object') return false;
   if (folderRow.newborn_crawl_enabled === false) return true;
@@ -145,6 +162,56 @@ export function activeNewbornCampaignFilterSql(sql, alias = 'kf') {
 
 export function activeVelocityCampaignFilterSql(sql, alias = 'kf') {
   return makeRawFragment(sql, ACTIVE_VELOCITY_CAMPAIGN_FILTER_SQL(alias));
+}
+
+export function activeScopedKeywordWhereSql(
+  sql,
+  { workspaceId = null, filterSqlFn = activeCampaignFolderFilterSql, keywordAlias = 'tk' } = {}
+) {
+  const a = assertSafeTableAlias(keywordAlias);
+  const kwIdCol = makeRawFragment(sql, `${a}.id`);
+  const campaignFilter = filterSqlFn(sql, 'kf');
+  if (workspaceId !== null && workspaceId !== undefined) {
+    return sql`(
+      EXISTS (SELECT 1 FROM keyword_folder_items kfi JOIN keyword_folders kf ON kf.id = kfi.folder_id WHERE kfi.keyword_id = ${kwIdCol} AND kfi.is_active = TRUE AND kf.workspace_id = ${workspaceId} AND ${campaignFilter})
+      OR (
+        EXISTS (SELECT 1 FROM workspace_keywords wk WHERE wk.workspace_id = ${workspaceId} AND wk.keyword_id = ${kwIdCol} AND wk.is_active = TRUE)
+        AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi_any JOIN keyword_folders kf_any ON kf_any.id = kfi_any.folder_id WHERE kfi_any.keyword_id = ${kwIdCol} AND kf_any.workspace_id = ${workspaceId})
+      )
+    )`;
+  }
+  return sql`(
+    EXISTS (SELECT 1 FROM keyword_folder_items kfi JOIN keyword_folders kf ON kf.id = kfi.folder_id WHERE kfi.keyword_id = ${kwIdCol} AND kfi.is_active = TRUE AND ${campaignFilter})
+    OR EXISTS (
+      SELECT 1 FROM workspace_keywords wk_u
+      WHERE wk_u.keyword_id = ${kwIdCol} AND wk_u.is_active = TRUE
+        AND NOT EXISTS (SELECT 1 FROM keyword_folder_items kfi_u JOIN keyword_folders kf_u ON kf_u.id = kfi_u.folder_id WHERE kfi_u.keyword_id = ${kwIdCol} AND kf_u.workspace_id = wk_u.workspace_id)
+    )
+  )`;
+}
+
+export function serpWorkspaceVelocityLateralSql(
+  sql,
+  { kspAlias = 'ksp', umpAlias = 'ump', lateralAlias = 'ws_vel', includeCalculatedAlias = false } = {}
+) {
+  const ksp = assertSafeTableAlias(kspAlias);
+  const ump = assertSafeTableAlias(umpAlias);
+  const lat = assertSafeTableAlias(lateralAlias);
+  const saveVelCase = `CASE WHEN (${ksp}.first_seen_at AT TIME ZONE 'UTC')::date >= (NOW() AT TIME ZONE 'UTC')::date THEN NULL WHEN (${ump}.first_discovered_at AT TIME ZONE 'UTC')::date < (${ksp}.first_seen_at AT TIME ZONE 'UTC')::date THEN ${lat}.daily_save_velocity ELSE ${ump}.daily_save_velocity END`;
+  const repinVelCase = `CASE WHEN (${ksp}.first_seen_at AT TIME ZONE 'UTC')::date >= (NOW() AT TIME ZONE 'UTC')::date THEN NULL WHEN (${ump}.first_discovered_at AT TIME ZONE 'UTC')::date < (${ksp}.first_seen_at AT TIME ZONE 'UTC')::date THEN ${lat}.daily_repin_velocity ELSE ${ump}.daily_repin_velocity END`;
+  const selectParts = [
+    `${saveVelCase} AS daily_save_velocity`,
+    ...(includeCalculatedAlias ? [`${saveVelCase} AS calculated_velocity`] : []),
+    `${repinVelCase} AS daily_repin_velocity`
+  ];
+  const lateralSql = `LEFT JOIN LATERAL (
+    SELECT
+      CASE WHEN COUNT(*) >= 2 AND MAX(pdm.recorded_date) > MIN(pdm.recorded_date) THEN (ARRAY_AGG(pdm.daily_save_velocity ORDER BY pdm.recorded_date DESC))[1] ELSE NULL END AS daily_save_velocity,
+      CASE WHEN COUNT(*) >= 2 AND MAX(pdm.recorded_date) > MIN(pdm.recorded_date) THEN (ARRAY_AGG(pdm.daily_repin_velocity ORDER BY pdm.recorded_date DESC))[1] ELSE NULL END AS daily_repin_velocity
+    FROM pins_daily_metrics pdm
+    WHERE pdm.pin_id = ${ksp}.pin_id AND pdm.recorded_date >= (${ksp}.first_seen_at AT TIME ZONE 'UTC')::date
+  ) ${lat} ON (${ump}.first_discovered_at AT TIME ZONE 'UTC')::date < (${ksp}.first_seen_at AT TIME ZONE 'UTC')::date`;
+  return { selectColsSql: makeRawFragment(sql, selectParts.join(',\n        ')), joinLateralSql: makeRawFragment(sql, lateralSql) };
 }
 
 /**

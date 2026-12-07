@@ -5,29 +5,10 @@
  * and matrix task builders (`< 240 LOC`).
  */
 
+import { parseStrictPositiveInt as parsePositiveInt } from '../../src/lib/validators.mjs';
 import { activeNewbornCampaignFilterSql } from '../../src/lib/sql-guards.mjs';
-import { DEFAULT_FLEET_WORKER_TOTAL } from './fleet-runner.mjs';
+import { DEFAULT_FLEET_WORKER_TOTAL, parseOptionalWorkspaceId } from './fleet-runner.mjs';
 import { formatOpaqueShardLabel } from './ci-redaction.mjs';
-
-export function parsePositiveInt(val) {
-  if (val === undefined || val === null || val === '') return null;
-  const n = Number(val);
-  return Number.isInteger(n) && n > 0 ? n : null;
-}
-
-export function parseOptionalWorkspaceId(val) {
-  if (val === undefined || val === null) return null;
-  const clean = String(val).trim();
-  if (!clean || clean.toLowerCase() === 'all') return null;
-  if (!/^\d+$/.test(clean)) {
-    throw new RangeError(`Invalid WORKSPACE_ID "${val}": must be a positive integer or "all".`);
-  }
-  const parsed = Number(clean);
-  if (!Number.isSafeInteger(parsed) || parsed <= 0) {
-    throw new RangeError(`Invalid WORKSPACE_ID "${val}": must be a positive integer or "all".`);
-  }
-  return parsed;
-}
 
 export async function resolveActiveWorkspaceIds(sql, requestedWorkspaceId = null) {
   if (requestedWorkspaceId !== null && requestedWorkspaceId !== undefined) {

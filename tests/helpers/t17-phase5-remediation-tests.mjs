@@ -34,6 +34,7 @@ import { parseOptionalWorkspaceId as parseKeywordDispatchWid } from '../../scrip
 import { fetchKeywordTypeahead } from '../../src/modules/keywords/typeahead.mjs';
 import { getTopDestinationUrls, getTopDestinationUrlPins } from '../../src/modules/creators/creator-top-urls.mjs';
 import { getClientJsAsset } from '../../src/ui/client-assets.mjs';
+import { PAE_SHELL_TEXT } from '../../src/ui/shell-asset.mjs';
 import { TEST_API_KEY, createMockSql, makeTestApp } from './mock-harness.mjs';
 
 export function runTailwindSelectorBoundaryTests() {
@@ -343,16 +344,31 @@ export async function runNullVelocityAndSignedDeltaTests() {
   assert.equal(topUrlPins.pins[0].velocity_24h, null);
 
   // 3. Frontend VM checks: pinDetailApp, foldersApp, radarApp, dashboardApp
+  const safeSetTimeout = (fn, ms, ...args) => {
+    const t = setTimeout(fn, ms, ...args);
+    if (t && typeof t.unref === 'function') t.unref();
+    return t;
+  };
   const makeSandbox = () => {
+    const doc = { documentElement: { classList: { contains: () => false, add() {}, remove() {}, toggle() {} } }, readyState: 'complete', addEventListener() {} };
+    const storage = { getItem: () => null, setItem() {} };
     const win = {
       location: { origin: 'http://localhost', pathname: '/', search: '' },
+      document: doc,
+      localStorage: storage,
       addEventListener() {}
     };
+    win.window = win;
+    win.globalThis = win;
     const ctx = vm.createContext({
       window: win,
-      document: { documentElement: { classList: { contains: () => false, add() {}, remove() {}, toggle() {} } }, readyState: 'complete', addEventListener() {} },
-      localStorage: { getItem: () => null, setItem() {} },
+      globalThis: win,
+      document: doc,
+      localStorage: storage,
+      setTimeout: safeSetTimeout,
+      clearTimeout,
       URL,
+      URLSearchParams,
       encodeURIComponent,
       Intl,
       Date,
@@ -369,6 +385,7 @@ export async function runNullVelocityAndSignedDeltaTests() {
       isNaN,
       isFinite
     });
+    vm.runInContext(PAE_SHELL_TEXT, ctx);
     return ctx;
   };
 

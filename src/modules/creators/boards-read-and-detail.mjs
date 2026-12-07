@@ -11,6 +11,7 @@ import { sanitizeHttpUrl, decodeWireBoardVase } from '../../domain/wire-sanitize
 import { resolveLocalCompetitorId } from './competitors-crud.mjs';
 import { parsePositiveWorkspaceId } from '../workspaces/context.mjs';
 import { workspaceHasFullSweepCreatorSql } from '../workspaces/ownership-sql.mjs';
+import { computeBoardAgeDays } from './creator-detail-helpers.mjs';
 
 const VALID_BOARD_SORTS = new Set(['growing_7d', 'saves_desc', 'repins_desc', 'age_asc', 'pins_desc']);
 
@@ -37,13 +38,6 @@ export function extractBoardSlug(boardUrl = '', boardName = '') {
     .toLowerCase()
     .replace(/[^\p{L}\p{N}]+/gu, '-')
     .replace(/^-+|-+$/g, '');
-}
-
-function computeBoardAgeDays(boardCreatedAt) {
-  if (!boardCreatedAt) return null;
-  const ms = boardCreatedAt instanceof Date ? boardCreatedAt.getTime() : Date.parse(toSafePrimitiveString(boardCreatedAt));
-  if (!Number.isFinite(ms)) return null;
-  return Math.max(0, Math.floor((Date.now() - ms) / 86_400_000));
 }
 
 /**

@@ -124,18 +124,33 @@ const isHeadersLike = (input) => Boolean(
 
 const isForbiddenHeaderKey = (k) => k === '__proto__' || k === 'constructor' || k === 'prototype';
 
-export function normalizeHeadersToPlainObject(input) {
+export function isTimeoutError(err) {
+  return Boolean(
+    err?.name === 'TimeoutError' ||
+    err?.name === 'AbortError' ||
+    err?.code === 'ETIMEDOUT' ||
+    err?.code === 'UND_ERR_CONNECT_TIMEOUT' ||
+    String(err?.message || '').toLowerCase().includes('timeout')
+  );
+}
+
+export function normalizeHeadersToPlainObject(
+  input,
+  { skipNullValues = false, stringifyPlainValues = false } = {}
+) {
   const out = {};
   if (!input) return out;
   if (isHeadersLike(input)) {
     if (typeof input.entries === 'function') {
       for (const [key, value] of input.entries()) {
+        if (skipNullValues && (key === undefined || key === null || value === undefined || value === null)) continue;
         const k = String(key);
         if (isForbiddenHeaderKey(k)) continue;
         out[k] = String(value ?? '');
       }
     } else {
       input.forEach((value, key) => {
+        if (skipNullValues && (key === undefined || key === null || value === undefined || value === null)) return;
         const k = String(key);
         if (isForbiddenHeaderKey(k)) return;
         out[k] = String(value ?? '');
@@ -146,6 +161,7 @@ export function normalizeHeadersToPlainObject(input) {
   if (Array.isArray(input)) {
     for (const entry of input) {
       if (Array.isArray(entry) && entry.length >= 2 && entry[0] != null) {
+        if (skipNullValues && entry[1] == null) continue;
         const k = String(entry[0]);
         if (isForbiddenHeaderKey(k)) continue;
         out[k] = String(entry[1] ?? '');
@@ -156,7 +172,8 @@ export function normalizeHeadersToPlainObject(input) {
   if (typeof input === 'object') {
     for (const [k, v] of Object.entries(input)) {
       if (isForbiddenHeaderKey(k)) continue;
-      if (v !== undefined) out[k] = v;
+      if (v === undefined || (skipNullValues && v === null)) continue;
+      out[k] = stringifyPlainValues ? String(v) : v;
     }
   }
   return out;

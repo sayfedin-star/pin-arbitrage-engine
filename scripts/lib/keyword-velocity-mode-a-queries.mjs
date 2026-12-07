@@ -6,113 +6,28 @@
  */
 
 import { withDbRetry } from '../../src/db/client.mjs';
-import { shardModSql } from '../../src/lib/sql-guards.mjs';
+import { shardModSql, activeScopedKeywordWhereSql } from '../../src/lib/sql-guards.mjs';
 
 export async function queryModeACampaignScopedKeywordIds(sql, { workspaceIdInput = null, filterSqlFn }) {
-  const rows = workspaceIdInput !== null
-    ? await sql`
-        SELECT tk.id
-        FROM tracked_keywords tk
-        WHERE (
-            EXISTS (
-              SELECT 1
-              FROM keyword_folder_items kfi
-              JOIN keyword_folders kf ON kf.id = kfi.folder_id
-              WHERE kfi.keyword_id = tk.id
-                AND kfi.is_active = TRUE
-                AND kf.workspace_id = ${workspaceIdInput}
-                AND ${filterSqlFn(sql, 'kf')}
-            )
-            OR (
-              EXISTS (SELECT 1 FROM workspace_keywords wk WHERE wk.workspace_id = ${workspaceIdInput} AND wk.keyword_id = tk.id AND wk.is_active = TRUE)
-              AND NOT EXISTS (
-                SELECT 1 FROM keyword_folder_items kfi_any
-                JOIN keyword_folders kf_any ON kf_any.id = kfi_any.folder_id
-                WHERE kfi_any.keyword_id = tk.id AND kf_any.workspace_id = ${workspaceIdInput}
-              )
-            )
-          )
-        ORDER BY tk.id ASC;
-      `
-    : await sql`
-        SELECT tk.id
-        FROM tracked_keywords tk
-        WHERE (
-            EXISTS (
-              SELECT 1
-              FROM keyword_folder_items kfi
-              JOIN keyword_folders kf ON kf.id = kfi.folder_id
-              WHERE kfi.keyword_id = tk.id
-                AND kfi.is_active = TRUE
-                AND ${filterSqlFn(sql, 'kf')}
-            )
-            OR EXISTS (
-              SELECT 1 FROM workspace_keywords wk
-              WHERE wk.keyword_id = tk.id
-                AND wk.is_active = TRUE
-                AND NOT EXISTS (
-                  SELECT 1 FROM keyword_folder_items kfi_u
-                  JOIN keyword_folders kf_u ON kf_u.id = kfi_u.folder_id
-                  WHERE kfi_u.keyword_id = tk.id AND kf_u.workspace_id = wk.workspace_id
-                )
-            )
-          )
-        ORDER BY tk.id ASC;
-      `;
+  const whereSql = activeScopedKeywordWhereSql(sql, { workspaceId: workspaceIdInput, filterSqlFn });
+  const rows = await sql`
+    SELECT tk.id
+    FROM tracked_keywords tk
+    WHERE ${whereSql}
+    ORDER BY tk.id ASC;
+  `;
   return (rows || []).map((r) => Number(r.id));
 }
 
 export async function queryModeATargetedKeywordIds(sql, { workspaceIdInput = null, filterSqlFn, terms = [] }) {
-  const rows = workspaceIdInput !== null
-    ? await sql`
-        SELECT tk.id
-        FROM tracked_keywords tk
-        WHERE LOWER(tk.keyword) = ANY(${terms})
-          AND (
-            EXISTS (
-              SELECT 1 FROM keyword_folder_items kfi
-              JOIN keyword_folders kf ON kf.id = kfi.folder_id
-              WHERE kfi.keyword_id = tk.id
-                AND kfi.is_active = TRUE
-                AND kf.workspace_id = ${workspaceIdInput}
-                AND ${filterSqlFn(sql, 'kf')}
-            )
-            OR (
-              EXISTS (SELECT 1 FROM workspace_keywords wk WHERE wk.workspace_id = ${workspaceIdInput} AND wk.keyword_id = tk.id AND wk.is_active = TRUE)
-              AND NOT EXISTS (
-                SELECT 1 FROM keyword_folder_items kfi_any
-                JOIN keyword_folders kf_any ON kf_any.id = kfi_any.folder_id
-                WHERE kfi_any.keyword_id = tk.id AND kf_any.workspace_id = ${workspaceIdInput}
-              )
-            )
-          )
-        ORDER BY tk.id ASC;
-      `
-    : await sql`
-        SELECT tk.id
-        FROM tracked_keywords tk
-        WHERE LOWER(tk.keyword) = ANY(${terms})
-          AND (
-            EXISTS (
-              SELECT 1 FROM keyword_folder_items kfi
-              JOIN keyword_folders kf ON kf.id = kfi.folder_id
-              WHERE kfi.keyword_id = tk.id
-                AND kfi.is_active = TRUE
-                AND ${filterSqlFn(sql, 'kf')}
-            )
-            OR EXISTS (
-              SELECT 1 FROM workspace_keywords wk
-              WHERE wk.keyword_id = tk.id
-                AND wk.is_active = TRUE
-                AND NOT EXISTS (
-                  SELECT 1 FROM keyword_folder_items kfi_u
-                  JOIN keyword_folders kf_u ON kf_u.id = kfi_u.folder_id
-                  WHERE kfi_u.keyword_id = tk.id AND kf_u.workspace_id = wk.workspace_id
-                )
-            )
-          )
-        ORDER BY tk.id ASC;
-      `;
+  const whereSql = activeScopedKeywordWhereSql(sql, { workspaceId: workspaceIdInput, filterSqlFn });
+  const rows = await sql`
+    SELECT tk.id
+    FROM tracked_keywords tk
+    WHERE LOWER(tk.keyword) = ANY(${terms})
+      AND ${whereSql}
+    ORDER BY tk.id ASC;
+  `;
   return (rows || []).map((r) => Number(r.id));
 }
 

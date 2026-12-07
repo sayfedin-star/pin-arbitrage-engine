@@ -5,7 +5,8 @@
  * and Opt-In Creator Reach Enrichment (`< 500 LOC`).
  */
 
-import { Semaphore } from '../../utils.mjs';
+import { Semaphore, sleepAbortable } from '../../utils.mjs';
+import { hasFreshDeepDnaCheck } from '../../domain/pin-intelligence-meta.mjs';
 import { mergeCandidatePinRecords } from './surface-normalizers.mjs';
 import {
   pretriageCandidatesWithPidgets,
@@ -18,32 +19,6 @@ import {
   preHydrateCandidatesFromDb
 } from './harvester-db.mjs';
 import { isAbortError, isRateLimitError } from './harvester-surfaces.mjs';
-
-const DEEP_DNA_COOLDOWN_MS = 14 * 86_400_000;
-
-export function hasFreshDeepDnaCheck(rawTs, nowMs = Date.now()) {
-  if (!rawTs) return false;
-  const ts = Date.parse(String(rawTs));
-  return Number.isFinite(ts) && ts > 0 && (nowMs - ts) >= 0 && (nowMs - ts) < DEEP_DNA_COOLDOWN_MS;
-}
-
-function sleepAbortable(ms, signal = null) {
-  const duration = Math.max(0, Number(ms) || 0);
-  if (signal?.aborted) return Promise.reject(signal.reason || new DOMException('Operator cancelled', 'AbortError'));
-  if (duration === 0) return Promise.resolve();
-  return new Promise((resolve, reject) => {
-    let timer = null;
-    const onAbort = () => {
-      if (timer !== null) clearTimeout(timer);
-      reject(signal.reason || new DOMException('Operator cancelled', 'AbortError'));
-    };
-    timer = setTimeout(() => {
-      if (signal && typeof signal.removeEventListener === 'function') signal.removeEventListener('abort', onAbort);
-      resolve();
-    }, duration);
-    if (signal && typeof signal.addEventListener === 'function') signal.addEventListener('abort', onAbort, { once: true });
-  });
-}
 
 function computeKnownAgeDays(cand, nowMs) {
   if (!cand) return null;
@@ -86,7 +61,7 @@ export async function runPinHydrationBatch(
       { forceDbWrite: true }
     );
     try {
-      await sleepAbortable(waitMs, signal);
+      await sleepAbortable(waitMs, signal, 'Operator cancelled');
     } catch (sleepErr) {
       if (isAbortError(sleepErr, signal)) {
         state.cancelledTriggered = true;
@@ -291,7 +266,7 @@ export async function enrichAndScoreCandidates(targetIds, ctx, progressLabelPref
     .filter(Boolean)
     .filter((c) => {
       const hasAnnotations = Array.isArray(c.visual_annotations) && c.visual_annotations.length > 0;
-      const hasFreshDeepDna = hasFreshDeepDnaCheck(c.metadata?.deep_dna_checked_at ?? c.deep_dna_checked_at, nowMs);
+      const hasFreshDeepDna = hasFreshDeepDnaCheck(c.metadata?.deep_dna_checked_at ?? c.deep_dna_checked_at, { nowMs });
       const rootSatisfied = resolveRootPin ? (c.root_age_verified === true) : (c.root_age_verified !== null);
       const needsHydration = !c.is_hydrated || !c.created_at_pinterest || !rootSatisfied || (!hasAnnotations && !hasFreshDeepDna);
       if (!needsHydration) return false;

@@ -12,7 +12,7 @@
 
 import { CircuitBreakerOpenError } from '../core/pinterest/client.mjs';
 import { resolveGitHubAuth } from '../http/github-workflow.mjs';
-import { jsonResponse, redactSecrets } from '../http/security-and-response.mjs';
+import { createHttpError, jsonResponse, redactSecrets } from '../http/security-and-response.mjs';
 import { isNewbornFolderPaused } from '../lib/sql-guards.mjs';
 import { assertFolderInWorkspace } from '../modules/workspaces/context.mjs';
 import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.mjs';
@@ -280,26 +280,19 @@ export {
   parseDeleteNewbornRunsTarget
 };
 
-function makeStatusError(status, code, message) {
-  const err = new Error(message);
-  err.status = status;
-  err.code = code;
-  return err;
-}
-
 export async function assertNewbornFolderEnabled(sql, folderId, workspaceId) {
   if (!hasNonEmptyIdParam(folderId)) return null;
   const fid = parseStrictPositiveInt(folderId);
-  if (fid === null) throw makeStatusError(400, 'BAD_REQUEST', 'Valid positive integer folder_id is required.');
+  if (fid === null) throw createHttpError(400, 'Valid positive integer folder_id is required.', { code: 'BAD_REQUEST' });
   const folderRow = await assertFolderInWorkspace(sql, fid, workspaceId);
   if (isNewbornFolderPaused(folderRow)) {
     const isToggleDisabled = folderRow?.newborn_crawl_enabled === false;
-    throw makeStatusError(
+    throw createHttpError(
       409,
-      isToggleDisabled ? 'CAMPAIGN_NEWBORN_CRAWL_DISABLED' : 'FOLDER_CRAWLING_PAUSED',
       isToggleDisabled
         ? `Newborn discovery crawling is disabled for campaign folder ${folderRow.id}.`
-        : `Campaign folder ${folderRow.id} is paused or fleet crawling is blocked.`
+        : `Campaign folder ${folderRow.id} is paused or fleet crawling is blocked.`,
+      { code: isToggleDisabled ? 'CAMPAIGN_NEWBORN_CRAWL_DISABLED' : 'FOLDER_CRAWLING_PAUSED' }
     );
   }
   return folderRow;
@@ -308,7 +301,7 @@ export async function assertNewbornFolderEnabled(sql, folderId, workspaceId) {
 export async function resolveOptionalFolderInWorkspace(sql, rawFolderId, workspaceId, { requireEnabled = false } = {}) {
   if (!hasNonEmptyIdParam(rawFolderId)) return null;
   const fid = parseStrictPositiveInt(rawFolderId);
-  if (fid === null) throw makeStatusError(400, 'BAD_REQUEST', 'Valid positive integer folder_id is required.');
+  if (fid === null) throw createHttpError(400, 'Valid positive integer folder_id is required.', { code: 'BAD_REQUEST' });
   return requireEnabled
     ? await assertNewbornFolderEnabled(sql, fid, workspaceId)
     : await assertFolderInWorkspace(sql, fid, workspaceId);
@@ -335,7 +328,7 @@ export async function resolveNewbornClusterInput(sql, body, searchParams, worksp
   const cid = extractStrictNewbornAliasId(body, searchParams, ['cluster_id', 'clusterId', 'id'], 'cluster_id', { required });
   if (cid === null) return null;
   const row = await getNewbornKeywordClusterById(sql, cid, { workspaceId });
-  if (!row) throw makeStatusError(404, 'NOT_FOUND', `Keyword cluster #${cid} not found in current workspace.`);
+  if (!row) throw createHttpError(404, `Keyword cluster #${cid} not found in current workspace.`, { code: 'NOT_FOUND' });
   return row;
 }
 

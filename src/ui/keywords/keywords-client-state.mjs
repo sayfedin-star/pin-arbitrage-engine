@@ -2,7 +2,12 @@
  * Keywords Client App — Core State, Theme, Lifecycle & Utilities
  */
 export function getKeywordsClientStateMembers() {
-  return `        darkMode: (typeof document !== 'undefined' && document.documentElement && document.documentElement.classList && document.documentElement.classList.contains('dark')) || false,
+  return `        ...window.PAE.createStudioBaseMethods({
+          defaultColorFallback: '#334155',
+          syncDarkModeProp: true,
+          onToggleSidebar(collapsed) { this.sidebarOpen = !collapsed; }
+        }),
+        darkMode: (typeof document !== 'undefined' && document.documentElement && document.documentElement.classList && document.documentElement.classList.contains('dark')) || false,
         isDark: (typeof document !== 'undefined' && document.documentElement && document.documentElement.classList && document.documentElement.classList.contains('dark')) || false,
         isSidebarCollapsed: (() => { try { return typeof localStorage !== 'undefined' && localStorage.getItem('pae_sidebar_collapsed') === 'true'; } catch (_) { return false; } })(),
         isMobileMenuOpen: false,
@@ -265,57 +270,9 @@ export function getKeywordsClientStateMembers() {
         },
 
         applyTheme() {
-          this.isDark = Boolean(this.darkMode);
-          if (typeof document !== 'undefined' && document.documentElement && document.documentElement.classList) {
-            if (this.darkMode) document.documentElement.classList.add('dark');
-            else document.documentElement.classList.remove('dark');
-          }
-          try {
-            if (typeof localStorage !== 'undefined') {
-              localStorage.setItem('pa_theme', this.darkMode ? 'dark' : 'light');
-            }
-          } catch (_) {}
-        },
-
-        toggleTheme() {
-          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.toggleTheme === 'function') {
-            this.darkMode = Boolean(window.PAE.toggleTheme());
-            this.isDark = this.darkMode;
-            return;
-          }
-          this.darkMode = !this.darkMode;
-          this.applyTheme();
-        },
-
-        toggleSidebar() {
-          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.toggleSidebar === 'function') {
-            this.isSidebarCollapsed = Boolean(window.PAE.toggleSidebar());
-          } else {
-            this.isSidebarCollapsed = !this.isSidebarCollapsed;
-            try { localStorage.setItem('pae_sidebar_collapsed', String(this.isSidebarCollapsed)); } catch (_) {}
-          }
-          this.sidebarOpen = !this.isSidebarCollapsed;
-        },
-
-        showToast(message, type = 'info') {
-          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.toast === 'function') {
-            window.PAE.toast(String(message || ''), type);
-          }
-        },
-
-        async confirmAction(opts) {
-          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.confirm === 'function') {
-            return Boolean(await window.PAE.confirm(opts));
-          }
-          return true;
-        },
-
-        decodeText(str) {
-          if (str === null || str === undefined) return '';
-          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.decodeHtmlEntities === 'function') {
-            return window.PAE.decodeHtmlEntities(String(str));
-          }
-          return String(str);
+          const nextDark = Boolean(window.PAE.toggleTheme(Boolean(this.darkMode)));
+          this.darkMode = nextDark;
+          this.isDark = nextDark;
         },
 
         getApiUrl(path) {

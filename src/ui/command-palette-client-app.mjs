@@ -25,17 +25,15 @@ export function getAppSidebarClientScriptCode() {
       function formatCompactNum(val) {
         var n = Number(val || 0);
         if (!isFinite(n) || n <= 0) return '0';
-        if (n >= 10000001) return '10M+';
-        if (n >= 1000000) return (n / 1000000).toFixed(1).replace(/[.]0$/, '') + 'M';
-        if (n >= 1000) return (n / 1000).toFixed(1).replace(/[.]0$/, '') + 'K';
-        return String(Math.round(n));
+        return (typeof window !== 'undefined' && window.PAE && typeof window.PAE.formatCeilingMetric === 'function')
+          ? window.PAE.formatCeilingMetric(n, { compact: true })
+          : String(Math.round(n));
       }
 
       function decodeText(val) {
-        if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.decodeHtmlEntities === 'function') {
-          return window.PAE.decodeHtmlEntities(val);
-        }
-        return String(val == null ? '' : val);
+        return (typeof window !== 'undefined' && window.PAE && typeof window.PAE.decodeHtmlEntities === 'function')
+          ? window.PAE.decodeHtmlEntities(val)
+          : String(val == null ? '' : val);
       }
 
       if (typeof window !== 'undefined' && typeof window.paeCommandPalette !== 'function') {
@@ -78,13 +76,9 @@ export function getAppSidebarClientScriptCode() {
             },
 
             safeAvatarUrl(url) {
-              if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.safeImageUrl === 'function') {
-                return window.PAE.safeImageUrl(url);
-              }
-              if (!url || typeof url !== 'string') return '';
-              var s = url.replace(/[\\u0000-\\u001F\\u007F]/g, '').trim();
-              if (!/^https?:[/][/]/i.test(s)) return '';
-              try { var u = new URL(s); return (u.protocol === 'http:' || u.protocol === 'https:') ? s : ''; } catch (_) { return ''; }
+              return (typeof window !== 'undefined' && window.PAE && typeof window.PAE.safeImageUrl === 'function')
+                ? window.PAE.safeImageUrl(url)
+                : '';
             },
 
             get staticCmdSections() {

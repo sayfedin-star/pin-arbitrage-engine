@@ -5,9 +5,13 @@
  * Pin Annotations Intelligence (`annotations-intel.mjs`).
  */
 
+import { parseJsonObject } from '../../utils.mjs';
 import { slugifyInterestTerm } from '../keywords/trends-service.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { sanitizeDestinationUrl } from '../../core/pinterest/pin-metrics.mjs';
+import { isCleanAnnotationName, extractIdeaIdFromUrl } from '../../core/pinterest/pin-formatter-annotations.mjs';
+
+export { extractIdeaIdFromUrl };
 
 function stripAsciiControlChars(str) {
   let out = '';
@@ -28,33 +32,6 @@ function safeDecodeUriSegment(raw) {
   } catch (_) {
     return str;
   }
-}
-
-function normalizeMetadataObject(raw) {
-  if (!raw) return {};
-  if (typeof raw === 'string') {
-    try {
-      const parsed = JSON.parse(raw);
-      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
-    } catch (_) {
-      return {};
-    }
-  }
-  return typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
-}
-
-function isCleanAnnotationName(name) {
-  if (typeof name !== 'string') return false;
-  const trimmed = name.trim();
-  if (trimmed.length < 2) return false;
-  if (/^\[object\s+object\]$/i.test(trimmed)) return false;
-  return true;
-}
-
-export function extractIdeaIdFromUrl(url) {
-  if (!url || typeof url !== 'string') return null;
-  const match = url.match(/\/ideas\/[^/?#]+\/(\d{4,25})(?:\/|$|\?)/i);
-  return match ? match[1] : null;
 }
 
 export function extractSlugFromIdeaUrl(url) {
@@ -151,7 +128,7 @@ function parseRawLinkedAnnotations(raw) {
  */
 export function extractStoredPinAnnotations(pinRow, { maxItems = MAX_ANNOTATIONS_CAP } = {}) {
   const safeCap = Math.max(1, Math.min(Number(maxItems) || MAX_ANNOTATIONS_CAP, MAX_ANNOTATIONS_CAP));
-  const meta = normalizeMetadataObject(pinRow?.metadata);
+  const meta = parseJsonObject(pinRow?.metadata, { fallback: {} });
   const linkedFromMeta = parseRawLinkedAnnotations(meta.annotations_with_links);
   const linkedFromVisual = parseRawLinkedAnnotations(pinRow?.visual_annotations);
   const linkedFromMetaVisual = parseRawLinkedAnnotations(meta.visual_annotations);

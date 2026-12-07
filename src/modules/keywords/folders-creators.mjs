@@ -6,6 +6,7 @@
  * Zero dead-creator exemptions; reads campaign pins from SSOT tables.
  */
 
+import { createHttpError } from '../../http/security-and-response.mjs';
 import { normalizePinterestUsername, decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { runInTx } from '../../db/client.mjs';
@@ -14,7 +15,7 @@ import {
   DEFAULT_WORKSPACE_ID, assertFolderInWorkspace, parsePositiveWorkspaceId
 } from '../workspaces/context.mjs';
 import { parseStrictPositiveInt, reapOrphanedCreatorsAfterUnlink } from '../workspaces/entity-lifecycle.mjs';
-import { isAliveFolderCreatorRow, makeHttpError } from './folders-crud-helpers.mjs';
+import { isAliveFolderCreatorRow } from './folders-crud-helpers.mjs';
 
 export {
   listFolderCreatorsWithDiscovery,
@@ -24,7 +25,7 @@ export {
 export async function linkCreatorToFolder(sql, folderId, competitorId, { workspaceId = null } = {}) {
   const fid = parseStrictPositiveInt(folderId);
   const cid = parseStrictPositiveInt(competitorId);
-  if (!fid || !cid) throw makeHttpError('Invalid folderId or competitorId', 400);
+  if (!fid || !cid) throw createHttpError(400, 'Invalid folderId or competitorId');
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   await assertFolderInWorkspace(sql, fid, wid);
 
@@ -42,7 +43,7 @@ export async function linkCreatorToFolder(sql, folderId, competitorId, { workspa
 export async function unlinkCreatorFromFolder(sql, folderId, competitorId, { workspaceId = null } = {}) {
   const numericFolder = parseStrictPositiveInt(folderId);
   const numericComp = parseStrictPositiveInt(competitorId);
-  if (!numericFolder || !numericComp) throw makeHttpError('Invalid folderId or competitorId', 400);
+  if (!numericFolder || !numericComp) throw createHttpError(400, 'Invalid folderId or competitorId');
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   await assertFolderInWorkspace(sql, numericFolder, wid);
 
@@ -92,7 +93,7 @@ export async function listFolderCreators(sql, folderId, { workspaceId = null } =
 
 export async function toggleFolderCreatorTracking(sql, folderId, competitorIdOrUsername, { linkOnly = false, tracked = undefined, workspaceId = null } = {}) {
   const fid = parseStrictPositiveInt(folderId);
-  if (!fid) throw makeHttpError('Invalid folder ID', 400);
+  if (!fid) throw createHttpError(400, 'Invalid folder ID');
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   await assertFolderInWorkspace(sql, fid, wid);
 
@@ -100,12 +101,12 @@ export async function toggleFolderCreatorTracking(sql, folderId, competitorIdOrU
     (typeof competitorIdOrUsername === 'string' && /^-?\d+(?:\.\d+)?$/.test(competitorIdOrUsername.trim()));
   let competitorId = parseStrictPositiveInt(competitorIdOrUsername);
   if (isNumericInput && !competitorId) {
-    throw makeHttpError('Valid positive integer competitor_id is required.', 400);
+    throw createHttpError(400, 'Valid positive integer competitor_id is required.');
   }
   if (!competitorId && typeof competitorIdOrUsername === 'string') {
     const cleanUser = normalizePinterestUsername(competitorIdOrUsername.trim().replace(/^serp_/i, ''));
     if (!cleanUser) {
-      throw makeHttpError('Valid Pinterest creator username is required.', 400);
+      throw createHttpError(400, 'Valid Pinterest creator username is required.');
     }
     const [existing] = await sql`SELECT id FROM competitor_profiles WHERE LOWER(username) = ${cleanUser} LIMIT 1;`;
     if (existing) {
@@ -131,7 +132,7 @@ export async function toggleFolderCreatorTracking(sql, folderId, competitorIdOrU
     }
   }
 
-  if (!competitorId) throw makeHttpError('Invalid competitor ID or username', 400);
+  if (!competitorId) throw createHttpError(400, 'Invalid competitor ID or username');
 
   const [existingLink] = await sql`
     SELECT id FROM folder_competitor_items WHERE folder_id = ${fid} AND workspace_id = ${wid} AND competitor_id = ${competitorId} LIMIT 1;

@@ -11,34 +11,9 @@
  *   to yield `serpRows`, `trackedCampaignRows`, and `newbornContextRow`.
  */
 
+import { parseJsonArray, parseJsonObject } from '../../utils.mjs';
 import { workspaceOwnsCreatorSql, workspaceHasFullSweepCreatorSql } from '../workspaces/ownership-sql.mjs';
 import { workspaceOwnsVisiblePinSql } from '../workspaces/pin-admission-sql.mjs';
-
-function parseJsonArray(val) {
-  if (Array.isArray(val)) return val;
-  if (typeof val === 'string') {
-    try {
-      const parsed = JSON.parse(val);
-      return Array.isArray(parsed) ? parsed : [];
-    } catch (_) {
-      return [];
-    }
-  }
-  return [];
-}
-
-function parseJsonObject(val) {
-  if (val && typeof val === 'object' && !Array.isArray(val)) return val;
-  if (typeof val === 'string') {
-    try {
-      const parsed = JSON.parse(val);
-      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
-    } catch (_) {
-      return null;
-    }
-  }
-  return null;
-}
 
 export async function loadPinCreatorProfileRow(sql, cleanPinId, cleanWid, effectiveWatchlistWid, captureDbErr = null) {
   const fullSweepSql = cleanWid !== null ? workspaceHasFullSweepCreatorSql(sql, cleanWid, 'cp') : sql`TRUE`;

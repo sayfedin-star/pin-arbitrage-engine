@@ -12,6 +12,7 @@
  */
 
 import { setDefaultDispatcher } from '../src/core/pinterest/index.mjs';
+import { DEEP_DNA_RECHECK_WINDOW_MS } from '../src/domain/pin-intelligence-meta.mjs';
 import { redactSecrets } from '../src/http/security-and-response.mjs';
 import {
   runFleetLifecycle,
@@ -19,7 +20,6 @@ import {
 } from './lib/fleet-runner.mjs';
 import { redactKeyword, redactText } from './lib/ci-redaction.mjs';
 import {
-  DEEP_DNA_RECHECK_WINDOW_MS,
   parseIntEnv,
   hasCompleteStructuralDna,
   classifyInspectPinOutcome

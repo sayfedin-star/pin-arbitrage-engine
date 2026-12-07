@@ -8,16 +8,8 @@
 import { calculateDailyVelocity } from '../../src/lib/math.mjs';
 import {
   CREATOR_PIDGETS_DEDUP_WINDOW_MS,
-  PHASE2_PIDGETS_DEDUP_MINUTES,
-  CREATOR_DEEP_DNA_RECHECK_WINDOW_MS
+  PHASE2_PIDGETS_DEDUP_MINUTES
 } from './creator-velocity-context.mjs';
-
-export function hasFreshCreatorDeepDnaCheck(meta, nowMs = Date.now()) {
-  const rawTs = meta && typeof meta === 'object' ? meta.deep_dna_checked_at : null;
-  if (!rawTs) return false;
-  const ts = Date.parse(String(rawTs));
-  return Number.isFinite(ts) && ts > 0 && (nowMs - ts) >= 0 && (nowMs - ts) < CREATOR_DEEP_DNA_RECHECK_WINDOW_MS;
-}
 
 export function resolveCreatorForceRefresh(options = {}) {
   if (options.forceRefresh !== undefined) return Boolean(options.forceRefresh);

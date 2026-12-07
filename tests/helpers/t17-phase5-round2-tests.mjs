@@ -23,18 +23,35 @@ import { buildUnifiedDossier } from '../../src/modules/pins/dossier-builder.mjs'
 import { resolveLocalCompetitorId } from '../../src/modules/creators/competitors-seeds-repo.mjs';
 import { runNewbornAutoCycle } from '../../src/modules/newborn/orchestrator-autocycle.mjs';
 import { getClientJsAsset } from '../../src/ui/client-assets.mjs';
+import { PAE_SHELL_TEXT } from '../../src/ui/shell-asset.mjs';
 import { createMockSql } from './mock-harness.mjs';
 
+const safeSetTimeout = (fn, ms, ...args) => {
+  const t = setTimeout(fn, ms, ...args);
+  if (t && typeof t.unref === 'function') t.unref();
+  return t;
+};
+
 function makeMinimalDomSandbox() {
+  const doc = { documentElement: { classList: { contains: () => false, add() {}, remove() {}, toggle() {} } }, readyState: 'complete', addEventListener() {} };
+  const storage = { getItem: () => null, setItem() {} };
   const win = {
     location: { origin: 'http://localhost', pathname: '/', search: '' },
+    document: doc,
+    localStorage: storage,
     addEventListener() {}
   };
-  return vm.createContext({
+  win.window = win;
+  win.globalThis = win;
+  const ctx = vm.createContext({
     window: win,
-    document: { documentElement: { classList: { contains: () => false, add() {}, remove() {}, toggle() {} } }, readyState: 'complete', addEventListener() {} },
-    localStorage: { getItem: () => null, setItem() {} },
+    globalThis: win,
+    document: doc,
+    localStorage: storage,
+    setTimeout: safeSetTimeout,
+    clearTimeout,
     URL,
+    URLSearchParams,
     encodeURIComponent,
     Intl,
     Date,
@@ -51,6 +68,8 @@ function makeMinimalDomSandbox() {
     isNaN,
     isFinite
   });
+  vm.runInContext(PAE_SHELL_TEXT, ctx);
+  return ctx;
 }
 
 export async function runStage2Round2RegressionTests() {

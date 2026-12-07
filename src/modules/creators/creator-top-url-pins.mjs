@@ -32,13 +32,18 @@ function normalizeUrlSlugInput(rawSlug = '', rawUrl = '') {
   return candidate === '/' ? '' : candidate;
 }
 
-export async function resolveCreatorPrimaryDomain(sql, numericId, { workspaceId = null, hasFullSweep = undefined } = {}) {
+export async function resolveCreatorPrimaryDomain(sql, numericId, {
+  workspaceId = null, hasFullSweep = undefined, preloadedProfile = null
+} = {}) {
   const wid = parsePositiveWorkspaceId(workspaceId);
   let primaryDomain = '';
   let cleanUsername = '';
-  const [c] = wid !== null && typeof hasFullSweep !== 'boolean'
-    ? await sql`SELECT cp.username, cp.website_url, ${workspaceHasFullSweepCreatorSql(sql, wid, 'cp')} AS has_full_sweep FROM competitor_profiles cp WHERE cp.id = ${numericId} LIMIT 1;`
-    : await sql`SELECT username, website_url FROM competitor_profiles WHERE id = ${numericId} LIMIT 1;`;
+  let c = preloadedProfile;
+  if (!c) {
+    [c] = wid !== null && typeof hasFullSweep !== 'boolean'
+      ? await sql`SELECT cp.username, cp.website_url, ${workspaceHasFullSweepCreatorSql(sql, wid, 'cp')} AS has_full_sweep FROM competitor_profiles cp WHERE cp.id = ${numericId} LIMIT 1;`
+      : await sql`SELECT username, website_url FROM competitor_profiles WHERE id = ${numericId} LIMIT 1;`;
+  }
   const effectiveFullSweep = typeof hasFullSweep === 'boolean'
     ? hasFullSweep
     : (wid !== null ? Boolean(c?.has_full_sweep) : true);

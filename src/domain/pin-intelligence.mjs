@@ -7,7 +7,11 @@
  * - 48-field metadata builder, 18h freshness gate & cluster detector (`./pin-intelligence-meta.mjs`)
  */
 
-export { normalizeCleanDomain, normalizeWordLemma } from './pin-intelligence-domain.mjs';
+export {
+  normalizeCleanDomain,
+  normalizeExternalDomain,
+  normalizeWordLemma
+} from './pin-intelligence-domain.mjs';
 export {
   CORRUPTED_OBJECT_STRING_RE,
   normalizeAnnotationTag,

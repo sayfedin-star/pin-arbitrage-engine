@@ -6,6 +6,7 @@
  * + `linkless_summary` + honest `metrics_only` vs `full_sweep` workspace isolation.
  */
 
+import { toNullableInt } from '../../lib/validators.mjs';
 import { PINTEREST_CEILING_VALUE } from '../../core/pinterest/index.mjs';
 import { isPinterestInternalDomain } from '../domains/domain-constants.mjs';
 import { decodeHtmlEntities, normalizePinterestUsername, toSafePrimitiveString } from '../../domain/normalizers.mjs';
@@ -24,12 +25,6 @@ import {
 } from './creator-detail-domains.mjs';
 
 const sanitizeCreatorUrl = (raw, { allowRelative = false } = {}) => sanitizeHttpUrl(toSafePrimitiveString(raw), { allowRelative }) || null;
-
-const toNullableInt = (val) => {
-  if (val === null || val === undefined || val === '') return null;
-  const n = Number(val);
-  return Number.isFinite(n) ? Math.trunc(n) : null;
-};
 
 function sanitizeCreatorWebsiteUrl(raw) {
   const trimmed = toSafePrimitiveString(raw).trim();

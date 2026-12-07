@@ -6,15 +6,11 @@
  * `campaign_pin_graph_seeds` enrollment.
  */
 
+import { parseStrictPositiveInt as parseClusterWorkspaceId } from '../../lib/validators.mjs';
 import { jsonbParam, runInTx } from '../../db/client.mjs';
 
 const VALID_SEED_SOURCE_TYPES = new Set(['manual', 'trigger', 'newborn', 'search']);
 const VALID_SEED_STATUSES = new Set(['queued', 'crawled', 'failed']);
-
-function parseClusterWorkspaceId(workspaceId) {
-  const n = Number(workspaceId);
-  return Number.isInteger(n) && n > 0 ? n : null;
-}
 
 /**
  * Bulk Create or Update Cluster Seeds.

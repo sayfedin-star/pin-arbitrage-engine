@@ -22,7 +22,7 @@ import { invalidateFolderCache, invalidateGlobalPulseCache } from '../lib/cache-
 import { dispatchGitHubWorkflow, validateWorkflowChoiceInputs } from '../http/github-workflow.mjs';
 import { assertFolderInWorkspace } from '../modules/workspaces/context.mjs';
 import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.mjs';
-import { jsonResponse, methodNotAllowedResponse, invalidateWorkspaceEdgeCache, redactSecrets } from '../http/security-and-response.mjs';
+import { jsonResponse, methodNotAllowedResponse, invalidateWorkspaceEdgeCache, handleScopedHttpError } from '../http/security-and-response.mjs';
 import { registerFolderItemsRoutes } from './folders-items-routes.mjs';
 import { registerFolderEntitySubroutes } from './folders-subroutes.mjs';
 
@@ -44,13 +44,7 @@ function parseNumericFolderId(rawId) {
   return parseStrictPositiveInt(rawId);
 }
 
-function handleFolderScopedErr(err) {
-  if (err?.status === 400 || err?.status === 404 || err?.status === 409) {
-    const code = err.code || (err.status === 404 ? 'NOT_FOUND' : (err.status === 409 ? 'CONFLICT' : 'BAD_REQUEST'));
-    return jsonResponse({ success: false, error: code, message: redactSecrets(err.message) }, err.status);
-  }
-  throw err;
-}
+const handleFolderScopedErr = (err) => handleScopedHttpError(err, [400, 404, 409]);
 
 export async function foldersRoutesPlugin(app) {
   // 1. Visual Crossover on /api/folders/:id/crossover

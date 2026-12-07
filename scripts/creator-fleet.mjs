@@ -21,7 +21,8 @@ import {
   writeGitHubOutput,
   appendStepSummary,
   parseCliFlags,
-  resolveDynamicFleetWorkerCount
+  resolveDynamicFleetWorkerCount,
+  parseOptionalWorkspaceId
 } from './lib/fleet-runner.mjs';
 import {
   isCiRedactionEnabled,
@@ -31,7 +32,6 @@ import {
   redactText
 } from './lib/ci-redaction.mjs';
 import {
-  parseOptionalWorkspaceId,
   isFolderMetadataPaused,
   healCreatorCeilings,
   queryActiveCreatorsForDispatch,

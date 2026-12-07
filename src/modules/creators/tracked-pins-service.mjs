@@ -7,6 +7,7 @@
  * - DELETE /api/creators/tracked-pins
  */
 
+import { parseStrictPositiveInt } from '../../lib/validators.mjs';
 import { runInTx } from '../../db/client.mjs';
 import { escapeSqlWildcards } from '../../utils.mjs';
 import { normalizePinterestUsername, toSafePrimitiveString } from '../../domain/normalizers.mjs';
@@ -29,10 +30,7 @@ function parseOptionalNumber(raw, { min = -Infinity, max = Infinity, integer = f
   return Math.min(max, Math.max(min, val));
 }
 
-function parseWorkspaceId(raw) {
-  const n = (typeof raw === 'number' || typeof raw === 'string') ? Number(raw) : NaN;
-  return Number.isInteger(n) && n > 0 ? n : 1;
-}
+const parseWorkspaceId = (raw) => parseStrictPositiveInt(raw) ?? 1;
 
 function normalizeLinkState(raw) {
   const clean = toSafePrimitiveString(raw || 'all').trim().toLowerCase();

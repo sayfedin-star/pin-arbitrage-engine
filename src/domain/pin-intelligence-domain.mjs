@@ -142,6 +142,19 @@ export function normalizeCleanDomain(
   return defaultFallback;
 }
 
+/**
+ * Canonical strict external domain normalizer preset (`strictFqdn: true, excludeInternal: true`).
+ * Rejects Pinterest-internal hosts (`pinterest.*`, `pinimg.*`, `pin.it`), local/reserved TLDs,
+ * and non-FQDN strings while preserving all external domains.
+ */
+export function normalizeExternalDomain(rawInput, options = {}) {
+  return normalizeCleanDomain(rawInput, {
+    strictFqdn: true,
+    excludeInternal: true,
+    ...options
+  });
+}
+
 const IRREGULAR_LEMMAS = new Map([
   ['berries', 'berry'],
   ['cherries', 'cherry'],

@@ -4,7 +4,13 @@
  */
 
 export function getDomainsClientStateMembers() {
-  return `        scopedFolderId: scopedFolderId || '',
+  return `        ...window.PAE.createStudioBaseMethods({
+          defaultColorFallback: '#64748b',
+          syncDarkModeProp: true,
+          decodeMethodNames: ['decodeHtmlEntities'],
+          onToggleSidebar() { this._refreshIcons(); }
+        }),
+        scopedFolderId: scopedFolderId || '',
         activeFolderId: scopedFolderId || '',
         activeFolder: null,
         crossoverData: null,
@@ -136,18 +142,6 @@ export function getDomainsClientStateMembers() {
         _loadDomainsAbortController: null,
         _loadReqSeq: 0,
 
-        _refreshIcons() {
-          if (typeof this.$nextTick === 'function') {
-            this.$nextTick(() => {
-              if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.refreshIcons === 'function') {
-                window.PAE.refreshIcons();
-              } else if (typeof window !== 'undefined' && window.lucide && typeof window.lucide.createIcons === 'function') {
-                window.lucide.createIcons();
-              }
-            });
-          }
-        },
-
         init() {
           const safeDecodeDomain = (raw) => {
             try { return decodeURIComponent(raw); } catch (_) { return String(raw || ''); }
@@ -230,98 +224,6 @@ export function getDomainsClientStateMembers() {
           }
         },
 
-        toggleSidebar() {
-          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.toggleSidebar === 'function') {
-            this.isSidebarCollapsed = window.PAE.toggleSidebar();
-          } else {
-            this.isSidebarCollapsed = !this.isSidebarCollapsed;
-            try {
-              if (typeof localStorage !== 'undefined') {
-                localStorage.setItem('pae_sidebar_collapsed', this.isSidebarCollapsed ? 'true' : 'false');
-              }
-            } catch (_) {}
-          }
-          this._refreshIcons();
-        },
-
-        toggleTheme() {
-          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.toggleTheme === 'function') {
-            const nextDark = window.PAE.toggleTheme();
-            this.darkMode = nextDark;
-            this.isDark = nextDark;
-            return;
-          }
-          this.darkMode = !this.darkMode;
-          this.isDark = this.darkMode;
-          try {
-            if (typeof document !== 'undefined' && document.documentElement) {
-              document.documentElement.classList.toggle('dark', this.darkMode);
-            }
-            if (typeof localStorage !== 'undefined') {
-              const mode = this.darkMode ? 'dark' : 'light';
-              localStorage.setItem('pa_theme', mode);
-            }
-          } catch (_) {}
-        },
-
-        showToast(message, type = 'info') {
-          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.toast === 'function') {
-            window.PAE.toast(message, type);
-          }
-        },
-
-        decodeHtmlEntities(raw) {
-          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.decodeHtmlEntities === 'function') {
-            return window.PAE.decodeHtmlEntities(raw);
-          }
-          return String(raw == null ? '' : raw);
-        },
-
-        safeColor(color, fallback = '#64748b') {
-          if (typeof window !== 'undefined' && window.PAEFormatters && typeof window.PAEFormatters.safeColor === 'function') {
-            return window.PAEFormatters.safeColor(color, fallback);
-          }
-          const rawFb = typeof fallback === 'string' ? fallback.trim() : '';
-          const fb = /^#[0-9a-fA-F]{6}$/.test(rawFb) ? rawFb : '#64748b';
-          if (!color || typeof color !== 'string') return fb;
-          const s = color.trim();
-          if (/^#[0-9a-fA-F]{6}$/.test(s)) return s;
-          if (/^#[0-9a-fA-F]{3}$/.test(s)) {
-            return '#' + s[1] + s[1] + s[2] + s[2] + s[3] + s[3];
-          }
-          return fb;
-        },
-
-        safeUrl(url) {
-          if (typeof window !== 'undefined' && window.PAEFormatters && typeof window.PAEFormatters.safeUrl === 'function') {
-            return window.PAEFormatters.safeUrl(url);
-          }
-          if (!url) return '#';
-          const s = String(url).replace(/[\\u0000-\\u001F\\u007F]/g, '').trim();
-          if (/^https?:\\/\\//i.test(s) || (s.startsWith('/') && !s.startsWith('//') && !s.startsWith('/\\\\'))) return s;
-          return '#';
-        },
-
-        safeImg(url) {
-          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.safeImageUrl === 'function') {
-            return window.PAE.safeImageUrl(url);
-          }
-          const safe = this.safeUrl(url);
-          return /^https?:[/][/]/i.test(safe) ? safe : '';
-        },
-
-        sanitizeCsvCell(val) {
-          if (typeof window !== 'undefined' && window.PAEFormatters && typeof window.PAEFormatters.sanitizeCsvCell === 'function') {
-            return window.PAEFormatters.sanitizeCsvCell(val);
-          }
-          let str = String(val == null ? '' : val);
-          const code = str.charCodeAt(0);
-          if (code === 61 || code === 43 || code === 45 || code === 64 || code === 9 || code === 10 || code === 13) {
-            str = "'" + str;
-          }
-          return '"' + str.replace(/"/g, '""') + '"';
-        },
-
         formatNumber(num) {
           if (typeof window !== 'undefined' && window.PAEFormatters && typeof window.PAEFormatters.formatNumber === 'function') {
             return window.PAEFormatters.formatNumber(num);
@@ -370,12 +272,7 @@ export function getDomainsClientStateMembers() {
         },
 
         formatSignedDelta(val) {
-          if (val === null || val === undefined || (typeof val === 'string' && val.trim() === '')) return '—';
-          const n = Number(val);
-          if (!Number.isFinite(n)) return '—';
-          const absRounded = Math.round(Math.abs(n));
-          if (absRounded === 0) return '0';
-          return (n > 0 ? '+' : '-') + this.formatNumber(absRounded);
+          return window.PAE.formatSignedDelta(val);
         },
 
         formatAgeDays(days) {

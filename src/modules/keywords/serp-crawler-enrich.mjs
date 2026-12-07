@@ -5,6 +5,7 @@
  * and top-10/breakout `fetchPinHybrid` deep DNA enrichment (`< 500 LOC`).
  */
 
+import { parseStrictFiniteNumber as toFiniteNumOrNull } from '../../lib/validators.mjs';
 import {
   fetchPinsBatchFromPidgets,
   extractCanonicalNumericPinId,
@@ -17,15 +18,6 @@ import { sanitizeVisualAnnotations } from '../../domain/pin-intelligence.mjs';
 import { extractPinTitle } from './analytics.mjs';
 import { isCommercialOrAdPin } from './ad-filter.mjs';
 import { enrichSerpPinsDeepDna } from './serp-crawler-deep-dna.mjs';
-
-const toFiniteNumOrNull = (v) => {
-  if (typeof v === 'number') return Number.isFinite(v) ? v : null;
-  if (typeof v === 'string' && v.trim() !== '') {
-    const n = Number(v);
-    return Number.isFinite(n) ? n : null;
-  }
-  return null;
-};
 
 function classifyAspectRatio(origW, origH) {
   if (!(origW > 0 && origH > 0)) return { aspectRatio: '2:3', aspectRatioTier: '2:3 Standard' };

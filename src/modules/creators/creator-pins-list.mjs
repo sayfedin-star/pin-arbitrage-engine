@@ -13,7 +13,9 @@ import { sanitizeHttpUrl, sanitizeDestinationUrl, sanitizeWireAnnotations } from
 import { workspaceHasFullSweepCreatorSql } from '../workspaces/ownership-sql.mjs';
 import { workspaceOwnsVisiblePinSql } from '../workspaces/pin-admission-sql.mjs';
 import { deriveBrandPreviewAlias } from './creator-detail-service.mjs';
+import { buildCreatorFolderScopeFilterSql } from './creator-detail-helpers.mjs';
 import { fetchCreatorPinsFacetsAndTotals } from './creator-pins-totals.mjs';
+import { resolveCreatorPrimaryDomain } from './creator-top-url-pins.mjs';
 
 function sanitizeExternalPinUrl(raw) {
   if (!raw) return '';
@@ -140,32 +142,12 @@ export async function listCompetitorAccountPins(sql, competitorIdOrUsername, opt
 
   if (!primaryDomain) {
     try {
-      const [domRow] = await sql`
-        WITH direct_pins AS (
-          SELECT DISTINCT ON (pin_id) pin_id, clean_domain, save_count
-          FROM (
-            SELECT cbp.pin_id, ump.clean_domain, ump.save_count, 0 AS src_priority
-            FROM competitor_board_pins cbp
-            JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
-            WHERE ${effectiveFullSweep} = TRUE AND cbp.competitor_id = ${numericId} AND ump.pin_id ~ '^[0-9]{10,30}$'
-            UNION ALL
-            SELECT ump.pin_id, ump.clean_domain, ump.save_count, 1 AS src_priority
-            FROM universal_master_pins ump
-            WHERE ${normCreatorUser} <> '' AND ump.pin_id ~ '^[0-9]{10,30}$'
-              AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ${normCreatorUser}
-              AND ${visiblePinFilterSql}
-          ) dp_raw
-          ORDER BY pin_id, src_priority ASC
-        )
-        SELECT COALESCE(clean_domain, '') AS clean_dom
-        FROM direct_pins
-        WHERE COALESCE(clean_domain, '') <> ''
-          AND NOT (LOWER(BTRIM(clean_domain)) ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
-        GROUP BY clean_dom
-        ORDER BY COUNT(*) DESC, SUM(COALESCE(save_count, 0)) DESC
-        LIMIT 1;
-      `;
-      if (domRow?.clean_dom) primaryDomain = domRow.clean_dom;
+      const { primaryDomain: inferredDomain } = await resolveCreatorPrimaryDomain(sql, numericId, {
+        workspaceId: wid,
+        hasFullSweep: effectiveFullSweep,
+        preloadedProfile: { username: cleanUsername || '', website_url: '' }
+      });
+      if (inferredDomain) primaryDomain = inferredDomain;
     } catch (_) {}
   }
 
@@ -196,22 +178,9 @@ export async function listCompetitorAccountPins(sql, competitorIdOrUsername, opt
     : (scope === 'all' ? 'all' : 'official');
   const restrictToPrimaryDomain = activeScope === 'domain_only' && Boolean(primaryDomain);
   const brandPreviewAlias = deriveBrandPreviewAlias(primaryDomain);
-  const folderScopeFilterSql = safeFolderId !== null
-    ? sql`
-        AND (
-          EXISTS (SELECT 1 FROM folder_competitor_items fci_f WHERE fci_f.folder_id = ${safeFolderId} AND fci_f.workspace_id = ${wid} AND fci_f.competitor_id = ${numericId})
-          OR EXISTS (SELECT 1 FROM campaign_tracked_pins ctp_f WHERE ctp_f.workspace_id = ${wid} AND ctp_f.folder_id = ${safeFolderId} AND ctp_f.pin_id = e.pin_id AND ctp_f.is_active = TRUE)
-          OR EXISTS (
-            SELECT 1 FROM keyword_serp_positions ksp_f
-            JOIN keyword_folder_items kfi_f ON kfi_f.keyword_id = ksp_f.keyword_id AND kfi_f.workspace_id = ${wid}
-            WHERE ksp_f.workspace_id = ${wid} AND kfi_f.folder_id = ${safeFolderId} AND ksp_f.pin_id = e.pin_id
-              AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip_f WHERE kip_f.workspace_id = ${wid} AND kip_f.keyword_id = ksp_f.keyword_id AND kip_f.pin_id = ksp_f.pin_id)
-          )
-          OR EXISTS (SELECT 1 FROM workspace_newborn_pins wnp_f WHERE wnp_f.workspace_id = ${wid} AND wnp_f.folder_id = ${safeFolderId} AND wnp_f.pin_id = e.pin_id)
-          OR EXISTS (SELECT 1 FROM workspace_creator_tracked_pins wctp_f WHERE wctp_f.workspace_id = ${wid} AND wctp_f.source_folder_id = ${safeFolderId} AND wctp_f.pin_id = e.pin_id AND wctp_f.is_active = TRUE)
-        )
-      `
-    : sql``;
+  const folderScopeFilterSql = buildCreatorFolderScopeFilterSql(sql, {
+    folderId: safeFolderId, wid, numericId, pinIdExpr: 'e.pin_id', clause: 'AND', includeCreatorTracked: true
+  });
 
   const rowsPromise = sql`
     WITH direct_pins AS MATERIALIZED (

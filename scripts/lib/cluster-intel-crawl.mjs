@@ -5,6 +5,7 @@
  * and canonical `keyword_expansions` (`source_type = 'pin_graph_capsule'`) persistence.
  */
 
+import { parseStrictPositiveInt as parsePositiveWorkspaceId } from '../../src/lib/validators.mjs';
 import { jsonbParam } from '../../src/db/client.mjs';
 import {
   sleep,
@@ -31,11 +32,6 @@ import {
   pruneClusterArbitrageMetrics
 } from './cluster-intel-campaign.mjs';
 import { redactFolder } from './ci-redaction.mjs';
-
-function parsePositiveWorkspaceId(value) {
-  const n = Number(value);
-  return Number.isSafeInteger(n) && n > 0 ? n : null;
-}
 
 async function persistPinGraphCapsulesToExpansions(sql, sqlWithRetry, { seed, pinId, seedWorkspaceId, capsules }) {
   if (!Array.isArray(capsules) || capsules.length === 0) return 0;

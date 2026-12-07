@@ -5,6 +5,7 @@
  * Re-exported by `src/routes/newborn-helpers.mjs`.
  */
 
+import { createHttpError } from '../http/security-and-response.mjs';
 import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.mjs';
 import { toSafePrimitiveString } from '../domain/normalizers.mjs';
 
@@ -15,20 +16,13 @@ const FOLDER_KEYS = ['folder_id', 'folderId'];
 const hasOwn = (obj, k) => Boolean(obj && typeof obj === 'object' && Object.prototype.hasOwnProperty.call(obj, k));
 const isPlainObject = (obj) => Boolean(obj && typeof obj === 'object' && !Array.isArray(obj));
 
-function makeStatusError(status, code, message) {
-  const err = new Error(message);
-  err.status = status;
-  err.code = code;
-  return err;
-}
-
 export function hasNonEmptyIdParam(raw) {
   return raw !== undefined && raw !== null && (typeof raw !== 'string' || raw.trim() !== '');
 }
 
 export function assertOptionalSettingsPlainObject(body) {
   if (isPlainObject(body) && hasOwn(body, 'settings') && body.settings !== undefined && !isPlainObject(body.settings)) {
-    throw makeStatusError(400, 'BAD_REQUEST', '"settings" must be a JSON object.');
+    throw createHttpError(400, '"settings" must be a JSON object.', { code: 'BAD_REQUEST' });
   }
 }
 
@@ -48,14 +42,14 @@ export function extractStrictNewbornAliasId(body, searchParams, keys, label, { r
     }
   }
   if (rawValues.length === 0) {
-    if (required) throw makeStatusError(400, 'BAD_REQUEST', `Valid positive integer ${label} is required.`);
+    if (required) throw createHttpError(400, `Valid positive integer ${label} is required.`, { code: 'BAD_REQUEST' });
     return null;
   }
   let resolvedId = null;
   for (const raw of rawValues) {
     const pid = parseStrictPositiveInt(raw);
-    if (pid === null) throw makeStatusError(400, 'BAD_REQUEST', `Valid positive integer ${label} is required.`);
-    if (resolvedId !== null && resolvedId !== pid) throw makeStatusError(400, 'BAD_REQUEST', `Conflicting ${label} values supplied.`);
+    if (pid === null) throw createHttpError(400, `Valid positive integer ${label} is required.`, { code: 'BAD_REQUEST' });
+    if (resolvedId !== null && resolvedId !== pid) throw createHttpError(400, `Conflicting ${label} values supplied.`, { code: 'BAD_REQUEST' });
     resolvedId = pid;
   }
   return resolvedId;

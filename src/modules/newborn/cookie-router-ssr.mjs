@@ -6,12 +6,17 @@
  * Re-exported cleanly from `src/modules/newborn/cookie-router.mjs`.
  */
 
+import { parseStrictPositiveInt } from '../../lib/validators.mjs';
 import {
   CANONICAL_FINGERPRINT,
   CircuitBreakerOpenError,
   globalPinterestCircuitBreaker,
   resolveDispatcherAndFetch
 } from '../../core/pinterest/client.mjs';
+import {
+  normalizeHeadersToPlainObject as canonicalNormalizeHeadersToPlainObject,
+  isTimeoutError
+} from '../../core/pinterest/client-transport.mjs';
 import { globalPinterestAimdController } from '../../core/pinterest/aimd-controller.mjs';
 import { extractRelayCompletedPayloads } from '../../core/pinterest/pin-html-extractor.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
@@ -22,33 +27,8 @@ export function formatAuthSessionCookie(rawCookie) {
   return normalizePinterestCookie(rawCookie, { authFlag: 1 });
 }
 
-const isForbiddenHeaderKey = (k) => k === '__proto__' || k === 'constructor' || k === 'prototype';
-
-export function normalizeHeadersToPlainObject(headers) {
-  const out = {};
-  if (!headers) return out;
-  const setSafe = (k, v) => {
-    if (k === undefined || k === null || v === undefined || v === null) return;
-    const sk = String(k);
-    if (!isForbiddenHeaderKey(sk)) out[sk] = String(v);
-  };
-  if (!Array.isArray(headers) && typeof headers.entries === 'function') {
-    for (const [k, v] of headers.entries()) setSafe(k, v);
-    return out;
-  }
-  if (typeof headers.forEach === 'function' && !Array.isArray(headers)) {
-    headers.forEach((v, k) => setSafe(k, v));
-    return out;
-  }
-  if (Array.isArray(headers)) {
-    for (const entry of headers) { if (Array.isArray(entry) && entry.length >= 2) setSafe(entry[0], entry[1]); }
-    return out;
-  }
-  if (typeof headers === 'object') {
-    for (const [k, v] of Object.entries(headers)) setSafe(k, v);
-  }
-  return out;
-}
+export const normalizeHeadersToPlainObject = (headers) =>
+  canonicalNormalizeHeadersToPlainObject(headers, { skipNullValues: true, stringifyPlainValues: true });
 
 /**
  * Deletes every `cookie` and `x-csrftoken` header key (case-insensitive)
@@ -89,50 +69,29 @@ export function buildBaseXhrHeaders({ sourceUrl = '/', handler = 'www/index.js',
   };
 }
 
-export function buildTimeoutSignal(timeoutMs = 8000, externalSignal = null) {
-  let fallbackTimer = null;
-  let abortListener = null;
-  let signal = externalSignal;
-
+function buildTimeoutSignal(timeoutMs = 8000, externalSignal = null) {
   if (typeof AbortSignal?.timeout === 'function') {
     const timeoutSignal = AbortSignal.timeout(timeoutMs);
-    if (externalSignal && typeof AbortSignal?.any === 'function') {
-      signal = AbortSignal.any([externalSignal, timeoutSignal]);
-    } else if (!externalSignal) {
-      signal = timeoutSignal;
-    } else {
-      const controller = new AbortController();
-      fallbackTimer = setTimeout(() => controller.abort(new DOMException('The operation timed out.', 'TimeoutError')), timeoutMs);
-      if (typeof fallbackTimer.unref === 'function') fallbackTimer.unref();
-      abortListener = () => controller.abort(externalSignal.reason);
-      externalSignal.addEventListener('abort', abortListener, { once: true });
-      signal = controller.signal;
+    if (!externalSignal) return { signal: timeoutSignal, cleanup() {} };
+    if (typeof AbortSignal?.any === 'function') {
+      return { signal: AbortSignal.any([externalSignal, timeoutSignal]), cleanup() {} };
     }
-  } else {
-    const controller = new AbortController();
-    fallbackTimer = setTimeout(() => controller.abort(new DOMException('The operation timed out.', 'TimeoutError')), timeoutMs);
-    if (typeof fallbackTimer.unref === 'function') fallbackTimer.unref();
-    if (externalSignal) {
-      abortListener = () => controller.abort(externalSignal.reason);
-      externalSignal.addEventListener('abort', abortListener, { once: true });
-    }
-    signal = controller.signal;
   }
-
+  const controller = new AbortController();
+  const fallbackTimer = setTimeout(() => controller.abort(new DOMException('The operation timed out.', 'TimeoutError')), timeoutMs);
+  if (typeof fallbackTimer.unref === 'function') fallbackTimer.unref();
+  let abortListener = null;
+  if (externalSignal) {
+    abortListener = () => controller.abort(externalSignal.reason);
+    externalSignal.addEventListener('abort', abortListener, { once: true });
+  }
   return {
-    signal,
+    signal: controller.signal,
     cleanup() {
-      if (fallbackTimer !== null) clearTimeout(fallbackTimer);
-      if (externalSignal && abortListener) {
-        externalSignal.removeEventListener('abort', abortListener);
-      }
+      clearTimeout(fallbackTimer);
+      if (externalSignal && abortListener) externalSignal.removeEventListener('abort', abortListener);
     }
   };
-}
-
-export function parseValidWorkspaceId(workspaceId) {
-  const n = Number(workspaceId);
-  return (Number.isInteger(n) && n > 0) ? n : null;
 }
 
 function isVaultCookieSource(cookieSource = '') {
@@ -141,7 +100,7 @@ function isVaultCookieSource(cookieSource = '') {
 }
 
 export async function persistVaultCookieExpired(sql, workspaceId, cookieSource, errMsg) {
-  const wid = parseValidWorkspaceId(workspaceId);
+  const wid = parseStrictPositiveInt(workspaceId);
   if (typeof sql !== 'function' || !wid || !isVaultCookieSource(cookieSource)) return;
   const safeErr = redactSecrets(String(errMsg || 'Session cookie expired')).slice(0, 128);
   try {
@@ -159,7 +118,7 @@ export async function persistVaultCookieExpired(sql, workspaceId, cookieSource, 
 }
 
 export async function persistVaultCookieValid(sql, workspaceId, cookieSource) {
-  const wid = parseValidWorkspaceId(workspaceId);
+  const wid = parseStrictPositiveInt(workspaceId);
   if (typeof sql !== 'function' || !wid || !isVaultCookieSource(cookieSource)) return;
   try {
     await sql`
@@ -180,14 +139,84 @@ export function extractRetryAfterHeader(res) {
   return res?.headers?.get?.('retry-after') ?? null;
 }
 
-export function isRouterTimeoutError(err) {
-  return Boolean(
-    err?.name === 'TimeoutError' ||
-    err?.name === 'AbortError' ||
-    err?.code === 'ETIMEDOUT' ||
-    err?.code === 'UND_ERR_CONNECT_TIMEOUT' ||
-    String(err?.message || '').toLowerCase().includes('timeout')
-  );
+/**
+ * Shared Two-Zone Cookie Router network fetch executor with non-mutating `isOpen()` pre-check,
+ * AIMD concurrency gating, RAII `HALF_OPEN` probe settlement, and timeout classification.
+ */
+export async function executeRouterNetworkFetch({
+  url, headers, method = 'GET', body = undefined, timeoutMs = 8000, externalSignal = null,
+  activeBreaker = null, skipCircuitBreaker = false, aimdController = null,
+  dispatcher = undefined, fetchImpl = undefined
+}) {
+  if (externalSignal?.aborted) {
+    throw externalSignal.reason || new DOMException('The operation was aborted.', 'AbortError');
+  }
+  if (!skipCircuitBreaker && activeBreaker && typeof activeBreaker.isOpen === 'function' && activeBreaker.isOpen()) {
+    throw new CircuitBreakerOpenError(undefined, { host: activeBreaker.host });
+  }
+
+  const execNetwork = async () => {
+    if (externalSignal?.aborted) {
+      throw externalSignal.reason || new DOMException('The operation was aborted.', 'AbortError');
+    }
+    if (!skipCircuitBreaker && activeBreaker && typeof activeBreaker.canExecute === 'function' && !activeBreaker.canExecute()) {
+      throw new CircuitBreakerOpenError(undefined, { host: activeBreaker.host });
+    }
+
+    let probeSettled = false;
+    const { signal, cleanup } = buildTimeoutSignal(timeoutMs, externalSignal);
+    const { fetchFn, effectiveDispatcher } = resolveDispatcherAndFetch(url, { dispatcher, fetchImpl });
+    const startedAt = Date.now();
+
+    try {
+      const res = await fetchFn(url, {
+        method,
+        headers,
+        ...(body !== undefined ? { body } : {}),
+        signal,
+        ...(effectiveDispatcher ? { dispatcher: effectiveDispatcher } : {})
+      });
+      const elapsedMs = Math.max(0, Date.now() - startedAt);
+      const retryAfter = extractRetryAfterHeader(res);
+      probeSettled = true;
+      if (res.status === 412 || res.status === 401) {
+        activeBreaker?.releaseProbe?.();
+      } else if (res.status === 429 || res.status === 403 || res.status >= 500) {
+        activeBreaker?.recordFailure?.(res.status, null, retryAfter);
+        aimdController?.recordFailure?.(url, res.status);
+      } else if (res.status >= 200 && res.status < 300) {
+        activeBreaker?.recordSuccess?.();
+        aimdController?.recordSuccess?.(url, elapsedMs, res.status);
+      } else if (res.status === 404) {
+        activeBreaker?.recordSuccess?.();
+      } else {
+        activeBreaker?.releaseProbe?.();
+      }
+      return res;
+    } catch (err) {
+      probeSettled = true;
+      if (externalSignal?.aborted) {
+        activeBreaker?.releaseProbe?.();
+        throw err;
+      }
+      if (isTimeoutError(err)) {
+        aimdController?.recordFailure?.(url, 'TIMEOUT');
+      }
+      if (err?.name === 'AbortError') {
+        activeBreaker?.releaseProbe?.();
+      } else {
+        activeBreaker?.recordFailure?.(null, err);
+      }
+      throw err;
+    } finally {
+      if (!probeSettled) activeBreaker?.releaseProbe?.();
+      cleanup();
+    }
+  };
+
+  return aimdController
+    ? await aimdController.run(url, execNetwork, externalSignal)
+    : await execNetwork();
 }
 
 export function extractPwsInitialProps(rawHtml) {
@@ -329,78 +358,19 @@ export async function fetchRelatedModulesWithZoneA(url, options = {}) {
     extraHeaders
   });
 
-  const execOnce = async (reqHeaders) => {
-    if (externalSignal?.aborted) {
-      throw externalSignal.reason || new DOMException('The operation was aborted.', 'AbortError');
-    }
-    if (!skipCircuitBreaker && activeBreaker && typeof activeBreaker.isOpen === 'function' && activeBreaker.isOpen()) {
-      throw new CircuitBreakerOpenError(undefined, { host: activeBreaker.host });
-    }
+  const execOnce = (reqHeaders) => executeRouterNetworkFetch({
+    url,
+    headers: reqHeaders,
+    timeoutMs,
+    externalSignal,
+    activeBreaker,
+    skipCircuitBreaker,
+    aimdController,
+    dispatcher,
+    fetchImpl
+  });
 
-    const execNetwork = async () => {
-      if (externalSignal?.aborted) {
-        throw externalSignal.reason || new DOMException('The operation was aborted.', 'AbortError');
-      }
-      if (!skipCircuitBreaker && activeBreaker && typeof activeBreaker.canExecute === 'function' && !activeBreaker.canExecute()) {
-        throw new CircuitBreakerOpenError(undefined, { host: activeBreaker.host });
-      }
-
-      let probeSettled = false;
-      const { signal, cleanup } = buildTimeoutSignal(timeoutMs, externalSignal);
-      const { fetchFn, effectiveDispatcher } = resolveDispatcherAndFetch(url, { dispatcher, fetchImpl });
-      const startedAt = Date.now();
-
-      try {
-        const res = await fetchFn(url, {
-          method: 'GET',
-          headers: reqHeaders,
-          signal,
-          ...(effectiveDispatcher ? { dispatcher: effectiveDispatcher } : {})
-        });
-        const elapsedMs = Math.max(0, Date.now() - startedAt);
-        const retryAfter = extractRetryAfterHeader(res);
-        probeSettled = true;
-        if (res.status === 412 || res.status === 401) {
-          activeBreaker?.releaseProbe?.();
-        } else if (res.status === 429 || res.status === 403 || res.status >= 500) {
-          activeBreaker?.recordFailure?.(res.status, null, retryAfter);
-          aimdController?.recordFailure?.(url, res.status);
-        } else if (res.status >= 200 && res.status < 300) {
-          activeBreaker?.recordSuccess?.();
-          aimdController?.recordSuccess?.(url, elapsedMs, res.status);
-        } else if (res.status === 404) {
-          activeBreaker?.recordSuccess?.();
-        } else {
-          activeBreaker?.releaseProbe?.();
-        }
-        return res;
-      } catch (err) {
-        probeSettled = true;
-        if (externalSignal?.aborted) {
-          activeBreaker?.releaseProbe?.();
-          throw err;
-        }
-        if (isRouterTimeoutError(err)) {
-          aimdController?.recordFailure?.(url, 'TIMEOUT');
-        }
-        if (err?.name === 'AbortError') {
-          activeBreaker?.releaseProbe?.();
-        } else {
-          activeBreaker?.recordFailure?.(null, err);
-        }
-        throw err;
-      } finally {
-        if (!probeSettled) activeBreaker?.releaseProbe?.();
-        cleanup();
-      }
-    };
-
-    return aimdController
-      ? await aimdController.run(url, execNetwork, externalSignal)
-      : await execNetwork();
-  };
-
-  const wid = parseValidWorkspaceId(workspaceId);
+  const wid = parseStrictPositiveInt(workspaceId);
   const firstRes = await execOnce(headers);
   const firstRetryAfter = extractRetryAfterHeader(firstRes);
 

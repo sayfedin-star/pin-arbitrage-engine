@@ -4,15 +4,9 @@
  * Pure validation and payload normalization helpers for `intake-orchestrator.mjs`.
  */
 
-const MAX_INTAKE_KEYWORDS = 50;
+import { createHttpError } from '../../http/security-and-response.mjs';
 
-export function makeBadRequestError(message, code = 'BAD_REQUEST') {
-  const err = new Error(message);
-  err.status = 400;
-  err.statusCode = 400;
-  err.code = code;
-  return err;
-}
+const MAX_INTAKE_KEYWORDS = 50;
 
 export function normalizeIntakeKeywordList(options = {}) {
   const rawList = [];
@@ -25,13 +19,13 @@ export function normalizeIntakeKeywordList(options = {}) {
     if (typeof v === 'object') {
       const inner = v.keyword ?? v.term ?? v.seed_keyword;
       if (inner !== undefined && inner !== null && typeof inner !== 'string' && typeof inner !== 'number') {
-        throw makeBadRequestError('Keyword entries must be strings.');
+        throw createHttpError(400, 'Keyword entries must be strings.', { code: 'BAD_REQUEST' });
       }
       if (inner !== undefined && inner !== null) pushVal(inner);
       return;
     }
     if (typeof v !== 'string' && typeof v !== 'number') {
-      throw makeBadRequestError('Keyword entries must be strings.');
+      throw createHttpError(400, 'Keyword entries must be strings.', { code: 'BAD_REQUEST' });
     }
     const str = String(v).trim();
     if (!str) return;
@@ -44,7 +38,7 @@ export function normalizeIntakeKeywordList(options = {}) {
   for (const scalarKey of ['seed_keyword', 'keyword', 'term', 'query']) {
     const val = options[scalarKey];
     if (val !== undefined && val !== null && typeof val !== 'string' && typeof val !== 'number') {
-      throw makeBadRequestError(`${scalarKey} must be a string.`);
+      throw createHttpError(400, `${scalarKey} must be a string.`, { code: 'BAD_REQUEST' });
     }
   }
   pushVal(options.keywords);

@@ -12,12 +12,7 @@
  * - Settings: /campaigns/:id/settings
  */
 
-const escapeHtml = (str) => String(str ?? '')
-  .replace(/&/g, '&amp;')
-  .replace(/</g, '&lt;')
-  .replace(/>/g, '&gt;')
-  .replace(/"/g, '&quot;')
-  .replace(/'/g, '&#39;');
+import { escapeHtml } from './shared-head.mjs';
 
 const escapeAttrJs = (str) => String(str ?? '')
   .replace(/\\/g, '\\\\')

@@ -7,6 +7,11 @@
 
 export function getNewbornClientStateJs() {
   return `
+        ...window.PAE.createStudioBaseMethods({
+          defaultColorFallback: '#475569',
+          toastMethodName: 'toast',
+          refreshIconsMethodName: 'refreshIcons'
+        }),
         scopedFolderId: scopedFolderId || '',
         activeFolder: null,
         isSidebarCollapsed: false,
@@ -264,45 +269,6 @@ export function getNewbornClientStateJs() {
             this.startPollingRun(this.activeRunId);
           }
           this.refreshIcons();
-        },
-
-        toggleSidebar() {
-          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.toggleSidebar === 'function') {
-            this.isSidebarCollapsed = window.PAE.toggleSidebar();
-            return;
-          }
-          this.isSidebarCollapsed = !this.isSidebarCollapsed;
-        },
-
-        toggleTheme() {
-          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.toggleTheme === 'function') {
-            this.isDark = window.PAE.toggleTheme();
-            return;
-          }
-          this.isDark = !this.isDark;
-        },
-
-        refreshIcons() {
-          if (typeof this.$nextTick === 'function') {
-            this.$nextTick(() => {
-              if (typeof window !== 'undefined' && window.lucide && typeof window.lucide.createIcons === 'function') {
-                window.lucide.createIcons();
-              }
-            });
-          }
-        },
-
-        toast(message, type = 'info') {
-          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.toast === 'function') {
-            window.PAE.toast(String(message || ''), type);
-          }
-        },
-
-        async confirmAction(opts) {
-          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.confirm === 'function') {
-            return await window.PAE.confirm(opts);
-          }
-          return true;
         },
 
         async apiJson(url, options = {}) {

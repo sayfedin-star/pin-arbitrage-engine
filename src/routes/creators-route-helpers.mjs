@@ -4,6 +4,7 @@
  * Shared helpers for `src/routes/creators-*.mjs` route plugins.
  */
 
+import { isCreatorFolderMetadataPaused } from '../lib/sql-guards.mjs';
 import { DEFAULT_WORKSPACE_ID, resolveActivePinterestCookie } from '../modules/workspaces/context.mjs';
 import { normalizeFolderMetadata } from '../modules/keywords/folders-crossover-helpers.mjs';
 import { invalidateFolderCache, invalidateGlobalPulseCache } from '../lib/cache-registry.mjs';
@@ -65,11 +66,7 @@ export async function invalidateCreatorsCache(workspaceId) {
 }
 
 export function isFolderPausedForCreators(meta = {}) {
-  return Boolean(
-    meta.pause_competitors || meta.pause_crawlers || meta.is_crawler_paused ||
-    meta.crawler_paused || meta.block_fleet || meta.block_gha_fleet ||
-    ['paused', 'archived'].includes(String(meta.status || '').toLowerCase())
-  );
+  return isCreatorFolderMetadataPaused(meta, { includeCampaignPauseFlags: true });
 }
 
 export function parseCreatorAllPinsQueryParams(searchParams, { workspaceId, idOrUser, username, folderId = null }) {

@@ -11,12 +11,12 @@
  * - Excludes ONLY Pinterest internal hosts (`pinterest.*`, `pinimg.*`, `pin.it`)
  */
 
+import { parseStrictPositiveInt as parseOptionalWorkspaceId } from '../../lib/validators.mjs';
 import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from './domain-constants.mjs';
 import {
   sqlFrag,
   execComposedSql,
   normalizeDomainType,
-  parseOptionalWorkspaceId,
   buildWorkspaceScopedRawOccurrencesSql
 } from './rollup-workspace-scope.mjs';
 

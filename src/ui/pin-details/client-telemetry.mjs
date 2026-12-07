@@ -57,56 +57,8 @@ export function getPinDetailsClientTelemetryMembers() {
           return d.toISOString().slice(0, 10);
         },
 
-        resolveHdImageUrl(url) {
-          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.resolveHdImageUrl === 'function') {
-            return window.PAE.resolveHdImageUrl(url);
-          }
-          if (!url || typeof url !== 'string') return '';
-          return url.replace(/[/](236x|474x|564x|736x)[/]/, '/1200x/');
-        },
-
-        resolveLosslessImageUrl(url) {
-          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.resolveLosslessImageUrl === 'function') {
-            return window.PAE.resolveLosslessImageUrl(url);
-          }
-          if (!url || typeof url !== 'string') return '';
-          return url.replace(/[/](236x|474x|564x|736x|1200x)[/]/, '/originals/');
-        },
-
         async downloadHdAsset(url, pinId) {
-          if (!url) {
-            this.showToast('No image asset URL available for this pin.', 'error');
-            return;
-          }
-          const originalUrl = this.safeUrl(this.resolveLosslessImageUrl(url));
-          const hdUrl = this.safeUrl(this.resolveHdImageUrl(url));
-          const targetUrl = (originalUrl && originalUrl !== '#') ? originalUrl : hdUrl;
-          if (!targetUrl || targetUrl === '#') {
-            this.showToast('Asset URL is invalid or unsafe to download.', 'error');
-            return;
-          }
-          try {
-            const a = document.createElement('a');
-            a.href = targetUrl;
-            a.download = 'pin_' + (pinId || 'hd') + '_asset.jpg';
-            a.target = '_blank';
-            a.rel = 'noopener noreferrer';
-            document.body.appendChild(a);
-            a.click();
-            document.body.removeChild(a);
-          } catch (_) {
-            if (hdUrl && hdUrl !== '#') {
-              const fallbackLink = document.createElement('a');
-              fallbackLink.href = hdUrl;
-              fallbackLink.target = '_blank';
-              fallbackLink.rel = 'noopener noreferrer';
-              document.body.appendChild(fallbackLink);
-              fallbackLink.click();
-              document.body.removeChild(fallbackLink);
-            } else {
-              this.showToast('Could not trigger HD asset download.', 'error');
-            }
-          }
+          return window.PAE.downloadHdAsset(url, { pinId, notifyOnError: true });
         },
 
         computeViralityRatio() {
@@ -153,20 +105,11 @@ export function getPinDetailsClientTelemetryMembers() {
         },
 
         formatCreatorMetric(val) {
-          if (val === null || val === undefined || val === '') return '—';
-          const n = Number(val);
-          if (!Number.isFinite(n)) return '—';
-          if (n >= 10000001) return '10M+';
-          return this.formatNumber(n);
+          return window.PAE.formatCeilingMetric(val);
         },
 
         formatSignedDelta(val, suffix = '') {
-          if (val === null || val === undefined || val === '') return '—';
-          const n = Number(val);
-          if (!Number.isFinite(n)) return '—';
-          if (n > 0) return '+' + this.formatNumber(n) + suffix;
-          if (n < 0) return this.formatNumber(n) + suffix;
-          return '0' + suffix;
+          return window.PAE.formatSignedDelta(val, { suffix, round: false });
         },
 
         formatDomainAge(facts) {

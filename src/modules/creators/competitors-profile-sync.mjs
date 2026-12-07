@@ -17,20 +17,16 @@ import {
   normalizePinterestUsername,
   isDeadZeroOrOneCreator
 } from '../../domain/normalizers.mjs';
-import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
+import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { DEFAULT_WORKSPACE_ID, resolveActivePinterestCookie } from '../workspaces/context.mjs';
 import { jsonbParam } from '../../db/client.mjs';
+import { decodeOptionalUrl } from './creator-detail-helpers.mjs';
 import {
   enrollCreatorWorkspaceLink,
   pruneDeadZeroOneCreators,
   sanitizeCreatorProfileWire
 } from './competitors-seeds-and-admin.mjs';
 import { persistCompetitorSyncArtifacts } from './competitors-sync-persist.mjs';
-
-function decodeOptionalUrl(raw) {
-  if (!raw || typeof raw !== 'string') return null;
-  return sanitizeDestinationUrl(raw) || null;
-}
 
 function sanitizeOptionalImageUrl(raw) {
   if (!raw || typeof raw !== 'string') return null;

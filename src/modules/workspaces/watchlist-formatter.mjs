@@ -10,6 +10,7 @@
  * - Keeps creator-only and pin-only fields cleanly segregated per `entity_type`
  */
 
+import { toNullableNumber as parseOptionalNum } from '../../lib/validators.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { sanitizeHttpUrl, sanitizeWireMetadata } from '../../domain/wire-sanitizer.mjs';
 import { normalizeWatchlistSweepMode } from './context.mjs';
@@ -193,12 +194,6 @@ export async function queryWatchlistCampaignMaps(sql, wid, rawRows = []) {
   }
 
   return { campaignsByPin, campaignsByCreator, campaignsByDomain };
-}
-
-function parseOptionalNum(val) {
-  if (val === null || val === undefined || val === '') return null;
-  const n = Number(val);
-  return Number.isFinite(n) ? n : null;
 }
 
 export function formatWatchlistMutationRow(item, wid, fallbackMode = 'metrics_only') {

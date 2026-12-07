@@ -18,6 +18,7 @@ import {
 } from '../../src/core/pinterest/client.mjs';
 import {
   normalizeCleanDomain,
+  normalizeExternalDomain,
   normalizeWordLemma,
   sanitizeVisualAnnotations,
   buildRichPinMetadataPayload,
@@ -25,8 +26,7 @@ import {
 } from '../../src/domain/pin-intelligence.mjs';
 import {
   PINTEREST_INTERNAL_DOMAIN_SQL_REGEX,
-  isPinterestInternalDomain,
-  normalizeCleanDomain as normalizeStudioDomain
+  isPinterestInternalDomain
 } from '../../src/modules/domains/domain-constants.mjs';
 import {
   COOKIE_ZONES,
@@ -35,7 +35,6 @@ import {
   formatAuthSessionCookie,
   NewbornCookieRouter
 } from '../../src/modules/newborn/cookie-router.mjs';
-import { normalizeCleanDomain as utilsNormalizeCleanDomain } from '../../src/utils.mjs';
 import { loadFixtureText, createMockFetchRouter, withMockedGlobalFetch } from './mock-harness.mjs';
 
 export async function runFetchPinHybridPrimaryTests() {
@@ -206,16 +205,14 @@ export function runDomainVisibilityPolicyTests() {
   for (const host of allowedExternal) {
     assert.equal(isPinterestInternalDomain(host), false, `External host ${host} must NOT be marked Pinterest-internal`);
     assert.equal(sqlRe.test(host), false, `SQL regex must NOT match external host ${host}`);
-    assert.equal(normalizeStudioDomain(`https://www.${host}/item`), host);
-    assert.equal(utilsNormalizeCleanDomain(`https://www.${host}/item`), host);
+    assert.equal(normalizeExternalDomain(`https://www.${host}/item`), host);
     assert.equal(normalizeCleanDomain(`https://www.${host}/item`, { strictFqdn: true, excludeInternal: true }), host);
   }
 
   for (const host of blockedPinterestInternal) {
     assert.equal(isPinterestInternalDomain(host), true, `Pinterest internal host ${host} MUST be excluded`);
     assert.equal(sqlRe.test(host.replace(/^www\./, '')), true, `SQL regex MUST match ${host}`);
-    assert.equal(normalizeStudioDomain(`https://${host}/pin/123`), '');
-    assert.equal(utilsNormalizeCleanDomain(`https://${host}/pin/123`), '');
+    assert.equal(normalizeExternalDomain(`https://${host}/pin/123`), '');
   }
 
   const cleanAnns = sanitizeVisualAnnotations(['  Boho Bedroom ', 'boho bedroom', 'Cozy Rug'], { maxItems: 5 });

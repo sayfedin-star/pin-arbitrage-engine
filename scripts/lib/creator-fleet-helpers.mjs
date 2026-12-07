@@ -6,31 +6,11 @@
  */
 
 import { PINTEREST_CEILING_VALUE } from '../../src/core/pinterest/index.mjs';
-import { normalizeFolderMetadata } from '../../src/modules/keywords/folders-crossover-helpers.mjs';
-import { activeCreatorFolderFilterSql } from '../../src/lib/sql-guards.mjs';
+import { activeCreatorFolderFilterSql, isCreatorFolderMetadataPaused } from '../../src/lib/sql-guards.mjs';
 import { redactCreator } from './ci-redaction.mjs';
 
-export function parseOptionalWorkspaceId(rawVal) {
-  const clean = String(rawVal || '').trim();
-  if (!clean || clean.toLowerCase() === 'all') return null;
-  if (!/^\d+$/.test(clean)) {
-    throw new RangeError(`Invalid WORKSPACE_ID "${rawVal}": must be a positive integer or "all".`);
-  }
-  const parsed = Number(clean);
-  if (!Number.isSafeInteger(parsed) || parsed <= 0) {
-    throw new RangeError(`Invalid WORKSPACE_ID "${rawVal}": must be a positive integer or "all".`);
-  }
-  return parsed;
-}
-
 export function isFolderMetadataPaused(metadata) {
-  const folderMeta = normalizeFolderMetadata(metadata);
-  return Boolean(
-    folderMeta.pause_competitors ||
-    folderMeta.block_fleet ||
-    folderMeta.block_gha_fleet ||
-    ['paused', 'archived'].includes(String(folderMeta.status || '').toLowerCase())
-  );
+  return isCreatorFolderMetadataPaused(metadata);
 }
 
 export async function healCreatorCeilings(sql, { includeSnapshots = false } = {}) {

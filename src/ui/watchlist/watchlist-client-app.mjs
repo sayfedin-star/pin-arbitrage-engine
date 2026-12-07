@@ -21,6 +21,12 @@ window.watchlistApp = function watchlistApp() {
   const initTab = tabMap[rawTab] || 'creator';
 
   return {
+    ...window.PAE.createStudioBaseMethods({
+      defaultColorFallback: '#64748b',
+      decodeMethodNames: ['decodeTitle'],
+      refreshIconsMethodName: 'refreshIcons',
+      onToggleTheme() { this.refreshIcons(); }
+    }),
     isDark: false,
     isSidebarCollapsed: false,
     isMobileMenuOpen: false,
@@ -68,20 +74,12 @@ window.watchlistApp = function watchlistApp() {
       } catch (_) {}
 
       await this.loadWatchlist();
-      const refreshIcons = () => {
-        if (typeof this.$nextTick === 'function') {
-          this.$nextTick(() => {
-            if (typeof window !== 'undefined' && window.lucide && typeof window.lucide.createIcons === 'function') {
-              window.lucide.createIcons();
-            }
-          });
-        }
-      };
-      refreshIcons();
+      this.refreshIcons();
       if (typeof this.$watch === 'function') {
-        this.$watch('activeTab', refreshIcons);
-        this.$watch('showAddCreatorModal', refreshIcons);
-        this.$watch('showAddDomainModal', refreshIcons);
+        const refresh = () => this.refreshIcons();
+        this.$watch('activeTab', refresh);
+        this.$watch('showAddCreatorModal', refresh);
+        this.$watch('showAddDomainModal', refresh);
       }
     },
 
@@ -91,54 +89,6 @@ window.watchlistApp = function watchlistApp() {
         : fetch(url, opts);
     },
 
-    toggleTheme() {
-      if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.toggleTheme === 'function') {
-        this.isDark = window.PAE.toggleTheme();
-      } else {
-        this.isDark = !this.isDark;
-        if (typeof document !== 'undefined' && document.documentElement) {
-          document.documentElement.classList.toggle('dark', this.isDark);
-        }
-        try { localStorage.setItem('pa_theme', this.isDark ? 'dark' : 'light'); } catch (_) {}
-      }
-      if (typeof this.$nextTick === 'function') {
-        this.$nextTick(() => {
-          if (typeof window !== 'undefined' && window.lucide && typeof window.lucide.createIcons === 'function') {
-            window.lucide.createIcons();
-          }
-        });
-      }
-    },
-
-    toggleSidebar() {
-      if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.toggleSidebar === 'function') {
-        this.isSidebarCollapsed = window.PAE.toggleSidebar();
-        return;
-      }
-      this.isSidebarCollapsed = !this.isSidebarCollapsed;
-      try { localStorage.setItem('pae_sidebar_collapsed', String(this.isSidebarCollapsed)); } catch (_) {}
-    },
-
-    showToast(msg, type = 'info') {
-      if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.toast === 'function') {
-        window.PAE.toast(String(msg || ''), type);
-      }
-    },
-
-    async confirmAction(opts) {
-      if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.confirm === 'function') {
-        return await window.PAE.confirm(opts);
-      }
-      return true;
-    },
-
-    decodeTitle(t) {
-      if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.decodeHtmlEntities === 'function') {
-        return window.PAE.decodeHtmlEntities(t || '');
-      }
-      return String(t == null ? '' : t);
-    },
-
     fmtNum(n) {
       if (n === null || n === undefined || n === '') return '—';
       const v = Number(n);
@@ -146,23 +96,6 @@ window.watchlistApp = function watchlistApp() {
       if (Math.abs(v) >= 1_000_000) return (v / 1_000_000).toFixed(1).replace(/\\.0$/, '') + 'M';
       if (Math.abs(v) >= 1_000) return (v / 1_000).toFixed(1).replace(/\\.0$/, '') + 'K';
       return Math.round(v).toLocaleString('en-US');
-    },
-
-    safeImg(url) {
-      if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.safeImageUrl === 'function') {
-        return window.PAE.safeImageUrl(url);
-      }
-      if (!url || typeof url !== 'string') return '';
-      const clean = url.replace(/[\\u0000-\\u001F\\u007F]/g, '').trim();
-      if (!/^https?:\\/\\//i.test(clean)) return '';
-      try { const u = new URL(clean); return (u.protocol === 'http:' || u.protocol === 'https:') ? clean : ''; } catch (_) { return ''; }
-    },
-
-    safeColor(color, fallback = '#64748b') {
-      if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.safeColor === 'function') {
-        return window.PAE.safeColor(color, fallback);
-      }
-      return fallback;
     },
 
     isFullSweep(item) {
@@ -180,12 +113,7 @@ window.watchlistApp = function watchlistApp() {
     },
 
     formatSignedGrowth(val) {
-      if (val === null || val === undefined || (typeof val === 'string' && val.trim() === '')) return '—';
-      const n = Number(val);
-      if (!Number.isFinite(n)) return '—';
-      const absRounded = Math.round(Math.abs(n));
-      if (absRounded === 0) return '0';
-      return (n > 0 ? '+' : '-') + this.fmtNum(absRounded);
+      return window.PAE.formatSignedDelta(val, { compact: true });
     },
 
     formatNextSweep(item) {
@@ -232,12 +160,7 @@ window.watchlistApp = function watchlistApp() {
     },
 
     formatVelocityPill(v) {
-      if (v === null || v === undefined || (typeof v === 'string' && v.trim() === '')) return '—';
-      const n = Number(v);
-      if (!Number.isFinite(n)) return '—';
-      const absRounded = Math.round(Math.abs(n));
-      if (absRounded === 0) return '0/d';
-      return (n > 0 ? '+' : '-') + this.fmtNum(absRounded) + '/d';
+      return window.PAE.formatSignedDelta(v, { suffix: '/d', compact: true });
     },
 
     isSavedPinInFolder(item, folderId) {
@@ -336,13 +259,7 @@ window.watchlistApp = function watchlistApp() {
         this.errorMessage = err.message || 'Failed to load workspace watchlist.';
       } finally {
         this.isLoading = false;
-        if (typeof this.$nextTick === 'function') {
-          this.$nextTick(() => {
-            if (typeof window !== 'undefined' && window.lucide && typeof window.lucide.createIcons === 'function') {
-              window.lucide.createIcons();
-            }
-          });
-        }
+        this.refreshIcons();
       }
     },
 

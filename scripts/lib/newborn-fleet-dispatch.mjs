@@ -15,16 +15,16 @@ import {
   planNewbornFleetShards,
   extractSettingsOverridesFromSnapshot
 } from '../../src/modules/newborn/fleet-work-units.mjs';
+import { parseStrictPositiveInt as parsePositiveInt } from '../../src/lib/validators.mjs';
 import { activeNewbornCampaignFilterSql } from '../../src/lib/sql-guards.mjs';
 import {
   writeGitHubOutput,
   appendStepSummary,
-  DEFAULT_FLEET_WORKER_TOTAL
+  DEFAULT_FLEET_WORKER_TOTAL,
+  parseOptionalWorkspaceId
 } from './fleet-runner.mjs';
 import { isCiRedactionEnabled } from './ci-redaction.mjs';
 import {
-  parsePositiveInt,
-  parseOptionalWorkspaceId,
   resolveActiveWorkspaceIds,
   isNewbornCampaignBlocked,
   isClusterCampaignBlocked,

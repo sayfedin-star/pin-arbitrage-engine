@@ -5,10 +5,9 @@
  * Re-exported by `src/modules/newborn/harvester-db.mjs`.
  */
 
+import { hasFreshDeepDnaCheck } from '../../domain/pin-intelligence-meta.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { DEFAULT_WORKSPACE_ID } from '../workspaces/context.mjs';
-
-const DEEP_DNA_COOLDOWN_MS = 14 * 86_400_000;
 
 /**
  * Drops permanently dismissed (`stage = 'discarded'`) pins — and optionally already-known
@@ -85,11 +84,6 @@ export async function preHydrateCandidatesFromDb(sql, {
   const cleanIds = Array.from(new Set(pinIds.filter((id) => candidateMap.has(id))));
   if (cleanIds.length === 0) return 0;
 
-  const hasFreshDeepDnaCheck = (rawTs) => {
-    const ts = rawTs ? Date.parse(String(rawTs)) : NaN;
-    return Number.isFinite(ts) && ts > 0 && (nowMs - ts) >= 0 && (nowMs - ts) < DEEP_DNA_COOLDOWN_MS;
-  };
-
   let reused = 0;
   try {
     const [umpRows, wnpRows] = await Promise.all([
@@ -134,7 +128,7 @@ export async function preHydrateCandidatesFromDb(sql, {
       if (resolveRootPin && !rootVerified) continue;
 
       const anns = Array.isArray(r.visual_annotations) ? r.visual_annotations : [];
-      const dnaSatisfied = anns.length > 0 || hasFreshDeepDnaCheck(deepDnaCheckedAt);
+      const dnaSatisfied = anns.length > 0 || hasFreshDeepDnaCheck(deepDnaCheckedAt, { nowMs });
       const createdIso = new Date(r.created_at_pinterest).toISOString();
       const createdMs = Date.parse(createdIso);
       const ageDays = Number.isFinite(createdMs) ? Math.max(0.05, Math.round(((nowMs - createdMs) / 86_400_000) * 10) / 10) : null;

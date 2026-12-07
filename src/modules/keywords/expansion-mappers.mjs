@@ -5,6 +5,7 @@
  * to keep both modules well below the `< 485` LOC ceiling (`< 230 LOC`).
  */
 
+import { toNullableNumber, toNullableInt } from '../../lib/validators.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { sanitizeKeywordWireUrl, sanitizeKeywordMetadataUrls } from './displaced-and-tombstones.mjs';
 
@@ -37,17 +38,6 @@ export function normalizeCountryCode(country) {
 export function clampHopDepth(val, fallback = 1) {
   const n = Number(val);
   return Number.isFinite(n) ? Math.max(0, Math.min(2, Math.trunc(n))) : fallback;
-}
-
-export function toNullableNumber(val) {
-  if (val === null || val === undefined || val === '') return null;
-  const n = Number(val);
-  return Number.isFinite(n) ? n : null;
-}
-
-export function toNullableInt(val) {
-  const n = toNullableNumber(val);
-  return n === null ? null : Math.trunc(n);
 }
 
 function tokenizeWords(text) {

@@ -14,7 +14,7 @@ import {
 } from '../../domain/normalizers.mjs';
 import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { extractCanonicalNumericPinId } from '../../core/pinterest/index.mjs';
-import { isCommercialOrAdPin } from './ad-filter.mjs';
+import { isCommercialOrAdPin, normalizeHostFromUrlOrDomain } from './ad-filter.mjs';
 import { extractPinTitle } from './analytics.mjs';
 
 const IMAGE_SIG_RE = /^[0-9a-f]{32}$/;
@@ -27,22 +27,6 @@ const toFiniteOrNull = (v) => {
   }
   return null;
 };
-
-function normalizeCleanDomain(rawDomain, destUrl) {
-  for (const raw of [rawDomain, destUrl]) {
-    const s = toSafePrimitiveString(raw).trim();
-    if (!s) continue;
-    const host = s
-      .toLowerCase()
-      .replace(/^https?:\/\//, '')
-      .replace(/[/?#:].*$/, '')
-      .replace(/\.+$/, '')
-      .replace(/^www\./, '')
-      .trim();
-    if (host && !isOrganicLinklessDomain(host)) return host.slice(0, 255);
-  }
-  return null;
-}
 
 /**
  * Extracts ordered Page-1 Guest organic candidates from `BaseSearchResource` results,
@@ -102,7 +86,7 @@ export function extractGuestOrganicCandidates(rawResults = [], {
     const rawLink = toSafePrimitiveString(item.link || item.destination_url || '').trim();
     const destinationUrl = rawLink ? (sanitizeDestinationUrl(decodeHtmlEntities(rawLink)) || null) : null;
     const rawDomain = toSafePrimitiveString(item.domain || '').trim() || null;
-    const cleanDomain = normalizeCleanDomain(rawDomain, destinationUrl);
+    const cleanDomain = normalizeHostFromUrlOrDomain(rawDomain, destinationUrl, { maxLen: 255 });
     const title = extractPinTitle(item, keywordText) || null;
     const creatorUsername = toSafePrimitiveString(item.pinner?.username || item.creator?.username || '')
       .replace(/^@+/, '').trim().toLowerCase() || null;
@@ -152,7 +136,7 @@ export function buildAuthSignatureDictionary(rawAuthResults = []) {
     const sig = extractImageSignature(item, imgUrl);
     if (!sig || !IMAGE_SIG_RE.test(sig)) continue;
     const dest = toSafePrimitiveString(item.link || item.destination_url || '').trim();
-    const cleanDom = normalizeCleanDomain(item.domain, dest);
+    const cleanDom = normalizeHostFromUrlOrDomain(item.domain, dest, { maxLen: 255 });
     const creator = toSafePrimitiveString(item.pinner?.username || '').replace(/^@+/, '').trim().toLowerCase();
     const saves = toFiniteOrNull(item.aggregated_pin_data?.aggregated_stats?.saves ?? item.save_count) ?? -1;
     const entry = {

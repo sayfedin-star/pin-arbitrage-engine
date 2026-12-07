@@ -7,10 +7,8 @@
  * - Inherits SERP Top-N via `COALESCE(kfi.serp_top_n, kf.serp_top_n, ws.default_serp_top_n, 25)`.
  */
 
-import {
-  safeNormalizeMetadata,
-  clampSerpQuota
-} from '../../src/modules/keywords/service.mjs';
+import { parseJsonObject } from '../../src/utils.mjs';
+import { clampSerpQuota } from '../../src/modules/keywords/service.mjs';
 import { getWorkspaceSettings } from '../../src/modules/workspaces/context.mjs';
 import { validateWorkflowChoiceInputs } from '../../src/http/github-workflow.mjs';
 import {
@@ -124,7 +122,7 @@ export async function runKeywordFleetDispatch({ sql, env = process.env }) {
     const folderRow = await fetchFolderRowForDispatch(sql, { folderId: fid, workspaceId });
     if (!folderRow) throw new Error(`FATAL: Folder ID ${fid} not found in database.`);
 
-    const folderMeta = safeNormalizeMetadata(folderRow.metadata);
+    const folderMeta = parseJsonObject(folderRow.metadata, { fallback: {}, unwrapDoubleEncoded: true });
     const serpEnabled = folderRow.serp_crawl_enabled !== false;
     const velocityEnabled = folderRow.velocity_tracking_enabled !== false;
     if ((envHarvest === undefined || envHarvest === '') && folderMeta.enable_serp_harvest !== undefined) {

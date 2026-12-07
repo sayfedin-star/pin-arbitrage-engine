@@ -153,13 +153,6 @@ export function getPinDetailsClientWatchlistDeleteMembers() {
           }
         },
 
-        async _confirmAction(options) {
-          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.confirm === 'function') {
-            return await window.PAE.confirm(options);
-          }
-          return false;
-        },
-
         async requestDeleteSnapshot(id, date = '') {
           if (!id || this.isDeleting) return;
           const ok = await this._confirmAction({

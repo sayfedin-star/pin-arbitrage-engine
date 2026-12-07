@@ -8,6 +8,7 @@
  * or `repin_count / age_days` fallbacks when genuine multi-day snapshot velocity is absent.
  */
 
+import { toNullableNumber } from '../../lib/validators.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { sanitizeWireMetadata } from '../../domain/wire-sanitizer.mjs';
 import {
@@ -18,13 +19,7 @@ import {
   sanitizePromotedDestinationsWire
 } from './surface-normalizers-helpers.mjs';
 
-export function parseFiniteOrNull(val) {
-  if (val === null || val === undefined || val === '' || (typeof val !== 'number' && typeof val !== 'string')) return null;
-  const trimmed = typeof val === 'string' ? val.trim() : val;
-  if (trimmed === '') return null;
-  const n = Number(trimmed);
-  return Number.isFinite(n) ? n : null;
-}
+export { parseStrictFiniteNumber as parseFiniteOrNull } from '../../lib/validators.mjs';
 
 export function normalizeLinkFilter(linkFilter, linklessOnly) {
   const raw = String(linkFilter || '').trim().toLowerCase();
@@ -73,12 +68,6 @@ export function buildNewbornSurfaceWhereSql(sql, rawSurface, { includeRunAlias =
   return sql`(wnp.first_surface = ANY(${surfaces}::text[]) OR wnp.discovered_surfaces ?| ${surfaces}::text[])`;
 }
 
-function normalizeFiniteMetric(val) {
-  if (val === null || val === undefined || val === '') return null;
-  const n = Number(val);
-  return Number.isFinite(n) ? n : null;
-}
-
 /**
  * Formats a joined `workspace_newborn_pins + universal_master_pins` row for API responses.
  * Preserves `null` on Day 1 within the workspace (zero synthetic `count / age_days` fabrication).
@@ -103,10 +92,10 @@ export function enrichCandidateRow(row) {
     ...(row.first_surface ? [row.first_surface] : [])
   ].map((s) => String(s || '').trim()).filter((s) => s && s.toLowerCase() !== 'pin_resource')));
 
-  const dailySaveVelocity = normalizeFiniteMetric(row.daily_save_velocity ?? row.save_per_day);
-  const dailyRepinVelocity = normalizeFiniteMetric(row.daily_repin_velocity ?? row.repin_per_day);
-  const deltaSaves24h = normalizeFiniteMetric(row.delta_saves_24h);
-  const deltaRepins24h = normalizeFiniteMetric(row.delta_repins_24h);
+  const dailySaveVelocity = toNullableNumber(row.daily_save_velocity ?? row.save_per_day);
+  const dailyRepinVelocity = toNullableNumber(row.daily_repin_velocity ?? row.repin_per_day);
+  const deltaSaves24h = toNullableNumber(row.delta_saves_24h);
+  const deltaRepins24h = toNullableNumber(row.delta_repins_24h);
 
   return {
     ...row,

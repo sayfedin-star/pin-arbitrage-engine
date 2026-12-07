@@ -23,7 +23,7 @@ export { isCommercialOrAdPin };
 
 const NUMERIC_SNOWFLAKE_ID_RE = /^\d{10,30}$/;
 
-function normalizeHostFromUrlOrDomain(rawDomain, destUrl) {
+export function normalizeHostFromUrlOrDomain(rawDomain, destUrl, { maxLen = 0 } = {}) {
   for (const raw of [rawDomain, destUrl]) {
     const candidate = toSafePrimitiveString(raw).trim();
     if (!candidate) continue;
@@ -35,7 +35,7 @@ function normalizeHostFromUrlOrDomain(rawDomain, destUrl) {
       .replace(/^www\./, '')
       .trim();
     if (cleaned && !isOrganicLinklessDomain(cleaned)) {
-      return cleaned;
+      return maxLen > 0 ? cleaned.slice(0, maxLen) : cleaned;
     }
   }
   return null;

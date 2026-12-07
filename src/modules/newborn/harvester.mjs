@@ -6,6 +6,7 @@
  * Auto-Creator Tracking Enrollment, and Related Pins Graph Auto-Trigger (`< 500 LOC`).
  */
 
+import { hasFreshDeepDnaCheck } from '../../domain/pin-intelligence-meta.mjs';
 import { jsonbParam } from '../../db/client.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { isNewbornFolderPaused } from '../../lib/sql-guards.mjs';
@@ -31,7 +32,6 @@ import {
   runRelatedPinSnowballPhase
 } from './harvester-surfaces.mjs';
 import {
-  hasFreshDeepDnaCheck,
   runPinHydrationBatch,
   enrichAndScoreCandidates,
   hydrateOptInCreators
@@ -282,7 +282,7 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
     const unhydratedWinners = verifiedQualified.filter((c) => {
       if (attemptedHydrationPinIds.has(c.pin_id)) return false;
       const hasAnns = Array.isArray(c.visual_annotations) && c.visual_annotations.length > 0;
-      const hasFreshDna = hasFreshDeepDnaCheck(c.metadata?.deep_dna_checked_at ?? c.deep_dna_checked_at, nowMs);
+      const hasFreshDna = hasFreshDeepDnaCheck(c.metadata?.deep_dna_checked_at ?? c.deep_dna_checked_at, { nowMs });
       return !c.is_hydrated || (!hasAnns && !hasFreshDna);
     });
     if (unhydratedWinners.length > 0 && !state.cancelledTriggered && !signal?.aborted && !state.salvageTriggered && !state.hydrationRateLimitedGlobal) {

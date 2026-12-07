@@ -6,6 +6,7 @@
  * `serp-crawler.mjs`, `serp-dossier-service.mjs`, `folders-crud.mjs`, and `routes/keywords.mjs`.
  */
 
+import { parseJsonObject } from '../../utils.mjs';
 import {
   normalizeAnnotationTag,
   isSyntheticGarbageTitle,
@@ -15,26 +16,7 @@ import {
 import { sanitizeWireMetadata } from '../../domain/wire-sanitizer.mjs';
 
 export function normalizeFolderMetadata(raw) {
-  if (!raw) return {};
-  if (typeof raw === 'object' && !Array.isArray(raw) && !(raw instanceof Date)) {
-    return sanitizeWireMetadata(raw, { fallback: {} });
-  }
-  if (typeof raw === 'string') {
-    const trimmed = raw.trim();
-    if (!trimmed || trimmed === '""' || trimmed === "''") return {};
-    try {
-      let parsed = JSON.parse(trimmed);
-      if (typeof parsed === 'string') {
-        try { parsed = JSON.parse(parsed); } catch (_) {}
-      }
-      return (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed))
-        ? sanitizeWireMetadata(parsed, { fallback: {} })
-        : {};
-    } catch (_) {
-      return {};
-    }
-  }
-  return {};
+  return sanitizeWireMetadata(parseJsonObject(raw, { fallback: {}, unwrapDoubleEncoded: true }), { fallback: {} });
 }
 
 /**

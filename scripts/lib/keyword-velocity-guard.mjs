@@ -6,9 +6,9 @@
  */
 
 import { sanitizeVisualAnnotations } from '../../src/domain/pin-intelligence.mjs';
+import { hasFreshDeepDnaCheck } from '../../src/domain/pin-intelligence-meta.mjs';
 
 const PIDGETS_DEDUP_WINDOW_MS = 10 * 60 * 1000; // 10-minute dedup window for Pidgets fast telemetry
-export const DEEP_DNA_RECHECK_WINDOW_MS = 14 * 24 * 60 * 60 * 1000; // 14-day cooldown for confirmed annotationless pins
 
 export function parseIntEnv(rawVal, fallback, min = null, max = null) {
   if (rawVal === undefined || rawVal === null || String(rawVal).trim() === '') return fallback;
@@ -50,17 +50,12 @@ export function hasCompleteStructuralDna(pin, currentUtcTimestamp = Date.now()) 
   }
   const cleanAnns = sanitizeVisualAnnotations(pin?.visual_annotations ?? meta.visual_annotations, { maxItems: 15 });
   const hasAnnotations = pin?.has_visual_annotations === true || cleanAnns.length > 0;
-  const rawCheckedAt = pin?.deep_dna_checked_at ?? meta?.deep_dna_checked_at ?? null;
-  const checkedMs = rawCheckedAt ? new Date(rawCheckedAt).getTime() : NaN;
-  const hasFreshDeepDnaCheck = (
-    Number.isFinite(checkedMs) &&
-    checkedMs > 0 &&
-    (currentUtcTimestamp - checkedMs) >= 0 &&
-    (currentUtcTimestamp - checkedMs) < DEEP_DNA_RECHECK_WINDOW_MS
-  );
+  const hasFreshDeepDna = hasFreshDeepDnaCheck(pin?.deep_dna_checked_at ?? meta?.deep_dna_checked_at ?? null, {
+    nowMs: currentUtcTimestamp
+  });
   return Boolean(
     pin?.created_at_pinterest &&
-    (hasAnnotations || hasFreshDeepDnaCheck)
+    (hasAnnotations || hasFreshDeepDna)
   );
 }
 

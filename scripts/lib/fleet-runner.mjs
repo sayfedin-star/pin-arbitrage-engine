@@ -11,6 +11,7 @@
  * 6. GitHub Actions outputs, step summaries, CLI flag parsing, and progress bars (`./fleet-cli-utils.mjs`)
  */
 
+import { sleepAbortable } from '../../src/utils.mjs';
 import { createSqlClient } from '../../src/db/client.mjs';
 import {
   loadDotEnvIfPresent,
@@ -40,28 +41,22 @@ export {
   parseCliFlags
 };
 
-function sleepAbortable(ms, signal = null) {
-  const duration = Math.max(0, Number(ms) || 0);
-  if (duration === 0) return Promise.resolve();
-  if (signal?.aborted) {
-    return Promise.reject(signal.reason || new DOMException('The operation was aborted.', 'AbortError'));
+/**
+ * Parses an optional CLI `WORKSPACE_ID` (`undefined | null | '' | 'all'` -> `null`,
+ * positive safe integer -> number, invalid values including `0` -> throws `RangeError`).
+ */
+export function parseOptionalWorkspaceId(rawVal) {
+  if (rawVal === undefined || rawVal === null) return null;
+  const clean = String(rawVal).trim();
+  if (!clean || clean.toLowerCase() === 'all') return null;
+  if (!/^\d+$/.test(clean)) {
+    throw new RangeError(`Invalid WORKSPACE_ID "${rawVal}": must be a positive integer or "all".`);
   }
-  return new Promise((resolve, reject) => {
-    let timer = null;
-    const onAbort = () => {
-      if (timer !== null) clearTimeout(timer);
-      reject(signal.reason || new DOMException('The operation was aborted.', 'AbortError'));
-    };
-    timer = setTimeout(() => {
-      if (signal && typeof signal.removeEventListener === 'function') {
-        signal.removeEventListener('abort', onAbort);
-      }
-      resolve();
-    }, duration);
-    if (signal && typeof signal.addEventListener === 'function') {
-      signal.addEventListener('abort', onAbort, { once: true });
-    }
-  });
+  const parsed = Number(clean);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+    throw new RangeError(`Invalid WORKSPACE_ID "${rawVal}": must be a positive integer or "all".`);
+  }
+  return parsed;
 }
 
 /**

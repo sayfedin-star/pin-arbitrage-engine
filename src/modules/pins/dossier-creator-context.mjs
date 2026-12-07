@@ -5,6 +5,7 @@
  * and Canonical Creator Summary builder (`creator_summary`) locked to `#19 §6` / `#20` (`< 175 LOC`).
  */
 
+import { toNullableNumber as toNullableNum, toNullableInt } from '../../lib/validators.mjs';
 import { decodeHtmlEntities, normalizePinterestUsername } from '../../domain/normalizers.mjs';
 import { normalizeCleanDomain } from '../../domain/pin-intelligence.mjs';
 import { decodeWireTextOnce, isWireDecoded } from '../../domain/wire-sanitizer.mjs';
@@ -13,17 +14,6 @@ import {
   decodeSafeOptionalUrl,
   decodeSafeOptionalImageUrl
 } from './dossier-normalizers.mjs';
-
-function toNullableNum(val) {
-  if (val === null || val === undefined || val === '') return null;
-  const n = Number(val);
-  return Number.isFinite(n) ? n : null;
-}
-
-function toNullableInt(val) {
-  const n = toNullableNum(val);
-  return n === null ? null : Math.trunc(n);
-}
 
 export function pickFirstPositiveRank(...candidates) {
   for (const raw of candidates) {

@@ -10,27 +10,12 @@
  * - Atomic workspace deletion with pre-cascade link capture and orphan reaping.
  */
 
+import { parseStrictPositiveInt } from '../../lib/validators.mjs';
 import { runInTx } from '../../db/client.mjs';
 
-const DEFAULT_WORKSPACE_ID = 1;
-const STRICT_POS_INT_STR_RE = /^[1-9]\d{0,14}$/;
+export { parseStrictPositiveInt };
 
-/**
- * Strictly parses a positive safe integer (rejecting `0`, negatives, floats, booleans,
- * empty strings, objects, and non-numeric strings).
- */
-export function parseStrictPositiveInt(raw) {
-  if (typeof raw === 'number') {
-    return Number.isSafeInteger(raw) && raw > 0 ? raw : null;
-  }
-  if (typeof raw === 'string') {
-    const trimmed = raw.trim();
-    if (!STRICT_POS_INT_STR_RE.test(trimmed)) return null;
-    const n = Number(trimmed);
-    return Number.isSafeInteger(n) && n > 0 ? n : null;
-  }
-  return null;
-}
+const DEFAULT_WORKSPACE_ID = 1;
 
 /**
  * Strictly parses a non-empty array of positive safe integers.

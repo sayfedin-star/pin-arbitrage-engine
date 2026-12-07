@@ -10,33 +10,12 @@
  * // [INVARIANT: ZERO-HUB-SNAPSHOTS]
  */
 
+import { parseJsonObject } from '../../utils.mjs';
 import {
   resolveCanonicalPinTitle,
   extractCanonicalAnnotations,
   normalizeCleanDomain
 } from '../../domain/pin-intelligence.mjs';
-
-/**
- * Safely normalizes raw JSON/object metadata into a clean JS object.
- */
-export function safeNormalizeMetadata(raw) {
-  if (!raw) return {};
-  if (typeof raw === 'object' && !Array.isArray(raw)) return raw;
-  if (typeof raw === 'string') {
-    const trimmed = raw.trim();
-    if (!trimmed || trimmed === '""' || trimmed === "''") return {};
-    try {
-      let parsed = JSON.parse(trimmed);
-      if (typeof parsed === 'string') {
-        try { parsed = JSON.parse(parsed); } catch (_) {}
-      }
-      return (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) ? parsed : {};
-    } catch (_) {
-      return {};
-    }
-  }
-  return {};
-}
 
 /**
  * Statistical Winsorization for Outlier Suppression (Bot Spike & Anomaly Protection)
@@ -142,7 +121,7 @@ export function calculateKeywordIntelligenceSummary(pins = []) {
   // Normalize metadata once per pin cleanly
   const normalizedPins = sortedPins.map((p) => ({
     ...p,
-    _meta: safeNormalizeMetadata(p?.metadata)
+    _meta: parseJsonObject(p?.metadata, { fallback: {}, unwrapDoubleEncoded: true })
   }));
   const top12Norm = normalizedPins.slice(0, 12);
   const top10Norm = normalizedPins.slice(0, 10);

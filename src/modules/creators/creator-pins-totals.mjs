@@ -8,6 +8,7 @@
 
 import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from '../domains/domain-constants.mjs';
 import { workspaceOwnsVisiblePinSql } from '../workspaces/pin-admission-sql.mjs';
+import { buildCreatorFolderScopeFilterSql } from './creator-detail-helpers.mjs';
 
 export async function fetchCreatorPinsFacetsAndTotals(sql, {
   numericId,
@@ -24,37 +25,12 @@ export async function fetchCreatorPinsFacetsAndTotals(sql, {
     ? Number(folderId)
     : null;
   const visibleUmpSql = workspaceOwnsVisiblePinSql(sql, wid, 'ump');
-  const folderDirectFilterSql = safeFolderId !== null
-    ? sql`
-        WHERE (
-          EXISTS (SELECT 1 FROM folder_competitor_items fci_f WHERE fci_f.folder_id = ${safeFolderId} AND fci_f.workspace_id = ${wid} AND fci_f.competitor_id = ${numericId})
-          OR EXISTS (SELECT 1 FROM campaign_tracked_pins ctp_f WHERE ctp_f.workspace_id = ${wid} AND ctp_f.folder_id = ${safeFolderId} AND ctp_f.pin_id = dp_raw.pin_id AND ctp_f.is_active = TRUE)
-          OR EXISTS (
-            SELECT 1 FROM keyword_serp_positions ksp_f
-            JOIN keyword_folder_items kfi_f ON kfi_f.keyword_id = ksp_f.keyword_id AND kfi_f.workspace_id = ${wid}
-            WHERE ksp_f.workspace_id = ${wid} AND kfi_f.folder_id = ${safeFolderId} AND ksp_f.pin_id = dp_raw.pin_id
-              AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip_f WHERE kip_f.workspace_id = ${wid} AND kip_f.keyword_id = ksp_f.keyword_id AND kip_f.pin_id = ksp_f.pin_id)
-          )
-          OR EXISTS (SELECT 1 FROM workspace_newborn_pins wnp_f WHERE wnp_f.workspace_id = ${wid} AND wnp_f.folder_id = ${safeFolderId} AND wnp_f.pin_id = dp_raw.pin_id)
-          OR EXISTS (SELECT 1 FROM workspace_creator_tracked_pins wctp_f WHERE wctp_f.workspace_id = ${wid} AND wctp_f.source_folder_id = ${safeFolderId} AND wctp_f.pin_id = dp_raw.pin_id AND wctp_f.is_active = TRUE)
-        )
-      `
-    : sql``;
-  const folderCuratorFilterSql = safeFolderId !== null
-    ? sql`
-        AND (
-          EXISTS (SELECT 1 FROM folder_competitor_items fci_f WHERE fci_f.folder_id = ${safeFolderId} AND fci_f.workspace_id = ${wid} AND fci_f.competitor_id = ${numericId})
-          OR EXISTS (SELECT 1 FROM campaign_tracked_pins ctp_f WHERE ctp_f.workspace_id = ${wid} AND ctp_f.folder_id = ${safeFolderId} AND ctp_f.pin_id = ump.pin_id AND ctp_f.is_active = TRUE)
-          OR EXISTS (
-            SELECT 1 FROM keyword_serp_positions ksp_f
-            JOIN keyword_folder_items kfi_f ON kfi_f.keyword_id = ksp_f.keyword_id AND kfi_f.workspace_id = ${wid}
-            WHERE ksp_f.workspace_id = ${wid} AND kfi_f.folder_id = ${safeFolderId} AND ksp_f.pin_id = ump.pin_id
-              AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip_f WHERE kip_f.workspace_id = ${wid} AND kip_f.keyword_id = ksp_f.keyword_id AND kip_f.pin_id = ksp_f.pin_id)
-          )
-          OR EXISTS (SELECT 1 FROM workspace_newborn_pins wnp_f WHERE wnp_f.workspace_id = ${wid} AND wnp_f.folder_id = ${safeFolderId} AND wnp_f.pin_id = ump.pin_id)
-        )
-      `
-    : sql``;
+  const folderDirectFilterSql = buildCreatorFolderScopeFilterSql(sql, {
+    folderId: safeFolderId, wid, numericId, pinIdExpr: 'dp_raw.pin_id', clause: 'WHERE', includeCreatorTracked: true
+  });
+  const folderCuratorFilterSql = buildCreatorFolderScopeFilterSql(sql, {
+    folderId: safeFolderId, wid, numericId, pinIdExpr: 'ump.pin_id', clause: 'AND', includeCreatorTracked: false
+  });
 
   const rows = await sql`
     WITH direct_pins AS MATERIALIZED (

@@ -6,7 +6,12 @@
  */
 
 export function getDashboardClientStateMembers() {
-  return `        _hasInitialized: false,
+  return `        ...window.PAE.createStudioBaseMethods({
+          defaultColorFallback: '#cbd5e1',
+          syncDarkModeProp: true,
+          onToggleSidebar() { this._refreshIcons(); }
+        }),
+        _hasInitialized: false,
         _abortControllers: {},
         _competitorsFullyLoaded: false,
         _creatorsReqSeq: 0,
@@ -211,63 +216,6 @@ export function getDashboardClientStateMembers() {
           return Boolean((signal && signal.aborted) || (err && (err.name === 'AbortError' || err.code === 20)));
         },
 
-        toggleTheme() {
-          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.toggleTheme === 'function') {
-            const nextDark = Boolean(window.PAE.toggleTheme(!this.isDark));
-            this.isDark = nextDark;
-            this.darkMode = nextDark;
-            return;
-          }
-          this.isDark = !this.isDark;
-          this.darkMode = this.isDark;
-          try {
-            if (typeof localStorage !== 'undefined') {
-              localStorage.setItem('pa_theme', this.isDark ? 'dark' : 'light');
-            }
-          } catch (_) {}
-          if (typeof document !== 'undefined' && document.documentElement) {
-            document.documentElement.classList.toggle('dark', this.isDark);
-          }
-        },
-
-        toggleSidebar() {
-          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.toggleSidebar === 'function') {
-            this.isSidebarCollapsed = Boolean(window.PAE.toggleSidebar(!this.isSidebarCollapsed));
-          } else {
-            this.isSidebarCollapsed = !this.isSidebarCollapsed;
-            try {
-              if (typeof localStorage !== 'undefined') {
-                localStorage.setItem('pae_sidebar_collapsed', this.isSidebarCollapsed ? 'true' : 'false');
-              }
-            } catch (_) {}
-          }
-          this.$nextTick(() => { if (typeof window !== 'undefined' && window.lucide) window.lucide.createIcons(); });
-        },
-
-        decodeText(val) {
-          if (val === null || val === undefined) return '';
-          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.decodeHtmlEntities === 'function') {
-            return window.PAE.decodeHtmlEntities(String(val));
-          }
-          if (typeof window !== 'undefined' && window.PAEFormatters && typeof window.PAEFormatters.decodeHtmlEntities === 'function') {
-            return window.PAEFormatters.decodeHtmlEntities(String(val));
-          }
-          return String(val);
-        },
-
-        showToast(msg, type = 'info') {
-          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.toast === 'function') {
-            window.PAE.toast(String(msg || ''), type || 'info');
-          }
-        },
-
-        async confirmAction(messageOrOpts, opts) {
-          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.confirm === 'function') {
-            return Boolean(await window.PAE.confirm(messageOrOpts, opts));
-          }
-          return false;
-        },
-
         cleanHandle(raw) {
           return String(raw || '').replace(/^@+/, '').trim();
         },
@@ -301,11 +249,7 @@ export function getDashboardClientStateMembers() {
         },
 
         formatCeilingMetric(num) {
-          if (num === null || num === undefined || (typeof num === 'string' && num.trim() === '')) return '—';
-          const val = Number(num);
-          if (!Number.isFinite(val)) return '—';
-          if (val === 10000001) return '10M+';
-          return this.formatNumber(val);
+          return window.PAE.formatCeilingMetric(num);
         },
 
         formatVelocity(val) {
@@ -320,12 +264,7 @@ export function getDashboardClientStateMembers() {
         },
 
         formatDelta(val, suffix = '') {
-          if (val === null || val === undefined || (typeof val === 'string' && val.trim() === '')) return '—';
-          const n = Number(val);
-          if (!Number.isFinite(n)) return '—';
-          const absRounded = Math.round(Math.abs(n));
-          if (absRounded === 0) return '0' + suffix;
-          return (n > 0 ? '+' : '-') + this.formatNumber(absRounded) + suffix;
+          return window.PAE.formatSignedDelta(val, { suffix });
         },
 
         formatAgeDays(days) {
@@ -352,53 +291,6 @@ export function getDashboardClientStateMembers() {
           const d = new Date(dateStr);
           if (Number.isNaN(d.getTime())) return '—';
           return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
-        },
-
-        resolveHdImageUrl(url) {
-          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.resolveHdImageUrl === 'function') {
-            return window.PAE.resolveHdImageUrl(url);
-          }
-          return this.safeUrl(url);
-        },
-
-        safeUrl(url) {
-          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.safeUrl === 'function') {
-            return window.PAE.safeUrl(url);
-          }
-          if (typeof window !== 'undefined' && window.PAEFormatters && typeof window.PAEFormatters.safeUrl === 'function') {
-            return window.PAEFormatters.safeUrl(url);
-          }
-          if (!url) return '#';
-          const s = String(url).replace(/[\\u0000-\\u001F\\u007F]/g, '').trim();
-          if (/^https?:\\/\\//i.test(s) || (s.startsWith('/') && !s.startsWith('//') && !s.startsWith('/\\\\'))) return s;
-          return '#';
-        },
-
-        safeImg(url) {
-          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.safeImageUrl === 'function') {
-            return window.PAE.safeImageUrl(url);
-          }
-          const safe = this.safeUrl(url);
-          return /^https?:[/][/]/i.test(safe) ? safe : '';
-        },
-
-        safeColor(color, fallback = '#cbd5e1') {
-          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.safeColor === 'function') {
-            return window.PAE.safeColor(color, fallback);
-          }
-          return fallback;
-        },
-
-        sanitizeCsvCell(val) {
-          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.sanitizeCsvCell === 'function') {
-            return window.PAE.sanitizeCsvCell(val);
-          }
-          let str = String(val == null ? '' : val);
-          const code = str.charCodeAt(0);
-          if (code === 61 || code === 43 || code === 45 || code === 64 || code === 9 || code === 10 || code === 13) {
-            str = "'" + str;
-          }
-          return '"' + str.replace(/"/g, '""') + '"';
         },
 
         _handleFleetResponse(res, data, actionLabel) {

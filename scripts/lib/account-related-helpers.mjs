@@ -6,6 +6,7 @@
  * `scripts/account-related-crawler.mjs`.
  */
 
+import { isContainer } from '../../src/core/pinterest/pin-formatter-annotations.mjs';
 import { jsonbParam } from '../../src/db/client.mjs';
 import { extractCreatorAndLinkMeta } from '../../src/modules/related-pins/graph-writer.mjs';
 import { workspaceHasFullSweepCreatorSql } from '../../src/modules/workspaces/ownership-sql.mjs';
@@ -44,13 +45,6 @@ export function extractRelatedPinEdges(items = [], seedPinId = '') {
   const seedStr = String(seedPinId || '');
   const rawEdges = [];
   const seen = new Set([seedStr]);
-
-  const isContainer = (e) => Boolean(
-    !e || typeof e !== 'object' || e.container_type != null ||
-    e.story_type === 'related_modules_header' || e.story_type === 'BUBBLE_ONE_COL' ||
-    e.story_type === 'explore_article' || e.story_type === 'guide' ||
-    e.type === 'story' || e.type === 'explorearticle' || e.type === 'guide'
-  );
 
   const flattened = [];
   for (const entity of (Array.isArray(items) ? items : [])) {

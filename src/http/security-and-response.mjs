@@ -398,6 +398,45 @@ export const HTML_HEADERS = {
   'Content-Security-Policy': "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https:; connect-src 'self'; base-uri 'self'; object-src 'none'; form-action 'self'; frame-ancestors 'none';"
 };
 
+/**
+ * Anti-swap HTTP error factory setting both `err.status` and `err.statusCode`.
+ */
+export function createHttpError(status, message, { code = null } = {}) {
+  const err = new Error(message);
+  err.status = status;
+  err.statusCode = status;
+  if (code) err.code = code;
+  return err;
+}
+
+/**
+ * Maps scoped domain errors with status in `allowedStatuses` to redacted JSON responses.
+ */
+export function handleScopedHttpError(err, allowedStatuses = [400, 404]) {
+  const status = err?.status ?? err?.statusCode;
+  if (allowedStatuses.includes(status)) {
+    const code = err.code || resolveDefaultErrorCode(status);
+    return jsonResponse({ success: false, error: code, message: redactSecrets(err.message) }, status);
+  }
+  throw err;
+}
+
+/**
+ * Builds canonical operator HTML page response headers, relaxing frame-ancestors only when `allowDevIframe` is true.
+ */
+export function buildPageHtmlHeaders(allowDevIframe = false) {
+  if (!allowDevIframe) return HTML_HEADERS;
+  const headers = {
+    ...HTML_HEADERS,
+    'Content-Security-Policy': HTML_HEADERS['Content-Security-Policy'].replace(
+      "frame-ancestors 'none';",
+      'frame-ancestors *;'
+    )
+  };
+  delete headers['X-Frame-Options'];
+  return headers;
+}
+
 // In-Memory SWR Cache & Single-Flight Request Coalescing (Canonical TtlSingleflightCache)
 const {
   buildCanonicalCacheKey,

@@ -8,6 +8,7 @@
  * canonical `src/modules/related-pins/rule-evaluator.mjs`.
  */
 
+import { parseStrictPositiveInt as parsePositiveWorkspaceId } from '../../src/lib/validators.mjs';
 import { activeCampaignFolderFilterSql, shardModSql } from '../../src/lib/sql-guards.mjs';
 import {
   mergeCampaignPinGraphRules,
@@ -92,11 +93,6 @@ export function mergePinGraphCrawlDepth(existingRules, incomingRules) {
     ...existingRules,
     ...(bestMaxPages > 0 ? { max_pages: bestMaxPages } : {})
   };
-}
-
-function parsePositiveWorkspaceId(value) {
-  const n = Number(value);
-  return Number.isSafeInteger(n) && n > 0 ? n : null;
 }
 
 export function parseOptionalWorkspaceIdEnv(raw = process.env.WORKSPACE_ID) {

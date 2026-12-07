@@ -10,6 +10,8 @@ import net from 'node:net';
 const DEFAULT_TRUSTED_PROXY_CIDRS = Object.freeze(['127.0.0.1/32', '::1/128']);
 const URI_SCHEME_PREFIX_RE = /^[a-z][a-z0-9+.-]*:/i;
 const VALID_HOST_HEADER_RE = /^(?:[a-zA-Z0-9._-]+|\[[0-9a-fA-F:]+\])(?::(\d{1,5}))?$/;
+const STRICT_POS_INT_RE = /^[1-9]\d{0,14}$/;
+const LEADING_ZERO_POS_INT_RE = /^\d+$/;
 
 /**
  * Checks whether a string contains ASCII control characters (0x00-0x1F or 0x7F).
@@ -248,4 +250,86 @@ export function parseTrustedProxyOption(rawCidrs) {
   }
 
   return validated.length > 0 ? validated : [...DEFAULT_TRUSTED_PROXY_CIDRS];
+}
+
+/**
+ * Strictly parses a finite number from a JS number or non-empty trimmed string
+ * (rejecting booleans, BigInts, objects, arrays, and whitespace-only strings).
+ */
+export function parseStrictFiniteNumber(raw) {
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : null;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    const n = Number(trimmed);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+}
+
+/**
+ * Coerces a numeric DB/JSON value (`number | bigint | non-empty trimmed string`)
+ * to a finite number or `null`, strictly rejecting booleans, objects, arrays, and whitespace.
+ */
+export function toNullableNumber(val) {
+  if (typeof val === 'number') return Number.isFinite(val) ? val : null;
+  if (typeof val === 'bigint') {
+    const n = Number(val);
+    return Number.isFinite(n) ? n : null;
+  }
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    if (!trimmed) return null;
+    const n = Number(trimmed);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+}
+
+/**
+ * Coerces a numeric value to a truncated integer (`Math.trunc`) or `null`.
+ */
+export function toNullableInt(val) {
+  const n = toNullableNumber(val);
+  return n === null ? null : Math.trunc(n);
+}
+
+/**
+ * Coerces a numeric value to a non-negative finite number (`Math.max(0, n)`) or `null`.
+ */
+export function toNullableNonNegNum(val) {
+  const n = toNullableNumber(val);
+  return n === null ? null : Math.max(0, n);
+}
+
+/**
+ * Strictly parses a positive safe integer (`1..9007199254740991`), rejecting `0`,
+ * negatives, floats, booleans, empty strings, and non-numeric strings.
+ */
+export function parseStrictPositiveInt(raw, { allowLeadingZeros = false } = {}) {
+  if (typeof raw === 'number') {
+    return Number.isSafeInteger(raw) && raw > 0 ? raw : null;
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    const re = allowLeadingZeros ? LEADING_ZERO_POS_INT_RE : STRICT_POS_INT_RE;
+    if (!re.test(trimmed)) return null;
+    const n = Number(trimmed);
+    return Number.isSafeInteger(n) && n > 0 ? n : null;
+  }
+  return null;
+}
+
+/**
+ * Clamps a SERP Top-N quota into `[5, 100]` with configurable fallback or null passthrough.
+ */
+export function clampSerpTopN(value, fallback = 25, { allowNull = false } = {}) {
+  if (value === null || value === undefined || value === '') {
+    return allowNull ? null : fallback;
+  }
+  const parsed = toNullableNumber(value);
+  if (parsed === null || parsed <= 0) {
+    return allowNull ? null : fallback;
+  }
+  return Math.max(5, Math.min(100, Math.round(parsed)));
 }

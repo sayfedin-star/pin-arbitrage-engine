@@ -128,35 +128,5 @@ export function getFoldersClientHelperMembers() {
             return window.PAEFormatters.formatNumber(n);
           }
           return Number(n).toLocaleString();
-        },
-
-        safeUrl(url) {
-          if (typeof window !== 'undefined' && window.PAEFormatters && typeof window.PAEFormatters.safeUrl === 'function') {
-            return window.PAEFormatters.safeUrl(url);
-          }
-          if (!url) return '#';
-          const s = String(url).replace(/[\\u0000-\\u001F\\u007F]/g, '').trim();
-          return (/^https?:\\/\\//i.test(s) || (s.startsWith('/') && !s.startsWith('//') && !s.startsWith('/\\\\'))) ? s : '#';
-        },
-
-        safeImg(url) {
-          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.safeImageUrl === 'function') {
-            return window.PAE.safeImageUrl(url);
-          }
-          const safe = this.safeUrl(url);
-          return /^https?:[/][/]/i.test(safe) ? safe : '';
-        },
-
-        safeColor(color, fallback = '#475569') {
-          if (typeof window !== 'undefined' && window.PAEFormatters && typeof window.PAEFormatters.safeColor === 'function') {
-            return window.PAEFormatters.safeColor(color, fallback);
-          }
-          const rawFb = typeof fallback === 'string' ? fallback.trim() : '';
-          const fb = /^#[0-9a-fA-F]{6}$/.test(rawFb) ? rawFb : '#475569';
-          if (!color || typeof color !== 'string') return fb;
-          const s = color.trim();
-          if (/^#[0-9a-fA-F]{6}$/.test(s)) return s;
-          if (/^#[0-9a-fA-F]{3}$/.test(s)) return '#' + s[1] + s[1] + s[2] + s[2] + s[3] + s[3];
-          return fb;
         }`;
 }

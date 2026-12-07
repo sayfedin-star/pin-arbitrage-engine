@@ -20,6 +20,10 @@ window.settingsApp = function settingsApp() {
   const VALID_NEWBORN_CADENCES = [0, 7, 10, 14, 30];
 
   return {
+    ...window.PAE.createStudioBaseMethods({
+      toastMethodName: 'notify',
+      onToggleTheme() { this._refreshIcons(); }
+    }),
     isDark: false,
     isSidebarCollapsed: false,
     isMobileMenuOpen: false,
@@ -75,26 +79,6 @@ window.settingsApp = function settingsApp() {
     isSavingWorkspace: false,
     isSwitchingWorkspace: false,
 
-    decodeText(val) {
-      if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.decodeHtmlEntities === 'function') {
-        return window.PAE.decodeHtmlEntities(val);
-      }
-      return String(val == null ? '' : val);
-    },
-
-    notify(msg, type) {
-      if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.toast === 'function') {
-        window.PAE.toast(String(msg || ''), type || 'info');
-      }
-    },
-
-    async confirmAction(opts) {
-      if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.confirm === 'function') {
-        return await window.PAE.confirm(opts);
-      }
-      return true;
-    },
-
     setDefaultCapsuleMode(mode) {
       const clean = mode === 'raw_capsule' ? 'raw_capsule' : 'smart_compound';
       this.defaultCapsuleMode = clean;
@@ -124,37 +108,7 @@ window.settingsApp = function settingsApp() {
       } catch (_) {}
 
       await this.loadAll();
-      this.$nextTick(() => {
-        if (typeof window !== 'undefined' && window.lucide && typeof window.lucide.createIcons === 'function') {
-          window.lucide.createIcons();
-        }
-      });
-    },
-
-    toggleTheme() {
-      if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.toggleTheme === 'function') {
-        this.isDark = window.PAE.toggleTheme();
-      } else {
-        this.isDark = !this.isDark;
-        if (typeof document !== 'undefined' && document.documentElement) {
-          document.documentElement.classList.toggle('dark', this.isDark);
-        }
-        try { localStorage.setItem('pa_theme', this.isDark ? 'dark' : 'light'); } catch (_) {}
-      }
-      this.$nextTick(() => {
-        if (typeof window !== 'undefined' && window.lucide && typeof window.lucide.createIcons === 'function') {
-          window.lucide.createIcons();
-        }
-      });
-    },
-
-    toggleSidebar() {
-      if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.toggleSidebar === 'function') {
-        this.isSidebarCollapsed = window.PAE.toggleSidebar();
-        return;
-      }
-      this.isSidebarCollapsed = !this.isSidebarCollapsed;
-      try { localStorage.setItem('pae_sidebar_collapsed', String(this.isSidebarCollapsed)); } catch (_) {}
+      this._refreshIcons();
     },
 
     _hydrateSettingsForm(s, sData) {
@@ -263,11 +217,7 @@ window.settingsApp = function settingsApp() {
         this.errorMessage = err.message || 'Failed to load settings.';
       } finally {
         this.isLoading = false;
-        this.$nextTick(() => {
-          if (typeof window !== 'undefined' && window.lucide && typeof window.lucide.createIcons === 'function') {
-            window.lucide.createIcons();
-          }
-        });
+        this._refreshIcons();
       }
     },
 

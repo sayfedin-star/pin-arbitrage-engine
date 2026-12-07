@@ -10,14 +10,13 @@
  *   BaseSearchResource (`boards`), InterestResource, trends.pinterest.com/*, SSR HTML.
  */
 
+import { parseStrictPositiveInt } from '../../lib/validators.mjs';
 import {
   PINTEREST_PAGE_HEADERS,
-  CircuitBreakerOpenError,
   globalPinterestCircuitBreaker,
   globalPidgetsCircuitBreaker,
   globalTrendsCircuitBreaker,
-  globalPinterestApiCircuitBreaker,
-  resolveDispatcherAndFetch
+  globalPinterestApiCircuitBreaker
 } from '../../core/pinterest/client.mjs';
 import { isBaseSearchBoardsUrl } from '../../core/pinterest/client-transport.mjs';
 import { buildTrendsApiHeaders } from '../../core/pinterest/trends-client.mjs';
@@ -28,12 +27,10 @@ import {
   normalizeHeadersToPlainObject,
   stripAllCookiesFromHeaders,
   buildBaseXhrHeaders,
-  buildTimeoutSignal,
-  parseValidWorkspaceId,
   persistVaultCookieExpired,
   persistVaultCookieValid,
   extractRetryAfterHeader,
-  isRouterTimeoutError,
+  executeRouterNetworkFetch,
   extractPwsInitialProps,
   collectPinsFromSsrTree,
   buildZoneARelatedModulesHeaders,
@@ -132,7 +129,7 @@ export class NewbornCookieRouter {
     this.degradedReason = null;
     this.consecutive412Count = 0;
     this.sql = typeof options.sql === 'function' ? options.sql : null;
-    this.workspaceId = parseValidWorkspaceId(options.workspaceId);
+    this.workspaceId = parseStrictPositiveInt(options.workspaceId);
     this.cookieSource = typeof options.cookieSource === 'string' ? options.cookieSource.trim() : '';
     this._cookieExpiredPersisted = false;
     this._cookieValidatedPersisted = false;
@@ -191,72 +188,19 @@ export class NewbornCookieRouter {
   }
 
   async _executeRawFetch(url, headers, { method = 'GET', body = undefined, timeoutMs, signal: externalSignal, skipCircuitBreaker = false, endpointRule = null } = {}) {
-    if (externalSignal?.aborted) {
-      throw externalSignal.reason || new DOMException('The operation was aborted.', 'AbortError');
-    }
-    const activeBreaker = this._selectBreaker(url, endpointRule);
-    if (!skipCircuitBreaker && activeBreaker && typeof activeBreaker.isOpen === 'function' && activeBreaker.isOpen()) {
-      throw new CircuitBreakerOpenError(undefined, { host: activeBreaker.host });
-    }
-
-    const execNetwork = async () => {
-      if (externalSignal?.aborted) {
-        throw externalSignal.reason || new DOMException('The operation was aborted.', 'AbortError');
-      }
-      if (!skipCircuitBreaker && activeBreaker && !activeBreaker.canExecute()) {
-        throw new CircuitBreakerOpenError(undefined, { host: activeBreaker.host });
-      }
-      let probeSettled = false;
-      const { signal, cleanup } = buildTimeoutSignal(timeoutMs || this.timeoutMs, externalSignal);
-      const { fetchFn, effectiveDispatcher } = resolveDispatcherAndFetch(url, {
-        dispatcher: this.dispatcher,
-        fetchImpl: this._explicitFetchImpl
-      });
-      const startedAt = Date.now();
-      try {
-        const res = await fetchFn(url, {
-          method,
-          headers,
-          ...(body !== undefined ? { body } : {}),
-          signal,
-          ...(effectiveDispatcher ? { dispatcher: effectiveDispatcher } : {})
-        });
-        const elapsedMs = Math.max(0, Date.now() - startedAt);
-        const retryAfter = extractRetryAfterHeader(res);
-        probeSettled = true;
-        if (res.status === 412 || res.status === 401) {
-          activeBreaker?.releaseProbe?.();
-        } else if (res.status === 429 || res.status === 403 || res.status >= 500) {
-          activeBreaker?.recordFailure?.(res.status, null, retryAfter);
-          this.aimdController?.recordFailure?.(url, res.status);
-        } else if (res.status >= 200 && res.status < 300) {
-          activeBreaker?.recordSuccess?.();
-          this.aimdController?.recordSuccess?.(url, elapsedMs, res.status);
-        } else if (res.status === 404) {
-          activeBreaker?.recordSuccess?.();
-        } else {
-          activeBreaker?.releaseProbe?.();
-        }
-        return res;
-      } catch (err) {
-        probeSettled = true;
-        if (externalSignal?.aborted) {
-          activeBreaker?.releaseProbe?.();
-          throw err;
-        }
-        if (isRouterTimeoutError(err)) this.aimdController?.recordFailure?.(url, 'TIMEOUT');
-        if (err?.name === 'AbortError') activeBreaker?.releaseProbe?.();
-        else activeBreaker?.recordFailure?.(null, err);
-        throw err;
-      } finally {
-        if (!probeSettled) activeBreaker?.releaseProbe?.();
-        cleanup();
-      }
-    };
-
-    return this.aimdController
-      ? await this.aimdController.run(url, execNetwork, externalSignal)
-      : await execNetwork();
+    return executeRouterNetworkFetch({
+      url,
+      headers,
+      method,
+      body,
+      timeoutMs: timeoutMs || this.timeoutMs,
+      externalSignal,
+      activeBreaker: this._selectBreaker(url, endpointRule),
+      skipCircuitBreaker,
+      aimdController: this.aimdController,
+      dispatcher: this.dispatcher,
+      fetchImpl: this._explicitFetchImpl
+    });
   }
 
   async requestJson(url, options = {}) {

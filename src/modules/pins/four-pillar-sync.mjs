@@ -7,18 +7,13 @@
  * and `keyword_serp_positions`, then returns refreshed dossier.
  */
 
+import { toNullableNonNegNum as parseOptionalNonNegNum } from '../../lib/validators.mjs';
 import { calculateDailyVelocity, isRepinHydrationJump, detectHydrationJump } from '../../lib/math.mjs';
 import { sanitizeVisualAnnotations } from '../../domain/pin-intelligence.mjs';
 import { normalizeCanonicalCreationMethod } from '../../domain/normalizers.mjs';
 import { fetchUniversalPinDossier } from './dossier-reader.mjs';
 import { ingestPinsBatch } from './batch-writer.mjs';
 import { extractCanonicalUmpFields, safeParseIsoTimestamp } from './ingest-normalizer.mjs';
-
-function parseOptionalNonNegNum(val) {
-  if (val === null || val === undefined || val === '') return null;
-  const n = Number(val);
-  return Number.isFinite(n) ? Math.max(0, n) : null;
-}
 
 function toIsoDateStr(val) {
   if (!val) return null;

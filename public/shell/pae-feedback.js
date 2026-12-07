@@ -10,18 +10,6 @@
   var win = typeof globalScope !== 'undefined' ? globalScope : (typeof window !== 'undefined' ? window : null);
   if (!win) return;
 
-  function sanitizeCsvCellFallback(val) {
-    if (win.PAE && typeof win.PAE.sanitizeCsvCell === 'function') {
-      return win.PAE.sanitizeCsvCell(val);
-    }
-    var str = String(val == null ? '' : val);
-    var code = str.charCodeAt(0);
-    if (code === 61 || code === 43 || code === 45 || code === 64 || code === 9 || code === 10 || code === 13) {
-      str = "'" + str;
-    }
-    return '"' + str.replace(/"/g, '""') + '"';
-  }
-
   function showPaeToast(message, type) {
     if (typeof document === 'undefined' || !document.body) return;
     var kind = String(type || 'info').toLowerCase();
@@ -211,24 +199,26 @@
     var list = Array.isArray(rows) ? rows : [];
     var csvLines = [];
 
+    var sanitizeCell = win.PAE.sanitizeCsvCell;
+
     if (Array.isArray(opts.headers) && opts.headers.length > 0) {
-      csvLines.push(opts.headers.map(function(h) { return sanitizeCsvCellFallback(h); }).join(','));
+      csvLines.push(opts.headers.map(function(h) { return sanitizeCell(h); }).join(','));
     }
 
     if (list.length > 0 && !Array.isArray(list[0]) && typeof list[0] === 'object' && list[0] !== null) {
       var cols = Array.isArray(opts.columns) && opts.columns.length > 0 ? opts.columns : Object.keys(list[0]);
       if (csvLines.length === 0 && opts.includeHeaders !== false) {
-        csvLines.push(cols.map(function(c) { return sanitizeCsvCellFallback(c); }).join(','));
+        csvLines.push(cols.map(function(c) { return sanitizeCell(c); }).join(','));
       }
       for (var rIdx = 0; rIdx < list.length; rIdx++) {
         var rowObj = list[rIdx] || {};
-        var cells = cols.map(function(col) { return sanitizeCsvCellFallback(rowObj[col]); });
+        var cells = cols.map(function(col) { return sanitizeCell(rowObj[col]); });
         csvLines.push(cells.join(','));
       }
     } else {
       for (var i = 0; i < list.length; i++) {
         var rowArr = Array.isArray(list[i]) ? list[i] : [list[i]];
-        csvLines.push(rowArr.map(function(cell) { return sanitizeCsvCellFallback(cell); }).join(','));
+        csvLines.push(rowArr.map(function(cell) { return sanitizeCell(cell); }).join(','));
       }
     }
 

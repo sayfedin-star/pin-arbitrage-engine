@@ -5,7 +5,7 @@
  * keeping `serp-crawler.mjs` comfortably below `< 485 LOC`.
  */
 
-import { safeNormalizeMetadata } from './analytics.mjs';
+import { parseJsonObject } from '../../utils.mjs';
 import { fetchSerpSearchPages } from './serp-crawler-fetch.mjs';
 import {
   buildAuthSignatureDictionary,
@@ -171,7 +171,7 @@ export function buildDualSerpMetadataAndStatus({
   newEntryCount,
   droppedOutList
 }) {
-  const baseMetadata = safeNormalizeMetadata(keywordRow.metadata);
+  const baseMetadata = parseJsonObject(keywordRow.metadata, { fallback: {}, unwrapDoubleEncoded: true });
   const updatedMetadata = {
     ...baseMetadata,
     last_crawled_pins_count: authPassSucceeded ? crawledCount : totalGuestObserved,

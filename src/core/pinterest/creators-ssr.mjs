@@ -14,7 +14,7 @@ import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { parseCleanMetric, sanitizeDestinationUrl, sanitizeHttpUrl } from './pin-metrics.mjs';
 import { normalizeBoardVase } from './creators-pidgets.mjs';
 
-function parseSsrIsoTimestamp(rawVal) {
+export function parseSsrIsoTimestamp(rawVal) {
   if (!rawVal) return null;
   const d = new Date(rawVal);
   return Number.isFinite(d.getTime()) ? d.toISOString() : null;

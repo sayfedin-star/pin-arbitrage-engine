@@ -9,19 +9,9 @@
  * `domain_intelligence_rollup`, and `domain_facts` into ONE fail-closed SQL roundtrip.
  */
 
+import { toNullableNumber as toNullableNum, toNullableInt } from '../../lib/validators.mjs';
 import { normalizeCleanDomain } from '../../domain/pin-intelligence.mjs';
 import { repoSafeIsoDate } from './dossier-normalizers.mjs';
-
-function toNullableNum(val) {
-  if (val === null || val === undefined || val === '') return null;
-  const n = Number(val);
-  return Number.isFinite(n) ? n : null;
-}
-
-function toNullableInt(val) {
-  const n = toNullableNum(val);
-  return n === null ? null : Math.trunc(n);
-}
 
 /**
  * Single-CTE fail-closed loader returning `{ pin, watchlistRow }`.

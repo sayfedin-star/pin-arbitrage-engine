@@ -17,13 +17,34 @@ export function cleanDecodedText(val) {
   return safeString(decodeHtmlEntities(raw));
 }
 
-function isCleanAnnotationName(val) {
+export function isCleanAnnotationName(val) {
   if (typeof val !== 'string') return false;
   const trimmed = val.trim();
   if (trimmed.length < 2) return false;
   if (/^\[object\s+object\]$/i.test(trimmed) || /^object\s+object$/i.test(trimmed)) return false;
   if (/^not[\s_-]?given$/i.test(trimmed)) return false;
   return true;
+}
+
+/**
+ * Returns true if a RelatedModulesResource entry is a non-pin wrapper/container entity.
+ */
+export function isContainer(e) {
+  return Boolean(
+    !e || typeof e !== 'object' || e.container_type != null ||
+    e.story_type === 'related_modules_header' || e.story_type === 'BUBBLE_ONE_COL' ||
+    e.story_type === 'explore_article' || e.story_type === 'guide' ||
+    e.type === 'story' || e.type === 'explorearticle' || e.type === 'guide'
+  );
+}
+
+/**
+ * Extracts a numeric Pinterest `/ideas/<slug>/<id>` annotation identifier from a URL.
+ */
+export function extractIdeaIdFromUrl(url) {
+  if (!url || typeof url !== 'string') return null;
+  const match = url.match(/\/ideas\/[^/?#]+\/(\d{4,25})(?:\/|$|\?)/i);
+  return match ? match[1] : null;
 }
 
 /**

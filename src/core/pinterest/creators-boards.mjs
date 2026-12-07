@@ -16,13 +16,7 @@ import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { formatPin } from './pin-formatter.mjs';
 import { parseCleanMetric, sanitizeHttpUrl } from './pin-metrics.mjs';
 import { normalizeBoardVase } from './creators-pidgets.mjs';
-import { fetchUserProfileUnauth } from './creators-ssr.mjs';
-
-function parseBoardIsoTimestamp(rawVal) {
-  if (!rawVal) return null;
-  const d = new Date(rawVal);
-  return Number.isFinite(d.getTime()) ? d.toISOString() : null;
-}
+import { fetchUserProfileUnauth, parseSsrIsoTimestamp as parseBoardIsoTimestamp } from './creators-ssr.mjs';
 
 /**
  * Board Sections Client (`BoardSectionsResource`, strict ZERO_COOKIE).

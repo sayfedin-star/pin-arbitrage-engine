@@ -5,6 +5,7 @@
  * and Smart Pin Pruning service (`< 500 LOC`).
  */
 
+import { createHttpError } from '../../http/security-and-response.mjs';
 import { runInTx } from '../../db/client.mjs';
 import { invalidateFolderCache } from '../../lib/cache-registry.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
@@ -15,23 +16,22 @@ import {
   parsePositiveWorkspaceId
 } from '../workspaces/context.mjs';
 import {
-  makeHttpError,
   parseOptionalNonNegativeInt,
   parseOptionalBoolean
 } from './folders-crud-helpers.mjs';
 
 export async function pinDomainToFolder(sql, folderId, domain, notes = '', { workspaceId = null } = {}) {
   const fid = Number(folderId);
-  if (!fid) throw makeHttpError('Invalid folder ID', 400);
+  if (!fid) throw createHttpError(400, 'Invalid folder ID');
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   await assertFolderInWorkspace(sql, fid, wid);
-  if (typeof domain !== 'string') throw makeHttpError('Valid domain is required', 400);
-  if (notes !== null && notes !== undefined && typeof notes !== 'string') throw makeHttpError('notes must be a string', 400);
+  if (typeof domain !== 'string') throw createHttpError(400, 'Valid domain is required');
+  if (notes !== null && notes !== undefined && typeof notes !== 'string') throw createHttpError(400, 'notes must be a string');
   const cleanDomain = domain
     .trim().toLowerCase()
     .replace(/^https?:\/\//i, '').replace(/^www\./i, '')
     .split('/')[0].split('?')[0];
-  if (!cleanDomain) throw makeHttpError('Valid domain is required', 400);
+  if (!cleanDomain) throw createHttpError(400, 'Valid domain is required');
 
   const [item] = await sql`
     INSERT INTO folder_pinned_domains (folder_id, workspace_id, domain, notes, pinned_at)
@@ -51,15 +51,15 @@ export async function pinDomainToFolder(sql, folderId, domain, notes = '', { wor
 
 export async function unpinDomainFromFolder(sql, folderId, domain, { workspaceId = null } = {}) {
   const fid = Number(folderId);
-  if (!fid) throw makeHttpError('Invalid folder ID', 400);
+  if (!fid) throw createHttpError(400, 'Invalid folder ID');
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   await assertFolderInWorkspace(sql, fid, wid);
-  if (typeof domain !== 'string') throw makeHttpError('Valid domain is required', 400);
+  if (typeof domain !== 'string') throw createHttpError(400, 'Valid domain is required');
   const cleanDomain = domain
     .trim().toLowerCase()
     .replace(/^https?:\/\//i, '').replace(/^www\./i, '')
     .split('/')[0].split('?')[0];
-  if (!cleanDomain) throw makeHttpError('Valid domain is required', 400);
+  if (!cleanDomain) throw createHttpError(400, 'Valid domain is required');
 
   const [deleted] = await sql`
     DELETE FROM folder_pinned_domains
@@ -100,7 +100,7 @@ export async function listFolderPinnedDomains(sql, folderId, { workspaceId = nul
 
 export async function getPruningCandidates(sql, folderId, options = {}) {
   const fid = Number(folderId);
-  if (!fid || !Number.isInteger(fid) || fid <= 0) throw makeHttpError('Invalid folder ID', 400);
+  if (!fid || !Number.isInteger(fid) || fid <= 0) throw createHttpError(400, 'Invalid folder ID');
 
   const {
     keywordIds = [], scope = 'displaced', minFolderAgeDays = null, minPinAgeDays = null,
@@ -116,11 +116,11 @@ export async function getPruningCandidates(sql, folderId, options = {}) {
     : (typeof keywordIds === 'string' || typeof keywordIds === 'number' ? String(keywordIds).split(',') : []);
   const validKids = rawKidArr.filter((v) => typeof v === 'number' || typeof v === 'string').map(Number).filter((n) => Number.isInteger(n) && n > 0);
   if (scope !== undefined && scope !== null && typeof scope !== 'string') {
-    throw makeHttpError('Invalid pruning scope. Allowed values: displaced, active, all', 400);
+    throw createHttpError(400, 'Invalid pruning scope. Allowed values: displaced, active, all');
   }
   const targetScope = String(scope || 'displaced').trim().toLowerCase();
   if (!['displaced', 'all', 'active'].includes(targetScope)) {
-    throw makeHttpError('Invalid pruning scope. Allowed values: displaced, active, all', 400);
+    throw createHttpError(400, 'Invalid pruning scope. Allowed values: displaced, active, all');
   }
   const resolvedMinFolderAge = parseOptionalNonNegativeInt(minFolderAgeDays, 'min_folder_age_days');
   const resolvedMinPinAge = parseOptionalNonNegativeInt(minPinAgeDays, 'min_pin_age_days');
@@ -160,7 +160,7 @@ export async function getPruningCandidates(sql, folderId, options = {}) {
 
 export async function pruneFolderPins(sql, folderId, options = {}, context = {}) {
   const fid = Number(folderId);
-  if (!fid || !Number.isInteger(fid) || fid <= 0) throw makeHttpError('Invalid folder ID', 400);
+  if (!fid || !Number.isInteger(fid) || fid <= 0) throw createHttpError(400, 'Invalid folder ID');
   const wid = parsePositiveWorkspaceId(context?.workspaceId ?? options?.workspaceId) || DEFAULT_WORKSPACE_ID;
   await assertFolderInWorkspace(sql, fid, wid);
 
@@ -171,11 +171,11 @@ export async function pruneFolderPins(sql, folderId, options = {}, context = {})
     : (typeof rawKids === 'string' || typeof rawKids === 'number' ? String(rawKids).split(',') : []);
   const validKids = rawKidArr.filter((v) => typeof v === 'number' || typeof v === 'string').map(Number).filter((n) => Number.isInteger(n) && n > 0);
   if (options.scope !== undefined && options.scope !== null && typeof options.scope !== 'string') {
-    throw makeHttpError('Invalid pruning scope. Allowed values: displaced, active, all', 400);
+    throw createHttpError(400, 'Invalid pruning scope. Allowed values: displaced, active, all');
   }
   const targetScope = String(options.scope || 'displaced').trim().toLowerCase();
   if (!['displaced', 'all', 'active'].includes(targetScope)) {
-    throw makeHttpError('Invalid pruning scope. Allowed values: displaced, active, all', 400);
+    throw createHttpError(400, 'Invalid pruning scope. Allowed values: displaced, active, all');
   }
   const resolvedMinFolderAge = parseOptionalNonNegativeInt(options.min_folder_age_days ?? options.minFolderAgeDays, 'min_folder_age_days');
   const resolvedMinPinAge = parseOptionalNonNegativeInt(options.min_pin_age_days ?? options.minPinAgeDays, 'min_pin_age_days');

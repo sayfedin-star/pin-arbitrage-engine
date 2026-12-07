@@ -42,8 +42,8 @@ ${getFoldersClientSettingsMembers()}
     }
 
     document.addEventListener('DOMContentLoaded', () => {
-      if (typeof window !== 'undefined' && window.lucide) {
-        window.lucide.createIcons();
+      if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.refreshLucideIcons === 'function') {
+        window.PAE.refreshLucideIcons();
       }
     });
 `;

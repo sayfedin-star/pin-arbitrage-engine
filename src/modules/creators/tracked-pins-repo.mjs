@@ -6,6 +6,7 @@
  * and L2 `../../core/pinterest/pin-metrics.mjs` (0 SCCs).
  */
 
+import { parseStrictPositiveInt } from '../../lib/validators.mjs';
 import { jsonbParam, runInTx } from '../../db/client.mjs';
 import { decodeHtmlEntities, normalizePinterestUsername, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
@@ -22,17 +23,8 @@ const sanitizeTrackedDestUrl = (raw) => {
   return (s.startsWith('/') && !s.startsWith('//')) ? null : (sanitizeDestinationUrl(s) || null);
 };
 
-function resolveWorkspaceId(raw) {
-  const parsed = (typeof raw === 'number' || typeof raw === 'string') ? Number(raw) : NaN;
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : 1;
-}
-
-function resolveOptionalPositiveInt(raw) {
-  if (raw === null || raw === undefined || raw === '') return null;
-  if (typeof raw !== 'number' && typeof raw !== 'string') return null;
-  const parsed = Number(raw);
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
-}
+const resolveWorkspaceId = (raw) => parseStrictPositiveInt(raw) ?? 1;
+const resolveOptionalPositiveInt = (raw) => parseStrictPositiveInt(raw);
 
 function normalizeEnrollmentSource(raw, fallback = 'manual_filter') {
   const clean = toSafePrimitiveString(raw).trim().toLowerCase();

@@ -21,9 +21,8 @@ import {
 } from '../modules/keywords/folders-crud.mjs';
 import { toSafePrimitiveString } from '../domain/normalizers.mjs';
 import { assertFolderInWorkspace } from '../modules/workspaces/context.mjs';
-import { jsonResponse } from '../http/security-and-response.mjs';
+import { jsonResponse, handleScopedHttpError } from '../http/security-and-response.mjs';
 import {
-  handleFolderSubrouteError,
   validateOwnedPruneKeywordIds,
   resolveFolderCreatorLinkInput,
   resolveFolderCreatorUnlinkInput
@@ -38,7 +37,7 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
       const folderRow = await assertFolderInWorkspace(sql, folderId, workspaceId);
       return { ok: true, folderId, folderRow };
     } catch (err) {
-      return { ok: false, response: handleFolderSubrouteError(err) };
+      return { ok: false, response: handleScopedHttpError(err, [400, 404, 409]) };
     }
   }
 
@@ -71,7 +70,7 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
       if (err?.status === 409 || err?.code === 'SERP_TOMBSTONE_SHARED') {
         return jsonResponse({ success: false, error: err?.code || 'SERP_TOMBSTONE_SHARED', message: err.message }, 409);
       }
-      return handleFolderSubrouteError(err);
+      return handleScopedHttpError(err, [400, 404, 409]);
     }
     if (!result?.dry_run) await invalidateFolderCrossCaches(workspaceId, folderId);
     return jsonResponse(result);
@@ -124,7 +123,7 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
       await invalidateFolderCrossCaches(workspaceId, folderId, { includeCreators: true });
       return jsonResponse({ success: true, linked: result.is_tracked, folder_id: folderId, ...result });
     } catch (err) {
-      return handleFolderSubrouteError(err);
+      return handleScopedHttpError(err, [400, 404, 409]);
     }
   });
 
@@ -164,7 +163,7 @@ export function registerFolderEntitySubroutes(app, { invalidateFolderCrossCaches
       await invalidateFolderCrossCaches(workspaceId, own.folderId);
       return jsonResponse({ success: true, pinned, folder_id: own.folderId });
     } catch (err) {
-      return handleFolderSubrouteError(err);
+      return handleScopedHttpError(err, [400, 404, 409]);
     }
   });
 

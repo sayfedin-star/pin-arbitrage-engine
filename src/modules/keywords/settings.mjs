@@ -6,6 +6,7 @@
  * workspace-scoped `keyword_folder_items.serp_top_n` / `keyword_serp_positions (workspace_id, keyword_id, pin_id)`.
  */
 
+import { clampSerpTopN } from '../../lib/validators.mjs';
 import { runInTx } from '../../db/client.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
@@ -27,13 +28,7 @@ export function clampSerpQuota(value, fallback = DEFAULT_SERP_QUOTA) {
   return Math.max(MIN_SERP_QUOTA, Math.min(MAX_SERP_QUOTA, Math.round(parsed)));
 }
 
-export function clampSerpTopN(value, fallback = DEFAULT_SERP_QUOTA, { allowNull = false } = {}) {
-  if (value === null) return allowNull ? null : fallback;
-  if (value === undefined || value === '') return allowNull ? null : fallback;
-  const parsed = Number(value);
-  if (!Number.isFinite(parsed) || parsed <= 0) return allowNull ? null : fallback;
-  return Math.max(5, Math.min(100, Math.round(parsed)));
-}
+export { clampSerpTopN };
 
 /**
  * Precedence resolver for SERP pin harvest quota:

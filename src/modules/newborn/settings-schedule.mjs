@@ -11,6 +11,8 @@
  * - 100% daily velocity polling evaluation
  */
 
+import { parseStrictFiniteNumber } from '../../lib/validators.mjs';
+
 const VALID_REHUNT_DAYS = new Set([0, 7, 10, 14, 30]);
 const DAY_MS = 86_400_000;
 
@@ -33,17 +35,6 @@ export function parseNullableNewbornCadenceDays(raw, fieldName = 'newborn_cadenc
     throw err;
   }
   return { provided: true, value: n };
-}
-
-function parseStrictFiniteNumber(raw) {
-  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : null;
-  if (typeof raw === 'string') {
-    const trimmed = raw.trim();
-    if (!trimmed) return null;
-    const n = Number(trimmed);
-    return Number.isFinite(n) ? n : null;
-  }
-  return null;
 }
 
 /**
