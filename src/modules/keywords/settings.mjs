@@ -80,8 +80,8 @@ export async function getAppSettings(
   let executionMode = 'fleet';
   let pinGraphRules = {};
 
-  const bundle = (!wsSettings && !resolvedCookie && sql && typeof sql === 'function')
-    ? await getWorkspaceSettingsBundle(sql, wid, { includeCookieEnc: true, env })
+  const bundle = (!wsSettings && sql && typeof sql === 'function')
+    ? await getWorkspaceSettingsBundle(sql, wid, { includeCookieEnc: !resolvedCookie, env })
     : null;
   const row = wsSettings || bundle?.wsSettings || null;
   if (row) {

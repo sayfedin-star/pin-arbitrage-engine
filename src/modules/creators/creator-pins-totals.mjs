@@ -9,6 +9,7 @@
 import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from '../domains/domain-constants.mjs';
 import { workspaceOwnsVisiblePinSql } from '../workspaces/pin-admission-sql.mjs';
 import { buildCreatorFolderScopeFilterSql } from './creator-detail-helpers.mjs';
+import { buildCreatorPinVelocityGateCtesSql } from './creator-velocity-anchor-sql.mjs';
 
 export async function fetchCreatorPinsFacetsAndTotals(sql, {
   numericId,
@@ -31,6 +32,7 @@ export async function fetchCreatorPinsFacetsAndTotals(sql, {
   const folderCuratorFilterSql = buildCreatorFolderScopeFilterSql(sql, {
     folderId: safeFolderId, wid, numericId, pinIdExpr: 'ump.pin_id', clause: 'AND', includeCreatorTracked: false
   });
+  const velocityGateCtesSql = buildCreatorPinVelocityGateCtesSql(sql, { wid, pinIdsCteName: 'all_pin_ids' });
 
   const rows = await sql`
     WITH direct_pins AS MATERIALIZED (
@@ -71,11 +73,12 @@ export async function fetchCreatorPinsFacetsAndTotals(sql, {
         AND NOT EXISTS (SELECT 1 FROM direct_pins dp_ex WHERE dp_ex.pin_id = ump.pin_id)
         ${folderCuratorFilterSql}
     ),
-    all_pin_ids AS (
+    all_pin_ids AS MATERIALIZED (
       SELECT pin_id FROM direct_pins
       UNION
       SELECT pin_id FROM curator_pins
     ),
+    ${velocityGateCtesSql}
     ksp_scoped AS MATERIALIZED (
       SELECT
         ksp_sub.pin_id,
@@ -104,13 +107,18 @@ export async function fetchCreatorPinsFacetsAndTotals(sql, {
     ),
     classified_cp AS (
       SELECT
-        dp.pin_id, dp.save_count, dp.ump_vel, ksp.has_any_serp, ksp.has_active_serp,
+        dp.pin_id,
+        dp.save_count,
+        CASE WHEN pvg.pin_id IS NOT NULL THEN dp.ump_vel ELSE NULL END AS ump_vel,
+        ksp.has_any_serp,
+        ksp.has_active_serp,
         (
           ${primaryDomain} = ''
           OR LOWER(BTRIM(COALESCE(dp.clean_domain, ''))) IN ('', 'uploaded by user', 'uploaded-by-user', 'organic', ${primaryDomain})
           OR (LOWER(BTRIM(COALESCE(dp.clean_domain, ''))) ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
         ) AS is_official_domain
       FROM direct_pins dp
+      LEFT JOIN pin_velocity_gate pvg ON pvg.pin_id = dp.pin_id
       LEFT JOIN ksp_scoped ksp ON ksp.pin_id = dp.pin_id
     ),
     unfiltered_agg AS (
@@ -127,11 +135,12 @@ export async function fetchCreatorPinsFacetsAndTotals(sql, {
     curator_agg AS (
       SELECT
         COUNT(*)::int AS curator_pins_total,
-        COUNT(*) FILTER (WHERE COALESCE(cp.save_count, 0) >= 100 OR COALESCE(cp.ump_vel, 0) >= 3.5)::int AS curator_qualified_total,
+        COUNT(*) FILTER (WHERE COALESCE(cp.save_count, 0) >= 100 OR (pvg.pin_id IS NOT NULL AND COALESCE(cp.ump_vel, 0) >= 3.5))::int AS curator_qualified_total,
         COUNT(*) FILTER (WHERE ksp.has_any_serp = TRUE)::int AS curator_ranked_total,
         COUNT(*) FILTER (WHERE ksp.has_active_serp = TRUE)::int AS curator_active_serp_total,
         COUNT(*) FILTER (WHERE ksp.has_any_serp = TRUE AND COALESCE(ksp.has_active_serp, FALSE) = FALSE)::int AS curator_vault_serp_total
       FROM curator_pins cp
+      LEFT JOIN pin_velocity_gate pvg ON pvg.pin_id = cp.pin_id
       LEFT JOIN ksp_scoped ksp ON ksp.pin_id = cp.pin_id
     )
     SELECT

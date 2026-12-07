@@ -15,8 +15,7 @@
  */
 
 import { sqlFrag, execComposedSql } from '../domains/rollup-workspace-scope.mjs';
-
-const PINTEREST_INTERNAL_HOST_REGEX = '(^|\\.)(pinterest\\.[a-z.]+|pinimg\\.[a-z.]+|pin\\.it)$';
+import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from '../domains/domain-constants.mjs';
 
 const PULSE_WINDOW_DAYS = Object.freeze({
   '24h': 1,
@@ -340,7 +339,7 @@ export async function queryKPIs(sql, folderIdNum = null, wid = 1, windowParam = 
         SELECT COUNT(*)::bigint
         FROM canonical_domains cd
         WHERE cd.resolved_domain IS NOT NULL
-          AND (cd.resolved_domain = 'uploaded by user' OR cd.resolved_domain !~* ${PINTEREST_INTERNAL_HOST_REGEX})
+          AND (cd.resolved_domain = 'uploaded by user' OR cd.resolved_domain !~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
       ) AS active_domains_24h,
       COUNT(DISTINCT ws.creator_username) FILTER (WHERE ws.in_window)::bigint AS active_creators_24h,
       COALESCE(ROUND(AVG(ws.ws_win_gain) FILTER (WHERE ws.in_window)::numeric, 2), 0)::numeric(12,2) AS avg_velocity_24h,

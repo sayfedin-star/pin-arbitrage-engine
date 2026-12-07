@@ -65,7 +65,7 @@ export async function assertPinSoleOwnerForDestructiveOp(tx, pinId, workspaceId)
        AND LOWER(ww_o.entity_key) = LOWER(cp_o.username) AND ww_o.workspace_id <> ${wid}
       WHERE cbp_o.pin_id = ${cleanPinId}
       UNION
-      SELECT cpgs.workspace_id FROM campaign_pin_graph_seeds cpgs WHERE cpgs.seed_pin_id = ${cleanPinId} AND cpgs.workspace_id <> ${wid} AND cpgs.status = 'crawled'
+      SELECT cpgs.workspace_id FROM campaign_pin_graph_seeds cpgs WHERE cpgs.seed_pin_id = ${cleanPinId} AND cpgs.workspace_id <> ${wid}
       UNION
       SELECT cpgs.workspace_id FROM candidate_graph_nodes cgn
       JOIN campaign_pin_graph_seeds cpgs ON cpgs.seed_pin_id = cgn.seed_pin_id

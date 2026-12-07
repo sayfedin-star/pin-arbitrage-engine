@@ -40,13 +40,18 @@ export {
 /**
  * Batch enriches candidate domains with ad network metadata
  */
-export async function enrichMissingAdNetworksBatch(sql, candidateDomains = [], maxBatch = 10, { forceRefresh = false, throwOnDbError = false, delayFn = sleep } = {}) {
+export async function enrichMissingAdNetworksBatch(
+  sql,
+  candidateDomains = [],
+  maxBatch = 10,
+  { forceRefresh = false, throwOnDbError = false, workspaceId = null, delayFn = sleep, fetchAdFn = fetchAndCacheDomainAdNetwork } = {}
+) {
   return runDomainCandidateBatch(sql, candidateDomains, {
     maxBatch,
     defaultMaxBatch: 10,
     jitterRangeMs: [250, 600],
     delayFn,
-    enrichOne: (db, dom) => fetchAndCacheDomainAdNetwork(db, dom, { forceRefresh, throwOnDbError })
+    enrichOne: (db, dom) => fetchAdFn(db, dom, { forceRefresh, throwOnDbError, workspaceId })
   });
 }
 
@@ -191,7 +196,8 @@ export async function enrichNextUncheckedAdsBatch(sql, {
   batchSize = 15,
   concurrency = 2,
   forceRefresh = false,
-  excludeDomains = []
+  excludeDomains = [],
+  fetchAdFn = fetchAndCacheDomainAdNetwork
 } = {}) {
   const stalenessWhereFrag = sqlFrag`
     (${forceRefresh} = TRUE AND (df.ads_checked_at IS NULL OR df.ads_checked_at < NOW() - INTERVAL '5 minutes'))
@@ -209,7 +215,7 @@ export async function enrichNextUncheckedAdsBatch(sql, {
     maxConcurrency: 4,
     excludeDomains,
     stalenessWhereFrag,
-    enrichOne: (db, dom) => fetchAndCacheDomainAdNetwork(db, dom, { forceRefresh, throwOnDbError: true }),
+    enrichOne: (db, dom) => fetchAdFn(db, dom, { forceRefresh, throwOnDbError: true, workspaceId }),
     getStats: getDatabaseMonetizationStats,
     onExternalError: (dom) => ({ domain: dom, current_ad_network: 'failed', ads_txt_status: 'failed' }),
     logTag: 'ad-network-service'

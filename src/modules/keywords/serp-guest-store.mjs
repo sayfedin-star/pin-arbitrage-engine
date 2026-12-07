@@ -7,8 +7,7 @@
  */
 
 import { jsonbParam } from '../../db/client.mjs';
-
-const IMAGE_SIG_RE = /^[0-9a-f]{32}$/;
+import { IMAGE_SIG_RE } from '../../domain/pin-intelligence-domain.mjs';
 
 /**
  * Persists Guest Page-1 active slots into `keyword_serp_positions` (once-per-UTC-day `guest_seen_count`),

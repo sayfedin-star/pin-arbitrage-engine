@@ -3,7 +3,7 @@
  *
  * Pure behavioral verification suite for V6 Phase A:
  * - Write-collision closures W1..W6
- * - Zero-Oracle strict admission (`allowBrandNew: false`) & symmetric `pin-graph-seeds`
+ * - Zero-Oracle strict admission (`allowBrandNew: false`) across all pin, domain & seed routes
  * - Asymmetric creator modes (`WS2 = metrics_only` vs `WS1 = full_sweep`) across all gated routes
  * - All 5 shared-pin (`P_shared`) leak closures + anchored trajectory & intraday snapshot stripping
  * - Guest-promotion `FOR UPDATE SKIP LOCKED` deadlock closure & 2 wired schema columns
@@ -326,7 +326,7 @@ describe('18. Phase A W6 Destructive Lock & Zero-Oracle Admission', () => {
     }
   });
 
-  it('Zero-Oracle: returns uniform 404 across pin/domain admission routes while allowing symmetric 200 on pin-graph-seeds with WHERE NOT EXISTS guard', async () => {
+  it('Zero-Oracle: returns uniform 404 across all pin, domain, and pin-graph-seeds admission routes with zero DB writes', async () => {
     const seedInserts = [];
     const sql = createMockSql((q) => {
       if (/FROM workspaces w/i.test(q)) return WORKSPACES_FIXTURE;
@@ -371,10 +371,10 @@ describe('18. Phase A W6 Destructive Lock & Zero-Oracle Admission', () => {
       const rCreatorSeeds = await app.inject({ method: 'POST', url: '/api/creators/related-pins/seeds', headers: WS_HEADERS(2), payload: JSON.stringify({ competitor_id: 201, pin_ids: ['999999999901'] }) });
       assert.equal(rCreatorSeeds.statusCode, 404);
 
-      // Symmetric 200 on POST /api/folders/:id/pin-graph-seeds while queued seeds NEVER grant visibility, admission, or delete-locks (P0-1.1b)
+      // Unified Zero-Oracle 404 on POST /api/folders/:id/pin-graph-seeds (P1-03): unowned pins rejected with 0 DB writes
       const rGraphSeeds = await app.inject({ method: 'POST', url: '/api/folders/20/pin-graph-seeds', headers: WS_HEADERS(2), payload: JSON.stringify({ pin_ids: ['999999999901'] }) });
-      assert.equal(rGraphSeeds.statusCode, 200);
-      assert.equal(seedInserts.length, 1);
+      assert.equal(rGraphSeeds.statusCode, 404);
+      assert.equal(seedInserts.length, 0);
       const visQuery = sql.calls.find((c) => /WITH visible_links/i.test(c.sql))?.sql || '';
       const ownedQuery = sql.calls.find((c) => /WITH visible_pins/i.test(c.sql))?.sql || '';
       assert.match(visQuery, /campaign_pin_graph_seeds cpgs[\s\S]*cpgs\.status = 'crawled'/i);

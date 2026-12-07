@@ -8,6 +8,7 @@
  */
 
 import { PULSE_MAX_PAYLOAD_BYTES } from '../../lib/cache-registry.mjs';
+import { PINTEREST_INTERNAL_HOST_RE } from '../domains/domain-constants.mjs';
 import {
   formatPinSummary,
   buildBreakoutAndSurgeFeeds,
@@ -26,7 +27,6 @@ export {
   enforcePulsePayloadByteBudget
 };
 
-const PINTEREST_INTERNAL_HOST_RE = /(^|\.)(pinterest\.[a-z.]+|pinimg\.[a-z.]+|pin\.it)$/i;
 const PLACEHOLDER_DOMAINS = new Set([
   'uploaded by user',
   'uploaded-by-user',

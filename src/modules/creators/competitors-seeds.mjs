@@ -11,7 +11,7 @@ import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from '../workspaces/co
 import { workspaceHasFullSweepCreatorSql } from '../workspaces/ownership-sql.mjs';
 import { assertPinAdmissibleInWorkspace } from '../workspaces/pin-admission-sql.mjs';
 import { pruneOrphanCandidateGraphNodes } from '../related-pins/graph-writer.mjs';
-import { resolveNumericCompetitorId } from './competitors-seeds-and-admin.mjs';
+import { resolveLocalCompetitorId } from './competitors-seeds-and-admin.mjs';
 
 const sanitizeSeedUrl = (raw) => (raw ? (sanitizeHttpUrl(String(raw), { allowRelative: false }) || null) : null);
 
@@ -28,7 +28,7 @@ function resolveCreatorWorkspaceId(optionsOrWid) {
  */
 export async function getCompetitorSeeds(sql, competitorId, options = {}) {
   const wid = resolveCreatorWorkspaceId(options);
-  const numericId = await resolveNumericCompetitorId(sql, competitorId);
+  const numericId = await resolveLocalCompetitorId(sql, competitorId);
   if (!numericId || isNaN(numericId)) throw new Error('Valid competitorId is required.');
 
   const rows = await sql`
@@ -79,7 +79,7 @@ export async function getCompetitorSeeds(sql, competitorId, options = {}) {
  */
 export async function addCompetitorSeeds(sql, competitorId, pinIds = [], options = {}) {
   const wid = resolveCreatorWorkspaceId(options);
-  const numericId = await resolveNumericCompetitorId(sql, competitorId);
+  const numericId = await resolveLocalCompetitorId(sql, competitorId);
   if (!numericId || isNaN(numericId)) throw new Error('Valid competitorId is required.');
   if (!Array.isArray(pinIds) || pinIds.length === 0) return { ok: true, added_count: 0 };
 
@@ -173,7 +173,7 @@ export async function addCompetitorSeeds(sql, competitorId, pinIds = [], options
  */
 export async function deleteCompetitorSeed(sql, competitorId, pinId, options = {}) {
   const wid = resolveCreatorWorkspaceId(options);
-  const numericId = await resolveNumericCompetitorId(sql, competitorId);
+  const numericId = await resolveLocalCompetitorId(sql, competitorId);
   if (!numericId || isNaN(numericId)) throw new Error('Valid competitorId is required.');
   const pins = Array.isArray(pinId)
     ? pinId.map((p) => String(p).trim()).filter(Boolean)

@@ -11,9 +11,10 @@
 import { escapeSqlWildcards } from '../../utils.mjs';
 import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from '../domains/domain-constants.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
-import { resolveNumericCompetitorId } from './competitors-crud.mjs';
+import { resolveLocalCompetitorId } from './competitors-crud.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
 import { workspaceOwnsVisiblePinSql } from '../workspaces/pin-admission-sql.mjs';
+import { buildCreatorPinVelocityGateCtesSql } from './creator-velocity-anchor-sql.mjs';
 import {
   safeDestUrl,
   safeImageUrl,
@@ -40,11 +41,12 @@ export async function getTopDestinationUrls(sql, competitorId, {
   hasFullSweep = undefined
 } = {}) {
   const wid = parsePositiveWorkspaceId(workspaceId ?? workspace_id) || DEFAULT_WORKSPACE_ID;
-  const numericId = await resolveNumericCompetitorId(sql, competitorId);
+  const numericId = await resolveLocalCompetitorId(sql, competitorId);
   if (!numericId || isNaN(numericId)) throw new Error('Valid competitorId is required.');
 
   const { primaryDomain, cleanUsername, hasFullSweep: effectiveFullSweep } = await resolveCreatorPrimaryDomain(sql, numericId, { workspaceId: wid, hasFullSweep });
   const visiblePinFilterSql = workspaceOwnsVisiblePinSql(sql, wid, 'ump');
+  const velocityGateCtesSql = buildCreatorPinVelocityGateCtesSql(sql, { wid, pinIdsCteName: 'all_url_pin_ids' });
 
   const pLim = Math.max(1, Math.min(Number(limit) || 50, 200));
   const pNum = Math.max(1, Number(page) || 1);
@@ -56,7 +58,7 @@ export async function getTopDestinationUrls(sql, competitorId, {
   const activeScope = (scope === 'official' || scope === 'curators' || scope === 'ecosystem' || scope === 'external') ? scope : 'ecosystem';
 
   const rows = await sql`
-    WITH direct_creator_pins AS (
+    WITH direct_creator_pins_raw AS MATERIALIZED (
       SELECT DISTINCT ON (pin_id)
         pin_id, destination_url, clean_domain, domain,
         save_count, repin_count, daily_save_velocity, delta_saves_24h,
@@ -89,6 +91,46 @@ export async function getTopDestinationUrls(sql, competitorId, {
           )
       ) dcp_raw
       ORDER BY pin_id, src_priority ASC
+    ),
+    curator_candidate_pins AS MATERIALIZED (
+      SELECT
+        ump.pin_id, ump.destination_url, ump.clean_domain, ump.domain,
+        ump.save_count, ump.repin_count, ump.daily_save_velocity, ump.delta_saves_24h,
+        ump.created_at_pinterest, ump.is_product
+      FROM universal_master_pins ump
+      WHERE ${primaryDomain} <> ''
+        AND ${activeScope} IN ('ecosystem', 'curators')
+        AND ump.pin_id ~ '^[0-9]{10,30}$'
+        AND ump.clean_domain = ${primaryDomain}
+        AND ${visiblePinFilterSql}
+        AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) NOT IN ('', 'uploaded by user', 'uploaded by pinner', 'anonymous', 'community_curator', ${cleanUsername})
+        AND COALESCE(ump.destination_url, '') <> ''
+        AND NOT (LOWER(BTRIM(COALESCE(ump.clean_domain, ''))) ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
+        AND NOT EXISTS (SELECT 1 FROM direct_creator_pins_raw dcp_ex WHERE dcp_ex.pin_id = ump.pin_id)
+    ),
+    all_url_pin_ids AS (
+      SELECT pin_id FROM direct_creator_pins_raw
+      UNION
+      SELECT pin_id FROM curator_candidate_pins
+    ),
+    ${velocityGateCtesSql}
+    direct_creator_pins AS (
+      SELECT
+        r.pin_id, r.destination_url, r.clean_domain, r.domain, r.save_count, r.repin_count,
+        CASE WHEN pvg.pin_id IS NOT NULL THEN r.daily_save_velocity ELSE NULL END AS daily_save_velocity,
+        CASE WHEN pvg.pin_id IS NOT NULL THEN r.delta_saves_24h ELSE NULL END AS delta_saves_24h,
+        r.created_at_pinterest, r.is_product
+      FROM direct_creator_pins_raw r
+      LEFT JOIN pin_velocity_gate pvg ON pvg.pin_id = r.pin_id
+    ),
+    curator_creator_pins AS (
+      SELECT
+        c.pin_id, c.destination_url, c.clean_domain, c.domain, c.save_count, c.repin_count,
+        CASE WHEN pvg.pin_id IS NOT NULL THEN c.daily_save_velocity ELSE NULL END AS daily_save_velocity,
+        CASE WHEN pvg.pin_id IS NOT NULL THEN c.delta_saves_24h ELSE NULL END AS delta_saves_24h,
+        c.created_at_pinterest, c.is_product
+      FROM curator_candidate_pins c
+      LEFT JOIN pin_velocity_gate pvg ON pvg.pin_id = c.pin_id
     ),
     raw_pins AS (
       SELECT
@@ -130,16 +172,7 @@ export async function getTopDestinationUrls(sql, competitorId, {
         COALESCE(ump.delta_saves_24h, ump.daily_save_velocity)::double precision AS velocity_24h,
         ump.created_at_pinterest,
         COALESCE(ump.is_product, false) AS is_product
-      FROM universal_master_pins ump
-      WHERE ${primaryDomain} <> ''
-        AND ${activeScope} IN ('ecosystem', 'curators')
-        AND ump.pin_id ~ '^[0-9]{10,30}$'
-        AND ump.clean_domain = ${primaryDomain}
-        AND ${visiblePinFilterSql}
-        AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) NOT IN ('', 'uploaded by user', 'uploaded by pinner', 'anonymous', 'community_curator', ${cleanUsername})
-        AND COALESCE(ump.destination_url, '') <> ''
-        AND NOT (LOWER(BTRIM(COALESCE(ump.clean_domain, ''))) ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
-        AND NOT EXISTS (SELECT 1 FROM direct_creator_pins dcp_ex WHERE dcp_ex.pin_id = ump.pin_id)
+      FROM curator_creator_pins ump
     ),
     base AS (
       SELECT

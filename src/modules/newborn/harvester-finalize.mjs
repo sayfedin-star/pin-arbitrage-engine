@@ -7,6 +7,7 @@
 
 import { sanitizeForJsonb } from '../../utils.mjs';
 import { jsonbParam } from '../../db/client.mjs';
+import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { stampAutomationRunTimestamp } from './settings.mjs';
 import { buildRelatedPinsStatus } from '../workspaces/context.mjs';
@@ -76,7 +77,11 @@ export async function finalizeHarvestPipeline(ctx) {
       items: persistedCandidates,
       enrollmentSource: 'auto_newborn',
       sourceFolderId: numericFolderId
-    }).catch(() => ({ enrolled_count: 0 }));
+    }).catch((err) => {
+      if (isFatalPgSqlError(err)) throw err;
+      console.warn('[newborn/harvester] autoEnrollCreatorTrackedPinsBatch warning:', redactSecrets(err?.message || String(err)));
+      return { enrolled_count: 0 };
+    });
     creatorTrackedEnrolledCount = Number(enrollRes?.enrolled_count || 0);
   }
 
@@ -207,7 +212,10 @@ export async function finalizeHarvestPipeline(ctx) {
           seedQueries: cleanSeeds,
           netNewPinsCount,
           nowMs
-        }).catch(() => {});
+        }).catch((err) => {
+          if (isFatalPgSqlError(err)) throw err;
+          console.warn('[newborn/harvester] advanceNewbornCadenceAfterRun warning:', redactSecrets(err?.message || String(err)));
+        });
       }
     }
   }

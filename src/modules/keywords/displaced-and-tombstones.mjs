@@ -6,6 +6,7 @@
  * serp-dossier-service.mjs and folders-crud.mjs depend downward cleanly with zero cycles.
  */
 
+import { parseStrictPositiveInt } from '../../lib/validators.mjs';
 import { serpWorkspaceVelocityLateralSql } from '../../lib/sql-guards.mjs';
 import { jsonbParam, runInTx } from '../../db/client.mjs';
 import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
@@ -78,14 +79,14 @@ export function slimSerpPinMetadata(rawMeta) {
  * Symmetric across ALL workspaces (`WS1 === WSN`).
  */
 export async function assertKeywordInWorkspace(sql, keywordId, workspaceId) {
-  const kid = Number(keywordId);
-  const wid = Number(workspaceId);
-  if (!Number.isInteger(kid) || kid <= 0) {
+  const kid = parseStrictPositiveInt(keywordId);
+  const wid = parseStrictPositiveInt(workspaceId);
+  if (kid === null) {
     const err = new Error('Valid numeric keyword ID is required.');
     err.status = 400;
     throw err;
   }
-  if (!Number.isInteger(wid) || wid <= 0) {
+  if (wid === null) {
     const err = new Error('Valid numeric workspace ID is required.');
     err.status = 400;
     throw err;
@@ -131,13 +132,18 @@ export async function assertKeywordInWorkspace(sql, keywordId, workspaceId) {
  * Batched fail-closed keyword ownership guard (`O(1)` DB query for `N` IDs).
  * Preserves exact input-order 400/404 Error parity with `assertKeywordInWorkspace`.
  */
-export async function assertKeywordsInWorkspace(sql, keywordIds = [], workspaceId = 1) {
-  const wid = (Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0) ? Number(workspaceId) : 1;
+export async function assertKeywordsInWorkspace(sql, keywordIds = [], workspaceId) {
+  const wid = parseStrictPositiveInt(workspaceId);
+  if (wid === null) {
+    const err = new Error('Valid numeric workspace ID is required.');
+    err.status = 400;
+    throw err;
+  }
   if (!Array.isArray(keywordIds) || keywordIds.length === 0) return [];
   const normalizedIds = [];
   for (const rawId of keywordIds) {
-    const kid = Number(rawId);
-    if (!Number.isInteger(kid) || kid <= 0) {
+    const kid = parseStrictPositiveInt(rawId);
+    if (kid === null) {
       const err = new Error('Valid numeric keyword ID is required.');
       err.status = 400;
       throw err;

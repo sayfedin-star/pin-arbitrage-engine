@@ -9,6 +9,7 @@
  */
 
 import { parseStrictPositiveInt as parsePositiveWorkspaceId } from '../../src/lib/validators.mjs';
+import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import { activeCampaignFolderFilterSql, shardModSql } from '../../src/lib/sql-guards.mjs';
 import {
   mergeCampaignPinGraphRules,
@@ -64,12 +65,6 @@ export function parseTargetPinIdsInput(argv = process.argv, env = process.env) {
       })
       .filter((id) => /^\d{10,30}$/.test(id))
   )];
-}
-
-export function isFatalPgSqlError(err) {
-  const sqlState = String(err?.code || '');
-  return /^(22|42|23)/.test(sqlState)
-    || /invalid input syntax|jsonb_to_recordset|syntax error|column .* does not exist|relation .* does not exist/i.test(String(err?.message || ''));
 }
 
 export function resolveSeedCrawlMaxPages(seed, rawEnvMaxPages = process.env.MAX_PAGES) {
@@ -356,7 +351,8 @@ export async function evaluateSeedDedupBeforeCrawl(dbSql, seed, { forceRecrawl =
     let linkedCampaignPinsCount = 0;
 
     for (const link of campaignLinks) {
-      const linkWid = parsePositiveWorkspaceId(link.workspace_id) ?? parsePositiveWorkspaceId(seed.workspace_id);
+      const linkWid = parsePositiveWorkspaceId(link.workspace_id)
+        ?? (campaignLinks.length === 1 ? parsePositiveWorkspaceId(seed.workspace_id) : null);
       if (linkWid === null) {
         linksNeedingCrawl.push(link);
         continue;

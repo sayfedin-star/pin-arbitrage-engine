@@ -194,7 +194,7 @@ describe('24. Stage 1 — P0-1.1b Post-Crawl Seed Gating & Unhydrated Stubs', ()
     await assertPinSoleOwnerForDestructiveOp(sql, '900000000111', 1);
     const soleSql = sql.calls.find((c) => /WITH caller_links AS/i.test(c.sql)).sql;
     const otherSection = soleSql.slice(soleSql.indexOf('other_ws_links'));
-    assert.match(otherSection, /FROM campaign_pin_graph_seeds cpgs WHERE cpgs\.seed_pin_id = \$\d+ AND cpgs\.workspace_id <> \$\d+ AND cpgs\.status = 'crawled'/i);
+    assert.match(otherSection, /FROM campaign_pin_graph_seeds cpgs WHERE cpgs\.seed_pin_id = \$\d+ AND cpgs\.workspace_id <> \$\d+\s+UNION/i);
     assert.match(otherSection, /JOIN campaign_pin_graph_seeds cpgs ON cpgs\.seed_pin_id = cgn\.seed_pin_id[\s\S]*cpgs\.status = 'crawled'/i);
 
     const listed = await listCampaignPinGraphSeeds(sql, { folderId: 20, workspaceId: 2 });

@@ -56,7 +56,7 @@ export {
 async function fetchLiveSearchBubblesForSeed(router, seedKeyword) {
   if (!router || typeof router.requestJson !== 'function' || !seedKeyword) return [];
   const dataParam = encodeURIComponent(JSON.stringify({
-    options: { query: seedKeyword, scope: 'pins', page_size: 12 },
+    options: { query: seedKeyword, scope: 'pins', page_size: 25 },
     context: {}
   }));
   const srcPath = `/search/pins/?q=${encodeURIComponent(seedKeyword)}`;
@@ -173,7 +173,7 @@ export async function buildNewbornKeywordCluster(sql, options = {}) {
           seedTerm: seedKeyword,
           sourceTypes: ['serp_capsule', 'pin_graph_capsule'],
           limit: 60
-        }).catch(() => [])
+        })
       : Promise.resolve([])
   ]);
 

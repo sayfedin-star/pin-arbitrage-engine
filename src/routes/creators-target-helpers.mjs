@@ -325,24 +325,31 @@ export async function resolveCreatorBatchOrSingleTargets(sql, body, searchParams
     const ownedFromIds = batch.ids.map((cid, i) => ({ rawId: cid, owned: idBatchRes.items[i] }));
     const userBatchRes = await checkBatchOwned(parsedUsernames);
     if (!userBatchRes.ok) return userBatchRes;
+    const ownedIdentityKey = (item) => {
+      const rawId = item?.owned?.id;
+      const numId = rawId !== null && rawId !== undefined ? Number(rawId) : NaN;
+      if (Number.isInteger(numId) && numId > 0) return `id:${numId}`;
+      const handle = normalizePinterestUsername(item?.owned?.username || item?.rawId);
+      return handle ? `user:${handle}` : '';
+    };
     const ownedFromUsers = parsedUsernames.map((u, i) => ({ rawId: userBatchRes.items[i]?.id || u, owned: userBatchRes.items[i] }));
     if (batch.hasBatch && hasUsernames) {
-      const idSig = [...new Set(ownedFromIds.map((x) => Number(x.owned?.id)))].sort((a, c) => a - c).join(',');
-      const uSig = [...new Set(ownedFromUsers.map((x) => Number(x.owned?.id)))].sort((a, c) => a - c).join(',');
-      if (idSig !== uSig) {
+      const idSig = [...new Set(ownedFromIds.map(ownedIdentityKey).filter(Boolean))].sort().join(',');
+      const uSig = [...new Set(ownedFromUsers.map(ownedIdentityKey).filter(Boolean))].sort().join(',');
+      if (!idSig || idSig !== uSig) {
         return { ok: false, response: jsonResponse(badRequest('Conflicting competitor_ids and usernames values supplied.').payload, 400) };
       }
     }
     const ownedTargets = batch.hasBatch ? ownedFromIds : ownedFromUsers;
     if (singleResolved.target !== '') {
-      const uniqOwnedIds = [...new Set(ownedTargets.map((x) => Number(x.owned?.id)).filter((n) => Number.isFinite(n) && n > 0))];
+      const uniqIdentities = [...new Set(ownedTargets.map(ownedIdentityKey).filter(Boolean))];
+      const uniqHandles = [...new Set(ownedTargets.map((x) => normalizePinterestUsername(x.owned?.username || x.rawId)).filter(Boolean))];
       if (singleResolved.competitorId !== null) {
-        if (uniqOwnedIds.length !== 1 || uniqOwnedIds[0] !== singleResolved.competitorId) {
+        if (uniqIdentities.length !== 1 || uniqIdentities[0] !== `id:${singleResolved.competitorId}`) {
           return { ok: false, response: jsonResponse(badRequest('Conflicting competitor_ids and competitor_id values supplied.').payload, 400) };
         }
       } else if (singleResolved.username) {
-        const onlyHandle = ownedTargets.length === 1 ? normalizePinterestUsername(ownedTargets[0].owned?.username) : '';
-        if (uniqOwnedIds.length !== 1 || onlyHandle !== singleResolved.username) {
+        if (uniqIdentities.length !== 1 || uniqHandles.length !== 1 || uniqHandles[0] !== singleResolved.username) {
           return { ok: false, response: jsonResponse(badRequest('competitor_ids does not match username.').payload, 400) };
         }
       }

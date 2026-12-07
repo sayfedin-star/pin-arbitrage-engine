@@ -98,7 +98,7 @@ export async function fetchAdsTxt(cleanDomain, { fetchImpl = safeExternalFetch }
 /**
  * Fetches, detects network, tracks transitions, and caches results into Unified PostgreSQL.
  */
-export async function fetchAndCacheDomainAdNetwork(sql, rawDomain, { forceRefresh = false, fastPath = false, throwOnDbError = false } = {}) {
+export async function fetchAndCacheDomainAdNetwork(sql, rawDomain, { forceRefresh = false, fastPath = false, throwOnDbError = false, workspaceId = null } = {}) {
   const cleanDomain = normalizeExternalDomain(rawDomain);
   if (!cleanDomain) return null;
 
@@ -225,7 +225,7 @@ export async function fetchAndCacheDomainAdNetwork(sql, rawDomain, { forceRefres
 
   try {
     const [saved] = await sql`
-      ${domainFactsEligibleCteSql(sql, cleanDomain)}
+      ${domainFactsEligibleCteSql(sql, cleanDomain, { workspaceId })}
       INSERT INTO domain_facts (
         domain,
         ad_network,

@@ -6,12 +6,14 @@
  */
 
 import crypto from 'node:crypto';
+import { redactSecrets } from '../../http/security-and-response.mjs';
 import { decodeHtmlEntities, normalizePinterestUsername, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { sanitizeHttpUrl, decodeWireBoardVase } from '../../domain/wire-sanitizer.mjs';
 import { resolveLocalCompetitorId } from './competitors-crud.mjs';
 import { parsePositiveWorkspaceId } from '../workspaces/context.mjs';
 import { workspaceHasFullSweepCreatorSql } from '../workspaces/ownership-sql.mjs';
 import { computeBoardAgeDays } from './creator-detail-helpers.mjs';
+import { buildCreatorPinVelocityGateCtesSql } from './creator-velocity-anchor-sql.mjs';
 
 const VALID_BOARD_SORTS = new Set(['growing_7d', 'saves_desc', 'repins_desc', 'age_asc', 'pins_desc']);
 
@@ -27,11 +29,14 @@ export function generateSyntheticBoardId(competitorId, boardName) {
 export function extractBoardSlug(boardUrl = '', boardName = '') {
   const rawUrl = String(boardUrl || '').trim();
   if (rawUrl) {
-    try {
-      const pathname = rawUrl.startsWith('http') ? new URL(rawUrl).pathname : rawUrl;
-      const parts = pathname.split('/').filter(Boolean);
-      if (parts.length >= 2) return decodeURIComponent(parts[1]).trim();
-    } catch (_) {}
+    let pathname = rawUrl;
+    if (rawUrl.startsWith('http')) {
+      try { pathname = new URL(rawUrl).pathname; } catch (_urlErr) { pathname = ''; }
+    }
+    const parts = pathname.split('/').filter(Boolean);
+    if (parts.length >= 2) {
+      try { return decodeURIComponent(parts[1]).trim(); } catch (_decErr) { return parts[1].trim(); }
+    }
   }
   return String(boardName || '')
     .trim()
@@ -164,11 +169,13 @@ export async function getCompetitorBoards(sql, competitorId, {
     if (fsRow?.username && !cleanUser) cleanUser = normalizePinterestUsername(fsRow.username);
     if (!fsRow?.has_full_sweep) return [];
   } else if (!cleanUser) {
-    try {
-      const [row] = await sql`SELECT username FROM competitor_profiles WHERE id = ${numericId} LIMIT 1;`;
-      if (row?.username) cleanUser = normalizePinterestUsername(row.username);
-    } catch (_) {}
+    const userRows = await sql`SELECT username FROM competitor_profiles WHERE id = ${numericId} LIMIT 1;`;
+    const row = Array.isArray(userRows) ? userRows[0] : null;
+    if (row?.username) cleanUser = normalizePinterestUsername(row.username);
   }
+
+  const rawBoardVelGateSql = buildCreatorPinVelocityGateCtesSql(sql, { wid, pinIdsCteName: 'board_pin_scope' });
+  const board24hVelGateSql = buildCreatorPinVelocityGateCtesSql(sql, { wid, pinIdsCteName: 'board_pin_scope' });
 
   const [storedBoards, rawBoards, board24hRows] = await Promise.all([
     sql`
@@ -182,29 +189,56 @@ export async function getCompetitorBoards(sql, competitorId, {
       ORDER BY pin_count DESC;
     `,
     sql`
-      SELECT
-        COALESCE(NULLIF(TRIM(ump.board_name), ''), 'General') AS name,
-        COUNT(*)::int AS pin_count,
-        0::int AS follower_count,
-        COALESCE(SUM(COALESCE(ump.save_count, 0)), 0)::bigint AS total_saves,
-        COALESCE(SUM(COALESCE(ump.repin_count, 0)), 0)::bigint AS total_repins,
-        COALESCE(SUM(COALESCE(ump.delta_saves_24h, ump.daily_save_velocity, 0)), 0)::double precision AS gain_24h,
-        MAX(ump.created_at_pinterest) AS last_pinned_at,
-        MIN(ump.created_at_pinterest) AS board_created_at
-      FROM competitor_board_pins cbp
-      JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
-      WHERE cbp.competitor_id = ${numericId} AND ump.board_name IS NOT NULL AND TRIM(ump.board_name) <> ''
-      GROUP BY name
+      WITH board_pin_scope AS MATERIALIZED (
+        SELECT
+          cbp.pin_id,
+          ump.board_name,
+          ump.save_count,
+          ump.repin_count,
+          ump.delta_saves_24h,
+          ump.daily_save_velocity,
+          ump.created_at_pinterest
+        FROM competitor_board_pins cbp
+        JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
+        WHERE cbp.competitor_id = ${numericId} AND ump.board_name IS NOT NULL AND TRIM(ump.board_name) <> ''
+      ),
+      ${rawBoardVelGateSql}
+      board_rollup AS (
+        SELECT
+          COALESCE(NULLIF(TRIM(bps.board_name), ''), 'General') AS name,
+          COUNT(*)::int AS pin_count,
+          0::int AS follower_count,
+          COALESCE(SUM(COALESCE(bps.save_count, 0)), 0)::bigint AS total_saves,
+          COALESCE(SUM(COALESCE(bps.repin_count, 0)), 0)::bigint AS total_repins,
+          COALESCE(SUM(CASE WHEN pvg.pin_id IS NOT NULL THEN COALESCE(bps.delta_saves_24h, bps.daily_save_velocity, 0) ELSE 0 END), 0)::double precision AS gain_24h,
+          MAX(bps.created_at_pinterest) AS last_pinned_at,
+          MIN(bps.created_at_pinterest) AS board_created_at
+        FROM board_pin_scope bps
+        LEFT JOIN pin_velocity_gate pvg ON pvg.pin_id = bps.pin_id
+        GROUP BY name
+      )
+      SELECT *
+      FROM board_rollup
       ORDER BY pin_count DESC;
     `,
     sql`
-      SELECT
-        cbp.board_id,
-        COALESCE(SUM(COALESCE(ump.delta_saves_24h, ump.daily_save_velocity, 0)), 0)::double precision AS gain_24h
-      FROM competitor_board_pins cbp
-      JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
-      WHERE cbp.competitor_id = ${numericId}
-      GROUP BY cbp.board_id;
+      WITH board_pin_scope AS MATERIALIZED (
+        SELECT cbp.board_id, cbp.pin_id, ump.delta_saves_24h, ump.daily_save_velocity
+        FROM competitor_board_pins cbp
+        JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
+        WHERE cbp.competitor_id = ${numericId}
+      ),
+      ${board24hVelGateSql}
+      board_24h_gains AS (
+        SELECT
+          cbp.board_id,
+          COALESCE(SUM(CASE WHEN pvg.pin_id IS NOT NULL THEN COALESCE(cbp.delta_saves_24h, cbp.daily_save_velocity, 0) ELSE 0 END), 0)::double precision AS gain_24h
+        FROM board_pin_scope cbp
+        LEFT JOIN pin_velocity_gate pvg ON pvg.pin_id = cbp.pin_id
+        GROUP BY cbp.board_id
+      )
+      SELECT board_id, gain_24h
+      FROM board_24h_gains;
     `
   ]);
 
@@ -313,7 +347,9 @@ export async function getCompetitorBoards(sql, competitorId, {
           if (c) b.image_cover_url = c;
         }
       }
-    } catch (_) {}
+    } catch (coverErr) {
+      console.warn('[getCompetitorBoards] Board cover fallback warning:', redactSecrets(coverErr?.message || String(coverErr)));
+    }
   }
 
   return sortBoardList(boards, sort);

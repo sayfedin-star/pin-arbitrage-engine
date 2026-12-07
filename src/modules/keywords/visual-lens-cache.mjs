@@ -11,7 +11,9 @@
  */
 
 import { jsonbParam } from '../../db/client.mjs';
+import { redactSecrets } from '../../http/security-and-response.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
+import { isPgProgrammingError } from './trends-cache.mjs';
 
 const seedPinMemoryCache = new Map();
 const MAX_SEED_PIN_CACHE = 500;
@@ -78,7 +80,8 @@ export async function getCachedVisualSearchMatches(sql, pinId, optionsOrEnv = nu
       };
     }
   } catch (err) {
-    console.warn(`[visual-lens-cache] Cache lookup error for ws=${wid} pin=${cleanPin}:`, err.message);
+    if (isPgProgrammingError(err)) throw err;
+    console.warn(`[visual-lens-cache] Cache lookup error for ws=${wid} pin=${cleanPin}:`, redactSecrets(err?.message || String(err)));
   }
 
   return null;
@@ -108,7 +111,8 @@ export async function purgeExpiredVisualCache(sql, batchLimit = 500) {
     `;
     return res.length;
   } catch (err) {
-    console.warn(`[visual-lens-cache] Eviction purge warning:`, err.message);
+    if (isPgProgrammingError(err)) throw err;
+    console.warn('[visual-lens-cache] Eviction purge warning:', redactSecrets(err?.message || String(err)));
     return 0;
   }
 }
@@ -148,13 +152,14 @@ export async function setCachedVisualSearchMatches(sql, pinId, matches, ttlDays 
     // Opportunistic cleanup: 2% probability on write
     if (Math.random() < 0.02) {
       purgeExpiredVisualCache(sql).catch((err) => {
-        console.warn(`[visual-lens-cache] Opportunistic purge error:`, err.message);
+        console.warn('[visual-lens-cache] Opportunistic purge error:', redactSecrets(err?.message || String(err)));
       });
     }
 
     return true;
   } catch (err) {
-    console.warn(`[visual-lens-cache] Cache write error for ws=${wid} pin=${cleanPin}:`, err.message);
+    if (isPgProgrammingError(err)) throw err;
+    console.warn(`[visual-lens-cache] Cache write error for ws=${wid} pin=${cleanPin}:`, redactSecrets(err?.message || String(err)));
     return false;
   }
 }
@@ -165,8 +170,13 @@ export async function invalidateCachedVisualSearchMatches(sql, pinId, optionsOrE
   const wid = resolveVisualWorkspaceId(optionsOrEnv);
   seedPinMemoryCache.delete(makeVisualCacheKey(wid, cleanPin));
   if (!sql || typeof sql !== 'function') return;
-  await sql`
-    DELETE FROM pin_visual_search_cache
-    WHERE workspace_id = ${wid} AND pin_id = ${cleanPin};
-  `.catch(() => {});
+  try {
+    await sql`
+      DELETE FROM pin_visual_search_cache
+      WHERE workspace_id = ${wid} AND pin_id = ${cleanPin};
+    `;
+  } catch (err) {
+    if (isPgProgrammingError(err)) throw err;
+    console.warn(`[visual-lens-cache] Cache invalidation error for ws=${wid} pin=${cleanPin}:`, redactSecrets(err?.message || String(err)));
+  }
 }

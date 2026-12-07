@@ -7,7 +7,7 @@
 import { escapeSqlWildcards } from '../../utils.mjs';
 import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
-import { resolveNumericCompetitorId } from './competitors-crud.mjs';
+import { resolveLocalCompetitorId } from './competitors-crud.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
 
 const decodeSafeUrl = (raw) => (raw ? sanitizeHttpUrl(String(raw), { allowRelative: false }) : '');
@@ -17,7 +17,7 @@ const decodeSafeUrl = (raw) => (raw ? sanitizeHttpUrl(String(raw), { allowRelati
  */
 export async function getCompetitorRelatedIntersections(sql, competitorId, options = {}) {
   const wid = parsePositiveWorkspaceId(options.workspaceId ?? options.workspace_id) || DEFAULT_WORKSPACE_ID;
-  const numericId = await resolveNumericCompetitorId(sql, competitorId);
+  const numericId = await resolveLocalCompetitorId(sql, competitorId);
   if (!numericId || isNaN(numericId)) throw new Error('Valid competitorId is required.');
 
   const rawMin = options.min_overlap ?? options.min_seed_overlap;

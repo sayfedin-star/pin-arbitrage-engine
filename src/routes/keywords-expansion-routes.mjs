@@ -224,27 +224,26 @@ export async function keywordsExpansionRoutesPlugin(app) {
       return jsonResponse({ success: false, error: 'PINTEREST_RATE_LIMITED', message: `Pinterest rate-limit circuit breaker is active. Operations cooling down for ${cb.remaining_seconds}s.`, retry_after: cb.remaining_seconds, reason: cb.reason, ...(cb.host ? { host: cb.host } : {}) }, 429);
     }
     const activeCookie = sql
-      ? await resolveActivePinterestCookie(sql, { workspaceId, env }).catch(() => null)
+      ? await resolveActivePinterestCookie(sql, { workspaceId, env })
       : null;
     const result = await fetchPinterestTrends(term, country, true, { sql, workspaceId, folderId, seedKeywordId, env });
     if (result && result.success) {
       cacheFolderTrends(term, result);
     }
     if (result && result.success && sql && term) {
-      try {
-        const popResult = await fetchPinterestTrendsPopularPins(sql, term, country, true, {
-          workspaceId,
-          cookie: activeCookie?.rawCookie || '',
-          includeCollage: !(Array.isArray(result.collage_images) && result.collage_images.length > 0),
-          env
-        });
-        if (popResult?.success && popResult?.popular_pins) {
-          result.popular_pins = popResult.popular_pins;
-        }
-        if ((!result.collage_images || result.collage_images.length === 0) && popResult?.collage_images?.length > 0) {
-          result.collage_images = popResult.collage_images;
-        }
-      } catch (_) {}
+      const popResult = await fetchPinterestTrendsPopularPins(sql, term, country, true, {
+        workspaceId,
+        cookie: activeCookie?.rawCookie || '',
+        resolvedCookie: activeCookie,
+        includeCollage: !(Array.isArray(result.collage_images) && result.collage_images.length > 0),
+        env
+      });
+      if (popResult?.success && popResult?.popular_pins) {
+        result.popular_pins = popResult.popular_pins;
+      }
+      if ((!result.collage_images || result.collage_images.length === 0) && popResult?.collage_images?.length > 0) {
+        result.collage_images = popResult.collage_images;
+      }
     }
     return jsonResponse(result, result.success ? 200 : 400);
   });
@@ -268,34 +267,33 @@ export async function keywordsExpansionRoutesPlugin(app) {
       cacheFolderTrends(term, result);
     }
     if (result && result.success && sql && term) {
-      try {
-        const clean = term.trim().toLowerCase();
-        const [kw] = await sql`
-          SELECT wk.popular_pins
-          FROM workspace_keywords wk
-          JOIN tracked_keywords tk ON tk.id = wk.keyword_id
-          WHERE wk.workspace_id = ${workspaceId} AND LOWER(tk.keyword) = ${clean}
-          LIMIT 1;
-        `;
-        if (!force && kw && Array.isArray(kw.popular_pins) && kw.popular_pins.length > 0) {
-          result.popular_pins = sanitizePopularPinsList(kw.popular_pins);
-        } else if (force || !kw?.popular_pins || kw.popular_pins.length === 0) {
-          const activeCookie = await resolveActivePinterestCookie(sql, { workspaceId, env }).catch(() => null);
-          const popResult = await fetchPinterestTrendsPopularPins(sql, term, country, force, {
-            workspaceId,
-            readOnly: true,
-            cookie: activeCookie?.rawCookie || '',
-            includeCollage: !(Array.isArray(result.collage_images) && result.collage_images.length > 0),
-            env
-          });
-          if (popResult?.success && popResult?.popular_pins) {
-            result.popular_pins = popResult.popular_pins;
-          }
-          if ((!result.collage_images || result.collage_images.length === 0) && popResult?.collage_images?.length > 0) {
-            result.collage_images = popResult.collage_images;
-          }
+      const clean = term.trim().toLowerCase();
+      const [kw] = await sql`
+        SELECT wk.popular_pins
+        FROM workspace_keywords wk
+        JOIN tracked_keywords tk ON tk.id = wk.keyword_id
+        WHERE wk.workspace_id = ${workspaceId} AND LOWER(tk.keyword) = ${clean}
+        LIMIT 1;
+      `;
+      if (!force && kw && Array.isArray(kw.popular_pins) && kw.popular_pins.length > 0) {
+        result.popular_pins = sanitizePopularPinsList(kw.popular_pins);
+      } else if (force || !kw?.popular_pins || kw.popular_pins.length === 0) {
+        const activeCookie = await resolveActivePinterestCookie(sql, { workspaceId, env });
+        const popResult = await fetchPinterestTrendsPopularPins(sql, term, country, force, {
+          workspaceId,
+          readOnly: true,
+          cookie: activeCookie?.rawCookie || '',
+          resolvedCookie: activeCookie,
+          includeCollage: !(Array.isArray(result.collage_images) && result.collage_images.length > 0),
+          env
+        });
+        if (popResult?.success && popResult?.popular_pins) {
+          result.popular_pins = popResult.popular_pins;
         }
-      } catch (_) {}
+        if ((!result.collage_images || result.collage_images.length === 0) && popResult?.collage_images?.length > 0) {
+          result.collage_images = popResult.collage_images;
+        }
+      }
     }
     return jsonResponse(result, result.success ? 200 : 400);
   });

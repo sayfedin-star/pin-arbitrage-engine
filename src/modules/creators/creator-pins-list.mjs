@@ -7,6 +7,7 @@
  */
 
 import { escapeSqlWildcards } from '../../utils.mjs';
+import { redactSecrets } from '../../http/security-and-response.mjs';
 import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX, isPinterestInternalDomain } from '../domains/domain-constants.mjs';
 import { decodeHtmlEntities, normalizePinterestUsername } from '../../domain/normalizers.mjs';
 import { sanitizeHttpUrl, sanitizeDestinationUrl, sanitizeWireAnnotations } from '../../domain/wire-sanitizer.mjs';
@@ -16,6 +17,7 @@ import { deriveBrandPreviewAlias } from './creator-detail-service.mjs';
 import { buildCreatorFolderScopeFilterSql } from './creator-detail-helpers.mjs';
 import { fetchCreatorPinsFacetsAndTotals } from './creator-pins-totals.mjs';
 import { resolveCreatorPrimaryDomain } from './creator-top-url-pins.mjs';
+import { buildCreatorPinVelocityGateCtesSql } from './creator-velocity-anchor-sql.mjs';
 
 function sanitizeExternalPinUrl(raw) {
   if (!raw) return '';
@@ -70,35 +72,31 @@ async function resolveCreatorTargetForPinsList(sql, competitorIdOrUsername, {
     primaryDomain = extractDomainFromSafeWebsiteUrl(prefetchedProfile.website_url);
     if (resolvedFullSweep === null) resolvedFullSweep = Boolean(prefetchedProfile.has_full_sweep);
   } else if (!isNaN(numericId) && numericId > 0) {
-    try {
-      const [c] = await sql`SELECT cp.id, cp.username, cp.website_url, ${workspaceHasFullSweepCreatorSql(sql, wid, 'cp')} AS has_full_sweep FROM competitor_profiles cp WHERE cp.id = ${numericId} LIMIT 1;`;
-      if (c) {
-        if (cleanUsername && normalizePinterestUsername(c.username) !== cleanUsername) {
-          numericId = null;
-        } else {
-          cleanUsername = c.username;
-          primaryDomain = extractDomainFromSafeWebsiteUrl(c.website_url);
-          if (resolvedFullSweep === null) resolvedFullSweep = Boolean(c.has_full_sweep);
-        }
-      } else {
+    const profRows = await sql`SELECT cp.id, cp.username, cp.website_url, ${workspaceHasFullSweepCreatorSql(sql, wid, 'cp')} AS has_full_sweep FROM competitor_profiles cp WHERE cp.id = ${numericId} LIMIT 1;`;
+    const c = Array.isArray(profRows) ? profRows[0] : null;
+    if (c) {
+      if (cleanUsername && normalizePinterestUsername(c.username) !== cleanUsername) {
         numericId = null;
+      } else {
+        cleanUsername = c.username;
+        primaryDomain = extractDomainFromSafeWebsiteUrl(c.website_url);
+        if (resolvedFullSweep === null) resolvedFullSweep = Boolean(c.has_full_sweep);
       }
-    } catch (_) {
+    } else {
       numericId = null;
     }
   } else {
     if (!cleanUsername) cleanUsername = normalizePinterestUsername(rawCompArg);
     numericId = null;
     if (cleanUsername) {
-      try {
-        const [c] = await sql`SELECT cp.id, cp.username, cp.website_url, ${workspaceHasFullSweepCreatorSql(sql, wid, 'cp')} AS has_full_sweep FROM competitor_profiles cp WHERE LOWER(cp.username) = ${cleanUsername} LIMIT 1;`;
-        if (c) {
-          numericId = c.id;
-          cleanUsername = c.username;
-          primaryDomain = extractDomainFromSafeWebsiteUrl(c.website_url);
-          if (resolvedFullSweep === null) resolvedFullSweep = Boolean(c.has_full_sweep);
-        }
-      } catch (_) {}
+      const profRows = await sql`SELECT cp.id, cp.username, cp.website_url, ${workspaceHasFullSweepCreatorSql(sql, wid, 'cp')} AS has_full_sweep FROM competitor_profiles cp WHERE LOWER(cp.username) = ${cleanUsername} LIMIT 1;`;
+      const c = Array.isArray(profRows) ? profRows[0] : null;
+      if (c) {
+        numericId = c.id;
+        cleanUsername = c.username;
+        primaryDomain = extractDomainFromSafeWebsiteUrl(c.website_url);
+        if (resolvedFullSweep === null) resolvedFullSweep = Boolean(c.has_full_sweep);
+      }
     }
   }
 
@@ -148,7 +146,9 @@ export async function listCompetitorAccountPins(sql, competitorIdOrUsername, opt
         preloadedProfile: { username: cleanUsername || '', website_url: '' }
       });
       if (inferredDomain) primaryDomain = inferredDomain;
-    } catch (_) {}
+    } catch (domErr) {
+      console.warn('[listCompetitorAccountPins] Primary domain inference warning:', redactSecrets(domErr?.message || String(domErr)));
+    }
   }
 
   const pNum = Math.max(1, parseInt(page, 10) || 1);
@@ -181,6 +181,7 @@ export async function listCompetitorAccountPins(sql, competitorIdOrUsername, opt
   const folderScopeFilterSql = buildCreatorFolderScopeFilterSql(sql, {
     folderId: safeFolderId, wid, numericId, pinIdExpr: 'e.pin_id', clause: 'AND', includeCreatorTracked: true
   });
+  const velocityGateCtesSql = buildCreatorPinVelocityGateCtesSql(sql, { wid, pinIdsCteName: 'raw_enriched' });
 
   const rowsPromise = sql`
     WITH direct_pins AS MATERIALIZED (
@@ -224,7 +225,7 @@ export async function listCompetitorAccountPins(sql, competitorIdOrUsername, opt
       ) dp_raw
       ORDER BY pin_id, src_priority ASC
     ),
-    enriched AS (
+    raw_enriched AS MATERIALIZED (
       SELECT
         dp.competitor_id, dp.board_id, dp.pin_id,
         CASE WHEN ${activeScope} = 'external' THEN 'external'::text ELSE 'official'::text END AS attribution_source,
@@ -234,14 +235,13 @@ export async function listCompetitorAccountPins(sql, competitorIdOrUsername, opt
         COALESCE(dp.cb_board_name, dp.board_name, '') AS board_name, dp.board_slug, COALESCE(dp.image_url, '') AS image_url,
         COALESCE(dp.save_count, 0)::bigint AS save_count, COALESCE(dp.repin_count, 0)::bigint AS repin_count,
         COALESCE(dp.comment_count, 0)::int AS comment_count, COALESCE(dp.share_count, 0)::bigint AS share_count,
-        dp.daily_save_velocity::numeric AS velocity, dp.delta_saves_24h::numeric AS delta_saves_24h,
-        COALESCE(dp.delta_repins_24h, 0)::numeric AS delta_repins_24h, COALESCE(dp.is_linkless, FALSE) AS is_linkless,
+        dp.daily_save_velocity::numeric AS raw_velocity, dp.delta_saves_24h::numeric AS raw_delta_saves_24h,
+        dp.delta_repins_24h::numeric AS raw_delta_repins_24h, COALESCE(dp.is_linkless, FALSE) AS is_linkless,
         COALESCE(NULLIF(dp.dominant_color, '#888888'), '#888888') AS dominant_color,
         COALESCE(CASE WHEN jsonb_typeof(dp.visual_annotations) = 'array' AND jsonb_array_length(dp.visual_annotations) > 0 THEN dp.visual_annotations ELSE NULL END, '[]'::jsonb) AS annotations,
         '{}'::jsonb AS reactions, COALESCE(dp.alt_text, '') AS alt_text,
         dp.created_at_pinterest, dp.first_discovered_at AS first_seen_at, dp.updated_at AS last_seen_at,
-        (COALESCE(dp.is_product, false) OR COALESCE(dp.clean_domain ILIKE '%etsy%' OR dp.clean_domain ILIKE '%shopify%' OR dp.clean_domain ILIKE '%amazon%' OR dp.destination_url ILIKE '%/listing/%' OR dp.destination_url ILIKE '%/product/%' OR dp.destination_url ILIKE '%/item/%' OR dp.destination_url ILIKE '%gumroad.com%', false)) AS is_product,
-        (COALESCE(dp.save_count, 0) >= 100 OR COALESCE(dp.daily_save_velocity, 0) >= 3.5) AS is_qualified
+        (COALESCE(dp.is_product, false) OR COALESCE(dp.clean_domain ILIKE '%etsy%' OR dp.clean_domain ILIKE '%shopify%' OR dp.clean_domain ILIKE '%amazon%' OR dp.destination_url ILIKE '%/listing/%' OR dp.destination_url ILIKE '%/product/%' OR dp.destination_url ILIKE '%/item/%' OR dp.destination_url ILIKE '%gumroad.com%', false)) AS is_product
       FROM direct_pins dp
       WHERE ${activeScope} <> 'curators'
         AND (
@@ -258,14 +258,13 @@ export async function listCompetitorAccountPins(sql, competitorIdOrUsername, opt
         COALESCE(ump.board_name, '') AS board_name, ump.board_slug, COALESCE(ump.image_url, '') AS image_url,
         COALESCE(ump.save_count, 0)::bigint AS save_count, COALESCE(ump.repin_count, 0)::bigint AS repin_count,
         COALESCE(ump.comment_count, 0)::int AS comment_count, COALESCE(ump.share_count, 0)::bigint AS share_count,
-        ump.daily_save_velocity::numeric AS velocity, ump.delta_saves_24h::numeric AS delta_saves_24h,
-        COALESCE(ump.delta_repins_24h, 0)::numeric AS delta_repins_24h, COALESCE(ump.is_linkless, FALSE) AS is_linkless,
+        ump.daily_save_velocity::numeric AS raw_velocity, ump.delta_saves_24h::numeric AS raw_delta_saves_24h,
+        ump.delta_repins_24h::numeric AS raw_delta_repins_24h, COALESCE(ump.is_linkless, FALSE) AS is_linkless,
         COALESCE(NULLIF(ump.dominant_color, '#888888'), '#888888') AS dominant_color,
         COALESCE(CASE WHEN jsonb_typeof(ump.visual_annotations) = 'array' AND jsonb_array_length(ump.visual_annotations) > 0 THEN ump.visual_annotations ELSE NULL END, '[]'::jsonb) AS annotations,
         '{}'::jsonb AS reactions, COALESCE(ump.alt_text, '') AS alt_text,
         ump.created_at_pinterest, ump.first_discovered_at AS first_seen_at, ump.updated_at AS last_seen_at,
-        (COALESCE(ump.is_product, false) OR COALESCE(ump.clean_domain ILIKE '%etsy%' OR ump.clean_domain ILIKE '%shopify%' OR ump.clean_domain ILIKE '%amazon%' OR ump.destination_url ILIKE '%/listing/%' OR ump.destination_url ILIKE '%/product/%' OR ump.destination_url ILIKE '%/item/%' OR ump.destination_url ILIKE '%gumroad.com%', false)) AS is_product,
-        (COALESCE(ump.save_count, 0) >= 100 OR COALESCE(ump.daily_save_velocity, 0) >= 3.5) AS is_qualified
+        (COALESCE(ump.is_product, false) OR COALESCE(ump.clean_domain ILIKE '%etsy%' OR ump.clean_domain ILIKE '%shopify%' OR ump.clean_domain ILIKE '%amazon%' OR ump.destination_url ILIKE '%/listing/%' OR ump.destination_url ILIKE '%/product/%' OR ump.destination_url ILIKE '%/item/%' OR ump.destination_url ILIKE '%gumroad.com%', false)) AS is_product
       FROM universal_master_pins ump
       WHERE ${activeScope} IN ('ecosystem', 'curators', 'all')
         AND ${primaryDomain} <> ''
@@ -274,6 +273,21 @@ export async function listCompetitorAccountPins(sql, competitorIdOrUsername, opt
         AND ${visiblePinFilterSql}
         AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) NOT IN ('', 'uploaded by user', 'uploaded by pinner', 'anonymous', 'community_curator', ${normCreatorUser}, ${brandPreviewAlias})
         AND NOT EXISTS (SELECT 1 FROM direct_pins dp_ex WHERE dp_ex.pin_id = ump.pin_id)
+    ),
+    ${velocityGateCtesSql}
+    enriched AS (
+      SELECT
+        re.competitor_id, re.board_id, re.pin_id, re.attribution_source, re.curator_username,
+        re.title, re.description, re.link_domain, re.destination_url, re.board_name, re.board_slug, re.image_url,
+        re.save_count, re.repin_count, re.comment_count, re.share_count,
+        CASE WHEN pvg.pin_id IS NOT NULL THEN re.raw_velocity ELSE NULL END::numeric AS velocity,
+        CASE WHEN pvg.pin_id IS NOT NULL THEN re.raw_delta_saves_24h ELSE NULL END::numeric AS delta_saves_24h,
+        CASE WHEN pvg.pin_id IS NOT NULL THEN re.raw_delta_repins_24h ELSE NULL END::numeric AS delta_repins_24h,
+        re.is_linkless, re.dominant_color, re.annotations, re.reactions, re.alt_text,
+        re.created_at_pinterest, re.first_seen_at, re.last_seen_at, re.is_product,
+        (COALESCE(re.save_count, 0) >= 100 OR (pvg.pin_id IS NOT NULL AND COALESCE(re.raw_velocity, 0) >= 3.5)) AS is_qualified
+      FROM raw_enriched re
+      LEFT JOIN pin_velocity_gate pvg ON pvg.pin_id = re.pin_id
     ),
     filtered AS (
       SELECT e.*
@@ -390,6 +404,8 @@ export async function listCompetitorAccountPins(sql, competitorIdOrUsername, opt
       const ageDays = Number.isFinite(parsedMs) ? Math.max(1, Math.round((now - parsedMs) / 86_400_000)) : null;
       const rawDelta24h = (r.delta_saves_24h !== null && r.delta_saves_24h !== undefined && r.delta_saves_24h !== '') ? Number(r.delta_saves_24h) : NaN;
       const deltaSaves24hVal = Number.isFinite(rawDelta24h) ? Number(rawDelta24h.toFixed(1)) : null;
+      const rawDeltaRepins24h = (r.delta_repins_24h !== null && r.delta_repins_24h !== undefined && r.delta_repins_24h !== '') ? Number(r.delta_repins_24h) : NaN;
+      const deltaRepins24hVal = Number.isFinite(rawDeltaRepins24h) ? Number(rawDeltaRepins24h.toFixed(1)) : null;
 
       return {
         ...r,
@@ -410,7 +426,7 @@ export async function listCompetitorAccountPins(sql, competitorIdOrUsername, opt
         velocity: velocityVal,
         daily_save_velocity: velocityVal,
         delta_saves_24h: deltaSaves24hVal,
-        delta_repins_24h: Number(r.delta_repins_24h || 0),
+        delta_repins_24h: deltaRepins24hVal,
         age_days: ageDays,
         stage: computePinStage(velocityVal ?? 0, deltaSaves24hVal ?? 0, ageDays),
         is_linkless: Boolean(r.is_linkless),

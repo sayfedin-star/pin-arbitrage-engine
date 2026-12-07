@@ -5,7 +5,8 @@
  * Backed cleanly by `trends_cache`, `workspace_newborn_pins`, and `keyword_expansions`.
  */
 
-import { invalidateWorkspaceEdgeCache } from '../../http/security-and-response.mjs';
+import { isFatalPgSqlError } from '../../db/retry.mjs';
+import { invalidateWorkspaceEdgeCache, redactSecrets } from '../../http/security-and-response.mjs';
 import { getTrendsCacheEntry, setTrendsCacheEntry } from '../keywords/trends-cache.mjs';
 import {
   persistTrendsExpansions,
@@ -32,6 +33,13 @@ import { sanitizeNewbornWireMetadata } from './surface-normalizers-helpers.mjs';
 function sanitizeLaunchpadTrendItem(item) {
   if (!item || typeof item !== 'object' || Array.isArray(item)) return item;
   return sanitizeNewbornWireMetadata(item);
+}
+
+function handleExpansionPersistError(label) {
+  return (err) => {
+    if (isFatalPgSqlError(err)) throw err;
+    console.warn(`[newborn/launchpad] Failed to persist ${label} expansions:`, redactSecrets(err?.message || String(err)));
+  };
 }
 
 export { fetchNewbornCandidateAccounts } from './launchpad-accounts.mjs';
@@ -288,7 +296,7 @@ export async function refreshNewbornLaunchpadFeed(sql, options = {}) {
             sourceType: trendSourceType,
             country: resolvedCountry,
             l1Interest: resolvedInterest !== 'all' ? resolvedInterest : null
-          }).catch(() => {})
+          }).catch(handleExpansionPersistError(trendSourceType))
         : Promise.resolve(),
       zqCombined.length > 0
         ? persistTypeaheadExpansions(sql, {
@@ -298,7 +306,7 @@ export async function refreshNewbornLaunchpadFeed(sql, options = {}) {
             suggestions: zqCombined,
             sourceType: 'zero_query',
             country: resolvedCountry
-          }).catch(() => {})
+          }).catch(handleExpansionPersistError('zero_query'))
         : Promise.resolve()
     ]);
   }
@@ -384,7 +392,7 @@ export async function getNewbornIdeaPageIntelligence(term, {
       relatedInterests: info.related_interests || [],
       ideasPivots: info.ideas_pivots || [],
       country
-    }).catch(() => {});
+    }).catch(handleExpansionPersistError('idea_page'));
   }
   return sanitizeWireMetadata({
     ok: true,

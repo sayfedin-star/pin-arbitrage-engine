@@ -5,6 +5,7 @@
  */
 
 import { escapeSqlWildcards } from '../../utils.mjs';
+import { redactSecrets } from '../../http/security-and-response.mjs';
 import { fetchBoardDetailUnauth } from '../../core/pinterest/index.mjs';
 import { jsonbParam, runInTx } from '../../db/client.mjs';
 import { decodeHtmlEntities, normalizePinterestUsername, toSafePrimitiveString } from '../../domain/normalizers.mjs';
@@ -41,15 +42,14 @@ export async function getOrSyncBoardDetail(sql, username, boardNameOrSlug, optio
 
   let competitorId = null;
   let hasFullSweep = options?.hasFullSweep === true;
-  try {
-    const [c] = wid !== null && typeof options?.hasFullSweep !== 'boolean'
-      ? await sql`SELECT cp.id, cp.username, ${workspaceHasFullSweepCreatorSql(sql, wid, 'cp')} AS has_full_sweep FROM competitor_profiles cp WHERE LOWER(cp.username) = ${cleanUsername} LIMIT 1;`
-      : await sql`SELECT id, username FROM competitor_profiles WHERE LOWER(username) = ${cleanUsername} LIMIT 1;`;
-    if (c?.id) competitorId = c.id;
-    if (wid !== null && typeof options?.hasFullSweep !== 'boolean') {
-      hasFullSweep = Boolean(c?.has_full_sweep);
-    }
-  } catch (_) {}
+  const profRows = wid !== null && typeof options?.hasFullSweep !== 'boolean'
+    ? await sql`SELECT cp.id, cp.username, ${workspaceHasFullSweepCreatorSql(sql, wid, 'cp')} AS has_full_sweep FROM competitor_profiles cp WHERE LOWER(cp.username) = ${cleanUsername} LIMIT 1;`
+    : await sql`SELECT id, username FROM competitor_profiles WHERE LOWER(username) = ${cleanUsername} LIMIT 1;`;
+  const c = Array.isArray(profRows) ? profRows[0] : null;
+  if (c?.id) competitorId = c.id;
+  if (wid !== null && typeof options?.hasFullSweep !== 'boolean') {
+    hasFullSweep = Boolean(c?.has_full_sweep);
+  }
 
   if (wid !== null && !hasFullSweep) {
     const err = new Error('Full Sweep mode is required to access scraped board details.');
@@ -61,24 +61,22 @@ export async function getOrSyncBoardDetail(sql, username, boardNameOrSlug, optio
 
   let existingBoard = null;
   if (competitorId) {
-    try {
-      const rows = await sql`
-        SELECT * FROM competitor_boards
-        WHERE competitor_id = ${competitorId}
-          AND (
-            board_id = ${rawBoard} OR
-            LOWER(TRIM(name)) = ${rawBoard.toLowerCase()} OR
-            REPLACE(LOWER(TRIM(name)), ' ', '-') = REPLACE(${rawBoard.toLowerCase()}, ' ', '-') OR
-            REPLACE(LOWER(TRIM(name)), '-', ' ') = REPLACE(${rawBoard.toLowerCase()}, '-', ' ') OR
-            LOWER(REGEXP_REPLACE(REGEXP_REPLACE(TRIM(name), '[^[:alnum:]]+', '-', 'g'), '^-|-$', '', 'g')) = LOWER(REGEXP_REPLACE(REGEXP_REPLACE(${rawBoard}, '[^[:alnum:]]+', '-', 'g'), '^-|-$', '', 'g')) OR
-            url ILIKE ${'%' + escapeSqlWildcards(encodeURIComponent(rawBoard.toLowerCase().replace(/\s+/g, '-'))) + '%'} ESCAPE '\\' OR
-            url ILIKE ${'%' + escapeSqlWildcards(rawBoard.toLowerCase().replace(/\s+/g, '-')) + '%'} ESCAPE '\\'
-          )
-        ORDER BY (CASE WHEN board_id NOT LIKE 'cb-%' THEN 0 ELSE 1 END) ASC, pin_count DESC
-        LIMIT 1;
-      `;
-      existingBoard = rows[0] || null;
-    } catch (_) {}
+    const rows = await sql`
+      SELECT * FROM competitor_boards
+      WHERE competitor_id = ${competitorId}
+        AND (
+          board_id = ${rawBoard} OR
+          LOWER(TRIM(name)) = ${rawBoard.toLowerCase()} OR
+          REPLACE(LOWER(TRIM(name)), ' ', '-') = REPLACE(${rawBoard.toLowerCase()}, ' ', '-') OR
+          REPLACE(LOWER(TRIM(name)), '-', ' ') = REPLACE(${rawBoard.toLowerCase()}, '-', ' ') OR
+          LOWER(REGEXP_REPLACE(REGEXP_REPLACE(TRIM(name), '[^[:alnum:]]+', '-', 'g'), '^-|-$', '', 'g')) = LOWER(REGEXP_REPLACE(REGEXP_REPLACE(${rawBoard}, '[^[:alnum:]]+', '-', 'g'), '^-|-$', '', 'g')) OR
+          url ILIKE ${'%' + escapeSqlWildcards(encodeURIComponent(rawBoard.toLowerCase().replace(/\s+/g, '-'))) + '%'} ESCAPE '\\' OR
+          url ILIKE ${'%' + escapeSqlWildcards(rawBoard.toLowerCase().replace(/\s+/g, '-')) + '%'} ESCAPE '\\'
+        )
+      ORDER BY (CASE WHEN board_id NOT LIKE 'cb-%' THEN 0 ELSE 1 END) ASC, pin_count DESC
+      LIMIT 1;
+    `;
+    existingBoard = Array.isArray(rows) ? (rows[0] || null) : null;
   }
 
   const existingMeta = (typeof existingBoard?.metadata === 'object' && existingBoard?.metadata !== null) ? existingBoard.metadata : {};
@@ -132,7 +130,7 @@ export async function getOrSyncBoardDetail(sql, username, boardNameOrSlug, optio
       if (candidate && (candidate.board_id || candidate.name)) scraped = candidate;
     }
   } catch (err) {
-    console.warn(`[getOrSyncBoardDetail] Anonymous board scrape failed for ${cleanUsername}/${rawBoard}:`, err.message);
+    console.warn(`[getOrSyncBoardDetail] Anonymous board scrape failed for ${cleanUsername}/${rawBoard}:`, redactSecrets(err?.message || String(err)));
   }
 
   if (scraped) {
@@ -204,7 +202,7 @@ export async function getOrSyncBoardDetail(sql, username, boardNameOrSlug, optio
           `;
         });
       } catch (saveErr) {
-        console.warn('[getOrSyncBoardDetail] Failed to persist board to DB:', saveErr.message);
+        console.warn('[getOrSyncBoardDetail] Failed to persist board to DB:', redactSecrets(saveErr?.message || String(saveErr)));
       }
     }
 

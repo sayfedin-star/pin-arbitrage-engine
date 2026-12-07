@@ -8,8 +8,8 @@
  * - Age (`max_pin_age_days` via verified `created_at_pinterest` / `pin_created_at` / `age_days`)
  * - Engagement (`min_saves`, `min_repins`, `match_mode: 'any' | 'all'`)
  * - Linkless filtering (`linkless_only`)
- * - 14-day seed deduplication (`seed_dedup_days`) across `campaign_pin_graph_seeds` & `cluster_seeds`
- *   with immediate reuse/linking of cached `candidate_graph_nodes` edges.
+ * - 14-day seed deduplication (`seed_dedup_days`) scoped strictly to active `workspace_id`
+ *   across `campaign_pin_graph_seeds` & `competitor_seed_pins` with cached `candidate_graph_nodes` reuse.
  */
 
 import {
@@ -157,10 +157,9 @@ export function evaluatePinGraphCandidateRules(candidate, rules = {}, { nowMs = 
 }
 
 /**
- * 14-Day Seed Deduplication & Cached Graph Edge Reuse Planner.
- * Checks `campaign_pin_graph_seeds` and `cluster_seeds` for seeds crawled within
- * `seed_dedup_days` (default `14`). Fresh seeds skip redundant Pinterest HTTP crawls
- * and immediately evaluate/link existing `candidate_graph_nodes` into the campaign!
+ * Workspace-scoped 14-Day Seed Deduplication & Cached Graph Edge Reuse Planner.
+ * Checks caller workspace's own crawled `campaign_pin_graph_seeds` and `competitor_seed_pins`
+ * within `seed_dedup_days` (default `14`). Never grants reuse from another workspace's crawl.
  */
 export async function planSeedDedupAndReuse(sql, {
   workspaceId = DEFAULT_WORKSPACE_ID,
@@ -170,7 +169,7 @@ export async function planSeedDedupAndReuse(sql, {
   linkReusedToCampaign = true,
   nowMs = Date.now()
 } = {}) {
-  const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
+  const wid = workspaceId === undefined ? DEFAULT_WORKSPACE_ID : parsePositiveWorkspaceId(workspaceId);
   const fid = Number.isInteger(Number(folderId)) && Number(folderId) > 0 ? Number(folderId) : null;
   const mergedRules = normalizePinGraphRules(rules, DEFAULT_WORKSPACE_SETTINGS.pin_graph_rules);
   const dedupDays = Math.max(1, Math.min(90, Number(mergedRules.seed_dedup_days) || 14));
@@ -203,13 +202,26 @@ export async function planSeedDedupAndReuse(sql, {
       linked_campaign_count: 0
     };
   }
+  if (!wid) {
+    return {
+      dedup_days: dedupDays,
+      fresh_seeds_to_reuse: [],
+      seeds_to_crawl: allSeedIds.map((pid) => normalizedSeeds.get(pid)),
+      reused_edges_count: 0,
+      reused_edges: [],
+      qualified_reused_pin_ids: [],
+      linked_campaign_count: 0
+    };
+  }
 
   const freshRows = typeof sql === 'function'
     ? await sql`
         WITH seed_history AS (
           SELECT cpgs.seed_pin_id AS pin_id, MAX(cpgs.last_crawled_at) AS last_crawled_at
           FROM campaign_pin_graph_seeds cpgs
-          WHERE cpgs.seed_pin_id = ANY(${allSeedIds}::text[])
+          WHERE cpgs.workspace_id = ${wid}
+            AND cpgs.status = 'crawled'
+            AND cpgs.seed_pin_id = ANY(${allSeedIds}::text[])
             AND cpgs.last_crawled_at IS NOT NULL
             AND cpgs.last_crawled_at >= NOW() - make_interval(days => ${dedupDays}::int)
             AND EXISTS (
@@ -218,15 +230,17 @@ export async function planSeedDedupAndReuse(sql, {
             )
           GROUP BY cpgs.seed_pin_id
           UNION ALL
-          SELECT cs.pin_id, cs.last_crawled_at
-          FROM cluster_seeds cs
-          WHERE cs.pin_id = ANY(${allSeedIds}::text[])
-            AND cs.last_crawled_at IS NOT NULL
-            AND cs.last_crawled_at >= NOW() - make_interval(days => ${dedupDays}::int)
+          SELECT csp.pin_id, MAX(csp.last_crawled_at) AS last_crawled_at
+          FROM competitor_seed_pins csp
+          WHERE csp.workspace_id = ${wid}
+            AND csp.pin_id = ANY(${allSeedIds}::text[])
+            AND csp.last_crawled_at IS NOT NULL
+            AND csp.last_crawled_at >= NOW() - make_interval(days => ${dedupDays}::int)
             AND EXISTS (
               SELECT 1 FROM candidate_graph_nodes cgn_chk
-              WHERE cgn_chk.seed_pin_id = cs.pin_id
+              WHERE cgn_chk.seed_pin_id = csp.pin_id
             )
+          GROUP BY csp.pin_id
         )
         SELECT pin_id, MAX(last_crawled_at) AS last_crawled_at
         FROM seed_history
@@ -319,7 +333,8 @@ export async function planSeedDedupAndReuse(sql, {
         ORDER BY p.pin_id ASC
         ON CONFLICT (folder_id, seed_pin_id) DO UPDATE SET
           status = 'crawled',
-          last_crawled_at = NOW();
+          last_crawled_at = NOW()
+        WHERE campaign_pin_graph_seeds.workspace_id = ${wid};
       `;
 
       if (qualifiedReusedPinIds.length > 0) {

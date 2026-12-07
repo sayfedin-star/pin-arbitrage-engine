@@ -128,7 +128,13 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
       seed_summary AS (
         SELECT
           COUNT(*)::int AS seed_count,
-          MIN(CASE WHEN is_crawled = TRUE OR csp_created_at IS NOT NULL THEN created_at ELSE NULL END) AS min_created_at,
+          MIN(
+            CASE
+              WHEN is_crawled = TRUE OR csp_created_at IS NOT NULL
+                THEN GREATEST(created_at, COALESCE(last_crawled_at, created_at))
+              ELSE NULL
+            END
+          ) AS ws_anchor_ts,
           MIN(csp_created_at) AS min_csp_created_at,
           COALESCE(BOOL_OR(is_crawled), FALSE) AS has_crawled,
           MAX(last_crawled_at) AS ws_last_crawled_at,
@@ -180,8 +186,8 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
           WHERE pdm.pin_id = cgn.candidate_pin_id
             AND pdm.recorded_date >= (
               GREATEST(
-                COALESCE(ss.min_created_at, cgn.extracted_at, NOW()),
-                COALESCE(cgn.extracted_at, ss.min_created_at, NOW())
+                COALESCE(ss.ws_anchor_ts, cgn.extracted_at, NOW()),
+                COALESCE(cgn.extracted_at, ss.ws_anchor_ts, NOW())
               ) AT TIME ZONE 'UTC'
             )::date
         ) ws_pdm ON TRUE

@@ -7,6 +7,7 @@
 
 import { parseStrictPositiveInt as parsePositiveWorkspaceId } from '../../src/lib/validators.mjs';
 import { jsonbParam } from '../../src/db/client.mjs';
+import { isFatalPgSqlError } from '../../src/db/retry.mjs';
 import {
   sleep,
   randomJitterMs
@@ -47,7 +48,7 @@ async function persistPinGraphCapsulesToExpansions(sql, sqlWithRetry, { seed, pi
       INSERT INTO universal_master_pins (pin_id, first_discovered_pillar, first_discovered_at, last_scraped_at)
       VALUES (${pinId}, 'related', NOW(), NOW())
       ON CONFLICT (pin_id) DO NOTHING;
-    `).catch(() => {});
+    `);
   }
 
   const targetScopes = [];
@@ -285,9 +286,19 @@ export async function crawlSeed(sql, seed, {
         if (prevRecgpt.length > 0 && prevRecgpt[0].recgpt_count > 0) {
           authoritativeCandidateCounts.recgpt_count = Number(prevRecgpt[0].recgpt_count);
         }
-      } catch (_) {}
+      } catch (err) {
+        if (isFatalPgSqlError(err)) throw err;
+        console.warn(`[cluster-intel-crawl] Previous recgpt_count lookup warning for seed ${pinId}: ${redactSecrets(err?.message || String(err))}`);
+      }
     }
   } else {
+    const computeCandidateFallbackCounts = () => ({
+      navboost_count: allCandidates.filter((c) => c.provenance_engine === 'P2P_NAVBOOST').length,
+      recgpt_count: allCandidates.filter((c) => c.provenance_engine === 'P2P_RECGPT').length,
+      randomwalk_count: allCandidates.filter((c) => c.provenance_engine === 'P2P_RANDOMWALK').length,
+      two_tower_count: allCandidates.filter((c) => c.provenance_engine === 'P2P_TWO_TOWER').length,
+      fresh_candidate_count: allCandidates.filter((c) => c.provenance_engine === 'FRESH_COLD_START').length
+    });
     try {
       const prevMetrics = await sql`
         SELECT recgpt_count, navboost_count, randomwalk_count, two_tower_count, fresh_candidate_count
@@ -305,16 +316,12 @@ export async function crawlSeed(sql, seed, {
           fresh_candidate_count: Number(prevMetrics[0].fresh_candidate_count || 0)
         };
       } else {
-        authoritativeCandidateCounts = {
-          navboost_count: allCandidates.filter((c) => c.provenance_engine === 'P2P_NAVBOOST').length,
-          recgpt_count: allCandidates.filter((c) => c.provenance_engine === 'P2P_RECGPT').length,
-          randomwalk_count: allCandidates.filter((c) => c.provenance_engine === 'P2P_RANDOMWALK').length,
-          two_tower_count: allCandidates.filter((c) => c.provenance_engine === 'P2P_TWO_TOWER').length,
-          fresh_candidate_count: allCandidates.filter((c) => c.provenance_engine === 'FRESH_COLD_START').length
-        };
+        authoritativeCandidateCounts = computeCandidateFallbackCounts();
       }
-    } catch (_) {
-      authoritativeCandidateCounts = { recgpt_count: 0, navboost_count: 0, randomwalk_count: 0, two_tower_count: 0, fresh_candidate_count: 0 };
+    } catch (err) {
+      if (isFatalPgSqlError(err)) throw err;
+      console.warn(`[cluster-intel-crawl] Previous cluster_arbitrage_metrics lookup warning for seed ${pinId}: ${redactSecrets(err?.message || String(err))}`);
+      authoritativeCandidateCounts = computeCandidateFallbackCounts();
     }
   }
 
@@ -389,6 +396,7 @@ export async function crawlSeed(sql, seed, {
       }
     }
   } catch (reloadErr) {
+    if (isFatalPgSqlError(reloadErr)) throw reloadErr;
     console.warn(`[!] Post-enrichment candidate reload warning for seed ${pinId}: ${redactSecrets(reloadErr?.message || String(reloadErr))}`);
   }
 

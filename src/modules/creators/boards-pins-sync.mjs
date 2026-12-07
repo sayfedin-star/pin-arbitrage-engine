@@ -35,6 +35,23 @@ import {
   syncBoardPidgetsAndSectionsStage
 } from './boards-pins-hydrate.mjs';
 
+async function readBreakerSafe(env, label) {
+  try {
+    return await checkPinterestCircuitBreaker(env, 'www');
+  } catch (err) {
+    console.warn(`[${label}] Circuit breaker read warning:`, redactSecrets(err?.message || String(err)));
+    return null;
+  }
+}
+
+async function tripBreakerSafe(env, reason, ttlSec, host, label) {
+  try {
+    await tripPinterestCircuitBreaker(env, reason, ttlSec, host);
+  } catch (err) {
+    console.warn(`[${label}] Circuit breaker trip warning:`, redactSecrets(err?.message || String(err)));
+  }
+}
+
 /**
  * Harvest pins from a single board using zero-cookie `Pidgets` board pins + RSS `<pubDate>` +
  * optional section `Pidgets` + optional `BoardFeedResource` pagination, then atomically recomputes
@@ -69,15 +86,13 @@ export async function syncCompetitorBoardPins(
   let numericId = /^\d+$/.test(rawCompIdStr) ? parseInt(rawCompIdStr, 10) : NaN;
 
   if (cleanUsername) {
-    try {
-      const [c] = await sql`SELECT id, username FROM competitor_profiles WHERE LOWER(username) = ${cleanUsername} LIMIT 1;`;
-      if (c?.id) { numericId = c.id; cleanUsername = c.username; }
-    } catch (_) {}
+    const profRows = await sql`SELECT id, username FROM competitor_profiles WHERE LOWER(username) = ${cleanUsername} LIMIT 1;`;
+    const c = Array.isArray(profRows) ? profRows[0] : null;
+    if (c?.id) { numericId = c.id; cleanUsername = c.username; }
   } else if (!cleanUsername && !isNaN(numericId)) {
-    try {
-      const [c] = await sql`SELECT id, username FROM competitor_profiles WHERE id = ${numericId} LIMIT 1;`;
-      if (c?.username) cleanUsername = c.username;
-    } catch (_) {}
+    const profRows = await sql`SELECT id, username FROM competitor_profiles WHERE id = ${numericId} LIMIT 1;`;
+    const c = Array.isArray(profRows) ? profRows[0] : null;
+    if (c?.username) cleanUsername = c.username;
   }
 
   if (!cleanUsername) throw new Error('Username is required to sync board pins');
@@ -138,7 +153,7 @@ export async function syncCompetitorBoardPins(
     for (let page = 1; page <= pageLimit; page++) {
       if (signal?.aborted) { stoppedReason = 'aborted'; truncatedByBudget = true; break; }
       if (deadlineMs > 0 && Date.now() >= deadlineMs) { stoppedReason = 'max_duration'; truncatedByBudget = true; break; }
-      const cbState = await checkPinterestCircuitBreaker(env, 'www').catch(() => null);
+      const cbState = await readBreakerSafe(env, 'syncCompetitorBoardPins');
       if (cbState?.active) {
         stoppedReason = 'circuit_breaker_open';
         truncatedByBudget = true;
@@ -158,7 +173,7 @@ export async function syncCompetitorBoardPins(
           rateLimitedHost = 'www';
           stoppedReason = 'rate_limited';
           truncatedByBudget = true;
-          await tripPinterestCircuitBreaker(env, `HTTP ${res.status || '429/403'} in BoardFeedResource (@${cleanUsername}): ${safeErr}`, 900, 'www').catch(() => {});
+          await tripBreakerSafe(env, `HTTP ${res.status || '429/403'} in BoardFeedResource (@${cleanUsername}): ${safeErr}`, 900, 'www', 'syncCompetitorBoardPins');
           return {
             ok: totalFetched > 0, board_id: resolvedBoardId, board_name: boardName,
             pages_crawled: pagesCrawled, total_fetched: totalFetched, crawled: totalFetched,
@@ -222,7 +237,9 @@ export async function syncCompetitorBoardPins(
   ) {
     try {
       boardStats = await recomputeBoardTotalsAndGains(sql, numericId, resolvedBoardId);
-    } catch (_) {}
+    } catch (statsErr) {
+      console.warn('[syncCompetitorBoardPins] Board stats recompute warning:', redactSecrets(statsErr?.message || String(statsErr)));
+    }
   }
 
   return {
@@ -292,7 +309,7 @@ export async function syncAllCompetitorBoardPins(
     };
   }
 
-  const initialCb = await checkPinterestCircuitBreaker(env, 'www').catch(() => null);
+  const initialCb = await readBreakerSafe(env, 'syncAllCompetitorBoardPins');
   if (initialCb?.active) {
     return {
       ok: false, primary_source: 'zero_cookie_board_fanout', competitor_id: numericId, username: cleanUsername,
@@ -359,7 +376,7 @@ export async function syncAllCompetitorBoardPins(
     if (abortFanout) return;
     if (signal?.aborted) { truncatedByBudget = true; stoppedReason = 'aborted'; abortFanout = true; return; }
     if (deadlineMs > 0 && Date.now() >= deadlineMs) { truncatedByBudget = true; stoppedReason = 'max_duration'; abortFanout = true; return; }
-    const cbState = await checkPinterestCircuitBreaker(env, 'www').catch(() => null);
+    const cbState = await readBreakerSafe(env, 'syncAllCompetitorBoardPins');
     if (cbState?.active) {
       truncatedByBudget = true; stoppedReason = 'circuit_breaker_open'; abortFanout = true;
       errors.push({ stage: 'circuit_breaker', message: redactSecrets(`Circuit breaker open (${cbState.remaining_seconds || 60}s remaining)`) });
@@ -395,7 +412,7 @@ export async function syncAllCompetitorBoardPins(
         truncatedByBudget = true; stoppedReason = 'circuit_breaker_open'; abortFanout = true;
       } else if (isRateLimitOrForbidden(err?.status, err?.message)) {
         const errHost = err?.host || 'www';
-        await tripPinterestCircuitBreaker(env, `Board sync exception (@${cleanUsername}): ${safeMsg}`, 900, errHost).catch(() => {});
+        await tripBreakerSafe(env, `Board sync exception (@${cleanUsername}): ${safeMsg}`, 900, errHost, 'syncAllCompetitorBoardPins');
         truncatedByBudget = true; stoppedReason = 'rate_limited'; abortFanout = true;
       }
     }

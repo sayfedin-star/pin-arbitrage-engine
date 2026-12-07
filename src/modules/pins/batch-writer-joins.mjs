@@ -7,6 +7,7 @@
  */
 
 import { jsonbParam } from '../../db/client.mjs';
+import { IMAGE_SIG_RE } from '../../domain/pin-intelligence-domain.mjs';
 
 /**
  * Upserts workspace-scoped SERP positions (`keyword_serp_positions (workspace_id, keyword_id, pin_id)`)
@@ -142,8 +143,6 @@ export async function upsertCompetitorBoardPinsBatch(tx, competitorRows) {
     ON CONFLICT (competitor_id, board_id, pin_id) DO NOTHING;
   `;
 }
-
-const IMAGE_SIG_RE = /^[0-9a-f]{32}$/;
 
 /**
  * Automatically promotes matching `keyword_serp_guest_unresolved` rows into

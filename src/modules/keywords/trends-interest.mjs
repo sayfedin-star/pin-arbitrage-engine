@@ -16,7 +16,8 @@ import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { Semaphore } from '../../utils.mjs';
 import { TtlSingleflightCache } from '../../lib/ttl-cache.mjs';
-import { getTrendsCacheEntry, setTrendsCacheEntry } from './trends-cache.mjs';
+import { redactSecrets } from '../../http/security-and-response.mjs';
+import { getTrendsCacheEntry, setTrendsCacheEntry, isPgProgrammingError } from './trends-cache.mjs';
 import { persistInterestExpansions } from './expansion-engine.mjs';
 
 export { normalizeTrendCountry };
@@ -240,7 +241,10 @@ export async function fetchPinterestInterestVolume(term, options = {}) {
       })),
       hopDepth: options.hopDepth ?? 1,
       country: options.country || 'US'
-    }).catch(() => {});
+    }).catch((err) => {
+      if (isPgProgrammingError(err)) throw err;
+      console.warn('[trends-interest] persistInterestExpansions failed:', redactSecrets(err?.message || String(err)));
+    });
   }
 
   return result;
@@ -412,7 +416,10 @@ export async function fetchKeywordRelatedInterests(term, mode = 'both', options 
       })),
       hopDepth: options.hopDepth ?? 1,
       country: options.country || 'US'
-    }).catch(() => {});
+    }).catch((err) => {
+      if (isPgProgrammingError(err)) throw err;
+      console.warn('[trends-interest] persistInterestExpansions (related) failed:', redactSecrets(err?.message || String(err)));
+    });
   }
 
   const decodeInterestItemWire = (item) => {

@@ -26,6 +26,8 @@ export {
   harvestBoardMoreIdeasSurface
 };
 
+const NATURAL_BASE_SEARCH_PAGE_SIZE = 25;
+
 /**
  * SURFACE 3: Pin SERP + Guided Capsules (`BaseSearchResource/get`, `scope: "pins"`).
  * Extracts `rankedGuides` / `guides` / `search_guides` for persistence into `keyword_expansions`.
@@ -33,18 +35,19 @@ export {
 export async function harvestPinSerpWithCapsulesSurface(
   router,
   query,
-  { maxPages = 10, pageSize = 50, targetPins = null, onPageProgress = null, signal = null } = {}
+  { maxPages = 20, targetPins = null, onPageProgress = null, signal = null } = {}
 ) {
   const cleanQuery = String(query || '').trim();
   if (!cleanQuery) {
     return { ok: false, surface: 'pin_serp_capsules', query: '', pins: [], capsules: [], ranked_guides: [], encrypted_skipped_count: 0, pages_fetched: 0 };
   }
 
-  const pSize = Math.max(10, Math.min(100, Number(pageSize) || 50));
+  // Strict §4.1 natural browser fingerprint: BaseSearchResource/get always requests page_size: 25.
+  const pSize = NATURAL_BASE_SEARCH_PAGE_SIZE;
   const pinTarget = targetPins !== null && targetPins !== undefined && Number(targetPins) > 0
     ? Math.max(10, Math.min(10000, Math.round(Number(targetPins))))
     : null;
-  const derivedPages = pinTarget ? Math.ceil(pinTarget / Math.max(25, pSize)) + 2 : (Number(maxPages) || 2);
+  const derivedPages = pinTarget ? Math.ceil(pinTarget / pSize) + 2 : (Number(maxPages) || 2);
   const maxP = Math.max(1, Math.min(200, derivedPages));
   const encodedQ = encodeURIComponent(cleanQuery);
   const sourceUrl = `/search/pins/?q=${encodedQ}`;
@@ -145,7 +148,7 @@ export async function harvestPinSerpWithCapsulesSurface(
     });
     if (ssrRes.ok && typeof ssrRes.data === 'string') {
       const props = extractPwsInitialProps(ssrRes.data);
-      const ssrPins = collectPinsFromSsrTree(props, pSize);
+      const ssrPins = collectPinsFromSsrTree(props, pinTarget || pSize);
       for (const sp of ssrPins) {
         const norm = normalizeSurfaceCandidatePin(sp, {
           surface: 'pin_serp_capsules',

@@ -46,11 +46,38 @@ export function sanitizeCreatorProfileWire(p, { skipDisplayNameDecode = false, s
 
 export {
   pruneDeadZeroOneCreators,
-  resolveLocalCompetitorId,
-  resolveNumericCompetitorId
+  resolveLocalCompetitorId
 } from './competitors-seeds-repo.mjs';
 
 const NUMERIC_LITERAL_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i;
+
+function parseCreatorGuardTarget(idOrUsername) {
+  if (idOrUsername === null || idOrUsername === undefined || typeof idOrUsername === 'boolean' || typeof idOrUsername === 'object') {
+    throw Object.assign(new Error('Valid creator id or username is required'), { status: 400 });
+  }
+  if (typeof idOrUsername === 'number' && (!Number.isSafeInteger(idOrUsername) || idOrUsername <= 0)) {
+    throw Object.assign(new Error('Valid positive integer competitor_id or Pinterest username is required.'), { status: 400 });
+  }
+  const raw = String(idOrUsername).trim().replace(/^serp_/i, '');
+  if (raw && NUMERIC_LITERAL_RE.test(raw) && parseStrictPositiveInt(raw) === null) {
+    throw Object.assign(new Error('Valid positive integer competitor_id or Pinterest username is required.'), { status: 400 });
+  }
+  const isNumeric = /^\d+$/.test(raw);
+  const numId = isNumeric ? parseInt(raw, 10) : NaN;
+  const cleanUser = !isNumeric ? normalizePinterestUsername(raw) : '';
+  if (!numId && !cleanUser) {
+    throw Object.assign(new Error('Valid creator id or username is required'), { status: 400 });
+  }
+  return isNumeric
+    ? { kind: 'id', isNumeric: true, id: numId, username: '', label: `#${numId}` }
+    : { kind: 'username', isNumeric: false, id: NaN, username: cleanUser, label: `@${cleanUser}` };
+}
+
+function normalizeGuardWatchlistMode(rawMode, hasFullSweep) {
+  const clean = typeof rawMode === 'string' ? rawMode.trim().toLowerCase() : '';
+  if (clean === 'full_sweep' || clean === 'metrics_only' || clean === 'not_watched') return clean;
+  return hasFullSweep ? 'full_sweep' : 'not_watched';
+}
 
 /**
  * Symmetrically verifies that a creator profile belongs to `workspaceId` via the 3 canonical V6
@@ -60,29 +87,9 @@ const NUMERIC_LITERAL_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i;
 export async function assertCompetitorInWorkspace(sql, idOrUsername, workspaceId) {
   const wid = Number(workspaceId);
   if (!Number.isInteger(wid) || wid <= 0) {
-    const err = new Error('Valid positive integer workspaceId is required');
-    err.status = 400;
-    throw err;
+    throw Object.assign(new Error('Valid positive integer workspaceId is required'), { status: 400 });
   }
-  if (typeof idOrUsername === 'number' && (!Number.isSafeInteger(idOrUsername) || idOrUsername <= 0)) {
-    const err = new Error('Valid positive integer competitor_id or Pinterest username is required.');
-    err.status = 400;
-    throw err;
-  }
-  const raw = String(idOrUsername ?? '').trim().replace(/^serp_/i, '');
-  if (raw && NUMERIC_LITERAL_RE.test(raw) && parseStrictPositiveInt(raw) === null) {
-    const err = new Error('Valid positive integer competitor_id or Pinterest username is required.');
-    err.status = 400;
-    throw err;
-  }
-  const isNumeric = /^\d+$/.test(raw);
-  const numId = isNumeric ? parseInt(raw, 10) : NaN;
-  const cleanUser = !isNumeric ? normalizePinterestUsername(raw) : '';
-  if (!numId && !cleanUser) {
-    const err = new Error('Valid creator id or username is required');
-    err.status = 400;
-    throw err;
-  }
+  const { id: numId, username: cleanUser, label } = parseCreatorGuardTarget(idOrUsername);
 
   const fallbackId = (!isNaN(numId) && numId > 0) ? numId : null;
   const rows = fallbackId !== null
@@ -139,19 +146,13 @@ export async function assertCompetitorInWorkspace(sql, idOrUsername, workspaceId
   const owned = Boolean(row?.owned ?? row?.direct_owned);
   const otherWorkspaceCount = Number(row?.other_workspace_count || 0);
   if (!owned) {
-    const label = !isNumeric ? `@${cleanUser}` : `#${numId}`;
-    const err = new Error(`Creator ${label} not found in current workspace`);
-    err.status = 404;
-    throw err;
+    throw Object.assign(new Error(`Creator ${label} not found in current workspace`), { status: 404 });
   }
 
   const targetId = row?.id != null && Number.isFinite(Number(row.id)) ? Number(row.id) : fallbackId;
   const targetUser = cleanUser || (row?.username ? normalizePinterestUsername(row.username) : '');
   const hasFullSweep = Boolean(row?.has_full_sweep);
-  const rawMode = typeof row?.watchlist_mode === 'string' ? row.watchlist_mode.trim().toLowerCase() : '';
-  const watchlistMode = (rawMode === 'full_sweep' || rawMode === 'metrics_only' || rawMode === 'not_watched')
-    ? rawMode
-    : (hasFullSweep ? 'full_sweep' : 'not_watched');
+  const watchlistMode = normalizeGuardWatchlistMode(row?.watchlist_mode, hasFullSweep);
 
   const hasFullProfile = Boolean(
     row &&
@@ -204,35 +205,40 @@ export async function assertCompetitorsInWorkspace(sql, targets = [], workspaceI
   const idSet = new Set();
   const userSet = new Set();
   for (const item of targets) {
-    if (typeof item === 'number' && (!Number.isSafeInteger(item) || item <= 0)) {
-      throw Object.assign(new Error('Valid positive integer competitor_id or Pinterest username is required.'), { status: 400 });
-    }
-    const raw = String(item ?? '').trim().replace(/^serp_/i, '');
-    if (raw && NUMERIC_LITERAL_RE.test(raw) && parseStrictPositiveInt(raw) === null) {
-      throw Object.assign(new Error('Valid positive integer competitor_id or Pinterest username is required.'), { status: 400 });
-    }
-    const isNumeric = /^\d+$/.test(raw);
-    const numId = isNumeric ? parseInt(raw, 10) : NaN;
-    const cleanUser = !isNumeric ? normalizePinterestUsername(raw) : '';
-    if (!numId && !cleanUser) throw Object.assign(new Error('Valid creator id or username is required'), { status: 400 });
-    if (isNumeric) { idSet.add(numId); parsedTargets.push({ kind: 'id', id: numId, label: `#${numId}` }); }
-    else { userSet.add(cleanUser); parsedTargets.push({ kind: 'username', username: cleanUser, label: `@${cleanUser}` }); }
+    const parsed = parseCreatorGuardTarget(item);
+    if (parsed.kind === 'id') idSet.add(parsed.id);
+    else userSet.add(parsed.username);
+    parsedTargets.push(parsed);
   }
   const ids = Array.from(idSet);
   const users = Array.from(userSet);
   const rows = await sql`
-    SELECT cp.id, cp.username, ${workspaceHasFullSweepCreatorSql(sql, wid, 'cp')} AS has_full_sweep
-    FROM competitor_profiles cp
-    WHERE ((${ids.length > 0} AND cp.id = ANY(${ids}::int[])) OR (${users.length > 0} AND LOWER(cp.username) = ANY(${users}::text[])))
-      AND ${workspaceOwnsCreatorSql(sql, wid, 'cp')};
+    WITH matched_profiles AS (
+      SELECT cp.id, LOWER(cp.username) AS norm_username, cp.username, ${workspaceHasFullSweepCreatorSql(sql, wid, 'cp')} AS has_full_sweep
+      FROM competitor_profiles cp
+      WHERE ((${ids.length > 0} AND cp.id = ANY(${ids}::int[])) OR (${users.length > 0} AND LOWER(cp.username) = ANY(${users}::text[])))
+        AND ${workspaceOwnsCreatorSql(sql, wid, 'cp')}
+    ),
+    watched_handles AS (
+      SELECT LOWER(ww.entity_key) AS norm_username, ww.sweep_mode, ww.is_paused
+      FROM workspace_watchlist ww
+      WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'creator'
+        AND ((${users.length > 0} AND LOWER(ww.entity_key) = ANY(${users}::text[])) OR LOWER(ww.entity_key) IN (SELECT norm_username FROM matched_profiles))
+    )
+    SELECT mp.id, COALESCE(mp.username, wh.norm_username) AS username,
+      CASE WHEN wh.sweep_mode = 'full_sweep' AND COALESCE(wh.is_paused, FALSE) = FALSE THEN 'full_sweep' WHEN wh.sweep_mode IS NOT NULL THEN 'metrics_only' ELSE 'not_watched' END AS watchlist_mode,
+      COALESCE((wh.sweep_mode = 'full_sweep' AND COALESCE(wh.is_paused, FALSE) = FALSE), mp.has_full_sweep, FALSE) AS has_full_sweep
+    FROM matched_profiles mp FULL OUTER JOIN watched_handles wh ON wh.norm_username = mp.norm_username;
   `;
   const byId = new Map();
   const byUser = new Map();
   for (const r of (Array.isArray(rows) ? rows : [])) {
-    const rid = Number(r?.id);
+    const rawId = r?.id != null ? Number(r.id) : NaN;
+    const rid = Number.isFinite(rawId) && rawId > 0 ? rawId : null;
     const rUser = normalizePinterestUsername(r?.username);
-    const entry = { id: rid, username: rUser, otherWorkspaceCount: 0, hasFullSweep: Boolean(r?.has_full_sweep), watchlistMode: r?.has_full_sweep ? 'full_sweep' : 'not_watched', profile: null };
-    if (Number.isFinite(rid) && rid > 0) byId.set(rid, entry);
+    const hasFullSweep = Boolean(r?.has_full_sweep);
+    const entry = { id: rid, username: rUser, otherWorkspaceCount: 0, hasFullSweep, watchlistMode: normalizeGuardWatchlistMode(r?.watchlist_mode, hasFullSweep), profile: null };
+    if (rid !== null) byId.set(rid, entry);
     if (rUser) byUser.set(rUser, entry);
   }
   return parsedTargets.map((t) => {

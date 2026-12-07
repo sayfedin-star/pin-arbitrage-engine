@@ -53,6 +53,12 @@ export async function runWorkspaceTxAndCacheInvalidationTests() {
     if (q.includes('FROM keyword_folders')) {
       return [{ id: 7, name: 'Seeds', workspace_id: 1, serp_top_n: null }];
     }
+    if (q.includes('WITH visible_links')) {
+      return [{ owned: true, anchor_ts: '2026-12-01T00:00:00Z' }];
+    }
+    if (q.includes('WITH visible_pins')) {
+      return [{ pin_id: '1000000001' }, { pin_id: '2000000002' }];
+    }
     return [];
   });
   seedSql.begin = async (cb) => {

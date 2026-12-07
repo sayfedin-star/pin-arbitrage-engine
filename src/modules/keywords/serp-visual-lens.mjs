@@ -132,7 +132,7 @@ async function loadExistingRelatedGraphPreview(sql, cleanPin, seedRow, wid, limi
         SELECT 1 FROM campaign_pin_graph_seeds cpgs
         WHERE cpgs.workspace_id = ${numericWid}
           AND cpgs.seed_pin_id = cgn.seed_pin_id
-          AND (cpgs.status = 'crawled' OR cpgs.last_crawled_at IS NOT NULL OR cgn.extracted_at >= cpgs.created_at)
+          AND (cpgs.status = 'crawled' OR cpgs.last_crawled_at IS NOT NULL)
       )
       OR EXISTS (
         SELECT 1 FROM competitor_seed_pins csp

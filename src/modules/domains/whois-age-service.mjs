@@ -40,12 +40,18 @@ export {
 /**
  * Enriches a bounded batch of unchecked domains with safe jitter
  */
-export async function enrichMissingDomainsBatch(sql, candidateDomains = [], maxBatch = 8, { forceRefresh = false } = {}) {
+export async function enrichMissingDomainsBatch(
+  sql,
+  candidateDomains = [],
+  maxBatch = 8,
+  { forceRefresh = false, throwOnDbError = false, workspaceId = null, delayFn = sleep, fetchAgeFn = fetchAndCacheDomainAge } = {}
+) {
   return runDomainCandidateBatch(sql, candidateDomains, {
     maxBatch,
     defaultMaxBatch: 8,
     jitterRangeMs: [350, 750],
-    enrichOne: (db, dom) => fetchAndCacheDomainAge(db, dom, { forceRefresh })
+    delayFn,
+    enrichOne: (db, dom) => fetchAgeFn(db, dom, { forceRefresh, throwOnDbError, workspaceId })
   });
 }
 
@@ -147,7 +153,8 @@ export async function enrichNextUncheckedBatch(sql, {
   batchSize = 20,
   concurrency = 3,
   forceRefresh = false,
-  excludeDomains = []
+  excludeDomains = [],
+  fetchAgeFn = fetchAndCacheDomainAge
 } = {}) {
   const stalenessWhereFrag = sqlFrag`
     (${forceRefresh} = TRUE AND (df.whois_checked_at IS NULL OR df.whois_checked_at < NOW() - INTERVAL '5 minutes'))
@@ -172,7 +179,7 @@ export async function enrichNextUncheckedBatch(sql, {
     maxConcurrency: 5,
     excludeDomains,
     stalenessWhereFrag,
-    enrichOne: (db, dom) => fetchAndCacheDomainAge(db, dom, { forceRefresh, throwOnDbError: true }),
+    enrichOne: (db, dom) => fetchAgeFn(db, dom, { forceRefresh, throwOnDbError: true, workspaceId }),
     getStats: getDatabaseEnrichmentStats,
     onExternalError: (dom, err) => {
       console.warn(`[whois-age-service] External lookup error for ${redactDomain(dom)}:`, redactSecrets(redactText(err?.message || String(err), { domains: [dom] })));

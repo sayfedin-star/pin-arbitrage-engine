@@ -6,6 +6,8 @@
  */
 
 import { Semaphore } from '../../utils.mjs';
+import { isFatalPgSqlError } from '../../db/retry.mjs';
+import { redactSecrets } from '../../http/security-and-response.mjs';
 import { slugifyInterestTerm } from '../keywords/trends-service.mjs';
 import {
   persistTrendsExpansions,
@@ -260,6 +262,13 @@ export async function enrichKeywordsInterestVolumes(
   return { enrichedCount, failedCount, rateLimited };
 }
 
+function handleExpansionPersistError(label) {
+  return (err) => {
+    if (isFatalPgSqlError(err)) throw err;
+    console.warn(`[newborn/cluster-builder] Failed to persist ${label} expansions:`, redactSecrets(err?.message || String(err)));
+  };
+}
+
 /**
  * Persists all cluster discovery expansions (`trends_*`, `typeahead`, `seo_related_interest`, `ideas_pivot`)
  * into `public.keyword_expansions` via `expansion-engine.mjs`.
@@ -293,7 +302,7 @@ export async function persistClusterExpansions(sql, {
         sourceType: `trends_${tabName}`,
         country,
         l1Interest: l1Interest !== 'all' ? l1Interest : null
-      }).catch(() => {}));
+      }).catch(handleExpansionPersistError(`trends_${tabName}`)));
     }
   }
 
@@ -312,7 +321,7 @@ export async function persistClusterExpansions(sql, {
       suggestions: Array.from(new Set(allTypeahead)),
       sourceType: 'typeahead',
       country
-    }).catch(() => {}));
+    }).catch(handleExpansionPersistError('typeahead')));
   }
 
   const allRelated = [
@@ -333,7 +342,7 @@ export async function persistClusterExpansions(sql, {
       relatedInterests: allRelated,
       ideasPivots: allPivots,
       country
-    }).catch(() => {}));
+    }).catch(handleExpansionPersistError('interest')));
   }
 
   if (Array.isArray(searchGuides) && searchGuides.length > 0) {
@@ -346,7 +355,7 @@ export async function persistClusterExpansions(sql, {
       mode: 'smart_compound',
       sourceType: 'serp_capsule',
       country
-    }).catch(() => {}));
+    }).catch(handleExpansionPersistError('serp_capsule')));
   }
 
   await Promise.all(tasks);

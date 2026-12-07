@@ -8,10 +8,11 @@
 import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX, isPinterestInternalDomain } from '../domains/domain-constants.mjs';
 import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { decodeHtmlEntities, normalizePinterestUsername } from '../../domain/normalizers.mjs';
-import { resolveNumericCompetitorId } from './competitors-crud.mjs';
+import { resolveLocalCompetitorId } from './competitors-crud.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
 import { workspaceHasFullSweepCreatorSql } from '../workspaces/ownership-sql.mjs';
 import { workspaceOwnsVisiblePinSql } from '../workspaces/pin-admission-sql.mjs';
+import { buildCreatorPinVelocityGateCtesSql } from './creator-velocity-anchor-sql.mjs';
 
 export const safeDestUrl = (raw) => (typeof raw === 'string' && raw ? (sanitizeDestinationUrl(raw) || '') : '');
 export const safeImageUrl = (raw) => (typeof raw === 'string' && raw ? (sanitizeHttpUrl(raw, { allowRelative: false }) || '') : '');
@@ -97,7 +98,7 @@ export async function getTopDestinationUrlPins(sql, competitorId, {
   workspaceId = null, workspace_id = null, slug = '', url = '', domain = '', scope = 'ecosystem', limit = 50, offset = 0, hasFullSweep = undefined
 } = {}) {
   const wid = parsePositiveWorkspaceId(workspaceId ?? workspace_id) || DEFAULT_WORKSPACE_ID;
-  const numericId = await resolveNumericCompetitorId(sql, competitorId);
+  const numericId = await resolveLocalCompetitorId(sql, competitorId);
   if (!numericId || isNaN(numericId)) throw new Error('Valid competitorId is required.');
   const cleanSlug = normalizeUrlSlugInput(slug, url);
   if (!cleanSlug) {
@@ -111,6 +112,7 @@ export async function getTopDestinationUrlPins(sql, competitorId, {
   const activeScope = (scope === 'official' || scope === 'curators' || scope === 'ecosystem' || scope === 'external') ? scope : 'ecosystem';
   const { primaryDomain, cleanUsername, hasFullSweep: effectiveFullSweep } = await resolveCreatorPrimaryDomain(sql, numericId, { workspaceId: wid, hasFullSweep });
   const visiblePinFilterSql = workspaceOwnsVisiblePinSql(sql, wid, 'ump');
+  const velocityGateCtesSql = buildCreatorPinVelocityGateCtesSql(sql, { wid, pinIdsCteName: 'paged' });
 
   const rows = await sql`
     WITH matched AS (
@@ -161,21 +163,46 @@ export async function getTopDestinationUrlPins(sql, competitorId, {
         ) = ${cleanSlug}
       ORDER BY ump.pin_id
     ),
-    paged AS (
+    paged AS MATERIALIZED (
       SELECT *, COUNT(*) OVER()::int AS total_count
       FROM matched
       ORDER BY COALESCE(save_count, 0) DESC, created_at_pinterest DESC NULLS LAST, pin_id ASC
       LIMIT ${pLim} OFFSET ${pOff}
+    ),
+    ${velocityGateCtesSql}
+    gated_paged AS (
+      SELECT
+        p.*,
+        CASE WHEN pvg.pin_id IS NOT NULL THEN p.daily_save_velocity ELSE NULL END AS gated_daily_save_velocity,
+        CASE WHEN pvg.pin_id IS NOT NULL THEN p.delta_saves_24h ELSE NULL END AS gated_delta_saves_24h
+      FROM paged p
+      LEFT JOIN pin_velocity_gate pvg ON pvg.pin_id = p.pin_id
     )
     SELECT
-      p.*,
+      p.pin_id,
+      p.title,
+      p.description,
+      p.image_url,
+      p.destination_url,
+      p.clean_domain,
+      p.board_id,
+      p.board_name,
+      p.save_count,
+      p.repin_count,
+      p.comment_count,
+      p.gated_daily_save_velocity AS daily_save_velocity,
+      p.gated_delta_saves_24h AS delta_saves_24h,
+      p.created_at_pinterest,
+      p.is_product,
+      p.is_video,
+      p.total_count,
       EXISTS (
         SELECT 1 FROM public.workspace_creator_tracked_pins t
         WHERE t.workspace_id = ${wid} AND t.competitor_id = ${numericId} AND t.pin_id = p.pin_id AND t.is_active = TRUE
       ) AS is_tracked,
       ksp.active_keyword,
       ksp.rank_position
-    FROM paged p
+    FROM gated_paged p
     LEFT JOIN LATERAL (
       SELECT tk.keyword AS active_keyword, COALESCE(s.rank_position, s.guest_rank_position, s.last_known_rank, s.last_known_guest_rank) AS rank_position
       FROM public.keyword_serp_positions s
@@ -189,7 +216,8 @@ export async function getTopDestinationUrlPins(sql, competitorId, {
         )
       ORDER BY s.is_displaced ASC, COALESCE(s.rank_position, s.guest_rank_position) ASC NULLS LAST
       LIMIT 1
-    ) ksp ON TRUE;
+    ) ksp ON TRUE
+    ORDER BY COALESCE(p.save_count, 0) DESC, p.created_at_pinterest DESC NULLS LAST, p.pin_id ASC;
   `;
 
   const total = rows.length > 0 ? Number(rows[0].total_count || 0) : 0;

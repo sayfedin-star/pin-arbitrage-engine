@@ -7,6 +7,7 @@
  */
 
 import { Semaphore } from '../../utils.mjs';
+import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { CircuitBreakerOpenError } from '../../core/pinterest/client.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import {
@@ -43,6 +44,13 @@ export function isRateLimitError(err) {
   );
 }
 
+function handleExpansionPersistError(label) {
+  return (err) => {
+    if (isFatalPgSqlError(err)) throw err;
+    console.warn(`[newborn/harvester] Failed to persist ${label} expansions:`, redactSecrets(err?.message || String(err)));
+  };
+}
+
 /**
  * Executes Idea Page lookup, unseeded Trends/Zero-Query, and parallel Search/Boards/Ideas/Home paths.
  */
@@ -66,7 +74,7 @@ export async function runDiscoverySurfacePaths({
             workspaceId: wid, folderId: numericFolderId, clusterId: numericClusterId, seedTerm: cleanSeeds[0],
             relatedInterests: state.runIdeaPage.related_interests || [], ideasPivots: state.runIdeaPage.ideas_pivots || [],
             hopDepth: 1, country: settings.discovery.country
-          }).catch(() => {});
+          }).catch(handleExpansionPersistError('idea_page'));
         }
         await reportProgress('harvesting', `Resolved Idea Page (${state.runIdeaPage.formatted_volume} searches) — scrolling enabled paths…`, 12);
       }
@@ -87,7 +95,7 @@ export async function runDiscoverySurfacePaths({
             seedTerm: settings.discovery.default_l1_interest || 'pinterest_trends', items: trRes.trends,
             sourceType: 'trends_growing', country: settings.discovery.country,
             l1Interest: settings.discovery.default_l1_interest !== 'all' ? settings.discovery.default_l1_interest : null
-          }).catch(() => {});
+          }).catch(handleExpansionPersistError('growing_trends'));
         }
         if (activeQueryPool.size === 0) {
           for (const term of (trRes.terms || []).slice(0, 4)) activeQueryPool.add(term);
@@ -137,7 +145,7 @@ export async function runDiscoverySurfacePaths({
           let serpPagesReported = 0;
           const serpRes = await harvestPinSerpWithCapsulesSurface(router, q, {
             maxPages: surfacesCfg.pin_serp_capsules.max_pages,
-            pageSize: surfacesCfg.pin_serp_capsules.page_size || 50,
+            pageSize: 25,
             targetPins: surfacesCfg.pin_serp_capsules.target_pins ?? null,
             signal,
             onPageProgress: async ({ pagesFetched }) => {
@@ -157,7 +165,7 @@ export async function runDiscoverySurfacePaths({
             await persistSearchRankedGuides(sql, {
               workspaceId: wid, folderId: numericFolderId, clusterId: numericClusterId, seedTerm: q,
               guides: discoveredGuides, sourceType: 'serp_capsule', hopDepth: 1, country: settings.discovery.country
-            }).catch(() => {});
+            }).catch(handleExpansionPersistError('serp_capsule'));
           }
         }
       }));

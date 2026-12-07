@@ -10,7 +10,7 @@
  */
 
 export const PINTEREST_INTERNAL_DOMAIN_SQL_REGEX = '(^|\\.)(pinterest\\.[a-z.]+|pinimg\\.[a-z.]+|pin\\.it)$';
-const PINTEREST_INTERNAL_DOMAIN_JS_REGEX = /(?:^|\.)(?:pinterest\.[a-z.]+|pinimg\.[a-z.]+|pin\.it)$/i;
+export const PINTEREST_INTERNAL_HOST_RE = /(?:^|\.)(?:pinterest\.[a-z.]+|pinimg\.[a-z.]+|pin\.it)$/i;
 
 /**
  * Returns true ONLY for Pinterest's own internal hosts (`pinterest.*`, `pinimg.*`, `pin.it`).
@@ -26,5 +26,5 @@ export function isPinterestInternalDomain(rawInput) {
     .replace(/:\d+$/, '')
     .replace(/^www\./, '');
   if (!clean) return false;
-  return PINTEREST_INTERNAL_DOMAIN_JS_REGEX.test(clean);
+  return PINTEREST_INTERNAL_HOST_RE.test(clean);
 }

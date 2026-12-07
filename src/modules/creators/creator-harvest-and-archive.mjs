@@ -8,7 +8,7 @@
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { redactCreator, redactText } from '../../lib/ci-redaction.mjs';
 import { decodeHtmlEntities, normalizePinterestUsername } from '../../domain/normalizers.mjs';
-import { syncCompetitorProfile, resolveNumericCompetitorId } from './competitors-crud.mjs';
+import { syncCompetitorProfile, resolveLocalCompetitorId } from './competitors-crud.mjs';
 import { syncCompetitorPins } from './creator-ingest.mjs';
 import { syncCompetitorBoards, syncAllCompetitorBoardPins } from './boards-service.mjs';
 
@@ -27,7 +27,7 @@ export async function quickPulseCreator(sql, idOrUsername, cookie = '', options 
   const rawInput = typeof idOrUsername === 'string'
     ? idOrUsername.replace(/^serp_/i, '').trim()
     : idOrUsername;
-  const numericId = await resolveNumericCompetitorId(sql, rawInput);
+  const numericId = await resolveLocalCompetitorId(sql, rawInput);
   let cleanUsername = null;
   if (numericId) {
     const [comp] = await sql`SELECT username FROM competitor_profiles WHERE id = ${numericId};`;
@@ -67,7 +67,7 @@ export async function quickPulseCreator(sql, idOrUsername, cookie = '', options 
 
   let boardsRes = null;
   if (!isPulseOnly) {
-    activeId = profileRes?.id || activeId || (await resolveNumericCompetitorId(sql, cleanUsername));
+    activeId = profileRes?.id || activeId || (await resolveLocalCompetitorId(sql, cleanUsername));
     if (activeId) {
       boardsRes = await syncBoardsFn(sql, activeId, cleanUsername, '').catch((err) => {
         console.warn(`[quickPulseCreator] Board sync warning for ${redactCreator(cleanUsername, { id: activeId })}:`, redactSecrets(err?.message || String(err)));

@@ -14,6 +14,8 @@ import {
   mergeCandidatePinRecords
 } from './surface-normalizers.mjs';
 
+const NATURAL_BASE_SEARCH_PAGE_SIZE = 25;
+
 /**
  * SURFACE 4: Fresh Boards Search (`BaseSearchResource/get`, `scope: "boards"`, strict zero-cookie!).
  */
@@ -30,8 +32,8 @@ export async function harvestFreshBoardsSurface(
   const targetBoards = maxBoards !== null && maxBoards !== undefined && Number(maxBoards) > 0
     ? Math.max(1, Math.min(50, Math.round(Number(maxBoards))))
     : null;
-  const neededPages = targetBoards ? Math.max(Number(maxPages) || 1, Math.ceil(targetBoards / 18)) : (Number(maxPages) || 1);
-  const maxP = Math.max(1, Math.min(6, neededPages));
+  const neededPages = targetBoards ? Math.max(Number(maxPages) || 1, Math.ceil(targetBoards / 12)) : (Number(maxPages) || 1);
+  const maxP = Math.max(1, Math.min(8, neededPages));
   const maxAge = Math.max(1, Math.min(365, Number(maxBoardAgeDays) || 90));
   const encodedQ = encodeURIComponent(cleanQuery);
   const sourceUrl = `/search/boards/?q=${encodedQ}`;
@@ -44,7 +46,7 @@ export async function harvestFreshBoardsSurface(
 
   for (let page = 1; page <= maxP; page++) {
     if (signal?.aborted) break;
-    const opts = { query: cleanQuery, scope: 'boards', page_size: 50, ...(bookmark ? { bookmarks: [bookmark] } : {}) };
+    const opts = { query: cleanQuery, scope: 'boards', page_size: NATURAL_BASE_SEARCH_PAGE_SIZE, ...(bookmark ? { bookmarks: [bookmark] } : {}) };
     const url = `https://www.pinterest.com/resource/BaseSearchResource/get/?source_url=${encodeURIComponent(sourceUrl)}&data=${encodeURIComponent(JSON.stringify({ options: opts, context: {} }))}`;
 
     const res = await router.requestJson(url, {

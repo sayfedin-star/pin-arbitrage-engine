@@ -7,12 +7,11 @@
  */
 
 import { jsonbParam } from '../../db/client.mjs';
+import { IMAGE_SIG_RE } from '../../domain/pin-intelligence-domain.mjs';
 import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { DEFAULT_WORKSPACE_ID, resolveVerifiedFolder, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
 import { assertKeywordInWorkspace } from './displaced-and-tombstones.mjs';
-
-const IMAGE_SIG_RE = /^[0-9a-f]{32}$/;
 
 /**
  * Unifies Auth + Guest Page-1 promoted records so the same ad seen across both modes

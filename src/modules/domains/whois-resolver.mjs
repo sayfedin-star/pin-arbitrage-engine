@@ -22,7 +22,7 @@ function tagDatabaseError(err) {
  * Primary: https://api.domainee.dev/v1/tools/domain-age-checker?domain=http://<domain>/
  * Fallback: https://rdap.org/domain/<domain>
  */
-export async function fetchAndCacheDomainAge(sql, rawDomain, { forceRefresh = false, fastPath = false, throwOnDbError = false } = {}) {
+export async function fetchAndCacheDomainAge(sql, rawDomain, { forceRefresh = false, fastPath = false, throwOnDbError = false, workspaceId = null } = {}) {
   const cleanDomain = normalizeExternalDomain(rawDomain);
   if (!cleanDomain) return null;
 
@@ -117,7 +117,7 @@ export async function fetchAndCacheDomainAge(sql, rawDomain, { forceRefresh = fa
   try {
     const cappedAgeYears = ageYears != null ? Math.min(999.99, Number(ageYears)) : null;
     const [saved] = await sql`
-      ${domainFactsEligibleCteSql(sql, cleanDomain)}
+      ${domainFactsEligibleCteSql(sql, cleanDomain, { workspaceId })}
       INSERT INTO domain_facts (
         domain, domain_created_at, updated_at_whois, domain_expires_at,
         age_days, age_years, lookup_source, lookup_status, age_status,

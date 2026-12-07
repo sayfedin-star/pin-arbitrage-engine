@@ -8,6 +8,8 @@
 import { jsonbParam } from '../../db/client.mjs';
 import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
+import { redactSecrets } from '../../http/security-and-response.mjs';
+import { isPgProgrammingError } from './trends-cache.mjs';
 import { fetchPinterestInterestVolume, slugifyInterestTerm } from './trends-interest.mjs';
 
 const TAXONOMY_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -158,16 +160,20 @@ export async function ensureKeywordTaxonomySynced(sql, {
   try {
     const info = await fetchPinterestInterestVolume(cleanKw, { force, env, signal });
     if (!info || (!info.found && !info.interest_id && info.internal_search_count == null)) {
-      await sql`
-        UPDATE tracked_keywords
-        SET taxonomy_checked_at = NOW(), updated_at = NOW()
-        WHERE id = ${kid};
-      `.catch(() => {});
+      if (typeof sql === 'function') {
+        await sql`
+          UPDATE tracked_keywords
+          SET taxonomy_checked_at = NOW(), updated_at = NOW()
+          WHERE id = ${kid};
+        `;
+      }
       return { updated: false, found: false };
     }
     return await persistKeywordTaxonomy(sql, kid, info, { keyword: cleanKw });
   } catch (err) {
-    console.warn(`[taxonomy-service] Taxonomy sync warning for keyword ${kid}:`, err?.message || err);
-    return { updated: false, error: err?.message || String(err) };
+    if (isPgProgrammingError(err)) throw err;
+    const safeMsg = redactSecrets(err?.message || String(err));
+    console.warn(`[taxonomy-service] Taxonomy sync warning for keyword ${kid}:`, safeMsg);
+    return { updated: false, error: safeMsg };
   }
 }

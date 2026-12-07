@@ -5,6 +5,11 @@
  * Re-exported via `src/domain/pin-intelligence.mjs`.
  */
 
+/**
+ * Canonical 32-char lowercase hex Pinterest image signature (MD5/content hash from pinimg URLs).
+ */
+export const IMAGE_SIG_RE = /^[0-9a-f]{32}$/;
+
 const IGNORED_INTERNAL_DOMAINS = [
   'pinterest.com',
   'www.pinterest.com',

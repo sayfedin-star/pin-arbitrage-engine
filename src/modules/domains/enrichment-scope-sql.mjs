@@ -171,10 +171,128 @@ export function buildWorkspaceExternalDomainsCteSql(workspaceId = null) {
 }
 
 /**
- * Canonical 5-table `WITH eligible AS (...)` gate guarding shared `domain_facts` upserts
- * across `ad-network-fetcher.mjs` and `whois-resolver.mjs`.
+ * Batched single-query workspace ownership check returning the Set of normalized external domains
+ * owned by `workspaceId` across all 8 canonical V6 surfaces (fail-closed on invalid/missing wid).
  */
-export function domainFactsEligibleCteSql(sql, cleanDomain) {
+export async function queryAllowedDomainsInWorkspace(sql, domains = [], workspaceId) {
+  const wid = parseStrictPositiveInt(workspaceId);
+  if (!wid || !sql || typeof sql !== 'function' || !Array.isArray(domains) || domains.length === 0) {
+    return new Set();
+  }
+  const uniqueDomains = [...new Set(domains.map((d) => normalizeExternalDomain(d)).filter(Boolean))];
+  if (uniqueDomains.length === 0) return new Set();
+  const candidateVariants = uniqueDomains.flatMap((d) => [d, `www.${d}`]);
+  const rows = await sql`
+    WITH requested AS (
+      SELECT UNNEST(${uniqueDomains}::text[]) AS domain
+    ),
+    owned AS (
+      SELECT DISTINCT REGEXP_REPLACE(LOWER(TRIM(ww.entity_key)), '^www\\.', '') AS domain
+      FROM workspace_watchlist ww
+      WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'domain'
+        AND ww.entity_key IS NOT NULL AND LOWER(TRIM(ww.entity_key)) = ANY(${candidateVariants}::text[])
+      UNION
+      SELECT DISTINCT REGEXP_REPLACE(LOWER(TRIM(fpd.domain)), '^www\\.', '') AS domain
+      FROM folder_pinned_domains fpd
+      JOIN keyword_folders kf ON kf.id = fpd.folder_id
+      WHERE kf.workspace_id = ${wid} AND fpd.domain IS NOT NULL
+        AND LOWER(TRIM(fpd.domain)) = ANY(${candidateVariants}::text[])
+      UNION
+      SELECT DISTINCT REGEXP_REPLACE(LOWER(TRIM(ump.clean_domain)), '^www\\.', '') AS domain
+      FROM universal_master_pins ump
+      WHERE COALESCE(ump.is_repin, FALSE) = FALSE
+        AND ump.clean_domain = ANY(${candidateVariants}::text[])
+        AND (
+          EXISTS (SELECT 1 FROM workspace_watchlist ww_p WHERE ww_p.workspace_id = ${wid} AND ww_p.entity_type = 'pin' AND ww_p.entity_key = ump.pin_id)
+          OR EXISTS (SELECT 1 FROM campaign_tracked_pins ctp WHERE ctp.workspace_id = ${wid} AND ctp.pin_id = ump.pin_id AND ctp.is_active = TRUE)
+          OR EXISTS (
+            SELECT 1 FROM keyword_serp_positions ksp
+            WHERE ksp.workspace_id = ${wid} AND ksp.pin_id = ump.pin_id
+              AND (
+                EXISTS (SELECT 1 FROM keyword_folder_items kfi JOIN keyword_folders kf ON kf.id = kfi.folder_id WHERE kfi.keyword_id = ksp.keyword_id AND kf.workspace_id = ${wid})
+                OR EXISTS (SELECT 1 FROM workspace_keywords wk WHERE wk.workspace_id = ${wid} AND wk.keyword_id = ksp.keyword_id)
+              )
+              AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)
+          )
+          OR EXISTS (SELECT 1 FROM workspace_newborn_pins wnp WHERE wnp.workspace_id = ${wid} AND wnp.pin_id = ump.pin_id AND wnp.stage <> 'discarded')
+          OR EXISTS (SELECT 1 FROM workspace_creator_tracked_pins wctp WHERE wctp.workspace_id = ${wid} AND wctp.pin_id = ump.pin_id AND wctp.is_active = TRUE)
+          OR EXISTS (
+            SELECT 1 FROM competitor_board_pins cbp
+            JOIN competitor_profiles cp ON cp.id = cbp.competitor_id
+            JOIN workspace_watchlist ww_fs
+              ON ww_fs.workspace_id = ${wid} AND ww_fs.entity_type = 'creator'
+             AND ww_fs.sweep_mode = 'full_sweep' AND ww_fs.is_paused = FALSE
+             AND LOWER(ww_fs.entity_key) = LOWER(cp.username)
+            WHERE cbp.pin_id = ump.pin_id
+          )
+        )
+    )
+    SELECT r.domain FROM requested r JOIN owned o ON o.domain = r.domain;
+  `;
+  const allowed = new Set();
+  for (const r of (Array.isArray(rows) ? rows : [])) {
+    const clean = normalizeExternalDomain(r?.domain);
+    if (clean) allowed.add(clean);
+  }
+  return allowed;
+}
+
+/**
+ * Canonical `WITH eligible AS (...)` gate guarding shared `domain_facts` upserts
+ * across `ad-network-fetcher.mjs` and `whois-resolver.mjs`.
+ * Strictly scoped to `workspaceId` when provided; global 5-table check for fleet/CLI sweeps.
+ */
+export function domainFactsEligibleCteSql(sql, cleanDomain, { workspaceId = null } = {}) {
+  const wid = parseStrictPositiveInt(workspaceId);
+  if (wid !== null) {
+    const wwwDomain = `www.${cleanDomain}`;
+    return sql`
+      WITH eligible AS (
+        SELECT 1 AS ok
+        WHERE EXISTS (
+          SELECT 1 FROM workspace_watchlist ww
+          WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'domain'
+            AND ww.entity_key IS NOT NULL AND LOWER(TRIM(ww.entity_key)) IN (${cleanDomain}, ${wwwDomain})
+        )
+        OR EXISTS (
+          SELECT 1 FROM folder_pinned_domains fpd
+          JOIN keyword_folders kf ON kf.id = fpd.folder_id
+          WHERE kf.workspace_id = ${wid} AND fpd.domain IS NOT NULL
+            AND LOWER(TRIM(fpd.domain)) IN (${cleanDomain}, ${wwwDomain})
+        )
+        OR EXISTS (
+          SELECT 1 FROM universal_master_pins ump
+          WHERE COALESCE(ump.is_repin, FALSE) = FALSE
+            AND ump.clean_domain IN (${cleanDomain}, ${wwwDomain})
+            AND (
+              EXISTS (SELECT 1 FROM workspace_watchlist ww_p WHERE ww_p.workspace_id = ${wid} AND ww_p.entity_type = 'pin' AND ww_p.entity_key = ump.pin_id)
+              OR EXISTS (SELECT 1 FROM campaign_tracked_pins ctp WHERE ctp.workspace_id = ${wid} AND ctp.pin_id = ump.pin_id AND ctp.is_active = TRUE)
+              OR EXISTS (
+                SELECT 1 FROM keyword_serp_positions ksp
+                WHERE ksp.workspace_id = ${wid} AND ksp.pin_id = ump.pin_id
+                  AND (
+                    EXISTS (SELECT 1 FROM keyword_folder_items kfi JOIN keyword_folders kf ON kf.id = kfi.folder_id WHERE kfi.keyword_id = ksp.keyword_id AND kf.workspace_id = ${wid})
+                    OR EXISTS (SELECT 1 FROM workspace_keywords wk WHERE wk.workspace_id = ${wid} AND wk.keyword_id = ksp.keyword_id)
+                  )
+                  AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)
+              )
+              OR EXISTS (SELECT 1 FROM workspace_newborn_pins wnp WHERE wnp.workspace_id = ${wid} AND wnp.pin_id = ump.pin_id AND wnp.stage <> 'discarded')
+              OR EXISTS (SELECT 1 FROM workspace_creator_tracked_pins wctp WHERE wctp.workspace_id = ${wid} AND wctp.pin_id = ump.pin_id AND wctp.is_active = TRUE)
+              OR EXISTS (
+                SELECT 1 FROM competitor_board_pins cbp
+                JOIN competitor_profiles cp ON cp.id = cbp.competitor_id
+                JOIN workspace_watchlist ww_fs
+                  ON ww_fs.workspace_id = ${wid} AND ww_fs.entity_type = 'creator'
+                 AND ww_fs.sweep_mode = 'full_sweep' AND ww_fs.is_paused = FALSE
+                 AND LOWER(ww_fs.entity_key) = LOWER(cp.username)
+                WHERE cbp.pin_id = ump.pin_id
+              )
+            )
+        )
+      )
+    `;
+  }
+
   return sql`
     WITH eligible AS (
       SELECT 1 AS ok

@@ -6,6 +6,7 @@
  */
 
 import { jsonbParam } from '../../db/client.mjs';
+import { IMAGE_SIG_RE } from '../../domain/pin-intelligence-domain.mjs';
 import {
   decodeHtmlEntities,
   extractImageSignature,
@@ -16,8 +17,6 @@ import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanit
 import { extractCanonicalNumericPinId } from '../../core/pinterest/index.mjs';
 import { isCommercialOrAdPin, normalizeHostFromUrlOrDomain } from './ad-filter.mjs';
 import { extractPinTitle } from './analytics.mjs';
-
-const IMAGE_SIG_RE = /^[0-9a-f]{32}$/;
 
 const toFiniteOrNull = (v) => {
   if (typeof v === 'number') return Number.isFinite(v) ? v : null;

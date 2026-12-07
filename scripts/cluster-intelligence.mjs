@@ -11,6 +11,7 @@
 
 import { fileURLToPath } from 'node:url';
 import { createSqlClient } from '../src/db/client.mjs';
+import { isFatalPgSqlError } from '../src/db/retry.mjs';
 import {
   CANONICAL_FINGERPRINT,
   setDefaultDispatcher
@@ -29,7 +30,6 @@ import { enrichCandidatesWithPinMetrics as enrichCandidatesCore } from './lib/cl
 import {
   parseShardConfig,
   parseTargetPinIdsInput,
-  isFatalPgSqlError,
   mergePinGraphCrawlDepth,
   parseOptionalWorkspaceIdEnv,
   fetchDueOwnedClusterSeeds,
@@ -114,6 +114,17 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
     sql: options.sql || sql,
     dispatcher: options.dispatcher !== undefined ? options.dispatcher : (undiciAgent || undefined)
   });
+}
+
+async function markSeedLinkFailed(dbSql, link) {
+  try {
+    await markCampaignPinGraphSeedStatus(dbSql, {
+      folderId: link.folder_id, workspaceId: link.workspace_id, seedPinId: link.pin_id, status: 'failed'
+    });
+  } catch (markErr) {
+    console.warn(`[!] Failed marking campaign seed failed (${link.folder_id}/${link.pin_id}): ${redactSecrets(markErr?.message || String(markErr))}`);
+    if (isFatalPgSqlError(markErr)) throw markErr;
+  }
 }
 
 /**
@@ -213,6 +224,7 @@ async function main({ signal = null, dispatcher = null } = {}) {
           ON CONFLICT (pin_id) DO NOTHING;
         `).catch((insErr) => {
           console.warn(`[!] Warning registering campaign seed ${cs.pin_id}: ${redactSecrets(insErr?.message || String(insErr))}`);
+          if (isFatalPgSqlError(insErr)) throw insErr;
         });
         const existingSeed = existingByPin.get(cs.pin_id);
         if (existingSeed) {
@@ -261,6 +273,7 @@ async function main({ signal = null, dispatcher = null } = {}) {
       }
     } catch (e) {
       console.warn('[!] Auto-enrichment sweep error:', redactSecrets(e?.message || String(e)));
+      if (isFatalPgSqlError(e)) throw e;
     }
     return;
   }
@@ -293,6 +306,7 @@ async function main({ signal = null, dispatcher = null } = {}) {
       leaseToken = leaseRow?.crawl_lease_token || null;
     } catch (lErr) {
       console.warn(`[RowLease] Warning acquiring lease for seed ${seed.pin_id}:`, redactSecrets(lErr?.message || String(lErr)));
+      if (isFatalPgSqlError(lErr)) throw lErr;
     }
 
     if (!leaseToken) {
@@ -364,7 +378,7 @@ async function main({ signal = null, dispatcher = null } = {}) {
             linkStagingFailed = true;
             stagingFailureCount++;
             console.error(`[-] Failed staging related pins to Newborn Inbox (${link.folder_id}/${link.pin_id}): ${redactSecrets(err?.message || String(err))}`);
-            await markCampaignPinGraphSeedStatus(sql, { folderId: link.folder_id, workspaceId: link.workspace_id, seedPinId: link.pin_id, status: 'failed' }).catch(() => {});
+            await markSeedLinkFailed(sql, link);
             if (isFatalPgSqlError(err)) throw err;
           }
           if (!linkStagingFailed) {
@@ -384,7 +398,7 @@ async function main({ signal = null, dispatcher = null } = {}) {
               linkStagingFailed = true;
               stagingFailureCount++;
               console.error(`[-] Failed recording campaign related pins (${link.folder_id}/${link.pin_id}): ${redactSecrets(err?.message || String(err))}`);
-              await markCampaignPinGraphSeedStatus(sql, { folderId: link.folder_id, workspaceId: link.workspace_id, seedPinId: link.pin_id, status: 'failed' }).catch(() => {});
+              await markSeedLinkFailed(sql, link);
               if (isFatalPgSqlError(err)) throw err;
             }
           }
@@ -402,12 +416,7 @@ async function main({ signal = null, dispatcher = null } = {}) {
       console.error(`[-] Error crawling seed ${seed.pin_id}: ${redactSecrets(err?.message || String(err))}`);
       if (!signal?.aborted) {
         for (const link of activeLinks) {
-          await markCampaignPinGraphSeedStatus(sql, {
-            folderId: link.folder_id,
-            workspaceId: link.workspace_id,
-            seedPinId: link.pin_id,
-            status: 'failed'
-          }).catch(() => {});
+          await markSeedLinkFailed(sql, link);
         }
       }
       if (isFatalPgSqlError(err)) throw err;
@@ -419,7 +428,7 @@ async function main({ signal = null, dispatcher = null } = {}) {
           SET crawl_lease_token = NULL,
               crawl_lease_until = NULL
           WHERE pin_id = ${seed.pin_id} AND crawl_lease_token = ${leaseToken};
-        `).catch(() => {});
+        `).catch((relErr) => console.warn('[RowLease] Release warning:', redactSecrets(relErr?.message || String(relErr))));
       }
     }
   }
@@ -430,7 +439,7 @@ async function main({ signal = null, dispatcher = null } = {}) {
   console.log('\n[+] Cluster intelligence run finished.');
 }
 
-async function runClusterIntelligenceLifecycle(runFn = main, options = {}) {
+export async function runClusterIntelligenceLifecycle(runFn = main, options = {}) {
   const hasInjectedHandles = Boolean(options.sqlClient || options.lease);
   return runFleetLifecycle(
     'cluster-intelligence',

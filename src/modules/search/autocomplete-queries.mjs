@@ -9,7 +9,7 @@
  * 5. Pins (fast workspace-scoped server-side search by `pin_id`, `title`, or `clean_domain`)
  */
 
-const PINTEREST_INTERNAL_HOST_REGEX = '(^|\\.)(pinterest\\.[a-z.]+|pinimg\\.[a-z.]+|pin\\.it)$';
+import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from '../domains/domain-constants.mjs';
 
 export async function queryAutocompleteKeywords(sql, { wid, norm, lim }) {
   return await sql`
@@ -224,7 +224,7 @@ export async function queryAutocompleteDomains(sql, { wid, norm, lim }) {
         WHERE COALESCE(ump.is_repin, FALSE) = FALSE
       ) sub
       WHERE resolved_domain IS NOT NULL
-        AND (resolved_domain = 'uploaded by user' OR resolved_domain !~* ${PINTEREST_INTERNAL_HOST_REGEX})
+        AND (resolved_domain = 'uploaded by user' OR resolved_domain !~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
         AND resolved_domain LIKE ${norm.matchPattern} ESCAPE '\\'
       GROUP BY resolved_domain
     ),
@@ -247,7 +247,7 @@ export async function queryAutocompleteDomains(sql, { wid, norm, lim }) {
       FROM domain_intelligence_rollup r
       WHERE r.workspace_id = ${wid}
         AND r.total_pins > 0
-        AND (r.domain = 'uploaded by user' OR r.domain !~* ${PINTEREST_INTERNAL_HOST_REGEX})
+        AND (r.domain = 'uploaded by user' OR r.domain !~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
         AND LOWER(r.domain) LIKE ${norm.matchPattern} ESCAPE '\\'
     ),
     all_domain_keys AS (
@@ -257,7 +257,7 @@ export async function queryAutocompleteDomains(sql, { wid, norm, lim }) {
       UNION
       SELECT domain FROM pinned_domains
       WHERE domain <> ''
-        AND domain !~* ${PINTEREST_INTERNAL_HOST_REGEX}
+        AND domain !~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX}
         AND domain LIKE ${norm.matchPattern} ESCAPE '\\'
     )
     SELECT

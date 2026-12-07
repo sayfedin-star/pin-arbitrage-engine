@@ -5,6 +5,7 @@
  * Invoked and re-exported cleanly by `src/modules/newborn/orchestrator.mjs` with zero cycles.
  */
 
+import { redactSecrets } from '../../http/security-and-response.mjs';
 import { buildRelatedPinsStatus, getWorkspaceSettings } from '../workspaces/context.mjs';
 import { evaluateAutomationSchedule, resolveEffectiveNewbornSettings } from './settings.mjs';
 
@@ -48,7 +49,10 @@ export async function runNewbornAutoCycle(sql, options = {}, { pollWatchlist, ru
         SET status = 'completed', progress_stage = 'completed',
             progress_detail = 'Skipped — Auto-Track automation is currently disabled.', progress_pct = 100, completed_at = NOW()
         WHERE id = ${numericRunId};
-      `.catch(() => {});
+      `.catch((dbErr) => {
+        console.error('[newborn/autocycle] Failed to finalize skipped newborn_runs:', redactSecrets(dbErr?.message || String(dbErr)));
+        throw dbErr;
+      });
     }
     return {
       ok: true,
@@ -95,7 +99,10 @@ export async function runNewbornAutoCycle(sql, options = {}, { pollWatchlist, ru
         SET status = 'completed', progress_stage = 'completed',
             progress_detail = ${`Skipped (${results.reason}).`}, progress_pct = 100, completed_at = NOW()
         WHERE id = ${numericRunId};
-      `.catch(() => {});
+      `.catch((dbErr) => {
+        console.error('[newborn/autocycle] Failed to finalize skipped newborn_runs:', redactSecrets(dbErr?.message || String(dbErr)));
+        throw dbErr;
+      });
     }
   }
   return results;

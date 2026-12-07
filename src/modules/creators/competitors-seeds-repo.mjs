@@ -3,7 +3,7 @@
  *
  * Layer 1 helper extracted from `competitors-seeds-and-admin.mjs`:
  * - Immediate zero-tolerance (0, 0) & (1, 1) dead-account purge (`pruneDeadZeroOneCreators`)
- * - Natural-key shard ID resolvers (`resolveLocalCompetitorId`, `resolveNumericCompetitorId`)
+ * - Natural-key shard ID resolver (`resolveLocalCompetitorId`)
  */
 
 import { jsonbParam, runInTx } from '../../db/client.mjs';
@@ -274,8 +274,4 @@ export async function resolveLocalCompetitorId(sql, competitorIdentifier, { expe
     console.warn(`[resolveLocalCompetitorId] Query error for ${redactCreator(cleanUser)}:`, redactText(err.message, { handles: [cleanUser] }));
     return null;
   }
-}
-
-export async function resolveNumericCompetitorId(sql, competitorId) {
-  return resolveLocalCompetitorId(sql, competitorId);
 }

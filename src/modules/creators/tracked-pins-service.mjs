@@ -13,6 +13,7 @@ import { escapeSqlWildcards } from '../../utils.mjs';
 import { normalizePinterestUsername, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { resolveLocalCompetitorId } from './competitors-crud.mjs';
 import { workspaceOwnsCreatorSql, workspaceHasFullSweepCreatorSql } from '../workspaces/ownership-sql.mjs';
+import { buildCreatorPinVelocityGateCtesSql } from './creator-velocity-anchor-sql.mjs';
 import {
   enrollCreatorTrackedPinsByIds,
   removeCreatorTrackedPins,
@@ -163,7 +164,9 @@ export async function bulkEnrollTrackedPins(
   const searchPattern = rawQuery ? `%${escapeSqlWildcards(rawQuery.toLowerCase())}%` : null;
   const normCreator = target.username;
 
-  const rows = await runInTx(sql, async (tx) => tx`
+  const rows = await runInTx(sql, async (tx) => {
+    const velocityGateCtesSql = buildCreatorPinVelocityGateCtesSql(tx, { wid, pinIdsCteName: 'candidate_pins' });
+    return tx`
     WITH target_creator AS (
       SELECT cp.id, cp.username, ${workspaceHasFullSweepCreatorSql(tx, wid, 'cp')} AS has_full_sweep
       FROM public.competitor_profiles cp
@@ -171,8 +174,8 @@ export async function bulkEnrollTrackedPins(
         AND ${workspaceOwnsCreatorSql(tx, wid, 'cp')}
       LIMIT 1
     ),
-    matched_pins AS (
-      SELECT DISTINCT ump.pin_id
+    candidate_pins AS MATERIALIZED (
+      SELECT DISTINCT ump.pin_id, ump.delta_saves_24h, ump.daily_save_velocity
       FROM target_creator tc
       JOIN public.universal_master_pins ump ON ump.pin_id ~ '^[0-9]{10,30}$'
       LEFT JOIN public.competitor_board_pins cbp
@@ -211,7 +214,6 @@ export async function bulkEnrollTrackedPins(
         AND (${maxSaves}::bigint IS NULL OR COALESCE(ump.save_count, 0) <= ${maxSaves}::bigint)
         AND (${minRepins}::bigint IS NULL OR COALESCE(ump.repin_count, 0) >= ${minRepins}::bigint)
         AND (${maxRepins}::bigint IS NULL OR COALESCE(ump.repin_count, 0) <= ${maxRepins}::bigint)
-        AND (${minVelocity24h}::double precision IS NULL OR COALESCE(ump.delta_saves_24h, ump.daily_save_velocity, 0) >= ${minVelocity24h}::double precision)
         AND (${boardId}::text IS NULL OR cbp.board_id = ${boardId} OR ump.board_id = ${boardId})
         AND (${boardNameLower}::text IS NULL OR LOWER(TRIM(COALESCE(cb.name, ump.board_name, ''))) = ${boardNameLower} OR (${boardSlug}::text IS NOT NULL AND ump.board_slug = ${boardSlug}))
         AND (
@@ -226,6 +228,18 @@ export async function bulkEnrollTrackedPins(
           OR LOWER(COALESCE(ump.board_name, '')) LIKE ${searchPattern} ESCAPE '\\'
           OR LOWER(COALESCE(ump.clean_domain, '')) LIKE ${searchPattern} ESCAPE '\\'
         )
+    ),
+    ${velocityGateCtesSql}
+    matched_pins AS (
+      SELECT cp_cand.pin_id
+      FROM candidate_pins cp_cand
+      LEFT JOIN pin_velocity_gate pvg ON pvg.pin_id = cp_cand.pin_id
+      WHERE ${minVelocity24h}::double precision IS NULL
+         OR COALESCE(
+              CASE WHEN pvg.pin_id IS NOT NULL THEN cp_cand.delta_saves_24h ELSE NULL END,
+              CASE WHEN pvg.pin_id IS NOT NULL THEN cp_cand.daily_save_velocity ELSE NULL END,
+              0
+            ) >= ${minVelocity24h}::double precision
     )
     INSERT INTO public.workspace_creator_tracked_pins (
       workspace_id,
@@ -259,7 +273,8 @@ export async function bulkEnrollTrackedPins(
       ),
       updated_at = NOW()
     RETURNING pin_id;
-  `);
+  `;
+  });
 
   const enrolledIds = Array.isArray(rows)
     ? rows.map((r) => String(r.pin_id || '')).filter(Boolean).sort()

@@ -27,7 +27,10 @@ import { launchManualRelatedSeedDeep } from '../modules/related-pins/seed-deep-d
 import { buildHuntOverridesFromBody } from './newborn-helpers.mjs';
 import {
   jsonResponse,
-  invalidateEdgeCache
+  invalidateEdgeCache,
+  isValidPinId,
+  handleScopedHttpError,
+  redactSecrets
 } from '../http/security-and-response.mjs';
 
 const isBadPrimScalar = (v) => v !== undefined && v !== null && typeof v !== 'string' && typeof v !== 'number';
@@ -164,39 +167,88 @@ export function registerFolderTrackingSubroutes(app, {
     const own = await requireOwnedFolder(sql, request.params?.id, workspaceId);
     if (!own.ok) return own.response;
     const body = await request.json().catch(() => ({}));
-    if (hasBadPrimList(body.pin_ids) || hasBadPrimList(body.seed_pin_ids) || isBadPrimScalar(body.pin_id) || isBadPrimScalar(body.seed_pin_id) || isBadPrimScalar(body.source_type) || isBadPrimScalar(body.source)) {
+    if (
+      hasBadPrimList(body.pin_ids) ||
+      hasBadPrimList(body.seed_pin_ids) ||
+      isBadPrimScalar(body.pin_id) ||
+      isBadPrimScalar(body.seed_pin_id) ||
+      isBadPrimScalar(body.source_type) ||
+      isBadPrimScalar(body.source) ||
+      isBadPrimScalar(body.depth)
+    ) {
       return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Invalid seed pin_ids or source_type.' }, 400);
     }
-    const pinIds = Array.isArray(body.pin_ids)
+    const rawPinsInput = body.pin_ids !== undefined
       ? body.pin_ids
-      : (Array.isArray(body.seed_pin_ids) ? body.seed_pin_ids : (body.pin_id || body.seed_pin_id ? [body.pin_id || body.seed_pin_id] : []));
-    const result = await addCampaignPinGraphSeeds(sql, {
-      folderId: own.folderId,
-      workspaceId,
-      pinIds,
-      sourceType: toSafePrimitiveString(body.source_type || body.source) || 'manual',
-      depth: body.depth ?? 1,
-      verifiedFolder: own.folderRow
-    });
-    let dispatchResult = null;
-    if (body.dispatch_now === true && Array.isArray(pinIds) && pinIds.length > 0) {
+      : (body.seed_pin_ids !== undefined
+        ? body.seed_pin_ids
+        : (body.pin_id !== undefined ? [body.pin_id] : (body.seed_pin_id !== undefined ? [body.seed_pin_id] : [])));
+    const rawPinList = Array.isArray(rawPinsInput) ? rawPinsInput : (rawPinsInput !== null ? [rawPinsInput] : []);
+    const trimmedPins = rawPinList.map((id) => toSafePrimitiveString(id).trim()).filter(Boolean);
+    if (trimmedPins.length === 0 || trimmedPins.some((id) => !isValidPinId(id))) {
+      return jsonResponse({
+        success: false,
+        error: 'BAD_REQUEST',
+        message: 'Provide at least one valid numeric pin_id (10-30 digits).'
+      }, 400);
+    }
+    const cleanPinIds = Array.from(new Set(trimmedPins)).sort((a, b) => a.localeCompare(b));
+    const cleanSource = toSafePrimitiveString(body.source_type || body.source).trim().toLowerCase() || 'manual';
+    const cleanDepth = Math.min(3, Math.max(1, Math.round(Number(body.depth) || 1)));
+
+    if (body.dispatch_now === true) {
+      let dispatchResult;
       try {
         dispatchResult = await launchManualRelatedSeedDeep(sql, {
           workspaceId,
           folderId: own.folderId,
-          pinIds,
+          pinIds: cleanPinIds,
           maxPages: body.max_pages ?? body.maxPages ?? 20,
-          forceRecrawl: Boolean(body.force_recrawl ?? body.force),
-          sourceType: 'manual',
+          forceRecrawl: Boolean(body.force_recrawl ?? body.forceRecrawl ?? body.force),
+          sourceType: cleanSource,
           env,
           verifiedFolder: own.folderRow
         });
-      } catch (dispErr) {
-        dispatchResult = { ok: false, error: dispErr?.code || 'DISPATCH_ERROR', message: dispErr?.message || String(dispErr) };
+      } catch (err) {
+        return handleScopedHttpError(err, [400, 404, 409]);
       }
+      if (!dispatchResult?.ok) {
+        return jsonResponse({
+          success: false,
+          error: dispatchResult?.error || 'DISPATCH_FAILED',
+          message: redactSecrets(dispatchResult?.message || 'Failed to dispatch Related Pins Fleet.')
+        }, dispatchResult?.status || 502, -1);
+      }
+      invalidateFolderCache(own.folderId, workspaceId);
+      const effectiveSource = ['manual', 'trigger', 'newborn', 'search'].includes(cleanSource) ? cleanSource : 'manual';
+      const seededIds = Array.isArray(dispatchResult.seed_pin_ids) ? dispatchResult.seed_pin_ids : cleanPinIds;
+      return jsonResponse({
+        success: true,
+        added: Number(dispatchResult.seed_count ?? seededIds.length),
+        folder_id: own.folderId,
+        workspace_id: workspaceId,
+        source_type: effectiveSource,
+        depth: cleanDepth,
+        seeds: seededIds.map((pid) => ({ seed_pin_id: pid, source_type: effectiveSource, status: 'queued' })),
+        dispatch: dispatchResult
+      });
+    }
+
+    let result;
+    try {
+      result = await addCampaignPinGraphSeeds(sql, {
+        folderId: own.folderId,
+        workspaceId,
+        pinIds: cleanPinIds,
+        sourceType: cleanSource,
+        depth: cleanDepth,
+        verifiedFolder: own.folderRow
+      });
+    } catch (err) {
+      return handleScopedHttpError(err, [400, 404, 409]);
     }
     invalidateFolderCache(own.folderId, workspaceId);
-    return jsonResponse({ success: true, ...result, ...(dispatchResult ? { dispatch: dispatchResult } : {}) });
+    return jsonResponse({ success: true, ...result });
   });
 
   app.delete('/api/folders/:id/pin-graph-seeds/:pinId', async (request) => {

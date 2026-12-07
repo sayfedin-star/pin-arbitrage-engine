@@ -15,7 +15,8 @@ import { sanitizeNewbornRunRow, listNewbornRuns, deleteNewbornRun, deleteNewborn
 import { getNewbornRunById, enqueueNewbornRun, cancelNewbornRun, createFleetBackedNewbornRun } from '../modules/newborn/run-queue.mjs';
 import { validateNewbornPreflightSurfaces, triggerDueNewbornRehunts } from '../modules/newborn/rehunt-scheduler.mjs';
 import { launchManualRelatedSeedDeep } from '../modules/related-pins/seed-deep-dispatch.mjs';
-import { jsonResponse, clampLimit, checkPinterestCircuitBreaker, redactSecrets } from '../http/security-and-response.mjs';
+import { assertPinVisibleWithAnchor } from '../modules/workspaces/ownership-sql.mjs';
+import { jsonResponse, clampLimit, checkPinterestCircuitBreaker, isValidPinId, redactSecrets } from '../http/security-and-response.mjs';
 import {
   deepMergePlain, buildHuntOverridesFromBody, computeEstimatedPinBudget, resolveExecutionMode,
   resolveOptionalFolderInWorkspace, resolveNewbornFolderInput, resolveNewbornRunInput, resolveNewbornClusterInput,
@@ -317,17 +318,29 @@ export async function newbornRunsRoutesPlugin(app) {
         return jsonResponse({ success: true, ...seedDeepRes }, 202, -1);
       }
 
+      const cleanDirectPinIds = seedPinIds.filter(isValidPinId);
+      if (cleanDirectPinIds.length === 0 || cleanDirectPinIds.length !== seedPinIds.length) {
+        return jsonResponse({
+          success: false,
+          error: 'BAD_REQUEST',
+          message: 'Provide valid numeric pin_id values (10-30 digits) for manual Related Pins expansion.'
+        }, 400, -1);
+      }
+      for (const pid of cleanDirectPinIds) {
+        await assertPinVisibleWithAnchor(sql, pid, workspaceId);
+      }
+
       const mergedOverrides = buildHuntOverridesFromBody(effectiveBody, { isSnowball: true });
       const rawTargetPerSeed = body?.target_pins ?? body?.paths?.related?.target_pins ?? body?.paths?.related_pins?.target_pins ?? 200;
       const targetPerSeed = Math.max(10, Math.min(2000, ((typeof rawTargetPerSeed === 'number' || typeof rawTargetPerSeed === 'string') && Number(rawTargetPerSeed)) || 200));
       return await dispatchHuntExecution({
         sql, workspaceId, env, ctx, reply, body: effectiveBody,
         runType: 'snowball',
-        keywordsCount: seedPinIds.length,
-        estimatedPins: Math.max(1, seedPinIds.length || 1) * targetPerSeed,
-        defaultShards: Math.max(1, seedPinIds.length || 1),
-        fleetOpts: { seedPinIds, settingsOverrides: mergedOverrides, verifiedFolder: folderRow },
-        directOpts: { seedPinIds, settingsOverrides: mergedOverrides, verifiedFolder: folderRow },
+        keywordsCount: cleanDirectPinIds.length,
+        estimatedPins: Math.max(1, cleanDirectPinIds.length || 1) * targetPerSeed,
+        defaultShards: Math.max(1, cleanDirectPinIds.length || 1),
+        fleetOpts: { seedPinIds: cleanDirectPinIds, settingsOverrides: mergedOverrides, verifiedFolder: folderRow },
+        directOpts: { seedPinIds: cleanDirectPinIds, settingsOverrides: mergedOverrides, verifiedFolder: folderRow },
         fleetErrorMsg: 'Failed to dispatch Fleet Related Pins Snowball.'
       });
     } catch (err) {

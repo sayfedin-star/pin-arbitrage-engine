@@ -6,7 +6,15 @@
  */
 
 import { jsonbParam } from '../../db/client.mjs';
+import { isFatalPgSqlError } from '../../db/retry.mjs';
+import { redactSecrets } from '../../http/security-and-response.mjs';
 import { normalizeCountryCode as normalizeCountry } from './expansion-mappers.mjs';
+
+/**
+ * Returns true for PostgreSQL data-exception (22xxx), integrity-constraint (23xxx),
+ * or syntax/schema (42xxx) errors that must never be swallowed by cache/telemetry helpers.
+ */
+export const isPgProgrammingError = isFatalPgSqlError;
 
 function normalizeKind(cacheKind) {
   return String(cacheKind || 'top_trends').trim().toLowerCase().slice(0, 32) || 'top_trends';
@@ -47,7 +55,9 @@ export async function getTrendsCacheEntry(sql, { cacheKind, country = 'US', filt
       updated_at: row.updated_at || null,
       expires_at: row.expires_at || null
     };
-  } catch (_) {
+  } catch (err) {
+    if (isPgProgrammingError(err)) throw err;
+    console.warn(`[trends-cache] read failed (${kind}/${cc}):`, redactSecrets(err?.message || String(err)));
     return { hit: false, payload: null, updated_at: null, expires_at: null };
   }
 }
@@ -88,7 +98,9 @@ export async function setTrendsCacheEntry(sql, {
         updated_at = NOW();
     `;
     return true;
-  } catch (_) {
+  } catch (err) {
+    if (isPgProgrammingError(err)) throw err;
+    console.warn(`[trends-cache] write failed (${kind}/${cc}):`, redactSecrets(err?.message || String(err)));
     return false;
   }
 }
@@ -98,14 +110,10 @@ export async function setTrendsCacheEntry(sql, {
  */
 export async function purgeExpiredTrendsCache(sql) {
   if (typeof sql !== 'function') return 0;
-  try {
-    const deleted = await sql`
-      DELETE FROM trends_cache
-      WHERE expires_at <= NOW()
-      RETURNING cache_kind;
-    `;
-    return Array.isArray(deleted) ? deleted.length : 0;
-  } catch (_) {
-    return 0;
-  }
+  const deleted = await sql`
+    DELETE FROM trends_cache
+    WHERE expires_at <= NOW()
+    RETURNING cache_kind;
+  `;
+  return Array.isArray(deleted) ? deleted.length : 0;
 }

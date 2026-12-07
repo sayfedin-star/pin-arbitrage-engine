@@ -8,9 +8,10 @@
  * and cache invalidation helpers for `src/routes/domains.mjs`.
  */
 
+import { isTransientPgConnectionError } from '../db/client.mjs';
 import { assertFolderInWorkspace } from '../modules/workspaces/context.mjs';
 import { assertKeywordInWorkspace } from '../modules/keywords/displaced-and-tombstones.mjs';
-import { invalidateWorkspaceEdgeCache } from '../http/security-and-response.mjs';
+import { invalidateWorkspaceEdgeCache, redactSecrets } from '../http/security-and-response.mjs';
 
 export function isOrganicVaultName(rawValue) {
   const s = String(rawValue || '').trim().toLowerCase();
@@ -26,8 +27,12 @@ function normalizeDomainKey(rawValue) {
 }
 
 export function getErrorStatus(err, fallback = 500) {
-  const status = Number(err?.status);
-  return Number.isInteger(status) && status >= 400 && status < 600 ? status : fallback;
+  for (const candidate of [err?.status, err?.statusCode]) {
+    const status = Number(candidate);
+    if (Number.isInteger(status) && status >= 400 && status < 600) return status;
+  }
+  if (isTransientPgConnectionError(err)) return 503;
+  return fallback;
 }
 
 export async function validateFolderScope(sql, rawFolderId, numericWid) {
@@ -70,7 +75,7 @@ export async function queryAllowedDomainSet(sql, numericWid) {
     try {
       return await promise;
     } catch (err) {
-      console.warn(`[domains-route] ${label} query error:`, err?.message || err);
+      console.warn(`[domains-route] ${label} query error:`, redactSecrets(err?.message || String(err)));
       throw err;
     }
   };
@@ -327,7 +332,7 @@ export async function queryPinnedDomainSet(sql, numericWid, validatedFolderId) {
     }
     return pinned;
   } catch (err) {
-    console.warn('[domains-route] queryPinnedDomainSet error:', err?.message || err);
+    console.warn('[domains-route] queryPinnedDomainSet error:', redactSecrets(err?.message || String(err)));
     throw err;
   }
 }

@@ -69,7 +69,12 @@ export async function upsertCompetitorPins(sql, competitorId, pins, options = {}
           }
         }
       }
-    } catch (_) {}
+    } catch (boardErr) {
+      console.warn(
+        `[upsertCompetitorPins] Board lookup warning (competitor #${numericId}):`,
+        redactSecrets(boardErr?.message || String(boardErr))
+      );
+    }
   }
 
   const cleanedPins = [];
@@ -278,7 +283,11 @@ export async function syncCompetitorPins(
           ) existing_pins;
         `;
         knownSet = new Set((existingRows || []).map((r) => String(r.pin_id || '').trim()).filter(Boolean));
-      } catch (_) {
+      } catch (knownErr) {
+        console.warn(
+          `[syncCompetitorPins] Known-pin preload warning (${redactCreator(cleanUsername, { id: numericId })}):`,
+          redactSecrets(knownErr?.message || String(knownErr))
+        );
         knownSet = new Set();
       }
     }

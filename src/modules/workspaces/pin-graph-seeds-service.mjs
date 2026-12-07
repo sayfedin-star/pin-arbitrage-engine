@@ -12,6 +12,7 @@ import {
   parsePositiveWorkspaceId,
   resolveVerifiedFolder
 } from './context.mjs';
+import { assertPinAdmissibleInWorkspace } from './pin-admission-sql.mjs';
 
 const VALID_PIN_GRAPH_SEED_STATUSES = Object.freeze(['queued', 'crawled', 'failed']);
 const VALID_PIN_GRAPH_SEED_SOURCES = Object.freeze(['manual', 'trigger', 'newborn', 'search']);
@@ -111,6 +112,8 @@ export async function addCampaignPinGraphSeeds(sql, { folderId, workspaceId, pin
   if (cleanPinIds.length === 0) {
     return { added: 0, folder_id: fid, workspace_id: wid, source_type: cleanSource, depth: cleanDepth };
   }
+
+  await assertPinAdmissibleInWorkspace(sql, cleanPinIds, wid, { throwOnMissing: true });
 
   const rows = await runInTx(sql, async (tx) => {
     await tx`

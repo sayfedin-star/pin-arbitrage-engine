@@ -14,7 +14,8 @@ import { sanitizeWireMetadata } from '../../domain/wire-sanitizer.mjs';
 import { Semaphore } from '../../utils.mjs';
 import { TtlSingleflightCache } from '../../lib/ttl-cache.mjs';
 import { redactKeyword, redactText } from '../../lib/ci-redaction.mjs';
-import { getTrendsCacheEntry, setTrendsCacheEntry } from './trends-cache.mjs';
+import { redactSecrets } from '../../http/security-and-response.mjs';
+import { getTrendsCacheEntry, setTrendsCacheEntry, isPgProgrammingError } from './trends-cache.mjs';
 import { persistInterestExpansions, persistTrendsExpansions } from './expansion-engine.mjs';
 import {
   PINTEREST_FANOUT_CONCURRENCY,
@@ -351,7 +352,10 @@ export async function fetchPinterestTrends(term, country = 'US', force = false, 
         filterKey: cleanTerm,
         payload: value,
         ttlSeconds: 21600
-      }).catch(() => {});
+      }).catch((err) => {
+        if (isPgProgrammingError(err)) throw err;
+        console.warn('[trends-service] trends_cache write failed:', redactSecrets(err?.message || String(err)));
+      });
     }
 
     if (shouldPersistExpansions && Array.isArray(value.related_trends) && value.related_trends.length > 0) {
@@ -366,7 +370,11 @@ export async function fetchPinterestTrends(term, country = 'US', force = false, 
         })),
         sourceType: 'trends_related',
         country: safeCountry
-      }).catch(() => ({ upserted_count: 0 }));
+      }).catch((err) => {
+        if (isPgProgrammingError(err)) throw err;
+        console.warn('[trends-service] persistTrendsExpansions failed:', redactSecrets(err?.message || String(err)));
+        return { upserted_count: 0 };
+      });
       trendsExpansionsUpserted += Number(trUp?.upserted_count || 0);
     }
 
@@ -382,7 +390,11 @@ export async function fetchPinterestTrends(term, country = 'US', force = false, 
         relatedInterests: interestObjects,
         ideasPivots: (value.ideas_pivots || []).map((p) => ({ name: p.full_name || p.label, id: p.id, url: p.url })),
         country: safeCountry
-      }).catch(() => ({ upserted_count: 0 }));
+      }).catch((err) => {
+        if (isPgProgrammingError(err)) throw err;
+        console.warn('[trends-service] persistInterestExpansions failed:', redactSecrets(err?.message || String(err)));
+        return { upserted_count: 0 };
+      });
       trendsExpansionsUpserted += Number(intUp?.upserted_count || 0);
     }
   }

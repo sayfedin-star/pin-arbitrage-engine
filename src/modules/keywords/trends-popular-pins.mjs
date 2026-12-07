@@ -16,7 +16,9 @@ import {
   extractCanonicalNumericPinId
 } from '../../core/pinterest/index.mjs';
 import { extractImageSignature, toSafePrimitiveString } from '../../domain/normalizers.mjs';
+import { IMAGE_SIG_RE } from '../../domain/pin-intelligence-domain.mjs';
 import { markWireDecoded, sanitizeDestinationUrl, sanitizeHttpUrl, sanitizePopularPinsWire } from '../../domain/wire-sanitizer.mjs';
+import { redactSecrets } from '../../http/security-and-response.mjs';
 import { isCommercialOrAdPin } from './ad-filter.mjs';
 import { jsonbParam } from '../../db/client.mjs';
 import {
@@ -24,11 +26,10 @@ import {
   parsePositiveWorkspaceId,
   resolveActivePinterestCookie
 } from '../workspaces/context.mjs';
-import { getTrendsCacheEntry, setTrendsCacheEntry } from './trends-cache.mjs';
+import { getTrendsCacheEntry, setTrendsCacheEntry, isPgProgrammingError } from './trends-cache.mjs';
 import { normalizeTrendCountry, fetchPinterestTrendsCollage } from './trends-interest.mjs';
 
 const POPULAR_PIN_KEY_RE = /^(?:pin_id|id|title|image_url|link|destination_url|url|board_url|saves|save_count|domain)$/i;
-const IMAGE_SIG_RE = /^[0-9a-f]{32}$/;
 
 export function sanitizePopularPinsList(pins, { decodeText = true } = {}) {
   if (!Array.isArray(pins)) return [];
@@ -106,7 +107,9 @@ async function resolveE1PopularPinCandidates(sql, candidates = []) {
         ump.pin_id ASC;
     `;
     return new Map((rows || []).map((r) => [String(r.image_signature).toLowerCase(), String(r.pin_id)]));
-  } catch (_) {
+  } catch (err) {
+    if (isPgProgrammingError(err)) throw err;
+    console.warn('[trends-popular-pins] E1 signature lookup failed:', redactSecrets(err?.message || String(err)));
     return new Map();
   }
 }
@@ -200,9 +203,10 @@ export async function fetchPinterestTrendsPopularPins(sql, term, country = 'US',
     }
   }
 
-  let effectiveCookie = explicitCookie;
-  if (!effectiveCookie && typeof sql === 'function') {
-    const active = await resolveActivePinterestCookie(sql, { workspaceId: wid, env: opts.env || null }).catch(() => null);
+  const hasPreResolvedCookie = Boolean(opts.resolvedCookie && typeof opts.resolvedCookie === 'object');
+  let effectiveCookie = explicitCookie || String(opts.resolvedCookie?.rawCookie || '').trim();
+  if (!effectiveCookie && !hasPreResolvedCookie && typeof sql === 'function') {
+    const active = await resolveActivePinterestCookie(sql, { workspaceId: wid, env: opts.env || null });
     effectiveCookie = String(active?.rawCookie || '').trim();
   }
 
@@ -311,13 +315,18 @@ export async function fetchPinterestTrendsPopularPins(sql, term, country = 'US',
 
     if (typeof sql === 'function' && popularPins.length > 0) {
       if (!skipCacheWrite) {
-        await setTrendsCacheEntry(sql, {
-          cacheKind: 'popular_pins',
-          country: safeCountry,
-          filterKey: cleanTerm,
-          payload: { popular_pins: popularPins },
-          ttlSeconds: 21600
-        }).catch(() => {});
+        try {
+          await setTrendsCacheEntry(sql, {
+            cacheKind: 'popular_pins',
+            country: safeCountry,
+            filterKey: cleanTerm,
+            payload: { popular_pins: popularPins },
+            ttlSeconds: 21600
+          });
+        } catch (cacheErr) {
+          if (isPgProgrammingError(cacheErr)) throw cacheErr;
+          console.warn(`[fetchPinterestTrendsPopularPins] trends_cache write failed for "${cleanTerm}":`, redactSecrets(cacheErr?.message || String(cacheErr)));
+        }
       }
       if (!readOnly) {
         try {
@@ -330,7 +339,8 @@ export async function fetchPinterestTrendsPopularPins(sql, term, country = 'US',
               AND LOWER(tk.keyword) = ${cleanTerm};
           `;
         } catch (cacheErr) {
-          console.warn(`[fetchPinterestTrendsPopularPins] cache write failed for "${cleanTerm}" (ws=${wid}):`, cacheErr?.message || cacheErr);
+          if (isPgProgrammingError(cacheErr)) throw cacheErr;
+          console.warn(`[fetchPinterestTrendsPopularPins] cache write failed for "${cleanTerm}" (ws=${wid}):`, redactSecrets(cacheErr?.message || String(cacheErr)));
         }
       }
     }
@@ -349,6 +359,7 @@ export async function fetchPinterestTrendsPopularPins(sql, term, country = 'US',
       used_ssr_fallback: usedSsrFallback
     };
   } catch (err) {
+    if (isPgProgrammingError(err)) throw err;
     return { success: false, error: err.message };
   }
 }

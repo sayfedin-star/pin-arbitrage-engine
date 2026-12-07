@@ -12,13 +12,13 @@ import {
 } from '../../core/pinterest/index.mjs';
 import { ingestPinsBatch as repoIngestPinsBatch } from '../pins/repository.mjs';
 import { normalizePinterestUsername } from '../../domain/normalizers.mjs';
-import { resolveNumericCompetitorId } from './competitors-crud.mjs';
+import { resolveLocalCompetitorId } from './competitors-crud.mjs';
 
 /**
  * Fast Refresh: refreshes live metrics via 50-pin Pidgets batches + selective PinResource fallback.
  */
 export async function fastRefreshCompetitorArchivedPins(sql, competitorIdOrUsername, options = {}) {
-  const numericId = await resolveNumericCompetitorId(sql, competitorIdOrUsername);
+  const numericId = await resolveLocalCompetitorId(sql, competitorIdOrUsername);
   let cleanUsername = null;
   if (numericId) {
     const [comp] = await sql`SELECT username FROM competitor_profiles WHERE id = ${numericId};`;

@@ -44,7 +44,7 @@ export const DEFAULT_NEWBORN_SETTINGS = Object.freeze({
     surfaces: {
       growing_trends: { enabled: true, max_pages: 1, limit: 50 },
       zero_query_popular: { enabled: true, max_pages: 1 },
-      pin_serp_capsules: { enabled: true, max_pages: 10, page_size: 50, target_pins: 500 },
+      pin_serp_capsules: { enabled: true, max_pages: 20, page_size: 25, target_pins: 500 },
       fresh_boards: { enabled: true, max_pages: 2, max_boards_to_expand: 10, max_boards: 10, target_pins_per_board: 100 },
       board_feed: { enabled: false, max_pages: 2, page_size: 100, target_pins_per_board: 100 },
       board_more_ideas: { enabled: true, max_pages: 4, page_size: 25, target_pins_per_board: 100 },
@@ -214,7 +214,11 @@ export function normalizeNewbornSettings(patch = {}, base = DEFAULT_NEWBORN_SETT
       max_pages: clampInt(pSurf.max_pages ?? pSurf.pages ?? pSurf.depth, curSurf.max_pages ?? defSurf.max_pages, 1, 200)
     };
     if (defSurf.limit !== undefined) entry.limit = clampInt(pSurf.limit, curSurf.limit ?? defSurf.limit, 5, 200);
-    if (defSurf.page_size !== undefined) entry.page_size = clampInt(pSurf.page_size, curSurf.page_size ?? defSurf.page_size, 10, 100);
+    if (defSurf.page_size !== undefined) {
+      entry.page_size = id === 'pin_serp_capsules'
+        ? 25
+        : clampInt(pSurf.page_size, curSurf.page_size ?? defSurf.page_size, 10, 100);
+    }
     if (defSurf.target_pins !== undefined) {
       const cap = SURFACE_TARGET_PIN_CAPS[id] || { min: 25, max: 5000 };
       entry.target_pins = clampInt(pSurf.target_pins ?? pSurf.scroll_target ?? pSurf.max_pins, curSurf.target_pins ?? defSurf.target_pins, cap.min, cap.max);

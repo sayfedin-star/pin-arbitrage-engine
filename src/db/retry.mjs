@@ -34,6 +34,18 @@ export function isStatementTimeoutError(err) {
 }
 
 /**
+ * Returns true if error is a fatal PostgreSQL programming/schema/constraint SQLSTATE
+ * (strict 5-char `22*`, `23*`, or `42*` code, or canonical PG syntax/schema error message),
+ * never falsely matching non-5-char HTTP/rate-limit codes like `429` or `422`.
+ */
+export function isFatalPgSqlError(err) {
+  if (!err) return false;
+  const sqlState = String(err?.code || err?.sqlState || '').trim();
+  return /^(?:22|23|42)[0-9A-Z]{3}$/i.test(sqlState)
+    || /invalid input syntax|jsonb_to_recordset|syntax error|column .* does not exist|relation .* does not exist/i.test(String(err?.message || ''));
+}
+
+/**
  * Executes an async database operation with Exponential Backoff + Jitter on transient connection errors
  * (and optionally SQLSTATE 57014 statement timeouts when `retryOnStatementTimeout: true` is passed for idempotent reads).
  *

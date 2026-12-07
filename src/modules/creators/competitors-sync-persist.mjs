@@ -8,6 +8,7 @@
 
 import { PINTEREST_CEILING_VALUE } from '../../core/pinterest/index.mjs';
 import { jsonbParam } from '../../db/client.mjs';
+import { redactSecrets } from '../../http/security-and-response.mjs';
 
 /**
  * Persists the daily creator snapshot (with optional pin saves/repins rollups)
@@ -38,7 +39,9 @@ export async function persistCompetitorSyncArtifacts(sql, {
         pinAgg.total_saves = Number(agg.total_saves || 0);
         pinAgg.total_repins = Number(agg.total_repins || 0);
       }
-    } catch (_) {}
+    } catch (aggErr) {
+      console.warn('[persistCompetitorSyncArtifacts] Catalog rollup query warning:', redactSecrets(aggErr?.message || String(aggErr)));
+    }
   }
 
   const hasCatalogRollups = !isPulseOnly && (pinAgg.total_saves !== undefined || pinAgg.total_repins !== undefined);
@@ -139,7 +142,7 @@ export async function persistCompetitorSyncArtifacts(sql, {
         `;
       }
     } catch (boardErr) {
-      console.warn('[syncCompetitorProfile] Batch initial_boards upsert warning:', boardErr?.message || boardErr);
+      console.warn('[syncCompetitorProfile] Batch initial_boards upsert warning:', redactSecrets(boardErr?.message || String(boardErr)));
     }
   }
 }

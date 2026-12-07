@@ -14,8 +14,7 @@
  */
 
 import { workspaceOwnsCreatorSql } from '../workspaces/ownership-sql.mjs';
-
-const PINTEREST_INTERNAL_HOST_REGEX = '(^|\\.)(pinterest\\.[a-z.]+|pinimg\\.[a-z.]+|pin\\.it)$';
+import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from '../domains/domain-constants.mjs';
 
 export async function queryFoldersListWithCounts(sql, { projectId, wid }) {
   return await sql`
@@ -172,7 +171,7 @@ export async function queryFoldersListWithCounts(sql, { projectId, wid }) {
               comb.resolved_domain = 'uploaded by user'
               OR (
                 POSITION('.' IN comb.resolved_domain) > 0
-                AND NOT (REGEXP_REPLACE(LOWER(comb.resolved_domain), '^www\\.', '') ~* ${PINTEREST_INTERNAL_HOST_REGEX})
+                AND NOT (REGEXP_REPLACE(LOWER(comb.resolved_domain), '^www\\.', '') ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
               )
             )
         )::int AS domain_count,
@@ -383,7 +382,7 @@ export async function querySingleFolderWithCounts(sql, { fid, wid }) {
               comb.resolved_domain = 'uploaded by user'
               OR (
                 POSITION('.' IN comb.resolved_domain) > 0
-                AND NOT (REGEXP_REPLACE(LOWER(comb.resolved_domain), '^www\\.', '') ~* ${PINTEREST_INTERNAL_HOST_REGEX})
+                AND NOT (REGEXP_REPLACE(LOWER(comb.resolved_domain), '^www\\.', '') ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
               )
             )
         )::int AS domain_count,

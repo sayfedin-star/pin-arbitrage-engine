@@ -45,7 +45,7 @@ async function executeDirectCreatorCrawl({
   sql, env, ctx, reply, body, numericWid, dispatchMode, targetBoardsInfo, resolvedTargets
 }) {
   if (await guardDirectModeCircuitBreaker(env, reply, 'www')) return;
-  const targets = resolvedTargets.isBatch
+  const rawTargets = resolvedTargets.isBatch
     ? resolvedTargets.ownedTargets.map((item) => ({
       id: item.owned?.id || item.rawId,
       rawId: item.rawId,
@@ -58,6 +58,14 @@ async function executeDirectCreatorCrawl({
       username: normalizePinterestUsername(resolvedTargets.owned?.username || resolvedTargets.singleResolved.target) || String(resolvedTargets.singleResolved.target),
       hasFullSweep: resolvedTargets.owned?.hasFullSweep === true
     }];
+  const seenTargetKeys = new Set();
+  const targets = [];
+  for (const t of rawTargets) {
+    const key = normalizePinterestUsername(t.username) || String(t.id);
+    if (!key || seenTargetKeys.has(key)) continue;
+    seenTargetKeys.add(key);
+    targets.push(t);
+  }
 
   if (dispatchMode === 'pulse_only') {
     const cookie = await resolveWorkspaceCookieForCreators(sql, numericWid, env);
@@ -315,9 +323,10 @@ export async function creatorsSyncRoutesPlugin(app) {
       });
     }
 
-    const usernames = resolvedTargets.isBatch
+    const rawUsernames = resolvedTargets.isBatch
       ? resolvedTargets.ownedTargets.map((item) => normalizePinterestUsername(item.owned?.username || item.rawId) || String(item.rawId))
       : [normalizePinterestUsername(resolvedTargets.owned?.username || resolvedTargets.singleResolved.target) || String(resolvedTargets.singleResolved.target)];
+    const usernames = [...new Set(rawUsernames.filter(Boolean))];
 
     const { token: ghToken } = resolveGitHubAuth(env, { allowPat: true });
     if (!ghToken) {

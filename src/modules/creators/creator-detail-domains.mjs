@@ -8,6 +8,7 @@
 
 import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX, isPinterestInternalDomain } from '../domains/domain-constants.mjs';
 import { workspaceOwnsVisiblePinSql } from '../workspaces/pin-admission-sql.mjs';
+import { buildCreatorPinVelocityGateCtesSql } from './creator-velocity-anchor-sql.mjs';
 
 function toFiniteNumber(val, fallback = 0) {
   if (val === null || val === undefined || val === '') return fallback;
@@ -103,6 +104,10 @@ export async function queryCreatorDetailMetricsAndDomains(sql, {
     : '';
   const hasWid = wid !== null && Number.isInteger(Number(wid)) && Number(wid) > 0;
   const watchWid = hasWid ? Number(wid) : 0;
+  const velocityGateCtesSql = buildCreatorPinVelocityGateCtesSql(sql, {
+    wid: hasWid ? watchWid : null,
+    pinIdsCteName: 'direct_pins'
+  });
 
   const rows = await sql`
     WITH base_direct_pins AS MATERIALIZED (
@@ -181,22 +186,35 @@ export async function queryCreatorDetailMetricsAndDomains(sql, {
       ) merged_dp
       ORDER BY pin_id, dp_pri ASC
     ),
+    ${velocityGateCtesSql}
     classified_cp AS (
       SELECT
-        dp.*,
+        dp.pin_id,
+        dp.save_count,
+        dp.repin_count,
+        dp.share_count,
+        CASE WHEN pvg.pin_id IS NOT NULL THEN dp.daily_save_velocity ELSE NULL END AS daily_save_velocity,
+        CASE WHEN pvg.pin_id IS NOT NULL THEN dp.delta_saves_24h ELSE NULL END AS delta_saves_24h,
+        CASE WHEN pvg.pin_id IS NOT NULL THEN dp.delta_repins_24h ELSE NULL END AS delta_repins_24h,
+        dp.destination_url,
+        dp.created_at_pinterest,
+        dp.first_discovered_at,
+        dp.clean_domain,
+        dp.is_linkless,
         REGEXP_REPLACE(LOWER(BTRIM(COALESCE(dp.clean_domain, ''))), '^www\\.', '') AS norm_dom,
         (
           ra.primary_domain = ''
           OR LOWER(BTRIM(COALESCE(dp.clean_domain, ''))) IN ('', 'uploaded by user', 'uploaded-by-user', 'organic', ra.primary_domain)
           OR (REGEXP_REPLACE(LOWER(BTRIM(COALESCE(dp.clean_domain, ''))), '^www\\.', '') ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
         ) AS is_official_domain,
-        (COALESCE(dp.save_count, 0) >= 100 OR COALESCE(dp.daily_save_velocity, 0) >= 3.5) AS is_winning,
+        (COALESCE(dp.save_count, 0) >= 100 OR (pvg.pin_id IS NOT NULL AND COALESCE(dp.daily_save_velocity, 0) >= 3.5)) AS is_winning,
         (
           COALESCE(dp.is_linkless, FALSE) = TRUE
           OR LOWER(BTRIM(COALESCE(dp.clean_domain, ''))) IN ('', 'uploaded by user', 'uploaded-by-user', 'organic')
         ) AS is_linkless_pin
       FROM direct_pins dp
       CROSS JOIN resolved_alias ra
+      LEFT JOIN pin_velocity_gate pvg ON pvg.pin_id = dp.pin_id
     ),
     agg_stats AS (
       SELECT

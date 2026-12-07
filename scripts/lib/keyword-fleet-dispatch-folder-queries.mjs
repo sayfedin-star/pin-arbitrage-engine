@@ -199,37 +199,33 @@ export async function fetchFolderKeywordsForDispatch(sql, {
  */
 export async function fetchFolderExistingPinCount(sql, { folderId, workspaceId = null } = {}) {
   if (typeof sql !== 'function' || !folderId) return 0;
-  try {
-    const wid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : null;
-    const rows = await sql`
-      SELECT COUNT(DISTINCT pin_id)::int AS total
-      FROM (
-        SELECT ksp.pin_id
-        FROM keyword_serp_positions ksp
-        JOIN keyword_folder_items kfi ON kfi.keyword_id = ksp.keyword_id
-        JOIN keyword_folders kf ON kf.id = kfi.folder_id
-        WHERE kfi.folder_id = ${folderId}
-          AND kfi.is_active = TRUE
-          AND ksp.workspace_id = kf.workspace_id
-          AND (${wid}::int IS NULL OR kf.workspace_id = ${wid}::int)
-        UNION
-        SELECT ctp.pin_id
-        FROM campaign_tracked_pins ctp
-        WHERE ctp.folder_id = ${folderId}
-          AND ctp.is_active = TRUE
-          AND (${wid}::int IS NULL OR ctp.workspace_id = ${wid}::int)
-        UNION
-        SELECT wnp.pin_id
-        FROM workspace_newborn_pins wnp
-        WHERE wnp.folder_id = ${folderId}
-          AND wnp.stage <> 'discarded'
-          AND (${wid}::int IS NULL OR wnp.workspace_id = ${wid}::int)
-      ) folder_pins;
-    `;
-    return Number(rows?.[0]?.total || 0);
-  } catch (_) {
-    return 0;
-  }
+  const wid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : null;
+  const rows = await sql`
+    SELECT COUNT(DISTINCT pin_id)::int AS total
+    FROM (
+      SELECT ksp.pin_id
+      FROM keyword_serp_positions ksp
+      JOIN keyword_folder_items kfi ON kfi.keyword_id = ksp.keyword_id
+      JOIN keyword_folders kf ON kf.id = kfi.folder_id
+      WHERE kfi.folder_id = ${folderId}
+        AND kfi.is_active = TRUE
+        AND ksp.workspace_id = kf.workspace_id
+        AND (${wid}::int IS NULL OR kf.workspace_id = ${wid}::int)
+      UNION
+      SELECT ctp.pin_id
+      FROM campaign_tracked_pins ctp
+      WHERE ctp.folder_id = ${folderId}
+        AND ctp.is_active = TRUE
+        AND (${wid}::int IS NULL OR ctp.workspace_id = ${wid}::int)
+      UNION
+      SELECT wnp.pin_id
+      FROM workspace_newborn_pins wnp
+      WHERE wnp.folder_id = ${folderId}
+        AND wnp.stage <> 'discarded'
+        AND (${wid}::int IS NULL OR wnp.workspace_id = ${wid}::int)
+    ) folder_pins;
+  `;
+  return Number(rows?.[0]?.total || 0);
 }
 
 /**
@@ -237,16 +233,12 @@ export async function fetchFolderExistingPinCount(sql, { folderId, workspaceId =
  */
 export async function fetchKeywordExistingPinCount(sql, { keywordId, workspaceId = null } = {}) {
   if (typeof sql !== 'function' || !keywordId) return 0;
-  try {
-    const wid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : null;
-    const rows = await sql`
-      SELECT COUNT(DISTINCT pin_id)::int AS total
-      FROM keyword_serp_positions
-      WHERE keyword_id = ${keywordId}
-        AND (${wid}::int IS NULL OR workspace_id = ${wid}::int);
-    `;
-    return Number(rows?.[0]?.total || 0);
-  } catch (_) {
-    return 0;
-  }
+  const wid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : null;
+  const rows = await sql`
+    SELECT COUNT(DISTINCT pin_id)::int AS total
+    FROM keyword_serp_positions
+    WHERE keyword_id = ${keywordId}
+      AND (${wid}::int IS NULL OR workspace_id = ${wid}::int);
+  `;
+  return Number(rows?.[0]?.total || 0);
 }

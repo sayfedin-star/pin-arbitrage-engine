@@ -155,29 +155,32 @@ export async function enqueueNewbornRun(sql, options = {}) {
     if (!existingInflight) break;
 
     if (existingInflight.pending && existingInflight.reservationPromise) {
+      let reserved = null;
       try {
-        const reserved = await existingInflight.reservationPromise;
-        if (reserved && reserved.runId) {
-          const currentRow = await getNewbornRunById(sql, reserved.runId).catch(() => reserved.run);
-          if (currentRow && ACTIVE_RUN_STATUSES.has(currentRow.status)) {
-            return {
-              ok: true,
-              queued: true,
-              deduplicated: true,
-              execution_mode: currentRow.execution_mode || 'direct',
-              run_id: reserved.runId,
-              cluster_id: numericClusterId,
-              related_pins_status: relatedPinsStatus,
-              run: currentRow
-            };
-          }
+        reserved = await existingInflight.reservationPromise;
+      } catch (resErr) {
+        console.warn('[newborn/run-queue] Prior in-flight reservation failed; retrying:', redactSecrets(resErr?.message || String(resErr)));
+      }
+      if (reserved && reserved.runId) {
+        const currentRow = await getNewbornRunById(sql, reserved.runId);
+        if (currentRow && ACTIVE_RUN_STATUSES.has(currentRow.status)) {
+          return {
+            ok: true,
+            queued: true,
+            deduplicated: true,
+            execution_mode: currentRow.execution_mode || 'direct',
+            run_id: reserved.runId,
+            cluster_id: numericClusterId,
+            related_pins_status: relatedPinsStatus,
+            run: currentRow
+          };
         }
-      } catch (_) {}
+      }
       if (inflightNewbornRuns.get(dedupeKey) === existingInflight) inflightNewbornRuns.delete(dedupeKey);
       continue;
     }
 
-    const currentRow = await getNewbornRunById(sql, existingInflight.runId).catch(() => null);
+    const currentRow = await getNewbornRunById(sql, existingInflight.runId);
     if (currentRow && ACTIVE_RUN_STATUSES.has(currentRow.status)) {
       return {
         ok: true,
@@ -248,7 +251,7 @@ export async function enqueueNewbornRun(sql, options = {}) {
       await sql`
         UPDATE newborn_keyword_clusters SET last_run_id = ${runRowId}, updated_at = NOW()
         WHERE id = ${numericClusterId} AND workspace_id = ${wid};
-      `.catch(() => {});
+      `;
     }
 
     const abortController = new AbortController();

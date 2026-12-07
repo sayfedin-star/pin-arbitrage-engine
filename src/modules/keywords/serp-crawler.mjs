@@ -13,8 +13,9 @@ import {
 } from '../workspaces/context.mjs';
 import { autoDiscoverFolderCreatorsForKeyword } from './folders-crud.mjs';
 import { invalidateGlobalPulseCache } from '../../lib/cache-registry.mjs';
-import { safeWaitUntil } from '../../http/security-and-response.mjs';
+import { safeWaitUntil, redactSecrets } from '../../http/security-and-response.mjs';
 import { getAppSettings, resolveEffectiveSerpQuota } from './settings.mjs';
+import { isPgProgrammingError } from './trends-cache.mjs';
 import { loadSerpBaselines } from './serp-crawler-fetch.mjs';
 import { buildPreparedSerpPins, enrichSerpPinsWithPidgetsAndHybrid } from './serp-crawler-enrich.mjs';
 import {
@@ -153,14 +154,18 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
     const hasExplicitCookie = explicitCookie !== undefined && explicitCookie !== null;
     const preloadedWsSettings = options.wsSettings || null;
     const preloadedResolvedCookie = options.resolvedCookie || null;
-    const bundle = (!preloadedWsSettings && (!hasExplicitCookie || !preloadedResolvedCookie) && sql && typeof sql === 'function')
+    const bundle = (!preloadedWsSettings && sql && typeof sql === 'function')
       ? await getWorkspaceSettingsBundle(sql, effectiveWorkspaceId, {
-          includeCookieEnc: true,
+          includeCookieEnc: !preloadedResolvedCookie,
           env: options.env || null
         })
       : null;
     const effectiveWsSettings = preloadedWsSettings || bundle?.wsSettings || null;
-    const effectiveResolvedCookie = preloadedResolvedCookie || bundle?.resolvedCookie || null;
+    const effectiveResolvedCookie = preloadedResolvedCookie
+      || bundle?.resolvedCookie
+      || ((!hasExplicitCookie && sql && typeof sql === 'function')
+        ? await resolveActivePinterestCookie(sql, { workspaceId: effectiveWorkspaceId, env: options.env || null })
+        : null);
     const appSettings = await getAppSettings(sql, {
       workspaceId: effectiveWorkspaceId,
       env: options.env || null,
@@ -205,11 +210,16 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
 
     const renewLeaseHeartbeat = async () => {
       const extSeconds = callerLeaseToken ? 900 : 90;
-      await sql`
-        UPDATE workspace_keywords
-        SET crawl_lease_until = NOW() + (${extSeconds} * INTERVAL '1 second'), updated_at = NOW()
-        WHERE workspace_id = ${effectiveWorkspaceId} AND keyword_id = ${kid} AND crawl_lease_token = ${effectiveToken}::uuid;
-      `.catch(() => {});
+      try {
+        await sql`
+          UPDATE workspace_keywords
+          SET crawl_lease_until = NOW() + (${extSeconds} * INTERVAL '1 second'), updated_at = NOW()
+          WHERE workspace_id = ${effectiveWorkspaceId} AND keyword_id = ${kid} AND crawl_lease_token = ${effectiveToken}::uuid;
+        `;
+      } catch (err) {
+        if (isPgProgrammingError(err)) throw err;
+        console.warn(`[serp-crawler] Lease heartbeat renewal failed for ws=${effectiveWorkspaceId} kw=${kid}:`, redactSecrets(err?.message || String(err)));
+      }
     };
 
     const runGuestPass = options.skip_guest_pass !== true;
@@ -305,7 +315,7 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
             crawl_lease_until = CASE WHEN ${skipLeaseRelease} THEN crawl_lease_until ELSE NULL END,
             updated_at = NOW()
         WHERE workspace_id = ${effectiveWorkspaceId} AND keyword_id = ${kid} AND crawl_lease_token = ${effectiveToken}::uuid;
-      `.catch(() => {});
+      `;
       leaseCommittedInTx = true;
 
       return {
@@ -375,7 +385,9 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
 
     safeWaitUntil(options?.ctx || null, () => autoDiscoverFolderCreatorsForKeyword(sql, kid, { workspaceId: effectiveWorkspaceId }), `autoDiscoverFolderCreators:${effectiveWorkspaceId}:${kid}`);
     safeWaitUntil(options?.ctx || null, () => ensureKeywordTaxonomySynced(sql, { keywordId: kid, keyword: keywordRow.keyword, interestId: keywordRow.interest_id, taxonomyCheckedAt: keywordRow.taxonomy_checked_at, env: options.env || null }), `syncKeywordTaxonomy:${kid}`);
-    invalidateGlobalPulseCache(effectiveWorkspaceId, explicitFolderId).catch(() => {});
+    invalidateGlobalPulseCache(effectiveWorkspaceId, explicitFolderId).catch((err) => {
+      console.warn(`[serp-crawler] Pulse cache invalidation warning for ws=${effectiveWorkspaceId}:`, redactSecrets(err?.message || String(err)));
+    });
 
     return {
       success: true,
@@ -405,7 +417,9 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
         UPDATE workspace_keywords
         SET crawl_lease_token = NULL, crawl_lease_until = NULL, updated_at = NOW()
         WHERE workspace_id = ${effectiveWorkspaceId} AND keyword_id = ${kid} AND crawl_lease_token = ${effectiveToken}::uuid;
-      `.catch(() => {});
+      `.catch((err) => {
+        console.warn(`[serp-crawler] Crawl lease release failed for ws=${effectiveWorkspaceId} kw=${kid}:`, redactSecrets(err?.message || String(err)));
+      });
     }
   }
 }
