@@ -5,8 +5,8 @@
  * - Seed/batch textarea + 4-source expansion preview/grid (Trends, Interests/Pivots,
  *   BaseSearch rankedGuides, AdvancedTypeahead + stored /api/keywords/expansions routing)
  * - Smart Compound <-> Raw Capsule segmented toggle
- * - 2 tracking mode cards (Newborn Hunt Only vs Newborn + Track Top 20 SERP Daily with 10/20/30/50 presets)
- * - Surface checkboxes (Search, Idea Page, Boards, Related Pins ON by default; Home Feed OFF)
+ * - 2 tracking mode cards (Newborn Hunt Only vs Newborn + Track Top 25 SERP Daily with 10/25/30/50 presets)
+ * - Surface checkboxes (Search, Idea Page, Boards ON by default; Related Pins & Home Feed OFF)
  * - Live Auto-Trigger Related Pins 1-click checkbox + status readout
  * - Destination campaign selector
  */
@@ -186,18 +186,18 @@ export function getKeywordsIntakeModalHtml() {
                         class="p-4 rounded-xl border text-left transition-colors cursor-pointer space-y-1.5"
                         :class="intakeForm.trackingMode === 'newborn_and_serp' ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100' : 'bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-200 border-slate-200 dark:border-slate-800 hover:border-slate-400'">
                   <div class="flex items-center justify-between">
-                    <span class="text-xs font-bold" x-text="'Newborn + Track Top ' + intakeForm.serp_top_n + ' SERP Daily'">Newborn + Track Top 20 SERP Daily</span>
+                    <span class="text-xs font-bold" x-text="'Newborn + Track Top ' + intakeForm.serp_top_n + ' SERP Daily'">Newborn + Track Top 25 SERP Daily</span>
                     <span class="text-[10px] font-mono uppercase opacity-75">Full Radar</span>
                   </div>
                   <p class="text-[11px] opacity-80">Runs newborn discovery and monitors Top-N SERP rankings &amp; daily save velocity.</p>
                 </button>
               </div>
 
-              <!-- Top-N Presets (10 / 20 / 30 / 50) -->
+              <!-- Top-N Presets (10 / 25 / 30 / 50) -->
               <div x-show="intakeForm.trackingMode === 'newborn_and_serp'" class="flex items-center justify-between flex-wrap gap-2 p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
                 <span class="text-[11px] font-mono text-slate-600 dark:text-slate-400">Daily SERP Top-N Quota (5–100):</span>
                 <div class="flex items-center gap-1.5 flex-wrap">
-                  <template x-for="preset in [10, 20, 30, 50]" :key="preset">
+                  <template x-for="preset in [10, 25, 30, 50]" :key="preset">
                     <button type="button" @click="setIntakeSerpTopN(preset)"
                             class="px-2.5 py-1 rounded-lg text-[11px] font-mono tabular-nums font-semibold border cursor-pointer transition-colors"
                             :class="Number(intakeForm.serp_top_n) === preset ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100' : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-800'"

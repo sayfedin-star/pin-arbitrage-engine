@@ -3,8 +3,10 @@
  */
 import { renderSerpStudioHeader } from './serp-studio-header.mjs';
 import { renderSerpStudioMatrixTab } from './serp-studio-matrix-tab.mjs';
+import { renderSerpStudioPromotedTab } from './serp-studio-promoted-tab.mjs';
 import { renderSerpStudioTrendsTab } from './serp-studio-trends-tab.mjs';
 import { renderSerpStudioIntelligenceTab } from './serp-studio-intelligence-tab.mjs';
+import { renderSerpStudioOverlays } from './serp-studio-overlays.mjs';
 
 export function getKeywordsSerpStudioViewHtml() {
   return `    <!-- SERP STUDIO VIEW (viewModeLevel === 'serp_studio') -->
@@ -17,6 +19,8 @@ ${renderSerpStudioHeader()}
 
 ${renderSerpStudioMatrixTab()}
 
+${renderSerpStudioPromotedTab()}
+
 ${renderSerpStudioTrendsTab()}
 
 ${renderSerpStudioIntelligenceTab()}
@@ -24,6 +28,8 @@ ${renderSerpStudioIntelligenceTab()}
     </section>
 
     </div>
+
+${renderSerpStudioOverlays()}
 
   <!-- ELEVATED FLOATING BULK ACTION BAR (DASHBOARD) -->
   <div x-show="viewModeLevel === 'dashboard' && selectedKeywordIds.length > 0" x-cloak

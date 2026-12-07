@@ -2,19 +2,38 @@
  * Keywords Client App — Visual Lens, Downloads, Formatters & SVG Helpers
  */
 export function getKeywordsClientInspectorMembers() {
-  return `        async openVisualLens(pin) {
+  return `        async openVisualLens(pin, refresh = false) {
           if (!pin?.pin_id) return;
           this.visualLensPin = pin;
-          this.visualLensResults = [];
+          if (!refresh) this.visualLensResults = [];
           this.visualLensError = '';
+          this.relatedGraphLaunchStatus = '';
+          this.visualLensMeta = {
+            source_mode: '',
+            related_graph_count: 0,
+            cached: false,
+            seed_deep_launch_url: '/api/pins/' + encodeURIComponent(pin.pin_id) + '/related-pins/crawl',
+            related_pins_url: '/api/pins/' + encodeURIComponent(pin.pin_id) + '/related-pins'
+          };
           this.isVisualLensModalOpen = true;
           this.isVisualLensLoading = true;
           this.$nextTick(() => { if (window.lucide) window.lucide.createIcons(); });
           try {
-            const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/keywords/visual-search?pin_id=' + encodeURIComponent(pin.pin_id)));
+            const qs = 'pin_id=' + encodeURIComponent(pin.pin_id) + (refresh ? '&refresh=true' : '');
+            const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/keywords/visual-search?' + qs));
             const data = await res.json().catch(() => ({}));
-            if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+            if (!res.ok) throw new Error(data.error || data.message || ('HTTP ' + res.status));
             this.visualLensResults = data.matches || data.results || data.pins || [];
+            if (data.seed_pin && typeof data.seed_pin === 'object') {
+              this.visualLensPin = { ...pin, ...data.seed_pin };
+            }
+            this.visualLensMeta = {
+              source_mode: data.source_mode || '',
+              related_graph_count: Number(data.related_graph_count || 0),
+              cached: Boolean(data.cached),
+              seed_deep_launch_url: data.seed_deep_launch_url || ('/api/pins/' + encodeURIComponent(pin.pin_id) + '/related-pins/crawl'),
+              related_pins_url: data.related_pins_url || ('/api/pins/' + encodeURIComponent(pin.pin_id) + '/related-pins')
+            };
           } catch (err) {
             this.visualLensError = err.message || 'Visual similarity scan failed.';
           } finally {

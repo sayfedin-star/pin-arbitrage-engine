@@ -10,7 +10,8 @@ export function getFoldersClientInboxMembers() {
   return `
         inboxItems: [],
         inboxTotal: 0,
-        inboxCounts: { discovered: 0, watchlist: 0, promoted: 0, discarded: 0 },
+        inboxCountsLoaded: false,
+        inboxCounts: { discovered: null, watchlist: null, promoted: null, discarded: null },
         inboxLoading: false,
         inboxSubmitting: false,
         inboxStage: 'discovered',
@@ -34,8 +35,27 @@ export function getFoldersClientInboxMembers() {
           this.loadNewbornInbox(true);
         },
 
+        resolveInboxServerSurfaceParam(rawSurface) {
+          const s = String(rawSurface || '').trim().toLowerCase();
+          if (!s || s === 'all') return '';
+          const map = {
+            search: 'pin_serp_capsules',
+            pin_serp_capsules: 'pin_serp_capsules',
+            idea_page: 'ideas_feeds',
+            ideas_feeds: 'ideas_feeds',
+            boards: 'fresh_boards',
+            fresh_boards: 'fresh_boards',
+            board_more_ideas: 'board_more_ideas',
+            related_pins: 'related_pin_snowball',
+            related_pin_snowball: 'related_pin_snowball',
+            home_feed: 'home_feed',
+            serp_dual_capture: 'serp_dual_capture'
+          };
+          return map[s] || s;
+        },
+
         canUseInboxFilterMode() {
-          return this.inboxFilters.surface === 'all' && this.inboxFilters.linkMode !== 'has_link';
+          return true;
         },
 
         buildInboxFilterPayload() {
@@ -44,7 +64,16 @@ export function getFoldersClientInboxMembers() {
           if (f.min_saves !== '' && f.min_saves !== null && f.min_saves !== undefined) payload.min_saves = Number(f.min_saves);
           if (f.min_repins !== '' && f.min_repins !== null && f.min_repins !== undefined) payload.min_repins = Number(f.min_repins);
           if (f.max_age_days !== '' && f.max_age_days !== null && f.max_age_days !== undefined) payload.max_age_days = Number(f.max_age_days);
-          if (f.linkMode === 'linkless') payload.linkless_only = true;
+          if (f.linkMode === 'linkless') {
+            payload.link_filter = 'linkless';
+            payload.linkless_only = true;
+          } else if (f.linkMode === 'has_link') {
+            payload.link_filter = 'linked';
+          }
+          const serverSurface = this.resolveInboxServerSurfaceParam(f.surface);
+          if (serverSurface) {
+            payload.surface = serverSurface;
+          }
           if (String(f.q || '').trim()) payload.q = String(f.q).trim();
           return payload;
         },
@@ -63,7 +92,16 @@ export function getFoldersClientInboxMembers() {
             if (this.inboxFilters.min_saves !== '' && this.inboxFilters.min_saves !== null) params.set('min_saves', String(this.inboxFilters.min_saves));
             if (this.inboxFilters.min_repins !== '' && this.inboxFilters.min_repins !== null) params.set('min_repins', String(this.inboxFilters.min_repins));
             if (this.inboxFilters.max_age_days !== '' && this.inboxFilters.max_age_days !== null) params.set('max_age_days', String(this.inboxFilters.max_age_days));
-            if (this.inboxFilters.linkMode === 'linkless') params.set('linkless_only', 'true');
+            if (this.inboxFilters.linkMode === 'linkless') {
+              params.set('link_filter', 'linkless');
+              params.set('linkless_only', 'true');
+            } else if (this.inboxFilters.linkMode === 'has_link') {
+              params.set('link_filter', 'linked');
+            }
+            const serverSurface = this.resolveInboxServerSurfaceParam(this.inboxFilters.surface);
+            if (serverSurface) {
+              params.set('surface', serverSurface);
+            }
             if (String(this.inboxFilters.q || '').trim()) params.set('q', String(this.inboxFilters.q).trim());
 
             const res = await (window.safeApiFetch || fetch)('/api/folders/' + encodeURIComponent(this.activeFolderId) + '/newborn-inbox?' + params.toString());
@@ -72,12 +110,17 @@ export function getFoldersClientInboxMembers() {
               this.inboxItems = Array.isArray(data.items) ? data.items : [];
               this.inboxTotal = Number(data.total || 0);
               if (data.counts && typeof data.counts === 'object') {
+                const discoveredCount = Number(data.counts.discovered || 0);
+                this.inboxCountsLoaded = true;
                 this.inboxCounts = {
-                  discovered: Number(data.counts.discovered || 0),
+                  discovered: discoveredCount,
                   watchlist: Number(data.counts.watchlist || 0),
                   promoted: Number(data.counts.promoted || 0),
                   discarded: Number(data.counts.discarded || 0)
                 };
+                if (this.activeFolder) {
+                  this.activeFolder = { ...this.activeFolder, newborn_inbox_count: discoveredCount };
+                }
               }
             } else {
               this.showToast(data.message || data.error || 'Failed to load newborn inbox', 'error');
@@ -102,7 +145,8 @@ export function getFoldersClientInboxMembers() {
             boards: 'Boards',
             related_pin_snowball: 'Related Pins',
             related_pins: 'Related Pins',
-            home_feed: 'Home Feed'
+            home_feed: 'Home Feed',
+            serp_dual_capture: 'Daily SERP Catch'
           };
           const key = String(surface || '').toLowerCase();
           return map[key] || (surface ? String(surface) : 'Search');
@@ -114,10 +158,15 @@ export function getFoldersClientInboxMembers() {
             const target = String(this.inboxFilters.surface).toLowerCase();
             const canonicalMap = {
               search: ['search', 'pin_serp_capsules'],
+              pin_serp_capsules: ['search', 'pin_serp_capsules'],
               idea_page: ['idea_page', 'ideas_feeds'],
+              ideas_feeds: ['idea_page', 'ideas_feeds'],
               boards: ['boards', 'fresh_boards', 'board_more_ideas', 'board_feed'],
+              fresh_boards: ['boards', 'fresh_boards', 'board_more_ideas', 'board_feed'],
               related_pins: ['related_pins', 'related_pin_snowball'],
-              home_feed: ['home_feed']
+              related_pin_snowball: ['related_pins', 'related_pin_snowball'],
+              home_feed: ['home_feed'],
+              serp_dual_capture: ['serp_dual_capture']
             };
             const accepted = canonicalMap[target] || [target];
             list = list.filter((item) => {

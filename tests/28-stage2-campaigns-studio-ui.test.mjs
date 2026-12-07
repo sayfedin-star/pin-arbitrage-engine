@@ -1,0 +1,404 @@
+/**
+ * tests/28-stage2-campaigns-studio-ui.test.mjs
+ *
+ * Pure behavioral & SSR regression suite for Stage 2 Campaign Studio (`/campaigns/:id`) V5.1 UI:
+ * 1. Promoted Ads tab beside Newborn Inbox (`GET /api/folders/:id/promoted-ads` + `/campaigns/:id/promoted-ads`)
+ * 2. Newborn Inbox tab badge accuracy across `settings` / `crossover` / `promoted` / `inbox` + server filter params
+ * 3. Newborn periodic re-hunt cadence selector (`Inherited`, `0=Once`, `7`, `10`, `14`, `30`d) + `25` Top-N default
+ * 4. 3-state workspace-inherited `auto_track_serp_creators` override (`null | true | false`) via `PATCH /api/folders/:id`
+ * 5. Manual `Hunt Newborn Now` trigger (`POST /api/folders/:id/newborn-hunt`) with `202`, `409`, and `503` handling
+ * 6. Hard SSR byte budget `< 215 KiB` across all Campaign Studio SSR variants + Alpine directive & V5 hygiene audits.
+ *
+ * Zero filesystem reads (`node:fs` strictly absent).
+ */
+
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+
+import { PAE_SHELL_TEXT } from '../src/ui/shell-asset.mjs';
+import { getClientJsAsset } from '../src/ui/client-assets.mjs';
+import { getCampaignFoldersPageHtml } from '../src/ui/folders/index.mjs';
+import { BYTE_BUDGETS, byteLengthUtf8 } from '../scripts/lib/verify-live-evaluators.mjs';
+import { TEST_API_KEY, makeTestApp } from './helpers/mock-harness.mjs';
+import {
+  assertAlpineTemplateBindings,
+  assertPhase4BV5HtmlHygiene,
+  instantiateStudioWithShell
+} from './helpers/ui-shell-alpine-audit.mjs';
+
+const makeJsonRes = (body, status = 200) => new Response(JSON.stringify(body), {
+  status,
+  headers: { 'content-type': 'application/json' }
+});
+
+const decodeAttr = (raw) => String(raw || '')
+  .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+  .replace(/&quot;/g, '"').replace(/&#39;/g, "'");
+
+function evalHeaderBadgeExpr(html, tabHrefSuffix, appInstance) {
+  const match = html.match(new RegExp(`href="/campaigns/42${tabHrefSuffix}"[\\s\\S]*?x-text="([^"]+)"`));
+  assert.ok(match, `Expected header badge x-text inside tab href="/campaigns/42${tabHrefSuffix}"`);
+  const expr = decodeAttr(match[1]);
+  const proxy = new Proxy(appInstance, {
+    has: (target, prop) => prop in target || prop in globalThis,
+    get: (target, prop) => (prop in target ? target[prop] : globalThis[prop])
+  });
+  return String(new Function('scope', `with (scope) { return (${expr}); }`)(proxy));
+}
+
+function createCampaignRig({ room = 'crossover', pathname = '/campaigns/42', fetchImpl }) {
+  return instantiateStudioWithShell({
+    shellCode: PAE_SHELL_TEXT,
+    cmdCode: getClientJsAsset('command-palette').code,
+    studioCode: getClientJsAsset('folders').code,
+    factoryExpr: `foldersApp('42', '${room}')`,
+    pathname,
+    fetchImpl
+  });
+}
+
+describe('28. Stage 2 Campaign Studio — SSR Budget, Route Alias, Hygiene & Alpine Bindings', () => {
+  it('stays strictly under 215 KiB across all 5 SSR variants, renders Promoted Ads beside Newborn Inbox, and serves /campaigns/:id/promoted-ads', async () => {
+    const variants = [
+      ['campaign-folders-ui (hub)', getCampaignFoldersPageHtml()],
+      ['campaign-folders-ui (crossover)', getCampaignFoldersPageHtml('42', 'crossover')],
+      ['campaign-folders-ui (inbox)', getCampaignFoldersPageHtml('42', 'inbox')],
+      ['campaign-folders-ui (promoted)', getCampaignFoldersPageHtml('42', 'promoted')],
+      ['campaign-folders-ui (settings)', getCampaignFoldersPageHtml('42', 'settings')]
+    ];
+
+    assertPhase4BV5HtmlHygiene(variants);
+
+    for (const [label, html] of variants) {
+      const bytes = byteLengthUtf8(html);
+      assert.ok(bytes < BYTE_BUDGETS.foldersHtmlMaxBytes, `${label} (${bytes} B) must remain < 215 KiB`);
+      assert.equal(/[\u2713\u2714\u2705]/.test(html), false, `${label} must contain 0 literal checkmark glyphs`);
+    }
+
+    const promotedHtml = variants[3][1];
+    const inboxTabIdx = promotedHtml.indexOf('href="/campaigns/42/inbox"');
+    const promotedTabIdx = promotedHtml.indexOf('href="/campaigns/42/promoted-ads"');
+    const keywordsTabIdx = promotedHtml.indexOf('href="/campaigns/42/keywords"');
+    assert.ok(inboxTabIdx > 0 && promotedTabIdx > inboxTabIdx && keywordsTabIdx > promotedTabIdx,
+      'Promoted Ads tab must sit directly beside Newborn Inbox before Keywords');
+    assert.ok(promotedHtml.includes('data-lucide="megaphone"'));
+    assert.ok(promotedHtml.includes('Promoted Ads Archive'));
+    assert.ok(promotedHtml.includes('Periodic Re-Hunt Cadence'));
+    assert.ok(promotedHtml.includes('Auto-Track SERP Creators'));
+    assert.ok(promotedHtml.includes('Hunt Newborn Now'));
+
+    const rig = createCampaignRig({ room: 'promoted', pathname: '/campaigns/42/promoted-ads' });
+    for (const [label, html] of variants.slice(1)) {
+      assertAlpineTemplateBindings({
+        html,
+        appInstance: rig.appInstance,
+        win: rig.win,
+        doc: rig.doc,
+        storage: rig.storage,
+        extraScopes: [rig.wsSwitcherApp, rig.cmdPaletteApp],
+        label
+      });
+    }
+
+    const fastify = makeTestApp();
+    try {
+      for (const url of ['/campaigns/42/promoted-ads', '/campaigns/42/promoted']) {
+        const res = await fastify.inject({ method: 'GET', url, headers: { 'x-api-key': TEST_API_KEY } });
+        assert.equal(res.statusCode, 200, `GET ${url} must return 200`);
+        assert.match(String(res.headers['content-type'] || ''), /text\/html/i);
+        assert.ok(res.body.includes("foldersApp('42', 'promoted')"));
+        assert.ok(res.body.includes('Promoted Ads Archive'));
+      }
+    } finally {
+      await fastify.close();
+    }
+  });
+});
+
+describe('28. Stage 2 Campaign Studio — Promoted Ads Tab & Safe Outbound Rendering', () => {
+  it('fetches GET /api/folders/:id/promoted-ads, filters by search/domain/keyword/activeOnly, sorts, and blocks unsafe URLs', async () => {
+    const calls = [];
+    const promotedFixture = [
+      {
+        keyword_id: 101, keyword: 'high protein dinner', ad_identity_key: '900100200300', pin_id: '900100200300',
+        last_auth_slot: 2, last_guest_slot: 4, best_slot: 2, ad_seen_count: 7, is_active_latest: true,
+        advertiser_name: 'Acme Kitchen', promoter_username: 'acmekitchen', ad_match_reason: 'promoted',
+        title: 'Protein Bowls', domain: 'acmekitchen.com', clean_domain: 'acmekitchen.com',
+        destination_url: 'https://acmekitchen.com/bowls', image_url: 'https://i.pinimg.com/736x/aa/bb/cc/ad1.jpg',
+        first_seen_at: '2026-12-01T00:00:00Z', last_seen_at: '2026-12-07T00:00:00Z'
+      },
+      {
+        keyword_id: 102, keyword: 'easy meal prep', ad_identity_key: 'sig:0123456789abcdef0123456789abcdef', pin_id: null,
+        last_auth_slot: null, last_guest_slot: 1, best_slot: 1, ad_seen_count: 2, is_active_latest: false,
+        advertiser_name: 'PrepBox', promoter_username: 'prepbox', ad_match_reason: 'sponsor_block',
+        title: 'Meal Prep Containers', domain: 'prepbox.io', clean_domain: 'prepbox.io',
+        destination_url: 'javascript:alert(1)', image_url: 'javascript:alert(1)',
+        first_seen_at: '2026-11-28T00:00:00Z', last_seen_at: '2026-12-02T00:00:00Z'
+      }
+    ];
+
+    const rig = createCampaignRig({
+      room: 'promoted-ads',
+      pathname: '/campaigns/42/promoted-ads',
+      fetchImpl: async (url) => {
+        const u = String(url);
+        calls.push(u);
+        if (u.includes('/api/folders/42/promoted-ads')) {
+          const activeOnly = u.includes('active_only=true');
+          const list = activeOnly ? promotedFixture.filter((a) => a.is_active_latest) : promotedFixture;
+          return makeJsonRes({
+            success: true, folder_id: 42, total: list.length, active_count: 1,
+            unique_advertisers: activeOnly ? 1 : 2, keywords_with_ads: activeOnly ? 1 : 2, promoted_pins: list
+          });
+        }
+        if (u === '/api/folders/42') {
+          return makeJsonRes({ success: true, folder: { id: 42, name: 'Protein Hub', newborn_inbox_count: 14, promoted_ads_count: 2 } });
+        }
+        if (u.includes('/api/folders?lite=true')) return makeJsonRes({ success: true, folders: [{ id: 42, name: 'Protein Hub' }] });
+        return makeJsonRes({ success: true, settings: { default_serp_top_n: 25, default_newborn_cadence_days: 10, auto_track_serp_creators: true } });
+      }
+    });
+    const app = rig.appInstance;
+    app.$watch = () => {};
+
+    assert.equal(app.currentRoom, 'promoted', 'promoted-ads alias must normalize to promoted');
+    assert.equal(app.promotedAdsTotal, null, 'promotedAdsTotal must initialize to null until loaded');
+
+    await app.init();
+    assert.equal(calls.some((u) => u.includes('/api/folders/42/promoted-ads?limit=200')), true);
+    assert.equal(calls.some((u) => u.includes('/crossover')), false, 'Promoted room must not run heavy crossover fetch');
+    assert.equal(app.promotedAdsTotal, 2);
+    assert.equal(app.promotedAdsActiveCount, 1);
+    assert.equal(app.promotedAdsUniqueAdvertisers, 2);
+    assert.equal(app.promotedAdsKeywordsWithAds, 2);
+    assert.deepEqual(Array.from(app.getPromotedDomainOptions()), ['acmekitchen.com', 'prepbox.io']);
+    assert.deepEqual(Array.from(app.getPromotedKeywordOptions()), ['easy meal prep', 'high protein dinner']);
+
+    app.promotedAdsFilter.domain = 'acmekitchen.com';
+    assert.deepEqual(Array.from(app.getFilteredPromotedAds(), (a) => a.ad_identity_key), ['900100200300']);
+    app.promotedAdsFilter.domain = 'all';
+    app.promotedAdsFilter.q = 'prepbox';
+    assert.deepEqual(Array.from(app.getFilteredPromotedAds(), (a) => a.ad_identity_key), ['sig:0123456789abcdef0123456789abcdef']);
+
+    app.promotedAdsFilter.q = '';
+    app.promotedAdsFilter.sort = 'slot_asc';
+    assert.equal(app.getFilteredPromotedAds()[0].best_slot, 1);
+
+    app.promotedAdsFilter.activeOnly = true;
+    await app.loadPromotedAds(true);
+    assert.equal(calls.some((u) => u.includes('/api/folders/42/promoted-ads?limit=200&active_only=true')), true);
+    assert.equal(app.promotedAds.length, 1);
+    assert.equal(app.promotedAdsTotal, 2, 'Toggling active_only must not overwrite overall promotedAdsTotal badge');
+
+    assert.equal(app.safeUrl('https://acmekitchen.com/bowls'), 'https://acmekitchen.com/bowls');
+    assert.equal(app.safeUrl('javascript:alert(1)'), '#');
+    assert.equal(app.safeImg('javascript:alert(1)'), '');
+  });
+});
+
+describe('28. Stage 2 Campaign Studio — Newborn Inbox Badge Accuracy & Server Filter Params', () => {
+  it('falls back to activeFolder.newborn_inbox_count on settings/crossover/promoted, preserves counts across lite reload, and passes surface & link_filter', async () => {
+    const reqUrls = [];
+    const postBodies = [];
+    const sharedFetch = async (url, opts = {}) => {
+      const u = String(url);
+      const method = String(opts.method || 'GET').toUpperCase();
+      reqUrls.push(`${method} ${u}`);
+      if (opts.body) postBodies.push({ url: u, body: JSON.parse(opts.body) });
+      if (u === '/api/folders/42') return makeJsonRes({ success: true, folder: { id: 42, name: 'Campaign 42', newborn_inbox_count: 17, promoted_ads_count: 6 } });
+      if (u.includes('/api/folders?lite=true')) return makeJsonRes({ success: true, folders: [{ id: 42, name: 'Campaign 42' }] });
+      if (u.includes('/api/folders/42/promoted-ads')) return makeJsonRes({ success: true, total: 6, active_count: 3, unique_advertisers: 2, keywords_with_ads: 2, promoted_pins: [] });
+      if (u.includes('/api/folders/42/newborn-inbox/promote')) return makeJsonRes({ success: true, promoted_count: 4 });
+      if (u.includes('/api/folders/42/newborn-inbox')) {
+        return makeJsonRes({ success: true, total: 0, counts: { discovered: 0, watchlist: 2, promoted: 19, discarded: 3 }, items: [] });
+      }
+      if (u.includes('/crossover')) return makeJsonRes({ success: true, crossover: { summary: { total_unique_pins: 10 }, all_pins: [] } });
+      return makeJsonRes({ success: true, settings: { default_serp_top_n: 25, default_newborn_cadence_days: 10, auto_track_serp_creators: true } });
+    };
+
+    for (const [room, pathname] of [
+      ['settings', '/campaigns/42/settings'],
+      ['crossover', '/campaigns/42'],
+      ['promoted', '/campaigns/42/promoted-ads']
+    ]) {
+      const rig = createCampaignRig({ room, pathname, fetchImpl: sharedFetch });
+      const app = rig.appInstance;
+      app.$watch = () => {};
+      assert.equal(app.inboxCounts.discovered, null, `[${room}] inboxCounts.discovered must start as null`);
+      assert.equal(app.inboxCountsLoaded, false);
+      await app.init();
+      await app.loadFolders();
+      const html = getCampaignFoldersPageHtml('42', room);
+      assert.equal(evalHeaderBadgeExpr(html, '/inbox', app), '17', `[${room}] Newborn Inbox badge must display 17`);
+      assert.equal(evalHeaderBadgeExpr(html, '/promoted-ads', app), '6', `[${room}] Promoted Ads badge must display 6`);
+    }
+
+    const inboxRig = createCampaignRig({ room: 'inbox', pathname: '/campaigns/42/inbox', fetchImpl: sharedFetch });
+    const inboxApp = inboxRig.appInstance;
+    inboxApp.$watch = () => {};
+    await inboxApp.init();
+    assert.equal(inboxApp.inboxCountsLoaded, true);
+    assert.equal(inboxApp.inboxCounts.discovered, 0);
+    assert.equal(inboxApp.activeFolder.newborn_inbox_count, 0);
+    assert.equal(evalHeaderBadgeExpr(getCampaignFoldersPageHtml('42', 'inbox'), '/inbox', inboxApp), '0');
+
+    inboxApp.inboxFilters.surface = 'search';
+    inboxApp.inboxFilters.linkMode = 'has_link';
+    await inboxApp.loadNewbornInbox(true);
+    const inboxGet = reqUrls.find((r) => r.includes('GET /api/folders/42/newborn-inbox?') && r.includes('surface=pin_serp_capsules'));
+    assert.ok(inboxGet, 'loadNewbornInbox must pass canonical surface=pin_serp_capsules');
+    assert.ok(inboxGet.includes('link_filter=linked'), 'loadNewbornInbox must pass link_filter=linked');
+
+    inboxApp.inboxTotal = 20;
+    inboxApp.enableSelectAllFilteredInbox();
+    await inboxApp.promoteInboxSelection();
+    const promoteReq = postBodies.find((p) => p.url.includes('/newborn-inbox/promote'));
+    assert.ok(promoteReq);
+    assert.equal(promoteReq.body.mode, 'filter');
+    assert.equal(promoteReq.body.filters.surface, 'pin_serp_capsules');
+    assert.equal(promoteReq.body.filters.link_filter, 'linked');
+  });
+});
+
+describe('28. Stage 2 Campaign Studio — 10d Cadence Selector, Default 25 Top-N & auto_track_serp_creators', () => {
+  it('defaults Top-N to 25, inherits workspace cadence & auto-track, and persists explicit overrides and resets via PATCH /api/folders/:id', async () => {
+    const patches = [];
+    const rig = createCampaignRig({
+      room: 'settings',
+      pathname: '/campaigns/42/settings',
+      fetchImpl: async (url, opts = {}) => {
+        const u = String(url);
+        const method = String(opts.method || 'GET').toUpperCase();
+        const body = opts.body ? JSON.parse(opts.body) : null;
+        if (u === '/api/workspaces/settings') {
+          return makeJsonRes({
+            success: true,
+            settings: {
+              default_serp_top_n: 25, default_newborn_cadence_days: 10, auto_track_serp_creators: false,
+              pin_graph_rules: { auto_trigger_enabled: false, min_repins: 200, max_pages: 20 }
+            }
+          });
+        }
+        if (u === '/api/folders/42' && method === 'GET') {
+          return makeJsonRes({
+            success: true,
+            folder: {
+              id: 42, name: 'Keto Dinner', description: 'Campaign', color: '#475569',
+              serp_top_n: null, effective_serp_top_n: 25, serp_crawl_enabled: true,
+              newborn_crawl_enabled: true, velocity_tracking_enabled: true,
+              newborn_cadence_days: null, effective_newborn_cadence_days: 10,
+              newborn_last_hunted_at: '2026-12-01T10:00:00Z', newborn_next_hunt_at: '2026-12-11T10:00:00Z',
+              auto_track_serp_creators: null, newborn_inbox_count: 9, pin_graph_rules: {}
+            }
+          });
+        }
+        if (u === '/api/folders/42' && method === 'PATCH') {
+          patches.push(body);
+          return makeJsonRes({
+            success: true,
+            folder: {
+              id: 42, ...body, effective_serp_top_n: body.serp_top_n ?? 25,
+              effective_newborn_cadence_days: body.newborn_cadence_days ?? 10, newborn_inbox_count: 9, pin_graph_rules: {}
+            }
+          });
+        }
+        return makeJsonRes({ success: true, folders: [{ id: 42, name: 'Keto Dinner' }] });
+      }
+    });
+    const app = rig.appInstance;
+    app.$watch = () => {};
+
+    assert.equal(app.workspaceSettingsDefaults.default_serp_top_n, 25);
+    assert.equal(app.folderSettings.serp_top_n, 25);
+    assert.equal(app.trackedPinsSummary.serp_top_n, 25);
+    assert.equal(app.workspaceSettingsDefaults.default_newborn_cadence_days, 10);
+    assert.equal(app.workspaceSettingsDefaults.auto_track_serp_creators, true);
+
+    await app.init();
+    assert.equal(app.getEffectiveSerpTopN(), 25);
+    assert.equal(app.isNewbornCadenceInherited(), true);
+    assert.equal(app.getEffectiveNewbornCadenceDays(), 10);
+    assert.equal(app.formatCadenceLabel(10), 'Every 10d');
+    assert.equal(app.isAutoTrackSerpCreatorsInherited(), true);
+    assert.equal(app.getEffectiveAutoTrackSerpCreators(), false, 'Inherit mode must mirror workspace setting (false)');
+    assert.equal(app.hasUnsavedSettingsChanges(), false);
+    assert.notEqual(app.formatScheduleTimestamp(app.activeFolder.newborn_last_hunted_at), 'Never');
+
+    app.folderSettings.newborn_cadence_mode = '0';
+    app.setAutoTrackSerpCreatorsMode('on');
+    assert.equal(app.isNewbornCadenceInherited(), false, 'Explicit 0 (Once) must not be treated as inherited');
+    assert.equal(app.getEffectiveNewbornCadenceDays(), 0);
+    assert.equal(app.formatCadenceLabel(0), 'Once only');
+    assert.equal(app.getEffectiveAutoTrackSerpCreators(), true);
+    assert.equal(app.hasUnsavedSettingsChanges(), true);
+
+    await app.saveFolderSettings(false);
+    assert.equal(patches[0].newborn_cadence_days, 0);
+    assert.equal(patches[0].reset_newborn_cadence_days, false);
+    assert.equal(patches[0].auto_track_serp_creators, true);
+    assert.equal(app.folderSettings.newborn_cadence_mode, '0', 'Re-sync after PATCH must preserve explicit 0');
+
+    app.folderSettings.newborn_cadence_mode = '14';
+    app.setAutoTrackSerpCreatorsMode('off');
+    await app.saveFolderSettings(false);
+    assert.equal(patches[1].newborn_cadence_days, 14);
+    assert.equal(patches[1].reset_newborn_cadence_days, false);
+    assert.equal(patches[1].auto_track_serp_creators, false);
+
+    app.resetNewbornCadenceToWorkspace();
+    app.setAutoTrackSerpCreatorsMode('inherit');
+    assert.equal(app.isNewbornCadenceInherited(), true);
+    assert.equal(app.isAutoTrackSerpCreatorsInherited(), true);
+    await app.saveFolderSettings(false);
+    assert.equal(patches[2].newborn_cadence_days, null);
+    assert.equal(patches[2].reset_newborn_cadence_days, true);
+    assert.equal(patches[2].auto_track_serp_creators, null);
+  });
+});
+
+describe('28. Stage 2 Campaign Studio — Manual Hunt Newborn Now Trigger', () => {
+  it('POSTs /api/folders/:id/newborn-hunt and handles 202 queued, 409 paused/disabled, and 503 missing automation credentials cleanly', async () => {
+    let mode = '202';
+    const postCalls = [];
+    const toasts = [];
+    const rig = createCampaignRig({
+      room: 'inbox',
+      pathname: '/campaigns/42/inbox',
+      fetchImpl: async (url, opts = {}) => {
+        const u = String(url);
+        const method = String(opts.method || 'GET').toUpperCase();
+        if (u === '/api/folders/42/newborn-hunt' && method === 'POST') {
+          postCalls.push({ url: u, method });
+          if (mode === '202') return makeJsonRes({ success: true, ok: true, run_id: 901, folder_id: 42, keywords_count: 8 }, 202);
+          if (mode === '409') {
+            return makeJsonRes({ success: false, error: 'CAMPAIGN_NEWBORN_CRAWL_DISABLED', message: 'Newborn discovery crawling is disabled for campaign folder 42.' }, 409);
+          }
+          return makeJsonRes({ success: false, error: 'GITHUB_TOKEN_MISSING', message: 'Missing workflow credentials' }, 503);
+        }
+        if (u === '/api/folders/42') return makeJsonRes({ success: true, folder: { id: 42, name: 'Test', newborn_inbox_count: 5 } });
+        return makeJsonRes({ success: true, total: 0, counts: { discovered: 5, watchlist: 0, promoted: 0, discarded: 0 }, items: [] });
+      }
+    });
+    const app = rig.appInstance;
+    app.showToast = (msg, type) => toasts.push({ msg, type });
+
+    await app.triggerNewbornHuntNow();
+    assert.equal(postCalls.length, 1);
+    assert.equal(app.newbornHuntDispatching, false);
+    assert.ok(toasts.some((t) => t.type === 'success' && /8 keyword\(s\)/.test(t.msg) && /Run #901/.test(t.msg)));
+
+    toasts.length = 0;
+    mode = '409';
+    await app.triggerNewbornHuntNow();
+    assert.equal(app.newbornHuntDispatching, false);
+    assert.ok(toasts.some((t) => t.type === 'error' && /disabled/i.test(t.msg)));
+
+    toasts.length = 0;
+    mode = '503';
+    await app.triggerNewbornHuntNow();
+    assert.equal(app.newbornHuntDispatching, false);
+    const err503 = toasts.find((t) => t.type === 'error');
+    assert.ok(err503 && /automation credentials/i.test(err503.msg));
+    assert.equal(/GITHUB_TOKEN/.test(err503.msg), false, 'User-facing toast must not leak raw env var names');
+  });
+});

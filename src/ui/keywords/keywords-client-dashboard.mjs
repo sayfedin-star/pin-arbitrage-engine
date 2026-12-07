@@ -187,13 +187,16 @@ export function getKeywordsClientDashboardMembers() {
           return (this.keywords || []).reduce((acc, k) => acc + Number(k.displaced_pins_count ?? k.vault_pin_count ?? 0), 0);
         },
 
-        get averageFleetVelocity() {
+        get campaignSearchVolumeTotal() {
           const vals = (this.keywords || [])
-            .map(k => this.getKeywordVelocity(k))
-            .filter(v => v !== null && Number.isFinite(v));
+            .map(k => (k?.search_volume !== null && k?.search_volume !== undefined && k?.search_volume !== '' ? Number(k.search_volume) : null))
+            .filter(v => v !== null && Number.isFinite(v) && v >= 0);
           if (vals.length === 0) return null;
-          const avg = vals.reduce((a, b) => a + b, 0) / vals.length;
-          return Number(avg.toFixed(1));
+          return Math.round(vals.reduce((a, b) => a + b, 0));
+        },
+
+        get knownVolumeKeywordsCount() {
+          return (this.keywords || []).filter(k => k?.search_volume !== null && k?.search_volume !== undefined && k?.search_volume !== '' && Number.isFinite(Number(k.search_volume))).length;
         },
 
         get uniqueCategories() {
@@ -210,29 +213,11 @@ export function getKeywordsClientDashboardMembers() {
           return 'Next cycle in ' + hrs + 'h ' + mins + 'm UTC';
         },
 
-        getKeywordVelocity(kw) {
-          if (!kw) return null;
-          const raw = kw.avg_daily_velocity ?? kw.daily_velocity ?? kw.avg_velocity;
-          if (raw === null || raw === undefined || raw === '') return null;
+        formatKeywordSearchVolume(kw) {
+          const raw = kw?.search_volume;
+          if (raw === null || raw === undefined || raw === '') return '—';
           const n = Number(raw);
-          return Number.isFinite(n) ? Number(n.toFixed(1)) : null;
-        },
-
-        getKeywordVelocityTierLabel(kw) {
-          const v = this.getKeywordVelocity(kw);
-          if (v === null) return '—';
-          if (v >= 50) return 'Surge';
-          if (v >= 10) return 'Rising';
-          if (v > 0) return 'Steady';
-          return 'Flat';
-        },
-
-        getKeywordVelocityTierClass(kw) {
-          const v = this.getKeywordVelocity(kw);
-          if (v !== null && v > 0) {
-            return 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400';
-          }
-          return 'bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400';
+          return Number.isFinite(n) && n >= 0 ? this.formatNumber(Math.round(n)) : '—';
         },
 
         getActiveSerpPercentage(kw) {

@@ -15,13 +15,17 @@ export function getCampaignFoldersPageHtml(folderId = '', initialRoom = '') {
   const cleanRoom = String(initialRoom || '').trim().toLowerCase();
   const activeRoom = cleanRoom === 'settings'
     ? 'settings'
-    : (cleanRoom === 'inbox' ? 'inbox' : 'crossover');
+    : (cleanRoom === 'inbox'
+      ? 'inbox'
+      : ((cleanRoom === 'promoted' || cleanRoom === 'promoted-ads') ? 'promoted' : 'crossover'));
 
   const pageTitle = activeRoom === 'settings'
     ? 'Campaign Settings & Pruning | Pin Arbitrage Engine'
     : (activeRoom === 'inbox'
       ? 'Campaign Newborn Inbox | Pin Arbitrage Engine'
-      : 'Campaigns & Crossover Studio | Pin Arbitrage Engine');
+      : (activeRoom === 'promoted'
+        ? 'Campaign Promoted Ads | Pin Arbitrage Engine'
+        : 'Campaigns & Crossover Studio | Pin Arbitrage Engine'));
 
   const initRoomArg = activeRoom !== 'crossover' ? `, '${activeRoom}'` : '';
 
@@ -48,7 +52,7 @@ ${renderSharedDocumentHead({
 </head>
 <body x-cloak class="bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 min-h-screen antialiased flex flex-col font-sans transition-colors duration-150" x-data="foldersApp('${safeFolderId}'${initRoomArg})">
 
-  ${renderAppSidebar({ activeNav: 'folders', refreshHandler: "activeFolderId ? (currentRoom === 'inbox' ? loadNewbornInbox(false) : loadActiveFolder(true)) : loadFolders()" })}
+  ${renderAppSidebar({ activeNav: 'folders', refreshHandler: "activeFolderId ? (currentRoom === 'inbox' ? loadNewbornInbox(false) : (currentRoom === 'promoted' ? loadPromotedAds(true) : loadActiveFolder(true))) : loadFolders()" })}
 
   <!-- Main View (Offset for Unified Desktop Sidebar) -->
   <main id="main-content" class="flex-1 min-h-screen p-4 sm:p-6 lg:p-8 space-y-6 max-w-full overflow-x-hidden transition-all duration-300 ease-in-out" :class="isSidebarCollapsed ? 'md:!ml-20' : 'md:ml-64 lg:ml-72'">

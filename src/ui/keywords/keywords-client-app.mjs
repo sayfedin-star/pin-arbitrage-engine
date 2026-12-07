@@ -11,6 +11,8 @@ import { getKeywordsClientIntakeMembers } from './keywords-client-intake.mjs';
 import { getKeywordsClientSerpMembers } from './keywords-client-serp.mjs';
 import { getKeywordsClientIntelMembers } from './keywords-client-intel.mjs';
 import { getKeywordsClientInspectorMembers } from './keywords-client-inspector.mjs';
+import { getKeywordsClientStudioV6Members } from './keywords-client-studio-v6.mjs';
+import { getKeywordsClientUiHelpersMembers } from './keywords-client-ui-helpers.mjs';
 
 export function getKeywordsClientAppScript() {
   return `    function keywordStudio() {
@@ -27,7 +29,11 @@ ${getKeywordsClientSerpMembers()},
 
 ${getKeywordsClientIntelMembers()},
 
-${getKeywordsClientInspectorMembers()}
+${getKeywordsClientInspectorMembers()},
+
+${getKeywordsClientStudioV6Members()},
+
+${getKeywordsClientUiHelpersMembers()}
       };
     }
 

@@ -1,5 +1,5 @@
 /**
- * SERP Studio — Header, Keyword Omnibar, Guided Capsules & 4-Card KPI Ribbon
+ * SERP Studio — Header, Clickable Taxonomy Breadcrumb, Omnibar, Guided Capsules & Inline SERP Movement
  */
 export function renderSerpStudioHeader() {
   return `      <!-- Studio Return Button -->
@@ -12,47 +12,35 @@ export function renderSerpStudioHeader() {
         <span class="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">SERP Studio</span>
       </div>
 
-    <!-- EXECUTIVE CONTROL BAR: KEYWORD OMNIBAR & DIRECT ACTIONS -->
-    <section class="p-4 sm:p-6 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs space-y-4">
-      <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+    <!-- EXECUTIVE CONTROL BAR: KEYWORD OMNIBAR, TAXONOMY & INLINE SERP MOVEMENT -->
+    <section class="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs space-y-4">
+      <div class="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
 
-        <!-- Left: Active Keyword Title, Volume & Metadata -->
-        <div class="flex items-start sm:items-center space-x-3.5 min-w-0">
-          <div class="w-11 h-11 rounded-xl bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 flex items-center justify-center shrink-0">
+        <!-- Left: Active Keyword Title, Leaf Search Volume & Untruncated Taxonomy Breadcrumb -->
+        <div class="flex items-start space-x-3.5 min-w-0 flex-1">
+          <div class="w-11 h-11 rounded-xl bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 flex items-center justify-center shrink-0 mt-0.5">
             <i data-lucide="search" class="w-5 h-5"></i>
           </div>
-          <div class="min-w-0">
+          <div class="min-w-0 flex-1 space-y-1.5">
             <div class="flex flex-wrap items-center gap-2">
-              <h2 class="text-xl sm:text-2xl font-bold text-slate-900 dark:text-slate-100 capitalize truncate"
+              <h2 class="text-xl sm:text-2xl font-bold text-slate-900 dark:text-slate-100 capitalize"
                   x-text="decodeText(selectedKeyword?.keyword || activeKeywordQuery || 'Enter Keyword')"></h2>
 
               <div class="flex items-center space-x-1.5 px-2.5 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 text-xs font-mono tabular-nums font-semibold"
-                   :title="trendsData?.exact_volume ? 'Pinterest Monthly Search Count' : (trendsData?.estimated_volume ? 'Pinterest Monthly Search Volume' : 'Search volume unavailable for this query')">
+                   :title="leafSearchVolume !== null ? 'Pinterest Leaf Search Volume' : 'Search volume unavailable for this query'">
                 <i data-lucide="bar-chart-2" class="w-3.5 h-3.5 text-slate-500"></i>
-                <span>Vol:</span>
-                <span x-text="isTrendsLoading ? '...' : ((trendsData?.exact_volume || trendsData?.estimated_volume) ? formatNumber(trendsData.exact_volume || trendsData.estimated_volume) : '—')"></span>
+                <span>Search Vol:</span>
+                <span x-text="formattedLeafSearchVolume"></span>
               </div>
 
-              <template x-if="trendsData?.category_tree && trendsData.category_tree.length > 0">
-                <span class="px-2.5 py-0.5 rounded-full text-[10px] font-mono tabular-nums font-medium bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 truncate max-w-[240px]"
-                      :title="'Taxonomy: ' + trendsData.category_tree.join(' > ')"
-                      x-text="decodeText(trendsData.category_tree.join(' > '))"></span>
-              </template>
-              <template x-if="!trendsData?.category_tree || trendsData.category_tree.length === 0">
-                <span class="px-2.5 py-0.5 rounded-full text-[10px] font-mono tabular-nums font-medium bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
-                      x-text="decodeText(selectedKeyword?.category || 'Organic Search')"></span>
-              </template>
-
-              <template x-if="trendsData?.annotation_id">
+              <template x-if="selectedKeyword?.interest_id || trendsData?.annotation_id">
                 <span class="px-2.5 py-0.5 rounded-full text-[10px] font-mono tabular-nums bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400"
-                      :title="'Pinterest Annotation ID: ' + trendsData.annotation_id"
-                      x-text="'ID: ' + trendsData.annotation_id"></span>
+                      :title="'Pinterest Interest ID: ' + (selectedKeyword?.interest_id || trendsData?.annotation_id)"
+                      x-text="'ID: ' + (selectedKeyword?.interest_id || trendsData?.annotation_id)"></span>
               </template>
 
               <span class="px-2.5 py-0.5 rounded-full text-[10px] font-mono tabular-nums font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700"
-                    x-text="'Top ' + (selectedKeyword?.target_pin_count || appSettings.default_serp_top_n || 20) + ' SERP'">
-                Top 20 SERP
-              </span>
+                    x-text="'Top ' + effectiveSerpTopN + ' SERP'">Top 25 SERP</span>
 
               <template x-if="selectedKeyword?.last_crawled_at">
                 <span class="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums flex items-center space-x-1">
@@ -61,9 +49,37 @@ export function renderSerpStudioHeader() {
                 </span>
               </template>
             </div>
-            <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5 truncate">
-              Direct URL: <code class="text-slate-700 dark:text-slate-300 font-mono tabular-nums text-[11px]" x-text="activeFolderId ? ('/campaigns/' + activeFolderId + '/keywords?q=' + encodeURIComponent(activeSlug)) : ('/keywords/' + encodeURIComponent(activeSlug))"></code>
-            </p>
+
+            <!-- Untruncated Clickable Pinterest /ideas/<slug>/<id>/ Taxonomy Breadcrumb -->
+            <nav aria-label="Pinterest taxonomy breadcrumb">
+              <template x-if="taxonomyBreadcrumbs.length > 0">
+                <ol class="flex flex-wrap items-center gap-1">
+                  <template x-for="(crumb, cIdx) in taxonomyBreadcrumbs" :key="(crumb.id || crumb.name) + '-' + cIdx">
+                    <li class="inline-flex items-center gap-1">
+                      <template x-if="cIdx > 0">
+                        <i data-lucide="chevron-right" class="w-3 h-3 text-slate-400 shrink-0" aria-hidden="true"></i>
+                      </template>
+                      <template x-if="crumb.url">
+                        <a :href="safeUrl(crumb.url)" target="_blank" rel="noopener noreferrer"
+                           class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 transition hover:underline whitespace-nowrap"
+                           :title="'Open Pinterest Idea page: ' + decodeText(crumb.name)">
+                          <span x-text="decodeText(crumb.name)"></span>
+                          <i data-lucide="arrow-up-right" class="w-2.5 h-2.5 text-slate-400 shrink-0" aria-hidden="true"></i>
+                        </a>
+                      </template>
+                      <template x-if="!crumb.url">
+                        <span class="px-2 py-0.5 rounded-md text-[11px] font-medium bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 whitespace-nowrap"
+                              x-text="decodeText(crumb.name)"></span>
+                      </template>
+                    </li>
+                  </template>
+                </ol>
+              </template>
+              <template x-if="taxonomyBreadcrumbs.length === 0">
+                <span class="inline-block px-2.5 py-0.5 rounded-full text-[10px] font-mono tabular-nums font-medium bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
+                      x-text="decodeText(selectedKeyword?.category || 'Organic Search')"></span>
+              </template>
+            </nav>
           </div>
         </div>
 
@@ -73,7 +89,7 @@ export function renderSerpStudioHeader() {
                   :disabled="isDetailsLoading || syncingKeywordId === selectedKeyword?.id"
                   class="px-4 py-2 rounded-xl text-xs font-semibold bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white transition flex items-center space-x-2 shadow-xs disabled:opacity-50 cursor-pointer">
             <i data-lucide="refresh-cw" class="w-3.5 h-3.5" :class="(isDetailsLoading || syncingKeywordId === selectedKeyword?.id) ? 'animate-spin' : ''"></i>
-            <span x-text="'Sync Top ' + (selectedKeyword?.target_pin_count || appSettings.default_serp_top_n || 20)"></span>
+            <span x-text="'Sync Top ' + effectiveSerpTopN"></span>
           </button>
 
           <!-- Campaigns Dropdown Button -->
@@ -200,7 +216,7 @@ export function renderSerpStudioHeader() {
                     <i data-lucide="trending-up" class="w-3.5 h-3.5 text-slate-500 dark:text-slate-400"></i>
                     <span class="capitalize" x-text="decodeText(sug)"></span>
                   </div>
-                  <span class="text-[10px] text-slate-600 dark:text-slate-400 font-mono tabular-nums" x-text="'+ Top ' + (appSettings.default_serp_top_n || 20)"></span>
+                  <span class="text-[10px] text-slate-600 dark:text-slate-400 font-mono tabular-nums" x-text="'+ Top ' + (appSettings.default_serp_top_n || 25)"></span>
                 </div>
               </template>
             </div>
@@ -232,92 +248,48 @@ export function renderSerpStudioHeader() {
           </button>
         </div>
       </template>
-    </section>
 
-    <!-- 4-CARD KPI ANALYTICS RIBBON -->
-    <section class="grid grid-cols-2 lg:grid-cols-4 gap-4">
+      <!-- COMPACT INLINE SERP MOVEMENT & DUAL-SERP TELEMETRY BAR (25/25) -->
+      <div class="pt-3 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2.5 text-xs">
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="inline-flex items-center gap-1.5 font-semibold text-slate-700 dark:text-slate-300">
+            <i data-lucide="activity" class="w-3.5 h-3.5 text-slate-500"></i>
+            <span>SERP Movement</span>
+          </span>
+          <span class="px-2 py-0.5 rounded-lg bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 font-mono tabular-nums font-bold"
+                x-text="serpMovementRatioLabel">0/25</span>
+          <span class="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">tracked</span>
+          <span class="h-3.5 w-px bg-slate-200 dark:bg-slate-800 hidden sm:inline-block"></span>
+          <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 font-mono tabular-nums text-[11px] font-semibold" title="Climbed">
+            <i data-lucide="arrow-up" class="w-3 h-3"></i>
+            <span x-text="selectedKeywordDetails?.stats?.climbed || 0"></span>
+          </span>
+          <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 font-mono tabular-nums text-[11px] font-semibold" title="Dropped">
+            <i data-lucide="arrow-down" class="w-3 h-3"></i>
+            <span x-text="selectedKeywordDetails?.stats?.dropped || 0"></span>
+          </span>
+          <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 font-mono tabular-nums text-[11px] font-semibold" title="Stable">
+            <i data-lucide="minus" class="w-3 h-3"></i>
+            <span x-text="selectedKeywordDetails?.stats?.stable || 0"></span>
+          </span>
+          <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-mono tabular-nums text-[11px] font-semibold" title="New Entrants">
+            <i data-lucide="plus" class="w-3 h-3"></i>
+            <span x-text="selectedKeywordDetails?.stats?.new_entries || 0"></span>
+          </span>
+        </div>
 
-      <!-- KPI 1: SERP Movement -->
-      <div class="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-2.5 shadow-xs">
-        <div class="flex items-center justify-between">
-          <span class="text-xs font-medium text-slate-500 dark:text-slate-400">SERP Movement</span>
-          <i data-lucide="activity" class="w-4 h-4 text-slate-400"></i>
-        </div>
-        <div class="flex items-baseline space-x-2">
-          <span class="text-xl font-bold text-slate-900 dark:text-slate-100 font-mono tabular-nums" x-text="selectedKeywordDetails?.current_pins?.length || 0"></span>
-          <span class="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums" x-text="'/ ' + (selectedKeyword?.target_pin_count || appSettings.default_serp_top_n || 20) + ' tracked'"></span>
-        </div>
-        <div class="grid grid-cols-4 gap-1 pt-2 border-t border-slate-200 dark:border-slate-800 text-center">
-          <div class="p-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-[10px] font-mono tabular-nums font-semibold text-emerald-700 dark:text-emerald-400" title="Climbed">
-            ▲ <span x-text="selectedKeywordDetails?.stats?.climbed || 0"></span>
-          </div>
-          <div class="p-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-[10px] font-mono tabular-nums font-semibold text-slate-600 dark:text-slate-400" title="Dropped">
-            ▼ <span x-text="selectedKeywordDetails?.stats?.dropped || 0"></span>
-          </div>
-          <div class="p-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-[10px] font-mono tabular-nums font-semibold text-slate-600 dark:text-slate-400" title="Stable">
-            = <span x-text="selectedKeywordDetails?.stats?.stable || 0"></span>
-          </div>
-          <div class="p-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-[10px] font-mono tabular-nums font-semibold text-slate-700 dark:text-slate-300" title="New Entries">
-            + <span x-text="selectedKeywordDetails?.stats?.new_entries || 0"></span>
-          </div>
+        <div class="flex flex-wrap items-center gap-1.5 font-mono tabular-nums text-[11px]">
+          <span class="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700"
+                x-text="'Dual: ' + dualSerpSummary.dual"></span>
+          <span class="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700"
+                x-text="'Auth Only: ' + dualSerpSummary.authOnly"></span>
+          <button type="button" @click="activeTab = 'serp'; serpScope = 'guest_gems'; pinPage = 1"
+                  class="px-2 py-0.5 rounded-md bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800 hover:bg-sky-100 dark:hover:bg-sky-900/50 transition cursor-pointer font-semibold"
+                  x-text="'Guest Gems: ' + dualSerpSummary.guestGemsTotal"></button>
+          <button type="button" @click="openPromotedTab()"
+                  class="px-2 py-0.5 rounded-md bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 hover:bg-amber-100 dark:hover:bg-amber-900/50 transition cursor-pointer font-semibold"
+                  x-text="'Promoted: ' + dualSerpSummary.promotedTotal"></button>
         </div>
       </div>
-
-      <!-- KPI 2: 24h Daily Save Velocity Pulse -->
-      <div class="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-2.5 shadow-xs">
-        <div class="flex items-center justify-between">
-          <span class="text-xs font-medium text-slate-500 dark:text-slate-400">Save Velocity Pulse</span>
-          <i data-lucide="zap" class="w-4 h-4 text-slate-400"></i>
-        </div>
-        <div class="flex items-baseline space-x-2">
-          <span class="text-xl font-bold font-mono tabular-nums"
-                :class="(selectedKeywordDetails?.avg_velocity ?? selectedKeyword?.avg_daily_velocity) != null && Number(selectedKeywordDetails?.avg_velocity ?? selectedKeyword?.avg_daily_velocity) > 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-900 dark:text-slate-100'"
-                x-text="formatVelocitySafe(selectedKeywordDetails?.avg_velocity ?? selectedKeyword?.avg_daily_velocity)"></span>
-        </div>
-        <div class="flex items-center justify-between text-[11px] pt-2 border-t border-slate-200 dark:border-slate-800">
-          <span class="text-slate-500 dark:text-slate-400 font-mono tabular-nums">High-velocity pins</span>
-          <span class="font-semibold text-slate-800 dark:text-slate-200 font-mono tabular-nums" x-text="(selectedKeywordDetails?.velocity_chart?.explosive || 0) + ' (>=50/d)'"></span>
-        </div>
-      </div>
-
-      <!-- KPI 3: Arbitrage Verdict -->
-      <div class="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-2.5 shadow-xs">
-        <div class="flex items-center justify-between">
-          <span class="text-xs font-medium text-slate-500 dark:text-slate-400">Arbitrage Verdict</span>
-          <i data-lucide="sparkles" class="w-4 h-4 text-slate-400"></i>
-        </div>
-        <div class="flex items-center space-x-2">
-          <template x-if="selectedKeywordDetails?.intelligence?.opportunity">
-            <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold font-mono tabular-nums bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-700">
-              <span x-text="selectedKeywordDetails.intelligence.opportunity.verdict === 'WIDE_OPEN' ? 'WIDE OPEN' : (selectedKeywordDetails.intelligence.opportunity.verdict === 'COMPETITIVE' ? 'MODERATE' : 'SATURATED')"></span>
-            </span>
-          </template>
-          <template x-if="!selectedKeywordDetails?.intelligence?.opportunity">
-            <span class="text-sm font-mono tabular-nums text-slate-400">—</span>
-          </template>
-        </div>
-        <div class="flex items-center justify-between text-[11px] pt-2 border-t border-slate-200 dark:border-slate-800">
-          <span class="text-slate-500 dark:text-slate-400 font-mono tabular-nums">Opportunity Score</span>
-          <span class="font-semibold text-slate-800 dark:text-slate-200 font-mono tabular-nums" x-text="selectedKeywordDetails?.intelligence?.opportunity ? ((selectedKeywordDetails.intelligence.opportunity.opportunity_score ?? Math.round(((selectedKeywordDetails.intelligence.opportunity.score || 0) / 3) * 100)) + ' / 100') : '—'"></span>
-        </div>
-      </div>
-
-      <!-- KPI 4: Semantic Modifiers -->
-      <div class="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-2.5 shadow-xs">
-        <div class="flex items-center justify-between">
-          <span class="text-xs font-medium text-slate-500 dark:text-slate-400">Semantic Modifiers</span>
-          <i data-lucide="compass" class="w-4 h-4 text-slate-400"></i>
-        </div>
-        <div class="flex items-baseline space-x-2">
-          <span class="text-xl font-bold text-slate-900 dark:text-slate-100 font-mono tabular-nums" x-text="selectedKeywordDetails?.guides?.length || 0"></span>
-          <span class="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">capsules</span>
-        </div>
-        <div class="flex items-center justify-between text-[11px] pt-2 border-t border-slate-200 dark:border-slate-800 truncate">
-          <span class="text-slate-500 dark:text-slate-400 font-mono tabular-nums">Top</span>
-          <span class="font-semibold text-slate-800 dark:text-slate-200 font-mono tabular-nums truncate max-w-[150px]"
-                x-text="decodeText(selectedKeywordDetails?.guides?.[0]?.display_label || '—')"></span>
-        </div>
-      </div>
-
     </section>`;
 }

@@ -102,7 +102,7 @@ export function getKeywordsDashboardViewHtml() {
               <span class="text-xs text-slate-500 font-mono" x-text="activeFolderId ? 'slots' : 'pins'"></span>
             </div>
             <div class="mt-1 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
-              <span x-show="!activeFolderId" x-text="'Default: Top ' + (appSettings.default_serp_top_n || 20) + ' / query'"></span>
+              <span x-show="!activeFolderId" x-text="'Default: Top ' + (appSettings.default_serp_top_n || 25) + ' / query'"></span>
               <span x-show="activeFolderId" x-text="'Across ' + keywords.length + ' campaign queries'"></span>
             </div>
           </div>
@@ -123,7 +123,7 @@ export function getKeywordsDashboardViewHtml() {
         </div>
 
         <div class="p-4 sm:p-5 flex flex-col justify-between space-y-2">
-          <span class="font-medium text-[11px] uppercase tracking-wider font-mono tabular-nums text-slate-500 dark:text-slate-400" x-text="activeFolderId ? 'Avg Daily Velocity' : 'Scheduled Sync'"></span>
+          <span class="font-medium text-[11px] uppercase tracking-wider font-mono tabular-nums text-slate-500 dark:text-slate-400" x-text="activeFolderId ? 'Search Volume' : 'Scheduled Sync'"></span>
           <div>
             <template x-if="!activeFolderId">
               <div class="space-y-1">
@@ -132,9 +132,14 @@ export function getKeywordsDashboardViewHtml() {
               </div>
             </template>
             <template x-if="activeFolderId">
-              <div class="flex items-baseline gap-2">
-                <span class="text-2xl font-bold font-mono tabular-nums" :class="averageFleetVelocity === null ? 'text-slate-500 dark:text-slate-400' : (Number(averageFleetVelocity) > 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-900 dark:text-slate-100')" x-text="averageFleetVelocity === null ? '—' : ((Number(averageFleetVelocity) > 0 ? '+' : '') + averageFleetVelocity)"></span>
-                <span class="text-xs text-slate-500 font-mono">saves/d</span>
+              <div class="space-y-1">
+                <div class="flex items-baseline gap-2">
+                  <span class="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100"
+                        x-text="campaignSearchVolumeTotal === null ? '—' : formatNumber(campaignSearchVolumeTotal)"></span>
+                  <span class="text-xs text-slate-500 font-mono">monthly</span>
+                </div>
+                <div class="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400"
+                     x-text="knownVolumeKeywordsCount + ' / ' + keywords.length + ' volume indexed'"></div>
               </div>
             </template>
           </div>

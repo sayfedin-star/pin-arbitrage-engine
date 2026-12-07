@@ -14,31 +14,39 @@ export function getFoldersInboxViewHtml() {
               <div class="flex items-center gap-2.5 flex-wrap">
                 <h2 class="text-base font-bold text-slate-900 dark:text-slate-100 tracking-tight">Newborn Discovery Inbox</h2>
                 <span class="px-2 py-0.5 rounded-md text-[11px] font-mono tabular-nums font-semibold bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900"
-                      x-text="formatNumber(inboxCounts.discovered || 0) + ' discovered'"></span>
+                      x-text="formatNumber(inboxCounts.discovered ?? activeFolder?.newborn_inbox_count ?? 0) + ' discovered'"></span>
               </div>
               <p class="text-xs text-slate-500 dark:text-slate-400 mt-1">Review newly discovered high-traction pins staged for this campaign. Promote winners into daily velocity tracking or dismiss noise.</p>
             </div>
 
             <div class="flex items-center gap-1.5 flex-wrap">
+              <button type="button" @click="triggerNewbornHuntNow()" :disabled="newbornHuntDispatching || activeFolder?.newborn_crawl_enabled === false"
+                      aria-label="Hunt Newborn Now"
+                      class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer inline-flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400"
+                      title="Launch an immediate Newborn discovery hunt for active campaign keywords">
+                <span x-show="!newbornHuntDispatching" class="inline-flex"><i data-lucide="radar" class="w-3.5 h-3.5"></i></span>
+                <span x-show="newbornHuntDispatching" class="inline-flex"><i data-lucide="loader-2" class="w-3.5 h-3.5 animate-spin"></i></span>
+                <span x-text="newbornHuntDispatching ? 'Hunting...' : 'Hunt Newborn Now'"></span>
+              </button>
               <button type="button" @click="setInboxStage('discovered')"
                       class="px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer"
                       :class="inboxStage === 'discovered' ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100 font-semibold' : 'bg-white dark:bg-slate-950 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'">
-                Discovered (<span class="font-mono tabular-nums" x-text="formatNumber(inboxCounts.discovered || 0)"></span>)
+                Discovered (<span class="font-mono tabular-nums" x-text="formatNumber(inboxCounts.discovered ?? activeFolder?.newborn_inbox_count ?? 0)"></span>)
               </button>
               <button type="button" @click="setInboxStage('watchlist')"
                       class="px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer"
                       :class="inboxStage === 'watchlist' ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100 font-semibold' : 'bg-white dark:bg-slate-950 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'">
-                Watchlist (<span class="font-mono tabular-nums" x-text="formatNumber(inboxCounts.watchlist || 0)"></span>)
+                Watchlist (<span class="font-mono tabular-nums" x-text="formatNumber(inboxCounts.watchlist ?? 0)"></span>)
               </button>
               <button type="button" @click="setInboxStage('promoted')"
                       class="px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer"
                       :class="inboxStage === 'promoted' ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100 font-semibold' : 'bg-white dark:bg-slate-950 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'">
-                Promoted (<span class="font-mono tabular-nums" x-text="formatNumber(inboxCounts.promoted || 0)"></span>)
+                Promoted (<span class="font-mono tabular-nums" x-text="formatNumber(inboxCounts.promoted ?? 0)"></span>)
               </button>
               <button type="button" @click="setInboxStage('discarded')"
                       class="px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer"
                       :class="inboxStage === 'discarded' ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100 font-semibold' : 'bg-white dark:bg-slate-950 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800'">
-                Dismissed (<span class="font-mono tabular-nums" x-text="formatNumber(inboxCounts.discarded || 0)"></span>)
+                Dismissed (<span class="font-mono tabular-nums" x-text="formatNumber(inboxCounts.discarded ?? 0)"></span>)
               </button>
               <button type="button" @click="setInboxStage('all')"
                       class="px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer"
@@ -52,11 +60,12 @@ export function getFoldersInboxViewHtml() {
           <div class="pt-3 border-t border-slate-200 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-7 gap-2.5">
             <div>
               <label for="inbox-filter-surface" class="text-[10px] font-mono uppercase text-slate-500 dark:text-slate-400 block mb-1">Surface</label>
-              <select id="inbox-filter-surface" x-model="inboxFilters.surface" @change="inboxSelectAllFiltered = false" class="w-full px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs text-slate-800 dark:text-slate-200 cursor-pointer">
+              <select id="inbox-filter-surface" x-model="inboxFilters.surface" @change="loadNewbornInbox(true)" class="w-full px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs text-slate-800 dark:text-slate-200 cursor-pointer">
                 <option value="all">All Surfaces</option>
                 <option value="search">Search</option>
                 <option value="idea_page">Idea Page</option>
                 <option value="boards">Boards</option>
+                <option value="serp_dual_capture">Daily SERP Catch</option>
                 <option value="related_pins">Related Pins</option>
                 <option value="home_feed">Home Feed</option>
               </select>

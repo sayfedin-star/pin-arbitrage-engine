@@ -13,6 +13,13 @@ export function getKeywordsClientSerpMembers() {
           this.selectedPinIds = [];
           this.activeVisualTagFilter = '';
           this.activeDomainFilter = '';
+          this.promotedPins = [];
+          this.promotedTotal = 0;
+          this.promotedActiveCount = 0;
+          this.promotedLoadedForKeywordId = null;
+          this.promotedError = '';
+          this.closeHoverPreview();
+          this.closeAnnotationPopover();
           try {
             const baseUrl = this.activeFolderId ? ('/campaigns/' + encodeURIComponent(this.activeFolderId) + '/keywords') : '/keywords';
             window.history.pushState({}, '', baseUrl);
@@ -75,9 +82,24 @@ export function getKeywordsClientSerpMembers() {
           this.selectedPinIds = [];
           this.activeVisualTagFilter = '';
           this.activeDomainFilter = '';
+          this.promotedPins = [];
+          this.promotedTotal = 0;
+          this.promotedActiveCount = 0;
+          this.promotedLoadedForKeywordId = null;
+          this.promotedError = '';
+          this.closeHoverPreview();
+          this.closeAnnotationPopover();
           this.displacedPins = [];
           this.displacedOffset = 0;
           this.totalDisplacedCountServer = 0;
+          this.promotedPins = [];
+          this.promotedTotal = 0;
+          this.promotedActiveCount = 0;
+          this.promotedLoadedForKeywordId = null;
+          this.promotedError = '';
+          this.promotedSearch = '';
+          this.closeHoverPreview();
+          this.closeAnnotationPopover();
           this.isDetailsLoading = true;
 
           if (updateHistory) {
@@ -105,6 +127,11 @@ export function getKeywordsClientSerpMembers() {
                 this.displacedOffset = this.displacedPins.length;
               }
               this.totalDisplacedCountServer = Number(data?.total_displaced_count ?? data?.displaced_count ?? this.displacedPins.length);
+              if (Array.isArray(data?.promoted_pins)) {
+                this.promotedPins = data.promoted_pins;
+                this.promotedTotal = Number(data?.promoted_count ?? data.promoted_pins.length);
+                this.promotedActiveCount = Number(data?.dual_serp_stats?.promoted_active_count ?? data.promoted_pins.filter(r => r.is_active_latest).length);
+              }
             }
             this.rebuildPinCaches();
             this.fetchTrends(this.selectedKeyword?.keyword || kw.keyword, false);
@@ -217,15 +244,17 @@ export function getKeywordsClientSerpMembers() {
             const tags = this.getPinVisualTags(pin);
             pin._cachedVisualTags = tags;
             pin._hasVisualTags = tags.length > 0;
-            pin._cachedVisualTagsSlice = tags.slice(0, 4);
-            pin._extraTagsCount = Math.max(0, tags.length - 4);
+            pin._cachedVisualTagsSlice = tags.slice(0, 1);
+            pin._extraTagsCount = Math.max(0, tags.length - 1);
             for (const t of tags) {
               const k = t.toLowerCase();
               freq[k] = (freq[k] || 0) + 1;
             }
-            const vel = Number(pin.daily_save_velocity || 0);
+            const vel = (pin.daily_save_velocity !== null && pin.daily_save_velocity !== undefined && pin.daily_save_velocity !== '')
+              ? Number(pin.daily_save_velocity)
+              : null;
             const ageDays = Number(pin.age_days ?? pin.metadata?.age_days ?? 999);
-            if (vel >= 5 || (ageDays <= 30 && vel >= 1.5)) breakouts.push(pin);
+            if (vel !== null && Number.isFinite(vel) && (vel >= 5 || (ageDays <= 30 && vel >= 1.5))) breakouts.push(pin);
           }
           this._cachedCombinedPins = combined;
           this._cachedTagFreqMap = freq;
@@ -256,10 +285,12 @@ export function getKeywordsClientSerpMembers() {
         get filteredPins() {
           let list = [];
           if (this.serpScope === 'active') list = (this.selectedKeywordDetails?.current_pins || []).map(p => ({ ...p, is_displaced: false }));
+          else if (this.serpScope === 'guest_gems') list = this.guestOnlyActivePins.map(p => ({ ...p, is_displaced: false }));
           else if (this.serpScope === 'displaced') list = [...this.displacedVaultPins];
           else if (this.serpScope === 'breakout') list = [...this.breakoutPins];
-          else if (this.serpScope === 'velocity') list = this.allCombinedPins.filter(p => Number(p.daily_save_velocity || 0) > 0);
-          else list = [...this.allCombinedPins];
+          else if (this.serpScope === 'velocity') {
+            list = this.allCombinedPins.filter(p => p.daily_save_velocity !== null && p.daily_save_velocity !== undefined && p.daily_save_velocity !== '' && Number(p.daily_save_velocity) > 0);
+          } else list = [...this.allCombinedPins];
 
           if (this.activeVisualTagFilter) {
             const target = this.activeVisualTagFilter.toLowerCase();
@@ -290,12 +321,19 @@ export function getKeywordsClientSerpMembers() {
 
           const sort = this.pinSort || 'rank';
           list.sort((a, b) => {
-            if (sort === 'velocity') return Number(b.daily_save_velocity || -1) - Number(a.daily_save_velocity || -1);
+            if (sort === 'velocity') {
+              const va = (a.daily_save_velocity !== null && a.daily_save_velocity !== undefined && a.daily_save_velocity !== '' && Number.isFinite(Number(a.daily_save_velocity))) ? Number(a.daily_save_velocity) : -Infinity;
+              const vb = (b.daily_save_velocity !== null && b.daily_save_velocity !== undefined && b.daily_save_velocity !== '' && Number.isFinite(Number(b.daily_save_velocity))) ? Number(b.daily_save_velocity) : -Infinity;
+              return vb - va;
+            }
             if (sort === 'saves') return Number(b.save_count ?? b.metadata?.raw_saves ?? 0) - Number(a.save_count ?? a.metadata?.raw_saves ?? 0);
             if (sort === 'age') return new Date(this.getPinCreatedDate(b) || 0) - new Date(this.getPinCreatedDate(a) || 0);
-            const ra = a.is_displaced ? (10000 + Number(a.catalog_rank || a.last_known_rank || 999)) : Number(a.rank_position || 9999);
-            const rb = b.is_displaced ? (10000 + Number(b.catalog_rank || b.last_known_rank || 999)) : Number(b.rank_position || 9999);
-            return ra - rb;
+            const ra = this.getEffectiveSortRank(a);
+            const rb = this.getEffectiveSortRank(b);
+            if (ra !== rb) return ra - rb;
+            const authTie = (a.rank_position != null ? 0 : 1) - (b.rank_position != null ? 0 : 1);
+            if (authTie !== 0) return authTie;
+            return Number(a.guest_rank_position ?? 9999) - Number(b.guest_rank_position ?? 9999);
           });
           return list;
         },

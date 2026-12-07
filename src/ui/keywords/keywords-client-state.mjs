@@ -12,6 +12,7 @@ export function getKeywordsClientStateMembers() {
         folderSwitcherOpen: false,
         folderDropdownOpen: false,
         isColumnsOpen: false,
+        isSerpColumnsOpen: false,
         settingsApplyGlobal: false,
 
         // Dashboard state
@@ -45,14 +46,14 @@ export function getKeywordsClientStateMembers() {
           country: 'US',
           capsule_mode: 'smart_compound',
           trackingMode: 'newborn_and_serp',
-          serp_top_n: 20,
+          serp_top_n: 25,
           run_expansion: true,
-          enable_related_pins: true,
+          enable_related_pins: false,
           surfaces: {
             search: true,
             idea_page: true,
             boards: true,
-            related_pins: true,
+            related_pins: false,
             home_feed: false
           }
         },
@@ -68,16 +69,16 @@ export function getKeywordsClientStateMembers() {
         fleetDispatchTargetKeyword: '',
         fleetDispatchHarvestSerp: true,
         fleetDispatchScope: 'all_pins',
-        fleetDispatchMaxPins: 20,
+        fleetDispatchMaxPins: 25,
 
         // Workspace Settings snapshot
         appSettings: {
-          default_serp_top_n: 20,
+          default_serp_top_n: 25,
           default_country: 'US',
           pin_graph_rules: {
             min_repins: 200,
             max_pages: 20,
-            auto_trigger_enabled: true
+            auto_trigger_enabled: false
           }
         },
 
@@ -99,6 +100,30 @@ export function getKeywordsClientStateMembers() {
           created_at: true,
           last_crawled: true,
           actions: true
+        },
+
+        // SERP Studio Matrix Table Columns (Board & Comments hidden by default)
+        serpColumnDefinitions: [
+          { key: 'dual_rank', label: 'Dual Rank', required: false },
+          { key: 'annotations', label: 'Annotations', required: false },
+          { key: 'board', label: 'Board', required: false },
+          { key: 'saves', label: 'Saves', required: false },
+          { key: 'repins', label: 'Repins', required: false },
+          { key: 'comments', label: 'Comments', required: false },
+          { key: 'shares', label: 'Shares', required: false },
+          { key: 'velocity', label: 'Velocity', required: false },
+          { key: 'domain', label: 'Domain', required: false }
+        ],
+        serpVisibleColumns: {
+          dual_rank: true,
+          annotations: true,
+          board: false,
+          saves: true,
+          repins: true,
+          comments: false,
+          shares: true,
+          velocity: true,
+          domain: true
         },
 
         // SERP Studio state
@@ -169,8 +194,31 @@ export function getKeywordsClientStateMembers() {
         isVisualLensModalOpen: false,
         visualLensPin: null,
         visualLensResults: [],
+        visualLensMeta: {
+          source_mode: '',
+          related_graph_count: 0,
+          cached: false,
+          seed_deep_launch_url: '',
+          related_pins_url: ''
+        },
         isVisualLensLoading: false,
         visualLensError: '',
+        isLaunchingRelatedGraph: false,
+        relatedGraphLaunchStatus: '',
+
+        // Promoted Ads Tab state
+        promotedPins: [],
+        promotedTotal: 0,
+        promotedActiveCount: 0,
+        promotedLoadedForKeywordId: null,
+        isPromotedLoading: false,
+        promotedError: '',
+        promotedActiveOnly: false,
+        promotedSearch: '',
+
+        // Floating Overlays (Hover Image Preview & Annotation Overflow Popover)
+        hoverPreview: { open: false, src: '', title: '', meta: '', x: 0, y: 0 },
+        annotationPopover: { open: false, pinId: null, pinTitle: '', tags: [], x: 0, y: 0 },
 
         applyTheme() {
           this.isDark = Boolean(this.darkMode);
@@ -178,7 +226,11 @@ export function getKeywordsClientStateMembers() {
             if (this.darkMode) document.documentElement.classList.add('dark');
             else document.documentElement.classList.remove('dark');
           }
-          try { localStorage.setItem('theme', this.darkMode ? 'dark' : 'light'); } catch (_) {}
+          try {
+            if (typeof localStorage !== 'undefined') {
+              localStorage.setItem('pa_theme', this.darkMode ? 'dark' : 'light');
+            }
+          } catch (_) {}
         },
 
         toggleTheme() {
@@ -259,17 +311,18 @@ export function getKeywordsClientStateMembers() {
               const data = await res.json();
               const s = data.settings || {};
               if (data.success && s) {
-                const defaultTopN = Number(s.default_serp_top_n || 20);
+                const defaultTopN = Number(s.default_serp_top_n || 25);
                 this.appSettings = {
                   ...this.appSettings,
                   ...s,
-                  default_serp_top_n: Math.min(100, Math.max(5, defaultTopN || 20)),
+                  default_serp_top_n: Math.min(100, Math.max(5, defaultTopN || 25)),
                   pin_graph_rules: {
                     ...(this.appSettings.pin_graph_rules || {}),
                     ...(s.pin_graph_rules || {})
                   }
                 };
                 this.intakeForm.serp_top_n = this.appSettings.default_serp_top_n;
+                this.intakeForm.enable_related_pins = Boolean(this.appSettings.pin_graph_rules?.auto_trigger_enabled === true);
                 if (s.default_country) this.intakeForm.country = String(s.default_country).toUpperCase();
                 if (s.extraction_targets && typeof s.extraction_targets === 'object') {
                   const et = s.extraction_targets;
@@ -277,7 +330,7 @@ export function getKeywordsClientStateMembers() {
                     search: et.search?.enabled !== false,
                     idea_page: et.idea_page?.enabled !== false,
                     boards: et.boards?.enabled !== false,
-                    related_pins: (et.related_pins?.enabled ?? et.related?.enabled) !== false,
+                    related_pins: (et.related_pins?.enabled ?? et.related?.enabled) === true,
                     home_feed: et.home_feed?.enabled === true
                   };
                 }
@@ -302,6 +355,17 @@ export function getKeywordsClientStateMembers() {
                 nextCols.keyword = true;
                 nextCols.actions = true;
                 this.visibleColumns = nextCols;
+              }
+            }
+            const savedSerpCols = localStorage.getItem('pae_serp_visible_cols_v6');
+            if (savedSerpCols) {
+              const parsedSerp = JSON.parse(savedSerpCols);
+              if (parsedSerp && typeof parsedSerp === 'object') {
+                const nextSerpCols = { ...this.serpVisibleColumns };
+                for (const key of Object.keys(nextSerpCols)) {
+                  if (typeof parsedSerp[key] === 'boolean') nextSerpCols[key] = parsedSerp[key];
+                }
+                this.serpVisibleColumns = nextSerpCols;
               }
             }
             const savedCapsule = localStorage.getItem('pae_default_capsule_mode');

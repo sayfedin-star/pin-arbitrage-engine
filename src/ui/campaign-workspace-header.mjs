@@ -5,6 +5,7 @@
  * Single Source of Truth (SSOT) for Campaign Workspace navigation across:
  * - Overview & Crossover: /campaigns/:id
  * - Newborn Inbox: /campaigns/:id/inbox
+ * - Promoted Ads: /campaigns/:id/promoted-ads
  * - Keywords: /campaigns/:id/keywords
  * - Creators: /campaigns/:id/creators
  * - Domains: /campaigns/:id/domains
@@ -29,7 +30,7 @@ const escapeAttrJs = (str) => String(str ?? '')
   .replace(/\r/g, '\\r');
 
 export function renderCampaignWorkspaceHeader({
-  activeRoom = 'crossover', // 'crossover' | 'inbox' | 'keywords' | 'creators' | 'domains' | 'newborn' | 'settings' | 'pulse' | '24h'
+  activeRoom = 'crossover', // 'crossover' | 'inbox' | 'promoted' | 'keywords' | 'creators' | 'domains' | 'newborn' | 'settings' | 'pulse' | '24h'
   folderId = '',
   folder = null
 } = {}) {
@@ -52,6 +53,7 @@ export function renderCampaignWorkspaceHeader({
 
   const isCrossover = activeRoom === 'crossover' || activeRoom === 'pulse' || activeRoom === '24h';
   const isInbox = activeRoom === 'inbox';
+  const isPromoted = activeRoom === 'promoted' || activeRoom === 'promoted-ads';
   const isKeywords = activeRoom === 'keywords';
   const isCreators = activeRoom === 'creators';
   const isDomains = activeRoom === 'domains';
@@ -69,29 +71,33 @@ export function renderCampaignWorkspaceHeader({
 
   const switcherSuffix = isInbox
     ? "'/inbox'"
-    : (isKeywords
-      ? "'/keywords'"
-      : (isCreators
-        ? "'/creators'"
-        : (isDomains
-          ? "'/domains'"
-          : (isNewborn
-            ? "'/discover'"
-            : (isSettings ? "'/settings'" : "''")))));
+    : (isPromoted
+      ? "'/promoted-ads'"
+      : (isKeywords
+        ? "'/keywords'"
+        : (isCreators
+          ? "'/creators'"
+          : (isDomains
+            ? "'/domains'"
+            : (isNewborn
+              ? "'/discover'"
+              : (isSettings ? "'/settings'" : "''"))))));
 
   const refreshClickExpr = isInbox
     ? "typeof loadNewbornInbox === 'function' ? loadNewbornInbox(false) : window.location.reload()"
-    : isNewborn
-      ? "typeof refreshWorkspace === 'function' ? refreshWorkspace(true) : window.location.reload()"
-      : isKeywords
-        ? "typeof refreshWorkspace === 'function' ? refreshWorkspace(true) : (typeof fetchKeywords === 'function' ? fetchKeywords(true) : window.location.reload())"
-        : isCreators
-          ? "typeof refreshAll === 'function' ? refreshAll() : window.location.reload()"
-          : isDomains
-            ? "typeof refreshDomains === 'function' ? refreshDomains() : window.location.reload()"
-            : isPulse
-              ? "typeof refreshPulse === 'function' ? refreshPulse(true) : window.location.reload()"
-              : "typeof loadActiveFolder === 'function' ? loadActiveFolder(true) : (typeof runCrossoverAnalysis === 'function' ? runCrossoverAnalysis(true) : (typeof loadFolders === 'function' ? loadFolders() : window.location.reload()))";
+    : isPromoted
+      ? "typeof loadPromotedAds === 'function' ? loadPromotedAds(true) : window.location.reload()"
+      : isNewborn
+        ? "typeof refreshWorkspace === 'function' ? refreshWorkspace(true) : window.location.reload()"
+        : isKeywords
+          ? "typeof refreshWorkspace === 'function' ? refreshWorkspace(true) : (typeof fetchKeywords === 'function' ? fetchKeywords(true) : window.location.reload())"
+          : isCreators
+            ? "typeof refreshAll === 'function' ? refreshAll() : window.location.reload()"
+            : isDomains
+              ? "typeof refreshDomains === 'function' ? refreshDomains() : window.location.reload()"
+              : isPulse
+                ? "typeof refreshPulse === 'function' ? refreshPulse(true) : window.location.reload()"
+                : "typeof loadActiveFolder === 'function' ? loadActiveFolder(true) : (typeof runCrossoverAnalysis === 'function' ? runCrossoverAnalysis(true) : (typeof loadFolders === 'function' ? loadFolders() : window.location.reload()))";
 
   return `
   <!-- Shared Campaign Workspace Header -->
@@ -191,7 +197,15 @@ export function renderCampaignWorkspaceHeader({
           <i data-lucide="inbox" class="w-4 h-4 ${isInbox ? iconActive : iconInactive}"></i>
           <span>Newborn Inbox</span>
           <span class="${isInbox ? badgeActive : badgeInactive}"
-                x-text="(typeof inboxCounts !== 'undefined' && inboxCounts?.discovered != null) ? inboxCounts.discovered : ((typeof activeFolder !== 'undefined' && activeFolder?.newborn_inbox_count != null) ? activeFolder.newborn_inbox_count : '0')"></span>
+                x-text="(typeof inboxCounts !== 'undefined' && (typeof inboxCountsLoaded === 'undefined' || inboxCountsLoaded) && inboxCounts?.discovered != null) ? inboxCounts.discovered : ((typeof activeFolder !== 'undefined' && activeFolder?.newborn_inbox_count != null) ? activeFolder.newborn_inbox_count : '0')"></span>
+        </a>
+
+        <a :href="'/campaigns/' + ${folderIdExpr} + '/promoted-ads'"
+           href="/campaigns/${cleanFolderId}/promoted-ads" class="${isPromoted ? tabActive : tabInactive}">
+          <i data-lucide="megaphone" class="w-4 h-4 ${isPromoted ? iconActive : iconInactive}"></i>
+          <span>Promoted Ads</span>
+          <span class="${isPromoted ? badgeActive : badgeInactive}"
+                x-text="(typeof promotedAdsTotal !== 'undefined' && promotedAdsTotal != null) ? promotedAdsTotal : ((typeof activeFolder !== 'undefined' && activeFolder?.promoted_ads_count != null) ? activeFolder.promoted_ads_count : '0')"></span>
         </a>
 
         <a :href="'/campaigns/' + ${folderIdExpr} + '/keywords'"

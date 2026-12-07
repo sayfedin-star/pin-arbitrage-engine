@@ -84,22 +84,93 @@ export function getFoldersSettingsViewHtml() {
                   <input id="room5-serp-top-n" type="range" min="5" max="100" step="5" x-model.number="folderSettings.serp_top_n" @input="serpTopNInherited = false" class="w-full accent-slate-900 dark:accent-slate-100 cursor-pointer">
                   <div class="flex justify-between text-[10px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
                     <span>Top 5</span>
-                    <span x-text="'Workspace Default: Top ' + (workspaceSettingsDefaults.default_serp_top_n || 20)"></span>
+                    <span x-text="'Workspace Default: Top ' + (workspaceSettingsDefaults.default_serp_top_n || 25)"></span>
                     <span>Top 100</span>
+                  </div>
+                </div>
+
+                <!-- Nullable auto_track_serp_creators (3-state workspace-inherited override) -->
+                <div class="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2">
+                  <div class="flex items-center justify-between flex-wrap gap-2">
+                    <div class="flex items-center gap-2 flex-wrap">
+                      <span id="room5-auto-track-label" class="text-xs font-medium text-slate-700 dark:text-slate-300">Auto-Track SERP Creators</span>
+                      <span class="px-2 py-0.5 rounded text-[10px] font-mono bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400"
+                            x-text="isAutoTrackSerpCreatorsInherited() ? 'Inherited from /settings' : 'Custom Override'"></span>
+                      <button type="button" x-show="!isAutoTrackSerpCreatorsInherited()" @click="setAutoTrackSerpCreatorsMode('inherit')" class="text-[10px] font-semibold text-slate-900 dark:text-slate-100 underline cursor-pointer">Reset</button>
+                    </div>
+                    <span class="px-2 py-0.5 rounded text-[10px] font-mono tabular-nums font-semibold border"
+                          :class="getEffectiveAutoTrackSerpCreators() ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-400 dark:border-emerald-800' : 'bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700'"
+                          x-text="getEffectiveAutoTrackSerpCreators() ? 'Effective: ON' : 'Effective: OFF'"></span>
+                  </div>
+                  <p class="text-[11px] text-slate-500 dark:text-slate-400">Auto-enroll active SERP creators in metrics-only tracking (excludes 0/0 and 1/1 dead accounts).</p>
+                  <div role="radiogroup" aria-labelledby="room5-auto-track-label" class="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                    <button type="button" role="radio"
+                            :aria-checked="folderSettings.auto_track_serp_creators_mode === 'inherit' ? 'true' : 'false'"
+                            @click="setAutoTrackSerpCreatorsMode('inherit')"
+                            class="px-2.5 py-1.5 rounded-lg text-[11px] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400"
+                            :class="folderSettings.auto_track_serp_creators_mode === 'inherit' ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 font-semibold shadow-xs' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'"
+                            x-text="'Inherit (' + (workspaceSettingsDefaults.auto_track_serp_creators !== false ? 'ON' : 'OFF') + ')'"></button>
+                    <button type="button" role="radio"
+                            :aria-checked="folderSettings.auto_track_serp_creators_mode === 'on' ? 'true' : 'false'"
+                            @click="setAutoTrackSerpCreatorsMode('on')"
+                            class="px-2.5 py-1.5 rounded-lg text-[11px] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400"
+                            :class="folderSettings.auto_track_serp_creators_mode === 'on' ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 font-semibold shadow-xs' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'">Force ON</button>
+                    <button type="button" role="radio"
+                            :aria-checked="folderSettings.auto_track_serp_creators_mode === 'off' ? 'true' : 'false'"
+                            @click="setAutoTrackSerpCreatorsMode('off')"
+                            class="px-2.5 py-1.5 rounded-lg text-[11px] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400"
+                            :class="folderSettings.auto_track_serp_creators_mode === 'off' ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 font-semibold shadow-xs' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'">Force OFF</button>
                   </div>
                 </div>
               </div>
 
-              <!-- Switch 2: Newborn Discovery Crawl -->
-              <div class="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 flex items-center justify-between gap-3">
-                <div>
-                  <label for="room5-switch-newborn" class="text-xs font-semibold text-slate-900 dark:text-slate-100 cursor-pointer">2. Newborn Discovery Crawl</label>
-                  <p class="text-[11px] text-slate-500 dark:text-slate-400">Discover newly uploaded pins across surfaces and stage them into Newborn Inbox.</p>
+              <!-- Switch 2: Newborn Discovery Crawl + Periodic Cadence & Manual Trigger -->
+              <div class="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 space-y-3.5">
+                <div class="flex items-center justify-between gap-3">
+                  <div>
+                    <label for="room5-switch-newborn" class="text-xs font-semibold text-slate-900 dark:text-slate-100 cursor-pointer">2. Newborn Discovery Crawl</label>
+                    <p class="text-[11px] text-slate-500 dark:text-slate-400">Discover newly uploaded pins across surfaces and stage them into Newborn Inbox.</p>
+                  </div>
+                  <label class="relative inline-flex items-center cursor-pointer shrink-0">
+                    <input id="room5-switch-newborn" type="checkbox" aria-label="Enable Newborn Discovery Crawl" x-model="folderSettings.newborn_crawl_enabled" class="sr-only peer">
+                    <div class="w-9 h-5 bg-slate-300 dark:bg-slate-700 rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-slate-900 dark:peer-checked:bg-slate-100 dark:peer-checked:after:bg-slate-900"></div>
+                  </label>
                 </div>
-                <label class="relative inline-flex items-center cursor-pointer shrink-0">
-                  <input id="room5-switch-newborn" type="checkbox" aria-label="Enable Newborn Discovery Crawl" x-model="folderSettings.newborn_crawl_enabled" class="sr-only peer">
-                  <div class="w-9 h-5 bg-slate-300 dark:bg-slate-700 rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-slate-900 dark:peer-checked:bg-slate-100 dark:peer-checked:after:bg-slate-900"></div>
-                </label>
+
+                <!-- Periodic Newborn Re-Hunt Cadence Selector -->
+                <div class="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
+                  <div class="flex items-center justify-between flex-wrap gap-2">
+                    <div class="flex items-center gap-2 flex-wrap">
+                      <label for="room5-newborn-cadence" class="text-xs font-medium text-slate-700 dark:text-slate-300">Periodic Re-Hunt Cadence</label>
+                      <span class="px-2 py-0.5 rounded text-[10px] font-mono bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400"
+                            x-text="isNewbornCadenceInherited() ? 'Inherited from /settings' : 'Custom Override'"></span>
+                      <button type="button" x-show="!isNewbornCadenceInherited()" @click="resetNewbornCadenceToWorkspace()" class="text-[10px] font-semibold text-slate-900 dark:text-slate-100 underline cursor-pointer">Reset</button>
+                    </div>
+                    <span class="text-xs font-mono tabular-nums font-bold text-slate-900 dark:text-slate-100" x-text="folderSettings.newborn_crawl_enabled ? formatCadenceLabel(getEffectiveNewbornCadenceDays()) : 'Paused'"></span>
+                  </div>
+                  <select id="room5-newborn-cadence" x-model="folderSettings.newborn_cadence_mode" :disabled="!folderSettings.newborn_crawl_enabled"
+                          class="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 font-mono text-xs cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400">
+                    <option value="" x-text="'Inherited (Workspace default: ' + formatCadenceLabel(workspaceSettingsDefaults.default_newborn_cadence_days) + ')'"></option>
+                    <option value="0">0d — Once only (manual re-hunt)</option>
+                    <option value="7">7d — Every 7 days</option>
+                    <option value="10">10d — Every 10 days</option>
+                    <option value="14">14d — Every 14 days</option>
+                    <option value="30">30d — Every 30 days</option>
+                  </select>
+                  <div class="flex items-center justify-between flex-wrap gap-2 pt-0.5">
+                    <div class="text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400 flex items-center gap-2 flex-wrap">
+                      <span x-text="'Last hunted: ' + formatScheduleTimestamp(activeFolder?.newborn_last_hunted_at, 'Not yet')"></span>
+                      <span>&middot;</span>
+                      <span x-text="'Next scheduled: ' + (folderSettings.newborn_crawl_enabled && getEffectiveNewbornCadenceDays() > 0 ? formatScheduleTimestamp(activeFolder?.newborn_next_hunt_at, 'Pending') : 'Manual only')"></span>
+                    </div>
+                    <button type="button" @click="triggerNewbornHuntNow()" :disabled="newbornHuntDispatching || !folderSettings.newborn_crawl_enabled"
+                            class="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-white hover:bg-slate-100 dark:bg-slate-900 dark:hover:bg-slate-800 text-[11px] font-semibold text-slate-800 dark:text-slate-200 disabled:opacity-40 disabled:cursor-not-allowed transition-colors inline-flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400">
+                      <span x-show="!newbornHuntDispatching" class="inline-flex"><i data-lucide="radar" class="w-3 h-3"></i></span>
+                      <span x-show="newbornHuntDispatching" class="inline-flex"><i data-lucide="loader-2" class="w-3 h-3 animate-spin"></i></span>
+                      <span x-text="newbornHuntDispatching ? 'Hunting...' : 'Hunt Newborn Now'"></span>
+                    </button>
+                  </div>
+                </div>
               </div>
 
               <!-- Switch 3: Daily Velocity Tracking -->

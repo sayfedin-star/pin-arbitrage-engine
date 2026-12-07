@@ -1,183 +1,13 @@
 /**
- * SERP Studio — Workspace Nav/Filter Bars & Tab 1: SERP Matrix (Table, Cards & Pagination)
+ * SERP Studio — Tab 1: SERP Matrix (Dual-SERP Badges, Columns Picker Wiring, Table, Cards & Pagination)
  */
 import { renderPinRowTemplate } from '../pin-row.mjs';
+import { renderSerpStudioToolbar } from './serp-studio-toolbar.mjs';
+import { renderUnresolvedGuestGemsPanel } from './serp-studio-overlays.mjs';
 import { renderSerpStudioMatrixCards, renderSerpStudioMatrixFooter } from './serp-studio-matrix-cards.mjs';
 
 export function renderSerpStudioMatrixTab() {
-  return `      <!-- TOP NAVIGATION BAR: Tabs (Left) + View Mode & Growth Pace (Right) -->
-      <div class="px-4 sm:px-6 py-3.5 border-b border-slate-200 dark:border-slate-800 flex flex-col md:flex-row md:items-center justify-between gap-3 bg-white dark:bg-slate-900">
-
-        <!-- Workspace Tabs -->
-        <div class="flex flex-wrap items-center gap-1.5">
-          <button type="button" @click="activeTab = 'serp'"
-                  class="px-3.5 py-2 rounded-xl text-xs font-semibold transition flex items-center space-x-2 cursor-pointer"
-                  :class="activeTab === 'serp' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 shadow-xs' : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'">
-            <i data-lucide="list-ordered" class="w-4 h-4"></i>
-            <span>SERP Rankings Matrix</span>
-            <span class="px-1.5 py-0.2 rounded-full text-[10px] font-mono tabular-nums font-semibold"
-                  :class="activeTab === 'serp' ? 'bg-white/20 text-white dark:bg-slate-900/15 dark:text-slate-900' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'"
-                  x-text="filteredPins.length || 0"></span>
-          </button>
-
-          <button type="button" @click="activeTab = 'trends'"
-                  class="px-3.5 py-2 rounded-xl text-xs font-semibold transition flex items-center space-x-2 cursor-pointer"
-                  :class="activeTab === 'trends' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 shadow-xs' : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'">
-            <i data-lucide="trending-up" class="w-4 h-4"></i>
-            <span>Pinterest Trends</span>
-            <span class="px-1.5 py-0.2 rounded-full text-[10px] font-mono tabular-nums font-semibold"
-                  :class="activeTab === 'trends' ? 'bg-white/20 text-white dark:bg-slate-900/15 dark:text-slate-900' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'"
-                  x-text="trendsData?.current_index != null ? trendsData.current_index + '/100' : '52w'"></span>
-          </button>
-
-          <button type="button" @click="activeTab = 'intelligence'"
-                  class="px-3.5 py-2 rounded-xl text-xs font-semibold transition flex items-center space-x-2 cursor-pointer"
-                  :class="activeTab === 'intelligence' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 shadow-xs' : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'">
-            <i data-lucide="sparkles" class="w-4 h-4"></i>
-            <span>SERP Intelligence</span>
-          </button>
-        </div>
-
-        <!-- Right Side: Growth Pace + Table/Cards Switcher -->
-        <div class="flex items-center gap-2 self-start md:self-auto shrink-0" x-show="activeTab === 'serp'">
-          <div class="flex items-center p-1 rounded-xl bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 gap-0.5">
-            <span class="text-[10px] font-mono tabular-nums font-semibold text-slate-500 uppercase px-1.5 hidden sm:inline">Pace</span>
-            <button type="button" @click="growthPaceFilter = '24h'"
-                    class="px-2 py-1 rounded-lg text-xs font-semibold transition cursor-pointer font-mono tabular-nums"
-                    :class="growthPaceFilter === '24h' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 shadow-xs' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'"
-                    title="24h Velocity Delta">
-              24h
-            </button>
-            <button type="button" @click="growthPaceFilter = 'all'"
-                    class="px-2 py-1 rounded-lg text-xs font-semibold transition cursor-pointer font-mono tabular-nums"
-                    :class="growthPaceFilter === 'all' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 shadow-xs' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'"
-                    title="All-Time Total Engagement">
-              All
-            </button>
-          </div>
-
-          <div class="flex items-center p-1 rounded-xl bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
-            <button type="button" @click="viewMode = 'table'" aria-label="Table view"
-                    class="px-2.5 py-1 rounded-lg text-xs font-semibold transition flex items-center space-x-1 cursor-pointer"
-                    :class="viewMode === 'table' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 shadow-xs' : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'"
-                    title="Table View">
-              <i data-lucide="table" class="w-3.5 h-3.5"></i>
-              <span class="hidden sm:inline">Table</span>
-            </button>
-            <button type="button" @click="viewMode = 'cards'" aria-label="Cards view"
-                    class="px-2.5 py-1 rounded-lg text-xs font-semibold transition flex items-center space-x-1 cursor-pointer"
-                    :class="viewMode === 'cards' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 shadow-xs' : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'"
-                    title="Cards Grid View">
-              <i data-lucide="layout-grid" class="w-3.5 h-3.5"></i>
-              <span class="hidden sm:inline">Cards</span>
-            </button>
-          </div>
-        </div>
-      </div>
-
-      <!-- SECONDARY CONTROL BAR: SERP Filter & Search Controls -->
-      <div x-show="activeTab === 'serp'" class="px-4 sm:px-6 py-3 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        <div class="flex flex-wrap items-center gap-1.5">
-          <button type="button" @click="serpScope = 'all'"
-                  class="px-3 py-1.5 rounded-xl text-xs font-semibold transition cursor-pointer flex items-center space-x-1.5 border"
-                  :class="serpScope === 'all' ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100' : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'"
-                  :title="'Showing ' + allCombinedPins.length + ' of ' + totalCatalogCount + ' total catalog pins'">
-            <span>All Pins</span>
-            <span class="px-1.5 py-0.2 rounded-full text-[10px] font-mono tabular-nums"
-                  :class="serpScope === 'all' ? 'bg-white/20 text-white dark:bg-slate-900/15 dark:text-slate-900' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'"
-                  x-text="totalCatalogCount > allCombinedPins.length ? (allCombinedPins.length + ' / ' + totalCatalogCount) : totalCatalogCount"></span>
-          </button>
-
-          <button type="button" @click="serpScope = 'active'"
-                  class="px-3 py-1.5 rounded-xl text-xs font-semibold transition cursor-pointer flex items-center space-x-1.5 border"
-                  :class="serpScope === 'active' ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100' : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'">
-            <span>Active SERP</span>
-            <span class="px-1.5 py-0.2 rounded-full text-[10px] font-mono tabular-nums"
-                  :class="serpScope === 'active' ? 'bg-white/20 text-white dark:bg-slate-900/15 dark:text-slate-900' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'"
-                  x-text="(selectedKeywordDetails?.current_pins || []).length"></span>
-          </button>
-
-          <button type="button" @click="serpScope = 'displaced'; if(selectedKeyword && displacedVaultPins.length === 0) fetchDisplacedPins()"
-                  class="px-3 py-1.5 rounded-xl text-xs font-semibold transition cursor-pointer flex items-center space-x-1.5 border"
-                  :class="serpScope === 'displaced' ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100' : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'">
-            <span>Displaced Vault</span>
-            <span class="px-1.5 py-0.2 rounded-full text-[10px] font-mono tabular-nums"
-                  :class="serpScope === 'displaced' ? 'bg-white/20 text-white dark:bg-slate-900/15 dark:text-slate-900' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'"
-                  x-text="totalDisplacedCount > displacedVaultPins.length ? (displacedVaultPins.length + ' / ' + totalDisplacedCount) : totalDisplacedCount"></span>
-          </button>
-
-          <button type="button" @click="serpScope = 'breakout'"
-                  class="px-3 py-1.5 rounded-xl text-xs font-semibold transition cursor-pointer flex items-center space-x-1.5 border"
-                  :class="serpScope === 'breakout' ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100' : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'">
-            <span>Breakouts</span>
-            <span class="px-1.5 py-0.2 rounded-full text-[10px] font-mono tabular-nums"
-                  :class="serpScope === 'breakout' ? 'bg-white/20 text-white dark:bg-slate-900/15 dark:text-slate-900' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'"
-                  x-text="breakoutPins.length"></span>
-          </button>
-
-          <button type="button" @click="serpScope = 'velocity'"
-                  class="px-3 py-1.5 rounded-xl text-xs font-semibold transition cursor-pointer flex items-center space-x-1.5 border"
-                  :class="serpScope === 'velocity' ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100' : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'">
-            <span>High Velocity</span>
-          </button>
-
-          <template x-if="activeVisualTagFilter">
-            <div class="flex items-center space-x-1.5 px-2.5 py-1 rounded-xl bg-slate-200 dark:bg-slate-800 text-slate-800 dark:text-slate-200 border border-slate-300 dark:border-slate-700 text-xs">
-              <span class="font-semibold font-mono tabular-nums" x-text="'Tag: #' + decodeText(activeVisualTagFilter)"></span>
-              <button type="button" @click="activeVisualTagFilter = ''" aria-label="Clear visual tag filter" class="hover:text-slate-950 dark:hover:text-white cursor-pointer">
-                <i data-lucide="x" class="w-3 h-3"></i>
-              </button>
-            </div>
-          </template>
-
-          <template x-if="activeDomainFilter">
-            <div class="flex items-center space-x-1.5 px-2.5 py-1 rounded-xl bg-slate-200 dark:bg-slate-800 text-slate-800 dark:text-slate-200 border border-slate-300 dark:border-slate-700 text-xs">
-              <span class="font-semibold font-mono tabular-nums" x-text="'Domain: ' + activeDomainFilter"></span>
-              <button type="button" @click="activeDomainFilter = ''" aria-label="Clear domain filter" class="hover:text-slate-950 dark:hover:text-white cursor-pointer">
-                <i data-lucide="x" class="w-3 h-3"></i>
-              </button>
-            </div>
-          </template>
-        </div>
-
-        <!-- Right: Search, Formats, Sorting, Page Size -->
-        <div class="flex flex-wrap items-center gap-2">
-          <div class="relative">
-            <i data-lucide="search" class="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2"></i>
-            <input type="text" x-model="pinSearch" aria-label="Filter SERP pins by title, creator, or domain" placeholder="Filter title, creator, domain..."
-                   class="w-44 sm:w-52 pl-8 pr-7 py-1.5 text-xs rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-slate-400/40">
-            <button type="button" x-show="pinSearch" @click="pinSearch = ''" aria-label="Clear pin filter"
-                    class="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 p-0.5 cursor-pointer">
-              <i data-lucide="x" class="w-3 h-3"></i>
-            </button>
-          </div>
-
-          <select x-model="formatFilter" aria-label="Filter pin format"
-                  class="px-2.5 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-700 dark:text-slate-300 focus:outline-none cursor-pointer">
-            <option value="ALL">All Formats</option>
-            <option value="STANDARD IMAGE">Standard Image</option>
-            <option value="VIDEO PIN">Video Pin</option>
-            <option value="IDEA PIN">Idea Pin</option>
-            <option value="PRODUCT CARD">Product Card</option>
-          </select>
-
-          <select x-model="pinSort" aria-label="Sort SERP pins"
-                  class="px-2.5 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-700 dark:text-slate-300 focus:outline-none cursor-pointer">
-            <option value="rank" x-text="'Sort: SERP Rank #1-' + (selectedKeyword?.target_pin_count || appSettings.default_serp_top_n || 20)">Sort: SERP Rank</option>
-            <option value="velocity">Sort: 24h Velocity</option>
-            <option value="saves">Sort: Saves</option>
-            <option value="age">Sort: Newest First</option>
-          </select>
-
-          <select x-model="pinPageSize" aria-label="Pins per page"
-                  class="px-2.5 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs font-mono tabular-nums font-medium text-slate-700 dark:text-slate-300 focus:outline-none cursor-pointer">
-            <option :value="25">25 / page</option>
-            <option :value="50">50 / page</option>
-            <option :value="100">100 / page</option>
-            <option value="all">All Pins</option>
-          </select>
-        </div>
-      </div>
+  return `${renderSerpStudioToolbar()}
 
       <!-- TAB 1: SERP MATRIX -->
       <div x-show="activeTab === 'serp'" class="space-y-0">
@@ -192,7 +22,7 @@ export function renderSerpStudioMatrixTab() {
           </div>
         </template>
 
-        <template x-if="!isDetailsLoading && (!filteredPins || filteredPins.length === 0)">
+        <template x-if="!isDetailsLoading && (!filteredPins || filteredPins.length === 0) && !(serpScope === 'guest_gems' && filteredUnresolvedGuestPins.length > 0)">
           <div class="py-16 text-center space-y-3 max-w-md mx-auto p-4">
             <div class="w-10 h-10 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 mx-auto flex items-center justify-center">
               <i data-lucide="search" class="w-5 h-5"></i>
@@ -202,7 +32,7 @@ export function renderSerpStudioMatrixTab() {
             <button type="button" @click="rescanActiveKeyword(true)"
                     class="px-4 py-2 rounded-xl text-xs font-semibold bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white transition flex items-center justify-center space-x-2 mx-auto cursor-pointer">
               <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
-              <span x-text="'Sync Top ' + (selectedKeyword?.target_pin_count || appSettings.default_serp_top_n || 20) + ' Pins'">Sync Pins</span>
+              <span x-text="'Sync Top ' + effectiveSerpTopN + ' Pins'">Sync Pins</span>
             </button>
           </div>
         </template>
@@ -220,14 +50,14 @@ export function renderSerpStudioMatrixTab() {
                   </th>
                   <th class="py-3 px-3 w-14">Preview</th>
                   <th class="py-3 px-4 min-w-[260px]">Pin Title & ID</th>
-                  <th class="py-3 px-3 w-28">Rank</th>
-                  <th class="py-3 px-3 w-36">Board</th>
-                  <th class="py-3 px-3 w-32">Saves</th>
-                  <th class="py-3 px-3 w-28">Repins</th>
-                  <th class="py-3 px-2 w-20">Comments</th>
-                  <th class="py-3 px-2 w-20">Shares</th>
-                  <th class="py-3 px-3 w-28">Velocity</th>
-                  <th class="py-3 px-3 w-36">Domain</th>
+                  <th x-show="serpVisibleColumns.dual_rank" class="py-3 px-3 w-36">Dual Rank</th>
+                  <th x-show="serpVisibleColumns.board" class="py-3 px-3 w-36">Board</th>
+                  <th x-show="serpVisibleColumns.saves" class="py-3 px-3 w-28">Saves</th>
+                  <th x-show="serpVisibleColumns.repins" class="py-3 px-3 w-28">Repins</th>
+                  <th x-show="serpVisibleColumns.comments" class="py-3 px-2 w-20">Comments</th>
+                  <th x-show="serpVisibleColumns.shares" class="py-3 px-2 w-20">Shares</th>
+                  <th x-show="serpVisibleColumns.velocity" class="py-3 px-3 w-28">Velocity</th>
+                  <th x-show="serpVisibleColumns.domain" class="py-3 px-3 w-36">Domain</th>
                   <th class="py-3 px-3 w-28 text-right">Actions</th>
                 </tr>
               </thead>
@@ -259,9 +89,14 @@ export function renderSerpStudioMatrixTab() {
                     </td>`,
                     thumbHtml: `
                     <td class="py-3 px-3">
-                      <a :href="getPinDossierUrl(pin)" @click.stop :aria-label="'Open Pin ' + pin.pin_id" class="relative group/img shrink-0 block" title="Open Dedicated Pin Intelligence">
+                      <a :href="getPinDossierUrl(pin)" @click.stop :aria-label="'Open Pin ' + pin.pin_id"
+                         @mouseenter="openHoverPreview(pin.image_url, pin.title, getPrimaryRankLabel(pin), $event)"
+                         @mouseleave="closeHoverPreview()"
+                         @focus="openHoverPreview(pin.image_url, pin.title, getPrimaryRankLabel(pin), $event)"
+                         @blur="closeHoverPreview()"
+                         class="relative group/img shrink-0 block" title="Open Dedicated Pin Intelligence">
                         <template x-if="pin.image_url">
-                          <img :src="safeUrl(pin.image_url)" alt="" class="w-10 h-14 rounded-lg object-cover border border-slate-200 dark:border-slate-800 group-hover/img:scale-105 transition" onerror="if(window.handlePinImgError){window.handlePinImgError(this)}else{this.onerror=null}">
+                          <img :src="safeUrl(pin.image_url)" alt="" class="w-10 h-14 rounded-lg object-cover border border-slate-200 dark:border-slate-800 group-hover/img:scale-105 transition" onerror="window.handlePinImgError&&window.handlePinImgError(this)">
                         </template>
                         <template x-if="!pin.image_url">
                           <div class="w-10 h-14 rounded-lg bg-slate-100 dark:bg-slate-800 flex items-center justify-center">
@@ -297,12 +132,12 @@ export function renderSerpStudioMatrixTab() {
                             </span>
                           </template>
                         </div>
-                        <template x-if="pin._hasVisualTags || getPinVisualTags(pin).length > 0">
+                        <template x-if="serpVisibleColumns.annotations && (pin._hasVisualTags || getPinVisualTags(pin).length > 0)">
                           <div class="flex flex-wrap items-center gap-1 mt-1">
-                            <template x-for="vtag in (pin._cachedVisualTagsSlice || getPinVisualTags(pin).slice(0, 4))" :key="vtag">
+                            <template x-for="vtag in (pin._cachedVisualTagsSlice || getPinVisualTags(pin).slice(0, 1))" :key="vtag">
                               <button type="button" @click.stop="filterByVisualTag(vtag)"
                                       class="px-1.5 py-0.5 rounded-md text-[9px] font-mono tabular-nums transition cursor-pointer flex items-center gap-1 border"
-                                      :class="activeVisualTagFilter === vtag.toLowerCase() ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100 font-semibold' : 'bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:border-slate-400'"
+                                      :class="serpTagBtnClass(vtag)"
                                       :title="'Filter by visual tag: #' + vtag">
                                 <span x-text="'#' + decodeText(vtag)"></span>
                                 <template x-if="getTagFrequency(vtag) > 1">
@@ -310,41 +145,65 @@ export function renderSerpStudioMatrixTab() {
                                 </template>
                               </button>
                             </template>
-                            <template x-if="(pin._extraTagsCount !== undefined ? pin._extraTagsCount : Math.max(0, getPinVisualTags(pin).length - 4)) > 0">
-                              <span class="text-[9px] text-slate-500 dark:text-slate-400 font-mono tabular-nums" x-text="'+' + (pin._extraTagsCount !== undefined ? pin._extraTagsCount : (getPinVisualTags(pin).length - 4)) + ' tags'"></span>
+                            <template x-if="(pin._extraTagsCount !== undefined ? pin._extraTagsCount : Math.max(0, getPinVisualTags(pin).length - 1)) > 0">
+                              <button type="button" @click.stop="openAnnotationPopover(pin, $event)"
+                                      aria-haspopup="dialog"
+                                      :aria-expanded="annotationPopover.open && annotationPopover.pinId === String(pin.pin_id)"
+                                      class="px-1.5 py-0.5 rounded-md text-[9px] font-mono tabular-nums font-semibold bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 transition cursor-pointer"
+                                      :title="'Show ' + (pin._extraTagsCount !== undefined ? pin._extraTagsCount : (getPinVisualTags(pin).length - 1)) + ' more annotations'"
+                                      x-text="'+' + (pin._extraTagsCount !== undefined ? pin._extraTagsCount : (getPinVisualTags(pin).length - 1))"></button>
                             </template>
                           </div>
                         </template>
                       </div>
                     </td>`,
                     rankHtml: `
-                    <td class="py-3 px-3 font-mono tabular-nums font-semibold">
+                    <td x-show="serpVisibleColumns.dual_rank" class="py-3 px-3 font-mono tabular-nums font-semibold">
                       <template x-if="!pin.is_displaced">
-                        <div class="flex items-center space-x-1.5">
-                          <span class="px-2 py-0.5 rounded-lg border"
-                                :class="Number(pin.rank_position) <= 10 ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100' : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'"
-                                x-text="'#' + pin.rank_position"></span>
-                          <template x-if="pin.metadata?.is_new">
-                            <span class="px-1.5 py-0.2 rounded text-[9px] bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700">NEW</span>
-                          </template>
-                          <template x-if="!pin.metadata?.is_new && Number(pin.metadata?.rank_delta || 0) > 0">
-                            <span class="text-[10px] text-emerald-700 dark:text-emerald-400 font-semibold" x-text="'▲ +' + pin.metadata.rank_delta"></span>
-                          </template>
-                          <template x-if="!pin.metadata?.is_new && Number(pin.metadata?.rank_delta || 0) < 0">
-                            <span class="text-[10px] text-slate-500 dark:text-slate-400" x-text="'▼ ' + pin.metadata.rank_delta"></span>
-                          </template>
-                          <template x-if="!pin.metadata?.is_new && Number(pin.metadata?.rank_delta || 0) === 0">
-                            <span class="text-[10px] text-slate-400">=</span>
-                          </template>
+                        <div class="flex flex-col space-y-1">
+                          <div class="flex flex-wrap items-center gap-1">
+                            <template x-if="pin.rank_position != null">
+                              <span class="px-1.5 py-0.5 rounded-md text-[10px] border" :class="pinAuthRankBadgeClass(pin.rank_position)" x-text="'Auth #' + pin.rank_position"></span>
+                            </template>
+                            <template x-if="pin.guest_rank_position != null">
+                              <span class="px-1.5 py-0.5 rounded-md text-[10px] bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800"
+                                    :title="pin.guest_seen_count ? ('Guest seen ' + pin.guest_seen_count + 'd') : 'Guest SERP rank'"
+                                    x-text="'Guest #' + pin.guest_rank_position"></span>
+                            </template>
+                            <template x-if="pin.rank_position == null && pin.guest_rank_position == null">
+                              <span class="px-1.5 py-0.5 rounded-md text-[10px] bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border border-slate-200 dark:border-slate-700"
+                                    x-text="getPrimaryRankLabel(pin)"></span>
+                            </template>
+                          </div>
+                          <div class="flex flex-wrap items-center gap-1 text-[9px]">
+                            <template x-if="pin.rank_position == null && pin.guest_rank_position != null">
+                              <span class="px-1 py-0.2 rounded bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 border border-sky-200 dark:border-sky-800">Guest Gem</span>
+                            </template>
+                            <template x-if="pin.metadata?.is_new">
+                              <span class="px-1 py-0.2 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700">NEW</span>
+                            </template>
+                            <template x-if="!pin.metadata?.is_new && getPinRankMovement(pin) > 0">
+                              <span class="text-emerald-700 dark:text-emerald-400 font-semibold" x-text="'+' + getPinRankMovement(pin)"></span>
+                            </template>
+                            <template x-if="!pin.metadata?.is_new && getPinRankMovement(pin) < 0">
+                              <span class="text-slate-500 dark:text-slate-400" x-text="String(getPinRankMovement(pin))"></span>
+                            </template>
+                            <template x-if="pin.guest_seen_count > 0 && pin.guest_rank_position != null">
+                              <span class="text-slate-400" x-text="pin.guest_seen_count + 'd'"></span>
+                            </template>
+                            <template x-if="pin.guest_rank_position == null && pin.last_known_guest_rank != null">
+                              <span class="text-slate-400" x-text="'Prev G#' + pin.last_known_guest_rank"></span>
+                            </template>
+                          </div>
                         </div>
                       </template>
                       <template x-if="pin.is_displaced">
                         <div class="flex flex-col space-y-1">
                           <div class="flex items-center space-x-1.5 flex-wrap gap-y-0.5">
                             <span class="px-2 py-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 text-xs"
-                                  x-text="'#' + (pin.catalog_rank || ((selectedKeyword?.target_pin_count || appSettings.default_serp_top_n || 20) + (getPinGlobalIndex(idx) + 1)))"></span>
+                                  x-text="'#' + (pin.catalog_rank || (effectiveSerpTopN + (getPinGlobalIndex(idx) + 1)))"></span>
                             <span class="px-1.5 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 text-[10px]"
-                                  x-text="'Was #' + (pin.last_known_rank || pin.rank_position || '?')"></span>
+                                  x-text="'Was #' + (pin.last_known_rank ?? pin.last_known_guest_rank ?? pin.rank_position ?? '?')"></span>
                           </div>
                           <span class="text-[9px] text-slate-500 dark:text-slate-400"
                                 x-text="(pin.is_deleted || pin.metadata?.is_deleted || pin.metadata?.status === 'archived_404') ? 'Removed (404)' : ('Vault · ' + (pin.status || 'displaced'))"></span>
@@ -352,36 +211,34 @@ export function renderSerpStudioMatrixTab() {
                       </template>
                     </td>`,
                     boardHtml: `
-                    <td class="py-3 px-3">
+                    <td x-show="serpVisibleColumns.board" class="py-3 px-3">
                       <span class="text-xs text-slate-600 dark:text-slate-300 truncate max-w-[130px] block"
                             :title="decodeText(pin.board_name || pin.metadata?.board_name || 'General Board')"
                             x-text="decodeText(pin.board_name || pin.metadata?.board_name || '—')"></span>
                     </td>`,
                     savesHtml: `
-                    <td class="py-3 px-3 space-y-0.5 font-mono tabular-nums">
+                    <td x-show="serpVisibleColumns.saves" class="py-3 px-3 space-y-0.5 font-mono tabular-nums">
                       <div class="font-semibold text-slate-900 dark:text-slate-100" x-text="formatNumber(pin.save_count ?? pin.metadata?.raw_saves)"></div>
                       <template x-if="getPaceDelta(pin, 'saves') && getPaceDelta(pin, 'saves') !== '0'">
                         <span class="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400 block" x-text="getPaceDelta(pin, 'saves')"></span>
                       </template>
                     </td>`,
                     repinsHtml: `
-                    <td class="py-3 px-3 space-y-0.5 font-mono tabular-nums">
+                    <td x-show="serpVisibleColumns.repins" class="py-3 px-3 space-y-0.5 font-mono tabular-nums">
                       <div class="font-semibold text-slate-700 dark:text-slate-300" x-text="formatNumber(pin.repin_count ?? pin.metadata?.repin_count)"></div>
                       <template x-if="getPaceDelta(pin, 'repins') && getPaceDelta(pin, 'repins') !== '0'">
                         <span class="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400 block" x-text="getPaceDelta(pin, 'repins')"></span>
                       </template>
                     </td>`,
                     extraCellsAfterRepins: `
-                    <td class="py-3 px-2 font-mono tabular-nums text-slate-600 dark:text-slate-400" x-text="pin.comment_count ?? '—'"></td>
-                    <td class="py-3 px-2 font-mono tabular-nums text-slate-600 dark:text-slate-400" x-text="pin.share_count ?? '—'"></td>`,
+                    <td x-show="serpVisibleColumns.comments" class="py-3 px-2 font-mono tabular-nums text-slate-600 dark:text-slate-400" x-text="pin.comment_count ?? '—'"></td>
+                    <td x-show="serpVisibleColumns.shares" class="py-3 px-2 font-mono tabular-nums text-slate-600 dark:text-slate-400" x-text="pin.share_count ?? '—'"></td>`,
                     velocityHtml: `
-                    <td class="py-3 px-3 font-mono tabular-nums">
-                      <span class="px-2 py-0.5 rounded-lg text-xs font-semibold block w-fit"
-                            :class="pin.daily_save_velocity !== '' && pin.daily_save_velocity != null && Number.isFinite(Number(pin.daily_save_velocity)) && Number(pin.daily_save_velocity) > 0 ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400'"
-                            x-text="formatVelocitySafe(pin.daily_save_velocity)"></span>
+                    <td x-show="serpVisibleColumns.velocity" class="py-3 px-3 font-mono tabular-nums">
+                      <span class="px-2 py-0.5 rounded-lg text-xs font-semibold block w-fit" :class="pinVelocityBadgeClass(pin)" x-text="formatVelocitySafe(pin.daily_save_velocity)"></span>
                     </td>`,
                     extraCellsBeforeActions: `
-                    <td class="py-3 px-3">
+                    <td x-show="serpVisibleColumns.domain" class="py-3 px-3">
                       <span class="text-xs font-mono tabular-nums text-slate-600 dark:text-slate-400 truncate max-w-[130px] block" x-text="pin.domain || '—'"></span>
                     </td>`,
                     actionsHtml: `
@@ -417,6 +274,8 @@ export function renderSerpStudioMatrixTab() {
         </template>
 
 ${renderSerpStudioMatrixCards()}
+
+${renderUnresolvedGuestGemsPanel()}
 
 ${renderSerpStudioMatrixFooter()}
 

@@ -4,7 +4,7 @@
 export function getFoldersClientCoreMembers() {
   return `
         activeFolderId,
-        currentRoom: initialRoom || 'crossover',
+        currentRoom: normalizedRoom,
         folderSwitcherOpen: false,
         isSidebarCollapsed: (() => {
           try {
@@ -34,6 +34,7 @@ export function getFoldersClientCoreMembers() {
         _foldersListAbortController: null,
         _activeFolderAbortController: null,
         auditDispatching: false,
+        newbornHuntDispatching: false,
         openNewFolderModal: false,
         isVisualFeedModalOpen: false,
         visualFeedUser: null,
@@ -99,6 +100,11 @@ export function getFoldersClientCoreMembers() {
                     if (this.activeFolderId && !this.inboxLoading) {
                       this.loadNewbornInbox(false).catch(() => {});
                     }
+                  } else if (subRoute === 'promoted-ads' || subRoute === 'promoted') {
+                    this.currentRoom = 'promoted';
+                    if (this.activeFolderId && !this.promotedAdsLoading) {
+                      this.loadPromotedAds(false).catch(() => {});
+                    }
                   } else if (subRoute === 'crossover' || !subRoute) {
                     this.currentRoom = 'crossover';
                     if (this.activeFolderId && !this.crossoverData && !this.crossoverLoading) {
@@ -137,6 +143,8 @@ export function getFoldersClientCoreMembers() {
             this.syncFolderSettingsFromActive();
             if (this.currentRoom === 'inbox') {
               await this.loadNewbornInbox(true);
+            } else if (this.currentRoom === 'promoted') {
+              await this.loadPromotedAds(true);
             }
             this.loadFolders().catch(() => {});
           } else {
@@ -152,6 +160,8 @@ export function getFoldersClientCoreMembers() {
           this.$watch('currentRoom', () => {
             if (this.currentRoom === 'inbox' && this.activeFolderId && !this.inboxItems.length && !this.inboxLoading) {
               this.loadNewbornInbox(true).catch(() => {});
+            } else if (this.currentRoom === 'promoted' && this.activeFolderId && !this.promotedAdsLoaded && !this.promotedAdsLoading) {
+              this.loadPromotedAds(true).catch(() => {});
             }
             this._refreshIcons();
           });
@@ -261,6 +271,12 @@ export function getFoldersClientCoreMembers() {
               if (reqSeq !== this._folderReqSeq || (signal && signal.aborted)) return;
               const fetched = data.folder || null;
               this.activeFolder = fetched ? (this.activeFolder ? { ...this.activeFolder, ...fetched } : fetched) : null;
+              if (fetched && fetched.newborn_inbox_count != null && this.inboxCountsLoaded) {
+                this.inboxCounts = { ...this.inboxCounts, discovered: Number(fetched.newborn_inbox_count) };
+              }
+              if (fetched && fetched.promoted_ads_count != null && this.promotedAdsLoaded && !this.promotedAdsFilter?.activeOnly) {
+                this.promotedAdsTotal = Number(fetched.promoted_ads_count);
+              }
               this.syncFolderSettingsFromActive();
             } else {
               const errData = await folderRes.json().catch(() => ({}));
@@ -272,10 +288,12 @@ export function getFoldersClientCoreMembers() {
             this.showToast('Network error loading campaign', 'error');
           }
 
-          if (this.currentRoom === 'settings' || this.currentRoom === 'inbox') {
+          if (this.currentRoom === 'settings' || this.currentRoom === 'inbox' || this.currentRoom === 'promoted') {
             this.crossoverLoading = false;
             if (forceRefresh === true && this.currentRoom === 'settings') {
               this.showToast('Campaign settings refreshed', 'success');
+            } else if (forceRefresh === true && this.currentRoom === 'promoted') {
+              await this.loadPromotedAds(true);
             }
             return;
           }
@@ -350,6 +368,43 @@ export function getFoldersClientCoreMembers() {
             this.showToast('Error triggering fleet audit: ' + err.message, 'error');
           } finally {
             this.auditDispatching = false;
+          }
+        },
+
+        async triggerNewbornHuntNow() {
+          if (!this.activeFolderId || this.newbornHuntDispatching) return;
+          this.newbornHuntDispatching = true;
+          this.showToast('Launching campaign Newborn hunt...', 'info');
+          try {
+            const res = await (window.safeApiFetch || fetch)('/api/folders/' + encodeURIComponent(this.activeFolderId) + '/newborn-hunt', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({})
+            });
+            const data = await res.json().catch(() => ({}));
+            if (res.ok && data.success !== false) {
+              const kwCount = Number(data.keywords_count ?? 0);
+              const runLabel = data.run_id ? (' (Run #' + data.run_id + ')') : '';
+              const summary = kwCount > 0
+                ? ('Newborn hunt queued for ' + kwCount + ' keyword(s)' + runLabel)
+                : ('Newborn hunt queued' + runLabel);
+              this.showToast(summary, 'success');
+              this.loadActiveFolder(false).catch(() => {});
+              if (this.currentRoom === 'inbox') {
+                this.loadNewbornInbox(false).catch(() => {});
+              }
+            } else if (res.status === 409) {
+              this.showToast(data.message || 'Newborn hunt blocked: campaign is paused or Newborn discovery crawl is disabled in Settings.', 'error');
+            } else if (res.status === 503 || data.error === 'GITHUB_TOKEN_MISSING') {
+              this.showToast('Newborn fleet hunt is unavailable because GitHub automation credentials are not configured on the server.', 'error');
+            } else {
+              this.showToast(data.message || data.error || ('Failed to launch Newborn hunt (HTTP ' + res.status + ')'), 'error');
+            }
+          } catch (err) {
+            this.showToast('Error triggering Newborn hunt: ' + err.message, 'error');
+          } finally {
+            this.newbornHuntDispatching = false;
+            this._refreshIcons();
           }
         }`;
 }

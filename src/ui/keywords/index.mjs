@@ -11,6 +11,13 @@ import { getKeywordsModalsHtml } from './keywords-modals.mjs';
 import { renderClientJsScriptTag, serializeSafeJsonForInlineScript } from '../client-assets.mjs';
 import { renderSharedDocumentHead, compactHtmlFragment } from '../shared-head.mjs';
 
+function compactKeywordsHtml(html) {
+  return compactHtmlFragment(html)
+    .replace(/>\s+</g, '><')
+    .replace(/\n(?=[a-zA-Z0-9_:@.-]+=)/g, ' ')
+    .replace(/[ \t]{2,}/g, ' ');
+}
+
 export function getKeywordsPageHtml(initialSlug = '', _initialKeyword = '', folderId = '') {
   const safeFolderId = String(folderId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '');
 
@@ -45,22 +52,22 @@ ${renderSharedDocumentHead({
 <body x-cloak class="bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 min-h-screen font-sans antialiased"
       x-data="keywordStudio()">
 
-  ${renderAppSidebar({ activeNav: safeFolderId ? 'folders' : 'keywords', refreshHandler: safeFolderId ? 'refreshWorkspace(true)' : 'fetchKeywords(true)' })}
+  ${compactKeywordsHtml(renderAppSidebar({ activeNav: safeFolderId ? 'folders' : 'keywords', refreshHandler: safeFolderId ? 'refreshWorkspace(true)' : 'fetchKeywords(true)' }))}
 
   <!-- Main Workspace Container -->
   <main id="main-content" class="flex-1 min-h-screen p-4 sm:p-6 lg:p-8 space-y-6 max-w-full overflow-x-hidden transition-all duration-300 ease-in-out" :class="isSidebarCollapsed ? 'md:!ml-20' : 'md:ml-64 lg:ml-72'">
 
-    ${safeFolderId ? compactHtmlFragment(renderCampaignWorkspaceHeader({ activeRoom: 'keywords', folderId: safeFolderId })) : ''}
+    ${safeFolderId ? compactKeywordsHtml(renderCampaignWorkspaceHeader({ activeRoom: 'keywords', folderId: safeFolderId })) : ''}
 
-    ${compactHtmlFragment(getKeywordsDashboardViewHtml())}
+    ${compactKeywordsHtml(getKeywordsDashboardViewHtml())}
 
-    ${compactHtmlFragment(getKeywordsSerpStudioViewHtml())}
+    ${compactKeywordsHtml(getKeywordsSerpStudioViewHtml())}
 
   </main>
 
-  ${compactHtmlFragment(getKeywordsModalsHtml())}
+  ${compactKeywordsHtml(getKeywordsModalsHtml())}
 
-  ${compactHtmlFragment(getKeywordDrawersAndModalsHtml())}
+  ${compactKeywordsHtml(getKeywordDrawersAndModalsHtml())}
 
 ${renderClientJsScriptTag('keywords')}
 </body>

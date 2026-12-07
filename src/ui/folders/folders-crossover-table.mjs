@@ -16,6 +16,11 @@ export function getFoldersCrossoverTableHtml() {
             <span>Visual &amp; Intent Matrix</span>
             <span class="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-mono tabular-nums text-slate-600 dark:text-slate-400" x-text="formatNumber(crossoverData?.summary?.universal_tags_count || 0) + ' Bridges · ' + formatNumber(crossoverData?.summary?.shared_pivots_count || 0) + ' Pivots'"></span>
           </button>
+          <button type="button" @click="triggerNewbornHuntNow()" :disabled="newbornHuntDispatching || activeFolder?.newborn_crawl_enabled === false" class="px-3 py-1.5 rounded-xl bg-white hover:bg-slate-50 dark:bg-slate-900 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-800 disabled:opacity-50 disabled:cursor-not-allowed text-xs font-semibold transition-colors flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400" title="Launch an immediate Newborn discovery hunt for active campaign keywords">
+            <span x-show="!newbornHuntDispatching" class="inline-flex"><i data-lucide="radar" class="w-3.5 h-3.5 text-slate-500 shrink-0"></i></span>
+            <span x-show="newbornHuntDispatching" class="inline-flex"><i data-lucide="loader-2" class="w-3.5 h-3.5 animate-spin text-slate-500 shrink-0"></i></span>
+            <span x-text="newbornHuntDispatching ? 'Hunting...' : 'Hunt Newborn Now'"></span>
+          </button>
           <button type="button" @click="dispatchFolderDeepAudit()" :disabled="auditDispatching" class="px-3.5 py-1.5 rounded-xl bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white disabled:opacity-50 text-xs font-semibold transition-colors flex items-center gap-1.5 cursor-pointer" title="Dispatch parallel background fleet audit for this campaign">
             <span x-show="!auditDispatching" class="inline-flex"><i data-lucide="play" class="w-3.5 h-3.5"></i></span>
             <span x-show="auditDispatching" class="inline-flex"><i data-lucide="loader-2" class="w-3.5 h-3.5 animate-spin"></i></span>

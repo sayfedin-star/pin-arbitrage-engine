@@ -157,9 +157,9 @@ export function getKeywordsModalsHtml() {
           </div>
           <select x-model.number="fleetDispatchMaxPins" aria-label="SERP depth top N"
                   class="w-full px-3 py-2 rounded-xl text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-slate-400/40 font-mono tabular-nums">
-            <option :value="fleetDispatchMaxPins" x-show="![10, 20, 30, 50, 100].includes(fleetDispatchMaxPins)" x-text="'Top ' + fleetDispatchMaxPins + ' Pins (Custom)'"></option>
+            <option :value="fleetDispatchMaxPins" x-show="![10, 25, 30, 50, 100].includes(fleetDispatchMaxPins)" x-text="'Top ' + fleetDispatchMaxPins + ' Pins (Custom)'"></option>
             <option :value="10">Top 10 Pins (Focused)</option>
-            <option :value="20">Top 20 Pins (Default)</option>
+            <option :value="25">Top 25 Pins (Default)</option>
             <option :value="30">Top 30 Pins (Extended)</option>
             <option :value="50">Top 50 Pins (Deep SERP)</option>
             <option :value="100">Top 100 Pins (Maximum SERP)</option>

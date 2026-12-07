@@ -10,7 +10,7 @@ export function getKeywordsClientIntakeMembers() {
             this.intakeForm.folder_id = String(this.activeFolderId);
           }
           if (!this.intakeForm.serp_top_n) {
-            this.intakeForm.serp_top_n = Number(this.appSettings?.default_serp_top_n || 20);
+            this.intakeForm.serp_top_n = Number(this.appSettings?.default_serp_top_n || 25);
           }
           this.isIntakeModalOpen = true;
           this.$nextTick(() => { if (window.lucide) window.lucide.createIcons(); });
@@ -44,7 +44,7 @@ export function getKeywordsClientIntakeMembers() {
         },
 
         setIntakeSerpTopN(val) {
-          const n = Math.min(100, Math.max(5, Number(val) || 20));
+          const n = Math.min(100, Math.max(5, Number(val) || 25));
           this.intakeForm.serp_top_n = n;
         },
 
@@ -220,7 +220,7 @@ export function getKeywordsClientIntakeMembers() {
           if (!keywords.length || this.intakeSubmitting) return;
           this.intakeSubmitting = true;
           try {
-            const serpTopN = Math.min(100, Math.max(5, Number(this.intakeForm.serp_top_n) || 20));
+            const serpTopN = Math.min(100, Math.max(5, Number(this.intakeForm.serp_top_n) || 25));
             const runSerp = this.intakeForm.trackingMode !== 'newborn_only';
             const payload = {
               keywords,
@@ -352,13 +352,13 @@ export function getKeywordsClientIntakeMembers() {
           this.fleetDispatchTargetKeyword = kwObj?.keyword || '';
           this.fleetDispatchHarvestSerp = true;
           this.fleetDispatchScope = 'all_pins';
-          this.fleetDispatchMaxPins = Number(kwObj?.target_pin_count || this.appSettings?.default_serp_top_n || 20);
+          this.fleetDispatchMaxPins = Number(kwObj?.target_pin_count || this.appSettings?.default_serp_top_n || 25);
           this.isFleetDispatchModalOpen = true;
           this.$nextTick(() => { if (window.lucide) window.lucide.createIcons(); });
         },
 
         onFleetTargetKeywordChange() {
-          const fallbackTopN = Number(this.appSettings?.default_serp_top_n || 20);
+          const fallbackTopN = Number(this.appSettings?.default_serp_top_n || 25);
           if (!this.fleetDispatchTargetKeyword) {
             this.fleetDispatchMaxPins = fallbackTopN;
             return;
@@ -373,7 +373,7 @@ export function getKeywordsClientIntakeMembers() {
           this.showToast('Dispatching background fleet sync...', 'info');
           try {
             const targetKw = this.fleetDispatchTargetKeyword || '';
-            const targetPins = String(this.fleetDispatchMaxPins || this.selectedKeyword?.target_pin_count || this.appSettings?.default_serp_top_n || 20);
+            const targetPins = String(this.fleetDispatchMaxPins || this.selectedKeyword?.target_pin_count || this.appSettings?.default_serp_top_n || 25);
             const scopedFolderId = (!targetKw && this.activeFolderId) ? String(this.activeFolderId) : '';
             const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/keywords/dispatch-workflow'), {
               method: 'POST',

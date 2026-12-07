@@ -33,7 +33,7 @@ export function getKeywordsDashboardGridHtml() {
                      @keydown.space.prevent="switchToSerpStudio(kw)">
                   <div class="w-full h-44 rounded-xl overflow-hidden bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 relative">
                     <template x-if="kw.top_pin_image">
-                      <img :src="safeUrl(kw.top_pin_image)" alt="" class="w-full h-full object-cover" onerror="if(window.handlePinImgError){window.handlePinImgError(this)}else{this.onerror=null}">
+                      <img :src="safeUrl(kw.top_pin_image)" alt="" class="w-full h-full object-cover" onerror="window.handlePinImgError&&window.handlePinImgError(this)">
                     </template>
                     <template x-if="!kw.top_pin_image">
                       <div class="w-full h-full flex items-center justify-center"><i data-lucide="image" class="w-6 h-6 text-slate-400"></i></div>
@@ -49,6 +49,7 @@ export function getKeywordsDashboardGridHtml() {
                     <h3 class="font-semibold text-slate-900 dark:text-slate-100 text-sm capitalize truncate" x-text="decodeText(kw.keyword)"></h3>
                     <div class="flex flex-wrap items-center gap-1">
                       <span class="px-1.5 py-0.5 rounded text-[10px] font-mono tabular-nums bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border border-slate-200 dark:border-slate-700" x-text="decodeText(kw.category || 'General')"></span>
+                      <span class="px-1.5 py-0.5 rounded text-[10px] font-mono tabular-nums bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-400 border border-slate-200 dark:border-slate-800" x-text="'Vol: ' + formatKeywordSearchVolume(kw)"></span>
                       <template x-for="f in getKeywordFolders(kw)" :key="f.id">
                         <span class="px-1.5 py-0.5 rounded text-[10px] font-mono tabular-nums bg-slate-50 dark:bg-slate-950 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-800 truncate max-w-[110px]" x-text="decodeText(f.name)"></span>
                       </template>

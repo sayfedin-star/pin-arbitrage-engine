@@ -9,11 +9,17 @@ import { getFoldersClientHelperMembers } from './folders-client-helpers.mjs';
 import { getFoldersClientPinsMembers } from './folders-client-pins.mjs';
 import { getFoldersClientMatrixMembers } from './folders-client-matrix.mjs';
 import { getFoldersClientInboxMembers } from './folders-client-inbox.mjs';
+import { getFoldersClientPromotedMembers } from './folders-client-promoted.mjs';
 import { getFoldersClientSettingsMembers } from './folders-client-settings.mjs';
 
 export function getFoldersClientAppScript() {
   return `    function foldersApp(activeFolderId, initialRoom = 'crossover') {
-      const normalizedRoom = (initialRoom === 'settings' || initialRoom === 'inbox') ? initialRoom : 'crossover';
+      const rawRoom = String(initialRoom || '').trim().toLowerCase();
+      const normalizedRoom = rawRoom === 'settings'
+        ? 'settings'
+        : (rawRoom === 'inbox'
+          ? 'inbox'
+          : ((rawRoom === 'promoted' || rawRoom === 'promoted-ads') ? 'promoted' : 'crossover'));
       return {
 ${getFoldersClientCoreMembers()},
 
@@ -24,6 +30,8 @@ ${getFoldersClientPinsMembers()},
 ${getFoldersClientMatrixMembers()},
 
 ${getFoldersClientInboxMembers()},
+
+${getFoldersClientPromotedMembers()},
 
 ${getFoldersClientSettingsMembers()}
       };

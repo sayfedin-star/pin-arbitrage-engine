@@ -14,19 +14,30 @@ export function renderSerpStudioMatrixCards() {
                    class="p-4 rounded-2xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 hover:border-slate-400 dark:hover:border-slate-600 transition group cursor-pointer flex flex-col justify-between space-y-3">
 
                 <div class="space-y-3">
-                  <!-- Thumbnail with Rank & Format overlays -->
-                  <a :href="getPinDossierUrl(pin)" @click.stop :aria-label="'Open Pin ' + pin.pin_id" class="block relative rounded-xl overflow-hidden aspect-[2/3] max-h-56 bg-slate-200 dark:bg-slate-800" title="Open Dedicated Pin Intelligence">
+                  <!-- Thumbnail with Dual-SERP Rank & Format overlays -->
+                  <a :href="getPinDossierUrl(pin)" @click.stop :aria-label="'Open Pin ' + pin.pin_id"
+                     @mouseenter="openHoverPreview(pin.image_url, pin.title, getPrimaryRankLabel(pin), $event)"
+                     @mouseleave="closeHoverPreview()"
+                     class="block relative rounded-xl overflow-hidden aspect-[2/3] max-h-56 bg-slate-200 dark:bg-slate-800" title="Open Dedicated Pin Intelligence">
                     <template x-if="pin.image_url">
-                      <img :src="safeUrl(pin.image_url)" alt="" class="w-full h-full object-cover group-hover:scale-105 transition duration-300" onerror="if(window.handlePinImgError){window.handlePinImgError(this)}else{this.onerror=null}">
+                      <img :src="safeUrl(pin.image_url)" alt="" class="w-full h-full object-cover group-hover:scale-105 transition duration-300" onerror="window.handlePinImgError&&window.handlePinImgError(this)">
                     </template>
                     <template x-if="!pin.is_displaced">
-                      <div class="absolute top-2.5 left-2.5 px-2 py-0.5 rounded-lg bg-slate-950/80 text-white font-mono tabular-nums font-bold text-xs backdrop-blur-xs"
-                           x-text="'#' + pin.rank_position"></div>
+                      <div class="absolute top-2.5 left-2.5 flex flex-wrap items-center gap-1">
+                        <template x-if="pin.rank_position != null">
+                          <span class="px-2 py-0.5 rounded-lg bg-slate-950/85 text-white font-mono tabular-nums font-bold text-[10px] backdrop-blur-xs"
+                                x-text="'Auth #' + pin.rank_position"></span>
+                        </template>
+                        <template x-if="pin.guest_rank_position != null">
+                          <span class="px-2 py-0.5 rounded-lg bg-sky-900/90 text-sky-100 font-mono tabular-nums font-bold text-[10px] backdrop-blur-xs"
+                                x-text="'Guest #' + pin.guest_rank_position"></span>
+                        </template>
+                      </div>
                     </template>
                     <template x-if="pin.is_displaced">
                       <div class="absolute top-2.5 left-2.5 px-2 py-0.5 rounded-lg bg-slate-950/85 text-slate-100 font-mono tabular-nums font-bold text-[10px] backdrop-blur-xs border border-slate-700 flex items-center gap-1">
                         <span x-text="'#' + (pin.catalog_rank || '—')"></span>
-                        <span class="text-slate-300 text-[9px] font-normal" x-text="'(Was #' + (pin.last_known_rank || '?') + ')'"></span>
+                        <span class="text-slate-300 text-[9px] font-normal" x-text="'(Was #' + (pin.last_known_rank ?? pin.last_known_guest_rank ?? '?') + ')'"></span>
                       </div>
                     </template>
                     <div class="absolute top-2.5 right-2.5 px-2 py-0.5 rounded-md bg-slate-950/75 text-[10px] font-mono tabular-nums text-slate-200 backdrop-blur-xs uppercase"
@@ -54,16 +65,19 @@ export function renderSerpStudioMatrixCards() {
                         </span>
                       </template>
                     </div>
-                    <!-- Visual Tags -->
+                    <!-- Visual Tags (1 inline pill + interactive +N overflow) -->
                     <template x-if="pin._hasVisualTags || getPinVisualTags(pin).length > 0">
                       <div class="flex flex-wrap items-center gap-1 mt-1">
-                        <template x-for="vtag in (pin._cachedVisualTagsSlice || getPinVisualTags(pin).slice(0, 3))" :key="vtag">
-                          <button type="button" @click.stop="filterByVisualTag(vtag)"
-                                  class="px-1.5 py-0.5 rounded-md text-[9px] font-mono tabular-nums transition cursor-pointer border"
-                                  :class="activeVisualTagFilter === vtag.toLowerCase() ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100 font-semibold' : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-slate-400'"
-                                  :title="'Filter by visual tag: #' + vtag">
+                        <template x-for="vtag in (pin._cachedVisualTagsSlice || getPinVisualTags(pin).slice(0, 1))" :key="vtag">
+                          <button type="button" @click.stop="filterByVisualTag(vtag)" class="px-1.5 py-0.5 rounded-md text-[9px] font-mono tabular-nums transition cursor-pointer border" :class="serpTagBtnClass(vtag)" :title="'Filter by visual tag: #' + vtag">
                             <span x-text="'#' + decodeText(vtag)"></span>
                           </button>
+                        </template>
+                        <template x-if="(pin._extraTagsCount !== undefined ? pin._extraTagsCount : Math.max(0, getPinVisualTags(pin).length - 1)) > 0">
+                          <button type="button" @click.stop="openAnnotationPopover(pin, $event)"
+                                  aria-haspopup="dialog"
+                                  class="px-1.5 py-0.5 rounded-md text-[9px] font-mono tabular-nums font-semibold bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 transition cursor-pointer"
+                                  x-text="'+' + (pin._extraTagsCount !== undefined ? pin._extraTagsCount : (getPinVisualTags(pin).length - 1))"></button>
                         </template>
                       </div>
                     </template>
@@ -80,9 +94,7 @@ export function renderSerpStudioMatrixCards() {
                         <span class="text-emerald-700 dark:text-emerald-400 text-[10px] font-semibold ml-1" x-text="getPaceDelta(pin, 'saves')"></span>
                       </template>
                     </div>
-                    <span class="px-2 py-0.5 rounded text-[10px] font-semibold font-mono tabular-nums"
-                          :class="pin.daily_save_velocity !== '' && pin.daily_save_velocity != null && Number.isFinite(Number(pin.daily_save_velocity)) && Number(pin.daily_save_velocity) > 0 ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400' : 'bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300'"
-                          x-text="formatVelocitySafe(pin.daily_save_velocity)"></span>
+                    <span class="px-2 py-0.5 rounded text-[10px] font-semibold font-mono tabular-nums" :class="pinVelocityBadgeClass(pin)" x-text="formatVelocitySafe(pin.daily_save_velocity)"></span>
                   </div>
 
                   <div class="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 pt-1" @click.stop>

@@ -7,7 +7,7 @@ export function getFoldersClientPinsMembers() {
         trackedPinsSummary: {
           items: [],
           total: 0,
-          serp_top_n: 20,
+          serp_top_n: 25,
           source_counts: { all: 0, search: 0, newborn: 0, related: 0 }
         },
         trackedPinsSourceFilter: 'all',
@@ -181,7 +181,7 @@ export function getFoldersClientPinsMembers() {
               this.trackedPinsSummary = {
                 items: Array.isArray(data.items) ? data.items : (Array.isArray(data.tracked_pins) ? data.tracked_pins : []),
                 total: Number(data.total || 0),
-                serp_top_n: Number(data.serp_top_n || this.activeFolder?.serp_top_n || 20),
+                serp_top_n: Number(data.serp_top_n || this.activeFolder?.serp_top_n || 25),
                 source_counts: data.source_counts || { all: 0, search: 0, newborn: 0, related: 0 }
               };
             }

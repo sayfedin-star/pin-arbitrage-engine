@@ -50,9 +50,11 @@ export function getKeywordsDashboardTableHtml() {
                     </td>
 
                     <td x-show="visibleColumns.preview" class="py-3 px-3">
-                      <div class="w-10 h-14 rounded-lg overflow-hidden bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 relative">
+                      <div class="w-10 h-14 rounded-lg overflow-hidden bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 relative"
+                           @mouseenter="openHoverPreview(kw.top_pin_image, kw.top_pin_title || kw.keyword, decodeText(kw.keyword), $event)"
+                           @mouseleave="closeHoverPreview()">
                         <template x-if="kw.top_pin_image">
-                          <img :src="safeUrl(kw.top_pin_image)" alt="" class="w-full h-full object-cover" onerror="if(window.handlePinImgError){window.handlePinImgError(this)}else{this.onerror=null}">
+                          <img :src="safeUrl(kw.top_pin_image)" alt="" class="w-full h-full object-cover" onerror="window.handlePinImgError&&window.handlePinImgError(this)">
                         </template>
                         <template x-if="!kw.top_pin_image">
                           <div class="w-full h-full flex items-center justify-center"><i data-lucide="image" class="w-3.5 h-3.5 text-slate-400"></i></div>
@@ -65,6 +67,7 @@ export function getKeywordsDashboardTableHtml() {
                         <span class="font-semibold text-slate-900 dark:text-slate-100 group-hover:underline text-sm capitalize block leading-snug" x-text="decodeText(kw.keyword)"></span>
                         <div class="flex flex-wrap items-center gap-1.5">
                           <span class="px-1.5 py-0.5 rounded text-[10px] font-mono tabular-nums font-medium bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border border-slate-200 dark:border-slate-700" x-text="decodeText(kw.category || 'General')"></span>
+                          <span class="px-1.5 py-0.5 rounded text-[10px] font-mono tabular-nums font-medium bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-400 border border-slate-200 dark:border-slate-800" x-text="'Vol: ' + formatKeywordSearchVolume(kw)"></span>
                           <template x-for="f in getKeywordFolders(kw)" :key="f.id">
                             <button type="button" @click.stop="activeFolderId ? (String(f.id) !== String(activeFolderId) ? (window.location.href = '/campaigns/' + encodeURIComponent(f.id) + '/keywords') : null) : filterByFolder(f.id)"
                                     class="px-1.5 py-0.5 rounded text-[10px] font-medium font-mono tabular-nums bg-slate-50 dark:bg-slate-950 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center gap-1 cursor-pointer">
@@ -122,7 +125,7 @@ export function getKeywordsDashboardTableHtml() {
                           <span>Studio</span>
                           <i data-lucide="arrow-right" class="w-3 h-3"></i>
                         </button>
-                        <button type="button" @click="rescanKeyword(kw.id, true)" :disabled="syncingKeywordId === kw.id" aria-label="Sync keyword SERP" class="p-1 rounded-lg text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer" :title="'Dispatch SERP sync (Top ' + (kw.target_pin_count || appSettings.default_serp_top_n || 20) + ')'">
+                        <button type="button" @click="rescanKeyword(kw.id, true)" :disabled="syncingKeywordId === kw.id" aria-label="Sync keyword SERP" class="p-1 rounded-lg text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer" :title="'Dispatch SERP sync (Top ' + (kw.target_pin_count || appSettings.default_serp_top_n || 25) + ')'">
                           <i data-lucide="refresh-cw" class="w-3.5 h-3.5" :class="syncingKeywordId === kw.id ? 'animate-spin' : ''"></i>
                         </button>
                         <button type="button" @click="activeFolderId ? removeKeywordFromActiveFolder(kw) : deleteKeyword(kw.id)" :aria-label="activeFolderId ? 'Remove keyword from campaign' : 'Delete keyword'" class="p-1 rounded-lg text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer">

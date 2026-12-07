@@ -178,23 +178,14 @@ export function renderSerpStudioTrendsTab() {
 
             <div class="flex items-center space-x-2">
               <div class="inline-flex rounded-xl bg-slate-100 dark:bg-slate-950 p-1 border border-slate-200 dark:border-slate-800 text-xs">
-                <button type="button" @click="popularPinsView = 'full'; $nextTick(() => { if (window.lucide) window.lucide.createIcons(); })"
-                        :class="popularPinsView === 'full' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 font-semibold' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'"
-                        class="px-2.5 py-1 rounded-lg transition flex items-center space-x-1 cursor-pointer">
-                  <i data-lucide="layout-grid" class="w-3.5 h-3.5"></i>
-                  <span>Full (736x)</span>
+                <button type="button" @click="setPopularPinsView('full')" :class="popularPinsBtnClass('full')" class="px-2.5 py-1 rounded-lg transition flex items-center space-x-1 cursor-pointer">
+                  <i data-lucide="layout-grid" class="w-3.5 h-3.5"></i><span>Full (736x)</span>
                 </button>
-                <button type="button" @click="popularPinsView = 'collage'; $nextTick(() => { if (window.lucide) window.lucide.createIcons(); })"
-                        :class="popularPinsView === 'collage' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 font-semibold' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'"
-                        class="px-2.5 py-1 rounded-lg transition flex items-center space-x-1 cursor-pointer">
-                  <i data-lucide="columns-3" class="w-3.5 h-3.5"></i>
-                  <span>Collage</span>
+                <button type="button" @click="setPopularPinsView('collage')" :class="popularPinsBtnClass('collage')" class="px-2.5 py-1 rounded-lg transition flex items-center space-x-1 cursor-pointer">
+                  <i data-lucide="columns-3" class="w-3.5 h-3.5"></i><span>Collage</span>
                 </button>
-                <button type="button" @click="popularPinsView = 'grid'; $nextTick(() => { if (window.lucide) window.lucide.createIcons(); })"
-                        :class="popularPinsView === 'grid' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 font-semibold' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'"
-                        class="px-2.5 py-1 rounded-lg transition flex items-center space-x-1 cursor-pointer">
-                  <i data-lucide="bar-chart-2" class="w-3.5 h-3.5"></i>
-                  <span>Cards</span>
+                <button type="button" @click="setPopularPinsView('grid')" :class="popularPinsBtnClass('grid')" class="px-2.5 py-1 rounded-lg transition flex items-center space-x-1 cursor-pointer">
+                  <i data-lucide="bar-chart-2" class="w-3.5 h-3.5"></i><span>Cards</span>
                 </button>
               </div>
 
@@ -212,9 +203,9 @@ export function renderSerpStudioTrendsTab() {
               <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
                 <template x-for="(imgUrl, idx) in (trendsData?.collage_images || []).filter(Boolean)" :key="idx">
                   <div class="group relative rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-slate-400 dark:hover:border-slate-600 transition overflow-hidden flex flex-col justify-between">
-                    <a :href="safeUrl((imgUrl || '').replace('/236x/', '/736x/').replace('/474x/', '/736x/'))" target="_blank" rel="noopener noreferrer"
+                    <a :href="trendHdUrl(imgUrl)" target="_blank" rel="noopener noreferrer"
                        class="relative block w-full aspect-[2/3] bg-slate-100 dark:bg-slate-950 flex items-center justify-center overflow-hidden p-2 cursor-pointer">
-                      <img :src="safeUrl((imgUrl || '').replace('/236x/', '/736x/').replace('/474x/', '/736x/'))"
+                      <img :src="trendHdUrl(imgUrl)"
                            :alt="'Pin #' + (idx + 1)"
                            class="w-full h-full object-contain rounded-xl group-hover:scale-[1.02] transition duration-300"
                            loading="lazy" referrerpolicy="no-referrer"
@@ -256,24 +247,22 @@ export function renderSerpStudioTrendsTab() {
               <a :href="safeUrl('https://www.pinterest.com/search/pins/?q=' + encodeURIComponent(trendsData?.term || selectedKeyword?.keyword || activeKeywordQuery || ''))" target="_blank" rel="noopener noreferrer"
                  class="group relative block h-[420px] sm:h-[460px] w-full rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-900 cursor-pointer">
                 <div class="grid grid-cols-5 h-full w-full gap-[3px] bg-slate-200 dark:bg-slate-800">
-                  <div class="relative h-full w-full overflow-hidden bg-slate-200 dark:bg-slate-800">
-                    <img :src="safeUrl((trendsData.collage_images[0] || '').replace('/236x/', '/736x/').replace('/474x/', '/736x/'))" alt="" class="absolute inset-0 w-full h-full object-cover" loading="lazy" referrerpolicy="no-referrer">
+                  <div class="relative h-full w-full overflow-hidden bg-slate-200 dark:bg-slate-800"><img :src="trendHdUrl(trendsData.collage_images[0])" alt="" class="absolute inset-0 w-full h-full object-cover" loading="lazy" referrerpolicy="no-referrer"></div>
+                  <div class="h-full w-full flex flex-col gap-[3px]">
+                    <div class="relative min-h-0 w-full overflow-hidden bg-slate-200 dark:bg-slate-800" style="flex: 4 1 0%;"><img :src="trendHdUrl(trendsData.collage_images[7] || trendsData.collage_images[1])" alt="" class="absolute inset-0 w-full h-full object-cover" loading="lazy" referrerpolicy="no-referrer"></div>
+                    <div class="relative min-h-0 w-full overflow-hidden bg-slate-200 dark:bg-slate-800" style="flex: 6 1 0%;"><img :src="trendHdUrl(trendsData.collage_images[8] || trendsData.collage_images[2])" alt="" class="absolute inset-0 w-full h-full object-cover" loading="lazy" referrerpolicy="no-referrer"></div>
                   </div>
                   <div class="h-full w-full flex flex-col gap-[3px]">
-                    <div class="relative min-h-0 w-full overflow-hidden bg-slate-200 dark:bg-slate-800" style="flex: 4 1 0%;"><img :src="safeUrl((trendsData.collage_images[7] || trendsData.collage_images[1] || '').replace('/236x/', '/736x/').replace('/474x/', '/736x/'))" alt="" class="absolute inset-0 w-full h-full object-cover" loading="lazy" referrerpolicy="no-referrer"></div>
-                    <div class="relative min-h-0 w-full overflow-hidden bg-slate-200 dark:bg-slate-800" style="flex: 6 1 0%;"><img :src="safeUrl((trendsData.collage_images[8] || trendsData.collage_images[2] || '').replace('/236x/', '/736x/').replace('/474x/', '/736x/'))" alt="" class="absolute inset-0 w-full h-full object-cover" loading="lazy" referrerpolicy="no-referrer"></div>
+                    <div class="relative min-h-0 w-full overflow-hidden bg-slate-200 dark:bg-slate-800" style="flex: 4 1 0%;"><img :src="trendHdUrl(trendsData.collage_images[5] || trendsData.collage_images[3])" alt="" class="absolute inset-0 w-full h-full object-cover" loading="lazy" referrerpolicy="no-referrer"></div>
+                    <div class="relative min-h-0 w-full overflow-hidden bg-slate-200 dark:bg-slate-800" style="flex: 6 1 0%;"><img :src="trendHdUrl(trendsData.collage_images[6] || trendsData.collage_images[4])" alt="" class="absolute inset-0 w-full h-full object-cover" loading="lazy" referrerpolicy="no-referrer"></div>
                   </div>
                   <div class="h-full w-full flex flex-col gap-[3px]">
-                    <div class="relative min-h-0 w-full overflow-hidden bg-slate-200 dark:bg-slate-800" style="flex: 4 1 0%;"><img :src="safeUrl((trendsData.collage_images[5] || trendsData.collage_images[3] || '').replace('/236x/', '/736x/').replace('/474x/', '/736x/'))" alt="" class="absolute inset-0 w-full h-full object-cover" loading="lazy" referrerpolicy="no-referrer"></div>
-                    <div class="relative min-h-0 w-full overflow-hidden bg-slate-200 dark:bg-slate-800" style="flex: 6 1 0%;"><img :src="safeUrl((trendsData.collage_images[6] || trendsData.collage_images[4] || '').replace('/236x/', '/736x/').replace('/474x/', '/736x/'))" alt="" class="absolute inset-0 w-full h-full object-cover" loading="lazy" referrerpolicy="no-referrer"></div>
+                    <div class="relative min-h-0 w-full overflow-hidden bg-slate-200 dark:bg-slate-800" style="flex: 6 1 0%;"><img :src="trendHdUrl(trendsData.collage_images[3] || trendsData.collage_images[1])" alt="" class="absolute inset-0 w-full h-full object-cover" loading="lazy" referrerpolicy="no-referrer"></div>
+                    <div class="relative min-h-0 w-full overflow-hidden bg-slate-200 dark:bg-slate-800" style="flex: 4 1 0%;"><img :src="trendHdUrl(trendsData.collage_images[4] || trendsData.collage_images[2])" alt="" class="absolute inset-0 w-full h-full object-cover" loading="lazy" referrerpolicy="no-referrer"></div>
                   </div>
                   <div class="h-full w-full flex flex-col gap-[3px]">
-                    <div class="relative min-h-0 w-full overflow-hidden bg-slate-200 dark:bg-slate-800" style="flex: 6 1 0%;"><img :src="safeUrl((trendsData.collage_images[3] || trendsData.collage_images[1] || '').replace('/236x/', '/736x/').replace('/474x/', '/736x/'))" alt="" class="absolute inset-0 w-full h-full object-cover" loading="lazy" referrerpolicy="no-referrer"></div>
-                    <div class="relative min-h-0 w-full overflow-hidden bg-slate-200 dark:bg-slate-800" style="flex: 4 1 0%;"><img :src="safeUrl((trendsData.collage_images[4] || trendsData.collage_images[2] || '').replace('/236x/', '/736x/').replace('/474x/', '/736x/'))" alt="" class="absolute inset-0 w-full h-full object-cover" loading="lazy" referrerpolicy="no-referrer"></div>
-                  </div>
-                  <div class="h-full w-full flex flex-col gap-[3px]">
-                    <div class="relative min-h-0 w-full overflow-hidden bg-slate-200 dark:bg-slate-800" style="flex: 4 1 0%;"><img :src="safeUrl((trendsData.collage_images[1] || trendsData.collage_images[0] || '').replace('/236x/', '/736x/').replace('/474x/', '/736x/'))" alt="" class="absolute inset-0 w-full h-full object-cover" loading="lazy" referrerpolicy="no-referrer"></div>
-                    <div class="relative min-h-0 w-full overflow-hidden bg-slate-200 dark:bg-slate-800" style="flex: 6 1 0%;"><img :src="safeUrl((trendsData.collage_images[2] || trendsData.collage_images[0] || '').replace('/236x/', '/736x/').replace('/474x/', '/736x/'))" alt="" class="absolute inset-0 w-full h-full object-cover" loading="lazy" referrerpolicy="no-referrer"></div>
+                    <div class="relative min-h-0 w-full overflow-hidden bg-slate-200 dark:bg-slate-800" style="flex: 4 1 0%;"><img :src="trendHdUrl(trendsData.collage_images[1] || trendsData.collage_images[0])" alt="" class="absolute inset-0 w-full h-full object-cover" loading="lazy" referrerpolicy="no-referrer"></div>
+                    <div class="relative min-h-0 w-full overflow-hidden bg-slate-200 dark:bg-slate-800" style="flex: 6 1 0%;"><img :src="trendHdUrl(trendsData.collage_images[2] || trendsData.collage_images[0])" alt="" class="absolute inset-0 w-full h-full object-cover" loading="lazy" referrerpolicy="no-referrer"></div>
                   </div>
                 </div>
                 <div class="absolute inset-0 bg-slate-950/40 opacity-0 group-hover:opacity-100 transition flex items-center justify-center pointer-events-none">
@@ -309,7 +298,7 @@ export function renderSerpStudioTrendsTab() {
                      class="group rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 hover:border-slate-400 dark:hover:border-slate-600 overflow-hidden transition cursor-pointer flex flex-col justify-between">
                   <div class="relative aspect-[2/3] bg-slate-200 dark:bg-slate-800 overflow-hidden">
                     <template x-if="p.image_url">
-                      <img :src="safeUrl(p.image_url)" alt="" class="w-full h-full object-cover group-hover:scale-105 transition duration-300" loading="lazy" referrerpolicy="no-referrer" onerror="if(window.handlePinImgError){window.handlePinImgError(this)}else{this.onerror=null}">
+                      <img :src="safeUrl(p.image_url)" alt="" class="w-full h-full object-cover group-hover:scale-105 transition duration-300" loading="lazy" referrerpolicy="no-referrer" onerror="window.handlePinImgError&&window.handlePinImgError(this)">
                     </template>
                     <div class="absolute inset-0 bg-gradient-to-t from-slate-950/75 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition flex items-end p-2.5">
                       <span class="text-[10px] font-semibold text-white flex items-center space-x-1">
