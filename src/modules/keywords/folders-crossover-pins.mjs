@@ -70,6 +70,7 @@ function deduplicateCreativeClusterPins(pinsList) {
   const byImg = new Map();
   const byTitleDom = new Map();
   const byLongTitle = new Map();
+  const clusterMembers = new Map();
   const uniqueList = [];
 
   for (const p of sorted) {
@@ -103,6 +104,8 @@ function deduplicateCreativeClusterPins(pinsList) {
         for (const ct of p._canonical_tags) mergedTags.add(ct);
         existing._canonical_tags = Array.from(mergedTags);
       }
+      const members = clusterMembers.get(existing);
+      if (members) members.push(p);
       continue;
     }
 
@@ -112,10 +115,17 @@ function deduplicateCreativeClusterPins(pinsList) {
       rankings: Array.isArray(p.rankings) ? p.rankings.slice() : [],
       _canonical_tags: Array.isArray(p._canonical_tags) ? p._canonical_tags.slice() : []
     };
+    clusterMembers.set(cloned, [p]);
     if (imgSig) byImg.set(imgSig, cloned);
     if (titleDomSig) byTitleDom.set(titleDomSig, cloned);
     if (longTitleSig) byLongTitle.set(longTitleSig, cloned);
     uniqueList.push(cloned);
+  }
+  for (const [rep, members] of clusterMembers.entries()) {
+    const mergedTags = Array.isArray(rep._canonical_tags) ? rep._canonical_tags : [];
+    for (const member of members) {
+      member._canonical_tags = mergedTags.slice();
+    }
   }
   return uniqueList;
 }

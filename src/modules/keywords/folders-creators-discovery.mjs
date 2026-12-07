@@ -11,7 +11,7 @@ import { sanitizeStoredCeilingDelta } from '../creators/competitors-crud.mjs';
 import { normalizeFolderMetadata } from './folders-crossover-helpers.mjs';
 import { invalidateFolderCache } from '../../lib/cache-registry.mjs';
 import { DEFAULT_WORKSPACE_ID, assertFolderInWorkspace, getWorkspaceSettings, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
-import { resolveEffectiveAutoTrackSerpCreators } from '../workspaces/ownership-sql.mjs';
+import { resolveEffectiveAutoTrackSerpCreators, workspaceOwnsCreatorSql } from '../workspaces/ownership-sql.mjs';
 import { isAliveFolderCreatorRow } from './folders-crud-helpers.mjs';
 
 const EMPTY_TOTALS = { total_linked: 0, total_discovered: 0, total_creators: 0, combined_audience: 0, combined_impressions: 0, combined_pins: 0, avg_pinning_cadence: 0 };
@@ -56,9 +56,16 @@ export async function listFolderCreatorsWithDiscovery(sql, folderId, { vaultScop
       COALESCE(cp.views_delta_7d, 0)::bigint AS views_delta_7d, COALESCE(cp.delta_pins_24h, 0)::int AS delta_pins_24h, COALESCE(cp.delta_boards_24h, 0)::int AS delta_boards_24h,
       COALESCE(cp.pins_delta_7d, 0)::int AS pins_delta_7d, COALESCE(cp.boards_delta_7d, 0)::int AS boards_delta_7d, (fci.id IS NOT NULL) AS is_linked, (fci.id IS NOT NULL) AS is_tracked, (fci.id IS NULL) AS auto_discovered
     FROM folder_creators_serp fcs
-    LEFT JOIN competitor_profiles cp ON LOWER(TRIM(BOTH FROM REPLACE(COALESCE(cp.username, ''), '@', ''))) = fcs.clean_username
+    LEFT JOIN competitor_profiles cp
+      ON LOWER(TRIM(BOTH FROM REPLACE(COALESCE(cp.username, ''), '@', ''))) = fcs.clean_username
+     AND ${workspaceOwnsCreatorSql(sql, wid, 'cp')}
     LEFT JOIN folder_competitor_items fci ON fci.folder_id = ${fid} AND fci.workspace_id = ${wid} AND fci.competitor_id = cp.id
-    WHERE (COALESCE(cp.monthly_reach, 0) > 0 OR COALESCE(cp.profile_views, 0) > 0) AND NOT (COALESCE(cp.monthly_reach, 0) = 1 AND COALESCE(cp.profile_views, 0) = 1)
+    WHERE cp.id IS NULL
+       OR cp.last_synced_at IS NULL
+       OR (
+         (COALESCE(cp.monthly_reach, 0) > 0 OR COALESCE(cp.profile_views, 0) > 0)
+         AND NOT (COALESCE(cp.monthly_reach, 0) = 1 AND COALESCE(cp.profile_views, 0) = 1)
+       )
     ORDER BY (fci.id IS NOT NULL) DESC, fcs.pin_count DESC, COALESCE(cp.monthly_reach, 0) DESC;
   `;
 
@@ -100,7 +107,9 @@ export async function listFolderCreatorsWithDiscovery(sql, folderId, { vaultScop
   `;
 
   const existingUsernames = new Set((rows || []).map((r) => (r.username || '').toLowerCase()));
-  const allRows = [...(rows || []), ...(linkedItems || []).filter((r) => !existingUsernames.has((r.username || '').toLowerCase()))].filter(isAliveFolderCreatorRow).map((r) => {
+  const allRows = [...(rows || []), ...(linkedItems || []).filter((r) => !existingUsernames.has((r.username || '').toLowerCase()))]
+    .filter((r) => (r && r.competitor_id == null && r.last_synced_at == null) || isAliveFolderCreatorRow(r))
+    .map((r) => {
     const [monthlyReach, profileViews, pinsDelta7d, deltaPins24h] = [Number(r.monthly_reach || 0), Number(r.profile_views || 0), Number(r.pins_delta_7d || 0), Number(r.delta_pins_24h || 0)];
     return {
       ...r, avatar_url: sanitizeHttpUrl(r.avatar_url) || null, display_name: r.display_name ? decodeHtmlEntities(String(r.display_name)) : r.username,
@@ -167,22 +176,42 @@ export async function autoDiscoverFolderCreatorsForKeyword(sql, keywordId, { wor
           AND ump.creator_username IS NOT NULL AND BTRIM(ump.creator_username) <> ''
           AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) NOT IN ('uploaded by user', 'uploaded by pinner', 'pinterest', 'anonymous')
       ),
+      ensured_profiles AS (
+        INSERT INTO competitor_profiles (username, display_name, created_at, updated_at)
+        SELECT rc.username, rc.username, NOW(), NOW()
+        FROM ranked_creators rc
+        WHERE NOT EXISTS (
+          SELECT 1 FROM competitor_profiles cp_ex
+          WHERE LOWER(TRIM(BOTH FROM REPLACE(COALESCE(cp_ex.username, ''), '@', ''))) = rc.username
+        )
+        ORDER BY rc.username ASC
+        ON CONFLICT DO NOTHING
+        RETURNING id, username
+      ),
       alive_target_profiles AS (
+        SELECT ep.id, ep.username
+        FROM ensured_profiles ep
+        UNION
         SELECT cp.id, cp.username
         FROM competitor_profiles cp
         JOIN ranked_creators rc ON LOWER(TRIM(BOTH FROM REPLACE(COALESCE(cp.username, ''), '@', ''))) = rc.username
-        WHERE (COALESCE(cp.monthly_reach, 0) > 0 OR COALESCE(cp.profile_views, 0) > 0)
-          AND NOT (COALESCE(cp.monthly_reach, 0) = 1 AND COALESCE(cp.profile_views, 0) = 1)
+        WHERE cp.last_synced_at IS NULL
+          OR (
+            (COALESCE(cp.monthly_reach, 0) > 0 OR COALESCE(cp.profile_views, 0) > 0)
+            AND NOT (COALESCE(cp.monthly_reach, 0) = 1 AND COALESCE(cp.profile_views, 0) = 1)
+          )
       ),
       enrolled_watchlist AS (
         INSERT INTO workspace_watchlist (workspace_id, entity_type, entity_key, sweep_mode, is_paused, created_at, updated_at)
         SELECT ${folderWid}, 'creator', LOWER(LTRIM(BTRIM(atp.username), '@')), 'metrics_only', FALSE, NOW(), NOW()
         FROM alive_target_profiles atp
+        ORDER BY LOWER(LTRIM(BTRIM(atp.username), '@')) ASC
         ON CONFLICT (workspace_id, entity_type, entity_key) DO NOTHING
       )
       INSERT INTO folder_competitor_items (folder_id, workspace_id, competitor_id, tracking_mode, custom_label, source, added_at)
       SELECT ${fid}, ${folderWid}, atp.id, 'metrics_only', ${customLabel}, 'serp_auto', NOW()
       FROM alive_target_profiles atp
+      ORDER BY atp.id ASC
       ON CONFLICT (folder_id, competitor_id) DO NOTHING
       RETURNING id;
     `;

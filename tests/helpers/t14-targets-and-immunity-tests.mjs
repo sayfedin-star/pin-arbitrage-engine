@@ -286,7 +286,7 @@ export async function runPhase4A10ScalarImmunityAndProtoTests() {
         assert.notEqual(json.creative?.is_carousel, true, '__proto__ must not smuggle is_carousel: true');
         assert.equal(json.creative?.tracked_link, null, '__proto__ must not smuggle tracked_link');
         assert.equal(json.creative?.metadata, undefined, 'Raw metadata must be omitted from canonical wire payload');
-        assert.equal(json.creative?.board_url, '/alice/board/', 'NEW-P2-3: allowlisted board_url must be preserved');
+        assert.equal(json.creative?.board_url, 'https://www.pinterest.com/alice/board/', 'P1-1.3b: relative board_url must resolve to canonical Pinterest URL');
         const sanMeta = sanitizeWireMetadata(hostileVariants[3]);
         assert.equal(sanMeta.is_carousel, undefined, '__proto__ must not smuggle metadata.is_carousel');
         assert.equal(sanMeta.utm_link, undefined, '__proto__ must not smuggle utm_link');

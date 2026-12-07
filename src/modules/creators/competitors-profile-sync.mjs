@@ -21,7 +21,6 @@ import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanit
 import { DEFAULT_WORKSPACE_ID, resolveActivePinterestCookie } from '../workspaces/context.mjs';
 import { jsonbParam } from '../../db/client.mjs';
 import {
-  deleteCompetitor,
   enrollCreatorWorkspaceLink,
   pruneDeadZeroOneCreators,
   sanitizeCreatorProfileWire
@@ -72,27 +71,38 @@ export async function trackCompetitor(
   const parsedTrackWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : null;
   if (hasSyncedTelemetry && isDeadZeroOrOneCreator({ monthly_reach: evaluatedReach, profile_views: evaluatedViews, is_synced: true })) {
     const [existing] = await sql`SELECT id FROM competitor_profiles WHERE LOWER(username) = ${cleanUsername} LIMIT 1;`;
-    let delRes = null;
     if (existing?.id) {
-      if (parsedTrackWid !== null) {
-        delRes = await deleteCompetitor(sql, existing.id, { workspaceId: parsedTrackWid }).catch((err) => {
-          if (err?.status === 404) return { ok: true, purged: false, unlinked_only: true };
-          throw err;
-        });
-      } else {
-        const pruneRes = await pruneDeadZeroOneCreators(sql, {
-          competitorIds: [existing.id],
-          requireMultiStrike: true,
-          includeUnsynced: true,
-          confirmedDead: true
-        });
-        delRes = { purged: Number(pruneRes?.deleted_count || 0) > 0, unlinked_only: Number(pruneRes?.deleted_count || 0) === 0 };
-      }
+      const pruneRes = await pruneDeadZeroOneCreators(sql, {
+        competitorIds: [existing.id],
+        requireMultiStrike: true,
+        includeUnsynced: true,
+        confirmedDead: true,
+        ...(parsedTrackWid !== null ? { workspaceId: parsedTrackWid } : {})
+      });
+      const wasPurged = Number(pruneRes?.deleted_count || 0) > 0;
+      const wasUnlinkedOnly = !wasPurged && Number(pruneRes?.unlinked_count || 0) > 0;
+      const wasPruned = wasPurged || wasUnlinkedOnly;
+      const isProtected = Array.isArray(pruneRes?.protected_ids) && pruneRes.protected_ids.length > 0;
+      return {
+        pruned: wasPruned,
+        deleted: wasPurged,
+        unlinked_only: wasUnlinkedOnly,
+        strike_recorded: !wasPruned && Array.isArray(pruneRes?.strike_recorded_ids) && pruneRes.strike_recorded_ids.length > 0,
+        ...(isProtected ? { protected: true } : {}),
+        username: cleanUsername,
+        monthly_reach: Number(evaluatedReach || 0),
+        profile_views: Number(evaluatedViews || 0),
+        reason: 'DEAD_ZERO_OR_ONE_CREATOR'
+      };
     }
     return {
-      pruned: true, deleted: Boolean(!existing?.id || delRes?.purged), unlinked_only: Boolean(delRes?.unlinked_only),
+      pruned: true,
+      deleted: true,
+      unlinked_only: false,
+      strike_recorded: false,
       username: cleanUsername,
-      monthly_reach: Number(evaluatedReach || 0), profile_views: Number(evaluatedViews || 0),
+      monthly_reach: Number(evaluatedReach || 0),
+      profile_views: Number(evaluatedViews || 0),
       reason: 'DEAD_ZERO_OR_ONE_CREATOR'
     };
   }
@@ -203,35 +213,28 @@ export async function syncCompetitorProfile(sql, username, cookie = '', options 
   const rawSyncWid = options.workspaceId ?? options.workspace_id ?? null;
   const parsedSyncWid = Number.isInteger(Number(rawSyncWid)) && Number(rawSyncWid) > 0 ? Number(rawSyncWid) : null;
 
-  // W1 Dead-account gate: workspace-scoped unlink when workspaceId is provided; multi-strike + full_sweep protection when global.
+  // W1 Dead-account gate: multi-strike + full_sweep/catalog protection for BOTH global and workspace-scoped syncs.
+  // Workspace-scoped 2nd+ strike unlinks caller workspace only and reaps competitor_profiles iff sole owner.
   if (isDeadZeroOrOneCreator({ monthly_reach: rawReach, profile_views: rawViews, is_synced: true })) {
     if (existingProfile?.id) {
-      if (parsedSyncWid !== null) {
-        const delRes = await deleteCompetitor(sql, existingProfile.id, { workspaceId: parsedSyncWid }).catch((err) => {
-          if (err?.status === 404) return { ok: true, purged: false, unlinked_only: true };
-          throw err;
-        });
-        return {
-          pruned: true,
-          deleted: Boolean(delRes?.purged),
-          unlinked_only: Boolean(delRes?.unlinked_only),
-          username: cleanUsername,
-          monthly_reach: rawReach,
-          profile_views: rawViews,
-          reason: 'DEAD_ZERO_OR_ONE_CREATOR'
-        };
-      }
       const pruneRes = await pruneDeadZeroOneCreators(sql, {
         competitorIds: [existingProfile.id],
         requireMultiStrike: true,
         includeUnsynced: true,
-        confirmedDead: true
+        confirmedDead: true,
+        ...(parsedSyncWid !== null ? { workspaceId: parsedSyncWid } : {}),
+        ...(options.nowUtcDate ? { nowUtcDate: options.nowUtcDate } : {})
       });
       const wasPurged = Number(pruneRes?.deleted_count || 0) > 0;
+      const wasUnlinkedOnly = !wasPurged && Number(pruneRes?.unlinked_count || 0) > 0;
+      const wasPruned = wasPurged || wasUnlinkedOnly;
+      const isProtected = Array.isArray(pruneRes?.protected_ids) && pruneRes.protected_ids.length > 0;
       return {
-        pruned: wasPurged,
+        pruned: wasPruned,
         deleted: wasPurged,
-        strike_recorded: !wasPurged,
+        unlinked_only: wasUnlinkedOnly,
+        strike_recorded: !wasPruned && Array.isArray(pruneRes?.strike_recorded_ids) && pruneRes.strike_recorded_ids.length > 0,
+        ...(isProtected ? { protected: true } : {}),
         username: cleanUsername,
         monthly_reach: rawReach,
         profile_views: rawViews,
@@ -241,6 +244,8 @@ export async function syncCompetitorProfile(sql, username, cookie = '', options 
     return {
       pruned: true,
       deleted: true,
+      unlinked_only: false,
+      strike_recorded: false,
       username: cleanUsername,
       monthly_reach: rawReach,
       profile_views: rawViews,

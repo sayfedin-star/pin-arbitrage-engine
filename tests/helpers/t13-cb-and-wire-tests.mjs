@@ -65,6 +65,7 @@ export async function runPhase4A9CircuitBreakerTests() {
     await tripPinterestCircuitBreaker({}, 'phase_4a9_cb_open', 120, 'www');
     await tripPinterestCircuitBreaker({}, 'phase_4a9_cb_open', 120, 'pidgets');
     await tripPinterestCircuitBreaker({}, 'phase_4a9_cb_open', 120, 'trends');
+    await tripPinterestCircuitBreaker({}, 'phase_4a9_cb_open', 120, 'api');
     await withMockedGlobalFetch(async () => {
       outboundCalls++;
       return new Response(JSON.stringify({ resource_response: { data: {} } }), {

@@ -171,8 +171,7 @@ export async function queryCreatorDetailMetricsAndDomains(sql, {
           ump.first_discovered_at, ump.clean_domain, ump.is_linkless, 1 AS dp_pri
         FROM resolved_alias ra
         JOIN universal_master_pins ump ON ump.clean_domain = ra.primary_domain
-        WHERE ${effectiveFullSweep} = TRUE
-          AND ra.primary_domain <> ''
+        WHERE ra.primary_domain <> ''
           AND ump.pin_id ~ '^[0-9]{10,30}$'
           AND ${scopePinFilterSql}
           AND (

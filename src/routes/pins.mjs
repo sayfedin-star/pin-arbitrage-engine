@@ -160,7 +160,7 @@ export async function pinsRoutesPlugin(app) {
       }
       throw ownErr;
     }
-    const cb = await checkPinterestCircuitBreaker(env);
+    const cb = await checkPinterestCircuitBreaker(env, 'www');
     if (cb?.active) {
       if (reply && typeof reply.header === 'function') {
         reply.header('Retry-After', String(cb.remaining_seconds));

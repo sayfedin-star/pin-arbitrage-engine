@@ -6,7 +6,6 @@
  * (`Auth` + `Guest`) ranking keyword extraction (`< 390 LOC`).
  */
 
-import { sanitizeDossierTrajectory } from '../../lib/math.mjs';
 import { toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { decodeWireTextOnce, isWireDecoded } from '../../domain/wire-sanitizer.mjs';
 import {
@@ -19,7 +18,17 @@ function toNullNum(v) {
   return (v !== null && v !== undefined && String(v).trim() !== '' && Number.isFinite(Number(v))) ? Number(v) : null;
 }
 
-function projectCanonicalDailyRow(row) {
+function parseOptionalBool(v) {
+  return typeof v === 'boolean' ? v : undefined;
+}
+
+function mergeHydratedFlag(curr, next) {
+  if (curr === true || next === true) return true;
+  if (curr === false || next === false) return false;
+  return undefined;
+}
+
+export function projectCanonicalDailyRow(row) {
   const isBaseline = Boolean(row.is_baseline);
   return {
     snapshot_date: row.snapshot_date,
@@ -104,6 +113,7 @@ export function buildDossierSnapshotsAndTrajectory({
         last_known_guest_rank: sc.last_known_guest_rank ?? null,
         serp_presence: sc.serp_presence || null,
         is_displaced: Boolean(sc.is_displaced),
+        is_hydrated: parseOptionalBool(sc.is_hydrated) ?? (isLatestDate ? parseOptionalBool(masterRecord?.is_hydrated) : undefined),
         save_count: sc.save_count != null ? Number(sc.save_count) : fallbackSaveCount,
         repin_count: sc.repin_count != null ? Number(sc.repin_count) : fallbackRepinCount,
         comment_count: sc.comment_count != null ? Number(sc.comment_count) : (isLatestDate ? Number(masterRecord?.comment_count || 0) : 0),
@@ -147,17 +157,20 @@ export function buildDossierSnapshotsAndTrajectory({
 
   if (masterRecord) {
     const masterCrawlIso = formatUtcDate(masterRecord.last_scraped_at || masterRecord.updated_at);
-    const hasDateInMap = masterCrawlIso && Array.from(snapshotMap.values()).some((s) => formatUtcDate(s.snapshot_date) === masterCrawlIso);
-    const shouldAppendMasterLive = snapshotMap.size === 0 || (
-      masterCrawlIso &&
-      !deletedSnapshotDates.has(masterCrawlIso) &&
-      !hasDateInMap &&
-      Number(masterRecord.save_count || 0) > 0 &&
-      maxSnapshotDateInMap &&
-      masterCrawlIso > maxSnapshotDateInMap
+    const targetStr = masterCrawlIso || formatUtcDate(new Date());
+    const isAllowedByAnchor = Boolean(targetStr) && (!anchorIso || targetStr >= anchorIso);
+    const hasDateInMap = Boolean(masterCrawlIso) && Array.from(snapshotMap.values()).some((s) => formatUtcDate(s.snapshot_date) === masterCrawlIso);
+    const shouldAppendMasterLive = isAllowedByAnchor && (
+      (snapshotMap.size === 0 && !deletedSnapshotDates.has(targetStr)) || (
+        Boolean(masterCrawlIso) &&
+        !deletedSnapshotDates.has(masterCrawlIso) &&
+        !hasDateInMap &&
+        Number(masterRecord.save_count || 0) > 0 &&
+        Boolean(maxSnapshotDateInMap) &&
+        masterCrawlIso > maxSnapshotDateInMap
+      )
     );
     if (shouldAppendMasterLive) {
-      const targetStr = masterCrawlIso || formatUtcDate(new Date());
       const masterTs = repoSafeIsoDate(masterRecord.last_scraped_at) || repoSafeIsoDate(masterRecord.updated_at) || new Date().toISOString();
       snapshotMap.set(`${targetStr}_global`, {
         pin_id: cleanPinId,
@@ -169,6 +182,7 @@ export function buildDossierSnapshotsAndTrajectory({
         last_known_rank: null,
         last_known_guest_rank: null,
         is_displaced: false,
+        is_hydrated: parseOptionalBool(masterRecord.is_hydrated),
         save_count: masterRecord.save_count != null ? Number(masterRecord.save_count) : null,
         repin_count: masterRecord.repin_count != null ? Number(masterRecord.repin_count) : null,
         comment_count: Number(masterRecord.comment_count || 0),
@@ -280,7 +294,7 @@ export function buildDossierSnapshotsAndTrajectory({
         snapshot_id: toSafePrimitiveString(s.id) || dateKey,
         snapshot_date: dateKey,
         recorded_at: updatedTs || crawlTs,
-        is_hydrated: Boolean(s.is_hydrated),
+        is_hydrated: parseOptionalBool(s.is_hydrated),
         is_intraday_checkpoint: false,
         save_count: toNullNum(s.save_count),
         repin_count: toNullNum(s.repin_count),
@@ -295,7 +309,7 @@ export function buildDossierSnapshotsAndTrajectory({
       });
     }
     const day = dailyMap.get(dateKey);
-    day.is_hydrated = Boolean(day.is_hydrated || s.is_hydrated);
+    day.is_hydrated = mergeHydratedFlag(day.is_hydrated, parseOptionalBool(s.is_hydrated));
     const isDayNewer = Boolean(crawlTs && (!day.crawled_at || new Date(crawlTs).getTime() >= new Date(day.crawled_at).getTime()));
     if (isDayNewer) {
       day.crawled_at = crawlTs;
@@ -371,6 +385,7 @@ export function buildDossierSnapshotsAndTrajectory({
       recorded_at: recAt,
       crawled_at: recAt,
       updated_at: recAt,
+      is_hydrated: parseOptionalBool(cp.is_hydrated) ?? parentDay?.is_hydrated,
       is_intraday_checkpoint: true,
       save_count: cpSaves,
       repin_count: cpRepins,
@@ -389,16 +404,7 @@ export function buildDossierSnapshotsAndTrajectory({
     return String(b.recorded_at || b.updated_at || '').localeCompare(String(a.recorded_at || a.updated_at || ''));
   });
 
-  const sanitizedTrajHolder = sanitizeDossierTrajectory({
-    daily_trajectory: rawDailyTrajectory,
-    created_at_pinterest: masterRecord?.created_at_pinterest || null
-  });
-  const sanitizedList = Array.isArray(sanitizedTrajHolder?.daily_trajectory)
-    ? sanitizedTrajHolder.daily_trajectory
-    : rawDailyTrajectory;
-
-  const dailyRows = sanitizedList.map(projectCanonicalDailyRow);
   const rankingKeywords = buildRankingKeywordsFromSerp(hubSerpRows, kwMap, focusedKeywordId);
 
-  return { dailyRows, rankingKeywords };
+  return { dailyRows: rawDailyTrajectory, rankingKeywords };
 }

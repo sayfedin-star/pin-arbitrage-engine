@@ -37,12 +37,15 @@ export function isFolderMetadataPaused(meta) {
   return isCampaignFolderMetadataPaused(safeNormalizeMetadata(meta));
 }
 
-export function resolveStage0ExpansionConfig(env = {}, keywordRows = [], effectiveWid = 1) {
+export function resolveStage0ExpansionConfig(env = {}, keywordRows = [], effectiveWid = null) {
   const explicitEnv = String(env?.RUN_KEYWORD_EXPANSION ?? '').trim().toLowerCase();
-  const widKey = `intake_ws_${Number(effectiveWid) || 1}`;
-  const intakeEntries = (Array.isArray(keywordRows) ? keywordRows : [])
-    .map((row) => safeNormalizeMetadata(row?.metadata)?.[widKey])
-    .filter((m) => m && typeof m === 'object' && !Array.isArray(m));
+  const validWid = Number.isSafeInteger(Number(effectiveWid)) && Number(effectiveWid) > 0 ? Number(effectiveWid) : null;
+  const widKey = validWid !== null ? `intake_ws_${validWid}` : null;
+  const intakeEntries = widKey
+    ? (Array.isArray(keywordRows) ? keywordRows : [])
+        .map((row) => safeNormalizeMetadata(row?.metadata)?.[widKey])
+        .filter((m) => m && typeof m === 'object' && !Array.isArray(m))
+    : [];
 
   let shouldRun = true;
   if (explicitEnv === 'true' || explicitEnv === 'false' || explicitEnv === '1' || explicitEnv === '0') {

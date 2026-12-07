@@ -35,23 +35,26 @@ export async function listCampaignPinGraphSeeds(sql, { folderId, workspaceId, st
       s.seed_pin_id,
       s.source_type,
       s.status,
-      s.last_crawled_at,
+      CASE WHEN s.status = 'crawled' THEN s.last_crawled_at ELSE NULL END AS last_crawled_at,
       s.created_at,
-      ump.title,
-      ump.image_url,
-      COALESCE(ump.clean_domain, ump.domain, '') AS domain,
-      ump.save_count,
-      ump.repin_count,
-      CASE WHEN COALESCE(sa.has_multi_day, FALSE) THEN ump.daily_save_velocity ELSE NULL END AS daily_save_velocity
+      CASE WHEN s.status = 'crawled' THEN ump.title ELSE NULL END AS title,
+      CASE WHEN s.status = 'crawled' THEN ump.image_url ELSE NULL END AS image_url,
+      CASE WHEN s.status = 'crawled' THEN COALESCE(ump.clean_domain, ump.domain, '') ELSE '' END AS domain,
+      CASE WHEN s.status = 'crawled' THEN ump.save_count ELSE NULL END AS save_count,
+      CASE WHEN s.status = 'crawled' THEN ump.repin_count ELSE NULL END AS repin_count,
+      CASE WHEN s.status = 'crawled' AND COALESCE(sa.has_multi_day, FALSE) THEN ump.daily_save_velocity ELSE NULL END AS daily_save_velocity
     FROM campaign_pin_graph_seeds s
-    LEFT JOIN universal_master_pins ump ON ump.pin_id = s.seed_pin_id
+    LEFT JOIN universal_master_pins ump
+      ON ump.pin_id = s.seed_pin_id
+     AND s.status = 'crawled'
     LEFT JOIN LATERAL (
       SELECT COUNT(*) >= 2 AS has_multi_day
       FROM (
         SELECT 1
         FROM pins_daily_metrics pdm
-        WHERE pdm.pin_id = s.seed_pin_id
-          AND pdm.recorded_date >= (s.created_at AT TIME ZONE 'UTC')::date
+        WHERE s.status = 'crawled'
+          AND pdm.pin_id = s.seed_pin_id
+          AND pdm.recorded_date >= (GREATEST(s.created_at, COALESCE(s.last_crawled_at, s.created_at)) AT TIME ZONE 'UTC')::date
         LIMIT 2
       ) d
     ) sa ON TRUE
@@ -61,12 +64,33 @@ export async function listCampaignPinGraphSeeds(sql, { folderId, workspaceId, st
     ORDER BY s.created_at DESC;
   `;
 
-  return (Array.isArray(rows) ? rows : []).map((r) => ({
-    ...r,
-    last_run_at: r.last_crawled_at || null,
-    title: decodeHtmlEntities(r.title || ''),
-    image_url: sanitizeSeedImageUrl(r.image_url)
-  }));
+  return (Array.isArray(rows) ? rows : []).map((r) => {
+    const isCrawled = String(r?.status || '').trim().toLowerCase() === 'crawled';
+    if (!isCrawled) {
+      return {
+        folder_id: r.folder_id,
+        workspace_id: r.workspace_id,
+        seed_pin_id: r.seed_pin_id,
+        source_type: r.source_type,
+        status: r.status,
+        last_crawled_at: null,
+        last_run_at: null,
+        created_at: r.created_at,
+        title: '',
+        image_url: null,
+        domain: '',
+        save_count: null,
+        repin_count: null,
+        daily_save_velocity: null
+      };
+    }
+    return {
+      ...r,
+      last_run_at: r.last_crawled_at || null,
+      title: decodeHtmlEntities(r.title || ''),
+      image_url: sanitizeSeedImageUrl(r.image_url)
+    };
+  });
 }
 
 export async function addCampaignPinGraphSeeds(sql, { folderId, workspaceId, pinIds = [], sourceType = 'manual', depth = 1 } = {}) {
@@ -133,13 +157,34 @@ export async function removeCampaignPinGraphSeed(sql, { folderId, workspaceId, p
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   const cleanPinId = String(pinId || '').trim();
 
-  const deleted = await sql`
-    DELETE FROM campaign_pin_graph_seeds
-    WHERE folder_id = ${fid}
-      AND workspace_id = ${wid}
-      AND seed_pin_id = ${cleanPinId}
-    RETURNING seed_pin_id;
-  `;
+  return await runInTx(sql, async (tx) => {
+    await tx`SELECT pin_id FROM cluster_seeds WHERE pin_id = ${cleanPinId} FOR UPDATE;`;
 
-  return { removed: Array.isArray(deleted) ? deleted.length : 0, seed_pin_id: cleanPinId };
+    const deleted = await tx`
+      DELETE FROM campaign_pin_graph_seeds
+      WHERE folder_id = ${fid}
+        AND workspace_id = ${wid}
+        AND seed_pin_id = ${cleanPinId}
+      RETURNING seed_pin_id;
+    `;
+    const removed = Array.isArray(deleted) ? deleted.length : 0;
+    let reapedClusterSeed = false;
+
+    if (removed > 0) {
+      const reaped = await tx`
+        DELETE FROM cluster_seeds cs
+        WHERE cs.pin_id = ${cleanPinId}
+          AND NOT EXISTS (
+            SELECT 1 FROM campaign_pin_graph_seeds cpgs WHERE cpgs.seed_pin_id = cs.pin_id
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM competitor_seed_pins csp WHERE csp.pin_id = cs.pin_id
+          )
+        RETURNING cs.pin_id;
+      `;
+      reapedClusterSeed = Array.isArray(reaped) && reaped.length > 0;
+    }
+
+    return { removed, reaped_cluster_seed: reapedClusterSeed, seed_pin_id: cleanPinId };
+  });
 }

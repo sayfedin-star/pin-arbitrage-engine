@@ -77,8 +77,8 @@ export function decodeSafeOptionalImageUrl(raw) {
   return sanitizeHttpUrl(raw, { allowRelative: false }) || null;
 }
 
-export function sanitizeWireUrlOrRelativePath(raw) {
-  const s = sanitizeHttpUrl(raw, { allowRelative: true });
+export function sanitizeWireUrlOrRelativePath(raw, options = {}) {
+  const s = sanitizeHttpUrl(raw, { allowRelative: true, pinterestBase: Boolean(options?.pinterestBase) });
   return s || null;
 }
 
@@ -167,7 +167,9 @@ function extractLinkedAnnotationsFromRaw(raw) {
     const rawName = toSafePrimitiveString(item.name || item.label || item.tag || item.term || '');
     const name = decodeWireTextOnce(rawName, isWireDecoded(item) || listDecoded).trim();
     if (name.length < 2 || /^\[object\s+object\]$/i.test(name)) continue;
-    const url = typeof item.url === 'string' && item.url.trim() ? sanitizeWireUrlOrRelativePath(item.url) : null;
+    const url = typeof item.url === 'string' && item.url.trim()
+      ? sanitizeWireUrlOrRelativePath(item.url, { pinterestBase: true })
+      : null;
     const rawId = item.idea_id || item.annotation_id || item.id || extractIdeaIdFromAnnotationUrl(url);
     const rawIdStr = toSafePrimitiveString(rawId).trim();
     const ideaId = rawIdStr && rawIdStr !== '0' ? rawIdStr : null;
@@ -288,7 +290,10 @@ export function synthesizeCanonicalMasterRecord({ pin = null, newbornContextRow 
     : '';
   const wnpBoardName = decodeOptionalText(wnpBoardNameRaw);
   const wnpBoardUrl = newbornContextRow
-    ? sanitizeWireUrlOrRelativePath(newbornContextRow.pin_board_url || newbornContextRow.board_url || newbornContextRow.discovery_board_url || wnpMeta.board_url || '')
+    ? sanitizeWireUrlOrRelativePath(
+        newbornContextRow.pin_board_url || newbornContextRow.board_url || newbornContextRow.discovery_board_url || wnpMeta.board_url || '',
+        { pinterestBase: true }
+      )
     : null;
 
   const wnpPinnerObj = newbornContextRow && (newbornContextRow.pinner_username || newbornContextRow.pinner_full_name || newbornContextRow.pinner_followers != null)

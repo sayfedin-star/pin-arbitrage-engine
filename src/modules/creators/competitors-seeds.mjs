@@ -127,7 +127,8 @@ export async function addCompetitorSeeds(sql, competitorId, pinIds = [], options
   const metaMap = new Map();
   for (const m of metaRows) metaMap.set(m.pin_id, m);
 
-  const seedRecords = admissiblePinIds.map((pid) => {
+  const sortedAdmissiblePinIds = [...admissiblePinIds].sort((a, b) => String(a).localeCompare(String(b)));
+  const seedRecords = sortedAdmissiblePinIds.map((pid) => {
     const meta = metaMap.get(pid);
     return {
       workspace_id: wid,
@@ -144,6 +145,7 @@ export async function addCompetitorSeeds(sql, competitorId, pinIds = [], options
     INSERT INTO universal_master_pins (pin_id, first_discovered_pillar)
     SELECT x.pin_id, 'creator'
     FROM jsonb_to_recordset(${jsonbParam(sql, seedRecords)}) AS x(pin_id varchar)
+    ORDER BY x.pin_id ASC
     ON CONFLICT (pin_id) DO NOTHING;
   `;
 
@@ -154,6 +156,7 @@ export async function addCompetitorSeeds(sql, competitorId, pinIds = [], options
     FROM jsonb_to_recordset(${jsonbParam(sql, seedRecords)}) AS x(
       workspace_id int, competitor_id int, pin_id varchar, title text, image_url text, board_name varchar, save_count bigint
     )
+    ORDER BY x.workspace_id ASC, x.competitor_id ASC, x.pin_id ASC
     ON CONFLICT (workspace_id, competitor_id, pin_id) DO UPDATE SET
       title = CASE WHEN EXCLUDED.title <> '' AND EXCLUDED.title NOT LIKE 'Pin #%' THEN EXCLUDED.title ELSE competitor_seed_pins.title END,
       image_url = COALESCE(EXCLUDED.image_url, competitor_seed_pins.image_url),

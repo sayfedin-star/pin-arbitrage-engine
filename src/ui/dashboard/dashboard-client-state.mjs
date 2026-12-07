@@ -23,6 +23,7 @@ export function getDashboardClientStateMembers() {
         _clientCache: {
           creators: new Map(),
           boards: new Map(),
+          topUrls: new Map(),
           pins: new Map()
         },
 

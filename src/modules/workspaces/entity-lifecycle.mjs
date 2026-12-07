@@ -94,6 +94,15 @@ export async function reapOrphanedKeywordsAfterUnlink(tx, actuallyUnlinkedKeywor
     await tx`DELETE FROM keyword_expansions WHERE workspace_id = ${wid} AND seed_keyword_id = ANY(${wsUnownedIds}::int[]);`;
   }
 
+  // Lock candidate tracked_keywords rows in ascending PK order before NOT EXISTS orphan reap
+  await tx`
+    SELECT tk.id
+    FROM tracked_keywords tk
+    WHERE tk.id = ANY(${cleanIds}::int[])
+    ORDER BY tk.id ASC
+    FOR UPDATE;
+  `;
+
   // Reap global tracked_keywords rows left with 0 workspace owners across BOTH folder items AND ungrouped workspace_keywords
   const orphanRows = await tx`
     SELECT tk.id
@@ -106,7 +115,8 @@ export async function reapOrphanedKeywordsAfterUnlink(tx, actuallyUnlinkedKeywor
       AND NOT EXISTS (
         SELECT 1 FROM workspace_keywords wk
         WHERE wk.keyword_id = tk.id
-      );
+      )
+    ORDER BY tk.id ASC;
   `;
   const orphanIds = normalizePositiveIdArray((orphanRows || []).map((r) => r?.id));
   if (orphanIds.length === 0) return [];
@@ -127,6 +137,16 @@ export async function reapOrphanedCreatorsAfterUnlink(tx, actuallyUnlinkedCompet
   const cleanIds = normalizePositiveIdArray(actuallyUnlinkedCompetitorIds);
   if (cleanIds.length === 0) return [];
 
+  // Lock candidate competitor_profiles rows in ascending PK order before checking polymorphic
+  // workspace_watchlist / folder_competitor_items / workspace_creator_tracked_pins links (P1-1.1d)
+  await tx`
+    SELECT cp.id
+    FROM competitor_profiles cp
+    WHERE cp.id = ANY(${cleanIds}::int[])
+    ORDER BY cp.id ASC
+    FOR UPDATE;
+  `;
+
   const orphanRows = await tx`
     SELECT cp.id
     FROM competitor_profiles cp
@@ -143,7 +163,8 @@ export async function reapOrphanedCreatorsAfterUnlink(tx, actuallyUnlinkedCompet
       AND NOT EXISTS (
         SELECT 1 FROM workspace_creator_tracked_pins wctp
         WHERE wctp.competitor_id = cp.id
-      );
+      )
+    ORDER BY cp.id ASC;
   `;
   const orphanIds = normalizePositiveIdArray((orphanRows || []).map((r) => r?.id));
   if (orphanIds.length === 0) return [];
@@ -196,6 +217,19 @@ export async function deleteWorkspaceWithOrphanReap(sql, workspaceId, { ownerUse
     `;
     const affectedCompetitorIds = normalizePositiveIdArray((crRows || []).map((r) => r?.id));
 
+    const seedRows = await tx`
+      SELECT DISTINCT cpgs.seed_pin_id AS pin_id
+      FROM campaign_pin_graph_seeds cpgs
+      WHERE cpgs.workspace_id = ${wid}
+      UNION
+      SELECT DISTINCT csp.pin_id AS pin_id
+      FROM competitor_seed_pins csp
+      WHERE csp.workspace_id = ${wid};
+    `;
+    const affectedSeedPinIds = Array.from(new Set(
+      (seedRows || []).map((r) => String(r?.pin_id || '').trim()).filter(Boolean)
+    )).sort((a, b) => a.localeCompare(b));
+
     const rows = ownerUserId !== null && ownerUserId !== undefined
       ? await tx`
           DELETE FROM workspaces
@@ -228,6 +262,20 @@ export async function deleteWorkspaceWithOrphanReap(sql, workspaceId, { ownerUse
 
     await reapOrphanedKeywordsAfterUnlink(tx, affectedKeywordIds, wid);
     await reapOrphanedCreatorsAfterUnlink(tx, affectedCompetitorIds, wid);
+    if (affectedSeedPinIds.length > 0) {
+      await tx`
+        SELECT pin_id FROM cluster_seeds
+        WHERE pin_id = ANY(${affectedSeedPinIds}::text[])
+        ORDER BY pin_id ASC
+        FOR UPDATE;
+      `;
+      await tx`
+        DELETE FROM cluster_seeds cs
+        WHERE cs.pin_id = ANY(${affectedSeedPinIds}::text[])
+          AND NOT EXISTS (SELECT 1 FROM campaign_pin_graph_seeds cpgs WHERE cpgs.seed_pin_id = cs.pin_id)
+          AND NOT EXISTS (SELECT 1 FROM competitor_seed_pins csp WHERE csp.pin_id = cs.pin_id);
+      `;
+    }
     return deleted;
   });
 }

@@ -302,6 +302,8 @@ export function getDashboardClientComputedMembers() {
           let list = this.activeCreatorAllPins || [];
           const minAge = this.pinFilterMinAge !== '' ? Number(this.pinFilterMinAge) : null;
           const maxAge = this.pinFilterMaxAge !== '' ? Number(this.pinFilterMaxAge) : null;
+          const rawMinSaves = this.pinFilterMinSaves !== '' ? this.pinFilterMinSaves : (this.creatorAllPinMinSaves > 0 ? this.creatorAllPinMinSaves : '');
+          const minSaves = rawMinSaves !== '' ? Number(rawMinSaves) : null;
           const minRepins = this.pinFilterMinRepins !== '' ? Number(this.pinFilterMinRepins) : null;
           const minVel = this.pinFilterMinVelocity !== '' ? Number(this.pinFilterMinVelocity) : null;
           const linkState = this.pinFilterLinkState || 'all';
@@ -309,6 +311,7 @@ export function getDashboardClientComputedMembers() {
           return list.filter(p => {
             if (minAge !== null && Number.isFinite(minAge) && (p.age_days == null || Number(p.age_days) < minAge)) return false;
             if (maxAge !== null && Number.isFinite(maxAge) && (p.age_days == null || Number(p.age_days) > maxAge)) return false;
+            if (minSaves !== null && Number.isFinite(minSaves) && Number(p.saves ?? p.save_count ?? 0) < minSaves) return false;
             if (minRepins !== null && Number.isFinite(minRepins) && Number(p.repins ?? p.repin_count ?? 0) < minRepins) return false;
             if (minVel !== null && Number.isFinite(minVel) && Number(p.delta_saves_24h ?? p.velocity ?? 0) < minVel) return false;
             const hasLink = Boolean(p.destination_url && !p.is_linkless);

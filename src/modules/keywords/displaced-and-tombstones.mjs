@@ -192,14 +192,17 @@ export async function getKeywordDisplacedPins(sql, keywordId, options = {}) {
         ump.share_count,
         CASE
           WHEN (ksp.first_seen_at AT TIME ZONE 'UTC')::date >= (NOW() AT TIME ZONE 'UTC')::date THEN NULL
+          WHEN (ump.first_discovered_at AT TIME ZONE 'UTC')::date < (ksp.first_seen_at AT TIME ZONE 'UTC')::date THEN ws_vel.daily_save_velocity
           ELSE ump.daily_save_velocity
         END AS daily_save_velocity,
         CASE
           WHEN (ksp.first_seen_at AT TIME ZONE 'UTC')::date >= (NOW() AT TIME ZONE 'UTC')::date THEN NULL
+          WHEN (ump.first_discovered_at AT TIME ZONE 'UTC')::date < (ksp.first_seen_at AT TIME ZONE 'UTC')::date THEN ws_vel.daily_save_velocity
           ELSE ump.daily_save_velocity
         END AS calculated_velocity,
         CASE
           WHEN (ksp.first_seen_at AT TIME ZONE 'UTC')::date >= (NOW() AT TIME ZONE 'UTC')::date THEN NULL
+          WHEN (ump.first_discovered_at AT TIME ZONE 'UTC')::date < (ksp.first_seen_at AT TIME ZONE 'UTC')::date THEN ws_vel.daily_repin_velocity
           ELSE ump.daily_repin_velocity
         END AS daily_repin_velocity,
         ksp.vacuum_opportunity_score,
@@ -212,6 +215,22 @@ export async function getKeywordDisplacedPins(sql, keywordId, options = {}) {
         ksp.updated_at AS created_at
       FROM keyword_serp_positions ksp
       JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
+      LEFT JOIN LATERAL (
+        SELECT
+          CASE
+            WHEN COUNT(*) >= 2 AND MAX(pdm.recorded_date) > MIN(pdm.recorded_date)
+            THEN (ARRAY_AGG(pdm.daily_save_velocity ORDER BY pdm.recorded_date DESC))[1]
+            ELSE NULL
+          END AS daily_save_velocity,
+          CASE
+            WHEN COUNT(*) >= 2 AND MAX(pdm.recorded_date) > MIN(pdm.recorded_date)
+            THEN (ARRAY_AGG(pdm.daily_repin_velocity ORDER BY pdm.recorded_date DESC))[1]
+            ELSE NULL
+          END AS daily_repin_velocity
+        FROM pins_daily_metrics pdm
+        WHERE pdm.pin_id = ksp.pin_id
+          AND pdm.recorded_date >= (ksp.first_seen_at AT TIME ZONE 'UTC')::date
+      ) ws_vel ON (ump.first_discovered_at AT TIME ZONE 'UTC')::date < (ksp.first_seen_at AT TIME ZONE 'UTC')::date
       WHERE ksp.workspace_id = ${wid}
         AND ksp.keyword_id = ${kid}
         AND ksp.is_displaced = TRUE
@@ -389,6 +408,7 @@ export async function ignoreAndRemoveSerpPin(sql, {
         pin_id text,
         ignored_reason text
       )
+      ORDER BY x.keyword_id ASC, x.pin_id ASC
       ON CONFLICT (workspace_id, keyword_id, pin_id) DO UPDATE SET
         ignored_reason = EXCLUDED.ignored_reason,
         ignored_at = NOW();

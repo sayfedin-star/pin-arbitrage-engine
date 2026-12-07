@@ -10,6 +10,7 @@ import { jsonbParam, runInTx } from '../../db/client.mjs';
 import { normalizePinterestUsername } from '../../domain/normalizers.mjs';
 import { redactCreator, redactText } from '../../lib/ci-redaction.mjs';
 import { pruneOrphanCandidateGraphNodes } from '../related-pins/graph-writer.mjs';
+import { reapOrphanedCreatorsAfterUnlink } from '../workspaces/entity-lifecycle.mjs';
 
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -26,7 +27,9 @@ function parseStrikeDates(rawMeta) {
  * Multi-strike & `full_sweep`/catalog-protected dead `(0,0)` / `(1,1)` creator purge (`W1`).
  * - When `requireMultiStrike: true` (default) OR the creator has any `full_sweep` watchlist row
  *   or persisted catalog (`competitor_boards` / `competitor_board_pins`), requires `>= 2` distinct
- *   UTC dates recorded in `competitor_profiles.metadata->'dead_strike_dates'` before purging.
+ *   UTC dates recorded in `competitor_profiles.metadata->'dead_strike_dates'` before unlinking/purging.
+ * - When `workspaceId` is provided, after multi-strike confirmation unlinks ONLY `workspaceId`
+ *   and atomically reaps `competitor_profiles` inside the same tx iff zero sibling workspaces remain.
  * - Preserves unsynced (`last_synced_at IS NULL`) stubs unless `includeUnsynced: true`.
  */
 export async function pruneDeadZeroOneCreators(sql, {
@@ -34,10 +37,12 @@ export async function pruneDeadZeroOneCreators(sql, {
   requireMultiStrike = true,
   includeUnsynced = false,
   confirmedDead = false,
+  workspaceId = null,
   nowUtcDate = null
 } = {}) {
   const emptyRes = {
     deleted_count: 0, deleted_ids: [], deleted_usernames: [],
+    unlinked_count: 0, unlinked_ids: [],
     deleted_watchlist_count: 0, strike_recorded_ids: [], protected_ids: []
   };
   if (!sql) return emptyRes;
@@ -46,12 +51,14 @@ export async function pruneDeadZeroOneCreators(sql, {
     ? [...new Set(competitorIds.map(Number).filter((id) => Number.isInteger(id) && id > 0))]
     : null;
   if (Array.isArray(competitorIds) && scopedIds.length === 0) return emptyRes;
+  const scopedWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : null;
 
   const todayUtc = (typeof nowUtcDate === 'string' && ISO_DATE_RE.test(nowUtcDate.trim()))
     ? nowUtcDate.trim()
     : new Date().toISOString().slice(0, 10);
 
   let deletedRows = [];
+  let unlinkedIds = [];
   let deletedWatchlistCount = 0;
   const strikeRecordedIds = [];
   const protectedIds = [];
@@ -74,7 +81,8 @@ export async function pruneDeadZeroOneCreators(sql, {
               ${Boolean(confirmedDead)}::boolean = TRUE
               OR (COALESCE(cp.monthly_reach, 0) = 0 AND COALESCE(cp.profile_views, 0) = 0)
               OR (COALESCE(cp.monthly_reach, 0) = 1 AND COALESCE(cp.profile_views, 0) = 1)
-            );
+            )
+          FOR UPDATE;
         `
       : await tx`
           SELECT
@@ -90,7 +98,8 @@ export async function pruneDeadZeroOneCreators(sql, {
             AND (
               (COALESCE(cp.monthly_reach, 0) = 0 AND COALESCE(cp.profile_views, 0) = 0)
               OR (COALESCE(cp.monthly_reach, 0) = 1 AND COALESCE(cp.profile_views, 0) = 1)
-            );
+            )
+          FOR UPDATE;
         `;
 
     if (!Array.isArray(doomedRows) || doomedRows.length === 0) return;
@@ -136,40 +145,82 @@ export async function pruneDeadZeroOneCreators(sql, {
     )];
 
     if (idsToDelete.length > 0) {
-      const deletedSeeds = await tx`
-        DELETE FROM competitor_seed_pins
-        WHERE competitor_id = ANY(${idsToDelete}::int[])
-        RETURNING pin_id;
-      `;
-      if (Array.isArray(deletedSeeds) && deletedSeeds.length > 0) {
-        await pruneOrphanCandidateGraphNodes(tx, deletedSeeds.map((r) => r.pin_id));
-      }
-
-      await tx`
-        DELETE FROM workspace_creator_tracked_pins
-        WHERE competitor_id = ANY(${idsToDelete}::int[]);
-      `;
-
-      await tx`
-        DELETE FROM folder_competitor_items
-        WHERE competitor_id = ANY(${idsToDelete}::int[]);
-      `;
-
-      if (usernamesToDelete.length > 0) {
-        const wwDeleted = await tx`
-          DELETE FROM workspace_watchlist
-          WHERE entity_type = 'creator'
-            AND LOWER(entity_key) = ANY(${usernamesToDelete}::text[])
-          RETURNING id;
+      if (scopedWid !== null) {
+        const deletedSeeds = await tx`
+          DELETE FROM competitor_seed_pins
+          WHERE workspace_id = ${scopedWid}
+            AND competitor_id = ANY(${idsToDelete}::int[])
+          RETURNING pin_id;
         `;
-        deletedWatchlistCount = Array.isArray(wwDeleted) ? wwDeleted.length : 0;
-      }
+        if (Array.isArray(deletedSeeds) && deletedSeeds.length > 0) {
+          await pruneOrphanCandidateGraphNodes(tx, deletedSeeds.map((r) => r.pin_id));
+        }
 
-      deletedRows = await tx`
-        DELETE FROM competitor_profiles
-        WHERE id = ANY(${idsToDelete}::int[])
-        RETURNING id, username;
-      `;
+        await tx`
+          DELETE FROM workspace_creator_tracked_pins
+          WHERE workspace_id = ${scopedWid}
+            AND competitor_id = ANY(${idsToDelete}::int[]);
+        `;
+
+        await tx`
+          DELETE FROM folder_competitor_items fci
+          USING keyword_folders kf
+          WHERE fci.folder_id = kf.id
+            AND kf.workspace_id = ${scopedWid}
+            AND fci.competitor_id = ANY(${idsToDelete}::int[]);
+        `;
+
+        if (usernamesToDelete.length > 0) {
+          const wwDeleted = await tx`
+            DELETE FROM workspace_watchlist
+            WHERE workspace_id = ${scopedWid}
+              AND entity_type = 'creator'
+              AND LOWER(entity_key) = ANY(${usernamesToDelete}::text[])
+            RETURNING id;
+          `;
+          deletedWatchlistCount = Array.isArray(wwDeleted) ? wwDeleted.length : 0;
+        }
+
+        const reapedIds = await reapOrphanedCreatorsAfterUnlink(tx, idsToDelete, scopedWid);
+        const reapedSet = new Set(reapedIds);
+        deletedRows = eligibleRows.filter((r) => reapedSet.has(Number(r.id)));
+        unlinkedIds = idsToDelete.filter((id) => !reapedSet.has(id));
+      } else {
+        const deletedSeeds = await tx`
+          DELETE FROM competitor_seed_pins
+          WHERE competitor_id = ANY(${idsToDelete}::int[])
+          RETURNING pin_id;
+        `;
+        if (Array.isArray(deletedSeeds) && deletedSeeds.length > 0) {
+          await pruneOrphanCandidateGraphNodes(tx, deletedSeeds.map((r) => r.pin_id));
+        }
+
+        await tx`
+          DELETE FROM workspace_creator_tracked_pins
+          WHERE competitor_id = ANY(${idsToDelete}::int[]);
+        `;
+
+        await tx`
+          DELETE FROM folder_competitor_items
+          WHERE competitor_id = ANY(${idsToDelete}::int[]);
+        `;
+
+        if (usernamesToDelete.length > 0) {
+          const wwDeleted = await tx`
+            DELETE FROM workspace_watchlist
+            WHERE entity_type = 'creator'
+              AND LOWER(entity_key) = ANY(${usernamesToDelete}::text[])
+            RETURNING id;
+          `;
+          deletedWatchlistCount = Array.isArray(wwDeleted) ? wwDeleted.length : 0;
+        }
+
+        deletedRows = await tx`
+          DELETE FROM competitor_profiles
+          WHERE id = ANY(${idsToDelete}::int[])
+          RETURNING id, username;
+        `;
+      }
     }
   });
 
@@ -179,6 +230,8 @@ export async function pruneDeadZeroOneCreators(sql, {
     deleted_usernames: (Array.isArray(deletedRows) ? deletedRows : [])
       .map((r) => normalizePinterestUsername(r.username))
       .filter(Boolean),
+    unlinked_count: unlinkedIds.length,
+    unlinked_ids: unlinkedIds,
     deleted_watchlist_count: deletedWatchlistCount,
     strike_recorded_ids: strikeRecordedIds,
     protected_ids: protectedIds

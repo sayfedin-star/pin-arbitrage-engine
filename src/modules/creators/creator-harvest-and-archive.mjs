@@ -52,11 +52,14 @@ export async function quickPulseCreator(sql, idOrUsername, cookie = '', options 
     pulseOnly: isPulseOnly
   });
 
-  if (profileRes?.pruned) {
+  if (profileRes?.pruned || profileRes?.strike_recorded) {
     return {
       ok: true,
-      pruned: true,
-      deleted: true,
+      pruned: Boolean(profileRes.pruned),
+      deleted: Boolean(profileRes.deleted),
+      unlinked_only: Boolean(profileRes.unlinked_only),
+      ...(profileRes.strike_recorded ? { strike_recorded: true } : {}),
+      ...(profileRes.protected ? { protected: true } : {}),
       username: cleanUsername,
       profile: profileRes
     };
@@ -240,12 +243,15 @@ export async function runFullSweepCreator(
   const pulse = await quickPulseCreator(sql, idOrUsername, '', {
     ...(workspaceId !== null && workspaceId !== undefined ? { workspaceId } : {})
   });
-  if (pulse?.pruned) {
+  if (pulse?.pruned || pulse?.strike_recorded) {
     return {
       ok: true,
       mode: 'full-sweep',
-      pruned: true,
-      deleted: true,
+      pruned: Boolean(pulse.pruned),
+      deleted: Boolean(pulse.deleted),
+      unlinked_only: Boolean(pulse.unlinked_only),
+      ...(pulse.strike_recorded ? { strike_recorded: true } : {}),
+      ...(pulse.protected ? { protected: true } : {}),
       username: pulse.username,
       profile: pulse.profile
     };

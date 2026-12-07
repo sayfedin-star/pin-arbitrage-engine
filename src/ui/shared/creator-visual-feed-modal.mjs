@@ -20,7 +20,7 @@ export function renderCreatorVisualFeedModal({ variant = 'dashboard' } = {}) {
                   <template x-if="p.in_workspace_db !== true">
                     <span class="inline-flex items-center gap-1.5">
                       <span class="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[9px] font-sans font-medium text-slate-500 dark:text-slate-400">Live Preview</span>
-                      <a :href="safeUrl(p.link || ('https://www.pinterest.com/pin/' + encodeURIComponent(p.id || p.pin_id) + '/'))" target="_blank" rel="noopener noreferrer"
+                      <a :href="safeUrl('https://www.pinterest.com/pin/' + encodeURIComponent(p.id || p.pin_id) + '/')" target="_blank" rel="noopener noreferrer"
                          class="text-slate-700 dark:text-slate-300 hover:underline inline-flex items-center gap-0.5">
                         <span>Pinterest</span>
                         <i data-lucide="external-link" class="w-2.5 h-2.5" aria-hidden="true"></i>
@@ -38,7 +38,7 @@ export function renderCreatorVisualFeedModal({ variant = 'dashboard' } = {}) {
                      loading="lazy" />
                 <div class="absolute inset-0 bg-gradient-to-t from-slate-950/80 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition duration-200 flex flex-col justify-between p-2">
                   <div class="flex justify-end">
-                    <a :href="safeUrl(p.link || ('https://www.pinterest.com/pin/' + encodeURIComponent(p.id || p.pin_id) + '/'))" target="_blank" rel="noopener noreferrer" aria-label="Open pin on Pinterest" class="p-1 rounded bg-slate-950/70 text-white hover:bg-slate-900 transition">
+                    <a :href="safeUrl('https://www.pinterest.com/pin/' + encodeURIComponent(p.id || p.pin_id) + '/')" target="_blank" rel="noopener noreferrer" aria-label="Open pin on Pinterest" class="p-1 rounded bg-slate-950/70 text-white hover:bg-slate-900 transition">
                       <i data-lucide="external-link" class="w-3.5 h-3.5" aria-hidden="true"></i>
                     </a>
                   </div>
@@ -77,7 +77,7 @@ ${pinActionFooterHtml}
               </div>
 
               <div class="p-2.5 space-y-1 bg-white dark:bg-slate-900">
-                <a :href="'https://www.pinterest.com/pin/' + encodeURIComponent(p.id || p.pin_id) + '/'" target="_blank" rel="noopener noreferrer"
+                <a :href="safeUrl('https://www.pinterest.com/pin/' + encodeURIComponent(p.id || p.pin_id) + '/')" target="_blank" rel="noopener noreferrer"
                    class="text-[11px] font-semibold text-slate-900 dark:text-slate-100 hover:underline line-clamp-1 block leading-snug"
                    x-text="decodeText(p.title || 'Untitled Pin')"></a>
                 <div class="flex items-center justify-between gap-1 text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400">

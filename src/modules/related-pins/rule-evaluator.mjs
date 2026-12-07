@@ -297,10 +297,7 @@ export async function planSeedDedupAndReuse(sql, {
     qualifiedReusedPinIds.push(...Array.from(qualifiedSet).sort((a, b) => a.localeCompare(b)));
 
     if (fid !== null && linkReusedToCampaign) {
-      // Record fresh seeds on the campaign as already crawled (preserving last_crawled_at)
-      const freshCrawledAts = freshSeedsToReuse.map((s) => (
-        s.last_crawled_at instanceof Date ? s.last_crawled_at.toISOString() : String(s.last_crawled_at || new Date(nowMs).toISOString())
-      ));
+      // Stamp caller workspace's own NOW() crawl timestamp (never a foreign workspace's earlier timestamp)
       await sql`
         INSERT INTO universal_master_pins (pin_id, first_discovered_pillar, first_discovered_at, last_scraped_at)
         SELECT p.pin_id, 'related', NOW(), NOW()
@@ -318,14 +315,13 @@ export async function planSeedDedupAndReuse(sql, {
           p.pin_id,
           'trigger',
           'crawled',
-          p.last_crawled_at::timestamptz,
+          NOW(),
           NOW()
-        FROM UNNEST(${freshIds}::text[], ${freshCrawledAts}::text[])
-          AS p(pin_id, last_crawled_at)
+        FROM UNNEST(${freshIds}::text[]) AS p(pin_id)
         ORDER BY p.pin_id ASC
         ON CONFLICT (folder_id, seed_pin_id) DO UPDATE SET
           status = 'crawled',
-          last_crawled_at = GREATEST(COALESCE(campaign_pin_graph_seeds.last_crawled_at, EXCLUDED.last_crawled_at), EXCLUDED.last_crawled_at);
+          last_crawled_at = NOW();
       `;
 
       if (qualifiedReusedPinIds.length > 0) {

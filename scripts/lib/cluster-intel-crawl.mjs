@@ -32,9 +32,15 @@ import {
 } from './cluster-intel-campaign.mjs';
 import { redactFolder } from './ci-redaction.mjs';
 
+function parsePositiveWorkspaceId(value) {
+  const n = Number(value);
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
+}
+
 async function persistPinGraphCapsulesToExpansions(sql, sqlWithRetry, { seed, pinId, seedWorkspaceId, capsules }) {
   if (!Array.isArray(capsules) || capsules.length === 0) return 0;
 
+  const validSeedWid = parsePositiveWorkspaceId(seedWorkspaceId);
   const cleanSeedTerm = String(seed?.label || seed?.title || '')
     .replace(/^Campaign:\s*/i, '')
     .trim() || `pin:${pinId}`;
@@ -52,7 +58,8 @@ async function persistPinGraphCapsulesToExpansions(sql, sqlWithRetry, { seed, pi
   const seenScope = new Set();
   const links = Array.isArray(seed?.campaign_links) ? seed.campaign_links : [];
   for (const link of links) {
-    const wid = Number(link?.workspace_id) > 0 ? Number(link.workspace_id) : seedWorkspaceId;
+    const wid = parsePositiveWorkspaceId(link?.workspace_id) ?? validSeedWid;
+    if (wid === null) continue;
     const fid = Number.isInteger(Number(link?.folder_id)) && Number(link.folder_id) > 0 ? Number(link.folder_id) : null;
     const key = `${wid}:${fid ?? 'null'}`;
     if (!seenScope.has(key)) {
@@ -60,10 +67,11 @@ async function persistPinGraphCapsulesToExpansions(sql, sqlWithRetry, { seed, pi
       targetScopes.push({ workspaceId: wid, folderId: fid });
     }
   }
-  if (targetScopes.length === 0) {
+  if (targetScopes.length === 0 && validSeedWid !== null) {
     const fallbackFid = Number.isInteger(Number(seed?.folder_id)) && Number(seed.folder_id) > 0 ? Number(seed.folder_id) : null;
-    targetScopes.push({ workspaceId: seedWorkspaceId, folderId: fallbackFid });
+    targetScopes.push({ workspaceId: validSeedWid, folderId: fallbackFid });
   }
+  if (targetScopes.length === 0) return 0;
 
   const expansionItems = capsules
     .sort((a, b) => String(a.normalized_query).localeCompare(String(b.normalized_query)))
@@ -127,8 +135,14 @@ export async function crawlSeed(sql, seed, {
   let bookmark = null;
   const maxPages = resolveSeedCrawlMaxPages(seed, process.env.MAX_PAGES);
 
-  const seedWorkspaceId = Number(seed?.workspace_id) > 0 ? Number(seed.workspace_id) : 1;
-  const resolvedCookieInfo = await resolveNewbornRawCookie(sql, process.env, { workspaceId: seedWorkspaceId });
+  const firstLinkWid = Array.isArray(seed?.campaign_links)
+    ? seed.campaign_links.map((l) => parsePositiveWorkspaceId(l?.workspace_id)).find((id) => id !== null) ?? null
+    : null;
+  const seedWorkspaceId = parsePositiveWorkspaceId(seed?.workspace_id) ?? firstLinkWid;
+  if (seedWorkspaceId === null) {
+    throw new RangeError(`crawlSeed requires a valid positive integer workspace_id for seed ${pinId}; refusing to default to workspace 1.`);
+  }
+  const resolvedCookieInfo = await resolveNewbornRawCookie(sql, env, { workspaceId: seedWorkspaceId });
   let seedAuthState = authState;
   if (!seedAuthState && authStateByWorkspace instanceof Map) {
     seedAuthState = authStateByWorkspace.get(seedWorkspaceId) || null;

@@ -72,7 +72,7 @@ export async function runPhase1BWatchlistFullSweep(
   const fullSem = new Semaphore(Math.min(3, Math.max(1, dueAccounts.length)));
   await Promise.allSettled(dueAccounts.map(({ acc, cleanUser, dueEntries }, idx) => fullSem.run(async () => {
     if (signal?.aborted) return;
-    const primaryWorkspaceId = workspaceId ?? dueEntries[0]?.workspace_id ?? 1;
+    const primaryWorkspaceId = workspaceId ?? dueEntries[0]?.workspace_id ?? null;
 
     const creatorLabel = redactCreator(cleanUser, { id: acc.id, env });
     console.log(`[Phase 1B: ${idx + 1}/${dueAccounts.length}] Zero-Cookie Full Sweep: ${creatorLabel} (ws=${primaryWorkspaceId}, dueWorkspaces=${dueEntries.length})`);

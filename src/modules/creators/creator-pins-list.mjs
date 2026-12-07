@@ -306,8 +306,8 @@ export async function listCompetitorAccountPins(sql, competitorIdOrUsername, opt
         AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) NOT IN ('', 'uploaded by user', 'uploaded by pinner', 'anonymous', 'community_curator', ${normCreatorUser}, ${brandPreviewAlias})
         AND NOT EXISTS (SELECT 1 FROM direct_pins dp_ex WHERE dp_ex.pin_id = ump.pin_id)
     ),
-    ordered_paged AS (
-      SELECT e.*, COUNT(*) OVER()::int AS full_count
+    filtered AS (
+      SELECT e.*
       FROM enriched e
       WHERE 1 = 1
         ${folderScopeFilterSql}
@@ -341,40 +341,48 @@ export async function listCompetitorAccountPins(sql, competitorIdOrUsername, opt
         )
         AND (${product_only} = FALSE OR e.is_product = TRUE)
         AND (${articles_only} = FALSE OR e.is_product = FALSE)
+    ),
+    filtered_total AS (SELECT COUNT(1)::int AS full_count FROM filtered),
+    ordered_paged AS (
+      SELECT f.*
+      FROM filtered f
       ORDER BY
-        CASE WHEN ${sort} = 'saves_desc' THEN e.save_count END DESC NULLS LAST,
-        CASE WHEN ${sort} = 'repins_desc' THEN e.repin_count END DESC NULLS LAST,
-        CASE WHEN ${sort} = 'velocity' OR ${sort} = 'velocity_desc' THEN COALESCE(e.delta_saves_24h, e.velocity) END DESC NULLS LAST,
-        CASE WHEN ${sort} = 'comments' OR ${sort} = 'comments_desc' THEN e.comment_count END DESC NULLS LAST,
-        CASE WHEN ${sort} = 'newest' OR ${sort} = 'created_desc' THEN e.created_at_pinterest END DESC NULLS LAST,
-        CASE WHEN ${sort} = 'oldest' OR ${sort} = 'created_asc' THEN e.created_at_pinterest END ASC NULLS LAST,
-        e.save_count DESC NULLS LAST
+        CASE WHEN ${sort} = 'saves_desc' THEN f.save_count END DESC NULLS LAST,
+        CASE WHEN ${sort} = 'repins_desc' THEN f.repin_count END DESC NULLS LAST,
+        CASE WHEN ${sort} = 'velocity' OR ${sort} = 'velocity_desc' THEN COALESCE(f.delta_saves_24h, f.velocity) END DESC NULLS LAST,
+        CASE WHEN ${sort} = 'comments' OR ${sort} = 'comments_desc' THEN f.comment_count END DESC NULLS LAST,
+        CASE WHEN ${sort} = 'newest' OR ${sort} = 'created_desc' THEN f.created_at_pinterest END DESC NULLS LAST,
+        CASE WHEN ${sort} = 'oldest' OR ${sort} = 'created_asc' THEN f.created_at_pinterest END ASC NULLS LAST,
+        f.save_count DESC NULLS LAST,
+        f.pin_id ASC
       LIMIT ${pLim} OFFSET ${offset}
     ),
     paged AS (SELECT op.*, ROW_NUMBER() OVER () AS _page_ord FROM ordered_paged op)
     SELECT
       p.*,
+      ft.full_count,
       (ksp.rank_position IS NOT NULL OR ksp.guest_rank_position IS NOT NULL OR ksp.last_known_rank IS NOT NULL OR ksp.last_known_guest_rank IS NOT NULL) AS is_ranked,
       ((ksp.rank_position IS NOT NULL OR ksp.guest_rank_position IS NOT NULL OR ksp.last_known_rank IS NOT NULL OR ksp.last_known_guest_rank IS NOT NULL) AND ksp.is_displaced = FALSE) AS is_active_serp,
       ((ksp.rank_position IS NOT NULL OR ksp.guest_rank_position IS NOT NULL OR ksp.last_known_rank IS NOT NULL OR ksp.last_known_guest_rank IS NOT NULL) AND ksp.is_displaced = TRUE) AS is_vault_serp,
       COALESCE(ksp.rank_position, ksp.guest_rank_position, ksp.last_known_rank, ksp.last_known_guest_rank) AS rank_position,
       CASE WHEN ksp.is_displaced = FALSE THEN COALESCE(ksp.rank_position, ksp.guest_rank_position) ELSE NULL END AS active_serp_rank,
       ksp.active_keyword,
-      EXISTS (
+      (p.pin_id IS NOT NULL AND EXISTS (
         SELECT 1 FROM public.workspace_creator_tracked_pins wctp
         WHERE wctp.workspace_id = ${wid} AND wctp.competitor_id = ${numericId} AND wctp.pin_id = p.pin_id AND wctp.is_active = TRUE
-      ) AS is_tracked
-    FROM paged p
+      )) AS is_tracked
+    FROM filtered_total ft
+    LEFT JOIN paged p ON TRUE
     LEFT JOIN LATERAL (
       SELECT ksp_sub.rank_position, ksp_sub.guest_rank_position, k.keyword AS active_keyword, ksp_sub.last_known_rank, ksp_sub.last_known_guest_rank, ksp_sub.is_displaced
       FROM keyword_serp_positions ksp_sub
       LEFT JOIN tracked_keywords k ON k.id = ksp_sub.keyword_id
-      WHERE ksp_sub.workspace_id = ${wid} AND ksp_sub.pin_id = p.pin_id
+      WHERE p.pin_id IS NOT NULL AND ksp_sub.workspace_id = ${wid} AND ksp_sub.pin_id = p.pin_id
         AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp_sub.keyword_id AND kip.pin_id = ksp_sub.pin_id)
       ORDER BY ksp_sub.is_displaced ASC, COALESCE(ksp_sub.rank_position, ksp_sub.guest_rank_position) ASC NULLS LAST, COALESCE(ksp_sub.last_known_rank, ksp_sub.last_known_guest_rank) ASC NULLS LAST
       LIMIT 1
-    ) ksp ON TRUE
-    ORDER BY p._page_ord ASC;
+    ) ksp ON p.pin_id IS NOT NULL
+    ORDER BY p._page_ord ASC NULLS LAST;
   `;
 
   const [rows, { boardsRows, unfilteredRow, curatorRow }] = await Promise.all([
@@ -385,7 +393,9 @@ export async function listCompetitorAccountPins(sql, competitorIdOrUsername, opt
   ]);
 
   const now = Date.now();
-  const total = rows.length > 0 ? Number(rows[0].full_count || 0) : 0;
+  const safeRows = Array.isArray(rows) ? rows : [];
+  const dataRows = safeRows.filter((r) => r && r.pin_id != null);
+  const total = safeRows.length > 0 ? Number(safeRows[0].full_count ?? dataRows.length) : 0;
   const catalog_total = unfilteredRow ? (unfilteredRow.catalog_total ?? total) : total;
   const curator_pins_total = Number(curatorRow?.curator_pins_total || 0);
   const ecosystem_catalog_total = catalog_total + curator_pins_total;
@@ -402,7 +412,7 @@ export async function listCompetitorAccountPins(sql, competitorIdOrUsername, opt
   const isCuratorScope = activeScope === 'curators';
 
   return {
-    pins: rows.map((rawRow) => {
+    pins: dataRows.map((rawRow) => {
       const { _page_ord: _dropOrd, ...r } = rawRow || {};
       const rawVel = (r.velocity !== null && r.velocity !== undefined && r.velocity !== '') ? Number(r.velocity) : NaN;
       const velocityVal = Number.isFinite(rawVel) ? Number(rawVel.toFixed(1)) : null;

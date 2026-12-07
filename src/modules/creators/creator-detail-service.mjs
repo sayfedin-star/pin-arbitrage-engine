@@ -25,6 +25,12 @@ import {
 
 const sanitizeCreatorUrl = (raw, { allowRelative = false } = {}) => sanitizeHttpUrl(toSafePrimitiveString(raw), { allowRelative }) || null;
 
+const toNullableInt = (val) => {
+  if (val === null || val === undefined || val === '') return null;
+  const n = Number(val);
+  return Number.isFinite(n) ? Math.trunc(n) : null;
+};
+
 function sanitizeCreatorWebsiteUrl(raw) {
   const trimmed = toSafePrimitiveString(raw).trim();
   if (!trimmed) return null;
@@ -350,6 +356,7 @@ export async function getCompetitorDetail(sql, competitorIdOrUsername, {
     watchlist_mode: effectiveWatchlistMode,
     profile: {
       ...profile,
+      id: toNullableInt(profile.id),
       metadata: safeProfileMeta,
       display_name: profile.display_name ? decodeHtmlEntities(profile.display_name) : profile.username,
       ...(profile.custom_label !== undefined ? { custom_label: profile.custom_label != null ? decodeHtmlEntities(profile.custom_label) : profile.custom_label } : {}),
@@ -391,8 +398,8 @@ export async function getCompetitorDetail(sql, competitorIdOrUsername, {
     },
     deltas: summary.deltas,
     snapshots: (snapshots || []).map((s) => ({
-      id: s.id,
-      competitor_id: s.competitor_id,
+      id: toNullableInt(s.id),
+      competitor_id: toNullableInt(s.competitor_id),
       monthly_reach: Number(s.monthly_reach || 0),
       profile_views: Number(s.profile_views || 0),
       follower_count: Number(s.follower_count || 0),
@@ -403,7 +410,7 @@ export async function getCompetitorDetail(sql, competitorIdOrUsername, {
       created_at: s.created_at
     })),
     boards: boards.map((b) => ({
-      id: b.id,
+      id: toNullableInt(b.id),
       board_id: b.board_id,
       name: b.name,
       url: b.url,

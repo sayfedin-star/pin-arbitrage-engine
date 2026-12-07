@@ -48,7 +48,7 @@ export function registerKeywordMutationSubroutes(app, { invalidateKeywordMutatio
       if (!parsedIds.ok) {
         return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid non-empty array of positive integer keyword ids is required' }, 400);
       }
-      const ids = parsedIds.ids;
+      const ids = [...parsedIds.ids].sort((a, b) => a - b);
       for (const kid of ids) {
         try {
           await assertKeywordInWorkspace(sql, kid, numericWid);
@@ -62,6 +62,7 @@ export function registerKeywordMutationSubroutes(app, { invalidateKeywordMutatio
               INSERT INTO workspace_keywords (workspace_id, keyword_id, is_active, created_at, updated_at)
               SELECT ${numericWid}, kid, ${isActive}, NOW(), NOW()
               FROM UNNEST(${ids}::int[]) AS kid
+              ORDER BY kid ASC
               ON CONFLICT (workspace_id, keyword_id) DO UPDATE SET
                 is_active = EXCLUDED.is_active,
                 updated_at = NOW()
@@ -81,6 +82,7 @@ export function registerKeywordMutationSubroutes(app, { invalidateKeywordMutatio
               INSERT INTO workspace_keywords (workspace_id, keyword_id, is_active, created_at, updated_at)
               SELECT ${numericWid}, ts.kid, ts.next_active, NOW(), NOW()
               FROM target_states ts
+              ORDER BY ts.kid ASC
               ON CONFLICT (workspace_id, keyword_id) DO UPDATE SET
                 is_active = EXCLUDED.is_active,
                 updated_at = NOW()

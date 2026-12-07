@@ -97,6 +97,7 @@ export async function syncCompetitorBoardPins(
   let stoppedReason = null;
   let truncatedByBudget = false;
   let rateLimited = false;
+  let rateLimitedHost = null;
   let pubDatesMap = new Map();
 
   // Stage 1: Zero-cookie Pidgets board pins + RSS <pubDate> + Sections (leaf-scoped runHttp permits)
@@ -123,6 +124,7 @@ export async function syncCompetitorBoardPins(
     totalFetched += stage1.totalFetched;
     allQualifiedCount += stage1.allQualifiedCount;
     rateLimited = stage1.rateLimited;
+    rateLimitedHost = stage1.rateLimitedHost || null;
     stoppedReason = stage1.stoppedReason;
     truncatedByBudget = stage1.truncatedByBudget;
     pubDatesMap = stage1.pubDatesMap;
@@ -136,7 +138,7 @@ export async function syncCompetitorBoardPins(
     for (let page = 1; page <= pageLimit; page++) {
       if (signal?.aborted) { stoppedReason = 'aborted'; truncatedByBudget = true; break; }
       if (deadlineMs > 0 && Date.now() >= deadlineMs) { stoppedReason = 'max_duration'; truncatedByBudget = true; break; }
-      const cbState = await checkPinterestCircuitBreaker(env).catch(() => null);
+      const cbState = await checkPinterestCircuitBreaker(env, 'www').catch(() => null);
       if (cbState?.active) {
         stoppedReason = 'circuit_breaker_open';
         truncatedByBudget = true;
@@ -153,14 +155,16 @@ export async function syncCompetitorBoardPins(
         const safeErr = redactSecrets(res.error || `BoardFeedResource error ${res.status}`);
         if (isRateLimitOrForbidden(res.status, res.error)) {
           rateLimited = true;
+          rateLimitedHost = 'www';
           stoppedReason = 'rate_limited';
           truncatedByBudget = true;
-          await tripPinterestCircuitBreaker(env, `HTTP ${res.status || '429/403'} in BoardFeedResource (@${cleanUsername}): ${safeErr}`, 900).catch(() => {});
+          await tripPinterestCircuitBreaker(env, `HTTP ${res.status || '429/403'} in BoardFeedResource (@${cleanUsername}): ${safeErr}`, 900, 'www').catch(() => {});
           return {
             ok: totalFetched > 0, board_id: resolvedBoardId, board_name: boardName,
             pages_crawled: pagesCrawled, total_fetched: totalFetched, crawled: totalFetched,
             qualified: allQualifiedCount, inserted: allQualifiedCount,
             error: safeErr, status: res.status || 429, rate_limited: true,
+            rate_limited_host: 'www',
             stopped_reason: stoppedReason, truncated_by_budget: true
           };
         }
@@ -225,7 +229,9 @@ export async function syncCompetitorBoardPins(
     ok: true, board_id: resolvedBoardId, board_name: boardName,
     pages_crawled: pagesCrawled, total_fetched: totalFetched, crawled: totalFetched,
     qualified: allQualifiedCount, inserted: allQualifiedCount,
-    rate_limited: rateLimited, truncated_by_budget: truncatedByBudget,
+    rate_limited: rateLimited,
+    ...(rateLimitedHost ? { rate_limited_host: rateLimitedHost } : {}),
+    truncated_by_budget: truncatedByBudget,
     stopped_reason: stoppedReason, board_stats: boardStats
   };
 }
@@ -286,7 +292,7 @@ export async function syncAllCompetitorBoardPins(
     };
   }
 
-  const initialCb = await checkPinterestCircuitBreaker(env).catch(() => null);
+  const initialCb = await checkPinterestCircuitBreaker(env, 'www').catch(() => null);
   if (initialCb?.active) {
     return {
       ok: false, primary_source: 'zero_cookie_board_fanout', competitor_id: numericId, username: cleanUsername,
@@ -353,7 +359,7 @@ export async function syncAllCompetitorBoardPins(
     if (abortFanout) return;
     if (signal?.aborted) { truncatedByBudget = true; stoppedReason = 'aborted'; abortFanout = true; return; }
     if (deadlineMs > 0 && Date.now() >= deadlineMs) { truncatedByBudget = true; stoppedReason = 'max_duration'; abortFanout = true; return; }
-    const cbState = await checkPinterestCircuitBreaker(env).catch(() => null);
+    const cbState = await checkPinterestCircuitBreaker(env, 'www').catch(() => null);
     if (cbState?.active) {
       truncatedByBudget = true; stoppedReason = 'circuit_breaker_open'; abortFanout = true;
       errors.push({ stage: 'circuit_breaker', message: redactSecrets(`Circuit breaker open (${cbState.remaining_seconds || 60}s remaining)`) });

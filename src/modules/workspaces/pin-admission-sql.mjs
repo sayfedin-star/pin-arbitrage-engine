@@ -68,12 +68,12 @@ export async function assertPinSoleOwnerForDestructiveOp(tx, pinId, workspaceId)
        AND ww_c.is_paused = FALSE AND LOWER(ww_c.entity_key) = LOWER(cp_w.username)
       WHERE cbp_w.pin_id = ${cleanPinId}
       UNION ALL
-      SELECT 1 FROM campaign_pin_graph_seeds cpgs WHERE cpgs.workspace_id = ${wid} AND cpgs.seed_pin_id = ${cleanPinId}
+      SELECT 1 FROM campaign_pin_graph_seeds cpgs WHERE cpgs.workspace_id = ${wid} AND cpgs.seed_pin_id = ${cleanPinId} AND cpgs.status = 'crawled'
       UNION ALL
       SELECT 1 FROM candidate_graph_nodes cgn
       JOIN campaign_pin_graph_seeds cpgs ON cpgs.seed_pin_id = cgn.seed_pin_id
       WHERE cpgs.workspace_id = ${wid} AND cgn.candidate_pin_id = ${cleanPinId}
-        AND (cpgs.status = 'crawled' OR cgn.extracted_at >= cpgs.created_at)
+        AND cpgs.status = 'crawled'
       UNION ALL
       SELECT 1 FROM competitor_seed_pins csp WHERE csp.workspace_id = ${wid} AND csp.pin_id = ${cleanPinId}
       UNION ALL
@@ -107,11 +107,11 @@ export async function assertPinSoleOwnerForDestructiveOp(tx, pinId, workspaceId)
        AND LOWER(ww_o.entity_key) = LOWER(cp_o.username) AND ww_o.workspace_id <> ${wid}
       WHERE cbp_o.pin_id = ${cleanPinId}
       UNION
-      SELECT cpgs.workspace_id FROM campaign_pin_graph_seeds cpgs WHERE cpgs.seed_pin_id = ${cleanPinId} AND cpgs.workspace_id <> ${wid}
+      SELECT cpgs.workspace_id FROM campaign_pin_graph_seeds cpgs WHERE cpgs.seed_pin_id = ${cleanPinId} AND cpgs.workspace_id <> ${wid} AND cpgs.status = 'crawled'
       UNION
       SELECT cpgs.workspace_id FROM candidate_graph_nodes cgn
       JOIN campaign_pin_graph_seeds cpgs ON cpgs.seed_pin_id = cgn.seed_pin_id
-      WHERE cgn.candidate_pin_id = ${cleanPinId} AND cpgs.workspace_id <> ${wid}
+      WHERE cgn.candidate_pin_id = ${cleanPinId} AND cpgs.workspace_id <> ${wid} AND cpgs.status = 'crawled'
       UNION
       SELECT csp.workspace_id FROM competitor_seed_pins csp WHERE csp.pin_id = ${cleanPinId} AND csp.workspace_id <> ${wid}
       UNION

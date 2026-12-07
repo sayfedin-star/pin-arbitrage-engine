@@ -202,7 +202,10 @@ export async function runGlobalKeywordSweepMode({ sql, signal = null, cfg }) {
           SELECT COUNT(*)::int AS pending
           FROM tracked_keywords
           WHERE id = ANY(${serpBarrierIds})
-            AND (metadata->>'phase1a_completed_token') IS DISTINCT FROM ${fleetRunToken};
+            AND COALESCE(
+              metadata->'phase1a_runs'->${fleetRunToken}->>'completed_at',
+              CASE WHEN metadata->>'phase1a_completed_token' = ${fleetRunToken} THEN ${fleetRunToken} ELSE NULL END
+            ) IS NULL;
         `, { maxRetries: 2, baseDelayMs: 300, maxDelayMs: 1200 });
         pendingCount = Number(pendingRow?.pending || 0);
       } catch (pollErr) {

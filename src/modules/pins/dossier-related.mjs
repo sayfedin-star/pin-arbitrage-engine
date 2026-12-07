@@ -137,8 +137,9 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
       WITH ws_seeds AS (
         SELECT
           cpgs.created_at,
-          (cpgs.status = 'crawled' OR cpgs.last_crawled_at IS NOT NULL) AS is_crawled,
-          cpgs.last_crawled_at,
+          NULL::timestamptz AS csp_created_at,
+          (cpgs.status = 'crawled') AS is_crawled,
+          CASE WHEN cpgs.status = 'crawled' THEN cpgs.last_crawled_at ELSE NULL END AS last_crawled_at,
           cpgs.status,
           CASE cpgs.status WHEN 'queued' THEN 0 WHEN 'crawled' THEN 1 ELSE 2 END AS status_pri
         FROM campaign_pin_graph_seeds cpgs
@@ -146,6 +147,7 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
         UNION ALL
         SELECT
           csp.created_at,
+          csp.created_at AS csp_created_at,
           (csp.last_crawled_at IS NOT NULL) AS is_crawled,
           csp.last_crawled_at,
           CASE WHEN csp.last_crawled_at IS NOT NULL THEN 'crawled' ELSE 'queued' END AS status,
@@ -156,7 +158,8 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
       seed_summary AS (
         SELECT
           COUNT(*)::int AS seed_count,
-          MIN(created_at) AS min_created_at,
+          MIN(CASE WHEN is_crawled = TRUE OR csp_created_at IS NOT NULL THEN created_at ELSE NULL END) AS min_created_at,
+          MIN(csp_created_at) AS min_csp_created_at,
           COALESCE(BOOL_OR(is_crawled), FALSE) AS has_crawled,
           MAX(last_crawled_at) AS ws_last_crawled_at,
           (ARRAY_AGG(status ORDER BY status_pri ASC, created_at DESC))[1] AS seed_status
@@ -196,7 +199,7 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
         JOIN candidate_graph_nodes cgn
           ON ss.seed_count > 0
          AND cgn.seed_pin_id = ${cleanPinId}
-         AND (ss.has_crawled = TRUE OR (ss.min_created_at IS NOT NULL AND cgn.extracted_at >= ss.min_created_at))
+         AND (ss.has_crawled = TRUE OR (ss.min_csp_created_at IS NOT NULL AND cgn.extracted_at >= ss.min_csp_created_at))
         LEFT JOIN universal_master_pins ump ON ump.pin_id = cgn.candidate_pin_id
         LEFT JOIN workspace_newborn_pins wnp
           ON wnp.workspace_id = ${wid}
@@ -216,11 +219,12 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
         LIMIT ${clampedLimit} OFFSET ${clampedOffset}
       ),
       ws_owned_rev_seeds AS (
-        SELECT cpgs.seed_pin_id AS pin_id, cpgs.created_at, (cpgs.status = 'crawled' OR cpgs.last_crawled_at IS NOT NULL) AS is_crawled
+        SELECT cpgs.seed_pin_id AS pin_id, NULL::timestamptz AS csp_created_at, TRUE AS is_crawled
         FROM campaign_pin_graph_seeds cpgs
         WHERE cpgs.workspace_id = ${wid}
+          AND cpgs.status = 'crawled'
         UNION ALL
-        SELECT csp.pin_id, csp.created_at, (csp.last_crawled_at IS NOT NULL) AS is_crawled
+        SELECT csp.pin_id, csp.created_at AS csp_created_at, (csp.last_crawled_at IS NOT NULL) AS is_crawled
         FROM competitor_seed_pins csp
         WHERE csp.workspace_id = ${wid}
       ),
@@ -243,7 +247,7 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
         FROM candidate_graph_nodes cgn_r
         JOIN ws_owned_rev_seeds wrs
           ON wrs.pin_id = cgn_r.seed_pin_id
-         AND (wrs.is_crawled = TRUE OR cgn_r.extracted_at >= wrs.created_at)
+         AND (wrs.is_crawled = TRUE OR (wrs.csp_created_at IS NOT NULL AND cgn_r.extracted_at >= wrs.csp_created_at))
         LEFT JOIN universal_master_pins ump_s ON ump_s.pin_id = cgn_r.seed_pin_id
         WHERE cgn_r.candidate_pin_id = ${cleanPinId}
           AND cgn_r.seed_pin_id <> ${cleanPinId}
@@ -256,7 +260,7 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
         JOIN cluster_seeds cs
           ON ss.seed_count > 0
          AND cs.pin_id = ${cleanPinId}
-         AND (ss.has_crawled = TRUE OR (ss.min_created_at IS NOT NULL AND cs.last_crawled_at >= ss.min_created_at))
+         AND (ss.has_crawled = TRUE OR (ss.min_csp_created_at IS NOT NULL AND cs.last_crawled_at >= ss.min_csp_created_at))
         LIMIT 1
       ),
       arb_meta AS (
@@ -268,7 +272,7 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
         JOIN cluster_arbitrage_metrics cam
           ON ss.seed_count > 0
          AND cam.seed_pin_id = ${cleanPinId}
-         AND (ss.has_crawled = TRUE OR (ss.min_created_at IS NOT NULL AND cam.analyzed_at >= ss.min_created_at))
+         AND (ss.has_crawled = TRUE OR (ss.min_csp_created_at IS NOT NULL AND cam.analyzed_at >= ss.min_csp_created_at))
         ORDER BY cam.analyzed_at DESC
         LIMIT 1
       )
@@ -285,7 +289,7 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
               SELECT COUNT(*)::int
               FROM candidate_graph_nodes cgn_c
               WHERE cgn_c.seed_pin_id = ${cleanPinId}
-                AND (ss.has_crawled = TRUE OR (ss.min_created_at IS NOT NULL AND cgn_c.extracted_at >= ss.min_created_at))
+                AND (ss.has_crawled = TRUE OR (ss.min_csp_created_at IS NOT NULL AND cgn_c.extracted_at >= ss.min_csp_created_at))
             )
             ELSE 0
           END

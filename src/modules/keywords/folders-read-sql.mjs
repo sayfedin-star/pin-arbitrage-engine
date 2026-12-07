@@ -17,13 +17,23 @@ const PINTEREST_INTERNAL_HOST_REGEX = '(^|\\.)(pinterest\\.[a-z.]+|pinimg\\.[a-z
 
 export async function queryFoldersListWithCounts(sql, { projectId, wid }) {
   return await sql`
-    WITH kw_counts AS (
-      SELECT folder_id, COUNT(keyword_id)::int AS keyword_count
-      FROM keyword_folder_items GROUP BY folder_id
+    WITH scoped_folders AS (
+      SELECT id
+      FROM keyword_folders
+      WHERE project_id = ${projectId}
+        AND workspace_id = ${wid}
+    ),
+    kw_counts AS (
+      SELECT kfi.folder_id, COUNT(kfi.keyword_id)::int AS keyword_count
+      FROM keyword_folder_items kfi
+      JOIN scoped_folders sf ON sf.id = kfi.folder_id
+      WHERE kfi.workspace_id = ${wid}
+      GROUP BY kfi.folder_id
     ),
     creator_counts AS (
       SELECT fci.folder_id, COUNT(fci.competitor_id)::int AS creator_count
       FROM folder_competitor_items fci
+      JOIN scoped_folders sf ON sf.id = fci.folder_id
       JOIN competitor_profiles cp ON cp.id = fci.competitor_id
       WHERE fci.workspace_id = ${wid}
         AND (
@@ -36,8 +46,11 @@ export async function queryFoldersListWithCounts(sql, { projectId, wid }) {
       GROUP BY fci.folder_id
     ),
     pinned_counts AS (
-      SELECT folder_id, COUNT(id)::int AS pinned_domain_count
-      FROM folder_pinned_domains WHERE workspace_id = ${wid} GROUP BY folder_id
+      SELECT fpd.folder_id, COUNT(fpd.id)::int AS pinned_domain_count
+      FROM folder_pinned_domains fpd
+      JOIN scoped_folders sf ON sf.id = fpd.folder_id
+      WHERE fpd.workspace_id = ${wid}
+      GROUP BY fpd.folder_id
     ),
     folder_pins AS (
       SELECT
@@ -54,9 +67,11 @@ export async function queryFoldersListWithCounts(sql, { projectId, wid }) {
         END AS resolved_domain,
         LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) AS creator_key
       FROM keyword_folder_items kfi
+      JOIN scoped_folders sf ON sf.id = kfi.folder_id
       JOIN keyword_serp_positions ksp ON ksp.workspace_id = ${wid} AND ksp.keyword_id = kfi.keyword_id
       JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
-      WHERE COALESCE(ump.is_repin, FALSE) = FALSE
+      WHERE kfi.workspace_id = ${wid}
+        AND COALESCE(ump.is_repin, FALSE) = FALSE
         AND ((ksp.is_displaced = FALSE AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1)) OR ksp.is_displaced = TRUE)
         AND NOT EXISTS (
           SELECT 1 FROM keyword_ignored_pins kip
@@ -72,6 +87,7 @@ export async function queryFoldersListWithCounts(sql, { projectId, wid }) {
         END AS resolved_domain,
         LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) AS creator_key
       FROM campaign_tracked_pins ctp
+      JOIN scoped_folders sf ON sf.id = ctp.folder_id
       JOIN universal_master_pins ump ON ump.pin_id = ctp.pin_id
       WHERE ctp.is_active = TRUE AND ctp.workspace_id = ${wid}
         AND COALESCE(ump.is_repin, FALSE) = FALSE
@@ -85,6 +101,7 @@ export async function queryFoldersListWithCounts(sql, { projectId, wid }) {
         END AS resolved_domain,
         LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) AS creator_key
       FROM workspace_newborn_pins wnp
+      JOIN scoped_folders sf ON sf.id = wnp.folder_id
       JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
       WHERE wnp.workspace_id = ${wid} AND wnp.folder_id IS NOT NULL AND wnp.stage <> 'discarded'
         AND COALESCE(ump.is_repin, FALSE) = FALSE
@@ -98,6 +115,7 @@ export async function queryFoldersListWithCounts(sql, { projectId, wid }) {
         END AS resolved_domain,
         LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) AS creator_key
       FROM folder_competitor_items fci
+      JOIN scoped_folders sf ON sf.id = fci.folder_id
       JOIN competitor_profiles cp ON cp.id = fci.competitor_id
       JOIN workspace_watchlist ww_fs
         ON ww_fs.workspace_id = fci.workspace_id
@@ -212,6 +230,7 @@ export async function queryFoldersListWithCounts(sql, { projectId, wid }) {
         FROM keyword_folder_items kfi
         JOIN tracked_keywords tk ON tk.id = kfi.keyword_id
         WHERE kfi.folder_id = f.id
+          AND kfi.workspace_id = ${wid}
       ), '[]'::json) AS keywords_preview
     FROM keyword_folders f
     LEFT JOIN workspace_settings ws ON ws.workspace_id = f.workspace_id
@@ -228,7 +247,7 @@ export async function querySingleFolderWithCounts(sql, { fid, wid }) {
   const [folder] = await sql`
     WITH kw_counts AS (
       SELECT folder_id, COUNT(keyword_id)::int AS keyword_count
-      FROM keyword_folder_items WHERE folder_id = ${fid} GROUP BY folder_id
+      FROM keyword_folder_items WHERE folder_id = ${fid} AND workspace_id = ${wid} GROUP BY folder_id
     ),
     creator_counts AS (
       SELECT fci.folder_id, COUNT(fci.competitor_id)::int AS creator_count

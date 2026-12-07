@@ -139,7 +139,7 @@ export async function runPhase4A5PinXssSanitizationTests() {
     const bohoAnn = body.creative.visual_annotations_detailed.find((a) => a.name === 'Boho & Chic');
     const safeAnn = body.creative.visual_annotations_detailed.find((a) => a.name === 'Safe Tag');
     assert.equal(bohoAnn.url, undefined);
-    assert.equal(safeAnn.url, validIdea);
+    assert.equal(safeAnn.url, 'https://www.pinterest.com/ideas/safe-tag/9876543/');
   } finally {
     await xssApp.close();
   }
@@ -179,7 +179,7 @@ export async function runPhase4A5PinXssSanitizationTests() {
     assert.equal(res.statusCode, 200);
     const body = res.json();
     assert.equal(body.creative.image_url, validImg);
-    assert.equal(body.creative.board_url, validBoard);
+    assert.equal(body.creative.board_url, 'https://www.pinterest.com/chef/board/');
     assert.equal(body.creator_summary.avatar_url, validAvatar);
     assert.equal(body.creator_summary.website_url, 'https://chef.example.com');
     assert.equal(body.creator_summary.website_domain, 'chef.example.com');

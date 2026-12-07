@@ -91,7 +91,7 @@ export function getKeywordDrawersAndModalsHtml() {
     copyButtonClass: 'px-2 py-1 rounded-lg bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 text-[10px] font-semibold transition flex items-center space-x-1 cursor-pointer',
     containerClass: 'p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2',
     bodyClass: 'text-xs text-slate-800 dark:text-slate-200 leading-relaxed bg-white dark:bg-slate-900 p-3 rounded-lg border border-slate-200 dark:border-slate-800',
-    bodyTextExpr: "decodeText(dossierData?.creative?.alt_text || activeInspectorPin?.seo_alt_text || (isDossierLoading ? 'Loading SEO Alt Text...' : 'No SEO Alt Text captured.'))"
+    bodyTextExpr: "dossierData?.creative?.alt_text || activeInspectorPin?.seo_alt_text || (isDossierLoading ? 'Loading SEO Alt Text...' : 'No SEO Alt Text captured.')"
   });
 
   const pinInspectorDescBlock = renderPinDossierTextBlock({
@@ -105,7 +105,7 @@ export function getKeywordDrawersAndModalsHtml() {
     copyButtonClass: 'px-2 py-1 rounded-lg bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 text-[10px] font-semibold transition flex items-center space-x-1 cursor-pointer',
     containerClass: 'p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2',
     bodyClass: 'text-xs text-slate-800 dark:text-slate-200 leading-relaxed bg-white dark:bg-slate-900 p-3 rounded-lg border border-slate-200 dark:border-slate-800',
-    bodyTextExpr: "decodeText(dossierData?.creative?.description || activeInspectorPin?.description || activeInspectorPin?.metadata?.description || (isDossierLoading ? 'Loading description...' : 'No description captured.'))"
+    bodyTextExpr: "dossierData?.creative?.description || activeInspectorPin?.description || activeInspectorPin?.metadata?.description || (isDossierLoading ? 'Loading description...' : 'No description captured.')"
   });
 
   const pinInspectorKpiGridHtml = renderPinDossierKpiGrid({

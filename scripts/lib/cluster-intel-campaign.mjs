@@ -94,6 +94,11 @@ export function mergePinGraphCrawlDepth(existingRules, incomingRules) {
   };
 }
 
+function parsePositiveWorkspaceId(value) {
+  const n = Number(value);
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
+}
+
 export function parseOptionalWorkspaceIdEnv(raw = process.env.WORKSPACE_ID) {
   const s = String(raw || '').trim().toLowerCase();
   if (!s || s === 'all') return null;
@@ -118,6 +123,55 @@ export async function pruneClusterArbitrageMetrics(dbSql, seedPinId, keepLimit =
         LIMIT ${limit}
       );
   `;
+}
+
+/**
+ * Fetches due `cluster_seeds` (`last_crawled_at IS NULL` or older than 14 days) that still have
+ * an active owning workspace via crawled `campaign_pin_graph_seeds` or `competitor_seed_pins`,
+ * attaching `workspace_id` so global `WORKSPACE_ID=all` sweeps never lease unowned rows.
+ */
+export async function fetchDueOwnedClusterSeeds(
+  dbSql,
+  { shardIdx = null, shardTotal = 20, limit = 100 } = {}
+) {
+  if (!dbSql || typeof dbSql !== 'function') return [];
+  const effectiveShardTot = Math.max(1, Number(shardTotal) || 20);
+  const safeLimit = Math.max(1, Math.min(500, Number(limit) || 100));
+  const rows = await dbSql`
+    SELECT
+      cs.pin_id,
+      cs.label,
+      cs.is_competitor,
+      cs.velocity,
+      cs.last_crawled_at,
+      owner_ws.workspace_id::int AS workspace_id
+    FROM cluster_seeds cs
+    INNER JOIN LATERAL (
+      SELECT workspace_id
+      FROM (
+        SELECT cpgs.workspace_id, 1 AS pri, cpgs.created_at
+        FROM campaign_pin_graph_seeds cpgs
+        JOIN keyword_folders kf ON kf.id = cpgs.folder_id AND kf.workspace_id = cpgs.workspace_id
+        WHERE cpgs.seed_pin_id = cs.pin_id
+          AND cpgs.status = 'crawled'
+          AND ${activeCampaignFolderFilterSql(dbSql, 'kf')}
+        UNION ALL
+        SELECT csp.workspace_id, 2 AS pri, csp.created_at
+        FROM competitor_seed_pins csp
+        WHERE csp.pin_id = cs.pin_id
+      ) ws_links
+      ORDER BY pri ASC, created_at ASC, workspace_id ASC
+      LIMIT 1
+    ) owner_ws ON TRUE
+    WHERE (cs.last_crawled_at IS NULL OR cs.last_crawled_at < NOW() - INTERVAL '14 DAYS')
+      AND (cs.crawl_lease_until IS NULL OR cs.crawl_lease_until < NOW())
+      AND (${shardIdx}::int IS NULL OR ${shardModSql(dbSql, 'cs.pin_id', shardIdx ?? 0, effectiveShardTot)})
+    ORDER BY cs.last_crawled_at ASC NULLS FIRST, cs.pin_id ASC
+    LIMIT ${safeLimit};
+  `;
+  return (Array.isArray(rows) ? rows : [])
+    .map((r) => ({ ...r, workspace_id: parsePositiveWorkspaceId(r?.workspace_id) }))
+    .filter((r) => r.workspace_id !== null);
 }
 
 /**
@@ -165,7 +219,7 @@ export async function fetchQueuedCampaignPinGraphSeeds(
   `;
   return (rows || []).map((r) => ({
     folder_id: Number(r.folder_id),
-    workspace_id: Number(r.workspace_id) || 1,
+    workspace_id: parsePositiveWorkspaceId(r.workspace_id),
     pin_id: String(r.pin_id),
     label: r.folder_name ? `Campaign: ${r.folder_name}` : 'Campaign Pin Graph Seed',
     source_type: String(r.source_type || 'manual'),
@@ -231,16 +285,16 @@ export async function markCampaignPinGraphSeedStatus(dbSql, {
  */
 export async function recordCampaignRelatedPins(dbSql, {
   folderId,
-  workspaceId = 1,
+  workspaceId = null,
   seedPinId,
   candidates = [],
   rules = {},
   workspaceRules = undefined
 } = {}) {
   const fid = Number(folderId);
-  const wid = Number(workspaceId) || 1;
+  const wid = parsePositiveWorkspaceId(workspaceId);
   const seedId = String(seedPinId || '').trim();
-  if (!dbSql || typeof dbSql !== 'function' || !fid || !seedId) {
+  if (!dbSql || typeof dbSql !== 'function' || !fid || wid === null || !seedId) {
     return { tracked: 0, skippedReason: 'invalid_args' };
   }
   const merged = mergeCampaignPinGraphRules(workspaceRules || {}, rules);
@@ -306,6 +360,11 @@ export async function evaluateSeedDedupBeforeCrawl(dbSql, seed, { forceRecrawl =
     let linkedCampaignPinsCount = 0;
 
     for (const link of campaignLinks) {
+      const linkWid = parsePositiveWorkspaceId(link.workspace_id) ?? parsePositiveWorkspaceId(seed.workspace_id);
+      if (linkWid === null) {
+        linksNeedingCrawl.push(link);
+        continue;
+      }
       const mergedRules = mergeCampaignPinGraphRules(
         link.workspace_pin_graph_rules || {},
         link.folder_pin_graph_rules || link.pin_graph_rules || {}
@@ -313,7 +372,7 @@ export async function evaluateSeedDedupBeforeCrawl(dbSql, seed, { forceRecrawl =
       let plan = null;
       try {
         plan = await planSeedDedupAndReuse(dbSql, {
-          workspaceId: link.workspace_id || seed.workspace_id || 1,
+          workspaceId: linkWid,
           folderId: link.folder_id,
           seedPins: [{ pin_id: String(seed.pin_id), label: seed.label || link.label || `Pin ${seed.pin_id}`, is_competitor: Boolean(seed.is_competitor) }],
           rules: mergedRules,
@@ -329,7 +388,7 @@ export async function evaluateSeedDedupBeforeCrawl(dbSql, seed, { forceRecrawl =
       if (plan.fresh_seeds_to_reuse.length > 0) {
         if (Array.isArray(plan.reused_edges) && plan.reused_edges.length > 0) {
           await stageRelatedCandidatesToNewbornInbox(dbSql, {
-            workspaceId: link.workspace_id || seed.workspace_id || 1,
+            workspaceId: linkWid,
             folderId: link.folder_id,
             seedPinId: String(link.pin_id || seed.pin_id),
             seedQuery: link.label || seed.label || null,
@@ -342,14 +401,11 @@ export async function evaluateSeedDedupBeforeCrawl(dbSql, seed, { forceRecrawl =
         reusedLinksCount++;
         linkedCampaignPinsCount += Number(plan.linked_campaign_count || 0);
         if (!mergedRules.auto_trigger_enabled) {
-          const cachedCrawledAt = plan.fresh_seeds_to_reuse[0]?.last_crawled_at || null;
           await markCampaignPinGraphSeedStatus(dbSql, {
             folderId: link.folder_id,
-            workspaceId: link.workspace_id || seed.workspace_id || null,
+            workspaceId: linkWid,
             seedPinId: link.pin_id || seed.pin_id,
-            status: 'crawled',
-            lastCrawledAt: cachedCrawledAt,
-            preserveExistingTimestamp: true
+            status: 'crawled'
           });
         }
         console.log(
@@ -368,10 +424,20 @@ export async function evaluateSeedDedupBeforeCrawl(dbSql, seed, { forceRecrawl =
     };
   }
 
+  const standaloneWid = parsePositiveWorkspaceId(seed?.workspace_id);
+  if (standaloneWid === null) {
+    return {
+      skipHttpCrawl: false,
+      linksNeedingCrawl: [],
+      reusedLinksCount: 0,
+      linkedCampaignPinsCount: 0
+    };
+  }
+
   try {
     const mergedRules = mergeCampaignPinGraphRules({}, seed.pin_graph_rules || {});
     const plan = await planSeedDedupAndReuse(dbSql, {
-      workspaceId: seed.workspace_id || 1,
+      workspaceId: standaloneWid,
       folderId: null,
       seedPins: [{ pin_id: String(seed.pin_id), label: seed.label || `Pin ${seed.pin_id}`, is_competitor: Boolean(seed.is_competitor) }],
       rules: mergedRules,

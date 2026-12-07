@@ -79,7 +79,7 @@ export async function runPhaseARemediationW1SyncPinsTests() {
       return [];
     }
     if (/FROM competitor_profiles/i.test(q)) {
-      return [{ id: 101, username: 'shared_chef', monthly_reach: 1, profile_views: 1, last_synced_at: new Date().toISOString(), metadata: {} }];
+      return [{ id: 101, username: 'shared_chef', monthly_reach: 1, profile_views: 1, last_synced_at: new Date().toISOString(), metadata: { dead_strike_dates: ['2026-12-01'] } }];
     }
     if (/DELETE FROM folder_competitor_items/i.test(q)) {
       ws2Unlinked = true;

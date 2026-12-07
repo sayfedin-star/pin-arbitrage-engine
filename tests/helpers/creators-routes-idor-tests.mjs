@@ -192,28 +192,52 @@ export async function runRoutesIdorAndRetirementsTests({ rulesShimRetired = fals
       await foreignApp.close();
     }
 
-    // Dead (0,0) creator is immediately deleted across quickPulseCreator, runFullSweepCreator & bulkPulseTrackFolderCreators
-    const makeDeadSql = () => createMockSql((q) => {
+    // W1 Multi-Strike + full_sweep safety: Strike 1 records strike without destroying sole-owner creator;
+    // Strike 2 on a distinct UTC day unlinks & reaps across quickPulseCreator, runFullSweepCreator & bulkPulseTrackFolderCreators
+    const makeDeadSql = ({ withPriorStrike = false, fullSweep = false } = {}) => createMockSql((q) => {
       if (/BOOL_OR\(wid\s*=|WITH creator_workspaces AS/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
+      if (/FROM competitor_profiles cp[\s\S]*NOT EXISTS/i.test(q)) return [{ id: 88 }];
       if (/FROM competitor_profiles/i.test(q)) {
-        return [{ id: 88, username: 'dead_shared', monthly_reach: 0, profile_views: 0, total_pins: 0, total_boards: 0, follower_count: 0, metadata: {} }];
+        return [{
+          id: 88,
+          username: 'dead_shared',
+          monthly_reach: 0,
+          profile_views: 0,
+          total_pins: 0,
+          total_boards: 0,
+          follower_count: 0,
+          has_full_sweep_watchlist: fullSweep,
+          has_catalog_pins: fullSweep,
+          has_catalog_boards: fullSweep,
+          metadata: withPriorStrike ? { dead_strike_dates: ['2026-12-01'] } : {}
+        }];
       }
       if (/FROM keyword_folders/i.test(q)) return [{ id: 5, name: 'F5', workspace_id: 2, metadata: {} }];
       return [];
     });
 
-    const qpSql = makeDeadSql();
+    // Strike 1 protects sole-owner full_sweep creator (records strike, zero deletes)
+    const strike1Sql = makeDeadSql({ withPriorStrike: false, fullSweep: true });
+    const strike1Res = await quickPulseCreator(strike1Sql, 88, '', { disableGlobalCookieFallback: true, workspaceId: 2 });
+    assert.equal(strike1Res.pruned, false);
+    assert.equal(strike1Res.deleted, false);
+    assert.equal(strike1Res.strike_recorded, true);
+    assert.equal(strike1Sql.calls.some((c) => /DELETE FROM competitor_profiles/i.test(c.sql)), false);
+    assert.ok(strike1Sql.calls.some((c) => /UPDATE competitor_profiles/i.test(c.sql) && c.sql.includes('dead_strike_dates')));
+
+    // Strike 2 (distinct UTC day) unlinks & reaps across quickPulseCreator, runFullSweepCreator & bulkPulseTrackFolderCreators
+    const qpSql = makeDeadSql({ withPriorStrike: true });
     const qpRes = await quickPulseCreator(qpSql, 88, '', { disableGlobalCookieFallback: true, workspaceId: 2 });
     assert.equal(qpRes.pruned, true);
     assert.equal(qpRes.deleted, true);
     assert.ok(qpSql.calls.some((c) => /DELETE FROM competitor_profiles/i.test(c.sql)));
 
-    const fsSql = makeDeadSql();
+    const fsSql = makeDeadSql({ withPriorStrike: true });
     const fsRes = await runFullSweepCreator(fsSql, 88, { workspaceId: 2 });
     assert.equal(fsRes.pruned, true);
     assert.equal(fsRes.deleted, true);
 
-    const bulkSql = makeDeadSql();
+    const bulkSql = makeDeadSql({ withPriorStrike: true });
     const bulkRes = await bulkPulseTrackFolderCreators(bulkSql, 5, { usernames: ['dead_shared'], sync_now: true }, { workspaceId: 2 });
     assert.equal(bulkRes.pruned_dead_count, 1);
   } finally {

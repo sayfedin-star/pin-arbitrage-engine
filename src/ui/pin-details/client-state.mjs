@@ -278,7 +278,7 @@ export function getPinDetailsClientStateMembers() {
           if (this.originSource === 'domain' && this.originDomain) return this.originDomain;
           if (this.isCreatorContext() && this.originCreator) return '@' + this.originCreator;
           if (this.originKeyword) return this.originKeyword;
-          return 'Radar';
+          return 'Keywords';
         },
 
         getBackButtonTitle() {
@@ -288,7 +288,7 @@ export function getPinDetailsClientStateMembers() {
           if (this.originSource === 'domain' && this.originDomain) return 'Back to ' + this.originDomain;
           if (this.isCreatorContext() && this.originCreator) return 'Back to @' + this.originCreator;
           if (this.originKeyword) return 'Back to ' + this.originKeyword;
-          return 'Back to Radar';
+          return 'Back to Keywords';
         },
 
         async init() {

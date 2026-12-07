@@ -13,11 +13,20 @@ import { normalizeMonetizationRecord } from './ad-network-service.mjs';
 import {
   sqlFrag,
   execComposedSql,
-  buildWorkspaceVelocityExprSql
+  buildWorkspaceVelocityExprSql,
+  buildWorkspaceRepinVelocityExprSql,
+  buildWorkspaceDeltaMetricExprSql
 } from './rollup-workspace-scope.mjs';
 
 function buildDossierUmpColumnsSql(anchorExpr, activeSurfaceExpr) {
   const velocityExpr = buildWorkspaceVelocityExprSql(anchorExpr);
+  const repinVelocityExpr = buildWorkspaceRepinVelocityExprSql(anchorExpr);
+  const deltaSaves24hExpr = buildWorkspaceDeltaMetricExprSql(anchorExpr, sqlFrag`ump.delta_saves_24h`, 1);
+  const deltaRepins24hExpr = buildWorkspaceDeltaMetricExprSql(anchorExpr, sqlFrag`ump.delta_repins_24h`, 1);
+  const gains5dExpr = buildWorkspaceDeltaMetricExprSql(anchorExpr, sqlFrag`ump.gains_5d`, 5);
+  const gains7dExpr = buildWorkspaceDeltaMetricExprSql(anchorExpr, sqlFrag`ump.gains_7d`, 7);
+  const gains10dExpr = buildWorkspaceDeltaMetricExprSql(anchorExpr, sqlFrag`ump.gains_10d`, 10);
+  const gains15dExpr = buildWorkspaceDeltaMetricExprSql(anchorExpr, sqlFrag`ump.gains_15d`, 15);
   return sqlFrag`
     ump.title,
     ump.description,
@@ -34,13 +43,13 @@ function buildDossierUmpColumnsSql(anchorExpr, activeSurfaceExpr) {
     COALESCE(ump.is_hydrated, FALSE) AS is_hydrated,
     ${activeSurfaceExpr} AS is_active_surface,
     ${velocityExpr} AS velocity,
-    ump.daily_repin_velocity::numeric AS repin_velocity,
-    ump.delta_saves_24h::bigint AS delta_saves_24h,
-    ump.delta_repins_24h::bigint AS delta_repins_24h,
-    ump.gains_5d::bigint AS gains_5d,
-    ump.gains_7d::bigint AS gains_7d,
-    ump.gains_10d::bigint AS gains_10d,
-    ump.gains_15d::bigint AS gains_15d,
+    ${repinVelocityExpr} AS repin_velocity,
+    ${deltaSaves24hExpr} AS delta_saves_24h,
+    ${deltaRepins24hExpr} AS delta_repins_24h,
+    ${gains5dExpr} AS gains_5d,
+    ${gains7dExpr} AS gains_7d,
+    ${gains10dExpr} AS gains_10d,
+    ${gains15dExpr} AS gains_15d,
     ump.dominant_color,
     COALESCE(ump.visual_annotations, '[]'::jsonb) AS visual_annotations,
     ump.created_at_pinterest,

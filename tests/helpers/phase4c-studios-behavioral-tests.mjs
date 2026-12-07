@@ -360,7 +360,7 @@ export async function runPhase4CStudiosBehavioralTests() {
     workspaceId: 1, min_age_days: 7, max_age_days: 30, min_repins: 5, min_velocity: 2, link_filter: 'linked', board: 'Bread', board_id: 'b_1', q: 'sourdough'
   });
   assert.equal(allPinsRes.pins[0]?.velocity, null, 'all-pins must preserve NULL velocity for unhydrated pins');
-  const mainAllPinsCall = allPinsSql.calls.find((c) => c.sql.includes('COUNT(*) OVER()::int AS full_count'));
+  const mainAllPinsCall = allPinsSql.calls.find((c) => c.sql.includes('AS full_count') && c.sql.includes('FROM filtered'));
   assert.ok(mainAllPinsCall && mainAllPinsCall.sql.includes('make_interval') && mainAllPinsCall.sql.includes('e.is_linkless') && mainAllPinsCall.sql.includes('LOWER(TRIM(e.board_name))'), 'all-pins SQL must apply Power Filters and board_name fallback');
 
   const topUrlPinsSql = createMockSql((q) => {

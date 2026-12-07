@@ -22,9 +22,9 @@ import { redactKeyword, redactText } from './ci-redaction.mjs';
 
 export async function runStage0KeywordExpansions(
   sql,
-  { keywords = [], workspaceId = 1, folderId = null, country = 'US', force = false } = {}
+  { keywords = [], workspaceId = null, folderId = null, country = 'US', force = false } = {}
 ) {
-  const wid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
+  const wid = Number.isSafeInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : null;
   const fid = folderId !== null && folderId !== undefined && Number(folderId) > 0 ? Number(folderId) : null;
   const safeCountry = normalizeTrendCountry(country, { defaultCountry: 'US' }) || 'US';
 
@@ -38,7 +38,7 @@ export async function runStage0KeywordExpansions(
     errors: []
   };
 
-  if (!sql || typeof sql !== 'function') return summary;
+  if (!sql || typeof sql !== 'function' || wid === null) return summary;
 
   const cleanTargets = [];
   const seen = new Set();

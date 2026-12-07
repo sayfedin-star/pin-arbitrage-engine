@@ -17,7 +17,11 @@ import {
 } from '../core/pinterest/index.mjs';
 import { sanitizeHttpUrl, sanitizeWireMetadata } from '../domain/wire-sanitizer.mjs';
 import { DEFAULT_WORKSPACE_ID } from '../modules/workspaces/context.mjs';
-import { queryWorkspaceOwnedPinIds } from '../modules/workspaces/ownership-sql.mjs';
+import {
+  queryWorkspaceOwnedPinIds,
+  workspaceOwnsCreatorSql,
+  workspaceHasFullSweepCreatorSql
+} from '../modules/workspaces/ownership-sql.mjs';
 import { FULL_SWEEP_REQUIRED_PAYLOAD } from './creators-dispatch-helpers.mjs';
 import {
   apiOk,
@@ -158,35 +162,47 @@ export async function creatorsBoardsRoutesPlugin(app) {
     const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
     const requestedUser = normalizePinterestUsername(searchParams.get('username') || '');
     let ownerRow = null;
-    if (typeof sql === 'function') {
-      const [row] = await sql`
-        SELECT cb.board_id, cb.competitor_id, cp.username
-        FROM competitor_boards cb
-        JOIN competitor_profiles cp ON cp.id = cb.competitor_id
-        WHERE cb.board_id = ${boardId}
-        LIMIT 1;
-      `;
-      ownerRow = row || null;
-    }
-    if (!ownerRow?.competitor_id) {
-      if (!requestedUser) {
-        return apiError('NOT_FOUND', 'Board not found in current workspace', 404);
-      }
-      const ownByUser = await checkCreatorOwnership(sql, { ok: true, target: requestedUser, username: requestedUser, competitorId: null }, numericWid);
+    if (requestedUser) {
+      const ownByUser = await checkCreatorOwnership(
+        sql,
+        { ok: true, target: requestedUser, username: requestedUser, competitorId: null },
+        numericWid
+      );
       if (!ownByUser.ok) return jsonResponse(ownByUser.payload, ownByUser.status);
       if (ownByUser.owned?.hasFullSweep !== true) return jsonResponse(FULL_SWEEP_REQUIRED_PAYLOAD, 403);
-    } else {
-      const own = await checkCreatorOwnership(sql, {
-        ok: true,
-        target: Number(ownerRow.competitor_id),
-        competitorId: Number(ownerRow.competitor_id),
-        username: normalizePinterestUsername(ownerRow.username || '')
-      }, numericWid);
-      if (!own.ok) return jsonResponse(own.payload, own.status);
-      if (requestedUser && normalizePinterestUsername(ownerRow.username || '') !== requestedUser) {
-        return apiError('NOT_FOUND', 'Board not found for creator in current workspace', 404);
+      const ownedCompId = Number(ownByUser.owned?.id);
+      if (typeof sql === 'function' && Number.isInteger(ownedCompId) && ownedCompId > 0) {
+        const [row] = await sql`
+          SELECT cb.board_id, cb.competitor_id, cp.username
+          FROM competitor_boards cb
+          JOIN competitor_profiles cp ON cp.id = cb.competitor_id
+          WHERE cb.board_id = ${boardId}
+            AND cb.competitor_id = ${ownedCompId}
+            AND ${workspaceHasFullSweepCreatorSql(sql, numericWid, 'cp')}
+          LIMIT 1;
+        `;
+        ownerRow = row || null;
       }
-      if (own.owned?.hasFullSweep !== true) return jsonResponse(FULL_SWEEP_REQUIRED_PAYLOAD, 403);
+      if (!ownerRow?.competitor_id || ownerRow.has_full_sweep === false) {
+        return apiError('NOT_FOUND', 'Board not found in current workspace', 404);
+      }
+    } else {
+      if (typeof sql === 'function') {
+        const [row] = await sql`
+          SELECT cb.board_id, cb.competitor_id, cp.username
+          FROM competitor_boards cb
+          JOIN competitor_profiles cp ON cp.id = cb.competitor_id
+          WHERE cb.board_id = ${boardId}
+            AND ${workspaceOwnsCreatorSql(sql, numericWid, 'cp')}
+            AND ${workspaceHasFullSweepCreatorSql(sql, numericWid, 'cp')}
+          ORDER BY cb.id ASC
+          LIMIT 1;
+        `;
+        ownerRow = row || null;
+      }
+      if (!ownerRow?.competitor_id || ownerRow.has_full_sweep === false) {
+        return apiError('NOT_FOUND', 'Board not found in current workspace', 404);
+      }
     }
 
     if (await guardDirectModeCircuitBreaker(env, reply, 'www')) return;

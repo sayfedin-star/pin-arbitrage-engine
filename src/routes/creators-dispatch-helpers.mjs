@@ -168,10 +168,11 @@ export async function assertFullSweepOrUpgrade(sql, {
   ownedTargets = null,
   body = {},
   workspaceId,
-  crawlMode = 'sharded_boards'
+  crawlMode = 'sharded_boards',
+  dryRun = false
 } = {}) {
   if (crawlMode === 'pulse_only') {
-    return { ok: true, upgraded: false };
+    return { ok: true, upgraded: false, needsUpgrade: false };
   }
 
   const targets = Array.isArray(ownedTargets)
@@ -180,7 +181,7 @@ export async function assertFullSweepOrUpgrade(sql, {
 
   const needsUpgrade = targets.filter((t) => t?.hasFullSweep !== true);
   if (needsUpgrade.length === 0) {
-    return { ok: true, upgraded: false };
+    return { ok: true, upgraded: false, needsUpgrade: false };
   }
 
   if (body?.upgrade_to_full_sweep !== true) {
@@ -191,6 +192,10 @@ export async function assertFullSweepOrUpgrade(sql, {
       payload,
       response: jsonResponse(payload, 403)
     };
+  }
+
+  if (dryRun) {
+    return { ok: true, upgraded: false, needsUpgrade: true };
   }
 
   const wid = Number(workspaceId);
@@ -220,5 +225,5 @@ export async function assertFullSweepOrUpgrade(sql, {
   for (const t of needsUpgrade) {
     if (t && typeof t === 'object') t.hasFullSweep = true;
   }
-  return { ok: true, upgraded: true };
+  return { ok: true, upgraded: true, needsUpgrade: false };
 }

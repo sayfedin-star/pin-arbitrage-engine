@@ -80,7 +80,12 @@ export async function runNewbornFleetWorker({
     if (runRow.cancel_requested_at || runRow.status === 'cancelled') {
       return { ok: true, skipped: true, reason: 'cancelled', run_id: runId };
     }
-    const resolvedWorkspaceId = Number(runRow.workspace_id) || 1;
+    const resolvedWorkspaceId = Number.isSafeInteger(Number(runRow.workspace_id)) && Number(runRow.workspace_id) > 0
+      ? Number(runRow.workspace_id)
+      : null;
+    if (resolvedWorkspaceId === null) {
+      throw new RangeError(`db_run #${runId} has missing/invalid workspace_id; refusing to default to workspace 1.`);
+    }
     if (runRow.folder_id && await isNewbornCampaignBlocked(sql, runRow.folder_id)) {
       return { ok: true, skipped: true, reason: 'folder_paused_or_blocked', run_id: runId, folder_id: Number(runRow.folder_id) };
     }

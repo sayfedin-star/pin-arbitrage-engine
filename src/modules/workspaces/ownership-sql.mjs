@@ -103,14 +103,14 @@ async function queryPinVisibleAnchorRow(sql, cleanPinId, wid) {
        AND ww_c.is_paused = FALSE AND LOWER(ww_c.entity_key) = LOWER(cp_w.username)
       WHERE cbp_w.pin_id = ${cleanPinId}
       UNION ALL
-      SELECT cpgs.created_at FROM campaign_pin_graph_seeds cpgs
-      WHERE cpgs.workspace_id = ${wid} AND cpgs.seed_pin_id = ${cleanPinId}
+      SELECT GREATEST(cpgs.created_at, COALESCE(cpgs.last_crawled_at, cpgs.created_at)) FROM campaign_pin_graph_seeds cpgs
+      WHERE cpgs.workspace_id = ${wid} AND cpgs.seed_pin_id = ${cleanPinId} AND cpgs.status = 'crawled'
       UNION ALL
-      SELECT GREATEST(cpgs.created_at, COALESCE(cgn.extracted_at, cpgs.created_at))
+      SELECT GREATEST(cpgs.created_at, COALESCE(cpgs.last_crawled_at, cpgs.created_at), COALESCE(cgn.extracted_at, cpgs.created_at))
       FROM candidate_graph_nodes cgn
       JOIN campaign_pin_graph_seeds cpgs ON cpgs.seed_pin_id = cgn.seed_pin_id
       WHERE cpgs.workspace_id = ${wid} AND cgn.candidate_pin_id = ${cleanPinId}
-        AND (cpgs.status = 'crawled' OR cgn.extracted_at >= cpgs.created_at)
+        AND cpgs.status = 'crawled'
       UNION ALL
       SELECT csp.created_at FROM competitor_seed_pins csp
       WHERE csp.workspace_id = ${wid} AND csp.pin_id = ${cleanPinId}
@@ -210,12 +210,12 @@ export async function queryWorkspaceOwnedPinIds(sql, pinIds, workspaceId) {
       WHERE cbp_w.pin_id = ANY(${cleanIds}::text[])
       UNION
       SELECT cpgs.seed_pin_id FROM campaign_pin_graph_seeds cpgs
-      WHERE cpgs.workspace_id = ${wid} AND cpgs.seed_pin_id = ANY(${cleanIds}::text[])
+      WHERE cpgs.workspace_id = ${wid} AND cpgs.seed_pin_id = ANY(${cleanIds}::text[]) AND cpgs.status = 'crawled'
       UNION
       SELECT cgn.candidate_pin_id FROM candidate_graph_nodes cgn
       JOIN campaign_pin_graph_seeds cpgs ON cpgs.seed_pin_id = cgn.seed_pin_id
       WHERE cpgs.workspace_id = ${wid} AND cgn.candidate_pin_id = ANY(${cleanIds}::text[])
-        AND (cpgs.status = 'crawled' OR cgn.extracted_at >= cpgs.created_at)
+        AND cpgs.status = 'crawled'
       UNION
       SELECT csp.pin_id FROM competitor_seed_pins csp
       WHERE csp.workspace_id = ${wid} AND csp.pin_id = ANY(${cleanIds}::text[])

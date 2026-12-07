@@ -1,0 +1,295 @@
+/**
+ * tests/helpers/creators-stage1-lock-tests.mjs
+ *
+ * Extracted behavioral test runners for Suite 25 (Stage 1 Creators, Locks & P2 Polish):
+ * - P1-1.1a GET /api/boards/:boardId/sections zero-oracle scoping & group-board safety
+ * - P1-1.1e deleteCompetitorSnapshot transactional runInTx + FOR UPDATE lock
+ * - P1-1.1f Workspace-scoped dead (0,0)/(1,1) multi-strike & full_sweep/catalog safety
+ * - P2-1.1a seed sort, P2-1.1c pre-flight 503 zero-mutation, P2-1.2b OFFSET >= total, P2-1.2d alias parity
+ */
+
+import assert from 'node:assert/strict';
+
+import {
+  createMockSql,
+  makeTestApp,
+  withMockedGlobalFetch
+} from './mock-harness.mjs';
+import {
+  STAGE1_WS_HEADERS,
+  STAGE1_WORKSPACES
+} from './creators-stage1-pg16-fixtures.mjs';
+import {
+  deleteCompetitorSnapshot,
+  syncCompetitorProfile,
+  trackCompetitor,
+  addCompetitorSeeds
+} from '../../src/modules/creators/competitors-crud.mjs';
+import { syncCompetitorPins } from '../../src/modules/creators/creator-ingest.mjs';
+import { listCompetitorAccountPins } from '../../src/modules/creators/creator-pins-list.mjs';
+import { queryCreatorDetailMetricsAndDomains } from '../../src/modules/creators/creator-detail-domains.mjs';
+
+export async function runBoardSectionsZeroOracleTest() {
+  const sql = createMockSql((q, vals) => {
+    if (/FROM workspaces w/i.test(q)) return STAGE1_WORKSPACES;
+    if (/WITH target AS/i.test(q) && /FROM competitor_profiles/i.test(q)) {
+      const user = String(vals[0] || '').toLowerCase();
+      const hasWs2 = vals.some((v) => Number(v) === 2);
+      if (user === 'alice_shared' && hasWs2) {
+        return [{ id: 10, username: 'alice_shared', owned: true, other_workspace_count: 1, has_full_sweep: false, watchlist_mode: 'metrics_only' }];
+      }
+      return [{ owned: false, other_workspace_count: 1 }];
+    }
+    if (/FROM competitor_boards cb/i.test(q)) {
+      assert.match(q, /workspace_watchlist ww_fs/i, 'Board sections SQL must join caller workspace full_sweep ownership');
+      const boardId = String(vals[0] || '');
+      const hasWs2 = vals.some((v) => Number(v) === 2);
+      if (boardId === 'group_board_99' && hasWs2) {
+        return [{ board_id: 'group_board_99', competitor_id: 22, username: 'carol_ws2' }];
+      }
+      return [];
+    }
+    return [];
+  });
+  const app = makeTestApp({ sql });
+  try {
+    const unknownRes = await app.inject({ method: 'GET', url: '/api/boards/unknown_board/sections', headers: STAGE1_WS_HEADERS(2) });
+    const foreignRes = await app.inject({ method: 'GET', url: '/api/boards/ws1_only_board/sections', headers: STAGE1_WS_HEADERS(2) });
+    const metricsOnlyNoUserRes = await app.inject({ method: 'GET', url: '/api/boards/alice_ws1_board/sections', headers: STAGE1_WS_HEADERS(2) });
+
+    assert.equal(unknownRes.statusCode, 404);
+    assert.equal(foreignRes.statusCode, 404);
+    assert.equal(metricsOnlyNoUserRes.statusCode, 404);
+    assert.deepEqual(foreignRes.json(), unknownRes.json(), 'Foreign board 404 must be byte-identical to unknown board 404 (zero oracle)');
+    assert.deepEqual(metricsOnlyNoUserRes.json(), unknownRes.json(), 'metrics_only board without ?username= must not leak WS1 scraped board existence');
+    assert.equal(foreignRes.json().message, 'Board not found in current workspace');
+
+    const metricsWithUser = await app.inject({ method: 'GET', url: '/api/boards/any_board/sections?username=alice_shared', headers: STAGE1_WS_HEADERS(2) });
+    assert.equal(metricsWithUser.statusCode, 403);
+    assert.equal(metricsWithUser.json().error, 'FULL_SWEEP_REQUIRED');
+
+    await withMockedGlobalFetch(async () => new Response(JSON.stringify({
+      resource_response: { data: [{ id: 's1', title: 'Mains', slug: 'mains', pin_count: 12 }] }
+    }), { status: 200, headers: { 'content-type': 'application/json' } }), async () => {
+      const groupRes = await app.inject({ method: 'GET', url: '/api/boards/group_board_99/sections', headers: STAGE1_WS_HEADERS(2) });
+      assert.equal(groupRes.statusCode, 200);
+      assert.equal(groupRes.json().count, 1);
+    });
+  } finally {
+    await app.close();
+  }
+}
+
+export async function runSnapshotTxLockTest() {
+  let txCount = 0;
+  const txQueries = [];
+  const makeTxSql = ({ otherWs = 0, owned = true } = {}) => {
+    const base = createMockSql((q) => {
+      txQueries.push(q);
+      if (/FROM competitor_history_snapshots/i.test(q)) return [{ id: '401', competitor_id: 7 }];
+      if (/FROM competitor_profiles[\s\S]*FOR UPDATE/i.test(q)) return [{ id: 7 }];
+      if (/WITH target AS/i.test(q)) return [{ id: 7, username: 'chef', owned, other_workspace_count: otherWs }];
+      return [];
+    });
+    base.begin = async (fn) => {
+      txCount++;
+      return fn(base);
+    };
+    return base;
+  };
+
+  const soleSql = makeTxSql({ otherWs: 0, owned: true });
+  const okRes = await deleteCompetitorSnapshot(soleSql, '401', { workspaceId: 1 });
+  assert.equal(okRes.success, true);
+  assert.equal(txCount, 1);
+  const forUpdateIdx = txQueries.findIndex((q) => /FROM competitor_profiles/i.test(q) && /FOR UPDATE/i.test(q));
+  const deleteIdx = txQueries.findIndex((q) => /DELETE FROM competitor_history_snapshots/i.test(q));
+  assert.ok(forUpdateIdx >= 0 && deleteIdx > forUpdateIdx, 'Must acquire competitor_profiles FOR UPDATE before DELETE inside tx');
+
+  const sharedSql = makeTxSql({ otherWs: 1, owned: true });
+  await assert.rejects(
+    () => deleteCompetitorSnapshot(sharedSql, '401', { workspaceId: 1 }),
+    (err) => err?.status === 409 && err?.code === 'CREATOR_SNAPSHOT_SHARED'
+  );
+
+  const foreignSql = makeTxSql({ otherWs: 1, owned: false });
+  await assert.rejects(
+    () => deleteCompetitorSnapshot(foreignSql, '401', { workspaceId: 2 }),
+    (err) => err?.status === 404 && err?.message === 'Creator snapshot not found in current workspace'
+  );
+}
+
+export async function runWorkspaceMultiStrikeDeadSyncTest() {
+  const makeSyncSql = ({ strikes = [], fullSweep = true, reaped = true } = {}) => {
+    const log = [];
+    const sql = createMockSql((q) => {
+      log.push(q);
+      if (/FROM competitor_profiles cp[\s\S]*NOT EXISTS/i.test(q)) return reaped ? [{ id: 55 }] : [];
+      if (/FROM competitor_profiles/i.test(q)) {
+        return [{
+          id: 55,
+          username: 'sole_full_chef',
+          monthly_reach: 0,
+          profile_views: 0,
+          last_synced_at: '2026-12-01T00:00:00Z',
+          has_full_sweep_watchlist: fullSweep,
+          has_catalog_pins: fullSweep,
+          has_catalog_boards: fullSweep,
+          metadata: strikes.length > 0 ? { dead_strike_dates: strikes } : {}
+        }];
+      }
+      return [];
+    });
+    sql.log = log;
+    return sql;
+  };
+
+  const deadFetch = async () => ({ ok: true, monthly_reach: 0, profile_views: 0 });
+
+  const s1Sql = makeSyncSql({ strikes: [], fullSweep: true });
+  const s1Profile = await syncCompetitorProfile(s1Sql, 'sole_full_chef', '', {
+    workspaceId: 1, nowUtcDate: '2026-12-07', fetchUserResource: deadFetch
+  });
+  assert.equal(s1Profile.pruned, false);
+  assert.equal(s1Profile.deleted, false);
+  assert.equal(s1Profile.unlinked_only, false);
+  assert.equal(s1Profile.strike_recorded, true);
+  assert.equal(s1Profile.protected, true);
+  assert.equal(s1Sql.log.some((q) => /DELETE FROM/i.test(q)), false, 'Strike 1 must perform zero DELETEs');
+  assert.ok(s1Sql.log.some((q) => /UPDATE competitor_profiles/i.test(q) && /dead_strike_dates/i.test(q)));
+
+  const s1TrackSql = makeSyncSql({ strikes: [], fullSweep: true });
+  const s1Track = await trackCompetitor(s1TrackSql, {
+    username: 'sole_full_chef', monthly_reach: 0, profile_views: 0, is_synced: true, workspaceId: 1
+  });
+  assert.equal(s1Track.pruned, false);
+  assert.equal(s1Track.strike_recorded, true);
+
+  const s1PinSql = makeSyncSql({ strikes: [], fullSweep: true });
+  const s1Pin = await syncCompetitorPins(s1PinSql, 55, 'sole_full_chef', {
+    workspaceId: 1, nowUtcDate: '2026-12-07', profileTelemetry: { monthly_reach: 1, profile_views: 1 }
+  });
+  assert.equal(s1Pin.pruned, false);
+  assert.equal(s1Pin.strike_recorded, true);
+  assert.equal(s1Pin.protected, true);
+
+  const s2SharedSql = makeSyncSql({ strikes: ['2026-12-06'], fullSweep: true, reaped: false });
+  const s2Shared = await syncCompetitorProfile(s2SharedSql, 'sole_full_chef', '', {
+    workspaceId: 2, nowUtcDate: '2026-12-07', fetchUserResource: deadFetch
+  });
+  assert.equal(s2Shared.pruned, true);
+  assert.equal(s2Shared.deleted, false);
+  assert.equal(s2Shared.unlinked_only, true);
+  assert.equal(s2SharedSql.log.some((q) => /DELETE FROM competitor_profiles/i.test(q)), false);
+
+  const s2SoleSql = makeSyncSql({ strikes: ['2026-12-06'], fullSweep: true, reaped: true });
+  const s2Sole = await syncCompetitorProfile(s2SoleSql, 'sole_full_chef', '', {
+    workspaceId: 1, nowUtcDate: '2026-12-07', fetchUserResource: deadFetch
+  });
+  assert.equal(s2Sole.pruned, true);
+  assert.equal(s2Sole.deleted, true);
+  assert.equal(s2Sole.unlinked_only, false);
+  assert.ok(s2SoleSql.log.some((q) => /DELETE FROM competitor_profiles/i.test(q)));
+}
+
+export async function runSeedSortAndPreFlight503Tests() {
+  let capturedJsonb = null;
+  const seedSql = createMockSql((q, vals) => {
+    if (/FROM competitor_profiles/i.test(q)) return [{ id: 15 }];
+    if (/WITH visible_pins|SELECT DISTINCT ump\.pin_id/i.test(q)) {
+      return [{ pin_id: '900000000009' }, { pin_id: '100000000001' }, { pin_id: '500000000005' }];
+    }
+    if (/INSERT INTO competitor_seed_pins/i.test(q)) {
+      capturedJsonb = JSON.parse(String(vals[0]?.value ?? vals[0]));
+      assert.match(q, /ORDER BY x\.workspace_id ASC, x\.competitor_id ASC, x\.pin_id ASC/i);
+      return capturedJsonb.map((r) => ({ pin_id: r.pin_id }));
+    }
+    return [];
+  });
+  const seedRes = await addCompetitorSeeds(seedSql, 15, ['900000000009', '100000000001', '500000000005'], { workspaceId: 2 });
+  assert.equal(seedRes.added_count, 3);
+  assert.deepEqual(capturedJsonb.map((r) => r.pin_id), ['100000000001', '500000000005', '900000000009']);
+
+  const watchlistWrites = [];
+  const sql = createMockSql((q) => {
+    if (/FROM workspaces w/i.test(q)) return STAGE1_WORKSPACES;
+    if (/WITH target AS/i.test(q) && /FROM competitor_profiles/i.test(q)) {
+      return [{ id: 10, username: 'metrics_chef', owned: true, other_workspace_count: 0, has_full_sweep: false, watchlist_mode: 'metrics_only' }];
+    }
+    if (/INSERT INTO workspace_watchlist/i.test(q)) {
+      watchlistWrites.push(q);
+      return [{ id: 1 }];
+    }
+    return [];
+  });
+
+  const noTokenApp = makeTestApp({ sql, env: { GITHUB_TOKEN: '', GITHUB_PAT: '' } });
+  try {
+    const r403 = await noTokenApp.inject({
+      method: 'POST', url: '/api/creators/dispatch-crawl', headers: STAGE1_WS_HEADERS(2),
+      payload: JSON.stringify({ username: 'metrics_chef', crawl_mode: 'full_sweep', execution_mode: 'fleet' })
+    });
+    assert.equal(r403.statusCode, 403);
+    assert.equal(r403.json().error, 'FULL_SWEEP_REQUIRED');
+    assert.equal(watchlistWrites.length, 0);
+
+    const r503 = await noTokenApp.inject({
+      method: 'POST', url: '/api/creators/dispatch-crawl', headers: STAGE1_WS_HEADERS(2),
+      payload: JSON.stringify({ username: 'metrics_chef', crawl_mode: 'full_sweep', execution_mode: 'fleet', upgrade_to_full_sweep: true })
+    });
+    assert.equal(r503.statusCode, 503);
+    assert.equal(r503.json().error, 'GITHUB_TOKEN_MISSING');
+    assert.equal(watchlistWrites.length, 0, 'Pre-flight 503 must NOT mutate workspace_watchlist');
+  } finally {
+    await noTokenApp.close();
+  }
+
+  const authApp = makeTestApp({ sql, env: { GITHUB_TOKEN: 'ghp_stage1_valid_token_999', GITHUB_OWNER: 'o', GITHUB_REPO: 'r' } });
+  try {
+    await withMockedGlobalFetch(async () => new Response(null, { status: 204 }), async () => {
+      const r202 = await authApp.inject({
+        method: 'POST', url: '/api/creators/dispatch-crawl', headers: STAGE1_WS_HEADERS(2),
+        payload: JSON.stringify({ username: 'metrics_chef', crawl_mode: 'full_sweep', execution_mode: 'fleet', upgrade_to_full_sweep: true })
+      });
+      assert.equal(r202.statusCode, 202);
+      assert.equal(watchlistWrites.length, 1, 'Authenticated dispatch with upgrade_to_full_sweep must commit upgrade');
+    });
+  } finally {
+    await authApp.close();
+  }
+}
+
+export async function runPaginationTotalAndAliasParityTests() {
+  let capturedListSql = '';
+  const listSql = createMockSql((q) => {
+    if (/FROM competitor_profiles/i.test(q)) {
+      return [{ id: 30, username: 'page_chef', website_url: 'https://pagechef.example.com', has_full_sweep: true }];
+    }
+    if (/filtered_total AS/i.test(q)) {
+      capturedListSql = q;
+      return [{ pin_id: null, full_count: 17 }];
+    }
+    if (/FROM unfiltered_agg/i.test(q)) {
+      return [{ catalog_total: 25, external_pins_total: 0, qualified_total: 10, ranked_total: 4, active_serp_total: 3, vault_serp_total: 1, high_velocity_total: 2, curator_pins_total: 0, boards_json: [] }];
+    }
+    return [];
+  });
+
+  const pageRes = await listCompetitorAccountPins(listSql, 30, { workspaceId: 1, page: 5, limit: 10 });
+  assert.deepEqual(pageRes.pins, []);
+  assert.equal(pageRes.total, 17, 'OFFSET >= total must preserve real filtered total instead of collapsing to 0');
+  assert.equal(pageRes.total_pages, 2);
+  assert.match(capturedListSql, /f\.save_count DESC NULLS LAST,\s*f\.pin_id ASC/i, 'ORDER BY must end with deterministic f.pin_id ASC tie-breaker');
+
+  let capturedDetailDomainsSql = '';
+  const detailDomSql = createMockSql((q) => {
+    capturedDetailDomainsSql = q;
+    return [{}];
+  });
+  await queryCreatorDetailMetricsAndDomains(detailDomSql, {
+    compId: 30, normUser: 'page_chef', initialPrimaryDomain: 'pagechef.example.com', wid: 2, effectiveFullSweep: false
+  });
+  const aliasSection = capturedDetailDomainsSql.slice(capturedDetailDomainsSql.indexOf('FROM resolved_alias ra'));
+  assert.equal(/WHERE\s+\$\d+\s*=\s*TRUE/i.test(aliasSection), false, 'metrics_only brand_preview_alias branch must rely on caller workspace visibility, not effectiveFullSweep = TRUE');
+  assert.match(aliasSection, /brand_preview_alias/i);
+}

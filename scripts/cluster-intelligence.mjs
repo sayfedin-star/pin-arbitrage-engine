@@ -32,12 +32,55 @@ import {
   isFatalPgSqlError,
   mergePinGraphCrawlDepth,
   parseOptionalWorkspaceIdEnv,
+  fetchDueOwnedClusterSeeds,
   fetchQueuedCampaignPinGraphSeeds,
   markCampaignPinGraphSeedStatus,
   recordCampaignRelatedPins,
   evaluateSeedDedupBeforeCrawl
 } from './lib/cluster-intel-campaign.mjs';
 import { crawlSeed } from './lib/cluster-intel-crawl.mjs';
+
+export function buildTargetPinSeeds(rawIds, {
+  existingMap = new Map(),
+  campaignLinksByPin = new Map(),
+  workspaceFilterId = null,
+  folderFilterId = null
+} = {}) {
+  const validWsId = Number.isSafeInteger(Number(workspaceFilterId)) && Number(workspaceFilterId) > 0
+    ? Number(workspaceFilterId)
+    : null;
+  const validFolderId = Number.isSafeInteger(Number(folderFilterId)) && Number(folderFilterId) > 0
+    ? Number(folderFilterId)
+    : null;
+  return (Array.isArray(rawIds) ? rawIds : []).map((id) => {
+    const baseSeed = existingMap.get(id) || {
+      pin_id: id,
+      label: 'Target Pin Override',
+      is_competitor: false,
+      velocity: 0,
+      last_crawled_at: null
+    };
+    const links = campaignLinksByPin.get(String(id)) || [];
+    if (links.length === 0) {
+      return {
+        ...baseSeed,
+        ...(validWsId !== null ? { workspace_id: validWsId } : {}),
+        ...(validFolderId !== null ? { folder_id: validFolderId } : {})
+      };
+    }
+    const mergedRules = links.reduce((acc, link) => mergePinGraphCrawlDepth(acc, link.pin_graph_rules), baseSeed.pin_graph_rules || null);
+    const resolvedWsId = validWsId
+      ?? (Number.isSafeInteger(Number(baseSeed.workspace_id)) && Number(baseSeed.workspace_id) > 0 ? Number(baseSeed.workspace_id) : null)
+      ?? (Number.isSafeInteger(Number(links[0]?.workspace_id)) && Number(links[0].workspace_id) > 0 ? Number(links[0].workspace_id) : null);
+    return {
+      ...baseSeed,
+      ...(resolvedWsId !== null ? { workspace_id: resolvedWsId } : {}),
+      ...(validFolderId !== null ? { folder_id: validFolderId } : {}),
+      pin_graph_rules: mergedRules,
+      campaign_links: links
+    };
+  });
+}
 
 export {
   fetchQueuedCampaignPinGraphSeeds,
@@ -136,37 +179,21 @@ async function main({ signal = null, dispatcher = null } = {}) {
       list.push(cs);
       campaignLinksByPin.set(cs.pin_id, list);
     }
-    seedsToProcess = rawIds.map((id) => {
-      const baseSeed = existingMap.get(id) || {
-        pin_id: id,
-        label: 'Target Pin Override',
-        is_competitor: false,
-        velocity: 0,
-        last_crawled_at: null
-      };
-      const links = campaignLinksByPin.get(String(id)) || [];
-      if (links.length === 0) return baseSeed;
-      const mergedRules = links.reduce((acc, link) => mergePinGraphCrawlDepth(acc, link.pin_graph_rules), baseSeed.pin_graph_rules || null);
-      return {
-        ...baseSeed,
-        workspace_id: baseSeed.workspace_id || workspaceFilterId || links[0].workspace_id,
-        pin_graph_rules: mergedRules,
-        campaign_links: links
-      };
+    seedsToProcess = buildTargetPinSeeds(rawIds, {
+      existingMap,
+      campaignLinksByPin,
+      workspaceFilterId,
+      folderFilterId
     });
   } else {
     const effectiveShardTot = (shardTot !== null && !isNaN(shardTot) && shardTot > 0) ? shardTot : 20;
     console.log('[*] Querying seeds needing crawl (gated by 14-day seed_dedup_days)...');
     if (workspaceFilterId === null && folderFilterId === null) {
-      seedsToProcess = await sqlWithRetry(() => sql`
-        SELECT pin_id, label, is_competitor, velocity, last_crawled_at
-        FROM cluster_seeds
-        WHERE (last_crawled_at IS NULL OR last_crawled_at < NOW() - INTERVAL '24 HOURS')
-          AND (crawl_lease_until IS NULL OR crawl_lease_until < NOW())
-          AND (${shardIdx}::int IS NULL OR ${shardModSql(sql, 'pin_id', shardIdx ?? 0, effectiveShardTot)})
-        ORDER BY last_crawled_at ASC NULLS FIRST, pin_id ASC
-        LIMIT 100;
-      `);
+      seedsToProcess = await sqlWithRetry(() => fetchDueOwnedClusterSeeds(sql, {
+        shardIdx,
+        shardTotal: effectiveShardTot,
+        limit: 100
+      }));
     }
 
     const campaignSeeds = await fetchQueuedCampaignPinGraphSeeds(sql, {
@@ -299,10 +326,12 @@ async function main({ signal = null, dispatcher = null } = {}) {
         console.log(`[*] Seed ${seed.pin_id} aborted before completion — keeping queued status.`);
         continue;
       }
-      if (crawlRes && crawlRes.totalCandidates > 0 && activeLinks.length === 0 && (workspaceFilterId || seed.workspace_id)) {
+      const standaloneWid = workspaceFilterId
+        ?? (Number.isSafeInteger(Number(seed.workspace_id)) && Number(seed.workspace_id) > 0 ? Number(seed.workspace_id) : null);
+      if (crawlRes && crawlRes.totalCandidates > 0 && activeLinks.length === 0 && standaloneWid !== null) {
         try {
           await stageRelatedCandidatesToNewbornInbox(sql, {
-            workspaceId: workspaceFilterId || seed.workspace_id || 1,
+            workspaceId: standaloneWid,
             folderId: folderFilterId ?? seed.folder_id ?? null,
             seedPinId: seed.pin_id,
             seedQuery: seed.label || null,

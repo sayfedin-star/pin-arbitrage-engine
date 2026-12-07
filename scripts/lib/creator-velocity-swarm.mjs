@@ -83,7 +83,7 @@ export async function runSingleAccountSwarm(
 
   const { workspaceMap, folderWorkspaceMap } = await loadWatchlistCreatorContext(targetSql, { workspaceId: workspaceIdInput });
   const lowerTargetAccount = String(targetAccount || '').replace(/^@+/, '').trim().toLowerCase();
-  const resolvedWid = workspaceIdInput ?? workspaceMap.get(lowerTargetAccount) ?? folderWorkspaceMap.get(lowerTargetAccount) ?? 1;
+  const resolvedWid = workspaceIdInput ?? workspaceMap.get(lowerTargetAccount) ?? folderWorkspaceMap.get(lowerTargetAccount) ?? null;
   const syncBounds = resolveCreatorSyncBounds(env, { defaultMaxPages: maxPages });
   // Drive pulse-only strictly from explicit crawlMode (never locked by legacy shared profile_pulse_only metadata)
   const isPulseOnly = String(crawlMode || '').trim().toLowerCase() === 'pulse_only';
@@ -92,7 +92,7 @@ export async function runSingleAccountSwarm(
 
   const creatorLabel = redactCreator(targetAccount, { id: targetId, env });
   const ciRedact = isCiRedactionEnabled(env);
-  console.log(`\n[*] Target Creator: ${creatorLabel} (ws=${resolvedWid}, zero_cookie=true) [target: ${targetPages} pages, pulseOnly: ${isPulseOnly}]`);
+  console.log(`\n[*] Target Creator: ${creatorLabel} (ws=${resolvedWid ?? 'none'}, zero_cookie=true) [target: ${targetPages} pages, pulseOnly: ${isPulseOnly}]`);
 
   const runToken = String(
     env.CRAWL_RUN_ID ||
@@ -134,6 +134,17 @@ export async function runSingleAccountSwarm(
         });
         if (syncRes?.pruned) {
           wasPruned = true;
+          if (syncRes.unlinked_only || syncRes.deleted === false) {
+            boardsReadyAnnounced = true;
+            await withDbRetry(
+              () => updateCreatorPhase1Metadata(targetSql, targetId, 'unlinked', runToken),
+              { maxRetries: 2, baseDelayMs: 300, maxDelayMs: 1200 }
+            ).catch((uErr) => {
+              console.warn('[Phase 1] Failed to announce unlinked terminal barrier status:', redactSecrets(uErr?.message || String(uErr)));
+            });
+            console.log(`[*] [Phase 1: Worker 0] Unlinked dead (${syncRes.monthly_reach}/${syncRes.profile_views}) creator ${creatorLabel} for workspace ${resolvedWid ?? workspaceIdInput ?? 'unknown'}; stamped terminal 'unlinked' barrier (token: ${runToken}).`);
+            return;
+          }
           console.log(`[*] [Phase 1: Worker 0] Permanently pruned dead (${syncRes.monthly_reach}/${syncRes.profile_views}) creator ${creatorLabel}.`);
           return;
         }
@@ -200,6 +211,10 @@ export async function runSingleAccountSwarm(
       const [prof] = Array.isArray(rows) ? rows : [];
       if (!prof) {
         console.log('[Phase 1] Profile no longer exists (pruned as dead 0/0 or 1/1). Exiting cleanly.');
+        return;
+      }
+      if (prof.status === 'unlinked' || prof.status === 'pruned') {
+        console.log(`[Phase 1] Creator ${prof.status} for this workspace (dead 0/0 or 1/1). Exiting cleanly without Phase 1B/2.`);
         return;
       }
       if (prof.status === 'boards_ready' || prof.status === 'phase1_done') {

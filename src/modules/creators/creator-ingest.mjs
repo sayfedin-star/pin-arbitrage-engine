@@ -22,7 +22,6 @@ import {
   isDeadZeroOrOneCreator,
   isPinQualified
 } from '../../domain/normalizers.mjs';
-import { deleteCompetitor } from './competitors-crud.mjs';
 import { pruneDeadZeroOneCreators } from './competitors-seeds-repo.mjs';
 
 export { fastRefreshCompetitorArchivedPins } from './creator-fast-refresh.mjs';
@@ -143,34 +142,35 @@ export async function upsertCompetitorPins(sql, competitorId, pins, options = {}
   return (res.inserted || 0) + (res.updated || 0) || cleanedPins.length;
 }
 
-async function handleDeadZeroOrOneInPinSync(sql, profile, cleanUsername, reach, views, parsedWid) {
+async function handleDeadZeroOrOneInPinSync(sql, profile, cleanUsername, reach, views, parsedWid, nowUtcDate = null) {
   if (!profile?.id) {
     return {
-      ok: true, pruned: true, deleted: true, username: cleanUsername,
+      ok: true, pruned: true, deleted: true, unlinked_only: false, strike_recorded: false, username: cleanUsername,
       monthly_reach: reach, profile_views: views, reason: 'DEAD_ZERO_OR_ONE_CREATOR'
-    };
-  }
-  if (parsedWid !== null) {
-    const delRes = await deleteCompetitor(sql, profile.id, { workspaceId: parsedWid }).catch((err) => {
-      if (err?.status === 404) return { ok: true, purged: false, unlinked_only: true };
-      throw err;
-    });
-    return {
-      ok: true, pruned: true, deleted: Boolean(delRes?.purged), unlinked_only: Boolean(delRes?.unlinked_only),
-      username: cleanUsername, monthly_reach: reach, profile_views: views, reason: 'DEAD_ZERO_OR_ONE_CREATOR'
     };
   }
   const pruneRes = await pruneDeadZeroOneCreators(sql, {
     competitorIds: [profile.id],
     requireMultiStrike: true,
     includeUnsynced: true,
-    confirmedDead: true
+    confirmedDead: true,
+    ...(parsedWid !== null ? { workspaceId: parsedWid } : {}),
+    ...(nowUtcDate ? { nowUtcDate } : {})
   });
   const wasPurged = Number(pruneRes?.deleted_count || 0) > 0;
+  const wasUnlinkedOnly = !wasPurged && Number(pruneRes?.unlinked_count || 0) > 0;
+  const wasPruned = wasPurged || wasUnlinkedOnly;
   return {
-    ok: true, pruned: wasPurged, deleted: wasPurged, strike_recorded: !wasPurged,
+    ok: true,
+    pruned: wasPruned,
+    deleted: wasPurged,
+    unlinked_only: wasUnlinkedOnly,
+    strike_recorded: !wasPruned && Array.isArray(pruneRes?.strike_recorded_ids) && pruneRes.strike_recorded_ids.length > 0,
     protected: Array.isArray(pruneRes?.protected_ids) && pruneRes.protected_ids.length > 0,
-    username: cleanUsername, monthly_reach: reach, profile_views: views, reason: 'DEAD_ZERO_OR_ONE_CREATOR'
+    username: cleanUsername,
+    monthly_reach: reach,
+    profile_views: views,
+    reason: 'DEAD_ZERO_OR_ONE_CREATOR'
   };
 }
 
@@ -194,6 +194,7 @@ export async function syncCompetitorPins(
     profileTelemetry = null,
     workspaceId = null,
     workspace_id = null,
+    nowUtcDate = null,
     signal = null,
     fetchActivityPinsFn = fetchUserActivityPinsResource
   } = {}
@@ -236,7 +237,8 @@ export async function syncCompetitorPins(
       cleanUsername,
       Number(profileTelemetry.monthly_reach ?? 0),
       Number(profileTelemetry.profile_views ?? 0),
-      parsedSyncWid
+      parsedSyncWid,
+      nowUtcDate
     );
   }
   if (
@@ -250,7 +252,8 @@ export async function syncCompetitorPins(
       cleanUsername,
       Number(profile.monthly_reach || 0),
       Number(profile.profile_views || 0),
-      parsedSyncWid
+      parsedSyncWid,
+      nowUtcDate
     );
   }
 

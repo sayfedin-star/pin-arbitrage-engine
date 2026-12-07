@@ -75,6 +75,69 @@ export function getDashboardClientWatchlistMembers() {
           } catch (_) {}
         },
 
+        async _syncActiveCreatorAfterWatchlistChange(cleanHandleKey, { hasFullSweep = false, watchlistMode = null } = {}) {
+          const clean = this.cleanHandle(cleanHandleKey).toLowerCase();
+          if (clean && this._clientCache?.creators) {
+            this._clientCache.creators.delete(clean);
+          }
+          this._clientCache?.boards?.clear();
+          this._clientCache?.topUrls?.clear?.();
+          this._clientCache?.pins?.clear?.();
+
+          const activeHandle = this.activeCreator ? this.cleanHandle(this.activeCreator.username).toLowerCase() : '';
+          if (!this.activeCreator || !clean || activeHandle !== clean) return;
+
+          this.activeCreator = { ...this.activeCreator, has_full_sweep: Boolean(hasFullSweep) };
+          if (this.activeCreatorDetail) {
+            this.activeCreatorDetail = {
+              ...this.activeCreatorDetail,
+              has_full_sweep: Boolean(hasFullSweep),
+              watchlist_mode: watchlistMode
+            };
+          }
+          if (!hasFullSweep) {
+            this.selectAllFilteredMode = false;
+            this.selectedBoardIds = [];
+          }
+          this.expandedUrlSlug = '';
+          this.expandedUrlPins = [];
+
+          const numericId = this.getNumericCreatorId(this.activeCreator);
+          const detailParams = new URLSearchParams();
+          detailParams.set('username', clean);
+          if (numericId) detailParams.set('id', String(numericId));
+          try {
+            const detailRes = await (window.apiFetch || fetch)(this.getApiUrl('/api/creators/detail?' + detailParams.toString()));
+            if (detailRes && detailRes.ok) {
+              const freshDetail = await detailRes.json().catch(() => null);
+              if (freshDetail && (freshDetail.profile || typeof freshDetail.has_full_sweep === 'boolean' || Array.isArray(freshDetail.domains) || Array.isArray(freshDetail.boards))) {
+                const effFullSweep = typeof freshDetail.has_full_sweep === 'boolean' ? freshDetail.has_full_sweep : Boolean(hasFullSweep);
+                const effMode = freshDetail.watchlist_mode !== undefined ? freshDetail.watchlist_mode : watchlistMode;
+                this.activeCreatorDetail = { ...freshDetail, has_full_sweep: effFullSweep, watchlist_mode: effMode };
+                if (Array.isArray(freshDetail.snapshots)) this.activeCreatorSnapshots = freshDetail.snapshots;
+                if (Array.isArray(freshDetail.boards)) this.activeCreatorBoards = freshDetail.boards;
+                this.creatorTopUrlsTotal = Number(freshDetail.top_urls_count ?? freshDetail.domain_ecosystem?.ecosystem_unique_urls ?? 0);
+                if (freshDetail.profile) {
+                  this.activeCreator = { ...this.activeCreator, ...freshDetail.profile, has_full_sweep: effFullSweep };
+                }
+                if (this._clientCache?.creators) {
+                  this._clientCache.creators.set(clean, { detail: this.activeCreatorDetail, cachedAt: Date.now() });
+                }
+              }
+            }
+          } catch (_) {}
+
+          const fetches = [];
+          if (typeof this.fetchCreatorAllPins === 'function') fetches.push(this.fetchCreatorAllPins());
+          if (typeof this.fetchCreatorTrackedPins === 'function') fetches.push(this.fetchCreatorTrackedPins());
+          if (typeof this.fetchCreatorBoards === 'function') fetches.push(this.fetchCreatorBoards(this.activeCreator, true));
+          if (typeof this.fetchCreatorTopUrls === 'function') fetches.push(this.fetchCreatorTopUrls());
+          if (fetches.length > 0) await Promise.allSettled(fetches);
+          if (this.activeCreatorTab === 'top_urls' && this.externalUrlsCount <= 0) {
+            this.activeCreatorTab = 'overview';
+          }
+        },
+
         async toggleCreatorWatchlist(creator) {
           const rawHandle = typeof creator === 'string' ? creator : (creator?.username || '');
           const clean = this.cleanHandle(rawHandle).toLowerCase();
@@ -91,6 +154,7 @@ export function getDashboardClientWatchlistMembers() {
                 const next = { ...this.watchlistedCreators };
                 delete next[clean];
                 this.watchlistedCreators = next;
+                await this._syncActiveCreatorAfterWatchlistChange(clean, { hasFullSweep: false, watchlistMode: null });
                 this.showToast('Removed @' + clean + ' from Watchlist.', 'info');
               } else {
                 this.showToast(data.error || 'Could not remove from Watchlist.', 'error');
@@ -103,10 +167,16 @@ export function getDashboardClientWatchlistMembers() {
               });
               const data = await res.json().catch(() => ({}));
               if (res.ok && data.success) {
+                const nextMode = data.item?.sweep_mode || 'metrics_only';
+                const nextPaused = Boolean(data.item?.is_paused);
                 this.watchlistedCreators = {
                   ...this.watchlistedCreators,
-                  [clean]: { id: data.item?.id || null, sweep_mode: data.item?.sweep_mode || 'metrics_only', is_paused: false }
+                  [clean]: { id: data.item?.id || null, sweep_mode: nextMode, is_paused: nextPaused }
                 };
+                await this._syncActiveCreatorAfterWatchlistChange(clean, {
+                  hasFullSweep: nextMode === 'full_sweep' && !nextPaused,
+                  watchlistMode: nextMode
+                });
                 this.showToast('Added @' + clean + ' to Watchlist.', 'success');
               } else {
                 this.showToast(data.error || 'Could not add to Watchlist.', 'error');
@@ -142,17 +212,15 @@ export function getDashboardClientWatchlistMembers() {
             }
             const data = await res.json().catch(() => ({}));
             if (res.ok && data.success) {
+              const isPaused = Boolean(data.item?.is_paused);
               this.watchlistedCreators = {
                 ...this.watchlistedCreators,
-                [clean]: { id: data.item?.id || existing?.id || null, sweep_mode: sweepMode, is_paused: Boolean(data.item?.is_paused) }
+                [clean]: { id: data.item?.id || existing?.id || null, sweep_mode: sweepMode, is_paused: isPaused }
               };
-              if (this.activeCreatorDetail) {
-                this.activeCreatorDetail = {
-                  ...this.activeCreatorDetail,
-                  has_full_sweep: sweepMode === 'full_sweep' && !data.item?.is_paused,
-                  watchlist_mode: sweepMode
-                };
-              }
+              await this._syncActiveCreatorAfterWatchlistChange(clean, {
+                hasFullSweep: sweepMode === 'full_sweep' && !isPaused,
+                watchlistMode: sweepMode
+              });
               this.showToast('Watchlist mode set to ' + (sweepMode === 'full_sweep' ? 'Full Sweep' : 'Metrics Only') + '.', 'success');
             } else {
               this.showToast(data.error || 'Could not update Watchlist mode.', 'error');

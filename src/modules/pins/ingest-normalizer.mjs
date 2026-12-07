@@ -19,7 +19,7 @@ import {
   deriveIsLinkless,
   extractImageSignature
 } from '../../domain/normalizers.mjs';
-import { sanitizeDestinationUrl } from '../../domain/wire-sanitizer.mjs';
+import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { extractCanonicalNumericPinId } from '../../core/pinterest/pin-formatter.mjs';
 import {
   mergeDuplicateMasterRow,
@@ -142,9 +142,12 @@ export function extractCanonicalUmpFields(p = {}, richMeta = {}, extraCtx = {}) 
   const uploadProvenance = rawUploadProv
     ? (rawUploadProv.toUpperCase() === 'ORGANIC_PIN' ? 'PINTEREST_PLATFORM' : rawUploadProv)
     : 'UNKNOWN';
-  const boardUrl = cleanNullableText(
+  const rawBoardUrl = cleanNullableText(
     p.board_url ?? p.boardUrl ?? p.pin_board_url ?? p.board?.url ?? meta.board_url ?? rm.board_url
   );
+  const boardUrl = rawBoardUrl
+    ? (sanitizeHttpUrl(rawBoardUrl, { allowRelative: false, pinterestBase: true }) || null)
+    : null;
   const boardOrderModifiedAt = safeParseIsoTimestamp(
     p.board_order_modified_at ?? p.boardOrderModifiedAt ?? p.board?.board_order_modified_at
     ?? meta.board_order_modified_at ?? rm.board_order_modified_at

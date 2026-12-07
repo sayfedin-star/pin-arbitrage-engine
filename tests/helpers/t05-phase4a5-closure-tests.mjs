@@ -266,7 +266,7 @@ export async function runPhase4A5SerpDossierXssTests() {
   assert.equal(dossier1.creative.image_url, '');
   assert.equal(dossier1.creative.destination_url, '');
   assert.equal(dossier1.creator_summary.avatar_url, safeAvatar, 'Poisoned competitor avatar must fall back to safe pinner.image_small_url');
-  assert.equal(dossier1.creative.board_url, '/chef_safe/dinner-recipes/', 'Safe relative board_url must be preserved');
+  assert.equal(dossier1.creative.board_url, 'https://www.pinterest.com/chef_safe/dinner-recipes/', 'Relative board_url must resolve against pinterest.com');
   assert.equal(dossier1.creator_summary.profile_url, 'https://www.pinterest.com/chef_safe/');
 
   // 2. Unified wire route GET /api/pins/:pin_id?keyword_id=77 strips poisoned board_url & image_url with 0 javascript: leaks, while retired keyword dossier/trajectory routes return 404

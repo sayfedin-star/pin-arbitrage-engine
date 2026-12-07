@@ -449,9 +449,10 @@ export async function workspacesRoutesPlugin(app) {
       const isHttps = request?.protocol === 'https';
       reply.header('Set-Cookie', buildWorkspaceCookieHeader(DEFAULT_WORKSPACE_ID, { secure: isHttps }));
     }
-    await invalidateEdgeCache();
-    invalidateFolderCache();
-    await Promise.resolve(invalidateGlobalPulseCache()).catch(() => {});
+    await invalidateWorkspaceEdgeCache(targetId);
+    await invalidateEdgeCache('workspaces');
+    invalidateFolderCache(null, targetId);
+    await Promise.resolve(invalidateGlobalPulseCache(targetId)).catch(() => {});
     return jsonResponse({
       success: true,
       deleted,

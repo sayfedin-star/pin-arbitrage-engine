@@ -130,7 +130,7 @@ export function renderCreatorsProfilePins() {
                   <div class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950">
                     <span class="text-[11px] font-semibold text-slate-500 dark:text-slate-400">Saves ≥</span>
                     <input type="number" min="0" x-model="pinFilterMinSaves"
-                           @change="creatorAllPinMinSaves = Number(pinFilterMinSaves || 0); activeCreatorAllPinsPage = 1; selectAllFilteredMode = false; fetchCreatorAllPins()"
+                           @input.debounce.350ms="creatorAllPinMinSaves = Number(pinFilterMinSaves || 0); activeCreatorAllPinsPage = 1; selectAllFilteredMode = false; fetchCreatorAllPins()"
                            aria-label="Minimum saves" placeholder="0"
                            class="w-16 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-0.5 text-xs font-mono tabular-nums text-slate-900 dark:text-slate-100 focus:outline-none" />
                   </div>

@@ -10,11 +10,15 @@ export function getDashboardClientCrawlMembers() {
         selectedBoardIds: [],
         boardFeedModalTitle: '',
 
-        hasActiveCreatorFullSweep() {
-          if (this.activeCreatorDetail && typeof this.activeCreatorDetail.has_full_sweep === 'boolean') return this.activeCreatorDetail.has_full_sweep;
-          if (this.activeCreator && typeof this.activeCreator.has_full_sweep === 'boolean') return this.activeCreator.has_full_sweep;
-          const clean = this.activeCreator ? this.cleanHandle(this.activeCreator.username) : '';
-          const wl = clean && typeof this.getCreatorWatchlistItem === 'function' ? this.getCreatorWatchlistItem(clean) : null;
+        hasActiveCreatorFullSweep(target = null) {
+          const t = target || this.activeCreator;
+          const tHandle = t ? this.cleanHandle(t.username).toLowerCase() : '';
+          const activeHandle = this.activeCreator ? this.cleanHandle(this.activeCreator.username).toLowerCase() : '';
+          if ((!tHandle || tHandle === activeHandle) && this.activeCreatorDetail && typeof this.activeCreatorDetail.has_full_sweep === 'boolean') {
+            return this.activeCreatorDetail.has_full_sweep;
+          }
+          if (t && typeof t.has_full_sweep === 'boolean') return t.has_full_sweep;
+          const wl = tHandle && typeof this.getCreatorWatchlistItem === 'function' ? this.getCreatorWatchlistItem(tHandle) : null;
           return Boolean(wl && String(wl.sweep_mode || '').toLowerCase() === 'full_sweep' && !wl.is_paused);
         },
 
@@ -130,7 +134,7 @@ export function getDashboardClientCrawlMembers() {
           } else {
             payload.crawl_mode = 'full_sweep';
           }
-          const needsUpgrade = mode !== 'metrics_only' && !this.hasActiveCreatorFullSweep();
+          const needsUpgrade = mode !== 'metrics_only' && !this.hasActiveCreatorFullSweep(target);
           if (needsUpgrade) {
             if (opts.upgrade_to_full_sweep !== true) {
               const okConfirm = await this.confirmAction(
@@ -157,12 +161,18 @@ export function getDashboardClientCrawlMembers() {
               if (payload.upgrade_to_full_sweep) {
                 if (this.activeCreatorDetail) this.activeCreatorDetail = { ...this.activeCreatorDetail, has_full_sweep: true, watchlist_mode: 'full_sweep' };
                 const key = cleanUser.toLowerCase();
-                if (key) this.watchlistedCreators = { ...this.watchlistedCreators, [key]: { ...(this.watchlistedCreators?.[key] || {}), sweep_mode: 'full_sweep', is_paused: false } };
+                if (key) {
+                  this.watchlistedCreators = { ...this.watchlistedCreators, [key]: { ...(this.watchlistedCreators?.[key] || {}), sweep_mode: 'full_sweep', is_paused: false } };
+                  this._clientCache?.creators?.delete(key);
+                }
+                this._clientCache?.boards?.clear();
+                this._clientCache?.topUrls?.clear?.();
               }
               if (mode === 'selected_boards') this.clearSelectedBoards();
               if (res.status === 200) {
                 this._clientCache?.creators?.delete(cleanUser.toLowerCase());
                 this._clientCache?.boards?.clear();
+                this._clientCache?.topUrls?.clear?.();
                 if (this.activeCreator) await this.openCreatorPage(this.activeCreator, this.activeCreatorTab, false);
               }
             }

@@ -128,29 +128,15 @@ export function getDashboardClientUrlsBoardsMembers() {
 
         async syncCompetitorBoardsAction(competitor) {
           const target = competitor || this.activeCreator;
-          if (!target || this.isSyncingBoards) return;
-          const cleanUser = this.cleanHandle(target.username);
-          const numericId = this.getNumericCreatorId(target);
-          if (!numericId && !cleanUser) return;
+          if (!target || this.isSyncingBoards || this.isSyncingActiveCreator) return false;
           this.isSyncingBoards = true;
           try {
-            const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/creators/dispatch-crawl'), {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                ...(numericId ? { competitor_id: numericId } : {}),
-                ...(cleanUser ? { username: cleanUser } : {}),
-                crawl_mode: 'full_sweep'
-              })
-            });
-            const data = await res.json().catch(() => ({}));
-            const ok = this._handleFleetResponse(res, data, 'Board sync for @' + cleanUser);
-            if (ok && res.status === 200) {
+            const ok = await this.dispatchCreatorCrawlScope('full_sweep', { creator: target });
+            if (ok) {
               this._clientCache?.boards?.clear();
               await this.fetchCreatorBoards(target, true);
             }
-          } catch (e) {
-            this.showToast('Board sync error: ' + e.message, 'error');
+            return ok;
           } finally {
             this.isSyncingBoards = false;
           }
@@ -266,30 +252,15 @@ export function getDashboardClientUrlsBoardsMembers() {
         },
 
         async refreshBoardDetail() {
-          if (!this.activeBoardName) return;
+          if (!this.activeBoardName) return false;
           const creator = this.activeBoardCreator || this.activeCreator;
-          const handle = creator ? this.cleanHandle(creator.username) : '';
-          if (!handle) return;
-          try {
-            const boardId = this.activeBoard?.board_id ? String(this.activeBoard.board_id).trim() : '';
-            const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/creators/dispatch-crawl'), {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                username: handle,
-                crawl_mode: 'single_board',
-                ...(boardId ? { board_ids: [boardId] } : { target_boards: [String(this.activeBoardName)] }),
-                personal_boards_only: false
-              })
-            });
-            const data = await res.json().catch(() => ({}));
-            const ok = this._handleFleetResponse(res, data, 'Board sync for ' + this.activeBoardName);
-            if (ok && data.board) {
-              this.activeBoard = { ...this.activeBoard, ...data.board };
-            }
-          } catch (e) {
-            this.showToast('Error syncing board: ' + e.message, 'error');
-          }
+          if (!creator) return false;
+          const boardId = this.activeBoard?.board_id ? String(this.activeBoard.board_id).trim() : '';
+          return this.dispatchCreatorCrawlScope('single_board', {
+            creator,
+            boardIds: boardId ? [boardId] : [],
+            targetBoards: boardId ? [] : [String(this.activeBoardName)]
+          });
         },
 
         closeBoardPage(updateHistory = true) {

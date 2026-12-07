@@ -93,7 +93,7 @@ export const PIN_DOSSIER_200_SCHEMA = {
         canonical_url: { type: ['string', 'null'] },
         seo_title: { type: ['string', 'null'] },
         seo_description: { type: ['string', 'null'] },
-        category_breadcrumbs: { type: 'array', items: { type: 'string' } },
+        category_breadcrumbs: { type: 'array', items: { type: ['string', 'object', 'null'], additionalProperties: true } },
         related_interests: { type: 'array' },
         visual_objects: { type: 'array' }
       }

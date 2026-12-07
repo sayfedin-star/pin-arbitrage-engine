@@ -338,13 +338,16 @@ export async function batchAddKeywordsToFolder(sql, folderId, keywordIds = [], {
   if (!fid) throw new Error('Invalid folder ID');
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   await assertFolderInWorkspace(sql, fid, wid);
-  const validKids = (keywordIds || []).map(Number).filter(Boolean);
+  const validKids = Array.from(new Set(
+    (keywordIds || []).map(Number).filter((n) => Number.isSafeInteger(n) && n > 0)
+  )).sort((a, b) => a - b);
   if (!validKids.length) return { added: 0 };
 
   const buildInsertQuery = (db) => db`
     INSERT INTO keyword_folder_items (folder_id, workspace_id, keyword_id, added_at)
     SELECT ${fid}, ${wid}, k_id, NOW()
     FROM UNNEST(${validKids}::int[]) AS k_id
+    ORDER BY k_id ASC
     ON CONFLICT (folder_id, keyword_id) DO NOTHING
     RETURNING keyword_id;
   `;

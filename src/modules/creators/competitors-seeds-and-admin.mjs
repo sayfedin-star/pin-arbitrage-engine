@@ -189,7 +189,8 @@ export async function assertCompetitorInWorkspace(sql, idOrUsername, workspaceId
 }
 
 /**
- * Delete a single snapshot by ID (workspace-scoped when options.workspaceId is provided)
+ * Delete a single snapshot by ID atomically inside `runInTx` with a parent
+ * `competitor_profiles FOR UPDATE` lock and sole-owner workspace check.
  */
 export async function deleteCompetitorSnapshot(sql, snapshotId, options = {}) {
   if (!snapshotId) throw new Error('snapshotId is required');
@@ -197,22 +198,52 @@ export async function deleteCompetitorSnapshot(sql, snapshotId, options = {}) {
   const rawWid = options?.workspaceId ?? options?.workspace_id ?? null;
   const wid = Number.isInteger(Number(rawWid)) && Number(rawWid) > 0 ? Number(rawWid) : null;
   if (!isNaN(numId)) {
-    if (wid !== null) {
-      const [snap] = await sql`SELECT id, competitor_id FROM competitor_history_snapshots WHERE id = ${numId} LIMIT 1;`;
-      if (!snap) {
-        const err = new Error('Creator snapshot not found in current workspace');
-        err.status = 404;
-        throw err;
+    await runInTx(sql, async (tx) => {
+      if (wid !== null) {
+        const [snap] = await tx`
+          SELECT id, competitor_id
+          FROM competitor_history_snapshots
+          WHERE id = ${numId}
+          LIMIT 1;
+        `;
+        if (!snap || snap.competitor_id == null) {
+          const err = new Error('Creator snapshot not found in current workspace');
+          err.status = 404;
+          throw err;
+        }
+        const compId = Number(snap.competitor_id);
+        // Lock parent creator row FOR UPDATE before sole-owner verification & DELETE (canonical parent->child lock order)
+        await tx`
+          SELECT id
+          FROM competitor_profiles
+          WHERE id = ${compId}
+          FOR UPDATE;
+        `;
+        let ownership;
+        try {
+          ownership = await assertCompetitorInWorkspace(tx, compId, wid);
+        } catch (ownErr) {
+          if (ownErr?.status === 404) {
+            const err = new Error('Creator snapshot not found in current workspace');
+            err.status = 404;
+            throw err;
+          }
+          throw ownErr;
+        }
+        if (Number(ownership?.otherWorkspaceCount || 0) > 0) {
+          const err = new Error('Creator is shared across multiple workspaces; historical snapshots cannot be deleted globally.');
+          err.status = 409;
+          err.code = 'CREATOR_SNAPSHOT_SHARED';
+          throw err;
+        }
+        await tx`
+          DELETE FROM competitor_history_snapshots
+          WHERE id = ${numId} AND competitor_id = ${compId};
+        `;
+        return;
       }
-      const ownership = await assertCompetitorInWorkspace(sql, snap.competitor_id, wid);
-      if (Number(ownership?.otherWorkspaceCount || 0) > 0) {
-        const err = new Error('Creator is shared across multiple workspaces; historical snapshots cannot be deleted globally.');
-        err.status = 409;
-        err.code = 'CREATOR_SNAPSHOT_SHARED';
-        throw err;
-      }
-    }
-    await sql`DELETE FROM competitor_history_snapshots WHERE id = ${numId};`;
+      await tx`DELETE FROM competitor_history_snapshots WHERE id = ${numId};`;
+    });
   }
   return { success: true };
 }

@@ -145,7 +145,7 @@ export async function urlGlobalSavesRoutesPlugin(app) {
 
     const writeBackEntries = [];
     if (uncached.length > 0) {
-      if (await guardDirectModeCircuitBreaker(env, reply, 'pidgets')) return;
+      if (await guardDirectModeCircuitBreaker(env, reply, 'api')) return;
       const URL_FETCH_CONCURRENCY = 8;
       const fetchResults = [];
       for (const chunk of chunkArray(uncached, URL_FETCH_CONCURRENCY)) {

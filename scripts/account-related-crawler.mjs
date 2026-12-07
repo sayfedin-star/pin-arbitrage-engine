@@ -42,7 +42,10 @@ async function crawlSeedPin(competitorId, seedPinId, targetUsername, options = {
     : defaultMaxPages;
   const workspaceId = (Number.isSafeInteger(Number(options.workspaceId)) && Number(options.workspaceId) > 0)
     ? Number(options.workspaceId)
-    : 1;
+    : null;
+  if (workspaceId === null) {
+    throw new RangeError(`crawlSeedPin requires a valid positive integer workspaceId for seed ${seedPinId}; refusing to default to workspace 1.`);
+  }
   let resolvedCookie = '';
   let resolvedCookieSource = typeof options.cookieSource === 'string' ? options.cookieSource.trim() : '';
   if (typeof options.rawCookie === 'string') {
@@ -175,7 +178,10 @@ async function processSingleAccount(
 ) {
   const wid = (Number.isSafeInteger(Number(workspaceId)) && Number(workspaceId) > 0)
     ? Number(workspaceId)
-    : 1;
+    : null;
+  if (wid === null) {
+    throw new RangeError(`processSingleAccount requires a valid positive integer workspaceId for account ${cleanAccount}; refusing to default to workspace 1.`);
+  }
 
   const { competitorId, username } = await resolveOrAutoRegisterCompetitor(sql, cleanAccount);
   const seedIds = await resolveAndEnsureSeedPins(sql, {
@@ -266,7 +272,8 @@ async function main(envOverride = process.env, argvOverride = process.argv, opti
       if (!acctHandle) continue;
       const rowWid = (Number.isSafeInteger(Number(acc.workspace_id)) && Number(acc.workspace_id) > 0)
         ? Number(acc.workspace_id)
-        : (workspaceId || 1);
+        : workspaceId;
+      if (rowWid === null) continue;
       const hoisted = await getHoistedCookieForWs(rowWid);
       await processSingleAccount(acctHandle, {
         targetPinIdsArg: '',
@@ -295,7 +302,10 @@ async function main(envOverride = process.env, argvOverride = process.argv, opti
     targetWorkspaceIds = (Array.isArray(wsRows) ? wsRows : [])
       .map((r) => Number(r?.workspace_id))
       .filter((n) => Number.isSafeInteger(n) && n > 0);
-    if (targetWorkspaceIds.length === 0) targetWorkspaceIds = [1];
+    if (targetWorkspaceIds.length === 0) {
+      console.warn(`[!] No registered workspace seed ownership found for ${redactCreator(cleanAccount, { env: envOverride })} and no WORKSPACE_ID specified; refusing to default to workspace 1.`);
+      return;
+    }
   }
 
   for (const wid of targetWorkspaceIds) {

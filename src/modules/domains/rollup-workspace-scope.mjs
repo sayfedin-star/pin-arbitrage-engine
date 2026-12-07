@@ -81,11 +81,20 @@ export function buildWorkspaceVelocityExprSql(anchorExpr) {
         AND ((${anchorExpr}) AT TIME ZONE 'UTC')::date > (ump.first_discovered_at AT TIME ZONE 'UTC')::date THEN
         COALESCE(
           (
-            SELECT ROUND(
-              GREATEST(0, COALESCE(ump.save_count, 0) - pdm_a.save_count)::numeric
-              / GREATEST(1, EXTRACT(EPOCH FROM (COALESCE(ump.last_scraped_at, NOW()) - (pdm_a.recorded_date::timestamp AT TIME ZONE 'UTC'))) / 86400.0),
-              2
-            )
+            SELECT CASE
+              WHEN (
+                SELECT COUNT(DISTINCT pdm_c.recorded_date)
+                FROM pins_daily_metrics pdm_c
+                WHERE pdm_c.pin_id = ump.pin_id
+                  AND pdm_c.recorded_date >= ((${anchorExpr}) AT TIME ZONE 'UTC')::date
+              ) >= 2 THEN
+                ROUND(
+                  GREATEST(0, COALESCE(ump.save_count, 0) - pdm_a.save_count)::numeric
+                  / GREATEST(1, EXTRACT(EPOCH FROM (COALESCE(ump.last_scraped_at, NOW()) - (pdm_a.recorded_date::timestamp AT TIME ZONE 'UTC'))) / 86400.0),
+                  2
+                )
+              ELSE 0::numeric
+            END
             FROM pins_daily_metrics pdm_a
             WHERE pdm_a.pin_id = ump.pin_id
               AND pdm_a.recorded_date >= ((${anchorExpr}) AT TIME ZONE 'UTC')::date
@@ -96,6 +105,71 @@ export function buildWorkspaceVelocityExprSql(anchorExpr) {
           0::numeric
         )
       ELSE COALESCE(ump.daily_save_velocity, 0)::numeric
+    END
+  `;
+}
+
+/**
+ * Builds a workspace-anchored daily repin velocity SQL expression over `ump` + an anchor timestamp expression.
+ */
+export function buildWorkspaceRepinVelocityExprSql(anchorExpr) {
+  return sqlFrag`
+    CASE
+      WHEN ${anchorExpr} IS NOT NULL AND ((${anchorExpr}) AT TIME ZONE 'UTC')::date >= (NOW() AT TIME ZONE 'UTC')::date THEN 0::numeric
+      WHEN ${anchorExpr} IS NOT NULL
+        AND ump.first_discovered_at IS NOT NULL
+        AND ((${anchorExpr}) AT TIME ZONE 'UTC')::date > (ump.first_discovered_at AT TIME ZONE 'UTC')::date THEN
+        COALESCE(
+          (
+            SELECT CASE
+              WHEN (
+                SELECT COUNT(DISTINCT pdm_c.recorded_date)
+                FROM pins_daily_metrics pdm_c
+                WHERE pdm_c.pin_id = ump.pin_id
+                  AND pdm_c.recorded_date >= ((${anchorExpr}) AT TIME ZONE 'UTC')::date
+              ) >= 2 THEN
+                ROUND(
+                  GREATEST(0, COALESCE(ump.repin_count, 0) - pdm_r.repin_count)::numeric
+                  / GREATEST(1, EXTRACT(EPOCH FROM (COALESCE(ump.last_scraped_at, NOW()) - (pdm_r.recorded_date::timestamp AT TIME ZONE 'UTC'))) / 86400.0),
+                  2
+                )
+              ELSE 0::numeric
+            END
+            FROM pins_daily_metrics pdm_r
+            WHERE pdm_r.pin_id = ump.pin_id
+              AND pdm_r.recorded_date >= ((${anchorExpr}) AT TIME ZONE 'UTC')::date
+              AND pdm_r.repin_count IS NOT NULL
+            ORDER BY pdm_r.recorded_date ASC
+            LIMIT 1
+          ),
+          0::numeric
+        )
+      ELSE COALESCE(ump.daily_repin_velocity, 0)::numeric
+    END
+  `;
+}
+
+/**
+ * Builds a workspace-anchored rolling delta/gain SQL expression (`delta_saves_24h`, `delta_repins_24h`,
+ * `gains_5d..15d`) suppressing pre-anchor values when elapsed days < `minDays` or fewer than 2
+ * post-anchor `pins_daily_metrics` snapshots exist on a pre-existing shared pin.
+ */
+export function buildWorkspaceDeltaMetricExprSql(anchorExpr, rawColFrag, minDays = 1) {
+  const safeMinDays = Math.max(1, Math.round(Number(minDays) || 1));
+  return sqlFrag`
+    CASE
+      WHEN ${anchorExpr} IS NOT NULL
+        AND ((NOW() AT TIME ZONE 'UTC')::date - ((${anchorExpr}) AT TIME ZONE 'UTC')::date) < ${safeMinDays}::int THEN 0::bigint
+      WHEN ${anchorExpr} IS NOT NULL
+        AND ump.first_discovered_at IS NOT NULL
+        AND ((${anchorExpr}) AT TIME ZONE 'UTC')::date > (ump.first_discovered_at AT TIME ZONE 'UTC')::date
+        AND (
+          SELECT COUNT(DISTINCT pdm_w.recorded_date)
+          FROM pins_daily_metrics pdm_w
+          WHERE pdm_w.pin_id = ump.pin_id
+            AND pdm_w.recorded_date >= ((${anchorExpr}) AT TIME ZONE 'UTC')::date
+        ) < 2 THEN 0::bigint
+      ELSE COALESCE(${rawColFrag}, 0)::bigint
     END
   `;
 }

@@ -72,6 +72,7 @@ export async function bulkCreateClusterSeedsService(
         SELECT 1
         FROM campaign_pin_graph_seeds cpgs
         WHERE cpgs.seed_pin_id = cluster_seeds.pin_id
+          AND cpgs.status = 'crawled'
           AND (${wid}::int IS NOT NULL AND cpgs.workspace_id <> ${wid})
       )
       RETURNING pin_id, label, is_competitor, last_crawled_at;

@@ -205,6 +205,9 @@ describe('18. Phase A W5 Asymmetric Creator Mode (WS2=metrics_only vs WS1=full_s
         return [{ id: 99, workspace_id: wid, entity_type: 'creator', entity_key: 'shared_chef', sweep_mode: 'full_sweep' }];
       }
       if (/FROM competitor_boards/i.test(q)) {
+        const hasFullSweep = vals.some((v) => Number(v) === 1)
+          || watchlistUpserts.some((u) => vals.some((v) => Number(v) === u.wid) && u.mode === 'full_sweep');
+        if (/sweep_mode\s*=\s*'full_sweep'/i.test(q) && !hasFullSweep) return [];
         return [{ id: 501, competitor_id: 10, username: 'shared_chef', board_id: 'b_shared', name: 'Dinner', url: '/shared_chef/dinner/', pin_count: 20, metadata: {} }];
       }
       if (/FROM competitor_profiles/i.test(q)) {
@@ -220,7 +223,10 @@ describe('18. Phase A W5 Asymmetric Creator Mode (WS2=metrics_only vs WS1=full_s
       assert.equal(ws2BoardGet.statusCode, 403);
       assert.equal(ws2BoardGet.json().error, 'FULL_SWEEP_REQUIRED');
 
-      const ws2Sections = await app.inject({ method: 'GET', url: '/api/boards/501/sections', headers: WS_HEADERS(2) });
+      const ws2SectionsNoUser = await app.inject({ method: 'GET', url: '/api/boards/501/sections', headers: WS_HEADERS(2) });
+      assert.equal(ws2SectionsNoUser.statusCode, 404, 'Unscoped sections lookup without ?username= must return zero-oracle 404 for metrics_only');
+
+      const ws2Sections = await app.inject({ method: 'GET', url: '/api/boards/501/sections?username=shared_chef', headers: WS_HEADERS(2) });
       assert.equal(ws2Sections.statusCode, 403);
       assert.equal(ws2Sections.json().error, 'FULL_SWEEP_REQUIRED');
 
@@ -264,15 +270,15 @@ describe('18. Phase A W5 Asymmetric Creator Mode (WS2=metrics_only vs WS1=full_s
       assert.equal(ws1Sync.statusCode, 503);
       assert.equal(ws1Sync.json().error, 'GITHUB_TOKEN_MISSING');
 
-      // WS2 passing upgrade_to_full_sweep: true atomically upserts workspace_watchlist and passes the gate
+      // WS2 passing upgrade_to_full_sweep: true clears the 403 read gate without mutating watchlist before 503 GITHUB_TOKEN_MISSING (P2-1.1c)
       const ws2Upgrade = await app.inject({
         method: 'POST',
         url: '/api/creators/dispatch-crawl',
         headers: WS_HEADERS(2),
         payload: JSON.stringify({ username: 'shared_chef', crawl_mode: 'full_sweep', execution_mode: 'fleet', upgrade_to_full_sweep: true })
       });
-      assert.equal(watchlistUpserts.length, 1, 'upgrade_to_full_sweep: true must atomically upsert workspace_watchlist');
-      assert.equal(ws2Upgrade.statusCode, 503, 'After atomic upgrade, request must clear 403 gate and proceed to fleet auth check');
+      assert.equal(ws2Upgrade.statusCode, 503, 'Dry-run upgrade must clear 403 gate and fail closed 503 when GITHUB_TOKEN is absent');
+      assert.equal(watchlistUpserts.length, 0, 'Pre-flight 503 GITHUB_TOKEN_MISSING must NOT mutate workspace_watchlist');
     } finally {
       await app.close();
     }
@@ -365,10 +371,14 @@ describe('18. Phase A W6 Destructive Lock & Zero-Oracle Admission', () => {
       const rCreatorSeeds = await app.inject({ method: 'POST', url: '/api/creators/related-pins/seeds', headers: WS_HEADERS(2), payload: JSON.stringify({ competitor_id: 201, pin_ids: ['999999999901'] }) });
       assert.equal(rCreatorSeeds.statusCode, 404);
 
-      // Symmetric 200 on POST /api/folders/:id/pin-graph-seeds (preserves WHERE NOT EXISTS guard)
+      // Symmetric 200 on POST /api/folders/:id/pin-graph-seeds while queued seeds NEVER grant visibility, admission, or delete-locks (P0-1.1b)
       const rGraphSeeds = await app.inject({ method: 'POST', url: '/api/folders/20/pin-graph-seeds', headers: WS_HEADERS(2), payload: JSON.stringify({ pin_ids: ['999999999901'] }) });
       assert.equal(rGraphSeeds.statusCode, 200);
       assert.equal(seedInserts.length, 1);
+      const visQuery = sql.calls.find((c) => /WITH visible_links/i.test(c.sql))?.sql || '';
+      const ownedQuery = sql.calls.find((c) => /WITH visible_pins/i.test(c.sql))?.sql || '';
+      assert.match(visQuery, /campaign_pin_graph_seeds cpgs[\s\S]*cpgs\.status = 'crawled'/i);
+      assert.match(ownedQuery, /campaign_pin_graph_seeds cpgs[\s\S]*cpgs\.status = 'crawled'/i);
     } finally {
       await app.close();
     }
@@ -400,7 +410,7 @@ describe('18. Phase A All 5 Shared-Pin (P_shared) Leak Closures', () => {
     const relCteCall = queries.find((q) => /WITH ws_seeds AS/i.test(q));
     assert.ok(relCteCall && /campaign_pin_graph_seeds/i.test(relCteCall) && /competitor_seed_pins/i.test(relCteCall));
     assert.match(relCteCall, /ON\s+ss\.seed_count\s*>\s*0/i, 'Outgoing candidate_graph_nodes branch must enforce workspace seed_count > 0');
-    assert.match(relCteCall, /ss\.has_crawled\s*=\s*TRUE\s+OR\s*\(\s*ss\.min_created_at\s+IS\s+NOT\s+NULL\s+AND\s+cgn\.extracted_at\s*>=\s*ss\.min_created_at\s*\)/i, 'Outgoing candidate_graph_nodes branch must enforce post-crawl gate');
+    assert.match(relCteCall, /ss\.has_crawled\s*=\s*TRUE\s+OR\s*\(\s*ss\.min_csp_created_at\s+IS\s+NOT\s+NULL\s+AND\s+cgn\.extracted_at\s*>=\s*ss\.min_csp_created_at\s*\)/i, 'Outgoing candidate_graph_nodes branch must enforce post-crawl gate');
     assert.match(relCteCall, /ws_pdm\.has_ws_vel/i, 'Outgoing candidate_graph_nodes branch must compute workspace-anchored velocity');
 
     const seededSql = createMockSql((q) => (/WITH ws_seeds AS/i.test(q) ? [{

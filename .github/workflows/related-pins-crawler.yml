@@ -159,9 +159,22 @@ jobs:
               if (wsId === null && folderId === null) {
                 const rows = await sql\`
                   SELECT COUNT(*)::int AS cnt
-                  FROM cluster_seeds
-                  WHERE (last_crawled_at IS NULL OR last_crawled_at < NOW() - INTERVAL '24 HOURS')
-                    AND (crawl_lease_until IS NULL OR crawl_lease_until < NOW())
+                  FROM cluster_seeds cs
+                  WHERE (cs.last_crawled_at IS NULL OR cs.last_crawled_at < NOW() - INTERVAL '14 DAYS')
+                    AND (cs.crawl_lease_until IS NULL OR cs.crawl_lease_until < NOW())
+                    AND (
+                      EXISTS (
+                        SELECT 1
+                        FROM campaign_pin_graph_seeds cpgs
+                        JOIN keyword_folders kf ON kf.id = cpgs.folder_id AND kf.workspace_id = cpgs.workspace_id
+                        WHERE cpgs.seed_pin_id = cs.pin_id
+                          AND cpgs.status = 'crawled'
+                          AND \${activeCampaignFolderFilterSql(sql, 'kf')}
+                      )
+                      OR EXISTS (
+                        SELECT 1 FROM competitor_seed_pins csp WHERE csp.pin_id = cs.pin_id
+                      )
+                    )
                 \`;
                 clusterDue = Number(rows[0]?.cnt || 0);
               }
@@ -170,10 +183,10 @@ jobs:
                 const cRows = await sql\`
                   SELECT COUNT(*)::int AS cnt
                   FROM campaign_pin_graph_seeds cpgs
-                  JOIN keyword_folders kf ON kf.id = cpgs.folder_id
+                  JOIN keyword_folders kf ON kf.id = cpgs.folder_id AND kf.workspace_id = cpgs.workspace_id
                   WHERE cpgs.status = 'queued'
                     AND \${activeCampaignFolderFilterSql(sql, 'kf')}
-                    AND (\${wsId}::int IS NULL OR COALESCE(cpgs.workspace_id, kf.workspace_id, 1) = \${wsId}::int)
+                    AND (\${wsId}::int IS NULL OR cpgs.workspace_id = \${wsId}::int)
                     AND (\${folderId}::int IS NULL OR cpgs.folder_id = \${folderId}::int)
                 \`;
                 campaignQueued = Number(cRows[0]?.cnt || 0);

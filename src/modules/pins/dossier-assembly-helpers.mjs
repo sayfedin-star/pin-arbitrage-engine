@@ -23,6 +23,21 @@ function safeCanonicalPinId(v) {
   return /^\d{10,30}$/.test(s) ? s : null;
 }
 
+function normalizeCategoryBreadcrumbs(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  for (const item of raw) {
+    let text = '';
+    if (typeof item === 'string') {
+      text = item.trim();
+    } else if (item && typeof item === 'object') {
+      text = toSafePrimitiveString(item.name || item.title || item.label || item.value || '').trim();
+    }
+    if (text && !/^\[object\s+object\]$/i.test(text)) out.push(text);
+  }
+  return out;
+}
+
 /**
  * Extracts canonical SEO, link dedup (`tracked_link = null` when identical to `destination_url`,
  * `seo_title`/`seo_description = null` when identical to creative), reactions, and flags.
@@ -46,7 +61,7 @@ export function extractCreativeAndSeoFields({
 
   for (const m of allMetas) {
     if (!canonicalPinId) canonicalPinId = safeCanonicalPinId(m.canonical_pin_id) || safeCanonicalPinId(m.canonical_pin?.entity_id);
-    if (!seoCanonicalUrl && m.seo_canonical_url) seoCanonicalUrl = sanitizeWireUrlOrRelativePath(m.seo_canonical_url) || '';
+    if (!seoCanonicalUrl && m.seo_canonical_url) seoCanonicalUrl = sanitizeWireUrlOrRelativePath(m.seo_canonical_url, { pinterestBase: true }) || '';
     if (seoRelatedInterests.length === 0 && Array.isArray(m.seo_related_interests) && m.seo_related_interests.length > 0) {
       seoRelatedInterests = m.seo_related_interests;
     }
@@ -56,7 +71,7 @@ export function extractCreativeAndSeoFields({
     const urlMatch = String(seoCanonicalUrl).match(/\/pin\/(\d{10,30})\b/);
     if (urlMatch) canonicalPinId = urlMatch[1];
   }
-  if (!seoCanonicalUrl && canonicalPinId) seoCanonicalUrl = `/pin/${canonicalPinId}/`;
+  if (!seoCanonicalUrl && canonicalPinId) seoCanonicalUrl = `https://www.pinterest.com/pin/${canonicalPinId}/`;
   const isCanonicalRoot = !canonicalPinId || String(canonicalPinId) === String(cleanPinId);
 
   const safeMasterDestUrl = decodeSafeDestinationUrl(masterRecord?.destination_url || '');
@@ -82,10 +97,10 @@ export function extractCreativeAndSeoFields({
   const seo = {
     is_indexed_google: !noindexReason,
     noindex_reason: noindexReason,
-    canonical_url: sanitizeWireUrlOrRelativePath(seoCanonicalUrl || snapMeta.seo_canonical_url) || null,
+    canonical_url: sanitizeWireUrlOrRelativePath(seoCanonicalUrl || snapMeta.seo_canonical_url, { pinterestBase: true }) || null,
     seo_title: (rawSeoTitle && rawSeoTitle !== cleanTitle) ? rawSeoTitle : null,
     seo_description: (rawSeoDesc && rawSeoDesc !== cleanDesc) ? rawSeoDesc : null,
-    category_breadcrumbs: Array.isArray(snapMeta.category_breadcrumbs) ? snapMeta.category_breadcrumbs : [],
+    category_breadcrumbs: normalizeCategoryBreadcrumbs(snapMeta.category_breadcrumbs),
     related_interests: seoRelatedInterests.length > 0
       ? seoRelatedInterests
       : (Array.isArray(snapMeta.seo_related_interests) ? snapMeta.seo_related_interests : []),

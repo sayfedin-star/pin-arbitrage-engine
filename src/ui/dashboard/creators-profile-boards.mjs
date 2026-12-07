@@ -35,10 +35,10 @@ export function renderCreatorsProfileBoards() {
                   <option value="age_asc">Newest Boards</option>
                 </select>
 
-                <button type="button" @click="syncCompetitorBoardsAction(activeCreator)" :disabled="isSyncingBoards"
+                <button type="button" @click="syncCompetitorBoardsAction(activeCreator)" :disabled="isSyncingBoards || isSyncingActiveCreator"
                         class="inline-flex h-9 items-center gap-1.5 rounded-xl bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white px-3.5 text-xs font-semibold transition disabled:opacity-50 cursor-pointer">
-                  <i data-lucide="refresh-cw" class="w-3.5 h-3.5" :class="isSyncingBoards ? 'animate-spin' : ''" aria-hidden="true"></i>
-                  <span x-text="isSyncingBoards ? 'Syncing...' : 'Sync Boards'">Sync Boards</span>
+                  <i data-lucide="refresh-cw" class="w-3.5 h-3.5" :class="(isSyncingBoards || isSyncingActiveCreator) ? 'animate-spin' : ''" aria-hidden="true"></i>
+                  <span x-text="(isSyncingBoards || isSyncingActiveCreator) ? 'Syncing...' : 'Sync Boards'">Sync Boards</span>
                 </button>
               </div>
             </div>

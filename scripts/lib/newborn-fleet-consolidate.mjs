@@ -30,7 +30,7 @@ export async function runNewbornFleetConsolidate({ sql, parsedArgs = null, env =
     ? parsedArgs.workspaceId
     : [env?.NEWBORN_WORKSPACE_ID, env?.WORKSPACE_ID].find((v) => v !== undefined && v !== null && String(v).trim() !== '');
   const requestedWid = parseOptionalWorkspaceId(rawWidInput);
-  let wid = requestedWid || 1;
+  let wid = requestedWid;
 
   if (runId && sql && typeof sql === 'function') {
     const [runRow] = await sql`
@@ -44,6 +44,9 @@ export async function runNewbornFleetConsolidate({ sql, parsedArgs = null, env =
 
     if (runRow) {
       wid = parsePositiveInt(runRow.workspace_id) || wid;
+      if (wid === null) {
+        throw new RangeError(`newborn_runs #${runId} has missing/invalid workspace_id; refusing to default to workspace 1.`);
+      }
       const existingTelemetry = runRow.telemetry && typeof runRow.telemetry === 'object' ? runRow.telemetry : {};
       const shardsMap = existingTelemetry.shards && typeof existingTelemetry.shards === 'object'
         ? existingTelemetry.shards
@@ -221,7 +224,7 @@ export async function runNewbornFleetConsolidate({ sql, parsedArgs = null, env =
     }
   }
 
-  const summaryWorkspaceIds = (consolidatedRun || requestedWid !== null)
+  const summaryWorkspaceIds = (wid !== null && (consolidatedRun || requestedWid !== null))
     ? [wid]
     : await resolveActiveWorkspaceIds(sql, null);
   const overviews = [];
@@ -231,7 +234,7 @@ export async function runNewbornFleetConsolidate({ sql, parsedArgs = null, env =
       overview: await getNewbornOverview(sql, env, { workspaceId: wsId, includeHighlights: true })
     });
   }
-  const overview = overviews[0].overview;
+  const overview = overviews[0]?.overview || { counts: {}, cookie_status: {}, crossover_highlights: [] };
   const c = overview.counts || {};
 
   const mdLines = ['## Newborn Breakout Hunter — Executive Telemetry Summary', ''];

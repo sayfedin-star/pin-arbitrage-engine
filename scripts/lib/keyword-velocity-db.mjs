@@ -8,6 +8,7 @@
  */
 
 import {
+  jsonbParam,
   withDbRetry,
   runInTx,
   isTransientPgConnectionError,
@@ -15,7 +16,7 @@ import {
 } from '../../src/db/client.mjs';
 import { crawlKeywordSERP } from '../../src/modules/keywords/service.mjs';
 import { fetchSerpSearchPages } from '../../src/modules/keywords/serp-crawler-fetch.mjs';
-import { DEFAULT_WORKSPACE_ID, resolveActivePinterestCookie } from '../../src/modules/workspaces/context.mjs';
+import { resolveActivePinterestCookie } from '../../src/modules/workspaces/context.mjs';
 import { activeSerpCampaignFilterSql } from '../../src/lib/sql-guards.mjs';
 
 export {
@@ -35,10 +36,30 @@ export function classifyFatalSerpSqlError(err) {
 export async function stampPhase1ABarrierToken(sql, kid, token, leaseToken, workspaceId = null) {
   const barrierSql = sql?.noRetry || sql;
   const cleanWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : null;
+  const cleanToken = String(token || 'default').trim() || 'default';
+  const nowIso = new Date().toISOString();
+  const entryPatch = { [cleanToken]: { completed_at: nowIso } };
   await withDbRetry(async () => {
     await barrierSql`
       UPDATE tracked_keywords
-      SET metadata = jsonb_set(COALESCE(metadata, '{}'::jsonb), '{phase1a_completed_token}', to_jsonb(${token}::text)),
+      SET metadata = jsonb_set(
+            (CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END),
+            '{phase1a_runs}',
+            COALESCE(
+              (
+                SELECT jsonb_object_agg(k, v)
+                FROM jsonb_each(
+                  CASE WHEN jsonb_typeof(metadata->'phase1a_runs') = 'object' THEN metadata->'phase1a_runs' ELSE '{}'::jsonb END
+                ) AS e(k, v)
+                WHERE k <> ${cleanToken}
+                  AND jsonb_typeof(v) = 'object'
+                  AND (v->>'completed_at') ~ '^\\d{4}-\\d{2}-\\d{2}T'
+                  AND (v->>'completed_at')::timestamptz >= NOW() - INTERVAL '24 hours'
+              ),
+              '{}'::jsonb
+            ) || ${jsonbParam(barrierSql, entryPatch)},
+            true
+          ),
           updated_at = NOW()
       WHERE id = ${kid};
     `;
@@ -282,7 +303,10 @@ export async function resolveSerpCookieForKeyword(
     explicitWorkspaceId,
     activeOnly: false
   });
-  const targetWorkspaceId = workspaceIds.length > 0 ? workspaceIds[0] : DEFAULT_WORKSPACE_ID;
+  if (workspaceIds.length === 0) {
+    return { cookie: '', workspaceId: null };
+  }
+  const targetWorkspaceId = workspaceIds[0];
 
   if (cache.has(targetWorkspaceId)) {
     return cache.get(targetWorkspaceId);
@@ -335,7 +359,16 @@ export async function runPhase1ASerpHarvestForKeyword(
       activeOnly: false
     });
   }
-  if (ownerWorkspaces.length === 0) ownerWorkspaces = [DEFAULT_WORKSPACE_ID];
+  if (ownerWorkspaces.length === 0) {
+    return {
+      crawlRes: null,
+      workspaceResults: [],
+      dynamicMaxTopN: null,
+      resolvedSerpQuota: explicitMaxSerpPins,
+      syncRes: { campaigns: 0, synced: 0 },
+      syncWarning: null
+    };
+  }
 
   const workspaceResults = [];
   let totalCampaigns = 0;

@@ -107,7 +107,7 @@ export function getPinDetailsRelatedPinsHtml() {
                         </td>
                         <td class="py-2.5 px-4 font-mono text-[11px] text-slate-600 dark:text-slate-300 whitespace-nowrap" x-text="node.is_linkless ? 'Uploaded by user' : (node.domain || '—')"></td>
                         <td class="py-2.5 px-4 text-right font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap" x-text="formatNumber(node.save_count)"></td>
-                        <td class="py-2.5 px-4 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300 whitespace-nowrap" x-text="node.daily_save_velocity != null ? ('+' + formatNumber(node.daily_save_velocity) + '/d') : '—'"></td>
+                        <td class="py-2.5 px-4 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300 whitespace-nowrap" x-text="node.daily_save_velocity != null ? ((Number(node.daily_save_velocity) > 0 ? '+' : '') + formatNumber(node.daily_save_velocity) + '/d') : '—'"></td>
                         <td class="py-2.5 px-4 whitespace-nowrap">
                           <span class="px-2 py-0.5 rounded-md text-[10px] font-mono bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700" x-text="node.provenance_engine || 'P2P'"></span>
                         </td>

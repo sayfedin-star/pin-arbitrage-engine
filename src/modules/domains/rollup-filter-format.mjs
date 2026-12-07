@@ -73,7 +73,7 @@ export function buildModularFilterAndSortSql({
     modular_filtered AS (
       SELECT
         *,
-        ROW_NUMBER() OVER (ORDER BY visibility_score DESC, total_saves DESC) AS top5_rn
+        ROW_NUMBER() OVER (ORDER BY visibility_score DESC, total_saves DESC, domain ASC) AS top5_rn
       FROM modular_evaluated
       WHERE (
         CASE
@@ -86,45 +86,63 @@ export function buildModularFilterAndSortSql({
           ELSE (age_match AND rank_match AND saves_match AND size_match)
         END
       )
+    ),
+    modular_stats AS (
+      SELECT
+        COUNT(*)::int AS total_filtered_domains,
+        COALESCE(SUM(top10_pins), 0)::int AS global_top10_slots,
+        COALESCE(SUM(CASE WHEN top5_rn <= 5 THEN top10_pins ELSE 0 END), 0)::int AS top5_global_slots,
+        COUNT(*) FILTER (WHERE age_years IS NOT NULL AND age_years <= 2.0 AND (top10_pins >= 1 OR total_saves >= 1000))::int AS baby_giants_count,
+        COUNT(*) FILTER (WHERE accounts_count >= 2)::int AS multi_account_domains_count,
+        ROUND(AVG(pins_per_url), 2) AS global_avg_multiplier
+      FROM modular_filtered
+    ),
+    modular_page AS (
+      SELECT *
+      FROM modular_filtered
+      ORDER BY
+        CASE WHEN ${sortBy} IN ('domain_asc', 'domain') THEN LOWER(domain) END ASC NULLS LAST,
+        CASE WHEN ${sortBy} = 'domain_desc' THEN LOWER(domain) END DESC NULLS LAST,
+        CASE WHEN ${sortBy} = 'visibility' THEN visibility_score END DESC NULLS LAST,
+        CASE WHEN ${sortBy} = 'pins_count' THEN total_pins END DESC NULLS LAST,
+        CASE WHEN ${sortBy} = 'avg_rank' THEN avg_rank END ASC NULLS LAST,
+        CASE WHEN ${sortBy} = 'saves' THEN total_saves END DESC NULLS LAST,
+        CASE WHEN ${sortBy} = 'velocity' THEN avg_velocity END DESC NULLS LAST,
+        CASE WHEN ${sortBy} = 'age_asc' THEN age_days END ASC NULLS LAST,
+        CASE WHEN ${sortBy} = 'age_desc' THEN age_days END DESC NULLS LAST,
+        CASE WHEN ${sortBy} = 'arbitrage_score' THEN arbitrage_score END DESC NULLS LAST,
+        CASE WHEN ${sortBy} = 'multiplier' THEN pins_per_url END DESC NULLS LAST,
+        visibility_score DESC, total_saves DESC, domain ASC
+      LIMIT ${limit} OFFSET ${offset}
     )
     SELECT
-      *,
-      COUNT(*) OVER()::int AS total_filtered_domains,
-      SUM(top10_pins) OVER()::int AS global_top10_slots,
-      SUM(CASE WHEN top5_rn <= 5 THEN top10_pins ELSE 0 END) OVER()::int AS top5_global_slots,
-      COUNT(*) FILTER (WHERE age_years IS NOT NULL AND age_years <= 2.0 AND (top10_pins >= 1 OR total_saves >= 1000)) OVER()::int AS baby_giants_count,
-      COUNT(*) FILTER (WHERE accounts_count >= 2) OVER()::int AS multi_account_domains_count,
-      ROUND(AVG(pins_per_url) OVER(), 2) AS global_avg_multiplier
-    FROM modular_filtered
-    ORDER BY
-      CASE WHEN ${sortBy} IN ('domain_asc', 'domain') THEN LOWER(domain) END ASC NULLS LAST,
-      CASE WHEN ${sortBy} = 'domain_desc' THEN LOWER(domain) END DESC NULLS LAST,
-      CASE WHEN ${sortBy} = 'visibility' THEN visibility_score END DESC NULLS LAST,
-      CASE WHEN ${sortBy} = 'pins_count' THEN total_pins END DESC NULLS LAST,
-      CASE WHEN ${sortBy} = 'avg_rank' THEN avg_rank END ASC NULLS LAST,
-      CASE WHEN ${sortBy} = 'saves' THEN total_saves END DESC NULLS LAST,
-      CASE WHEN ${sortBy} = 'velocity' THEN avg_velocity END DESC NULLS LAST,
-      CASE WHEN ${sortBy} = 'age_asc' THEN age_days END ASC NULLS LAST,
-      CASE WHEN ${sortBy} = 'age_desc' THEN age_days END DESC NULLS LAST,
-      CASE WHEN ${sortBy} = 'arbitrage_score' THEN arbitrage_score END DESC NULLS LAST,
-      CASE WHEN ${sortBy} = 'multiplier' THEN pins_per_url END DESC NULLS LAST,
-      visibility_score DESC, total_saves DESC
-    LIMIT ${limit} OFFSET ${offset};
+      p.*,
+      s.total_filtered_domains,
+      s.global_top10_slots,
+      s.top5_global_slots,
+      s.baby_giants_count,
+      s.multi_account_domains_count,
+      s.global_avg_multiplier
+    FROM modular_stats s
+    LEFT JOIN modular_page p ON TRUE
+    WHERE s.total_filtered_domains > 0;
   `;
 }
 
 export function formatDomainsLeaderboardResponse(rows, { page, limit, includeCatalogOnly = true, cached = undefined } = {}) {
   const safeRows = Array.isArray(rows) ? rows : [];
-  const total = safeRows[0]?.total_filtered_domains || 0;
-  const globalTop10Raw = Number(safeRows[0]?.global_top10_slots || 0);
-  const top5Share = safeRows[0]?.top5_global_slots !== undefined
-    ? Number(safeRows[0].top5_global_slots)
-    : safeRows.slice(0, 5).reduce((acc, r) => acc + Number(r.top10_pins || 0), 0);
+  const dataRows = safeRows.filter((r) => r && r.domain != null && String(r.domain).trim() !== '');
+  const statsRow = safeRows[0] || null;
+  const total = Number(statsRow?.total_filtered_domains || 0);
+  const globalTop10Raw = Number(statsRow?.global_top10_slots || 0);
+  const top5Share = statsRow?.top5_global_slots !== undefined
+    ? Number(statsRow.top5_global_slots)
+    : dataRows.slice(0, 5).reduce((acc, r) => acc + Number(r.top10_pins || 0), 0);
   const top5MonopolyPct = globalTop10Raw > 0
     ? Number(Math.min(100, Math.max(0, (top5Share / globalTop10Raw) * 100)).toFixed(1))
     : 0;
-  const globalAvgMultiplier = safeRows[0]?.global_avg_multiplier != null
-    ? Number(safeRows[0].global_avg_multiplier)
+  const globalAvgMultiplier = statsRow?.global_avg_multiplier != null
+    ? Number(statsRow.global_avg_multiplier)
     : null;
 
   const parseNullableNumber = (val) => (
@@ -137,11 +155,11 @@ export function formatDomainsLeaderboardResponse(rows, { page, limit, includeCat
     overview: {
       total_domains: total,
       top5_monopoly_pct: top5MonopolyPct,
-      baby_giants_count: safeRows[0]?.baby_giants_count || 0,
-      multi_account_count: safeRows[0]?.multi_account_domains_count || 0,
+      baby_giants_count: Number(statsRow?.baby_giants_count || 0),
+      multi_account_count: Number(statsRow?.multi_account_domains_count || 0),
       avg_pins_per_url: globalAvgMultiplier != null ? globalAvgMultiplier : 0
     },
-    domains: safeRows.map((r) => {
+    domains: dataRows.map((r) => {
       const isLinkless = String(r.domain || '').trim().toLowerCase() === 'uploaded by user';
       const velocityVal = parseNullableNumber(r.daily_saves_velocity ?? r.avg_velocity);
       return {
@@ -181,11 +199,11 @@ export function formatDomainsLeaderboardResponse(rows, { page, limit, includeCat
         arbitrage_score: Number(r.arbitrage_score || 0)
       };
     }),
-    missing_age_domains: safeRows
+    missing_age_domains: dataRows
       .filter((r) => (!r.age_status || r.age_status === 'unchecked') && r.domain && String(r.domain).trim().toLowerCase() !== 'uploaded by user')
       .map((r) => r.domain)
       .slice(0, 8),
-    missing_ad_domains: safeRows
+    missing_ad_domains: dataRows
       .filter((r) => (!r.ad_network || r.ad_network === 'unchecked') && r.domain && String(r.domain).trim().toLowerCase() !== 'uploaded by user')
       .map((r) => r.domain)
       .slice(0, 10),

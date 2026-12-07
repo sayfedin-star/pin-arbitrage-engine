@@ -44,7 +44,7 @@ const safeOptNum = (v, fb) => ((typeof v === 'number' || typeof v === 'string') 
 async function executeDirectCreatorCrawl({
   sql, env, ctx, reply, body, numericWid, dispatchMode, targetBoardsInfo, resolvedTargets
 }) {
-  if (await guardDirectModeCircuitBreaker(env, reply)) return;
+  if (await guardDirectModeCircuitBreaker(env, reply, 'www')) return;
   const targets = resolvedTargets.isBatch
     ? resolvedTargets.ownedTargets.map((item) => ({
       id: item.owned?.id || item.rawId,
@@ -80,7 +80,8 @@ async function executeDirectCreatorCrawl({
       return apiOk({ execution_mode: 'direct', crawl_mode: 'pulse_only', results });
     } catch (err) {
       if (err?.message && (err.message.includes('429') || err.message.includes('403'))) {
-        safeWaitUntil(ctx, () => tripPinterestCircuitBreaker(env, `Rate limit in dispatch-crawl pulse: ${err.message}`, 900), 'tripPinterestCircuitBreaker');
+        const errHost = err?.host || 'www';
+        safeWaitUntil(ctx, () => tripPinterestCircuitBreaker(env, `Rate limit in dispatch-crawl pulse: ${err.message}`, 900, errHost), 'tripPinterestCircuitBreaker');
       }
       return apiError('DIRECT_PULSE_FAILED', redactSecrets(err?.message || String(err)), 500);
     }
@@ -193,10 +194,12 @@ async function executeDirectCreatorCrawl({
         });
         if (pinSyncRes?.rate_limited || pinSyncRes?.stopped_reason === 'rate_limited') {
           rateLimited = true;
+          const rlHost = pinSyncRes?.rate_limited_host || 'www';
           await tripPinterestCircuitBreaker(
             env,
             `Rate limit in direct board crawl (@${primary.username}): ${redactSecrets(pinSyncRes?.error || 'HTTP 429/403')}`,
-            900
+            900,
+            rlHost
           ).catch(() => {});
           break;
         }
@@ -234,7 +237,8 @@ async function executeDirectCreatorCrawl({
       await invalidateCreatorsCache(numericWid);
     } catch (err) {
       if (err?.message && (err.message.includes('429') || err.message.includes('403'))) {
-        await tripPinterestCircuitBreaker(env, `Rate limit in direct dispatch-crawl: ${err.message}`, 900).catch(() => {});
+        const errHost = err?.host || 'www';
+        await tripPinterestCircuitBreaker(env, `Rate limit in direct dispatch-crawl: ${err.message}`, 900, errHost).catch(() => {});
       }
     }
   }, 'creatorFullSweep');
@@ -289,17 +293,23 @@ export async function creatorsSyncRoutesPlugin(app) {
     });
     if (!resolvedTargets.ok) return resolvedTargets.response;
 
-    const sweepGate = await assertFullSweepOrUpgrade(sql, {
+    const sweepGateArgs = {
       owned: resolvedTargets.isBatch ? null : resolvedTargets.owned,
       ownedTargets: resolvedTargets.isBatch ? resolvedTargets.ownedTargets : null,
       body,
       workspaceId: numericWid,
       crawlMode: dispatchMode
-    });
-    if (!sweepGate.ok) return sweepGate.response;
-    if (sweepGate.upgraded) await invalidateCreatorsCache(numericWid);
+    };
+    const sweepCheck = await assertFullSweepOrUpgrade(sql, { ...sweepGateArgs, dryRun: true });
+    if (!sweepCheck.ok) return sweepCheck.response;
 
     if (body?.execution_mode === 'direct') {
+      if (await guardDirectModeCircuitBreaker(env, reply, 'www')) return;
+      if (sweepCheck.needsUpgrade) {
+        const committed = await assertFullSweepOrUpgrade(sql, { ...sweepGateArgs, dryRun: false });
+        if (!committed.ok) return committed.response;
+        if (committed.upgraded) await invalidateCreatorsCache(numericWid);
+      }
       return executeDirectCreatorCrawl({
         sql, env, ctx, reply, body, numericWid, dispatchMode, targetBoardsInfo, resolvedTargets
       });
@@ -317,6 +327,12 @@ export async function creatorsSyncRoutesPlugin(app) {
         503,
         { execution_mode: 'fleet' }
       );
+    }
+
+    if (sweepCheck.needsUpgrade) {
+      const committed = await assertFullSweepOrUpgrade(sql, { ...sweepGateArgs, dryRun: false });
+      if (!committed.ok) return committed.response;
+      if (committed.upgraded) await invalidateCreatorsCache(numericWid);
     }
 
     const isPulseOnly = dispatchMode === 'pulse_only';

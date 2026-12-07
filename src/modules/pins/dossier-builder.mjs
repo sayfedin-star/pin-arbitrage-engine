@@ -18,7 +18,7 @@ import {
   normalizeVisualAnnotations, resolveBestCanonicalMethod, synthesizeCanonicalMasterRecord
 } from './dossier-normalizers.mjs';
 import { buildDomainSummaryPayload } from './dossier-domain-summary.mjs';
-import { buildDossierSnapshotsAndTrajectory } from './dossier-trajectory.mjs';
+import { buildDossierSnapshotsAndTrajectory, projectCanonicalDailyRow } from './dossier-trajectory.mjs';
 import { pickFirstPositiveRank, buildCreatorSummaryPayload } from './dossier-creator-context.mjs';
 import {
   extractCreativeAndSeoFields,
@@ -207,7 +207,8 @@ export function buildUnifiedDossier({
   const boardSlug = toSafePrimitiveString(masterRecord?.board_slug)
     || (boardName ? boardName.toLowerCase().replace(/[^\w\s-]/g, '').trim().replace(/\s+/g, '-') : '');
   const boardUrl = sanitizeWireUrlOrRelativePath(
-    masterRecord?.board_url || snapMeta.board_url || newbornContextRow?.board_url || newbornContextRow?.discovery_board_url || ''
+    masterRecord?.board_url || snapMeta.board_url || newbornContextRow?.board_url || newbornContextRow?.discovery_board_url || '',
+    { pinterestBase: true }
   ) || ((creatorUsername && boardSlug) ? `https://www.pinterest.com/${creatorUsername}/${boardSlug}/` : null);
 
   const resolvedCreationMethod = resolveBestCanonicalMethod([
@@ -397,15 +398,29 @@ export function buildUnifiedDossier({
   };
 
   const sanitized = sanitizeDossierTrajectory(preSanitizeDossier);
-  if (sanitized?.creative && '_trajectoryStale24h' in sanitized.creative) {
-    delete sanitized.creative._trajectoryStale24h;
+  if (sanitized?.creative) {
+    if ('_trajectoryStale24h' in sanitized.creative) {
+      delete sanitized.creative._trajectoryStale24h;
+    }
+    const headRow = Array.isArray(sanitized?.trajectory?.daily_rows) ? sanitized.trajectory.daily_rows[0] : null;
+    if (!sanitized.trajectory?.is_day1_baseline && headRow) {
+      if (headRow.is_hydration_jump) {
+        sanitized.creative.daily_save_velocity = 0;
+        sanitized.creative.daily_repin_velocity = 0;
+        if (sanitized.creative.delta_saves_24h !== null) sanitized.creative.delta_saves_24h = 0;
+        if (sanitized.creative.delta_repins_24h !== null) sanitized.creative.delta_repins_24h = 0;
+      } else if (headRow.daily_repin_velocity !== null && headRow.daily_repin_velocity !== undefined && Number.isFinite(Number(headRow.daily_repin_velocity))) {
+        sanitized.creative.daily_repin_velocity = Number(headRow.daily_repin_velocity);
+      }
+    }
   }
 
-  const rangeDays = parseRangeDays(range);
-  if (rangeDays && Array.isArray(sanitized?.trajectory?.daily_rows)) {
+  if (Array.isArray(sanitized?.trajectory?.daily_rows)) {
+    const projectedRows = sanitized.trajectory.daily_rows.map(projectCanonicalDailyRow);
+    const rangeDays = parseRangeDays(range);
     sanitized.trajectory = {
       ...sanitized.trajectory,
-      daily_rows: sliceDailyRowsByRange(sanitized.trajectory.daily_rows, rangeDays)
+      daily_rows: rangeDays ? sliceDailyRowsByRange(projectedRows, rangeDays) : projectedRows
     };
   }
 

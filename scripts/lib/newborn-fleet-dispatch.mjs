@@ -81,36 +81,41 @@ export async function runNewbornFleetDispatch({ sql, parsedArgs, env = process.e
     preloadedRunRow = rows?.[0] || null;
   }
 
+  const resolvedDbRunWid = parsePositiveInt(preloadedRunRow?.workspace_id) || requestedWid;
   const targetWorkspaceIds = requestedMode === 'db_run'
-    ? [parsePositiveInt(preloadedRunRow?.workspace_id) || requestedWid || 1]
+    ? (resolvedDbRunWid !== null ? [resolvedDbRunWid] : [])
     : await resolveActiveWorkspaceIds(sql, requestedWid);
 
   let primarySchedule = null;
   let totalWatchlistCount = 0;
 
   if (requestedMode === 'db_run') {
-    const wid = targetWorkspaceIds[0];
-    const settings = await getNewbornSettings(sql, { workspaceId: wid });
-    primarySchedule = evaluateAutomationSchedule(settings, new Date(nowMs));
-    if (sql && typeof sql === 'function') {
-      const cntRows = await sql`
-        SELECT COUNT(*)::int AS total
-        FROM workspace_newborn_pins wnp
-        JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
-        LEFT JOIN keyword_folders kf
-          ON kf.id = wnp.folder_id
-         AND kf.workspace_id = wnp.workspace_id
-        WHERE wnp.workspace_id = ${wid}
-          AND wnp.stage = 'watchlist'
-          AND (wnp.folder_id IS NULL OR ${activeNewbornCampaignFilterSql(sql, 'kf')});
-      `;
-      totalWatchlistCount = Number(cntRows?.[0]?.total || 0);
+    const wid = targetWorkspaceIds[0] ?? null;
+    if (wid !== null) {
+      const settings = await getNewbornSettings(sql, { workspaceId: wid });
+      primarySchedule = evaluateAutomationSchedule(settings, new Date(nowMs));
+      if (sql && typeof sql === 'function') {
+        const cntRows = await sql`
+          SELECT COUNT(*)::int AS total
+          FROM workspace_newborn_pins wnp
+          JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
+          LEFT JOIN keyword_folders kf
+            ON kf.id = wnp.folder_id
+           AND kf.workspace_id = wnp.workspace_id
+          WHERE wnp.workspace_id = ${wid}
+            AND wnp.stage = 'watchlist'
+            AND (wnp.folder_id IS NULL OR ${activeNewbornCampaignFilterSql(sql, 'kf')});
+        `;
+        totalWatchlistCount = Number(cntRows?.[0]?.total || 0);
+      }
     }
 
     if (!resolvedRunId) {
       skipReason = 'missing_run_id';
     } else if (!sql || typeof sql !== 'function') {
       skipReason = 'database_unavailable';
+    } else if (wid === null) {
+      skipReason = preloadedRunRow ? 'missing_workspace_id' : 'run_not_found';
     } else {
       const runRow = preloadedRunRow;
       if (!resolvedClusterId && runRow?.cluster_id) {
@@ -250,7 +255,7 @@ export async function runNewbornFleetDispatch({ sql, parsedArgs, env = process.e
   }
 
   const outputWorkspaceId = requestedMode === 'db_run'
-    ? String(targetWorkspaceIds[0])
+    ? (targetWorkspaceIds[0] !== undefined ? String(targetWorkspaceIds[0]) : '')
     : (requestedWid !== null ? String(requestedWid) : (targetWorkspaceIds.length === 1 ? String(targetWorkspaceIds[0]) : 'all'));
   const schedule = primarySchedule || evaluateAutomationSchedule({}, new Date(nowMs));
   const watchlistCount = totalWatchlistCount;

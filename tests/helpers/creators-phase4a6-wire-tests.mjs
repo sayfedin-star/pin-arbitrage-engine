@@ -73,9 +73,9 @@ export async function runPhase4A6WireSweepTests() {
     }
     if (q.includes('FROM campaign_pin_graph_seeds s')) {
       return [
-        { folder_id: 10, workspace_id: 1, seed_pin_id: '100000000000811', title: 'Seed 1', image_url: xssEntity },
-        { folder_id: 10, workspace_id: 1, seed_pin_id: '100000000000812', title: 'Seed 2', image_url: xssEvilProtoRel },
-        { folder_id: 10, workspace_id: 1, seed_pin_id: '100000000000813', title: 'Seed 3', image_url: safePinProtoRel }
+        { folder_id: 10, workspace_id: 1, seed_pin_id: '100000000000811', status: 'crawled', title: 'Seed 1', image_url: xssEntity },
+        { folder_id: 10, workspace_id: 1, seed_pin_id: '100000000000812', status: 'crawled', title: 'Seed 2', image_url: xssEvilProtoRel },
+        { folder_id: 10, workspace_id: 1, seed_pin_id: '100000000000813', status: 'crawled', title: 'Seed 3', image_url: safePinProtoRel }
       ];
     }
     if (q.includes('SELECT COUNT(*)::int AS total') && q.includes('FROM public.workspace_creator_tracked_pins') && !q.includes('WITH direct_pins')) {

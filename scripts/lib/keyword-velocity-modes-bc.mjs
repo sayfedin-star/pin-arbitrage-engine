@@ -177,7 +177,10 @@ export async function runFolderPinPartitionMode({ sql, signal = null, cfg }) {
                 WHERE kfi.folder_id = ${fid}
                   AND kfi.is_active = TRUE
                   AND LOWER(tk.keyword) = ANY(${targetKeywordsList})
-                  AND (tk.metadata->>'phase1a_completed_token') IS DISTINCT FROM ${folderRunToken};
+                  AND COALESCE(
+                    tk.metadata->'phase1a_runs'->${folderRunToken}->>'completed_at',
+                    CASE WHEN tk.metadata->>'phase1a_completed_token' = ${folderRunToken} THEN ${folderRunToken} ELSE NULL END
+                  ) IS NULL;
               `
             : (scopedKeywordIds.length > 0
               ? barrierPollSql`
@@ -187,7 +190,10 @@ export async function runFolderPinPartitionMode({ sql, signal = null, cfg }) {
                   WHERE kfi.folder_id = ${fid}
                     AND kfi.is_active = TRUE
                     AND tk.id = ANY(${scopedKeywordIds})
-                    AND (tk.metadata->>'phase1a_completed_token') IS DISTINCT FROM ${folderRunToken};
+                    AND COALESCE(
+                      tk.metadata->'phase1a_runs'->${folderRunToken}->>'completed_at',
+                      CASE WHEN tk.metadata->>'phase1a_completed_token' = ${folderRunToken} THEN ${folderRunToken} ELSE NULL END
+                    ) IS NULL;
                 `
               : barrierPollSql`
                   SELECT COUNT(*)::int as pending
@@ -195,7 +201,10 @@ export async function runFolderPinPartitionMode({ sql, signal = null, cfg }) {
                   JOIN tracked_keywords tk ON tk.id = kfi.keyword_id
                   WHERE kfi.folder_id = ${fid}
                     AND kfi.is_active = TRUE
-                    AND (tk.metadata->>'phase1a_completed_token') IS DISTINCT FROM ${folderRunToken};
+                    AND COALESCE(
+                      tk.metadata->'phase1a_runs'->${folderRunToken}->>'completed_at',
+                      CASE WHEN tk.metadata->>'phase1a_completed_token' = ${folderRunToken} THEN ${folderRunToken} ELSE NULL END
+                    ) IS NULL;
                 `)
         ), { maxRetries: 2, baseDelayMs: 300, maxDelayMs: 1200 });
         pendingCount = Number(pendingRow?.pending || 0);

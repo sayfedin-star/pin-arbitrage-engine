@@ -415,6 +415,7 @@ export async function runCreatorTargetRoutingRegressionTests() {
     await d1.fetchCreatorBoards(serpCreator, true);
     await d1.fetchCreatorAllPins();
     await d1.fetchCreatorTrackedPins();
+    d1.confirmAction = async () => true;
     await d1.syncCompetitorBoardsAction(serpCreator);
     await d1.syncActiveCreatorNow();
     d1.selectedCreatorPinIds = ['1098245059167667976'];

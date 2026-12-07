@@ -78,6 +78,12 @@ function resolveOutboundCircuitBreakerHost(pathname) {
   }
   if (
     pathname === '/api/urls/global-saves' ||
+    pathname === '/api/urls/batch-global-saves' ||
+    pathname === '/api/pins/resolve-shortlink'
+  ) {
+    return 'api';
+  }
+  if (
     /^\/api\/creators\/[^/]+\/latest-pins$/.test(pathname) ||
     /^\/api\/creators\/[^/]+\/boards\/[^/]+\/latest-pins$/.test(pathname)
   ) {

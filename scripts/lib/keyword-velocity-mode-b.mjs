@@ -125,7 +125,10 @@ export async function runSingleKeywordPartitionMode({ sql, signal = null, cfg })
         const pollDelayMs = (Date.now() - barrierStart) < 10_000 ? 500 : 1000;
         try {
           const rows = await withDbRetry(() => barrierPollSql`
-            SELECT metadata->>'phase1a_completed_token' AS barrier_token
+            SELECT COALESCE(
+              CASE WHEN (metadata->'phase1a_runs'->${runToken}->>'completed_at') IS NOT NULL THEN ${runToken} ELSE NULL END,
+              metadata->>'phase1a_completed_token'
+            ) AS barrier_token
             FROM tracked_keywords WHERE id = ${kwRow.id}
           `, { maxRetries: 2, baseDelayMs: 300, maxDelayMs: 1200 });
           if (rows?.[0]?.barrier_token === runToken) break;
