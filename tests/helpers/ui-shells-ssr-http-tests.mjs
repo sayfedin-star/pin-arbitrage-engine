@@ -36,7 +36,6 @@ export async function runFastifySsrAndAssetHttpTests() {
       ['GET', '/api/newborn/profiles'],
       ['GET', '/api/creators/pinarchive-overview'],
       ['GET', '/assets/js/pulse.js'],
-      ['GET', '/pulse'],
       ['GET', '/keywords/discovery'],
       ['GET', '/folders/42/pulse'],
       ['GET', '/campaigns/42/pulse'],
@@ -49,7 +48,7 @@ export async function runFastifySsrAndAssetHttpTests() {
     }
 
     const phase4bAndCoreSsr = [
-      '/domains/example.com', '/radar', '/creators',
+      '/domains/example.com', '/radar', '/pulse', '/creators',
       '/keywords', '/campaigns', '/campaigns/42',
       '/campaigns/42/inbox', '/campaigns/42/settings',
       '/discover', '/discover/trends', '/settings'
@@ -62,7 +61,7 @@ export async function runFastifySsrAndAssetHttpTests() {
       assert.ok(csp.length > 0, `GET ${ssrUrl} must emit Content-Security-Policy header`);
       assert.equal(csp.includes('unpkg.com'), false, `CSP on ${ssrUrl} must omit unpkg.com`);
       assert.match(csp, /connect-src\s+'self'(?:\s*;|$)/, `CSP on ${ssrUrl} must enforce connect-src 'self'`);
-      if (ssrUrl === '/radar') assert.match(res.body, /\/assets\/js\/radar\.js\?v=/);
+      if (ssrUrl === '/radar' || ssrUrl === '/pulse') assert.match(res.body, /\/assets\/js\/radar\.js\?v=/);
       if (ssrUrl === '/campaigns/42/inbox') assert.match(res.body, /\/assets\/js\/folders\.js\?v=/);
       if (ssrUrl === '/settings') {
         assert.equal(/<body[^>]*x-data="settingsApp\(\)"[^>]*x-init="init\(\)"/.test(res.body), false, '/settings <body> must not double-invoke init()');

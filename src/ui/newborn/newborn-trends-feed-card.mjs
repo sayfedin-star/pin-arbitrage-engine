@@ -22,13 +22,13 @@ export function getNewbornTrendsFeedCardHtml() {
               <p class="text-xs text-slate-500 dark:text-slate-400">Browse up to 100 rising Pinterest trends, inspect 52-week curves, sort by growth or volume, and add winners to your basket.</p>
             </div>
             <div class="flex items-center gap-2 flex-wrap">
-              <select x-model="trendsFeedType" @change="loadTrendsFeed({ fromFilterChange: true })" aria-label="Trend feed type" class="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-xs text-slate-700 dark:text-slate-200">
+              <select x-model="trendsFeedType" @change="trendsPage = 1" aria-label="Trend feed type" class="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-xs text-slate-700 dark:text-slate-200">
                 <option value="growing">Growing</option>
                 <option value="seasonal">Seasonal</option>
                 <option value="monthly">Monthly</option>
                 <option value="yearly">Yearly</option>
               </select>
-              <select x-model="trendsFeedInterest" @change="loadTrendsFeed({ fromFilterChange: true })" aria-label="Interest category" class="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-xs text-slate-700 dark:text-slate-200">
+              <select x-model="trendsFeedInterest" @change="trendsPage = 1" aria-label="Interest category" class="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-xs text-slate-700 dark:text-slate-200">
                 <option value="all">All Interests</option>
                 <template x-for="cat in l1InterestsCatalog" :key="cat.slug">
                   <option :value="cat.slug" x-text="cat.label"></option>
@@ -120,6 +120,12 @@ export function getNewbornTrendsFeedCardHtml() {
               </template>
 
               <button type="button"
+                      @click="hydrateVisibleTrendSparklines()"
+                      :disabled="isHydratingSparklines || getPaginatedTrendsFeedItems().length === 0"
+                      class="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-50 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+                      x-text="isHydratingSparklines ? 'Loading...' : 'Load Sparklines'"></button>
+
+              <button type="button"
                       @click="enrichCurrentTrendsPageVolumes()"
                       :disabled="isEnrichingTrendsPage || getPaginatedTrendsFeedItems().length === 0"
                       class="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-50 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
@@ -142,10 +148,16 @@ export function getNewbornTrendsFeedCardHtml() {
               </div>
 
               <button type="button"
-                      @click="refreshTrendsFeed()"
-                      :disabled="isRefreshingTrendsFeed"
+                      @click="loadTrendsFeed()"
+                      :disabled="isLoadingTrendsFeed || isRefreshingTrendsFeed"
                       class="px-3 py-1.5 rounded-lg bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white disabled:opacity-50 text-xs font-semibold cursor-pointer"
-                      x-text="isRefreshingTrendsFeed ? 'Fetching...' : 'Fetch Feed'"></button>
+                      x-text="isLoadingTrendsFeed ? 'Fetching...' : 'Fetch Feed'"></button>
+
+              <button type="button"
+                      @click="refreshTrendsFeed()"
+                      :disabled="isRefreshingTrendsFeed || isLoadingTrendsFeed"
+                      class="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+                      x-text="isRefreshingTrendsFeed ? 'Refreshing...' : 'Refresh Live Trends'"></button>
             </div>
           </div>
 
@@ -171,9 +183,25 @@ export function getNewbornTrendsFeedCardHtml() {
             </div>
           </template>
 
+          <template x-if="trendsFeedLoaded && trendsFeedCacheInsufficient && getSortedTrendsFeedItems().length > 0">
+            <div class="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 flex items-center justify-between gap-2 flex-wrap text-xs text-slate-600 dark:text-slate-300">
+              <span>Cached feed is partial for the selected filter.</span>
+              <button type="button" @click="refreshTrendsFeed()" :disabled="isRefreshingTrendsFeed" class="px-2.5 py-1 rounded-lg bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 text-[11px] font-semibold cursor-pointer disabled:opacity-50">Refresh Live Trends</button>
+            </div>
+          </template>
+
           <template x-if="getSortedTrendsFeedItems().length === 0">
-            <div class="p-6 rounded-xl border border-dashed border-slate-200 dark:border-slate-800 text-center text-xs text-slate-500 dark:text-slate-400">
-              No matching trends for this filter yet. Click Fetch Feed to pull live Pinterest trends or adjust filters.
+            <div class="p-6 rounded-xl border border-dashed border-slate-200 dark:border-slate-800 text-center space-y-2.5">
+              <p class="text-xs text-slate-600 dark:text-slate-300"
+                 x-text="trendsFeedLoaded ? 'No cached Pinterest trends match these filters yet. Pull a live refresh on demand.' : 'Rising Trends Feed loads strictly on demand. Select your filters and click Fetch Feed.'"></p>
+              <div class="inline-flex items-center gap-2 flex-wrap justify-center">
+                <button type="button" @click="loadTrendsFeed()" :disabled="isLoadingTrendsFeed || isRefreshingTrendsFeed"
+                        class="px-3.5 py-1.5 rounded-lg bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white disabled:opacity-50 text-xs font-semibold cursor-pointer"
+                        x-text="isLoadingTrendsFeed ? 'Fetching...' : 'Fetch Feed'"></button>
+                <button type="button" @click="refreshTrendsFeed()" :disabled="isRefreshingTrendsFeed || isLoadingTrendsFeed"
+                        class="px-3.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+                        x-text="isRefreshingTrendsFeed ? 'Refreshing...' : 'Refresh Live Trends'"></button>
+              </div>
             </div>
           </template>
 

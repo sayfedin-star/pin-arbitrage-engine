@@ -65,6 +65,9 @@ export function getDomainsStudioHubPinsKeywordsHtml() {
                                     <span>Decaying</span>
                                   </span>
                                 </template>
+                                <template x-if="p.is_catalog_only">
+                                  <span class="px-1.5 py-0.5 rounded text-[9px] font-semibold font-mono bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700">Catalog</span>
+                                </template>
                                 <template x-if="p.is_video">
                                   <span class="px-1.5 py-0.5 rounded text-[9px] font-semibold font-mono bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700">Video</span>
                                 </template>
@@ -166,7 +169,7 @@ export function getDomainsStudioHubPinsKeywordsHtml() {
 
                 <template x-if="filteredDossierPins().length === 0">
                   <div class="py-12 text-center text-slate-500 dark:text-slate-400 font-mono tabular-nums text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl">
-                    <span>No ranked pins matched your search or filters.</span>
+                    <span>No pins matched your search or filters.</span>
                     <button type="button" @click="clearDossierFilters()" class="ml-2 text-slate-900 dark:text-slate-100 underline font-bold cursor-pointer">Reset filters</button>
                   </div>
                 </template>

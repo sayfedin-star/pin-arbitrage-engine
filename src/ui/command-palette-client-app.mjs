@@ -25,6 +25,7 @@ export function getAppSidebarClientScriptCode() {
       function formatCompactNum(val) {
         var n = Number(val || 0);
         if (!isFinite(n) || n <= 0) return '0';
+        if (n >= 10000001) return '10M+';
         if (n >= 1000000) return (n / 1000000).toFixed(1).replace(/[.]0$/, '') + 'M';
         if (n >= 1000) return (n / 1000).toFixed(1).replace(/[.]0$/, '') + 'K';
         return String(Math.round(n));
@@ -135,9 +136,10 @@ export function getAppSidebarClientScriptCode() {
 
               if (Array.isArray(res.keywords) && res.keywords.length > 0) {
                 var kwItems = res.keywords.map(function(k) {
-                  var vel = Number(k.avg_daily_velocity || 0);
+                  var hasVol = k.search_volume != null && k.search_volume !== '' && isFinite(Number(k.search_volume));
+                  var volText = hasVol ? (formatCompactNum(Number(k.search_volume)) + ' vol') : '— vol';
                   var pins = Number(k.active_pin_count || 0);
-                  return { uid: 'kw-' + k.id, idx: idx++, kind: 'keyword', isActive: k.is_active !== false, title: decodeText(k.keyword), subtitle: decodeText(k.category || 'General') + (vel > 0 ? (' · ' + vel.toFixed(0) + '/d vel') : ''), metric: pins + ' pins', iconGlyph: 'K', iconClass: SLATE_BADGE, url: k.url };
+                  return { uid: 'kw-' + k.id, idx: idx++, kind: 'keyword', isActive: k.is_active !== false, title: decodeText(k.keyword), subtitle: decodeText(k.category || 'General') + ' · ' + volText, metric: pins + ' pins', iconGlyph: 'K', iconClass: SLATE_BADGE, url: k.url };
                 });
                 sections.push({ key: 'keywords', title: 'Keywords', badge: kwItems.length + ' match' + (kwItems.length === 1 ? '' : 'es'), items: kwItems });
               }
@@ -319,7 +321,7 @@ export function getAppSidebarClientScriptCode() {
                 if (activeWsId !== this.getCmdWorkspaceId()) return;
                 var entities = (data && data.entities) ? data.entities : {
                   keywords: Array.isArray(data?.results) ? data.results.map(function(r) {
-                    return { id: r.id || r.keyword, keyword: r.keyword, url: r.url || ('/keywords/' + encodeURIComponent(String(r.keyword || '').toLowerCase().trim().split(' ').filter(Boolean).join('-'))), active_pin_count: r.active_pin_count ?? r.pin_count ?? 0, avg_daily_velocity: r.avg_daily_velocity ?? 0, is_active: r.is_active !== false };
+                    return { id: r.id || r.keyword, keyword: r.keyword, url: r.url || ('/keywords/' + encodeURIComponent(String(r.keyword || '').toLowerCase().trim().split(' ').filter(Boolean).join('-'))), active_pin_count: r.active_pin_count ?? r.pin_count ?? 0, search_volume: r.search_volume ?? null, is_active: r.is_active !== false };
                   }) : [],
                   creators: [],
                   folders: [],

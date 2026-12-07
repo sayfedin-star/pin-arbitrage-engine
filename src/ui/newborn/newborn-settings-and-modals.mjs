@@ -237,9 +237,30 @@ export function getNewbornSettingsAndModalsHtml() {
                 </select>
               </label>
             </template>
+            <label class="flex items-center justify-between gap-2 p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 cursor-pointer">
+              <div class="flex items-center gap-2">
+                <input type="checkbox" x-model="basketCampaignForm.extractNewbornPins" class="rounded border-slate-300 dark:border-slate-700 text-slate-900 focus:ring-slate-500" />
+                <div>
+                  <span class="font-semibold text-slate-900 dark:text-slate-100 block">Extract Newborn Pins</span>
+                  <span class="text-[11px] text-slate-500 dark:text-slate-400">Run multi-surface Newborn discovery on intake.</span>
+                </div>
+              </div>
+              <span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300" x-text="basketCampaignForm.extractNewbornPins ? 'ON' : 'OFF'"></span>
+            </label>
+            <div class="p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 space-y-2" :class="basketCampaignForm.extractNewbornPins ? '' : 'opacity-60'">
+              <span class="text-[10px] font-mono uppercase text-slate-500 dark:text-slate-400 block">Discovery Surfaces (Workspace Defaults)</span>
+              <div class="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                <template x-for="sf in [{k:'search', l:'Search'}, {k:'idea_page', l:'Idea Page'}, {k:'boards', l:'Boards'}, {k:'related_pins', l:'Related Pins'}, {k:'home_feed', l:'Home Feed'}]" :key="sf.k">
+                  <label class="inline-flex items-center gap-1.5 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+                    <input type="checkbox" :checked="Boolean(basketCampaignForm.surfaces[sf.k])" :disabled="!basketCampaignForm.extractNewbornPins" @change="toggleBasketSurface(sf.k)" class="rounded border-slate-300 dark:border-slate-700 text-slate-900" />
+                    <span x-text="sf.l"></span>
+                  </label>
+                </template>
+              </div>
+            </div>
             <label class="inline-flex items-center gap-2 font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">
               <input type="checkbox" x-model="basketCampaignForm.trackTopNDaily" class="rounded border-slate-300 dark:border-slate-700 text-slate-900" />
-              <span>Track Top N SERP Daily</span>
+              <span x-text="'Track Top ' + (basketCampaignForm.serpTopN || 25) + ' SERP Daily'">Track Top 25 SERP Daily</span>
             </label>
           </div>
           <div class="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">

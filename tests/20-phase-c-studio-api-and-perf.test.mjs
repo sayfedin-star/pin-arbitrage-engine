@@ -166,7 +166,7 @@ describe('20. Phase C — Creator Studio API, Isolation & Latest-Pins Previews',
     assert.ok(trackedCalls.length >= 2 && trackedCalls.every((c) => c.sql.includes('source_folder_id =') && c.values.includes(12)), 'tracked-pins must filter by source_folder_id');
   });
 
-  it('separates www vs pidgets CBs on latest-pins, adds board latest-pins with full_sweep + workspace-safe in_workspace_db, and mounts exact 179 total / 148 /api/* routes after Phase E1 retirement', async () => {
+  it('separates www vs pidgets CBs on latest-pins, adds board latest-pins with full_sweep + workspace-safe in_workspace_db, and mounts exact 180 total (with /pulse SSR parity) / 148 /api/* routes', async () => {
     const sql = createMockSql((q, vals) => {
       if (/FROM workspaces w/i.test(q)) return WORKSPACES_FIXTURE;
       if (/creator_workspaces/i.test(q)) {
@@ -194,10 +194,11 @@ describe('20. Phase C — Creator Studio API, Isolation & Latest-Pins Previews',
     resetPinterestCircuitBreaker();
     try {
       await app.ready();
-      // Route count check: Phase C (182 total / 151 /api/*) minus final 3 retired Phase-E1 legacy dossier routes = 179 total / 148 /api/*
+      // Route count check: Phase E1 (179 total / 148 /api/*) + Stage 3 `/pulse` SSR parity = 180 total / 148 /api/*
       const apiRoutes = [...mountedRoutes].filter((k) => k.includes(' /api/'));
       assert.ok(mountedRoutes.has('GET /api/creators/:username/boards/:boardId/latest-pins'), 'New board latest-pins route must be mounted');
-      assert.equal(mountedRoutes.size, 179, `Expected exact 179 mounted non-HEAD routes after Phase E1, got ${mountedRoutes.size}`);
+      assert.ok(mountedRoutes.has('GET /pulse'), 'Stage 3 /pulse SSR parity route must be mounted');
+      assert.equal(mountedRoutes.size, 180, `Expected exact 180 mounted non-HEAD routes (Stage 3 /pulse SSR parity), got ${mountedRoutes.size}`);
       assert.equal(apiRoutes.length, 148, `Expected exact 148 mounted /api/* routes after Phase E1, got ${apiRoutes.length}`);
 
       // A. Board latest-pins happy path (200 + workspace-safe in_workspace_db), 403 FULL_SWEEP_REQUIRED, and 404 foreign board

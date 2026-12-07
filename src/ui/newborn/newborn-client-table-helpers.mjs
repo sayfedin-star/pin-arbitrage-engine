@@ -49,11 +49,11 @@ export function getNewbornClientTableHelpersJs() {
           this.loadTrendsExplorer(false);
         },
 
-        inspectTrendRow(rawTerm) {
+        async inspectTrendRow(rawTerm) {
           const clean = this.decodeText(rawTerm || '').trim();
           if (!clean) return;
           this.trendsQuery = clean;
-          this.loadTrendsExplorer(false);
+          await this.loadTrendsExplorer(false);
         },
 
         toggleTrendsSort(col) {
@@ -67,7 +67,6 @@ export function getNewbornClientTableHelpersJs() {
             this.trendsSortDir = col === 'keyword' ? 'asc' : 'desc';
           }
           this.trendsPage = 1;
-          this._maybeAutoHydrateVisibleTrends();
         },
 
         setTrendsSortBy(col) {
@@ -75,7 +74,6 @@ export function getNewbornClientTableHelpersJs() {
           this.trendsSortBy = next;
           this.trendsSortDir = next === 'keyword' ? 'asc' : 'desc';
           this.trendsPage = 1;
-          this._maybeAutoHydrateVisibleTrends();
         },
 
         getTrendRowHydration(term) {
@@ -199,7 +197,6 @@ export function getNewbornClientTableHelpersJs() {
         setTrendsPage(nextPage) {
           const totalPages = this.getTrendsTotalPages();
           this.trendsPage = Math.max(1, Math.min(totalPages, Math.floor(Number(nextPage) || 1)));
-          this._maybeAutoHydrateVisibleTrends();
           this.refreshIcons();
         },
 
@@ -215,7 +212,6 @@ export function getNewbornClientTableHelpersJs() {
           const n = Number(nextSize);
           this.trendsPageSize = (n === 10 || n === 25 || n === 50 || n === 100) ? n : 10;
           this.trendsPage = 1;
-          this._maybeAutoHydrateVisibleTrends();
           this.refreshIcons();
         },
 
@@ -243,17 +239,8 @@ export function getNewbornClientTableHelpersJs() {
           this.toast('Added ' + picked.length + ' trend terms to Basket', 'success');
         },
 
-        _canAutoHydrateTrendSparklines() {
-          return typeof window !== 'undefined' && Boolean(window.lucide);
-        },
-
-        _maybeAutoHydrateVisibleTrends() {
-          if (this._canAutoHydrateTrendSparklines()) {
-            this.hydrateVisibleTrendSparklines();
-          }
-        },
-
         async hydrateVisibleTrendSparklines() {
+          if (this.isHydratingSparklines) return;
           const pageRows = this.getPaginatedTrendsFeedItems().slice(0, 10);
           const queue = [];
           for (const tr of pageRows) {
@@ -264,46 +251,55 @@ export function getNewbornClientTableHelpersJs() {
             if (prev && (prev.loading || prev.done)) continue;
             queue.push({ term, key });
           }
-          if (queue.length === 0) return;
+          if (queue.length === 0) {
+            this.toast('Visible trend sparklines are already loaded.', 'info');
+            return;
+          }
+          this.isHydratingSparklines = true;
           const patchCache = (key, fields) => {
             const prev = this.trendsRowHydration[key] || {};
             this.trendsRowHydration = { ...this.trendsRowHydration, [key]: { ...prev, ...fields } };
           };
           for (const item of queue) patchCache(item.key, { loading: true });
 
-          const workers = Array.from({ length: Math.min(3, queue.length) }, async () => {
-            while (queue.length > 0) {
-              const item = queue.shift();
-              if (!item) break;
-              this._trendsHydrationInFlight++;
-              try {
-                const params = new URLSearchParams({
-                  term: item.term,
-                  country: this.selectedCountry || 'US'
-                });
-                const { data } = await this.apiJson('/api/keywords/trends?' + params.toString());
-                const counts = Array.isArray(data?.counts_52_weeks) && data.counts_52_weeks.length >= 2
-                  ? data.counts_52_weeks
-                  : (Array.isArray(data?.counts) && data.counts.length >= 2 ? data.counts : null);
-                const exactVol = Number(data?.exact_volume ?? data?.estimated_volume ?? 0);
-                const volIdx = data?.current_index != null && Number.isFinite(Number(data.current_index))
-                  ? Math.max(0, Math.min(100, Math.round(Number(data.current_index))))
-                  : null;
-                patchCache(item.key, {
-                  loading: false,
-                  done: true,
-                  ...(counts ? { counts } : {}),
-                  ...(Number.isFinite(exactVol) && exactVol > 0 ? { exact_volume: Math.round(exactVol) } : {}),
-                  ...(volIdx !== null ? { vol_index: volIdx } : {})
-                });
-              } catch (_) {
-                patchCache(item.key, { loading: false, done: true });
-              } finally {
-                this._trendsHydrationInFlight = Math.max(0, this._trendsHydrationInFlight - 1);
+          try {
+            const workers = Array.from({ length: Math.min(3, queue.length) }, async () => {
+              while (queue.length > 0) {
+                const item = queue.shift();
+                if (!item) break;
+                this._trendsHydrationInFlight++;
+                try {
+                  const params = new URLSearchParams({
+                    term: item.term,
+                    country: this.selectedCountry || 'US'
+                  });
+                  const { data } = await this.apiJson('/api/keywords/trends?' + params.toString());
+                  const counts = Array.isArray(data?.counts_52_weeks) && data.counts_52_weeks.length >= 2
+                    ? data.counts_52_weeks
+                    : (Array.isArray(data?.counts) && data.counts.length >= 2 ? data.counts : null);
+                  const exactVol = Number(data?.exact_volume ?? data?.estimated_volume ?? 0);
+                  const volIdx = data?.current_index != null && Number.isFinite(Number(data.current_index))
+                    ? Math.max(0, Math.min(100, Math.round(Number(data.current_index))))
+                    : null;
+                  patchCache(item.key, {
+                    loading: false,
+                    done: true,
+                    ...(counts ? { counts } : {}),
+                    ...(Number.isFinite(exactVol) && exactVol > 0 ? { exact_volume: Math.round(exactVol) } : {}),
+                    ...(volIdx !== null ? { vol_index: volIdx } : {})
+                  });
+                } catch (_) {
+                  patchCache(item.key, { loading: false, done: true });
+                } finally {
+                  this._trendsHydrationInFlight = Math.max(0, this._trendsHydrationInFlight - 1);
+                }
               }
-            }
-          });
-          await Promise.all(workers);
+            });
+            await Promise.all(workers);
+          } finally {
+            this.isHydratingSparklines = false;
+            this.refreshIcons();
+          }
         },
 
         async enrichSingleTrendVolume(rawTerm) {

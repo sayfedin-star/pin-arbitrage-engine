@@ -12,6 +12,9 @@ export function getKeywordsClientIntakeMembers() {
           if (!this.intakeForm.serp_top_n) {
             this.intakeForm.serp_top_n = Number(this.appSettings?.default_serp_top_n || 25);
           }
+          if (this.intakeForm.extract_newborn_pins === undefined) {
+            this.intakeForm.extract_newborn_pins = true;
+          }
           this.isIntakeModalOpen = true;
           this.$nextTick(() => { if (window.lucide) window.lucide.createIcons(); });
         },
@@ -41,6 +44,10 @@ export function getKeywordsClientIntakeMembers() {
 
         setIntakeTrackingMode(mode) {
           this.intakeForm.trackingMode = mode === 'newborn_only' ? 'newborn_only' : 'newborn_and_serp';
+        },
+
+        toggleIntakeSerpTracking(checked) {
+          this.intakeForm.trackingMode = checked ? 'newborn_and_serp' : 'newborn_only';
         },
 
         setIntakeSerpTopN(val) {
@@ -222,6 +229,7 @@ export function getKeywordsClientIntakeMembers() {
           try {
             const serpTopN = Math.min(100, Math.max(5, Number(this.intakeForm.serp_top_n) || 25));
             const runSerp = this.intakeForm.trackingMode !== 'newborn_only';
+            const extractNewborn = Boolean(this.intakeForm.extract_newborn_pins !== false);
             const payload = {
               keywords,
               folder_id: this.intakeForm.folder_id ? Number(this.intakeForm.folder_id) : (this.activeFolderId || null),
@@ -231,7 +239,8 @@ export function getKeywordsClientIntakeMembers() {
               execution_mode: 'fleet',
               run_expansion: Boolean(this.intakeForm.run_expansion),
               run_serp: runSerp,
-              run_newborn: true,
+              extract_newborn_pins: extractNewborn,
+              run_newborn: extractNewborn,
               enable_related_pins: Boolean(this.intakeForm.enable_related_pins),
               surfaces: this.intakeForm.surfaces || {},
               pin_graph_rules: this.appSettings?.pin_graph_rules || undefined

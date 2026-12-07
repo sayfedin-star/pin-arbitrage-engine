@@ -6,8 +6,9 @@
  */
 
 import { renderAppSidebar } from '../app-sidebar.mjs';
-import { renderSharedDocumentHead } from '../shared-head.mjs';
+import { renderSharedDocumentHead, compactHtmlFragment } from '../shared-head.mjs';
 import { renderPageBootstrapScript, renderClientJsScriptTag } from '../client-assets.mjs';
+import { getRadarPulsePanelHtml } from './radar-pulse-panel.mjs';
 
 export function getRadarPageHtml(initialTab = 'pulse', folderId = '') {
   const safeTab = ['pulse', 'creators', 'domains'].includes(String(initialTab || '').toLowerCase())
@@ -134,7 +135,7 @@ ${renderAppSidebar({
         <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-2xs">
           <div class="text-[11px] font-mono uppercase tracking-wider text-slate-500 dark:text-slate-400">Active Domains</div>
           <div class="mt-1.5 text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100" x-text="fmtNum(domainsSummary.total_domains)">0</div>
-          <div class="mt-1 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums" x-text="fmtNum(domainsSummary.total_pins) + ' mapped pins'">0 mapped pins</div>
+          <div class="mt-1 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums" x-text="domainsSummary.total_pins_is_partial ? (fmtNum(domainsSummary.total_pins) + ' pins (top ' + domainsSummary.sampled_domains_count + ')') : (fmtNum(domainsSummary.total_pins) + ' mapped pins')">0 mapped pins</div>
         </div>
         <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-2xs">
           <div class="text-[11px] font-mono uppercase tracking-wider text-slate-500 dark:text-slate-400">Total audience</div>
@@ -190,62 +191,28 @@ ${renderAppSidebar({
         <div role="alert" class="px-4 py-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 border-l-4 border-l-slate-900 dark:border-l-slate-100 text-xs text-slate-800 dark:text-slate-200" x-text="errorMessage"></div>
       </template>
 
-      <!-- PANEL 1: 24h Pulse -->
-      <template x-if="activeTab === 'pulse'">
-        <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden shadow-2xs">
-          <div class="overflow-x-auto">
-            <table class="w-full text-left border-collapse">
-              <thead>
-                <tr class="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 text-[11px] font-mono uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                  <th class="px-4 py-3">Pin</th>
-                  <th class="px-4 py-3">Domain / Source</th>
-                  <th class="px-4 py-3 text-right">Saves</th>
-                  <th class="px-4 py-3 text-right" x-text="'Gain (' + timeframe + ')'">Gain</th>
-                  <th class="px-4 py-3 text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody class="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
-                <template x-for="pin in filteredPulse" :key="pin.pin_id">
-                  <tr class="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition">
-                    <td class="px-4 py-3 max-w-md">
-                      <div class="flex items-center gap-3">
-                        <template x-if="safeImg(pin.image_url)">
-                          <img :src="safeImg(pin.image_url)" alt="" loading="lazy" referrerpolicy="no-referrer" class="w-10 h-12 rounded-lg object-cover border border-slate-200 dark:border-slate-700 shrink-0 bg-slate-100 dark:bg-slate-800" />
-                        </template>
-                        <div class="min-w-0">
-                          <a :href="'/pin/' + encodeURIComponent(pin.pin_id)" class="font-semibold text-slate-900 dark:text-slate-100 hover:underline line-clamp-2" x-text="decodeTitle(pin.title) || ('Pin #' + pin.pin_id)"></a>
-                          <div class="text-[11px] font-mono text-slate-500 dark:text-slate-400 mt-0.5 truncate" x-text="decodeTitle(pin.keyword_text || pin.keyword || '') || pin.pin_id"></div>
-                        </div>
-                      </div>
-                    </td>
-                    <td class="px-4 py-3 font-mono text-slate-600 dark:text-slate-400" x-text="pin.domain || pin.clean_domain || 'Uploaded by user'"></td>
-                    <td class="px-4 py-3 text-right font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100" x-text="fmtNum(pin.save_count ?? pin.repin_count ?? pin.saves)"></td>
-                    <td class="px-4 py-3 text-right font-mono tabular-nums font-semibold">
-                      <span
-                        class="inline-flex items-center px-1.5 py-0.5 rounded-md text-[11px]"
-                        :class="pinGain(pin) !== null && pinGain(pin) > 0 ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400' : 'text-slate-500 dark:text-slate-400'"
-                        x-text="fmtSigned(pinGain(pin))"></span>
-                    </td>
-                    <td class="px-4 py-3 text-right whitespace-nowrap">
-                      <button
-                        type="button"
-                        @click="toggleWatchlist('pin', pin.pin_id, decodeTitle(pin.title) || ('Pin #' + pin.pin_id))"
-                        class="px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition cursor-pointer"
-                        :class="isWatched('pin', pin.pin_id) ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100' : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'"
-                        x-text="isWatched('pin', pin.pin_id) ? 'Watchlisted' : '+ Watchlist'"></button>
-                    </td>
-                  </tr>
-                </template>
-              </tbody>
-            </table>
-          </div>
-          <template x-if="!isLoading && filteredPulse.length === 0">
-            <div class="p-10 text-center text-sm text-slate-500 dark:text-slate-400">
-              No pulse signals yet in this workspace. Add keywords to a Campaign or start a hunt in <a href="/discover" class="text-slate-900 dark:text-slate-100 font-semibold underline">Discover</a>.
+      <!-- Degraded Telemetry Notice -->
+      <template x-if="isPulseDegraded">
+        <div role="status" class="flex items-start justify-between gap-3 px-4 py-3 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/70 text-xs text-amber-900 dark:text-amber-200">
+          <div class="flex items-start gap-2.5 min-w-0">
+            <i data-lucide="alert-triangle" class="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" aria-hidden="true"></i>
+            <div>
+              <div class="font-semibold">Degraded Pulse Telemetry</div>
+              <p class="text-[11px] text-amber-800 dark:text-amber-200 mt-0.5">
+                One or more background pulse queries timed out. Showing partial verified metrics; refresh to retry full telemetry.
+              </p>
             </div>
-          </template>
+          </div>
+          <button
+            type="button"
+            @click="loadPulse()"
+            class="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 text-[11px] font-semibold text-amber-900 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/40 transition shrink-0 cursor-pointer">
+            Retry
+          </button>
         </div>
       </template>
+
+${compactHtmlFragment(getRadarPulsePanelHtml())}
 
       <!-- PANEL 2: Creator Hub -->
       <template x-if="activeTab === 'creators'">

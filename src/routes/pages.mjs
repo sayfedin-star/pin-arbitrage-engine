@@ -166,6 +166,7 @@ export async function pagesRoutesPlugin(app, options = {}) {
   };
   app.get('/', renderRadar);
   app.get('/radar', renderRadar);
+  app.get('/pulse', renderRadar);
 
   app.get('/discover', async (request, reply) => {
     return sendHtmlPage(request, reply, async () => {

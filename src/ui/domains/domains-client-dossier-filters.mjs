@@ -5,14 +5,26 @@
 
 export function getDomainsClientDossierFilterMembers() {
   return `        filteredDossierPins() {
-          let list = this.dossierStatusFilter === 'catalog'
-            ? (Array.isArray(this.dossierData && this.dossierData.catalog_pins) ? [...this.dossierData.catalog_pins] : [])
-            : (Array.isArray(this.dossierData && this.dossierData.ranked_pins) ? [...this.dossierData.ranked_pins] : []);
-
-          if (this.dossierStatusFilter === 'active') {
-            list = list.filter(p => !p.is_displaced && p.best_rank !== null);
+          const ranked = Array.isArray(this.dossierData && this.dossierData.ranked_pins) ? this.dossierData.ranked_pins : [];
+          const catalog = Array.isArray(this.dossierData && this.dossierData.catalog_pins) ? this.dossierData.catalog_pins : [];
+          let list = [];
+          if (this.dossierStatusFilter === 'catalog') {
+            list = [...catalog];
+          } else if (this.dossierStatusFilter === 'active') {
+            list = ranked.filter(p => !p.is_displaced && p.best_rank !== null);
           } else if (this.dossierStatusFilter === 'displaced') {
-            list = list.filter(p => Boolean(p.is_displaced));
+            list = ranked.filter(p => Boolean(p.is_displaced));
+          } else {
+            const seenIds = new Set();
+            for (const p of ranked) {
+              const id = String(p && p.pin_id || '');
+              if (id) seenIds.add(id);
+              list.push(p);
+            }
+            for (const p of catalog) {
+              const id = String(p && p.pin_id || '');
+              if (!id || !seenIds.has(id)) list.push(p);
+            }
           }
 
           const selectedKw = (this.dossierSelectedKeyword || '').toLowerCase().trim();

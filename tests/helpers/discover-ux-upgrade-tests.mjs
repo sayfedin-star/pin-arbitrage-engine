@@ -214,8 +214,12 @@ export async function runDiscoverUxUpgradeTests() {
   const vmApp = rig.appInstance;
 
   // 2A. Top Surfaces pill toggles + Pin Targets overrides + Compact Idea Page strip
-  assert.equal(vmApp.getActiveSurfacesCount(), 4, 'Default enabled surfaces must be 4 / 5');
+  assert.equal(vmApp.getActiveSurfacesCount(), 3, 'V6 default enabled surfaces must be 3 / 5 (Search, Idea Page, Boards ON; Related & Home OFF)');
+  assert.equal(vmApp.huntPaths.related.enabled, false, 'Related surface must default OFF');
+  assert.equal(vmApp.huntPaths.home_feed.enabled, false, 'Home Feed surface must default OFF');
   vmApp.huntPaths.home_feed.enabled = true;
+  assert.equal(vmApp.getActiveSurfacesCount(), 4);
+  vmApp.huntPaths.related.enabled = true;
   assert.equal(vmApp.getActiveSurfacesCount(), 5);
   vmApp.huntPaths.search.target_pins = 750;
   vmApp.huntPaths.boards.max_boards = 15;
@@ -235,11 +239,17 @@ export async function runDiscoverUxUpgradeTests() {
   vmApp.ideaPageShowAllRelated = true;
   assert.equal(vmApp.getVisibleIdeaRelatedInterests().length, 14);
 
-  // 2B. Rising Trends Feed: default Table view, 10/page numbered pagination, column sorting, sparklines, Enrich Page Vol
+  // 2B. Rising Trends Feed: strictly on-demand Fetch Feed / Refresh Live Trends, Table view, 10/page pagination, column sorting, explicit sparklines & Enrich Page Vol
   assert.equal(vmApp.trendsFeedViewMode, 'table', 'Rising Trends Feed must default to Table view');
   assert.equal(vmApp.trendsPageSize, 10, 'Rising Trends Feed must default to 10 / page');
+  assert.equal(vmApp.trendsFeedLoaded, false, 'Rising Trends Feed must not auto-fetch on load');
 
   await vmApp.loadTrendsFeed();
+  assert.equal(vmApp.trendsFeedLoaded, true);
+  assert.equal(vmApp.trendsFeedCacheInsufficient, true, 'Cache miss on Fetch Feed must surface Refresh Live Trends CTA instead of auto-POSTing');
+  assert.equal(requests.some((r) => r.url === '/api/newborn/launchpad' && r.method === 'POST'), false, 'loadTrendsFeed must never silently auto-POST live refresh');
+
+  await vmApp.refreshTrendsFeed();
   assert.equal(vmApp.trendsFeedItems.length, 100);
   assert.equal(vmApp.getTrendsTotalPages(), 10);
   assert.equal(vmApp.getPaginatedTrendsFeedItems().length, 10);

@@ -44,8 +44,8 @@ export function renderCommandPaletteModalHtml() {
           @keydown.arrow-down.prevent="moveCmdSelection(1)"
           @keydown.arrow-up.prevent="moveCmdSelection(-1)"
           @keydown.enter.prevent="handleCmdSubmit()"
-          aria-label="Search keywords, creators, campaigns, domains, or Pin ID"
-          placeholder="Search keywords, @creators, campaigns, domains, or paste Pin ID..."
+          aria-label="Search keywords, pins, creators, campaigns, domains, or Pin ID"
+          placeholder="Search keywords, pins, @creators, campaigns, domains, or paste Pin ID..."
           class="flex-1 bg-transparent border-0 text-sm font-medium text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none"
         />
         <div class="flex items-center gap-1.5 shrink-0">
@@ -65,7 +65,7 @@ export function renderCommandPaletteModalHtml() {
         <!-- 1-char hint -->
         <template x-if="cmdTrimmed.length === 1 && !/^[0-9]+$/.test(cmdTrimmed)">
           <div class="px-3 py-2 text-[11px] text-slate-500 dark:text-slate-400 flex items-center justify-between bg-slate-50 dark:bg-slate-950/60 rounded-xl border border-slate-200 dark:border-slate-800">
-            <span>Type at least <strong class="text-slate-800 dark:text-slate-200 font-mono">2</strong> characters to search keywords, creators, campaigns &amp; domains</span>
+            <span>Type at least <strong class="text-slate-800 dark:text-slate-200 font-mono">2</strong> characters to search keywords, pins, creators, campaigns &amp; domains</span>
             <span class="font-mono text-[10px] text-slate-400">min 2 chars</span>
           </div>
         </template>

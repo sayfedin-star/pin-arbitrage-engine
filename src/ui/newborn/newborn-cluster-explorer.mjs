@@ -21,7 +21,7 @@ export function getNewbornClusterExplorerHtml() {
             <div>
               <h2 class="text-sm font-semibold text-slate-900 dark:text-slate-100">4-Source Cluster Builder</h2>
               <p class="text-xs text-slate-500 dark:text-slate-400">
-                Merges Pinterest Trends, Search Typeahead, Idea Page Taxonomy, and Related Interests into one deduplicated keyword cluster.
+                Merges Pinterest Trends, Search Typeahead, Idea Page Taxonomy, and Search Bubbles into one deduplicated keyword cluster.
               </p>
             </div>
 
@@ -97,7 +97,7 @@ export function getNewbornClusterExplorerHtml() {
           <div class="bg-white dark:bg-slate-900 rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 p-10 text-center space-y-2">
             <h3 class="text-sm font-semibold text-slate-900 dark:text-slate-100">Build a 4-Source Keyword Cluster</h3>
             <p class="text-xs text-slate-500 dark:text-slate-400 max-w-lg mx-auto">
-              Enter a seed keyword above to combine Pinterest Trends, Typeahead suggestions, Idea Page taxonomy, and Related Interests, then select targets to launch a multi-surface hunt.
+              Enter a seed keyword above to combine Pinterest Trends, Typeahead suggestions, Idea Page taxonomy, and Search Bubbles, then select targets to launch a multi-surface hunt.
             </p>
           </div>
         </template>
@@ -126,6 +126,7 @@ export function getNewbornClusterExplorerHtml() {
                     <span>Trends: <strong class="text-slate-900 dark:text-slate-100" x-text="countClusterBySource('trends')"></strong></span>
                     <span>Typeahead: <strong class="text-slate-900 dark:text-slate-100" x-text="countClusterBySource('typeahead')"></strong></span>
                     <span>Idea / Related: <strong class="text-slate-900 dark:text-slate-100" x-text="countClusterBySource('idea_page')"></strong></span>
+                    <span>Search Bubbles: <strong class="text-slate-900 dark:text-slate-100" x-text="countClusterBySource('search_bubbles')"></strong></span>
                     <span>Enriched: <strong class="text-slate-900 dark:text-slate-100" x-text="(activeCluster.enriched_count || 0) + ' / ' + (activeCluster.keyword_count || (activeCluster.keywords || []).length)"></strong></span>
                   </div>
                 </div>
@@ -259,6 +260,7 @@ export function getNewbornClusterExplorerHtml() {
                       <option value="trends">Trends</option>
                       <option value="typeahead">Typeahead</option>
                       <option value="idea_page">Idea Page / Related</option>
+                      <option value="search_bubbles">Search Bubbles</option>
                     </select>
 
                     <button type="button"

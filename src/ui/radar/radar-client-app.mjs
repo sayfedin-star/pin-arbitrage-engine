@@ -1,9 +1,11 @@
 /**
  * src/ui/radar/radar-client-app.mjs
  *
- * Calm Slate Monochrome Alpine.js client controller for Workspace Radar (`/radar`).
- * Leaf module (zero imports) — routes text decoding & toasts through `window.PAE`.
+ * Calm Slate Monochrome Alpine.js client controller for Workspace Radar (`/radar`, `/pulse`).
+ * Composes watchlist & filter helpers from `./radar-client-helpers.mjs`.
  */
+
+import { getRadarWatchlistAndFilterMembers } from './radar-client-helpers.mjs';
 
 export function getRadarClientAppScript() {
   return `
@@ -26,6 +28,7 @@ export function getRadarClientAppScript() {
         if (val === null || val === undefined || (typeof val === 'string' && val.trim() === '')) return '—';
         var n = Number(val);
         if (!isFinite(n)) return '—';
+        if (n >= 10000001) return '10M+';
         var abs = Math.abs(n);
         if (abs >= 1000000000) return (n / 1000000000).toFixed(1).replace(/[.]0$/, '') + 'B';
         if (abs >= 1000000) return (n / 1000000).toFixed(1).replace(/[.]0$/, '') + 'M';
@@ -76,18 +79,23 @@ export function getRadarClientAppScript() {
           isSidebarCollapsed: (typeof localStorage !== 'undefined' && (localStorage.getItem('pae_sidebar_collapsed') === 'true' || localStorage.getItem('pa_sidebar_collapsed') === 'true')),
 
           activeTab: initialTab,
+          pulseFeedView: 'breakouts',
           scopedFolderId: scopedFolderId,
           timeframe: '24h',
           searchQuery: '',
           isLoading: false,
+          isPulseDegraded: false,
           errorMessage: '',
 
           pulsePins: [],
+          freshRocketPins: [],
+          vaultSurgePins: [],
+          creatorBreakouts: [],
           pulseSummary: { total_pins: 0, total_gain: 0, hot_pins: 0 },
           creators: [],
           creatorsSummary: { tracked_profiles: 0, total_pins: 0, total_audience: 0, avg_monthly_views: 0 },
           domains: [],
-          domainsSummary: { total_domains: 0, total_pins: 0 },
+          domainsSummary: { total_domains: 0, total_pins: 0, total_pins_is_partial: false, sampled_domains_count: 0 },
           watchlistKeys: {},
           _hasInitialized: false,
 
@@ -195,7 +203,21 @@ export function getRadarClientAppScript() {
 
           domainGain(dom) {
             if (!dom) return null;
-            return firstFiniteNum([dom.avg_velocity, dom.gain_24h, dom.saves_gain_24h], null);
+            return firstFiniteNum([dom.daily_saves_velocity, dom.avg_velocity, dom.gain_24h, dom.saves_gain_24h], null);
+          },
+
+          setPulseFeedView(view) {
+            var valid = ['breakouts', 'fresh_rockets', 'vault_surges', 'creator_breakouts'];
+            var next = valid.indexOf(String(view || '')) !== -1 ? String(view) : 'breakouts';
+            if (this.pulseFeedView === next) return;
+            this.pulseFeedView = next;
+            if (typeof this.$nextTick === 'function') {
+              this.$nextTick(function() {
+                if (typeof lucide !== 'undefined' && typeof lucide.createIcons === 'function') {
+                  lucide.createIcons();
+                }
+              });
+            }
           },
 
           setTimeframe(tf) {
@@ -228,6 +250,7 @@ export function getRadarClientAppScript() {
 
           async loadPulse() {
             var req = pulseGate.next();
+            this.isPulseDegraded = false;
             try {
               var reqFn = (typeof window !== 'undefined' && typeof window.apiFetch === 'function') ? window.apiFetch : fetch;
               var url = '/api/pulse/24h?window=' + encodeURIComponent(this.timeframe) + (this.scopedFolderId ? ('&folder_id=' + encodeURIComponent(this.scopedFolderId)) : '');
@@ -241,10 +264,18 @@ export function getRadarClientAppScript() {
               }
               var data = await res.json();
               if (!req.isCurrent()) return;
+              if (!data || data.success === false) {
+                this.errorMessage = String((data && (data.message || data.error)) || 'Failed to load Pulse data.');
+                return;
+              }
+              this.isPulseDegraded = data.degraded === true;
               var rows = Array.isArray(data.breakout_pins)
                 ? data.breakout_pins
                 : (Array.isArray(data.pins) ? data.pins : (Array.isArray(data.data) ? data.data : []));
               this.pulsePins = rows.slice(0, 60);
+              this.freshRocketPins = Array.isArray(data.fresh_rocket_pins) ? data.fresh_rocket_pins.slice(0, 60) : [];
+              this.vaultSurgePins = Array.isArray(data.vault_surge_pins) ? data.vault_surge_pins.slice(0, 60) : [];
+              this.creatorBreakouts = Array.isArray(data.creator_breakouts) ? data.creator_breakouts.slice(0, 40) : [];
               var gainSum = 0;
               var gainCovered = 0;
               var hotCount = 0;
@@ -326,132 +357,31 @@ export function getRadarClientAppScript() {
                 return;
               }
               var data = await res.json();
+              if (!data || data.success === false) {
+                if (!this.errorMessage) this.errorMessage = String((data && (data.message || data.error)) || 'Failed to load Domains data.');
+                return;
+              }
               var rows = Array.isArray(data.domains) ? data.domains : (Array.isArray(data.data) ? data.data : []);
               this.domains = rows;
-              var totalPins = 0;
+              var ov = data.overview || {};
+              var totalDomains = firstFiniteNum([ov.total_domains, data.total_domains, data.total_count, data.total, rows.length], 0);
+              var serverTotalPins = firstFiniteNum([ov.total_pins, ov.mapped_pins, data.total_pins], null);
+              var rowPinsSum = 0;
               for (var i = 0; i < rows.length; i++) {
-                totalPins += firstFiniteNum([rows[i].pin_count, rows[i].total_pins], 0);
+                rowPinsSum += firstFiniteNum([rows[i].pin_count, rows[i].total_pins], 0);
               }
+              var isExactTotal = serverTotalPins !== null || rows.length >= totalDomains;
               this.domainsSummary = {
-                total_domains: firstFiniteNum([data.total_domains, data.total_count, data.total, rows.length], 0),
-                total_pins: totalPins
+                total_domains: totalDomains,
+                total_pins: serverTotalPins !== null ? serverTotalPins : rowPinsSum,
+                total_pins_is_partial: !isExactTotal,
+                sampled_domains_count: rows.length
               };
             } catch (err) {
               if (!this.errorMessage) this.errorMessage = String((err && err.message) || 'Failed to load Domains data.');
             }
           },
-
-          async loadWatchlistIndex() {
-            try {
-              var reqFn = (typeof window !== 'undefined' && typeof window.apiFetch === 'function') ? window.apiFetch : fetch;
-              var res = await reqFn('/api/watchlist?limit=500', { credentials: 'same-origin' });
-              if (!res.ok) {
-                if (!this.errorMessage) this.errorMessage = 'Failed to load Watchlist state (HTTP ' + res.status + ').';
-                return;
-              }
-              var data = await res.json();
-              var items = Array.isArray(data.items) ? data.items : [];
-              var map = {};
-              for (var i = 0; i < items.length; i++) {
-                var it = items[i];
-                map[String(it.entity_type) + ':' + String(it.entity_key).toLowerCase()] = true;
-              }
-              this.watchlistKeys = map;
-            } catch (err) {
-              if (!this.errorMessage) this.errorMessage = String((err && err.message) || 'Failed to load Watchlist state.');
-            }
-          },
-
-          isWatched(entityType, entityKey) {
-            return Boolean(this.watchlistKeys[String(entityType) + ':' + String(entityKey || '').toLowerCase()]);
-          },
-
-          async toggleWatchlist(entityType, entityKey, displayName, sweepMode) {
-            if (!entityKey) return;
-            if (entityType === 'domain' && this.isOrganicDomain(entityKey)) return;
-            var key = String(entityType) + ':' + String(entityKey).toLowerCase();
-            var reqFn = (typeof window !== 'undefined' && typeof window.apiFetch === 'function') ? window.apiFetch : fetch;
-            if (this.watchlistKeys[key]) {
-              try {
-                var delRes = await reqFn(
-                  '/api/watchlist?entity_type=' + encodeURIComponent(entityType) + '&entity_key=' + encodeURIComponent(String(entityKey)),
-                  { method: 'DELETE', credentials: 'same-origin', headers: { Accept: 'application/json' } }
-                );
-                if (delRes.ok) {
-                  var nextMap = Object.assign({}, this.watchlistKeys);
-                  delete nextMap[key];
-                  this.watchlistKeys = nextMap;
-                  this.showToast('Removed from Watchlist', 'info');
-                } else {
-                  var delErr = await delRes.json().catch(function() { return {}; });
-                  this.showToast(delErr.message || delErr.error || 'Could not remove from Watchlist', 'error');
-                }
-              } catch (_) {
-                this.showToast('Network error updating Watchlist', 'error');
-              }
-              return;
-            }
-            await this.addToWatchlist(entityType, entityKey, displayName, sweepMode);
-          },
-
-          async addToWatchlist(entityType, entityKey, displayName, sweepMode) {
-            if (!entityKey) return;
-            try {
-              var reqFn = (typeof window !== 'undefined' && typeof window.apiFetch === 'function') ? window.apiFetch : fetch;
-              var payload = {
-                entity_type: entityType,
-                entity_key: String(entityKey),
-                sweep_mode: sweepMode === 'full_sweep' ? 'full_sweep' : 'metrics_only'
-              };
-              if (displayName && String(displayName).trim() && String(displayName).trim() !== String(entityKey).trim()) {
-                payload.notes = String(displayName).trim();
-              }
-              var res = await reqFn('/api/watchlist', {
-                method: 'POST',
-                credentials: 'same-origin',
-                headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-                body: JSON.stringify(payload)
-              });
-              if (res.ok) {
-                this.watchlistKeys = Object.assign({}, this.watchlistKeys, {
-                  [String(entityType) + ':' + String(entityKey).toLowerCase()]: true
-                });
-                this.showToast('Added to Workspace Watchlist', 'success');
-              } else {
-                var err = await res.json().catch(function() { return {}; });
-                this.showToast(err.message || err.error || 'Could not add to Watchlist', 'error');
-              }
-            } catch (_) {
-              this.showToast('Network error adding to Watchlist', 'error');
-            }
-          },
-
-          get filteredPulse() {
-            var q = String(this.searchQuery || '').trim().toLowerCase();
-            if (!q) return this.pulsePins;
-            var self = this;
-            return this.pulsePins.filter(function(p) {
-              var hay = (self.decodeTitle(p.title || '') + ' ' + String(p.domain || p.clean_domain || '') + ' ' + String(p.keyword_text || p.keyword || '') + ' ' + String(p.pin_id || '')).toLowerCase();
-              return hay.indexOf(q) !== -1;
-            });
-          },
-
-          get filteredCreators() {
-            var q = String(this.searchQuery || '').trim().toLowerCase();
-            if (!q) return this.creators;
-            return this.creators.filter(function(c) {
-              var hay = (String(c.username || '') + ' ' + String(c.display_name || c.full_name || '') + ' ' + String(c.website_url || c.domain || '')).toLowerCase();
-              return hay.indexOf(q) !== -1;
-            });
-          },
-
-          get filteredDomains() {
-            var q = String(this.searchQuery || '').trim().toLowerCase();
-            if (!q) return this.domains;
-            return this.domains.filter(function(d) {
-              return String(d.domain || d.clean_domain || '').toLowerCase().indexOf(q) !== -1;
-            });
-          }
+${getRadarWatchlistAndFilterMembers()}
         };
       };
     })();

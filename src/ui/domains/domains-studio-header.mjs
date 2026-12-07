@@ -226,21 +226,23 @@ export function getDomainsStudioHeaderHtml() {
           <div class="text-2xl font-bold text-slate-900 dark:text-slate-100"
                x-text="dossierData?.summary?.is_organic_vault ? formatNumber(dossierData?.money_urls?.length || 0) : formatNumber(dossierData?.summary?.unique_urls ?? dossierData?.money_urls?.length ?? 0)"></div>
           <div class="text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-full"
-               x-text="dossierData?.summary?.is_organic_vault ? 'Niche board groups' : ((dossierData?.summary?.active_unique_urls_count || 0) + ' Active · ' + (dossierData?.summary?.vault_unique_urls_count || 0) + ' Vault · ' + (dossierData?.summary?.pins_per_url || 0) + 'x')"></div>
+               :title="dossierData?.summary?.pins_per_url == null ? 'Uploaded by user — no organic linked URLs' : (dossierData.summary.pins_per_url + 'x pins per URL')"
+               x-text="dossierData?.summary?.is_organic_vault ? ('Niche board groups · ' + formatPinsPerUrl(dossierData?.summary?.pins_per_url, 'x')) : ((dossierData?.summary?.active_unique_urls_count || 0) + ' Active · ' + (dossierData?.summary?.vault_unique_urls_count || 0) + ' Vault · ' + formatPinsPerUrl(dossierData?.summary?.pins_per_url, 'x'))"></div>
         </button>
 
-        <!-- 4. Ranked Pins -->
+        <!-- 4. Domain Pins -->
         <button type="button"
                 @click="navigateDossierView('hub', 'pins')"
                 :aria-pressed="dossierTab === 'hub' && dossierHubMode === 'pins'"
                 class="text-center bg-white dark:bg-slate-900 border p-3.5 rounded-2xl shadow-xs flex flex-col items-center gap-1 transition hover:border-slate-400 dark:hover:border-slate-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500 cursor-pointer"
                 :class="(dossierTab === 'hub' && dossierHubMode === 'pins') ? 'border-slate-900 dark:border-slate-100 ring-1 ring-slate-900/15 dark:ring-slate-100/20' : 'border-slate-200 dark:border-slate-800'"
                 title="View SERP & Content Hub grouped By Pin">
-          <div class="text-[10px] text-slate-500 dark:text-slate-400 uppercase tracking-wider">Ranked Pins</div>
+          <div class="text-[10px] text-slate-500 dark:text-slate-400 uppercase tracking-wider">Domain Pins</div>
           <div class="text-2xl font-bold text-slate-900 dark:text-slate-100"
                x-text="formatNumber(dossierData?.summary?.total_pins || 0)"></div>
           <div class="text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-full"
-               x-text="formatNumber(dossierData?.summary?.active_pins_count || 0) + ' Active · ' + formatNumber(dossierData?.summary?.displaced_total_count || 0) + ' Vault · ' + formatAgeRange(dossierData?.summary?.min_pin_age_days, dossierData?.summary?.max_pin_age_days)"></div>
+               :title="'Age range: ' + formatAgeRange(dossierData?.summary?.min_pin_age_days, dossierData?.summary?.max_pin_age_days)"
+               x-text="formatNumber(dossierData?.summary?.active_pins_count || 0) + ' Active · ' + formatNumber(dossierData?.summary?.displaced_total_count || 0) + ' Vault · ' + formatNumber(dossierData?.summary?.catalog_only_pins_count || 0) + ' Catalog'"></div>
         </button>
 
         <!-- 5. Keywords -->

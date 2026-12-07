@@ -130,6 +130,7 @@ export function getDomainsClientActionsMembers() {
             'age_days',
             'domain_created_at',
             'total_pins',
+            'catalog_only_pins',
             'unique_urls',
             'pins_per_url',
             'active_serp_pins',

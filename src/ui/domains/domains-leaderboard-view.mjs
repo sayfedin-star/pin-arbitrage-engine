@@ -275,14 +275,21 @@ ${getDomainsLeaderboardControlsHtml()}
                 <!-- 3. Pins & Multiplier -->
                 <td class="py-3 px-4 font-mono tabular-nums">
                   <div class="flex flex-col gap-0.5">
-                    <div class="flex items-center gap-1.5">
+                    <div class="flex items-center gap-1.5 flex-wrap">
                       <span class="font-bold text-slate-900 dark:text-slate-100" x-text="formatNumber(d.total_pins)"></span>
                       <span class="text-slate-500 dark:text-slate-400 text-[10px]">pins</span>
+                      <template x-if="(d.catalog_only_pins || 0) > 0">
+                        <span class="inline-flex items-center text-[10px] font-semibold px-1.5 py-0.2 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700"
+                              :title="formatNumber(d.catalog_only_pins) + ' catalog-only pins (unranked in SERP)'"
+                              x-text="formatNumber(d.catalog_only_pins) + ' catalog'"></span>
+                      </template>
                     </div>
                     <span class="inline-flex items-center gap-1 text-[10px] font-semibold px-1.5 py-0.2 rounded w-fit border"
+                          :title="d.pins_per_url == null ? 'Uploaded by user — no organic linked URLs' : (d.pins_per_url + ' pins per unique URL')"
+                          :aria-label="d.pins_per_url == null ? 'Uploaded by user — no organic linked URLs' : (d.pins_per_url + ' pins per URL')"
                           :class="(d.pins_per_url != null && d.pins_per_url >= 3.0) ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'">
                       <i data-lucide="repeat" class="w-3 h-3 shrink-0" aria-hidden="true"></i>
-                      <span x-text="d.pins_per_url == null ? 'Linkless' : (d.pins_per_url + 'x / URL')"></span>
+                      <span x-text="formatPinsPerUrl(d.pins_per_url, 'x / URL')"></span>
                     </span>
                   </div>
                 </td>
@@ -309,7 +316,7 @@ ${getDomainsLeaderboardControlsHtml()}
                     <div class="flex flex-col gap-0.5 font-mono tabular-nums">
                       <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 w-fit">
                         <i data-lucide="package" class="w-3 h-3 shrink-0" aria-hidden="true"></i>
-                        <span>Catalog Only</span>
+                        <span x-text="(d.catalog_only_pins || 0) > 0 ? ('Catalog Only (' + formatNumber(d.catalog_only_pins) + ')') : 'Catalog Only'"></span>
                       </span>
                       <span class="text-[9px] text-slate-400">No tracked SERP rank yet</span>
                     </div>

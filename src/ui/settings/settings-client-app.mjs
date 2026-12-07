@@ -17,6 +17,7 @@ window.settingsApp = function settingsApp() {
   );
   const VALID_HEALTH_STATES = ['missing', 'untested', 'valid', 'expired', 'decrypt_failed'];
   const VALID_SWEEP_INTERVALS = [7, 14, 21, 30];
+  const VALID_NEWBORN_CADENCES = [0, 7, 10, 14, 30];
 
   return {
     isDark: false,
@@ -34,7 +35,9 @@ window.settingsApp = function settingsApp() {
       max_pin_age_days: 30,
       min_repin_count: 20,
       min_save_count: 0,
-      default_serp_top_n: 20,
+      default_serp_top_n: 25,
+      auto_track_serp_creators: true,
+      default_newborn_cadence_days: 10,
       watchlist_sweep_interval_days: 7,
       execution_mode: 'fleet',
       extraction_targets: {
@@ -42,7 +45,7 @@ window.settingsApp = function settingsApp() {
         boards: { enabled: true, max_boards: 10, target_pins_per_board: 100 },
         idea_page: { enabled: true, target_pins: 250 },
         home_feed: { enabled: false, target_pins: 250 },
-        related_pins: { enabled: true, target_pins: 300 }
+        related_pins: { enabled: false, target_pins: 300 }
       },
       pin_graph_rules: {
         auto_trigger_enabled: false,
@@ -102,6 +105,12 @@ window.settingsApp = function settingsApp() {
       } catch (_) {}
     },
 
+    formatNewbornCadence(days) {
+      const n = Number(days);
+      if (n === 0) return 'Once only';
+      return 'Every ' + (VALID_NEWBORN_CADENCES.includes(n) ? n : 10) + 'd';
+    },
+
     async init() {
       this.isDark = typeof document !== 'undefined' && document.documentElement
         ? document.documentElement.classList.contains('dark')
@@ -156,7 +165,14 @@ window.settingsApp = function settingsApp() {
       this.form.max_pin_age_days = Number(s.max_pin_age_days ?? this.form.max_pin_age_days ?? 30);
       this.form.min_repin_count = Number(s.min_repin_count ?? this.form.min_repin_count ?? 20);
       this.form.min_save_count = Number(s.min_save_count ?? this.form.min_save_count ?? 0);
-      this.form.default_serp_top_n = Number(s.default_serp_top_n ?? this.form.default_serp_top_n ?? 20);
+      this.form.default_serp_top_n = Number(s.default_serp_top_n ?? this.form.default_serp_top_n ?? 25);
+      this.form.auto_track_serp_creators = typeof s.auto_track_serp_creators === 'boolean'
+        ? s.auto_track_serp_creators
+        : (typeof this.form.auto_track_serp_creators === 'boolean' ? this.form.auto_track_serp_creators : true);
+      const rawCadence = (s.default_newborn_cadence_days !== undefined && s.default_newborn_cadence_days !== null && s.default_newborn_cadence_days !== '')
+        ? Number(s.default_newborn_cadence_days)
+        : Number(this.form.default_newborn_cadence_days ?? 10);
+      this.form.default_newborn_cadence_days = VALID_NEWBORN_CADENCES.includes(rawCadence) ? rawCadence : 10;
       const rawInterval = Number(s.watchlist_sweep_interval_days ?? sData?.watchlist_sweep_interval_days ?? this.form.watchlist_sweep_interval_days ?? 7);
       this.form.watchlist_sweep_interval_days = VALID_SWEEP_INTERVALS.includes(rawInterval) ? rawInterval : 7;
       this.form.execution_mode = ['auto', 'direct', 'fleet'].includes(String(s.execution_mode || '')) ? s.execution_mode : 'fleet';
@@ -181,7 +197,7 @@ window.settingsApp = function settingsApp() {
           target_pins: Number(ext.home_feed?.target_pins ?? 250)
         },
         related_pins: {
-          enabled: ext.related_pins?.enabled !== false,
+          enabled: Boolean(ext.related_pins?.enabled),
           target_pins: Number(ext.related_pins?.target_pins ?? 300)
         }
       };

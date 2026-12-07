@@ -46,6 +46,7 @@ export function getKeywordsClientStateMembers() {
           country: 'US',
           capsule_mode: 'smart_compound',
           trackingMode: 'newborn_and_serp',
+          extract_newborn_pins: true,
           serp_top_n: 25,
           run_expansion: true,
           enable_related_pins: false,
@@ -330,8 +331,8 @@ export function getKeywordsClientStateMembers() {
                     search: et.search?.enabled !== false,
                     idea_page: et.idea_page?.enabled !== false,
                     boards: et.boards?.enabled !== false,
-                    related_pins: (et.related_pins?.enabled ?? et.related?.enabled) === true,
-                    home_feed: et.home_feed?.enabled === true
+                    related_pins: Boolean(et.related_pins?.enabled ?? et.related?.enabled),
+                    home_feed: Boolean(et.home_feed?.enabled)
                   };
                 }
                 this.fleetDispatchMaxPins = this.appSettings.default_serp_top_n;

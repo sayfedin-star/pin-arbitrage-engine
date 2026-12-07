@@ -187,8 +187,22 @@ export function getNewbornClientClusterJs() {
           }
         },
 
+        isSearchBubbleKeyword(kw) {
+          if (!kw || typeof kw !== 'object') return false;
+          if (kw.is_search_bubble === true) return true;
+          const srcs = Array.isArray(kw.sources) ? kw.sources : (kw.source ? [kw.source] : []);
+          return srcs.some((s) => {
+            const v = String(s || '').toLowerCase();
+            return v === 'search_bubble' || v === 'search_bubbles' || v === 'serp_capsule' || v === 'pin_graph_capsule' || v.includes('bubble') || v.includes('capsule');
+          });
+        },
+
         countClusterBySource(group) {
           const list = Array.isArray(this.activeCluster?.keywords) ? this.activeCluster.keywords : [];
+          if (group === 'search_bubbles') {
+            if (list.length === 0) return Math.max(0, Number(this.activeCluster?.metadata?.search_bubbles_found || 0));
+            return list.filter((k) => this.isSearchBubbleKeyword(k)).length;
+          }
           return list.filter((k) => {
             const srcs = Array.isArray(k.sources) ? k.sources : (k.source ? [k.source] : []);
             if (group === 'trends') return srcs.some((s) => String(s).includes('trend'));
@@ -205,6 +219,7 @@ export function getNewbornClientClusterJs() {
           if (srcs.some((s) => String(s).includes('typeahead'))) labels.push('Typeahead');
           if (srcs.some((s) => String(s).includes('idea') || String(s).includes('pivot'))) labels.push('Idea Page');
           if (srcs.some((s) => String(s).includes('related'))) labels.push('Related');
+          if (this.isSearchBubbleKeyword(kw)) labels.push('Search Bubbles');
           if (srcs.includes('seed')) labels.push('Seed');
           return labels.length > 0 ? labels : ['Cluster'];
         },
@@ -319,6 +334,7 @@ export function getNewbornClientClusterJs() {
               if (this.clusterFilters.source === 'trends' && !srcs.some((s) => String(s).includes('trend'))) return false;
               if (this.clusterFilters.source === 'typeahead' && !srcs.some((s) => String(s).includes('typeahead'))) return false;
               if (this.clusterFilters.source === 'idea_page' && !srcs.some((s) => String(s).includes('idea') || String(s).includes('related'))) return false;
+              if (this.clusterFilters.source === 'search_bubbles' && !this.isSearchBubbleKeyword(kw)) return false;
             }
             return true;
           });

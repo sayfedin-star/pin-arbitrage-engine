@@ -58,8 +58,30 @@ export function getNewbornClientBasketJs() {
           this.dockModesOpen = false;
         },
 
+        syncBasketCampaignDefaults() {
+          const ws = this.workspaceSettings || {};
+          const et = ws.extraction_targets || {};
+          this.basketCampaignForm.serpTopN = Number(ws.default_serp_top_n ?? 25);
+          this.basketCampaignForm.extractNewbornPins = true;
+          this.basketCampaignForm.surfaces = {
+            search: et.search?.enabled !== false,
+            idea_page: et.idea_page?.enabled !== false,
+            boards: et.boards?.enabled !== false,
+            related_pins: Boolean(et.related_pins?.enabled),
+            home_feed: Boolean(et.home_feed?.enabled)
+          };
+        },
+
+        toggleBasketSurface(key) {
+          if (!this.basketCampaignForm.surfaces) {
+            this.syncBasketCampaignDefaults();
+          }
+          this.basketCampaignForm.surfaces[key] = !this.basketCampaignForm.surfaces[key];
+        },
+
         openBasketCampaignModal() {
           if (this.clusterBasket.length === 0) return;
+          this.syncBasketCampaignDefaults();
           if (!this.basketCampaignForm.newName) {
             this.basketCampaignForm.newName = String(this.huntInput || this.clusterBasket[0] || 'New Campaign').slice(0, 60);
           }
@@ -80,7 +102,7 @@ export function getNewbornClientBasketJs() {
           if (keywords.length === 0 || this.isSubmittingBasketCampaign) return;
           this.isSubmittingBasketCampaign = true;
           try {
-            const topN = Number(this.workspaceSettings?.default_serp_top_n ?? 20);
+            const topN = Math.min(100, Math.max(5, Number(this.basketCampaignForm.serpTopN || this.workspaceSettings?.default_serp_top_n || 25)));
             let folderId = this.basketCampaignForm.existingFolderId;
             if (this.basketCampaignForm.mode === 'new') {
               const name = String(this.basketCampaignForm.newName || '').trim();
@@ -93,19 +115,35 @@ export function getNewbornClientBasketJs() {
               await this.loadFoldersList();
             }
             if (!folderId) throw new Error('Select a target campaign.');
-            await this.apiJson('/api/folders/' + encodeURIComponent(folderId) + '/items', {
+            const extractNewborn = Boolean(this.basketCampaignForm.extractNewbornPins !== false);
+            const rawSurfaces = this.basketCampaignForm.surfaces || {};
+            const surfaces = {
+              search: rawSurfaces.search !== false,
+              idea_page: rawSurfaces.idea_page !== false,
+              boards: rawSurfaces.boards !== false,
+              related_pins: Boolean(rawSurfaces.related_pins === true),
+              home_feed: Boolean(rawSurfaces.home_feed === true)
+            };
+            await this.apiJson('/api/keywords/intake', {
               method: 'POST',
-              body: JSON.stringify({ keywords })
+              body: JSON.stringify({
+                keywords,
+                folder_id: Number(folderId),
+                country: this.selectedCountry || 'US',
+                serp_top_n: topN,
+                capsule_mode: this.capsuleMode || 'smart_compound',
+                execution_mode: this.workspaceSettings?.execution_mode || 'fleet',
+                run_expansion: true,
+                run_serp: Boolean(this.basketCampaignForm.trackTopNDaily),
+                extract_newborn_pins: extractNewborn,
+                run_newborn: extractNewborn,
+                enable_related_pins: Boolean(this.relatedAutoTriggerEnabled),
+                surfaces
+              })
             });
-            if (this.basketCampaignForm.trackTopNDaily) {
-              await this.apiJson('/api/folders/' + encodeURIComponent(folderId) + '/tracked-pins/sync-top-n', {
-                method: 'POST',
-                body: JSON.stringify({ top_n: topN })
-              }).catch(() => {});
-            }
             this.basketCampaignModalOpen = false;
             this.clearBasket();
-            this.toast('Saved ' + keywords.length + ' keywords to Campaign', 'success');
+            this.toast('Queued intake for ' + keywords.length + ' keyword(s) in Campaign', 'success');
           } catch (err) {
             this.toast('Campaign save failed: ' + err.message, 'error');
           } finally {

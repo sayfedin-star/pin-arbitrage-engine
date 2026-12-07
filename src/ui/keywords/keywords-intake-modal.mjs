@@ -5,39 +5,32 @@
  * - Seed/batch textarea + 4-source expansion preview/grid (Trends, Interests/Pivots,
  *   BaseSearch rankedGuides, AdvancedTypeahead + stored /api/keywords/expansions routing)
  * - Smart Compound <-> Raw Capsule segmented toggle
- * - 2 tracking mode cards (Newborn Hunt Only vs Newborn + Track Top 25 SERP Daily with 10/25/30/50 presets)
+ * - Extract Newborn Pins = ON toggle + Daily SERP Top-N toggle (10/25/30/50 presets)
  * - Surface checkboxes (Search, Idea Page, Boards ON by default; Related Pins & Home Feed OFF)
  * - Live Auto-Trigger Related Pins 1-click checkbox + status readout
  * - Destination campaign selector
  */
 export function getKeywordsIntakeModalHtml() {
-  return `      <!-- SINGLE MODULAR KEYWORD INTAKE MODAL -->
-      <div x-show="isIntakeModalOpen" @keydown.escape.window="closeIntakeModal()" x-cloak class="fixed inset-0 z-50 flex items-center justify-center p-4">
+  return `<div x-show="isIntakeModalOpen" @keydown.escape.window="closeIntakeModal()" x-cloak class="fixed inset-0 z-50 flex items-center justify-center p-4">
         <div class="fixed inset-0 bg-slate-950/60 backdrop-blur-xs" @click="closeIntakeModal()"></div>
 
         <div class="relative z-10 w-full max-w-3xl max-h-[90vh] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl flex flex-col overflow-hidden"
              role="dialog" aria-modal="true" aria-label="Modular Keyword Intake">
-
-          <!-- Modal Header -->
           <div class="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 bg-slate-50 dark:bg-slate-950 shrink-0">
             <div class="flex items-center gap-3 min-w-0">
               <div class="w-9 h-9 rounded-xl bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 flex items-center justify-center shrink-0">
-                <i data-lucide="plus-circle" class="w-4 h-4"></i>
+                <i data-lucide="plus-circle" class="w-4 h-4" aria-hidden="true"></i>
               </div>
               <div class="min-w-0">
                 <h3 class="text-sm font-bold text-slate-900 dark:text-slate-100 truncate">Modular Keyword Intake</h3>
-                <p class="text-[11px] text-slate-500 dark:text-slate-400 truncate">Expand seeds across 4 sources, choose tracking cadence, and dispatch via background fleet.</p>
+                <p class="text-[11px] text-slate-500 dark:text-slate-400 truncate">Expand seeds across 4 sources and dispatch via background fleet.</p>
               </div>
             </div>
             <button type="button" @click="closeIntakeModal()" aria-label="Close Keyword Intake modal" class="p-1.5 rounded-lg text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-200/60 dark:hover:bg-slate-800 cursor-pointer">
-              <i data-lucide="x" class="w-4 h-4"></i>
+              <i data-lucide="x" class="w-4 h-4" aria-hidden="true"></i>
             </button>
           </div>
-
-          <!-- Modal Body -->
           <div class="p-6 overflow-y-auto space-y-5 text-xs">
-
-            <!-- 1. Seed / Batch Textarea + Destination Campaign & Country -->
             <div class="space-y-3">
               <div class="flex items-center justify-between gap-2 flex-wrap">
                 <label for="intake-keywords-textarea" class="text-[11px] font-mono uppercase tracking-wider font-semibold text-slate-600 dark:text-slate-400">Seed Keywords (One per line or comma-separated)</label>
@@ -168,32 +161,30 @@ export function getKeywordsIntakeModalHtml() {
               </template>
             </div>
 
-            <!-- 3. Two Tracking Mode Cards -->
             <div class="space-y-2.5">
-              <span class="text-[11px] font-mono uppercase tracking-wider font-semibold text-slate-600 dark:text-slate-400 block">Tracking Mode</span>
               <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <button type="button" @click="setIntakeTrackingMode('newborn_only')"
-                        class="p-4 rounded-xl border text-left transition-colors cursor-pointer space-y-1.5"
-                        :class="intakeForm.trackingMode === 'newborn_only' ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100' : 'bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-200 border-slate-200 dark:border-slate-800 hover:border-slate-400'">
-                  <div class="flex items-center justify-between">
-                    <span class="text-xs font-bold">Newborn Hunt Only</span>
-                    <span class="text-[10px] font-mono uppercase opacity-75">Lightweight</span>
+                <label for="intake-extract-newborn" class="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 flex items-start justify-between gap-3 cursor-pointer">
+                  <div class="space-y-0.5">
+                    <div class="flex items-center gap-1.5">
+                      <span class="text-xs font-bold text-slate-900 dark:text-slate-100">Extract Newborn Pins</span>
+                      <span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300" x-text="intakeForm.extract_newborn_pins ? 'ON' : 'OFF'"></span>
+                    </div>
+                    <p class="text-[11px] text-slate-500 dark:text-slate-400">Run Newborn discovery on default surfaces.</p>
                   </div>
-                  <p class="text-[11px] opacity-80">Stages fresh high-traction pins into Newborn Inbox without daily SERP rank tracking.</p>
-                </button>
+                  <input id="intake-extract-newborn" type="checkbox" x-model="intakeForm.extract_newborn_pins" class="mt-0.5 rounded border-slate-300 dark:border-slate-700 text-slate-900 focus:ring-slate-400 cursor-pointer">
+                </label>
 
-                <button type="button" @click="setIntakeTrackingMode('newborn_and_serp')"
-                        class="p-4 rounded-xl border text-left transition-colors cursor-pointer space-y-1.5"
-                        :class="intakeForm.trackingMode === 'newborn_and_serp' ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100' : 'bg-white dark:bg-slate-950 text-slate-800 dark:text-slate-200 border-slate-200 dark:border-slate-800 hover:border-slate-400'">
-                  <div class="flex items-center justify-between">
-                    <span class="text-xs font-bold" x-text="'Newborn + Track Top ' + intakeForm.serp_top_n + ' SERP Daily'">Newborn + Track Top 25 SERP Daily</span>
-                    <span class="text-[10px] font-mono uppercase opacity-75">Full Radar</span>
+                <label for="intake-track-serp" class="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 flex items-start justify-between gap-3 cursor-pointer">
+                  <div class="space-y-0.5">
+                    <div class="flex items-center gap-1.5">
+                      <span class="text-xs font-bold text-slate-900 dark:text-slate-100" x-text="'Track Top ' + intakeForm.serp_top_n + ' SERP Daily'">Track Top 25 SERP Daily</span>
+                      <span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300" x-text="intakeForm.trackingMode !== 'newborn_only' ? 'ON' : 'OFF'"></span>
+                    </div>
+                    <p class="text-[11px] text-slate-500 dark:text-slate-400">Track Top-N Dual-SERP &amp; daily velocity.</p>
                   </div>
-                  <p class="text-[11px] opacity-80">Runs newborn discovery and monitors Top-N SERP rankings &amp; daily save velocity.</p>
-                </button>
+                  <input id="intake-track-serp" type="checkbox" :checked="intakeForm.trackingMode !== 'newborn_only'" @change="toggleIntakeSerpTracking($event.target.checked)" class="mt-0.5 rounded border-slate-300 dark:border-slate-700 text-slate-900 focus:ring-slate-400 cursor-pointer">
+                </label>
               </div>
-
-              <!-- Top-N Presets (10 / 25 / 30 / 50) -->
               <div x-show="intakeForm.trackingMode === 'newborn_and_serp'" class="flex items-center justify-between flex-wrap gap-2 p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
                 <span class="text-[11px] font-mono text-slate-600 dark:text-slate-400">Daily SERP Top-N Quota (5–100):</span>
                 <div class="flex items-center gap-1.5 flex-wrap">
@@ -211,13 +202,14 @@ export function getKeywordsIntakeModalHtml() {
 
             <!-- 4. Discovery Surface Checkboxes + Live Auto-Trigger Related Pins -->
             <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div class="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 space-y-2.5">
+              <div class="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 space-y-2.5" :class="intakeForm.extract_newborn_pins ? '' : 'opacity-60'">
                 <span class="text-[11px] font-mono uppercase tracking-wider font-semibold text-slate-600 dark:text-slate-400 block">Discovery Surfaces</span>
                 <div class="grid grid-cols-2 gap-2">
                   <template x-for="sf in [{k:'search', l:'Search'}, {k:'idea_page', l:'Idea Page'}, {k:'boards', l:'Boards'}, {k:'related_pins', l:'Related Pins'}, {k:'home_feed', l:'Home Feed'}]" :key="sf.k">
                     <label class="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
                       <input type="checkbox"
                              :checked="Boolean(intakeForm.surfaces[sf.k])"
+                             :disabled="!intakeForm.extract_newborn_pins"
                              @change="toggleIntakeSurface(sf.k)"
                              class="rounded border-slate-300 dark:border-slate-700 text-slate-900 focus:ring-slate-400">
                       <span x-text="sf.l"></span>

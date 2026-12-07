@@ -39,7 +39,7 @@ export function getDomainsClientStateMembers() {
           top5_monopoly_pct: 0,
           baby_giants_count: 0,
           multi_account_count: 0,
-          avg_pins_per_url: 1.0
+          avg_pins_per_url: null
         },
         folders: [],
         totalDomains: 0,
@@ -335,6 +335,13 @@ export function getDomainsClientStateMembers() {
           const n = Number(num);
           if (!Number.isFinite(n)) return '—';
           return Math.round(n).toLocaleString('en-US');
+        },
+
+        formatPinsPerUrl(val, suffix = 'x') {
+          if (val === null || val === undefined || (typeof val === 'string' && val.trim() === '')) return '—';
+          const n = Number(val);
+          if (!Number.isFinite(n) || n <= 0) return '—';
+          return n + suffix;
         },
 
         isOrganicDomain(domain) {

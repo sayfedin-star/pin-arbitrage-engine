@@ -71,7 +71,7 @@ export function getDomainsLeaderboardControlsHtml() {
           <span class="text-[10px] font-mono tabular-nums uppercase tracking-wider font-semibold">Avg Pins / URL</span>
           <i data-lucide="repeat" class="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0" aria-hidden="true"></i>
         </div>
-        <span class="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100" x-text="(overview.avg_pins_per_url || 1.0) + 'x'">1.0x</span>
+        <span class="text-2xl font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100" x-text="formatPinsPerUrl(overview.avg_pins_per_url, 'x')">&mdash;</span>
         <span class="text-[11px] text-slate-500 dark:text-slate-400">Click for 3x+ multipliers</span>
       </div>
     </div>

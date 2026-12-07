@@ -48,7 +48,7 @@ export function getNewbornClientStateJs() {
           search: { enabled: true, target_pins: 500 },
           boards: { enabled: true, max_boards: 10, target_pins_per_board: 100 },
           idea_page: { enabled: true, target_pins: 250 },
-          related: { enabled: true, target_pins: 300 },
+          related: { enabled: false, target_pins: 300 },
           home_feed: { enabled: false, target_pins: 250 }
         },
 
@@ -71,7 +71,11 @@ export function getNewbornClientStateJs() {
         trendsSortDir: 'desc',
         trendsRowHydration: {},
         isEnrichingTrendsPage: false,
+        isHydratingSparklines: false,
         _trendsHydrationInFlight: 0,
+        trendsFeedLoaded: false,
+        trendsFeedCacheInsufficient: false,
+        isLoadingTrendsFeed: false,
         isRefreshingTrendsFeed: false,
         _trendsFeedSeq: 0,
 
@@ -115,8 +119,16 @@ export function getNewbornClientStateJs() {
           mode: 'new',
           newName: '',
           existingFolderId: '',
-          serpTopN: 20,
-          trackTopNDaily: true
+          serpTopN: 25,
+          trackTopNDaily: true,
+          extractNewbornPins: true,
+          surfaces: {
+            search: true,
+            idea_page: true,
+            boards: true,
+            related_pins: false,
+            home_feed: false
+          }
         },
 
         // Tab 3: Golden Pins Results & Modals
@@ -241,9 +253,7 @@ export function getNewbornClientStateJs() {
             this.loadCandidates(true)
           ]);
 
-          if (this.activeView === 'trends') {
-            await this.loadTrendsFeed();
-          } else if (this.activeView === 'cluster') {
+          if (this.activeView === 'cluster') {
             await this.loadRecentClusters();
           }
 
@@ -353,7 +363,7 @@ export function getNewbornClientStateJs() {
             if (ws) {
               this.workspaceSettings = ws;
               this.relatedAutoTriggerEnabled = Boolean(ws.pin_graph_rules?.auto_trigger_enabled);
-              this.basketCampaignForm.serpTopN = Number(ws.default_serp_top_n ?? 20);
+              this.basketCampaignForm.serpTopN = Number(ws.default_serp_top_n ?? 25);
               const et = ws.extraction_targets || {};
               this.huntPaths = {
                 search: { enabled: et.search?.enabled !== false, target_pins: Number(et.search?.target_pins ?? 500) },
@@ -363,8 +373,15 @@ export function getNewbornClientStateJs() {
                   target_pins_per_board: Number(et.boards?.target_pins_per_board ?? 100)
                 },
                 idea_page: { enabled: et.idea_page?.enabled !== false, target_pins: Number(et.idea_page?.target_pins ?? 250) },
-                related: { enabled: et.related_pins?.enabled !== false, target_pins: Number(et.related_pins?.target_pins ?? 300) },
+                related: { enabled: Boolean(et.related_pins?.enabled), target_pins: Number(et.related_pins?.target_pins ?? 300) },
                 home_feed: { enabled: Boolean(et.home_feed?.enabled), target_pins: Number(et.home_feed?.target_pins ?? 250) }
+              };
+              this.basketCampaignForm.surfaces = {
+                search: et.search?.enabled !== false,
+                idea_page: et.idea_page?.enabled !== false,
+                boards: et.boards?.enabled !== false,
+                related_pins: Boolean(et.related_pins?.enabled),
+                home_feed: Boolean(et.home_feed?.enabled)
               };
             }
             const nbData = nbRes?.data || null;
@@ -386,7 +403,7 @@ export function getNewbornClientStateJs() {
           const repins = ws.min_repin_count ?? 20;
           const saves = ws.min_save_count ?? 0;
           const mode = String(ws.execution_mode || 'fleet').toUpperCase();
-          const topN = ws.default_serp_top_n ?? 20;
+          const topN = ws.default_serp_top_n ?? 25;
           return 'Age <= ' + age + 'd · Min Re-pins ' + repins + ' · Min Saves ' + saves + ' · Top ' + topN + ' · ' + mode;
         },
 
@@ -417,16 +434,12 @@ export function getNewbornClientStateJs() {
           if (this.huntInput && this.huntInput.trim().length >= 2) {
             this.lookupIdeaPage(this.huntInput);
           }
-          if (this.activeView === 'trends') {
-            this.loadTrendsFeed({ fromFilterChange: true });
-          }
+          this.trendsPage = 1;
         },
 
         async switchView(view) {
           this.activeView = resolveTab(view, Boolean(this.scopedFolderId));
-          if (this.activeView === 'trends' && this.trendsFeedItems.length === 0) {
-            await this.loadTrendsFeed();
-          } else if (this.activeView === 'cluster' && this.recentClusters.length === 0) {
+          if (this.activeView === 'cluster' && this.recentClusters.length === 0) {
             await this.loadRecentClusters();
           } else if (this.activeView === 'results') {
             await this.loadCandidates(false);

@@ -91,12 +91,12 @@ export function getDomainsStudioHubArticlesHtml() {
                             :class="dossierStatusFilter === 'displaced' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 font-bold' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'">
                       Displaced
                     </button>
-                    <template x-if="(dossierData?.summary?.catalog_only_pins_count || 0) > 0">
+                    <template x-if="(dossierData?.summary?.catalog_only_pins_count || 0) > 0 || (dossierData?.catalog_pins?.length || 0) > 0">
                       <button type="button" @click="dossierHubMode = 'pins'; dossierStatusFilter = 'catalog'; dossierPinsPage = 1"
                               class="px-2.5 py-1 rounded-md transition font-medium cursor-pointer"
                               :class="dossierStatusFilter === 'catalog' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 font-bold' : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'"
                               title="Unranked catalog pins not yet in SERP or Vault">
-                        <span x-text="'Catalog Only (' + formatNumber(dossierData?.summary?.catalog_only_pins_count || 0) + ')'"></span>
+                        <span x-text="'Catalog Only (' + formatNumber(dossierData?.summary?.catalog_only_pins_count ?? dossierData?.catalog_pins?.length ?? 0) + ')'"></span>
                       </button>
                     </template>
                   </div>
