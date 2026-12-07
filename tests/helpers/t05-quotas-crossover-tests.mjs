@@ -52,7 +52,7 @@ import { createMockSql } from './mock-harness.mjs';
 
 export function runKeywordQuotasAndAnalyticsTests() {
   assert.equal(clampSerpQuota(5000), 2000);
-  assert.equal(clampSerpQuota(3), 10);
+  assert.equal(clampSerpQuota(3), 5);
   assert.equal(computePagesForQuota(125), 5);
   assert.equal(resolveEffectiveSerpQuota({ keywordTargetPins: 100, appSettings: { serp_pin_quota: 50 } }), 100);
 
@@ -110,7 +110,8 @@ export async function runTypeaheadAndVisualLensCacheTests() {
   let savedVisualRow = null;
   const visualSql = createMockSql((q, vals) => {
     if (/INSERT INTO pin_visual_search_cache/i.test(q)) {
-      savedVisualRow = { matches: JSON.parse(vals[1]), created_at: new Date(), expires_at: new Date(Date.now() + 3600_000) };
+      const jsonArg = vals.find((v) => typeof v === 'string' && v.trim().startsWith('['));
+      savedVisualRow = { matches: JSON.parse(jsonArg || '[]'), created_at: new Date(), expires_at: new Date(Date.now() + 3600_000) };
       return [];
     }
     if (/SELECT matches/i.test(q)) {
@@ -248,6 +249,9 @@ export async function runFolderCrossoverAccountingParityTests() {
 
 export async function runCampaignTrackingWorkspaceIsolationTests() {
   const sql = createMockSql((q) => {
+    if (q.includes('WITH visible_links')) {
+      return [{ owned: true, anchor_ts: '2026-12-01T00:00:00.000Z' }];
+    }
     if (q.includes('FROM keyword_folders') && q.includes('WHERE id =')) {
       return [{ id: 10, workspace_id: 2, name: 'WS2 Folder' }];
     }

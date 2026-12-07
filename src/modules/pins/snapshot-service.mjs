@@ -11,10 +11,8 @@ import {
   calculateDailyVelocity,
   calculateRollingGainsFromSnapshots
 } from '../../lib/math.mjs';
-import { jsonbParam } from '../../db/client.mjs';
-import { assertPinInWorkspace } from '../workspaces/ownership-sql.mjs';
-
-export { assertPinInWorkspace };
+import { jsonbParam, runInTx } from '../../db/client.mjs';
+import { assertPinSoleOwnerForDestructiveOp } from '../workspaces/pin-admission-sql.mjs';
 
 // Record deleted date in universal_master_pins (UPDATE only — never insert ghost UMP rows)
 export async function recordDeletedSnapshotTombstone({ sql, pinId, targetDate }) {
@@ -215,6 +213,7 @@ export async function reconcilePinMetricsAfterSnapshotDelete({ sql, pinId }) {
 export async function deletePinSnapshotByTarget({
   sql,
   pinId,
+  workspaceId = null,
   rawTarget,
   fallbackDate = null,
   throwOnError = false,
@@ -240,12 +239,25 @@ export async function deletePinSnapshotByTarget({
     };
   }
 
-  const runInTx = async (fn) => (typeof sql?.begin === 'function' ? sql.begin(fn) : fn(sql));
+  const hasWorkspaceGuard = workspaceId !== null && workspaceId !== undefined;
+  const assertSoleOwnerInTx = async (tx) => {
+    if (!hasWorkspaceGuard) return;
+    const sole = await assertPinSoleOwnerForDestructiveOp(tx, pinId, workspaceId);
+    if (!sole.isSoleOwner) {
+      const sharedErr = new Error('Pin is shared across multiple workspaces; historical snapshots cannot be deleted globally.');
+      sharedErr.status = 409;
+      sharedErr.statusCode = 409;
+      sharedErr.code = 'PIN_SNAPSHOT_SHARED';
+      throw sharedErr;
+    }
+  };
+
   const isIntradayTarget = target.startsWith('intra_') || target.startsWith('intraday_');
   if (isIntradayTarget) {
     if (sql) {
       try {
-        await runInTx(async (tx) => {
+        await runInTx(sql, async (tx) => {
+          await assertSoleOwnerInTx(tx);
           await tx`
             UPDATE universal_master_pins
             SET metadata = jsonb_set(
@@ -266,6 +278,18 @@ export async function deletePinSnapshotByTarget({
           await reconcilePinMetricsAfterSnapshotDelete({ sql: tx, pinId });
         });
       } catch (err) {
+        if (err?.status === 400 || err?.status === 404 || err?.status === 409) {
+          if (throwOnError) throw err;
+          return {
+            ok: false,
+            status: err.status,
+            error: err.code || (err.status === 409 ? 'PIN_SNAPSHOT_SHARED' : (err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST')),
+            message: err.message,
+            mode: 'intraday',
+            deletedTarget: target,
+            deletedDate: null
+          };
+        }
         console.error(`[PinsRoute.deleteSnapshot] Intraday delete failed for pin ${pinId}:`, err?.message || err);
         if (throwOnError) throw err;
         return {
@@ -306,7 +330,8 @@ export async function deletePinSnapshotByTarget({
 
   if (sql) {
     try {
-      await runInTx(async (tx) => {
+      await runInTx(sql, async (tx) => {
+        await assertSoleOwnerInTx(tx);
         const [umpRow] = await tx`
           SELECT metadata FROM universal_master_pins WHERE pin_id = ${pinId} LIMIT 1;
         `;
@@ -372,6 +397,18 @@ export async function deletePinSnapshotByTarget({
         }
       });
     } catch (err) {
+      if (err?.status === 400 || err?.status === 404 || err?.status === 409) {
+        if (throwOnError) throw err;
+        return {
+          ok: false,
+          status: err.status,
+          error: err.code || (err.status === 409 ? 'PIN_SNAPSHOT_SHARED' : (err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST')),
+          message: err.message,
+          mode: 'daily',
+          deletedTarget: target,
+          deletedDate: dateCandidate
+        };
+      }
       console.error(`[PinsRoute.deleteSnapshot] Daily delete failed for pin ${pinId}:`, err?.message || err);
       if (throwOnError) throw err;
       return {

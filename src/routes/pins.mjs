@@ -18,10 +18,8 @@ import { sanitizeHttpUrl } from '../domain/wire-sanitizer.mjs';
 import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.mjs';
 import { ignoreAndRemoveSerpPin } from '../modules/keywords/displaced-and-tombstones.mjs';
 import { fetchPinAnnotationsIntel } from '../modules/pins/annotations-intel.mjs';
-import {
-  assertPinInWorkspace,
-  deletePinSnapshotByTarget
-} from '../modules/pins/snapshot-service.mjs';
+import { assertPinVisibleWithAnchor } from '../modules/workspaces/ownership-sql.mjs';
+import { deletePinSnapshotByTarget } from '../modules/pins/snapshot-service.mjs';
 import {
   jsonResponse,
   methodNotAllowedResponse,
@@ -92,27 +90,13 @@ export async function pinsRoutesPlugin(app) {
         message: 'Pin ID must be a valid identifier (numeric Snowflake, 10-30 digits)'
       }, 400);
     }
-    let snapshotOwnership;
-    try {
-      snapshotOwnership = await assertPinInWorkspace(sql, pinId, effectiveWid);
-    } catch (err) {
-      if (err?.status === 404 || err?.status === 400) {
-        return jsonResponse({ success: false, error: err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST', message: redactSecrets(err.message) }, err.status);
-      }
-      throw err;
-    }
-    if (Number(snapshotOwnership?.otherWorkspaceCount || 0) > 0) {
-      return jsonResponse({
-        success: false,
-        error: 'PIN_SNAPSHOT_SHARED',
-        message: 'Pin is shared across multiple workspaces; historical snapshots cannot be deleted globally.'
-      }, 409);
-    }
-
     if (isIntradayParam) {
       try {
-        await deletePinSnapshotByTarget({ sql, pinId, rawTarget: rawSnapshotParam, throwOnError: true });
+        await deletePinSnapshotByTarget({ sql, pinId, workspaceId: effectiveWid, rawTarget: rawSnapshotParam, throwOnError: true });
       } catch (err) {
+        if (err?.status === 400 || err?.status === 404 || err?.status === 409) {
+          return jsonResponse({ success: false, error: err.code || (err.status === 409 ? 'PIN_SNAPSHOT_SHARED' : (err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST')), message: redactSecrets(err.message) }, err.status);
+        }
         return jsonResponse({ success: false, error: 'SNAPSHOT_DELETE_FAILED', message: redactSecrets(err?.message || String(err)) }, 500);
       }
       await invalidatePinMutationCaches(pinId, effectiveWid, ['keywords:pin-dossier', 'keywords', 'domains:leaderboard', 'domains:dossier', 'creators']);
@@ -134,6 +118,7 @@ export async function pinsRoutesPlugin(app) {
       delRes = await deletePinSnapshotByTarget({
         sql,
         pinId,
+        workspaceId: effectiveWid,
         rawTarget: targetDate,
         throwOnError: true,
         deleteDailyMetricsRow: async (txSql = sql) => {
@@ -144,6 +129,9 @@ export async function pinsRoutesPlugin(app) {
         }
       });
     } catch (err) {
+      if (err?.status === 400 || err?.status === 404 || err?.status === 409) {
+        return jsonResponse({ success: false, error: err.code || (err.status === 409 ? 'PIN_SNAPSHOT_SHARED' : (err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST')), message: redactSecrets(err.message) }, err.status);
+      }
       return jsonResponse({ success: false, error: 'SNAPSHOT_DELETE_FAILED', message: redactSecrets(err?.message || String(err)) }, 500);
     }
     if (!delRes.ok) {
@@ -215,27 +203,14 @@ export async function pinsRoutesPlugin(app) {
         message: 'Pin ID must be a valid identifier (alphanumeric, 10-128 chars)'
       }, 400);
     }
-    let snapshotOwnership;
-    try {
-      snapshotOwnership = await assertPinInWorkspace(sql, pinId, effectiveWid);
-    } catch (err) {
-      if (err?.status === 404 || err?.status === 400) {
-        return jsonResponse({ success: false, error: err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST', message: redactSecrets(err.message) }, err.status);
-      }
-      throw err;
-    }
-    if (Number(snapshotOwnership?.otherWorkspaceCount || 0) > 0) {
-      return jsonResponse({
-        success: false,
-        error: 'PIN_SNAPSHOT_SHARED',
-        message: 'Pin is shared across multiple workspaces; historical snapshots cannot be deleted globally.'
-      }, 409);
-    }
     const rawTarget = String(request.params?.date || searchParams.get('snapshot_date') || '').trim();
     let delRes;
     try {
-      delRes = await deletePinSnapshotByTarget({ sql, pinId, rawTarget, throwOnError: true });
+      delRes = await deletePinSnapshotByTarget({ sql, pinId, workspaceId: effectiveWid, rawTarget, throwOnError: true });
     } catch (err) {
+      if (err?.status === 400 || err?.status === 404 || err?.status === 409) {
+        return jsonResponse({ success: false, error: err.code || (err.status === 409 ? 'PIN_SNAPSHOT_SHARED' : (err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST')), message: redactSecrets(err.message) }, err.status);
+      }
       return jsonResponse({ success: false, error: 'SNAPSHOT_DELETE_FAILED', message: redactSecrets(err?.message || String(err)) }, 500);
     }
     if (!delRes.ok) {
@@ -265,7 +240,7 @@ export async function pinsRoutesPlugin(app) {
       }, 400);
     }
     try {
-      await assertPinInWorkspace(sql, pinId, effectiveWid);
+      await assertPinVisibleWithAnchor(sql, pinId, effectiveWid);
     } catch (ownErr) {
       if (ownErr?.status === 404 || ownErr?.status === 400) {
         return jsonResponse({ success: false, error: ownErr.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST', message: redactSecrets(ownErr.message) }, ownErr.status);
@@ -335,7 +310,7 @@ export async function pinsRoutesPlugin(app) {
       }, 400, 0);
     }
     try {
-      await assertPinInWorkspace(sql, pinId, effectiveWid);
+      await assertPinVisibleWithAnchor(sql, pinId, effectiveWid);
     } catch (ownErr) {
       if (ownErr?.status === 404 || ownErr?.status === 400) {
         return jsonResponse({ success: false, error: ownErr.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST', message: redactSecrets(ownErr.message) }, ownErr.status, 0);
@@ -419,8 +394,9 @@ export async function pinsRoutesPlugin(app) {
         message: 'Pin ID must be a valid identifier (numeric Snowflake, 10-30 digits)'
       }, 400);
     }
+    let pinVisibility;
     try {
-      await assertPinInWorkspace(sql, pinId, effectiveWid);
+      pinVisibility = await assertPinVisibleWithAnchor(sql, pinId, effectiveWid);
     } catch (ownErr) {
       if (ownErr?.status === 404 || ownErr?.status === 400) {
         return jsonResponse({ success: false, error: ownErr.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST', message: redactSecrets(ownErr.message) }, ownErr.status);
@@ -434,7 +410,15 @@ export async function pinsRoutesPlugin(app) {
         await invalidateEdgeCache(dossierCacheKey);
       }
 
-      const dossier = await fetchUniversalPinDossier({ sql, pinId, ctx, env, workspaceId, bypassEdgeCache: true });
+      const dossier = await fetchUniversalPinDossier({
+        sql,
+        pinId,
+        ctx,
+        env,
+        workspaceId,
+        wsAnchorDateOverride: pinVisibility?.anchorDate,
+        bypassEdgeCache: true
+      });
       if (dossier && !dossier.first_saved_at && dossier.creative) {
         dossier.first_saved_at = dossier.creative.first_saved_at || dossier.creative.first_discovered_at || null;
         dossier.last_resaved_at = dossier.creative.last_resaved_at || dossier.creative.updated_at || null;

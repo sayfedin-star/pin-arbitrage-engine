@@ -21,7 +21,7 @@ import {
   assertFolderInWorkspace,
   parsePositiveWorkspaceId
 } from '../workspaces/context.mjs';
-import { assertPinInWorkspace } from '../workspaces/ownership-sql.mjs';
+import { assertPinVisibleWithAnchor } from '../workspaces/ownership-sql.mjs';
 import { bulkCreateClusterSeedsService } from './seed-writer.mjs';
 
 function makeHttpError(status, code, message) {
@@ -68,7 +68,7 @@ export async function launchManualRelatedSeedDeep(sql, {
   }
 
   for (const pid of cleanPinIds) {
-    await assertPinInWorkspace(sql, pid, wid);
+    await assertPinVisibleWithAnchor(sql, pid, wid);
   }
 
   const clampedPages = Math.max(1, Math.min(200, Math.round(Number(maxPages) || 20)));

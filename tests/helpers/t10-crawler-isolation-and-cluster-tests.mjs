@@ -53,7 +53,7 @@ export async function runKeywordCrawlerIsolationAnd429Tests() {
   try {
     const sql = createMockSql((q, vals) => {
       if (q.includes('AS max_top_n')) return [{ max_top_n: 35 }];
-      if (q.includes('SELECT DISTINCT COALESCE(kf.workspace_id, 1)')) return [{ workspace_id: 2 }];
+      if (q.includes('SELECT DISTINCT ws_id::int AS workspace_id')) return [{ workspace_id: 2 }];
       if (q.includes('pinterest_cookie_enc') && q.includes('FROM workspace_settings')) {
         return Number(vals[0]) === 2 ? [{ pinterest_cookie_enc: encryptedWs2 }] : [];
       }
@@ -67,17 +67,15 @@ export async function runKeywordCrawlerIsolationAnd429Tests() {
     });
     assert.equal(ws2Cookie.cookie, '_pinterest_sess=ws2OnlyCookie; _auth=1');
     assert.equal(ws2Cookie.workspaceId, 2);
-    assert.equal(ws2Cookie.disableGlobalCookieFallback, true);
 
     const emptyWs3Sql = createMockSql((q) => {
-      if (q.includes('SELECT DISTINCT COALESCE(kf.workspace_id, 1)')) return [{ workspace_id: 3 }];
+      if (q.includes('SELECT DISTINCT ws_id::int AS workspace_id')) return [{ workspace_id: 3 }];
       return [];
     });
     const ws3Cookie = await resolveSerpCookieForKeyword(emptyWs3Sql, 99, {
       defaultCookie: '_pinterest_sess=ws1GlobalMustNotLeak; _auth=1'
     });
     assert.equal(ws3Cookie.cookie, '');
-    assert.equal(ws3Cookie.disableGlobalCookieFallback, true);
   } finally {
     if (prevKey === undefined) delete process.env.COOKIE_ENCRYPTION_KEY;
     else process.env.COOKIE_ENCRYPTION_KEY = prevKey;
@@ -293,7 +291,7 @@ export async function runWatchlistContextAndPinGraphTests() {
   }, '11111111111111');
   assert.equal(undated.pin_created_at, null);
   assert.equal(undated.age_days, null);
-  assert.equal(undated.daily_velocity, 0);
+  assert.equal(undated.daily_velocity, null);
 
   // linkless_only recall across lowercase/mixed-case organic vault & Pinterest self-links vs external domains
   assert.equal(evaluatePinGraphCandidateRules({ pin_id: '100100000001', repins: 600, domain: 'uploaded by user', destination_url: '' }, { linkless_only: true, min_repins: 500 }), true);

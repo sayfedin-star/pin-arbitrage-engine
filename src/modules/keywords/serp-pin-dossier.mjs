@@ -10,7 +10,7 @@ import { toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { isMultiStageHydrationJump, isRepinHydrationJump } from '../../lib/math.mjs';
 import { syncPinAcrossAllFourPillars } from '../pins/repository.mjs';
 import { fetchUniversalPinDossier, fetchPinTrajectory } from '../pins/dossier-reader.mjs';
-import { assertPinInWorkspace } from '../workspaces/ownership-sql.mjs';
+import { assertPinVisibleWithAnchor } from '../workspaces/ownership-sql.mjs';
 import { assertKeywordInWorkspace, sanitizeKeywordWireUrl } from './displaced-and-tombstones.mjs';
 
 function sanitizeUrlOrRelativePath(raw) {
@@ -46,14 +46,16 @@ export async function getPinPerformanceTrajectory(sqlOrParams, keywordId, pinId,
   }
 
   if (!cleanPin) throw new Error('pin_id is required');
+  let wsAnchorDateOverride;
   if (dbSql && workspaceId !== null && workspaceId !== undefined) {
     if (scopedKeywordId) {
       await assertKeywordInWorkspace(dbSql, scopedKeywordId, workspaceId);
     }
-    await assertPinInWorkspace(dbSql, cleanPin, workspaceId);
+    const vis = await assertPinVisibleWithAnchor(dbSql, cleanPin, workspaceId);
+    wsAnchorDateOverride = vis.anchorDate;
   }
 
-  const rawTraj = await fetchPinTrajectory({ sql: dbSql, pinId: cleanPin, timeframe: cleanRange, workspaceId });
+  const rawTraj = await fetchPinTrajectory({ sql: dbSql, pinId: cleanPin, timeframe: cleanRange, workspaceId, wsAnchorDateOverride });
   let snapshots = Array.isArray(rawTraj?.snapshots) ? rawTraj.snapshots : (Array.isArray(rawTraj?.trajectory) ? rawTraj.trajectory : []);
 
   const intervalDays = cleanRange === '7d' ? 7 : (cleanRange === '14d' ? 14 : (cleanRange === '30d' ? 30 : null));
@@ -92,11 +94,13 @@ export async function getPinDeepDossier(sql, pinId, keywordId = null, options = 
   const cleanPin = String(pinId || '').trim();
   if (!cleanPin) throw new Error('pin_id is required');
   const kid = keywordId ? Number(keywordId) : null;
+  let wsAnchorDateOverride;
   if (sql && workspaceId !== null && workspaceId !== undefined) {
     if (kid) {
       await assertKeywordInWorkspace(sql, kid, workspaceId);
     }
-    await assertPinInWorkspace(sql, cleanPin, workspaceId);
+    const vis = await assertPinVisibleWithAnchor(sql, cleanPin, workspaceId);
+    wsAnchorDateOverride = vis.anchorDate;
   }
 
   if (forceRefresh && !options?.isReadOnly && options?.allowScrape === true) {
@@ -114,6 +118,7 @@ export async function getPinDeepDossier(sql, pinId, keywordId = null, options = 
     sql,
     pinId: cleanPin,
     workspaceId,
+    wsAnchorDateOverride,
     ctx,
     env,
     bypassEdgeCache: Boolean(forceRefresh)

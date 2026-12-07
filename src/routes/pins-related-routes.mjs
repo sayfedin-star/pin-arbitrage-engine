@@ -6,7 +6,7 @@
  * - `POST /api/pins/:pin_id/related-pins/crawl` ("Launch Related Fleet")
  */
 
-import { assertPinInWorkspace } from '../modules/workspaces/ownership-sql.mjs';
+import { assertPinVisibleWithAnchor } from '../modules/workspaces/ownership-sql.mjs';
 import { loadPinRelatedPinsContext } from '../modules/pins/dossier-related.mjs';
 import { launchManualRelatedSeedDeep } from '../modules/related-pins/seed-deep-dispatch.mjs';
 import {
@@ -30,7 +30,7 @@ export function registerPinRelatedRoutes(app) {
       }, 400, -1);
     }
     try {
-      await assertPinInWorkspace(sql, pinId, effectiveWid);
+      await assertPinVisibleWithAnchor(sql, pinId, effectiveWid);
       const limit = clampLimit(searchParams.get('limit'), 60, 200);
       const offset = Math.max(0, parseInt(searchParams.get('offset') || '0', 10) || 0);
       const payload = await loadPinRelatedPinsContext(sql, pinId, {

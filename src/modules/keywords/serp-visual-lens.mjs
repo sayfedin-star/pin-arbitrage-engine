@@ -128,8 +128,25 @@ async function lookupSeedPinRow(sql, cleanPin) {
   }
 }
 
-async function loadExistingRelatedGraphPreview(sql, cleanPin, seedRow, limit = 24) {
+async function loadExistingRelatedGraphPreview(sql, cleanPin, seedRow, wid, limit = 24) {
   if (!sql || typeof sql !== 'function') return { total: 0, matches: [] };
+  const numericWid = parsePositiveWorkspaceId(wid) || DEFAULT_WORKSPACE_ID;
+  const wsSeedGateSql = sql`
+    (
+      EXISTS (
+        SELECT 1 FROM campaign_pin_graph_seeds cpgs
+        WHERE cpgs.workspace_id = ${numericWid}
+          AND cpgs.seed_pin_id = cgn.seed_pin_id
+          AND (cpgs.status = 'crawled' OR cpgs.last_crawled_at IS NOT NULL OR cgn.extracted_at >= cpgs.created_at)
+      )
+      OR EXISTS (
+        SELECT 1 FROM competitor_seed_pins csp
+        WHERE csp.workspace_id = ${numericWid}
+          AND csp.pin_id = cgn.seed_pin_id
+          AND (csp.last_crawled_at IS NOT NULL OR cgn.extracted_at >= csp.created_at)
+      )
+    )
+  `;
   try {
     const [rows, countRows] = await Promise.all([
       sql`
@@ -145,13 +162,15 @@ async function loadExistingRelatedGraphPreview(sql, cleanPin, seedRow, limit = 2
         FROM candidate_graph_nodes cgn
         LEFT JOIN universal_master_pins ump ON ump.pin_id = cgn.candidate_pin_id
         WHERE cgn.seed_pin_id = ${cleanPin}
+          AND ${wsSeedGateSql}
         ORDER BY cgn.extracted_at DESC NULLS LAST, COALESCE(ump.save_count, cgn.saves) DESC NULLS LAST
         LIMIT ${limit};
       `,
       sql`
         SELECT COUNT(*)::int AS total
-        FROM candidate_graph_nodes
-        WHERE seed_pin_id = ${cleanPin};
+        FROM candidate_graph_nodes cgn
+        WHERE cgn.seed_pin_id = ${cleanPin}
+          AND ${wsSeedGateSql};
       `
     ]);
     const total = Number(countRows?.[0]?.total || 0);
@@ -275,7 +294,7 @@ export async function fetchVisualSearchLens(
       const seedPin = dbCached.seed_pin || await lookupSeedPinRow(sql, cleanPin);
       const rawSeedPin = sanitizeSeedPin(seedPin, { decodeText: false });
       const rawMatches = sanitizeVisualMatches(dbCached.matches, { decodeText: false });
-      const graphMeta = await loadExistingRelatedGraphPreview(sql, cleanPin, seedPin, 1);
+      const graphMeta = await loadExistingRelatedGraphPreview(sql, cleanPin, seedPin, wid, 1);
       visualSearchCache.set(cacheKey, {
         matches: rawMatches,
         seed_pin: rawSeedPin,
@@ -325,8 +344,8 @@ export async function fetchVisualSearchLens(
         }
       }
 
-      // Stage 2: Reuse persisted `candidate_graph_nodes` when available (0 Pinterest requests)
-      const graphPreview = await loadExistingRelatedGraphPreview(sql, cleanPin, pinRow, 24);
+      // Stage 2: Reuse persisted `candidate_graph_nodes` when available (0 Pinterest requests, workspace-gated)
+      const graphPreview = await loadExistingRelatedGraphPreview(sql, cleanPin, pinRow, wid, 24);
       if (!refresh && graphPreview.matches.length > 0) {
         const rawSeedPin = sanitizeSeedPin(pinRow, { decodeText: false });
         const rawMatches = sanitizeVisualMatches(graphPreview.matches, { decodeText: false });

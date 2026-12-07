@@ -159,9 +159,10 @@ export async function runPg16LegacyV4PurgeTests(sql) {
       to_regclass('public.mv_pulse_24h_summary') AS retired_mv_pulse,
       to_regclass('public.v_legacy_v4_compat') AS retired_v4_view,
       to_regprocedure('public.pae_decode_html_entities(text)') AS retired_html_fn,
-      to_regclass('public.idx_ump_root_pin_id') AS idx_root_pin_id;
+      to_regclass('public.idx_ump_root_pin_id') AS dropped_idx_root_pin_id,
+      to_regclass('public.idx_ww_entity_lookup') AS idx_ww_entity_lookup;
   `;
-  assert.equal(Number(counts.table_count), 33, `Expected strictly 33 canonical V5 tables, got ${counts.table_count}`);
+  assert.equal(Number(counts.table_count), 36, `Expected strictly 36 canonical V6 tables, got ${counts.table_count}`);
   assert.equal(Number(counts.matview_count), 0, 'Expected 0 materialized views after V4 purge');
   assert.equal(Number(counts.view_count), 0, 'Expected 0 legacy views after V4 purge');
   assert.equal(Number(counts.ump_rows), 0, 'Expected 0 V4 carryover rows in universal_master_pins');
@@ -171,7 +172,8 @@ export async function runPg16LegacyV4PurgeTests(sql) {
   assert.equal(counts.retired_mv_pulse, null);
   assert.equal(counts.retired_v4_view, null);
   assert.equal(counts.retired_html_fn, null);
-  assert.ok(counts.idx_root_pin_id, 'idx_ump_root_pin_id index must exist cleanly on rebuilt V5 schema');
+  assert.equal(counts.dropped_idx_root_pin_id, null, 'idx_ump_root_pin_id must be absent on clean V6 schema');
+  assert.ok(counts.idx_ww_entity_lookup, 'idx_ww_entity_lookup index must exist cleanly on rebuilt V6 schema');
 
   const [rootCol] = await sql`
     SELECT column_name

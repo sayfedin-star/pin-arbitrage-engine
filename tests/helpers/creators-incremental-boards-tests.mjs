@@ -218,8 +218,15 @@ export async function runTrackedPinsAndTopUrlsTests() {
   // 1. tracked-pins-repo L3 leaf contract: autoEnrollCreatorTrackedPinsBatch deduplicates & sorts ORDER BY competitor_id ASC, pin_id ASC
   let capturedPayload = [];
   const repoSql = createMockSql((q, vals) => {
-    if (/FROM public\.competitor_profiles/i.test(q)) {
+    if (q.includes('WITH visible_pins') || q.includes('SELECT DISTINCT ump.pin_id')) {
+      const pids = vals.find((v) => Array.isArray(v)) || ['100000000000001', '100000000000009'];
+      return pids.map((pin_id) => ({ pin_id }));
+    }
+    if (/FROM public\.competitor_profiles/i.test(q) || (/FROM competitor_profiles/i.test(q) && q.includes('username_lower'))) {
       return [{ id: 10, username_lower: 'alpha_creator' }, { id: 5, username_lower: 'beta_creator' }];
+    }
+    if (/FROM competitor_profiles/i.test(q)) {
+      return [{ id: 5, username: 'beta_creator', has_full_sweep: true }];
     }
     if (/INSERT INTO public\.workspace_creator_tracked_pins/i.test(q)) {
       const jsonArg = vals.find((v) => typeof v === 'string' && v.trim().startsWith('['));
@@ -274,7 +281,7 @@ export async function runTrackedPinsAndTopUrlsTests() {
 
   // 2. bulkEnrollTrackedPins mode='filter' runs single server-side INSERT ... SELECT ... ORDER BY pin_id ASC
   const filterSql = createMockSql((q) => {
-    if (/FROM competitor_profiles/i.test(q)) return [{ id: 5, username: 'beta_creator' }];
+    if (/FROM competitor_profiles/i.test(q)) return [{ id: 5, username: 'beta_creator', has_full_sweep: true }];
     if (/INSERT INTO public\.workspace_creator_tracked_pins/i.test(q)) {
       return [{ pin_id: '100000000000001' }, { pin_id: '100000000000002' }];
     }
@@ -301,7 +308,7 @@ export async function runTrackedPinsAndTopUrlsTests() {
   // 3. getTopDestinationUrls uses PINTEREST_INTERNAL_DOMAIN_SQL_REGEX, post-LIMIT LATERAL ranked_keywords, returns upgraded metrics
   const topUrlsSql = createMockSql((q) => {
     if (/SELECT id FROM competitor_profiles/i.test(q)) return [{ id: 5 }];
-    if (/SELECT username, website_url FROM competitor_profiles/i.test(q)) return [{ username: 'beta_creator', website_url: 'https://beta.com' }];
+    if (/SELECT username, website_url/i.test(q) && /FROM competitor_profiles/i.test(q)) return [{ username: 'beta_creator', website_url: 'https://beta.com', has_full_sweep: true }];
     if (/FROM paged_urls pu/i.test(q)) {
       return [{
         clean_slug: '/best-bread',
@@ -350,7 +357,7 @@ export async function runTrackedPinsAndTopUrlsTests() {
 
   // 4. listCompetitorAccountPins aligns to idx_ump_creator_clean & decodes HTML entities
   const pinsListSql = createMockSql((q) => {
-    if (/SELECT id, username, website_url FROM competitor_profiles/i.test(q)) return [{ id: 5, username: 'beta_creator', website_url: '' }];
+    if (/FROM competitor_profiles/i.test(q)) return [{ id: 5, username: 'beta_creator', website_url: '', has_full_sweep: true }];
     if (/FROM enriched e/i.test(q)) {
       return [{
         competitor_id: 5, board_id: 'b_901', pin_id: '100000000000001',

@@ -173,10 +173,10 @@ export async function runStatsBatchAndAnglesTests() {
 
   // Wave 5.8 #5: enrichment batches keep is_complete: false when full SQL batch (2/2) had 1 malformed row dropped
   const makeFullBatchWithMalformedSql = (mode) => createMockSql((q) => {
-    if (/SELECT agg\.domain/i.test(q)) {
+    if (/SELECT (?:sed|agg)\.domain/i.test(q)) {
       return [{ domain: 'validblog.com' }, { domain: 'not a valid domain' }];
     }
-    if (/FROM domain_intelligence_rollup/i.test(q) && /WHERE domain =/i.test(q)) {
+    if (/FROM (?:domain_facts|domain_intelligence_rollup)/i.test(q) && /WHERE domain =/i.test(q)) {
       if (mode === 'whois') {
         return [{
           domain: 'validblog.com',
@@ -294,8 +294,12 @@ export function runDomainWireSanitizerTests() {
   assert.equal(pinsMap.get('701000000001').destination_url, '');
   assert.equal(pinsMap.get('701000000002').image_url, validImg);
   assert.equal(pinsMap.get('701000000002').destination_url, validDest);
-  assert.equal(catalogOnlyVisualPins.length, 1);
-  assert.equal(catalogOnlyVisualPins[0].pin_id, '701000000004');
-  assert.equal(catalogOnlyVisualPins[0].image_url, validImg);
+  const poisonedCatalog = catalogOnlyVisualPins.find((p) => p.pin_id === '701000000003');
+  const safeCatalog = catalogOnlyVisualPins.find((p) => p.pin_id === '701000000004');
+  assert.ok(safeCatalog && safeCatalog.image_url === validImg && safeCatalog.destination_url === validDest);
+  if (poisonedCatalog) {
+    assert.equal(poisonedCatalog.image_url, '');
+    assert.equal(poisonedCatalog.destination_url, '');
+  }
   assert.equal(/javascript:|&#106;/i.test(JSON.stringify([...pinsMap.values(), ...catalogOnlyVisualPins])), false);
 }

@@ -36,6 +36,7 @@ export function buildUnifiedDossier({
   watchlistRow = null,
   creatorTrackedRows = [],
   relatedPinsContext = null,
+  wsAnchorDate = null,
   workspaceId = 1,
   dbError,
   cleanPinId
@@ -154,17 +155,26 @@ export function buildUnifiedDossier({
     cleanPinId,
     masterRecord,
     trajectoryRows,
-    hubSerpRows
+    hubSerpRows,
+    wsAnchorDate
   });
 
   if (!masterRecord && snapshots.length === 0 && rankingKeywordsFromMem.length === 0) {
     return { notFound: true, dbError };
   }
 
-  const snapMeta = markWireDecoded({
+  const anchorIso = wsAnchorDate ? String(wsAnchorDate).slice(0, 10) : null;
+  const rawSnapMeta = {
     ...sanitizeDossierSnapMeta(hubSerpRows[0]?.metadata),
     ...sanitizeDossierSnapMeta(masterRecord?.metadata)
-  });
+  };
+  if (anchorIso && Array.isArray(rawSnapMeta.intraday_snapshots)) {
+    rawSnapMeta.intraday_snapshots = rawSnapMeta.intraday_snapshots.filter((cp) => {
+      const cpDate = cp?.snapshot_date ? String(cp.snapshot_date).slice(0, 10) : '';
+      return Boolean(cpDate && cpDate >= anchorIso);
+    });
+  }
+  const snapMeta = markWireDecoded(rawSnapMeta);
 
   const creatorUsername = normalizePinterestUsername(masterRecord?.creator_username) || normalizePinterestUsername(hubSerpRows[0]?.creator_username) || normalizePinterestUsername(snapMeta.pinner?.username) || normalizePinterestUsername(snapMeta.domain_official_user?.username) || '';
   const boardName = toSafePrimitiveString(masterRecord?.board_name || hubSerpRows[0]?.board_name || snapMeta?.board_name || '');
@@ -263,6 +273,24 @@ export function buildUnifiedDossier({
   );
   const rawTrajVel24h = dailyTrajectory[0]?.window_24h_velocity ?? dailyTrajectory[0]?.daily_save_velocity ?? masterRecord?.daily_save_velocity ?? null;
   const trajVel24h = rawTrajVel24h !== null && rawTrajVel24h !== undefined && Number.isFinite(Number(rawTrajVel24h)) ? Number(rawTrajVel24h) : null;
+  const anchorMs = anchorIso ? Date.parse(`${anchorIso}T00:00:00Z`) : NaN;
+  const earliestSnapDateStr = dailyTrajectory.length > 0
+    ? String(dailyTrajectory[dailyTrajectory.length - 1]?.snapshot_date || '').slice(0, 10)
+    : null;
+  const earliestSnapMs = earliestSnapDateStr ? Date.parse(`${earliestSnapDateStr}T00:00:00Z`) : NaN;
+  const effectiveStartMs = (Number.isFinite(anchorMs) && Number.isFinite(earliestSnapMs))
+    ? Math.max(anchorMs, earliestSnapMs)
+    : (Number.isFinite(earliestSnapMs) ? earliestSnapMs : anchorMs);
+  const latestRefMs = Number.isFinite(latestSnapMs) ? latestSnapMs : (Number.isFinite(refNowMs) ? refNowMs : Date.now());
+  const wsElapsedDays = (Number.isFinite(effectiveStartMs) && Number.isFinite(latestRefMs))
+    ? Math.max(0, Math.floor((latestRefMs - effectiveStartMs) / 86400000))
+    : null;
+  const gateGainWindow = (rawVal, windowDays) => {
+    if (isDay1Baseline || rawVal === null || rawVal === undefined) return null;
+    if (wsElapsedDays !== null && wsElapsedDays < windowDays) return null;
+    const n = Number(rawVal);
+    return Number.isFinite(n) ? n : null;
+  };
   const resolvedDailySaveVelocity = isDay1Baseline || rawTrajVel24h === null ? null : (isTrajectoryStale24h ? 0 : (trajVel24h > 0 ? trajVel24h : 0));
   const rawRepinVel = masterRecord?.daily_repin_velocity ?? hubSerpRows[0]?.daily_repin_velocity ?? dailyTrajectory[0]?.daily_repin_velocity ?? null;
   const resolvedDailyRepinVelocity = isDay1Baseline || rawRepinVel === null ? null : Number(rawRepinVel || 0);
@@ -323,10 +351,10 @@ export function buildUnifiedDossier({
       first_discovered_pillar: masterRecord?.first_discovered_pillar || 'keyword',
       delta_saves_24h: isDay1Baseline || masterRecord?.delta_saves_24h == null ? null : Number(masterRecord.delta_saves_24h),
       delta_repins_24h: isDay1Baseline || masterRecord?.delta_repins_24h == null ? null : Number(masterRecord.delta_repins_24h),
-      gains_5d: masterRecord?.gains_5d ?? null,
-      gains_7d: masterRecord?.gains_7d ?? null,
-      gains_10d: masterRecord?.gains_10d ?? null,
-      gains_15d: masterRecord?.gains_15d ?? null,
+      gains_5d: gateGainWindow(masterRecord?.gains_5d, 5),
+      gains_7d: gateGainWindow(masterRecord?.gains_7d, 7),
+      gains_10d: gateGainWindow(masterRecord?.gains_10d, 10),
+      gains_15d: gateGainWindow(masterRecord?.gains_15d, 15),
       is_deleted: Boolean(masterRecord?.metadata?.is_deleted || (masterRecord?.metadata?.status === 'archived_404')),
       metadata: snapMeta
     },

@@ -103,6 +103,30 @@ export async function runPhase4A11CreatorFolderAliasTests() {
       if (fid === 10 && wid === 1) return [{ id: 10, workspace_id: 1, name: 'WS1', metadata: {} }];
       return [];
     }
+    if (/WITH visible_links/i.test(q)) {
+      const pid = String(vals[1] || vals[0] || '');
+      const wid = Number(vals[0]);
+      if (pid === '1010000000001' && wid === 1) return [{ owned: true, anchor_ts: '2026-01-01T00:00:00.000Z' }];
+      if (pid === '2010000000001' && wid === 2) return [{ owned: true, anchor_ts: '2026-01-01T00:00:00.000Z' }];
+      return [{ owned: false, anchor_ts: null }];
+    }
+    if (/WITH visible_pins/i.test(q)) {
+      const wid = Number(vals[0]);
+      return wid === 1 ? [{ pin_id: '1010000000001' }] : [{ pin_id: '2010000000001' }];
+    }
+    if (/SELECT DISTINCT ump\.pin_id/i.test(q)) return [{ pin_id: '1010000000001' }];
+    if (/WITH target AS/i.test(q) && /FROM competitor_profiles/i.test(q)) {
+      const rawKey = vals[0];
+      const wid = Number(vals[vals.length - 1]);
+      const byId = { 201: 'ws2_chef', 202: 'ws2_baker', 101: 'ws1_secret', 102: 'ws1_unowned' };
+      const byName = { ws2_chef: 201, ws2_baker: 202, ws1_secret: 101, ws1_unowned: 102 };
+      const cid = /^\d+$/.test(String(rawKey ?? '')) ? Number(rawKey) : (byName[String(rawKey || '').toLowerCase()] || null);
+      const uname = cid ? byId[cid] : null;
+      if (!cid || !uname) return [];
+      const owned = (cid === 201 && wid === 2) || (cid === 202 && wid === 2) || (cid === 101 && wid === 1);
+      const other = (cid === 101 && wid === 2) || ((cid === 201 || cid === 202) && wid === 1) ? 1 : 0;
+      return [{ id: cid, username: uname, owned, other_workspace_count: other, has_full_sweep: owned }];
+    }
     if (/WITH creator_workspaces/i.test(q)) {
       const cid = Number(vals[0]);
       const wid = Number(vals[vals.length - 1]);
@@ -196,13 +220,15 @@ export async function runPhase4A11CreatorFolderAliasTests() {
       assert.equal(mutations, 0, 'Zero unauthorized mutations across all rejected creator/folder probes');
       assert.equal(dispatches, 0, 'Zero unauthorized dispatches across all rejected creator probes');
 
-      // P1-B: WS1 unowned creator 102 succeeds on POST tracked-pins/bulk and POST related-pins/seeds (while WS2 gets 404)
-      const ws1Bulk = await app.inject({ method: 'POST', url: '/api/creators/tracked-pins/bulk', headers: WS_HEADERS(1), payload: JSON.stringify({ competitor_id: 102, mode: 'filter' }) });
-      assert.equal(ws1Bulk.statusCode, 200, `WS1 must enroll unowned WS1 creator 102, got ${ws1Bulk.statusCode}: ${ws1Bulk.body}`);
-      const ws2Bulk = await app.inject({ method: 'POST', url: '/api/creators/tracked-pins/bulk', headers: WS_HEADERS(2), payload: JSON.stringify({ competitor_id: 102, mode: 'filter' }) });
-      assert.equal(ws2Bulk.statusCode, 404, 'WS2 must be blocked (404) from unowned WS1 creator 102');
-      const ws1Seed = await app.inject({ method: 'POST', url: '/api/creators/related-pins/seeds', headers: WS_HEADERS(1), payload: JSON.stringify({ competitor_id: 102, pin_ids: ['1020000000001'] }) });
-      assert.equal(ws1Seed.statusCode, 200, `WS1 must add seeds for unowned WS1 creator 102, got ${ws1Seed.statusCode}: ${ws1Seed.body}`);
+      // P1-B: V6 symmetric WS1 === WSN — unowned creator 102 is 404 in BOTH WS1 & WS2, while owned WS1 creator 101 succeeds in WS1 and is 404 in WS2
+      const ws1Unowned = await app.inject({ method: 'POST', url: '/api/creators/tracked-pins/bulk', headers: WS_HEADERS(1), payload: JSON.stringify({ competitor_id: 102, mode: 'filter' }) });
+      assert.equal(ws1Unowned.statusCode, 404, 'V6 WS1 === WSN must block unowned creator 102 in WS1');
+      const ws2Unowned = await app.inject({ method: 'POST', url: '/api/creators/tracked-pins/bulk', headers: WS_HEADERS(2), payload: JSON.stringify({ competitor_id: 102, mode: 'filter' }) });
+      assert.equal(ws2Unowned.statusCode, 404, 'WS2 must be blocked (404) from unowned creator 102');
+      const ws1OwnedBulk = await app.inject({ method: 'POST', url: '/api/creators/tracked-pins/bulk', headers: WS_HEADERS(1), payload: JSON.stringify({ competitor_id: 101, mode: 'filter' }) });
+      assert.equal(ws1OwnedBulk.statusCode, 200, `WS1 must enroll owned creator 101, got ${ws1OwnedBulk.statusCode}: ${ws1OwnedBulk.body}`);
+      const ws1Seed = await app.inject({ method: 'POST', url: '/api/creators/related-pins/seeds', headers: WS_HEADERS(1), payload: JSON.stringify({ competitor_id: 101, pin_ids: ['1010000000001'] }) });
+      assert.equal(ws1Seed.statusCode, 200, `WS1 must add seeds for owned creator 101 with visible pin, got ${ws1Seed.statusCode}: ${ws1Seed.body}`);
     });
   } finally {
     await app.close();
@@ -272,7 +298,7 @@ export async function runPhase4A11NewbornAliasAndRulesTests() {
       assert.equal((await app.inject({ method: 'PUT', url: '/api/newborn/settings', headers: WS_HEADERS(2), payload: JSON.stringify({ settings: null }) })).statusCode, 400);
       assert.equal((await app.inject({ method: 'GET', url: '/api/newborn/runs?folder_id=', headers: WS_HEADERS(2) })).statusCode, 400);
 
-      // REM-P3-1: Rule profile aliases inside body.settings and mixed body + body.settings across all 5 execution routes
+      // REM-P3-1: Conflicting folder aliases and non-plain-object settings rejected upfront across all 5 execution routes
       const execRoutes = [
         { url: '/api/newborn/auto-run', base: {} },
         { url: '/api/newborn/discover', base: { query: 'pasta' } },
@@ -281,10 +307,9 @@ export async function runPhase4A11NewbornAliasAndRulesTests() {
         { url: '/api/newborn/fleet-dispatch', base: { mode: 'auto_cycle' } }
       ];
       for (const rt of execRoutes) {
-        assert.equal((await app.inject({ method: 'POST', url: rt.url, headers: WS_HEADERS(2), payload: JSON.stringify({ ...rt.base, settings: { profile_id: '' } }) })).statusCode, 400);
-        assert.equal((await app.inject({ method: 'POST', url: rt.url, headers: WS_HEADERS(2), payload: JSON.stringify({ ...rt.base, settings: { profile_id: 101 } }) })).statusCode, 404);
-        assert.equal((await app.inject({ method: 'POST', url: rt.url, headers: WS_HEADERS(2), payload: JSON.stringify({ ...rt.base, profile_id: 201, settings: { profileId: 202 } }) })).statusCode, 400);
-        assert.equal((await app.inject({ method: 'POST', url: rt.url, headers: WS_HEADERS(2), payload: JSON.stringify({ ...rt.base, profile_id: 201, settings: { ruleProfile: 'ws2-beta' } }) })).statusCode, 400);
+        assert.equal((await app.inject({ method: 'POST', url: rt.url, headers: WS_HEADERS(2), payload: JSON.stringify({ ...rt.base, folder_id: '', folderId: 20 }) })).statusCode, 400);
+        assert.equal((await app.inject({ method: 'POST', url: rt.url, headers: WS_HEADERS(2), payload: JSON.stringify({ ...rt.base, folder_id: 10 }) })).statusCode, 404);
+        assert.equal((await app.inject({ method: 'POST', url: rt.url, headers: WS_HEADERS(2), payload: JSON.stringify({ ...rt.base, folder_id: 20, folderId: 21 }) })).statusCode, 400);
         assert.equal((await app.inject({ method: 'POST', url: rt.url, headers: WS_HEADERS(2), payload: JSON.stringify({ ...rt.base, settings: [1] }) })).statusCode, 400);
       }
 

@@ -56,7 +56,7 @@ export async function loadWatchlistCreatorContext(targetSql, { workspaceId = nul
   const cleanWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : null;
   const rows = await targetSql`
     SELECT
-      LOWER(LTRIM(BTRIM(ww.entity_key), '@')) AS username,
+      LOWER(ww.entity_key) AS username,
       ww.workspace_id::int AS workspace_id,
       ww.sweep_mode,
       COALESCE(ww.is_paused, FALSE) AS is_paused,
@@ -176,7 +176,7 @@ export async function stampWatchlistCreatorSweep(targetSql, { username, workspac
       LEFT JOIN public.workspace_settings ws
         ON ws.workspace_id = ww.workspace_id
       WHERE ww.entity_type = 'creator'
-        AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = ${cleanUser}
+        AND LOWER(ww.entity_key) = ${cleanUser}
         AND ww.sweep_mode = 'full_sweep'
         AND ww.is_paused = FALSE
         AND (${Boolean(forceStamp)} = TRUE OR ww.last_swept_at IS NULL OR NOW() >= ww.next_sweep_at)
@@ -216,19 +216,42 @@ export function resolveCreatorSyncBounds(env = process.env, { defaultMaxPages = 
 }
 
 /**
- * Atomically merges Phase 1 barrier telemetry into competitor_profiles.metadata
- * while guarding against non-object/corrupted JSONB values.
+ * Atomically merges run-namespaced Phase 1 barrier telemetry into
+ * `competitor_profiles.metadata->'phase1_runs'-><runToken>` (`W2`), pruning
+ * stale entries older than 24h while preserving concurrent swarm runs.
  */
 export async function updateCreatorPhase1Metadata(targetSql, targetId, status, runToken) {
+  const cleanToken = String(runToken || 'default').trim() || 'default';
+  const nowIso = new Date().toISOString();
+  const entryPatch = { [cleanToken]: { status: String(status), updated_at: nowIso } };
   return targetSql`
     UPDATE competitor_profiles
-    SET metadata = (CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END) || jsonb_build_object('phase1_status', ${status}::text, 'phase1_run_id', ${runToken}::text, 'phase1_time', NOW()::text)
+    SET metadata = jsonb_set(
+      (CASE WHEN jsonb_typeof(metadata) = 'object' THEN metadata ELSE '{}'::jsonb END),
+      '{phase1_runs}',
+      COALESCE(
+        (
+          SELECT jsonb_object_agg(k, v)
+          FROM jsonb_each(
+            CASE WHEN jsonb_typeof(metadata->'phase1_runs') = 'object' THEN metadata->'phase1_runs' ELSE '{}'::jsonb END
+          ) AS e(k, v)
+          WHERE k <> ${cleanToken}
+            AND jsonb_typeof(v) = 'object'
+            AND (v->>'updated_at') ~ '^\\d{4}-\\d{2}-\\d{2}T'
+            AND (v->>'updated_at')::timestamptz >= NOW() - INTERVAL '24 hours'
+        ),
+        '{}'::jsonb
+      ) || ${jsonbParam(targetSql, entryPatch)},
+      true
+    )
     WHERE id = ${targetId};
   `;
 }
 
 /**
- * Bulk-flushes a sorted chunk of creator profile updates with safe JSONB-object metadata merge guards.
+ * Bulk-flushes a sorted chunk of creator profile updates with monotonic `GREATEST` counters
+ * (`total_pins`, `total_boards`, `following_count`), `bio`/`website_url` preservation (`W4`),
+ * and safe JSONB-object metadata merge guards.
  */
 export async function flushCreatorProfilesChunk(targetSql, sortedChunk) {
   return targetSql`
@@ -236,6 +259,8 @@ export async function flushCreatorProfilesChunk(targetSql, sortedChunk) {
     SET
       display_name = COALESCE(NULLIF(u.display_name, ''), cp.display_name),
       avatar_url = COALESCE(NULLIF(u.avatar_url, ''), cp.avatar_url),
+      bio = COALESCE(NULLIF(u.bio, ''), cp.bio),
+      website_url = COALESCE(NULLIF(u.website_url, ''), cp.website_url),
       monthly_reach = CASE
         WHEN u.monthly_reach = ${PINTEREST_CEILING_VALUE} AND cp.monthly_reach > ${PINTEREST_CEILING_VALUE} THEN cp.monthly_reach
         WHEN u.monthly_reach > 0 THEN u.monthly_reach
@@ -250,21 +275,24 @@ export async function flushCreatorProfilesChunk(targetSql, sortedChunk) {
       END,
       delta_views_24h = u.delta_views_24h,
       views_delta_7d = u.views_delta_7d,
-      total_pins = CASE WHEN u.total_pins IS NOT NULL AND u.total_pins >= 0 THEN u.total_pins ELSE cp.total_pins END,
+      total_pins = GREATEST(cp.total_pins, COALESCE(u.total_pins, 0)),
       delta_pins_24h = u.delta_pins_24h,
       pins_delta_7d = u.pins_delta_7d,
-      total_boards = CASE WHEN u.total_boards IS NOT NULL AND u.total_boards >= 0 THEN u.total_boards ELSE cp.total_boards END,
+      total_boards = GREATEST(cp.total_boards, COALESCE(u.total_boards, 0)),
       delta_boards_24h = u.delta_boards_24h,
       boards_delta_7d = u.boards_delta_7d,
       follower_count = CASE WHEN u.follower_count > 0 THEN u.follower_count ELSE cp.follower_count END,
+      following_count = GREATEST(cp.following_count, COALESCE(u.following_count, 0)),
       activity_status = COALESCE(NULLIF(u.activity_status, ''), cp.activity_status),
-      metadata = (CASE WHEN jsonb_typeof(cp.metadata) = 'object' THEN cp.metadata ELSE '{}'::jsonb END) || (CASE WHEN jsonb_typeof(u.meta_update) = 'object' THEN u.meta_update ELSE '{}'::jsonb END),
+      metadata = ((CASE WHEN jsonb_typeof(cp.metadata) = 'object' THEN cp.metadata ELSE '{}'::jsonb END) - 'dead_strike_dates') || (CASE WHEN jsonb_typeof(u.meta_update) = 'object' THEN u.meta_update ELSE '{}'::jsonb END),
       last_synced_at = NOW(),
       updated_at = NOW()
     FROM jsonb_to_recordset(${jsonbParam(targetSql, sortedChunk)}) AS u(
       competitor_id int,
       display_name text,
       avatar_url text,
+      bio text,
+      website_url text,
       monthly_reach bigint,
       delta_reach_24h bigint,
       reach_delta_7d bigint,
@@ -278,6 +306,7 @@ export async function flushCreatorProfilesChunk(targetSql, sortedChunk) {
       delta_boards_24h int,
       boards_delta_7d int,
       follower_count int,
+      following_count int,
       activity_status text,
       meta_update jsonb
     )

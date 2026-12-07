@@ -31,6 +31,7 @@ export async function runPhase4A2SerpDisplacedXssTests() {
 
   // 1. getKeywordPins & getKeywordSERPComparison (serp-dossier-service.mjs)
   const dossierSql = createMockSql((q) => {
+    if (/WITH kw_workspaces AS|BOOL_OR\(wid\s*=/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
     if (/FROM tracked_keywords/i.test(q)) return [{ id: 10, keyword: 'pasta', category: 'Food', is_active: true, last_crawled_at: new Date().toISOString() }];
     if (/COUNT\(\*\)::int AS total/i.test(q)) return [{ total: 1 }];
     if (/PERCENTILE_CONT/i.test(q)) return [{ median_saves: 500, domainless_top10: 0 }];

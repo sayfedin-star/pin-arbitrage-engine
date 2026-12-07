@@ -147,7 +147,7 @@ export async function queryActiveCreatorsForDispatch(sql, { workspaceId = null, 
             SELECT 1 FROM workspace_watchlist ww
             WHERE ww.entity_type = 'creator'
               AND (${workspaceId}::int IS NULL OR ww.workspace_id = ${workspaceId})
-              AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(LTRIM(BTRIM(cp.username), '@'))
+              AND LOWER(ww.entity_key) = LOWER(cp.username)
               AND ww.sweep_mode = 'full_sweep'
               AND ww.is_paused = FALSE
               AND (ww.last_swept_at IS NULL OR NOW() >= ww.next_sweep_at)
@@ -172,7 +172,7 @@ export async function queryActiveCreatorsForDispatch(sql, { workspaceId = null, 
             SELECT 1 FROM workspace_watchlist ww
             WHERE ww.entity_type = 'creator'
               AND (${workspaceId}::int IS NULL OR ww.workspace_id = ${workspaceId})
-              AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(LTRIM(BTRIM(cp.username), '@'))
+              AND LOWER(ww.entity_key) = LOWER(cp.username)
               AND ww.sweep_mode = 'full_sweep'
               AND ww.is_paused = FALSE
               AND (ww.last_swept_at IS NULL OR NOW() >= ww.next_sweep_at)
@@ -191,7 +191,7 @@ export async function queryActiveCreatorsForDispatch(sql, { workspaceId = null, 
           SELECT 1 FROM workspace_watchlist ww
           WHERE ww.entity_type = 'creator'
             AND (${workspaceId}::int IS NULL OR ww.workspace_id = ${workspaceId})
-            AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(LTRIM(BTRIM(cp.username), '@'))
+            AND LOWER(ww.entity_key) = LOWER(cp.username)
             AND ww.sweep_mode = 'full_sweep'
             AND ww.is_paused = FALSE
             AND (ww.last_swept_at IS NULL OR NOW() >= ww.next_sweep_at)
@@ -206,7 +206,7 @@ export async function queryActiveCreatorsForDispatch(sql, { workspaceId = null, 
           WHERE ww.entity_type = 'creator'
             AND (${workspaceId}::int IS NULL OR ww.workspace_id = ${workspaceId})
             AND ww.is_paused = FALSE
-            AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(LTRIM(BTRIM(cp.username), '@'))
+            AND LOWER(ww.entity_key) = LOWER(cp.username)
         )
         OR EXISTS (
           SELECT 1
@@ -226,7 +226,7 @@ export async function queryActiveCreatorsForDispatch(sql, { workspaceId = null, 
               SELECT 1 FROM workspace_watchlist ww_p
               WHERE ww_p.workspace_id = wctp.workspace_id
                 AND ww_p.entity_type = 'creator'
-                AND LOWER(LTRIM(BTRIM(ww_p.entity_key), '@')) = LOWER(LTRIM(BTRIM(cp.username), '@'))
+                AND LOWER(ww_p.entity_key) = LOWER(cp.username)
                 AND ww_p.is_paused = TRUE
             )
         )
@@ -237,7 +237,7 @@ export async function queryActiveCreatorsForDispatch(sql, { workspaceId = null, 
           SELECT 1 FROM workspace_watchlist ww
           WHERE ww.entity_type = 'creator'
             AND (${workspaceId}::int IS NULL OR ww.workspace_id = ${workspaceId})
-            AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(LTRIM(BTRIM(cp.username), '@'))
+            AND LOWER(ww.entity_key) = LOWER(cp.username)
             AND ww.sweep_mode = 'full_sweep'
             AND ww.is_paused = FALSE
             AND (ww.last_swept_at IS NULL OR NOW() >= ww.next_sweep_at)
@@ -272,7 +272,7 @@ export async function queryDispatchTelemetryCounts(sql, { workspaceId = null, fo
         FROM public.workspace_watchlist ww
         WHERE ww.workspace_id = wctp.workspace_id
           AND ww.entity_type = 'creator'
-          AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(LTRIM(BTRIM(cp.username), '@'))
+          AND LOWER(ww.entity_key) = LOWER(cp.username)
           AND ww.is_paused = TRUE
       );
   `;
@@ -298,7 +298,7 @@ export async function queryDispatchTelemetryCounts(sql, { workspaceId = null, fo
           WHERE fci.folder_id = ${cleanFid}
             AND fci.workspace_id = ww.workspace_id
             AND fci.is_active = TRUE
-            AND LOWER(LTRIM(BTRIM(cp.username), '@')) = LOWER(LTRIM(BTRIM(ww.entity_key), '@'))
+            AND LOWER(cp.username) = LOWER(ww.entity_key)
         )
       );
   `;
@@ -324,7 +324,7 @@ export async function resolveOrRegisterTargetCreator(sql, cleanTargetAccount, { 
       SELECT COALESCE(is_paused, FALSE) AS is_paused
       FROM workspace_watchlist
       WHERE entity_type = 'creator'
-        AND LOWER(LTRIM(BTRIM(entity_key), '@')) = ${cleanTargetAccount}
+        AND LOWER(entity_key) = ${cleanTargetAccount}
         AND (${workspaceId}::int IS NULL OR workspace_id = ${workspaceId});
     `;
     const hasActiveWatchlist = Array.isArray(wwRows) && wwRows.some((r) => !r.is_paused);

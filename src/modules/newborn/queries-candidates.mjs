@@ -287,7 +287,9 @@ export async function getNewbornCandidateDossier(sql, pinId, { workspaceId = 1 }
   const anchorDateIso = candRow.first_seen_at ? new Date(candRow.first_seen_at).toISOString().slice(0, 10) : null;
   const ssotMetrics = await sql`
     SELECT recorded_date::text AS recorded_date, save_count, repin_count,
-           daily_save_velocity, daily_repin_velocity, is_hydrated
+           CASE WHEN ${anchorDateIso}::date IS NOT NULL AND recorded_date <= ${anchorDateIso}::date THEN NULL ELSE daily_save_velocity END AS daily_save_velocity,
+           CASE WHEN ${anchorDateIso}::date IS NOT NULL AND recorded_date <= ${anchorDateIso}::date THEN NULL ELSE daily_repin_velocity END AS daily_repin_velocity,
+           is_hydrated
     FROM pins_daily_metrics
     WHERE pin_id = ${cleanId}
       AND (${anchorDateIso}::date IS NULL OR recorded_date >= ${anchorDateIso}::date)
@@ -415,10 +417,18 @@ export async function getNewbornCrossoverReport(sql, {
   const rows = await sql`
     SELECT wnp.pin_id, ump.title, COALESCE(wnp.discovery_board_name, ump.board_name) AS board_name,
            wnp.is_golden_pin, ump.is_linkless, wnp.golden_score,
-           ump.repin_count, ump.save_count, ump.daily_repin_velocity AS repin_per_day,
-           ump.daily_save_velocity AS save_per_day, ump.visual_annotations
+           ump.repin_count, ump.save_count,
+           CASE WHEN COALESCE(ws_pdm.has_ws_vel, FALSE) THEN ump.daily_repin_velocity ELSE NULL END AS repin_per_day,
+           CASE WHEN COALESCE(ws_pdm.has_ws_vel, FALSE) THEN ump.daily_save_velocity ELSE NULL END AS save_per_day,
+           ump.visual_annotations
     FROM workspace_newborn_pins wnp
     JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
+    LEFT JOIN LATERAL (
+      SELECT (COUNT(DISTINCT pdm.recorded_date) >= 2) AS has_ws_vel
+      FROM pins_daily_metrics pdm
+      WHERE pdm.pin_id = wnp.pin_id
+        AND pdm.recorded_date >= (wnp.first_seen_at AT TIME ZONE 'UTC')::date
+    ) ws_pdm ON TRUE
     ${runJoin}
     WHERE wnp.workspace_id = ${wid}
       AND (${numericFolderId}::int IS NULL OR wnp.folder_id = ${numericFolderId})

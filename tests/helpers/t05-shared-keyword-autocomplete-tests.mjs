@@ -54,7 +54,7 @@ export async function runSharedKeyword409AndPruneTests() {
     b1Sql.calls.some((c) => c.sql.includes('INSERT INTO keyword_folder_items') && c.values.includes(202) && c.values.includes(101))
   );
 
-  // POST /api/keywords/sync with WS2 lacking a folder -> 400
+  // POST /api/keywords/sync with WS2 in fleet mode without GITHUB_TOKEN -> 503 GITHUB_TOKEN_MISSING (V6 symmetric workspace_keywords allows folder-less WS2)
   const noFolderSql = createMockSql((q, vals) => {
     if (q.includes('FROM workspaces w')) {
       return [
@@ -64,6 +64,9 @@ export async function runSharedKeyword409AndPruneTests() {
     }
     if (q.includes('FROM tracked_keywords tk') && q.includes('kf.workspace_id =')) {
       return Number(vals[vals.length - 1]) === 1 ? [{ id: 101, keyword: 'ws1 soup' }] : [];
+    }
+    if (q.includes('INSERT INTO tracked_keywords')) {
+      return [{ id: 101, keyword: 'ws1 soup', canonical_keyword: 'ws1-soup', category: 'Organic Search' }];
     }
     return [];
   });
@@ -79,12 +82,13 @@ export async function runSharedKeyword409AndPruneTests() {
       },
       payload: { slug: 'ws1-soup' }
     });
-    assert.equal(syncWs2Res.statusCode, 400);
+    assert.equal(syncWs2Res.statusCode, 503);
+    assert.equal(syncWs2Res.json().error, 'GITHUB_TOKEN_MISSING');
   } finally {
     await noFolderApp.close();
   }
 
-  // B2: apply_to_all excludes shared keywords; updateKeywordSettings & /api/keywords/status return 409 KEYWORD_SHARED (while retired /api/keywords/toggle returns 404)
+  // B2: V6 apply_to_all & updateKeywordSettings scope mutations strictly to workspace_id on keyword_folder_items & keyword_serp_positions (0 shared tracked_keywords mutations)
   const b2Sql = createMockSql((q) => {
     if (q.includes('FROM workspaces w')) {
       return [
@@ -94,19 +98,20 @@ export async function runSharedKeyword409AndPruneTests() {
     }
     if (q.includes('FROM workspace_settings')) return [];
     if (q.includes('other_workspace_count')) return [{ owned: true, other_workspace_count: 1 }];
+    if (q.includes('FROM tracked_keywords') && q.includes('LIMIT 1')) return [{ id: 101, keyword: 'shared kw', canonical_keyword: 'shared-kw', category: 'General' }];
     if (q.includes('FROM keyword_serp_positions')) return [{ pin_id: '123456789012' }];
     return [];
   });
   await updateAppSettings(b2Sql, { max_serp_pins: 100, apply_to_all: true }, { workspaceId: 1 });
-  const updateKw = b2Sql.calls.find((c) => c.sql.includes('UPDATE tracked_keywords'));
+  const updateKfi = b2Sql.calls.find((c) => c.sql.includes('UPDATE keyword_folder_items'));
   const updateKsp = b2Sql.calls.find((c) => c.sql.includes('UPDATE keyword_serp_positions'));
-  assert.ok(updateKw.sql.includes('kf.workspace_id =') && updateKw.sql.includes('kf2.workspace_id <>'));
-  assert.ok(updateKsp.sql.includes('kf.workspace_id =') && updateKsp.sql.includes('kf2.workspace_id <>'));
+  assert.ok(updateKfi && updateKfi.sql.includes('WHERE workspace_id =') && updateKfi.values.includes(1));
+  assert.ok(updateKsp && updateKsp.sql.includes('WHERE ksp.workspace_id =') && updateKsp.values.includes(1));
+  assert.equal(b2Sql.calls.some((c) => c.sql.includes('UPDATE tracked_keywords')), false, 'V6 apply_to_all must never mutate shared tracked_keywords');
 
-  await assert.rejects(
-    () => updateKeywordSettings(b2Sql, 101, { target_pin_count: 50 }, { workspaceId: 1 }),
-    (err) => err?.status === 409 && err?.code === 'KEYWORD_SHARED'
-  );
+  const updatedSharedKw = await updateKeywordSettings(b2Sql, 101, { target_pin_count: 50 }, { workspaceId: 1 });
+  assert.equal(updatedSharedKw.target_pin_count, 50);
+  assert.equal(b2Sql.calls.some((c) => c.sql.includes('UPDATE tracked_keywords')), false, 'V6 updateKeywordSettings must never mutate shared tracked_keywords');
 
   const b2App = makeTestApp({ sql: b2Sql });
   try {
@@ -132,16 +137,16 @@ export async function runSharedKeyword409AndPruneTests() {
       },
       payload: { id: 101, is_active: false }
     });
-    assert.equal(statusSharedRes.statusCode, 409);
-    assert.equal(statusSharedRes.json().error, 'KEYWORD_SHARED');
+    assert.equal(statusSharedRes.statusCode, 200, 'V6 POST /api/keywords/status updates strictly caller workspace_keywords/keyword_folder_items');
+    assert.equal(b2Sql.calls.some((c) => /UPDATE tracked_keywords/i.test(c.sql)), false);
 
-    // SERP tombstone 409 on direct service, DELETE /api/keywords/:id/pins/:pinId, and POST /api/folders/:id/prune-pins
-    await assert.rejects(
-      () => ignoreAndRemoveSerpPin(b2Sql, { keywordId: 101, pinId: '1098245059167667976', workspaceId: 1 }),
-      (err) => err?.status === 409 && err?.code === 'SERP_TOMBSTONE_SHARED'
-    );
+    // V6 SERP tombstones are strictly per-workspace (workspace_id, keyword_id, pin_id)
+    const ignRes = await ignoreAndRemoveSerpPin(b2Sql, { keywordId: 101, pinId: '1098245059167667976', workspaceId: 1 });
+    assert.equal(ignRes.pairs.length, 1);
+    const delSerpCall = b2Sql.calls.find((c) => /DELETE FROM keyword_serp_positions/i.test(c.sql));
+    assert.ok(delSerpCall && delSerpCall.sql.includes('WHERE workspace_id =') && delSerpCall.values.includes(1));
 
-    const delSerp409 = await b2App.inject({
+    const delSerpRes = await b2App.inject({
       method: 'DELETE',
       url: '/api/keywords/44/pins/123456789012',
       headers: {
@@ -149,8 +154,7 @@ export async function runSharedKeyword409AndPruneTests() {
         'x-workspace-id': '2'
       }
     });
-    assert.equal(delSerp409.statusCode, 409);
-    assert.equal(delSerp409.json().error, 'SERP_TOMBSTONE_SHARED');
+    assert.equal(delSerpRes.statusCode, 200);
   } finally {
     await b2App.close();
   }
@@ -158,8 +162,8 @@ export async function runSharedKeyword409AndPruneTests() {
   // pruneFolderPins forwards workspaceId=3 into assertKeywordInWorkspace
   const kwWorkspaceChecks = [];
   const pruneForwardSql = createMockSql((q, vals) => {
-    if (/BOOL_OR\(kf\.workspace_id/i.test(q)) {
-      kwWorkspaceChecks.push({ workspaceId: Number(vals[0]), keywordId: Number(vals[2]) });
+    if (/WITH kw_workspaces AS|BOOL_OR\(wid\s*=/i.test(q)) {
+      kwWorkspaceChecks.push({ workspaceId: Number(vals[vals.length - 1]), keywordId: Number(vals[0]) });
       return [{ owned: true, other_workspace_count: 0 }];
     }
     if (/FROM keyword_folders\b/i.test(q)) return [{ id: 12, workspace_id: 3, name: 'WS3 Folder' }];
@@ -173,7 +177,7 @@ export async function runSharedKeyword409AndPruneTests() {
   assert.equal(pruneOut.pruned_count, 1);
   assert.ok(kwWorkspaceChecks.some((c) => c.keywordId === 99 && c.workspaceId === 3));
 
-  // POST /api/folders/7/prune-pins surfaces 409 SERP_TOMBSTONE_SHARED
+  // V6 POST /api/folders/7/prune-pins tombstones & deletes strictly within caller workspace_id=2 (never affects WS1)
   const sharedFolderPruneSql = createMockSql((q) => {
     if (q.includes('FROM workspaces w')) {
       return [
@@ -183,12 +187,13 @@ export async function runSharedKeyword409AndPruneTests() {
     }
     if (/FROM keyword_folders/i.test(q)) return [{ id: 7, name: 'Shared Folder', workspace_id: 2, metadata: {} }];
     if (/FROM keyword_folder_items i/i.test(q)) return [{ keyword_id: 10, pin_id: '900100200300' }];
-    if (/BOOL_OR\(kf\.workspace_id/i.test(q)) return [{ owned: true, other_workspace_count: 1 }];
+    if (/WITH kw_workspaces AS|BOOL_OR\(wid\s*=/i.test(q)) return [{ owned: true, other_workspace_count: 1 }];
+    if (/DELETE FROM keyword_serp_positions/i.test(q)) return [{ keyword_id: 10, pin_id: '900100200300' }];
     return [];
   });
   const folderPruneApp = makeTestApp({ sql: sharedFolderPruneSql });
   try {
-    const folderPruneConflict = await folderPruneApp.inject({
+    const folderPruneRes = await folderPruneApp.inject({
       method: 'POST',
       url: '/api/folders/7/prune-pins',
       headers: {
@@ -198,8 +203,9 @@ export async function runSharedKeyword409AndPruneTests() {
       },
       payload: { dry_run: false, max_saves: 0 }
     });
-    assert.equal(folderPruneConflict.statusCode, 409);
-    assert.equal(folderPruneConflict.json().error, 'SERP_TOMBSTONE_SHARED');
+    assert.equal(folderPruneRes.statusCode, 200);
+    const delKsp = sharedFolderPruneSql.calls.find((c) => /DELETE FROM keyword_serp_positions/i.test(c.sql));
+    assert.ok(delKsp && delKsp.sql.includes('WHERE workspace_id =') && delKsp.values.includes(2));
   } finally {
     await folderPruneApp.close();
   }

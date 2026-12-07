@@ -19,6 +19,7 @@ import {
   parsePositiveWorkspaceId,
   assertFolderInWorkspace
 } from './context.mjs';
+import { assertPinAdmissibleInWorkspace } from './pin-admission-sql.mjs';
 import {
   resolveEffectiveCampaignSerpTopN,
   syncCampaignTopNSerpPins
@@ -63,6 +64,7 @@ export async function addCampaignTrackedPins(sql, { folderId, workspaceId, pinId
   const fid = Number(folderId);
   const cleanRef = String(sourceRef || '').trim().slice(0, 255);
   const sortedPinIds = [...cleanPinIds].sort((a, b) => a.localeCompare(b));
+  await assertPinAdmissibleInWorkspace(sql, sortedPinIds, wid, { throwOnMissing: true });
   const stubPillar = cleanSource === 'newborn' ? 'newborn' : (cleanSource === 'related' ? 'related' : 'keyword');
 
   let addedCount = 0;
@@ -238,14 +240,14 @@ export async function listCampaignTrackedPins(sql, { folderId, workspaceId, sour
       ump.creator_username,
       ump.save_count,
       ump.repin_count,
-      ump.daily_save_velocity,
-      ump.daily_repin_velocity,
-      ump.delta_saves_24h,
-      ump.delta_repins_24h,
-      ump.gains_5d,
-      ump.gains_7d,
-      ump.gains_10d,
-      ump.gains_15d,
+      CASE WHEN COALESCE(pa.has_multi_day, FALSE) THEN ump.daily_save_velocity ELSE NULL END AS daily_save_velocity,
+      CASE WHEN COALESCE(pa.has_multi_day, FALSE) THEN ump.daily_repin_velocity ELSE NULL END AS daily_repin_velocity,
+      CASE WHEN COALESCE(pa.has_multi_day, FALSE) THEN ump.delta_saves_24h ELSE NULL END AS delta_saves_24h,
+      CASE WHEN COALESCE(pa.has_multi_day, FALSE) THEN ump.delta_repins_24h ELSE NULL END AS delta_repins_24h,
+      CASE WHEN COALESCE(pa.elapsed_days, 0) >= 5 THEN ump.gains_5d ELSE NULL END AS gains_5d,
+      CASE WHEN COALESCE(pa.elapsed_days, 0) >= 7 THEN ump.gains_7d ELSE NULL END AS gains_7d,
+      CASE WHEN COALESCE(pa.elapsed_days, 0) >= 10 THEN ump.gains_10d ELSE NULL END AS gains_10d,
+      CASE WHEN COALESCE(pa.elapsed_days, 0) >= 15 THEN ump.gains_15d ELSE NULL END AS gains_15d,
       ump.created_at_pinterest,
       ump.last_scraped_at
     FROM campaign_tracked_pins ctp
@@ -253,11 +255,19 @@ export async function listCampaignTrackedPins(sql, { folderId, workspaceId, sour
     LEFT JOIN workspace_newborn_pins wnp
       ON wnp.workspace_id = ctp.workspace_id
      AND wnp.pin_id = ctp.pin_id
+    LEFT JOIN LATERAL (
+      SELECT
+        COUNT(DISTINCT pdm.recorded_date) >= 2 AS has_multi_day,
+        COALESCE(MAX(pdm.recorded_date) - MIN(pdm.recorded_date), 0)::int AS elapsed_days
+      FROM pins_daily_metrics pdm
+      WHERE pdm.pin_id = ctp.pin_id
+        AND pdm.recorded_date >= (LEAST(ctp.added_at, COALESCE(wnp.first_seen_at, ctp.added_at)) AT TIME ZONE 'UTC')::date
+    ) pa ON TRUE
     WHERE ctp.folder_id = ${fid}
       AND ctp.workspace_id = ${wid}
       AND ctp.is_active = TRUE
       AND (${cleanSource}::text IS NULL OR ctp.source_type = ${cleanSource})
-    ORDER BY COALESCE(ump.daily_save_velocity, 0) DESC, ctp.added_at DESC
+    ORDER BY COALESCE(CASE WHEN COALESCE(pa.has_multi_day, FALSE) THEN ump.daily_save_velocity ELSE NULL END, 0) DESC, ctp.added_at DESC
     LIMIT ${lim} OFFSET ${off};
   `;
 

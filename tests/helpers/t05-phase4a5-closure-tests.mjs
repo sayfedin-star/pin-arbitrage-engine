@@ -20,19 +20,18 @@ import {
 } from './mock-harness.mjs';
 
 export async function runPhase4A5UnifiedLifecycleTests() {
-  // 1. assertKeywordInWorkspace accepts ungrouped WS1 keyword (kid=77), rejects WS2 (404) and rejects foreign WS2-owned keyword in WS1 (404)
+  // 1. V6 symmetric assertKeywordInWorkspace via workspace_keywords + keyword_folder_items (WS1 === WSN)
   const ws1UngroupedSql = createMockSql((q, vals) => {
-    if (/BOOL_OR\(kf\.workspace_id/i.test(q)) {
-      const kid = Number(vals[2]);
-      if (kid === 77) return [{ owned: false, other_workspace_count: 0 }];
-      if (kid === 88) return [{ owned: false, other_workspace_count: 1 }];
+    if (/WITH kw_workspaces AS|BOOL_OR\(wid\s*=/i.test(q)) {
+      const kid = Number(vals[0]);
+      const wid = Number(vals[vals.length - 1]);
+      if (kid === 77 && wid === 1) return [{ owned: true, other_workspace_count: 0 }];
+      if (kid === 77 && wid === 2) return [{ owned: false, other_workspace_count: 1 }];
+      if (kid === 88 && wid === 1) return [{ owned: false, other_workspace_count: 1 }];
       return [{ owned: false, other_workspace_count: 0 }];
     }
-    if (/SELECT tk\.id FROM tracked_keywords tk/i.test(q)) {
-      return Number(vals[0]) === 77 ? [{ id: 77 }] : [];
-    }
-    if (/UPDATE tracked_keywords tk/i.test(q)) {
-      return [{ id: 77, keyword: 'ws1 ungrouped', category: 'General', target_pin_count: 40, crawl_pages_limit: 2, inspection_mode: 'full_catalog' }];
+    if (/FROM tracked_keywords/i.test(q) && /LIMIT 1/i.test(q)) {
+      return Number(vals[0]) === 77 ? [{ id: 77, keyword: 'ws1 ungrouped', canonical_keyword: 'ws1-ungrouped', category: 'General' }] : [];
     }
     return [];
   });
@@ -41,11 +40,11 @@ export async function runPhase4A5UnifiedLifecycleTests() {
   await assert.rejects(() => assertKeywordInWorkspace(ws1UngroupedSql, 77, 2), (err) => err?.status === 404);
   await assert.rejects(() => assertKeywordInWorkspace(ws1UngroupedSql, 88, 1), (err) => err?.status === 404);
 
-  // updateKeywordSettings succeeds on ungrouped WS1 keyword via assertKeywordInWorkspace
+  // updateKeywordSettings succeeds on standalone WS1 keyword via assertKeywordInWorkspace
   const updatedUngrouped = await updateKeywordSettings(ws1UngroupedSql, 77, { target_pin_count: 40 }, { workspaceId: 1 });
   assert.equal(updatedUngrouped.target_pin_count, 40);
 
-  // Folder-less WS1 resolveKeywordBySlug(autoCreate=true) succeeds with targetFolderId=null
+  // Folder-less WS1 resolveKeywordBySlug(autoCreate=true) succeeds with targetFolderId=null and links workspace_keywords
   const folderlessWs1Sql = createMockSql((q) => {
     if (/INSERT INTO tracked_keywords/i.test(q)) return [{ id: 78, keyword: 'ws1 slug solo', category: 'Organic Search', target_pin_count: 20 }];
     return [];
@@ -53,25 +52,25 @@ export async function runPhase4A5UnifiedLifecycleTests() {
   const ws1SlugRow = await resolveKeywordBySlug(folderlessWs1Sql, 'ws1-slug-solo', true, { workspaceId: 1 });
   assert.equal(ws1SlugRow.id, 78);
   assert.equal(folderlessWs1Sql.calls.some((c) => /INSERT INTO keyword_folder_items/i.test(c.sql)), false);
+  assert.ok(folderlessWs1Sql.calls.some((c) => /INSERT INTO workspace_keywords/i.test(c.sql)));
 
-  // 2. P1-1(B): WS2 co-enrolling an ungrouped WS1 keyword creates/uses WS1 'General' folder and links WS1 BEFORE linking WS2, omitting private fields
+  // 2. V6 symmetric WS2 co-enrollment links strictly WS2 (workspace_keywords + folder 21) without touching WS1, omitting private fields
   const opOrder = [];
   const preserveSql = createMockSql((q, vals) => {
     if (/FROM keyword_folders/i.test(q) && /WHERE id =/i.test(q)) {
       return [{ id: 21, name: 'WS2 Target', workspace_id: 2, metadata: {} }];
     }
-    if (/owned_by_caller/i.test(q)) {
+    if (/SELECT id, keyword, canonical_keyword, category\s+FROM tracked_keywords/i.test(q)) {
       return [{
-        id: 777, keyword: 'ws1 ungrouped gem', category: 'Food',
+        id: 777, keyword: 'ws1 ungrouped gem', canonical_keyword: 'ws1-ungrouped-gem', category: 'Food',
         is_active: true, target_pin_count: 30, crawl_pages_limit: 2, inspection_mode: 'full_catalog',
         top_pin_title: 'Private WS1 Title', top_pin_image: 'https://private.example/img.jpg',
-        avg_daily_velocity: 145, owned_by_caller: false, other_workspace_count: 0
+        avg_daily_velocity: 145
       }];
     }
-    if (/SELECT id FROM keyword_folders WHERE workspace_id = 1/i.test(q)) return [];
-    if (/INSERT INTO keyword_folders/i.test(q)) {
-      opOrder.push('create_ws1_general_folder');
-      return [{ id: 100 }];
+    if (/INSERT INTO workspace_keywords/i.test(q)) {
+      opOrder.push(`ws_${vals[0]}_kw_${vals[1]}`);
+      return [];
     }
     if (/INSERT INTO keyword_folder_items/i.test(q)) {
       opOrder.push(`link_fid_${vals[0]}_kw_${vals[2] ?? vals[1]}`);
@@ -86,25 +85,21 @@ export async function runPhase4A5UnifiedLifecycleTests() {
   assert.equal(ws2CoEnrolled.top_pin_title, undefined);
   assert.equal(ws2CoEnrolled.top_pin_image, undefined);
   assert.equal(ws2CoEnrolled.avg_daily_velocity, undefined);
-  assert.deepEqual(opOrder, ['create_ws1_general_folder', 'link_fid_100_kw_777', 'link_fid_21_kw_777']);
+  assert.deepEqual(opOrder, ['ws_2_kw_777', 'link_fid_21_kw_777']);
   assert.equal(preserveSql.calls.some((c) => /INSERT INTO tracked_keywords|UPDATE tracked_keywords/i.test(c.sql)), false);
 
-  // 3. P1-1(C): Unlinked shared keyword (targetFolderId=null, isForeignOrShared=true) throws 400 with 0 DB writes
+  // 3. V6 symmetric folder-less shared keyword registers cleanly into caller's workspace_keywords without mutating tracked_keywords or leaking private fields
   const unlinkedSharedSql = createMockSql((q) => {
-    if (/owned_by_caller/i.test(q)) {
-      return [{ id: 888, keyword: 'ws2 private term', is_active: true, owned_by_caller: false, other_workspace_count: 1 }];
+    if (/SELECT id, keyword, canonical_keyword, category\s+FROM tracked_keywords/i.test(q)) {
+      return [{ id: 888, keyword: 'ws2 private term', canonical_keyword: 'ws2-private-term', category: 'General', top_pin_title: 'WS2 Private' }];
     }
     return [];
   });
-  await assert.rejects(
-    () => addKeyword(unlinkedSharedSql, { keyword: 'ws2 private term', workspaceId: 1 }, { workspaceId: 1 }),
-    (err) => err?.status === 400 && /shared keyword/i.test(err.message)
-  );
-  await assert.rejects(
-    () => resolveKeywordBySlug(unlinkedSharedSql, 'ws2-private-term', true, { workspaceId: 1 }),
-    (err) => err?.status === 400 && /shared keyword/i.test(err.message)
-  );
-  assert.equal(unlinkedSharedSql.calls.some((c) => /INSERT INTO|UPDATE /i.test(c.sql)), false);
+  const ws1SharedAdd = await addKeyword(unlinkedSharedSql, { keyword: 'ws2 private term', workspaceId: 1 }, { workspaceId: 1 });
+  assert.equal(ws1SharedAdd.id, 888);
+  assert.equal(ws1SharedAdd.top_pin_title, undefined);
+  assert.ok(unlinkedSharedSql.calls.some((c) => /INSERT INTO workspace_keywords/i.test(c.sql) && c.values.includes(1) && c.values.includes(888)));
+  assert.equal(unlinkedSharedSql.calls.some((c) => /INSERT INTO tracked_keywords|UPDATE tracked_keywords/i.test(c.sql)), false);
 }
 
 export async function runPhase4A5ExplicitFolderLinkTests() {
@@ -164,7 +159,7 @@ export async function runPhase4A5SyncPauseParityTests() {
   ];
   const pauseSql = createMockSql((q, vals) => {
     if (/FROM workspaces w/i.test(q)) return wsRows;
-    if (/BOOL_OR\(kf\.workspace_id/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
+    if (/WITH kw_workspaces AS|BOOL_OR\(wid\s*=/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
     if (/FROM keyword_folders/i.test(q)) {
       const fid = Number(vals[0]);
       if (fid === 31) return [{ id: 31, name: 'SERP Off', workspace_id: 1, serp_crawl_enabled: false, metadata: {} }];
@@ -226,7 +221,8 @@ export async function runPhase4A5SerpDossierXssTests() {
 
   const makeDossierSql = (boardUrlVal, avatarOverride) => createMockSql((q) => {
     if (/FROM workspaces w/i.test(q)) return wsRows;
-    if (/BOOL_OR\(kf\.workspace_id/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
+    if (/WITH kw_workspaces AS|BOOL_OR\(wid\s*=/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
+    if (/WITH visible_links/i.test(q)) return [{ owned: true, anchor_ts: '2026-12-01T00:00:00.000Z' }];
     if (/FROM universal_master_pins/i.test(q)) {
       return [{
         pin_id: '900111222333',

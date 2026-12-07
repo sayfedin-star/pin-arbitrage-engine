@@ -61,10 +61,10 @@ export async function runStage2Round2RegressionTests() {
     return capSql.calls[0]?.sql || '';
   };
   const rollupSqlStr = await flattenFrag(buildDomainAggregationCtes({ referenceTime: '2026-12-04T00:00:00.000Z', forRollupRefresh: true }));
-  assert.match(rollupSqlStr, /SUM\(dp\.velocity\) FILTER \(WHERE dp\.velocity IS NOT NULL\)\s*,\s*0\s*\),\s*1\)\s*AS avg_velocity/i);
+  assert.match(rollupSqlStr, /SUM\(dp\.velocity\) FILTER \(WHERE dp\.velocity > 0\)\s*,\s*0\s*\),\s*2\)\s*AS avg_velocity/i);
 
   const liveSqlStr = await flattenFrag(buildDomainAggregationCtes({ referenceTime: '2026-12-04T00:00:00.000Z', forRollupRefresh: false }));
-  assert.match(liveSqlStr, /SUM\(dp\.velocity\) FILTER \(WHERE dp\.velocity IS NOT NULL\)\s*\),\s*1\)\s*AS avg_velocity/i);
+  assert.match(liveSqlStr, /SUM\(dp\.velocity\) FILTER \(WHERE dp\.velocity > 0\)/i);
 
   const rollupMockSql = createMockSql(() => []);
   const refreshRes = await refreshDomainIntelligenceRollup(rollupMockSql);

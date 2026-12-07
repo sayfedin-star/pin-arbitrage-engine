@@ -33,7 +33,7 @@ import {
   bulkEnrollTrackedPins,
   deleteTrackedPinsForCreator
 } from '../modules/creators/tracked-pins-service.mjs';
-import { assertPinInWorkspace, deletePinSnapshotByTarget } from '../modules/pins/snapshot-service.mjs';
+import { deletePinSnapshotByTarget } from '../modules/pins/snapshot-service.mjs';
 import { DEFAULT_WORKSPACE_ID } from '../modules/workspaces/context.mjs';
 import { toSafePrimitiveString } from '../domain/normalizers.mjs';
 import {
@@ -67,9 +67,10 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
     const v = await verifyRequiredCreatorTarget(sql, null, searchParams, numericWid, { missingMessage: 'id or username is required' });
     if (!v.ok) return v.response;
     try {
-      const cacheKey = buildCanonicalCacheKey('creators:detail', { workspace_id: numericWid, idOrUser: v.target, username: v.username });
+      const hasFullSweep = v.owned?.hasFullSweep === true;
+      const cacheKey = buildCanonicalCacheKey('creators:detail', { workspace_id: numericWid, idOrUser: v.target, username: v.username, has_full_sweep: hasFullSweep });
       const detailData = await getCachedOrFetch(cacheKey, async () => {
-        const detail = await getCompetitorDetail(sql, v.target, { username: v.username });
+        const detail = await getCompetitorDetail(sql, v.target, { username: v.username, workspaceId: numericWid, hasFullSweep });
         return { success: true, ...detail };
       }, 20000, 60000);
       return jsonResponse(detailData, 200, 20);
@@ -88,11 +89,16 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
     const v = await verifyRequiredCreatorTarget(sql, null, searchParams, numericWid, { missingMessage: 'id or username is required' });
     if (!v.ok) return v.response;
     try {
-      const cacheParams = parseCreatorAllPinsQueryParams(searchParams, {
-        workspaceId: numericWid,
-        idOrUser: v.target,
-        username: v.username
-      });
+      const hasFullSweep = v.owned?.hasFullSweep === true;
+      const cacheParams = {
+        ...parseCreatorAllPinsQueryParams(searchParams, {
+          workspaceId: numericWid,
+          idOrUser: v.target,
+          username: v.username
+        }),
+        hasFullSweep,
+        has_full_sweep: hasFullSweep
+      };
       const cacheKey = buildCanonicalCacheKey('creators:all-pins', cacheParams);
       const allPinsData = await getCachedOrFetch(cacheKey, async () => {
         const data = await listCompetitorAccountPins(sql, v.target, cacheParams);
@@ -111,9 +117,12 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
     const v = await verifyRequiredCreatorTarget(sql, null, searchParams, numericWid, { missingMessage: 'competitor_id is required' });
     if (!v.ok) return v.response;
     try {
+      const hasFullSweep = v.owned?.hasFullSweep === true;
       const cacheParams = {
         workspace_id: numericWid,
         workspaceId: numericWid,
+        hasFullSweep,
+        has_full_sweep: hasFullSweep,
         id: v.target,
         limit: clampLimit(searchParams.get('limit'), 50, 1000),
         page: Number(searchParams.get('page') || 1),
@@ -142,9 +151,12 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
     if (!v.ok) return v.response;
     if (!slug && !url) return jsonResponse({ error: 'slug or url is required' }, 400);
     try {
+      const hasFullSweep = v.owned?.hasFullSweep === true;
       const cacheParams = {
         workspace_id: numericWid,
         workspaceId: numericWid,
+        hasFullSweep,
+        has_full_sweep: hasFullSweep,
         id: v.target,
         slug,
         url,
@@ -430,29 +442,21 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
     const snapshotId = snapRes.value;
     const pinId = pinRes.value;
     if (!snapshotId || !pinId) return jsonResponse({ error: 'snapshot_id and pin_id are required' }, 400);
-    let pinOwnership;
-    try {
-      pinOwnership = await assertPinInWorkspace(sql, pinId, numericWid);
-    } catch (err) {
-      if (err?.status === 404 || err?.status === 400) {
-        return jsonResponse({ success: false, error: err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST', message: redactSecrets(err.message) }, err.status);
-      }
-      throw err;
-    }
-    if (Number(pinOwnership?.otherWorkspaceCount || 0) > 0) {
-      return jsonResponse({
-        success: false, error: 'PIN_SNAPSHOT_SHARED',
-        message: 'Pin is shared across multiple workspaces; historical snapshots cannot be deleted globally.'
-      }, 409);
-    }
     let delRes;
     try {
       delRes = await deletePinSnapshotByTarget({
-        sql, pinId, rawTarget: snapshotId,
+        sql, pinId, workspaceId: numericWid, rawTarget: snapshotId,
         fallbackDate: searchParams.get('date') || body.date || null,
         throwOnError: true
       });
     } catch (err) {
+      if (err?.status === 400 || err?.status === 404 || err?.status === 409) {
+        return jsonResponse({
+          success: false,
+          error: err.code || (err.status === 409 ? 'PIN_SNAPSHOT_SHARED' : (err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST')),
+          message: redactSecrets(err.message)
+        }, err.status);
+      }
       const safeErr = redactSecrets(err?.message || String(err));
       console.error(`[CreatorsRoute.DELETE snapshots] delete failed for pin ${pinId}:`, safeErr);
       return jsonResponse({ success: false, error: 'SNAPSHOT_DELETE_FAILED', message: safeErr }, 500);

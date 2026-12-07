@@ -10,6 +10,8 @@ import { sanitizeDestinationUrl, sanitizeHttpUrl } from '../../domain/wire-sanit
 import { decodeHtmlEntities, normalizePinterestUsername } from '../../domain/normalizers.mjs';
 import { resolveNumericCompetitorId } from './competitors-crud.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
+import { workspaceHasFullSweepCreatorSql } from '../workspaces/ownership-sql.mjs';
+import { workspaceOwnsVisiblePinSql } from '../workspaces/pin-admission-sql.mjs';
 
 export const safeDestUrl = (raw) => (typeof raw === 'string' && raw ? (sanitizeDestinationUrl(raw) || '') : '');
 export const safeImageUrl = (raw) => (typeof raw === 'string' && raw ? (sanitizeHttpUrl(raw, { allowRelative: false }) || '') : '');
@@ -30,10 +32,16 @@ function normalizeUrlSlugInput(rawSlug = '', rawUrl = '') {
   return candidate === '/' ? '' : candidate;
 }
 
-export async function resolveCreatorPrimaryDomain(sql, numericId) {
+export async function resolveCreatorPrimaryDomain(sql, numericId, { workspaceId = null, hasFullSweep = undefined } = {}) {
+  const wid = parsePositiveWorkspaceId(workspaceId);
   let primaryDomain = '';
   let cleanUsername = '';
-  const [c] = await sql`SELECT username, website_url FROM competitor_profiles WHERE id = ${numericId} LIMIT 1;`;
+  const [c] = wid !== null && typeof hasFullSweep !== 'boolean'
+    ? await sql`SELECT cp.username, cp.website_url, ${workspaceHasFullSweepCreatorSql(sql, wid, 'cp')} AS has_full_sweep FROM competitor_profiles cp WHERE cp.id = ${numericId} LIMIT 1;`
+    : await sql`SELECT username, website_url FROM competitor_profiles WHERE id = ${numericId} LIMIT 1;`;
+  const effectiveFullSweep = typeof hasFullSweep === 'boolean'
+    ? hasFullSweep
+    : (wid !== null ? Boolean(c?.has_full_sweep) : true);
   if (c?.username) cleanUsername = normalizePinterestUsername(c.username);
   const safeWebsiteUrl = safeDestUrl(c?.website_url);
   if (safeWebsiteUrl) {
@@ -43,6 +51,7 @@ export async function resolveCreatorPrimaryDomain(sql, numericId) {
     } catch (_) {}
   }
   if (!primaryDomain) {
+    const scopeFilterSql = wid !== null ? workspaceOwnsVisiblePinSql(sql, wid, 'ump') : sql`TRUE`;
     const [domRow] = await sql`
       WITH direct_pins AS (
         SELECT DISTINCT ON (pin_id) pin_id, clean_domain, save_count
@@ -50,7 +59,8 @@ export async function resolveCreatorPrimaryDomain(sql, numericId) {
           SELECT cbp.pin_id, ump.clean_domain, ump.save_count, 0 AS src_priority
           FROM competitor_board_pins cbp
           JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
-          WHERE cbp.competitor_id = ${numericId}
+          WHERE ${effectiveFullSweep} = TRUE
+            AND cbp.competitor_id = ${numericId}
             AND ump.pin_id ~ '^[0-9]{10,30}$'
           UNION ALL
           SELECT ump.pin_id, ump.clean_domain, ump.save_count, 1 AS src_priority
@@ -58,6 +68,7 @@ export async function resolveCreatorPrimaryDomain(sql, numericId) {
           WHERE ${cleanUsername} <> ''
             AND ump.pin_id ~ '^[0-9]{10,30}$'
             AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ${cleanUsername}
+            AND ${scopeFilterSql}
         ) dp_raw
         ORDER BY pin_id, src_priority ASC
       )
@@ -71,14 +82,14 @@ export async function resolveCreatorPrimaryDomain(sql, numericId) {
     `;
     if (domRow?.clean_dom) primaryDomain = domRow.clean_dom;
   }
-  return { primaryDomain, cleanUsername };
+  return { primaryDomain, cleanUsername, hasFullSweep: effectiveFullSweep };
 }
 
 /**
  * Drilldown pins behind a creator's destination URL slug (`GET /api/creators/top-urls/pins`).
  */
 export async function getTopDestinationUrlPins(sql, competitorId, {
-  workspaceId = null, workspace_id = null, slug = '', url = '', domain = '', scope = 'ecosystem', limit = 50, offset = 0
+  workspaceId = null, workspace_id = null, slug = '', url = '', domain = '', scope = 'ecosystem', limit = 50, offset = 0, hasFullSweep = undefined
 } = {}) {
   const wid = parsePositiveWorkspaceId(workspaceId ?? workspace_id) || DEFAULT_WORKSPACE_ID;
   const numericId = await resolveNumericCompetitorId(sql, competitorId);
@@ -93,7 +104,8 @@ export async function getTopDestinationUrlPins(sql, competitorId, {
   const pLim = Math.max(1, Math.min(Number(limit) || 50, 200));
   const pOff = Math.max(0, Number(offset) || 0);
   const activeScope = (scope === 'official' || scope === 'curators' || scope === 'ecosystem' || scope === 'external') ? scope : 'ecosystem';
-  const { primaryDomain, cleanUsername } = await resolveCreatorPrimaryDomain(sql, numericId);
+  const { primaryDomain, cleanUsername, hasFullSweep: effectiveFullSweep } = await resolveCreatorPrimaryDomain(sql, numericId, { workspaceId: wid, hasFullSweep });
+  const visiblePinFilterSql = workspaceOwnsVisiblePinSql(sql, wid, 'ump');
 
   const rows = await sql`
     WITH matched AS (
@@ -116,7 +128,7 @@ export async function getTopDestinationUrlPins(sql, competitorId, {
         ump.is_video
       FROM public.universal_master_pins ump
       LEFT JOIN public.competitor_board_pins cbp
-        ON cbp.pin_id = ump.pin_id AND cbp.competitor_id = ${numericId}
+        ON ${effectiveFullSweep} = TRUE AND cbp.pin_id = ump.pin_id AND cbp.competitor_id = ${numericId}
       WHERE ump.pin_id ~ '^[0-9]{10,30}$'
         AND COALESCE(ump.destination_url, '') <> ''
         AND NOT (
@@ -127,10 +139,11 @@ export async function getTopDestinationUrlPins(sql, competitorId, {
         )
         AND (
           (${activeScope} <> 'curators' AND (
-            cbp.competitor_id = ${numericId}
-            OR (${cleanUsername} <> '' AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ${cleanUsername})
+            (${effectiveFullSweep} = TRUE AND cbp.competitor_id = ${numericId})
+            OR (${cleanUsername} <> '' AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ${cleanUsername} AND ${visiblePinFilterSql})
           ))
           OR (${activeScope} IN ('ecosystem', 'curators') AND ${primaryDomain} <> '' AND ump.clean_domain = ${primaryDomain}
+            AND ${visiblePinFilterSql}
             AND (${activeScope} = 'ecosystem' OR (cbp.competitor_id IS NULL AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) <> ${cleanUsername})))
         )
         AND (

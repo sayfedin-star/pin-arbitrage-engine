@@ -46,7 +46,8 @@ export async function runPhase4A6WireUrlSweepTests() {
 
   // 2. serp-dossier-service + displaced-and-tombstones: strips control-char URLs and unsafe visual_annotations object url/link
   const serpXssSql = createMockSql((q) => {
-    if (/BOOL_OR\(kf\.workspace_id/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
+    if (/WITH kw_workspaces AS|BOOL_OR\(wid\s*=/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
+    if (/WITH visible_links/i.test(q)) return [{ owned: true, anchor_ts: '2026-12-01T00:00:00.000Z' }];
     if (/FROM keyword_serp_positions ksp/i.test(q)) {
       return [{
         pin_id: '900000000101', title: 'A &amp; B', destination_url: evilProto, image_url: goodCdn,
@@ -156,7 +157,8 @@ export async function runPhase4A6WireUrlSweepTests() {
 
   // 7. serp-pin-dossier (getPinDeepDossier): rejects //evil.example.com/board/ & preserves https://i.pinimg.com/... and //www.pinterest.com/chef/board/
   const makeProtoDossierSql = (boardUrlVal) => createMockSql((q) => {
-    if (/BOOL_OR\(kf\.workspace_id/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
+    if (/WITH kw_workspaces AS|BOOL_OR\(wid\s*=/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
+    if (/WITH visible_links/i.test(q)) return [{ owned: true, anchor_ts: '2026-12-01T00:00:00.000Z' }];
     if (/FROM universal_master_pins/i.test(q)) {
       return [{ pin_id: '900111222444', title: 'Proto Test', image_url: 'https://i.pinimg.com/736x/good.jpg', destination_url: evilProto, creator_username: '', metadata: { board_url: boardUrlVal } }];
     }
@@ -171,7 +173,7 @@ export async function runPhase4A6WireUrlSweepTests() {
 
   // 8. #82 Regression: listKeywords & getKeywordSERPComparison sanitize keyword.metadata, top_pin_image, top_pin_title & popular_pins
   const kwMetaXssSql = createMockSql((q) => {
-    if (/BOOL_OR\(kf\.workspace_id/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
+    if (/WITH kw_workspaces AS|BOOL_OR\(wid\s*=/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
     if (/WITH paged_keywords/i.test(q)) {
       return [{
         id: 91, keyword: 'autumn recipes', top_pin_title: 'Pie &amp; Cider', top_pin_image: evilProto,

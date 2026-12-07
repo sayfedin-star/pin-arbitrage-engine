@@ -188,9 +188,9 @@ export async function runPhase4A10FilterGuardAndNoSwapTests() {
   assert.equal(ws1Res.enrolled_count, 1);
 
   const insertSql = captured.find((c) => /INSERT INTO public\.workspace_creator_tracked_pins/i.test(c.sql))?.sql || '';
-  assert.match(insertSql, /EXISTS\s*\(\s*SELECT 1 FROM public\.folder_competitor_items/i, 'mode: filter SQL must enforce folder_competitor_items workspace ownership');
-  assert.match(insertSql, /EXISTS\s*\(\s*SELECT 1 FROM public\.workspace_watchlist/i, 'mode: filter SQL must include workspace_watchlist ownership');
-  assert.match(insertSql, /NOT EXISTS\s*\(\s*SELECT 1 FROM public\.folder_competitor_items/i, 'mode: filter SQL must preserve unowned WS1 rule');
+  assert.match(insertSql, /EXISTS\s*\(\s*SELECT 1 FROM folder_competitor_items/i, 'mode: filter SQL must enforce folder_competitor_items workspace ownership');
+  assert.match(insertSql, /EXISTS\s*\(\s*SELECT 1 FROM workspace_watchlist/i, 'mode: filter SQL must include workspace_watchlist ownership');
+  assert.match(insertSql, /sweep_mode\s*=\s*'full_sweep'/i, 'mode: filter SQL must enforce full_sweep gate for catalog pins');
 
   // 2. Downstream services MUST NEVER swap explicit numeric competitorId via username / expectedUsername
   const swapSql = createMockSql((q, vals) => {
@@ -246,6 +246,7 @@ export async function runPhase4A10ScalarImmunityAndProtoTests() {
   let activeMeta = hostileVariants[0];
   const sql = createMockSql((q) => {
     if (/FROM workspaces w/i.test(q)) return WORKSPACES_FIXTURE;
+    if (/WITH visible_links/i.test(q)) return [{ owned: true, anchor_ts: '2026-01-01T00:00:00.000Z' }];
     if (/FROM universal_master_pins/i.test(q)) {
       return [{
         pin_id: '123456789012345',

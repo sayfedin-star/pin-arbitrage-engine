@@ -11,7 +11,7 @@ import { runInTx } from '../../db/client.mjs';
 import { escapeSqlWildcards } from '../../utils.mjs';
 import { normalizePinterestUsername, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { resolveLocalCompetitorId } from './competitors-crud.mjs';
-import { workspaceOwnsCreatorSql } from '../workspaces/ownership-sql.mjs';
+import { workspaceOwnsCreatorSql, workspaceHasFullSweepCreatorSql } from '../workspaces/ownership-sql.mjs';
 import {
   enrollCreatorTrackedPinsByIds,
   removeCreatorTrackedPins,
@@ -164,21 +164,45 @@ export async function bulkEnrollTrackedPins(
   const normCreator = target.username;
 
   const rows = await runInTx(sql, async (tx) => tx`
-    WITH matched_pins AS (
+    WITH target_creator AS (
+      SELECT cp.id, cp.username, ${workspaceHasFullSweepCreatorSql(tx, wid, 'cp')} AS has_full_sweep
+      FROM public.competitor_profiles cp
+      WHERE cp.id = ${target.competitorId}::integer
+        AND ${workspaceOwnsCreatorSql(tx, wid, 'cp')}
+      LIMIT 1
+    ),
+    matched_pins AS (
       SELECT DISTINCT ump.pin_id
-      FROM public.universal_master_pins ump
+      FROM target_creator tc
+      JOIN public.universal_master_pins ump ON ump.pin_id ~ '^[0-9]{10,30}$'
       LEFT JOIN public.competitor_board_pins cbp
-        ON cbp.pin_id = ump.pin_id
-       AND cbp.competitor_id = ${target.competitorId}
+        ON tc.has_full_sweep = TRUE
+       AND cbp.pin_id = ump.pin_id
+       AND cbp.competitor_id = tc.id
       LEFT JOIN public.competitor_boards cb
-        ON cb.competitor_id = cbp.competitor_id
+        ON tc.has_full_sweep = TRUE
+       AND cb.competitor_id = cbp.competitor_id
        AND cb.board_id = cbp.board_id
-      WHERE ump.pin_id ~ '^[0-9]{10,30}$'
-        AND (
-          cbp.competitor_id = ${target.competitorId}
+      WHERE (
+          (tc.has_full_sweep = TRUE AND cbp.competitor_id = tc.id)
           OR (
             ${normCreator}::text <> ''
             AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ${normCreator}
+            AND (
+              EXISTS (
+                SELECT 1 FROM keyword_serp_positions ksp
+                WHERE ksp.workspace_id = ${wid} AND ksp.pin_id = ump.pin_id
+                  AND NOT EXISTS (SELECT 1 FROM keyword_ignored_pins kip WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id)
+                  AND (
+                    EXISTS (SELECT 1 FROM workspace_keywords wk WHERE wk.workspace_id = ${wid} AND wk.keyword_id = ksp.keyword_id)
+                    OR EXISTS (SELECT 1 FROM keyword_folder_items kfi JOIN keyword_folders kf ON kf.id = kfi.folder_id WHERE kfi.keyword_id = ksp.keyword_id AND kfi.workspace_id = ${wid} AND kf.workspace_id = ${wid})
+                  )
+              )
+              OR EXISTS (SELECT 1 FROM campaign_tracked_pins ctp WHERE ctp.workspace_id = ${wid} AND ctp.pin_id = ump.pin_id AND ctp.is_active = TRUE)
+              OR EXISTS (SELECT 1 FROM workspace_newborn_pins wnp WHERE wnp.workspace_id = ${wid} AND wnp.pin_id = ump.pin_id)
+              OR EXISTS (SELECT 1 FROM workspace_creator_tracked_pins wctp WHERE wctp.workspace_id = ${wid} AND wctp.pin_id = ump.pin_id AND wctp.is_active = TRUE)
+              OR EXISTS (SELECT 1 FROM workspace_watchlist ww WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'pin' AND LOWER(ww.entity_key) = LOWER(ump.pin_id))
+            )
           )
         )
         AND (${minAgeDays}::int IS NULL OR (ump.created_at_pinterest IS NOT NULL AND ump.created_at_pinterest <= NOW() - make_interval(days => ${minAgeDays}::int)))

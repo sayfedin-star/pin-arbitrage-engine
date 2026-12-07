@@ -30,7 +30,11 @@ import { createMockSql } from './mock-harness.mjs';
 
 export async function runPhase4A1GuardsTests() {
   // P0-1 & P0-2: tracked-pins-repo restricts competitor resolution strictly to workspaceId and sanitizes destination_url on read
-  const repoSql = createMockSql((q) => {
+  const repoSql = createMockSql((q, vals) => {
+    if (q.includes('WITH visible_pins') || q.includes('SELECT DISTINCT ump.pin_id')) {
+      const pids = vals.find((v) => Array.isArray(v)) || ['700000000001'];
+      return pids.map((pin_id) => ({ pin_id }));
+    }
     if (q.includes('FROM public.competitor_profiles cp')) return [{ id: 12, username_lower: 'ws2_chef' }];
     if (q.includes('INSERT INTO public.workspace_creator_tracked_pins')) return [{ competitor_id: 12, pin_id: '700000000001' }];
     if (q.includes('SELECT COUNT(*)::int AS total')) return [{ total: 2 }];
@@ -48,12 +52,12 @@ export async function runPhase4A1GuardsTests() {
   });
   const handleLookup = repoSql.calls.find((c) => c.sql.includes('FROM public.competitor_profiles cp'));
   const autoInsert = repoSql.calls.find((c) => c.sql.includes('INSERT INTO public.workspace_creator_tracked_pins'));
-  assert.ok(handleLookup.sql.includes('FROM public.workspace_watchlist ww'), 'Handle lookup must be workspace-scoped');
-  assert.ok(autoInsert.sql.includes('FROM public.workspace_watchlist ww'), 'Auto-enroll INSERT must enforce workspace ownership');
+  assert.ok(handleLookup.sql.includes('workspace_watchlist ww'), 'Handle lookup must be workspace-scoped');
+  assert.ok(autoInsert.sql.includes('workspace_watchlist ww'), 'Auto-enroll INSERT must enforce workspace ownership');
 
   await enrollCreatorTrackedPinsByIds(repoSql, { workspaceId: 2, competitorId: 12, pinIds: ['700000000001'] });
   const byIdsInsert = repoSql.calls.filter((c) => c.sql.includes('INSERT INTO public.workspace_creator_tracked_pins'))[1];
-  assert.ok(byIdsInsert.sql.includes('FROM public.workspace_watchlist ww'), 'enrollCreatorTrackedPinsByIds must enforce workspace ownership');
+  assert.ok(byIdsInsert.sql.includes('workspace_watchlist ww'), 'enrollCreatorTrackedPinsByIds must enforce workspace ownership');
 
   const listed = await listCreatorTrackedPins(repoSql, { workspaceId: 2, competitorId: 12 });
   assert.equal(listed.items[0].destination_url, 'https://chef.example.com/a?x=1&y=2');
@@ -81,7 +85,7 @@ export async function runPhase4A1GuardsTests() {
   await assert.rejects(() => getCompetitorDetail(failingDetailSql, 12), /SNAPSHOT_SQL_BOOM/);
 
   const failingBoardsSql = createMockSql((q) => {
-    if (q.includes('FROM competitor_profiles')) return [{ id: 12, username: 'err_chef' }];
+    if (q.includes('FROM competitor_profiles')) return [{ id: 12, username: 'err_chef', has_full_sweep: true }];
     if (q.includes('GROUP BY cbp.board_id')) throw new Error('BOARD_24H_SQL_BOOM');
     return [];
   });
@@ -206,7 +210,11 @@ export async function runPhase4A1GuardsTests() {
   // P3-3: addCompetitorSeeds enforces strict 10-30 digit Snowflake pin IDs (rejects 6-9 digit IDs)
   const insertedSeedIds = [];
   const seedSql = createMockSql((q, vals) => {
-    if (q.includes('FROM competitor_profiles')) return [{ id: 12 }];
+    if (q.includes('WITH visible_pins') || q.includes('SELECT DISTINCT ump.pin_id')) {
+      const pids = vals.find((v) => Array.isArray(v)) || ['123456789012345'];
+      return pids.map((pin_id) => ({ pin_id }));
+    }
+    if (q.includes('FROM competitor_profiles')) return [{ id: 12, username: 'seed_chef', has_full_sweep: true }];
     if (q.includes('INSERT INTO competitor_seed_pins')) {
       const jsonArg = vals.find((v) => typeof v === 'string' && v.trim().startsWith('['));
       const rows = jsonArg ? JSON.parse(jsonArg) : [];

@@ -23,6 +23,9 @@ export async function runPhase4A1SwitchesAndEgressTests() {
   // 1. Route tests: POST /api/folders/:id/tracked-pins (creator -> search), dispatch-audit 3-switch gate, dispatch-workflow fail-closed
   const dispatchedPayloads = [];
   const routeSql = createMockSql((q) => {
+    if (q.includes('WITH visible_links')) {
+      return [{ owned: true, anchor_ts: '2026-12-01T00:00:00.000Z' }];
+    }
     if (/FROM keyword_folders/i.test(q)) {
       if (q.includes('WHERE id =')) {
         return [{

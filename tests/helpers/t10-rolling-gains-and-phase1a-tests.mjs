@@ -285,7 +285,7 @@ export async function runCreatorFleetAndPhase1APurgeTests() {
   assert.equal(dispatchRes.activeTrackedPinsCount, 42);
   assert.equal(dispatchRes.fullSweepDueCreators, 2);
   assert.equal(dispatchRes.matrixTasks[0]?.tracked_pins_total, 42);
-  assert.deepEqual(pruneInvocations[0], { requireMultiStrike: false });
+  assert.deepEqual(pruneInvocations[0], { requireMultiStrike: true });
 
   const consolidateRes = await runCreatorFleetConsolidate({
     sql: fleetSql,
@@ -294,7 +294,7 @@ export async function runCreatorFleetAndPhase1APurgeTests() {
   });
   assert.equal(consolidateRes.prunedCount, 2);
   assert.equal(consolidateRes.activeTrackedPinsCount, 42);
-  assert.deepEqual(pruneInvocations[1], { requireMultiStrike: false });
+  assert.deepEqual(pruneInvocations[1], { requireMultiStrike: true });
 
   // Verify ZERO references to dropped columns and P2-2 idx_ump_creator_clean alignment across fleet SQL queries
   for (const call of fleetSql.calls) {
@@ -347,9 +347,10 @@ export async function runCreatorFleetAndPhase1APurgeTests() {
         flushedChunks.push(chunk);
       },
       pruneDeadZeroOneCreatorsFn: async (_sql, opts) => {
-        assert.equal(opts.requireMultiStrike, false);
+        assert.equal(opts.requireMultiStrike, true);
+        assert.equal(opts.confirmedDead, true);
         assert.deepEqual(opts.competitorIds, [201, 202]);
-        return { deleted_count: 1, deleted_ids: [201], deleted_usernames: ['dead_zero_zero'], deleted_watchlist_count: 1 };
+        return { deleted_count: 1, deleted_ids: [201], deleted_usernames: ['dead_zero_zero'], deleted_watchlist_count: 1, strike_recorded_ids: [202] };
       }
     }
   );
@@ -361,14 +362,11 @@ export async function runCreatorFleetAndPhase1APurgeTests() {
   assert.deepEqual(flushedIds, [203, 204], 'Only asymmetric (1/424208) and healthy creators may be flushed; 0/0 and 1/1 must be excluded');
   assert.equal(phase1aRes.deadIds.has(201), true);
   assert.equal(phase1aRes.deadIds.has(202), true);
-  assert.equal(phase1aRes.prunedCount, 2, 'Both 0/0 and live-decayed 1/1 creators must be deleted immediately in the same pass');
-  assert.ok(
-    phase1aSql.calls.some((c) => c.sql.includes('DELETE FROM public.workspace_watchlist') && c.values.some((v) => Array.isArray(v) && v.includes('decayed_one_one'))),
-    'Immediate same-pass purge must cascade delete matching workspace_watchlist creator entry'
-  );
-  assert.ok(
+  assert.equal(phase1aRes.prunedCount, 1, 'W1 multi-strike gate must only delete confirmed multi-strike creators without bypassing protection');
+  assert.equal(
     phase1aSql.calls.some((c) => c.sql.includes('DELETE FROM public.competitor_profiles')),
-    'Immediate same-pass purge must delete decayed 1/1 profile directly from competitor_profiles without multi-strike or last_synced_at gates'
+    false,
+    'W1 gate must never bypass pruneDeadZeroOneCreators with a raw unconditional competitor_profiles delete'
   );
 
   // Direct purgeDeadCreatorsImmediate check with empty input

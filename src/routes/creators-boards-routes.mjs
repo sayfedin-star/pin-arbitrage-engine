@@ -13,6 +13,8 @@ import { getCompetitorBoards, getOrSyncBoardDetail } from '../modules/creators/b
 import { fetchCreatorLatestPinsPidgets, fetchBoardSectionsResource } from '../core/pinterest/index.mjs';
 import { sanitizeWireMetadata } from '../domain/wire-sanitizer.mjs';
 import { DEFAULT_WORKSPACE_ID } from '../modules/workspaces/context.mjs';
+import { queryWorkspaceOwnedPinIds } from '../modules/workspaces/ownership-sql.mjs';
+import { FULL_SWEEP_REQUIRED_PAYLOAD, assertFullSweepOrUpgrade } from './creators-dispatch-helpers.mjs';
 import {
   jsonResponse,
   buildCanonicalCacheKey,
@@ -48,6 +50,7 @@ export async function creatorsBoardsRoutesPlugin(app) {
     if (!own.ok) return jsonResponse(own.payload, own.status);
     const canonicalTarget = own.owned?.id || idOrUser;
     const canonicalUser = own.owned?.username || '';
+    const hasFullSweep = own.owned?.hasFullSweep === true;
 
     const rawSort = String(searchParams.get('sort') || 'pins_desc').trim().toLowerCase();
     const sort = VALID_BOARD_SORTS.has(rawSort) ? rawSort : 'pins_desc';
@@ -56,11 +59,17 @@ export async function creatorsBoardsRoutesPlugin(app) {
       workspace_id: numericWid,
       idOrUser: canonicalTarget,
       username: canonicalUser,
-      sort
+      sort,
+      has_full_sweep: hasFullSweep
     });
     try {
       const boardsData = await getCachedOrFetch(cacheKey, async () => {
-        const boards = await getCompetitorBoards(sql, canonicalTarget, { username: canonicalUser, sort });
+        const boards = await getCompetitorBoards(sql, canonicalTarget, {
+          username: canonicalUser,
+          sort,
+          workspaceId: numericWid,
+          hasFullSweep
+        });
         return { success: true, sort, boards };
       }, 30000, 60000);
       return jsonResponse(boardsData, 200, 30);
@@ -85,6 +94,7 @@ export async function creatorsBoardsRoutesPlugin(app) {
     const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
     const own = await checkCreatorOwnership(sql, resolved, numericWid);
     if (!own.ok) return jsonResponse(own.payload, own.status);
+    if (own.owned?.hasFullSweep !== true) return jsonResponse(FULL_SWEEP_REQUIRED_PAYLOAD, 403);
     const boardRes = resolveExplicitNonEmptyString(null, searchParams, ['board', 'board_name', 'slug', 'board_slug'], 'board');
     if (!boardRes.ok) return jsonResponse(boardRes.payload, boardRes.status);
     if (!boardRes.present) return jsonResponse({ error: 'username and board are required' }, 400);
@@ -93,11 +103,14 @@ export async function creatorsBoardsRoutesPlugin(app) {
       const boardData = await getOrSyncBoardDetail(sql, own.owned?.username || username, board, {
         forceRefresh: false,
         allowScrape: false,
-        readOnly: true
+        readOnly: true,
+        workspaceId: numericWid,
+        hasFullSweep: true
       });
       return jsonResponse({ success: true, board: boardData }, 200, 60);
     } catch (err) {
-      return jsonResponse({ success: false, error: redactSecrets(err?.message || String(err)) }, 500);
+      const st = err?.status === 403 || err?.status === 404 ? err.status : 500;
+      return jsonResponse({ success: false, error: redactSecrets(err?.message || String(err)) }, st);
     }
   });
 
@@ -118,6 +131,14 @@ export async function creatorsBoardsRoutesPlugin(app) {
     if (!boardRes.ok) return jsonResponse(boardRes.payload, boardRes.status);
     if (!boardRes.present) return jsonResponse({ error: 'username and board are required' }, 400);
     const board = boardRes.value;
+    const sweepGate = await assertFullSweepOrUpgrade(sql, {
+      owned: own.owned,
+      body,
+      workspaceId: numericWid,
+      crawlMode: 'sharded_boards'
+    });
+    if (!sweepGate.ok) return sweepGate.response;
+    if (sweepGate.upgraded) await invalidateCreatorsCache(numericWid);
     if (body?.execution_mode !== 'direct') {
       return dispatchCreatorFleetSweep(env, {
         owned: own.owned,
@@ -135,7 +156,8 @@ export async function creatorsBoardsRoutesPlugin(app) {
         allowScrape: true,
         readOnly: false,
         cookie: wsCookie,
-        workspaceId: numericWid
+        workspaceId: numericWid,
+        hasFullSweep: true
       });
       await invalidateCreatorsCache(numericWid);
       return jsonResponse({ success: true, board: boardData }, 200, 0);
@@ -172,6 +194,7 @@ export async function creatorsBoardsRoutesPlugin(app) {
       }
       const ownByUser = await checkCreatorOwnership(sql, { ok: true, target: requestedUser, username: requestedUser, competitorId: null }, numericWid);
       if (!ownByUser.ok) return jsonResponse(ownByUser.payload, ownByUser.status);
+      if (ownByUser.owned?.hasFullSweep !== true) return jsonResponse(FULL_SWEEP_REQUIRED_PAYLOAD, 403);
     } else {
       const own = await checkCreatorOwnership(sql, {
         ok: true,
@@ -183,6 +206,7 @@ export async function creatorsBoardsRoutesPlugin(app) {
       if (requestedUser && normalizePinterestUsername(ownerRow.username || '') !== requestedUser) {
         return jsonResponse({ ok: false, error: 'NOT_FOUND', message: 'Board not found for creator in current workspace' }, 404);
       }
+      if (own.owned?.hasFullSweep !== true) return jsonResponse(FULL_SWEEP_REQUIRED_PAYLOAD, 403);
     }
 
     if (await guardDirectModeCircuitBreaker(env, reply, 'www')) return;
@@ -237,9 +261,19 @@ export async function creatorsBoardsRoutesPlugin(app) {
       const safeUser = res.user && typeof res.user === 'object'
         ? sanitizeWireMetadata(res.user, { parseJson: false })
         : { username: resolvedUsername };
-      const safePins = Array.isArray(res.pins)
+      const rawSafePins = Array.isArray(res.pins)
         ? sanitizeWireMetadata(res.pins, { parseJson: false })
         : [];
+      const candidateIds = rawSafePins
+        .map((p) => String(p?.id ?? p?.pin_id ?? '').trim())
+        .filter(Boolean);
+      const ownedPinIds = (typeof sql === 'function' && candidateIds.length > 0)
+        ? await queryWorkspaceOwnedPinIds(sql, candidateIds, numericWid)
+        : new Set();
+      const safePins = rawSafePins.map((p) => {
+        const pid = String(p?.id ?? p?.pin_id ?? '').trim();
+        return (p && typeof p === 'object') ? { ...p, in_workspace_db: pid ? ownedPinIds.has(pid) : false } : p;
+      });
       return jsonResponse({
         ok: res.ok,
         user: safeUser,

@@ -6,7 +6,7 @@
  * `campaign_pin_graph_seeds` enrollment.
  */
 
-import { jsonbParam } from '../../db/client.mjs';
+import { jsonbParam, runInTx } from '../../db/client.mjs';
 
 const VALID_SEED_SOURCE_TYPES = new Set(['manual', 'trigger', 'newborn', 'search']);
 const VALID_SEED_STATUSES = new Set(['queued', 'crawled', 'failed']);
@@ -41,7 +41,6 @@ export async function bulkCreateClusterSeedsService(
   const cleanStatus = VALID_SEED_STATUSES.has(String(status || '').trim().toLowerCase())
     ? String(status).trim().toLowerCase()
     : 'queued';
-  const runInTx = async (fn) => (typeof targetSql?.begin === 'function' ? targetSql.begin(fn) : fn(targetSql));
 
   const dedupedByPin = new Map();
   for (const seed of (Array.isArray(uniqueSeeds) ? uniqueSeeds : [])) {
@@ -56,7 +55,7 @@ export async function bulkCreateClusterSeedsService(
   const sortedSeeds = Array.from(dedupedByPin.values()).sort((a, b) => a.pin_id.localeCompare(b.pin_id));
   if (sortedSeeds.length === 0) return [];
 
-  return await runInTx(async (tx) => {
+  return await runInTx(targetSql, async (tx) => {
     const upserted = await tx`
       INSERT INTO cluster_seeds (pin_id, label, is_competitor, created_at)
       SELECT u.pin_id, u.label, u.is_competitor, NOW()
@@ -79,8 +78,6 @@ export async function bulkCreateClusterSeedsService(
     `;
 
     const allPinIds = sortedSeeds.map((s) => s.pin_id);
-    const allLabels = sortedSeeds.map((s) => s.label);
-    const allCompFlags = sortedSeeds.map((s) => s.is_competitor);
 
     if (wid !== null && fid !== null && allPinIds.length > 0) {
       await tx`
@@ -95,29 +92,23 @@ export async function bulkCreateClusterSeedsService(
           SELECT
             ${fid}::int AS folder_id,
             ${wid}::int AS workspace_id,
-            p.pin_id,
-            p.label,
-            p.is_competitor
-          FROM UNNEST(${allPinIds}::text[], ${allLabels}::text[], ${allCompFlags}::boolean[])
-            AS p(pin_id, label, is_competitor)
+            p.pin_id
+          FROM UNNEST(${allPinIds}::text[]) AS p(pin_id)
           ORDER BY p.pin_id ASC
         )
         INSERT INTO campaign_pin_graph_seeds (
-          folder_id, workspace_id, seed_pin_id, label, is_competitor, source_type, status, created_at
+          folder_id, workspace_id, seed_pin_id, source_type, status, created_at
         )
         SELECT
           ts.folder_id,
           ts.workspace_id,
           ts.pin_id,
-          ts.label,
-          ts.is_competitor,
           ${cleanSourceType},
           ${cleanStatus},
           NOW()
         FROM target_seeds ts
         ORDER BY ts.pin_id ASC
         ON CONFLICT (folder_id, seed_pin_id) DO UPDATE SET
-          label = CASE WHEN EXCLUDED.label <> '' THEN EXCLUDED.label ELSE campaign_pin_graph_seeds.label END,
           status = CASE
             WHEN campaign_pin_graph_seeds.status = 'failed' OR ${cleanStatus} = 'queued' THEN ${cleanStatus}
             ELSE campaign_pin_graph_seeds.status

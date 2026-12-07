@@ -43,10 +43,16 @@ export async function runPhase4A11ScalarImmunityAndProtoTests() {
   const badObj = { toString: 1, valueOf: 1 };
   const sql = createMockSql((q) => {
     if (/FROM workspaces w/i.test(q)) return WORKSPACES_FIXTURE;
+    if (/WITH visible_links/i.test(q)) return [{ owned: true, anchor_ts: '2026-01-01T00:00:00.000Z' }];
+    if (/WITH visible_pins/i.test(q)) return [{ pin_id: '950000000001' }];
+    if (/SELECT DISTINCT ump\.pin_id/i.test(q)) return [{ pin_id: '950000000001' }];
+    if (/WITH target AS/i.test(q) && /FROM competitor_profiles/i.test(q)) {
+      return [{ id: 10, username: 'alice', display_name: 'Alice', owned: true, other_workspace_count: 0, has_full_sweep: true, metadata: { account_created_at: badObj } }];
+    }
     if (/WITH creator_workspaces/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
     if (/SELECT id, username FROM competitor_profiles/i.test(q)) return [{ id: 10, username: 'alice' }];
     if (/SELECT \* FROM competitor_profiles WHERE id =/i.test(q)) {
-      return [{ id: 10, username: 'alice', display_name: 'Alice', metadata: { account_created_at: badObj } }];
+      return [{ id: 10, username: 'alice', display_name: 'Alice', has_full_sweep: true, metadata: { account_created_at: badObj } }];
     }
     if (/FROM competitor_boards/i.test(q)) {
       return [{ id: 1, competitor_id: 10, board_id: 'b1', name: 'Board', url: '/alice/board/', pin_count: 5, metadata: { image_cover_url: badObj, description: badObj } }];
@@ -123,9 +129,15 @@ export async function runPhase4A11StoreRawAndDecodeTests() {
   );
   const sql = createMockSql((q, vals) => {
     if (/FROM workspaces w/i.test(q)) return WORKSPACES_FIXTURE;
+    if (/WITH visible_links/i.test(q)) return [{ owned: true, anchor_ts: '2026-01-01T00:00:00.000Z' }];
+    if (/WITH visible_pins/i.test(q)) return [{ pin_id: '950000000001' }];
+    if (/SELECT DISTINCT ump\.pin_id/i.test(q)) return [{ pin_id: '950000000001' }];
+    if (/WITH target AS/i.test(q) && /FROM competitor_profiles/i.test(q)) {
+      return [{ id: 10, username: 'alice', display_name: DBL, bio: DBL, owned: true, other_workspace_count: 0, has_full_sweep: true, metadata: {} }];
+    }
     if (/WITH creator_workspaces/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
     if (/SELECT\s+(?:id|username|id,\s*username(?:,\s*source_folder_id)?)\s+FROM\s+(?:public\.)?competitor_profiles/i.test(q)) return [{ id: 10, username: 'alice' }];
-    if (/SELECT \* FROM competitor_profiles WHERE id =/i.test(q)) return [{ id: 10, username: 'alice', display_name: DBL, bio: DBL, metadata: {} }];
+    if (/SELECT \* FROM competitor_profiles WHERE id =/i.test(q)) return [{ id: 10, username: 'alice', display_name: DBL, bio: DBL, has_full_sweep: true, metadata: {} }];
     if (/INSERT INTO competitor_boards/i.test(q)) {
       const chunk = unwrapJsonb(findJsonArrayParam(vals));
       persistedBoards.length = 0;
@@ -152,7 +164,7 @@ export async function runPhase4A11StoreRawAndDecodeTests() {
         keywords: [], discovered_accounts: []
       }];
     }
-    if (/FROM tracked_keywords/i.test(q)) {
+    if (/FROM (?:workspace_keywords|tracked_keywords)/i.test(q)) {
       return [{
         id: 77, keyword: DBL, slug: 'test-kw', category: DBL, tags: [DBL],
         popular_pins: [

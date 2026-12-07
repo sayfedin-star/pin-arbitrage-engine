@@ -130,7 +130,8 @@ export async function runSingleAccountSwarm(
     try {
       try {
         const syncRes = await syncCompetitorProfileFn(targetSql, targetAccount, '', {
-          pulseOnly: isPulseOnly
+          pulseOnly: isPulseOnly,
+          ...(workspaceIdInput ? { workspaceId: workspaceIdInput } : {})
         });
         if (syncRes?.pruned) {
           wasPruned = true;
@@ -183,7 +184,12 @@ export async function runSingleAccountSwarm(
       let rows;
       try {
         rows = await withDbRetry(() => barrierPollSql`
-          SELECT id, metadata->>'phase1_status' AS status, metadata->>'phase1_run_id' AS run_id
+          SELECT
+            id,
+            COALESCE(
+              metadata->'phase1_runs'->${runToken}->>'status',
+              CASE WHEN metadata->>'phase1_run_id' = ${runToken} THEN metadata->>'phase1_status' ELSE NULL END
+            ) AS status
           FROM competitor_profiles WHERE id = ${targetId};
         `, { maxRetries: 2, baseDelayMs: 300, maxDelayMs: 1200 });
       } catch (pollErr) {
@@ -197,11 +203,11 @@ export async function runSingleAccountSwarm(
         console.log('[Phase 1] Profile no longer exists (pruned as dead 0/0 or 1/1). Exiting cleanly.');
         return;
       }
-      if (prof.run_id === runToken && (prof.status === 'boards_ready' || prof.status === 'phase1_done')) {
+      if (prof.status === 'boards_ready' || prof.status === 'phase1_done') {
         console.log(`[Phase 1] Boards ready signal received from Worker 0 in ${((Date.now() - barrierStart) / 1000).toFixed(1)}s!`);
         break;
       }
-      if (!isCI && (prof.run_id !== runToken && prof.status !== 'crawling_phase1')) {
+      if (!isCI && prof.status !== 'crawling_phase1') {
         console.log('[Phase 1] Local single-worker test detected. Proceeding.');
         break;
       }

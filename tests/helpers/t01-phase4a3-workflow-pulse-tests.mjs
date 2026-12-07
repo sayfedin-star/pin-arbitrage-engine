@@ -23,7 +23,7 @@ import {
 } from './mock-harness.mjs';
 
 export async function runWorkflowChoiceEnumGuardTests() {
-  assert.deepEqual(VALID_WORKFLOW_CHOICES['crawler-pipeline.yml'].crawl_mode, ['sharded_boards', 'discovery', 'refresh']);
+  assert.deepEqual(VALID_WORKFLOW_CHOICES['crawler-pipeline.yml'].crawl_mode, ['sharded_boards', 'discovery', 'refresh', 'pulse_only']);
   assert.deepEqual(VALID_WORKFLOW_CHOICES['keyword-intelligence-velocity.yml'].crawl_scope, ['all_pins', 'active_serp']);
   assert.deepEqual(VALID_WORKFLOW_CHOICES['newborn-hunter.yml'].mode, ['auto_cycle', 'discovery', 'watchlist_poll', 'snowball', 'db_run']);
   assert.deepEqual(VALID_WORKFLOW_CHOICES['related-pins-crawler.yml'].mode, ['seed_deep', 'account_quick']);
@@ -157,7 +157,8 @@ export async function runWatchlistFolderFleetParityTests() {
         assert.equal(fetchLog.length, 2);
         assert.ok(fetchLog.every((c) => c.url.includes('api.github.com') && c.url.includes('crawler-pipeline.yml')));
         assert.deepEqual(fetchLog[1].body.inputs, {
-          crawl_mode: 'refresh',
+          crawl_mode: 'pulse_only',
+          max_pages: '1',
           folder_id: '12',
           workspace_id: '1'
         });
@@ -211,7 +212,7 @@ export async function runPulseCreatorBoundarySanitizerTests() {
   assert.equal(breakoutRows[0].driver_pins[0].image_url, '');
 
   const winnersSql = createMockSql((q) => {
-    if (q.includes('FROM universal_master_pins')) {
+    if (q.includes('scoped_winner_pins') || q.includes('JOIN universal_master_pins ump')) {
       return [{
         pin_id: '1000000003',
         title: 'Cake &amp; Pie',

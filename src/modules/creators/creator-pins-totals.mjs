@@ -6,6 +6,7 @@
  */
 
 import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from '../domains/domain-constants.mjs';
+import { workspaceOwnsVisiblePinSql } from '../workspaces/pin-admission-sql.mjs';
 
 export async function fetchCreatorPinsFacetsAndTotals(sql, {
   numericId,
@@ -13,8 +14,13 @@ export async function fetchCreatorPinsFacetsAndTotals(sql, {
   primaryDomain,
   brandPreviewAlias,
   restrictToPrimaryDomain,
-  wid
+  wid,
+  hasFullSweep = false
 }) {
+  const effectiveFullSweep = Boolean(hasFullSweep);
+  const visibleUmpSql = workspaceOwnsVisiblePinSql(sql, wid, 'ump');
+  const visibleUmpDpSql = workspaceOwnsVisiblePinSql(sql, wid, 'ump_dp');
+
   const boardsPromise = sql`
     WITH direct_pins AS (
       SELECT DISTINCT ON (pin_id) pin_id, board_name, clean_domain
@@ -22,11 +28,12 @@ export async function fetchCreatorPinsFacetsAndTotals(sql, {
         SELECT cbp.pin_id, ump.board_name, ump.clean_domain, 0 AS src_priority
         FROM competitor_board_pins cbp
         JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
-        WHERE cbp.competitor_id = ${numericId} AND ump.pin_id ~ '^[0-9]{10,30}$'
+        WHERE ${effectiveFullSweep} = TRUE AND cbp.competitor_id = ${numericId} AND ump.pin_id ~ '^[0-9]{10,30}$'
         UNION ALL
         SELECT ump.pin_id, ump.board_name, ump.clean_domain, 1 AS src_priority
         FROM universal_master_pins ump
         WHERE ump.pin_id ~ '^[0-9]{10,30}$'
+          AND ${visibleUmpSql}
           AND (
             (${normCreatorUser} <> '' AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ${normCreatorUser})
             OR (
@@ -60,11 +67,12 @@ export async function fetchCreatorPinsFacetsAndTotals(sql, {
         SELECT cbp.pin_id, ump.clean_domain, ump.save_count, ump.daily_save_velocity AS ump_vel, 0 AS src_priority
         FROM competitor_board_pins cbp
         JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
-        WHERE cbp.competitor_id = ${numericId} AND ump.pin_id ~ '^[0-9]{10,30}$'
+        WHERE ${effectiveFullSweep} = TRUE AND cbp.competitor_id = ${numericId} AND ump.pin_id ~ '^[0-9]{10,30}$'
         UNION ALL
         SELECT ump.pin_id, ump.clean_domain, ump.save_count, ump.daily_save_velocity AS ump_vel, 1 AS src_priority
         FROM universal_master_pins ump
         WHERE ump.pin_id ~ '^[0-9]{10,30}$'
+          AND ${visibleUmpSql}
           AND (
             (${normCreatorUser} <> '' AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ${normCreatorUser})
             OR (
@@ -117,10 +125,11 @@ export async function fetchCreatorPinsFacetsAndTotals(sql, {
           FROM (
             SELECT cbp_ex.pin_id FROM competitor_board_pins cbp_ex
             JOIN universal_master_pins ump_chk ON ump_chk.pin_id = cbp_ex.pin_id
-            WHERE cbp_ex.competitor_id = ${numericId} AND ump_chk.pin_id ~ '^[0-9]{10,30}$'
+            WHERE ${effectiveFullSweep} = TRUE AND cbp_ex.competitor_id = ${numericId} AND ump_chk.pin_id ~ '^[0-9]{10,30}$'
             UNION ALL
             SELECT ump_dp.pin_id FROM universal_master_pins ump_dp
             WHERE ump_dp.pin_id ~ '^[0-9]{10,30}$'
+              AND ${visibleUmpDpSql}
               AND (
                 (${normCreatorUser} <> '' AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump_dp.creator_username, ''), '@', ''))) = ${normCreatorUser})
                 OR (
@@ -149,6 +158,7 @@ export async function fetchCreatorPinsFacetsAndTotals(sql, {
           ) ksp ON ksp.pin_id = ump.pin_id
           WHERE ump.pin_id ~ '^[0-9]{10,30}$'
             AND ump.clean_domain = ${primaryDomain}
+            AND ${visibleUmpSql}
             AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) NOT IN ('', 'uploaded by user', 'uploaded by pinner', 'anonymous', 'community_curator', ${normCreatorUser}, ${brandPreviewAlias})
             AND NOT EXISTS (SELECT 1 FROM direct_pins dp_ex WHERE dp_ex.pin_id = ump.pin_id)
         )

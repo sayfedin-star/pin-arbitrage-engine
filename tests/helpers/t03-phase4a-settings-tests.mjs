@@ -36,7 +36,7 @@ export async function runPhase4AConstantsAndNormalizationTests() {
   assert.equal(DEFAULT_WORKSPACE_SETTINGS.watchlist_sweep_interval_days, 7);
   assert.equal(DEFAULT_WORKSPACE_SETTINGS.min_repin_count, 20);
   assert.equal(DEFAULT_WORKSPACE_SETTINGS.min_save_count, 0);
-  assert.equal(DEFAULT_WORKSPACE_SETTINGS.extraction_targets.related_pins.enabled, true);
+  assert.equal(DEFAULT_WORKSPACE_SETTINGS.extraction_targets.related_pins.enabled, false);
   assert.equal(DEFAULT_WORKSPACE_SETTINGS.extraction_targets.home_feed.enabled, false);
   assert.deepEqual(DEFAULT_WORKSPACE_SETTINGS.pin_graph_rules, {
     auto_trigger_enabled: false,
@@ -75,6 +75,12 @@ export async function runPhase4AConstantsAndNormalizationTests() {
   assert.equal(statusDisabled.auto_trigger_enabled, true);
 
   const folderSql = createMockSql((q) => {
+    if (q.includes('WITH target_pins')) {
+      return [{ pin_id: '123456789012' }];
+    }
+    if (q.includes('WITH visible_links')) {
+      return [{ owned: true, anchor_ts: '2026-12-01T00:00:00Z' }];
+    }
     if (q.includes('FROM keyword_folders')) {
       return [{
         id: 12,
@@ -112,16 +118,18 @@ export async function runWorkspaceSettingsPersistenceTests() {
       return [{ id: 1, name: 'Default Workspace', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: 1 }];
     }
     if (q.includes('INSERT INTO workspace_settings')) {
-      savedInterval = Number(vals[5]);
-      savedPinGraphRules = typeof vals[8] === 'string' ? JSON.parse(vals[8]) : (vals[8]?.value ?? vals[8]);
+      savedInterval = Number(vals[7]);
+      savedPinGraphRules = typeof vals[10] === 'string' ? JSON.parse(vals[10]) : (vals[10]?.value ?? vals[10]);
       return [{
         workspace_id: 1,
         max_pin_age_days: vals[1],
         min_repin_count: vals[2],
         min_save_count: vals[3],
         default_serp_top_n: vals[4],
+        auto_track_serp_creators: vals[5],
+        default_newborn_cadence_days: vals[6],
         watchlist_sweep_interval_days: savedInterval,
-        execution_mode: vals[6],
+        execution_mode: vals[8],
         extraction_targets: DEFAULT_WORKSPACE_SETTINGS.extraction_targets,
         pin_graph_rules: savedPinGraphRules,
         has_cookie: false,
@@ -150,6 +158,12 @@ export async function runWorkspaceSettingsPersistenceTests() {
         rule_profiles: [],
         updated_at: '2026-12-02T00:00:00.000Z'
       }];
+    }
+    if (q.includes('WITH target_pins')) {
+      return [{ pin_id: '123456789012' }];
+    }
+    if (q.includes('WITH visible_links')) {
+      return [{ owned: true, anchor_ts: '2026-12-01T00:00:00Z' }];
     }
     if (q.includes('FROM keyword_folders')) {
       return [{ id: 5, name: 'Recipes', workspace_id: 1, serp_top_n: null, serp_crawl_enabled: true, newborn_crawl_enabled: true, velocity_tracking_enabled: true, pin_graph_rules: {}, metadata: {} }];

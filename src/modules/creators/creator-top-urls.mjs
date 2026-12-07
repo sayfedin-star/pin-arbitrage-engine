@@ -13,6 +13,7 @@ import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from '../domains/domain-constants
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { resolveNumericCompetitorId } from './competitors-crud.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
+import { workspaceOwnsVisiblePinSql } from '../workspaces/pin-admission-sql.mjs';
 import {
   safeDestUrl,
   safeImageUrl,
@@ -35,13 +36,15 @@ export async function getTopDestinationUrls(sql, competitorId, {
   search = '',
   sort = 'saves_desc',
   filter_type = 'all',
-  scope = 'ecosystem'
+  scope = 'ecosystem',
+  hasFullSweep = undefined
 } = {}) {
   const wid = parsePositiveWorkspaceId(workspaceId ?? workspace_id) || DEFAULT_WORKSPACE_ID;
   const numericId = await resolveNumericCompetitorId(sql, competitorId);
   if (!numericId || isNaN(numericId)) throw new Error('Valid competitorId is required.');
 
-  const { primaryDomain, cleanUsername } = await resolveCreatorPrimaryDomain(sql, numericId);
+  const { primaryDomain, cleanUsername, hasFullSweep: effectiveFullSweep } = await resolveCreatorPrimaryDomain(sql, numericId, { workspaceId: wid, hasFullSweep });
+  const visiblePinFilterSql = workspaceOwnsVisiblePinSql(sql, wid, 'ump');
 
   const pLim = Math.max(1, Math.min(Number(limit) || 50, 200));
   const pNum = Math.max(1, Number(page) || 1);
@@ -65,7 +68,8 @@ export async function getTopDestinationUrls(sql, competitorId, {
           ump.created_at_pinterest, ump.is_product, 0 AS src_priority
         FROM competitor_board_pins cbp
         JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
-        WHERE cbp.competitor_id = ${numericId}
+        WHERE ${effectiveFullSweep} = TRUE
+          AND cbp.competitor_id = ${numericId}
           AND ump.pin_id ~ '^[0-9]{10,30}$'
         UNION ALL
         SELECT
@@ -74,6 +78,7 @@ export async function getTopDestinationUrls(sql, competitorId, {
           ump.created_at_pinterest, ump.is_product, 1 AS src_priority
         FROM universal_master_pins ump
         WHERE ump.pin_id ~ '^[0-9]{10,30}$'
+          AND ${visiblePinFilterSql}
           AND (
             (${cleanUsername} <> '' AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ${cleanUsername})
             OR (
@@ -130,6 +135,7 @@ export async function getTopDestinationUrls(sql, competitorId, {
         AND ${activeScope} IN ('ecosystem', 'curators')
         AND ump.pin_id ~ '^[0-9]{10,30}$'
         AND ump.clean_domain = ${primaryDomain}
+        AND ${visiblePinFilterSql}
         AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) NOT IN ('', 'uploaded by user', 'uploaded by pinner', 'anonymous', 'community_curator', ${cleanUsername})
         AND COALESCE(ump.destination_url, '') <> ''
         AND NOT (LOWER(BTRIM(COALESCE(ump.clean_domain, ''))) ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
@@ -216,7 +222,7 @@ export async function getTopDestinationUrls(sql, competitorId, {
         FROM public.workspace_watchlist ww
         WHERE ww.workspace_id = ${wid}
           AND ww.entity_type = 'domain'
-          AND LOWER(BTRIM(ww.entity_key)) = LOWER(BTRIM(COALESCE(pu.domain, '')))
+          AND LOWER(ww.entity_key) = LOWER(BTRIM(COALESCE(pu.domain, '')))
       ) AS is_domain_watchlisted,
       COALESCE(rk.ranked_keywords, '[]'::jsonb) AS ranked_keywords
     FROM paged_urls pu

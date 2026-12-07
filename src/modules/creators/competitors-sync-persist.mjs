@@ -20,7 +20,6 @@ export async function persistCompetitorSyncArtifacts(sql, {
   if (!updated) return;
 
   const pinAgg = {
-    total_saves: 0, total_repins: 0,
     delta_reach_24h: deltas.deltaReach24h ?? 0, reach_delta_7d: deltas.reachDelta7d ?? 0,
     delta_views_24h: deltas.deltaViews24h ?? 0, views_delta_7d: deltas.viewsDelta7d ?? 0,
     delta_pins_24h: deltas.deltaPins24h ?? 0, pins_delta_7d: deltas.pinsDelta7d ?? 0,
@@ -41,6 +40,8 @@ export async function persistCompetitorSyncArtifacts(sql, {
       }
     } catch (_) {}
   }
+
+  const hasCatalogRollups = !isPulseOnly && (pinAgg.total_saves !== undefined || pinAgg.total_repins !== undefined);
 
   await sql`
     INSERT INTO competitor_history_snapshots (
@@ -75,7 +76,14 @@ export async function persistCompetitorSyncArtifacts(sql, {
       OR competitor_history_snapshots.profile_views IS DISTINCT FROM EXCLUDED.profile_views
       OR competitor_history_snapshots.follower_count IS DISTINCT FROM EXCLUDED.follower_count
       OR competitor_history_snapshots.total_pins IS DISTINCT FROM EXCLUDED.total_pins
-      OR competitor_history_snapshots.total_boards IS DISTINCT FROM EXCLUDED.total_boards;
+      OR competitor_history_snapshots.total_boards IS DISTINCT FROM EXCLUDED.total_boards
+      OR (
+        ${hasCatalogRollups}::boolean = TRUE
+        AND (
+          (competitor_history_snapshots.metadata->>'total_saves') IS DISTINCT FROM (EXCLUDED.metadata->>'total_saves')
+          OR (competitor_history_snapshots.metadata->>'total_repins') IS DISTINCT FROM (EXCLUDED.metadata->>'total_repins')
+        )
+      );
   `;
 
   if (!isPulseOnly && Array.isArray(initialBoards) && initialBoards.length > 0) {

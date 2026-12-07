@@ -12,7 +12,9 @@ import { redactSecrets, verifyApiAuthentication } from './security-and-response.
 
 let cachedGitCommitSha = null;
 
-function getGitCommitSha(forceRefresh = false) {
+function getGitCommitSha(forceRefresh = false, envObj = null) {
+  const envOverride = envObj?.APP_COMMIT_SHA || envObj?.COMMIT_SHA || envObj?.GITHUB_SHA;
+  if (typeof envOverride === 'string' && envOverride.trim()) return envOverride.trim();
   if (cachedGitCommitSha && !forceRefresh) return cachedGitCommitSha;
   if (process.env.COMMIT_SHA && !forceRefresh) {
     cachedGitCommitSha = process.env.COMMIT_SHA.trim();
@@ -23,21 +25,35 @@ function getGitCommitSha(forceRefresh = false) {
     return cachedGitCommitSha;
   }
   try {
-    const gitHeadPath = path.resolve(process.cwd(), '.git/HEAD');
+    let gitDir = path.resolve(process.cwd(), '.git');
+    if (fs.existsSync(gitDir) && fs.statSync(gitDir).isFile()) {
+      const m = fs.readFileSync(gitDir, 'utf8').match(/^gitdir:\s*(.+)$/im);
+      if (m) gitDir = path.resolve(process.cwd(), m[1].trim());
+    }
+    const gitHeadPath = path.resolve(gitDir, 'HEAD');
     if (fs.existsSync(gitHeadPath)) {
       const headRef = fs.readFileSync(gitHeadPath, 'utf8').trim();
       if (headRef.startsWith('ref: ')) {
-        const refPath = path.resolve(process.cwd(), '.git', headRef.slice(5));
+        const refRel = headRef.slice(5);
+        const refPath = path.resolve(gitDir, refRel);
         if (fs.existsSync(refPath)) {
           cachedGitCommitSha = fs.readFileSync(refPath, 'utf8').trim();
           return cachedGitCommitSha;
         }
-        const packedRefsPath = path.resolve(process.cwd(), '.git/packed-refs');
+        const commonDirFile = path.resolve(gitDir, 'commondir');
+        const commonDir = fs.existsSync(commonDirFile)
+          ? path.resolve(gitDir, fs.readFileSync(commonDirFile, 'utf8').trim())
+          : gitDir;
+        const commonRefPath = path.resolve(commonDir, refRel);
+        if (fs.existsSync(commonRefPath)) {
+          cachedGitCommitSha = fs.readFileSync(commonRefPath, 'utf8').trim();
+          return cachedGitCommitSha;
+        }
+        const packedRefsPath = path.resolve(commonDir, 'packed-refs');
         if (fs.existsSync(packedRefsPath)) {
-          const targetRef = headRef.slice(5);
           const lines = fs.readFileSync(packedRefsPath, 'utf8').split('\n');
           for (const line of lines) {
-            if (line.endsWith(targetRef)) {
+            if (line.endsWith(refRel)) {
               const [sha] = line.split(' ');
               if (sha) {
                 cachedGitCommitSha = sha.trim();
@@ -89,7 +105,7 @@ export function registerInternalServerRoutes(app, { env, taskQueue, getServerSql
         status: isHealthy ? 'healthy' : 'degraded'
       };
       if (isLoopbackIp(request.ip)) {
-        unauthPayload.commit = getGitCommitSha();
+        unauthPayload.commit = getGitCommitSha(false, env);
       }
       return reply
         .code(isHealthy ? 200 : 503)
@@ -107,7 +123,7 @@ export function registerInternalServerRoutes(app, { env, taskQueue, getServerSql
       database_pool: poolStats,
       pool: poolStats,
       topology: 'unified_postgres',
-      commit: getGitCommitSha(),
+      commit: getGitCommitSha(false, env),
       uptime_seconds: Math.floor(process.uptime()),
       background_queue: {
         pending: taskQueue.pending,

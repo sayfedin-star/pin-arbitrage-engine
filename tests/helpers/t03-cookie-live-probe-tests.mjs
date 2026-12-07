@@ -160,7 +160,7 @@ export async function runWorkspaceCookieLiveProbeTests() {
         const expBody = expRes.json();
         assert.equal(expBody.success, true);
         assert.equal(expBody.cookie_health, 'expired');
-        assert.equal(expBody.has_cookie, false);
+        assert.equal(expBody.has_cookie, true);
         assert.ok(expBody.cookie_checked_at);
         assert.match(String(expBody.cookie_last_error || ''), /SESSION_EXPIRED/);
         assert.equal(expRes.body.includes(rawSecretToken), false);

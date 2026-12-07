@@ -124,22 +124,19 @@ export async function runPhase4A11Stage2BParserScalarTests() {
 }
 
 export async function runPhase4A11Stage2BRuleProfileAndAstTests() {
-  // P3-1: conflicting same-category rule profile aliases return 400 BEFORE DB 404 across all 5 execution routes
-  const sql = createMockSql((q, vals) => {
+  // P3-1: conflicting same-category folder aliases return 400 BEFORE DB 404 across all 5 execution routes
+  const sql = createMockSql((q) => {
     if (/FROM workspaces w/i.test(q)) return WORKSPACES_FIXTURE;
-    if (/FROM newborn_rule_profiles/i.test(q)) {
-      return Number(vals[0]) === 201 && Number(vals[1]) === 2 ? [{ id: 201, slug: 'ws2-alpha' }] : [];
-    }
     return [];
   });
   const app = makeTestApp({ sql, env: { GITHUB_TOKEN: 'ghp_valid_token_123456', GITHUB_REPOSITORY: 'owner/repo' } });
   try {
     for (const ep of ['/api/newborn/auto-run', '/api/newborn/discover', '/api/newborn/snowball', '/api/newborn/cluster/hunt', '/api/newborn/fleet-dispatch']) {
       const extra = ep === '/api/newborn/cluster/hunt' ? { keywords: ['pasta'] } : {};
-      const rNum = await app.inject({ method: 'POST', url: ep, headers: WS_HEADERS(2), payload: JSON.stringify({ ...extra, profile_id: 101, profileId: 201 }) });
-      assert.equal(rNum.statusCode, 400, `${ep} numeric alias conflict must return 400 before 404`);
-      const rSlug = await app.inject({ method: 'POST', url: ep, headers: WS_HEADERS(2), payload: JSON.stringify({ ...extra, profile: 'ws1-secret', rule_profile: 'ws2-alpha' }) });
-      assert.equal(rSlug.statusCode, 400, `${ep} slug alias conflict must return 400 before 404`);
+      const rConflict = await app.inject({ method: 'POST', url: ep, headers: WS_HEADERS(2), payload: JSON.stringify({ ...extra, folder_id: 10, folderId: 20 }) });
+      assert.equal(rConflict.statusCode, 400, `${ep} folder alias conflict must return 400 before 404`);
+      const rBadSettings = await app.inject({ method: 'POST', url: ep, headers: WS_HEADERS(2), payload: JSON.stringify({ ...extra, settings: [1] }) });
+      assert.equal(rBadSettings.statusCode, 400, `${ep} non-object settings must return 400 before 404`);
     }
   } finally {
     await app.close();

@@ -83,8 +83,8 @@ export async function runNewbornSettingsAndScoringTests() {
   assert.equal(DEFAULT_NEWBORN_SETTINGS.discovery.surfaces.ideas_feeds.enabled, true);
   assert.equal(DEFAULT_NEWBORN_SETTINGS.discovery.surfaces.fresh_boards.enabled, true);
   assert.equal(DEFAULT_NEWBORN_SETTINGS.discovery.surfaces.board_more_ideas.enabled, true);
-  assert.equal(DEFAULT_NEWBORN_SETTINGS.discovery.surfaces.related_pin_snowball.enabled, true);
-  assert.equal(DEFAULT_NEWBORN_SETTINGS.discovery.snowball.enabled, true);
+  assert.equal(DEFAULT_NEWBORN_SETTINGS.discovery.surfaces.related_pin_snowball.enabled, false);
+  assert.equal(DEFAULT_NEWBORN_SETTINGS.discovery.snowball.enabled, false);
   assert.equal(DEFAULT_NEWBORN_SETTINGS.discovery.surfaces.home_feed.enabled, false);
 
   // 2. Rookie subsystem symbols completely removed
@@ -109,7 +109,11 @@ export async function runNewbornSettingsAndScoringTests() {
   assert.equal(overridesOmitted.discovery?.snowball?.enabled, undefined);
   assert.equal(overridesOmitted.discovery?.surfaces?.related_pin_snowball?.enabled, undefined);
 
-  const overridesRelatedOn = buildHuntOverridesFromBody({ paths: { related_pins: { target_pins: 250 } } });
+  const overridesRelatedImplicit = buildHuntOverridesFromBody({ paths: { related_pins: { target_pins: 250 } } });
+  assert.equal(overridesRelatedImplicit.discovery.surfaces.related_pin_snowball.enabled, false);
+  assert.equal(overridesRelatedImplicit.discovery.snowball.enabled, false);
+
+  const overridesRelatedOn = buildHuntOverridesFromBody({ paths: { related_pins: { enabled: true, target_pins: 250 } } });
   assert.equal(overridesRelatedOn.discovery.surfaces.related_pin_snowball.enabled, true);
   assert.equal(overridesRelatedOn.discovery.snowball.enabled, true);
 
@@ -163,7 +167,7 @@ export async function runNewbornSettingsAndScoringTests() {
   assert.equal(withTargets.discovery.surfaces.pin_serp_capsules.target_pins, 600);
   assert.equal(withTargets.discovery.surfaces.fresh_boards.max_boards_to_expand, 8);
   assert.equal(withTargets.discovery.surfaces.related_pin_snowball.target_pins, 240);
-  assert.equal(withTargets.discovery.snowball.enabled, true);
+  assert.equal(withTargets.discovery.snowball.enabled, false, '[F-48] workspace defaults must not auto-enable snowball');
 
   const nowMs = Date.now();
   const lowFollowerPin = {

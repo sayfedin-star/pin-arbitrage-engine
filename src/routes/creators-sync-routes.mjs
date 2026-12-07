@@ -19,6 +19,8 @@ import {
   runFullSweepCreator
 } from '../modules/creators/creator-analytics.mjs';
 import { DEFAULT_WORKSPACE_ID } from '../modules/workspaces/context.mjs';
+import { assertPinAdmissibleInWorkspace } from '../modules/workspaces/pin-admission-sql.mjs';
+import { assertFullSweepOrUpgrade } from './creators-dispatch-helpers.mjs';
 import {
   jsonResponse,
   redactSecrets,
@@ -58,23 +60,22 @@ export async function creatorsSyncRoutesPlugin(app) {
     const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
     const own = await checkCreatorOwnership(sql, resolved, numericWid);
     if (!own.ok) return jsonResponse(own.payload, own.status);
-
+    const crawlMode = body.execution_mode !== 'direct' ? resolveRequestedCreatorCrawlMode(body, 'sharded_boards') : 'sharded_boards';
+    const sweepGate = await assertFullSweepOrUpgrade(sql, { owned: own.owned, body, workspaceId: numericWid, crawlMode });
+    if (!sweepGate.ok) return sweepGate.response;
+    if (sweepGate.upgraded) await invalidateCreatorsCache(numericWid);
     if (body.execution_mode !== 'direct') {
-      const crawlMode = resolveRequestedCreatorCrawlMode(body, 'sharded_boards');
       return dispatchCreatorFleetSweep(env, { owned: own.owned, fallbackTarget: own.owned?.username || targetId, numericWid, modeLabel: crawlMode === 'pulse_only' ? 'quick-pulse' : 'full-sweep', crawlMode });
     }
     if (await guardDirectModeCircuitBreaker(env, reply)) return;
-
     const sweepOpts = {
-      workspaceId: numericWid,
-      env,
+      workspaceId: numericWid, env,
       incrementalDays: Math.max(1, Math.min(safeOptNum(body.incremental_days, 7), 90)),
       maxBoards: Math.max(1, Math.min(safeOptNum(body.max_boards, 25), 100)),
       maxPagesPerBoard: Math.max(1, Math.min(safeOptNum(body.max_pages_per_board, 10), 50)),
       maxPages: Math.max(1, Math.min(safeOptNum(body.max_pages, 40), 200)),
       maxDurationMs: Math.max(10_000, Math.min(safeOptNum(body.max_duration_ms, 90_000), 180_000))
     };
-
     safeWaitUntil(ctx, async () => {
       try {
         await runFullSweepCreator(sql, own.owned?.id || targetId, sweepOpts);
@@ -85,17 +86,7 @@ export async function creatorsSyncRoutesPlugin(app) {
         }
       }
     }, 'creatorFullSweep');
-
-    return jsonResponse({
-      success: true,
-      accepted: true,
-      queued: true,
-      execution_mode: 'direct',
-      mode: 'full-sweep',
-      workspace_id: numericWid,
-      target: own.owned?.username || targetId,
-      message: 'Creator full sweep queued in background.'
-    }, 202, 0);
+    return jsonResponse({ success: true, accepted: true, queued: true, execution_mode: 'direct', mode: 'full-sweep', workspace_id: numericWid, target: own.owned?.username || targetId, message: 'Creator full sweep queued in background.' }, 202, 0);
   });
 
   // 1. POST /api/creators/quick-pulse (Zero-VPS-Egress: fleet dispatch by default; `execution_mode: 'direct'` for direct tests)
@@ -111,22 +102,13 @@ export async function creatorsSyncRoutesPlugin(app) {
     const own = await checkCreatorOwnership(sql, resolved, numericWid);
     if (!own.ok) return jsonResponse(own.payload, own.status);
     if (body?.execution_mode !== 'direct') {
-      return dispatchCreatorFleetSweep(env, {
-        owned: own.owned,
-        fallbackTarget: own.owned?.username || targetId,
-        numericWid,
-        modeLabel: 'quick-pulse',
-        crawlMode: 'pulse_only'
-      });
+      return dispatchCreatorFleetSweep(env, { owned: own.owned, fallbackTarget: own.owned?.username || targetId, numericWid, modeLabel: 'quick-pulse', crawlMode: 'pulse_only' });
     }
     if (await guardDirectModeCircuitBreaker(env, reply)) return;
     const cookie = await resolveWorkspaceCookieForCreators(sql, numericWid, env);
     try {
       const pulseOnly = body?.pulse_only === true || body?.sweep_mode === 'metrics_only' || own.owned?.hasFullSweep !== true;
-      const result = await quickPulseCreator(sql, own.owned?.id || targetId, cookie, {
-        workspaceId: numericWid,
-        pulseOnly
-      });
+      const result = await quickPulseCreator(sql, own.owned?.id || targetId, cookie, { workspaceId: numericWid, pulseOnly });
       await invalidateCreatorsCache(numericWid);
       return jsonResponse({ success: true, ...result });
     } catch (err) {
@@ -149,15 +131,12 @@ export async function creatorsSyncRoutesPlugin(app) {
     const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
     const own = await checkCreatorOwnership(sql, resolved, numericWid);
     if (!own.ok) return jsonResponse(own.payload, own.status);
+    const crawlMode = body?.execution_mode !== 'direct' ? resolveRequestedCreatorCrawlMode(body, 'sharded_boards') : 'sharded_boards';
+    const sweepGate = await assertFullSweepOrUpgrade(sql, { owned: own.owned, body, workspaceId: numericWid, crawlMode });
+    if (!sweepGate.ok) return sweepGate.response;
+    if (sweepGate.upgraded) await invalidateCreatorsCache(numericWid);
     if (body?.execution_mode !== 'direct') {
-      const crawlMode = resolveRequestedCreatorCrawlMode(body, 'sharded_boards');
-      return dispatchCreatorFleetSweep(env, {
-        owned: own.owned,
-        fallbackTarget: own.owned?.username || targetId,
-        numericWid,
-        modeLabel: crawlMode === 'pulse_only' ? 'quick-pulse' : 'deep-harvest',
-        crawlMode
-      });
+      return dispatchCreatorFleetSweep(env, { owned: own.owned, fallbackTarget: own.owned?.username || targetId, numericWid, modeLabel: crawlMode === 'pulse_only' ? 'quick-pulse' : 'deep-harvest', crawlMode });
     }
     if (await guardDirectModeCircuitBreaker(env, reply)) return;
     const cookie = await resolveWorkspaceCookieForCreators(sql, numericWid, env);
@@ -215,13 +194,7 @@ export async function creatorsSyncRoutesPlugin(app) {
     const own = await checkCreatorOwnership(sql, resolved, numericWid);
     if (!own.ok) return jsonResponse(own.payload, own.status);
     if (body?.execution_mode !== 'direct') {
-      return dispatchCreatorFleetSweep(env, {
-        owned: own.owned,
-        fallbackTarget: own.owned?.username || targetRef,
-        numericWid,
-        modeLabel: 'sync',
-        crawlMode: 'pulse_only'
-      });
+      return dispatchCreatorFleetSweep(env, { owned: own.owned, fallbackTarget: own.owned?.username || targetRef, numericWid, modeLabel: 'sync', crawlMode: 'pulse_only' });
     }
     if (await guardDirectModeCircuitBreaker(env, reply)) return;
     const cookie = await resolveWorkspaceCookieForCreators(sql, numericWid, env);
@@ -232,10 +205,7 @@ export async function creatorsSyncRoutesPlugin(app) {
       });
       await invalidateCreatorsCache(numericWid);
       if (updated?.pruned) {
-        return jsonResponse({
-          success: true, pruned: true, deleted: true, profile: updated,
-          message: `Creator @${updated.username} had ${updated.monthly_reach} audience and ${updated.profile_views} impressions and was permanently removed.`
-        });
+        return jsonResponse({ success: true, pruned: true, deleted: true, profile: updated, message: `Creator @${updated.username} had ${updated.monthly_reach} audience and ${updated.profile_views} impressions and was permanently removed.` });
       }
       return jsonResponse({ success: true, profile: updated });
     } catch (err) {
@@ -264,6 +234,9 @@ export async function creatorsSyncRoutesPlugin(app) {
       const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
       const own = await checkCreatorOwnership(sql, resolved, numericWid);
       if (!own.ok) return jsonResponse(own.payload, own.status);
+      const sweepGate = await assertFullSweepOrUpgrade(sql, { owned: own.owned, body, workspaceId: numericWid, crawlMode: 'sharded_boards' });
+      if (!sweepGate.ok) return sweepGate.response;
+      if (sweepGate.upgraded) await invalidateCreatorsCache(numericWid);
       const resolvedUsername = own.owned?.username || resolved.username || '';
       if (body.execution_mode !== 'direct') {
         return dispatchCreatorFleetSweep(env, { owned: own.owned, fallbackTarget: resolvedUsername || targetId, numericWid, modeLabel: 'sync-boards' });
@@ -293,6 +266,9 @@ export async function creatorsSyncRoutesPlugin(app) {
       const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
       const own = await checkCreatorOwnership(sql, resolved, numericWid);
       if (!own.ok) return jsonResponse(own.payload, own.status);
+      const sweepGate = await assertFullSweepOrUpgrade(sql, { owned: own.owned, body, workspaceId: numericWid, crawlMode: 'sharded_boards' });
+      if (!sweepGate.ok) return sweepGate.response;
+      if (sweepGate.upgraded) await invalidateCreatorsCache(numericWid);
       const resolvedUsername = own.owned?.username || resolved.username || '';
       if (body.execution_mode !== 'direct') {
         return dispatchCreatorFleetSweep(env, { owned: own.owned, fallbackTarget: resolvedUsername || targetId, numericWid, modeLabel: 'sync-pins' });
@@ -300,6 +276,7 @@ export async function creatorsSyncRoutesPlugin(app) {
       if (await guardDirectModeCircuitBreaker(env, reply)) return;
       const resolvedId = own.owned?.id || resolved.competitorId || null;
       const result = await syncCompetitorPins(sql, resolvedId, resolvedUsername, {
+        workspaceId: numericWid,
         mode,
         maxPages: max_pages,
         incremental: Boolean(incremental),
@@ -327,10 +304,17 @@ export async function creatorsSyncRoutesPlugin(app) {
     try {
       const resolvedTargets = await resolveCreatorBatchOrSingleTargets(sql, body, searchParams, numericWid);
       if (!resolvedTargets.ok) return resolvedTargets.response;
+      const crawlMode = body?.execution_mode !== 'direct' ? resolveRequestedCreatorCrawlMode(body, 'sharded_boards') : 'sharded_boards';
+      const sweepGate = await assertFullSweepOrUpgrade(sql, {
+        owned: resolvedTargets.isBatch ? null : resolvedTargets.owned,
+        ownedTargets: resolvedTargets.isBatch ? resolvedTargets.ownedTargets : null,
+        body, workspaceId: numericWid, crawlMode
+      });
+      if (!sweepGate.ok) return sweepGate.response;
+      if (sweepGate.upgraded) await invalidateCreatorsCache(numericWid);
       if (resolvedTargets.isBatch) {
         const { ownedTargets } = resolvedTargets;
         if (body?.execution_mode !== 'direct') {
-          const crawlMode = resolveRequestedCreatorCrawlMode(body, 'sharded_boards');
           return dispatchCreatorFleetSweepBatch(env, { ownedTargets, numericWid, modeLabel: 'fast-refresh', crawlMode });
         }
         if (await guardDirectModeCircuitBreaker(env, reply)) return;
@@ -351,7 +335,6 @@ export async function creatorsSyncRoutesPlugin(app) {
       const singleTarget = resolvedTargets.singleResolved.target;
       const own = { owned: resolvedTargets.owned };
       if (body?.execution_mode !== 'direct') {
-        const crawlMode = resolveRequestedCreatorCrawlMode(body, 'sharded_boards');
         return dispatchCreatorFleetSweep(env, { owned: own.owned, fallbackTarget: own.owned?.username || singleTarget, numericWid, modeLabel: 'fast-refresh', crawlMode });
       }
       if (await guardDirectModeCircuitBreaker(env, reply)) return;
@@ -375,10 +358,17 @@ export async function creatorsSyncRoutesPlugin(app) {
     try {
       const resolvedTargets = await resolveCreatorBatchOrSingleTargets(sql, body, searchParams, numericWid);
       if (!resolvedTargets.ok) return resolvedTargets.response;
+      const crawlMode = body?.execution_mode !== 'direct' ? resolveRequestedCreatorCrawlMode(body, 'sharded_boards') : 'sharded_boards';
+      const sweepGate = await assertFullSweepOrUpgrade(sql, {
+        owned: resolvedTargets.isBatch ? null : resolvedTargets.owned,
+        ownedTargets: resolvedTargets.isBatch ? resolvedTargets.ownedTargets : null,
+        body, workspaceId: numericWid, crawlMode
+      });
+      if (!sweepGate.ok) return sweepGate.response;
+      if (sweepGate.upgraded) await invalidateCreatorsCache(numericWid);
       if (resolvedTargets.isBatch) {
         const { ownedTargets } = resolvedTargets;
         if (body?.execution_mode !== 'direct') {
-          const crawlMode = resolveRequestedCreatorCrawlMode(body, 'sharded_boards');
           return dispatchCreatorFleetSweepBatch(env, { ownedTargets, numericWid, modeLabel: 'audit-sweep', crawlMode });
         }
         if (await guardDirectModeCircuitBreaker(env, reply)) return;
@@ -407,18 +397,11 @@ export async function creatorsSyncRoutesPlugin(app) {
           }
         }
         if (results.some((r) => r.ok)) await invalidateCreatorsCache(numericWid);
-        return jsonResponse({
-          success: true,
-          creators_audited: results.filter((r) => r.ok).length,
-          total_pins_audited: totalPinsAudited,
-          total_boards_synced: totalBoardsSynced,
-          results
-        });
+        return jsonResponse({ success: true, creators_audited: results.filter((r) => r.ok).length, total_pins_audited: totalPinsAudited, total_boards_synced: totalBoardsSynced, results });
       }
       const singleTarget = resolvedTargets.singleResolved.target;
       const own = { owned: resolvedTargets.owned };
       if (body?.execution_mode !== 'direct') {
-        const crawlMode = resolveRequestedCreatorCrawlMode(body, 'sharded_boards');
         return dispatchCreatorFleetSweep(env, { owned: own.owned, fallbackTarget: own.owned?.username || singleTarget, numericWid, modeLabel: 'audit-sweep', crawlMode });
       }
       if (await guardDirectModeCircuitBreaker(env, reply)) return;
@@ -460,6 +443,12 @@ export async function creatorsSyncRoutesPlugin(app) {
     if (!pinRes.ok) return jsonResponse(pinRes.payload, pinRes.status);
     if (!pinRes.present) return jsonResponse({ error: 'competitor_id and pin_id are required' }, 400);
     const pinId = pinRes.value;
+    try {
+      await assertPinAdmissibleInWorkspace(sql, pinId, numericWid, { competitorId: own.owned?.id || null, requireCreatorLink: true, throwOnMissing: true });
+    } catch (err) {
+      const st = err?.status === 404 || err?.status === 400 ? err.status : 500;
+      return jsonResponse({ success: false, error: err?.code || (st === 404 ? 'NOT_FOUND' : 'BAD_REQUEST'), message: redactSecrets(err?.message || String(err)) }, st);
+    }
     if (body?.execution_mode !== 'direct') {
       return dispatchCreatorRelatedSweep(env, { owned: own.owned, fallbackTarget: own.owned?.username || id, pinId, numericWid });
     }

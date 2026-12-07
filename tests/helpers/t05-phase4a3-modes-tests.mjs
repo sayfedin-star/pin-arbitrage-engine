@@ -164,7 +164,7 @@ export async function runPhase4A3ScopedModeCTests() {
 export async function runPhase4A3ModesABGatingTests() {
   // 1. P1-5: Mode B FF (serpAllowed=false, velocityAllowed=false) returns BEFORE Phase 1A (0 SERP harvests, 0 Phase 1B queries)
   const modeBFfSql = createMockSql((q) => {
-    if (/FROM tracked_keywords WHERE id =/i.test(q)) return [{ id: 99, keyword: 'ff kw', category: 'Food', target_pin_count: 20 }];
+    if (/FROM tracked_keywords\b[\s\S]*WHERE (?:tk\.)?id =/i.test(q)) return [{ id: 99, keyword: 'ff kw', category: 'Food', target_pin_count: 20 }];
     if (/linked_count/i.test(q)) return [{ linked_count: 1, has_active_serp: false, has_active_velocity: false }];
     return [];
   });
@@ -178,11 +178,12 @@ export async function runPhase4A3ModesABGatingTests() {
   });
   assert.equal(modeBFfSql.calls.some((c) => /phase1a_completed_token|FROM keyword_serp_positions/i.test(c.sql)), false, 'Mode B FF must exit before Phase 1A and Phase 1B');
 
-  // 2. P1-6c: fetchActiveSerpKeywords & fetchActiveVelocityKeywords preserve ungrouped for WS1 and restrict WS2+
+  // 2. P1-6c: V6 symmetric workspace_keywords scoping for WS1 and WS2
   const qSql = createMockSql(() => []);
   await fetchActiveSerpKeywords(qSql, { workspaceId: 1 });
   await fetchActiveVelocityKeywords(qSql, { workspaceId: 2 });
-  assert.ok(qSql.calls.some((c) => /\$[0-9]+::int = 1 AND NOT EXISTS \(SELECT 1 FROM keyword_folder_items/i.test(c.sql)));
+  assert.ok(qSql.calls.some((c) => /workspace_keywords wk/i.test(c.sql) && c.values.includes(1)));
+  assert.ok(qSql.calls.some((c) => /workspace_keywords wk/i.test(c.sql) && c.values.includes(2)));
 
   // 3. P1-6b: Mode A multi-worker comma dispatch uses explicit allSerpKeywordIdsInput (0 global DB query, 0s barrier, skips standalone pools)
   const commaModeASql = createMockSql((q) => {

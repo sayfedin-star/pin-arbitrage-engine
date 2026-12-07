@@ -47,7 +47,19 @@ export async function runPg16SchemaAndCryptoTests(sql) {
       to_regclass('public.trends_cache') AS tc,
       to_regclass('public.idx_ww_creator_sweep_due') AS idx_ww_sweep,
       to_regclass('public.idx_wnp_ws_folder_stage') AS idx_wnp_fs,
-      to_regclass('public.idx_ump_visual_annotations_tags_gin') AS idx_ump_va;
+      to_regclass('public.idx_ump_visual_annotations_tags_gin') AS idx_ump_va,
+      to_regclass('public.idx_ww_entity_lookup') AS idx_ww_lookup,
+      to_regclass('public.idx_ctp_pin_ws') AS idx_ctp_pin_ws,
+      to_regclass('public.idx_wctp_pin_ws') AS idx_wctp_pin_ws,
+      to_regclass('public.idx_cpgs_seed_ws') AS idx_cpgs_seed_ws,
+      to_regclass('public.idx_cgn_seed_mod20') AS idx_cgn_mod20,
+      to_regclass('public.idx_cpgs_queued_mod20') AS idx_cpgs_mod20,
+      to_regclass('public.idx_ww_pin_active_mod20') AS idx_ww_pin_mod20,
+      to_regclass('public.idx_ump_root_pin_id') AS dropped_idx_root,
+      to_regclass('public.idx_ump_unhydrated') AS dropped_idx_unhyd,
+      to_regclass('public.idx_ump_hashtext_mod20') AS dropped_idx_ump_mod20,
+      to_regclass('public.idx_wnp_ws_folder') AS dropped_idx_wnp_folder,
+      to_regclass('public.idx_kspp_ws_domain') AS dropped_idx_kspp_dom;
   `;
   assert.ok(created.wnp, 'workspace_newborn_pins must exist');
   assert.ok(created.wctp, 'workspace_creator_tracked_pins must exist');
@@ -56,6 +68,18 @@ export async function runPg16SchemaAndCryptoTests(sql) {
   assert.ok(created.idx_ww_sweep, 'idx_ww_creator_sweep_due must exist');
   assert.ok(created.idx_wnp_fs, 'idx_wnp_ws_folder_stage must exist');
   assert.ok(created.idx_ump_va, 'idx_ump_visual_annotations_tags_gin must exist');
+  assert.ok(created.idx_ww_lookup, 'idx_ww_entity_lookup must exist');
+  assert.ok(created.idx_ctp_pin_ws, 'idx_ctp_pin_ws must exist');
+  assert.ok(created.idx_wctp_pin_ws, 'idx_wctp_pin_ws must exist');
+  assert.ok(created.idx_cpgs_seed_ws, 'idx_cpgs_seed_ws must exist');
+  assert.ok(created.idx_cgn_mod20, 'idx_cgn_seed_mod20 must exist');
+  assert.ok(created.idx_cpgs_mod20, 'idx_cpgs_queued_mod20 must exist');
+  assert.ok(created.idx_ww_pin_mod20, 'idx_ww_pin_active_mod20 must exist');
+  assert.equal(created.dropped_idx_root, null, 'idx_ump_root_pin_id must be dropped');
+  assert.equal(created.dropped_idx_unhyd, null, 'idx_ump_unhydrated must be dropped');
+  assert.equal(created.dropped_idx_ump_mod20, null, 'idx_ump_hashtext_mod20 must be dropped');
+  assert.equal(created.dropped_idx_wnp_folder, null, 'idx_wnp_ws_folder must be dropped');
+  assert.equal(created.dropped_idx_kspp_dom, null, 'idx_kspp_ws_domain must be dropped');
 
   const droppedCols = await sql`
     SELECT table_name, column_name
@@ -64,11 +88,18 @@ export async function runPg16SchemaAndCryptoTests(sql) {
       AND (
         (table_name = 'competitor_profiles' AND column_name = 'account_type')
         OR (table_name = 'folder_competitor_items' AND column_name = 'qualification_rules')
-        OR (table_name = 'workspace_settings' AND column_name IN ('qualification_rules', 'creator_settings', 'keyword_settings'))
-        OR (table_name = 'workspace_watchlist' AND column_name = 'creator_tracking_mode')
+        OR (table_name = 'workspace_settings' AND column_name IN ('qualification_rules', 'creator_settings', 'keyword_settings', 'expansion_rules'))
+        OR (table_name = 'workspace_watchlist' AND column_name IN ('creator_tracking_mode', 'metadata'))
+        OR (table_name = 'pins_daily_metrics' AND column_name = 'snapshot_date')
+        OR (table_name = 'competitor_board_pins' AND column_name IN ('board_slug', 'position'))
+        OR (table_name = 'candidate_graph_nodes' AND column_name IN ('metadata', 'is_recgpt_candidate', 'visual_entropy_score', 'ingestion_method'))
+        OR (table_name = 'keyword_folder_items' AND column_name IN ('metadata', 'category'))
+        OR (table_name = 'domain_intelligence_rollup' AND column_name = 'updated_at')
+        OR (table_name = 'cluster_arbitrage_metrics' AND column_name = 'utility_snapshot')
+        OR (table_name = 'campaign_pin_graph_seeds' AND column_name IN ('label', 'is_competitor'))
       );
   `;
-  assert.equal(droppedCols.length, 0, 'Retired columns must not exist in canonical schema');
+  assert.equal(droppedCols.length, 0, 'Retired and Phase A dropped columns must not exist in canonical schema');
 
   const [cgnAgeCol] = await sql`
     SELECT column_default
@@ -106,10 +137,10 @@ export async function runPg16SchemaAndCryptoTests(sql) {
   assert.equal(ws1Settings?.cookie_health, 'missing');
   assert.equal(Number(ws1Settings?.min_repin_count), 20);
   assert.equal(Number(ws1Settings?.min_save_count), 0);
-  assert.equal(Number(ws1Settings?.default_serp_top_n), 20);
+  assert.equal(Number(ws1Settings?.default_serp_top_n), 25);
   assert.equal(Number(ws1Settings?.watchlist_sweep_interval_days), 7);
   assert.equal(ws1Settings?.execution_mode, 'fleet');
-  assert.equal(ws1Settings?.extraction_targets?.related_pins?.enabled, true);
+  assert.equal(ws1Settings?.extraction_targets?.related_pins?.enabled, false);
   assert.equal(ws1Settings?.extraction_targets?.home_feed?.enabled, false);
   assert.equal(Number(ws1Settings?.pin_graph_rules?.seed_dedup_days), 14);
 
@@ -128,6 +159,15 @@ export async function runPg16SchemaAndCryptoTests(sql) {
       UPDATE public.workspace_settings
       SET pinterest_cookie_enc = '_pinterest_sess=forbiddenPlaintext; _auth=1'
       WHERE workspace_id = 1;
+    `,
+    (err) => String(err?.code || '') === '23514'
+  );
+
+  // chk_ww_entity_key_norm rejects unnormalized entity_key (leading '@' or uppercase)
+  await assert.rejects(
+    () => sql`
+      INSERT INTO public.workspace_watchlist (workspace_id, entity_type, entity_key)
+      VALUES (1, 'creator', '@BadCaseHandle');
     `,
     (err) => String(err?.code || '') === '23514'
   );

@@ -77,23 +77,30 @@ export async function runPhase4A2GuardsTests() {
           { id: 2, name: 'Workspace 2', slug: 'ws-2', icon: 'flame', is_default: false, campaign_count: 0 }
         ];
       }
+      if (q.includes('WITH visible_links')) {
+        return [{ owned: true, anchor_ts: '2026-12-01T00:00:00.000Z' }];
+      }
+      if (q.includes('WITH visible_pins') || q.includes('SELECT DISTINCT ump.pin_id')) {
+        const pids = vals.find((v) => Array.isArray(v)) || ['100000000000001'];
+        return pids.map((pin_id) => ({ pin_id }));
+      }
       if (/WITH creator_workspaces AS|BOOL_OR\(wid\s*=/i.test(q)) {
         const targetId = vals[0];
         const targetUser = String(vals[2] || '').toLowerCase();
         const wid = Number(vals[vals.length - 1]);
         const isWs1Creator = Number(targetId) === 77 || targetUser === 'secret_ws1_handle';
         const isWs2Creator = Number(targetId) === 88 || targetUser === 'secret_ws2_handle';
-        if (isWs1Creator) return wid === 1 ? [{ owned: true, other_workspace_count: 0 }] : [{ owned: false, other_workspace_count: 1 }];
-        if (isWs2Creator) return wid === 2 ? [{ owned: true, other_workspace_count: 0 }] : [{ owned: false, other_workspace_count: 1 }];
-        return [{ owned: false, other_workspace_count: 0 }];
+        if (isWs1Creator) return wid === 1 ? [{ owned: true, other_workspace_count: 0, has_full_sweep: true }] : [{ owned: false, other_workspace_count: 1, has_full_sweep: false }];
+        if (isWs2Creator) return wid === 2 ? [{ owned: true, other_workspace_count: 0, has_full_sweep: true }] : [{ owned: false, other_workspace_count: 1, has_full_sweep: false }];
+        return [{ owned: false, other_workspace_count: 0, has_full_sweep: false }];
       }
       if (q.includes('FROM competitor_profiles')) {
         const arg = vals[0];
         if (Number(arg) === 77 || String(arg).toLowerCase() === 'secret_ws1_handle') {
-          return [{ id: 77, username: 'secret_ws1_handle', source_folder_id: 11 }];
+          return [{ id: 77, username: 'secret_ws1_handle', source_folder_id: 11, has_full_sweep: true }];
         }
         if (Number(arg) === 88 || String(arg).toLowerCase() === 'secret_ws2_handle') {
-          return [{ id: 88, username: 'secret_ws2_handle', source_folder_id: 22 }];
+          return [{ id: 88, username: 'secret_ws2_handle', source_folder_id: 22, has_full_sweep: true }];
         }
         return [];
       }

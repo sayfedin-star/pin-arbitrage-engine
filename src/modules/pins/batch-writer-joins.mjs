@@ -130,17 +130,16 @@ export async function upsertSerpPositionsBatch(tx, serpRows) {
  */
 export async function upsertCompetitorBoardPinsBatch(tx, competitorRows) {
   await tx`
-    INSERT INTO competitor_board_pins (competitor_id, board_id, pin_id, position, discovered_at)
+    INSERT INTO competitor_board_pins (competitor_id, board_id, pin_id, discovered_at)
     SELECT DISTINCT ON (u.competitor_id, COALESCE(u.board_id, ''), u.pin_id)
-      u.competitor_id, COALESCE(u.board_id, ''), u.pin_id, u.rank_position, NOW()
+      u.competitor_id, COALESCE(u.board_id, ''), u.pin_id, NOW()
     FROM jsonb_to_recordset(${jsonbParam(tx, competitorRows)}) AS u(
-      pin_id text, competitor_id int, board_id text, rank_position int
+      pin_id text, competitor_id int, board_id text
     )
     WHERE u.competitor_id IS NOT NULL AND u.competitor_id > 0
       AND EXISTS (SELECT 1 FROM universal_master_pins ump WHERE ump.pin_id = u.pin_id)
     ORDER BY u.competitor_id ASC, COALESCE(u.board_id, '') ASC, u.pin_id ASC
-    ON CONFLICT (competitor_id, board_id, pin_id) DO UPDATE SET
-      position = COALESCE(EXCLUDED.position, competitor_board_pins.position);
+    ON CONFLICT (competitor_id, board_id, pin_id) DO NOTHING;
   `;
 }
 
@@ -175,8 +174,36 @@ export async function promoteUnresolvedGuestPinsBatch(tx, pins = []) {
   );
   if (deduped.length === 0) return [];
 
+  const imageSigs = Array.from(new Set(deduped.map((d) => d.image_signature))).sort();
+  const lockedRows = await tx`
+    SELECT workspace_id, keyword_id, image_signature
+    FROM keyword_serp_guest_unresolved
+    WHERE image_signature = ANY(${imageSigs}::text[])
+    ORDER BY workspace_id ASC, keyword_id ASC, image_signature ASC
+    FOR UPDATE SKIP LOCKED;
+  `;
+  if (!Array.isArray(lockedRows) || lockedRows.length === 0) return [];
+
+  const lockedKeys = lockedRows
+    .map((r) => ({
+      workspace_id: Number(r.workspace_id),
+      keyword_id: Number(r.keyword_id),
+      image_signature: String(r.image_signature || '').trim().toLowerCase()
+    }))
+    .filter((r) => Number.isInteger(r.workspace_id) && r.workspace_id > 0 && Number.isInteger(r.keyword_id) && r.keyword_id > 0 && IMAGE_SIG_RE.test(r.image_signature));
+  if (lockedKeys.length === 0) return [];
+
   return await tx`
-    WITH incoming_sigs AS (
+    WITH locked_unresolved AS (
+      SELECT lk.workspace_id, lk.keyword_id, lk.image_signature
+      FROM jsonb_to_recordset(${jsonbParam(tx, lockedKeys)}) AS lk(
+        workspace_id int,
+        keyword_id int,
+        image_signature text
+      )
+      ORDER BY lk.workspace_id ASC, lk.keyword_id ASC, lk.image_signature ASC
+    ),
+    incoming_sigs AS (
       SELECT DISTINCT ON (s.image_signature, s.pin_id)
         s.image_signature,
         s.pin_id,
@@ -211,6 +238,10 @@ export async function promoteUnresolvedGuestPinsBatch(tx, pins = []) {
         u.first_seen_at,
         u.last_seen_at
       FROM keyword_serp_guest_unresolved u
+      JOIN locked_unresolved lu
+        ON lu.workspace_id = u.workspace_id
+       AND lu.keyword_id = u.keyword_id
+       AND lu.image_signature = u.image_signature
       JOIN incoming_sigs inc ON inc.image_signature = u.image_signature
       LEFT JOIN keyword_serp_positions ksp_cur
         ON ksp_cur.workspace_id = u.workspace_id

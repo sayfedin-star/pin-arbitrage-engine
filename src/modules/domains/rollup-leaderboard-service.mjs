@@ -105,7 +105,7 @@ async function refreshSingleWorkspaceRollup(sql, wid, referenceTime) {
         active_serp_pins, top3_pins, top10_pins, rank_11_50_pins, displaced_pins,
         best_rank, avg_rank, visibility_score, total_saves, avg_saves, total_repins,
         daily_saves_velocity, avg_velocity, accounts_count, sample_accounts,
-        decay_rate_pct, arbitrage_score, refreshed_at, updated_at
+        decay_rate_pct, arbitrage_score, refreshed_at
       )
       SELECT
         ${wid}::int, e.domain, e.total_pins, e.catalog_only_pins, e.unique_urls, e.pins_per_url,
@@ -113,7 +113,7 @@ async function refreshSingleWorkspaceRollup(sql, wid, referenceTime) {
         e.best_rank, e.avg_rank, e.visibility_score, e.total_saves, e.avg_saves, e.total_repins,
         COALESCE(e.daily_saves_velocity, 0), COALESCE(e.avg_velocity, 0),
         e.accounts_count, to_jsonb(COALESCE(e.sample_accounts, ARRAY[]::text[])),
-        e.decay_rate_pct, e.arbitrage_score, NOW(), NOW()
+        e.decay_rate_pct, e.arbitrage_score, NOW()
       FROM enriched e
       ON CONFLICT (workspace_id, domain) DO UPDATE SET
         total_pins = EXCLUDED.total_pins,
@@ -137,8 +137,7 @@ async function refreshSingleWorkspaceRollup(sql, wid, referenceTime) {
         sample_accounts = EXCLUDED.sample_accounts,
         decay_rate_pct = EXCLUDED.decay_rate_pct,
         arbitrage_score = EXCLUDED.arbitrage_score,
-        refreshed_at = NOW(),
-        updated_at = NOW()
+        refreshed_at = NOW()
       WHERE
         domain_intelligence_rollup.total_pins IS DISTINCT FROM EXCLUDED.total_pins OR
         domain_intelligence_rollup.catalog_only_pins IS DISTINCT FROM EXCLUDED.catalog_only_pins OR

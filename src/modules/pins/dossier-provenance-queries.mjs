@@ -8,7 +8,11 @@
  * - Active creator-tracked pin links (`workspace_creator_tracked_pins`)
  */
 
+import { workspaceOwnsCreatorSql, workspaceHasFullSweepCreatorSql } from '../workspaces/ownership-sql.mjs';
+
 export async function loadPinCreatorProfileRow(sql, cleanPinId, cleanWid, effectiveWatchlistWid) {
+  const fullSweepSql = cleanWid !== null ? workspaceHasFullSweepCreatorSql(sql, cleanWid, 'cp') : sql`TRUE`;
+  const ownsCreatorSql = cleanWid !== null ? workspaceOwnsCreatorSql(sql, cleanWid, 'cp') : sql`TRUE`;
   const rows = await sql`
     SELECT
       cp.id,
@@ -26,8 +30,10 @@ export async function loadPinCreatorProfileRow(sql, cleanPinId, cleanWid, effect
       cp.monthly_reach, cp.delta_reach_24h, cp.reach_delta_7d,
       cp.profile_views, cp.delta_views_24h, cp.views_delta_7d,
       cp.total_pins, cp.delta_pins_24h, cp.pins_delta_7d,
-      cp.total_boards, cp.delta_boards_24h, cp.boards_delta_7d,
-      cp.follower_count, cp.activity_status, cp.last_synced_at, cp.metadata
+      CASE WHEN ${fullSweepSql} THEN cp.total_boards ELSE NULL END AS total_boards,
+      CASE WHEN ${fullSweepSql} THEN cp.delta_boards_24h ELSE NULL END AS delta_boards_24h,
+      CASE WHEN ${fullSweepSql} THEN cp.boards_delta_7d ELSE NULL END AS boards_delta_7d,
+      cp.follower_count, cp.following_count, cp.activity_status, cp.last_synced_at, cp.metadata
     FROM competitor_profiles cp
     JOIN (
       SELECT NULLIF(TRIM(BOTH FROM REPLACE(COALESCE(creator_username, ''), '@', '')), '') AS username, 1 AS priority
@@ -52,22 +58,7 @@ export async function loadPinCreatorProfileRow(sql, cleanPinId, cleanWid, effect
         AND (${cleanWid}::int IS NULL OR wctp.workspace_id = ${cleanWid})
     ) pc ON LOWER(TRIM(BOTH FROM REPLACE(COALESCE(cp.username, ''), '@', ''))) = LOWER(TRIM(BOTH FROM REPLACE(COALESCE(pc.username, ''), '@', '')))
     WHERE pc.username IS NOT NULL AND btrim(pc.username) <> ''
-      AND (
-        ${cleanWid}::int IS NULL
-        OR EXISTS (
-          SELECT 1 FROM folder_competitor_items fci
-          JOIN keyword_folders kf ON kf.id = fci.folder_id
-          WHERE fci.competitor_id = cp.id AND fci.workspace_id = ${cleanWid} AND kf.workspace_id = ${cleanWid}
-        )
-        OR EXISTS (
-          SELECT 1 FROM workspace_watchlist ww
-          WHERE ww.workspace_id = ${cleanWid} AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username)
-        )
-        OR EXISTS (
-          SELECT 1 FROM workspace_creator_tracked_pins wctp_ws
-          WHERE wctp_ws.workspace_id = ${cleanWid} AND wctp_ws.competitor_id = cp.id AND wctp_ws.pin_id = ${cleanPinId} AND wctp_ws.is_active = TRUE
-        )
-      )
+      AND ${ownsCreatorSql}
     ORDER BY pc.priority ASC, cp.last_synced_at DESC NULLS LAST, cp.id ASC
     LIMIT 1;
   `.catch((err) => {
@@ -200,13 +191,21 @@ export async function loadPinNewbornContextRow(sql, cleanPinId, cleanWid, captur
       ump.has_ai_disclosure, ump.is_video, ump.is_carousel, ump.is_product,
       ump.created_at_pinterest, ump.save_count, ump.repin_count,
       ump.comment_count, ump.share_count, ump.reaction_count, ump.is_hydrated,
-      ump.daily_repin_velocity AS repin_per_day, ump.daily_save_velocity AS save_per_day,
-      ump.delta_repins_24h AS daily_repin_delta, ump.delta_saves_24h AS daily_save_delta,
+      CASE WHEN COALESCE(ws_pdm.has_ws_vel, FALSE) THEN ump.daily_repin_velocity ELSE NULL END AS repin_per_day,
+      CASE WHEN COALESCE(ws_pdm.has_ws_vel, FALSE) THEN ump.daily_save_velocity ELSE NULL END AS save_per_day,
+      CASE WHEN COALESCE(ws_pdm.has_ws_vel, FALSE) THEN ump.delta_repins_24h ELSE NULL END AS daily_repin_delta,
+      CASE WHEN COALESCE(ws_pdm.has_ws_vel, FALSE) THEN ump.delta_saves_24h ELSE NULL END AS daily_save_delta,
       ump.visual_annotations, ump.save_count AS anchor_baseline_saves,
       NULL::boolean AS anchor_active, NULL::timestamptz AS anchor_last_crawled_at,
       NULL::text AS anchor_notes, nkf.name AS folder_name, nkf.color AS folder_color
     FROM workspace_newborn_pins wnp
     LEFT JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
+    LEFT JOIN LATERAL (
+      SELECT (COUNT(DISTINCT pdm.recorded_date) >= 2) AS has_ws_vel
+      FROM pins_daily_metrics pdm
+      WHERE pdm.pin_id = wnp.pin_id
+        AND pdm.recorded_date >= (wnp.first_seen_at AT TIME ZONE 'UTC')::date
+    ) ws_pdm ON TRUE
     LEFT JOIN keyword_folders nkf ON nkf.id = wnp.folder_id AND nkf.workspace_id = wnp.workspace_id
     WHERE wnp.pin_id = ${cleanPinId}
       AND (${cleanWid}::int IS NULL OR wnp.workspace_id = ${cleanWid})

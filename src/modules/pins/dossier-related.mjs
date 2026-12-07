@@ -88,6 +88,43 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
 
   if (!sql || typeof sql !== 'function' || !cleanPinId) return emptyPayload;
 
+  const [wsSeedRow] = await sql`
+    WITH ws_seeds AS (
+      SELECT
+        cpgs.created_at,
+        (cpgs.status = 'crawled' OR cpgs.last_crawled_at IS NOT NULL) AS is_crawled,
+        cpgs.last_crawled_at,
+        cpgs.status,
+        CASE cpgs.status WHEN 'queued' THEN 0 WHEN 'crawled' THEN 1 ELSE 2 END AS status_pri
+      FROM campaign_pin_graph_seeds cpgs
+      WHERE cpgs.workspace_id = ${wid} AND cpgs.seed_pin_id = ${cleanPinId}
+      UNION ALL
+      SELECT
+        csp.created_at,
+        (csp.last_crawled_at IS NOT NULL) AS is_crawled,
+        csp.last_crawled_at,
+        CASE WHEN csp.last_crawled_at IS NOT NULL THEN 'crawled' ELSE 'queued' END AS status,
+        CASE WHEN csp.last_crawled_at IS NOT NULL THEN 1 ELSE 0 END AS status_pri
+      FROM competitor_seed_pins csp
+      WHERE csp.workspace_id = ${wid} AND csp.pin_id = ${cleanPinId}
+    )
+    SELECT
+      COUNT(*)::int AS seed_count,
+      MIN(created_at) AS min_created_at,
+      BOOL_OR(is_crawled) AS has_crawled,
+      MAX(last_crawled_at) AS ws_last_crawled_at,
+      (ARRAY_AGG(status ORDER BY status_pri ASC, created_at DESC))[1] AS seed_status
+    FROM ws_seeds;
+  `.catch(() => []);
+
+  const seedCount = Number(wsSeedRow?.seed_count || 0);
+  if (seedCount <= 0) {
+    return { ...emptyPayload, limit: clampedLimit, offset: clampedOffset };
+  }
+
+  const wsMinCreatedAt = wsSeedRow.min_created_at || null;
+  const wsHasCrawled = Boolean(wsSeedRow.has_crawled);
+
   const [edgeRows, countRows, seedMetaRows, metricsRows] = await Promise.all([
     sql`
       SELECT
@@ -100,7 +137,7 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
         COALESCE(ump.save_count, cgn.saves) AS save_count,
         COALESCE(ump.repin_count, cgn.repins) AS repin_count,
         cgn.save_rate,
-        ump.daily_save_velocity,
+        CASE WHEN COALESCE(ws_pdm.has_ws_vel, FALSE) THEN ump.daily_save_velocity ELSE NULL END AS daily_save_velocity,
         COALESCE(ump.clean_domain, cgn.domain) AS domain,
         COALESCE(ump.destination_url, cgn.destination_url) AS destination_url,
         COALESCE(ump.is_linkless, (COALESCE(cgn.destination_url, '') = '')) AS is_linkless,
@@ -122,32 +159,34 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
       LEFT JOIN workspace_newborn_pins wnp
         ON wnp.workspace_id = ${wid}
        AND wnp.pin_id = cgn.candidate_pin_id
+      LEFT JOIN LATERAL (
+        SELECT (COUNT(DISTINCT pdm.recorded_date) >= 2) AS has_ws_vel
+        FROM pins_daily_metrics pdm
+        WHERE pdm.pin_id = cgn.candidate_pin_id
+          AND pdm.recorded_date >= (
+            GREATEST(
+              COALESCE(${wsMinCreatedAt}::timestamptz, cgn.extracted_at, NOW()),
+              COALESCE(cgn.extracted_at, ${wsMinCreatedAt}::timestamptz, NOW())
+            ) AT TIME ZONE 'UTC'
+          )::date
+      ) ws_pdm ON TRUE
       WHERE cgn.seed_pin_id = ${cleanPinId}
+        AND (${wsHasCrawled}::boolean = TRUE OR (${wsMinCreatedAt}::timestamptz IS NOT NULL AND cgn.extracted_at >= ${wsMinCreatedAt}::timestamptz))
       ORDER BY cgn.extracted_at DESC NULLS LAST, COALESCE(ump.save_count, cgn.saves) DESC NULLS LAST, cgn.candidate_pin_id ASC
       LIMIT ${clampedLimit} OFFSET ${clampedOffset};
     `.catch(() => []),
     sql`
       SELECT COUNT(*)::int AS total
-      FROM candidate_graph_nodes
-      WHERE seed_pin_id = ${cleanPinId};
+      FROM candidate_graph_nodes cgn
+      WHERE cgn.seed_pin_id = ${cleanPinId}
+        AND (${wsHasCrawled}::boolean = TRUE OR (${wsMinCreatedAt}::timestamptz IS NOT NULL AND cgn.extracted_at >= ${wsMinCreatedAt}::timestamptz));
     `.catch(() => [{ total: 0 }]),
     sql`
-      SELECT
-        cs.last_crawled_at AS cluster_last_crawled_at,
-        (
-          SELECT cpgs.status
-          FROM campaign_pin_graph_seeds cpgs
-          WHERE cpgs.workspace_id = ${wid} AND cpgs.seed_pin_id = ${cleanPinId}
-          ORDER BY CASE cpgs.status WHEN 'queued' THEN 0 WHEN 'crawled' THEN 1 ELSE 2 END, cpgs.created_at DESC
-          LIMIT 1
-        ) AS campaign_seed_status,
-        (
-          SELECT MAX(cpgs.last_crawled_at)
-          FROM campaign_pin_graph_seeds cpgs
-          WHERE cpgs.workspace_id = ${wid} AND cpgs.seed_pin_id = ${cleanPinId}
-        ) AS campaign_last_crawled_at
-      FROM (SELECT ${cleanPinId}::varchar AS pin_id) req
-      LEFT JOIN cluster_seeds cs ON cs.pin_id = req.pin_id;
+      SELECT cs.last_crawled_at AS cluster_last_crawled_at
+      FROM cluster_seeds cs
+      WHERE cs.pin_id = ${cleanPinId}
+        AND (${wsHasCrawled}::boolean = TRUE OR (${wsMinCreatedAt}::timestamptz IS NOT NULL AND cs.last_crawled_at >= ${wsMinCreatedAt}::timestamptz))
+      LIMIT 1;
     `.catch(() => []),
     sql`
       SELECT
@@ -156,6 +195,7 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
         commercial_gap_ratio, winning_color_centroids, high_save_tokens, analyzed_at
       FROM cluster_arbitrage_metrics
       WHERE seed_pin_id = ${cleanPinId}
+        AND (${wsHasCrawled}::boolean = TRUE OR (${wsMinCreatedAt}::timestamptz IS NOT NULL AND analyzed_at >= ${wsMinCreatedAt}::timestamptz))
       ORDER BY analyzed_at DESC
       LIMIT 1;
     `.catch(() => [])
@@ -163,8 +203,8 @@ export async function loadPinRelatedPinsContext(sql, pinId, {
 
   const total = Number(countRows?.[0]?.total || 0);
   const seedMeta = seedMetaRows?.[0] || {};
-  const lastCrawledAt = toIsoOrNull(seedMeta.campaign_last_crawled_at || seedMeta.cluster_last_crawled_at);
-  let seedStatus = seedMeta.campaign_seed_status || null;
+  const lastCrawledAt = toIsoOrNull(wsSeedRow.ws_last_crawled_at || seedMeta.cluster_last_crawled_at);
+  let seedStatus = wsSeedRow.seed_status || null;
   if (!seedStatus) {
     seedStatus = total > 0 || lastCrawledAt ? 'crawled' : 'not_seeded';
   }

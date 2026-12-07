@@ -9,6 +9,8 @@ import { fetchBoardDetailUnauth } from '../../core/pinterest/index.mjs';
 import { jsonbParam, runInTx } from '../../db/client.mjs';
 import { decodeHtmlEntities, normalizePinterestUsername, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { sanitizeHttpUrl, decodeWireBoardVase } from '../../domain/wire-sanitizer.mjs';
+import { parsePositiveWorkspaceId } from '../workspaces/context.mjs';
+import { workspaceHasFullSweepCreatorSql } from '../workspaces/ownership-sql.mjs';
 
 const sanitizeBoardUrl = (raw) => sanitizeHttpUrl(toSafePrimitiveString(raw), { allowRelative: true }) || null;
 const sanitizeBoardCoverUrl = (raw) => sanitizeHttpUrl(toSafePrimitiveString(raw), { allowRelative: false }) || null;
@@ -33,12 +35,35 @@ export async function getOrSyncBoardDetail(sql, username, boardNameOrSlug, optio
   const forceRefresh = options?.forceRefresh === true || options?.refresh === true;
   const readOnly = options?.readOnly === true;
   const allowScrape = !readOnly && (options?.allowScrape === true || forceRefresh);
+  const wid = parsePositiveWorkspaceId(options?.workspaceId ?? options?.workspace_id);
+
+  if (options?.hasFullSweep === false) {
+    const err = new Error('Full Sweep mode is required to access scraped board details.');
+    err.status = 403;
+    err.statusCode = 403;
+    err.code = 'FULL_SWEEP_REQUIRED';
+    throw err;
+  }
 
   let competitorId = null;
+  let hasFullSweep = options?.hasFullSweep === true;
   try {
-    const [c] = await sql`SELECT id, username FROM competitor_profiles WHERE LOWER(username) = ${cleanUsername} LIMIT 1;`;
+    const [c] = wid !== null && typeof options?.hasFullSweep !== 'boolean'
+      ? await sql`SELECT cp.id, cp.username, ${workspaceHasFullSweepCreatorSql(sql, wid, 'cp')} AS has_full_sweep FROM competitor_profiles cp WHERE LOWER(cp.username) = ${cleanUsername} LIMIT 1;`
+      : await sql`SELECT id, username FROM competitor_profiles WHERE LOWER(username) = ${cleanUsername} LIMIT 1;`;
     if (c?.id) competitorId = c.id;
+    if (wid !== null && typeof options?.hasFullSweep !== 'boolean') {
+      hasFullSweep = Boolean(c?.has_full_sweep);
+    }
   } catch (_) {}
+
+  if (wid !== null && !hasFullSweep) {
+    const err = new Error('Full Sweep mode is required to access scraped board details.');
+    err.status = 403;
+    err.statusCode = 403;
+    err.code = 'FULL_SWEEP_REQUIRED';
+    throw err;
+  }
 
   let existingBoard = null;
   if (competitorId) {

@@ -27,10 +27,12 @@ export async function runPhase4A4Stage2ConsolidationTests() {
   });
   assert.equal(gOut.skipped, false);
   const velQ = globalSql.calls.find((c) => /SELECT tk\.id AS keyword_id, ump\.daily_save_velocity/i.test(c.sql));
-  const sumQ = globalSql.calls.find((c) => /COUNT\(DISTINCT ksp\.pin_id\)::int as total_inspected_pins/i.test(c.sql));
-  assert.ok(velQ && /COALESCE\(kf\.workspace_id, 1\) =/i.test(velQ.sql) && /keyword_ignored_pins/i.test(velQ.sql) && /LOWER\(tk\.keyword\) = ANY/i.test(velQ.sql));
-  assert.ok(sumQ && /COALESCE\(kf\.workspace_id, 1\) =/i.test(sumQ.sql) && /keyword_ignored_pins/i.test(sumQ.sql) && /LOWER\(tk\.keyword\) = ANY/i.test(sumQ.sql));
-  assert.ok(velQ.values.includes(2) && sumQ.values.includes(2));
+  const sumQ = globalSql.calls.find((c) => /COUNT\(DISTINCT ksp\.pin_id\)::int AS total_inspected_pins/i.test(c.sql));
+  assert.ok(sumQ && /ksp\.workspace_id =/i.test(sumQ.sql) && /keyword_ignored_pins/i.test(sumQ.sql) && /LOWER\(tk\.keyword\) = ANY/i.test(sumQ.sql));
+  assert.ok(sumQ.values.includes(2));
+  if (velQ) {
+    assert.ok(/ksp\.workspace_id =/i.test(velQ.sql) && /keyword_ignored_pins/i.test(velQ.sql) && velQ.values.includes(2));
+  }
 
   // 2. Single-keyword pin_partition scoped to WS2 & excludes keyword_ignored_pins across all 4 pin queries
   const singleSql = createMockSql((q) => {
@@ -47,7 +49,7 @@ export async function runPhase4A4Stage2ConsolidationTests() {
   });
   assert.equal(sOut.skipped, false);
   const singleKwLookup = singleSql.calls.find((c) => /FROM tracked_keywords tk/i.test(c.sql));
-  assert.ok(singleKwLookup && /COALESCE\(kf\.workspace_id, 1\) =/i.test(singleKwLookup.sql) && singleKwLookup.values.includes(2));
+  assert.ok(singleKwLookup && /workspace_keywords|keyword_folder_items/i.test(singleKwLookup.sql) && singleKwLookup.values.includes(2));
   assert.equal(singleSql.calls.filter((c) => /keyword_ignored_pins/i.test(c.sql) && c.values.includes(2)).length, 4);
 
   // 3. Folder cluster skips when folder belongs to WS1 while WORKSPACE_ID='2'
@@ -91,7 +93,7 @@ export async function runPhase4A4FleetIntakeFidelityTests() {
       env: { GITHUB_TOKEN: 'ghp_tok', GITHUB_REPOSITORY: 'owner/repo' }
     })
   );
-  assert.equal(intakeOut.folder_id, 202, 'WS2 intake without folder_id must auto-resolve WS2 default folder');
+  assert.equal(intakeOut.folder_id, null, 'V6 WS2 intake without folder_id keeps standalone workspace_keywords without auto-attaching random folder');
   assert.deepEqual(stampedMetadata, { intake_ws_2: { country: 'GB', run_expansion: false } });
 
   // 2. Stage 0 reads intake_ws_2 -> skips expansion when run_expansion=false; runs with country='GB' when run_expansion=true

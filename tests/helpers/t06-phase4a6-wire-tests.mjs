@@ -148,8 +148,8 @@ export async function runNewbornPhase4A6SanitizerAndPromoteTests() {
         keyword: 'ws2 orphan keyword'
       })
     });
-    assert.equal(res.statusCode, 400, 'Folder-less WS2 promote with keyword must return 400 BAD_REQUEST');
-    assert.equal(res.json().error, 'BAD_REQUEST');
+    assert.equal(res.statusCode, 200, 'Folder-less WS2 promote with keyword must succeed via standalone workspace_keywords');
+    assert.equal(res.json().success, true);
   } finally {
     await promoteApp.close();
   }

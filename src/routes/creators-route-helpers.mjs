@@ -24,6 +24,7 @@ import {
   validateOptionalFolderParam,
   verifyRequiredCreatorTarget
 } from './creators-target-helpers.mjs';
+import { assertFullSweepOrUpgrade } from './creators-dispatch-helpers.mjs';
 
 export {
   checkCreatorOwnership,
@@ -273,6 +274,15 @@ export async function handleDispatchCreatorCrawl(request) {
     missingMessage: 'username, target_account, or competitor_id is required'
   });
   if (!resolvedTargets.ok) return resolvedTargets.response;
+  const sweepGate = await assertFullSweepOrUpgrade(sql, {
+    owned: resolvedTargets.isBatch ? null : resolvedTargets.owned,
+    ownedTargets: resolvedTargets.isBatch ? resolvedTargets.ownedTargets : null,
+    body,
+    workspaceId: numericWid,
+    crawlMode: dispatchMode
+  });
+  if (!sweepGate.ok) return sweepGate.response;
+  if (sweepGate.upgraded) await invalidateCreatorsCache(numericWid);
   const usernames = resolvedTargets.isBatch
     ? resolvedTargets.ownedTargets.map((item) => normalizePinterestUsername(item.owned?.username || item.rawId) || String(item.rawId))
     : [normalizePinterestUsername(resolvedTargets.owned?.username || resolvedTargets.singleResolved.target) || String(resolvedTargets.singleResolved.target)];
@@ -376,7 +386,7 @@ export async function handleDispatchRelatedWorkflow(request) {
     const [wwRow] = await sql`
       SELECT 1 FROM workspace_watchlist
       WHERE workspace_id = ${numericWid} AND entity_type = 'creator'
-        AND LOWER(LTRIM(BTRIM(entity_key), '@')) = ${cleanLower}
+        AND LOWER(entity_key) = ${cleanLower}
       LIMIT 1;
     `;
     if (!wwRow) {

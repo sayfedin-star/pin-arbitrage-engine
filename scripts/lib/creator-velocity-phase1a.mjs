@@ -5,13 +5,13 @@
  * zero-tolerance `(0, 0)` & `(1, 1)` dead-account purge in the same pass.
  */
 
-import { jsonbParam, runInTx } from '../../src/db/client.mjs';
+import { jsonbParam } from '../../src/db/client.mjs';
 import {
   normalizePinterestUsername,
   isDeadZeroOrOneCreator
 } from '../../src/domain/normalizers.mjs';
+import { sanitizeDestinationUrl } from '../../src/domain/wire-sanitizer.mjs';
 import { pruneDeadZeroOneCreators } from '../../src/modules/creators/competitors-crud.mjs';
-import { pruneOrphanCandidateGraphNodes } from '../../src/modules/related-pins/graph-writer.mjs';
 import {
   PINTEREST_CEILING_VALUE,
   normalizeCeilingMetric,
@@ -26,20 +26,20 @@ import { flushCreatorProfilesChunk } from './creator-velocity-context.mjs';
 import { redactCreator } from './ci-redaction.mjs';
 
 /**
- * Immediately and unconditionally purges confirmed dead `(0, 0)` / `(1, 1)` creator
- * profiles in the same pass with zero multi-strike, sync-date, or exemption gates.
- * Cascades `competitor_seed_pins`, `workspace_watchlist`, `folder_competitor_items`,
- * `competitor_boards`, `competitor_board_pins`, `competitor_history_snapshots`,
- * and `workspace_creator_tracked_pins`.
+ * Delegates dead `(0, 0)` / `(1, 1)` creator candidates to the `W1` multi-strike +
+ * `full_sweep`/catalog-protected `pruneDeadZeroOneCreators` gate (`requireMultiStrike: true`).
+ * Never bypasses multi-strike or catalog protections with a raw unconditional delete.
  */
 export async function purgeDeadCreatorsImmediate(
   targetSql,
   deadEntries = [],
-  { pruneDeadZeroOneCreatorsFn = pruneDeadZeroOneCreators } = {}
+  { pruneDeadZeroOneCreatorsFn = pruneDeadZeroOneCreators, requireMultiStrike = true } = {}
 ) {
-  if (!targetSql || !Array.isArray(deadEntries) || deadEntries.length === 0) {
-    return { deleted_count: 0, deleted_ids: [], deleted_usernames: [], deleted_watchlist_count: 0 };
-  }
+  const emptyRes = {
+    deleted_count: 0, deleted_ids: [], deleted_usernames: [],
+    deleted_watchlist_count: 0, strike_recorded_ids: [], protected_ids: []
+  };
+  if (!targetSql || !Array.isArray(deadEntries) || deadEntries.length === 0) return emptyRes;
 
   const normalizedMap = new Map();
   for (const item of deadEntries) {
@@ -53,97 +53,29 @@ export async function purgeDeadCreatorsImmediate(
   }
 
   const allIds = [...normalizedMap.keys()].sort((a, b) => a - b);
-  if (allIds.length === 0) {
-    return { deleted_count: 0, deleted_ids: [], deleted_usernames: [], deleted_watchlist_count: 0 };
-  }
+  if (allIds.length === 0 || typeof pruneDeadZeroOneCreatorsFn !== 'function') return emptyRes;
 
-  const deletedIdsSet = new Set();
-  const deletedUsernamesSet = new Set();
-  let deletedWatchlistCount = 0;
-
-  if (typeof pruneDeadZeroOneCreatorsFn === 'function') {
-    try {
-      const baseRes = await pruneDeadZeroOneCreatorsFn(targetSql, {
-        competitorIds: allIds,
-        requireMultiStrike: false,
-        includeUnsynced: true
-      });
-      for (const id of (baseRes?.deleted_ids || [])) {
-        if (Number.isInteger(Number(id))) deletedIdsSet.add(Number(id));
-      }
-      for (const u of (baseRes?.deleted_usernames || [])) {
-        if (u) deletedUsernamesSet.add(String(u).toLowerCase());
-      }
-      deletedWatchlistCount += Number(baseRes?.deleted_watchlist_count || 0);
-    } catch (err) {
-      console.warn('[Phase 1A] pruneDeadZeroOneCreators immediate delegation warning:', redactSecrets(err?.message || String(err)));
-    }
-  }
-
-  const remainingIds = allIds.filter((id) => !deletedIdsSet.has(id));
-  if (remainingIds.length > 0 && typeof targetSql === 'function') {
-    await runInTx(targetSql, async (tx) => {
-      const existingRows = await tx`
-        SELECT id, username
-        FROM public.competitor_profiles
-        WHERE id = ANY(${remainingIds}::int[]);
-      `;
-      const targetIds = [];
-      const targetUsernames = new Set();
-      for (const id of remainingIds) {
-        const knownUser = normalizedMap.get(id);
-        if (knownUser) targetUsernames.add(knownUser);
-      }
-      for (const row of (existingRows || [])) {
-        const numId = Number(row?.id);
-        if (Number.isInteger(numId) && numId > 0) targetIds.push(numId);
-        const normUser = normalizePinterestUsername(row?.username) || String(row?.username || '').replace(/^@+/, '').trim().toLowerCase();
-        if (normUser) targetUsernames.add(normUser);
-      }
-      const deleteIds = targetIds.length > 0 ? [...new Set(targetIds)].sort((a, b) => a - b) : remainingIds;
-      const usernameList = [...targetUsernames];
-
-      const deletedSeeds = await tx`
-        DELETE FROM public.competitor_seed_pins
-        WHERE competitor_id = ANY(${deleteIds}::int[])
-        RETURNING pin_id;
-      `;
-      if (Array.isArray(deletedSeeds) && deletedSeeds.length > 0) {
-        await pruneOrphanCandidateGraphNodes(tx, deletedSeeds.map((r) => r.pin_id));
-      }
-
-      if (usernameList.length > 0) {
-        const wwDeleted = await tx`
-          DELETE FROM public.workspace_watchlist
-          WHERE entity_type = 'creator'
-            AND LOWER(LTRIM(BTRIM(entity_key), '@')) = ANY(${usernameList}::text[])
-          RETURNING id;
-        `;
-        deletedWatchlistCount += Array.isArray(wwDeleted) ? wwDeleted.length : 0;
-      }
-
-      const deletedProfiles = await tx`
-        DELETE FROM public.competitor_profiles
-        WHERE id = ANY(${deleteIds}::int[])
-        RETURNING id, username;
-      `;
-      for (const r of (deletedProfiles || [])) {
-        const numId = Number(r?.id);
-        if (Number.isInteger(numId) && numId > 0) deletedIdsSet.add(numId);
-        const normUser = normalizePinterestUsername(r?.username) || String(r?.username || '').replace(/^@+/, '').trim().toLowerCase();
-        if (normUser) deletedUsernamesSet.add(normUser);
-      }
+  try {
+    const baseRes = await pruneDeadZeroOneCreatorsFn(targetSql, {
+      competitorIds: allIds,
+      requireMultiStrike: Boolean(requireMultiStrike),
+      includeUnsynced: true,
+      confirmedDead: true
     });
+    const deletedIds = (baseRes?.deleted_ids || []).map(Number).filter((id) => Number.isInteger(id) && id > 0).sort((a, b) => a - b);
+    const deletedUsernames = [...new Set((baseRes?.deleted_usernames || []).map((u) => String(u).toLowerCase()).filter(Boolean))].sort();
+    return {
+      deleted_count: deletedIds.length,
+      deleted_ids: deletedIds,
+      deleted_usernames: deletedUsernames,
+      deleted_watchlist_count: Number(baseRes?.deleted_watchlist_count || 0),
+      strike_recorded_ids: Array.isArray(baseRes?.strike_recorded_ids) ? baseRes.strike_recorded_ids : [],
+      protected_ids: Array.isArray(baseRes?.protected_ids) ? baseRes.protected_ids : []
+    };
+  } catch (err) {
+    console.warn('[Phase 1A] pruneDeadZeroOneCreators delegation warning:', redactSecrets(err?.message || String(err)));
+    return emptyRes;
   }
-
-  const finalIds = [...deletedIdsSet].sort((a, b) => a - b);
-  const finalUsernames = [...deletedUsernamesSet].sort();
-  return {
-    deleted_count: finalIds.length,
-    deleted_ids: finalIds,
-    deleted_usernames: finalUsernames,
-    deleted_watchlist_count: deletedWatchlistCount
-  };
 }
 
 /**
@@ -257,8 +189,8 @@ export async function runPhase1ABatchPulse(
               ELSE competitor_history_snapshots.profile_views
             END,
             follower_count = CASE WHEN EXCLUDED.follower_count > 0 THEN EXCLUDED.follower_count ELSE competitor_history_snapshots.follower_count END,
-            total_pins = EXCLUDED.total_pins,
-            total_boards = EXCLUDED.total_boards,
+            total_pins = GREATEST(competitor_history_snapshots.total_pins, EXCLUDED.total_pins),
+            total_boards = GREATEST(competitor_history_snapshots.total_boards, EXCLUDED.total_boards),
             metadata = (CASE WHEN jsonb_typeof(competitor_history_snapshots.metadata) = 'object' THEN competitor_history_snapshots.metadata ELSE '{}'::jsonb END) || (CASE WHEN jsonb_typeof(EXCLUDED.metadata) = 'object' THEN EXCLUDED.metadata ELSE '{}'::jsonb END)
           WHERE
             competitor_history_snapshots.monthly_reach IS DISTINCT FROM EXCLUDED.monthly_reach
@@ -291,14 +223,18 @@ export async function runPhase1ABatchPulse(
       const hasRawBoards = res.total_boards != null || res.board_count != null;
       const rawBoards = hasRawBoards ? Math.max(0, Number(res.total_boards ?? res.board_count ?? 0)) : null;
       const rawFollowers = Number(res.follower_count ?? 0);
+      const rawFollowing = Number(res.following_count ?? 0);
       const avatarUrl = res.avatar_url || acc.avatar_url || null;
       const displayName = res.display_name || acc.display_name || cleanUser;
+      const bio = (res.bio !== undefined && res.bio !== null && String(res.bio).trim() !== '') ? String(res.bio) : (acc.bio || null);
+      const websiteUrl = (res.website_url ? (sanitizeDestinationUrl(String(res.website_url)) || null) : null) || (acc.website_url || null);
 
       const prevExistingReach = Number(acc.monthly_reach || 0);
       const prevExistingViews = Number(acc.profile_views || 0);
       const prevExistingPins = Number(acc.total_pins || 0);
       const prevExistingBoards = Number(acc.total_boards || 0);
       const prevExistingFollowers = Number(acc.follower_count || 0);
+      const prevExistingFollowing = Number(acc.following_count || 0);
 
       const hist = historyMap.get(Number(acc.id)) || {};
       const prior24h = hist.prior24h || null;
@@ -323,9 +259,10 @@ export async function runPhase1ABatchPulse(
         return;
       }
 
-      const totalPins = (rawPins !== null && Number.isFinite(rawPins)) ? rawPins : prevExistingPins;
-      const totalBoards = (rawBoards !== null && Number.isFinite(rawBoards)) ? rawBoards : prevExistingBoards;
+      const totalPins = (rawPins !== null && Number.isFinite(rawPins)) ? Math.max(rawPins, prevExistingPins) : prevExistingPins;
+      const totalBoards = (rawBoards !== null && Number.isFinite(rawBoards)) ? Math.max(rawBoards, prevExistingBoards) : prevExistingBoards;
       const followers = rawFollowers > 0 ? rawFollowers : prevExistingFollowers;
+      const following = rawFollowing > 0 ? Math.max(rawFollowing, prevExistingFollowing) : prevExistingFollowing;
 
       const deltaReach24h = prior24h ? sanitizeCeilingDelta(monthlyReach, priorReach, rawReach) : 0;
       const deltaViews24h = prior24h ? sanitizeCeilingDelta(profileViews, priorViews, rawViews) : 0;
@@ -353,8 +290,6 @@ export async function runPhase1ABatchPulse(
       }
 
       const snapMeta = {
-        total_saves: 0,
-        total_repins: 0,
         delta_reach_24h: deltaReach24h,
         reach_delta_7d: reachDelta7d,
         delta_views_24h: deltaViews24h,
@@ -369,6 +304,8 @@ export async function runPhase1ABatchPulse(
         competitor_id: Number(acc.id),
         display_name: displayName,
         avatar_url: avatarUrl,
+        bio,
+        website_url: websiteUrl,
         monthly_reach: monthlyReach,
         delta_reach_24h: deltaReach24h,
         reach_delta_7d: reachDelta7d,
@@ -382,6 +319,7 @@ export async function runPhase1ABatchPulse(
         delta_boards_24h: deltaBoards24h,
         boards_delta_7d: boardsDelta7d,
         follower_count: followers,
+        following_count: following,
         activity_status: activityStatus,
         tracking_mode: acc.tracking_mode || 'full',
         custom_label: acc.custom_label || '',

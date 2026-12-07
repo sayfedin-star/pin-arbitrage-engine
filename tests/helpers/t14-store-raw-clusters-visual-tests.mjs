@@ -162,12 +162,18 @@ export async function runPhase4A10VisualTrendsStoreRawTests() {
 
   const sql = createMockSql((q, vals) => {
     if (/FROM workspaces w/i.test(q)) return WORKSPACES_FIXTURE;
+    if (/WITH visible_links/i.test(q)) {
+      return [{ owned: true, anchor_ts: '2026-01-01T00:00:00.000Z' }];
+    }
     if (/FROM pin_visual_search_cache/i.test(q)) {
-      const hit = visualDbCache.get(String(vals[0]));
+      const pid = vals.length >= 2 ? String(vals[1]) : String(vals[0]);
+      const hit = visualDbCache.get(pid);
       return hit ? [{ matches: structuredClone(hit), updated_at: new Date().toISOString() }] : [];
     }
     if (/INSERT INTO pin_visual_search_cache/i.test(q)) {
-      visualDbCache.set(String(vals[0]), structuredClone(unwrapJsonb(vals[1])));
+      const pid = vals.length >= 3 ? String(vals[1]) : String(vals[0]);
+      const payload = vals.length >= 3 ? vals[2] : vals[1];
+      visualDbCache.set(pid, structuredClone(unwrapJsonb(payload)));
       return [];
     }
     if (/FROM universal_master_pins/i.test(q)) {
@@ -183,11 +189,11 @@ export async function runPhase4A10VisualTrendsStoreRawTests() {
         metadata: { annotations_with_links: { [DBL]: '/ideas/test/9001/' } }
       }];
     }
-    if (/UPDATE tracked_keywords[\s\S]*SET popular_pins/i.test(q)) {
+    if (/UPDATE (?:workspace_keywords|tracked_keywords)[\s\S]*SET popular_pins/i.test(q)) {
       storedPopularPins = structuredClone(unwrapJsonb(vals[0]));
       return [];
     }
-    if (/FROM tracked_keywords/i.test(q) && /popular_pins/i.test(q)) {
+    if (/FROM (?:workspace_keywords|tracked_keywords)/i.test(q) && /popular_pins/i.test(q)) {
       return [{
         id: 55,
         popular_pins: [
@@ -214,18 +220,16 @@ export async function runPhase4A10VisualTrendsStoreRawTests() {
   try {
     await withMockedGlobalFetch(async (url) => {
       const u = String(url);
-      if (u.includes('VisualLiveSearchResource')) {
+      if (u.includes('RelatedModulesResource') || u.includes('VisualLiveSearchResource')) {
         return new Response(JSON.stringify({
           resource_response: {
-            data: {
-              results: [{
-                type: 'pin',
-                id: '980000000099',
-                title: DBL,
-                images: { '736x': { url: 'https://i.pinimg.com/736x/match.jpg' } },
-                link: 'https://shop.example.com/match'
-              }]
-            }
+            data: [{
+              type: 'pin',
+              id: '980000000099',
+              title: DBL,
+              images: { '736x': { url: 'https://i.pinimg.com/736x/match.jpg' } },
+              link: 'https://shop.example.com/match'
+            }]
           }
         }), { status: 200, headers: { 'content-type': 'application/json' } });
       }

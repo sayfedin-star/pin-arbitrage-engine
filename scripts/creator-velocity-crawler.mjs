@@ -189,7 +189,7 @@ async function resolveAssignedAccountIds(dbSql, cfg) {
             WHERE ww.entity_type = 'creator'
               AND (${cfg.workspaceIdInput}::int IS NULL OR ww.workspace_id = ${cfg.workspaceIdInput})
               AND ww.is_paused = FALSE
-              AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(LTRIM(BTRIM(cp.username), '@'))
+              AND LOWER(ww.entity_key) = LOWER(cp.username)
           )
           OR EXISTS (
             SELECT 1
@@ -209,7 +209,7 @@ async function resolveAssignedAccountIds(dbSql, cfg) {
                 SELECT 1 FROM workspace_watchlist ww_p
                 WHERE ww_p.workspace_id = wctp.workspace_id
                   AND ww_p.entity_type = 'creator'
-                  AND LOWER(LTRIM(BTRIM(ww_p.entity_key), '@')) = LOWER(LTRIM(BTRIM(cp.username), '@'))
+                  AND LOWER(ww_p.entity_key) = LOWER(cp.username)
                   AND ww_p.is_paused = TRUE
               )
           )
@@ -252,8 +252,8 @@ async function run({ sql: dbSql, signal = null, env = process.env } = {}) {
   let myAccounts = [];
   if (myAccountIds.length > 0) {
     myAccounts = await dbSql`
-      SELECT id, username, display_name, avatar_url, monthly_reach, profile_views,
-             total_pins, total_boards, follower_count, metadata
+      SELECT id, username, display_name, avatar_url, bio, website_url, monthly_reach, profile_views,
+             total_pins, total_boards, follower_count, following_count, metadata
       FROM competitor_profiles
       WHERE id = ANY(${myAccountIds}::int[])
       ORDER BY last_synced_at ASC NULLS FIRST, id ASC;

@@ -23,6 +23,7 @@ import {
   isPinQualified
 } from '../../domain/normalizers.mjs';
 import { deleteCompetitor } from './competitors-crud.mjs';
+import { pruneDeadZeroOneCreators } from './competitors-seeds-repo.mjs';
 
 export { fastRefreshCompetitorArchivedPins } from './creator-fast-refresh.mjs';
 
@@ -142,6 +143,37 @@ export async function upsertCompetitorPins(sql, competitorId, pins, options = {}
   return (res.inserted || 0) + (res.updated || 0) || cleanedPins.length;
 }
 
+async function handleDeadZeroOrOneInPinSync(sql, profile, cleanUsername, reach, views, parsedWid) {
+  if (!profile?.id) {
+    return {
+      ok: true, pruned: true, deleted: true, username: cleanUsername,
+      monthly_reach: reach, profile_views: views, reason: 'DEAD_ZERO_OR_ONE_CREATOR'
+    };
+  }
+  if (parsedWid !== null) {
+    const delRes = await deleteCompetitor(sql, profile.id, { workspaceId: parsedWid }).catch((err) => {
+      if (err?.status === 404) return { ok: true, purged: false, unlinked_only: true };
+      throw err;
+    });
+    return {
+      ok: true, pruned: true, deleted: Boolean(delRes?.purged), unlinked_only: Boolean(delRes?.unlinked_only),
+      username: cleanUsername, monthly_reach: reach, profile_views: views, reason: 'DEAD_ZERO_OR_ONE_CREATOR'
+    };
+  }
+  const pruneRes = await pruneDeadZeroOneCreators(sql, {
+    competitorIds: [profile.id],
+    requireMultiStrike: true,
+    includeUnsynced: true,
+    confirmedDead: true
+  });
+  const wasPurged = Number(pruneRes?.deleted_count || 0) > 0;
+  return {
+    ok: true, pruned: wasPurged, deleted: wasPurged, strike_recorded: !wasPurged,
+    protected: Array.isArray(pruneRes?.protected_ids) && pruneRes.protected_ids.length > 0,
+    username: cleanUsername, monthly_reach: reach, profile_views: views, reason: 'DEAD_ZERO_OR_ONE_CREATOR'
+  };
+}
+
 /**
  * Harvest created pins for a creator via zero-cookie `UserActivityPinsResource` (`page_size: 250`)
  * with Incremental 7d Fast-Sync early stopping when hitting already-stored pins older than `stopBeforeTimestamp`.
@@ -160,10 +192,14 @@ export async function syncCompetitorPins(
     stopBeforeTimestamp = null,
     knownPinIds = null,
     profileTelemetry = null,
+    workspaceId = null,
+    workspace_id = null,
     signal = null,
     fetchActivityPinsFn = fetchUserActivityPinsResource
   } = {}
 ) {
+  const rawSyncWid = workspaceId ?? workspace_id ?? null;
+  const parsedSyncWid = Number.isInteger(Number(rawSyncWid)) && Number(rawSyncWid) > 0 ? Number(rawSyncWid) : null;
   let cleanUsername = normalizePinterestUsername(username);
   const rawCompIdStr = String(competitorId ?? '').trim().replace(/^serp_/i, '');
   let numericId = /^\d+$/.test(rawCompIdStr) ? parseInt(rawCompIdStr, 10) : NaN;
@@ -194,26 +230,28 @@ export async function syncCompetitorPins(
       is_synced: true
     })
   ) {
-    if (profile?.id) await deleteCompetitor(sql, profile.id);
-    return {
-      ok: true, pruned: true, deleted: true, username: cleanUsername,
-      monthly_reach: Number(profileTelemetry.monthly_reach ?? 0),
-      profile_views: Number(profileTelemetry.profile_views ?? 0),
-      reason: 'DEAD_ZERO_OR_ONE_CREATOR'
-    };
+    return await handleDeadZeroOrOneInPinSync(
+      sql,
+      profile,
+      cleanUsername,
+      Number(profileTelemetry.monthly_reach ?? 0),
+      Number(profileTelemetry.profile_views ?? 0),
+      parsedSyncWid
+    );
   }
   if (
     profile?.id &&
     profile.last_synced_at &&
     isDeadZeroOrOneCreator({ monthly_reach: profile.monthly_reach, profile_views: profile.profile_views, is_synced: true })
   ) {
-    await deleteCompetitor(sql, profile.id);
-    return {
-      ok: true, pruned: true, deleted: true, username: cleanUsername,
-      monthly_reach: Number(profile.monthly_reach || 0),
-      profile_views: Number(profile.profile_views || 0),
-      reason: 'DEAD_ZERO_OR_ONE_CREATOR'
-    };
+    return await handleDeadZeroOrOneInPinSync(
+      sql,
+      profile,
+      cleanUsername,
+      Number(profile.monthly_reach || 0),
+      Number(profile.profile_views || 0),
+      parsedSyncWid
+    );
   }
 
   const shouldUseIncremental = Boolean(incremental || mode === 'incremental' || stopBeforeTimestamp !== null);

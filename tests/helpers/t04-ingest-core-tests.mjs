@@ -175,7 +175,7 @@ export async function runIngestCanonicalUmpHydrationTests() {
   assert.equal(row.root_pin_id, '987654321098765');
   assert.equal(row.root_age_verified, true);
   assert.equal(row.upload_provenance, 'SHARE_EXTENSION_IOS');
-  assert.equal(row.is_linkless, true);
+  assert.equal(row.is_linkless, false);
   assert.equal(row.is_carousel, true);
   assert.equal(row.has_ai_disclosure, true);
   assert.equal(row.board_url, 'https://www.pinterest.com/repinchef/pasta-night/');

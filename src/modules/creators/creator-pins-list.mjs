@@ -10,6 +10,8 @@ import { escapeSqlWildcards } from '../../utils.mjs';
 import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX, isPinterestInternalDomain } from '../domains/domain-constants.mjs';
 import { decodeHtmlEntities, normalizePinterestUsername } from '../../domain/normalizers.mjs';
 import { sanitizeHttpUrl, sanitizeDestinationUrl, sanitizeWireAnnotations } from '../../domain/wire-sanitizer.mjs';
+import { workspaceHasFullSweepCreatorSql } from '../workspaces/ownership-sql.mjs';
+import { workspaceOwnsVisiblePinSql } from '../workspaces/pin-admission-sql.mjs';
 import { deriveBrandPreviewAlias } from './creator-detail-service.mjs';
 import { fetchCreatorPinsFacetsAndTotals } from './creator-pins-totals.mjs';
 
@@ -74,7 +76,8 @@ export async function listCompetitorAccountPins(sql, competitorIdOrUsername, {
   changed_only = false,
   scope = 'official',
   workspaceId = null,
-  workspace_id = null
+  workspace_id = null,
+  hasFullSweep = undefined
 } = {}) {
   const rawWid = workspaceId ?? workspace_id;
   const wid = Number.isInteger(Number(rawWid)) && Number(rawWid) > 0 ? Number(rawWid) : 1;
@@ -82,15 +85,17 @@ export async function listCompetitorAccountPins(sql, competitorIdOrUsername, {
   const rawCompArg = String(competitorIdOrUsername ?? '').trim().replace(/^serp_/i, '');
   let numericId = /^\d+$/.test(rawCompArg) ? parseInt(rawCompArg, 10) : NaN;
   let primaryDomain = '';
+  let resolvedFullSweep = typeof hasFullSweep === 'boolean' ? hasFullSweep : null;
   if (!isNaN(numericId) && numericId > 0) {
     try {
-      const [c] = await sql`SELECT id, username, website_url FROM competitor_profiles WHERE id = ${numericId} LIMIT 1;`;
+      const [c] = await sql`SELECT cp.id, cp.username, cp.website_url, ${workspaceHasFullSweepCreatorSql(sql, wid, 'cp')} AS has_full_sweep FROM competitor_profiles cp WHERE cp.id = ${numericId} LIMIT 1;`;
       if (c) {
         if (cleanUsername && normalizePinterestUsername(c.username) !== cleanUsername) {
           numericId = null;
         } else {
           cleanUsername = c.username;
           primaryDomain = extractDomainFromSafeWebsiteUrl(c.website_url);
+          if (resolvedFullSweep === null) resolvedFullSweep = Boolean(c.has_full_sweep);
         }
       } else {
         numericId = null;
@@ -103,22 +108,25 @@ export async function listCompetitorAccountPins(sql, competitorIdOrUsername, {
     numericId = null;
     if (cleanUsername) {
       try {
-        const [c] = await sql`SELECT id, username, website_url FROM competitor_profiles WHERE LOWER(username) = ${cleanUsername} LIMIT 1;`;
+        const [c] = await sql`SELECT cp.id, cp.username, cp.website_url, ${workspaceHasFullSweepCreatorSql(sql, wid, 'cp')} AS has_full_sweep FROM competitor_profiles cp WHERE LOWER(cp.username) = ${cleanUsername} LIMIT 1;`;
         if (c) {
           numericId = c.id;
           cleanUsername = c.username;
           primaryDomain = extractDomainFromSafeWebsiteUrl(c.website_url);
+          if (resolvedFullSweep === null) resolvedFullSweep = Boolean(c.has_full_sweep);
         }
       } catch (_) {}
     }
   }
 
+  const effectiveFullSweep = Boolean(resolvedFullSweep);
   if (primaryDomain && isPinterestInternalDomain(primaryDomain)) primaryDomain = '';
   if (!numericId) {
     return { pins: [], total: 0, qualified_total: 0, page: 1, limit, total_pages: 0, boards: [] };
   }
 
   const normCreatorUser = normalizePinterestUsername(cleanUsername || '');
+  const visiblePinFilterSql = workspaceOwnsVisiblePinSql(sql, wid, 'ump');
 
   if (!primaryDomain) {
     try {
@@ -129,12 +137,13 @@ export async function listCompetitorAccountPins(sql, competitorIdOrUsername, {
             SELECT cbp.pin_id, ump.clean_domain, ump.save_count, 0 AS src_priority
             FROM competitor_board_pins cbp
             JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
-            WHERE cbp.competitor_id = ${numericId} AND ump.pin_id ~ '^[0-9]{10,30}$'
+            WHERE ${effectiveFullSweep} = TRUE AND cbp.competitor_id = ${numericId} AND ump.pin_id ~ '^[0-9]{10,30}$'
             UNION ALL
             SELECT ump.pin_id, ump.clean_domain, ump.save_count, 1 AS src_priority
             FROM universal_master_pins ump
             WHERE ${normCreatorUser} <> '' AND ump.pin_id ~ '^[0-9]{10,30}$'
               AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ${normCreatorUser}
+              AND ${visiblePinFilterSql}
           ) dp_raw
           ORDER BY pin_id, src_priority ASC
         )
@@ -199,7 +208,7 @@ export async function listCompetitorAccountPins(sql, competitorIdOrUsername, {
         FROM competitor_board_pins cbp
         JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
         LEFT JOIN competitor_boards cb ON cb.competitor_id = cbp.competitor_id AND cb.board_id = cbp.board_id
-        WHERE cbp.competitor_id = ${numericId} AND ump.pin_id ~ '^[0-9]{10,30}$'
+        WHERE ${effectiveFullSweep} = TRUE AND cbp.competitor_id = ${numericId} AND ump.pin_id ~ '^[0-9]{10,30}$'
         UNION ALL
         SELECT
           ${numericId}::int AS competitor_id, ump.board_id AS board_id, ump.pin_id, NULL::text AS cb_board_name,
@@ -211,6 +220,7 @@ export async function listCompetitorAccountPins(sql, competitorIdOrUsername, {
           1 AS src_priority
         FROM universal_master_pins ump
         WHERE ump.pin_id ~ '^[0-9]{10,30}$'
+          AND ${visiblePinFilterSql}
           AND (
             (${normCreatorUser} <> '' AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ${normCreatorUser})
             OR (
@@ -306,6 +316,7 @@ export async function listCompetitorAccountPins(sql, competitorIdOrUsername, {
         AND ${primaryDomain} <> ''
         AND ump.pin_id ~ '^[0-9]{10,30}$'
         AND ump.clean_domain = ${primaryDomain}
+        AND ${visiblePinFilterSql}
         AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) NOT IN ('', 'uploaded by user', 'uploaded by pinner', 'anonymous', 'community_curator', ${normCreatorUser}, ${brandPreviewAlias})
         AND NOT EXISTS (SELECT 1 FROM direct_pins dp_ex WHERE dp_ex.pin_id = ump.pin_id)
     ),
@@ -379,7 +390,7 @@ export async function listCompetitorAccountPins(sql, competitorIdOrUsername, {
   const [rows, { boardsRows, unfilteredRow, curatorRow }] = await Promise.all([
     rowsPromise,
     fetchCreatorPinsFacetsAndTotals(sql, {
-      numericId, normCreatorUser, primaryDomain, brandPreviewAlias, restrictToPrimaryDomain, wid
+      numericId, normCreatorUser, primaryDomain, brandPreviewAlias, restrictToPrimaryDomain, wid, hasFullSweep: effectiveFullSweep
     })
   ]);
 

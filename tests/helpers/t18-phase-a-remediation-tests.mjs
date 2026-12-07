@@ -1,0 +1,212 @@
+/**
+ * tests/helpers/t18-phase-a-remediation-tests.mjs
+ *
+ * Pure behavioral regression tests closing all 4 Phase A forensic audit defects:
+ * 1. W1 dead-account gate in `syncCompetitorPins` (workspace-scoped unlink + multi-strike global protection)
+ * 2. Cross-tenant `ump.creator_username` visibility enforcement even when `hasFullSweep === true` + `ksp` ownership parity
+ * 3. Sparse post-anchor `gains_5d..15d` span gating (`MAX - MIN >= W`) + crossover `repinWindowRows` newborn anchor alignment
+ * 4. `keyword_serp_promoted_pins` unlink & sole-owner purge in `deletePinAtomicallyInWorkspace`
+ */
+
+import assert from 'node:assert/strict';
+
+import { createMockSql } from './mock-harness.mjs';
+import { syncCompetitorPins } from '../../src/modules/creators/creator-ingest.mjs';
+import { getCompetitorDetail } from '../../src/modules/creators/creator-detail-service.mjs';
+import { listCompetitorAccountPins } from '../../src/modules/creators/creator-pins-list.mjs';
+import { getTopDestinationUrls } from '../../src/modules/creators/creator-top-urls.mjs';
+import { getTopDestinationUrlPins } from '../../src/modules/creators/creator-top-url-pins.mjs';
+import { bulkEnrollTrackedPins } from '../../src/modules/creators/tracked-pins-service.mjs';
+import { listCreatorTrackedPins } from '../../src/modules/creators/tracked-pins-repo.mjs';
+import { listCampaignTrackedPins } from '../../src/modules/workspaces/campaign-tracking-service.mjs';
+import { calculateFolderCrossover } from '../../src/modules/keywords/folders-crossover.mjs';
+import { workspaceOwnsVisiblePinSql } from '../../src/modules/workspaces/pin-admission-sql.mjs';
+import { buildUnifiedDossier } from '../../src/modules/pins/dossier-builder.mjs';
+import { deletePinAtomicallyInWorkspace } from '../../src/routes/pins-helpers.mjs';
+
+export async function runPhaseARemediationW1SyncPinsTests() {
+  // 1A. Global fleet syncCompetitorPins (no workspaceId) on Strike-1 / full_sweep creator must NEVER globally delete
+  const globalDeleted = [];
+  const strikeUpdates = [];
+  const globalSql = createMockSql((q, vals) => {
+    if (/FROM competitor_profiles cp/i.test(q) && /has_full_sweep_watchlist/i.test(q)) {
+      return [{
+        id: 101,
+        username: 'protected_full',
+        has_full_sweep_watchlist: true,
+        has_catalog_pins: true,
+        has_catalog_boards: true,
+        metadata: {}
+      }];
+    }
+    if (/FROM competitor_profiles/i.test(q)) {
+      return [{ id: 101, username: 'protected_full', monthly_reach: 0, profile_views: 0, last_synced_at: new Date().toISOString(), metadata: {} }];
+    }
+    if (/UPDATE competitor_profiles/i.test(q) && /dead_strike_dates/i.test(q)) {
+      strikeUpdates.push(vals[0]?.value ?? vals[0]);
+      return [];
+    }
+    if (/DELETE FROM competitor_profiles/i.test(q)) {
+      globalDeleted.push(vals[0]);
+      return [];
+    }
+    return [];
+  });
+
+  const fleetRes = await syncCompetitorPins(globalSql, 101, 'protected_full', {
+    profileTelemetry: { monthly_reach: 0, profile_views: 0 }
+  });
+  assert.equal(fleetRes.ok, true);
+  assert.equal(fleetRes.deleted, false, 'Global fleet syncCompetitorPins must NOT purge Strike-1/protected creator');
+  assert.equal(fleetRes.strike_recorded, true);
+  assert.equal(fleetRes.protected, true);
+  assert.equal(globalDeleted.length, 0);
+  assert.equal(strikeUpdates.length, 1);
+
+  // 1B. Workspace-scoped syncCompetitorPins (workspaceId: 2) on shared creator unlinks WS2 only (0 global profile deletes)
+  let ws2Unlinked = false;
+  let sharedGlobalPurged = false;
+  const wsSql = createMockSql((q) => {
+    if (/WITH target AS/i.test(q) && /FROM competitor_profiles/i.test(q)) {
+      return [{ id: 101, username: 'shared_chef', owned: true, other_workspace_count: 1, has_full_sweep: true }];
+    }
+    if (/WITH creator_workspaces/i.test(q)) return [{ owned: true, other_workspace_count: 1 }];
+    if (/SELECT cp\.id[\s\S]*FROM competitor_profiles cp[\s\S]*NOT EXISTS/i.test(q)) {
+      return []; // Still owned by WS1 -> must NOT purge
+    }
+    if (/DELETE FROM competitor_profiles/i.test(q)) {
+      sharedGlobalPurged = true;
+      return [];
+    }
+    if (/FROM competitor_profiles/i.test(q)) {
+      return [{ id: 101, username: 'shared_chef', monthly_reach: 1, profile_views: 1, last_synced_at: new Date().toISOString(), metadata: {} }];
+    }
+    if (/DELETE FROM folder_competitor_items/i.test(q)) {
+      ws2Unlinked = true;
+      return [];
+    }
+    return [];
+  });
+
+  const wsRes = await syncCompetitorPins(wsSql, 101, 'shared_chef', { workspaceId: 2 });
+  assert.equal(wsRes.ok, true);
+  assert.equal(wsRes.pruned, true);
+  assert.equal(wsRes.deleted, false);
+  assert.equal(wsRes.unlinked_only, true);
+  assert.equal(ws2Unlinked, true);
+  assert.equal(sharedGlobalPurged, false, 'Shared creator must survive workspace-scoped syncCompetitorPins dead gate');
+}
+
+export async function runPhaseARemediationCreatorVisibilityTests() {
+  const captured = [];
+  const sql = createMockSql((q) => {
+    captured.push(q);
+    if (/WITH target AS/i.test(q) && /FROM competitor_profiles/i.test(q)) {
+      return [{ id: 10, username: 'shared_chef', display_name: 'Chef', website_url: 'https://chef.example.com', has_full_sweep: true, metadata: {} }];
+    }
+    if (/FROM (?:public\.)?competitor_profiles/i.test(q)) {
+      return [{ id: 10, username: 'shared_chef', display_name: 'Chef', website_url: 'https://chef.example.com', has_full_sweep: true, metadata: {} }];
+    }
+    return [];
+  });
+
+  // 2A. workspaceOwnsVisiblePinSql includes workspace_keywords + keyword_folder_items parity on ksp
+  const fragText = String(workspaceOwnsVisiblePinSql(null, 2, 'ump'));
+  assert.match(fragText, /EXISTS \(SELECT 1 FROM workspace_keywords wk_v/i);
+  assert.match(fragText, /EXISTS \(SELECT 1 FROM keyword_folder_items kfi_v JOIN keyword_folders kf_v/i);
+  assert.match(fragText, /wctp_v\.is_active = TRUE/i);
+
+  // 2B. All creator read surfaces & mode:'filter' require caller visibility unconditionally on bare ump.creator_username even when hasFullSweep === true
+  await getCompetitorDetail(sql, 10, { workspaceId: 1, hasFullSweep: true });
+  await listCompetitorAccountPins(sql, 10, { workspaceId: 1, hasFullSweep: true });
+  await getTopDestinationUrls(sql, 10, { workspaceId: 1, hasFullSweep: true });
+  await getTopDestinationUrlPins(sql, 10, { workspaceId: 1, slug: '/recipe', hasFullSweep: true });
+  await bulkEnrollTrackedPins(sql, { workspaceId: 1, competitorId: 10, mode: 'filter' });
+
+  const bareCreatorQueries = captured.filter((q) => /ump\.creator_username/i.test(q));
+  assert.ok(bareCreatorQueries.length >= 6, 'Expected bare ump.creator_username queries across all creator read/filter services');
+  for (const q of bareCreatorQueries) {
+    assert.equal(/\(\s*\$\d+\s*=\s*TRUE\s+OR\s+\(\s*EXISTS\s*\(\s*SELECT 1 FROM keyword_serp_positions/i.test(q), false, `Bare ump.creator_username must NEVER bypass visibility when hasFullSweep=true: ${q.slice(0, 200)}`);
+    assert.equal(/tc\.has_full_sweep\s*=\s*TRUE\s+OR\s+EXISTS/i.test(q), false, 'mode: filter bare ump.creator_username branch must NEVER allow tc.has_full_sweep=TRUE bypass');
+  }
+  const filterInsert = captured.find((q) => /INSERT INTO public\.workspace_creator_tracked_pins/i.test(q));
+  assert.ok(filterInsert);
+  assert.match(filterInsert, /EXISTS \(SELECT 1 FROM workspace_keywords wk/i, 'mode: filter ksp branch must check workspace_keywords / keyword_folder_items');
+  assert.match(filterInsert, /EXISTS \(SELECT 1 FROM keyword_folder_items kfi JOIN keyword_folders kf/i);
+}
+
+export async function runPhaseARemediationSparseGainsAndDeleteTests() {
+  // 3A. Sparse post-anchor dossier-builder check: WS2 anchored Dec 1, scrapes Nov 25 (pre-anchor), Dec 3 & Dec 6 -> span = 3d (< 5d) => gains_5d MUST be null!
+  const sparseDossier = buildUnifiedDossier({
+    cleanPinId: '900000000777',
+    workspaceId: 2,
+    wsAnchorDate: '2026-12-01',
+    serpRows: [],
+    creatorProfile: null,
+    pin: { pin_id: '900000000777', title: 'Sparse Shared Pin', save_count: 10010, repin_count: 500, gains_5d: 9910, gains_7d: 9950, gains_10d: 9980, gains_15d: 9990, metadata: {} },
+    trajectoryRows: [
+      { pin_id: '900000000777', snapshot_date: '2026-11-25', save_count: 100, repin_count: 10 },
+      { pin_id: '900000000777', snapshot_date: '2026-12-03', save_count: 10005, repin_count: 495 },
+      { pin_id: '900000000777', snapshot_date: '2026-12-06', save_count: 10010, repin_count: 500 }
+    ]
+  });
+  assert.equal(sparseDossier.creative.gains_5d, null, 'Sparse 3-day post-anchor span (Dec 3..Dec 6) must NOT leak pre-anchor Nov 25 gains_5d');
+  assert.equal(sparseDossier.creative.gains_7d, null);
+
+  // Full post-anchor span >= 5d (Dec 1..Dec 6) admits BIGINT gains_5d = 150 while still nulling gains_7d
+  const fullSpanDossier = buildUnifiedDossier({
+    cleanPinId: '900000000777',
+    workspaceId: 2,
+    wsAnchorDate: '2026-12-01',
+    serpRows: [],
+    creatorProfile: null,
+    pin: { pin_id: '900000000777', title: 'Full Span Pin', save_count: 650, repin_count: 100, gains_5d: 150, gains_7d: 210, gains_10d: 300, gains_15d: 400, metadata: {} },
+    trajectoryRows: [
+      { pin_id: '900000000777', snapshot_date: '2026-12-01', save_count: 500, repin_count: 80 },
+      { pin_id: '900000000777', snapshot_date: '2026-12-06', save_count: 650, repin_count: 100 }
+    ]
+  });
+  assert.equal(fullSpanDossier.creative.gains_5d, 150, '5-day post-anchor span must expose BIGINT gains_5d');
+  assert.equal(fullSpanDossier.creative.gains_7d, null, '5-day post-anchor span must still null gains_7d');
+
+  // 3B. Verify SQL post-anchor span MAX(recorded_date) - MIN(recorded_date) in campaign-tracking, creator-tracked, and folders-crossover (+ newborn anchor alignment)
+  const spanQueries = [];
+  const spanSql = createMockSql((q) => {
+    spanQueries.push(q);
+    if (/FROM keyword_folders/i.test(q)) return [{ id: 20, workspace_id: 2, name: 'WS2', metadata: {} }];
+    if (/FROM keyword_folder_items i/i.test(q)) return [{ id: 50, keyword: 'pasta', category: 'Food', target_pin_count: 25, metadata: {} }];
+    return [];
+  });
+  await listCampaignTrackedPins(spanSql, { folderId: 20, workspaceId: 2 });
+  await listCreatorTrackedPins(spanSql, { workspaceId: 2, competitorId: 10 });
+  await calculateFolderCrossover(spanSql, 20, { workspaceId: 2, refresh: true });
+
+  const spanMatches = spanQueries.filter((q) => /MAX\(pdm\.recorded_date\)\s*-\s*MIN\(pdm\.recorded_date\)/i.test(q));
+  assert.ok(spanMatches.length >= 3, 'All 3 SQL surfaces (campaign-tracking, creator-tracked, folders-crossover) must gate gains_W by MAX-MIN post-anchor span');
+  const repinWinQuery = spanQueries.find((q) => /WITH folder_pins AS/i.test(q) && /pin_baselines AS/i.test(q));
+  assert.ok(repinWinQuery);
+  assert.match(repinWinQuery, /LEFT JOIN workspace_newborn_pins wnp/i, 'folders-crossover repinWindowRows ctp branch must align anchor with workspace_newborn_pins');
+  assert.match(repinWinQuery, /LEAST\(ctp\.added_at,\s*COALESCE\(wnp\.first_seen_at,\s*ctp\.added_at\)\)/i);
+
+  // 4. deletePinAtomicallyInWorkspace deletes keyword_serp_promoted_pins (workspace-scoped when shared, global when sole owner)
+  const runDeleteProbe = async (otherWsCount) => {
+    const log = [];
+    const delSql = createMockSql((q) => {
+      log.push(q);
+      if (/WITH caller_links AS/i.test(q)) return [{ owned: true, other_workspace_count: otherWsCount }];
+      return [];
+    });
+    const res = await deletePinAtomicallyInWorkspace(delSql, '900000000555', 2);
+    return { res, log };
+  };
+
+  const sharedDel = await runDeleteProbe(1);
+  assert.equal(sharedDel.res.isSoleOwner, false);
+  assert.ok(sharedDel.log.some((q) => /DELETE FROM keyword_serp_promoted_pins WHERE workspace_id = \$1 AND pin_id = \$2/i.test(q)));
+  assert.equal(sharedDel.log.some((q) => /DELETE FROM keyword_serp_promoted_pins WHERE pin_id = \$1/i.test(q)), false);
+
+  const soleDel = await runDeleteProbe(0);
+  assert.equal(soleDel.res.isSoleOwner, true);
+  assert.ok(soleDel.log.some((q) => /DELETE FROM keyword_serp_promoted_pins WHERE workspace_id = \$1 AND pin_id = \$2/i.test(q)));
+  assert.ok(soleDel.log.some((q) => /DELETE FROM keyword_serp_promoted_pins WHERE pin_id = \$1/i.test(q)));
+}

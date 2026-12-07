@@ -1,0 +1,481 @@
+/**
+ * tests/18-phase-a-isolation-and-writes.test.mjs
+ *
+ * Pure behavioral verification suite for V6 Phase A:
+ * - Write-collision closures W1..W6
+ * - Zero-Oracle strict admission (`allowBrandNew: false`) & symmetric `pin-graph-seeds`
+ * - Asymmetric creator modes (`WS2 = metrics_only` vs `WS1 = full_sweep`) across all gated routes
+ * - All 5 shared-pin (`P_shared`) leak closures + anchored trajectory & intraday snapshot stripping
+ * - Guest-promotion `FOR UPDATE SKIP LOCKED` deadlock closure & 2 wired schema columns
+ */
+
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+
+import { TEST_API_KEY, createMockSql, makeTestApp } from './helpers/mock-harness.mjs';
+import {
+  runPhaseARemediationW1SyncPinsTests,
+  runPhaseARemediationCreatorVisibilityTests,
+  runPhaseARemediationSparseGainsAndDeleteTests
+} from './helpers/t18-phase-a-remediation-tests.mjs';
+import { pruneDeadZeroOneCreators } from '../src/modules/creators/competitors-seeds-repo.mjs';
+import { persistCompetitorSyncArtifacts } from '../src/modules/creators/competitors-sync-persist.mjs';
+import { purgeDeadCreatorsImmediate } from '../scripts/lib/creator-velocity-phase1a.mjs';
+import { updateCreatorPhase1Metadata, flushCreatorProfilesChunk } from '../scripts/lib/creator-velocity-context.mjs';
+import { updateKeywordNewbornCadenceOverride } from '../src/modules/newborn/cadence-store.mjs';
+import { assertPinVisibleWithAnchor } from '../src/modules/workspaces/ownership-sql.mjs';
+import {
+  assertPinSoleOwnerForDestructiveOp,
+  assertPinAdmissibleInWorkspace,
+  assertDomainAdmissibleInWorkspace
+} from '../src/modules/workspaces/pin-admission-sql.mjs';
+import { loadPinRelatedPinsContext } from '../src/modules/pins/dossier-related.mjs';
+import { loadPinCreatorProfileRow } from '../src/modules/pins/dossier-provenance-queries.mjs';
+import { buildUnifiedDossier } from '../src/modules/pins/dossier-builder.mjs';
+import { listNewbornCandidates } from '../src/modules/newborn/queries-candidates.mjs';
+import { promoteUnresolvedGuestPinsBatch } from '../src/modules/pins/batch-writer-joins.mjs';
+
+const WORKSPACES_FIXTURE = [
+  { id: 1, name: 'WS1 Full Sweep', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: 1 },
+  { id: 2, name: 'WS2 Metrics Only', slug: 'ws-2', icon: 'flame', is_default: false, campaign_count: 1 }
+];
+
+const WS_HEADERS = (wid) => ({
+  'x-api-key': TEST_API_KEY,
+  'x-workspace-id': String(wid),
+  'content-type': 'application/json'
+});
+
+describe('18. Phase A Write Collisions (W1-W4), Wired Columns & Guest Deadlock Closure', () => {
+  it('W1: enforces multi-strike dead_strike_dates, protects full_sweep/catalog creators, and purges only on 2nd distinct UTC strike', async () => {
+    const strikeWrites = [];
+    const deletedIds = [];
+    const todayUtc = new Date().toISOString().slice(0, 10);
+    const yesterdayUtc = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+
+    const sql = createMockSql((q, vals) => {
+      if (/FROM competitor_profiles cp/i.test(q) && /has_full_sweep_watchlist/i.test(q)) {
+        return [
+          { id: 101, username: 'protected_full', has_full_sweep_watchlist: true, has_catalog_pins: true, has_catalog_boards: true, metadata: {} },
+          { id: 102, username: 'day1_dead', has_full_sweep_watchlist: false, has_catalog_pins: false, has_catalog_boards: false, metadata: {} },
+          { id: 103, username: 'day2_dead', has_full_sweep_watchlist: false, has_catalog_pins: false, has_catalog_boards: false, metadata: { dead_strike_dates: [yesterdayUtc] } }
+        ];
+      }
+      if (/UPDATE competitor_profiles/i.test(q) && /dead_strike_dates/i.test(q)) {
+        const raw = vals[0]?.value ?? vals[0];
+        const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+        for (const item of (Array.isArray(parsed) ? parsed : [])) strikeWrites.push(item);
+        return [];
+      }
+      if (/DELETE FROM competitor_profiles/i.test(q)) {
+        const ids = (Array.isArray(vals[0]) ? vals[0] : []).map(Number);
+        for (const id of ids) deletedIds.push(id);
+        return ids.map((id) => ({ id, username: id === 103 ? 'day2_dead' : `c_${id}` }));
+      }
+      return [];
+    });
+
+    const res = await purgeDeadCreatorsImmediate(sql, [
+      { id: 101, username: 'protected_full' },
+      { id: 102, username: 'day1_dead' },
+      { id: 103, username: 'day2_dead' }
+    ]);
+
+    assert.deepEqual(res.protected_ids, [101], 'full_sweep / catalog creator must be protected from dead purge');
+    assert.deepEqual(res.strike_recorded_ids, [101, 102], 'Day-1 dead creators must only record strikes without deletion');
+    assert.deepEqual(res.deleted_ids, [103], 'Only 2nd distinct UTC strike creator may be purged');
+    assert.deepEqual(deletedIds, [103]);
+    assert.ok(strikeWrites.some((w) => w.id === 102 && Array.isArray(w.strikes) && w.strikes.includes(todayUtc)));
+
+    const directRes = await pruneDeadZeroOneCreators(sql, { competitorIds: [101], requireMultiStrike: false });
+    assert.deepEqual(directRes.protected_ids, [101], 'full_sweep/catalog creator remains protected even when requireMultiStrike=false');
+  });
+
+  it('W2, W3 & W4: namespaces phase1_runs, preserves catalog rollups in pulse_only, enforces monotonic GREATEST counters, and wires following_count & newborn_cadence_override_days', async () => {
+    const captured = [];
+    const sql = createMockSql((q, vals) => {
+      captured.push({ q, vals });
+      if (/FROM competitor_board_pins cbp/i.test(q)) return [{ total_saves: 5000, total_repins: 1200 }];
+      if (/UPDATE keyword_folder_items kfi/i.test(q)) {
+        return [{ id: 1, folder_id: 20, newborn_last_hunted_at: '2026-12-01T00:00:00.000Z', newborn_empty_cycles: 0 }];
+      }
+      return [];
+    });
+
+    // W2: run-namespaced metadata->'phase1_runs'-><runToken> with 24h prune & jsonbParam
+    await updateCreatorPhase1Metadata(sql, 42, 'completed', 'run_abc_123');
+    const w2Call = captured.find((c) => /phase1_runs/i.test(c.q));
+    assert.ok(w2Call, 'W2 must write to metadata->phase1_runs');
+    assert.match(w2Call.q, /INTERVAL '24 hours'/i, 'W2 must prune stale phase1_runs > 24h');
+    assert.equal(w2Call.vals[0], 'run_abc_123');
+
+    // W3: pulse_only omits total_saves/total_repins while full sync preserves existing catalog totals
+    captured.length = 0;
+    await persistCompetitorSyncArtifacts(sql, {
+      updated: { id: 42, monthly_reach: 1000, profile_views: 500, follower_count: 100, total_pins: 50, total_boards: 5 },
+      isPulseOnly: true
+    });
+    const pulseSnap = captured.find((c) => /INSERT INTO competitor_history_snapshots/i.test(c.q));
+    assert.ok(pulseSnap);
+    assert.equal(captured.some((c) => /FROM competitor_board_pins cbp/i.test(c.q)), false, 'W3 pulse_only must skip catalog rollup query');
+    const pulseMeta = JSON.parse(String(pulseSnap.vals[6]?.value ?? pulseSnap.vals[6] ?? '{}'));
+    assert.equal('total_saves' in pulseMeta, false, 'W3 pulse_only must omit total_saves');
+    assert.equal('total_repins' in pulseMeta, false, 'W3 pulse_only must omit total_repins');
+
+    captured.length = 0;
+    await persistCompetitorSyncArtifacts(sql, {
+      updated: { id: 42, monthly_reach: 1000, profile_views: 500, follower_count: 100, total_pins: 50, total_boards: 5 },
+      isPulseOnly: false
+    });
+    assert.ok(captured.some((c) => /FROM competitor_board_pins cbp/i.test(c.q)), 'Full sync must compute catalog rollups');
+
+    // W4 + Wired column #1: monotonic GREATEST for total_pins/total_boards/following_count + bio/website_url
+    captured.length = 0;
+    await flushCreatorProfilesChunk(sql, [{
+      competitor_id: 42, display_name: 'Chef', avatar_url: '', bio: 'Vegan chef', website_url: 'https://chef.example.com',
+      monthly_reach: 1000, delta_reach_24h: 0, reach_delta_7d: 0, profile_views: 500, delta_views_24h: 0, views_delta_7d: 0,
+      total_pins: 50, delta_pins_24h: 0, pins_delta_7d: 0, total_boards: 5, delta_boards_24h: 0, boards_delta_7d: 0,
+      follower_count: 100, following_count: 77, activity_status: 'active', meta_update: {}
+    }]);
+    const w4Call = captured.find((c) => /UPDATE competitor_profiles AS cp/i.test(c.q));
+    assert.ok(w4Call);
+    assert.match(w4Call.q, /total_pins = GREATEST\(cp\.total_pins/i);
+    assert.match(w4Call.q, /total_boards = GREATEST\(cp\.total_boards/i);
+    assert.match(w4Call.q, /following_count = GREATEST\(cp\.following_count/i);
+    assert.match(w4Call.q, /bio = COALESCE\(NULLIF\(u\.bio/i);
+    assert.match(w4Call.q, /website_url = COALESCE\(NULLIF\(u\.website_url/i);
+
+    // Wired column #2: keyword_folder_items.newborn_cadence_override_days
+    captured.length = 0;
+    const cadRes = await updateKeywordNewbornCadenceOverride(sql, { workspaceId: 2, keywordId: 50, folderId: 20, cadenceDays: 14 });
+    assert.equal(cadRes.newborn_cadence_override_days, 14);
+    assert.ok(captured.some((c) => /UPDATE keyword_folder_items kfi[\s\S]*SET newborn_cadence_override_days =/i.test(c.q)));
+  });
+
+  it('closes promoteUnresolvedGuestPinsBatch deadlock with ordered FOR UPDATE SKIP LOCKED', async () => {
+    const sqlLog = [];
+    const tx = createMockSql((q) => {
+      sqlLog.push(q);
+      if (/FOR UPDATE SKIP LOCKED/i.test(q)) {
+        return [{ workspace_id: 2, keyword_id: 50, image_signature: 'a'.repeat(32) }];
+      }
+      return [{ workspace_id: 2, keyword_id: 50, pin_id: '900000000111' }];
+    });
+
+    await promoteUnresolvedGuestPinsBatch(tx, [{
+      pin_id: '900000000111',
+      image_signature: 'a'.repeat(32),
+      clean_domain: 'shop.example.com',
+      creator_username: 'chef',
+      destination_url: 'https://shop.example.com/a',
+      save_count: 100
+    }]);
+
+    assert.equal(sqlLog.length, 2);
+    assert.match(sqlLog[0], /SELECT workspace_id, keyword_id, image_signature[\s\S]*FROM keyword_serp_guest_unresolved[\s\S]*ORDER BY workspace_id ASC, keyword_id ASC, image_signature ASC[\s\S]*FOR UPDATE SKIP LOCKED/i);
+    assert.match(sqlLog[1], /WITH locked_unresolved AS/i);
+  });
+});
+
+describe('18. Phase A W5 Asymmetric Creator Mode (WS2=metrics_only vs WS1=full_sweep)', () => {
+  it('blocks catalog reads/writes with 403 FULL_SWEEP_REQUIRED for WS2 metrics_only, permits WS1 full_sweep, and atomically upgrades on upgrade_to_full_sweep: true', async () => {
+    const watchlistUpserts = [];
+    const sql = createMockSql((q, vals) => {
+      if (/FROM workspaces w/i.test(q)) return WORKSPACES_FIXTURE;
+      if (/WITH creator_workspaces/i.test(q)) {
+        return [{ owned: true, other_workspace_count: 1 }];
+      }
+      if (/WITH target AS/i.test(q) && /FROM competitor_profiles/i.test(q)) {
+        const wid = Number(vals[vals.length - 1]);
+        const hasFullSweep = wid === 1 || watchlistUpserts.some((u) => u.wid === wid && u.mode === 'full_sweep');
+        return [{
+          id: 10,
+          username: 'shared_chef',
+          display_name: 'Shared Chef',
+          owned: true,
+          other_workspace_count: 1,
+          has_full_sweep: hasFullSweep,
+          total_boards: hasFullSweep ? 12 : 0,
+          metadata: {}
+        }];
+      }
+      if (/INSERT INTO workspace_watchlist/i.test(q)) {
+        const wid = Number(vals[0]);
+        watchlistUpserts.push({ wid, mode: 'full_sweep' });
+        return [{ id: 99, workspace_id: wid, entity_type: 'creator', entity_key: 'shared_chef', sweep_mode: 'full_sweep' }];
+      }
+      if (/FROM competitor_boards/i.test(q)) {
+        return [{ id: 501, competitor_id: 10, username: 'shared_chef', board_id: 'b_shared', name: 'Dinner', url: '/shared_chef/dinner/', pin_count: 20, metadata: {} }];
+      }
+      if (/FROM competitor_profiles/i.test(q)) {
+        return [{ id: 10, username: 'shared_chef', display_name: 'Shared Chef', total_boards: 12, metadata: {} }];
+      }
+      return [];
+    });
+
+    const app = makeTestApp({ sql, env: { GITHUB_TOKEN: '', GITHUB_PAT: '' } });
+    try {
+      // WS2 (metrics_only) receives 403 FULL_SWEEP_REQUIRED on board-detail GET, sections GET & catalog sync POSTs
+      const ws2BoardGet = await app.inject({ method: 'GET', url: '/api/creators/board-detail?username=shared_chef&board=Dinner', headers: WS_HEADERS(2) });
+      assert.equal(ws2BoardGet.statusCode, 403);
+      assert.equal(ws2BoardGet.json().error, 'FULL_SWEEP_REQUIRED');
+
+      const ws2Sections = await app.inject({ method: 'GET', url: '/api/boards/501/sections', headers: WS_HEADERS(2) });
+      assert.equal(ws2Sections.statusCode, 403);
+      assert.equal(ws2Sections.json().error, 'FULL_SWEEP_REQUIRED');
+
+      for (const ep of [
+        { url: '/api/creators/full-sweep', body: { username: 'shared_chef', execution_mode: 'fleet' } },
+        { url: '/api/creators/sync-boards', body: { username: 'shared_chef', execution_mode: 'fleet' } },
+        { url: '/api/creators/sync-pins', body: { username: 'shared_chef', execution_mode: 'fleet' } },
+        { url: '/api/creators/deep-harvest', body: { username: 'shared_chef', execution_mode: 'fleet' } },
+        { url: '/api/creators/fast-refresh', body: { username: 'shared_chef', execution_mode: 'fleet' } },
+        { url: '/api/creators/audit-sweep', body: { username: 'shared_chef', execution_mode: 'fleet' } },
+        { url: '/api/creators/board-detail', body: { username: 'shared_chef', board: 'Dinner', execution_mode: 'fleet' } },
+        { url: '/api/creators/board-detail/sync', body: { username: 'shared_chef', board: 'Dinner', execution_mode: 'fleet' } }
+      ]) {
+        const res = await app.inject({
+          method: 'POST',
+          url: ep.url,
+          headers: WS_HEADERS(2),
+          payload: JSON.stringify(ep.body)
+        });
+        assert.equal(res.statusCode, 403, `WS2 metrics_only POST ${ep.url} must return 403 FULL_SWEEP_REQUIRED, got ${res.statusCode}`);
+        assert.equal(res.json().error, 'FULL_SWEEP_REQUIRED');
+      }
+
+      // Pulse-only routes (/sync & /quick-pulse) remain permitted for WS2 metrics_only (proceed to 503 GITHUB_TOKEN_MISSING)
+      const ws2Pulse = await app.inject({
+        method: 'POST',
+        url: '/api/creators/sync',
+        headers: WS_HEADERS(2),
+        payload: JSON.stringify({ username: 'shared_chef', execution_mode: 'fleet' })
+      });
+      assert.equal(ws2Pulse.statusCode, 503);
+      assert.equal(ws2Pulse.json().error, 'GITHUB_TOKEN_MISSING');
+
+      // WS1 (full_sweep) is permitted on board-detail GET (200) and passes the gate on /sync (reaches 503 GITHUB_TOKEN_MISSING)
+      const ws1BoardGet = await app.inject({ method: 'GET', url: '/api/creators/board-detail?username=shared_chef&board=Dinner', headers: WS_HEADERS(1) });
+      assert.equal(ws1BoardGet.statusCode, 200);
+      const ws1Sync = await app.inject({
+        method: 'POST',
+        url: '/api/creators/sync',
+        headers: WS_HEADERS(1),
+        payload: JSON.stringify({ username: 'shared_chef', execution_mode: 'fleet' })
+      });
+      assert.equal(ws1Sync.statusCode, 503);
+      assert.equal(ws1Sync.json().error, 'GITHUB_TOKEN_MISSING');
+
+      // WS2 passing upgrade_to_full_sweep: true atomically upserts workspace_watchlist and passes the gate
+      const ws2Upgrade = await app.inject({
+        method: 'POST',
+        url: '/api/creators/full-sweep',
+        headers: WS_HEADERS(2),
+        payload: JSON.stringify({ username: 'shared_chef', execution_mode: 'fleet', upgrade_to_full_sweep: true })
+      });
+      assert.equal(watchlistUpserts.length, 1, 'upgrade_to_full_sweep: true must atomically upsert workspace_watchlist');
+      assert.equal(ws2Upgrade.statusCode, 503, 'After atomic upgrade, request must clear 403 gate and proceed to fleet auth check');
+    } finally {
+      await app.close();
+    }
+  });
+});
+
+describe('18. Phase A W6 Destructive Lock & Zero-Oracle Admission', () => {
+  it('W6: acquires FOR UPDATE on universal_master_pins, counts unfiltered other_ws_links, prevents shared pin delete & returns 409 PIN_SNAPSHOT_SHARED', async () => {
+    const txLog = [];
+    let globalPinDeleted = false;
+    const sql = createMockSql((q) => {
+      txLog.push(q);
+      if (/FROM workspaces w/i.test(q)) return WORKSPACES_FIXTURE;
+      if (/WITH visible_links/i.test(q)) return [{ owned: true, anchor_ts: '2026-01-01T00:00:00.000Z' }];
+      if (/WITH caller_links AS/i.test(q)) return [{ owned: true, other_workspace_count: 1 }];
+      if (/DELETE FROM universal_master_pins/i.test(q)) {
+        globalPinDeleted = true;
+        return [];
+      }
+      return [];
+    });
+
+    const guard = await assertPinSoleOwnerForDestructiveOp(sql, '900000000555', 2);
+    assert.equal(guard.owned, true);
+    assert.equal(guard.otherWorkspaceCount, 1);
+    assert.equal(guard.isSoleOwner, false);
+    assert.match(txLog[0], /SELECT pin_id FROM universal_master_pins WHERE pin_id = \$1 FOR UPDATE/i);
+    assert.match(txLog[1], /other_ws_links\(wid\) AS/i);
+    // W6: other_ws_links must NOT filter on is_paused = FALSE or is_active = TRUE
+    const otherSection = txLog[1].slice(txLog[1].indexOf('other_ws_links'));
+    assert.equal(/is_paused\s*=\s*FALSE/i.test(otherSection), false, 'W6 other_ws_links must remain unfiltered on is_paused');
+    assert.equal(/is_active\s*=\s*TRUE/i.test(otherSection), false, 'W6 other_ws_links must remain unfiltered on is_active');
+
+    const app = makeTestApp({ sql });
+    try {
+      const delPin = await app.inject({ method: 'DELETE', url: '/api/pins/900000000555', headers: WS_HEADERS(2) });
+      assert.equal(delPin.statusCode, 200);
+      assert.equal(globalPinDeleted, false, 'Shared pin DELETE must unlink only and never purge universal_master_pins');
+
+      const delSnap = await app.inject({ method: 'DELETE', url: '/api/pins/900000000555/snapshots/2026-12-01', headers: WS_HEADERS(2) });
+      assert.equal(delSnap.statusCode, 409);
+      assert.equal(delSnap.json().error, 'PIN_SNAPSHOT_SHARED');
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('Zero-Oracle: returns uniform 404 across pin/domain admission routes while allowing symmetric 200 on pin-graph-seeds with WHERE NOT EXISTS guard', async () => {
+    const seedInserts = [];
+    const sql = createMockSql((q) => {
+      if (/FROM workspaces w/i.test(q)) return WORKSPACES_FIXTURE;
+      if (/FROM keyword_folders/i.test(q)) return [{ id: 20, workspace_id: 2, name: 'WS2 Camp', metadata: {} }];
+      if (/WITH creator_workspaces/i.test(q)) {
+        return [{ owned: true, other_workspace_count: 1 }];
+      }
+      if (/WITH target AS/i.test(q) && /FROM competitor_profiles/i.test(q)) {
+        return [{ id: 201, username: 'ws2_chef', owned: true, other_workspace_count: 0, has_full_sweep: true }];
+      }
+      if (/WITH creator_workspaces/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
+      if (/FROM (?:public\.)?competitor_profiles/i.test(q)) return [{ id: 201, username: 'ws2_chef' }];
+      if (/WITH visible_links/i.test(q)) return [{ owned: false, anchor_ts: null }];
+      if (/WITH visible_pins/i.test(q)) return [];
+      if (/FROM folder_pinned_domains fpd/i.test(q) && /AS admissible/i.test(q)) return [{ admissible: false }];
+      if (/INSERT INTO campaign_pin_graph_seeds/i.test(q)) {
+        seedInserts.push(q);
+        return [{ seed_pin_id: '999999999901' }];
+      }
+      return [];
+    });
+
+    // Direct helper fail-closed checks (zero other-workspace oracle)
+    await assert.rejects(() => assertPinVisibleWithAnchor(sql, '999999999901', 2), (e) => e?.status === 404);
+    await assert.rejects(() => assertPinAdmissibleInWorkspace(sql, ['999999999901'], 2, { throwOnMissing: true }), (e) => e?.status === 404);
+    await assert.rejects(() => assertDomainAdmissibleInWorkspace(sql, 'foreign-secret.example.com', 2), (e) => e?.status === 404);
+
+    const app = makeTestApp({ sql });
+    try {
+      const rWlPin = await app.inject({ method: 'POST', url: '/api/watchlist', headers: WS_HEADERS(2), payload: JSON.stringify({ entity_type: 'pin', entity_key: '999999999901' }) });
+      assert.equal(rWlPin.statusCode, 404);
+
+      const rWlDom = await app.inject({ method: 'POST', url: '/api/watchlist', headers: WS_HEADERS(2), payload: JSON.stringify({ entity_type: 'domain', entity_key: 'foreign-secret.example.com' }) });
+      assert.equal(rWlDom.statusCode, 404);
+
+      const rTracked = await app.inject({ method: 'POST', url: '/api/folders/20/tracked-pins', headers: WS_HEADERS(2), payload: JSON.stringify({ pin_ids: ['999999999901'] }) });
+      assert.equal(rTracked.statusCode, 404);
+
+      const rBulk = await app.inject({ method: 'POST', url: '/api/creators/tracked-pins/bulk', headers: WS_HEADERS(2), payload: JSON.stringify({ competitor_id: 201, mode: 'ids', pin_ids: ['999999999901'] }) });
+      assert.equal(rBulk.statusCode, 404);
+
+      const rCreatorSeeds = await app.inject({ method: 'POST', url: '/api/creators/related-pins/seeds', headers: WS_HEADERS(2), payload: JSON.stringify({ competitor_id: 201, pin_ids: ['999999999901'] }) });
+      assert.equal(rCreatorSeeds.statusCode, 404);
+
+      // Symmetric 200 on POST /api/folders/:id/pin-graph-seeds (preserves WHERE NOT EXISTS guard)
+      const rGraphSeeds = await app.inject({ method: 'POST', url: '/api/folders/20/pin-graph-seeds', headers: WS_HEADERS(2), payload: JSON.stringify({ pin_ids: ['999999999901'] }) });
+      assert.equal(rGraphSeeds.statusCode, 200);
+      assert.equal(seedInserts.length, 1);
+    } finally {
+      await app.close();
+    }
+  });
+});
+
+describe('18. Phase A All 5 Shared-Pin (P_shared) Leak Closures', () => {
+  it('closes dossier-related post-crawl gate, dossier-trajectory anchor/intraday stripping, dossier-provenance SSOT gating, and newborn Day-1 velocity nulling', async () => {
+    const queries = [];
+    const sql = createMockSql((q) => {
+      queries.push(q);
+      if (/^\s*SELECT COUNT\(\*\)/i.test(q)) return [{ total: 1 }];
+      if (/FROM workspace_newborn_pins wnp/i.test(q)) {
+        return [{
+          workspace_id: 2, pin_id: '900000000111', stage: 'discovered',
+          title: 'Shared Newborn', save_count: 500, repin_count: 100,
+          daily_save_velocity: null, daily_repin_velocity: null,
+          delta_saves_24h: null, delta_repins_24h: null, age_days: 2, metadata: {}
+        }];
+      }
+      return [];
+    });
+
+    // 1. dossier-related: 0 workspace seeds must short-circuit without reading candidate_graph_nodes; seeded workspace must apply post-crawl + anchored velocity
+    const unseededRel = await loadPinRelatedPinsContext(sql, '900000000111', { workspaceId: 2 });
+    assert.equal(unseededRel.related_pins.length, 0);
+    assert.ok(queries.some((q) => /WITH ws_seeds AS/i.test(q) && /campaign_pin_graph_seeds/i.test(q) && /competitor_seed_pins/i.test(q)));
+    assert.equal(queries.some((q) => /FROM candidate_graph_nodes cgn/i.test(q)), false, 'Unseeded workspace must NEVER read global candidate_graph_nodes');
+
+    const seededQueries = [];
+    const seededSql = createMockSql((q) => {
+      seededQueries.push(q);
+      if (/WITH ws_seeds AS/i.test(q)) {
+        return [{ seed_count: 1, min_created_at: '2026-12-05T00:00:00.000Z', has_crawled: true, ws_last_crawled_at: '2026-12-05T01:00:00.000Z', seed_status: 'crawled' }];
+      }
+      return [];
+    });
+    await loadPinRelatedPinsContext(seededSql, '900000000111', { workspaceId: 2 });
+    const relCall = seededQueries.find((q) => /FROM candidate_graph_nodes cgn/i.test(q));
+    assert.ok(relCall, 'Seeded workspace must query candidate_graph_nodes with anchored velocity & post-crawl gate');
+    assert.match(relCall, /ws_pdm\.has_ws_vel/i);
+
+    // 2. dossier-provenance: must use SSOT workspaceOwnsCreatorSql + workspaceHasFullSweepCreatorSql
+    queries.length = 0;
+    await loadPinCreatorProfileRow(sql, '900000000111', 2, 2);
+    const provCall = queries.find((q) => /FROM competitor_profiles cp/i.test(q));
+    assert.ok(provCall);
+    assert.match(provCall, /folder_competitor_items/i);
+    assert.match(provCall, /sweep_mode = 'full_sweep'/i);
+
+    // 3. dossier-builder + dossier-trajectory: strips pre-anchor snapshots & intraday_snapshots, and nulls gains_5d..15d when elapsed < window
+    const dossier = buildUnifiedDossier({
+      cleanPinId: '900000000111',
+      workspaceId: 2,
+      wsAnchorDate: '2026-12-05',
+      serpRows: [],
+      creatorProfile: null,
+      pin: {
+        pin_id: '900000000111',
+        title: 'Shared Pin',
+        save_count: 500,
+        repin_count: 120,
+        daily_save_velocity: 40,
+        daily_repin_velocity: 10,
+        gains_5d: 150,
+        gains_7d: 210,
+        gains_10d: 300,
+        gains_15d: 400,
+        metadata: {
+          intraday_snapshots: [
+            { snapshot_date: '2026-12-03', recorded_at: '2026-12-03T10:00:00.000Z', save_count: 300, repin_count: 60 },
+            { snapshot_date: '2026-12-06', recorded_at: '2026-12-06T10:00:00.000Z', save_count: 460, repin_count: 105 }
+          ]
+        }
+      },
+      trajectoryRows: [
+        { pin_id: '900000000111', snapshot_date: '2026-12-03', save_count: 300, repin_count: 60, daily_save_velocity: 30 },
+        { pin_id: '900000000111', snapshot_date: '2026-12-05', save_count: 420, repin_count: 90, daily_save_velocity: 40 },
+        { pin_id: '900000000111', snapshot_date: '2026-12-07', save_count: 500, repin_count: 120, daily_save_velocity: 40 }
+      ]
+    });
+    assert.equal(dossier.snapshots.some((s) => s.snapshot_date < '2026-12-05'), false, 'Pre-anchor snapshots must be stripped');
+    assert.equal(dossier.daily_trajectory.some((s) => s.snapshot_date < '2026-12-05'), false, 'Pre-anchor trajectory & intraday entries must be stripped');
+    const anchorSnap = dossier.snapshots.find((s) => s.snapshot_date === '2026-12-05');
+    assert.equal(anchorSnap?.daily_save_velocity, null, 'Anchor day velocity must be nulled');
+    const keptIntraday = dossier.creative.metadata.intraday_snapshots || [];
+    assert.equal(keptIntraday.length, 1);
+    assert.equal(keptIntraday[0].snapshot_date, '2026-12-06', 'Only post-anchor intraday_snapshots may survive');
+    assert.equal(dossier.creative.gains_5d, null, 'gains_5d must be null when elapsed days (2) < 5');
+    assert.equal(dossier.creative.gains_7d, null, 'gains_7d must be null when elapsed days (2) < 7');
+    assert.equal(dossier.creative.gains_10d, null, 'gains_10d must be null when elapsed days (2) < 10');
+    assert.equal(dossier.creative.gains_15d, null, 'gains_15d must be null when elapsed days (2) < 15');
+
+    // 4. queries-candidates: Day-1 newborn candidate velocity remains null (never synthetic count / age_days)
+    queries.length = 0;
+    const nb = await listNewbornCandidates(sql, { workspaceId: 2 });
+    assert.equal(nb.candidates[0].daily_save_velocity, null, 'Day-1 newborn daily_save_velocity must remain null');
+    assert.equal(nb.candidates[0].save_per_day, null, 'Day-1 newborn save_per_day must never synthesize save_count/age_days');
+    const nbSql = queries.find((q) => /FROM workspace_newborn_pins wnp/i.test(q) && /pins_daily_metrics/i.test(q));
+    assert.ok(nbSql, 'listNewbornCandidates must compute workspace-anchored velocity against wnp.first_seen_at');
+  });
+
+  it('closes all 4 forensic audit defects (syncCompetitorPins W1, bare creator_username visibility, sparse post-anchor gains_W span, promoted_pins unlink)', async () => {
+    await runPhaseARemediationW1SyncPinsTests();
+    await runPhaseARemediationCreatorVisibilityTests();
+    await runPhaseARemediationSparseGainsAndDeleteTests();
+  });
+});

@@ -365,7 +365,7 @@ export async function runNewbornHarvesterUmpFirstTests() {
     assert.equal(result.ok, true);
     assert.equal(result.resolve_root_pin, true);
     assert.ok(result.related_pins_status, 'Harvester must return related_pins_status');
-    assert.equal(result.related_pins_auto_seed.triggered, true, 'Qualifying pins must trigger autoSeedQualifyingPinsForGraph');
+    assert.equal(result.related_pins_auto_seed.triggered, false, 'General Newborn runs must stay manual-only for Related Pins ([F-48])');
     assert.equal(mockFetch.requests.filter((r) => /PinResource\/get/i.test(r.url)).length, 0);
     assert.equal(result.funnel.db_pre_hydrated, 2);
 
@@ -378,8 +378,8 @@ export async function runNewbornHarvesterUmpFirstTests() {
     // Verify BaseSearchResource rankedGuides persisted into keyword_expansions
     assert.ok(sql.calls.some((c) => /INSERT INTO keyword_expansions/i.test(c.sql)), 'Harvester must persist BaseSearchResource rankedGuides to keyword_expansions');
 
-    // Verify Related Pins auto-seed wrote into cluster_seeds / campaign_pin_graph_seeds
-    assert.ok(sql.calls.some((c) => /INSERT INTO (cluster_seeds|campaign_pin_graph_seeds)/i.test(c.sql)), 'Auto-trigger must persist qualifying graph seeds');
+    // Verify manual-only [F-48]: Newborn harvest never auto-seeds cluster_seeds / campaign_pin_graph_seeds
+    assert.equal(sql.calls.some((c) => /INSERT INTO (cluster_seeds|campaign_pin_graph_seeds)/i.test(c.sql)), false, 'General Newborn run must not auto-seed related pin graph');
 
     // Verify Pidgets pinner.{follower_count, pin_count} & outlier_ratio = saves / GREATEST(follower_count, 50)
     const byId = new Map(result.candidates.map((c) => [c.pin_id, c]));

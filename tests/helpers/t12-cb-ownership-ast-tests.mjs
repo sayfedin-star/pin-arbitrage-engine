@@ -34,20 +34,22 @@ import { WS_HEADERS, WORKSPACES_FIXTURE } from './t12-lifecycle-wire-tests.mjs';
 export async function runPhase4A8CircuitBreakerAndWorkflowTests() {
   const sql = createMockSql((q) => {
     if (/FROM workspaces w/i.test(q)) return WORKSPACES_FIXTURE;
-    if (/WITH pin_workspaces AS/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
+    if (/WITH visible_links/i.test(q)) return [{ owned: true, anchor_ts: '2026-01-01T00:00:00.000Z' }];
+    if (/WITH caller_links AS|WITH pin_workspaces AS/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
     if (/FROM universal_master_pins/i.test(q)) return [{ pin_id: '900000000777', title: 'Pin', metadata: {} }];
     if (/FROM competitor_boards/i.test(q)) return [{ id: 1, board_id: 'b1', name: 'Dinner', url: '/chef/dinner/', metadata: {} }];
-    if (/FROM competitor_profiles/i.test(q)) return [{ id: 10, username: 'chef_baker', is_active: true }];
+    if (/FROM competitor_profiles/i.test(q)) return [{ id: 10, username: 'chef_baker', is_active: true, owned: true, other_workspace_count: 0, has_full_sweep: true }];
     if (/WITH creator_workspaces/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
+    if (/WITH kw_workspaces AS|BOOL_OR\(kf\.workspace_id/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
     if (/FROM tracked_keywords/i.test(q)) return [{ id: 50, keyword: 'pasta' }];
-    if (/BOOL_OR\(kf\.workspace_id/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
     if (/FROM keyword_folders/i.test(q)) return [{ id: 10, workspace_id: 1, name: 'Camp', metadata: {} }];
     return [];
   });
 
   const app = makeTestApp({ sql, env: { GITHUB_TOKEN: '', GITHUB_PAT: '' } });
   try {
-    await tripPinterestCircuitBreaker({}, 'test_p2_1_open', 60);
+    await tripPinterestCircuitBreaker({}, 'test_p2_1_open', 60, 'www');
+    await tripPinterestCircuitBreaker({}, 'test_p2_1_open', 60, 'trends');
 
     // Fleet-default routes with invalid payloads return 400 (NOT 429) even when CB is OPEN
     assert.equal((await app.inject({ method: 'POST', url: '/api/creators/sync', headers: WS_HEADERS(1), payload: '{}' })).statusCode, 400);
@@ -107,7 +109,7 @@ export async function runPhase4A8CircuitBreakerAndWorkflowTests() {
       assert.equal(sentBody?.ref, 'feat/v5-clean-slate');
     });
   } finally {
-    await resetPinterestCircuitBreaker({});
+    resetPinterestCircuitBreaker();
     await app.close();
   }
 }
@@ -118,8 +120,10 @@ export async function runPhase4A8RuleProfileAndOwnershipTests() {
     if (/FROM workspaces w/i.test(q)) return WORKSPACES_FIXTURE;
     if (/INSERT INTO tracked_keywords/i.test(q)) { insertedKeywords++; return [{ id: 999 }]; }
     if (/FROM tracked_keywords/i.test(q)) return [];
-    if (/WITH pin_workspaces AS/i.test(q)) return [{ owned: false, other_workspace_count: 1 }];
+    if (/WITH visible_links/i.test(q)) return [];
+    if (/WITH caller_links AS|WITH pin_workspaces AS/i.test(q)) return [{ owned: false, other_workspace_count: 1 }];
     if (/WITH creator_workspaces/i.test(q)) return [{ owned: false, other_workspace_count: 1 }];
+    if (/WITH target AS/i.test(q) && /FROM competitor_profiles/i.test(q)) return [{ id: 77, username: 'actual_chef', owned: false, other_workspace_count: 1, has_full_sweep: false }];
     if (/SELECT id, username FROM competitor_profiles/i.test(q)) return [{ id: 77, username: 'actual_chef' }];
     if (/FROM keyword_expansions/i.test(q)) return [];
     if (/FROM keyword_folders/i.test(q)) {
@@ -135,11 +139,11 @@ export async function runPhase4A8RuleProfileAndOwnershipTests() {
 
   const app = makeTestApp({ sql });
   try {
-    // P2-3: Malformed profile_id (400) & unknown rule_profile (404) rejected upfront on discover & settings
-    assert.equal((await app.inject({ method: 'POST', url: '/api/newborn/discover', headers: WS_HEADERS(2), payload: JSON.stringify({ seed_queries: ['pasta'], profile_id: 'bad' }) })).statusCode, 400);
-    assert.equal((await app.inject({ method: 'POST', url: '/api/newborn/discover', headers: WS_HEADERS(2), payload: JSON.stringify({ seed_queries: ['pasta'], rule_profile: 'bogus_profile' }) })).statusCode, 404);
-    assert.equal((await app.inject({ method: 'PUT', url: '/api/newborn/settings', headers: WS_HEADERS(2), payload: JSON.stringify({ profile_id: 'bad' }) })).statusCode, 400);
-    assert.equal((await app.inject({ method: 'PUT', url: '/api/newborn/settings', headers: WS_HEADERS(2), payload: JSON.stringify({ rule_profile: 'bogus_profile' }) })).statusCode, 404);
+    // P2-3: Named rule profiles retired (404) in V6; malformed folder_id / settings rejected upfront (400) on discover & settings
+    assert.equal((await app.inject({ method: 'GET', url: '/api/newborn/rules', headers: WS_HEADERS(2) })).statusCode, 404);
+    assert.equal((await app.inject({ method: 'POST', url: '/api/newborn/discover', headers: WS_HEADERS(2), payload: JSON.stringify({ seed_queries: ['pasta'], folder_id: 'bad' }) })).statusCode, 400);
+    assert.equal((await app.inject({ method: 'POST', url: '/api/newborn/discover', headers: WS_HEADERS(2), payload: JSON.stringify({ seed_queries: ['pasta'], folder_id: 999 }) })).statusCode, 404);
+    assert.equal((await app.inject({ method: 'PUT', url: '/api/newborn/settings', headers: WS_HEADERS(2), payload: JSON.stringify({ settings: [1] }) })).statusCode, 400);
 
     // P2-4: Foreign pin sync (404), foreign creator ID on POST /api/creators (404), foreign expansion route (404)
     assert.equal((await app.inject({ method: 'POST', url: '/api/pins/900000000111/sync', headers: WS_HEADERS(2), payload: '{}' })).statusCode, 404);

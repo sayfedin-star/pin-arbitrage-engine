@@ -228,7 +228,18 @@ export async function runFailClosedAuthAndRedactionTests(t) {
 
 export async function runOutboundProxyCbGateTests(t) {
   resetPinterestCircuitBreaker();
-  const mockSql = createMockSql(() => []);
+  const mockSql = createMockSql((q) => {
+    if (q.includes('FROM competitor_boards cb')) {
+      return [{ board_id: '123456', competitor_id: 11, username: 'testuser' }];
+    }
+    if (q.includes('FROM competitor_profiles cp')) {
+      return [{ id: 11, username: 'testuser', direct_owned: true, has_full_sweep: true }];
+    }
+    if (q.includes('WITH creator_workspaces')) {
+      return [{ owned: true, other_workspace_count: 0 }];
+    }
+    return [];
+  });
   const app = createFastifyApp({
     NODE_ENV: 'production',
     ENVIRONMENT: 'production',
@@ -257,7 +268,9 @@ export async function runOutboundProxyCbGateTests(t) {
     assert.equal(r.statusCode, 401, `Unauthenticated GET ${url} must return 401`);
   }
 
-  await tripPinterestCircuitBreaker({}, 'Test CB Open', 60);
+  await tripPinterestCircuitBreaker({}, 'Test CB Open', 60, 'www');
+  await tripPinterestCircuitBreaker({}, 'Test CB Open Pidgets', 60, 'pidgets');
+  await tripPinterestCircuitBreaker({}, 'Test CB Open Trends', 60, 'trends');
   for (const url of sevenProxyGets) {
     const r = await app.inject({
       method: 'GET',

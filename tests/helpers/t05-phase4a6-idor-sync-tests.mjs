@@ -23,8 +23,8 @@ export async function runPhase4A6FolderItemsIdorTests() {
   const idorSql = createMockSql((q, vals) => {
     if (/FROM workspaces w/i.test(q)) return wsRows;
     if (/FROM keyword_folders/i.test(q)) return [{ id: 21, name: 'WS2 Folder', workspace_id: 2, metadata: {} }];
-    if (/BOOL_OR\(kf\.workspace_id/i.test(q)) {
-      const kid = Number(vals[2]);
+    if (/WITH kw_workspaces AS|BOOL_OR\(wid\s*=/i.test(q)) {
+      const kid = Number(vals[0]);
       // kid=501 owned by WS1 only; kid=502 owned by WS2
       return kid === 502 ? [{ owned: true, other_workspace_count: 0 }] : [{ owned: false, other_workspace_count: 1 }];
     }
@@ -58,12 +58,14 @@ export async function runPhase4A6FolderItemsIdorTests() {
 }
 
 export async function runPhase4A6Ws1AdoptionSlugTests() {
-  // 1. ensureFolderKeywordsLinkedTx in WS2 preserves ungrouped WS1 keyword BEFORE inserting WS2 link
+  // 1. V6 symmetric ensureFolderKeywordsLinkedTx in WS2 links strictly WS2 (workspace_keywords + folder 21) without touching WS1
   const ops = [];
   const enrollSql = createMockSql((q, vals) => {
     if (/SELECT id, keyword\s+FROM tracked_keywords/i.test(q)) return [{ id: 601, keyword: 'autumn pie' }];
-    if (/SELECT tk\.id FROM tracked_keywords tk/i.test(q) && /NOT EXISTS/i.test(q)) return [{ id: 601 }];
-    if (/SELECT id FROM keyword_folders WHERE workspace_id = 1/i.test(q)) return [{ id: 10 }];
+    if (/INSERT INTO workspace_keywords/i.test(q)) {
+      ops.push(`ws_${vals[0]}_kw_${vals[1]}`);
+      return [];
+    }
     if (/INSERT INTO keyword_folder_items/i.test(q)) {
       const kid = vals.length >= 3 ? vals[2] : vals[1];
       ops.push(`link_fid_${vals[0]}_kw_${kid}`);
@@ -73,26 +75,26 @@ export async function runPhase4A6Ws1AdoptionSlugTests() {
   });
   const linked = await ensureFolderKeywordsLinkedTx(enrollSql, { folderId: 21, workspaceId: 2, keywords: ['autumn pie'] });
   assert.equal(linked.length, 1);
-  assert.deepEqual(ops, ['link_fid_10_kw_601', 'link_fid_21_kw_601']);
+  assert.deepEqual(ops, ['ws_2_kw_601', 'link_fid_21_kw_601']);
 
-  // 2. Folder-backed WS1 omitting folder_id on WS2-owned keyword (matched via canonical_keyword) adopts WS1 folder #10 and strips private fields
+  // 2. Shared keyword matched via canonical_keyword enrolls into WS1 workspace_keywords (and optional default folder when requested) and strips private fields
   const ws1AdoptSql = createMockSql((q) => {
-    if (/owned_by_caller/i.test(q)) {
+    if (/SELECT id, keyword, canonical_keyword, category\s+FROM tracked_keywords/i.test(q)) {
       return [{
-        id: 602, keyword: 'ws2 secret cake', category: 'Food', is_active: true,
+        id: 602, keyword: 'ws2 secret cake', canonical_keyword: 'ws2-secret-cake', category: 'Food', is_active: true,
         target_pin_count: 25, crawl_pages_limit: 1, inspection_mode: 'top_pins',
-        top_pin_title: 'WS2 Private Top', avg_daily_velocity: 77,
-        owned_by_caller: false, other_workspace_count: 1
+        top_pin_title: 'WS2 Private Top', avg_daily_velocity: 77
       }];
     }
-    if (/SELECT id FROM keyword_folders WHERE workspace_id = 1/i.test(q)) return [{ id: 10 }];
+    if (/SELECT id FROM keyword_folders WHERE workspace_id =/i.test(q)) return [{ id: 10 }];
     return [];
   });
-  const adopted = await addKeyword(ws1AdoptSql, { keyword: 'ws2-secret-cake', workspaceId: 1 }, { workspaceId: 1 });
+  const adopted = await addKeyword(ws1AdoptSql, { keyword: 'ws2-secret-cake', workspaceId: 1 }, { workspaceId: 1, autoLinkDefaultFolder: true });
   assert.equal(adopted.id, 602);
   assert.equal(adopted.top_pin_title, undefined);
   assert.equal(adopted.avg_daily_velocity, undefined);
-  assert.ok(ws1AdoptSql.calls.some((c) => /tk\.canonical_keyword =/i.test(c.sql)));
+  assert.ok(ws1AdoptSql.calls.some((c) => /canonical_keyword =/i.test(c.sql)));
+  assert.ok(ws1AdoptSql.calls.some((c) => /INSERT INTO workspace_keywords/i.test(c.sql) && c.values.includes(1) && c.values.includes(602)));
   assert.ok(ws1AdoptSql.calls.some((c) => /INSERT INTO keyword_folder_items/i.test(c.sql) && c.values.includes(10) && c.values.includes(602)));
 }
 
@@ -104,11 +106,11 @@ export async function runPhase4A6ImplicitSyncAndExpansionTests() {
   let linkedFoldersResponse = [{ id: 31, serp_crawl_enabled: false, metadata: {} }];
   const syncImplicitSql = createMockSql((q, vals) => {
     if (/FROM workspaces w/i.test(q)) return wsRows;
-    if (/BOOL_OR\(kf\.workspace_id/i.test(q)) {
-      return Number(vals[2]) === 801 ? [{ owned: true, other_workspace_count: 0 }] : [{ owned: false, other_workspace_count: 1 }];
+    if (/WITH kw_workspaces AS|BOOL_OR\(wid\s*=/i.test(q)) {
+      return Number(vals[0]) === 801 ? [{ owned: true, other_workspace_count: 0 }] : [{ owned: false, other_workspace_count: 1 }];
     }
     if (/SELECT kf\.id, kf\.serp_crawl_enabled, kf\.metadata/i.test(q)) return linkedFoldersResponse;
-    if (/FROM tracked_keywords/i.test(q) && /popular_pins/i.test(q)) {
+    if (/popular_pins/i.test(q)) {
       return [{
         popular_pins: [{
           title: 'Pop &amp; Trend',

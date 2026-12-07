@@ -42,9 +42,19 @@ export async function listCampaignPinGraphSeeds(sql, { folderId, workspaceId, st
       COALESCE(ump.clean_domain, ump.domain, '') AS domain,
       ump.save_count,
       ump.repin_count,
-      ump.daily_save_velocity
+      CASE WHEN COALESCE(sa.has_multi_day, FALSE) THEN ump.daily_save_velocity ELSE NULL END AS daily_save_velocity
     FROM campaign_pin_graph_seeds s
     LEFT JOIN universal_master_pins ump ON ump.pin_id = s.seed_pin_id
+    LEFT JOIN LATERAL (
+      SELECT COUNT(*) >= 2 AS has_multi_day
+      FROM (
+        SELECT 1
+        FROM pins_daily_metrics pdm
+        WHERE pdm.pin_id = s.seed_pin_id
+          AND pdm.recorded_date >= (s.created_at AT TIME ZONE 'UTC')::date
+        LIMIT 2
+      ) d
+    ) sa ON TRUE
     WHERE s.folder_id = ${fid}
       AND s.workspace_id = ${wid}
       AND (${cleanStatus}::text IS NULL OR s.status = ${cleanStatus})

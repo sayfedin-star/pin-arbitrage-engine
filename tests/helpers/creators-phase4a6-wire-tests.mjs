@@ -38,7 +38,34 @@ export async function runPhase4A6WireSweepTests() {
     if (q.includes('FROM keyword_folders') && q.includes('WHERE id =')) {
       return [{ id: 10, workspace_id: 1, name: 'URL Sweep Campaign', metadata: {} }];
     }
-    if (q.includes('FROM campaign_tracked_pins ctp')) {
+    if (q.includes('WITH direct_pins') && q.includes('FROM enriched e')) {
+      return [
+        {
+          pin_id: '100000000000851',
+          account_username: 'sweep_chef',
+          title: 'Account Pin 1',
+          image_url: xssTab,
+          destination_url: xssEvilProtoRel,
+          saves: 30,
+          repins: 5,
+          annotations: [
+            { name: 'Bad Ann', url: xssTab, link: xssEvilProtoRel, thumbnail_url: '&#01;javascript:alert(1)', utm_link: xssJs },
+            { name: 'Good Ann', url: safePinProtoRel, link: 'https://example.com/ann' }
+          ]
+        },
+        {
+          pin_id: '100000000000852',
+          account_username: 'sweep_chef',
+          title: 'Account Pin 2',
+          image_url: safePinProtoRel,
+          destination_url: 'https://example.com/pin2',
+          saves: 40,
+          repins: 8,
+          annotations: ['Plain Tag']
+        }
+      ];
+    }
+    if (q.includes('FROM campaign_tracked_pins ctp') && !q.includes('WITH direct_pins') && !q.includes('FROM universal_master_pins')) {
       return [
         { folder_id: 10, workspace_id: 1, pin_id: '100000000000801', source_type: 'search', title: 'XSS Pin', image_url: xssTab, destination_url: xssJs },
         { folder_id: 10, workspace_id: 1, pin_id: '100000000000802', source_type: 'search', title: 'Evil Proto Pin', image_url: xssEvilProtoRel, destination_url: xssBackslash },
@@ -85,6 +112,7 @@ export async function runPhase4A6WireSweepTests() {
       return [{
         id: 333,
         username: 'sweep_chef',
+        has_full_sweep: true,
         display_name: 'Sweep Chef',
         avatar_url: xssTab,
         website_url: xssEvilProtoRel,

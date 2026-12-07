@@ -300,7 +300,7 @@ export async function runPhase4CStudiosBehavioralTests() {
   assert.equal(trackedRes.items[0]?.daily_save_velocity, 12);
 
   const allPinsSql = createMockSql((q) => {
-    if (q.includes('FROM competitor_profiles WHERE id =')) return [{ id: 2, username: 'damndelicious', website_url: 'https://damndelicious.net' }];
+    if (q.includes('FROM competitor_profiles') && q.includes('id =')) return [{ id: 2, username: 'damndelicious', website_url: 'https://damndelicious.net', has_full_sweep: true }];
     if (q.includes('WITH direct_pins AS')) {
       return [{ pin_id: '100000000000100', title: 'Sourdough', velocity: null, delta_saves_24h: null, is_linkless: false, full_count: 1 }];
     }

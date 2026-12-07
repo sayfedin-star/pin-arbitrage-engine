@@ -144,7 +144,7 @@ async function queryAggregatedFolderPins(sql, fid, wid) {
         MAX(COALESCE(NULLIF(TRIM(ctp.seed_query), ''), NULLIF(TRIM(wnp.seed_query), ''))) FILTER (WHERE ctp.source_type = 'newborn') AS newborn_seed_query,
         NULL::text AS creator_source_ref,
         MAX(NULLIF(TRIM(ctp.source_ref), '')) FILTER (WHERE ctp.source_type = 'related') AS related_source_ref,
-        MIN(ctp.added_at) AS tracked_added_at
+        MIN(LEAST(ctp.added_at, wnp.first_seen_at)) AS tracked_added_at
       FROM campaign_tracked_pins ctp
       LEFT JOIN workspace_newborn_pins wnp
         ON wnp.pin_id = ctp.pin_id
@@ -159,7 +159,8 @@ async function queryAggregatedFolderPins(sql, fid, wid) {
         COALESCE(pa.pin_id, ta.pin_id) AS pin_id,
         COALESCE(pa.has_active_rank, FALSE) AS has_active_rank,
         COALESCE(pa.has_vault_rank, FALSE) AS has_vault_rank,
-        COALESCE(pa.pin_first_seen_at, ta.tracked_added_at) AS pin_first_seen_at,
+        LEAST(pa.pin_first_seen_at, ta.tracked_added_at) AS pin_first_seen_at,
+        (LEAST(pa.pin_first_seen_at, ta.tracked_added_at) AT TIME ZONE 'UTC')::date AS ws_anchor_date,
         COALESCE(pa.folder_added_at, ta.tracked_added_at) AS folder_added_at,
         COALESCE(pa.crawled_at, ta.tracked_added_at) AS crawled_at,
         COALESCE(pa.snapshot_date, ta.tracked_added_at) AS snapshot_date,
@@ -174,47 +175,37 @@ async function queryAggregatedFolderPins(sql, fid, wid) {
       FULL OUTER JOIN tracked_agg ta ON ta.pin_id = pa.pin_id
     )
     SELECT
-      cp.pin_id,
-      cp.has_active_rank,
-      cp.has_vault_rank,
-      cp.pin_first_seen_at,
-      cp.folder_added_at,
-      cp.crawled_at,
-      cp.snapshot_date,
-      cp.rankings,
-      cp.is_tracked_pin,
-      cp.tracked_sources,
-      cp.is_newborn_tracked,
-      cp.newborn_seed_query,
-      cp.creator_source_ref,
-      cp.related_source_ref,
-      ump.title,
-      COALESCE(ump.clean_domain, '') AS domain,
-      ump.destination_url,
-      ump.image_url,
-      ump.creator_username,
-      ump.board_name,
-      ump.dominant_color,
+      cp.pin_id, cp.has_active_rank, cp.has_vault_rank, cp.pin_first_seen_at,
+      cp.folder_added_at, cp.crawled_at, cp.snapshot_date, cp.rankings,
+      cp.is_tracked_pin, cp.tracked_sources, cp.is_newborn_tracked,
+      cp.newborn_seed_query, cp.creator_source_ref, cp.related_source_ref,
+      ump.title, COALESCE(ump.clean_domain, '') AS domain, ump.destination_url, ump.image_url,
+      ump.creator_username, ump.board_name, ump.dominant_color,
       COALESCE(ump.visual_annotations, '[]'::jsonb) AS visual_annotations,
-      ump.creation_method,
-      ump.save_count,
-      ump.repin_count,
-      ump.comment_count,
-      ump.daily_save_velocity,
-      ump.daily_repin_velocity,
-      ump.delta_saves_24h,
-      ump.delta_repins_24h,
-      ump.gains_5d,
-      ump.gains_7d,
-      ump.gains_10d,
-      ump.gains_15d,
+      ump.creation_method, ump.save_count, ump.repin_count, ump.comment_count,
+      CASE WHEN COALESCE(ws_pdm.ws_days, 0) >= 2 THEN ump.daily_save_velocity ELSE NULL END AS daily_save_velocity,
+      CASE WHEN COALESCE(ws_pdm.ws_days, 0) >= 2 THEN ump.daily_repin_velocity ELSE NULL END AS daily_repin_velocity,
+      CASE WHEN COALESCE(ws_pdm.ws_days, 0) >= 2 THEN ump.delta_saves_24h ELSE NULL END AS delta_saves_24h,
+      CASE WHEN COALESCE(ws_pdm.ws_days, 0) >= 2 THEN ump.delta_repins_24h ELSE NULL END AS delta_repins_24h,
+      CASE WHEN COALESCE(ws_pdm.ws_days, 0) >= 2 AND COALESCE(ws_pdm.ws_span_days, 0) >= 5 THEN ump.gains_5d ELSE NULL END AS gains_5d,
+      CASE WHEN COALESCE(ws_pdm.ws_days, 0) >= 2 AND COALESCE(ws_pdm.ws_span_days, 0) >= 7 THEN ump.gains_7d ELSE NULL END AS gains_7d,
+      CASE WHEN COALESCE(ws_pdm.ws_days, 0) >= 2 AND COALESCE(ws_pdm.ws_span_days, 0) >= 10 THEN ump.gains_10d ELSE NULL END AS gains_10d,
+      CASE WHEN COALESCE(ws_pdm.ws_days, 0) >= 2 AND COALESCE(ws_pdm.ws_span_days, 0) >= 15 THEN ump.gains_15d ELSE NULL END AS gains_15d,
       ump.created_at_pinterest,
       (ump.metadata->>'aspect_ratio') AS aspect_ratio,
       (ump.metadata->>'format') AS format,
       (ump.metadata->>'seo_title') AS seo_title
     FROM combined_pins cp
     JOIN universal_master_pins ump ON ump.pin_id = cp.pin_id
-    ORDER BY ump.daily_save_velocity DESC NULLS LAST, ump.save_count DESC NULLS LAST;
+    LEFT JOIN LATERAL (
+      SELECT
+        COUNT(DISTINCT pdm.recorded_date)::int AS ws_days,
+        COALESCE(MAX(pdm.recorded_date) - MIN(pdm.recorded_date), 0)::int AS ws_span_days
+      FROM pins_daily_metrics pdm
+      WHERE pdm.pin_id = cp.pin_id
+        AND (cp.ws_anchor_date IS NULL OR pdm.recorded_date >= cp.ws_anchor_date)
+    ) ws_pdm ON TRUE
+    ORDER BY daily_save_velocity DESC NULLS LAST, ump.save_count DESC NULLS LAST;
   `;
 }
 
@@ -237,7 +228,7 @@ async function _executeFolderCrossover(sql, fid, wid) {
     SELECT
       tk.id,
       tk.keyword,
-      COALESCE(NULLIF(i.category, ''), tk.category) AS category,
+      tk.category,
       COALESCE(i.serp_top_n, kf_kw.serp_top_n, ws_kw.default_serp_top_n, 25)::int AS target_pin_count,
       wk.top_pin_id,
       wk.top_pin_title,
@@ -335,20 +326,28 @@ async function _executeFolderCrossover(sql, fid, wid) {
       : Promise.resolve([]),
     sql`
       WITH folder_pins AS (
-        SELECT DISTINCT c.pin_id
-        FROM keyword_folder_items i
-        JOIN keyword_serp_positions c ON c.workspace_id = ${wid} AND c.keyword_id = i.keyword_id
-        WHERE i.folder_id = ${fid}
-          AND NOT EXISTS (
-            SELECT 1 FROM keyword_ignored_pins kip
-            WHERE kip.workspace_id = ${wid} AND kip.keyword_id = c.keyword_id AND kip.pin_id = c.pin_id
-          )
-        UNION
-        SELECT DISTINCT ctp.pin_id
-        FROM campaign_tracked_pins ctp
-        WHERE ctp.folder_id = ${fid}
-          AND ctp.workspace_id = ${wid}
-          AND ctp.is_active = TRUE
+        SELECT pin_id, (MIN(anchor_ts) AT TIME ZONE 'UTC')::date AS ws_anchor_date
+        FROM (
+          SELECT c.pin_id, c.first_seen_at AS anchor_ts
+          FROM keyword_folder_items i
+          JOIN keyword_serp_positions c ON c.workspace_id = ${wid} AND c.keyword_id = i.keyword_id
+          WHERE i.folder_id = ${fid}
+            AND i.workspace_id = ${wid}
+            AND NOT EXISTS (
+              SELECT 1 FROM keyword_ignored_pins kip
+              WHERE kip.workspace_id = ${wid} AND kip.keyword_id = c.keyword_id AND kip.pin_id = c.pin_id
+            )
+          UNION ALL
+          SELECT ctp.pin_id, LEAST(ctp.added_at, COALESCE(wnp.first_seen_at, ctp.added_at)) AS anchor_ts
+          FROM campaign_tracked_pins ctp
+          LEFT JOIN workspace_newborn_pins wnp
+            ON wnp.pin_id = ctp.pin_id
+           AND wnp.workspace_id = ctp.workspace_id
+          WHERE ctp.folder_id = ${fid}
+            AND ctp.workspace_id = ${wid}
+            AND ctp.is_active = TRUE
+        ) raw_fp
+        GROUP BY pin_id
       ),
       pin_metrics AS (
         SELECT
@@ -361,7 +360,7 @@ async function _executeFolderCrossover(sql, fid, wid) {
           FIRST_VALUE(pdm.recorded_date) OVER (PARTITION BY pdm.pin_id ORDER BY pdm.recorded_date DESC) AS latest_date
         FROM pins_daily_metrics pdm
         JOIN folder_pins fp ON fp.pin_id = pdm.pin_id
-        WHERE pdm.recorded_date >= (NOW() AT TIME ZONE 'UTC')::date - INTERVAL '45 days'
+        WHERE pdm.recorded_date >= GREATEST(((NOW() AT TIME ZONE 'UTC')::date - INTERVAL '45 days')::date, COALESCE(fp.ws_anchor_date, DATE '1970-01-01'))
           AND pdm.repin_count IS NOT NULL
       ),
       pin_baselines AS (

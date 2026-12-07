@@ -212,7 +212,9 @@ export async function runMigrationCliAndBaselineTests() {
   assert.ok(text.includes('idx_ww_creator_sweep_due'), '001_clean_schema.sql must define idx_ww_creator_sweep_due');
   assert.ok(text.includes('idx_ump_visual_annotations_tags_gin'), '001_clean_schema.sql must define idx_ump_visual_annotations_tags_gin');
   assert.equal(text.includes('age_days NUMERIC DEFAULT 180'), false, 'candidate_graph_nodes.age_days must not default to 180');
-  assert.ok(text.includes('ALTER TABLE public.candidate_graph_nodes ALTER COLUMN age_days DROP DEFAULT'), '001_clean_schema.sql must drop legacy age_days default');
+  assert.ok(text.includes('age_days NUMERIC,'), '001_clean_schema.sql must define nullable candidate_graph_nodes.age_days');
+  assert.ok(text.includes('chk_ww_entity_key_norm'), '001_clean_schema.sql must enforce normalized workspace_watchlist.entity_key');
+  assert.ok(text.includes('idx_ww_entity_lookup'), '001_clean_schema.sql must define idx_ww_entity_lookup');
   for (const retiredObj of [
     'pa_topic_clusters_page',
     'app_settings',

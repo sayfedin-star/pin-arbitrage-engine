@@ -271,7 +271,6 @@ CREATE TABLE IF NOT EXISTS public.workspace_settings (
   extraction_targets JSONB NOT NULL DEFAULT '{"search":{"enabled":true,"target_pins":500},"boards":{"enabled":true,"max_boards":10,"target_pins_per_board":100},"idea_page":{"enabled":true,"target_pins":250},"home_feed":{"enabled":false,"target_pins":250},"related_pins":{"enabled":false,"target_pins":300}}'::jsonb CONSTRAINT chk_ws_settings_extraction_targets CHECK (jsonb_typeof(extraction_targets) = 'object'),
   pin_graph_rules JSONB NOT NULL DEFAULT '{"auto_trigger_enabled":false,"min_saves":100,"min_repins":200,"max_pin_age_days":30,"match_mode":"any","linkless_only":false,"max_pages":20,"seed_dedup_days":14}'::jsonb CONSTRAINT chk_ws_settings_pin_graph_rules CHECK (jsonb_typeof(pin_graph_rules) = 'object'),
   newborn_settings JSONB NOT NULL DEFAULT '{}'::jsonb CONSTRAINT chk_ws_settings_newborn_settings CHECK (jsonb_typeof(newborn_settings) = 'object'),
-  expansion_rules JSONB NOT NULL DEFAULT '{"auto_route_to_newborn":false,"auto_track_keywords":false,"max_hop_depth":2}'::jsonb CONSTRAINT chk_ws_settings_expansion_rules CHECK (jsonb_typeof(expansion_rules) = 'object'),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 ) WITH (fillfactor = 80);
 
@@ -374,10 +373,6 @@ CREATE INDEX IF NOT EXISTS idx_ump_clean_domain
   ON public.universal_master_pins (clean_domain)
   WHERE clean_domain IS NOT NULL AND clean_domain <> '';
 
-CREATE INDEX IF NOT EXISTS idx_ump_unhydrated
-  ON public.universal_master_pins (pin_id)
-  WHERE is_hydrated = FALSE;
-
 CREATE INDEX IF NOT EXISTS idx_ump_dest_url_prefix
   ON public.universal_master_pins (LEFT(destination_url, 1024) text_pattern_ops)
   WHERE destination_url IS NOT NULL AND destination_url <> '';
@@ -388,13 +383,6 @@ CREATE INDEX IF NOT EXISTS idx_ump_dest_url_md5
 
 CREATE INDEX IF NOT EXISTS idx_ump_creator_clean
   ON public.universal_master_pins (LOWER(TRIM(BOTH FROM REPLACE((COALESCE(creator_username, ''::character varying))::text, '@'::text, ''::text))));
-
-CREATE INDEX IF NOT EXISTS idx_ump_hashtext_mod20
-  ON public.universal_master_pins (((ABS((hashtext((pin_id)::text))::bigint) % (20)::bigint)));
-
-CREATE INDEX IF NOT EXISTS idx_ump_root_pin_id
-  ON public.universal_master_pins (root_pin_id)
-  WHERE root_pin_id IS NOT NULL;
 
 CREATE INDEX IF NOT EXISTS idx_ump_image_signature
   ON public.universal_master_pins (image_signature)
@@ -414,7 +402,6 @@ CREATE TRIGGER trg_ump_sync_clean_domain
 CREATE TABLE IF NOT EXISTS public.pins_daily_metrics (
   pin_id VARCHAR(64) NOT NULL REFERENCES public.universal_master_pins(pin_id) ON DELETE CASCADE,
   recorded_date DATE NOT NULL DEFAULT ((NOW() AT TIME ZONE 'UTC')::date),
-  snapshot_date DATE GENERATED ALWAYS AS (recorded_date) STORED,
   is_hydrated BOOLEAN NOT NULL DEFAULT FALSE,
   save_count BIGINT,
   repin_count BIGINT,
@@ -493,14 +480,12 @@ CREATE TABLE IF NOT EXISTS public.keyword_folder_items (
   keyword_id INTEGER NOT NULL REFERENCES public.tracked_keywords(id) ON DELETE CASCADE,
   serp_top_n INTEGER CONSTRAINT chk_kfi_serp_top_n CHECK (serp_top_n IS NULL OR serp_top_n BETWEEN 5 AND 100),
   is_active BOOLEAN NOT NULL DEFAULT TRUE,
-  category VARCHAR(100),
   notes TEXT DEFAULT '',
   newborn_last_hunted_at TIMESTAMPTZ,
   newborn_next_hunt_at TIMESTAMPTZ,
   newborn_empty_cycles SMALLINT NOT NULL DEFAULT 0 CONSTRAINT chk_kfi_empty_cycles CHECK (newborn_empty_cycles >= 0),
   newborn_cadence_override_days SMALLINT DEFAULT NULL CONSTRAINT chk_kfi_newborn_cadence CHECK (newborn_cadence_override_days IS NULL OR newborn_cadence_override_days IN (0, 7, 10, 14, 30)),
   added_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  metadata JSONB NOT NULL DEFAULT '{}'::jsonb CONSTRAINT chk_kfi_metadata_obj CHECK (jsonb_typeof(metadata) = 'object'),
   UNIQUE (folder_id, keyword_id),
   CONSTRAINT fk_kfi_folder_workspace
     FOREIGN KEY (folder_id, workspace_id)
@@ -640,10 +625,6 @@ CREATE TABLE IF NOT EXISTS public.keyword_serp_promoted_pins (
 CREATE INDEX IF NOT EXISTS idx_kspp_ws_kw_active
   ON public.keyword_serp_promoted_pins (workspace_id, keyword_id, is_active_latest);
 
-CREATE INDEX IF NOT EXISTS idx_kspp_ws_domain
-  ON public.keyword_serp_promoted_pins (workspace_id, clean_domain)
-  WHERE clean_domain IS NOT NULL;
-
 -- (13/36) keyword_ignored_pins
 CREATE TABLE IF NOT EXISTS public.keyword_ignored_pins (
   workspace_id INTEGER NOT NULL REFERENCES public.workspaces(id) ON DELETE CASCADE,
@@ -720,9 +701,7 @@ CREATE TABLE IF NOT EXISTS public.competitor_boards (
 CREATE TABLE IF NOT EXISTS public.competitor_board_pins (
   competitor_id INTEGER NOT NULL REFERENCES public.competitor_profiles(id) ON DELETE CASCADE,
   board_id VARCHAR(64) NOT NULL DEFAULT '',
-  board_slug VARCHAR(64),
   pin_id VARCHAR(64) NOT NULL REFERENCES public.universal_master_pins(pin_id) ON DELETE CASCADE,
-  "position" INTEGER,
   discovered_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   PRIMARY KEY (competitor_id, board_id, pin_id)
 ) WITH (
@@ -878,7 +857,6 @@ CREATE TABLE IF NOT EXISTS public.domain_intelligence_rollup (
   decay_rate_pct NUMERIC(5,1) NOT NULL DEFAULT 0,
   arbitrage_score NUMERIC(10,2) NOT NULL DEFAULT 0,
   refreshed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   PRIMARY KEY (workspace_id, domain)
 ) WITH (
   fillfactor = 80,
@@ -921,14 +899,10 @@ CREATE TABLE IF NOT EXISTS public.candidate_graph_nodes (
   individual_prod_score NUMERIC DEFAULT 0,
   recgpt_transition_score NUMERIC DEFAULT 0,
   sequence_role VARCHAR(64) DEFAULT 'DIRECT_MATCH',
-  is_recgpt_candidate BOOLEAN DEFAULT FALSE,
-  visual_entropy_score NUMERIC DEFAULT 0,
   image_url TEXT,
   is_video BOOLEAN DEFAULT FALSE,
-  ingestion_method VARCHAR(64) DEFAULT 'uploaded',
   creator_username VARCHAR(100),
   creator_name VARCHAR(255),
-  metadata JSONB NOT NULL DEFAULT '{}'::jsonb CONSTRAINT chk_cgn_metadata_obj CHECK (jsonb_typeof(metadata) = 'object'),
   UNIQUE (seed_pin_id, candidate_pin_id)
 ) WITH (fillfactor = 80);
 
@@ -939,6 +913,9 @@ CREATE INDEX IF NOT EXISTS idx_cgn_candidate_pin
 
 CREATE INDEX IF NOT EXISTS idx_cgn_seed_extracted
   ON public.candidate_graph_nodes (seed_pin_id, extracted_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_cgn_seed_mod20
+  ON public.candidate_graph_nodes (((ABS((hashtext((seed_pin_id)::text))::bigint) % (20)::bigint)), seed_pin_id);
 
 -- (25/36) cluster_arbitrage_metrics
 CREATE TABLE IF NOT EXISTS public.cluster_arbitrage_metrics (
@@ -954,7 +931,6 @@ CREATE TABLE IF NOT EXISTS public.cluster_arbitrage_metrics (
   commercial_gap_ratio NUMERIC DEFAULT 100,
   winning_color_centroids JSONB DEFAULT '[]'::jsonb CONSTRAINT chk_cam_centroids_arr CHECK (winning_color_centroids IS NULL OR jsonb_typeof(winning_color_centroids) = 'array'),
   high_save_tokens JSONB DEFAULT '[]'::jsonb CONSTRAINT chk_cam_tokens_arr CHECK (high_save_tokens IS NULL OR jsonb_typeof(high_save_tokens) = 'array'),
-  utility_snapshot JSONB CONSTRAINT chk_cam_utility_obj CHECK (utility_snapshot IS NULL OR jsonb_typeof(utility_snapshot) = 'object'),
   analyzed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
@@ -979,14 +955,13 @@ CREATE TABLE IF NOT EXISTS public.workspace_watchlist (
   id BIGSERIAL PRIMARY KEY,
   workspace_id INTEGER NOT NULL REFERENCES public.workspaces(id) ON DELETE CASCADE,
   entity_type VARCHAR(16) NOT NULL CONSTRAINT chk_ww_entity_type CHECK (entity_type IN ('creator', 'domain', 'pin')),
-  entity_key VARCHAR(255) NOT NULL,
+  entity_key VARCHAR(255) NOT NULL CONSTRAINT chk_ww_entity_key_norm CHECK (entity_key = LOWER(LTRIM(BTRIM(entity_key), '@')) AND entity_key <> ''),
   sweep_mode VARCHAR(32) NOT NULL DEFAULT 'metrics_only' CONSTRAINT chk_ww_sweep_mode CHECK (sweep_mode IN ('metrics_only', 'full_sweep')),
   is_paused BOOLEAN NOT NULL DEFAULT FALSE,
   last_swept_at TIMESTAMPTZ,
   next_sweep_at TIMESTAMPTZ,
   notes TEXT NOT NULL DEFAULT '',
   added_from_folder_id INTEGER,
-  metadata JSONB NOT NULL DEFAULT '{}'::jsonb CONSTRAINT chk_ww_metadata_obj CHECK (jsonb_typeof(metadata) = 'object'),
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   UNIQUE (workspace_id, entity_type, entity_key),
@@ -1003,6 +978,13 @@ CREATE INDEX IF NOT EXISTS idx_ww_folder
 CREATE INDEX IF NOT EXISTS idx_ww_creator_sweep_due
   ON public.workspace_watchlist (next_sweep_at)
   WHERE entity_type = 'creator' AND sweep_mode = 'full_sweep' AND is_paused = FALSE;
+
+CREATE INDEX IF NOT EXISTS idx_ww_entity_lookup
+  ON public.workspace_watchlist (entity_type, LOWER(entity_key), workspace_id);
+
+CREATE INDEX IF NOT EXISTS idx_ww_pin_active_mod20
+  ON public.workspace_watchlist (((ABS((hashtext((entity_key)::text))::bigint) % (20)::bigint)))
+  WHERE entity_type = 'pin' AND is_paused = FALSE;
 
 -- (28/36) campaign_tracked_pins
 CREATE TABLE IF NOT EXISTS public.campaign_tracked_pins (
@@ -1024,9 +1006,8 @@ CREATE TABLE IF NOT EXISTS public.campaign_tracked_pins (
 CREATE INDEX IF NOT EXISTS idx_ctp_ws_folder
   ON public.campaign_tracked_pins (workspace_id, folder_id);
 
-CREATE INDEX IF NOT EXISTS idx_ctp_active_pin
-  ON public.campaign_tracked_pins (pin_id)
-  WHERE is_active = TRUE;
+CREATE INDEX IF NOT EXISTS idx_ctp_pin_ws
+  ON public.campaign_tracked_pins (pin_id, workspace_id);
 
 CREATE INDEX IF NOT EXISTS idx_ctp_active_mod20
   ON public.campaign_tracked_pins (((ABS((hashtext((pin_id)::text))::bigint) % (20)::bigint)))
@@ -1037,8 +1018,6 @@ CREATE TABLE IF NOT EXISTS public.campaign_pin_graph_seeds (
   folder_id INTEGER NOT NULL,
   workspace_id INTEGER NOT NULL REFERENCES public.workspaces(id) ON DELETE CASCADE,
   seed_pin_id VARCHAR(64) NOT NULL CONSTRAINT fk_cpgs_seed_pin_id REFERENCES public.universal_master_pins(pin_id) ON DELETE CASCADE,
-  label VARCHAR(255),
-  is_competitor BOOLEAN NOT NULL DEFAULT FALSE,
   source_type VARCHAR(24) NOT NULL DEFAULT 'manual' CONSTRAINT chk_cpgs_source_type CHECK (source_type IN ('manual', 'trigger', 'newborn', 'search')),
   status VARCHAR(24) NOT NULL DEFAULT 'queued' CONSTRAINT chk_cpgs_status CHECK (status IN ('queued', 'crawled', 'failed')),
   last_crawled_at TIMESTAMPTZ,
@@ -1053,8 +1032,12 @@ CREATE TABLE IF NOT EXISTS public.campaign_pin_graph_seeds (
 CREATE INDEX IF NOT EXISTS idx_cpgs_ws_folder
   ON public.campaign_pin_graph_seeds (workspace_id, folder_id);
 
-CREATE INDEX IF NOT EXISTS idx_cpgs_ws_seed
-  ON public.campaign_pin_graph_seeds (workspace_id, seed_pin_id);
+CREATE INDEX IF NOT EXISTS idx_cpgs_seed_ws
+  ON public.campaign_pin_graph_seeds (seed_pin_id, workspace_id);
+
+CREATE INDEX IF NOT EXISTS idx_cpgs_queued_mod20
+  ON public.campaign_pin_graph_seeds (((ABS((hashtext((seed_pin_id)::text))::bigint) % (20)::bigint)))
+  WHERE status = 'queued';
 
 -- (30/36) newborn_keyword_clusters
 CREATE TABLE IF NOT EXISTS public.newborn_keyword_clusters (
@@ -1223,10 +1206,6 @@ CREATE INDEX IF NOT EXISTS idx_wnp_pin_id
 CREATE INDEX IF NOT EXISTS idx_wnp_ws_stage_first_seen
   ON public.workspace_newborn_pins (workspace_id, stage, first_seen_at DESC);
 
-CREATE INDEX IF NOT EXISTS idx_wnp_ws_folder
-  ON public.workspace_newborn_pins (workspace_id, folder_id)
-  WHERE folder_id IS NOT NULL;
-
 CREATE INDEX IF NOT EXISTS idx_wnp_first_run
   ON public.workspace_newborn_pins (first_run_id)
   WHERE first_run_id IS NOT NULL;
@@ -1393,6 +1372,5 @@ CREATE INDEX IF NOT EXISTS idx_wctp_ws_comp_active
   ON public.workspace_creator_tracked_pins (workspace_id, competitor_id)
   WHERE is_active = TRUE;
 
-CREATE INDEX IF NOT EXISTS idx_wctp_pin_active
-  ON public.workspace_creator_tracked_pins (pin_id)
-  WHERE is_active = TRUE;
+CREATE INDEX IF NOT EXISTS idx_wctp_pin_ws
+  ON public.workspace_creator_tracked_pins (pin_id, workspace_id);

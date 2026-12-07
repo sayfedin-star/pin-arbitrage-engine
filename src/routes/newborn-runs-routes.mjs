@@ -232,6 +232,7 @@ export async function newbornRunsRoutesPlugin(app) {
     const { sql, workspaceId, env, ctx } = request.paeApi;
     const body = await request.json().catch(() => ({}));
     try {
+      assertOptionalSettingsPlainObject(body);
       const folderRow = await resolveNewbornFolderInput(sql, body, null, workspaceId, { requireEnabled: true });
       const effectiveBody = folderRow ? { ...body, folder_id: folderRow.id } : body;
       const rawInputs = [
@@ -284,6 +285,7 @@ export async function newbornRunsRoutesPlugin(app) {
     const { sql, workspaceId, env, ctx } = request.paeApi;
     const body = await request.json().catch(() => ({}));
     try {
+      assertOptionalSettingsPlainObject(body);
       const folderRow = await resolveNewbornFolderInput(sql, body, null, workspaceId, { requireEnabled: true });
       const effectiveBody = folderRow ? { ...body, folder_id: folderRow.id } : body;
       const rawPinIds = body?.seed_pin_ids ?? body?.pin_ids ?? (body?.pin_id !== undefined ? [body.pin_id] : []);
@@ -345,6 +347,7 @@ export async function newbornRunsRoutesPlugin(app) {
     const { sql, workspaceId, env, ctx } = request.paeApi;
     const body = await request.json().catch(() => ({}));
     try {
+      assertOptionalSettingsPlainObject(body);
       const folderRow = await resolveNewbornFolderInput(sql, body, null, workspaceId, { requireEnabled: true });
       const effectiveBody = folderRow ? { ...body, folder_id: folderRow.id } : body;
       const seedQueries = Array.isArray(body?.seed_queries) ? body.seed_queries : [];

@@ -15,7 +15,7 @@ import {
   loadPinCreatorTrackedRows
 } from './dossier-provenance-queries.mjs';
 
-export async function loadRawPinDossierRows(sql, cleanPinId, snapshotLimit = 30, workspaceId = null) {
+export async function loadRawPinDossierRows(sql, cleanPinId, snapshotLimit = 30, workspaceId = null, { wsAnchorDateOverride = undefined } = {}) {
   const effectiveSnapLimit = Math.max(1, Math.min(Number(snapshotLimit) || 30, 365));
   const cleanWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : null;
   let dbError = null;
@@ -24,9 +24,11 @@ export async function loadRawPinDossierRows(sql, cleanPinId, snapshotLimit = 30,
   };
 
   const effectiveWatchlistWid = cleanWid || 1;
-  const wsAnchorDate = cleanWid !== null
-    ? await resolvePinWorkspaceAnchorDate(sql, cleanPinId, cleanWid)
-    : null;
+  const wsAnchorDate = wsAnchorDateOverride !== undefined
+    ? wsAnchorDateOverride
+    : (cleanWid !== null
+      ? await resolvePinWorkspaceAnchorDate(sql, cleanPinId, cleanWid)
+      : null);
 
   const [
     pinRows, trajectoryRows, serpRows, creatorProfile,
@@ -107,7 +109,7 @@ export async function loadRawPinDossierRows(sql, cleanPinId, snapshotLimit = 30,
       FROM workspace_watchlist
       WHERE workspace_id = ${effectiveWatchlistWid}
         AND entity_type = 'pin'
-        AND entity_key = ${cleanPinId}
+        AND LOWER(entity_key) = LOWER(${cleanPinId})
       LIMIT 1;
     `.catch((err) => {
       captureDbErr(err);

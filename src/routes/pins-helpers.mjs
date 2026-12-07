@@ -5,9 +5,10 @@
  * and atomic workspace-scoped pin deletion helpers for `src/routes/pins.mjs`.
  */
 
+import { runInTx } from '../db/client.mjs';
 import { fetchPinFromPinterest, fetchPinFromPinResource } from '../core/pinterest/index.mjs';
 import { invalidateFolderCache, invalidateGlobalPulseCache } from '../lib/cache-registry.mjs';
-import { assertPinInWorkspace } from '../modules/pins/snapshot-service.mjs';
+import { assertPinSoleOwnerForDestructiveOp } from '../modules/workspaces/pin-admission-sql.mjs';
 import { reapOrphanedCreatorsAfterUnlink } from '../modules/workspaces/entity-lifecycle.mjs';
 import { buildCanonicalCacheKey, invalidateWorkspaceEdgeCache } from '../http/security-and-response.mjs';
 
@@ -122,15 +123,13 @@ export async function resolveLivePinForSync(pinId) {
 export async function deletePinAtomicallyInWorkspace(sql, pinId, effectiveWid) {
   let isSoleOwner = false;
   let reapedCreators = [];
-  const runInTx = async (fn) => (typeof sql?.begin === 'function' ? sql.begin(fn) : fn(sql));
-  await runInTx(async (tx) => {
-    await tx`SELECT pin_id FROM universal_master_pins WHERE pin_id = ${pinId} FOR UPDATE;`;
-    const ownership = await assertPinInWorkspace(tx, pinId, effectiveWid);
-    isSoleOwner = Number(ownership?.otherWorkspaceCount || 0) === 0;
+  await runInTx(sql, async (tx) => {
+    const ownership = await assertPinSoleOwnerForDestructiveOp(tx, pinId, effectiveWid);
+    isSoleOwner = ownership.isSoleOwner;
 
     await tx`DELETE FROM campaign_tracked_pins WHERE pin_id = ${pinId} AND workspace_id = ${effectiveWid};`;
     await tx`DELETE FROM campaign_pin_graph_seeds WHERE seed_pin_id = ${pinId} AND workspace_id = ${effectiveWid};`;
-    await tx`DELETE FROM workspace_watchlist WHERE workspace_id = ${effectiveWid} AND entity_type = 'pin' AND entity_key = ${pinId};`;
+    await tx`DELETE FROM workspace_watchlist WHERE workspace_id = ${effectiveWid} AND entity_type = 'pin' AND LOWER(entity_key) = LOWER(${pinId});`;
     await tx`DELETE FROM newborn_run_candidates WHERE workspace_id = ${effectiveWid} AND pin_id = ${pinId};`;
     await tx`DELETE FROM workspace_newborn_pins WHERE workspace_id = ${effectiveWid} AND pin_id = ${pinId};`;
     const unlinkedCreators = await tx`
@@ -140,6 +139,7 @@ export async function deletePinAtomicallyInWorkspace(sql, pinId, effectiveWid) {
     `;
     await tx`DELETE FROM keyword_ignored_pins kip WHERE kip.workspace_id = ${effectiveWid} AND kip.pin_id = ${pinId};`;
     await tx`DELETE FROM keyword_serp_positions WHERE workspace_id = ${effectiveWid} AND pin_id = ${pinId};`;
+    await tx`DELETE FROM keyword_serp_promoted_pins WHERE workspace_id = ${effectiveWid} AND pin_id = ${pinId};`;
     await tx`DELETE FROM pin_visual_search_cache WHERE workspace_id = ${effectiveWid} AND pin_id = ${pinId};`;
     await tx`DELETE FROM competitor_seed_pins WHERE workspace_id = ${effectiveWid} AND pin_id = ${pinId};`;
 
@@ -147,6 +147,7 @@ export async function deletePinAtomicallyInWorkspace(sql, pinId, effectiveWid) {
       await tx`DELETE FROM universal_master_pins WHERE pin_id = ${pinId};`;
       await tx`DELETE FROM pins_daily_metrics WHERE pin_id = ${pinId};`;
       await tx`DELETE FROM keyword_serp_positions WHERE pin_id = ${pinId};`;
+      await tx`DELETE FROM keyword_serp_promoted_pins WHERE pin_id = ${pinId};`;
       await tx`DELETE FROM competitor_board_pins WHERE pin_id = ${pinId};`;
       await tx`DELETE FROM candidate_graph_nodes WHERE candidate_pin_id = ${pinId} OR seed_pin_id = ${pinId};`;
       await tx`DELETE FROM cluster_seeds WHERE pin_id = ${pinId};`;

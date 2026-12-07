@@ -218,7 +218,7 @@ export async function runPhase4A1NullAgeAndHeadersTests() {
     seedPins: [{ pin_id: '111111111111' }],
     rules: { max_pin_age_days: 30, min_saves: 100, min_repins: 100, match_mode: 'any', seed_dedup_days: 14 }
   });
-  const cgnSelect = reuseSql.calls.find((c) => /FROM candidate_graph_nodes/i.test(c.sql));
+  const cgnSelect = reuseSql.calls.find((c) => /FROM candidate_graph_nodes cgn\b/i.test(c.sql));
   assert.ok(cgnSelect && /CASE\s+WHEN\s+COALESCE\(ump\.created_at_pinterest,\s*cgn\.pin_created_at\)\s+IS\s+NOT\s+NULL\s+THEN\s+cgn\.age_days\s+ELSE\s+NULL\s+END/i.test(cgnSelect.sql));
   assert.equal(reusePlan.qualified_reused_pin_ids.length, 0, 'Unverified NULL-age candidate must NOT pass max_pin_age_days > 0');
   assert.equal(detectEngineProvenance({}, null, 100, 0, 0), 'P2P_TWO_TOWER', 'Default null ageDays must not trigger FRESH_COLD_START');

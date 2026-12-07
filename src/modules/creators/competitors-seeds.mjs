@@ -8,6 +8,8 @@ import { jsonbParam } from '../../db/client.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { sanitizeHttpUrl } from '../../domain/wire-sanitizer.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
+import { workspaceHasFullSweepCreatorSql } from '../workspaces/ownership-sql.mjs';
+import { assertPinAdmissibleInWorkspace } from '../workspaces/pin-admission-sql.mjs';
 import { pruneOrphanCandidateGraphNodes } from '../related-pins/graph-writer.mjs';
 import { resolveNumericCompetitorId } from './competitors-seeds-and-admin.mjs';
 
@@ -45,6 +47,7 @@ export async function getCompetitorSeeds(sql, competitorId, options = {}) {
     FROM competitor_seed_pins csp
     LEFT JOIN candidate_graph_nodes cgn
       ON cgn.seed_pin_id = csp.pin_id
+     AND (csp.last_crawled_at IS NOT NULL OR cgn.extracted_at >= csp.created_at)
     WHERE csp.workspace_id = ${wid}
       AND csp.competitor_id = ${numericId}
     GROUP BY
@@ -92,23 +95,39 @@ export async function addCompetitorSeeds(sql, competitorId, pinIds = [], options
   if (cleanIds.length === 0) return { ok: true, added_count: 0 };
   cleanIds.sort();
 
+  const { admissiblePinIds } = await assertPinAdmissibleInWorkspace(sql, cleanIds, wid, {
+    competitorId: numericId,
+    requireCreatorLink: true,
+    throwOnMissing: true
+  });
+
   const metaRows = await sql`
     SELECT
-      cbp.pin_id,
+      ump.pin_id,
       ump.title,
       ump.image_url,
-      cb.name AS board_name,
+      COALESCE(
+        CASE WHEN ${workspaceHasFullSweepCreatorSql(sql, wid, 'cp')} THEN cb.name ELSE NULL END,
+        ump.board_name
+      ) AS board_name,
       ump.save_count
-    FROM competitor_board_pins cbp
-    JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
-    LEFT JOIN competitor_boards cb ON cb.competitor_id = cbp.competitor_id AND cb.board_id = cbp.board_id
-    WHERE cbp.competitor_id = ${numericId} AND cbp.pin_id = ANY(${cleanIds});
+    FROM universal_master_pins ump
+    JOIN competitor_profiles cp ON cp.id = ${numericId}
+    LEFT JOIN competitor_board_pins cbp
+      ON ${workspaceHasFullSweepCreatorSql(sql, wid, 'cp')}
+     AND cbp.competitor_id = cp.id
+     AND cbp.pin_id = ump.pin_id
+    LEFT JOIN competitor_boards cb
+      ON ${workspaceHasFullSweepCreatorSql(sql, wid, 'cp')}
+     AND cb.competitor_id = cbp.competitor_id
+     AND cb.board_id = cbp.board_id
+    WHERE ump.pin_id = ANY(${admissiblePinIds});
   `;
 
   const metaMap = new Map();
   for (const m of metaRows) metaMap.set(m.pin_id, m);
 
-  const seedRecords = cleanIds.map((pid) => {
+  const seedRecords = admissiblePinIds.map((pid) => {
     const meta = metaMap.get(pid);
     return {
       workspace_id: wid,

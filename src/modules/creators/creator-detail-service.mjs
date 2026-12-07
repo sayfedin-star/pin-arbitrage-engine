@@ -10,6 +10,9 @@ import { PINTEREST_CEILING_VALUE } from '../../core/pinterest/index.mjs';
 import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX, isPinterestInternalDomain } from '../domains/domain-constants.mjs';
 import { decodeHtmlEntities, normalizePinterestUsername, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { sanitizeHttpUrl, sanitizeWireMetadata, decodeWireBoardVase } from '../../domain/wire-sanitizer.mjs';
+import { parsePositiveWorkspaceId } from '../workspaces/context.mjs';
+import { workspaceHasFullSweepCreatorSql } from '../workspaces/ownership-sql.mjs';
+import { workspaceOwnsVisiblePinSql } from '../workspaces/pin-admission-sql.mjs';
 import {
   decodeOptionalUrl,
   computeBoardAgeDays,
@@ -44,7 +47,14 @@ export function deriveBrandPreviewAlias(domain) {
  * Retrieve comprehensive details for a creator, including profile, historical snapshots,
  * deltas, strategy age, velocity, domain ecosystem, and boards.
  */
-export async function getCompetitorDetail(sql, competitorIdOrUsername, { generateIfEmpty = false, username = '' } = {}) {
+export async function getCompetitorDetail(sql, competitorIdOrUsername, {
+  generateIfEmpty = false,
+  username = '',
+  workspaceId = null,
+  workspace_id = null,
+  hasFullSweep = undefined
+} = {}) {
+  const wid = parsePositiveWorkspaceId(workspaceId ?? workspace_id);
   let cleanUsername = username ? normalizePinterestUsername(username) : null;
   const isNumeric = typeof competitorIdOrUsername === 'number' || (typeof competitorIdOrUsername === 'string' && /^\d+$/.test(competitorIdOrUsername.trim()));
   let numericId = isNumeric ? parseInt(competitorIdOrUsername, 10) : NaN;
@@ -52,7 +62,12 @@ export async function getCompetitorDetail(sql, competitorIdOrUsername, { generat
 
   let profile = null;
   if (!isNaN(numericId)) {
-    const [pById] = await sql`SELECT * FROM competitor_profiles WHERE id = ${numericId} LIMIT 1;`;
+    const [pById] = wid !== null
+      ? await sql`
+          WITH target AS (SELECT * FROM competitor_profiles WHERE id = ${numericId} LIMIT 1)
+          SELECT cp.*, ${workspaceHasFullSweepCreatorSql(sql, wid, 'cp')} AS _ws_has_full_sweep FROM target cp;
+        `
+      : await sql`SELECT * FROM competitor_profiles WHERE id = ${numericId} LIMIT 1;`;
     if (pById) {
       const ownedHandle = normalizePinterestUsername(pById.username);
       if (cleanUsername && ownedHandle && cleanUsername !== ownedHandle) {
@@ -62,7 +77,12 @@ export async function getCompetitorDetail(sql, competitorIdOrUsername, { generat
       cleanUsername = ownedHandle;
     }
   } else if (cleanUsername) {
-    const [pByUsername] = await sql`SELECT * FROM competitor_profiles WHERE LOWER(username) = ${cleanUsername} LIMIT 1;`;
+    const [pByUsername] = wid !== null
+      ? await sql`
+          WITH target AS (SELECT * FROM competitor_profiles WHERE LOWER(username) = ${cleanUsername} LIMIT 1)
+          SELECT cp.*, ${workspaceHasFullSweepCreatorSql(sql, wid, 'cp')} AS _ws_has_full_sweep FROM target cp;
+        `
+      : await sql`SELECT * FROM competitor_profiles WHERE LOWER(username) = ${cleanUsername} LIMIT 1;`;
     if (pByUsername) { profile = pByUsername; numericId = profile.id; }
   }
   if (!profile && generateIfEmpty && cleanUsername && isNaN(numericId)) {
@@ -78,10 +98,18 @@ export async function getCompetitorDetail(sql, competitorIdOrUsername, { generat
     throw Object.assign(new Error('Competitor profile not found.'), { status: 404, statusCode: 404, code: 'NOT_FOUND' });
   }
 
+  const effectiveFullSweep = typeof hasFullSweep === 'boolean'
+    ? hasFullSweep
+    : (wid !== null ? Boolean(profile._ws_has_full_sweep) : true);
+  const { _ws_has_full_sweep: _dropFullSweep, ...cleanProfileRow } = profile;
+  profile = cleanProfileRow;
+
   const compId = profile.id;
   const normUser = cleanUsername || normalizePinterestUsername(profile.username);
 
-  const boardsPromise = (async () => {
+  const boardsPromise = !effectiveFullSweep
+    ? Promise.resolve([])
+    : (async () => {
     const rows = await sql`
       SELECT
         cb.id, cb.competitor_id, cb.board_id, cb.name, cb.url,
@@ -140,6 +168,8 @@ export async function getCompetitorDetail(sql, competitorIdOrUsername, { generat
   }
   if (resolvedPrimaryDomain && isPinterestInternalDomain(resolvedPrimaryDomain)) resolvedPrimaryDomain = '';
 
+  const scopePinFilterSql = wid !== null ? workspaceOwnsVisiblePinSql(sql, wid, 'ump') : sql`TRUE`;
+
   if (!resolvedPrimaryDomain) {
     const [domRow] = await sql`
       WITH direct_pins AS (
@@ -148,12 +178,13 @@ export async function getCompetitorDetail(sql, competitorIdOrUsername, { generat
           SELECT cbp.pin_id, ump.clean_domain, ump.save_count, 0 AS src_priority
           FROM competitor_board_pins cbp
           JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
-          WHERE cbp.competitor_id = ${compId} AND ump.pin_id ~ '^[0-9]{10,30}$'
+          WHERE ${effectiveFullSweep} = TRUE AND cbp.competitor_id = ${compId} AND ump.pin_id ~ '^[0-9]{10,30}$'
           UNION ALL
           SELECT ump.pin_id, ump.clean_domain, ump.save_count, 1 AS src_priority
           FROM universal_master_pins ump
           WHERE ${normUser} <> '' AND ump.pin_id ~ '^[0-9]{10,30}$'
             AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ${normUser}
+            AND ${scopePinFilterSql}
         ) dp_raw
         ORDER BY pin_id, src_priority ASC
       )
@@ -185,7 +216,7 @@ export async function getCompetitorDetail(sql, competitorIdOrUsername, { generat
           ump.first_discovered_at, ump.clean_domain, 0 AS src_priority
         FROM competitor_board_pins cbp
         JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
-        WHERE cbp.competitor_id = ${compId} AND ump.pin_id ~ '^[0-9]{10,30}$'
+        WHERE ${effectiveFullSweep} = TRUE AND cbp.competitor_id = ${compId} AND ump.pin_id ~ '^[0-9]{10,30}$'
         UNION ALL
         SELECT
           ump.pin_id, ump.save_count, ump.repin_count, ump.share_count, ump.daily_save_velocity,
@@ -193,6 +224,7 @@ export async function getCompetitorDetail(sql, competitorIdOrUsername, { generat
           ump.first_discovered_at, ump.clean_domain, 1 AS src_priority
         FROM universal_master_pins ump
         WHERE ump.pin_id ~ '^[0-9]{10,30}$'
+          AND ${scopePinFilterSql}
           AND (
             (${normUser} <> '' AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ${normUser})
             OR (
@@ -263,11 +295,12 @@ export async function getCompetitorDetail(sql, competitorIdOrUsername, { generat
           SELECT cbp.pin_id, ump.save_count, ump.destination_url, ump.clean_domain, 0 AS src_priority
           FROM competitor_board_pins cbp
           JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
-          WHERE cbp.competitor_id = ${compId} AND ump.pin_id ~ '^[0-9]{10,30}$'
+          WHERE ${effectiveFullSweep} = TRUE AND cbp.competitor_id = ${compId} AND ump.pin_id ~ '^[0-9]{10,30}$'
           UNION ALL
           SELECT ump.pin_id, ump.save_count, ump.destination_url, ump.clean_domain, 1 AS src_priority
           FROM universal_master_pins ump
           WHERE ump.pin_id ~ '^[0-9]{10,30}$'
+            AND ${scopePinFilterSql}
             AND (
               (${normUser} <> '' AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ${normUser})
               OR (
@@ -297,6 +330,7 @@ export async function getCompetitorDetail(sql, competitorIdOrUsername, { generat
         FROM universal_master_pins ump
         WHERE ump.pin_id ~ '^[0-9]{10,30}$'
           AND ump.clean_domain = ${resolvedPrimaryDomain}
+          AND ${scopePinFilterSql}
           AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) NOT IN ('', 'uploaded by user', 'uploaded by pinner', 'anonymous', 'community_curator', ${normUser}, ${resolvedBrandPreviewAlias})
           AND NOT EXISTS (SELECT 1 FROM direct_pins dp_ex WHERE dp_ex.pin_id = ump.pin_id)
       )
@@ -366,6 +400,7 @@ export async function getCompetitorDetail(sql, competitorIdOrUsername, { generat
   const decodedWebsiteUrl = sanitizeCreatorWebsiteUrl(profile.website_url);
 
   return {
+    has_full_sweep: effectiveFullSweep,
     profile: {
       ...profile,
       metadata: safeProfileMeta,
@@ -378,8 +413,9 @@ export async function getCompetitorDetail(sql, competitorIdOrUsername, { generat
       monthly_reach: summary.resolvedMonthlyReach,
       profile_views: summary.resolvedProfileViews,
       follower_count: Number(profile.follower_count || 0),
+      following_count: Number(profile.following_count || 0),
       total_pins: Number(profile.total_pins || boards.reduce((acc, b) => acc + (b.pin_count || 0), 0) || summary.totalCatalog || 0),
-      total_boards: boards.length > 0 ? boards.length : Number(profile.total_boards || 0),
+      total_boards: (effectiveFullSweep && boards.length > 0) ? boards.length : Number(profile.total_boards || 0),
       website_domain: resolvedPrimaryDomain || (decodedWebsiteUrl ? decodedWebsiteUrl.replace(/^https?:\/\//, '').replace(/\/.*$/, '') : ''),
       verified_domain: Boolean(resolvedPrimaryDomain || decodedWebsiteUrl),
       notes: profile.bio ? decodeHtmlEntities(profile.bio) : (safeProfileMeta?.notes || 'No internal notes set for this competitor.'),

@@ -92,7 +92,11 @@ export function createMockSql(handler = () => []) {
       for (let i = 0; i < values.length; i++) {
         const v = values[i];
         if (v && typeof v === 'object' && v.__isSqlFragment) {
-          text += v.text;
+          const offset = flatValues.length;
+          const renumbered = offset > 0
+            ? String(v.text || '').replace(/\$(\d+)/g, (_, n) => `$${offset + Number(n)}`)
+            : String(v.text || '');
+          text += renumbered;
           flatValues.push(...v.values);
         } else {
           flatValues.push(v);
@@ -113,26 +117,75 @@ export function createMockSql(handler = () => []) {
       return { __isSqlFragment: true, text: '', values: [strings] };
     }
     const { text, values: flatValues } = flattenTemplate(strings, values);
-    const entry = { sql: text, values: flatValues, rawStrings: strings };
-    calls.push(entry);
-    const out = handler(text, flatValues, calls);
-    const promise = Promise.resolve(out === undefined ? [] : out);
-    // Attach fragment metadata for composable sql`...` sub-expressions (e.g. sql-guards.mjs)
-    promise.__isSqlFragment = true;
-    promise.text = text;
-    promise.values = flatValues;
-    return promise;
+    let execPromise = null;
+    const ensureExecuted = () => {
+      if (!execPromise) {
+        const entry = { sql: text, values: flatValues, rawStrings: strings };
+        calls.push(entry);
+        execPromise = new Promise((resolve, reject) => {
+          try {
+            const out = handler(text, flatValues, calls);
+            resolve(out === undefined ? [] : out);
+          } catch (err) {
+            reject(err);
+          }
+        });
+      }
+      return execPromise;
+    };
+    return {
+      __isSqlFragment: true,
+      text,
+      values: flatValues,
+      then(onFulfilled, onRejected) {
+        return ensureExecuted().then(onFulfilled, onRejected);
+      },
+      catch(onRejected) {
+        return ensureExecuted().catch(onRejected);
+      },
+      finally(onFinally) {
+        return ensureExecuted().finally(onFinally);
+      }
+    };
   }
 
   sql.calls = calls;
   sql.noRetry = sql;
   sql.json = (v) => JSON.stringify(v);
   sql.options = { max: 5, idle_timeout: 20, max_lifetime: 300, connect_timeout: 15 };
-  sql.unsafe = async (queryText, params = []) => {
-    const entry = { sql: String(queryText), values: params, unsafe: true };
-    calls.push(entry);
-    const out = handler(String(queryText), params, calls);
-    return out === undefined ? [] : out;
+  sql.unsafe = (queryText, params = []) => {
+    const text = String(queryText);
+    const flatValues = Array.isArray(params) ? [...params] : [];
+    let execPromise = null;
+    const ensureExecuted = () => {
+      if (!execPromise) {
+        const entry = { sql: text, values: flatValues, unsafe: true };
+        calls.push(entry);
+        execPromise = new Promise((resolve, reject) => {
+          try {
+            const out = handler(text, flatValues, calls);
+            resolve(out === undefined ? [] : out);
+          } catch (err) {
+            reject(err);
+          }
+        });
+      }
+      return execPromise;
+    };
+    return {
+      __isSqlFragment: true,
+      text,
+      values: flatValues,
+      then(onFulfilled, onRejected) {
+        return ensureExecuted().then(onFulfilled, onRejected);
+      },
+      catch(onRejected) {
+        return ensureExecuted().catch(onRejected);
+      },
+      finally(onFinally) {
+        return ensureExecuted().finally(onFinally);
+      }
+    };
   };
   sql.begin = async (fn) => {
     const txCallsBefore = calls.length;

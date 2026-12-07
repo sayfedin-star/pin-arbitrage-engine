@@ -6,7 +6,7 @@
  * serp-dossier-service.mjs and folders-crud.mjs depend downward cleanly with zero cycles.
  */
 
-import { jsonbParam } from '../../db/client.mjs';
+import { jsonbParam, runInTx } from '../../db/client.mjs';
 import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import {
   decodeWireTextOnce,
@@ -349,11 +349,11 @@ export async function ignoreAndRemoveSerpPin(sql, {
   }
 
   const wid = (Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0) ? Number(workspaceId) : 1;
-  const runInTx = async (fn) => (!inTransaction && typeof sql?.begin === 'function' ? sql.begin(fn) : fn(sql));
+  const execInTx = (fn) => (inTransaction ? fn(sql) : runInTx(sql, fn));
 
   if (normalizedPairs.length === 1) {
     const [{ keyword_id: kid, pin_id: pid, ignored_reason: ignReason }] = normalizedPairs;
-    const deletedRows = await runInTx(async (tx) => {
+    const deletedRows = await execInTx(async (tx) => {
       await tx`
         INSERT INTO keyword_ignored_pins (workspace_id, keyword_id, pin_id, ignored_reason, ignored_at)
         VALUES (${wid}, ${kid}, ${pid}, ${ignReason}, NOW())
@@ -380,7 +380,7 @@ export async function ignoreAndRemoveSerpPin(sql, {
     };
   }
 
-  const deletedRows = await runInTx(async (tx) => {
+  const deletedRows = await execInTx(async (tx) => {
     await tx`
       INSERT INTO keyword_ignored_pins (workspace_id, keyword_id, pin_id, ignored_reason, ignored_at)
       SELECT ${wid}, x.keyword_id, x.pin_id, x.ignored_reason, NOW()

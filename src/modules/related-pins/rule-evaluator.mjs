@@ -298,7 +298,6 @@ export async function planSeedDedupAndReuse(sql, {
 
     if (fid !== null && linkReusedToCampaign) {
       // Record fresh seeds on the campaign as already crawled (preserving last_crawled_at)
-      const freshLabels = freshSeedsToReuse.map((s) => s.label);
       const freshCrawledAts = freshSeedsToReuse.map((s) => (
         s.last_crawled_at instanceof Date ? s.last_crawled_at.toISOString() : String(s.last_crawled_at || new Date(nowMs).toISOString())
       ));
@@ -311,19 +310,18 @@ export async function planSeedDedupAndReuse(sql, {
       `;
       await sql`
         INSERT INTO campaign_pin_graph_seeds (
-          folder_id, workspace_id, seed_pin_id, label, source_type, status, last_crawled_at, created_at
+          folder_id, workspace_id, seed_pin_id, source_type, status, last_crawled_at, created_at
         )
         SELECT
           ${fid},
           ${wid},
           p.pin_id,
-          p.label,
           'trigger',
           'crawled',
           p.last_crawled_at::timestamptz,
           NOW()
-        FROM UNNEST(${freshIds}::text[], ${freshLabels}::text[], ${freshCrawledAts}::text[])
-          AS p(pin_id, label, last_crawled_at)
+        FROM UNNEST(${freshIds}::text[], ${freshCrawledAts}::text[])
+          AS p(pin_id, last_crawled_at)
         ORDER BY p.pin_id ASC
         ON CONFLICT (folder_id, seed_pin_id) DO UPDATE SET
           status = 'crawled',

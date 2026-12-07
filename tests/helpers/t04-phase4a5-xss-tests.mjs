@@ -12,7 +12,7 @@ import {
   sanitizeWireUrlOrRelativePath,
   sanitizeDossierSnapMeta
 } from '../../src/modules/pins/dossier-normalizers.mjs';
-import { assertPinInWorkspace } from '../../src/modules/pins/snapshot-service.mjs';
+import { assertPinVisibleWithAnchor } from '../../src/modules/workspaces/ownership-sql.mjs';
 import { buildIdeasLink } from '../../src/modules/pins/annotations-intel.mjs';
 import { TEST_API_KEY, createMockSql, makeTestApp } from './mock-harness.mjs';
 
@@ -48,7 +48,7 @@ export async function runPhase4A5PinXssSanitizationTests() {
 
   // End-to-end GET /api/pins/:pin_id with poisoned wire columns + metadata
   const xssDossierSql = createMockSql((q) => {
-    if (q.includes('WITH pin_workspaces AS')) return [{ owned: true, other_workspace_count: 0 }];
+    if (q.includes('WITH visible_links')) return [{ owned: true, anchor_ts: '2026-11-01T00:00:00Z' }];
     if (q.includes('FROM universal_master_pins') && q.includes('first_discovered_pillar')) {
       return [{
         pin_id: '777888999000111',
@@ -143,7 +143,7 @@ export async function runPhase4A5PinXssSanitizationTests() {
 
   // Safe URLs remain intact end-to-end
   const safeDossierSql = createMockSql((q) => {
-    if (q.includes('WITH pin_workspaces AS')) return [{ owned: true, other_workspace_count: 0 }];
+    if (q.includes('WITH visible_links')) return [{ owned: true, anchor_ts: '2026-11-01T00:00:00Z' }];
     if (q.includes('FROM universal_master_pins') && q.includes('first_discovered_pillar')) {
       return [{
         pin_id: '777888999000222',
@@ -229,23 +229,24 @@ export async function runPhase4A5PinXssSanitizationTests() {
   const badSlashIdea = buildIdeasLink({ fallbackUrl: '/ideas/boho\\evil/', term: 'boho' });
   assert.equal(badSlashIdea.includes('\\'), false);
 
-  // WS1 ungrouped keyword serp_positions & source_folder_id creator branches in dossier-queries & snapshot-service
+  // V6 symmetric ownership branches in ownership-sql.mjs & dossier-queries.mjs
   const ws1DossierSql = createMockSql((q) => {
-    if (q.includes('WITH pin_workspaces AS')) return [{ owned: true, other_workspace_count: 0 }];
+    if (q.includes('WITH visible_links')) return [{ owned: true, anchor_ts: '2026-11-01T00:00:00Z' }];
     if (q.includes('FROM universal_master_pins') && q.includes('first_discovered_pillar')) {
       return [{ pin_id: '777888999000444', title: 'WS1 Ungrouped Pin', save_count: 10 }];
     }
     return [];
   });
-  await assertPinInWorkspace(ws1DossierSql, '777888999000444', 1);
-  const pinWsCte = ws1DossierSql.calls.find((c) => c.sql.includes('WITH pin_workspaces AS'))?.sql || '';
-  assert.match(pinWsCte, /SELECT 1 AS wid FROM keyword_serp_positions ksp_ug/i);
-  assert.match(pinWsCte, /cp_s\.source_folder_id/i);
+  await assertPinVisibleWithAnchor(ws1DossierSql, '777888999000444', 1);
+  const pinWsCte = ws1DossierSql.calls.find((c) => c.sql.includes('WITH visible_links'))?.sql || '';
+  assert.match(pinWsCte, /FROM keyword_serp_positions ksp/i);
+  assert.match(pinWsCte, /FROM keyword_serp_promoted_pins kspp/i);
   assert.match(pinWsCte, /workspace_watchlist ww_c/i);
+  assert.match(pinWsCte, /FROM candidate_graph_nodes cgn/i);
 
   await fetchUniversalPinDossier({ sql: ws1DossierSql, pinId: '777888999000444', workspaceId: 1 });
   const serpQuery = ws1DossierSql.calls.find((c) => c.sql.includes('FROM keyword_serp_positions ksp') && c.sql.includes('vacuum_opportunity_score'))?.sql || '';
   const cpQuery = ws1DossierSql.calls.find((c) => c.sql.includes('FROM competitor_profiles cp'))?.sql || '';
-  assert.match(serpQuery, /NOT EXISTS \(\s*SELECT 1 FROM keyword_folder_items kfi_any WHERE kfi_any\.keyword_id = ksp\.keyword_id/i);
-  assert.match(cpQuery, /kf_src\.id = cp\.source_folder_id/i);
+  assert.match(serpQuery, /FROM workspace_keywords wk_ws/i);
+  assert.match(cpQuery, /folder_competitor_items/i);
 }

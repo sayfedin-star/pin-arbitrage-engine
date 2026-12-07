@@ -49,10 +49,12 @@ export async function runRoutesIdorAndRetirementsTests({ rulesShimRetired = fals
       }
       if (/WITH creator_workspaces AS|BOOL_OR\(wid\s*=/i.test(q)) {
         const wid = Number(vals[vals.length - 1]);
-        return wid === 1 ? [{ owned: true, other_workspace_count: 1 }] : [{ owned: false, other_workspace_count: 1 }];
+        return wid === 1
+          ? [{ owned: true, other_workspace_count: 1, has_full_sweep: true }]
+          : [{ owned: false, other_workspace_count: 1, has_full_sweep: false }];
       }
       if (q.includes('FROM competitor_profiles')) {
-        return [{ id: 77, username: 'ws1_only_creator', source_folder_id: 13 }];
+        return [{ id: 77, username: 'ws1_only_creator', source_folder_id: 13, has_full_sweep: true }];
       }
       if (q.includes('FROM workspace_settings')) {
         return [{ workspace_id: 1, max_pin_age_days: 30, min_repin_count: 20, min_save_count: 0, default_serp_top_n: 20, watchlist_sweep_interval_days: 7 }];
@@ -265,6 +267,9 @@ export async function runRoutesIdorAndRetirementsTests({ rulesShimRetired = fals
       ];
     }
     if (/FROM keyword_folders/i.test(q)) return [{ id: 42, name: 'Folder 42', workspace_id: 1, metadata: {} }];
+    if (/FROM folder_competitor_items fci/i.test(q) && /ORDER BY cp\.monthly_reach DESC/i.test(q)) {
+      return [{ id: 31, username: 'folder42_creator', display_name: 'Folder &amp; 42', monthly_reach: 5000, profile_views: 9000, total_pins: 40 }];
+    }
     if (/FROM folder_competitor_items fci/i.test(q)) return [{ competitor_id: 31, handle: 'folder42_creator' }];
     if (/WITH ws_profiles AS/i.test(q)) {
       return [{ total_scoped_creators: 1, active_count: 1, paused_count: 0, total_audience: 5000, total_impressions: 9000, pins_tracked: 40 }];

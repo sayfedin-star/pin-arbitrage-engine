@@ -18,6 +18,10 @@ import {
 } from './context.mjs';
 import { reapOrphanedCreatorsAfterUnlink } from './entity-lifecycle.mjs';
 import {
+  assertPinAdmissibleInWorkspace,
+  assertDomainAdmissibleInWorkspace
+} from './pin-admission-sql.mjs';
+import {
   queryWatchlistCampaignMaps,
   formatWatchlistMutationRow,
   formatWatchlistListItem
@@ -89,20 +93,24 @@ export async function listWatchlist(sql, { workspaceId = DEFAULT_WORKSPACE_ID, e
         cp.monthly_reach AS creator_monthly_reach,
         cp.profile_views AS creator_profile_views,
         cp.total_pins AS creator_total_pins,
-        COALESCE(
-          NULLIF((SELECT COUNT(DISTINCT LOWER(TRIM(cb.name)))::int FROM competitor_boards cb WHERE cb.competitor_id = cp.id), 0),
-          cp.total_boards
-        ) AS creator_total_boards,
+        CASE
+          WHEN w.sweep_mode = 'full_sweep' AND w.is_paused = FALSE THEN
+            COALESCE(
+              NULLIF((SELECT COUNT(DISTINCT LOWER(TRIM(cb.name)))::int FROM competitor_boards cb WHERE cb.competitor_id = cp.id), 0),
+              cp.total_boards
+            )
+          ELSE cp.total_boards
+        END AS creator_total_boards,
         cp.delta_reach_24h AS creator_delta_reach_24h,
         cp.delta_views_24h AS creator_delta_views_24h,
         ump.title AS pin_title,
         ump.image_url AS pin_image_url,
         ump.save_count AS pin_save_count,
         ump.repin_count AS pin_repin_count,
-        ump.daily_save_velocity AS pin_daily_save_velocity,
-        ump.daily_repin_velocity AS pin_daily_repin_velocity,
-        ump.delta_saves_24h AS pin_delta_saves_24h,
-        ump.delta_repins_24h AS pin_delta_repins_24h,
+        CASE WHEN COALESCE(pin_anchor.has_multi_day, FALSE) THEN ump.daily_save_velocity ELSE NULL END AS pin_daily_save_velocity,
+        CASE WHEN COALESCE(pin_anchor.has_multi_day, FALSE) THEN ump.daily_repin_velocity ELSE NULL END AS pin_daily_repin_velocity,
+        CASE WHEN COALESCE(pin_anchor.has_multi_day, FALSE) THEN ump.delta_saves_24h ELSE NULL END AS pin_delta_saves_24h,
+        CASE WHEN COALESCE(pin_anchor.has_multi_day, FALSE) THEN ump.delta_repins_24h ELSE NULL END AS pin_delta_repins_24h,
         COALESCE(ump.clean_domain, ump.domain, '') AS pin_domain,
         dir.total_pins AS domain_total_pins,
         dir.total_saves AS domain_total_saves,
@@ -114,6 +122,13 @@ export async function listWatchlist(sql, { workspaceId = DEFAULT_WORKSPACE_ID, e
         ON w.entity_type = 'creator' AND LOWER(cp.username) = LOWER(w.entity_key)
       LEFT JOIN universal_master_pins ump
         ON w.entity_type = 'pin' AND ump.pin_id = w.entity_key
+      LEFT JOIN LATERAL (
+        SELECT (COUNT(DISTINCT pdm.recorded_date) >= 2) AS has_multi_day
+        FROM pins_daily_metrics pdm
+        WHERE w.entity_type = 'pin'
+          AND pdm.pin_id = ump.pin_id
+          AND pdm.recorded_date >= (w.created_at AT TIME ZONE 'UTC')::date
+      ) pin_anchor ON TRUE
       LEFT JOIN domain_intelligence_rollup dir
         ON w.entity_type = 'domain' AND dir.workspace_id = w.workspace_id AND LOWER(dir.domain) = LOWER(w.entity_key)
       LEFT JOIN domain_facts df
@@ -166,6 +181,12 @@ export async function upsertWatchlistItem(sql, {
 
   const cleanKey = normalizeWatchlistEntityKey(cleanType, entityKey);
   if (!cleanKey) throw badWatchReq(`Invalid entity_key for ${cleanType}.`);
+
+  if (cleanType === 'pin') {
+    await assertPinAdmissibleInWorkspace(sql, cleanKey, wid, { throwOnMissing: true });
+  } else if (cleanType === 'domain') {
+    await assertDomainAdmissibleInWorkspace(sql, cleanKey, wid);
+  }
 
   const rawMode = sweepMode !== undefined ? sweepMode : creatorTrackingMode;
   const cleanMode = normalizeWatchlistSweepMode(rawMode);

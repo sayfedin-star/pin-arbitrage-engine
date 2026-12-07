@@ -37,8 +37,11 @@ export async function runPhase4A9CircuitBreakerTests() {
   let insertedKeywords = 0;
   const sql = createMockSql((q, vals) => {
     if (/FROM workspaces w/i.test(q)) return WORKSPACES_FIXTURE;
+    if (/WITH visible_links/i.test(q)) return [{ owned: true, anchor_ts: '2026-01-01T00:00:00.000Z' }];
+    if (/WITH visible_pins/i.test(q)) return [{ pin_id: '900000000101' }];
+    if (/SELECT DISTINCT ump\.pin_id/i.test(q)) return [{ pin_id: '900000000101' }];
     if (/WITH creator_workspaces/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
-    if (/FROM competitor_profiles/i.test(q)) return [{ id: 10, username: 'chef_baker', is_active: true, metadata: {} }];
+    if (/FROM competitor_profiles/i.test(q)) return [{ id: 10, username: 'chef_baker', is_active: true, owned: true, other_workspace_count: 0, has_full_sweep: true, metadata: {} }];
     if (/FROM competitor_boards/i.test(q)) return [{ id: 1, board_id: 'b1', name: 'Dinner', url: '/chef_baker/dinner/', metadata: {} }];
     if (/FROM keyword_folders/i.test(q)) return [{ id: 10, workspace_id: 1, name: 'Camp', serp_crawl_enabled: true, metadata: {} }];
     if (/FROM workspace_settings/i.test(q)) return [{ workspace_id: 1, execution_mode: 'direct', rule_profiles: [] }];
@@ -59,7 +62,9 @@ export async function runPhase4A9CircuitBreakerTests() {
   let outboundCalls = 0;
   const app = makeTestApp({ sql, env: { GITHUB_TOKEN: '', GITHUB_PAT: '' } });
   try {
-    await tripPinterestCircuitBreaker({}, 'phase_4a9_cb_open', 120);
+    await tripPinterestCircuitBreaker({}, 'phase_4a9_cb_open', 120, 'www');
+    await tripPinterestCircuitBreaker({}, 'phase_4a9_cb_open', 120, 'pidgets');
+    await tripPinterestCircuitBreaker({}, 'phase_4a9_cb_open', 120, 'trends');
     await withMockedGlobalFetch(async () => {
       outboundCalls++;
       return new Response(JSON.stringify({ resource_response: { data: {} } }), {
@@ -158,7 +163,7 @@ export async function runPhase4A9CircuitBreakerTests() {
       assert.equal(dispatchedRef, 'main');
     });
   } finally {
-    await resetPinterestCircuitBreaker({});
+    resetPinterestCircuitBreaker();
     await app.close();
   }
 }
@@ -299,32 +304,23 @@ export async function runPhase4A9OutboundJsonbSweepTests() {
     assert.ok(Array.isArray(inbox.json().items[0].promoted_destinations), 'Inbox promoted_destinations must remain an Array (not {})');
     assert.equal(inbox.json().items[0].promoted_destinations[0], 'campaign_folder:10');
 
-    // 3. PUT & GET /api/workspaces/settings rule_profiles: URL stripped on write, 1x decoded on write+read (never 2x)
+    // 3. PUT & GET /api/workspaces/settings roundtrip + retired /api/newborn/rules -> 404
     const putWs = await app.inject({
       method: 'PUT',
       url: '/api/workspaces/settings',
       headers: WS_HEADERS(1),
-      payload: JSON.stringify({ rule_profiles: [{ name: DOUBLE_ENCODED_RAW, url: 'javascript:alert(1)' }] })
+      payload: JSON.stringify({ default_serp_top_n: 20, execution_mode: 'fleet' })
     });
     assert.equal(putWs.statusCode, 200);
-    assert.equal(putWs.json().settings.rule_profiles[0].name, SINGLE_DECODED_EXPECTED);
-    assert.equal(putWs.json().settings.rule_profiles[0].url, undefined);
-    assert.equal(persistedRuleProfiles[0].name, DOUBLE_ENCODED_RAW, 'Persisted rule_profiles must NOT pre-decode text');
-    assert.equal(persistedRuleProfiles[0].url, undefined, 'Persisted rule_profiles must strip dangerous URLs');
+    assert.equal(putWs.json().settings.default_serp_top_n, 20);
 
     const getWs = await app.inject({ method: 'GET', url: '/api/workspaces/settings', headers: WS_HEADERS(1) });
     assert.equal(getWs.statusCode, 200);
-    assert.equal(getWs.json().settings.rule_profiles[0].name, SINGLE_DECODED_EXPECTED);
+    assert.equal(getWs.json().settings.execution_mode, 'fleet');
 
-    // 4. GET /api/newborn/rules sanitizes name, description & configs
+    // 4. GET /api/newborn/rules is permanently retired (404) in V6
     const rp = await app.inject({ method: 'GET', url: '/api/newborn/rules', headers: WS_HEADERS(1) });
-    assert.equal(rp.statusCode, 200);
-    const prof = rp.json().profiles[0];
-    assert.equal(prof.name, SINGLE_DECODED_EXPECTED);
-    assert.equal(prof.description, SINGLE_DECODED_EXPECTED);
-    assert.equal(prof.surfaces_config.url, undefined);
-    assert.equal(prof.qualification_config.image_url, undefined);
-    assert.equal(prof.automation_config.link, undefined);
+    assert.equal(rp.statusCode, 404);
   } finally {
     await app.close();
   }

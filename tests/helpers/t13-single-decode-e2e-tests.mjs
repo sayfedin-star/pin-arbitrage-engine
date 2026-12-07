@@ -25,8 +25,9 @@ export async function runPhase4A9SingleDecodeE2eTests() {
   const hostile = { toString: 1, valueOf: 1 };
   const sql = createMockSql((q) => {
     if (/FROM workspaces w/i.test(q)) return WORKSPACES_FIXTURE;
-    if (/WITH pin_workspaces AS/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
-    if (/BOOL_OR\(kf\.workspace_id/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
+    if (/WITH visible_links/i.test(q)) return [{ owned: true, anchor_ts: '2026-01-01T00:00:00.000Z' }];
+    if (/WITH caller_links AS|WITH pin_workspaces AS/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
+    if (/WITH kw_workspaces AS|BOOL_OR\(kf\.workspace_id/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
     if (/WITH creator_workspaces/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
     if (/FROM keyword_folders/i.test(q)) return [{ id: 10, workspace_id: 1, name: DOUBLE_ENCODED_RAW, metadata: {} }];
 
@@ -60,13 +61,13 @@ export async function runPhase4A9SingleDecodeE2eTests() {
     }
 
     // 2. SERP Compare (active + displaced)
-    if (/FROM tracked_keywords/i.test(q) && /popular_pins/i.test(q)) {
+    if (/FROM (?:workspace_keywords|tracked_keywords)/i.test(q) && /popular_pins/i.test(q)) {
       return [{ id: 50, popular_pins: [{ pin_id: hostile, title: DOUBLE_ENCODED_RAW, image_url: hostile, link: hostile, destination_url: hostile }] }];
     }
-    if (/FROM tracked_keywords/i.test(q) && /WHERE id =/i.test(q)) {
+    if (/FROM tracked_keywords/i.test(q) && /WHERE (?:tk\.)?id =/i.test(q)) {
       return [{ id: 50, keyword: DOUBLE_ENCODED_RAW, last_crawled_at: new Date().toISOString(), metadata: {} }];
     }
-    if (/FROM keyword_serp_positions ksp/i.test(q) && /ksp\.is_displaced = FALSE/i.test(q) && /ORDER BY ksp\.rank_position ASC/i.test(q)) {
+    if (/FROM keyword_serp_positions ksp/i.test(q) && /ksp\.is_displaced = FALSE/i.test(q) && /ORDER BY (?:COALESCE\()?ksp\.rank_position/i.test(q)) {
       return [{
         pin_id: '900000000902', keyword_id: 50, rank_position: 1, title: DOUBLE_ENCODED_RAW,
         board_name: DOUBLE_ENCODED_RAW, description: DOUBLE_ENCODED_RAW,
@@ -86,7 +87,9 @@ export async function runPhase4A9SingleDecodeE2eTests() {
     }
 
     // 3. Domain Dossier & Blueprint
-    if (/FROM domain_intelligence_rollup/i.test(q) && /WHERE domain =/i.test(q)) {
+    if (/WITH ws_pin_scope AS/i.test(q)) return [{ domain: 'shop.example.com' }];
+    if (/FROM workspace_watchlist/i.test(q) && /AS dom/i.test(q)) return [{ dom: 'shop.example.com' }];
+    if (/FROM (?:domain_facts|domain_intelligence_rollup)/i.test(q) && /WHERE domain =/i.test(q)) {
       return [{ domain: 'shop.example.com', age_days: 500, age_years: 1.4, ad_network: 'mediavine' }];
     }
     if (/FROM keyword_serp_positions ksp/i.test(q) && /ump\.clean_domain/i.test(q) && /tk\.keyword AS keyword_name/i.test(q)) {
@@ -128,6 +131,7 @@ export async function runPhase4A9SingleDecodeE2eTests() {
       return [{
         id: 10, username: 'chef', display_name: DOUBLE_ENCODED_RAW, custom_label: DOUBLE_ENCODED_RAW,
         bio: '', avatar_url: 'https://i.pinimg.com/75x75/c.jpg', website_url: 'https://shop.example.com',
+        owned: true, other_workspace_count: 0, has_full_sweep: true,
         metadata: { notes: DOUBLE_ENCODED_RAW }
       }];
     }

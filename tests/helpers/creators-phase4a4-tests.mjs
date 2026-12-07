@@ -59,6 +59,7 @@ export async function runPhase4A4GuardsTests() {
           monthly_reach: 12000,
           profile_views: 30000,
           total_pins: 5,
+          has_full_sweep: true,
           metadata: {}
         };
         stateProfiles.push(row);
@@ -98,37 +99,21 @@ export async function runPhase4A4GuardsTests() {
       }
       const owned = ownerWids.has(wid);
       const other = [...ownerWids].filter((w) => w !== wid).length;
-      return [{ owned, other_workspace_count: other }];
-    }
-    if (q.includes('SELECT workspace_id, LOWER(LTRIM(BTRIM(entity_key)')) {
-      return stateWatchlist.map((w) => ({ workspace_id: w.workspace_id, handle: w.entity_key }));
-    }
-    if (q.includes('SELECT LOWER(TRIM(entity_key)) AS handle') && q.includes('FROM workspace_watchlist')) {
-      const wid = Number(vals[0]);
-      return stateWatchlist.filter((w) => w.workspace_id === wid).map((w) => ({ handle: w.entity_key }));
-    }
-    if (q.includes('SELECT kf.workspace_id, fci.competitor_id')) {
-      return stateFci.map((f) => {
-        const p = stateProfiles.find((x) => x.id === f.competitor_id);
-        return { workspace_id: f.workspace_id, competitor_id: f.competitor_id, handle: p?.username || '' };
-      });
-    }
-    if (q.includes('SELECT DISTINCT fci.competitor_id') && q.includes('FROM folder_competitor_items')) {
-      const wid = Number(vals[0]);
-      return stateFci.filter((f) => f.workspace_id === wid).map((f) => {
-        const p = stateProfiles.find((x) => x.id === f.competitor_id);
-        return { competitor_id: f.competitor_id, handle: p?.username || '' };
-      });
-    }
-    if (q.includes('FROM competitor_profiles') && q.includes('LIMIT 1')) {
-      const arg = vals[0];
-      return stateProfiles.filter((p) => p.id === Number(arg) || p.username === String(arg || '').toLowerCase());
+      return [{ owned, other_workspace_count: other, has_full_sweep: owned }];
     }
     if (q.includes('FROM competitor_profiles') && q.includes('total_profiles')) {
       return [{ total_profiles: stateProfiles.length, active_count: stateProfiles.length, paused_count: 0, total_audience: 12000 * stateProfiles.length, total_impressions: 30000 * stateProfiles.length, combined_reach: 12000 * stateProfiles.length, total_pins_tracked: 5 * stateProfiles.length }];
     }
-    if (q.includes('FROM competitor_profiles') && q.includes('ORDER BY')) {
-      return stateProfiles;
+    if (q.includes('FROM competitor_profiles') && q.includes('ORDER BY cp.monthly_reach DESC')) {
+      const wid = Number(vals[0]);
+      return stateProfiles.filter((p) => (
+        stateWatchlist.some((w) => w.workspace_id === wid && w.entity_key === p.username) ||
+        stateFci.some((f) => f.workspace_id === wid && f.competitor_id === p.id)
+      ));
+    }
+    if (q.includes('FROM competitor_profiles') && q.includes('LIMIT 1')) {
+      const arg = vals[0];
+      return stateProfiles.filter((p) => p.id === Number(arg) || p.username === String(arg || '').toLowerCase());
     }
     return [];
   });
@@ -247,10 +232,11 @@ export async function runPhase4A4GuardsTests() {
     assert.ok(umpCalls[0].values.includes(2), 'Attack Vector A: scopeWid must stay 2 even when account is provided');
     assert.ok(umpCalls[1].values.includes('sec') && !umpCalls[1].values.includes('%sec%'));
     assert.ok(umpCalls[1].values.includes(2), 'Attack Vector B: scopeWid must stay 2 even when account is provided');
-    // WS1 scopeWid=1 includes both competitor_board_pins exclusion AND workspace_watchlist exact exclusion
+    // WS1 scopeWid=1 uses symmetric V6 workspace_watchlist (full_sweep) + workspace_creator_tracked_pins
     assert.ok(umpCalls[2].values.includes(1));
-    assert.ok(umpCalls[2].sql.includes('OR EXISTS (SELECT 1 FROM competitor_board_pins cbp WHERE cbp.pin_id = ump.pin_id AND cbp.competitor_id = cp.id)'));
-    assert.ok(umpCalls[2].sql.includes('ww.workspace_id <> 1 AND ww.entity_type = \'creator\' AND LOWER(LTRIM(BTRIM(ww.entity_key), \'@\'))'));
+    assert.ok(umpCalls[2].sql.includes('workspace_watchlist ww'));
+    assert.ok(umpCalls[2].sql.includes("sweep_mode = 'full_sweep'"));
+    assert.ok(umpCalls[2].sql.includes('workspace_creator_tracked_pins wctp'));
   } finally {
     await vecApp.close();
   }
@@ -264,7 +250,7 @@ export async function runPhase4A4GuardsTests() {
       ];
     }
     if (/WITH creator_workspaces AS|BOOL_OR\(wid\s*=/i.test(q)) {
-      return [{ owned: true, other_workspace_count: 0 }];
+      return [{ owned: true, other_workspace_count: 0, has_full_sweep: true }];
     }
     if (q.includes('SELECT LOWER(TRIM(entity_key)) AS handle') && q.includes('FROM workspace_watchlist')) {
       return [{ handle: 'xss_chef' }];
@@ -305,6 +291,7 @@ export async function runPhase4A4GuardsTests() {
       return [{
         id: 333,
         username: 'xss_chef',
+        has_full_sweep: true,
         display_name: 'XSS &amp; Chef',
         avatar_url: '&#106;avascript:alert(1)',
         website_url: 'javascript:alert(2)',

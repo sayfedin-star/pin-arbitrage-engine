@@ -47,8 +47,8 @@ export async function runPhase4A5GuardsTests() {
     const umpQueries = p23Sql.calls.filter((c) => c.sql.includes('FROM universal_master_pins ump'));
     assert.equal(umpQueries.length, 2, 'Both SELECT and COUNT(*) queries must execute');
     for (const qObj of umpQueries) {
-      assert.ok(qObj.sql.includes('folder_competitor_items fci'));
       assert.ok(qObj.sql.includes('workspace_watchlist ww'));
+      assert.ok(qObj.sql.includes("sweep_mode = 'full_sweep'"), 'W5: GET /api/creators/pins must gate catalog pins strictly by active full_sweep watchlist');
       assert.ok(qObj.sql.includes('workspace_creator_tracked_pins wctp'));
       assert.equal(qObj.sql.includes('source_folder_id'), false, 'V6 queries must never reference retired cp.source_folder_id');
       assert.equal(qObj.sql.includes('<> 1'), false, 'V6 queries must be symmetric (WS1 === WSN)');
@@ -129,7 +129,7 @@ export async function runPhase4A5GuardsTests() {
     }
     if (/INSERT INTO workspace_watchlist/i.test(q)) {
       const wid = Number(vals[0]);
-      const key = String(vals[2] || vals[1]).toLowerCase();
+      const key = String(vals[1] === 'creator' ? vals[2] : vals[1]).toLowerCase();
       if (!watchlist.some((w) => w.workspace_id === wid && w.entity_key === key)) {
         watchlist.push({ workspace_id: wid, entity_type: 'creator', entity_key: key });
       }

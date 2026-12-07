@@ -23,6 +23,7 @@ import { jsonbParam } from '../../db/client.mjs';
 import {
   deleteCompetitor,
   enrollCreatorWorkspaceLink,
+  pruneDeadZeroOneCreators,
   sanitizeCreatorProfileWire
 } from './competitors-seeds-and-admin.mjs';
 import { persistCompetitorSyncArtifacts } from './competitors-sync-persist.mjs';
@@ -68,11 +69,29 @@ export async function trackCompetitor(
     }
   }
 
+  const parsedTrackWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : null;
   if (hasSyncedTelemetry && isDeadZeroOrOneCreator({ monthly_reach: evaluatedReach, profile_views: evaluatedViews, is_synced: true })) {
     const [existing] = await sql`SELECT id FROM competitor_profiles WHERE LOWER(username) = ${cleanUsername} LIMIT 1;`;
-    if (existing?.id) await deleteCompetitor(sql, existing.id);
+    let delRes = null;
+    if (existing?.id) {
+      if (parsedTrackWid !== null) {
+        delRes = await deleteCompetitor(sql, existing.id, { workspaceId: parsedTrackWid }).catch((err) => {
+          if (err?.status === 404) return { ok: true, purged: false, unlinked_only: true };
+          throw err;
+        });
+      } else {
+        const pruneRes = await pruneDeadZeroOneCreators(sql, {
+          competitorIds: [existing.id],
+          requireMultiStrike: true,
+          includeUnsynced: true,
+          confirmedDead: true
+        });
+        delRes = { purged: Number(pruneRes?.deleted_count || 0) > 0, unlinked_only: Number(pruneRes?.deleted_count || 0) === 0 };
+      }
+    }
     return {
-      pruned: true, deleted: true, username: cleanUsername,
+      pruned: true, deleted: Boolean(!existing?.id || delRes?.purged), unlinked_only: Boolean(delRes?.unlinked_only),
+      username: cleanUsername,
       monthly_reach: Number(evaluatedReach || 0), profile_views: Number(evaluatedViews || 0),
       reason: 'DEAD_ZERO_OR_ONE_CREATOR'
     };
@@ -140,7 +159,7 @@ export async function syncCompetitorProfile(sql, username, cookie = '', options 
   const [existingProfile] = await sql`
     SELECT id,
            avatar_url, display_name, bio, website_url, monthly_reach, profile_views,
-           total_pins, total_boards, follower_count,
+           total_pins, total_boards, follower_count, following_count,
            metadata
     FROM competitor_profiles
     WHERE LOWER(username) = ${cleanUsername}
@@ -181,10 +200,43 @@ export async function syncCompetitorProfile(sql, username, cookie = '', options 
   const rawReach = Number(res.monthly_reach ?? res.total_audience ?? 0);
   const rawViews = Number(res.profile_views ?? res.monthly_views ?? 0);
 
-  // Immediate zero-tolerance Ingest Gate: (0,0) or (1,1) telemetry is NEVER inserted and any existing row is deleted immediately.
+  const rawSyncWid = options.workspaceId ?? options.workspace_id ?? null;
+  const parsedSyncWid = Number.isInteger(Number(rawSyncWid)) && Number(rawSyncWid) > 0 ? Number(rawSyncWid) : null;
+
+  // W1 Dead-account gate: workspace-scoped unlink when workspaceId is provided; multi-strike + full_sweep protection when global.
   if (isDeadZeroOrOneCreator({ monthly_reach: rawReach, profile_views: rawViews, is_synced: true })) {
     if (existingProfile?.id) {
-      await deleteCompetitor(sql, existingProfile.id);
+      if (parsedSyncWid !== null) {
+        const delRes = await deleteCompetitor(sql, existingProfile.id, { workspaceId: parsedSyncWid }).catch((err) => {
+          if (err?.status === 404) return { ok: true, purged: false, unlinked_only: true };
+          throw err;
+        });
+        return {
+          pruned: true,
+          deleted: Boolean(delRes?.purged),
+          unlinked_only: Boolean(delRes?.unlinked_only),
+          username: cleanUsername,
+          monthly_reach: rawReach,
+          profile_views: rawViews,
+          reason: 'DEAD_ZERO_OR_ONE_CREATOR'
+        };
+      }
+      const pruneRes = await pruneDeadZeroOneCreators(sql, {
+        competitorIds: [existingProfile.id],
+        requireMultiStrike: true,
+        includeUnsynced: true,
+        confirmedDead: true
+      });
+      const wasPurged = Number(pruneRes?.deleted_count || 0) > 0;
+      return {
+        pruned: wasPurged,
+        deleted: wasPurged,
+        strike_recorded: !wasPurged,
+        username: cleanUsername,
+        monthly_reach: rawReach,
+        profile_views: rawViews,
+        reason: 'DEAD_ZERO_OR_ONE_CREATOR'
+      };
     }
     return {
       pruned: true,
@@ -199,6 +251,7 @@ export async function syncCompetitorProfile(sql, username, cookie = '', options 
   const rawPins = Number(res.total_pins ?? res.pin_count ?? 0);
   const rawBoards = Number(res.total_boards ?? res.board_count ?? 0);
   const rawFollowers = Number(res.follower_count ?? 0);
+  const rawFollowing = Number(res.following_count ?? 0);
   const avatarUrl = sanitizeOptionalImageUrl(res.avatar_url) || sanitizeOptionalImageUrl(existingProfile?.avatar_url);
   const displayName = decodeHtmlEntities(res.display_name || existingProfile?.display_name || cleanUsername);
   const decodedBio = res.bio !== undefined && res.bio !== null ? decodeHtmlEntities(res.bio) : (existingProfile?.bio ? decodeHtmlEntities(existingProfile.bio) : null);
@@ -209,12 +262,14 @@ export async function syncCompetitorProfile(sql, username, cookie = '', options 
   const prevExistingPins = Number(existingProfile?.total_pins || 0);
   const prevExistingBoards = Number(existingProfile?.total_boards || 0);
   const prevExistingFollowers = Number(existingProfile?.follower_count || 0);
+  const prevExistingFollowing = Number(existingProfile?.following_count || 0);
 
   let monthlyReach = normalizeCeilingMetric(rawReach, prevExistingReach);
   let profileViews = normalizeCeilingMetric(rawViews, prevExistingViews);
   const totalPins = rawPins > 0 ? Math.max(rawPins, prevExistingPins) : prevExistingPins;
   const totalBoards = rawBoards > 0 ? Math.max(rawBoards, prevExistingBoards) : prevExistingBoards;
   const followers = rawFollowers > 0 ? rawFollowers : prevExistingFollowers;
+  const following = rawFollowing > 0 ? Math.max(rawFollowing, prevExistingFollowing) : prevExistingFollowing;
 
   let prior24h = null;
   let baseline7d = null;
@@ -302,7 +357,7 @@ export async function syncCompetitorProfile(sql, username, cookie = '', options 
       profile_views, delta_views_24h, views_delta_7d,
       total_pins, delta_pins_24h, pins_delta_7d,
       total_boards, delta_boards_24h, boards_delta_7d,
-      follower_count, activity_status,
+      follower_count, following_count, activity_status,
       last_synced_at, metadata, created_at, updated_at
     ) VALUES (
       ${cleanUsername}, ${displayName}, ${avatarUrl}, ${decodedBio}, ${decodedWebsite},
@@ -310,7 +365,7 @@ export async function syncCompetitorProfile(sql, username, cookie = '', options 
       ${profileViews}, ${deltaViews24h}, ${viewsDelta7d},
       ${totalPins}, ${deltaPins24h}, ${pinsDelta7d},
       ${totalBoards}, ${deltaBoards24h}, ${boardsDelta7d},
-      ${followers}, ${activityStatus},
+      ${followers}, ${following}, ${activityStatus},
       NOW(), ${jsonbParam(sql, metaUpdate)}, NOW(), NOW()
     )
     ON CONFLICT (username) DO UPDATE SET
@@ -339,15 +394,16 @@ export async function syncCompetitorProfile(sql, username, cookie = '', options 
       delta_boards_24h = EXCLUDED.delta_boards_24h,
       boards_delta_7d = EXCLUDED.boards_delta_7d,
       follower_count = CASE WHEN EXCLUDED.follower_count > 0 THEN EXCLUDED.follower_count ELSE competitor_profiles.follower_count END,
+      following_count = GREATEST(competitor_profiles.following_count, EXCLUDED.following_count),
       activity_status = ${activityStatus},
-      metadata = ((CASE WHEN jsonb_typeof(competitor_profiles.metadata) = 'object' THEN competitor_profiles.metadata ELSE '{}'::jsonb END) - 'profile_pulse_only') || ${jsonbParam(sql, metaUpdate)},
+      metadata = ((CASE WHEN jsonb_typeof(competitor_profiles.metadata) = 'object' THEN competitor_profiles.metadata ELSE '{}'::jsonb END) - 'profile_pulse_only' - 'dead_strike_dates') || ${jsonbParam(sql, metaUpdate)},
       last_synced_at = NOW(),
       updated_at = NOW()
     RETURNING
       id, username, display_name, avatar_url, bio, website_url,
       monthly_reach, reach_delta_7d, delta_reach_24h,
       profile_views, views_delta_7d, delta_views_24h,
-      follower_count,
+      follower_count, following_count,
       total_pins, pins_delta_7d, delta_pins_24h,
       total_boards, boards_delta_7d, delta_boards_24h,
       activity_status,

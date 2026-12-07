@@ -6,12 +6,14 @@
  * workspace-scoped `keyword_folder_items.serp_top_n` / `keyword_serp_positions (workspace_id, keyword_id, pin_id)`.
  */
 
+import { runInTx } from '../../db/client.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
   parsePositiveWorkspaceId,
   normalizeNewbornCadenceDays,
   resolveActivePinterestCookie
 } from '../workspaces/context.mjs';
+import { updateKeywordNewbornCadenceOverride } from '../newborn/cadence-store.mjs';
 import { assertKeywordInWorkspace } from './displaced-and-tombstones.mjs';
 
 const MIN_SERP_QUOTA = 5;
@@ -84,7 +86,6 @@ export async function getAppSettings(sql, { workspaceId = DEFAULT_WORKSPACE_ID, 
   let minSaveCount = 0;
   let executionMode = 'fleet';
   let pinGraphRules = {};
-  let expansionRules = { auto_route_to_newborn: false, auto_track_keywords: false, max_hop_depth: 2 };
 
   if (sql && typeof sql === 'function') {
     const rows = await sql`
@@ -97,7 +98,6 @@ export async function getAppSettings(sql, { workspaceId = DEFAULT_WORKSPACE_ID, 
         min_save_count,
         execution_mode,
         pin_graph_rules,
-        expansion_rules,
         updated_at
       FROM workspace_settings
       WHERE workspace_id = ${wid}
@@ -115,9 +115,6 @@ export async function getAppSettings(sql, { workspaceId = DEFAULT_WORKSPACE_ID, 
       if (row.min_save_count != null) minSaveCount = Math.max(0, Math.round(Number(row.min_save_count) || 0));
       if (row.execution_mode) executionMode = String(row.execution_mode);
       if (row.pin_graph_rules && typeof row.pin_graph_rules === 'object') pinGraphRules = row.pin_graph_rules;
-      if (row.expansion_rules && typeof row.expansion_rules === 'object') {
-        expansionRules = { ...expansionRules, ...row.expansion_rules };
-      }
     }
   }
 
@@ -150,7 +147,6 @@ export async function getAppSettings(sql, { workspaceId = DEFAULT_WORKSPACE_ID, 
     min_repin_count: minRepinCount,
     min_save_count: minSaveCount,
     pin_graph_rules: pinGraphRules,
-    expansion_rules: expansionRules,
     pinterest_cookie: '',
     has_pinterest_cookie: Boolean(cookieState?.hasCookie),
     breakout_rules: {
@@ -187,8 +183,7 @@ export async function updateAppSettings(sql, newSettings = {}, { workspaceId = D
   });
   const clampedItemTopN = clampSerpTopN(targetPinCount, nextTopN);
 
-  const runInTx = async (fn) => (typeof sql?.begin === 'function' ? sql.begin(fn) : fn(sql));
-  await runInTx(async (tx) => {
+  await runInTx(sql, async (tx) => {
     await tx`
       INSERT INTO workspace_settings (workspace_id, default_serp_top_n, updated_at)
       VALUES (${wid}, ${nextTopN}, NOW())
@@ -271,8 +266,13 @@ export async function updateKeywordSettings(sql, keywordId, settings = {}, optio
       ? clampSerpTopN(settings.target_pin_count, DEFAULT_SERP_QUOTA)
       : (hasExplicitPages ? clampSerpTopN(Number(settings.crawl_pages_limit) * 25, DEFAULT_SERP_QUOTA) : null));
 
-  const runInTx = async (fn) => (typeof sql?.begin === 'function' ? sql.begin(fn) : fn(sql));
-  return await runInTx(async (tx) => {
+  const hasCadenceOverride = Object.prototype.hasOwnProperty.call(settings, 'newborn_cadence_override_days') || settings.reset_newborn_cadence_override_days === true;
+  const rawCadenceOverride = settings.reset_newborn_cadence_override_days === true ? null : settings.newborn_cadence_override_days;
+  const targetFolderId = Number.isInteger(Number(settings.folder_id ?? options?.folderId)) && Number(settings.folder_id ?? options?.folderId) > 0
+    ? Number(settings.folder_id ?? options?.folderId)
+    : null;
+
+  return await runInTx(sql, async (tx) => {
     if (pinCount !== null) {
       await tx`
         UPDATE keyword_folder_items
@@ -310,6 +310,15 @@ export async function updateKeywordSettings(sql, keywordId, settings = {}, optio
         WHERE workspace_id = ${wid} AND keyword_id = ${kid};
       `;
     }
+    let cadenceRes = null;
+    if (hasCadenceOverride) {
+      cadenceRes = await updateKeywordNewbornCadenceOverride(tx, {
+        workspaceId: wid,
+        keywordId: kid,
+        folderId: targetFolderId,
+        cadenceDays: rawCadenceOverride
+      });
+    }
     const [row] = await tx`
       SELECT id, keyword, canonical_keyword, category
       FROM tracked_keywords
@@ -322,7 +331,8 @@ export async function updateKeywordSettings(sql, keywordId, settings = {}, optio
         ...row,
         serp_top_n: resolvedTopN,
         target_pin_count: resolvedTopN ?? DEFAULT_SERP_QUOTA,
-        crawl_pages_limit: computePagesForQuota(resolvedTopN ?? DEFAULT_SERP_QUOTA)
+        crawl_pages_limit: computePagesForQuota(resolvedTopN ?? DEFAULT_SERP_QUOTA),
+        ...(cadenceRes ? { newborn_cadence_override_days: cadenceRes.newborn_cadence_override_days } : {})
       }
       : null;
   });

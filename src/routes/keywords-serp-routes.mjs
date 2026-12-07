@@ -22,7 +22,7 @@ import {
   getPinDeepDossier
 } from '../modules/keywords/service.mjs';
 import { resolveActivePinterestCookie } from '../modules/workspaces/context.mjs';
-import { assertPinInWorkspace } from '../modules/workspaces/ownership-sql.mjs';
+import { assertPinVisibleWithAnchor } from '../modules/workspaces/ownership-sql.mjs';
 import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.mjs';
 import { launchManualRelatedSeedDeep } from '../modules/related-pins/seed-deep-dispatch.mjs';
 import {
@@ -88,7 +88,7 @@ export async function keywordsSerpRoutesPlugin(app) {
       }, 400, -1);
     }
     try {
-      await assertPinInWorkspace(sql, pinId, workspaceId);
+      await assertPinVisibleWithAnchor(sql, pinId, workspaceId);
       const refresh = searchParams.get('refresh') === 'true' || searchParams.get('force') === 'true';
       const activeCookie = await resolveActivePinterestCookie(sql, { workspaceId, env });
       const cookie = activeCookie?.rawCookie || '';

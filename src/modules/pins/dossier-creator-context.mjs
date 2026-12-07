@@ -86,6 +86,7 @@ export function buildCreatorContextPayload({
         const totalPins = creatorProfile.total_pins != null ? Number(creatorProfile.total_pins) : null;
         const totalBoards = creatorProfile.total_boards != null ? Number(creatorProfile.total_boards) : null;
         const followerCount = creatorProfile.follower_count != null ? Number(creatorProfile.follower_count) : null;
+        const followingCount = creatorProfile.following_count != null ? Number(creatorProfile.following_count) : null;
         const lastSyncedAt = repoSafeIsoDate(creatorProfile.last_synced_at);
         const decodedDisplayName = creatorProfile.display_name ? decodeHtmlEntities(creatorProfile.display_name) : null;
         return {
@@ -106,6 +107,7 @@ export function buildCreatorContextPayload({
           total_boards: totalBoards,
           follower_count: followerCount,
           followers: followerCount,
+          following_count: followingCount,
           delta_reach_24h: creatorProfile.delta_reach_24h != null ? Number(creatorProfile.delta_reach_24h) : 0,
           reach_delta_7d: creatorProfile.reach_delta_7d != null ? Number(creatorProfile.reach_delta_7d) : 0,
           delta_views_24h: creatorProfile.delta_views_24h != null ? Number(creatorProfile.delta_views_24h) : 0,

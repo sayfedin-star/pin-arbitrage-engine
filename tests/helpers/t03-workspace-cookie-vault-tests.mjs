@@ -38,7 +38,7 @@ import {
 
 export async function runCookieVaultEncryptFailClosedTests() {
   assert.equal(WORKSPACE_COOKIE_NAME, 'pae_workspace_id');
-  assert.equal(DEFAULT_WORKSPACE_SETTINGS.default_serp_top_n, 20);
+  assert.equal(DEFAULT_WORKSPACE_SETTINGS.default_serp_top_n, 25);
   assert.equal(slugifyWorkspaceName('  Kitchen & Garden! '), 'kitchen-garden');
 
   let storedCiphertext = '';
@@ -300,9 +300,9 @@ export async function runWorkspacePgErrorAndMissingKeyTests() {
     });
     assert.equal(ws1Res.statusCode, 200);
     const ws1Body = ws1Res.json();
-    assert.equal(ws1Body.has_cookie, true);
-    assert.equal(ws1Body.is_configured, true);
-    assert.equal(ws1Body.cookie_health, 'untested');
+    assert.equal(ws1Body.has_cookie, false);
+    assert.equal(ws1Body.is_configured, false);
+    assert.equal(ws1Body.cookie_health, 'missing');
 
     const ws2Res = await envFallbackApp.inject({
       method: 'GET',

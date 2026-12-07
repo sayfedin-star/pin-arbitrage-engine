@@ -26,8 +26,8 @@ import {
 export async function runPinSyncPrimaryResourceTests() {
   const htmlFixture = await loadFixtureText('pin-ssr-page.html');
   const makeSyncSql = (pinId) => createMockSql((q) => {
-    if (q.includes('WITH pin_workspaces AS')) {
-      return [{ owned: true, other_workspace_count: 0 }];
+    if (q.includes('WITH visible_links')) {
+      return [{ owned: true, anchor_ts: '2026-11-01T00:00:00Z' }];
     }
     if (q.includes('INSERT INTO universal_master_pins')) {
       return [{ pin_id: pinId, is_inserted: false }];

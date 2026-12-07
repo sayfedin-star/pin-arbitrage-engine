@@ -56,7 +56,7 @@ describe('PG16 Real-Database Integration (001_clean_schema & Behavioral Invarian
     await runPg16LegacyV4PurgeTests(sql);
   });
 
-  it('omits dropped legacy & transitional objects, creates all 33 canonical tables + WS1 seeds, enforces constraints, and rotates keys', async () => {
+  it('omits dropped legacy & transitional objects, creates all 36 canonical tables + WS1 seeds, enforces constraints, and rotates keys', async () => {
     await runPg16SchemaAndCryptoTests(sql);
   });
 

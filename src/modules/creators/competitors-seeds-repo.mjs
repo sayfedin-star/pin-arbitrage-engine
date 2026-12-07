@@ -6,67 +6,133 @@
  * - Natural-key shard ID resolvers (`resolveLocalCompetitorId`, `resolveNumericCompetitorId`)
  */
 
-import { runInTx } from '../../db/client.mjs';
+import { jsonbParam, runInTx } from '../../db/client.mjs';
 import { normalizePinterestUsername } from '../../domain/normalizers.mjs';
 import { redactCreator, redactText } from '../../lib/ci-redaction.mjs';
 import { pruneOrphanCandidateGraphNodes } from '../related-pins/graph-writer.mjs';
 
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function parseStrikeDates(rawMeta) {
+  let obj = rawMeta;
+  if (typeof obj === 'string') {
+    try { obj = JSON.parse(obj); } catch (_) { obj = null; }
+  }
+  const arr = Array.isArray(obj?.dead_strike_dates) ? obj.dead_strike_dates : [];
+  return [...new Set(arr.map((s) => String(s || '').trim().slice(0, 10)).filter((s) => ISO_DATE_RE.test(s)))].sort();
+}
+
 /**
- * Atomically and permanently purges any synced competitor profile matching
- * (monthly_reach = 0 AND profile_views = 0) OR (monthly_reach = 1 AND profile_views = 1)
- * in a single pass, cascading all child tables and workspace watchlist rows while leaving
- * 100% of pins in `universal_master_pins`, SERP, Campaigns, and Newborn untouched.
- *
- * Preserves unsynced (`last_synced_at IS NULL`) stubs until their profile sync runs
- * unless `includeUnsynced: true` is passed after a live sync confirms `(0, 0)` / `(1, 1)`.
+ * Multi-strike & `full_sweep`/catalog-protected dead `(0,0)` / `(1,1)` creator purge (`W1`).
+ * - When `requireMultiStrike: true` (default) OR the creator has any `full_sweep` watchlist row
+ *   or persisted catalog (`competitor_boards` / `competitor_board_pins`), requires `>= 2` distinct
+ *   UTC dates recorded in `competitor_profiles.metadata->'dead_strike_dates'` before purging.
+ * - Preserves unsynced (`last_synced_at IS NULL`) stubs unless `includeUnsynced: true`.
  */
 export async function pruneDeadZeroOneCreators(sql, {
   competitorIds = null,
-  requireMultiStrike = false,
-  includeUnsynced = false
+  requireMultiStrike = true,
+  includeUnsynced = false,
+  confirmedDead = false,
+  nowUtcDate = null
 } = {}) {
-  if (!sql) return { deleted_count: 0, deleted_ids: [], deleted_usernames: [], deleted_watchlist_count: 0 };
-  void requireMultiStrike;
+  const emptyRes = {
+    deleted_count: 0, deleted_ids: [], deleted_usernames: [],
+    deleted_watchlist_count: 0, strike_recorded_ids: [], protected_ids: []
+  };
+  if (!sql) return emptyRes;
 
   const scopedIds = Array.isArray(competitorIds)
     ? [...new Set(competitorIds.map(Number).filter((id) => Number.isInteger(id) && id > 0))]
     : null;
-  if (Array.isArray(competitorIds) && scopedIds.length === 0) {
-    return { deleted_count: 0, deleted_ids: [], deleted_usernames: [], deleted_watchlist_count: 0 };
-  }
+  if (Array.isArray(competitorIds) && scopedIds.length === 0) return emptyRes;
+
+  const todayUtc = (typeof nowUtcDate === 'string' && ISO_DATE_RE.test(nowUtcDate.trim()))
+    ? nowUtcDate.trim()
+    : new Date().toISOString().slice(0, 10);
 
   let deletedRows = [];
   let deletedWatchlistCount = 0;
+  const strikeRecordedIds = [];
+  const protectedIds = [];
 
   await runInTx(sql, async (tx) => {
     const doomedRows = scopedIds
       ? await tx`
-          SELECT id, username
-          FROM competitor_profiles
-          WHERE id = ANY(${scopedIds}::int[])
-            AND (${includeUnsynced}::boolean = TRUE OR last_synced_at IS NOT NULL)
+          SELECT
+            cp.id, cp.username, cp.metadata,
+            EXISTS (
+              SELECT 1 FROM workspace_watchlist ww
+              WHERE ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username) AND ww.sweep_mode = 'full_sweep'
+            ) AS has_full_sweep_watchlist,
+            EXISTS (SELECT 1 FROM competitor_board_pins cbp WHERE cbp.competitor_id = cp.id) AS has_catalog_pins,
+            EXISTS (SELECT 1 FROM competitor_boards cb WHERE cb.competitor_id = cp.id) AS has_catalog_boards
+          FROM competitor_profiles cp
+          WHERE cp.id = ANY(${scopedIds}::int[])
+            AND (${includeUnsynced}::boolean = TRUE OR cp.last_synced_at IS NOT NULL)
             AND (
-              (COALESCE(monthly_reach, 0) = 0 AND COALESCE(profile_views, 0) = 0)
-              OR (COALESCE(monthly_reach, 0) = 1 AND COALESCE(profile_views, 0) = 1)
+              ${Boolean(confirmedDead)}::boolean = TRUE
+              OR (COALESCE(cp.monthly_reach, 0) = 0 AND COALESCE(cp.profile_views, 0) = 0)
+              OR (COALESCE(cp.monthly_reach, 0) = 1 AND COALESCE(cp.profile_views, 0) = 1)
             );
         `
       : await tx`
-          SELECT id, username
-          FROM competitor_profiles
-          WHERE (${includeUnsynced}::boolean = TRUE OR last_synced_at IS NOT NULL)
+          SELECT
+            cp.id, cp.username, cp.metadata,
+            EXISTS (
+              SELECT 1 FROM workspace_watchlist ww
+              WHERE ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username) AND ww.sweep_mode = 'full_sweep'
+            ) AS has_full_sweep_watchlist,
+            EXISTS (SELECT 1 FROM competitor_board_pins cbp WHERE cbp.competitor_id = cp.id) AS has_catalog_pins,
+            EXISTS (SELECT 1 FROM competitor_boards cb WHERE cb.competitor_id = cp.id) AS has_catalog_boards
+          FROM competitor_profiles cp
+          WHERE (${includeUnsynced}::boolean = TRUE OR cp.last_synced_at IS NOT NULL)
             AND (
-              (COALESCE(monthly_reach, 0) = 0 AND COALESCE(profile_views, 0) = 0)
-              OR (COALESCE(monthly_reach, 0) = 1 AND COALESCE(profile_views, 0) = 1)
+              (COALESCE(cp.monthly_reach, 0) = 0 AND COALESCE(cp.profile_views, 0) = 0)
+              OR (COALESCE(cp.monthly_reach, 0) = 1 AND COALESCE(cp.profile_views, 0) = 1)
             );
         `;
 
-    if (!Array.isArray(doomedRows) || doomedRows.length === 0) {
-      return;
+    if (!Array.isArray(doomedRows) || doomedRows.length === 0) return;
+
+    const eligibleRows = [];
+    const strikeUpdates = [];
+
+    for (const row of doomedRows) {
+      const numId = Number(row.id);
+      if (!Number.isInteger(numId) || numId <= 0) continue;
+      const isProtected = Boolean(row.has_full_sweep_watchlist || row.has_catalog_pins || row.has_catalog_boards);
+      const prevStrikes = parseStrikeDates(row.metadata);
+      const nextStrikes = prevStrikes.includes(todayUtc)
+        ? prevStrikes.slice(-7)
+        : [...prevStrikes, todayUtc].sort().slice(-7);
+      const needsMultiStrike = Boolean(requireMultiStrike || isProtected);
+      if (needsMultiStrike && nextStrikes.length < 2) {
+        strikeRecordedIds.push(numId);
+        if (isProtected) protectedIds.push(numId);
+        strikeUpdates.push({ id: numId, strikes: nextStrikes });
+      } else {
+        eligibleRows.push(row);
+      }
     }
 
-    const idsToDelete = doomedRows.map((r) => Number(r.id)).filter((id) => Number.isInteger(id) && id > 0);
+    if (strikeUpdates.length > 0) {
+      const sortedStrikes = strikeUpdates.sort((a, b) => a.id - b.id);
+      await tx`
+        UPDATE competitor_profiles AS cp
+        SET metadata = (CASE WHEN jsonb_typeof(cp.metadata) = 'object' THEN cp.metadata ELSE '{}'::jsonb END)
+          || jsonb_build_object('dead_strike_dates', u.strikes),
+            updated_at = NOW()
+        FROM jsonb_to_recordset(${jsonbParam(tx, sortedStrikes)}) AS u(id int, strikes jsonb)
+        WHERE cp.id = u.id;
+      `;
+    }
+
+    if (eligibleRows.length === 0) return;
+
+    const idsToDelete = eligibleRows.map((r) => Number(r.id)).filter((id) => Number.isInteger(id) && id > 0);
     const usernamesToDelete = [...new Set(
-      doomedRows.map((r) => normalizePinterestUsername(r.username)).filter(Boolean)
+      eligibleRows.map((r) => normalizePinterestUsername(r.username)).filter(Boolean)
     )];
 
     if (idsToDelete.length > 0) {
@@ -93,7 +159,7 @@ export async function pruneDeadZeroOneCreators(sql, {
         const wwDeleted = await tx`
           DELETE FROM workspace_watchlist
           WHERE entity_type = 'creator'
-            AND LOWER(LTRIM(BTRIM(entity_key), '@')) = ANY(${usernamesToDelete}::text[])
+            AND LOWER(entity_key) = ANY(${usernamesToDelete}::text[])
           RETURNING id;
         `;
         deletedWatchlistCount = Array.isArray(wwDeleted) ? wwDeleted.length : 0;
@@ -113,7 +179,9 @@ export async function pruneDeadZeroOneCreators(sql, {
     deleted_usernames: (Array.isArray(deletedRows) ? deletedRows : [])
       .map((r) => normalizePinterestUsername(r.username))
       .filter(Boolean),
-    deleted_watchlist_count: deletedWatchlistCount
+    deleted_watchlist_count: deletedWatchlistCount,
+    strike_recorded_ids: strikeRecordedIds,
+    protected_ids: protectedIds
   };
 }
 

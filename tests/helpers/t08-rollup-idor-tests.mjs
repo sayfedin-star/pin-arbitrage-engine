@@ -15,6 +15,7 @@ import {
   listDomainsIntelligenceFast,
   refreshDomainIntelligenceRollup
 } from '../../src/modules/domains/rollup-leaderboard-service.mjs';
+import { execComposedSql } from '../../src/modules/domains/rollup-workspace-scope.mjs';
 import {
   getDomainDeepDossier,
   generateDomainArbitrageBlueprint
@@ -34,28 +35,21 @@ export const EXTERNAL_DOMAINS_MUST_STAY_VISIBLE = [
 ];
 
 function flattenSqlFrag(frag) {
-  if (!frag || !frag.__sqlFrag) return '';
-  let out = frag.strings[0] || '';
-  for (let i = 0; i < frag.values.length; i++) {
-    const v = frag.values[i];
-    out += (v && v.__sqlFrag ? flattenSqlFrag(v) : '?') + (frag.strings[i + 1] || '');
-  }
-  return out;
-}
-
-function collectFragValues(frag) {
-  const vals = [];
-  for (const v of (frag?.values || [])) {
-    if (v && v.__sqlFrag) vals.push(...collectFragValues(v));
-    else vals.push(v);
-  }
-  return vals;
+  let capturedSql = '';
+  let capturedVals = [];
+  execComposedSql((strings, ...values) => {
+    capturedSql = strings.join('?');
+    capturedVals = values;
+    return [];
+  }, ['', ''], frag);
+  return { sqlText: capturedSql, flatVals: capturedVals };
 }
 
 export async function runDomainVisibilityAndRollupTests() {
   const ctes = buildDomainAggregationCtes({
     fId: null,
     kId: null,
+    workspaceId: 1,
     pillar: 'all',
     searchPattern: null,
     minPins: 1,
@@ -64,8 +58,7 @@ export async function runDomainVisibilityAndRollupTests() {
     referenceTime: '2026-05-01T00:00:00.000Z',
     forRollupRefresh: true
   });
-  const flatVals = collectFragValues(ctes);
-  const sqlText = flattenSqlFrag(ctes);
+  const { sqlText, flatVals } = flattenSqlFrag(ctes);
   assert.ok(flatVals.includes(PINTEREST_INTERNAL_DOMAIN_SQL_REGEX));
   assert.ok(sqlText.includes("THEN 'uploaded by user'"));
   assert.equal(sqlText.includes("'Uploaded by user'"), false);
@@ -122,6 +115,7 @@ export async function runFastLeaderboardAndIdorTests() {
 
   const fastSql = createMockSql(() => rows);
   const fast = await listDomainsIntelligenceFast(fastSql, {
+    workspaceId: 1,
     limit: 50,
     allowBackgroundRefresh: false,
     allowedDomains: ['Uploaded by user', 'www.YouTube.com', ...EXTERNAL_DOMAINS_MUST_STAY_VISIBLE]
@@ -148,12 +142,12 @@ export async function runFastLeaderboardAndIdorTests() {
         { id: 2, name: 'Workspace 2', slug: 'ws-2', icon: 'flame', is_default: false, campaign_count: 0 }
       ];
     }
-    if (q.includes('JOIN keyword_serp_positions') && q.includes('kf.workspace_id =')) {
+    if (q.includes('FROM keyword_serp_positions') && q.includes('ksp.workspace_id =')) {
       return vals.includes(1) ? [{ dom: 'ws1-serp-blog.com' }] : [];
     }
-    if (q.includes('FROM keyword_folder_items kfi') && q.includes('WHERE kfi.keyword_id =')) {
-      const wid = Number(vals[0]);
-      const kid = Number(vals[vals.length - 1]);
+    if ((q.includes('FROM workspace_keywords') || q.includes('FROM keyword_folder_items')) && q.includes('keyword_id =')) {
+      const kid = Number(vals[0]);
+      const wid = Number(vals[vals.length - 1]);
       return kid === 55 && wid === 1
         ? [{ owned: true, other_workspace_count: 0 }]
         : [{ owned: false, other_workspace_count: 1 }];
@@ -298,7 +292,7 @@ export async function runFastLeaderboardAndIdorTests() {
   // Workspace-scoped getDomainDeepDossier master query uses workspace_newborn_pins + workspace_creator_tracked_pins (0 newborn_candidates)
   const wsMasterSql = createMockSql(() => []);
   await getDomainDeepDossier(wsMasterSql, 'ws1-serp-blog.com', { workspaceId: 2, fastPath: true });
-  const umpCall = wsMasterSql.calls.find((c) => c.sql.includes('FROM universal_master_pins ump'));
+  const umpCall = wsMasterSql.calls.find((c) => c.sql.includes('WITH ws_pin_scope AS'));
   assert.ok(umpCall, 'Must query universal_master_pins when folderId/keywordId are null');
   assert.ok(umpCall.sql.includes('FROM workspace_newborn_pins wnp'), 'Must scope via workspace_newborn_pins');
   assert.ok(umpCall.sql.includes('FROM workspace_creator_tracked_pins wctp'), 'Must scope via workspace_creator_tracked_pins');
@@ -319,34 +313,30 @@ export async function runIgnoredPinsScopingTests() {
     (c) => c.sql.includes('FROM keyword_serp_positions ksp') && c.sql.includes('campaign_tracked_pins ctp')
   );
   assert.ok(folderAggCall, 'Folder-scoped listDomainsIntelligence must execute scoped_pins aggregation query');
-  const folderKipMatch = folderAggCall.sql.match(/kip\.workspace_id = COALESCE\(\$(\d+)::int, 1\)/);
-  assert.ok(folderKipMatch, 'Folder-scoped listDomainsIntelligence must scope keyword_ignored_pins via kip.workspace_id = COALESCE($N::int, 1)');
-  assert.equal(
-    folderAggCall.values[Number(folderKipMatch[1]) - 1],
-    2,
-    'Folder-scoped listDomainsIntelligence must bind workspaceId=2 to kip.workspace_id'
-  );
-  assert.equal(
-    folderAggCall.sql.includes('kip_a.workspace_id = kf_a.workspace_id'),
-    false,
-    'Folder-scoped query must use direct workspace scoping rather than global all-workspaces guard'
+  assert.ok(
+    folderAggCall.sql.includes('kip.workspace_id = ksp.workspace_id') &&
+    folderAggCall.sql.includes('ksp.workspace_id =') &&
+    folderAggCall.values.includes(2),
+    'Folder-scoped listDomainsIntelligence must scope keyword_ignored_pins via kip.workspace_id = ksp.workspace_id for workspaceId=2'
   );
 
   const unfilteredSql = createMockSql(() => []);
   await listDomainsIntelligence(unfilteredSql, { workspaceId: 2, folderId: null, limit: 25 });
   const unfilteredAggCall = unfilteredSql.calls.find(
-    (c) => c.sql.includes('FROM universal_master_pins ump') && c.sql.includes('LEFT JOIN keyword_serp_positions ksp')
+    (c) => c.sql.includes('FROM keyword_serp_positions ksp') && c.sql.includes('JOIN universal_master_pins ump')
   );
-  assert.ok(unfilteredAggCall, 'Unfiltered listDomainsIntelligence must execute unfiltered aggregation query');
-  const unfilteredKipMatch = unfilteredAggCall.sql.match(/kip\.workspace_id = COALESCE\(\$(\d+)::int, 1\)/);
-  assert.ok(unfilteredKipMatch, 'Unfiltered listDomainsIntelligence must scope keyword_ignored_pins via kip.workspace_id = COALESCE($N::int, 1)');
-  assert.equal(
-    unfilteredAggCall.values[Number(unfilteredKipMatch[1]) - 1],
-    2,
-    'Unfiltered listDomainsIntelligence must bind workspaceId=2 to kip.workspace_id'
+  assert.ok(unfilteredAggCall, 'Unfiltered listDomainsIntelligence must execute workspace-scoped aggregation query');
+  assert.ok(
+    (unfilteredAggCall.sql.includes('kip.workspace_id = ksp.workspace_id') || /kip\.workspace_id\s*=\s*\$\d+/.test(unfilteredAggCall.sql)) &&
+    unfilteredAggCall.sql.includes('ksp.workspace_id =') &&
+    unfilteredAggCall.values.includes(2),
+    'Unfiltered listDomainsIntelligence must scope keyword_ignored_pins for workspaceId=2'
   );
 
   const rollupSql = createMockSql((q) => {
+    if (q.includes('SELECT id FROM workspaces')) {
+      return [{ id: 1 }, { id: 2 }];
+    }
     if (q.includes('INSERT INTO domain_intelligence_rollup')) {
       return [{ domain: 'example.com' }];
     }
@@ -354,18 +344,15 @@ export async function runIgnoredPinsScopingTests() {
   });
   const refreshed = await refreshDomainIntelligenceRollup(rollupSql);
   assert.equal(refreshed.success, true);
-  const rollupInsertCall = rollupSql.calls.find((c) => c.sql.includes('INSERT INTO domain_intelligence_rollup'));
-  assert.ok(rollupInsertCall, 'refreshDomainIntelligenceRollup must execute INSERT INTO domain_intelligence_rollup');
-  assert.ok(
-    rollupInsertCall.sql.includes('JOIN keyword_folders kf_a ON kf_a.id = kfi_a.folder_id') &&
-    rollupInsertCall.sql.includes('kip_a.workspace_id = kf_a.workspace_id') &&
-    rollupInsertCall.sql.includes('kip_a.keyword_id = ksp.keyword_id') &&
-    rollupInsertCall.sql.includes('kip_a.pin_id = ksp.pin_id'),
-    'refreshDomainIntelligenceRollup must exclude tombstoned pins only when every tracking workspace tombstoned them'
-  );
-  assert.equal(
-    rollupInsertCall.sql.includes('kip.workspace_id = COALESCE('),
-    false,
-    'Global shared rollup must not bind a single caller workspaceId'
-  );
+  assert.equal(refreshed.workspaces_refreshed, 2);
+  const rollupInsertCalls = rollupSql.calls.filter((c) => c.sql.includes('INSERT INTO domain_intelligence_rollup'));
+  assert.equal(rollupInsertCalls.length, 2, 'refreshDomainIntelligenceRollup must materialize per-workspace rollups for every workspace');
+  for (const call of rollupInsertCalls) {
+    assert.ok(
+      (call.sql.includes('kip.workspace_id = ksp.workspace_id') || /kip\.workspace_id\s*=\s*\$\d+/.test(call.sql)) &&
+      call.sql.includes('kip.keyword_id = ksp.keyword_id') &&
+      call.sql.includes('kip.pin_id = ksp.pin_id'),
+      'Per-workspace rollup must exclude tombstoned pins strictly within the workspace'
+    );
+  }
 }

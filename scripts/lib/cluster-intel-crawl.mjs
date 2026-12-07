@@ -297,7 +297,7 @@ export async function crawlSeed(sql, seed, {
       } else {
         authoritativeCandidateCounts = {
           navboost_count: allCandidates.filter((c) => c.provenance_engine === 'P2P_NAVBOOST').length,
-          recgpt_count: allCandidates.filter((c) => c.provenance_engine === 'P2P_RECGPT' || c.is_recgpt_candidate).length,
+          recgpt_count: allCandidates.filter((c) => c.provenance_engine === 'P2P_RECGPT').length,
           randomwalk_count: allCandidates.filter((c) => c.provenance_engine === 'P2P_RANDOMWALK').length,
           two_tower_count: allCandidates.filter((c) => c.provenance_engine === 'P2P_TWO_TOWER').length,
           fresh_candidate_count: allCandidates.filter((c) => c.provenance_engine === 'FRESH_COLD_START').length
@@ -396,7 +396,7 @@ export async function crawlSeed(sql, seed, {
       seed_pin_id, total_candidates, recgpt_count, navboost_count,
       randomwalk_count, two_tower_count, fresh_candidate_count, product_count,
       commercial_gap_ratio, winning_color_centroids, high_save_tokens,
-      utility_snapshot, analyzed_at
+      analyzed_at
     ) VALUES (
       ${pinId},
       ${candidatePoolTotal},
@@ -409,7 +409,6 @@ export async function crawlSeed(sql, seed, {
       ${commercialGapRatio},
       ${jsonbParam(sql, centroids)},
       ${jsonbParam(sql, activeHighSaveTokens)},
-      ${utilitySnapshot ? jsonbParam(sql, utilitySnapshot) : null},
       NOW()
     );
   `;

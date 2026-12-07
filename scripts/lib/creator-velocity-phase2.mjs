@@ -96,7 +96,7 @@ export async function fetchTrackedCreatorPinsForWorker(
           FROM public.workspace_watchlist ww
           WHERE ww.workspace_id = wctp.workspace_id
             AND ww.entity_type = 'creator'
-            AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(LTRIM(BTRIM(cp.username), '@'))
+            AND LOWER(ww.entity_key) = LOWER(cp.username)
             AND COALESCE(ww.is_paused, FALSE) = TRUE
         )
         AND ${phase2FreshnessClause}

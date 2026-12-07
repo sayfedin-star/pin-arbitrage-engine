@@ -5,6 +5,7 @@
  * and Smart Pin Pruning service (`< 500 LOC`).
  */
 
+import { runInTx } from '../../db/client.mjs';
 import { invalidateFolderCache } from '../../lib/cache-registry.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { ignoreAndRemoveSerpPin, sanitizeKeywordWireUrl } from './displaced-and-tombstones.mjs';
@@ -233,8 +234,7 @@ export async function pruneFolderPins(sql, folderId, options = {}, context = {})
   let deletedCount = 0;
   let deletedUniquePinsCount = 0;
   let untrackedCampaignPins = 0;
-  const runInTx = async (fn) => (typeof sql?.begin === 'function' ? sql.begin(fn) : fn(sql));
-  await runInTx(async (tx) => {
+  await runInTx(sql, async (tx) => {
     if (uniquePairs.length > 0) {
       const removeResult = await ignoreAndRemoveSerpPin(tx, {
         pairs: uniquePairs, reason: 'folder_smart_pruning', workspaceId: wid, inTransaction: true

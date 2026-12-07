@@ -9,6 +9,8 @@ import crypto from 'node:crypto';
 import { decodeHtmlEntities, normalizePinterestUsername, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { sanitizeHttpUrl, decodeWireBoardVase } from '../../domain/wire-sanitizer.mjs';
 import { resolveLocalCompetitorId } from './competitors-crud.mjs';
+import { parsePositiveWorkspaceId } from '../workspaces/context.mjs';
+import { workspaceHasFullSweepCreatorSql } from '../workspaces/ownership-sql.mjs';
 
 const VALID_BOARD_SORTS = new Set(['growing_7d', 'saves_desc', 'repins_desc', 'age_asc', 'pins_desc']);
 
@@ -137,7 +139,16 @@ function sortBoardList(boards, sortMode) {
  * Get all boards for a creator with weekly board intelligence metrics and sorting.
  * Supports `sort` in `('growing_7d', 'saves_desc', 'repins_desc', 'age_asc', 'pins_desc')`.
  */
-export async function getCompetitorBoards(sql, competitorId, { username = '', sort = 'pins_desc' } = {}) {
+export async function getCompetitorBoards(sql, competitorId, {
+  username = '',
+  sort = 'pins_desc',
+  workspaceId = null,
+  workspace_id = null,
+  hasFullSweep = undefined
+} = {}) {
+  const wid = parsePositiveWorkspaceId(workspaceId ?? workspace_id);
+  if (hasFullSweep === false) return [];
+
   let cleanUser = username ? normalizePinterestUsername(username) : null;
   const rawCompIdStr = String(competitorId ?? '').trim().replace(/^serp_/i, '');
   const hasExplicitNumericId = /^\d+$/.test(rawCompIdStr);
@@ -149,7 +160,16 @@ export async function getCompetitorBoards(sql, competitorId, { username = '', so
   const lookupTarget = hasExplicitNumericId ? numericId : cleanUser;
   numericId = await resolveLocalCompetitorId(sql, lookupTarget, { expectedUsername: cleanUser || '', throwOnError: true });
   if (!numericId || isNaN(numericId)) return [];
-  if (!cleanUser) {
+  if (wid !== null && typeof hasFullSweep !== 'boolean') {
+    const [fsRow] = await sql`
+      SELECT cp.username, ${workspaceHasFullSweepCreatorSql(sql, wid, 'cp')} AS has_full_sweep
+      FROM competitor_profiles cp
+      WHERE cp.id = ${numericId}
+      LIMIT 1;
+    `;
+    if (fsRow?.username && !cleanUser) cleanUser = normalizePinterestUsername(fsRow.username);
+    if (!fsRow?.has_full_sweep) return [];
+  } else if (!cleanUser) {
     try {
       const [row] = await sql`SELECT username FROM competitor_profiles WHERE id = ${numericId} LIMIT 1;`;
       if (row?.username) cleanUser = normalizePinterestUsername(row.username);

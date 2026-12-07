@@ -223,10 +223,10 @@ export async function runCreatorBarrierRetryTest() {
   let barrierPolls = 0;
   let reachedBoardsQuery = false;
   const barrierSql = createMockSql((q) => {
-    if (q.includes('SELECT id, username, metadata, tracking_mode FROM competitor_profiles')) {
+    if (q.includes('SELECT id, username') && q.includes('FROM competitor_profiles')) {
       return [{ id: 55, username: 'retry_creator', metadata: {}, tracking_mode: 'full' }];
     }
-    if (q.includes("metadata->>'phase1_status' AS status")) {
+    if (q.includes("metadata->'phase1_runs'") || q.includes("metadata->>'phase1_status' AS status")) {
       barrierPolls++;
       if (barrierPolls === 1) {
         const err = new Error('transient ECONNRESET');
@@ -261,7 +261,7 @@ export async function runCreatorBarrierRetryTest() {
 export async function runNullVelocityAndSignedDeltaTests() {
   // 1. Live /api/pins/:id and /api/domains preserve NULL velocity on wire
   const nullSql = createMockSql((q) => {
-    if (q.includes('WITH pin_workspaces')) return [{ owned: true, other_workspace_count: 0 }];
+    if (q.includes('WITH visible_links')) return [{ owned: true, anchor_ts: '2026-11-01T00:00:00Z' }];
     if (q.includes('FROM universal_master_pins') && q.includes('first_discovered_pillar')) {
       return [{
         pin_id: '1098245059167667976',

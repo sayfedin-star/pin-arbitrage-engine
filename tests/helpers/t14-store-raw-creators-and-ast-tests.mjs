@@ -50,11 +50,17 @@ export async function runPhase4A10CreatorsAndFoldersStoreRawTests() {
 
   const sql = createMockSql((q, vals) => {
     if (/FROM workspaces w/i.test(q)) return WORKSPACES_FIXTURE;
+    if (/WITH visible_links/i.test(q)) return [{ owned: true, anchor_ts: '2026-01-01T00:00:00.000Z' }];
+    if (/WITH visible_pins/i.test(q)) return [{ pin_id: '980000000555' }];
+    if (/SELECT DISTINCT ump\.pin_id/i.test(q)) return [{ pin_id: '980000000555' }];
+    if (/WITH target AS/i.test(q) && /FROM competitor_profiles/i.test(q)) {
+      return [{ id: 201, username: 'ws2_chef', display_name: DBL, bio: DBL, owned: true, other_workspace_count: 0, has_full_sweep: true, metadata: {} }];
+    }
     if (/WITH creator_workspaces/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
     if (/SELECT id, username FROM competitor_profiles/i.test(q)) return [{ id: 201, username: 'ws2_chef' }];
     if (/SELECT id FROM competitor_profiles/i.test(q)) return [{ id: 201 }];
     if (/SELECT \* FROM competitor_profiles WHERE id =/i.test(q)) {
-      return [{ id: 201, username: 'ws2_chef', display_name: DBL, bio: DBL, metadata: {} }];
+      return [{ id: 201, username: 'ws2_chef', display_name: DBL, bio: DBL, has_full_sweep: true, metadata: {} }];
     }
     if (/FROM competitor_board_pins cbp[\s\S]*JOIN universal_master_pins ump/i.test(q)) {
       return [{ pin_id: '980000000555', title: DBL, image_url: 'https://i.pinimg.com/736x/x.jpg', board_name: DBL, save_count: 100 }];
@@ -101,8 +107,8 @@ export async function runPhase4A10CreatorsAndFoldersStoreRawTests() {
     if (/FROM keyword_serp_positions ksp[\s\S]*LEFT JOIN tracked_keywords tk/i.test(q)) {
       return [{ keyword_id: 50, keyword_name: DBL, rank_position: 2, is_displaced: false, crawled_at: new Date().toISOString() }];
     }
-    if (/BOOL_OR\(kf\.workspace_id/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
-    if (/FROM tracked_keywords[\s\S]*WHERE id =/i.test(q)) {
+    if (/WITH kw_workspaces AS|BOOL_OR\(kf\.workspace_id/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
+    if (/FROM tracked_keywords[\s\S]*WHERE (?:tk\.)?id =/i.test(q)) {
       return [{ id: 50, keyword: DBL, category: DBL, is_active: true, last_crawled_at: new Date().toISOString(), metadata: {} }];
     }
     if (/AS keywords_preview[\s\S]*FROM keyword_folders/i.test(q)) {
@@ -281,15 +287,15 @@ export async function runPhase4A10ExplicitAliasesAndRulesTests() {
       assert.deepEqual(deletedSingle, [201]);
       assert.equal(clearEmptyCalled, 0);
 
-      // REM-P3-1: Rule profile same-category conflicts, empty/null aliases, and settings-vs-top-level conflicts -> 400 before 503
-      const badProfileCases = [
-        { method: 'POST', url: '/api/newborn/fleet-dispatch', payload: JSON.stringify({ profile_id: 201, profileId: 202 }) },
-        { method: 'POST', url: '/api/newborn/fleet-dispatch', payload: JSON.stringify({ profile: 'ws2-alpha', rule_profile: 'ws2-beta' }) },
-        { method: 'POST', url: '/api/newborn/fleet-dispatch', payload: JSON.stringify({ profile_id: '', profile: 'ws2-alpha' }) },
-        { method: 'POST', url: '/api/newborn/fleet-dispatch', payload: JSON.stringify({ profile_id: null }) },
-        { method: 'PUT', url: '/api/newborn/settings', payload: JSON.stringify({ profile_id: 201, settings: { default_profile_id: 202 } }) }
+      // REM-P3-1: Same-category alias conflicts & invalid settings return 400 BEFORE 503 GITHUB_TOKEN_MISSING
+      const badAliasCases = [
+        { method: 'POST', url: '/api/newborn/fleet-dispatch', payload: JSON.stringify({ run_id: 201, runId: 202 }) },
+        { method: 'POST', url: '/api/newborn/fleet-dispatch', payload: JSON.stringify({ folder_id: 20, folderId: 21 }) },
+        { method: 'POST', url: '/api/newborn/fleet-dispatch', payload: JSON.stringify({ run_id: '' }) },
+        { method: 'POST', url: '/api/newborn/fleet-dispatch', payload: JSON.stringify({ settings: [1] }) },
+        { method: 'PUT', url: '/api/newborn/settings', payload: JSON.stringify({ settings: [1] }) }
       ];
-      for (const req of badProfileCases) {
+      for (const req of badAliasCases) {
         const r = await app.inject({ ...req, headers: WS_HEADERS(2) });
         assert.equal(r.statusCode, 400, `${req.method} ${req.url} ${req.payload} must return 400 before 503, got ${r.statusCode}`);
       }

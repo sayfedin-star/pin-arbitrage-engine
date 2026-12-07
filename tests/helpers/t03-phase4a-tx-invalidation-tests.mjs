@@ -74,17 +74,24 @@ export async function runWorkspaceTxAndCacheInvalidationTests() {
   });
   assert.equal(beganSeedTx, true, 'addCampaignPinGraphSeeds must execute inside runInTx');
   assert.equal(seedRes.added, 2);
-  assert.equal(seedOps.length, 2);
+  assert.equal(seedOps.length, 3);
   assert.ok(seedOps[0].q.includes('INSERT INTO universal_master_pins'), 'UMP stub pre-insert must execute first');
   assert.deepEqual(seedOps[0].vals[0], ['1000000001', '2000000002'], 'UMP stub pin IDs must be strictly 10..30 digits and sorted ASC');
-  assert.ok(seedOps[1].q.includes('INSERT INTO campaign_pin_graph_seeds'), 'campaign_pin_graph_seeds insert must execute second');
+  assert.ok(seedOps[1].q.includes('INSERT INTO cluster_seeds'), 'cluster_seeds insert must execute second');
+  assert.ok(seedOps[2].q.includes('INSERT INTO campaign_pin_graph_seeds'), 'campaign_pin_graph_seeds insert must execute third');
 
-  // 2B. P1-4: addCampaignTrackedPins runs inside runInTx and pre-inserts sorted UMP stubs before enrollCampaignTrackedPinsTx for unseen external/watchlist pins
+  // 2B. P1-4 + Phase A Zero-Oracle: addCampaignTrackedPins validates workspace visibility before runInTx and inserts campaign_tracked_pins
   let beganTrackTx = false;
   const trackOps = [];
   const trackSql = createMockSql((q) => {
     if (q.includes('FROM keyword_folders')) {
       return [{ id: 8, name: 'External Pins', workspace_id: 1, serp_top_n: null }];
+    }
+    if (q.includes('WITH visible_links')) {
+      return [{ owned: true, anchor_ts: '2026-12-01T00:00:00Z' }];
+    }
+    if (q.includes('WITH visible_pins')) {
+      return [{ pin_id: '1000000001' }, { pin_id: '3000000003' }];
     }
     return [];
   });
@@ -138,7 +145,7 @@ export async function runWorkspaceTxAndCacheInvalidationTests() {
     }
     if (q.includes('INSERT INTO workspace_settings')) {
       capturedMaxAge = Number(vals[1]);
-      capturedExecMode = String(vals[6]);
+      capturedExecMode = String(vals[8]);
       return [{
         workspace_id: 1,
         max_pin_age_days: capturedMaxAge,
@@ -220,8 +227,10 @@ export async function runWorkspaceTxAndCacheInvalidationTests() {
         workspace_id: 1,
         entity_type: 'creator',
         entity_key: 'full_sweep_creator',
-        sweep_mode: vals[0] || 'full_sweep',
-        is_paused: Boolean(vals[1]),
+        sweep_mode: vals[2] || 'full_sweep',
+        is_paused: Boolean(vals[3]),
+        prev_sweep_mode: 'metrics_only',
+        prev_is_paused: false,
         notes: '',
         created_at: '2026-12-02T00:00:00.000Z',
         updated_at: '2026-12-02T00:00:00.000Z'
@@ -289,7 +298,7 @@ export async function runWorkspaceTxAndCacheInvalidationTests() {
         assert.equal(rPatch.statusCode, 200);
         assert.equal(rPatch.json().fleet_dispatched, true);
         assert.equal(rPatch.json().item.sweep_mode, 'full_sweep');
-        assert.equal(rPatch.json().item.creator_tracking_mode, 'metrics_full_catalog');
+        assert.equal(rPatch.json().item.creator_tracking_mode, 'full_sweep');
         assert.equal(dispatchCalls.length, 2);
 
         // Paused creator must NOT dispatch GitHub workflow

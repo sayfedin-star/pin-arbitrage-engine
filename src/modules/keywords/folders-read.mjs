@@ -113,7 +113,7 @@ export async function getFolder(sql, folderId, { workspaceId = DEFAULT_WORKSPACE
     SELECT
       i.id AS folder_item_id, i.folder_id, i.keyword_id, i.notes, i.added_at,
       i.newborn_last_hunted_at, i.newborn_next_hunt_at, i.newborn_empty_cycles, i.newborn_cadence_override_days,
-      tk.keyword, tk.search_volume, tk.interest_id, COALESCE(NULLIF(i.category, ''), tk.category) AS category,
+      tk.keyword, tk.search_volume, tk.interest_id, tk.category,
       COALESCE(i.serp_top_n, kf_item.serp_top_n, ws_item.default_serp_top_n, 25)::int AS target_pin_count,
       wk.top_pin_id, wk.top_pin_title, wk.top_pin_image, wk.last_crawled_at, wk.last_auth_crawled_at, wk.last_guest_crawled_at, i.is_active,
       COALESCE(ksc.cnt, 0)::int AS pin_count

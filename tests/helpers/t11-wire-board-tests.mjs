@@ -157,7 +157,7 @@ export async function runPhase4A7OutboundWireSweepTests() {
   assert.equal(runs[0].telemetry.created_at, '2026-05-01T00:00:00.000Z');
 
   const candSql = createMockSql((q) => {
-    if (/SELECT COUNT/i.test(q)) return [{ total: 1 }];
+    if (/^\s*SELECT COUNT\(\*\)/i.test(q)) return [{ total: 1 }];
     return [{
       pin_id: '900000000111', title: 'Soup &amp; Bread',
       image_url: '//i.pinimg.com/736x/s.jpg', destination_url: 'javascript:alert(1)',

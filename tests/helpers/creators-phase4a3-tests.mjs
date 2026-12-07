@@ -33,25 +33,24 @@ export async function runPhase4A3GuardsTests() {
   const upsertCall = directSql.calls.find((c) => c.sql.includes('INSERT INTO competitor_profiles'));
   assert.ok(upsertCall, 'trackCompetitor must issue INSERT ... ON CONFLICT');
   assert.ok(upsertCall.sql.includes('COALESCE(NULLIF('), 'ON CONFLICT must guard display_name with COALESCE(NULLIF(explicit, \'\'), competitor_profiles.display_name)');
-  assert.ok(upsertCall.sql.includes('ELSE competitor_profiles.is_active END'), 'ON CONFLICT must preserve is_active when undefined');
+  assert.equal(/\bis_active\b/i.test(upsertCall.sql), false, 'V6 trackCompetitor must never mutate shared competitor_profiles.is_active');
   assert.ok(upsertCall.values.includes(''), 'omitted display_name must bind empty explicitDisplayName');
-  assert.ok(upsertCall.values.includes(false), 'omitted is_active must bind is_active !== undefined as false');
   assert.ok(upsertCall.values.includes('{}'), 'omitted metadata flags must bind empty metaPatch {}');
 
   await getCompetitorsOverview(directSql, { workspaceId: 1 });
   await listCompetitors(directSql, { workspaceId: 1 });
-  const ws1OverviewCall = directSql.calls.find((c) => c.sql.includes('total_profiles') && c.sql.includes('NOT EXISTS'));
+  const ws1OverviewCall = directSql.calls.find((c) => c.sql.includes('total_profiles') && c.sql.includes('workspace_watchlist'));
   const ws1ListCall = directSql.calls.find((c) => c.sql.includes('FROM competitor_profiles cp') && c.sql.includes('ORDER BY cp.monthly_reach DESC'));
-  assert.ok(ws1OverviewCall && ws1OverviewCall.sql.includes('workspace_creator_tracked_pins'), 'WS1 overview SQL must exclude foreign-only creators across all 4 ownership tables');
-  assert.ok(ws1ListCall && ws1ListCall.sql.includes('workspace_creator_tracked_pins'), 'WS1 listCompetitors SQL must exclude foreign-only creators across all 4 ownership tables');
+  assert.ok(ws1OverviewCall && ws1OverviewCall.sql.includes('workspace_creator_tracked_pins'), 'WS1 overview SQL must scope creators across all 3 canonical link tables');
+  assert.ok(ws1ListCall && ws1ListCall.sql.includes('workspace_creator_tracked_pins'), 'WS1 listCompetitors SQL must scope creators across all 3 canonical link tables');
 
   // Stateful multi-tenant mock:
   // #77 secret_ws1_handle (WS1 only), #88 secret_ws2_handle (WS2 only), #99 shared_handle (WS1 + WS2), #66 unowned_default (unowned WS1 default)
   const profiles = [
-    { id: 66, username: 'unowned_default', display_name: 'Default Creator', is_active: true, monthly_reach: 10000, profile_views: 25000, total_pins: 10 },
-    { id: 77, username: 'secret_ws1_handle', display_name: 'WS1 Creator', is_active: true, monthly_reach: 40000, profile_views: 80000, total_pins: 20 },
-    { id: 88, username: 'secret_ws2_handle', display_name: 'Original WS2 Name', is_active: true, monthly_reach: 90000, profile_views: 150000, total_pins: 50 },
-    { id: 99, username: 'shared_handle', display_name: 'Shared Creator', is_active: true, monthly_reach: 30000, profile_views: 60000, total_pins: 15 }
+    { id: 66, username: 'unowned_default', display_name: 'Default Creator', is_active: true, has_full_sweep: false, monthly_reach: 10000, profile_views: 25000, total_pins: 10 },
+    { id: 77, username: 'secret_ws1_handle', display_name: 'WS1 Creator', is_active: true, has_full_sweep: true, monthly_reach: 40000, profile_views: 80000, total_pins: 20 },
+    { id: 88, username: 'secret_ws2_handle', display_name: 'Original WS2 Name', is_active: true, has_full_sweep: true, monthly_reach: 90000, profile_views: 150000, total_pins: 50 },
+    { id: 99, username: 'shared_handle', display_name: 'Shared Creator', is_active: true, has_full_sweep: true, monthly_reach: 30000, profile_views: 60000, total_pins: 15 }
   ];
   const makeMultiTenantSql = () => createMockSql((q, vals) => {
     if (q.includes('FROM workspaces w')) {
@@ -60,17 +59,31 @@ export async function runPhase4A3GuardsTests() {
         { id: 2, name: 'Workspace 2', slug: 'ws-2', icon: 'flame', is_default: false, campaign_count: 0 }
       ];
     }
+    if (q.includes('WITH visible_pins') || q.includes('SELECT DISTINCT ump.pin_id')) {
+      const pids = vals.find((v) => Array.isArray(v)) || ['100000000000077'];
+      return pids.map((pin_id) => ({ pin_id }));
+    }
     if (/WITH creator_workspaces AS|BOOL_OR\(wid\s*=/i.test(q)) {
       const targetId = Number(vals[0]);
       const targetUser = String(vals[2] || '').toLowerCase();
       const wid = Number(vals[vals.length - 1]);
-      if (targetId === 77 || targetUser === 'secret_ws1_handle') return wid === 1 ? [{ owned: true, other_workspace_count: 0 }] : [{ owned: false, other_workspace_count: 1 }];
-      if (targetId === 88 || targetUser === 'secret_ws2_handle') return wid === 2 ? [{ owned: true, other_workspace_count: 0 }] : [{ owned: false, other_workspace_count: 1 }];
-      if (targetId === 99 || targetUser === 'shared_handle') return [{ owned: true, other_workspace_count: 1 }];
-      if (targetId === 66 || targetUser === 'unowned_default') return [{ owned: false, other_workspace_count: 0 }];
-      return [{ owned: false, other_workspace_count: 0 }];
+      if (targetId === 77 || targetUser === 'secret_ws1_handle') return wid === 1 ? [{ owned: true, other_workspace_count: 0, has_full_sweep: true }] : [{ owned: false, other_workspace_count: 1, has_full_sweep: false }];
+      if (targetId === 88 || targetUser === 'secret_ws2_handle') return wid === 2 ? [{ owned: true, other_workspace_count: 0, has_full_sweep: true }] : [{ owned: false, other_workspace_count: 1, has_full_sweep: false }];
+      if (targetId === 99 || targetUser === 'shared_handle') return [{ owned: true, other_workspace_count: 1, has_full_sweep: true }];
+      if (targetId === 66 || targetUser === 'unowned_default') return [{ owned: false, other_workspace_count: 0, has_full_sweep: false }];
+      return [{ owned: false, other_workspace_count: 0, has_full_sweep: false }];
     }
-    if (q.includes('SELECT id, username, display_name, is_active') && q.includes('FROM competitor_profiles')) {
+    if (q.includes('FROM competitor_profiles') && q.includes('total_profiles')) {
+      const wid = Number(vals[0]);
+      const count = wid === 2 ? 2 : 2;
+      return [{ total_profiles: count, active_count: count, paused_count: 0, total_audience: 170000, total_impressions: 315000, combined_reach: 170000, total_pins_tracked: 95 }];
+    }
+    if (q.includes('FROM competitor_profiles') && q.includes('ORDER BY cp.monthly_reach DESC')) {
+      const wid = Number(vals[0]);
+      if (wid === 2) return profiles.filter((p) => p.id === 88 || p.id === 99);
+      return profiles.filter((p) => p.id === 77 || p.id === 99);
+    }
+    if (q.includes('SELECT id, username, display_name') && q.includes('FROM competitor_profiles')) {
       const u = String(vals[0] || '').toLowerCase();
       return profiles.filter((p) => p.username === u);
     }
@@ -91,7 +104,9 @@ export async function runPhase4A3GuardsTests() {
       return Number(vals[0]) === 2 ? [{ competitor_id: 99, handle: 'shared_handle' }] : [];
     }
     if (q.includes('FROM competitor_profiles') && q.includes('total_profiles')) {
-      return [{ total_profiles: profiles.length, active_count: profiles.length, paused_count: 0, total_audience: 170000, total_impressions: 315000, combined_reach: 170000, total_pins_tracked: 95 }];
+      const wid = Number(vals[0]);
+      const count = wid === 2 ? 2 : 2;
+      return [{ total_profiles: count, active_count: count, paused_count: 0, total_audience: 170000, total_impressions: 315000, combined_reach: 170000, total_pins_tracked: 95 }];
     }
     if (q.includes('FROM competitor_profiles') && q.includes('ORDER BY')) {
       return profiles;
@@ -147,7 +162,7 @@ export async function runPhase4A3GuardsTests() {
       'Cross-tenant / shared POST /api/creators must enroll caller in workspace_watchlist'
     );
 
-    // POST /api/creators/status: shared -> 409 CREATOR_SHARED (0 UPDATEs); sole-owned via `account` alias -> 200
+    // POST /api/creators/status: V6 updates workspace-scoped folder_competitor_items / workspace_watchlist (0 shared competitor_profiles UPDATEs)
     const sharedStatus = await p1App.inject({
       method: 'POST',
       url: '/api/creators/status',
@@ -155,9 +170,10 @@ export async function runPhase4A3GuardsTests() {
       remoteAddress: '127.0.0.7',
       payload: { account: 'shared_handle', is_active: false }
     });
-    assert.equal(sharedStatus.statusCode, 409);
-    assert.equal(sharedStatus.json().error, 'CREATOR_SHARED');
+    assert.equal(sharedStatus.statusCode, 200);
     assert.equal(p1Sql.calls.some((c) => /UPDATE competitor_profiles/i.test(c.sql)), false);
+    assert.ok(p1Sql.calls.some((c) => /UPDATE folder_competitor_items/i.test(c.sql)));
+    assert.ok(p1Sql.calls.some((c) => /UPDATE workspace_watchlist/i.test(c.sql)));
 
     const soleStatus = await p1App.inject({
       method: 'POST',
@@ -167,7 +183,7 @@ export async function runPhase4A3GuardsTests() {
       payload: { account: 'secret_ws1_handle', is_active: false }
     });
     assert.equal(soleStatus.statusCode, 200);
-    assert.equal(p1Sql.calls.some((c) => /UPDATE competitor_profiles/i.test(c.sql)), true);
+    assert.equal(p1Sql.calls.some((c) => /UPDATE competitor_profiles/i.test(c.sql)), false);
   } finally {
     await p1App.close();
   }
@@ -180,10 +196,10 @@ export async function runPhase4A3GuardsTests() {
     assert.equal(ws1Hub.statusCode, 200);
     const ws1Usernames = ws1Hub.json().competitors.map((c) => c.username);
     assert.equal(ws1Usernames.includes('secret_ws2_handle'), false, 'WS1 hub must exclude WS2-only creator #88');
-    assert.equal(ws1Usernames.includes('unowned_default'), true, 'WS1 hub must preserve unowned default creator #66');
+    assert.equal(ws1Usernames.includes('unowned_default'), false, 'V6 WS1 hub must enforce symmetric ownership (exclude unowned #66)');
     assert.equal(ws1Usernames.includes('secret_ws1_handle'), true, 'WS1 hub must include WS1-owned creator #77');
     assert.equal(ws1Usernames.includes('shared_handle'), true, 'WS1 hub must include shared creator #99');
-    assert.equal(ws1Hub.json().overview.tracked_profiles, 3, 'WS1 overview must recompute without excluded WS2-only row');
+    assert.equal(ws1Hub.json().overview.tracked_profiles, 2, 'WS1 overview must reflect strictly WS1-owned creators');
 
     const ws2Hub = await p2App.inject({ method: 'GET', url: '/api/creators?refresh=true', headers: ws2Headers, remoteAddress: '127.0.0.8' });
     assert.equal(ws2Hub.statusCode, 200);
@@ -206,7 +222,7 @@ export async function runPhase4A3GuardsTests() {
     assert.equal(pinsUnscopedWs1.statusCode, 200);
     assert.equal(pinsUnscopedWs2.statusCode, 200);
     const umpQueries = p2Sql.calls.filter((c) => c.sql.includes('FROM universal_master_pins ump'));
-    assert.ok(umpQueries.some((c) => c.values.includes(1) && c.sql.includes('NOT EXISTS')), 'Unscoped WS1 /api/creators/pins must bind workspaceId=1 with foreign-only NOT EXISTS');
+    assert.ok(umpQueries.some((c) => c.values.includes(1) && c.sql.includes('workspace_watchlist')), 'Unscoped WS1 /api/creators/pins must bind workspaceId=1 symmetrically');
     assert.ok(umpQueries.some((c) => c.values.includes(2) && c.sql.includes('workspace_creator_tracked_pins')), 'Unscoped WS2 /api/creators/pins must bind workspaceId=2');
 
     const trackedForeignWs1 = await p2App.inject({ method: 'GET', url: '/api/creators/tracked-pins?competitor_id=88', headers: ws1Headers, remoteAddress: '127.0.0.8' });

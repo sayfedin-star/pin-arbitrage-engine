@@ -11,11 +11,11 @@ import {
   getPinDossier
 } from '../../src/modules/pins/dossier-reader.mjs';
 import {
-  assertPinInWorkspace,
   recordDeletedSnapshotTombstone,
   reconcilePinMetricsAfterSnapshotDelete,
   deletePinSnapshotByTarget
 } from '../../src/modules/pins/snapshot-service.mjs';
+import { assertPinVisibleWithAnchor } from '../../src/modules/workspaces/ownership-sql.mjs';
 import { TEST_API_KEY, createMockSql, makeTestApp } from './mock-harness.mjs';
 
 export async function runUniversalDossierSynthesisTests() {
@@ -54,7 +54,8 @@ export async function runUniversalDossierSynthesisTests() {
   assert.equal(unsafeRecord.destination_url, '');
 
   const sqlOwned = createMockSql((q) => {
-    if (q.includes('WITH pin_workspaces')) return [{ owned: true, other_workspace_count: 0 }];
+    if (q.includes('WITH visible_links')) return [{ owned: true, anchor_ts: '2026-11-18T00:00:00Z' }];
+    if (q.includes('WITH other_ws_links')) return [{ other_workspace_count: 0 }];
     if (q.includes('FROM universal_master_pins') && q.includes('first_discovered_pillar')) {
       return [{
         pin_id: '444555666777888',
@@ -111,13 +112,13 @@ export async function runUniversalDossierSynthesisTests() {
     return [];
   });
 
-  const ownership = await assertPinInWorkspace(sqlOwned, '444555666777888', 1);
+  const ownership = await assertPinVisibleWithAnchor(sqlOwned, '444555666777888', 1);
   assert.equal(ownership.owned, true);
-  assert.equal(ownership.otherWorkspaceCount, 0);
-  const ownedCte = sqlOwned.calls.find((c) => c.sql.includes('WITH pin_workspaces'));
-  assert.ok(ownedCte.sql.includes('FROM workspace_newborn_pins wnp'), 'assertPinInWorkspace must check workspace_newborn_pins');
-  assert.ok(ownedCte.sql.includes('FROM workspace_creator_tracked_pins wctp'), 'assertPinInWorkspace must check workspace_creator_tracked_pins');
-  assert.equal(/\bnewborn_candidates\b/i.test(ownedCte.sql), false, 'assertPinInWorkspace must NEVER reference dropped newborn_candidates');
+  assert.equal(ownership.anchorDate, '2026-11-18');
+  const ownedCte = sqlOwned.calls.find((c) => c.sql.includes('WITH visible_links'));
+  assert.ok(ownedCte.sql.includes('FROM workspace_newborn_pins wnp'), 'assertPinVisibleWithAnchor must check workspace_newborn_pins');
+  assert.ok(ownedCte.sql.includes('FROM workspace_creator_tracked_pins wctp'), 'assertPinVisibleWithAnchor must check workspace_creator_tracked_pins');
+  assert.equal(/\bnewborn_candidates\b/i.test(ownedCte.sql), false, 'assertPinVisibleWithAnchor must NEVER reference dropped newborn_candidates');
 
   const dossier = await fetchUniversalPinDossier({ sql: sqlOwned, pinId: '444555666777888', workspaceId: 1 });
   assert.ok(dossier);
@@ -148,18 +149,22 @@ export async function runUniversalDossierSynthesisTests() {
   assert.equal(aliasDossier.pin_id, '444555666777888');
 
   const sqlUnowned = createMockSql((q) => {
-    if (q.includes('WITH pin_workspaces')) return [{ owned: false, other_workspace_count: 1 }];
+    if (q.includes('WITH visible_links')) return [{ owned: false, anchor_ts: null }];
     return [];
   });
   await assert.rejects(
-    () => assertPinInWorkspace(sqlUnowned, '444555666777888', 2),
+    () => assertPinVisibleWithAnchor(sqlUnowned, '444555666777888', 2),
     (err) => err.status === 404
   );
 
-  const tombSql = createMockSql(() => [{ recorded_date: '2026-01-01', save_count: 200, repin_count: 40 }]);
+  const tombSql = createMockSql((q) => {
+    if (q.includes('WITH visible_links')) return [{ owned: true, anchor_ts: '2026-01-01T00:00:00Z' }];
+    if (q.includes('WITH caller_links AS')) return [{ owned: true, other_workspace_count: 0 }];
+    return [{ recorded_date: '2026-01-01', save_count: 200, repin_count: 40 }];
+  });
   await recordDeletedSnapshotTombstone(tombSql, '444555666777888', '2026-01-02');
   await reconcilePinMetricsAfterSnapshotDelete(tombSql, '444555666777888');
-  const delOut = await deletePinSnapshotByTarget(tombSql, '444555666777888', '2026-01-02', { workspaceId: 1 });
+  const delOut = await deletePinSnapshotByTarget({ sql: tombSql, pinId: '444555666777888', workspaceId: 1, rawTarget: '2026-01-02' });
   assert.ok(delOut);
 }
 
@@ -171,11 +176,17 @@ export async function runDossierWorkspaceDeleteGuardsTests() {
         { id: 2, name: 'Workspace 2', slug: 'ws-2', icon: 'flame', is_default: false, campaign_count: 0 }
       ];
     }
-    if (q.includes('WITH pin_workspaces AS')) {
-      const wid = Number(vals[vals.length - 1]);
+    if (q.includes('WITH caller_links AS')) {
+      const wid = Number(vals[0]);
       return wid === 1
         ? [{ owned: true, other_workspace_count: 1 }]
         : [{ owned: false, other_workspace_count: 1 }];
+    }
+    if (q.includes('WITH visible_links')) {
+      const wid = Number(vals[0]);
+      return wid === 1
+        ? [{ owned: true, anchor_ts: '2026-11-01T00:00:00Z' }]
+        : [{ owned: false, anchor_ts: null }];
     }
     return [];
   });
@@ -205,10 +216,10 @@ export async function runDossierWorkspaceDeleteGuardsTests() {
       false,
       'Shared pin delete must unlink caller workspace only, never purge universal_master_pins'
     );
-    const cteCall = sharedSql.calls.find((c) => c.sql.includes('WITH pin_workspaces AS'));
+    const cteCall = sharedSql.calls.find((c) => c.sql.includes('WITH caller_links AS'));
     assert.ok(
       cteCall && cteCall.sql.includes('FROM candidate_graph_nodes cgn') && cteCall.sql.includes('FROM competitor_seed_pins csp'),
-      'pin_workspaces CTE must cover candidate_graph_nodes and competitor_seed_pins'
+      'caller_links/other_ws_links CTE must cover candidate_graph_nodes and competitor_seed_pins'
     );
     assert.ok(
       sharedSql.calls.some((c) => c.sql.includes('SELECT pin_id FROM universal_master_pins WHERE pin_id =') && c.sql.includes('FOR UPDATE')),

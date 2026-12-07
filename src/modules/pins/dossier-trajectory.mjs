@@ -19,17 +19,20 @@ export function buildDossierSnapshotsAndTrajectory({
   cleanPinId,
   masterRecord,
   trajectoryRows = [],
-  hubSerpRows = []
+  hubSerpRows = [],
+  wsAnchorDate = null
 }) {
+  const anchorIso = wsAnchorDate ? formatUtcDate(wsAnchorDate) : null;
   const snapshotMap = new Map();
   const existingSnapshotDates = new Set();
   for (const s of trajectoryRows) {
     const sDate = formatUtcDate(s.snapshot_date);
-    if (!sDate) continue;
+    if (!sDate || (anchorIso && sDate < anchorIso)) continue;
     existingSnapshotDates.add(sDate);
     const dedupKey = `${sDate}_${s.keyword_id || 'global'}`;
     snapshotMap.set(dedupKey, {
       ...s,
+      ...(anchorIso && sDate <= anchorIso ? { daily_save_velocity: null, daily_repin_velocity: null } : {}),
       ...(s.keyword_name ? { keyword_name: decodeWireTextOnce(s.keyword_name, isWireDecoded(s)) } : {}),
       ...(s.image_url != null ? { image_url: decodeSafeImageUrl(s.image_url) } : {}),
       ...(s.destination_url != null ? { destination_url: decodeSafeDestinationUrl(s.destination_url) } : {}),
@@ -50,7 +53,7 @@ export function buildDossierSnapshotsAndTrajectory({
   for (const sc of hubSerpRows) {
     const crawlDate = sc.crawled_at || sc.updated_at;
     const crawlIso = formatUtcDate(crawlDate);
-    const canUseCrawlDate = crawlIso && !deletedSnapshotDates.has(crawlIso) && (
+    const canUseCrawlDate = crawlIso && (!anchorIso || crawlIso >= anchorIso) && !deletedSnapshotDates.has(crawlIso) && (
       existingSnapshotDates.size === 0 ||
       existingSnapshotDates.has(crawlIso) ||
       (maxExistingSnapshotDate && crawlIso > maxExistingSnapshotDate)
@@ -78,9 +81,11 @@ export function buildDossierSnapshotsAndTrajectory({
         comment_count: sc.comment_count != null ? Number(sc.comment_count) : (isLatestDate ? Number(masterRecord?.comment_count || 0) : 0),
         share_count: sc.share_count != null ? Number(sc.share_count) : (isLatestDate ? Number(masterRecord?.share_count || 0) : 0),
         reaction_count: sc.reaction_count != null ? Number(sc.reaction_count) : (isLatestDate ? Number(masterRecord?.reaction_count || 0) : 0),
-        daily_save_velocity: (sc.daily_save_velocity !== undefined && sc.daily_save_velocity !== null)
-          ? Number(sc.daily_save_velocity)
-          : (isLatestDate && masterRecord?.daily_save_velocity != null ? Number(masterRecord.daily_save_velocity) : null),
+        daily_save_velocity: (anchorIso && crawlIso <= anchorIso)
+          ? null
+          : ((sc.daily_save_velocity !== undefined && sc.daily_save_velocity !== null)
+            ? Number(sc.daily_save_velocity)
+            : (isLatestDate && masterRecord?.daily_save_velocity != null ? Number(masterRecord.daily_save_velocity) : null)),
         created_at: updatedIsoStr,
         crawled_at: crawlIsoStr,
         updated_at: updatedIsoStr,
@@ -136,7 +141,9 @@ export function buildDossierSnapshotsAndTrajectory({
         comment_count: Number(masterRecord.comment_count || 0),
         share_count: Number(masterRecord.share_count || 0),
         reaction_count: Number(masterRecord.reaction_count || 0),
-        daily_save_velocity: masterRecord.daily_save_velocity != null ? Number(masterRecord.daily_save_velocity) : null,
+        daily_save_velocity: (anchorIso && targetStr <= anchorIso)
+          ? null
+          : (masterRecord.daily_save_velocity != null ? Number(masterRecord.daily_save_velocity) : null),
         created_at: masterTs,
         crawled_at: masterTs,
         updated_at: masterTs,
@@ -323,7 +330,7 @@ export function buildDossierSnapshotsAndTrajectory({
     if (!cp || !cp.snapshot_date) continue;
     const cpDate = formatUtcDate(cp.snapshot_date);
     const cpId = toSafePrimitiveString(cp.id) || toSafePrimitiveString(cp.recorded_at);
-    if (!cpDate || deletedSnapshotDates.has(cpDate) || (cpId && deletedSnapshotDates.has(cpId))) continue;
+    if (!cpDate || (anchorIso && cpDate < anchorIso) || deletedSnapshotDates.has(cpDate) || (cpId && deletedSnapshotDates.has(cpId))) continue;
     const parentDay = dailyMap.get(cpDate);
     const cpSaves = Number(cp.save_count || 0);
     const cpRepins = Number(cp.repin_count || 0);

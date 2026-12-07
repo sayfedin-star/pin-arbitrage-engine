@@ -10,7 +10,7 @@
  */
 
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
-import { computeNextNewbornRehuntAt } from './settings-schedule.mjs';
+import { computeNextNewbornRehuntAt, parseNullableNewbornCadenceDays } from './settings-schedule.mjs';
 
 /**
  * Resolves the effective Newborn cadence (days) for a campaign folder (`0 | 7 | 10 | 14 | 30`).
@@ -332,4 +332,80 @@ export async function advanceNewbornCadenceAfterRun(sql, {
     updated_folders: updatedFolders,
     has_net_new_pins: hasNetNew
   };
+}
+
+/**
+ * Sets or clears per-keyword `keyword_folder_items.newborn_cadence_override_days` (`0 | 7 | 10 | 14 | 30 | null`)
+ * and recomputes affected item & folder `newborn_next_hunt_at` timestamps inside the caller's workspace.
+ */
+export async function updateKeywordNewbornCadenceOverride(db, {
+  workspaceId = DEFAULT_WORKSPACE_ID,
+  keywordId,
+  folderId = null,
+  cadenceDays = null,
+  nowMs = Date.now()
+} = {}) {
+  const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
+  const kid = Number.isInteger(Number(keywordId)) && Number(keywordId) > 0 ? Number(keywordId) : null;
+  const fid = Number.isInteger(Number(folderId)) && Number(folderId) > 0 ? Number(folderId) : null;
+  const parsed = parseNullableNewbornCadenceDays(cadenceDays, 'newborn_cadence_override_days');
+  const nextOverride = parsed.provided ? parsed.value : null;
+  if (!db || typeof db !== 'function' || !kid) {
+    return { updated_items: 0, newborn_cadence_override_days: nextOverride };
+  }
+
+  const rows = await db`
+    UPDATE keyword_folder_items kfi
+    SET newborn_cadence_override_days = ${nextOverride}::smallint
+    WHERE kfi.workspace_id = ${wid}
+      AND kfi.keyword_id = ${kid}
+      AND (${fid}::int IS NULL OR kfi.folder_id = ${fid})
+    RETURNING kfi.id, kfi.folder_id, kfi.newborn_last_hunted_at, kfi.newborn_empty_cycles;
+  `;
+
+  const touchedFolders = new Set();
+  const updatedRows = Array.isArray(rows) ? rows : [];
+  for (const row of updatedRows) {
+    const rowFid = Number(row.folder_id);
+    if (Number.isInteger(rowFid) && rowFid > 0) touchedFolders.add(rowFid);
+    const effectiveBase = nextOverride !== null
+      ? nextOverride
+      : await resolveEffectiveFolderCadenceDays(db, { workspaceId: wid, folderId: rowFid || null });
+    const anchorDate = row.newborn_last_hunted_at ? new Date(row.newborn_last_hunted_at) : new Date(nowMs);
+    const nextIso = computeNextNewbornRehuntAt({
+      cadenceDays: effectiveBase,
+      emptyCycles: Number(row.newborn_empty_cycles || 0),
+      fromDate: anchorDate
+    });
+    await db`
+      UPDATE keyword_folder_items
+      SET newborn_next_hunt_at = ${nextIso}::timestamptz
+      WHERE id = ${row.id}
+        AND workspace_id = ${wid};
+    `;
+  }
+
+  for (const targetFid of touchedFolders) {
+    const [agg] = await db`
+      SELECT
+        kf.newborn_crawl_enabled,
+        MIN(kfi.newborn_next_hunt_at) AS min_next_hunt_at
+      FROM keyword_folders kf
+      LEFT JOIN keyword_folder_items kfi
+        ON kfi.folder_id = kf.id AND kfi.workspace_id = kf.workspace_id AND kfi.is_active = TRUE
+      WHERE kf.id = ${targetFid} AND kf.workspace_id = ${wid}
+      GROUP BY kf.id, kf.newborn_crawl_enabled;
+    `;
+    if (!agg) continue;
+    const folderNextIso = agg.newborn_crawl_enabled !== false && agg.min_next_hunt_at
+      ? new Date(agg.min_next_hunt_at).toISOString()
+      : null;
+    await db`
+      UPDATE keyword_folders
+      SET newborn_next_hunt_at = ${folderNextIso}::timestamptz, updated_at = NOW()
+      WHERE id = ${targetFid} AND workspace_id = ${wid};
+    `;
+  }
+
+  return { updated_items: updatedRows.length, newborn_cadence_override_days: nextOverride };
 }

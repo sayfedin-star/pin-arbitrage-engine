@@ -71,7 +71,8 @@ export async function runPhase4A8PinDeleteReapTests() {
 
   const sql = createMockSql((q, vals) => {
     if (/FROM workspaces w/i.test(q)) return WORKSPACES_FIXTURE;
-    if (/WITH pin_workspaces AS/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
+    if (/WITH visible_links/i.test(q)) return [{ owned: true, anchor_ts: '2026-01-01T00:00:00.000Z' }];
+    if (/WITH caller_links AS|WITH pin_workspaces AS/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
     if (/DELETE FROM workspace_creator_tracked_pins/i.test(q)) {
       const wid = Number(vals[0]);
       const pid = String(vals[1]);
@@ -306,15 +307,22 @@ export async function runPhase4A8OutboundReturningSweepTests() {
   assert.equal(dirtyProfile.website_url, null);
   assert.equal(dirtyProfile.metadata.image_url, undefined);
 
+  let globalCreatorMutations = 0;
   const statusSql = createMockSql((q) => {
+    if (/WITH target AS/i.test(q) && /FROM competitor_profiles/i.test(q)) {
+      return [{ id: 11, username: 'chef', owned: true, other_workspace_count: 0, has_full_sweep: true }];
+    }
     if (/SELECT id, username FROM competitor_profiles/i.test(q)) return [{ id: 11, username: 'chef' }];
     if (/WITH creator_workspaces/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
-    if (/UPDATE competitor_profiles[\s\S]*SET is_active/i.test(q)) {
-      return [{ id: 11, username: 'chef', is_active: false, avatar_url: 'javascript:alert(1)', website_url: '/bad', display_name: 'A &amp; B', metadata: { avatar_url: 'javascript:alert(2)' } }];
+    if (/UPDATE competitor_profiles/i.test(q)) { globalCreatorMutations++; return []; }
+    if (/SELECT \* FROM competitor_profiles/i.test(q)) {
+      return [{ id: 11, username: 'chef', is_active: true, avatar_url: 'javascript:alert(1)', website_url: '/bad', display_name: 'A &amp; B', metadata: { avatar_url: 'javascript:alert(2)' } }];
     }
     return [];
   });
   const updated = await updateCompetitorStatus(statusSql, 11, false, { workspaceId: 1 });
+  assert.equal(globalCreatorMutations, 0, 'updateCompetitorStatus must not mutate shared competitor_profiles');
+  assert.equal(updated.is_active, false);
   assert.equal(updated.avatar_url, null);
   assert.equal(updated.website_url, null);
   assert.equal(updated.display_name, 'A & B');

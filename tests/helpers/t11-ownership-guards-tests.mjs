@@ -42,22 +42,26 @@ export async function runPhase4A7OwnershipGuardsTests() {
       if (fid === 21 && wid === 2) return [{ id: 21, name: 'WS2 Paused', workspace_id: 2, serp_crawl_enabled: false, metadata: {} }];
       return [];
     }
-    if (/WITH creator_workspaces AS|BOOL_OR\(wid\s*=/i.test(q)) {
-      const targetId = vals[0] !== null ? Number(vals[0]) : null;
+    if (/WITH kw_workspaces AS/i.test(q)) {
+      const kid = Number(vals[0]);
       const wid = Number(vals[vals.length - 1]);
-      // Creator #701 belongs to WS1 only; #702 belongs to WS2 only
-      if (targetId === 701) return [{ owned: wid === 1, other_workspace_count: wid === 1 ? 0 : 1 }];
-      if (targetId === 702) return [{ owned: wid === 2, other_workspace_count: wid === 2 ? 0 : 1 }];
-      return [{ owned: false, other_workspace_count: 0 }];
-    }
-    if (/BOOL_OR\(kf\.workspace_id/i.test(q)) {
-      const kid = Number(vals[2]);
-      const wid = Number(vals[0]);
       // #501 WS1-only, #502 WS2-only, #503 shared WS1+WS2
       if (kid === 501) return [{ owned: wid === 1, other_workspace_count: wid === 1 ? 0 : 1 }];
       if (kid === 502) return [{ owned: wid === 2, other_workspace_count: wid === 2 ? 0 : 1 }];
       if (kid === 503) return [{ owned: true, other_workspace_count: 1 }];
       return [{ owned: false, other_workspace_count: 0 }];
+    }
+    if (/WITH creator_workspaces AS|BOOL_OR\(wid\s*=/i.test(q) || (/WITH target AS/i.test(q) && /FROM competitor_profiles/i.test(q))) {
+      const targetId = vals[0] !== null ? Number(vals[0]) : null;
+      const wid = Number(vals[vals.length - 1]);
+      // Creator #701 belongs to WS1 only; #702 belongs to WS2 only
+      if (targetId === 701) return [{ id: 701, username: 'c701', owned: wid === 1, other_workspace_count: wid === 1 ? 0 : 1, has_full_sweep: true }];
+      if (targetId === 702) return [{ id: 702, username: 'c702', owned: wid === 2, other_workspace_count: wid === 2 ? 0 : 1, has_full_sweep: true }];
+      return [{ owned: false, other_workspace_count: 0, has_full_sweep: false }];
+    }
+    if (/INSERT INTO workspace_keywords/i.test(q)) {
+      const ids = Array.isArray(vals[2]) ? vals[2] : [vals[1]];
+      return ids.map((id) => ({ id: Number(id), keyword_id: Number(id), is_active: false }));
     }
     if (/SELECT DISTINCT tk\.id FROM tracked_keywords tk/i.test(q)) {
       return [{ id: 502 }];
@@ -115,11 +119,11 @@ export async function runPhase4A7OwnershipGuardsTests() {
         assert.equal(syncPaused.json().error, 'CAMPAIGN_SERP_CRAWL_DISABLED');
         assert.equal(keywordInsertCount, 0, 'POST /api/keywords/sync must NOT auto-create tracked_keywords before folder validation / 409 pause check');
 
-        // 5. POST /api/keywords/status — ids validation (400), foreign (404), shared (409)
+        // 5. POST /api/keywords/status — ids validation (400), foreign (404), shared (workspace-scoped 200, 0 tracked_keywords writes)
         assert.equal((await app.inject({ method: 'POST', url: '/api/keywords/status', headers: h2, payload: JSON.stringify({ ids: [] }) })).statusCode, 400);
         assert.equal((await app.inject({ method: 'POST', url: '/api/keywords/status', headers: h2, payload: JSON.stringify({ ids: ['abc'] }) })).statusCode, 400);
         assert.equal((await app.inject({ method: 'POST', url: '/api/keywords/status', headers: h2, payload: JSON.stringify({ ids: [502, 501], is_active: false }) })).statusCode, 404);
-        assert.equal((await app.inject({ method: 'POST', url: '/api/keywords/status', headers: h2, payload: JSON.stringify({ ids: [503], is_active: false }) })).statusCode, 409);
+        assert.equal((await app.inject({ method: 'POST', url: '/api/keywords/status', headers: h2, payload: JSON.stringify({ ids: [503], is_active: false }) })).statusCode, 200);
         assert.equal(keywordUpdateCount, 0);
 
         // 6. DELETE /api/keywords — mixed [own, foreign] -> 404, invalid ids -> 400, 0 deletes

@@ -165,6 +165,27 @@ function makePopulatedV5DbSql() {
         domain: 'proteinchef.example'
       }];
     }
+    if (q.includes('FROM workspace_watchlist')) {
+      if (q.includes('GROUP BY entity_type')) {
+        return [{ entity_type: 'creator', cnt: 1 }];
+      }
+      return [{
+        id: 1,
+        workspace_id: 1,
+        entity_type: 'creator',
+        entity_key: 'chef_monroe',
+        sweep_mode: 'full_sweep',
+        is_paused: false,
+        notes: '',
+        created_at: '2026-12-01T00:00:00.000Z',
+        updated_at: '2026-12-01T00:00:00.000Z',
+        competitor_id: 42,
+        creator_display_name: 'Chef Monroe',
+        creator_monthly_reach: 150000,
+        creator_total_pins: 420,
+        creator_total_boards: 8
+      }];
+    }
     if (q.includes('FROM competitor_profiles')) {
       if (q.includes('COUNT(') && !q.includes('username')) {
         return [{ total: 1, tracked_profiles: 1, pins_tracked: 420, combined_reach: 150000, total_impressions: 320000 }];
@@ -218,7 +239,7 @@ export async function runLiveVerifierEmptyAndPopulatedTests() {
 
   // 2. Live verifier against 100% EMPTY fresh V5 DB via app.inject()
   await invalidateEdgeCache();
-  const emptyApp = makeTestApp({ sql: makeEmptyV5DbSql() });
+  const emptyApp = makeTestApp({ sql: makeEmptyV5DbSql(), env: { APP_COMMIT_SHA: 'abcdef1234567' } });
   try {
     const emptyReport = await runLiveReadOnlyVerification(
       { APP_PUBLIC_URL: 'http://127.0.0.1:3000', API_SECRET_KEY: TEST_API_KEY },
@@ -236,7 +257,7 @@ export async function runLiveVerifierEmptyAndPopulatedTests() {
 
   // 3. Live verifier against POPULATED multi-workspace V5 DB via app.inject()
   await invalidateEdgeCache();
-  const popApp = makeTestApp({ sql: makePopulatedV5DbSql() });
+  const popApp = makeTestApp({ sql: makePopulatedV5DbSql(), env: { APP_COMMIT_SHA: 'abcdef1234567' } });
   try {
     const popReport = await runLiveReadOnlyVerification(
       { APP_PUBLIC_URL: 'http://127.0.0.1:3000', API_SECRET_KEY: TEST_API_KEY },
@@ -300,6 +321,27 @@ export async function runCreatorTargetRoutingRegressionTests() {
   const sql = createMockSql((q) => {
     if (q.includes('FROM workspaces') && q.includes('WHERE id =')) {
       return [{ id: 1, name: 'Default Workspace', slug: 'default', is_default: true }];
+    }
+    if (q.includes('FROM workspace_watchlist')) {
+      if (q.includes('GROUP BY entity_type')) {
+        return [{ entity_type: 'creator', cnt: 1 }];
+      }
+      return [{
+        id: 1,
+        workspace_id: 1,
+        entity_type: 'creator',
+        entity_key: 'chef_monroe',
+        sweep_mode: 'full_sweep',
+        is_paused: false,
+        notes: '',
+        created_at: '2026-12-01T00:00:00.000Z',
+        updated_at: '2026-12-01T00:00:00.000Z',
+        competitor_id: 42,
+        creator_display_name: 'Chef Monroe',
+        creator_monthly_reach: 150000,
+        creator_total_pins: 420,
+        creator_total_boards: 8
+      }];
     }
     if (q.includes('FROM competitor_profiles')) {
       return [creatorRow];

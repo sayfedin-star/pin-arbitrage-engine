@@ -156,13 +156,17 @@ export async function runHydratedVelocityAndSerpGuardTests() {
       if (q.includes('UPDATE tracked_keywords') && q.includes('RETURNING id')) {
         return [{ id: 707 }];
       }
-      if (q.includes('FROM tracked_keywords WHERE id =')) {
+      if (q.includes('INSERT INTO workspace_keywords') && q.includes('crawl_lease_token')) {
+        return [{ keyword_id: 707 }];
+      }
+      if (q.includes('FROM tracked_keywords') && q.includes('WHERE')) {
         return [{
           id: 707,
           keyword: 'organic pasta',
           target_pin_count: 10,
           crawl_pages_limit: 1,
           is_active: true,
+          first_tracked_at: `${yesterdayDate}T00:00:00.000Z`,
           metadata: {}
         }];
       }

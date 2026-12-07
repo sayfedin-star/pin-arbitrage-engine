@@ -8,6 +8,8 @@
 import { escapeSqlWildcards } from '../../utils.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import { sanitizeHttpUrl, sanitizeDestinationUrl, sanitizeWireAnnotations } from '../../domain/wire-sanitizer.mjs';
+import { workspaceHasFullSweepCreatorSql } from '../workspaces/ownership-sql.mjs';
+import { workspaceOwnsVisiblePinSql } from '../workspaces/pin-admission-sql.mjs';
 import { computePinStage } from './creator-pins-list.mjs';
 
 function sanitizeExternalPinUrl(raw) {
@@ -57,12 +59,13 @@ export async function listArchivedPins(sql, {
   const stageFilter = stage ? String(stage).trim().toUpperCase() : null;
   const filterChangedOnly = Boolean(changedOnly);
 
-  let sortColumn = 'save_count';
-  if (sortBy === 'velocity' || sortBy === 'delta_saves') sortColumn = 'daily_save_velocity';
-  else if (sortBy === 'created_at' || sortBy === 'date' || sortBy === 'newest') sortColumn = 'created_at_pinterest';
-  else if (sortBy === 'repins') sortColumn = 'repin_count';
-  else if (sortBy === 'comments') sortColumn = 'comment_count';
-  else if (sortBy === 'shares' || sortBy === 'share_count') sortColumn = 'share_count';
+  const sortColumn = sortBy === 'velocity' || sortBy === 'delta_saves'
+    ? 'daily_save_velocity'
+    : (sortBy === 'created_at' || sortBy === 'date' || sortBy === 'newest'
+      ? 'created_at_pinterest'
+      : (sortBy === 'repins' ? 'repin_count' : (sortBy === 'comments' ? 'comment_count' : (sortBy === 'shares' || sortBy === 'share_count' ? 'share_count' : 'save_count'))));
+  const scopePinFilterSql = scopeWid !== null ? workspaceOwnsVisiblePinSql(sql, scopeWid, 'ump') : sql`TRUE`;
+  const accountFullSweepFilterSql = scopeWid !== null ? workspaceHasFullSweepCreatorSql(sql, scopeWid, 'cp_acc') : sql`TRUE`;
 
   const [rows, [countRow]] = await Promise.all([
     sql`
@@ -119,7 +122,7 @@ export async function listArchivedPins(sql, {
         AND (
           ${exactCleanAccount}::text IS NULL
           OR LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ${exactCleanAccount}
-          OR EXISTS (SELECT 1 FROM competitor_board_pins cbp JOIN competitor_profiles cp_acc ON cp_acc.id = cbp.competitor_id WHERE cbp.pin_id = ump.pin_id AND LOWER(cp_acc.username) = ${exactCleanAccount})
+          OR EXISTS (SELECT 1 FROM competitor_board_pins cbp JOIN competitor_profiles cp_acc ON cp_acc.id = cbp.competitor_id WHERE cbp.pin_id = ump.pin_id AND LOWER(cp_acc.username) = ${exactCleanAccount} AND ${accountFullSweepFilterSql})
         )
         AND (
           ${stageFilter}::text IS NULL OR
@@ -130,21 +133,7 @@ export async function listArchivedPins(sql, {
           (${stageFilter} = 'MATURE' AND COALESCE(daily_save_velocity, 0) >= 2.0 AND COALESCE(daily_save_velocity, 0) < 10.0 AND (COALESCE(created_at_pinterest, first_discovered_at) < NOW() - INTERVAL '14 days' OR COALESCE(created_at_pinterest, first_discovered_at) IS NULL))
         )
         AND (NOT ${filterChangedOnly} OR COALESCE(daily_save_velocity, 0) > 0)
-        AND (
-          ${scopeWid}::int IS NULL
-          OR EXISTS (SELECT 1 FROM workspace_creator_tracked_pins wctp WHERE wctp.workspace_id = ${scopeWid} AND wctp.pin_id = ump.pin_id)
-          OR EXISTS (SELECT 1 FROM workspace_watchlist ww WHERE ww.workspace_id = ${scopeWid} AND ww.entity_type = 'creator' AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))))
-          OR EXISTS (
-            SELECT 1 FROM competitor_profiles cp
-            WHERE (LOWER(cp.username) = LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', '')))
-              OR EXISTS (SELECT 1 FROM competitor_board_pins cbp WHERE cbp.pin_id = ump.pin_id AND cbp.competitor_id = cp.id))
-              AND (
-                EXISTS (SELECT 1 FROM folder_competitor_items fci JOIN keyword_folders kf ON kf.id = fci.folder_id WHERE fci.competitor_id = cp.id AND kf.workspace_id = ${scopeWid})
-                OR EXISTS (SELECT 1 FROM workspace_watchlist ww WHERE ww.workspace_id = ${scopeWid} AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username))
-                OR EXISTS (SELECT 1 FROM workspace_creator_tracked_pins wctp WHERE wctp.workspace_id = ${scopeWid} AND wctp.competitor_id = cp.id)
-              )
-          )
-        )
+        AND (${scopeWid}::int IS NULL OR ${scopePinFilterSql})
       ORDER BY
         CASE WHEN ${sortColumn} = 'save_count' AND ${isAsc} THEN save_count END ASC NULLS LAST,
         CASE WHEN ${sortColumn} = 'save_count' AND NOT ${isAsc} THEN save_count END DESC NULLS LAST,
@@ -188,7 +177,7 @@ export async function listArchivedPins(sql, {
         AND (
           ${exactCleanAccount}::text IS NULL
           OR LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ${exactCleanAccount}
-          OR EXISTS (SELECT 1 FROM competitor_board_pins cbp JOIN competitor_profiles cp_acc ON cp_acc.id = cbp.competitor_id WHERE cbp.pin_id = ump.pin_id AND LOWER(cp_acc.username) = ${exactCleanAccount})
+          OR EXISTS (SELECT 1 FROM competitor_board_pins cbp JOIN competitor_profiles cp_acc ON cp_acc.id = cbp.competitor_id WHERE cbp.pin_id = ump.pin_id AND LOWER(cp_acc.username) = ${exactCleanAccount} AND ${accountFullSweepFilterSql})
         )
         AND (
           ${stageFilter}::text IS NULL OR
@@ -199,21 +188,7 @@ export async function listArchivedPins(sql, {
           (${stageFilter} = 'MATURE' AND COALESCE(daily_save_velocity, 0) >= 2.0 AND COALESCE(daily_save_velocity, 0) < 10.0 AND (COALESCE(created_at_pinterest, first_discovered_at) < NOW() - INTERVAL '14 days' OR COALESCE(created_at_pinterest, first_discovered_at) IS NULL))
         )
         AND (NOT ${filterChangedOnly} OR COALESCE(daily_save_velocity, 0) > 0)
-        AND (
-          ${scopeWid}::int IS NULL
-          OR EXISTS (SELECT 1 FROM workspace_creator_tracked_pins wctp WHERE wctp.workspace_id = ${scopeWid} AND wctp.pin_id = ump.pin_id)
-          OR EXISTS (SELECT 1 FROM workspace_watchlist ww WHERE ww.workspace_id = ${scopeWid} AND ww.entity_type = 'creator' AND LOWER(LTRIM(BTRIM(ww.entity_key), '@')) = LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))))
-          OR EXISTS (
-            SELECT 1 FROM competitor_profiles cp
-            WHERE (LOWER(cp.username) = LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', '')))
-              OR EXISTS (SELECT 1 FROM competitor_board_pins cbp WHERE cbp.pin_id = ump.pin_id AND cbp.competitor_id = cp.id))
-              AND (
-                EXISTS (SELECT 1 FROM folder_competitor_items fci JOIN keyword_folders kf ON kf.id = fci.folder_id WHERE fci.competitor_id = cp.id AND kf.workspace_id = ${scopeWid})
-                OR EXISTS (SELECT 1 FROM workspace_watchlist ww WHERE ww.workspace_id = ${scopeWid} AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = LOWER(cp.username))
-                OR EXISTS (SELECT 1 FROM workspace_creator_tracked_pins wctp WHERE wctp.workspace_id = ${scopeWid} AND wctp.competitor_id = cp.id)
-              )
-          )
-        );
+        AND (${scopeWid}::int IS NULL OR ${scopePinFilterSql});
     `
   ]);
 

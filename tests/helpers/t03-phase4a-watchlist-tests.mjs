@@ -56,9 +56,9 @@ export async function runWatchlistSweepModeAndDecodeTests() {
     if (q.includes('UPDATE workspace_watchlist')) {
       watchlistRow = {
         ...watchlistRow,
-        sweep_mode: vals[0] || watchlistRow.sweep_mode,
-        is_paused: vals[1] !== null && vals[1] !== undefined ? Boolean(vals[1]) : watchlistRow.is_paused,
-        notes: vals[2] !== null && vals[2] !== undefined ? vals[2] : watchlistRow.notes
+        sweep_mode: vals[2] || watchlistRow.sweep_mode,
+        is_paused: vals[3] !== null && vals[3] !== undefined ? Boolean(vals[3]) : watchlistRow.is_paused,
+        notes: vals[4] !== null && vals[4] !== undefined ? vals[4] : watchlistRow.notes
       };
       return [watchlistRow];
     }
@@ -69,6 +69,8 @@ export async function runWatchlistSweepModeAndDecodeTests() {
       watchlistRow = null;
       return [deleted];
     }
+    if (q.includes('WITH creator_workspaces')) return [{ owned: true, other_workspace_count: 0 }];
+    if (q.includes('FROM competitor_profiles')) return [{ id: 1, username: 'chef_baker', direct_owned: true, has_full_sweep: true }];
     if (q.includes('FROM workspace_watchlist w')) {
       return watchlistRow
         ? [{
@@ -81,8 +83,6 @@ export async function runWatchlistSweepModeAndDecodeTests() {
     if (q.includes('FROM workspace_watchlist') && q.includes('GROUP BY entity_type')) {
       return watchlistRow ? [{ entity_type: watchlistRow.entity_type, cnt: 1 }] : [];
     }
-    if (q.includes('WITH creator_workspaces')) return [{ owned: true, other_workspace_count: 0 }];
-    if (q.includes('FROM competitor_profiles')) return [{ id: 1, username: 'chef_baker', source_folder_id: null }];
     return [];
   });
 
@@ -99,12 +99,12 @@ export async function runWatchlistSweepModeAndDecodeTests() {
     isPaused: false
   });
   assert.equal(created.sweep_mode, 'full_sweep');
-  assert.equal(created.creator_tracking_mode, 'metrics_full_catalog');
+  assert.equal(created.creator_tracking_mode, 'full_sweep');
   assert.equal(created.is_paused, false);
 
   const listedFull = await listWatchlist(sql, { workspaceId: 1 });
   assert.equal(listedFull.items[0].sweep_mode, 'full_sweep');
-  assert.equal(listedFull.items[0].creator_tracking_mode, 'metrics_full_catalog');
+  assert.equal(listedFull.items[0].creator_tracking_mode, 'full_sweep');
 
   const updated = await updateWatchlistItem(sql, {
     workspaceId: 1,

@@ -28,6 +28,12 @@ import { WS_HEADERS, WORKSPACES_FIXTURE } from './t13-cb-and-wire-tests.mjs';
 export async function runPhase4A9Ws1UnownedSymmetryTests() {
   const enrollSql = createMockSql((q) => {
     if (/FROM workspaces w/i.test(q)) return WORKSPACES_FIXTURE;
+    if (/WITH visible_links/i.test(q)) return [{ owned: true, anchor_ts: '2026-01-01T00:00:00.000Z' }];
+    if (/WITH visible_pins/i.test(q)) return [{ pin_id: '900000000801' }];
+    if (/SELECT DISTINCT ump\.pin_id/i.test(q)) return [{ pin_id: '900000000801' }];
+    if (/WITH target AS/i.test(q) && /FROM competitor_profiles/i.test(q)) {
+      return [{ id: 101, username: 'legacy_ws1', owned: true, other_workspace_count: 0, has_full_sweep: true }];
+    }
     if (/WITH creator_workspaces/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
     if (/FROM (?:public\.)?competitor_profiles\b/i.test(q) && /WHERE id =/i.test(q)) return [{ id: 101, username: 'legacy_ws1', source_folder_id: null }];
     if (/SELECT cp\.id, LOWER\(cp\.username/i.test(q)) return [{ id: 101, username_lower: 'legacy_ws1' }];
@@ -42,8 +48,9 @@ export async function runPhase4A9Ws1UnownedSymmetryTests() {
   assert.equal(batchRes.enrolled_count, 1);
   const selectCall = enrollSql.calls.find((c) => /SELECT cp\.id, LOWER\(cp\.username/i.test(c.sql));
   const insertCall = enrollSql.calls.find((c) => /INSERT INTO public\.workspace_creator_tracked_pins/i.test(c.sql));
-  assert.ok(selectCall && /::integer = 1[\s\S]*workspace_id <> 1/i.test(selectCall.sql), 'Handle lookup must include canonical unowned WS1 branch');
-  assert.ok(insertCall && /::integer = 1[\s\S]*workspace_id <> 1/i.test(insertCall.sql), 'Batch insert must include canonical unowned WS1 branch');
+  assert.ok(selectCall && /folder_competitor_items/i.test(selectCall.sql) && /workspace_watchlist/i.test(selectCall.sql), 'Handle lookup must use symmetric SSOT workspaceOwnsCreatorSql');
+  assert.ok(selectCall && !/workspace_id <> 1/i.test(selectCall.sql), 'V6 WS1 === WSN must not include legacy unowned WS1 exemption');
+  assert.ok(insertCall && /folder_competitor_items/i.test(insertCall.sql) && /workspace_watchlist/i.test(insertCall.sql), 'Batch insert must use symmetric SSOT workspaceOwnsCreatorSql');
 
   const app = makeTestApp({ sql: enrollSql });
   try {
@@ -56,7 +63,7 @@ export async function runPhase4A9Ws1UnownedSymmetryTests() {
     assert.equal(bulkRes.statusCode, 200);
     assert.equal(bulkRes.json().enrolled_count, 1);
     const idInsertCall = enrollSql.calls.filter((c) => /INSERT INTO public\.workspace_creator_tracked_pins/i.test(c.sql)).pop();
-    assert.ok(idInsertCall && /::integer = 1[\s\S]*workspace_id <> 1/i.test(idInsertCall.sql), 'enrollCreatorTrackedPinsByIds must include canonical unowned WS1 branch');
+    assert.ok(idInsertCall && /folder_competitor_items/i.test(idInsertCall.sql) && /workspace_watchlist/i.test(idInsertCall.sql), 'enrollCreatorTrackedPinsByIds must enforce symmetric SSOT ownership');
   } finally {
     await app.close();
   }
@@ -166,14 +173,14 @@ export async function runPhase4A9StrictIdsAndFailClosedTests() {
       assert.equal(r.statusCode, 400, `${req.method} ${req.url} must return 400 on malformed ID`);
     }
 
-    // NEW-P3-2: Dual profile_id + profile mismatch -> 400; fleet-dispatch forwards resolved slug from profile_id
-    const mismatch = await app.inject({
+    // NEW-P3-2: Invalid fleet-dispatch mode/folder mismatch -> 400; valid fleet-dispatch forwards workspace_id
+    const badMode = await app.inject({
       method: 'POST',
       url: '/api/newborn/fleet-dispatch',
       headers: WS_HEADERS(2),
-      payload: JSON.stringify({ profile_id: 5, profile: 'conservative' })
+      payload: JSON.stringify({ mode: 'bogus_invalid_mode' })
     });
-    assert.equal(mismatch.statusCode, 400);
+    assert.equal(badMode.statusCode, 400);
 
     let forwardedInputs = null;
     await withMockedGlobalFetch(async (_url, init) => {
@@ -184,10 +191,10 @@ export async function runPhase4A9StrictIdsAndFailClosedTests() {
         method: 'POST',
         url: '/api/newborn/fleet-dispatch',
         headers: WS_HEADERS(2),
-        payload: JSON.stringify({ profile_id: 5 })
+        payload: JSON.stringify({ mode: 'auto_cycle', folder_id: 20 })
       });
       assert.equal(okDispatch.statusCode, 200);
-      assert.equal(forwardedInputs?.profile, 'aggressive-v2');
+      assert.equal(forwardedInputs?.workspace_id, '2');
     });
 
     // NEW-P3-4: DELETE /api/folders/20/creators with foreign username returns byte-identical skipped response & 0 global lookups/writes; foreign cid -> 404
@@ -204,16 +211,13 @@ export async function runPhase4A9StrictIdsAndFailClosedTests() {
     await app.close();
   }
 
-  // NEW-P3-10: WS1 GET /api/creators fails closed (503) when any auxiliary scope query rejects (never leaks WS2 rows)
+  // NEW-P3-10: WS1 GET /api/creators fails closed (503) when scoped DB query rejects (never leaks WS2 rows)
   const failingWs1Sql = createMockSql((q) => {
     if (/FROM workspaces w/i.test(q)) return WORKSPACES_FIXTURE;
-    if (/SELECT workspace_id, LOWER\(LTRIM\(BTRIM\(entity_key\)/i.test(q)) {
+    if (/FROM competitor_profiles cp/i.test(q) && /COUNT\(\*\)::int AS total_profiles/i.test(q)) {
       return Promise.reject(new Error('transient_pg_error'));
     }
-    if (/FROM competitor_profiles cp/i.test(q) && /COUNT\(\*\)::int AS total_profiles/i.test(q)) {
-      return [{ total_profiles: 1, active_count: 1, paused_count: 0, total_audience: 1000, total_impressions: 2000, combined_reach: 1000, total_pins_tracked: 50 }];
-    }
-    if (/FROM competitor_profiles cp/i.test(q) && /cp\.custom_label/i.test(q)) {
+    if (/FROM competitor_profiles cp/i.test(q)) {
       return [{ id: 999, username: 'ws2_secret_creator', display_name: 'WS2 Secret', is_active: true, monthly_reach: 1000, profile_views: 2000 }];
     }
     return [];

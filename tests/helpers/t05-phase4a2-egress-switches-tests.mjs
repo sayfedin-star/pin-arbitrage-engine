@@ -202,7 +202,7 @@ export async function runPhase4A2SingleKeywordSwitchParityTests() {
     }
   });
   assert.ok(singleModeASql.calls.some((c) => /velocity_tracking_enabled/i.test(c.sql)), 'Single-keyword Mode A velocity query must apply activeVelocityCampaignFilterSql');
-  assert.ok(singleModeASql.calls.some((c) => /NOT EXISTS \(SELECT 1 FROM keyword_folder_items/i.test(c.sql)), 'Standalone keywords with 0 folder links must remain eligible');
+  assert.ok(singleModeASql.calls.some((c) => /FROM workspace_keywords wk/i.test(c.sql) && /NOT EXISTS \(\s*SELECT 1 FROM keyword_folder_items/i.test(c.sql)), 'Standalone workspace_keywords with 0 folder links must remain eligible');
 
   // 3. keyword-fleet-dispatch separates SERP vs velocity on single-keyword pin_partition & comma keyword_sweep
   const singleSerpOnlySql = createMockSql((q) => {
@@ -222,7 +222,7 @@ export async function runPhase4A2SingleKeywordSwitchParityTests() {
 
   // 4. Mode B runSingleKeywordPartitionMode skips Phase 1B when velocity_tracking_enabled=false (both explicit ALL_KEYWORD_IDS='' AND direct CLI DB switch check) while allowing standalone/enabled keywords
   const modeBExplicitSkipSql = createMockSql((q) => {
-    if (/FROM tracked_keywords WHERE id =/i.test(q)) return [{ id: 42, keyword: 'serp only kw', category: 'Food', target_pin_count: 20 }];
+    if (/FROM tracked_keywords\b/i.test(q) && /WHERE\s+(?:tk\.)?id =/i.test(q)) return [{ id: 42, keyword: 'serp only kw', category: 'Food', target_pin_count: 20 }];
     return [];
   });
   await runSingleKeywordPartitionMode({
@@ -236,7 +236,7 @@ export async function runPhase4A2SingleKeywordSwitchParityTests() {
   assert.equal(modeBExplicitSkipSql.calls.some((c) => /FROM keyword_serp_positions/i.test(c.sql)), false, 'Mode B must skip Phase 1B when explicit ALL_KEYWORD_IDS is empty');
 
   const modeBDbSkipSql = createMockSql((q) => {
-    if (/FROM tracked_keywords WHERE id =/i.test(q)) return [{ id: 42, keyword: 'serp only kw', category: 'Food', target_pin_count: 20 }];
+    if (/FROM tracked_keywords\b/i.test(q) && /WHERE\s+(?:tk\.)?id =/i.test(q)) return [{ id: 42, keyword: 'serp only kw', category: 'Food', target_pin_count: 20 }];
     if (/linked_count/i.test(q)) return [{ linked_count: 1, has_active_serp: true, has_active_velocity: false }];
     return [];
   });
@@ -252,8 +252,8 @@ export async function runPhase4A2SingleKeywordSwitchParityTests() {
   assert.equal(modeBDbSkipSql.calls.some((c) => /FROM keyword_serp_positions/i.test(c.sql)), false, 'Direct CLI Mode B must skip Phase 1B when velocityAllowed is false');
 
   const modeBStandaloneSql = createMockSql((q) => {
-    if (/FROM tracked_keywords WHERE id =/i.test(q)) return [{ id: 43, keyword: 'standalone kw', category: 'Food', target_pin_count: 20 }];
-    if (/linked_count/i.test(q)) return [{ linked_count: 0, has_active_serp: false, has_active_velocity: false }];
+    if (/FROM tracked_keywords\b/i.test(q) && /WHERE\s+(?:tk\.)?id =/i.test(q)) return [{ id: 43, keyword: 'standalone kw', category: 'Food', target_pin_count: 20 }];
+    if (/linked_count/i.test(q)) return [{ linked_count: 0, has_active_serp: false, has_active_velocity: false, has_workspace_keyword: true, has_active_workspace_keyword: true }];
     return [];
   });
   await runSingleKeywordPartitionMode({

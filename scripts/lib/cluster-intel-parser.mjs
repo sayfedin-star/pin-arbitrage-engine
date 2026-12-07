@@ -167,7 +167,6 @@ export function parsePinCandidate(pin, seedPinId, parentEntity = null, utilityWe
     aspectRatio === 0.563
   );
 
-  const ingestionMethod = cleanString(pin.method) || 'uploaded';
   const sequenceRole = classifySequenceRole(title, pin.description || '', ocrText);
 
   let recgptTransitionScore = 0;
@@ -222,8 +221,6 @@ export function parsePinCandidate(pin, seedPinId, parentEntity = null, utilityWe
     else individualProdScore = Number(((1.97 * pClick) + (0.09 * pLongClick) - (392.64 * pShortClick) + (118.07 * pRepin)).toFixed(2));
   }
 
-  const visualEntropyScore = Number((Math.min(99.99, Math.abs(aspectRatio - 0.56) * 15 + (ocrText.length > 20 ? 12 : 5))).toFixed(2));
-
   return {
     seed_pin_id: String(seedPinId),
     candidate_pin_id: candidatePinId,
@@ -249,11 +246,8 @@ export function parsePinCandidate(pin, seedPinId, parentEntity = null, utilityWe
     individual_prod_score: individualProdScore,
     recgpt_transition_score: recgptTransitionScore,
     sequence_role: sequenceRole,
-    is_recgpt_candidate: isRecgptCandidate,
-    visual_entropy_score: visualEntropyScore,
     image_url: imageUrl,
-    is_video: isVideo,
-    ingestion_method: ingestionMethod
+    is_video: isVideo
   };
 }
 

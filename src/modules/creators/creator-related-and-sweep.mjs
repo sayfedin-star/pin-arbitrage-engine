@@ -13,6 +13,7 @@ import { decodeHtmlEntities, normalizePinterestUsername } from '../../domain/nor
 import { syncCompetitorProfile, resolveNumericCompetitorId } from './competitors-crud.mjs';
 import { syncCompetitorBoards } from './boards-service.mjs';
 import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
+import { workspaceHasFullSweepCreatorSql } from '../workspaces/ownership-sql.mjs';
 
 const decodeSafeUrl = (raw) => (raw ? sanitizeHttpUrl(String(raw), { allowRelative: false }) : '');
 
@@ -55,7 +56,8 @@ export async function getCompetitorRelatedIntersections(sql, competitorId, optio
       INNER JOIN competitor_profiles cp ON cp.id = csp.competitor_id
       INNER JOIN candidate_graph_nodes cgn ON cgn.seed_pin_id = csp.pin_id
       WHERE csp.workspace_id = ${wid}
-        AND csp.competitor_id = ${numericId};
+        AND csp.competitor_id = ${numericId}
+        AND (csp.last_crawled_at IS NOT NULL OR cgn.extracted_at >= csp.created_at);
     `,
     sql`
       WITH scoped_edges AS (
@@ -72,6 +74,7 @@ export async function getCompetitorRelatedIntersections(sql, competitorId, optio
         INNER JOIN candidate_graph_nodes cgn ON cgn.seed_pin_id = csp.pin_id
         WHERE csp.workspace_id = ${wid}
           AND csp.competitor_id = ${numericId}
+          AND (csp.last_crawled_at IS NOT NULL OR cgn.extracted_at >= csp.created_at)
       )
       SELECT
         se.candidate_pin_id,
@@ -113,6 +116,7 @@ export async function getCompetitorRelatedIntersections(sql, competitorId, optio
         INNER JOIN candidate_graph_nodes cgn ON cgn.seed_pin_id = csp.pin_id
         WHERE csp.workspace_id = ${wid}
           AND csp.competitor_id = ${numericId}
+          AND (csp.last_crawled_at IS NOT NULL OR cgn.extracted_at >= csp.created_at)
       )
       SELECT COUNT(*)::int AS total
       FROM (
@@ -178,10 +182,19 @@ export async function harvestSinglePinRelatedLive(sql, competitorId, pinId, opti
   const [[comp], [metaPin]] = await Promise.all([
     sql`SELECT id, username FROM competitor_profiles WHERE id = ${numericId} LIMIT 1;`,
     sql`
-      SELECT ump.title, ump.image_url, ump.board_name, ump.save_count
-      FROM competitor_board_pins cbp
-      JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
-      WHERE cbp.competitor_id = ${numericId} AND cbp.pin_id = ${cleanPin}
+      SELECT
+        ump.title,
+        ump.image_url,
+        CASE
+          WHEN EXISTS (
+            SELECT 1 FROM competitor_profiles cp_fs
+            WHERE cp_fs.id = ${numericId} AND ${workspaceHasFullSweepCreatorSql(sql, wid, 'cp_fs')}
+          ) THEN ump.board_name
+          ELSE NULL
+        END AS board_name,
+        ump.save_count
+      FROM universal_master_pins ump
+      WHERE ump.pin_id = ${cleanPin}
       LIMIT 1;
     `
   ]);

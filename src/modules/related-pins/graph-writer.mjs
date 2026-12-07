@@ -137,12 +137,7 @@ export function normalizeCandidateGraphEdge(edge, { defaultSeedPinId = '', rawTe
     sequence_role: typeof edge.sequence_role === 'string' && edge.sequence_role.trim()
       ? edge.sequence_role.trim().slice(0, 64)
       : 'DIRECT_MATCH',
-    is_recgpt_candidate: Boolean(edge.is_recgpt_candidate),
-    visual_entropy_score: parseNullableNumber(edge.visual_entropy_score),
     is_video: Boolean(edge.is_video),
-    ingestion_method: typeof edge.ingestion_method === 'string' && edge.ingestion_method.trim()
-      ? edge.ingestion_method.trim().slice(0, 64)
-      : 'uploaded',
     creator_username: creatorUsername,
     creator_name: creatorName
   };
@@ -236,8 +231,7 @@ export async function upsertCandidateGraphEdges(sql, edges, {
           is_product, ocr_text, extracted_at,
           pin_created_at, age_days, daily_velocity, provenance_engine,
           individual_prod_score, recgpt_transition_score, sequence_role,
-          is_recgpt_candidate, visual_entropy_score,
-          image_url, is_video, ingestion_method,
+          image_url, is_video,
           creator_username, creator_name
         )
         SELECT
@@ -261,11 +255,8 @@ export async function upsertCandidateGraphEdges(sql, edges, {
           COALESCE(x.individual_prod_score, 0),
           COALESCE(x.recgpt_transition_score, 0),
           COALESCE(NULLIF(x.sequence_role, ''), 'DIRECT_MATCH'),
-          COALESCE(x.is_recgpt_candidate, FALSE),
-          COALESCE(x.visual_entropy_score, 0),
           x.image_url,
           COALESCE(x.is_video, FALSE),
-          COALESCE(NULLIF(x.ingestion_method, ''), 'uploaded'),
           NULLIF(x.creator_username, ''),
           NULLIF(x.creator_name, '')
         FROM (
@@ -290,11 +281,8 @@ export async function upsertCandidateGraphEdges(sql, edges, {
             individual_prod_score numeric,
             recgpt_transition_score numeric,
             sequence_role varchar,
-            is_recgpt_candidate boolean,
-            visual_entropy_score numeric,
             image_url text,
             is_video boolean,
-            ingestion_method varchar,
             creator_username varchar,
             creator_name varchar
           )
@@ -330,11 +318,8 @@ export async function upsertCandidateGraphEdges(sql, edges, {
           individual_prod_score = EXCLUDED.individual_prod_score,
           recgpt_transition_score = EXCLUDED.recgpt_transition_score,
           sequence_role = COALESCE(NULLIF(EXCLUDED.sequence_role, ''), candidate_graph_nodes.sequence_role),
-          is_recgpt_candidate = EXCLUDED.is_recgpt_candidate,
-          visual_entropy_score = EXCLUDED.visual_entropy_score,
           image_url = COALESCE(NULLIF(EXCLUDED.image_url, ''), candidate_graph_nodes.image_url),
           is_video = COALESCE(candidate_graph_nodes.is_video, FALSE) OR COALESCE(EXCLUDED.is_video, FALSE),
-          ingestion_method = COALESCE(NULLIF(EXCLUDED.ingestion_method, ''), candidate_graph_nodes.ingestion_method),
           creator_username = COALESCE(NULLIF(EXCLUDED.creator_username, ''), candidate_graph_nodes.creator_username),
           creator_name = COALESCE(NULLIF(EXCLUDED.creator_name, ''), candidate_graph_nodes.creator_name);
       `);

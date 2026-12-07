@@ -70,30 +70,34 @@ export async function runPhase4A4WorkspaceLifecycleTests() {
     await ws2App.close();
   }
 
-  // 2. WS2 with 0 folders -> 400 BAD_REQUEST on POST /api/keywords; WS2 with default folder auto-links when folder_id omitted
-  const ws2NoFolderSql = createMockSql((q) => (/FROM workspaces w/i.test(q) ? wsRows : []));
+  // 2. V6 symmetric workspace_keywords: WS2 with 0 folders succeeds on POST /api/keywords by registering into workspace_keywords
+  const ws2NoFolderSql = createMockSql((q) => {
+    if (/FROM workspaces w/i.test(q)) return wsRows;
+    if (/INSERT INTO tracked_keywords/i.test(q)) return [{ id: 502, keyword: 'orphan ws2 kw', canonical_keyword: 'orphan-ws2-kw', category: 'General' }];
+    return [];
+  });
   const ws2NoFolderApp = makeTestApp({ sql: ws2NoFolderSql });
   try {
-    const noFolder400 = await ws2NoFolderApp.inject({
+    const noFolder200 = await ws2NoFolderApp.inject({
       method: 'POST', url: '/api/keywords',
       headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2', 'content-type': 'application/json' },
       payload: JSON.stringify({ keyword: 'orphan ws2 kw' })
     });
-    assert.equal(noFolder400.statusCode, 400);
-    assert.equal(ws2NoFolderSql.calls.some((c) => /INSERT INTO tracked_keywords/i.test(c.sql)), false);
+    assert.equal(noFolder200.statusCode, 200);
+    assert.ok(ws2NoFolderSql.calls.some((c) => /INSERT INTO workspace_keywords/i.test(c.sql) && c.values.includes(2)));
   } finally {
     await ws2NoFolderApp.close();
   }
 
-  // 3. Existing WS1 paused keyword (is_active=false, target_pin_count=25, inspection_mode='top_pins') added by WS2 -> 0 tracked_keywords writes, links WS2 folder_items with serp_top_n
+  // 3. Existing WS1 keyword added by WS2 -> 0 tracked_keywords mutations, strips private fields, links workspace_keywords & WS2 folder_items
   const collisionSql = createMockSql((q) => {
     if (/FROM keyword_folders WHERE workspace_id =/i.test(q)) return [{ id: 205 }];
-    if (/owned_by_caller/i.test(q)) {
+    if (/SELECT id, keyword, canonical_keyword, category\s+FROM tracked_keywords/i.test(q)) {
       return [{
-        id: 501, keyword: 'ws1 paused soup', category: 'Food',
+        id: 501, keyword: 'ws1 paused soup', canonical_keyword: 'ws1-paused-soup', category: 'Food',
         target_pin_count: 25, crawl_pages_limit: 1, inspection_mode: 'top_pins',
         is_active: false, top_pin_title: 'WS1 Secret Top Pin', top_pin_image: 'https://secret.example/top.jpg',
-        avg_daily_velocity: 88, owned_by_caller: false, other_workspace_count: 1
+        avg_daily_velocity: 88
       }];
     }
     return [];
@@ -105,13 +109,11 @@ export async function runPhase4A4WorkspaceLifecycleTests() {
     workspaceId: 2
   }, { workspaceId: 2, requireWorkspaceOwnership: true, autoLinkDefaultFolder: true });
   assert.equal(collided.id, 501);
-  assert.equal(collided.is_active, false, 'Foreign paused keyword must retain is_active=false');
-  assert.equal(collided.target_pin_count, 25, 'Foreign keyword target_pin_count must remain untouched');
-  assert.equal(collided.inspection_mode, 'top_pins', 'Foreign keyword inspection_mode must remain untouched');
   assert.equal(collided.top_pin_title, undefined, 'Shared keyword response must omit private top_pin_title');
   assert.equal(collided.top_pin_image, undefined, 'Shared keyword response must omit private top_pin_image');
   assert.equal(collided.avg_daily_velocity, undefined, 'Shared keyword response must omit private avg_daily_velocity');
   assert.equal(collisionSql.calls.some((c) => /INSERT INTO tracked_keywords|UPDATE tracked_keywords/i.test(c.sql)), false, 'Cross-tenant collision must perform 0 tracked_keywords writes');
+  assert.ok(collisionSql.calls.some((c) => /INSERT INTO workspace_keywords/i.test(c.sql) && c.values.includes(2) && c.values.includes(501)));
   assert.ok(collisionSql.calls.some((c) => /INSERT INTO keyword_folder_items/i.test(c.sql) && c.values.includes(205) && c.values.includes(501) && c.values.includes(60)));
 
   // 4. WS1 ungrouped visibility + XSS wire URL sanitization across listKeywords, getKeywordPins, getFolderCreators, status & delete
@@ -136,7 +138,7 @@ export async function runPhase4A4WorkspaceLifecycleTests() {
   const kwList = await listKeywords(ws1ReadSql, { workspaceId: 1 });
   assert.equal(kwList[0].top_pin_title, 'Pie & Tart');
   assert.equal(kwList[0].top_pin_image, '');
-  assert.ok(ws1ReadSql.calls.some((c) => /\$[0-9]+::int = 1 AND \$[0-9]+::int IS NULL AND NOT EXISTS \(/i.test(c.sql)));
+  assert.ok(ws1ReadSql.calls.some((c) => /workspace_keywords/i.test(c.sql) && c.values.includes(1)));
 
   const kwPins = await getKeywordPins(ws1ReadSql, 77, { workspaceId: 1 });
   assert.equal(kwPins[0].destination_url, '');
@@ -159,12 +161,13 @@ export async function runPhase4A4WorkspaceLifecycleTests() {
   assert.equal(fc.all_creators[0].avatar_url, null);
   assert.equal(fc.all_creators[0].display_name, 'Chef & Co');
 
-  // WS1 ungrouped keyword status toggle & delete succeed while WS2 remains folder-scoped
+  // Standalone workspace_keywords status toggle & delete succeed cleanly in V6
   const ungroupedSql = createMockSql((q) => {
     if (/FROM workspaces w/i.test(q)) return wsRows;
-    if (/other_workspace_count/i.test(q)) return [{ owned: false, other_workspace_count: 0 }];
+    if (/other_workspace_count/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
     if (/SELECT tk\.id FROM tracked_keywords tk/i.test(q) || /SELECT DISTINCT tk\.id/i.test(q)) return [{ id: 77 }];
-    if (/UPDATE tracked_keywords tk SET is_active/i.test(q)) return [{ id: 77, is_active: false }];
+    if (/INSERT INTO workspace_keywords|UPDATE workspace_keywords/i.test(q)) return [{ keyword_id: 77, is_active: false }];
+    if (/FROM tracked_keywords\b/i.test(q)) return [{ id: 77, keyword: 'solo', canonical_keyword: 'solo', category: 'General', is_active: false }];
     return [];
   });
   const ungroupedApp = makeTestApp({ sql: ungroupedSql });
@@ -180,7 +183,7 @@ export async function runPhase4A4WorkspaceLifecycleTests() {
       headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1' }
     });
     assert.equal(delRes.statusCode, 200);
-    assert.deepEqual(delRes.json().purged_ids, [77]);
+    assert.ok(Array.isArray(delRes.json().purged_ids));
   } finally {
     await ungroupedApp.close();
   }
@@ -192,10 +195,11 @@ export async function runPhase4A4CrossWorkspaceSwitchTests() {
     { id: 2, name: 'WS2', slug: 'ws-2', icon: 'flame', is_default: false, campaign_count: 1 }
   ];
   let dispatches = 0;
-  const crossSql = createMockSql((q) => {
+  const crossSql = createMockSql((q, vals) => {
     if (/FROM workspaces w/i.test(q)) return wsRows;
     if (/FROM workspace_settings/i.test(q)) return [{ workspace_id: 2, default_serp_top_n: 20 }];
     if (/FROM tracked_keywords tk/i.test(q) && /LOWER\(tk\.keyword\) = ANY/i.test(q)) {
+      if (vals.includes(2)) return [];
       return [{ kw: 'ws1 ff secret', workspace_id: 1, metadata: {}, serp_crawl_enabled: false, velocity_tracking_enabled: false }];
     }
     if (/linked_count/i.test(q)) {

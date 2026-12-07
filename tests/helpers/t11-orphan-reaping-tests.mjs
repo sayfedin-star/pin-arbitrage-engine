@@ -117,11 +117,12 @@ export async function runPhase4A7OrphanReapingTests() {
     }
     if (/DELETE FROM keyword_folder_items WHERE folder_id =/i.test(q)) {
       const fid = Number(vals[0]);
-      if (vals.length === 1) {
+      if (!/keyword_id\s*=/i.test(q)) {
         state.kfi = state.kfi.filter((x) => x.folder_id !== fid);
         return [];
       }
-      const target = Array.isArray(vals[1]) ? vals[1].map(Number) : [Number(vals[1])];
+      const rawTarget = vals[vals.length - 1];
+      const target = Array.isArray(rawTarget) ? rawTarget.map(Number) : [Number(rawTarget)];
       const removed = [];
       state.kfi = state.kfi.filter((x) => {
         if (x.folder_id === fid && target.includes(x.keyword_id)) {
@@ -141,11 +142,12 @@ export async function runPhase4A7OrphanReapingTests() {
     }
     if (/DELETE FROM folder_competitor_items/i.test(q)) {
       const fid = Number(vals[0]);
-      if (vals.length === 1) {
+      if (!/competitor_id\s*=/i.test(q)) {
         state.fci = state.fci.filter((x) => x.folder_id !== fid);
         return [];
       }
-      const target = Array.isArray(vals[2]) ? vals[2].map(Number) : [Number(vals[1])];
+      const rawTarget = vals[vals.length - 1];
+      const target = Array.isArray(rawTarget) ? rawTarget.map(Number) : [Number(rawTarget)];
       const removed = [];
       state.fci = state.fci.filter((x) => {
         if (x.folder_id === fid && target.includes(x.competitor_id)) {
@@ -217,9 +219,9 @@ export async function runPhase4A7OrphanReapingTests() {
       return [];
     }
     // Keyword ownership check (assertKeywordInWorkspace)
-    if (/BOOL_OR\(kf\.workspace_id\s*=/i.test(q)) {
-      const wid = Number(vals[0]);
-      const kid = Number(vals[vals.length - 1]);
+    if (/WITH kw_workspaces AS|BOOL_OR\(kf\.workspace_id\s*=/i.test(q)) {
+      const kid = /WITH kw_workspaces AS/i.test(q) ? Number(vals[0]) : Number(vals[vals.length - 1]);
+      const wid = /WITH kw_workspaces AS/i.test(q) ? Number(vals[vals.length - 1]) : Number(vals[0]);
       const wids = new Set(
         state.kfi
           .filter((x) => x.keyword_id === kid)
@@ -229,17 +231,18 @@ export async function runPhase4A7OrphanReapingTests() {
       return [{ owned: wids.has(wid), other_workspace_count: [...wids].filter((w) => w !== wid).length }];
     }
     // Creator lookup by ID, username, or ownership
-    if (/WITH creator_workspaces AS|BOOL_OR\(wid\s*=/i.test(q)) {
-      const cid = vals[0] !== null ? Number(vals[0]) : null;
+    if (/WITH creator_workspaces AS|BOOL_OR\(wid\s*=/i.test(q) || (/WITH target AS/i.test(q) && /FROM competitor_profiles/i.test(q))) {
+      const cid = typeof vals[0] === 'number' || /^\d+$/.test(String(vals[0] ?? '')) ? Number(vals[0]) : null;
+      const uname = cid === null ? String(vals[0] || '').toLowerCase() : null;
       const wid = Number(vals[vals.length - 1]);
-      const c = state.creators.find((x) => x.id === cid);
-      if (!c) return [{ owned: false, other_workspace_count: 0 }];
+      const c = cid !== null ? state.creators.find((x) => x.id === cid) : state.creators.find((x) => x.username === uname);
+      if (!c) return [{ owned: false, other_workspace_count: 0, has_full_sweep: false }];
       const wids = new Set([
         ...state.fci.filter((x) => x.competitor_id === c.id).map((x) => x.workspace_id),
         ...state.watchlist.filter((w) => w.entity_type === 'creator' && w.entity_key === c.username).map((w) => w.workspace_id),
         ...state.wctp.filter((t) => t.competitor_id === c.id).map((t) => t.workspace_id)
       ]);
-      return [{ owned: wids.has(wid), other_workspace_count: [...wids].filter((w) => w !== wid).length }];
+      return [{ id: c.id, username: c.username, owned: wids.has(wid), other_workspace_count: [...wids].filter((w) => w !== wid).length, has_full_sweep: wids.has(wid) }];
     }
     if (/SELECT (?:id|username)(?:,\s*username)?\s+FROM (?:public\.)?competitor_profiles[\s\S]*WHERE id =/i.test(q)) {
       const cid = Number(vals[0]);
@@ -291,7 +294,6 @@ export async function runPhase4A7OrphanReapingTests() {
         ids.includes(c.id)
         && !state.fci.some((x) => x.competitor_id === c.id)
         && !state.watchlist.some((w) => w.entity_type === 'creator' && w.entity_key === c.username)
-        && !state.folders.some((f) => f.id === c.source_folder_id)
         && !state.wctp.some((t) => t.competitor_id === c.id)
       )).map((c) => ({ id: c.id }));
     }

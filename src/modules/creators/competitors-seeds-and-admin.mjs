@@ -87,22 +87,30 @@ export async function assertCompetitorInWorkspace(sql, idOrUsername, workspaceId
   let profile = null;
   if (!isNaN(numId) && numId > 0) {
     const [row] = await sql`
+      WITH target AS (
+        SELECT cp.id, cp.username
+        FROM competitor_profiles cp
+        WHERE cp.id = ${numId}
+        LIMIT 1
+      )
       SELECT cp.id, cp.username,
         ${workspaceOwnsCreatorSql(sql, wid, 'cp')} AS direct_owned,
         ${workspaceHasFullSweepCreatorSql(sql, wid, 'cp')} AS has_full_sweep
-      FROM competitor_profiles cp
-      WHERE cp.id = ${numId}
-      LIMIT 1;
+      FROM target cp;
     `;
     profile = row || null;
   } else if (cleanUser) {
     const [row] = await sql`
+      WITH target AS (
+        SELECT cp.id, cp.username
+        FROM competitor_profiles cp
+        WHERE LOWER(cp.username) = ${cleanUser}
+        LIMIT 1
+      )
       SELECT cp.id, cp.username,
         ${workspaceOwnsCreatorSql(sql, wid, 'cp')} AS direct_owned,
         ${workspaceHasFullSweepCreatorSql(sql, wid, 'cp')} AS has_full_sweep
-      FROM competitor_profiles cp
-      WHERE LOWER(cp.username) = ${cleanUser}
-      LIMIT 1;
+      FROM target cp;
     `;
     profile = row || null;
   }
