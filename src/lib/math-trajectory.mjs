@@ -6,14 +6,20 @@ import { parseNullableFiniteNumber, isMultiStageHydrationJump } from './math-hyd
 
 /**
  * In-memory trajectory sanitizer for Pin Dossier payloads.
- * Preserves authentic historical save counts and computes clean daily save velocity:
- * MAX(0, (curr_saves - prev_saves) / days_diff)
+ * Preserves authentic historical save/repin counts and computes clean daily save & repin velocity:
+ * MAX(0, (curr - prev) / days_diff)
  */
 export function sanitizeDossierTrajectory(dossier) {
   if (!dossier || typeof dossier !== 'object') return dossier;
-  const traj = Array.isArray(dossier.daily_trajectory)
-    ? dossier.daily_trajectory
-    : (Array.isArray(dossier.trajectory) ? dossier.trajectory : (Array.isArray(dossier.snapshots) ? dossier.snapshots : null));
+  const hasCanonicalDailyRows = Boolean(
+    dossier.trajectory && typeof dossier.trajectory === 'object' &&
+    !Array.isArray(dossier.trajectory) && Array.isArray(dossier.trajectory.daily_rows)
+  );
+  const traj = hasCanonicalDailyRows
+    ? dossier.trajectory.daily_rows
+    : (Array.isArray(dossier.daily_trajectory)
+      ? dossier.daily_trajectory
+      : (Array.isArray(dossier.trajectory) ? dossier.trajectory : (Array.isArray(dossier.snapshots) ? dossier.snapshots : null)));
   if (!Array.isArray(traj) || traj.length === 0) return dossier;
 
   const VELOCITY_CAP = 25000;
@@ -73,6 +79,7 @@ export function sanitizeDossierTrajectory(dossier) {
     }
     chrono[0].is_baseline = true;
     chrono[0].daily_save_velocity = null;
+    chrono[0].daily_repin_velocity = null;
     chrono[0].window_24h_velocity = null;
     chrono[0].window_24h_delta = null;
   }
@@ -92,6 +99,8 @@ export function sanitizeDossierTrajectory(dossier) {
     const elapsed = Math.max(1, rawStepElapsed);
     const currSaves = parseNullableFiniteNumber(curr.save_count);
     const prevSaves = parseNullableFiniteNumber(prev.save_count);
+    const currRepins = parseNullableFiniteNumber(curr.repin_count);
+    const prevRepins = parseNullableFiniteNumber(prev.repin_count);
     const diff = (currSaves !== null && prevSaves !== null) ? (currSaves - prevSaves) : 0;
 
     let priorCalSnap = null;
@@ -134,11 +143,15 @@ export function sanitizeDossierTrajectory(dossier) {
       : isMultiStageHydrationJump(prev, curr, stepOpts);
     const isJump = stepJump || priorCalJump;
 
+    const priorCalRepins = priorCalSnap ? parseNullableFiniteNumber(priorCalSnap.repin_count) : null;
+    const existingRepinVel = parseNullableFiniteNumber(curr.daily_repin_velocity);
+
     if (isJump) {
       curr.is_hydration_jump = true;
       curr.velocity_mode = 'hydration_jump';
       curr.step_save_delta = 0;
       curr.daily_save_velocity = 0;
+      curr.daily_repin_velocity = 0;
       curr.window_24h_velocity = 0;
       curr.window_24h_delta = 0;
     } else if (currSaves === null) {
@@ -146,6 +159,7 @@ export function sanitizeDossierTrajectory(dossier) {
       curr.daily_save_velocity = null;
       curr.window_24h_delta = null;
       curr.window_24h_velocity = null;
+      curr.daily_repin_velocity = currRepins === null ? existingRepinVel : null;
     } else {
       curr.step_save_delta = Number.isFinite(diff) ? diff : 0;
       const prevAllowsVelocity = prevSaves !== null && (
@@ -174,6 +188,18 @@ export function sanitizeDossierTrajectory(dossier) {
         curr.window_24h_delta = Math.max(0, curr.step_save_delta);
         curr.window_24h_velocity = curr.daily_save_velocity;
       }
+
+      if (currRepins === null) {
+        curr.daily_repin_velocity = existingRepinVel;
+      } else if (priorCalSnap && priorCalRepins !== null && (priorCalRepins > 0 || priorCalSnap.is_hydrated === true)) {
+        const calRepinDiff = Math.max(0, currRepins - priorCalRepins);
+        curr.daily_repin_velocity = clampVel(calRepinDiff / priorCalElapsed);
+      } else if (prevRepins !== null && (prevRepins > 0 || (prevRepins === 0 && prev.is_hydrated === true && rawStepElapsed >= 1))) {
+        const stepRepinDiff = Math.max(0, currRepins - prevRepins);
+        curr.daily_repin_velocity = clampVel(stepRepinDiff / elapsed);
+      } else {
+        curr.daily_repin_velocity = existingRepinVel !== null ? clampVel(existingRepinVel) : 0;
+      }
     }
   }
 
@@ -181,6 +207,7 @@ export function sanitizeDossierTrajectory(dossier) {
     if (isDay1Only) {
       day.is_baseline = true;
       day.daily_save_velocity = null;
+      day.daily_repin_velocity = null;
       day.window_24h_velocity = null;
       day.window_24h_delta = null;
     }
@@ -212,6 +239,14 @@ export function sanitizeDossierTrajectory(dossier) {
 
   const desc = [...chrono].reverse();
   const out = { ...dossier };
+  if (hasCanonicalDailyRows) {
+    out.trajectory = {
+      ...dossier.trajectory,
+      order: 'desc',
+      is_day1_baseline: isDay1Only,
+      daily_rows: desc
+    };
+  }
   if (Array.isArray(dossier.daily_trajectory)) out.daily_trajectory = desc;
   if (Array.isArray(dossier.trajectory)) out.trajectory = desc;
   if (Array.isArray(dossier.snapshots)) out.snapshots = desc;
@@ -228,6 +263,7 @@ export function sanitizeDossierTrajectory(dossier) {
     if (isDay1Only) {
       nextCreative.is_day1_baseline = true;
       nextCreative.daily_save_velocity = null;
+      nextCreative.daily_repin_velocity = null;
       nextCreative.delta_saves_24h = null;
       nextCreative.delta_repins_24h = null;
     } else if (nextCreative._trajectoryStale24h) {

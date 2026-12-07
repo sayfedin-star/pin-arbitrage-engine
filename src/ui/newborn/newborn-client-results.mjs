@@ -142,8 +142,8 @@ export function getNewbornClientResultsJs() {
           this.isLoadingDossier = true;
           this.dossierData = null;
           try {
-            const { data } = await this.apiJson('/api/newborn/candidates/' + encodeURIComponent(pinId));
-            this.dossierData = data;
+            const { data } = await this.apiJson('/api/pins/' + encodeURIComponent(pinId));
+            this.dossierData = (data && data.success !== false) ? data : null;
           } catch (err) {
             this.toast('Failed to load pin preview: ' + err.message, 'error');
           } finally {

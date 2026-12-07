@@ -15,7 +15,11 @@ import { resolvePinterestShortlink } from '../core/pinterest/index.mjs';
 import { sanitizeHttpUrl } from '../domain/wire-sanitizer.mjs';
 import { fetchPinAnnotationsIntel } from '../modules/pins/annotations-intel.mjs';
 import { assertPinVisibleWithAnchor } from '../modules/workspaces/ownership-sql.mjs';
+import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.mjs';
+import { assertKeywordInWorkspace } from '../modules/keywords/service.mjs';
 import { deletePinSnapshotByTarget } from '../modules/pins/snapshot-service.mjs';
+import { API_ERROR_RESPONSES } from './schemas/hot-responses.mjs';
+import { PIN_DOSSIER_200_SCHEMA } from './schemas/pin-dossier-schema.mjs';
 import {
   apiOk,
   apiError,
@@ -93,7 +97,7 @@ export async function pinsRoutesPlugin(app) {
         }
         return jsonResponse({ success: false, error: 'SNAPSHOT_DELETE_FAILED', message: redactSecrets(err?.message || String(err)) }, 500);
       }
-      await invalidatePinMutationCaches(pinId, effectiveWid, ['keywords:pin-dossier', 'keywords', 'domains:leaderboard', 'domains:dossier', 'creators']);
+      await invalidatePinMutationCaches(pinId, effectiveWid, ['keywords', 'domains:leaderboard', 'domains:dossier', 'creators']);
       return jsonResponse({ success: true, deleted_snapshot: rawSnapshotParam, pin_id: pinId });
     }
 
@@ -132,7 +136,7 @@ export async function pinsRoutesPlugin(app) {
       return jsonResponse({ success: false, error: delRes.error, message: delRes.message }, delRes.status || 400);
     }
 
-    await invalidatePinMutationCaches(pinId, effectiveWid, ['keywords:pin-dossier', 'keywords', 'domains:leaderboard', 'domains:dossier', 'creators']);
+    await invalidatePinMutationCaches(pinId, effectiveWid, ['keywords', 'domains:leaderboard', 'domains:dossier', 'creators']);
     return jsonResponse({ success: true, deleted_snapshot: rawSnapshotParam, pin_id: pinId });
   });
 
@@ -185,8 +189,6 @@ export async function pinsRoutesPlugin(app) {
       });
 
       await invalidatePinMutationCaches(pinId, effectiveWid, [
-        `pin:trajectory?pin_id=${pinId}`,
-        'keywords:pin-dossier',
         'keywords',
         'domains:leaderboard',
         'domains:dossier',
@@ -278,8 +280,6 @@ export async function pinsRoutesPlugin(app) {
     }
 
     await invalidatePinMutationCaches(pinId, effectiveWid, [
-      `pin:trajectory?pin_id=${pinId}`,
-      'keywords:pin-dossier',
       'keywords',
       'folders',
       'domains:leaderboard',
@@ -291,9 +291,16 @@ export async function pinsRoutesPlugin(app) {
     return jsonResponse({ success: true, purged: isSoleOwner, unlinked_only: !isSoleOwner, pin_id: pinId });
   });
 
-  // 3B. GET /api/pins/:pin_id
-  app.get('/api/pins/:pin_id', async (request) => {
-    const { sql, workspaceId, env, ctx } = request.paeApi;
+  // 3B. GET /api/pins/:pin_id?keyword_id=&range=
+  app.get('/api/pins/:pin_id', {
+    schema: {
+      response: {
+        200: PIN_DOSSIER_200_SCHEMA,
+        ...API_ERROR_RESPONSES
+      }
+    }
+  }, async (request) => {
+    const { sql, workspaceId, searchParams } = request.paeApi;
     const pinId = String(request.params?.pin_id || '');
     const effectiveWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
     if (!pinId || !isValidPinId(pinId)) {
@@ -303,27 +310,63 @@ export async function pinsRoutesPlugin(app) {
         message: 'Pin ID must be a valid identifier (numeric Snowflake, 10-30 digits)'
       }, 400);
     }
+
+    const rawKwId = searchParams?.get('keyword_id');
+    let focusedKeywordId = null;
+    if (rawKwId !== null && rawKwId !== undefined && String(rawKwId).trim() !== '') {
+      focusedKeywordId = parseStrictPositiveInt(rawKwId);
+      if (!focusedKeywordId) {
+        return jsonResponse({
+          success: false,
+          error: 'BAD_REQUEST',
+          message: 'Valid positive integer keyword_id is required'
+        }, 400);
+      }
+    }
+
+    const rawRange = String(searchParams?.get('range') || 'all').trim().toLowerCase();
+    if (rawRange !== 'all' && !/^[1-9]\d{0,2}d?$/.test(rawRange)) {
+      return jsonResponse({
+        success: false,
+        error: 'BAD_REQUEST',
+        message: 'Invalid range parameter. Expected "all" or a positive day count such as "7d", "14d", or "30d".'
+      }, 400);
+    }
+
     let pinVisibility;
     try {
-      pinVisibility = await assertPinVisibleWithAnchor(sql, pinId, effectiveWid);
+      const checks = [assertPinVisibleWithAnchor(sql, pinId, effectiveWid)];
+      if (focusedKeywordId !== null) {
+        checks.push(assertKeywordInWorkspace(sql, focusedKeywordId, effectiveWid));
+      }
+      [pinVisibility] = await Promise.all(checks);
     } catch (ownErr) {
       if (ownErr?.status === 404 || ownErr?.status === 400) {
-        return jsonResponse({ success: false, error: ownErr.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST', message: redactSecrets(ownErr.message) }, ownErr.status);
+        return jsonResponse({
+          success: false,
+          error: ownErr.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST',
+          message: redactSecrets(ownErr.message)
+        }, ownErr.status);
       }
-      throw ownErr;
+      return jsonResponse({
+        success: false,
+        error: 'DB_UNAVAILABLE',
+        message: 'Pin database is temporarily unavailable. Please retry.'
+      }, 503);
     }
+
     try {
       const dossier = await fetchUniversalPinDossier({
         sql,
         pinId,
-        ctx,
-        env,
-        workspaceId,
-        wsAnchorDateOverride: pinVisibility?.anchorDate
+        workspaceId: effectiveWid,
+        wsAnchorDateOverride: pinVisibility?.anchorDate,
+        focusedKeywordId,
+        range: rawRange
       });
 
       if (!dossier || !dossier.pin_id || !dossier.success) {
-        const isUnavailable = dossier?.error === 'DB_UNAVAILABLE' || dossier?.circuit_broken || dossier?.is_degraded;
+        const isUnavailable = dossier?.error === 'DB_UNAVAILABLE' || dossier?.circuit_broken;
         return jsonResponse({
           success: false,
           error: isUnavailable ? 'DB_UNAVAILABLE' : 'NOT_FOUND',

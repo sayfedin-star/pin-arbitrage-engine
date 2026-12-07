@@ -351,8 +351,8 @@ describe('19. Phase B — Unified POST /api/creators/dispatch-crawl & Swarm Targ
   });
 });
 
-describe('19. Phase B — 41 Retired Routes Closed & 3 Phase-E Dossier Routes Intact', () => {
-  it('returns 404/405 uniform error envelopes across retired Phase-B endpoints and preserves the 3 Phase-E dossier routes', async () => {
+describe('19. Phase B + E1 — All 44 Retired Routes Closed (41 Phase-B + 3 Phase-E1 Legacy Dossier Routes)', () => {
+  it('returns 404/405 uniform error envelopes across all 44 retired Phase-B and Phase-E1 endpoints', async () => {
     const sql = createMockSql((q) => {
       if (/FROM workspaces/i.test(q)) return WORKSPACES_FIXTURE;
       if (/WITH visible_links/i.test(q)) return [{ owned: true, anchor_ts: '2026-01-01T00:00:00.000Z' }];
@@ -431,15 +431,18 @@ describe('19. Phase B — 41 Retired Routes Closed & 3 Phase-E Dossier Routes In
       assert.equal(u1.statusCode, 200);
       assert.equal(u1.body, u2.body);
 
-      // Verify the 3 Phase-E Pin Dossier read routes remain mounted and reachable (not 404/405)
-      for (const url of [
-        '/api/keywords/pins/dossier?pin_id=900000000001',
-        '/api/keywords/pins/trajectory?pin_id=900000000001',
-        '/api/newborn/candidates/900000000001'
-      ]) {
-        const res = await app.inject({ method: 'GET', url, headers: WS_HEADERS(1) });
-        assert.notEqual(res.statusCode, 404, `Phase-E deferred route ${url} must remain mounted in Phase B`);
-        assert.notEqual(res.statusCode, 405, `Phase-E deferred route ${url} must remain GET-mounted in Phase B`);
+      // Verify the final 3 legacy Pin Dossier read routes are retired in Phase E1 (44 total retired routes closed)
+      const retiredPhaseE1Cases = [
+        ['GET', '/api/keywords/pins/dossier?pin_id=900000000001', [404]],
+        ['GET', '/api/keywords/pins/trajectory?pin_id=900000000001', [404]],
+        ['GET', '/api/newborn/candidates/900000000001', [405]]
+      ];
+      for (const [method, url, allowedStatuses] of retiredPhaseE1Cases) {
+        const res = await app.inject({ method, url, headers: WS_HEADERS(1) });
+        assert.ok(allowedStatuses.includes(res.statusCode), `Phase-E1 retired route ${method} ${url} expected ${allowedStatuses.join('/')}, got ${res.statusCode}`);
+        const body = res.json();
+        assert.equal(body.success, false, `Phase-E1 retired route ${url} must emit success: false`);
+        assert.match(String(body.error || ''), /^[A-Z][A-Z0-9_]*$/, `Phase-E1 retired route ${url} error must be UPPER_SNAKE_CODE`);
       }
     } finally {
       await app.close();

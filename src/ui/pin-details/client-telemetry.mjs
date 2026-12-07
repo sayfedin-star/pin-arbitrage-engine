@@ -1,6 +1,6 @@
 /**
- * Pin Details Client App — Media, Provenance, KPI & Creator Telemetry Helpers
- * (`src/ui/pin-details/client-telemetry.mjs`)
+ * Pin Details Client App — Media, Provenance, KPI, Creator & Domain Telemetry Helpers
+ * (`src/ui/pin-details/client-telemetry.mjs`, <= 395 LOC)
  */
 
 export function getPinDetailsClientTelemetryMembers() {
@@ -12,18 +12,21 @@ export function getPinDetailsClientTelemetryMembers() {
         },
 
         getResolutionRatioText() {
-          if (this.realWidth && this.realHeight) {
-            const ratio = (this.realWidth / this.realHeight).toFixed(2);
+          const w = this.realWidth || Number(this.dossier?.creative?.image_dimensions?.width || 0);
+          const h = this.realHeight || Number(this.dossier?.creative?.image_dimensions?.height || 0);
+          if (w && h) {
+            const ratio = (w / h).toFixed(2);
             const ratioLabel = (ratio > 0.64 && ratio < 0.69) ? '2:3' : ((ratio > 0.95 && ratio < 1.05) ? '1:1' : (ratio + ':1'));
-            return this.realWidth + ' × ' + this.realHeight + ' (' + ratioLabel + ')';
+            return w + ' × ' + h + ' (' + ratioLabel + ')';
           }
           return '2:3 (Standard)';
         },
 
         getMediaFormatLabel() {
-          if (this.dossier?.algorithmic_intelligence?.is_video) return 'Video Pin';
-          if (this.dossier?.algorithmic_intelligence?.is_product) return 'Product Pin';
-          const m = String(this.dossier?.algorithmic_intelligence?.creation_method || '').toLowerCase();
+          if (this.dossier?.creative?.is_video) return 'Video Pin';
+          if (this.dossier?.creative?.is_product) return 'Product Pin';
+          if (this.dossier?.creative?.is_carousel) return 'Carousel';
+          const m = String(this.dossier?.creative?.creation_method || '').toLowerCase();
           if (m.includes('carousel')) return 'Carousel';
           return 'Standard Image';
         },
@@ -33,20 +36,25 @@ export function getPinDetailsClientTelemetryMembers() {
         },
 
         formatCreationMethodLabel() {
-          const m = String(this.dossier?.algorithmic_intelligence?.creation_method || 'pinterest_platform');
+          const m = String(this.dossier?.creative?.creation_method || 'pinterest_platform');
           return m.replace(/_/g, ' ').replace(/\\b\\w/g, (c) => c.toUpperCase());
         },
 
         formatStrictUniversalAge() {
-          const raw = this.dossier?.creative?.created_at_pinterest || this.dossier?.creative?.created_at;
+          const raw = this.dossier?.creative?.created_at_pinterest;
           if (!raw) return '—';
           const t = new Date(raw).getTime();
           if (isNaN(t)) return '—';
           const diffDays = Math.max(0, Math.floor((Date.now() - t) / 86400000));
-          if (diffDays >= 365) {
-            return (diffDays / 365).toFixed(1) + 'y';
-          }
+          if (diffDays >= 365) return (diffDays / 365).toFixed(1) + 'y';
           return diffDays + 'd';
+        },
+
+        formatShortDate(raw) {
+          if (!raw) return '—';
+          const d = new Date(raw);
+          if (isNaN(d.getTime())) return '—';
+          return d.toISOString().slice(0, 10);
         },
 
         resolveHdImageUrl(url) {
@@ -102,22 +110,20 @@ export function getPinDetailsClientTelemetryMembers() {
         },
 
         computeViralityRatio() {
-          const globalSaves = Number(this.dossier?.creative?.url_global_saves ?? this.dossier?.url_global_saves ?? 0);
-          const pinSaves = Math.max(1, Number(this.dossier?.creative?.save_count ?? this.dossier?.save_count ?? 0));
+          const globalSaves = Number(this.dossier?.creative?.url_global_saves ?? 0);
+          const pinSaves = Math.max(1, Number(this.dossier?.creative?.save_count ?? 0));
           return (globalSaves / pinSaves).toFixed(1);
         },
 
         formatViralityRatio() {
           const saves = Number(this.dossier?.creative?.save_count || 0);
           const repins = Number(this.dossier?.creative?.repin_count || 0);
-          if (saves > 0) {
-            return ((repins / saves) * 100).toFixed(1) + '% repin ratio';
-          }
+          if (saves > 0) return ((repins / saves) * 100).toFixed(1) + '% repin ratio';
           return '0% repin ratio';
         },
 
         getCreatorUsername() {
-          const raw = this.dossier?.pillar_1_creator_context?.creator_username || this.dossier?.creator_username || '';
+          const raw = this.dossier?.creator_summary?.username || this.dossier?.creative?.origin_creator_username || this.dossier?.creative?.pinner_username || '';
           return String(raw).replace(/^@+/, '').trim();
         },
 
@@ -127,7 +133,8 @@ export function getPinDetailsClientTelemetryMembers() {
         },
 
         getPinDomain() {
-          return String(this.dossier?.creative?.domain || '').trim().toLowerCase();
+          if (this.dossier?.domain_summary?.is_linkless) return '';
+          return String(this.dossier?.domain_summary?.clean_domain || '').trim().toLowerCase();
         },
 
         getDomainProfileUrl() {
@@ -136,20 +143,17 @@ export function getPinDetailsClientTelemetryMembers() {
         },
 
         isExternalDomain() {
-          const domain = this.getPinDomain();
-          if (!domain) return false;
-          if (domain === 'pinterest.com' || domain === 'uploaded by user' || domain === 'www.pinterest.com') return false;
-          return true;
+          return Boolean(!this.dossier?.domain_summary?.is_linkless && this.dossier?.domain_summary?.clean_domain);
         },
 
         isTrackedCreator() {
-          const ctx = this.dossier?.pillar_1_creator_context;
-          return Boolean(ctx?.is_tracked_competitor || ctx?.competitor_tracked || ctx?.competitor_profile?.id);
+          return Boolean(this.dossier?.creator_summary?.is_owned);
         },
 
-        isCreatorCeilingMetric(val) {
-          const n = Number(val);
-          return Number.isFinite(n) && n >= 10000001;
+        formatWatchlistStatusLabel(status) {
+          if (status === 'full_sweep') return 'Full Sweep';
+          if (status === 'metrics_only') return 'Metrics Only';
+          return 'Not Watched';
         },
 
         formatCreatorMetric(val) {
@@ -160,88 +164,99 @@ export function getPinDetailsClientTelemetryMembers() {
           return this.formatNumber(n);
         },
 
+        formatSignedDelta(val, suffix = '') {
+          if (val === null || val === undefined || val === '') return '—';
+          const n = Number(val);
+          if (!Number.isFinite(n)) return '—';
+          if (n > 0) return '+' + this.formatNumber(n) + suffix;
+          if (n < 0) return this.formatNumber(n) + suffix;
+          return '0' + suffix;
+        },
+
+        formatDomainAge(facts) {
+          if (!facts) return '—';
+          if (facts.age_years != null && Number.isFinite(Number(facts.age_years))) {
+            const yr = Number(facts.age_years).toFixed(1) + ' yrs';
+            return facts.domain_created_at ? (yr + ' (' + String(facts.domain_created_at).slice(0, 4) + ')') : yr;
+          }
+          if (facts.age_days != null && Number.isFinite(Number(facts.age_days))) {
+            return this.formatNumber(facts.age_days) + ' days';
+          }
+          return facts.age_status || 'unchecked';
+        },
+
+        hasNonEmptySeo() {
+          const seo = this.dossier?.seo || {};
+          return Boolean(
+            seo.seo_title ||
+            seo.seo_description ||
+            this.dossier?.creative?.tracked_link ||
+            seo.canonical_url ||
+            (Array.isArray(seo.category_breadcrumbs) && seo.category_breadcrumbs.length > 0) ||
+            (Array.isArray(seo.related_interests) && seo.related_interests.length > 0) ||
+            (Array.isArray(seo.visual_objects) && seo.visual_objects.length > 0)
+          );
+        },
+
         getCreatorDbMetrics() {
-          const ctx = this.dossier?.pillar_1_creator_context || {};
-          const cp = ctx.competitor_profile || null;
-          const nb = this.dossier?.newborn_context || null;
-          const ai = this.dossier?.algorithmic_intelligence || {};
-          const pickNum = (...vals) => {
-            for (const v of vals) {
-              if (v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v))) return Number(v);
-            }
-            return null;
-          };
-          const totalAudience = pickNum(cp?.total_audience, cp?.monthly_reach, nb?.creator_monthly_reach);
-          const impressions = pickNum(cp?.impressions, cp?.profile_views, nb?.creator_profile_views);
-          const totalPins = pickNum(cp?.total_pins, nb?.creator_pin_count);
-          const totalBoards = pickNum(cp?.total_boards);
-          const followers = pickNum(cp?.follower_count, cp?.followers, ai?.origin_pinner_followers, nb?.effective_creator_followers);
-          const isTracked = this.isTrackedCreator();
-          const isSynced = Boolean(cp?.is_synced || cp?.last_synced_at);
+          const cs = this.dossier?.creator_summary || {};
+          const isTracked = Boolean(cs.is_owned);
           const hasMetrics = Boolean(
-            (totalAudience !== null && totalAudience > 0) ||
-            (impressions !== null && impressions > 0) ||
-            (totalPins !== null && totalPins > 0) ||
-            (isTracked && isSynced && (totalAudience !== null || impressions !== null || totalPins !== null))
+            isTracked && (cs.total_audience != null || cs.impressions != null || cs.total_pins != null || cs.follower_count != null)
           );
           return {
             hasMetrics,
             isTracked,
-            isSynced,
-            totalAudience,
-            impressions,
-            totalPins,
-            totalBoards,
-            followers,
-            deltaReach24h: Number(cp?.delta_reach_24h || 0),
-            deltaViews24h: Number(cp?.delta_views_24h || 0),
-            trackingMode: cp?.tracking_mode || 'pulse_only',
-            lastSyncedAt: cp?.last_synced_at || null,
-            displayName: cp?.display_name ? this.decodeText(cp.display_name) : null
+            isSynced: Boolean(cs.last_synced_at),
+            totalAudience: cs.total_audience ?? null,
+            impressions: cs.impressions ?? null,
+            totalPins: cs.total_pins ?? null,
+            totalBoards: cs.total_boards ?? null,
+            followers: cs.follower_count ?? null,
+            following: cs.following_count ?? null,
+            deltaReach24h: cs.delta_reach_24h ?? null,
+            deltaViews24h: cs.delta_views_24h ?? null,
+            deltaFollowers24h: cs.delta_followers_24h ?? null,
+            watchlistStatus: cs.watchlist_status || 'not_watched',
+            lastSyncedAt: cs.last_synced_at || null,
+            displayName: cs.display_name ? this.decodeText(cs.display_name) : null
           };
         },
 
         isSingleDayBaseline() {
-          if (this.dossier?.creative?.is_day1_baseline === true) return true;
-          const traj = this.dossier?.daily_trajectory;
-          if (!Array.isArray(traj) || traj.length === 0) return true;
-          const distinctDays = new Set(traj.map((s) => String(s?.snapshot_date || '').slice(0, 10)).filter(Boolean));
+          if (this.dossier?.trajectory?.is_day1_baseline === true || this.dossier?.creative?.is_day1_baseline === true) return true;
+          const rows = this.dossier?.trajectory?.daily_rows;
+          if (!Array.isArray(rows) || rows.length === 0) return true;
+          const distinctDays = new Set(rows.map((s) => String(s?.snapshot_date || '').slice(0, 10)).filter(Boolean));
           return distinctDays.size <= 1;
         },
 
         computeTrue24hWindowDelta() {
-          const traj = (this.dossier?.daily_trajectory && this.dossier.daily_trajectory.length > 0)
-            ? this.dossier.daily_trajectory
-            : (this.dossier?.snapshots || []);
-          if (!traj.length) return null;
-          const head = traj[0];
-          if (head?.is_hydration_jump || head?.isHydrationJump) return null;
+          const rows = this.dossier?.trajectory?.daily_rows || [];
+          if (!rows.length) return null;
+          const head = rows[0];
+          if (head?.is_hydration_jump) return null;
           if (head?.window_24h_delta !== undefined && head?.window_24h_delta !== null && String(head.window_24h_delta).trim() !== '') {
             const parsedDelta = Number(head.window_24h_delta);
             return Number.isFinite(parsedDelta) ? parsedDelta : null;
           }
           const headDate = head?.snapshot_date ? String(head.snapshot_date).slice(0, 10) : '';
-          const priorDaySnap = traj.find((s) => {
+          const priorDaySnap = rows.find((s) => {
             const d = s?.snapshot_date ? String(s.snapshot_date).slice(0, 10) : '';
             return d && d !== headDate;
           });
           if (!priorDaySnap) return null;
-          const parseSave = (v) => {
-            if (v === null || v === undefined || (typeof v === 'string' && v.trim() === '')) return null;
-            const n = Number(v);
-            return Number.isFinite(n) ? n : null;
-          };
-          const headSaves = parseSave(head.save_count);
-          const priorSaves = parseSave(priorDaySnap.save_count);
-          if (headSaves === null || priorSaves === null) return null;
+          const headSaves = head.save_count != null ? Number(head.save_count) : null;
+          const priorSaves = priorDaySnap.save_count != null ? Number(priorDaySnap.save_count) : null;
+          if (headSaves === null || priorSaves === null || !Number.isFinite(headSaves) || !Number.isFinite(priorSaves)) return null;
           if (this.isHydrationJump(head, priorDaySnap)) return null;
           return headSaves - priorSaves;
         },
 
         getLive24hVelocityNum() {
           if (this.isSingleDayBaseline()) return null;
-          const head = this.dossier?.daily_trajectory?.[0];
-          if (head?.is_hydration_jump || head?.isHydrationJump) return null;
+          const head = this.dossier?.trajectory?.daily_rows?.[0];
+          if (head?.is_hydration_jump) return null;
           if (head?.window_24h_velocity !== undefined && head?.window_24h_velocity !== null && String(head.window_24h_velocity).trim() !== '') {
             const wVel = Number(head.window_24h_velocity);
             if (Number.isFinite(wVel)) return wVel;
@@ -274,9 +289,9 @@ export function getPinDetailsClientTelemetryMembers() {
             const n = Number(v);
             return Number.isFinite(n) ? n : null;
           };
-          const rawVel = parseOpt(this.dossier?.creative?.daily_save_velocity ?? this.dossier?.daily_trajectory?.[0]?.daily_save_velocity);
+          const rawVel = parseOpt(this.dossier?.creative?.daily_save_velocity ?? this.dossier?.trajectory?.daily_rows?.[0]?.daily_save_velocity);
           const saves = parseOpt(this.dossier?.creative?.save_count);
-          const rawDate = this.dossier?.creative?.created_at_pinterest || this.dossier?.creative?.created_at;
+          const rawDate = this.dossier?.creative?.created_at_pinterest;
           if (rawDate && saves !== null) {
             const t = new Date(rawDate).getTime();
             if (!isNaN(t)) {
@@ -292,20 +307,18 @@ export function getPinDetailsClientTelemetryMembers() {
 
         format24hSaveDelta() {
           if (this.isSingleDayBaseline()) return 'Day 1 baseline';
-          const traj = (this.dossier?.daily_trajectory && this.dossier.daily_trajectory.length > 0)
-            ? this.dossier.daily_trajectory
-            : (this.dossier?.snapshots || []);
-          const head = traj[0];
+          const rows = this.dossier?.trajectory?.daily_rows || [];
+          const head = rows[0];
           const delta = this.computeTrue24hWindowDelta();
           if (delta === null) {
             const headRaw = head?.save_count;
             if (headRaw === null || headRaw === undefined || (typeof headRaw === 'string' && headRaw.trim() === '')) return '—';
             return 'Hydrated baseline';
           }
-          let elapsedDays = Number(head?.window_elapsed_days || 0);
-          if (!elapsedDays && head?.snapshot_date && traj.length > 1) {
+          let elapsedDays = 1;
+          if (head?.snapshot_date && rows.length > 1) {
             const headDate = String(head.snapshot_date).slice(0, 10);
-            const priorDaySnap = traj.find((s) => {
+            const priorDaySnap = rows.find((s) => {
               const d = s?.snapshot_date ? String(s.snapshot_date).slice(0, 10) : '';
               return d && d < headDate;
             });
@@ -320,15 +333,15 @@ export function getPinDetailsClientTelemetryMembers() {
         },
 
         getBestRankDisplay() {
-          const highest = this.dossier?.pillar_2_keywords_context?.highest_rank;
-          if (highest && highest < 999) return '#' + highest;
+          const highest = this.dossier?.dual_serp?.highest_rank;
+          if (highest != null && Number(highest) > 0) return '#' + highest;
           return '—';
         },
 
         getSerpFootprintSummary() {
-          const kws = this.dossier?.pillar_2_keywords_context?.ranking_keywords || [];
-          const active = kws.filter((k) => !k.is_displaced).length;
-          const displaced = kws.filter((k) => k.is_displaced).length;
+          const ds = this.dossier?.dual_serp || {};
+          const active = Number(ds.active_count || 0);
+          const displaced = Number(ds.displaced_count || 0);
           return 'Active: ' + active + ' · Displaced: ' + displaced;
         },
 
@@ -352,27 +365,19 @@ export function getPinDetailsClientTelemetryMembers() {
         },
 
         isCanonicalRoot() {
-          const ai = this.dossier?.algorithmic_intelligence;
           const cr = this.dossier?.creative;
-          if (ai?.is_canonical_root !== undefined) return Boolean(ai.is_canonical_root);
           if (cr?.is_canonical_root !== undefined) return Boolean(cr.is_canonical_root);
-          if (ai?.canonical_pin_id) return String(ai.canonical_pin_id) === String(this.pinId);
+          if (cr?.canonical_pin_id) return String(cr.canonical_pin_id) === String(this.pinId);
           return true;
         },
 
         canonicalPinId() {
-          return this.dossier?.algorithmic_intelligence?.canonical_pin_id || this.dossier?.creative?.canonical_pin_id || null;
+          return this.dossier?.creative?.canonical_pin_id || null;
         },
 
         formatOriginPinner() {
-          const op = this.dossier?.algorithmic_intelligence?.origin_pinner;
-          if (!op) return 'Original Creator';
-          if (typeof op === 'string') return this.decodeText(op);
-          const username = op.username || op.user_name || op.full_name || '';
-          const followers = op.follower_count || op.followers;
-          if (username && followers) return '@' + username + ' (' + this.formatNumber(followers) + ' followers)';
-          if (username) return '@' + username;
-          return this.decodeText(op.name || op.title || 'Original Creator');
+          const originUser = this.dossier?.creative?.origin_creator_username || this.dossier?.creator_summary?.username || '';
+          return originUser ? ('@' + String(originUser).replace(/^@+/, '')) : 'Original Creator';
         },
 
         formatInterestName(interest) {
@@ -403,10 +408,10 @@ export function getPinDetailsClientTelemetryMembers() {
         },
 
         getReactionCount(type) {
-          const rx = this.dossier?.algorithmic_intelligence?.reactions;
+          const rx = this.dossier?.creative?.reactions;
           if (rx && typeof rx === 'object') {
             if (type === 'love') return this.formatNumber(rx['1'] || rx.love || 0);
-            if (type === 'idea') return this.formatNumber(rx['12'] || rx.idea || 0);
+            if (type === 'idea') return this.formatNumber(rx['12'] || rx.idea || rx.good_idea || 0);
             if (type === 'haha') return this.formatNumber(rx['2'] || rx.haha || 0);
             if (type === 'wow') return this.formatNumber(rx['3'] || rx.wow || 0);
             if (type === 'good_try') return this.formatNumber(rx['7'] || rx.good_try || 0);

@@ -281,17 +281,21 @@ export async function runPhase4A10ScalarImmunityAndProtoTests() {
       const bodyText = res.body;
       assert.equal(bodyText.includes('[object Object]'), false, `Variant #${i} must not emit "[object Object]"`);
       const json = res.json();
-      assert.equal(json.pillar_1_creator_context?.creator_url || '', '', `Variant #${i} creator_url must not leak coerced object`);
+      assert.equal(json.creator_summary?.profile_url || '', '', `Variant #${i} creator_summary.profile_url must not leak coerced object`);
       if (i === 3) {
         assert.notEqual(json.creative?.is_carousel, true, '__proto__ must not smuggle is_carousel: true');
-        assert.equal(json.creative?.metadata?.is_carousel, undefined, '__proto__ must not smuggle metadata.is_carousel');
-        assert.equal(json.creative?.metadata?.utm_link, undefined, '__proto__ must not smuggle utm_link');
-        assert.equal(json.creative?.metadata?.imageURL, undefined, 'NEW-P2-3: relative imageURL must be stripped');
-        assert.equal(json.creative?.metadata?.destinationURL, undefined, 'NEW-P2-3: relative destinationURL must be stripped');
-        assert.equal(json.creative?.metadata?.URL, undefined, 'NEW-P2-3: relative URL must be stripped');
-        assert.equal(json.creative?.metadata?.HREF, undefined, 'NEW-P2-3: javascript HREF must be stripped');
-        assert.equal(json.creative?.metadata?.evil_board_url, undefined, 'NEW-P2-3: evil_board_url relative path must be stripped');
-        assert.equal(json.creative?.metadata?.board_url, '/alice/board/', 'NEW-P2-3: allowlisted board_url must be preserved');
+        assert.equal(json.creative?.tracked_link, null, '__proto__ must not smuggle tracked_link');
+        assert.equal(json.creative?.metadata, undefined, 'Raw metadata must be omitted from canonical wire payload');
+        assert.equal(json.creative?.board_url, '/alice/board/', 'NEW-P2-3: allowlisted board_url must be preserved');
+        const sanMeta = sanitizeWireMetadata(hostileVariants[3]);
+        assert.equal(sanMeta.is_carousel, undefined, '__proto__ must not smuggle metadata.is_carousel');
+        assert.equal(sanMeta.utm_link, undefined, '__proto__ must not smuggle utm_link');
+        assert.equal(sanMeta.imageURL, undefined, 'NEW-P2-3: relative imageURL must be stripped');
+        assert.equal(sanMeta.destinationURL, undefined, 'NEW-P2-3: relative destinationURL must be stripped');
+        assert.equal(sanMeta.URL, undefined, 'NEW-P2-3: relative URL must be stripped');
+        assert.equal(sanMeta.HREF, undefined, 'NEW-P2-3: javascript HREF must be stripped');
+        assert.equal(sanMeta.evil_board_url, undefined, 'NEW-P2-3: evil_board_url relative path must be stripped');
+        assert.equal(sanMeta.board_url, '/alice/board/', 'NEW-P2-3: allowlisted board_url must be preserved');
       }
     }
   } finally {

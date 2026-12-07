@@ -23,9 +23,9 @@ import {
 import {
   getNewbornOverview,
   listNewbornCandidates,
-  getNewbornCandidateDossier,
   updateNewbornCandidateStage
 } from '../../src/modules/newborn/queries.mjs';
+import { fetchUniversalPinDossier } from '../../src/modules/pins/dossier-reader.mjs';
 import { promoteNewbornCandidates } from '../../src/modules/newborn/promotions.mjs';
 import {
   listFolderNewbornInbox,
@@ -62,6 +62,30 @@ export async function runNewbornWorkspaceIsolationAndInboxTests() {
     }
     if (q.includes('FROM workspace_settings')) {
       return [{ workspace_id: 2, newborn_settings: {}, pin_graph_rules: { auto_trigger_enabled: true } }];
+    }
+    if (q.includes('WITH visible_links')) {
+      return [{ owned: true, anchor_ts: '2026-11-18T00:00:00Z' }];
+    }
+    if (q.includes('WITH ws_serp AS')) {
+      return [{
+        serp_json: [],
+        campaigns_json: [],
+        newborn_json: {
+          pin_id: '91000000000001',
+          stage: 'promoted',
+          qualified: true,
+          seed_query: 'cranberry sauce'
+        }
+      }];
+    }
+    if (q.includes('FROM universal_master_pins') && q.includes('first_discovered_pillar')) {
+      return [{
+        pin_id: '91000000000001',
+        title: 'WS2 Breakout Pin',
+        save_count: 180,
+        repin_count: 95,
+        metadata: {}
+      }];
     }
     if (q.includes('AS owned') || q.includes('other_workspace_count')) {
       return [{ owned: true, other_workspace_count: 0 }];
@@ -163,20 +187,27 @@ export async function runNewbornWorkspaceIsolationAndInboxTests() {
   assert.equal(inboxDiscard.discarded_count, 1);
   assert.ok(sql.calls.some((c) => c.sql.includes('UPDATE campaign_tracked_pins') && c.sql.includes('is_active = FALSE')));
 
-  // 4. Overview, Dossier, Stage transition, Folders CRUD
+  // 4. Overview, Unified Dossier, Stage transition, Folders CRUD
   const overview = await getNewbornOverview(sql, {}, { workspaceId: 2, folderId: 13 });
   assert.ok(overview.related_pins_status);
   assert.equal(overview.counts.rookie_accounts_count, undefined);
-  const dossier = await getNewbornCandidateDossier(sql, '91000000000001', { workspaceId: 2 });
-  assert.equal(dossier.candidate.pin_id, '91000000000001');
+  const dossier = await fetchUniversalPinDossier({ sql, pinId: '91000000000001', workspaceId: 2 });
+  assert.equal(dossier.pin_id, '91000000000001');
+  assert.equal(dossier.newborn_context.stage, 'promoted');
   await updateNewbornCandidateStage(sql, ['91000000000001'], 'discarded', { workspaceId: 2 });
   await listFolders(sql, { workspaceId: 2 });
   await getFolder(sql, 13, { workspaceId: 2 });
   await listFolderCreatorsWithDiscovery(sql, 13, { workspaceId: 2 });
 
-  // 5. Routes: GET /api/newborn/settings, POST /api/newborn/promote rejects rookie-only payload, DELETE /api/pins/:id
+  // 5. Routes: GET /api/newborn/settings, retired GET /api/newborn/candidates/:pin_id -> 405, POST /api/newborn/promote rejects rookie-only payload, DELETE /api/pins/:id
   const app = makeTestApp({ sql });
   try {
+    const retiredCandGet = await app.inject({
+      method: 'GET',
+      url: '/api/newborn/candidates/91000000000001',
+      headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '2' }
+    });
+    assert.equal(retiredCandGet.statusCode, 405, 'Retired GET /api/newborn/candidates/:pin_id must return 405');
     const settingsRes = await app.inject({
       method: 'GET',
       url: '/api/newborn/settings',

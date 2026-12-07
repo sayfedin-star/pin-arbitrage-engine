@@ -10,7 +10,6 @@ import {
   getNewbornOverview,
   listNewbornCandidates,
   listNewbornDailyCatch,
-  getNewbornCandidateDossier,
   updateNewbornCandidateStage,
   deleteNewbornCandidate,
   getNewbornCrossoverReport
@@ -179,28 +178,7 @@ export async function newbornCandidatesRoutesPlugin(app) {
     }
   });
 
-  // 2E. GET / PATCH / DELETE /api/newborn/candidates/:pin_id
-  app.get('/api/newborn/candidates/:pin_id', async (request) => {
-    const { sql, workspaceId, searchParams } = request.paeApi;
-    const pinId = String(request.params?.pin_id || '');
-    if (pinId === 'stage' || pinId === 'fetch-accounts') {
-      return methodNotAllowedResponse('POST, OPTIONS');
-    }
-    const ownership = await validateNewbornQueryOwnership(sql, searchParams, workspaceId);
-    if (!ownership.ok) {
-      return jsonResponse({ success: false, error: ownership.error, message: ownership.message }, ownership.status, -1);
-    }
-    const dossier = await getNewbornCandidateDossier(sql, pinId, { workspaceId });
-    if (!dossier) {
-      return jsonResponse({
-        success: false,
-        error: 'NOT_FOUND',
-        message: `Newborn candidate "${pinId}" not found.`
-      }, 404, -1);
-    }
-    return jsonResponse({ success: true, ...dossier }, 200, -1);
-  });
-
+  // 2E. PATCH / DELETE /api/newborn/candidates/:pin_id (GET retired — unified onto GET /api/pins/:pin_id)
   app.patch('/api/newborn/candidates/:pin_id', async (request) => {
     const { sql, workspaceId, env } = request.paeApi;
     const pinId = String(request.params?.pin_id || '');

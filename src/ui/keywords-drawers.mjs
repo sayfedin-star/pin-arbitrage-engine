@@ -86,12 +86,12 @@ export function getKeywordDrawersAndModalsHtml() {
     badgeClass: 'bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300',
     iconName: 'file-text',
     iconClass: 'w-4 h-4 text-slate-500',
-    copyExpr: "copyToClipboard(dossierData?.seo_alt_text || activeInspectorPin?.seo_alt_text || '', 'Copied SEO Alt Text')",
+    copyExpr: "copyToClipboard(dossierData?.creative?.alt_text || activeInspectorPin?.seo_alt_text || '', 'Copied SEO Alt Text')",
     copyButtonLabel: 'Copy Alt Text',
     copyButtonClass: 'px-2 py-1 rounded-lg bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 text-[10px] font-semibold transition flex items-center space-x-1 cursor-pointer',
     containerClass: 'p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2',
     bodyClass: 'text-xs text-slate-800 dark:text-slate-200 leading-relaxed bg-white dark:bg-slate-900 p-3 rounded-lg border border-slate-200 dark:border-slate-800',
-    bodyTextExpr: "decodeText(dossierData?.seo_alt_text || activeInspectorPin?.seo_alt_text || (isDossierLoading ? 'Loading SEO Alt Text...' : 'No SEO Alt Text captured.'))"
+    bodyTextExpr: "decodeText(dossierData?.creative?.alt_text || activeInspectorPin?.seo_alt_text || (isDossierLoading ? 'Loading SEO Alt Text...' : 'No SEO Alt Text captured.'))"
   });
 
   const pinInspectorDescBlock = renderPinDossierTextBlock({
@@ -100,12 +100,12 @@ export function getKeywordDrawersAndModalsHtml() {
     badgeClass: 'bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300',
     iconName: 'align-left',
     iconClass: 'w-4 h-4 text-slate-500',
-    copyExpr: "copyToClipboard(dossierData?.description || activeInspectorPin?.description || activeInspectorPin?.metadata?.description || '', 'Copied Description')",
+    copyExpr: "copyToClipboard(dossierData?.creative?.description || activeInspectorPin?.description || activeInspectorPin?.metadata?.description || '', 'Copied Description')",
     copyButtonLabel: 'Copy Description',
     copyButtonClass: 'px-2 py-1 rounded-lg bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 text-[10px] font-semibold transition flex items-center space-x-1 cursor-pointer',
     containerClass: 'p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2',
     bodyClass: 'text-xs text-slate-800 dark:text-slate-200 leading-relaxed bg-white dark:bg-slate-900 p-3 rounded-lg border border-slate-200 dark:border-slate-800',
-    bodyTextExpr: "decodeText(dossierData?.description || activeInspectorPin?.description || activeInspectorPin?.metadata?.description || (isDossierLoading ? 'Loading description...' : 'No description captured.'))"
+    bodyTextExpr: "decodeText(dossierData?.creative?.description || activeInspectorPin?.description || activeInspectorPin?.metadata?.description || (isDossierLoading ? 'Loading description...' : 'No description captured.'))"
   });
 
   const pinInspectorKpiGridHtml = renderPinDossierKpiGrid({
@@ -114,44 +114,41 @@ export function getKeywordDrawersAndModalsHtml() {
     items: [
       {
         label: 'Total Saves',
-        valueExpr: 'formatNumber(dossierData?.kpis?.total_saves ?? activeInspectorPin?.save_count ?? activeInspectorPin?.metadata?.raw_saves)',
+        valueExpr: 'formatNumber(dossierData?.creative?.save_count ?? activeInspectorPin?.save_count ?? activeInspectorPin?.metadata?.raw_saves)',
         valueClass: 'text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100 font-mono tabular-nums block',
-        extraHtml: `<template x-if="dossierData?.deltas?.saves_24h > 0">
-                  <span class="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400 font-mono tabular-nums block" x-text="'+' + dossierData.deltas.saves_24h + ' 24h'"></span>
+        extraHtml: `<template x-if="(dossierData?.creative?.delta_saves_24h || 0) > 0">
+                  <span class="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400 font-mono tabular-nums block" x-text="'+' + dossierData.creative.delta_saves_24h + ' 24h'"></span>
                 </template>
-                <template x-if="dossierData?.url_global_saves || activeInspectorPin?.url_global_saves">
-                  <span class="text-[9px] text-slate-500 dark:text-slate-400 font-mono tabular-nums block truncate" x-text="formatNumber(dossierData?.url_global_saves || activeInspectorPin?.url_global_saves) + ' url'"></span>
+                <template x-if="dossierData?.creative?.url_global_saves != null || activeInspectorPin?.url_global_saves != null">
+                  <span class="text-[9px] text-slate-500 dark:text-slate-400 font-mono tabular-nums block truncate" x-text="formatNumber(dossierData?.creative?.url_global_saves ?? activeInspectorPin?.url_global_saves) + ' url'"></span>
                 </template>`
       },
       {
         label: 'Repins',
-        valueExpr: 'formatNumber(dossierData?.kpis?.repins ?? activeInspectorPin?.repin_count)',
+        valueExpr: 'formatNumber(dossierData?.creative?.repin_count ?? activeInspectorPin?.repin_count)',
         valueClass: 'text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100 font-mono tabular-nums block',
-        extraHtml: `<template x-if="dossierData?.deltas?.repins_24h > 0">
-                  <span class="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400 font-mono tabular-nums block" x-text="'+' + dossierData.deltas.repins_24h + ' 24h'"></span>
+        extraHtml: `<template x-if="(dossierData?.creative?.delta_repins_24h || 0) > 0">
+                  <span class="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400 font-mono tabular-nums block" x-text="'+' + dossierData.creative.delta_repins_24h + ' 24h'"></span>
                 </template>`
       },
       {
         label: 'Comments',
-        valueExpr: 'dossierData?.kpis?.comments ?? activeInspectorPin?.comment_count ?? \'—\'',
+        valueExpr: 'dossierData?.creative?.comment_count ?? activeInspectorPin?.comment_count ?? \'—\'',
         valueClass: 'text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100 font-mono tabular-nums block'
       },
       {
         label: 'Shares',
-        valueExpr: 'formatNumber(dossierData?.kpis?.shares ?? activeInspectorPin?.share_count)',
-        valueClass: 'text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100 font-mono tabular-nums block',
-        extraHtml: `<template x-if="dossierData?.deltas?.shares_24h > 0">
-                  <span class="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400 font-mono tabular-nums block" x-text="'+' + dossierData.deltas.shares_24h + ' 24h'"></span>
-                </template>`
+        valueExpr: 'formatNumber(dossierData?.creative?.share_count ?? activeInspectorPin?.share_count)',
+        valueClass: 'text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100 font-mono tabular-nums block'
       },
       {
         label: 'Velocity',
-        valueExpr: 'formatVelocitySafe(dossierData?.kpis?.velocity ?? activeInspectorPin?.daily_save_velocity)',
+        valueExpr: 'formatVelocitySafe(dossierData?.creative?.daily_save_velocity ?? activeInspectorPin?.daily_save_velocity)',
         valueClass: 'text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100 font-mono tabular-nums block'
       },
       {
         label: 'Reactions',
-        valueExpr: 'formatNumber(dossierData?.kpis?.reactions ?? activeInspectorPin?.reaction_count)',
+        valueExpr: 'formatNumber(dossierData?.creative?.reaction_count ?? activeInspectorPin?.reaction_count)',
         valueClass: 'text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100 font-mono tabular-nums block'
       }
     ]
@@ -167,56 +164,59 @@ export function getKeywordDrawersAndModalsHtml() {
     bodyHtml: `
           <!-- Creative & Meta -->
           <div class="space-y-3">
-            <template x-if="dossierData?.image_url || activeInspectorPin?.image_url">
+            <template x-if="dossierData?.creative?.image_url || activeInspectorPin?.image_url">
               <div class="rounded-xl overflow-hidden border border-slate-200 dark:border-slate-800 max-h-96 flex items-center justify-center bg-slate-100 dark:bg-slate-950 relative">
-                <img :src="resolveHdImageUrl(dossierData?.image_hd_url || dossierData?.image_url || activeInspectorPin?.image_url)"
+                <img :src="resolveHdImageUrl(dossierData?.creative?.image_url || activeInspectorPin?.image_url)"
                      alt=""
                      class="w-full max-h-96 object-contain"
                      @error="window.handlePinImgError && window.handlePinImgError($el)">
                 <div class="absolute top-3 right-3">
-                  <button type="button" @click="downloadHdAsset(dossierData?.image_url || activeInspectorPin?.image_url, activeInspectorPin?.pin_id)"
+                  <button type="button" @click="downloadHdAsset(dossierData?.creative?.image_url || activeInspectorPin?.image_url, activeInspectorPin?.pin_id)"
                           class="px-2.5 py-1 rounded-lg bg-slate-900/90 hover:bg-slate-900 text-white text-[10px] font-mono tabular-nums font-semibold flex items-center gap-1 cursor-pointer transition"
                           title="Download HD asset">
                     <i data-lucide="download" class="w-3 h-3"></i>
                     <span>Download HD</span>
                   </button>
                 </div>
-                <template x-if="dossierData?.dominant_color">
+                <template x-if="dossierData?.creative?.dominant_color">
                   <div class="absolute bottom-3 right-3 px-2 py-1 rounded-lg bg-slate-950/80 text-[10px] font-mono tabular-nums text-white flex items-center space-x-1.5">
-                    <span class="w-2.5 h-2.5 rounded-full" :style="'background-color: ' + safeColor(dossierData.dominant_color, '#64748b')"></span>
-                    <span x-text="dossierData.dominant_color"></span>
+                    <span class="w-2.5 h-2.5 rounded-full" :style="'background-color: ' + safeColor(dossierData.creative.dominant_color, '#64748b')"></span>
+                    <span x-text="dossierData.creative.dominant_color"></span>
                   </div>
                 </template>
               </div>
             </template>
 
             <h3 class="text-base sm:text-lg font-bold text-slate-900 dark:text-slate-100 leading-snug"
-                x-text="decodeText(dossierData?.title || activeInspectorPin?.title || 'Untitled Pin')"></h3>
+                x-text="decodeText(dossierData?.creative?.title || activeInspectorPin?.title || 'Untitled Pin')"></h3>
 
             <!-- Creator & Board Strip -->
             <div class="flex flex-wrap items-center justify-between text-xs text-slate-500 dark:text-slate-400 gap-2 pt-1 font-mono tabular-nums">
               <div class="flex flex-wrap items-center gap-2">
-                <template x-if="dossierData?.creator_avatar_url || activeInspectorPin?.metadata?.pinner?.image_small_url">
-                  <img :src="safeUrl(dossierData?.creator_avatar_url || activeInspectorPin?.metadata?.pinner?.image_small_url || '')" alt="" class="w-5 h-5 rounded-full object-cover">
+                <template x-if="dossierData?.creator_summary?.avatar_url || activeInspectorPin?.metadata?.pinner?.image_small_url">
+                  <img :src="safeUrl(dossierData?.creator_summary?.avatar_url || activeInspectorPin?.metadata?.pinner?.image_small_url || '')" alt="" class="w-5 h-5 rounded-full object-cover">
                 </template>
                 <span class="font-semibold text-slate-700 dark:text-slate-300"
-                      x-text="decodeText(dossierData?.creator_name || activeInspectorPin?.metadata?.pinner?.full_name || ('@' + (dossierData?.creator_username || activeInspectorPin?.creator_username || 'creator')))"></span>
-                <template x-if="dossierData?.creator_followers || activeInspectorPin?.metadata?.pinner?.follower_count">
+                      x-text="decodeText(dossierData?.creator_summary?.display_name || activeInspectorPin?.metadata?.pinner?.full_name || ('@' + (dossierData?.creator_summary?.username || activeInspectorPin?.creator_username || 'creator')))"></span>
+                <template x-if="dossierData?.creator_summary?.follower_count != null || activeInspectorPin?.metadata?.pinner?.follower_count">
                   <span class="px-1.5 py-0.5 rounded text-[10px] bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700"
-                        x-text="formatNumber(dossierData?.creator_followers || activeInspectorPin?.metadata?.pinner?.follower_count) + ' followers'"></span>
+                        x-text="formatNumber(dossierData?.creator_summary?.follower_count ?? activeInspectorPin?.metadata?.pinner?.follower_count) + ' followers'"></span>
                 </template>
-                <template x-if="dossierData?.board_name || activeInspectorPin?.metadata?.board_name || activeInspectorPin?.board_name">
+                <template x-if="dossierData?.creative?.board_name || activeInspectorPin?.metadata?.board_name || activeInspectorPin?.board_name">
                   <span class="text-slate-500 dark:text-slate-400">
-                    in <span class="font-semibold text-slate-700 dark:text-slate-300" x-text="decodeText(dossierData?.board_name || activeInspectorPin?.metadata?.board_name || activeInspectorPin?.board_name)"></span>
+                    in <span class="font-semibold text-slate-700 dark:text-slate-300" x-text="decodeText(dossierData?.creative?.board_name || activeInspectorPin?.metadata?.board_name || activeInspectorPin?.board_name)"></span>
                   </span>
                 </template>
               </div>
 
-              <template x-if="activeInspectorPin?.domain || dossierData?.domain">
-                <a :href="safeUrl(dossierData?.destination_url || activeInspectorPin?.destination_url)" target="_blank" rel="noopener noreferrer"
+              <template x-if="dossierData?.domain_summary?.is_linkless">
+                <span class="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 text-[11px]">Uploaded by user</span>
+              </template>
+              <template x-if="!dossierData?.domain_summary?.is_linkless && (dossierData?.domain_summary?.display_label || activeInspectorPin?.domain)">
+                <a :href="safeUrl(dossierData?.creative?.destination_url || activeInspectorPin?.destination_url)" target="_blank" rel="noopener noreferrer"
                    class="text-slate-700 dark:text-slate-300 hover:underline flex items-center space-x-1">
                   <i data-lucide="globe" class="w-3 h-3"></i>
-                  <span x-text="dossierData?.domain || activeInspectorPin?.domain"></span>
+                  <span x-text="dossierData?.domain_summary?.display_label || activeInspectorPin?.domain"></span>
                 </a>
               </template>
             </div>
@@ -235,9 +235,9 @@ export function getKeywordDrawersAndModalsHtml() {
                   <span class="text-[10px] text-slate-500" x-text="'(' + formatPinAge(activeInspectorPin) + ')'"></span>
                 </template>
               </div>
-              <template x-if="dossierData?.is_indexed_google !== undefined">
+              <template x-if="dossierData?.seo?.is_indexed_google !== undefined">
                 <div class="px-2.5 py-1 rounded-lg text-[11px] font-semibold border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
-                  <span x-text="dossierData.is_indexed_google ? 'Google Indexed' : 'Google Noindex'"></span>
+                  <span x-text="dossierData.seo.is_indexed_google ? 'Google Indexed' : 'Google Noindex'"></span>
                 </div>
               </template>
             </div>
@@ -288,33 +288,33 @@ export function getKeywordDrawersAndModalsHtml() {
             </div>
 
             <div class="relative bg-white dark:bg-slate-900 p-4 rounded-xl border border-slate-200 dark:border-slate-800 min-h-[190px] flex items-center justify-center">
-              <template x-if="isTrajectoryLoading">
+              <template x-if="isDossierLoading">
                 <div class="py-8 text-center space-y-2">
                   <i data-lucide="loader-2" class="w-5 h-5 animate-spin text-slate-500 dark:text-slate-400 mx-auto"></i>
                   <span class="text-xs text-slate-600 dark:text-slate-400 font-mono">Loading trajectory...</span>
                 </div>
               </template>
-              <template x-if="!isTrajectoryLoading && (!(Array.isArray(trajectoryData) ? trajectoryData : trajectoryData?.snapshots)?.length)">
+              <template x-if="!isDossierLoading && visibleTrajectoryRows().length === 0">
                 <div class="py-8 text-center text-xs text-slate-600 dark:text-slate-400 font-mono">No snapshot history recorded yet.</div>
               </template>
-              <template x-if="!isTrajectoryLoading && (Array.isArray(trajectoryData) ? trajectoryData : trajectoryData?.snapshots)?.length === 1">
+              <template x-if="!isDossierLoading && visibleTrajectoryRows().length === 1">
                 <div class="text-center py-6 space-y-1">
                   <p class="text-xs font-semibold text-slate-800 dark:text-slate-200 font-mono">Baseline Recorded</p>
                   <p class="text-[11px] text-slate-600 dark:text-slate-400 font-mono">Trajectory curves render after the next sync cycle.</p>
                 </div>
               </template>
-              <template x-if="!isTrajectoryLoading && (Array.isArray(trajectoryData) ? trajectoryData : trajectoryData?.snapshots)?.length >= 2">
+              <template x-if="!isDossierLoading && visibleTrajectoryRows().length >= 2">
                 <div class="w-full space-y-2">
                   <div class="flex items-center justify-between text-[10px] font-mono tabular-nums text-slate-600 dark:text-slate-400">
-                    <span>Saves max: <strong x-text="formatNumber(getTrajectoryDualSvg(Array.isArray(trajectoryData) ? trajectoryData : trajectoryData.snapshots, 600, 180).savesMax)"></strong></span>
-                    <span>Repins max: <strong x-text="formatNumber(getTrajectoryDualSvg(Array.isArray(trajectoryData) ? trajectoryData : trajectoryData.snapshots, 600, 180).repinsMax)"></strong></span>
+                    <span>Saves max: <strong x-text="formatNumber(getTrajectoryDualSvg(visibleTrajectoryRows(), 600, 180).savesMax)"></strong></span>
+                    <span>Repins max: <strong x-text="formatNumber(getTrajectoryDualSvg(visibleTrajectoryRows(), 600, 180).repinsMax)"></strong></span>
                   </div>
                   <svg class="w-full h-44 overflow-visible text-slate-900 dark:text-slate-100" viewBox="0 0 600 180" preserveAspectRatio="none" role="img" aria-label="Pin saves and repins trajectory chart">
                     <line x1="0" y1="45" x2="600" y2="45" stroke="#64748b" stroke-dasharray="3" stroke-width="0.7" opacity="0.3"/>
                     <line x1="0" y1="90" x2="600" y2="90" stroke="#64748b" stroke-dasharray="3" stroke-width="0.7" opacity="0.3"/>
                     <line x1="0" y1="135" x2="600" y2="135" stroke="#64748b" stroke-dasharray="3" stroke-width="0.7" opacity="0.3"/>
-                    <path :d="getTrajectoryDualSvg(Array.isArray(trajectoryData) ? trajectoryData : trajectoryData.snapshots, 600, 180).savesLine" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/>
-                    <path :d="getTrajectoryDualSvg(Array.isArray(trajectoryData) ? trajectoryData : trajectoryData.snapshots, 600, 180).repinsLine" fill="none" class="stroke-slate-500 dark:stroke-slate-400" stroke-width="2" stroke-dasharray="4 2" stroke-linecap="round"/>
+                    <path :d="getTrajectoryDualSvg(visibleTrajectoryRows(), 600, 180).savesLine" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/>
+                    <path :d="getTrajectoryDualSvg(visibleTrajectoryRows(), 600, 180).repinsLine" fill="none" class="stroke-slate-500 dark:stroke-slate-400" stroke-width="2" stroke-dasharray="4 2" stroke-linecap="round"/>
                   </svg>
                 </div>
               </template>

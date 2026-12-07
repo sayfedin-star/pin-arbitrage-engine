@@ -90,9 +90,10 @@ export async function runPhase4A11ScalarImmunityAndProtoTests() {
     assert.equal(rPin.statusCode, 200, `Pin dossier must survive hostile intraday_snapshots: ${rPin.body}`);
     assert.equal(rPin.body.includes('[object Object]'), false, 'Pin dossier must never emit [object Object]');
     const pinJson = rPin.json();
-    assert.equal(pinJson.creative.metadata.creator_username, undefined, 'Array on strict scalar ID key must be dropped');
-    assert.equal(pinJson.creative.metadata.canonical_pin_id, undefined, 'Array on canonical_pin_id must be dropped');
-    assert.equal(pinJson.creative.metadata.utm_link, undefined, 'Array on singular URL key must be dropped');
+    assert.equal(pinJson.creative.metadata, undefined, 'Canonical dossier must strip raw creative.metadata');
+    assert.equal(pinJson.creator_summary.username, null, 'Array on strict scalar ID key must not populate creator username');
+    assert.equal(pinJson.creative.tracked_link, null, 'Array on singular URL key must be dropped');
+    assert.ok(Array.isArray(pinJson.trajectory.daily_rows), 'Hostile intraday_snapshots must not break trajectory.daily_rows');
   } finally {
     await app.close();
   }

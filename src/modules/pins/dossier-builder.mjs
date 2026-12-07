@@ -1,54 +1,81 @@
 /**
  * src/modules/pins/dossier-builder.mjs
  *
- * Canonical Unified 4-Pillar Pin Dossier builder combining creative metadata,
- * L0 HTML entity decoding + post-decode destination URL sanitization,
- * algorithmic intelligence, campaign provenance, newborn overlay context,
- * creator-tracked pin state, and sanitized daily trajectories (`< 300 LOC`).
+ * Canonical Unified Pin Dossier Builder locked 100% character-for-character to `#19 §6` / `#20` (`< 315 LOC`).
+ * Emits strictly:
+ * `{ success: true, pin_id, focused_keyword_id, watchlist, creative, seo, creator_summary,
+ *    domain_summary, dual_serp, trajectory, related_pins, campaigns, newborn_context }`
+ * Zero legacy shims (`is_degraded`, `watchlist.workspace_id`, `creative.metadata`, `_trajectoryStale24h`,
+ * `pillar_1..3`, `algorithmic_intelligence`, `tracked_campaigns`, `snapshots`, `serp_positions`).
  */
 
 import { sanitizeDossierTrajectory } from '../../lib/math.mjs';
 import { normalizePinterestUsername, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { decodeWireTextOnce, isWireDecoded, markWireDecoded } from '../../domain/wire-sanitizer.mjs';
 import {
-  decodeSafeDestinationUrl, decodeSafeImageUrl, decodeOptionalText, normalizeMetadata,
-  sanitizeDossierSnapMeta, normalizeVisualAnnotations, resolveBestCanonicalMethod,
-  synthesizeCanonicalMasterRecord
+  repoSafeIsoDate, decodeSafeDestinationUrl, decodeSafeImageUrl, decodeOptionalText,
+  normalizeMetadata, sanitizeDossierSnapMeta, sanitizeWireUrlOrRelativePath,
+  normalizeVisualAnnotations, resolveBestCanonicalMethod, synthesizeCanonicalMasterRecord
 } from './dossier-normalizers.mjs';
+import { buildDomainSummaryPayload } from './dossier-domain-summary.mjs';
 import { buildDossierSnapshotsAndTrajectory } from './dossier-trajectory.mjs';
-import { buildCreatorContextPayload } from './dossier-creator-context.mjs';
+import { pickFirstPositiveRank, buildCreatorSummaryPayload } from './dossier-creator-context.mjs';
 import {
-  extractCanonicalAndSeoMetadata,
-  buildAlgorithmicIntelligencePayload,
+  extractCreativeAndSeoFields,
   buildDetailedAnnotations,
   normalizeCampaignRows,
   buildNewbornContextPayload
 } from './dossier-assembly-helpers.mjs';
 import { buildEmptyRelatedPinsContext } from './dossier-related.mjs';
 
+function parseRangeDays(range) {
+  if (!range || String(range).trim().toLowerCase() === 'all') return null;
+  const match = String(range).trim().toLowerCase().match(/^(\d{1,3})d?$/);
+  if (!match) return null;
+  const days = Number.parseInt(match[1], 10);
+  return Number.isInteger(days) && days > 0 ? days : null;
+}
+
+function sliceDailyRowsByRange(dailyRows, rangeDays) {
+  if (!rangeDays || !Array.isArray(dailyRows) || dailyRows.length === 0) return dailyRows;
+  const keptDates = new Set();
+  const out = [];
+  for (const row of dailyRows) {
+    const dayKey = String(row?.snapshot_date || '').slice(0, 10);
+    if (dayKey) {
+      if (!keptDates.has(dayKey) && keptDates.size >= rangeDays) break;
+      keptDates.add(dayKey);
+    }
+    out.push(row);
+  }
+  return out;
+}
+
+function toNullableNonNegNum(val) {
+  if (val === null || val === undefined || val === '') return null;
+  const n = Number(val);
+  return Number.isFinite(n) ? Math.max(0, n) : null;
+}
+
 export function buildUnifiedDossier({
   pin,
-  trajectoryRows,
-  serpRows,
-  creatorProfile,
+  trajectoryRows = [],
+  serpRows = [],
+  creatorProfile = null,
   trackedCampaignRows = [],
   newbornContextRow = null,
   watchlistRow = null,
-  creatorTrackedRows = [],
   relatedPinsContext = null,
   wsAnchorDate = null,
-  workspaceId = 1,
-  dbError,
+  focusedKeywordId = null,
+  range = 'all',
+  dbError = null,
   cleanPinId
 }) {
   let masterRecord = synthesizeCanonicalMasterRecord({ pin, newbornContextRow, cleanPinId });
-  const decodedCreatorDisplayName = creatorProfile?.display_name
-    ? decodeOptionalText(creatorProfile.display_name)
-    : null;
-
-  // Do NOT copy current universal_master_pins totals onto SERP position rows
   const masterDecoded = isWireDecoded(masterRecord);
-  const hubSerpRows = serpRows.map((k) => markWireDecoded({
+
+  const hubSerpRows = (Array.isArray(serpRows) ? serpRows : []).map((k) => markWireDecoded({
     ...k,
     pin_id: cleanPinId,
     ...(k.keyword_name ? { keyword_name: decodeOptionalText(k.keyword_name) } : {}),
@@ -62,11 +89,7 @@ export function buildUnifiedDossier({
     dominant_color: masterRecord?.dominant_color || pin?.dominant_color || null,
     visual_annotations: Array.isArray(masterRecord?.visual_annotations) ? masterRecord.visual_annotations : [],
     creation_method: masterRecord?.creation_method || pin?.creation_method || null,
-    created_at_pinterest: masterRecord?.created_at_pinterest || pin?.created_at_pinterest || null,
-    competitor_id: creatorProfile?.id ?? null,
-    competitor_username: creatorProfile?.username ?? null,
-    competitor_display_name: decodedCreatorDisplayName,
-    competitor_active: creatorProfile?.is_active ?? null
+    created_at_pinterest: masterRecord?.created_at_pinterest || pin?.created_at_pinterest || null
   }));
 
   const masterMetaObj = normalizeMetadata(masterRecord?.metadata);
@@ -89,31 +112,33 @@ export function buildUnifiedDossier({
     }
   }
 
-  if (!masterRecord) {
-    if (hubSerpRows.length > 0 && (hubSerpRows[0].title || hubSerpRows[0].image_url || Number(hubSerpRows[0].save_count) > 0)) {
-      const topRow = hubSerpRows[0];
-      const resolvedHubMethod = resolveBestCanonicalMethod([topRow.creation_method], { isHydrated: true });
-      masterRecord = markWireDecoded({
-        pin_id: topRow.pin_id,
-        title: topRow.title || '',
-        domain: topRow.domain || '',
-        destination_url: decodeSafeDestinationUrl(topRow.destination_url || ''),
-        image_url: topRow.image_url,
-        creator_username: topRow.creator_username || '',
-        board_name: topRow.board_name || '',
-        save_count: topRow.save_count ?? null,
-        repin_count: topRow.repin_count ?? null,
-        daily_save_velocity: topRow.daily_save_velocity ?? null,
-        dominant_color: topRow.dominant_color || '#888888',
-        alt_text: '',
-        description: '',
-        created_at_pinterest: topRow.created_at_pinterest || null,
-        creation_method: resolvedHubMethod,
-        visual_annotations: Array.from(unionSet),
-        metadata: markWireDecoded({ creation_method: resolvedHubMethod, method: resolvedHubMethod })
-      });
-    }
+  if (!masterRecord && hubSerpRows.length > 0 && (hubSerpRows[0].title || hubSerpRows[0].image_url || Number(hubSerpRows[0].save_count) > 0)) {
+    const topRow = hubSerpRows[0];
+    const resolvedHubMethod = resolveBestCanonicalMethod([topRow.creation_method], { isHydrated: true });
+    masterRecord = markWireDecoded({
+      pin_id: topRow.pin_id,
+      title: topRow.title || '',
+      domain: topRow.domain || '',
+      destination_url: decodeSafeDestinationUrl(topRow.destination_url || ''),
+      image_url: topRow.image_url,
+      creator_username: topRow.creator_username || '',
+      board_name: topRow.board_name || '',
+      save_count: topRow.save_count ?? null,
+      repin_count: topRow.repin_count ?? null,
+      daily_save_velocity: topRow.daily_save_velocity ?? null,
+      dominant_color: topRow.dominant_color || '#888888',
+      alt_text: '',
+      description: '',
+      created_at_pinterest: topRow.created_at_pinterest || null,
+      creation_method: resolvedHubMethod,
+      visual_annotations: Array.from(unionSet),
+      metadata: markWireDecoded({ creation_method: resolvedHubMethod, method: resolvedHubMethod })
+    });
   }
+
+  const isCarousel = Boolean(
+    pin?.is_carousel || masterRecord?.is_carousel || masterMetaObj.is_carousel || newbornContextRow?.is_carousel
+  );
 
   if (masterRecord) {
     const metaDecoded = isWireDecoded(masterRecord.metadata);
@@ -121,22 +146,15 @@ export function buildUnifiedDossier({
       const hubBoard = hubSerpRows.find((r) => r?.board_name && toSafePrimitiveString(r.board_name).trim())?.board_name;
       masterRecord.board_name = hubBoard || decodeWireTextOnce(masterMetaObj.board_name || '', metaDecoded);
     }
-    if (!masterRecord.alt_text) {
-      masterRecord.alt_text = decodeWireTextOnce(masterMetaObj.alt_text || '', metaDecoded);
-    }
-    if (!masterRecord.description) {
-      masterRecord.description = decodeWireTextOnce(masterMetaObj.description || '', metaDecoded);
-    }
+    if (!masterRecord.alt_text) masterRecord.alt_text = decodeWireTextOnce(masterMetaObj.alt_text || '', metaDecoded);
+    if (!masterRecord.description) masterRecord.description = decodeWireTextOnce(masterMetaObj.description || '', metaDecoded);
     if (!masterRecord.created_at_pinterest) {
       masterRecord.created_at_pinterest = masterMetaObj.created_at_pinterest || hubSerpRows[0]?.created_at_pinterest || null;
     }
     const resolvedBestMethod = resolveBestCanonicalMethod([
-      masterRecord?.creation_method,
-      masterMetaObj.creation_method,
-      masterMetaObj.method,
-      newbornContextRow?.raw_creation_method,
-      hubSerpRows[0]?.creation_method
-    ], { isHydrated: true, isCarousel: Boolean(masterMetaObj.is_carousel || newbornContextRow?.is_carousel) });
+      masterRecord?.creation_method, masterMetaObj.creation_method, masterMetaObj.method,
+      newbornContextRow?.raw_creation_method, hubSerpRows[0]?.creation_method
+    ], { isHydrated: true, isCarousel });
     masterRecord.creation_method = resolvedBestMethod;
     masterRecord.metadata = markWireDecoded({ ...sanitizeDossierSnapMeta(masterMetaObj), creation_method: resolvedBestMethod, method: resolvedBestMethod });
   }
@@ -146,20 +164,20 @@ export function buildUnifiedDossier({
     .filter((t) => t.length >= 2 && !/^not[\s-_]?given$/i.test(t))
     .slice(0, 15);
 
-  const {
-    snapshots,
-    enrichedSnapshots,
-    dailyTrajectory,
-    rankingKeywordsFromMem
-  } = buildDossierSnapshotsAndTrajectory({
+  const parsedFocusKwId = focusedKeywordId != null && Number.isInteger(Number(focusedKeywordId)) && Number(focusedKeywordId) > 0
+    ? Number(focusedKeywordId)
+    : null;
+
+  const { dailyRows, rankingKeywords } = buildDossierSnapshotsAndTrajectory({
     cleanPinId,
     masterRecord,
     trajectoryRows,
     hubSerpRows,
-    wsAnchorDate
+    wsAnchorDate,
+    focusedKeywordId: parsedFocusKwId
   });
 
-  if (!masterRecord && snapshots.length === 0 && rankingKeywordsFromMem.length === 0) {
+  if (!masterRecord && dailyRows.length === 0 && rankingKeywords.length === 0) {
     return { notFound: true, dbError };
   }
 
@@ -168,35 +186,7 @@ export function buildUnifiedDossier({
     ...sanitizeDossierSnapMeta(hubSerpRows[0]?.metadata),
     ...sanitizeDossierSnapMeta(masterRecord?.metadata)
   };
-  if (anchorIso && Array.isArray(rawSnapMeta.intraday_snapshots)) {
-    rawSnapMeta.intraday_snapshots = rawSnapMeta.intraday_snapshots.filter((cp) => {
-      const cpDate = cp?.snapshot_date ? String(cp.snapshot_date).slice(0, 10) : '';
-      return Boolean(cpDate && cpDate >= anchorIso);
-    });
-  }
   const snapMeta = markWireDecoded(rawSnapMeta);
-
-  const creatorUsername = normalizePinterestUsername(masterRecord?.creator_username) || normalizePinterestUsername(hubSerpRows[0]?.creator_username) || normalizePinterestUsername(snapMeta.pinner?.username) || normalizePinterestUsername(snapMeta.domain_official_user?.username) || '';
-  const boardName = toSafePrimitiveString(masterRecord?.board_name || hubSerpRows[0]?.board_name || snapMeta?.board_name || '');
-  const boardSlug = toSafePrimitiveString(masterRecord?.board_slug) || (boardName ? boardName.toLowerCase().replace(/[^\w\s-]/g, '').trim().replace(/\s+/g, '-') : '');
-
-  const { creatorTrackedPins, pillar1CreatorContext } = buildCreatorContextPayload({
-    creatorProfile,
-    creatorTrackedRows,
-    creatorUsername,
-    boardName,
-    boardNameDecoded: true,
-    boardSlug,
-    snapMeta
-  });
-
-  const {
-    canonicalPinId,
-    canonicalPinUrl,
-    seoCanonicalUrl,
-    seoRelatedInterests,
-    isCanonicalRoot
-  } = extractCanonicalAndSeoMetadata({ cleanPinId, masterRecord, snapshots, hubSerpRows });
 
   if (masterRecord) {
     if (!masterRecord.description && snapMeta.description) masterRecord.description = toSafePrimitiveString(snapMeta.description);
@@ -206,41 +196,46 @@ export function buildUnifiedDossier({
     }
   }
 
+  const creativeTitle = (masterRecord?.title || '') || `Pin ${cleanPinId}`;
+  const creativeDescription = masterRecord?.description || '';
+  const creatorUsername = normalizePinterestUsername(masterRecord?.creator_username)
+    || normalizePinterestUsername(hubSerpRows[0]?.creator_username)
+    || normalizePinterestUsername(snapMeta.pinner?.username)
+    || normalizePinterestUsername(snapMeta.domain_official_user?.username)
+    || '';
+  const boardName = toSafePrimitiveString(masterRecord?.board_name || hubSerpRows[0]?.board_name || snapMeta?.board_name || '');
+  const boardSlug = toSafePrimitiveString(masterRecord?.board_slug)
+    || (boardName ? boardName.toLowerCase().replace(/[^\w\s-]/g, '').trim().replace(/\s+/g, '-') : '');
+  const boardUrl = sanitizeWireUrlOrRelativePath(
+    masterRecord?.board_url || snapMeta.board_url || newbornContextRow?.board_url || newbornContextRow?.discovery_board_url || ''
+  ) || ((creatorUsername && boardSlug) ? `https://www.pinterest.com/${creatorUsername}/${boardSlug}/` : null);
+
   const resolvedCreationMethod = resolveBestCanonicalMethod([
-    masterRecord?.creation_method,
-    masterMetaObj.creation_method,
-    masterMetaObj.method,
-    newbornContextRow?.raw_creation_method,
-    snapMeta.creation_method,
-    snapMeta.method,
-    hubSerpRows[0]?.creation_method
-  ], { isHydrated: true, isCarousel: Boolean(snapMeta.is_carousel || newbornContextRow?.is_carousel) });
+    masterRecord?.creation_method, masterMetaObj.creation_method, masterMetaObj.method,
+    newbornContextRow?.raw_creation_method, snapMeta.creation_method, snapMeta.method, hubSerpRows[0]?.creation_method
+  ], { isHydrated: true, isCarousel });
 
   const {
-    algorithmicIntelligence,
-    safeCreativeDestUrl,
-    safeUtmLink,
-    reactionsBreakdownObj,
-    legacyScalarReactions
-  } = buildAlgorithmicIntelligencePayload({
-    masterRecord,
-    snapMeta,
-    hubSerpRows,
-    resolvedCreationMethod,
     canonicalPinId,
-    canonicalPinUrl,
     isCanonicalRoot,
-    seoCanonicalUrl,
-    seoRelatedInterests
+    safeCreativeDestUrl,
+    dedupTrackedLink,
+    reactionsBreakdownObj,
+    legacyScalarReactions,
+    imageSignature,
+    imageDimensions,
+    isRepin,
+    isProduct,
+    isVideo,
+    seo
+  } = extractCreativeAndSeoFields({
+    cleanPinId, masterRecord, snapMeta, hubSerpRows, creativeTitle, creativeDescription
   });
 
+  const domainSummary = buildDomainSummaryPayload({ pin, masterRecord, safeCreativeDestUrl });
+  const creatorSummary = buildCreatorSummaryPayload({ creatorProfile, creatorUsername, snapMeta });
   const detailedAnnotations = buildDetailedAnnotations({
-    finalVisualAnnotations,
-    masterTags,
-    newbornContextRow,
-    snapMeta,
-    hubSerpRows,
-    pin
+    finalVisualAnnotations, masterTags, newbornContextRow, snapMeta, hubSerpRows, pin
   });
 
   const reactionsSum = Object.entries(reactionsBreakdownObj).reduce((acc, [k, v]) => {
@@ -251,7 +246,7 @@ export function buildUnifiedDossier({
   const resolvedReactionCount = Math.max(
     0,
     Number(masterRecord?.reaction_count || 0),
-    Number(dailyTrajectory[0]?.reaction_count || 0),
+    Number(dailyRows[0]?.reaction_count || 0),
     Number(hubSerpRows[0]?.reaction_count || 0),
     reactionsSum,
     legacyScalarReactions
@@ -261,22 +256,20 @@ export function buildUnifiedDossier({
     const nums = vals.filter((v) => v !== null && v !== undefined && String(v).trim() !== '' && Number.isFinite(Number(v))).map(Number);
     return nums.length > 0 ? Math.max(0, ...nums) : null;
   };
-  const distinctDays = new Set(dailyTrajectory.map((d) => String(d.snapshot_date || '').slice(0, 10)).filter(Boolean)).size;
+  const distinctDays = new Set(dailyRows.map((d) => String(d.snapshot_date || '').slice(0, 10)).filter(Boolean)).size;
   const isDay1Baseline = distinctDays <= 1;
   const masterOrHubVel = Number(masterRecord?.daily_save_velocity || hubSerpRows[0]?.daily_save_velocity || 0);
-  const latestSnapDateStr = dailyTrajectory[0]?.snapshot_date ? String(dailyTrajectory[0].snapshot_date).slice(0, 10) : null;
-  const latestSnapMs = latestSnapDateStr ? new Date(`${latestSnapDateStr}T00:00:00Z`).getTime() : NaN;
+  const latestSnapDateStr = dailyRows[0]?.snapshot_date ? String(dailyRows[0].snapshot_date).slice(0, 10) : null;
+  const latestSnapMs = latestSnapDateStr ? Date.parse(`${latestSnapDateStr}T00:00:00Z`) : NaN;
   const refNowRaw = masterRecord?.updated_at || hubSerpRows[0]?.crawled_at || hubSerpRows[0]?.updated_at || null;
-  const refNowMs = refNowRaw ? new Date(refNowRaw).getTime() : Date.now();
+  const refNowMs = refNowRaw ? Date.parse(refNowRaw) : Date.now();
   const isTrajectoryStale24h = Boolean(
     Number.isFinite(latestSnapMs) && Number.isFinite(refNowMs) && ((refNowMs - latestSnapMs) / 86400000) > 2.5 && masterOrHubVel <= 0
   );
-  const rawTrajVel24h = dailyTrajectory[0]?.window_24h_velocity ?? dailyTrajectory[0]?.daily_save_velocity ?? masterRecord?.daily_save_velocity ?? null;
+  const rawTrajVel24h = dailyRows[0]?.window_24h_velocity ?? dailyRows[0]?.daily_save_velocity ?? masterRecord?.daily_save_velocity ?? null;
   const trajVel24h = rawTrajVel24h !== null && rawTrajVel24h !== undefined && Number.isFinite(Number(rawTrajVel24h)) ? Number(rawTrajVel24h) : null;
   const anchorMs = anchorIso ? Date.parse(`${anchorIso}T00:00:00Z`) : NaN;
-  const earliestSnapDateStr = dailyTrajectory.length > 0
-    ? String(dailyTrajectory[dailyTrajectory.length - 1]?.snapshot_date || '').slice(0, 10)
-    : null;
+  const earliestSnapDateStr = dailyRows.length > 0 ? String(dailyRows[dailyRows.length - 1]?.snapshot_date || '').slice(0, 10) : null;
   const earliestSnapMs = earliestSnapDateStr ? Date.parse(`${earliestSnapDateStr}T00:00:00Z`) : NaN;
   const effectiveStartMs = (Number.isFinite(anchorMs) && Number.isFinite(earliestSnapMs))
     ? Math.max(anchorMs, earliestSnapMs)
@@ -291,90 +284,130 @@ export function buildUnifiedDossier({
     const n = Number(rawVal);
     return Number.isFinite(n) ? n : null;
   };
-  const resolvedDailySaveVelocity = isDay1Baseline || rawTrajVel24h === null ? null : (isTrajectoryStale24h ? 0 : (trajVel24h > 0 ? trajVel24h : 0));
-  const rawRepinVel = masterRecord?.daily_repin_velocity ?? hubSerpRows[0]?.daily_repin_velocity ?? dailyTrajectory[0]?.daily_repin_velocity ?? null;
+  const resolvedDailySaveVelocity = isDay1Baseline || rawTrajVel24h === null
+    ? null
+    : (isTrajectoryStale24h ? 0 : (trajVel24h > 0 ? trajVel24h : 0));
+  const rawRepinVel = dailyRows[0]?.daily_repin_velocity ?? masterRecord?.daily_repin_velocity ?? hubSerpRows[0]?.daily_repin_velocity ?? null;
   const resolvedDailyRepinVelocity = isDay1Baseline || rawRepinVel === null ? null : Number(rawRepinVel || 0);
 
   const isWatchlisted = Boolean(watchlistRow && watchlistRow.id != null);
   const watchlistItemId = isWatchlisted ? Number(watchlistRow.id) : null;
-  const normalizedCampaigns = normalizeCampaignRows(trackedCampaignRows);
 
-  const dossierResult = {
+  const activeSerpRows = rankingKeywords.filter((k) => !k.is_displaced);
+  const highestRank = activeSerpRows.reduce((min, k) => {
+    const pos = pickFirstPositiveRank(k.rank_position, k.guest_rank_position);
+    if (pos === null) return min;
+    return min === null ? pos : Math.min(min, pos);
+  }, null);
+
+  const relatedRaw = relatedPinsContext || buildEmptyRelatedPinsContext(cleanPinId);
+  const relatedPinsPayload = {
+    seed_status: relatedRaw.seed_status || 'not_seeded',
+    last_crawled_at: relatedRaw.last_crawled_at || null,
+    total_related_pins: Number(relatedRaw.total_related_pins || 0),
+    launch_url: relatedRaw.launch_url || `/api/pins/${cleanPinId}/related-pins/crawl`,
+    arbitrage_summary: relatedRaw.arbitrage_summary || null,
+    nodes: Array.isArray(relatedRaw.nodes) ? relatedRaw.nodes : [],
+    reverse_edges: Array.isArray(relatedRaw.reverse_edges) ? relatedRaw.reverse_edges : []
+  };
+
+  const preSanitizeDossier = {
     success: true,
     pin_id: cleanPinId,
-    is_degraded: Boolean(dbError),
-    is_watchlisted: isWatchlisted,
-    watchlist_item_id: watchlistItemId,
-    is_creator_tracked: creatorTrackedPins.length > 0,
-    creator_tracked_pins: creatorTrackedPins,
+    focused_keyword_id: parsedFocusKwId,
     watchlist: {
       is_watchlisted: isWatchlisted,
-      item_id: watchlistItemId,
-      workspace_id: watchlistRow?.workspace_id != null ? Number(watchlistRow.workspace_id) : (Number(workspaceId) || 1)
+      item_id: watchlistItemId
     },
     creative: {
-      title: (masterRecord?.title || '') || `Pin ${cleanPinId}`,
-      description: masterRecord?.description || '',
+      title: creativeTitle,
+      description: creativeDescription,
       alt_text: masterRecord?.alt_text || '',
       destination_url: safeCreativeDestUrl,
-      utm_link: safeUtmLink,
-      domain: toSafePrimitiveString(masterRecord?.domain) || 'pinterest.com',
+      tracked_link: dedupTrackedLink,
+      clean_domain: domainSummary.clean_domain,
+      is_linkless: domainSummary.is_linkless,
+      domain_display: domainSummary.display_label,
       image_url: decodeSafeImageUrl(masterRecord?.image_url || ''),
       dominant_color: masterRecord?.dominant_color || '#888888',
+      image_dimensions: imageDimensions,
       visual_annotations: finalVisualAnnotations,
       visual_annotations_detailed: detailedAnnotations,
-      created_at_pinterest: masterRecord?.created_at_pinterest || snapMeta.created_at_pinterest || snapMeta.created_at || null,
-      creation_method: resolvedCreationMethod,
-      image_signature: algorithmicIntelligence.image_signature,
-      canonical_pin_id: canonicalPinId,
-      canonical_pin_url: canonicalPinUrl,
-      is_canonical_root: isCanonicalRoot,
-      first_discovered_at: masterRecord?.first_discovered_at || null,
-      last_scraped_at: masterRecord?.last_scraped_at || null,
-      updated_at: masterRecord?.updated_at || null,
-      save_count: pickNullableNum(masterRecord?.save_count, hubSerpRows[0]?.save_count, dailyTrajectory[0]?.save_count),
-      repin_count: pickNullableNum(masterRecord?.repin_count, hubSerpRows[0]?.repin_count, dailyTrajectory[0]?.repin_count),
-      daily_repin_velocity: resolvedDailyRepinVelocity,
-      comment_count: Number(masterRecord?.comment_count || dailyTrajectory[0]?.comment_count || hubSerpRows[0]?.comment_count || 0),
-      share_count: Number(masterRecord?.share_count || dailyTrajectory[0]?.share_count || hubSerpRows[0]?.share_count || 0),
-      reaction_count: resolvedReactionCount,
-      distinct_snapshot_days: distinctDays,
-      is_day1_baseline: isDay1Baseline,
-      daily_save_velocity: resolvedDailySaveVelocity,
-      _trajectoryStale24h: isTrajectoryStale24h,
+      created_at_pinterest: repoSafeIsoDate(masterRecord?.created_at_pinterest || snapMeta.created_at_pinterest || snapMeta.created_at),
+      first_discovered_at: repoSafeIsoDate(masterRecord?.first_discovered_at),
       first_discovered_pillar: masterRecord?.first_discovered_pillar || 'keyword',
+      last_scraped_at: repoSafeIsoDate(masterRecord?.last_scraped_at),
+      creation_method: resolvedCreationMethod,
+      upload_provenance: pin?.upload_provenance || masterRecord?.upload_provenance || newbornContextRow?.upload_provenance || null,
+      image_signature: imageSignature,
+      is_repin: isRepin,
+      is_canonical_root: isCanonicalRoot,
+      canonical_pin_id: canonicalPinId,
+      root_pin_id: pin?.root_pin_id || masterRecord?.root_pin_id || null,
+      root_age_verified: Boolean(pin?.root_age_verified ?? masterRecord?.root_age_verified ?? false),
+      is_hydrated: Boolean(pin?.is_hydrated ?? masterRecord?.is_hydrated ?? newbornContextRow?.is_hydrated ?? false),
+      is_video: isVideo,
+      is_product: isProduct,
+      is_carousel: isCarousel,
+      has_ai_disclosure: Boolean(pin?.has_ai_disclosure ?? masterRecord?.has_ai_disclosure ?? newbornContextRow?.has_ai_disclosure ?? false),
+      is_deleted: Boolean(masterRecord?.metadata?.is_deleted || (masterRecord?.metadata?.status === 'archived_404')),
+      pinner_username: normalizePinterestUsername(pin?.pinner_username || masterRecord?.pinner_username || snapMeta.pinner?.username || newbornContextRow?.pinner_username || '') || null,
+      origin_creator_username: normalizePinterestUsername(pin?.origin_creator_username || masterRecord?.origin_creator_username || snapMeta.origin_pinner?.username || newbornContextRow?.origin_creator_username || '') || null,
+      board_id: pin?.board_id || masterRecord?.board_id || newbornContextRow?.board_id || null,
+      board_name: boardName,
+      board_url: boardUrl,
+      board_pin_count: snapMeta.board_pin_count != null && Number.isFinite(Number(snapMeta.board_pin_count)) ? Number(snapMeta.board_pin_count) : null,
+      board_order_modified_at: repoSafeIsoDate(pin?.board_order_modified_at || masterRecord?.board_order_modified_at || snapMeta.board_order_modified_at || newbornContextRow?.board_order_modified_at),
+      save_count: pickNullableNum(masterRecord?.save_count, hubSerpRows[0]?.save_count, dailyRows[0]?.save_count),
+      repin_count: pickNullableNum(masterRecord?.repin_count, hubSerpRows[0]?.repin_count, dailyRows[0]?.repin_count),
+      comment_count: Number(masterRecord?.comment_count || dailyRows[0]?.comment_count || hubSerpRows[0]?.comment_count || 0),
+      share_count: Number(masterRecord?.share_count || dailyRows[0]?.share_count || hubSerpRows[0]?.share_count || 0),
+      reaction_count: resolvedReactionCount,
+      reactions: reactionsBreakdownObj,
+      url_global_saves: toNullableNonNegNum(pin?.url_global_saves ?? masterRecord?.url_global_saves),
+      daily_save_velocity: resolvedDailySaveVelocity,
+      daily_repin_velocity: resolvedDailyRepinVelocity,
       delta_saves_24h: isDay1Baseline || masterRecord?.delta_saves_24h == null ? null : Number(masterRecord.delta_saves_24h),
       delta_repins_24h: isDay1Baseline || masterRecord?.delta_repins_24h == null ? null : Number(masterRecord.delta_repins_24h),
       gains_5d: gateGainWindow(masterRecord?.gains_5d, 5),
       gains_7d: gateGainWindow(masterRecord?.gains_7d, 7),
       gains_10d: gateGainWindow(masterRecord?.gains_10d, 10),
       gains_15d: gateGainWindow(masterRecord?.gains_15d, 15),
-      is_deleted: Boolean(masterRecord?.metadata?.is_deleted || (masterRecord?.metadata?.status === 'archived_404')),
-      metadata: snapMeta
+      is_day1_baseline: isDay1Baseline,
+      _trajectoryStale24h: isTrajectoryStale24h
     },
-    algorithmic_intelligence: algorithmicIntelligence,
-    tracked_campaigns: normalizedCampaigns,
-    campaigns: normalizedCampaigns,
-    newborn_context: buildNewbornContextPayload(newbornContextRow, cleanPinId),
-    pillar_1_creator_context: pillar1CreatorContext,
-    pillar_2_keywords_context: {
-      ranking_keywords: rankingKeywordsFromMem,
-      serp_impressions: rankingKeywordsFromMem.length,
-      highest_rank: rankingKeywordsFromMem.reduce((min, k) => Math.min(min, k.rank || 999), 999)
+    seo,
+    creator_summary: creatorSummary,
+    domain_summary: domainSummary,
+    dual_serp: {
+      highest_rank: highestRank,
+      active_count: activeSerpRows.length,
+      displaced_count: rankingKeywords.length - activeSerpRows.length,
+      ranking_keywords: rankingKeywords
     },
-    pillar_3_related_pins_context: relatedPinsContext || buildEmptyRelatedPinsContext(cleanPinId),
-    daily_trajectory: dailyTrajectory,
-    snapshots: enrichedSnapshots,
-    serp_positions: hubSerpRows
+    trajectory: {
+      order: 'desc',
+      is_day1_baseline: isDay1Baseline,
+      anchor_date: anchorIso,
+      daily_rows: dailyRows
+    },
+    related_pins: relatedPinsPayload,
+    campaigns: normalizeCampaignRows(trackedCampaignRows),
+    newborn_context: buildNewbornContextPayload(newbornContextRow, cleanPinId)
   };
 
-  if (dossierResult.creative.is_day1_baseline && Array.isArray(dossierResult.daily_trajectory)) {
-    for (const dayRow of dossierResult.daily_trajectory) {
-      dayRow.daily_save_velocity = null;
-      dayRow.window_24h_velocity = null;
-      dayRow.window_24h_delta = null;
-    }
+  const sanitized = sanitizeDossierTrajectory(preSanitizeDossier);
+  if (sanitized?.creative && '_trajectoryStale24h' in sanitized.creative) {
+    delete sanitized.creative._trajectoryStale24h;
   }
 
-  return sanitizeDossierTrajectory(dossierResult);
+  const rangeDays = parseRangeDays(range);
+  if (rangeDays && Array.isArray(sanitized?.trajectory?.daily_rows)) {
+    sanitized.trajectory = {
+      ...sanitized.trajectory,
+      daily_rows: sliceDailyRowsByRange(sanitized.trajectory.daily_rows, rangeDays)
+    };
+  }
+
+  return sanitized;
 }

@@ -1,47 +1,60 @@
 /**
  * src/modules/pins/dossier-creator-context.mjs
  *
- * Extracted Pin Dossier SERP ranking keyword projector (Auth + Guest Dual-SERP parity)
- * and Pillar 1 creator / tracked-pin context payload builder (`< 200 LOC`).
+ * Extracted Pin Dossier Dual-SERP ranking projector (`dual_serp.ranking_keywords[]`)
+ * and Canonical Creator Summary builder (`creator_summary`) locked to `#19 §6` / `#20` (`< 175 LOC`).
  */
 
-import { decodeHtmlEntities, normalizePinterestUsername, toSafePrimitiveString } from '../../domain/normalizers.mjs';
+import { decodeHtmlEntities, normalizePinterestUsername } from '../../domain/normalizers.mjs';
+import { normalizeCleanDomain } from '../../domain/pin-intelligence.mjs';
 import { decodeWireTextOnce, isWireDecoded } from '../../domain/wire-sanitizer.mjs';
 import {
   repoSafeIsoDate,
-  decodeSafeOptionalImageUrl,
-  sanitizeWireUrlOrRelativePath,
-  sanitizeDossierSnapMeta
+  decodeSafeOptionalUrl,
+  decodeSafeOptionalImageUrl
 } from './dossier-normalizers.mjs';
+
+function toNullableNum(val) {
+  if (val === null || val === undefined || val === '') return null;
+  const n = Number(val);
+  return Number.isFinite(n) ? n : null;
+}
+
+function toNullableInt(val) {
+  const n = toNullableNum(val);
+  return n === null ? null : Math.trunc(n);
+}
 
 export function pickFirstPositiveRank(...candidates) {
   for (const raw of candidates) {
     if (raw === null || raw === undefined || raw === '') continue;
     const n = Number(raw);
-    if (Number.isFinite(n) && n >= 1) return n;
+    if (Number.isFinite(n) && n >= 1) return Math.trunc(n);
   }
   return null;
 }
 
 /**
- * Projects `keyword_serp_positions` rows onto `pillar_2_keywords_context.ranking_keywords`
- * with full Auth + Guest Dual-SERP parity (active `guest_only` pins remain live, never
- * misclassified as Displaced Vault `#1`, and displaced Guest-only pins retain `last_known_guest_rank`).
+ * Projects `keyword_serp_positions` rows onto exact `#19 §6` `dual_serp.ranking_keywords[]`
+ * with Auth + Guest Dual-SERP parity, `is_focused`, `guest_seen_count`, `displaced_date`,
+ * `vacuum_opportunity_score`, and `first_seen_at`.
  */
-export function buildRankingKeywordsFromSerp(hubSerpRows = [], kwMap = new Map()) {
+export function buildRankingKeywordsFromSerp(hubSerpRows = [], kwMap = new Map(), focusedKeywordId = null) {
+  const focusId = focusedKeywordId != null && Number.isInteger(Number(focusedKeywordId)) && Number(focusedKeywordId) > 0
+    ? Number(focusedKeywordId)
+    : null;
+
   return hubSerpRows
     .filter((sc) => sc.keyword_id && (sc.keyword_name || kwMap.get(Number(sc.keyword_id))))
     .map((sc) => {
+      const kwId = Number(sc.keyword_id);
       const isDisplaced = Boolean(sc.is_displaced);
       const authPos = pickFirstPositiveRank(sc.rank_position);
       const guestPos = pickFirstPositiveRank(sc.guest_rank_position);
       const activePos = authPos ?? guestPos;
       const effDisplaced = isDisplaced || activePos === null;
-      const liveRank = effDisplaced ? null : activePos;
       const lastKnownAuth = pickFirstPositiveRank(sc.last_known_rank);
       const lastKnownGuest = pickFirstPositiveRank(sc.last_known_guest_rank);
-      const vaultRank = effDisplaced ? (lastKnownAuth ?? lastKnownGuest ?? 1) : null;
-      const sortRank = effDisplaced ? (vaultRank + 250) : (liveRank || 999);
       const serpPresence = sc.serp_presence || (
         effDisplaced
           ? 'displaced'
@@ -49,116 +62,126 @@ export function buildRankingKeywordsFromSerp(hubSerpRows = [], kwMap = new Map()
       );
 
       return {
-        keyword_id: Number(sc.keyword_id),
-        keyword: sc.keyword_name ? decodeWireTextOnce(sc.keyword_name, isWireDecoded(sc)) : kwMap.get(Number(sc.keyword_id)),
-        rank: effDisplaced ? vaultRank : liveRank,
-        prev_rank: sc.prev_rank_position ?? sc.prev_guest_rank_position ?? null,
-        rank_position: effDisplaced ? null : authPos,
-        guest_rank_position: effDisplaced ? null : guestPos,
+        keyword_id: kwId,
+        keyword: sc.keyword_name ? decodeWireTextOnce(sc.keyword_name, isWireDecoded(sc)) : kwMap.get(kwId),
+        is_focused: Boolean(focusId !== null && kwId === focusId),
         serp_presence: serpPresence,
-        last_known_rank: effDisplaced ? vaultRank : null,
+        rank_position: effDisplaced ? null : authPos,
+        prev_rank_position: pickFirstPositiveRank(sc.prev_rank_position),
+        guest_rank_position: effDisplaced ? null : guestPos,
+        prev_guest_rank_position: pickFirstPositiveRank(sc.prev_guest_rank_position),
+        last_known_rank: effDisplaced ? (lastKnownAuth ?? lastKnownGuest ?? null) : lastKnownAuth,
         last_known_guest_rank: lastKnownGuest,
         is_displaced: effDisplaced,
-        live_serp_rank: liveRank,
-        vault_rank: vaultRank,
-        effective_sort_rank: sortRank,
-        catalog_rank: sortRank,
-        velocity: sc.daily_save_velocity != null ? Number(sc.daily_save_velocity) : null,
-        crawled_at: sc.crawled_at || null,
-        updated_at: sc.updated_at || null
+        displaced_date: repoSafeIsoDate(sc.displaced_date),
+        guest_seen_count: Math.max(0, toNullableInt(sc.guest_seen_count) ?? 0),
+        vacuum_opportunity_score: toNullableNum(sc.vacuum_opportunity_score),
+        first_seen_at: repoSafeIsoDate(sc.first_seen_at),
+        crawled_at: repoSafeIsoDate(sc.crawled_at || sc.updated_at)
       };
     });
 }
 
-export function buildCreatorContextPayload({
+/**
+ * Builds canonical `#19 §6` / `#20` `creator_summary`.
+ * Enforces strict tenant isolation: ALL telemetry/DB fields are `null` when `!is_owned`.
+ */
+export function buildCreatorSummaryPayload({
   creatorProfile = null,
-  creatorTrackedRows = [],
   creatorUsername = '',
-  boardName = '',
-  boardNameDecoded = false,
-  boardSlug = '',
   snapMeta = {}
-}) {
-  const competitorInfo = creatorProfile
-    ? (() => {
-        const monthlyReach = creatorProfile.monthly_reach != null ? Number(creatorProfile.monthly_reach) : null;
-        const profileViews = creatorProfile.profile_views != null ? Number(creatorProfile.profile_views) : null;
-        const totalPins = creatorProfile.total_pins != null ? Number(creatorProfile.total_pins) : null;
-        const totalBoards = creatorProfile.total_boards != null ? Number(creatorProfile.total_boards) : null;
-        const followerCount = creatorProfile.follower_count != null ? Number(creatorProfile.follower_count) : null;
-        const followingCount = creatorProfile.following_count != null ? Number(creatorProfile.following_count) : null;
-        const lastSyncedAt = repoSafeIsoDate(creatorProfile.last_synced_at);
-        const decodedDisplayName = creatorProfile.display_name ? decodeHtmlEntities(creatorProfile.display_name) : null;
-        return {
-          id: creatorProfile.id,
-          competitor_id: creatorProfile.id,
-          username: creatorProfile.username,
-          competitor_username: creatorProfile.username,
-          display_name: decodedDisplayName,
-          avatar_url: decodeSafeOptionalImageUrl(creatorProfile.avatar_url),
-          tracking_mode: creatorProfile.tracking_mode || 'pulse_only',
-          is_active: creatorProfile.is_active !== false,
-          competitor_active: creatorProfile.is_active !== false,
-          monthly_reach: monthlyReach,
-          total_audience: monthlyReach,
-          profile_views: profileViews,
-          impressions: profileViews,
-          total_pins: totalPins,
-          total_boards: totalBoards,
-          follower_count: followerCount,
-          followers: followerCount,
-          following_count: followingCount,
-          delta_reach_24h: creatorProfile.delta_reach_24h != null ? Number(creatorProfile.delta_reach_24h) : 0,
-          reach_delta_7d: creatorProfile.reach_delta_7d != null ? Number(creatorProfile.reach_delta_7d) : 0,
-          delta_views_24h: creatorProfile.delta_views_24h != null ? Number(creatorProfile.delta_views_24h) : 0,
-          views_delta_7d: creatorProfile.views_delta_7d != null ? Number(creatorProfile.views_delta_7d) : 0,
-          delta_pins_24h: creatorProfile.delta_pins_24h != null ? Number(creatorProfile.delta_pins_24h) : 0,
-          pins_delta_7d: creatorProfile.pins_delta_7d != null ? Number(creatorProfile.pins_delta_7d) : 0,
-          delta_boards_24h: creatorProfile.delta_boards_24h != null ? Number(creatorProfile.delta_boards_24h) : 0,
-          boards_delta_7d: creatorProfile.boards_delta_7d != null ? Number(creatorProfile.boards_delta_7d) : 0,
-          activity_status: creatorProfile.activity_status || null,
-          last_synced_at: lastSyncedAt,
-          is_synced: Boolean(lastSyncedAt),
-          metadata: creatorProfile.metadata ? sanitizeDossierSnapMeta(creatorProfile.metadata) : null
-        };
-      })()
+} = {}) {
+  const isOwned = Boolean(creatorProfile && creatorProfile.id != null);
+  const safeUsername = normalizePinterestUsername(creatorProfile?.username || creatorUsername) || null;
+  const fallbackDisplayName = (
+    (snapMeta.pinner?.full_name ? decodeWireTextOnce(snapMeta.pinner.full_name, isWireDecoded(snapMeta.pinner)) : null) ||
+    (snapMeta.origin_pinner?.full_name ? decodeWireTextOnce(snapMeta.origin_pinner.full_name, isWireDecoded(snapMeta.origin_pinner)) : null) ||
+    null
+  );
+  const fallbackAvatar = decodeSafeOptionalImageUrl(
+    snapMeta.pinner?.image_small_url || snapMeta.origin_pinner?.image_small_url || ''
+  );
+  const profileUrl = safeUsername ? `https://www.pinterest.com/${safeUsername}/` : null;
+  const isVerifiedMerchant = Boolean(
+    snapMeta.creator_is_verified_merchant ||
+    creatorProfile?.metadata?.is_verified_merchant
+  );
+
+  if (!isOwned) {
+    return {
+      competitor_id: null,
+      username: safeUsername,
+      display_name: fallbackDisplayName,
+      profile_url: profileUrl,
+      avatar_url: fallbackAvatar,
+      website_url: null,
+      website_domain: null,
+      bio: null,
+      is_verified_merchant: isVerifiedMerchant,
+      is_owned: false,
+      watchlist_status: 'not_watched',
+      is_watchlisted: false,
+      is_paused: false,
+      is_creator_tracked_pin: false,
+      total_audience: null,
+      impressions: null,
+      follower_count: null,
+      following_count: null,
+      total_pins: null,
+      total_boards: null,
+      workspace_held_pins: null,
+      workspace_tracked_pins: null,
+      delta_reach_24h: null,
+      delta_views_24h: null,
+      delta_followers_24h: null,
+      delta_pins_24h: null,
+      delta_boards_24h: null,
+      pin_saves_velocity_24h: null,
+      pin_saves_gained_24h: null,
+      last_synced_at: null
+    };
+  }
+
+  const safeWebsiteUrl = decodeSafeOptionalUrl(creatorProfile.website_url || '');
+  const websiteDomain = safeWebsiteUrl
+    ? (normalizeCleanDomain(safeWebsiteUrl, { strictFqdn: true, excludeInternal: true }) || null)
     : null;
+  const isWatchlisted = Boolean(creatorProfile.is_watchlisted);
+  const rawWlStatus = String(creatorProfile.watchlist_status || '').trim().toLowerCase();
+  const watchlistStatus = !isWatchlisted
+    ? 'not_watched'
+    : (rawWlStatus === 'full_sweep' ? 'full_sweep' : 'metrics_only');
 
-  const creatorTrackedPins = (Array.isArray(creatorTrackedRows) ? creatorTrackedRows : []).map((row) => ({
-    workspace_id: Number(row.workspace_id || 1),
-    competitor_id: Number(row.competitor_id),
-    pin_id: toSafePrimitiveString(row.pin_id),
-    enrollment_source: toSafePrimitiveString(row.enrollment_source) || 'manual_filter',
-    source_folder_id: row.source_folder_id != null ? Number(row.source_folder_id) : null,
-    source_folder_name: row.source_folder_name ? decodeHtmlEntities(row.source_folder_name) : null,
-    creator_username: row.creator_username || null,
-    creator_display_name: row.creator_display_name ? decodeHtmlEntities(row.creator_display_name) : null,
-    is_active: row.is_active !== false,
-    enrolled_at: repoSafeIsoDate(row.enrolled_at),
-    updated_at: repoSafeIsoDate(row.updated_at)
-  }));
-
-  const resolvedDisplayName = competitorInfo?.display_name
-    || creatorTrackedPins[0]?.creator_display_name
-    || (snapMeta.pinner?.full_name ? decodeWireTextOnce(snapMeta.pinner.full_name, isWireDecoded(snapMeta.pinner)) : null)
-    || (snapMeta.origin_pinner?.full_name ? decodeWireTextOnce(snapMeta.origin_pinner.full_name, isWireDecoded(snapMeta.origin_pinner)) : null)
-    || null;
-
-  const safeCreatorUser = normalizePinterestUsername(creatorUsername);
-  const safeBoardSlug = toSafePrimitiveString(boardSlug).trim();
-  const pillar1CreatorContext = {
-    creator_username: safeCreatorUser,
-    creator_display_name: resolvedDisplayName,
-    creator_url: safeCreatorUser ? `https://www.pinterest.com/${safeCreatorUser}/` : null,
-    board_name: decodeWireTextOnce(boardName || '', boardNameDecoded),
-    board_slug: safeBoardSlug,
-    board_url: sanitizeWireUrlOrRelativePath(snapMeta.board_url) || ((safeCreatorUser && safeBoardSlug) ? `https://www.pinterest.com/${safeCreatorUser}/${safeBoardSlug}/` : null),
-    is_tracked_competitor: Boolean(competitorInfo),
-    competitor_tracked: Boolean(competitorInfo),
-    is_creator_tracked_pin: creatorTrackedPins.length > 0,
-    creator_tracked_entries: creatorTrackedPins,
-    competitor_profile: competitorInfo
+  return {
+    competitor_id: Number(creatorProfile.id),
+    username: safeUsername,
+    display_name: creatorProfile.display_name ? decodeHtmlEntities(creatorProfile.display_name) : fallbackDisplayName,
+    profile_url: profileUrl,
+    avatar_url: decodeSafeOptionalImageUrl(creatorProfile.avatar_url) || fallbackAvatar,
+    website_url: safeWebsiteUrl,
+    website_domain: websiteDomain,
+    bio: creatorProfile.bio ? decodeHtmlEntities(creatorProfile.bio) : null,
+    is_verified_merchant: isVerifiedMerchant,
+    is_owned: true,
+    watchlist_status: watchlistStatus,
+    is_watchlisted: isWatchlisted,
+    is_paused: Boolean(creatorProfile.is_paused),
+    is_creator_tracked_pin: Boolean(creatorProfile.is_creator_tracked_pin),
+    total_audience: toNullableNum(creatorProfile.monthly_reach),
+    impressions: toNullableNum(creatorProfile.profile_views),
+    follower_count: toNullableInt(creatorProfile.follower_count),
+    following_count: toNullableInt(creatorProfile.following_count),
+    total_pins: toNullableInt(creatorProfile.total_pins),
+    total_boards: toNullableInt(creatorProfile.total_boards),
+    workspace_held_pins: toNullableInt(creatorProfile.workspace_held_pins),
+    workspace_tracked_pins: toNullableInt(creatorProfile.workspace_tracked_pins),
+    delta_reach_24h: toNullableNum(creatorProfile.delta_reach_24h),
+    delta_views_24h: toNullableNum(creatorProfile.delta_views_24h),
+    delta_followers_24h: toNullableInt(creatorProfile.delta_followers_24h),
+    delta_pins_24h: toNullableInt(creatorProfile.delta_pins_24h),
+    delta_boards_24h: toNullableInt(creatorProfile.delta_boards_24h),
+    pin_saves_velocity_24h: toNullableNum(creatorProfile.pin_saves_velocity_24h),
+    pin_saves_gained_24h: toNullableNum(creatorProfile.pin_saves_gained_24h),
+    last_synced_at: repoSafeIsoDate(creatorProfile.last_synced_at)
   };
-
-  return { competitorInfo, creatorTrackedPins, pillar1CreatorContext };
 }

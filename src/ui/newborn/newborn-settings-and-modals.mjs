@@ -17,55 +17,76 @@ export function getNewbornSettingsAndModalsHtml() {
         <div class="fixed inset-0 bg-slate-950/60 backdrop-blur-[1px]" @click="dossierOpen = false"></div>
         <aside class="relative z-10 w-full max-w-xl bg-white dark:bg-slate-900 border-l border-slate-200 dark:border-slate-800 h-full flex flex-col shadow-2xl">
           <div class="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
-            <h2 id="newborn-dossier-title" class="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate" x-text="decodeText(dossierData?.candidate?.title || 'Pin Preview')"></h2>
-            <button type="button" @click="dossierOpen = false" aria-label="Close pin preview" class="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer">
-              <i data-lucide="x" class="w-4 h-4" aria-hidden="true"></i>
-            </button>
+            <h2 id="newborn-dossier-title" class="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate" x-text="decodeText(dossierData?.creative?.title || 'Pin Preview')"></h2>
+            <div class="flex items-center gap-2 shrink-0">
+              <template x-if="dossierData?.pin_id">
+                <a
+                  :href="buildPinDetailsHref(dossierData.pin_id)"
+                  class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white text-[11px] font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
+                >
+                  <i data-lucide="external-link" class="w-3 h-3" aria-hidden="true"></i>
+                  <span>Full Dossier</span>
+                </a>
+              </template>
+              <button type="button" @click="dossierOpen = false" aria-label="Close pin preview" class="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">
+                <i data-lucide="x" class="w-4 h-4" aria-hidden="true"></i>
+              </button>
+            </div>
           </div>
           <div class="flex-1 overflow-y-auto p-5 space-y-4">
             <template x-if="isLoadingDossier">
               <div class="py-12 text-center text-xs text-slate-500 dark:text-slate-400">Loading pin details...</div>
             </template>
-            <template x-if="!isLoadingDossier && dossierData?.candidate">
+            <template x-if="!isLoadingDossier && dossierData?.creative">
               <div class="space-y-4">
-                <template x-if="dossierData.candidate.image_url">
-                  <img :src="safeUrl(dossierData.candidate.image_url)" :alt="decodeText(dossierData.candidate.title || 'Pin image')" width="480" height="360" loading="lazy"
+                <template x-if="dossierData.creative.image_url">
+                  <img :src="safeUrl(dossierData.creative.image_url)" :alt="decodeText(dossierData.creative.title || 'Pin image')" width="480" height="360" loading="lazy"
                        onerror="window.handlePinImgError && window.handlePinImgError(this)" class="w-full max-h-72 object-cover rounded-xl bg-slate-100 dark:bg-slate-800" />
                 </template>
-                <div class="grid grid-cols-3 gap-2 text-center font-mono tabular-nums">
-                  <div class="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
-                    <div class="text-[10px] font-sans uppercase text-slate-600 dark:text-slate-400">Pin Age</div>
-                    <div class="text-sm font-bold text-slate-900 dark:text-slate-100" x-text="formatRootAge(dossierData.candidate.age_days)"></div>
-                  </div>
-                  <div class="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
-                    <div class="text-[10px] font-sans uppercase text-slate-600 dark:text-slate-400">Re-pins</div>
-                    <div class="text-sm font-bold text-slate-900 dark:text-slate-100" x-text="formatNullableCount(dossierData.candidate.repin_count)"></div>
-                    <div class="text-[10px] font-semibold" :class="Number(dossierData.candidate.repin_per_day) > 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-600 dark:text-slate-400'" x-text="formatVelocity(dossierData.candidate.repin_per_day)"></div>
-                  </div>
-                  <div class="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
-                    <div class="text-[10px] font-sans uppercase text-slate-600 dark:text-slate-400">Saves</div>
-                    <div class="text-sm font-bold text-slate-900 dark:text-slate-100" x-text="formatNullableCount(dossierData.candidate.save_count)"></div>
+                <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 overflow-hidden">
+                  <div class="grid grid-cols-2 sm:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 dark:divide-slate-800 text-center font-mono tabular-nums">
+                    <div class="p-2.5">
+                      <div class="text-[10px] font-sans uppercase text-slate-500 dark:text-slate-400">Pin Age</div>
+                      <div class="text-sm font-bold text-slate-900 dark:text-slate-100 mt-0.5" x-text="formatRootAge(computePinAgeDays(dossierData.creative.created_at_pinterest))"></div>
+                    </div>
+                    <div class="p-2.5">
+                      <div class="text-[10px] font-sans uppercase text-slate-500 dark:text-slate-400">Saves</div>
+                      <div class="text-sm font-bold text-slate-900 dark:text-slate-100 mt-0.5" x-text="formatNullableCount(dossierData.creative.save_count)"></div>
+                    </div>
+                    <div class="p-2.5">
+                      <div class="text-[10px] font-sans uppercase text-slate-500 dark:text-slate-400">Re-pins</div>
+                      <div class="text-sm font-bold text-slate-900 dark:text-slate-100 mt-0.5" x-text="formatNullableCount(dossierData.creative.repin_count)"></div>
+                    </div>
+                    <div class="p-2.5">
+                      <div class="text-[10px] font-sans uppercase text-slate-500 dark:text-slate-400">24h Vel</div>
+                      <div class="text-sm font-bold mt-0.5" :class="Number(dossierData.creative.daily_repin_velocity ?? dossierData.creative.daily_save_velocity) > 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-700 dark:text-slate-300'" x-text="formatVelocity(dossierData.creative.daily_repin_velocity ?? dossierData.creative.daily_save_velocity)"></div>
+                    </div>
                   </div>
                 </div>
                 <div class="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2 text-xs">
-                  <div class="flex justify-between gap-2"><span class="text-slate-600 dark:text-slate-400">Created (UTC)</span><span class="font-mono tabular-nums text-slate-900 dark:text-slate-100" x-text="formatShortTimestamp(dossierData.candidate.created_at_pinterest)"></span></div>
-                  <div class="flex justify-between gap-2"><span class="text-slate-600 dark:text-slate-400">Destination</span><span class="font-mono text-slate-900 dark:text-slate-100 truncate max-w-[240px]" x-text="dossierData.candidate.is_linkless ? 'No Link' : (dossierData.candidate.clean_domain || '—')"></span></div>
-                  <div class="flex justify-between gap-2"><span class="text-slate-600 dark:text-slate-400">Creation Method</span><span class="text-slate-900 dark:text-slate-100" x-text="formatCreationMethodLabel(dossierData.candidate.raw_creation_method) || '—'"></span></div>
+                  <div class="flex justify-between gap-2"><span class="text-slate-600 dark:text-slate-400">Created (UTC)</span><span class="font-mono tabular-nums text-slate-900 dark:text-slate-100" x-text="formatShortTimestamp(dossierData.creative.created_at_pinterest)"></span></div>
+                  <div class="flex justify-between gap-2"><span class="text-slate-600 dark:text-slate-400">Destination</span><span class="font-mono text-slate-900 dark:text-slate-100 truncate max-w-[240px]" x-text="dossierData?.domain_summary?.is_linkless ? 'Uploaded by user' : (dossierData?.domain_summary?.display_label || dossierData?.domain_summary?.clean_domain || '—')"></span></div>
+                  <div class="flex justify-between gap-2"><span class="text-slate-600 dark:text-slate-400">Creation Method</span><span class="text-slate-900 dark:text-slate-100" x-text="formatCreationMethodLabel(dossierData.creative.creation_method) || '—'"></span></div>
                   <div class="pt-2 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
                     <div class="font-mono tabular-nums text-slate-700 dark:text-slate-300"
-                         x-text="dossierData.candidate.creator_monthly_reach != null ? ('@' + (dossierData.candidate.effective_creator_username || 'creator') + ' · Audience: ' + formatReach(dossierData.candidate.creator_monthly_reach)) : 'Account reach not pulled'"></div>
-                    <button type="button" @click="pullAccountReach([dossierData.candidate.pin_id], true)" :disabled="Boolean(pullingAccountPins[dossierData.candidate.pin_id])"
+                         x-text="dossierData?.creator_summary?.total_audience != null ? ('@' + (dossierData?.creator_summary?.username || 'creator') + ' · Audience: ' + formatReach(dossierData.creator_summary.total_audience)) : 'Account reach not pulled'"></div>
+                    <button type="button" @click="pullAccountReach([dossierData.pin_id], true)" :disabled="Boolean(pullingAccountPins[dossierData.pin_id])"
                             class="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer shrink-0"
-                            x-text="pullingAccountPins[dossierData.candidate.pin_id] ? 'Pulling...' : 'Pull Reach'"></button>
+                            x-text="pullingAccountPins[dossierData.pin_id] ? 'Pulling...' : 'Pull Reach'"></button>
                   </div>
                 </div>
                 <div class="flex flex-wrap items-center gap-2 pt-2">
-                  <a :href="'https://www.pinterest.com/pin/' + encodeURIComponent(dossierData.candidate.pin_id) + '/'" target="_blank" rel="noopener noreferrer"
+                  <a :href="buildPinDetailsHref(dossierData.pin_id)"
+                     class="px-3.5 py-2 rounded-xl bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white text-xs font-semibold inline-flex items-center gap-1.5">
+                    <i data-lucide="external-link" class="w-3.5 h-3.5" aria-hidden="true"></i>
+                    <span>Full Dossier</span>
+                  </a>
+                  <a :href="'https://www.pinterest.com/pin/' + encodeURIComponent(dossierData.pin_id) + '/'" target="_blank" rel="noopener noreferrer"
                      class="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200">View on Pinterest</a>
-                  <button type="button" @click="dossierOpen = false; scrollRelatedPins([dossierData.candidate.pin_id])"
+                  <button type="button" @click="dossierOpen = false; scrollRelatedPins([dossierData.pin_id])"
                           class="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-800 dark:text-slate-200 cursor-pointer">Scroll Related</button>
-                  <button type="button" @click="dossierOpen = false; openPromoteModal([dossierData.candidate.pin_id])"
-                          class="px-3.5 py-2 rounded-xl bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white text-xs font-semibold cursor-pointer">Track Daily</button>
+                  <button type="button" @click="dossierOpen = false; openPromoteModal([dossierData.pin_id])"
+                          class="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 text-xs font-semibold cursor-pointer">Track Daily</button>
                 </div>
               </div>
             </template>
@@ -91,18 +112,20 @@ export function getNewbornSettingsAndModalsHtml() {
           </template>
           <template x-if="!isLoadingRunDetails && runDetailsData">
             <div class="space-y-3 text-xs">
-              <div class="grid grid-cols-3 gap-2 font-mono tabular-nums text-center">
-                <div class="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
-                  <div class="text-[10px] font-sans uppercase text-slate-600 dark:text-slate-400">Scrolled</div>
-                  <div class="text-sm font-bold text-slate-900 dark:text-slate-100" x-text="formatNullableCount(getRunFunnel(runDetailsData).scrolled)"></div>
-                </div>
-                <div class="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
-                  <div class="text-[10px] font-sans uppercase text-slate-600 dark:text-slate-400">Matched</div>
-                  <div class="text-sm font-bold text-slate-900 dark:text-slate-100" x-text="formatNullableCount(getRunFunnel(runDetailsData).matchedRepins)"></div>
-                </div>
-                <div class="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
-                  <div class="text-[10px] font-sans uppercase text-slate-600 dark:text-slate-400">Qualified</div>
-                  <div class="text-sm font-bold text-slate-900 dark:text-slate-100" x-text="formatNullableCount(getRunFunnel(runDetailsData).verifiedWinners)"></div>
+              <div class="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 overflow-hidden">
+                <div class="grid grid-cols-3 divide-x divide-slate-200 dark:divide-slate-800 font-mono tabular-nums text-center">
+                  <div class="p-2.5">
+                    <div class="text-[10px] font-sans uppercase text-slate-500 dark:text-slate-400">Scrolled</div>
+                    <div class="text-sm font-bold text-slate-900 dark:text-slate-100 mt-0.5" x-text="formatNullableCount(getRunFunnel(runDetailsData).scrolled)"></div>
+                  </div>
+                  <div class="p-2.5">
+                    <div class="text-[10px] font-sans uppercase text-slate-500 dark:text-slate-400">Matched</div>
+                    <div class="text-sm font-bold text-slate-900 dark:text-slate-100 mt-0.5" x-text="formatNullableCount(getRunFunnel(runDetailsData).matchedRepins)"></div>
+                  </div>
+                  <div class="p-2.5">
+                    <div class="text-[10px] font-sans uppercase text-slate-500 dark:text-slate-400">Qualified</div>
+                    <div class="text-sm font-bold text-slate-900 dark:text-slate-100 mt-0.5" x-text="formatNullableCount(getRunFunnel(runDetailsData).verifiedWinners)"></div>
+                  </div>
                 </div>
               </div>
               <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-1.5">

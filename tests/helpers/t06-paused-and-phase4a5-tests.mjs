@@ -253,6 +253,11 @@ export async function runNewbornPhase4A5WireSanitizerTests() {
   };
 
   const candSql = createMockSql((q) => {
+    if (/WITH visible_links/i.test(q)) return [{ owned: true, anchor_ts: '2026-11-18T00:00:00Z' }];
+    if (/FROM universal_master_pins/i.test(q) && /first_discovered_pillar/i.test(q)) return [poisonedRow];
+    if (/WITH ws_serp AS/i.test(q)) {
+      return [{ serp_json: [], campaigns_json: [], newborn_json: { pin_id: poisonedRow.pin_id, stage: 'discovered' } }];
+    }
     if (/FROM keyword_folders/i.test(q)) {
       return [{ id: 12, name: 'Inbox Folder', workspace_id: 1, metadata: {} }];
     }
@@ -299,16 +304,23 @@ export async function runNewbornPhase4A5WireSanitizerTests() {
     assert.equal(listBody.candidates[1].metadata.board_cover_url, validImg);
     assert.equal(listBody.candidates[1].metadata.avatar_url, validAvatar);
 
-    const detailRes = await app.inject({
+    const retiredDetailRes = await app.inject({
       method: 'GET',
       url: '/api/newborn/candidates/888111222333444',
       headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1' }
     });
-    assert.equal(detailRes.statusCode, 200);
-    const detailBody = detailRes.json();
-    assert.equal(/javascript:|&#106;|vbscript:|data:text\/html/i.test(JSON.stringify(detailBody)), false, 'GET /api/newborn/candidates/:pin_id must contain 0 dangerous URL schemes');
-    assert.equal(detailBody.candidate.image_url, null);
-    assert.equal(detailBody.candidate.alt_text, 'Cozy & Bright');
+    assert.equal(retiredDetailRes.statusCode, 405, 'Retired GET /api/newborn/candidates/:pin_id must return 405');
+
+    const unifiedDetailRes = await app.inject({
+      method: 'GET',
+      url: '/api/pins/888111222333444',
+      headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1' }
+    });
+    assert.equal(unifiedDetailRes.statusCode, 200);
+    const unifiedBody = unifiedDetailRes.json();
+    assert.equal(/javascript:|&#106;|vbscript:|data:text\/html/i.test(JSON.stringify(unifiedBody)), false, 'Unified GET /api/pins/:pin_id must contain 0 dangerous URL schemes');
+    assert.equal(unifiedBody.creative.image_url, '');
+    assert.equal(unifiedBody.creative.alt_text, 'Cozy & Bright');
   } finally {
     await app.close();
   }

@@ -67,8 +67,31 @@ export async function runPhase4BContractRegressions() {
         });
       }
       if (u.startsWith('/api/keywords/displaced')) return okJson({ pins: [{ pin_id: '201' }], total: 2 });
-      if (u.startsWith('/api/keywords/pins/dossier')) return okJson({ dossier: { title: 'Dossier Pin' } });
-      if (u.startsWith('/api/keywords/pins/trajectory')) return okJson({ snapshots: [{ save_count: 10, repin_count: 5 }, { save_count: 20, repin_count: 10 }] });
+      if (u.startsWith('/api/pins/100')) {
+        return okJson({
+          success: true,
+          pin_id: '100',
+          focused_keyword_id: 7,
+          watchlist: { is_watchlisted: false, item_id: null },
+          creative: { title: 'Dossier Pin', save_count: 20, repin_count: 10 },
+          seo: {},
+          creator_summary: { username: 'chef' },
+          domain_summary: { display_label: 'example.com', is_linkless: false },
+          dual_serp: { ranking_keywords: [] },
+          trajectory: {
+            order: 'desc',
+            is_day1_baseline: false,
+            anchor_date: '2026-12-01',
+            daily_rows: [
+              { snapshot_date: '2026-12-02', save_count: 20, repin_count: 10, daily_save_velocity: 10, daily_repin_velocity: 5 },
+              { snapshot_date: '2026-12-01', save_count: 10, repin_count: 5, daily_save_velocity: null, daily_repin_velocity: null }
+            ]
+          },
+          related_pins: { nodes: [], reverse_edges: [] },
+          campaigns: [],
+          newborn_context: null
+        });
+      }
       if (u.startsWith('/api/keywords/visual-search')) return okJson({ matches: [{ pin_id: '300' }] });
       if (u.startsWith('/api/folders/by-keyword')) return okJson({ folders: [{ id: 42, name: 'Autumn' }] });
       if (u.startsWith('/api/keywords/sync')) return okJson({ success: true, queued: true }, 202);
@@ -132,8 +155,13 @@ export async function runPhase4BContractRegressions() {
   assert.ok(kwCalls.some((c) => c.url.startsWith('/api/keywords/displaced?keyword_id=7')));
 
   await kw.openPinInspector({ pin_id: '100', title: 'Active Pin' });
-  assert.ok(kwCalls.some((c) => c.url.startsWith('/api/keywords/pins/dossier?pin_id=100')));
-  assert.ok(kwCalls.some((c) => c.url.startsWith('/api/keywords/pins/trajectory?pin_id=100')));
+  const pinDossierCallsBeforeRange = kwCalls.filter((c) => c.url.startsWith('/api/pins/100')).length;
+  assert.equal(pinDossierCallsBeforeRange, 1, 'openPinInspector must make strictly 1 unified GET /api/pins/:pin_id call');
+  assert.ok(kwCalls.some((c) => c.url === '/api/pins/100?keyword_id=7&range=all'));
+  assert.equal(kwCalls.some((c) => c.url.startsWith('/api/keywords/pins/')), false, 'Legacy /api/keywords/pins/* routes must never be called');
+  kw.changeTrajectoryRange('7d');
+  assert.equal(kwCalls.filter((c) => c.url.startsWith('/api/pins/100')).length, 1, 'changeTrajectoryRange must slice locally with 0 extra fetches');
+  assert.deepEqual(Array.from(kw.visibleTrajectoryRows(), (r) => r.snapshot_date), ['2026-12-01', '2026-12-02']);
 
   await kw.openVisualLens({ pin_id: '100' });
   assert.ok(kwCalls.some((c) => c.url === '/api/keywords/visual-search?pin_id=100'));

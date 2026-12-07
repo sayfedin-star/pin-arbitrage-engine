@@ -1,9 +1,9 @@
 /**
  * src/modules/pins/dossier-trajectory.mjs
  *
- * Snapshot deduplication, intraday checkpoint merging, trajectory sanitization,
- * and Dual-SERP (`Auth` + `Guest`) ranking keyword extraction (`< 370 LOC`).
- * Creator context & SERP ranking projection live in `./dossier-creator-context.mjs`.
+ * Snapshot deduplication, intraday checkpoint merging, `daily_repin_velocity` preservation,
+ * canonical `#19 §6` `trajectory.daily_rows[]` (`order: 'desc'`) projection, and Dual-SERP
+ * (`Auth` + `Guest`) ranking keyword extraction (`< 390 LOC`).
  */
 
 import { sanitizeDossierTrajectory } from '../../lib/math.mjs';
@@ -15,16 +15,44 @@ import {
 } from './dossier-normalizers.mjs';
 import { pickFirstPositiveRank, buildRankingKeywordsFromSerp } from './dossier-creator-context.mjs';
 
+function toNullNum(v) {
+  return (v !== null && v !== undefined && String(v).trim() !== '' && Number.isFinite(Number(v))) ? Number(v) : null;
+}
+
+function projectCanonicalDailyRow(row) {
+  const isBaseline = Boolean(row.is_baseline);
+  return {
+    snapshot_date: row.snapshot_date,
+    recorded_at: row.recorded_at || row.updated_at || row.crawled_at || null,
+    snapshot_id: toSafePrimitiveString(row.snapshot_id || row.row_key) || row.snapshot_date,
+    is_intraday_checkpoint: Boolean(row.is_intraday_checkpoint),
+    is_baseline: isBaseline,
+    is_hydration_jump: Boolean(row.is_hydration_jump),
+    save_count: toNullNum(row.save_count),
+    repin_count: toNullNum(row.repin_count),
+    comment_count: Number(row.comment_count || 0),
+    share_count: Number(row.share_count || 0),
+    reaction_count: Number(row.reaction_count || 0),
+    daily_save_velocity: isBaseline ? null : toNullNum(row.daily_save_velocity),
+    daily_repin_velocity: isBaseline ? null : toNullNum(row.daily_repin_velocity),
+    window_24h_delta: isBaseline ? null : toNullNum(row.window_24h_delta),
+    window_24h_velocity: isBaseline ? null : toNullNum(row.window_24h_velocity),
+    ranking_keywords: Array.isArray(row.ranking_keywords) ? row.ranking_keywords : []
+  };
+}
+
 export function buildDossierSnapshotsAndTrajectory({
   cleanPinId,
   masterRecord,
   trajectoryRows = [],
   hubSerpRows = [],
-  wsAnchorDate = null
+  wsAnchorDate = null,
+  focusedKeywordId = null
 }) {
   const anchorIso = wsAnchorDate ? formatUtcDate(wsAnchorDate) : null;
   const snapshotMap = new Map();
   const existingSnapshotDates = new Set();
+
   for (const s of trajectoryRows) {
     const sDate = formatUtcDate(s.snapshot_date);
     if (!sDate || (anchorIso && sDate < anchorIso)) continue;
@@ -49,7 +77,7 @@ export function buildDossierSnapshotsAndTrajectory({
     if (!maxExistingSnapshotDate || dStr > maxExistingSnapshotDate) maxExistingSnapshotDate = dStr;
   }
 
-  // Attach SERP rank metadata from hubSerpRows to matching dates without overwriting authentic historical snapshots
+  // Attach SERP rank metadata from hubSerpRows to matching dates without overwriting historical snapshots
   for (const sc of hubSerpRows) {
     const crawlDate = sc.crawled_at || sc.updated_at;
     const crawlIso = formatUtcDate(crawlDate);
@@ -86,6 +114,11 @@ export function buildDossierSnapshotsAndTrajectory({
           : ((sc.daily_save_velocity !== undefined && sc.daily_save_velocity !== null)
             ? Number(sc.daily_save_velocity)
             : (isLatestDate && masterRecord?.daily_save_velocity != null ? Number(masterRecord.daily_save_velocity) : null)),
+        daily_repin_velocity: (anchorIso && crawlIso <= anchorIso)
+          ? null
+          : ((sc.daily_repin_velocity !== undefined && sc.daily_repin_velocity !== null)
+            ? Number(sc.daily_repin_velocity)
+            : (isLatestDate && masterRecord?.daily_repin_velocity != null ? Number(masterRecord.daily_repin_velocity) : null)),
         created_at: updatedIsoStr,
         crawled_at: crawlIsoStr,
         updated_at: updatedIsoStr,
@@ -144,6 +177,9 @@ export function buildDossierSnapshotsAndTrajectory({
         daily_save_velocity: (anchorIso && targetStr <= anchorIso)
           ? null
           : (masterRecord.daily_save_velocity != null ? Number(masterRecord.daily_save_velocity) : null),
+        daily_repin_velocity: (anchorIso && targetStr <= anchorIso)
+          ? null
+          : (masterRecord.daily_repin_velocity != null ? Number(masterRecord.daily_repin_velocity) : null),
         created_at: masterTs,
         crawled_at: masterTs,
         updated_at: masterTs,
@@ -215,7 +251,6 @@ export function buildDossierSnapshotsAndTrajectory({
       }
     }
 
-    const catalogRank = s.catalog_rank || (isDisplaced && lastKnownRank ? (Number(lastKnownRank) + 250) : rankPosition);
     const crawlTimestamp = repoSafeIsoDate(s.crawled_at || s.updated_at || s.created_at) || (sDate ? `${sDate}T00:00:00.000Z` : null);
     const updatedTimestamp = repoSafeIsoDate(s.updated_at) || crawlTimestamp;
     return {
@@ -228,12 +263,10 @@ export function buildDossierSnapshotsAndTrajectory({
       rank_position: rankPosition,
       guest_rank_position: isDisplaced ? null : pickFirstPositiveRank(s.guest_rank_position),
       last_known_rank: lastKnownRank,
-      last_known_guest_rank: pickFirstPositiveRank(s.last_known_guest_rank, kwSerpRow?.last_known_guest_rank),
-      catalog_rank: catalogRank
+      last_known_guest_rank: pickFirstPositiveRank(s.last_known_guest_rank, kwSerpRow?.last_known_guest_rank)
     };
   });
 
-  const toNullNum = (v) => (v !== null && v !== undefined && String(v).trim() !== '' && Number.isFinite(Number(v)) ? Number(v) : null);
   const mergeMetric = (curr, next, newer) => (next !== null && (curr === null || (newer ? next > 0 : (!curr && next > 0))) ? next : curr);
   const dailyMap = new Map();
   for (const s of enrichedSnapshots) {
@@ -248,13 +281,14 @@ export function buildDossierSnapshotsAndTrajectory({
         snapshot_date: dateKey,
         recorded_at: updatedTs || crawlTs,
         is_hydrated: Boolean(s.is_hydrated),
+        is_intraday_checkpoint: false,
         save_count: toNullNum(s.save_count),
         repin_count: toNullNum(s.repin_count),
         comment_count: Number(s.comment_count) || 0,
         share_count: Number(s.share_count) || 0,
         reaction_count: Number(s.reaction_count) || 0,
         daily_save_velocity: toNullNum(s.daily_save_velocity),
-        best_rank: (s.rank_position && s.rank_position > 0) ? s.rank_position : 999,
+        daily_repin_velocity: toNullNum(s.daily_repin_velocity),
         ranking_keywords: [],
         crawled_at: crawlTs,
         updated_at: updatedTs
@@ -271,18 +305,14 @@ export function buildDossierSnapshotsAndTrajectory({
     day.save_count = mergeMetric(day.save_count, toNullNum(s.save_count), isDayNewer);
     day.repin_count = mergeMetric(day.repin_count, toNullNum(s.repin_count), isDayNewer);
     day.daily_save_velocity = mergeMetric(day.daily_save_velocity, toNullNum(s.daily_save_velocity), isDayNewer);
+    day.daily_repin_velocity = mergeMetric(day.daily_repin_velocity, toNullNum(s.daily_repin_velocity), isDayNewer);
     day.comment_count = Math.max(day.comment_count, Number(s.comment_count) || 0);
     day.share_count = Math.max(day.share_count, Number(s.share_count) || 0);
     day.reaction_count = Math.max(day.reaction_count, Number(s.reaction_count) || 0);
-    const effRank = s.rank_position || s.guest_rank_position || s.last_known_rank || s.last_known_guest_rank || null;
-    if (effRank && effRank > 0) {
-      day.best_rank = Math.min(day.best_rank, effRank);
-    }
     if (s.keyword_name) {
       const kwSerp = s.keyword_id ? serpByKeyword.get(Number(s.keyword_id)) : null;
-      const isDisplaced = Boolean(s.is_displaced);
       const activePos = pickFirstPositiveRank(s.rank_position, s.guest_rank_position);
-      const effDisplaced = isDisplaced || activePos === null;
+      const effDisplaced = Boolean(s.is_displaced) || activePos === null;
       const liveRank = effDisplaced ? null : activePos;
       const vaultRank = effDisplaced
         ? (pickFirstPositiveRank(
@@ -291,32 +321,24 @@ export function buildDossierSnapshotsAndTrajectory({
             kwSerp?.rank_position, kwSerp?.guest_rank_position
           ) ?? 100)
         : null;
-      const effKwRank = effDisplaced ? vaultRank : liveRank;
-      const sortRank = effDisplaced ? (vaultRank + 250) : (liveRank || 999);
       const kwObj = {
         keyword_id: s.keyword_id,
         keyword: s.keyword_name,
-        rank: effKwRank,
+        rank: effDisplaced ? vaultRank : liveRank,
         rank_position: effDisplaced ? null : pickFirstPositiveRank(s.rank_position),
         guest_rank_position: effDisplaced ? null : pickFirstPositiveRank(s.guest_rank_position),
         last_known_rank: vaultRank,
         last_known_guest_rank: pickFirstPositiveRank(s.last_known_guest_rank, kwSerp?.last_known_guest_rank),
         is_displaced: effDisplaced,
         live_serp_rank: liveRank,
-        vault_rank: vaultRank,
-        effective_sort_rank: sortRank,
-        catalog_rank: sortRank,
-        saves: Number(s.save_count) || 0
+        vault_rank: vaultRank
       };
       const existingKwIdx = day.ranking_keywords.findIndex((k) => (
         (k.keyword_id && s.keyword_id && k.keyword_id === s.keyword_id) ||
         (String(k.keyword || '').toLowerCase() === String(s.keyword_name || '').toLowerCase())
       ));
-      if (existingKwIdx >= 0) {
-        day.ranking_keywords[existingKwIdx] = kwObj;
-      } else {
-        day.ranking_keywords.push(kwObj);
-      }
+      if (existingKwIdx >= 0) day.ranking_keywords[existingKwIdx] = kwObj;
+      else day.ranking_keywords.push(kwObj);
     }
   }
 
@@ -356,7 +378,7 @@ export function buildDossierSnapshotsAndTrajectory({
       share_count: Number(cp.share_count || parentDay?.share_count || 0),
       reaction_count: Number(cp.reaction_count || parentDay?.reaction_count || 0),
       daily_save_velocity: null,
-      best_rank: parentDay?.best_rank || 999,
+      daily_repin_velocity: null,
       ranking_keywords: parentDay?.ranking_keywords ? [...parentDay.ranking_keywords] : []
     });
   }
@@ -371,8 +393,12 @@ export function buildDossierSnapshotsAndTrajectory({
     daily_trajectory: rawDailyTrajectory,
     created_at_pinterest: masterRecord?.created_at_pinterest || null
   });
-  const dailyTrajectory = Array.isArray(sanitizedTrajHolder?.daily_trajectory) ? sanitizedTrajHolder.daily_trajectory : rawDailyTrajectory;
-  const rankingKeywordsFromMem = buildRankingKeywordsFromSerp(hubSerpRows, kwMap);
+  const sanitizedList = Array.isArray(sanitizedTrajHolder?.daily_trajectory)
+    ? sanitizedTrajHolder.daily_trajectory
+    : rawDailyTrajectory;
 
-  return { snapshots, enrichedSnapshots, dailyTrajectory, rankingKeywordsFromMem };
+  const dailyRows = sanitizedList.map(projectCanonicalDailyRow);
+  const rankingKeywords = buildRankingKeywordsFromSerp(hubSerpRows, kwMap, focusedKeywordId);
+
+  return { dailyRows, rankingKeywords };
 }

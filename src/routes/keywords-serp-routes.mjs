@@ -1,14 +1,14 @@
 /**
  * src/routes/keywords-serp-routes.mjs
  *
- * Native Fastify Route Plugin for Keyword SERP Read, Visual Lens, Displaced Pins, Trajectory & Dossier:
+ * Native Fastify Route Plugin for Keyword SERP Read, Visual Lens, Displaced Pins & Promoted Ads:
  * - GET /api/keywords/pins
  * - GET /api/keywords/visual-search
  * - GET /api/keywords/serp-compare
  * - GET /api/keywords/displaced
- * - GET /api/keywords/pins/trajectory
- * - GET /api/keywords/pins/dossier
- * (Retired `/api/keywords/guides` and `/api/keywords/intelligence` omitted.)
+ * - GET /api/keywords/promoted
+ * (Retired `/api/keywords/guides`, `/api/keywords/intelligence`, `/api/keywords/pins/trajectory`,
+ * and `/api/keywords/pins/dossier` omitted — unified onto `GET /api/pins/:pin_id`.)
  */
 
 import {
@@ -17,9 +17,7 @@ import {
   listKeywordPromotedPins,
   fetchVisualSearchLens,
   getKeywordSERPComparison,
-  getKeywordDisplacedPins,
-  getPinPerformanceTrajectory,
-  getPinDeepDossier
+  getKeywordDisplacedPins
 } from '../modules/keywords/service.mjs';
 import { resolveActivePinterestCookie } from '../modules/workspaces/context.mjs';
 import { assertPinVisibleWithAnchor } from '../modules/workspaces/ownership-sql.mjs';
@@ -28,7 +26,6 @@ import {
   jsonResponse,
   buildCanonicalCacheKey,
   getCachedOrFetch,
-  invalidateEdgeCache,
   isValidPinId
 } from '../http/security-and-response.mjs';
 
@@ -180,59 +177,6 @@ export async function keywordsSerpRoutesPlugin(app) {
       if (!keywordId) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer keyword_id or slug is required' }, 400);
       const result = await listKeywordPromotedPins(sql, keywordId, { workspaceId, activeOnly, limit });
       return jsonResponse({ success: true, workspace_id: workspaceId, ...result }, 200, 15);
-    } catch (err) {
-      return handleScopedKeywordError(err);
-    }
-  });
-
-  // 5. GET /api/keywords/pins/trajectory
-  app.get('/api/keywords/pins/trajectory', async (request) => {
-    const { sql, workspaceId, env, searchParams } = request.paeApi;
-    const pinId = searchParams.get('pin_id');
-    if (!pinId) return jsonResponse({ error: 'pin_id is required' }, 400);
-    const rawKwId = searchParams.get('keyword_id');
-    let keywordId = null;
-    if (rawKwId !== null && String(rawKwId).trim() !== '') {
-      keywordId = parseStrictPositiveInt(rawKwId);
-      if (!keywordId) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer keyword_id is required' }, 400);
-    }
-    const range = searchParams.get('range') || 'all';
-    const forceRefresh = searchParams.get('refresh') === 'true';
-    try {
-      const result = await getPinPerformanceTrajectory(sql, keywordId, pinId, range, { env, forceRefresh, workspaceId });
-      return jsonResponse(result);
-    } catch (err) {
-      return handleScopedKeywordError(err);
-    }
-  });
-
-  // 6. GET /api/keywords/pins/dossier
-  app.get('/api/keywords/pins/dossier', async (request) => {
-    const { sql, workspaceId, env, searchParams } = request.paeApi;
-    const pinId = searchParams.get('pin_id');
-    if (!pinId) return jsonResponse({ error: 'pin_id is required' }, 400);
-    const rawKwId = searchParams.get('keyword_id');
-    let keywordId = null;
-    if (rawKwId !== null && String(rawKwId).trim() !== '') {
-      keywordId = parseStrictPositiveInt(rawKwId);
-      if (!keywordId) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer keyword_id is required' }, 400);
-    }
-    const forceRefresh = searchParams.get('refresh') === 'true';
-    const cacheKey = buildCanonicalCacheKey('keywords:pin-dossier', {
-      workspace_id: workspaceId,
-      pin_id: pinId,
-      keyword_id: keywordId || ''
-    });
-    if (forceRefresh) await invalidateEdgeCache(cacheKey);
-    try {
-      const result = await getCachedOrFetch(
-        cacheKey,
-        () => getPinDeepDossier(sql, pinId, keywordId, { forceRefresh, env, isReadOnly: true, workspaceId }),
-        30000,
-        120000,
-        { forceRefresh }
-      );
-      return jsonResponse(result, 200, 15);
     } catch (err) {
       return handleScopedKeywordError(err);
     }

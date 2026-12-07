@@ -21,9 +21,7 @@ export {
   listKeywordPromotedPins,
   fetchVisualSearchLens,
   getKeywordPins,
-  getKeywordSERPComparison,
-  getPinPerformanceTrajectory,
-  getPinDeepDossier
+  getKeywordSERPComparison
 } from './serp-dossier-service.mjs';
 
 export {

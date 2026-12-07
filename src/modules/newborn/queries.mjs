@@ -41,7 +41,6 @@ export {
 export {
   listNewbornCandidates,
   listNewbornDailyCatch,
-  getNewbornCandidateDossier,
   updateNewbornCandidateStage,
   deleteNewbornCandidate,
   getNewbornCrossoverReport

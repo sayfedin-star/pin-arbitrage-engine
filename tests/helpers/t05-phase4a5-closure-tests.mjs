@@ -11,7 +11,7 @@ import {
   resolveKeywordBySlug
 } from '../../src/modules/keywords/settings.mjs';
 import { assertKeywordInWorkspace } from '../../src/modules/keywords/displaced-and-tombstones.mjs';
-import { getPinDeepDossier } from '../../src/modules/keywords/serp-dossier-service.mjs';
+import { fetchUniversalPinDossier } from '../../src/modules/pins/dossier-reader.mjs';
 import {
   TEST_API_KEY,
   createMockSql,
@@ -255,29 +255,49 @@ export async function runPhase4A5SerpDossierXssTests() {
   });
 
   // 1. Poisoned competitor_profile.avatar_url falls back to valid pinner.image_small_url; relative board_url preserved; XSS image_url/destination_url stripped
-  const dossier1 = await getPinDeepDossier(makeDossierSql('/chef_safe/dinner-recipes/', xssJs), '900111222333', 77, { workspaceId: 1, forceRefresh: true });
+  const dossier1 = await fetchUniversalPinDossier({
+    sql: makeDossierSql('/chef_safe/dinner-recipes/', xssJs),
+    pinId: '900111222333',
+    workspaceId: 1,
+    focusedKeywordId: 77
+  });
   assert.equal(dossier1.success, true);
-  assert.equal(dossier1.image_url, '');
-  assert.equal(dossier1.destination_url, '');
-  assert.equal(dossier1.creator_avatar_url, safeAvatar, 'Poisoned competitor avatar must fall back to safe pinner.image_small_url');
-  assert.equal(dossier1.board_url, '/chef_safe/dinner-recipes/', 'Safe relative board_url must be preserved');
-  assert.equal(dossier1.creator_url, 'https://www.pinterest.com/chef_safe/');
+  assert.equal(dossier1.focused_keyword_id, 77);
+  assert.equal(dossier1.creative.image_url, '');
+  assert.equal(dossier1.creative.destination_url, '');
+  assert.equal(dossier1.creator_summary.avatar_url, safeAvatar, 'Poisoned competitor avatar must fall back to safe pinner.image_small_url');
+  assert.equal(dossier1.creative.board_url, '/chef_safe/dinner-recipes/', 'Safe relative board_url must be preserved');
+  assert.equal(dossier1.creator_summary.profile_url, 'https://www.pinterest.com/chef_safe/');
 
-  // 2. Wire route GET /api/keywords/pins/dossier strips poisoned board_url & image_url with 0 javascript: leaks
+  // 2. Unified wire route GET /api/pins/:pin_id?keyword_id=77 strips poisoned board_url & image_url with 0 javascript: leaks, while retired keyword dossier/trajectory routes return 404
   const routeApp = makeTestApp({ sql: makeDossierSql(xssEntity, xssCtrl) });
   try {
     const res = await routeApp.inject({
       method: 'GET',
-      url: '/api/keywords/pins/dossier?pin_id=900111222333&keyword_id=77&refresh=true',
+      url: '/api/pins/900111222333?keyword_id=77',
       headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1' }
     });
     assert.equal(res.statusCode, 200);
     const body = res.json();
-    assert.equal(body.image_url, '');
-    assert.equal(body.destination_url, '');
-    assert.equal(body.creator_avatar_url, safeAvatar);
-    assert.ok(!String(body.board_url || '').toLowerCase().includes('javascript:'), 'Poisoned board_url must never leak javascript:');
-    assert.equal(body.creator_url, 'https://www.pinterest.com/chef_safe/');
+    assert.equal(body.focused_keyword_id, 77);
+    assert.equal(body.creative.image_url, '');
+    assert.equal(body.creative.destination_url, '');
+    assert.equal(body.creator_summary.avatar_url, safeAvatar);
+    assert.ok(!String(body.creative.board_url || '').toLowerCase().includes('javascript:'), 'Poisoned board_url must never leak javascript:');
+    assert.equal(body.creator_summary.profile_url, 'https://www.pinterest.com/chef_safe/');
+
+    const retiredDossier = await routeApp.inject({
+      method: 'GET',
+      url: '/api/keywords/pins/dossier?pin_id=900111222333&keyword_id=77',
+      headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1' }
+    });
+    assert.equal(retiredDossier.statusCode, 404);
+    const retiredTraj = await routeApp.inject({
+      method: 'GET',
+      url: '/api/keywords/pins/trajectory?pin_id=900111222333',
+      headers: { 'x-api-key': TEST_API_KEY, 'x-workspace-id': '1' }
+    });
+    assert.equal(retiredTraj.statusCode, 404);
   } finally {
     await routeApp.close();
   }

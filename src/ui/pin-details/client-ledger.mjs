@@ -1,17 +1,15 @@
 /**
- * Pin Details Client App — Trajectory Chart, Snapshot Ledger & SERP Rankings Helpers
- * (`src/ui/pin-details/client-ledger.mjs`)
+ * Pin Details Client App — Trajectory Chart, Snapshot Ledger & Dual-SERP Rankings Helpers
+ * (`src/ui/pin-details/client-ledger.mjs`, <= 430 LOC)
  */
 
 export function getPinDetailsClientLedgerMembers() {
   return `        latestSnapshot() {
-          return this.dossier?.snapshots?.[0] || null;
+          return this.dossier?.trajectory?.daily_rows?.[0] || null;
         },
 
         chronologicalSnapshots() {
-          const rawDays = (this.dossier?.daily_trajectory && this.dossier.daily_trajectory.length > 0)
-            ? this.dossier.daily_trajectory
-            : (this.dossier?.snapshots || []);
+          const rawDays = this.dossier?.trajectory?.daily_rows || [];
           const dayMap = new Map();
           for (const s of rawDays) {
             const d = s.snapshot_date ? String(s.snapshot_date).slice(0, 10) : '';
@@ -95,7 +93,7 @@ export function getPinDetailsClientLedgerMembers() {
 
         isHydrationJump(curr, prev) {
           if (!curr) return false;
-          if (curr.is_hydration_jump || curr.isHydrationJump) return true;
+          if (curr.is_hydration_jump) return true;
           if (!prev) return false;
 
           const parseNum = (v) => {
@@ -109,13 +107,13 @@ export function getPinDetailsClientLedgerMembers() {
           const currRepins = parseNum(curr.repin_count) ?? 0;
           const prevRepins = parseNum(prev.repin_count) ?? 0;
 
-          if (prevSaves === null || prev.is_hydrated === false) return currSaves >= 0;
+          if (prevSaves === null) return currSaves >= 0;
           if (currSaves <= prevSaves) return false;
 
           if (prevSaves <= 0 && currSaves > 0) {
-            if (prevSaves < 0 || prev.is_hydrated !== true) return true;
-            const currDayStr = String(curr.snapshot_date || curr.recorded_date || '').slice(0, 10);
-            const prevDayStr = String(prev.snapshot_date || prev.recorded_date || '').slice(0, 10);
+            if (prevSaves < 0) return true;
+            const currDayStr = String(curr.snapshot_date || '').slice(0, 10);
+            const prevDayStr = String(prev.snapshot_date || '').slice(0, 10);
             const currDayMs = Date.parse(currDayStr);
             const prevDayMs = Date.parse(prevDayStr);
             const elapsedDays = (Number.isFinite(currDayMs) && Number.isFinite(prevDayMs) && currDayMs >= prevDayMs)
@@ -124,7 +122,7 @@ export function getPinDetailsClientLedgerMembers() {
             if (elapsedDays < 1 || currRepins >= 25) return true;
 
             let pinAgeDays = null;
-            const createdRaw = curr.created_at_pinterest || prev.created_at_pinterest || this.dossier?.creative?.created_at_pinterest || this.dossier?.creative?.created_at || null;
+            const createdRaw = this.dossier?.creative?.created_at_pinterest || null;
             if (createdRaw) {
               const createdMs = Date.parse(String(createdRaw));
               if (Number.isFinite(createdMs)) {
@@ -157,9 +155,7 @@ export function getPinDetailsClientLedgerMembers() {
           } else {
             const currentIdx = typeof currentIdxOrCurr === 'number' ? currentIdxOrCurr : 0;
             field = typeof fieldOrPrev === 'string' ? fieldOrPrev : 'save_count';
-            const snaps = this.dossier?.snapshots || [];
-            const traj = this.dossier?.daily_trajectory || [];
-            const list = (traj.length > 0) ? traj : snaps;
+            const list = this.dossier?.trajectory?.daily_rows || [];
             if (list.length > currentIdx) curr = list[currentIdx];
             if (list.length > currentIdx + 1) prev = list[currentIdx + 1];
           }
@@ -175,22 +171,17 @@ export function getPinDetailsClientLedgerMembers() {
 
         getDayRowKey(day) {
           if (!day) return '';
-          if (day.row_key) return String(day.row_key);
           if (day.is_intraday_checkpoint && day.snapshot_id) return String(day.snapshot_id);
           const d = day.snapshot_date ? String(day.snapshot_date).slice(0, 10) : '';
-          const rec = day.recorded_at || day.updated_at || day.crawled_at || '';
-          return rec ? (d + '__' + rec) : d;
+          const rec = day.recorded_at || '';
+          return rec ? (d + '__' + rec) : (String(day.snapshot_id || '') || d);
         },
 
         formatSnapshotTime(day) {
-          if (!day) return '';
-          const rawTs = day.recorded_at || day.updated_at || day.crawled_at;
-          if (!rawTs) return '';
-          const str = String(rawTs).trim();
+          if (!day || !day.recorded_at) return '';
+          const str = String(day.recorded_at).trim();
           const isoMatch = str.match(/T([0-9]{2}:[0-9]{2})/);
           if (isoMatch && isoMatch[1] && isoMatch[1] !== '00:00') return isoMatch[1] + ' UTC';
-          const spaceMatch = str.match(/ ([0-9]{2}:[0-9]{2})/);
-          if (spaceMatch && spaceMatch[1] && spaceMatch[1] !== '00:00') return spaceMatch[1] + ' UTC';
           const parsed = new Date(str);
           if (!isNaN(parsed.getTime())) {
             const hh = String(parsed.getUTCHours()).padStart(2, '0');
@@ -201,9 +192,7 @@ export function getPinDetailsClientLedgerMembers() {
         },
 
         _buildOrderedAuditRows() {
-          const rawDays = (this.dossier?.daily_trajectory && this.dossier.daily_trajectory.length > 0)
-            ? this.dossier.daily_trajectory
-            : (this.dossier?.snapshots || []);
+          const rawDays = this.dossier?.trajectory?.daily_rows || [];
           const rowMap = new Map();
           for (const s of rawDays) {
             const key = this.getDayRowKey(s);
@@ -213,9 +202,7 @@ export function getPinDetailsClientLedgerMembers() {
             const da = a.snapshot_date ? String(a.snapshot_date).slice(0, 10) : '';
             const db = b.snapshot_date ? String(b.snapshot_date).slice(0, 10) : '';
             if (da !== db) return db.localeCompare(da);
-            const ta = String(a.recorded_at || a.updated_at || '');
-            const tb = String(b.recorded_at || b.updated_at || '');
-            return tb.localeCompare(ta);
+            return String(b.recorded_at || '').localeCompare(String(a.recorded_at || ''));
           });
         },
 
@@ -261,7 +248,7 @@ export function getPinDetailsClientLedgerMembers() {
         },
 
         formatDayDelta(day) {
-          if (!day) return 'Baseline';
+          if (!day || day.is_baseline) return 'Baseline';
           if (!this._cachedDateMap) this.rebuildDateMapCache();
           const rowKey = this.getDayRowKey(day);
           const dStr = day.snapshot_date ? String(day.snapshot_date).slice(0, 10) : '';
@@ -271,22 +258,15 @@ export function getPinDetailsClientLedgerMembers() {
           const prev = entry ? entry.previous : null;
           if (!prev) return 'Baseline';
           if (this.isHydrationJump(day, prev)) return 'Hydrated Baseline';
-
-          const parseSave = (v) => {
-            if (v === null || v === undefined || (typeof v === 'string' && v.trim() === '')) return null;
-            const n = Number(v);
-            return Number.isFinite(n) ? n : null;
-          };
-          const daySaves = parseSave(day.save_count);
-          const prevSaves = parseSave(prev.save_count);
-          if (daySaves === null || prevSaves === null) return '—';
+          const daySaves = day.save_count != null ? Number(day.save_count) : null;
+          const prevSaves = prev.save_count != null ? Number(prev.save_count) : null;
+          if (daySaves === null || prevSaves === null || !Number.isFinite(daySaves) || !Number.isFinite(prevSaves)) return '—';
           const delta = daySaves - prevSaves;
           const prevDate = prev.snapshot_date ? String(prev.snapshot_date).slice(0, 10) : '';
           let suffix = ' 24h';
           if (dStr && prevDate) {
-            if (dStr === prevDate) {
-              suffix = ' step';
-            } else {
+            if (dStr === prevDate) suffix = ' step';
+            else {
               const gapDays = Math.max(1, Math.round((new Date(dStr) - new Date(prevDate)) / 86400000));
               if (gapDays > 1) suffix = ' (' + gapDays + 'd)';
             }
@@ -318,20 +298,54 @@ export function getPinDetailsClientLedgerMembers() {
           return Number.isFinite(num) && num > 0;
         },
 
+        formatRowRepinVelocity(day) {
+          if (!day) return '—';
+          if (day.is_baseline) return 'Baseline';
+          const raw = day.daily_repin_velocity;
+          if (raw === null || raw === undefined || (typeof raw === 'string' && raw.trim() === '')) return '—';
+          const num = Number(raw);
+          if (!Number.isFinite(num)) return '—';
+          if (num === 0) return '0/d';
+          const fmt = Number.isInteger(num) ? num : num.toFixed(1);
+          return (num > 0 ? ('+' + fmt) : String(fmt)) + '/d';
+        },
+
+        isPositiveRowRepinVelocity(day) {
+          if (!day || day.is_baseline) return false;
+          const num = Number(day.daily_repin_velocity);
+          return Number.isFinite(num) && num > 0;
+        },
+
         isKeywordDisplacedOrUnranked(kw) {
           if (!kw) return true;
           if (kw.is_displaced) return true;
-          return !(Number(kw.live_serp_rank || kw.rank) > 0);
+          const active = Number(kw.rank_position || kw.guest_rank_position || kw.live_serp_rank || kw.rank || 0);
+          return !(active > 0);
         },
 
         formatKeywordRankBadge(kw, isAccordion = false) {
           if (!kw) return isAccordion ? '#?' : 'Vault #?';
           if (this.isKeywordDisplacedOrUnranked(kw)) {
-            const vaultRank = kw.vault_rank || kw.last_known_rank || kw.rank || '?';
+            const vaultRank = kw.last_known_rank || kw.last_known_guest_rank || kw.vault_rank || kw.rank || '?';
             return 'Vault #' + vaultRank;
           }
-          const rank = kw.live_serp_rank || kw.rank;
+          const rank = kw.rank_position || kw.guest_rank_position || kw.live_serp_rank || kw.rank;
           return isAccordion ? ('#' + rank) : ('SERP #' + rank);
+        },
+
+        formatSerpPresenceLabel(kw) {
+          const p = String(kw?.serp_presence || (kw?.is_displaced ? 'displaced' : 'auth_only')).toLowerCase();
+          if (p === 'dual') return 'Dual';
+          if (p === 'auth_only') return 'Auth';
+          if (p === 'guest_only') return 'Guest';
+          return 'Displaced';
+        },
+
+        getSerpPresenceClass(kw) {
+          const p = String(kw?.serp_presence || (kw?.is_displaced ? 'displaced' : 'auth_only')).toLowerCase();
+          if (p === 'dual') return 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100';
+          if (p === 'displaced') return 'bg-white text-slate-500 border-slate-200 dark:bg-slate-900 dark:text-slate-400 dark:border-slate-700';
+          return 'bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700';
         },
 
         toggleDayExpanded(dateOrKey) {
@@ -373,8 +387,8 @@ export function getPinDetailsClientLedgerMembers() {
           if (kw.is_displaced && prev.is_displaced) return { delta: 0, status: 'steady' };
           if (kw.is_displaced && !prev.is_displaced) return { delta: 0, status: 'down' };
           if (!kw.is_displaced && prev.is_displaced) return { delta: 0, status: 'up' };
-          const currRank = Number(kw.live_serp_rank || kw.rank || 999);
-          const prevRank = Number(prev.live_serp_rank || prev.rank || 999);
+          const currRank = Number(kw.rank_position || kw.guest_rank_position || kw.live_serp_rank || kw.rank || 999);
+          const prevRank = Number(prev.rank_position || prev.guest_rank_position || prev.live_serp_rank || prev.rank || 999);
           const diff = prevRank - currRank;
           if (diff > 0) return { delta: diff, status: 'up' };
           if (diff < 0) return { delta: Math.abs(diff), status: 'down' };
@@ -382,8 +396,8 @@ export function getPinDetailsClientLedgerMembers() {
         },
 
         getKeywordTierLabel(kw) {
-          if (kw.is_displaced) return 'Displaced Vault';
-          const r = Number(kw.live_serp_rank || kw.rank || 999);
+          if (this.isKeywordDisplacedOrUnranked(kw)) return 'Displaced Vault';
+          const r = Number(kw.rank_position || kw.guest_rank_position || kw.live_serp_rank || kw.rank || 999);
           if (r <= 3) return 'Top 3';
           if (r <= 10) return 'Top 10';
           if (r <= 50) return 'Ranks 11-50';
@@ -392,14 +406,14 @@ export function getPinDetailsClientLedgerMembers() {
         },
 
         getKeywordTierClass(kw) {
-          if (kw.is_displaced) {
+          if (this.isKeywordDisplacedOrUnranked(kw)) {
             return 'bg-white text-slate-500 border border-slate-200 dark:bg-slate-900 dark:text-slate-400 dark:border-slate-700';
           }
           return 'bg-slate-100 text-slate-700 border border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700';
         },
 
         getFilteredKeywordsPortfolio() {
-          let list = this.dossier?.pillar_2_keywords_context?.ranking_keywords || [];
+          let list = this.dossier?.dual_serp?.ranking_keywords || [];
           if (this.searchKeywordInput && this.searchKeywordInput.trim()) {
             const q = this.searchKeywordInput.trim().toLowerCase();
             list = list.filter((k) => (k.keyword || '').toLowerCase().includes(q));

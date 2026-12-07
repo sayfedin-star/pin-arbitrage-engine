@@ -135,6 +135,14 @@ export function getNewbornClientFormattersJs() {
           return 'Scanning selected Pinterest surfaces...';
         },
 
+        computePinAgeDays(iso) {
+          if (!iso) return null;
+          const t = new Date(iso).getTime();
+          if (!Number.isFinite(t)) return null;
+          const days = (Date.now() - t) / 86400000;
+          return days >= 0 ? Math.max(0.05, Number(days.toFixed(1))) : null;
+        },
+
         formatRootAge(ageDays) {
           if (ageDays === null || ageDays === undefined || ageDays === '') return '—';
           const n = Number(ageDays);

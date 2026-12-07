@@ -161,12 +161,9 @@ export function getKeywordsClientStateMembers() {
         activeInspectorPinIndex: -1,
         dossierData: null,
         isDossierLoading: false,
-        trajectoryData: null,
         trajectoryRange: '14d',
-        isTrajectoryLoading: false,
         _dossierReqCounter: 0,
         _dossierAbortController: null,
-        _trajectoryAbortController: null,
 
         // Visual Lens Modal
         isVisualLensModalOpen: false,

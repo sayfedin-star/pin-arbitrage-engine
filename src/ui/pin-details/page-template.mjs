@@ -8,7 +8,8 @@ import { renderAppSidebar } from '../app-sidebar.mjs';
 import { getPinDetailsLeftRailHtml } from './view-left-rail.mjs';
 import { getPinDetailsOverviewHtml } from './view-overview.mjs';
 import { getPinDetailsLedgerAndRankingsHtml } from './view-ledger-rankings.mjs';
-import { getPinDetailsForensicsHtml, getPinDetailsCampaignModalHtml } from './view-forensics-modal.mjs';
+import { getPinDetailsIntelligenceHtml } from './view-intelligence.mjs';
+import { getPinDetailsRelatedPinsHtml, getPinDetailsCampaignModalHtml } from './view-related-pins.mjs';
 
 export function getPinDetailsBodyHtml(safePinId) {
   const customHeaderLeftHtml = `
@@ -229,53 +230,90 @@ export function getPinDetailsBodyHtml(safePinId) {
     <div x-show="dossier && dossier.success" class="flex-1 max-w-[1720px] w-full mx-auto p-4 sm:p-6 lg:p-8 flex flex-col md:flex-row gap-6" x-cloak>
       ${getPinDetailsLeftRailHtml()}
 
-      <!-- Right Column: Overview, KPIs, Trajectory & 3 Tabs -->
+      <!-- Right Column: Overview, Telemetry Ribbon, Trajectory & 4-Tab Segmented Cockpit -->
       <div class="flex-1 min-w-0 space-y-6">
         ${getPinDetailsOverviewHtml()}
 
-        <!-- 3-Tab Analytical Cockpit -->
+        <!-- 4-Tab Segmented Navigation Bar (DESIGN.md) -->
         <div class="space-y-4">
-          <div class="border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 overflow-x-auto" role="tablist" aria-label="Pin telemetry sections">
-            <div class="flex items-center gap-1">
+          <div class="flex items-center justify-between gap-2 overflow-x-auto pb-1">
+            <div
+              class="inline-flex items-center p-1 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 gap-1 shrink-0"
+              role="tablist"
+              aria-label="Pin telemetry sections"
+            >
               <button
                 type="button"
+                id="pin-tab-intelligence"
                 role="tab"
+                aria-controls="pin-panel-intelligence"
+                :aria-selected="activeTab === 'intelligence' ? 'true' : 'false'"
+                :tabindex="activeTab === 'intelligence' ? 0 : -1"
+                @click="activeTab = 'intelligence'"
+                @keydown="onTabKeydown($event, 0)"
+                class="px-3.5 py-2 rounded-lg text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
+                :class="activeTab === 'intelligence' ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-2xs border border-slate-200/80 dark:border-slate-700' : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200 border border-transparent'"
+              >
+                <i data-lucide="sparkles" class="w-3.5 h-3.5" aria-hidden="true"></i>
+                <span>Intelligence</span>
+              </button>
+
+              <button
+                type="button"
+                id="pin-tab-ledger"
+                role="tab"
+                aria-controls="pin-panel-ledger"
                 :aria-selected="activeTab === 'ledger' ? 'true' : 'false'"
+                :tabindex="activeTab === 'ledger' ? 0 : -1"
                 @click="activeTab = 'ledger'"
-                class="px-4 py-2.5 text-xs font-semibold border-b-2 transition flex items-center gap-2 cursor-pointer shrink-0"
-                :class="activeTab === 'ledger' ? 'border-slate-900 text-slate-900 dark:border-slate-100 dark:text-slate-100' : 'border-transparent text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'"
+                @keydown="onTabKeydown($event, 1)"
+                class="px-3.5 py-2 rounded-lg text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
+                :class="activeTab === 'ledger' ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-2xs border border-slate-200/80 dark:border-slate-700' : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200 border border-transparent'"
               >
-                <span>Historical Snapshot Log</span>
-                <span class="px-2 py-0.5 rounded-full font-mono tabular-nums text-[10px] font-semibold" :class="activeTab === 'ledger' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400'" x-text="filteredDays().length"></span>
+                <i data-lucide="history" class="w-3.5 h-3.5" aria-hidden="true"></i>
+                <span>Snapshot Log</span>
+                <span class="px-1.5 py-0.5 rounded-md font-mono tabular-nums text-[10px] font-semibold" :class="activeTab === 'ledger' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : 'bg-slate-200/80 text-slate-700 dark:bg-slate-800 dark:text-slate-300'" x-text="filteredDays().length"></span>
               </button>
 
               <button
                 type="button"
+                id="pin-tab-rankings"
                 role="tab"
+                aria-controls="pin-panel-rankings"
                 :aria-selected="activeTab === 'rankings' ? 'true' : 'false'"
+                :tabindex="activeTab === 'rankings' ? 0 : -1"
                 @click="activeTab = 'rankings'"
-                class="px-4 py-2.5 text-xs font-semibold border-b-2 transition flex items-center gap-2 cursor-pointer shrink-0"
-                :class="activeTab === 'rankings' ? 'border-slate-900 text-slate-900 dark:border-slate-100 dark:text-slate-100' : 'border-transparent text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'"
+                @keydown="onTabKeydown($event, 2)"
+                class="px-3.5 py-2 rounded-lg text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
+                :class="activeTab === 'rankings' ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-2xs border border-slate-200/80 dark:border-slate-700' : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200 border border-transparent'"
               >
-                <span>Keyword SERP Rankings</span>
-                <span class="px-2 py-0.5 rounded-full font-mono tabular-nums text-[10px] font-semibold" :class="activeTab === 'rankings' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400'" x-text="dossier?.pillar_2_keywords_context?.ranking_keywords?.length || 0"></span>
+                <i data-lucide="search" class="w-3.5 h-3.5" aria-hidden="true"></i>
+                <span>SERP Rankings</span>
+                <span class="px-1.5 py-0.5 rounded-md font-mono tabular-nums text-[10px] font-semibold" :class="activeTab === 'rankings' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : 'bg-slate-200/80 text-slate-700 dark:bg-slate-800 dark:text-slate-300'" x-text="dossier?.dual_serp?.ranking_keywords?.length || 0"></span>
               </button>
 
               <button
                 type="button"
+                id="pin-tab-related"
                 role="tab"
-                :aria-selected="activeTab === 'forensics' ? 'true' : 'false'"
-                @click="activeTab = 'forensics'"
-                class="px-4 py-2.5 text-xs font-semibold border-b-2 transition flex items-center gap-2 cursor-pointer shrink-0"
-                :class="activeTab === 'forensics' ? 'border-slate-900 text-slate-900 dark:border-slate-100 dark:text-slate-100' : 'border-transparent text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'"
+                aria-controls="pin-panel-related"
+                :aria-selected="activeTab === 'related' ? 'true' : 'false'"
+                :tabindex="activeTab === 'related' ? 0 : -1"
+                @click="activeTab = 'related'"
+                @keydown="onTabKeydown($event, 3)"
+                class="px-3.5 py-2 rounded-lg text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
+                :class="activeTab === 'related' ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-2xs border border-slate-200/80 dark:border-slate-700' : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200 border border-transparent'"
               >
-                <span>Cross-Pillar Intelligence</span>
+                <i data-lucide="git-branch" class="w-3.5 h-3.5" aria-hidden="true"></i>
+                <span>Related Pins</span>
+                <span class="px-1.5 py-0.5 rounded-md font-mono tabular-nums text-[10px] font-semibold" :class="activeTab === 'related' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : 'bg-slate-200/80 text-slate-700 dark:bg-slate-800 dark:text-slate-300'" x-text="dossier?.related_pins?.total_related_pins || 0"></span>
               </button>
             </div>
           </div>
 
+          ${getPinDetailsIntelligenceHtml()}
           ${getPinDetailsLedgerAndRankingsHtml()}
-          ${getPinDetailsForensicsHtml()}
+          ${getPinDetailsRelatedPinsHtml()}
         </div>
       </div>
     </div>

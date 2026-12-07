@@ -29,7 +29,25 @@ export function getPinDetailsClientStateMembers() {
         errorMessage: '',
         isSilentRefreshing: false,
         dossier: null,
-        activeTab: 'ledger',
+        activeTab: 'intelligence',
+        tabOrder: ['intelligence', 'ledger', 'rankings', 'related'],
+        onTabKeydown(event, idx) {
+          if (!event || !Array.isArray(this.tabOrder) || !this.tabOrder.length) return;
+          const k = event.key;
+          let nextIdx = null;
+          if (k === 'ArrowRight') nextIdx = (idx + 1) % this.tabOrder.length;
+          else if (k === 'ArrowLeft') nextIdx = (idx - 1 + this.tabOrder.length) % this.tabOrder.length;
+          else if (k === 'Home') nextIdx = 0;
+          else if (k === 'End') nextIdx = this.tabOrder.length - 1;
+          if (nextIdx === null) return;
+          event.preventDefault();
+          const nextTab = this.tabOrder[nextIdx];
+          this.activeTab = nextTab;
+          if (typeof document !== 'undefined') {
+            const btn = document.getElementById('pin-tab-' + nextTab);
+            if (btn && typeof btn.focus === 'function') btn.focus();
+          }
+        },
         chartTimeframe: '7d',
         chartMetric: 'saves',
         isDark: (typeof localStorage !== 'undefined') ? (localStorage.getItem('pa_theme') || localStorage.getItem('pin_theme')) === 'dark' : false,
@@ -433,18 +451,15 @@ export function getPinDetailsClientStateMembers() {
 
         _finalizeBreadcrumbContext() {
           if (!this._hasOriginContext()) {
-            const creatorCtx = this.dossier?.pillar_1_creator_context;
-            if (creatorCtx?.is_tracked_competitor || creatorCtx?.competitor_tracked) {
-              const creatorUser = creatorCtx?.creator_username || this.dossier?.creative?.creator_username;
-              if (creatorUser) {
-                this.originCreator = String(creatorUser).replace(/^@+/, '').trim();
-                this.originBoard = this.originBoard || creatorCtx?.board_name || '';
-                this.originSource = 'creator';
-              }
+            const creatorSummary = this.dossier?.creator_summary;
+            if (creatorSummary?.is_owned && creatorSummary?.username) {
+              this.originCreator = String(creatorSummary.username).replace(/^@+/, '').trim();
+              this.originBoard = this.originBoard || this.dossier?.creative?.board_name || '';
+              this.originSource = 'creator';
             }
           }
-          if (this.dossier?.pillar_1_creator_context?.board_name) {
-            this.originBoard = this.originBoard || this.dossier.pillar_1_creator_context.board_name;
+          if (this.dossier?.creative?.board_name) {
+            this.originBoard = this.originBoard || this.dossier.creative.board_name;
           }
           if (this._hasOriginContext()) this._persistBreadcrumbContext();
         }`;

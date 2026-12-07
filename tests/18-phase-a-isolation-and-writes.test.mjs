@@ -392,51 +392,40 @@ describe('18. Phase A All 5 Shared-Pin (P_shared) Leak Closures', () => {
       return [];
     });
 
-    // 1. dossier-related: 0 workspace seeds must short-circuit without reading candidate_graph_nodes; seeded workspace must apply post-crawl + anchored velocity
+    // 1. dossier-related: single-CTE post-crawl gate (`ss.seed_count > 0 AND ss.has_crawled`), anchored velocity (`ws_pdm.has_ws_vel`), and empty nodes when unseeded
     const unseededRel = await loadPinRelatedPinsContext(sql, '900000000111', { workspaceId: 2 });
-    assert.equal(unseededRel.related_pins.length, 0);
-    assert.ok(queries.some((q) => /WITH ws_seeds AS/i.test(q) && /campaign_pin_graph_seeds/i.test(q) && /competitor_seed_pins/i.test(q)));
-    assert.equal(queries.some((q) => /FROM candidate_graph_nodes cgn/i.test(q)), false, 'Unseeded workspace must NEVER read global candidate_graph_nodes');
+    assert.equal(unseededRel.nodes.length, 0);
+    assert.equal(unseededRel.reverse_edges.length, 0);
+    assert.equal(unseededRel.seed_status, 'not_seeded');
+    const relCteCall = queries.find((q) => /WITH ws_seeds AS/i.test(q));
+    assert.ok(relCteCall && /campaign_pin_graph_seeds/i.test(relCteCall) && /competitor_seed_pins/i.test(relCteCall));
+    assert.match(relCteCall, /ON\s+ss\.seed_count\s*>\s*0/i, 'Outgoing candidate_graph_nodes branch must enforce workspace seed_count > 0');
+    assert.match(relCteCall, /ss\.has_crawled\s*=\s*TRUE\s+OR\s*\(\s*ss\.min_created_at\s+IS\s+NOT\s+NULL\s+AND\s+cgn\.extracted_at\s*>=\s*ss\.min_created_at\s*\)/i, 'Outgoing candidate_graph_nodes branch must enforce post-crawl gate');
+    assert.match(relCteCall, /ws_pdm\.has_ws_vel/i, 'Outgoing candidate_graph_nodes branch must compute workspace-anchored velocity');
 
-    const seededQueries = [];
-    const seededSql = createMockSql((q) => {
-      seededQueries.push(q);
-      if (/WITH ws_seeds AS/i.test(q)) {
-        return [{ seed_count: 1, min_created_at: '2026-12-05T00:00:00.000Z', has_crawled: true, ws_last_crawled_at: '2026-12-05T01:00:00.000Z', seed_status: 'crawled' }];
-      }
-      return [];
-    });
-    await loadPinRelatedPinsContext(seededSql, '900000000111', { workspaceId: 2 });
-    const relCall = seededQueries.find((q) => /FROM candidate_graph_nodes cgn/i.test(q));
-    assert.ok(relCall, 'Seeded workspace must query candidate_graph_nodes with anchored velocity & post-crawl gate');
-    assert.match(relCall, /ws_pdm\.has_ws_vel/i);
+    const seededSql = createMockSql((q) => (/WITH ws_seeds AS/i.test(q) ? [{
+      seed_count: 1, has_crawled: true, ws_last_crawled_at: '2026-12-05T01:00:00.000Z',
+      seed_status: 'crawled', total_nodes: 1,
+      nodes_json: [{ pin_id: '900000000222', title: 'Related Gem', save_count: 200, repin_count: 40, daily_save_velocity: 12 }],
+      reverse_json: [], arb_json: { total_candidates: 1, unindexed_count: 1, linkless_count: 0, linked_count: 1 }
+    }] : []));
+    const seededRel = await loadPinRelatedPinsContext(seededSql, '900000000111', { workspaceId: 2 });
+    assert.equal(seededRel.seed_status, 'crawled');
+    assert.equal(seededRel.nodes.length, 1);
+    assert.equal(seededRel.total_related_pins, 1);
 
     // 2. dossier-provenance: must use SSOT workspaceOwnsCreatorSql + workspaceHasFullSweepCreatorSql
     queries.length = 0;
     await loadPinCreatorProfileRow(sql, '900000000111', 2, 2);
     const provCall = queries.find((q) => /FROM competitor_profiles cp/i.test(q));
-    assert.ok(provCall);
-    assert.match(provCall, /folder_competitor_items/i);
-    assert.match(provCall, /sweep_mode = 'full_sweep'/i);
+    assert.ok(provCall && /folder_competitor_items/i.test(provCall) && /sweep_mode = 'full_sweep'/i.test(provCall));
 
-    // 3. dossier-builder + dossier-trajectory: strips pre-anchor snapshots & intraday_snapshots, and nulls gains_5d..15d when elapsed < window
+    // 3. dossier-builder + dossier-trajectory: strips pre-anchor snapshots & intraday_snapshots, strips raw metadata, and nulls gains_5d..15d when elapsed < window
     const dossier = buildUnifiedDossier({
-      cleanPinId: '900000000111',
-      workspaceId: 2,
-      wsAnchorDate: '2026-12-05',
-      serpRows: [],
-      creatorProfile: null,
+      cleanPinId: '900000000111', workspaceId: 2, wsAnchorDate: '2026-12-05', serpRows: [], creatorProfile: null,
       pin: {
-        pin_id: '900000000111',
-        title: 'Shared Pin',
-        save_count: 500,
-        repin_count: 120,
-        daily_save_velocity: 40,
-        daily_repin_velocity: 10,
-        gains_5d: 150,
-        gains_7d: 210,
-        gains_10d: 300,
-        gains_15d: 400,
+        pin_id: '900000000111', title: 'Shared Pin', save_count: 500, repin_count: 120,
+        daily_save_velocity: 40, daily_repin_velocity: 10, gains_5d: 150, gains_7d: 210, gains_10d: 300, gains_15d: 400,
         metadata: {
           intraday_snapshots: [
             { snapshot_date: '2026-12-03', recorded_at: '2026-12-03T10:00:00.000Z', save_count: 300, repin_count: 60 },
@@ -445,18 +434,21 @@ describe('18. Phase A All 5 Shared-Pin (P_shared) Leak Closures', () => {
         }
       },
       trajectoryRows: [
-        { pin_id: '900000000111', snapshot_date: '2026-12-03', save_count: 300, repin_count: 60, daily_save_velocity: 30 },
-        { pin_id: '900000000111', snapshot_date: '2026-12-05', save_count: 420, repin_count: 90, daily_save_velocity: 40 },
-        { pin_id: '900000000111', snapshot_date: '2026-12-07', save_count: 500, repin_count: 120, daily_save_velocity: 40 }
+        { pin_id: '900000000111', snapshot_date: '2026-12-03', save_count: 300, repin_count: 60, daily_save_velocity: 30, daily_repin_velocity: 8 },
+        { pin_id: '900000000111', snapshot_date: '2026-12-05', save_count: 420, repin_count: 90, daily_save_velocity: 40, daily_repin_velocity: 10 },
+        { pin_id: '900000000111', snapshot_date: '2026-12-07', save_count: 500, repin_count: 120, daily_save_velocity: 40, daily_repin_velocity: 15 }
       ]
     });
-    assert.equal(dossier.snapshots.some((s) => s.snapshot_date < '2026-12-05'), false, 'Pre-anchor snapshots must be stripped');
-    assert.equal(dossier.daily_trajectory.some((s) => s.snapshot_date < '2026-12-05'), false, 'Pre-anchor trajectory & intraday entries must be stripped');
-    const anchorSnap = dossier.snapshots.find((s) => s.snapshot_date === '2026-12-05');
-    assert.equal(anchorSnap?.daily_save_velocity, null, 'Anchor day velocity must be nulled');
-    const keptIntraday = dossier.creative.metadata.intraday_snapshots || [];
-    assert.equal(keptIntraday.length, 1);
-    assert.equal(keptIntraday[0].snapshot_date, '2026-12-06', 'Only post-anchor intraday_snapshots may survive');
+    assert.equal(dossier.snapshots, undefined, 'Legacy snapshots alias must be retired');
+    assert.equal(dossier.daily_trajectory, undefined, 'Legacy daily_trajectory alias must be retired');
+    assert.equal(dossier.creative.metadata, undefined, 'Raw creative.metadata must be stripped from canonical dossier');
+    assert.equal(dossier.trajectory.order, 'desc');
+    assert.equal(dossier.trajectory.anchor_date, '2026-12-05');
+    assert.equal(dossier.trajectory.daily_rows.some((s) => s.snapshot_date < '2026-12-05'), false, 'Pre-anchor trajectory & intraday entries must be stripped');
+    const anchorSnap = dossier.trajectory.daily_rows.find((s) => s.snapshot_date === '2026-12-05');
+    assert.equal(anchorSnap?.daily_save_velocity, null, 'Anchor day save velocity must be nulled');
+    assert.equal(anchorSnap?.daily_repin_velocity, null, 'Anchor day repin velocity must be nulled');
+    assert.ok(dossier.trajectory.daily_rows.some((s) => s.snapshot_date === '2026-12-06'), 'Post-anchor intraday checkpoint must survive in trajectory.daily_rows');
     assert.equal(dossier.creative.gains_5d, null, 'gains_5d must be null when elapsed days (2) < 5');
     assert.equal(dossier.creative.gains_7d, null, 'gains_7d must be null when elapsed days (2) < 7');
     assert.equal(dossier.creative.gains_10d, null, 'gains_10d must be null when elapsed days (2) < 10');

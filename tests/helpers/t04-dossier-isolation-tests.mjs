@@ -79,34 +79,34 @@ export async function runUniversalDossierSynthesisTests() {
         username: 'chef_demo',
         display_name: 'Chef &amp; Co.',
         is_active: true,
-        monthly_reach: 120000
+        monthly_reach: 120000,
+        is_watchlisted: true,
+        watchlist_status: 'full_sweep',
+        is_creator_tracked_pin: true,
+        workspace_tracked_pins: 1,
+        workspace_held_pins: 5
       }];
     }
-    if (q.includes('FROM workspace_newborn_pins wnp') && q.includes('discovery_surface')) {
+    if (q.includes('WITH ws_serp AS')) {
       return [{
-        pin_id: '444555666777888',
-        stage: 'watchlist',
-        qualified: true,
-        seed_query: 'garlic pasta',
-        discovery_surface: 'pin_serp_capsules',
-        discovered_surfaces: ['pin_serp_capsules'],
-        golden_score: 84.5,
-        is_golden_pin: true
-      }];
-    }
-    if (q.includes('FROM workspace_creator_tracked_pins wctp')) {
-      return [{
-        workspace_id: 1,
-        competitor_id: 77,
-        pin_id: '444555666777888',
-        enrollment_source: 'auto_serp',
-        source_folder_id: 9,
-        source_folder_name: 'Pasta &amp; Bowls',
-        creator_username: 'chef_demo',
-        creator_display_name: 'Chef &amp; Co.',
-        is_active: true,
-        enrolled_at: '2026-11-18T00:00:00.000Z',
-        updated_at: '2026-11-18T00:00:00.000Z'
+        serp_json: [],
+        campaigns_json: [{
+          folder_id: 9,
+          folder_name: 'Pasta &amp; Bowls',
+          seed_query: 'garlic pasta',
+          is_active: true,
+          source_type: 'tracked'
+        }],
+        newborn_json: {
+          pin_id: '444555666777888',
+          stage: 'watchlist',
+          qualified: true,
+          seed_query: 'garlic pasta',
+          discovery_surface: 'pin_serp_capsules',
+          discovered_surfaces: ['pin_serp_capsules'],
+          golden_score: 84.5,
+          is_golden_pin: true
+        }
       }];
     }
     return [];
@@ -127,16 +127,17 @@ export async function runUniversalDossierSynthesisTests() {
   assert.equal(dossier.creative.description, 'Rich & Creamy');
   assert.equal(dossier.creative.alt_text, 'Fresh & Hot');
   assert.equal(dossier.creative.destination_url, 'https://amazon.com/dp/B01?tag=pae&ref=1');
-  assert.equal(dossier.creative.utm_link, 'https://amazon.com/dp/B01?tag=pae&ref=1');
+  assert.equal(dossier.creative.tracked_link, null);
+  assert.equal(dossier.creative.board_name, 'Recipes & More');
   assert.deepEqual(dossier.creative.visual_annotations, ['Garlic & Pasta']);
-  assert.equal(dossier.pillar_1_creator_context.board_name, 'Recipes & More');
-  assert.equal(dossier.pillar_1_creator_context.creator_display_name, 'Chef & Co.');
-  assert.equal(dossier.pillar_1_creator_context.competitor_profile.display_name, 'Chef & Co.');
-  assert.equal('account_type' in dossier.pillar_1_creator_context.competitor_profile, false, 'competitor_profile must omit dropped account_type');
-  assert.equal(dossier.is_creator_tracked, true);
-  assert.equal(dossier.pillar_1_creator_context.is_creator_tracked_pin, true);
-  assert.equal(dossier.creator_tracked_pins.length, 1);
-  assert.equal(dossier.creator_tracked_pins[0].source_folder_name, 'Pasta & Bowls');
+  assert.equal(dossier.creator_summary.display_name, 'Chef & Co.');
+  assert.equal(dossier.creator_summary.is_owned, true);
+  assert.equal(dossier.creator_summary.is_creator_tracked_pin, true);
+  assert.equal(dossier.creator_summary.workspace_tracked_pins, 1);
+  assert.equal('account_type' in dossier.creator_summary, false, 'creator_summary must omit dropped account_type');
+  assert.equal('pillar_1_creator_context' in dossier, false, 'Phase E1 dossier must omit retired pillar_1_creator_context');
+  assert.equal(dossier.campaigns.length, 1);
+  assert.equal(dossier.campaigns[0].folder_name, 'Pasta & Bowls');
   assert.equal(dossier.newborn_context.stage, 'watchlist');
   assert.equal(dossier.newborn_context.is_golden_pin, true);
   assert.equal(

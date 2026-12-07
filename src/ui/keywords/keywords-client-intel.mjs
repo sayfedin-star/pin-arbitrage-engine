@@ -184,35 +184,38 @@ export function getKeywordsClientIntelMembers() {
           this.activeInspectorPinIndex = this.filteredPins.findIndex(p => String(p.pin_id) === String(pin.pin_id));
           this.isPinDrawerOpen = true;
           this.dossierData = null;
-          this.trajectoryData = null;
           const reqId = ++this._dossierReqCounter;
           if (this._dossierAbortController) { try { this._dossierAbortController.abort(); } catch (_) {} }
-          if (this._trajectoryAbortController) { try { this._trajectoryAbortController.abort(); } catch (_) {} }
           this._dossierAbortController = new AbortController();
-          this._trajectoryAbortController = new AbortController();
           this.$nextTick(() => { if (window.lucide) window.lucide.createIcons(); });
-          await Promise.all([
-            this.fetchPinDossier(pin.pin_id, this.selectedKeyword?.id, reqId, this._dossierAbortController.signal),
-            this.fetchPinTrajectory(pin.pin_id, this.selectedKeyword?.id, this.trajectoryRange, reqId, this._trajectoryAbortController.signal)
-          ]);
+          await this.fetchPinDossier(pin.pin_id, this.selectedKeyword?.id, reqId, this._dossierAbortController.signal);
         },
 
         closePinInspector() {
           this.isPinDrawerOpen = false;
           if (this._dossierAbortController) { try { this._dossierAbortController.abort(); } catch (_) {} }
-          if (this._trajectoryAbortController) { try { this._trajectoryAbortController.abort(); } catch (_) {} }
         },
 
         async fetchPinDossier(pinId, keywordId, reqId, signal) {
           this.isDossierLoading = true;
           try {
-            const url = this.getApiUrl('/api/keywords/pins/dossier?pin_id=' + encodeURIComponent(pinId) + (keywordId ? '&keyword_id=' + encodeURIComponent(keywordId) : ''));
+            const qs = keywordId
+              ? ('?keyword_id=' + encodeURIComponent(keywordId) + '&range=all')
+              : '?range=all';
+            const url = this.getApiUrl('/api/pins/' + encodeURIComponent(pinId) + qs);
             const res = await (window.apiFetch || fetch)(url, { signal });
             if (reqId !== this._dossierReqCounter) return;
             if (res.ok) {
               const data = await res.json();
-              this.dossierData = data?.dossier || data || null;
-              if (this.dossierData?.destination_url) this.hydratePinUrlGlobalSaves(this.dossierData.destination_url);
+              this.dossierData = (data && data.success !== false) ? data : null;
+              if (
+                this.dossierData &&
+                !this.dossierData?.domain_summary?.is_linkless &&
+                this.dossierData?.creative?.destination_url &&
+                this.dossierData.creative.url_global_saves == null
+              ) {
+                this.hydratePinUrlGlobalSaves(this.dossierData.creative.destination_url);
+              }
             }
           } catch (_) {
           } finally {
@@ -223,24 +226,24 @@ export function getKeywordsClientIntelMembers() {
           }
         },
 
-        async fetchPinTrajectory(pinId, keywordId, range, reqId, signal) {
-          this.isTrajectoryLoading = true;
-          try {
-            const qs = '?pin_id=' + encodeURIComponent(pinId) + '&range=' + encodeURIComponent(range || '14d') + (keywordId ? '&keyword_id=' + encodeURIComponent(keywordId) : '');
-            const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/keywords/pins/trajectory' + qs), { signal });
-            if (reqId !== this._dossierReqCounter) return;
-            if (res.ok) this.trajectoryData = await res.json();
-          } catch (_) {
-          } finally {
-            if (reqId === this._dossierReqCounter) this.isTrajectoryLoading = false;
-          }
-        },
-
         changeTrajectoryRange(range) {
           this.trajectoryRange = range;
-          if (!this.activeInspectorPin?.pin_id) return;
-          const reqId = this._dossierReqCounter;
-          this.fetchPinTrajectory(this.activeInspectorPin.pin_id, this.selectedKeyword?.id, range, reqId);
+        },
+
+        visibleTrajectoryRows() {
+          const raw = Array.isArray(this.dossierData?.trajectory?.daily_rows)
+            ? this.dossierData.trajectory.daily_rows
+            : [];
+          if (!raw.length) return [];
+          const asc = [...raw].sort((a, b) => {
+            const dCmp = String(a?.snapshot_date || '').localeCompare(String(b?.snapshot_date || ''));
+            if (dCmp !== 0) return dCmp;
+            return String(a?.recorded_at || '').localeCompare(String(b?.recorded_at || ''));
+          });
+          if (this.trajectoryRange === '7d') return asc.slice(-7);
+          if (this.trajectoryRange === '14d') return asc.slice(-14);
+          if (this.trajectoryRange === '30d') return asc.slice(-30);
+          return asc;
         },
 
         nextInspectorPin() {
@@ -254,7 +257,7 @@ export function getKeywordsClientIntelMembers() {
         },
 
         getInspectorAnnotations() {
-          const fromDossier = this.dossierData?.visual_annotations || this.dossierData?.annotations || [];
+          const fromDossier = this.dossierData?.creative?.visual_annotations || [];
           const fromPin = this.getPinVisualTags(this.activeInspectorPin);
           const merged = [...(Array.isArray(fromDossier) ? fromDossier.map(a => (typeof a === 'string' ? a : (a?.name || a?.label || ''))) : []), ...fromPin];
           return Array.from(new Set(merged.map(s => String(s || '').trim()).filter(Boolean)));
@@ -279,7 +282,7 @@ export function getKeywordsClientIntelMembers() {
             if (res.ok) {
               const data = await res.json();
               if (data?.success && data.global_saves !== undefined) {
-                if (this.dossierData) this.dossierData.url_global_saves = Number(data.global_saves);
+                if (this.dossierData?.creative) this.dossierData.creative.url_global_saves = Number(data.global_saves);
                 if (this.activeInspectorPin) this.activeInspectorPin.url_global_saves = Number(data.global_saves);
               }
             }

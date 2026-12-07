@@ -22,13 +22,9 @@ export function getPinDetailsClientWatchlistDeleteMembers() {
               if (delRes.ok && delData?.success !== false) {
                 this.isWatchlisted = false;
                 this.watchlistItemId = null;
-                if (this.dossier) {
-                  this.dossier.is_watchlisted = false;
-                  this.dossier.watchlist_item_id = null;
-                  if (this.dossier.watchlist) {
-                    this.dossier.watchlist.is_watchlisted = false;
-                    this.dossier.watchlist.item_id = null;
-                  }
+                if (this.dossier?.watchlist) {
+                  this.dossier.watchlist.is_watchlisted = false;
+                  this.dossier.watchlist.item_id = null;
                 }
                 this.showToast('Pin #' + this.pinId + ' removed from Watchlist');
               } else {
@@ -52,9 +48,7 @@ export function getPinDetailsClientWatchlistDeleteMembers() {
               this.isWatchlisted = true;
               this.watchlistItemId = savedId != null ? Number(savedId) : this.watchlistItemId;
               if (this.dossier) {
-                this.dossier.is_watchlisted = true;
-                this.dossier.watchlist_item_id = this.watchlistItemId;
-                this.dossier.watchlist = { ...(this.dossier.watchlist || {}), is_watchlisted: true, item_id: this.watchlistItemId };
+                this.dossier.watchlist = { is_watchlisted: true, item_id: this.watchlistItemId };
               }
               this.showToast('Pin #' + this.pinId + ' added to Watchlist');
             } else {
@@ -81,6 +75,10 @@ export function getPinDetailsClientWatchlistDeleteMembers() {
               const data = await res.json().catch(() => ({}));
               if (res.ok && data?.success !== false) {
                 this.isCreatorWatchlisted = false;
+                if (this.dossier?.creator_summary) {
+                  this.dossier.creator_summary.is_watchlisted = false;
+                  this.dossier.creator_summary.watchlist_status = 'not_watched';
+                }
                 this.showToast('@' + cleanUser + ' removed from Watchlist');
               } else {
                 this.showToast(data?.error || 'Could not remove creator from Watchlist', 'error');
@@ -98,6 +96,10 @@ export function getPinDetailsClientWatchlistDeleteMembers() {
               const data = await res.json().catch(() => ({}));
               if (res.ok && data?.success !== false) {
                 this.isCreatorWatchlisted = true;
+                if (this.dossier?.creator_summary) {
+                  this.dossier.creator_summary.is_watchlisted = true;
+                  this.dossier.creator_summary.watchlist_status = 'metrics_only';
+                }
                 this.showToast('@' + cleanUser + ' added to Watchlist');
               } else {
                 this.showToast(data?.error || 'Could not add creator to Watchlist', 'error');
@@ -124,6 +126,7 @@ export function getPinDetailsClientWatchlistDeleteMembers() {
               const data = await res.json().catch(() => ({}));
               if (res.ok && data?.success !== false) {
                 this.isDomainWatchlisted = false;
+                if (this.dossier?.domain_summary) this.dossier.domain_summary.is_watchlisted = false;
                 this.showToast(cleanDomain + ' removed from Watchlist');
               } else {
                 this.showToast(data?.error || 'Could not remove domain from Watchlist', 'error');
@@ -137,6 +140,7 @@ export function getPinDetailsClientWatchlistDeleteMembers() {
               const data = await res.json().catch(() => ({}));
               if (res.ok && data?.success !== false) {
                 this.isDomainWatchlisted = true;
+                if (this.dossier?.domain_summary) this.dossier.domain_summary.is_watchlisted = true;
                 this.showToast(cleanDomain + ' added to Watchlist');
               } else {
                 this.showToast(data?.error || 'Could not add domain to Watchlist', 'error');

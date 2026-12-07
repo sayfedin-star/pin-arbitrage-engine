@@ -1,6 +1,6 @@
 /**
  * Pin Details Client App — Dossier Loading, Sync, Related Fleet & Annotations Inspector
- * (`src/ui/pin-details/client-actions.mjs`)
+ * (`src/ui/pin-details/client-actions.mjs`, <= 255 LOC)
  */
 
 export function getPinDetailsClientActionsMembers() {
@@ -26,7 +26,11 @@ export function getPinDetailsClientActionsMembers() {
           try {
             const fetcher = typeof window !== 'undefined' ? (window.safeApiFetch || fetch) : fetch;
             if (!fetcher) return;
-            const qs = forceRefresh ? ('?refresh=true&_ts=' + Date.now()) : ('?_ts=' + Date.now());
+            const params = [];
+            if (this.originKeywordId) params.push('keyword_id=' + encodeURIComponent(String(this.originKeywordId)));
+            if (forceRefresh) params.push('refresh=true');
+            params.push('_ts=' + Date.now());
+            const qs = '?' + params.join('&');
             const timeoutSig = (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') ? AbortSignal.timeout(12000) : undefined;
             const combinedSig = (req.signal && timeoutSig && typeof AbortSignal !== 'undefined' && typeof AbortSignal.any === 'function')
               ? AbortSignal.any([req.signal, timeoutSig])
@@ -51,28 +55,16 @@ export function getPinDetailsClientActionsMembers() {
               }
               this.dossier = data;
               this.errorMessage = '';
-              this.isWatchlisted = Boolean(data?.is_watchlisted || data?.watchlist?.is_watchlisted);
-              this.watchlistItemId = data?.watchlist_item_id ?? data?.watchlist?.item_id ?? null;
-              this.trackedCampaigns = Array.isArray(data?.campaigns)
-                ? data.campaigns
-                : (Array.isArray(data?.tracked_campaigns) ? data.tracked_campaigns : []);
-              this.isDbBusy = Boolean(data?.is_degraded);
+              this.isDbBusy = false;
+              this.isWatchlisted = Boolean(data?.watchlist?.is_watchlisted);
+              this.watchlistItemId = data?.watchlist?.item_id ?? null;
+              this.isCreatorWatchlisted = Boolean(data?.creator_summary?.is_watchlisted);
+              this.isDomainWatchlisted = Boolean(data?.domain_summary?.is_watchlisted);
+              this.trackedCampaigns = Array.isArray(data?.campaigns) ? data.campaigns : [];
               this.rebuildDateMapCache();
 
-              if (data?.is_degraded) {
-                this._autoRefreshAttempts = (this._autoRefreshAttempts || 0) + 1;
-                if (this._autoRefreshAttempts <= 3) {
-                  const delayMs = this._autoRefreshAttempts === 1 ? 1200 : (this._autoRefreshAttempts === 2 ? 3000 : 5000);
-                  setTimeout(() => {
-                    if (this.pinId === requestPinId) this.loadDossier(true, true);
-                  }, delayMs);
-                }
-              } else {
-                this._autoRefreshAttempts = 0;
-              }
-              this.syncWatchlistStatuses(requestPinId);
-              if (this.dossier?.creative?.destination_url && this.dossier.creative.url_global_saves == null) {
-                this.hydrateUrlGlobalSaves(this.dossier.creative.destination_url, requestPinId);
+              if (!data?.domain_summary?.is_linkless && data?.creative?.destination_url && data.creative.url_global_saves == null) {
+                this.hydrateUrlGlobalSaves(data.creative.destination_url, requestPinId);
               }
             } else {
               const errData = await res.json().catch(() => ({}));
@@ -106,33 +98,6 @@ export function getPinDetailsClientActionsMembers() {
           }
         },
 
-        async syncWatchlistStatuses(expectedPinId = null) {
-          const targetPinId = expectedPinId || this.pinId;
-          const creatorUser = this.getCreatorUsername().toLowerCase();
-          const domainKey = this.isExternalDomain() ? this.getPinDomain() : '';
-          if (!creatorUser && !domainKey) return;
-          try {
-            const fetcher = typeof window !== 'undefined' ? (window.safeApiFetch || fetch) : fetch;
-            if (!fetcher) return;
-            const res = await fetcher('/api/watchlist?limit=500', { headers: { Accept: 'application/json' } });
-            if (!res.ok || targetPinId !== this.pinId) return;
-            const data = await res.json().catch(() => ({}));
-            const items = Array.isArray(data?.items) ? data.items : [];
-            if (creatorUser) {
-              this.isCreatorWatchlisted = items.some((it) =>
-                String(it?.entity_type || '').toLowerCase() === 'creator' &&
-                String(it?.entity_key || '').replace(/^@+/, '').trim().toLowerCase() === creatorUser
-              );
-            }
-            if (domainKey) {
-              this.isDomainWatchlisted = items.some((it) =>
-                String(it?.entity_type || '').toLowerCase() === 'domain' &&
-                String(it?.entity_key || '').trim().toLowerCase() === domainKey
-              );
-            }
-          } catch (_) {}
-        },
-
         async hydrateUrlGlobalSaves(url, expectedPinId = null) {
           if (!url) return;
           const targetPinId = expectedPinId || this.pinId;
@@ -142,12 +107,8 @@ export function getPinDetailsClientActionsMembers() {
             const res = await fetcher('/api/urls/global-saves?url=' + encodeURIComponent(url));
             if (targetPinId !== this.pinId || !res.ok) return;
             const data = await res.json().catch(() => null);
-            if (data && data.global_saves !== undefined) {
-              if (this.dossier?.creative) {
-                this.dossier.creative.url_global_saves = Number(data.global_saves || 0);
-              } else if (this.dossier) {
-                this.dossier.url_global_saves = Number(data.global_saves || 0);
-              }
+            if (data?.success && data.global_saves !== undefined && this.dossier?.creative) {
+              this.dossier.creative.url_global_saves = Number(data.global_saves || 0);
             }
           } catch (_) {}
         },
@@ -199,7 +160,8 @@ export function getPinDetailsClientActionsMembers() {
             const errCode = String(data?.error || data?.code || '').toUpperCase();
             if (res.status === 202 || (res.ok && data?.success !== false)) {
               const runLabel = data?.run?.id ? (' (Run #' + data.run.id + ')') : '';
-              this.showToast('Related pin fleet dispatched for #' + this.pinId + runLabel + '.');
+              this.showToast('Related pin crawl dispatched for #' + this.pinId + runLabel + '.');
+              await this.loadDossier(true, true);
             } else if (res.status === 503 && errCode.includes('TOKEN_MISSING')) {
               this.showToast('Fleet dispatch is unavailable because workflow authentication is not configured on this server.', 'error');
             } else if (res.status === 503) {

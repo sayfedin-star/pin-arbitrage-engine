@@ -104,6 +104,13 @@ export async function runPhase4A10CreatorsAndFoldersStoreRawTests() {
         metadata: {}
       }];
     }
+    if (/WITH ws_serp AS/i.test(q)) {
+      return [{
+        serp_json: [{ keyword_id: 50, keyword_name: DBL, rank_position: 2, is_displaced: false, crawled_at: new Date().toISOString() }],
+        campaigns_json: [],
+        newborn_json: null
+      }];
+    }
     if (/FROM keyword_serp_positions ksp[\s\S]*LEFT JOIN tracked_keywords tk/i.test(q)) {
       return [{ keyword_id: 50, keyword_name: DBL, rank_position: 2, is_displaced: false, crawled_at: new Date().toISOString() }];
     }
@@ -200,11 +207,11 @@ export async function runPhase4A10CreatorsAndFoldersStoreRawTests() {
       assert.equal(detailGet.statusCode, 200);
       assert.equal(detailGet.json().boards[0].name, ONCE);
 
-      // 3. REM-P2-5: Pin Dossier serp_positions / ranking_keywords, SERP Compare keyword, Folder reads & dispatch-audit
+      // 3. REM-P2-5: Pin Dossier dual_serp.ranking_keywords, SERP Compare keyword, Folder reads & dispatch-audit
       const pinDossier = await app.inject({ method: 'GET', url: '/api/pins/980000000555?refresh=true', headers: WS_HEADERS(2) });
       assert.equal(pinDossier.statusCode, 200, pinDossier.body);
-      assert.equal(pinDossier.json().serp_positions[0].keyword_name, ONCE);
-      assert.equal(pinDossier.json().pillar_2_keywords_context.ranking_keywords[0].keyword, ONCE);
+      assert.equal(pinDossier.json().dual_serp.ranking_keywords[0].keyword, ONCE);
+      assert.equal(pinDossier.json().serp_positions, undefined);
 
       const serpCmp = await app.inject({ method: 'GET', url: '/api/keywords/serp-compare?keyword_id=50', headers: WS_HEADERS(2) });
       assert.equal(serpCmp.statusCode, 200);

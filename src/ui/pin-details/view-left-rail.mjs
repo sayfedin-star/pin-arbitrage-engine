@@ -1,6 +1,6 @@
 /**
  * Pin Details UI — Left Visual Asset & Provenance Rail
- * (`src/ui/pin-details/view-left-rail.mjs`)
+ * (`src/ui/pin-details/view-left-rail.mjs`, <= 265 LOC)
  */
 
 export function getPinDetailsLeftRailHtml() {
@@ -11,7 +11,7 @@ export function getPinDetailsLeftRailHtml() {
       <div class="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden shadow-xs flex flex-col">
         <div class="relative w-full aspect-[2/3] max-h-[500px] overflow-hidden flex items-center justify-center" :style="'background-color: ' + safeColor(dossier?.creative?.dominant_color, '#e2e8f0')">
           <img
-            :src="resolveHdImageUrl(dossier?.creative?.image_hd_url || dossier?.creative?.image_url)"
+            :src="resolveHdImageUrl(dossier?.creative?.image_url)"
             :alt="decodeText(dossier?.creative?.alt_text || dossier?.creative?.title || ('Pin ' + pinId))"
             @load="onImageLoad($event)"
             @error="if (window.handlePinImgError) { window.handlePinImgError($el); } else if ($el.src !== (dossier?.creative?.image_url || '')) { $el.src = (dossier?.creative?.image_url || ''); }"
@@ -49,18 +49,18 @@ export function getPinDetailsLeftRailHtml() {
             <span class="font-mono tabular-nums text-slate-700 dark:text-slate-300" x-text="getResolutionRatioText()"></span>
           </div>
 
-          <template x-if="dossier?.creative?.image_signature || dossier?.algorithmic_intelligence?.image_signature">
+          <template x-if="dossier?.creative?.image_signature">
             <div class="flex items-center justify-between text-[11px] pt-1.5 border-t border-slate-200/80 dark:border-slate-800">
               <span class="text-slate-500 dark:text-slate-400 font-medium">Perceptual Hash</span>
               <button
                 type="button"
-                @click="copyText(dossier?.creative?.image_signature || dossier?.algorithmic_intelligence?.image_signature, 'Perceptual Hash')"
+                @click="copyText(dossier.creative.image_signature, 'Perceptual Hash')"
                 class="font-mono tabular-nums text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white inline-flex items-center gap-1 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500 rounded px-1"
                 aria-label="Copy perceptual image hash"
                 title="Copy perceptual hash"
               >
-                <span x-text="(dossier?.creative?.image_signature || dossier?.algorithmic_intelligence?.image_signature || '').slice(0, 12) + '...'"></span>
-                <svg class="w-3 h-3 text-slate-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
+                <span x-text="(dossier.creative.image_signature || '').slice(0, 12) + '...'"></span>
+                <svg class="w-3 h-3 text-slate-500 dark:text-slate-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
               </button>
             </div>
           </template>
@@ -75,109 +75,79 @@ export function getPinDetailsLeftRailHtml() {
         </div>
 
         <!-- Creator Attribution & 1-Click Watchlist Toggle -->
-        <div class="space-y-2.5">
-          <div class="flex items-start justify-between gap-2">
-            <span class="text-slate-500 dark:text-slate-400 shrink-0">Creator</span>
-            <div class="text-right min-w-0">
-              <template x-if="getCreatorUsername()">
-                <div class="flex flex-col items-end gap-1.5">
-                  <div class="flex items-center justify-end gap-1.5 flex-wrap">
-                    <a
-                      :href="getCreatorProfileUrl()"
-                      class="font-mono font-semibold text-slate-900 dark:text-slate-100 hover:underline inline-flex items-center gap-0.5 truncate max-w-[190px]"
-                      :title="'Open Creator Studio for @' + getCreatorUsername()"
-                    >
-                      <span>@</span><span x-text="getCreatorUsername()"></span>
-                    </a>
-                    <template x-if="dossier?.algorithmic_intelligence?.creator_is_verified_merchant">
-                      <span class="inline-flex items-center text-slate-500 dark:text-slate-400" title="Verified Merchant">
-                        <svg class="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
-                      </span>
-                    </template>
-                  </div>
-                  <button
-                    type="button"
-                    @click="toggleCreatorWatchlist(getCreatorUsername())"
-                    :disabled="isCreatorWatchlistBusy"
-                    :aria-pressed="isCreatorWatchlisted ? 'true' : 'false'"
-                    :class="isCreatorWatchlisted
-                      ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100'
-                      : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-slate-200 dark:border-slate-700'"
-                    class="px-2 py-0.5 rounded-md text-[10px] font-semibold border transition inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
-                    :title="isCreatorWatchlisted ? 'Remove creator from Watchlist' : 'Add creator to Watchlist'"
+        <div class="flex items-start justify-between gap-2">
+          <span class="text-slate-500 dark:text-slate-400 shrink-0">Creator</span>
+          <div class="text-right min-w-0">
+            <template x-if="getCreatorUsername()">
+              <div class="flex flex-col items-end gap-1.5">
+                <div class="flex items-center justify-end gap-1.5 flex-wrap">
+                  <a
+                    :href="getCreatorProfileUrl()"
+                    class="font-mono font-semibold text-slate-900 dark:text-slate-100 hover:underline inline-flex items-center gap-0.5 truncate max-w-[190px]"
+                    :title="'Open Creator Studio for @' + getCreatorUsername()"
                   >
-                    <span x-text="isCreatorWatchlistBusy ? 'Saving...' : (isCreatorWatchlisted ? 'Watchlisted' : '+ Watchlist')"></span>
-                  </button>
+                    <span>@</span><span x-text="getCreatorUsername()"></span>
+                  </a>
+                  <template x-if="dossier?.creator_summary?.is_verified_merchant">
+                    <span class="inline-flex items-center text-slate-500 dark:text-slate-400" title="Verified Merchant">
+                      <svg class="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
+                    </span>
+                  </template>
                 </div>
-              </template>
-              <template x-if="!getCreatorUsername()">
-                <span class="text-slate-500 dark:text-slate-400">Unattributed</span>
-              </template>
-              <template x-if="!getCreatorDbMetrics().hasMetrics && getCreatorDbMetrics().followers">
-                <div class="text-[10px] text-slate-500 dark:text-slate-400 font-mono tabular-nums mt-0.5" x-text="formatNumber(getCreatorDbMetrics().followers) + ' followers'"></div>
-              </template>
-            </div>
-          </div>
-
-          <!-- Creator Account Telemetry Card -->
-          <template x-if="getCreatorDbMetrics().hasMetrics">
-            <div data-testid="creator-db-metrics" class="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 p-2.5 space-y-2">
-              <div class="grid grid-cols-3 gap-1.5 text-center">
-                <div class="rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-1.5 py-1.5">
-                  <div class="text-[9px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Total audience</div>
-                  <div
-                    class="text-[11.5px] font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-0.5 truncate"
-                    :title="getCreatorDbMetrics().totalAudience != null ? formatNumber(getCreatorDbMetrics().totalAudience) + ' total audience' : ''"
-                    x-text="formatCreatorMetric(getCreatorDbMetrics().totalAudience)"
-                  ></div>
-                </div>
-                <div class="rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-1.5 py-1.5">
-                  <div class="text-[9px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Impressions</div>
-                  <div
-                    class="text-[11.5px] font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-0.5 truncate"
-                    :title="getCreatorDbMetrics().impressions != null ? formatNumber(getCreatorDbMetrics().impressions) + ' impressions' : ''"
-                    x-text="formatCreatorMetric(getCreatorDbMetrics().impressions)"
-                  ></div>
-                </div>
-                <div class="rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 px-1.5 py-1.5">
-                  <div class="text-[9px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Total pins</div>
-                  <div
-                    class="text-[11.5px] font-bold font-mono tabular-nums text-slate-900 dark:text-slate-100 mt-0.5 truncate"
-                    x-text="formatNumber(getCreatorDbMetrics().totalPins || 0)"
-                  ></div>
-                </div>
+                <button
+                  type="button"
+                  @click="toggleCreatorWatchlist(getCreatorUsername())"
+                  :disabled="isCreatorWatchlistBusy"
+                  :aria-pressed="isCreatorWatchlisted ? 'true' : 'false'"
+                  :class="isCreatorWatchlisted
+                    ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100'
+                    : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-slate-200 dark:border-slate-700'"
+                  class="px-2 py-0.5 rounded-md text-[10px] font-semibold border transition inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
+                  :title="isCreatorWatchlisted ? 'Remove creator from Watchlist' : 'Add creator to Watchlist'"
+                >
+                  <span x-text="isCreatorWatchlistBusy ? 'Saving...' : (isCreatorWatchlisted ? 'Watchlisted' : '+ Watchlist')"></span>
+                </button>
               </div>
-              <template x-if="(getCreatorDbMetrics().totalBoards > 0) || (getCreatorDbMetrics().followers > 0)">
-                <div class="flex items-center justify-between text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400 px-0.5">
-                  <span x-text="getCreatorDbMetrics().totalBoards > 0 ? (formatNumber(getCreatorDbMetrics().totalBoards) + ' boards') : ''"></span>
-                  <span x-text="getCreatorDbMetrics().followers > 0 ? (formatNumber(getCreatorDbMetrics().followers) + ' followers') : ''"></span>
-                </div>
-              </template>
-            </div>
-          </template>
+            </template>
+            <template x-if="!getCreatorUsername()">
+              <span class="text-slate-500 dark:text-slate-400">Unattributed</span>
+            </template>
+          </div>
         </div>
 
-        <!-- Board Name -->
+        <!-- Board Name & Clickable Board URL -->
         <div class="flex items-start justify-between gap-2 border-t border-slate-100 dark:border-slate-800 pt-2.5">
           <span class="text-slate-500 dark:text-slate-400 shrink-0">Board</span>
           <div class="text-right min-w-0">
-            <template x-if="dossier?.pillar_1_creator_context?.board_name">
-              <span class="font-semibold text-slate-800 dark:text-slate-200 block truncate" x-text="decodeText(dossier.pillar_1_creator_context.board_name)"></span>
+            <template x-if="dossier?.creative?.board_name && dossier?.creative?.board_url">
+              <a
+                :href="safeUrl(dossier.creative.board_url)"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="font-semibold text-slate-800 dark:text-slate-200 hover:underline block truncate"
+                x-text="decodeText(dossier.creative.board_name)"
+              ></a>
             </template>
-            <template x-if="!dossier?.pillar_1_creator_context?.board_name">
-              <span class="text-slate-400 font-mono">—</span>
+            <template x-if="dossier?.creative?.board_name && !dossier?.creative?.board_url">
+              <span class="font-semibold text-slate-800 dark:text-slate-200 block truncate" x-text="decodeText(dossier.creative.board_name)"></span>
             </template>
-            <template x-if="dossier?.algorithmic_intelligence?.board_metrics?.pin_count">
-              <div class="text-[10px] text-slate-500 dark:text-slate-400 font-mono tabular-nums" x-text="formatNumber(dossier.algorithmic_intelligence.board_metrics.pin_count) + ' pins in board'"></div>
+            <template x-if="!dossier?.creative?.board_name">
+              <span class="text-slate-500 dark:text-slate-400 font-mono">—</span>
+            </template>
+            <template x-if="dossier?.creative?.board_pin_count">
+              <div class="text-[10px] text-slate-500 dark:text-slate-400 font-mono tabular-nums" x-text="formatNumber(dossier.creative.board_pin_count) + ' pins in board'"></div>
             </template>
           </div>
         </div>
 
-        <!-- Destination Domain, External URL, Copy & 1-Click Watchlist Domain -->
+        <!-- Destination Domain / Authoritative Linkless State & DB-backed Article Saves -->
         <div class="flex items-start justify-between gap-2 border-t border-slate-100 dark:border-slate-800 pt-2.5">
           <span class="text-slate-500 dark:text-slate-400 shrink-0">Destination</span>
           <div class="text-right min-w-0 max-w-[215px] space-y-1">
-            <template x-if="getPinDomain()">
+            <template x-if="dossier?.domain_summary?.is_linkless">
+              <span class="inline-flex items-center px-2 py-0.5 rounded-md text-[10.5px] font-medium bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700">Uploaded by user</span>
+            </template>
+            <template x-if="!dossier?.domain_summary?.is_linkless && getPinDomain()">
               <a
                 :href="getDomainProfileUrl()"
                 class="font-mono font-semibold text-slate-900 dark:text-slate-100 hover:underline truncate block"
@@ -185,10 +155,7 @@ export function getPinDetailsLeftRailHtml() {
                 x-text="getPinDomain()"
               ></a>
             </template>
-            <template x-if="!getPinDomain()">
-              <span class="text-slate-500 dark:text-slate-400">No outbound domain</span>
-            </template>
-            <template x-if="dossier?.creative?.destination_url">
+            <template x-if="!dossier?.domain_summary?.is_linkless && dossier?.creative?.destination_url">
               <div class="flex items-center justify-end gap-2">
                 <a
                   :href="safeUrl(dossier.creative.destination_url)"
@@ -226,10 +193,10 @@ export function getPinDetailsLeftRailHtml() {
                 </button>
               </div>
             </template>
-            <template x-if="dossier?.creative?.url_global_saves != null || dossier?.url_global_saves != null">
+            <template x-if="dossier?.creative?.url_global_saves != null">
               <div class="text-[10.5px] text-slate-600 dark:text-slate-300 font-mono tabular-nums font-medium flex items-center justify-end gap-1 pt-0.5">
                 <span>Article saves:</span>
-                <span class="font-semibold text-slate-900 dark:text-slate-100" x-text="formatNumber(dossier?.creative?.url_global_saves ?? dossier?.url_global_saves ?? 0)"></span>
+                <span class="font-semibold text-slate-900 dark:text-slate-100" x-text="formatNumber(dossier.creative.url_global_saves)"></span>
               </div>
             </template>
             <template x-if="Number(computeViralityRatio()) >= 5.0">
@@ -276,7 +243,7 @@ export function getPinDetailsLeftRailHtml() {
           </div>
         </template>
 
-        <!-- Related Pins Fleet Dispatch & Discovery Link -->
+        <!-- Related Pins Graph Launch -->
         <div class="pt-2.5 border-t border-slate-100 dark:border-slate-800 space-y-2">
           <div class="text-[10px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">Related Pin Graph</div>
           <button
@@ -286,15 +253,8 @@ export function getPinDetailsLeftRailHtml() {
             class="w-full py-2 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
           >
             <i data-lucide="git-branch" class="w-3.5 h-3.5" aria-hidden="true"></i>
-            <span x-text="isLaunchingRelatedFleet ? 'Dispatching Fleet...' : 'Launch Related Fleet'"></span>
+            <span x-text="isLaunchingRelatedFleet ? 'Dispatching Fleet...' : 'Launch Related Pins'"></span>
           </button>
-          <a
-            :href="'/discover?search=' + encodeURIComponent(pinId)"
-            class="w-full py-1.5 px-3 rounded-xl border border-transparent hover:border-slate-200 dark:hover:border-slate-700 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white text-[11px] font-medium flex items-center justify-center gap-1 transition"
-          >
-            <span>Open in Discovery</span>
-            <svg class="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7"/><path d="M7 7h10v10"/></svg>
-          </a>
         </div>
       </div>
 

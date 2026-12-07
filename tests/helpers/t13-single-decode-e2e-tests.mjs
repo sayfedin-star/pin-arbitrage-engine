@@ -63,6 +63,19 @@ export async function runPhase4A9SingleDecodeE2eTests() {
         }
       }];
     }
+    if (/WITH ws_serp AS/i.test(q)) {
+      return [{
+        serp_json: [{
+          keyword_id: 50,
+          keyword_name: DOUBLE_ENCODED_RAW,
+          rank_position: 1,
+          is_displaced: false,
+          crawled_at: new Date().toISOString()
+        }],
+        campaigns_json: [{ folder_id: 10, folder_name: DOUBLE_ENCODED_RAW, seed_query: DOUBLE_ENCODED_RAW, notes: DOUBLE_ENCODED_RAW, source_type: 'tracked' }],
+        newborn_json: null
+      }];
+    }
     if (/FROM campaign_tracked_pins/i.test(q) && /seed_query/i.test(q) && /folder_name/i.test(q) && !/WITH tracked_folders/i.test(q)) {
       return [{ folder_id: 10, folder_name: DOUBLE_ENCODED_RAW, seed_query: DOUBLE_ENCODED_RAW, notes: DOUBLE_ENCODED_RAW, source_type: 'tracked' }];
     }
@@ -153,18 +166,18 @@ export async function runPhase4A9SingleDecodeE2eTests() {
 
   const app = makeTestApp({ sql });
   try {
-    // (a) GET /api/pins/:pin_id — 1x decode + zero 500 on hostile metadata.description/alt_text
+    // (a) GET /api/pins/:pin_id — 1x decode + zero 500 on hostile metadata.description/alt_text + zero raw metadata leak
     const pinRes = await app.inject({ method: 'GET', url: '/api/pins/900000000901', headers: WS_HEADERS(1) });
     assert.equal(pinRes.statusCode, 200);
     const pinBody = pinRes.json();
     assert.equal(pinBody.creative.title, SINGLE_DECODED_EXPECTED);
-    assert.equal(pinBody.pillar_1_creator_context.board_name, SINGLE_DECODED_EXPECTED);
-    assert.equal(pinBody.creative.metadata.title, SINGLE_DECODED_EXPECTED);
-    assert.equal(pinBody.creative.metadata.board_name, SINGLE_DECODED_EXPECTED);
-    assert.equal(pinBody.creative.metadata.pinner.full_name, SINGLE_DECODED_EXPECTED);
+    assert.equal(pinBody.creative.board_name, SINGLE_DECODED_EXPECTED);
+    assert.equal(pinBody.creative.alt_text, SINGLE_DECODED_EXPECTED);
+    assert.equal(pinBody.creator_summary.display_name, SINGLE_DECODED_EXPECTED);
     assert.equal(pinBody.creative.visual_annotations[0], SINGLE_DECODED_EXPECTED);
-    assert.equal(pinBody.creative.metadata.annotations_with_links[0].name, SINGLE_DECODED_EXPECTED);
-    assert.equal(pinBody.tracked_campaigns[0].seed_query, SINGLE_DECODED_EXPECTED);
+    assert.equal(pinBody.creative.visual_annotations_detailed[0].name, SINGLE_DECODED_EXPECTED);
+    assert.equal(pinBody.campaigns[0].seed_query, SINGLE_DECODED_EXPECTED);
+    assert.equal(pinBody.creative.metadata, undefined);
 
     // (b) GET /api/keywords/trends — zero 500 on hostile popular_pins objects
     await withMockedGlobalFetch(async () => new Response(JSON.stringify([{ term: 'autumn', counts: [10] }]), {
@@ -177,15 +190,19 @@ export async function runPhase4A9SingleDecodeE2eTests() {
       assert.equal(trendRes.json().popular_pins[0].image_url, '');
     });
 
-    // (c) GET /api/keywords/pins/dossier — 1x decode (no 2x on top-level fields)
-    const kwPinRes = await app.inject({ method: 'GET', url: '/api/keywords/pins/dossier?pin_id=900000000901&keyword_id=50&refresh=true', headers: WS_HEADERS(1) });
+    // (c) Unified GET /api/pins/:pin_id?keyword_id=50&range=all — 1x decode + retired /api/keywords/pins/dossier returns 404
+    const kwPinRes = await app.inject({ method: 'GET', url: '/api/pins/900000000901?keyword_id=50&range=all', headers: WS_HEADERS(1) });
     assert.equal(kwPinRes.statusCode, 200);
     const kwPin = kwPinRes.json();
-    assert.equal(kwPin.title, SINGLE_DECODED_EXPECTED);
-    assert.equal(kwPin.description, SINGLE_DECODED_EXPECTED);
-    assert.equal(kwPin.board_name, SINGLE_DECODED_EXPECTED);
-    assert.equal(kwPin.seo_alt_text, SINGLE_DECODED_EXPECTED);
-    assert.equal(kwPin.creator_name, SINGLE_DECODED_EXPECTED);
+    assert.equal(kwPin.focused_keyword_id, 50);
+    assert.equal(kwPin.creative.title, SINGLE_DECODED_EXPECTED);
+    assert.equal(kwPin.creative.description, SINGLE_DECODED_EXPECTED);
+    assert.equal(kwPin.creative.board_name, SINGLE_DECODED_EXPECTED);
+    assert.equal(kwPin.creative.alt_text, SINGLE_DECODED_EXPECTED);
+    assert.equal(kwPin.creator_summary.display_name, SINGLE_DECODED_EXPECTED);
+    assert.equal(kwPin.dual_serp.ranking_keywords[0].keyword, SINGLE_DECODED_EXPECTED);
+    const legacyKwDossierRes = await app.inject({ method: 'GET', url: '/api/keywords/pins/dossier?pin_id=900000000901&keyword_id=50', headers: WS_HEADERS(1) });
+    assert.equal(legacyKwDossierRes.statusCode, 404);
 
     // (d) GET /api/keywords/serp-compare — 1x decode on current_pins & dropped_out_pins
     const serpRes = await app.inject({ method: 'GET', url: '/api/keywords/serp-compare?keyword_id=50', headers: WS_HEADERS(1) });

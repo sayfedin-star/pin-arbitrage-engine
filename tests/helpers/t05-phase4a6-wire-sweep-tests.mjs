@@ -14,9 +14,9 @@ import {
   listKeywords,
   getKeywordPins,
   getKeywordSERPComparison,
-  getPinDeepDossier,
   fetchVisualSearchLens
 } from '../../src/modules/keywords/serp-dossier-service.mjs';
+import { fetchUniversalPinDossier } from '../../src/modules/pins/dossier-reader.mjs';
 import {
   buildFolderCrossoverMatrix
 } from '../../src/modules/keywords/folders-crossover-builders.mjs';
@@ -155,7 +155,7 @@ export async function runPhase4A6WireUrlSweepTests() {
   assert.equal(expRows[1].idea_url, '/ideas/hot-matcha/2/');
   assert.equal(expRows[1].image_url, null);
 
-  // 7. serp-pin-dossier (getPinDeepDossier): rejects //evil.example.com/board/ & preserves https://i.pinimg.com/... and //www.pinterest.com/chef/board/
+  // 7. unified pin dossier (fetchUniversalPinDossier): rejects //evil.example.com/board/ & preserves https://i.pinimg.com/... and //www.pinterest.com/chef/board/
   const makeProtoDossierSql = (boardUrlVal) => createMockSql((q) => {
     if (/WITH kw_workspaces AS|BOOL_OR\(wid\s*=/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
     if (/WITH visible_links/i.test(q)) return [{ owned: true, anchor_ts: '2026-12-01T00:00:00.000Z' }];
@@ -164,12 +164,12 @@ export async function runPhase4A6WireUrlSweepTests() {
     }
     return [];
   });
-  const dProtoEvil = await getPinDeepDossier(makeProtoDossierSql(evilProto), '900111222444', 77, { workspaceId: 1, forceRefresh: true });
-  assert.equal(dProtoEvil.image_url, 'https://i.pinimg.com/736x/good.jpg');
-  assert.equal(dProtoEvil.destination_url, '');
-  assert.equal(dProtoEvil.board_url, null);
-  const dProtoOk = await getPinDeepDossier(makeProtoDossierSql('//www.pinterest.com/chef/board/'), '900111222444', 77, { workspaceId: 1, forceRefresh: true });
-  assert.equal(dProtoOk.board_url, 'https://www.pinterest.com/chef/board/');
+  const dProtoEvil = await fetchUniversalPinDossier({ sql: makeProtoDossierSql(evilProto), pinId: '900111222444', workspaceId: 1, focusedKeywordId: 77 });
+  assert.equal(dProtoEvil.creative.image_url, 'https://i.pinimg.com/736x/good.jpg');
+  assert.equal(dProtoEvil.creative.destination_url, '');
+  assert.equal(dProtoEvil.creative.board_url, null);
+  const dProtoOk = await fetchUniversalPinDossier({ sql: makeProtoDossierSql('//www.pinterest.com/chef/board/'), pinId: '900111222444', workspaceId: 1, focusedKeywordId: 77 });
+  assert.equal(dProtoOk.creative.board_url, 'https://www.pinterest.com/chef/board/');
 
   // 8. #82 Regression: listKeywords & getKeywordSERPComparison sanitize keyword.metadata, top_pin_image, top_pin_title & popular_pins
   const kwMetaXssSql = createMockSql((q) => {

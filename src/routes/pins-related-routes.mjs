@@ -38,7 +38,14 @@ export function registerPinRelatedRoutes(app) {
         limit,
         offset
       });
-      return jsonResponse({ success: true, ...payload }, 200, 15);
+      return jsonResponse({
+        success: true,
+        seed_pin_id: pinId,
+        ...payload,
+        limit,
+        offset,
+        related_pins: payload.nodes
+      }, 200, 15);
     } catch (err) {
       if (err?.status === 400 || err?.status === 404) {
         return jsonResponse({

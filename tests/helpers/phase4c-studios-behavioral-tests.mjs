@@ -191,6 +191,41 @@ export async function runPhase4CStudiosBehavioralTests() {
       const method = String(opts.method || 'GET').toUpperCase();
       const body = opts.body ? JSON.parse(opts.body) : null;
       pinReqs.push({ url: u, method, body });
+      if (u.startsWith('/api/pins/1098245059167667976')) {
+        return makeJsonRes({
+          success: true,
+          pin_id: '1098245059167667976',
+          focused_keyword_id: null,
+          watchlist: { is_watchlisted: true, item_id: 55 },
+          creative: {
+            title: 'Artisan Bread',
+            destination_url: 'https://bakerypro.com/bread',
+            clean_domain: 'bakerypro.com',
+            is_linkless: false,
+            url_global_saves: 420,
+            save_count: 140,
+            repin_count: 30
+          },
+          seo: {},
+          creator_summary: {
+            username: 'artisan_baker',
+            is_owned: true,
+            is_watchlisted: true,
+            watchlist_status: 'full_sweep'
+          },
+          domain_summary: {
+            domain: 'bakerypro.com',
+            display_label: 'bakerypro.com',
+            is_linkless: false,
+            is_watchlisted: true
+          },
+          dual_serp: { ranking_keywords: [] },
+          trajectory: { order: 'desc', is_day1_baseline: false, anchor_date: '2026-12-01', daily_rows: [] },
+          related_pins: { seed_status: 'not_seeded', nodes: [], reverse_edges: [] },
+          campaigns: [],
+          newborn_context: null
+        });
+      }
       return makeJsonRes({ success: true, item: { id: 55 } });
     }
   });
@@ -220,9 +255,18 @@ export async function runPhase4CStudiosBehavioralTests() {
   await pinApp.toggleDomainWatchlist('bakerypro.com');
   assert.equal(pinApp.isDomainWatchlisted, true);
   assert.ok(pinReqs.some((r) => r.url === '/api/watchlist' && r.method === 'POST' && r.body?.entity_type === 'domain' && r.body?.entity_key === 'bakerypro.com'));
-  pinApp.dossier = { pillar_1_creator_context: { creator_username: 'artisan_baker' }, creative: { clean_domain: 'bakerypro.com' } };
-  await pinApp.syncWatchlistStatuses('1098245059167667976');
-  assert.ok(pinReqs.some((r) => r.url === '/api/watchlist?limit=500'), 'Pin Dossier watchlist hydration must use limit=500');
+
+  pinReqs.length = 0;
+  pinApp.isWatchlisted = false;
+  pinApp.isCreatorWatchlisted = false;
+  pinApp.isDomainWatchlisted = false;
+  await pinApp.loadDossier();
+  assert.equal(pinApp.isWatchlisted, true, 'loadDossier must hydrate pin watchlist state from unified payload');
+  assert.equal(pinApp.isCreatorWatchlisted, true, 'loadDossier must hydrate creator watchlist state from unified payload');
+  assert.equal(pinApp.isDomainWatchlisted, true, 'loadDossier must hydrate domain watchlist state from unified payload');
+  assert.equal(pinApp.dossier?.creative?.url_global_saves, 420, 'loadDossier must hydrate DB-backed url_global_saves directly');
+  assert.equal(pinReqs.some((r) => r.url.startsWith('/api/watchlist')), false, 'Pin Dossier must NOT fire /api/watchlist?limit=500 waterfall');
+  assert.equal(pinReqs.some((r) => r.url.startsWith('/api/urls/global-saves')), false, 'Pin Dossier must skip /api/urls/global-saves when DB url_global_saves is present');
 
   // 4. Radar Alpine VM Proxy audit + pinGain repin-only breakout + organic domain guard
   const radarHtml = getRadarPageHtml('pulse', '42');

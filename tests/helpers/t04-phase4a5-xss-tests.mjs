@@ -90,17 +90,21 @@ export async function runPhase4A5PinXssSanitizationTests() {
         username: 'chef',
         display_name: 'Chef &amp; Co',
         avatar_url: '&#106;avascript:alert(15)',
+        website_url: 'javascript:alert(16)',
         is_active: true,
         metadata: { website_url: 'javascript:alert(16)', image_url: validImg }
       }];
     }
-    if (q.includes('FROM keyword_serp_positions')) {
+    if (q.includes('WITH ws_serp AS')) {
       return [{
-        keyword_id: 5,
-        keyword_name: 'boho decor',
-        rank_position: 3,
-        crawled_at: '2026-11-28T10:00:00Z',
-        metadata: { pinner: { image_small_url: 'javascript:alert(17)' } }
+        serp_json: [{
+          keyword_id: 5,
+          keyword_name: 'boho decor',
+          rank_position: 3,
+          crawled_at: '2026-11-28T10:00:00Z'
+        }],
+        campaigns_json: [],
+        newborn_json: null
       }];
     }
     if (q.includes('FROM pins_daily_metrics')) {
@@ -127,12 +131,11 @@ export async function runPhase4A5PinXssSanitizationTests() {
     assert.equal(/javascript:|&#106;|vbscript:|data:text\/html/i.test(wire), false, 'Pin dossier wire JSON must contain 0 dangerous URL schemes');
     assert.equal(body.creative.image_url, '');
     assert.equal(body.creative.destination_url, '');
-    assert.equal(body.creative.metadata.pinner.image_small_url, undefined);
-    assert.equal(body.algorithmic_intelligence.board_metrics.board_url, null);
-    assert.equal(body.algorithmic_intelligence.board_metrics.cover_url, null);
-    assert.equal(body.algorithmic_intelligence.board_metrics.thumbnail_url, null);
-    assert.equal(body.pillar_1_creator_context.competitor_profile.avatar_url, null);
-    assert.equal(body.pillar_1_creator_context.competitor_profile.metadata.image_url, validImg);
+    assert.equal(body.creative.tracked_link, null);
+    assert.equal(body.creative.board_url, 'https://www.pinterest.com/chef/chef-board/', 'Poisoned board_url must be stripped and safely fall back to canonical Pinterest board URL');
+    assert.equal(body.creative.metadata, undefined, 'Raw metadata must be stripped from canonical dossier wire payload');
+    assert.equal(body.creator_summary.avatar_url, null);
+    assert.equal(body.creator_summary.website_url, null);
     const bohoAnn = body.creative.visual_annotations_detailed.find((a) => a.name === 'Boho & Chic');
     const safeAnn = body.creative.visual_annotations_detailed.find((a) => a.name === 'Safe Tag');
     assert.equal(bohoAnn.url, undefined);
@@ -162,7 +165,7 @@ export async function runPhase4A5PinXssSanitizationTests() {
       }];
     }
     if (q.includes('FROM competitor_profiles cp')) {
-      return [{ id: 92, username: 'chef', display_name: 'Chef', avatar_url: validAvatar, is_active: true }];
+      return [{ id: 92, username: 'chef', display_name: 'Chef', avatar_url: validAvatar, website_url: 'https://chef.example.com', is_active: true }];
     }
     return [];
   });
@@ -176,11 +179,10 @@ export async function runPhase4A5PinXssSanitizationTests() {
     assert.equal(res.statusCode, 200);
     const body = res.json();
     assert.equal(body.creative.image_url, validImg);
-    assert.equal(body.creative.metadata.pinner.image_small_url, validAvatar);
-    assert.equal(body.algorithmic_intelligence.board_metrics.board_url, validBoard);
-    assert.equal(body.algorithmic_intelligence.board_metrics.cover_url, validImg);
-    assert.equal(body.pillar_1_creator_context.board_url, validBoard);
-    assert.equal(body.pillar_1_creator_context.competitor_profile.avatar_url, validAvatar);
+    assert.equal(body.creative.board_url, validBoard);
+    assert.equal(body.creator_summary.avatar_url, validAvatar);
+    assert.equal(body.creator_summary.website_url, 'https://chef.example.com');
+    assert.equal(body.creator_summary.website_domain, 'chef.example.com');
   } finally {
     await safeApp.close();
   }

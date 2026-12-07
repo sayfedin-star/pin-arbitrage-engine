@@ -377,16 +377,21 @@ export async function runNullVelocityAndSignedDeltaTests() {
   const pApp = pinCtx.window.pinDetailApp('1098245059167667976');
   pApp.dossier = {
     creative: { save_count: null, repin_count: null, daily_save_velocity: null, created_at_pinterest: '2026-11-20T00:00:00Z' },
-    daily_trajectory: [
-      { snapshot_date: '2026-12-02', save_count: null, daily_save_velocity: null, is_hydrated: false },
-      { snapshot_date: '2026-12-01', save_count: null, daily_save_velocity: null, is_hydrated: false }
-    ]
+    trajectory: {
+      order: 'desc',
+      is_day1_baseline: false,
+      anchor_date: '2026-12-01',
+      daily_rows: [
+        { snapshot_date: '2026-12-02', save_count: null, daily_save_velocity: null, is_hydrated: false },
+        { snapshot_date: '2026-12-01', save_count: null, daily_save_velocity: null, is_hydrated: false }
+      ]
+    }
   };
   assert.equal(pApp.formatNumber(null), '—');
   assert.equal(pApp.formatLive24hVelocity(), '—');
   assert.equal(pApp.formatLifetimeVelocityCaption(), 'Lifetime: —');
   assert.equal(pApp.format24hSaveDelta(), '—');
-  assert.equal(pApp.formatDayDelta(pApp.dossier.daily_trajectory[0]), '—');
+  assert.equal(pApp.formatDayDelta(pApp.dossier.trajectory.daily_rows[0]), '—');
   pApp.dossier.creative = { save_count: null, daily_save_velocity: 'not-a-number', created_at: null };
   assert.equal(pApp.formatLifetimeVelocityCaption(), 'Lifetime: —');
 

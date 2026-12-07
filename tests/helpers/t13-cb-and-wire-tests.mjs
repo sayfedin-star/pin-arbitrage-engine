@@ -288,9 +288,8 @@ export async function runPhase4A9OutboundJsonbSweepTests() {
     assert.equal(pdList[1].url, undefined);
 
     const singleCand = await app.inject({ method: 'GET', url: '/api/newborn/candidates/900000000950', headers: WS_HEADERS(1) });
-    assert.equal(singleCand.statusCode, 200);
-    assert.ok(Array.isArray(singleCand.json().candidate.promoted_destinations));
-    assert.equal(singleCand.json().candidate.promoted_destinations[0], 'campaign_folder:10');
+    assert.equal(singleCand.statusCode, 405, 'Retired GET /api/newborn/candidates/:pin_id must return 405 in Phase E1');
+    assert.equal(singleCand.json().success, false);
 
     const inbox = await app.inject({ method: 'GET', url: '/api/folders/10/newborn-inbox', headers: WS_HEADERS(1) });
     assert.equal(inbox.statusCode, 200);

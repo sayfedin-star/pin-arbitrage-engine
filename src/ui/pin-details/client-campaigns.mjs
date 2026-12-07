@@ -130,7 +130,6 @@ export function getPinDetailsClientCampaignsMembers() {
                 const remaining = (this.trackedCampaigns || []).filter((tc) => !(Number(tc.folder_id) === fid && tc.can_remove === false));
                 this.trackedCampaigns = [...remaining, entry];
                 if (this.dossier) {
-                  this.dossier.tracked_campaigns = [...this.trackedCampaigns];
                   this.dossier.campaigns = [...this.trackedCampaigns];
                 }
               }
@@ -164,7 +163,6 @@ export function getPinDetailsClientCampaignsMembers() {
                 return false;
               });
               if (this.dossier) {
-                this.dossier.tracked_campaigns = [...this.trackedCampaigns];
                 this.dossier.campaigns = [...this.trackedCampaigns];
                 if (this.dossier.newborn_context && Number(this.dossier.newborn_context.folder_id) === fid) {
                   if (!sourceType || String(sourceType) === 'newborn') {

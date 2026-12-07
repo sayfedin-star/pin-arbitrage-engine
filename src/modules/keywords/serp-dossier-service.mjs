@@ -1,7 +1,6 @@
 /**
  * Keyword Dual-SERP Read, Promoted Ads & Taxonomy Comparison Service (`< 430 LOC`)
- * Re-exports `fetchVisualSearchLens` (`./serp-visual-lens.mjs`),
- * `getPinPerformanceTrajectory`, `getPinDeepDossier` (`./serp-pin-dossier.mjs`),
+ * Re-exports `fetchVisualSearchLens` (`./serp-visual-lens.mjs`)
  * and `listKeywordPromotedPins` (`./serp-promoted-store.mjs`).
  */
 
@@ -22,7 +21,6 @@ import { buildCanonicalTaxonomyChain } from './taxonomy-service.mjs';
 
 export { listKeywords, listKeywordPromotedPins };
 export { fetchVisualSearchLens } from './serp-visual-lens.mjs';
-export { getPinPerformanceTrajectory, getPinDeepDossier } from './serp-pin-dossier.mjs';
 
 function sanitizeSerpReadRow(p, { slimMetadata = false } = {}) {
   if (!p || typeof p !== 'object') return p;
