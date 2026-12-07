@@ -9,9 +9,18 @@ import { getGlobal24hPulseService } from '../modules/pulse/service.mjs';
 import { assertFolderInWorkspace } from '../modules/workspaces/context.mjs';
 import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.mjs';
 import { jsonResponse, redactSecrets } from '../http/security-and-response.mjs';
+import { API_ERROR_RESPONSES } from './schemas/hot-responses.mjs';
+import { PULSE_24H_200_SCHEMA } from './schemas/domains-pulse-schema.mjs';
 
 export async function pulseRoutesPlugin(app) {
-  app.get('/api/pulse/24h', async (request) => {
+  app.get('/api/pulse/24h', {
+    schema: {
+      response: {
+        200: PULSE_24H_200_SCHEMA,
+        ...API_ERROR_RESPONSES
+      }
+    }
+  }, async (request) => {
     const { sql, workspaceId, env, ctx, searchParams } = request.paeApi;
     const folderId = searchParams.get('folder_id') || searchParams.get('folderId') || '';
     const windowParam = searchParams.get('window') || '24h';

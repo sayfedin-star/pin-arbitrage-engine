@@ -101,15 +101,8 @@ export async function listFolders(sql, { projectId = 'default', workspaceId = DE
   }));
 }
 
-export async function getFolder(sql, folderId, { workspaceId = DEFAULT_WORKSPACE_ID } = {}) {
-  const fid = parseStrictPositiveInt(folderId);
-  if (!fid) return null;
-  const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
-
-  const folder = await querySingleFolderWithCounts(sql, { fid, wid });
-  if (!folder) return null;
-
-  const items = await sql`
+async function queryFolderItems(sql, { fid, wid }) {
+  return await sql`
     SELECT
       i.id AS folder_item_id, i.folder_id, i.keyword_id, i.notes, i.added_at,
       i.newborn_last_hunted_at, i.newborn_next_hunt_at, i.newborn_empty_cycles, i.newborn_cadence_override_days,
@@ -135,8 +128,21 @@ export async function getFolder(sql, folderId, { workspaceId = DEFAULT_WORKSPACE
       GROUP BY ksp.keyword_id
     ) ksc ON ksc.keyword_id = tk.id
     WHERE i.folder_id = ${fid}
+      AND kf_item.workspace_id = ${wid}
     ORDER BY i.added_at DESC;
   `;
+}
+
+export async function getFolder(sql, folderId, { workspaceId = DEFAULT_WORKSPACE_ID } = {}) {
+  const fid = parseStrictPositiveInt(folderId);
+  if (!fid) return null;
+  const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
+
+  const [folder, items] = await Promise.all([
+    querySingleFolderWithCounts(sql, { fid, wid }),
+    queryFolderItems(sql, { fid, wid })
+  ]);
+  if (!folder) return null;
 
   const safeItems = Array.isArray(items)
     ? items.map((item) => ({

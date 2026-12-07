@@ -222,8 +222,8 @@ describe('19. Phase B — Unified POST /api/creators/dispatch-crawl & Swarm Targ
         ws2FullSweep = true;
         return [{ id: 1, sweep_mode: 'full_sweep' }];
       }
-      if (/WITH creator_workspaces|BOOL_OR\(wid/i.test(q)) {
-        return [{ owned: true, other_workspace_count: 0, has_full_sweep: ws2FullSweep }];
+      if (/creator_workspaces|BOOL_OR\(wid/i.test(q)) {
+        return [{ id: 201, username: 'chef_two', owned: true, other_workspace_count: 0, has_full_sweep: ws2FullSweep }];
       }
       if (/FROM competitor_profiles/i.test(q)) return [{ id: 201, username: 'chef_two', has_full_sweep: ws2FullSweep }];
       return [];

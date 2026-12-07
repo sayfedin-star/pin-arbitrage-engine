@@ -84,64 +84,59 @@ export async function assertCompetitorInWorkspace(sql, idOrUsername, workspaceId
     throw err;
   }
 
-  let profile = null;
-  if (!isNaN(numId) && numId > 0) {
-    const [row] = await sql`
-      WITH target AS (
-        SELECT cp.id, cp.username
-        FROM competitor_profiles cp
-        WHERE cp.id = ${numId}
-        LIMIT 1
-      )
-      SELECT cp.id, cp.username,
-        ${workspaceOwnsCreatorSql(sql, wid, 'cp')} AS direct_owned,
-        ${workspaceHasFullSweepCreatorSql(sql, wid, 'cp')} AS has_full_sweep
-      FROM target cp;
-    `;
-    profile = row || null;
-  } else if (cleanUser) {
-    const [row] = await sql`
-      WITH target AS (
-        SELECT cp.id, cp.username
-        FROM competitor_profiles cp
-        WHERE LOWER(cp.username) = ${cleanUser}
-        LIMIT 1
-      )
-      SELECT cp.id, cp.username,
-        ${workspaceOwnsCreatorSql(sql, wid, 'cp')} AS direct_owned,
-        ${workspaceHasFullSweepCreatorSql(sql, wid, 'cp')} AS has_full_sweep
-      FROM target cp;
-    `;
-    profile = row || null;
-  }
+  const fallbackId = (!isNaN(numId) && numId > 0) ? numId : null;
+  const rows = fallbackId !== null
+    ? await sql`
+        WITH target AS (SELECT cp.* FROM competitor_profiles cp WHERE cp.id = ${fallbackId} LIMIT 1),
+        creator_workspaces AS (
+          SELECT DISTINCT kf.workspace_id AS wid FROM folder_competitor_items fci JOIN keyword_folders kf ON kf.id = fci.folder_id
+          WHERE fci.competitor_id = COALESCE((SELECT t.id FROM target t LIMIT 1), ${fallbackId}::int)
+          UNION
+          SELECT DISTINCT ww.workspace_id AS wid FROM workspace_watchlist ww
+          WHERE ww.entity_type = 'creator' AND LOWER(ww.entity_key) = (SELECT LOWER(t.username) FROM target t LIMIT 1)
+          UNION
+          SELECT DISTINCT wctp.workspace_id AS wid FROM workspace_creator_tracked_pins wctp
+          WHERE wctp.competitor_id = COALESCE((SELECT t.id FROM target t LIMIT 1), ${fallbackId}::int)
+        ),
+        ws_agg AS (SELECT BOOL_OR(wid = ${wid}) AS owned, COUNT(*) FILTER (WHERE wid <> ${wid})::int AS other_workspace_count FROM creator_workspaces),
+        ws_watch AS (
+          SELECT ww.sweep_mode, ww.is_paused FROM workspace_watchlist ww
+          WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = (SELECT LOWER(t.username) FROM target t LIMIT 1) LIMIT 1
+        )
+        SELECT t.*,
+          COALESCE(wa.owned, ${workspaceOwnsCreatorSql(sql, wid, 't')}, FALSE) AS owned,
+          COALESCE(wa.other_workspace_count, 0)::int AS other_workspace_count,
+          CASE WHEN wsw.sweep_mode = 'full_sweep' AND COALESCE(wsw.is_paused, FALSE) = FALSE THEN 'full_sweep' WHEN wsw.sweep_mode IS NOT NULL THEN 'metrics_only' ELSE 'not_watched' END AS watchlist_mode,
+          COALESCE((wsw.sweep_mode = 'full_sweep' AND COALESCE(wsw.is_paused, FALSE) = FALSE), ${workspaceHasFullSweepCreatorSql(sql, wid, 't')}, FALSE) AS has_full_sweep
+        FROM ws_agg wa LEFT JOIN target t ON TRUE LEFT JOIN ws_watch wsw ON TRUE;
+      `
+    : await sql`
+        WITH target AS (SELECT cp.* FROM competitor_profiles cp WHERE LOWER(cp.username) = ${cleanUser} LIMIT 1),
+        creator_workspaces AS (
+          SELECT DISTINCT kf.workspace_id AS wid FROM folder_competitor_items fci JOIN keyword_folders kf ON kf.id = fci.folder_id
+          WHERE fci.competitor_id = (SELECT t.id FROM target t LIMIT 1)
+          UNION
+          SELECT DISTINCT ww.workspace_id AS wid FROM workspace_watchlist ww
+          WHERE ww.entity_type = 'creator' AND LOWER(ww.entity_key) = ${cleanUser}
+          UNION
+          SELECT DISTINCT wctp.workspace_id AS wid FROM workspace_creator_tracked_pins wctp
+          WHERE wctp.competitor_id = (SELECT t.id FROM target t LIMIT 1)
+        ),
+        ws_agg AS (SELECT BOOL_OR(wid = ${wid}) AS owned, COUNT(*) FILTER (WHERE wid <> ${wid})::int AS other_workspace_count FROM creator_workspaces),
+        ws_watch AS (
+          SELECT ww.sweep_mode, ww.is_paused FROM workspace_watchlist ww
+          WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'creator' AND LOWER(ww.entity_key) = ${cleanUser} LIMIT 1
+        )
+        SELECT t.*,
+          COALESCE(wa.owned, ${workspaceOwnsCreatorSql(sql, wid, 't')}, FALSE) AS owned,
+          COALESCE(wa.other_workspace_count, 0)::int AS other_workspace_count,
+          CASE WHEN wsw.sweep_mode = 'full_sweep' AND COALESCE(wsw.is_paused, FALSE) = FALSE THEN 'full_sweep' WHEN wsw.sweep_mode IS NOT NULL THEN 'metrics_only' ELSE 'not_watched' END AS watchlist_mode,
+          COALESCE((wsw.sweep_mode = 'full_sweep' AND COALESCE(wsw.is_paused, FALSE) = FALSE), ${workspaceHasFullSweepCreatorSql(sql, wid, 't')}, FALSE) AS has_full_sweep
+        FROM ws_agg wa LEFT JOIN target t ON TRUE LEFT JOIN ws_watch wsw ON TRUE;
+      `;
 
-  const targetId = profile?.id ? Number(profile.id) : (!isNaN(numId) && numId > 0 ? numId : null);
-  const targetUser = cleanUser || (profile?.username ? normalizePinterestUsername(profile.username) : '');
-
-  const rows = await sql`
-    WITH creator_workspaces AS (
-      SELECT DISTINCT kf.workspace_id AS wid
-      FROM folder_competitor_items fci
-      JOIN keyword_folders kf ON kf.id = fci.folder_id
-      WHERE (${targetId}::int IS NOT NULL AND fci.competitor_id = ${targetId})
-      UNION
-      SELECT DISTINCT ww.workspace_id AS wid
-      FROM workspace_watchlist ww
-      WHERE ww.entity_type = 'creator'
-        AND (${targetUser}::text <> '' AND LOWER(ww.entity_key) = ${targetUser})
-      UNION
-      SELECT DISTINCT wctp.workspace_id AS wid
-      FROM workspace_creator_tracked_pins wctp
-      WHERE (${targetId}::int IS NOT NULL AND wctp.competitor_id = ${targetId})
-    )
-    SELECT
-      BOOL_OR(wid = ${wid}) AS owned,
-      COUNT(*) FILTER (WHERE wid <> ${wid})::int AS other_workspace_count
-    FROM creator_workspaces;
-  `;
-
-  const row = Array.isArray(rows) ? rows[0] : null;
-  const owned = Boolean(row?.owned ?? profile?.direct_owned);
+  const row = Array.isArray(rows) ? (rows[0] || null) : null;
+  const owned = Boolean(row?.owned ?? row?.direct_owned);
   const otherWorkspaceCount = Number(row?.other_workspace_count || 0);
   if (!owned) {
     const label = !isNumeric ? `@${cleanUser}` : `#${numId}`;
@@ -150,11 +145,46 @@ export async function assertCompetitorInWorkspace(sql, idOrUsername, workspaceId
     throw err;
   }
 
+  const targetId = row?.id != null && Number.isFinite(Number(row.id)) ? Number(row.id) : fallbackId;
+  const targetUser = cleanUser || (row?.username ? normalizePinterestUsername(row.username) : '');
+  const hasFullSweep = Boolean(row?.has_full_sweep);
+  const rawMode = typeof row?.watchlist_mode === 'string' ? row.watchlist_mode.trim().toLowerCase() : '';
+  const watchlistMode = (rawMode === 'full_sweep' || rawMode === 'metrics_only' || rawMode === 'not_watched')
+    ? rawMode
+    : (hasFullSweep ? 'full_sweep' : 'not_watched');
+
+  const hasFullProfile = Boolean(
+    row &&
+    row.id != null &&
+    typeof row.username === 'string' &&
+    row.username.trim() !== '' &&
+    (
+      Object.prototype.hasOwnProperty.call(row, 'monthly_reach') ||
+      Object.prototype.hasOwnProperty.call(row, 'website_url') ||
+      Object.prototype.hasOwnProperty.call(row, 'display_name') ||
+      Object.prototype.hasOwnProperty.call(row, 'total_pins')
+    )
+  );
+  let profile = null;
+  if (hasFullProfile) {
+    const {
+      owned: _owned,
+      direct_owned: _directOwned,
+      other_workspace_count: _otherCount,
+      has_full_sweep: _hasFull,
+      watchlist_mode: _watchMode,
+      ...profileFields
+    } = row;
+    profile = profileFields;
+  }
+
   return {
     id: targetId,
     username: targetUser,
     otherWorkspaceCount,
-    hasFullSweep: Boolean(profile?.has_full_sweep)
+    hasFullSweep,
+    watchlistMode,
+    profile
   };
 }
 

@@ -208,14 +208,14 @@ export async function queryCampaignTrackedPins(sql, folderIdNum, workspaceId = 1
 }
 
 /**
- * Query 2: Displaced Vault Surge & 24h SERP Vacuum (keyword_serp_positions WHERE is_displaced = TRUE)
+ * Query 2: Displaced Vault Surge & 24h SERP Vacuum (single merged CTE over `keyword_serp_positions WHERE is_displaced = TRUE`)
  */
 export async function queryVaultAndVacuum(sql, folderIdNum, _env, wid = 1) {
   const safeWid = Number(wid) > 0 ? Number(wid) : 1;
   const anchor = buildPulseWorkspaceAnchorSql(sqlFrag`tv.first_seen_at`);
 
-  const vaultQ = sqlFrag`
-    WITH top_vault AS MATERIALIZED (
+  const mergedQ = sqlFrag`
+    WITH displaced_base AS MATERIALIZED (
       SELECT
         ksp.keyword_id,
         ksp.pin_id,
@@ -225,12 +225,8 @@ export async function queryVaultAndVacuum(sql, folderIdNum, _env, wid = 1) {
         ksp.first_seen_at,
         ksp.updated_at
       FROM keyword_serp_positions ksp
-      JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
       WHERE ksp.workspace_id = ${safeWid}
         AND ksp.is_displaced = TRUE
-        AND COALESCE(ump.is_repin, FALSE) = FALSE
-        AND (ump.daily_save_velocity > 0 OR COALESCE(ump.delta_saves_24h, 0) > 0 OR COALESCE(ump.delta_repins_24h, 0) > 0)
-        AND (ump.last_scraped_at >= NOW() - INTERVAL '48 hours' OR ump.updated_at >= NOW() - INTERVAL '48 hours')
         AND NOT EXISTS (
           SELECT 1 FROM keyword_ignored_pins kip
           WHERE kip.workspace_id = ${safeWid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
@@ -256,93 +252,98 @@ export async function queryVaultAndVacuum(sql, folderIdNum, _env, wid = 1) {
               AND kf_scope.workspace_id = ${safeWid}
           )
         )
+    ),
+    vacuum_agg AS (
+      SELECT
+        db.keyword_id,
+        tk.keyword AS keyword_text,
+        COUNT(*) FILTER (WHERE db.displaced_date >= (NOW() AT TIME ZONE 'UTC')::date - 1)::int AS displaced_24h_count,
+        COUNT(*) FILTER (WHERE db.displaced_date >= (NOW() AT TIME ZONE 'UTC')::date - 1 AND db.last_known_rank <= 10)::int AS displaced_top10_24h_count,
+        COUNT(*) FILTER (WHERE db.last_known_rank <= 10)::int AS displaced_top10_7d_count
+      FROM displaced_base db
+      JOIN tracked_keywords tk ON tk.id = db.keyword_id
+      WHERE db.displaced_date >= (NOW() AT TIME ZONE 'UTC')::date - 7
+      GROUP BY db.keyword_id, tk.keyword
+    ),
+    top_vault AS MATERIALIZED (
+      SELECT
+        db.keyword_id,
+        db.pin_id,
+        db.last_known_rank,
+        db.vacuum_opportunity_score,
+        db.displaced_date,
+        db.first_seen_at
+      FROM displaced_base db
+      JOIN universal_master_pins ump ON ump.pin_id = db.pin_id
+      WHERE COALESCE(ump.is_repin, FALSE) = FALSE
+        AND (ump.daily_save_velocity > 0 OR COALESCE(ump.delta_saves_24h, 0) > 0 OR COALESCE(ump.delta_repins_24h, 0) > 0)
+        AND (ump.last_scraped_at >= NOW() - INTERVAL '48 hours' OR ump.updated_at >= NOW() - INTERVAL '48 hours')
       ORDER BY ump.daily_save_velocity DESC NULLS LAST, ump.save_count DESC NULLS LAST
+      LIMIT 2500
+    ),
+    vault_rows AS (
+      SELECT
+        tv.keyword_id,
+        tk.keyword AS keyword_text,
+        tk.category AS keyword_category,
+        tv.pin_id,
+        tv.last_known_rank,
+        tv.vacuum_opportunity_score,
+        tv.displaced_date,
+        ump.save_count,
+        ump.repin_count,
+        ump.is_hydrated,
+        ${anchor.selectColumnsSql},
+        COALESCE(NULLIF(ump.domain, ''), '') AS domain,
+        ump.clean_domain,
+        COALESCE(ump.is_linkless, FALSE) AS is_linkless,
+        COALESCE(ump.is_repin, FALSE) AS is_repin,
+        COALESCE(NULLIF(ump.creator_username, ''), '') AS creator_username,
+        COALESCE(NULLIF(ump.title, ''), '') AS title,
+        LEFT(COALESCE(NULLIF(ump.description, ''), ''), 80) AS description,
+        LEFT(COALESCE(NULLIF(ump.alt_text, ''), ''), 60) AS alt_text,
+        COALESCE(NULLIF(ump.image_url, ''), '') AS image_url,
+        COALESCE(NULLIF(ump.destination_url, ''), '') AS destination_url,
+        COALESCE(NULLIF(ump.board_name, ''), '') AS board_name,
+        CASE WHEN ump.dominant_color NOT IN ('', '#888888', '#1e1e24', '#000000', '#18181b') THEN ump.dominant_color ELSE NULL END AS dominant_color,
+        COALESCE(NULLIF(ump.visual_annotations, '[]'::jsonb), '[]'::jsonb) AS visual_annotations,
+        ump.created_at_pinterest
+      FROM top_vault tv
+      JOIN tracked_keywords tk ON tk.id = tv.keyword_id
+      JOIN universal_master_pins ump ON ump.pin_id = tv.pin_id
+      ${anchor.joinLateralSql}
+      WHERE (${anchor.velocityExpr} > 0 OR ${anchor.deltaSaves24hExpr} > 0 OR ${anchor.deltaRepins24hExpr} > 0)
+      ORDER BY ${anchor.velocityExpr} DESC NULLS LAST, ump.save_count DESC NULLS LAST
       LIMIT 2500
     )
     SELECT
-      tv.keyword_id,
-      tk.keyword AS keyword_text,
-      tk.category AS keyword_category,
-      tv.pin_id,
-      tv.last_known_rank,
-      tv.vacuum_opportunity_score,
-      tv.displaced_date,
-      ump.save_count,
-      ump.repin_count,
-      ump.is_hydrated,
-      ${anchor.selectColumnsSql},
-      COALESCE(NULLIF(ump.domain, ''), '') AS domain,
-      ump.clean_domain,
-      COALESCE(ump.is_linkless, FALSE) AS is_linkless,
-      COALESCE(ump.is_repin, FALSE) AS is_repin,
-      COALESCE(NULLIF(ump.creator_username, ''), '') AS creator_username,
-      COALESCE(NULLIF(ump.title, ''), '') AS title,
-      LEFT(COALESCE(NULLIF(ump.description, ''), ''), 80) AS description,
-      LEFT(COALESCE(NULLIF(ump.alt_text, ''), ''), 60) AS alt_text,
-      COALESCE(NULLIF(ump.image_url, ''), '') AS image_url,
-      COALESCE(NULLIF(ump.destination_url, ''), '') AS destination_url,
-      COALESCE(NULLIF(ump.board_name, ''), '') AS board_name,
-      CASE WHEN ump.dominant_color NOT IN ('', '#888888', '#1e1e24', '#000000', '#18181b') THEN ump.dominant_color ELSE NULL END AS dominant_color,
-      COALESCE(NULLIF(ump.visual_annotations, '[]'::jsonb), '[]'::jsonb) AS visual_annotations,
-      ump.created_at_pinterest
-    FROM top_vault tv
-    JOIN tracked_keywords tk ON tk.id = tv.keyword_id
-    JOIN universal_master_pins ump ON ump.pin_id = tv.pin_id
-    ${anchor.joinLateralSql}
-    WHERE (${anchor.velocityExpr} > 0 OR ${anchor.deltaSaves24hExpr} > 0 OR ${anchor.deltaRepins24hExpr} > 0)
-    ORDER BY ${anchor.velocityExpr} DESC NULLS LAST, ump.save_count DESC NULLS LAST
-    LIMIT 2500;
+      COALESCE((SELECT jsonb_agg(row_to_json(va.*)) FROM vacuum_agg va), '[]'::jsonb) AS vacuum_rows,
+      COALESCE((SELECT jsonb_agg(row_to_json(vr.*)) FROM vault_rows vr), '[]'::jsonb) AS vault_pins;
   `;
 
-  const [vacuumRows, vaultPinsRaw] = await Promise.all([
-    sql`
-      SELECT
-        ksp.keyword_id,
-        tk.keyword AS keyword_text,
-        COUNT(*) FILTER (WHERE ksp.displaced_date >= (NOW() AT TIME ZONE 'UTC')::date - 1)::int AS displaced_24h_count,
-        COUNT(*) FILTER (WHERE ksp.displaced_date >= (NOW() AT TIME ZONE 'UTC')::date - 1 AND LEAST(NULLIF(ksp.last_known_rank, 0), NULLIF(ksp.last_known_guest_rank, 0)) <= 10)::int AS displaced_top10_24h_count,
-        COUNT(*) FILTER (WHERE LEAST(NULLIF(ksp.last_known_rank, 0), NULLIF(ksp.last_known_guest_rank, 0)) <= 10)::int AS displaced_top10_7d_count
-      FROM keyword_serp_positions ksp
-      JOIN tracked_keywords tk ON tk.id = ksp.keyword_id
-      WHERE ksp.workspace_id = ${safeWid}
-        AND ksp.is_displaced = TRUE
-        AND ksp.displaced_date >= (NOW() AT TIME ZONE 'UTC')::date - 7
-        AND NOT EXISTS (
-          SELECT 1 FROM keyword_ignored_pins kip
-          WHERE kip.workspace_id = ${safeWid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
-        )
-        AND (
-          (${folderIdNum}::int IS NULL AND (
-            EXISTS (
-              SELECT 1 FROM keyword_folder_items fi_ws
-              JOIN keyword_folders kf_ws ON kf_ws.id = fi_ws.folder_id
-              WHERE fi_ws.workspace_id = ${safeWid} AND fi_ws.keyword_id = ksp.keyword_id AND kf_ws.workspace_id = ${safeWid}
-            )
-            OR EXISTS (
-              SELECT 1 FROM workspace_keywords wk_ws
-              WHERE wk_ws.workspace_id = ${safeWid} AND wk_ws.keyword_id = ksp.keyword_id AND wk_ws.is_active = TRUE
-            )
-          ))
-          OR EXISTS (
-            SELECT 1 FROM keyword_folder_items fi
-            JOIN keyword_folders kf_scope ON kf_scope.id = fi.folder_id
-            WHERE fi.workspace_id = ${safeWid}
-              AND fi.keyword_id = ksp.keyword_id
-              AND fi.folder_id = ${folderIdNum}::int
-              AND kf_scope.workspace_id = ${safeWid}
-          )
-        )
-      GROUP BY ksp.keyword_id, tk.keyword;
-    `,
-    execComposedSql(sql, vaultQ.strings, ...vaultQ.values)
-  ]);
+  const rows = await execComposedSql(sql, mergedQ.strings, ...mergedQ.values);
+  const first = Array.isArray(rows) ? (rows[0] || null) : null;
+  let vacuumRows = [];
+  let vaultPinsRaw = [];
+  if (first && (first.vacuum_rows !== undefined || first.vault_pins !== undefined)) {
+    const parseArr = (val) => {
+      if (Array.isArray(val)) return val;
+      if (typeof val === 'string') { try { const p = JSON.parse(val); return Array.isArray(p) ? p : []; } catch (_) { return []; } }
+      return [];
+    };
+    vacuumRows = parseArr(first.vacuum_rows);
+    vaultPinsRaw = parseArr(first.vault_pins);
+  } else if (Array.isArray(rows)) {
+    vaultPinsRaw = rows.filter((r) => r && r.pin_id !== undefined);
+    vacuumRows = rows.filter((r) => r && r.displaced_24h_count !== undefined);
+  }
 
-  const cleanVacuumRows = (Array.isArray(vacuumRows) ? vacuumRows : []).map((v) => (
+  const cleanVacuumRows = vacuumRows.map((v) => (
     v && typeof v === 'object'
       ? markWireDecoded({ ...v, keyword_text: v.keyword_text != null ? decodeHtmlEntities(v.keyword_text) : '' })
       : v
   ));
-  return { vacuumRows: cleanVacuumRows, vaultPins: (vaultPinsRaw || []).map(sanitizePulseQueryPinRow) };
+  return { vacuumRows: cleanVacuumRows, vaultPins: vaultPinsRaw.map(sanitizePulseQueryPinRow) };
 }
 
 /**

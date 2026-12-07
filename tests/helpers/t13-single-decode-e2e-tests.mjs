@@ -28,7 +28,14 @@ export async function runPhase4A9SingleDecodeE2eTests() {
     if (/WITH visible_links/i.test(q)) return [{ owned: true, anchor_ts: '2026-01-01T00:00:00.000Z' }];
     if (/WITH caller_links AS|WITH pin_workspaces AS/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
     if (/WITH kw_workspaces AS|BOOL_OR\(kf\.workspace_id/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
-    if (/WITH creator_workspaces/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
+    if (/creator_workspaces/i.test(q)) {
+      return [{
+        id: 10, username: 'chef', display_name: DOUBLE_ENCODED_RAW, custom_label: DOUBLE_ENCODED_RAW,
+        bio: '', avatar_url: 'https://i.pinimg.com/75x75/c.jpg', website_url: 'https://shop.example.com',
+        owned: true, other_workspace_count: 0, has_full_sweep: true, watchlist_mode: 'full_sweep',
+        metadata: { notes: DOUBLE_ENCODED_RAW }
+      }];
+    }
     if (/FROM keyword_folders/i.test(q)) return [{ id: 10, workspace_id: 1, name: DOUBLE_ENCODED_RAW, metadata: {} }];
 
     // 1. Pin Dossier + Keyword Pin Dossier
@@ -87,6 +94,7 @@ export async function runPhase4A9SingleDecodeE2eTests() {
     }
 
     // 3. Domain Dossier & Blueprint
+    if (/\bAS allowed\b/i.test(q)) return [{ allowed: true }];
     if (/WITH ws_pin_scope AS/i.test(q)) return [{ domain: 'shop.example.com' }];
     if (/FROM workspace_watchlist/i.test(q) && /AS dom/i.test(q)) return [{ dom: 'shop.example.com' }];
     if (/FROM (?:domain_facts|domain_intelligence_rollup)/i.test(q) && /WHERE domain =/i.test(q)) {

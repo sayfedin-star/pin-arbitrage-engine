@@ -360,11 +360,12 @@ export async function removeCreatorTrackedPins(
  */
 export async function listCreatorTrackedPins(
   sql,
-  { workspaceId = 1, competitorId = null, limit = 100, offset = 0 } = {}
+  { workspaceId = 1, competitorId = null, sourceFolderId = null, limit = 100, offset = 0 } = {}
 ) {
   if (!sql) throw new Error('Database client (sql) is required.');
   const wid = resolveWorkspaceId(workspaceId);
   const cid = resolveOptionalPositiveInt(competitorId);
+  const fid = resolveOptionalPositiveInt(sourceFolderId);
   const parsedLimit = Number(limit);
   const safeLimit = Number.isFinite(parsedLimit) ? Math.min(500, Math.max(1, Math.floor(parsedLimit))) : 100;
   const parsedOffset = Number(offset);
@@ -376,6 +377,7 @@ export async function listCreatorTrackedPins(
       FROM public.workspace_creator_tracked_pins
       WHERE workspace_id = ${wid}
         AND (${cid}::int IS NULL OR competitor_id = ${cid})
+        AND (${fid}::int IS NULL OR source_folder_id = ${fid})
         AND is_active = TRUE
     `,
     sql`
@@ -405,6 +407,7 @@ export async function listCreatorTrackedPins(
       ) pa ON TRUE
       WHERE t.workspace_id = ${wid}
         AND (${cid}::int IS NULL OR t.competitor_id = ${cid})
+        AND (${fid}::int IS NULL OR t.source_folder_id = ${fid})
         AND t.is_active = TRUE
       ORDER BY COALESCE(CASE WHEN COALESCE(pa.has_multi_day, FALSE) THEN ump.daily_save_velocity ELSE NULL END, 0) DESC, t.enrolled_at DESC, t.pin_id ASC
       LIMIT ${safeLimit}

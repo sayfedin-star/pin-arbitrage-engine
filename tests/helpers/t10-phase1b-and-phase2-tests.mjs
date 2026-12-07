@@ -185,8 +185,8 @@ export async function runPhase2TrackedPinsShardingTests() {
   assert.equal(/\baccount_type\b/i.test(shardQuery.sql), false);
   assert.equal(/\bcreator_tracking_mode\b/i.test(shardQuery.sql), false);
 
-  // 2. Verify 50-pin Pidgets batching, velocity calculation, and ingestPinsBatch persistence
-  const pidgetsBatchSizes = [];
+  // 2. Verify concurrent full-array Pidgets pass-through, velocity calculation, and ingestPinsBatch persistence
+  const pidgetsBatchCalls = [];
   const ingestedPayloads = [];
   const phase2Res = await runPhase2TrackedPinsHydration(phase2Sql, {
     workerIndex: 4,
@@ -195,8 +195,8 @@ export async function runPhase2TrackedPinsShardingTests() {
     forceRefresh: true,
     nowMs,
     skipJitter: true,
-    batchPidgetsFn: async (batchIds) => {
-      pidgetsBatchSizes.push(batchIds.length);
+    batchPidgetsFn: async (batchIds, opts) => {
+      pidgetsBatchCalls.push({ size: batchIds.length, concurrency: opts?.concurrency });
       const map = new Map();
       for (const id of batchIds) {
         map.set(id, {
@@ -215,7 +215,7 @@ export async function runPhase2TrackedPinsShardingTests() {
     }
   });
 
-  assert.deepEqual(pidgetsBatchSizes, [50, 50, 15], 'Phase 2 must chunk 115 tracked pins into exact 50-pin Pidgets batches');
+  assert.deepEqual(pidgetsBatchCalls, [{ size: 115, concurrency: 4 }], 'Phase 2 must pass full pidgetsIds array into batchPidgetsFn with concurrency: 4');
   assert.equal(phase2Res.sliceCount, 115);
   assert.equal(phase2Res.refreshedCount, 115);
   assert.equal(phase2Res.pidgetsHitCount, 115);
@@ -226,15 +226,15 @@ export async function runPhase2TrackedPinsShardingTests() {
   assert.equal(syncedById.get('98000000000002')?.daily_save_velocity, 0, 'Unhydrated 0->15 tracked pin must suppress initial backfill jump to 0');
   assert.equal(syncedById.get('98000000000003')?.daily_save_velocity, 10, 'Steady 20->30 tracked pin over 1d must compute velocity === 10');
 
-  // Direct prehydrateCreatorCatalogWithPidgets dedup & 50-pin check
+  // Direct prehydrateCreatorCatalogWithPidgets dedup & concurrent full-array pass-through check
   const seenBatches = [];
   await prehydrateCreatorCatalogWithPidgets(trackedRows.slice(0, 60), {
     useFreshnessGate: false,
     includeAllValidPins: true,
-    batchPidgetsFn: async (ids) => {
-      seenBatches.push(ids.length);
+    batchPidgetsFn: async (ids, opts) => {
+      seenBatches.push({ size: ids.length, concurrency: opts?.concurrency });
       return new Map();
     }
   });
-  assert.deepEqual(seenBatches, [50, 10]);
+  assert.deepEqual(seenBatches, [{ size: 60, concurrency: 4 }]);
 }

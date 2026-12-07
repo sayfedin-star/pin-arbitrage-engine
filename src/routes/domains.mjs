@@ -28,16 +28,18 @@ import {
 } from '../http/security-and-response.mjs';
 import {
   isOrganicVaultName,
-  normalizeDomainKey,
   getErrorStatus,
   validateFolderScope,
   validateKeywordScope,
   queryAllowedDomainSet,
+  queryIsDomainAllowedInWorkspace,
   queryPinnedDomainSet,
   buildEmptyDomainsResponse,
   bustDomainCaches
 } from './domains-helpers.mjs';
 import { registerDomainEnrichmentRoutes } from './domains-enrich-routes.mjs';
+import { API_ERROR_RESPONSES } from './schemas/hot-responses.mjs';
+import { DOMAINS_LIST_200_SCHEMA } from './schemas/domains-pulse-schema.mjs';
 
 export { queryAllowedDomainSet };
 
@@ -59,7 +61,14 @@ export async function domainsRoutesPlugin(app) {
   });
 
   // 1. GET /api/domains
-  app.get('/api/domains', async (request) => {
+  app.get('/api/domains', {
+    schema: {
+      response: {
+        200: DOMAINS_LIST_200_SCHEMA,
+        ...API_ERROR_RESPONSES
+      }
+    }
+  }, async (request) => {
     const { sql, workspaceId, searchParams } = request.paeApi;
     try {
       const canMutateInBackground = Boolean(
@@ -67,8 +76,10 @@ export async function domainsRoutesPlugin(app) {
       );
       const isForceRefresh = searchParams.get('refresh') === 'true' || searchParams.get('force') === 'true';
       const numericWid = Number(workspaceId) || 1;
-      const validatedFolderId = await validateFolderScope(sql, searchParams.get('folder_id'), numericWid);
-      const validatedKeywordId = await validateKeywordScope(sql, searchParams.get('keyword_id'), numericWid);
+      const [validatedFolderId, validatedKeywordId] = await Promise.all([
+        validateFolderScope(sql, searchParams.get('folder_id'), numericWid),
+        validateKeywordScope(sql, searchParams.get('keyword_id'), numericWid)
+      ]);
 
       if (isForceRefresh && canMutateInBackground) {
         await invalidateWorkspaceEdgeCache(numericWid, 'domains:leaderboard');
@@ -161,15 +172,17 @@ export async function domainsRoutesPlugin(app) {
         return apiError('BAD_REQUEST', 'Valid domain is required', 400);
       }
 
-      const validatedFolderId = await validateFolderScope(sql, searchParams.get('folder_id'), numericWid);
-      const validatedKeywordId = await validateKeywordScope(sql, searchParams.get('keyword_id'), numericWid);
+      const [validatedFolderId, validatedKeywordId] = await Promise.all([
+        validateFolderScope(sql, searchParams.get('folder_id'), numericWid),
+        validateKeywordScope(sql, searchParams.get('keyword_id'), numericWid)
+      ]);
       const isForceRefresh = searchParams.get('refresh') === 'true' || searchParams.get('force') === 'true';
       const folderId = validatedFolderId ? String(validatedFolderId) : null;
       const keywordId = validatedKeywordId ? String(validatedKeywordId) : null;
 
       if (!validatedFolderId && !validatedKeywordId) {
-        const allowedDomains = await queryAllowedDomainSet(sql, numericWid);
-        if (!allowedDomains.has(normalizeDomainKey(cleanDomain))) {
+        const isAllowed = await queryIsDomainAllowedInWorkspace(sql, numericWid, cleanDomain);
+        if (!isAllowed) {
           return jsonResponse({
             success: false,
             error: 'NOT_FOUND',
@@ -197,11 +210,13 @@ export async function domainsRoutesPlugin(app) {
         900000,
         { forceRefresh: isForceRefresh, timeoutMs: 27000 }
       );
-      if (isOrganicVault && Number(dossier?.summary?.total_pins || 0) === 0) {
+      if ((isOrganicVault || validatedFolderId || validatedKeywordId) && Number(dossier?.summary?.total_pins || 0) === 0) {
         return jsonResponse({
           success: false,
           error: 'NOT_FOUND',
-          message: 'No linkless organic pins found in current scope'
+          message: isOrganicVault
+            ? 'No linkless organic pins found in current scope'
+            : 'Domain not found in current scope'
         }, 404);
       }
       return apiOk(dossier, 200, 30);
@@ -223,14 +238,16 @@ export async function domainsRoutesPlugin(app) {
       if (!cleanDomain || (!isOrganicVault && !cleanDomain.includes('.'))) {
         return apiError('BAD_REQUEST', 'Valid domain is required', 400);
       }
-      const validatedFolderId = await validateFolderScope(sql, searchParams.get('folder_id'), numericWid);
-      const validatedKeywordId = await validateKeywordScope(sql, searchParams.get('keyword_id'), numericWid);
+      const [validatedFolderId, validatedKeywordId] = await Promise.all([
+        validateFolderScope(sql, searchParams.get('folder_id'), numericWid),
+        validateKeywordScope(sql, searchParams.get('keyword_id'), numericWid)
+      ]);
       const folderId = validatedFolderId ? String(validatedFolderId) : null;
       const keywordId = validatedKeywordId ? String(validatedKeywordId) : null;
 
       if (!validatedFolderId && !validatedKeywordId) {
-        const allowedDomains = await queryAllowedDomainSet(sql, numericWid);
-        if (!allowedDomains.has(normalizeDomainKey(cleanDomain))) {
+        const isAllowed = await queryIsDomainAllowedInWorkspace(sql, numericWid, cleanDomain);
+        if (!isAllowed) {
           return jsonResponse({
             success: false,
             error: 'NOT_FOUND',

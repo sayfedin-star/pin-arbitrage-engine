@@ -6,11 +6,16 @@
  * - GET /api/creators/board-detail
  * - GET /api/boards/:boardId/sections
  * - GET /api/creators/:username/latest-pins
+ * - GET /api/creators/:username/boards/:boardId/latest-pins
  */
 
 import { getCompetitorBoards, getOrSyncBoardDetail } from '../modules/creators/boards-service.mjs';
-import { fetchCreatorLatestPinsPidgets, fetchBoardSectionsResource } from '../core/pinterest/index.mjs';
-import { sanitizeWireMetadata } from '../domain/wire-sanitizer.mjs';
+import {
+  fetchCreatorLatestPinsPidgets,
+  fetchBoardPinsPidgets,
+  fetchBoardSectionsResource
+} from '../core/pinterest/index.mjs';
+import { sanitizeHttpUrl, sanitizeWireMetadata } from '../domain/wire-sanitizer.mjs';
 import { DEFAULT_WORKSPACE_ID } from '../modules/workspaces/context.mjs';
 import { queryWorkspaceOwnedPinIds } from '../modules/workspaces/ownership-sql.mjs';
 import { FULL_SWEEP_REQUIRED_PAYLOAD } from './creators-dispatch-helpers.mjs';
@@ -23,7 +28,7 @@ import {
   redactSecrets,
   tripPinterestCircuitBreaker
 } from '../http/security-and-response.mjs';
-import { normalizePinterestUsername } from '../domain/normalizers.mjs';
+import { decodeHtmlEntities, normalizePinterestUsername } from '../domain/normalizers.mjs';
 import {
   checkCreatorOwnership,
   guardDirectModeCircuitBreaker,
@@ -32,6 +37,39 @@ import {
 } from './creators-route-helpers.mjs';
 
 const VALID_BOARD_SORTS = new Set(['growing_7d', 'saves_desc', 'repins_desc', 'age_asc', 'pins_desc']);
+
+function resolveBoardSlugFromRow(boardRow, querySlug = '') {
+  const explicit = String(querySlug || '').trim();
+  const candidates = [boardRow?.url, explicit];
+  for (const raw of candidates) {
+    const s = String(raw || '').trim();
+    if (!s) continue;
+    const pathPart = /^https?:\/\//i.test(s)
+      ? (() => { try { return new URL(s).pathname; } catch (_) { return ''; } })()
+      : s;
+    const parts = pathPart.split('/').filter(Boolean);
+    if (parts.length >= 2) return parts[1];
+    if (parts.length === 1 && !/^https?:/i.test(s)) return parts[0];
+  }
+  const name = decodeHtmlEntities(String(boardRow?.name || '')).trim().toLowerCase();
+  return name ? name.replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '') : '';
+}
+
+async function tagPidgetsPinsWithWorkspaceDb(sql, rawPins, numericWid) {
+  const safeList = Array.isArray(rawPins)
+    ? sanitizeWireMetadata(rawPins, { parseJson: false })
+    : [];
+  const candidateIds = safeList
+    .map((p) => String(p?.id ?? p?.pin_id ?? '').trim())
+    .filter(Boolean);
+  const ownedPinIds = (typeof sql === 'function' && candidateIds.length > 0)
+    ? await queryWorkspaceOwnedPinIds(sql, candidateIds, numericWid)
+    : new Set();
+  return safeList.map((p) => {
+    const pid = String(p?.id ?? p?.pin_id ?? '').trim();
+    return (p && typeof p === 'object') ? { ...p, in_workspace_db: pid ? ownedPinIds.has(pid) : false } : p;
+  });
+}
 
 export async function creatorsBoardsRoutesPlugin(app) {
   // 1. GET /api/creators/boards (tenant-guarded)
@@ -206,22 +244,13 @@ export async function creatorsBoardsRoutesPlugin(app) {
       if (res?.status === 429 || res?.status === 403) {
         await tripPinterestCircuitBreaker(env, `HTTP ${res.status} in /api/creators/:username/latest-pins`, 900, 'pidgets').catch(() => {});
       }
+      if (res?.rss_status === 429 || res?.rss_status === 403) {
+        await tripPinterestCircuitBreaker(env, `HTTP ${res.rss_status} RSS in /api/creators/:username/latest-pins`, 900, 'www').catch(() => {});
+      }
       const safeUser = res.user && typeof res.user === 'object'
         ? sanitizeWireMetadata(res.user, { parseJson: false })
         : { username: resolvedUsername };
-      const rawSafePins = Array.isArray(res.pins)
-        ? sanitizeWireMetadata(res.pins, { parseJson: false })
-        : [];
-      const candidateIds = rawSafePins
-        .map((p) => String(p?.id ?? p?.pin_id ?? '').trim())
-        .filter(Boolean);
-      const ownedPinIds = (typeof sql === 'function' && candidateIds.length > 0)
-        ? await queryWorkspaceOwnedPinIds(sql, candidateIds, numericWid)
-        : new Set();
-      const safePins = rawSafePins.map((p) => {
-        const pid = String(p?.id ?? p?.pin_id ?? '').trim();
-        return (p && typeof p === 'object') ? { ...p, in_workspace_db: pid ? ownedPinIds.has(pid) : false } : p;
-      });
+      const safePins = await tagPidgetsPinsWithWorkspaceDb(sql, res.pins, numericWid);
       if (res.ok) {
         return apiOk({
           user: safeUser,
@@ -229,14 +258,92 @@ export async function creatorsBoardsRoutesPlugin(app) {
           count: safePins.length
         });
       }
+      const failStatus = res?.status === 429 ? 429 : 502;
       return apiError(
-        'LATEST_PINS_FETCH_FAILED',
+        failStatus === 429 ? 'PINTEREST_RATE_LIMITED' : 'LATEST_PINS_FETCH_FAILED',
         res.error || 'Failed to fetch latest pins.',
-        502,
+        failStatus,
         { user: safeUser, pins: safePins, count: safePins.length }
       );
     } catch (err) {
       return apiError('LATEST_PINS_ERROR', redactSecrets(err.message), 500, { user: { username: cleanUser }, pins: [] });
+    }
+  });
+
+  // 5. GET /api/creators/:username/boards/:boardId/latest-pins (read-only zero-cookie Pidgets board preview)
+  app.get('/api/creators/:username/boards/:boardId/latest-pins', async (request, reply) => {
+    const { sql, workspaceId, env, searchParams } = request.paeApi;
+    const cleanUser = normalizePinterestUsername(String(request.params?.username || '').trim());
+    const boardId = String(request.params?.boardId || '').trim();
+    if (!cleanUser || !boardId) {
+      return apiError('BAD_REQUEST', 'username and boardId are required', 400);
+    }
+    const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
+    const own = await checkCreatorOwnership(sql, {
+      ok: true,
+      target: cleanUser,
+      username: cleanUser,
+      competitorId: null
+    }, numericWid);
+    if (!own.ok) return jsonResponse(own.payload, own.status);
+    if (own.owned?.hasFullSweep !== true) return jsonResponse(FULL_SWEEP_REQUIRED_PAYLOAD, 403);
+
+    const ownedCompId = Number(own.owned?.id);
+    if (!Number.isInteger(ownedCompId) || ownedCompId <= 0) {
+      return apiError('NOT_FOUND', 'Board not found for creator in current workspace', 404);
+    }
+
+    const boardRows = await sql`
+      SELECT cb.id, cb.board_id, cb.competitor_id, cb.name, cb.url, cb.pin_count, cb.follower_count
+      FROM competitor_boards cb
+      WHERE cb.board_id = ${boardId} AND cb.competitor_id = ${ownedCompId}
+      LIMIT 1;
+    `;
+    const boardRow = Array.isArray(boardRows) ? (boardRows[0] || null) : null;
+    if (!boardRow) {
+      return apiError('NOT_FOUND', 'Board not found for creator in current workspace', 404);
+    }
+
+    if (await guardDirectModeCircuitBreaker(env, reply, 'pidgets')) return;
+
+    try {
+      const resolvedUsername = own.owned?.username || cleanUser;
+      const boardSlug = resolveBoardSlugFromRow(boardRow, searchParams.get('slug') || '');
+      if (!boardSlug) {
+        return apiError('BAD_REQUEST', 'Board slug could not be resolved for preview', 400);
+      }
+      const res = await fetchBoardPinsPidgets(resolvedUsername, boardSlug);
+      if (res?.status === 429 || res?.status === 403) {
+        await tripPinterestCircuitBreaker(env, `HTTP ${res.status} in /api/creators/:username/boards/:boardId/latest-pins`, 900, 'pidgets').catch(() => {});
+      }
+      const safePidgetsBoard = res.board && typeof res.board === 'object'
+        ? sanitizeWireMetadata(res.board, { parseJson: false })
+        : {};
+      const safeBoard = {
+        ...safePidgetsBoard,
+        board_id: String(boardRow.board_id || safePidgetsBoard.board_id || boardId),
+        name: decodeHtmlEntities(String(safePidgetsBoard.name || boardRow.name || '')).trim(),
+        url: sanitizeHttpUrl(String(safePidgetsBoard.url || boardRow.url || ''), { allowRelative: true }) || null,
+        pin_count: Number(safePidgetsBoard.pin_count ?? boardRow.pin_count ?? 0),
+        follower_count: Number(safePidgetsBoard.follower_count ?? boardRow.follower_count ?? 0)
+      };
+      const safePins = await tagPidgetsPinsWithWorkspaceDb(sql, res.pins, numericWid);
+      if (res.ok) {
+        return apiOk({
+          board: safeBoard,
+          pins: safePins,
+          count: safePins.length
+        });
+      }
+      const failStatus = res?.status === 429 ? 429 : 502;
+      return apiError(
+        failStatus === 429 ? 'PINTEREST_RATE_LIMITED' : 'BOARD_LATEST_PINS_FETCH_FAILED',
+        res.error || 'Failed to fetch board latest pins.',
+        failStatus,
+        { board: safeBoard, pins: safePins, count: safePins.length }
+      );
+    } catch (err) {
+      return apiError('BOARD_LATEST_PINS_ERROR', redactSecrets(err.message), 500, { board: { board_id: boardId }, pins: [], count: 0 });
     }
   });
 }

@@ -61,9 +61,10 @@ async function resolveCreatorTarget(sql, { competitorId = null, username = '' } 
  */
 export async function getTrackedPinsForCreator(
   sql,
-  { workspaceId = 1, competitorId = null, username = '', limit = 100, offset = 0 } = {}
+  { workspaceId = 1, competitorId = null, username = '', sourceFolderId = null, limit = 100, offset = 0 } = {}
 ) {
   const wid = parseWorkspaceId(workspaceId);
+  const folderId = parseOptionalNumber(sourceFolderId, { min: 1, integer: true });
   let targetCompId = null;
   if (competitorId !== null && competitorId !== undefined && toSafePrimitiveString(competitorId).trim() !== '' || toSafePrimitiveString(username).trim() !== '') {
     const resolved = await resolveCreatorTarget(sql, { competitorId, username });
@@ -75,6 +76,7 @@ export async function getTrackedPinsForCreator(
   return await listCreatorTrackedPins(sql, {
     workspaceId: wid,
     competitorId: targetCompId,
+    sourceFolderId: folderId,
     limit,
     offset
   });

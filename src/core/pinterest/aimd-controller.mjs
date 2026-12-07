@@ -10,7 +10,7 @@ const HEALTHY_WINDOW_SIZE = 20;
 const P95_LATENCY_CEILING_MS = 1500;
 
 const DEFAULT_HOST_PROFILES = Object.freeze({
-  'widgets.pinterest.com': Object.freeze({ start: 4, min: 1, max: 6 }),
+  'widgets.pinterest.com': Object.freeze({ start: 4, min: 1, max: 8 }),
   'www.pinterest.com': Object.freeze({ start: 4, min: 1, max: 8 }),
   'trends.pinterest.com': Object.freeze({ start: 2, min: 1, max: 4 }),
   'api.pinterest.com': Object.freeze({ start: 2, min: 1, max: 4 })

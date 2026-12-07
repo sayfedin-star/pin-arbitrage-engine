@@ -63,14 +63,15 @@ export async function runPhase4A3GuardsTests() {
       const pids = vals.find((v) => Array.isArray(v)) || ['100000000000077'];
       return pids.map((pin_id) => ({ pin_id }));
     }
-    if (/WITH creator_workspaces AS|BOOL_OR\(wid\s*=/i.test(q)) {
-      const targetId = Number(vals[0]);
-      const targetUser = String(vals[2] || '').toLowerCase();
+    if (/creator_workspaces\s+AS|BOOL_OR\(wid\s*=/i.test(q)) {
+      const arg = vals[0];
+      const targetId = Number(arg);
+      const targetUser = String(arg || '').toLowerCase();
       const wid = Number(vals[vals.length - 1]);
-      if (targetId === 77 || targetUser === 'secret_ws1_handle') return wid === 1 ? [{ owned: true, other_workspace_count: 0, has_full_sweep: true }] : [{ owned: false, other_workspace_count: 1, has_full_sweep: false }];
-      if (targetId === 88 || targetUser === 'secret_ws2_handle') return wid === 2 ? [{ owned: true, other_workspace_count: 0, has_full_sweep: true }] : [{ owned: false, other_workspace_count: 1, has_full_sweep: false }];
-      if (targetId === 99 || targetUser === 'shared_handle') return [{ owned: true, other_workspace_count: 1, has_full_sweep: true }];
-      if (targetId === 66 || targetUser === 'unowned_default') return [{ owned: false, other_workspace_count: 0, has_full_sweep: false }];
+      if (targetId === 77 || targetUser === 'secret_ws1_handle') return wid === 1 ? [{ ...profiles[1], owned: true, other_workspace_count: 0, has_full_sweep: true }] : [{ ...profiles[1], owned: false, other_workspace_count: 1, has_full_sweep: false }];
+      if (targetId === 88 || targetUser === 'secret_ws2_handle') return wid === 2 ? [{ ...profiles[2], owned: true, other_workspace_count: 0, has_full_sweep: true }] : [{ ...profiles[2], owned: false, other_workspace_count: 1, has_full_sweep: false }];
+      if (targetId === 99 || targetUser === 'shared_handle') return [{ ...profiles[3], owned: true, other_workspace_count: 1, has_full_sweep: true }];
+      if (targetId === 66 || targetUser === 'unowned_default') return [{ ...profiles[0], owned: false, other_workspace_count: 0, has_full_sweep: false }];
       return [{ owned: false, other_workspace_count: 0, has_full_sweep: false }];
     }
     if (q.includes('FROM competitor_profiles') && q.includes('total_profiles')) {

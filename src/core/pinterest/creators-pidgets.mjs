@@ -8,6 +8,7 @@
 import {
   PINTEREST_PAGE_HEADERS,
   getDefaultDispatcher,
+  globalPinterestCircuitBreaker,
   globalPidgetsCircuitBreaker,
   pinterestFetch
 } from './client.mjs';
@@ -172,12 +173,12 @@ function formatPidgetsWidgetPin(p, fallbackUsername = '', pubDatesMap = null, bo
 }
 
 /**
- * Creator Visual Stream + Parallel RSS pubDate Fusion (strict ZERO_COOKIE).
+ * Creator Visual Stream + Best-Effort RSS pubDate Fusion (strict ZERO_COOKIE, isolated 'pidgets' vs 'www' breakers).
  */
 export async function fetchCreatorLatestPinsPidgets(username, options = {}) {
   const cleanUsername = String(username || '').replace(/^@/, '').trim().toLowerCase();
   if (!cleanUsername) {
-    return { ok: false, error: 'invalid_username', pins: [] };
+    return { ok: false, error: 'invalid_username', status: 400, rss_status: 0, breaker_host: 'pidgets', pins: [], count: 0 };
   }
 
   const timeoutMs = options.timeoutMs || 8000;
@@ -185,58 +186,72 @@ export async function fetchCreatorLatestPinsPidgets(username, options = {}) {
   const rssUrl = `https://www.pinterest.com/${encodeURIComponent(cleanUsername)}/feed.rss`;
   const pidgetsDispatcher = options.dispatcher || getDefaultDispatcher(pidgetsUrl);
   const rssDispatcher = options.dispatcher || getDefaultDispatcher(rssUrl);
-  const rssBreakerOpt = options.circuitBreaker !== undefined ? { circuitBreaker: options.circuitBreaker } : {};
+  const pidgetsBreaker = options.circuitBreaker !== undefined ? options.circuitBreaker : globalPidgetsCircuitBreaker;
+  const wwwBreaker = options.wwwCircuitBreaker !== undefined
+    ? options.wwwCircuitBreaker
+    : (options.circuitBreaker === null ? null : globalPinterestCircuitBreaker);
 
-  const [pidgetsResult, rssResult] = await Promise.allSettled([
-    pinterestFetch(pidgetsUrl, {
-      zone: 'ZERO_COOKIE',
-      headers: { ...PINTEREST_PAGE_HEADERS },
-      timeoutMs,
-      signal: options.signal,
-      circuitBreaker: options.circuitBreaker !== undefined ? options.circuitBreaker : globalPidgetsCircuitBreaker,
-      dispatcher: pidgetsDispatcher
-    }).then(async (r) => {
-      if (!r.ok) {
-        if (r.body && !r.bodyUsed) await r.body.cancel().catch(() => {});
-        return { ok: false, status: r.status };
-      }
-      return { ok: true, data: await r.json() };
-    }),
-    pinterestFetch(rssUrl, {
-      zone: 'ZERO_COOKIE',
-      headers: { ...PINTEREST_PAGE_HEADERS },
-      timeoutMs,
-      signal: options.signal,
-      dispatcher: rssDispatcher,
-      ...rssBreakerOpt
-    }).then(async (r) => {
-      if (!r.ok) {
-        if (r.body && !r.bodyUsed) await r.body.cancel().catch(() => {});
-        return { ok: false, status: r.status };
-      }
-      return { ok: true, xml: await r.text() };
-    })
-  ]);
+  const pidgetsPromise = pinterestFetch(pidgetsUrl, {
+    zone: 'ZERO_COOKIE',
+    headers: { ...PINTEREST_PAGE_HEADERS },
+    timeoutMs,
+    signal: options.signal,
+    circuitBreaker: pidgetsBreaker,
+    dispatcher: pidgetsDispatcher
+  }).then(async (r) => {
+    if (!r.ok) {
+      if (r.body && !r.bodyUsed) await r.body.cancel().catch(() => {});
+      return { ok: false, status: r.status };
+    }
+    return { ok: true, status: r.status, data: await r.json() };
+  });
 
-  const pidgetsOk = pidgetsResult.status === 'fulfilled' && pidgetsResult.value.ok;
-  const rssOk = rssResult.status === 'fulfilled' && rssResult.value.ok;
-  if (!pidgetsOk && !rssOk) {
-    const pidgetsStatus = pidgetsResult.status === 'fulfilled' ? pidgetsResult.value?.status : 0;
-    const rssStatus = rssResult.status === 'fulfilled' ? rssResult.value?.status : 0;
+  const wwwBreakerOpen = Boolean(wwwBreaker && typeof wwwBreaker.isOpen === 'function' && wwwBreaker.isOpen());
+  const rssPromise = wwwBreakerOpen
+    ? Promise.resolve({ ok: false, status: 0, skipped: true })
+    : pinterestFetch(rssUrl, {
+        zone: 'ZERO_COOKIE',
+        headers: { ...PINTEREST_PAGE_HEADERS },
+        timeoutMs,
+        signal: options.signal,
+        circuitBreaker: wwwBreaker,
+        dispatcher: rssDispatcher
+      }).then(async (r) => {
+        if (!r.ok) {
+          if (r.body && !r.bodyUsed) await r.body.cancel().catch(() => {});
+          return { ok: false, status: r.status };
+        }
+        return { ok: true, status: r.status, xml: await r.text() };
+      });
+
+  const [pidgetsResult, rssResult] = await Promise.allSettled([pidgetsPromise, rssPromise]);
+
+  const pidgetsOk = pidgetsResult.status === 'fulfilled' && pidgetsResult.value.ok === true;
+  const pidgetsStatus = pidgetsResult.status === 'fulfilled'
+    ? Number(pidgetsResult.value?.status || 0)
+    : (pidgetsResult.reason?.code === 'CIRCUIT_BREAKER_OPEN' ? 429 : Number(pidgetsResult.reason?.status || 0));
+  const rssOk = rssResult.status === 'fulfilled' && rssResult.value.ok === true;
+  const rssStatus = rssResult.status === 'fulfilled'
+    ? Number(rssResult.value?.status || 0)
+    : (rssResult.reason?.code === 'CIRCUIT_BREAKER_OPEN' ? 429 : Number(rssResult.reason?.status || 0));
+
+  if (!pidgetsOk) {
     const errMsg = pidgetsResult.status === 'rejected'
       ? (pidgetsResult.reason?.message || 'pidgets_failed')
-      : (rssResult.status === 'rejected' ? (rssResult.reason?.message || 'rss_failed') : `HTTP ${pidgetsStatus || rssStatus || 0}`);
+      : `HTTP ${pidgetsStatus || 0}`;
     return {
       ok: false,
       error: errMsg,
-      status: pidgetsStatus || rssStatus || 0,
+      status: pidgetsStatus || 0,
+      rss_status: rssStatus || 0,
+      breaker_host: 'pidgets',
       user: null,
       pins: [],
       count: 0
     };
   }
 
-  const pidgetsData = pidgetsOk ? pidgetsResult.value.data : null;
+  const pidgetsData = pidgetsResult.value.data;
   const rssXml = rssOk ? rssResult.value.xml : null;
   const { pubDatesByPinId: pubDatesMap } = parseRssPubDatesXml(rssXml);
 
@@ -259,7 +274,15 @@ export async function fetchCreatorLatestPinsPidgets(username, options = {}) {
     if (formatted) pins.push(formatted);
   }
 
-  return { ok: true, user, pins, count: pins.length };
+  return {
+    ok: true,
+    status: pidgetsStatus || 200,
+    rss_status: rssStatus || 0,
+    breaker_host: 'pidgets',
+    user,
+    pins,
+    count: pins.length
+  };
 }
 
 /**

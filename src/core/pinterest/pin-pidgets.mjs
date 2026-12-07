@@ -11,6 +11,7 @@ import {
   globalPidgetsCircuitBreaker,
   pinterestFetch
 } from './client.mjs';
+import { globalPinterestAimdController } from './aimd-controller.mjs';
 import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import {
   PIDGETS_ZERO_COOKIE_HEADERS,
@@ -34,8 +35,10 @@ import {
 export async function fetchPinsBatchFromPidgets(pinIds = [], options = {}) {
   const timeoutMs = options.timeoutMs || 8000;
   const concurrency = Math.max(1, Math.min(8, Number(options.concurrency) || 5));
-  const interChunkDelayMs = options.sleepMs !== undefined ? Math.max(0, Number(options.sleepMs) || 0) : 50;
+  const explicitSleepMs = options.sleepMs !== undefined ? Math.max(0, Number(options.sleepMs) || 0) : null;
   const pidgetsBreaker = options.circuitBreaker !== undefined ? options.circuitBreaker : globalPidgetsCircuitBreaker;
+  const aimdController = options.aimdController !== undefined ? options.aimdController : globalPinterestAimdController;
+  const sleepFn = typeof options.sleepFn === 'function' ? options.sleepFn : sleep;
 
   const validIds = Array.from(new Set(
     (Array.isArray(pinIds) ? pinIds : [pinIds])
@@ -107,9 +110,17 @@ export async function fetchPinsBatchFromPidgets(pinIds = [], options = {}) {
       const slice = chunks[idx];
       if (!slice || slice.length === 0) continue;
 
-      if (idx > 0 && interChunkDelayMs > 0) {
-        const jitterMs = interChunkDelayMs + Math.floor(Math.random() * interChunkDelayMs);
-        await sleep(jitterMs);
+      if (idx > 0) {
+        const currentLimit = aimdController?.getLimit?.('widgets.pinterest.com') ?? 4;
+        const baseDelayMs = explicitSleepMs !== null
+          ? explicitSleepMs
+          : (currentLimit >= 4 ? 25 : 50);
+        if (baseDelayMs > 0) {
+          const delayMs = explicitSleepMs !== null
+            ? baseDelayMs + Math.floor(Math.random() * baseDelayMs)
+            : (currentLimit >= 4 ? 25 : baseDelayMs + Math.floor(Math.random() * baseDelayMs));
+          await sleepFn(delayMs);
+        }
       }
 
       const endpoint = `https://widgets.pinterest.com/v3/pidgets/pins/info/?pin_ids=${slice.join(',')}`;
@@ -122,6 +133,7 @@ export async function fetchPinsBatchFromPidgets(pinIds = [], options = {}) {
           timeoutMs,
           signal: options.signal,
           circuitBreaker: pidgetsBreaker,
+          aimdController,
           dispatcher
         });
 

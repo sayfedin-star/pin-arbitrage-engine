@@ -310,7 +310,8 @@ export async function runSingleAccountSwarm(
   if (myCatalogSlice.length > 0 && !signal?.aborted) {
     const pidgetsMap = await prehydrateCreatorCatalogWithPidgets(myCatalogSlice, {
       useFreshnessGate: true,
-      useUmpFields: true
+      useUmpFields: true,
+      signal
     });
     const sem = new Semaphore(8);
     await Promise.allSettled(myCatalogSlice.map((p) => sem.run(async () => {

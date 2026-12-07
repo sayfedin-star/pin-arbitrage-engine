@@ -15,7 +15,6 @@ import { activeCreatorFolderFilterSql } from '../../src/lib/sql-guards.mjs';
 export const CREATOR_PIDGETS_DEDUP_WINDOW_MS = 10 * 60 * 1000;
 export const PHASE2_PIDGETS_DEDUP_MINUTES = Math.max(1, Math.round(CREATOR_PIDGETS_DEDUP_WINDOW_MS / 60000));
 export const CREATOR_DEEP_DNA_RECHECK_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
-export const PIDGETS_BATCH_SIZE = 50;
 export const INCREMENTAL_SWEEP_CUTOFF_DAYS = 7;
 
 /**

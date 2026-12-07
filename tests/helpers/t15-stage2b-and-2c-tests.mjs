@@ -218,7 +218,7 @@ export async function runPhase4A11Stage2CRouteHostileTests() {
   const sql = createMockSql((q, vals) => {
     if (/FROM workspaces w/i.test(q)) return WORKSPACES_FIXTURE;
     if (/FROM keyword_folders/i.test(q)) return Number(vals[0]) === 20 && Number(vals[1]) === 2 ? [{ id: 20, workspace_id: 2, name: 'WS2', metadata: {} }] : [];
-    if (/WITH creator_workspaces/i.test(q)) return [{ owned: true, other_workspace_count: 0 }];
+    if (/creator_workspaces/i.test(q)) return [{ id: 201, username: 'ws2_chef', owned: true, other_workspace_count: 0, has_full_sweep: true }];
     if (/FROM\s+(?:public\.)?competitor_profiles/i.test(q)) return [{ id: 201, username: 'ws2_chef' }];
     return [];
   });

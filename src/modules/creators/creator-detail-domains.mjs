@@ -1,0 +1,314 @@
+/**
+ * src/modules/creators/creator-detail-domains.mjs
+ *
+ * Layer 4a — Single-Pass `MATERIALIZED direct_pins` Telemetry, Inline External `domains[]`
+ * (100% external websites visible; excluding ONLY Pinterest internal hosts),
+ * `linkless_summary`, and Workspace-Scoped `domain_ecosystem` for `GET /api/creators/detail`.
+ */
+
+import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX, isPinterestInternalDomain } from '../domains/domain-constants.mjs';
+import { workspaceOwnsVisiblePinSql } from '../workspaces/pin-admission-sql.mjs';
+
+function toFiniteNumber(val, fallback = 0) {
+  if (val === null || val === undefined || val === '') return fallback;
+  const n = Number(val);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function round1(val) {
+  return Number(toFiniteNumber(val, 0).toFixed(1));
+}
+
+function round2(val) {
+  return Number(toFiniteNumber(val, 0).toFixed(2));
+}
+
+/**
+ * Formats raw SQL `domains_json` and `linkless_pin_count` into the canonical V6
+ * Creator Studio `domains[]` and `linkless_summary` structures.
+ */
+export function formatCreatorDetailDomains({
+  rawDomains = [],
+  totalCatalogPins = 0,
+  linklessPinCount = 0,
+  primaryDomain = ''
+} = {}) {
+  let parsed = rawDomains;
+  if (typeof parsed === 'string') {
+    try { parsed = JSON.parse(parsed); } catch (_) { parsed = []; }
+  }
+  const totalPins = Math.max(0, Math.trunc(toFiniteNumber(totalCatalogPins, 0)));
+  const cleanPrimary = String(primaryDomain || '').trim().toLowerCase().replace(/^www\./, '');
+  const list = Array.isArray(parsed) ? parsed : [];
+
+  const domains = [];
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    const dom = String(item.domain || '').trim().toLowerCase().replace(/^www\./, '');
+    if (!dom || !dom.includes('.') || isPinterestInternalDomain(dom)) continue;
+    const pinCount = Math.max(0, Math.trunc(toFiniteNumber(item.pin_count, 0)));
+    if (pinCount <= 0) continue;
+    const sharePct = totalPins > 0 ? round1((pinCount / totalPins) * 100) : 0;
+    const deltaRaw = item.delta_saves_24h;
+    const hasDelta = deltaRaw !== null && deltaRaw !== undefined && deltaRaw !== '' && Number.isFinite(Number(deltaRaw));
+    domains.push({
+      domain: dom,
+      is_primary: Boolean(item.is_primary === true || (cleanPrimary && dom === cleanPrimary)),
+      pin_count: pinCount,
+      share_pct: sharePct,
+      total_saves: Math.max(0, Math.trunc(toFiniteNumber(item.total_saves, 0))),
+      daily_saves_velocity: round2(item.daily_saves_velocity),
+      delta_saves_24h: hasDelta ? Math.round(Number(deltaRaw)) : 0,
+      is_watchlisted: Boolean(item.is_watchlisted)
+    });
+  }
+
+  domains.sort((a, b) => {
+    if (a.is_primary !== b.is_primary) return a.is_primary ? -1 : 1;
+    if (b.pin_count !== a.pin_count) return b.pin_count - a.pin_count;
+    if (b.total_saves !== a.total_saves) return b.total_saves - a.total_saves;
+    return a.domain.localeCompare(b.domain);
+  });
+
+  const cleanLinkless = Math.max(0, Math.trunc(toFiniteNumber(linklessPinCount, 0)));
+  const linklessSummary = {
+    pin_count: cleanLinkless,
+    share_pct: totalPins > 0 ? round1((cleanLinkless / totalPins) * 100) : 0
+  };
+
+  return { domains, linkless_summary: linklessSummary };
+}
+
+/**
+ * Executes ONE `WITH direct_pins AS MATERIALIZED (...)` multi-CTE query computing:
+ * - inferred `resolved_primary_domain` (when creator `website_url` is absent)
+ * - catalog/engagement/velocity aggregates (`aggStats`)
+ * - inline external `domains[]` (100% external websites visible, excluding only Pinterest internal hosts)
+ * - `linkless_summary`
+ * - `domainEcosystem` (official vs. workspace-visible curator pins on primary domain)
+ *
+ * When `effectiveFullSweep === false`, restricts `direct_pins` strictly to caller-workspace-owned
+ * pins matching creator handle (zero `WS1` catalog leak).
+ */
+export async function queryCreatorDetailMetricsAndDomains(sql, {
+  compId,
+  normUser,
+  initialPrimaryDomain = '',
+  wid = null,
+  effectiveFullSweep = false
+}) {
+  const scopePinFilterSql = wid !== null ? workspaceOwnsVisiblePinSql(sql, wid, 'ump') : sql`TRUE`;
+  const cleanInitialPrimary = (initialPrimaryDomain && !isPinterestInternalDomain(initialPrimaryDomain))
+    ? String(initialPrimaryDomain).trim().toLowerCase().replace(/^www\./, '')
+    : '';
+  const hasWid = wid !== null && Number.isInteger(Number(wid)) && Number(wid) > 0;
+  const watchWid = hasWid ? Number(wid) : 0;
+
+  const rows = await sql`
+    WITH base_direct_pins AS MATERIALIZED (
+      SELECT DISTINCT ON (pin_id)
+        pin_id, save_count, repin_count, share_count, daily_save_velocity,
+        delta_saves_24h, delta_repins_24h, destination_url, created_at_pinterest,
+        first_discovered_at, clean_domain, is_linkless
+      FROM (
+        SELECT
+          cbp.pin_id, ump.save_count, ump.repin_count, ump.share_count, ump.daily_save_velocity,
+          ump.delta_saves_24h, ump.delta_repins_24h, ump.destination_url, ump.created_at_pinterest,
+          ump.first_discovered_at, ump.clean_domain, ump.is_linkless, 0 AS src_priority
+        FROM competitor_board_pins cbp
+        JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
+        WHERE ${effectiveFullSweep} = TRUE AND cbp.competitor_id = ${compId} AND ump.pin_id ~ '^[0-9]{10,30}$'
+        UNION ALL
+        SELECT
+          ump.pin_id, ump.save_count, ump.repin_count, ump.share_count, ump.daily_save_velocity,
+          ump.delta_saves_24h, ump.delta_repins_24h, ump.destination_url, ump.created_at_pinterest,
+          ump.first_discovered_at, ump.clean_domain, ump.is_linkless, 1 AS src_priority
+        FROM universal_master_pins ump
+        WHERE ${normUser} <> '' AND ump.pin_id ~ '^[0-9]{10,30}$'
+          AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ${normUser}
+          AND ${scopePinFilterSql}
+      ) dp_raw
+      ORDER BY pin_id, src_priority ASC
+    ),
+    inferred_primary AS (
+      SELECT
+        COALESCE(
+          NULLIF(${cleanInitialPrimary}::text, ''),
+          (
+            SELECT REGEXP_REPLACE(LOWER(BTRIM(clean_domain)), '^www\\.', '')
+            FROM base_direct_pins
+            WHERE COALESCE(clean_domain, '') <> ''
+              AND POSITION('.' IN clean_domain) > 0
+              AND NOT (REGEXP_REPLACE(LOWER(BTRIM(clean_domain)), '^www\\.', '') ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
+            GROUP BY REGEXP_REPLACE(LOWER(BTRIM(clean_domain)), '^www\\.', '')
+            ORDER BY COUNT(*) DESC, SUM(COALESCE(save_count, 0)) DESC
+            LIMIT 1
+          ),
+          ''
+        ) AS primary_domain
+    ),
+    resolved_alias AS (
+      SELECT
+        ip.primary_domain,
+        CASE
+          WHEN ip.primary_domain <> '' AND POSITION('.' IN ip.primary_domain) > 0
+            THEN 'preview_' || TRIM(BOTH '_' FROM REGEXP_REPLACE(ip.primary_domain, '[^a-z0-9]+', '_', 'g'))
+          ELSE ''
+        END AS brand_preview_alias
+      FROM inferred_primary ip
+    ),
+    direct_pins AS MATERIALIZED (
+      SELECT DISTINCT ON (pin_id)
+        pin_id, save_count, repin_count, share_count, daily_save_velocity,
+        delta_saves_24h, delta_repins_24h, destination_url, created_at_pinterest,
+        first_discovered_at, clean_domain, is_linkless
+      FROM (
+        SELECT bdp.*, 0 AS dp_pri FROM base_direct_pins bdp
+        UNION ALL
+        SELECT
+          ump.pin_id, ump.save_count, ump.repin_count, ump.share_count, ump.daily_save_velocity,
+          ump.delta_saves_24h, ump.delta_repins_24h, ump.destination_url, ump.created_at_pinterest,
+          ump.first_discovered_at, ump.clean_domain, ump.is_linkless, 1 AS dp_pri
+        FROM resolved_alias ra
+        JOIN universal_master_pins ump ON ump.clean_domain = ra.primary_domain
+        WHERE ${effectiveFullSweep} = TRUE
+          AND ra.primary_domain <> ''
+          AND ump.pin_id ~ '^[0-9]{10,30}$'
+          AND ${scopePinFilterSql}
+          AND (
+            LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) IN ('', 'uploaded by user', 'uploaded by pinner', 'anonymous', 'community_curator')
+            OR (ra.brand_preview_alias <> '' AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ra.brand_preview_alias)
+          )
+      ) merged_dp
+      ORDER BY pin_id, dp_pri ASC
+    ),
+    classified_cp AS (
+      SELECT
+        dp.*,
+        REGEXP_REPLACE(LOWER(BTRIM(COALESCE(dp.clean_domain, ''))), '^www\\.', '') AS norm_dom,
+        (
+          ra.primary_domain = ''
+          OR LOWER(BTRIM(COALESCE(dp.clean_domain, ''))) IN ('', 'uploaded by user', 'uploaded-by-user', 'organic', ra.primary_domain)
+          OR (REGEXP_REPLACE(LOWER(BTRIM(COALESCE(dp.clean_domain, ''))), '^www\\.', '') ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
+        ) AS is_official_domain,
+        (COALESCE(dp.save_count, 0) >= 100 OR COALESCE(dp.daily_save_velocity, 0) >= 3.5) AS is_winning,
+        (
+          COALESCE(dp.is_linkless, FALSE) = TRUE
+          OR LOWER(BTRIM(COALESCE(dp.clean_domain, ''))) IN ('', 'uploaded by user', 'uploaded-by-user', 'organic')
+        ) AS is_linkless_pin
+      FROM direct_pins dp
+      CROSS JOIN resolved_alias ra
+    ),
+    agg_stats AS (
+      SELECT
+        COUNT(*)::int AS total_catalog_pins,
+        COUNT(*) FILTER (WHERE is_official_domain = FALSE)::int AS external_pins_count,
+        COUNT(*) FILTER (WHERE is_linkless_pin = TRUE)::int AS linkless_pin_count,
+        COALESCE(SUM(save_count), 0)::bigint AS total_saves,
+        COALESCE(SUM(save_count) FILTER (WHERE is_official_domain = FALSE), 0)::bigint AS external_saves,
+        COALESCE(SUM(repin_count), 0)::bigint AS total_repins,
+        COALESCE(SUM(share_count), 0)::bigint AS total_shares,
+        COALESCE(SUM(COALESCE(delta_saves_24h, daily_save_velocity, 0)), 0)::numeric AS live_delta_saves_24h,
+        COUNT(*) FILTER (WHERE delta_saves_24h IS NOT NULL OR COALESCE(daily_save_velocity, 0) > 0)::int AS pins_with_delta_saves,
+        COALESCE(SUM(COALESCE(delta_repins_24h, 0)), 0)::numeric AS live_delta_repins_24h,
+        COUNT(*) FILTER (WHERE delta_repins_24h IS NOT NULL)::int AS pins_with_delta_repins,
+        MIN(COALESCE(created_at_pinterest, first_discovered_at)) AS earliest_pin_at,
+        MAX(COALESCE(created_at_pinterest, first_discovered_at)) AS latest_pin_at,
+        COUNT(*) FILTER (WHERE created_at_pinterest >= NOW() - INTERVAL '30 days')::int AS pins_last_30d,
+        COUNT(*) FILTER (WHERE created_at_pinterest IS NOT NULL)::int AS dated_pins_count,
+        COUNT(*) FILTER (WHERE is_winning = TRUE)::int AS winning_pins_count,
+        COUNT(DISTINCT NULLIF(NULLIF(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(LOWER(TRIM(COALESCE(destination_url, ''))), '^https?://(www\\.)?[^/]+', ''), '[?#].*$', ''), '/+$', ''), ''), '/')) FILTER (WHERE NOT (norm_dom ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX}))::int AS official_urls_count,
+        GREATEST(1.0, EXTRACT(EPOCH FROM (MAX(created_at_pinterest) - MIN(created_at_pinterest))) / 86400.0) AS span_days
+      FROM classified_cp
+    ),
+    domain_breakdown AS (
+      SELECT
+        c.norm_dom AS domain,
+        (ra.primary_domain <> '' AND c.norm_dom = ra.primary_domain) AS is_primary,
+        COUNT(*)::int AS pin_count,
+        COALESCE(SUM(c.save_count), 0)::bigint AS total_saves,
+        ROUND(COALESCE(SUM(c.daily_save_velocity) FILTER (WHERE COALESCE(c.daily_save_velocity, 0) > 0), 0)::numeric, 2) AS daily_saves_velocity,
+        ROUND(COALESCE(SUM(COALESCE(c.delta_saves_24h, c.daily_save_velocity, 0)), 0)::numeric, 1) AS delta_saves_24h,
+        CASE
+          WHEN ${hasWid} = TRUE THEN EXISTS (
+            SELECT 1 FROM workspace_watchlist ww_d
+            WHERE ww_d.workspace_id = ${watchWid}
+              AND ww_d.entity_type = 'domain'
+              AND LOWER(ww_d.entity_key) = c.norm_dom
+          )
+          ELSE FALSE
+        END AS is_watchlisted
+      FROM classified_cp c
+      CROSS JOIN resolved_alias ra
+      WHERE c.is_linkless_pin = FALSE
+        AND c.norm_dom <> ''
+        AND POSITION('.' IN c.norm_dom) > 0
+        AND NOT (c.norm_dom ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX})
+      GROUP BY c.norm_dom, ra.primary_domain
+    ),
+    eco_combined AS (
+      SELECT
+        c.pin_id,
+        COALESCE(c.save_count, 0)::bigint AS saves,
+        NULLIF(NULLIF(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(LOWER(TRIM(COALESCE(c.destination_url, ''))), '^https?://(www\\.)?[^/]+', ''), '[?#].*$', ''), '/+$', ''), ''), '/') AS slug,
+        'official'::text AS src
+      FROM classified_cp c
+      CROSS JOIN resolved_alias ra
+      WHERE ra.primary_domain <> ''
+        AND c.is_official_domain = TRUE
+      UNION ALL
+      SELECT
+        ump.pin_id,
+        COALESCE(ump.save_count, 0)::bigint AS saves,
+        NULLIF(NULLIF(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(LOWER(TRIM(COALESCE(ump.destination_url, ''))), '^https?://(www\\.)?[^/]+', ''), '[?#].*$', ''), '/+$', ''), ''), '/') AS slug,
+        'curator'::text AS src
+      FROM resolved_alias ra
+      JOIN universal_master_pins ump ON ump.clean_domain = ra.primary_domain
+      WHERE ra.primary_domain <> ''
+        AND ump.pin_id ~ '^[0-9]{10,30}$'
+        AND ${scopePinFilterSql}
+        AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) NOT IN ('', 'uploaded by user', 'uploaded by pinner', 'anonymous', 'community_curator', ${normUser}, ra.brand_preview_alias)
+        AND NOT EXISTS (SELECT 1 FROM direct_pins dp_ex WHERE dp_ex.pin_id = ump.pin_id)
+    ),
+    eco_agg AS (
+      SELECT
+        COUNT(*) FILTER (WHERE src = 'curator')::int AS curator_pins,
+        COALESCE(SUM(saves) FILTER (WHERE src = 'curator'), 0)::bigint AS curator_saves,
+        COUNT(*)::int AS ecosystem_total_pins,
+        COALESCE(SUM(saves), 0)::bigint AS ecosystem_total_saves,
+        COUNT(DISTINCT slug) FILTER (WHERE slug IS NOT NULL AND slug <> '' AND slug <> '/')::int AS ecosystem_unique_urls
+      FROM eco_combined
+    )
+    SELECT
+      ra.primary_domain AS resolved_primary_domain,
+      a.*,
+      e.curator_pins,
+      e.curator_saves,
+      e.ecosystem_total_pins,
+      e.ecosystem_total_saves,
+      e.ecosystem_unique_urls,
+      COALESCE(
+        (
+          SELECT jsonb_agg(
+            jsonb_build_object(
+              'domain', d.domain,
+              'is_primary', d.is_primary,
+              'pin_count', d.pin_count,
+              'total_saves', d.total_saves,
+              'daily_saves_velocity', d.daily_saves_velocity,
+              'delta_saves_24h', d.delta_saves_24h,
+              'is_watchlisted', d.is_watchlisted
+            )
+            ORDER BY d.is_primary DESC, d.pin_count DESC, d.total_saves DESC, d.domain ASC
+          )
+          FROM domain_breakdown d
+        ),
+        '[]'::jsonb
+      ) AS domains_json
+    FROM resolved_alias ra
+    CROSS JOIN agg_stats a
+    CROSS JOIN eco_agg e;
+  `;
+
+  return (Array.isArray(rows) && rows[0]) ? rows[0] : {};
+}

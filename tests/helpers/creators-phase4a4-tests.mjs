@@ -83,9 +83,10 @@ export async function runPhase4A4GuardsTests() {
       }
       return [];
     }
-    if (/WITH creator_workspaces AS|BOOL_OR\(wid\s*=/i.test(q)) {
-      const targetId = vals[0] !== null && vals[0] !== undefined ? Number(vals[0]) : null;
-      const targetUser = String(vals[2] || '').toLowerCase();
+    if (/creator_workspaces\s+AS|BOOL_OR\(wid\s*=/i.test(q)) {
+      const arg = vals[0];
+      const targetId = typeof arg === 'number' && Number.isInteger(arg) ? arg : (/^\d+$/.test(String(arg || '')) ? Number(arg) : null);
+      const targetUser = targetId === null ? String(arg || '').toLowerCase() : '';
       const wid = Number(vals[vals.length - 1]);
       const prof = stateProfiles.find((p) => (targetId && p.id === targetId) || (targetUser && p.username === targetUser));
       const uname = prof?.username || targetUser;
@@ -99,7 +100,7 @@ export async function runPhase4A4GuardsTests() {
       }
       const owned = ownerWids.has(wid);
       const other = [...ownerWids].filter((w) => w !== wid).length;
-      return [{ owned, other_workspace_count: other, has_full_sweep: owned }];
+      return [{ ...(prof || {}), owned, other_workspace_count: other, has_full_sweep: owned }];
     }
     if (q.includes('FROM competitor_profiles') && q.includes('total_profiles')) {
       return [{ total_profiles: stateProfiles.length, active_count: stateProfiles.length, paused_count: 0, total_audience: 12000 * stateProfiles.length, total_impressions: 30000 * stateProfiles.length, combined_reach: 12000 * stateProfiles.length, total_pins_tracked: 5 * stateProfiles.length }];
@@ -183,13 +184,14 @@ export async function runPhase4A4GuardsTests() {
         { id: 2, name: 'Workspace 2', slug: 'ws-2', icon: 'flame', is_default: false, campaign_count: 0 }
       ];
     }
-    if (/WITH creator_workspaces AS|BOOL_OR\(wid\s*=/i.test(q)) {
-      const targetUser = String(vals[2] || '').toLowerCase();
+    if (/creator_workspaces\s+AS|BOOL_OR\(wid\s*=/i.test(q)) {
+      const targetUser = String(vals[0] || '').toLowerCase();
       const wid = Number(vals[vals.length - 1]);
       if (targetUser === 'chef' || targetUser === 'sec') {
-        return wid === 2 ? [{ owned: true, other_workspace_count: 0, has_full_sweep: true }] : [{ owned: false, other_workspace_count: 1, has_full_sweep: false }];
+        const id = targetUser === 'chef' ? 201 : 202;
+        return wid === 2 ? [{ id, username: targetUser, owned: true, other_workspace_count: 0, has_full_sweep: true }] : [{ id, username: targetUser, owned: false, other_workspace_count: 1, has_full_sweep: false }];
       }
-      return wid === 1 ? [{ owned: true, other_workspace_count: 0, has_full_sweep: true }] : [{ owned: false, other_workspace_count: 1, has_full_sweep: false }];
+      return wid === 1 ? [{ id: 101, username: 'secret_chef_ws1', owned: true, other_workspace_count: 0, has_full_sweep: true }] : [{ id: 101, username: 'secret_chef_ws1', owned: false, other_workspace_count: 1, has_full_sweep: false }];
     }
     if (q.includes('FROM competitor_profiles') && q.includes('LIMIT 1')) {
       const loweredVals = vals.map((v) => String(v ?? '').toLowerCase());
@@ -250,8 +252,12 @@ export async function runPhase4A4GuardsTests() {
         { id: 2, name: 'Workspace 2', slug: 'ws-2', icon: 'flame', is_default: false, campaign_count: 0 }
       ];
     }
-    if (/WITH creator_workspaces AS|BOOL_OR\(wid\s*=/i.test(q)) {
-      return [{ owned: true, other_workspace_count: 0, has_full_sweep: true }];
+    if (/creator_workspaces\s+AS|BOOL_OR\(wid\s*=/i.test(q)) {
+      return [{
+        id: 333, username: 'xss_chef', owned: true, other_workspace_count: 0, has_full_sweep: true,
+        display_name: 'XSS &amp; Chef', avatar_url: '&#106;avascript:alert(1)', website_url: 'javascript:alert(2)',
+        monthly_reach: 1000, profile_views: 2000, total_pins: 3, metadata: {}
+      }];
     }
     if (q.includes('SELECT LOWER(TRIM(entity_key)) AS handle') && q.includes('FROM workspace_watchlist')) {
       return [{ handle: 'xss_chef' }];

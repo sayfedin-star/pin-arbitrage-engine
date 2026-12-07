@@ -142,6 +142,9 @@ export async function runFastLeaderboardAndIdorTests() {
         { id: 2, name: 'Workspace 2', slug: 'ws-2', icon: 'flame', is_default: false, campaign_count: 0 }
       ];
     }
+    if (/\bAS allowed\b/i.test(q)) {
+      return [{ allowed: vals.includes(1) && vals.includes('ws1-serp-blog.com') }];
+    }
     if (q.includes('FROM keyword_serp_positions') && q.includes('ksp.workspace_id =')) {
       return vals.includes(1) ? [{ dom: 'ws1-serp-blog.com' }] : [];
     }

@@ -22,44 +22,27 @@ import {
   buildCandidateOrderBySql
 } from './queries-candidates-helpers.mjs';
 
+function buildPdmAnchorLateralSql(sql) {
+  return sql`
+    LEFT JOIN LATERAL (
+      SELECT (COUNT(*) >= 2) AS has_multi
+      FROM (
+        SELECT DISTINCT pdm.recorded_date
+        FROM pins_daily_metrics pdm
+        WHERE pdm.pin_id = wnp.pin_id
+          AND pdm.recorded_date >= (wnp.first_seen_at AT TIME ZONE 'UTC')::date
+        LIMIT 2
+      ) d
+    ) pdm_anchor ON TRUE
+  `;
+}
+
 function buildWorkspaceAnchoredVelocityCols(sql) {
   return sql`
-    CASE
-      WHEN (
-        SELECT COUNT(DISTINCT pdm.recorded_date)
-        FROM pins_daily_metrics pdm
-        WHERE pdm.pin_id = wnp.pin_id
-          AND pdm.recorded_date >= (wnp.first_seen_at AT TIME ZONE 'UTC')::date
-      ) >= 2 THEN ump.daily_save_velocity
-      ELSE NULL
-    END AS daily_save_velocity,
-    CASE
-      WHEN (
-        SELECT COUNT(DISTINCT pdm.recorded_date)
-        FROM pins_daily_metrics pdm
-        WHERE pdm.pin_id = wnp.pin_id
-          AND pdm.recorded_date >= (wnp.first_seen_at AT TIME ZONE 'UTC')::date
-      ) >= 2 THEN ump.daily_repin_velocity
-      ELSE NULL
-    END AS daily_repin_velocity,
-    CASE
-      WHEN (
-        SELECT COUNT(DISTINCT pdm.recorded_date)
-        FROM pins_daily_metrics pdm
-        WHERE pdm.pin_id = wnp.pin_id
-          AND pdm.recorded_date >= (wnp.first_seen_at AT TIME ZONE 'UTC')::date
-      ) >= 2 THEN ump.delta_saves_24h
-      ELSE NULL
-    END AS delta_saves_24h,
-    CASE
-      WHEN (
-        SELECT COUNT(DISTINCT pdm.recorded_date)
-        FROM pins_daily_metrics pdm
-        WHERE pdm.pin_id = wnp.pin_id
-          AND pdm.recorded_date >= (wnp.first_seen_at AT TIME ZONE 'UTC')::date
-      ) >= 2 THEN ump.delta_repins_24h
-      ELSE NULL
-    END AS delta_repins_24h
+    CASE WHEN COALESCE(pdm_anchor.has_multi, FALSE) THEN ump.daily_save_velocity ELSE NULL END AS daily_save_velocity,
+    CASE WHEN COALESCE(pdm_anchor.has_multi, FALSE) THEN ump.daily_repin_velocity ELSE NULL END AS daily_repin_velocity,
+    CASE WHEN COALESCE(pdm_anchor.has_multi, FALSE) THEN ump.delta_saves_24h ELSE NULL END AS delta_saves_24h,
+    CASE WHEN COALESCE(pdm_anchor.has_multi, FALSE) THEN ump.delta_repins_24h ELSE NULL END AS delta_repins_24h
   `;
 }
 
@@ -153,6 +136,7 @@ export async function listNewbornCandidates(sql, filters = {}) {
       : sql``;
     const orderBy = buildCandidateOrderBySql(sql, sort, runId !== null);
     const velCols = buildWorkspaceAnchoredVelocityCols(sql);
+    const pdmAnchorLateral = buildPdmAnchorLateralSql(sql);
 
     return await Promise.all([
       sql`
@@ -177,6 +161,7 @@ export async function listNewbornCandidates(sql, filters = {}) {
           ${runCols}
         FROM workspace_newborn_pins wnp
         JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
+        ${pdmAnchorLateral}
         ${runJoin}
         WHERE ${whereCond}
         ${orderBy}
@@ -241,6 +226,7 @@ export async function getNewbornCandidateDossier(sql, pinId, { workspaceId = 1 }
   if (!isValidPinId(cleanId)) return null;
   const wid = parseStrictPositiveInt(workspaceId) || 1;
   const velCols = buildWorkspaceAnchoredVelocityCols(sql);
+  const pdmAnchorLateral = buildPdmAnchorLateralSql(sql);
 
   const [candRows, anchorRows] = await Promise.all([
     sql`
@@ -264,6 +250,7 @@ export async function getNewbornCandidateDossier(sql, pinId, { workspaceId = 1 }
           ELSE NULL END AS age_days
       FROM workspace_newborn_pins wnp
       JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
+      ${pdmAnchorLateral}
       WHERE wnp.workspace_id = ${wid}
         AND wnp.pin_id = ${cleanId}
       LIMIT 1;
@@ -424,10 +411,14 @@ export async function getNewbornCrossoverReport(sql, {
     FROM workspace_newborn_pins wnp
     JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
     LEFT JOIN LATERAL (
-      SELECT (COUNT(DISTINCT pdm.recorded_date) >= 2) AS has_ws_vel
-      FROM pins_daily_metrics pdm
-      WHERE pdm.pin_id = wnp.pin_id
-        AND pdm.recorded_date >= (wnp.first_seen_at AT TIME ZONE 'UTC')::date
+      SELECT (COUNT(*) >= 2) AS has_ws_vel
+      FROM (
+        SELECT DISTINCT pdm.recorded_date
+        FROM pins_daily_metrics pdm
+        WHERE pdm.pin_id = wnp.pin_id
+          AND pdm.recorded_date >= (wnp.first_seen_at AT TIME ZONE 'UTC')::date
+        LIMIT 2
+      ) d
     ) ws_pdm ON TRUE
     ${runJoin}
     WHERE wnp.workspace_id = ${wid}

@@ -137,7 +137,7 @@ export function buildDomainAggregationCtes({
 
   const havingSql = forRollupRefresh
     ? sqlFrag``
-    : sqlFrag`HAVING COUNT(DISTINCT dp.pin_id) >= ${minPins}`;
+    : sqlFrag`HAVING COUNT(*) >= ${minPins}`;
 
   const enrichedWhereSql = forRollupRefresh
     ? sqlFrag``
@@ -159,26 +159,25 @@ export function buildDomainAggregationCtes({
       SELECT
         clean_domain,
         pin_id,
-        MIN(active_rank) AS best_serp_rank,
-        BOOL_OR(is_displaced) AND MIN(active_rank) IS NULL AS is_displaced_only,
-        BOOL_OR(is_serp_ranked) AS is_serp_ranked,
-        BOOL_OR(is_tracked) AS is_tracked,
-        BOOL_OR(is_hydrated) AS is_hydrated,
-        MAX(saves)::bigint AS saves,
-        MAX(repins)::bigint AS repins,
-        MAX(velocity)::numeric AS velocity,
-        MAX(NULLIF(username, '')) AS username,
-        COALESCE(MAX(NULLIF(url_slug, '/')), '/') AS url_slug,
-        COALESCE(MAX(creative_signature), pin_id) AS creative_signature
+        active_rank AS best_serp_rank,
+        (COALESCE(is_displaced, FALSE) AND active_rank IS NULL) AS is_displaced_only,
+        is_serp_ranked,
+        is_tracked,
+        is_hydrated,
+        saves::bigint AS saves,
+        repins::bigint AS repins,
+        velocity::numeric AS velocity,
+        NULLIF(username, '') AS username,
+        COALESCE(NULLIF(url_slug, '/'), '/') AS url_slug,
+        COALESCE(creative_signature, pin_id) AS creative_signature
       FROM raw_occurrences
       ${dedupWhereSql}
-      GROUP BY clean_domain, pin_id
     ),
     domain_agg AS (
       SELECT
         dp.clean_domain AS domain,
-        COUNT(DISTINCT dp.pin_id)::int AS total_pins,
-        COUNT(DISTINCT dp.pin_id) FILTER (WHERE dp.is_serp_ranked = FALSE AND dp.is_tracked = FALSE)::int AS catalog_only_pins,
+        COUNT(*)::int AS total_pins,
+        COUNT(*) FILTER (WHERE dp.is_serp_ranked = FALSE AND dp.is_tracked = FALSE)::int AS catalog_only_pins,
         CASE
           WHEN LOWER(dp.clean_domain) = 'uploaded by user' THEN 0
           ELSE GREATEST(1, COUNT(DISTINCT dp.url_slug) FILTER (WHERE dp.url_slug IS NOT NULL AND dp.url_slug <> '/'))::int
@@ -186,23 +185,23 @@ export function buildDomainAggregationCtes({
         CASE
           WHEN LOWER(dp.clean_domain) = 'uploaded by user' THEN NULL::numeric
           ELSE ROUND(
-            COUNT(DISTINCT dp.pin_id)::numeric /
+            COUNT(*)::numeric /
             GREATEST(1, COUNT(DISTINCT dp.url_slug) FILTER (WHERE dp.url_slug IS NOT NULL AND dp.url_slug <> '/')),
             2
           )
         END AS pins_per_url,
-        COUNT(DISTINCT dp.pin_id) FILTER (WHERE dp.best_serp_rank IS NOT NULL)::int AS active_serp_pins,
-        COUNT(DISTINCT dp.pin_id) FILTER (WHERE dp.best_serp_rank <= 3)::int AS top3_pins,
-        COUNT(DISTINCT dp.pin_id) FILTER (WHERE dp.best_serp_rank <= 10)::int AS top10_pins,
-        COUNT(DISTINCT dp.pin_id) FILTER (WHERE dp.best_serp_rank > 10 AND dp.best_serp_rank <= 50)::int AS rank_11_50_pins,
-        COUNT(DISTINCT dp.pin_id) FILTER (WHERE dp.is_displaced_only = TRUE AND dp.is_serp_ranked = TRUE)::int AS displaced_pins,
+        COUNT(*) FILTER (WHERE dp.best_serp_rank IS NOT NULL)::int AS active_serp_pins,
+        COUNT(*) FILTER (WHERE dp.best_serp_rank <= 3)::int AS top3_pins,
+        COUNT(*) FILTER (WHERE dp.best_serp_rank <= 10)::int AS top10_pins,
+        COUNT(*) FILTER (WHERE dp.best_serp_rank > 10 AND dp.best_serp_rank <= 50)::int AS rank_11_50_pins,
+        COUNT(*) FILTER (WHERE dp.is_displaced_only = TRUE AND dp.is_serp_ranked = TRUE)::int AS displaced_pins,
         MIN(dp.best_serp_rank)::int AS best_rank,
         ROUND(AVG(dp.best_serp_rank), 1) AS avg_rank,
         ROUND(
           (
-            (COUNT(DISTINCT dp.pin_id) FILTER (WHERE dp.best_serp_rank <= 3) * 100) +
-            (COUNT(DISTINCT dp.pin_id) FILTER (WHERE dp.best_serp_rank > 3 AND dp.best_serp_rank <= 10) * 45) +
-            (COUNT(DISTINCT dp.pin_id) FILTER (WHERE dp.best_serp_rank > 10 AND dp.best_serp_rank <= 50) * 12)
+            (COUNT(*) FILTER (WHERE dp.best_serp_rank <= 3) * 100) +
+            (COUNT(*) FILTER (WHERE dp.best_serp_rank > 3 AND dp.best_serp_rank <= 10) * 45) +
+            (COUNT(*) FILTER (WHERE dp.best_serp_rank > 10 AND dp.best_serp_rank <= 50) * 12)
           )::numeric,
           1
         ) AS visibility_score,

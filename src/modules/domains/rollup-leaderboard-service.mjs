@@ -115,6 +115,7 @@ async function refreshSingleWorkspaceRollup(sql, wid, referenceTime) {
         e.accounts_count, to_jsonb(COALESCE(e.sample_accounts, ARRAY[]::text[])),
         e.decay_rate_pct, e.arbitrage_score, NOW()
       FROM enriched e
+      ORDER BY e.domain ASC
       ON CONFLICT (workspace_id, domain) DO UPDATE SET
         total_pins = EXCLUDED.total_pins,
         catalog_only_pins = EXCLUDED.catalog_only_pins,
@@ -161,6 +162,29 @@ async function refreshSingleWorkspaceRollup(sql, wid, referenceTime) {
         domain_intelligence_rollup.decay_rate_pct IS DISTINCT FROM EXCLUDED.decay_rate_pct OR
         domain_intelligence_rollup.arbitrage_score IS DISTINCT FROM EXCLUDED.arbitrage_score
       RETURNING domain
+    ),
+    pruned AS (
+      DELETE FROM domain_intelligence_rollup dir
+      WHERE dir.workspace_id = ${wid}
+        AND (
+          REGEXP_REPLACE(LOWER(dir.domain), '^www\\.', '') ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX}
+          OR (
+            NOT EXISTS (SELECT 1 FROM upserted u WHERE LOWER(u.domain) = LOWER(dir.domain))
+            AND NOT EXISTS (SELECT 1 FROM enriched e WHERE LOWER(e.domain) = LOWER(dir.domain))
+            AND NOT EXISTS (
+              SELECT 1 FROM folder_pinned_domains fpd
+              WHERE fpd.workspace_id = ${wid}
+                AND REGEXP_REPLACE(LOWER(TRIM(fpd.domain)), '^www\\.', '') = REGEXP_REPLACE(LOWER(dir.domain), '^www\\.', '')
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM workspace_watchlist ww
+              WHERE ww.workspace_id = ${wid}
+                AND ww.entity_type = 'domain'
+                AND REGEXP_REPLACE(LOWER(TRIM(ww.entity_key)), '^www\\.', '') = REGEXP_REPLACE(LOWER(dir.domain), '^www\\.', '')
+            )
+          )
+        )
+      RETURNING dir.domain
     )
     SELECT e.domain FROM enriched e;
   `;
@@ -180,31 +204,6 @@ async function refreshSingleWorkspaceRollup(sql, wid, referenceTime) {
     const liveDomains = Array.isArray(liveRows)
       ? liveRows.map((r) => String(r.domain || '').trim().toLowerCase()).filter(Boolean)
       : [];
-
-    // Prune Pinterest-internal hosts and stale/downgraded domains strictly for this workspace_id
-    // while keeping 100% of external websites and protecting workspace folder_pinned_domains / workspace_watchlist.
-    await execSql`
-      DELETE FROM domain_intelligence_rollup dir
-      WHERE dir.workspace_id = ${wid}
-        AND (
-          REGEXP_REPLACE(LOWER(dir.domain), '^www\\.', '') ~* ${PINTEREST_INTERNAL_DOMAIN_SQL_REGEX}
-          OR (
-            (${liveDomains.length === 0} = TRUE OR NOT (LOWER(dir.domain) = ANY(${liveDomains}::text[])))
-            AND NOT EXISTS (
-              SELECT 1 FROM folder_pinned_domains fpd
-              WHERE fpd.workspace_id = ${wid}
-                AND REGEXP_REPLACE(LOWER(TRIM(fpd.domain)), '^www\\.', '') = REGEXP_REPLACE(LOWER(dir.domain), '^www\\.', '')
-            )
-            AND NOT EXISTS (
-              SELECT 1 FROM workspace_watchlist ww
-              WHERE ww.workspace_id = ${wid}
-                AND ww.entity_type = 'domain'
-                AND REGEXP_REPLACE(LOWER(TRIM(ww.entity_key)), '^www\\.', '') = REGEXP_REPLACE(LOWER(dir.domain), '^www\\.', '')
-            )
-          )
-        );
-    `;
-
     return liveDomains.length;
   });
 }

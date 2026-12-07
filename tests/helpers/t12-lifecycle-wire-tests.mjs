@@ -190,8 +190,8 @@ export async function runPhase4A8ExpansionsAndGuardOrderTests() {
 
   // 3. P3-14: deleteCompetitor when another workspace still owns the creator cleans WS2 competitor_seed_pins without deleting competitor_profiles
   const sharedDelSql = createMockSql((q) => {
+    if (/creator_workspaces/i.test(q)) return [{ id: 702, username: 'shared_creator', owned: true, other_workspace_count: 1 }];
     if (/SELECT id, username FROM competitor_profiles/i.test(q)) return [{ id: 702, username: 'shared_creator' }];
-    if (/WITH creator_workspaces/i.test(q)) return [{ owned: true, other_workspace_count: 1 }];
     return [];
   });
   const sharedDelRes = await deleteCompetitor(sharedDelSql, 702, { workspaceId: 2 });

@@ -46,11 +46,11 @@ export async function runRoutesIdorAndRetirementsTests({ rulesShimRetired = fals
           { id: 2, name: 'Workspace 2', slug: 'ws-2', icon: 'flame', is_default: false, campaign_count: 0 }
         ];
       }
-      if (/WITH creator_workspaces AS|BOOL_OR\(wid\s*=/i.test(q)) {
+      if (/creator_workspaces\s+AS|BOOL_OR\(wid\s*=/i.test(q)) {
         const wid = Number(vals[vals.length - 1]);
         return wid === 1
-          ? [{ owned: true, other_workspace_count: 1, has_full_sweep: true }]
-          : [{ owned: false, other_workspace_count: 1, has_full_sweep: false }];
+          ? [{ id: 77, username: 'ws1_only_creator', owned: true, other_workspace_count: 1, has_full_sweep: true }]
+          : [{ id: 77, username: 'ws1_only_creator', owned: false, other_workspace_count: 1, has_full_sweep: false }];
       }
       if (q.includes('FROM competitor_profiles')) {
         return [{ id: 77, username: 'ws1_only_creator', source_folder_id: 13, has_full_sweep: true }];

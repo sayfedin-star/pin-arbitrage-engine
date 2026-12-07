@@ -42,7 +42,7 @@ export async function fetchTrackedCreatorPinsForWorker(
     workerTotal = 20,
     workspaceId = null,
     folderId = null,
-    limit = 250,
+    limit = 1000,
     forceRefresh = false,
     pidgetsDedupMinutes = PHASE2_PIDGETS_DEDUP_MINUTES,
     deepFreshnessHours = 18
@@ -50,7 +50,7 @@ export async function fetchTrackedCreatorPinsForWorker(
 ) {
   const cleanWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : null;
   const cleanFid = Number.isInteger(Number(folderId)) && Number(folderId) > 0 ? Number(folderId) : null;
-  const maxLimit = Math.max(1, Math.min(2000, Number(limit) || 250));
+  const maxLimit = Math.max(1, Math.min(5000, Number(limit) || 1000));
   const phase2FreshnessClause = buildCreatorPhase2FreshnessClause(targetSql, {
     forceRefresh,
     pidgetsDedupMinutes,
@@ -120,7 +120,8 @@ export async function runPhase2TrackedPinsHydration(
     workerTotal = 20,
     workspaceId = null,
     folderId = null,
-    limit = 250,
+    limit = 1000,
+    maxDeepFallback = 100,
     pidgetsDedupMinutes = PHASE2_PIDGETS_DEDUP_MINUTES,
     deepFreshnessHours = 18,
     forceRefresh = undefined,
@@ -136,6 +137,10 @@ export async function runPhase2TrackedPinsHydration(
 ) {
   console.log('\n[*] [Phase 2] Querying active workspace_creator_tracked_pins slice (idx_wctp_active_mod20)...');
   const resolvedForceRefresh = resolveCreatorForceRefresh({ forceRefresh });
+  const parsedDeepCap = Number(maxDeepFallback);
+  const effectiveMaxDeepFallback = Number.isFinite(parsedDeepCap) && parsedDeepCap >= 0
+    ? Math.min(2000, Math.floor(parsedDeepCap))
+    : 100;
 
   const myTrackedSlice = await fetchTrackedCreatorPinsForWorker(targetSql, {
     workerIndex, workerTotal, workspaceId, folderId, limit, forceRefresh: resolvedForceRefresh, pidgetsDedupMinutes, deepFreshnessHours
@@ -143,18 +148,29 @@ export async function runPhase2TrackedPinsHydration(
 
   console.log(
     `[*] [Phase 2] Worker #${workerIndex + 1}/${workerTotal} assigned ${myTrackedSlice.length} tracked creator pin(s) ` +
-    `(pidgets >= ${pidgetsDedupMinutes}m / deep >= ${deepFreshnessHours}h${resolvedForceRefresh ? ' [FORCE]' : ''}, limit ${limit}).`
+    `(pidgets >= ${pidgetsDedupMinutes}m / deep >= ${deepFreshnessHours}h${resolvedForceRefresh ? ' [FORCE]' : ''}, limit ${limit}, maxDeepFallback ${effectiveMaxDeepFallback}).`
   );
 
   let refreshedCount = 0;
   let pidgetsHitCount = 0;
+  let deepFallbackCount = 0;
+  let deepFallbackCappedCount = 0;
   const refreshedPins = [];
   const masterPinsToSync = [];
+
+  const tryConsumeDeepFallbackFn = () => {
+    if (deepFallbackCount >= effectiveMaxDeepFallback) {
+      deepFallbackCappedCount++;
+      return false;
+    }
+    deepFallbackCount++;
+    return true;
+  };
 
   if (myTrackedSlice.length > 0 && !signal?.aborted) {
     const pidgetsMap = await prehydrateCreatorCatalogWithPidgets(myTrackedSlice, {
       useFreshnessGate: true, useUmpFields: false, includeAllValidPins: true,
-      forceRefresh: resolvedForceRefresh, batchPidgetsFn, nowMs
+      forceRefresh: resolvedForceRefresh, batchPidgetsFn, signal, nowMs
     });
     const sem = new Semaphore(8);
     await Promise.allSettled(myTrackedSlice.map((p) => sem.run(async () => {
@@ -163,7 +179,15 @@ export async function runPhase2TrackedPinsHydration(
       try {
         res = await processCreatorCatalogPin(
           p,
-          { useFreshnessGate: true, useUmpFields: false, forceRefresh: resolvedForceRefresh, fetchPinFromPinResourceFn, fetchPinFromPinterestFn, nowMs },
+          {
+            useFreshnessGate: true,
+            useUmpFields: false,
+            forceRefresh: resolvedForceRefresh,
+            tryConsumeDeepFallbackFn,
+            fetchPinFromPinResourceFn,
+            fetchPinFromPinterestFn,
+            nowMs
+          },
           { refreshedPins, masterPinsToSync, pidgetsMap }
         );
         if (res?.refreshed) refreshedCount++;
@@ -171,7 +195,9 @@ export async function runPhase2TrackedPinsHydration(
       } catch (pinErr) {
         console.warn(`[Phase 2] Pin ${p.pin_id} refresh warning:`, redactSecrets(pinErr?.message || String(pinErr)));
       }
-      if (!skipJitter && !res?.usedPidgets && !res?.fromCache) await sleep(randomJitterMs(150, 300));
+      if (!skipJitter && !res?.usedPidgets && !res?.fromCache && !res?.deepFallbackCapped) {
+        await sleep(randomJitterMs(150, 300));
+      }
     })));
   }
 
@@ -180,5 +206,13 @@ export async function runPhase2TrackedPinsHydration(
     syncedCount = await syncPinsToMasterCatalogFn(targetSql, masterPinsToSync, ingestPinsBatchFn ? { ingestPinsBatchFn } : {});
   }
 
-  return { sliceCount: myTrackedSlice.length, refreshedCount, pidgetsHitCount, syncedCount, masterPinsToSync };
+  return {
+    sliceCount: myTrackedSlice.length,
+    refreshedCount,
+    pidgetsHitCount,
+    deepFallbackCount,
+    deepFallbackCappedCount,
+    syncedCount,
+    masterPinsToSync
+  };
 }

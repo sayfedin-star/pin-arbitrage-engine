@@ -62,6 +62,7 @@ import {
 } from './lib/creator-velocity-phase2.mjs';
 
 export {
+  parseWorkerRuntimeEnv,
   isWatchlistFullSweepDue,
   loadWatchlistCreatorContext,
   stampWatchlistCreatorSweep,
@@ -115,8 +116,12 @@ function parseWorkerRuntimeEnv(env = process.env) {
   const personalBoardsOnly = env.PERSONAL_BOARDS_ONLY !== 'false';
   const targetBoardsInput = String(env.TARGET_BOARDS || '').trim();
   const stepSummaryPath = env.GITHUB_STEP_SUMMARY || null;
-  const rawPhase2MaxPins = parseInt(env.PHASE2_MAX_PINS || '250', 10);
-  const phase2MaxPins = Number.isFinite(rawPhase2MaxPins) && rawPhase2MaxPins > 0 ? Math.min(2000, rawPhase2MaxPins) : 250;
+  const rawPhase2MaxPins = parseInt(env.PHASE2_MAX_PINS || '1000', 10);
+  const phase2MaxPins = Number.isFinite(rawPhase2MaxPins) && rawPhase2MaxPins > 0 ? Math.min(5000, rawPhase2MaxPins) : 1000;
+  const rawPhase2MaxDeepFallback = parseInt(env.PHASE2_MAX_DEEP_FALLBACK ?? '100', 10);
+  const phase2MaxDeepFallback = Number.isFinite(rawPhase2MaxDeepFallback) && rawPhase2MaxDeepFallback >= 0
+    ? Math.min(2000, rawPhase2MaxDeepFallback)
+    : 100;
   const rawPhase2FreshHours = parseInt(env.PHASE2_FRESHNESS_HOURS || '18', 10);
   const phase2FreshHours = Number.isFinite(rawPhase2FreshHours) && rawPhase2FreshHours > 0 ? rawPhase2FreshHours : 18;
 
@@ -138,6 +143,7 @@ function parseWorkerRuntimeEnv(env = process.env) {
     targetBoardsInput,
     stepSummaryPath,
     phase2MaxPins,
+    phase2MaxDeepFallback,
     phase2FreshHours
   };
 }

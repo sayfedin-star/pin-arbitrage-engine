@@ -13,8 +13,7 @@ import {
 import { isRepinHydrationJump } from '../../src/lib/math.mjs';
 import { shouldSkipFreshPinEnrichment, sanitizeVisualAnnotations } from '../../src/domain/pin-intelligence.mjs';
 import {
-  CREATOR_PIDGETS_DEDUP_WINDOW_MS,
-  PIDGETS_BATCH_SIZE
+  CREATOR_PIDGETS_DEDUP_WINDOW_MS
 } from './creator-velocity-context.mjs';
 import {
   hasFreshCreatorDeepDnaCheck,
@@ -24,8 +23,9 @@ import {
 } from './creator-velocity-velocity.mjs';
 
 /**
- * Stage-1 50-pin Pidgets pre-pass for Phase 2 slices.
- * Explicitly chunks pin IDs into 50-pin batches for `fetchPinsBatchFromPidgets`.
+ * Stage-1 concurrent 50-pin Pidgets pre-pass for Phase 2 slices.
+ * Passes the full `pidgetsIds` array directly into `batchPidgetsFn` so `fetchPinsBatchFromPidgets`
+ * executes its built-in concurrent worker pool (`concurrency: 4`) while respecting `widgets` AIMD.
  */
 export async function prehydrateCreatorCatalogWithPidgets(slicePins, options = {}) {
   const {
@@ -33,12 +33,13 @@ export async function prehydrateCreatorCatalogWithPidgets(slicePins, options = {
     useUmpFields = false,
     includeAllValidPins = false,
     batchPidgetsFn = fetchPinsBatchFromPidgets,
-    batchSize = PIDGETS_BATCH_SIZE,
+    concurrency = 4,
+    signal = null,
     nowMs = Date.now(),
     dedupWindowMs = CREATOR_PIDGETS_DEDUP_WINDOW_MS
   } = options;
   const forceRefresh = resolveCreatorForceRefresh(options);
-  const effectiveBatchSize = Math.max(1, Math.min(PIDGETS_BATCH_SIZE, Number(batchSize) || PIDGETS_BATCH_SIZE));
+  const effectiveConcurrency = Math.max(1, Math.min(8, Number(concurrency) || 4));
 
   const seenIds = new Set();
   const pidgetsIds = [];
@@ -71,17 +72,17 @@ export async function prehydrateCreatorCatalogWithPidgets(slicePins, options = {
   const combined = new Map();
   if (pidgetsIds.length === 0) return combined;
 
-  for (let i = 0; i < pidgetsIds.length; i += effectiveBatchSize) {
-    const batch = pidgetsIds.slice(i, i + effectiveBatchSize);
-    try {
-      const res = await batchPidgetsFn(batch);
-      if (res instanceof Map) {
-        for (const [k, v] of res.entries()) {
-          combined.set(String(k), v);
-        }
+  try {
+    const res = await batchPidgetsFn(pidgetsIds, {
+      concurrency: effectiveConcurrency,
+      ...(signal ? { signal } : {})
+    });
+    if (res instanceof Map) {
+      for (const [k, v] of res.entries()) {
+        combined.set(String(k), v);
       }
-    } catch (_) {}
-  }
+    }
+  } catch (_) {}
   return combined;
 }
 
@@ -96,6 +97,7 @@ export async function processCreatorCatalogPin(p, options, collectors) {
     pidgetsMap = null,
     requireDeepFields = false,
     pidgetsOnly = false,
+    tryConsumeDeepFallbackFn = null,
     fetchPinFromPinResourceFn = null,
     fetchPinFromPinterestFn = null,
     nowMs = Date.now(),
@@ -195,6 +197,10 @@ export async function processCreatorCatalogPin(p, options, collectors) {
       });
       return { refreshed: true, usedPidgets: false, fromCache: true };
     }
+  }
+
+  if (!canUsePidgets && typeof tryConsumeDeepFallbackFn === 'function' && !tryConsumeDeepFallbackFn()) {
+    return { refreshed: false, usedPidgets: false, fromCache: false, deepFallbackCapped: true };
   }
 
   let actuallyUsedPidgets = canUsePidgets;

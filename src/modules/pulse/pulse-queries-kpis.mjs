@@ -205,42 +205,46 @@ export async function queryKPIs(sql, folderIdNum = null, wid = 1, windowParam = 
     avg_velocity_24h: Number(r.avg_velocity_24h || 0),
     max_velocity_24h: Number(r.max_velocity_24h || 0),
     total_delta_saves_24h: Number(r.total_delta_saves_24h || 0),
-    refreshed_at: null,
+    refreshed_at: r.rollup_refreshed_at || r.refreshed_at || null,
     from_matview: false
   });
 
   const q = sqlFrag`
-    WITH active_pulse_raw AS (
-      SELECT ksp.pin_id, ksp.first_seen_at AS entry_ts
+    WITH base_serp_and_tracked AS MATERIALIZED (
+      SELECT
+        ksp.pin_id,
+        ksp.first_seen_at AS entry_ts,
+        (ksp.is_displaced = FALSE AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1)) AS is_active_pulse
       FROM keyword_folders kf
       JOIN keyword_folder_items kfi
         ON kfi.folder_id = kf.id AND kfi.workspace_id = kf.workspace_id
       JOIN keyword_serp_positions ksp
         ON ksp.workspace_id = kf.workspace_id AND ksp.keyword_id = kfi.keyword_id
       WHERE kf.workspace_id = ${safeWid}
-        AND ksp.is_displaced = FALSE
-        AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1)
+        AND ((ksp.is_displaced = FALSE AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1)) OR ksp.is_displaced = TRUE)
         AND (${safeFid}::int IS NULL OR kfi.folder_id = ${safeFid}::int)
         AND NOT EXISTS (
           SELECT 1 FROM keyword_ignored_pins kip
           WHERE kip.workspace_id = kf.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
         )
       UNION ALL
-      SELECT ksp.pin_id, ksp.first_seen_at AS entry_ts
+      SELECT
+        ksp.pin_id,
+        ksp.first_seen_at AS entry_ts,
+        (ksp.is_displaced = FALSE AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1)) AS is_active_pulse
       FROM workspace_keywords wk
       JOIN keyword_serp_positions ksp
         ON ksp.workspace_id = wk.workspace_id AND ksp.keyword_id = wk.keyword_id
       WHERE ${safeFid}::int IS NULL
         AND wk.workspace_id = ${safeWid}
         AND wk.is_active = TRUE
-        AND ksp.is_displaced = FALSE
-        AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1)
+        AND ((ksp.is_displaced = FALSE AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1)) OR ksp.is_displaced = TRUE)
         AND NOT EXISTS (
           SELECT 1 FROM keyword_ignored_pins kip
           WHERE kip.workspace_id = wk.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
         )
       UNION ALL
-      SELECT ctp.pin_id, ctp.added_at AS entry_ts
+      SELECT ctp.pin_id, ctp.added_at AS entry_ts, TRUE AS is_active_pulse
       FROM campaign_tracked_pins ctp
       JOIN keyword_folders kf ON kf.id = ctp.folder_id AND kf.workspace_id = ${safeWid}
       WHERE ctp.workspace_id = ${safeWid}
@@ -249,7 +253,8 @@ export async function queryKPIs(sql, folderIdNum = null, wid = 1, windowParam = 
     ),
     scoped_pins AS (
       SELECT pin_id, MIN(entry_ts) AS ws_anchor_ts
-      FROM active_pulse_raw
+      FROM base_serp_and_tracked
+      WHERE is_active_pulse = TRUE
       GROUP BY pin_id
     ),
     window_scored AS (
@@ -273,39 +278,7 @@ export async function queryKPIs(sql, folderIdNum = null, wid = 1, windowParam = 
       WHERE COALESCE(ump.is_repin, FALSE) = FALSE
     ),
     domain_pin_universe AS (
-      SELECT ksp.pin_id
-      FROM keyword_folders kf
-      JOIN keyword_folder_items kfi
-        ON kfi.folder_id = kf.id AND kfi.workspace_id = kf.workspace_id
-      JOIN keyword_serp_positions ksp
-        ON ksp.workspace_id = kf.workspace_id AND ksp.keyword_id = kfi.keyword_id
-      WHERE kf.workspace_id = ${safeWid}
-        AND ((ksp.is_displaced = FALSE AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1)) OR ksp.is_displaced = TRUE)
-        AND (${safeFid}::int IS NULL OR kfi.folder_id = ${safeFid}::int)
-        AND NOT EXISTS (
-          SELECT 1 FROM keyword_ignored_pins kip
-          WHERE kip.workspace_id = kf.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
-        )
-      UNION
-      SELECT ksp.pin_id
-      FROM workspace_keywords wk
-      JOIN keyword_serp_positions ksp
-        ON ksp.workspace_id = wk.workspace_id AND ksp.keyword_id = wk.keyword_id
-      WHERE ${safeFid}::int IS NULL
-        AND wk.workspace_id = ${safeWid}
-        AND wk.is_active = TRUE
-        AND ((ksp.is_displaced = FALSE AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1)) OR ksp.is_displaced = TRUE)
-        AND NOT EXISTS (
-          SELECT 1 FROM keyword_ignored_pins kip
-          WHERE kip.workspace_id = wk.workspace_id AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
-        )
-      UNION
-      SELECT ctp.pin_id
-      FROM campaign_tracked_pins ctp
-      JOIN keyword_folders kf ON kf.id = ctp.folder_id AND kf.workspace_id = ${safeWid}
-      WHERE ctp.workspace_id = ${safeWid}
-        AND ctp.is_active = TRUE
-        AND (${safeFid}::int IS NULL OR ctp.folder_id = ${safeFid}::int)
+      SELECT pin_id FROM base_serp_and_tracked
       UNION
       SELECT wnp.pin_id
       FROM workspace_newborn_pins wnp
@@ -373,7 +346,8 @@ export async function queryKPIs(sql, folderIdNum = null, wid = 1, windowParam = 
       COUNT(DISTINCT ws.creator_username) FILTER (WHERE ws.in_window)::bigint AS active_creators_24h,
       COALESCE(ROUND(AVG(ws.ws_win_gain) FILTER (WHERE ws.in_window)::numeric, 2), 0)::numeric(12,2) AS avg_velocity_24h,
       COALESCE(MAX(ws.ws_win_gain) FILTER (WHERE ws.in_window), 0)::numeric(12,2) AS max_velocity_24h,
-      COALESCE(ROUND(SUM(ws.ws_win_gain) FILTER (WHERE ws.is_hydrated = TRUE AND ws.ws_win_gain > 0))::bigint, 0)::bigint AS total_delta_saves_24h
+      COALESCE(ROUND(SUM(ws.ws_win_gain) FILTER (WHERE ws.is_hydrated = TRUE AND ws.ws_win_gain > 0))::bigint, 0)::bigint AS total_delta_saves_24h,
+      (SELECT MAX(dir.refreshed_at) FROM domain_intelligence_rollup dir WHERE dir.workspace_id = ${safeWid}) AS rollup_refreshed_at
     FROM window_scored ws;
   `;
 

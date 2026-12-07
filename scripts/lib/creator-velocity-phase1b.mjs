@@ -235,6 +235,7 @@ export async function runModeACreatorSweep(
     workspaceId: cfg.workspaceIdInput,
     folderId: cfg.folderIdInput,
     limit: cfg.phase2MaxPins,
+    maxDeepFallback: cfg.phase2MaxDeepFallback,
     pidgetsDedupMinutes,
     deepFreshnessHours: cfg.phase2FreshHours,
     signal

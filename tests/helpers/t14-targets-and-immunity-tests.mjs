@@ -57,12 +57,14 @@ export async function runPhase4A10CreatorTargetMismatchTests() {
       if (fid === 20 && wid === 2) return [{ id: 20, workspace_id: 2, name: 'WS2 Campaign', metadata: {} }];
       return [];
     }
-    if (/WITH creator_workspaces/i.test(q)) {
-      const cid = Number(vals[0]);
+    if (/creator_workspaces/i.test(q)) {
+      const arg = vals[0];
+      const cid = Number(arg);
+      const uname = String(arg || '').toLowerCase();
       const wid = Number(vals[vals.length - 1]);
-      if (cid === 201 && wid === 2) return [{ owned: true, other_workspace_count: 0 }];
-      if (cid === 101 && wid === 1) return [{ owned: true, other_workspace_count: 0 }];
-      if (cid === 101 && wid === 2) return [{ owned: false, other_workspace_count: 1 }];
+      if ((cid === 201 || uname === 'ws2_chef') && wid === 2) return [{ id: 201, username: 'ws2_chef', owned: true, other_workspace_count: 0 }];
+      if ((cid === 101 || uname === 'ws1_secret') && wid === 1) return [{ id: 101, username: 'ws1_secret', owned: true, other_workspace_count: 0 }];
+      if ((cid === 101 || uname === 'ws1_secret') && wid === 2) return [{ id: 101, username: 'ws1_secret', owned: false, other_workspace_count: 1 }];
       return [{ owned: false, other_workspace_count: 0 }];
     }
     if (/SELECT id, username FROM competitor_profiles WHERE id =/i.test(q)) {

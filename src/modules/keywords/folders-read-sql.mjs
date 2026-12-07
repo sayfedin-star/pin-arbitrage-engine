@@ -39,18 +39,6 @@ export async function queryFoldersListWithCounts(sql, { projectId, wid }) {
       SELECT folder_id, COUNT(id)::int AS pinned_domain_count
       FROM folder_pinned_domains WHERE workspace_id = ${wid} GROUP BY folder_id
     ),
-    alive_creator_handles AS (
-      SELECT LOWER(TRIM(BOTH FROM REPLACE(COALESCE(username, ''), '@', ''))) AS clean_username
-      FROM competitor_profiles
-      WHERE username IS NOT NULL AND BTRIM(username) <> ''
-        AND (
-          last_synced_at IS NULL
-          OR (
-            (COALESCE(monthly_reach, 0) > 0 OR COALESCE(profile_views, 0) > 0)
-            AND NOT (COALESCE(monthly_reach, 0) = 1 AND COALESCE(profile_views, 0) = 1)
-          )
-        )
-    ),
     folder_pins AS (
       SELECT
         kfi.folder_id, ksp.pin_id,
@@ -64,7 +52,7 @@ export async function queryFoldersListWithCounts(sql, { projectId, wid }) {
           WHEN ump.clean_domain IS NULL AND COALESCE(ump.is_linkless, FALSE) = TRUE AND COALESCE(ump.is_hydrated, FALSE) = TRUE THEN 'uploaded by user'
           ELSE NULL
         END AS resolved_domain,
-        LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) AS clean_username
+        LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) AS creator_key
       FROM keyword_folder_items kfi
       JOIN keyword_serp_positions ksp ON ksp.workspace_id = ${wid} AND ksp.keyword_id = kfi.keyword_id
       JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
@@ -82,7 +70,7 @@ export async function queryFoldersListWithCounts(sql, { projectId, wid }) {
           WHEN ump.clean_domain IS NULL AND COALESCE(ump.is_linkless, FALSE) = TRUE AND COALESCE(ump.is_hydrated, FALSE) = TRUE THEN 'uploaded by user'
           ELSE NULL
         END AS resolved_domain,
-        LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) AS clean_username
+        LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) AS creator_key
       FROM campaign_tracked_pins ctp
       JOIN universal_master_pins ump ON ump.pin_id = ctp.pin_id
       WHERE ctp.is_active = TRUE AND ctp.workspace_id = ${wid}
@@ -95,7 +83,7 @@ export async function queryFoldersListWithCounts(sql, { projectId, wid }) {
           WHEN ump.clean_domain IS NULL AND COALESCE(ump.is_linkless, FALSE) = TRUE AND COALESCE(ump.is_hydrated, FALSE) = TRUE THEN 'uploaded by user'
           ELSE NULL
         END AS resolved_domain,
-        LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) AS clean_username
+        LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) AS creator_key
       FROM workspace_newborn_pins wnp
       JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
       WHERE wnp.workspace_id = ${wid} AND wnp.folder_id IS NOT NULL AND wnp.stage <> 'discarded'
@@ -108,7 +96,7 @@ export async function queryFoldersListWithCounts(sql, { projectId, wid }) {
           WHEN ump.clean_domain IS NULL AND COALESCE(ump.is_linkless, FALSE) = TRUE AND COALESCE(ump.is_hydrated, FALSE) = TRUE THEN 'uploaded by user'
           ELSE NULL
         END AS resolved_domain,
-        LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) AS clean_username
+        LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) AS creator_key
       FROM folder_competitor_items fci
       JOIN competitor_profiles cp ON cp.id = fci.competitor_id
       JOIN workspace_watchlist ww_fs
@@ -121,6 +109,22 @@ export async function queryFoldersListWithCounts(sql, { projectId, wid }) {
       JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
       WHERE fci.workspace_id = ${wid}
         AND COALESCE(ump.is_repin, FALSE) = FALSE
+    ),
+    alive_creator_handles AS (
+      SELECT LOWER(TRIM(BOTH FROM REPLACE(COALESCE(cp.username, ''), '@', ''))) AS clean_username
+      FROM competitor_profiles cp
+      WHERE cp.username IS NOT NULL AND BTRIM(cp.username) <> ''
+        AND (
+          LOWER(cp.username) IN (SELECT creator_key FROM folder_pins WHERE creator_key <> '')
+          OR cp.id IN (SELECT fci.competitor_id FROM folder_competitor_items fci WHERE fci.workspace_id = ${wid})
+        )
+        AND (
+          cp.last_synced_at IS NULL
+          OR (
+            (COALESCE(cp.monthly_reach, 0) > 0 OR COALESCE(cp.profile_views, 0) > 0)
+            AND NOT (COALESCE(cp.monthly_reach, 0) = 1 AND COALESCE(cp.profile_views, 0) = 1)
+          )
+        )
     ),
     pin_status AS (
       SELECT folder_id, pin_id,
@@ -159,7 +163,7 @@ export async function queryFoldersListWithCounts(sql, { projectId, wid }) {
             AND ach.clean_username IS NOT NULL
         )::int AS discovered_creator_count
       FROM (
-        SELECT folder_id, resolved_domain, clean_username FROM folder_pins
+        SELECT folder_id, resolved_domain, creator_key AS clean_username FROM folder_pins
         UNION ALL
         SELECT fci.folder_id, NULL AS resolved_domain, LOWER(TRIM(BOTH FROM REPLACE(COALESCE(cp.username, ''), '@', ''))) AS clean_username
         FROM folder_competitor_items fci
@@ -244,18 +248,6 @@ export async function querySingleFolderWithCounts(sql, { fid, wid }) {
       SELECT folder_id, COUNT(id)::int AS pinned_domain_count
       FROM folder_pinned_domains WHERE folder_id = ${fid} AND workspace_id = ${wid} GROUP BY folder_id
     ),
-    alive_creator_handles AS (
-      SELECT LOWER(TRIM(BOTH FROM REPLACE(COALESCE(username, ''), '@', ''))) AS clean_username
-      FROM competitor_profiles
-      WHERE username IS NOT NULL AND BTRIM(username) <> ''
-        AND (
-          last_synced_at IS NULL
-          OR (
-            (COALESCE(monthly_reach, 0) > 0 OR COALESCE(profile_views, 0) > 0)
-            AND NOT (COALESCE(monthly_reach, 0) = 1 AND COALESCE(profile_views, 0) = 1)
-          )
-        )
-    ),
     folder_pins AS (
       SELECT
         kfi.folder_id, ksp.pin_id,
@@ -269,7 +261,7 @@ export async function querySingleFolderWithCounts(sql, { fid, wid }) {
           WHEN ump.clean_domain IS NULL AND COALESCE(ump.is_linkless, FALSE) = TRUE AND COALESCE(ump.is_hydrated, FALSE) = TRUE THEN 'uploaded by user'
           ELSE NULL
         END AS resolved_domain,
-        LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) AS clean_username
+        LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) AS creator_key
       FROM keyword_folder_items kfi
       JOIN keyword_serp_positions ksp ON ksp.workspace_id = ${wid} AND ksp.keyword_id = kfi.keyword_id
       JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
@@ -288,7 +280,7 @@ export async function querySingleFolderWithCounts(sql, { fid, wid }) {
           WHEN ump.clean_domain IS NULL AND COALESCE(ump.is_linkless, FALSE) = TRUE AND COALESCE(ump.is_hydrated, FALSE) = TRUE THEN 'uploaded by user'
           ELSE NULL
         END AS resolved_domain,
-        LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) AS clean_username
+        LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) AS creator_key
       FROM campaign_tracked_pins ctp
       JOIN universal_master_pins ump ON ump.pin_id = ctp.pin_id
       WHERE ctp.folder_id = ${fid} AND ctp.workspace_id = ${wid} AND ctp.is_active = TRUE
@@ -301,7 +293,7 @@ export async function querySingleFolderWithCounts(sql, { fid, wid }) {
           WHEN ump.clean_domain IS NULL AND COALESCE(ump.is_linkless, FALSE) = TRUE AND COALESCE(ump.is_hydrated, FALSE) = TRUE THEN 'uploaded by user'
           ELSE NULL
         END AS resolved_domain,
-        LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) AS clean_username
+        LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) AS creator_key
       FROM workspace_newborn_pins wnp
       JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
       WHERE wnp.folder_id = ${fid} AND wnp.workspace_id = ${wid} AND wnp.stage <> 'discarded'
@@ -314,7 +306,7 @@ export async function querySingleFolderWithCounts(sql, { fid, wid }) {
           WHEN ump.clean_domain IS NULL AND COALESCE(ump.is_linkless, FALSE) = TRUE AND COALESCE(ump.is_hydrated, FALSE) = TRUE THEN 'uploaded by user'
           ELSE NULL
         END AS resolved_domain,
-        LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) AS clean_username
+        LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) AS creator_key
       FROM folder_competitor_items fci
       JOIN competitor_profiles cp ON cp.id = fci.competitor_id
       JOIN workspace_watchlist ww_fs
@@ -327,6 +319,22 @@ export async function querySingleFolderWithCounts(sql, { fid, wid }) {
       JOIN universal_master_pins ump ON ump.pin_id = cbp.pin_id
       WHERE fci.folder_id = ${fid} AND fci.workspace_id = ${wid}
         AND COALESCE(ump.is_repin, FALSE) = FALSE
+    ),
+    alive_creator_handles AS (
+      SELECT LOWER(TRIM(BOTH FROM REPLACE(COALESCE(cp.username, ''), '@', ''))) AS clean_username
+      FROM competitor_profiles cp
+      WHERE cp.username IS NOT NULL AND BTRIM(cp.username) <> ''
+        AND (
+          LOWER(cp.username) IN (SELECT creator_key FROM folder_pins WHERE creator_key <> '')
+          OR cp.id IN (SELECT fci.competitor_id FROM folder_competitor_items fci WHERE fci.folder_id = ${fid} AND fci.workspace_id = ${wid})
+        )
+        AND (
+          cp.last_synced_at IS NULL
+          OR (
+            (COALESCE(cp.monthly_reach, 0) > 0 OR COALESCE(cp.profile_views, 0) > 0)
+            AND NOT (COALESCE(cp.monthly_reach, 0) = 1 AND COALESCE(cp.profile_views, 0) = 1)
+          )
+        )
     ),
     pin_status AS (
       SELECT folder_id, pin_id,
@@ -365,7 +373,7 @@ export async function querySingleFolderWithCounts(sql, { fid, wid }) {
             AND ach.clean_username IS NOT NULL
         )::int AS discovered_creator_count
       FROM (
-        SELECT folder_id, resolved_domain, clean_username FROM folder_pins
+        SELECT folder_id, resolved_domain, creator_key AS clean_username FROM folder_pins
         UNION ALL
         SELECT fci.folder_id, NULL AS resolved_domain, LOWER(TRIM(BOTH FROM REPLACE(COALESCE(cp.username, ''), '@', ''))) AS clean_username
         FROM folder_competitor_items fci

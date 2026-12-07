@@ -35,8 +35,8 @@ export async function runPhase4A5GuardsTests() {
     if (q.includes('FROM workspaces w')) {
       return [{ id: 1, name: 'Default Workspace', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: 0 }];
     }
-    if (/WITH creator_workspaces AS|BOOL_OR\(wid\s*=/i.test(q)) {
-      return [{ owned: true, other_workspace_count: 0, has_full_sweep: true }];
+    if (/creator_workspaces\s+AS|BOOL_OR\(wid\s*=/i.test(q)) {
+      return [{ id: 701, username: 'ws1_folder_creator', owned: true, other_workspace_count: 0, has_full_sweep: true }];
     }
     if (q.includes('FROM competitor_profiles') && q.includes('LIMIT 1')) {
       return [{ id: 701, username: 'ws1_folder_creator', has_full_sweep: true }];
@@ -70,8 +70,8 @@ export async function runPhase4A5GuardsTests() {
     if (q.includes('FROM workspaces w')) {
       return [{ id: 1, name: 'Default Workspace', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: 0 }];
     }
-    if (/WITH creator_workspaces AS|BOOL_OR\(wid\s*=/i.test(q)) {
-      return [{ owned: true, other_workspace_count: 1 }];
+    if (/creator_workspaces\s+AS|BOOL_OR\(wid\s*=/i.test(q)) {
+      return [{ id: 77, username: 'shared_creator_v6', owned: true, other_workspace_count: 1 }];
     }
     if (q.includes('FROM competitor_profiles') && q.includes('LIMIT 1')) {
       return [{ id: 77, username: 'shared_creator_v6' }];
@@ -219,7 +219,7 @@ export async function runPhase4A6BulkAndAutoDiscoverTests() {
     if (q.includes('FROM keyword_folders') && q.includes('WHERE id =')) {
       return [{ id: 14, workspace_id: 1, name: 'Bulk Remove Campaign', metadata: {} }];
     }
-    if (q.includes('WITH creator_workspaces')) return [{ owned: true, other_workspace_count: 0 }];
+    if (/creator_workspaces/i.test(q)) return [{ id: 77, username: 'c77', owned: true, other_workspace_count: 0 }];
     if (/SELECT cp\.id\s+FROM competitor_profiles cp/i.test(q)) return [{ id: 77 }, { id: 78 }];
     if (q.includes('FROM competitor_profiles')) return [{ id: 77, username: 'c77' }];
     if (q.includes('DELETE FROM folder_competitor_items')) return [{ competitor_id: 77 }, { competitor_id: 78 }];

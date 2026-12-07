@@ -12,6 +12,7 @@
  * // [INVARIANT: FOLDER-SINGLE-PASS-CTE]
  */
 
+import { Semaphore } from '../../utils.mjs';
 import { requestContextStorage } from '../../http/security-and-response.mjs';
 import { DEFAULT_WORKSPACE_ID } from '../workspaces/context.mjs';
 import {
@@ -78,7 +79,8 @@ export async function getGlobal24hPulseService(sql, env, options = {}) {
   const computePulsePayload = async () => {
     const startEpoch = pulseMemoryCache.epoch;
     let degraded = false;
-    // Phase A: Concurrent Execution of Hub Queries (including campaign tracked pins, viral creator pins, and scoped KPIs)
+    // Phase A: Bounded-concurrency hub queries (max <= 6 simultaneous PG pool slots)
+    const poolSem = new Semaphore(5);
     const [
       activeSerpRows,
       campaignTrackedRows,
@@ -89,24 +91,24 @@ export async function getGlobal24hPulseService(sql, env, options = {}) {
       creatorViralRows,
       matviewKpis
     ] = await Promise.all([
-      queryActiveSerp(sql, folderIdNum, wid),
-      queryCampaignTrackedPins(sql, folderIdNum, wid).catch((err) => {
+      poolSem.run(() => queryActiveSerp(sql, folderIdNum, wid)),
+      poolSem.run(() => queryCampaignTrackedPins(sql, folderIdNum, wid).catch((err) => {
         console.warn('[Pulse.queryCampaignTrackedPins] Query degraded:', err?.message || err);
         degraded = true;
         return [];
-      }),
-      queryVaultAndVacuum(sql, folderIdNum, env, wid),
-      queryGuidedCapsules(sql, folderIdNum, wid),
-      queryBreakoutCreators(sql, folderIdNum, wid),
-      queryWinnersAndDomains(sql, wid, folderIdNum, windowParam),
-      queryViralCreatorPins(sql, folderIdNum, wid, windowParam).catch(() => {
+      })),
+      poolSem.run(() => queryVaultAndVacuum(sql, folderIdNum, env, wid)),
+      poolSem.run(() => queryGuidedCapsules(sql, folderIdNum, wid)),
+      poolSem.run(() => queryBreakoutCreators(sql, folderIdNum, wid)),
+      poolSem.run(() => queryWinnersAndDomains(sql, wid, folderIdNum, windowParam)),
+      poolSem.run(() => queryViralCreatorPins(sql, folderIdNum, wid, windowParam).catch(() => {
         degraded = true;
         return [];
-      }),
-      queryKPIs(sql, folderIdNum, wid, windowParam).catch(() => {
+      })),
+      poolSem.run(() => queryKPIs(sql, folderIdNum, wid, windowParam).catch(() => {
         degraded = true;
         return null;
-      })
+      }))
     ]);
 
     const { vacuumRows, vaultPins } = vaultData;

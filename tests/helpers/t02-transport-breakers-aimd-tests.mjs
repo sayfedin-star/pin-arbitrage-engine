@@ -154,7 +154,7 @@ export async function runAimdControllerScalingTests() {
   assert.equal(aimd.getLimit('trends'), 2);
   assert.equal(aimd.getLimit('api'), 2);
 
-  // Additive increase: +1 after 20 consecutive healthy 2xx with p95 < 1500ms, capped at max (widgets max=6)
+  // Additive increase: +1 after 20 consecutive healthy 2xx with p95 < 1500ms, capped at max (widgets max=8)
   for (let i = 0; i < 19; i++) aimd.recordSuccess('widgets', 220, 200);
   assert.equal(aimd.getLimit('widgets'), 4, 'Limit must not increase before 20 consecutive 2xx');
   aimd.recordSuccess('widgets', 220, 200);
@@ -162,7 +162,11 @@ export async function runAimdControllerScalingTests() {
   for (let i = 0; i < 20; i++) aimd.recordSuccess('widgets', 250, 200);
   assert.equal(aimd.getLimit('widgets'), 6);
   for (let i = 0; i < 20; i++) aimd.recordSuccess('widgets', 250, 200);
-  assert.equal(aimd.getLimit('widgets'), 6, 'widgets concurrency must stay capped at max 6');
+  assert.equal(aimd.getLimit('widgets'), 7);
+  for (let i = 0; i < 20; i++) aimd.recordSuccess('widgets', 250, 200);
+  assert.equal(aimd.getLimit('widgets'), 8);
+  for (let i = 0; i < 20; i++) aimd.recordSuccess('widgets', 250, 200);
+  assert.equal(aimd.getLimit('widgets'), 8, 'widgets concurrency must stay capped at max 8');
 
   // Slow p95 gate: no +1 when 20-sample p95 >= 1500ms
   for (let i = 0; i < 18; i++) aimd.recordSuccess('www', 200, 200);
@@ -183,7 +187,7 @@ export async function runAimdControllerScalingTests() {
   assert.equal(aimd.getLimit('www'), 1, 'www concurrency must clamp at min 1');
 
   aimd.recordFailure('widgets', 'TIMEOUT');
-  assert.equal(aimd.getLimit('widgets'), 3);
+  assert.equal(aimd.getLimit('widgets'), 4);
 
   // Non-throttle statuses (401, 412, 404) MUST NOT reduce concurrency
   aimd.recordFailure('trends', 401);

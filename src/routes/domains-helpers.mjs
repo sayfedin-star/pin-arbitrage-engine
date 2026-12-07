@@ -17,7 +17,7 @@ export function isOrganicVaultName(rawValue) {
   return s === 'uploaded by user' || s === 'uploaded-by-user' || s === 'organic';
 }
 
-export function normalizeDomainKey(rawValue) {
+function normalizeDomainKey(rawValue) {
   const clean = String(rawValue || '').trim().toLowerCase();
   if (clean === 'uploaded by user' || clean === 'uploaded-by-user' || clean === 'organic') {
     return 'uploaded by user';
@@ -205,6 +205,103 @@ export async function queryAllowedDomainSet(sql, numericWid) {
     }
   }
   return allowed;
+}
+
+/**
+ * Single-query membership probe verifying whether `cleanDomain` belongs to `numericWid`
+ * across all 8 V6 surfaces (replaces 8-slot `queryAllowedDomainSet` on single-domain endpoints).
+ */
+export async function queryIsDomainAllowedInWorkspace(sql, numericWid, cleanDomain) {
+  const targetDomain = normalizeDomainKey(cleanDomain);
+  if (!targetDomain) return false;
+  const isOrganic = targetDomain === 'uploaded by user';
+  const wwwDomain = `www.${targetDomain}`;
+
+  const rows = await sql`
+    SELECT (
+      (${!isOrganic}::boolean AND EXISTS (
+        SELECT 1 FROM workspace_watchlist ww
+        WHERE ww.workspace_id = ${numericWid}
+          AND ww.entity_type = 'domain'
+          AND ww.entity_key IS NOT NULL
+          AND LOWER(TRIM(ww.entity_key)) IN (${targetDomain}, ${wwwDomain})
+      ))
+      OR (${!isOrganic}::boolean AND EXISTS (
+        SELECT 1 FROM folder_pinned_domains fpd
+        JOIN keyword_folders kf ON kf.id = fpd.folder_id
+        WHERE kf.workspace_id = ${numericWid}
+          AND fpd.domain IS NOT NULL
+          AND LOWER(TRIM(fpd.domain)) IN (${targetDomain}, ${wwwDomain})
+      ))
+      OR EXISTS (
+        SELECT 1 FROM universal_master_pins ump
+        WHERE COALESCE(ump.is_repin, FALSE) = FALSE
+          AND (
+            (${isOrganic}::boolean AND ump.clean_domain IS NULL AND COALESCE(ump.is_linkless, FALSE) = TRUE AND COALESCE(ump.is_hydrated, FALSE) = TRUE)
+            OR (${!isOrganic}::boolean AND ump.clean_domain IN (${targetDomain}, ${wwwDomain}))
+          )
+          AND (
+            EXISTS (
+              SELECT 1 FROM workspace_watchlist ww_p
+              WHERE ww_p.workspace_id = ${numericWid}
+                AND ww_p.entity_type = 'pin'
+                AND ww_p.entity_key = ump.pin_id
+            )
+            OR EXISTS (
+              SELECT 1 FROM campaign_tracked_pins ctp
+              WHERE ctp.workspace_id = ${numericWid}
+                AND ctp.pin_id = ump.pin_id
+                AND ctp.is_active = TRUE
+            )
+            OR EXISTS (
+              SELECT 1 FROM keyword_serp_positions ksp
+              WHERE ksp.workspace_id = ${numericWid}
+                AND ksp.pin_id = ump.pin_id
+                AND (
+                  EXISTS (
+                    SELECT 1 FROM keyword_folder_items kfi
+                    JOIN keyword_folders kf ON kf.id = kfi.folder_id
+                    WHERE kfi.keyword_id = ksp.keyword_id AND kf.workspace_id = ${numericWid}
+                  )
+                  OR EXISTS (
+                    SELECT 1 FROM workspace_keywords wk
+                    WHERE wk.workspace_id = ${numericWid} AND wk.keyword_id = ksp.keyword_id
+                  )
+                )
+                AND NOT EXISTS (
+                  SELECT 1 FROM keyword_ignored_pins kip
+                  WHERE kip.workspace_id = ${numericWid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
+                )
+            )
+            OR EXISTS (
+              SELECT 1 FROM workspace_newborn_pins wnp
+              WHERE wnp.workspace_id = ${numericWid}
+                AND wnp.pin_id = ump.pin_id
+                AND wnp.stage <> 'discarded'
+            )
+            OR EXISTS (
+              SELECT 1 FROM workspace_creator_tracked_pins wctp
+              WHERE wctp.workspace_id = ${numericWid}
+                AND wctp.pin_id = ump.pin_id
+                AND wctp.is_active = TRUE
+            )
+            OR EXISTS (
+              SELECT 1 FROM competitor_board_pins cbp
+              JOIN competitor_profiles cp ON cp.id = cbp.competitor_id
+              JOIN workspace_watchlist ww_fs
+                ON ww_fs.workspace_id = ${numericWid}
+               AND ww_fs.entity_type = 'creator'
+               AND ww_fs.sweep_mode = 'full_sweep'
+               AND ww_fs.is_paused = FALSE
+               AND LOWER(ww_fs.entity_key) = LOWER(cp.username)
+              WHERE cbp.pin_id = ump.pin_id
+            )
+          )
+      )
+    ) AS allowed;
+  `;
+
+  return Boolean(Array.isArray(rows) && rows[0]?.allowed);
 }
 
 export async function queryPinnedDomainSet(sql, numericWid, validatedFolderId) {

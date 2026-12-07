@@ -63,6 +63,7 @@ function isPinterestOutboundProxyGet(method, pathname) {
     /^\/api\/pins\/[^/]+\/annotations-intel$/.test(pathname) ||
     /^\/api\/boards\/[^/]+\/sections$/.test(pathname) ||
     /^\/api\/creators\/[^/]+\/latest-pins$/.test(pathname) ||
+    /^\/api\/creators\/[^/]+\/boards\/[^/]+\/latest-pins$/.test(pathname) ||
     pathname === '/api/keywords/trends' ||
     pathname === '/api/keywords/trends/popular-pins' ||
     pathname === '/api/keywords/related-interests' ||
@@ -75,7 +76,11 @@ function resolveOutboundCircuitBreakerHost(pathname) {
   if (pathname === '/api/keywords/trends' || pathname === '/api/keywords/trends/popular-pins') {
     return 'trends';
   }
-  if (pathname === '/api/urls/global-saves' || /^\/api\/creators\/[^/]+\/latest-pins$/.test(pathname)) {
+  if (
+    pathname === '/api/urls/global-saves' ||
+    /^\/api\/creators\/[^/]+\/latest-pins$/.test(pathname) ||
+    /^\/api\/creators\/[^/]+\/boards\/[^/]+\/latest-pins$/.test(pathname)
+  ) {
     return 'pidgets';
   }
   return 'www';

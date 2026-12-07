@@ -72,11 +72,13 @@ export function isFolderPausedForCreators(meta = {}) {
   );
 }
 
-export function parseCreatorAllPinsQueryParams(searchParams, { workspaceId, idOrUser, username }) {
+export function parseCreatorAllPinsQueryParams(searchParams, { workspaceId, idOrUser, username, folderId = null }) {
   return {
     workspace_id: workspaceId,
     idOrUser,
     username,
+    folder_id: folderId ?? null,
+    folderId: folderId ?? null,
     search: searchParams.get('search') || searchParams.get('q') || '',
     board: searchParams.get('board') || searchParams.get('board_name') || searchParams.get('slug') || '',
     board_id: searchParams.get('board_id') || '',

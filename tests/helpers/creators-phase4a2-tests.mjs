@@ -84,14 +84,15 @@ export async function runPhase4A2GuardsTests() {
         const pids = vals.find((v) => Array.isArray(v)) || ['100000000000001'];
         return pids.map((pin_id) => ({ pin_id }));
       }
-      if (/WITH creator_workspaces AS|BOOL_OR\(wid\s*=/i.test(q)) {
-        const targetId = vals[0];
-        const targetUser = String(vals[2] || '').toLowerCase();
+      if (/creator_workspaces\s+AS|BOOL_OR\(wid\s*=/i.test(q)) {
+        const arg = vals[0];
+        const targetId = Number(arg);
+        const targetUser = String(arg || '').toLowerCase();
         const wid = Number(vals[vals.length - 1]);
-        const isWs1Creator = Number(targetId) === 77 || targetUser === 'secret_ws1_handle';
-        const isWs2Creator = Number(targetId) === 88 || targetUser === 'secret_ws2_handle';
-        if (isWs1Creator) return wid === 1 ? [{ owned: true, other_workspace_count: 0, has_full_sweep: true }] : [{ owned: false, other_workspace_count: 1, has_full_sweep: false }];
-        if (isWs2Creator) return wid === 2 ? [{ owned: true, other_workspace_count: 0, has_full_sweep: true }] : [{ owned: false, other_workspace_count: 1, has_full_sweep: false }];
+        const isWs1Creator = targetId === 77 || targetUser === 'secret_ws1_handle';
+        const isWs2Creator = targetId === 88 || targetUser === 'secret_ws2_handle';
+        if (isWs1Creator) return wid === 1 ? [{ id: 77, username: 'secret_ws1_handle', owned: true, other_workspace_count: 0, has_full_sweep: true }] : [{ id: 77, username: 'secret_ws1_handle', owned: false, other_workspace_count: 1, has_full_sweep: false }];
+        if (isWs2Creator) return wid === 2 ? [{ id: 88, username: 'secret_ws2_handle', owned: true, other_workspace_count: 0, has_full_sweep: true }] : [{ id: 88, username: 'secret_ws2_handle', owned: false, other_workspace_count: 1, has_full_sweep: false }];
         return [{ owned: false, other_workspace_count: 0, has_full_sweep: false }];
       }
       if (q.includes('FROM competitor_profiles')) {

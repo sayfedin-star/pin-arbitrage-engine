@@ -48,6 +48,8 @@ import {
   validateOptionalFolderParam,
   verifyRequiredCreatorTarget
 } from './creators-route-helpers.mjs';
+import { API_ERROR_RESPONSES } from './schemas/hot-responses.mjs';
+import { CREATOR_DETAIL_200_SCHEMA } from './schemas/creator-detail-schema.mjs';
 
 const hasNonPrimPin = (v) => v !== undefined && v !== null && (Array.isArray(v)
   ? v.some((x) => typeof x !== 'string' && typeof x !== 'number')
@@ -55,16 +57,36 @@ const hasNonPrimPin = (v) => v !== undefined && v !== null && (Array.isArray(v)
 
 export async function creatorsAnalyticsRoutesPlugin(app) {
   // 1. GET /api/creators/detail (tenant-guarded)
-  app.get('/api/creators/detail', async (request) => {
+  app.get('/api/creators/detail', {
+    schema: {
+      response: {
+        200: CREATOR_DETAIL_200_SCHEMA,
+        ...API_ERROR_RESPONSES
+      }
+    }
+  }, async (request) => {
     const { sql, workspaceId, searchParams } = request.paeApi;
     const numericWid = Number(workspaceId) || DEFAULT_WORKSPACE_ID;
     const v = await verifyRequiredCreatorTarget(sql, null, searchParams, numericWid, { missingMessage: 'id or username is required' });
     if (!v.ok) return v.response;
     try {
       const hasFullSweep = v.owned?.hasFullSweep === true;
-      const cacheKey = buildCanonicalCacheKey('creators:detail', { workspace_id: numericWid, idOrUser: v.target, username: v.username, has_full_sweep: hasFullSweep });
+      const watchlistMode = v.owned?.watchlistMode || (hasFullSweep ? 'full_sweep' : 'not_watched');
+      const cacheKey = buildCanonicalCacheKey('creators:detail', {
+        workspace_id: numericWid,
+        idOrUser: v.target,
+        username: v.username,
+        has_full_sweep: hasFullSweep,
+        watchlist_mode: watchlistMode
+      });
       const detailData = await getCachedOrFetch(cacheKey, async () => {
-        const detail = await getCompetitorDetail(sql, v.target, { username: v.username, workspaceId: numericWid, hasFullSweep });
+        const detail = await getCompetitorDetail(sql, v.target, {
+          username: v.username,
+          workspaceId: numericWid,
+          hasFullSweep,
+          watchlistMode,
+          prefetchedProfile: v.owned?.profile || null
+        });
         return { success: true, ...detail };
       }, 20000, 60000);
       return jsonResponse(detailData, 200, 20);
@@ -88,14 +110,18 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
         ...parseCreatorAllPinsQueryParams(searchParams, {
           workspaceId: numericWid,
           idOrUser: v.target,
-          username: v.username
+          username: v.username,
+          folderId: folderCheck.folderId
         }),
         hasFullSweep,
         has_full_sweep: hasFullSweep
       };
       const cacheKey = buildCanonicalCacheKey('creators:all-pins', cacheParams);
       const allPinsData = await getCachedOrFetch(cacheKey, async () => {
-        const data = await listCompetitorAccountPins(sql, v.target, cacheParams);
+        const data = await listCompetitorAccountPins(sql, v.target, {
+          ...cacheParams,
+          prefetchedProfile: v.owned?.profile || null
+        });
         return { success: true, ...data };
       }, 20000, 60000);
       return jsonResponse(allPinsData, 200, 15);
@@ -190,7 +216,14 @@ export async function creatorsAnalyticsRoutesPlugin(app) {
       canonicalUser = own.owned?.username || username;
     }
     try {
-      const result = await getTrackedPinsForCreator(sql, { workspaceId: numericWid, competitorId: canonicalCompId, username: canonicalUser, limit, offset });
+      const result = await getTrackedPinsForCreator(sql, {
+        workspaceId: numericWid,
+        competitorId: canonicalCompId,
+        username: canonicalUser,
+        sourceFolderId: folderCheck.folderId,
+        limit,
+        offset
+      });
       return jsonResponse({ success: true, workspace_id: numericWid, ...result }, 200, 0);
     } catch (err) {
       return jsonResponse({ success: false, error: redactSecrets(err?.message || String(err)) }, err.status || 500);

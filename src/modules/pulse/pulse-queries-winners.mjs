@@ -106,101 +106,113 @@ export async function queryWinnersAndDomains(sql, wid = 1, folderIdNum = null, w
     LIMIT 100;
   `;
 
+  const domainsPromise = safeFid === null
+    ? sql`
+        SELECT
+          dir.domain,
+          COALESCE(dir.total_pins, 0) AS total_pins,
+          COALESCE(dir.unique_urls, 0) AS unique_urls,
+          COALESCE(dir.active_serp_pins, 0) AS active_serp_pins,
+          COALESCE(dir.top3_pins, 0) AS top3_pins,
+          COALESCE(dir.top10_pins, 0) AS top10_pins,
+          COALESCE(dir.displaced_pins, 0) AS displaced_pins,
+          dir.best_rank,
+          dir.avg_rank,
+          COALESCE(dir.visibility_score, 0) AS visibility_score,
+          COALESCE(dir.total_saves, 0) AS total_saves,
+          COALESCE(dir.avg_saves, 0) AS avg_saves,
+          COALESCE(dir.total_repins, 0) AS total_repins,
+          COALESCE(dir.avg_velocity, 0) AS avg_velocity,
+          dir.pins_per_url,
+          COALESCE(dir.accounts_count, 1) AS accounts_count,
+          COALESCE(dir.sample_accounts, '[]'::jsonb) AS sample_accounts,
+          COALESCE(df.ad_network, 'unchecked') AS ad_network,
+          COALESCE(df.age_days, 0) AS age_days,
+          df.age_years,
+          COALESCE(dir.arbitrage_score, 0) AS arbitrage_score
+        FROM domain_intelligence_rollup dir
+        LEFT JOIN domain_facts df ON df.domain = dir.domain
+        WHERE dir.workspace_id = ${safeWid}
+          AND (dir.domain = 'uploaded by user' OR dir.domain !~* ${PINTEREST_INTERNAL_HOST_REGEX})
+          AND (dir.avg_velocity > 0 OR dir.arbitrage_score > 0)
+        ORDER BY dir.arbitrage_score DESC, dir.avg_velocity DESC
+        LIMIT 30;
+      `
+    : sql`
+        SELECT
+          dir.domain,
+          COALESCE(dir.total_pins, 0) AS total_pins,
+          COALESCE(dir.unique_urls, 0) AS unique_urls,
+          COALESCE(dir.active_serp_pins, 0) AS active_serp_pins,
+          COALESCE(dir.top3_pins, 0) AS top3_pins,
+          COALESCE(dir.top10_pins, 0) AS top10_pins,
+          COALESCE(dir.displaced_pins, 0) AS displaced_pins,
+          dir.best_rank,
+          dir.avg_rank,
+          COALESCE(dir.visibility_score, 0) AS visibility_score,
+          COALESCE(dir.total_saves, 0) AS total_saves,
+          COALESCE(dir.avg_saves, 0) AS avg_saves,
+          COALESCE(dir.total_repins, 0) AS total_repins,
+          COALESCE(dir.avg_velocity, 0) AS avg_velocity,
+          dir.pins_per_url,
+          COALESCE(dir.accounts_count, 1) AS accounts_count,
+          COALESCE(dir.sample_accounts, '[]'::jsonb) AS sample_accounts,
+          COALESCE(df.ad_network, 'unchecked') AS ad_network,
+          COALESCE(df.age_days, 0) AS age_days,
+          df.age_years,
+          COALESCE(dir.arbitrage_score, 0) AS arbitrage_score
+        FROM domain_intelligence_rollup dir
+        LEFT JOIN domain_facts df ON df.domain = dir.domain
+        WHERE dir.workspace_id = ${safeWid}
+          AND (dir.domain = 'uploaded by user' OR dir.domain !~* ${PINTEREST_INTERNAL_HOST_REGEX})
+          AND (dir.avg_velocity > 0 OR dir.arbitrage_score > 0)
+          AND (
+            EXISTS (
+              SELECT 1 FROM folder_pinned_domains fpd_ws
+              JOIN keyword_folders kf_ws
+                ON kf_ws.id = fpd_ws.folder_id
+               AND kf_ws.workspace_id = fpd_ws.workspace_id
+              WHERE kf_ws.workspace_id = ${safeWid}
+                AND fpd_ws.folder_id = ${safeFid}::int
+                AND REGEXP_REPLACE(LOWER(fpd_ws.domain), '^www\\.', '') = dir.domain
+            )
+            OR EXISTS (
+              SELECT 1
+              FROM keyword_folders kf_s
+              JOIN keyword_folder_items kfi_s
+                ON kfi_s.folder_id = kf_s.id
+               AND kfi_s.workspace_id = kf_s.workspace_id
+              JOIN keyword_serp_positions ksp_s
+                ON ksp_s.workspace_id = kf_s.workspace_id
+               AND ksp_s.keyword_id = kfi_s.keyword_id
+              JOIN universal_master_pins ump_s ON ump_s.pin_id = ksp_s.pin_id
+              WHERE kf_s.workspace_id = ${safeWid}
+                AND COALESCE(ump_s.is_repin, FALSE) = FALSE
+                AND kfi_s.folder_id = ${safeFid}::int
+                AND NOT EXISTS (
+                  SELECT 1 FROM keyword_ignored_pins kip_s
+                  WHERE kip_s.workspace_id = kf_s.workspace_id AND kip_s.keyword_id = ksp_s.keyword_id AND kip_s.pin_id = ksp_s.pin_id
+                )
+                AND REGEXP_REPLACE(LOWER(BTRIM(COALESCE(ump_s.clean_domain, ''))), '^www\\.', '') = dir.domain
+            )
+            OR EXISTS (
+              SELECT 1
+              FROM campaign_tracked_pins ctp_d
+              JOIN universal_master_pins ump_d ON ump_d.pin_id = ctp_d.pin_id
+              WHERE ctp_d.workspace_id = ${safeWid}
+                AND ctp_d.is_active = TRUE
+                AND COALESCE(ump_d.is_repin, FALSE) = FALSE
+                AND ctp_d.folder_id = ${safeFid}::int
+                AND REGEXP_REPLACE(LOWER(BTRIM(COALESCE(ump_d.clean_domain, ''))), '^www\\.', '') = dir.domain
+            )
+          )
+        ORDER BY dir.arbitrage_score DESC, dir.avg_velocity DESC
+        LIMIT 30;
+      `;
+
   const [paWinners, domainRollups] = await Promise.all([
     execComposedSql(sql, winnersQ.strings, ...winnersQ.values),
-    sql`
-      SELECT
-        dir.domain,
-        COALESCE(dir.total_pins, 0) AS total_pins,
-        COALESCE(dir.unique_urls, 0) AS unique_urls,
-        COALESCE(dir.active_serp_pins, 0) AS active_serp_pins,
-        COALESCE(dir.top3_pins, 0) AS top3_pins,
-        COALESCE(dir.top10_pins, 0) AS top10_pins,
-        COALESCE(dir.displaced_pins, 0) AS displaced_pins,
-        dir.best_rank,
-        dir.avg_rank,
-        COALESCE(dir.visibility_score, 0) AS visibility_score,
-        COALESCE(dir.total_saves, 0) AS total_saves,
-        COALESCE(dir.avg_saves, 0) AS avg_saves,
-        COALESCE(dir.total_repins, 0) AS total_repins,
-        COALESCE(dir.avg_velocity, 0) AS avg_velocity,
-        dir.pins_per_url,
-        COALESCE(dir.accounts_count, 1) AS accounts_count,
-        COALESCE(dir.sample_accounts, '[]'::jsonb) AS sample_accounts,
-        COALESCE(df.ad_network, 'unchecked') AS ad_network,
-        COALESCE(df.age_days, 0) AS age_days,
-        df.age_years,
-        COALESCE(dir.arbitrage_score, 0) AS arbitrage_score
-      FROM domain_intelligence_rollup dir
-      LEFT JOIN domain_facts df ON df.domain = dir.domain
-      WHERE dir.workspace_id = ${safeWid}
-        AND (dir.domain = 'uploaded by user' OR dir.domain !~* ${PINTEREST_INTERNAL_HOST_REGEX})
-        AND (dir.avg_velocity > 0 OR dir.arbitrage_score > 0)
-        AND (
-          (${safeFid}::int IS NULL AND EXISTS (
-            SELECT 1 FROM workspace_watchlist ww_ws
-            WHERE ww_ws.workspace_id = ${safeWid}
-              AND ww_ws.entity_type = 'domain'
-              AND REGEXP_REPLACE(LOWER(ww_ws.entity_key), '^www\\.', '') = dir.domain
-          ))
-          OR EXISTS (
-            SELECT 1 FROM folder_pinned_domains fpd_ws
-            JOIN keyword_folders kf_ws
-              ON kf_ws.id = fpd_ws.folder_id
-             AND kf_ws.workspace_id = fpd_ws.workspace_id
-            WHERE kf_ws.workspace_id = ${safeWid}
-              AND (${safeFid}::int IS NULL OR fpd_ws.folder_id = ${safeFid}::int)
-              AND REGEXP_REPLACE(LOWER(fpd_ws.domain), '^www\\.', '') = dir.domain
-          )
-          OR EXISTS (
-            SELECT 1
-            FROM keyword_folders kf_s
-            JOIN keyword_folder_items kfi_s
-              ON kfi_s.folder_id = kf_s.id
-             AND kfi_s.workspace_id = kf_s.workspace_id
-            JOIN keyword_serp_positions ksp_s
-              ON ksp_s.workspace_id = kf_s.workspace_id
-             AND ksp_s.keyword_id = kfi_s.keyword_id
-            JOIN universal_master_pins ump_s ON ump_s.pin_id = ksp_s.pin_id
-            WHERE kf_s.workspace_id = ${safeWid}
-              AND COALESCE(ump_s.is_repin, FALSE) = FALSE
-              AND (${safeFid}::int IS NULL OR kfi_s.folder_id = ${safeFid}::int)
-              AND NOT EXISTS (
-                SELECT 1 FROM keyword_ignored_pins kip_s
-                WHERE kip_s.workspace_id = kf_s.workspace_id AND kip_s.keyword_id = ksp_s.keyword_id AND kip_s.pin_id = ksp_s.pin_id
-              )
-              AND REGEXP_REPLACE(LOWER(BTRIM(COALESCE(ump_s.clean_domain, ''))), '^www\\.', '') = dir.domain
-          )
-          OR (${safeFid}::int IS NULL AND EXISTS (
-            SELECT 1
-            FROM workspace_keywords wk_s
-            JOIN keyword_serp_positions ksp_w
-              ON ksp_w.workspace_id = wk_s.workspace_id
-             AND ksp_w.keyword_id = wk_s.keyword_id
-            JOIN universal_master_pins ump_w ON ump_w.pin_id = ksp_w.pin_id
-            WHERE wk_s.workspace_id = ${safeWid}
-              AND wk_s.is_active = TRUE
-              AND COALESCE(ump_w.is_repin, FALSE) = FALSE
-              AND NOT EXISTS (
-                SELECT 1 FROM keyword_ignored_pins kip_w
-                WHERE kip_w.workspace_id = wk_s.workspace_id AND kip_w.keyword_id = ksp_w.keyword_id AND kip_w.pin_id = ksp_w.pin_id
-              )
-              AND REGEXP_REPLACE(LOWER(BTRIM(COALESCE(ump_w.clean_domain, ''))), '^www\\.', '') = dir.domain
-          ))
-          OR EXISTS (
-            SELECT 1
-            FROM campaign_tracked_pins ctp_d
-            JOIN universal_master_pins ump_d ON ump_d.pin_id = ctp_d.pin_id
-            WHERE ctp_d.workspace_id = ${safeWid}
-              AND ctp_d.is_active = TRUE
-              AND COALESCE(ump_d.is_repin, FALSE) = FALSE
-              AND (${safeFid}::int IS NULL OR ctp_d.folder_id = ${safeFid}::int)
-              AND REGEXP_REPLACE(LOWER(BTRIM(COALESCE(ump_d.clean_domain, ''))), '^www\\.', '') = dir.domain
-          )
-        )
-      ORDER BY dir.arbitrage_score DESC, dir.avg_velocity DESC
-      LIMIT 30;
-    `
+    domainsPromise
   ]);
   const sanitizedWinners = (Array.isArray(paWinners) ? paWinners : []).map((r) => markWireDecoded({
     ...r,
