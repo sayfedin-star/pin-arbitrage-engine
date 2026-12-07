@@ -35,6 +35,44 @@ export function normalizeLinkFilter(linkFilter, linklessOnly) {
   return 'all';
 }
 
+const NEWBORN_BOARDS_SURFACES = Object.freeze(['boards', 'fresh_boards', 'board_more_ideas', 'board_feed']);
+const NEWBORN_SEARCH_SURFACES = Object.freeze(['search', 'pin_serp_capsules']);
+const NEWBORN_IDEA_SURFACES = Object.freeze(['idea_page', 'ideas_feeds']);
+const NEWBORN_RELATED_SURFACES = Object.freeze(['related_pins', 'related_pin_snowball']);
+const NEWBORN_TRENDS_SURFACES = Object.freeze(['trends', 'growing_trends']);
+
+const NEWBORN_SURFACE_ALIAS_GROUPS = new Map([
+  ['boards', NEWBORN_BOARDS_SURFACES],
+  ['fresh_boards', NEWBORN_BOARDS_SURFACES],
+  ['board_more_ideas', NEWBORN_BOARDS_SURFACES],
+  ['search', NEWBORN_SEARCH_SURFACES],
+  ['pin_serp_capsules', NEWBORN_SEARCH_SURFACES],
+  ['idea_page', NEWBORN_IDEA_SURFACES],
+  ['ideas_feeds', NEWBORN_IDEA_SURFACES],
+  ['related_pins', NEWBORN_RELATED_SURFACES],
+  ['related_pin_snowball', NEWBORN_RELATED_SURFACES],
+  ['trends', NEWBORN_TRENDS_SURFACES],
+  ['growing_trends', NEWBORN_TRENDS_SURFACES]
+]);
+
+export function expandNewbornSurfaceFilter(rawSurface) {
+  if (rawSurface === null || rawSurface === undefined) return [];
+  if (typeof rawSurface !== 'string' && typeof rawSurface !== 'number') return [];
+  const normalized = String(rawSurface).trim().toLowerCase();
+  if (!normalized || normalized === 'all') return [];
+  const group = NEWBORN_SURFACE_ALIAS_GROUPS.get(normalized);
+  return group ? [...group] : [normalized];
+}
+
+export function buildNewbornSurfaceWhereSql(sql, rawSurface, { includeRunAlias = false } = {}) {
+  const surfaces = expandNewbornSurfaceFilter(rawSurface);
+  if (surfaces.length === 0) return sql`TRUE`;
+  if (includeRunAlias) {
+    return sql`(wnp.first_surface = ANY(${surfaces}::text[]) OR wnp.discovered_surfaces ?| ${surfaces}::text[] OR nrc.surface = ANY(${surfaces}::text[]) OR COALESCE(nrc.surfaces, '[]'::jsonb) ?| ${surfaces}::text[])`;
+  }
+  return sql`(wnp.first_surface = ANY(${surfaces}::text[]) OR wnp.discovered_surfaces ?| ${surfaces}::text[])`;
+}
+
 function normalizeFiniteMetric(val) {
   if (val === null || val === undefined || val === '') return null;
   const n = Number(val);

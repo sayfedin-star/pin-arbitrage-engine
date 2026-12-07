@@ -3,21 +3,20 @@
  */
 export function getKeywordsClientSerpMembers() {
   return `        switchToDashboard() {
+          this._abortKeywordScopedGates(true);
+          this.isDetailsLoading = false;
           this.viewModeLevel = 'dashboard';
           this.selectedKeyword = null;
           this.selectedKeywordDetails = null;
           this.trendsData = null;
+          this.currentKeywordFolders = [];
           this.displacedPins = [];
           this.totalDisplacedCountServer = 0;
           this.displacedOffset = 0;
           this.selectedPinIds = [];
           this.activeVisualTagFilter = '';
           this.activeDomainFilter = '';
-          this.promotedPins = [];
-          this.promotedTotal = 0;
-          this.promotedActiveCount = 0;
-          this.promotedLoadedForKeywordId = null;
-          this.promotedError = '';
+          this._resetPromotedState();
           this.closeHoverPreview();
           this.closeAnnotationPopover();
           try {
@@ -73,6 +72,8 @@ export function getKeywordsClientSerpMembers() {
 
         async selectKeyword(kw, updateHistory = true) {
           if (!kw) return;
+          const req = this._getReqGate('selectKeyword').next();
+          this._abortKeywordScopedGates(false);
           this.selectedKeyword = kw;
           this.activeKeywordQuery = kw.keyword || '';
           this.viewModeLevel = 'serp_studio';
@@ -82,22 +83,11 @@ export function getKeywordsClientSerpMembers() {
           this.selectedPinIds = [];
           this.activeVisualTagFilter = '';
           this.activeDomainFilter = '';
-          this.promotedPins = [];
-          this.promotedTotal = 0;
-          this.promotedActiveCount = 0;
-          this.promotedLoadedForKeywordId = null;
-          this.promotedError = '';
-          this.closeHoverPreview();
-          this.closeAnnotationPopover();
+          this.currentKeywordFolders = [];
           this.displacedPins = [];
           this.displacedOffset = 0;
           this.totalDisplacedCountServer = 0;
-          this.promotedPins = [];
-          this.promotedTotal = 0;
-          this.promotedActiveCount = 0;
-          this.promotedLoadedForKeywordId = null;
-          this.promotedError = '';
-          this.promotedSearch = '';
+          this._resetPromotedState();
           this.closeHoverPreview();
           this.closeAnnotationPopover();
           this.isDetailsLoading = true;
@@ -114,9 +104,12 @@ export function getKeywordsClientSerpMembers() {
 
           try {
             if (kw.id) {
-              const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/keywords/serp-compare?keyword_id=' + encodeURIComponent(kw.id)));
+              const opts = req.signal ? { signal: req.signal } : undefined;
+              const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/keywords/serp-compare?keyword_id=' + encodeURIComponent(kw.id)), opts);
+              if (!req.isCurrent()) return;
               if (!res.ok) throw new Error('HTTP ' + res.status);
               const data = await res.json();
+              if (!req.isCurrent()) return;
               this.selectedKeywordDetails = data || {};
               if (data?.keyword) this.selectedKeyword = { ...kw, ...data.keyword };
               const dropped = Array.isArray(data?.dropped_out_pins)
@@ -131,59 +124,80 @@ export function getKeywordsClientSerpMembers() {
                 this.promotedPins = data.promoted_pins;
                 this.promotedTotal = Number(data?.promoted_count ?? data.promoted_pins.length);
                 this.promotedActiveCount = Number(data?.dual_serp_stats?.promoted_active_count ?? data.promoted_pins.filter(r => r.is_active_latest).length);
+              } else if (data?.promoted_count != null || data?.dual_serp_stats?.promoted_total_count != null) {
+                this.promotedTotal = Number(data?.promoted_count ?? data?.dual_serp_stats?.promoted_total_count ?? 0);
+                this.promotedActiveCount = Number(data?.dual_serp_stats?.promoted_active_count ?? 0);
               }
             }
+            if (!req.isCurrent()) return;
             this.rebuildPinCaches();
             this.fetchTrends(this.selectedKeyword?.keyword || kw.keyword, false);
             this.fetchCurrentKeywordFolders();
           } catch (err) {
+            if ((err && err.name === 'AbortError') || !req.isCurrent()) return;
             console.error('selectKeyword error:', err);
             this.showToast('Failed to load SERP report: ' + err.message, 'error');
           } finally {
-            this.isDetailsLoading = false;
-            this.$nextTick(() => { if (window.lucide) window.lucide.createIcons(); });
+            if (req.isCurrent()) {
+              this.isDetailsLoading = false;
+              this.$nextTick(() => { if (window.lucide) window.lucide.createIcons(); });
+            }
           }
         },
 
         async fetchTrends(term, force = false) {
           const clean = String(term || '').trim();
           if (!clean) return;
+          const req = this._getReqGate('trends').next();
           this.isTrendsLoading = true;
           try {
             const url = force
               ? this.getApiUrl('/api/keywords/trends/refresh')
               : this.getApiUrl('/api/keywords/trends?term=' + encodeURIComponent(clean) + '&country=' + encodeURIComponent(this.appSettings?.default_country || 'US'));
-            const res = await (window.apiFetch || fetch)(url, force
+            const opts = force
               ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ term: clean, country: this.appSettings?.default_country || 'US' }) }
-              : undefined);
+              : {};
+            if (req.signal) opts.signal = req.signal;
+            const res = await (window.apiFetch || fetch)(url, Object.keys(opts).length ? opts : undefined);
+            if (!req.isCurrent()) return;
             if (res.ok) {
               const data = await res.json();
+              if (!req.isCurrent()) return;
               this.trendsData = data?.data || data?.trends || data || null;
             } else if (res.status === 429) {
               const errData = await res.json().catch(() => ({}));
+              if (!req.isCurrent()) return;
               const waitSec = errData?.retry_after || errData?.remaining_seconds;
               this.showToast(waitSec ? ('Pinterest rate limit active. Retry in ' + waitSec + 's.') : (errData?.message || 'Rate limit active. Please retry shortly.'), 'warning');
             }
           } catch (err) {
+            if ((err && err.name === 'AbortError') || !req.isCurrent()) return;
             console.error('fetchTrends error:', err);
           } finally {
-            this.isTrendsLoading = false;
-            this.$nextTick(() => { if (window.lucide) window.lucide.createIcons(); });
+            if (req.isCurrent()) {
+              this.isTrendsLoading = false;
+              this.$nextTick(() => { if (window.lucide) window.lucide.createIcons(); });
+            }
           }
         },
 
         async fetchDisplacedPins(keywordId, append = false) {
           const id = keywordId || this.selectedKeyword?.id;
           if (!id) return;
+          const req = this._getReqGate('displaced').next();
           if (append) this.isLoadingMoreDisplaced = true;
           else this.isDisplacedLoading = true;
           try {
             const offset = append ? this.displacedOffset : 0;
+            const opts = req.signal ? { signal: req.signal } : undefined;
             const res = await (window.apiFetch || fetch)(
-              this.getApiUrl('/api/keywords/displaced?keyword_id=' + encodeURIComponent(id) + '&limit=500&offset=' + offset)
+              this.getApiUrl('/api/keywords/displaced?keyword_id=' + encodeURIComponent(id) + '&limit=500&offset=' + offset),
+              opts
             );
+            if (!req.isCurrent() || String(this.selectedKeyword?.id) !== String(id)) return;
             if (!res.ok) throw new Error('HTTP ' + res.status);
             const data = await res.json();
+            if (!req.isCurrent() || String(this.selectedKeyword?.id) !== String(id)) return;
             const batch = Array.isArray(data?.pins) ? data.pins : (Array.isArray(data?.displaced_pins) ? data.displaced_pins : []);
             const marked = batch.map(p => ({ ...p, is_displaced: true }));
             if (append) {
@@ -196,11 +210,14 @@ export function getKeywordsClientSerpMembers() {
             this.totalDisplacedCountServer = Number(data?.total ?? data?.total_count ?? Math.max(this.totalDisplacedCountServer, this.displacedPins.length));
             this.rebuildPinCaches();
           } catch (err) {
+            if ((err && err.name === 'AbortError') || !req.isCurrent()) return;
             this.showToast('Failed to load displaced pins: ' + err.message, 'error');
           } finally {
-            this.isDisplacedLoading = false;
-            this.isLoadingMoreDisplaced = false;
-            this.$nextTick(() => { if (window.lucide) window.lucide.createIcons(); });
+            if (req.isCurrent()) {
+              this.isDisplacedLoading = false;
+              this.isLoadingMoreDisplaced = false;
+              this.$nextTick(() => { if (window.lucide) window.lucide.createIcons(); });
+            }
           }
         },
 
@@ -343,18 +360,35 @@ export function getKeywordsClientSerpMembers() {
           return Math.max(1, Math.ceil(this.filteredPins.length / Number(this.pinPageSize)));
         },
 
+        get effectivePinPage() {
+          return Math.min(Math.max(1, Number(this.pinPage) || 1), this.pinTotalPages);
+        },
+
+        get pinRangeStart() {
+          const total = this.filteredPins.length;
+          if (total === 0) return 0;
+          if (this.pinPageSize === 'all') return 1;
+          return ((this.effectivePinPage - 1) * (Number(this.pinPageSize) || 25)) + 1;
+        },
+
+        get pinRangeEnd() {
+          const total = this.filteredPins.length;
+          if (total === 0) return 0;
+          if (this.pinPageSize === 'all') return total;
+          return Math.min(this.effectivePinPage * (Number(this.pinPageSize) || 25), total);
+        },
+
         get paginatedPins() {
           const list = this.filteredPins;
           if (this.pinPageSize === 'all') return list;
           const size = Math.max(1, Number(this.pinPageSize) || 25);
-          const page = Math.min(Math.max(1, this.pinPage), this.pinTotalPages);
-          const start = (page - 1) * size;
+          const start = (this.effectivePinPage - 1) * size;
           return list.slice(start, start + size);
         },
 
         get pinPageNumbers() {
           const total = this.pinTotalPages;
-          const cur = this.pinPage;
+          const cur = this.effectivePinPage;
           if (total <= 7) return Array.from({ length: total }, (_, i) => i + 1);
           const pages = [1];
           if (cur > 3) pages.push('...');
@@ -372,7 +406,7 @@ export function getKeywordsClientSerpMembers() {
 
         getPinGlobalIndex(idx) {
           if (this.pinPageSize === 'all') return idx;
-          return ((this.pinPage - 1) * Number(this.pinPageSize || 25)) + idx;
+          return ((this.effectivePinPage - 1) * Number(this.pinPageSize || 25)) + idx;
         },
 
         getPaceDelta(pin, metric = 'saves') {
@@ -413,56 +447,5 @@ export function getKeywordsClientSerpMembers() {
 
         isPinTagsExpanded(pinId) {
           return Boolean(this.expandedPinTagIds[pinId]);
-        },
-
-        async onOmnibarInput() {
-          const q = (this.omnibarQuery || '').trim();
-          if (q.length < 2) {
-            this.typeaheadSuggestions = [];
-            return;
-          }
-          this.isTypeaheadLoading = true;
-          try {
-            const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/keywords/typeahead?q=' + encodeURIComponent(q)));
-            if (res.ok) {
-              const data = await res.json();
-              const list = data?.suggestions || data?.items || [];
-              this.typeaheadSuggestions = list.map(s => (typeof s === 'string' ? s : (s.term || s.query || ''))).filter(Boolean).slice(0, 10);
-            }
-          } catch (_) {
-          } finally {
-            this.isTypeaheadLoading = false;
-          }
-        },
-
-        async submitOmnibarKeyword() {
-          const q = (this.omnibarQuery || '').trim();
-          if (!q) return;
-          this.isOmnibarDropdownOpen = false;
-          if (/^https?:\\/\\/(pin\\.it|www\\.pinterest\\.|pinterest\\.)/i.test(q)) {
-            await this.resolveAndInspectShortlink(q);
-            return;
-          }
-          const existing = (this.keywords || []).find(k => String(k.keyword || '').toLowerCase() === q.toLowerCase());
-          this.omnibarQuery = '';
-          if (existing) await this.selectKeyword(existing, true);
-          else this.openIntakeModal(q);
-        },
-
-        async resolveAndInspectShortlink(url) {
-          try {
-            const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/pins/resolve-shortlink?url=' + encodeURIComponent(url)));
-            if (!res.ok) return;
-            const data = await res.json();
-            if (data?.success && data.pin_id) {
-              await this.openPinInspector({ pin_id: data.pin_id });
-            }
-          } catch (_) {}
-        },
-
-        researchKeywordTag(tag) {
-          const clean = String(tag || '').trim();
-          if (!clean) return;
-          this.openIntakeModal(clean);
         }`;
 }

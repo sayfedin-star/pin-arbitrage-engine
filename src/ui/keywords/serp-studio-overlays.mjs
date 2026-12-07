@@ -55,20 +55,21 @@ export function renderUnresolvedGuestGemsPanel() {
 
 export function renderSerpStudioOverlays() {
   return `  <!-- FIXED HOVER FULL-IMAGE PREVIEW OVERLAY (UNCLIPPED BY OVERFLOW-X-AUTO) -->
-  <div x-show="hoverPreview.open && hoverPreview.src" x-cloak
-       @keydown.escape.window="closeHoverPreview()"
-       @scroll.window="closeHoverPreview()"
-       role="tooltip"
-       class="fixed z-50 pointer-events-none w-64 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xl p-2 space-y-1.5"
-       :style="'left:' + hoverPreview.x + 'px;top:' + hoverPreview.y + 'px'">
-    <div class="w-full rounded-xl overflow-hidden bg-slate-100 dark:bg-slate-950 flex items-center justify-center">
-      <img :src="safeUrl(hoverPreview.src)" alt="" class="w-full max-h-80 object-contain" onerror="window.handlePinImgError&&window.handlePinImgError(this)">
+  <template x-if="hoverPreview.open && safeImg(hoverPreview.src)">
+    <div @keydown.escape.window="closeHoverPreview()"
+         @scroll.window="closeHoverPreview()"
+         role="tooltip"
+         class="fixed z-50 pointer-events-none w-64 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xl p-2 space-y-1.5"
+         :style="'left:' + hoverPreview.x + 'px;top:' + hoverPreview.y + 'px'">
+      <div class="w-full rounded-xl overflow-hidden bg-slate-100 dark:bg-slate-950 flex items-center justify-center">
+        <img :src="safeImg(hoverPreview.src)" alt="" class="w-full max-h-80 object-contain" onerror="window.handlePinImgError&&window.handlePinImgError(this)">
+      </div>
+      <div class="px-1 space-y-0.5">
+        <p x-show="hoverPreview.title" class="text-[11px] font-semibold text-slate-900 dark:text-slate-100 line-clamp-2 leading-snug" x-text="hoverPreview.title"></p>
+        <p x-show="hoverPreview.meta" class="text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400 truncate" x-text="hoverPreview.meta"></p>
+      </div>
     </div>
-    <div class="px-1 space-y-0.5">
-      <p x-show="hoverPreview.title" class="text-[11px] font-semibold text-slate-900 dark:text-slate-100 line-clamp-2 leading-snug" x-text="hoverPreview.title"></p>
-      <p x-show="hoverPreview.meta" class="text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400 truncate" x-text="hoverPreview.meta"></p>
-    </div>
-  </div>
+  </template>
 
   <!-- FIXED #ANNOTATION OVERFLOW POPOVER -->
   <div x-show="annotationPopover.open && annotationPopover.tags.length > 0" x-cloak

@@ -201,7 +201,12 @@ export function getFoldersVisualMatrixHtml() {
                     <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-col justify-between gap-2.5">
                       <div class="flex items-start gap-3">
                         <a :href="'/pin/' + mp.pin_id + '?folder_id=' + encodeURIComponent(activeFolder?.id || activeFolderId || '')" :aria-label="'Open Pin ' + mp.pin_id" class="w-14 h-20 rounded-lg overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-800 shrink-0 block">
-                          <img :src="safeUrl(mp.image_url || '')" alt="" class="w-full h-full object-cover" loading="lazy" onerror="if(window.handlePinImgError){window.handlePinImgError(this)}else{this.onerror=null}">
+                          <template x-if="safeImg(mp.image_url)">
+                            <img :src="safeImg(mp.image_url)" alt="" class="w-full h-full object-cover" loading="lazy" onerror="if(window.handlePinImgError){window.handlePinImgError(this)}else{this.onerror=null}">
+                          </template>
+                          <template x-if="!safeImg(mp.image_url)">
+                            <div class="w-full h-full flex items-center justify-center"><i data-lucide="image" class="w-4 h-4 text-slate-400" aria-hidden="true"></i></div>
+                          </template>
                         </a>
                         <div class="flex flex-col gap-1 min-w-0 flex-1">
                           <a :href="'/pin/' + mp.pin_id + '?folder_id=' + encodeURIComponent(activeFolder?.id || activeFolderId || '')" class="text-xs font-semibold text-slate-900 dark:text-slate-100 hover:underline line-clamp-2 leading-snug" x-text="decodeText(mp.title || ('Pin #' + mp.pin_id))"></a>

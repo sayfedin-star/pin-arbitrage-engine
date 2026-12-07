@@ -152,15 +152,15 @@ export function getKeywordsDashboardViewHtml() {
           <div class="flex flex-wrap items-center gap-2 flex-1">
             <div class="relative flex-1 min-w-[220px] max-w-sm">
               <i data-lucide="search" class="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2"></i>
-              <input type="text" x-model="dashboardSearch" aria-label="Search keywords, categories, or campaigns" placeholder="Search keywords, categories, or campaigns..."
+              <input type="text" x-model="dashboardSearch" @input="dashboardPage = 1" aria-label="Search keywords, categories, or campaigns" placeholder="Search keywords, categories, or campaigns..."
                      class="w-full pl-8 pr-7 py-1.5 text-xs rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-slate-400">
-              <button type="button" x-show="dashboardSearch" @click="dashboardSearch = ''" aria-label="Clear search" class="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-100 p-0.5 cursor-pointer">
+              <button type="button" x-show="dashboardSearch" @click="dashboardSearch = ''; dashboardPage = 1" aria-label="Clear search" class="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-100 p-0.5 cursor-pointer">
                 <i data-lucide="x" class="w-3 h-3"></i>
               </button>
             </div>
 
             <template x-if="!activeFolderId">
-              <select x-model="dashboardFolderFilter" aria-label="Filter by campaign" class="px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+              <select x-model="dashboardFolderFilter" @change="dashboardPage = 1" aria-label="Filter by campaign" class="px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
                 <option value="ALL">All Campaigns</option>
                 <option value="UNASSIGNED">Unassigned</option>
                 <template x-for="f in folders" :key="f.id">
@@ -169,20 +169,20 @@ export function getKeywordsDashboardViewHtml() {
               </select>
             </template>
 
-            <select x-model="dashboardCategoryFilter" aria-label="Filter by category" class="px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+            <select x-model="dashboardCategoryFilter" @change="dashboardPage = 1" aria-label="Filter by category" class="px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
               <option value="ALL">All Categories</option>
               <template x-for="cat in uniqueCategories" :key="cat">
                 <option :value="cat" x-text="cat"></option>
               </template>
             </select>
 
-            <select x-model="dashboardStatusFilter" aria-label="Filter by status" class="px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+            <select x-model="dashboardStatusFilter" @change="dashboardPage = 1" aria-label="Filter by status" class="px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
               <option value="ALL">All Statuses</option>
               <option value="ACTIVE">Active Only</option>
               <option value="PAUSED">Paused Only</option>
             </select>
 
-            <select x-model="dashboardSort" aria-label="Sort keywords" class="px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+            <select x-model="dashboardSort" @change="dashboardPage = 1" aria-label="Sort keywords" class="px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
               <option value="total_pins">Sort: Total Pins</option>
               <option value="created_desc">Sort: Newest Added</option>
               <option value="created_asc">Sort: Oldest Added</option>

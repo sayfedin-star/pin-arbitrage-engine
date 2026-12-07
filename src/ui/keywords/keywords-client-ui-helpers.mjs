@@ -229,5 +229,62 @@ export function getKeywordsClientUiHelpersMembers() {
           return this.popularPinsView === mode
             ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 font-semibold'
             : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200';
+        },
+
+        pageBtnClass(active) {
+          return active
+            ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
+            : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800';
+        },
+
+        async onOmnibarInput() {
+          const q = (this.omnibarQuery || '').trim();
+          if (q.length < 2) {
+            this.typeaheadSuggestions = [];
+            return;
+          }
+          this.isTypeaheadLoading = true;
+          try {
+            const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/keywords/typeahead?q=' + encodeURIComponent(q)));
+            if (res.ok) {
+              const data = await res.json();
+              const list = data?.suggestions || data?.items || [];
+              this.typeaheadSuggestions = list.map(s => (typeof s === 'string' ? s : (s.term || s.query || ''))).filter(Boolean).slice(0, 10);
+            }
+          } catch (_) {
+          } finally {
+            this.isTypeaheadLoading = false;
+          }
+        },
+
+        async submitOmnibarKeyword() {
+          const q = (this.omnibarQuery || '').trim();
+          if (!q) return;
+          this.isOmnibarDropdownOpen = false;
+          if (/^https?:\\/\\/(pin\\.it|www\\.pinterest\\.|pinterest\\.)/i.test(q)) {
+            await this.resolveAndInspectShortlink(q);
+            return;
+          }
+          const existing = (this.keywords || []).find(k => String(k.keyword || '').toLowerCase() === q.toLowerCase());
+          this.omnibarQuery = '';
+          if (existing) await this.selectKeyword(existing, true);
+          else this.openIntakeModal(q);
+        },
+
+        async resolveAndInspectShortlink(url) {
+          try {
+            const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/pins/resolve-shortlink?url=' + encodeURIComponent(url)));
+            if (!res.ok) return;
+            const data = await res.json();
+            if (data?.success && data.pin_id) {
+              await this.openPinInspector({ pin_id: data.pin_id });
+            }
+          } catch (_) {}
+        },
+
+        researchKeywordTag(tag) {
+          const clean = String(tag || '').trim();
+          if (!clean) return;
+          this.openIntakeModal(clean);
         }`;
 }

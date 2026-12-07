@@ -377,7 +377,7 @@ describe('20. Phase C — Hot-Endpoint SQL Collapses & Fastify v5 Schemas', () =
       await pulseApp.close();
     }
 
-    // getFolder parallel Promise.all + scoped alive_creator_handles
+    // getFolder parallel Promise.all + workspace-scoped dead_owned_creator_handles
     const folderSql = createMockSql((q) => {
       if (/FROM keyword_folders f/i.test(q)) return [];
       return [];
@@ -385,8 +385,8 @@ describe('20. Phase C — Hot-Endpoint SQL Collapses & Fastify v5 Schemas', () =
     const missingFolder = await getFolder(folderSql, 99, { workspaceId: 2 });
     assert.equal(missingFolder, null);
     assert.equal(folderSql.calls.length, 2, 'getFolder must run querySingleFolderWithCounts and queryFolderItems in parallel');
-    const folderQuery = folderSql.calls.find((c) => /alive_creator_handles/i.test(c.sql));
-    assert.ok(folderQuery && /LOWER\(cp\.username\) IN \(SELECT creator_key FROM folder_pins/i.test(folderQuery.sql), 'alive_creator_handles must scope strictly to folder_pins handles');
+    const folderQuery = folderSql.calls.find((c) => /dead_owned_creator_handles/i.test(c.sql));
+    assert.ok(folderQuery && /LOWER\(TRIM\(BOTH FROM REPLACE\(COALESCE\(cp\.username, ''\), '@', ''\)\)\) IN \(SELECT creator_key FROM folder_pins/i.test(folderQuery.sql), 'dead_owned_creator_handles must scope strictly to normalized folder_pins handles');
 
     // listNewbornCandidates bounded LATERAL anchor replacing 4N correlated subqueries
     const nbSql = createMockSql(() => []);

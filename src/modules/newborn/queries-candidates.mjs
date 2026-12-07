@@ -18,6 +18,7 @@ import { assertRunInWorkspace } from './queries-runs.mjs';
 import {
   parseFiniteOrNull,
   normalizeLinkFilter,
+  buildNewbornSurfaceWhereSql,
   enrichCandidateRow,
   buildCandidateOrderBySql
 } from './queries-candidates-helpers.mjs';
@@ -58,7 +59,9 @@ export async function listNewbornCandidates(sql, filters = {}) {
   const wid = parseStrictPositiveInt(filters.workspace_id ?? filters.workspaceId) || 1;
   const runId = parseStrictPositiveInt(filters.run_id);
   const folderId = parseStrictPositiveInt(filters.folder_id);
-  const surface = filters.surface ? String(filters.surface).trim().toLowerCase() : null;
+  const surface = (typeof filters.surface === 'string' || typeof filters.surface === 'number')
+    ? String(filters.surface).trim().toLowerCase()
+    : null;
   const provenance = filters.provenance ? String(filters.provenance).trim().toUpperCase() : null;
   const creationMethod = filters.creation_method ? String(filters.creation_method).trim().toLowerCase() : null;
   const rawRepinFilter = filters.repin_filter ? String(filters.repin_filter).trim().toLowerCase() : '';
@@ -83,9 +86,7 @@ export async function listNewbornCandidates(sql, filters = {}) {
   if (runId !== null) await assertRunInWorkspace(sql, runId, wid);
 
   const runListQueries = async (useAnnotationGinFn = true) => {
-    const surfaceCond = runId !== null
-      ? sql`(${surface}::text IS NULL OR nrc.surface = ${surface} OR COALESCE(nrc.surfaces, '[]'::jsonb) ? ${surface || ''} OR wnp.first_surface = ${surface} OR wnp.discovered_surfaces ? ${surface || ''})`
-      : sql`(${surface}::text IS NULL OR wnp.first_surface = ${surface} OR wnp.discovered_surfaces ? ${surface || ''})`;
+    const surfaceCond = buildNewbornSurfaceWhereSql(sql, surface, { includeRunAlias: runId !== null });
 
     const annotationCond = cleanAnnotation === null
       ? sql`TRUE`
@@ -311,7 +312,9 @@ export async function getNewbornCrossoverReport(sql, {
   if (numericRunId !== null) await assertRunInWorkspace(sql, numericRunId, wid);
 
   const resolvedLinkFilter = normalizeLinkFilter(linkFilter, linklessOnly);
-  const cleanSurface = surface ? String(surface).trim().toLowerCase() : null;
+  const cleanSurface = (typeof surface === 'string' || typeof surface === 'number')
+    ? String(surface).trim().toLowerCase()
+    : null;
   const cleanMethod = creationMethod ? String(creationMethod).trim().toLowerCase() : null;
   const rawRepin = repinFilter ? String(repinFilter).trim().toLowerCase() : '';
   const repinBool = rawRepin === 'original' ? false : (rawRepin === 'repin' ? true : null);
@@ -353,7 +356,7 @@ export async function getNewbornCrossoverReport(sql, {
         OR (${resolvedLinkFilter}::text = 'linkless' AND ump.is_linkless = TRUE)
         OR (${resolvedLinkFilter}::text = 'linked' AND ump.is_linkless = FALSE)
       )
-      AND (${cleanSurface}::text IS NULL OR wnp.first_surface = ${cleanSurface} OR wnp.discovered_surfaces ? ${cleanSurface || ''})
+      AND ${buildNewbornSurfaceWhereSql(sql, cleanSurface, { includeRunAlias: numericRunId !== null })}
       AND (${cleanMethod}::text IS NULL OR LOWER(COALESCE(ump.creation_method, '')) = ${cleanMethod})
       AND (${repinBool}::boolean IS NULL OR ump.is_repin = ${repinBool})
       AND (

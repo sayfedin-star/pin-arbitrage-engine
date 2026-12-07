@@ -287,7 +287,7 @@ export async function getFoldersForKeyword(sql, keywordId, { workspaceId = DEFAU
     SELECT f.id, f.name, f.color, f.icon, f.workspace_id, i.added_at
     FROM keyword_folder_items i
     JOIN keyword_folders f ON f.id = i.folder_id
-    WHERE i.keyword_id = ${kid} AND f.workspace_id = ${wid}
+    WHERE i.keyword_id = ${kid} AND i.workspace_id = ${wid} AND f.workspace_id = ${wid}
     ORDER BY f.name ASC;
   `;
   return (Array.isArray(rows) ? rows : []).map((row) => ({

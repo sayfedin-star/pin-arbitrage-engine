@@ -8,11 +8,12 @@
 export function getRadarWatchlistAndFilterMembers() {
   return `
           async loadWatchlistIndex() {
+            this._generalError = '';
             try {
               var reqFn = (typeof window !== 'undefined' && typeof window.apiFetch === 'function') ? window.apiFetch : fetch;
               var res = await reqFn('/api/watchlist?limit=500', { credentials: 'same-origin' });
               if (!res.ok) {
-                if (!this.errorMessage) this.errorMessage = 'Failed to load Watchlist state (HTTP ' + res.status + ').';
+                this._generalError = 'Failed to load Watchlist state (HTTP ' + res.status + ').';
                 return;
               }
               var data = await res.json();
@@ -23,8 +24,9 @@ export function getRadarWatchlistAndFilterMembers() {
                 map[String(it.entity_type) + ':' + String(it.entity_key).toLowerCase()] = true;
               }
               this.watchlistKeys = map;
+              this._generalError = '';
             } catch (err) {
-              if (!this.errorMessage) this.errorMessage = String((err && err.message) || 'Failed to load Watchlist state.');
+              this._generalError = String((err && err.message) || 'Failed to load Watchlist state.');
             }
           },
 

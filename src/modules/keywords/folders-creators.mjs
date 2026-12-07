@@ -16,6 +16,7 @@ import {
   DEFAULT_WORKSPACE_ID, assertFolderInWorkspace, parsePositiveWorkspaceId, resolveActivePinterestCookie
 } from '../workspaces/context.mjs';
 import { parseStrictPositiveInt, reapOrphanedCreatorsAfterUnlink } from '../workspaces/entity-lifecycle.mjs';
+import { workspaceOwnsCreatorSql } from '../workspaces/ownership-sql.mjs';
 import { isAliveFolderCreatorRow, makeHttpError } from './folders-crud-helpers.mjs';
 
 export {
@@ -208,9 +209,15 @@ export async function bulkPulseTrackFolderCreators(sql, folderId, options = {}, 
       )
       SELECT fh.username
       FROM folder_handles fh
-      JOIN competitor_profiles cp ON LOWER(TRIM(BOTH FROM REPLACE(COALESCE(cp.username, ''), '@', ''))) = fh.username
-      WHERE (COALESCE(cp.monthly_reach, 0) > 0 OR COALESCE(cp.profile_views, 0) > 0)
-        AND NOT (COALESCE(cp.monthly_reach, 0) = 1 AND COALESCE(cp.profile_views, 0) = 1);
+      LEFT JOIN competitor_profiles cp
+        ON LOWER(TRIM(BOTH FROM REPLACE(COALESCE(cp.username, ''), '@', ''))) = fh.username
+       AND ${workspaceOwnsCreatorSql(sql, effectiveWid, 'cp')}
+      WHERE cp.id IS NULL
+         OR cp.last_synced_at IS NULL
+         OR (
+           (COALESCE(cp.monthly_reach, 0) > 0 OR COALESCE(cp.profile_views, 0) > 0)
+           AND NOT (COALESCE(cp.monthly_reach, 0) = 1 AND COALESCE(cp.profile_views, 0) = 1)
+         );
     `;
     targetUsernames = (serpCreators || []).map((r) => normalizePinterestUsername(r.username)).filter((u) => u && !RESERVED_PINTEREST_PATHS.has(u));
   }

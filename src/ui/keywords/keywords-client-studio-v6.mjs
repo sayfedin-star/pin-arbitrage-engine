@@ -274,6 +274,16 @@ export function getKeywordsClientStudioV6Members() {
           return list;
         },
 
+        _resetPromotedState() {
+          this.promotedPins = [];
+          this.promotedTotal = 0;
+          this.promotedActiveCount = 0;
+          this.promotedLoadedForKeywordId = null;
+          this.promotedError = '';
+          this.promotedActiveOnly = false;
+          this.promotedSearch = '';
+        },
+
         async openPromotedTab() {
           this.activeTab = 'promoted';
           const kwId = this.selectedKeyword?.id;
@@ -287,24 +297,34 @@ export function getKeywordsClientStudioV6Members() {
           const kwId = this.selectedKeyword?.id;
           if (!kwId) return;
           if (this.isPromotedLoading && !force) return;
+          const req = this._getReqGate('promoted').next();
+          const wasActiveOnly = Boolean(this.promotedActiveOnly);
           this.isPromotedLoading = true;
           this.promotedError = '';
           try {
             const qs = new URLSearchParams({ keyword_id: String(kwId) });
-            if (this.promotedActiveOnly) qs.set('active_only', 'true');
-            const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/keywords/promoted?' + qs.toString()));
+            if (wasActiveOnly) qs.set('active_only', 'true');
+            const opts = req.signal ? { signal: req.signal } : undefined;
+            const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/keywords/promoted?' + qs.toString()), opts);
+            if (!req.isCurrent() || String(this.selectedKeyword?.id) !== String(kwId)) return;
             const data = await res.json().catch(() => ({}));
+            if (!req.isCurrent() || String(this.selectedKeyword?.id) !== String(kwId)) return;
             if (!res.ok) throw new Error(data?.message || data?.error || ('HTTP ' + res.status));
             const rows = Array.isArray(data?.promoted_pins) ? data.promoted_pins : [];
             this.promotedPins = rows;
-            this.promotedTotal = Number(data?.total ?? rows.length);
+            if (!wasActiveOnly) {
+              this.promotedTotal = Number(data?.total ?? rows.length);
+            }
             this.promotedActiveCount = Number(data?.active_count ?? rows.filter(r => r.is_active_latest).length);
             this.promotedLoadedForKeywordId = kwId;
           } catch (err) {
+            if ((err && err.name === 'AbortError') || !req.isCurrent()) return;
             this.promotedError = err.message || 'Failed to load promoted ads.';
           } finally {
-            this.isPromotedLoading = false;
-            this.$nextTick(() => { if (window.lucide) window.lucide.createIcons(); });
+            if (req.isCurrent()) {
+              this.isPromotedLoading = false;
+              this.$nextTick(() => { if (window.lucide) window.lucide.createIcons(); });
+            }
           }
         }`;
 }

@@ -97,7 +97,7 @@ export function getFoldersInboxViewHtml() {
 
             <div>
               <label for="inbox-filter-search" class="text-[10px] font-mono uppercase text-slate-500 dark:text-slate-400 block mb-1">Search</label>
-              <input id="inbox-filter-search" type="search" x-model.debounce.250ms="inboxFilters.q" @input="loadNewbornInbox(true)" aria-label="Search newborn inbox pins" placeholder="Title, domain, seed..." class="w-full px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-slate-100">
+              <input id="inbox-filter-search" type="search" x-model="inboxFilters.q" @input.debounce.250ms="loadNewbornInbox(true)" aria-label="Search newborn inbox pins" placeholder="Title, domain, seed..." class="w-full px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-slate-100">
             </div>
 
             <div>
@@ -182,7 +182,12 @@ export function getFoldersInboxViewHtml() {
                     <td class="p-3 font-sans">
                       <div class="flex items-center gap-3">
                         <a :href="'/pin/' + item.pin_id + '?folder_id=' + encodeURIComponent(activeFolder?.id || activeFolderId || '')" :aria-label="'Open Pin ' + item.pin_id" class="w-10 h-14 rounded-lg overflow-hidden bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shrink-0 block">
-                          <img :src="safeUrl(item.image_url || '')" alt="" class="w-full h-full object-cover" loading="lazy" onerror="if(window.handlePinImgError){window.handlePinImgError(this)}else{this.onerror=null}">
+                          <template x-if="safeImg(item.image_url)">
+                            <img :src="safeImg(item.image_url)" alt="" class="w-full h-full object-cover" loading="lazy" onerror="if(window.handlePinImgError){window.handlePinImgError(this)}else{this.onerror=null}">
+                          </template>
+                          <template x-if="!safeImg(item.image_url)">
+                            <div class="w-full h-full flex items-center justify-center"><i data-lucide="image" class="w-3.5 h-3.5 text-slate-400" aria-hidden="true"></i></div>
+                          </template>
                         </a>
                         <div class="min-w-0 max-w-xs space-y-1">
                           <a :href="'/pin/' + item.pin_id + '?folder_id=' + encodeURIComponent(activeFolder?.id || activeFolderId || '')" class="font-semibold text-slate-900 dark:text-slate-100 hover:underline truncate block" x-text="decodeText(item.title || ('Pin #' + item.pin_id))"></a>

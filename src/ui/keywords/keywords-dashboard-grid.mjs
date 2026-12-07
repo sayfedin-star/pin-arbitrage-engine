@@ -82,9 +82,9 @@ export function getKeywordsDashboardGridHtml() {
               <div class="px-4 py-3 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center justify-between text-xs font-mono tabular-nums">
                 <span class="text-slate-500" x-text="'Showing ' + dashboardRangeStart + '–' + dashboardRangeEnd + ' of ' + filteredDashboardKeywords.length"></span>
                 <div class="flex items-center space-x-1">
-                  <button type="button" @click="setDashboardPage(dashboardPage - 1)" :disabled="dashboardPage <= 1" class="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 disabled:opacity-40 cursor-pointer">Prev</button>
-                  <span class="px-2 text-slate-600 dark:text-slate-400" x-text="dashboardPage + ' / ' + dashboardTotalPages"></span>
-                  <button type="button" @click="setDashboardPage(dashboardPage + 1)" :disabled="dashboardPage >= dashboardTotalPages" class="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 disabled:opacity-40 cursor-pointer">Next</button>
+                  <button type="button" @click="setDashboardPage(effectiveDashboardPage - 1)" :disabled="effectiveDashboardPage <= 1" class="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 disabled:opacity-40 cursor-pointer">Prev</button>
+                  <span class="px-2 text-slate-600 dark:text-slate-400" x-text="effectiveDashboardPage + ' / ' + dashboardTotalPages"></span>
+                  <button type="button" @click="setDashboardPage(effectiveDashboardPage + 1)" :disabled="effectiveDashboardPage >= dashboardTotalPages" class="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 disabled:opacity-40 cursor-pointer">Next</button>
                 </div>
               </div>
             </template>

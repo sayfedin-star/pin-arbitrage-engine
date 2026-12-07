@@ -28,6 +28,28 @@ export function getFoldersClientInboxMembers() {
         inboxOffset: 0,
         selectedInboxPinIds: [],
         inboxSelectAllFiltered: false,
+        _inboxReqGate: null,
+
+        _getInboxReqGate() {
+          if (!this._inboxReqGate) {
+            if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.createRequestGate === 'function') {
+              this._inboxReqGate = window.PAE.createRequestGate();
+            } else {
+              let seq = 0;
+              let ctrl = null;
+              this._inboxReqGate = {
+                next() {
+                  const s = ++seq;
+                  if (ctrl && typeof ctrl.abort === 'function') { try { ctrl.abort(); } catch (_) {} }
+                  ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+                  const sig = ctrl ? ctrl.signal : undefined;
+                  return { seq: s, signal: sig, isCurrent: () => s === seq && !(sig && sig.aborted) };
+                }
+              };
+            }
+          }
+          return this._inboxReqGate;
+        },
 
         setInboxStage(stage) {
           this.inboxStage = stage || 'discovered';
@@ -43,7 +65,7 @@ export function getFoldersClientInboxMembers() {
             pin_serp_capsules: 'pin_serp_capsules',
             idea_page: 'ideas_feeds',
             ideas_feeds: 'ideas_feeds',
-            boards: 'fresh_boards',
+            boards: 'boards',
             fresh_boards: 'fresh_boards',
             board_more_ideas: 'board_more_ideas',
             related_pins: 'related_pin_snowball',
@@ -80,6 +102,7 @@ export function getFoldersClientInboxMembers() {
 
         async loadNewbornInbox(resetOffset = false) {
           if (!this.activeFolderId) return;
+          const req = this._getInboxReqGate().next();
           if (resetOffset) this.inboxOffset = 0;
           this.inboxLoading = true;
           this.clearInboxSelection();
@@ -104,8 +127,11 @@ export function getFoldersClientInboxMembers() {
             }
             if (String(this.inboxFilters.q || '').trim()) params.set('q', String(this.inboxFilters.q).trim());
 
-            const res = await (window.safeApiFetch || fetch)('/api/folders/' + encodeURIComponent(this.activeFolderId) + '/newborn-inbox?' + params.toString());
+            const opts = req.signal ? { signal: req.signal } : undefined;
+            const res = await (window.safeApiFetch || fetch)('/api/folders/' + encodeURIComponent(this.activeFolderId) + '/newborn-inbox?' + params.toString(), opts);
+            if (!req.isCurrent()) return;
             const data = await res.json().catch(() => ({}));
+            if (!req.isCurrent()) return;
             if (res.ok) {
               this.inboxItems = Array.isArray(data.items) ? data.items : [];
               this.inboxTotal = Number(data.total || 0);
@@ -126,10 +152,13 @@ export function getFoldersClientInboxMembers() {
               this.showToast(data.message || data.error || 'Failed to load newborn inbox', 'error');
             }
           } catch (err) {
+            if ((err && err.name === 'AbortError') || !req.isCurrent()) return;
             this.showToast('Network error loading newborn inbox: ' + err.message, 'error');
           } finally {
-            this.inboxLoading = false;
-            this._refreshIcons();
+            if (req.isCurrent()) {
+              this.inboxLoading = false;
+              this._refreshIcons();
+            }
           }
         },
 

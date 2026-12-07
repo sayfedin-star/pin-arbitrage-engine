@@ -51,7 +51,7 @@ export function getNewbornResultsTableHtml({ folderId = '' } = {}) {
                       class="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-xs text-slate-700 dark:text-slate-200 cursor-pointer">
                 <option value="">Source: All</option>
                 <option value="pin_serp_capsules">Search</option>
-                <option value="board_more_ideas">Boards</option>
+                <option value="boards">Boards</option>
                 <option value="ideas_feeds">Idea Page</option>
                 <option value="home_feed">Home Feed</option>
                 <option value="related_pin_snowball">Related Pins</option>

@@ -73,6 +73,7 @@ export function getNewbornClientFormattersJs() {
         formatSurfaceLabel(surface) {
           const map = {
             pin_serp_capsules: 'Search',
+            boards: 'Boards',
             board_more_ideas: 'Boards',
             fresh_boards: 'Boards',
             board_feed: 'Board',

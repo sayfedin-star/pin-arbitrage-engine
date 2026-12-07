@@ -49,9 +49,10 @@ export async function listFoldersLite(sql, { projectId = 'default', workspaceId 
   const wid = parsePositiveWorkspaceId(workspaceId) || DEFAULT_WORKSPACE_ID;
   const rows = await sql`
     WITH kw_counts AS (
-      SELECT folder_id, COUNT(keyword_id)::int AS keyword_count
-      FROM keyword_folder_items
-      GROUP BY folder_id
+      SELECT kfi.folder_id, COUNT(kfi.keyword_id)::int AS keyword_count
+      FROM keyword_folder_items kfi
+      WHERE kfi.workspace_id = ${wid}
+      GROUP BY kfi.folder_id
     )
     SELECT
       f.id, f.name, f.description, f.color, f.icon, f.project_id, f.workspace_id,
@@ -120,7 +121,7 @@ async function queryFolderItems(sql, { fid, wid }) {
       FROM keyword_serp_positions ksp
       WHERE ksp.workspace_id = ${wid}
         AND ksp.is_displaced = FALSE AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1)
-        AND ksp.keyword_id IN (SELECT keyword_id FROM keyword_folder_items WHERE folder_id = ${fid})
+        AND ksp.keyword_id IN (SELECT kfi.keyword_id FROM keyword_folder_items kfi WHERE kfi.folder_id = ${fid} AND kfi.workspace_id = ${wid})
         AND NOT EXISTS (
           SELECT 1 FROM keyword_ignored_pins kip
           WHERE kip.workspace_id = ${wid} AND kip.keyword_id = ksp.keyword_id AND kip.pin_id = ksp.pin_id
@@ -128,6 +129,7 @@ async function queryFolderItems(sql, { fid, wid }) {
       GROUP BY ksp.keyword_id
     ) ksc ON ksc.keyword_id = tk.id
     WHERE i.folder_id = ${fid}
+      AND i.workspace_id = ${wid}
       AND kf_item.workspace_id = ${wid}
     ORDER BY i.added_at DESC;
   `;

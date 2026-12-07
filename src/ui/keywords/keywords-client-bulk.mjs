@@ -281,14 +281,20 @@ export function getKeywordsClientBulkMembers() {
         },
 
         async fetchCurrentKeywordFolders() {
-          if (!this.selectedKeyword?.id) {
+          const kwId = this.selectedKeyword?.id;
+          if (!kwId) {
+            this._abortReqGate('kwFolders');
             this.currentKeywordFolders = [];
             return;
           }
+          const req = this._getReqGate('kwFolders').next();
           try {
-            const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/folders/by-keyword?keyword_id=' + encodeURIComponent(this.selectedKeyword.id)));
+            const opts = req.signal ? { signal: req.signal } : undefined;
+            const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/folders/by-keyword?keyword_id=' + encodeURIComponent(kwId)), opts);
+            if (!req.isCurrent() || String(this.selectedKeyword?.id) !== String(kwId)) return;
             if (res.ok) {
               const data = await res.json();
+              if (!req.isCurrent() || String(this.selectedKeyword?.id) !== String(kwId)) return;
               this.currentKeywordFolders = Array.isArray(data) ? data : (data.folders || []);
             }
           } catch (_) {}

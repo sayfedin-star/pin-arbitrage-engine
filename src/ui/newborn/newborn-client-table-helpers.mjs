@@ -241,7 +241,7 @@ export function getNewbornClientTableHelpersJs() {
 
         async hydrateVisibleTrendSparklines() {
           if (this.isHydratingSparklines) return;
-          const pageRows = this.getPaginatedTrendsFeedItems().slice(0, 10);
+          const pageRows = this.getPaginatedTrendsFeedItems();
           const queue = [];
           for (const tr of pageRows) {
             const term = this.decodeText(tr?.term || '').trim();
@@ -250,6 +250,7 @@ export function getNewbornClientTableHelpersJs() {
             const prev = this.trendsRowHydration[key];
             if (prev && (prev.loading || prev.done)) continue;
             queue.push({ term, key });
+            if (queue.length >= 10) break;
           }
           if (queue.length === 0) {
             this.toast('Visible trend sparklines are already loaded.', 'info');

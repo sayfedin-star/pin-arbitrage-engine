@@ -67,12 +67,15 @@ export function getKeywordsClientDashboardMembers() {
           return Math.max(1, Math.ceil(total / Number(this.dashboardPageSize)));
         },
 
+        get effectiveDashboardPage() {
+          return Math.min(Math.max(1, Number(this.dashboardPage) || 1), this.dashboardTotalPages);
+        },
+
         get paginatedDashboardKeywords() {
           const list = this.filteredDashboardKeywords;
           if (this.dashboardPageSize === 'all') return list;
           const size = Math.max(1, Number(this.dashboardPageSize) || 25);
-          const page = Math.min(Math.max(1, this.dashboardPage), this.dashboardTotalPages);
-          const start = (page - 1) * size;
+          const start = (this.effectiveDashboardPage - 1) * size;
           return list.slice(start, start + size);
         },
 
@@ -81,7 +84,7 @@ export function getKeywordsClientDashboardMembers() {
           if (total === 0) return 0;
           if (this.dashboardPageSize === 'all') return 1;
           const size = Math.max(1, Number(this.dashboardPageSize) || 25);
-          return ((Math.min(this.dashboardPage, this.dashboardTotalPages) - 1) * size) + 1;
+          return ((this.effectiveDashboardPage - 1) * size) + 1;
         },
 
         get dashboardRangeEnd() {
@@ -89,12 +92,12 @@ export function getKeywordsClientDashboardMembers() {
           if (total === 0) return 0;
           if (this.dashboardPageSize === 'all') return total;
           const size = Math.max(1, Number(this.dashboardPageSize) || 25);
-          return Math.min(Math.min(this.dashboardPage, this.dashboardTotalPages) * size, total);
+          return Math.min(this.effectiveDashboardPage * size, total);
         },
 
         get dashboardPageNumbers() {
           const total = this.dashboardTotalPages;
-          const cur = this.dashboardPage;
+          const cur = this.effectiveDashboardPage;
           if (total <= 7) return Array.from({ length: total }, (_, i) => i + 1);
           const pages = [1];
           if (cur > 3) pages.push('...');

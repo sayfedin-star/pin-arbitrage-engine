@@ -220,6 +220,52 @@ export function getKeywordsClientStateMembers() {
         // Floating Overlays (Hover Image Preview & Annotation Overflow Popover)
         hoverPreview: { open: false, src: '', title: '', meta: '', x: 0, y: 0 },
         annotationPopover: { open: false, pinId: null, pinTitle: '', tags: [], x: 0, y: 0 },
+        _reqGates: null,
+
+        _getReqGate(name) {
+          if (!this._reqGates) this._reqGates = {};
+          if (!this._reqGates[name]) {
+            if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.createRequestGate === 'function') {
+              this._reqGates[name] = window.PAE.createRequestGate();
+            } else {
+              let seq = 0;
+              let ctrl = null;
+              this._reqGates[name] = {
+                next() {
+                  const s = ++seq;
+                  if (ctrl && typeof ctrl.abort === 'function') { try { ctrl.abort(); } catch (_) {} }
+                  ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+                  const sig = ctrl ? ctrl.signal : undefined;
+                  return { seq: s, signal: sig, isCurrent: () => s === seq && !(sig && sig.aborted) };
+                },
+                abort() {
+                  seq += 1;
+                  if (ctrl && typeof ctrl.abort === 'function') { try { ctrl.abort(); } catch (_) {} }
+                  ctrl = null;
+                }
+              };
+            }
+          }
+          return this._reqGates[name];
+        },
+
+        _abortReqGate(name) {
+          if (this._reqGates && this._reqGates[name] && typeof this._reqGates[name].abort === 'function') {
+            this._reqGates[name].abort();
+          }
+        },
+
+        _abortKeywordScopedGates(includeSelect = false) {
+          if (includeSelect) this._abortReqGate('selectKeyword');
+          this._abortReqGate('trends');
+          this._abortReqGate('displaced');
+          this._abortReqGate('promoted');
+          this._abortReqGate('kwFolders');
+          this.isTrendsLoading = false;
+          this.isDisplacedLoading = false;
+          this.isLoadingMoreDisplaced = false;
+          this.isPromotedLoading = false;
+        },
 
         applyTheme() {
           this.isDark = Boolean(this.darkMode);

@@ -32,7 +32,8 @@ import {
 } from './surface-normalizers-helpers.mjs';
 import {
   parseFiniteOrNull,
-  normalizeLinkFilter
+  normalizeLinkFilter,
+  buildNewbornSurfaceWhereSql
 } from './queries-candidates-helpers.mjs';
 
 const VALID_STAGES = new Set(['discovered', 'watchlist', 'promoted', 'discarded']);
@@ -78,7 +79,7 @@ function buildInboxWhereSql(sql, wid, fid, filters, { excludeDiscardedWhenAll = 
       OR (${linkFilter}::text = 'linkless' AND ump.is_linkless = TRUE)
       OR (${linkFilter}::text = 'linked' AND ump.is_linkless = FALSE)
     )
-    AND (${surface}::text IS NULL OR wnp.first_surface = ${surface} OR wnp.discovered_surfaces ? ${surface || ''})
+    AND ${buildNewbornSurfaceWhereSql(sql, surface)}
     AND (
       ${searchPattern}::text IS NULL
       OR LOWER(COALESCE(ump.title, '')) LIKE ${searchPattern} ESCAPE '\\'

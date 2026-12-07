@@ -4,6 +4,7 @@
 export function getKeywordsClientInspectorMembers() {
   return `        async openVisualLens(pin, refresh = false) {
           if (!pin?.pin_id) return;
+          const req = this._getReqGate('visualLens').next();
           this.visualLensPin = pin;
           if (!refresh) this.visualLensResults = [];
           this.visualLensError = '';
@@ -20,8 +21,11 @@ export function getKeywordsClientInspectorMembers() {
           this.$nextTick(() => { if (window.lucide) window.lucide.createIcons(); });
           try {
             const qs = 'pin_id=' + encodeURIComponent(pin.pin_id) + (refresh ? '&refresh=true' : '');
-            const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/keywords/visual-search?' + qs));
+            const opts = req.signal ? { signal: req.signal } : undefined;
+            const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/keywords/visual-search?' + qs), opts);
+            if (!req.isCurrent()) return;
             const data = await res.json().catch(() => ({}));
+            if (!req.isCurrent()) return;
             if (!res.ok) throw new Error(data.error || data.message || ('HTTP ' + res.status));
             this.visualLensResults = data.matches || data.results || data.pins || [];
             if (data.seed_pin && typeof data.seed_pin === 'object') {
@@ -35,14 +39,19 @@ export function getKeywordsClientInspectorMembers() {
               related_pins_url: data.related_pins_url || ('/api/pins/' + encodeURIComponent(pin.pin_id) + '/related-pins')
             };
           } catch (err) {
+            if ((err && err.name === 'AbortError') || !req.isCurrent()) return;
             this.visualLensError = err.message || 'Visual similarity scan failed.';
           } finally {
-            this.isVisualLensLoading = false;
-            this.$nextTick(() => { if (window.lucide) window.lucide.createIcons(); });
+            if (req.isCurrent()) {
+              this.isVisualLensLoading = false;
+              this.$nextTick(() => { if (window.lucide) window.lucide.createIcons(); });
+            }
           }
         },
 
         closeVisualLens() {
+          this._abortReqGate('visualLens');
+          this.isVisualLensLoading = false;
           this.isVisualLensModalOpen = false;
         },
 
@@ -278,6 +287,14 @@ export function getKeywordsClientInspectorMembers() {
           if (!s || /["<>]/.test(s) || s.startsWith('//') || s.startsWith('/\\\\')) return '#';
           if (s.startsWith('/') || /^https?:\\/\\//i.test(s)) return s;
           return '#';
+        },
+
+        safeImg(url) {
+          if (typeof window !== 'undefined' && window.PAE && typeof window.PAE.safeImageUrl === 'function') {
+            return window.PAE.safeImageUrl(url);
+          }
+          const safe = this.safeUrl(url);
+          return /^https?:[/][/]/i.test(safe) ? safe : '';
         },
 
         safeColor(color, fallback = '#334155') {

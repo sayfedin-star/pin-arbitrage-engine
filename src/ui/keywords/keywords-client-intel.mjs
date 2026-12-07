@@ -180,6 +180,7 @@ export function getKeywordsClientIntelMembers() {
 
         async openPinInspector(pin) {
           if (!pin?.pin_id) return;
+          this._abortReqGate('urlGlobalSaves');
           this.activeInspectorPin = pin;
           this.activeInspectorPinIndex = this.filteredPins.findIndex(p => String(p.pin_id) === String(pin.pin_id));
           this.isPinDrawerOpen = true;
@@ -193,6 +194,7 @@ export function getKeywordsClientIntelMembers() {
 
         closePinInspector() {
           this.isPinDrawerOpen = false;
+          this._abortReqGate('urlGlobalSaves');
           if (this._dossierAbortController) { try { this._dossierAbortController.abort(); } catch (_) {} }
         },
 
@@ -207,6 +209,7 @@ export function getKeywordsClientIntelMembers() {
             if (reqId !== this._dossierReqCounter) return;
             if (res.ok) {
               const data = await res.json();
+              if (reqId !== this._dossierReqCounter) return;
               this.dossierData = (data && data.success !== false) ? data : null;
               if (
                 this.dossierData &&
@@ -214,7 +217,7 @@ export function getKeywordsClientIntelMembers() {
                 this.dossierData?.creative?.destination_url &&
                 this.dossierData.creative.url_global_saves == null
               ) {
-                this.hydratePinUrlGlobalSaves(this.dossierData.creative.destination_url);
+                this.hydratePinUrlGlobalSaves(this.dossierData.creative.destination_url, pinId);
               }
             }
           } catch (_) {
@@ -275,12 +278,21 @@ export function getKeywordsClientIntelMembers() {
           return (g / p).toFixed(1);
         },
 
-        async hydratePinUrlGlobalSaves(url) {
+        async hydratePinUrlGlobalSaves(url, expectedPinId = null) {
           if (!url) return;
+          const req = this._getReqGate('urlGlobalSaves').next();
+          const targetPinId = expectedPinId != null
+            ? String(expectedPinId)
+            : (this.activeInspectorPin?.pin_id != null ? String(this.activeInspectorPin.pin_id) : null);
           try {
-            const res = await (window.apiFetch || fetch)('/api/urls/global-saves?url=' + encodeURIComponent(url), { timeout: 6000 });
+            const opts = { timeout: 6000 };
+            if (req.signal) opts.signal = req.signal;
+            const res = await (window.apiFetch || fetch)('/api/urls/global-saves?url=' + encodeURIComponent(url), opts);
+            if (!req.isCurrent()) return;
             if (res.ok) {
               const data = await res.json();
+              if (!req.isCurrent()) return;
+              if (targetPinId !== null && String(this.activeInspectorPin?.pin_id ?? '') !== targetPinId) return;
               if (data?.success && data.global_saves !== undefined) {
                 if (this.dossierData?.creative) this.dossierData.creative.url_global_saves = Number(data.global_saves);
                 if (this.activeInspectorPin) this.activeInspectorPin.url_global_saves = Number(data.global_saves);

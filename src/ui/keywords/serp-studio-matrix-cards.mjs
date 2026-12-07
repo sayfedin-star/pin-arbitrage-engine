@@ -133,11 +133,9 @@ export function renderSerpStudioMatrixFooter() {
             <div class="flex items-center space-x-3 text-slate-500 dark:text-slate-400 font-mono tabular-nums text-[11px] flex-wrap gap-y-1">
               <div>
                 <span>Showing </span>
-                <span class="font-semibold text-slate-900 dark:text-slate-100"
-                      x-text="filteredPins.length > 0 ? (((pinPage - 1) * (pinPageSize === 'all' ? 0 : Number(pinPageSize))) + 1) : 0"></span>
+                <span class="font-semibold text-slate-900 dark:text-slate-100" x-text="pinRangeStart"></span>
                 <span> - </span>
-                <span class="font-semibold text-slate-900 dark:text-slate-100"
-                      x-text="pinPageSize === 'all' ? filteredPins.length : Math.min(pinPage * Number(pinPageSize), filteredPins.length)"></span>
+                <span class="font-semibold text-slate-900 dark:text-slate-100" x-text="pinRangeEnd"></span>
                 <span> of </span>
                 <span class="font-semibold text-slate-900 dark:text-slate-100" x-text="filteredPins.length"></span>
                 <template x-if="serpScope === 'displaced' && totalDisplacedCount > displacedVaultPins.length">
@@ -165,11 +163,11 @@ export function renderSerpStudioMatrixFooter() {
 
             <template x-if="pinPageSize !== 'all' && pinTotalPages > 1">
               <div class="flex items-center space-x-1">
-                <button type="button" @click="setPinPage(1)" :disabled="pinPage <= 1" aria-label="First page"
+                <button type="button" @click="setPinPage(1)" :disabled="effectivePinPage <= 1" aria-label="First page"
                         class="p-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer text-slate-600 dark:text-slate-400">
                   <i data-lucide="chevrons-left" class="w-4 h-4"></i>
                 </button>
-                <button type="button" @click="setPinPage(pinPage - 1)" :disabled="pinPage <= 1" aria-label="Previous page"
+                <button type="button" @click="setPinPage(effectivePinPage - 1)" :disabled="effectivePinPage <= 1" aria-label="Previous page"
                         class="p-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer text-slate-600 dark:text-slate-400">
                   <i data-lucide="chevron-left" class="w-4 h-4"></i>
                 </button>
@@ -182,17 +180,17 @@ export function renderSerpStudioMatrixFooter() {
                       <template x-if="p !== '...'">
                         <button type="button" @click="setPinPage(p)"
                                 class="min-w-8 h-8 px-2 rounded-lg text-xs font-mono tabular-nums font-semibold transition cursor-pointer"
-                                :class="pinPage === p ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'"
+                                :class="pageBtnClass(effectivePinPage === p)"
                                 x-text="p"></button>
                       </template>
                     </div>
                   </template>
                 </div>
-                <button type="button" @click="setPinPage(pinPage + 1)" :disabled="pinPage >= pinTotalPages" aria-label="Next page"
+                <button type="button" @click="setPinPage(effectivePinPage + 1)" :disabled="effectivePinPage >= pinTotalPages" aria-label="Next page"
                         class="p-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer text-slate-600 dark:text-slate-400">
                   <i data-lucide="chevron-right" class="w-4 h-4"></i>
                 </button>
-                <button type="button" @click="setPinPage(pinTotalPages)" :disabled="pinPage >= pinTotalPages" aria-label="Last page"
+                <button type="button" @click="setPinPage(pinTotalPages)" :disabled="effectivePinPage >= pinTotalPages" aria-label="Last page"
                         class="p-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer text-slate-600 dark:text-slate-400">
                   <i data-lucide="chevrons-right" class="w-4 h-4"></i>
                 </button>

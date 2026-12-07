@@ -160,7 +160,7 @@ export function getKeywordsDashboardTableHtml() {
           <div class="px-4 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs font-mono tabular-nums">
             <div class="flex flex-wrap items-center gap-3 text-slate-500 text-[11px]">
               <span x-text="'Showing ' + dashboardRangeStart + '–' + dashboardRangeEnd + ' of ' + filteredDashboardKeywords.length + ' keywords'"></span>
-              <select x-model="dashboardPageSize" aria-label="Keywords per page" class="px-2 py-0.5 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-[11px] text-slate-700 dark:text-slate-300 cursor-pointer">
+              <select x-model="dashboardPageSize" @change="dashboardPage = 1" aria-label="Keywords per page" class="px-2 py-0.5 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-[11px] text-slate-700 dark:text-slate-300 cursor-pointer">
                 <option :value="10">10 / page</option>
                 <option :value="25">25 / page</option>
                 <option :value="50">50 / page</option>
@@ -170,17 +170,17 @@ export function getKeywordsDashboardTableHtml() {
 
             <template x-if="dashboardPageSize !== 'all' && dashboardTotalPages > 1">
               <div class="flex items-center space-x-1">
-                <button type="button" @click="setDashboardPage(dashboardPage - 1)" :disabled="dashboardPage <= 1" aria-label="Previous page" class="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 disabled:opacity-40 cursor-pointer text-slate-700 dark:text-slate-300">Prev</button>
+                <button type="button" @click="setDashboardPage(effectiveDashboardPage - 1)" :disabled="effectiveDashboardPage <= 1" aria-label="Previous page" class="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 disabled:opacity-40 cursor-pointer text-slate-700 dark:text-slate-300">Prev</button>
                 <template x-for="(p, pIdx) in dashboardPageNumbers" :key="'p-' + pIdx + '-' + p">
                   <div>
                     <span x-show="p === '...'" class="px-1.5 text-slate-400">...</span>
                     <button x-show="p !== '...'" type="button" @click="setDashboardPage(p)"
                             class="min-w-7 h-7 px-1.5 rounded-md text-xs font-medium cursor-pointer"
-                            :class="dashboardPage === p ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900' : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300'"
+                            :class="pageBtnClass(effectiveDashboardPage === p)"
                             x-text="p"></button>
                   </div>
                 </template>
-                <button type="button" @click="setDashboardPage(dashboardPage + 1)" :disabled="dashboardPage >= dashboardTotalPages" aria-label="Next page" class="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 disabled:opacity-40 cursor-pointer text-slate-700 dark:text-slate-300">Next</button>
+                <button type="button" @click="setDashboardPage(effectiveDashboardPage + 1)" :disabled="effectiveDashboardPage >= dashboardTotalPages" aria-label="Next page" class="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 disabled:opacity-40 cursor-pointer text-slate-700 dark:text-slate-300">Next</button>
               </div>
             </template>
           </div>

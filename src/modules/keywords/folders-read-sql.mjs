@@ -13,6 +13,8 @@
  * - Excludes ONLY Pinterest internal hosts (`pinterest.*`, `pinimg.*`, `pin.it`)
  */
 
+import { workspaceOwnsCreatorSql } from '../workspaces/ownership-sql.mjs';
+
 const PINTEREST_INTERNAL_HOST_REGEX = '(^|\\.)(pinterest\\.[a-z.]+|pinimg\\.[a-z.]+|pin\\.it)$';
 
 export async function queryFoldersListWithCounts(sql, { projectId, wid }) {
@@ -128,20 +130,19 @@ export async function queryFoldersListWithCounts(sql, { projectId, wid }) {
       WHERE fci.workspace_id = ${wid}
         AND COALESCE(ump.is_repin, FALSE) = FALSE
     ),
-    alive_creator_handles AS (
-      SELECT LOWER(TRIM(BOTH FROM REPLACE(COALESCE(cp.username, ''), '@', ''))) AS clean_username
+    dead_owned_creator_handles AS (
+      SELECT DISTINCT LOWER(TRIM(BOTH FROM REPLACE(COALESCE(cp.username, ''), '@', ''))) AS clean_username
       FROM competitor_profiles cp
       WHERE cp.username IS NOT NULL AND BTRIM(cp.username) <> ''
+        AND ${workspaceOwnsCreatorSql(sql, wid, 'cp')}
         AND (
-          LOWER(cp.username) IN (SELECT creator_key FROM folder_pins WHERE creator_key <> '')
+          LOWER(TRIM(BOTH FROM REPLACE(COALESCE(cp.username, ''), '@', ''))) IN (SELECT creator_key FROM folder_pins WHERE creator_key <> '')
           OR cp.id IN (SELECT fci.competitor_id FROM folder_competitor_items fci WHERE fci.workspace_id = ${wid})
         )
+        AND cp.last_synced_at IS NOT NULL
         AND (
-          cp.last_synced_at IS NULL
-          OR (
-            (COALESCE(cp.monthly_reach, 0) > 0 OR COALESCE(cp.profile_views, 0) > 0)
-            AND NOT (COALESCE(cp.monthly_reach, 0) = 1 AND COALESCE(cp.profile_views, 0) = 1)
-          )
+          (COALESCE(cp.monthly_reach, 0) = 0 AND COALESCE(cp.profile_views, 0) = 0)
+          OR (COALESCE(cp.monthly_reach, 0) = 1 AND COALESCE(cp.profile_views, 0) = 1)
         )
     ),
     pin_status AS (
@@ -178,7 +179,7 @@ export async function queryFoldersListWithCounts(sql, { projectId, wid }) {
         COUNT(DISTINCT comb.clean_username) FILTER (
           WHERE comb.clean_username IS NOT NULL AND comb.clean_username <> ''
             AND comb.clean_username NOT IN ('uploaded by user', 'uploaded by pinner', 'pinterest', 'anonymous')
-            AND ach.clean_username IS NOT NULL
+            AND dch.clean_username IS NULL
         )::int AS discovered_creator_count
       FROM (
         SELECT folder_id, resolved_domain, creator_key AS clean_username FROM folder_pins
@@ -188,7 +189,7 @@ export async function queryFoldersListWithCounts(sql, { projectId, wid }) {
         JOIN competitor_profiles cp ON cp.id = fci.competitor_id
         WHERE fci.workspace_id = ${wid} AND cp.username IS NOT NULL AND cp.username <> ''
       ) comb
-      LEFT JOIN alive_creator_handles ach ON ach.clean_username = comb.clean_username
+      LEFT JOIN dead_owned_creator_handles dch ON dch.clean_username = comb.clean_username
       GROUP BY comb.folder_id
     ),
     combined_summary AS (
@@ -285,6 +286,7 @@ export async function querySingleFolderWithCounts(sql, { fid, wid }) {
       JOIN keyword_serp_positions ksp ON ksp.workspace_id = ${wid} AND ksp.keyword_id = kfi.keyword_id
       JOIN universal_master_pins ump ON ump.pin_id = ksp.pin_id
       WHERE kfi.folder_id = ${fid}
+        AND kfi.workspace_id = ${wid}
         AND COALESCE(ump.is_repin, FALSE) = FALSE
         AND ((ksp.is_displaced = FALSE AND (ksp.rank_position >= 1 OR ksp.guest_rank_position >= 1)) OR ksp.is_displaced = TRUE)
         AND NOT EXISTS (
@@ -339,20 +341,19 @@ export async function querySingleFolderWithCounts(sql, { fid, wid }) {
       WHERE fci.folder_id = ${fid} AND fci.workspace_id = ${wid}
         AND COALESCE(ump.is_repin, FALSE) = FALSE
     ),
-    alive_creator_handles AS (
-      SELECT LOWER(TRIM(BOTH FROM REPLACE(COALESCE(cp.username, ''), '@', ''))) AS clean_username
+    dead_owned_creator_handles AS (
+      SELECT DISTINCT LOWER(TRIM(BOTH FROM REPLACE(COALESCE(cp.username, ''), '@', ''))) AS clean_username
       FROM competitor_profiles cp
       WHERE cp.username IS NOT NULL AND BTRIM(cp.username) <> ''
+        AND ${workspaceOwnsCreatorSql(sql, wid, 'cp')}
         AND (
-          LOWER(cp.username) IN (SELECT creator_key FROM folder_pins WHERE creator_key <> '')
+          LOWER(TRIM(BOTH FROM REPLACE(COALESCE(cp.username, ''), '@', ''))) IN (SELECT creator_key FROM folder_pins WHERE creator_key <> '')
           OR cp.id IN (SELECT fci.competitor_id FROM folder_competitor_items fci WHERE fci.folder_id = ${fid} AND fci.workspace_id = ${wid})
         )
+        AND cp.last_synced_at IS NOT NULL
         AND (
-          cp.last_synced_at IS NULL
-          OR (
-            (COALESCE(cp.monthly_reach, 0) > 0 OR COALESCE(cp.profile_views, 0) > 0)
-            AND NOT (COALESCE(cp.monthly_reach, 0) = 1 AND COALESCE(cp.profile_views, 0) = 1)
-          )
+          (COALESCE(cp.monthly_reach, 0) = 0 AND COALESCE(cp.profile_views, 0) = 0)
+          OR (COALESCE(cp.monthly_reach, 0) = 1 AND COALESCE(cp.profile_views, 0) = 1)
         )
     ),
     pin_status AS (
@@ -389,7 +390,7 @@ export async function querySingleFolderWithCounts(sql, { fid, wid }) {
         COUNT(DISTINCT comb.clean_username) FILTER (
           WHERE comb.clean_username IS NOT NULL AND comb.clean_username <> ''
             AND comb.clean_username NOT IN ('uploaded by user', 'uploaded by pinner', 'pinterest', 'anonymous')
-            AND ach.clean_username IS NOT NULL
+            AND dch.clean_username IS NULL
         )::int AS discovered_creator_count
       FROM (
         SELECT folder_id, resolved_domain, creator_key AS clean_username FROM folder_pins
@@ -399,7 +400,7 @@ export async function querySingleFolderWithCounts(sql, { fid, wid }) {
         JOIN competitor_profiles cp ON cp.id = fci.competitor_id
         WHERE fci.folder_id = ${fid} AND fci.workspace_id = ${wid} AND cp.username IS NOT NULL AND cp.username <> ''
       ) comb
-      LEFT JOIN alive_creator_handles ach ON ach.clean_username = comb.clean_username
+      LEFT JOIN dead_owned_creator_handles dch ON dch.clean_username = comb.clean_username
       GROUP BY comb.folder_id
     ),
     combined_summary AS (
