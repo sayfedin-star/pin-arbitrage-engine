@@ -15,13 +15,23 @@ import {
   STOPWORDS,
   cleanExternalDomain,
   isLinklessVacuumDomain,
-  extractAuthenticRowGains
+  extractAuthenticRowGains,
+  parseUtcDateStr,
+  resolveCanonicalMediaFormat,
+  applyFailClosedPinAnchoring
 } from './folders-crossover-helpers.mjs';
 
 function safeNum(v, fallback = 0) {
-  if (v === null || v === undefined) return fallback;
+  if (v === null || v === undefined || (typeof v === 'string' && v.trim() === '')) return fallback;
   const n = Number(v);
   return Number.isFinite(n) ? n : fallback;
+}
+
+function nullableVelRank(p) {
+  const raw = p?.effective_velocity ?? p?.daily_save_velocity;
+  if (raw === null || raw === undefined) return -Infinity;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : -Infinity;
 }
 
 function parseRowRankings(row) {
@@ -50,8 +60,8 @@ function parseRowRankings(row) {
 
 function deduplicateCreativeClusterPins(pinsList) {
   const sorted = (pinsList || []).slice().sort((a, b) => {
-    const aVel = Number(a.effective_velocity ?? a.daily_save_velocity ?? 0);
-    const bVel = Number(b.effective_velocity ?? b.daily_save_velocity ?? 0);
+    const aVel = nullableVelRank(a);
+    const bVel = nullableVelRank(b);
     if (bVel !== aVel) return bVel - aVel;
     if ((b.save_count || 0) !== (a.save_count || 0)) return (b.save_count || 0) - (a.save_count || 0);
     return (b.overlap_count || 0) - (a.overlap_count || 0);
@@ -110,7 +120,16 @@ function deduplicateCreativeClusterPins(pinsList) {
   return uniqueList;
 }
 
-export function buildNormalizedCatalogPins({ folder, folderKeywords, totalKeywords, pinRows, displacedRows, repinWindowRows }) {
+export function buildNormalizedCatalogPins({
+  folder,
+  folderKeywords,
+  totalKeywords,
+  pinRows,
+  displacedRows,
+  repinWindowRows,
+  repinWindowDegraded = false,
+  todayUtcDate = null
+}) {
   const combinedCatalogRows = [...pinRows, ...displacedRows];
   const pinMap = new Map();
   const nowMs = Date.now();
@@ -146,29 +165,36 @@ export function buildNormalizedCatalogPins({ folder, folderKeywords, totalKeywor
     const rawTenureMs = hasAuthenticFirstSeen ? firstSeenMs : folderAddedMs;
     const folderAgeDays = (rawTenureMs && !isNaN(rawTenureMs)) ? Math.max(0, Math.floor((nowMs - rawTenureMs) / 86400000)) : null;
 
-    const vel = safeNum(row.daily_save_velocity);
+    const vel = safeNum(row.daily_save_velocity, null);
     const rowSaves = safeNum(row.save_count ?? meta.raw_saves ?? 0);
     const rowRepins = safeNum(row.repin_count);
     const rowGains = extractAuthenticRowGains(row, safeNum);
     const delta24h = (rowGains.gains_24h != null) ? rowGains.gains_24h : vel;
+    const rowDeltaRepins24h = safeNum(row.delta_repins_24h, null);
+    const rowWsAnchorDate = parseUtcDateStr(row.ws_anchor_date || row.pin_first_seen_at);
+    const rowFirstDiscoveredAt = row.first_discovered_at || meta.first_discovered_at || null;
+    const rowIsLinkless = row.is_linkless === true;
 
     if (!pinMap.has(pid)) {
       const pinner = meta.pinner || {};
       const candidateRawTitle = decodeHtmlEntities(String(row.title || meta.title || '').trim());
       const authenticTitle = !isSyntheticPinTitle(candidateRawTitle) ? candidateRawTitle : '';
-      const resolvedDomain = row.domain || meta.domain || '';
+      const resolvedDomain = rowIsLinkless ? '' : (row.domain || meta.domain || '');
       const safeImageUrl = sanitizeKeywordWireUrl(String(row.image_url || meta.image_url || ''));
       pinMap.set(pid, {
         pin_id: pid, raw_title: authenticTitle, title: authenticTitle,
         seo_title: decodeHtmlEntities(row.seo_title || meta.seo_title || ''),
         image_url: safeImageUrl,
-        domain: resolvedDomain, destination_url: sanitizeKeywordWireUrl(String(row.destination_url || meta.destination_url || '')),
+        domain: resolvedDomain, is_linkless: rowIsLinkless || isLinklessVacuumDomain(resolvedDomain),
+        destination_url: sanitizeKeywordWireUrl(String(row.destination_url || meta.destination_url || '')),
         domain_age_days: null, domain_age_years: null, save_count: rowSaves,
-        is_vacuum_pin: Boolean(safeImageUrl) && isLinklessVacuumDomain(resolvedDomain) && rowSaves >= 100,
+        is_vacuum_pin: Boolean(safeImageUrl) && (rowIsLinkless || isLinklessVacuumDomain(resolvedDomain)) && rowSaves >= 100,
         board_name: decodeHtmlEntities(row.board_name || meta.board_name || ''),
         visual_annotations: rowVisualAnnotations, dominant_color: row.dominant_color || meta.dominant_color || null,
         created_at_pinterest: row.created_at_pinterest || meta.created_at_pinterest || null,
         pin_first_seen_at: hasAuthenticFirstSeen ? row.pin_first_seen_at : null,
+        _ws_anchor_date: rowWsAnchorDate,
+        _first_discovered_at: rowFirstDiscoveredAt,
         tenure_source: hasAuthenticFirstSeen ? 'first_seen' : (folderAgeDays != null ? 'keyword_added' : null),
         alt_text: decodeHtmlEntities(row.alt_text || meta.alt_text || ''),
         description: decodeHtmlEntities(row.description || meta.description || ''),
@@ -176,12 +202,12 @@ export function buildNormalizedCatalogPins({ folder, folderKeywords, totalKeywor
         creation_method: row.creation_method || meta.creation_method || null,
         repin_count: rowRepins, comment_count: safeNum(row.comment_count),
         daily_save_velocity: vel, effective_velocity: vel,
-        velocity_source: vel > 0 ? 'saves' : (safeNum(row.delta_repins_24h, 0) > 0 ? 'repins' : 'saves'),
+        velocity_source: (vel != null && vel > 0) ? 'saves' : ((rowDeltaRepins24h != null && rowDeltaRepins24h > 0) ? 'repins' : 'saves'),
         creator_username: row.creator_username || pinner.username || '',
         creator_name: decodeHtmlEntities(pinner.full_name || row.creator_username || ''),
-        format: row.format || meta.format || (row.creation_method ? String(row.creation_method).toUpperCase() : 'ORGANIC PIN'),
+        format: resolveCanonicalMediaFormat(row, meta),
         crawled_at: row.crawled_at, pin_age_days: pinAgeDays, folder_age_days: folderAgeDays,
-        delta_saves_24h: delta24h, delta_repins_24h: safeNum(row.delta_repins_24h, 0),
+        delta_saves_24h: delta24h, delta_repins_24h: rowDeltaRepins24h,
         daily_repin_velocity: safeNum(row.daily_repin_velocity, null),
         gains_5d: rowGains.gains_5d, gains_7d: rowGains.gains_7d, gains_10d: rowGains.gains_10d, gains_15d: rowGains.gains_15d,
         repins_gains_5d: null, repins_gains_7d: null, repins_gains_10d: null, repins_gains_15d: null,
@@ -225,20 +251,28 @@ export function buildNormalizedCatalogPins({ folder, folderKeywords, totalKeywor
         existingPin.crawled_at = row.crawled_at;
         existingPin.daily_save_velocity = vel;
         existingPin.delta_saves_24h = delta24h;
-        existingPin.delta_repins_24h = safeNum(row.delta_repins_24h, 0);
+        existingPin.delta_repins_24h = rowDeltaRepins24h;
         existingPin.effective_velocity = vel;
-        existingPin.velocity_source = vel > 0 ? 'saves' : (safeNum(row.delta_repins_24h, 0) > 0 ? 'repins' : 'saves');
+        existingPin.velocity_source = (vel != null && vel > 0) ? 'saves' : ((rowDeltaRepins24h != null && rowDeltaRepins24h > 0) ? 'repins' : 'saves');
       } else if (existingCrawlMs === 0 || rowCrawlMs === existingCrawlMs) {
-        if (existingPin.daily_save_velocity == null || existingPin.daily_save_velocity === 0 || (vel > 0 && vel !== existingPin.daily_save_velocity)) {
+        if (existingPin.daily_save_velocity == null || existingPin.daily_save_velocity === 0 || (vel != null && vel > 0 && vel !== existingPin.daily_save_velocity)) {
           existingPin.daily_save_velocity = vel;
           existingPin.delta_saves_24h = delta24h;
         }
-        existingPin.delta_repins_24h = Math.max(existingPin.delta_repins_24h || 0, safeNum(row.delta_repins_24h, 0));
+        if (rowDeltaRepins24h != null && (existingPin.delta_repins_24h == null || rowDeltaRepins24h > existingPin.delta_repins_24h)) {
+          existingPin.delta_repins_24h = rowDeltaRepins24h;
+        }
         if (row.daily_repin_velocity != null && (existingPin.daily_repin_velocity == null || Number(row.daily_repin_velocity) > Number(existingPin.daily_repin_velocity))) {
           existingPin.daily_repin_velocity = safeNum(row.daily_repin_velocity, null);
         }
-        existingPin.effective_velocity = existingPin.daily_save_velocity || 0;
+        existingPin.effective_velocity = existingPin.daily_save_velocity;
         existingPin.velocity_source = 'saves';
+      }
+      if (rowWsAnchorDate && (!existingPin._ws_anchor_date || rowWsAnchorDate < existingPin._ws_anchor_date)) {
+        existingPin._ws_anchor_date = rowWsAnchorDate;
+      }
+      if (rowFirstDiscoveredAt && !existingPin._first_discovered_at) {
+        existingPin._first_discovered_at = rowFirstDiscoveredAt;
       }
       if (rowGains.gains_5d != null && (existingPin.gains_5d == null || rowGains.gains_5d > existingPin.gains_5d)) existingPin.gains_5d = rowGains.gains_5d;
       if (rowGains.gains_7d != null && (existingPin.gains_7d == null || rowGains.gains_7d > existingPin.gains_7d)) existingPin.gains_7d = rowGains.gains_7d;
@@ -285,6 +319,7 @@ export function buildNormalizedCatalogPins({ folder, folderKeywords, totalKeywor
   }
 
   const safeTotalKeywords = Math.max(1, Number(totalKeywords) || 0);
+  const todayStr = parseUtcDateStr(todayUtcDate) || new Date(nowMs).toISOString().slice(0, 10);
   for (const p of allPins) {
     p.has_active_rank = p.rankings.some((r) => !r.is_displaced);
     p.has_vault_rank = p.rankings.some((r) => r.is_displaced);
@@ -307,22 +342,15 @@ export function buildNormalizedCatalogPins({ folder, folderKeywords, totalKeywor
       if (p.tenure_source === 'first_seen') p.folder_age_days = p.pin_age_days;
       else { p.folder_age_days = null; p.tenure_source = null; }
     }
-    if (hasPerPinRepins) {
-      const rr = repinByPinMap.get(p.pin_id);
-      if (rr) {
-        p.repins_gains_5d = safeNum(rr.repins_5d, null);
-        p.repins_gains_7d = safeNum(rr.repins_7d, null);
-        p.repins_gains_10d = safeNum(rr.repins_10d, null);
-        p.repins_gains_15d = safeNum(rr.repins_15d, null);
-      }
-    }
+    const rr = hasPerPinRepins ? repinByPinMap.get(p.pin_id) : null;
+    applyFailClosedPinAnchoring(p, { rr, repinWindowDegraded, todayStr, safeNum });
     if (!p.aspect_ratio) p.aspect_ratio = '2:3';
     if (!p.title || isSyntheticPinTitle(p.title)) {
       const pinKw = p.rankings[0]?.keyword || primaryKeyword;
       p.title = derivePinTitle(p.raw_title || '', p.destination_url || p.domain || '', pinKw, p.board_name || '', p.visual_annotations || [], p.description || '', p.alt_text || '', p.seo_title || '');
     }
 
-    p.is_vacuum_pin = Boolean(p.image_url) && isLinklessVacuumDomain(p.domain) && safeNum(p.save_count) >= 100;
+    p.is_vacuum_pin = Boolean(p.image_url) && (p.is_linkless || isLinklessVacuumDomain(p.domain)) && safeNum(p.save_count) >= 100;
     if (p.is_vacuum_pin) vacuumPinsCount++;
 
     const rawTags = new Set();
@@ -339,8 +367,8 @@ export function buildNormalizedCatalogPins({ folder, folderKeywords, totalKeywor
   const superPins = allPins
     .filter((p) => p.is_super_pin)
     .sort((a, b) => {
-      const aVel = a.effective_velocity ?? (a.daily_save_velocity || 0);
-      const bVel = b.effective_velocity ?? (b.daily_save_velocity || 0);
+      const aVel = nullableVelRank(a);
+      const bVel = nullableVelRank(b);
       if (bVel !== aVel) return bVel - aVel;
       if (b.overlap_count !== a.overlap_count) return b.overlap_count - a.overlap_count;
       return (b.save_count || 0) - (a.save_count || 0);
@@ -348,7 +376,7 @@ export function buildNormalizedCatalogPins({ folder, folderKeywords, totalKeywor
 
   const topRankedPins = superPins.length > 0
     ? []
-    : allPins.slice().sort((a, b) => ((b.effective_velocity ?? b.daily_save_velocity ?? 0) - (a.effective_velocity ?? a.daily_save_velocity ?? 0)) || ((b.save_count || 0) - (a.save_count || 0))).slice(0, 30);
+    : allPins.slice().sort((a, b) => (nullableVelRank(b) - nullableVelRank(a)) || ((b.save_count || 0) - (a.save_count || 0))).slice(0, 30);
 
   const uniqueCreativePins = deduplicateCreativeClusterPins(allPins);
   return { allPins, superPins, topRankedPins, uniqueCreativePins, vacuumPinsCount, hasPerPinRepins };

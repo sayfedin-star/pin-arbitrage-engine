@@ -155,7 +155,7 @@ export function renderSerpStudioMatrixTab() {
           <select x-model="formatFilter" aria-label="Filter pin format"
                   class="px-2.5 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-700 dark:text-slate-300 focus:outline-none cursor-pointer">
             <option value="ALL">All Formats</option>
-            <option value="ORGANIC PIN">Organic Pin</option>
+            <option value="STANDARD IMAGE">Standard Image</option>
             <option value="VIDEO PIN">Video Pin</option>
             <option value="IDEA PIN">Idea Pin</option>
             <option value="PRODUCT CARD">Product Card</option>

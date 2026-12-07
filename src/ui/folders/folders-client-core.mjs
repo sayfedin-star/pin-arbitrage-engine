@@ -299,7 +299,8 @@ export function getFoldersClientCoreMembers() {
               this.currentPage = 1;
               this._pinsCacheKey = '';
               if (forceRefresh === true) {
-                this.showToast(cdata.cooldown_cached ? 'Using recent snapshot (refresh cooldown active)' : 'Workspace refreshed', 'success');
+                const isCooldownCached = Boolean(cdata.crossover?.cooldown_cached || cdata.cooldown_cached);
+                this.showToast(isCooldownCached ? 'Using recent snapshot (refresh cooldown active)' : 'Workspace refreshed', 'success');
               }
             } else {
               this.showToast('Failed to compute crossover matrix', 'error');

@@ -166,3 +166,101 @@ export function extractAuthenticRowGains(row, safeNum) {
     gains_24h: (raw24h != null && Number.isFinite(Number(raw24h))) ? Number(raw24h) : null
   };
 }
+
+export function parseUtcDateStr(val) {
+  if (!val) return null;
+  if (val instanceof Date) {
+    return Number.isNaN(val.getTime()) ? null : val.toISOString().slice(0, 10);
+  }
+  const s = String(val).trim();
+  if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+  const d = new Date(s);
+  return Number.isNaN(d.getTime()) ? null : d.toISOString().slice(0, 10);
+}
+
+function diffUtcDays(laterDateStr, earlierDateStr) {
+  const t1 = Date.parse(`${laterDateStr}T00:00:00.000Z`);
+  const t0 = Date.parse(`${earlierDateStr}T00:00:00.000Z`);
+  if (!Number.isFinite(t1) || !Number.isFinite(t0)) return null;
+  return Math.floor((t1 - t0) / 86_400_000);
+}
+
+export function resolveCanonicalMediaFormat(row, meta) {
+  if (row?.is_product === true || meta?.is_product === true) return 'Product Pin';
+  if (row?.is_video === true || meta?.is_video === true) return 'Video Pin';
+  const rawMethod = String(row?.creation_method || meta?.creation_method || '').trim().toLowerCase();
+  const rawFmt = String(row?.format || meta?.format || '').trim().toLowerCase();
+  if (row?.is_carousel === true || meta?.is_carousel === true || rawMethod.includes('carousel') || rawFmt.includes('carousel')) {
+    return 'Carousel';
+  }
+  if (rawFmt.includes('product')) return 'Product Pin';
+  if (rawFmt.includes('video')) return 'Video Pin';
+  if (rawFmt.includes('idea') || rawFmt.includes('story') || rawMethod.includes('idea') || rawMethod.includes('story')) {
+    return 'Idea Pin';
+  }
+  return 'Standard Image';
+}
+
+export function applyFailClosedPinAnchoring(p, { rr, repinWindowDegraded, todayStr, safeNum }) {
+  const anchorDate = parseUtcDateStr(p._ws_anchor_date || p.pin_first_seen_at);
+  const umpDiscoveredDate = parseUtcDateStr(p._first_discovered_at);
+  const isDay1 = Boolean(anchorDate && anchorDate >= todayStr);
+  const isSharedEarlier = Boolean(umpDiscoveredDate && anchorDate && umpDiscoveredDate < anchorDate);
+  const elapsedDays = anchorDate ? diffUtcDays(todayStr, anchorDate) : null;
+  const postAnchorDays = rr && rr.distinct_post_anchor_days != null ? Number(rr.distinct_post_anchor_days) : null;
+  const postAnchorSpan = rr && rr.post_anchor_span_days != null ? Number(rr.post_anchor_span_days) : null;
+
+  const nullAll24h = () => {
+    p.daily_save_velocity = null;
+    p.effective_velocity = null;
+    p.daily_repin_velocity = null;
+    p.delta_saves_24h = null;
+    p.delta_repins_24h = null;
+  };
+  const nullAllRolling = () => {
+    for (const w of [5, 7, 10, 15]) {
+      p[`gains_${w}d`] = null;
+      p[`repins_gains_${w}d`] = null;
+    }
+  };
+
+  if (isDay1 || (isSharedEarlier && (repinWindowDegraded || !rr))) {
+    nullAll24h();
+    nullAllRolling();
+  } else if (isSharedEarlier) {
+    if (postAnchorDays === null || postAnchorDays < 2) {
+      nullAll24h();
+    } else {
+      const wsVel = safeNum(rr.ws_daily_save_velocity, null);
+      p.daily_save_velocity = wsVel;
+      p.effective_velocity = wsVel;
+      p.delta_saves_24h = safeNum(rr.ws_delta_saves_24h, wsVel);
+      p.daily_repin_velocity = safeNum(rr.ws_daily_repin_velocity, null);
+      p.delta_repins_24h = safeNum(rr.ws_delta_repins_24h, null);
+    }
+    for (const w of [5, 7, 10, 15]) {
+      const eligible = (elapsedDays === null || elapsedDays >= w) && postAnchorSpan !== null && postAnchorSpan >= w;
+      p[`gains_${w}d`] = eligible ? safeNum(rr[`ws_gains_${w}d`], null) : null;
+      p[`repins_gains_${w}d`] = eligible ? safeNum(rr[`repins_${w}d`], null) : null;
+    }
+  } else {
+    if (postAnchorDays !== null && postAnchorDays < 2) {
+      nullAll24h();
+    }
+    for (const w of [5, 7, 10, 15]) {
+      const blocked = (elapsedDays !== null && elapsedDays < w) || (postAnchorSpan !== null && postAnchorSpan < w);
+      if (blocked) {
+        p[`gains_${w}d`] = null;
+        p[`repins_gains_${w}d`] = null;
+      } else if (rr) {
+        p[`repins_gains_${w}d`] = safeNum(rr[`repins_${w}d`], null);
+      }
+    }
+  }
+
+  p.velocity_source = (p.daily_save_velocity != null && p.daily_save_velocity > 0)
+    ? 'saves'
+    : ((p.delta_repins_24h != null && p.delta_repins_24h > 0) ? 'repins' : 'saves');
+  delete p._ws_anchor_date;
+  delete p._first_discovered_at;
+}

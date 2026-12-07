@@ -94,7 +94,7 @@ export function buildTagBridges({ folderKeywords, totalKeywords, allPins, unique
     pin.bridge_tags = Array.from(new Set(matchedBridges));
   }
 
-  return { tagBridges, universalTagsCount, effectiveTotalTerms };
+  return { tagBridges, tagMap, universalTagsCount, effectiveTotalTerms };
 }
 
 export function buildGuidedPivots({ folder, folderKeywords, totalKeywords, capsuleRows, uniqueCreativePins }) {
@@ -156,8 +156,8 @@ export function buildGuidedPivots({ folder, folderKeywords, totalKeywords, capsu
     const pin = uniqueCreativePins[idx];
     const tagsStr = (pin._canonical_tags || []).join('  ');
     const titleStr = String(pin.title || '').toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
-    const descStr = String((pin.description || '') + '  ' + (pin.alt_text || '') + '  ' + (pin.seo_title || '')).toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
-    const searchBlob = ` ${tagsStr}  ${titleStr}  ${descStr} `;
+    const seoStr = String(pin.seo_title || '').toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+    const searchBlob = ` ${tagsStr}  ${titleStr}  ${seoStr} `;
     const item = { pin, idx, searchBlob };
 
     const seenWords = new Set();
@@ -338,7 +338,7 @@ export function buildSeasonalityAndColors({ folderKeywords, uniqueCreativePins, 
       }
       cEntry.pin_count += 1;
       cEntry.total_saves += Number(p.save_count || 0);
-      cEntry.total_velocity += Number(p.effective_velocity ?? p.daily_save_velocity ?? 0);
+      cEntry.total_velocity += Math.max(0, Number(p.effective_velocity ?? p.daily_save_velocity ?? 0) || 0);
       cEntry.total_repins_delta += Math.max(0, Number(p.delta_repins_24h || 0));
       for (const r of (p.rankings || [])) { if (r.keyword) cEntry.keywords_set.add(r.keyword); }
       if (p.newborn_seed_query) cEntry.keywords_set.add(p.newborn_seed_query);

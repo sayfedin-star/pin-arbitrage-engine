@@ -198,7 +198,7 @@ export function buildPreparedSerpPins({
     const isVideo = Boolean(item.is_video || item.videos);
     const isProduct = Boolean(item.is_promoted || item.is_buyable || item.price_value != null);
     const isIdea = Boolean(item.story_pin_data || item.pin_join?.story_pin_data);
-    const format = isProduct ? 'PRODUCT CARD' : (isVideo ? 'VIDEO PIN' : (isIdea ? 'IDEA PIN' : 'ORGANIC PIN'));
+    const format = isProduct ? 'PRODUCT CARD' : (isVideo ? 'VIDEO PIN' : (isIdea ? 'IDEA PIN' : 'STANDARD IMAGE'));
     const origW = toFiniteNumOrNull(item.images?.['736x']?.width ?? item.images?.orig?.width) ?? 236;
     const origH = toFiniteNumOrNull(item.images?.['736x']?.height ?? item.images?.orig?.height) ?? 354;
     const { aspectRatio, aspectRatioTier } = classifyAspectRatio(origW, origH);

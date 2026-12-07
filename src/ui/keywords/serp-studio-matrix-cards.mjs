@@ -30,7 +30,7 @@ export function renderSerpStudioMatrixCards() {
                       </div>
                     </template>
                     <div class="absolute top-2.5 right-2.5 px-2 py-0.5 rounded-md bg-slate-950/75 text-[10px] font-mono tabular-nums text-slate-200 backdrop-blur-xs uppercase"
-                         x-text="pin.metadata?.format || pin.format || 'ORGANIC'"></div>
+                         x-text="String(pin.metadata?.format || pin.format || 'Standard Image').replace(/^ORGANIC(?:[_\\s]+PIN)?$/i, 'Standard Image')"></div>
                   </a>
 
                   <!-- Title & Meta -->

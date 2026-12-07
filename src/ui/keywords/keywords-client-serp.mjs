@@ -270,7 +270,12 @@ export function getKeywordsClientSerpMembers() {
             list = list.filter(p => String(p.domain || '').toLowerCase() === targetDom);
           }
           if (this.formatFilter && this.formatFilter !== 'ALL') {
-            list = list.filter(p => String(p.metadata?.format || p.format || 'ORGANIC PIN').toUpperCase() === this.formatFilter);
+            const normFmt = (raw) => {
+              const u = String(raw || 'STANDARD IMAGE').trim().toUpperCase();
+              return (u === 'ORGANIC PIN' || u === 'ORGANIC_PIN' || u === 'ORGANIC') ? 'STANDARD IMAGE' : u;
+            };
+            const targetFmt = normFmt(this.formatFilter);
+            list = list.filter(p => normFmt(p.metadata?.format || p.format) === targetFmt);
           }
           const q = (this.pinSearch || '').trim().toLowerCase();
           if (q) {

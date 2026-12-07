@@ -3,9 +3,11 @@
  * Extracted from src/modules/keywords/folders-crossover.mjs
  */
 
+import { parsePositiveWorkspaceId } from '../workspaces/context.mjs';
 import { cleanExternalDomain } from './folders-crossover-helpers.mjs';
 import { buildNormalizedCatalogPins } from './folders-crossover-pins.mjs';
 import { buildTagBridges, buildGuidedPivots, buildSeasonalityAndColors } from './folders-crossover-pivots.mjs';
+import { buildTagPairsAndTriplets } from './folders-crossover-ngrams.mjs';
 
 /**
  * Builds the 6-dimension crossover matrix payload from queried catalog rows.
@@ -19,17 +21,39 @@ export async function buildFolderCrossoverMatrix({
   displacedRows,
   capsuleRows,
   repinWindowRows,
+  repinWindowDegraded = false,
+  todayUtcDate = null,
   pulseAnalyticsPromise = null,
   workspaceId = null
 }) {
+  const effectiveWorkspaceId = parsePositiveWorkspaceId(workspaceId ?? folder?.workspace_id);
+  if (effectiveWorkspaceId === null) {
+    const err = new Error('Valid positive integer workspaceId is required');
+    err.status = 400;
+    throw err;
+  }
+
   const safeTotalKeywords = Math.max(1, Number(totalKeywords) || 0);
 
   const {
     allPins, superPins, topRankedPins, uniqueCreativePins, vacuumPinsCount, hasPerPinRepins
-  } = buildNormalizedCatalogPins({ folder, folderKeywords, totalKeywords, pinRows, displacedRows, repinWindowRows });
+  } = buildNormalizedCatalogPins({
+    folder,
+    folderKeywords,
+    totalKeywords,
+    pinRows,
+    displacedRows,
+    repinWindowRows,
+    repinWindowDegraded,
+    todayUtcDate
+  });
 
-  const { tagBridges, universalTagsCount, effectiveTotalTerms } = buildTagBridges({
+  const { tagBridges, tagMap, universalTagsCount, effectiveTotalTerms } = buildTagBridges({
     folderKeywords, totalKeywords, allPins, uniqueCreativePins
+  });
+
+  const { tagPairs, tagTriplets } = buildTagPairsAndTriplets({
+    uniqueCreativePins, tagMap
   });
 
   const guidedPivots = buildGuidedPivots({ folder, folderKeywords, totalKeywords, capsuleRows, uniqueCreativePins });
@@ -69,8 +93,7 @@ export async function buildFolderCrossoverMatrix({
   const creatorProfilesMap = new Map();
 
   const effectiveFolderId = Number.isInteger(Number(folder?.id)) && Number(folder.id) > 0 ? Number(folder.id) : null;
-  const rawWid = workspaceId ?? folder?.workspace_id ?? 1;
-  const effectiveWorkspaceId = Number.isInteger(Number(rawWid)) && Number(rawWid) > 0 ? Number(rawWid) : 1;
+  let degraded = Boolean(repinWindowDegraded);
 
   const [domainRows, creatorRows] = await Promise.all([
     domainNames.length > 0
@@ -79,6 +102,7 @@ export async function buildFolderCrossoverMatrix({
           FROM domain_facts
           WHERE domain = ANY(${domainNames})
         `.catch((err) => {
+          degraded = true;
           console.warn('[folders-crossover] Optional domain facts enrichment warning:', err?.message || err);
           return [];
         })
@@ -101,6 +125,7 @@ export async function buildFolderCrossoverMatrix({
             ON kf.id = fci.folder_id AND kf.workspace_id = ${effectiveWorkspaceId}
           WHERE LOWER(cp.username) = ANY(${creatorUsernames})
         `.catch((err) => {
+          degraded = true;
           console.warn('[folders-crossover] Optional creator profile enrichment warning:', err?.message || err);
           return [];
         })
@@ -163,7 +188,10 @@ export async function buildFolderCrossoverMatrix({
   const surging24hCount = allPins.filter((p) => Number(p.effective_velocity ?? p.daily_save_velocity ?? 0) > 0 || Number(p.delta_repins_24h || 0) > 0).length;
   const activeSerpSlotsCount = allPins.reduce((sum, p) => sum + (p.rankings || []).filter((r) => !r.is_displaced).length, 0);
 
-  for (const p of allPins) delete p._canonical_tags;
+  for (const p of allPins) {
+    p.canonical_tags = Array.isArray(p._canonical_tags) ? p._canonical_tags : [];
+    delete p._canonical_tags;
+  }
 
   const sumWindowField = (field) => {
     let total = 0;
@@ -177,6 +205,8 @@ export async function buildFolderCrossoverMatrix({
     return { total: coverage > 0 ? Math.round(total) : null, coverage };
   };
 
+  const saves24h = sumWindowField('delta_saves_24h');
+  const repins24h = sumWindowField('delta_repins_24h');
   const saves5d = sumWindowField('gains_5d');
   const saves7d = sumWindowField('gains_7d');
   const saves10d = sumWindowField('gains_10d');
@@ -209,8 +239,18 @@ export async function buildFolderCrossoverMatrix({
     repin15dCov = repin15dTotal != null ? allPins.length : 0;
   }
 
+  const cmpVelDesc = (a, b) => {
+    const aRaw = a.effective_velocity ?? a.daily_save_velocity;
+    const bRaw = b.effective_velocity ?? b.daily_save_velocity;
+    const aNum = aRaw != null && Number.isFinite(Number(aRaw)) ? Number(aRaw) : -Infinity;
+    const bNum = bRaw != null && Number.isFinite(Number(bRaw)) ? Number(bRaw) : -Infinity;
+    if (bNum !== aNum) return bNum - aNum;
+    return ((b.overlap_count || 0) - (a.overlap_count || 0)) || ((b.save_count || 0) - (a.save_count || 0));
+  };
+
   return {
-    _crossover_schema_v: 7,
+    _crossover_schema_v: 8,
+    ...(degraded ? { degraded: true } : {}),
     folder,
     summary: {
       total_keywords: totalKeywords,
@@ -230,6 +270,8 @@ export async function buildFolderCrossoverMatrix({
       rockets_count: rocketsCount,
       surging_24h_count: surging24hCount,
       universal_tags_count: universalTagsCount,
+      tag_pairs_count: tagPairs.length,
+      tag_triplets_count: tagTriplets.length,
       shared_pivots_count: guidedPivots.filter((p) => p.is_connector).length,
       monopoly_domain_count: commercialDomainsSet.size,
       monopoly_creator_count: creatorMap.size,
@@ -241,10 +283,10 @@ export async function buildFolderCrossoverMatrix({
       },
       multi_window_gains: {
         '24h': {
-          saves: Math.round(allPins.reduce((sum, p) => sum + Math.max(0, Number(p.delta_saves_24h || 0)), 0)),
-          repins: Math.round(allPins.reduce((sum, p) => sum + Math.max(0, Number(p.delta_repins_24h || 0)), 0)),
-          saves_coverage: allPins.length,
-          repins_coverage: allPins.length
+          saves: saves24h.total,
+          repins: repins24h.total,
+          saves_coverage: saves24h.coverage,
+          repins_coverage: repins24h.coverage
         },
         '5d': { saves: saves5d.total, repins: repin5dTotal, saves_coverage: saves5d.coverage, repins_coverage: repin5dCov },
         '7d': { saves: saves7d.total, repins: repin7dTotal, saves_coverage: saves7d.coverage, repins_coverage: repin7dCov },
@@ -259,9 +301,11 @@ export async function buildFolderCrossoverMatrix({
       }
     },
     super_pins: (superPins.length > 0 ? superPins : topRankedPins).slice(0, 20),
-    all_pins: allPins.slice().sort((a, b) => ((b.effective_velocity ?? b.daily_save_velocity ?? 0) - (a.effective_velocity ?? a.daily_save_velocity ?? 0)) || ((b.overlap_count || 0) - (a.overlap_count || 0)) || ((b.save_count || 0) - (a.save_count || 0))),
+    all_pins: allPins.slice().sort(cmpVelDesc),
     has_super_pins: superPins.length > 0,
     tag_bridges: tagBridges,
+    tag_pairs: tagPairs,
+    tag_triplets: tagTriplets,
     guided_pivots: guidedPivots,
     dominant_colors: dominantColors,
     top_creators: creatorMonopoly,

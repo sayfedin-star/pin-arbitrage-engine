@@ -92,8 +92,8 @@ export function invalidateFolderCache(folderId = null, workspaceId = null) {
   } else {
     crossoverCache.invalidate();
     folderForceRefreshCooldown.invalidate();
+    folderTrendsCache.invalidate();
   }
-  folderTrendsCache.invalidate();
 }
 
 // ============================================================================

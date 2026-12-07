@@ -256,7 +256,7 @@ export function calculateKeywordIntelligenceSummary(pins = []) {
   let ideaCount = 0;
   let productCount = 0;
   for (const p of normalizedPins) {
-    const fmt = p._meta?.format || 'ORGANIC PIN';
+    const fmt = String(p._meta?.format || 'STANDARD IMAGE').trim().toUpperCase();
     if (fmt === 'VIDEO PIN') videoCount++;
     else if (fmt === 'IDEA PIN') ideaCount++;
     else if (fmt === 'PRODUCT CARD') productCount++;

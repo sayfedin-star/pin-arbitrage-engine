@@ -32,20 +32,20 @@ export function getFoldersVisualMatrixHtml() {
 
         <!-- 5-Tab Matrix Navigation Bar -->
         <div class="flex items-center justify-between gap-3 flex-wrap p-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-mono tabular-nums">
-          <div class="flex items-center gap-1.5 flex-wrap">
-            <button type="button" @click="switchMatrixTab('pairs')" :class="(visualHubTab === 'pairs' || visualHubTab === 'all') ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 font-semibold' : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400 border border-slate-200 dark:border-slate-800 hover:text-slate-900 dark:hover:text-slate-100'" class="px-3 py-1.5 rounded-lg transition cursor-pointer">
+          <div role="tablist" aria-label="Visual annotation matrix views" class="flex items-center gap-1.5 flex-wrap">
+            <button type="button" role="tab" :aria-selected="(visualHubTab === 'pairs' || visualHubTab === 'all') ? 'true' : 'false'" @click="switchMatrixTab('pairs')" :class="(visualHubTab === 'pairs' || visualHubTab === 'all') ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 font-semibold' : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400 border border-slate-200 dark:border-slate-800 hover:text-slate-900 dark:hover:text-slate-100'" class="px-3 py-1.5 rounded-lg transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400">
               Pairs (<span x-text="powerPairs.length"></span>)
             </button>
-            <button type="button" @click="switchMatrixTab('triplets')" :class="visualHubTab === 'triplets' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 font-semibold' : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400 border border-slate-200 dark:border-slate-800 hover:text-slate-900 dark:hover:text-slate-100'" class="px-3 py-1.5 rounded-lg transition cursor-pointer">
+            <button type="button" role="tab" :aria-selected="visualHubTab === 'triplets' ? 'true' : 'false'" @click="switchMatrixTab('triplets')" :class="visualHubTab === 'triplets' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 font-semibold' : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400 border border-slate-200 dark:border-slate-800 hover:text-slate-900 dark:hover:text-slate-100'" class="px-3 py-1.5 rounded-lg transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400">
               Triplets (<span x-text="powerTriplets.length"></span>)
             </button>
-            <button type="button" @click="switchMatrixTab('anchors')" :class="visualHubTab === 'anchors' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 font-semibold' : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400 border border-slate-200 dark:border-slate-800 hover:text-slate-900 dark:hover:text-slate-100'" class="px-3 py-1.5 rounded-lg transition cursor-pointer">
+            <button type="button" role="tab" :aria-selected="visualHubTab === 'anchors' ? 'true' : 'false'" @click="switchMatrixTab('anchors')" :class="visualHubTab === 'anchors' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 font-semibold' : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400 border border-slate-200 dark:border-slate-800 hover:text-slate-900 dark:hover:text-slate-100'" class="px-3 py-1.5 rounded-lg transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400">
               Bridges (<span x-text="coreAnchorsList.length"></span>)
             </button>
-            <button type="button" @click="switchMatrixTab('guided')" :class="visualHubTab === 'guided' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 font-semibold' : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400 border border-slate-200 dark:border-slate-800 hover:text-slate-900 dark:hover:text-slate-100'" class="px-3 py-1.5 rounded-lg transition cursor-pointer">
+            <button type="button" role="tab" :aria-selected="visualHubTab === 'guided' ? 'true' : 'false'" @click="switchMatrixTab('guided')" :class="visualHubTab === 'guided' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 font-semibold' : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400 border border-slate-200 dark:border-slate-800 hover:text-slate-900 dark:hover:text-slate-100'" class="px-3 py-1.5 rounded-lg transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400">
               Capsules (<span x-text="(crossoverData?.guided_pivots || []).length"></span>)
             </button>
-            <button type="button" @click="switchMatrixTab('colors')" :class="visualHubTab === 'colors' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 font-semibold' : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400 border border-slate-200 dark:border-slate-800 hover:text-slate-900 dark:hover:text-slate-100'" class="px-3 py-1.5 rounded-lg transition cursor-pointer">
+            <button type="button" role="tab" :aria-selected="visualHubTab === 'colors' ? 'true' : 'false'" @click="switchMatrixTab('colors')" :class="visualHubTab === 'colors' ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 font-semibold' : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400 border border-slate-200 dark:border-slate-800 hover:text-slate-900 dark:hover:text-slate-100'" class="px-3 py-1.5 rounded-lg transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400">
               Colors (<span x-text="(crossoverData?.dominant_colors || []).length"></span>)
             </button>
           </div>
@@ -146,7 +146,7 @@ export function getFoldersVisualMatrixHtml() {
 
                   <div class="flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
                     <div class="flex items-center gap-2 flex-wrap">
-                      <span x-text="(item.keywords_count ?? item.keyword_count ?? item.shared_count ?? item.keyword_overlap_count ?? 1) + ' kw'"></span>
+                      <span x-text="(item.keywords_count ?? item.keyword_count ?? item.shared_count ?? item.keyword_overlap_count ?? 0) + ' kw'"></span>
                       <span>&middot;</span>
                       <span class="text-slate-700 dark:text-slate-300 font-medium" x-text="(item.joint_count ?? item.pin_count ?? item.count ?? 0) + ' pins'"></span>
                       <template x-if="item.lift">
@@ -183,7 +183,7 @@ export function getFoldersVisualMatrixHtml() {
                     <h4 class="text-sm font-bold text-slate-900 dark:text-slate-100 font-mono tabular-nums" x-text="decodeText(getMatrixItemLabel(getSelectedMatrixItem()))"></h4>
                     <div class="flex items-center gap-2 flex-wrap">
                       <button type="button" @click="applyMatrixFilter(getSelectedMatrixItem(), visualHubTab)" class="px-3 py-1.5 rounded-lg bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white text-xs font-semibold font-mono tabular-nums cursor-pointer">
-                        Filter Table (<span x-text="getMatchingPinsForMatrixItem(getSelectedMatrixItem(), visualHubTab).length"></span>)
+                        Filter Table (<span x-text="getTableMatchingPinsCount(getSelectedMatrixItem(), visualHubTab)"></span>)
                       </button>
                       <button type="button" @click="copyMatrixItemBlueprint(getSelectedMatrixItem(), visualHubTab)" class="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-950 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-800 text-xs font-medium cursor-pointer">
                         Blueprint
@@ -191,13 +191,13 @@ export function getFoldersVisualMatrixHtml() {
                     </div>
                   </div>
                   <div class="flex items-center gap-2 flex-wrap text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-400">
-                    <span class="px-2 py-0.5 rounded bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800" x-text="(getSelectedMatrixItem().keywords_count ?? getSelectedMatrixItem().keyword_count ?? getSelectedMatrixItem().shared_count ?? 1) + ' keywords'"></span>
+                    <span class="px-2 py-0.5 rounded bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800" x-text="(getSelectedMatrixItem().keywords_count ?? getSelectedMatrixItem().keyword_count ?? getSelectedMatrixItem().shared_count ?? 0) + ' keywords'"></span>
                     <span class="px-2 py-0.5 rounded" :class="(getSelectedMatrixItem().total_velocity ?? getSelectedMatrixItem().velocity_gain) != null && Number(getSelectedMatrixItem().total_velocity ?? getSelectedMatrixItem().velocity_gain) > 0 ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400 font-semibold' : 'bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'" x-text="formatVelocityPill(getSelectedMatrixItem().total_velocity ?? getSelectedMatrixItem().velocity_gain)"></span>
                   </div>
                 </div>
 
                 <div class="p-4 grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-[540px] overflow-y-auto">
-                  <template x-for="mp in getMatchingPinsForMatrixItem(getSelectedMatrixItem(), visualHubTab).slice(0, 24)" :key="mp.pin_id">
+                  <template x-for="mp in getInspectorMatchingPins(getSelectedMatrixItem(), visualHubTab).slice(0, 24)" :key="mp.pin_id">
                     <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-col justify-between gap-2.5">
                       <div class="flex items-start gap-3">
                         <a :href="'/pin/' + mp.pin_id + '?folder_id=' + encodeURIComponent(activeFolder?.id || activeFolderId || '')" :aria-label="'Open Pin ' + mp.pin_id" class="w-14 h-20 rounded-lg overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-800 shrink-0 block">
@@ -210,7 +210,7 @@ export function getFoldersVisualMatrixHtml() {
                             <span class="text-slate-500 dark:text-slate-400" x-text="(mp.save_count == null ? '—' : formatNumber(mp.save_count)) + ' saves'"></span>
                             <span class="text-slate-500 dark:text-slate-400" x-text="formatUniversalAge(mp.pin_age_days)"></span>
                           </div>
-                          <div class="text-[10px] text-slate-500 dark:text-slate-400 truncate font-mono" x-text="mp.domain || 'direct'"></div>
+                          <div class="text-[10px] text-slate-500 dark:text-slate-400 truncate font-mono" x-text="mp.domain || 'Uploaded by user'"></div>
                         </div>
                       </div>
                       <div class="pt-2 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between text-[10px] font-mono">
