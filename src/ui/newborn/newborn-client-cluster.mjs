@@ -26,7 +26,6 @@ export function getNewbornClientClusterJs() {
               await this.openSavedCluster(this.recentClusters[0].id);
             }
           } catch (_) {}
-          this.refreshIcons();
         },
 
         async openSavedCluster(clusterId) {
@@ -42,7 +41,6 @@ export function getNewbornClientClusterJs() {
           } catch (err) {
             this.toast('Failed to open cluster: ' + err.message, 'error');
           }
-          this.refreshIcons();
         },
 
         async buildClusterNow() {
@@ -76,7 +74,6 @@ export function getNewbornClientClusterJs() {
             this.toast('Cluster build failed: ' + err.message, 'error');
           } finally {
             this.isBuildingCluster = false;
-            this.refreshIcons();
           }
         },
 
@@ -120,7 +117,6 @@ export function getNewbornClientClusterJs() {
             this.toast('Page enrichment failed: ' + err.message, 'error');
           } finally {
             this.isEnrichingClusterPage = false;
-            this.refreshIcons();
           }
         },
 
@@ -154,7 +150,6 @@ export function getNewbornClientClusterJs() {
           } finally {
             this.isEnrichingCluster = false;
             this.enrichStopRequested = false;
-            this.refreshIcons();
           }
         },
 
@@ -185,7 +180,6 @@ export function getNewbornClientClusterJs() {
             this.toast('Retry failed: ' + err.message, 'error');
           } finally {
             this.isEnrichingCluster = false;
-            this.refreshIcons();
           }
         },
 
@@ -250,7 +244,6 @@ export function getNewbornClientClusterJs() {
 
         toggleClusterFilterPopover(kind) {
           this.clusterFilterPopover = this.clusterFilterPopover === kind ? '' : kind;
-          this.refreshIcons();
         },
 
         addClusterIncludeTerms() {
@@ -260,7 +253,6 @@ export function getNewbornClientClusterJs() {
           if (parsed.length === 0) return;
           this.clusterIncludeTerms = Array.from(new Set([...this.clusterIncludeTerms, ...parsed]));
           this.clusterPage = 1;
-          this.refreshIcons();
         },
 
         removeClusterIncludeTerm(term) {
@@ -276,7 +268,6 @@ export function getNewbornClientClusterJs() {
           if (parsed.length === 0) return;
           this.clusterExcludeTerms = Array.from(new Set([...this.clusterExcludeTerms, ...parsed]));
           this.clusterPage = 1;
-          this.refreshIcons();
         },
 
         removeClusterExcludeTerm(term) {

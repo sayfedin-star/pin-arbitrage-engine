@@ -38,7 +38,6 @@ export function getNewbornClientBasketJs() {
             }
           }
           this.clusterBasket = next;
-          this.refreshIcons();
         },
 
         removeFromBasket(term) {
@@ -89,7 +88,6 @@ export function getNewbornClientBasketJs() {
             this.basketCampaignForm.existingFolderId = String(this.foldersList[0].id);
           }
           this.basketCampaignModalOpen = true;
-          this.refreshIcons();
         },
 
         openSingleKeywordCampaignModal(rawTerm) {

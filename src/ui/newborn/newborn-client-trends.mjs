@@ -30,7 +30,6 @@ export function getNewbornClientTrendsJs() {
           } finally {
             if (seq === this._ideaLookupSeq) {
               this.isLookingUpIdeaPage = false;
-              this.refreshIcons();
             }
           }
         },
@@ -90,7 +89,6 @@ export function getNewbornClientTrendsJs() {
             }
           } finally {
             this.isLoadingTrends = false;
-            this.refreshIcons();
           }
         },
 
@@ -113,7 +111,6 @@ export function getNewbornClientTrendsJs() {
             this.toast('Live trends refresh failed: ' + err.message, 'error');
           } finally {
             this.isLoadingTrends = false;
-            this.refreshIcons();
           }
         },
 
@@ -126,7 +123,6 @@ export function getNewbornClientTrendsJs() {
 
         toggleTrendsFilterPopover(kind) {
           this.trendsFilterPopover = this.trendsFilterPopover === kind ? '' : kind;
-          this.refreshIcons();
         },
 
         async addTrendsIncludeTerms() {
@@ -137,7 +133,6 @@ export function getNewbornClientTrendsJs() {
           const next = Array.from(new Set([...this.trendsFeedIncludeTerms, ...parsed]));
           this.trendsFeedIncludeTerms = next;
           this.trendsPage = 1;
-          this.refreshIcons();
         },
 
         async removeTrendsIncludeTerm(term) {
@@ -154,7 +149,6 @@ export function getNewbornClientTrendsJs() {
           const next = Array.from(new Set([...this.trendsFeedExcludeTerms, ...parsed]));
           this.trendsFeedExcludeTerms = next;
           this.trendsPage = 1;
-          this.refreshIcons();
         },
 
         async removeTrendsExcludeTerm(term) {
@@ -237,7 +231,6 @@ export function getNewbornClientTrendsJs() {
           } finally {
             if (seq === this._trendsFeedSeq) {
               this.isLoadingTrendsFeed = false;
-              this.refreshIcons();
             }
           }
         },
@@ -271,7 +264,6 @@ export function getNewbornClientTrendsJs() {
             this.toast('Trends feed refresh failed: ' + err.message, 'error');
           } finally {
             this.isRefreshingTrendsFeed = false;
-            this.refreshIcons();
           }
         },
 

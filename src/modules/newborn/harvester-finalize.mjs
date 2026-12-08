@@ -65,6 +65,7 @@ export async function finalizeHarvestPipeline(ctx) {
     const upRes = await upsertStagedCandidatesBatch(sql, persistedCandidates, {
       runId: runRowId,
       folderId: numericFolderId,
+      sourceKeywordId: ctx.sourceKeywordId ?? ctx.numericSourceKeywordId ?? null,
       workspaceId: wid,
       nowMs
     });

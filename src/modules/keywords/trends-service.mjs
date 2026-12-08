@@ -6,10 +6,7 @@
 
 import crypto from 'node:crypto';
 import { pinterestFetch } from '../../core/pinterest/index.mjs';
-import {
-  buildTrendsApiHeaders,
-  computeTrendsCurveChanges
-} from '../../core/pinterest/trends-client.mjs';
+import { buildTrendsApiHeaders, computeTrendsCurveChanges } from '../../core/pinterest/trends-client.mjs';
 import { sanitizeWireMetadata } from '../../domain/wire-sanitizer.mjs';
 import { Semaphore } from '../../utils.mjs';
 import { TtlSingleflightCache } from '../../lib/ttl-cache.mjs';
@@ -18,25 +15,18 @@ import { redactSecrets } from '../../http/security-and-response.mjs';
 import { getTrendsCacheEntry, setTrendsCacheEntry, isPgProgrammingError } from './trends-cache.mjs';
 import { persistInterestExpansions, persistTrendsExpansions } from './expansion-engine.mjs';
 import {
-  PINTEREST_FANOUT_CONCURRENCY,
-  normalizeTrendCountry,
-  clearInterestVolumeCaches,
-  slugifyInterestTerm,
-  fetchPinterestInterestVolume,
-  fetchKeywordRelatedInterests,
-  fetchPinterestTrendsCollage
+  PINTEREST_FANOUT_CONCURRENCY, normalizeTrendCountry, clearInterestVolumeCaches,
+  slugifyInterestTerm, fetchPinterestInterestVolume, fetchKeywordRelatedInterests, fetchPinterestTrendsCollage
 } from './trends-interest.mjs';
-import { sanitizePopularPinsList, fetchPinterestTrendsPopularPins } from './trends-popular-pins.mjs';
+import {
+  sanitizePopularPinsList, backfillCollageImagesFromPopularPins,
+  buildEffectivePopularPins, fetchPinterestTrendsPopularPins
+} from './trends-popular-pins.mjs';
 
 export {
-  PINTEREST_FANOUT_CONCURRENCY,
-  normalizeTrendCountry,
-  clearInterestVolumeCaches,
-  slugifyInterestTerm,
-  fetchPinterestInterestVolume,
-  fetchKeywordRelatedInterests,
-  fetchPinterestTrendsPopularPins,
-  sanitizePopularPinsList
+  PINTEREST_FANOUT_CONCURRENCY, normalizeTrendCountry, clearInterestVolumeCaches,
+  slugifyInterestTerm, fetchPinterestInterestVolume, fetchKeywordRelatedInterests,
+  fetchPinterestTrendsPopularPins, sanitizePopularPinsList
 };
 
 const TRENDS_CACHE_MAX = 300;
@@ -56,6 +46,9 @@ function sanitizeTrendsPayload(payload) {
   if (!payload || typeof payload !== 'object') return payload;
   const out = sanitizeWireMetadata(payload);
   if (Array.isArray(payload.popular_pins)) out.popular_pins = sanitizePopularPinsList(payload.popular_pins);
+  const popPins = Array.isArray(out.popular_pins) ? out.popular_pins : [];
+  out.collage_images = backfillCollageImagesFromPopularPins(out.collage_images, popPins, 12);
+  out.effective_popular_pins = buildEffectivePopularPins(popPins, out.collage_images, out.term || '');
   return out;
 }
 

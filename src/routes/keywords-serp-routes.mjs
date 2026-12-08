@@ -1,13 +1,14 @@
 /**
  * src/routes/keywords-serp-routes.mjs
  *
- * Native Fastify Route Plugin for Keyword SERP Read, Visual Lens, Displaced Pins & Promoted Ads:
+ * Native Fastify Route Plugin for Keyword SERP Read, Visual Lens, Displaced Pins,
+ * Promoted Ads & Standalone/Campaign Keyword Newborn (`< 300 LOC`):
  * - GET /api/keywords/visual-search
  * - GET /api/keywords/serp-compare
  * - GET /api/keywords/displaced
  * - GET /api/keywords/promoted
- * (Retired `/api/keywords/pins`, `/api/keywords/guides`, `/api/keywords/intelligence`,
- * `/api/keywords/pins/trajectory`, and `/api/keywords/pins/dossier` omitted.)
+ * - GET /api/keywords/:keywordId/newborn
+ * - POST /api/keywords/:keywordId/newborn/extract
  */
 
 import {
@@ -17,6 +18,10 @@ import {
   getKeywordSERPComparison,
   getKeywordDisplacedPins
 } from '../modules/keywords/service.mjs';
+import {
+  listKeywordNewbornPins,
+  extractKeywordNewbornPins
+} from '../modules/newborn/keyword-newborn-service.mjs';
 import {
   getWorkspaceSettingsBundle,
   normalizeRelatedPinEngineMode,
@@ -28,7 +33,8 @@ import {
   jsonResponse,
   buildCanonicalCacheKey,
   getCachedOrFetch,
-  isValidPinId
+  isValidPinId,
+  redactSecrets
 } from '../http/security-and-response.mjs';
 
 function handleScopedKeywordError(err) {
@@ -36,15 +42,19 @@ function handleScopedKeywordError(err) {
     return jsonResponse({
       success: false,
       error: 'PINTEREST_RATE_LIMITED',
-      message: err.message || 'Pinterest rate-limit circuit breaker is active.'
+      message: redactSecrets(err.message || 'Pinterest rate-limit circuit breaker is active.')
     }, 429, -1);
   }
-  if (err?.status === 404 || err?.status === 400 || err?.status === 409) {
+  const status = err?.status ?? err?.statusCode;
+  if (status === 404 || status === 400 || status === 409 || status === 503) {
+    const fallbackCode = status === 409
+      ? 'KEYWORD_SHARED'
+      : (status === 404 ? 'NOT_FOUND' : (status === 503 ? 'SERVICE_UNAVAILABLE' : 'BAD_REQUEST'));
     return jsonResponse({
       success: false,
-      error: err.code || (err.status === 409 ? 'KEYWORD_SHARED' : (err.status === 404 ? 'NOT_FOUND' : 'BAD_REQUEST')),
-      message: err.message
-    }, err.status);
+      error: err.code || fallbackCode,
+      message: redactSecrets(err.message || 'Request failed.')
+    }, status, -1);
   }
   throw err;
 }
@@ -171,6 +181,65 @@ export async function keywordsSerpRoutesPlugin(app) {
       if (!keywordId) return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer keyword_id or slug is required' }, 400);
       const result = await listKeywordPromotedPins(sql, keywordId, { workspaceId, activeOnly, limit });
       return jsonResponse({ success: true, workspace_id: workspaceId, ...result }, 200, 15);
+    } catch (err) {
+      return handleScopedKeywordError(err);
+    }
+  });
+
+  // 5A. GET /api/keywords/:keywordId/newborn (Keyword Studio Newborn Tab — campaign OR standalone)
+  app.get('/api/keywords/:keywordId/newborn', async (request) => {
+    const { sql, workspaceId, searchParams } = request.paeApi;
+    const keywordId = parseStrictPositiveInt(request.params?.keywordId);
+    if (!keywordId) {
+      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer keywordId is required.' }, 400, -1);
+    }
+    try {
+      const result = await listKeywordNewbornPins(sql, {
+        keywordId,
+        workspaceId,
+        window: searchParams.get('window') ?? 'all',
+        stage: searchParams.get('stage') ?? 'all',
+        sort: searchParams.get('sort') ?? 'recent',
+        limit: searchParams.get('limit'),
+        offset: searchParams.get('offset')
+      });
+      return jsonResponse(result, 200, -1);
+    } catch (err) {
+      return handleScopedKeywordError(err);
+    }
+  });
+
+  // 5B. POST /api/keywords/:keywordId/newborn/extract (Zero-VPS-Egress Keyword Newborn Extraction)
+  app.post('/api/keywords/:keywordId/newborn/extract', async (request, reply) => {
+    const { sql, workspaceId, env, ctx } = request.paeApi;
+    const keywordId = parseStrictPositiveInt(request.params?.keywordId);
+    if (!keywordId) {
+      return jsonResponse({ success: false, error: 'BAD_REQUEST', message: 'Valid positive integer keywordId is required.' }, 400, -1);
+    }
+    const body = await request.json().catch(() => ({}));
+    try {
+      const res = await extractKeywordNewbornPins(sql, {
+        keywordId,
+        workspaceId,
+        body,
+        env,
+        ctx
+      });
+      if (res.circuitBreaker) {
+        if (reply && typeof reply.header === 'function') {
+          reply.header('Retry-After', String(res.circuitBreaker.remaining_seconds));
+          reply.header('X-Circuit-Breaker', 'OPEN');
+        }
+        return jsonResponse({
+          success: false,
+          error: 'PINTEREST_RATE_LIMITED',
+          message: `Pinterest rate-limit circuit breaker is active. Operations cooling down for ${res.circuitBreaker.remaining_seconds}s.`,
+          retry_after: res.circuitBreaker.remaining_seconds,
+          reason: res.circuitBreaker.reason,
+          ...(res.circuitBreaker.host ? { host: res.circuitBreaker.host } : {})
+        }, 429, -1);
+      }
+      return jsonResponse(res.payload, res.status, -1);
     } catch (err) {
       return handleScopedKeywordError(err);
     }

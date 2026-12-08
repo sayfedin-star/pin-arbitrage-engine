@@ -161,7 +161,6 @@ export function getKeywordsClientBulkMembers() {
           if (!this.selectedKeywordIds.length) return;
           this.bulkTargetFolderId = this.folders?.[0]?.id || '';
           this.isBulkFolderModalOpen = true;
-          this.$nextTick(() => { if (window.lucide) window.lucide.createIcons(); });
         },
 
         async commitBulkFolder() {
@@ -246,7 +245,6 @@ export function getKeywordsClientBulkMembers() {
         openCreateFolderModal() {
           this.newFolder = { name: '', description: '', color: '#334155' };
           this.isCreateFolderModalOpen = true;
-          this.$nextTick(() => { if (window.lucide) window.lucide.createIcons(); });
         },
 
         async saveNewCampaignFolder() {

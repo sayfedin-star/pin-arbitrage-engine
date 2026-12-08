@@ -78,6 +78,7 @@ async function queryWorkspaceAnchoredActiveSerpPins(sql, { wid, kid }) {
       ksp.guest_seen_count, ksp.guest_first_seen_at, ksp.guest_last_seen_at,
       ksp.serp_presence, ksp.first_seen_at,
       ump.title, COALESCE(ump.clean_domain, '') AS domain, ump.destination_url, ump.image_url,
+      ump.is_linkless, ump.is_video, ump.is_product,
       ump.save_count, ump.repin_count, ump.comment_count, ump.share_count,
       ${wsVelSelectSql},
       ump.creator_username, ump.board_name, ump.dominant_color,

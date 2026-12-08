@@ -1,117 +1,257 @@
 /**
- * Keywords Client App — SERP Intelligence, Pin Dossier Drawer, Visual Lens & Helpers
+ * Keywords Client App — V6 Memoized SERP Intelligence Bento, Filters & Pin Dossier Drawer (< 400 LOC)
  */
 export function getKeywordsClientIntelMembers() {
   return `        get analyzedPinsList() {
-          if (this.intelScope === 'active') return this.selectedKeywordDetails?.current_pins || [];
-          return this.allCombinedPins;
+          return this.intelScope === 'active' ? (this.selectedKeywordDetails?.current_pins || []) : this.allCombinedPins;
         },
 
-        get totalAnalyzedPinsCount() {
-          return this.analyzedPinsList.length;
+        get totalAnalyzedPinsCount() { return this.analyzedPinsList.length; },
+
+        setIntelScope(scope) {
+          this.intelScope = scope === 'all' ? 'all' : 'active';
+          this.anchorsPage = 1;
+          this._recomputeSerpIntelV6();
         },
 
-        get analyzedAvgSaves() {
-          const list = this.analyzedPinsList;
-          if (!list.length) return 0;
-          const sum = list.reduce((a, p) => a + Number(p.save_count ?? p.metadata?.raw_saves ?? 0), 0);
-          return Math.round(sum / list.length);
-        },
-
-        get analyzedMedianSaves() {
-          const vals = this.analyzedPinsList.map(p => Number(p.save_count ?? p.metadata?.raw_saves ?? 0)).sort((a, b) => a - b);
-          if (!vals.length) return 0;
-          const mid = Math.floor(vals.length / 2);
-          return vals.length % 2 ? vals[mid] : Math.round((vals[mid - 1] + vals[mid]) / 2);
-        },
-
-        get analyzedVisualFormats() {
-          const list = this.analyzedPinsList;
-          const total = list.length || 1;
-          let std = 0; let tall = 0; let vid = 0;
-          for (const p of list) {
-            const fmt = String(p.metadata?.format || p.format || '').toUpperCase();
-            if (fmt.includes('VIDEO') || fmt.includes('IDEA')) { vid++; continue; }
-            const w = Number(p.metadata?.image_width || p.width || 0);
-            const h = Number(p.metadata?.image_height || p.height || 0);
-            if (w > 0 && h > 0 && (h / w) >= 1.8) tall++;
-            else std++;
+        _hasDirectOutbound(pin) {
+          if (!pin || pin.is_linkless === true || pin.is_go_linkless === true || pin.isGoLinkless === true) return false;
+          const rawLink = String(pin.destination_url || pin.link || pin.tracked_link || pin.metadata?.destination_url || '').trim();
+          const rawDom = String(pin.clean_domain || pin.domain || pin.metadata?.domain || '').trim().toLowerCase().replace(/^www\\./, '');
+          if (rawDom === 'uploaded by user' || rawDom === 'uploaded-by-user' || rawDom === 'organic' || rawDom === 'pin.it' || rawDom.endsWith('pinterest.com')) return false;
+          if (rawLink && /^https?:\\/\\//i.test(rawLink)) {
+            try {
+              const host = new URL(rawLink).hostname.toLowerCase().replace(/^www\\./, '');
+              if (host && host !== 'pin.it' && !host.endsWith('pinterest.com')) return true;
+            } catch (_) {}
           }
+          return Boolean(rawDom && rawDom.includes('.'));
+        },
+
+        _isTrueIdeaPin(pin) {
+          if (!pin || typeof pin !== 'object') return false;
+          const sp = pin.story_pin_data || pin.storyPinData || pin.metadata?.story_pin_data || pin.pin_join?.story_pin_data || null;
+          const pages = Array.isArray(sp?.pages) ? sp.pages : [];
+          if (pages.length > 1 || Number(sp?.page_count || 0) > 1) return true;
+          if (pages.length === 1 && Array.isArray(pages[0]?.blocks) && pages[0].blocks.length > 0) return true;
+          if (this._hasDirectOutbound(pin)) return false;
+          const fmt = String(pin.metadata?.format || pin.format || '').trim().toUpperCase();
+          return Boolean(sp || pin.story_pin_data_id || pin.storyPinDataId || pin.is_story_pin === true || pin.isStoryPin === true || pin.is_idea_pin === true || fmt === 'IDEA PIN');
+        },
+
+        _pinLiveAgeDays(pin, nowMs) {
+          const d = this.getPinCreatedDate(pin);
+          if (d) {
+            const ts = Date.parse(d);
+            if (Number.isFinite(ts) && ts <= nowMs + 86400000) return Math.max(0, Math.floor((nowMs - ts) / 86400000));
+          }
+          const raw = pin?.pin_age_days ?? pin?.age_days ?? pin?.metadata?.pin_age_days ?? pin?.metadata?.age_days;
+          return (raw !== null && raw !== undefined && raw !== '' && Number.isFinite(Number(raw))) ? Math.max(0, Math.floor(Number(raw))) : null;
+        },
+
+        _calcPercentile(sorted, q) {
+          if (!sorted.length) return null;
+          if (sorted.length === 1) return sorted[0];
+          const pos = (sorted.length - 1) * q;
+          const lo = Math.floor(pos);
+          const hi = Math.ceil(pos);
+          return lo === hi ? sorted[lo] : Math.round(sorted[lo] + (sorted[hi] - sorted[lo]) * (pos - lo));
+        },
+
+        _recomputeSerpIntelV6() {
+          this._cachedSerpIntelV6 = this._computeSerpIntelV6();
+          return this._cachedSerpIntelV6;
+        },
+
+        get serpIntelV6() { return this._cachedSerpIntelV6 || this._computeSerpIntelV6(); },
+
+        _computeSerpIntelV6() {
+          const pins = this.analyzedPinsList;
+          const total = pins.length;
+          const nowMs = Date.now();
+          const bCounts = { '7d': 0, '30d': 0, '90d': 0, '365d': 0, '1y': 0 };
+          const ages = []; const savesArr = []; const p1SavesArr = []; const repinsArr = [];
+          let stdCount = 0; let vidCount = 0; let prodCount = 0; let ideaCount = 0;
+          let directCount = 0; let linklessCount = 0;
+          const domMap = new Map(); const creatorMap = new Map(); const tagMap = new Map(); const pairMap = new Map();
+
+          for (const pin of pins) {
+            const ageDays = this._pinLiveAgeDays(pin, nowMs);
+            if (ageDays !== null) {
+              ages.push(ageDays);
+              if (ageDays <= 7) bCounts['7d']++;
+              else if (ageDays <= 30) bCounts['30d']++;
+              else if (ageDays <= 90) bCounts['90d']++;
+              else if (ageDays <= 365) bCounts['365d']++;
+              else bCounts['1y']++;
+            }
+
+            const rank = this.getEffectiveSortRank(pin);
+            const rawSaves = pin?.save_count ?? pin?.metadata?.raw_saves;
+            const saves = (rawSaves !== null && rawSaves !== undefined && rawSaves !== '' && Number.isFinite(Number(rawSaves))) ? Number(rawSaves) : null;
+            if (saves !== null) {
+              savesArr.push(saves);
+              if (!pin?.is_displaced && rank <= 25) p1SavesArr.push(saves);
+            }
+
+            const rawRepins = pin?.repin_count ?? pin?.metadata?.repin_count;
+            const repins = (rawRepins !== null && rawRepins !== undefined && rawRepins !== '' && Number.isFinite(Number(rawRepins))) ? Number(rawRepins) : null;
+            if (repins !== null) repinsArr.push(repins);
+
+            if (this._hasDirectOutbound(pin)) directCount++; else linklessCount++;
+
+            const fmt = String(pin?.metadata?.format || pin?.format || '').trim().toUpperCase();
+            if (pin?.is_video || fmt.includes('VIDEO')) vidCount++;
+            else if (pin?.is_product || fmt.includes('PRODUCT')) prodCount++;
+            else if (this._isTrueIdeaPin(pin)) ideaCount++;
+            else stdCount++;
+
+            const cleanDom = String(pin?.clean_domain || pin?.domain || '').trim().toLowerCase().replace(/^www\\./, '');
+            if (cleanDom && cleanDom !== 'uploaded by user' && cleanDom !== 'uploaded-by-user' && cleanDom !== 'organic') {
+              const cur = domMap.get(cleanDom) || { domain: cleanDom, pinCount: 0, totalSaves: 0, savesN: 0, bestRank: 9999 };
+              cur.pinCount++;
+              if (saves !== null) { cur.totalSaves += saves; cur.savesN++; }
+              if (rank < cur.bestRank) cur.bestRank = rank;
+              domMap.set(cleanDom, cur);
+            }
+
+            const rawHandle = String(pin?.creator_username || pin?.metadata?.pinner?.username || '').replace(/^@+/, '').trim();
+            const rawDisplay = this.decodeText(pin?.metadata?.pinner?.full_name || '').trim();
+            const creatorKey = (rawHandle || rawDisplay).toLowerCase();
+            if (creatorKey) {
+              const cur = creatorMap.get(creatorKey) || { key: rawHandle ? rawHandle.toLowerCase() : creatorKey, handle: rawHandle ? ('@' + rawHandle) : '', displayName: rawDisplay || ('@' + rawHandle), pinCount: 0, totalSaves: 0, savesN: 0, bestRank: 9999 };
+              cur.pinCount++;
+              if (saves !== null) { cur.totalSaves += saves; cur.savesN++; }
+              if (rank < cur.bestRank) cur.bestRank = rank;
+              creatorMap.set(creatorKey, cur);
+            }
+
+            const tags = this.getPinVisualTags(pin).slice(0, 14);
+            const uniqueTags = [];
+            const seenPinTag = new Set();
+            for (const t of tags) {
+              const lk = t.toLowerCase();
+              if (seenPinTag.has(lk)) continue;
+              seenPinTag.add(lk);
+              uniqueTags.push(lk);
+              const existing = tagMap.get(lk) || { tag: t, key: lk, count: 0 };
+              existing.count++;
+              tagMap.set(lk, existing);
+            }
+            for (let i = 0; i < uniqueTags.length; i++) {
+              for (let j = i + 1; j < uniqueTags.length; j++) {
+                const a = uniqueTags[i] < uniqueTags[j] ? uniqueTags[i] : uniqueTags[j];
+                const b = uniqueTags[i] < uniqueTags[j] ? uniqueTags[j] : uniqueTags[i];
+                const pk = a + '||' + b;
+                pairMap.set(pk, (pairMap.get(pk) || 0) + 1);
+              }
+            }
+          }
+
+          ages.sort((a, b) => a - b);
+          savesArr.sort((a, b) => a - b);
+          p1SavesArr.sort((a, b) => a - b);
+          repinsArr.sort((a, b) => a - b);
+
+          const agedCount = ages.length;
+          const fresh30Count = bCounts['7d'] + bCounts['30d'];
+          const agePct = (n) => (agedCount > 0 ? Math.round((n / agedCount) * 100) : 0);
+          const pctOf = (n) => (total > 0 ? Math.round((n / total) * 100) : 0);
+          const medianSaves = this._calcPercentile(savesArr, 0.5);
+          const medianRepins = this._calcPercentile(repinsArr, 0.5);
+          const repinRatio = (medianRepins !== null && medianSaves !== null && medianSaves > 0) ? ((medianRepins / medianSaves).toFixed(2) + 'x') : null;
+
+          const allDomains = Array.from(domMap.values()).map(d => {
+            const share = total > 0 ? Number(((d.pinCount / total) * 100).toFixed(1)) : 0;
+            const br = d.bestRank < 9999 ? d.bestRank : '—';
+            return { domain: d.domain, pinCount: d.pinCount, pin_count: d.pinCount, totalSaves: d.totalSaves, total_saves: d.totalSaves, avgSaves: d.savesN > 0 ? Math.round(d.totalSaves / d.savesN) : null, bestRank: br, best_rank: br, sharePct: share, share_pct: share };
+          }).sort((a, b) => b.pinCount - a.pinCount || b.totalSaves - a.totalSaves);
+
+          const allCreators = Array.from(creatorMap.values()).map(c => ({
+            key: c.key, handle: c.handle, displayName: c.displayName, pinCount: c.pinCount,
+            avgSaves: c.savesN > 0 ? Math.round(c.totalSaves / c.savesN) : null,
+            bestRank: c.bestRank < 9999 ? c.bestRank : '—',
+            sharePct: total > 0 ? Number(((c.pinCount / total) * 100).toFixed(1)) : 0
+          })).sort((a, b) => b.pinCount - a.pinCount || (b.avgSaves || 0) - (a.avgSaves || 0));
+
+          const signals = Array.from(tagMap.values()).map(s => ({ ...s, sharePct: pctOf(s.count) })).sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag));
+
+          const powerPairs = [];
+          if (total >= 2) {
+            for (const [pk, count] of pairMap.entries()) {
+              if (count < 2) continue;
+              const [kA, kB] = pk.split('||');
+              const pA = (tagMap.get(kA)?.count || 1) / total;
+              const pB = (tagMap.get(kB)?.count || 1) / total;
+              powerPairs.push({ key: pk, tagA: tagMap.get(kA)?.tag || kA, tagB: tagMap.get(kB)?.tag || kB, count, supportPct: pctOf(count), lift: Number(((count / total) / Math.max(0.0001, pA * pB)).toFixed(1)) });
+            }
+            powerPairs.sort((a, b) => b.count - a.count || b.lift - a.lift);
+          }
+
           return {
-            standard_pct: Math.round((std / total) * 100),
-            extra_tall_pct: Math.round((tall / total) * 100),
-            video_idea_pct: Math.round((vid / total) * 100)
+            total,
+            freshness: {
+              agedCount,
+              fresh30Count,
+              fresh30Pct: agePct(fresh30Count),
+              medianAgeDays: this._calcPercentile(ages, 0.5),
+              buckets: [
+                { key: '7d', label: '<=7d', count: bCounts['7d'], pct: agePct(bCounts['7d']), isFresh30: true },
+                { key: '30d', label: '8–30d', count: bCounts['30d'], pct: agePct(bCounts['30d']), isFresh30: true },
+                { key: '90d', label: '31–90d', count: bCounts['90d'], pct: agePct(bCounts['90d']), isFresh30: false },
+                { key: '365d', label: '91–365d', count: bCounts['365d'], pct: agePct(bCounts['365d']), isFresh30: false },
+                { key: '1y', label: '1y+', count: bCounts['1y'], pct: agePct(bCounts['1y']), isFresh30: false }
+              ]
+            },
+            benchmarks: {
+              p1Floor: p1SavesArr.length ? p1SavesArr[0] : (savesArr.length ? savesArr[0] : null),
+              medianSaves,
+              p75Saves: this._calcPercentile(savesArr, 0.75),
+              p90Saves: this._calcPercentile(savesArr, 0.9),
+              avgSaves: savesArr.length ? Math.round(savesArr.reduce((s, v) => s + v, 0) / savesArr.length) : null,
+              medianRepins,
+              repinRatio,
+              hydratedSavesCount: savesArr.length,
+              hydratedRepinsCount: repinsArr.length
+            },
+            formats: {
+              items: [
+                { key: 'standard', label: 'Standard Image', count: stdCount, pct: pctOf(stdCount) },
+                { key: 'video', label: 'Video', count: vidCount, pct: pctOf(vidCount) },
+                { key: 'product', label: 'Product', count: prodCount, pct: pctOf(prodCount) },
+                { key: 'idea', label: 'Idea Pin', count: ideaCount, pct: pctOf(ideaCount) }
+              ],
+              directOutboundCount: directCount,
+              directOutboundPct: pctOf(directCount),
+              linklessCount,
+              linklessPct: pctOf(linklessCount)
+            },
+            dominance: {
+              allDomains,
+              topDomains: allDomains.slice(0, 6),
+              topCreators: allCreators.slice(0, 6),
+              uniqueDomains: allDomains.length,
+              repeatedDomains: allDomains.filter(d => d.pinCount > 1).length,
+              uniqueCreators: allCreators.length
+            },
+            powerPairs: powerPairs.slice(0, 8),
+            signals,
+            coreSignalsCount: signals.filter(s => s.count >= 3).length,
+            signalTierCount: signals.filter(s => s.count >= 2).length,
+            singletonSignalsCount: signals.filter(s => s.count === 1).length
           };
         },
 
-        get domainBreakdownList() {
-          const map = new Map();
-          const list = this.analyzedPinsList;
-          const total = list.length || 1;
-          for (const p of list) {
-            const dom = String(p.domain || '').trim().toLowerCase();
-            if (!dom) continue;
-            if (!map.has(dom)) map.set(dom, { domain: dom, pin_count: 0, total_saves: 0, best_rank: 9999 });
-            const entry = map.get(dom);
-            entry.pin_count++;
-            entry.total_saves += Number(p.save_count ?? p.metadata?.raw_saves ?? 0);
-            const r = Number(p.rank_position || p.last_known_rank || 9999);
-            if (r < entry.best_rank) entry.best_rank = r;
-          }
-          return Array.from(map.values())
-            .map(d => ({ ...d, best_rank: d.best_rank === 9999 ? '—' : d.best_rank, share_pct: Number(((d.pin_count / total) * 100).toFixed(1)) }))
-            .sort((a, b) => b.pin_count - a.pin_count || b.total_saves - a.total_saves);
-        },
-
-        get uniqueDomainsCount() { return this.domainBreakdownList.length; },
-        get repeatedDomainsCount() { return this.domainBreakdownList.filter(d => d.pin_count > 1).length; },
-
-        filteredDomainsList() {
-          const q = (this.domainSearch || '').trim().toLowerCase();
-          if (!q) return this.domainBreakdownList;
-          return this.domainBreakdownList.filter(d => d.domain.includes(q));
-        },
-
-        paginatedDomainsList() {
-          const list = this.filteredDomainsList();
-          const start = (this.domainPage - 1) * this.domainPageSize;
-          return list.slice(start, start + this.domainPageSize);
-        },
-
-        totalDomainsPages() {
-          return Math.max(1, Math.ceil(this.filteredDomainsList().length / this.domainPageSize));
-        },
-
-        get coreAnchorsList() {
-          const counts = new Map();
-          for (const p of this.analyzedPinsList) {
-            for (const tag of this.getPinVisualTags(p)) {
-              const key = tag.toLowerCase();
-              const cur = counts.get(key) || { tag, count: 0 };
-              cur.count++;
-              counts.set(key, cur);
-            }
-          }
-          return Array.from(counts.values()).sort((a, b) => b.count - a.count);
-        },
+        get domainBreakdownList() { return this.serpIntelV6.dominance.allDomains; },
+        get coreAnchorsList() { return this.serpIntelV6.signals; },
 
         filteredAnchorsList() {
-          let list = this.coreAnchorsList;
-          if (this.anchorsTier === 'high') list = list.filter(a => a.count >= 10);
-          else if (this.anchorsTier === 'core') list = list.filter(a => a.count >= 5);
+          let list = this.serpIntelV6.signals || [];
+          if (this.anchorsTier === 'core') list = list.filter(a => a.count >= 3);
+          else if (this.anchorsTier === 'signal') list = list.filter(a => a.count >= 2);
+          else if (this.anchorsTier === 'high') list = list.filter(a => a.count >= 10);
           const q = (this.anchorsSearch || '').trim().toLowerCase();
-          if (q) list = list.filter(a => a.tag.toLowerCase().includes(q));
-          return list;
-        },
-
-        paginatedAnchorsTable() {
-          const list = this.filteredAnchorsList();
-          const start = (this.anchorsPage - 1) * this.anchorsPageSize;
-          return list.slice(start, start + this.anchorsPageSize);
-        },
-
-        totalAnchorsPages() {
-          return Math.max(1, Math.ceil(this.filteredAnchorsList().length / this.anchorsPageSize));
+          return q ? list.filter(a => a.tag.toLowerCase().includes(q)) : list;
         },
 
         get tagFrequencyMap() { return this._cachedTagFreqMap || {}; },
@@ -119,54 +259,43 @@ export function getKeywordsClientIntelMembers() {
 
         filterByVisualTag(tag) {
           const clean = String(tag || '').trim().toLowerCase();
+          this.activeVisualTagPair = null;
           this.activeVisualTagFilter = this.activeVisualTagFilter === clean ? '' : clean;
           this.activeTab = 'serp';
           this.pinPage = 1;
         },
 
+        filterByVisualTagPair(tagA, tagB) {
+          const a = String(tagA || '').trim();
+          const b = String(tagB || '').trim();
+          if (!a || !b) return;
+          const isSame = this.activeVisualTagPair && this.activeVisualTagPair.tagA.toLowerCase() === a.toLowerCase() && this.activeVisualTagPair.tagB.toLowerCase() === b.toLowerCase();
+          this.activeVisualTagFilter = '';
+          this.activeVisualTagPair = isSame ? null : { tagA: a, tagB: b };
+          this.activeTab = 'serp';
+          this.pinPage = 1;
+        },
+
         filterByDomain(domain) {
-          const clean = String(domain || '').trim().toLowerCase();
+          const clean = String(domain || '').trim().toLowerCase().replace(/^www\\./, '');
           this.activeDomainFilter = this.activeDomainFilter === clean ? '' : clean;
           this.activeTab = 'serp';
           this.pinPage = 1;
         },
 
-        computeSerpPowerPairs() {
-          const pins = this.analyzedPinsList;
-          const total = pins.length;
-          if (total < 2) return [];
-          const tagCounts = new Map();
-          const pairCounts = new Map();
-          for (const pin of pins) {
-            const tags = this.getPinVisualTags(pin).slice(0, 12);
-            const unique = Array.from(new Set(tags.map(t => t.toLowerCase())));
-            for (const t of unique) tagCounts.set(t, (tagCounts.get(t) || 0) + 1);
-            for (let i = 0; i < unique.length; i++) {
-              for (let j = i + 1; j < unique.length; j++) {
-                const a = unique[i] < unique[j] ? unique[i] : unique[j];
-                const b = unique[i] < unique[j] ? unique[j] : unique[i];
-                const key = a + '||' + b;
-                pairCounts.set(key, (pairCounts.get(key) || 0) + 1);
-              }
-            }
-          }
-          const out = [];
-          for (const [key, count] of pairCounts.entries()) {
-            if (count < 2) continue;
-            const [tagA, tagB] = key.split('||');
-            const pA = (tagCounts.get(tagA) || 1) / total;
-            const pB = (tagCounts.get(tagB) || 1) / total;
-            const lift = Number(((count / total) / Math.max(0.0001, pA * pB)).toFixed(1));
-            out.push({ tagA, tagB, count, supportPct: Math.round((count / total) * 100), lift });
-          }
-          return out.sort((a, b) => b.count - a.count || b.lift - a.lift).slice(0, 8);
+        filterByCreator(creator) {
+          const clean = this.decodeText(creator || '').replace(/^@+/, '').trim().toLowerCase();
+          this.activeCreatorFilter = this.activeCreatorFilter === clean ? '' : clean;
+          this.activeTab = 'serp';
+          this.pinPage = 1;
         },
+
+        computeSerpPowerPairs() { return this.serpIntelV6.powerPairs || []; },
 
         copySerpVisualBlueprint(pair) {
           if (!pair) return;
           const kw = this.selectedKeyword?.keyword || this.activeKeywordQuery || '';
-          const text = 'Visual blueprint for "' + kw + '": ' + pair.tagA + ' + ' + pair.tagB + ' (' + pair.count + ' ranking pins, ' + pair.lift + 'x lift)';
-          this.copyToClipboard(text, 'Copied visual blueprint.');
+          this.copyToClipboard('Visual blueprint for "' + kw + '": ' + pair.tagA + ' + ' + pair.tagB + ' (' + pair.count + ' ranking pins, ' + pair.lift + 'x lift)', 'Copied visual blueprint.');
         },
 
         async openPinInspector(pin) {
@@ -179,7 +308,6 @@ export function getKeywordsClientIntelMembers() {
           const reqId = ++this._dossierReqCounter;
           if (this._dossierAbortController) { try { this._dossierAbortController.abort(); } catch (_) {} }
           this._dossierAbortController = new AbortController();
-          this.$nextTick(() => { if (window.lucide) window.lucide.createIcons(); });
           await this.fetchPinDossier(pin.pin_id, this.selectedKeyword?.id, reqId, this._dossierAbortController.signal);
         },
 
@@ -192,47 +320,31 @@ export function getKeywordsClientIntelMembers() {
         async fetchPinDossier(pinId, keywordId, reqId, signal) {
           this.isDossierLoading = true;
           try {
-            const qs = keywordId
-              ? ('?keyword_id=' + encodeURIComponent(keywordId) + '&range=all')
-              : '?range=all';
-            const url = this.getApiUrl('/api/pins/' + encodeURIComponent(pinId) + qs);
-            const res = await (window.apiFetch || fetch)(url, { signal });
+            const qs = keywordId ? ('?keyword_id=' + encodeURIComponent(keywordId) + '&range=all') : '?range=all';
+            const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/pins/' + encodeURIComponent(pinId) + qs), { signal });
             if (reqId !== this._dossierReqCounter) return;
             if (res.ok) {
               const data = await res.json();
               if (reqId !== this._dossierReqCounter) return;
               this.dossierData = (data && data.success !== false) ? data : null;
-              if (
-                this.dossierData &&
-                !this.dossierData?.domain_summary?.is_linkless &&
-                this.dossierData?.creative?.destination_url &&
-                this.dossierData.creative.url_global_saves == null
-              ) {
+              if (this.dossierData && !this.dossierData?.domain_summary?.is_linkless && this.dossierData?.creative?.destination_url && this.dossierData.creative.url_global_saves == null) {
                 this.hydratePinUrlGlobalSaves(this.dossierData.creative.destination_url, pinId);
               }
             }
           } catch (_) {
           } finally {
-            if (reqId === this._dossierReqCounter) {
-              this.isDossierLoading = false;
-              this.$nextTick(() => { if (window.lucide) window.lucide.createIcons(); });
-            }
+            if (reqId === this._dossierReqCounter) this.isDossierLoading = false;
           }
         },
 
-        changeTrajectoryRange(range) {
-          this.trajectoryRange = range;
-        },
+        changeTrajectoryRange(range) { this.trajectoryRange = range; },
 
         visibleTrajectoryRows() {
-          const raw = Array.isArray(this.dossierData?.trajectory?.daily_rows)
-            ? this.dossierData.trajectory.daily_rows
-            : [];
+          const raw = Array.isArray(this.dossierData?.trajectory?.daily_rows) ? this.dossierData.trajectory.daily_rows : [];
           if (!raw.length) return [];
           const asc = [...raw].sort((a, b) => {
             const dCmp = String(a?.snapshot_date || '').localeCompare(String(b?.snapshot_date || ''));
-            if (dCmp !== 0) return dCmp;
-            return String(a?.recorded_at || '').localeCompare(String(b?.recorded_at || ''));
+            return dCmp !== 0 ? dCmp : String(a?.recorded_at || '').localeCompare(String(b?.recorded_at || ''));
           });
           if (this.trajectoryRange === '7d') return asc.slice(-7);
           if (this.trajectoryRange === '14d') return asc.slice(-14);
@@ -241,13 +353,13 @@ export function getKeywordsClientIntelMembers() {
         },
 
         nextInspectorPin() {
-          if (this.activeInspectorPinIndex < 0 || this.activeInspectorPinIndex >= this.filteredPins.length - 1) return;
-          this.openPinInspector(this.filteredPins[this.activeInspectorPinIndex + 1]);
+          if (this.activeInspectorPinIndex >= 0 && this.activeInspectorPinIndex < this.filteredPins.length - 1) {
+            this.openPinInspector(this.filteredPins[this.activeInspectorPinIndex + 1]);
+          }
         },
 
         prevInspectorPin() {
-          if (this.activeInspectorPinIndex <= 0) return;
-          this.openPinInspector(this.filteredPins[this.activeInspectorPinIndex - 1]);
+          if (this.activeInspectorPinIndex > 0) this.openPinInspector(this.filteredPins[this.activeInspectorPinIndex - 1]);
         },
 
         getInspectorAnnotations() {
@@ -259,16 +371,13 @@ export function getKeywordsClientIntelMembers() {
 
         copyAllInspectorTags() {
           const tags = this.getInspectorAnnotations();
-          if (!tags.length) return;
-          this.copyToClipboard(tags.join(', '), 'Copied ' + tags.length + ' tags.');
+          if (tags.length) this.copyToClipboard(tags.join(', '), 'Copied ' + tags.length + ' tags.');
         },
 
         async hydratePinUrlGlobalSaves(url, expectedPinId = null) {
           if (!url) return;
           const req = this._getReqGate('urlGlobalSaves').next();
-          const targetPinId = expectedPinId != null
-            ? String(expectedPinId)
-            : (this.activeInspectorPin?.pin_id != null ? String(this.activeInspectorPin.pin_id) : null);
+          const targetPinId = expectedPinId != null ? String(expectedPinId) : (this.activeInspectorPin?.pin_id != null ? String(this.activeInspectorPin.pin_id) : null);
           try {
             const opts = { timeout: 6000 };
             if (req.signal) opts.signal = req.signal;

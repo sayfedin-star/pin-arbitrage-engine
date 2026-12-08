@@ -197,7 +197,6 @@ export function getNewbornClientTableHelpersJs() {
         setTrendsPage(nextPage) {
           const totalPages = this.getTrendsTotalPages();
           this.trendsPage = Math.max(1, Math.min(totalPages, Math.floor(Number(nextPage) || 1)));
-          this.refreshIcons();
         },
 
         prevTrendsPage() {
@@ -212,7 +211,6 @@ export function getNewbornClientTableHelpersJs() {
           const n = Number(nextSize);
           this.trendsPageSize = (n === 10 || n === 25 || n === 50 || n === 100) ? n : 10;
           this.trendsPage = 1;
-          this.refreshIcons();
         },
 
         areAllCurrentPageTrendsSelected() {
@@ -299,7 +297,6 @@ export function getNewbornClientTableHelpersJs() {
             await Promise.all(workers);
           } finally {
             this.isHydratingSparklines = false;
-            this.refreshIcons();
           }
         },
 
@@ -357,7 +354,6 @@ export function getNewbornClientTableHelpersJs() {
             this.toast('Resolved exact volume for ' + resolved + ' of ' + targets.length + ' terms', 'success');
           } finally {
             this.isEnrichingTrendsPage = false;
-            this.refreshIcons();
           }
         },
   `;

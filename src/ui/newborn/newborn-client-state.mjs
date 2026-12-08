@@ -271,7 +271,6 @@ export function getNewbornClientStateJs() {
             this.activeRun = running;
             this.startPollingRun(this.activeRunId);
           }
-          this.refreshIcons();
         },
 
         async apiJson(url, options = {}) {
@@ -424,7 +423,6 @@ export function getNewbornClientStateJs() {
           } else if (this.activeView === 'history') {
             await this.loadOverviewAndRuns();
           }
-          this.refreshIcons();
         },
 
         async refreshWorkspace() {
@@ -433,7 +431,6 @@ export function getNewbornClientStateJs() {
             this.loadOverviewAndRuns(),
             this.loadCandidates(false)
           ]);
-          this.refreshIcons();
         },
 
         async onOmnibarSubmit() {

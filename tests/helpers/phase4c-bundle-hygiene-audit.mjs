@@ -27,7 +27,10 @@ import { getRadarPageHtml } from '../../src/ui/radar/index.mjs';
 import { getWatchlistPageHtml } from '../../src/ui/watchlist/index.mjs';
 import { getSettingsPageHtml } from '../../src/ui/settings/index.mjs';
 import { getLoginPageHtml } from '../../src/ui/login/index.mjs';
-import { assertPhase4BV5HtmlHygiene } from './ui-shell-alpine-audit.mjs';
+import {
+  assertNoXShowStringStyleCollisions,
+  assertPhase4BV5HtmlHygiene
+} from './ui-shell-alpine-audit.mjs';
 
 const EMOJI_RE = /\p{Extended_Pictographic}/u;
 const EATEN_REGEX_CTRL_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f]/;
@@ -155,11 +158,29 @@ export function runPhase4CBundleAndSsrHygieneAudits() {
   const assets = listClientJsAssets();
   assert.equal(assets.length, 10, 'Expected strictly 10 built client JS assets');
 
-  // 2. Self-verify negative AST probes (zero disk reads)
+  // 2. Self-verify negative AST & x-show/:style collision probes (zero disk reads)
   const dupProbe = inspectBundleAstHygiene('function f(){ return { a: 1, b: 2, a: 3 }; }', 'dup-probe');
   assert.ok(dupProbe.duplicateKeys.length >= 1, 'AST detector must catch duplicate mixin object keys');
   const regexProbe = inspectBundleAstHygiene('const r = /\x08w/g;', 'regex-probe');
   assert.ok(regexProbe.eatenRegexes.length >= 1, 'AST detector must catch backslash-eaten regexes');
+  assert.throws(
+    () => assertNoXShowStringStyleCollisions('<div x-show="open" :style="\'left:\' + x + \'px\'"></div>', 'probe-xshow-str'),
+    /Same-element x-show \+ string :style collision detected/,
+    'Same-element x-show + string :style must fail CI unconditionally'
+  );
+  assert.throws(
+    () => assertNoXShowStringStyleCollisions('<div x-show="annotationPopover.open" x-bind:style="\'left:\' + annotationPopover.x + \'px\'"></div>', 'probe-xshow-xbind'),
+    /Same-element x-show \+ string :style collision detected/,
+    'No legacy annotationPopover or x-bind:style exemption may bypass the x-show collision ban'
+  );
+  assert.doesNotThrow(
+    () => assertNoXShowStringStyleCollisions('<div x-show="open" :style="{ left: x + \'px\' }"></div>', 'probe-xshow-obj'),
+    'Same-element x-show + ObjectExpression :style must pass'
+  );
+  assert.doesNotThrow(
+    () => assertNoXShowStringStyleCollisions('<template x-if="open"><div :style="\'left:\' + x + \'px\'"></div></template>', 'probe-xif-str'),
+    'Separate <template x-if> + string :style child must pass'
+  );
 
   // 3. Audit all 10 client bundles + PAE_SHELL_TEXT
   const bundles = [['pae-shell', PAE_SHELL_TEXT], ...assets.map((a) => [a.name, a.code])];

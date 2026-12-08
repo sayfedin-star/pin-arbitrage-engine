@@ -154,7 +154,7 @@ export function getDomainsStudioHubArticlesHtml() {
                                         @click="toggleArticleExpand(art.clean_slug)"
                                         :aria-expanded="Boolean(dossierExpandedArticles[art.clean_slug])"
                                         :aria-label="'Toggle pins for ' + art.clean_slug"
-                                        class="w-7 h-7 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 inline-flex items-center justify-center transition cursor-pointer">
+                                        class="w-7 h-7 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-slate-100 inline-flex items-center justify-center transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">
                                   <i data-lucide="chevron-down" class="w-3.5 h-3.5 transition-transform" :class="{ 'rotate-180': dossierExpandedArticles[art.clean_slug] }" aria-hidden="true"></i>
                                 </button>
                               </div>
@@ -235,7 +235,7 @@ export function getDomainsStudioHubArticlesHtml() {
 
                               <div class="py-3 px-3 text-right flex items-center justify-end gap-1.5">
                                 <button type="button" @click="copyToClipboard(art.sample_url || art.clean_slug, 'Copied article URL')"
-                                        class="p-1.5 rounded-lg border border-slate-200 dark:border-slate-800 text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
+                                        class="inline-flex items-center justify-center w-7 h-7 rounded-lg border border-slate-200 dark:border-slate-800 text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
                                         title="Copy URL"
                                         aria-label="Copy article URL">
                                   <i data-lucide="clipboard-list" class="w-3.5 h-3.5" aria-hidden="true"></i>

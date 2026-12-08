@@ -107,7 +107,6 @@ export function getKeywordsClientUiHelpersMembers() {
             y: Math.round(y)
           };
           this.expandedPinTagIds = { [pinId]: true };
-          this.$nextTick(() => { if (window.lucide) window.lucide.createIcons(); });
         },
 
         closeAnnotationPopover() {
@@ -159,7 +158,6 @@ export function getKeywordsClientUiHelpersMembers() {
             this.showToast('Failed to launch Related Pins Graph: ' + err.message, 'error');
           } finally {
             this.isLaunchingRelatedGraph = false;
-            this.$nextTick(() => { if (window.lucide) window.lucide.createIcons(); });
           }
         },
 
@@ -172,6 +170,7 @@ export function getKeywordsClientUiHelpersMembers() {
         serpTabBadgeClass(tab, variant = 'default') {
           if (this.activeTab === tab) return 'bg-white/20 text-white dark:bg-slate-900/15 dark:text-slate-900';
           if (variant === 'amber') return 'bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300';
+          if (variant === 'emerald') return 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400';
           return 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300';
         },
 
@@ -222,7 +221,6 @@ export function getKeywordsClientUiHelpersMembers() {
 
         setPopularPinsView(mode) {
           this.popularPinsView = mode;
-          this.$nextTick(() => { if (window.lucide) window.lucide.createIcons(); });
         },
 
         popularPinsBtnClass(mode) {

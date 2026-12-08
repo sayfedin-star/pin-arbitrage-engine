@@ -16,7 +16,6 @@ export function getKeywordsClientIntakeMembers() {
             this.intakeForm.extract_newborn_pins = true;
           }
           this.isIntakeModalOpen = true;
-          this.$nextTick(() => { if (window.lucide) window.lucide.createIcons(); });
         },
 
         closeIntakeModal() {
@@ -131,7 +130,6 @@ export function getKeywordsClientIntakeMembers() {
 
             this.intakeExpansionCandidates = items;
             this.showToast('Loaded ' + items.length + ' expansion suggestions across 4 sources.', 'success');
-            this.$nextTick(() => { if (window.lucide) window.lucide.createIcons(); });
           } catch (err) {
             this.showToast('Expansion preview failed: ' + err.message, 'error');
           } finally {
@@ -343,7 +341,6 @@ export function getKeywordsClientIntakeMembers() {
           this.fleetDispatchScope = 'all_pins';
           this.fleetDispatchMaxPins = Number(kwObj?.target_pin_count || this.appSettings?.default_serp_top_n || 25);
           this.isFleetDispatchModalOpen = true;
-          this.$nextTick(() => { if (window.lucide) window.lucide.createIcons(); });
         },
 
         onFleetTargetKeywordChange() {

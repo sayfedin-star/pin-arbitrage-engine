@@ -1,0 +1,119 @@
+/**
+ * src/modules/keywords/displaced-helpers.mjs
+ *
+ * Pure formatting, wire-sanitization, and SERP vacuum opportunity scoring helpers (`< 150 LOC`).
+ * Pure leaf imported by `src/modules/keywords/displaced-and-tombstones.mjs`.
+ */
+
+import { decodeHtmlEntities, toSafePrimitiveString } from '../../domain/normalizers.mjs';
+import {
+  decodeWireTextOnce,
+  isWireDecoded,
+  markWireDecoded,
+  sanitizeHttpUrl,
+  sanitizeWireAnnotations,
+  sanitizeWireMetadata
+} from '../../domain/wire-sanitizer.mjs';
+
+export function sanitizeVisualAnnotationsWire(raw) {
+  return Array.isArray(raw) ? sanitizeWireAnnotations(raw) : raw;
+}
+
+/**
+ * Calculates continuous Decay- & Competition-Adjusted SERP Vacuum Opportunity Score (0..100).
+ */
+export function computeVacuumOpportunityScore({
+  lastKnownRank = 30,
+  domainlessTop10Count = 0,
+  saveCount = 0,
+  medianTop10Saves = 100
+} = {}) {
+  const rank = Math.max(1, Number(lastKnownRank || 30));
+  const rankScore = 55.0 * Math.exp(-0.045 * (rank - 1));
+  const domainlessGapScore = Math.min(25, Number(domainlessTop10Count || 0) * 8);
+  const savesRatio = Number(saveCount || 0) / Math.max(100, Number(medianTop10Saves || 100));
+  const compScore = Math.min(20, Math.round(15.0 * savesRatio));
+  return Math.min(100, Math.max(10, Math.round(rankScore + domainlessGapScore + compScore)));
+}
+
+/**
+ * Slims heavy universal_master_pins.metadata JSONB (~2.4 KiB/pin) down to the exact
+ * allowlist consumed by SERP Matrix, Cards, Intelligence, and Pin Row UIs.
+ */
+export function slimSerpPinMetadata(rawMeta) {
+  if (!rawMeta || typeof rawMeta !== 'object' || Array.isArray(rawMeta)) return {};
+  const metaDecoded = isWireDecoded(rawMeta);
+  const slim = {};
+  const scalarKeys = [
+    'pin_age_days', 'format', 'aspect_ratio', 'aspect_ratio_tier',
+    'is_new', 'rank_delta', 'prev_rank', 'baseline_date',
+    'is_deleted', 'status', 'raw_saves', 'repin_count',
+    'board_name', 'creation_method', 'method', 'created_at', 'created_at_pinterest'
+  ];
+  for (const k of scalarKeys) {
+    if (rawMeta[k] !== undefined && rawMeta[k] !== null && rawMeta[k] !== '') {
+      slim[k] = k === 'board_name' ? decodeWireTextOnce(rawMeta[k], metaDecoded) : rawMeta[k];
+    }
+  }
+  if (rawMeta.deltas && typeof rawMeta.deltas === 'object' && !Array.isArray(rawMeta.deltas)) {
+    slim.deltas = sanitizeWireMetadata(rawMeta.deltas, { parseJson: false });
+  }
+  if (rawMeta.pinner && typeof rawMeta.pinner === 'object') {
+    const p = rawMeta.pinner;
+    const pinnerDecoded = metaDecoded || isWireDecoded(p);
+    const slimPinner = {};
+    if (p.username) slimPinner.username = p.username;
+    if (p.full_name) slimPinner.full_name = decodeWireTextOnce(p.full_name, pinnerDecoded);
+    if (p.follower_count !== undefined && p.follower_count !== null) slimPinner.follower_count = p.follower_count;
+    if (p.image_small_url) {
+      const safeAvatar = sanitizeHttpUrl(toSafePrimitiveString(p.image_small_url));
+      if (safeAvatar) slimPinner.image_small_url = safeAvatar;
+    }
+    if (Object.keys(slimPinner).length > 0) slim.pinner = markWireDecoded(slimPinner);
+  }
+  return markWireDecoded(slim);
+}
+
+/**
+ * Formats and wire-sanitizes a single displaced SERP pin row in place, computing
+ * vacuum opportunity score when absent.
+ */
+export function formatDisplacedPinRow(pin, { domainlessTop10Count = 0, medianTop10Saves = 500 } = {}) {
+  pin.save_count = pin.save_count != null ? Number(pin.save_count) : (pin.current_saves != null ? Number(pin.current_saves) : null);
+  pin.repin_count = pin.repin_count != null ? Number(pin.repin_count) : (pin.current_repins != null ? Number(pin.current_repins) : null);
+  pin.comment_count = pin.comment_count != null ? Number(pin.comment_count) : (pin.current_comments != null ? Number(pin.current_comments) : null);
+  pin.share_count = pin.share_count != null ? Number(pin.share_count) : (pin.current_shares != null ? Number(pin.current_shares) : null);
+  if (pin.daily_save_velocity === undefined && pin.calculated_velocity !== undefined) {
+    pin.daily_save_velocity = pin.calculated_velocity != null ? Number(pin.calculated_velocity) : null;
+  } else if (pin.daily_save_velocity !== null && pin.daily_save_velocity !== undefined) {
+    pin.daily_save_velocity = Number(pin.daily_save_velocity);
+  }
+  pin.guest_seen_count = Number(pin.guest_seen_count || 0);
+  pin.last_known_guest_rank = pin.last_known_guest_rank != null ? Number(pin.last_known_guest_rank) : null;
+  pin.current_saves = pin.save_count;
+  pin.current_repins = pin.repin_count;
+  pin.current_comments = pin.comment_count;
+  pin.current_shares = pin.share_count;
+  pin.destination_url = sanitizeHttpUrl(toSafePrimitiveString(pin.destination_url));
+  pin.image_url = sanitizeHttpUrl(toSafePrimitiveString(pin.image_url));
+  if (Array.isArray(pin.annotations)) pin.annotations = sanitizeVisualAnnotationsWire(pin.annotations);
+  if (pin.title != null) pin.title = decodeHtmlEntities(pin.title);
+  if (pin.description != null) pin.description = decodeHtmlEntities(pin.description);
+  if (pin.seo_alt_text != null) pin.seo_alt_text = decodeHtmlEntities(pin.seo_alt_text);
+  const rawBoardName = pin.board_name || pin.metadata?.board_name || null;
+  pin.board_name = rawBoardName != null ? decodeHtmlEntities(rawBoardName) : null;
+  pin.creation_method = pin.creation_method || pin.metadata?.creation_method || pin.metadata?.method || null;
+  pin.created_at_pinterest = pin.created_at_pinterest || pin.metadata?.created_at_pinterest || pin.metadata?.created_at || null;
+  pin.metadata = slimSerpPinMetadata(pin.metadata);
+  markWireDecoded(pin);
+
+  if (!pin.vacuum_opportunity_score || pin.vacuum_opportunity_score === 0) {
+    pin.vacuum_opportunity_score = computeVacuumOpportunityScore({
+      lastKnownRank: pin.last_known_rank ?? pin.last_known_guest_rank ?? 30,
+      domainlessTop10Count,
+      saveCount: pin.save_count,
+      medianTop10Saves
+    });
+  }
+  return pin;
+}

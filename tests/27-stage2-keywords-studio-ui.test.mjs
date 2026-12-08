@@ -17,12 +17,15 @@ import {
   instantiateStudioWithShell
 } from './helpers/ui-shell-alpine-audit.mjs';
 import { inspectBundleAstHygiene } from './helpers/phase4c-bundle-hygiene-audit.mjs';
+import {
+  runKeywordsV6ShrinkageAndOverlayAssertions,
+  runKeywordsV6RatioAndPopularPinsTests,
+  runKeywordsV6NewbornTabTests,
+  runKeywordsV6IntelBentoTests
+} from './helpers/t27-keywords-v6-bento-tests.mjs';
 
 function makeJsonResponse(body, status = 200) {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { 'content-type': 'application/json' }
-  });
+  return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 }
 
 function createKeywordsVmRig({ fetchImpl = null, pathname = '/keywords' } = {}) {
@@ -72,24 +75,12 @@ describe('27. Stage 2 Keyword SERP Studio (/keywords) — SSR Hygiene, Byte Budg
     assert.equal(kwAsset.code.includes("localStorage.setItem('theme'"), false, 'keywords bundle must persist pa_theme instead of legacy theme');
 
     const rig = createKeywordsVmRig({ pathname: '/campaigns/42/keywords' });
-    assertAlpineTemplateBindings({
-      html: rootHtml,
-      appInstance: rig.appInstance,
-      win: rig.win,
-      doc: rig.doc,
-      storage: rig.storage,
-      extraScopes: [rig.wsSwitcherApp, rig.cmdPaletteApp],
-      label: 'keywords-ui (stage2 root)'
-    });
-    assertAlpineTemplateBindings({
-      html: folderHtml,
-      appInstance: rig.appInstance,
-      win: rig.win,
-      doc: rig.doc,
-      storage: rig.storage,
-      extraScopes: [rig.wsSwitcherApp, rig.cmdPaletteApp],
-      label: 'keywords-ui (stage2 folder)'
-    });
+    for (const [label, html] of [['keywords-ui (stage2 root)', rootHtml], ['keywords-ui (stage2 folder)', folderHtml]]) {
+      assertAlpineTemplateBindings({
+        html, appInstance: rig.appInstance, win: rig.win, doc: rig.doc, storage: rig.storage,
+        extraScopes: [rig.wsSwitcherApp, rig.cmdPaletteApp], label
+      });
+    }
   });
 
   it('builds untruncated clickable /ideas/<slug>/<id>/ taxonomy breadcrumbs and renders leaf Search Volume with strict null -> — vs 0 -> 0 semantics', async () => {
@@ -99,13 +90,7 @@ describe('27. Stage 2 Keyword SERP Studio (/keywords) — SSR Hygiene, Byte Budg
         if (u.startsWith('/api/keywords/serp-compare')) {
           return makeJsonResponse({
             success: true,
-            keyword: {
-              id: 7,
-              keyword: 'boho lamp',
-              interest_id: '925056443165',
-              search_volume: null,
-              target_pin_count: 25
-            },
+            keyword: { id: 7, keyword: 'boho lamp', interest_id: '925056443165', search_volume: null, target_pin_count: 25 },
             taxonomy_chain: [
               { name: 'Home &amp; Decor', url: 'https://www.pinterest.com/ideas/home-decor/935249274030/', id: '935249274030' },
               { name: 'Lighting', url: '/ideas/lighting/901234567890/', id: '901234567890' },
@@ -113,24 +98,11 @@ describe('27. Stage 2 Keyword SERP Studio (/keywords) — SSR Hygiene, Byte Budg
               { name: 'Boho Lamp', url: '', id: '925056443165' }
             ],
             current_pins: Array.from({ length: 25 }, (_, i) => ({
-              pin_id: String(100000000000 + i),
-              rank_position: i + 1,
-              guest_rank_position: i < 15 ? i + 1 : null,
-              title: `Pin ${i + 1}`,
-              daily_save_velocity: null
+              pin_id: String(100000000000 + i), rank_position: i + 1, guest_rank_position: i < 15 ? i + 1 : null, title: `Pin ${i + 1}`, daily_save_velocity: null
             })),
-            dropped_out_pins: [],
-            unresolved_guest_pins: [],
-            promoted_pins: [],
+            dropped_out_pins: [], unresolved_guest_pins: [], promoted_pins: [],
             stats: { total: 25, climbed: 6, dropped: 3, stable: 14, new_entries: 2, dropped_out: 0 },
-            dual_serp_stats: {
-              dual_count: 15,
-              auth_only_count: 10,
-              guest_only_count: 0,
-              guest_unresolved_total: 0,
-              promoted_active_count: 1,
-              promoted_total_count: 2
-            }
+            dual_serp_stats: { dual_count: 15, auth_only_count: 10, guest_only_count: 0, guest_unresolved_total: 0, promoted_active_count: 1, promoted_total_count: 2 }
           });
         }
         if (u.startsWith('/api/keywords/trends')) return makeJsonResponse({ success: true, data: {} });
@@ -191,18 +163,11 @@ describe('27. Stage 2 Keyword SERP Studio (/keywords) — SSR Hygiene, Byte Budg
               { pin_id: '102', rank_position: 4, guest_rank_position: null, last_known_guest_rank: 8, serp_presence: 'auth_only', title: 'Auth Pin', daily_save_velocity: 0 },
               { pin_id: '103', rank_position: null, guest_rank_position: 2, guest_seen_count: 5, serp_presence: 'guest_only', title: 'Guest Gem Pin', daily_save_velocity: null }
             ],
-            unresolved_guest_pins: [
-              {
-                image_signature: 'abcdef0123456789abcdef0123456789',
-                guest_rank_position: 6,
-                guest_seen_count: 3,
-                title: 'Rustic Fall &amp; Wreath',
-                clean_domain: 'craftblog.example',
-                image_url: 'https://i.pinimg.com/236x/11/22/33.jpg',
-                destination_url: 'https://craftblog.example/wreath',
-                serp_presence: 'guest_unresolved'
-              }
-            ],
+            unresolved_guest_pins: [{
+              image_signature: 'abcdef0123456789abcdef0123456789', guest_rank_position: 6, guest_seen_count: 3,
+              title: 'Rustic Fall &amp; Wreath', clean_domain: 'craftblog.example',
+              image_url: 'https://i.pinimg.com/236x/11/22/33.jpg', destination_url: 'https://craftblog.example/wreath', serp_presence: 'guest_unresolved'
+            }],
             dropped_out_pins: [
               { pin_id: '104', rank_position: null, last_known_rank: null, last_known_guest_rank: 9, is_displaced: true, title: 'Vault Guest Pin' }
             ],
@@ -214,34 +179,14 @@ describe('27. Stage 2 Keyword SERP Studio (/keywords) — SSR Hygiene, Byte Budg
           const activeOnly = u.includes('active_only=true');
           const allAds = [
             {
-              ad_identity_key: '900111222333',
-              pin_id: '900111222333',
-              last_auth_slot: 1,
-              last_guest_slot: 2,
-              best_slot: 1,
-              ad_seen_count: 4,
-              is_active_latest: true,
-              advertiser_name: 'Autumn Decor Co',
-              clean_domain: 'autumndecor.example',
-              title: 'Sponsored Fall Wreath',
-              destination_url: 'https://autumndecor.example/shop',
-              image_url: 'https://i.pinimg.com/236x/aa/bb/cc.jpg',
-              last_seen_at: '2026-12-06T00:00:00Z'
+              ad_identity_key: '900111222333', pin_id: '900111222333', last_auth_slot: 1, last_guest_slot: 2, best_slot: 1,
+              ad_seen_count: 4, is_active_latest: true, advertiser_name: 'Autumn Decor Co', clean_domain: 'autumndecor.example',
+              title: 'Sponsored Fall Wreath', destination_url: 'https://autumndecor.example/shop', image_url: 'https://i.pinimg.com/236x/aa/bb/cc.jpg', last_seen_at: '2026-12-06T00:00:00Z'
             },
             {
-              ad_identity_key: 'sig:11112222333344445555666677778888',
-              pin_id: null,
-              last_auth_slot: null,
-              last_guest_slot: 5,
-              best_slot: 5,
-              ad_seen_count: 2,
-              is_active_latest: false,
-              advertiser_name: 'Old Season Ads',
-              clean_domain: 'oldseason.example',
-              title: 'Archived Ad Creative',
-              destination_url: 'https://oldseason.example/ad',
-              image_url: 'https://i.pinimg.com/236x/dd/ee/ff.jpg',
-              last_seen_at: '2026-11-20T00:00:00Z'
+              ad_identity_key: 'sig:11112222333344445555666677778888', pin_id: null, last_auth_slot: null, last_guest_slot: 5, best_slot: 5,
+              ad_seen_count: 2, is_active_latest: false, advertiser_name: 'Old Season Ads', clean_domain: 'oldseason.example',
+              title: 'Archived Ad Creative', destination_url: 'https://oldseason.example/ad', image_url: 'https://i.pinimg.com/236x/dd/ee/ff.jpg', last_seen_at: '2026-11-20T00:00:00Z'
             }
           ];
           const rows = activeOnly ? allAds.filter((a) => a.is_active_latest) : allAds;
@@ -457,5 +402,12 @@ describe('27. Stage 2 Keyword SERP Studio (/keywords) — SSR Hygiene, Byte Budg
     kw.isDark = false;
     kw.applyTheme();
     assert.equal(rig.storage.getItem('pa_theme'), 'light');
+  });
+
+  it('verifies V6 SSR shrinkage (< 250 KiB), overlay fixes, Auth ratio with guest_only, unified Popular Pins, standalone Newborn tab, and 6-module Intelligence Bento', async () => {
+    runKeywordsV6ShrinkageAndOverlayAssertions();
+    await runKeywordsV6RatioAndPopularPinsTests(createKeywordsVmRig);
+    await runKeywordsV6NewbornTabTests(createKeywordsVmRig);
+    runKeywordsV6IntelBentoTests(createKeywordsVmRig);
   });
 });

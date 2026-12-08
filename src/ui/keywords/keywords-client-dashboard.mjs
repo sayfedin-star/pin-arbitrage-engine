@@ -228,7 +228,6 @@ export function getKeywordsClientDashboardMembers() {
             const data = await res.json();
             const rows = Array.isArray(data) ? data : (data.keywords || data.data || []);
             this.keywords = rows.map(k => this.normalizeKeyword(k));
-            this.$nextTick(() => { if (window.lucide) window.lucide.createIcons(); });
           } catch (err) {
             console.error('fetchKeywords error:', err);
             this.showToast('Failed to load keywords: ' + err.message, 'error');

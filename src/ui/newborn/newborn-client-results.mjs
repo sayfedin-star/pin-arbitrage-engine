@@ -39,7 +39,6 @@ export function getNewbornClientResultsJs() {
           } finally {
             if (!signal || !signal.aborted) {
               this.isLoading = false;
-              this.refreshIcons();
             }
           }
         },
@@ -148,7 +147,6 @@ export function getNewbornClientResultsJs() {
             this.toast('Failed to load pin preview: ' + err.message, 'error');
           } finally {
             this.isLoadingDossier = false;
-            this.refreshIcons();
           }
         },
 
@@ -179,7 +177,6 @@ export function getNewbornClientResultsJs() {
           this.promotePinIds = ids;
           this.promoteForm.folderId = this.scopedFolderId || this.targetCampaignFolderId || '';
           this.promoteModalOpen = true;
-          this.refreshIcons();
         },
 
         async submitPromotePins() {
@@ -243,7 +240,6 @@ export function getNewbornClientResultsJs() {
           this.quickCampaignTarget = target;
           this.quickCampaignName = '';
           this.quickCampaignModalOpen = true;
-          this.refreshIcons();
         },
 
         closeQuickCampaignModal() {

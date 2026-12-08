@@ -2,131 +2,31 @@
  * src/routes/newborn-runs-routes.mjs
  *
  * Native Fastify Route Plugin for Newborn Runs, Scheduled Re-Hunt Dispatch, Discover,
- * Snowball & Fleet Dispatch (`< 380 LOC`).
- * Idea Intelligence and Cluster Build/Enrich/Hunt routes are mounted from `./newborn-cluster-routes.mjs`.
+ * Snowball & Fleet Dispatch (`< 395 LOC`).
+ * Hunt execution dispatch lives in `./newborn-dispatch-helper.mjs`;
+ * Idea Intelligence & Cluster routes are mounted from `./newborn-cluster-routes.mjs`.
  */
 
 import { dispatchGitHubWorkflow, validateWorkflowChoiceInputs } from '../http/github-workflow.mjs';
 import { toSafePrimitiveString } from '../domain/normalizers.mjs';
-import { buildRelatedPinsStatus, getWorkspaceSettingsBundle } from '../modules/workspaces/context.mjs';
 import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.mjs';
 import { parseSmartHuntInput } from '../modules/newborn/surface-normalizers.mjs';
 import { sanitizeNewbornRunRow, listNewbornRuns, deleteNewbornRun, deleteNewbornRunsBulk, clearFailedAndEmptyNewbornRuns } from '../modules/newborn/queries.mjs';
-import { getNewbornRunById, enqueueNewbornRun, cancelNewbornRun, createFleetBackedNewbornRun } from '../modules/newborn/run-queue.mjs';
-import { validateNewbornPreflightSurfaces, triggerDueNewbornRehunts } from '../modules/newborn/rehunt-scheduler.mjs';
+import { getNewbornRunById, cancelNewbornRun } from '../modules/newborn/run-queue.mjs';
+import { triggerDueNewbornRehunts } from '../modules/newborn/rehunt-scheduler.mjs';
 import { launchManualRelatedSeedDeep } from '../modules/related-pins/seed-deep-dispatch.mjs';
 import { assertPinVisibleWithAnchor } from '../modules/workspaces/ownership-sql.mjs';
-import { jsonResponse, clampLimit, checkPinterestCircuitBreaker, isValidPinId, redactSecrets } from '../http/security-and-response.mjs';
+import { jsonResponse, clampLimit, isValidPinId, redactSecrets } from '../http/security-and-response.mjs';
 import {
-  deepMergePlain, buildHuntOverridesFromBody, computeEstimatedPinBudget, resolveExecutionMode,
+  deepMergePlain, buildHuntOverridesFromBody, computeEstimatedPinBudget,
   resolveOptionalFolderInWorkspace, resolveNewbornFolderInput, resolveNewbornRunInput, resolveNewbornClusterInput,
-  sendDirectModeCircuitBreaker, handleNewbornRouteError, validateNewbornQueryOwnership,
+  handleNewbornRouteError, validateNewbornQueryOwnership,
   assertOptionalSettingsPlainObject, parseDeleteNewbornRunsTarget
 } from './newborn-helpers.mjs';
+import { dispatchHuntExecution, normalizeDiscoverKeywordsField } from './newborn-dispatch-helper.mjs';
 import { registerNewbornClusterRoutes } from './newborn-cluster-routes.mjs';
 
-const buildRouterOpts = (env) => ({ env, ...(typeof env?.NEWBORN_FETCH_IMPL === 'function' ? { fetchImpl: env.NEWBORN_FETCH_IMPL } : {}) });
 const invalidRunIdResp = (rawRunId) => jsonResponse({ success: false, error: 'BAD_REQUEST', message: `Invalid run ID "${rawRunId}". Expected a positive integer.` }, 400, -1);
-const sanitizeDispatchPayload = (res) => (res && typeof res === 'object' && res.run ? { ...res, run: sanitizeNewbornRunRow(res.run) } : res);
-
-function normalizeDiscoverKeywordsField(raw) {
-  if (raw === undefined || raw === null) return [];
-  if (Array.isArray(raw)) return raw;
-  if (typeof raw === 'string') {
-    return raw.split(/[\n,;]+/).map((s) => s.trim()).filter(Boolean);
-  }
-  return [raw];
-}
-
-async function dispatchHuntExecution({
-  sql, workspaceId, env, ctx, reply, body,
-  runType, keywordsCount, estimatedPins, defaultShards,
-  fleetOpts, directOpts, fleetErrorMsg, extraFields = {}
-}) {
-  assertOptionalSettingsPlainObject(body);
-  const bundle = sql
-    ? await getWorkspaceSettingsBundle(sql, workspaceId, { includeNewborn: true, includeCookieEnc: true, env })
-    : null;
-  const wsSettings = bundle?.wsSettings || null;
-  const relatedPinsStatus = buildRelatedPinsStatus(wsSettings?.pin_graph_rules);
-
-  const isSnowball = runType === 'snowball';
-  const baseOverrides = fleetOpts?.settingsOverrides ?? directOpts?.settingsOverrides ?? null;
-  const preflight = await validateNewbornPreflightSurfaces(sql, {
-    workspaceId,
-    env,
-    settingsOverrides: baseOverrides,
-    isSnowball,
-    wsSettings,
-    resolvedCookie: bundle?.resolvedCookie || null,
-    preloadedRow: bundle ? bundle.newbornSettings : undefined
-  });
-  if (!preflight.ok) {
-    return jsonResponse({
-      success: false,
-      error: preflight.error,
-      message: preflight.message,
-      guest_dead_surfaces: preflight.guest_dead_surfaces || []
-    }, preflight.status || 400, -1);
-  }
-  const effectiveFleetOpts = fleetOpts ? { ...fleetOpts, settingsOverrides: preflight.sanitized_overrides, wsSettings } : fleetOpts;
-  const effectiveDirectOpts = directOpts
-    ? {
-        ...directOpts,
-        settingsOverrides: preflight.sanitized_overrides,
-        wsSettings,
-        resolvedCookie: bundle?.resolvedCookie || null,
-        preloadedRow: bundle ? bundle.newbornSettings : undefined
-      }
-    : directOpts;
-  const preflightMeta = preflight.warnings.length > 0
-    ? { preflight_warnings: preflight.warnings, stripped_surfaces: preflight.stripped_surfaces }
-    : {};
-
-  const computedEstimatedPins = typeof estimatedPins === 'function' ? estimatedPins(wsSettings) : estimatedPins;
-  const explicitRequestedMode = body?.execution_mode ?? null;
-  const effectiveRequestedMode = explicitRequestedMode || wsSettings?.execution_mode || 'fleet';
-  const modeDecision = resolveExecutionMode({ requestedMode: effectiveRequestedMode, keywordsCount, estimatedPins: computedEstimatedPins, env });
-  if (modeDecision.error) {
-    return jsonResponse({ success: false, error: modeDecision.error, message: modeDecision.message }, modeDecision.status || 400, -1);
-  }
-  const folderId = body?.folder_id ?? null;
-
-  if (modeDecision.mode === 'fleet') {
-    const parsedShards = (typeof body?.shards === 'number' || typeof body?.shards === 'string') ? Number(body.shards) : NaN;
-    const requestedShards = Number.isFinite(parsedShards) && parsedShards > 0
-      ? Math.min(20, Math.max(1, parsedShards))
-      : Math.min(20, Math.max(1, defaultShards));
-    const fleetRes = await createFleetBackedNewbornRun(sql, { runType, folderId, workspaceId, shards: requestedShards, env, ...effectiveFleetOpts });
-    if (!fleetRes.ok) {
-      return jsonResponse({ success: false, error: fleetRes.error || 'DISPATCH_FAILED', message: fleetRes.message || fleetErrorMsg }, fleetRes.status || 502, -1);
-    }
-    return jsonResponse({
-      success: true,
-      estimated_pins: computedEstimatedPins,
-      related_pins_status: fleetRes.related_pins_status || relatedPinsStatus,
-      ...preflightMeta,
-      ...extraFields,
-      ...sanitizeDispatchPayload(fleetRes)
-    }, 202, -1);
-  }
-
-  const cb = await checkPinterestCircuitBreaker(env);
-  if (cb?.active) return sendDirectModeCircuitBreaker(cb, reply);
-
-  const queued = await enqueueNewbornRun(sql, {
-    runType, folderId, workspaceId, enableRelatedPins: false,
-    routerOptions: buildRouterOpts(env), env, ctx, ...effectiveDirectOpts
-  });
-  return jsonResponse({
-    success: true,
-    estimated_pins: computedEstimatedPins,
-    related_pins_status: queued.related_pins_status || relatedPinsStatus,
-    ...preflightMeta,
-    ...extraFields,
-    ...sanitizeDispatchPayload(queued)
-  }, 202, -1);
-}
 
 export async function newbornRunsRoutesPlugin(app) {
   // 1. GET & DELETE /api/newborn/runs
@@ -380,9 +280,6 @@ export async function newbornRunsRoutesPlugin(app) {
   });
 
   // 4D. POST /api/newborn/scheduled-rehunt/trigger
-  // Authenticated via Fastify Dual Auth Gate (`x-api-key` / `Authorization: Bearer` / session).
-  // Invoked at the end of Daily Pulse Stage 2 so the VPS server dispatches due Newborn re-hunts
-  // using its configured GitHub PAT (avoiding GitHub Actions `GITHUB_TOKEN` recursive suppression).
   app.post('/api/newborn/scheduled-rehunt/trigger', async (request) => {
     const { sql, env } = request.paeApi;
     const body = await request.json().catch(() => ({}));

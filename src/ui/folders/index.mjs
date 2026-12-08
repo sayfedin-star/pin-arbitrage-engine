@@ -52,7 +52,7 @@ ${renderSharedDocumentHead({
       <section class="p-4 sm:p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div class="flex items-center space-x-3.5">
           <div class="w-10 h-10 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 flex items-center justify-center shrink-0">
-            <i data-lucide="folder-kanban" class="w-5 h-5"></i>
+            <i data-lucide="folder-kanban" class="w-5 h-5" aria-hidden="true"></i>
           </div>
           <div>
             <h2 class="text-lg sm:text-xl font-bold tracking-tight text-slate-900 dark:text-slate-100">Campaigns</h2>
@@ -62,19 +62,19 @@ ${renderSharedDocumentHead({
 
         <div class="flex flex-wrap items-center gap-2">
           <a href="/keywords" class="px-3 py-1.5 rounded-lg text-xs font-medium bg-white hover:bg-slate-50 dark:bg-slate-950 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-800 transition inline-flex items-center space-x-1.5">
-            <i data-lucide="search" class="w-3.5 h-3.5 text-slate-400"></i>
+            <i data-lucide="search" class="w-3.5 h-3.5 text-slate-400" aria-hidden="true"></i>
             <span>Keywords</span>
           </a>
           <a href="/discover" class="px-3 py-1.5 rounded-lg text-xs font-medium bg-white hover:bg-slate-50 dark:bg-slate-950 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-800 transition inline-flex items-center space-x-1.5">
-            <i data-lucide="compass" class="w-3.5 h-3.5 text-slate-400"></i>
+            <i data-lucide="compass" class="w-3.5 h-3.5 text-slate-400" aria-hidden="true"></i>
             <span>Discovery</span>
           </a>
           <a href="/radar" class="px-3 py-1.5 rounded-lg text-xs font-medium bg-white hover:bg-slate-50 dark:bg-slate-950 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-800 transition inline-flex items-center space-x-1.5" title="24h Pulse Radar">
-            <i data-lucide="activity" class="w-3.5 h-3.5 text-slate-400"></i>
+            <i data-lucide="activity" class="w-3.5 h-3.5 text-slate-400" aria-hidden="true"></i>
             <span>Pulse Radar</span>
           </a>
           <button type="button" @click="openNewFolderModal = true" class="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white transition inline-flex items-center space-x-1.5 cursor-pointer">
-            <i data-lucide="plus" class="w-3.5 h-3.5"></i>
+            <i data-lucide="plus" class="w-3.5 h-3.5" aria-hidden="true"></i>
             <span>New Campaign</span>
           </button>
         </div>
@@ -138,11 +138,11 @@ function getFoldersHubViewHtml() {
           <div class="relative w-64 sm:w-72">
             <input type="search" x-model="folderHubSearch" placeholder="Filter campaigns or keywords..." aria-label="Filter campaigns" class="w-full pl-8 pr-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:border-slate-400 dark:focus:border-slate-600 transition-colors" />
             <span class="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400">
-              <i data-lucide="search" class="w-3.5 h-3.5"></i>
+              <i data-lucide="search" class="w-3.5 h-3.5" aria-hidden="true"></i>
             </span>
           </div>
           <button type="button" @click="openNewFolderModal = true" class="px-3.5 py-2 rounded-xl bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white text-xs font-semibold transition-colors flex items-center gap-1.5 cursor-pointer">
-            <i data-lucide="plus" class="w-3.5 h-3.5"></i>
+            <i data-lucide="plus" class="w-3.5 h-3.5" aria-hidden="true"></i>
             <span>Create Campaign</span>
           </button>
         </div>
@@ -171,7 +171,7 @@ function getFoldersHubViewHtml() {
             <!-- Card Header -->
             <div class="flex items-center justify-between">
               <div class="w-9 h-9 rounded-xl flex items-center justify-center bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300">
-                <i data-lucide="folder" class="w-4 h-4"></i>
+                <i data-lucide="folder" class="w-4 h-4" aria-hidden="true"></i>
               </div>
               <span class="text-[10px] font-mono tabular-nums px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 font-semibold"
                     x-text="'#' + f.id"></span>
@@ -214,23 +214,23 @@ function getFoldersHubViewHtml() {
             <div class="pt-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between">
               <a :href="'/campaigns/' + f.id" class="px-3 py-1.5 rounded-lg bg-slate-900 text-white hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white text-xs font-semibold transition-colors inline-flex items-center gap-1">
                 <span>Open Workspace</span>
-                <i data-lucide="arrow-right" class="w-3 h-3"></i>
+                <i data-lucide="arrow-right" class="w-3 h-3" aria-hidden="true"></i>
               </a>
               <div class="flex items-center gap-1">
-                <a :href="'/campaigns/' + f.id + '/inbox'" aria-label="Open Newborn Inbox" class="p-1.5 rounded text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 transition" title="Newborn Inbox">
-                  <i data-lucide="inbox" class="w-3.5 h-3.5"></i>
+                <a :href="'/campaigns/' + f.id + '/inbox'" aria-label="Open Newborn Inbox" class="inline-flex items-center justify-center w-7 h-7 rounded-lg text-slate-600 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-300 dark:hover:text-slate-100 dark:hover:bg-slate-800 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500" title="Newborn Inbox">
+                  <i data-lucide="inbox" class="w-3.5 h-3.5" aria-hidden="true"></i>
                 </a>
-                <a :href="'/campaigns/' + f.id + '/keywords'" aria-label="Open Campaign Keywords" class="p-1.5 rounded text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 transition" title="Keywords">
-                  <i data-lucide="search" class="w-3.5 h-3.5"></i>
+                <a :href="'/campaigns/' + f.id + '/keywords'" aria-label="Open Campaign Keywords" class="inline-flex items-center justify-center w-7 h-7 rounded-lg text-slate-600 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-300 dark:hover:text-slate-100 dark:hover:bg-slate-800 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500" title="Keywords">
+                  <i data-lucide="search" class="w-3.5 h-3.5" aria-hidden="true"></i>
                 </a>
-                <a :href="'/campaigns/' + f.id + '/creators'" aria-label="Open Campaign Creators" class="p-1.5 rounded text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 transition" title="Creators">
-                  <i data-lucide="users" class="w-3.5 h-3.5"></i>
+                <a :href="'/campaigns/' + f.id + '/creators'" aria-label="Open Campaign Creators" class="inline-flex items-center justify-center w-7 h-7 rounded-lg text-slate-600 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-300 dark:hover:text-slate-100 dark:hover:bg-slate-800 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500" title="Creators">
+                  <i data-lucide="users" class="w-3.5 h-3.5" aria-hidden="true"></i>
                 </a>
-                <a :href="'/campaigns/' + f.id + '/domains'" aria-label="Open Campaign Domains" class="p-1.5 rounded text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 transition" title="Domains">
-                  <i data-lucide="globe" class="w-3.5 h-3.5"></i>
+                <a :href="'/campaigns/' + f.id + '/domains'" aria-label="Open Campaign Domains" class="inline-flex items-center justify-center w-7 h-7 rounded-lg text-slate-600 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-300 dark:hover:text-slate-100 dark:hover:bg-slate-800 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500" title="Domains">
+                  <i data-lucide="globe" class="w-3.5 h-3.5" aria-hidden="true"></i>
                 </a>
-                <button type="button" @click="confirmDeleteFolder(f.id)" aria-label="Delete campaign" class="text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 transition-colors p-1.5 cursor-pointer" title="Delete Campaign">
-                  <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
+                <button type="button" @click="confirmDeleteFolder(f.id)" aria-label="Delete campaign" class="inline-flex items-center justify-center w-7 h-7 rounded-lg text-slate-600 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-300 dark:hover:text-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500" title="Delete Campaign">
+                  <i data-lucide="trash-2" class="w-3.5 h-3.5" aria-hidden="true"></i>
                 </button>
               </div>
             </div>
@@ -241,7 +241,7 @@ function getFoldersHubViewHtml() {
       <!-- Empty State -->
       <div x-show="!foldersList.length && !foldersLoading" class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-12 text-center flex flex-col items-center justify-center gap-4 shadow-xs" x-cloak>
         <div class="w-12 h-12 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 flex items-center justify-center text-slate-500">
-          <i data-lucide="folder" class="w-6 h-6"></i>
+          <i data-lucide="folder" class="w-6 h-6" aria-hidden="true"></i>
         </div>
         <div class="max-w-md">
           <h3 class="text-sm font-bold text-slate-900 dark:text-slate-100 tracking-tight">No Campaigns Yet</h3>

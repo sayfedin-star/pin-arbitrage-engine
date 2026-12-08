@@ -50,7 +50,7 @@ export function renderCreatorsProfilePins() {
                     Clear All Tracked
                   </button>
                   <button type="button" @click="creatorPinsViewMode === 'tracked' ? fetchCreatorTrackedPins() : fetchCreatorAllPins()"
-                          class="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-300 transition inline-flex items-center gap-1.5 cursor-pointer">
+                          class="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-300 transition inline-flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">
                     <i data-lucide="refresh-cw" class="w-3.5 h-3.5" :class="(isLoadingAllPins || isLoadingTrackedPins) ? 'animate-spin' : ''" aria-hidden="true"></i>
                     <span>Refresh</span>
                   </button>
@@ -248,7 +248,7 @@ export function renderCreatorsProfilePins() {
                                  class="rounded border-slate-300 dark:border-slate-700 text-slate-900 cursor-pointer" />
                         </td>
                         <td class="py-2.5 px-3 w-14">
-                          <a :href="'/pin/' + encodeURIComponent(p.pin_id)" @click.prevent="openPinDossier(p)" class="block w-10 h-14 rounded-lg overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-800">
+                          <a :href="'/pin/' + encodeURIComponent(p.pin_id)" @click.prevent="openPinDossier(p)" :aria-label="'Inspect Pin ' + p.pin_id" class="block w-10 h-14 rounded-lg overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">
                             <template x-if="safeImg(p.image_url)">
                               <img :src="safeImg(p.image_url)" alt="" loading="lazy" class="w-full h-full object-cover" onerror="if(window.handlePinImgError){window.handlePinImgError(this)}else{this.onerror=null}" />
                             </template>
@@ -290,7 +290,7 @@ export function renderCreatorsProfilePins() {
                         <td class="py-2.5 px-3 text-right text-slate-500 dark:text-slate-400" x-text="formatAgeDays(p.age_days)"></td>
                         <td class="py-2.5 px-4 text-right font-sans">
                           <button type="button" @click="toggleSingleTrackedPin(p)"
-                                  class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold transition cursor-pointer"
+                                  class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
                                   :class="p.is_tracked
                                     ? 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900'
                                     : 'border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'">
@@ -352,7 +352,7 @@ export function renderCreatorsProfilePins() {
                     <template x-for="tp in activeCreatorTrackedPins" :key="tp.pin_id">
                       <tr class="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition">
                         <td class="py-2.5 px-3 w-14">
-                          <a :href="'/pin/' + encodeURIComponent(tp.pin_id)" @click.prevent="openPinDossier(tp)" class="block w-10 h-14 rounded-lg overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-800">
+                          <a :href="'/pin/' + encodeURIComponent(tp.pin_id)" @click.prevent="openPinDossier(tp)" :aria-label="'Inspect Pin ' + tp.pin_id" class="block w-10 h-14 rounded-lg overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">
                             <template x-if="safeImg(tp.image_url)">
                               <img :src="safeImg(tp.image_url)" alt="" loading="lazy" class="w-full h-full object-cover" onerror="if(window.handlePinImgError){window.handlePinImgError(this)}else{this.onerror=null}" />
                             </template>
@@ -385,7 +385,7 @@ export function renderCreatorsProfilePins() {
                         </td>
                         <td class="py-2.5 px-4 text-right font-sans">
                           <button type="button" @click="removeTrackedPins([tp.pin_id])"
-                                  class="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-semibold text-slate-600 dark:text-slate-300 transition cursor-pointer">
+                                  class="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-semibold text-slate-600 dark:text-slate-300 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">
                             Stop Tracking
                           </button>
                         </td>

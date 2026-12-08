@@ -94,7 +94,8 @@ export function getNewbornPastHuntsAndDockHtml() {
                       <template x-if="!isRunActiveStatus(r.status)">
                         <button type="button" @click="deletePastRun(r)" :disabled="deletingRunId === Number(r.id)"
                                 aria-label="Delete hunt"
-                                class="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer disabled:opacity-50">
+                                title="Delete hunt"
+                                class="inline-flex items-center justify-center w-7 h-7 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-slate-100 transition-colors cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">
                           <i data-lucide="trash-2" class="w-3.5 h-3.5" aria-hidden="true"></i>
                         </button>
                       </template>
@@ -124,7 +125,7 @@ export function getNewbornPastHuntsAndDockHtml() {
               <template x-for="kw in clusterBasket" :key="'inline-b-' + kw">
                 <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] text-slate-700 dark:text-slate-300">
                   <span class="truncate max-w-[160px]" x-text="decodeText(kw)"></span>
-                  <button type="button" @click="removeFromBasket(kw)" :aria-label="'Remove ' + decodeText(kw)" class="text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer">
+                  <button type="button" @click="removeFromBasket(kw)" :aria-label="'Remove ' + decodeText(kw)" class="inline-flex items-center justify-center w-5 h-5 rounded text-slate-600 hover:text-slate-900 hover:bg-slate-200 dark:text-slate-300 dark:hover:text-slate-100 dark:hover:bg-slate-700 transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">
                     <i data-lucide="x" class="w-3 h-3" aria-hidden="true"></i>
                   </button>
                 </span>
@@ -134,7 +135,7 @@ export function getNewbornPastHuntsAndDockHtml() {
 
           <template x-if="clusterBasket.length > 3">
             <button type="button"
-                    @click="basketTrayOpen = !basketTrayOpen; refreshIcons()"
+                    @click="basketTrayOpen = !basketTrayOpen"
                     :aria-expanded="basketTrayOpen ? 'true' : 'false'"
                     class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-[11px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">
               <span x-text="basketTrayOpen ? 'Hide chips' : ('Preview chips (' + clusterBasket.length + ')')"></span>
@@ -167,7 +168,7 @@ export function getNewbornPastHuntsAndDockHtml() {
           <!-- Upward Modes Popover -->
           <div class="relative" @click.outside="dockModesOpen = false">
             <button type="button"
-                    @click="dockModesOpen = !dockModesOpen; refreshIcons()"
+                    @click="dockModesOpen = !dockModesOpen"
                     aria-haspopup="true"
                     :aria-expanded="dockModesOpen ? 'true' : 'false'"
                     class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer whitespace-nowrap">
@@ -209,7 +210,7 @@ export function getNewbornPastHuntsAndDockHtml() {
           <template x-for="kw in getVisibleBasketKeywords()" :key="'tray-b-' + kw">
             <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] text-slate-700 dark:text-slate-300">
               <span x-text="decodeText(kw)"></span>
-              <button type="button" @click="removeFromBasket(kw)" :aria-label="'Remove ' + decodeText(kw)" class="text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer">
+              <button type="button" @click="removeFromBasket(kw)" :aria-label="'Remove ' + decodeText(kw)" class="inline-flex items-center justify-center w-5 h-5 rounded text-slate-600 hover:text-slate-900 hover:bg-slate-200 dark:text-slate-300 dark:hover:text-slate-100 dark:hover:bg-slate-700 transition-colors cursor-pointer shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">
                 <i data-lucide="x" class="w-3 h-3" aria-hidden="true"></i>
               </button>
             </span>

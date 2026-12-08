@@ -1,5 +1,5 @@
 /**
- * Keywords Client App — SERP Studio Navigation, Caching, Filtering & Omnibar
+ * Keywords Client App — SERP Studio Navigation, Caching, Filtering & Pagination (< 430 LOC)
  */
 export function getKeywordsClientSerpMembers() {
   return `        switchToDashboard() {
@@ -15,15 +15,17 @@ export function getKeywordsClientSerpMembers() {
           this.displacedOffset = 0;
           this.selectedPinIds = [];
           this.activeVisualTagFilter = '';
+          this.activeVisualTagPair = null;
           this.activeDomainFilter = '';
+          this.activeCreatorFilter = '';
           this._resetPromotedState();
+          this._resetNewbornState();
           this.closeHoverPreview();
           this.closeAnnotationPopover();
           try {
             const baseUrl = this.activeFolderId ? ('/campaigns/' + encodeURIComponent(this.activeFolderId) + '/keywords') : '/keywords';
             window.history.pushState({}, '', baseUrl);
           } catch (_) {}
-          this.$nextTick(() => { if (window.lucide) window.lucide.createIcons(); });
         },
 
         switchToSerpStudio(kw) {
@@ -82,12 +84,15 @@ export function getKeywordsClientSerpMembers() {
           this.pinPage = 1;
           this.selectedPinIds = [];
           this.activeVisualTagFilter = '';
+          this.activeVisualTagPair = null;
           this.activeDomainFilter = '';
+          this.activeCreatorFilter = '';
           this.currentKeywordFolders = [];
           this.displacedPins = [];
           this.displacedOffset = 0;
           this.totalDisplacedCountServer = 0;
           this._resetPromotedState();
+          this._resetNewbornState();
           this.closeHoverPreview();
           this.closeAnnotationPopover();
           this.isDetailsLoading = true;
@@ -138,10 +143,7 @@ export function getKeywordsClientSerpMembers() {
             console.error('selectKeyword error:', err);
             this.showToast('Failed to load SERP report: ' + err.message, 'error');
           } finally {
-            if (req.isCurrent()) {
-              this.isDetailsLoading = false;
-              this.$nextTick(() => { if (window.lucide) window.lucide.createIcons(); });
-            }
+            if (req.isCurrent()) this.isDetailsLoading = false;
           }
         },
 
@@ -151,12 +153,12 @@ export function getKeywordsClientSerpMembers() {
           const req = this._getReqGate('trends').next();
           this.isTrendsLoading = true;
           try {
+            const country = this.appSettings?.default_country || 'US';
             const url = force
               ? this.getApiUrl('/api/keywords/trends/refresh')
-              : this.getApiUrl('/api/keywords/trends?term=' + encodeURIComponent(clean) + '&country=' + encodeURIComponent(this.appSettings?.default_country || 'US'));
-            const opts = force
-              ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ term: clean, country: this.appSettings?.default_country || 'US' }) }
-              : {};
+              : this.getApiUrl('/api/keywords/trends?term=' + encodeURIComponent(clean) + '&country=' + encodeURIComponent(country));
+            const payload = { term: clean, country, keyword_id: this.selectedKeyword?.id || undefined, folder_id: this.activeFolderId || undefined };
+            const opts = force ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) } : {};
             if (req.signal) opts.signal = req.signal;
             const res = await (window.apiFetch || fetch)(url, Object.keys(opts).length ? opts : undefined);
             if (!req.isCurrent()) return;
@@ -174,10 +176,7 @@ export function getKeywordsClientSerpMembers() {
             if ((err && err.name === 'AbortError') || !req.isCurrent()) return;
             console.error('fetchTrends error:', err);
           } finally {
-            if (req.isCurrent()) {
-              this.isTrendsLoading = false;
-              this.$nextTick(() => { if (window.lucide) window.lucide.createIcons(); });
-            }
+            if (req.isCurrent()) this.isTrendsLoading = false;
           }
         },
 
@@ -190,10 +189,7 @@ export function getKeywordsClientSerpMembers() {
           try {
             const offset = append ? this.displacedOffset : 0;
             const opts = req.signal ? { signal: req.signal } : undefined;
-            const res = await (window.apiFetch || fetch)(
-              this.getApiUrl('/api/keywords/displaced?keyword_id=' + encodeURIComponent(id) + '&limit=500&offset=' + offset),
-              opts
-            );
+            const res = await (window.apiFetch || fetch)(this.getApiUrl('/api/keywords/displaced?keyword_id=' + encodeURIComponent(id) + '&limit=500&offset=' + offset), opts);
             if (!req.isCurrent() || String(this.selectedKeyword?.id) !== String(id)) return;
             if (!res.ok) throw new Error('HTTP ' + res.status);
             const data = await res.json();
@@ -216,7 +212,6 @@ export function getKeywordsClientSerpMembers() {
             if (req.isCurrent()) {
               this.isDisplacedLoading = false;
               this.isLoadingMoreDisplaced = false;
-              this.$nextTick(() => { if (window.lucide) window.lucide.createIcons(); });
             }
           }
         },
@@ -224,9 +219,7 @@ export function getKeywordsClientSerpMembers() {
         async loadMoreDisplacedPins() {
           if (this.isLoadingMoreDisplaced || this.isDisplacedLoading) return;
           if (this.displacedVaultPins.length >= this.totalDisplacedCount) return;
-          if (this.displacedOffset === 0 && this.displacedVaultPins.length > 0) {
-            this.displacedOffset = this.displacedVaultPins.length;
-          }
+          if (this.displacedOffset === 0 && this.displacedVaultPins.length > 0) this.displacedOffset = this.displacedVaultPins.length;
           await this.fetchDisplacedPins(this.selectedKeyword?.id, true);
         },
 
@@ -237,14 +230,10 @@ export function getKeywordsClientSerpMembers() {
           const out = [];
           const seen = new Set();
           for (const item of (Array.isArray(raw) ? raw : [])) {
-            const t = typeof item === 'string' ? item : (item?.name || item?.label || item?.tag || '');
-            const clean = String(t || '').trim();
+            const clean = String(typeof item === 'string' ? item : (item?.name || item?.label || item?.tag || '')).trim();
             if (!clean) continue;
             const k = clean.toLowerCase();
-            if (!seen.has(k)) {
-              seen.add(k);
-              out.push(clean);
-            }
+            if (!seen.has(k)) { seen.add(k); out.push(clean); }
           }
           return out;
         },
@@ -267,37 +256,21 @@ export function getKeywordsClientSerpMembers() {
               const k = t.toLowerCase();
               freq[k] = (freq[k] || 0) + 1;
             }
-            const vel = (pin.daily_save_velocity !== null && pin.daily_save_velocity !== undefined && pin.daily_save_velocity !== '')
-              ? Number(pin.daily_save_velocity)
-              : null;
+            const vel = (pin.daily_save_velocity !== null && pin.daily_save_velocity !== undefined && pin.daily_save_velocity !== '') ? Number(pin.daily_save_velocity) : null;
             const ageDays = Number(pin.age_days ?? pin.metadata?.age_days ?? 999);
             if (vel !== null && Number.isFinite(vel) && (vel >= 5 || (ageDays <= 30 && vel >= 1.5))) breakouts.push(pin);
           }
           this._cachedCombinedPins = combined;
           this._cachedTagFreqMap = freq;
           this._cachedBreakoutPins = breakouts;
+          this._recomputeSerpIntelV6();
         },
 
-        get allCombinedPins() {
-          return this._cachedCombinedPins || [];
-        },
-
-        get displacedVaultPins() {
-          return this.allCombinedPins.filter(p => p.is_displaced);
-        },
-
-        get totalDisplacedCount() {
-          return Math.max(Number(this.totalDisplacedCountServer || 0), this.displacedVaultPins.length);
-        },
-
-        get totalCatalogCount() {
-          const activeLen = (this.selectedKeywordDetails?.current_pins || []).length;
-          return activeLen + this.totalDisplacedCount;
-        },
-
-        get breakoutPins() {
-          return this._cachedBreakoutPins || [];
-        },
+        get allCombinedPins() { return this._cachedCombinedPins || []; },
+        get displacedVaultPins() { return this.allCombinedPins.filter(p => p.is_displaced); },
+        get totalDisplacedCount() { return Math.max(Number(this.totalDisplacedCountServer || 0), this.displacedVaultPins.length); },
+        get totalCatalogCount() { return (this.selectedKeywordDetails?.current_pins || []).length + this.totalDisplacedCount; },
+        get breakoutPins() { return this._cachedBreakoutPins || []; },
 
         get filteredPins() {
           let list = [];
@@ -313,9 +286,25 @@ export function getKeywordsClientSerpMembers() {
             const target = this.activeVisualTagFilter.toLowerCase();
             list = list.filter(p => this.getPinVisualTags(p).some(t => t.toLowerCase() === target));
           }
+          if (this.activeVisualTagPair?.tagA && this.activeVisualTagPair?.tagB) {
+            const tA = String(this.activeVisualTagPair.tagA).toLowerCase();
+            const tB = String(this.activeVisualTagPair.tagB).toLowerCase();
+            list = list.filter(p => {
+              const lowers = this.getPinVisualTags(p).map(t => t.toLowerCase());
+              return lowers.includes(tA) && lowers.includes(tB);
+            });
+          }
           if (this.activeDomainFilter) {
-            const targetDom = this.activeDomainFilter.toLowerCase();
-            list = list.filter(p => String(p.domain || '').toLowerCase() === targetDom);
+            const targetDom = this.activeDomainFilter.trim().toLowerCase().replace(/^www\\./, '');
+            list = list.filter(p => String(p.clean_domain || p.domain || '').trim().toLowerCase().replace(/^www\\./, '') === targetDom);
+          }
+          if (this.activeCreatorFilter) {
+            const targetCreator = this.decodeText(this.activeCreatorFilter).replace(/^@+/, '').trim().toLowerCase();
+            list = list.filter(p => {
+              const u = String(p.creator_username || p.metadata?.pinner?.username || '').replace(/^@+/, '').trim().toLowerCase();
+              const fn = this.decodeText(p.metadata?.pinner?.full_name || '').trim().toLowerCase();
+              return (u && u === targetCreator) || (fn && fn === targetCreator);
+            });
           }
           if (this.formatFilter && this.formatFilter !== 'ALL') {
             const normFmt = (raw) => String(raw || 'STANDARD IMAGE').trim().toUpperCase();
@@ -324,13 +313,11 @@ export function getKeywordsClientSerpMembers() {
           }
           const q = (this.pinSearch || '').trim().toLowerCase();
           if (q) {
-            list = list.filter(p => {
-              return String(p.title || '').toLowerCase().includes(q)
-                || String(p.domain || '').toLowerCase().includes(q)
-                || String(p.board_name || p.metadata?.board_name || '').toLowerCase().includes(q)
-                || String(p.creator_username || p.metadata?.pinner?.full_name || '').toLowerCase().includes(q)
-                || String(p.pin_id || '').includes(q);
-            });
+            list = list.filter(p => String(p.title || '').toLowerCase().includes(q)
+              || String(p.domain || '').toLowerCase().includes(q)
+              || String(p.board_name || p.metadata?.board_name || '').toLowerCase().includes(q)
+              || String(p.creator_username || p.metadata?.pinner?.full_name || '').toLowerCase().includes(q)
+              || String(p.pin_id || '').includes(q));
           }
 
           const sort = this.pinSort || 'rank';
@@ -346,8 +333,7 @@ export function getKeywordsClientSerpMembers() {
             const rb = this.getEffectiveSortRank(b);
             if (ra !== rb) return ra - rb;
             const authTie = (a.rank_position != null ? 0 : 1) - (b.rank_position != null ? 0 : 1);
-            if (authTie !== 0) return authTie;
-            return Number(a.guest_rank_position ?? 9999) - Number(b.guest_rank_position ?? 9999);
+            return authTie !== 0 ? authTie : (Number(a.guest_rank_position ?? 9999) - Number(b.guest_rank_position ?? 9999));
           });
           return list;
         },
@@ -357,9 +343,7 @@ export function getKeywordsClientSerpMembers() {
           return Math.max(1, Math.ceil(this.filteredPins.length / Number(this.pinPageSize)));
         },
 
-        get effectivePinPage() {
-          return Math.min(Math.max(1, Number(this.pinPage) || 1), this.pinTotalPages);
-        },
+        get effectivePinPage() { return Math.min(Math.max(1, Number(this.pinPage) || 1), this.pinTotalPages); },
 
         get pinRangeStart() {
           const total = this.filteredPins.length;
@@ -397,44 +381,31 @@ export function getKeywordsClientSerpMembers() {
 
         setPinPage(p) {
           const num = Number(p);
-          if (!Number.isFinite(num)) return;
-          this.pinPage = Math.min(Math.max(1, num), this.pinTotalPages);
+          if (Number.isFinite(num)) this.pinPage = Math.min(Math.max(1, num), this.pinTotalPages);
         },
 
         getPinGlobalIndex(idx) {
-          if (this.pinPageSize === 'all') return idx;
-          return ((this.effectivePinPage - 1) * Number(this.pinPageSize || 25)) + idx;
+          return this.pinPageSize === 'all' ? idx : (((this.effectivePinPage - 1) * Number(this.pinPageSize || 25)) + idx);
         },
 
         getPaceDelta(pin, metric = 'saves') {
           if (!pin || this.growthPaceFilter === 'all') return '';
-          const delta = metric === 'repins'
-            ? (pin.repins_24h_delta ?? pin.metadata?.repins_24h_delta ?? 0)
-            : (pin.saves_24h_delta ?? pin.metadata?.saves_24h_delta ?? 0);
+          const delta = metric === 'repins' ? (pin.repins_24h_delta ?? pin.metadata?.repins_24h_delta ?? 0) : (pin.saves_24h_delta ?? pin.metadata?.saves_24h_delta ?? 0);
           const n = Number(delta || 0);
-          if (!Number.isFinite(n) || n <= 0) return '';
-          return '+' + this.formatNumber(n) + ' 24h';
+          return (!Number.isFinite(n) || n <= 0) ? '' : ('+' + this.formatNumber(n) + ' 24h');
         },
 
         togglePinSelection(pinId) {
-          if (this.selectedPinIds.includes(pinId)) {
-            this.selectedPinIds = this.selectedPinIds.filter(id => id !== pinId);
-          } else {
-            this.selectedPinIds = [...this.selectedPinIds, pinId];
-          }
+          this.selectedPinIds = this.selectedPinIds.includes(pinId)
+            ? this.selectedPinIds.filter(id => id !== pinId)
+            : [...this.selectedPinIds, pinId];
         },
 
         toggleSelectAllPins() {
           const ids = this.paginatedPins.map(p => p.pin_id);
           const allSelected = ids.length > 0 && ids.every(id => this.selectedPinIds.includes(id));
-          if (allSelected) {
-            this.selectedPinIds = this.selectedPinIds.filter(id => !ids.includes(id));
-          } else {
-            this.selectedPinIds = Array.from(new Set([...this.selectedPinIds, ...ids]));
-          }
+          this.selectedPinIds = allSelected ? this.selectedPinIds.filter(id => !ids.includes(id)) : Array.from(new Set([...this.selectedPinIds, ...ids]));
         },
 
-        isPinSelected(pinId) {
-          return this.selectedPinIds.includes(pinId);
-        }`;
+        isPinSelected(pinId) { return this.selectedPinIds.includes(pinId); }`;
 }

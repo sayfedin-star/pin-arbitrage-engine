@@ -45,7 +45,6 @@ export function getNewbornClientClusterSelectionJs() {
           const totalPages = this.getClusterTotalPages();
           const p = Math.max(1, Math.min(totalPages, Math.floor(Number(nextPage) || 1)));
           this.clusterPage = p;
-          this.refreshIcons();
         },
 
         prevClusterPage() {
@@ -60,7 +59,6 @@ export function getNewbornClientClusterSelectionJs() {
           const n = Number(nextSize);
           this.clusterPageSize = (n === 10 || n === 25 || n === 50 || n === 100) ? n : 10;
           this.clusterPage = 1;
-          this.refreshIcons();
         },
 
         areAllCurrentPageClusterKeywordsSelected() {

@@ -1,12 +1,13 @@
 /**
  * src/modules/newborn/harvester-db.mjs
  *
- * Harvester DB Persistence & Workspace Target Synchronization (`< 500 LOC`).
+ * Harvester DB Persistence (`< 390 LOC`).
  * Enforces:
  * - `upsertStagedCandidatesBatch` ALWAYS invokes `ingestPinsBatch` BEFORE upserting
  *   `workspace_newborn_pins` and BEFORE `newborn_run_candidates`.
- * - Computes `outlier_ratio = saves / GREATEST(follower_count, 50)` from Pidgets `pinner.{follower_count, pin_count}`.
- * - Persists strictly into canonical `universal_master_pins`, `workspace_newborn_pins`, and `newborn_run_candidates`.
+ * - Resolves and stamps `source_keyword_id` via `workspace_keywords JOIN tracked_keywords`
+ *   matching `LOWER(BTRIM(tk.keyword))` so both direct and fleet runs populate `source_keyword_id`.
+ * - Delegates target synchronization & streak/outlier math to `./harvester-settings-sync.mjs`.
  */
 
 import { sanitizeForJsonb } from '../../utils.mjs';
@@ -15,149 +16,34 @@ import { ingestPinsBatch } from '../pins/repository.mjs';
 import { normalizeCandidateForMasterIngest } from '../keywords/campaign-enrollment.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
-  EXTRACTION_TARGET_BOUNDS,
-  normalizeRelatedPinEngineMode,
   parsePositiveWorkspaceId
 } from '../workspaces/context.mjs';
 import { formatPinterestBoardUrl } from './surface-normalizers.mjs';
+import {
+  computeNextConsecutiveDays,
+  resolveCandidateOutlierRatio,
+  applyWorkspaceExtractionTargetsToSettings
+} from './harvester-settings-sync.mjs';
 
 export {
   filterKnownAndDiscardedCandidates,
   preHydrateCandidatesFromDb
 } from './harvester-prehydrate.mjs';
+export { applyWorkspaceExtractionTargetsToSettings };
 
 function toIsoDateUtc(ms = Date.now()) {
   return new Date(ms).toISOString().slice(0, 10);
 }
 
-function computeNextConsecutiveDays(prevDays, prevDateVal, todayDateStr, qualified) {
-  if (!qualified) {
-    return { consecutive_qualifying_days: 0, last_qualified_date: prevDateVal ? String(prevDateVal).slice(0, 10) : null };
-  }
-  const prevStr = prevDateVal
-    ? (prevDateVal instanceof Date ? prevDateVal.toISOString().slice(0, 10) : String(prevDateVal).slice(0, 10))
-    : null;
-  if (prevStr === todayDateStr) {
-    return { consecutive_qualifying_days: Math.max(1, Number(prevDays || 0)), last_qualified_date: todayDateStr };
-  }
-  if (prevStr) {
-    const diffDays = Math.round((Date.parse(`${todayDateStr}T00:00:00Z`) - Date.parse(`${prevStr}T00:00:00Z`)) / 86_400_000);
-    if (diffDays === 1) {
-      return { consecutive_qualifying_days: Math.max(0, Number(prevDays || 0)) + 1, last_qualified_date: todayDateStr };
-    }
-  }
-  return { consecutive_qualifying_days: 1, last_qualified_date: todayDateStr };
-}
-
-function resolveCandidateOutlierRatio(c) {
-  if (c.outlier_ratio !== null && c.outlier_ratio !== undefined && Number.isFinite(Number(c.outlier_ratio))) {
-    return Math.round(Number(c.outlier_ratio) * 100) / 100;
-  }
-  const savesVal = c.save_count != null ? Number(c.save_count) : (c.repin_count != null ? Number(c.repin_count) : null);
-  const followersVal = c.effective_creator_followers ?? c.pinner_followers ?? c.origin_creator_followers ?? null;
-  if (savesVal === null || !Number.isFinite(savesVal) || followersVal === null || !Number.isFinite(Number(followersVal))) {
-    return null;
-  }
-  return Math.round((savesVal / Math.max(50, Number(followersVal))) * 100) / 100;
-}
-
-/**
- * Maps `workspace_settings.extraction_targets` onto normalized Newborn `settings.discovery.surfaces`
- * while keeping `related_pin_snowball.enabled` and `snowball.enabled` synchronized (zero deadlock).
- */
-export function applyWorkspaceExtractionTargetsToSettings(settings, workspaceSettings = null, explicitOverrides = null, { hasCustomProfile = false } = {}) {
-  if (!settings || typeof settings !== 'object' || !workspaceSettings || typeof workspaceSettings !== 'object') return settings;
-
-  const clamp = (val, min, max) => {
-    const n = Number(val);
-    return Number.isFinite(n) ? Math.min(max, Math.max(min, Math.round(n))) : null;
-  };
-
-  const qual = settings?.qualification;
-  const ovQual = explicitOverrides?.qualification || {};
-  if (qual && typeof qual === 'object' && !hasCustomProfile) {
-    const maxAge = ovQual.max_age_days === undefined && ovQual.max_pin_age_days === undefined ? clamp(workspaceSettings.max_pin_age_days, 1, 3650) : null;
-    const minRp = ovQual.min_repin_count === undefined ? clamp(workspaceSettings.min_repin_count, 0, 1000000) : null;
-    const minSv = ovQual.min_save_count === undefined ? clamp(workspaceSettings.min_save_count, 0, 1000000) : null;
-    if (maxAge !== null) qual.max_age_days = maxAge;
-    if (minRp !== null) qual.min_repin_count = minRp;
-    if (minSv !== null) qual.min_save_count = minSv;
-  }
-
-  if (settings.discovery && typeof settings.discovery === 'object' && !hasCustomProfile) {
-    if (explicitOverrides?.discovery?.guest_only_discovery === undefined && typeof workspaceSettings.guest_only_discovery === 'boolean') {
-      settings.discovery.guest_only_discovery = workspaceSettings.guest_only_discovery;
-    }
-    if (explicitOverrides?.discovery?.related_engine_mode === undefined && explicitOverrides?.discovery?.engine_mode === undefined && workspaceSettings.pin_graph_rules?.engine_mode) {
-      settings.discovery.related_engine_mode = normalizeRelatedPinEngineMode(workspaceSettings.pin_graph_rules.engine_mode);
-    }
-  }
-
-  const targets = workspaceSettings?.extraction_targets;
-  const surfaces = settings?.discovery?.surfaces;
-  if (!targets || typeof targets !== 'object' || !surfaces || typeof surfaces !== 'object' || hasCustomProfile) return settings;
-
-  const ovSurfaces = explicitOverrides?.discovery?.surfaces || {};
-  const ovEnabledList = Array.isArray(explicitOverrides?.discovery?.enabled_surfaces) ? new Set(explicitOverrides.discovery.enabled_surfaces) : null;
-  const asOvObj = (v) => (typeof v === 'boolean' ? { enabled: v } : (v && typeof v === 'object' ? v : null));
-  const hasExplicitBool = (c, a) => typeof c?.enabled === 'boolean' || typeof a?.enabled === 'boolean';
-  const hasExplicitProp = (c, a, prop) => c?.[prop] !== undefined || a?.[prop] !== undefined;
-
-  const syncSimple = (surfaceKey, targetKey, aliasKey, bounds) => {
-    const t = targets[targetKey];
-    const s = surfaces[surfaceKey];
-    if (!t || typeof t !== 'object' || !s) return;
-    const cOv = asOvObj(ovSurfaces[surfaceKey]);
-    const aOv = aliasKey ? asOvObj(ovSurfaces[aliasKey]) : null;
-    if (typeof t.enabled === 'boolean' && !ovEnabledList && !hasExplicitBool(cOv, aOv)) s.enabled = t.enabled;
-    const tp = clamp(t.target_pins, bounds.min, bounds.max);
-    if (tp !== null && !hasExplicitProp(cOv, aOv, 'target_pins')) s.target_pins = tp;
-  };
-
-  syncSimple('pin_serp_capsules', 'search', 'search', EXTRACTION_TARGET_BOUNDS.search);
-  syncSimple('ideas_feeds', 'idea_page', 'idea_page', EXTRACTION_TARGET_BOUNDS.idea_page);
-  syncSimple('home_feed', 'home_feed', null, EXTRACTION_TARGET_BOUNDS.home_feed);
-
-  if (targets.boards && typeof targets.boards === 'object') {
-    const maxB = clamp(targets.boards.max_boards, EXTRACTION_TARGET_BOUNDS.boards_max_boards.min, EXTRACTION_TARGET_BOUNDS.boards_max_boards.max);
-    const perB = clamp(targets.boards.target_pins_per_board, EXTRACTION_TARGET_BOUNDS.boards_pins_per_board.min, EXTRACTION_TARGET_BOUNDS.boards_pins_per_board.max);
-    const boardsAliasOv = asOvObj(ovSurfaces.boards);
-    for (const key of ['fresh_boards', 'board_more_ideas']) {
-      if (!surfaces[key]) continue;
-      const cOv = asOvObj(ovSurfaces[key]);
-      if (typeof targets.boards.enabled === 'boolean' && !ovEnabledList && !hasExplicitBool(cOv, boardsAliasOv)) surfaces[key].enabled = targets.boards.enabled;
-      if (perB !== null && !hasExplicitProp(cOv, boardsAliasOv, 'target_pins_per_board')) surfaces[key].target_pins_per_board = perB;
-      if (key === 'fresh_boards' && maxB !== null && !hasExplicitProp(cOv, boardsAliasOv, 'max_boards_to_expand') && !hasExplicitProp(cOv, boardsAliasOv, 'max_boards')) {
-        surfaces[key].max_boards_to_expand = maxB;
-      }
-    }
-    const bfOv = asOvObj(ovSurfaces.board_feed);
-    if (surfaces.board_feed && perB !== null && !hasExplicitProp(bfOv, boardsAliasOv, 'target_pins_per_board')) {
-      surfaces.board_feed.target_pins_per_board = perB;
-    }
-  }
-
-  if (targets.related_pins && typeof targets.related_pins === 'object' && surfaces.related_pin_snowball) {
-    const cOv = asOvObj(ovSurfaces.related_pin_snowball);
-    const aOv = asOvObj(ovSurfaces.related_pins);
-    // [F-48] Manual-Only Related Pins: never auto-enable snowball from workspace defaults during general runs.
-    if (!hasExplicitBool(cOv, aOv) && explicitOverrides?.discovery?.snowball?.enabled === undefined) {
-      surfaces.related_pin_snowball.enabled = false;
-      if (settings.discovery?.snowball) {
-        settings.discovery.snowball.enabled = false;
-        settings.discovery.snowball.max_hops = 0;
-      }
-    }
-    const tp = clamp(targets.related_pins.target_pins, EXTRACTION_TARGET_BOUNDS.related_pins.min, EXTRACTION_TARGET_BOUNDS.related_pins.max);
-    if (tp !== null && !hasExplicitProp(cOv, aOv, 'target_pins')) surfaces.related_pin_snowball.target_pins = tp;
-  }
-
-  return settings;
+function parseOptionalPositiveInt(val) {
+  if (val === null || val === undefined || val === '') return null;
+  const n = Number(val);
+  return Number.isInteger(n) && n > 0 ? n : null;
 }
 
 /**
  * Atomically ingests canonical pins into `universal_master_pins` + `pins_daily_metrics` FIRST
- * via `ingestPinsBatch`, then upserts the 31-column workspace overlay into `workspace_newborn_pins`,
+ * via `ingestPinsBatch`, then upserts the 30-column workspace overlay into `workspace_newborn_pins`,
  * and finally upserts `newborn_run_candidates`.
  */
 export async function upsertStagedCandidatesBatch(
@@ -174,7 +60,7 @@ export async function upsertStagedCandidatesBatch(
   const nowIso = new Date(nowMs).toISOString();
   const numericRunId = runId != null && Number(runId) > 0 ? Number(runId) : null;
   const numericFolderId = folderId != null && Number(folderId) > 0 ? Number(folderId) : null;
-  const numericSourceKwId = sourceKeywordId != null && Number(sourceKeywordId) > 0 ? Number(sourceKeywordId) : null;
+  const numericSourceKwId = parseOptionalPositiveInt(sourceKeywordId);
 
   const dedupMap = new Map();
   for (const c of candidates) {
@@ -184,17 +70,44 @@ export async function upsertStagedCandidatesBatch(
   const pinIds = Array.from(dedupMap.keys()).sort((a, b) => a.localeCompare(b));
   if (pinIds.length === 0) return { upserted: 0, rows: [] };
 
-  const existingRows = await sql`
-    SELECT
-      wnp.pin_id, wnp.stage, wnp.discovered_surfaces, wnp.consecutive_qualifying_days,
-      wnp.last_qualified_date, wnp.watchlist_added_at, wnp.promoted_at, wnp.promoted_destinations,
-      ump.repin_count, ump.save_count
-    FROM workspace_newborn_pins wnp
-    LEFT JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
-    WHERE wnp.workspace_id = ${wid}
-      AND wnp.pin_id = ANY(${pinIds}::text[]);
-  `;
+  const uniqueLowerSeedQueries = Array.from(new Set(
+    pinIds
+      .map((pid) => String(dedupMap.get(pid)?.seed_query || '').trim().toLowerCase())
+      .filter(Boolean)
+  )).sort((a, b) => a.localeCompare(b));
+
+  const [existingRows, kwLookupRows] = await Promise.all([
+    sql`
+      SELECT
+        wnp.pin_id, wnp.stage, wnp.discovered_surfaces, wnp.consecutive_qualifying_days,
+        wnp.last_qualified_date, wnp.watchlist_added_at, wnp.promoted_at, wnp.promoted_destinations,
+        ump.repin_count, ump.save_count
+      FROM workspace_newborn_pins wnp
+      LEFT JOIN universal_master_pins ump ON ump.pin_id = wnp.pin_id
+      WHERE wnp.workspace_id = ${wid}
+        AND wnp.pin_id = ANY(${pinIds}::text[]);
+    `,
+    uniqueLowerSeedQueries.length > 0
+      ? sql`
+          SELECT wk.keyword_id, LOWER(BTRIM(tk.keyword)) AS lower_keyword
+          FROM workspace_keywords wk
+          JOIN tracked_keywords tk ON tk.id = wk.keyword_id
+          WHERE wk.workspace_id = ${wid}
+            AND LOWER(BTRIM(tk.keyword)) = ANY(${uniqueLowerSeedQueries}::text[])
+          ORDER BY wk.keyword_id ASC;
+        `
+      : Promise.resolve([])
+  ]);
+
   const existingMap = new Map((existingRows || []).map((r) => [String(r.pin_id), r]));
+  const kwIdByLowerQuery = new Map();
+  for (const row of (Array.isArray(kwLookupRows) ? kwLookupRows : [])) {
+    const kId = parseOptionalPositiveInt(row?.keyword_id ?? row?.id);
+    const lowerKw = String(row?.lower_keyword ?? row?.keyword ?? '').trim().toLowerCase();
+    if (kId !== null && lowerKw && !kwIdByLowerQuery.has(lowerKw)) {
+      kwIdByLowerQuery.set(lowerKw, kId);
+    }
+  }
 
   const wnpRecords = [];
   const masterBatch = [];
@@ -205,7 +118,6 @@ export async function upsertStagedCandidatesBatch(
   for (const pid of pinIds) {
     const c = dedupMap.get(pid);
     const prev = existingMap.get(pid) || null;
-    // Permanent Dismiss Memory: never re-ingest or re-surface a dismissed pin in Newborn runs.
     if (prev?.stage === 'discarded') {
       discardedSkippedCount++;
       continue;
@@ -241,6 +153,12 @@ export async function upsertStagedCandidatesBatch(
       ...(Array.isArray(c.matched_queries) ? c.matched_queries : []),
       ...(c.seed_query ? [c.seed_query] : [])
     ].map((q) => String(q || '').trim().toLowerCase()).filter(Boolean)));
+
+    const lowerSeedQuery = String(c.seed_query || '').trim().toLowerCase();
+    const resolvedSourceKwId =
+      parseOptionalPositiveInt(c.source_keyword_id)
+      ?? numericSourceKwId
+      ?? (lowerSeedQuery ? (kwIdByLowerQuery.get(lowerSeedQuery) ?? null) : null);
 
     const metadata = sanitizeForJsonb({
       disqualification_reasons: c.disqualification_reasons || [],
@@ -285,7 +203,7 @@ export async function upsertStagedCandidatesBatch(
       stage: nextStage,
       qualified: c.qualified !== false,
       folder_id: numericFolderId,
-      source_keyword_id: numericSourceKwId,
+      source_keyword_id: resolvedSourceKwId,
       first_run_id: numericRunId,
       last_run_id: numericRunId,
       first_surface: c.first_surface || 'pin_serp_capsules',

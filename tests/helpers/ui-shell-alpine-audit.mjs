@@ -249,9 +249,8 @@ function resolveXDataScope(expr, { appInstance, extraScopes, parentProxy }) {
   return obj;
 }
 
-function assertNoXShowStringStyleCollisions(html, label) {
+export function assertNoXShowStringStyleCollisions(html, label = 'alpine-view') {
   const violations = [];
-  let knownAnnotationPopoverCount = 0;
   for (const tok of tokenizeHtmlTags(html)) {
     if (tok.isClose) continue;
     const xShow = tok.attrs.find((a) => a.name.toLowerCase() === 'x-show');
@@ -261,11 +260,6 @@ function assertNoXShowStringStyleCollisions(html, label) {
     let isObjectStyle = false;
     try { isObjectStyle = acorn.parse(`(${styleExpr})`, { ecmaVersion: 'latest', sourceType: 'script' }).body[0]?.expression?.type === 'ObjectExpression'; } catch (_) {}
     if (isObjectStyle) continue;
-    // Allow ONLY the 1 known pre-Session-3 annotationPopover element in keywords
-    if (xShow.value.includes('annotationPopover') && styleExpr.includes('annotationPopover') && knownAnnotationPopoverCount === 0) {
-      knownAnnotationPopoverCount += 1;
-      continue;
-    }
     violations.push(`<${tok.tag} x-show="${xShow.value}" ${dynStyle.name}="${styleExpr}">`);
   }
   assert.deepEqual(violations, [], `[${label}] Same-element x-show + string :style collision detected`);

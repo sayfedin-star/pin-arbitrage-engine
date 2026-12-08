@@ -115,10 +115,9 @@ export function getKeywordsClientStudioV6Members() {
         },
 
         get serpMovementRatioLabel() {
-          const activeLen = Array.isArray(this.selectedKeywordDetails?.current_pins)
-            ? this.selectedKeywordDetails.current_pins.length
-            : 0;
-          return activeLen + '/' + this.effectiveSerpTopN;
+          const s = this.dualSerpSummary;
+          const authActiveCount = Number(s.dual || 0) + Number(s.authOnly || 0);
+          return authActiveCount + '/' + this.effectiveSerpTopN;
         },
 
         get dualSerpSummary() {
@@ -290,7 +289,6 @@ export function getKeywordsClientStudioV6Members() {
           if (kwId && this.promotedLoadedForKeywordId !== kwId) {
             await this.fetchPromotedPins(false);
           }
-          this.$nextTick(() => { if (window.lucide) window.lucide.createIcons(); });
         },
 
         async fetchPromotedPins(force = false) {
@@ -323,8 +321,78 @@ export function getKeywordsClientStudioV6Members() {
           } finally {
             if (req.isCurrent()) {
               this.isPromotedLoading = false;
-              this.$nextTick(() => { if (window.lucide) window.lucide.createIcons(); });
             }
+          }
+        },
+
+        get effectivePopularPins() {
+          const td = this.trendsData;
+          if (!td || typeof td !== 'object') return [];
+          const rawPins = (Array.isArray(td.popular_pins) && td.popular_pins.length > 0)
+            ? td.popular_pins
+            : (Array.isArray(td.effective_popular_pins) && td.effective_popular_pins.length > 0 ? td.effective_popular_pins : []);
+          const termLabel = this.decodeText(td.term || this.selectedKeyword?.keyword || this.activeKeywordQuery || 'Popular Pin');
+          const fallbackSearchUrl = 'https://www.pinterest.com/search/pins/?q=' + encodeURIComponent(termLabel);
+          if (rawPins.length > 0) {
+            return rawPins.map((p, idx) => {
+              const rawId = String(p?.pin_id ?? p?.id ?? '').trim();
+              const pinId = /^\\d{5,30}$/.test(rawId) ? rawId : '';
+              const imgRaw = p?.image_url || p?.image || p?.images?.['736x']?.url || p?.images?.orig?.url || '';
+              const hdRaw = this.trendHdUrl(imgRaw);
+              const hdUrl = this.safeImg(hdRaw) || this.safeImg(imgRaw);
+              const imgUrl = this.safeImg(imgRaw) || hdUrl;
+              const rawSaves = p?.saves ?? p?.save_count ?? p?.aggregated_pin_data?.aggregated_stats?.saves ?? null;
+              const saves = (rawSaves !== null && rawSaves !== undefined && rawSaves !== '' && Number.isFinite(Number(rawSaves))) ? Number(rawSaves) : null;
+              const linkRaw = p?.pinterest_url || p?.link || (pinId ? ('https://www.pinterest.com/pin/' + pinId + '/') : fallbackSearchUrl);
+              return {
+                key: pinId || ('pop-' + idx + '-' + hdUrl),
+                pin_id: pinId,
+                title: this.decodeText(p?.title || p?.grid_title || (termLabel + ' #' + (idx + 1))),
+                image_url: imgUrl,
+                hd_url: hdUrl,
+                domain: String(p?.clean_domain || p?.domain || '').trim(),
+                creator: this.decodeText(p?.creator || p?.pinner?.full_name || p?.pinner?.username || ''),
+                saves,
+                repin_count: p?.repin_count ?? null,
+                pinterest_url: this.safeUrl(linkRaw)
+              };
+            }).filter(item => item.image_url || item.hd_url || item.pin_id);
+          }
+          const imgs = Array.isArray(td.collage_images) ? td.collage_images.filter(Boolean) : [];
+          return imgs.map((imgRaw, idx) => {
+            const hdRaw = this.trendHdUrl(imgRaw);
+            const hdUrl = this.safeImg(hdRaw) || this.safeImg(imgRaw);
+            return {
+              key: 'col-' + idx + '-' + hdUrl,
+              pin_id: '',
+              title: termLabel + ' #' + (idx + 1),
+              image_url: hdUrl,
+              hd_url: hdUrl,
+              domain: '',
+              creator: '',
+              saves: null,
+              repin_count: null,
+              pinterest_url: fallbackSearchUrl
+            };
+          }).filter(item => item.image_url || item.hd_url);
+        },
+
+        inspectPopularPin(p) {
+          if (!p) return;
+          if (p.pin_id && /^\\d{5,30}$/.test(String(p.pin_id))) {
+            this.openPinInspector({
+              pin_id: p.pin_id,
+              title: p.title,
+              image_url: p.hd_url || p.image_url,
+              domain: p.domain,
+              save_count: p.saves,
+              repin_count: p.repin_count
+            });
+            return;
+          }
+          const safe = this.safeUrl(p.pinterest_url || p.hd_url || '');
+          if (typeof window !== 'undefined' && /^https?:\\/\\//i.test(safe) && typeof window.open === 'function') {
+            window.open(safe, '_blank', 'noopener,noreferrer');
           }
         }`;
 }

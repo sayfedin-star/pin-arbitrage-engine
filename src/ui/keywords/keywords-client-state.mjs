@@ -3,13 +3,11 @@
  */
 export function getKeywordsClientStateMembers() {
   return `        ...window.PAE.createStudioBaseMethods({
-          defaultColorFallback: '#334155',
-          onToggleSidebar(collapsed) { this.sidebarOpen = !collapsed; }
+          defaultColorFallback: '#334155'
         }),
         isDark: (typeof document !== 'undefined' && document.documentElement && document.documentElement.classList && document.documentElement.classList.contains('dark')) || false,
         isSidebarCollapsed: (() => { try { return typeof localStorage !== 'undefined' && localStorage.getItem('pae_sidebar_collapsed') === 'true'; } catch (_) { return false; } })(),
         isMobileMenuOpen: false,
-        sidebarOpen: false,
         viewModeLevel: (window.__INITIAL_KEYWORD_SLUG__ && String(window.__INITIAL_KEYWORD_SLUG__).trim()) ? 'serp_studio' : 'dashboard',
         activeFolderId: window.__INITIAL_FOLDER_ID__ ? Number(window.__INITIAL_FOLDER_ID__) : null,
         folderSwitcherOpen: false,
@@ -28,7 +26,6 @@ export function getKeywordsClientStateMembers() {
         dashboardCategoryFilter: 'ALL',
         dashboardStatusFilter: 'ALL',
         dashboardSort: 'total_pins',
-        dashboardViewMode: 'table',
         dashboardPage: 1,
         dashboardPageSize: 25,
         selectedKeywordIds: [],
@@ -144,7 +141,9 @@ export function getKeywordsClientStateMembers() {
         selectedPinIds: [],
         expandedPinTagIds: {},
         activeVisualTagFilter: '',
+        activeVisualTagPair: null,
         activeDomainFilter: '',
+        activeCreatorFilter: '',
 
         // Displaced Vault state
         displacedPins: [],
@@ -157,6 +156,9 @@ export function getKeywordsClientStateMembers() {
         _cachedCombinedPins: [],
         _cachedTagFreqMap: {},
         _cachedBreakoutPins: [],
+        _cachedSerpIntelV6: null,
+        _cachedTrajectoryKey: '',
+        _cachedTrajectoryVal: null,
 
         // Omnibar & Typeahead
         omnibarQuery: '',
@@ -169,15 +171,14 @@ export function getKeywordsClientStateMembers() {
         isTrendsLoading: false,
         popularPinsView: 'full',
 
-        // Intelligence tab
-        intelScope: 'all',
+        // Intelligence tab (V6 Asymmetric 12-Col Bento)
+        intelScope: 'active',
+        intelDominanceView: 'domains',
         domainSearch: '',
         domainPage: 1,
         domainPageSize: 15,
         anchorsSearch: '',
-        anchorsTier: 'all',
-        anchorsView: 'cloud',
-        anchorsLimit: 24,
+        anchorsTier: 'signal',
         anchorsPage: 1,
         anchorsPageSize: 20,
 
@@ -260,11 +261,13 @@ export function getKeywordsClientStateMembers() {
           this._abortReqGate('trends');
           this._abortReqGate('displaced');
           this._abortReqGate('promoted');
+          this._abortReqGate('newborn');
           this._abortReqGate('kwFolders');
           this.isTrendsLoading = false;
           this.isDisplacedLoading = false;
           this.isLoadingMoreDisplaced = false;
           this.isPromotedLoading = false;
+          this.isNewbornLoading = false;
         },
 
         applyTheme() {
@@ -404,9 +407,5 @@ export function getKeywordsClientStateMembers() {
               this.selectedKeywordDetails = null;
             }
           });
-
-          setTimeout(() => {
-            if (typeof window !== 'undefined' && window.lucide) window.lucide.createIcons();
-          }, 120);
         }`;
 }

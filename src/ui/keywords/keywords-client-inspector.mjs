@@ -18,7 +18,6 @@ export function getKeywordsClientInspectorMembers() {
           };
           this.isVisualLensModalOpen = true;
           this.isVisualLensLoading = true;
-          this.$nextTick(() => { if (window.lucide) window.lucide.createIcons(); });
           try {
             const qs = 'pin_id=' + encodeURIComponent(pin.pin_id) + (refresh ? '&refresh=true' : '');
             const opts = req.signal ? { signal: req.signal } : undefined;
@@ -44,7 +43,6 @@ export function getKeywordsClientInspectorMembers() {
           } finally {
             if (req.isCurrent()) {
               this.isVisualLensLoading = false;
-              this.$nextTick(() => { if (window.lucide) window.lucide.createIcons(); });
             }
           }
         },
@@ -61,10 +59,6 @@ export function getKeywordsClientInspectorMembers() {
           return this.selectedKeyword?.id ? (base + '?keyword_id=' + encodeURIComponent(this.selectedKeyword.id)) : base;
         },
 
-        async downloadHdAsset(url, pinId) {
-          return window.PAE.downloadHdAsset(url, { pinId });
-        },
-
         copyToClipboard(text, msg = 'Copied to clipboard') {
           const clean = String(text || '').trim();
           if (!clean) return;
@@ -76,11 +70,6 @@ export function getKeywordsClientInspectorMembers() {
           const guides = (this.selectedKeywordDetails?.guides || []).slice(0, 6).map(g => g.display_label || g.term).filter(Boolean);
           const formula = guides.length ? (kw + ' | ' + guides.join(', ')) : kw;
           this.copyToClipboard(formula, 'Copied SEO title formula.');
-        },
-
-        formatNumber(num) {
-          if (num === null || num === undefined || num === '' || Number.isNaN(Number(num))) return '—';
-          return Number(num).toLocaleString('en-US');
         },
 
         formatDate(d) {
@@ -111,10 +100,6 @@ export function getKeywordsClientInspectorMembers() {
           if (m.includes('scraped') || m.includes('bookmark')) return 'Web Saved';
           if (m.includes('api')) return 'Scheduled API';
           return 'Direct Upload';
-        },
-
-        getPinMethodBadgeClass() {
-          return 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700';
         },
 
         getPinCreatedDate(pin) {
@@ -189,6 +174,22 @@ export function getKeywordsClientInspectorMembers() {
           }).join(' ');
           const savesLine = mk(saves, savesMax);
           return { savesLine, savesArea: savesLine + ' L' + width + ',' + height + ' L0,' + height + ' Z', repinsLine: mk(repins, repinsMax), savesMax, repinsMax };
+        },
+
+        get cachedTrajectorySvg() {
+          const rows = this.visibleTrajectoryRows();
+          const len = rows.length;
+          const first = len ? rows[0] : null;
+          const last = len ? rows[len - 1] : null;
+          const key = this.trajectoryRange + '|' + len + '|'
+            + (first?.snapshot_date || '') + ':' + (first?.save_count ?? '') + ':' + (first?.repin_count ?? '') + '|'
+            + (last?.snapshot_date || '') + ':' + (last?.save_count ?? '') + ':' + (last?.repin_count ?? '');
+          if (this._cachedTrajectoryKey === key && this._cachedTrajectoryVal) {
+            return this._cachedTrajectoryVal;
+          }
+          this._cachedTrajectoryKey = key;
+          this._cachedTrajectoryVal = this.getTrajectoryDualSvg(rows, 600, 180);
+          return this._cachedTrajectoryVal;
         },
 
         formatVelocitySafe(val) {

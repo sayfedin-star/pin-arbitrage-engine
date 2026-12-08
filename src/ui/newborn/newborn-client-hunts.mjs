@@ -78,7 +78,6 @@ export function getNewbornClientHuntsJs() {
             this.toast('Launch failed: ' + err.message, 'error');
           } finally {
             this.isSubmittingHunt = false;
-            this.refreshIcons();
           }
         },
 
@@ -108,7 +107,6 @@ export function getNewbornClientHuntsJs() {
             this.toast('Cluster hunt failed: ' + err.message, 'error');
           } finally {
             this.isLaunchingClusterHunt = false;
-            this.refreshIcons();
           }
         },
 
@@ -135,7 +133,6 @@ export function getNewbornClientHuntsJs() {
             this.toast('Snowball launch failed: ' + err.message, 'error');
           } finally {
             this.isSubmittingHunt = false;
-            this.refreshIcons();
           }
         },
 
@@ -162,7 +159,6 @@ export function getNewbornClientHuntsJs() {
             this.toast('Auto-run failed: ' + err.message, 'error');
           } finally {
             this.isSubmittingHunt = false;
-            this.refreshIcons();
           }
         },
 
@@ -284,7 +280,6 @@ export function getNewbornClientHuntsJs() {
           this.activeView = 'results';
           this.selectedPinIds = [];
           await this.loadCandidates(true);
-          this.refreshIcons();
         },
 
         async openRunDetails(runId) {
@@ -299,7 +294,6 @@ export function getNewbornClientHuntsJs() {
             this.toast('Could not load run details: ' + err.message, 'error');
           } finally {
             this.isLoadingRunDetails = false;
-            this.refreshIcons();
           }
         },
 
