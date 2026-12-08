@@ -22,6 +22,15 @@ import {
   computeNormalized24hVelocity
 } from './creator-velocity-velocity.mjs';
 
+const REPIN_BACKFILL_COOLDOWN_MS = 24 * 3600 * 1000;
+
+function hasFreshRepinBackfillCheck(meta, nowMs = Date.now(), windowMs = REPIN_BACKFILL_COOLDOWN_MS) {
+  const raw = meta?.repin_backfill_checked_at;
+  if (!raw) return false;
+  const ts = Date.parse(String(raw));
+  return Number.isFinite(ts) && ts <= nowMs && (nowMs - ts) < windowMs;
+}
+
 /**
  * Stage-1 concurrent 50-pin Pidgets pre-pass for Phase 2 slices.
  * Passes the full `pidgetsIds` array directly into `batchPidgetsFn` so `fetchPinsBatchFromPidgets`
@@ -48,19 +57,22 @@ export async function prehydrateCreatorCatalogWithPidgets(slicePins, options = {
     if (!/^\d{10,30}$/.test(pid) || seenIds.has(pid)) continue;
     const rawPrevSaves = useUmpFields ? (p.ump_saves ?? p.save_count) : (p.saves ?? p.save_count);
     const prevSaves = rawPrevSaves != null ? Math.max(0, Number(rawPrevSaves)) : null;
-    if (useFreshnessGate && !forceRefresh && prevSaves != null) {
+    const meta = (p.ump_metadata && typeof p.ump_metadata === 'object')
+      ? p.ump_metadata
+      : (p.metadata && typeof p.metadata === 'object' ? p.metadata : {});
+    const rawPrevRepins = useUmpFields ? (p.ump_repins ?? p.repin_count) : (p.repins ?? p.repin_count);
+    const prevRepins = rawPrevRepins != null ? Math.max(0, Number(rawPrevRepins)) : null;
+    const needsRepinHydration = prevRepins === null && !hasFreshRepinBackfillCheck(meta, nowMs);
+    if (useFreshnessGate && !forceRefresh && prevSaves != null && !needsRepinHydration) {
       if (isWithinCreatorPidgetsDedupWindow(p.last_scraped_at, nowMs, dedupWindowMs)) {
         continue;
       }
     }
-    if (includeAllValidPins) {
+    if (includeAllValidPins || needsRepinHydration) {
       seenIds.add(pid);
       pidgetsIds.push(pid);
       continue;
     }
-    const meta = (p.ump_metadata && typeof p.ump_metadata === 'object')
-      ? p.ump_metadata
-      : (p.metadata && typeof p.metadata === 'object' ? p.metadata : {});
     const cleanAnnotations = sanitizeVisualAnnotations(p.visual_annotations ?? meta.visual_annotations, { maxItems: 15 });
     const hasAnnotationsOrFreshCheck = cleanAnnotations.length > 0 || hasFreshDeepDnaCheck(meta, { nowMs });
     if (hasAnnotationsOrFreshCheck && p.created_at_pinterest) {
@@ -136,22 +148,62 @@ export async function processCreatorCatalogPin(p, options, collectors) {
     metadata: meta
   };
 
-  if (useFreshnessGate && !forceRefresh && prevSaves != null && !requireDeepFields && (pidgetsOnly || (hasAnnotationsOrFreshDeepDna && p.created_at_pinterest))) {
-    if (isWithinCreatorPidgetsDedupWindow(p.last_scraped_at, nowMs, dedupWindowMs)) {
-      refreshedPins.push({
+  const needsRepinHydration = prevRepins === null && !hasFreshRepinBackfillCheck(meta, nowMs);
+  const isWithinDedupWindow = isWithinCreatorPidgetsDedupWindow(p.last_scraped_at, nowMs, dedupWindowMs);
+  const isFreshWithin18h = shouldSkipFreshPinEnrichment(masterSnapshot, 18, nowMs) || (
+    hasFreshDeepDna &&
+    Boolean(p.created_at_pinterest) &&
+    isWithinCreatorPidgetsDedupWindow(p.last_scraped_at, nowMs, 18 * 3600 * 1000)
+  );
+  const pushCacheHit = (stampRepinBackfillCheck = false) => {
+    refreshedPins.push({
+      pin_id: String(p.pin_id),
+      saves: prevSaves,
+      repins: prevRepins,
+      comments: prevComments,
+      share_count: Number(p.ump_shares ?? p.share_count ?? 0),
+      velocity: null,
+      delta_saves: null,
+      delta_repins: null,
+      from_hydration_cache: true,
+      was_live_scraped: false
+    });
+    if (stampRepinBackfillCheck) {
+      masterPinsToSync.push({
         pin_id: String(p.pin_id),
+        competitor_id: p.competitor_id != null ? Number(p.competitor_id) : (options.competitorId != null ? Number(options.competitorId) : null),
+        board_id: String(p.board_id || '').trim() || null,
+        creator_username: useUmpFields ? fallbackUsername : (p.account_username || fallbackUsername || ''),
+        board_name: p.board_name || '',
+        title: p.title || '',
+        domain: useUmpFields ? '' : (p.domain || ''),
+        destination_url: p.destination_url || p.link || '',
+        image_url: p.image_url || '',
+        description: useUmpFields ? (p.description || '') : '',
+        visual_annotations: cleanExistingAnnotations,
+        image_signature: p.image_signature || null,
+        creation_method: p.creation_method || null,
+        created_at_pinterest: p.created_at_pinterest || null,
         saves: prevSaves,
         repins: prevRepins,
         comments: prevComments,
         share_count: Number(p.ump_shares ?? p.share_count ?? 0),
         velocity: null,
-        delta_saves: null,
-        delta_repins: null,
+        daily_save_velocity: null,
+        delta_saves_24h: null,
+        daily_repin_velocity: null,
+        delta_repins_24h: null,
+        is_hydrated: Boolean(p.is_hydrated || prevSaves != null),
         from_hydration_cache: true,
-        was_live_scraped: false
+        was_live_scraped: false,
+        metadata: { ...meta, repin_backfill_checked_at: new Date(nowMs).toISOString() }
       });
-      return { refreshed: true, usedPidgets: false, fromCache: true };
     }
+    return { refreshed: true, usedPidgets: false, fromCache: true };
+  };
+
+  if (useFreshnessGate && !forceRefresh && prevSaves != null && !needsRepinHydration && !requireDeepFields && (pidgetsOnly || (hasAnnotationsOrFreshDeepDna && p.created_at_pinterest))) {
+    if (isWithinDedupWindow) return pushCacheHit(false);
   }
 
   const pidgetsPin = effectivePidgetsMap ? effectivePidgetsMap.get(String(p.pin_id)) : null;
@@ -161,55 +213,61 @@ export async function processCreatorCatalogPin(p, options, collectors) {
   const pidgetsSaves = (pidgetsPin && !pidgetsPin.is_missing && !pidgetsPin.is_transient_error && pidgetsPin.has_explicit_saves && pidgetsPin.saves != null)
     ? Math.max(0, Number(pidgetsPin.saves))
     : null;
-  const canUsePidgets = Boolean(
+  const pidgetsSavesConsistent = pidgetsSaves !== null
+    && !(pidgetsSaves === 0 && (prevSaves ?? 0) > 0)
+    && !(prevSaves != null && prevSaves > 0 && pidgetsSaves < prevSaves * 0.8);
+  const pidgetsHasExplicitRepins = Boolean(
+    pidgetsPin && !pidgetsPin.is_missing && !pidgetsPin.is_transient_error && pidgetsPin.has_explicit_repins === true && pidgetsPin.repins != null
+  );
+  const savesAlreadyFreshForRepinOnly = Boolean(pidgetsOnly || isWithinDedupWindow || isFreshWithin18h);
+  const isRepinBackfillWithPidgets = Boolean(
     !requireDeepFields &&
-    (pidgetsOnly || (hasAnnotationsOrFreshDeepDna && p.created_at_pinterest)) &&
-    pidgetsPin &&
-    !pidgetsPin.is_missing &&
-    !pidgetsPin.is_transient_error &&
-    pidgetsSaves !== null &&
-    !(pidgetsSaves === 0 && (prevSaves ?? 0) > 0) &&
-    !(prevSaves != null && prevSaves > 0 && pidgetsSaves < prevSaves * 0.8)
+    prevSaves != null &&
+    prevRepins === null &&
+    pidgetsHasExplicitRepins &&
+    (pidgetsSavesConsistent || (pidgetsSaves === null && savesAlreadyFreshForRepinOnly))
+  );
+  const canUsePidgets = Boolean(
+    isRepinBackfillWithPidgets || (
+      !requireDeepFields &&
+      (pidgetsOnly || (hasAnnotationsOrFreshDeepDna && p.created_at_pinterest)) &&
+      pidgetsPin &&
+      !pidgetsPin.is_missing &&
+      !pidgetsPin.is_transient_error &&
+      pidgetsSavesConsistent
+    )
   );
 
   if (!canUsePidgets && pidgetsOnly) {
     return { refreshed: false, usedPidgets: false, fromCache: false };
   }
 
-  if (!canUsePidgets && useFreshnessGate && !forceRefresh && prevSaves != null && !requireDeepFields && !pidgetsPin) {
-    const isFreshWithin18h = shouldSkipFreshPinEnrichment(masterSnapshot, 18, nowMs) || (
-      hasFreshDeepDna &&
-      Boolean(p.created_at_pinterest) &&
-      isWithinCreatorPidgetsDedupWindow(p.last_scraped_at, nowMs, 18 * 3600 * 1000)
-    );
-    if (isFreshWithin18h) {
-      refreshedPins.push({
-        pin_id: String(p.pin_id),
-        saves: prevSaves,
-        repins: prevRepins,
-        comments: prevComments,
-        share_count: Number(p.ump_shares ?? p.share_count ?? 0),
-        velocity: null,
-        delta_saves: null,
-        delta_repins: null,
-        from_hydration_cache: true,
-        was_live_scraped: false
-      });
-      return { refreshed: true, usedPidgets: false, fromCache: true };
+  if (!canUsePidgets && useFreshnessGate && !forceRefresh && prevSaves != null && !requireDeepFields) {
+    if (needsRepinHydration && (isWithinDedupWindow || isFreshWithin18h)) {
+      return pushCacheHit(Boolean(pidgetsPin));
+    }
+    if (!needsRepinHydration && !pidgetsPin && isFreshWithin18h) {
+      return pushCacheHit(false);
     }
   }
 
+  let fallbackToRepinOnlyPidgets = false;
   if (!canUsePidgets && typeof tryConsumeDeepFallbackFn === 'function' && !tryConsumeDeepFallbackFn()) {
-    return { refreshed: false, usedPidgets: false, fromCache: false, deepFallbackCapped: true };
+    if (!requireDeepFields && prevSaves != null && prevRepins === null && pidgetsHasExplicitRepins && pidgetsSaves === null) {
+      fallbackToRepinOnlyPidgets = true;
+    } else {
+      return { refreshed: false, usedPidgets: false, fromCache: false, deepFallbackCapped: true };
+    }
   }
 
-  let actuallyUsedPidgets = canUsePidgets;
-  let fresh = canUsePidgets
+  let actuallyUsedPidgets = canUsePidgets || fallbackToRepinOnlyPidgets;
+  let fresh = actuallyUsedPidgets
     ? { ...pidgetsPin, visual_annotations: cleanExistingAnnotations }
     : await (typeof fetchPinFromPinResourceFn === 'function' ? fetchPinFromPinResourceFn(p.pin_id) : fetchPinFromPinResource(p.pin_id)).catch(() => null);
   const rawSaves = fresh ? Math.max(0, Number(fresh.saves || fresh.save_count || 0)) : 0;
+  const skipHtmlFallbackForRepinOnlyPidgets = Boolean(actuallyUsedPidgets && pidgetsHasExplicitRepins && pidgetsSaves === null);
 
-  if (!fresh || (rawSaves === 0 && (prevSaves ?? 0) > 0) || (prevSaves != null && prevSaves > 0 && rawSaves < prevSaves * 0.8)) {
+  if (!fresh || (!skipHtmlFallbackForRepinOnlyPidgets && ((rawSaves === 0 && (prevSaves ?? 0) > 0) || (prevSaves != null && prevSaves > 0 && rawSaves < prevSaves * 0.8)))) {
     actuallyUsedPidgets = false;
     const fetchRes = await (typeof fetchPinFromPinterestFn === 'function' ? fetchPinFromPinterestFn(p.pin_id, '') : fetchPinFromPinterest(p.pin_id, '')).catch(() => null);
     if (fetchRes?.ok && fetchRes?.pin) {
@@ -235,7 +293,12 @@ export async function processCreatorCatalogPin(p, options, collectors) {
     }
   }
 
-  if (!fresh && pidgetsPin && !pidgetsPin.is_missing && !pidgetsPin.is_transient_error && pidgetsSaves !== null) {
+  const freshHasRepins = Boolean(fresh && (fresh.has_explicit_repins === true || Number(fresh.repins || fresh.repin_count || 0) > 0));
+  if (fresh && pidgetsHasExplicitRepins && !freshHasRepins) {
+    fresh = { ...fresh, repins: pidgetsPin.repins, repin_count: pidgetsPin.repins, has_explicit_repins: true };
+  }
+
+  if (!fresh && pidgetsPin && !pidgetsPin.is_missing && !pidgetsPin.is_transient_error && (pidgetsSaves !== null || pidgetsHasExplicitRepins)) {
     actuallyUsedPidgets = true;
     fresh = { ...pidgetsPin, visual_annotations: cleanExistingAnnotations };
   }
@@ -304,7 +367,8 @@ export async function processCreatorCatalogPin(p, options, collectors) {
     metadata: {
       ...meta,
       ...(fresh.metadata && typeof fresh.metadata === 'object' ? fresh.metadata : {}),
-      ...(!actuallyUsedPidgets ? { deep_dna_checked_at: new Date(nowMs).toISOString() } : {})
+      ...(!actuallyUsedPidgets ? { deep_dna_checked_at: new Date(nowMs).toISOString() } : {}),
+      ...(prevRepins === null && freshRepins === null ? { repin_backfill_checked_at: new Date(nowMs).toISOString() } : {})
     }
   };
 
@@ -330,47 +394,60 @@ export async function processCreatorCatalogPin(p, options, collectors) {
   } else {
     const prevIsHydrated = Boolean(p.is_hydrated);
     const pinCreatedAt = p.created_at_pinterest || fresh.created_at_pinterest || fresh.created_at || null;
-    const safePrevRepins = prevRepins ?? 0;
-    const safeFreshRepins = freshRepins ?? 0;
+    const hasLiveFreshSaves = hasExplicitFreshSaves && rawFreshSaves !== null;
+    const hasFreshRepins = freshRepins !== null;
 
-    const { velocity, deltaSaves, isSameDay, elapsedDays } = computeNormalized24hVelocity(
-      p,
-      freshSaves,
-      prevSaves,
-      prevVelocity ?? 0,
-      safeFreshRepins,
-      prevRepins,
-      { prevIsHydrated, pinCreatedAt, nowMs }
-    );
-    const isRepinJump = isRepinHydrationJump(
-      { save_count: prevSaves, repin_count: prevRepins, is_hydrated: prevIsHydrated },
-      { save_count: freshSaves, repin_count: safeFreshRepins },
-      { prevIsHydrated, elapsedDays: isSameDay ? 0 : Math.max(1, elapsedDays), pinCreatedAt }
-    );
-    const rawMultiDayRepinDelta = isRepinJump ? 0 : Math.max(0, safeFreshRepins - safePrevRepins);
-    const deltaRepins = isSameDay
-      ? null
-      : Math.min(25000, Math.round(rawMultiDayRepinDelta / Math.max(1, elapsedDays)));
-    const dailyRepinVelocity = isSameDay
-      ? null
-      : Math.min(25000, Math.round((rawMultiDayRepinDelta / Math.max(1, elapsedDays)) * 100) / 100);
+    let velocity = null;
+    let deltaSaves = null;
+    let isSameDay = true;
+    let elapsedDays = 0;
+    if (hasLiveFreshSaves) {
+      const saveVel = computeNormalized24hVelocity(
+        p,
+        freshSaves,
+        prevSaves,
+        prevVelocity ?? 0,
+        hasFreshRepins ? freshRepins : 0,
+        prevRepins,
+        { prevIsHydrated, pinCreatedAt, nowMs }
+      );
+      velocity = saveVel.velocity;
+      deltaSaves = saveVel.deltaSaves;
+      isSameDay = saveVel.isSameDay;
+      elapsedDays = saveVel.elapsedDays;
+    }
+
+    let deltaRepins = null;
+    let dailyRepinVelocity = null;
+    if (hasFreshRepins && hasLiveFreshSaves && !isSameDay) {
+      const safePrevRepins = prevRepins ?? 0;
+      const isRepinJump = isRepinHydrationJump(
+        { save_count: prevSaves, repin_count: prevRepins, is_hydrated: prevIsHydrated },
+        { save_count: freshSaves, repin_count: freshRepins },
+        { prevIsHydrated, elapsedDays: Math.max(1, elapsedDays), pinCreatedAt }
+      );
+      const rawMultiDayRepinDelta = isRepinJump ? 0 : Math.max(0, freshRepins - safePrevRepins);
+      deltaRepins = Math.min(25000, Math.round(rawMultiDayRepinDelta / Math.max(1, elapsedDays)));
+      dailyRepinVelocity = Math.min(25000, Math.round((rawMultiDayRepinDelta / Math.max(1, elapsedDays)) * 100) / 100);
+    }
 
     refreshedPins.push({
       pin_id: String(p.pin_id),
       saves: freshSaves,
-      repins: safeFreshRepins,
+      repins: freshRepins,
       comments: freshComments,
       share_count: freshShares,
       velocity,
       delta_saves: deltaSaves,
-      delta_repins: deltaRepins
+      delta_repins: deltaRepins,
+      ...(!hasLiveFreshSaves ? { from_hydration_cache: true, was_live_scraped: false } : {})
     });
 
-    if (Array.isArray(metricSnapshots)) {
+    if (Array.isArray(metricSnapshots) && hasLiveFreshSaves) {
       metricSnapshots.push({
         pin_id: String(p.pin_id),
         saves: freshSaves,
-        repins: safeFreshRepins,
+        repins: freshRepins,
         comments: freshComments,
         share_count: freshShares,
         reaction_count: totalReactions,
@@ -382,13 +459,14 @@ export async function processCreatorCatalogPin(p, options, collectors) {
     masterPinsToSync.push({
       ...baseMasterRecord,
       saves: freshSaves,
-      repins: safeFreshRepins,
+      repins: freshRepins,
       velocity,
       daily_save_velocity: velocity,
-      delta_saves_24h: (isSameDay || deltaSaves === null) ? null : (velocity != null ? Math.round(velocity) : null),
+      delta_saves_24h: (!hasLiveFreshSaves || isSameDay || deltaSaves === null) ? null : (velocity != null ? Math.round(velocity) : null),
       daily_repin_velocity: dailyRepinVelocity,
       delta_repins_24h: deltaRepins,
-      is_hydrated: true
+      is_hydrated: true,
+      ...(!hasLiveFreshSaves ? { from_hydration_cache: true, was_live_scraped: false } : {})
     });
   }
 

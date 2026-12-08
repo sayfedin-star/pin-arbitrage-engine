@@ -37,6 +37,9 @@ function pinNeedsPidgetsHydration(pin) {
   const rawSaves = pin.save_count ?? pin.saves;
   const hasNumericSaves = rawSaves !== null && rawSaves !== undefined && rawSaves !== '' && Number.isFinite(Number(rawSaves));
   if (!hasNumericSaves) return true;
+  const rawRepins = pin.repin_count ?? pin.repins;
+  const hasNumericRepins = rawRepins !== null && rawRepins !== undefined && rawRepins !== '' && Number.isFinite(Number(rawRepins));
+  if (!hasNumericRepins || pin.has_explicit_repins === false) return true;
   if (pin.is_hydrated === false) return true;
   if (isPlaceholderBoardPinTitle(pin.title, pid)) return true;
   return false;
@@ -127,10 +130,22 @@ async function hydrateDiscoveredBoardPins(
     const live = hydratedMap.get(pid);
     if (!live) return pin;
 
+    const existingRawSaves = pin.save_count ?? pin.saves;
+    const existingSaves = (existingRawSaves !== null && existingRawSaves !== undefined && existingRawSaves !== '' && Number.isFinite(Number(existingRawSaves)))
+      ? Math.max(0, Number(existingRawSaves))
+      : null;
+    const existingRawRepins = pin.repin_count ?? pin.repins;
+    const existingRepins = (existingRawRepins !== null && existingRawRepins !== undefined && existingRawRepins !== '' && Number.isFinite(Number(existingRawRepins)))
+      ? Math.max(0, Number(existingRawRepins))
+      : null;
     const liveSaves = live.save_count ?? live.saves;
-    const hasLiveSaves = liveSaves !== null && liveSaves !== undefined && Number.isFinite(Number(liveSaves)) && Number(liveSaves) >= 0;
+    const hasLiveSaves = liveSaves !== null && liveSaves !== undefined && liveSaves !== '' && Number.isFinite(Number(liveSaves)) && Number(liveSaves) >= 0;
+    const canApplyLiveSaves = hasLiveSaves
+      && !(existingSaves !== null && existingSaves > 0 && (Number(liveSaves) === 0 || Number(liveSaves) < existingSaves * 0.8));
     const liveRepins = live.repin_count ?? live.repins;
-    const hasLiveRepins = liveRepins !== null && liveRepins !== undefined && Number.isFinite(Number(liveRepins)) && Number(liveRepins) >= 0;
+    const hasLiveRepins = liveRepins !== null && liveRepins !== undefined && liveRepins !== '' && Number.isFinite(Number(liveRepins)) && Number(liveRepins) >= 0;
+    const canApplyLiveRepins = hasLiveRepins
+      && !(existingRepins !== null && existingRepins > 0 && Number(liveRepins) === 0);
     const resolvedTitle = isPlaceholderBoardPinTitle(pin.title, pid)
       ? (live.title || live.description || pin.title || '')
       : pin.title;
@@ -145,10 +160,10 @@ async function hydrateDiscoveredBoardPins(
       image_signature: pin.image_signature || live.image_signature || null,
       creator_username: pin.creator_username || live.creator_username || '',
       created_at_pinterest: pin.created_at_pinterest || live.created_at_pinterest || null,
-      ...(hasLiveSaves ? { save_count: Number(liveSaves), saves: Number(liveSaves), has_explicit_saves: true } : {}),
-      ...(hasLiveRepins ? { repin_count: Number(liveRepins), repins: Number(liveRepins), has_explicit_repins: true } : {}),
+      ...(canApplyLiveSaves ? { save_count: Number(liveSaves), saves: Number(liveSaves), has_explicit_saves: true } : {}),
+      ...(canApplyLiveRepins ? { repin_count: Number(liveRepins), repins: Number(liveRepins), has_explicit_repins: true } : {}),
       ...(live.comment_count != null && pin.comment_count == null ? { comment_count: Number(live.comment_count) } : {}),
-      is_hydrated: Boolean(pin.is_hydrated || hasLiveSaves || live.is_hydrated),
+      is_hydrated: Boolean(pin.is_hydrated || canApplyLiveSaves || (existingSaves !== null && pin.has_explicit_saves !== false && pin.is_hydrated !== false) || live.is_hydrated),
       was_live_scraped: true
     };
   });

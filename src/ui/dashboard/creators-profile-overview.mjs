@@ -126,7 +126,7 @@ export function renderCreatorsProfileOverview() {
                        class="w-full h-full flex items-center justify-center text-xs text-slate-500 dark:text-slate-400">
                     No historical snapshot data recorded yet.
                   </div>
-                  <div x-show="activeCreatorSnapshots && activeCreatorSnapshots.length > 0" class="w-full h-full">
+                  <div x-show="activeCreatorSnapshots && activeCreatorSnapshots.length > 0" class="relative w-full h-full">
                     <svg class="w-full h-full" viewBox="0 0 800 220" preserveAspectRatio="none" role="img" aria-label="Creator trajectory chart">
                       <defs>
                         <linearGradient id="paeSlateSplineFill" x1="0" y1="0" x2="0" y2="1">
@@ -139,30 +139,42 @@ export function renderCreatorsProfileOverview() {
                         <path :d="creatorChartData.areaPathA" fill="url(#paeSlateSplineFill)" />
                         <path :d="creatorChartData.strokePathA" fill="none" stroke="#0f172a" class="dark:stroke-slate-100" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />
                         <path :d="creatorChartData.strokePathB" fill="none" stroke="#64748b" stroke-width="2" stroke-dasharray="5 4" stroke-linecap="round" stroke-linejoin="round" />
-                        <template x-for="(p, idx) in (creatorChartData.pointsA || [])" :key="'dual-a-' + idx">
-                          <svg x="0" y="0" width="800" height="220" viewBox="0 0 800 220" overflow="visible">
-                            <circle :cx="p.x" :cy="p.y" r="3.5" class="fill-white dark:fill-slate-900 stroke-slate-900 dark:stroke-slate-100" stroke-width="2" />
-                            <text :x="p.x" y="210" text-anchor="middle" class="text-[10px] fill-slate-400 font-mono" x-text="p.label"></text>
-                          </svg>
-                        </template>
-                        <template x-for="(p, idx) in (creatorChartData.pointsB || [])" :key="'dual-b-' + idx">
-                          <svg x="0" y="0" width="800" height="220" viewBox="0 0 800 220" overflow="visible">
-                            <circle :cx="p.x" :cy="p.y" r="3" class="fill-white dark:fill-slate-900 stroke-slate-500 dark:stroke-slate-400" stroke-width="1.8" />
-                          </svg>
-                        </template>
                       </g>
 
                       <g x-show="!creatorChartData.dual">
                         <path :d="creatorChartData.areaPath" fill="url(#paeSlateSplineFill)" />
                         <path :d="creatorChartData.strokePath" fill="none" :stroke="creatorChartData.strokeColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />
-                        <template x-for="(p, idx) in (creatorChartData.points || [])" :key="'single-' + idx">
-                          <svg x="0" y="0" width="800" height="220" viewBox="0 0 800 220" overflow="visible">
-                            <circle :cx="p.x" :cy="p.y" r="3.5" class="fill-white dark:fill-slate-900" :stroke="creatorChartData.strokeColor" stroke-width="2" />
-                            <text :x="p.x" y="210" text-anchor="middle" class="text-[10px] fill-slate-400 font-mono" x-text="p.label"></text>
-                          </svg>
-                        </template>
                       </g>
                     </svg>
+
+                    <div class="pointer-events-none absolute inset-0" aria-hidden="true">
+                      <div x-show="creatorChartData.dual" class="relative w-full h-full">
+                        <template x-for="(p, idx) in (creatorChartData.pointsA || [])" :key="'dual-a-' + idx">
+                          <div>
+                            <span class="absolute w-2 h-2 rounded-full bg-white dark:bg-slate-900 border-2 border-slate-900 dark:border-slate-100 -translate-x-1/2 -translate-y-1/2"
+                                  :style="'left:' + ((Number(p.x) / 800) * 100) + '%;top:' + ((Number(p.y) / 220) * 100) + '%;'"></span>
+                            <span class="absolute bottom-0.5 -translate-x-1/2 text-[10px] text-slate-500 dark:text-slate-400 font-mono whitespace-nowrap"
+                                  :style="'left:' + ((Number(p.x) / 800) * 100) + '%;'"
+                                  x-text="p.label"></span>
+                          </div>
+                        </template>
+                        <template x-for="(p, idx) in (creatorChartData.pointsB || [])" :key="'dual-b-' + idx">
+                          <span class="absolute w-1.5 h-1.5 rounded-full bg-white dark:bg-slate-900 border-2 border-slate-500 dark:border-slate-400 -translate-x-1/2 -translate-y-1/2"
+                                :style="'left:' + ((Number(p.x) / 800) * 100) + '%;top:' + ((Number(p.y) / 220) * 100) + '%;'"></span>
+                        </template>
+                      </div>
+                      <div x-show="!creatorChartData.dual" class="relative w-full h-full">
+                        <template x-for="(p, idx) in (creatorChartData.points || [])" :key="'single-' + idx">
+                          <div>
+                            <span class="absolute w-2 h-2 rounded-full bg-white dark:bg-slate-900 border-2 -translate-x-1/2 -translate-y-1/2"
+                                  :style="'left:' + ((Number(p.x) / 800) * 100) + '%;top:' + ((Number(p.y) / 220) * 100) + '%;border-color:' + creatorChartData.strokeColor + ';'"></span>
+                            <span class="absolute bottom-0.5 -translate-x-1/2 text-[10px] text-slate-500 dark:text-slate-400 font-mono whitespace-nowrap"
+                                  :style="'left:' + ((Number(p.x) / 800) * 100) + '%;'"
+                                  x-text="p.label"></span>
+                          </div>
+                        </template>
+                      </div>
+                    </div>
                   </div>
                 </div>
               </div>

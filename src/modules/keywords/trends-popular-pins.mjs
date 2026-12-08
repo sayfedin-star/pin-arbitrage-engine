@@ -1,10 +1,11 @@
 /**
  * src/modules/keywords/trends-popular-pins.mjs
  *
- * Pinterest Trends Popular Pins Resolver & Wire Sanitizer (`< 300 LOC`).
+ * Pinterest Trends Popular Pins Resolver & Wire Sanitizer (`< 485 LOC`).
  * - Resolves the active workspace cookie when available; skips wasted AUTH_COOKIE round-trip when guest.
  * - Resolves Guest `e1_*` obfuscated pins deterministically via 32-hex `image_signature` lookup
- *   against `universal_master_pins` and falls back to Zero-Cookie SSR `/search/pins/?q=...` HTML extraction.
+ *   against `universal_master_pins`, bounded Zero-Cookie Pidgets creator feed fallback, and
+ *   Zero-Cookie SSR `/search/pins/?q=...` HTML extraction.
  * - Reads/writes `trends_cache` (`cacheKind = 'popular_pins'`) and avoids duplicate `term_images/` fan-out
  *   when the caller sets `includeCollage: false`.
  */
@@ -12,9 +13,11 @@
 import {
   PINTEREST_PAGE_HEADERS,
   getStandardPinterestHeaders,
+  globalPidgetsCircuitBreaker,
   pinterestFetch,
   extractCanonicalNumericPinId
 } from '../../core/pinterest/index.mjs';
+import { Semaphore } from '../../utils.mjs';
 import { extractImageSignature, toSafePrimitiveString } from '../../domain/normalizers.mjs';
 import { IMAGE_SIG_RE } from '../../domain/pin-intelligence-domain.mjs';
 import { markWireDecoded, sanitizeDestinationUrl, sanitizeHttpUrl, sanitizePopularPinsWire } from '../../domain/wire-sanitizer.mjs';
@@ -30,6 +33,93 @@ import { getTrendsCacheEntry, setTrendsCacheEntry, isPgProgrammingError } from '
 import { normalizeTrendCountry, fetchPinterestTrendsCollage } from './trends-interest.mjs';
 
 const POPULAR_PIN_KEY_RE = /^(?:pin_id|id|title|image_url|link|destination_url|url|board_url|saves|save_count|domain)$/i;
+const SAFE_CREATOR_RE = /^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$/i;
+const RESERVED_PIDGETS_HANDLES = new Set([
+  'pin', 'pins', 'search', 'ideas', 'resource', 'resources', 'settings',
+  'today', 'explore', 'business', 'categories', 'topics', 'v3', 'pidgets',
+  'users', 'boards', 'api', 'login', 'logout', 'auth', 'oauth', 'account'
+]);
+const MAX_TRENDS_PIDGETS_CREATORS = 6;
+const SNOWFLAKE_PIN_ID_RE = /^\d{10,30}$/;
+
+function extractSafePinnerUsername(item) {
+  const raw = toSafePrimitiveString(
+    item?.pinner?.username || item?.creator?.username || item?.native_creator?.username || ''
+  ).replace(/^@+/, '').trim().toLowerCase();
+  if (!raw || raw.includes('..') || RESERVED_PIDGETS_HANDLES.has(raw)) return null;
+  return SAFE_CREATOR_RE.test(raw) ? raw : null;
+}
+
+async function resolveE1CandidatesViaPidgetsZeroCookie(candidates, { fetchImpl, pidgetsBreaker = globalPidgetsCircuitBreaker, seenIds, cleanTerm, popularPins }) {
+  if (!Array.isArray(candidates) || candidates.length === 0 || pidgetsBreaker?.isOpen?.()) return 0;
+  const byCreator = new Map();
+  for (const cand of candidates) {
+    if (!cand?.creator_username || !cand?.image_signature) continue;
+    const list = byCreator.get(cand.creator_username);
+    if (list) list.push(cand);
+    else if (byCreator.size < MAX_TRENDS_PIDGETS_CREATORS) byCreator.set(cand.creator_username, [cand]);
+  }
+  if (byCreator.size === 0) return 0;
+
+  let resolvedCount = 0;
+  const sem = new Semaphore(3);
+  await Promise.all(Array.from(byCreator.entries()).map(([username, entries]) => sem.run(async () => {
+    if (pidgetsBreaker?.isOpen?.()) return;
+    let pRes;
+    try {
+      const pUrl = `https://widgets.pinterest.com/v3/pidgets/users/${encodeURIComponent(username)}/pins/`;
+      pRes = await fetchImpl(pUrl, {
+        zone: 'ZERO_COOKIE',
+        headers: { ...PINTEREST_PAGE_HEADERS },
+        timeoutMs: 4500,
+        circuitBreaker: pidgetsBreaker
+      });
+      if (!pRes?.ok) return;
+      const pData = await pRes.json().catch(() => null);
+      const creatorPins = Array.isArray(pData?.data?.pins) ? pData.data.pins : [];
+      const sigMap = new Map();
+      for (const cp of creatorPins) {
+        const cpid = toSafePrimitiveString(cp?.id ?? '').trim();
+        if (!SNOWFLAKE_PIN_ID_RE.test(cpid)) continue;
+        const cpImg = toSafePrimitiveString(
+          cp?.images?.['564x']?.url
+          || cp?.images?.['736x']?.url
+          || cp?.images?.orig?.url
+          || cp?.images?.['474x']?.url
+          || cp?.images?.['237x']?.url
+          || cp?.images?.['236x']?.url
+          || cp?.image_url
+          || ''
+        );
+        const cpSig = extractImageSignature(cp, cpImg);
+        if (cpSig && IMAGE_SIG_RE.test(cpSig) && !sigMap.has(cpSig.toLowerCase())) {
+          sigMap.set(cpSig.toLowerCase(), { pinId: cpid, rawPidgetPin: cp });
+        }
+      }
+      for (const cand of entries) {
+        const hit = sigMap.get(cand.image_signature);
+        if (!hit || seenIds.has(hit.pinId)) continue;
+        const pidgetExplicitSaves = hit.rawPidgetPin?.aggregated_pin_data?.aggregated_stats?.saves;
+        const mergedItem = {
+          ...cand.item,
+          ...(pidgetExplicitSaves != null && Number.isFinite(Number(pidgetExplicitSaves)) && !cand.item?.aggregated_pin_data?.aggregated_stats?.saves
+            ? { save_count: Math.max(0, Number(pidgetExplicitSaves)) }
+            : {})
+        };
+        const entry = buildPopularPinEntry(mergedItem, hit.pinId, cleanTerm);
+        if (entry) {
+          seenIds.add(hit.pinId);
+          popularPins.push(entry);
+          resolvedCount++;
+        }
+      }
+    } catch (_) {
+    } finally {
+      if (pRes?.body && !pRes.bodyUsed) await pRes.body.cancel().catch(() => {});
+    }
+  })));
+  return resolvedCount;
+}
 
 export function sanitizePopularPinsList(pins, { decodeText = true } = {}) {
   if (!Array.isArray(pins)) return [];
@@ -272,8 +362,9 @@ export async function fetchPinterestTrendsPopularPins(sql, term, country = 'US',
       const sig = extractImageSignature(item, rawImg);
       if (sig && IMAGE_SIG_RE.test(sig)) {
         guestE1Candidates.push({
-          image_signature: sig,
+          image_signature: sig.toLowerCase(),
           item,
+          creator_username: extractSafePinnerUsername(item),
           domain: toSafePrimitiveString(item.domain || ''),
           link: sanitizeHttpUrl(String(item.link || '')) || ''
         });
@@ -281,11 +372,16 @@ export async function fetchPinterestTrendsPopularPins(sql, term, country = 'US',
     }
 
     let e1ResolvedCount = 0;
+    const unresolvedAfterUmp = [];
     if (guestE1Candidates.length > 0 && typeof sql === 'function') {
       const sigMap = await resolveE1PopularPinCandidates(sql, guestE1Candidates);
       for (const cand of guestE1Candidates) {
         const matchedId = sigMap.get(cand.image_signature);
-        if (!matchedId || seenIds.has(matchedId)) continue;
+        if (!matchedId) {
+          unresolvedAfterUmp.push(cand);
+          continue;
+        }
+        if (seenIds.has(matchedId)) continue;
         const entry = buildPopularPinEntry(cand.item, matchedId, cleanTerm);
         if (entry) {
           seenIds.add(matchedId);
@@ -293,6 +389,18 @@ export async function fetchPinterestTrendsPopularPins(sql, term, country = 'US',
           e1ResolvedCount++;
         }
       }
+    } else if (guestE1Candidates.length > 0) {
+      unresolvedAfterUmp.push(...guestE1Candidates);
+    }
+
+    if (!usedAuth && popularPins.length < 6 && unresolvedAfterUmp.length > 0) {
+      e1ResolvedCount += await resolveE1CandidatesViaPidgetsZeroCookie(unresolvedAfterUmp, {
+        fetchImpl,
+        pidgetsBreaker: opts.pidgetsBreaker !== undefined ? opts.pidgetsBreaker : globalPidgetsCircuitBreaker,
+        seenIds,
+        cleanTerm,
+        popularPins
+      });
     }
 
     let usedSsrFallback = false;

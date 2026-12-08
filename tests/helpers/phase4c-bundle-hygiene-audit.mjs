@@ -212,8 +212,8 @@ export function runPhase4CBundleAndSsrHygieneAudits() {
   // 5. Phase 4C Stage 2 visual/WCAG/lifecycle regressions
   const creatorsRootHtml = getDashboardHtml('');
   assert.ok(/data-nav-key="creators"\s+aria-current="page"/.test(creatorsRootHtml), 'GET /creators must highlight activeNav="creators"');
-  assert.equal(/fill="white"\s+stroke="#0f172a"/.test(creatorsRootHtml), false, 'Account Studio SVG dots must use dark-mode-aware classes');
-  assert.ok(creatorsRootHtml.includes('dark:fill-slate-900'), 'Account Studio SVG dots must adapt fill in dark mode');
+  assert.equal(/fill="white"\s+stroke="#0f172a"/.test(creatorsRootHtml), false, 'Account Studio chart dots must use dark-mode-aware classes');
+  assert.ok(creatorsRootHtml.includes('bg-white dark:bg-slate-900 border-2 border-slate-900 dark:border-slate-100'), 'Account Studio chart dots must adapt background and border in dark mode');
   assert.equal(/stroke="#94a3b8"/.test(getKeywordsPageHtml()), false, 'Keywords Repins SVG stroke must meet WCAG 1.4.11 >= 3:1 light contrast');
   assert.ok(getKeywordsPageHtml().includes('stroke-slate-500 dark:stroke-slate-400'), 'Keywords Repins SVG must use stroke-slate-500 dark:stroke-slate-400');
 
