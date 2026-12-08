@@ -135,7 +135,7 @@ export async function harvestBoardFeedSurface(
   const parsedPath = parseBoardPath(board.url || board.clean_path || '', board.owner_username || '');
   const pSize = Math.max(10, Math.min(100, Number(pageSize) || 100));
   const pinTarget = targetPins !== null && targetPins !== undefined && Number(targetPins) > 0
-    ? Math.max(25, Math.min(1000, Math.round(Number(targetPins))))
+    ? Math.max(25, Math.min(400, Math.round(Number(targetPins))))
     : null;
   const maxP = Math.max(1, Math.min(20, pinTarget ? Math.ceil(pinTarget / Math.max(25, pSize)) + 1 : (Number(maxPages) || 2)));
 
@@ -284,7 +284,7 @@ export async function harvestBoardMoreIdeasSurface(
   const moreIdeasSourceUrl = `/${parsedPath.owner_username}/${parsedPath.board_slug}/more_ideas/`;
   const pSize = Math.max(10, Math.min(50, Number(pageSize) || 25));
   const pinTarget = targetPins !== null && targetPins !== undefined && Number(targetPins) > 0
-    ? Math.max(25, Math.min(2000, Math.round(Number(targetPins))))
+    ? Math.max(25, Math.min(400, Math.round(Number(targetPins))))
     : null;
   const maxP = Math.max(1, Math.min(80, pinTarget ? Math.ceil(pinTarget / Math.max(10, pSize)) : (Number(maxPages) || 4)));
 

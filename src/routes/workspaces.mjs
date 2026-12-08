@@ -122,6 +122,40 @@ async function persistCookieProbeHealth(sql, workspaceId, cookieHealth, cookieLa
   return checkedAt ? String(checkedAt) : fallbackIso;
 }
 
+function buildWorkspaceSettingsPayload(rawSettings, numericWid) {
+  const relatedPinsStatus = rawSettings?.related_pins_status || buildRelatedPinsStatus(rawSettings?.pin_graph_rules);
+  const sweepIntervalDays = Number(rawSettings?.watchlist_sweep_interval_days ?? 7);
+  const watchlistDailyMetricsEnabled = typeof rawSettings?.watchlist_daily_metrics_enabled === 'boolean'
+    ? rawSettings.watchlist_daily_metrics_enabled
+    : true;
+  const watchlistFullSweepEnabled = typeof rawSettings?.watchlist_full_sweep_enabled === 'boolean'
+    ? rawSettings.watchlist_full_sweep_enabled
+    : true;
+  const settings = rawSettings && typeof rawSettings === 'object'
+    ? {
+      ...rawSettings,
+      workspace_id: Number.isInteger(Number(rawSettings.workspace_id)) && Number(rawSettings.workspace_id) > 0
+        ? Number(rawSettings.workspace_id)
+        : numericWid,
+      watchlist_daily_metrics_enabled: watchlistDailyMetricsEnabled,
+      watchlist_full_sweep_enabled: watchlistFullSweepEnabled,
+      watchlist_sweep_interval_days: sweepIntervalDays,
+      related_pins_status: relatedPinsStatus
+    }
+    : rawSettings;
+  return {
+    success: true,
+    workspace_id: numericWid,
+    watchlist_daily_metrics_enabled: watchlistDailyMetricsEnabled,
+    watchlist_full_sweep_enabled: watchlistFullSweepEnabled,
+    watchlist_sweep_interval_days: sweepIntervalDays,
+    related_pins_status: relatedPinsStatus,
+    valid_watchlist_sweep_intervals: VALID_WATCHLIST_SWEEP_INTERVALS,
+    valid_newborn_cadence_days: VALID_NEWBORN_CADENCE_DAYS,
+    settings
+  };
+}
+
 export async function workspacesRoutesPlugin(app) {
   // 1. GET /api/workspaces
   app.get('/api/workspaces', {
@@ -189,27 +223,7 @@ export async function workspacesRoutesPlugin(app) {
     const numericWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0
       ? Number(workspaceId)
       : DEFAULT_WORKSPACE_ID;
-    const relatedPinsStatus = rawSettings?.related_pins_status || buildRelatedPinsStatus(rawSettings?.pin_graph_rules);
-    const sweepIntervalDays = Number(rawSettings?.watchlist_sweep_interval_days ?? 7);
-    const settings = rawSettings && typeof rawSettings === 'object'
-      ? {
-        ...rawSettings,
-        workspace_id: Number.isInteger(Number(rawSettings.workspace_id)) && Number(rawSettings.workspace_id) > 0
-          ? Number(rawSettings.workspace_id)
-          : numericWid,
-        watchlist_sweep_interval_days: sweepIntervalDays,
-        related_pins_status: relatedPinsStatus
-      }
-      : rawSettings;
-    return jsonResponse({
-      success: true,
-      workspace_id: numericWid,
-      watchlist_sweep_interval_days: sweepIntervalDays,
-      related_pins_status: relatedPinsStatus,
-      valid_watchlist_sweep_intervals: VALID_WATCHLIST_SWEEP_INTERVALS,
-      valid_newborn_cadence_days: VALID_NEWBORN_CADENCE_DAYS,
-      settings
-    }, 200, -1);
+    return jsonResponse(buildWorkspaceSettingsPayload(rawSettings, numericWid), 200, -1);
   });
 
   // 3B. PATCH /api/workspaces/settings
@@ -223,25 +237,8 @@ export async function workspacesRoutesPlugin(app) {
       }
     }
     const rawSaved = await updateWorkspaceSettings(sql, workspaceId, body);
-    const relatedPinsStatus = rawSaved?.related_pins_status || buildRelatedPinsStatus(rawSaved?.pin_graph_rules);
-    const sweepIntervalDays = Number(rawSaved?.watchlist_sweep_interval_days ?? 7);
-    const settings = rawSaved && typeof rawSaved === 'object'
-      ? {
-        ...rawSaved,
-        watchlist_sweep_interval_days: sweepIntervalDays,
-        related_pins_status: relatedPinsStatus
-      }
-      : rawSaved;
     await invalidateWorkspaceEdgeCache(workspaceId);
-    return jsonResponse({
-      success: true,
-      workspace_id: workspaceId,
-      watchlist_sweep_interval_days: sweepIntervalDays,
-      related_pins_status: relatedPinsStatus,
-      valid_watchlist_sweep_intervals: VALID_WATCHLIST_SWEEP_INTERVALS,
-      valid_newborn_cadence_days: VALID_NEWBORN_CADENCE_DAYS,
-      settings
-    }, 200, -1);
+    return jsonResponse(buildWorkspaceSettingsPayload(rawSaved, workspaceId), 200, -1);
   });
 
   // 4A. GET /api/workspaces/cookie (100% symmetric across WS1 and WSN; zero env fallback)

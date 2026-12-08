@@ -75,7 +75,7 @@ export async function getAppSettings(
   let autoTrackSerpCreators = true;
   let defaultNewbornCadenceDays = 10;
   let maxPinAgeDays = 30;
-  let minRepinCount = 20;
+  let minRepinCount = 1500;
   let minSaveCount = 0;
   let executionMode = 'fleet';
   let pinGraphRules = {};

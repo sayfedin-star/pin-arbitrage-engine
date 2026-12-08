@@ -172,9 +172,21 @@ export async function runModeACreatorSweep(
   } = {}
 ) {
   const isPulseOnly = String(cfg?.crawlMode || '').trim().toLowerCase() === 'pulse_only';
+  const watchlistContext = typeof loadWatchlistCreatorContextFn === 'function'
+    ? await loadWatchlistCreatorContextFn(dbSql, { workspaceId: cfg.workspaceIdInput })
+    : {};
+  const dailyBlocked = watchlistContext?.dailyMetricsBlockedUsernames instanceof Set
+    ? watchlistContext.dailyMetricsBlockedUsernames
+    : null;
+  const phase1aAccounts = (dailyBlocked && dailyBlocked.size > 0)
+    ? (Array.isArray(myAccounts) ? myAccounts : []).filter((acc) => {
+        const u = String(acc?.username || '').replace(/^@+/, '').trim().toLowerCase();
+        return !u || !dailyBlocked.has(u);
+      })
+    : myAccounts;
 
   // PHASE 1A: Daily lightweight zero-cookie UserResource/get + immediate 0/0 & 1/1 purge
-  const phase1aRes = await runPhase1ABatchPulseFn(dbSql, myAccounts, { signal });
+  const phase1aRes = await runPhase1ABatchPulseFn(dbSql, phase1aAccounts, { signal });
   if (signal?.aborted) {
     return {
       aborted: true,
@@ -206,8 +218,6 @@ export async function runModeACreatorSweep(
       }
     };
   }
-
-  const watchlistContext = await loadWatchlistCreatorContextFn(dbSql, { workspaceId: cfg.workspaceIdInput });
 
   // PHASE 1B: Watchlisted Full Sweep (100% zero-cookie; incremental 7d + weekly boards)
   const phase1bRes = await runPhase1BWatchlistFullSweepFn(dbSql, myAccounts, watchlistContext, {

@@ -64,7 +64,7 @@ export const DEFAULT_NEWBORN_SETTINGS = Object.freeze({
     age_window_preset: '30d',
     min_age_days: 0,
     max_age_days: 30,
-    min_repin_count: 20,
+    min_repin_count: 1500,
     min_save_count: 0,
     min_repin_per_day: 0,
     min_save_per_day: 0,
@@ -220,11 +220,11 @@ export function normalizeNewbornSettings(patch = {}, base = DEFAULT_NEWBORN_SETT
         : clampInt(pSurf.page_size, curSurf.page_size ?? defSurf.page_size, 10, 100);
     }
     if (defSurf.target_pins !== undefined) {
-      const cap = SURFACE_TARGET_PIN_CAPS[id] || { min: 25, max: 5000 };
+      const cap = SURFACE_TARGET_PIN_CAPS[id] || { min: 25, max: 2000 };
       entry.target_pins = clampInt(pSurf.target_pins ?? pSurf.scroll_target ?? pSurf.max_pins, curSurf.target_pins ?? defSurf.target_pins, cap.min, cap.max);
     }
     if (defSurf.target_pins_per_board !== undefined) {
-      entry.target_pins_per_board = clampInt(pSurf.target_pins_per_board ?? pSurf.pins_per_board ?? pSurf.target_pins, curSurf.target_pins_per_board ?? defSurf.target_pins_per_board, 25, 1000);
+      entry.target_pins_per_board = clampInt(pSurf.target_pins_per_board ?? pSurf.pins_per_board ?? pSurf.target_pins, curSurf.target_pins_per_board ?? defSurf.target_pins_per_board, 25, 400);
     }
     if (defSurf.max_boards_to_expand !== undefined) {
       const clampedBoards = clampInt(pSurf.max_boards_to_expand ?? pSurf.max_boards, curSurf.max_boards_to_expand ?? curSurf.max_boards ?? defSurf.max_boards_to_expand, 1, 50);
@@ -375,7 +375,7 @@ export function normalizeNewbornSettings(patch = {}, base = DEFAULT_NEWBORN_SETT
       age_window_preset: agePreset,
       min_age_days: minAgeDays,
       max_age_days: maxAgeDays,
-      min_repin_count: clampInt(patchQual.min_repin_count, baseQual.min_repin_count ?? 20, 0, 10000000),
+      min_repin_count: clampInt(patchQual.min_repin_count, baseQual.min_repin_count ?? 1500, 0, 10000000),
       min_save_count: clampInt(patchQual.min_save_count, baseQual.min_save_count ?? 0, 0, 10000000),
       min_repin_per_day: clampNum(patchQual.min_repin_per_day, baseQual.min_repin_per_day ?? 0, 0, 100000),
       min_save_per_day: clampNum(patchQual.min_save_per_day, baseQual.min_save_per_day ?? 0, 0, 100000),

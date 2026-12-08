@@ -151,13 +151,15 @@ export async function runWorkspaceTxAndCacheInvalidationTests() {
     }
     if (q.includes('INSERT INTO workspace_settings')) {
       capturedMaxAge = Number(vals[1]);
-      capturedExecMode = String(vals[8]);
+      capturedExecMode = String(vals[10]);
       return [{
         workspace_id: 1,
         max_pin_age_days: capturedMaxAge,
-        min_repin_count: 20,
+        min_repin_count: 1500,
         min_save_count: 0,
         default_serp_top_n: 20,
+        watchlist_daily_metrics_enabled: Boolean(vals[7]),
+        watchlist_full_sweep_enabled: Boolean(vals[8]),
         watchlist_sweep_interval_days: 7,
         execution_mode: capturedExecMode,
         extraction_targets: DEFAULT_WORKSPACE_SETTINGS.extraction_targets,
@@ -174,9 +176,11 @@ export async function runWorkspaceTxAndCacheInvalidationTests() {
       return [{
         workspace_id: 1,
         max_pin_age_days: 30,
-        min_repin_count: 20,
+        min_repin_count: 1500,
         min_save_count: 0,
         default_serp_top_n: 20,
+        watchlist_daily_metrics_enabled: true,
+        watchlist_full_sweep_enabled: true,
         watchlist_sweep_interval_days: 7,
         execution_mode: '',
         extraction_targets: DEFAULT_WORKSPACE_SETTINGS.extraction_targets,

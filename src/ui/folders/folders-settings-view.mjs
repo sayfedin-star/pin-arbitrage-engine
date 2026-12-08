@@ -200,7 +200,7 @@ export function getFoldersSettingsViewHtml() {
                   </div>
                 </div>
                 <p class="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums"
-                   x-text="'Auto-Trigger: ' + (folderSettings.pin_graph_rules.auto_trigger_enabled ? 'ON' : 'OFF') + ' · Min Repins: ' + (folderSettings.pin_graph_rules.min_repins ?? 200) + ' · Max Pages: ' + (folderSettings.pin_graph_rules.max_pages ?? 20)"></p>
+                   x-text="'Auto-Trigger: ' + (folderSettings.pin_graph_rules.auto_trigger_enabled ? 'ON' : 'OFF') + ' · Min Repins: ' + (folderSettings.pin_graph_rules.min_repins ?? 1500) + ' · Max Pages: ' + (folderSettings.pin_graph_rules.max_pages ?? 20)"></p>
               </div>
             </div>
 

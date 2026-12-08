@@ -37,11 +37,13 @@ window.settingsApp = function settingsApp() {
 
     form: {
       max_pin_age_days: 30,
-      min_repin_count: 20,
+      min_repin_count: 1500,
       min_save_count: 0,
       default_serp_top_n: 25,
       auto_track_serp_creators: true,
       default_newborn_cadence_days: 10,
+      watchlist_daily_metrics_enabled: true,
+      watchlist_full_sweep_enabled: true,
       watchlist_sweep_interval_days: 7,
       execution_mode: 'fleet',
       extraction_targets: {
@@ -54,7 +56,7 @@ window.settingsApp = function settingsApp() {
       pin_graph_rules: {
         auto_trigger_enabled: false,
         min_saves: 100,
-        min_repins: 200,
+        min_repins: 1500,
         max_pin_age_days: 30,
         match_mode: 'any',
         linkless_only: false,
@@ -114,12 +116,24 @@ window.settingsApp = function settingsApp() {
     _hydrateSettingsForm(s, sData) {
       if (!s || typeof s !== 'object') return;
       this.form.max_pin_age_days = Number(s.max_pin_age_days ?? this.form.max_pin_age_days ?? 30);
-      this.form.min_repin_count = Number(s.min_repin_count ?? this.form.min_repin_count ?? 20);
+      this.form.min_repin_count = Number(s.min_repin_count ?? this.form.min_repin_count ?? 1500);
       this.form.min_save_count = Number(s.min_save_count ?? this.form.min_save_count ?? 0);
       this.form.default_serp_top_n = Number(s.default_serp_top_n ?? this.form.default_serp_top_n ?? 25);
       this.form.auto_track_serp_creators = typeof s.auto_track_serp_creators === 'boolean'
         ? s.auto_track_serp_creators
         : (typeof this.form.auto_track_serp_creators === 'boolean' ? this.form.auto_track_serp_creators : true);
+      const rawDailyMetrics = typeof s.watchlist_daily_metrics_enabled === 'boolean'
+        ? s.watchlist_daily_metrics_enabled
+        : (typeof sData?.watchlist_daily_metrics_enabled === 'boolean'
+          ? sData.watchlist_daily_metrics_enabled
+          : (typeof this.form.watchlist_daily_metrics_enabled === 'boolean' ? this.form.watchlist_daily_metrics_enabled : true));
+      this.form.watchlist_daily_metrics_enabled = rawDailyMetrics;
+      const rawFullSweep = typeof s.watchlist_full_sweep_enabled === 'boolean'
+        ? s.watchlist_full_sweep_enabled
+        : (typeof sData?.watchlist_full_sweep_enabled === 'boolean'
+          ? sData.watchlist_full_sweep_enabled
+          : (typeof this.form.watchlist_full_sweep_enabled === 'boolean' ? this.form.watchlist_full_sweep_enabled : true));
+      this.form.watchlist_full_sweep_enabled = rawFullSweep;
       const rawCadence = (s.default_newborn_cadence_days !== undefined && s.default_newborn_cadence_days !== null && s.default_newborn_cadence_days !== '')
         ? Number(s.default_newborn_cadence_days)
         : Number(this.form.default_newborn_cadence_days ?? 10);
@@ -157,7 +171,7 @@ window.settingsApp = function settingsApp() {
       this.form.pin_graph_rules = {
         auto_trigger_enabled: Boolean(pg.auto_trigger_enabled),
         min_saves: Number(pg.min_saves ?? 100),
-        min_repins: Number(pg.min_repins ?? 200),
+        min_repins: Number(pg.min_repins ?? 1500),
         max_pin_age_days: Number(pg.max_pin_age_days ?? 30),
         match_mode: String(pg.match_mode || 'any').toLowerCase() === 'all' ? 'all' : 'any',
         linkless_only: Boolean(pg.linkless_only),

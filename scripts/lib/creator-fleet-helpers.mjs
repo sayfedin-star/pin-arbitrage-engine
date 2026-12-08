@@ -6,7 +6,12 @@
  */
 
 import { PINTEREST_CEILING_VALUE } from '../../src/core/pinterest/index.mjs';
-import { activeCreatorFolderFilterSql, isCreatorFolderMetadataPaused } from '../../src/lib/sql-guards.mjs';
+import {
+  activeCreatorFolderFilterSql,
+  isCreatorFolderMetadataPaused,
+  watchlistCreatorActivePredicateSql,
+  trackedCreatorPinWatchlistGuardSql
+} from '../../src/lib/sql-guards.mjs';
 import { redactCreator } from '../../src/lib/ci-redaction.mjs';
 
 export async function healCreatorCeilings(sql, { includeSnapshots = false } = {}) {
@@ -121,11 +126,13 @@ export async function queryActiveCreatorsForDispatch(sql, { workspaceId = null, 
         CASE
           WHEN EXISTS (
             SELECT 1 FROM workspace_watchlist ww
+            LEFT JOIN workspace_settings ws ON ws.workspace_id = ww.workspace_id
             WHERE ww.entity_type = 'creator'
               AND (${workspaceId}::int IS NULL OR ww.workspace_id = ${workspaceId})
               AND LOWER(ww.entity_key) = LOWER(cp.username)
               AND ww.sweep_mode = 'full_sweep'
               AND ww.is_paused = FALSE
+              AND COALESCE(ws.watchlist_full_sweep_enabled, TRUE) = TRUE
               AND (ww.last_swept_at IS NULL OR NOW() >= ww.next_sweep_at)
           ) THEN 'full_sweep'
           ELSE 'metrics_only'
@@ -146,11 +153,13 @@ export async function queryActiveCreatorsForDispatch(sql, { workspaceId = null, 
         (CASE
           WHEN EXISTS (
             SELECT 1 FROM workspace_watchlist ww
+            LEFT JOIN workspace_settings ws ON ws.workspace_id = ww.workspace_id
             WHERE ww.entity_type = 'creator'
               AND (${workspaceId}::int IS NULL OR ww.workspace_id = ${workspaceId})
               AND LOWER(ww.entity_key) = LOWER(cp.username)
               AND ww.sweep_mode = 'full_sweep'
               AND ww.is_paused = FALSE
+              AND COALESCE(ws.watchlist_full_sweep_enabled, TRUE) = TRUE
               AND (ww.last_swept_at IS NULL OR NOW() >= ww.next_sweep_at)
           ) THEN 0 ELSE 1 END) ASC,
         cp.last_synced_at ASC NULLS FIRST,
@@ -165,11 +174,13 @@ export async function queryActiveCreatorsForDispatch(sql, { workspaceId = null, 
       CASE
         WHEN EXISTS (
           SELECT 1 FROM workspace_watchlist ww
+          LEFT JOIN workspace_settings ws ON ws.workspace_id = ww.workspace_id
           WHERE ww.entity_type = 'creator'
             AND (${workspaceId}::int IS NULL OR ww.workspace_id = ${workspaceId})
             AND LOWER(ww.entity_key) = LOWER(cp.username)
             AND ww.sweep_mode = 'full_sweep'
             AND ww.is_paused = FALSE
+            AND COALESCE(ws.watchlist_full_sweep_enabled, TRUE) = TRUE
             AND (ww.last_swept_at IS NULL OR NOW() >= ww.next_sweep_at)
         ) THEN 'full_sweep'
         ELSE 'metrics_only'
@@ -179,10 +190,12 @@ export async function queryActiveCreatorsForDispatch(sql, { workspaceId = null, 
     WHERE (
         EXISTS (
           SELECT 1 FROM workspace_watchlist ww
+          LEFT JOIN workspace_settings ws ON ws.workspace_id = ww.workspace_id
           WHERE ww.entity_type = 'creator'
             AND (${workspaceId}::int IS NULL OR ww.workspace_id = ${workspaceId})
             AND ww.is_paused = FALSE
             AND LOWER(ww.entity_key) = LOWER(cp.username)
+            AND ${watchlistCreatorActivePredicateSql(sql, { wwAlias: 'ww', wsAlias: 'ws' })}
         )
         OR EXISTS (
           SELECT 1
@@ -198,24 +211,20 @@ export async function queryActiveCreatorsForDispatch(sql, { workspaceId = null, 
           WHERE (${workspaceId}::int IS NULL OR wctp.workspace_id = ${workspaceId})
             AND wctp.competitor_id = cp.id
             AND wctp.is_active = TRUE
-            AND NOT EXISTS (
-              SELECT 1 FROM workspace_watchlist ww_p
-              WHERE ww_p.workspace_id = wctp.workspace_id
-                AND ww_p.entity_type = 'creator'
-                AND LOWER(ww_p.entity_key) = LOWER(cp.username)
-                AND ww_p.is_paused = TRUE
-            )
+            AND ${trackedCreatorPinWatchlistGuardSql(sql, { wctpAlias: 'wctp', cpAlias: 'cp' })}
         )
       )
     ORDER BY
       (CASE
         WHEN EXISTS (
           SELECT 1 FROM workspace_watchlist ww
+          LEFT JOIN workspace_settings ws ON ws.workspace_id = ww.workspace_id
           WHERE ww.entity_type = 'creator'
             AND (${workspaceId}::int IS NULL OR ww.workspace_id = ${workspaceId})
             AND LOWER(ww.entity_key) = LOWER(cp.username)
             AND ww.sweep_mode = 'full_sweep'
             AND ww.is_paused = FALSE
+            AND COALESCE(ws.watchlist_full_sweep_enabled, TRUE) = TRUE
             AND (ww.last_swept_at IS NULL OR NOW() >= ww.next_sweep_at)
         ) THEN 0 ELSE 1 END) ASC,
       cp.last_synced_at ASC NULLS FIRST,
@@ -243,26 +252,22 @@ export async function queryDispatchTelemetryCounts(sql, { workspaceId = null, fo
             AND fci.is_active = TRUE
         )
       )
-      AND NOT EXISTS (
-        SELECT 1
-        FROM public.workspace_watchlist ww
-        WHERE ww.workspace_id = wctp.workspace_id
-          AND ww.entity_type = 'creator'
-          AND LOWER(ww.entity_key) = LOWER(cp.username)
-          AND ww.is_paused = TRUE
-      );
+      AND ${trackedCreatorPinWatchlistGuardSql(sql, { wctpAlias: 'wctp', cpAlias: 'cp' })};
   `;
 
   const [wlRow] = await sql`
     SELECT
-      COUNT(*) FILTER (WHERE ww.is_paused = FALSE)::int AS active_watchlist_creators,
-      COUNT(*) FILTER (WHERE ww.is_paused = TRUE)::int AS paused_watchlist_creators,
+      COUNT(*) FILTER (WHERE ww.is_paused = FALSE AND COALESCE(ws.watchlist_daily_metrics_enabled, TRUE) = TRUE)::int AS active_watchlist_creators,
+      COUNT(*) FILTER (WHERE ww.is_paused = TRUE OR COALESCE(ws.watchlist_daily_metrics_enabled, TRUE) = FALSE)::int AS paused_watchlist_creators,
       COUNT(*) FILTER (
         WHERE ww.sweep_mode = 'full_sweep'
           AND ww.is_paused = FALSE
+          AND COALESCE(ws.watchlist_full_sweep_enabled, TRUE) = TRUE
           AND (ww.last_swept_at IS NULL OR NOW() >= ww.next_sweep_at)
       )::int AS full_sweep_due_creators
     FROM public.workspace_watchlist ww
+    LEFT JOIN public.workspace_settings ws
+      ON ws.workspace_id = ww.workspace_id
     WHERE ww.entity_type = 'creator'
       AND (${workspaceId}::int IS NULL OR ww.workspace_id = ${workspaceId})
       AND (

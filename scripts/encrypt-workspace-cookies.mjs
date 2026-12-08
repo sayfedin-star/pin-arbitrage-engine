@@ -17,6 +17,7 @@ import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { createSqlClient } from '../src/db/client.mjs';
 import { loadDotEnvIfPresent } from './lib/fleet-runner.mjs';
+import { CANONICAL_V6_MIGRATIONS } from './lib/migrate-cleanup.mjs';
 import {
   buildWorkspaceCookieAad,
   isEncryptedSecret,
@@ -92,6 +93,7 @@ export async function encryptWorkspaceCookies(
       return makeSkipResult('skippedMissingColumns');
     }
     if (meta.sm_reg) {
+      const canonicalKeys = CANONICAL_V6_MIGRATIONS.map((m) => `${m.version}:${m.name}`);
       const smRows = await tx`
         SELECT
           EXISTS (
@@ -100,7 +102,7 @@ export async function encryptWorkspaceCookies(
           ) AS has_v5,
           EXISTS (
             SELECT 1 FROM public.schema_migrations
-            WHERE NOT (version = '001' AND name = 'clean_schema')
+            WHERE NOT ((version || ':' || name) = ANY(${canonicalKeys}::text[]))
           ) AS has_legacy_v4;
       `;
       const sm = smRows?.[0] || null;

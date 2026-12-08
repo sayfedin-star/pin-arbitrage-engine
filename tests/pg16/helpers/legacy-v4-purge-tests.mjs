@@ -17,6 +17,7 @@ import assert from 'node:assert/strict';
 
 import { encryptWorkspaceCookies } from '../../../scripts/encrypt-workspace-cookies.mjs';
 import { runMigrations } from '../../../scripts/migrate.mjs';
+import { encryptSecret, decryptSecret, buildWorkspaceCookieAad } from '../../../src/lib/secret-crypto.mjs';
 
 const TEST_KEY_HEX = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 
@@ -135,17 +136,19 @@ export async function runPg16LegacyV4PurgeTests(sql) {
   assert.equal(cookiePrePass2.total, 0);
   assert.equal(cookiePrePass2.skippedLegacySchema, true, 'Legacy V4 schema_migrations must skip cookie decryption before wipe');
 
-  // 3. Exact ci.yml Job 3 Step B: runMigrations() atomically purges 100% of V4 & rebuilds pure 33-table V5
+  // 3. Exact ci.yml Job 3 Step B: runMigrations() atomically purges 100% of V4 & rebuilds pure 36-table V6
   const purgePass = await runMigrations({ sqlClient: sql });
-  assert.equal(purgePass.applied, 1, 'Legacy V4 DB must apply 001_clean_schema.sql');
+  assert.equal(purgePass.applied, 2, 'Legacy V4 DB must apply 001 + 002 canonical migrations');
   assert.equal(purgePass.skipped, 0);
-  assert.equal(purgePass.total, 1);
+  assert.equal(purgePass.total, 2);
 
   // 4. Assert 0 stale schema_migrations rows, 0 V4 rows, 0 retired objects, and pg_trgm intact
   const migRows = await sql`SELECT version, name, checksum FROM public.schema_migrations ORDER BY version ASC;`;
-  assert.equal(migRows.length, 1, 'schema_migrations must contain strictly 1 row after V4 purge');
+  assert.equal(migRows.length, 2, 'schema_migrations must contain strictly 2 canonical V6 rows after V4 purge');
   assert.equal(migRows[0].version, '001');
   assert.equal(migRows[0].name, 'clean_schema');
+  assert.equal(migRows[1].version, '002');
+  assert.equal(migRows[1].name, 'workspace_settings_watchlist_and_defaults');
 
   const [counts] = await sql`
     SELECT
@@ -199,20 +202,69 @@ export async function runPg16LegacyV4PurgeTests(sql) {
   // 5. Re-running migrate.mjs a second time must be a fast idempotent no-op
   const noopPass = await runMigrations({ sqlClient: sql });
   assert.equal(noopPass.applied, 0, '2nd runMigrations pass after V4 purge must apply 0');
-  assert.equal(noopPass.skipped, 1, '2nd runMigrations pass after V4 purge must skip 1');
+  assert.equal(noopPass.skipped, 2, '2nd runMigrations pass after V4 purge must skip both 001 and 002');
 
-  // 6. Verify --force on healthy V5 DB preserves V5 data & guarded constraint/index DDL passes cleanly
+  // 6. Verify --force on healthy V6 DB preserves V6 data & guarded constraint/index DDL passes cleanly
   const [markerFolder] = await sql`
     INSERT INTO public.keyword_folders (workspace_id, name)
-    VALUES (1, 'V5 Force Preservation Marker')
+    VALUES (1, 'V6 Force Preservation Marker')
     RETURNING id;
   `;
   try {
     const forcePass = await runMigrations({ sqlClient: sql, force: true });
-    assert.equal(forcePass.applied, 1, '--force on V5 must re-apply 001_clean_schema.sql idempotently');
+    assert.equal(forcePass.applied, 2, '--force on V6 must re-apply 001 + 002 idempotently');
     const [survived] = await sql`SELECT id, name FROM public.keyword_folders WHERE id = ${markerFolder.id};`;
-    assert.equal(survived?.name, 'V5 Force Preservation Marker', '--force on healthy V5 DB must NOT wipe V5 data');
+    assert.equal(survived?.name, 'V6 Force Preservation Marker', '--force on healthy V6 DB must NOT wipe data');
   } finally {
     await sql`DELETE FROM public.keyword_folders WHERE id = ${markerFolder.id};`;
   }
+
+  // 7. Live production simulation: 001-only DB with active encrypted WS1 cookie -> forward-upgrade to 002
+  await dropPublicUserObjects(sql);
+  const only001 = await runMigrations({ sqlClient: sql, upToVersion: '001' });
+  assert.equal(only001.applied, 1, 'upToVersion=001 must apply only 001_clean_schema.sql');
+  const liveCookiePlain = '_pinterest_sess=liveProdVaultPreservationTest; _auth=1';
+  const liveCookieEnc = encryptSecret(liveCookiePlain, {
+    aad: buildWorkspaceCookieAad(1),
+    env: { COOKIE_ENCRYPTION_KEY: TEST_KEY_HEX }
+  });
+  await sql`
+    UPDATE public.workspace_settings
+    SET pinterest_cookie_enc = ${liveCookieEnc}, cookie_health = 'valid', cookie_checked_at = NOW()
+    WHERE workspace_id = 1;
+  `;
+  const upgradePass = await runMigrations({ sqlClient: sql });
+  assert.equal(upgradePass.skipped, 1, 'Live 001->002 upgrade must skip 001_clean_schema.sql');
+  assert.equal(upgradePass.applied, 1, 'Live 001->002 upgrade must apply ONLY 002');
+  const [upgradedWs1] = await sql`
+    SELECT
+      pinterest_cookie_enc,
+      cookie_health,
+      min_repin_count,
+      pin_graph_rules,
+      watchlist_daily_metrics_enabled,
+      watchlist_full_sweep_enabled
+    FROM public.workspace_settings
+    WHERE workspace_id = 1;
+  `;
+  assert.equal(upgradedWs1?.pinterest_cookie_enc, liveCookieEnc, '002 upgrade must preserve WS1 ciphertext byte-for-byte');
+  assert.equal(
+    decryptSecret(upgradedWs1?.pinterest_cookie_enc, {
+      aad: buildWorkspaceCookieAad(1),
+      env: { COOKIE_ENCRYPTION_KEY: TEST_KEY_HEX }
+    }),
+    liveCookiePlain,
+    'Preserved WS1 cookie must decrypt cleanly after 002 forward migration'
+  );
+  assert.equal(upgradedWs1?.cookie_health, 'valid');
+  assert.equal(Number(upgradedWs1?.min_repin_count), 1500);
+  assert.equal(Number(upgradedWs1?.pin_graph_rules?.min_repins), 1500);
+  assert.equal(upgradedWs1?.watchlist_daily_metrics_enabled, true);
+  assert.equal(upgradedWs1?.watchlist_full_sweep_enabled, true);
+  // Restore clean WS1 state for subsequent PG16 suites
+  await sql`
+    UPDATE public.workspace_settings
+    SET pinterest_cookie_enc = NULL, cookie_health = 'missing', cookie_checked_at = NULL, cookie_last_error = NULL
+    WHERE workspace_id = 1;
+  `;
 }

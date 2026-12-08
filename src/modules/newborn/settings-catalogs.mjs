@@ -183,8 +183,8 @@ export const CADENCE_TO_MINUTES = Object.freeze({
 export const VALID_AI_POLICIES = new Set(['exclude', 'include', 'only']);
 export const VALID_LINKLESS_MODES = new Set(['off', 'boost', 'only']);
 export const SURFACE_TARGET_PIN_CAPS = Object.freeze({
-  pin_serp_capsules: { min: 25, max: 10000 },
-  ideas_feeds: { min: 25, max: 5000 },
-  home_feed: { min: 25, max: 5000 },
+  pin_serp_capsules: { min: 25, max: 1000 },
+  ideas_feeds: { min: 25, max: 300 },
+  home_feed: { min: 25, max: 2000 },
   related_pin_snowball: { min: 25, max: 2000 }
 });

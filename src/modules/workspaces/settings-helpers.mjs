@@ -18,14 +18,25 @@ export const VALID_CREATOR_TRACKING_MODES = VALID_WATCHLIST_SWEEP_MODES;
 export const VALID_WATCHLIST_SWEEP_INTERVALS = Object.freeze([7, 14, 21, 30]);
 export const VALID_NEWBORN_CADENCE_DAYS = Object.freeze([0, 7, 10, 14, 30]);
 
+export const EXTRACTION_TARGET_BOUNDS = Object.freeze({
+  search: Object.freeze({ min: 10, max: 1000 }),
+  boards_max_boards: Object.freeze({ min: 1, max: 50 }),
+  boards_pins_per_board: Object.freeze({ min: 10, max: 400 }),
+  idea_page: Object.freeze({ min: 10, max: 300 }),
+  home_feed: Object.freeze({ min: 10, max: 2000 }),
+  related_pins: Object.freeze({ min: 10, max: 2000 })
+});
+
 export const DEFAULT_WORKSPACE_SETTINGS = Object.freeze({
   workspace_id: DEFAULT_WORKSPACE_ID,
   max_pin_age_days: 30,
-  min_repin_count: 20,
+  min_repin_count: 1500,
   min_save_count: 0,
   default_serp_top_n: 25,
   auto_track_serp_creators: true,
   default_newborn_cadence_days: 10,
+  watchlist_daily_metrics_enabled: true,
+  watchlist_full_sweep_enabled: true,
   watchlist_sweep_interval_days: 7,
   execution_mode: 'fleet',
   extraction_targets: {
@@ -38,7 +49,7 @@ export const DEFAULT_WORKSPACE_SETTINGS = Object.freeze({
   pin_graph_rules: {
     auto_trigger_enabled: false,
     min_saves: 100,
-    min_repins: 200,
+    min_repins: 1500,
     max_pin_age_days: 30,
     match_mode: 'any',
     linkless_only: false,
@@ -148,15 +159,15 @@ export function normalizeExtractionTargets(raw = {}, base = DEFAULT_WORKSPACE_SE
   const patchBoards = (src.boards && typeof src.boards === 'object') ? src.boards : {};
 
   return {
-    search: mkTarget('search', DEFAULT_WORKSPACE_SETTINGS.extraction_targets.search, 10, 5000),
+    search: mkTarget('search', DEFAULT_WORKSPACE_SETTINGS.extraction_targets.search, EXTRACTION_TARGET_BOUNDS.search.min, EXTRACTION_TARGET_BOUNDS.search.max),
     boards: {
       enabled: normBool(patchBoards.enabled, normBool(baseBoards.enabled, true)),
-      max_boards: clampInt(patchBoards.max_boards, baseBoards.max_boards ?? 10, 1, 100),
-      target_pins_per_board: clampInt(patchBoards.target_pins_per_board, baseBoards.target_pins_per_board ?? 100, 10, 2000)
+      max_boards: clampInt(patchBoards.max_boards, baseBoards.max_boards ?? 10, EXTRACTION_TARGET_BOUNDS.boards_max_boards.min, EXTRACTION_TARGET_BOUNDS.boards_max_boards.max),
+      target_pins_per_board: clampInt(patchBoards.target_pins_per_board, baseBoards.target_pins_per_board ?? 100, EXTRACTION_TARGET_BOUNDS.boards_pins_per_board.min, EXTRACTION_TARGET_BOUNDS.boards_pins_per_board.max)
     },
-    idea_page: mkTarget('idea_page', DEFAULT_WORKSPACE_SETTINGS.extraction_targets.idea_page, 10, 5000),
-    home_feed: mkTarget('home_feed', DEFAULT_WORKSPACE_SETTINGS.extraction_targets.home_feed, 10, 5000),
-    related_pins: mkTarget('related_pins', DEFAULT_WORKSPACE_SETTINGS.extraction_targets.related_pins, 10, 5000)
+    idea_page: mkTarget('idea_page', DEFAULT_WORKSPACE_SETTINGS.extraction_targets.idea_page, EXTRACTION_TARGET_BOUNDS.idea_page.min, EXTRACTION_TARGET_BOUNDS.idea_page.max),
+    home_feed: mkTarget('home_feed', DEFAULT_WORKSPACE_SETTINGS.extraction_targets.home_feed, EXTRACTION_TARGET_BOUNDS.home_feed.min, EXTRACTION_TARGET_BOUNDS.home_feed.max),
+    related_pins: mkTarget('related_pins', DEFAULT_WORKSPACE_SETTINGS.extraction_targets.related_pins, EXTRACTION_TARGET_BOUNDS.related_pins.min, EXTRACTION_TARGET_BOUNDS.related_pins.max)
   };
 }
 
@@ -175,7 +186,7 @@ export function normalizePinGraphRules(raw = {}, base = DEFAULT_WORKSPACE_SETTIN
   return {
     auto_trigger_enabled: autoTrigger,
     min_saves: clampInt(src.min_saves, fallback.min_saves ?? 100, 0, 10_000_000),
-    min_repins: clampInt(src.min_repins, fallback.min_repins ?? 200, 0, 10_000_000),
+    min_repins: clampInt(src.min_repins, fallback.min_repins ?? 1500, 0, 10_000_000),
     max_pin_age_days: clampInt(src.max_pin_age_days, fallback.max_pin_age_days ?? 30, 1, 3650),
     match_mode: matchMode,
     linkless_only: linklessOnly,

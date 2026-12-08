@@ -148,9 +148,11 @@ export async function fetchWatchlistPinsForWorker(targetSql, { workerIndex = 0, 
         END AS baseline_day_date,
         '[]'::jsonb AS folder_positions
       FROM workspace_watchlist ww
+      LEFT JOIN workspace_settings ws ON ws.workspace_id = ww.workspace_id
       LEFT JOIN universal_master_pins ump ON ump.pin_id = ww.entity_key
       WHERE ww.entity_type = 'pin'
         AND ww.is_paused = FALSE
+        AND COALESCE(ws.watchlist_daily_metrics_enabled, TRUE) = TRUE
         AND ww.entity_key ~ '^[0-9]{10,30}$'
         AND ${shardModSql(targetSql, 'ww.entity_key', wIdx, wTotal)}
         AND (${cleanWid}::int IS NULL OR ww.workspace_id = ${cleanWid})

@@ -366,7 +366,7 @@ export function getNewbornClientStateJs() {
         settingsDefaultsReadout() {
           const ws = this.workspaceSettings || {};
           const age = ws.max_pin_age_days ?? 30;
-          const repins = ws.min_repin_count ?? 20;
+          const repins = ws.min_repin_count ?? 1500;
           const saves = ws.min_save_count ?? 0;
           const mode = String(ws.execution_mode || 'fleet').toUpperCase();
           const topN = ws.default_serp_top_n ?? 25;

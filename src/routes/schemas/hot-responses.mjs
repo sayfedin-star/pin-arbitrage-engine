@@ -96,6 +96,8 @@ export const WORKSPACE_SETTINGS_200_SCHEMA = {
   properties: {
     success: { type: 'boolean' },
     workspace_id: { type: 'integer' },
+    watchlist_daily_metrics_enabled: { type: ['boolean', 'null'] },
+    watchlist_full_sweep_enabled: { type: ['boolean', 'null'] },
     watchlist_sweep_interval_days: { type: ['integer', 'null'] },
     related_pins_status: { type: ['object', 'null'], additionalProperties: true },
     valid_watchlist_sweep_intervals: {
@@ -117,6 +119,8 @@ export const WORKSPACE_SETTINGS_200_SCHEMA = {
         default_serp_top_n: { type: ['integer', 'null'] },
         auto_track_serp_creators: { type: ['boolean', 'null'] },
         default_newborn_cadence_days: { type: ['integer', 'null'] },
+        watchlist_daily_metrics_enabled: { type: ['boolean', 'null'] },
+        watchlist_full_sweep_enabled: { type: ['boolean', 'null'] },
         watchlist_sweep_interval_days: { type: ['integer', 'null'] },
         execution_mode: { type: ['string', 'null'] },
         extraction_targets: { type: ['object', 'null'], additionalProperties: true },

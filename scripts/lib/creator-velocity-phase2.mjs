@@ -14,7 +14,10 @@ import {
 } from '../../src/core/pinterest/index.mjs';
 import { Semaphore } from '../../src/utils.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
-import { shardModSql } from '../../src/lib/sql-guards.mjs';
+import {
+  shardModSql,
+  trackedCreatorPinWatchlistGuardSql
+} from '../../src/lib/sql-guards.mjs';
 import {
   PHASE2_PIDGETS_DEDUP_MINUTES,
   syncPinsToMasterCatalog
@@ -91,14 +94,7 @@ export async function fetchTrackedCreatorPinsForWorker(
         AND ${shardModSql(targetSql, 'wctp.pin_id', workerIndex, workerTotal)}
         AND (${cleanWid}::int IS NULL OR wctp.workspace_id = ${cleanWid})
         AND (${cleanFid}::int IS NULL OR EXISTS (SELECT 1 FROM public.folder_competitor_items fci WHERE fci.competitor_id = wctp.competitor_id AND fci.folder_id = ${cleanFid} AND fci.workspace_id = wctp.workspace_id AND fci.is_active = TRUE))
-        AND NOT EXISTS (
-          SELECT 1
-          FROM public.workspace_watchlist ww
-          WHERE ww.workspace_id = wctp.workspace_id
-            AND ww.entity_type = 'creator'
-            AND LOWER(ww.entity_key) = LOWER(cp.username)
-            AND COALESCE(ww.is_paused, FALSE) = TRUE
-        )
+        AND ${trackedCreatorPinWatchlistGuardSql(targetSql, { wctpAlias: 'wctp', cpAlias: 'cp' })}
         AND ${phase2FreshnessClause}
       ORDER BY wctp.pin_id ASC, wctp.enrolled_at DESC
     )

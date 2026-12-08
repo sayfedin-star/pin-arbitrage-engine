@@ -45,7 +45,7 @@ export async function harvestPinSerpWithCapsulesSurface(
   // Strict §4.1 natural browser fingerprint: BaseSearchResource/get always requests page_size: 25.
   const pSize = NATURAL_BASE_SEARCH_PAGE_SIZE;
   const pinTarget = targetPins !== null && targetPins !== undefined && Number(targetPins) > 0
-    ? Math.max(10, Math.min(10000, Math.round(Number(targetPins))))
+    ? Math.max(10, Math.min(1000, Math.round(Number(targetPins))))
     : null;
   const derivedPages = pinTarget ? Math.ceil(pinTarget / pSize) + 2 : (Number(maxPages) || 2);
   const maxP = Math.max(1, Math.min(200, derivedPages));
@@ -237,7 +237,7 @@ export async function harvestIdeasHubSurface(
   const ideasSourceUrl = `/ideas/${urlName}/${interestId}/`;
   const pSize = Math.max(10, Math.min(50, Number(pageSize) || 50));
   const pinTarget = targetPins !== null && targetPins !== undefined && Number(targetPins) > 0
-    ? Math.max(25, Math.min(5000, Math.round(Number(targetPins))))
+    ? Math.max(25, Math.min(300, Math.round(Number(targetPins))))
     : null;
   const maxP = Math.max(1, Math.min(120, pinTarget ? Math.ceil(pinTarget / Math.max(20, pSize)) + 2 : (Number(maxPages) || 2)));
 

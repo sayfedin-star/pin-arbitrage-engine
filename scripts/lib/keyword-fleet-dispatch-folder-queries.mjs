@@ -59,17 +59,21 @@ export async function fetchStandaloneVelocityCounts(sql, workspaceId = null) {
         `,
     workspaceId !== null
       ? sql`
-          SELECT COUNT(DISTINCT entity_key)::int AS total
-          FROM workspace_watchlist
-          WHERE entity_type = 'pin'
-            AND is_paused = FALSE
-            AND workspace_id = ${workspaceId};
+          SELECT COUNT(DISTINCT ww.entity_key)::int AS total
+          FROM workspace_watchlist ww
+          LEFT JOIN workspace_settings ws ON ws.workspace_id = ww.workspace_id
+          WHERE ww.entity_type = 'pin'
+            AND ww.is_paused = FALSE
+            AND COALESCE(ws.watchlist_daily_metrics_enabled, TRUE) = TRUE
+            AND ww.workspace_id = ${workspaceId};
         `
       : sql`
-          SELECT COUNT(DISTINCT entity_key)::int AS total
-          FROM workspace_watchlist
-          WHERE entity_type = 'pin'
-            AND is_paused = FALSE;
+          SELECT COUNT(DISTINCT ww.entity_key)::int AS total
+          FROM workspace_watchlist ww
+          LEFT JOIN workspace_settings ws ON ws.workspace_id = ww.workspace_id
+          WHERE ww.entity_type = 'pin'
+            AND ww.is_paused = FALSE
+            AND COALESCE(ws.watchlist_daily_metrics_enabled, TRUE) = TRUE;
         `,
     workspaceId !== null
       ? sql`

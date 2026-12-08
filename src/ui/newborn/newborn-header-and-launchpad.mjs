@@ -171,12 +171,12 @@ export function getNewbornHeaderAndLaunchpadHtml({ folderId = '' } = {}) {
                 <div class="space-y-2 text-xs">
                   <label class="flex items-center justify-between gap-2">
                     <span class="text-slate-600 dark:text-slate-300">Search Pins</span>
-                    <input type="number" min="25" max="2000" step="25" x-model.number="huntPaths.search.target_pins" aria-label="Search target pins"
+                    <input type="number" min="25" max="1000" step="25" x-model.number="huntPaths.search.target_pins" aria-label="Search target pins"
                            class="w-24 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 font-mono tabular-nums text-right text-slate-900 dark:text-slate-100" />
                   </label>
                   <label class="flex items-center justify-between gap-2">
                     <span class="text-slate-600 dark:text-slate-300">Idea Page Pins</span>
-                    <input type="number" min="25" max="2000" step="25" x-model.number="huntPaths.idea_page.target_pins" aria-label="Idea Page target pins"
+                    <input type="number" min="25" max="300" step="25" x-model.number="huntPaths.idea_page.target_pins" aria-label="Idea Page target pins"
                            class="w-24 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 font-mono tabular-nums text-right text-slate-900 dark:text-slate-100" />
                   </label>
                   <label class="flex items-center justify-between gap-2">

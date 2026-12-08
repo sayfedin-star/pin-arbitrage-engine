@@ -77,7 +77,7 @@ export function getKeywordsClientStateMembers() {
           default_serp_top_n: 25,
           default_country: 'US',
           pin_graph_rules: {
-            min_repins: 200,
+            min_repins: 1500,
             max_pages: 20,
             auto_trigger_enabled: false
           }

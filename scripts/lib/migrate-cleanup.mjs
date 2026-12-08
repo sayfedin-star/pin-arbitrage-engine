@@ -5,10 +5,10 @@
  * single PostgreSQL transaction when applying `001_clean_schema.sql`.
  *
  * Behavior inside the transaction:
- * - Already on V6 (`schema_migrations` has ONLY `('001', 'clean_schema')`,
- *   `workspace_keywords` and `domain_facts` exist, and the retired rule-profiles table is absent)
- *   and `reset !== true` (e.g. `--force`):
- *   0 drops — preserves V6 tables and lets `001_clean_schema.sql` replay idempotently.
+ * - Already on V6 (`schema_migrations` contains ONLY canonical V6 migrations starting with
+ *   `('001', 'clean_schema')`, `workspace_keywords` and `domain_facts` exist, and the retired
+ *   rule-profiles table is absent) and `reset !== true` (e.g. `--force`):
+ *   0 drops — preserves V6 tables and lets migrations replay idempotently.
  * - Brand-new empty database:
  *   0 drops — lets `001_clean_schema.sql` create all 36 V6 tables cleanly.
  * - Legacy V4/V5 detected (older migration rows, or pre-V6 tables such as the retired
@@ -17,6 +17,33 @@
  *   sequences, and non-extension user routines in `public` (`CASCADE`) while keeping installed
  *   extensions (e.g. `pg_trgm`) intact and remaining safe for non-superuser roles.
  */
+
+export const CANONICAL_V6_MIGRATIONS = Object.freeze([
+  Object.freeze({ version: '001', name: 'clean_schema' }),
+  Object.freeze({ version: '002', name: 'workspace_settings_watchlist_and_defaults' })
+]);
+
+export function isAppliedMapCanonicalV6(appliedMap, knownFiles = null) {
+  if (!(appliedMap instanceof Map) || appliedMap.size === 0) return false;
+  const baseline = appliedMap.get('001');
+  if (!baseline || baseline.name !== 'clean_schema') return false;
+  const allowed = new Map(CANONICAL_V6_MIGRATIONS.map((m) => [m.version, m.name]));
+  if (Array.isArray(knownFiles)) {
+    for (const f of knownFiles) {
+      if (f?.version && f?.name) allowed.set(String(f.version), String(f.name));
+    }
+  }
+  for (const [ver, entry] of appliedMap.entries()) {
+    if (!allowed.has(ver) || allowed.get(ver) !== entry?.name) return false;
+  }
+  return true;
+}
+
+function buildCanonicalV6MigrationMatchSql() {
+  return CANONICAL_V6_MIGRATIONS
+    .map((m) => `(version = '${m.version}' AND name = '${m.name}')`)
+    .join('\n        OR ');
+}
 
 function buildCleanSlatePurgeDoBlock({ forceReset = false } = {}) {
   const forceFlag = forceReset ? 'TRUE' : 'FALSE';
@@ -45,7 +72,9 @@ BEGIN
     SELECT EXISTS (
       SELECT 1
       FROM public.schema_migrations
-      WHERE NOT (version = '001' AND name = 'clean_schema')
+      WHERE NOT (
+        ${buildCanonicalV6MigrationMatchSql()}
+      )
     ) INTO v_has_legacy_migrations;
   END IF;
 

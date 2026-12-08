@@ -14,7 +14,7 @@ import { CircuitBreakerOpenError } from '../core/pinterest/client.mjs';
 import { resolveGitHubAuth } from '../http/github-workflow.mjs';
 import { createHttpError, jsonResponse, redactSecrets } from '../http/security-and-response.mjs';
 import { isNewbornFolderPaused } from '../lib/sql-guards.mjs';
-import { assertFolderInWorkspace } from '../modules/workspaces/context.mjs';
+import { assertFolderInWorkspace, EXTRACTION_TARGET_BOUNDS } from '../modules/workspaces/context.mjs';
 import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.mjs';
 import { assertRunInWorkspace } from '../modules/newborn/queries.mjs';
 import { getNewbornKeywordClusterById } from '../modules/newborn/cluster-builder.mjs';
@@ -100,18 +100,18 @@ export function buildHuntOverridesFromBody(body = {}, { isSnowball = false } = {
     const surfaces = {};
     if (p.search !== undefined) {
       const sObj = typeof p.search === 'boolean' ? { enabled: p.search } : (p.search || {});
-      const targetPins = Math.max(25, Math.min(10000, Math.round(safeNum(sObj.target_pins ?? sObj.limit, 500) || 500)));
+      const targetPins = Math.max(25, Math.min(EXTRACTION_TARGET_BOUNDS.search.max, Math.round(safeNum(sObj.target_pins ?? sObj.limit, 500) || 500)));
       surfaces.pin_serp_capsules = {
         enabled: sObj.enabled !== false,
         target_pins: targetPins,
-        max_pages: Math.max(1, Math.min(200, Math.ceil(targetPins / 50)))
+        max_pages: Math.max(1, Math.min(50, Math.ceil(targetPins / 25)))
       };
     }
     if (p.boards !== undefined) {
       const bObj = typeof p.boards === 'boolean' ? { enabled: p.boards } : (p.boards || {});
       const enabled = bObj.enabled !== false;
-      const maxBoards = Math.max(1, Math.min(50, Math.round(safeNum(bObj.max_boards ?? bObj.count, 10) || 10)));
-      const pinsPerBoard = Math.max(25, Math.min(1000, Math.round(safeNum(bObj.target_pins_per_board ?? bObj.pins_per_board, 100) || 100)));
+      const maxBoards = Math.max(1, Math.min(EXTRACTION_TARGET_BOUNDS.boards_max_boards.max, Math.round(safeNum(bObj.max_boards ?? bObj.count, 10) || 10)));
+      const pinsPerBoard = Math.max(25, Math.min(EXTRACTION_TARGET_BOUNDS.boards_pins_per_board.max, Math.round(safeNum(bObj.target_pins_per_board ?? bObj.pins_per_board, 100) || 100)));
       surfaces.fresh_boards = {
         enabled,
         max_boards: maxBoards,
@@ -128,25 +128,25 @@ export function buildHuntOverridesFromBody(body = {}, { isSnowball = false } = {
         enabled: Boolean(enabled),
         page_size: 25,
         target_pins_per_board: pinsPerBoard,
-        max_pages: Math.max(1, Math.min(40, Math.ceil(pinsPerBoard / 25)))
+        max_pages: Math.max(1, Math.min(20, Math.ceil(pinsPerBoard / 25)))
       };
     }
     if (p.idea_page !== undefined) {
       const iObj = typeof p.idea_page === 'boolean' ? { enabled: p.idea_page } : (p.idea_page || {});
-      const targetPins = Math.max(25, Math.min(5000, Math.round(safeNum(iObj.target_pins ?? iObj.limit, 250) || 250)));
+      const targetPins = Math.max(25, Math.min(EXTRACTION_TARGET_BOUNDS.idea_page.max, Math.round(safeNum(iObj.target_pins ?? iObj.limit, 250) || 250)));
       surfaces.ideas_feeds = {
         enabled: iObj.enabled !== false,
         target_pins: targetPins,
-        max_pages: Math.max(1, Math.min(100, Math.ceil(targetPins / 50)))
+        max_pages: Math.max(1, Math.min(20, Math.ceil(targetPins / 20)))
       };
     }
     if (p.home_feed !== undefined) {
       const hObj = typeof p.home_feed === 'boolean' ? { enabled: p.home_feed } : (p.home_feed || {});
-      const targetPins = Math.max(25, Math.min(5000, Math.round(safeNum(hObj.target_pins ?? hObj.limit, 250) || 250)));
+      const targetPins = Math.max(25, Math.min(EXTRACTION_TARGET_BOUNDS.home_feed.max, Math.round(safeNum(hObj.target_pins ?? hObj.limit, 250) || 250)));
       surfaces.home_feed = {
         enabled: hObj.enabled === true,
         target_pins: targetPins,
-        max_pages: Math.max(1, Math.min(100, Math.ceil(targetPins / 50)))
+        max_pages: Math.max(1, Math.min(50, Math.ceil(targetPins / 50)))
       };
     }
 
@@ -156,7 +156,7 @@ export function buildHuntOverridesFromBody(body = {}, { isSnowball = false } = {
     if (relRaw !== undefined) {
       const rObj = typeof relRaw === 'boolean' ? { enabled: relRaw } : (relRaw || {});
       const relatedEnabled = isSnowball ? true : (rObj.enabled === true);
-      const targetPins = Math.max(25, Math.min(2000, Math.round(safeNum(rObj.target_pins ?? rObj.limit, 200) || 200)));
+      const targetPins = Math.max(25, Math.min(EXTRACTION_TARGET_BOUNDS.related_pins.max, Math.round(safeNum(rObj.target_pins ?? rObj.limit, 200) || 200)));
       surfaces.related_pin_snowball = {
         enabled: relatedEnabled,
         target_pins: targetPins,
@@ -220,27 +220,27 @@ export function computeEstimatedPinBudget(body = {}, keywordsCount = 1, workspac
   let perKeyword = 0;
   if (p.search !== undefined) {
     const s = toObj(p.search);
-    if (s.enabled !== false) perKeyword += clampN(s.target_pins ?? s.limit, 500, 25, 10000);
+    if (s.enabled !== false) perKeyword += clampN(s.target_pins ?? s.limit, 500, 25, EXTRACTION_TARGET_BOUNDS.search.max);
   }
   if (p.boards !== undefined) {
     const b = toObj(p.boards);
-    if (b.enabled !== false) perKeyword += clampN(b.max_boards ?? b.count, 10, 1, 50) * clampN(b.target_pins_per_board ?? b.pins_per_board, 100, 25, 1000);
+    if (b.enabled !== false) perKeyword += clampN(b.max_boards ?? b.count, 10, 1, EXTRACTION_TARGET_BOUNDS.boards_max_boards.max) * clampN(b.target_pins_per_board ?? b.pins_per_board, 100, 25, EXTRACTION_TARGET_BOUNDS.boards_pins_per_board.max);
   }
   if (p.idea_page !== undefined) {
     const i = toObj(p.idea_page);
-    if (i.enabled !== false) perKeyword += clampN(i.target_pins ?? i.limit, 250, 25, 5000);
+    if (i.enabled !== false) perKeyword += clampN(i.target_pins ?? i.limit, 250, 25, EXTRACTION_TARGET_BOUNDS.idea_page.max);
   }
   const relRaw = p.related !== undefined
     ? p.related
     : (p.related_pins !== undefined ? p.related_pins : p.related_pin_snowball);
   if (relRaw !== undefined) {
     const r = toObj(relRaw);
-    if (r.enabled === true) perKeyword += clampN(r.target_pins ?? r.limit, 200, 25, 2000);
+    if (r.enabled === true) perKeyword += clampN(r.target_pins ?? r.limit, 200, 25, EXTRACTION_TARGET_BOUNDS.related_pins.max);
   }
   let homeFeedPins = 0;
   if (p.home_feed !== undefined) {
     const h = toObj(p.home_feed);
-    if (h.enabled === true) homeFeedPins = clampN(h.target_pins ?? h.limit, 250, 25, 5000);
+    if (h.enabled === true) homeFeedPins = clampN(h.target_pins ?? h.limit, 250, 25, EXTRACTION_TARGET_BOUNDS.home_feed.max);
   }
   return (perKeyword * kwCount) + homeFeedPins;
 }

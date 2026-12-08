@@ -29,7 +29,11 @@ import { fileURLToPath } from 'node:url';
 import { normalizePinterestUsername } from '../src/domain/normalizers.mjs';
 import { setDefaultDispatcher } from '../src/core/pinterest/index.mjs';
 import { redactSecrets } from '../src/http/security-and-response.mjs';
-import { activeCreatorFolderFilterSql } from '../src/lib/sql-guards.mjs';
+import {
+  activeCreatorFolderFilterSql,
+  watchlistCreatorActivePredicateSql,
+  trackedCreatorPinWatchlistGuardSql
+} from '../src/lib/sql-guards.mjs';
 import {
   runFleetLifecycle,
   resolveWorkerPartition
@@ -192,10 +196,12 @@ async function resolveAssignedAccountIds(dbSql, cfg) {
       WHERE (
           EXISTS (
             SELECT 1 FROM workspace_watchlist ww
+            LEFT JOIN workspace_settings ws ON ws.workspace_id = ww.workspace_id
             WHERE ww.entity_type = 'creator'
               AND (${cfg.workspaceIdInput}::int IS NULL OR ww.workspace_id = ${cfg.workspaceIdInput})
               AND ww.is_paused = FALSE
               AND LOWER(ww.entity_key) = LOWER(cp.username)
+              AND ${watchlistCreatorActivePredicateSql(dbSql, { wwAlias: 'ww', wsAlias: 'ws' })}
           )
           OR EXISTS (
             SELECT 1
@@ -211,13 +217,7 @@ async function resolveAssignedAccountIds(dbSql, cfg) {
             WHERE (${cfg.workspaceIdInput}::int IS NULL OR wctp.workspace_id = ${cfg.workspaceIdInput})
               AND wctp.competitor_id = cp.id
               AND wctp.is_active = TRUE
-              AND NOT EXISTS (
-                SELECT 1 FROM workspace_watchlist ww_p
-                WHERE ww_p.workspace_id = wctp.workspace_id
-                  AND ww_p.entity_type = 'creator'
-                  AND LOWER(ww_p.entity_key) = LOWER(cp.username)
-                  AND ww_p.is_paused = TRUE
-              )
+              AND ${trackedCreatorPinWatchlistGuardSql(dbSql, { wctpAlias: 'wctp', cpAlias: 'cp' })}
           )
         )
     )

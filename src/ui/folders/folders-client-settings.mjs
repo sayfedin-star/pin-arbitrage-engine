@@ -11,7 +11,7 @@ export function getFoldersClientSettingsMembers() {
           pin_graph_rules: {
             auto_trigger_enabled: false,
             min_saves: 0,
-            min_repins: 200,
+            min_repins: 1500,
             max_pin_age_days: 30,
             match_mode: 'any',
             linkless_only: false,
@@ -32,7 +32,7 @@ export function getFoldersClientSettingsMembers() {
           pin_graph_rules: {
             auto_trigger_enabled: false,
             min_saves: 0,
-            min_repins: 200,
+            min_repins: 1500,
             max_pin_age_days: 30,
             match_mode: 'any',
             linkless_only: false,
@@ -67,7 +67,7 @@ export function getFoldersClientSettingsMembers() {
           return {
             auto_trigger_enabled: src.auto_trigger_enabled !== undefined ? Boolean(src.auto_trigger_enabled) : Boolean(fb.auto_trigger_enabled),
             min_saves: numOr(src.min_saves, Number(fb.min_saves ?? 0), 0, 1000000),
-            min_repins: numOr(src.min_repins, Number(fb.min_repins ?? 200), 0, 1000000),
+            min_repins: numOr(src.min_repins, Number(fb.min_repins ?? 1500), 0, 1000000),
             max_pin_age_days: numOr(src.max_pin_age_days, Number(fb.max_pin_age_days ?? 30), 1, 3650),
             match_mode: mm === 'all' ? 'all' : 'any',
             linkless_only: src.linkless_only !== undefined ? Boolean(src.linkless_only) : Boolean(fb.linkless_only),

@@ -192,12 +192,26 @@ export async function runMigrationCliAndBaselineTests() {
   assert.throws(() => validateMigrationContent({ version: '001', filename: '001_bad.sql', numericPrefix: 1 }, "DELETE FROM public.schema_migrations WHERE version = '001';\n"), /DELETE FROM schema_migrations/i);
   assert.throws(() => validateMigrationContent({ version: '001', filename: '001_bad.sql', numericPrefix: 1 }, 'CREATE INDEX CONCURRENTLY idx_x ON t(c);\nUPDATE t SET c = 1;\n'), /CONCURRENTLY/);
 
-  // Validate real on-disk clean-slate baseline 001_clean_schema.sql
+  // Validate real on-disk V6 migrations: 001_clean_schema.sql + 002_workspace_settings_watchlist_and_defaults.sql
   const files = getMigrationFiles();
-  assert.equal(files.length, 1, 'Expected strictly 1 clean-slate migration file in scripts/migrations/');
+  assert.equal(files.length, 2, 'Expected strictly 2 canonical V6 migration files in scripts/migrations/');
   const baseline = files[0];
+  const mig002 = files[1];
   assert.equal(baseline.version, '001');
   assert.equal(baseline.filename, '001_clean_schema.sql');
+  assert.equal(mig002.version, '002');
+  assert.equal(mig002.filename, '002_workspace_settings_watchlist_and_defaults.sql');
+
+  const rawBytes002 = await loadMigrationBytes('002_workspace_settings_watchlist_and_defaults.sql');
+  assert.equal(rawBytes002.filter((b) => b === 13).length, 0, '002 migration must be strictly LF-only (0 CR bytes)');
+  const text002 = rawBytes002.toString('utf8');
+  assert.ok(text002.includes('watchlist_daily_metrics_enabled'), '002 must add watchlist_daily_metrics_enabled');
+  assert.ok(text002.includes('watchlist_full_sweep_enabled'), '002 must add watchlist_full_sweep_enabled');
+  assert.ok(text002.includes('SET DEFAULT 1500'), '002 must raise default min_repin_count to 1500');
+  assert.ok(text002.includes('"min_repins":1500'), '002 must raise default pin_graph_rules.min_repins to 1500');
+  const sqlStmts002 = splitSqlStatements(text002.replace(/^\s*--.*$/gm, '')).join('\n');
+  assert.equal(/\bpinterest_cookie_enc\b|\bcookie_health\b/i.test(sqlStmts002), false, '002 SQL statements must never touch pinterest_cookie_enc or cookie_health');
+  assert.equal(validateMigrationContent(mig002, text002).valid, true);
 
   const rawBytes = await loadMigrationBytes('001_clean_schema.sql');
   const crCount = rawBytes.filter((b) => b === 13).length;
@@ -259,7 +273,7 @@ export async function runMigrationCliAndBaselineTests() {
   assert.match(purgeStmt, /DROP TABLE IF EXISTS/i, 'Atomic clean-slate purge must drop legacy tables');
   assert.match(purgeStmt, /DROP FUNCTION IF EXISTS/i, 'Atomic clean-slate purge must drop legacy functions');
 
-  // Case 1 (Already on V5: sole row 001/clean_schema) -> fast 0ms idempotent skip
+  // Case 1A (Already on V6: 001/clean_schema + 002/workspace_settings_watchlist_and_defaults) -> fast 0ms idempotent skip
   const makeCaseSql = (appliedRows) => {
     const ddlExecuted = [];
     const insertedRows = [];
@@ -282,32 +296,50 @@ export async function runMigrationCliAndBaselineTests() {
     return { c, ddlExecuted, insertedRows };
   };
 
-  const case1 = makeCaseSql([{ version: '001', name: 'clean_schema', checksum: baseline.checksum }]);
-  const case1Res = await runMigrations({ sqlClient: case1.c });
-  assert.equal(case1Res.applied, 0, 'Case 1 (V5 already applied) must apply 0');
-  assert.equal(case1Res.skipped, 1, 'Case 1 (V5 already applied) must skip 1');
-  assert.equal(case1.ddlExecuted.length, 0, 'Case 1 (V5 already applied) must execute 0 DDL');
+  const case1a = makeCaseSql([
+    { version: '001', name: 'clean_schema', checksum: baseline.checksum },
+    { version: '002', name: 'workspace_settings_watchlist_and_defaults', checksum: mig002.checksum }
+  ]);
+  const case1aRes = await runMigrations({ sqlClient: case1a.c });
+  assert.equal(case1aRes.applied, 0, 'Case 1A (V6 fully applied) must apply 0');
+  assert.equal(case1aRes.skipped, 2, 'Case 1A (V6 fully applied) must skip both 001 and 002');
+  assert.equal(case1a.ddlExecuted.length, 0, 'Case 1A (V6 fully applied) must execute 0 DDL');
 
-  // Case 2 (Legacy V4 detected: 001/baseline_schema + 029) -> triggers atomic V4 purge + rebuild
+  // Case 1B (Live production DB: only 001/clean_schema applied) -> skips 001, applies ONLY 002 with 0 DROP TABLE
+  const case1b = makeCaseSql([{ version: '001', name: 'clean_schema', checksum: baseline.checksum }]);
+  const case1bRes = await runMigrations({ sqlClient: case1b.c });
+  assert.equal(case1bRes.applied, 1, 'Case 1B (live 001-only DB) must apply ONLY 002');
+  assert.equal(case1bRes.skipped, 1, 'Case 1B (live 001-only DB) must skip 001');
+  assert.equal(case1b.insertedRows.length, 1);
+  assert.equal(case1b.insertedRows[0][0], '002');
+  assert.equal(case1b.insertedRows[0][1], 'workspace_settings_watchlist_and_defaults');
+  assert.equal(case1b.ddlExecuted.some((s) => /DROP\s+TABLE/i.test(s)), false, 'Case 1B must NEVER run destructive DROP TABLE');
+  assert.equal(case1b.ddlExecuted.some((s) => s.includes('watchlist_daily_metrics_enabled')), true);
+
+  // Case 2 (Legacy V4 detected: 001/baseline_schema + 029) -> triggers atomic V4 purge + rebuild (001 + 002)
   const case2 = makeCaseSql([
     { version: '001', name: 'baseline_schema', checksum: 'legacy001' },
     { version: '029', name: 'legacy_v4_final', checksum: 'legacy029' }
   ]);
   const case2Res = await runMigrations({ sqlClient: case2.c });
-  assert.equal(case2Res.applied, 1, 'Case 2 (legacy V4) must NOT skip and must apply 001_clean_schema.sql');
+  assert.equal(case2Res.applied, 2, 'Case 2 (legacy V4) must NOT skip and must apply 001 + 002');
   assert.equal(case2Res.skipped, 0);
   assert.match(case2.ddlExecuted[0] || '', /DROP TABLE IF EXISTS/i, 'Case 2 must run atomic V4 purge first');
-  assert.equal(case2.insertedRows.length, 1);
+  assert.equal(case2.insertedRows.length, 2);
   assert.equal(case2.insertedRows[0][0], '001');
   assert.equal(case2.insertedRows[0][1], 'clean_schema');
+  assert.equal(case2.insertedRows[1][0], '002');
+  assert.equal(case2.insertedRows[1][1], 'workspace_settings_watchlist_and_defaults');
 
-  // Case 3 (Brand-new empty DB) -> executes 001_clean_schema.sql and records 001/clean_schema
+  // Case 3 (Brand-new empty DB) -> executes 001 + 002 cleanly
   const case3 = makeCaseSql([]);
   const case3Res = await runMigrations({ sqlClient: case3.c });
-  assert.equal(case3Res.applied, 1, 'Case 3 (empty DB) must apply 001_clean_schema.sql');
-  assert.equal(case3.insertedRows.length, 1);
+  assert.equal(case3Res.applied, 2, 'Case 3 (empty DB) must apply 001 + 002');
+  assert.equal(case3.insertedRows.length, 2);
   assert.equal(case3.insertedRows[0][0], '001');
   assert.equal(case3.insertedRows[0][1], 'clean_schema');
+  assert.equal(case3.insertedRows[1][0], '002');
+  assert.equal(case3.insertedRows[1][1], 'workspace_settings_watchlist_and_defaults');
 
   // Test non-transactional CONCURRENTLY execution via a temp synthetic .sql file in tmpDir
   const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'pae-conc-nontx-'));

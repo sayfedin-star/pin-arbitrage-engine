@@ -15,8 +15,11 @@ import { parseStrictPositiveInt } from '../../lib/validators.mjs';
 import { normalizeExternalDomain } from '../../domain/pin-intelligence.mjs';
 import { redactSecrets } from '../../http/security-and-response.mjs';
 import { redactDomain, redactText } from '../../lib/ci-redaction.mjs';
+import { TRACKED_CREATOR_PIN_WATCHLIST_GUARD_SQL } from '../../lib/sql-guards.mjs';
 import { PINTEREST_INTERNAL_DOMAIN_SQL_REGEX } from './domain-constants.mjs';
 import { sqlFrag, execComposedSql } from './rollup-workspace-scope.mjs';
+
+const WCTP_WATCHLIST_GUARD_FRAG = sqlFrag([TRACKED_CREATOR_PIN_WATCHLIST_GUARD_SQL({ wctpAlias: 'wctp', cpAlias: 'cp' })]);
 
 /**
  * Builds a CTE named `scoped_external_domains (domain, visibility_score, total_saves)`
@@ -56,20 +59,29 @@ export function buildWorkspaceExternalDomainsCteSql(workspaceId = null) {
         UNION ALL
         SELECT wctp.pin_id, 1::bigint AS vis
         FROM workspace_creator_tracked_pins wctp
-        WHERE wctp.workspace_id = ${wid} AND wctp.is_active = TRUE
+        JOIN competitor_profiles cp ON cp.id = wctp.competitor_id
+        WHERE wctp.workspace_id = ${wid}
+          AND wctp.is_active = TRUE
+          AND ${WCTP_WATCHLIST_GUARD_FRAG}
         UNION ALL
         SELECT ww.entity_key AS pin_id, 1::bigint AS vis
         FROM workspace_watchlist ww
-        WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'pin'
+        LEFT JOIN workspace_settings ws ON ws.workspace_id = ww.workspace_id
+        WHERE ww.workspace_id = ${wid}
+          AND ww.entity_type = 'pin'
+          AND ww.is_paused = FALSE
+          AND COALESCE(ws.watchlist_daily_metrics_enabled, TRUE) = TRUE
         UNION ALL
         SELECT cbp.pin_id, 1::bigint AS vis
         FROM workspace_watchlist ww_fs
+        LEFT JOIN workspace_settings ws_fs ON ws_fs.workspace_id = ww_fs.workspace_id
         JOIN competitor_profiles cp ON LOWER(cp.username) = LOWER(ww_fs.entity_key)
         JOIN competitor_board_pins cbp ON cbp.competitor_id = cp.id
         WHERE ww_fs.workspace_id = ${wid}
           AND ww_fs.entity_type = 'creator'
           AND ww_fs.sweep_mode = 'full_sweep'
           AND ww_fs.is_paused = FALSE
+          AND COALESCE(ws_fs.watchlist_daily_metrics_enabled, TRUE) = TRUE
       ),
       ws_pin_domains AS (
         SELECT
@@ -84,12 +96,6 @@ export function buildWorkspaceExternalDomainsCteSql(workspaceId = null) {
         GROUP BY 1
       ),
       ws_all_domains AS (
-        SELECT REGEXP_REPLACE(LOWER(TRIM(dir.domain)), '^www\\.', '') AS domain,
-               COALESCE(dir.visibility_score, 0)::bigint AS visibility_score,
-               COALESCE(dir.total_saves, 0)::bigint AS total_saves
-        FROM domain_intelligence_rollup dir
-        WHERE dir.workspace_id = ${wid}
-        UNION ALL
         SELECT domain, visibility_score, total_saves FROM ws_pin_domains
         UNION ALL
         SELECT REGEXP_REPLACE(LOWER(TRIM(fpd.domain)), '^www\\.', '') AS domain, 1::bigint AS visibility_score, 0::bigint AS total_saves
@@ -98,7 +104,12 @@ export function buildWorkspaceExternalDomainsCteSql(workspaceId = null) {
         UNION ALL
         SELECT REGEXP_REPLACE(LOWER(TRIM(ww.entity_key)), '^www\\.', '') AS domain, 1::bigint AS visibility_score, 0::bigint AS total_saves
         FROM workspace_watchlist ww
-        WHERE ww.workspace_id = ${wid} AND ww.entity_type = 'domain' AND ww.entity_key IS NOT NULL
+        LEFT JOIN workspace_settings ws ON ws.workspace_id = ww.workspace_id
+        WHERE ww.workspace_id = ${wid}
+          AND ww.entity_type = 'domain'
+          AND ww.is_paused = FALSE
+          AND ww.entity_key IS NOT NULL
+          AND COALESCE(ws.watchlist_daily_metrics_enabled, TRUE) = TRUE
       ),
       scoped_external_domains AS (
         SELECT
@@ -136,6 +147,31 @@ export function buildWorkspaceExternalDomainsCteSql(workspaceId = null) {
       WHERE COALESCE(ump.is_repin, FALSE) = FALSE
         AND ump.clean_domain IS NOT NULL
         AND ump.clean_domain <> ''
+        AND (
+          EXISTS (SELECT 1 FROM keyword_serp_positions ksp WHERE ksp.pin_id = ump.pin_id)
+          OR EXISTS (SELECT 1 FROM campaign_tracked_pins ctp WHERE ctp.pin_id = ump.pin_id AND ctp.is_active = TRUE)
+          OR EXISTS (SELECT 1 FROM workspace_newborn_pins wnp WHERE wnp.pin_id = ump.pin_id AND wnp.stage <> 'discarded')
+          OR EXISTS (
+            SELECT 1 FROM workspace_creator_tracked_pins wctp
+            JOIN competitor_profiles cp ON cp.id = wctp.competitor_id
+            WHERE wctp.pin_id = ump.pin_id AND wctp.is_active = TRUE AND ${WCTP_WATCHLIST_GUARD_FRAG}
+          )
+          OR EXISTS (
+            SELECT 1 FROM workspace_watchlist ww
+            LEFT JOIN workspace_settings ws ON ws.workspace_id = ww.workspace_id
+            WHERE ww.entity_type = 'pin' AND ww.entity_key = ump.pin_id
+              AND ww.is_paused = FALSE AND COALESCE(ws.watchlist_daily_metrics_enabled, TRUE) = TRUE
+          )
+          OR EXISTS (
+            SELECT 1 FROM workspace_watchlist ww_fs
+            LEFT JOIN workspace_settings ws_fs ON ws_fs.workspace_id = ww_fs.workspace_id
+            JOIN competitor_profiles cp ON LOWER(cp.username) = LOWER(ww_fs.entity_key)
+            JOIN competitor_board_pins cbp ON cbp.competitor_id = cp.id
+            WHERE cbp.pin_id = ump.pin_id AND ww_fs.entity_type = 'creator'
+              AND ww_fs.sweep_mode = 'full_sweep' AND ww_fs.is_paused = FALSE
+              AND COALESCE(ws_fs.watchlist_daily_metrics_enabled, TRUE) = TRUE
+          )
+        )
       GROUP BY 1
       UNION ALL
       SELECT
@@ -150,7 +186,11 @@ export function buildWorkspaceExternalDomainsCteSql(workspaceId = null) {
         1::bigint AS visibility_score,
         0::bigint AS total_saves
       FROM workspace_watchlist ww
-      WHERE ww.entity_type = 'domain' AND ww.entity_key IS NOT NULL
+      LEFT JOIN workspace_settings ws ON ws.workspace_id = ww.workspace_id
+      WHERE ww.entity_type = 'domain'
+        AND ww.is_paused = FALSE
+        AND ww.entity_key IS NOT NULL
+        AND COALESCE(ws.watchlist_daily_metrics_enabled, TRUE) = TRUE
     ),
     scoped_external_domains AS (
       SELECT

@@ -33,15 +33,17 @@ export async function runPhase4AConstantsAndNormalizationTests() {
   assert.equal(VALID_CREATOR_TRACKING_MODES, VALID_WATCHLIST_SWEEP_MODES);
   assert.deepEqual(VALID_WATCHLIST_SWEEP_INTERVALS, [7, 14, 21, 30]);
 
+  assert.equal(DEFAULT_WORKSPACE_SETTINGS.watchlist_daily_metrics_enabled, true);
+  assert.equal(DEFAULT_WORKSPACE_SETTINGS.watchlist_full_sweep_enabled, true);
   assert.equal(DEFAULT_WORKSPACE_SETTINGS.watchlist_sweep_interval_days, 7);
-  assert.equal(DEFAULT_WORKSPACE_SETTINGS.min_repin_count, 20);
+  assert.equal(DEFAULT_WORKSPACE_SETTINGS.min_repin_count, 1500);
   assert.equal(DEFAULT_WORKSPACE_SETTINGS.min_save_count, 0);
   assert.equal(DEFAULT_WORKSPACE_SETTINGS.extraction_targets.related_pins.enabled, false);
   assert.equal(DEFAULT_WORKSPACE_SETTINGS.extraction_targets.home_feed.enabled, false);
   assert.deepEqual(DEFAULT_WORKSPACE_SETTINGS.pin_graph_rules, {
     auto_trigger_enabled: false,
     min_saves: 100,
-    min_repins: 200,
+    min_repins: 1500,
     max_pin_age_days: 30,
     match_mode: 'any',
     linkless_only: false,
@@ -114,6 +116,8 @@ export async function runPhase4AConstantsAndNormalizationTests() {
 }
 
 export async function runWorkspaceSettingsPersistenceTests() {
+  let savedDailyMetrics = true;
+  let savedFullSweep = true;
   let savedInterval = 7;
   let savedPinGraphRules = { ...DEFAULT_WORKSPACE_SETTINGS.pin_graph_rules };
   const sql = createMockSql((q, vals) => {
@@ -121,8 +125,10 @@ export async function runWorkspaceSettingsPersistenceTests() {
       return [{ id: 1, name: 'Default Workspace', slug: 'default', icon: 'briefcase', is_default: true, campaign_count: 1 }];
     }
     if (q.includes('INSERT INTO workspace_settings')) {
-      savedInterval = Number(vals[7]);
-      savedPinGraphRules = typeof vals[10] === 'string' ? JSON.parse(vals[10]) : (vals[10]?.value ?? vals[10]);
+      savedDailyMetrics = Boolean(vals[7]);
+      savedFullSweep = Boolean(vals[8]);
+      savedInterval = Number(vals[9]);
+      savedPinGraphRules = typeof vals[12] === 'string' ? JSON.parse(vals[12]) : (vals[12]?.value ?? vals[12]);
       return [{
         workspace_id: 1,
         max_pin_age_days: vals[1],
@@ -131,8 +137,10 @@ export async function runWorkspaceSettingsPersistenceTests() {
         default_serp_top_n: vals[4],
         auto_track_serp_creators: vals[5],
         default_newborn_cadence_days: vals[6],
+        watchlist_daily_metrics_enabled: savedDailyMetrics,
+        watchlist_full_sweep_enabled: savedFullSweep,
         watchlist_sweep_interval_days: savedInterval,
-        execution_mode: vals[8],
+        execution_mode: vals[10],
         extraction_targets: DEFAULT_WORKSPACE_SETTINGS.extraction_targets,
         pin_graph_rules: savedPinGraphRules,
         has_cookie: false,
@@ -147,9 +155,11 @@ export async function runWorkspaceSettingsPersistenceTests() {
       return [{
         workspace_id: 1,
         max_pin_age_days: 30,
-        min_repin_count: 20,
+        min_repin_count: 1500,
         min_save_count: 0,
         default_serp_top_n: 35,
+        watchlist_daily_metrics_enabled: savedDailyMetrics,
+        watchlist_full_sweep_enabled: savedFullSweep,
         watchlist_sweep_interval_days: savedInterval,
         execution_mode: 'fleet',
         extraction_targets: DEFAULT_WORKSPACE_SETTINGS.extraction_targets,

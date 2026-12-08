@@ -13,7 +13,7 @@ import { sanitizeForJsonb } from '../../utils.mjs';
 import { jsonbParam, runInTx } from '../../db/client.mjs';
 import { ingestPinsBatch } from '../pins/repository.mjs';
 import { normalizeCandidateForMasterIngest } from '../keywords/campaign-enrollment.mjs';
-import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
+import { DEFAULT_WORKSPACE_ID, EXTRACTION_TARGET_BOUNDS, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
 import { formatPinterestBoardUrl } from './surface-normalizers.mjs';
 
 export {
@@ -86,30 +86,30 @@ export function applyWorkspaceExtractionTargetsToSettings(settings, workspaceSet
   const ovSurfaces = explicitOverrides?.discovery?.surfaces || {};
   const ovEnabledList = Array.isArray(explicitOverrides?.discovery?.enabled_surfaces) ? new Set(explicitOverrides.discovery.enabled_surfaces) : null;
 
-  const syncSimple = (surfaceKey, targetKey, aliasKey) => {
+  const syncSimple = (surfaceKey, targetKey, aliasKey, bounds) => {
     const t = targets[targetKey];
     const s = surfaces[surfaceKey];
     if (!t || typeof t !== 'object' || !s) return;
     const ov = ovSurfaces[surfaceKey] || (aliasKey ? ovSurfaces[aliasKey] : null);
     if (typeof t.enabled === 'boolean' && !ovEnabledList && ov?.enabled === undefined) s.enabled = t.enabled;
-    const tp = clamp(t.target_pins, 10, 5000);
+    const tp = clamp(t.target_pins, bounds.min, bounds.max);
     if (tp !== null && ov?.target_pins === undefined) s.target_pins = tp;
   };
 
-  syncSimple('pin_serp_capsules', 'search', 'search');
-  syncSimple('ideas_feeds', 'idea_page', 'idea_page');
-  syncSimple('home_feed', 'home_feed', null);
+  syncSimple('pin_serp_capsules', 'search', 'search', EXTRACTION_TARGET_BOUNDS.search);
+  syncSimple('ideas_feeds', 'idea_page', 'idea_page', EXTRACTION_TARGET_BOUNDS.idea_page);
+  syncSimple('home_feed', 'home_feed', null, EXTRACTION_TARGET_BOUNDS.home_feed);
 
   if (targets.boards && typeof targets.boards === 'object') {
-    const maxB = clamp(targets.boards.max_boards, 1, 100);
-    const perB = clamp(targets.boards.target_pins_per_board, 10, 2000);
+    const maxB = clamp(targets.boards.max_boards, EXTRACTION_TARGET_BOUNDS.boards_max_boards.min, EXTRACTION_TARGET_BOUNDS.boards_max_boards.max);
+    const perB = clamp(targets.boards.target_pins_per_board, EXTRACTION_TARGET_BOUNDS.boards_pins_per_board.min, EXTRACTION_TARGET_BOUNDS.boards_pins_per_board.max);
     for (const key of ['fresh_boards', 'board_more_ideas']) {
       if (!surfaces[key]) continue;
       const ov = ovSurfaces[key] || ovSurfaces.boards;
       if (typeof targets.boards.enabled === 'boolean' && !ovEnabledList && ov?.enabled === undefined) surfaces[key].enabled = targets.boards.enabled;
       if (perB !== null && ov?.target_pins_per_board === undefined) surfaces[key].target_pins_per_board = perB;
       if (key === 'fresh_boards' && maxB !== null && ov?.max_boards_to_expand === undefined && ov?.max_boards === undefined) {
-        surfaces[key].max_boards_to_expand = Math.min(50, maxB);
+        surfaces[key].max_boards_to_expand = maxB;
       }
     }
     if (surfaces.board_feed && perB !== null && ovSurfaces.board_feed?.target_pins_per_board === undefined) {
@@ -127,7 +127,7 @@ export function applyWorkspaceExtractionTargetsToSettings(settings, workspaceSet
         settings.discovery.snowball.max_hops = 0;
       }
     }
-    const tp = clamp(targets.related_pins.target_pins, 10, 5000);
+    const tp = clamp(targets.related_pins.target_pins, EXTRACTION_TARGET_BOUNDS.related_pins.min, EXTRACTION_TARGET_BOUNDS.related_pins.max);
     if (tp !== null && ov?.target_pins === undefined) surfaces.related_pin_snowball.target_pins = tp;
   }
 

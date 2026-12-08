@@ -227,7 +227,7 @@ export function getKeywordsIntakeModalHtml() {
                   <input id="intake-auto-related" type="checkbox" x-model="intakeForm.enable_related_pins" class="mt-0.5 rounded border-slate-300 dark:border-slate-700 text-slate-900 focus:ring-slate-400 cursor-pointer">
                 </label>
                 <div class="pt-2 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-400">
-                  <span x-text="intakeForm.enable_related_pins ? ('Active · Min ' + (appSettings.pin_graph_rules?.min_repins ?? 200) + ' repins · ' + (appSettings.pin_graph_rules?.max_pages ?? 20) + 'p') : 'Disabled for this intake batch'"></span>
+                  <span x-text="intakeForm.enable_related_pins ? ('Active · Min ' + (appSettings.pin_graph_rules?.min_repins ?? 1500) + ' repins · ' + (appSettings.pin_graph_rules?.max_pages ?? 20) + 'p') : 'Disabled for this intake batch'"></span>
                   <a href="/settings" class="underline text-slate-900 dark:text-slate-100">Rules</a>
                 </div>
               </div>

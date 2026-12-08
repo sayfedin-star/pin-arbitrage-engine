@@ -111,7 +111,11 @@ export async function getDatabaseMonetizationStats(sql, { workspaceId = null, th
             COUNT(*) FILTER (WHERE df.ad_network = 'affiliate_only')::int AS affiliate_count,
             COUNT(*) FILTER (WHERE df.ad_network = 'protected')::int AS protected_count,
             COUNT(*) FILTER (WHERE df.ad_network = 'failed')::int AS failed_count,
-            COUNT(*) FILTER (WHERE df.ad_switched_at IS NOT NULL)::int AS switched_count
+            COUNT(*) FILTER (WHERE df.ad_switched_at IS NOT NULL)::int AS switched_count,
+            (
+              EXISTS (SELECT 1 FROM workspace_settings ws WHERE ws.workspace_id = ${wid} AND COALESCE(ws.watchlist_daily_metrics_enabled, TRUE) = FALSE)
+              OR EXISTS (SELECT 1 FROM workspace_watchlist ww WHERE ww.workspace_id = ${wid} AND ww.is_paused = TRUE)
+            ) AS has_watchlist_restriction
           FROM domain_intelligence_rollup r
           LEFT JOIN domain_facts df ON df.domain = r.domain
           WHERE r.workspace_id = ${wid}
@@ -142,13 +146,17 @@ export async function getDatabaseMonetizationStats(sql, { workspaceId = null, th
             COUNT(*) FILTER (WHERE df.ad_network = 'affiliate_only')::int AS affiliate_count,
             COUNT(*) FILTER (WHERE df.ad_network = 'protected')::int AS protected_count,
             COUNT(*) FILTER (WHERE df.ad_network = 'failed')::int AS failed_count,
-            COUNT(*) FILTER (WHERE df.ad_switched_at IS NOT NULL)::int AS switched_count
+            COUNT(*) FILTER (WHERE df.ad_switched_at IS NOT NULL)::int AS switched_count,
+            (
+              EXISTS (SELECT 1 FROM workspace_settings ws WHERE COALESCE(ws.watchlist_daily_metrics_enabled, TRUE) = FALSE)
+              OR EXISTS (SELECT 1 FROM workspace_watchlist ww WHERE ww.is_paused = TRUE)
+            ) AS has_watchlist_restriction
           FROM distinct_rollup dr
           LEFT JOIN domain_facts df ON df.domain = dr.domain;
         `;
 
     const rollupStats = rollupRows?.[0];
-    if (rollupStats && Number(rollupStats.total_domains) > 0) {
+    if (rollupStats && Number(rollupStats.total_domains) > 0 && rollupStats.has_watchlist_restriction !== true) {
       return formatMonetizationStatsRow(rollupStats);
     }
 

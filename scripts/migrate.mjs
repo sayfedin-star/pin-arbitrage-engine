@@ -20,6 +20,7 @@ import {
   validateMigrationContent
 } from './lib/migrate-sql-parser.mjs';
 import {
+  isAppliedMapCanonicalV6,
   isCleanSlateBaselineMigration,
   isV6CleanSlateSchemaPresent,
   runCleanSlateRetirementCleanup
@@ -80,11 +81,10 @@ async function getAppliedMigrations(sql) {
   return map;
 }
 
-function findAppliedMigration(appliedMap, migration) {
+function findAppliedMigration(appliedMap, migration, allFiles = null) {
   if (!appliedMap || appliedMap.size === 0 || !migration) return null;
   if (isCleanSlateBaselineMigration(migration)) {
-    const v5Entry = appliedMap.get('001');
-    return (v5Entry && v5Entry.name === 'clean_schema' && appliedMap.size === 1) ? v5Entry : null;
+    return isAppliedMapCanonicalV6(appliedMap, allFiles) ? appliedMap.get('001') : null;
   }
   const byName = appliedMap.byName instanceof Map ? appliedMap.byName : null;
   const baseName = migration.filename ? migration.filename.replace(/\.sql$/i, '') : null;
@@ -336,7 +336,7 @@ export async function runMigrations({
     const effectiveForce = Boolean(force || reset);
     let cachedV6SchemaPresent = undefined;
     const resolveEffectiveAppliedEntry = async (mig) => {
-      const entry = findAppliedMigration(applied, mig);
+      const entry = findAppliedMigration(applied, mig, allFiles);
       if (!entry || !isCleanSlateBaselineMigration(mig)) return entry;
       if (cachedV6SchemaPresent === undefined) {
         cachedV6SchemaPresent = await isV6CleanSlateSchemaPresent(activeSql);
@@ -426,7 +426,7 @@ export async function listMigrations({
     const allFiles = getMigrationFiles(migrationsDir);
     let cachedV6Present = undefined;
     for (const mig of allFiles) {
-      let app = findAppliedMigration(applied, mig);
+      let app = findAppliedMigration(applied, mig, allFiles);
       if (app && isCleanSlateBaselineMigration(mig)) {
         if (cachedV6Present === undefined) cachedV6Present = await isV6CleanSlateSchemaPresent(sql);
         if (cachedV6Present === false) app = null;

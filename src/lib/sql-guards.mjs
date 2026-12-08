@@ -164,6 +164,75 @@ export function activeVelocityCampaignFilterSql(sql, alias = 'kf') {
   return makeRawFragment(sql, ACTIVE_VELOCITY_CAMPAIGN_FILTER_SQL(alias));
 }
 
+/**
+ * Pure SQL predicate fragment gating Watchlist creator dispatch/polling across the
+ * two independent workspace toggles (`watchlist_daily_metrics_enabled` vs `watchlist_full_sweep_enabled`).
+ * Keeps `ww.is_paused = FALSE` bare in caller WHERE clauses for partial-index parity.
+ */
+export function watchlistCreatorActivePredicateSql(sql, { wwAlias = 'ww', wsAlias = 'ws' } = {}) {
+  const ww = assertSafeTableAlias(wwAlias);
+  const ws = assertSafeTableAlias(wsAlias);
+  return makeRawFragment(
+    sql,
+    `(
+      COALESCE(${ws}.watchlist_daily_metrics_enabled, TRUE) = TRUE
+      OR (
+        COALESCE(${ws}.watchlist_full_sweep_enabled, TRUE) = TRUE
+        AND ${ww}.sweep_mode = 'full_sweep'
+        AND (${ww}.last_swept_at IS NULL OR NOW() >= ${ww}.next_sweep_at)
+      )
+    )`
+  );
+}
+
+/**
+ * Pure SQL predicate fragment guarding `workspace_creator_tracked_pins` rows against:
+ * 1. Paused Watchlist creators (`COALESCE(ww.is_paused, FALSE) = TRUE`), AND
+ * 2. Watchlist-only creators in workspaces where `watchlist_daily_metrics_enabled = FALSE`
+ *    (strictly preserving creators that are ALSO actively tracked by an enabled Campaign folder).
+ */
+export function TRACKED_CREATOR_PIN_WATCHLIST_GUARD_SQL({ wctpAlias = 'wctp', cpAlias = 'cp' } = {}) {
+  const wctp = assertSafeTableAlias(wctpAlias);
+  const cp = assertSafeTableAlias(cpAlias);
+  return `(
+      NOT EXISTS (
+        SELECT 1
+        FROM public.workspace_watchlist ww
+        WHERE ww.workspace_id = ${wctp}.workspace_id
+          AND ww.entity_type = 'creator'
+          AND LOWER(ww.entity_key) = LOWER(${cp}.username)
+          AND COALESCE(ww.is_paused, FALSE) = TRUE
+      )
+      AND NOT (
+        EXISTS (
+          SELECT 1
+          FROM public.workspace_watchlist ww_dm
+          LEFT JOIN public.workspace_settings ws_dm
+            ON ws_dm.workspace_id = ww_dm.workspace_id
+          WHERE ww_dm.workspace_id = ${wctp}.workspace_id
+            AND ww_dm.entity_type = 'creator'
+            AND LOWER(ww_dm.entity_key) = LOWER(${cp}.username)
+            AND COALESCE(ws_dm.watchlist_daily_metrics_enabled, TRUE) = FALSE
+        )
+        AND NOT EXISTS (
+          SELECT 1
+          FROM public.folder_competitor_items fci_act
+          JOIN public.keyword_folders kf_act
+            ON kf_act.id = fci_act.folder_id
+           AND kf_act.workspace_id = fci_act.workspace_id
+          WHERE fci_act.competitor_id = ${cp}.id
+            AND fci_act.workspace_id = ${wctp}.workspace_id
+            AND fci_act.is_active = TRUE
+            AND ${ACTIVE_CREATOR_FOLDER_FILTER_SQL('kf_act')}
+        )
+      )
+    )`;
+}
+
+export function trackedCreatorPinWatchlistGuardSql(sql, { wctpAlias = 'wctp', cpAlias = 'cp' } = {}) {
+  return makeRawFragment(sql, TRACKED_CREATOR_PIN_WATCHLIST_GUARD_SQL({ wctpAlias, cpAlias }));
+}
+
 export function activeScopedKeywordWhereSql(
   sql,
   { workspaceId = null, filterSqlFn = activeCampaignFolderFilterSql, keywordAlias = 'tk' } = {}

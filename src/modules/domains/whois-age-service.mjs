@@ -71,7 +71,11 @@ export async function getDatabaseEnrichmentStats(sql, { workspaceId = null, thro
             COUNT(*) FILTER (WHERE df.age_status = 'resolved' OR df.lookup_status = 'resolved' OR (COALESCE(df.age_status, '') <> 'failed' AND df.age_days IS NOT NULL))::int AS resolved_domains,
             COUNT(*) FILTER (WHERE df.age_status = 'failed' OR (COALESCE(df.age_status, '') <> 'resolved' AND df.lookup_status = 'failed'))::int AS failed_domains,
             (COUNT(*) - COUNT(*) FILTER (WHERE df.age_status IN ('resolved', 'failed') OR df.lookup_status IN ('resolved', 'failed') OR df.age_days IS NOT NULL))::int AS unchecked_domains,
-            ROUND((COUNT(*) FILTER (WHERE df.age_status IN ('resolved', 'failed') OR df.lookup_status IN ('resolved', 'failed') OR df.age_days IS NOT NULL)::numeric / GREATEST(1, COUNT(*))) * 100, 1) AS percent_complete
+            ROUND((COUNT(*) FILTER (WHERE df.age_status IN ('resolved', 'failed') OR df.lookup_status IN ('resolved', 'failed') OR df.age_days IS NOT NULL)::numeric / GREATEST(1, COUNT(*))) * 100, 1) AS percent_complete,
+            (
+              EXISTS (SELECT 1 FROM workspace_settings ws WHERE ws.workspace_id = ${wid} AND COALESCE(ws.watchlist_daily_metrics_enabled, TRUE) = FALSE)
+              OR EXISTS (SELECT 1 FROM workspace_watchlist ww WHERE ww.workspace_id = ${wid} AND ww.is_paused = TRUE)
+            ) AS has_watchlist_restriction
           FROM domain_intelligence_rollup r
           LEFT JOIN domain_facts df ON df.domain = r.domain
           WHERE r.workspace_id = ${wid}
@@ -91,13 +95,17 @@ export async function getDatabaseEnrichmentStats(sql, { workspaceId = null, thro
             COUNT(*) FILTER (WHERE df.age_status = 'resolved' OR df.lookup_status = 'resolved' OR (COALESCE(df.age_status, '') <> 'failed' AND df.age_days IS NOT NULL))::int AS resolved_domains,
             COUNT(*) FILTER (WHERE df.age_status = 'failed' OR (COALESCE(df.age_status, '') <> 'resolved' AND df.lookup_status = 'failed'))::int AS failed_domains,
             (COUNT(*) - COUNT(*) FILTER (WHERE df.age_status IN ('resolved', 'failed') OR df.lookup_status IN ('resolved', 'failed') OR df.age_days IS NOT NULL))::int AS unchecked_domains,
-            ROUND((COUNT(*) FILTER (WHERE df.age_status IN ('resolved', 'failed') OR df.lookup_status IN ('resolved', 'failed') OR df.age_days IS NOT NULL)::numeric / GREATEST(1, COUNT(*))) * 100, 1) AS percent_complete
+            ROUND((COUNT(*) FILTER (WHERE df.age_status IN ('resolved', 'failed') OR df.lookup_status IN ('resolved', 'failed') OR df.age_days IS NOT NULL)::numeric / GREATEST(1, COUNT(*))) * 100, 1) AS percent_complete,
+            (
+              EXISTS (SELECT 1 FROM workspace_settings ws WHERE COALESCE(ws.watchlist_daily_metrics_enabled, TRUE) = FALSE)
+              OR EXISTS (SELECT 1 FROM workspace_watchlist ww WHERE ww.is_paused = TRUE)
+            ) AS has_watchlist_restriction
           FROM distinct_rollup dr
           LEFT JOIN domain_facts df ON df.domain = dr.domain;
         `;
 
     const rollupStats = rollupStatsRows?.[0];
-    if (rollupStats && Number(rollupStats.total_domains) > 0) {
+    if (rollupStats && Number(rollupStats.total_domains) > 0 && rollupStats.has_watchlist_restriction !== true) {
       return {
         total_domains: Number(rollupStats.total_domains || 0),
         checked_domains: Number(rollupStats.checked_domains || 0),

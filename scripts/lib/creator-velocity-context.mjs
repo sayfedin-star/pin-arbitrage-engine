@@ -21,12 +21,14 @@ export const INCREMENTAL_SWEEP_CUTOFF_DAYS = 7;
  * Matches:
  *   - sweep_mode === 'full_sweep'
  *   - is_paused !== true
+ *   - watchlist_full_sweep_enabled !== false
  *   - last_swept_at IS NULL OR NOW() >= next_sweep_at
  */
 export function isWatchlistFullSweepDue(entry, nowMs = Date.now()) {
   if (!entry || typeof entry !== 'object') return false;
   if (entry.sweep_mode !== 'full_sweep') return false;
   if (entry.is_paused === true) return false;
+  if (entry.watchlist_full_sweep_enabled === false) return false;
   if (entry.is_full_sweep_due === true) return true;
   if (entry.is_full_sweep_due === false) return false;
   if (entry.last_swept_at == null) return true;
@@ -37,7 +39,7 @@ export function isWatchlistFullSweepDue(entry, nowMs = Date.now()) {
 
 /**
  * Loads `workspace_watchlist` creator sweep state (`sweep_mode`, `is_paused`,
- * `last_swept_at`, `next_sweep_at`, and `workspace_settings.watchlist_sweep_interval_days`)
+ * `last_swept_at`, `next_sweep_at`, and `workspace_settings` watchlist toggles/interval)
  * alongside active folder workspace ownership.
  */
 export async function loadWatchlistCreatorContext(targetSql, { workspaceId = null, nowMs = Date.now() } = {}) {
@@ -46,9 +48,12 @@ export async function loadWatchlistCreatorContext(targetSql, { workspaceId = nul
   const fullSweepDueMap = new Map();
   const pausedWorkspacesMap = new Map();
   const folderWorkspaceMap = new Map();
+  const dailyMetricsAllowedUsernames = new Set();
+  const dailyMetricsDisabledUsernames = new Set();
+  const activeFolderUsernames = new Set();
 
   if (!targetSql || typeof targetSql !== 'function') {
-    return { modeMap, workspaceMap, fullSweepDueMap, pausedWorkspacesMap, folderWorkspaceMap };
+    return { modeMap, workspaceMap, fullSweepDueMap, pausedWorkspacesMap, folderWorkspaceMap, dailyMetricsBlockedUsernames: new Set() };
   }
 
   const cleanWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : null;
@@ -60,10 +65,13 @@ export async function loadWatchlistCreatorContext(targetSql, { workspaceId = nul
       COALESCE(ww.is_paused, FALSE) AS is_paused,
       ww.last_swept_at,
       ww.next_sweep_at,
+      COALESCE(ws.watchlist_daily_metrics_enabled, TRUE) AS watchlist_daily_metrics_enabled,
+      COALESCE(ws.watchlist_full_sweep_enabled, TRUE) AS watchlist_full_sweep_enabled,
       COALESCE(ws.watchlist_sweep_interval_days, 7)::int AS watchlist_sweep_interval_days,
       (
         ww.sweep_mode = 'full_sweep'
         AND ww.is_paused = FALSE
+        AND COALESCE(ws.watchlist_full_sweep_enabled, TRUE) = TRUE
         AND (ww.last_swept_at IS NULL OR NOW() >= ww.next_sweep_at)
       ) AS is_full_sweep_due
     FROM public.workspace_watchlist ww
@@ -83,6 +91,8 @@ export async function loadWatchlistCreatorContext(targetSql, { workspaceId = nul
     if (!Number.isInteger(wid) || wid <= 0) continue;
     const sweepMode = r?.sweep_mode === 'full_sweep' ? 'full_sweep' : 'metrics_only';
     const isPaused = r?.is_paused === true;
+    const dailyMetricsEnabled = r?.watchlist_daily_metrics_enabled !== false;
+    const fullSweepEnabled = r?.watchlist_full_sweep_enabled !== false;
     const intervalDays = Number.isInteger(Number(r?.watchlist_sweep_interval_days)) && Number(r?.watchlist_sweep_interval_days) > 0
       ? Number(r.watchlist_sweep_interval_days)
       : 7;
@@ -92,6 +102,8 @@ export async function loadWatchlistCreatorContext(targetSql, { workspaceId = nul
       workspace_id: wid,
       sweep_mode: sweepMode,
       is_paused: isPaused,
+      watchlist_daily_metrics_enabled: dailyMetricsEnabled,
+      watchlist_full_sweep_enabled: fullSweepEnabled,
       last_swept_at: r?.last_swept_at ?? null,
       next_sweep_at: r?.next_sweep_at ?? null,
       watchlist_sweep_interval_days: intervalDays,
@@ -102,6 +114,12 @@ export async function loadWatchlistCreatorContext(targetSql, { workspaceId = nul
       if (!pausedWorkspacesMap.has(uname)) pausedWorkspacesMap.set(uname, new Set());
       pausedWorkspacesMap.get(uname).add(wid);
       continue;
+    }
+
+    if (dailyMetricsEnabled) {
+      dailyMetricsAllowedUsernames.add(uname);
+    } else {
+      dailyMetricsDisabledUsernames.add(uname);
     }
 
     const prevMode = modeMap.get(uname);
@@ -123,7 +141,8 @@ export async function loadWatchlistCreatorContext(targetSql, { workspaceId = nul
     ? await targetSql`
         SELECT
           LOWER(LTRIM(BTRIM(cp.username), '@')) AS username,
-          ${cleanWid}::int AS folder_workspace_id
+          ${cleanWid}::int AS folder_workspace_id,
+          BOOL_OR(${activeCreatorFolderFilterSql(targetSql, 'kf')} AND fci.is_active = TRUE) AS has_active_campaign
         FROM folder_competitor_items fci
         JOIN competitor_profiles cp ON cp.id = fci.competitor_id
         JOIN keyword_folders kf ON kf.id = fci.folder_id AND kf.workspace_id = fci.workspace_id
@@ -137,7 +156,8 @@ export async function loadWatchlistCreatorContext(targetSql, { workspaceId = nul
           COALESCE(
             MIN(kf.workspace_id) FILTER (WHERE ${activeCreatorFolderFilterSql(targetSql, 'kf')} AND fci.is_active = TRUE),
             MIN(kf.workspace_id)
-          )::int AS folder_workspace_id
+          )::int AS folder_workspace_id,
+          BOOL_OR(${activeCreatorFolderFilterSql(targetSql, 'kf')} AND fci.is_active = TRUE) AS has_active_campaign
         FROM folder_competitor_items fci
         JOIN competitor_profiles cp ON cp.id = fci.competitor_id
         JOIN keyword_folders kf ON kf.id = fci.folder_id AND kf.workspace_id = fci.workspace_id
@@ -149,10 +169,18 @@ export async function loadWatchlistCreatorContext(targetSql, { workspaceId = nul
     const wid = Number(r?.folder_workspace_id);
     if (uname && Number.isInteger(wid) && wid > 0) {
       folderWorkspaceMap.set(uname, wid);
+      if (r?.has_active_campaign !== false) activeFolderUsernames.add(uname);
     }
   }
 
-  return { modeMap, workspaceMap, fullSweepDueMap, pausedWorkspacesMap, folderWorkspaceMap };
+  const dailyMetricsBlockedUsernames = new Set();
+  for (const uname of dailyMetricsDisabledUsernames) {
+    if (!dailyMetricsAllowedUsernames.has(uname) && !activeFolderUsernames.has(uname)) {
+      dailyMetricsBlockedUsernames.add(uname);
+    }
+  }
+
+  return { modeMap, workspaceMap, fullSweepDueMap, pausedWorkspacesMap, folderWorkspaceMap, dailyMetricsBlockedUsernames };
 }
 
 /**
@@ -177,6 +205,7 @@ export async function stampWatchlistCreatorSweep(targetSql, { username, workspac
         AND LOWER(ww.entity_key) = ${cleanUser}
         AND ww.sweep_mode = 'full_sweep'
         AND ww.is_paused = FALSE
+        AND (${Boolean(forceStamp)} = TRUE OR COALESCE(ws.watchlist_full_sweep_enabled, TRUE) = TRUE)
         AND (${Boolean(forceStamp)} = TRUE OR ww.last_swept_at IS NULL OR NOW() >= ww.next_sweep_at)
         AND (${cleanWid}::int IS NULL OR ww.workspace_id = ${cleanWid})
     )
