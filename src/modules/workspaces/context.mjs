@@ -23,11 +23,13 @@ import {
   VALID_CREATOR_TRACKING_MODES,
   VALID_WATCHLIST_SWEEP_INTERVALS,
   VALID_NEWBORN_CADENCE_DAYS,
+  VALID_RELATED_PIN_ENGINE_MODES,
   EXTRACTION_TARGET_BOUNDS,
   DEFAULT_WORKSPACE_SETTINGS,
   parsePositiveWorkspaceId,
   normalizeWatchlistSweepMode,
   normalizeNewbornCadenceDays,
+  normalizeRelatedPinEngineMode,
   normalizePinGraphRules,
   buildRelatedPinsStatus
 } from './settings-helpers.mjs';
@@ -41,11 +43,13 @@ export {
   VALID_CREATOR_TRACKING_MODES,
   VALID_WATCHLIST_SWEEP_INTERVALS,
   VALID_NEWBORN_CADENCE_DAYS,
+  VALID_RELATED_PIN_ENGINE_MODES,
   EXTRACTION_TARGET_BOUNDS,
   DEFAULT_WORKSPACE_SETTINGS,
   parsePositiveWorkspaceId,
   normalizeWatchlistSweepMode,
   normalizeNewbornCadenceDays,
+  normalizeRelatedPinEngineMode,
   normalizePinGraphRules,
   buildRelatedPinsStatus
 };

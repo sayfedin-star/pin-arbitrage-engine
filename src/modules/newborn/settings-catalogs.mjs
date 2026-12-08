@@ -62,11 +62,11 @@ export const SURFACES_CATALOG = Object.freeze([
   {
     id: 'ideas_feeds',
     label: 'Idea Page Feed (/ideas/)',
-    endpoint: 'InterestResource/get (is_interest) -> BestPinsFeedAltResource/get + __PWS_INITIAL_PROPS__',
+    endpoint: 'InterestResource/get -> BaseSearchResource/get (rs: "ipsf") + Sub-Niche Auto-Pivots + BestPinsFeedAltResource fallback',
     cookie_zone: 'auth_session',
     guest_fallback_supported: true,
     default_enabled: true,
-    default_max_pages: 5
+    default_max_pages: 12
   },
   {
     id: 'home_feed',
@@ -80,7 +80,7 @@ export const SURFACES_CATALOG = Object.freeze([
   {
     id: 'related_pin_snowball',
     label: 'Related Pins Deep Scroll',
-    endpoint: 'RelatedModulesResource/get',
+    endpoint: 'RelatedPinFeedResource/get (SEO Pure) / RelatedModulesResource/get',
     cookie_zone: 'auth_session',
     guest_fallback_supported: false,
     default_enabled: false,
@@ -184,7 +184,7 @@ export const VALID_AI_POLICIES = new Set(['exclude', 'include', 'only']);
 export const VALID_LINKLESS_MODES = new Set(['off', 'boost', 'only']);
 export const SURFACE_TARGET_PIN_CAPS = Object.freeze({
   pin_serp_capsules: { min: 25, max: 1000 },
-  ideas_feeds: { min: 25, max: 300 },
+  ideas_feeds: { min: 25, max: 1000 },
   home_feed: { min: 25, max: 2000 },
   related_pin_snowball: { min: 25, max: 2000 }
 });

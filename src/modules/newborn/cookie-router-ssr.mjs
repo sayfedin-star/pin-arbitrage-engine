@@ -329,6 +329,7 @@ export async function fetchRelatedModulesWithZoneA(url, options = {}) {
     circuitBreaker = undefined,
     breaker = undefined,
     skipCircuitBreaker = false,
+    allowGuestFallback = true,
     aimdController = globalPinterestAimdController
   } = options;
 
@@ -353,6 +354,24 @@ export async function fetchRelatedModulesWithZoneA(url, options = {}) {
     rawCookie: resolvedCookie,
     extraHeaders
   });
+
+  const isStrictAuthOnly = /RelatedPinFeedResource\/+get/i.test(String(url || ''));
+  const effectiveAllowGuestFallback = isStrictAuthOnly ? false : Boolean(allowGuestFallback);
+
+  if (!usedAuthCookie && !effectiveAllowGuestFallback) {
+    return {
+      ok: false,
+      status: 412,
+      usedAuthCookie: false,
+      usedGuestFallback: false,
+      skippedAuthOnly: true,
+      authRequired: true,
+      retryAfter: null,
+      breakerRecorded: false,
+      data: null,
+      error: 'NO_AUTH_COOKIE_CONFIGURED'
+    };
+  }
 
   const execOnce = (reqHeaders) => executeRouterNetworkFetch({
     url,
@@ -382,6 +401,21 @@ export async function fetchRelatedModulesWithZoneA(url, options = {}) {
         relatedModules412Counts.delete(wid);
         await persistVaultCookieExpired(sql, wid, resolvedCookieSource, 'HTTP 412 login required (3 consecutive)');
       }
+    }
+
+    if (!effectiveAllowGuestFallback) {
+      return {
+        ok: false,
+        status: firstRes.status,
+        usedAuthCookie: true,
+        usedGuestFallback: false,
+        skippedAuthOnly: true,
+        authRequired: true,
+        retryAfter: firstRetryAfter,
+        breakerRecorded: false,
+        data: null,
+        error: redactSecrets(`RelatedPinFeedResource HTTP ${firstRes.status} (auth required)`)
+      };
     }
 
     const retryRes = await execOnce(guestHeaders);

@@ -200,7 +200,16 @@ export function getFoldersSettingsViewHtml() {
                   </div>
                 </div>
                 <p class="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums"
-                   x-text="'Auto-Trigger: ' + (folderSettings.pin_graph_rules.auto_trigger_enabled ? 'ON' : 'OFF') + ' · Min Repins: ' + (folderSettings.pin_graph_rules.min_repins ?? 1500) + ' · Max Pages: ' + (folderSettings.pin_graph_rules.max_pages ?? 20)"></p>
+                   x-text="'Engine: ' + formatRelatedEngineLabel(folderSettings.pin_graph_rules.engine_mode) + ' · Auto-Trigger: ' + (folderSettings.pin_graph_rules.auto_trigger_enabled ? 'ON' : 'OFF') + ' · Min Repins: ' + (folderSettings.pin_graph_rules.min_repins ?? 1500) + ' · Max Pages: ' + (folderSettings.pin_graph_rules.max_pages ?? 20)"></p>
+                <div class="pt-1">
+                  <label for="room5-pg-engine-mode" class="block text-[10px] font-mono uppercase text-slate-500 dark:text-slate-400 mb-1">Related Pins Engine Override</label>
+                  <select id="room5-pg-engine-mode" x-model="folderSettings.pin_graph_rules.engine_mode" @change="pinGraphInherited = false"
+                          class="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 text-xs cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400">
+                    <option value="seo_pure">SEO Pure Match (RelatedPinFeed)</option>
+                    <option value="personalized">Personalized Graph (RelatedModules)</option>
+                    <option value="both">Dual Merge (SEO + Personalized)</option>
+                  </select>
+                </div>
               </div>
             </div>
 

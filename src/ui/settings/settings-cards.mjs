@@ -4,7 +4,7 @@
  * Calm Slate Monochrome SSR fragments for Settings Cards 1–3:
  * 1. Global Discovery & SERP Defaults (including Default Capsule Mode & Extraction Targets)
  * 2. Watchlist Full-Sweep Cadence (Every 7 / 14 / 21 / 30 days)
- * 3. Related Pins Graph Rules (All 8 canonical keys)
+ * 3. Related Pins Graph Rules (All 9 canonical keys)
  */
 
 export function getSettingsCoreCardsHtml() {
@@ -85,8 +85,8 @@ export function getSettingsCoreCardsHtml() {
           </div>
         </div>
 
-        <!-- V6 SERP Auto-Track & Periodic Newborn Cadence Defaults -->
-        <div class="grid grid-cols-1 md:grid-cols-2 gap-4 pt-3 border-t border-slate-100 dark:border-slate-800">
+        <!-- V6 SERP Auto-Track, Pure Guest Discovery & Periodic Newborn Cadence Defaults -->
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-4 pt-3 border-t border-slate-100 dark:border-slate-800">
           <div class="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex items-start justify-between gap-3">
             <div class="space-y-1 min-w-0">
               <label for="set-auto-track-creators" class="block text-xs font-semibold text-slate-900 dark:text-slate-100 cursor-pointer">
@@ -106,6 +106,28 @@ export function getSettingsCoreCardsHtml() {
                 type="checkbox"
                 x-model="form.auto_track_serp_creators"
                 class="rounded border-slate-300 dark:border-slate-700 text-slate-900 focus:ring-slate-500 cursor-pointer" />
+            </div>
+          </div>
+
+          <div class="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex items-start justify-between gap-3">
+            <div class="space-y-1 min-w-0">
+              <label for="set-guest-only-discovery" class="block text-xs font-semibold text-slate-900 dark:text-slate-100 cursor-pointer">
+                Pure Guest Discovery (Zero-Cookie)
+              </label>
+              <p class="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                Run Discovery Studio strictly in Zero-Cookie Guest mode with automatic pin ID resolution, keeping your stored Session Cookie Vault intact.
+              </p>
+            </div>
+            <div class="flex items-center gap-2 shrink-0 pt-0.5">
+              <span
+                class="text-[10px] font-mono uppercase font-semibold px-1.5 py-0.5 rounded border"
+                :class="form.guest_only_discovery ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-400 dark:border-emerald-800' : 'bg-slate-100 text-slate-500 border-slate-200 dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700'"
+                x-text="form.guest_only_discovery ? 'ON' : 'OFF'">OFF</span>
+              <input
+                id="set-guest-only-discovery"
+                type="checkbox"
+                x-model="form.guest_only_discovery"
+                class="rounded border-slate-300 dark:border-slate-700 text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500 cursor-pointer" />
             </div>
           </div>
 
@@ -144,7 +166,7 @@ export function getSettingsCoreCardsHtml() {
                 <input type="checkbox" aria-label="Enable Search extraction" x-model="form.extraction_targets.search.enabled" class="rounded border-slate-300 dark:border-slate-700 text-slate-900 focus:ring-slate-500 cursor-pointer" />
               </div>
               <input id="ext-search" type="number" min="10" max="1000" aria-describedby="ext-search-hint" x-model.number="form.extraction_targets.search.target_pins" class="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100" />
-              <p id="ext-search-hint" class="text-[10px] font-mono tabular-nums leading-snug text-slate-500 dark:text-slate-400">Auth ~820/query · Guest 0</p>
+              <p id="ext-search-hint" class="text-[10px] font-mono tabular-nums leading-snug text-slate-500 dark:text-slate-400">Auth ~820/query · Guest 2 pages + creator lookup</p>
             </div>
 
             <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-1.5">
@@ -167,8 +189,8 @@ export function getSettingsCoreCardsHtml() {
                 <label for="ext-ideas" class="text-[11px] font-semibold text-slate-700 dark:text-slate-300">Idea Page</label>
                 <input type="checkbox" aria-label="Enable Idea Page extraction" x-model="form.extraction_targets.idea_page.enabled" class="rounded border-slate-300 dark:border-slate-700 text-slate-900 focus:ring-slate-500 cursor-pointer" />
               </div>
-              <input id="ext-ideas" type="number" min="10" max="300" aria-describedby="ext-ideas-hint" x-model.number="form.extraction_targets.idea_page.target_pins" class="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100" />
-              <p id="ext-ideas-hint" class="text-[10px] font-mono tabular-nums leading-snug text-slate-500 dark:text-slate-400">Auth 20/interest · Guest 0</p>
+              <input id="ext-ideas" type="number" min="10" max="1000" aria-describedby="ext-ideas-hint" x-model.number="form.extraction_targets.idea_page.target_pins" class="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100" />
+              <p id="ext-ideas-hint" class="text-[10px] font-mono tabular-nums leading-snug text-slate-500 dark:text-slate-400">Auth ~560/topic · Auto-pivots when Search ON</p>
             </div>
 
             <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-1.5">
@@ -177,7 +199,7 @@ export function getSettingsCoreCardsHtml() {
                 <input type="checkbox" aria-label="Enable Related Pins extraction" x-model="form.extraction_targets.related_pins.enabled" class="rounded border-slate-300 dark:border-slate-700 text-slate-900 focus:ring-slate-500 cursor-pointer" />
               </div>
               <input id="ext-related" type="number" min="10" max="2000" aria-describedby="ext-related-hint" x-model.number="form.extraction_targets.related_pins.target_pins" class="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100" />
-              <p id="ext-related-hint" class="text-[10px] font-mono tabular-nums leading-snug text-slate-500 dark:text-slate-400">Auth ~500/seed · Cookie required</p>
+              <p id="ext-related-hint" class="text-[10px] font-mono tabular-nums leading-snug text-slate-500 dark:text-slate-400">Auth ~500/seed · SEO Pure / Graph</p>
             </div>
 
             <div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-1.5">
@@ -273,7 +295,7 @@ export function getSettingsCoreCardsHtml() {
           </div>
         </section>
 
-        <!-- Card 3: Related Pins Graph Rules (All 8 Keys) -->
+        <!-- Card 3: Related Pins Graph Rules (All 9 Keys) -->
         <section aria-labelledby="settings-card-graph-title" class="lg:col-span-7 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 shadow-2xs space-y-4">
           <div class="flex items-center gap-2.5 border-b border-slate-200 dark:border-slate-800 pb-3">
             <div class="w-8 h-8 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 flex items-center justify-center shrink-0">
@@ -294,6 +316,16 @@ export function getSettingsCoreCardsHtml() {
               <input type="checkbox" x-model="form.pin_graph_rules.linkless_only" class="rounded border-slate-300 dark:border-slate-700 text-slate-900 focus:ring-slate-500 cursor-pointer" />
               <span>Linkless Pins Only</span>
             </label>
+          </div>
+
+          <div>
+            <label for="pg-engine-mode" class="block text-[11px] font-mono uppercase text-slate-500 dark:text-slate-400 mb-1">Related Pins Engine</label>
+            <select id="pg-engine-mode" aria-describedby="pg-engine-mode-hint" x-model="form.pin_graph_rules.engine_mode" class="w-full px-3 py-2 text-xs rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-900 dark:text-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500">
+              <option value="seo_pure">SEO Pure Match (RelatedPinFeed)</option>
+              <option value="personalized">Personalized Graph (RelatedModules)</option>
+              <option value="both">Dual Merge (SEO + Personalized)</option>
+            </select>
+            <p id="pg-engine-mode-hint" class="text-[11px] text-slate-500 dark:text-slate-400 mt-1">SEO Pure Match prioritizes higher external-link density and cleaner topical overlap across Snowball, Visual Lens, and Deep Graph crawls.</p>
           </div>
 
           <div class="grid grid-cols-2 sm:grid-cols-3 gap-3">

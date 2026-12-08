@@ -7,19 +7,26 @@
  */
 
 import { assertPinVisibleWithAnchor } from '../modules/workspaces/ownership-sql.mjs';
+import {
+  getWorkspaceSettingsBundle,
+  normalizeRelatedPinEngineMode,
+  VALID_RELATED_PIN_ENGINE_MODES
+} from '../modules/workspaces/context.mjs';
+import { fetchVisualSearchLens } from '../modules/keywords/serp-visual-lens.mjs';
 import { loadPinRelatedPinsContext } from '../modules/pins/dossier-related.mjs';
 import { launchManualRelatedSeedDeep } from '../modules/related-pins/seed-deep-dispatch.mjs';
 import {
   jsonResponse,
   clampLimit,
+  checkPinterestCircuitBreaker,
   isValidPinId,
   redactSecrets
 } from '../http/security-and-response.mjs';
 
 export function registerPinRelatedRoutes(app) {
   // GET /api/pins/:pin_id/related-pins
-  app.get('/api/pins/:pin_id/related-pins', async (request) => {
-    const { sql, workspaceId, searchParams } = request.paeApi;
+  app.get('/api/pins/:pin_id/related-pins', async (request, reply) => {
+    const { sql, workspaceId, env, searchParams } = request.paeApi;
     const pinId = String(request.params?.pin_id || '').trim();
     const effectiveWid = Number.isInteger(Number(workspaceId)) && Number(workspaceId) > 0 ? Number(workspaceId) : 1;
     if (!pinId || !isValidPinId(pinId)) {
@@ -29,24 +36,77 @@ export function registerPinRelatedRoutes(app) {
         message: 'Pin ID must be a valid numeric Snowflake identifier (10-30 digits).'
       }, 400, -1);
     }
+    const rawEngineParam = String(searchParams.get('engine_mode') || '').trim().toLowerCase();
+    if (rawEngineParam && !VALID_RELATED_PIN_ENGINE_MODES.includes(rawEngineParam)) {
+      return jsonResponse({
+        success: false,
+        error: 'BAD_REQUEST',
+        message: `Invalid engine_mode. Allowed values: ${VALID_RELATED_PIN_ENGINE_MODES.join(', ')}`
+      }, 400, -1);
+    }
     try {
       await assertPinVisibleWithAnchor(sql, pinId, effectiveWid);
       const limit = clampLimit(searchParams.get('limit'), 60, 200);
       const offset = Math.max(0, parseInt(searchParams.get('offset') || '0', 10) || 0);
-      const payload = await loadPinRelatedPinsContext(sql, pinId, {
-        workspaceId: effectiveWid,
-        limit,
-        offset
-      });
+      const wantPreview = searchParams.get('preview') === 'true' || searchParams.get('live') === 'true';
+      if (wantPreview) {
+        const cb = await checkPinterestCircuitBreaker(env, 'www');
+        if (cb?.active) {
+          if (reply && typeof reply.header === 'function') {
+            reply.header('Retry-After', String(cb.remaining_seconds));
+            reply.header('X-Circuit-Breaker', 'OPEN');
+          }
+          return jsonResponse({
+            success: false,
+            error: 'PINTEREST_RATE_LIMITED',
+            message: `Pinterest rate-limit circuit breaker is active. Operations cooling down for ${cb.remaining_seconds}s.`,
+            retry_after: cb.remaining_seconds,
+            reason: cb.reason,
+            ...(cb.host ? { host: cb.host } : {})
+          }, 429, -1);
+        }
+      }
+      const [payload, bundle] = await Promise.all([
+        loadPinRelatedPinsContext(sql, pinId, {
+          workspaceId: effectiveWid,
+          limit,
+          offset
+        }),
+        getWorkspaceSettingsBundle(sql, effectiveWid, { includeCookieEnc: wantPreview, env })
+      ]);
+      const guestOnly = bundle?.wsSettings?.guest_only_discovery === true;
+      const engineMode = normalizeRelatedPinEngineMode(
+        rawEngineParam || bundle?.wsSettings?.pin_graph_rules?.engine_mode,
+        'seo_pure'
+      );
+      let livePreview = null;
+      if (wantPreview) {
+        const refresh = searchParams.get('refresh') === 'true' || searchParams.get('force') === 'true';
+        livePreview = await fetchVisualSearchLens(sql, pinId, guestOnly ? '' : (bundle?.resolvedCookie?.rawCookie || ''), env, {
+          workspaceId: effectiveWid,
+          refresh,
+          engineMode,
+          guestOnly
+        });
+      }
       return jsonResponse({
         success: true,
         seed_pin_id: pinId,
+        engine_mode: engineMode,
         ...payload,
         limit,
         offset,
-        related_pins: payload.nodes
-      }, 200, 15);
+        related_pins: payload.nodes,
+        ...(livePreview ? { live_preview: livePreview } : {})
+      }, 200, wantPreview ? -1 : 15);
     } catch (err) {
+      if (err?.code === 'CIRCUIT_BREAKER_OPEN') {
+        return jsonResponse({
+          success: false,
+          error: 'PINTEREST_RATE_LIMITED',
+          message: redactSecrets(err.message || 'Pinterest rate-limit circuit breaker is active.')
+        }, 429, -1);
+      }
       if (err?.status === 400 || err?.status === 404) {
         return jsonResponse({
           success: false,

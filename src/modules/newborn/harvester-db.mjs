@@ -13,7 +13,12 @@ import { sanitizeForJsonb } from '../../utils.mjs';
 import { jsonbParam, runInTx } from '../../db/client.mjs';
 import { ingestPinsBatch } from '../pins/repository.mjs';
 import { normalizeCandidateForMasterIngest } from '../keywords/campaign-enrollment.mjs';
-import { DEFAULT_WORKSPACE_ID, EXTRACTION_TARGET_BOUNDS, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
+import {
+  DEFAULT_WORKSPACE_ID,
+  EXTRACTION_TARGET_BOUNDS,
+  normalizeRelatedPinEngineMode,
+  parsePositiveWorkspaceId
+} from '../workspaces/context.mjs';
 import { formatPinterestBoardUrl } from './surface-normalizers.mjs';
 
 export {
@@ -77,6 +82,15 @@ export function applyWorkspaceExtractionTargetsToSettings(settings, workspaceSet
     if (maxAge !== null) qual.max_age_days = maxAge;
     if (minRp !== null) qual.min_repin_count = minRp;
     if (minSv !== null) qual.min_save_count = minSv;
+  }
+
+  if (settings.discovery && typeof settings.discovery === 'object' && !hasCustomProfile) {
+    if (explicitOverrides?.discovery?.guest_only_discovery === undefined && typeof workspaceSettings.guest_only_discovery === 'boolean') {
+      settings.discovery.guest_only_discovery = workspaceSettings.guest_only_discovery;
+    }
+    if (explicitOverrides?.discovery?.related_engine_mode === undefined && explicitOverrides?.discovery?.engine_mode === undefined && workspaceSettings.pin_graph_rules?.engine_mode) {
+      settings.discovery.related_engine_mode = normalizeRelatedPinEngineMode(workspaceSettings.pin_graph_rules.engine_mode);
+    }
   }
 
   const targets = workspaceSettings?.extraction_targets;

@@ -17,7 +17,11 @@ import {
   getKeywordSERPComparison,
   getKeywordDisplacedPins
 } from '../modules/keywords/service.mjs';
-import { resolveActivePinterestCookie } from '../modules/workspaces/context.mjs';
+import {
+  getWorkspaceSettingsBundle,
+  normalizeRelatedPinEngineMode,
+  VALID_RELATED_PIN_ENGINE_MODES
+} from '../modules/workspaces/context.mjs';
 import { assertPinVisibleWithAnchor } from '../modules/workspaces/ownership-sql.mjs';
 import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.mjs';
 import {
@@ -28,6 +32,13 @@ import {
 } from '../http/security-and-response.mjs';
 
 function handleScopedKeywordError(err) {
+  if (err?.code === 'CIRCUIT_BREAKER_OPEN') {
+    return jsonResponse({
+      success: false,
+      error: 'PINTEREST_RATE_LIMITED',
+      message: err.message || 'Pinterest rate-limit circuit breaker is active.'
+    }, 429, -1);
+  }
   if (err?.status === 404 || err?.status === 400 || err?.status === 409) {
     return jsonResponse({
       success: false,
@@ -52,10 +63,28 @@ export async function keywordsSerpRoutesPlugin(app) {
     }
     try {
       await assertPinVisibleWithAnchor(sql, pinId, workspaceId);
+      const rawEngineParam = String(searchParams.get('engine_mode') || '').trim().toLowerCase();
+      if (rawEngineParam && !VALID_RELATED_PIN_ENGINE_MODES.includes(rawEngineParam)) {
+        return jsonResponse({
+          success: false,
+          error: 'BAD_REQUEST',
+          message: `Invalid engine_mode. Allowed values: ${VALID_RELATED_PIN_ENGINE_MODES.join(', ')}`
+        }, 400, -1);
+      }
       const refresh = searchParams.get('refresh') === 'true' || searchParams.get('force') === 'true';
-      const activeCookie = await resolveActivePinterestCookie(sql, { workspaceId, env });
-      const cookie = activeCookie?.rawCookie || '';
-      const result = await fetchVisualSearchLens(sql, pinId, cookie, env, { workspaceId, refresh });
+      const bundle = await getWorkspaceSettingsBundle(sql, workspaceId, { includeCookieEnc: true, env });
+      const guestOnly = bundle?.wsSettings?.guest_only_discovery === true;
+      const cookie = guestOnly ? '' : (bundle?.resolvedCookie?.rawCookie || '');
+      const engineMode = normalizeRelatedPinEngineMode(
+        rawEngineParam || bundle?.wsSettings?.pin_graph_rules?.engine_mode,
+        'seo_pure'
+      );
+      const result = await fetchVisualSearchLens(sql, pinId, cookie, env, {
+        workspaceId,
+        refresh,
+        engineMode,
+        guestOnly
+      });
       return jsonResponse(result, result.success ? 200 : 500, refresh ? -1 : 15);
     } catch (err) {
       return handleScopedKeywordError(err);

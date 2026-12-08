@@ -138,17 +138,19 @@ export async function runPg16LegacyV4PurgeTests(sql) {
 
   // 3. Exact ci.yml Job 3 Step B: runMigrations() atomically purges 100% of V4 & rebuilds pure 36-table V6
   const purgePass = await runMigrations({ sqlClient: sql });
-  assert.equal(purgePass.applied, 2, 'Legacy V4 DB must apply 001 + 002 canonical migrations');
+  assert.equal(purgePass.applied, 3, 'Legacy V4 DB must apply 001 + 002 + 003 canonical migrations');
   assert.equal(purgePass.skipped, 0);
-  assert.equal(purgePass.total, 2);
+  assert.equal(purgePass.total, 3);
 
   // 4. Assert 0 stale schema_migrations rows, 0 V4 rows, 0 retired objects, and pg_trgm intact
   const migRows = await sql`SELECT version, name, checksum FROM public.schema_migrations ORDER BY version ASC;`;
-  assert.equal(migRows.length, 2, 'schema_migrations must contain strictly 2 canonical V6 rows after V4 purge');
+  assert.equal(migRows.length, 3, 'schema_migrations must contain strictly 3 canonical V6 rows after V4 purge');
   assert.equal(migRows[0].version, '001');
   assert.equal(migRows[0].name, 'clean_schema');
   assert.equal(migRows[1].version, '002');
   assert.equal(migRows[1].name, 'workspace_settings_watchlist_and_defaults');
+  assert.equal(migRows[2].version, '003');
+  assert.equal(migRows[2].name, 'related_engine_and_guest_discovery');
 
   const [counts] = await sql`
     SELECT
@@ -202,7 +204,7 @@ export async function runPg16LegacyV4PurgeTests(sql) {
   // 5. Re-running migrate.mjs a second time must be a fast idempotent no-op
   const noopPass = await runMigrations({ sqlClient: sql });
   assert.equal(noopPass.applied, 0, '2nd runMigrations pass after V4 purge must apply 0');
-  assert.equal(noopPass.skipped, 2, '2nd runMigrations pass after V4 purge must skip both 001 and 002');
+  assert.equal(noopPass.skipped, 3, '2nd runMigrations pass after V4 purge must skip 001, 002, and 003');
 
   // 6. Verify --force on healthy V6 DB preserves V6 data & guarded constraint/index DDL passes cleanly
   const [markerFolder] = await sql`
@@ -212,17 +214,17 @@ export async function runPg16LegacyV4PurgeTests(sql) {
   `;
   try {
     const forcePass = await runMigrations({ sqlClient: sql, force: true });
-    assert.equal(forcePass.applied, 2, '--force on V6 must re-apply 001 + 002 idempotently');
+    assert.equal(forcePass.applied, 3, '--force on V6 must re-apply 001 + 002 + 003 idempotently');
     const [survived] = await sql`SELECT id, name FROM public.keyword_folders WHERE id = ${markerFolder.id};`;
     assert.equal(survived?.name, 'V6 Force Preservation Marker', '--force on healthy V6 DB must NOT wipe data');
   } finally {
     await sql`DELETE FROM public.keyword_folders WHERE id = ${markerFolder.id};`;
   }
 
-  // 7. Live production simulation: 001-only DB with active encrypted WS1 cookie -> forward-upgrade to 002
+  // 7. Live production simulation: 001+002 DB with active encrypted WS1 cookie -> forward-upgrade to 003
   await dropPublicUserObjects(sql);
-  const only001 = await runMigrations({ sqlClient: sql, upToVersion: '001' });
-  assert.equal(only001.applied, 1, 'upToVersion=001 must apply only 001_clean_schema.sql');
+  const upTo002 = await runMigrations({ sqlClient: sql, upToVersion: '002' });
+  assert.equal(upTo002.applied, 2, 'upToVersion=002 must apply 001 and 002');
   const liveCookiePlain = '_pinterest_sess=liveProdVaultPreservationTest; _auth=1';
   const liveCookieEnc = encryptSecret(liveCookiePlain, {
     aad: buildWorkspaceCookieAad(1),
@@ -234,31 +236,34 @@ export async function runPg16LegacyV4PurgeTests(sql) {
     WHERE workspace_id = 1;
   `;
   const upgradePass = await runMigrations({ sqlClient: sql });
-  assert.equal(upgradePass.skipped, 1, 'Live 001->002 upgrade must skip 001_clean_schema.sql');
-  assert.equal(upgradePass.applied, 1, 'Live 001->002 upgrade must apply ONLY 002');
+  assert.equal(upgradePass.skipped, 2, 'Live 002->003 upgrade must skip 001 and 002');
+  assert.equal(upgradePass.applied, 1, 'Live 002->003 upgrade must apply ONLY 003');
   const [upgradedWs1] = await sql`
     SELECT
       pinterest_cookie_enc,
       cookie_health,
       min_repin_count,
+      guest_only_discovery,
       pin_graph_rules,
       watchlist_daily_metrics_enabled,
       watchlist_full_sweep_enabled
     FROM public.workspace_settings
     WHERE workspace_id = 1;
   `;
-  assert.equal(upgradedWs1?.pinterest_cookie_enc, liveCookieEnc, '002 upgrade must preserve WS1 ciphertext byte-for-byte');
+  assert.equal(upgradedWs1?.pinterest_cookie_enc, liveCookieEnc, '003 upgrade must preserve WS1 ciphertext byte-for-byte');
   assert.equal(
     decryptSecret(upgradedWs1?.pinterest_cookie_enc, {
       aad: buildWorkspaceCookieAad(1),
       env: { COOKIE_ENCRYPTION_KEY: TEST_KEY_HEX }
     }),
     liveCookiePlain,
-    'Preserved WS1 cookie must decrypt cleanly after 002 forward migration'
+    'Preserved WS1 cookie must decrypt cleanly after 003 forward migration'
   );
   assert.equal(upgradedWs1?.cookie_health, 'valid');
   assert.equal(Number(upgradedWs1?.min_repin_count), 1500);
+  assert.equal(upgradedWs1?.guest_only_discovery, false);
   assert.equal(Number(upgradedWs1?.pin_graph_rules?.min_repins), 1500);
+  assert.equal(upgradedWs1?.pin_graph_rules?.engine_mode, 'seo_pure');
   assert.equal(upgradedWs1?.watchlist_daily_metrics_enabled, true);
   assert.equal(upgradedWs1?.watchlist_full_sweep_enabled, true);
   // Restore clean WS1 state for subsequent PG16 suites

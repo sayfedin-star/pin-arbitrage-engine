@@ -15,7 +15,11 @@ import {
   resolveEffectiveNewbornSettings,
   resolveNewbornRawCookie
 } from './settings.mjs';
-import { getWorkspaceSettingsBundle, resolveVerifiedFolder } from '../workspaces/context.mjs';
+import {
+  getWorkspaceSettingsBundle,
+  normalizeRelatedPinEngineMode,
+  resolveVerifiedFolder
+} from '../workspaces/context.mjs';
 import { mergeCandidatePinRecords } from './surface-normalizers.mjs';
 import {
   scoreNewbornCandidate,
@@ -131,19 +135,34 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
   }
 
   const resolveRootPin = Boolean(settings.qualification?.resolve_root_pin === true);
-  const resolvedCookie = hasCookieOverride
-    ? { rawCookie: String(rawCookieOverride).trim(), source: 'override' }
-    : await resolveNewbornRawCookie(sql, options.env || routerOptions.env || {}, {
-        workspaceId: wid,
-        resolvedCookie: preloadedResolvedCookie || bundle?.resolvedCookie || null
-      });
+  const effectiveGuestOnly = typeof settingsOverrides?.discovery?.guest_only_discovery === 'boolean'
+    ? settingsOverrides.discovery.guest_only_discovery
+    : (typeof wsSettings?.guest_only_discovery === 'boolean'
+        ? wsSettings.guest_only_discovery
+        : Boolean(settings.discovery?.guest_only_discovery === true));
+  const effectiveRelatedEngineMode = normalizeRelatedPinEngineMode(
+    settingsOverrides?.discovery?.related_engine_mode
+      ?? settingsOverrides?.discovery?.engine_mode
+      ?? folderPinGraphRules?.engine_mode
+      ?? wsSettings?.pin_graph_rules?.engine_mode
+      ?? settings.discovery?.related_engine_mode,
+    'seo_pure'
+  );
+  const resolvedCookie = effectiveGuestOnly
+    ? { rawCookie: '', source: 'guest_only_mode' }
+    : (hasCookieOverride
+      ? { rawCookie: String(rawCookieOverride).trim(), source: 'override' }
+      : await resolveNewbornRawCookie(sql, options.env || routerOptions.env || {}, {
+          workspaceId: wid,
+          resolvedCookie: preloadedResolvedCookie || bundle?.resolvedCookie || null
+        }));
 
   const router = new NewbornCookieRouter({
-    rawCookie: resolvedCookie.rawCookie,
+    ...routerOptions,
+    rawCookie: effectiveGuestOnly ? '' : resolvedCookie.rawCookie,
     sql,
     workspaceId: wid,
-    cookieSource: resolvedCookie.source || '',
-    ...routerOptions
+    cookieSource: effectiveGuestOnly ? 'guest_only_mode' : (resolvedCookie.source || '')
   });
 
   const cleanSeeds = Array.from(new Set((Array.isArray(seedQueries) ? seedQueries : [seedQueries]).map((q) => String(q || '').trim().toLowerCase()).filter(Boolean)));
@@ -268,7 +287,7 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
         sql, router, settings, settingsOverrides, options, wid, numericFolderId, numericClusterId,
         cleanSeeds, cleanSeedBoards, hasExplicitIntent, isShardMode, numericShardIndex, nowMs, signal,
         funnel, candidateMap, activeQueryPool, discoveredCapsules, discoveredTrends, freshBoardsDiscovered,
-        surfacesExecuted, ingestCandidate, reportProgress, state
+        surfacesExecuted, surfaceDiagnostics, ingestCandidate, reportProgress, state
       });
     }
 
@@ -286,8 +305,9 @@ export async function executeNewbornHarvestPipeline(sql, options = {}) {
     );
     if (relatedPathEnabled) {
       await runRelatedPinSnowballPhase({
-        router, settings, cleanSeeds, cleanSeedPinIds, resolveRootPin, signal, funnel,
-        candidateMap, surfacesExecuted, surfaceDiagnostics, ingestCandidate, enrichAndScoreIds, reportProgress, state
+        router, settings, cleanSeeds, cleanSeedPinIds, resolveRootPin, engineMode: effectiveRelatedEngineMode,
+        signal, funnel, candidateMap, surfacesExecuted, surfaceDiagnostics, ingestCandidate, enrichAndScoreIds,
+        reportProgress, state
       });
     }
 

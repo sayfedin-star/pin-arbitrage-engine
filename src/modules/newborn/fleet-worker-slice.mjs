@@ -122,6 +122,9 @@ export function buildMultiDimensionalWorkerSlice({ plan, myUnits, baseOverrides,
       };
     }
     workerOverrides.discovery.surface_queries = surfaceQueries;
+    if (activity.searchEnabled && hasIdeas && Array.isArray(plan?.keywords) && plan.keywords.length > 0) {
+      workerOverrides.discovery.covered_search_queries = [...plan.keywords];
+    }
   }
 
   if (hasBoardSlice && boardSliceTotal > 1) {

@@ -176,7 +176,7 @@ export function getNewbornHeaderAndLaunchpadHtml({ folderId = '' } = {}) {
                   </label>
                   <label class="flex items-center justify-between gap-2">
                     <span class="text-slate-600 dark:text-slate-300">Idea Page Pins</span>
-                    <input type="number" min="25" max="300" step="25" x-model.number="huntPaths.idea_page.target_pins" aria-label="Idea Page target pins"
+                    <input type="number" min="10" max="1000" step="10" x-model.number="huntPaths.idea_page.target_pins" aria-label="Idea Page target pins"
                            class="w-24 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 font-mono tabular-nums text-right text-slate-900 dark:text-slate-100" />
                   </label>
                   <label class="flex items-center justify-between gap-2">
@@ -209,6 +209,16 @@ export function getNewbornHeaderAndLaunchpadHtml({ folderId = '' } = {}) {
               <i data-lucide="arrow-up-right" class="w-3 h-3" aria-hidden="true"></i>
             </a>
           </div>
+
+          <label class="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer shrink-0 select-none">
+            <input type="checkbox"
+                   x-model="guestOnlyDiscovery"
+                   @change="guestOnlyOverrideTouched = true"
+                   aria-label="Pure Guest Discovery (Zero-Cookie) — runs without sending your stored Session Cookie Vault"
+                   class="rounded border-slate-300 dark:border-slate-700 text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500 cursor-pointer" />
+            <span>Pure Guest</span>
+            <span class="px-1.5 py-0.5 rounded text-[10px] font-mono bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300" x-text="guestOnlyDiscovery ? 'ON' : 'OFF'"></span>
+          </label>
 
           <label class="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer shrink-0 select-none">
             <input type="checkbox"

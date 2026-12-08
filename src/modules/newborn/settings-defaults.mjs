@@ -22,6 +22,7 @@ import {
   VALID_LINKLESS_MODES,
   SURFACE_TARGET_PIN_CAPS
 } from './settings-catalogs.mjs';
+import { normalizeRelatedPinEngineMode } from '../workspaces/context.mjs';
 import {
   evaluateAutomationSchedule as evaluateNormalizedSchedule
 } from './settings-schedule.mjs';
@@ -41,6 +42,8 @@ export const DEFAULT_NEWBORN_SETTINGS = Object.freeze({
     default_l1_interest: 'all',
     max_board_age_days: 90,
     max_queries_per_run: 25,
+    guest_only_discovery: false,
+    related_engine_mode: 'seo_pure',
     surfaces: {
       growing_trends: { enabled: true, max_pages: 1, limit: 50 },
       zero_query_popular: { enabled: true, max_pages: 1 },
@@ -48,9 +51,9 @@ export const DEFAULT_NEWBORN_SETTINGS = Object.freeze({
       fresh_boards: { enabled: true, max_pages: 2, max_boards_to_expand: 10, max_boards: 10, target_pins_per_board: 100 },
       board_feed: { enabled: false, max_pages: 2, page_size: 100, target_pins_per_board: 100 },
       board_more_ideas: { enabled: true, max_pages: 4, page_size: 25, target_pins_per_board: 100 },
-      ideas_feeds: { enabled: true, max_pages: 5, page_size: 50, target_pins: 250, max_interests_per_run: 3 },
+      ideas_feeds: { enabled: true, max_pages: 12, page_size: 25, target_pins: 250, max_interests_per_run: 3 },
       home_feed: { enabled: false, max_pages: 5, page_size: 50, target_pins: 250 },
-      related_pin_snowball: { enabled: false, max_pages: 10, page_size: 30, target_pins: 300 }
+      related_pin_snowball: { enabled: false, max_pages: 10, page_size: 25, target_pins: 300 }
     },
     snowball: { enabled: false, max_hops: 1, seed_cap: 10, min_seed_golden_score: 50 },
     hydration: {
@@ -215,7 +218,7 @@ export function normalizeNewbornSettings(patch = {}, base = DEFAULT_NEWBORN_SETT
     };
     if (defSurf.limit !== undefined) entry.limit = clampInt(pSurf.limit, curSurf.limit ?? defSurf.limit, 5, 200);
     if (defSurf.page_size !== undefined) {
-      entry.page_size = id === 'pin_serp_capsules'
+      entry.page_size = (id === 'pin_serp_capsules' || id === 'ideas_feeds')
         ? 25
         : clampInt(pSurf.page_size, curSurf.page_size ?? defSurf.page_size, 10, 100);
     }
@@ -357,6 +360,9 @@ export function normalizeNewbornSettings(patch = {}, base = DEFAULT_NEWBORN_SETT
       default_l1_interest: defaultL1Interest,
       max_board_age_days: clampInt(patchDisc.max_board_age_days, baseDisc.max_board_age_days ?? 90, 1, 365),
       max_queries_per_run: clampInt(patchDisc.max_queries_per_run, baseDisc.max_queries_per_run ?? 25, 1, 100),
+      guest_only_discovery: cleanBool(patchDisc.guest_only_discovery, cleanBool(baseDisc.guest_only_discovery, false)),
+      related_engine_mode: normalizeRelatedPinEngineMode(patchDisc.related_engine_mode ?? patchDisc.engine_mode, baseDisc.related_engine_mode ?? 'seo_pure'),
+      ...(Array.isArray(patchDisc.covered_search_queries) ? { covered_search_queries: patchDisc.covered_search_queries } : (Array.isArray(baseDisc.covered_search_queries) ? { covered_search_queries: baseDisc.covered_search_queries } : {})),
       surfaces: normalizedSurfaces,
       snowball: {
         enabled: syncedRelatedEnabled,

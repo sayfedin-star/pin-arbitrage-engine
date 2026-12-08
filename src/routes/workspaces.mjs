@@ -20,6 +20,7 @@ import {
   DEFAULT_WORKSPACE_ID,
   VALID_WATCHLIST_SWEEP_INTERVALS,
   VALID_NEWBORN_CADENCE_DAYS,
+  VALID_RELATED_PIN_ENGINE_MODES,
   parsePositiveWorkspaceId,
   buildWorkspaceCookieHeader,
   buildRelatedPinsStatus,
@@ -131,12 +132,16 @@ function buildWorkspaceSettingsPayload(rawSettings, numericWid) {
   const watchlistFullSweepEnabled = typeof rawSettings?.watchlist_full_sweep_enabled === 'boolean'
     ? rawSettings.watchlist_full_sweep_enabled
     : true;
+  const guestOnlyDiscovery = typeof rawSettings?.guest_only_discovery === 'boolean'
+    ? rawSettings.guest_only_discovery
+    : false;
   const settings = rawSettings && typeof rawSettings === 'object'
     ? {
       ...rawSettings,
       workspace_id: Number.isInteger(Number(rawSettings.workspace_id)) && Number(rawSettings.workspace_id) > 0
         ? Number(rawSettings.workspace_id)
         : numericWid,
+      guest_only_discovery: guestOnlyDiscovery,
       watchlist_daily_metrics_enabled: watchlistDailyMetricsEnabled,
       watchlist_full_sweep_enabled: watchlistFullSweepEnabled,
       watchlist_sweep_interval_days: sweepIntervalDays,
@@ -146,12 +151,14 @@ function buildWorkspaceSettingsPayload(rawSettings, numericWid) {
   return {
     success: true,
     workspace_id: numericWid,
+    guest_only_discovery: guestOnlyDiscovery,
     watchlist_daily_metrics_enabled: watchlistDailyMetricsEnabled,
     watchlist_full_sweep_enabled: watchlistFullSweepEnabled,
     watchlist_sweep_interval_days: sweepIntervalDays,
     related_pins_status: relatedPinsStatus,
     valid_watchlist_sweep_intervals: VALID_WATCHLIST_SWEEP_INTERVALS,
     valid_newborn_cadence_days: VALID_NEWBORN_CADENCE_DAYS,
+    valid_related_pin_engine_modes: VALID_RELATED_PIN_ENGINE_MODES,
     settings
   };
 }
@@ -264,17 +271,21 @@ export async function workspacesRoutesPlugin(app) {
       }, 200, -1);
     }
     const hasCookie = Boolean(wsStatus?.has_cookie);
+    const guestOnly = Boolean(wsStatus?.guest_only_discovery === true);
     const cookieHealth = hasCookie
       ? (wsStatus?.cookie_health && wsStatus.cookie_health !== 'missing' ? wsStatus.cookie_health : 'untested')
       : 'missing';
-    const zoneRoutingMode = cookieHealth === 'expired'
-      ? 'guest_zero_cookie_fallback'
-      : (hasCookie ? 'two_zone_auth_plus_zero_cookie' : 'guest_zero_cookie_fallback');
+    const zoneRoutingMode = guestOnly
+      ? 'pure_guest_discovery_override'
+      : (cookieHealth === 'expired'
+          ? 'guest_zero_cookie_fallback'
+          : (hasCookie ? 'two_zone_auth_plus_zero_cookie' : 'guest_zero_cookie_fallback'));
     return jsonResponse({
       success: true,
       workspace_id: workspaceId,
       has_cookie: hasCookie,
       is_configured: hasCookie,
+      guest_only_discovery: guestOnly,
       cookie_health: cookieHealth,
       cookie_checked_at: wsStatus?.cookie_checked_at || null,
       cookie_last_error: wsStatus?.cookie_last_error || null,

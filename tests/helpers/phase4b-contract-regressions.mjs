@@ -220,10 +220,11 @@ export async function runPhase4BContractRegressions() {
   fld.syncFolderSettingsFromActive();
   await fld.saveFolderSettings(false);
   const patchFld = fldCalls.find((c) => c.url === '/api/folders/42' && c.method === 'PATCH');
-  assert.equal(Object.keys(patchFld.body.pin_graph_rules).length, 8);
+  assert.equal(Object.keys(patchFld.body.pin_graph_rules).length, 9);
   assert.equal(patchFld.body.pin_graph_rules.min_saves, 75);
   assert.equal(patchFld.body.pin_graph_rules.match_mode, 'all');
   assert.equal(patchFld.body.pin_graph_rules.seed_dedup_days, 7);
+  assert.equal(patchFld.body.pin_graph_rules.engine_mode, 'seo_pure');
 
   assert.equal(fld.formatVelocityPill(null), '—');
   assert.equal(fld.formatVelocityPill(''), '—');

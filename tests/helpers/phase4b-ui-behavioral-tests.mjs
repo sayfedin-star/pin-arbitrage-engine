@@ -421,7 +421,8 @@ export async function runPhase4BBehavioralAndAlpineAudits() {
     match_mode: 'all',
     linkless_only: true,
     max_pages: 15,
-    seed_dedup_days: 7
+    seed_dedup_days: 7,
+    engine_mode: 'seo_pure'
   });
 
   setRig.appInstance.form.watchlist_sweep_interval_days = 21;
@@ -433,6 +434,7 @@ export async function runPhase4BBehavioralAndAlpineAudits() {
   assert.equal(patchSettingsReq.body.default_serp_top_n, 20);
   assert.deepEqual(Object.keys(patchSettingsReq.body.pin_graph_rules).sort(), [
     'auto_trigger_enabled',
+    'engine_mode',
     'linkless_only',
     'match_mode',
     'max_pages',

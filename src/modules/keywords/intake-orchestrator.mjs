@@ -323,16 +323,22 @@ export async function runModularKeywordIntake(sql, options = {}) {
     if (folderRow && (folderRow.serp_crawl_enabled === false || folderMetaPaused) && !options.force) {
       serpResults.push({ skipped: true, reason: serpDisabledReason, folder_id: folderId });
     } else {
-      const resolvedCookieObj = options.cookie
-        ? { rawCookie: String(options.cookie).trim(), hasCookie: String(options.cookie).trim().length > 10, decryptFailed: false, source: 'override' }
-        : settingsBundle.resolvedCookie;
+      const guestOnly = typeof options.guest_only_discovery === 'boolean'
+        ? options.guest_only_discovery
+        : Boolean(workspaceSettings?.guest_only_discovery === true);
+      const resolvedCookieObj = guestOnly
+        ? { rawCookie: '', hasCookie: false, decryptFailed: false, source: 'guest_only_mode' }
+        : (options.cookie
+            ? { rawCookie: String(options.cookie).trim(), hasCookie: String(options.cookie).trim().length > 10, decryptFailed: false, source: 'override' }
+            : settingsBundle.resolvedCookie);
 
       for (const kw of registeredKeywords) {
         try {
           const crawlRes = await crawlKeywordSERP(sql, kw.id, {
-            cookie: resolvedCookieObj?.rawCookie ?? '',
+            cookie: guestOnly ? '' : (resolvedCookieObj?.rawCookie ?? ''),
             wsSettings: workspaceSettings,
-            resolvedCookie: resolvedCookieObj,
+            resolvedCookie: guestOnly ? null : resolvedCookieObj,
+            guest_only_discovery: guestOnly,
             workspaceId: wid,
             folderId,
             folder_serp_top_n: effectiveSerpTopN,

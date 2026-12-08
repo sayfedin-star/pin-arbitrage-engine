@@ -25,7 +25,7 @@ import {
   sanitizePopularPinsList
 } from '../modules/keywords/trends-service.mjs';
 import { cacheFolderTrends, invalidateFolderCache, invalidateGlobalPulseCache } from '../lib/cache-registry.mjs';
-import { assertFolderInWorkspace, resolveActivePinterestCookie } from '../modules/workspaces/context.mjs';
+import { assertFolderInWorkspace, getWorkspaceSettingsBundle } from '../modules/workspaces/context.mjs';
 import { parseStrictPositiveInt, parseStrictPositiveIntList } from '../modules/workspaces/entity-lifecycle.mjs';
 import { registerKeywordsDispatchWorkflowRoute } from './keywords-dispatch-route.mjs';
 import {
@@ -223,9 +223,11 @@ export async function keywordsExpansionRoutesPlugin(app) {
       }
       return jsonResponse({ success: false, error: 'PINTEREST_RATE_LIMITED', message: `Pinterest rate-limit circuit breaker is active. Operations cooling down for ${cb.remaining_seconds}s.`, retry_after: cb.remaining_seconds, reason: cb.reason, ...(cb.host ? { host: cb.host } : {}) }, 429);
     }
-    const activeCookie = sql
-      ? await resolveActivePinterestCookie(sql, { workspaceId, env })
+    const settingsBundle = sql
+      ? await getWorkspaceSettingsBundle(sql, workspaceId, { includeCookieEnc: true, env })
       : null;
+    const guestOnly = settingsBundle?.wsSettings?.guest_only_discovery === true;
+    const activeCookie = guestOnly ? null : settingsBundle?.resolvedCookie;
     const result = await fetchPinterestTrends(term, country, true, { sql, workspaceId, folderId, seedKeywordId, env });
     if (result && result.success) {
       cacheFolderTrends(term, result);
@@ -233,7 +235,9 @@ export async function keywordsExpansionRoutesPlugin(app) {
     if (result && result.success && sql && term) {
       const popResult = await fetchPinterestTrendsPopularPins(sql, term, country, true, {
         workspaceId,
-        cookie: activeCookie?.rawCookie || '',
+        wsSettings: settingsBundle?.wsSettings || null,
+        guest_only_discovery: guestOnly,
+        cookie: guestOnly ? '' : (activeCookie?.rawCookie || ''),
         resolvedCookie: activeCookie,
         includeCollage: !(Array.isArray(result.collage_images) && result.collage_images.length > 0),
         env
@@ -278,11 +282,15 @@ export async function keywordsExpansionRoutesPlugin(app) {
       if (!force && kw && Array.isArray(kw.popular_pins) && kw.popular_pins.length > 0) {
         result.popular_pins = sanitizePopularPinsList(kw.popular_pins);
       } else if (force || !kw?.popular_pins || kw.popular_pins.length === 0) {
-        const activeCookie = await resolveActivePinterestCookie(sql, { workspaceId, env });
+        const settingsBundle = await getWorkspaceSettingsBundle(sql, workspaceId, { includeCookieEnc: true, env });
+        const guestOnly = settingsBundle?.wsSettings?.guest_only_discovery === true;
+        const activeCookie = guestOnly ? null : settingsBundle?.resolvedCookie;
         const popResult = await fetchPinterestTrendsPopularPins(sql, term, country, force, {
           workspaceId,
           readOnly: true,
-          cookie: activeCookie?.rawCookie || '',
+          wsSettings: settingsBundle?.wsSettings || null,
+          guest_only_discovery: guestOnly,
+          cookie: guestOnly ? '' : (activeCookie?.rawCookie || ''),
           resolvedCookie: activeCookie,
           includeCollage: !(Array.isArray(result.collage_images) && result.collage_images.length > 0),
           env

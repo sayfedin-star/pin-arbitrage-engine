@@ -18,6 +18,7 @@ window.settingsApp = function settingsApp() {
   const VALID_HEALTH_STATES = ['missing', 'untested', 'valid', 'expired', 'decrypt_failed'];
   const VALID_SWEEP_INTERVALS = [7, 14, 21, 30];
   const VALID_NEWBORN_CADENCES = [0, 7, 10, 14, 30];
+  const VALID_ENGINE_MODES = ['seo_pure', 'personalized', 'both'];
 
   return {
     ...window.PAE.createStudioBaseMethods({
@@ -41,6 +42,7 @@ window.settingsApp = function settingsApp() {
       min_save_count: 0,
       default_serp_top_n: 25,
       auto_track_serp_creators: true,
+      guest_only_discovery: false,
       default_newborn_cadence_days: 10,
       watchlist_daily_metrics_enabled: true,
       watchlist_full_sweep_enabled: true,
@@ -61,7 +63,8 @@ window.settingsApp = function settingsApp() {
         match_mode: 'any',
         linkless_only: false,
         max_pages: 20,
-        seed_dedup_days: 14
+        seed_dedup_days: 14,
+        engine_mode: 'seo_pure'
       }
     },
 
@@ -122,6 +125,11 @@ window.settingsApp = function settingsApp() {
       this.form.auto_track_serp_creators = typeof s.auto_track_serp_creators === 'boolean'
         ? s.auto_track_serp_creators
         : (typeof this.form.auto_track_serp_creators === 'boolean' ? this.form.auto_track_serp_creators : true);
+      this.form.guest_only_discovery = typeof s.guest_only_discovery === 'boolean'
+        ? s.guest_only_discovery
+        : (typeof sData?.guest_only_discovery === 'boolean'
+          ? sData.guest_only_discovery
+          : Boolean(this.form.guest_only_discovery));
       const rawDailyMetrics = typeof s.watchlist_daily_metrics_enabled === 'boolean'
         ? s.watchlist_daily_metrics_enabled
         : (typeof sData?.watchlist_daily_metrics_enabled === 'boolean'
@@ -168,6 +176,7 @@ window.settingsApp = function settingsApp() {
       };
 
       const pg = s.pin_graph_rules || this.form.pin_graph_rules || {};
+      const rawEngineMode = String(pg.engine_mode || this.form.pin_graph_rules?.engine_mode || 'seo_pure').trim().toLowerCase();
       this.form.pin_graph_rules = {
         auto_trigger_enabled: Boolean(pg.auto_trigger_enabled),
         min_saves: Number(pg.min_saves ?? 100),
@@ -176,7 +185,8 @@ window.settingsApp = function settingsApp() {
         match_mode: String(pg.match_mode || 'any').toLowerCase() === 'all' ? 'all' : 'any',
         linkless_only: Boolean(pg.linkless_only),
         max_pages: Number(pg.max_pages ?? 20),
-        seed_dedup_days: Number(pg.seed_dedup_days ?? 14)
+        seed_dedup_days: Number(pg.seed_dedup_days ?? 14),
+        engine_mode: VALID_ENGINE_MODES.includes(rawEngineMode) ? rawEngineMode : 'seo_pure'
       };
     },
 

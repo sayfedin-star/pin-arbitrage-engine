@@ -31,6 +31,7 @@ import {
   harvestHomeFeedSurface,
   harvestRelatedPinSnowballSurface
 } from './surface-social-snowball.mjs';
+import { resolveGuestE1CandidatesZeroCookie } from './guest-e1-resolver.mjs';
 
 export function isAbortError(err, signal = null) {
   return Boolean(signal?.aborted || err?.name === 'AbortError' || err?.code === 'ABORT_ERR');
@@ -58,10 +59,11 @@ export async function runDiscoverySurfacePaths({
   sql, router, settings, settingsOverrides, options, wid, numericFolderId, numericClusterId,
   cleanSeeds, cleanSeedBoards, hasExplicitIntent, isShardMode, numericShardIndex, nowMs, signal,
   funnel, candidateMap, activeQueryPool, discoveredCapsules, discoveredTrends, freshBoardsDiscovered,
-  surfacesExecuted, ingestCandidate, reportProgress, state
+  surfacesExecuted, surfaceDiagnostics = {}, ingestCandidate, reportProgress, state
 }) {
   const surfacesCfg = settings.discovery.surfaces;
   let discoveryHalted = false;
+  const guestE1Queue = [];
 
   try {
     const shouldResolveRunIdeaPage = cleanSeeds.length > 0 && !signal?.aborted &&
@@ -147,6 +149,7 @@ export async function runDiscoverySurfacePaths({
             maxPages: surfacesCfg.pin_serp_capsules.max_pages,
             pageSize: 25,
             targetPins: surfacesCfg.pin_serp_capsules.target_pins ?? null,
+            collectGuestE1: guestE1Queue,
             signal,
             onPageProgress: async ({ pagesFetched }) => {
               serpPagesReported += 1;
@@ -265,9 +268,14 @@ export async function runDiscoverySurfacePaths({
       }));
     }
 
-    // Path 3: Official Idea Page Feed
+    // Path 3: Smart Anti-Duplicate Official Idea Page Feed ("Ideas like this" + Auto-Pivots when Search ON)
     if (surfacesCfg.ideas_feeds?.enabled && ideasQueriesToRun.length > 0) {
       surfacesExecuted.push('ideas_feeds');
+      const coveredSearchQueries = new Set([
+        ...(surfacesCfg.pin_serp_capsules?.enabled ? searchQueriesToRun : []),
+        ...(Array.isArray(settings?.discovery?.covered_search_queries) ? settings.discovery.covered_search_queries : []),
+        ...(Array.isArray(settingsOverrides?.discovery?.covered_search_queries) ? settingsOverrides.discovery.covered_search_queries : [])
+      ].map((q) => String(q || '').trim().toLowerCase()).filter(Boolean));
       pathTasks.push(runPathGuard(async () => {
         const configuredCap = Math.max(1, Number(surfacesCfg.ideas_feeds.max_interests_per_run) || 3);
         const effectiveCap = ideasQueriesToRun.length > 1 ? Math.min(ideasQueriesToRun.length, Math.max(configuredCap, Math.min(ideasQueriesToRun.length, 10))) : configuredCap;
@@ -275,9 +283,12 @@ export async function runDiscoverySurfacePaths({
         for (let i = 0; i < interestTerms.length; i++) {
           if (signal?.aborted || discoveryHalted) break;
           const idRes = await harvestIdeasHubSurface(router, interestTerms[i], {
-            maxPages: surfacesCfg.ideas_feeds.max_pages, pageSize: surfacesCfg.ideas_feeds.page_size || 50,
+            maxPages: surfacesCfg.ideas_feeds.max_pages,
             targetPins: surfacesCfg.ideas_feeds.target_pins ?? null,
-            preResolvedInterest: i === 0 && state.runIdeaPage?.found ? state.runIdeaPage : null, signal
+            preResolvedInterest: (state.runIdeaPage?.found && state.runIdeaPage.term === String(interestTerms[i] || '').trim().toLowerCase()) ? state.runIdeaPage : null,
+            coveredSearchQueries,
+            collectGuestE1: guestE1Queue,
+            signal
           });
           funnel.pages_scrolled += Number(idRes.pages_fetched || 0);
           for (const p of (idRes.pins || [])) ingestCandidate(p);
@@ -301,6 +312,15 @@ export async function runDiscoverySurfacePaths({
 
     const settledPaths = await Promise.allSettled(pathTasks);
     const rejectedErrors = settledPaths.filter((r) => r.status === 'rejected').map((r) => r.reason);
+    if (guestE1Queue.length > 0 && !state.cancelledTriggered && !signal?.aborted) {
+      const e1Res = await resolveGuestE1CandidatesZeroCookie(guestE1Queue, {
+        sql, router, maxAgeDays: settings.qualification?.max_age_days ?? 30, nowMs, signal
+      });
+      for (const resolvedPin of (e1Res.resolvedPins || [])) ingestCandidate(resolvedPin);
+      if (surfaceDiagnostics && typeof surfaceDiagnostics === 'object') {
+        surfaceDiagnostics.guest_e1_resolution = e1Res.stats;
+      }
+    }
     if (rejectedErrors.length > 0) {
       const rateErr = rejectedErrors.find((e) => isRateLimitError(e));
       if (rateErr) throw rateErr;
@@ -327,7 +347,7 @@ export async function runDiscoverySurfacePaths({
  * Path 5: Related Pins Deep Scroll (`RelatedModulesResource/get`).
  */
 export async function runRelatedPinSnowballPhase({
-  router, settings, cleanSeeds, cleanSeedPinIds, resolveRootPin, signal, funnel,
+  router, settings, cleanSeeds, cleanSeedPinIds, resolveRootPin, engineMode = 'seo_pure', signal, funnel,
   candidateMap, surfacesExecuted, surfaceDiagnostics, ingestCandidate, enrichAndScoreIds, reportProgress, state
 }) {
   const surfacesCfg = settings.discovery.surfaces;
@@ -347,7 +367,7 @@ export async function runRelatedPinSnowballPhase({
   ])).slice(0, seedCap);
 
   const snowballDiag = {
-    seed_pin_ids: [...currentFrontier], pages_fetched: 0, pins_collected: 0,
+    engine_mode: engineMode, seed_pin_ids: [...currentFrontier], pages_fetched: 0, pins_collected: 0,
     last_http_status: null, error: null, skipped_auth_only: false
   };
 
@@ -373,8 +393,9 @@ export async function runRelatedPinSnowballPhase({
         const parentCand = candidateMap.get(seedId);
         const sbRes = await harvestRelatedPinSnowballSurface(router, seedId, {
           maxPages: surfacesCfg.related_pin_snowball?.max_pages || 10,
-          pageSize: surfacesCfg.related_pin_snowball?.page_size || 24,
-          targetPins: perSeedTarget, hop, seedQuery: parentCand?.seed_query || cleanSeeds[0] || null, signal
+          pageSize: surfacesCfg.related_pin_snowball?.page_size || 25,
+          targetPins: perSeedTarget, hop, seedQuery: parentCand?.seed_query || cleanSeeds[0] || null,
+          engineMode, signal
         });
         funnel.pages_scrolled += Number(sbRes.pages_fetched || 0);
         snowballDiag.pages_fetched += Number(sbRes.pages_fetched || 0);

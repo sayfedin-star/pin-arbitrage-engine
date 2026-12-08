@@ -18,7 +18,7 @@ import { redactKeyword } from '../../src/lib/ci-redaction.mjs';
 /**
  * Extract pin fields with complete fallback chain (never fabricating 180d age when date is omitted).
  */
-export function parsePinCandidate(pin, seedPinId, parentEntity = null, utilityWeights = null) {
+export function parsePinCandidate(pin, seedPinId, parentEntity = null, utilityWeights = null, { defaultProvenanceEngine = null } = {}) {
   if (!pin || typeof pin !== 'object') return null;
 
   const candidatePinId = String(pin.id || pin.pin_id || '').trim();
@@ -29,6 +29,7 @@ export function parsePinCandidate(pin, seedPinId, parentEntity = null, utilityWe
   let title = (
     cleanString(pin.title) ||
     cleanString(pin.grid_title) ||
+    cleanString(pin.seo_alt_text) ||
     cleanString(pin.rich_summary?.display_name) ||
     cleanString(pin.story_pin_data?.metadata?.pin_title)
   );
@@ -114,7 +115,7 @@ export function parsePinCandidate(pin, seedPinId, parentEntity = null, utilityWe
     pin.product_metadata ||
     (Array.isArray(pin.shopping_flags) && pin.shopping_flags.length > 0)
   );
-  const ocrText = cleanString(pin.auto_alt_text);
+  const ocrText = cleanString(pin.auto_alt_text) || cleanString(pin.seo_alt_text);
 
   let pinCreatedAt = null;
   let hasExplicitDate = false;
@@ -189,7 +190,7 @@ export function parsePinCandidate(pin, seedPinId, parentEntity = null, utilityWe
     recgptTransitionScore = Number(Math.min(99.9, baseAffinity * engagementFactor).toFixed(1));
   }
 
-  const provenanceEngine = detectEngineProvenance(
+  const provenanceEngine = defaultProvenanceEngine || detectEngineProvenance(
     pin, parentEntity, effectiveSaves, saveRate, dailyVelocity, ageDays, isRecgptCandidate, recgptTransitionScore, sequenceRole
   );
 

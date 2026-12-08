@@ -8,7 +8,9 @@
 export function getNewbornClientHuntsJs() {
   return `
         buildSurfaceOverrides() {
+          const includeGuestOnly = Boolean(this.workspaceSettingsLoaded || this.guestOnlyOverrideTouched);
           return {
+            ...(includeGuestOnly ? { guest_only_discovery: Boolean(this.guestOnlyDiscovery) } : {}),
             enable_related_pins: Boolean(this.relatedAutoTriggerEnabled || this.huntPaths.related.enabled),
             paths: {
               search: { enabled: Boolean(this.huntPaths.search.enabled), target_pins: Number(this.huntPaths.search.target_pins || 500) },
@@ -115,13 +117,15 @@ export function getNewbornClientHuntsJs() {
           if (ids.length === 0) return;
           this.isSubmittingHunt = true;
           try {
+            const includeGuestOnly = Boolean(this.workspaceSettingsLoaded || this.guestOnlyOverrideTouched);
             const { data } = await this.apiJson('/api/newborn/snowball', {
               method: 'POST',
               body: JSON.stringify({
                 seed_pin_ids: ids,
                 target_pins: Number(this.huntPaths.related.target_pins || 300),
                 folder_id: this.scopedFolderId ? Number(this.scopedFolderId) : undefined,
-                enable_related_pins: true
+                enable_related_pins: true,
+                ...(includeGuestOnly ? { guest_only_discovery: Boolean(this.guestOnlyDiscovery) } : {})
               })
             });
             this._attachLaunchedRun(data, 'Related Pins snowball queued for ' + ids.length + ' seed pin(s)');

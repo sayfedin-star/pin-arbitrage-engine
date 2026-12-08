@@ -126,6 +126,7 @@ export async function runPg16SchemaAndCryptoTests(sql) {
       min_repin_count,
       min_save_count,
       default_serp_top_n,
+      guest_only_discovery,
       watchlist_daily_metrics_enabled,
       watchlist_full_sweep_enabled,
       watchlist_sweep_interval_days,
@@ -140,6 +141,7 @@ export async function runPg16SchemaAndCryptoTests(sql) {
   assert.equal(Number(ws1Settings?.min_repin_count), 1500);
   assert.equal(Number(ws1Settings?.min_save_count), 0);
   assert.equal(Number(ws1Settings?.default_serp_top_n), 25);
+  assert.equal(ws1Settings?.guest_only_discovery, false);
   assert.equal(ws1Settings?.watchlist_daily_metrics_enabled, true);
   assert.equal(ws1Settings?.watchlist_full_sweep_enabled, true);
   assert.equal(Number(ws1Settings?.watchlist_sweep_interval_days), 7);
@@ -148,6 +150,7 @@ export async function runPg16SchemaAndCryptoTests(sql) {
   assert.equal(ws1Settings?.extraction_targets?.home_feed?.enabled, false);
   assert.equal(Number(ws1Settings?.pin_graph_rules?.min_repins), 1500);
   assert.equal(Number(ws1Settings?.pin_graph_rules?.seed_dedup_days), 14);
+  assert.equal(ws1Settings?.pin_graph_rules?.engine_mode, 'seo_pure');
 
   // CHECK constraint rejects invalid watchlist_sweep_interval_days
   await assert.rejects(

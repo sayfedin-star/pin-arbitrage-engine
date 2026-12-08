@@ -54,6 +54,7 @@ export const COOKIE_ZONES = Object.freeze({
 const STRICT_ZERO = Object.freeze({ zone: COOKIE_ZONES.ZERO_COOKIE, strictZeroCookie: true });
 
 export const ENDPOINT_BOUNDARY_RULES = Object.freeze({
+  related_pin_feed: { zone: COOKIE_ZONES.AUTH_SESSION, allowGuestRetry: false, requiresAuthCookie: true },
   related_modules: { zone: COOKIE_ZONES.AUTH_SESSION, allowGuestRetry: false, requiresAuthCookie: true },
   search_pins: { zone: COOKIE_ZONES.AUTH_SESSION, allowGuestRetry: true, requiresAuthCookie: false },
   board_more_ideas: { zone: COOKIE_ZONES.AUTH_SESSION, allowGuestRetry: false, requiresAuthCookie: true },
@@ -111,6 +112,7 @@ export function resolveUrlCookieZone(urlStr, endpointHint = '') {
   if (/BaseSearchResource\/+get/i.test(u)) {
     return ENDPOINT_BOUNDARY_RULES.search_pins;
   }
+  if (/RelatedPinFeedResource\/+get/i.test(u)) return ENDPOINT_BOUNDARY_RULES.related_pin_feed;
   if (/RelatedModulesResource\/+get/i.test(u)) return ENDPOINT_BOUNDARY_RULES.related_modules;
   if (/BestPinsFeedAltResource\/+get/i.test(u)) return ENDPOINT_BOUNDARY_RULES.best_pins_ideas;
   if (/SearchTabResource\/+get/i.test(u)) return ENDPOINT_BOUNDARY_RULES.search_tab_ideas;

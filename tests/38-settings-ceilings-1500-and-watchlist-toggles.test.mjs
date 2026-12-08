@@ -70,7 +70,7 @@ describe('38. Empirical Ceilings, 1500 Defaults & Dual Independent Watchlist Tog
       ['ext-search-hint', 'max="1000"', 'Auth ~820/query'],
       ['ext-boards-hint', 'max="50"', 'Zero-cookie (cap 50)'],
       ['ext-board-pins-hint', 'max="400"', 'Auth ~360'],
-      ['ext-ideas-hint', 'max="300"', 'Auth 20/interest'],
+      ['ext-ideas-hint', 'max="1000"', 'Auth ~560/topic'],
       ['ext-related-hint', 'max="2000"', 'Auth ~500/seed'],
       ['ext-home-hint', 'max="2000"', 'Auth 1,900+ scroll']
     ]) {
@@ -84,7 +84,7 @@ describe('38. Empirical Ceilings, 1500 Defaults & Dual Independent Watchlist Tog
       search: { min: 10, max: 1000 },
       boards_max_boards: { min: 1, max: 50 },
       boards_pins_per_board: { min: 10, max: 400 },
-      idea_page: { min: 10, max: 300 },
+      idea_page: { min: 10, max: 1000 },
       home_feed: { min: 10, max: 2000 },
       related_pins: { min: 10, max: 2000 }
     });
@@ -100,7 +100,7 @@ describe('38. Empirical Ceilings, 1500 Defaults & Dual Independent Watchlist Tog
     assert.equal(clamped.search.target_pins, 1000);
     assert.equal(clamped.boards.max_boards, 50);
     assert.equal(clamped.boards.target_pins_per_board, 400);
-    assert.equal(clamped.idea_page.target_pins, 300);
+    assert.equal(clamped.idea_page.target_pins, 1000);
     assert.equal(clamped.related_pins.target_pins, 2000);
     assert.equal(clamped.home_feed.target_pins, 2000);
 
@@ -131,7 +131,7 @@ describe('38. Empirical Ceilings, 1500 Defaults & Dual Independent Watchlist Tog
     assert.equal(nbNorm.discovery.surfaces.fresh_boards.target_pins_per_board, 400);
     assert.equal(nbNorm.discovery.surfaces.board_feed.target_pins_per_board, 400);
     assert.equal(nbNorm.discovery.surfaces.board_more_ideas.target_pins_per_board, 400);
-    assert.equal(nbNorm.discovery.surfaces.ideas_feeds.target_pins, 300);
+    assert.equal(nbNorm.discovery.surfaces.ideas_feeds.target_pins, 1000);
     assert.equal(nbNorm.discovery.surfaces.related_pin_snowball.target_pins, 2000);
     assert.equal(nbNorm.discovery.surfaces.home_feed.target_pins, 2000);
 
@@ -142,7 +142,7 @@ describe('38. Empirical Ceilings, 1500 Defaults & Dual Independent Watchlist Tog
     assert.equal(projected.discovery.surfaces.pin_serp_capsules.target_pins, 1000);
     assert.equal(projected.discovery.surfaces.fresh_boards.max_boards_to_expand, 50);
     assert.equal(projected.discovery.surfaces.board_more_ideas.target_pins_per_board, 400);
-    assert.equal(projected.discovery.surfaces.ideas_feeds.target_pins, 300);
+    assert.equal(projected.discovery.surfaces.ideas_feeds.target_pins, 1000);
 
     const huntOv = buildHuntOverridesFromBody({
       paths: {
@@ -156,7 +156,7 @@ describe('38. Empirical Ceilings, 1500 Defaults & Dual Independent Watchlist Tog
     assert.equal(huntOv.discovery.surfaces.pin_serp_capsules.target_pins, 1000);
     assert.equal(huntOv.discovery.surfaces.fresh_boards.max_boards_to_expand, 50);
     assert.equal(huntOv.discovery.surfaces.fresh_boards.target_pins_per_board, 400);
-    assert.equal(huntOv.discovery.surfaces.ideas_feeds.target_pins, 300);
+    assert.equal(huntOv.discovery.surfaces.ideas_feeds.target_pins, 1000);
     assert.equal(huntOv.discovery.surfaces.home_feed.target_pins, 2000);
     assert.equal(huntOv.discovery.surfaces.related_pin_snowball.target_pins, 2000);
   });

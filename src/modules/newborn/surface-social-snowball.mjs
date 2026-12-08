@@ -5,6 +5,16 @@
  */
 
 import { isValidPinId, redactSecrets } from '../../http/security-and-response.mjs';
+import { normalizeRelatedPinEngineMode } from '../workspaces/settings-helpers.mjs';
+import {
+  RELATED_ENGINE_KEYS,
+  buildRelatedPinFeedUrl,
+  buildRelatedModulesUrl,
+  resolveRelatedEngineSequence,
+  computeDualEnginePageBudgets,
+  extractRelatedPinFeedItems,
+  extractRelatedResourceBookmark
+} from '../related-pins/engine-requests.mjs';
 import {
   extractBookmark,
   normalizeSurfaceCandidatePin,
@@ -140,20 +150,35 @@ export function extractPinsFromRelatedModulesPayload(payload) {
 }
 
 /**
- * SURFACE 8: Related Pin Snowball (`RelatedModulesResource/get`, Zone 1 `_auth=1`).
- * Uses the canonical 2026 RelatedModulesResource payload and records HTTP/error diagnostics
- * on failure rather than silently swallowing page-1 rejections.
+ * SURFACE 8: Related Pin Snowball (Zone 1 `_auth=1`).
+ * Supports all 3 selectable `pin_graph_rules.engine_mode` modes:
+ * - `'seo_pure'` (Default): `RelatedPinFeedResource/get` (`v3_related_pins_for_pin_seo`, `gated` omitted)
+ * - `'personalized'`: `RelatedModulesResource/get` (`v3_related_modules_for_pin`, `gated` omitted)
+ * - `'both'`: Dual Merge prioritizing `RelatedPinFeedResource` first, then `RelatedModulesResource`
+ *   within the configured page/pin budget.
  */
 export async function harvestRelatedPinSnowballSurface(
   router,
   seedPinId,
-  { maxPages = 10, pageSize = 24, targetPins = null, hop = 1, seedQuery = null, onPageProgress = null, signal = null } = {}
+  {
+    maxPages = 10,
+    pageSize = 25,
+    targetPins = null,
+    hop = 1,
+    seedQuery = null,
+    engineMode = 'seo_pure',
+    onPageProgress = null,
+    signal = null
+  } = {}
 ) {
   const cleanSeedId = String(seedPinId || '').trim();
+  const cleanEngineMode = normalizeRelatedPinEngineMode(engineMode, 'seo_pure');
   if (!isValidPinId(cleanSeedId)) {
     return {
       ok: false,
       surface: 'related_pin_snowball',
+      engine_mode: cleanEngineMode,
+      engines_used: [],
       seed_pin_id: cleanSeedId,
       pins: [],
       skipped_auth_only: false,
@@ -163,105 +188,117 @@ export async function harvestRelatedPinSnowballSurface(
     };
   }
 
-  const effectivePageSize = Math.max(10, Math.min(24, Number(pageSize) || 24));
   const pinTarget = targetPins !== null && targetPins !== undefined && Number(targetPins) > 0
     ? Math.max(25, Math.min(2000, Math.round(Number(targetPins))))
     : null;
-  const maxP = Math.max(1, Math.min(100, pinTarget ? Math.ceil(pinTarget / Math.max(12, effectivePageSize)) + 2 : (Number(maxPages) || 10)));
+  const derivedTotalPages = pinTarget
+    ? Math.ceil(pinTarget / Math.max(12, Math.min(25, Number(pageSize) || 25))) + 2
+    : (Number(maxPages) || 10);
+  const totalMaxPages = Math.max(1, Math.min(100, derivedTotalPages));
+  const engineSequence = resolveRelatedEngineSequence(cleanEngineMode);
+  const enginePageBudgets = computeDualEnginePageBudgets(cleanEngineMode, totalMaxPages);
   const sourceUrl = `/pin/${cleanSeedId}/`;
 
   const pinsMap = new Map();
-  let bookmark = null;
-  let lastBookmark = null;
+  const enginesUsed = [];
   let pagesFetched = 0;
   let skippedAuthOnly = false;
-  let consecutiveEmptyPages = 0;
   let lastHttpStatus = null;
   let lastError = null;
 
-  for (let page = 1; page <= maxP; page++) {
+  for (const engineKey of engineSequence) {
     if (signal?.aborted) break;
     if (pinTarget !== null && pinsMap.size >= pinTarget) break;
 
-    const opts = {
-      additional_fields: ['pin.gen_ai_topics'],
-      pin_id: cleanSeedId,
-      context_pin_ids: [],
-      context_near_dup_image_sigs: [],
-      homefeed_source_sig: null,
-      page_size: effectivePageSize,
-      search_query: '',
-      source: 'deep_linking',
-      top_level_source: 'deep_linking',
-      top_level_source_depth: 1,
-      is_pdp: false,
-      client_tracking_params: 'CwABAAAAEDE0ODExNTU0MzQxNjE4ODgLAAcAAAAPdW5rbm93bi91bmtub3duAA',
-      ...(bookmark ? { bookmarks: [bookmark] } : {})
-    };
-    const url = `https://www.pinterest.com/resource/RelatedModulesResource/get/?source_url=${encodeURIComponent(sourceUrl)}&data=${encodeURIComponent(JSON.stringify({ options: opts, context: {} }))}`;
+    const isSeoPure = engineKey === RELATED_ENGINE_KEYS.SEO_PURE;
+    const engineMaxPages = Math.max(1, Number(enginePageBudgets[engineKey]) || 1);
+    const effectivePageSize = isSeoPure
+      ? Math.max(10, Math.min(25, Number(pageSize) || 25))
+      : Math.max(10, Math.min(24, Number(pageSize) || 24));
 
-    const res = await router.requestJson(url, {
-      endpointKey: 'related_modules',
-      sourceUrl,
-      handler: 'www/pin/[id].js',
-      extraHeaders: {
-        Origin: 'https://www.pinterest.com',
-        'Screen-Dpr': '1'
-      },
-      signal
-    });
+    let bookmark = null;
+    let lastBookmark = null;
+    let consecutiveEmptyPages = 0;
+    let enginePagesFetched = 0;
 
-    if (res.status !== undefined && res.status !== null) {
-      lastHttpStatus = res.status;
-    }
-
-    if (res.skippedAuthOnly || res.authRequiredFallback) {
-      skippedAuthOnly = true;
-      lastError = redactSecrets(String(res.error || 'AUTH_REQUIRED_412'));
-      break;
-    }
-    if (!res.ok || !res.data) {
-      lastError = redactSecrets(String(res.error || (res.status ? `HTTP_${res.status}` : 'EMPTY_RESPONSE')));
-      break;
-    }
-    pagesFetched++;
-
-    const rr = res.data?.resource_response?.data ?? res.data?.data ?? [];
-    const list = extractPinsFromRelatedModulesPayload(rr);
-    const sizeBefore = pinsMap.size;
-    for (const raw of list) {
+    for (let page = 1; page <= engineMaxPages; page++) {
+      if (signal?.aborted) break;
       if (pinTarget !== null && pinsMap.size >= pinTarget) break;
-      const norm = normalizeSurfaceCandidatePin(raw, {
-        surface: 'related_pin_snowball',
-        seed_query: seedQuery,
-        snowball_parent_pin_id: cleanSeedId,
-        snowball_hop: hop
+
+      const url = isSeoPure
+        ? buildRelatedPinFeedUrl(cleanSeedId, { bookmark, pageSize: effectivePageSize })
+        : buildRelatedModulesUrl(cleanSeedId, { bookmark, pageSize: effectivePageSize });
+
+      const res = await router.requestJson(url, {
+        endpointKey: engineKey,
+        sourceUrl,
+        handler: 'www/pin/[id].js',
+        extraHeaders: {
+          Origin: 'https://www.pinterest.com',
+          'Screen-Dpr': '1'
+        },
+        signal
       });
-      if (norm && norm.pin_id !== cleanSeedId) {
-        pinsMap.set(norm.pin_id, mergeCandidatePinRecords(pinsMap.get(norm.pin_id), norm));
+
+      if (res.status !== undefined && res.status !== null) {
+        lastHttpStatus = res.status;
       }
+
+      if (res.skippedAuthOnly || res.authRequiredFallback) {
+        skippedAuthOnly = true;
+        lastError = redactSecrets(String(res.error || 'AUTH_REQUIRED_412'));
+        break;
+      }
+      if (!res.ok || !res.data) {
+        lastError = redactSecrets(String(res.error || (res.status ? `HTTP_${res.status}` : 'EMPTY_RESPONSE')));
+        break;
+      }
+      pagesFetched++;
+      enginePagesFetched++;
+
+      const list = isSeoPure
+        ? extractRelatedPinFeedItems(res.data, cleanSeedId)
+        : extractPinsFromRelatedModulesPayload(res.data?.resource_response?.data ?? res.data?.data ?? []);
+      const sizeBefore = pinsMap.size;
+      for (const raw of list) {
+        if (pinTarget !== null && pinsMap.size >= pinTarget) break;
+        const norm = normalizeSurfaceCandidatePin(raw, {
+          surface: 'related_pin_snowball',
+          seed_query: seedQuery,
+          snowball_parent_pin_id: cleanSeedId,
+          snowball_hop: hop
+        });
+        if (norm && norm.pin_id !== cleanSeedId) {
+          pinsMap.set(norm.pin_id, mergeCandidatePinRecords(pinsMap.get(norm.pin_id), norm));
+        }
+      }
+
+      if (pinsMap.size === sizeBefore) {
+        consecutiveEmptyPages++;
+        if (consecutiveEmptyPages >= 2) break;
+      } else {
+        consecutiveEmptyPages = 0;
+      }
+
+      if (typeof onPageProgress === 'function' && (page === 1 || page % 3 === 0 || (pinTarget !== null && pinsMap.size >= pinTarget))) {
+        await onPageProgress({ page, pagesFetched, collected: pinsMap.size, target: pinTarget, engineKey });
+      }
+
+      if (pinTarget !== null && pinsMap.size >= pinTarget) break;
+      bookmark = extractRelatedResourceBookmark(res.data) || extractBookmark(res.data);
+      if (!bookmark || bookmark === lastBookmark) break;
+      lastBookmark = bookmark;
     }
 
-    if (pinsMap.size === sizeBefore) {
-      consecutiveEmptyPages++;
-      if (consecutiveEmptyPages >= 2) break;
-    } else {
-      consecutiveEmptyPages = 0;
-    }
-
-    if (typeof onPageProgress === 'function' && (page === 1 || page % 3 === 0 || (pinTarget !== null && pinsMap.size >= pinTarget))) {
-      await onPageProgress({ page, pagesFetched, collected: pinsMap.size, target: pinTarget });
-    }
-
-    if (pinTarget !== null && pinsMap.size >= pinTarget) break;
-    bookmark = extractBookmark(res.data);
-    if (!bookmark || bookmark === lastBookmark) break;
-    lastBookmark = bookmark;
+    if (enginePagesFetched > 0) enginesUsed.push(engineKey);
+    if (skippedAuthOnly) break;
   }
 
   return {
     ok: pinsMap.size > 0,
     surface: 'related_pin_snowball',
+    engine_mode: cleanEngineMode,
+    engines_used: enginesUsed,
     seed_pin_id: cleanSeedId,
     pins: Array.from(pinsMap.values()),
     skipped_auth_only: skippedAuthOnly,

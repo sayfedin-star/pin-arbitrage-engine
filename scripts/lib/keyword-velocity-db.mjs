@@ -16,7 +16,7 @@ import {
 } from '../../src/db/client.mjs';
 import { crawlKeywordSERP } from '../../src/modules/keywords/service.mjs';
 import { fetchSerpSearchPages } from '../../src/modules/keywords/serp-crawler-fetch.mjs';
-import { resolveActivePinterestCookie } from '../../src/modules/workspaces/context.mjs';
+import { getWorkspaceSettingsBundle } from '../../src/modules/workspaces/context.mjs';
 import { activeSerpCampaignFilterSql } from '../../src/lib/sql-guards.mjs';
 
 export {
@@ -312,17 +312,21 @@ export async function resolveSerpCookieForKeyword(
     return cache.get(targetWorkspaceId);
   }
 
-  const resolved = (targetSql && typeof targetSql === 'function')
-    ? await resolveActivePinterestCookie(targetSql, {
-        workspaceId: targetWorkspaceId,
-        env: typeof process !== 'undefined' ? process.env : null
-      })
-    : { rawCookie: '' };
-  const finalCookie = String(resolved?.rawCookie || '').trim();
+  let finalCookie = '';
+  let guestOnly = false;
+  if (targetSql && typeof targetSql === 'function') {
+    const bundle = await getWorkspaceSettingsBundle(targetSql, targetWorkspaceId, {
+      includeCookieEnc: true,
+      env: typeof process !== 'undefined' ? process.env : null
+    });
+    guestOnly = bundle?.wsSettings?.guest_only_discovery === true;
+    finalCookie = guestOnly ? '' : String(bundle?.resolvedCookie?.rawCookie || '').trim();
+  }
 
   const result = {
     cookie: finalCookie || '',
-    workspaceId: targetWorkspaceId
+    workspaceId: targetWorkspaceId,
+    guestOnly
   };
   cache.set(targetWorkspaceId, result);
   return result;
@@ -415,7 +419,8 @@ export async function runPhase1ASerpHarvestForKeyword(
 
     const canReuseSharedGuest = Boolean(sharedGuestFetchResult) && (resolvedSerpQuota === null || resolvedSerpQuota <= 25);
     const crawlRes = await crawlFn(targetSql, keywordId, {
-      cookie: cookieResolution.cookie,
+      cookie: cookieResolution.guestOnly ? '' : cookieResolution.cookie,
+      ...(cookieResolution.guestOnly ? { guest_only_discovery: true } : {}),
       workspaceId: wid,
       ...(fid !== null ? { folderId: fid } : {}),
       ...(resolvedSerpQuota !== null ? { max_serp_pins: resolvedSerpQuota } : {}),

@@ -8,6 +8,7 @@ import { jsonbParam } from '../../db/client.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
   DEFAULT_WORKSPACE_SETTINGS,
+  VALID_RELATED_PIN_ENGINE_MODES,
   parsePositiveWorkspaceId,
   normalizeWatchlistSweepInterval,
   normalizeNewbornCadenceDays,
@@ -27,6 +28,7 @@ function buildDefaultWorkspaceSettings(wid, { includeCookieDefaults = true } = {
     extraction_targets: normalizeExtractionTargets(),
     pin_graph_rules: pinGraphRules,
     related_pins_status: buildRelatedPinsStatus(pinGraphRules),
+    guest_only_discovery: DEFAULT_WORKSPACE_SETTINGS.guest_only_discovery,
     watchlist_daily_metrics_enabled: DEFAULT_WORKSPACE_SETTINGS.watchlist_daily_metrics_enabled,
     watchlist_full_sweep_enabled: DEFAULT_WORKSPACE_SETTINGS.watchlist_full_sweep_enabled,
     watchlist_sweep_interval_days: DEFAULT_WORKSPACE_SETTINGS.watchlist_sweep_interval_days,
@@ -57,6 +59,9 @@ function projectWorkspaceSettingsRow(row, wid) {
   const autoTrackSerpCreators = typeof row.auto_track_serp_creators === 'boolean'
     ? row.auto_track_serp_creators
     : true;
+  const guestOnlyDiscovery = typeof row.guest_only_discovery === 'boolean'
+    ? row.guest_only_discovery
+    : false;
   const watchlistDailyMetricsEnabled = typeof row.watchlist_daily_metrics_enabled === 'boolean'
     ? row.watchlist_daily_metrics_enabled
     : true;
@@ -73,6 +78,7 @@ function projectWorkspaceSettingsRow(row, wid) {
     min_save_count: Number(row.min_save_count ?? 0),
     default_serp_top_n: Number(row.default_serp_top_n ?? 25),
     auto_track_serp_creators: autoTrackSerpCreators,
+    guest_only_discovery: guestOnlyDiscovery,
     default_newborn_cadence_days: newbornCadenceDays,
     watchlist_daily_metrics_enabled: watchlistDailyMetricsEnabled,
     watchlist_full_sweep_enabled: watchlistFullSweepEnabled,
@@ -107,6 +113,7 @@ export async function getWorkspaceSettings(sql, workspaceId = DEFAULT_WORKSPACE_
       min_save_count,
       default_serp_top_n,
       auto_track_serp_creators,
+      guest_only_discovery,
       default_newborn_cadence_days,
       watchlist_daily_metrics_enabled,
       watchlist_full_sweep_enabled,
@@ -153,7 +160,7 @@ export async function getWorkspaceSettingsBundle(
     rows = await sql`
       SELECT
         workspace_id, max_pin_age_days, min_repin_count, min_save_count,
-        default_serp_top_n, auto_track_serp_creators, default_newborn_cadence_days,
+        default_serp_top_n, auto_track_serp_creators, guest_only_discovery, default_newborn_cadence_days,
         watchlist_daily_metrics_enabled, watchlist_full_sweep_enabled,
         watchlist_sweep_interval_days, execution_mode, extraction_targets, pin_graph_rules,
         newborn_settings, pinterest_cookie_enc,
@@ -167,7 +174,7 @@ export async function getWorkspaceSettingsBundle(
     rows = await sql`
       SELECT
         workspace_id, max_pin_age_days, min_repin_count, min_save_count,
-        default_serp_top_n, auto_track_serp_creators, default_newborn_cadence_days,
+        default_serp_top_n, auto_track_serp_creators, guest_only_discovery, default_newborn_cadence_days,
         watchlist_daily_metrics_enabled, watchlist_full_sweep_enabled,
         watchlist_sweep_interval_days, execution_mode, extraction_targets, pin_graph_rules,
         newborn_settings,
@@ -181,7 +188,7 @@ export async function getWorkspaceSettingsBundle(
     rows = await sql`
       SELECT
         workspace_id, max_pin_age_days, min_repin_count, min_save_count,
-        default_serp_top_n, auto_track_serp_creators, default_newborn_cadence_days,
+        default_serp_top_n, auto_track_serp_creators, guest_only_discovery, default_newborn_cadence_days,
         watchlist_daily_metrics_enabled, watchlist_full_sweep_enabled,
         watchlist_sweep_interval_days, execution_mode, extraction_targets, pin_graph_rules,
         pinterest_cookie_enc,
@@ -195,7 +202,7 @@ export async function getWorkspaceSettingsBundle(
     rows = await sql`
       SELECT
         workspace_id, max_pin_age_days, min_repin_count, min_save_count,
-        default_serp_top_n, auto_track_serp_creators, default_newborn_cadence_days,
+        default_serp_top_n, auto_track_serp_creators, guest_only_discovery, default_newborn_cadence_days,
         watchlist_daily_metrics_enabled, watchlist_full_sweep_enabled,
         watchlist_sweep_interval_days, execution_mode, extraction_targets, pin_graph_rules,
         (pinterest_cookie_enc IS NOT NULL AND pinterest_cookie_enc <> '') AS has_cookie,
@@ -250,6 +257,12 @@ export async function updateWorkspaceSettings(sql, workspaceId, patch = {}) {
   const autoTrackSerpCreators = typeof patch.auto_track_serp_creators === 'boolean'
     ? patch.auto_track_serp_creators
     : Boolean(current.auto_track_serp_creators ?? true);
+  if (patch.guest_only_discovery !== undefined && patch.guest_only_discovery !== null && typeof patch.guest_only_discovery !== 'boolean') {
+    throw Object.assign(new Error('guest_only_discovery must be a boolean.'), { status: 400, statusCode: 400 });
+  }
+  const guestOnlyDiscovery = typeof patch.guest_only_discovery === 'boolean'
+    ? patch.guest_only_discovery
+    : Boolean(current.guest_only_discovery ?? false);
   const defaultNewbornCadenceDays = normalizeNewbornCadenceDays(
     patch.default_newborn_cadence_days,
     current.default_newborn_cadence_days ?? 10
@@ -275,6 +288,14 @@ export async function updateWorkspaceSettings(sql, workspaceId, patch = {}) {
   }
   const rawMode = String(patch.execution_mode ?? current.execution_mode ?? 'fleet').trim().toLowerCase();
   const executionMode = ['auto', 'direct', 'fleet'].includes(rawMode) ? rawMode : 'fleet';
+  if (patch.pin_graph_rules && typeof patch.pin_graph_rules === 'object' && patch.pin_graph_rules.engine_mode !== undefined && patch.pin_graph_rules.engine_mode !== null && patch.pin_graph_rules.engine_mode !== '') {
+    const rawEngine = typeof patch.pin_graph_rules.engine_mode === 'string'
+      ? patch.pin_graph_rules.engine_mode.trim().toLowerCase()
+      : '';
+    if (!VALID_RELATED_PIN_ENGINE_MODES.includes(rawEngine)) {
+      throw Object.assign(new Error(`Invalid pin_graph_rules.engine_mode. Allowed values: ${VALID_RELATED_PIN_ENGINE_MODES.join(', ')}`), { status: 400, statusCode: 400 });
+    }
+  }
   const extractionTargets = normalizeExtractionTargets(patch.extraction_targets, current.extraction_targets);
   const pinGraphRules = normalizePinGraphRules(patch.pin_graph_rules, current.pin_graph_rules);
 
@@ -293,6 +314,7 @@ export async function updateWorkspaceSettings(sql, workspaceId, patch = {}) {
       execution_mode,
       extraction_targets,
       pin_graph_rules,
+      guest_only_discovery,
       updated_at
     ) VALUES (
       ${wid},
@@ -308,6 +330,7 @@ export async function updateWorkspaceSettings(sql, workspaceId, patch = {}) {
       ${executionMode},
       ${jsonbParam(sql, extractionTargets)},
       ${jsonbParam(sql, pinGraphRules)},
+      ${guestOnlyDiscovery},
       NOW()
     )
     ON CONFLICT (workspace_id) DO UPDATE SET
@@ -323,6 +346,7 @@ export async function updateWorkspaceSettings(sql, workspaceId, patch = {}) {
       execution_mode = EXCLUDED.execution_mode,
       extraction_targets = EXCLUDED.extraction_targets,
       pin_graph_rules = EXCLUDED.pin_graph_rules,
+      guest_only_discovery = EXCLUDED.guest_only_discovery,
       updated_at = NOW()
     RETURNING
       workspace_id,
@@ -331,6 +355,7 @@ export async function updateWorkspaceSettings(sql, workspaceId, patch = {}) {
       min_save_count,
       default_serp_top_n,
       auto_track_serp_creators,
+      guest_only_discovery,
       default_newborn_cadence_days,
       watchlist_daily_metrics_enabled,
       watchlist_full_sweep_enabled,
@@ -358,6 +383,9 @@ export async function updateWorkspaceSettings(sql, workspaceId, patch = {}) {
   const savedAutoTrack = typeof saved?.auto_track_serp_creators === 'boolean'
     ? saved.auto_track_serp_creators
     : autoTrackSerpCreators;
+  const savedGuestOnly = typeof saved?.guest_only_discovery === 'boolean'
+    ? saved.guest_only_discovery
+    : guestOnlyDiscovery;
   const savedDailyMetrics = typeof saved?.watchlist_daily_metrics_enabled === 'boolean'
     ? saved.watchlist_daily_metrics_enabled
     : watchlistDailyMetricsEnabled;
@@ -371,6 +399,7 @@ export async function updateWorkspaceSettings(sql, workspaceId, patch = {}) {
     workspace_id: Number(saved?.workspace_id ?? wid),
     default_serp_top_n: Number(saved?.default_serp_top_n ?? defaultSerpTopN),
     auto_track_serp_creators: savedAutoTrack,
+    guest_only_discovery: savedGuestOnly,
     default_newborn_cadence_days: savedCadenceDays,
     watchlist_daily_metrics_enabled: savedDailyMetrics,
     watchlist_full_sweep_enabled: savedFullSweep,

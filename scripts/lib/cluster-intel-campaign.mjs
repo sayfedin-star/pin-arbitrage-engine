@@ -17,6 +17,7 @@ import {
   planSeedDedupAndReuse
 } from '../../src/modules/related-pins/rule-evaluator.mjs';
 import { stageRelatedCandidatesToNewbornInbox } from '../../src/modules/related-pins/inbox-writer.mjs';
+import { normalizeRelatedPinEngineMode } from '../../src/modules/workspaces/settings-helpers.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 
 export function parseShardConfig(env = process.env) {
@@ -84,9 +85,16 @@ export function mergePinGraphCrawlDepth(existingRules, incomingRules) {
     Number.isFinite(maxPagesA) && maxPagesA > 0 ? maxPagesA : 0,
     Number.isFinite(maxPagesB) && maxPagesB > 0 ? maxPagesB : 0
   );
+  const modeA = existingRules.engine_mode ? normalizeRelatedPinEngineMode(existingRules.engine_mode, 'seo_pure') : null;
+  const modeB = incomingRules.engine_mode ? normalizeRelatedPinEngineMode(incomingRules.engine_mode, 'seo_pure') : null;
+  let mergedEngineMode = modeA || modeB;
+  if (modeA && modeB && modeA !== modeB) {
+    mergedEngineMode = 'both';
+  }
   return {
     ...existingRules,
-    ...(bestMaxPages > 0 ? { max_pages: bestMaxPages } : {})
+    ...(bestMaxPages > 0 ? { max_pages: bestMaxPages } : {}),
+    ...(mergedEngineMode ? { engine_mode: mergedEngineMode } : {})
   };
 }
 

@@ -17,12 +17,13 @@ export const VALID_WATCHLIST_SWEEP_MODES = Object.freeze(['metrics_only', 'full_
 export const VALID_CREATOR_TRACKING_MODES = VALID_WATCHLIST_SWEEP_MODES;
 export const VALID_WATCHLIST_SWEEP_INTERVALS = Object.freeze([7, 14, 21, 30]);
 export const VALID_NEWBORN_CADENCE_DAYS = Object.freeze([0, 7, 10, 14, 30]);
+export const VALID_RELATED_PIN_ENGINE_MODES = Object.freeze(['seo_pure', 'personalized', 'both']);
 
 export const EXTRACTION_TARGET_BOUNDS = Object.freeze({
   search: Object.freeze({ min: 10, max: 1000 }),
   boards_max_boards: Object.freeze({ min: 1, max: 50 }),
   boards_pins_per_board: Object.freeze({ min: 10, max: 400 }),
-  idea_page: Object.freeze({ min: 10, max: 300 }),
+  idea_page: Object.freeze({ min: 10, max: 1000 }),
   home_feed: Object.freeze({ min: 10, max: 2000 }),
   related_pins: Object.freeze({ min: 10, max: 2000 })
 });
@@ -34,6 +35,7 @@ export const DEFAULT_WORKSPACE_SETTINGS = Object.freeze({
   min_save_count: 0,
   default_serp_top_n: 25,
   auto_track_serp_creators: true,
+  guest_only_discovery: false,
   default_newborn_cadence_days: 10,
   watchlist_daily_metrics_enabled: true,
   watchlist_full_sweep_enabled: true,
@@ -54,7 +56,8 @@ export const DEFAULT_WORKSPACE_SETTINGS = Object.freeze({
     match_mode: 'any',
     linkless_only: false,
     max_pages: 20,
-    seed_dedup_days: 14
+    seed_dedup_days: 14,
+    engine_mode: 'seo_pure'
   },
   cookie_health: 'missing',
   cookie_checked_at: null,
@@ -171,6 +174,15 @@ export function normalizeExtractionTargets(raw = {}, base = DEFAULT_WORKSPACE_SE
   };
 }
 
+export function normalizeRelatedPinEngineMode(raw, fallback = 'seo_pure') {
+  const safeFallback = VALID_RELATED_PIN_ENGINE_MODES.includes(String(fallback || '').trim().toLowerCase())
+    ? String(fallback).trim().toLowerCase()
+    : 'seo_pure';
+  if (raw === undefined || raw === null || raw === '') return safeFallback;
+  const clean = String(raw).trim().toLowerCase();
+  return VALID_RELATED_PIN_ENGINE_MODES.includes(clean) ? clean : safeFallback;
+}
+
 export function normalizePinGraphRules(raw = {}, base = DEFAULT_WORKSPACE_SETTINGS.pin_graph_rules) {
   const src = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
   const fallback = (base && typeof base === 'object') ? base : DEFAULT_WORKSPACE_SETTINGS.pin_graph_rules;
@@ -182,6 +194,7 @@ export function normalizePinGraphRules(raw = {}, base = DEFAULT_WORKSPACE_SETTIN
     : (typeof fallback.linkless_only === 'boolean' ? fallback.linkless_only : false);
   const rawMatchMode = String(src.match_mode ?? fallback.match_mode ?? 'any').trim().toLowerCase();
   const matchMode = rawMatchMode === 'all' ? 'all' : 'any';
+  const engineMode = normalizeRelatedPinEngineMode(src.engine_mode, fallback.engine_mode ?? 'seo_pure');
 
   return {
     auto_trigger_enabled: autoTrigger,
@@ -191,7 +204,8 @@ export function normalizePinGraphRules(raw = {}, base = DEFAULT_WORKSPACE_SETTIN
     match_mode: matchMode,
     linkless_only: linklessOnly,
     max_pages: clampInt(src.max_pages, fallback.max_pages ?? 20, 1, 200),
-    seed_dedup_days: clampInt(src.seed_dedup_days, fallback.seed_dedup_days ?? 14, 1, 365)
+    seed_dedup_days: clampInt(src.seed_dedup_days, fallback.seed_dedup_days ?? 14, 1, 365),
+    engine_mode: engineMode
   };
 }
 
@@ -206,6 +220,7 @@ export function buildRelatedPinsStatus(rules, { enabledOverride } = {}) {
     match_mode: r.match_mode,
     linkless_only: Boolean(r.linkless_only),
     max_pages: r.max_pages,
-    seed_dedup_days: r.seed_dedup_days
+    seed_dedup_days: r.seed_dedup_days,
+    engine_mode: r.engine_mode
   };
 }

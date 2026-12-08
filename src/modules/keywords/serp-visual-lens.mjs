@@ -17,13 +17,12 @@ import {
   invalidateCachedVisualSearchMatches
 } from './visual-lens-cache.mjs';
 import {
+  CircuitBreakerOpenError,
   extractPinFromHtml,
-  getStandardPinterestHeaders,
   PINTEREST_PAGE_HEADERS,
   pinterestFetch,
   extractCanonicalNumericPinId
 } from '../../core/pinterest/index.mjs';
-import { isContainer } from '../../core/pinterest/pin-formatter-annotations.mjs';
 import { TtlSingleflightCache } from '../../lib/ttl-cache.mjs';
 import { decodeHtmlEntities } from '../../domain/normalizers.mjs';
 import {
@@ -34,7 +33,29 @@ import {
   sanitizeWireAnnotations
 } from '../../domain/wire-sanitizer.mjs';
 import { extractPinTitle } from './analytics.mjs';
-import { DEFAULT_WORKSPACE_ID, parsePositiveWorkspaceId } from '../workspaces/context.mjs';
+import { fetchLiveRelatedPinsPreview } from './visual-lens-live.mjs';
+import {
+  DEFAULT_WORKSPACE_ID,
+  VALID_RELATED_PIN_ENGINE_MODES,
+  getWorkspaceSettings,
+  normalizeRelatedPinEngineMode,
+  parsePositiveWorkspaceId
+} from '../workspaces/context.mjs';
+
+function isDbCacheCompatibleWithEngineMode(matches, requestedEngineMode) {
+  if (!Array.isArray(matches) || matches.length === 0) return false;
+  const taggedMode = matches.find((m) => typeof m?.engine_mode === 'string' && m.engine_mode.trim())?.engine_mode;
+  if (taggedMode) {
+    return normalizeRelatedPinEngineMode(taggedMode, 'seo_pure') === requestedEngineMode;
+  }
+  const hasSeoOnlyTag = matches.some((m) => m?.provenance === 'related_pin_feed_seo_preview');
+  const hasDualTag = matches.some((m) => m?.provenance === 'related_dual_merge_preview');
+  const hasModTag = matches.some((m) => m?.provenance === 'related_modules_auth_preview' || m?.provenance === 'related_modules_guest_preview');
+  if (hasSeoOnlyTag && requestedEngineMode !== 'seo_pure') return false;
+  if (hasDualTag && requestedEngineMode !== 'both') return false;
+  if (hasModTag && requestedEngineMode === 'both') return false;
+  return true;
+}
 
 function sanitizeSeedPin(seed, { decodeText = true } = {}) {
   if (!seed || typeof seed !== 'object') return seed || null;
@@ -75,18 +96,6 @@ function sanitizeVisualMatches(matches, { decodeText = true } = {}) {
     }
     return decodeText ? markWireDecoded(out) : out;
   });
-}
-
-function unpackRelatedModulePins(items = []) {
-  const out = [];
-  for (const entity of (Array.isArray(items) ? items : [])) {
-    if (!entity || typeof entity !== 'object') continue;
-    if (Array.isArray(entity.pins)) out.push(...entity.pins);
-    if (Array.isArray(entity.objects)) out.push(...entity.objects);
-    if (Array.isArray(entity.items)) out.push(...entity.items);
-    if (!isContainer(entity)) out.push(entity);
-  }
-  return out;
 }
 
 function classifyMatchSimilarity(domain, titleText, seedRow, seedWords) {
@@ -196,54 +205,6 @@ async function loadExistingRelatedGraphPreview(sql, cleanPin, seedRow, wid, limi
   }
 }
 
-async function fetchRelatedModulesPage1Preview(cleanPin, cookie = '') {
-  const optionsObj = {
-    pin_id: cleanPin,
-    additional_fields: ['pin.gen_ai_topics'],
-    context_pin_ids: [],
-    context_near_dup_image_sigs: [],
-    homefeed_source_sig: null,
-    page_size: 24,
-    search_query: '',
-    source: 'deep_linking',
-    top_level_source: 'deep_linking',
-    top_level_source_depth: 1,
-    is_pdp: false
-  };
-  const targetUrl = `https://www.pinterest.com/resource/RelatedModulesResource/get/?source_url=${encodeURIComponent(`/pin/${cleanPin}/`)}&data=${encodeURIComponent(JSON.stringify({ options: optionsObj, context: {} }))}`;
-
-  const tryFetch = async (useCookie) => {
-    const zone = useCookie ? 'AUTH_COOKIE' : 'ZERO_COOKIE';
-    const headers = getStandardPinterestHeaders({
-      zone,
-      cookie: useCookie ? cookie : '',
-      referer: `https://www.pinterest.com/pin/${cleanPin}/`,
-      extra: { 'x-pinterest-pws-handler': 'www/pin/[id].js' }
-    });
-    let res;
-    try {
-      res = await pinterestFetch(targetUrl, { zone, cookie: useCookie ? cookie : '', headers, timeoutMs: 8000 });
-      if (!res.ok) return { ok: false, status: res.status, items: [] };
-      const data = await res.json();
-      const rawItems = data?.resource_response?.data || [];
-      return { ok: true, status: res.status, items: Array.isArray(rawItems) ? rawItems : [] };
-    } catch (_) {
-      return { ok: false, status: 0, items: [] };
-    } finally {
-      if (res?.body && !res.bodyUsed) await res.body.cancel().catch(() => {});
-    }
-  };
-
-  if (cookie && String(cookie).trim()) {
-    const authRes = await tryFetch(true);
-    if (authRes.ok && authRes.items.length > 0) {
-      return { items: authRes.items, sourceMode: 'related_modules_auth_preview' };
-    }
-  }
-  const guestRes = await tryFetch(false);
-  return { items: guestRes.items, sourceMode: 'related_modules_guest_preview' };
-}
-
 export async function fetchVisualSearchLens(
   sql,
   pinId,
@@ -255,18 +216,32 @@ export async function fetchVisualSearchLens(
   if (!cleanPin) throw new Error('Pin ID is required for Visual Lens');
   const wid = parsePositiveWorkspaceId(options?.workspaceId ?? options?.workspace_id ?? env?.workspaceId) || DEFAULT_WORKSPACE_ID;
   const refresh = Boolean(options?.refresh === true || options?.force === true);
-  const cacheKey = `ws:${wid}:${cleanPin}`;
+  let resolvedEngineMode = options?.engineMode ?? options?.engine_mode ?? null;
+  let guestOnly = typeof options?.guestOnly === 'boolean'
+    ? options.guestOnly
+    : (typeof options?.guest_only_discovery === 'boolean' ? options.guest_only_discovery : null);
+  if ((!resolvedEngineMode || guestOnly === null) && typeof sql === 'function') {
+    const ws = await getWorkspaceSettings(sql, wid);
+    if (!resolvedEngineMode) resolvedEngineMode = ws?.pin_graph_rules?.engine_mode || 'seo_pure';
+    if (guestOnly === null) guestOnly = ws?.guest_only_discovery === true;
+  }
+  const effectiveCookie = guestOnly === true ? '' : (cookie || '');
+  const engineMode = normalizeRelatedPinEngineMode(resolvedEngineMode, 'seo_pure');
+  const cacheKey = `ws:${wid}:${engineMode}:${cleanPin}`;
   const wsOpts = { workspaceId: wid };
 
   const hybridEnvelope = (payload, extra = {}) => ({
     ...payload,
+    engine_mode: engineMode,
     seed_deep_launch_url: `/api/pins/${cleanPin}/related-pins/crawl`,
     related_pins_url: `/api/pins/${cleanPin}/related-pins`,
     ...extra
   });
 
   if (refresh) {
-    visualSearchCache.delete?.(cacheKey);
+    for (const m of VALID_RELATED_PIN_ENGINE_MODES) {
+      visualSearchCache.delete?.(`ws:${wid}:${m}:${cleanPin}`);
+    }
     await invalidateCachedVisualSearchMatches(sql, cleanPin, wsOpts);
   }
 
@@ -285,7 +260,7 @@ export async function fetchVisualSearchLens(
     }
 
     const dbCached = await getCachedVisualSearchMatches(sql, cleanPin, wsOpts);
-    if (dbCached) {
+    if (dbCached && isDbCacheCompatibleWithEngineMode(dbCached.matches, engineMode)) {
       const seedPin = dbCached.seed_pin || await lookupSeedPinRow(sql, cleanPin);
       const rawSeedPin = sanitizeSeedPin(seedPin, { decodeText: false });
       const rawMatches = sanitizeVisualMatches(dbCached.matches, { decodeText: false });
@@ -355,9 +330,12 @@ export async function fetchVisualSearchLens(
         };
       }
 
-      // Stage 3: Live Page-1 `RelatedModulesResource/get` preview (Auth -> Guest fallback)
-      const { items: rawModuleItems, sourceMode } = await fetchRelatedModulesPage1Preview(cleanPin, cookie);
-      const rawPins = unpackRelatedModulePins(rawModuleItems);
+      // Stage 3: Live Page-1 Related Pins preview honoring `pin_graph_rules.engine_mode` (`seo_pure` | `personalized` | `both`)
+      const { items: rawPins, sourceMode } = await fetchLiveRelatedPinsPreview(cleanPin, {
+        cookie: effectiveCookie,
+        engineMode,
+        ...(typeof options?.fetchImpl === 'function' ? { fetchImpl: options.fetchImpl } : {})
+      });
 
       try {
         const matches = [];
@@ -392,6 +370,8 @@ export async function fetchVisualSearchLens(
             domain,
             destination_url: sanitizeHttpUrl(String(item.link || '')),
             save_count: saves,
+            provenance_engine: item._preview_provenance_engine || (engineMode === 'seo_pure' ? 'P2P_SEO_PURE' : 'P2P_TWO_TOWER'),
+            engine_mode: engineMode,
             ...cls,
             provenance: sourceMode
           });
@@ -413,6 +393,9 @@ export async function fetchVisualSearchLens(
           related_graph_count: graphPreview.total
         };
       } catch (err) {
+        if (err instanceof CircuitBreakerOpenError || err?.code === 'CIRCUIT_BREAKER_OPEN') {
+          throw err;
+        }
         console.warn(`[!] fetchVisualSearchLens error for pin ${cleanPin}:`, err.message);
         return { success: false, pin_id: cleanPin, matches: [], error: err.message };
       }

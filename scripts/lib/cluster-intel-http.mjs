@@ -104,9 +104,20 @@ export async function fetchWithRetry(url, headers, maxRetries = 3, options = {})
         })
       : null
   );
+  const isStrictAuthOnly = /RelatedPinFeedResource\/+get/i.test(String(url || ''));
+  const effectiveAllowGuestFallback = isStrictAuthOnly ? false : (options.allowGuestFallback !== false);
   const initiallyDegraded = Boolean(authState?.degraded);
   let activeHeaders = initiallyDegraded ? stripAllCookiesFromHeaders(headers) : { ...headers };
-  let attemptedGuestFallback = initiallyDegraded;
+  let attemptedGuestFallback = initiallyDegraded || !effectiveAllowGuestFallback;
+
+  if (!effectiveAllowGuestFallback && !(activeHeaders.Cookie || activeHeaders.cookie)) {
+    const authErr = new Error('HTTP error 412: Zone-A auth cookie required for strict auth-only endpoint');
+    authErr.httpStatus = 412;
+    authErr.authRequired = true;
+    authErr.noRetry = true;
+    authErr.skipCircuitBreaker = true;
+    throw authErr;
+  }
 
   for (let attempt = 1; attempt <= maxRetries; attempt++) {
     if (externalSignal?.aborted) {
@@ -281,6 +292,8 @@ export async function fetchWithRetry(url, headers, maxRetries = 3, options = {})
           }
         }
         const authErr = new Error(`HTTP error ${step.status}: ${step.statusText || 'Login required'}`);
+        authErr.httpStatus = step.status;
+        authErr.authRequired = true;
         authErr.noRetry = true;
         authErr.skipCircuitBreaker = true;
         throw authErr;

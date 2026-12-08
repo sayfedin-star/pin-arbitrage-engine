@@ -28,6 +28,7 @@ export async function getWorkspaceCookieStatus(sql, workspaceId = DEFAULT_WORKSP
       workspace_id: wid,
       has_cookie: false,
       is_configured: false,
+      guest_only_discovery: false,
       preview: '',
       cookie_health: 'missing',
       cookie_checked_at: null,
@@ -37,6 +38,7 @@ export async function getWorkspaceCookieStatus(sql, workspaceId = DEFAULT_WORKSP
   const [row] = await sql`
     SELECT
       (pinterest_cookie_enc IS NOT NULL AND pinterest_cookie_enc <> '') AS has_cookie,
+      COALESCE(guest_only_discovery, FALSE) AS guest_only_discovery,
       cookie_health,
       cookie_checked_at,
       cookie_last_error,
@@ -50,6 +52,7 @@ export async function getWorkspaceCookieStatus(sql, workspaceId = DEFAULT_WORKSP
     workspace_id: wid,
     has_cookie: hasCookie,
     is_configured: hasCookie,
+    guest_only_discovery: Boolean(row?.guest_only_discovery === true),
     preview: hasCookie ? '[CONFIGURED]' : '',
     cookie_health: row?.cookie_health || (hasCookie ? 'untested' : 'missing'),
     cookie_checked_at: row?.cookie_checked_at || null,

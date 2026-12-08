@@ -217,13 +217,17 @@ export async function refreshNewbornLaunchpadFeed(sql, options = {}) {
   const resolvedInterest = String(l1Interest || settings.discovery?.default_l1_interest || 'all').toLowerCase();
   const resolvedLimit = Math.max(5, Math.min(100, Number(limit) || 50));
 
-  const resolvedCookie = await resolveNewbornRawCookie(sql, env || routerOptions.env || {}, {
-    workspaceId: wid,
-    resolvedCookie: bundle.resolvedCookie
-  });
+  const guestOnly = wsSettings?.guest_only_discovery === true;
+  const resolvedCookie = guestOnly
+    ? { rawCookie: '', source: 'guest_only_mode' }
+    : await resolveNewbornRawCookie(sql, env || routerOptions.env || {}, {
+        workspaceId: wid,
+        resolvedCookie: bundle.resolvedCookie
+      });
   const router = new NewbornCookieRouter({
-    rawCookie: resolvedCookie.rawCookie,
-    ...routerOptions
+    ...routerOptions,
+    rawCookie: guestOnly ? '' : resolvedCookie.rawCookie,
+    cookieSource: guestOnly ? 'guest_only_mode' : (resolvedCookie.source || '')
   });
 
   const fetchLimit = 100;

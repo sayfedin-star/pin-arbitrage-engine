@@ -220,10 +220,12 @@ export function resolveCanonicalPinTitle(pin) {
   // Tier 1: Direct Title or Rich SEO Title
   const candidates = [
     pin.title,
+    pin.grid_title,
     meta.seo_title,
     meta.rich_metadata?.title,
     meta.rich_metadata?.article_title,
-    meta.grid_title
+    meta.grid_title,
+    pin.seo_alt_text
   ];
   for (const cand of candidates) {
     if (cand && typeof cand === 'string') {

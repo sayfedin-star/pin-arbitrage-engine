@@ -112,6 +112,13 @@ export function sanitizeFolderPinGraphRules(raw) {
     }
     out.seed_dedup_days = Math.min(90, Math.max(1, Math.round(n)));
   }
+  if (raw.engine_mode !== undefined && raw.engine_mode !== null && raw.engine_mode !== '') {
+    const em = typeof raw.engine_mode === 'string' ? raw.engine_mode.trim().toLowerCase() : '';
+    if (!['seo_pure', 'personalized', 'both'].includes(em)) {
+      throw createHttpError(400, "pin_graph_rules.engine_mode must be 'seo_pure', 'personalized', or 'both'.");
+    }
+    out.engine_mode = em;
+  }
   return out;
 }
 

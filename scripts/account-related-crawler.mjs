@@ -17,7 +17,16 @@ import {
 } from '../src/core/pinterest/index.mjs';
 import { redactSecrets } from '../src/http/security-and-response.mjs';
 import { fetchRelatedModulesWithZoneA } from '../src/modules/newborn/cookie-router.mjs';
-import { resolveNewbornRawCookie } from '../src/modules/newborn/settings.mjs';
+import { getWorkspaceSettingsBundle, normalizeRelatedPinEngineMode } from '../src/modules/workspaces/context.mjs';
+import {
+  RELATED_ENGINE_KEYS,
+  buildRelatedPinFeedUrl,
+  buildRelatedModulesUrl,
+  resolveRelatedEngineSequence,
+  computeDualEnginePageBudgets,
+  extractRelatedPinFeedItems,
+  extractRelatedResourceBookmark
+} from '../src/modules/related-pins/engine-requests.mjs';
 import { upsertCandidateGraphEdges } from '../src/modules/related-pins/graph-writer.mjs';
 import { runFleetLifecycle } from './lib/fleet-runner.mjs';
 import { redactCreator } from '../src/lib/ci-redaction.mjs';
@@ -46,107 +55,144 @@ async function crawlSeedPin(competitorId, seedPinId, targetUsername, options = {
   if (workspaceId === null) {
     throw new RangeError(`crawlSeedPin requires a valid positive integer workspaceId for seed ${seedPinId}; refusing to default to workspace 1.`);
   }
+  const authStateRef = options.authStateRef || { authDegraded: false };
   let resolvedCookie = '';
   let resolvedCookieSource = typeof options.cookieSource === 'string' ? options.cookieSource.trim() : '';
+  let wsEngineFromBundle = null;
   if (typeof options.rawCookie === 'string') {
-    resolvedCookie = options.rawCookie;
+    resolvedCookie = authStateRef.authDegraded ? '' : options.rawCookie;
   } else {
-    const cookieLookup = await resolveNewbornRawCookie(dbSql, options.env || process.env, { workspaceId });
-    resolvedCookie = cookieLookup?.rawCookie || '';
-    if (!resolvedCookieSource && cookieLookup?.source) {
-      resolvedCookieSource = String(cookieLookup.source).trim();
+    const bundle = await getWorkspaceSettingsBundle(dbSql, workspaceId, { includeCookieEnc: true, env: options.env || process.env });
+    wsEngineFromBundle = bundle?.wsSettings?.pin_graph_rules?.engine_mode || null;
+    if (bundle?.wsSettings?.guest_only_discovery === true || authStateRef.authDegraded) {
+      resolvedCookie = '';
+      resolvedCookieSource = 'guest_only_mode';
+    } else {
+      resolvedCookie = bundle?.resolvedCookie?.rawCookie || '';
+      if (!resolvedCookieSource && bundle?.resolvedCookie?.source) {
+        resolvedCookieSource = String(bundle.resolvedCookie.source).trim();
+      }
     }
   }
 
-  console.log(`\n[*] ---> Scraping Related Nodes for Seed Pin: ${seedPinId} (${redactCreator(targetUsername, { id: competitorId, env: options.env })})...`);
+  const engineMode = normalizeRelatedPinEngineMode(
+    options.engineMode ?? wsEngineFromBundle ?? options.env?.RELATED_ENGINE_MODE,
+    'seo_pure'
+  );
+  const hasAuthCookie = Boolean(resolvedCookie && String(resolvedCookie).trim() && !authStateRef.authDegraded);
+  const engineSequence = hasAuthCookie
+    ? resolveRelatedEngineSequence(engineMode)
+    : [RELATED_ENGINE_KEYS.PERSONALIZED];
+  const enginePageBudgets = hasAuthCookie
+    ? computeDualEnginePageBudgets(engineMode, pageCap)
+    : { [RELATED_ENGINE_KEYS.PERSONALIZED]: Math.max(1, Number(pageCap) || 1) };
+
+  console.log(`\n[*] ---> Scraping Related Nodes (${engineMode}${!hasAuthCookie && engineMode !== 'personalized' ? ' -> guest fallback' : ''}) for Seed Pin: ${seedPinId} (${redactCreator(targetUsername, { id: competitorId, env: options.env })})...`);
   let totalDiscoveredForSeed = 0;
-  let bookmark = null;
+  const seenCandidateIds = new Set([String(seedPinId)]);
+  let pagesExecutedAcrossEngines = 0;
+  let forceGuestFallback = !hasAuthCookie;
 
-  for (let page = 1; page <= pageCap; page++) {
-    if (signal?.aborted) {
-      console.log(`    [!] Shutdown signal received before page ${page} for seed ${seedPinId}. Stopping cleanly.`);
-      break;
-    }
-    if (page > 1) {
-      const delay = options.skipDelay ? 0 : randomJitterMs(200, 400);
-      if (delay > 0) await sleep(delay);
-      if (signal?.aborted) break;
-    }
+  for (let idx = 0; idx < engineSequence.length; idx++) {
+    const engineKey = engineSequence[idx];
+    if (signal?.aborted) break;
+    const isSeoPure = engineKey === RELATED_ENGINE_KEYS.SEO_PURE;
+    const engineMaxPages = Math.max(1, Number(enginePageBudgets[engineKey]) || 1);
+    let bookmark = null;
+    let seoAuthFailed = false;
 
-    const optionsObj = {
-      pin_id: String(seedPinId),
-      additional_fields: ['pin.gen_ai_topics'],
-      context_pin_ids: [],
-      context_near_dup_image_sigs: [],
-      homefeed_source_sig: null,
-      page_size: 24,
-      search_query: '',
-      source: 'deep_linking',
-      top_level_source: 'deep_linking',
-      top_level_source_depth: 1,
-      is_pdp: false,
-      client_tracking_params: 'CwABAAAAEDE0ODExNTU0MzQxNjE4ODgLAAcAAAAPdW5rbm93bi91bmtub3duAA'
-    };
-    if (bookmark) {
-      optionsObj.bookmarks = [bookmark];
-    }
+    for (let page = 1; page <= engineMaxPages; page++) {
+      if (signal?.aborted) {
+        console.log(`    [!] Shutdown signal received before page ${page} for seed ${seedPinId}. Stopping cleanly.`);
+        break;
+      }
+      if (pagesExecutedAcrossEngines > 0) {
+        const delay = options.skipDelay ? 0 : randomJitterMs(200, 400);
+        if (delay > 0) await sleep(delay);
+        if (signal?.aborted) break;
+      }
 
-    const dataParam = JSON.stringify({
-      options: optionsObj,
-      context: {}
-    });
+      const url = isSeoPure
+        ? buildRelatedPinFeedUrl(seedPinId, { bookmark, pageSize: 25 })
+        : buildRelatedModulesUrl(seedPinId, { bookmark, pageSize: 24 });
 
-    const url = `https://www.pinterest.com/resource/RelatedModulesResource/get/?source_url=${encodeURIComponent(`/pin/${seedPinId}/`)}&data=${encodeURIComponent(dataParam)}`;
+      let zoneRes;
+      try {
+        const useAuthForReq = !forceGuestFallback && !authStateRef.authDegraded && (isSeoPure || hasAuthCookie);
+        zoneRes = await fetchRelatedModulesWithZoneA(url, {
+          pinId: String(seedPinId),
+          sql: dbSql,
+          env: options.env || process.env,
+          workspaceId,
+          rawCookie: useAuthForReq ? resolvedCookie : '',
+          cookieSource: useAuthForReq ? resolvedCookieSource : 'guest_only_mode',
+          allowGuestFallback: !isSeoPure,
+          fetchImpl: options.fetchImpl,
+          dispatcher: undiciAgent
+            ? (typeof undiciAgent.getDispatcherForOrigin === 'function' ? undiciAgent.getDispatcherForOrigin(url) : undiciAgent)
+            : undefined,
+          signal,
+          timeoutMs: 8000
+        });
+      } catch (err) {
+        console.warn(`    [-] Network timeout / abort on ${engineKey} page ${page} for seed ${seedPinId}:`, redactSecrets(err?.message || String(err)));
+        break;
+      }
+      pagesExecutedAcrossEngines++;
 
-    let zoneRes;
-    try {
-      zoneRes = await fetchRelatedModulesWithZoneA(url, {
-        pinId: String(seedPinId),
-        sql: dbSql,
-        env: options.env || process.env,
-        workspaceId,
-        rawCookie: resolvedCookie,
-        cookieSource: resolvedCookieSource,
-        fetchImpl: options.fetchImpl,
-        dispatcher: undiciAgent
-          ? (typeof undiciAgent.getDispatcherForOrigin === 'function' ? undiciAgent.getDispatcherForOrigin(url) : undiciAgent)
-          : undefined,
-        signal,
-        timeoutMs: 8000
-      });
-    } catch (err) {
-      console.warn(`    [-] Network timeout / abort on page ${page} for seed ${seedPinId}:`, redactSecrets(err?.message || String(err)));
-      break;
-    }
+      if (!zoneRes.ok || !zoneRes.data) {
+        if (zoneRes.status === 401 || zoneRes.status === 412 || zoneRes.skippedAuthOnly) {
+          forceGuestFallback = true;
+          if (zoneRes.status === 401) authStateRef.authDegraded = true;
+          if (isSeoPure) seoAuthFailed = true;
+        }
+        console.warn(`    [-] ${engineKey} HTTP ${zoneRes.status} on page ${page} for seed ${seedPinId}. Skipping further pages.`);
+        break;
+      }
 
-    if (!zoneRes.ok || !zoneRes.data) {
-      console.warn(`    [-] HTTP ${zoneRes.status} on page ${page} for seed ${seedPinId}. Skipping further pages.`);
-      break;
-    }
+      const json = zoneRes.data;
+      const items = isSeoPure
+        ? extractRelatedPinFeedItems(json, seedPinId)
+        : (json?.resource_response?.data || json?.data || []);
+      const nextBookmark = extractRelatedResourceBookmark(json);
 
-    const json = zoneRes.data;
-    const resResponse = json?.resource_response || json;
-    const items = resResponse?.data || [];
-    bookmark = resResponse?.bookmark || null;
+      if (!Array.isArray(items) || items.length === 0) {
+        console.log(`    [*] End of ${engineKey} feed at page ${page}.`);
+        break;
+      }
 
-    if (items.length === 0) {
-      console.log(`    [*] End of feed at page ${page}.`);
-      break;
-    }
-
-    const rawEdges = extractRelatedPinEdges(items, seedPinId);
-    if (rawEdges.length > 0) {
-      const { upsertedCount } = await upsertCandidateGraphEdges(dbSql, rawEdges, {
-        mode: 'quick',
-        chunkSize: 100,
-        defaultSeedPinId: String(seedPinId)
+      const rawEdges = extractRelatedPinEdges(items, seedPinId, {
+        provenanceEngine: isSeoPure ? 'P2P_SEO_PURE' : 'P2P_TWO_TOWER'
+      }).filter((edge) => {
+        if (seenCandidateIds.has(edge.candidate_pin_id)) return false;
+        seenCandidateIds.add(edge.candidate_pin_id);
+        return true;
       });
 
-      totalDiscoveredForSeed += upsertedCount;
-      console.log(`    [+] Page ${page}: Upserted ${upsertedCount} related nodes into candidate_graph_nodes.`);
+      if (rawEdges.length > 0) {
+        const { upsertedCount } = await upsertCandidateGraphEdges(dbSql, rawEdges, {
+          mode: 'quick',
+          chunkSize: 100,
+          defaultSeedPinId: String(seedPinId)
+        });
+
+        totalDiscoveredForSeed += upsertedCount;
+        console.log(`    [+] ${engineKey} Page ${page}: Upserted ${upsertedCount} related nodes into candidate_graph_nodes.`);
+      }
+
+      if (!nextBookmark || nextBookmark === bookmark) break;
+      bookmark = nextBookmark;
     }
 
-    if (!bookmark) break;
+    if (
+      isSeoPure &&
+      seoAuthFailed &&
+      totalDiscoveredForSeed === 0 &&
+      !engineSequence.includes(RELATED_ENGINE_KEYS.PERSONALIZED)
+    ) {
+      engineSequence.push(RELATED_ENGINE_KEYS.PERSONALIZED);
+      enginePageBudgets[RELATED_ENGINE_KEYS.PERSONALIZED] = Math.max(1, Number(pageCap) || 1);
+    }
   }
 
   if (totalDiscoveredForSeed > 0) {
@@ -170,6 +216,8 @@ async function processSingleAccount(
     workspaceId = null,
     hoistedRawCookie = '',
     hoistedCookieSource = '',
+    hoistedAuthState = null,
+    engineMode = 'seo_pure',
     signal = null,
     env = process.env,
     fetchImpl = undefined,
@@ -205,6 +253,8 @@ async function processSingleAccount(
       await crawlSeedPin(competitorId, sid, username, {
         rawCookie: hoistedRawCookie,
         cookieSource: hoistedCookieSource,
+        authStateRef: hoistedAuthState,
+        engineMode,
         maxPages,
         workspaceId: wid,
         env,
@@ -237,10 +287,17 @@ async function main(envOverride = process.env, argvOverride = process.argv, opti
   const cookieCacheByWs = new Map();
   const getHoistedCookieForWs = async (targetWid) => {
     if (cookieCacheByWs.has(targetWid)) return cookieCacheByWs.get(targetWid);
-    const res = await resolveNewbornRawCookie(sql, envOverride, { workspaceId: targetWid });
+    const bundle = await getWorkspaceSettingsBundle(sql, targetWid, { includeCookieEnc: true, env: envOverride });
+    const guestOnly = bundle?.wsSettings?.guest_only_discovery === true;
+    const engineMode = normalizeRelatedPinEngineMode(
+      envOverride?.RELATED_ENGINE_MODE || bundle?.wsSettings?.pin_graph_rules?.engine_mode,
+      'seo_pure'
+    );
     const entry = {
-      rawCookie: res?.rawCookie || '',
-      source: String(res?.source || '').trim()
+      rawCookie: guestOnly ? '' : (bundle?.resolvedCookie?.rawCookie || ''),
+      source: guestOnly ? 'guest_only_mode' : String(bundle?.resolvedCookie?.source || '').trim(),
+      engineMode,
+      authState: { authDegraded: guestOnly }
     };
     cookieCacheByWs.set(targetWid, entry);
     return entry;
@@ -281,6 +338,8 @@ async function main(envOverride = process.env, argvOverride = process.argv, opti
         workspaceId: rowWid,
         hoistedRawCookie: hoisted.rawCookie,
         hoistedCookieSource: hoisted.source,
+        hoistedAuthState: hoisted.authState,
+        engineMode: hoisted.engineMode,
         signal,
         env: envOverride,
         fetchImpl: options.fetchImpl,
@@ -317,6 +376,8 @@ async function main(envOverride = process.env, argvOverride = process.argv, opti
       workspaceId: wid,
       hoistedRawCookie: hoisted.rawCookie,
       hoistedCookieSource: hoisted.source,
+      hoistedAuthState: hoisted.authState,
+      engineMode: hoisted.engineMode,
       signal,
       env: envOverride,
       fetchImpl: options.fetchImpl,

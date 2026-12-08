@@ -1,5 +1,5 @@
 /**
- * Campaign Folders Client Mixin — 3-Switch Room 5 Settings & Smart Bulk Pruning (< 260 LOC)
+ * Campaign Folders Client Mixin — 3-Switch Room 5 Settings & Smart Bulk Pruning (< 420 LOC)
  */
 export function getFoldersClientSettingsMembers() {
   return `
@@ -10,13 +10,14 @@ export function getFoldersClientSettingsMembers() {
           auto_track_serp_creators: true,
           pin_graph_rules: {
             auto_trigger_enabled: false,
-            min_saves: 0,
+            min_saves: 100,
             min_repins: 1500,
             max_pin_age_days: 30,
             match_mode: 'any',
             linkless_only: false,
             max_pages: 20,
-            seed_dedup_days: 14
+            seed_dedup_days: 14,
+            engine_mode: 'seo_pure'
           }
         },
         folderSettings: {
@@ -31,13 +32,14 @@ export function getFoldersClientSettingsMembers() {
           auto_track_serp_creators_mode: 'inherit',
           pin_graph_rules: {
             auto_trigger_enabled: false,
-            min_saves: 0,
+            min_saves: 100,
             min_repins: 1500,
             max_pin_age_days: 30,
             match_mode: 'any',
             linkless_only: false,
             max_pages: 20,
-            seed_dedup_days: 14
+            seed_dedup_days: 14,
+            engine_mode: 'seo_pure'
           }
         },
         serpTopNInherited: true,
@@ -64,16 +66,26 @@ export function getFoldersClientSettingsMembers() {
             return Math.min(max, Math.max(min, Math.round(n)));
           };
           const mm = String(src.match_mode || fb.match_mode || 'any').toLowerCase();
+          const rawEngine = String(src.engine_mode || fb.engine_mode || 'seo_pure').trim().toLowerCase();
+          const engineMode = ['seo_pure', 'personalized', 'both'].includes(rawEngine) ? rawEngine : 'seo_pure';
           return {
             auto_trigger_enabled: src.auto_trigger_enabled !== undefined ? Boolean(src.auto_trigger_enabled) : Boolean(fb.auto_trigger_enabled),
-            min_saves: numOr(src.min_saves, Number(fb.min_saves ?? 0), 0, 1000000),
+            min_saves: numOr(src.min_saves, Number(fb.min_saves ?? 100), 0, 1000000),
             min_repins: numOr(src.min_repins, Number(fb.min_repins ?? 1500), 0, 1000000),
             max_pin_age_days: numOr(src.max_pin_age_days, Number(fb.max_pin_age_days ?? 30), 1, 3650),
             match_mode: mm === 'all' ? 'all' : 'any',
             linkless_only: src.linkless_only !== undefined ? Boolean(src.linkless_only) : Boolean(fb.linkless_only),
             max_pages: numOr(src.max_pages, Number(fb.max_pages ?? 20), 1, 200),
-            seed_dedup_days: numOr(src.seed_dedup_days, Number(fb.seed_dedup_days ?? 14), 0, 365)
+            seed_dedup_days: numOr(src.seed_dedup_days, Number(fb.seed_dedup_days ?? 14), 0, 365),
+            engine_mode: engineMode
           };
+        },
+
+        formatRelatedEngineLabel(mode) {
+          const m = String(mode || 'seo_pure').trim().toLowerCase();
+          if (m === 'personalized') return 'Personalized';
+          if (m === 'both') return 'Dual Merge';
+          return 'SEO Pure';
         },
 
         async fetchWorkspaceSettingsDefaults() {
@@ -206,7 +218,8 @@ export function getFoldersClientSettingsMembers() {
             serpTopNInherited: Boolean(this.serpTopNInherited),
             newborn_cadence_mode: String(this.folderSettings?.newborn_cadence_mode ?? ''),
             auto_track_serp_creators_mode: String(this.folderSettings?.auto_track_serp_creators_mode || 'inherit'),
-            pinGraphInherited: Boolean(this.pinGraphInherited)
+            pinGraphInherited: Boolean(this.pinGraphInherited),
+            pin_graph_engine_mode: String(this.folderSettings?.pin_graph_rules?.engine_mode || 'seo_pure')
           });
         },
 
@@ -246,6 +259,20 @@ export function getFoldersClientSettingsMembers() {
           this._savedSettingsSnapshot = this._computeSettingsSnapshot();
         },
 
+        _buildPinGraphRulesPatch() {
+          const existing = (this.activeFolder && this.activeFolder.pin_graph_rules && typeof this.activeFolder.pin_graph_rules === 'object' && !Array.isArray(this.activeFolder.pin_graph_rules))
+            ? this.activeFolder.pin_graph_rules
+            : {};
+          const patch = {};
+          for (const k of Object.keys(existing)) {
+            if (Object.prototype.hasOwnProperty.call(this.folderSettings.pin_graph_rules, k)) {
+              patch[k] = this.folderSettings.pin_graph_rules[k];
+            }
+          }
+          patch.engine_mode = this.folderSettings.pin_graph_rules.engine_mode || 'seo_pure';
+          return patch;
+        },
+
         async saveFolderSettings(andLaunchAudit = false) {
           if (!this.activeFolderId || !this.activeFolder || this.settingsLoading) return;
           this.settingsLoading = true;
@@ -265,7 +292,7 @@ export function getFoldersClientSettingsMembers() {
               newborn_cadence_days: cadenceInherited ? null : Number(this.folderSettings.newborn_cadence_mode),
               reset_newborn_cadence_days: cadenceInherited,
               auto_track_serp_creators: this.getAutoTrackSerpCreatorsPayloadValue(),
-              ...(pgrInherited ? { reset_pin_graph_rules: true } : { pin_graph_rules: this.folderSettings.pin_graph_rules })
+              ...(pgrInherited ? { reset_pin_graph_rules: true } : { pin_graph_rules: this._buildPinGraphRulesPatch() })
             };
 
             const res = await (window.safeApiFetch || fetch)('/api/folders/' + this.activeFolderId, {

@@ -43,7 +43,10 @@ export function getNewbornClientStateJs() {
         _ideaLookupSeq: 0,
 
         workspaceSettings: null,
+        workspaceSettingsLoaded: false,
         cookieStatus: { has_cookie: true },
+        guestOnlyDiscovery: false,
+        guestOnlyOverrideTouched: false,
         relatedAutoTriggerEnabled: false,
         isTogglingRelatedAutoTrigger: false,
         capsuleMode: 'smart_compound',
@@ -328,6 +331,10 @@ export function getNewbornClientStateJs() {
             const ws = wsRes?.data?.settings || null;
             if (ws) {
               this.workspaceSettings = ws;
+              this.workspaceSettingsLoaded = true;
+              if (!this.guestOnlyOverrideTouched) {
+                this.guestOnlyDiscovery = Boolean(ws.guest_only_discovery);
+              }
               this.relatedAutoTriggerEnabled = Boolean(ws.pin_graph_rules?.auto_trigger_enabled);
               this.basketCampaignForm.serpTopN = Number(ws.default_serp_top_n ?? 25);
               const et = ws.extraction_targets || {};
@@ -360,7 +367,11 @@ export function getNewbornClientStateJs() {
                 this.supportedCountries = nbData.supported_countries;
               }
             }
-          } catch (_) {}
+          } catch (err) {
+            if (typeof console !== 'undefined' && typeof console.warn === 'function') {
+              console.warn('[Discovery Studio] Failed loading workspace settings:', err?.message || err);
+            }
+          }
         },
 
         settingsDefaultsReadout() {
@@ -370,7 +381,8 @@ export function getNewbornClientStateJs() {
           const saves = ws.min_save_count ?? 0;
           const mode = String(ws.execution_mode || 'fleet').toUpperCase();
           const topN = ws.default_serp_top_n ?? 25;
-          return 'Age <= ' + age + 'd · Min Re-pins ' + repins + ' · Min Saves ' + saves + ' · Top ' + topN + ' · ' + mode;
+          const guestSuffix = ws.guest_only_discovery === true ? ' · GUEST' : '';
+          return 'Age <= ' + age + 'd · Min Re-pins ' + repins + ' · Min Saves ' + saves + ' · Top ' + topN + ' · ' + mode + guestSuffix;
         },
 
         async toggleRelatedAutoTrigger(checked) {

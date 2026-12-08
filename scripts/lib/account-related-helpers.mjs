@@ -41,7 +41,7 @@ export function parseAccountCrawlerRuntimeConfig(env = process.env, argv = proce
   return { targetAccountArg, targetPinIdsArg, maxPages, cleanAccount, workspaceId };
 }
 
-export function extractRelatedPinEdges(items = [], seedPinId = '') {
+export function extractRelatedPinEdges(items = [], seedPinId = '', { provenanceEngine = 'P2P_TWO_TOWER' } = {}) {
   const seedStr = String(seedPinId || '');
   const rawEdges = [];
   const seen = new Set([seedStr]);
@@ -62,9 +62,11 @@ export function extractRelatedPinEdges(items = [], seedPinId = '') {
     if (!isPin || seen.has(candId)) continue;
     seen.add(candId);
 
-    const title = typeof item.title === 'string'
+    const title = (typeof item.title === 'string' && item.title.trim())
       ? item.title
-      : (typeof item.grid_title === 'string' ? item.grid_title : '');
+      : ((typeof item.grid_title === 'string' && item.grid_title.trim())
+        ? item.grid_title
+        : (typeof item.seo_alt_text === 'string' ? item.seo_alt_text : ''));
     const rawSaves = item.aggregated_pin_data?.aggregated_stats?.saves ?? item.save_count;
     const saves = (rawSaves !== null && rawSaves !== undefined && String(rawSaves).trim() !== '' && Number.isFinite(Number(rawSaves)))
       ? Math.max(0, Math.round(Number(rawSaves)))
@@ -93,7 +95,7 @@ export function extractRelatedPinEdges(items = [], seedPinId = '') {
       is_product: isProduct,
       creator_username: meta.creator_username,
       creator_name: meta.creator_name,
-      provenance_engine: 'P2P_TWO_TOWER'
+      provenance_engine: provenanceEngine
     });
   }
 

@@ -212,7 +212,7 @@ export function formatPin(pin) {
   const imageUrl = typeof rawImageUrl === 'string' ? sanitizeHttpUrl(rawImageUrl) : '';
 
   const dominantColor = sanitizeHexColor(pin.dominant_color || pin.dominantColor, '#888888');
-  const altText = cleanDecodedText(pin.seoAltText || pin.altText || pin.alt_text || pin.auto_alt_text || '');
+  const altText = cleanDecodedText(pin.seoAltText || pin.seo_alt_text || pin.altText || pin.alt_text || pin.auto_alt_text || '');
   const seoTitle = cleanDecodedText(pin.seoTitle || pin.seo_title || '');
   const seoDescription = cleanDecodedText(pin.seoDescription || pin.seo_description || '');
 
@@ -313,8 +313,13 @@ export function formatPin(pin) {
       pin.grid_description ||
       pin.rich_summary?.display_name ||
       pin.rich_metadata?.title ||
-      seoTitle ||
-      altText ||
+      pin.seoTitle ||
+      pin.seo_title ||
+      pin.seoAltText ||
+      pin.seo_alt_text ||
+      pin.altText ||
+      pin.alt_text ||
+      pin.auto_alt_text ||
       ''
     ),
     description: cleanDecodedText(

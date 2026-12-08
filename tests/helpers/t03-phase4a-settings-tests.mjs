@@ -48,7 +48,8 @@ export async function runPhase4AConstantsAndNormalizationTests() {
     match_mode: 'any',
     linkless_only: false,
     max_pages: 20,
-    seed_dedup_days: 14
+    seed_dedup_days: 14,
+    engine_mode: 'seo_pure'
   });
 
   assert.equal(normalizeWatchlistSweepMode(undefined), 'metrics_only');

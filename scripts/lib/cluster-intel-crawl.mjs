@@ -8,25 +8,20 @@
 import { parseStrictPositiveInt as parsePositiveWorkspaceId } from '../../src/lib/validators.mjs';
 import { jsonbParam } from '../../src/db/client.mjs';
 import { isFatalPgSqlError } from '../../src/db/retry.mjs';
-import {
-  sleep,
-  randomJitterMs
-} from '../../src/core/pinterest/index.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
 import { buildZoneARelatedModulesHeaders } from '../../src/modules/newborn/cookie-router.mjs';
-import { resolveNewbornRawCookie } from '../../src/modules/newborn/settings.mjs';
+import { getWorkspaceSettingsBundle } from '../../src/modules/workspaces/context.mjs';
 import { upsertCandidateGraphEdges } from '../../src/modules/related-pins/graph-writer.mjs';
 import { upsertKeywordExpansionsBatch } from '../../src/modules/keywords/expansion-engine.mjs';
-import { fetchWithRetry, createZoneASeedAuthState } from './cluster-intel-http.mjs';
+import { createZoneASeedAuthState } from './cluster-intel-http.mjs';
 import {
   computeColorCentroids,
   computeHighSaveTokens
 } from './cluster-intel-scoring.mjs';
 import {
-  parsePinCandidate,
-  extractPinsFromEntity,
-  captureGuidedSearchCapsules
-} from './cluster-intel-parser.mjs';
+  resolveSeedEngineMode,
+  crawlSeedRelatedPages
+} from './cluster-intel-pages.mjs';
 import { enrichCandidatesWithPinMetrics } from './cluster-intel-enrichment.mjs';
 import {
   resolveSeedCrawlMaxPages,
@@ -123,13 +118,6 @@ export async function crawlSeed(sql, seed, {
   console.log(`[*] Harvesting cluster for Seed Pin: ${pinId} (${redactFolder(seed.label || 'No label', { id: seed.folder_id, env })})`);
   console.log('======================================================');
 
-  const candidatesMap = new Map();
-  let authoritativeCandidateCounts = null;
-  let utilitySnapshot = null;
-  const guidedSearchBubbles = new Set();
-  const guidedSearchCapsulesMap = new Map();
-
-  let bookmark = null;
   const maxPages = resolveSeedCrawlMaxPages(seed, process.env.MAX_PAGES);
 
   const firstLinkWid = Array.isArray(seed?.campaign_links)
@@ -139,7 +127,18 @@ export async function crawlSeed(sql, seed, {
   if (seedWorkspaceId === null) {
     throw new RangeError(`crawlSeed requires a valid positive integer workspace_id for seed ${pinId}; refusing to default to workspace 1.`);
   }
-  const resolvedCookieInfo = await resolveNewbornRawCookie(sql, env, { workspaceId: seedWorkspaceId });
+  const wsBundle = await getWorkspaceSettingsBundle(sql, seedWorkspaceId, { includeCookieEnc: true, env });
+  const guestOnly = wsBundle?.wsSettings?.guest_only_discovery === true;
+  const resolvedCookieInfo = guestOnly
+    ? { rawCookie: '', source: 'guest_only_mode' }
+    : (wsBundle?.resolvedCookie || { rawCookie: '', source: '' });
+  const engineMode = await resolveSeedEngineMode(
+    sql,
+    seed,
+    seedWorkspaceId,
+    env,
+    wsBundle?.wsSettings?.pin_graph_rules || null
+  );
   let seedAuthState = authState;
   if (!seedAuthState && authStateByWorkspace instanceof Map) {
     seedAuthState = authStateByWorkspace.get(seedWorkspaceId) || null;
@@ -160,110 +159,33 @@ export async function crawlSeed(sql, seed, {
   }
   const { headers: baseHeaders, guestHeaders, usedAuthCookie } = buildZoneARelatedModulesHeaders({
     pinId,
-    rawCookie: seedAuthState.degraded ? '' : (resolvedCookieInfo?.rawCookie || '')
+    rawCookie: (guestOnly || seedAuthState.degraded) ? '' : (resolvedCookieInfo?.rawCookie || '')
   });
-  console.log(`[*] RelatedModulesResource Routing (ws=${seedWorkspaceId}): ${usedAuthCookie ? 'Zone-A Authenticated (_auth=1)' : 'Guest Fallback (Zero-Cookie)'}`);
+  console.log(`[*] Related Pins Engine Routing (ws=${seedWorkspaceId}, mode=${engineMode}): ${usedAuthCookie ? 'Zone-A Authenticated (_auth=1)' : (guestOnly ? 'Pure Guest Mode (Zero-Cookie)' : 'Guest Fallback (Zero-Cookie)')}`);
 
-  for (let page = 1; page <= maxPages; page++) {
-    if (signal?.aborted) {
-      console.log(`[*] Signal aborted before page ${page} for seed ${pinId}. Stopping pagination cleanly.`);
-      break;
-    }
-    if (page > 1 && !skipDelay) {
-      await sleep(randomJitterMs(350, 750));
-      if (signal?.aborted) break;
-    }
-    console.log(`[*] [Page ${page}/${maxPages}] Requesting RelatedModulesResource...`);
-
-    const optionsObj = {
-      pin_id: pinId,
-      additional_fields: ['pin.gen_ai_topics'],
-      context_pin_ids: [],
-      context_near_dup_image_sigs: [],
-      homefeed_source_sig: null,
-      page_size: 24,
-      search_query: '',
-      source: 'deep_linking',
-      top_level_source: 'deep_linking',
-      top_level_source_depth: 1,
-      is_pdp: false,
-      client_tracking_params: 'CwABAAAAEDE0ODExNTU0MzQxNjE4ODgLAAcAAAAPdW5rbm93bi91bmtub3duAA'
-    };
-    if (bookmark) optionsObj.bookmarks = [bookmark];
-
-    const dataParam = JSON.stringify({ options: optionsObj, context: {} });
-    const targetUrl = `https://www.pinterest.com/resource/RelatedModulesResource/get/?source_url=${encodeURIComponent(`/pin/${pinId}/`)}&data=${encodeURIComponent(dataParam)}`;
-
-    let responseData;
-    try {
-      const pageHeaders = seedAuthState.degraded ? guestHeaders : baseHeaders;
-      responseData = await fetchWithRetry(targetUrl, pageHeaders, 3, {
-        signal,
-        authState: seedAuthState,
-        ...(typeof fetchImpl === 'function' ? { fetchImpl } : {}),
-        ...(dispatcher ? { dispatcher } : {})
-      });
-    } catch (err) {
-      console.error(`[-] Failed to fetch page ${page} for seed ${pinId}: ${redactSecrets(err?.message || String(err))}`);
-      break;
-    }
-
-    const resourceResponse = responseData?.resource_response || responseData;
-    const items = resourceResponse?.data || [];
-    const nextBookmark = resourceResponse?.bookmark;
-    const bookmarkDisplay = nextBookmark
-      ? `${nextBookmark.slice(0, 10)}...${nextBookmark.slice(-10)} (len: ${nextBookmark.length})`
-      : 'none';
-
-    console.log(`[+] [Page ${page}] Received ${items.length} raw entities. Next bookmark: ${bookmarkDisplay}`);
-    if (items.length === 0) break;
-
-    for (const item of items) {
-      if (!authoritativeCandidateCounts && item?.aux_fields?.candidate_counts) {
-        try {
-          const rawCounts = typeof item.aux_fields.candidate_counts === 'string'
-            ? JSON.parse(item.aux_fields.candidate_counts)
-            : item.aux_fields.candidate_counts;
-          const twoTowerBase = Number(rawCounts.P2P_TWO_TOWER_EMBEDDING_CAND || 0);
-          const plpCand = Number(rawCounts.P2P_TWO_TOWER_PLP_CORPUS_CAND || 0);
-          const midFunnelFresh = Number(rawCounts.P2P_TWO_TOWER_MID_FUNNEL_FRESH_EMBEDDING_CAND || 0);
-          const p2bFresh = Number(rawCounts.P2P_P2B2P_FRESH || 0);
-          authoritativeCandidateCounts = {
-            navboost_count: Number(rawCounts.P2P_NAVBOOST_CAND || 0),
-            recgpt_count: Number(rawCounts.P2P_RECGPT || 0),
-            randomwalk_count: Number(rawCounts.P2P_RANDOMWALK_CAND || 0),
-            two_tower_count: twoTowerBase + plpCand,
-            fresh_candidate_count: p2bFresh > 0 ? p2bFresh : midFunnelFresh
-          };
-        } catch (err) {
-          console.warn('[Telemetry] Error parsing candidate counts:', err.message);
-        }
-      }
-      if (item?.aux_fields?.utility_config?.weights && !utilitySnapshot) {
-        utilitySnapshot = item.aux_fields.utility_config.weights;
-      }
-
-      captureGuidedSearchCapsules(item, { pinId, guidedSearchBubbles, guidedSearchCapsulesMap });
-
-      const pinsToProcess = extractPinsFromEntity(item);
-      for (const pinObj of pinsToProcess) {
-        const parsed = parsePinCandidate(pinObj, pinId, item, utilitySnapshot);
-        if (parsed && !candidatesMap.has(parsed.candidate_pin_id)) {
-          candidatesMap.set(parsed.candidate_pin_id, parsed);
-        }
-      }
-    }
-
-    if (!nextBookmark || nextBookmark === '-end-' || nextBookmark === bookmark) break;
-    bookmark = nextBookmark;
-  }
+  const crawlPagesResult = await crawlSeedRelatedPages({
+    pinId,
+    engineMode,
+    maxPages,
+    baseHeaders,
+    guestHeaders,
+    usedAuthCookie,
+    seedAuthState,
+    signal,
+    dispatcher,
+    fetchImpl,
+    skipDelay,
+    env
+  });
+  const { candidatesMap, guidedSearchCapsulesMap } = crawlPagesResult;
+  let { authoritativeCandidateCounts } = crawlPagesResult;
 
   const allCandidates = Array.from(candidatesMap.values());
   const totalCandidates = allCandidates.length;
 
   if (totalCandidates === 0) {
     console.warn(`[!] Warning: Zero candidates harvested for seed ${pinId}. Preserving existing database metrics and crawl state.`);
-    return { totalCandidates: 0, candidates: [] };
+    return { totalCandidates: 0, candidates: [], engineMode };
   }
 
   const hasAuthoritativeCounts = Boolean(
@@ -296,7 +218,7 @@ export async function crawlSeed(sql, seed, {
       navboost_count: allCandidates.filter((c) => c.provenance_engine === 'P2P_NAVBOOST').length,
       recgpt_count: allCandidates.filter((c) => c.provenance_engine === 'P2P_RECGPT').length,
       randomwalk_count: allCandidates.filter((c) => c.provenance_engine === 'P2P_RANDOMWALK').length,
-      two_tower_count: allCandidates.filter((c) => c.provenance_engine === 'P2P_TWO_TOWER').length,
+      two_tower_count: allCandidates.filter((c) => c.provenance_engine === 'P2P_TWO_TOWER' || c.provenance_engine === 'P2P_SEO_PURE').length,
       fresh_candidate_count: allCandidates.filter((c) => c.provenance_engine === 'FRESH_COLD_START').length
     });
     try {
@@ -451,6 +373,6 @@ export async function crawlSeed(sql, seed, {
     WHERE pin_id = ${pinId};
   `);
 
-  console.log(`[+] Seed ${pinId} cluster intelligence pipeline completed successfully.`);
-  return { totalCandidates, candidates: allCandidates };
+  console.log(`[+] Seed ${pinId} cluster intelligence pipeline completed successfully (engine=${engineMode}).`);
+  return { totalCandidates, candidates: allCandidates, engineMode };
 }

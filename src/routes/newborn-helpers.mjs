@@ -14,7 +14,11 @@ import { CircuitBreakerOpenError } from '../core/pinterest/client.mjs';
 import { resolveGitHubAuth } from '../http/github-workflow.mjs';
 import { createHttpError, jsonResponse, redactSecrets } from '../http/security-and-response.mjs';
 import { isNewbornFolderPaused } from '../lib/sql-guards.mjs';
-import { assertFolderInWorkspace, EXTRACTION_TARGET_BOUNDS } from '../modules/workspaces/context.mjs';
+import {
+  assertFolderInWorkspace,
+  EXTRACTION_TARGET_BOUNDS,
+  VALID_RELATED_PIN_ENGINE_MODES
+} from '../modules/workspaces/context.mjs';
 import { parseStrictPositiveInt } from '../modules/workspaces/entity-lifecycle.mjs';
 import { assertRunInWorkspace } from '../modules/newborn/queries.mjs';
 import { getNewbornKeywordClusterById } from '../modules/newborn/cluster-builder.mjs';
@@ -95,6 +99,28 @@ export function buildHuntOverridesFromBody(body = {}, { isSnowball = false } = {
     };
   }
 
+  const rawGuestOnly = body?.guest_only_discovery ?? f.guest_only_discovery;
+  if (rawGuestOnly !== undefined && rawGuestOnly !== null) {
+    if (typeof rawGuestOnly !== 'boolean') {
+      throw createHttpError(400, 'BAD_REQUEST', 'guest_only_discovery must be a boolean.');
+    }
+    patch.discovery = {
+      ...(patch.discovery || {}),
+      guest_only_discovery: rawGuestOnly
+    };
+  }
+  const rawEngineMode = body?.related_engine_mode ?? body?.engine_mode ?? body?.paths?.related?.engine_mode ?? body?.paths?.related_pins?.engine_mode;
+  if (rawEngineMode !== undefined && rawEngineMode !== null && rawEngineMode !== '') {
+    const cleanEngine = typeof rawEngineMode === 'string' ? rawEngineMode.trim().toLowerCase() : '';
+    if (!VALID_RELATED_PIN_ENGINE_MODES.includes(cleanEngine)) {
+      throw createHttpError(400, 'BAD_REQUEST', `Invalid related_engine_mode. Allowed values: ${VALID_RELATED_PIN_ENGINE_MODES.join(', ')}`);
+    }
+    patch.discovery = {
+      ...(patch.discovery || {}),
+      related_engine_mode: cleanEngine
+    };
+  }
+
   const p = (body?.paths && typeof body.paths === 'object') ? body.paths : null;
   if (p) {
     const surfaces = {};
@@ -133,11 +159,11 @@ export function buildHuntOverridesFromBody(body = {}, { isSnowball = false } = {
     }
     if (p.idea_page !== undefined) {
       const iObj = typeof p.idea_page === 'boolean' ? { enabled: p.idea_page } : (p.idea_page || {});
-      const targetPins = Math.max(25, Math.min(EXTRACTION_TARGET_BOUNDS.idea_page.max, Math.round(safeNum(iObj.target_pins ?? iObj.limit, 250) || 250)));
+      const targetPins = Math.max(EXTRACTION_TARGET_BOUNDS.idea_page.min, Math.min(EXTRACTION_TARGET_BOUNDS.idea_page.max, Math.round(safeNum(iObj.target_pins ?? iObj.limit, 250) || 250)));
       surfaces.ideas_feeds = {
         enabled: iObj.enabled !== false,
         target_pins: targetPins,
-        max_pages: Math.max(1, Math.min(20, Math.ceil(targetPins / 20)))
+        max_pages: Math.max(1, Math.min(50, Math.ceil(targetPins / 25) + 2))
       };
     }
     if (p.home_feed !== undefined) {
