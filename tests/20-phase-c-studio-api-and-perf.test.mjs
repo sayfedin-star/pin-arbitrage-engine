@@ -155,7 +155,10 @@ describe('20. Phase C — Creator Studio API, Isolation & Latest-Pins Previews',
         const cid = Number(vals[1]);
         if (String(vals[0]) === 'b_owned' && (cid === 80 || cid === 81)) {
           const slugOwner = cid === 81 ? 'metrics_chef' : 'live_chef';
-          return [{ board_id: 'b_owned', name: 'Summer Salad', url: `/${slugOwner}/summer-salad/`, pin_count: 42 }];
+          return [{ board_id: 'b_owned', name: 'Summer Salad', url: `/${slugOwner}/summer-salad/`, pin_count: 42, metadata: {} }];
+        }
+        if (String(vals[0]) === 'b_group' && cid === 81) {
+          return [{ board_id: 'b_group', name: 'HOLIDAY STUFF!', url: 'https://www.pinterest.com/TeachandCreateToday/holiday-stuff/', pin_count: 150, metadata: { is_collaborative: true, owner_username: 'TeachandCreateToday' } }];
         }
         return [];
       }
@@ -182,16 +185,21 @@ describe('20. Phase C — Creator Studio API, Isolation & Latest-Pins Previews',
       assert.equal(mountedRoutes.size, 175, `Expected exact 175 mounted non-HEAD routes (V6 Session 2), got ${mountedRoutes.size}`);
       assert.equal(apiRoutes.length, 145, `Expected exact 145 mounted /api/* routes (V6 Session 2), got ${apiRoutes.length}`);
 
-      // A. Board latest-pins happy path (full_sweep + metrics_only unlocked with workspace-safe in_workspace_db), 403 on swept board-detail, and 404 foreign board
-      await withMockedGlobalFetch(async () => new Response(JSON.stringify({
-        data: {
-          board: { name: 'Summer Salad', pin_count: 42 },
-          pins: [
-            { id: '900000000001', description: 'In Workspace DB', repin_count: 20, images: { '237x': { url: 'https://i.pinimg.com/236x/a.jpg' } } },
-            { id: '900000000002', description: 'External New Pin', repin_count: 5, images: { '237x': { url: 'https://i.pinimg.com/236x/b.jpg' } } }
-          ]
-        }
-      }), { status: 200, headers: { 'content-type': 'application/json' } }), async () => {
+      // A. Board latest-pins happy path (full_sweep + metrics_only + group-board owner URL parsing + pin_id dedup)
+      const boardFetchUrls = [];
+      await withMockedGlobalFetch(async (url) => {
+        boardFetchUrls.push(String(url));
+        return new Response(JSON.stringify({
+          data: {
+            board: { name: 'Summer Salad', pin_count: 42 },
+            pins: [
+              { id: '900000000001', description: 'In Workspace DB', repin_count: 20, images: { '237x': { url: 'https://i.pinimg.com/236x/a.jpg' } } },
+              { id: '900000000001', description: 'Duplicate In DB', repin_count: 20, images: { '237x': { url: 'https://i.pinimg.com/236x/a.jpg' } } },
+              { id: '900000000002', description: 'External New Pin', repin_count: 5, images: { '237x': { url: 'https://i.pinimg.com/236x/b.jpg' } } }
+            ]
+          }
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }, async () => {
         const okBoard = await app.inject({ method: 'GET', url: '/api/creators/live_chef/boards/b_owned/latest-pins', headers: WS_HEADERS(2), remoteAddress: '127.0.0.41' });
         assert.equal(okBoard.statusCode, 200);
         const bJson = okBoard.json();
@@ -201,6 +209,10 @@ describe('20. Phase C — Creator Studio API, Isolation & Latest-Pins Previews',
         const metricsPeek = await app.inject({ method: 'GET', url: '/api/creators/metrics_chef/boards/b_owned/latest-pins', headers: WS_HEADERS(2), remoteAddress: '127.0.0.41' });
         assert.equal(metricsPeek.statusCode, 200, 'Zero-cookie Board Peek 50 must be unlocked in metrics_only');
         assert.equal(metricsPeek.json().pins[0].in_workspace_db, true);
+
+        const groupPeek = await app.inject({ method: 'GET', url: '/api/creators/metrics_chef/boards/b_group/latest-pins', headers: WS_HEADERS(2), remoteAddress: '127.0.0.41' });
+        assert.equal(groupPeek.statusCode, 200, 'Group board Peek 50 must parse board owner from boardRow.url');
+        assert.ok(boardFetchUrls.some((u) => u.includes('boards/teachandcreatetoday/holiday-stuff/pins/')), 'Group board Pidgets URL must target teachandcreatetoday/holiday-stuff');
       });
 
       const fsBlocked = await app.inject({ method: 'GET', url: '/api/creators/board-detail?username=metrics_chef&board=Summer%20Salad', headers: WS_HEADERS(2), remoteAddress: '127.0.0.41' });
@@ -210,22 +222,22 @@ describe('20. Phase C — Creator Studio API, Isolation & Latest-Pins Previews',
       const foreignBoard = await app.inject({ method: 'GET', url: '/api/creators/live_chef/boards/b_foreign/latest-pins', headers: WS_HEADERS(2), remoteAddress: '127.0.0.41' });
       assert.equal(foreignBoard.statusCode, 404);
 
-      // B. RSS 429 + Pidgets 200 -> returns 200 with pins + in_workspace_db, trips ONLY 'www' CB (NOT 'pidgets')
+      // B. RSS 429 + Pidgets 200 (incl. duplicate pin_id dedup) -> returns 200 with unique pins + in_workspace_db, trips ONLY 'www' CB
       const env1 = {};
       await withMockedGlobalFetch(async (url) => {
         if (String(url).includes('feed.rss')) return new Response('rate limited', { status: 429 });
         return new Response(JSON.stringify({
           data: {
             user: { full_name: 'Live Chef' },
-            pins: [{ id: '900000000001', description: 'In DB', repin_count: 12 }, { id: '900000000002', description: 'New', repin_count: 3 }]
+            pins: [{ id: '900000000001', description: 'In DB First', repin_count: 12 }, { id: '900000000001', description: 'In DB Dup', repin_count: 99 }, { id: '900000000002', description: 'New', repin_count: 3 }]
           }
         }), { status: 200, headers: { 'content-type': 'application/json' } });
       }, async () => {
         const rssFailRes = await app.inject({ method: 'GET', url: '/api/creators/live_chef/latest-pins', headers: WS_HEADERS(2), remoteAddress: '127.0.0.42' });
         assert.equal(rssFailRes.statusCode, 200);
-        assert.equal(rssFailRes.json().pins.length, 2);
-        assert.equal(rssFailRes.json().pins[0].in_workspace_db, true);
-        assert.equal(rssFailRes.json().pins[1].in_workspace_db, false);
+        const rPins = rssFailRes.json().pins;
+        assert.deepEqual(rPins.map((p) => p.pin_id), ['900000000001', '900000000002'], 'fetchCreatorLatestPinsPidgets must deduplicate duplicate pin_ids');
+        assert.deepEqual([rPins[0].title, rPins[0].in_workspace_db, rPins[1].in_workspace_db], ['In DB First', true, false]);
       });
       assert.equal(Boolean((await checkPinterestCircuitBreaker(env1, 'www'))?.active), true, 'RSS 429 must trip www CB');
       assert.equal(await checkPinterestCircuitBreaker(env1, 'pidgets'), null, 'RSS 429 must NOT trip pidgets CB');

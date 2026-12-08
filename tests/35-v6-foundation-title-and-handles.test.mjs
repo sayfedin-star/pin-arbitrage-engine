@@ -415,12 +415,20 @@ describe('35. V6 Foundation — PAE Shell Safe Lucide Observer, Studio Base Dele
     await p1;
     assert.deepEqual([...vmApp.visualFeedPins], []);
 
-    resolvers[1](new Response(JSON.stringify({ success: true, pins: [{ id: 'fresh_pin' }], board: { name: 'Summer &amp; Spring' } }), { status: 200, headers: { 'content-type': 'application/json' } }));
+    resolvers[1](new Response(JSON.stringify({
+      success: true,
+      pins: [
+        { id: 'fresh_pin', title: 'First Seen' },
+        { id: 'fresh_pin', title: 'Duplicate' },
+        { pin_id: 'second_pin', title: 'Second' }
+      ],
+      board: { name: 'Summer &amp; Spring' }
+    }), { status: 200, headers: { 'content-type': 'application/json' } }));
     await p2;
     assert.equal(vmApp.isVisualFeedModalOpen, true);
     assert.equal(vmApp.isVisualFeedLoading, false);
     assert.equal(vmApp.boardFeedModalTitle, 'Summer & Spring');
-    assert.deepEqual([...vmApp.visualFeedPins], [{ id: 'fresh_pin' }]);
+    assert.deepEqual([...vmApp.visualFeedPins], [{ id: 'fresh_pin', title: 'First Seen' }, { pin_id: 'second_pin', title: 'Second' }]);
 
     vmApp.closeVisualFeedModal();
     assert.equal(vmApp.isVisualFeedModalOpen, false);

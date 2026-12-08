@@ -190,12 +190,24 @@ export async function fetchCreatorLatestPinsPidgets(username, options = {}) {
     follower_count: parseCleanMetric(rawUser.follower_count ?? 0, 0, { preserveCeiling: true, cap: 0 })
   };
 
-  const pins = [];
-  for (const p of (pidgetsData?.data?.pins || [])) {
-    const formatted = formatPidgetsWidgetPin(p, cleanUsername, rssParsed);
-    if (formatted) pins.push(formatted);
-  }
+  const pins = collectUniqueFormattedPidgetsPins(pidgetsData?.data?.pins, cleanUsername, rssParsed);
   return { ok: true, status: pidgetsStatus || 200, rss_status: rssStatus || 0, breaker_host: 'pidgets', user, pins, count: pins.length };
+}
+
+function collectUniqueFormattedPidgetsPins(rawPins, username, rssData = null, board = null) {
+  const pins = [];
+  const seenIds = new Set();
+  for (const p of (Array.isArray(rawPins) ? rawPins : [])) {
+    const formatted = formatPidgetsWidgetPin(p, username, rssData, board);
+    if (!formatted) continue;
+    const pid = String(formatted.id || formatted.pin_id || '').trim();
+    if (pid) {
+      if (seenIds.has(pid)) continue;
+      seenIds.add(pid);
+    }
+    pins.push(formatted);
+  }
+  return pins;
 }
 
 /**
@@ -240,11 +252,7 @@ export async function fetchBoardPinsPidgets(username, boardSlug, options = {}) {
         ? { pubDatesByPinId: options.pubDatesByPinId || null, titlesByPinId: options.titlesByPinId || null }
         : null
     );
-    const pins = [];
-    for (const p of (Array.isArray(json?.data?.pins) ? json.data.pins : [])) {
-      const formatted = formatPidgetsWidgetPin(p, cleanUser, rssData, board);
-      if (formatted) pins.push(formatted);
-    }
+    const pins = collectUniqueFormattedPidgetsPins(json?.data?.pins, cleanUser, rssData, board);
     return { ok: true, pins, board, total: pins.length };
   } catch (err) {
     return buildPidgetsErr(err, { board: null });
@@ -277,11 +285,7 @@ export async function fetchSectionPinsPidgets(sectionId, options = {}) {
 
     const json = await res.json();
     const rawPins = Array.isArray(json?.data?.pins) ? json.data.pins : (Array.isArray(json?.pins) ? json.pins : []);
-    const pins = [];
-    for (const p of rawPins) {
-      const formatted = formatPidgetsWidgetPin(p, '');
-      if (formatted) pins.push(formatted);
-    }
+    const pins = collectUniqueFormattedPidgetsPins(rawPins, '');
     return { ok: true, pins, total: pins.length };
   } catch (err) {
     return buildPidgetsErr(err);

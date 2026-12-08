@@ -43,21 +43,38 @@ import {
 
 const VALID_BOARD_SORTS = new Set(['growing_7d', 'saves_desc', 'repins_desc', 'age_asc', 'pins_desc']);
 
-function resolveBoardSlugFromRow(boardRow, querySlug = '') {
-  const explicit = String(querySlug || '').trim();
-  const candidates = [boardRow?.url, explicit];
-  for (const raw of candidates) {
-    const s = String(raw || '').trim();
-    if (!s) continue;
-    const pathPart = /^https?:\/\//i.test(s)
-      ? (() => { try { return new URL(s).pathname; } catch (_) { return ''; } })()
-      : s;
+function resolveBoardTargetFromRow(boardRow, fallbackUsername = '', querySlug = '') {
+  let boardOwner = '';
+  let boardSlug = '';
+  const rawUrl = String(boardRow?.url || '').trim();
+  if (rawUrl) {
+    const pathPart = /^https?:\/\//i.test(rawUrl)
+      ? (() => { try { return new URL(rawUrl).pathname; } catch (_) { return ''; } })()
+      : rawUrl.split(/[?#]/)[0];
     const parts = pathPart.split('/').filter(Boolean);
-    if (parts.length >= 2) return parts[1];
-    if (parts.length === 1 && !/^https?:/i.test(s)) return parts[0];
+    if (parts.length >= 2) {
+      boardOwner = normalizePinterestUsername(parts[0]);
+      boardSlug = parts[1];
+    } else if (parts.length === 1 && !/^https?:/i.test(rawUrl)) {
+      boardSlug = parts[0];
+    }
   }
-  const name = decodeHtmlEntities(String(boardRow?.name || '')).trim().toLowerCase();
-  return name ? name.replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '') : '';
+  if (!boardOwner) {
+    let meta = boardRow?.metadata;
+    if (typeof meta === 'string') { try { meta = JSON.parse(meta); } catch (_) { meta = null; } }
+    boardOwner = normalizePinterestUsername(meta?.owner_username || '') || normalizePinterestUsername(fallbackUsername) || String(fallbackUsername || '').trim().toLowerCase();
+  }
+  if (!boardSlug) {
+    const explicit = String(querySlug || '').trim().split(/[?#]/)[0];
+    const parts = explicit ? explicit.split('/').filter(Boolean) : [];
+    if (parts.length >= 2) boardSlug = parts[1];
+    else if (parts.length === 1) boardSlug = parts[0];
+  }
+  if (!boardSlug) {
+    const name = decodeHtmlEntities(String(boardRow?.name || '')).trim().toLowerCase();
+    boardSlug = name ? name.replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '') : '';
+  }
+  return { boardOwner, boardSlug };
 }
 
 async function tagPidgetsPinsWithWorkspaceDb(sql, rawPins, numericWid) {
@@ -311,7 +328,7 @@ export async function creatorsBoardsRoutesPlugin(app) {
     }
 
     const boardRows = await sql`
-      SELECT cb.id, cb.board_id, cb.competitor_id, cb.name, cb.url, cb.pin_count, cb.follower_count
+      SELECT cb.id, cb.board_id, cb.competitor_id, cb.name, cb.url, cb.pin_count, cb.follower_count, cb.metadata
       FROM competitor_boards cb
       WHERE cb.board_id = ${boardId} AND cb.competitor_id = ${ownedCompId}
       LIMIT 1;
@@ -324,12 +341,15 @@ export async function creatorsBoardsRoutesPlugin(app) {
     if (await guardDirectModeCircuitBreaker(env, reply, 'pidgets')) return;
 
     try {
-      const resolvedUsername = own.owned?.username || cleanUser;
-      const boardSlug = resolveBoardSlugFromRow(boardRow, searchParams.get('slug') || '');
-      if (!boardSlug) {
+      const { boardOwner, boardSlug } = resolveBoardTargetFromRow(
+        boardRow,
+        own.owned?.username || cleanUser,
+        searchParams.get('slug') || ''
+      );
+      if (!boardOwner || !boardSlug) {
         return apiError('BAD_REQUEST', 'Board slug could not be resolved for preview', 400);
       }
-      const res = await fetchBoardPinsPidgets(resolvedUsername, boardSlug);
+      const res = await fetchBoardPinsPidgets(boardOwner, boardSlug);
       if (res?.status === 429 || res?.status === 403) {
         await tripPinterestCircuitBreaker(env, `HTTP ${res.status} in /api/creators/:username/boards/:boardId/latest-pins`, 900, 'pidgets').catch(() => {});
       }

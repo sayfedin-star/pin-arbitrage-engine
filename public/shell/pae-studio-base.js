@@ -353,7 +353,14 @@
         var data = await readJsonData(res);
         if (!req.isCurrent()) return;
         if (res.ok && data && data.success !== false) {
-          ctx.visualFeedPins = Array.isArray(data.pins) ? data.pins : [];
+          var seenPinIds = new Set();
+          ctx.visualFeedPins = (Array.isArray(data.pins) ? data.pins : []).filter(function(p) {
+            var pid = String((p && (p.id || p.pin_id)) || '').trim();
+            if (!pid) return true;
+            if (seenPinIds.has(pid)) return false;
+            seenPinIds.add(pid);
+            return true;
+          });
           if (data.user) ctx.visualFeedUser = data.user;
           if (isBoard && data.board && data.board.name) ctx.boardFeedModalTitle = decodeEntityText(data.board.name);
           ctx.visualFeedError = '';

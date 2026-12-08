@@ -66,7 +66,7 @@ export function renderCreatorVisualFeedModal(_opts = {}) {
         </div>
 
         <div x-show="!isVisualFeedLoading && visualFeedPins.length > 0" class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3">
-          <template x-for="p in visualFeedPins" :key="p.id || p.pin_id">
+          <template x-for="(p, idx) in visualFeedPins" :key="(p.id || p.pin_id || 'pin') + '-' + idx">
             <div class="group relative rounded-xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-col hover:border-slate-400 dark:hover:border-slate-600 transition">
               <div class="relative w-full aspect-[2/3] shrink-0 overflow-hidden bg-slate-100 dark:bg-slate-950">
                 <img :src="safeImg(resolveHdImageUrl(p.image_hd_url || p.image_large_url || p.image_url))"
