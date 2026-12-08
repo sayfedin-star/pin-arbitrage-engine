@@ -110,7 +110,7 @@ export function sanitizeFolderPinGraphRules(raw) {
     if (!Number.isFinite(n) || n < 1) {
       throw createHttpError(400, 'pin_graph_rules.seed_dedup_days must be a positive finite number.');
     }
-    out.seed_dedup_days = Math.min(90, Math.max(1, Math.round(n)));
+    out.seed_dedup_days = Math.min(365, Math.max(1, Math.round(n)));
   }
   if (raw.engine_mode !== undefined && raw.engine_mode !== null && raw.engine_mode !== '') {
     const em = typeof raw.engine_mode === 'string' ? raw.engine_mode.trim().toLowerCase() : '';

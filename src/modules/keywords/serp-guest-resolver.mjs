@@ -295,6 +295,8 @@ export async function resolveGuestCandidatesWithMultiSignal(sql, {
       )
       JOIN universal_master_pins ump
         ON ump.image_signature = g.image_signature
+       AND ump.image_signature IS NOT NULL
+       AND ump.image_signature <> ''
       LEFT JOIN keyword_serp_positions ksp_cur
         ON ksp_cur.workspace_id = ${workspaceId}
        AND ksp_cur.keyword_id = ${keywordId}

@@ -193,14 +193,8 @@ export async function crawlKeywordSERP(sql, keywordId, optionsOrCookie = {}, may
     const excludeBoardsAndSuggestions = options.exclude_boards_and_suggestions ?? appSettings.exclude_boards_and_suggestions ?? true;
     const excludeIgnoredPins = options.exclude_ignored_pins ?? appSettings.exclude_ignored_pins ?? true;
 
-    const guestOnlyDiscovery = typeof options.guest_only_discovery === 'boolean'
-      ? options.guest_only_discovery
-      : Boolean(effectiveWsSettings?.guest_only_discovery === true || appSettings?.guest_only_discovery === true);
-
     let rawCookie = '';
-    if (guestOnlyDiscovery) {
-      rawCookie = '';
-    } else if (hasExplicitCookie) {
+    if (hasExplicitCookie) {
       rawCookie = String(explicitCookie).trim();
     } else if (effectiveResolvedCookie) {
       rawCookie = effectiveResolvedCookie.rawCookie || '';

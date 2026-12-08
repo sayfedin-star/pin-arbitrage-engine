@@ -9,54 +9,35 @@
 
 import { renderClientJsScriptTag } from './client-assets.mjs';
 import { renderCommandPaletteModalHtml } from './app-sidebar-palette-modal.mjs';
+import { compactHtmlFragment } from './shared-head.mjs';
 
-function renderWorkspaceSwitcherHtml({ isMobile = false } = {}) {
-  const wrapClass = isMobile
-    ? 'relative'
-    : 'relative pb-3 border-b border-slate-200 dark:border-slate-800';
-  const btnCollapseAttr = isMobile
-    ? ''
-    : `\n          :class="isSidebarCollapsed ? '!w-10 !h-10 !mx-auto !justify-center !p-0' : ''"`;
-  const innerCollapseAttr = isMobile
-    ? ''
-    : ` :class="isSidebarCollapsed ? '!space-x-0 justify-center' : ''"`;
-  const clickExpr = isMobile
-    ? 'open = !open'
-    : 'isSidebarCollapsed ? (toggleSidebar(), open = true) : (open = !open)';
-  const menuShowExpr = isMobile ? 'open' : 'open && !isSidebarCollapsed';
-  const menuClass = isMobile
-    ? 'mt-1.5 p-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-lg space-y-1'
-    : 'absolute left-0 right-0 mt-1.5 z-50 p-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xl space-y-1';
-  const labelHtml = isMobile
-    ? `<span class="truncate" x-text="activeWorkspaceName()">Default Workspace</span>`
-    : `<div x-show="!isSidebarCollapsed" class="min-w-0 text-left">
-              <div class="text-[9px] font-mono uppercase tracking-wider text-slate-500 dark:text-slate-400 leading-none mb-0.5">Workspace</div>
-              <div class="truncate text-xs font-semibold leading-tight" x-text="activeWorkspaceName()">Default Workspace</div>
-            </div>`;
-  const chevronShow = isMobile ? '' : 'x-show="!isSidebarCollapsed" ';
-
+function renderWorkspaceSwitcherHtml() {
   return `
-        <div x-data="paeWorkspaceSwitcher()" x-init="init()" class="${wrapClass}">
+        <div x-data="paeWorkspaceSwitcher()" x-init="init()" class="relative pb-3 border-b border-slate-200 dark:border-slate-800">
           <button
             type="button"
-            @click="${clickExpr}"
+            @click="(isSidebarCollapsed && !isMobileMenuOpen) ? (toggleSidebar(), open = true) : (open = !open)"
             :aria-expanded="open ? 'true' : 'false'"
             :title="'Workspace: ' + activeWorkspaceName()"
             aria-label="Switch Active Workspace"
-            class="w-full flex items-center justify-between px-2.5 py-2 rounded-xl text-xs font-semibold bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"${btnCollapseAttr}>
-            <div class="flex items-center space-x-2 min-w-0"${innerCollapseAttr}>
+            class="w-full flex items-center justify-between px-2.5 py-2 rounded-xl text-xs font-semibold bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500"
+            :class="(isSidebarCollapsed && !isMobileMenuOpen) ? '!w-10 !h-10 !mx-auto !justify-center !p-0' : ''">
+            <div class="flex items-center space-x-2 min-w-0" :class="(isSidebarCollapsed && !isMobileMenuOpen) ? '!space-x-0 justify-center' : ''">
               <span class="w-6 h-6 rounded-lg bg-slate-200/80 dark:bg-slate-700 text-slate-700 dark:text-slate-200 flex items-center justify-center shrink-0">
                 <i data-lucide="layers" class="w-3.5 h-3.5" aria-hidden="true"></i>
               </span>
-              ${labelHtml}
+              <div x-show="isMobileMenuOpen || !isSidebarCollapsed" class="min-w-0 text-left">
+                <div class="text-[9px] font-mono uppercase tracking-wider text-slate-500 dark:text-slate-400 leading-none mb-0.5">Workspace</div>
+                <div class="truncate text-xs font-semibold leading-tight" x-text="activeWorkspaceName()">Default Workspace</div>
+              </div>
             </div>
-            <i ${chevronShow}data-lucide="chevrons-up-down" class="w-3.5 h-3.5 text-slate-400 shrink-0" aria-hidden="true"></i>
+            <i x-show="isMobileMenuOpen || !isSidebarCollapsed" data-lucide="chevrons-up-down" class="w-3.5 h-3.5 text-slate-400 shrink-0" aria-hidden="true"></i>
           </button>
           <div
-            x-show="${menuShowExpr}"
+            x-show="open && (isMobileMenuOpen || !isSidebarCollapsed)"
             x-cloak
             @click.outside="open = false"
-            class="${menuClass}">
+            class="absolute left-0 right-0 mt-1.5 z-50 p-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xl space-y-1">
             <template x-for="ws in workspaces" :key="ws.id">
               <button
                 type="button"
@@ -248,8 +229,8 @@ export function renderAppSidebar({
 
   const inactiveClass = 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800/80 hover:text-slate-900 dark:hover:text-slate-100 border border-transparent font-medium';
   const activeClass = 'bg-slate-900 text-white font-semibold border border-slate-900 shadow-xs dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100';
-  const iconActive = 'text-white dark:text-slate-900 shrink-0';
-  const iconInactive = 'text-slate-400 dark:text-slate-500 shrink-0';
+  const iconActive = 'text-white dark:text-slate-900';
+  const iconInactive = 'text-slate-400 dark:text-slate-500';
 
   const darkExpr = 'isDark';
   const loadingExpr = refreshLoadingExpr || (isDashboardSpa ? 'isLoading' : '');
@@ -267,47 +248,37 @@ export function renderAppSidebar({
     { key: 'settings', href: '/settings', label: 'Settings', icon: 'settings', active: resolvedNavKey === 'settings' }
   ];
 
-  const renderDesktopNavItems = () => NAV_ITEMS.map((item) => `
+  const renderNavItems = () => NAV_ITEMS.map((item) => `
           <a
             href="${item.href}"
-            data-nav-key="${item.key}"${item.active ? '\n            aria-current="page"' : ''}
-            class="relative flex items-center w-full justify-between px-3 py-2 rounded-xl text-xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500 ${item.active ? activeClass : inactiveClass}"
-            :class="isSidebarCollapsed ? '!w-10 !h-10 !justify-center !p-0' : 'w-full justify-between px-3 py-2'"
-            title="${item.label}">
-            <div class="flex items-center space-x-2.5" :class="isSidebarCollapsed ? '!space-x-0 justify-center' : 'space-x-2.5'">
-              <i data-lucide="${item.icon}" class="w-4 h-4 shrink-0 ${item.active ? iconActive : iconInactive}" aria-hidden="true"></i>
-              <span x-show="!isSidebarCollapsed" class="truncate">${item.label}</span>
-            </div>
-          </a>`).join('\n');
-
-  const renderMobileNavItems = () => NAV_ITEMS.map((item) => `
-          <a
-            href="${item.href}"
-            data-nav-key="${item.key}"${item.active ? '\n            aria-current="page"' : ''}
+            data-nav-key="${item.key}"${item.active ? ' aria-current="page"' : ''}
             @click="isMobileMenuOpen = false"
-            class="w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500 ${item.active ? activeClass : inactiveClass}">
-            <div class="flex items-center space-x-2.5">
+            class="relative flex items-center w-full justify-between px-3 py-2 rounded-xl text-xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500 ${item.active ? activeClass : inactiveClass}"
+            :class="(isSidebarCollapsed && !isMobileMenuOpen) ? '!w-10 !h-10 !justify-center !p-0' : ''"
+            title="${item.label}">
+            <div class="flex items-center space-x-2.5" :class="(isSidebarCollapsed && !isMobileMenuOpen) ? '!space-x-0 justify-center' : ''">
               <i data-lucide="${item.icon}" class="w-4 h-4 shrink-0 ${item.active ? iconActive : iconInactive}" aria-hidden="true"></i>
-              <span>${item.label}</span>
+              <span x-show="isMobileMenuOpen || !isSidebarCollapsed" class="truncate">${item.label}</span>
             </div>
           </a>`).join('\n');
 
-  const renderFooterShortcut = (isMobile) => `
+  const renderFooterShortcut = () => `
         <button
           type="button"
-          @click="window.dispatchEvent(new CustomEvent('pae:open-command-palette'))${isMobile ? '; isMobileMenuOpen = false' : ''}"
-          class="flex items-center rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 transition active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500 cursor-pointer w-full justify-between px-3 py-2 text-xs font-medium"${isMobile ? '' : ' :class="isSidebarCollapsed ? \'!w-10 !h-10 !p-0 !justify-center mx-auto\' : \'w-full justify-between px-3 py-2\'"'}
+          @click="window.dispatchEvent(new CustomEvent('pae:open-command-palette')); isMobileMenuOpen = false"
+          class="flex items-center rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 transition active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500 cursor-pointer w-full justify-between px-3 py-2 text-xs font-medium"
+          :class="(isSidebarCollapsed && !isMobileMenuOpen) ? '!w-10 !h-10 !p-0 !justify-center mx-auto' : ''"
           title="Quick Jump &amp; Search (Cmd+K)">
-          <span class="flex items-center truncate space-x-2"${isMobile ? '' : ' :class="isSidebarCollapsed ? \'!space-x-0 justify-center\' : \'space-x-2\'"'}>
+          <span class="flex items-center truncate space-x-2" :class="(isSidebarCollapsed && !isMobileMenuOpen) ? '!space-x-0 justify-center' : ''">
             <i data-lucide="command" class="w-3.5 h-3.5 shrink-0 text-slate-400 dark:text-slate-500" aria-hidden="true"></i>
-            <span ${isMobile ? '' : 'x-show="!isSidebarCollapsed" '}class="truncate text-[11px]">Quick Search</span>
+            <span x-show="isMobileMenuOpen || !isSidebarCollapsed" class="truncate text-[11px]">Quick Search</span>
           </span>
-          <kbd ${isMobile ? '' : 'x-show="!isSidebarCollapsed" '}class="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-950 text-[10px] font-mono text-slate-500 dark:text-slate-400 border border-slate-200 dark:border-slate-700">Cmd+K</kbd>
+          <kbd x-show="isMobileMenuOpen || !isSidebarCollapsed" class="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-950 text-[10px] font-mono text-slate-500 dark:text-slate-400 border border-slate-200 dark:border-slate-700">Cmd+K</kbd>
         </button>`;
 
   const mobBtnCls = 'p-2 rounded-xl border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500 cursor-pointer';
 
-  return `
+  const html = `
   <a href="#main-content" class="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[100] focus:px-4 focus:py-2 focus:rounded-xl focus:bg-slate-900 focus:text-white dark:focus:bg-slate-100 dark:focus:text-slate-900 focus:text-xs focus:font-semibold focus:shadow-lg">Skip to main content</a>
 
   ${hasCustomHeader ? '' : `<!-- Mobile Top Header -->
@@ -337,57 +308,27 @@ export function renderAppSidebar({
     </div>
   </header>`}
 
-  <!-- Mobile Drawer -->
+  <!-- Mobile Drawer Backdrop -->
   <div
     x-show="isMobileMenuOpen"
     x-cloak
-    class="fixed inset-0 z-50 md:hidden bg-slate-950/60 backdrop-blur-xs transition-opacity"
+    class="fixed inset-0 z-40 md:hidden bg-slate-950/60 backdrop-blur-xs transition-opacity"
     @click="isMobileMenuOpen = false"
-    @keydown.escape.window="isMobileMenuOpen = false">
-    <div
-      class="w-72 bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 h-full flex flex-col justify-between p-5 space-y-4 shadow-2xl overflow-y-auto"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Navigation Menu"
-      @click.stop>
-      <div class="space-y-4">
-        <div class="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-800">
-          <a href="/radar" class="flex items-center space-x-2.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500 rounded-lg">
-            <div class="h-9 w-9 rounded-xl bg-slate-900 dark:bg-slate-100 flex items-center justify-center text-white dark:text-slate-900 shadow-xs">
-              <i data-lucide="cpu" class="w-5 h-5" aria-hidden="true"></i>
-            </div>
-            <div>
-              <div class="font-bold text-sm text-slate-900 dark:text-slate-100">Pin Arbitrage</div>
-              <div class="text-[10px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">Workspace</div>
-            </div>
-          </a>
-          <button type="button" @click="isMobileMenuOpen = false" aria-label="Close Navigation Menu" class="text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 p-1 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500 cursor-pointer">
-            <i data-lucide="x" class="w-5 h-5" aria-hidden="true"></i>
-          </button>
-        </div>
-        ${renderWorkspaceSwitcherHtml({ isMobile: true })}
-        <nav class="space-y-1" aria-label="Primary Mobile Navigation">
-          ${renderMobileNavItems()}
-        </nav>
-      </div>
-      <div class="pt-3 border-t border-slate-200 dark:border-slate-800">
-        ${renderFooterShortcut(true)}
-      </div>
-    </div>
-  </div>
+    @keydown.escape.window="isMobileMenuOpen = false"></div>
 
-  <!-- Desktop Permanent Sidebar -->
+  <!-- Unified Responsive Sidebar (Desktop Permanent + Mobile Slide-Over) -->
   <aside
-    class="hidden md:flex fixed inset-y-0 left-0 z-40 w-64 lg:w-72 bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 flex-col justify-between shadow-xs overflow-y-auto overflow-x-hidden transition-all duration-300 ease-in-out"
-    :class="isSidebarCollapsed ? '!w-20' : 'w-64 lg:w-72'">
+    aria-label="Navigation Menu"
+    class="fixed inset-y-0 left-0 z-50 md:z-40 bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 flex-col justify-between shadow-2xl md:shadow-xs overflow-y-auto overflow-x-hidden transition-all duration-300 ease-in-out"
+    :class="isMobileMenuOpen ? 'flex w-72' : (isSidebarCollapsed ? 'hidden md:flex !w-20' : 'hidden md:flex w-64 lg:w-72')">
 
-    <div class="p-4 lg:p-5 space-y-4 transition-all duration-300" :class="isSidebarCollapsed ? '!p-3 space-y-4' : 'p-4 lg:p-5 space-y-4'">
-      <div class="flex items-center justify-between transition-all duration-300" :class="isSidebarCollapsed ? 'flex-col space-y-2.5 items-center !justify-center' : 'justify-between'">
-        <a href="/radar" class="flex items-center space-x-3 overflow-hidden group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500 rounded-xl">
+    <div class="p-4 lg:p-5 space-y-4 transition-all duration-300" :class="(isSidebarCollapsed && !isMobileMenuOpen) ? '!p-3 space-y-4' : 'p-4 lg:p-5 space-y-4'">
+      <div class="flex items-center justify-between transition-all duration-300" :class="(isSidebarCollapsed && !isMobileMenuOpen) ? 'flex-col space-y-2.5 items-center !justify-center' : 'justify-between'">
+        <a href="/radar" @click="isMobileMenuOpen = false" class="flex items-center space-x-3 overflow-hidden group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500 rounded-xl">
           <div class="h-10 w-10 rounded-xl bg-slate-900 dark:bg-slate-100 flex items-center justify-center shadow-xs text-white dark:text-slate-900 shrink-0 transition">
             <i data-lucide="cpu" class="w-5 h-5" aria-hidden="true"></i>
           </div>
-          <div x-show="!isSidebarCollapsed" x-transition.opacity.duration.200ms class="overflow-hidden whitespace-nowrap">
+          <div x-show="isMobileMenuOpen || !isSidebarCollapsed" x-transition.opacity.duration.200ms class="overflow-hidden whitespace-nowrap">
             <span class="font-bold text-sm lg:text-base tracking-tight text-slate-900 dark:text-slate-100 truncate block">Pin Arbitrage</span>
             <span class="text-[10px] font-mono text-slate-500 dark:text-slate-400">Intelligence Studio</span>
           </div>
@@ -395,9 +336,17 @@ export function renderAppSidebar({
 
         <button
           type="button"
+          @click="isMobileMenuOpen = false"
+          aria-label="Close Navigation Menu"
+          class="md:hidden text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 p-1 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500 cursor-pointer">
+          <i data-lucide="x" class="w-5 h-5" aria-hidden="true"></i>
+        </button>
+
+        <button
+          type="button"
           @click="toggleSidebar()"
-          class="p-1.5 rounded-lg text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition active:scale-95 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500 cursor-pointer"
-          :class="isSidebarCollapsed ? 'w-8 h-8 flex items-center justify-center' : ''"
+          class="hidden md:inline-flex p-1.5 rounded-lg text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 transition active:scale-95 shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500 cursor-pointer"
+          :class="isSidebarCollapsed ? 'w-8 h-8 items-center justify-center' : ''"
           :title="isSidebarCollapsed ? 'Expand Sidebar (Ctrl+B)' : 'Collapse Sidebar (Ctrl+B)'"
           aria-label="Toggle Sidebar">
           <span x-show="!isSidebarCollapsed" class="inline-flex items-center justify-center"><i data-lucide="chevrons-left" class="w-4 h-4" aria-hidden="true"></i></span>
@@ -405,23 +354,23 @@ export function renderAppSidebar({
         </button>
       </div>
 
-      ${renderWorkspaceSwitcherHtml({ isMobile: false })}
+      ${renderWorkspaceSwitcherHtml()}
 
-      <nav class="space-y-1 pt-1" aria-label="Primary Navigation" :class="isSidebarCollapsed ? 'flex flex-col items-center' : ''">
-        ${renderDesktopNavItems()}
+      <nav class="space-y-1 pt-1" aria-label="Primary Navigation" :class="(isSidebarCollapsed && !isMobileMenuOpen) ? 'flex flex-col items-center' : ''">
+        ${renderNavItems()}
       </nav>
     </div>
 
-    <div class="p-4 space-y-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 transition-all duration-300" :class="isSidebarCollapsed ? '!p-3 !space-y-2' : 'p-4 space-y-3'">
-      ${renderFooterShortcut(false)}
+    <div class="p-4 space-y-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 transition-all duration-300" :class="(isSidebarCollapsed && !isMobileMenuOpen) ? '!p-3 !space-y-2' : 'p-4 space-y-3'">
+      ${renderFooterShortcut()}
       ${!showTopbar ? `
-      <div :class="isSidebarCollapsed ? 'flex flex-col space-y-2 items-center' : 'flex items-center justify-between pt-1'">
-        <button type="button" @click="toggleTheme()" class="flex items-center justify-center rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800 transition active:scale-95 shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500 cursor-pointer" :class="isSidebarCollapsed ? 'w-10 h-10 p-0' : 'flex-1 mr-2 space-x-2 py-2 px-3'" title="Switch Theme" aria-label="Toggle theme">
+      <div :class="(isSidebarCollapsed && !isMobileMenuOpen) ? 'flex flex-col space-y-2 items-center' : 'flex items-center justify-between pt-1'">
+        <button type="button" @click="toggleTheme()" class="flex items-center justify-center rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800 transition active:scale-95 shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500 cursor-pointer" :class="(isSidebarCollapsed && !isMobileMenuOpen) ? 'w-10 h-10 p-0' : 'flex-1 mr-2 space-x-2 py-2 px-3'" title="Switch Theme" aria-label="Toggle theme">
           <span x-show="!${darkExpr}" class="inline-flex items-center justify-center"><i data-lucide="moon" class="w-3.5 h-3.5" aria-hidden="true"></i></span>
           <span x-show="${darkExpr}" class="inline-flex items-center justify-center"><i data-lucide="sun" class="w-3.5 h-3.5" aria-hidden="true"></i></span>
-          <span x-show="!isSidebarCollapsed" x-text="${darkExpr} ? 'Light' : 'Dark'"></span>
+          <span x-show="isMobileMenuOpen || !isSidebarCollapsed" x-text="${darkExpr} ? 'Light' : 'Dark'"></span>
         </button>
-        <button type="button" @click="${refreshHandler}"${disabledRefreshAttr} class="flex items-center justify-center rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 transition active:scale-95 shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500 cursor-pointer" :class="isSidebarCollapsed ? 'w-10 h-10 p-0' : 'p-2'" title="Refresh Data" aria-label="Refresh Data">
+        <button type="button" @click="${refreshHandler}"${disabledRefreshAttr} class="flex items-center justify-center rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 transition active:scale-95 shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-500 cursor-pointer" :class="(isSidebarCollapsed && !isMobileMenuOpen) ? 'w-10 h-10 p-0' : 'p-2'" title="Refresh Data" aria-label="Refresh Data">
           <i data-lucide="rotate-cw"${loadingSpinAttr} class="w-4 h-4" aria-hidden="true"></i>
         </button>
       </div>` : ''}
@@ -430,6 +379,6 @@ export function renderAppSidebar({
 
   ${showTopbar ? renderAppTopbar({ refreshHandler, isDashboardSpa, refreshLoadingExpr, customHeaderLeftHtml, customHeaderRightHtml }) : ''}
   ${renderCommandPaletteModalHtml()}
-${renderClientJsScriptTag('command-palette')}
 `;
+  return `${compactHtmlFragment(html)}\n${renderClientJsScriptTag('command-palette')}\n`;
 }

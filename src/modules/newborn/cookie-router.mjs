@@ -32,10 +32,12 @@ import {
   extractRetryAfterHeader,
   executeRouterNetworkFetch,
   extractPwsInitialProps,
-  collectPinsFromSsrTree,
+  collectPinsFromSsrTree
+} from './cookie-router-ssr.mjs';
+import {
   buildZoneARelatedModulesHeaders,
   fetchRelatedModulesWithZoneA
-} from './cookie-router-ssr.mjs';
+} from './cookie-router-related.mjs';
 
 export {
   normalizeHeadersToPlainObject,

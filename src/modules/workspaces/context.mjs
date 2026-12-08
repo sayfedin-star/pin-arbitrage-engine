@@ -31,7 +31,8 @@ import {
   normalizeNewbornCadenceDays,
   normalizeRelatedPinEngineMode,
   normalizePinGraphRules,
-  buildRelatedPinsStatus
+  buildRelatedPinsStatus,
+  computeWorkspaceZoneRoutingMode
 } from './settings-helpers.mjs';
 
 export {
@@ -51,7 +52,8 @@ export {
   normalizeNewbornCadenceDays,
   normalizeRelatedPinEngineMode,
   normalizePinGraphRules,
-  buildRelatedPinsStatus
+  buildRelatedPinsStatus,
+  computeWorkspaceZoneRoutingMode
 };
 
 export {

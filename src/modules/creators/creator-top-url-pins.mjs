@@ -149,7 +149,7 @@ export async function getTopDestinationUrlPins(sql, competitorId, {
             (${effectiveFullSweep} = TRUE AND cbp.competitor_id = ${numericId})
             OR (${cleanUsername} <> '' AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ${cleanUsername} AND ${visiblePinFilterSql})
           ))
-          OR (${activeScope} IN ('ecosystem', 'curators') AND ${primaryDomain} <> '' AND ump.clean_domain = ${primaryDomain}
+          OR (${activeScope} IN ('ecosystem', 'curators') AND ${primaryDomain} <> '' AND ump.clean_domain IS NOT NULL AND ump.clean_domain <> '' AND ump.clean_domain = ${primaryDomain}
             AND ${visiblePinFilterSql}
             AND (${activeScope} = 'ecosystem' OR (cbp.competitor_id IS NULL AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) <> ${cleanUsername})))
         )

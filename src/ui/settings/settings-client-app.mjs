@@ -273,6 +273,13 @@ window.settingsApp = function settingsApp() {
         if (data.settings && typeof data.settings === 'object') {
           this._hydrateSettingsForm(data.settings, data);
         }
+        if (this.cookieHealth !== 'decrypt_failed') {
+          this.cookieZoneMode = this.form.guest_only_discovery
+            ? 'pure_guest_discovery_override'
+            : (this.cookieHealth === 'expired'
+                ? 'guest_zero_cookie_fallback'
+                : (this.hasCookie ? 'two_zone_auth_plus_zero_cookie' : 'guest_zero_cookie_fallback'));
+        }
         this.setDefaultCapsuleMode(this.defaultCapsuleMode);
         this.notify('Workspace settings saved', 'success');
       } catch (err) {
@@ -386,7 +393,7 @@ window.settingsApp = function settingsApp() {
         this.cookieHealth = 'missing';
         this.cookieCheckedAt = data.cookie_checked_at || null;
         this.cookieLastError = null;
-        this.cookieZoneMode = 'guest_zero_cookie_fallback';
+        this.cookieZoneMode = data.zone_routing_mode || (this.form.guest_only_discovery ? 'pure_guest_discovery_override' : 'guest_zero_cookie_fallback');
         this.notify('Session cookie cleared', 'success');
       } catch (err) {
         this.notify(err.message || 'Could not clear cookie', 'error');

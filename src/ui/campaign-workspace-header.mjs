@@ -12,7 +12,7 @@
  * - Settings: /campaigns/:id/settings
  */
 
-import { escapeHtml } from './shared-head.mjs';
+import { escapeHtml, compactHtmlFragment } from './shared-head.mjs';
 
 const escapeAttrJs = (str) => String(str ?? '')
   .replace(/\\/g, '\\\\')
@@ -94,7 +94,7 @@ export function renderCampaignWorkspaceHeader({
                 ? "typeof refreshPulse === 'function' ? refreshPulse(true) : window.location.reload()"
                 : "typeof loadActiveFolder === 'function' ? loadActiveFolder(true) : (typeof runCrossoverAnalysis === 'function' ? runCrossoverAnalysis(true) : (typeof loadFolders === 'function' ? loadFolders() : window.location.reload()))";
 
-  return `
+  return compactHtmlFragment(`
   <!-- Shared Campaign Workspace Header -->
   <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xs relative z-30 flex flex-col mb-6">
     <!-- Top Identity Bar -->
@@ -242,5 +242,5 @@ export function renderCampaignWorkspaceHeader({
       </div>
     </div>
   </div>
-  `;
+  `);
 }

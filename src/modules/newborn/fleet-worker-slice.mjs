@@ -5,8 +5,50 @@
  * Used by `src/modules/newborn/fleet-work-units.mjs`.
  */
 
+import { CANONICAL_SURFACE_IDS, normalizeSurfaceKey } from './settings-catalogs.mjs';
+
 function isPlainObj(val) {
   return Boolean(val) && typeof val === 'object' && !Array.isArray(val);
+}
+
+/**
+ * Normalizes `discovery.enabled_surfaces` tokens (case, whitespace, hyphens, and official aliases)
+ * while retaining the cleaned raw token so umbrella aliases like `'boards'` match both board surfaces.
+ */
+export function buildNormalizedEnabledSurfaceSet(rawList) {
+  if (!Array.isArray(rawList)) return null;
+  const out = new Set();
+  for (const item of rawList) {
+    if (typeof item !== 'string') continue;
+    const clean = item.trim().toLowerCase().replace(/[\s-]+/g, '_');
+    if (clean) out.add(clean);
+    const canon = normalizeSurfaceKey(clean);
+    if (canon) out.add(canon);
+  }
+  return out;
+}
+
+/**
+ * Deterministically merges all matching surface overrides (aliases first, canonical key last)
+ * into a single plain object, normalizing boolean shorthands (`{ search: false }`).
+ */
+export function mergeSurfaceOverrideProps(surfObj, canonicalKey, extraAlias = null) {
+  if (!isPlainObj(surfObj)) return null;
+  const toObj = (v) => (typeof v === 'boolean' ? { enabled: v } : (isPlainObj(v) ? v : null));
+  let merged = null;
+  const applyVal = (v) => {
+    const obj = toObj(v);
+    if (obj) merged = merged ? { ...merged, ...obj } : { ...obj };
+  };
+  for (const [k, v] of Object.entries(surfObj)) {
+    if (k === canonicalKey) continue;
+    const clean = k.trim().toLowerCase().replace(/[\s-]+/g, '_');
+    if (normalizeSurfaceKey(k) === canonicalKey || (extraAlias && clean === extraAlias)) {
+      applyVal(v);
+    }
+  }
+  if (surfObj[canonicalKey] !== undefined) applyVal(surfObj[canonicalKey]);
+  return merged;
 }
 
 /**
@@ -94,12 +136,20 @@ export function buildMultiDimensionalWorkerSlice({ plan, myUnits, baseOverrides,
   const surf = workerOverrides.discovery.surfaces;
 
   if (!hasFullKeyword) {
+    // Clear enabled_surfaces & alias keys so normalizeNewbornSettings / workspace target folding
+    // strictly respect this shard's exact per-surface isolation (never re-enabling sibling surfaces).
+    delete workerOverrides.discovery.enabled_surfaces;
+    const mergeAlias = (canonKey, aliasKey) => {
+      const a = isPlainObj(surf[aliasKey]) ? surf[aliasKey] : {};
+      const c = isPlainObj(surf[canonKey]) ? surf[canonKey] : {};
+      return { ...a, ...c };
+    };
     const hasAnyBoardWork = hasBoardSlice || myBoards.length > 0;
-    surf.pin_serp_capsules = { ...(isPlainObj(surf.pin_serp_capsules) ? surf.pin_serp_capsules : {}), enabled: hasSearch };
-    surf.ideas_feeds = { ...(isPlainObj(surf.ideas_feeds) ? surf.ideas_feeds : {}), enabled: hasIdeas };
-    surf.fresh_boards = { ...(isPlainObj(surf.fresh_boards) ? surf.fresh_boards : {}), enabled: hasBoardSlice };
+    surf.pin_serp_capsules = { ...mergeAlias('pin_serp_capsules', 'search'), enabled: hasSearch };
+    surf.ideas_feeds = { ...mergeAlias('ideas_feeds', 'idea_page'), enabled: hasIdeas };
+    surf.fresh_boards = { ...mergeAlias('fresh_boards', 'boards'), enabled: hasBoardSlice };
     surf.board_more_ideas = {
-      ...(isPlainObj(surf.board_more_ideas) ? surf.board_more_ideas : {}),
+      ...mergeAlias('board_more_ideas', 'boards'),
       enabled: hasAnyBoardWork ? activity.boardMoreIdeasEnabled : false
     };
     surf.board_feed = {
@@ -107,6 +157,9 @@ export function buildMultiDimensionalWorkerSlice({ plan, myUnits, baseOverrides,
       enabled: hasAnyBoardWork ? activity.boardFeedEnabled : false
     };
     surf.home_feed = { ...(isPlainObj(surf.home_feed) ? surf.home_feed : {}), enabled: hasHomeFeed };
+    for (const k of Object.keys(surf)) {
+      if (!CANONICAL_SURFACE_IDS.has(k)) delete surf[k];
+    }
     if (myPinIds.length > 0) {
       surf.related_pin_snowball = { ...(isPlainObj(surf.related_pin_snowball) ? surf.related_pin_snowball : {}), enabled: true };
       workerOverrides.discovery.snowball = {
@@ -124,6 +177,16 @@ export function buildMultiDimensionalWorkerSlice({ plan, myUnits, baseOverrides,
     workerOverrides.discovery.surface_queries = surfaceQueries;
     if (activity.searchEnabled && hasIdeas && Array.isArray(plan?.keywords) && plan.keywords.length > 0) {
       workerOverrides.discovery.covered_search_queries = [...plan.keywords];
+    }
+  } else if (!hasHomeFeed && activity.homeFeedEnabled) {
+    if (Array.isArray(workerOverrides.discovery.enabled_surfaces)) {
+      workerOverrides.discovery.enabled_surfaces = workerOverrides.discovery.enabled_surfaces.filter(
+        (s) => normalizeSurfaceKey(s) !== 'home_feed'
+      );
+    }
+    surf.home_feed = { ...(isPlainObj(surf.home_feed) ? surf.home_feed : {}), enabled: false };
+    for (const k of Object.keys(surf)) {
+      if (k !== 'home_feed' && normalizeSurfaceKey(k) === 'home_feed') delete surf[k];
     }
   }
 

@@ -62,7 +62,11 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
   const dbSql = options.sql;
   const signal = options.signal || null;
   const dispatcher = options.dispatcher;
-  const maxFallbackCalls = Math.max(1, Number(options.maxFallbackCalls) || 40);
+  const rawMaxFallback = options.maxFallbackCalls;
+  const maxFallbackCalls = (rawMaxFallback !== undefined && rawMaxFallback !== null && Number.isFinite(Number(rawMaxFallback)))
+    ? Math.max(0, Math.round(Number(rawMaxFallback)))
+    : 40;
+  const maxPidgetsCandidates = Math.max(50, Math.min(1000, Math.round(Number(options.maxPidgetsCandidates) || 500)));
   const batchPidgetsFn = typeof options.fetchPinsBatchFromPidgets === 'function'
     ? options.fetchPinsBatchFromPidgets
     : fetchPinsBatchFromPidgets;
@@ -74,23 +78,20 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
     let candidatesNeedingEnrichment = Array.isArray(candidatesOverride) ? candidatesOverride : null;
     if (!candidatesNeedingEnrichment) {
       candidatesNeedingEnrichment = await dbSql`
-        (
-          SELECT candidate_pin_id, saves, daily_velocity, pin_created_at,
-                 CASE WHEN pin_created_at IS NOT NULL THEN age_days ELSE NULL END AS age_days
-          FROM candidate_graph_nodes
-          WHERE seed_pin_id = ${seedPinId} AND (repins IS NULL OR saves IS NULL)
-          ORDER BY daily_velocity DESC NULLS LAST
-          LIMIT 150
-        )
-        UNION
-        (
-          SELECT candidate_pin_id, saves, daily_velocity, pin_created_at,
-                 CASE WHEN pin_created_at IS NOT NULL THEN age_days ELSE NULL END AS age_days
-          FROM candidate_graph_nodes
-          WHERE seed_pin_id = ${seedPinId} AND (repins IS NULL OR saves IS NULL)
-          ORDER BY saves DESC NULLS LAST
-          LIMIT 150
-        );
+        SELECT
+          candidate_pin_id,
+          saves,
+          daily_velocity,
+          pin_created_at,
+          CASE WHEN pin_created_at IS NOT NULL THEN age_days ELSE NULL END AS age_days
+        FROM candidate_graph_nodes
+        WHERE seed_pin_id = ${seedPinId}
+          AND (repins IS NULL OR saves IS NULL)
+        ORDER BY
+          saves DESC NULLS LAST,
+          pin_created_at DESC NULLS LAST,
+          extracted_at DESC NULLS LAST
+        LIMIT ${maxPidgetsCandidates};
       `;
     }
 
@@ -151,7 +152,7 @@ export async function enrichCandidatesWithPinMetrics(seedPinId, baseHeaders, can
       if (hasValidRepins && options.requireDeepFields !== true) {
         pidgetsHits++;
         pushEnriched(candidate, p.repins, p.saves);
-      } else if (fallbackCandidates.length < maxFallbackCalls) {
+      } else if (maxFallbackCalls > 0 && fallbackCandidates.length < maxFallbackCalls) {
         fallbackCandidates.push(candidate);
       }
     }

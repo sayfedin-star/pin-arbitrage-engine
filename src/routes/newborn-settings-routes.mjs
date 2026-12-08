@@ -54,7 +54,7 @@ export async function newbornSettingsRoutesPlugin(app) {
     const wsSettings = sql ? bundle.wsSettings : null;
     const [settings, cookieStatus] = await Promise.all([
       getNewbornSettings(sql, { workspaceId, preloadedRow: bundle.newbornSettings }),
-      getNewbornCookieStatus(sql, env, { workspaceId, resolvedCookie: bundle.resolvedCookie })
+      getNewbornCookieStatus(sql, env, { workspaceId, resolvedCookie: bundle.resolvedCookie, wsSettings })
     ]);
     const schedule = evaluateAutomationSchedule(settings);
     return jsonResponse({

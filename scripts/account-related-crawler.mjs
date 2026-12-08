@@ -28,6 +28,7 @@ import {
   extractRelatedResourceBookmark
 } from '../src/modules/related-pins/engine-requests.mjs';
 import { upsertCandidateGraphEdges } from '../src/modules/related-pins/graph-writer.mjs';
+import { enrichCandidatesWithPinMetrics } from './lib/cluster-intel-enrichment.mjs';
 import { runFleetLifecycle } from './lib/fleet-runner.mjs';
 import { redactCreator } from '../src/lib/ci-redaction.mjs';
 import {
@@ -64,9 +65,9 @@ async function crawlSeedPin(competitorId, seedPinId, targetUsername, options = {
   } else {
     const bundle = await getWorkspaceSettingsBundle(dbSql, workspaceId, { includeCookieEnc: true, env: options.env || process.env });
     wsEngineFromBundle = bundle?.wsSettings?.pin_graph_rules?.engine_mode || null;
-    if (bundle?.wsSettings?.guest_only_discovery === true || authStateRef.authDegraded) {
+    if (authStateRef.authDegraded) {
       resolvedCookie = '';
-      resolvedCookieSource = 'guest_only_mode';
+      resolvedCookieSource = 'guest_fallback';
     } else {
       resolvedCookie = bundle?.resolvedCookie?.rawCookie || '';
       if (!resolvedCookieSource && bundle?.resolvedCookie?.source) {
@@ -196,6 +197,18 @@ async function crawlSeedPin(competitorId, seedPinId, targetUsername, options = {
   }
 
   if (totalDiscoveredForSeed > 0) {
+    const shouldEnrich = options.enrichMetrics === true || (options.enrichMetrics !== false && typeof options.fetchImpl !== 'function');
+    if (shouldEnrich && !signal?.aborted) {
+      await enrichCandidatesWithPinMetrics(String(seedPinId), null, null, {
+        sql: dbSql,
+        signal,
+        dispatcher: undiciAgent || undefined,
+        maxFallbackCalls: 0,
+        ...(typeof options.fetchPinsBatchFromPidgets === 'function'
+          ? { fetchPinsBatchFromPidgets: options.fetchPinsBatchFromPidgets }
+          : {})
+      });
+    }
     await dbSql`
       UPDATE competitor_seed_pins
       SET last_crawled_at = NOW()
@@ -288,16 +301,15 @@ async function main(envOverride = process.env, argvOverride = process.argv, opti
   const getHoistedCookieForWs = async (targetWid) => {
     if (cookieCacheByWs.has(targetWid)) return cookieCacheByWs.get(targetWid);
     const bundle = await getWorkspaceSettingsBundle(sql, targetWid, { includeCookieEnc: true, env: envOverride });
-    const guestOnly = bundle?.wsSettings?.guest_only_discovery === true;
     const engineMode = normalizeRelatedPinEngineMode(
       envOverride?.RELATED_ENGINE_MODE || bundle?.wsSettings?.pin_graph_rules?.engine_mode,
       'seo_pure'
     );
     const entry = {
-      rawCookie: guestOnly ? '' : (bundle?.resolvedCookie?.rawCookie || ''),
-      source: guestOnly ? 'guest_only_mode' : String(bundle?.resolvedCookie?.source || '').trim(),
+      rawCookie: bundle?.resolvedCookie?.rawCookie || '',
+      source: String(bundle?.resolvedCookie?.source || '').trim(),
       engineMode,
-      authState: { authDegraded: guestOnly }
+      authState: { authDegraded: false }
     };
     cookieCacheByWs.set(targetWid, entry);
     return entry;

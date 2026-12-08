@@ -90,7 +90,7 @@ export async function saveWorkspaceCookie(sql, workspaceId = DEFAULT_WORKSPACE_I
     env: options?.env || null
   });
 
-  await sql`
+  const rows = await sql`
     INSERT INTO workspace_settings (
       workspace_id,
       pinterest_cookie_enc,
@@ -105,13 +105,15 @@ export async function saveWorkspaceCookie(sql, workspaceId = DEFAULT_WORKSPACE_I
       cookie_health = 'untested',
       cookie_checked_at = NULL,
       cookie_last_error = NULL,
-      updated_at = NOW();
+      updated_at = NOW()
+    RETURNING COALESCE(guest_only_discovery, FALSE) AS guest_only_discovery;
   `;
 
   return {
     workspace_id: wid,
     has_cookie: true,
     is_configured: true,
+    guest_only_discovery: Boolean(rows?.[0]?.guest_only_discovery === true),
     preview: '[CONFIGURED]',
     cookie_health: 'untested',
     cookie_checked_at: null,
@@ -128,7 +130,7 @@ export async function clearWorkspaceCookie(sql, workspaceId = DEFAULT_WORKSPACE_
     throw new Error('Database client (sql) is required to clear workspace cookie.');
   }
 
-  await sql`
+  const rows = await sql`
     UPDATE workspace_settings
     SET
       pinterest_cookie_enc = NULL,
@@ -136,13 +138,15 @@ export async function clearWorkspaceCookie(sql, workspaceId = DEFAULT_WORKSPACE_
       cookie_checked_at = NULL,
       cookie_last_error = NULL,
       updated_at = NOW()
-    WHERE workspace_id = ${wid};
+    WHERE workspace_id = ${wid}
+    RETURNING COALESCE(guest_only_discovery, FALSE) AS guest_only_discovery;
   `;
 
   return {
     workspace_id: wid,
     has_cookie: false,
     is_configured: false,
+    guest_only_discovery: Boolean(rows?.[0]?.guest_only_discovery === true),
     preview: '',
     cookie_health: 'missing',
     cookie_checked_at: null,

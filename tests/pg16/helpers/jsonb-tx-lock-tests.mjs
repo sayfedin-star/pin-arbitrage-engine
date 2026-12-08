@@ -137,4 +137,83 @@ export async function runPg16TxSavepointAndLockTests(sql, databaseUrl) {
   } finally {
     await sql2.end({ timeout: 3 });
   }
+
+  // Phase 1.6 P1-2: Prove real PG16 planner uses partial indexes idx_ump_image_signature and idx_ump_clean_domain
+  // ONLY when queries include the matching `IS NOT NULL AND <> ''` partial-index predicates.
+  const collectIndexNames = (planNode, acc = []) => {
+    if (!planNode || typeof planNode !== 'object') return acc;
+    if (planNode['Index Name']) acc.push(planNode['Index Name']);
+    if (Array.isArray(planNode.Plans)) {
+      for (const child of planNode.Plans) collectIndexNames(child, acc);
+    }
+    return acc;
+  };
+
+  const extractPlanRoot = (row) => {
+    const raw = row?.['QUERY PLAN'];
+    const arr = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    return Array.isArray(arr) ? arr[0]?.Plan : null;
+  };
+
+  await runInTx(sql, async (tx) => {
+    await tx`SET LOCAL enable_seqscan = off;`;
+    const sampleSigs = [{ image_signature: 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4' }];
+    const sampleDomains = ['example.com'];
+
+    const [sigWithPred] = await tx`
+      EXPLAIN (FORMAT JSON)
+      SELECT DISTINCT ON (g.image_signature) g.image_signature, ump.pin_id
+      FROM jsonb_to_recordset(${jsonbParam(tx, sampleSigs)}) AS g(image_signature text)
+      JOIN universal_master_pins ump
+        ON ump.image_signature = g.image_signature
+       AND ump.image_signature IS NOT NULL
+       AND ump.image_signature <> '';
+    `;
+    const sigWithIndexes = collectIndexNames(extractPlanRoot(sigWithPred));
+    assert.ok(
+      sigWithIndexes.includes('idx_ump_image_signature'),
+      `PG16 must use idx_ump_image_signature on jsonb_to_recordset JOIN with partial predicate; got [${sigWithIndexes.join(', ')}]`
+    );
+
+    const [sigWithoutPred] = await tx`
+      EXPLAIN (FORMAT JSON)
+      SELECT DISTINCT ON (g.image_signature) g.image_signature, ump.pin_id
+      FROM jsonb_to_recordset(${jsonbParam(tx, sampleSigs)}) AS g(image_signature text)
+      JOIN universal_master_pins ump
+        ON ump.image_signature = g.image_signature;
+    `;
+    const sigWithoutIndexes = collectIndexNames(extractPlanRoot(sigWithoutPred));
+    assert.equal(
+      sigWithoutIndexes.includes('idx_ump_image_signature'),
+      false,
+      'Without partial predicate, PG16 cannot prove jsonb_to_recordset JOIN excludes empty string for idx_ump_image_signature'
+    );
+
+    const [domWithPred] = await tx`
+      EXPLAIN (FORMAT JSON)
+      SELECT ump.pin_id, ump.clean_domain
+      FROM universal_master_pins ump
+      WHERE ump.clean_domain = ANY(${sampleDomains}::text[])
+        AND ump.clean_domain IS NOT NULL
+        AND ump.clean_domain <> '';
+    `;
+    const domWithIndexes = collectIndexNames(extractPlanRoot(domWithPred));
+    assert.ok(
+      domWithIndexes.includes('idx_ump_clean_domain'),
+      `PG16 must use idx_ump_clean_domain with partial predicate; got [${domWithIndexes.join(', ')}]`
+    );
+
+    const [domWithoutPred] = await tx`
+      EXPLAIN (FORMAT JSON)
+      SELECT ump.pin_id, ump.clean_domain
+      FROM universal_master_pins ump
+      WHERE ump.clean_domain = ANY(${sampleDomains}::text[]);
+    `;
+    const domWithoutIndexes = collectIndexNames(extractPlanRoot(domWithoutPred));
+    assert.equal(
+      domWithoutIndexes.includes('idx_ump_clean_domain'),
+      false,
+      'Without partial predicate, PG16 cannot use idx_ump_clean_domain for ANY(text[])'
+    );
+  });
 }

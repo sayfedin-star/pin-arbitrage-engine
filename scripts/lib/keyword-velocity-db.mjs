@@ -313,20 +313,17 @@ export async function resolveSerpCookieForKeyword(
   }
 
   let finalCookie = '';
-  let guestOnly = false;
   if (targetSql && typeof targetSql === 'function') {
     const bundle = await getWorkspaceSettingsBundle(targetSql, targetWorkspaceId, {
       includeCookieEnc: true,
       env: typeof process !== 'undefined' ? process.env : null
     });
-    guestOnly = bundle?.wsSettings?.guest_only_discovery === true;
-    finalCookie = guestOnly ? '' : String(bundle?.resolvedCookie?.rawCookie || '').trim();
+    finalCookie = String(bundle?.resolvedCookie?.rawCookie || '').trim();
   }
 
   const result = {
     cookie: finalCookie || '',
-    workspaceId: targetWorkspaceId,
-    guestOnly
+    workspaceId: targetWorkspaceId
   };
   cache.set(targetWorkspaceId, result);
   return result;
@@ -419,8 +416,7 @@ export async function runPhase1ASerpHarvestForKeyword(
 
     const canReuseSharedGuest = Boolean(sharedGuestFetchResult) && (resolvedSerpQuota === null || resolvedSerpQuota <= 25);
     const crawlRes = await crawlFn(targetSql, keywordId, {
-      cookie: cookieResolution.guestOnly ? '' : cookieResolution.cookie,
-      ...(cookieResolution.guestOnly ? { guest_only_discovery: true } : {}),
+      cookie: cookieResolution.cookie,
       workspaceId: wid,
       ...(fid !== null ? { folderId: fid } : {}),
       ...(resolvedSerpQuota !== null ? { max_serp_pins: resolvedSerpQuota } : {}),

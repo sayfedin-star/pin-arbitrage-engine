@@ -236,10 +236,12 @@ export async function enrichAndScoreCandidates(targetIds, ctx, progressLabelPref
     .map((pid) => candidateMap.get(pid))
     .filter(Boolean)
     .filter((c) => {
-      const repinsVal = c.repin_count != null ? Number(c.repin_count) : null;
+      const rawRepins = c.repin_count != null ? Number(c.repin_count) : null;
+      const isConfirmedRepinZero = Boolean(c.is_hydrated || c.has_pidgets_repins);
+      const repinsVal = (rawRepins === 0 && !isConfirmedRepinZero) ? null : rawRepins;
       const savesVal = c.save_count != null ? Number(c.save_count) : null;
       const isBoardOrigin = Array.isArray(c.discovered_surfaces) && (c.discovered_surfaces.includes('board_feed') || c.discovered_surfaces.includes('board_more_ideas'));
-      const rescueRepinCandidate = Boolean(resolveRootPin && (c.is_repin || isBoardOrigin || (!c.is_hydrated && repinsVal === 0)) && savesVal !== null && savesVal >= minRepinsGate);
+      const rescueRepinCandidate = Boolean(resolveRootPin && (c.is_repin || isBoardOrigin) && savesVal !== null && savesVal >= minRepinsGate);
       const passesRepins = minRepinsGate === 0 || repinsVal === null || repinsVal >= minRepinsGate || rescueRepinCandidate;
       const passesSaves = minSavesGate === 0 || savesVal === null || savesVal >= minSavesGate;
       return passesRepins && passesSaves;
@@ -268,7 +270,9 @@ export async function enrichAndScoreCandidates(targetIds, ctx, progressLabelPref
       const hasAnnotations = Array.isArray(c.visual_annotations) && c.visual_annotations.length > 0;
       const hasFreshDeepDna = hasFreshDeepDnaCheck(c.metadata?.deep_dna_checked_at ?? c.deep_dna_checked_at, { nowMs });
       const rootSatisfied = resolveRootPin ? (c.root_age_verified === true) : (c.root_age_verified !== null);
-      const needsHydration = !c.is_hydrated || !c.created_at_pinterest || !rootSatisfied || (!hasAnnotations && !hasFreshDeepDna);
+      const rawRepins = c.repin_count != null ? Number(c.repin_count) : null;
+      const needsRepinHydration = minRepinsGate > 0 && (rawRepins === null || (rawRepins === 0 && !c.is_hydrated && !c.has_pidgets_repins));
+      const needsHydration = !c.is_hydrated || !c.created_at_pinterest || !rootSatisfied || (!hasAnnotations && !hasFreshDeepDna) || needsRepinHydration;
       if (!needsHydration) return false;
       const knownAge = computeKnownAgeDays(c, nowMs);
       if (knownAge !== null) {

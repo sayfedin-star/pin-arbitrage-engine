@@ -17,7 +17,9 @@ import {
   calculateChecksum,
   parseVersionParts,
   isConcurrentlyStatement,
-  validateMigrationContent
+  validateMigrationContent,
+  getMigrationFiles,
+  parseCliArgs
 } from './lib/migrate-sql-parser.mjs';
 import {
   isAppliedMapCanonicalV6,
@@ -26,7 +28,7 @@ import {
   runCleanSlateRetirementCleanup
 } from './lib/migrate-cleanup.mjs';
 
-export { splitSqlStatements, calculateChecksum, validateMigrationContent };
+export { splitSqlStatements, calculateChecksum, validateMigrationContent, getMigrationFiles, parseCliArgs };
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -119,46 +121,6 @@ function findAppliedMigration(appliedMap, migration, allFiles = null) {
     return lookupByName(baseName);
   }
   return null;
-}
-
-/**
- * Discovers and naturally sorts SQL migration files in the migrations directory,
- * computing exact SHA-256 checksums for each file.
- */
-export function getMigrationFiles(migrationsDir = path.join(__dirname, 'migrations')) {
-  if (!fs.existsSync(migrationsDir)) return [];
-  const files = fs.readdirSync(migrationsDir)
-    .filter((f) => f.endsWith('.sql'))
-    .sort((a, b) => {
-      const pa = parseVersionParts(a);
-      const pb = parseVersionParts(b);
-      if (!isNaN(pa.num) && !isNaN(pb.num)) {
-        if (pa.num !== pb.num) return pa.num - pb.num;
-        if (pa.suffix !== pb.suffix) return pa.suffix < pb.suffix ? -1 : 1;
-      }
-      return a < b ? -1 : (a > b ? 1 : 0);
-    });
-
-  return files.map((filename) => {
-    const filepath = path.join(migrationsDir, filename);
-    const content = fs.readFileSync(filepath, 'utf8');
-    const checksum = calculateChecksum(content);
-    const parts = parseVersionParts(filename);
-    const numericPrefix = isNaN(parts.num) ? null : parts.num;
-    const match = filename.match(/^(\d+[a-z]*)_(.*)\.sql$/i);
-    const stem = filename.replace(/\.sql$/i, '');
-    const version = match ? match[1].toLowerCase() : stem;
-    const name = match ? match[2] : stem;
-    return {
-      filename,
-      filepath,
-      version,
-      name,
-      checksum,
-      aliases: [stem],
-      numericPrefix
-    };
-  });
 }
 
 async function execMigrationBodyInTx(tx, migration, statements, checksum, { reset = false } = {}) {
@@ -441,30 +403,6 @@ export async function listMigrations({
       await sql.end({ timeout: 2 }).catch(() => {});
     }
   }
-}
-
-function extractOptionValue(args, prefix) {
-  const arg = args.find((a) => typeof a === 'string' && a.startsWith(prefix));
-  if (!arg) return null;
-  const idx = arg.indexOf('=');
-  return idx >= 0 ? arg.slice(idx + 1) : null;
-}
-
-/**
- * Parses CLI flags for scripts/migrate.mjs preserving '=' inside option values.
- */
-export function parseCliArgs(argv = process.argv.slice(2), env = process.env) {
-  const args = Array.isArray(argv) ? argv : [];
-  const dryRun = args.includes('--dry-run');
-  const force = args.includes('--force');
-  const reset = args.includes('--reset');
-  const allowOffline = args.includes('--allow-offline');
-  const isList = args.includes('--list') || args.includes('--status');
-  const upToVersion = extractOptionValue(args, '--up-to=');
-  const singleFile = extractOptionValue(args, '--file=');
-  const urlVal = extractOptionValue(args, '--url=');
-  const dbUrl = urlVal !== null ? urlVal : env.DATABASE_URL;
-  return { dryRun, force, reset, allowOffline, isList, upToVersion, singleFile, dbUrl };
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {

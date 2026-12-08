@@ -269,21 +269,21 @@ export async function runPhase4A10VisualTrendsStoreRawTests() {
       }
       return new Response(JSON.stringify([]), { status: 200, headers: { 'content-type': 'application/json' } });
     }, async () => {
-      // 1. Visual Search: fresh -> L1 hit -> DB cache hit (seeded RAW for distinct pin ID)
-      const vFresh = await app.inject({ method: 'GET', url: '/api/keywords/visual-search?pin_id=980000000001', headers: WS_HEADERS(1) });
+      // 1. Visual Search: fresh -> L1 hit -> DB cache hit (seeded RAW for distinct pin ID; explicit personalized mode for guest RelatedModulesResource)
+      const vFresh = await app.inject({ method: 'GET', url: '/api/keywords/visual-search?pin_id=980000000001&engine_mode=personalized', headers: WS_HEADERS(1) });
       assert.equal(vFresh.statusCode, 200, vFresh.body);
       assert.equal(vFresh.json().seed_pin.title, ONCE);
       assert.equal(vFresh.json().matches[0].title, ONCE);
       assert.equal(visualDbCache.get('980000000001')[0].title, DBL, 'Visual search DB cache must persist RAW title');
 
-      const vL1 = await app.inject({ method: 'GET', url: '/api/keywords/visual-search?pin_id=980000000001', headers: WS_HEADERS(1) });
+      const vL1 = await app.inject({ method: 'GET', url: '/api/keywords/visual-search?pin_id=980000000001&engine_mode=personalized', headers: WS_HEADERS(1) });
       assert.equal(vL1.statusCode, 200);
       assert.equal(vL1.json().cached, true);
       assert.equal(vL1.json().seed_pin.title, ONCE);
       assert.equal(vL1.json().matches[0].title, ONCE);
 
       visualDbCache.set('980000000002', structuredClone(visualDbCache.get('980000000001')));
-      const vDb = await app.inject({ method: 'GET', url: '/api/keywords/visual-search?pin_id=980000000002', headers: WS_HEADERS(1) });
+      const vDb = await app.inject({ method: 'GET', url: '/api/keywords/visual-search?pin_id=980000000002&engine_mode=personalized', headers: WS_HEADERS(1) });
       assert.equal(vDb.statusCode, 200);
       assert.equal(vDb.json().cached, true);
       assert.equal(vDb.json().seed_pin.title, ONCE);

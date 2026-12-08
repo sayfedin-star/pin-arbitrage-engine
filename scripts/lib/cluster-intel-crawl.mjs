@@ -128,16 +128,14 @@ export async function crawlSeed(sql, seed, {
     throw new RangeError(`crawlSeed requires a valid positive integer workspace_id for seed ${pinId}; refusing to default to workspace 1.`);
   }
   const wsBundle = await getWorkspaceSettingsBundle(sql, seedWorkspaceId, { includeCookieEnc: true, env });
-  const guestOnly = wsBundle?.wsSettings?.guest_only_discovery === true;
-  const resolvedCookieInfo = guestOnly
-    ? { rawCookie: '', source: 'guest_only_mode' }
-    : (wsBundle?.resolvedCookie || { rawCookie: '', source: '' });
+  const workspacePinGraphRules = wsBundle?.wsSettings?.pin_graph_rules || null;
+  const resolvedCookieInfo = wsBundle?.resolvedCookie || { rawCookie: '', source: '' };
   const engineMode = await resolveSeedEngineMode(
     sql,
     seed,
     seedWorkspaceId,
     env,
-    wsBundle?.wsSettings?.pin_graph_rules || null
+    workspacePinGraphRules
   );
   let seedAuthState = authState;
   if (!seedAuthState && authStateByWorkspace instanceof Map) {
@@ -159,9 +157,9 @@ export async function crawlSeed(sql, seed, {
   }
   const { headers: baseHeaders, guestHeaders, usedAuthCookie } = buildZoneARelatedModulesHeaders({
     pinId,
-    rawCookie: (guestOnly || seedAuthState.degraded) ? '' : (resolvedCookieInfo?.rawCookie || '')
+    rawCookie: seedAuthState.degraded ? '' : (resolvedCookieInfo?.rawCookie || '')
   });
-  console.log(`[*] Related Pins Engine Routing (ws=${seedWorkspaceId}, mode=${engineMode}): ${usedAuthCookie ? 'Zone-A Authenticated (_auth=1)' : (guestOnly ? 'Pure Guest Mode (Zero-Cookie)' : 'Guest Fallback (Zero-Cookie)')}`);
+  console.log(`[*] Related Pins Engine Routing (ws=${seedWorkspaceId}, mode=${engineMode}): ${usedAuthCookie ? 'Zone-A Authenticated (_auth=1)' : 'Guest Fallback (Zero-Cookie)'}`);
 
   const crawlPagesResult = await crawlSeedRelatedPages({
     pinId,
@@ -185,7 +183,7 @@ export async function crawlSeed(sql, seed, {
 
   if (totalCandidates === 0) {
     console.warn(`[!] Warning: Zero candidates harvested for seed ${pinId}. Preserving existing database metrics and crawl state.`);
-    return { totalCandidates: 0, candidates: [], engineMode };
+    return { totalCandidates: 0, candidates: [], engineMode, workspacePinGraphRules };
   }
 
   const hasAuthoritativeCounts = Boolean(
@@ -274,9 +272,12 @@ export async function crawlSeed(sql, seed, {
         if (hit) {
           candidate.repins = hit.repins;
           candidate.repin_count = hit.repins;
+          candidate.has_explicit_repins = true;
+          candidate.is_hydrated = true;
           if (hit.saves !== null && hit.saves !== undefined) {
             candidate.saves = hit.saves;
             candidate.save_count = hit.saves;
+            candidate.has_explicit_saves = true;
           }
           candidate.save_rate = hit.save_rate;
           candidate.daily_velocity = hit.daily_velocity;
@@ -374,5 +375,5 @@ export async function crawlSeed(sql, seed, {
   `);
 
   console.log(`[+] Seed ${pinId} cluster intelligence pipeline completed successfully (engine=${engineMode}).`);
-  return { totalCandidates, candidates: allCandidates, engineMode };
+  return { totalCandidates, candidates: allCandidates, engineMode, workspacePinGraphRules };
 }

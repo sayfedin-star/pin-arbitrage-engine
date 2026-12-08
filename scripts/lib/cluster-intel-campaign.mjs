@@ -19,6 +19,7 @@ import {
 import { stageRelatedCandidatesToNewbornInbox } from '../../src/modules/related-pins/inbox-writer.mjs';
 import { normalizeRelatedPinEngineMode } from '../../src/modules/workspaces/settings-helpers.mjs';
 import { redactSecrets } from '../../src/http/security-and-response.mjs';
+import { evaluateStandaloneSeedDedup } from './cluster-intel-staging.mjs';
 
 export function parseShardConfig(env = process.env) {
   const shardNumberRaw = env.SHARD_NUMBER;
@@ -424,46 +425,5 @@ export async function evaluateSeedDedupBeforeCrawl(dbSql, seed, { forceRecrawl =
     };
   }
 
-  const standaloneWid = parsePositiveWorkspaceId(seed?.workspace_id);
-  if (standaloneWid === null) {
-    return {
-      skipHttpCrawl: false,
-      linksNeedingCrawl: [],
-      reusedLinksCount: 0,
-      linkedCampaignPinsCount: 0
-    };
-  }
-
-  try {
-    const mergedRules = mergeCampaignPinGraphRules({}, seed.pin_graph_rules || {});
-    const plan = await planSeedDedupAndReuse(dbSql, {
-      workspaceId: standaloneWid,
-      folderId: null,
-      seedPins: [{ pin_id: String(seed.pin_id), label: seed.label || `Pin ${seed.pin_id}`, is_competitor: Boolean(seed.is_competitor) }],
-      rules: mergedRules,
-      linkReusedToCampaign: false,
-      nowMs
-    });
-    if (plan.fresh_seeds_to_reuse.length > 0) {
-      console.log(
-        `[Dedup] Standalone seed ${seed.pin_id} crawled within ${plan.dedup_days}d window (${plan.reused_edges_count} cached edges); skipping redundant Pinterest HTTP crawl.`
-      );
-      return {
-        skipHttpCrawl: true,
-        linksNeedingCrawl: [],
-        reusedLinksCount: 1,
-        linkedCampaignPinsCount: 0
-      };
-    }
-  } catch (dedupErr) {
-    if (isFatalPgSqlError(dedupErr)) throw dedupErr;
-    console.warn(`[Dedup] Standalone seed dedup warning for ${seed.pin_id}: ${redactSecrets(dedupErr?.message || String(dedupErr))}`);
-  }
-
-  return {
-    skipHttpCrawl: false,
-    linksNeedingCrawl: [],
-    reusedLinksCount: 0,
-    linkedCampaignPinsCount: 0
-  };
+  return evaluateStandaloneSeedDedup(dbSql, seed, { nowMs });
 }

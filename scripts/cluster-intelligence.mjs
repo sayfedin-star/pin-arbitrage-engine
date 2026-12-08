@@ -19,7 +19,6 @@ import {
 import { redactSecrets } from '../src/http/security-and-response.mjs';
 import { shardModSql } from '../src/lib/sql-guards.mjs';
 import { evaluatePinGraphCandidateRules } from '../src/modules/related-pins/rule-evaluator.mjs';
-import { stageRelatedCandidatesToNewbornInbox } from '../src/modules/related-pins/inbox-writer.mjs';
 import { runFleetLifecycle } from './lib/fleet-runner.mjs';
 import {
   createSqlRetryContext,
@@ -39,6 +38,7 @@ import {
   evaluateSeedDedupBeforeCrawl
 } from './lib/cluster-intel-campaign.mjs';
 import { crawlSeed } from './lib/cluster-intel-crawl.mjs';
+import { finalizeCrawledSeedStaging } from './lib/cluster-intel-staging.mjs';
 
 export function buildTargetPinSeeds(rawIds, {
   existingMap = new Map(),
@@ -340,78 +340,16 @@ async function main({ signal = null, dispatcher = null } = {}) {
         console.log(`[*] Seed ${seed.pin_id} aborted before completion — keeping queued status.`);
         continue;
       }
-      const standaloneWid = workspaceFilterId
-        ?? (Number.isSafeInteger(Number(seed.workspace_id)) && Number(seed.workspace_id) > 0 ? Number(seed.workspace_id) : null);
-      if (crawlRes && crawlRes.totalCandidates > 0 && activeLinks.length === 0 && standaloneWid !== null) {
-        try {
-          await stageRelatedCandidatesToNewbornInbox(sql, {
-            workspaceId: standaloneWid,
-            folderId: folderFilterId ?? seed.folder_id ?? null,
-            seedPinId: seed.pin_id,
-            seedQuery: seed.label || null,
-            candidates: crawlRes.candidates || []
-          });
-        } catch (nbErr) {
-          stagingFailureCount++;
-          console.error(`[-] Failed staging standalone seed ${seed.pin_id} to Newborn Inbox: ${redactSecrets(nbErr?.message || String(nbErr))}`);
-          if (isFatalPgSqlError(nbErr)) throw nbErr;
-        }
-      }
-      for (const link of activeLinks) {
-        const nextStatus = (crawlRes && crawlRes.totalCandidates > 0) ? 'crawled' : 'failed';
-        let linkStagingFailed = false;
-        if (nextStatus === 'crawled') {
-          try {
-            const inboxRes = await stageRelatedCandidatesToNewbornInbox(sql, {
-              workspaceId: link.workspace_id,
-              folderId: link.folder_id,
-              seedPinId: link.pin_id,
-              seedQuery: link.label || seed.label || null,
-              candidates: crawlRes.candidates || [],
-              rules: link.folder_pin_graph_rules || link.pin_graph_rules || {},
-              workspaceRules: link.workspace_pin_graph_rules || {}
-            });
-            if (inboxRes.staged_count > 0) {
-              console.log(`[+] Staged ${inboxRes.staged_count} qualifying related pin(s) into Campaign #${link.folder_id} Newborn Inbox.`);
-            }
-          } catch (err) {
-            linkStagingFailed = true;
-            stagingFailureCount++;
-            console.error(`[-] Failed staging related pins to Newborn Inbox (${link.folder_id}/${link.pin_id}): ${redactSecrets(err?.message || String(err))}`);
-            await markSeedLinkFailed(sql, link);
-            if (isFatalPgSqlError(err)) throw err;
-          }
-          if (!linkStagingFailed) {
-            try {
-              const trackRes = await recordCampaignRelatedPins(sql, {
-                folderId: link.folder_id,
-                workspaceId: link.workspace_id,
-                seedPinId: link.pin_id,
-                candidates: crawlRes.candidates || [],
-                rules: link.pin_graph_rules || {},
-                workspaceRules: link.workspace_pin_graph_rules
-              });
-              if (trackRes.tracked > 0) {
-                console.log(`[+] Auto-tracked ${trackRes.tracked} related pin(s) into Campaign #${link.folder_id} (auto_trigger_enabled=true).`);
-              }
-            } catch (err) {
-              linkStagingFailed = true;
-              stagingFailureCount++;
-              console.error(`[-] Failed recording campaign related pins (${link.folder_id}/${link.pin_id}): ${redactSecrets(err?.message || String(err))}`);
-              await markSeedLinkFailed(sql, link);
-              if (isFatalPgSqlError(err)) throw err;
-            }
-          }
-        }
-        if (!linkStagingFailed) {
-          await markCampaignPinGraphSeedStatus(sql, {
-            folderId: link.folder_id,
-            workspaceId: link.workspace_id,
-            seedPinId: link.pin_id,
-            status: nextStatus
-          });
-        }
-      }
+      stagingFailureCount += await finalizeCrawledSeedStaging(sql, {
+        seed,
+        crawlRes,
+        activeLinks,
+        workspaceFilterId,
+        folderFilterId,
+        markCampaignPinGraphSeedStatus,
+        recordCampaignRelatedPins,
+        markSeedLinkFailed
+      });
     } catch (err) {
       console.error(`[-] Error crawling seed ${seed.pin_id}: ${redactSecrets(err?.message || String(err))}`);
       if (!signal?.aborted) {

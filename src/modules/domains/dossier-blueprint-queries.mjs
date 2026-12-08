@@ -65,7 +65,7 @@ function buildDomainMatchWhereSql(cleanDomain, isOrganicVault) {
   return sqlFrag`
     COALESCE(ump.is_repin, FALSE) = FALSE
     AND (
-      (NOT ${isOrganicVault}::boolean AND ump.clean_domain = ${cleanDomain})
+      (NOT ${isOrganicVault}::boolean AND ump.clean_domain IS NOT NULL AND ump.clean_domain <> '' AND ump.clean_domain = ${cleanDomain})
       OR (${isOrganicVault}::boolean AND ump.clean_domain IS NULL AND COALESCE(ump.is_linkless, FALSE) = TRUE AND COALESCE(ump.is_hydrated, FALSE) = TRUE)
     )
   `;

@@ -5,6 +5,7 @@
  * Stage 2 Fleet Run Consolidator lives in `./newborn-fleet-consolidate.mjs` and is re-exported here.
  */
 
+import { getWorkspaceSettings } from '../../src/modules/workspaces/context.mjs';
 import {
   runNewbornDiscovery,
   runNewbornSnowball,
@@ -99,6 +100,7 @@ export async function runNewbornFleetWorker({
     const allBoards = Array.isArray(snapshot.seed_boards) ? snapshot.seed_boards : (seedBoards || []);
     const allPinIds = Array.isArray(snapshot.seed_pin_ids) ? snapshot.seed_pin_ids : (seedPinIds || []);
     const baseSettingsOverrides = extractSettingsOverridesFromSnapshot(snapshot);
+    const wsSettings = await getWorkspaceSettings(sql, resolvedWorkspaceId);
     const effectiveTotal = Math.max(1, Number(workerTotal) || Number(runRow.shards_total) || 1);
     const effectiveIndex = Math.max(0, Math.min(effectiveTotal - 1, Number(workerIndex) || 0));
 
@@ -108,6 +110,7 @@ export async function runNewbornFleetWorker({
       seedBoards: allBoards,
       seedPinIds: allPinIds,
       settingsOverrides: baseSettingsOverrides,
+      workspaceSettings: wsSettings,
       requestedShards: effectiveTotal,
       maxShards: DEFAULT_FLEET_WORKER_TOTAL
     });

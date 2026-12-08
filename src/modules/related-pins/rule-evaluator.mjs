@@ -172,7 +172,7 @@ export async function planSeedDedupAndReuse(sql, {
   const wid = workspaceId === undefined ? DEFAULT_WORKSPACE_ID : parsePositiveWorkspaceId(workspaceId);
   const fid = Number.isInteger(Number(folderId)) && Number(folderId) > 0 ? Number(folderId) : null;
   const mergedRules = normalizePinGraphRules(rules, DEFAULT_WORKSPACE_SETTINGS.pin_graph_rules);
-  const dedupDays = Math.max(1, Math.min(90, Number(mergedRules.seed_dedup_days) || 14));
+  const dedupDays = Math.max(1, Math.min(365, Number(mergedRules.seed_dedup_days) || 14));
 
   const normalizedSeeds = new Map();
   for (const item of (Array.isArray(seedPins) ? seedPins : [])) {

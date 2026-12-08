@@ -44,6 +44,12 @@ import {
 
 function isDbCacheCompatibleWithEngineMode(matches, requestedEngineMode) {
   if (!Array.isArray(matches) || matches.length === 0) return false;
+  const hasDegradedFallback = matches.some(
+    (m) => m?.provenance === 'related_modules_guest_fallback' || m?.degraded_fallback === true
+  );
+  if (hasDegradedFallback && (requestedEngineMode === 'seo_pure' || requestedEngineMode === 'both')) {
+    return false;
+  }
   const taggedMode = matches.find((m) => typeof m?.engine_mode === 'string' && m.engine_mode.trim())?.engine_mode;
   if (taggedMode) {
     return normalizeRelatedPinEngineMode(taggedMode, 'seo_pure') === requestedEngineMode;
@@ -217,15 +223,11 @@ export async function fetchVisualSearchLens(
   const wid = parsePositiveWorkspaceId(options?.workspaceId ?? options?.workspace_id ?? env?.workspaceId) || DEFAULT_WORKSPACE_ID;
   const refresh = Boolean(options?.refresh === true || options?.force === true);
   let resolvedEngineMode = options?.engineMode ?? options?.engine_mode ?? null;
-  let guestOnly = typeof options?.guestOnly === 'boolean'
-    ? options.guestOnly
-    : (typeof options?.guest_only_discovery === 'boolean' ? options.guest_only_discovery : null);
-  if ((!resolvedEngineMode || guestOnly === null) && typeof sql === 'function') {
+  if (!resolvedEngineMode && typeof sql === 'function') {
     const ws = await getWorkspaceSettings(sql, wid);
-    if (!resolvedEngineMode) resolvedEngineMode = ws?.pin_graph_rules?.engine_mode || 'seo_pure';
-    if (guestOnly === null) guestOnly = ws?.guest_only_discovery === true;
+    resolvedEngineMode = ws?.pin_graph_rules?.engine_mode || 'seo_pure';
   }
-  const effectiveCookie = guestOnly === true ? '' : (cookie || '');
+  const effectiveCookie = cookie || '';
   const engineMode = normalizeRelatedPinEngineMode(resolvedEngineMode, 'seo_pure');
   const cacheKey = `ws:${wid}:${engineMode}:${cleanPin}`;
   const wsOpts = { workspaceId: wid };
@@ -363,6 +365,7 @@ export async function fetchVisualSearchLens(
           const saves = rawSaves !== null && Number.isFinite(Number(rawSaves)) ? Math.max(0, Math.round(Number(rawSaves))) : null;
           const cls = classifyMatchSimilarity(domain, decodedTitleForMatch, pinRow, seedWords);
 
+          const isDegradedGuestFallback = sourceMode === 'related_modules_guest_fallback';
           matches.push({
             pin_id: cleanMatchId,
             title: rawTitle,
@@ -370,8 +373,9 @@ export async function fetchVisualSearchLens(
             domain,
             destination_url: sanitizeHttpUrl(String(item.link || '')),
             save_count: saves,
-            provenance_engine: item._preview_provenance_engine || (engineMode === 'seo_pure' ? 'P2P_SEO_PURE' : 'P2P_TWO_TOWER'),
-            engine_mode: engineMode,
+            provenance_engine: item._preview_provenance_engine || (engineMode === 'seo_pure' && !isDegradedGuestFallback ? 'P2P_SEO_PURE' : 'P2P_TWO_TOWER'),
+            engine_mode: isDegradedGuestFallback ? 'personalized' : engineMode,
+            ...(isDegradedGuestFallback ? { degraded_fallback: true } : {}),
             ...cls,
             provenance: sourceMode
           });
@@ -379,9 +383,10 @@ export async function fetchVisualSearchLens(
 
         const effectiveMatches = matches.length > 0 ? matches : graphPreview.matches;
         const effectiveSource = matches.length > 0 ? sourceMode : (graphPreview.matches.length > 0 ? 'candidate_graph_nodes' : sourceMode);
+        const isDegradedResult = effectiveSource === 'related_modules_guest_fallback' || effectiveSource === 'related_pin_feed_auth_required';
         const rawSeedPin = sanitizeSeedPin(pinRow, { decodeText: false });
         const rawMatches = sanitizeVisualMatches(effectiveMatches, { decodeText: false });
-        if (rawMatches.length > 0) {
+        if (rawMatches.length > 0 && !isDegradedResult) {
           await setCachedVisualSearchMatches(sql, cleanPin, rawMatches, 7, wsOpts, rawSeedPin);
         }
         return {
@@ -390,7 +395,8 @@ export async function fetchVisualSearchLens(
           seed_pin: rawSeedPin,
           matches: rawMatches,
           source_mode: effectiveSource,
-          related_graph_count: graphPreview.total
+          related_graph_count: graphPreview.total,
+          ...(isDegradedResult ? { degraded_fallback: true } : {})
         };
       } catch (err) {
         if (err instanceof CircuitBreakerOpenError || err?.code === 'CIRCUIT_BREAKER_OPEN') {
@@ -400,7 +406,7 @@ export async function fetchVisualSearchLens(
         return { success: false, pin_id: cleanPin, matches: [], error: err.message };
       }
     },
-    { shouldCache: (val) => Boolean(val?.success && Array.isArray(val.matches) && val.matches.length > 0) }
+    { shouldCache: (val) => Boolean(val?.success && !val?.degraded_fallback && Array.isArray(val.matches) && val.matches.length > 0) }
   );
 
   if (!value?.success) return value;

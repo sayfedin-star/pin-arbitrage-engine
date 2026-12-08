@@ -76,7 +76,7 @@ export function getFoldersClientSettingsMembers() {
             match_mode: mm === 'all' ? 'all' : 'any',
             linkless_only: src.linkless_only !== undefined ? Boolean(src.linkless_only) : Boolean(fb.linkless_only),
             max_pages: numOr(src.max_pages, Number(fb.max_pages ?? 20), 1, 200),
-            seed_dedup_days: numOr(src.seed_dedup_days, Number(fb.seed_dedup_days ?? 14), 0, 365),
+            seed_dedup_days: numOr(src.seed_dedup_days, Number(fb.seed_dedup_days ?? 14), 1, 365),
             engine_mode: engineMode
           };
         },

@@ -73,8 +73,7 @@ export async function keywordsSerpRoutesPlugin(app) {
       }
       const refresh = searchParams.get('refresh') === 'true' || searchParams.get('force') === 'true';
       const bundle = await getWorkspaceSettingsBundle(sql, workspaceId, { includeCookieEnc: true, env });
-      const guestOnly = bundle?.wsSettings?.guest_only_discovery === true;
-      const cookie = guestOnly ? '' : (bundle?.resolvedCookie?.rawCookie || '');
+      const cookie = bundle?.resolvedCookie?.rawCookie || '';
       const engineMode = normalizeRelatedPinEngineMode(
         rawEngineParam || bundle?.wsSettings?.pin_graph_rules?.engine_mode,
         'seo_pure'
@@ -82,8 +81,7 @@ export async function keywordsSerpRoutesPlugin(app) {
       const result = await fetchVisualSearchLens(sql, pinId, cookie, env, {
         workspaceId,
         refresh,
-        engineMode,
-        guestOnly
+        engineMode
       });
       return jsonResponse(result, result.success ? 200 : 500, refresh ? -1 : 15);
     } catch (err) {

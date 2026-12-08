@@ -15,7 +15,10 @@ import {
   buildRelatedPinsStatus,
   getWorkspaceSettings
 } from '../workspaces/context.mjs';
-import { planNewbornFleetShards } from './fleet-work-units.mjs';
+import {
+  planNewbornFleetShards,
+  foldWorkspaceTargetsIntoFleetOverrides
+} from './fleet-work-units.mjs';
 import {
   ACTIVE_RUN_STATUSES,
   TERMINAL_RUN_STATUSES,
@@ -239,16 +242,6 @@ export async function createFleetBackedNewbornRun(sql, options = {}) {
     : [];
 
   const rawShards = Math.max(1, Math.min(20, Math.round(Number(shards) || 4)));
-  const shardPlan = planNewbornFleetShards({
-    runType,
-    keywords: combinedKeywords,
-    seedBoards: normalizedBoards,
-    seedPinIds: normalizedPinIds,
-    settingsOverrides,
-    requestedShards: rawShards,
-    maxShards: 20
-  });
-  const clampedShards = shardPlan.effectiveShards;
 
   const numericFolderId = folderId !== null && folderId !== undefined && Number(folderId) > 0 ? Number(folderId) : null;
   const numericClusterId = clusterId !== null && clusterId !== undefined && Number(clusterId) > 0 ? Number(clusterId) : null;
@@ -298,8 +291,20 @@ export async function createFleetBackedNewbornRun(sql, options = {}) {
   }
 
   const wsSettings = preloadedWsSettings || await getWorkspaceSettings(sql, wid);
+  const effectiveOverrides = foldWorkspaceTargetsIntoFleetOverrides(settingsOverrides, wsSettings);
+  const shardPlan = planNewbornFleetShards({
+    runType,
+    keywords: combinedKeywords,
+    seedBoards: normalizedBoards,
+    seedPinIds: normalizedPinIds,
+    settingsOverrides: effectiveOverrides,
+    workspaceSettings: wsSettings,
+    requestedShards: rawShards,
+    maxShards: 20
+  });
+  const clampedShards = shardPlan.effectiveShards;
 
-  const baseSnapshot = settingsOverrides && typeof settingsOverrides === 'object' ? { ...settingsOverrides } : {};
+  const baseSnapshot = effectiveOverrides && typeof effectiveOverrides === 'object' ? { ...effectiveOverrides } : {};
   if (normalizedBoards.length > 0) baseSnapshot.seed_boards = normalizedBoards;
   if (normalizedPinIds.length > 0) baseSnapshot.seed_pin_ids = normalizedPinIds;
   baseSnapshot.shard_plan = {

@@ -224,3 +224,25 @@ export function buildRelatedPinsStatus(rules, { enabledOverride } = {}) {
     engine_mode: r.engine_mode
   };
 }
+
+/**
+ * Canonical SSOT helper computing `zone_routing_mode` across all `/api/workspaces/cookie*`
+ * and Discovery cookie status endpoints.
+ */
+export function computeWorkspaceZoneRoutingMode({
+  hasCookie = false,
+  cookieHealth = '',
+  decryptFailed = false,
+  guestOnlyDiscovery = false
+} = {}) {
+  if (decryptFailed || String(cookieHealth || '').toLowerCase() === 'decrypt_failed') {
+    return 'misconfigured_cookie_vault';
+  }
+  if (guestOnlyDiscovery === true) {
+    return 'pure_guest_discovery_override';
+  }
+  if (String(cookieHealth || '').toLowerCase() === 'expired') {
+    return 'guest_zero_cookie_fallback';
+  }
+  return hasCookie ? 'two_zone_auth_plus_zero_cookie' : 'guest_zero_cookie_fallback';
+}

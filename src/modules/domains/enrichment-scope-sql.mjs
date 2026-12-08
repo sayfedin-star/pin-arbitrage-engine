@@ -241,6 +241,8 @@ export async function queryAllowedDomainsInWorkspace(sql, domains = [], workspac
       SELECT DISTINCT REGEXP_REPLACE(LOWER(TRIM(ump.clean_domain)), '^www\\.', '') AS domain
       FROM universal_master_pins ump
       WHERE COALESCE(ump.is_repin, FALSE) = FALSE
+        AND ump.clean_domain IS NOT NULL
+        AND ump.clean_domain <> ''
         AND ump.clean_domain = ANY(${candidateVariants}::text[])
         AND (
           EXISTS (SELECT 1 FROM workspace_watchlist ww_p WHERE ww_p.workspace_id = ${wid} AND ww_p.entity_type = 'pin' AND ww_p.entity_key = ump.pin_id)

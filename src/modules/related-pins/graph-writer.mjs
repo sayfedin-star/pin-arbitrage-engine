@@ -168,6 +168,8 @@ export function deduplicateAndSortCandidateEdges(edges, options = {}) {
       repins: primary.repins !== null && secondary.repins !== null
         ? Math.max(primary.repins, secondary.repins)
         : (primary.repins !== null ? primary.repins : secondary.repins),
+      pin_created_at: primary.pin_created_at || secondary.pin_created_at || null,
+      age_days: primary.age_days ?? secondary.age_days ?? null,
       is_product: Boolean(primary.is_product || secondary.is_product),
       is_video: Boolean(primary.is_video || secondary.is_video)
     });
@@ -313,6 +315,7 @@ export async function upsertCandidateGraphEdges(sql, edges, {
         INSERT INTO candidate_graph_nodes (
           seed_pin_id, candidate_pin_id, title, image_url, dominant_color,
           saves, repins, domain, destination_url, is_product,
+          pin_created_at, age_days,
           creator_username, creator_name, provenance_engine, extracted_at
         )
         SELECT
@@ -326,6 +329,8 @@ export async function upsertCandidateGraphEdges(sql, edges, {
           x.domain,
           NULLIF(x.destination_url, ''),
           COALESCE(x.is_product, FALSE),
+          NULLIF(x.pin_created_at, '')::timestamptz,
+          x.age_days,
           NULLIF(x.creator_username, ''),
           NULLIF(x.creator_name, ''),
           COALESCE(NULLIF(x.provenance_engine, ''), 'P2P_TWO_TOWER'),
@@ -343,6 +348,8 @@ export async function upsertCandidateGraphEdges(sql, edges, {
             domain text,
             destination_url text,
             is_product boolean,
+            pin_created_at text,
+            age_days int,
             creator_username varchar,
             creator_name varchar,
             provenance_engine varchar
@@ -364,6 +371,9 @@ export async function upsertCandidateGraphEdges(sql, edges, {
           domain = COALESCE(NULLIF(EXCLUDED.domain, ''), candidate_graph_nodes.domain),
           destination_url = COALESCE(NULLIF(EXCLUDED.destination_url, ''), candidate_graph_nodes.destination_url),
           is_product = COALESCE(candidate_graph_nodes.is_product, FALSE) OR COALESCE(EXCLUDED.is_product, FALSE),
+          pin_created_at = COALESCE(EXCLUDED.pin_created_at, candidate_graph_nodes.pin_created_at),
+          age_days = COALESCE(EXCLUDED.age_days, candidate_graph_nodes.age_days),
+          provenance_engine = COALESCE(NULLIF(EXCLUDED.provenance_engine, ''), candidate_graph_nodes.provenance_engine),
           creator_username = COALESCE(NULLIF(EXCLUDED.creator_username, ''), candidate_graph_nodes.creator_username),
           creator_name = COALESCE(NULLIF(EXCLUDED.creator_name, ''), candidate_graph_nodes.creator_name),
           extracted_at = NOW();

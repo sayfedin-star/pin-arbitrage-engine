@@ -99,15 +99,19 @@ export function applyWorkspaceExtractionTargetsToSettings(settings, workspaceSet
 
   const ovSurfaces = explicitOverrides?.discovery?.surfaces || {};
   const ovEnabledList = Array.isArray(explicitOverrides?.discovery?.enabled_surfaces) ? new Set(explicitOverrides.discovery.enabled_surfaces) : null;
+  const asOvObj = (v) => (typeof v === 'boolean' ? { enabled: v } : (v && typeof v === 'object' ? v : null));
+  const hasExplicitBool = (c, a) => typeof c?.enabled === 'boolean' || typeof a?.enabled === 'boolean';
+  const hasExplicitProp = (c, a, prop) => c?.[prop] !== undefined || a?.[prop] !== undefined;
 
   const syncSimple = (surfaceKey, targetKey, aliasKey, bounds) => {
     const t = targets[targetKey];
     const s = surfaces[surfaceKey];
     if (!t || typeof t !== 'object' || !s) return;
-    const ov = ovSurfaces[surfaceKey] || (aliasKey ? ovSurfaces[aliasKey] : null);
-    if (typeof t.enabled === 'boolean' && !ovEnabledList && ov?.enabled === undefined) s.enabled = t.enabled;
+    const cOv = asOvObj(ovSurfaces[surfaceKey]);
+    const aOv = aliasKey ? asOvObj(ovSurfaces[aliasKey]) : null;
+    if (typeof t.enabled === 'boolean' && !ovEnabledList && !hasExplicitBool(cOv, aOv)) s.enabled = t.enabled;
     const tp = clamp(t.target_pins, bounds.min, bounds.max);
-    if (tp !== null && ov?.target_pins === undefined) s.target_pins = tp;
+    if (tp !== null && !hasExplicitProp(cOv, aOv, 'target_pins')) s.target_pins = tp;
   };
 
   syncSimple('pin_serp_capsules', 'search', 'search', EXTRACTION_TARGET_BOUNDS.search);
@@ -117,24 +121,27 @@ export function applyWorkspaceExtractionTargetsToSettings(settings, workspaceSet
   if (targets.boards && typeof targets.boards === 'object') {
     const maxB = clamp(targets.boards.max_boards, EXTRACTION_TARGET_BOUNDS.boards_max_boards.min, EXTRACTION_TARGET_BOUNDS.boards_max_boards.max);
     const perB = clamp(targets.boards.target_pins_per_board, EXTRACTION_TARGET_BOUNDS.boards_pins_per_board.min, EXTRACTION_TARGET_BOUNDS.boards_pins_per_board.max);
+    const boardsAliasOv = asOvObj(ovSurfaces.boards);
     for (const key of ['fresh_boards', 'board_more_ideas']) {
       if (!surfaces[key]) continue;
-      const ov = ovSurfaces[key] || ovSurfaces.boards;
-      if (typeof targets.boards.enabled === 'boolean' && !ovEnabledList && ov?.enabled === undefined) surfaces[key].enabled = targets.boards.enabled;
-      if (perB !== null && ov?.target_pins_per_board === undefined) surfaces[key].target_pins_per_board = perB;
-      if (key === 'fresh_boards' && maxB !== null && ov?.max_boards_to_expand === undefined && ov?.max_boards === undefined) {
+      const cOv = asOvObj(ovSurfaces[key]);
+      if (typeof targets.boards.enabled === 'boolean' && !ovEnabledList && !hasExplicitBool(cOv, boardsAliasOv)) surfaces[key].enabled = targets.boards.enabled;
+      if (perB !== null && !hasExplicitProp(cOv, boardsAliasOv, 'target_pins_per_board')) surfaces[key].target_pins_per_board = perB;
+      if (key === 'fresh_boards' && maxB !== null && !hasExplicitProp(cOv, boardsAliasOv, 'max_boards_to_expand') && !hasExplicitProp(cOv, boardsAliasOv, 'max_boards')) {
         surfaces[key].max_boards_to_expand = maxB;
       }
     }
-    if (surfaces.board_feed && perB !== null && ovSurfaces.board_feed?.target_pins_per_board === undefined) {
+    const bfOv = asOvObj(ovSurfaces.board_feed);
+    if (surfaces.board_feed && perB !== null && !hasExplicitProp(bfOv, boardsAliasOv, 'target_pins_per_board')) {
       surfaces.board_feed.target_pins_per_board = perB;
     }
   }
 
   if (targets.related_pins && typeof targets.related_pins === 'object' && surfaces.related_pin_snowball) {
-    const ov = ovSurfaces.related_pin_snowball || ovSurfaces.related_pins;
+    const cOv = asOvObj(ovSurfaces.related_pin_snowball);
+    const aOv = asOvObj(ovSurfaces.related_pins);
     // [F-48] Manual-Only Related Pins: never auto-enable snowball from workspace defaults during general runs.
-    if (ov?.enabled === undefined && explicitOverrides?.discovery?.snowball?.enabled === undefined) {
+    if (!hasExplicitBool(cOv, aOv) && explicitOverrides?.discovery?.snowball?.enabled === undefined) {
       surfaces.related_pin_snowball.enabled = false;
       if (settings.discovery?.snowball) {
         settings.discovery.snowball.enabled = false;
@@ -142,7 +149,7 @@ export function applyWorkspaceExtractionTargetsToSettings(settings, workspaceSet
       }
     }
     const tp = clamp(targets.related_pins.target_pins, EXTRACTION_TARGET_BOUNDS.related_pins.min, EXTRACTION_TARGET_BOUNDS.related_pins.max);
-    if (tp !== null && ov?.target_pins === undefined) surfaces.related_pin_snowball.target_pins = tp;
+    if (tp !== null && !hasExplicitProp(cOv, aOv, 'target_pins')) surfaces.related_pin_snowball.target_pins = tp;
   }
 
   return settings;

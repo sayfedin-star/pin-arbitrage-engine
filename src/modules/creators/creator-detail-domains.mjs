@@ -175,7 +175,10 @@ export async function queryCreatorDetailMetricsAndDomains(sql, {
           ump.delta_saves_24h, ump.delta_repins_24h, ump.destination_url, ump.created_at_pinterest,
           ump.first_discovered_at, ump.clean_domain, ump.is_linkless, 1 AS dp_pri
         FROM resolved_alias ra
-        JOIN universal_master_pins ump ON ump.clean_domain = ra.primary_domain
+        JOIN universal_master_pins ump
+          ON ump.clean_domain = ra.primary_domain
+         AND ump.clean_domain IS NOT NULL
+         AND ump.clean_domain <> ''
         WHERE ra.primary_domain <> ''
           AND ump.pin_id ~ '^[0-9]{10,30}$'
           AND ${scopePinFilterSql}
@@ -280,7 +283,10 @@ export async function queryCreatorDetailMetricsAndDomains(sql, {
         NULLIF(NULLIF(REGEXP_REPLACE(REGEXP_REPLACE(REGEXP_REPLACE(LOWER(TRIM(COALESCE(ump.destination_url, ''))), '^https?://(www\\.)?[^/]+', ''), '[?#].*$', ''), '/+$', ''), ''), '/') AS slug,
         'curator'::text AS src
       FROM resolved_alias ra
-      JOIN universal_master_pins ump ON ump.clean_domain = ra.primary_domain
+      JOIN universal_master_pins ump
+        ON ump.clean_domain = ra.primary_domain
+       AND ump.clean_domain IS NOT NULL
+       AND ump.clean_domain <> ''
       WHERE ra.primary_domain <> ''
         AND ump.pin_id ~ '^[0-9]{10,30}$'
         AND ${scopePinFilterSql}

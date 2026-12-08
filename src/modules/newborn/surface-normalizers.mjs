@@ -75,7 +75,17 @@ export function normalizeSurfaceCandidatePin(rawPin, context = {}) {
   const rawId = String(rawPin.id ?? rawPin.pin_id ?? rawPin.entityId ?? '').trim();
   if (!isValidPinId(rawId)) return null;
 
-  const formatted = formatPin({ ...rawPin, id: rawId });
+  const isHydratedRepinSource = Boolean(
+    context.is_hydrated === true ||
+    context.has_hydrated_repins === true ||
+    rawPin.is_hydrated === true ||
+    rawPin._repin_source === 'pidgets'
+  );
+  const formatted = formatPin({
+    ...rawPin,
+    id: rawId,
+    ...(!isHydratedRepinSource ? { _repin_unhydrated: true } : {})
+  });
   const pinnerRaw = rawPin.pinner || rawPin.closeupUnifiedAttribution || {};
   const pinnerUsername = extractUsernameFromProfileUrl(
     pinnerRaw.profile_url || pinnerRaw.url || '',
@@ -166,11 +176,7 @@ export function normalizeSurfaceCandidatePin(rawPin, context = {}) {
   }
 
   const saveCount = formatted?.has_explicit_saves ? formatted.save_count : null;
-  const repinCount = formatted?.has_explicit_repins ? formatted.repin_count : (
-    rawPin.repin_count !== undefined && rawPin.repin_count !== null
-      ? parseCleanMetric(rawPin.repin_count, null, { preserveCeiling: true })
-      : null
-  );
+  const repinCount = formatted?.has_explicit_repins ? formatted.repin_count : null;
   const rawCommentCount = rawPin.comment_count ?? rawPin.total_comment_count ?? rawPin.comments_count ?? rawPin.aggregated_pin_data?.comment_count ?? null;
   const commentCount = (rawCommentCount !== null && rawCommentCount !== undefined && rawCommentCount !== '')
     ? parseCleanMetric(rawCommentCount, null, { preserveCeiling: true })
@@ -275,6 +281,7 @@ export function normalizeSurfaceCandidatePin(rawPin, context = {}) {
     has_explicit_saves: saveCount !== null,
     repin_count: repinCount,
     has_explicit_repins: repinCount !== null,
+    has_pidgets_repins: Boolean(context.has_hydrated_repins || rawPin._repin_source === 'pidgets'),
     comment_count: commentCount,
     share_count: shareCount,
     reaction_count: reactionCount,
@@ -455,6 +462,7 @@ export function mergeCandidatePinRecords(base, incoming) {
     has_explicit_saves: saveCount !== null,
     repin_count: repinCount,
     has_explicit_repins: repinCount !== null,
+    has_pidgets_repins: Boolean(base.has_pidgets_repins || incoming.has_pidgets_repins),
     comment_count: pickMaxNullable(base.comment_count, incoming.comment_count),
     share_count: pickMaxNullable(base.share_count, incoming.share_count),
     reaction_count: pickMaxNullable(base.reaction_count, incoming.reaction_count),

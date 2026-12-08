@@ -23,7 +23,6 @@ import { isCommercialOrAdPin } from './ad-filter.mjs';
 import { jsonbParam } from '../../db/client.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
-  getWorkspaceSettingsBundle,
   parsePositiveWorkspaceId,
   resolveActivePinterestCookie
 } from '../workspaces/context.mjs';
@@ -99,6 +98,8 @@ async function resolveE1PopularPinCandidates(sql, candidates = []) {
       )
       JOIN universal_master_pins ump
         ON ump.image_signature = g.image_signature
+       AND ump.image_signature IS NOT NULL
+       AND ump.image_signature <> ''
       ORDER BY
         g.image_signature ASC,
         (g.clean_domain <> '' AND LOWER(COALESCE(ump.clean_domain, '')) = g.clean_domain) DESC,
@@ -205,34 +206,11 @@ export async function fetchPinterestTrendsPopularPins(sql, term, country = 'US',
   }
 
   const hasPreResolvedCookie = Boolean(opts.resolvedCookie && typeof opts.resolvedCookie === 'object');
-  const explicitGuestFlag = typeof opts.guest_only_discovery === 'boolean'
-    ? opts.guest_only_discovery
-    : (typeof opts.guestOnly === 'boolean' ? opts.guestOnly : null);
-  let guestOnly = explicitGuestFlag !== null
-    ? explicitGuestFlag
-    : Boolean(opts.wsSettings?.guest_only_discovery === true);
   let effectiveCookie = explicitCookie || String(opts.resolvedCookie?.rawCookie || '').trim();
-  if (explicitGuestFlag === null && !opts.wsSettings && typeof sql === 'function') {
-    const bundle = await getWorkspaceSettingsBundle(sql, wid, {
-      includeCookieEnc: !explicitCookie && !hasPreResolvedCookie,
-      env: opts.env || null
-    });
-    if (bundle?.wsSettings?.guest_only_discovery === true) {
-      guestOnly = true;
-      effectiveCookie = '';
-    } else if (!effectiveCookie) {
-      if (bundle?.resolvedCookie) {
-        effectiveCookie = String(bundle.resolvedCookie.rawCookie || '').trim();
-      } else {
-        const active = await resolveActivePinterestCookie(sql, { workspaceId: wid, env: opts.env || null });
-        effectiveCookie = String(active?.rawCookie || '').trim();
-      }
-    }
-  } else if (!guestOnly && !effectiveCookie && !hasPreResolvedCookie && typeof sql === 'function') {
+  if (!effectiveCookie && !hasPreResolvedCookie && typeof sql === 'function') {
     const active = await resolveActivePinterestCookie(sql, { workspaceId: wid, env: opts.env || null });
     effectiveCookie = String(active?.rawCookie || '').trim();
   }
-  if (guestOnly) effectiveCookie = '';
 
   const searchQuery = encodeURIComponent(cleanTerm);
   const url = `https://www.pinterest.com/resource/BaseSearchResource/get/?source_url=${encodeURIComponent(`/search/pins/?q=${cleanTerm}`)}&data=${encodeURIComponent(JSON.stringify({ options: { query: cleanTerm, scope: 'pins', page_size: 25 }, context: {} }))}`;

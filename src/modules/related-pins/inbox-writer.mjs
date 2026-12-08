@@ -25,7 +25,12 @@ function buildMasterRecordFromRelatedCandidate(c) {
   const rawSaves = c.saves ?? c.save_count;
   const hasSaves = rawSaves !== null && rawSaves !== undefined && Number.isFinite(Number(rawSaves));
   const rawRepins = c.repins ?? c.repin_count;
-  const hasRepins = rawRepins !== null && rawRepins !== undefined && Number.isFinite(Number(rawRepins));
+  const parsedRepins = rawRepins !== null && rawRepins !== undefined && Number.isFinite(Number(rawRepins))
+    ? Math.max(0, Math.round(Number(rawRepins)))
+    : null;
+  const isUnhydratedZeroRepin = parsedRepins === 0 && c.has_explicit_repins === false && c.is_hydrated !== true;
+  const effectiveRepins = isUnhydratedZeroRepin ? null : parsedRepins;
+  const hasRepins = effectiveRepins !== null;
   return {
     pin_id: pid,
     title: c.title || '',
@@ -38,9 +43,9 @@ function buildMasterRecordFromRelatedCandidate(c) {
     created_at_pinterest: c.pin_created_at || c.created_at_pinterest || null,
     save_count: hasSaves ? Math.max(0, Math.round(Number(rawSaves))) : null,
     has_explicit_saves: hasSaves,
-    repin_count: hasRepins ? Math.max(0, Math.round(Number(rawRepins))) : null,
+    repin_count: effectiveRepins,
     has_explicit_repins: hasRepins,
-    is_hydrated: hasSaves,
+    is_hydrated: Boolean(c.is_hydrated || hasRepins),
     is_product: Boolean(c.is_product),
     is_video: Boolean(c.is_video),
     was_live_scraped: false,

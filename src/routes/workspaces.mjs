@@ -14,8 +14,11 @@ import {
   invalidateWorkspaceEdgeCache
 } from '../http/security-and-response.mjs';
 import { invalidateFolderCache, invalidateGlobalPulseCache } from '../lib/cache-registry.mjs';
-import { CANONICAL_FINGERPRINT } from '../core/pinterest/client.mjs';
 import { normalizePinterestCookie } from '../utils.mjs';
+import {
+  defaultLivePinterestCookieProbe,
+  persistCookieProbeHealth
+} from './workspaces-cookie-probe.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
   VALID_WATCHLIST_SWEEP_INTERVALS,
@@ -24,6 +27,7 @@ import {
   parsePositiveWorkspaceId,
   buildWorkspaceCookieHeader,
   buildRelatedPinsStatus,
+  computeWorkspaceZoneRoutingMode,
   listWorkspaces,
   getWorkspaceById,
   createWorkspace,
@@ -42,86 +46,6 @@ import {
   WORKSPACES_LIST_200_SCHEMA,
   WORKSPACE_SETTINGS_200_SCHEMA
 } from './schemas/hot-responses.mjs';
-
-const PINTEREST_COOKIE_PROBE_URL =
-  'https://www.pinterest.com/resource/UserHomefeedResource/get/?source_url=%2F&data=%7B%22options%22%3A%7B%22page_size%22%3A1%7D%2C%22context%22%3A%7B%7D%7D';
-
-async function defaultLivePinterestCookieProbe(rawCookie) {
-  const formatted = normalizePinterestCookie(rawCookie, { authFlag: 1 });
-  if (!formatted || !formatted.includes('_auth=1')) {
-    return { valid: false, status: 400, error: 'INVALID_COOKIE_FORMAT' };
-  }
-  let res;
-  try {
-    res = await fetch(PINTEREST_COOKIE_PROBE_URL, {
-      method: 'GET',
-      headers: {
-        'User-Agent': CANONICAL_FINGERPRINT.USER_AGENT,
-        'X-App-Version': CANONICAL_FINGERPRINT.APP_VERSION,
-        'Accept': 'application/json, text/javascript, */*, q=0.01',
-        'Accept-Language': 'en-US,en;q=0.9',
-        'X-Requested-With': 'XMLHttpRequest',
-        'X-Pinterest-AppState': 'active',
-        'X-Pinterest-PWS-Handler': 'www/index.js',
-        'X-Pinterest-Source-Url': '/',
-        'Referer': 'https://www.pinterest.com/',
-        'Cookie': formatted
-      },
-      signal: AbortSignal.timeout(8000)
-    });
-    if (res.status === 401 || res.status === 412) {
-      if (res.body && !res.bodyUsed) await res.body.cancel().catch(() => {});
-      return { valid: false, status: res.status, error: res.status === 401 ? 'HTTP_401_SESSION_EXPIRED' : 'HTTP_412_LOGIN_REQUIRED' };
-    }
-    if (!res.ok) {
-      if (res.body && !res.bodyUsed) await res.body.cancel().catch(() => {});
-      return { valid: false, status: res.status, error: `HTTP_${res.status}` };
-    }
-    const json = await res.json().catch(() => null);
-    const errHttp = Number(json?.resource_response?.error?.http_status || 0);
-    if (errHttp === 401 || errHttp === 412) {
-      return { valid: false, status: errHttp, error: 'SESSION_EXPIRED' };
-    }
-    return { valid: true, status: res.status };
-  } catch (err) {
-    if (res?.body && !res.bodyUsed) await res.body.cancel().catch(() => {});
-    return { valid: false, status: 0, error: redactSecrets(err?.message || 'PROBE_NETWORK_ERROR') };
-  }
-}
-
-async function persistCookieProbeHealth(sql, workspaceId, cookieHealth, cookieLastError) {
-  const fallbackIso = new Date().toISOString();
-  const safeErr = cookieLastError == null ? null : String(cookieLastError).slice(0, 128);
-  if (!sql || typeof sql !== 'function') return fallbackIso;
-  const updated = await sql`
-    UPDATE workspace_settings
-    SET
-      cookie_health = ${cookieHealth},
-      cookie_checked_at = NOW(),
-      cookie_last_error = ${safeErr},
-      updated_at = NOW()
-    WHERE workspace_id = ${workspaceId}
-    RETURNING cookie_checked_at;
-  `;
-  let checkedAt = Array.isArray(updated) && updated[0]?.cookie_checked_at ? updated[0].cookie_checked_at : null;
-  if (!checkedAt && (!Array.isArray(updated) || updated.length === 0)) {
-    const inserted = await sql`
-      INSERT INTO workspace_settings (
-        workspace_id, cookie_health, cookie_checked_at, cookie_last_error, updated_at
-      )
-      VALUES (${workspaceId}, ${cookieHealth}, NOW(), ${safeErr}, NOW())
-      ON CONFLICT (workspace_id) DO UPDATE SET
-        cookie_health = EXCLUDED.cookie_health,
-        cookie_checked_at = EXCLUDED.cookie_checked_at,
-        cookie_last_error = EXCLUDED.cookie_last_error,
-        updated_at = NOW()
-      RETURNING cookie_checked_at;
-    `;
-    checkedAt = Array.isArray(inserted) && inserted[0]?.cookie_checked_at ? inserted[0].cookie_checked_at : null;
-  }
-  if (checkedAt instanceof Date) return checkedAt.toISOString();
-  return checkedAt ? String(checkedAt) : fallbackIso;
-}
 
 function buildWorkspaceSettingsPayload(rawSettings, numericWid) {
   const relatedPinsStatus = rawSettings?.related_pins_status || buildRelatedPinsStatus(rawSettings?.pin_graph_rules);
@@ -275,11 +199,11 @@ export async function workspacesRoutesPlugin(app) {
     const cookieHealth = hasCookie
       ? (wsStatus?.cookie_health && wsStatus.cookie_health !== 'missing' ? wsStatus.cookie_health : 'untested')
       : 'missing';
-    const zoneRoutingMode = guestOnly
-      ? 'pure_guest_discovery_override'
-      : (cookieHealth === 'expired'
-          ? 'guest_zero_cookie_fallback'
-          : (hasCookie ? 'two_zone_auth_plus_zero_cookie' : 'guest_zero_cookie_fallback'));
+    const zoneRoutingMode = computeWorkspaceZoneRoutingMode({
+      hasCookie,
+      cookieHealth,
+      guestOnlyDiscovery: guestOnly
+    });
     return jsonResponse({
       success: true,
       workspace_id: workspaceId,
@@ -305,17 +229,20 @@ export async function workspacesRoutesPlugin(app) {
       const rawCookie = String(rawCookieVal ?? '').trim();
       const wsStatus = await saveWorkspaceCookie(sql, workspaceId, rawCookie, { env });
       const hasCookie = Boolean(wsStatus?.has_cookie);
+      const guestOnly = Boolean(wsStatus?.guest_only_discovery === true);
+      const cookieHealth = wsStatus?.cookie_health || (hasCookie ? 'untested' : 'missing');
       await invalidateWorkspaceEdgeCache(workspaceId).catch(() => {});
       return jsonResponse({
         success: true,
         workspace_id: workspaceId,
         has_cookie: hasCookie,
         is_configured: hasCookie,
-        cookie_health: wsStatus?.cookie_health || (hasCookie ? 'untested' : 'missing'),
+        guest_only_discovery: guestOnly,
+        cookie_health: cookieHealth,
         cookie_checked_at: wsStatus?.cookie_checked_at || null,
         cookie_last_error: wsStatus?.cookie_last_error || null,
         preview: hasCookie ? '[CONFIGURED]' : '',
-        zone_routing_mode: hasCookie ? 'two_zone_auth_plus_zero_cookie' : 'guest_zero_cookie_fallback'
+        zone_routing_mode: computeWorkspaceZoneRoutingMode({ hasCookie, cookieHealth, guestOnlyDiscovery: guestOnly })
       }, 200, -1);
     } catch (err) {
       return jsonResponse({ success: false, error: redactSecrets(err?.message || String(err)) }, err.status || 400, -1);
@@ -327,17 +254,19 @@ export async function workspacesRoutesPlugin(app) {
     const { sql, workspaceId } = request.paeApi;
     reply.header('Cache-Control', 'private, no-store, no-cache, must-revalidate');
     const wsStatus = await clearWorkspaceCookie(sql, workspaceId);
+    const guestOnly = Boolean(wsStatus?.guest_only_discovery === true);
     await invalidateWorkspaceEdgeCache(workspaceId).catch(() => {});
     return jsonResponse({
       success: true,
       workspace_id: workspaceId,
       has_cookie: false,
       is_configured: false,
+      guest_only_discovery: guestOnly,
       cookie_health: wsStatus?.cookie_health || 'missing',
       cookie_checked_at: wsStatus?.cookie_checked_at || null,
       cookie_last_error: wsStatus?.cookie_last_error || null,
       preview: '',
-      zone_routing_mode: 'guest_zero_cookie_fallback'
+      zone_routing_mode: computeWorkspaceZoneRoutingMode({ hasCookie: false, cookieHealth: 'missing', guestOnlyDiscovery: guestOnly })
     }, 200, -1);
   });
 
@@ -349,7 +278,7 @@ export async function workspacesRoutesPlugin(app) {
     const resolved = await resolveActivePinterestCookie(sql, { workspaceId, env });
     if (resolved?.decryptFailed) {
       const lastError = resolved.errorCode || 'SECRET_DECRYPT_FAILED';
-      const checkedAt = await persistCookieProbeHealth(sql, workspaceId, 'decrypt_failed', lastError);
+      const probeSaved = await persistCookieProbeHealth(sql, workspaceId, 'decrypt_failed', lastError);
       await invalidateEdgeCache(`ws:${workspaceId}:`);
       return jsonResponse({
         success: true,
@@ -357,8 +286,9 @@ export async function workspacesRoutesPlugin(app) {
         has_cookie: false,
         is_configured: false,
         misconfigured: true,
+        guest_only_discovery: probeSaved.guestOnlyDiscovery,
         cookie_health: 'decrypt_failed',
-        cookie_checked_at: checkedAt,
+        cookie_checked_at: probeSaved.checkedAt,
         cookie_last_error: lastError,
         zone_routing_mode: 'misconfigured_cookie_vault'
       }, 200, -1);
@@ -366,17 +296,22 @@ export async function workspacesRoutesPlugin(app) {
 
     if (!resolved?.hasCookie) {
       const lastError = 'NO_COOKIE_CONFIGURED';
-      const checkedAt = await persistCookieProbeHealth(sql, workspaceId, 'missing', lastError);
+      const probeSaved = await persistCookieProbeHealth(sql, workspaceId, 'missing', lastError);
       await invalidateEdgeCache(`ws:${workspaceId}:`);
       return jsonResponse({
         success: true,
         workspace_id: workspaceId,
         has_cookie: false,
         is_configured: false,
+        guest_only_discovery: probeSaved.guestOnlyDiscovery,
         cookie_health: 'missing',
-        cookie_checked_at: checkedAt,
+        cookie_checked_at: probeSaved.checkedAt,
         cookie_last_error: lastError,
-        zone_routing_mode: 'guest_zero_cookie_fallback'
+        zone_routing_mode: computeWorkspaceZoneRoutingMode({
+          hasCookie: false,
+          cookieHealth: 'missing',
+          guestOnlyDiscovery: probeSaved.guestOnlyDiscovery
+        })
       }, 200, -1);
     }
 
@@ -395,7 +330,7 @@ export async function workspacesRoutesPlugin(app) {
     const cookieLastError = isValid
       ? null
       : redactSecrets(String(probeRes?.error || 'SESSION_EXPIRED')).slice(0, 128);
-    const checkedAt = await persistCookieProbeHealth(sql, workspaceId, cookieHealth, cookieLastError);
+    const probeSaved = await persistCookieProbeHealth(sql, workspaceId, cookieHealth, cookieLastError);
     await invalidateEdgeCache(`ws:${workspaceId}:`);
 
     return jsonResponse({
@@ -404,10 +339,15 @@ export async function workspacesRoutesPlugin(app) {
       has_cookie: true,
       is_configured: true,
       is_valid: isValid,
+      guest_only_discovery: probeSaved.guestOnlyDiscovery,
       cookie_health: cookieHealth,
-      cookie_checked_at: checkedAt,
+      cookie_checked_at: probeSaved.checkedAt,
       cookie_last_error: cookieLastError,
-      zone_routing_mode: isValid ? 'two_zone_auth_plus_zero_cookie' : 'guest_zero_cookie_fallback'
+      zone_routing_mode: computeWorkspaceZoneRoutingMode({
+        hasCookie: true,
+        cookieHealth,
+        guestOnlyDiscovery: probeSaved.guestOnlyDiscovery
+      })
     }, 200, -1);
   });
 

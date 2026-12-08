@@ -89,8 +89,9 @@ export async function preHydrateCandidatesFromDb(sql, {
     const [umpRows, wnpRows] = await Promise.all([
       sql`
         SELECT pin_id, created_at_pinterest, visual_annotations, creation_method, upload_provenance,
-               share_count, comment_count, reaction_count, is_hydrated, is_repin, board_id, board_name, board_url,
-               root_pin_id, root_age_verified, pinner_username, origin_creator_username, metadata
+               save_count, repin_count, share_count, comment_count, reaction_count, is_hydrated, is_repin,
+               board_id, board_name, board_url, root_pin_id, root_age_verified,
+               pinner_username, origin_creator_username, metadata
         FROM universal_master_pins
         WHERE pin_id = ANY(${cleanIds}::text[]) AND created_at_pinterest IS NOT NULL;
       `,
@@ -129,6 +130,10 @@ export async function preHydrateCandidatesFromDb(sql, {
 
       const anns = Array.isArray(r.visual_annotations) ? r.visual_annotations : [];
       const dnaSatisfied = anns.length > 0 || hasFreshDeepDnaCheck(deepDnaCheckedAt, { nowMs });
+      const dbRepins = r.repin_count != null && Number.isFinite(Number(r.repin_count)) ? Math.max(0, Math.round(Number(r.repin_count))) : null;
+      const dbSaves = r.save_count != null && Number.isFinite(Number(r.save_count)) ? Math.max(0, Math.round(Number(r.save_count))) : null;
+      const hasConfirmedRepins = dbRepins !== null || Boolean(cur.has_pidgets_repins) || (cur.repin_count != null && Number(cur.repin_count) > 0);
+      const fullyPreHydrated = Boolean(dnaSatisfied && hasConfirmedRepins && r.is_hydrated !== false);
       const createdIso = new Date(r.created_at_pinterest).toISOString();
       const createdMs = Date.parse(createdIso);
       const ageDays = Number.isFinite(createdMs) ? Math.max(0.05, Math.round(((nowMs - createdMs) / 86_400_000) * 10) / 10) : null;
@@ -139,6 +144,8 @@ export async function preHydrateCandidatesFromDb(sql, {
         discovered_surfaces: [],
         created_at_pinterest: createdIso,
         age_days: ageDays,
+        ...(dbRepins !== null ? { repin_count: dbRepins, has_explicit_repins: true } : {}),
+        ...(dbSaves !== null ? { save_count: dbSaves, has_explicit_saves: true } : {}),
         root_pin_id: r.root_pin_id || wnpMeta.root_pin_id || undefined,
         root_age_verified: resolveRootPin ? rootVerified : true,
         visual_annotations: anns,
@@ -155,9 +162,9 @@ export async function preHydrateCandidatesFromDb(sql, {
         origin_creator_username: r.origin_creator_username || undefined,
         deep_dna_checked_at: deepDnaCheckedAt || undefined,
         metadata: { ...(cur.metadata && typeof cur.metadata === 'object' ? cur.metadata : {}), ...(deepDnaCheckedAt ? { deep_dna_checked_at: deepDnaCheckedAt } : {}) },
-        is_hydrated: dnaSatisfied
+        is_hydrated: fullyPreHydrated
       });
-      if (dnaSatisfied) reused++;
+      if (fullyPreHydrated) reused++;
     }
   } catch (dbErr) {
     console.error('[newborn/harvester] preHydrateCandidatesFromDb DB error:', redactSecrets(dbErr?.message || String(dbErr)));

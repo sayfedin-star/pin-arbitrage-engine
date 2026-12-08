@@ -217,6 +217,8 @@ export async function listCompetitorAccountPins(sql, competitorIdOrUsername, opt
             (${normCreatorUser} <> '' AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ${normCreatorUser})
             OR (
               ${primaryDomain} <> ''
+              AND ump.clean_domain IS NOT NULL
+              AND ump.clean_domain <> ''
               AND ump.clean_domain = ${primaryDomain}
               AND (
                 LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) IN ('', 'uploaded by user', 'uploaded by pinner', 'anonymous', 'community_curator')
@@ -271,6 +273,8 @@ export async function listCompetitorAccountPins(sql, competitorIdOrUsername, opt
       WHERE ${activeScope} IN ('ecosystem', 'curators', 'all')
         AND ${primaryDomain} <> ''
         AND ump.pin_id ~ '^[0-9]{10,30}$'
+        AND ump.clean_domain IS NOT NULL
+        AND ump.clean_domain <> ''
         AND ump.clean_domain = ${primaryDomain}
         AND ${visiblePinFilterSql}
         AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) NOT IN ('', 'uploaded by user', 'uploaded by pinner', 'anonymous', 'community_curator', ${normCreatorUser}, ${brandPreviewAlias})

@@ -51,6 +51,8 @@ export async function fetchCreatorPinsFacetsAndTotals(sql, {
             (${normCreatorUser} <> '' AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ${normCreatorUser})
             OR (
               ${primaryDomain} <> ''
+              AND ump.clean_domain IS NOT NULL
+              AND ump.clean_domain <> ''
               AND ump.clean_domain = ${primaryDomain}
               AND (
                 LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) IN ('', 'uploaded by user', 'uploaded by pinner', 'anonymous', 'community_curator')
@@ -67,6 +69,8 @@ export async function fetchCreatorPinsFacetsAndTotals(sql, {
       FROM universal_master_pins ump
       WHERE ${primaryDomain} <> ''
         AND ump.pin_id ~ '^[0-9]{10,30}$'
+        AND ump.clean_domain IS NOT NULL
+        AND ump.clean_domain <> ''
         AND ump.clean_domain = ${primaryDomain}
         AND ${visibleUmpSql}
         AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) NOT IN ('', 'uploaded by user', 'uploaded by pinner', 'anonymous', 'community_curator', ${normCreatorUser}, ${brandPreviewAlias})

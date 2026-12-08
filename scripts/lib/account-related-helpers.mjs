@@ -41,7 +41,7 @@ export function parseAccountCrawlerRuntimeConfig(env = process.env, argv = proce
   return { targetAccountArg, targetPinIdsArg, maxPages, cleanAccount, workspaceId };
 }
 
-export function extractRelatedPinEdges(items = [], seedPinId = '', { provenanceEngine = 'P2P_TWO_TOWER' } = {}) {
+export function extractRelatedPinEdges(items = [], seedPinId = '', { provenanceEngine = 'P2P_TWO_TOWER', nowMs = Date.now() } = {}) {
   const seedStr = String(seedPinId || '');
   const rawEdges = [];
   const seen = new Set([seedStr]);
@@ -72,9 +72,23 @@ export function extractRelatedPinEdges(items = [], seedPinId = '', { provenanceE
       ? Math.max(0, Math.round(Number(rawSaves)))
       : null;
     const rawRepins = item.repin_count;
-    const repins = (rawRepins !== null && rawRepins !== undefined && String(rawRepins).trim() !== '' && Number.isFinite(Number(rawRepins)))
+    const parsedRepins = (rawRepins !== null && rawRepins !== undefined && String(rawRepins).trim() !== '' && Number.isFinite(Number(rawRepins)))
       ? Math.max(0, Math.round(Number(rawRepins)))
       : null;
+    const isHydratedRepins = Boolean(item.is_hydrated === true || item.has_explicit_repins === true);
+    const repins = (parsedRepins === 0 && !isHydratedRepins) ? null : parsedRepins;
+
+    let pinCreatedAt = null;
+    let ageDays = null;
+    const rawCreatedAt = item.created_at || item.story_pin_data?.metadata?.pin_created_at || null;
+    if (rawCreatedAt) {
+      const parsedDate = new Date(rawCreatedAt);
+      if (!Number.isNaN(parsedDate.getTime())) {
+        pinCreatedAt = parsedDate.toISOString();
+        ageDays = Math.max(1, Math.floor((nowMs - parsedDate.getTime()) / 86400000));
+      }
+    }
+
     const meta = extractCreatorAndLinkMeta(item, { rawText: true });
     const img = item.images?.['236x']?.url || item.images?.['736x']?.url || item.images?.orig?.url || '';
     const rawColor = typeof item.dominant_color === 'string' ? item.dominant_color.trim() : '';
@@ -89,6 +103,8 @@ export function extractRelatedPinEdges(items = [], seedPinId = '', { provenanceE
       dominant_color: dominantColor,
       saves,
       repins,
+      pin_created_at: pinCreatedAt,
+      age_days: ageDays,
       domain: meta.domain,
       clean_domain: meta.clean_domain,
       destination_url: meta.destination_url,

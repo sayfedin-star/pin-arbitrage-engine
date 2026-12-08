@@ -23,11 +23,24 @@ export function escapeHtml(val) {
 }
 
 export function compactHtmlFragment(html) {
-  return String(html || '')
-    .replace(/<!--[\s\S]*?-->/g, '')
+  const preserved = [];
+  const tokenized = String(html || '').replace(
+    /<(script|style|pre|textarea)\b[\s\S]*?<\/\1>/gi,
+    (match) => {
+      const idx = preserved.push(match) - 1;
+      return `<!--PAE_KEEP_${idx}-->`;
+    }
+  );
+  const compacted = tokenized
+    .replace(/<!--(?!PAE_KEEP_\d+-->)[\s\S]*?-->/g, '')
     .replace(/^[ \t]+/gm, '')
+    .replace(/>\s+</g, '><')
+    .replace(/\n(?=[a-zA-Z0-9_:@.-]+=)/g, ' ')
+    .replace(/[ \t]{2,}/g, ' ')
     .replace(/\n{2,}/g, '\n')
     .trim();
+  if (preserved.length === 0) return compacted;
+  return compacted.replace(/<!--PAE_KEEP_(\d+)-->/g, (_, i) => preserved[Number(i)]);
 }
 
 export function renderSharedDocumentHead({

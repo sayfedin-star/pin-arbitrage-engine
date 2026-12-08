@@ -85,6 +85,8 @@ export async function getTopDestinationUrls(sql, competitorId, {
             (${cleanUsername} <> '' AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) = ${cleanUsername})
             OR (
               ${primaryDomain} <> ''
+              AND ump.clean_domain IS NOT NULL
+              AND ump.clean_domain <> ''
               AND ump.clean_domain = ${primaryDomain}
               AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) IN ('', 'uploaded by user', 'uploaded by pinner', 'anonymous', 'community_curator')
             )
@@ -101,6 +103,8 @@ export async function getTopDestinationUrls(sql, competitorId, {
       WHERE ${primaryDomain} <> ''
         AND ${activeScope} IN ('ecosystem', 'curators')
         AND ump.pin_id ~ '^[0-9]{10,30}$'
+        AND ump.clean_domain IS NOT NULL
+        AND ump.clean_domain <> ''
         AND ump.clean_domain = ${primaryDomain}
         AND ${visiblePinFilterSql}
         AND LOWER(TRIM(BOTH FROM REPLACE(COALESCE(ump.creator_username, ''), '@', ''))) NOT IN ('', 'uploaded by user', 'uploaded by pinner', 'anonymous', 'community_curator', ${cleanUsername})

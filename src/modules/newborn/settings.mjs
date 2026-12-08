@@ -11,6 +11,7 @@ import { jsonbParam } from '../../db/client.mjs';
 import {
   DEFAULT_WORKSPACE_ID,
   assertFolderInWorkspace,
+  computeWorkspaceZoneRoutingMode,
   resolveActivePinterestCookie
 } from '../workspaces/context.mjs';
 import {
@@ -287,7 +288,7 @@ export async function resolveNewbornRawCookie(sql, env = {}, { workspaceId = nul
 /**
  * Returns strictly redacted Newborn cookie & routing status safe for UI/API responses.
  */
-export async function getNewbornCookieStatus(sql, env = {}, { workspaceId = null, resolvedCookie = null } = {}) {
+export async function getNewbornCookieStatus(sql, env = {}, { workspaceId = null, resolvedCookie = null, wsSettings = null } = {}) {
   const { rawCookie, source, decryptFailed, errorCode } = await resolveNewbornRawCookie(sql, env, {
     workspaceId,
     resolvedCookie
@@ -307,12 +308,16 @@ export async function getNewbornCookieStatus(sql, env = {}, { workspaceId = null
     };
   }
   const hasCookie = Boolean(rawCookie && rawCookie.length > 10);
+  const guestOnly = Boolean(wsSettings?.guest_only_discovery === true);
+  const cookieHealth = String(wsSettings?.cookie_health || '').toLowerCase();
+  const authActive = hasCookie && !guestOnly && cookieHealth !== 'expired';
   return {
     has_cookie: hasCookie,
     is_configured: hasCookie,
+    guest_only_discovery: guestOnly,
     preview: hasCookie ? '[CONFIGURED]' : '',
-    zone_routing_mode: hasCookie ? 'two_zone_auth_plus_zero_cookie' : 'guest_zero_cookie_fallback',
-    auth_surfaces_unlocked: hasCookie
+    zone_routing_mode: computeWorkspaceZoneRoutingMode({ hasCookie, cookieHealth, guestOnlyDiscovery: guestOnly }),
+    auth_surfaces_unlocked: authActive
       ? ['related_pin_snowball', 'pin_serp_capsules', 'board_more_ideas', 'ideas_feeds', 'home_feed', 'zero_query_popular']
       : [],
     zero_cookie_surfaces: ['growing_trends', 'fresh_boards', 'board_feed', 'PinResource/get', 'Pidgets', 'UserResource/get', 'InterestResource/get'],

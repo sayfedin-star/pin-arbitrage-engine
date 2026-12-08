@@ -6,6 +6,7 @@
  * - Batches multi-workspace settings & watchlist COUNT(*) queries (`2` queries instead of `2*W`).
  */
 
+import { getWorkspaceSettings } from '../../src/modules/workspaces/context.mjs';
 import {
   getNewbornSettings,
   evaluateAutomationSchedule
@@ -153,12 +154,14 @@ async function dispatchDbRunMode({ sql, wid, resolvedRunId, resolvedClusterId, p
       ? runRow.seed_queries
       : (parsedArgs.seedQueries || []));
   const snapshot = runRow.config_snapshot && typeof runRow.config_snapshot === 'object' ? runRow.config_snapshot : {};
+  const wsSettings = await getWorkspaceSettings(sql, wid);
   const shardPlan = planNewbornFleetShards({
     runType: runRow.run_type || 'discovery',
     keywords: selectedKw,
     seedBoards: Array.isArray(snapshot.seed_boards) ? snapshot.seed_boards : [],
     seedPinIds: Array.isArray(snapshot.seed_pin_ids) ? snapshot.seed_pin_ids : [],
     settingsOverrides: extractSettingsOverridesFromSnapshot(snapshot),
+    workspaceSettings: wsSettings,
     requestedShards: parsedArgs.shards || Number(runRow.shards_total) || 1,
     maxShards: DEFAULT_FLEET_WORKER_TOTAL
   });

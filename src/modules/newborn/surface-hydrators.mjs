@@ -176,6 +176,7 @@ export async function pretriageCandidatesWithPidgets(
           has_explicit_saves: saveCount !== null,
           repin_count: repinCount,
           has_explicit_repins: repinCount !== null,
+          has_pidgets_repins: repinCount !== null,
           is_video: Boolean(p.is_video || p.videos),
           is_hydrated: false
         });

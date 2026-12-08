@@ -385,18 +385,16 @@ export async function keywordsCrudRoutesPlugin(app) {
     }
 
     const settingsBundle = await getWorkspaceSettingsBundle(sql, numericWid, { includeCookieEnc: true, env });
-    const guestOnly = settingsBundle?.wsSettings?.guest_only_discovery === true;
-    const activeCookie = guestOnly ? null : settingsBundle?.resolvedCookie;
+    const activeCookie = settingsBundle?.resolvedCookie || null;
     const hasExplicitPages = body.max_pages !== undefined;
     const rawPagesVal = body.max_pages;
     const crawlPages = hasExplicitPages ? Math.max(1, Math.min(40, ((typeof rawPagesVal === 'number' || typeof rawPagesVal === 'string') && Number(rawPagesVal)) || 2)) : undefined;
     const maxPins = body.max_pins ?? body.max_serp_pins;
 
     const res = await crawlKeywordSERP(sql, keywordId, {
-      cookie: guestOnly ? '' : (activeCookie?.rawCookie ?? ''),
+      cookie: activeCookie?.rawCookie ?? '',
       wsSettings: settingsBundle?.wsSettings || null,
       resolvedCookie: activeCookie,
-      guest_only_discovery: guestOnly,
       workspaceId: numericWid,
       folderId: folderRow ? Number(folderRow.id) : null,
       folder_serp_top_n: folderRow?.serp_top_n ?? null,

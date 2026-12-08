@@ -252,6 +252,8 @@ describe('39. Phase 1.5 Part 1 — Selectable RelatedPinFeed Engine & Smart Anti
     assert.equal(dummyAuthUrls.some((u) => u.includes('RelatedPinFeedResource')), false, 'Malformed cookie must never hit RelatedPinFeedResource');
     assert.equal(lensDummyAuth.source_mode, 'related_modules_guest_fallback');
 
+    // Phase 1.6 P0-1 isolation: guest_only_discovery=true is strictly Discovery-scoped and MUST NOT
+    // strip the workspace Vault cookie from Related Pins Graph Crawlers (crawlSeed).
     const guestCrawlHeaders = [];
     const guestCrawlSql = createMockSql((q) => (
       q.includes('FROM workspace_settings')
@@ -261,19 +263,19 @@ describe('39. Phase 1.5 Part 1 — Selectable RelatedPinFeed Engine & Smart Anti
     await crawlSeed(guestCrawlSql, {
       pin_id: '100000000001',
       workspace_id: 1,
-      label: 'Guest Crawl Test',
+      label: 'Guest Isolation Crawl Test',
       pin_graph_rules: { engine_mode: 'seo_pure', max_pages: 1 }
     }, {
       skipDelay: true,
       env: { COOKIE_ENCRYPTION_KEY: testEncKey },
       fetchImpl: async (url, opts) => {
         guestCrawlHeaders.push({ url: String(url), headers: opts?.headers || {} });
-        return okJson({ resource_response: { data: [makePin('400000000099', 'Guest Mod Pin')], bookmark: '-end-' } });
+        return okJson({ resource_response: { data: [makePin('400000000099', 'Auth SEO Pin')], bookmark: '-end-' } });
       }
     });
     assert.ok(guestCrawlHeaders.length >= 1);
-    assert.equal(guestCrawlHeaders.some((r) => r.url.includes('RelatedPinFeedResource')), false);
-    assert.equal(guestCrawlHeaders.some((r) => Object.keys(r.headers).some((k) => k.toLowerCase() === 'cookie')), false);
+    assert.equal(guestCrawlHeaders.some((r) => r.url.includes('RelatedPinFeedResource')), true, 'guest_only_discovery=true must preserve Vault auth for RelatedPinFeedResource');
+    assert.equal(guestCrawlHeaders.some((r) => Object.keys(r.headers).some((k) => k.toLowerCase() === 'cookie')), true, 'crawlSeed must still send workspace Vault Cookie when guest_only_discovery=true');
 
     const routeApp = makeTestApp({ sql: createMockSql(() => []) });
     try {

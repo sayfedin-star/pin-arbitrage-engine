@@ -89,12 +89,17 @@ export function parsePinCandidate(pin, seedPinId, parentEntity = null, utilityWe
   const effectiveSaves = saves ?? 0;
 
   const rawExplicitRepins = pin.repin_count ?? pin.repins ?? null;
-  const hasExplicitRepins =
+  const hasParsedRepins =
     rawExplicitRepins !== null &&
     rawExplicitRepins !== undefined &&
     String(rawExplicitRepins).trim() !== '' &&
     Number.isFinite(Number(rawExplicitRepins));
-  const repins = hasExplicitRepins ? Math.max(0, Math.round(Number(rawExplicitRepins))) : null;
+  const parsedRepins = hasParsedRepins ? Math.max(0, Math.round(Number(rawExplicitRepins))) : null;
+  const isHydratedRepinProof = Boolean(pin.is_hydrated === true || pin.has_explicit_repins === true);
+  // Pinterest grid feeds (RelatedPinFeedResource / RelatedModulesResource) emit `repin_count: 0` placeholders
+  // until Pidgets / PinResource hydration runs; keep unhydrated 0 as `null` so enrichment hydrates authentic counts.
+  const repins = (parsedRepins === 0 && !isHydratedRepinProof) ? null : parsedRepins;
+  const hasExplicitRepins = repins !== null;
   const effectiveRepins = repins ?? 0;
 
   const hasMedia = Boolean(
@@ -232,6 +237,8 @@ export function parsePinCandidate(pin, seedPinId, parentEntity = null, utilityWe
     save_count: saves,
     has_explicit_saves: hasExplicitSaves,
     repins,
+    repin_count: repins,
+    has_explicit_repins: hasExplicitRepins,
     save_rate: saveRate,
     domain,
     clean_domain: cleanDomain,

@@ -226,8 +226,7 @@ export async function keywordsExpansionRoutesPlugin(app) {
     const settingsBundle = sql
       ? await getWorkspaceSettingsBundle(sql, workspaceId, { includeCookieEnc: true, env })
       : null;
-    const guestOnly = settingsBundle?.wsSettings?.guest_only_discovery === true;
-    const activeCookie = guestOnly ? null : settingsBundle?.resolvedCookie;
+    const activeCookie = settingsBundle?.resolvedCookie || null;
     const result = await fetchPinterestTrends(term, country, true, { sql, workspaceId, folderId, seedKeywordId, env });
     if (result && result.success) {
       cacheFolderTrends(term, result);
@@ -236,8 +235,7 @@ export async function keywordsExpansionRoutesPlugin(app) {
       const popResult = await fetchPinterestTrendsPopularPins(sql, term, country, true, {
         workspaceId,
         wsSettings: settingsBundle?.wsSettings || null,
-        guest_only_discovery: guestOnly,
-        cookie: guestOnly ? '' : (activeCookie?.rawCookie || ''),
+        cookie: activeCookie?.rawCookie || '',
         resolvedCookie: activeCookie,
         includeCollage: !(Array.isArray(result.collage_images) && result.collage_images.length > 0),
         env
@@ -283,14 +281,12 @@ export async function keywordsExpansionRoutesPlugin(app) {
         result.popular_pins = sanitizePopularPinsList(kw.popular_pins);
       } else if (force || !kw?.popular_pins || kw.popular_pins.length === 0) {
         const settingsBundle = await getWorkspaceSettingsBundle(sql, workspaceId, { includeCookieEnc: true, env });
-        const guestOnly = settingsBundle?.wsSettings?.guest_only_discovery === true;
-        const activeCookie = guestOnly ? null : settingsBundle?.resolvedCookie;
+        const activeCookie = settingsBundle?.resolvedCookie || null;
         const popResult = await fetchPinterestTrendsPopularPins(sql, term, country, force, {
           workspaceId,
           readOnly: true,
           wsSettings: settingsBundle?.wsSettings || null,
-          guest_only_discovery: guestOnly,
-          cookie: guestOnly ? '' : (activeCookie?.rawCookie || ''),
+          cookie: activeCookie?.rawCookie || '',
           resolvedCookie: activeCookie,
           includeCollage: !(Array.isArray(result.collage_images) && result.collage_images.length > 0),
           env

@@ -90,7 +90,7 @@ export const SURFACES_CATALOG = Object.freeze([
 
 export const CANONICAL_SURFACE_IDS = new Set(SURFACES_CATALOG.map((s) => s.id));
 
-export const SURFACE_KEY_ALIASES = new Map([
+const SURFACE_KEY_ALIASES = new Map([
   ['growing_trends', 'growing_trends'],
   ['trends', 'growing_trends'],
   ['zero_query_popular', 'zero_query_popular'],
@@ -110,6 +110,16 @@ export const SURFACE_KEY_ALIASES = new Map([
   ['related', 'related_pin_snowball'],
   ['snowball', 'related_pin_snowball']
 ]);
+
+/**
+ * Canonical SSOT normalizer for Newborn surface keys & aliases (handles whitespace,
+ * hyphens, case, and all official aliases such as `home` -> `home_feed`, `ideas` -> `ideas_feeds`).
+ */
+export function normalizeSurfaceKey(rawKey) {
+  if (!rawKey || typeof rawKey !== 'string') return null;
+  const clean = rawKey.trim().toLowerCase().replace(/[\s-]+/g, '_');
+  return SURFACE_KEY_ALIASES.get(clean) || (CANONICAL_SURFACE_IDS.has(clean) ? clean : null);
+}
 
 export const VALID_UPLOAD_PROVENANCE = Object.freeze([
   'SHARE_EXTENSION_IOS',

@@ -74,7 +74,6 @@ export function registerPinRelatedRoutes(app) {
         }),
         getWorkspaceSettingsBundle(sql, effectiveWid, { includeCookieEnc: wantPreview, env })
       ]);
-      const guestOnly = bundle?.wsSettings?.guest_only_discovery === true;
       const engineMode = normalizeRelatedPinEngineMode(
         rawEngineParam || bundle?.wsSettings?.pin_graph_rules?.engine_mode,
         'seo_pure'
@@ -82,11 +81,10 @@ export function registerPinRelatedRoutes(app) {
       let livePreview = null;
       if (wantPreview) {
         const refresh = searchParams.get('refresh') === 'true' || searchParams.get('force') === 'true';
-        livePreview = await fetchVisualSearchLens(sql, pinId, guestOnly ? '' : (bundle?.resolvedCookie?.rawCookie || ''), env, {
+        livePreview = await fetchVisualSearchLens(sql, pinId, bundle?.resolvedCookie?.rawCookie || '', env, {
           workspaceId: effectiveWid,
           refresh,
-          engineMode,
-          guestOnly
+          engineMode
         });
       }
       return jsonResponse({

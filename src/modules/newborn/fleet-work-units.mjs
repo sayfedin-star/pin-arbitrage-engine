@@ -12,7 +12,12 @@
  *    GitHub Actions Fleet runners.
  */
 
-import { buildMultiDimensionalWorkerSlice } from './fleet-worker-slice.mjs';
+import {
+  buildMultiDimensionalWorkerSlice,
+  buildNormalizedEnabledSurfaceSet,
+  mergeSurfaceOverrideProps
+} from './fleet-worker-slice.mjs';
+import { normalizeSurfaceKey } from './settings-catalogs.mjs';
 
 const MAX_FLEET_SHARDS = 20;
 
@@ -54,28 +59,118 @@ export function extractSettingsOverridesFromSnapshot(snapshot) {
   return Object.keys(rootOverrides).length > 0 ? deepClonePlain(rootOverrides) : null;
 }
 
-function resolveSurfaceActivity(settingsOverrides = null) {
-  const surfaces = isPlainObject(settingsOverrides?.discovery?.surfaces)
-    ? settingsOverrides.discovery.surfaces
+/**
+ * Pure SSOT helper that folds `workspace_settings.extraction_targets` (plus `guest_only_discovery`
+ * and `pin_graph_rules.engine_mode`) into `settingsOverrides` for any surface/option not explicitly
+ * overridden by the caller or `enabled_surfaces` list.
+ * Guarantees identical surface planning across direct runs, Fleet run creation, dispatch, and workers.
+ */
+export function foldWorkspaceTargetsIntoFleetOverrides(settingsOverrides = null, workspaceSettings = null) {
+  const base = isPlainObject(settingsOverrides) ? deepClonePlain(settingsOverrides) : {};
+  if (!isPlainObject(workspaceSettings)) {
+    return Object.keys(base).length > 0 ? base : null;
+  }
+
+  const targets = isPlainObject(workspaceSettings.extraction_targets) ? workspaceSettings.extraction_targets : null;
+  const hasWsGuest = typeof workspaceSettings.guest_only_discovery === 'boolean';
+  const wsEngineMode = workspaceSettings.pin_graph_rules?.engine_mode;
+  if (!targets && !hasWsGuest && !wsEngineMode) {
+    return Object.keys(base).length > 0 ? base : null;
+  }
+
+  base.discovery = isPlainObject(base.discovery) ? base.discovery : {};
+  base.discovery.surfaces = isPlainObject(base.discovery.surfaces) ? base.discovery.surfaces : {};
+  const surf = base.discovery.surfaces;
+  const ovEnabledList = buildNormalizedEnabledSurfaceSet(base.discovery.enabled_surfaces);
+
+  if (hasWsGuest && base.discovery.guest_only_discovery === undefined) {
+    base.discovery.guest_only_discovery = workspaceSettings.guest_only_discovery;
+  }
+  if (wsEngineMode && base.discovery.related_engine_mode === undefined && base.discovery.engine_mode === undefined) {
+    base.discovery.related_engine_mode = String(wsEngineMode).trim().toLowerCase();
+  }
+
+  if (targets) {
+    const foldSimple = (surfaceKey, targetKey, aliasKey = null) => {
+      const t = isPlainObject(targets[targetKey]) ? targets[targetKey] : null;
+      if (!t || typeof t.enabled !== 'boolean') return;
+      const mergedOv = mergeSurfaceOverrideProps(surf, surfaceKey, aliasKey);
+      if (!ovEnabledList && typeof mergedOv?.enabled !== 'boolean') {
+        const existing = typeof surf[surfaceKey] === 'boolean'
+          ? { enabled: surf[surfaceKey] }
+          : (isPlainObject(surf[surfaceKey]) ? surf[surfaceKey] : {});
+        surf[surfaceKey] = { ...existing, enabled: t.enabled };
+      }
+    };
+
+    foldSimple('pin_serp_capsules', 'search', 'search');
+    foldSimple('ideas_feeds', 'idea_page', 'idea_page');
+    foldSimple('home_feed', 'home_feed', null);
+
+    const tBoards = isPlainObject(targets.boards) ? targets.boards : null;
+    if (tBoards) {
+      for (const bKey of ['fresh_boards', 'board_more_ideas']) {
+        const mergedBoard = mergeSurfaceOverrideProps(surf, bKey, 'boards');
+        const existing = typeof surf[bKey] === 'boolean'
+          ? { enabled: surf[bKey] }
+          : (isPlainObject(surf[bKey]) ? surf[bKey] : {});
+        const nextObj = { ...existing };
+        let mutated = false;
+        if (typeof tBoards.enabled === 'boolean' && !ovEnabledList && typeof mergedBoard?.enabled !== 'boolean') {
+          nextObj.enabled = tBoards.enabled;
+          mutated = true;
+        }
+        if (bKey === 'fresh_boards' && mergedBoard?.max_boards_to_expand === undefined && mergedBoard?.max_boards === undefined) {
+          const mb = Number(tBoards.max_boards);
+          if (Number.isFinite(mb) && mb > 0) {
+            nextObj.max_boards_to_expand = Math.max(1, Math.min(50, Math.round(mb)));
+            mutated = true;
+          }
+        }
+        if (mutated) surf[bKey] = nextObj;
+      }
+    }
+  }
+
+  return base;
+}
+
+function resolveSurfaceActivity(settingsOverrides = null, workspaceSettings = null) {
+  const effectiveOverrides = foldWorkspaceTargetsIntoFleetOverrides(settingsOverrides, workspaceSettings);
+  const surfaces = isPlainObject(effectiveOverrides?.discovery?.surfaces)
+    ? effectiveOverrides.discovery.surfaces
     : {};
+  const enabledList = buildNormalizedEnabledSurfaceSet(effectiveOverrides?.discovery?.enabled_surfaces);
+
+  const isEnabledFlag = (primaryKey, aliasKey, defaultVal) => {
+    const mergedOv = mergeSurfaceOverrideProps(surfaces, primaryKey, aliasKey);
+    if (typeof mergedOv?.enabled === 'boolean') return mergedOv.enabled;
+    if (enabledList) {
+      return enabledList.has(primaryKey) || (aliasKey ? enabledList.has(aliasKey) : false);
+    }
+    return defaultVal;
+  };
 
   // Defaults match SURFACES_CATALOG in src/modules/newborn/settings.mjs
-  const searchEnabled = surfaces.pin_serp_capsules?.enabled !== false;
-  const ideasEnabled = surfaces.ideas_feeds?.enabled !== false;
-  const freshBoardsEnabled = surfaces.fresh_boards?.enabled !== false;
-  const boardMoreIdeasEnabled = surfaces.board_more_ideas?.enabled !== false;
-  const boardFeedEnabled = surfaces.board_feed?.enabled === true;
+  const searchEnabled = isEnabledFlag('pin_serp_capsules', 'search', true);
+  const ideasEnabled = isEnabledFlag('ideas_feeds', 'idea_page', true);
+  const freshBoardsEnabled = isEnabledFlag('fresh_boards', 'boards', true);
+  const boardMoreIdeasEnabled = isEnabledFlag('board_more_ideas', 'boards', true);
+  const boardFeedEnabled = isEnabledFlag('board_feed', null, false);
   const boardsEnabled = freshBoardsEnabled && (boardMoreIdeasEnabled || boardFeedEnabled);
-  const homeFeedEnabled = surfaces.home_feed?.enabled === true;
-  const rawRelSurf = surfaces.related_pin_snowball?.enabled ?? surfaces.related_pins?.enabled;
-  const rawSnowFlag = settingsOverrides?.discovery?.snowball?.enabled;
+  const homeFeedEnabled = isEnabledFlag('home_feed', null, false);
+  const rawRelSurf = mergeSurfaceOverrideProps(surfaces, 'related_pin_snowball', 'related_pins')?.enabled;
+  const rawSnowFlag = effectiveOverrides?.discovery?.snowball?.enabled;
   const snowballEnabled = rawRelSurf !== undefined
     ? rawRelSurf === true
-    : (rawSnowFlag !== undefined ? rawSnowFlag === true : false);
+    : (rawSnowFlag !== undefined
+        ? rawSnowFlag === true
+        : Boolean(enabledList && (enabledList.has('related_pin_snowball') || enabledList.has('related_pins'))));
 
   const rawMaxBoards = Number(
     surfaces.fresh_boards?.max_boards_to_expand
     ?? surfaces.fresh_boards?.max_boards
+    ?? surfaces.boards?.max_boards
     ?? 10
   );
   const maxBoards = Number.isFinite(rawMaxBoards) && rawMaxBoards > 0
@@ -105,6 +200,7 @@ export function planNewbornFleetShards({
   seedBoards = [],
   seedPinIds = [],
   settingsOverrides = null,
+  workspaceSettings = null,
   requestedShards = 4,
   maxShards = MAX_FLEET_SHARDS
 } = {}) {
@@ -125,7 +221,8 @@ export function planNewbornFleetShards({
 
   const maxCap = Math.max(1, Math.min(MAX_FLEET_SHARDS, Math.round(Number(maxShards) || MAX_FLEET_SHARDS)));
   const clampedRequested = Math.max(1, Math.min(maxCap, Math.round(Number(requestedShards) || 1)));
-  const activity = resolveSurfaceActivity(settingsOverrides);
+  const effectiveOverrides = foldWorkspaceTargetsIntoFleetOverrides(settingsOverrides, workspaceSettings);
+  const activity = resolveSurfaceActivity(effectiveOverrides);
 
   // Mode 1: Explicit Snowball run (or pin-only run with no keywords/boards/home_feed)
   if (cleanRunType === 'snowball' || (cleanKeywords.length === 0 && cleanBoards.length === 0 && !activity.homeFeedEnabled && cleanPinIds.length > 0)) {
@@ -142,7 +239,7 @@ export function planNewbornFleetShards({
       keywords: [],
       seedBoards: [],
       seedPinIds: cleanPinIds,
-      settingsOverrides: settingsOverrides ? deepClonePlain(settingsOverrides) : null,
+      settingsOverrides: effectiveOverrides ? deepClonePlain(effectiveOverrides) : null,
       activity
     };
   }
@@ -159,7 +256,7 @@ export function planNewbornFleetShards({
       keywords: cleanKeywords,
       seedBoards: cleanBoards,
       seedPinIds: cleanPinIds,
-      settingsOverrides: settingsOverrides ? deepClonePlain(settingsOverrides) : null,
+      settingsOverrides: effectiveOverrides ? deepClonePlain(effectiveOverrides) : null,
       activity
     };
   }
@@ -222,7 +319,7 @@ export function planNewbornFleetShards({
       keywords: cleanKeywords,
       seedBoards: cleanBoards,
       seedPinIds: cleanPinIds,
-      settingsOverrides: settingsOverrides ? deepClonePlain(settingsOverrides) : null,
+      settingsOverrides: effectiveOverrides ? deepClonePlain(effectiveOverrides) : null,
       activity
     };
   }
@@ -249,7 +346,7 @@ export function planNewbornFleetShards({
       keywords: [],
       seedBoards: cleanBoards,
       seedPinIds: cleanPinIds,
-      settingsOverrides: settingsOverrides ? deepClonePlain(settingsOverrides) : null,
+      settingsOverrides: effectiveOverrides ? deepClonePlain(effectiveOverrides) : null,
       activity
     };
   }
@@ -263,7 +360,7 @@ export function planNewbornFleetShards({
     keywords: [],
     seedBoards: [],
     seedPinIds: [],
-    settingsOverrides: settingsOverrides ? deepClonePlain(settingsOverrides) : null,
+    settingsOverrides: effectiveOverrides ? deepClonePlain(effectiveOverrides) : null,
     activity
   };
 }
@@ -305,6 +402,11 @@ export function resolveShardAssignmentForWorker(plan, workerIndex = 0, workerTot
     if (activity.homeFeedEnabled && effectiveIndex > 0) {
       workerOverrides.discovery = isPlainObject(workerOverrides.discovery) ? workerOverrides.discovery : {};
       workerOverrides.discovery.surfaces = isPlainObject(workerOverrides.discovery.surfaces) ? workerOverrides.discovery.surfaces : {};
+      if (Array.isArray(workerOverrides.discovery.enabled_surfaces)) {
+        workerOverrides.discovery.enabled_surfaces = workerOverrides.discovery.enabled_surfaces.filter(
+          (s) => normalizeSurfaceKey(s) !== 'home_feed'
+        );
+      }
       workerOverrides.discovery.surfaces.home_feed = {
         ...(isPlainObject(workerOverrides.discovery.surfaces.home_feed) ? workerOverrides.discovery.surfaces.home_feed : {}),
         enabled: false

@@ -9,7 +9,7 @@
 import {
   SURFACES_CATALOG,
   CANONICAL_SURFACE_IDS,
-  SURFACE_KEY_ALIASES,
+  normalizeSurfaceKey,
   VALID_UPLOAD_PROVENANCE,
   OFFICIAL_L1_INTERESTS,
   SUPPORTED_TREND_TYPES,
@@ -159,12 +159,6 @@ export function cleanIsoOrNull(val, fallback = null) {
   return Number.isNaN(d.getTime()) ? fallback : d.toISOString();
 }
 
-function normalizeSurfaceKey(rawKey) {
-  if (!rawKey || typeof rawKey !== 'string') return null;
-  const clean = rawKey.trim().toLowerCase().replace(/[\s-]+/g, '_');
-  return SURFACE_KEY_ALIASES.get(clean) || (CANONICAL_SURFACE_IDS.has(clean) ? clean : null);
-}
-
 function normalizeProvenanceArray(rawList, fallbackList) {
   if (!Array.isArray(rawList)) return [...fallbackList];
   const out = [];
@@ -193,18 +187,26 @@ export function normalizeNewbornSettings(patch = {}, base = DEFAULT_NEWBORN_SETT
   const rawPatchSurfaces = patchDisc.surfaces && typeof patchDisc.surfaces === 'object' ? patchDisc.surfaces : {};
   const mappedPatchSurfaces = {};
 
-  for (const [k, v] of Object.entries(rawPatchSurfaces)) {
-    const canon = normalizeSurfaceKey(k);
-    if (canon) {
-      mappedPatchSurfaces[canon] = typeof v === 'boolean' ? { enabled: v } : (v && typeof v === 'object' ? v : {});
-    }
-  }
   if (Array.isArray(patchDisc.enabled_surfaces)) {
     const enabledSet = new Set(patchDisc.enabled_surfaces.map(normalizeSurfaceKey).filter(Boolean));
     for (const id of CANONICAL_SURFACE_IDS) {
-      mappedPatchSurfaces[id] = { ...(mappedPatchSurfaces[id] || {}), enabled: enabledSet.has(id) };
+      mappedPatchSurfaces[id] = { enabled: enabledSet.has(id) };
     }
   }
+  const rawSurfaceEntries = Object.entries(rawPatchSurfaces);
+  const applySurfacePass = (wantCanonical) => {
+    for (const [k, v] of rawSurfaceEntries) {
+      const cleanRaw = typeof k === 'string' ? k.trim().toLowerCase().replace(/[\s-]+/g, '_') : '';
+      const isCanonical = CANONICAL_SURFACE_IDS.has(cleanRaw);
+      if (isCanonical !== wantCanonical) continue;
+      const canon = normalizeSurfaceKey(k);
+      if (!canon) continue;
+      const incoming = typeof v === 'boolean' ? { enabled: v } : (v && typeof v === 'object' ? v : {});
+      mappedPatchSurfaces[canon] = { ...(mappedPatchSurfaces[canon] || {}), ...incoming };
+    }
+  };
+  applySurfacePass(false);
+  applySurfacePass(true);
 
   const normalizedSurfaces = {};
   for (const cat of SURFACES_CATALOG) {

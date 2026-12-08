@@ -16,6 +16,7 @@
  */
 
 import { Semaphore } from '../../utils.mjs';
+import { globalPidgetsCircuitBreaker } from '../../core/pinterest/client.mjs';
 import { jsonbParam } from '../../db/client.mjs';
 import { isFatalPgSqlError } from '../../db/retry.mjs';
 import { IMAGE_SIG_RE } from '../../domain/pin-intelligence-domain.mjs';
@@ -146,6 +147,8 @@ async function lookupTier2UmpSignatures(sql, pendingEntries) {
       )
       JOIN universal_master_pins ump
         ON ump.image_signature = g.image_signature
+       AND ump.image_signature IS NOT NULL
+       AND ump.image_signature <> ''
       ORDER BY
         g.image_signature ASC,
         (g.clean_domain <> '' AND LOWER(COALESCE(ump.clean_domain, '')) = g.clean_domain
@@ -209,7 +212,8 @@ export async function resolveGuestE1CandidatesZeroCookie(
     const norm = normalizeSurfaceCandidatePin(mergedRaw, {
       surface: entry.surface || 'pin_serp_capsules',
       seed_query: entry.seed_query || null,
-      guided_capsules: entry.guided_capsules || []
+      guided_capsules: entry.guided_capsules || [],
+      ...(extraRaw?._repin_source === 'pidgets' ? { has_hydrated_repins: true } : {})
     });
     if (norm && SNOWFLAKE_PIN_ID_RE.test(norm.pin_id) && !resolvedMap.has(norm.pin_id)) {
       resolvedMap.set(norm.pin_id, norm);
@@ -291,9 +295,10 @@ export async function resolveGuestE1CandidatesZeroCookie(
   stats.unresolved_dropped += droppedWithoutCreator;
 
   if (byCreator.size > 0) {
+    const pidgetsBreaker = router?.pidgetsBreaker || globalPidgetsCircuitBreaker;
     const sem = new Semaphore(4);
     await Promise.all(Array.from(byCreator.entries()).map(([username, entries]) => sem.run(async () => {
-      if (signal?.aborted) {
+      if (signal?.aborted || pidgetsBreaker?.isOpen?.()) {
         stats.unresolved_dropped += entries.length;
         return;
       }
@@ -320,8 +325,11 @@ export async function resolveGuestE1CandidatesZeroCookie(
         const hit = creatorSigMap.get(entry.imageSignature);
         if (hit) {
           const extra = {};
-          if (hit.rawPidgetPin?.repin_count != null && entry.rawPin?.repin_count == null) {
+          const rawEntryRepins = entry.rawPin?.repin_count;
+          const entryRepinsUnconfirmed = rawEntryRepins == null || Number(rawEntryRepins) === 0;
+          if (hit.rawPidgetPin?.repin_count != null && entryRepinsUnconfirmed) {
             extra.repin_count = hit.rawPidgetPin.repin_count;
+            extra._repin_source = 'pidgets';
           }
           if (hit.rawPidgetPin?.pinner && typeof hit.rawPidgetPin.pinner === 'object') {
             extra.pinner = { ...(entry.rawPin?.pinner || {}), ...hit.rawPidgetPin.pinner };

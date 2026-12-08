@@ -16,9 +16,21 @@ export { cleanDecodedText, extractAnnotations } from './pin-formatter-annotation
 
 export const NUMERIC_PIN_ID_REGEX = /^\d{10,30}$/;
 
+const UNHYDRATED_GRID_REPIN_RESOURCES = new Set([
+  'BaseSearchResource',
+  'BestPinsFeedAltResource',
+  'RelatedPinFeedResource',
+  'RelatedModulesResource',
+  'UserHomefeedResource',
+  'BoardContentRecommendationResource',
+  'BoardFeedResource',
+  'SearchTabResource'
+]);
+
 /**
  * Extracts explicit save/repin/comment/share/reaction metrics honoring the
- * UNHYDRATED-SAVES-NULL invariant (unhydrated stubs stay null, never 0).
+ * UNHYDRATED-SAVES-NULL and UNHYDRATED-GRID-REPINS-NULL invariants
+ * (unhydrated stubs/grid cards stay null rather than fabricating confirmed 0).
  */
 export function extractPinMetrics(pin, st) {
   const hasExplicitRepinsField = Boolean(
@@ -64,8 +76,22 @@ export function extractPinMetrics(pin, st) {
     pin.has_explicit_saves === false
   );
 
+  const isHydratedRepinProof = Boolean(
+    pin.is_hydrated === true ||
+    pin.has_explicit_repins === true ||
+    pin._repin_source === 'pidgets'
+  );
+  const isUnhydratedGridRepin = !isHydratedRepinProof && Boolean(
+    pin._repin_unhydrated === true ||
+    UNHYDRATED_GRID_REPIN_RESOURCES.has(String(pin._source || '')) ||
+    UNHYDRATED_GRID_REPIN_RESOURCES.has(String(pin.resource || ''))
+  );
+
   let repins = null;
-  if (pin.has_explicit_repins === false || (isUnhydratedStub && (rawRepinsMetric === null || rawRepinsMetric === 0))) {
+  if (
+    pin.has_explicit_repins === false ||
+    ((isUnhydratedStub || isUnhydratedGridRepin) && (rawRepinsMetric === null || rawRepinsMetric === 0))
+  ) {
     repins = null;
   } else if (hasExplicitRepinsField || (rawRepinsMetric !== null && rawRepinsMetric > 0)) {
     repins = rawRepinsMetric !== null ? rawRepinsMetric : 0;
